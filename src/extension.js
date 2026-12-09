@@ -39,6 +39,43 @@ const {
   evaluateVibrancyTurnRailLiveState,
 } = require("./core/mcpSync");
 
+// 在 Antigravity 扩展执行 `registerStaticCommandsFromPackageJson()` 之前，向其内存态清单补齐原生轮次上下跳转命令：
+// 原因：Antigravity 启动早期调用 `ListCommands` 时前端 React 尚未完成挂载，导致未写入静态清单的 `jumpToPreviousTurn` / `jumpToNextTurn` 漏注册。
+function ensureAntigravityDynamicTurnCommandsSeeded(vscodeApi = vscode) {
+  try {
+    const getExt = vscodeApi?.extensions?.getExtension;
+    if (typeof getExt !== "function") return false;
+    const agyExt =
+      getExt.call(vscodeApi.extensions, "Google.google-antigravity") ||
+      getExt.call(vscodeApi.extensions, "google.google-antigravity");
+    const pkgJson = agyExt?.packageJSON;
+    if (!pkgJson || typeof pkgJson !== "object") return false;
+    if (!pkgJson.contributes || typeof pkgJson.contributes !== "object") {
+      pkgJson.contributes = {};
+    }
+    if (!Array.isArray(pkgJson.contributes.commands)) {
+      pkgJson.contributes.commands = [];
+    }
+    const cmds = pkgJson.contributes.commands;
+    let seeded = false;
+    for (const [command, title] of [
+      ["antigravity.dynamic.conversationView.jumpToPreviousTurn", "Jump to Previous Prompt"],
+      ["antigravity.dynamic.conversationView.jumpToNextTurn", "Jump to Next Prompt"],
+    ]) {
+      if (!cmds.some((c) => c && c.command === command)) {
+        cmds.push({ command, title, category: "Antigravity" });
+        seeded = true;
+      }
+    }
+    return seeded;
+  } catch {
+    return false;
+  }
+}
+
+// 模块加载阶段立即同步补齐，确保与 `onView:antigravity.panel` 同批加载时百分百早于 Antigravity 的 `activate()` 执行
+ensureAntigravityDynamicTurnCommandsSeeded();
+
 // 监听插件覆盖重装（同版本号 `--force` VSIX 安装）与 CLI 部署信号（~/.multi-harness-hub/reload-signal.json）：
 // 为什么监听父级 extensions 目录而不是 context.extensionPath 本身：
 // `code --install-extension --force` 会解压到临时目录后原子替换原目录 inode，直接 watch 旧目录句柄会在替换后失效；
@@ -205,6 +242,7 @@ function makeSeenSessionStore(globalState) {
 
 // VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧微缩轮次轨、中央 Nexus 看板、主题自愈与全局命令
 function activate(context) {
+  ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions");
@@ -1098,4 +1136,8 @@ function activate(context) {
 // VS Code 扩展卸载钩子（所有资源均已注册至 context.subscriptions 自动销毁）
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = {
+  activate,
+  deactivate,
+  ensureAntigravityDynamicTurnCommandsSeeded,
+};

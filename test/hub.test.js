@@ -5023,16 +5023,43 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       const executedCmds = [];
       let clipboardWrites = 0;
       let launches = 0;
+      let infoMessages = 0;
+      let registeredAgyTurnCmds = [
+        "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+        "antigravity.dynamic.conversationView.jumpToNextTurn",
+      ];
+      let mockWsFolders = undefined;
+      const mockAgyPkgJson = {
+        contributes: {
+          commands: [
+            { command: "antigravity.dynamic.conversationView.findInConversation", title: "Find" },
+          ],
+        },
+      };
       const mockVscode = {
         window: {
           onDidCloseTerminal: () => ({ dispose() {} }),
           setStatusBarMessage: () => ({ dispose() {} }),
+          showInformationMessage: async () => {
+            infoMessages++;
+            return undefined;
+          },
         },
         workspace: {
+          get workspaceFolders() {
+            return mockWsFolders;
+          },
           registerTextDocumentContentProvider: () => ({ dispose() {} }),
           getConfiguration: () => ({ get: (_k, def) => def }),
         },
+        extensions: {
+          getExtension: (id) =>
+            String(id).toLowerCase() === "google.google-antigravity"
+              ? { id: "Google.google-antigravity", packageJSON: mockAgyPkgJson }
+              : undefined,
+        },
         commands: {
+          getCommands: async () => [...registeredAgyTurnCmds],
           executeCommand: async (cmd, ...args) => {
             executedCmds.push([cmd, ...args]);
             return true;
@@ -5047,13 +5074,70 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         },
       };
       const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
+      const extModulePath = require.resolve("../src/extension");
       delete require.cache[bridgeModulePath];
+      delete require.cache[extModulePath];
       Module._load = function (req, parent, isMain) {
         if (req === "vscode") return mockVscode;
         return origLoad.call(this, req, parent, isMain);
       };
       try {
-        const { WorkspaceBridge } = require("../src/services/workspaceBridge");
+        // 0) Module-load seeding of Antigravity dynamic turn-jump commands + Antigravity's exact iterator loop
+        const { ensureAntigravityDynamicTurnCommandsSeeded } = require("../src/extension");
+        assert.equal(
+          ensureAntigravityDynamicTurnCommandsSeeded(mockVscode),
+          false,
+          "Top-level require(src/extension) must have already seeded Antigravity turn commands synchronously"
+        );
+        const registeredByAgyLoop = [];
+        {
+          let a,
+            b,
+            c =
+              (a = mockAgyPkgJson) == null
+                ? void 0
+                : (b = a.contributes) == null
+                  ? void 0
+                  : b.commands;
+          if (Array.isArray(c)) {
+            a = "antigravity.dynamic.";
+            for (const d of c) {
+              if (typeof d.command === "string" && d.command.startsWith(a)) {
+                c = d.command;
+                registeredByAgyLoop.push([c, c.substring(a.length)]);
+              }
+            }
+          }
+        }
+        assert.deepEqual(registeredByAgyLoop, [
+          ["antigravity.dynamic.conversationView.findInConversation", "conversationView.findInConversation"],
+          ["antigravity.dynamic.conversationView.jumpToPreviousTurn", "conversationView.jumpToPreviousTurn"],
+          ["antigravity.dynamic.conversationView.jumpToNextTurn", "conversationView.jumpToNextTurn"],
+        ]);
+
+        const {
+          WorkspaceBridge,
+          resolveEffectiveWorkspaceStateDb,
+        } = require("../src/services/workspaceBridge");
+
+        // 0b) Empty-window (`No Folder Opened`) state.vscdb resolution
+        const fakeUserDir = path.join(tmp, "FakeCodeUser");
+        const emptyWinDir = path.join(fakeUserDir, "workspaceStorage", "1796808500509");
+        const folderWinDir = path.join(fakeUserDir, "workspaceStorage", "folder-hash");
+        const fakeGlobalStorageDir = path.join(fakeUserDir, "globalStorage", "open-harness.multi-harness-hub");
+        fs.mkdirSync(emptyWinDir, { recursive: true });
+        fs.mkdirSync(folderWinDir, { recursive: true });
+        fs.mkdirSync(fakeGlobalStorageDir, { recursive: true });
+        fs.writeFileSync(path.join(emptyWinDir, "state.vscdb"), "sqlite-empty");
+        fs.writeFileSync(path.join(folderWinDir, "state.vscdb"), "sqlite-folder");
+        fs.writeFileSync(path.join(folderWinDir, "workspace.json"), JSON.stringify({ folder: "file:///other" }));
+        mockWsFolders = undefined;
+        assert.equal(
+          resolveEffectiveWorkspaceStateDb({ globalStorageFsPath: fakeGlobalStorageDir }),
+          path.join(emptyWinDir, "state.vscdb"),
+          "Empty window must resolve folderless workspaceStorage/<timestamp>/state.vscdb"
+        );
+
         const wb = new WorkspaceBridge();
         const mockReg = {
           launch: async () => {
@@ -5062,8 +5146,8 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           },
         };
 
-        // 1) Antigravity already open in Side Chat: jump to Turn #8 / 10 -> skips launch, steps from bottom
-        await wb.jumpToSideChatTurn(mockReg, {
+        // 1) Antigravity already open in Side Chat: jump to Turn #8 / 10 -> skips launch, fixed-point bottom anchor + 2x PREV
+        const agyJump1 = await wb.jumpToSideChatTurn(mockReg, {
           harness: "antigravity",
           sessionId: "agy-s1",
           turnIndex: 7,
@@ -5072,10 +5156,20 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           prompt: "Check turn 8",
           alreadyOpenInSideChat: true,
         });
+        assert.equal(agyJump1.navigatedInPlace, true);
         assert.equal(launches, 0, "Must NOT re-launch conversation when alreadyOpenInSideChat is true");
         assert.equal(clipboardWrites, 0, "Must NEVER touch user clipboard during turn jump");
+        assert.deepEqual(
+          executedCmds.slice(-4).map((c) => c[0]),
+          [
+            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+            "antigravity.dynamic.conversationView.jumpToNextTurn",
+            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+          ]
+        );
 
-        // 2) Incremental jump on same session from Turn #8 (idx 7) -> Turn #5 (idx 4): exact 3x jumpToPreviousTurn
+        // 2) Incremental scrub jump on same session within 1.5s from Turn #8 (idx 7) -> Turn #5 (idx 4): exact 3x jumpToPreviousTurn
         executedCmds.length = 0;
         await wb.jumpToSideChatTurn(mockReg, {
           harness: "antigravity",
@@ -5095,23 +5189,44 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           ]
         );
 
-        // 3) Claude already open in Side Chat: jump to Turn #1 / 3 -> focusLastMessage + 2x previousPrompt
+        // 2b) When Antigravity turn commands were not registered yet (mid-session install before Reload Window), returns navigatedInPlace=false and prompts once
+        const wbUnreg = new WorkspaceBridge();
+        registeredAgyTurnCmds = [];
+        const unregRes = await wbUnreg.jumpToSideChatTurn(mockReg, {
+          harness: "antigravity",
+          sessionId: "agy-s1",
+          turnIndex: 2,
+          turnNumber: 3,
+          totalTurns: 10,
+          alreadyOpenInSideChat: true,
+        });
+        assert.equal(unregRes.navigatedInPlace, false);
+        assert.equal(infoMessages, 1);
+        wbUnreg.dispose();
+        registeredAgyTurnCmds = [
+          "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+          "antigravity.dynamic.conversationView.jumpToNextTurn",
+        ];
+
+        // 3) Claude already open in Side Chat: jump to Turn #2 / 3 (idx 1) -> top-anchor (4x previousPrompt) + 1x nextPrompt
         executedCmds.length = 0;
         await wb.jumpToSideChatTurn(mockReg, {
           harness: "claude",
           sessionId: "cld-s1",
-          turnIndex: 0,
-          turnNumber: 1,
+          turnIndex: 1,
+          turnNumber: 2,
           totalTurns: 3,
-          prompt: "First claude prompt",
+          prompt: "Second claude prompt",
           alreadyOpenInSideChat: true,
         });
         assert.deepEqual(
           executedCmds.map((c) => c[0]),
           [
-            "claude-vscode.focusLastMessage",
             "claude-vscode.previousPrompt",
             "claude-vscode.previousPrompt",
+            "claude-vscode.previousPrompt",
+            "claude-vscode.previousPrompt",
+            "claude-vscode.nextPrompt",
           ]
         );
         assert.equal(clipboardWrites, 0);
@@ -5124,10 +5239,10 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         const cldInFlight = wb.jumpToSideChatTurn(mockReg, {
           harness: "claude",
           sessionId: "cld-s1",
-          turnIndex: 1,
-          turnNumber: 2,
+          turnIndex: 0,
+          turnNumber: 1,
           totalTurns: 3,
-          prompt: "Second claude prompt",
+          prompt: "First claude prompt",
           alreadyOpenInSideChat: true,
         });
         wb.invalidateTurnCursor("codex", "cx-other");
@@ -5152,6 +5267,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       } finally {
         Module._load = origLoad;
         delete require.cache[bridgeModulePath];
+        delete require.cache[extModulePath];
       }
     }
 
@@ -5201,9 +5317,12 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       turnRailJs.includes("sampleCompactTurns") &&
         turnRailJs.includes("applyDockWaveFrame") &&
         turnRailJs.includes("WAVE_RADIUS_PX") &&
+        turnRailJs.includes("resolveTappedRecord") &&
+        turnRailJs.includes("lastJumpDispatchedAt") &&
         turnRailJs.includes("Math.abs(ev.clientY - scrubPointerDown.startY) <= 4") &&
-        turnRailJs.includes("relPath: fname"),
-      "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, direct click-to-jump, and file drop forwarding"
+        turnRailJs.includes("relPath: fname") &&
+        !turnRailJs.includes("dotRecords"),
+      "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, first-click pointerup jump delivery, and zero undefined dotRecords references"
     );
     assert.ok(
       glassCss.includes(VIBRANCY_TURN_RAIL_MARKER) &&
@@ -5256,6 +5375,12 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(postRestartState.needsElectronRestart, false);
     assert.ok(getProcessStartTimeMs(process.pid) > 0, "getProcessStartTimeMs must resolve live Node/Electron PID boot timestamp");
 
+    const actEvents = new Set(pkg.activationEvents || []);
+    assert.ok(
+      actEvents.has("onView:antigravity.panel") &&
+        actEvents.has("onCustomEditor:antigravity.artifactEditor"),
+      "package.json activationEvents must include Antigravity view/editor events so dynamic turn commands are seeded before Antigravity activates"
+    );
     const viewsCfg = pkg.contributes?.views || {};
     assert.equal(viewsCfg["antigravity-sidebar"]?.[0]?.id, "harnessHub.sideTurnRail.antigravity");
     assert.equal(viewsCfg["codexSecondaryViewContainer"]?.[0]?.id, "harnessHub.sideTurnRail.codex");

@@ -8,7 +8,7 @@ const vscode = require("vscode");
 const { enrichHubDataWithGit } = require("../core/git");
 const { summarizeTokenTelemetry } = require("../core/types");
 const { extractSessionTurnOutline } = require("../core/turnOutline");
-const { readHubConfig } = require("./workspaceBridge");
+const { readHubConfig, resolveEffectiveWorkspaceStateDb } = require("./workspaceBridge");
 
 // 根据上下文窗口占用百分比返回对应的环形进度字符图标
 function contextRingGlyph(pct) {
@@ -602,8 +602,12 @@ async function showTurnDirectoryPalette({
     const validIds = (data.sessions || [])
       .filter((s) => s.harness === activeHarness)
       .map((s) => s.id);
-    const detected = registry.detectFocusedSession(activeHarness, {
+    const effStorageDb = resolveEffectiveWorkspaceStateDb({
       storageDbPath,
+      globalStorageDbPath,
+    });
+    const detected = registry.detectFocusedSession(activeHarness, {
+      storageDbPath: effStorageDb || storageDbPath,
       globalStorageDbPath,
       validSessionIds: validIds,
     });

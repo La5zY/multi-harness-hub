@@ -22,7 +22,7 @@
   const PEAK_DOT_PX = 7.6;
   const PEAK_ACTIVE_PX = 10.4;
   const PEAK_SHIFT_X = 2.4;
-  const RAIL_INTERACT_MAX_X = 22;
+  const RAIL_INTERACT_MAX_X = 26;
 
   let currentOutline = null;
   let activeTurnIdx = -1;
@@ -33,6 +33,8 @@
   let collapseRailTimer = null;
   let isScrubbing = false;
   let scrubPointerDown = null; // { pointerId, startY }
+  let lastJumpDispatchedAt = 0;
+  let jumpSeq = 0;
   let hostMode = "sensor"; // "sensor" | "rail" | "preview"
 
   let nodeRecords = []; // [{ btn, dot, tickAfter, turn, summary }]
@@ -402,13 +404,16 @@
   // 点击或滑动松手时，把空心靶环切到目标节点并通知扩展在右侧对话框原地滚动跳转
   function dispatchJump(outline, turn) {
     if (!outline || !turn) return;
+    lastJumpDispatchedAt = Date.now();
     activeTurnIdx = turn.index;
     for (const rec of nodeRecords) {
       rec.btn.classList.toggle("is-active", rec.turn.index === turn.index);
     }
     scheduleDockFrame();
+    const reqId = ++jumpSeq;
     vscode.postMessage({
       type: "jumpToSessionTurn",
+      jumpReqId: reqId,
       harness: outline.harness,
       sessionId: outline.sessionId,
       sessionTitle: outline.sessionTitle || "",
@@ -418,6 +423,25 @@
       totalTurns: outline.totalTurns,
       prompt: turn.prompt || "",
     });
+  }
+
+  // 根据指针松手位置解析最匹配的轮次节点（优先取当前放大中的焦点节点，兼容首次点击跨 iframe 聚焦时节点位移）
+  function resolveTappedRecord(ev) {
+    const directBtn = ev?.target?.closest?.(".tdr-node");
+    if (directBtn) {
+      const directHit = nodeRecords.find((r) => r.btn === directBtn);
+      if (directHit) return directHit;
+    }
+    if (focalTurnIdx >= 0) {
+      const focalHit = nodeRecords.find((r) => r.turn.index === focalTurnIdx);
+      if (focalHit) {
+        const rect = focalHit.btn.getBoundingClientRect();
+        if (Math.abs(rect.top + rect.height * 0.5 - ev.clientY) <= 18) {
+          return focalHit;
+        }
+      }
+    }
+    return findClosestRecord(ev.clientY, 20);
   }
 
   // 接收后端发来的最新会话轮次列表并重建微缩点阵（新发送对话使总轮数增加时自动将靶环推进到最新一轮）
@@ -460,6 +484,7 @@
 
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (Date.now() - lastJumpDispatchedAt < 260) return;
         dispatchJump(outline, turn);
       });
 
@@ -508,10 +533,15 @@
       }
     });
     railStage.addEventListener("click", (ev) => {
-      if (!currentOutline || ev.clientX > RAIL_INTERACT_MAX_X || ev.target?.closest?.(".tdr-node")) {
+      if (
+        !currentOutline ||
+        Date.now() - lastJumpDispatchedAt < 260 ||
+        ev.clientX > RAIL_INTERACT_MAX_X ||
+        ev.target?.closest?.(".tdr-node")
+      ) {
         return;
       }
-      const hit = findClosestRecord(ev.clientY, 18);
+      const hit = resolveTappedRecord(ev);
       if (hit) {
         dispatchJump(currentOutline, hit.turn);
       }
@@ -549,11 +579,18 @@
       }
     });
     const finishScrub = (ev) => {
+      const hadDown = Boolean(scrubPointerDown);
       const wasScrubbing = isScrubbing;
       const capId = scrubPointerDown ? scrubPointerDown.pointerId : ev.pointerId;
       scrubPointerDown = null;
       isScrubbing = false;
-      if (!wasScrubbing) return;
+      if (!wasScrubbing) {
+        if (hadDown && ev.button === 0 && currentOutline && ev.clientX <= RAIL_INTERACT_MAX_X) {
+          const tapped = resolveTappedRecord(ev);
+          if (tapped) dispatchJump(currentOutline, tapped.turn);
+        }
+        return;
+      }
       try {
         railNav.releasePointerCapture(capId);
       } catch {}
@@ -632,10 +669,18 @@
     if (msg.type === "turnOutlineState") {
       renderOutline(msg.outline || null);
     } else if (msg.type === "turnJumpUnsupported") {
+      if (
+        !currentOutline ||
+        (msg.sessionId && msg.sessionId !== currentOutline.sessionId) ||
+        (msg.jumpReqId && msg.jumpReqId !== jumpSeq)
+      ) {
+        return;
+      }
+      const turns = Array.isArray(currentOutline?.turns) ? currentOutline.turns : [];
       const total = Math.max(1, Number(msg.totalTurns) || activeSessionTotalTurns || 1);
-      activeTurnIdx = total - 1;
-      for (const rec of dotRecords) {
-        rec.el.classList.toggle("active", rec.turn.index === activeTurnIdx);
+      activeTurnIdx = turns.length > 0 ? turns[turns.length - 1].index : total - 1;
+      for (const rec of nodeRecords) {
+        rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
       }
       scheduleDockFrame();
     }

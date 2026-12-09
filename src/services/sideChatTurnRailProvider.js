@@ -142,8 +142,11 @@ class SideChatTurnRailProvider {
         const targetHarness = msg.harness || this._harness;
         const liveFocused =
           targetHarness === this._harness ? this._detectLiveFocusedSession() : null;
+        const vp = this._getViewProvider ? this._getViewProvider() : null;
+        const openKey = vp?.getOpenSessionState?.()?.openSessionKey || "";
         const alreadyOpen = Boolean(
-          liveFocused?.sessionId && liveFocused.sessionId === msg.sessionId
+          (liveFocused?.sessionId && liveFocused.sessionId === msg.sessionId) ||
+            (!liveFocused?.sessionId && openKey === `${targetHarness}:${msg.sessionId}`)
         );
         const res = await this._bridge.jumpToSideChatTurn(this._registry, {
           harness: targetHarness,
@@ -160,6 +163,7 @@ class SideChatTurnRailProvider {
           this._view.webview.postMessage({
             type: "turnJumpUnsupported",
             sessionId: msg.sessionId,
+            jumpReqId: msg.jumpReqId || 0,
             totalTurns: Number(msg.totalTurns) || 1,
           });
         }

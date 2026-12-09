@@ -52,6 +52,11 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onView:antigravity.panel",
+    "onCustomEditor:antigravity.artifactEditor",
+    "onCommand:antigravity.panel.focus",
+    "onCommand:antigravity.openConversation",
+    "onCommand:antigravity.startNewConversation",
     "onView:harnessHub.sessionsView",
     "onView:harnessHub.sideTurnRail.antigravity",
     "onView:harnessHub.sideTurnRail.codex",

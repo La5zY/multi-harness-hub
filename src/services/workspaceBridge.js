@@ -99,7 +99,7 @@ function findVscodeUserDirFromGlobalStorage(globalStorageFsPath) {
   return path.dirname(path.dirname(globalStorageFsPath));
 }
 
-// 解析当前窗口对应的 `workspaceStorage/*/state.vscdb` 路径（即使启动时 `context.storageUri` 为空也能按工作区路径反查）
+// 解析当前窗口对应的 `workspaceStorage/*/state.vscdb` 路径（兼容有项目目录的常规窗口与未打开文件夹的空白窗口）
 function resolveEffectiveWorkspaceStateDb({
   storageDbPath = "",
   storageFsPath = "",
@@ -112,12 +112,13 @@ function resolveEffectiveWorkspaceStateDb({
 
   const wsUri = vscode.workspace.workspaceFolders?.[0]?.uri?.toString() || "";
   const globalSeed = globalStorageFsPath || globalStorageDbPath || "";
-  if (!wsUri || !globalSeed) return directDb || "";
+  if (!globalSeed) return directDb || "";
 
+  const cacheKey = wsUri || "__empty_window__";
   const now = Date.now();
   if (
-    wsUri !== _cachedFallbackWsStorageDb.wsUri ||
-    now - _cachedFallbackWsStorageDb.checkedAt > 8000
+    cacheKey !== _cachedFallbackWsStorageDb.wsUri ||
+    now - _cachedFallbackWsStorageDb.checkedAt > 6000
   ) {
     let matchedDb = "";
     try {
@@ -125,22 +126,42 @@ function resolveEffectiveWorkspaceStateDb({
       const wsRoot = userDir ? path.join(userDir, "workspaceStorage") : "";
       if (wsRoot && fs.existsSync(wsRoot)) {
         let bestMt = 0;
+        let secondBestMt = 0;
         for (const dirName of fs.readdirSync(wsRoot)) {
           const wj = path.join(wsRoot, dirName, "workspace.json");
           const db = path.join(wsRoot, dirName, "state.vscdb");
-          if (!fs.existsSync(wj) || !fs.existsSync(db)) continue;
-          const meta = JSON.parse(fs.readFileSync(wj, "utf8"));
-          if (meta?.folder === wsUri || meta?.workspace === wsUri) {
-            const mt = fs.statSync(db).mtimeMs || 0;
-            if (mt > bestMt) {
-              bestMt = mt;
-              matchedDb = db;
-            }
+          if (!fs.existsSync(db)) continue;
+          const hasWj = fs.existsSync(wj);
+          let isMatch = false;
+          if (wsUri) {
+            if (!hasWj) continue;
+            const meta = JSON.parse(fs.readFileSync(wj, "utf8"));
+            isMatch = meta?.folder === wsUri || meta?.workspace === wsUri;
+          } else {
+            // 空白窗口（No Folder Opened）在 `workspaceStorage/<数字时间戳>/` 下不生成 `workspace.json`
+            isMatch = !hasWj;
           }
+          if (!isMatch) continue;
+          let mt = fs.statSync(db).mtimeMs || 0;
+          const wal = `${db}-wal`;
+          if (fs.existsSync(wal)) {
+            mt = Math.max(mt, fs.statSync(wal).mtimeMs || 0);
+          }
+          if (mt > bestMt) {
+            secondBestMt = bestMt;
+            bestMt = mt;
+            matchedDb = db;
+          } else if (mt > secondBestMt) {
+            secondBestMt = mt;
+          }
+        }
+        // 同时开着两个活跃空白窗口且写入时间几乎重叠时不做跨窗口猜测，防止串读另一空白窗口的会话态
+        if (!wsUri && secondBestMt > 0 && bestMt - secondBestMt < 3000) {
+          matchedDb = "";
         }
       }
     } catch {}
-    _cachedFallbackWsStorageDb = { wsUri, dbPath: matchedDb, checkedAt: now };
+    _cachedFallbackWsStorageDb = { wsUri: cacheKey, dbPath: matchedDb, checkedAt: now };
   }
   return _cachedFallbackWsStorageDb.dbPath || directDb || "";
 }
@@ -205,6 +226,8 @@ class WorkspaceBridge {
     this._turnJumpGenByHarness = new Map();
     this._turnCursorBySession = new Map();
     this._activeJumpSessionByHarness = new Map();
+    this._agyTurnJumpCmdsReady = false;
+    this._agyTurnJumpReloadHinted = false;
     this._disposables = [
       vscode.window.onDidCloseTerminal((closed) => {
         for (const [k, term] of this._terminals.entries()) {
@@ -1787,7 +1810,7 @@ class WorkspaceBridge {
       alreadyOpenInSideChat &&
         prevCursor &&
         prevCursor.totalTurns === safeTotal &&
-        Date.now() - prevCursor.at < 15000
+        Date.now() - prevCursor.at < 1500
     );
 
     let navigatedInPlace = true;
@@ -1796,63 +1819,93 @@ class WorkspaceBridge {
       const PREV_CMD = "antigravity.dynamic.conversationView.jumpToPreviousTurn";
       const NEXT_CMD = "antigravity.dynamic.conversationView.jumpToNextTurn";
       const AGY_STEP_CEIL = 2000;
-      const stepMany = async (cmd, count) => {
-        for (let i = 0; i < count; i++) {
-          if (!isCurrentJump()) return false;
-          await vscode.commands.executeCommand(cmd);
-        }
-        return isCurrentJump();
-      };
 
-      try {
-        if (hasFreshCursor && Math.abs(safeIdx - prevCursor.idx) <= AGY_STEP_CEIL) {
-          const delta = safeIdx - prevCursor.idx;
-          if (delta < 0) {
-            if (!(await stepMany(PREV_CMD, -delta))) return { ok: false, cancelled: true };
-          } else if (delta > 0) {
-            if (!(await stepMany(NEXT_CMD, delta))) return { ok: false, cancelled: true };
-          } else if (safeTotal > 1) {
-            if (safeIdx > 0) {
-              if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
-              if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
-            } else {
-              if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
-              if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+      if (!this._agyTurnJumpCmdsReady && typeof vscode.commands.getCommands === "function") {
+        try {
+          const allCmds = await vscode.commands.getCommands(true);
+          if (!isCurrentJump()) return { ok: false, cancelled: true };
+          if (Array.isArray(allCmds)) {
+            this._agyTurnJumpCmdsReady =
+              allCmds.includes(PREV_CMD) && allCmds.includes(NEXT_CMD);
+            if (!this._agyTurnJumpCmdsReady) {
+              navigatedInPlace = false;
+              if (!this._agyTurnJumpReloadHinted) {
+                this._agyTurnJumpReloadHinted = true;
+                Promise.resolve(
+                  vscode.window.showInformationMessage(
+                    "Multi-Harness Hub: Reload Window once to activate Antigravity in-chat turn jumping.",
+                    "Reload Window"
+                  )
+                )
+                  .then((choice) => {
+                    if (choice === "Reload Window") {
+                      vscode.commands.executeCommand("workbench.action.reloadWindow");
+                    }
+                  })
+                  .catch(() => {});
+              }
             }
           }
-          rememberTurnCursor(safeIdx);
-        } else if (safeIdx === 0 && safeTotal <= AGY_STEP_CEIL) {
-          if (!(await stepMany(PREV_CMD, safeTotal))) {
-            return { ok: false, cancelled: true };
+        } catch {}
+      }
+
+      if (navigatedInPlace) {
+        const stepMany = async (cmd, count) => {
+          for (let i = 0; i < count; i++) {
+            if (!isCurrentJump()) return false;
+            await vscode.commands.executeCommand(cmd);
           }
-          rememberTurnCursor(0);
-        } else if (safeIdx < stepsFromLatest && safeTotal <= AGY_STEP_CEIL) {
-          if (!(await stepMany(PREV_CMD, safeTotal))) {
-            return { ok: false, cancelled: true };
-          }
-          if (!(await stepMany(NEXT_CMD, safeIdx))) {
-            return { ok: false, cancelled: true };
-          }
-          rememberTurnCursor(safeIdx);
-        } else {
-          const anchorSweep = Math.min(safeTotal, AGY_STEP_CEIL);
-          if (!(await stepMany(NEXT_CMD, anchorSweep))) {
-            return { ok: false, cancelled: true };
-          }
-          if (stepsFromLatest === 0 && safeTotal > 1) {
-            if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
-            if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
-          } else if (stepsFromLatest > 0) {
-            if (!(await stepMany(PREV_CMD, Math.min(stepsFromLatest, AGY_STEP_CEIL)))) {
+          return isCurrentJump();
+        };
+
+        try {
+          if (hasFreshCursor && Math.abs(safeIdx - prevCursor.idx) <= AGY_STEP_CEIL) {
+            const delta = safeIdx - prevCursor.idx;
+            if (delta < 0) {
+              if (!(await stepMany(PREV_CMD, -delta))) return { ok: false, cancelled: true };
+            } else if (delta > 0) {
+              if (!(await stepMany(NEXT_CMD, delta))) return { ok: false, cancelled: true };
+            } else if (safeTotal > 1) {
+              if (safeIdx > 0) {
+                if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+                if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
+              } else {
+                if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
+                if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+              }
+            }
+            rememberTurnCursor(safeIdx);
+          } else if (safeIdx <= stepsFromLatest && safeTotal <= AGY_STEP_CEIL) {
+            // 定位前半段轮次：先多退两步彻底贴紧第 0 轮顶部边界（消除长回复滚出视口时的首步归顶偏移），再正向精准推进 safeIdx 步
+            if (!(await stepMany(PREV_CMD, Math.min(safeTotal + 2, AGY_STEP_CEIL)))) {
               return { ok: false, cancelled: true };
             }
-          }
-          if (safeTotal <= AGY_STEP_CEIL && stepsFromLatest <= AGY_STEP_CEIL) {
+            if (safeIdx > 0 && !(await stepMany(NEXT_CMD, safeIdx))) {
+              return { ok: false, cancelled: true };
+            }
             rememberTurnCursor(safeIdx);
+          } else {
+            // 定位后半段或最新轮次：先扫到末轮，再用一次 `PREV + NEXT` 将末轮锚定在精确的视口顶部不动点（无论此前滚在长回复底部还是中部都零误差），最后回退 stepsFromLatest 步
+            const anchorSweep = Math.min(safeTotal + 2, AGY_STEP_CEIL);
+            if (!(await stepMany(NEXT_CMD, anchorSweep))) {
+              return { ok: false, cancelled: true };
+            }
+            if (safeTotal > 1) {
+              if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+              if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
+            }
+            if (stepsFromLatest > 0) {
+              if (!(await stepMany(PREV_CMD, Math.min(stepsFromLatest, AGY_STEP_CEIL)))) {
+                return { ok: false, cancelled: true };
+              }
+            }
+            if (safeTotal <= AGY_STEP_CEIL && stepsFromLatest <= AGY_STEP_CEIL) {
+              rememberTurnCursor(safeIdx);
+            }
           }
+        } catch {
+          navigatedInPlace = false;
         }
-      } catch {
-        navigatedInPlace = false;
       }
     } else if (harness === "claude") {
       const FOCUS_LAST = "claude-vscode.focusLastMessage";
@@ -1862,7 +1915,7 @@ class WorkspaceBridge {
       const stepClaudeMany = async (cmd, count) => {
         for (let i = 0; i < count; i++) {
           if (!isCurrentJump()) return false;
-          await new Promise((r) => setTimeout(r, 28));
+          await new Promise((r) => setTimeout(r, 24));
           if (!isCurrentJump()) return false;
           await vscode.commands.executeCommand(cmd);
         }
@@ -1872,6 +1925,9 @@ class WorkspaceBridge {
       try {
         let reachedIdx = safeIdx;
         if (stepsFromLatest === 0) {
+          if (!(await stepClaudeMany(NEXT_PROMPT, Math.min(safeTotal + 1, 48)))) {
+            return { ok: false, cancelled: true };
+          }
           await vscode.commands.executeCommand(FOCUS_LAST);
           reachedIdx = safeTotal - 1;
         } else if (hasFreshCursor) {
@@ -1889,10 +1945,27 @@ class WorkspaceBridge {
             }
             reachedIdx = Math.min(safeTotal - 1, prevCursor.idx + actualFwd);
           }
+        } else if ((safeTotal <= 60 || safeIdx <= stepsFromLatest) && safeTotal <= CLAUDE_STEP_CEIL) {
+          // Claude 的 `Xmt` 按视口内 `.header` 像素步进：从顶部 `scrollTop = 0` 正向逐轮推进可 1:1 精确对齐每轮标题，避免底部一屏容纳多条短对话时回退跳步
+          if (!(await stepClaudeMany(PREV_PROMPT, safeTotal + 1))) {
+            return { ok: false, cancelled: true };
+          }
+          if (safeIdx > 0 && !(await stepClaudeMany(NEXT_PROMPT, safeIdx))) {
+            return { ok: false, cancelled: true };
+          }
+          reachedIdx = safeIdx;
+        } else if (safeTotal <= CLAUDE_STEP_CEIL) {
+          if (!(await stepClaudeMany(NEXT_PROMPT, safeTotal + 1))) {
+            return { ok: false, cancelled: true };
+          }
+          if (stepsFromLatest > 0 && !(await stepClaudeMany(PREV_PROMPT, stepsFromLatest))) {
+            return { ok: false, cancelled: true };
+          }
+          reachedIdx = safeIdx;
         } else {
           await vscode.commands.executeCommand(FOCUS_LAST);
           const actualBack = Math.min(stepsFromLatest, CLAUDE_STEP_CEIL);
-          if (!(await stepClaudeMany(PREV_PROMPT, actualBack))) {
+          if (actualBack > 0 && !(await stepClaudeMany(PREV_PROMPT, actualBack))) {
             return { ok: false, cancelled: true };
           }
           reachedIdx = Math.max(0, safeTotal - 1 - actualBack);
@@ -1920,9 +1993,13 @@ class WorkspaceBridge {
     }
 
     const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
+    const codexHint =
+      harness === "codex" && !navigatedInPlace
+        ? " · Hover Codex right scrollbar edge for in-chat jump"
+        : "";
     vscode.window.setStatusBarMessage(
-      `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}`,
-      2800
+      `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}${codexHint}`,
+      3000
     );
     return {
       ok: true,
