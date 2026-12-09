@@ -1814,6 +1814,7 @@ class WorkspaceBridge {
     );
 
     let navigatedInPlace = true;
+    let shortcutHint = "";
 
     if (harness === "antigravity") {
       const PREV_CMD = "antigravity.dynamic.conversationView.jumpToPreviousTurn";
@@ -1988,14 +1989,17 @@ class WorkspaceBridge {
           } catch {}
         }
       } catch {}
-      // Codex 扩展仅开放会话级路由（未开放跨扩展单轮滚动命令），定位最新轮次以外的历史轮次时如实标记 `navigatedInPlace: false`
+      // Codex 官方 VS Code 扩展仅开放会话级路由而未暴露跨扩展单轮滚屏命令（其内部快捷键为 ⌥↑/⌥↓），历史轮次如实返回 `navigatedInPlace: false` 与快捷键提示
       navigatedInPlace = !alreadyOpenInSideChat && stepsFromLatest === 0;
+      if (!navigatedInPlace) {
+        shortcutHint = process.platform === "darwin" ? "⌥↑/⌥↓" : "Alt+↑/↓";
+      }
     }
 
     const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
     const codexHint =
-      harness === "codex" && !navigatedInPlace
-        ? " · Hover Codex right scrollbar edge for in-chat jump"
+      harness === "codex" && !navigatedInPlace && shortcutHint
+        ? ` · Codex chat focused (press ${shortcutHint} to step turns)`
         : "";
     vscode.window.setStatusBarMessage(
       `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}${codexHint}`,
@@ -2004,6 +2008,7 @@ class WorkspaceBridge {
     return {
       ok: true,
       navigatedInPlace,
+      shortcutHint,
       harness,
       sessionId,
       turnIndex: safeIdx,

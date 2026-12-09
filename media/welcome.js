@@ -1356,7 +1356,7 @@
       const list = document.createElement("div");
       list.className = "dock-list";
 
-      for (const p of dock.slice(0, 6)) {
+      for (const p of dock) {
         const row = document.createElement("div");
         row.className =
           "dock-row" +
@@ -1364,7 +1364,7 @@
           (p.runningCount > 0 ? " has-running" : "");
         row.tabIndex = 0;
         row.setAttribute("role", "button");
-        row.dataset.tip = p.path;
+        row.dataset.tip = p.path || p.name;
 
         const vendorIcons = (p.harnesses || [])
           .slice(0, 3)
@@ -1388,7 +1388,7 @@
         const focusThisProject = () => {
           vscode.postMessage({
             type: "focusDashboardProject",
-            projectPath: p.path,
+            projectPath: p.path || (p.id ? `id:${p.id}` : ""),
           });
         };
         row.addEventListener("click", focusThisProject);
@@ -1419,10 +1419,10 @@
       }
 
       body.appendChild(list);
-      if (totalProjects > 6) {
+      if (totalProjects > dock.length) {
         const moreProj = document.createElement("div");
         moreProj.className = "radar-more-note";
-        moreProj.textContent = `+${totalProjects - 6} more`;
+        moreProj.textContent = `+${totalProjects - dock.length} more`;
         body.appendChild(moreProj);
       }
     }

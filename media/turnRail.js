@@ -30,6 +30,8 @@
   let activeSessionTotalTurns = 0;
   let focalTurnIdx = -1;
   let captionTurnIdx = -1;
+  let transientHintText = "";
+  let transientHintTimer = null;
   let collapseRailTimer = null;
   let isScrubbing = false;
   let scrubPointerDown = null; // { pointerId, startY }
@@ -138,10 +140,13 @@
       return;
     }
     setHostUiMode("preview");
-    if (captionTurnIdx !== rec.turn.index) {
+    const renderedSummary = transientHintText
+      ? `${rec.summary} · ${transientHintText}`
+      : rec.summary;
+    if (captionTurnIdx !== rec.turn.index || (hoverTextEl && hoverTextEl.textContent !== renderedSummary)) {
       captionTurnIdx = rec.turn.index;
       if (hoverIdxEl) hoverIdxEl.textContent = `#${rec.turn.turnNumber}`;
-      if (hoverTextEl) hoverTextEl.textContent = rec.summary;
+      if (hoverTextEl) hoverTextEl.textContent = renderedSummary;
     }
     if (hoverCaption.hidden) {
       hoverCaption.hidden = false;
@@ -681,6 +686,15 @@
       activeTurnIdx = turns.length > 0 ? turns[turns.length - 1].index : total - 1;
       for (const rec of nodeRecords) {
         rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
+      }
+      if (msg.shortcutHint) {
+        if (transientHintTimer) clearTimeout(transientHintTimer);
+        transientHintText = `${msg.shortcutHint} in chat`;
+        transientHintTimer = setTimeout(() => {
+          transientHintTimer = null;
+          transientHintText = "";
+          scheduleDockFrame();
+        }, 2400);
       }
       scheduleDockFrame();
     }

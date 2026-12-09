@@ -1233,11 +1233,81 @@ class AntigravityProvider extends BaseProvider {
   }
 
   // 识别右侧 Antigravity Side Chat 当前正在打开的会话：
-  // 结合 `annotations/<id>.pbtxt` 里的 `last_user_view_time` 与 VS Code `state.vscdb` 里 `lastConversationId` 的实际变化来判断，
-  // 既能即时响应切换到较早的旧会话，又不会因为无关的数据库刷盘而跳回错误的会话。
+  // 优先读取当前窗口 `workspaceStorage/state.vscdb` 的 `lastConversationId`（进入 `/c/<id>` 时写入，退回 `/` 开始页或新建空白对话时清空为 `undefined`），
+  // 确保开始页绝不残留旧会话轮次点；无窗口数据库时再回退 `annotations/<id>.pbtxt` 的 `last_user_view_time`。
   detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
     const allowSet = toIdAllowSet(validSessionIds);
     if (!this._lastVscdbConvByDb) this._lastVscdbConvByDb = new Map();
+
+    const extractStoredConversationId = (parsed) => {
+      if (!parsed || typeof parsed !== "object") return "";
+      let lastId = String(parsed.lastConversationId || "").trim();
+      if (!lastId) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k.startsWith("lastConversationId:") && typeof v === "string" && v.trim()) {
+            lastId = v.trim();
+            break;
+          }
+        }
+      }
+      if (!lastId && parsed?.["antigravity-storage"]?.["aux-pane-v2-session"]) {
+        try {
+          const aux = JSON.parse(parsed["antigravity-storage"]["aux-pane-v2-session"]);
+          const panes = aux?.conversationPanes;
+          if (panes && typeof panes === "object") {
+            for (const paneVal of Object.values(panes)) {
+              const cand = String(paneVal?.conversationId || paneVal?.activeConversationId || "").trim();
+              if (cand) {
+                lastId = cand;
+                break;
+              }
+            }
+          }
+        } catch {}
+      }
+      return lastId;
+    };
+
+    if (storageDbPath && fs.existsSync(storageDbPath)) {
+      try {
+        const rows = querySqliteRows(
+          storageDbPath,
+          "SELECT value FROM ItemTable WHERE key = 'google.google-antigravity' LIMIT 1"
+        );
+        if (rows[0]?.value) {
+          const parsed = JSON.parse(rows[0].value);
+          const lastId = extractStoredConversationId(parsed);
+          let dbMtime = fs.statSync(storageDbPath).mtimeMs || 0;
+          const wal = `${storageDbPath}-wal`;
+          if (fs.existsSync(wal)) {
+            dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
+          }
+          const cleanMtime = Math.floor(dbMtime);
+          let prev = this._lastVscdbConvByDb.get(storageDbPath);
+          if (!prev) {
+            prev = { id: lastId, changedAt: cleanMtime };
+            this._lastVscdbConvByDb.set(storageDbPath, prev);
+          } else if (prev.id !== lastId) {
+            prev = { id: lastId, changedAt: Math.max(Date.now(), cleanMtime) };
+            this._lastVscdbConvByDb.set(storageDbPath, prev);
+          }
+
+          if (!lastId || (allowSet && !allowSet.has(lastId))) {
+            return {
+              sessionId: "",
+              focusedAt: prev.changedAt || cleanMtime,
+              isHomeScreen: true,
+            };
+          }
+          const annViewMs = Number(this._readAnnotation(lastId)?.lastUserViewMs || 0);
+          return {
+            sessionId: lastId,
+            focusedAt: Math.max(prev.changedAt || 0, annViewMs, cleanMtime),
+            isHomeScreen: false,
+          };
+        }
+      } catch {}
+    }
 
     let bestId = "";
     let bestAt = 0;
@@ -1278,58 +1348,40 @@ class AntigravityProvider extends BaseProvider {
       bestAt = fallbackAt;
     }
 
-    for (const dbPath of [storageDbPath, globalStorageDbPath]) {
-      if (!dbPath || !fs.existsSync(dbPath)) continue;
+    if (globalStorageDbPath && fs.existsSync(globalStorageDbPath)) {
       try {
         const rows = querySqliteRows(
-          dbPath,
+          globalStorageDbPath,
           "SELECT value FROM ItemTable WHERE key = 'google.google-antigravity' LIMIT 1"
         );
-        if (!rows[0]?.value) continue;
-        const parsed = JSON.parse(rows[0].value);
-        let lastId = String(parsed?.lastConversationId || "").trim();
-        if (!lastId && parsed?.["antigravity-storage"]?.["aux-pane-v2-session"]) {
-          try {
-            const aux = JSON.parse(parsed["antigravity-storage"]["aux-pane-v2-session"]);
-            const panes = aux?.conversationPanes;
-            if (panes && typeof panes === "object") {
-              for (const paneVal of Object.values(panes)) {
-                const cand = String(paneVal?.conversationId || paneVal?.activeConversationId || "").trim();
-                if (cand) {
-                  lastId = cand;
-                  break;
-                }
+        if (rows[0]?.value) {
+          const parsed = JSON.parse(rows[0].value);
+          const lastId = extractStoredConversationId(parsed);
+          if (lastId) {
+            let dbMtime = fs.statSync(globalStorageDbPath).mtimeMs || 0;
+            const wal = `${globalStorageDbPath}-wal`;
+            if (fs.existsSync(wal)) {
+              dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
+            }
+            let prev = this._lastVscdbConvByDb.get(globalStorageDbPath);
+            if (!prev) {
+              this._lastVscdbConvByDb.set(globalStorageDbPath, { id: lastId, changedAt: 0 });
+              if ((!allowSet || allowSet.has(lastId)) && (!bestId || dbMtime > bestAt + 1500)) {
+                bestId = lastId;
+                bestAt = Math.floor(dbMtime);
+              }
+            } else {
+              if (prev.id !== lastId) {
+                prev = { id: lastId, changedAt: Math.max(Date.now(), Math.floor(dbMtime)) };
+                this._lastVscdbConvByDb.set(globalStorageDbPath, prev);
+              }
+              if (prev.changedAt > 0 && (!allowSet || allowSet.has(lastId)) && prev.changedAt >= bestAt) {
+                bestId = lastId;
+                bestAt = prev.changedAt;
               }
             }
-          } catch {}
-        }
-        if (!lastId) continue;
-
-        let dbMtime = fs.statSync(dbPath).mtimeMs || 0;
-        const wal = `${dbPath}-wal`;
-        if (fs.existsSync(wal)) {
-          dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
-        }
-
-        let prev = this._lastVscdbConvByDb.get(dbPath);
-        if (!prev) {
-          this._lastVscdbConvByDb.set(dbPath, { id: lastId, changedAt: 0 });
-          if ((!allowSet || allowSet.has(lastId)) && (!bestId || dbMtime > bestAt + 1500)) {
-            bestId = lastId;
-            bestAt = Math.floor(dbMtime);
-          }
-        } else {
-          if (prev.id !== lastId) {
-            prev = { id: lastId, changedAt: Math.max(Date.now(), Math.floor(dbMtime)) };
-            this._lastVscdbConvByDb.set(dbPath, prev);
-          }
-          if (prev.changedAt > 0 && (!allowSet || allowSet.has(lastId)) && prev.changedAt >= bestAt) {
-            bestId = lastId;
-            bestAt = prev.changedAt;
           }
         }
-        // Workspace state.vscdb takes priority over globalStorage fallback
-        break;
       } catch {}
     }
 

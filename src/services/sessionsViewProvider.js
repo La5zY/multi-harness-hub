@@ -264,6 +264,20 @@ class SessionsViewProvider {
       });
     }
 
+    if (detected?.isHomeScreen) {
+      const recentLeftClick =
+        this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2500;
+      if (!recentLeftClick && this._currentOpenSessionKey.startsWith(`${activeH}:`)) {
+        this._currentOpenSessionKey = "";
+        this._lastObservedSideChatFocus = {
+          key: `${activeH}:`,
+          focusedAt: Number(detected.focusedAt || Date.now()),
+        };
+        return true;
+      }
+      return false;
+    }
+
     if (!detected?.sessionId || !validIds.has(detected.sessionId)) return false;
 
     const detectedKey = `${activeH}:${detected.sessionId}`;

@@ -188,6 +188,7 @@ class LoopbackHtmlServer {
     this._mounts = new Map();
   }
 
+  // 获取本地回环预览服务当前监听的端口号（未启动时为 0）
   get port() {
     return this._port;
   }

@@ -142,7 +142,7 @@ body.is-revealed .turn-dir-rail {
   position: fixed;
   left: 17px;
   top: 0;
-  max-width: min(238px, calc(100vw - 24px));
+  max-width: min(278px, calc(100vw - 22px));
   display: inline-flex;
   align-items: center;
   gap: 5px;

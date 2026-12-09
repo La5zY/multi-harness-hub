@@ -1,7 +1,7 @@
 /**
  * 左侧 Agent Sessions 侧边栏前端脚本：
- * 负责项目分组（All 全局汇总视图 / 单家模型独立视图）、普通对话列表（Conversations）、
- * 行内重命名、右键与 `⋯` 菜单、以及文件/文件夹双向拖拽。
+ * 负责全局跨工作空间互通的项目分组（PROJECTS：在任意模型工作空间均可访问所有 Project 及其下全部跨模型对话与任务）、
+ * 按工作空间筛选的独立对话列表（CONVERSATIONS）、行内重命名、右键与 `⋯` 菜单、以及文件/文件夹双向拖拽。
  */
 (function () {
   "use strict";
@@ -475,11 +475,7 @@
     // 先在前端立即更新项目名与子会话归属名，避免等后端刷新的延迟感
     proj.name = nextName;
     if (proj.harnessNames && typeof proj.harnessNames === "object") {
-      if (state.filterHarness !== "all") {
-        proj.harnessNames[state.filterHarness] = nextName;
-      } else {
-        for (const hk of Object.keys(proj.harnessNames)) proj.harnessNames[hk] = nextName;
-      }
+      for (const hk of Object.keys(proj.harnessNames)) proj.harnessNames[hk] = nextName;
     }
     if (Array.isArray(proj.backingProjects)) {
       for (const bp of proj.backingProjects) bp.name = nextName;
@@ -2807,17 +2803,21 @@
     );
   }
 
-  // 右侧 Side Chat 切换会话时联动更新左栏：若当前处于另一家模型的单模型标签页，直接切到新会话对应的模型标签页，并展开目标项目
+  // 右侧 Side Chat 切换会话时联动更新左栏：展开目标项目；若为独立对话或从右侧主动切模型则同步顶栏工作空间胶囊
   function syncActiveProjectFocus(nextSessionKey, prevSessionKey, opts = {}) {
     const isSideChatSwitch = Boolean(opts.isSideChatSwitch);
     const isInitial = Boolean(opts.isInitial);
     const nextHarness = String(nextSessionKey || "").split(":")[0];
-    if (nextHarness && state.filterHarness !== "all" && state.filterHarness !== nextHarness) {
-      state.filterHarness = nextHarness;
-    }
-
     const nextProjId = findOwningProjectId(nextSessionKey);
     const prevProjId = findOwningProjectId(prevSessionKey);
+    if (
+      nextHarness &&
+      state.filterHarness !== "all" &&
+      state.filterHarness !== nextHarness &&
+      (!nextProjId || isSideChatSwitch)
+    ) {
+      state.filterHarness = nextHarness;
+    }
 
     if (isInitial) {
       for (const p of state.projects) {
@@ -2883,24 +2883,11 @@
   // 全量渲染左侧 Agent Sessions 面板（上方独立 PROJECTS 区 + 下方独立 CONVERSATIONS 区）
   function renderAll() {
     updateChipCountsOnly();
-    const activeSessionHarness = String(state.activeSessionKey || "").split(":")[0];
-    const activeSessionVisibleInFilter =
-      state.filterHarness === "all" || !activeSessionHarness || state.filterHarness === activeSessionHarness;
-    const activeProjectId = activeSessionVisibleInFilter ? findOwningProjectId(state.activeSessionKey) : "";
+    const activeProjectId = findOwningProjectId(state.activeSessionKey);
     const frag = document.createDocumentFragment();
 
-    const realProjects = state.projects.filter((p) => {
-      if (p.isVirtual) return false;
-      // 切到单家模型工作区时，只显示在这家模型下创建的原生 Project 或确有该模型项目会话的 Project，不把别家模型的项目套壳搬过来
-      if (state.filterHarness !== "all") {
-        const hasMatchingSess = (p.sessions || []).some((s) => s.harness === state.filterHarness);
-        const hasNativeProj = (p.backingProjects || []).some(
-          (bp) => bp.harness === state.filterHarness && !String(bp.rawId || "").startsWith("ws:")
-        );
-        if (!hasMatchingSess && !hasNativeProj) return false;
-      }
-      return true;
-    });
+    // PROJECTS 区在任意工作空间下均全局互通：随时可访问其他模型工作空间创建的全部 Project 及其内部所有跨模型对话与任务
+    const realProjects = state.projects.filter((p) => !p.isVirtual);
 
     const baseStandalone = Array.isArray(state.standaloneSessions)
       ? state.standaloneSessions
@@ -2961,10 +2948,7 @@
           (isExpanded ? "" : " collapsed") +
           (isActiveProj ? " is-active-project" : "");
 
-        const displayProjName =
-          state.filterHarness !== "all" && proj.harnessNames && proj.harnessNames[state.filterHarness]
-            ? proj.harnessNames[state.filterHarness]
-            : proj.name;
+        const displayProjName = proj.name;
         const isEditingProj = state.editingProjectId === proj.id;
         const header = document.createElement("div");
         header.className =
@@ -2992,10 +2976,7 @@
         badge.innerHTML = isExpanded ? ICONS.folderOpen : ICONS.folder;
 
         const allProjSessions = proj.sessions || [];
-        const sessions =
-          state.filterHarness === "all"
-            ? allProjSessions
-            : allProjSessions.filter((s) => s.harness === state.filterHarness);
+        const sessions = allProjSessions;
         const projHarnesses = Array.isArray(proj.harnesses) && proj.harnesses.length > 0
           ? proj.harnesses
           : [proj.harness].filter(Boolean);
@@ -3180,8 +3161,8 @@
 
           header.appendChild(nameEl);
 
-          // 仅在全局 All 视图下展示多模型协同徽标；单家模型视图下不再叠放别家模型图标，视觉干脆清爽
-          if (state.filterHarness === "all" && projHarnesses.length > 0) {
+          // 在所有工作空间下均展示该项目涉及的多模型协同徽标，方便随时识别与接力跨模型项目进展
+          if (projHarnesses.length > 0) {
             const hWrap = document.createElement("span");
             hWrap.className = "proj-harnesses";
             for (const hid of projHarnesses) {
@@ -3271,7 +3252,7 @@
 
         if (sessions.length > 0) {
           for (const s of sessions) {
-            bodyWrap.appendChild(createSessionRow(s, false));
+            bodyWrap.appendChild(createSessionRow(s, true));
           }
         } else if (!proj.canOpenFolder) {
           const emp = document.createElement("div");

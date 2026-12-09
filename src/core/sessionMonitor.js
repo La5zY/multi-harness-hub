@@ -1437,23 +1437,27 @@ function buildVisualDashboardSnapshot({
   };
 
   const realProjects = (Array.isArray(gitData?.projects) ? gitData.projects : []).filter(
-    (p) => p && !p.isVirtual && p.path && fs.existsSync(p.path)
+    (p) => p && !p.isVirtual && (!p.path || fs.existsSync(p.path))
   );
   const allSessions = Array.isArray(gitData?.sessions) ? gitData.sessions : [];
 
   const matchBestProject = (seedPath) => {
     if (!seedPath) return null;
+    if (String(seedPath).startsWith("id:")) {
+      const targetId = String(seedPath).slice(3);
+      return realProjects.find((p) => p.id === targetId) || null;
+    }
     const containing = realProjects
-      .filter((p) => isInside(seedPath, p.path))
+      .filter((p) => p.path && isInside(seedPath, p.path))
       .sort((a, b) => b.path.length - a.path.length);
     if (containing[0]) return containing[0];
-    return realProjects.find((p) => isInside(p.path, seedPath)) || null;
+    return realProjects.find((p) => p.path && isInside(p.path, seedPath)) || null;
   };
 
   // 右侧若打开的是独立对话（CONVERSATIONS，不属于任何文件夹项目），绝不用它的启动目录 cwd 反向锁定项目
   const sideProjSeed =
     board?.sideChat && board.sideChat.belongsToRealProject !== false
-      ? board.sideChat.projectPath
+      ? board.sideChat.projectPath || (board.sideChat.projectId ? `id:${board.sideChat.projectId}` : "")
       : "";
 
   const focusedProjObj =
@@ -1463,9 +1467,14 @@ function buildVisualDashboardSnapshot({
     realProjects[0] ||
     null;
 
-  const activeProjPath = normalizePath(
-    focusedProjObj?.path || focusedProjectPath || sideProjSeed || workspacePath || ""
-  );
+  const activeProjPath = focusedProjObj
+    ? normalizePath(focusedProjObj.path || "")
+    : normalizePath(
+        (!String(focusedProjectPath).startsWith("id:") ? focusedProjectPath : "") ||
+          (!String(sideProjSeed).startsWith("id:") ? sideProjSeed : "") ||
+          workspacePath ||
+          ""
+      );
   const activeProjName =
     focusedProjObj?.name || projectNameFromPath(activeProjPath) || "Workspace";
 
@@ -1690,13 +1699,15 @@ function buildVisualDashboardSnapshot({
       : [];
 
   // 3. Global Mac Project Dock (strictly scoped dirty count per project tile, excluding nested child projects!)
-  const projectDock = realProjects.slice(0, 8).map((p) => {
-    const pNorm = normalizePath(p.path);
-    const pChildRoots = realProjects
-      .map((other) => normalizePath(other.path))
-      .filter((oNorm) => oNorm && toCmp(oNorm) !== toCmp(pNorm) && isInside(oNorm, pNorm));
+  const projectDock = realProjects.slice(0, 24).map((p) => {
+    const pNorm = p.path ? normalizePath(p.path) : "";
+    const pChildRoots = pNorm
+      ? realProjects
+          .map((other) => (other.path ? normalizePath(other.path) : ""))
+          .filter((oNorm) => oNorm && toCmp(oNorm) !== toCmp(pNorm) && isInside(oNorm, pNorm))
+      : [];
     let scopedDirty = p.git?.dirtyCount || 0;
-    if (p.git?.repoRoot && (toCmp(p.git.repoRoot) !== toCmp(pNorm) || pChildRoots.length > 0)) {
+    if (pNorm && p.git?.repoRoot && (toCmp(p.git.repoRoot) !== toCmp(pNorm) || pChildRoots.length > 0)) {
       const snap = getRepoGitSnapshot(p.git.repoRoot);
       if (snap?.files) {
         const cmpRoot = toCmp(pNorm);
@@ -1721,7 +1732,7 @@ function buildVisualDashboardSnapshot({
       id: p.id,
       name: p.name,
       path: pNorm,
-      isFocused: toCmp(pNorm) === toCmp(activeProjPath),
+      isFocused: pNorm ? toCmp(pNorm) === toCmp(activeProjPath) : p.id === focusedProjObj?.id,
       branch: p.git?.branch || "",
       dirtyCount: scopedDirty,
       harnesses: Array.isArray(p.harnesses) ? p.harnesses : [],

@@ -956,12 +956,97 @@ class ClaudeProvider extends BaseProvider {
   }
 
   // 实时识别右侧 Claude Code Side Chat 当前活跃会话：
-  // 兼容 Claude Code VS Code 扩展 v2.1+ 在 `state.vscdb`（`Anthropic.claude-code` -> `lastActivationSessionId`，36位UUID+13位毫秒时间戳）中的精准切换记录，
-  // 同时保留 `~/.claude/sessions/<pid>.json` 存活进程描述符与最新 JSONL 修改时间兜底。
-  // Detect active Claude Code Side Chat session via VS Code `state.vscdb` (`lastActivationSessionId`), live `<pid>.json` descriptors, and recent JSONL mtime.
+  // 优先读取窗口级 `state.vscdb` 中的 `sidebarChatSession` 与侧栏 `webviewState.sessionID`（退回开始页或新建空白对话时清空为 `isHomeScreen: true`），
+  // 同时兼容 `lastActivationSessionId` 及无窗口数据库时的 `~/.claude/sessions/<pid>.json` 存活进程描述符兜底。
   detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
     const allowSet = toIdAllowSet(validSessionIds);
     if (!this._lastVscdbClaudeByDb) this._lastVscdbClaudeByDb = new Map();
+
+    if (storageDbPath && fs.existsSync(storageDbPath)) {
+      try {
+        const rows = querySqliteRows(
+          storageDbPath,
+          "SELECT key, value FROM ItemTable WHERE key IN ('Anthropic.claude-code', 'memento/webviewView.claudeVSCodeSidebarSecondary', 'memento/webviewView.claudeVSCodeSidebar')"
+        );
+        let parsedClaude = null;
+        let mementoSid = "";
+        let mementoTs = 0;
+        for (const r of rows) {
+          if (!r?.value) continue;
+          if (r.key === "Anthropic.claude-code") {
+            parsedClaude = JSON.parse(r.value);
+          } else if (
+            r.key === "memento/webviewView.claudeVSCodeSidebarSecondary" ||
+            r.key === "memento/webviewView.claudeVSCodeSidebar"
+          ) {
+            try {
+              const outer = JSON.parse(r.value);
+              const inner =
+                typeof outer?.webviewState === "string"
+                  ? JSON.parse(outer.webviewState)
+                  : outer?.webviewState;
+              if (inner && typeof inner === "object") {
+                if (!mementoSid && typeof inner.sessionID === "string" && inner.sessionID.trim()) {
+                  mementoSid = inner.sessionID.trim();
+                }
+                mementoTs = Math.max(mementoTs, Number(inner.sessionUpdatedAt || 0));
+              }
+            } catch {}
+          }
+        }
+
+        if (parsedClaude || mementoTs > 0 || mementoSid) {
+          let dbMtime = fs.statSync(storageDbPath).mtimeMs || 0;
+          const wal = `${storageDbPath}-wal`;
+          if (fs.existsSync(wal)) {
+            dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
+          }
+          const cleanMtime = Math.floor(dbMtime);
+          const sidebarSid = String(parsedClaude?.sidebarChatSession || mementoSid || "").trim();
+          const isRealExtState = Boolean(
+            mementoTs > 0 ||
+              mementoSid ||
+              (parsedClaude &&
+                ("sidebarChatSession" in parsedClaude ||
+                  "panelTabSessions" in parsedClaude ||
+                  "storedStartupConfig" in parsedClaude ||
+                  "lastCliConfigHome" in parsedClaude))
+          );
+
+          if (sidebarSid) {
+            let prev = this._lastVscdbClaudeByDb.get(storageDbPath);
+            if (!prev) {
+              prev = { id: sidebarSid, changedAt: mementoTs || cleanMtime };
+              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
+            } else if (prev.id !== sidebarSid) {
+              prev = { id: sidebarSid, changedAt: Math.max(Date.now(), mementoTs || 0, cleanMtime) };
+              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
+            }
+            const actTs = Math.max(mementoTs || 0, prev.changedAt || 0, cleanMtime);
+            if (allowSet && !allowSet.has(sidebarSid)) {
+              return { sessionId: "", focusedAt: actTs, isHomeScreen: true };
+            }
+            return { sessionId: sidebarSid, focusedAt: actTs, isHomeScreen: false };
+          }
+
+          if (isRealExtState) {
+            let prev = this._lastVscdbClaudeByDb.get(storageDbPath);
+            if (!prev) {
+              prev = { id: "", changedAt: mementoTs || cleanMtime };
+              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
+            } else if (prev.id !== "") {
+              prev = { id: "", changedAt: Math.max(Date.now(), mementoTs || 0, cleanMtime) };
+              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
+            }
+            return {
+              sessionId: "",
+              focusedAt: Math.max(mementoTs || 0, prev.changedAt || 0, cleanMtime),
+              isHomeScreen: true,
+            };
+          }
+        }
+      } catch {}
+    }
 
     let bestId = "";
     let bestAt = 0;

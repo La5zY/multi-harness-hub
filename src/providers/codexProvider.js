@@ -1677,8 +1677,198 @@ class CodexProvider extends BaseProvider {
 
   // 实时识别右侧 Codex Side Chat 当前打开/聚焦的会话：
   // 结合 `thread-writer-locks/*.lock`、`state_5.sqlite` 的 `recency_at_ms` 活跃度、子代理父链溯源与 VS Code `thread-user-activity-times-v1`
-  // Detect currently open Codex Side Chat thread via `thread-writer-locks`, `threads.recency_at_ms`, and `thread-user-activity-times-v1`
-  detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
+  // 读取并解析当前 VS Code 窗口对应的 `Codex.log` 实时会话流挂载状态：
+  // 精准识别 Codex Side Chat 当前是停留在 `Chats` 开始页（`isHomeScreen: true`）还是正打开着某条具体对话（`active=true`）。
+  _resolveWindowCodexLogState(globalStorageDbPath = "", explicitCodexLogPath = "") {
+    let logPath = String(explicitCodexLogPath || "").trim();
+    if (logPath) {
+      if (!fs.existsSync(logPath)) {
+        return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+      }
+    } else if (globalStorageDbPath) {
+      const codeDir = path.resolve(path.dirname(globalStorageDbPath), "..", "..");
+      const logsRoot = path.join(codeDir, "logs");
+      if (!fs.existsSync(logsRoot)) return null;
+
+      if (
+        !this._cachedWindowExthost ||
+        this._cachedWindowExthost.pid !== process.pid ||
+        this._cachedWindowExthost.logsRoot !== logsRoot ||
+        !this._cachedWindowExthost.dir ||
+        !fs.existsSync(this._cachedWindowExthost.dir)
+      ) {
+        let matchedDir = "";
+        const pidNeedle = `Extension host with pid ${process.pid} started`;
+        try {
+          const sessions = fs
+            .readdirSync(logsRoot)
+            .sort()
+            .reverse()
+            .slice(0, 5);
+          for (const sess of sessions) {
+            const sessDir = path.join(logsRoot, sess);
+            let winNames = [];
+            try {
+              winNames = fs.readdirSync(sessDir).filter((n) => n.startsWith("window"));
+            } catch {
+              continue;
+            }
+            for (const winName of winNames) {
+              const ehDir = path.join(sessDir, winName, "exthost");
+              const ehLog = path.join(ehDir, "exthost.log");
+              if (!fs.existsSync(ehLog)) continue;
+              let fd = -1;
+              try {
+                fd = fs.openSync(ehLog, "r");
+                const buf = Buffer.alloc(2048);
+                const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+                if (buf.subarray(0, bytes).toString("utf8").includes(pidNeedle)) {
+                  matchedDir = ehDir;
+                  break;
+                }
+              } catch {
+              } finally {
+                if (fd >= 0) {
+                  try {
+                    fs.closeSync(fd);
+                  } catch {}
+                }
+              }
+            }
+            if (matchedDir) break;
+          }
+        } catch {}
+        this._cachedWindowExthost = { pid: process.pid, logsRoot, dir: matchedDir };
+      }
+
+      if (!this._cachedWindowExthost.dir) return null;
+      logPath = path.join(this._cachedWindowExthost.dir, "openai.chatgpt", "Codex.log");
+      if (!fs.existsSync(logPath)) {
+        return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+      }
+    } else {
+      return null;
+    }
+
+    let st;
+    try {
+      st = fs.statSync(logPath);
+    } catch {
+      return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+    }
+
+    if (
+      this._cachedCodexLogState &&
+      this._cachedCodexLogState.logPath === logPath &&
+      this._cachedCodexLogState.mtimeMs === st.mtimeMs &&
+      this._cachedCodexLogState.size === st.size
+    ) {
+      return { ...this._cachedCodexLogState.result };
+    }
+
+    let raw = "";
+    try {
+      const maxRead = 4 * 1024 * 1024;
+      if (st.size > maxRead) {
+        const fd = fs.openSync(logPath, "r");
+        try {
+          const buf = Buffer.alloc(maxRead);
+          const bytes = fs.readSync(fd, buf, 0, maxRead, st.size - maxRead);
+          raw = buf.subarray(0, bytes).toString("utf8");
+        } finally {
+          fs.closeSync(fd);
+        }
+      } else {
+        raw = fs.readFileSync(logPath, "utf8");
+      }
+    } catch {
+      return null;
+    }
+
+    const activeMap = new Map();
+    let lastEventAt = 0;
+    for (const line of raw.split(/\r?\n/)) {
+      if (
+        !line.includes("thread_stream_view_activity_changed") &&
+        !line.includes("app_server_restart_recovery_done") &&
+        !line.includes("initialSurface=home") &&
+        !line.includes("Activating Codex extension")
+      ) {
+        continue;
+      }
+      const tsMatch = line.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)/);
+      const lineTs = tsMatch ? Date.parse(`${tsMatch[1]}T${tsMatch[2]}`) || lastEventAt : lastEventAt;
+
+      if (line.includes("Activating Codex extension") || line.includes("initialSurface=home")) {
+        activeMap.clear();
+        if (lineTs > 0) lastEventAt = lineTs;
+      } else if (line.includes("app_server_restart_recovery_done")) {
+        const m = line.match(/\bcurrentConversationId=([^\s]+)/);
+        if (m) {
+          const cid = m[1].trim();
+          if (!cid || cid === "null" || cid === "undefined") {
+            activeMap.clear();
+          } else {
+            activeMap.delete(cid);
+            activeMap.set(cid, lineTs);
+          }
+          if (lineTs > 0) lastEventAt = lineTs;
+        }
+      } else if (line.includes("thread_stream_view_activity_changed")) {
+        const actM = line.match(/\bactive=(true|false)\b/);
+        const cidM = line.match(/\bconversationId=([^\s]+)/);
+        if (actM && cidM) {
+          const cid = cidM[1].trim();
+          if (actM[1] === "true") {
+            activeMap.delete(cid);
+            activeMap.set(cid, lineTs);
+          } else {
+            activeMap.delete(cid);
+          }
+          if (lineTs > 0) lastEventAt = lineTs;
+        }
+      }
+    }
+
+    let result;
+    if (activeMap.size === 0) {
+      result = {
+        sessionId: "",
+        focusedAt: lastEventAt || Math.floor(st.mtimeMs || 0),
+        isHomeScreen: true,
+      };
+    } else {
+      let pickedId = "";
+      let pickedTs = 0;
+      for (const [cid, ts] of activeMap.entries()) {
+        if (!pickedId || ts >= pickedTs) {
+          pickedId = cid;
+          pickedTs = ts;
+        }
+      }
+      result = {
+        sessionId: pickedId,
+        focusedAt: pickedTs || Math.floor(st.mtimeMs || 0),
+        isHomeScreen: false,
+      };
+    }
+
+    this._cachedCodexLogState = {
+      logPath,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      result,
+    };
+    return { ...result };
+  }
+
+  // Detect currently open Codex Side Chat thread via live window `Codex.log` activity stream, falling back to locks/SQLite when headless
+  detectFocusedSession({
+    storageDbPath = "",
+    globalStorageDbPath = "",
+    codexLogPath = "",
+    validSessionIds = null,
+  } = {}) {
     const allowSet = toIdAllowSet(validSessionIds);
 
     const parentMap = new Map();
@@ -1704,6 +1894,30 @@ class CodexProvider extends BaseProvider {
       }
       return cur;
     };
+
+    const liveLogState = this._resolveWindowCodexLogState(globalStorageDbPath, codexLogPath);
+    if (liveLogState) {
+      if (liveLogState.isHomeScreen || !liveLogState.sessionId) {
+        return {
+          sessionId: "",
+          focusedAt: liveLogState.focusedAt || 0,
+          isHomeScreen: true,
+        };
+      }
+      const topId = resolveTopThread(liveLogState.sessionId);
+      if (!topId || (allowSet && !allowSet.has(topId))) {
+        return {
+          sessionId: "",
+          focusedAt: liveLogState.focusedAt || 0,
+          isHomeScreen: true,
+        };
+      }
+      return {
+        sessionId: topId,
+        focusedAt: liveLogState.focusedAt || 0,
+        isHomeScreen: false,
+      };
+    }
 
     let bestId = "";
     let bestAt = 0;

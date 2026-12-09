@@ -146,7 +146,9 @@ class SideChatTurnRailProvider {
         const openKey = vp?.getOpenSessionState?.()?.openSessionKey || "";
         const alreadyOpen = Boolean(
           (liveFocused?.sessionId && liveFocused.sessionId === msg.sessionId) ||
-            (!liveFocused?.sessionId && openKey === `${targetHarness}:${msg.sessionId}`)
+            (!liveFocused?.isHomeScreen &&
+              !liveFocused?.sessionId &&
+              openKey === `${targetHarness}:${msg.sessionId}`)
         );
         const res = await this._bridge.jumpToSideChatTurn(this._registry, {
           harness: targetHarness,
@@ -165,6 +167,7 @@ class SideChatTurnRailProvider {
             sessionId: msg.sessionId,
             jumpReqId: msg.jumpReqId || 0,
             totalTurns: Number(msg.totalTurns) || 1,
+            shortcutHint: res.shortcutHint || "",
           });
         }
         break;
@@ -209,10 +212,25 @@ class SideChatTurnRailProvider {
       openHit = harnessSessions.find((s) => s.id === sid) || null;
     }
 
+    const withinLeftClickGrace = Boolean(
+      openHit && selectedAt > 0 && Date.now() - selectedAt < 2500
+    );
+
+    // 当右侧处于开始页、会话列表页或新建空白对话页时，除左栏刚点击打开对话的 2.5s 过渡窗口外一律返回 null 彻底隐藏追踪节点轨
+    if (detected?.isHomeScreen) {
+      if (
+        withinLeftClickGrace &&
+        (!detected.focusedAt || selectedAt >= Number(detected.focusedAt))
+      ) {
+        return openHit;
+      }
+      return null;
+    }
+
     if (
       openHit &&
-      (!detectedHit ||
-        Date.now() - selectedAt < 2500 ||
+      (withinLeftClickGrace ||
+        (!detectedHit && selectedAt > 0) ||
         (selectedAt > 0 && selectedAt >= Number(detected?.focusedAt || 0)))
     ) {
       return openHit;
@@ -231,16 +249,8 @@ class SideChatTurnRailProvider {
       }
       return detectedHit;
     }
-    if (openHit) {
-      return openHit;
-    }
 
-    return (
-      harnessSessions.find((s) => s.activityState === "running") ||
-      harnessSessions.find((s) => s.activityState === "needs_you") ||
-      harnessSessions[0] ||
-      null
-    );
+    return null;
   }
 
   // 重新提取当前焦点会话的轮次大纲；仅当轮次数量或最新提问/回复内容发生变化时才向前端发消息

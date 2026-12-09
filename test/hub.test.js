@@ -5506,6 +5506,222 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
   }
 });
 
+test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cross-Workspace Project Access", async () => {
+  const Module = require("node:module");
+  const { DatabaseSync } = require("node:sqlite");
+  const { AntigravityProvider } = require("../src/providers/antigravityProvider");
+  const { CodexProvider } = require("../src/providers/codexProvider");
+  const { ClaudeProvider } = require("../src/providers/claudeProvider");
+  const { buildVisualDashboardSnapshot } = require("../src/core/sessionMonitor");
+  const { resolveTurnRailTitle } = require("../src/core/turnOutline");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-home-rail-proj-"));
+  const origLoad = Module._load;
+  try {
+    // 1. Codex: `Codex.log` tracks Home screen -> Open thread -> Back to Home screen in real time
+    const cdx = new CodexProvider();
+    cdx._rootDir = path.join(tmp, "codex");
+    cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
+    fs.mkdirSync(cdx._rootDir, { recursive: true });
+    const codexLog = path.join(tmp, "Codex.log");
+    fs.writeFileSync(
+      codexLog,
+      [
+        "2026-12-10 02:23:09.853 [info] app_server_restart_recovery_done currentConversationId=null hostId=local",
+        "2026-12-10 02:23:09.896 [info] client.performance.span hostType=extension initialSurface=home",
+      ].join("\n") + "\n"
+    );
+    const cdxAtBoot = cdx.detectFocusedSession({
+      codexLogPath: codexLog,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(cdxAtBoot.sessionId, "");
+    assert.equal(cdxAtBoot.isHomeScreen, true, "Codex Start screen at boot must report isHomeScreen=true");
+
+    fs.appendFileSync(
+      codexLog,
+      "2026-12-10 02:23:26.868 [info] [extension-app-server-manager] thread_stream_view_activity_changed active=true conversationId=01a25b4e-7f06-7b81-8a49-365acd2a5b42\n"
+    );
+    const cdxOpened = cdx.detectFocusedSession({
+      codexLogPath: codexLog,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(cdxOpened.sessionId, "01a25b4e-7f06-7b81-8a49-365acd2a5b42");
+    assert.equal(cdxOpened.isHomeScreen, false);
+
+    fs.appendFileSync(
+      codexLog,
+      "2026-12-10 02:24:10.120 [info] [extension-app-server-manager] thread_stream_view_activity_changed active=false conversationId=01a25b4e-7f06-7b81-8a49-365acd2a5b42\n"
+    );
+    const cdxBackHome = cdx.detectFocusedSession({
+      codexLogPath: codexLog,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(cdxBackHome.sessionId, "");
+    assert.equal(cdxBackHome.isHomeScreen, true, "Returning to Codex Chats Start screen must report isHomeScreen=true");
+
+    // 2. Antigravity: clearing `lastConversationId` on `"/"` Start screen hides rail even when `.pbtxt` exists
+    const wsDbPath = path.join(tmp, "ws-state.vscdb");
+    const wsDb = new DatabaseSync(wsDbPath);
+    wsDb.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);");
+
+    const agy = new AntigravityProvider();
+    agy._annotationsDir = path.join(tmp, "agy-ann");
+    fs.mkdirSync(agy._annotationsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agy._annotationsDir, "agy-1.pbtxt"),
+      'title:"Old Chat" last_user_view_time:{seconds:1796800000 nanos:0}\n'
+    );
+    wsDb
+      .prepare("INSERT OR REPLACE INTO ItemTable VALUES (?, ?)")
+      .run("google.google-antigravity", JSON.stringify({ lastConversationId: "agy-1" }));
+    assert.equal(
+      agy.detectFocusedSession({ storageDbPath: wsDbPath, validSessionIds: ["agy-1"] }).sessionId,
+      "agy-1"
+    );
+    wsDb
+      .prepare("INSERT OR REPLACE INTO ItemTable VALUES (?, ?)")
+      .run("google.google-antigravity", JSON.stringify({ "jetski.contentSnapshots": {} }));
+    const agyHome = agy.detectFocusedSession({ storageDbPath: wsDbPath, validSessionIds: ["agy-1"] });
+    assert.equal(agyHome.sessionId, "");
+    assert.equal(agyHome.isHomeScreen, true, "Antigravity Start/New-Chat screen must report isHomeScreen=true");
+
+    // 3. Claude Code: `sidebarChatSession` active vs cleared on Start/New-Chat screen
+    const cld = new ClaudeProvider();
+    wsDb
+      .prepare("INSERT OR REPLACE INTO ItemTable VALUES (?, ?)")
+      .run(
+        "Anthropic.claude-code",
+        JSON.stringify({
+          sidebarChatSession: "cld-1",
+          panelTabSessions: [],
+          storedStartupConfig: { savedAt: 1796800000000 },
+        })
+      );
+    const cldOpen = cld.detectFocusedSession({ storageDbPath: wsDbPath, validSessionIds: ["cld-1"] });
+    assert.equal(cldOpen.sessionId, "cld-1");
+    assert.equal(cldOpen.isHomeScreen, false);
+
+    wsDb
+      .prepare("INSERT OR REPLACE INTO ItemTable VALUES (?, ?)")
+      .run(
+        "Anthropic.claude-code",
+        JSON.stringify({
+          lastActivationSessionId: "b56123b0-5e35-4433-a0e1-cd3911e746781796840482346",
+          panelTabSessions: [],
+          storedStartupConfig: { savedAt: 1796800000000 },
+        })
+      );
+    const cldHome = cld.detectFocusedSession({ storageDbPath: wsDbPath, validSessionIds: ["cld-1"] });
+    assert.equal(cldHome.sessionId, "");
+    assert.equal(cldHome.isHomeScreen, true, "Claude Start/New-Chat screen must report isHomeScreen=true");
+    wsDb.close();
+
+    // 4. `SideChatTurnRailProvider._resolveTargetSession` never falls back to historical sessions on Start screen
+    Module._load = function (req, parent, isMain) {
+      if (req === "vscode") {
+        return {
+          workspace: { workspaceFolders: [], getConfiguration: () => ({ get: (_k, d) => d }) },
+          window: { onDidCloseTerminal: () => ({ dispose() {} }), setStatusBarMessage: () => {} },
+          Uri: { joinPath: (...parts) => parts.join("/"), parse: (s) => ({ scheme: "file", fsPath: s }) },
+          commands: { executeCommand: async () => {} },
+          extensions: { getExtension: () => null },
+        };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
+
+    let mockDetected = { sessionId: "", focusedAt: Date.now(), isHomeScreen: true };
+    const rail = new SideChatTurnRailProvider({
+      harnessId: "codex",
+      extensionUri: "/ext",
+      registry: { detectFocusedSession: () => mockDetected },
+      bridge: { invalidateTurnCursor() {} },
+      getViewProvider: () => ({
+        getOpenSessionState: () => ({
+          openSessionKey: "codex:s1",
+          selectedAt: Date.now() - 10000,
+        }),
+      }),
+    });
+    const sampleSessions = [
+      { id: "s1", harness: "codex", activityState: "running" },
+      { id: "s2", harness: "codex", activityState: "" },
+    ];
+    assert.equal(
+      rail._resolveTargetSession(sampleSessions),
+      null,
+      "Turn Rail must resolve to null on Start screen even if stale openSessionKey or running session exists"
+    );
+    assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
+
+    mockDetected = { sessionId: "", focusedAt: 0, isHomeScreen: false };
+    const railNoOpen = new SideChatTurnRailProvider({
+      harnessId: "codex",
+      extensionUri: "/ext",
+      registry: { detectFocusedSession: () => mockDetected },
+      bridge: { invalidateTurnCursor() {} },
+      getViewProvider: () => ({
+        getOpenSessionState: () => ({ openSessionKey: "", selectedAt: 0 }),
+      }),
+    });
+    assert.equal(
+      railNoOpen._resolveTargetSession(sampleSessions),
+      null,
+      "Turn Rail must never invent harnessSessions[0] when no conversation is open"
+    );
+
+    // 5. Global Cross-Workspace Projects & All Cross-Model Project Conversations/Tasks Accessible Everywhere
+    const rootDir = path.join(__dirname, "..");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+    assert.ok(
+      webviewJs.includes("const realProjects = state.projects.filter((p) => !p.isVirtual);"),
+      "PROJECTS section must be globally accessible across all workspace tabs without hiding other models' projects"
+    );
+    assert.ok(
+      webviewJs.includes("const sessions = allProjSessions;"),
+      "Expanding any Project in any workspace tab must display all cross-model conversations/tasks inside that Project"
+    );
+    assert.ok(
+      webviewJs.includes("bodyWrap.appendChild(createSessionRow(s, true));"),
+      "Project session rows must always display their model label for cross-workspace clarity"
+    );
+    assert.ok(
+      webviewJs.includes("(s) => state.filterHarness === \"all\" || s.harness === state.filterHarness"),
+      "Standalone CONVERSATIONS outside any Project must still filter by the selected workspace tab"
+    );
+
+    const dashSnap = buildVisualDashboardSnapshot({
+      gitData: {
+        projects: [
+          {
+            id: "proj:name:frontier info",
+            name: "Frontier Info",
+            path: "",
+            isVirtual: false,
+            harnesses: ["codex"],
+            sessions: [{ id: "c1", harness: "codex", title: "Paper Digest", belongsToRealProject: true }],
+          },
+        ],
+        sessions: [],
+      },
+      focusedProjectPath: "id:proj:name:frontier info",
+      workspacePath: rootDir,
+      baseHome: tmp,
+    });
+    assert.equal(dashSnap.focusedProject.name, "Frontier Info");
+    assert.equal(dashSnap.focusedProject.path, "", "Folderless project must not borrow unrelated workspacePath Git radar");
+    assert.equal(dashSnap.projectDock.length, 1);
+    assert.equal(dashSnap.projectDock[0].isFocused, true);
+  } finally {
+    Module._load = origLoad;
+    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {
