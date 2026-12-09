@@ -5560,6 +5560,97 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
     assert.equal(cdxBackHome.sessionId, "");
     assert.equal(cdxBackHome.isHomeScreen, true, "Returning to Codex Chats Start screen must report isHomeScreen=true");
 
+    // 1b. Codex: skips empty CLI `code --install-extension` log dirs, matches reloaded PID past byte 2048 of `exthost.log`, and detects Back-to-Home via `logs_2.sqlite`
+    const fakeCodeDir = path.join(tmp, "CodeApp");
+    const fakeGlobalDb = path.join(fakeCodeDir, "User", "globalStorage", "state.vscdb");
+    const fakeLogsRoot = path.join(fakeCodeDir, "logs");
+    fs.mkdirSync(path.dirname(fakeGlobalDb), { recursive: true });
+    fs.writeFileSync(fakeGlobalDb, "");
+    const guiExthostDir = path.join(fakeLogsRoot, "20261210T022121", "window1", "exthost");
+    fs.mkdirSync(path.join(guiExthostDir, "openai.chatgpt"), { recursive: true });
+    for (let i = 1; i <= 8; i++) {
+      fs.mkdirSync(path.join(fakeLogsRoot, `20261210T02495${i}`), { recursive: true });
+    }
+    const paddingNoise = "2026-12-10 02:21:24.000 [info] Extension activation trace line...\n".repeat(120);
+    fs.writeFileSync(
+      path.join(guiExthostDir, "exthost.log"),
+      "2026-12-10 02:21:23.424 [info] Extension host with pid 11111 started\n" +
+        paddingNoise +
+        "2026-12-10 02:57:34.902 [info] Extension host with pid 93366 started\n"
+    );
+    const reloadedCodexLog = path.join(guiExthostDir, "openai.chatgpt", "Codex.log");
+    fs.writeFileSync(
+      reloadedCodexLog,
+      [
+        "2026-12-10 02:21:25.388 [info] Activating Codex extension",
+        "2026-12-10 02:23:26.868 [info] [extension-app-server-manager] thread_stream_view_activity_changed active=true conversationId=01a25b4e-7f06-7b81-8a49-365acd2a5b42",
+        "2026-12-10 02:57:36.713 [info] Activating Codex extension",
+        "2026-12-10 02:57:36.714 [info] [CodexMcpConnection] Spawning codex app-server",
+        "2026-12-10 02:57:41.949 [info] app_server_restart_recovery_done currentConversationId=null hostId=local",
+        "2026-12-10 02:57:41.977 [info] client.performance.span hostType=extension initialSurface=home",
+      ].join("\n") + "\n"
+    );
+    const cdxReloadedHome = cdx.detectFocusedSession({
+      globalStorageDbPath: fakeGlobalDb,
+      extHostPid: 93366,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(cdxReloadedHome.sessionId, "");
+    assert.equal(
+      cdxReloadedHome.isHomeScreen,
+      true,
+      "Reloaded window past byte 2048 of exthost.log with 8 empty CLI log folders must still resolve Home screen"
+    );
+
+    const spawnTsSec = Math.floor(Date.parse("2026-12-10T02:57:36.714") / 1000);
+    const openTsMs = Date.parse("2026-12-10T02:58:00.000");
+    fs.appendFileSync(
+      reloadedCodexLog,
+      "2026-12-10 02:58:00.000 [info] [extension-app-server-manager] thread_stream_view_activity_changed active=true conversationId=01a25b4e-7f06-7b81-8a49-365acd2a5b42\n"
+    );
+    const logsDb = new DatabaseSync(path.join(cdx._rootDir, "logs_2.sqlite"));
+    logsDb.exec(
+      "CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ts_nanos INTEGER, process_uuid TEXT, feedback_log_body TEXT);"
+    );
+    logsDb
+      .prepare("INSERT INTO logs (ts, ts_nanos, process_uuid, feedback_log_body) VALUES (?, ?, ?, ?)")
+      .run(
+        spawnTsSec + 1,
+        0,
+        "pid:93418:test-uuid",
+        'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:1")'
+      );
+    const backSec = Math.floor((openTsMs + 3000) / 1000);
+    logsDb
+      .prepare("INSERT INTO logs (ts, ts_nanos, process_uuid, feedback_log_body) VALUES (?, ?, ?, ?)")
+      .run(
+        backSec,
+        100000000,
+        "pid:93418:test-uuid",
+        'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:26")'
+      );
+    logsDb
+      .prepare("INSERT INTO logs (ts, ts_nanos, process_uuid, feedback_log_body) VALUES (?, ?, ?, ?)")
+      .run(
+        backSec,
+        102000000,
+        "pid:93418:test-uuid",
+        'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:27")'
+      );
+    logsDb.close();
+
+    const cdxInstantBack = cdx.detectFocusedSession({
+      globalStorageDbPath: fakeGlobalDb,
+      extHostPid: 93366,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(cdxInstantBack.sessionId, "");
+    assert.equal(
+      cdxInstantBack.isHomeScreen,
+      true,
+      "Clicking Back to Codex Chats Home screen must immediately flip isHomeScreen=true via logs_2.sqlite without waiting 900s"
+    );
+
     // 2. Antigravity: clearing `lastConversationId` on `"/"` Start screen hides rail even when `.pbtxt` exists
     const wsDbPath = path.join(tmp, "ws-state.vscdb");
     const wsDb = new DatabaseSync(wsDbPath);

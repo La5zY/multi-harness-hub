@@ -105,7 +105,7 @@
         {
           "type": "webview",
           "id": "harnessHub.sideTurnRail.antigravity",
-          "name": "Side Turn Rail",
+          "name": "Side Turn Rail Empty",
           "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasAntigravityExt",
           "visibility": "visible"
         }
@@ -114,7 +114,7 @@
         {
           "type": "webview",
           "id": "harnessHub.sideTurnRail.codex",
-          "name": "Side Turn Rail",
+          "name": "Side Turn Rail Empty",
           "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasCodexExt",
           "visibility": "visible"
         }
@@ -123,7 +123,7 @@
         {
           "type": "webview",
           "id": "harnessHub.sideTurnRail.claude",
-          "name": "Side Turn Rail",
+          "name": "Side Turn Rail Empty",
           "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasClaudeExt",
           "visibility": "visible"
         }

@@ -1573,6 +1573,9 @@ class SessionsViewProvider {
       globalStorageDbPath: this._globalStorageDbPath,
       validSessionIds: null,
     });
+    if (detected?.isHomeScreen) {
+      return Boolean(this._currentOpenSessionKey.startsWith(`${activeH}:`));
+    }
     if (!detected?.sessionId) return false;
     const detectedKey = `${activeH}:${detected.sessionId}`;
     const focusedAt = Number(detected.focusedAt || 0);
