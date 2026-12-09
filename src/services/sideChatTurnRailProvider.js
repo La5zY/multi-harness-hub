@@ -108,22 +108,10 @@ class SideChatTurnRailProvider {
         break;
 
       case "setRailUiState": {
-        const m = msg.mode === "preview" ? "preview" : msg.mode === "rail" ? "rail" : "sensor";
-        this._railUiMode = m;
+        this._railUiMode = msg.mode === "rail" ? "rail" : "sensor";
         this._applyViewTitle();
         break;
       }
-
-      case "setPreviewExpanded":
-        this._railUiMode = msg.expanded ? "preview" : "sensor";
-        this._applyViewTitle();
-        break;
-
-      case "openFile":
-        if (msg.filePath) {
-          await this._bridge.openCodeFile(msg.filePath);
-        }
-        break;
 
       case "attachDroppedFiles": {
         const filePaths = [];
@@ -145,8 +133,6 @@ class SideChatTurnRailProvider {
       }
 
       case "jumpToSessionTurn":
-        this._railUiMode = "sensor";
-        this._applyViewTitle();
         await this._bridge.jumpToSideChatTurn(this._registry, {
           harness: msg.harness || this._harness,
           sessionId: msg.sessionId,
@@ -156,9 +142,6 @@ class SideChatTurnRailProvider {
           turnNumber: Number(msg.turnNumber) || 1,
           totalTurns: Number(msg.totalTurns) || 1,
           prompt: msg.prompt || "",
-          response: msg.response || "",
-          files: Array.isArray(msg.files) ? msg.files : [],
-          peekSnapshot: Boolean(msg.peekSnapshot),
         });
         break;
 

@@ -1,6 +1,6 @@
 /**
- * 右侧 Side Chat（Antigravity · Codex · Claude Code）左边界移入自动悬浮对话轮次目录辅助条 HTML 模板。
- * 平时隐藏于 Side Chat 左侧边界内侧透明感应带，鼠标移至 Side Chat 左边界时自动丝滑悬浮滑出（`• | • | ... ⦿`）。
+ * 右侧 Side Chat（Antigravity · Codex · Claude Code）左侧内边距移入自动显隐对话轮次微缩追踪轨 HTML 模板。
+ * 无任何遮挡聊天的悬浮预览卡与 Peek 按钮；平时隐形，鼠标移入左边缘浮现微缩 Apple Dock 波浪点阵，点击圆点直接原地跳转。
  */
 "use strict";
 
@@ -17,15 +17,14 @@ function buildTurnRailHtml(webview, extensionUri, harnessId) {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Turn Rail</title>
+  <title>Side Turn Rail</title>
   <link rel="stylesheet" href="${cssUri}" />
 </head>
 <body data-harness="${safeHarness}">
   <div class="rail-stage" id="railStage">
-    <nav class="turn-dir-rail" id="turnRailNav" hidden aria-label="Conversation Turn Directory"></nav>
-    <div class="turn-dir-popover" id="turnRailPopover" hidden></div>
+    <nav class="turn-dir-rail" id="turnRailNav" hidden aria-label="Conversation Turn Rail"></nav>
   </div>
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>

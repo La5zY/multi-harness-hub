@@ -630,13 +630,9 @@ async function showTurnDirectoryPalette({
     return null;
   }
 
-  const btnPeek = {
-    iconPath: new vscode.ThemeIcon("open-preview"),
-    tooltip: "Peek Full Turn Snapshot in Reader Mode",
-  };
   const qp = vscode.window.createQuickPick();
   qp.title = `Side Chat Turn Directory · ${registry.getLabel(targetSession.harness)} · ${targetSession.title} (${outline.totalTurns} turns)`;
-  qp.placeholder = "Select a turn to jump in Side Chat (or click the preview icon to peek full prompt & response)…";
+  qp.placeholder = "Select a turn to jump directly inside Side Chat…";
   qp.matchOnDescription = true;
   qp.matchOnDetail = true;
 
@@ -652,7 +648,6 @@ async function showTurnDirectoryPalette({
             ? "Latest turn"
             : "",
       detail: t.response || undefined,
-      buttons: [btnPeek],
       turn: t,
     }));
   qp.items = items;
@@ -665,25 +660,6 @@ async function showTurnDirectoryPalette({
       qp.dispose();
       resolve(val);
     };
-
-    qp.onDidTriggerItemButton(async (ev) => {
-      const t = ev.item?.turn;
-      if (!t) return;
-      finish(t);
-      await bridge.jumpToSideChatTurn(registry, {
-        harness: targetSession.harness,
-        sessionId: targetSession.id,
-        sessionTitle: targetSession.title,
-        projectPath: targetSession.projectPath || "",
-        turnIndex: t.index,
-        turnNumber: t.turnNumber,
-        totalTurns: outline.totalTurns,
-        prompt: t.prompt,
-        response: t.response,
-        files: t.files,
-        peekSnapshot: true,
-      });
-    });
 
     qp.onDidAccept(async () => {
       const t = qp.selectedItems[0]?.turn;
@@ -698,9 +674,6 @@ async function showTurnDirectoryPalette({
         turnNumber: t.turnNumber,
         totalTurns: outline.totalTurns,
         prompt: t.prompt,
-        response: t.response,
-        files: t.files,
-        peekSnapshot: false,
       });
     });
 

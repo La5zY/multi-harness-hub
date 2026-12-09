@@ -4999,36 +4999,44 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
     assert.equal(resolveTurnRailTitle(5, "sensor"), "Side Turn Rail Sensor");
     assert.equal(resolveTurnRailTitle(5, "rail"), "Side Turn Rail Active");
-    assert.equal(resolveTurnRailTitle(5, "preview"), "Side Turn Rail Preview");
 
     const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
     const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
     const turnRailTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "turnRailTemplate.js"), "utf8");
     const turnRailCss = fs.readFileSync(path.join(rootDir, "media", "turnRail.css"), "utf8");
     const turnRailJs = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
+    const bridgeJs = fs.readFileSync(path.join(rootDir, "src", "services", "workspaceBridge.js"), "utf8");
+    const hudJs = fs.readFileSync(path.join(rootDir, "src", "services", "hudAndSearch.js"), "utf8");
     assert.ok(
       !welcomeTpl.includes('id="sideChatTurnRail"') && !webviewTpl.includes('id="turnDirectoryRail"'),
       "Turn Rail must NOT mount inside Left Agent Sessions sidebar or Center Nexus template"
     );
     assert.ok(
-      turnRailTpl.includes('id="turnRailNav"') && turnRailTpl.includes('id="turnRailPopover"'),
-      "turnRailTemplate.js must define #turnRailNav and #turnRailPopover"
+      turnRailTpl.includes('id="turnRailNav"') &&
+        !turnRailTpl.includes("turnRailPopover") &&
+        !turnRailCss.includes("turn-dir-popover") &&
+        !turnRailJs.includes("Peek ↗") &&
+        !turnRailJs.includes("peekSnapshot") &&
+        !bridgeJs.includes("sidechat-turn-snapshot.md") &&
+        !hudJs.includes("peekSnapshot"),
+      "Turn Rail & Jump bridge must contain ZERO popover card, ZERO Peek button, and ZERO center-pane snapshot opening"
     );
     assert.ok(
       turnRailCss.includes("background: transparent !important;") &&
         turnRailCss.includes("border: none !important;") &&
         turnRailCss.includes("box-shadow: none !important;") &&
+        turnRailCss.includes("width: 2.4px;") &&
         turnRailCss.includes("opacity: 0;") &&
-        turnRailCss.includes("transform: translateX(-4px);") &&
-        turnRailCss.includes("body.is-revealed .turn-dir-rail") &&
-        turnRailCss.includes("left: 24px;") &&
-        turnRailCss.includes(".turn-dir-popover::before"),
-      "turnRail.css must render Codex-style naked dots/ticks (no pill background/border/shadow), stay invisible at rest, auto-reveal on hover, and bridge popover hover gap"
+        turnRailCss.includes("body.is-revealed .turn-dir-rail"),
+      "turnRail.css must render compact 2.4px micro-dots at rest with zero pill background/border/shadow"
     );
     assert.ok(
-      turnRailJs.includes("Math.abs(ev.clientY - scrubPointerDown.startY) <= 4") &&
+      turnRailJs.includes("sampleCompactTurns") &&
+        turnRailJs.includes("applyDockWaveFrame") &&
+        turnRailJs.includes("WAVE_RADIUS_PX") &&
+        turnRailJs.includes("Math.abs(ev.clientY - scrubPointerDown.startY) <= 4") &&
         turnRailJs.includes("relPath: fname"),
-      "turnRail.js must preserve single-click before pointer-capture scrubbing and include relPath on file drops"
+      "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, direct click-to-jump, and file drop forwarding"
     );
     assert.ok(
       glassCss.includes(VIBRANCY_TURN_RAIL_MARKER) &&
@@ -5036,7 +5044,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         glassCss.includes("width: 18px !important;") &&
         glassCss.includes("display: none !important;") &&
         glassCss.includes('aria-label*="Turn Rail Active" i]') &&
-        glassCss.includes('aria-label*="Turn Rail Preview" i]') &&
         glassCss.includes(".monaco-workbench:has(.monaco-sash.active) .webview-overlay-content"),
       "themes/glass.css must stamp hub-side-turn-rail-v2, hide all Side Chat pane headers/dividers, float Turn Rail in Side Chat left gutter, and preserve sash resize"
     );

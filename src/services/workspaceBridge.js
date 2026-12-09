@@ -52,7 +52,6 @@ const {
   GLOBAL_MARKDOWN_READER_SETTINGS,
   classifyFileOpenMode,
 } = require("../core/htmlPreviewServer");
-const { extractSingleTurnFullSnapshot } = require("../core/turnOutline");
 
 const GIT_DIFF_SCHEME = "harness-hub-git";
 
@@ -1708,12 +1707,11 @@ class WorkspaceBridge {
     return { ok: true, count: resolvedPaths.length, harness, paths: resolvedPaths, via: "clipboard" };
   }
 
-  // 从对话目录辅助条（`• | • | ... ⦿`）或 `⌥⌘T` 轮次速跳面板精准定位到右侧 Side Chat 指定轮次：
-  // 1) Claude Code (`Anthropic.claude-code`)：调用官方内置 `claude-vscode.focusLastMessage` + `claude-vscode.previousPrompt` 步进滚动至目标轮次；
-  // 2) Antigravity (`google.google-antigravity`)：打开目标对话，若定位历史轮次则唤起会话内查找栏；
-  // 3) Codex (`openai.chatgpt`)：路由并聚焦目标本地线程；
-  // 4) 若开启 `peekSnapshot`（点击悬浮卡片上的 `Peek` 或按住 Alt 点击圆点），同步在主栏阅读模式打开该轮完整问答与改动文件快照（写入系统临时目录，零污染 Git）。
-  // Jump active Right Side Chat to a specific conversation turn (`#1 .. #N`), with optional transient Markdown Reader snapshot peek
+  // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地定位到指定对话轮次（绝不在中央看板打开任何 Peek 快照文档）：
+  // 1) Claude Code (`Anthropic.claude-code`)：调用官方内置 `claude-vscode.focusLastMessage` + `claude-vscode.previousPrompt` 快速步进滚动至目标轮次；
+  // 2) Antigravity (`google.google-antigravity`)：聚焦目标会话，历史轮次通过会话内查找定位（若支持动态粘贴则自动填入并无感还原用户剪贴板）；
+  // 3) Codex (`openai.chatgpt`)：原地聚焦目标本地线程。
+  // Jump active Right Side Chat directly to a specific conversation turn (`#1 .. #N`) in-place without opening any center-pane preview document
   async jumpToSideChatTurn(
     registry,
     {
@@ -1725,9 +1723,6 @@ class WorkspaceBridge {
       turnNumber = 1,
       totalTurns = 1,
       prompt = "",
-      response = "",
-      files = [],
-      peekSnapshot = false,
     } = {}
   ) {
     if (!harness || !sessionId) return { ok: false, error: "Missing harness or sessionId" };
@@ -1745,66 +1740,34 @@ class WorkspaceBridge {
     if (harness === "claude") {
       try {
         await vscode.commands.executeCommand("claude-vscode.focusLastMessage");
-        const maxSteps = Math.min(stepsFromLatest, 60);
+        const maxSteps = Math.min(stepsFromLatest, 80);
         for (let i = 0; i < maxSteps; i++) {
-          await new Promise((r) => setTimeout(r, 16));
+          await new Promise((r) => setTimeout(r, 10));
           await vscode.commands.executeCommand("claude-vscode.previousPrompt");
         }
       } catch {}
-    } else if (harness === "antigravity" && stepsFromLatest > 0 && !peekSnapshot) {
+    } else if (harness === "antigravity" && stepsFromLatest > 0) {
+      const cleanQuery = String(prompt || "").replace(/\s+/g, " ").trim().slice(0, 32);
       try {
-        await vscode.commands.executeCommand(
-          "antigravity.dynamic.conversationView.findInConversation"
-        );
-      } catch {}
-    }
-
-    const shouldOpenSnapshot = Boolean(peekSnapshot || (harness === "codex" && stepsFromLatest > 0));
-    if (shouldOpenSnapshot) {
-      try {
-        let fullPrompt = prompt;
-        let fullResp = response;
-        try {
-          const snap = registry.loadAll ? registry.loadAll(readHubConfig()) : null;
-          const liveSess = snap?.sessions?.find((s) => s.harness === harness && s.id === sessionId);
-          const fullTurn = liveSess ? extractSingleTurnFullSnapshot(liveSess, safeIdx) : null;
-          if (fullTurn?.prompt) fullPrompt = fullTurn.prompt;
-          if (fullTurn?.response) fullResp = fullTurn.response;
-        } catch {}
-
-        const sideDir = path.join(os.tmpdir(), "multi-harness-hub-side");
-        fs.mkdirSync(sideDir, { recursive: true });
-        const snapPath = path.join(sideDir, "sidechat-turn-snapshot.md");
-        const label = registry.getLabel ? registry.getLabel(harness) : harness;
-        const lines = [
-          `# Turn #${safeNum} / ${safeTotal} · ${sessionTitle || label}`,
-          "",
-          `> **Agent**: \`${label}\` · **Session**: \`${sessionId}\``,
-          "",
-          "### User Prompt",
-          fullPrompt || "*(No prompt text captured)*",
-          "",
-        ];
-        if (fullResp) {
-          lines.push("### Assistant Response", fullResp, "");
+        if (!this._agyDynamicCmdSet) {
+          const cmds = await vscode.commands.getCommands(true);
+          this._agyDynamicCmdSet = new Set(cmds.filter((c) => c.startsWith("antigravity.")));
         }
-        if (Array.isArray(files) && files.length > 0) {
-          lines.push("### Touched Files");
-          for (const fp of files) {
-            lines.push(`- [${path.basename(fp)}](file://${encodeURI(String(fp).replace(/\\/g, "/"))})`);
-          }
-          lines.push("");
-        }
-        fs.writeFileSync(snapPath, lines.join("\n"), "utf8");
-        try {
+        if (cleanQuery && this._agyDynamicCmdSet.has("antigravity.dynamic.paste")) {
+          const prevClip = await vscode.env.clipboard.readText();
+          await vscode.env.clipboard.writeText(cleanQuery);
           await vscode.commands.executeCommand(
-            "vscode.openWith",
-            vscode.Uri.file(snapPath),
-            MARKDOWN_PREVIEW_VIEW_TYPE,
-            { viewColumn: vscode.ViewColumn.One, preserveFocus: true, preview: true }
+            "antigravity.dynamic.conversationView.findInConversation"
           );
-        } catch {
-          await this.openCodeFile(snapPath);
+          await new Promise((r) => setTimeout(r, 35));
+          await vscode.commands.executeCommand("antigravity.dynamic.paste");
+          setTimeout(() => {
+            Promise.resolve(vscode.env.clipboard.writeText(prevClip)).catch(() => {});
+          }, 120);
+        } else if (cleanQuery) {
+          await vscode.commands.executeCommand(
+            "antigravity.dynamic.conversationView.findInConversation"
+          );
         }
       } catch {}
     }
@@ -1812,7 +1775,7 @@ class WorkspaceBridge {
     const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
     vscode.window.setStatusBarMessage(
       `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}`,
-      3600
+      2800
     );
     return { ok: true, harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
   }
