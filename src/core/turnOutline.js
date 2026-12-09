@@ -600,9 +600,17 @@ function extractSingleTurnFullSnapshot(session, turnIndex, { baseHome = HOME } =
   return null;
 }
 
+function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
+  if (turnCount <= 0) return "Side Turn Rail Empty";
+  if (uiMode === "preview") return "Side Turn Rail Preview";
+  if (uiMode === "rail") return "Side Turn Rail Active";
+  return "Side Turn Rail Sensor";
+}
+
 module.exports = {
   cleanPromptText,
   cleanResponseText,
   extractSessionTurnOutline,
   extractSingleTurnFullSnapshot,
+  resolveTurnRailTitle,
 };

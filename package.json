@@ -53,9 +53,9 @@
   "activationEvents": [
     "onStartupFinished",
     "onView:harnessHub.sessionsView",
-    "onView:harnessHub.turnRail.antigravity",
-    "onView:harnessHub.turnRail.codex",
-    "onView:harnessHub.turnRail.claude"
+    "onView:harnessHub.sideTurnRail.antigravity",
+    "onView:harnessHub.sideTurnRail.codex",
+    "onView:harnessHub.sideTurnRail.claude"
   ],
   "main": "./src/extension.js",
   "bin": {
@@ -99,8 +99,8 @@
       "antigravity-sidebar": [
         {
           "type": "webview",
-          "id": "harnessHub.turnRail.antigravity",
-          "name": "Turn Rail",
+          "id": "harnessHub.sideTurnRail.antigravity",
+          "name": "Side Turn Rail",
           "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasAntigravityExt",
           "visibility": "visible"
         }
@@ -108,8 +108,8 @@
       "codexSecondaryViewContainer": [
         {
           "type": "webview",
-          "id": "harnessHub.turnRail.codex",
-          "name": "Turn Rail",
+          "id": "harnessHub.sideTurnRail.codex",
+          "name": "Side Turn Rail",
           "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasCodexExt",
           "visibility": "visible"
         }
@@ -117,8 +117,8 @@
       "claude-sidebar-secondary": [
         {
           "type": "webview",
-          "id": "harnessHub.turnRail.claude",
-          "name": "Turn Rail",
+          "id": "harnessHub.sideTurnRail.claude",
+          "name": "Side Turn Rail",
           "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasClaudeExt",
           "visibility": "visible"
         }

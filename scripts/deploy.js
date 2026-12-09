@@ -21,6 +21,7 @@ const { execFileSync } = require("node:child_process");
 const { findBinary } = require("../src/core/process");
 const { ProviderRegistry } = require("../src/providers/registry");
 const {
+  VIBRANCY_TURN_RAIL_MARKER,
   discoverMcpCatalog,
   syncMcpServers,
   ensureSharedGlobalRulesFile,
@@ -28,6 +29,7 @@ const {
   ensureMcpToolGuidanceInHarnesses,
   ensureNativeThinkingEnabled,
   writeReloadSignal,
+  recordVibrancyTurnRailStamp,
 } = require("../src/core/mcpSync");
 const {
   HTML_BROWSER_VIEW_TYPE,
@@ -662,11 +664,13 @@ async function main() {
         }
       }
 
-      // 若 VS Code `out/main.js` 已注入 Vibrancy 运行时且可写，直接把最新 `glass.css` 热刷新进 `global.vscode_vibrancy_plugin.imports.css`，实现单次 Reload Window 即刻生效（无需二次重启）
-      // Directly hot-sync updated `glass.css` into `out/main.js` Vibrancy payload when writable so a single Window Reload applies CSS updates immediately
+      // 若 VS Code `out/main.js` 已注入 Vibrancy 运行时且可写，直接把最新 `glass.css` 同步进 `global.vscode_vibrancy_plugin.imports.css`，
+      // 并记录 `hub-side-turn-rail-v2` 标记时间戳（若为首次注入悬浮轨 CSS 则引导一次完整 Electron 重启，彻底杜绝未加载 CSS 前渲染出独立折叠栏目）
+      let newlyPatchedTurnRailCss = false;
       if (perm.appBundleWritable && perm.mainJsPath && fs.existsSync(perm.mainJsPath) && cssTargets.length > 0) {
         try {
           const mainRaw = fs.readFileSync(perm.mainJsPath, "utf8");
+          const hadMarkerBefore = mainRaw.includes(VIBRANCY_TURN_RAIL_MARKER);
           const marker = "global.vscode_vibrancy_plugin = ";
           const endMarker = "; try{ import(";
           const mStart = mainRaw.indexOf(marker);
@@ -679,14 +683,23 @@ async function main() {
                 combinedCss += `<style>${fs.readFileSync(cssFp, "utf8")}</style>`;
               }
             }
-            if (combinedCss && pluginObj?.imports && pluginObj.imports.css !== combinedCss) {
-              pluginObj.imports.css = combinedCss;
-              const updatedMain =
-                mainRaw.slice(0, mStart + marker.length) +
-                JSON.stringify(pluginObj) +
-                mainRaw.slice(mEnd);
-              fs.writeFileSync(perm.mainJsPath, updatedMain, "utf8");
-              log("OK", `Refreshed Vibrancy CSS bundle in ${path.basename(perm.mainJsPath)} (single-reload ready)`);
+            if (combinedCss && pluginObj?.imports) {
+              if (pluginObj.imports.css !== combinedCss) {
+                pluginObj.imports.css = combinedCss;
+                const updatedMain =
+                  mainRaw.slice(0, mStart + marker.length) +
+                  JSON.stringify(pluginObj) +
+                  mainRaw.slice(mEnd);
+                fs.writeFileSync(perm.mainJsPath, updatedMain, "utf8");
+                log("OK", `Refreshed Vibrancy CSS bundle in ${path.basename(perm.mainJsPath)}`);
+              }
+              if (combinedCss.includes(VIBRANCY_TURN_RAIL_MARKER)) {
+                const stampRes = recordVibrancyTurnRailStamp({
+                  hadMarkerBefore,
+                  baseHome: HOME,
+                });
+                newlyPatchedTurnRailCss = Boolean(stampRes.newlyPatched);
+              }
             }
           }
         } catch {}
@@ -694,6 +707,9 @@ async function main() {
 
       fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
       log("OK", `Updated ${ide.name} settings (launchMode="${opts.mode}")`);
+      if (newlyPatchedTurnRailCss) {
+        log("Notice", `Side Chat Turn Rail CSS (${VIBRANCY_TURN_RAIL_MARKER}) was newly written to Electron main.js — click VS Code's [Restart] button (or Cmd+Q & reopen once) to activate.`);
+      }
     }
 
     // 所有扩展安装、思维链、MCP 与 settings.json 全部落盘后，向正在运行的 IDE 发送重载信号以自动弹出「Reload Window」提示框

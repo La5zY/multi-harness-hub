@@ -7,18 +7,11 @@
 
 const vscode = require("vscode");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
-const { extractSessionTurnOutline } = require("../core/turnOutline");
+const { extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveEffectiveWorkspaceStateDb,
 } = require("./workspaceBridge");
-
-function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
-  if (turnCount <= 0) return "Turn Rail Empty";
-  if (uiMode === "preview") return "Turn Rail Preview";
-  if (uiMode === "rail") return "Turn Rail Active";
-  return "Turn Rail Sensor";
-}
 
 class SideChatTurnRailProvider {
   constructor({
@@ -86,6 +79,13 @@ class SideChatTurnRailProvider {
       })
     );
 
+    this._applyViewTitle();
+    if (!webviewView.visible) {
+      try {
+        webviewView.show(true);
+      } catch {}
+    }
+    this.refresh(true);
     if (webviewView.visible) {
       this._startPolling();
     }

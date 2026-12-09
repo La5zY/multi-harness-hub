@@ -25,6 +25,7 @@ const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const { normalizePath } = require("./core/types");
 const {
+  VIBRANCY_TURN_RAIL_MARKER,
   resolveConfigPaths,
   syncGlobalRulesToHarnesses,
   ensureMcpToolGuidanceInHarnesses,
@@ -32,6 +33,10 @@ const {
   registerBuiltinHubMcpServer,
   readReloadSignal,
   readInstalledExtensionStamp,
+  recordVibrancyTurnRailStamp,
+  readVibrancyTurnRailStamp,
+  getProcessStartTimeMs,
+  evaluateVibrancyTurnRailLiveState,
 } = require("./core/mcpSync");
 
 // 监听插件覆盖重装（同版本号 `--force` VSIX 安装）与 CLI 部署信号（~/.multi-harness-hub/reload-signal.json）：
@@ -266,7 +271,65 @@ function activate(context) {
     }
   };
 
-  let cachedMainJsCheck = { mtimeMs: -1, active: false };
+  const TITLEBAR_RESTART_SENTINEL_KEY = "harnessHub.titleBarRestartSentinel";
+  const healStrandedTitleBarRestartToggle = async () => {
+    try {
+      const pending = context.globalState.get(TITLEBAR_RESTART_SENTINEL_KEY);
+      if (!pending || typeof pending !== "object") return;
+      const winCfg = vscode.workspace.getConfiguration("window");
+      const orig = pending.value === null ? undefined : pending.value;
+      await winCfg.update("titleBarStyle", orig, vscode.ConfigurationTarget.Global);
+      await context.globalState.update(TITLEBAR_RESTART_SENTINEL_KEY, undefined);
+    } catch {}
+  };
+  healStrandedTitleBarRestartToggle();
+
+  let restartToggleInFlight = false;
+  const triggerNativeElectronRestartPromptOnce = async (patchKey) => {
+    if (!patchKey || restartToggleInFlight) return;
+    if (readHubConfig().autoPromptReload === false) return;
+    const promptedKey = String(
+      context.globalState.get("harnessHub.vibrancyElectronRestartPromptedKey", "") || ""
+    );
+    if (promptedKey === String(patchKey)) return;
+    restartToggleInFlight = true;
+    try {
+      await context.globalState.update(
+        "harnessHub.vibrancyElectronRestartPromptedKey",
+        String(patchKey)
+      );
+      const winCfg = vscode.workspace.getConfiguration("window");
+      const pending = context.globalState.get(TITLEBAR_RESTART_SENTINEL_KEY);
+      let original;
+      if (pending && typeof pending === "object") {
+        original = pending.value === null ? undefined : pending.value;
+      } else {
+        original = winCfg.inspect("titleBarStyle")?.globalValue;
+        await context.globalState.update(TITLEBAR_RESTART_SENTINEL_KEY, {
+          value: original === undefined ? null : original,
+        });
+      }
+      const effective = original !== undefined ? original : winCfg.get("titleBarStyle");
+      const flipped = effective === "native" ? "custom" : "native";
+      try {
+        await winCfg.update("titleBarStyle", flipped, vscode.ConfigurationTarget.Global);
+        await winCfg.update("titleBarStyle", original, vscode.ConfigurationTarget.Global);
+        await context.globalState.update(TITLEBAR_RESTART_SENTINEL_KEY, undefined);
+      } catch {
+        try {
+          await winCfg.update("titleBarStyle", original, vscode.ConfigurationTarget.Global);
+          await context.globalState.update(TITLEBAR_RESTART_SENTINEL_KEY, undefined);
+        } catch {}
+      }
+    } catch {
+    } finally {
+      restartToggleInFlight = false;
+    }
+  };
+
+  const electronRootPid = Number(process.env.VSCODE_PID) || 0;
+  const electronBootMs = getProcessStartTimeMs(electronRootPid);
+  let cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
   const syncSideChatTurnRailContexts = () => {
     const hasAgy = Boolean(vscode.extensions.getExtension("google.google-antigravity"));
     const hasCodex = Boolean(vscode.extensions.getExtension("openai.chatgpt"));
@@ -279,13 +342,24 @@ function activate(context) {
       if (vibExt && mainJsPath && fs.existsSync(mainJsPath)) {
         const mtimeMs = Math.floor(fs.statSync(mainJsPath).mtimeMs || 0);
         if (mtimeMs !== cachedMainJsCheck.mtimeMs) {
-          const mainTxt = fs.readFileSync(mainJsPath, "utf8");
           cachedMainJsCheck = {
             mtimeMs,
-            active: mainTxt.includes("VSCODE-VIBRANCY-START") && mainTxt.includes("Turn Rail"),
+            mainTxt: fs.readFileSync(mainJsPath, "utf8"),
           };
         }
-        vibrancyActive = cachedMainJsCheck.active;
+        const stamp = readVibrancyTurnRailStamp();
+        const liveState = evaluateVibrancyTurnRailLiveState({
+          mainJsText: cachedMainJsCheck.mainTxt,
+          mainJsMtimeMs: mtimeMs,
+          electronPid: electronRootPid,
+          electronBootMs,
+          stamp,
+        });
+        vibrancyActive = liveState.liveInMemory;
+        if (liveState.needsElectronRestart) {
+          const patchKey = `${stamp?.marker || VIBRANCY_TURN_RAIL_MARKER}:${stamp?.patchedAtMs || mtimeMs}:${electronRootPid}`;
+          triggerNativeElectronRestartPromptOnce(patchKey).catch(() => {});
+        }
       }
     } catch {}
     Promise.resolve(
@@ -503,7 +577,17 @@ function activate(context) {
           }
         }
         if (interactiveInstall) {
+          const hadMarkerBefore = Boolean(
+            mainJsPath &&
+              fs.existsSync(mainJsPath) &&
+              fs.readFileSync(mainJsPath, "utf8").includes(VIBRANCY_TURN_RAIL_MARKER)
+          );
           await vscode.commands.executeCommand("extension.updateVibrancy");
+          recordVibrancyTurnRailStamp({
+            hadMarkerBefore,
+            patchedDuringPid: electronRootPid,
+          });
+          cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
           syncSideChatTurnRailContexts();
         }
       } else if (!context.globalState.get("harnessHub.glassOnboardingPrompted", false)) {
@@ -559,9 +643,10 @@ function activate(context) {
           mainTxt.includes('src*=\\"multi-harness-hub\\" i]') ||
           mainTxt.includes('src*="multi-harness-hub" i]')) &&
         mainTxt.includes("monaco-pane-drop-overlay") &&
-        mainTxt.includes("Turn Rail") &&
+        mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER) &&
         !mainTxt.includes(".explorer-viewlet") &&
         !mainTxt.includes("split-view-container:has(.pane-header");
+      const hadMarkerBefore = mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
       const themeOutOfSync =
         hasVibrancy &&
         desiredTheme &&
@@ -577,6 +662,11 @@ function activate(context) {
       if ((needsVibrancyRestore || glassCssUpgraded) && attemptKey !== lastAttemptKey) {
         Promise.resolve(vscode.commands.executeCommand("extension.updateVibrancy"))
           .then(() => {
+            recordVibrancyTurnRailStamp({
+              hadMarkerBefore,
+              patchedDuringPid: hadMarkerBefore ? 0 : electronRootPid,
+            });
+            cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
             syncSideChatTurnRailContexts();
             Promise.resolve(
               context.globalState.update("harnessHub.vibrancySyncKey", attemptKey)
@@ -771,7 +861,7 @@ function activate(context) {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     ...turnRails.map((rail) =>
-      vscode.window.registerWebviewViewProvider(`harnessHub.turnRail.${rail._harness}`, rail, {
+      vscode.window.registerWebviewViewProvider(`harnessHub.sideTurnRail.${rail._harness}`, rail, {
         webviewOptions: { retainContextWhenHidden: true },
       })
     ),

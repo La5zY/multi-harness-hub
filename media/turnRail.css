@@ -1,7 +1,7 @@
 /**
- * 右侧 Side Chat 左边界移入自动悬浮对话轮次目录辅助条样式（适配 Liquid Glass Dark & Liquid Glass Light）
- * - 平时完全隐形于 Side Chat 左侧边界 12px 透明感应带（零视觉干扰、不挡分割线拖拽、不挡滚动条与输入框）；
- * - 鼠标移至 Side Chat 左边界时，磨砂胶囊目录条（`• | • | ... ⦿`）自左向右丝滑悬浮弹出，悬停圆点向右展开轮次预览卡。
+ * 右侧 Side Chat 左侧内边距移入自动显隐对话轮次追踪点样式（1:1 复刻 Codex 极简裸点 `• | • | ... ⦿` 风格，适配 Liquid Glass Dark & Light）：
+ * - 无任何背景胶囊框、边框或阴影，仅保留纯净无底色悬浮圆点、细竖分割线与当前轮次空心靶环 `⦿`；
+ * - 平时完全隐形于 Side Chat 左侧 18px 透明边缘（opacity: 0），鼠标移过去自动浮现，鼠标移走自动隐藏。
  */
 html,
 body {
@@ -33,8 +33,8 @@ body {
 }
 
 .turn-dir-rail {
-  width: 22px;
-  max-height: calc(100% - 12px);
+  width: 18px;
+  max-height: calc(100% - 8px);
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -42,20 +42,20 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding: 7px 0;
-  margin-left: 1px;
-  border-radius: 999px;
-  background: rgba(24, 28, 36, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  padding: 4px 0;
+  margin: 0;
+  border-radius: 0;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
   flex-shrink: 0;
   box-sizing: border-box;
   opacity: 0;
-  transform: translateX(-8px);
+  transform: translateX(-4px);
   pointer-events: none;
   transition:
-    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 165ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 125ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 135ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 body.is-revealed .turn-dir-rail {
@@ -64,19 +64,13 @@ body.is-revealed .turn-dir-rail {
   pointer-events: auto;
 }
 
-:is(body.vscode-light, body.vscode-high-contrast-light) .turn-dir-rail {
-  background: rgba(247, 250, 255, 0.92);
-  border-color: rgba(84, 108, 162, 0.2);
-  box-shadow: 0 8px 20px rgba(24, 38, 68, 0.15);
-}
-
 .turn-dir-rail::-webkit-scrollbar {
   display: none;
 }
 
 .tdr-node {
-  width: 20px;
-  height: 14px;
+  width: 18px;
+  height: 16px;
   padding: 0;
   margin: 0;
   border: none;
@@ -90,67 +84,67 @@ body.is-revealed .turn-dir-rail {
 }
 
 .tdr-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: rgba(172, 182, 198, 0.68);
+  background: rgba(156, 163, 175, 0.76);
   position: relative;
-  transition: transform 110ms ease, background-color 110ms ease, box-shadow 110ms ease;
+  transition: transform 110ms ease, background-color 110ms ease;
 }
 
 .tdr-node:hover .tdr-dot,
 .tdr-node.is-preview .tdr-dot {
-  background: #ecf2ff;
-  transform: scale(1.28);
+  background: #eef2fa;
+  transform: scale(1.22);
 }
 
 .tdr-node.is-active .tdr-dot {
-  width: 11px;
-  height: 11px;
-  background: #d8e0ee;
+  width: 13px;
+  height: 13px;
+  background: #c8ced8;
   transform: none;
-  box-shadow: 0 0 8px rgba(255, 255, 255, 0.26);
+  box-shadow: none;
 }
 
 .tdr-node.is-active .tdr-dot::after {
   content: "";
   position: absolute;
-  inset: 3.5px;
+  inset: 4.25px;
   border-radius: 50%;
-  background: #1a1e26;
+  background: #1b1e24;
 }
 
 .tdr-tick {
   width: 1px;
-  height: 10px;
+  height: 12px;
   flex-shrink: 0;
-  background: rgba(164, 176, 194, 0.3);
-  margin: 1px 0;
+  background: rgba(156, 163, 175, 0.28);
+  margin: 3px 0;
 }
 
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-dot {
-  background: rgba(86, 104, 138, 0.56);
+  background: rgba(88, 104, 136, 0.62);
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-node:hover .tdr-dot,
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-node.is-preview .tdr-dot {
-  background: #3352b8;
+  background: #2e4db5;
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-node.is-active .tdr-dot {
-  background: #253a76;
-  box-shadow: 0 0 7px rgba(46, 74, 160, 0.25);
+  background: #273d7a;
+  box-shadow: none;
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-node.is-active .tdr-dot::after {
-  background: #f4f7fc;
+  background: #f3f6fc;
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-tick {
-  background: rgba(86, 104, 138, 0.28);
+  background: rgba(88, 104, 136, 0.26);
 }
 
 .turn-dir-popover {
   position: fixed;
-  left: 28px;
+  left: 24px;
   right: 6px;
-  max-width: 276px;
+  max-width: 274px;
   margin-right: auto;
   z-index: 20;
   padding: 8.5px 10.5px;

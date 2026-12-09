@@ -6,7 +6,10 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const { HOME } = require("./types");
+
+const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
 
 function resolveConfigPaths(baseHome = HOME) {
   return {
@@ -19,6 +22,7 @@ function resolveConfigPaths(baseHome = HOME) {
     sharedRules: path.join(baseHome, ".multi-harness-hub", "AGENTS.md"),
     hubStateDir: path.join(baseHome, ".multi-harness-hub"),
     reloadSignal: path.join(baseHome, ".multi-harness-hub", "reload-signal.json"),
+    vibrancyCssStamp: path.join(baseHome, ".multi-harness-hub", "vibrancy-css-stamp.json"),
   };
 }
 
@@ -878,7 +882,134 @@ function readInstalledExtensionStamp(extensionPath, extensionsJsonPath = "") {
   return parts.join("|");
 }
 
+// 记录 `out/main.js` 首次写入当前版本 `hub-side-turn-rail-v2` 悬浮轨 CSS 的精确时间戳与宿主 PID：
+// 若 `out/main.js` 原本已包含同版本标记，则保留原时间戳，避免后续日常无变更部署重复要求重启 Electron 主进程。
+function recordVibrancyTurnRailStamp({
+  hadMarkerBefore = false,
+  patchedDuringPid = 0,
+  nowMs = Date.now(),
+  baseHome = HOME,
+} = {}) {
+  try {
+    const { hubStateDir, vibrancyCssStamp } = resolveConfigPaths(baseHome);
+    fs.mkdirSync(hubStateDir, { recursive: true });
+    const prev = readVibrancyTurnRailStamp(baseHome);
+    if (
+      hadMarkerBefore &&
+      prev &&
+      prev.marker === VIBRANCY_TURN_RAIL_MARKER &&
+      prev.patchedAtMs > 0
+    ) {
+      return { ok: true, stamp: prev, newlyPatched: false };
+    }
+    const stamp = {
+      marker: VIBRANCY_TURN_RAIL_MARKER,
+      patchedAtMs: Number(nowMs) || Date.now(),
+      patchedDuringPid: Number(patchedDuringPid) || 0,
+    };
+    const tmpPath = `${vibrancyCssStamp}.tmp.${process.pid}.${stamp.patchedAtMs}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(stamp, null, 2) + "\n", "utf8");
+    fs.renameSync(tmpPath, vibrancyCssStamp);
+    return { ok: true, stamp, newlyPatched: true };
+  } catch (err) {
+    return { ok: false, stamp: null, newlyPatched: false, error: err?.message || String(err) };
+  }
+}
+
+function readVibrancyTurnRailStamp(baseHome = HOME) {
+  const { vibrancyCssStamp } = resolveConfigPaths(baseHome);
+  const doc = readJsonObjectSafe(vibrancyCssStamp);
+  if (!doc || typeof doc.marker !== "string") return null;
+  return {
+    marker: doc.marker.trim(),
+    patchedAtMs: Number(doc.patchedAtMs) || 0,
+    patchedDuringPid: Number(doc.patchedDuringPid) || 0,
+  };
+}
+
+// 读取当前 VS Code Electron 主进程（`process.env.VSCODE_PID`）的真实启动时间戳（毫秒）：
+// 为什么必须校验主进程启动时间：`Developer: Reload Window` 只重载渲染窗口，不会重新执行 `out/main.js` 里的 `global.vscode_vibrancy_plugin`；
+// 只有当 Electron 主进程在 `out/main.js` 写入 `hub-side-turn-rail-v2` 之后启动，内存里的 CSS 才真正包含悬浮轨覆盖规则。
+function getProcessStartTimeMs(pid) {
+  const numPid = Number(pid) || 0;
+  if (numPid <= 0) return 0;
+  if (process.platform !== "win32") {
+    try {
+      const out = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(numPid)], {
+        encoding: "utf8",
+        timeout: 800,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, LC_ALL: "C", LANG: "C" },
+      }).trim();
+      const parsed = Date.parse(out);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } catch {}
+    try {
+      const out = execFileSync("/bin/ps", ["-o", "etimes=", "-p", String(numPid)], {
+        encoding: "utf8",
+        timeout: 800,
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      const sec = Number(out);
+      if (Number.isFinite(sec) && sec >= 0) return Date.now() - sec * 1000;
+    } catch {}
+    return 0;
+  }
+  try {
+    const out = execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `[DateTimeOffset](Get-Process -Id ${numPid}).StartTime.ToUniversalTime() | ForEach-Object { $_.ToUnixTimeMilliseconds() }`,
+      ],
+      { encoding: "utf8", timeout: 1200, stdio: ["ignore", "pipe", "ignore"] }
+    ).trim();
+    const parsed = Number(out);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  } catch {}
+  return 0;
+}
+
+function evaluateVibrancyTurnRailLiveState({
+  mainJsText = "",
+  mainJsMtimeMs = 0,
+  electronPid = 0,
+  electronBootMs = 0,
+  stamp = null,
+} = {}) {
+  const hasOnDisk = Boolean(
+    mainJsText.includes("VSCODE-VIBRANCY-START") &&
+      mainJsText.includes(VIBRANCY_TURN_RAIL_MARKER)
+  );
+  if (!hasOnDisk) {
+    return { hasOnDisk: false, liveInMemory: false, needsElectronRestart: false };
+  }
+
+  if (stamp && stamp.marker === VIBRANCY_TURN_RAIL_MARKER) {
+    if (
+      electronPid > 0 &&
+      stamp.patchedDuringPid > 0 &&
+      electronPid === stamp.patchedDuringPid
+    ) {
+      return { hasOnDisk: true, liveInMemory: false, needsElectronRestart: true };
+    }
+    if (electronBootMs > 0 && stamp.patchedAtMs > 0) {
+      const live = electronBootMs >= stamp.patchedAtMs - 2000;
+      return { hasOnDisk: true, liveInMemory: live, needsElectronRestart: !live };
+    }
+    return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
+  }
+
+  if (electronBootMs > 0 && mainJsMtimeMs > 0 && electronBootMs < mainJsMtimeMs - 2000) {
+    return { hasOnDisk: true, liveInMemory: false, needsElectronRestart: true };
+  }
+  return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
+}
+
 module.exports = {
+  VIBRANCY_TURN_RAIL_MARKER,
   resolveConfigPaths,
   isVendorInternalMcpServer,
   parseCodexMcpToml,
@@ -894,4 +1025,8 @@ module.exports = {
   writeReloadSignal,
   readReloadSignal,
   readInstalledExtensionStamp,
+  recordVibrancyTurnRailStamp,
+  readVibrancyTurnRailStamp,
+  getProcessStartTimeMs,
+  evaluateVibrancyTurnRailLiveState,
 };

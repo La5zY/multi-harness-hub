@@ -94,20 +94,24 @@
     railPopover.style.top = `${Math.round(top)}px`;
   }
 
-  function hidePopoverSoon(delay = 130) {
+  function hidePopoverSoon(delay = 95) {
     if (hidePopoverTimer) clearTimeout(hidePopoverTimer);
     hidePopoverTimer = setTimeout(() => {
       hidePopoverTimer = null;
       if (isScrubbing) return;
+      const stillOverPop = Boolean(
+        railPopover && !railPopover.hidden && railPopover.matches?.(":hover")
+      );
+      if (stillOverPop) return;
       clearPreviewMarkers();
       if (railPopover) railPopover.hidden = true;
-      if (lastPointerX > 28) {
+      const stillOverRail = Boolean(railNav?.matches?.(":hover"));
+      const stillOverGutter = Boolean(railStage?.matches?.(":hover")) && lastPointerX <= 20;
+      if (!stillOverRail && !stillOverGutter) {
         document.body.classList.remove("is-revealed");
         setHostUiMode("sensor");
-      } else if (document.body.classList.contains("is-revealed")) {
-        setHostUiMode("rail");
       } else {
-        setHostUiMode("sensor");
+        setHostUiMode("rail");
       }
     }, delay);
   }
@@ -291,12 +295,14 @@
   }
 
   if (railStage) {
-    railStage.addEventListener("pointerenter", () => {
+    railStage.addEventListener("pointerenter", (ev) => {
+      lastPointerX = ev.clientX;
       revealRail();
     });
-    railStage.addEventListener("pointerleave", () => {
+    railStage.addEventListener("pointerleave", (ev) => {
+      lastPointerX = ev.clientX;
       if (!isScrubbing) {
-        scheduleCollapseAll(120);
+        scheduleCollapseAll(85);
       }
     });
     railStage.addEventListener("pointerdown", (ev) => {
@@ -307,7 +313,8 @@
   }
 
   if (railPopover) {
-    railPopover.addEventListener("pointerenter", () => {
+    railPopover.addEventListener("pointerenter", (ev) => {
+      lastPointerX = ev.clientX;
       if (hidePopoverTimer) {
         clearTimeout(hidePopoverTimer);
         hidePopoverTimer = null;
@@ -319,17 +326,20 @@
       document.body.classList.add("is-revealed");
       setHostUiMode("preview");
     });
-    railPopover.addEventListener("pointerleave", () => {
-      if (!isScrubbing) hidePopoverSoon(125);
+    railPopover.addEventListener("pointerleave", (ev) => {
+      lastPointerX = ev.clientX;
+      if (!isScrubbing) hidePopoverSoon(95);
     });
   }
 
   if (railNav) {
-    railNav.addEventListener("pointerenter", () => {
+    railNav.addEventListener("pointerenter", (ev) => {
+      lastPointerX = ev.clientX;
       revealRail();
     });
-    railNav.addEventListener("pointerleave", () => {
-      if (!isScrubbing) hidePopoverSoon(135);
+    railNav.addEventListener("pointerleave", (ev) => {
+      lastPointerX = ev.clientX;
+      if (!isScrubbing) hidePopoverSoon(95);
     });
     railNav.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
@@ -395,10 +405,10 @@
     lastPointerX = ev.clientX;
     if (isScrubbing) return;
     if (hostMode === "preview") {
-      const overRail = ev.clientX <= 28 || Boolean(ev.target?.closest?.(".turn-dir-rail"));
+      const overRail = ev.clientX <= 22 || Boolean(ev.target?.closest?.(".turn-dir-rail"));
       const overPop = Boolean(ev.target?.closest?.(".turn-dir-popover"));
       if (!overRail && !overPop && !hidePopoverTimer) {
-        hidePopoverSoon(130);
+        hidePopoverSoon(90);
       }
     }
   });

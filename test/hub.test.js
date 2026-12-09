@@ -4977,10 +4977,17 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(cldOutline.turns[0].files[0], "/repo/auth.js");
     assert.equal(cldOutline.turns[1].prompt, "Add unit tests");
 
-    const { extractSingleTurnFullSnapshot } = require("../src/core/turnOutline");
-    const { registerBuiltinHubMcpServer } = require("../src/core/mcpSync");
+    const { extractSingleTurnFullSnapshot, resolveTurnRailTitle } = require("../src/core/turnOutline");
+    const {
+      VIBRANCY_TURN_RAIL_MARKER,
+      registerBuiltinHubMcpServer,
+      recordVibrancyTurnRailStamp,
+      readVibrancyTurnRailStamp,
+      getProcessStartTimeMs,
+      evaluateVibrancyTurnRailLiveState,
+    } = require("../src/core/mcpSync");
 
-    // 4d. Full Turn Snapshot on-demand extraction & Left-Boundary Auto-Floating Side Chat Turn Rail contracts
+    // 4d. Full Turn Snapshot on-demand extraction, Codex Naked Left-Gutter Turn Rail & Electron Boot-Time CSS Guard
     const cldFull = extractSingleTurnFullSnapshot(
       { harness: "claude", id: "cld-t1", title: "Auth", filePath: cldTurnFile },
       0,
@@ -4988,6 +4995,11 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     );
     assert.ok(cldFull && cldFull.prompt === "Refactor auth middleware");
     assert.ok(cldFull.response.includes("Refactored token refresh flow."));
+
+    assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
+    assert.equal(resolveTurnRailTitle(5, "sensor"), "Side Turn Rail Sensor");
+    assert.equal(resolveTurnRailTitle(5, "rail"), "Side Turn Rail Active");
+    assert.equal(resolveTurnRailTitle(5, "preview"), "Side Turn Rail Preview");
 
     const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
     const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
@@ -5003,12 +5015,15 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       "turnRailTemplate.js must define #turnRailNav and #turnRailPopover"
     );
     assert.ok(
-      turnRailCss.includes("opacity: 0;") &&
-        turnRailCss.includes("transform: translateX(-8px);") &&
+      turnRailCss.includes("background: transparent !important;") &&
+        turnRailCss.includes("border: none !important;") &&
+        turnRailCss.includes("box-shadow: none !important;") &&
+        turnRailCss.includes("opacity: 0;") &&
+        turnRailCss.includes("transform: translateX(-4px);") &&
         turnRailCss.includes("body.is-revealed .turn-dir-rail") &&
-        turnRailCss.includes("left: 28px;") &&
+        turnRailCss.includes("left: 24px;") &&
         turnRailCss.includes(".turn-dir-popover::before"),
-      "turnRail.css must stay invisible at rest on Side Chat left boundary, auto-reveal smoothly, and bridge popover hover gap"
+      "turnRail.css must render Codex-style naked dots/ticks (no pill background/border/shadow), stay invisible at rest, auto-reveal on hover, and bridge popover hover gap"
     );
     assert.ok(
       turnRailJs.includes("Math.abs(ev.clientY - scrubPointerDown.startY) <= 4") &&
@@ -5016,18 +5031,61 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       "turnRail.js must preserve single-click before pointer-capture scrubbing and include relPath on file drops"
     );
     assert.ok(
-      glassCss.includes("left: 3px !important;") &&
-        glassCss.includes("width: 12px !important;") &&
+      glassCss.includes(VIBRANCY_TURN_RAIL_MARKER) &&
+        glassCss.includes("left: 2px !important;") &&
+        glassCss.includes("width: 18px !important;") &&
+        glassCss.includes("display: none !important;") &&
         glassCss.includes('aria-label*="Turn Rail Active" i]') &&
         glassCss.includes('aria-label*="Turn Rail Preview" i]') &&
         glassCss.includes(".monaco-workbench:has(.monaco-sash.active) .webview-overlay-content"),
-      "themes/glass.css must float Turn Rail on Side Chat left boundary (clearing sash at 0..3px) and disable webview pointer capture during sash resize"
+      "themes/glass.css must stamp hub-side-turn-rail-v2, hide all Side Chat pane headers/dividers, float Turn Rail in Side Chat left gutter, and preserve sash resize"
     );
 
+    // Verify Electron Main Process boot-time guard prevents unstyled accordion mounting prior to Electron restart
+    const stampHome = path.join(tmp, "vibrancy-stamp-home");
+    const s1 = recordVibrancyTurnRailStamp({
+      hadMarkerBefore: false,
+      patchedDuringPid: 15070,
+      nowMs: 1796832000000,
+      baseHome: stampHome,
+    });
+    assert.equal(s1.ok, true);
+    assert.equal(s1.newlyPatched, true);
+    const s2 = recordVibrancyTurnRailStamp({
+      hadMarkerBefore: true,
+      patchedDuringPid: 15070,
+      nowMs: 1796839000000,
+      baseHome: stampHome,
+    });
+    assert.equal(s2.newlyPatched, false);
+    assert.equal(readVibrancyTurnRailStamp(stampHome).patchedAtMs, 1796832000000);
+
+    const mockMainJs = `/* !! VSCODE-VIBRANCY-START !! */ /* ${VIBRANCY_TURN_RAIL_MARKER} */`;
+    const preRestartState = evaluateVibrancyTurnRailLiveState({
+      mainJsText: mockMainJs,
+      mainJsMtimeMs: 1796832000000,
+      electronPid: 15070,
+      electronBootMs: 1796822549000,
+      stamp: readVibrancyTurnRailStamp(stampHome),
+    });
+    assert.equal(preRestartState.liveInMemory, false, "Must keep vibrancyCssActive=false before Electron PID restarts");
+    assert.equal(preRestartState.needsElectronRestart, true);
+
+    const postRestartState = evaluateVibrancyTurnRailLiveState({
+      mainJsText: mockMainJs,
+      mainJsMtimeMs: 1796832000000,
+      electronPid: 54321,
+      electronBootMs: 1796832050000,
+      stamp: readVibrancyTurnRailStamp(stampHome),
+    });
+    assert.equal(postRestartState.liveInMemory, true, "Must set vibrancyCssActive=true once restarted Electron PID boots after patch");
+    assert.equal(postRestartState.needsElectronRestart, false);
+    assert.ok(getProcessStartTimeMs(process.pid) > 0, "getProcessStartTimeMs must resolve live Node/Electron PID boot timestamp");
+
     const viewsCfg = pkg.contributes?.views || {};
-    assert.equal(viewsCfg["antigravity-sidebar"]?.[0]?.id, "harnessHub.turnRail.antigravity");
-    assert.equal(viewsCfg["codexSecondaryViewContainer"]?.[0]?.id, "harnessHub.turnRail.codex");
-    assert.equal(viewsCfg["claude-sidebar-secondary"]?.[0]?.id, "harnessHub.turnRail.claude");
+    assert.equal(viewsCfg["antigravity-sidebar"]?.[0]?.id, "harnessHub.sideTurnRail.antigravity");
+    assert.equal(viewsCfg["codexSecondaryViewContainer"]?.[0]?.id, "harnessHub.sideTurnRail.codex");
+    assert.equal(viewsCfg["claude-sidebar-secondary"]?.[0]?.id, "harnessHub.sideTurnRail.claude");
     for (const containerKey of ["antigravity-sidebar", "codexSecondaryViewContainer", "claude-sidebar-secondary"]) {
       const w = String(viewsCfg[containerKey][0].when || "");
       assert.ok(w.includes("harnessHub.vibrancyCssActive") && w.includes("config.harnessHub.sideChatTurnRail"));

@@ -247,11 +247,12 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   padding: 0 !important;
 }
 
-/* 右侧 Side Chat（Antigravity · Codex · Claude Code）左边界移入自动悬浮对话轮次目录辅助条（`• | • | ... ⦿`）：
- * 仅作用于右侧 Side Chat（及三家模型独立容器），绝不触碰左侧原生 Explorer；
- * 主对话区保持 100% 满宽满高；平时在 Side Chat 左侧边界内侧（left: 3px，避开编辑器竖向分割线、顶部栏 0..62px 与底部输入框 0..124px）仅留 12px 完全隐形感应带；
- * 鼠标移至 Side Chat 左边界时自动悬浮滑出 26px 磨砂目录胶囊（Active），悬停圆点向右展开轮次预览浮层（Preview），移开自动收回隐形。 */
-/* Left-boundary auto-floating Side Chat Conversation Turn Directory Rail (`• | • | ... ⦿`): invisible 12px left-edge sensor at rest, auto-floats out on pointer hover without stealing 1px of chat space or blocking sash resize */
+/* hub-side-turn-rail-v2
+ * 右侧 Side Chat（Antigravity · Codex · Claude Code）左侧内边距移入自动显隐对话轮次追踪点（Codex 极简裸点风格 `• | • | ... ⦿`）：
+ * 仅作用于三家模型 Side Chat 容器，彻底抹除任何独立折叠栏目头与分割线（零单独栏目感）；
+ * 主对话区保持 100% 满宽满高；平时在 Side Chat 左侧内边距（left: 2px，宽度 18px，避开 0..2px 竖向分割线、顶部栏 0..52px 与底部输入框 0..118px）完全透明隐形；
+ * 鼠标移入该左侧边缘时原地浮现 Codex 同款无底色圆点与细竖线（Active），悬停圆点向右浮出轮次预览卡（Preview），鼠标移走立即隐藏。 */
+/* Left-gutter auto-reveal Codex-style naked Conversation Turn Rail (`• | • | ... ⦿`): zero accordion header, invisible 18px left-gutter sensor at rest, fades in on hover and hides on leave */
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .monaco-split-view2:has(.pane-header[aria-label*="Turn Rail" i]) > .sash-container {
   display: none !important;
   pointer-events: none !important;
@@ -263,7 +264,16 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   height: 100% !important;
 }
 
-.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view > .pane > .pane-header {
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view,
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view > .pane {
+  border: 0 !important;
+  outline: none !important;
+}
+
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view > .pane > .pane-header,
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view > .pane > .pane-header::before,
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view > .pane > .pane-header::after {
+  display: none !important;
   height: 0 !important;
   min-height: 0 !important;
   max-height: 0 !important;
@@ -301,20 +311,31 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
 
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail" i]) {
   position: absolute !important;
-  top: 62px !important;
-  bottom: 124px !important;
-  left: 3px !important;
+  top: 52px !important;
+  bottom: 118px !important;
+  left: 2px !important;
   right: auto !important;
-  width: 12px !important;
+  width: 18px !important;
   height: auto !important;
-  max-height: calc(100% - 186px) !important;
+  max-height: calc(100% - 170px) !important;
   z-index: 40 !important;
   background: transparent !important;
   pointer-events: auto !important;
 }
 
-.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail" i]) > .pane,
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail" i]) > .pane {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  height: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail" i]) > .pane > .pane-body {
+  flex: 1 1 auto !important;
   width: 100% !important;
   height: 100% !important;
   padding: 0 !important;
@@ -332,12 +353,12 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
 }
 
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail Active" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail Active" i]) {
-  width: 26px !important;
+  width: 22px !important;
   z-index: 48 !important;
 }
 
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail Preview" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail Preview" i]) {
-  width: min(312px, calc(100% - 8px)) !important;
+  width: min(304px, calc(100% - 6px)) !important;
   z-index: 60 !important;
 }
 
