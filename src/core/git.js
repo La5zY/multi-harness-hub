@@ -1,0 +1,1120 @@
+/**
+ * 零外部依赖原生 Git 状态、Diff 提取与 Worktree 拓扑引擎
+ * Zero-dependency native Git status, cross-workspace Diff collector, and Worktree inspector.
+ */
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFile, execFileSync } = require("node:child_process");
+const { HOME, normalizePath } = require("./types");
+const { statToken } = require("./cache");
+const {
+  applyPathRemaps,
+  extractEntrySummary,
+  decorateEntriesWithSummaries,
+  buildSessionFileHierarchy,
+} = require("./fileTreeSync");
+
+const DEFAULT_SHARED_WORKTREE_PATHS = [
+  "node_modules",
+  ".venv",
+  "venv",
+  ".env",
+  ".env.local",
+  ".env.development.local",
+];
+
+const REPO_CACHE_TTL_MS = 2500;
+const rootLookupCache = new Map();
+const repoSnapshotCache = new Map();
+const projectRadarCache = new Map();
+let cachedGitBin = null;
+
+// 探测真正可执行的 git 二进制（macOS 优先 Homebrew / Xcode，自动跳过失效的 /usr/bin/git xcrun 桩）
+// Resolve a verified working git binary (prefers Homebrew/Xcode on macOS, skipping broken xcrun shims)
+function resolveGitBinary() {
+  if (cachedGitBin !== null) return cachedGitBin;
+
+  const candidates =
+    process.platform === "win32"
+      ? ["git.exe", "git"]
+      : process.platform === "darwin"
+        ? [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+            "/Library/Developer/CommandLineTools/usr/bin/git",
+            "/usr/bin/git",
+            "git",
+          ]
+        : ["/usr/bin/git", "/usr/local/bin/git", "git"];
+
+  for (const bin of candidates) {
+    if ((bin.includes("/") || bin.includes("\\")) && !fs.existsSync(bin)) continue;
+    try {
+      const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 1500 });
+      if (/git version/i.test(out || "")) {
+        cachedGitBin = bin;
+        return bin;
+      }
+    } catch {}
+  }
+
+  cachedGitBin = "";
+  return "";
+}
+
+function invalidateGitCache() {
+  repoSnapshotCache.clear();
+  rootLookupCache.clear();
+  projectRadarCache.clear();
+}
+
+/* ---- 持久化 Worktree 归属记录：即使临时分支目录已被清理删除，原会话仍能找回所属主项目而不误报为孤儿记录 ---- */
+
+function resolveWorktreePlacementsPath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "worktree-placements.json");
+}
+
+let cachedPlacements = { filePath: "", sig: "", map: {} };
+
+function readWorktreePlacements(baseHome = HOME) {
+  const fp = resolveWorktreePlacementsPath(baseHome);
+  const sig = statToken(fp);
+  if (sig === "0") return {};
+  if (cachedPlacements.filePath === fp && cachedPlacements.sig === sig) {
+    return cachedPlacements.map;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const map = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    cachedPlacements = { filePath: fp, sig, map };
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+function recordWorktreePlacement(worktreePath, mainRepoRoot, meta = {}, baseHome = HOME) {
+  const wtNorm = normalizePath(worktreePath);
+  const mainNorm = normalizePath(mainRepoRoot);
+  if (!wtNorm || !mainNorm || wtNorm === mainNorm) return false;
+
+  // 保护真实用户主目录：当未显式传入隔离 baseHome 时，绝不把单元测试在系统临时目录创建的临时仓库写入真实 ~/.multi-harness-hub
+  // Never pollute the user's real `~/.multi-harness-hub` ledger with ephemeral `os.tmpdir()` test fixtures
+  const tmpPrefix = normalizePath(os.tmpdir()) + path.sep;
+  if (
+    (!baseHome || normalizePath(baseHome) === normalizePath(HOME)) &&
+    (wtNorm.startsWith(tmpPrefix) || mainNorm.startsWith(tmpPrefix) || wtNorm.startsWith("/tmp/"))
+  ) {
+    return false;
+  }
+
+  const existing = readWorktreePlacements(baseHome);
+  const prev = existing[wtNorm];
+  if (prev && prev.mainRepoRoot === mainNorm && (!meta.branch || prev.branch === meta.branch)) {
+    return true;
+  }
+
+  const fp = resolveWorktreePlacementsPath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  const next = {
+    ...existing,
+    [wtNorm]: {
+      mainRepoRoot: mainNorm,
+      branch: String(meta.branch || prev?.branch || ""),
+      harnessId: String(meta.harnessId || prev?.harnessId || ""),
+      updatedAt: Date.now(),
+    },
+  };
+  const capped = Object.fromEntries(
+    Object.entries(next)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, 600)
+  );
+  fs.writeFileSync(fp, JSON.stringify(capped, null, 2) + "\n", "utf8");
+  cachedPlacements = { filePath: fp, sig: statToken(fp), map: capped };
+  return true;
+}
+
+function lookupWorktreePlacement(targetPath, baseHome = HOME) {
+  const norm = normalizePath(targetPath);
+  if (!norm) return "";
+  const map = readWorktreePlacements(baseHome);
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const normCmp = isCI ? norm.toLowerCase() : norm;
+  const sep = path.sep;
+
+  let bestLen = 0;
+  let bestMain = "";
+  for (const [wtKey, rec] of Object.entries(map)) {
+    if (!rec?.mainRepoRoot) continue;
+    const keyCmp = isCI ? wtKey.toLowerCase() : wtKey;
+    if (normCmp === keyCmp || normCmp.startsWith(keyCmp + sep)) {
+      if (wtKey.length > bestLen) {
+        bestLen = wtKey.length;
+        bestMain = rec.mainRepoRoot;
+      }
+    }
+  }
+  return bestMain ? applyPathRemaps(bestMain, baseHome) || normalizePath(bestMain) : "";
+}
+
+// 向上查找最近的 Git 仓库根目录（兼容标准 .git 目录与 Agent --worktree 生成的 .git 指针文件）
+// Walk upward to find enclosing Git root (supports standard .git dirs and linked worktree .git files)
+function findGitRoot(targetPath) {
+  const norm = normalizePath(targetPath);
+  if (!norm) return "";
+
+  let startDir = norm;
+  try {
+    const st = fs.statSync(norm);
+    if (!st.isDirectory()) startDir = normalizePath(path.dirname(norm));
+  } catch {
+    startDir = normalizePath(path.dirname(norm));
+  }
+  if (!startDir) return "";
+
+  if (rootLookupCache.has(startDir)) return rootLookupCache.get(startDir);
+
+  let cur = startDir;
+  let found = "";
+  for (let depth = 0; depth < 18 && cur; depth++) {
+    try {
+      if (fs.existsSync(path.join(cur, ".git"))) {
+        found = cur;
+        break;
+      }
+    } catch {}
+    const parent = normalizePath(path.dirname(cur));
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+
+  if (rootLookupCache.size > 512) {
+    const oldest = rootLookupCache.keys().next().value;
+    rootLookupCache.delete(oldest);
+  }
+  rootLookupCache.set(startDir, found);
+  return found;
+}
+
+// 解析真实主 Git 仓库根目录（若目标处于隔离 Worktree，自动通过 `.git` 指针文件或持久化的 `RailPlacement` 台账溯源回主仓目录）
+// Resolve the main Git repository root via live `.git` worktree pointer OR persisted `RailPlacement` ledger after worktree cleanup
+function resolveMainGitRepoRoot(targetPath, baseHome = HOME) {
+  const remapped = applyPathRemaps(targetPath, baseHome) || normalizePath(targetPath);
+  const gitRoot = findGitRoot(remapped);
+  if (!gitRoot) {
+    return (
+      lookupWorktreePlacement(targetPath, baseHome) ||
+      (remapped !== normalizePath(targetPath) ? lookupWorktreePlacement(remapped, baseHome) : "")
+    );
+  }
+  const dotGit = path.join(gitRoot, ".git");
+  try {
+    if (fs.statSync(dotGit).isFile()) {
+      const raw = fs.readFileSync(dotGit, "utf8").trim();
+      const m = raw.match(/^gitdir:\s*(.+)$/i);
+      if (m && m[1]) {
+        const gitDir = normalizePath(path.resolve(gitRoot, m[1].trim()));
+        const wtIdx = gitDir.replace(/\\/g, "/").lastIndexOf("/.git/worktrees/");
+        if (wtIdx > 0) {
+          const mainRoot = normalizePath(gitDir.slice(0, wtIdx));
+          try {
+            recordWorktreePlacement(gitRoot, mainRoot, {}, baseHome);
+          } catch {}
+          return mainRoot;
+        }
+      }
+    }
+  } catch {}
+  return lookupWorktreePlacement(gitRoot, baseHome) || gitRoot;
+}
+
+// 解析 `git status --porcelain=v1 -z --branch` 输出（原生 NUL 分隔，完整支持中文与空格路径）
+// Parse NUL-delimited porcelain status output safely across Unicode, spaces, and renames
+function parsePorcelainStatusZ(raw, repoRoot) {
+  const files = new Map();
+  let branch = "";
+  let ahead = 0;
+  let behind = 0;
+
+  if (!raw || typeof raw !== "string") {
+    return { branch, ahead, behind, files };
+  }
+
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+
+    if (tok.startsWith("## ")) {
+      const header = tok.slice(3).trim();
+      const aheadMatch = header.match(/ahead (\d+)/);
+      const behindMatch = header.match(/behind (\d+)/);
+      if (aheadMatch) ahead = Number(aheadMatch[1]) || 0;
+      if (behindMatch) behind = Number(behindMatch[1]) || 0;
+
+      const cleanHead = header.replace(/\s*\[[^\]]+\]\s*$/, "");
+      if (cleanHead.startsWith("No commits yet on ")) {
+        branch = cleanHead.slice("No commits yet on ".length).trim();
+      } else if (cleanHead.startsWith("Initial commit on ")) {
+        branch = cleanHead.slice("Initial commit on ".length).trim();
+      } else if (cleanHead.startsWith("HEAD (no branch)")) {
+        branch = "HEAD (detached)";
+      } else {
+        branch = cleanHead.split("...")[0].trim();
+      }
+      continue;
+    }
+
+    if (tok.length < 4) continue;
+    const x = tok[0];
+    const y = tok[1];
+    const relPath = tok.slice(3);
+    // 重命名/复制在 -z 模式下紧跟原路径 token，消费掉防止误解析
+    // Rename/copy entries emit the source path as the next NUL token; skip it
+    if (x === "R" || x === "C" || y === "R" || y === "C") {
+      i += 1;
+    }
+    if (!relPath) continue;
+
+    let code = "M";
+    if (x === "?" && y === "?") code = "U";
+    else if (x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")) code = "C"; // merge conflict
+    else if (x === "A" || y === "A") code = "A";
+    else if (x === "D" || y === "D") code = "D";
+    else if (x === "R" || y === "R") code = "R";
+
+    const absPath = normalizePath(path.join(repoRoot, relPath));
+    files.set(absPath, {
+      code,
+      xy: `${x}${y}`,
+      relPath,
+      staged: x !== " " && x !== "?",
+      unstaged: y !== " " && y !== "?",
+    });
+  }
+
+  return { branch, ahead, behind, files };
+}
+
+// 解析 `git worktree list --porcelain` 输出，识别主仓库与并行 Agent Worktree 分支
+// Parse `git worktree list --porcelain` to map main repo and linked Codex/Claude worktrees
+function parseWorktreeListPorcelain(raw, currentRepoRoot = "") {
+  if (!raw || typeof raw !== "string") return [];
+  const normCur = normalizePath(currentRepoRoot);
+  const blocks = raw.trim().split(/\r?\n\r?\n/);
+  const list = [];
+
+  for (let idx = 0; idx < blocks.length; idx++) {
+    const block = blocks[idx];
+    let wtPath = "";
+    let head = "";
+    let branch = "";
+    let detached = false;
+    let bare = false;
+
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("worktree ")) wtPath = normalizePath(line.slice(9).trim());
+      else if (line.startsWith("HEAD ")) head = line.slice(5).trim().slice(0, 8);
+      else if (line.startsWith("branch ")) {
+        branch = line.slice(7).trim().replace(/^refs\/heads\//, "");
+      } else if (line === "detached") detached = true;
+      else if (line === "bare") bare = true;
+    }
+
+    if (!wtPath || bare) continue;
+    list.push({
+      path: wtPath,
+      name: path.basename(wtPath) || wtPath,
+      head,
+      branch: branch || (detached ? `detached@${head || "HEAD"}` : "HEAD"),
+      detached,
+      isMain: idx === 0,
+      isCurrent: Boolean(normCur && wtPath === normCur),
+    });
+  }
+  return list;
+}
+
+function _gitMetaSignature(repoRoot) {
+  const dotGit = path.join(repoRoot, ".git");
+  try {
+    const st = fs.statSync(dotGit);
+    if (st.isFile()) {
+      // Linked worktree: .git is a text file pointing to gitdir
+      const content = fs.readFileSync(dotGit, "utf8").trim();
+      const m = content.match(/^gitdir:\s*(.+)$/i);
+      const gitDir = m ? path.resolve(repoRoot, m[1].trim()) : "";
+      return [
+        "wt",
+        statToken(dotGit),
+        gitDir ? statToken(path.join(gitDir, "HEAD")) : "0",
+        gitDir ? statToken(path.join(gitDir, "index")) : "0",
+      ].join("|");
+    }
+    return [
+      "main",
+      statToken(path.join(dotGit, "HEAD")),
+      statToken(path.join(dotGit, "index")),
+      statToken(path.join(dotGit, "worktrees")),
+    ].join("|");
+  } catch {
+    return "0";
+  }
+}
+
+function _isLinkedWorktree(repoRoot) {
+  try {
+    return fs.statSync(path.join(repoRoot, ".git")).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function _hasAnyWorktrees(repoRoot) {
+  if (_isLinkedWorktree(repoRoot)) return true;
+  try {
+    const wtDir = path.join(repoRoot, ".git", "worktrees");
+    if (!fs.existsSync(wtDir)) return false;
+    return fs.readdirSync(wtDir).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+// 获取单个仓库的实时 Git 状态与 Worktree 快照（带短 TTL 缓存，热路径 0ms）
+// Fetch cached Git status + worktree topology for one repository root
+function getRepoGitSnapshot(repoRoot, { force = false } = {}) {
+  const normRoot = normalizePath(repoRoot);
+  if (!normRoot) return null;
+
+  const sig = _gitMetaSignature(normRoot);
+  if (sig === "0") return null;
+
+  const now = Date.now();
+  const cached = repoSnapshotCache.get(normRoot);
+  if (!force && cached && cached.sig === sig && now - cached.fetchedAt < REPO_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const gitBin = resolveGitBinary();
+  if (!gitBin) return cached ? cached.value : null;
+
+  let statusRaw = "";
+  try {
+    statusRaw = execFileSync(
+      gitBin,
+      ["-C", normRoot, "status", "--porcelain=v1", "-z", "--branch", "--untracked-files=normal"],
+      { encoding: "utf8", timeout: 1500, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }
+    );
+  } catch {
+    return cached ? cached.value : null;
+  }
+
+  const parsed = parsePorcelainStatusZ(statusRaw, normRoot);
+  const isWorktree = _isLinkedWorktree(normRoot);
+
+  let worktrees = [];
+  if (_hasAnyWorktrees(normRoot)) {
+    try {
+      const wtRaw = execFileSync(gitBin, ["-C", normRoot, "worktree", "list", "--porcelain"], {
+        encoding: "utf8",
+        timeout: 1500,
+        maxBuffer: 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      worktrees = parseWorktreeListPorcelain(wtRaw, normRoot);
+    } catch {}
+  }
+
+  const mainWt = worktrees.find((w) => w.isMain);
+  const snapshot = {
+    repoRoot: normRoot,
+    repoName: path.basename(normRoot) || normRoot,
+    branch: parsed.branch || "",
+    ahead: parsed.ahead,
+    behind: parsed.behind,
+    files: parsed.files,
+    dirtyCount: parsed.files.size,
+    isWorktree,
+    mainRepoRoot: mainWt ? mainWt.path : normRoot,
+    worktrees,
+  };
+
+  if (repoSnapshotCache.size > 64) {
+    const oldest = repoSnapshotCache.keys().next().value;
+    repoSnapshotCache.delete(oldest);
+  }
+  repoSnapshotCache.set(normRoot, { sig, fetchedAt: now, value: snapshot });
+  return snapshot;
+}
+
+// 批量为聚合后的 projects 与 sessions 注入 Git 分支、脏文件徽标与 Worktree 拓扑（按唯一 repo 去重查询）
+// Enrich aggregated projects and sessions with Git branch, file status badges, and worktree metadata
+function enrichHubDataWithGit(data, { force = false } = {}) {
+  if (!data || typeof data !== "object") return data;
+
+  const snapByRoot = new Map();
+  const resolveSnapForPath = (p) => {
+    const root = findGitRoot(p);
+    if (!root) return null;
+    if (!snapByRoot.has(root)) {
+      snapByRoot.set(root, getRepoGitSnapshot(root, { force }));
+    }
+    return snapByRoot.get(root);
+  };
+
+  const enrichSession = (s) => {
+    let primarySnap =
+      (s.filesRootPath ? resolveSnapForPath(s.filesRootPath) : null) ||
+      (s.projectPath ? resolveSnapForPath(s.projectPath) : null);
+    let dirtyCount = 0;
+
+    const nextFiles = (Array.isArray(s.files) ? s.files : []).map((f) => {
+      const snap = resolveSnapForPath(f.path);
+      if (!primarySnap && snap) primarySnap = snap;
+      const st = snap?.files?.get(normalizePath(f.path));
+      if (st) dirtyCount++;
+      return {
+        ...f,
+        summary: f.summary !== undefined ? f.summary : extractEntrySummary(f.path, false),
+        gitStatus: st ? st.code : "",
+        gitRepoRoot: snap ? snap.repoRoot : "",
+      };
+    });
+
+    const fileTree =
+      nextFiles.length > 0 ? buildSessionFileHierarchy(nextFiles, s.filesRootPath) : null;
+
+    return {
+      ...s,
+      files: nextFiles,
+      fileTree,
+      filesRootSummary: fileTree?.summary || "",
+      gitRepoRoot: primarySnap ? primarySnap.repoRoot : "",
+      gitBranch: primarySnap ? primarySnap.branch : "",
+      gitDirtyCount: dirtyCount,
+      gitRepoDirtyCount: primarySnap ? primarySnap.dirtyCount : 0,
+      isWorktree: Boolean(primarySnap?.isWorktree),
+    };
+  };
+
+  const enrichedSessionsByKey = new Map();
+  const nextSessions = (data.sessions || []).map((s) => {
+    const es = enrichSession(s);
+    enrichedSessionsByKey.set(`${s.harness}:${s.id}`, es);
+    return es;
+  });
+
+  const nextStandalone = (data.standaloneSessions || []).map(
+    (s) => enrichedSessionsByKey.get(`${s.harness}:${s.id}`) || enrichSession(s)
+  );
+
+  const nextProjects = (data.projects || []).map((p) => {
+    const snap = p.path ? resolveSnapForPath(p.path) : null;
+    const projSessions = (p.sessions || []).map(
+      (s) => enrichedSessionsByKey.get(`${s.harness}:${s.id}`) || enrichSession(s)
+    );
+    const gitInfo = snap
+      ? {
+          repoRoot: snap.repoRoot,
+          branch: snap.branch,
+          ahead: snap.ahead,
+          behind: snap.behind,
+          dirtyCount: snap.dirtyCount,
+          isWorktree: snap.isWorktree,
+          worktreeCount: snap.worktrees.length,
+          worktrees: snap.worktrees,
+        }
+      : null;
+    return {
+      ...p,
+      git: gitInfo,
+      sessions: projSessions,
+    };
+  });
+
+  return {
+    ...data,
+    projects: nextProjects,
+    sessions: nextSessions,
+    standaloneSessions: nextStandalone,
+  };
+}
+
+// 为按需展开的目录条目叠加 Git 变更状态与首行语义摘要，支持直接在项目文件树一眼看懂用途并查看 M/A/U 与 Diff
+// Annotate lazy directory entries with human-readable summaries and Git working-tree badges
+function enrichDirEntriesWithGit(dirPath, entries, { force = false } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return entries || [];
+  const withSummaries = decorateEntriesWithSummaries(entries);
+  const root = findGitRoot(dirPath);
+  if (!root) return withSummaries;
+  const snap = getRepoGitSnapshot(root, { force });
+  if (!snap) return withSummaries;
+
+  return withSummaries.map((e) => {
+    if (e.isDir) return { ...e, gitRepoRoot: root };
+    const st = snap.files.get(normalizePath(e.path));
+    return {
+      ...e,
+      gitStatus: st ? st.code : "",
+      gitRepoRoot: root,
+    };
+  });
+}
+
+// 读取某文件在指定 Git ref（默认 HEAD / HEAD~1）的原始内容，供跨工作区 Diff 预览使用
+// Read a file's content at a given Git ref for cross-workspace native Diff rendering
+function readGitFileAtRef(repoRoot, relPath, ref = "HEAD") {
+  const normRoot = normalizePath(repoRoot);
+  const gitBin = resolveGitBinary();
+  if (!normRoot || !relPath || !gitBin) return "";
+  const safeRef = /^[A-Za-z0-9._~^/-]+$/.test(ref) ? ref : "HEAD";
+  const posixRel = String(relPath).replace(/\\/g, "/").replace(/^\/+/, "");
+  try {
+    return execFileSync(gitBin, ["-C", normRoot, "show", `${safeRef}:${posixRel}`], {
+      encoding: "utf8",
+      timeout: 2500,
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return "";
+  }
+}
+
+function _execGitAsync(repoRoot, args, timeoutMs = 4500) {
+  const gitBin = resolveGitBinary();
+  if (!gitBin) return Promise.resolve("");
+  return new Promise((resolve) => {
+    execFile(
+      gitBin,
+      ["-C", repoRoot, ...args],
+      { encoding: "utf8", timeout: timeoutMs, maxBuffer: 6 * 1024 * 1024 },
+      (err, stdout) => {
+        resolve(err ? "" : stdout || "");
+      }
+    );
+  });
+}
+
+// 采集指定仓库或文件列表的完整 Git Diff（包含已暂存、未暂存与新建未追踪文件），供 AI 进行代码审查
+async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 } = {}) {
+  let effectiveRoot = normalizePath(repoRoot);
+  const rawList = (Array.isArray(filePaths) ? filePaths : [])
+    .map((p) => String(p || "").trim())
+    .filter(Boolean);
+
+  if (!effectiveRoot && rawList.length > 0) {
+    effectiveRoot = findGitRoot(normalizePath(rawList[0]));
+  }
+  if (!effectiveRoot) {
+    return { ok: false, error: "Target is not inside a Git repository" };
+  }
+
+  const cleanFiles = rawList
+    .map((p) => (path.isAbsolute(p) ? normalizePath(p) : normalizePath(path.resolve(effectiveRoot, p))))
+    .filter(Boolean);
+
+  const snap = getRepoGitSnapshot(effectiveRoot, { force: true });
+  if (!snap) {
+    return { ok: false, error: "Unable to read Git repository status" };
+  }
+
+  // 只允许采集位于当前 Git 仓库内部的文件；若调用方指定了文件列表但全都在仓库外部，直接报错拒绝，绝不退化成全仓库 Diff
+  const relTargets = [];
+  for (const fp of cleanFiles) {
+    const rel = path.relative(effectiveRoot, fp);
+    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      relTargets.push(rel.replace(/\\/g, "/"));
+    }
+  }
+  if (cleanFiles.length > 0 && relTargets.length === 0) {
+    return { ok: false, error: "Requested filePaths are outside the Git repository" };
+  }
+
+  const pathArgs = relTargets.length > 0 ? ["--", ...relTargets] : [];
+  const [unstaged, staged] = await Promise.all([
+    _execGitAsync(effectiveRoot, ["diff", "--no-color", "--unified=3", ...pathArgs]),
+    _execGitAsync(effectiveRoot, ["diff", "--cached", "--no-color", "--unified=3", ...pathArgs]),
+  ]);
+
+  // 为新建未追踪文件（??）附加内容片段，避免 AI 漏审新写代码
+  // Include compact previews of untracked newly created files so AI reviews them too
+  const targetSet = relTargets.length > 0 ? new Set(relTargets) : null;
+  const untrackedSnippets = [];
+  const changedSummaries = [];
+
+  for (const [absPath, info] of snap.files.entries()) {
+    const posixRel = info.relPath.replace(/\\/g, "/");
+    if (targetSet && !targetSet.has(posixRel)) continue;
+    changedSummaries.push(`${info.code} ${posixRel}`);
+    if (info.code === "U" && untrackedSnippets.length < 4) {
+      try {
+        const st = fs.statSync(absPath);
+        if (st.isFile() && st.size > 0 && st.size <= 64 * 1024) {
+          const content = fs.readFileSync(absPath, "utf8");
+          if (!content.includes("\0")) {
+            untrackedSnippets.push(
+              `### [新增文件] ${posixRel}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``
+            );
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const sections = [];
+  if (staged.trim()) sections.push(`### 已暂存改动 (git diff --cached)\n\`\`\`diff\n${staged.trim()}\n\`\`\``);
+  if (unstaged.trim()) sections.push(`### 工作区未暂存改动 (git diff)\n\`\`\`diff\n${unstaged.trim()}\n\`\`\``);
+  if (untrackedSnippets.length > 0) sections.push(untrackedSnippets.join("\n\n"));
+
+  // 若目标文件当前无未提交改动，自动退回采集触及该目标的最近一次 Commit Diff（方便事后复盘审查）
+  // Fall back to the most recent commit touching these files when working tree is clean
+  let fallbackLatestCommit = false;
+  if (sections.length === 0) {
+    const lastCommitDiff = await _execGitAsync(effectiveRoot, [
+      "log",
+      "-n",
+      "1",
+      "--no-color",
+      "--stat",
+      "--patch",
+      "--unified=3",
+      ...pathArgs,
+    ]);
+    if (lastCommitDiff.trim()) {
+      fallbackLatestCommit = true;
+      sections.push(`### 最近一次相关提交改动 (git log -n 1 -p)\n\`\`\`diff\n${lastCommitDiff.trim()}\n\`\`\``);
+    }
+  }
+
+  if (sections.length === 0) {
+    return {
+      ok: false,
+      error: "No Git changes found to review (working tree is clean and no matching commits)",
+    };
+  }
+
+  let combined = sections.join("\n\n");
+  if (combined.length > maxChars) {
+    const omitted = combined.length - maxChars;
+    combined = `${combined.slice(0, maxChars)}\n\n... [Diff 已截断，省略约 ${omitted} 字符] ...`;
+  }
+
+  return {
+    ok: true,
+    repoRoot: effectiveRoot,
+    repoName: snap.repoName,
+    branch: snap.branch || "HEAD",
+    isWorktree: snap.isWorktree,
+    changedCount: changedSummaries.length,
+    filesSummary: changedSummaries.slice(0, 25),
+    fallbackLatestCommit,
+    diffText: combined,
+  };
+}
+
+// 规范化任务名为合法简洁的 Git 分支与目录 slug
+// Sanitize user task description into a clean, safe Git branch/folder slug
+function sanitizeBranchSlug(raw) {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._/-]+/g, "-")
+    .replace(/\/+/g, "/")
+    .replace(/^-+|-+$/g, "")
+    .replace(/^\/+|\/+$/g, "");
+  return cleaned.slice(0, 48).replace(/-+$/g, "") || `task-${Date.now().toString(36).slice(-5)}`;
+}
+
+// 兼容读取项目根目录的 orca.yaml / .orca.yaml shared 列表，免重复配置
+// Parse optional `shared:` list from orca.yaml / .orca.yaml for zero-config compatibility
+function parseOrcaSharedPaths(repoRoot) {
+  for (const name of ["orca.yaml", "orca.yml", ".orca.yaml", ".orca.yml"]) {
+    const fp = path.join(repoRoot, name);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const raw = fs.readFileSync(fp, "utf8");
+      const lines = raw.split(/\r?\n/);
+      const out = [];
+      let inShared = false;
+      for (const line of lines) {
+        if (/^shared\s*:\s*$/.test(line.trim())) {
+          inShared = true;
+          continue;
+        }
+        if (inShared) {
+          const item = line.match(/^\s*-\s*["']?([^"'#]+?)["']?\s*(?:#.*)?$/);
+          if (item && item[1]) {
+            out.push(item[1].trim());
+          } else if (/^\S/.test(line)) {
+            inShared = false;
+          }
+        }
+      }
+      if (out.length > 0) return out;
+    } catch {}
+  }
+  return [];
+}
+
+// 为新创建的隔离 Worktree 自动软链主仓的未追踪重型依赖（node_modules / .venv / .env），免去重新安装依赖
+// Symlink untracked heavy dependencies & local env files from main repo into a new isolated worktree
+function linkSharedWorktreeDeps(mainRepoRoot, worktreePath, extraSharedPaths = []) {
+  const candidates = Array.from(
+    new Set([
+      ...DEFAULT_SHARED_WORKTREE_PATHS,
+      ...parseOrcaSharedPaths(mainRepoRoot),
+      ...(Array.isArray(extraSharedPaths) ? extraSharedPaths : []),
+    ])
+  );
+
+  const linked = [];
+  for (const rel of candidates) {
+    const cleanRel = String(rel || "").trim().replace(/^[/\\]+|[/\\]+$/g, "");
+    if (!cleanRel || cleanRel.includes("..")) continue;
+    const src = path.join(mainRepoRoot, cleanRel);
+    const dst = path.join(worktreePath, cleanRel);
+    try {
+      if (!fs.existsSync(src) || fs.existsSync(dst)) continue;
+      const st = fs.statSync(src);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      const linkType = st.isDirectory() ? (process.platform === "win32" ? "junction" : "dir") : "file";
+      fs.symlinkSync(src, dst, linkType);
+      linked.push(cleanRel);
+    } catch {}
+  }
+  return linked;
+}
+
+// 一键派生隔离 Git Worktree + 独立分支 + 自动软链依赖，支持多模型并行零冲突开发
+// Create an isolated Git worktree + dedicated branch + shared dependency symlinks for parallel agents
+function createIsolatedWorktree({
+  repoRoot,
+  taskSlug = "",
+  harnessId = "agent",
+  baseWorktreesDir = "",
+  sharedPaths = [],
+  baseHome = HOME,
+} = {}) {
+  const gitBin = resolveGitBinary();
+  if (!gitBin) return { ok: false, error: "Git binary not found on this machine" };
+
+  const startRoot = findGitRoot(repoRoot);
+  if (!startRoot) return { ok: false, error: "Target folder is not inside a Git repository" };
+
+  const snap = getRepoGitSnapshot(startRoot, { force: true });
+  const mainRoot = snap?.mainRepoRoot || startRoot;
+  const repoName = path.basename(mainRoot) || "repo";
+
+  const rawSlug = sanitizeBranchSlug(taskSlug);
+  const branch = rawSlug.includes("/") ? rawSlug : `${sanitizeBranchSlug(harnessId)}/${rawSlug}`;
+  const dirLeaf = branch.replace(/\//g, "-");
+
+  const wtContainer =
+    normalizePath(baseWorktreesDir) ||
+    path.join(baseHome || HOME, ".multi-harness-hub", "worktrees", repoName);
+  let wtPath = path.join(wtContainer, dirLeaf);
+  if (fs.existsSync(wtPath)) {
+    wtPath = `${wtPath}-${Date.now().toString(36).slice(-4)}`;
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+
+  // 若同名分支已存在则直接检出该分支，否则基于当前 HEAD 新建分支
+  // Check whether target branch already exists; create with -b if new, else checkout existing branch
+  let branchExists = false;
+  try {
+    execFileSync(gitBin, ["-C", mainRoot, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+      timeout: 1500,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    branchExists = true;
+  } catch {}
+
+  try {
+    const args = branchExists
+      ? ["-C", mainRoot, "worktree", "add", wtPath, branch]
+      : ["-C", mainRoot, "worktree", "add", "-b", branch, wtPath];
+    execFileSync(gitBin, args, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    return {
+      ok: false,
+      error: String(err?.stderr || err?.message || err).trim() || "Failed to create Git worktree",
+    };
+  }
+
+  const linkedDeps = linkSharedWorktreeDeps(mainRoot, wtPath, sharedPaths);
+  try {
+    recordWorktreePlacement(wtPath, mainRoot, { branch, harnessId }, baseHome);
+  } catch {}
+  invalidateGitCache();
+
+  return {
+    ok: true,
+    mainRepoRoot: mainRoot,
+    worktreePath: normalizePath(wtPath),
+    branch,
+    linkedDeps,
+  };
+}
+
+// 计算指定项目目录的实时 Git 变更雷达（严格限定在该项目目录边界内，杜绝父级仓库跨子项目串台，附带每文件 `+added / -deleted` 行数统计与语义摘要）
+// Build strictly project-scoped Git Change Radar with per-file `+added / -deleted` line deltas and 1-line semantic summaries
+function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [] } = {}) {
+  const normProj = normalizePath(projectPath);
+  if (!normProj || !fs.existsSync(normProj)) {
+    return {
+      hasGit: false,
+      repoRoot: "",
+      branch: "",
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 0,
+      totalAdded: 0,
+      totalDeleted: 0,
+      worktrees: [],
+      files: [],
+    };
+  }
+
+  const repoRoot = findGitRoot(normProj);
+  if (!repoRoot) {
+    return {
+      hasGit: false,
+      repoRoot: "",
+      branch: "",
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 0,
+      totalAdded: 0,
+      totalDeleted: 0,
+      worktrees: [],
+      files: [],
+    };
+  }
+
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const toCmp = (p) => (isCI ? normalizePath(p).toLowerCase() : normalizePath(p)).replace(/[\\/]+$/, "");
+  const cmpProj = toCmp(normProj);
+  const exclNorm = (Array.isArray(excludedChildRoots) ? excludedChildRoots : [])
+    .map((p) => toCmp(p))
+    .filter((p) => p && p !== cmpProj && p.startsWith(cmpProj + path.sep))
+    .sort();
+  const isExcludedChild = (absPath) => {
+    if (exclNorm.length === 0) return false;
+    const cmp = toCmp(absPath);
+    return exclNorm.some((ex) => cmp === ex || cmp.startsWith(ex + path.sep));
+  };
+
+  const cacheKey = exclNorm.length > 0 ? `${normProj}::${exclNorm.join("|")}` : normProj;
+  const sig = _gitMetaSignature(repoRoot);
+  const now = Date.now();
+  const cached = projectRadarCache.get(cacheKey);
+  if (!force && cached && cached.sig === sig && now - cached.fetchedAt < REPO_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  const snap = getRepoGitSnapshot(repoRoot, { force });
+  if (!snap) {
+    return {
+      hasGit: false,
+      repoRoot,
+      branch: "",
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 0,
+      totalAdded: 0,
+      totalDeleted: 0,
+      worktrees: [],
+      files: [],
+    };
+  }
+
+  const isStrictChildOfProject = (absPath) => {
+    const cmp = toCmp(absPath);
+    return cmp.startsWith(cmpProj + path.sep) && !isExcludedChild(absPath);
+  };
+
+  const dirtyEntries = [];
+  const collectUntrackedDirFiles = (dirPath, depth = 0) => {
+    if (depth > 2 || dirtyEntries.length >= 24 || isExcludedChild(dirPath)) return;
+    let ents = [];
+    try {
+      ents = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of ents) {
+      if (dirtyEntries.length >= 24) break;
+      if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "dist") continue;
+      const full = normalizePath(path.join(dirPath, ent.name));
+      if (isExcludedChild(full)) continue;
+      if (ent.isFile()) {
+        dirtyEntries.push({ absPath: full, code: "U" });
+      } else if (ent.isDirectory()) {
+        collectUntrackedDirFiles(full, depth + 1);
+      }
+    }
+  };
+
+  for (const [absPath, info] of snap.files.entries()) {
+    const cmp = toCmp(absPath);
+    if (cmp === cmpProj) {
+      // 若整个子项目目录自身在父仓库中未追踪（`?? subproject/`），递归展开其内部文件而不把目录本身当成文件行
+      if (info.code === "U") collectUntrackedDirFiles(normProj, 0);
+      continue;
+    }
+    if (!isStrictChildOfProject(absPath)) continue;
+    try {
+      const st = fs.statSync(absPath);
+      if (st.isDirectory()) {
+        if (info.code === "U") collectUntrackedDirFiles(absPath, 0);
+        continue;
+      }
+    } catch {
+      // Deleted tracked files won't exist on disk; keep them in dirtyEntries so `-deleted` lines still appear
+    }
+    dirtyEntries.push({ absPath, code: info.code || "M" });
+  }
+
+  const numstatByPath = new Map();
+  const gitBin = resolveGitBinary();
+  if (gitBin && dirtyEntries.length > 0) {
+    const relScope = path.relative(repoRoot, normProj);
+    const runNumstatAgainst = (baseRef) => {
+      const diffArgs = ["-c", "core.quotepath=false", "-C", repoRoot, "diff", "-z", "--numstat", baseRef];
+      if (relScope && !relScope.startsWith("..")) {
+        diffArgs.push("--", relScope);
+      }
+      return execFileSync(gitBin, diffArgs, {
+        encoding: "utf8",
+        timeout: 1200,
+        maxBuffer: 2 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    };
+
+    let rawNumstat = "";
+    try {
+      rawNumstat = runNumstatAgainst("HEAD");
+    } catch {
+      // Unborn HEAD (brand-new repo before first commit): diff against Git's canonical empty tree SHA
+      try {
+        rawNumstat = runNumstatAgainst("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+      } catch {}
+    }
+
+    if (rawNumstat) {
+      const tokens = String(rawNumstat).split("\0");
+      for (let i = 0; i < tokens.length; i++) {
+        const rec = tokens[i];
+        if (!rec) continue;
+        const parts = rec.split("\t");
+        if (parts.length < 3) continue;
+        const add = parts[0] === "-" ? 0 : Math.max(0, parseInt(parts[0], 10) || 0);
+        const del = parts[1] === "-" ? 0 : Math.max(0, parseInt(parts[1], 10) || 0);
+        let relFile = parts.slice(2).join("\t");
+        // In `git diff -z --numstat`, renames have empty path after second tab followed by `oldPath\0newPath\0`
+        if (!relFile && i + 2 < tokens.length) {
+          relFile = tokens[i + 2] || tokens[i + 1] || "";
+          i += 2;
+        }
+        if (!relFile) continue;
+        const abs = normalizePath(path.resolve(repoRoot, relFile));
+        numstatByPath.set(abs, { added: add, deleted: del });
+      }
+    }
+  }
+
+  let totalAdded = 0;
+  let totalDeleted = 0;
+  const detailedFiles = [];
+
+  for (const item of dirtyEntries) {
+    let counts = numstatByPath.get(item.absPath) || { added: 0, deleted: 0 };
+    // 对新增未追踪文本文件快速统计行数，使其也能呈现真实的绿色新增比例条
+    // Count lines for untracked text files (<=128KB) so new files display accurate `+N` bars
+    if (item.code === "U" && counts.added === 0 && detailedFiles.length < 18) {
+      try {
+        const st = fs.statSync(item.absPath);
+        if (st.isFile() && st.size > 0 && st.size <= 128 * 1024) {
+          const buf = fs.readFileSync(item.absPath, "utf8");
+          if (!buf.includes("\0")) {
+            const trimmedEof = buf.replace(/\r?\n$/, "");
+            counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
+          }
+        }
+      } catch {}
+    }
+    totalAdded += counts.added;
+    totalDeleted += counts.deleted;
+
+    const relToProj = path.relative(normProj, item.absPath).replace(/\\/g, "/");
+    const relDir = path.dirname(relToProj);
+    detailedFiles.push({
+      path: item.absPath,
+      name: path.basename(item.absPath),
+      relPath: relToProj,
+      relDir: relDir === "." ? "" : relDir,
+      code: item.code,
+      added: counts.added,
+      deleted: counts.deleted,
+      summary: extractEntrySummary(item.absPath, false) || "",
+      repoRoot,
+    });
+  }
+
+  detailedFiles.sort((a, b) => b.added + b.deleted - (a.added + a.deleted) || a.name.localeCompare(b.name));
+
+  const radar = {
+    hasGit: true,
+    repoRoot,
+    branch: snap.branch || "HEAD",
+    ahead: snap.ahead || 0,
+    behind: snap.behind || 0,
+    dirtyCount: dirtyEntries.length,
+    totalAdded,
+    totalDeleted,
+    worktrees: (snap.worktrees || []).slice(0, 5),
+    files: detailedFiles.slice(0, 10),
+  };
+
+  if (projectRadarCache.size > 64) {
+    const oldest = projectRadarCache.keys().next().value;
+    projectRadarCache.delete(oldest);
+  }
+  projectRadarCache.set(cacheKey, { sig, fetchedAt: now, value: radar });
+  return radar;
+}
+
+module.exports = {
+  resolveGitBinary,
+  findGitRoot,
+  resolveMainGitRepoRoot,
+  resolveWorktreePlacementsPath,
+  readWorktreePlacements,
+  recordWorktreePlacement,
+  lookupWorktreePlacement,
+  parsePorcelainStatusZ,
+  parseWorktreeListPorcelain,
+  getRepoGitSnapshot,
+  getProjectGitRadar,
+  enrichHubDataWithGit,
+  enrichDirEntriesWithGit,
+  readGitFileAtRef,
+  collectGitDiff,
+  sanitizeBranchSlug,
+  parseOrcaSharedPaths,
+  createIsolatedWorktree,
+  invalidateGitCache,
+};

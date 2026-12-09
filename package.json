@@ -1,0 +1,315 @@
+{
+  "name": "multi-harness-hub",
+  "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
+  "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
+  "version": "2.0.0",
+  "publisher": "open-harness",
+  "license": "MIT",
+  "icon": "media/hub-icon.svg",
+  "keywords": [
+    "ai",
+    "agent",
+    "antigravity",
+    "codex",
+    "claude-code",
+    "harness",
+    "workbench",
+    "multi-agent"
+  ],
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:harnessHub.sessionsView"
+  ],
+  "main": "./src/extension.js",
+  "bin": {
+    "multi-harness-hub": "./scripts/deploy.js"
+  },
+  "scripts": {
+    "build": "node scripts/package-vsix.js",
+    "test": "node test/hub.test.js",
+    "deploy": "node scripts/deploy.js --yes",
+    "deploy:cli": "node scripts/deploy.js --cli",
+    "deploy:glass": "node scripts/deploy.js --yes --with-glass",
+    "doctor": "node scripts/deploy.js --doctor",
+    "install:local": "bash install.sh --yes"
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "Liquid Glass Dark",
+        "label": "Liquid Glass Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/liquid-glass-dark.json"
+      },
+      {
+        "id": "Liquid Glass Light",
+        "label": "Liquid Glass Light",
+        "uiTheme": "vs",
+        "path": "./themes/liquid-glass-light.json"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "type": "webview",
+          "id": "harnessHub.sessionsView",
+          "name": "Agent Sessions",
+          "contextualTitle": "Explorer",
+          "visibility": "visible"
+        }
+      ]
+    },
+    "customEditors": [
+      {
+        "viewType": "harnessHub.htmlBrowserPreview",
+        "displayName": "HTML Browser Mode (Multi-Harness Hub)",
+        "selector": [
+          {
+            "filenamePattern": "*.html"
+          },
+          {
+            "filenamePattern": "*.htm"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "harnessHub.omniSearch",
+        "title": "Harness Hub: Omni-Search (Chats, Files & Projects)",
+        "icon": "$(search)"
+      },
+      {
+        "command": "harnessHub.openWelcome",
+        "title": "Harness Hub: Open Nexus Flight Deck & AI Briefing",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "harnessHub.orchestrateAgents",
+        "title": "Harness Hub: Focus Nexus Multi-Agent Flight Deck",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "harnessHub.quickSwitch",
+        "title": "Harness Hub: Switch Flagship Model / Harness"
+      },
+      {
+        "command": "harnessHub.setupWorkbench",
+        "title": "Harness Hub: Setup & Environment Check"
+      },
+      {
+        "command": "harnessHub.switchAntigravity",
+        "title": "Harness Hub: Switch to Antigravity"
+      },
+      {
+        "command": "harnessHub.switchCodex",
+        "title": "Harness Hub: Switch to Codex"
+      },
+      {
+        "command": "harnessHub.switchClaude",
+        "title": "Harness Hub: Switch to Claude Code"
+      },
+      {
+        "command": "harnessHub.refreshSessions",
+        "title": "Harness Hub: Refresh Projects & Conversations",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "harnessHub.reviewGitDiff",
+        "title": "Harness Hub: Review Current Git Diff with Active AI"
+      },
+      {
+        "command": "harnessHub.sendSelectionToAi",
+        "title": "Harness Hub: Annotate Selection & Send to Active AI"
+      },
+      {
+        "command": "harnessHub.collaborateOnResource",
+        "title": "Harness Hub: Continue / Handoff / Branch / Analyze with Any Agent…"
+      },
+      {
+        "command": "harnessHub.openProjectMemory",
+        "title": "Harness Hub: Open Project Shared Memory (AGENTS · CLAUDE · Sessions)"
+      },
+      {
+        "command": "harnessHub.newIsolatedWorktree",
+        "title": "Harness Hub: New Isolated Agent Worktree"
+      },
+      {
+        "command": "harnessHub.syncMcpAndRules",
+        "title": "Harness Hub: Sync MCP Servers & Global Rules"
+      },
+      {
+        "command": "harnessHub.cleanOrphanedRecords",
+        "title": "Harness Hub: Clean Orphaned Projects & Sessions"
+      },
+      {
+        "command": "harnessHub.askSideQuestion",
+        "title": "Harness Hub: Ask Ephemeral Side Question (/side)"
+      },
+      {
+        "command": "harnessHub.reloadWorkbench",
+        "title": "Harness Hub: Reload Window to Apply Updates",
+        "icon": "$(debug-restart)"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "harnessHub.collaborateOnResource",
+          "group": "7_modification@99"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "harnessHub.sendSelectionToAi",
+          "when": "editorHasSelection",
+          "group": "9_cutcopypaste@98"
+        },
+        {
+          "command": "harnessHub.collaborateOnResource",
+          "group": "9_cutcopypaste@99"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "harnessHub.collaborateOnResource",
+          "group": "1_open@99"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "harnessHub.omniSearch",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
+      },
+      {
+        "command": "harnessHub.quickSwitch",
+        "key": "ctrl+shift+h",
+        "mac": "cmd+shift+h"
+      },
+      {
+        "command": "harnessHub.openWelcome",
+        "key": "ctrl+alt+h",
+        "mac": "cmd+alt+h"
+      },
+      {
+        "command": "harnessHub.sendSelectionToAi",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "harnessHub.sessionsView.focus",
+        "key": "ctrl+shift+e",
+        "mac": "cmd+shift+e",
+        "when": "config.harnessHub.takeOverPrimarySidebar"
+      }
+    ],
+    "configuration": {
+      "title": "Multi-Harness Hub",
+      "properties": {
+        "harnessHub.showWelcomeOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically show the Nexus Multi-Agent Flight Deck & Global AI Briefing in the center pane when VS Code has zero open code editors."
+        },
+        "harnessHub.customFeeds": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional extra RSS/Atom feed URLs appended to the Global AI Briefing."
+        },
+        "harnessHub.launchMode": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "extension",
+            "terminal",
+            "desktop"
+          ],
+          "enumDescriptions": [
+            "Auto: prefer VS Code Side Chat extension, fall back to integrated CLI terminal or Desktop app.",
+            "Extension: open inside VS Code Side Chat extension (fall back to CLI if missing).",
+            "Terminal CLI: always launch/resume via agy / codex / claude inside VS Code integrated terminal.",
+            "Desktop App: open the vendor's standalone Desktop application."
+          ],
+          "description": "Default launch target when switching harnesses or opening a conversation."
+        },
+        "harnessHub.enabledHarnesses": {
+          "type": "array",
+          "default": [
+            "antigravity",
+            "codex",
+            "claude"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "antigravity",
+              "codex",
+              "claude"
+            ]
+          },
+          "description": "Enabled AI harnesses shown in Agent Sessions."
+        },
+        "harnessHub.hideAutomatedReviews": {
+          "type": "boolean",
+          "default": true,
+          "description": "Hide automated background Codex review threads (e.g. codex-auto-review / Guardian review) from the conversation list."
+        },
+        "harnessHub.maxSessionsPerHarness": {
+          "type": "number",
+          "default": 50,
+          "minimum": 5,
+          "maximum": 200,
+          "description": "Maximum number of recent conversations loaded per harness."
+        },
+        "harnessHub.worktreeSharedPaths": {
+          "type": "array",
+          "default": [
+            "node_modules",
+            ".venv",
+            "venv",
+            ".env",
+            ".env.local"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Untracked dependency folders and env files automatically symlinked into newly spawned isolated Git worktrees."
+        },
+        "harnessHub.autoPromptReload": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically pop up a 'Reload Window' confirmation dialog whenever Multi-Harness Hub is updated, deployed via CLI, or MCP / global harness configs are modified."
+        },
+        "harnessHub.autoReaderMode": {
+          "type": "boolean",
+          "default": true,
+          "description": "Globally open Markdown (.md) in rendered Reading Mode, HTML (.html/.htm) in Browser Mode, PDF (.pdf) in PDF Preview, and code files in the standard Code Editor across all workspaces and sessions."
+        },
+        "harnessHub.takeOverPrimarySidebar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically focus Agent Sessions inside VS Code's primary Explorer sidebar on startup and bind Cmd+Shift+E / Ctrl+Shift+E directly to Agent Sessions."
+        },
+        "harnessHub.autoFollowSystemTheme": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."
+        }
+      }
+    }
+  }
+}

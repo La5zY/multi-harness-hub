@@ -1,0 +1,1530 @@
+/**
+ * OpenAI Codex 适配器
+ * OpenAI Codex harness adapter (state_5.sqlite + session_index.jsonl + app-server RPC + codex CLI).
+ */
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { BaseProvider } = require("./baseProvider");
+const {
+  HOME,
+  normalizePath,
+  parseTimestampMs,
+  cleanTitle,
+  computeStepTokensPerSec,
+  isNoiseFilePath,
+  createProject,
+  createSession,
+  toIdAllowSet,
+  removePathWithTrash,
+} = require("../core/types");
+const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/cache");
+const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
+const { findBinary, execFileAsync, callStdioJsonRpc, shellQuote } = require("../core/process");
+const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
+
+const CLIENT_INFO = {
+  name: "multi-harness-hub",
+  title: "Multi-Harness Hub",
+  version: "2.0.0",
+};
+
+class CodexProvider extends BaseProvider {
+  constructor() {
+    super({
+      id: "codex",
+      name: "Codex",
+      shortName: "Codex",
+      extensionId: "openai.chatgpt",
+      flagshipModel: "GPT-6.2 Astra",
+      models: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }],
+      desktopAppPaths: ["/Applications/Codex.app", "/Applications/ChatGPT.app"],
+    });
+    this._rootDir = path.join(HOME, ".codex");
+    this._stateDb = path.join(this._rootDir, "state_5.sqlite");
+    this._legacyDb = path.join(this._rootDir, "sqlite", "codex.db");
+    this._indexPath = path.join(this._rootDir, "session_index.jsonl");
+    this._globalStatePath = path.join(this._rootDir, ".codex-global-state.json");
+    this._locksDir = path.join(this._rootDir, "thread-writer-locks");
+  }
+
+  computeFingerprint() {
+    const hasStateDb = fs.existsSync(this._stateDb);
+    const now = new Date();
+    const todayRolloutsDir = path.join(
+      this._rootDir,
+      "sessions",
+      String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0")
+    );
+    return [
+      statToken(this._stateDb),
+      statToken(`${this._stateDb}-wal`),
+      statToken(this._indexPath),
+      statToken(this._globalStatePath),
+      statDirFilesToken(this._locksDir, (n) => n.endsWith(".lock")),
+      statDirFilesToken(todayRolloutsDir, (n) => n.endsWith(".jsonl")),
+      hasStateDb ? "0" : statToken(`${this._legacyDb}-wal`),
+    ].join("|");
+  }
+
+  getWatchTargets() {
+    const targets = [
+      {
+        dir: this._rootDir,
+        recursive: false,
+        match: (f) =>
+          f.includes("state_5.sqlite") ||
+          f.includes("session_index.jsonl") ||
+          f.includes(".codex-global-state"),
+      },
+      {
+        dir: path.join(this._rootDir, "sessions"),
+        recursive: true,
+        match: (f) => f.endsWith(".jsonl"),
+      },
+      {
+        dir: this._locksDir,
+        recursive: false,
+        match: (f) => f.endsWith(".lock"),
+      },
+    ];
+    if (!fs.existsSync(this._stateDb)) {
+      targets.push({
+        dir: path.join(this._rootDir, "sqlite"),
+        recursive: false,
+        match: (f) => f.includes("codex.db"),
+      });
+    }
+    return targets;
+  }
+
+  _readSessionIndexMap() {
+    const sig = statToken(this._indexPath);
+    if (sig === "0") return new Map();
+    const hit = this._fileCache.get("codex:index", sig);
+    if (hit !== undefined) return hit;
+
+    const map = new Map();
+    try {
+      const raw = fs.readFileSync(this._indexPath, "utf8");
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed[0] !== "{") continue;
+        try {
+          const obj = JSON.parse(trimmed);
+          if (obj?.id && typeof obj.thread_name === "string" && obj.thread_name.trim()) {
+            map.set(String(obj.id).trim(), {
+              title: obj.thread_name.trim(),
+              updatedAt: parseTimestampMs(obj.updated_at),
+            });
+          }
+        } catch {}
+      }
+    } catch {}
+    return this._fileCache.set("codex:index", sig, map);
+  }
+
+  _extractRolloutFiles(rolloutPath, sessionId, projectPath) {
+    if (!rolloutPath || !fs.existsSync(rolloutPath)) return [];
+    const sig = `${statToken(rolloutPath)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
+    const hit = this._fileCache.get(`files:${sessionId}`, sig);
+    if (hit !== undefined) return hit;
+
+    // 增量扫描 rollout JSONL：流式执行期间每次只解析新增行，不再重复全量正则扫描
+    // Incrementally scan appended rollout lines instead of re-reading multi-MB logs from byte 0
+    const indexed = this._jsonlIndex.scan(
+      rolloutPath,
+      () => ({ edited: new Set(), read: new Set() }),
+      (line, acc) => {
+        if (line.includes("*** Update File:") || line.includes("*** Add File:")) {
+          for (const m of line.matchAll(/\*\*\*\s+(?:Update|Add)\s+File:\s+([^\n\\"]+)/g)) {
+            let p = m[1].trim();
+            if (p && !path.isAbsolute(p) && projectPath) p = path.join(projectPath, p);
+            const norm = normalizePath(p);
+            if (norm && !isNoiseFilePath(norm, true)) acc.edited.add(norm);
+          }
+        }
+        if (line.includes("file_path") || line.includes("target_file") || line.includes('"path"')) {
+          for (const m of line.matchAll(/"(?:file_path|target_file|path)"\s*:\s*"((?:\/|[A-Za-z]:\\\\?)(?:\\.|[^"\\])+)"/g)) {
+            let rawMatched = m[1];
+            if (rawMatched.includes("\\")) {
+              try {
+                rawMatched = JSON.parse(`"${rawMatched}"`);
+              } catch {}
+            }
+            const norm = normalizePath(rawMatched);
+            if (norm && !isNoiseFilePath(norm, false)) acc.read.add(norm);
+          }
+        }
+      }
+    );
+
+    const files = finalizeSessionFiles({
+      sessionKey: `codex:${sessionId}`,
+      rawEdited: indexed.edited,
+      rawRead: indexed.read,
+      projectPath,
+    });
+    return this._fileCache.set(`files:${sessionId}`, sig, files);
+  }
+
+  // 仅对最近 5 分钟活跃的线程读取 rollout 尾部 4KB，零开销识别“运行中”与“等待用户审批”状态
+  // Read only the last 4KB of recently modified rollouts to detect `running` vs `needs_you`
+  _inspectRolloutActivity(rolloutPath, sessionId, updatedAt) {
+    if (!rolloutPath || Date.now() - (updatedAt || 0) > 5 * 60 * 1000) return "";
+    const sig = statToken(rolloutPath);
+    if (sig === "0") return "";
+    const cached = this._fileCache.get(`act:${sessionId}`, sig);
+    if (cached !== undefined) return cached;
+
+    let state = "";
+    try {
+      const ageMs = Date.now() - (fs.statSync(rolloutPath).mtimeMs || 0);
+      if (ageMs <= 5 * 60 * 1000) {
+        const tail = readFileTailUtf8(rolloutPath, 4096);
+        let finished = false;
+        let waitingApproval = false;
+        for (const line of tail.split(/\r?\n/)) {
+          const t = line.trim();
+          if (!t.startsWith("{")) continue;
+          try {
+            const obj = JSON.parse(t);
+            const evType = obj?.payload?.type || obj?.type || "";
+            if (evType === "task_complete" || evType === "turn_aborted") {
+              finished = true;
+              waitingApproval = false;
+            } else if (
+              evType === "exec_approval_request" ||
+              evType === "apply_patch_approval_request" ||
+              evType === "request_user_input"
+            ) {
+              waitingApproval = true;
+              finished = false;
+            } else if (evType === "task_started" || evType === "agent_reasoning" || evType === "item_started") {
+              finished = false;
+            }
+          } catch {}
+        }
+        if (waitingApproval) state = "needs_you";
+        else if (!finished && ageMs < 90 * 1000 && tail) state = "running";
+      }
+    } catch {}
+    return this._fileCache.set(`act:${sessionId}`, sig, state);
+  }
+
+  // 从 rollout JSONL 尾部 32KB 提取纯本地遥测数据（Wk 剩余配额 · tok/s · Cache 命中率 · Context 占用率）
+  // Extract pure-local telemetry (Wk %, tok/s, Cache %, Ctx %) from the last 32KB of rollout JSONL
+  _extractRolloutTelemetry(rolloutPath, sessionId, model = "") {
+    if (!rolloutPath || !fs.existsSync(rolloutPath)) return model ? { model } : null;
+    const sig = statToken(rolloutPath);
+    if (sig === "0") return model ? { model } : null;
+    const hit = this._fileCache.get(`tel:${sessionId}`, sig);
+    if (hit !== undefined) return hit;
+
+    const tail = readFileTailUtf8(rolloutPath, 32 * 1024);
+    if (!tail) return this._fileCache.set(`tel:${sessionId}`, sig, model ? { model } : null);
+
+    let stepStartMs = 0;
+    let cacheHitPct = null;
+    let contextUsedPct = null;
+    let tokensPerSec = null;
+    let weeklyRemainingPct = null;
+
+    for (const line of tail.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t.startsWith("{")) continue;
+      try {
+        const obj = JSON.parse(t);
+        const evType = obj?.payload?.type || obj?.type || "";
+        const ts = parseTimestampMs(obj.timestamp);
+        if (evType === "task_started" || evType === "user_message") {
+          if (ts > 0) stepStartMs = ts;
+        } else if (evType === "token_count") {
+          const info = obj.payload?.info || {};
+          const u = info.last_token_usage || info.total_token_usage || {};
+          const inp = Number(u.input_tokens) || 0;
+          const cached = Number(u.cached_input_tokens) || 0;
+          const out = Number(u.output_tokens) || 0;
+          const ctxWin = Number(info.model_context_window) || 258400;
+          if (inp > 0) {
+            cacheHitPct = (Math.min(inp, cached) / inp) * 100;
+            contextUsedPct = (inp / ctxWin) * 100;
+          }
+          const rate = computeStepTokensPerSec(out, stepStartMs, ts);
+          if (rate !== null) tokensPerSec = rate;
+          const usedPct = obj.payload?.rate_limits?.primary?.used_percent;
+          if (typeof usedPct === "number" && Number.isFinite(usedPct)) {
+            weeklyRemainingPct = 100 - usedPct;
+          }
+        }
+      } catch {}
+    }
+
+    const result = {
+      model: model || this.flagshipModel,
+      cacheHitPct,
+      contextUsedPct,
+      tokensPerSec,
+      weeklyRemainingPct,
+    };
+    return this._fileCache.set(`tel:${sessionId}`, sig, result);
+  }
+
+  readStorage({ limit = 50, hideAutomatedReviews = true }) {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+    const projectsMap = new Map();
+    const aliasToKey = new Map();
+    const threadAssignmentMap = new Map();
+
+    // 1. 以 state_5.sqlite 的 projects 表为准，避免已删除的项目从旧 JSON 状态里“复活”
+    // Treat state_5.sqlite projects as authoritative so deleted projects never resurrect
+    const projRows = querySqliteRows(
+      this._stateDb,
+      "SELECT id, name, metadata, updated_at_ms FROM projects ORDER BY position ASC, updated_at_ms DESC"
+    );
+    const rootRows = querySqliteRows(
+      this._stateDb,
+      "SELECT project_id, path FROM project_roots ORDER BY position ASC"
+    );
+    const rootsByProj = new Map();
+    for (const r of rootRows) {
+      if (!rootsByProj.has(r.project_id) && r.path) {
+        rootsByProj.set(r.project_id, normalizePath(r.path));
+      }
+    }
+
+    for (const r of projRows) {
+      const rawId = String(r.id || "").trim();
+      if (!rawId) continue;
+      const folderPath = rootsByProj.get(rawId) || "";
+      const proj = createProject({
+        harness: this.id,
+        rawId,
+        name: String(r.name || "").trim(),
+        path: folderPath,
+        updatedAt: parseTimestampMs(r.updated_at_ms),
+      });
+      projectsMap.set(rawId, proj);
+      aliasToKey.set(rawId, rawId);
+
+      // 建立旧版 localProjectId / ChatGPT g-p-* 项目 ID 到主键的别名映射
+      // Map legacy localProjectId and ChatGPT g-p-* IDs back to the canonical SQLite row
+      if (typeof r.metadata === "string" && r.metadata.startsWith("{")) {
+        try {
+          const meta = JSON.parse(r.metadata);
+          if (meta["codex.localProjectId"]) aliasToKey.set(String(meta["codex.localProjectId"]), rawId);
+          if (typeof meta["codex.chatGptBacking"] === "string") {
+            const backing = JSON.parse(meta["codex.chatGptBacking"]);
+            if (backing?.projectId) aliasToKey.set(String(backing.projectId), rawId);
+          }
+        } catch {}
+      }
+      if (folderPath) {
+        const base = path.basename(folderPath);
+        if (base.startsWith("g-p-")) aliasToKey.set(base, rawId);
+      }
+    }
+
+    // 2. 补充读取 .codex-global-state.json 里的会话归属关系
+    // Pull thread-to-project assignments and fallback aliases from global state JSON
+    const hadSqliteProjects = projRows.length > 0;
+    if (fs.existsSync(this._globalStatePath)) {
+      try {
+        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+        const localProjs = gs?.["local-projects"] || {};
+        for (const [lpId, lp] of Object.entries(localProjs)) {
+          if (!lp || typeof lp !== "object" || aliasToKey.has(lpId)) continue;
+          const root0 = Array.isArray(lp.rootPaths) && lp.rootPaths[0] ? normalizePath(lp.rootPaths[0]) : "";
+          let matchedKey = null;
+          for (const [k, existing] of projectsMap.entries()) {
+            if (existing.name === lp.name || (root0 && existing.path === root0)) {
+              matchedKey = k;
+              break;
+            }
+          }
+          if (matchedKey) {
+            aliasToKey.set(lpId, matchedKey);
+          } else if (!hadSqliteProjects) {
+            projectsMap.set(
+              lpId,
+              createProject({
+                harness: this.id,
+                rawId: lpId,
+                name: String(lp.name || ""),
+                path: root0,
+                updatedAt: parseTimestampMs(lp.updatedAt),
+              })
+            );
+            aliasToKey.set(lpId, lpId);
+          }
+        }
+
+        const assignments = gs?.["thread-project-assignments"] || {};
+        for (const [tid, info] of Object.entries(assignments)) {
+          if (info?.projectId) {
+            const mapped = aliasToKey.get(String(info.projectId)) || String(info.projectId);
+            threadAssignmentMap.set(tid, mapped);
+          }
+        }
+      } catch {}
+    }
+
+    const indexTitles = this._readSessionIndexMap();
+
+    // 3. 在 SQL 层过滤内部子代理线程（thread_spawn/guardian）与自动 review，与 Codex 原生 Recents 保持一致
+    // Exclude internal subagent child threads & automated reviews in SQL, matching native Codex Recents
+    const reviewFilter = hideAutomatedReviews
+      ? "AND lower(COALESCE(model, '')) NOT LIKE '%auto-review%' AND lower(COALESCE(NULLIF(name,''), NULLIF(title,''), '')) != 'guardian review'"
+      : "";
+    const threadRows = querySqliteRows(
+      this._stateDb,
+      `SELECT id, name, title, first_user_message, preview, cwd, model, project_id, is_pinned, rollout_path, tokens_used,
+              COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000) AS sort_ms
+       FROM threads
+       WHERE archived = 0
+         AND COALESCE(source, '') NOT LIKE '{"subagent":%'
+         ${reviewFilter}
+       ORDER BY sort_ms DESC
+       LIMIT ${safeLimit}`
+    );
+
+    const seenIds = new Set();
+    const sessions = [];
+
+    const attach = ({
+      id,
+      title,
+      folderPath,
+      updatedAt,
+      model,
+      rawProjectId,
+      pinned,
+      rolloutPath,
+      tokensUsed = 0,
+    }) => {
+      if (!id || seenIds.has(id)) return;
+      seenIds.add(id);
+
+      // Codex 数据库里每条对话都有默认工作目录 cwd，但只有 project_id（或旧版 thread-project-assignments）非空时，
+      // 才代表用户真正在某个 Codex Project 里发起了对话；其余普通对话一律归入独立对话（CONVERSATIONS），
+      // 绝不按 cwd 前缀强行塞进某个项目，也绝不拿 cwd 伪造假项目套壳。
+      let projKey = "";
+      const assigned = rawProjectId || threadAssignmentMap.get(id) || "";
+      if (assigned) {
+        const mapped = aliasToKey.get(assigned) || assigned;
+        if (projectsMap.has(mapped)) {
+          projKey = mapped;
+        } else if (folderPath) {
+          for (const [k, p] of projectsMap.entries()) {
+            if (!p.isVirtual && p.path && p.path === folderPath) {
+              projKey = k;
+              break;
+            }
+          }
+        }
+      }
+      if (!projKey) {
+        projKey = "codex-global";
+        if (!projectsMap.has(projKey)) {
+          projectsMap.set(
+            projKey,
+            createProject({
+              harness: this.id,
+              rawId: projKey,
+              name: "Codex Sessions",
+              path: "",
+              isVirtual: true,
+              updatedAt,
+            })
+          );
+        }
+      }
+
+      const proj = projectsMap.get(projKey);
+      const effectivePath = proj.path || folderPath;
+      let liveUpdatedAt = updatedAt;
+      if (rolloutPath) {
+        try {
+          const st = fs.statSync(rolloutPath);
+          if (st.mtimeMs > liveUpdatedAt) liveUpdatedAt = Math.floor(st.mtimeMs);
+        } catch {}
+      }
+      const session = createSession({
+        id,
+        harness: this.id,
+        title,
+        project: proj,
+        folderPath: effectivePath,
+        updatedAt: liveUpdatedAt,
+        meta: model || "",
+        tokensUsed,
+        telemetry: this._extractRolloutTelemetry(rolloutPath, id, model),
+        activityState: this._inspectRolloutActivity(rolloutPath, id, liveUpdatedAt),
+        pinned: Boolean(pinned),
+        canPin: fs.existsSync(this._stateDb),
+        canArchive: true,
+        filePath: rolloutPath || "",
+        files: this._extractRolloutFiles(rolloutPath, id, effectivePath),
+      });
+      sessions.push(session);
+      proj.sessions.push(session);
+      if (liveUpdatedAt > proj.updatedAt) proj.updatedAt = liveUpdatedAt;
+    };
+
+    for (const row of threadRows) {
+      const id = String(row.id || "").trim();
+      const idx = indexTitles.get(id);
+      const rawName = String(row.name || "").trim();
+      const rawTitle = String(row.title || "").trim();
+      const rawMsg = String(row.first_user_message || "").trim();
+      const rawPreview = String(row.preview || "").trim();
+      attach({
+        id,
+        title: cleanTitle(rawName || idx?.title || rawTitle || rawMsg || rawPreview, `Codex (${id.slice(0, 8)})`),
+        folderPath: normalizePath(row.cwd),
+        updatedAt: parseTimestampMs(row.sort_ms),
+        model: String(row.model || "").trim(),
+        rawProjectId: String(row.project_id || "").trim(),
+        pinned: Boolean(row.is_pinned),
+        rolloutPath: normalizePath(row.rollout_path),
+        tokensUsed: Number(row.tokens_used || 0),
+      });
+    }
+
+    // 4. 仅在不存在新版 state_5.sqlite 时才回退读取旧版 codex.db；
+    //    新版 Codex 删除线程后不会清空旧版 thread_timeline_ledger 缓存，避免已删会话以“幽灵缓存”复活
+    // Only fall back to legacy sqlite/codex.db when state_5.sqlite is absent;
+    // otherwise deleted threads resurrect as undeletable ghost entries from stale timeline cache
+    const hasStateDb = fs.existsSync(this._stateDb);
+    const ledgerRows = hasStateDb
+      ? []
+      : querySqliteRows(
+          this._legacyDb,
+          "SELECT thread_id, sequence, payload_json FROM thread_timeline_ledger ORDER BY thread_id, sequence ASC"
+        );
+    if (ledgerRows.length > 0) {
+      const byThread = new Map();
+      for (const r of ledgerRows) {
+        const tid = String(r.thread_id || "").trim();
+        if (!tid || seenIds.has(tid)) continue;
+        let payload;
+        try {
+          payload = JSON.parse(r.payload_json);
+        } catch {
+          continue;
+        }
+        const cur = byThread.get(tid) || { title: "", updatedAt: 0 };
+        const ts = parseTimestampMs(payload.occurredAtMs || payload.startedAtMs);
+        if (ts > cur.updatedAt) cur.updatedAt = ts;
+        if (!cur.title && payload.role === "user" && typeof payload.text === "string" && payload.text.trim()) {
+          cur.title = payload.text.trim();
+        }
+        byThread.set(tid, cur);
+      }
+      for (const [tid, info] of byThread.entries()) {
+        const idx = indexTitles.get(tid);
+        const title = idx?.title || info.title;
+        if (!title) continue;
+        attach({
+          id: tid,
+          title: cleanTitle(title, `Codex (${tid.slice(0, 8)})`),
+          folderPath: "",
+          updatedAt: Math.max(info.updatedAt || 0, idx?.updatedAt || 0),
+          model: "",
+          rawProjectId: "",
+          pinned: false,
+          rolloutPath: "",
+        });
+      }
+    }
+
+    sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { projects: Array.from(projectsMap.values()), sessions: sessions.slice(0, safeLimit) };
+  }
+
+  resolveCliBinary(vscodeApi) {
+    const subdirs =
+      process.platform === "win32"
+        ? ["windows-x86_64", "windows-aarch64"]
+        : process.platform === "darwin"
+          ? ["macos-aarch64", "macos-x64"]
+          : ["linux-x86_64", "linux-aarch64"];
+    const binName = process.platform === "win32" ? "codex.exe" : "codex";
+    const candidates = this._collectBundledCliCandidates(
+      vscodeApi,
+      "openai.chatgpt-",
+      subdirs.map((sub) => path.join("bin", sub, binName))
+    );
+    return findBinary("codex", candidates);
+  }
+
+  buildTerminalCommand(cliBin, { sessionId, projectPath, prompt } = {}) {
+    const parts = [shellQuote(cliBin)];
+    if (sessionId) {
+      parts.push("resume", shellQuote(sessionId));
+    } else if (projectPath) {
+      parts.push("-C", shellQuote(projectPath));
+    }
+    if (prompt) parts.push(shellQuote(prompt));
+    return parts.join(" ");
+  }
+
+  // 校验指定 Codex 线程在本地数据库中是否仍然存活且未归档，防止有效精读线程被误丢弃导致另开新框
+  // Check whether a Codex thread ID still exists on disk and is unarchived so persistent Deep-Read IDs are never dropped
+  hasSessionOnDisk(sessionId) {
+    const cleanId = String(sessionId || "").trim().replace(/[^a-zA-Z0-9._:-]/g, "");
+    if (!cleanId) return false;
+    if (fs.existsSync(this._stateDb)) {
+      const rows = querySqliteRows(
+        this._stateDb,
+        `SELECT id, archived FROM threads WHERE id = '${cleanId}' LIMIT 1`
+      );
+      if (rows.length > 0) return Number(rows[0].archived || 0) === 0;
+    }
+    return this._readSessionIndexMap().has(cleanId);
+  }
+
+  // 同步写入 ~/.codex/session_index.jsonl 标题索引，确保即使 app-server 自动改写数据库标题，固定精读标题依然稳定不变
+  // Persist canonical thread title in `~/.codex/session_index.jsonl` so auto-titlers never clobber "AI 情报精读"
+  _appendSessionIndexTitle(sessionId, newTitle) {
+    if (!sessionId || !newTitle) return false;
+    try {
+      fs.mkdirSync(path.dirname(this._indexPath), { recursive: true });
+      fs.appendFileSync(
+        this._indexPath,
+        JSON.stringify({ id: sessionId, thread_name: newTitle, updated_at: new Date().toISOString() }) + "\n",
+        "utf8"
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
+    if (!(await this._ensureExtensionActive(vscodeApi))) return false;
+    const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
+
+    // 直接切换到右侧 Secondary Side Bar 的 Codex 视图，兼顾旧版 VS Code 侧栏容器
+    // Switch the right Secondary Side Bar directly to Codex, falling back to chatgpt.openSidebar
+    const focusCodexSidebar = async () => {
+      let ok = false;
+      if (await exec("workbench.view.extension.codexSecondaryViewContainer")) ok = true;
+      if (await exec("chatgpt.sidebarSecondaryView.focus")) ok = true;
+      if (!ok && (await exec("chatgpt.openSidebar"))) ok = true;
+      if (!ok && (await exec("chatgpt.sidebarView.focus"))) ok = true;
+      return ok;
+    };
+
+    if (sessionId) {
+      await focusCodexSidebar();
+      const query = refresh ? `?ts=${Date.now()}` : "";
+      const uri = vscodeApi.Uri.parse(
+        `vscode://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
+      );
+      await vscodeApi.env.openExternal(uri);
+      return true;
+    }
+    if (isNew) {
+      await focusCodexSidebar();
+      await exec("chatgpt.newChat");
+      return true;
+    }
+    return focusCodexSidebar();
+  }
+
+  // 通过官方 codex app-server JSON-RPC 复用/创建原生交互会话（source='vscode'），
+  // 让精读记录同步出现在 VS Code Codex Side Chat、ChatGPT/Codex 桌面端 Recents 与左侧列表，
+  // 且多次点击始终在同一个固定精读对话框中继续
+  // Run Codex deep-reads via official `codex app-server` (source='vscode') so threads sync natively
+  // across VS Code Side Chat, Codex/ChatGPT Desktop Recents, and reuse a single persistent thread
+  async sendPromptInExtension(
+    vscodeApi,
+    {
+      prompt,
+      projectPath,
+      sessionId = "",
+      sessionTitle,
+      deepReadTitle = "",
+      allowWorkspaceWrite = false,
+      onSessionCreated,
+    } = {}
+  ) {
+    const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
+    if (!prompt) return false;
+    const cli = this.resolveCliBinary(vscodeApi);
+    if (!cli) return false;
+
+    // 若已有固定会话 ID，先直接把右侧 Codex 面板定位到该会话（绝不调用 chatgpt.newChat 新建空对话框）
+    // Focus Codex Side Chat directly onto the existing persistent session if known (never open a blank new chat)
+    await this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
+
+    const validCwd =
+      projectPath && fs.existsSync(projectPath) && fs.statSync(projectPath).isDirectory()
+        ? projectPath
+        : HOME;
+
+    const child = spawn(cli, ["app-server"], {
+      cwd: validCwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this._activeChildren.add(child);
+
+    let nextRpcId = 1;
+    let buf = "";
+    const pending = new Map();
+    const listeners = [];
+    let closed = false;
+
+    const cleanupChild = () => {
+      this._activeChildren.delete(child);
+      if (closed) return;
+      closed = true;
+      for (const { reject } of pending.values()) {
+        reject(new Error("codex app-server closed"));
+      }
+      pending.clear();
+      try {
+        child.stdin.end();
+      } catch {}
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    };
+
+    const closeGracefully = () =>
+      new Promise((resolve) => {
+        if (closed) return resolve();
+        const done = () => {
+          clearTimeout(killTimer);
+          cleanupChild();
+          resolve();
+        };
+        const killTimer = setTimeout(done, 800);
+        child.once("close", done);
+        try {
+          child.stdin.end();
+        } catch {
+          done();
+        }
+      });
+
+    const sendRpc = (method, params, timeoutMs = 20000) =>
+      new Promise((resolve, reject) => {
+        if (closed) return reject(new Error("codex app-server closed"));
+        const id = nextRpcId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`RPC timeout: ${method}`));
+        }, timeoutMs);
+        pending.set(id, {
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+        try {
+          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        } catch (err) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(err);
+        }
+      });
+
+    const waitTurnDone = (targetThreadId, timeoutMs = 180000) =>
+      new Promise((resolve) => {
+        let done = false;
+        const settle = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          child.off("close", onClose);
+          const idx = listeners.indexOf(onMsg);
+          if (idx !== -1) listeners.splice(idx, 1);
+          resolve(res);
+        };
+        const timer = setTimeout(() => settle({ ok: false, timedOut: true }), timeoutMs);
+        const onClose = () => settle({ ok: false, closed: true });
+        const onMsg = (msg) => {
+          if (msg.method === "turn/completed") {
+            const tid = msg.params?.threadId;
+            if (!tid || tid === targetThreadId) {
+              const status = msg.params?.turn?.status || "";
+              settle({ ok: status !== "failed", status });
+              return true;
+            }
+          }
+          if (msg.method === "turn/failed" || msg.method === "error") {
+            const tid = msg.params?.threadId;
+            if (!tid || tid === targetThreadId) {
+              settle({ ok: false, error: msg.params?.message || "turn failed" });
+              return true;
+            }
+          }
+          return false;
+        };
+        listeners.push(onMsg);
+        child.once("close", onClose);
+      });
+
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed[0] !== "{") continue;
+        let msg;
+        try {
+          msg = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          const waiter = pending.get(msg.id);
+          pending.delete(msg.id);
+          waiter.resolve(msg);
+        } else if (msg.method) {
+          for (let i = listeners.length - 1; i >= 0; i--) {
+            if (listeners[i](msg)) listeners.splice(i, 1);
+          }
+        }
+      }
+    });
+
+    child.on("error", () => cleanupChild());
+
+    let activeThreadId = "";
+    let reused = false;
+
+    try {
+      const initRes = await sendRpc("initialize", {
+        clientInfo: CLIENT_INFO,
+        capabilities: { experimentalApi: true },
+      });
+      if (initRes?.error) {
+        cleanupChild();
+        return false;
+      }
+      try {
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} }) + "\n");
+      } catch {}
+
+      // 优先复用固定的精读会话；若因右侧面板正打开同一线程而短暂占锁，先切回根路由释放句柄再重试一次，杜绝误调 thread/start 新开对话框
+      // Resume the persistent deep-read thread; if momentarily locked by the open webview, release via root route `/` and retry before ever creating a new thread
+      if (sessionId) {
+        let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
+        if ((!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
+          try {
+            await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
+          } catch {}
+          await this._sleep(350);
+          resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
+        }
+        if (resumeRes && !resumeRes.error && (resumeRes.result?.thread?.id || sessionId)) {
+          activeThreadId = String(resumeRes.result?.thread?.id || sessionId).trim();
+          reused = true;
+        }
+      }
+
+      if (!activeThreadId) {
+        const startRes = await sendRpc("thread/start", {
+          cwd: validCwd,
+          sandbox: allowWorkspaceWrite ? "workspace-write" : "read-only",
+          approvalPolicy: "never",
+          ephemeral: false,
+        });
+        if (startRes?.error || !startRes?.result?.thread?.id) {
+          cleanupChild();
+          return false;
+        }
+        activeThreadId = String(startRes.result.thread.id).trim();
+      }
+
+      const turnDonePromise = waitTurnDone(activeThreadId, 180000);
+      const turnStartRes = await sendRpc(
+        "turn/start",
+        {
+          threadId: activeThreadId,
+          input: [{ type: "text", text: prompt }],
+        },
+        30000
+      );
+      if (turnStartRes?.error) {
+        cleanupChild();
+        return false;
+      }
+
+      let namedOk = false;
+      if (targetTitle) {
+        this._appendSessionIndexTitle(activeThreadId, targetTitle);
+        const nameRes = await sendRpc("thread/name/set", {
+          threadId: activeThreadId,
+          name: targetTitle,
+        }).catch(() => null);
+        namedOk = Boolean(nameRes && !nameRes.error);
+      }
+
+      this.invalidateCache();
+      if (typeof onSessionCreated === "function") {
+        try {
+          onSessionCreated(activeThreadId);
+        } catch {}
+      }
+
+      const turnRes = await turnDonePromise;
+
+      if (targetTitle && !namedOk) {
+        await sendRpc("thread/name/set", {
+          threadId: activeThreadId,
+          name: targetTitle,
+        }).catch(() => null);
+      }
+
+      await closeGracefully();
+      this.invalidateCache();
+      if (typeof onSessionCreated === "function") {
+        try {
+          onSessionCreated(activeThreadId);
+        } catch {}
+      }
+
+      // 释放后台连接后，严禁调用 `chatgpt.newChat`（`isNew: true` 会在异步延迟后把右侧面板切进空白新对话框！）
+      // 改为统一走同通道 `navigateToRoute`：先轻切根路由 `/` 卸掉旧缓存，再带时间戳重进同一个 `activeThreadId`
+      // Never call `chatgpt.newChat` (`isNew: true`), which asynchronously spawns an empty dialog!
+      // Instead route cleanly via `navigateToRoute`: `/` -> `/local/<activeThreadId>?ts=...` in strict FIFO order
+      try {
+        await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
+        await this._sleep(140);
+        await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
+      } catch {}
+
+      const succeeded = Boolean(turnRes.ok || (turnRes.timedOut && activeThreadId));
+      return { ok: succeeded, sessionId: activeThreadId, reused, via: "extension" };
+    } catch {
+      cleanupChild();
+      return false;
+    }
+  }
+
+  _rpc(vscodeApi, method, params) {
+    return callStdioJsonRpc({
+      bin: this.resolveCliBinary(vscodeApi),
+      args: ["app-server"],
+      clientInfo: CLIENT_INFO,
+      method,
+      params,
+    });
+  }
+
+  async renameSession(vscodeApi, { sessionId, newTitle }) {
+    this._appendSessionIndexTitle(sessionId, newTitle);
+    const res = await this._rpc(vscodeApi, "thread/name/set", { threadId: sessionId, name: newTitle });
+    if (res.ok) {
+      this.invalidateCache();
+      return { ok: true, via: "codex-app-server" };
+    }
+    this.invalidateCache();
+    return fs.existsSync(this._indexPath)
+      ? { ok: true, via: "session-index" }
+      : { ok: false, error: res.error || "Failed to rename Codex session" };
+  }
+
+  _isSessionMissingError(errText) {
+    const s = String(errText || "").toLowerCase();
+    return (
+      s.includes("no active or archived session found") ||
+      s.includes("no rollout found") ||
+      s.includes("does not exist") ||
+      s.includes("not found")
+    );
+  }
+
+  async _navigateSideChatAway(vscodeApi) {
+    try {
+      if (vscodeApi?.env?.openExternal && vscodeApi?.Uri?.parse) {
+        await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
+        await this._sleep(120);
+      }
+    } catch {}
+  }
+
+  // 收集主线程及其派生的所有内部子代理线程 ID 与 rollout 文件路径
+  // Collect target thread ID plus any spawned child subagent thread IDs and their rollout paths
+  _collectThreadFamily(sessionId, hintFilePath = "") {
+    const ids = new Set([sessionId]);
+    const rollouts = new Set();
+    if (hintFilePath) rollouts.add(normalizePath(hintFilePath));
+
+    if (fs.existsSync(this._stateDb)) {
+      const cleanId = String(sessionId || "").replace(/[^a-zA-Z0-9._:-]/g, "");
+      if (cleanId) {
+        const edgeRows = querySqliteRows(
+          this._stateDb,
+          `SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = '${cleanId}'`
+        );
+        for (const r of edgeRows) {
+          if (r?.child_thread_id) ids.add(String(r.child_thread_id).trim());
+        }
+        const subRows = querySqliteRows(
+          this._stateDb,
+          `SELECT id FROM threads WHERE attached_thread_parent_id = '${cleanId}' OR source LIKE '%"parent_thread_id":"${cleanId}"%'`
+        );
+        for (const r of subRows) {
+          if (r?.id) ids.add(String(r.id).trim());
+        }
+        const quoted = Array.from(ids)
+          .map((id) => `'${String(id).replace(/[^a-zA-Z0-9._:-]/g, "")}'`)
+          .join(",");
+        if (quoted) {
+          const tRows = querySqliteRows(
+            this._stateDb,
+            `SELECT id, rollout_path FROM threads WHERE id IN (${quoted})`
+          );
+          for (const r of tRows) {
+            if (r?.rollout_path) rollouts.add(normalizePath(r.rollout_path));
+          }
+        }
+      }
+    }
+    return { ids: Array.from(ids), rollouts: Array.from(rollouts).filter(Boolean) };
+  }
+
+  // 当右侧 Codex 面板正持有 `thread-writer-locks/<id>.lock`（导致 RPC/CLI 报 `already has an active writer` / `failed to delete session`）时，
+  // 直接通过 WAL 并发事务完成与官方 `codex archive` 等价的归档迁移
+  // WAL-safe local archive fallback when Side Chat holds `thread-writer-locks/<id>.lock`
+  _archiveThreadLocally(sessionId) {
+    if (!fs.existsSync(this._stateDb)) {
+      return { ok: false, error: "Codex state database not found" };
+    }
+    const { ids } = this._collectThreadFamily(sessionId);
+    const archivedDir = path.join(this._rootDir, "archived_sessions");
+    try {
+      fs.mkdirSync(archivedDir, { recursive: true });
+    } catch {}
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const dbRes = mutateSqlite(this._stateDb, (db) => {
+      const sel = db.prepare("SELECT rollout_path FROM threads WHERE id = ?");
+      const upd = db.prepare(
+        "UPDATE threads SET archived = 1, archived_at = ?, rollout_path = ? WHERE id = ?"
+      );
+      let changed = 0;
+      for (const id of ids) {
+        const row = sel.get(id);
+        if (!row) continue;
+        let nextPath = row.rollout_path || "";
+        const normCur = normalizePath(nextPath);
+        if (normCur && fs.existsSync(normCur) && path.dirname(normCur) !== archivedDir) {
+          const dest = path.join(archivedDir, path.basename(normCur));
+          try {
+            fs.renameSync(normCur, dest);
+            nextPath = dest;
+          } catch {}
+        }
+        upd.run(nowSec, nextPath, id);
+        changed++;
+      }
+      return changed;
+    });
+
+    if (dbRes.ok) {
+      this.invalidateCache();
+      return { ok: true, via: "sqlite-archive" };
+    }
+    return dbRes;
+  }
+
+  // 当右侧面板正持有线程写锁导致官方 CLI 报 `Error: failed to delete session` 时，
+  // 通过 WAL 事务原子清理 state_5 / thread_history / goals / queue、标题索引并将 rollout 移入废纸篓
+  // Atomic WAL-safe local deletion when Side Chat holds `thread-writer-locks/<id>.lock` ("already has an active writer")
+  async _deleteThreadLocally(vscodeApi, sessionId, hintFilePath = "") {
+    const { ids, rollouts } = this._collectThreadFamily(sessionId, hintFilePath);
+    let mutatedDb = false;
+
+    if (fs.existsSync(this._stateDb)) {
+      const dbRes = mutateSqlite(this._stateDb, (db) => {
+        const delEdges = db.prepare(
+          "DELETE FROM thread_spawn_edges WHERE parent_thread_id = ? OR child_thread_id = ?"
+        );
+        const delTools = db.prepare("DELETE FROM thread_dynamic_tools WHERE thread_id = ?");
+        const delReceipts = db.prepare("DELETE FROM thread_read_receipts WHERE thread_id = ?");
+        const delModels = db.prepare("DELETE FROM session_model_ids WHERE session_id = ?");
+        const delThread = db.prepare("DELETE FROM threads WHERE id = ?");
+        for (const id of ids) {
+          try { delEdges.run(id, id); } catch {}
+          try { delTools.run(id); } catch {}
+          try { delReceipts.run(id); } catch {}
+          try { delModels.run(id); } catch {}
+          delThread.run(id);
+        }
+      });
+      if (!dbRes.ok) return dbRes;
+      mutatedDb = true;
+    }
+
+    // 同步清理附属历史与队列库，保持与原生 `codex delete --force` 完全一致
+    // Clean companion SQLite stores (`thread_history_1`, `goals_1`, `queue_1`) when present
+    const histDb = path.join(this._rootDir, "thread_history_1.sqlite");
+    if (fs.existsSync(histDb)) {
+      mutateSqlite(histDb, (db) => {
+        for (const tbl of [
+          "thread_items",
+          "thread_turns",
+          "thread_realtime_items",
+          "thread_history_projection_state",
+        ]) {
+          const stmt = db.prepare(`DELETE FROM ${tbl} WHERE thread_id = ?`);
+          for (const id of ids) {
+            try { stmt.run(id); } catch {}
+          }
+        }
+      });
+    }
+    const goalsDb = path.join(this._rootDir, "goals_1.sqlite");
+    if (fs.existsSync(goalsDb)) {
+      mutateSqlite(goalsDb, (db) => {
+        const stmt = db.prepare("DELETE FROM thread_goals WHERE thread_id = ?");
+        for (const id of ids) {
+          try { stmt.run(id); } catch {}
+        }
+      });
+    }
+    const queueDb = path.join(this._rootDir, "queue_1.sqlite");
+    if (fs.existsSync(queueDb)) {
+      mutateSqlite(queueDb, (db) => {
+        const s1 = db.prepare("DELETE FROM queued_items WHERE thread_id = ?");
+        const s2 = db.prepare("DELETE FROM queued_thread_revisions WHERE thread_id = ?");
+        for (const id of ids) {
+          try { s1.run(id); } catch {}
+          try { s2.run(id); } catch {}
+        }
+      });
+    }
+
+    // 清理 session_index.jsonl 与 .codex-global-state.json 中的残留引用
+    if (fs.existsSync(this._indexPath)) {
+      try {
+        const idSet = new Set(ids);
+        const kept = fs
+          .readFileSync(this._indexPath, "utf8")
+          .split(/\r?\n/)
+          .filter((line) => {
+            const t = line.trim();
+            if (!t) return false;
+            try {
+              return !idSet.has(String(JSON.parse(t)?.id || "").trim());
+            } catch {
+              return true;
+            }
+          });
+        fs.writeFileSync(this._indexPath, kept.length ? kept.join("\n") + "\n" : "", "utf8");
+      } catch {}
+    }
+    if (fs.existsSync(this._globalStatePath)) {
+      try {
+        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+        const assign = gs?.["thread-project-assignments"];
+        if (assign && typeof assign === "object") {
+          let changed = false;
+          for (const id of ids) {
+            if (id in assign) {
+              delete assign[id];
+              changed = true;
+            }
+          }
+          if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
+        }
+      } catch {}
+    }
+
+    for (const rp of rollouts) {
+      await removePathWithTrash(vscodeApi, rp);
+    }
+    for (const id of ids) {
+      const lockFp = path.join(this._rootDir, "thread-writer-locks", `${id}.lock`);
+      try {
+        if (fs.existsSync(lockFp)) fs.rmSync(lockFp, { force: true });
+      } catch {}
+    }
+
+    if (mutatedDb || rollouts.length > 0) {
+      this.invalidateCache();
+      return { ok: true, via: "sqlite-direct" };
+    }
+    return { ok: false, error: "Codex session record not found" };
+  }
+
+  async togglePinSession(_vscodeApi, { sessionId, pinned }) {
+    if (!fs.existsSync(this._stateDb)) {
+      return { ok: false, error: "Codex state database not found" };
+    }
+    const res = mutateSqlite(this._stateDb, (db) => {
+      db.prepare("UPDATE threads SET is_pinned = ? WHERE id = ?").run(pinned ? 1 : 0, sessionId);
+    });
+    if (res.ok) {
+      this.invalidateCache();
+      return { ok: true, via: "sqlite-pin" };
+    }
+    return res;
+  }
+
+  // 优先走 codex app-server RPC -> codex CLI -> 占锁安全 SQLite 原地变更三级兜底
+  // Mutate Codex thread via `app-server` RPC -> `codex` CLI -> lock-proof WAL SQLite fallback
+  async _mutateThreadWithCliFallback(vscodeApi, sessionId, rpcMethod, cliArgs, localFallbackFn = null) {
+    await this._navigateSideChatAway(vscodeApi);
+
+    const res = await this._rpc(vscodeApi, rpcMethod, { threadId: sessionId });
+    if (res.ok) {
+      this.invalidateCache();
+      return { ok: true, via: "codex-app-server" };
+    }
+    if (this._isSessionMissingError(res.error)) {
+      if (typeof localFallbackFn === "function") {
+        await localFallbackFn();
+      }
+      this.invalidateCache();
+      return { ok: true, via: "already-removed" };
+    }
+
+    const cli = this.resolveCliBinary(vscodeApi);
+    let cliErr = "";
+    if (cli) {
+      const cliRes = await execFileAsync(cli, cliArgs, 10000);
+      if (cliRes.ok || this._isSessionMissingError(cliRes.stderr)) {
+        this.invalidateCache();
+        return { ok: true, via: cliRes.ok ? "codex-cli" : "already-removed" };
+      }
+      cliErr = cliRes.stderr;
+    }
+
+    if (typeof localFallbackFn === "function") {
+      const localRes = await localFallbackFn();
+      if (localRes?.ok) return localRes;
+    }
+    return { ok: false, error: res.error || cliErr || "Failed to update Codex session" };
+  }
+
+  async archiveSession(vscodeApi, { sessionId }) {
+    return this._mutateThreadWithCliFallback(
+      vscodeApi,
+      sessionId,
+      "thread/archive",
+      ["archive", sessionId],
+      () => this._archiveThreadLocally(sessionId)
+    );
+  }
+
+  async deleteSession(vscodeApi, { sessionId, filePath = "" }) {
+    return this._mutateThreadWithCliFallback(
+      vscodeApi,
+      sessionId,
+      "thread/delete",
+      ["delete", "--force", sessionId],
+      () => this._deleteThreadLocally(vscodeApi, sessionId, filePath)
+    );
+  }
+
+  _syncGlobalStateProjectName(rawId, projectPath, newName) {
+    if (!fs.existsSync(this._globalStatePath)) return false;
+    try {
+      const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+      const lp = gs?.["local-projects"];
+      if (!lp || typeof lp !== "object") return false;
+      let changed = false;
+      const normPath = normalizePath(projectPath);
+      for (const [k, v] of Object.entries(lp)) {
+        if (!v || typeof v !== "object") continue;
+        const root0 = Array.isArray(v.rootPaths) && v.rootPaths[0] ? normalizePath(v.rootPaths[0]) : "";
+        if ((rawId && k === rawId) || (normPath && root0 === normPath)) {
+          v.name = newName;
+          changed = true;
+        }
+      }
+      if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
+      return changed;
+    } catch {
+      return false;
+    }
+  }
+
+  // 支持对已有 SQLite 项目直接改名，并在遇到临时目录桶 `ws:<path>` 时自动通过官方 `project/import` 升级为正式 Codex 项目并挂载会话
+  // Update existing Codex SQLite project or seamlessly promote `ws:<path>` buckets into native Codex projects via `project/import`
+  async renameProject(vscodeApi, { rawId, projectPath = "", sessionIds = [], newName }) {
+    const normPath = normalizePath(projectPath);
+    const updatedGs = this._syncGlobalStateProjectName(rawId, normPath, newName);
+
+    let targetId = rawId && !String(rawId).startsWith("ws:") ? String(rawId) : "";
+    if (!targetId && normPath) {
+      const rootRows = querySqliteRows(this._stateDb, "SELECT project_id, path FROM project_roots");
+      const hit = rootRows.find((r) => r.path && normalizePath(r.path) === normPath);
+      if (hit?.project_id) targetId = String(hit.project_id).trim();
+    }
+
+    if (targetId) {
+      const res = await this._rpc(vscodeApi, "project/update", { projectId: targetId, name: newName });
+      if (res.ok) {
+        this.invalidateCache();
+        return { ok: true, via: "project/update" };
+      }
+      if (!normPath) return updatedGs ? { ok: true, via: "global-state" } : res;
+    }
+
+    if (normPath && fs.existsSync(normPath)) {
+      const crypto = require("node:crypto");
+      const idempotencyKey =
+        "hub-proj-" + crypto.createHash("sha1").update(normPath).digest("hex").slice(0, 16);
+      const importParams = {
+        name: newName,
+        roots: [{ path: normPath }],
+        idempotencyKey,
+      };
+      if (Array.isArray(sessionIds) && sessionIds.length > 0) {
+        importParams.threads = sessionIds;
+      }
+      let createRes = await this._rpc(vscodeApi, "project/import", importParams);
+      if (!createRes.ok) {
+        createRes = await this._rpc(vscodeApi, "project/create", {
+          name: newName,
+          roots: [{ path: normPath }],
+          idempotencyKey,
+        });
+      }
+      if (createRes.ok) {
+        const createdId = createRes.data?.project?.id;
+        // 若同幂等键项目此前已创建过，补充执行一次 `project/update` 确保新名称覆盖旧名
+        if (createdId && createRes.data?.project?.name !== newName) {
+          await this._rpc(vscodeApi, "project/update", { projectId: createdId, name: newName });
+        }
+        this.invalidateCache();
+        return { ok: true, via: "project/import" };
+      }
+      return updatedGs ? { ok: true, via: "global-state" } : createRes;
+    }
+
+    if (updatedGs) {
+      this.invalidateCache();
+      return { ok: true, via: "global-state" };
+    }
+    return { ok: false, error: "Codex project path not available for native sync" };
+  }
+
+  _scrubGlobalStateProject(rawId, name, projectPath) {
+    if (!fs.existsSync(this._globalStatePath)) return;
+    try {
+      const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+      const lp = gs?.["local-projects"];
+      if (!lp || typeof lp !== "object") return;
+      let changed = false;
+      for (const [k, v] of Object.entries(lp)) {
+        const root0 = Array.isArray(v?.rootPaths) ? v.rootPaths[0] : "";
+        if (
+          k === rawId ||
+          (projectPath && root0 === projectPath) ||
+          (name && v?.name === name && root0.includes("/.codex/.chatgpt-projects/"))
+        ) {
+          delete lp[k];
+          changed = true;
+        }
+      }
+      if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
+    } catch {}
+  }
+
+  async deleteProject(vscodeApi, { rawId, name = "", projectPath = "" }) {
+    const normPath = normalizePath(projectPath);
+    let targetId = rawId && !String(rawId).startsWith("ws:") ? String(rawId) : "";
+    if (!targetId && normPath && fs.existsSync(this._stateDb)) {
+      const rootRows = querySqliteRows(this._stateDb, "SELECT project_id, path FROM project_roots");
+      const hit = rootRows.find((r) => r.path && normalizePath(r.path) === normPath);
+      if (hit?.project_id) targetId = String(hit.project_id).trim();
+    }
+
+    let ok = false;
+    let lastErr = "";
+    if (targetId) {
+      const res = await this._rpc(vscodeApi, "project/delete", { projectId: targetId });
+      if (res.ok) {
+        ok = true;
+      } else {
+        lastErr = res.error || "";
+        if (fs.existsSync(this._stateDb)) {
+          const dbRes = mutateSqlite(this._stateDb, (db) => {
+            db.prepare("UPDATE threads SET project_id = NULL WHERE project_id = ?").run(targetId);
+            db.prepare("DELETE FROM project_idempotency_keys WHERE project_id = ?").run(targetId);
+            db.prepare("DELETE FROM projects WHERE id = ?").run(targetId);
+          });
+          if (dbRes.ok) ok = true;
+        }
+      }
+    }
+
+    this._scrubGlobalStateProject(targetId || rawId, name, normPath);
+    this.invalidateCache();
+    return ok || !targetId
+      ? { ok: true, via: ok ? "project/delete" : "global-state" }
+      : { ok: false, error: lastErr || "Failed to delete Codex project" };
+  }
+
+  // 实时识别右侧 Codex Side Chat 当前打开/聚焦的会话：
+  // 结合 `thread-writer-locks/*.lock`、`state_5.sqlite` 的 `recency_at_ms` 活跃度、子代理父链溯源与 VS Code `thread-user-activity-times-v1`
+  // Detect currently open Codex Side Chat thread via `thread-writer-locks`, `threads.recency_at_ms`, and `thread-user-activity-times-v1`
+  detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
+    const allowSet = toIdAllowSet(validSessionIds);
+
+    const parentMap = new Map();
+    if (fs.existsSync(this._stateDb)) {
+      try {
+        for (const r of querySqliteRows(
+          this._stateDb,
+          "SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"
+        )) {
+          if (r?.child_thread_id && r?.parent_thread_id) {
+            parentMap.set(String(r.child_thread_id).trim(), String(r.parent_thread_id).trim());
+          }
+        }
+      } catch {}
+    }
+
+    const resolveTopThread = (rawId) => {
+      let cur = String(rawId || "").trim();
+      let guard = 0;
+      while (cur && parentMap.has(cur) && guard < 6) {
+        cur = parentMap.get(cur);
+        guard++;
+      }
+      return cur;
+    };
+
+    let bestId = "";
+    let bestAt = 0;
+    const consider = (rawId, ts) => {
+      const id = resolveTopThread(rawId);
+      let numTs = Number(ts) || 0;
+      if (numTs > 0 && numTs < 1e11) numTs *= 1000;
+      const cleanTs = Math.floor(numTs);
+      if (!id || cleanTs <= bestAt) return;
+      if (allowSet && !allowSet.has(id)) return;
+      bestId = id;
+      bestAt = cleanTs;
+    };
+
+    if (fs.existsSync(this._locksDir)) {
+      try {
+        for (const f of fs.readdirSync(this._locksDir)) {
+          if (!f.endsWith(".lock")) continue;
+          const id = f.slice(0, -5).trim();
+          if (!id || id.startsWith(".")) continue;
+          const st = fs.statSync(path.join(this._locksDir, f));
+          consider(id, st.mtimeMs || 0);
+        }
+      } catch {}
+    }
+
+    if (fs.existsSync(this._stateDb)) {
+      try {
+        const hasThreadsTbl = querySqliteRows(
+          this._stateDb,
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'threads' LIMIT 1"
+        );
+        if (hasThreadsTbl.length > 0) {
+          const rows = querySqliteRows(
+            this._stateDb,
+            "SELECT id, recency_at_ms, updated_at_ms, updated_at FROM threads WHERE archived = 0 ORDER BY recency_at_ms DESC LIMIT 8"
+          );
+          for (const r of rows) {
+            consider(
+              r?.id,
+              Number(r?.recency_at_ms) || Number(r?.updated_at_ms) || Number(r?.updated_at) || 0
+            );
+          }
+        }
+      } catch {}
+    }
+
+    for (const dbPath of [storageDbPath, globalStorageDbPath]) {
+      if (!dbPath || !fs.existsSync(dbPath)) continue;
+      try {
+        const rows = querySqliteRows(
+          dbPath,
+          "SELECT value FROM ItemTable WHERE key = 'openai.chatgpt' LIMIT 1"
+        );
+        if (rows[0]?.value) {
+          const parsed = JSON.parse(rows[0].value);
+          const times = parsed?.["persisted-atom-state"]?.["thread-user-activity-times-v1"];
+          if (times && typeof times === "object") {
+            for (const [k, ts] of Object.entries(times)) {
+              let tid = k;
+              if (k.startsWith("[")) {
+                try {
+                  const arr = JSON.parse(k);
+                  if (Array.isArray(arr) && arr[1]) tid = String(arr[1]);
+                } catch {}
+              }
+              consider(tid, ts);
+            }
+            break;
+          }
+        }
+      } catch {}
+    }
+
+    return { sessionId: bestId, focusedAt: bestAt };
+  }
+
+  // 执行零落盘、零污染的临时旁路问答（`codex exec --ephemeral -s read-only`），回答完即销毁临时输出，绝不写入会话数据库
+  // Execute a zero-persistence ephemeral `/side` question via `codex exec --ephemeral -s read-only`
+  async runEphemeralSideQuestion(vscodeApi, { prompt, contextText = "", cwd = "" } = {}) {
+    const cli = this.resolveCliBinary(vscodeApi);
+    if (!cli) return { ok: false, error: "Codex CLI binary not found" };
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanPrompt) return { ok: false, error: "Empty side question" };
+
+    const outPath = path.join(
+      os.tmpdir(),
+      `mhh-side-codex-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`
+    );
+    const fullPrompt = this._buildEphemeralSidePrompt(cleanPrompt, contextText);
+
+    const args = ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-o", outPath];
+    if (cwd && fs.existsSync(cwd)) {
+      args.push("-C", cwd);
+    }
+    args.push(fullPrompt);
+
+    try {
+      const res = await execFileAsync(cli, args, 75000, {
+        env: { ...process.env, MHH_EPHEMERAL_SIDE: "1" },
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      let answer = "";
+      if (fs.existsSync(outPath)) {
+        answer = fs.readFileSync(outPath, "utf8").trim();
+      }
+      if (!answer && res.ok && res.stdout) {
+        answer = String(res.stdout).trim();
+      }
+      if (!answer) {
+        return { ok: false, error: (res.stderr || "Codex ephemeral /side returned empty response").trim() };
+      }
+      return { ok: true, answer };
+    } finally {
+      try {
+        if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+      } catch {}
+    }
+  }
+}
+
+module.exports = { CodexProvider };

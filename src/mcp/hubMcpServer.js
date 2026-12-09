@@ -1,0 +1,1045 @@
+#!/usr/bin/env node
+/**
+ * 内置零依赖全能力 MCP Server（39 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
+ * Built-in zero-dependency stdio MCP Server (`harness-hub`) shared across Antigravity, Codex, and Claude Code.
+ *
+ * 设计动机（Why）：
+ * 过去跨模型交接要把几千字日志静态塞进首条 Prompt，或被迫打开厚重的独立面板 UI；现在三大 AI 工具均自动挂载本 MCP Server，
+ * 任何模型在对话中途都可随时按需调用 39 个完整 Tool Calls：
+ * - 按需拉取伙伴会话进度、文件语义树、Git Diff、统一共享记忆与 `CONTEXT.md` 术语表、解析 Big `@` 句柄；
+ * - 零污染跨模型即时请教与交叉评审（`hub_ask_peer_agent`：无痕调用另一家模型的 `/side` 只读通道获取第二意见，不污染侧栏会话列表）；
+ * - 读写项目 Goal -> Tasks 多模型协同 DAG 看板；
+ * - 完整生成与修改共享交付物（PPT 幻灯片 Deck / 视觉画布与 UI 原型 Canvas / 结构化规格文档 Doc，自动导出原生 `.html` 浏览器模式与 `.md` 阅读模式文件）；
+ * - 完整操控本地/局域网实时协同房间（Live Room 状态、伙伴列表、产物广播、跨端派单、本地端口免部署预览暴露）。
+ *
+ * 同时兼容 MCP 两种标准 Stdio 帧协议：换行分隔 JSON-RPC（2024-11-05+）与 `Content-Length` 头帧协议。
+ */
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const { HOME, normalizePath, projectNameFromPath } = require("../core/types");
+const { listDirectoryEntries } = require("../core/cache");
+const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/git");
+const {
+  renameFileSystemEntry,
+  createFileSystemEntry,
+  deleteFileSystemEntry,
+  transferFileSystemEntries,
+} = require("../core/fileTreeSync");
+const {
+  syncProjectSharedMemory,
+  recordProjectCoordinationEvent,
+  resolveProjectMemoryPaths,
+} = require("../core/projectMemory");
+const { buildLiveSessionOrchestration } = require("../core/sessionMonitor");
+const {
+  resolveCanonicalProjectRoot,
+  resolveHubMentionUri,
+  listStudioArtifacts,
+  getStudioArtifact,
+  deleteStudioArtifact,
+  createDeck,
+  updateDeckSlide,
+  addDeckSlide,
+  reorderDeckSlides,
+  deleteDeckSlide,
+  exportDeckStandaloneHtml,
+  createCanvas,
+  upsertCanvasNode,
+  deleteCanvasNode,
+  renderCanvasPrototype,
+  createRichDoc,
+  patchDocSection,
+  appendDocSection,
+  getProjectTaskBoard,
+  proposeGoalTaskDag,
+  upsertProjectTask,
+  updateProjectTaskStatus,
+  deleteProjectTask,
+} = require("../core/studioArtifacts");
+const {
+  readActiveRoomConfig,
+  writeActiveRoomConfig,
+  httpJsonRequest,
+  getDaemonStatus,
+  ensureLocalDaemonRunning,
+  parseRoomJoinInput,
+} = require("../daemon/liveRoomDaemon");
+const { ProviderRegistry } = require("../providers/registry");
+
+const BASE_HOME = process.env.MHH_HOME || HOME;
+const registry = new ProviderRegistry(null, { baseHome: BASE_HOME });
+
+function _resolveProject(args = {}) {
+  const raw = args.projectPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
+  const root = resolveCanonicalProjectRoot(raw, BASE_HOME) || normalizePath(raw);
+  const name = args.projectName || projectNameFromPath(root) || "Workspace";
+  return { projectPath: root, projectName: name };
+}
+
+// 统一封装当前活跃协同房间的鉴权 HTTP 请求，消除 5 个 Room 工具中的重复校验样板
+// Shared authenticated HTTP caller against the active Live Collaboration Room
+async function _callActiveRoom(method, subPath, body = null) {
+  const active = readActiveRoomConfig(BASE_HOME);
+  if (!active?.apiBaseUrl || !active?.roomId) {
+    return { ok: false, error: "No active Live Collaboration Room configured" };
+  }
+  return httpJsonRequest(
+    method,
+    `${active.apiBaseUrl}/api/rooms/${encodeURIComponent(active.roomId)}/${subPath}`,
+    body,
+    { "X-Room-Token": active.inviteToken }
+  );
+}
+
+/* ==========================================================================
+ * 完整 39 项 MCP 工具 Schema 定义（供 Antigravity、Codex、Claude Code 自动按需调用）
+ * ========================================================================== */
+
+const S = (description, extra = {}) => (description ? { type: "string", description, ...extra } : { type: "string", ...extra });
+const N = (description) => (description ? { type: "number", description } : { type: "number" });
+const B = (description) => (description ? { type: "boolean", description } : { type: "boolean" });
+const ARR = (items = { type: "string" }) => ({ type: "array", items });
+const _tool = (name, description, properties = {}, required = []) => ({
+  name,
+  description,
+  inputSchema:
+    required.length > 0
+      ? { type: "object", properties, required }
+      : { type: "object", properties },
+});
+
+const MCP_TOOLS = [
+  /* ---- Group 1: Big `@` Lazy Context, Cross-Model `/side` Consultation, Shared Memory & Live File Tree (9 tools) ---- */
+  _tool("hub_list_projects", "List unified projects across Antigravity, Codex, and Claude Code with workspace paths and session counts."),
+  _tool(
+    "hub_ask_peer_agent",
+    "Ask another AI model (Codex or Claude Code) an ephemeral read-only `/side` question, code review, or architectural second opinion with zero session history pollution and zero sidebar clutter.",
+    {
+      question: S("Concrete technical question, bug/race check, or code review request for the peer agent"),
+      targetHarness: S("Preferred peer agent to consult", { enum: ["auto", "codex", "claude"] }),
+      contextHandle: S("Optional lazy `@` handle to attach automatically (e.g. `@diff`, `@file:/abs/path`, `@folder:/abs/path`, `@session:codex:id`, `@doc:id`)"),
+      contextText: S("Optional inline code, diff, or specification snippet"),
+      projectPath: S("Optional workspace root directory for read-only inspection"),
+    },
+    ["question"]
+  ),
+  _tool("hub_list_sessions", "List active and recent AI sessions across Antigravity, Codex, and Claude Code.", {
+    projectPath: S("Optional project root path filter"),
+    harness: S("Optional filter: antigravity | codex | claude"),
+    activityState: S("Optional filter: running | needs_you"),
+    limit: N("Max sessions to return (default 25)"),
+  }),
+  _tool(
+    "hub_read_peer_session",
+    "Inspect a peer agent session on demand: live focus goal, phase checklist, recent tool timeline, and touched files.",
+    { sessionId: S("Target conversation / thread ID"), harness: S("Optional harness ID (antigravity | codex | claude)") },
+    ["sessionId"]
+  ),
+  _tool(
+    "hub_resolve_mention",
+    "Resolve a Big `@` lazy reference handle (`mention://hub-ref/...`, `@deck:id`, `@canvas:id`, `@doc:id`, `@task:id`, `@file:/path`, `@session:codex:id`, `@diff`).",
+    { handle: S("Mention URI or @kind:id handle"), projectPath: S("Optional project root path for relative lookup") },
+    ["handle"]
+  ),
+  _tool(
+    "hub_read_project_memory",
+    "Synthesize and read the project's unified SHARED_MEMORY.md (AGENTS.md, CLAUDE.md, CONTEXT.md Domain Glossary, Task DAG, Studio deliverables, and peer sessions).",
+    { projectPath: S("Project workspace path"), projectName: S("Optional display name") }
+  ),
+  _tool(
+    "hub_write_project_memory",
+    "Record a cross-agent coordination/handoff event or update pinned architecture notes in SHARED_MEMORY.md.",
+    {
+      projectPath: S(),
+      intent: S("continue | handoff | branch | analyze | milestone"),
+      fromHarness: S(),
+      toHarness: S(),
+      targetLabel: S(),
+      note: S("Concise handoff or architectural decision note"),
+      appendPinnedNote: S("Optional permanent architectural rule to pin at top of SHARED_MEMORY.md"),
+    }
+  ),
+  _tool("hub_read_git_diff", "Collect live Git working-tree diff and dirty file summary for a repository or specific file subset.", {
+    repoRoot: S(),
+    filePaths: ARR(),
+    maxChars: N(),
+  }),
+  _tool(
+    "hub_manage_files",
+    "List directory entries with human-readable semantic purpose summaries, create files/subfolders, move/copy/delete(Trash)/rename files & folders on disk with path-remap sync, or promote/assign independent Projects.",
+    {
+      operation: S("File or project topology action", {
+        enum: [
+          "list",
+          "rename",
+          "move",
+          "copy",
+          "delete_to_trash",
+          "create_file",
+          "create_folder",
+          "promote_project",
+          "assign_session_project",
+        ],
+      }),
+      dirPath: S("Directory path for list / create_* / move / copy / promote_project"),
+      oldPath: S("Existing file/folder path for rename / delete_to_trash"),
+      targetPath: S("Alias for oldPath when using delete_to_trash"),
+      sourcePaths: ARR(S("Source file/folder paths for move / copy")),
+      newName: S("New name or relative nested subpath for rename / create_* / promote_project"),
+      content: S("Optional initial text content for create_file"),
+      harness: S("Harness ID (antigravity | codex | claude) for assign_session_project"),
+      sessionId: S("Session ID for assign_session_project / promote_project"),
+    },
+    ["operation"]
+  ),
+
+  /* ---- Group 2: Goal -> Tasks Multi-Agent DAG Orchestration (5 tools) ---- */
+  _tool("hub_task_list", "Read the project's active high-level Goal and Multi-Agent Task DAG board.", {
+    projectPath: S(),
+    projectName: S(),
+  }),
+  _tool(
+    "hub_task_propose_dag",
+    "Decompose a goal into a multi-agent Task DAG assigned across Antigravity, Codex, and Claude Code.",
+    {
+      projectPath: S(),
+      goal: S("Top-level objective"),
+      replaceExisting: B(),
+      tasks: ARR({
+        type: "object",
+        properties: {
+          id: S(),
+          title: S(),
+          description: S(),
+          assignee: S("antigravity | codex | claude"),
+          status: S("proposed | approved | in_progress | review_gate | done"),
+          dependsOn: ARR(),
+          checkpointRequired: B(),
+        },
+        required: ["title"],
+      }),
+    },
+    ["goal", "tasks"]
+  ),
+  _tool(
+    "hub_task_upsert",
+    "Create or update a single Task node in the project Task DAG.",
+    {
+      projectPath: S(),
+      id: S(),
+      title: S(),
+      description: S(),
+      assignee: S(),
+      status: S(),
+      dependsOn: ARR(),
+      checkpointRequired: B(),
+      artifactId: S(),
+    },
+    ["title"]
+  ),
+  _tool(
+    "hub_task_update_status",
+    "Update a Task DAG node's execution status, assignee, completion summary, or linked Studio deliverable.",
+    {
+      projectPath: S(),
+      taskId: S(),
+      status: S("", { enum: ["proposed", "approved", "in_progress", "review_gate", "done"] }),
+      assignee: S(),
+      resultSummary: S(),
+      artifactId: S(),
+    },
+    ["taskId"]
+  ),
+  _tool("hub_task_delete", "Delete a task from the project Task DAG.", { projectPath: S(), taskId: S() }, ["taskId"]),
+
+  /* ---- Group 3: Studio Common & Slides / PPT Deck Studio (9 tools) ---- */
+  _tool("hub_studio_list", "List shared Studio deliverables (Slides Decks, Visual Canvases/Prototypes, Rich Docs) in the project.", {
+    projectPath: S(),
+    kind: S("Optional filter: deck | canvas | doc"),
+  }),
+  _tool("hub_studio_delete", "Delete a Studio deliverable by artifactId.", { projectPath: S(), artifactId: S() }, ["artifactId"]),
+  _tool(
+    "hub_deck_create",
+    "Create a shared Slides / PPT presentation deck (with theme, slides, bullets, metrics, code blocks, speaker notes) and export standalone HTML ready for VS Code HTML Browser Mode.",
+    {
+      projectPath: S(),
+      title: S(),
+      subtitle: S(),
+      theme: S("midnight-glass | academic-paper | executive-slate | cyber-ember"),
+      authorHarness: S(),
+      outputPath: S("Optional workspace output `.html` path (e.g. `docs/architecture-deck.html`)"),
+      slides: ARR({ type: "object" }),
+    },
+    ["title"]
+  ),
+  _tool("hub_deck_get", "Read a Slides / PPT presentation deck by artifactId.", { projectPath: S(), artifactId: S() }, ["artifactId"]),
+  _tool(
+    "hub_deck_add_slide",
+    "Insert a new slide into an existing Slides / PPT deck.",
+    { projectPath: S(), artifactId: S(), position: N("Optional 0-based index (omit to append)"), slide: { type: "object" } },
+    ["artifactId", "slide"]
+  ),
+  _tool(
+    "hub_deck_update_slide",
+    "Surgically update a slide (by slideId or slideIndex) or deck title/theme.",
+    { projectPath: S(), artifactId: S(), slideId: S(), slideIndex: N(), title: S(), theme: S(), patch: { type: "object" } },
+    ["artifactId"]
+  ),
+  _tool(
+    "hub_deck_reorder_slides",
+    "Reorder slides in a presentation deck using orderedSlideIds.",
+    { projectPath: S(), artifactId: S(), orderedSlideIds: ARR() },
+    ["artifactId", "orderedSlideIds"]
+  ),
+  _tool(
+    "hub_deck_delete_slide",
+    "Delete a slide from a presentation deck by slideId or slideIndex.",
+    { projectPath: S(), artifactId: S(), slideId: S(), slideIndex: N() },
+    ["artifactId"]
+  ),
+  _tool(
+    "hub_deck_export_html",
+    "Export a presentation deck as a standalone keyboard-navigable HTML5 / print-PDF file.",
+    { projectPath: S(), artifactId: S(), outputPath: S() },
+    ["artifactId"]
+  ),
+
+  /* ---- Group 4: Visual Canvas & UI/UX Prototype Studio (5 tools) ---- */
+  _tool(
+    "hub_canvas_create",
+    "Create a shared Visual Canvas (positioned nodes & connectors) + live interactive HTML/CSS UI/UX Prototype exported as standalone `.html`.",
+    {
+      projectPath: S(),
+      title: S(),
+      authorHarness: S(),
+      nodes: ARR({ type: "object" }),
+      edges: ARR({ type: "object" }),
+      prototypeHtml: S(),
+      prototypeCss: S(),
+      viewport: S("desktop | tablet | mobile"),
+      outputPath: S("Optional workspace output `.html` path (e.g. `docs/ui-prototype.html`)"),
+    },
+    ["title"]
+  ),
+  _tool("hub_canvas_get", "Read a Visual Canvas & UI Prototype deliverable by artifactId.", { projectPath: S(), artifactId: S() }, ["artifactId"]),
+  _tool(
+    "hub_canvas_upsert_node",
+    "Add or update a visual component/architecture node (and optional connector edge) on a Canvas.",
+    { projectPath: S(), artifactId: S(), node: { type: "object" }, edge: { type: "object" } },
+    ["artifactId"]
+  ),
+  _tool(
+    "hub_canvas_delete_node",
+    "Delete a node and its connected edges from a Visual Canvas.",
+    { projectPath: S(), artifactId: S(), nodeId: S() },
+    ["artifactId", "nodeId"]
+  ),
+  _tool(
+    "hub_canvas_render_prototype",
+    "Render or update the live interactive HTML/CSS UI prototype inside a Canvas deliverable (exports standalone `.html`).",
+    { projectPath: S(), artifactId: S(), title: S(), prototypeHtml: S(), prototypeCss: S(), viewport: S(), outputPath: S("Optional workspace `.html` output path") },
+    ["artifactId"]
+  ),
+
+  /* ---- Group 5: Rich Document & PRD Spec Deliverables (4 tools) ---- */
+  _tool(
+    "hub_doc_create",
+    "Create a structured collaborative Rich Document / PRD / Research Specification exported as clean `.md` for VS Code Markdown Reading Mode.",
+    { projectPath: S(), title: S(), summary: S(), authorHarness: S(), markdown: S(), outputPath: S("Optional workspace `.md` output path (e.g. `docs/PRD.md`)"), sections: ARR({ type: "object" }) },
+    ["title"]
+  ),
+  _tool("hub_doc_get", "Read a Rich Document / PRD deliverable and its compiled Markdown.", { projectPath: S(), artifactId: S() }, ["artifactId"]),
+  _tool(
+    "hub_doc_patch_section",
+    "Patch a specific section (by sectionId or heading), status, or summary in a Rich Document.",
+    {
+      projectPath: S(),
+      artifactId: S(),
+      sectionId: S(),
+      heading: S(),
+      content: S(),
+      status: S("draft | approved | implemented"),
+      owner: S(),
+      title: S(),
+      summary: S(),
+      outputPath: S("Optional workspace `.md` output path"),
+    },
+    ["artifactId"]
+  ),
+  _tool(
+    "hub_doc_append_section",
+    "Append a new section to a Rich Document / PRD.",
+    { projectPath: S(), artifactId: S(), heading: S(), content: S(), status: S(), owner: S(), outputPath: S("Optional workspace `.md` output path") },
+    ["artifactId", "heading"]
+  ),
+
+  /* ---- Group 6: Live Collaboration Room, Multi-Peer Sync & Localhost Preview Daemon (7 tools) ---- */
+  _tool(
+    "hub_room_status",
+    "Check local Live Room daemon status, active Collaboration Room, LAN invite URL, peers, and exposed preview ports.",
+    { autoStartDaemon: B("Start background daemon if not running") }
+  ),
+  _tool(
+    "hub_room_create_or_join",
+    "Host a new local/LAN Live Collaboration Room or join an existing Room via inviteUrl.",
+    {
+      mode: S("", { enum: ["host", "join"] }),
+      roomName: S(),
+      projectPath: S(),
+      peerName: S(),
+      inviteUrl: S("Required when mode='join'"),
+    }
+  ),
+  _tool("hub_room_list_peers", "List all connected human and AI agent peers in the active Live Collaboration Room."),
+  _tool(
+    "hub_room_share_artifact",
+    "Publish/sync project Studio deliverables (Deck / Canvas / Doc), Shared Memory, and Task DAG to the active Live Room.",
+    {
+      projectPath: S(),
+      artifactId: S("Optional single artifactId (omit to sync all project deliverables)"),
+      message: S(),
+      author: S(),
+    }
+  ),
+  _tool(
+    "hub_room_post_event",
+    "Post a real-time @mention or coordination message to peers in the active Live Collaboration Room.",
+    { message: S(), author: S(), targetPeer: S(), mentionUri: S() },
+    ["message"]
+  ),
+  _tool(
+    "hub_room_assign_task",
+    "Assign or update a Task DAG item for a peer device/agent in the active Live Collaboration Room.",
+    {
+      taskId: S(),
+      title: S(),
+      description: S(),
+      assignee: S("antigravity | codex | claude"),
+      assignedPeer: S(),
+      status: S(),
+      artifactId: S(),
+    },
+    ["title"]
+  ),
+  _tool(
+    "hub_room_expose_port",
+    "Expose a localhost dev server port through the Live Room zero-deploy HTTP preview proxy.",
+    { port: N("Local TCP port (1-65535)"), label: S("Human-readable service label (e.g. Web UI)") },
+    ["port"]
+  ),
+];
+
+/* ==========================================================================
+ * 工具执行分发器（Tool Execution Dispatcher）
+ * ========================================================================== */
+
+async function executeMcpTool(name, rawArgs = {}) {
+  const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
+  const { projectPath, projectName } = _resolveProject(args);
+
+  switch (name) {
+    case "hub_list_projects": {
+      const data = registry.loadAll({ maxSessionsPerHarness: 80 });
+      return {
+        ok: true,
+        projects: (data.projects || [])
+          .filter((p) => !p.isVirtual)
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            path: p.path,
+            harnesses: p.harnesses,
+            sessionCount: (p.sessions || []).length,
+            updatedAt: p.updatedAt,
+          })),
+      };
+    }
+
+    case "hub_ask_peer_agent": {
+      if (process.env.MHH_EPHEMERAL_SIDE === "1") {
+        return {
+          ok: false,
+          error: "Nested hub_ask_peer_agent calls inside an ephemeral /side session are blocked to prevent recursion",
+        };
+      }
+      const question = String(args.question || "").trim();
+      if (!question) return { ok: false, error: "question is required" };
+      const callerIsCodex = Boolean(process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX);
+      const callerIsClaude = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
+      const autoPreferred = callerIsCodex ? "claude" : callerIsClaude ? "codex" : "codex";
+      const preferred =
+        args.targetHarness && args.targetHarness !== "auto" ? String(args.targetHarness) : autoPreferred;
+
+      const ctxParts = [];
+      if (args.contextHandle && String(args.contextHandle).trim()) {
+        const resolved = await resolveHubMentionUri(String(args.contextHandle).trim(), {
+          projectPath,
+          projectName,
+          registry,
+          baseHome: BASE_HOME,
+        });
+        if (!resolved?.ok) {
+          return {
+            ok: false,
+            error: resolved?.error || `Failed to resolve contextHandle: ${args.contextHandle}`,
+          };
+        }
+        ctxParts.push(JSON.stringify(resolved, null, 2).slice(0, 10000));
+      }
+      if (args.contextText && String(args.contextText).trim()) {
+        ctxParts.push(String(args.contextText).trim().slice(0, 10000));
+      }
+      const mergedContext = ctxParts.join("\n\n").slice(0, 14000);
+
+      const res = await registry.runEphemeralSideQuestion(preferred, null, {
+        prompt: question,
+        contextText: mergedContext,
+        cwd: projectPath,
+      });
+      return res;
+    }
+
+    case "hub_list_sessions": {
+      const data = registry.loadAll({ maxSessionsPerHarness: 100 });
+      let list = data.sessions || [];
+      if (args.projectPath) {
+        const targetRoot = resolveCanonicalProjectRoot(args.projectPath, BASE_HOME) || normalizePath(args.projectPath);
+        list = list.filter(
+          (s) =>
+            (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === targetRoot
+        );
+      }
+      if (args.harness) list = list.filter((s) => s.harness === args.harness);
+      if (args.activityState) list = list.filter((s) => s.activityState === args.activityState);
+      const lim = Math.max(1, Math.min(100, Number(args.limit) || 25));
+      return {
+        ok: true,
+        sessions: list.slice(0, lim).map((s) => ({
+          id: s.id,
+          harness: s.harness,
+          title: s.title,
+          projectName: s.projectName,
+          projectPath: s.projectPath,
+          activityState: s.activityState,
+          updatedAt: s.updatedAt,
+          filesLabel: s.filesLabel,
+          fileCount: (s.files || []).length,
+        })),
+      };
+    }
+
+    case "hub_read_peer_session": {
+      const data = registry.loadAll({ maxSessionsPerHarness: 120 });
+      const hit = (data.sessions || []).find(
+        (s) => s.id === args.sessionId && (!args.harness || s.harness === args.harness)
+      );
+      if (!hit) return { ok: false, error: `Session not found: ${args.sessionId}` };
+      const mon = buildLiveSessionOrchestration({
+        session: hit,
+        workspacePath: hit.projectPath || projectPath,
+        baseHome: BASE_HOME,
+      });
+      return {
+        ok: true,
+        session: {
+          id: hit.id,
+          harness: hit.harness,
+          title: hit.title,
+          projectPath: hit.projectPath,
+          activityState: hit.activityState,
+          updatedAt: hit.updatedAt,
+          telemetry: hit.telemetry,
+        },
+        focusGoal: mon?.focusGoal || "",
+        checklist: mon?.checklist || [],
+        timeline: (mon?.timeline || []).slice(-16),
+        touchedFiles: mon?.touchedFiles || [],
+      };
+    }
+
+    case "hub_resolve_mention":
+      return resolveHubMentionUri(args.handle, {
+        projectPath,
+        projectName,
+        registry,
+        baseHome: BASE_HOME,
+      });
+
+    case "hub_read_project_memory": {
+      const data = registry.loadAll({ maxSessionsPerHarness: 60 });
+      const projSessions = (data.sessions || []).filter(
+        (s) =>
+          (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath
+      );
+      const res = syncProjectSharedMemory({
+        projectPath,
+        projectName,
+        projectSessions: projSessions,
+        baseHome: BASE_HOME,
+      });
+      return {
+        ok: true,
+        memoryFile: res.memoryFile,
+        canonicalRoot: res.canonicalRoot,
+        markdown: fs.existsSync(res.memoryFile) ? fs.readFileSync(res.memoryFile, "utf8") : "",
+      };
+    }
+
+    case "hub_write_project_memory": {
+      const data = registry.loadAll({ maxSessionsPerHarness: 60 });
+      const projSessions = (data.sessions || []).filter(
+        (s) =>
+          (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath
+      );
+      let ev = null;
+      if (args.note || args.intent) {
+        ev = recordProjectCoordinationEvent(
+          projectPath,
+          {
+            intent: args.intent || "continue",
+            fromHarness: args.fromHarness || "",
+            toHarness: args.toHarness || "",
+            targetLabel: args.targetLabel || projectName,
+            note: args.note || "",
+          },
+          { projectName, baseHome: BASE_HOME }
+        );
+      }
+      const paths = resolveProjectMemoryPaths(projectPath, projectName, BASE_HOME);
+      if (args.appendPinnedNote && String(args.appendPinnedNote).trim()) {
+        syncProjectSharedMemory({ projectPath, projectName, projectSessions: projSessions, baseHome: BASE_HOME });
+        const cur = fs.readFileSync(paths.memoryFile, "utf8");
+        const marker = "<!-- HUB:AUTO-SYNC:START -->";
+        const idx = cur.indexOf(marker);
+        if (idx > 0) {
+          const updated = `${cur.slice(0, idx).trimEnd()}\n- ${String(args.appendPinnedNote).trim()}\n\n${cur.slice(idx)}`;
+          fs.writeFileSync(paths.memoryFile, updated, "utf8");
+        }
+      }
+      const synced = syncProjectSharedMemory({
+        projectPath,
+        projectName,
+        projectSessions: projSessions,
+        baseHome: BASE_HOME,
+      });
+      return { ok: true, event: ev, memoryFile: synced.memoryFile };
+    }
+
+    case "hub_read_git_diff":
+      return collectGitDiff({
+        repoRoot: args.repoRoot || projectPath,
+        filePaths: Array.isArray(args.filePaths) ? args.filePaths : [],
+        maxChars: Number(args.maxChars) || 14000,
+      });
+
+    case "hub_manage_files": {
+      if (args.operation === "list") {
+        const listed = listDirectoryEntries(args.dirPath || projectPath);
+        return listed.ok
+          ? { ...listed, entries: enrichDirEntriesWithGit(listed.dirPath, listed.entries) }
+          : listed;
+      }
+      if (args.operation === "rename") {
+        return renameFileSystemEntry(null, { oldPath: args.oldPath, newName: args.newName, baseHome: BASE_HOME });
+      }
+      if (args.operation === "move" || args.operation === "copy") {
+        const srcs = Array.isArray(args.sourcePaths) && args.sourcePaths.length > 0
+          ? args.sourcePaths
+          : args.oldPath
+            ? [args.oldPath]
+            : [];
+        return transferFileSystemEntries(null, {
+          sourcePaths: srcs,
+          targetDir: args.dirPath || projectPath,
+          mode: args.operation,
+          sourceOrigin: "internal",
+          baseHome: BASE_HOME,
+        });
+      }
+      if (args.operation === "delete_to_trash") {
+        const rawDel = args.targetPath || args.oldPath || "";
+        const normDel = normalizePath(rawDel);
+        if (!normDel) {
+          return { ok: false, error: "delete_to_trash requires an explicit oldPath or targetPath" };
+        }
+        if (projectPath && normDel === normalizePath(projectPath)) {
+          return { ok: false, error: "Refusing to delete the active project root directory via delete_to_trash" };
+        }
+        return deleteFileSystemEntry(null, { targetPath: normDel });
+      }
+      if (args.operation === "create_file" || args.operation === "create_folder") {
+        return createFileSystemEntry(null, {
+          parentDir: args.dirPath || projectPath,
+          name: args.newName,
+          isDir: args.operation === "create_folder",
+          initialContent: args.content || "",
+          baseHome: BASE_HOME,
+        });
+      }
+      if (args.operation === "promote_project") {
+        return registry.promoteIndependentProject(null, {
+          projectPath: args.dirPath || projectPath,
+          name: args.newName || "",
+          session: args.harness && args.sessionId ? { harness: args.harness, id: args.sessionId } : null,
+        });
+      }
+      if (args.operation === "assign_session_project") {
+        return registry.moveSessionToProject(null, {
+          harness: args.harness,
+          sessionId: args.sessionId,
+          projectPath: args.dirPath || "",
+          projectName: args.newName || "",
+        });
+      }
+      return { ok: false, error: `Unsupported file operation: ${args.operation}` };
+    }
+
+    /* ---- Task DAG ---- */
+    case "hub_task_list":
+      return { ok: true, ...getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME }) };
+    case "hub_task_propose_dag":
+      return {
+        ok: true,
+        ...proposeGoalTaskDag({
+          projectPath,
+          projectName,
+          goal: args.goal,
+          tasks: args.tasks,
+          replaceExisting: Boolean(args.replaceExisting),
+          baseHome: BASE_HOME,
+        }),
+      };
+    case "hub_task_upsert":
+      return upsertProjectTask({ projectPath, projectName, task: args, baseHome: BASE_HOME });
+    case "hub_task_update_status":
+      return updateProjectTaskStatus({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_task_delete":
+      return deleteProjectTask({ projectPath, projectName, taskId: args.taskId, baseHome: BASE_HOME });
+
+    /* ---- Studio Common & Deck ---- */
+    case "hub_studio_list":
+      return { ok: true, artifacts: listStudioArtifacts({ projectPath, projectName, kind: args.kind || "", baseHome: BASE_HOME }) };
+    case "hub_studio_delete":
+      return deleteStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+    case "hub_deck_create":
+      return {
+        ok: true,
+        deck: createDeck({ ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME }),
+      };
+    case "hub_deck_get": {
+      const deck = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+      return deck && deck.kind === "deck" ? { ok: true, deck } : { ok: false, error: `Deck not found: ${args.artifactId}` };
+    }
+    case "hub_deck_add_slide":
+      return addDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_update_slide":
+      return updateDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_reorder_slides":
+      return reorderDeckSlides({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_delete_slide":
+      return deleteDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_export_html":
+      return exportDeckStandaloneHtml({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+
+    /* ---- Visual Canvas & Prototype ---- */
+    case "hub_canvas_create":
+      return {
+        ok: true,
+        canvas: createCanvas({ ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME }),
+      };
+    case "hub_canvas_get": {
+      const cv = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+      return cv && cv.kind === "canvas" ? { ok: true, canvas: cv } : { ok: false, error: `Canvas not found: ${args.artifactId}` };
+    }
+    case "hub_canvas_upsert_node":
+      return upsertCanvasNode({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_canvas_delete_node":
+      return deleteCanvasNode({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_canvas_render_prototype":
+      return renderCanvasPrototype({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+
+    /* ---- Rich Docs / PRD ---- */
+    case "hub_doc_create":
+      return {
+        ok: true,
+        doc: createRichDoc({ ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME }),
+      };
+    case "hub_doc_get": {
+      const doc = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+      return doc && doc.kind === "doc" ? { ok: true, doc } : { ok: false, error: `Document not found: ${args.artifactId}` };
+    }
+    case "hub_doc_patch_section":
+      return patchDocSection({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_doc_append_section":
+      return appendDocSection({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+
+    /* ---- Live Collaboration Room & Daemon ---- */
+    case "hub_room_status": {
+      if (args.autoStartDaemon) await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+      const st = await getDaemonStatus(BASE_HOME);
+      const roomState = st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId ? await _callActiveRoom("GET", "state") : null;
+      return { ok: true, ...st, roomState: roomState?.ok ? roomState : null };
+    }
+
+    case "hub_room_create_or_join": {
+      if (args.mode === "join") {
+        const parsed = parseRoomJoinInput(args.inviteUrl);
+        if (!parsed) return { ok: false, error: "Invalid room inviteUrl" };
+        const joined = await httpJsonRequest("POST", `${parsed.apiBaseUrl}/api/rooms/join`, {
+          roomId: parsed.roomId,
+          inviteToken: parsed.inviteToken,
+          peerName: args.peerName || os.userInfo().username || os.hostname(),
+          device: os.hostname(),
+        });
+        if (joined?.ok) {
+          writeActiveRoomConfig(
+            {
+              mode: "member",
+              apiBaseUrl: parsed.apiBaseUrl,
+              lanUrl: args.inviteUrl,
+              localUrl: args.inviteUrl,
+              roomId: parsed.roomId,
+              inviteToken: parsed.inviteToken,
+            },
+            BASE_HOME
+          );
+        }
+        return joined;
+      }
+
+      const daemon = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+      if (!daemon.ok) return daemon;
+      const created = await httpJsonRequest(
+        "POST",
+        `${daemon.info.localApiUrl}/api/rooms/create`,
+        {
+          name: args.roomName || `${projectName} Live Room`,
+          projectPath,
+          peerName: args.peerName || os.userInfo().username || os.hostname(),
+        },
+        { "X-Daemon-Token": daemon.info.token }
+      );
+      if (created?.ok) {
+        writeActiveRoomConfig(
+          {
+            mode: "host",
+            apiBaseUrl: daemon.info.localApiUrl,
+            lanUrl: created.lanUrl,
+            localUrl: created.localUrl,
+            roomId: created.roomId,
+            inviteToken: created.inviteToken,
+          },
+          BASE_HOME
+        );
+      }
+      return created;
+    }
+
+    case "hub_room_list_peers":
+      return _callActiveRoom("GET", "peers");
+
+    case "hub_room_share_artifact": {
+      const artifacts = args.artifactId
+        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME })].filter(Boolean)
+        : listStudioArtifacts({ projectPath, projectName, baseHome: BASE_HOME });
+      const board = getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME });
+      const memPaths = resolveProjectMemoryPaths(projectPath, projectName, BASE_HOME);
+      const sharedMemoryMd = fs.existsSync(memPaths.memoryFile)
+        ? fs.readFileSync(memPaths.memoryFile, "utf8")
+        : "";
+      return _callActiveRoom("POST", "sync", {
+        author: args.author || "Agent MCP",
+        artifacts,
+        goal: board.goal,
+        tasks: board.tasks,
+        sharedMemoryMd,
+        message: args.message || `Shared ${artifacts.length} Studio deliverable(s)`,
+      });
+    }
+
+    case "hub_room_post_event":
+      return _callActiveRoom("POST", "events", {
+        author: args.author || "Agent MCP",
+        targetPeer: args.targetPeer || "",
+        mentionUri: args.mentionUri || "",
+        message: args.message,
+      });
+
+    case "hub_room_assign_task":
+      return _callActiveRoom("POST", "tasks/assign", args);
+
+    case "hub_room_expose_port":
+      return _callActiveRoom("POST", "ports/expose", {
+        port: args.port,
+        label: args.label || `Service :${args.port}`,
+      });
+
+    default:
+      throw new Error(`Unknown MCP tool: ${name}`);
+  }
+}
+
+/* ==========================================================================
+ * MCP JSON-RPC 2.0 请求路由器与双模式（Newline / Content-Length）Stdio 传输层
+ * ========================================================================== */
+
+async function handleMcpJsonRpcRequest(msg) {
+  if (!msg || typeof msg !== "object") return null;
+  const { id, method, params } = msg;
+  const isNotification = id === undefined;
+
+  try {
+    if (method === "initialize") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: params?.protocolVersion || "2024-11-05",
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+          },
+          serverInfo: { name: "multi-harness-hub", version: "2.0.0" },
+        },
+      };
+    }
+
+    if (method === "notifications/initialized" || isNotification) return null;
+    if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
+    if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+
+    if (method === "tools/call") {
+      const out = await executeMcpTool(params?.name, params?.arguments || {});
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+          isError: Boolean(out && out.ok === false),
+        },
+      };
+    }
+
+    if (method === "resources/list") {
+      const { projectPath, projectName } = _resolveProject({});
+      const arts = listStudioArtifacts({ projectPath, projectName, baseHome: BASE_HOME });
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          resources: arts.map((a) => ({
+            uri: a.mentionUri,
+            name: `[${a.kind.toUpperCase()}] ${a.title}`,
+            mimeType: "application/json",
+            description: `Shared Studio ${a.kind} deliverable (${a.id})`,
+          })),
+        },
+      };
+    }
+
+    if (method === "resources/read") {
+      const uri = params?.uri || "";
+      const resolved = await resolveHubMentionUri(uri, { registry, baseHome: BASE_HOME });
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          contents: [{ uri, mimeType: "application/json", text: JSON.stringify(resolved, null, 2) }],
+        },
+      };
+    }
+
+    return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
+  } catch (err) {
+    if (isNotification) return null;
+    return { jsonrpc: "2.0", id, error: { code: -32603, message: err?.message || String(err) } };
+  }
+}
+
+function startMcpStdioLoop() {
+  const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+  let framingMode = "newline";
+  let rawBuf = Buffer.alloc(0);
+
+  const writeResponse = (resp) => {
+    if (!resp) return;
+    const json = JSON.stringify(resp);
+    if (framingMode === "content-length") {
+      process.stdout.write(`Content-Length: ${Buffer.byteLength(json, "utf8")}\r\n\r\n${json}`);
+    } else {
+      process.stdout.write(`${json}\n`);
+    }
+  };
+
+  const dispatchParsed = (obj) => {
+    Promise.resolve(handleMcpJsonRpcRequest(obj)).then(writeResponse).catch(() => {});
+  };
+
+  const cleanup = () => {
+    try {
+      registry.dispose();
+    } catch {}
+  };
+  process.stdin.once("end", cleanup);
+  process.stdin.once("close", cleanup);
+
+  process.stdin.on("data", (chunk) => {
+    rawBuf = Buffer.concat([rawBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    if (rawBuf.length > MAX_FRAME_BYTES) {
+      rawBuf = Buffer.alloc(0);
+      writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP frame exceeded 16MB limit" } });
+      return;
+    }
+
+    while (rawBuf.length > 0) {
+      const headPreview = rawBuf.subarray(0, Math.min(96, rawBuf.length)).toString("utf8");
+      if (/^[A-Za-z-]+:\s*/.test(headPreview) && !headPreview.trimStart().startsWith("{")) {
+        framingMode = "content-length";
+        const sepIdx = rawBuf.indexOf("\r\n\r\n");
+        if (sepIdx === -1) return;
+        const headerBlock = rawBuf.subarray(0, sepIdx).toString("utf8");
+        const m = headerBlock.match(/Content-Length:\s*(\d+)/i);
+        const bodyLen = m ? Number(m[1]) : -1;
+        if (!Number.isFinite(bodyLen) || bodyLen < 0 || bodyLen > MAX_FRAME_BYTES) {
+          rawBuf = rawBuf.subarray(sepIdx + 4);
+          writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid Content-Length header" } });
+          continue;
+        }
+        const totalNeeded = sepIdx + 4 + bodyLen;
+        if (rawBuf.length < totalNeeded) return;
+        const bodyStr = rawBuf.subarray(sepIdx + 4, totalNeeded).toString("utf8");
+        rawBuf = rawBuf.subarray(totalNeeded);
+        try {
+          dispatchParsed(JSON.parse(bodyStr));
+        } catch {
+          writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+        }
+        continue;
+      }
+
+      const nlIdx = rawBuf.indexOf(0x0a);
+      if (nlIdx === -1) return;
+      const line = rawBuf.subarray(0, nlIdx).toString("utf8").trim();
+      rawBuf = rawBuf.subarray(nlIdx + 1);
+      if (!line) continue;
+      try {
+        dispatchParsed(JSON.parse(line));
+      } catch {
+        writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      }
+    }
+  });
+}
+
+if (require.main === module) {
+  startMcpStdioLoop();
+}
+
+module.exports = {
+  MCP_TOOLS,
+  executeMcpTool,
+  handleMcpJsonRpcRequest,
+  startMcpStdioLoop,
+};

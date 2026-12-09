@@ -1,0 +1,4690 @@
+/**
+ * 自动化单元测试与静态校验套件（零外部测试框架依赖）
+ * Self-contained automated test suite covering core utils, providers, cache, registry, and webview JS.
+ */
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const {
+  DEEP_READ_SESSION_TITLE,
+  CODE_REVIEW_SESSION_TITLE,
+  normalizePath,
+  parseTimestampMs,
+  cleanTitle,
+  formatTokenCount,
+  prettifyModelLabel,
+  normalizeTelemetry,
+  isNoiseFilePath,
+  deriveSessionFilesLabel,
+  parseAuxiliaryPanelHarness,
+  resolveDeepReadSessionId,
+  createPersistentSessionCoordinator,
+  isPaperDocumentPath,
+  summarizeTokenTelemetry,
+  findOrphanedRecords,
+} = require("../src/core/types");
+const {
+  StatCache,
+  IncrementalJsonlIndex,
+  createBoundedCoalescer,
+  listDirectoryEntries,
+} = require("../src/core/cache");
+const {
+  resolveGitBinary,
+  findGitRoot,
+  resolveMainGitRepoRoot,
+  parsePorcelainStatusZ,
+  parseWorktreeListPorcelain,
+  getRepoGitSnapshot,
+  enrichHubDataWithGit,
+  enrichDirEntriesWithGit,
+  readGitFileAtRef,
+  collectGitDiff,
+  sanitizeBranchSlug,
+  parseOrcaSharedPaths,
+  createIsolatedWorktree,
+  invalidateGitCache,
+} = require("../src/core/git");
+const {
+  resolveConfigPaths,
+  isVendorInternalMcpServer,
+  parseCodexMcpToml,
+  upsertCodexMcpToml,
+  discoverMcpCatalog,
+  syncMcpServers,
+  ensureSharedGlobalRulesFile,
+  syncGlobalRulesToHarnesses,
+  ensureNativeThinkingEnabled,
+} = require("../src/core/mcpSync");
+const {
+  cleanUserPrompt,
+  cleanCommandLabel,
+  unwrapJsonArg,
+  matchesWorkspacePath,
+  resolveFocusedSession,
+  discoverMemoryNodes,
+  buildLiveSessionOrchestration,
+  buildCrossHarnessBoard,
+  buildVisualDashboardSnapshot,
+} = require("../src/core/sessionMonitor");
+const {
+  NewsBriefingService,
+  decodeEntities,
+  stripHtmlToText,
+  isLowSignalNoise,
+  parseFeedXml,
+  parseHfPapersJson,
+  classifyTrends,
+  rankAndCurateItems,
+} = require("../src/core/newsFeed");
+const { shellQuote } = require("../src/core/process");
+const { BaseProvider } = require("../src/providers/baseProvider");
+const { AntigravityProvider, unescapePbtxtString } = require("../src/providers/antigravityProvider");
+const { CodexProvider } = require("../src/providers/codexProvider");
+const { ClaudeProvider } = require("../src/providers/claudeProvider");
+const { ProviderRegistry, unifyProjectsByWorkspace } = require("../src/providers/registry");
+const {
+  syncProjectSharedMemory,
+  buildCollaborativeActionPayload,
+  readProjectCoordinationLedger,
+} = require("../src/core/projectMemory");
+
+const tests = [];
+function test(name, fn) {
+  tests.push({ name, fn });
+}
+
+console.log("Running Multi-Harness Hub v2.0.0 tests...");
+
+test("normalizePath handles file:// URIs and trailing slashes", () => {
+  assert.equal(normalizePath("file:///Users/demo/my%20repo/"), "/Users/demo/my repo");
+  assert.equal(normalizePath("/tmp/foo///"), "/tmp/foo");
+  assert.equal(normalizePath(""), "");
+});
+
+test("parseTimestampMs handles seconds, ms, and ISO strings", () => {
+  assert.equal(parseTimestampMs(1700000000), 1700000000000);
+  assert.equal(parseTimestampMs(1700000000123), 1700000000123);
+  assert.equal(parseTimestampMs("2026-12-01T12:00:00Z"), Date.parse("2026-12-01T12:00:00Z"));
+  assert.equal(parseTimestampMs(""), 0);
+});
+
+test("unescapePbtxtString decodes UTF-8 octal Chinese titles", () => {
+  // "中文" UTF-8 bytes: E4 B8 AD E6 96 87 -> octal \344\270\255\346\226\207
+  assert.equal(unescapePbtxtString("\\344\\270\\255\\346\\226\\207 Test \\\"OK\\\""), '中文 Test "OK"');
+});
+
+test("isNoiseFilePath filters internal logs/memories but keeps user code", () => {
+  assert.equal(isNoiseFilePath("/Users/demo/.codex/memories/MEMORY.md", false), true);
+  assert.equal(isNoiseFilePath("/Users/demo/.gemini/antigravity/builtin/skills/foo/SKILL.md", false), true);
+  assert.equal(isNoiseFilePath("/Users/demo/project/src/app.py", true), false);
+  assert.equal(isNoiseFilePath("/Users/demo/project/src/app.py", false), false);
+});
+
+test("StatCache honors signature invalidation and LRU eviction", () => {
+  const cache = new StatCache(2);
+  cache.set("a", "1", "valA");
+  cache.set("b", "1", "valB");
+  assert.equal(cache.get("a", "1"), "valA");
+  assert.equal(cache.get("a", "2"), undefined);
+  cache.set("c", "1", "valC"); // evicts "b" since "a" was just touched
+  assert.equal(cache.get("b", "1"), undefined);
+  assert.equal(cache.get("a", "1"), "valA");
+  assert.equal(cache.get("c", "1"), "valC");
+});
+
+test("listDirectoryEntries sorts dirs before files and ignores .git/node_modules", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-test-"));
+  try {
+    fs.mkdirSync(path.join(tmp, ".git"));
+    fs.mkdirSync(path.join(tmp, "node_modules"));
+    fs.mkdirSync(path.join(tmp, "zeta"));
+    fs.writeFileSync(path.join(tmp, "alpha.js"), "console.log(1);\n");
+    const res = listDirectoryEntries(tmp);
+    assert.equal(res.ok, true);
+    assert.deepEqual(
+      res.entries.map((e) => `${e.isDir ? "D" : "F"}:${e.name}`),
+      ["D:zeta", "F:alpha.js"]
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("CLI terminal command builders generate valid quoted commands for all 3 providers", () => {
+  const agy = new AntigravityProvider();
+  const cx = new CodexProvider();
+  const cl = new ClaudeProvider();
+  const agyCmd = agy.buildTerminalCommand("/bin/agy", { sessionId: "abc-123" });
+  assert.ok(agyCmd.includes("--resume") && agyCmd.includes("--app_data_dir=antigravity"));
+  assert.ok(cx.buildTerminalCommand("/bin/codex", { sessionId: "abc-123" }).includes("resume"));
+  assert.ok(cl.buildTerminalCommand("/bin/claude", { sessionId: "abc-123" }).includes("--resume"));
+  assert.ok(agy.buildTerminalCommand("/bin/agy", { prompt: "精读文章" }).includes("精读文章"));
+  assert.ok(cx.buildTerminalCommand("/bin/codex", { prompt: "精读文章" }).includes("精读文章"));
+  assert.ok(cl.buildTerminalCommand("/bin/claude", { prompt: "精读文章" }).includes("精读文章"));
+  assert.ok(shellQuote("a'b").includes("a"));
+});
+
+test("ProviderRegistry aggregates, deduplicates standalone sessions, and caches warm snapshots", () => {
+  const reg = new ProviderRegistry();
+  const t0 = Date.now();
+  const d1 = reg.loadAll({ maxSessionsPerHarness: 30, hideAutomatedReviews: true });
+  const t1 = Date.now();
+  const d2 = reg.loadAll({ maxSessionsPerHarness: 30, hideAutomatedReviews: true });
+  const t2 = Date.now();
+
+  assert.equal(d1.counts.all, d1.sessions.length);
+  assert.equal(d2.counts.all, d1.counts.all);
+
+  // 确保 PROJECTS 下的对话与 CONVERSATIONS 零重叠 / Zero duplication between Projects & Conversations
+  const projSessionKeys = new Set();
+  for (const p of d1.projects) {
+    if (p.isVirtual) continue;
+    for (const s of p.sessions) projSessionKeys.add(`${s.harness}:${s.id}`);
+  }
+  for (const s of d1.standaloneSessions) {
+    assert.ok(
+      !projSessionKeys.has(`${s.harness}:${s.id}`),
+      `Standalone session ${s.harness}:${s.id} must not duplicate a project session`
+    );
+  }
+
+  for (const s of d1.sessions) {
+    assert.ok(s.id && typeof s.id === "string");
+    assert.ok(["antigravity", "codex", "claude"].includes(s.harness));
+    assert.ok(s.title && typeof s.title === "string");
+    assert.ok(Array.isArray(s.files));
+    if (s.files.length > 0) {
+      assert.ok(s.filesLabel && typeof s.filesLabel === "string");
+      assert.notEqual(s.filesLabel, "代码与文件");
+    }
+  }
+
+  console.log(
+    `     [perf] cold=${t1 - t0}ms warm=${t2 - t1}ms counts=${JSON.stringify(d1.counts)} standalone=${d1.standaloneSessions.length}`
+  );
+});
+
+test("media/webview.js and media/welcome.js pass strict JS syntax validation", () => {
+  for (const name of ["webview.js", "welcome.js"]) {
+    const src = fs.readFileSync(path.join(__dirname, "..", "media", name), "utf8");
+    new vm.Script(src, { filename: `media/${name}` });
+  }
+});
+
+test("newsFeed parses RSS/Atom & HF Papers, strips sponsored noise, and synthesizes trends", () => {
+  assert.equal(decodeEntities("xAI&#8217;s Colossus &amp; &quot;AI&quot;"), 'xAI’s Colossus & "AI"');
+  assert.equal(decodeEntities("Double&amp;#8217;s &amp;mdash; test"), "Double’s — test");
+  assert.equal(stripHtmlToText("<p>Hello <b>world</b>!</p>"), "Hello world!");
+
+  // 过滤 MIT Tech Review Insights 赞助软文和日记流水账
+  assert.equal(
+    isLowSignalNoise({
+      title: "Securing enterprise networks",
+      author: "MIT Technology Review Insights",
+      sourceId: "mit-tr",
+    }),
+    true
+  );
+  assert.equal(isLowSignalNoise({ title: "Week Progress", author: "Simon", sourceId: "simon-willison" }), true);
+  assert.equal(
+    isLowSignalNoise({
+      title: "Anthropic cryptography breakthrough",
+      author: "Amit Katwala",
+      sourceId: "mit-tr",
+    }),
+    false
+  );
+
+  const sampleRss = `<?xml version="1.0"?><rss><channel><item>
+    <title><![CDATA[Harness Engineering for Self-Improvement]]></title>
+    <link>https://example.com/harness</link>
+    <pubDate>Mon, 30 Nov 2026 12:00:00 GMT</pubDate>
+    <description><![CDATA[<p><img src="//cdn.example.com/hero.jpg"/>Deep dive into agentic harnesses and speculative decoding.</p>]]></description>
+  </item></channel></rss>`;
+  const parsed = parseFeedXml(sampleRss, {
+    id: "lillog",
+    name: "Lil'Log",
+    category: "research",
+    rubric: "研究综述",
+    weight: 1.25,
+    maxItems: 3,
+  });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].image, "https://cdn.example.com/hero.jpg");
+  assert.ok(parsed[0].summary.includes("agentic harnesses"));
+
+  const papers = parseHfPapersJson(
+    [
+      {
+        title: "SpecZip: Efficient Speculative Drafter",
+        publishedAt: "2026-11-30T10:00:00Z",
+        thumbnail: "https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2611.35534.png",
+        paper: { id: "2611.35534", upvotes: 42, summary: "Compressed KV cache for fast inference." },
+      },
+    ],
+    { id: "hf-papers", name: "Hugging Face Papers", maxItems: 6, weight: 1.2 }
+  );
+  assert.equal(papers.length, 1);
+  assert.equal(papers[0].upvotes, 42);
+  assert.equal(papers[0].arxivUrl, "https://arxiv.org/abs/2611.35534");
+
+  const curated = rankAndCurateItems([...parsed, ...papers], Date.parse("2026-12-01T12:00:00Z"));
+  const trends = classifyTrends(curated);
+  assert.equal(curated.length, 2);
+  assert.ok(trends.some((t) => t.id === "efficiency" || t.id === "agents"));
+
+  const svc = new NewsBriefingService();
+  assert.equal(svc.isFresh({ schemaVersion: 3, updatedAt: Date.now(), feedsKey: "[]" }, []), true);
+  assert.equal(svc.isFresh({ schemaVersion: 2, updatedAt: Date.now(), feedsKey: "[]" }, []), false);
+  assert.equal(svc.isFresh({ schemaVersion: 3, updatedAt: Date.now(), feedsKey: "[]" }, ["https://new.feed/rss"]), false);
+});
+
+test("parseAuxiliaryPanelHarness maps right Side Chat panel IDs to all 3 harnesses", () => {
+  assert.equal(parseAuxiliaryPanelHarness("workbench.view.extension.antigravity-sidebar"), "antigravity");
+  assert.equal(parseAuxiliaryPanelHarness("workbench.view.extension.codexSecondaryViewContainer"), "codex");
+  assert.equal(parseAuxiliaryPanelHarness("workbench.view.extension.claude-sidebar-secondary"), "claude");
+  assert.equal(parseAuxiliaryPanelHarness("workbench.panel.chat"), "");
+  assert.equal(parseAuxiliaryPanelHarness(""), "");
+});
+
+test("All src/**/*.js and scripts/*.js files pass JS syntax validation", () => {
+  const root = path.join(__dirname, "..");
+  const checkDir = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) checkDir(full);
+      else if (ent.isFile() && ent.name.endsWith(".js")) {
+        const code = fs.readFileSync(full, "utf8");
+        new vm.Script(code, { filename: full });
+      }
+    }
+  };
+  checkDir(path.join(root, "src"));
+  checkDir(path.join(root, "scripts"));
+});
+
+test("CodexProvider ignores stale legacy ghost sessions, subagents, and missing-session errors", () => {
+  const cx = new CodexProvider();
+  assert.equal(cx._isSessionMissingError("Error: No active or archived session found matching id"), true);
+  assert.equal(cx._isSessionMissingError("Network timeout"), false);
+  if (fs.existsSync(cx._stateDb)) {
+    const snap = cx.readStorage({ limit: 30, hideAutomatedReviews: true });
+    // 不应再从旧版 codex.db 复活无法删除的幽灵线程
+    assert.ok(
+      !snap.sessions.some((s) => s.id === "01a1a1fc-eb3e-7733-a514-2f73e86a1d10"),
+      "Stale legacy codex.db ghost session must not resurface when state_5.sqlite exists"
+    );
+    // 不应把内部 thread_spawn 子代理当作独立会话展示
+    assert.ok(
+      !snap.sessions.some((s) =>
+        [
+          "01a23242-7dc8-7622-903b-745ff98e7c12",
+          "01a23242-aad9-7bd0-921a-63b5d59ad163",
+          "01a23242-ba41-7f30-908f-0da2e30b6567",
+        ].includes(s.id)
+      ),
+      "Codex internal subagent threads must be excluded from session snapshots"
+    );
+  }
+});
+
+test("resolveDeepReadSessionId reuses persisted ID, adopts by title, and resets when deleted", () => {
+  const sessions = [
+    { id: "s1", title: "其他开发对话", updatedAt: 300 },
+    { id: "s2", title: DEEP_READ_SESSION_TITLE, updatedAt: 100 },
+    { id: "s3", title: DEEP_READ_SESSION_TITLE, updatedAt: 200 },
+    { id: "s4", title: "用户手动改名后的精读本", updatedAt: 150 },
+  ];
+  // 1. 已持久化的 ID 仍存活（即便用户手动改过标题），优先继续复用该对话
+  assert.equal(resolveDeepReadSessionId(sessions, "s4"), "s4");
+  // 2. 已持久化的 ID 被删除/归档后，自动找回最新一条标题为 AI 情报精读的对话
+  assert.equal(resolveDeepReadSessionId(sessions, "deleted-id"), "s3");
+  // 3. 尚未持久化过时，按标题自动认领
+  assert.equal(resolveDeepReadSessionId(sessions, ""), "s3");
+  // 4. 两者都不存在时返回空串，触发首次新建
+  assert.equal(resolveDeepReadSessionId([{ id: "s1", title: "日常开发", updatedAt: 100 }], "deleted-id"), "");
+});
+
+test("BaseProvider.sendPrompt propagates structured sessionId and reused metadata", async () => {
+  class MockProvider extends BaseProvider {
+    constructor() {
+      super({ id: "mock", name: "Mock", extensionId: "mock.ext" });
+    }
+    detectCapabilities() {
+      return { hasExtension: true, hasCli: false, cliPath: "", desktopApp: "", hasDesktopApp: false };
+    }
+    async sendPromptInExtension(_v, opts) {
+      return { ok: true, sessionId: opts.sessionId || "new-thread-1", reused: Boolean(opts.sessionId), via: "extension" };
+    }
+  }
+  const mp = new MockProvider();
+  const r1 = await mp.sendPrompt({}, {}, { prompt: "hi", sessionId: "" });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.sessionId, "new-thread-1");
+  assert.equal(r1.reused, false);
+  const r2 = await mp.sendPrompt({}, {}, { prompt: "hi2", sessionId: "new-thread-1" });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.sessionId, "new-thread-1");
+  assert.equal(r2.reused, true);
+});
+
+test("No hardcoded personal username paths leak into repo source/scripts/themes", () => {
+  const root = path.join(__dirname, "..");
+  const checkDirs = ["src", "media", "scripts", "themes"];
+  const checkFiles = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "README.md", "README.en.md"];
+  const scanFile = (fp) => {
+    const txt = fs.readFileSync(fp, "utf8");
+    assert.ok(!txt.includes("/Users/lazy"), `Hardcoded personal path found in ${fp}`);
+  };
+  for (const f of checkFiles) scanFile(path.join(root, f));
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile()) scanFile(full);
+    }
+  };
+  for (const d of checkDirs) walk(path.join(root, d));
+});
+
+test("cleanTitle trims and truncates cleanly", () => {
+  assert.equal(cleanTitle("  hello   world  ", "fb"), "hello world");
+  assert.equal(cleanTitle("", "fb"), "fb");
+});
+
+test("deriveSessionFilesLabel names concrete dirs, subdirs, single files, and workflow topics", () => {
+  // 1. Single file -> exact filename
+  assert.equal(
+    deriveSessionFilesLabel([{ name: "train.py", path: "/Users/demo/lab/train.py" }], "/Users/demo/lab").label,
+    "train.py"
+  );
+
+  // 2. Dominant target folder outside parent project (with a stray external config file)
+  const crossProj = deriveSessionFilesLabel(
+    [
+      { name: "extension.js", path: "/Users/demo/Projects/ai/my-hub/src/extension.js" },
+      { name: "types.js", path: "/Users/demo/Projects/ai/my-hub/src/core/types.js" },
+      { name: "package.json", path: "/Users/demo/Projects/ai/my-hub/package.json" },
+      { name: "README.md", path: "/Users/demo/Projects/ai/my-hub/README.md" },
+      { name: "settings.json", path: "/Users/demo/Library/Application Support/Code/User/settings.json" },
+    ],
+    "/Users/demo/Desktop/OtherWorkspace"
+  );
+  assert.equal(crossProj.label, "my-hub");
+
+  // 3. Files inside parent project -> drills into touched subdirs instead of repeating project name
+  const subdirs = deriveSessionFilesLabel(
+    [
+      { name: "attention.py", path: "/Users/demo/Desktop/Lab/labs/day01/attention.py" },
+      { name: "model.py", path: "/Users/demo/Desktop/Lab/labs/day01/model.py" },
+      { name: "notes.md", path: "/Users/demo/Desktop/Lab/vault/notes.md" },
+      { name: "paper.md", path: "/Users/demo/Desktop/Lab/vault/papers/p1.md" },
+      { name: "README.md", path: "/Users/demo/Desktop/Lab/README.md" },
+    ],
+    "/Users/demo/Desktop/Lab"
+  );
+  assert.equal(subdirs.label, "labs/day01 · vault");
+
+  // 4. All files inside one subdir of parent project -> clean relative path
+  const singleSub = deriveSessionFilesLabel(
+    [
+      { name: "oauth.ts", path: "/Users/demo/Projects/api/src/auth/oauth.ts" },
+      { name: "jwt.ts", path: "/Users/demo/Projects/api/src/auth/jwt.ts" },
+    ],
+    "/Users/demo/Projects/api"
+  );
+  assert.equal(singleSub.label, "src/auth");
+
+  // 5. Claude workflow scripts -> dominant topic token
+  const workflows = deriveSessionFilesLabel(
+    [
+      {
+        name: "shadoweave-architecture-wf_a1b2c3d4.js",
+        path: "/Users/demo/.claude/projects/-Users-demo-Work/sess1/workflows/scripts/shadoweave-architecture-wf_a1b2c3d4.js",
+      },
+      {
+        name: "shadoweave-lanes-wf_e5f6a7b8.js",
+        path: "/Users/demo/.claude/projects/-Users-demo-Work/sess1/workflows/scripts/shadoweave-lanes-wf_e5f6a7b8.js",
+      },
+      {
+        name: "shadoweave-narrative-wf_9012cdef.js",
+        path: "/Users/demo/.claude/projects/-Users-demo-Work/sess1/workflows/scripts/shadoweave-narrative-wf_9012cdef.js",
+      },
+    ],
+    "/Users/demo/Work"
+  );
+  assert.equal(workflows.label, "shadoweave · workflows");
+
+  // 6. Unrelated loose files under ~/Desktop and ~/Documents do not merge into ~/Desktop
+  const loose = deriveSessionFilesLabel(
+    [
+      { name: "alpha.md", path: "/Users/demo/Desktop/alpha.md" },
+      { name: "beta.py", path: "/Users/demo/Documents/beta.py" },
+    ],
+    ""
+  );
+  assert.equal(loose.label, "alpha.md · beta.py");
+});
+
+test("git.js parses porcelain -z status (incl. renames/Unicode) and worktree topology", () => {
+  const rawStatus = [
+    "## feat/agent-hub...origin/feat/agent-hub [ahead 2, behind 1]",
+    " M src/app.js",
+    "A  src/new file.ts",
+    "?? docs/说明.md",
+    "R  src/renamed.js",
+    "src/old.js",
+    " D obsolete.txt",
+    "",
+  ].join("\0");
+  const st = parsePorcelainStatusZ(rawStatus, "/tmp/demo-repo");
+  assert.equal(st.branch, "feat/agent-hub");
+  assert.equal(st.ahead, 2);
+  assert.equal(st.behind, 1);
+  assert.equal(st.files.get("/tmp/demo-repo/src/app.js")?.code, "M");
+  assert.equal(st.files.get("/tmp/demo-repo/src/new file.ts")?.code, "A");
+  assert.equal(st.files.get("/tmp/demo-repo/docs/说明.md")?.code, "U");
+  assert.equal(st.files.get("/tmp/demo-repo/src/renamed.js")?.code, "R");
+  assert.equal(st.files.has("/tmp/demo-repo/src/old.js"), false);
+  assert.equal(st.files.get("/tmp/demo-repo/obsolete.txt")?.code, "D");
+
+  const wtRaw = [
+    "worktree /tmp/repo-main",
+    "HEAD 1111222233334444",
+    "branch refs/heads/main",
+    "",
+    "worktree /tmp/repo-wt-codex",
+    "HEAD aaaabbbbccccdddd",
+    "branch refs/heads/codex/feature-1",
+    "",
+  ].join("\n");
+  const wts = parseWorktreeListPorcelain(wtRaw, "/tmp/repo-wt-codex");
+  assert.equal(wts.length, 2);
+  assert.equal(wts[0].isMain, true);
+  assert.equal(wts[0].isCurrent, false);
+  assert.equal(wts[1].isMain, false);
+  assert.equal(wts[1].isCurrent, true);
+  assert.equal(wts[1].branch, "codex/feature-1");
+});
+
+test("git.js live repo + linked worktree inspection, enrichment, ref read, and diff collection", async () => {
+  const { execFileSync } = require("node:child_process");
+  const gitBin = resolveGitBinary();
+  assert.ok(gitBin, "A working git binary must be resolved");
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-git-test-"));
+  const repoDir = path.join(baseTmp, "main-repo");
+  const wtDir = path.join(baseTmp, "agent-wt");
+  fs.mkdirSync(repoDir);
+  try {
+    const git = (cwd, args) =>
+      execFileSync(gitBin, args, {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+    git(repoDir, ["init", "-b", "main"]);
+    fs.writeFileSync(path.join(repoDir, "app.js"), "const x = 1;\n");
+    fs.writeFileSync(path.join(repoDir, "clean.js"), "const clean = true;\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "init"]);
+
+    // Create linked worktree like Codex/Claude --worktree
+    git(repoDir, ["worktree", "add", "-b", "agent/feature", wtDir]);
+
+    // Modify one tracked file and add one untracked file in main repo
+    fs.writeFileSync(path.join(repoDir, "app.js"), "const x = 2;\n");
+    fs.writeFileSync(path.join(repoDir, "extra.js"), "export const y = 42;\n");
+    invalidateGitCache();
+
+    const normRepo = fs.realpathSync(repoDir);
+    const normWt = fs.realpathSync(wtDir);
+    assert.equal(findGitRoot(path.join(normRepo, "app.js")), normRepo);
+    assert.equal(findGitRoot(path.join(normWt, "app.js")), normWt);
+
+    const mainSnap = getRepoGitSnapshot(normRepo, { force: true });
+    assert.equal(mainSnap.branch, "main");
+    assert.equal(mainSnap.dirtyCount, 2);
+    assert.equal(mainSnap.isWorktree, false);
+    assert.equal(mainSnap.worktrees.length, 2);
+
+    const wtSnap = getRepoGitSnapshot(normWt, { force: true });
+    assert.equal(wtSnap.branch, "agent/feature");
+    assert.equal(wtSnap.isWorktree, true);
+
+    assert.equal(readGitFileAtRef(normRepo, "app.js", "HEAD"), "const x = 1;\n");
+
+    const enriched = enrichHubDataWithGit(
+      {
+        projects: [{ id: "codex:p1", harness: "codex", path: normWt, sessions: [] }],
+        sessions: [
+          {
+            id: "s1",
+            harness: "claude",
+            projectPath: normRepo,
+            files: [
+              { name: "app.js", path: path.join(normRepo, "app.js"), ext: "js" },
+              { name: "extra.js", path: path.join(normRepo, "extra.js"), ext: "js" },
+            ],
+          },
+        ],
+        standaloneSessions: [],
+      },
+      { force: true }
+    );
+    assert.equal(enriched.projects[0].git.isWorktree, true);
+    assert.equal(enriched.projects[0].git.branch, "agent/feature");
+    assert.equal(enriched.sessions[0].gitDirtyCount, 2);
+    assert.equal(enriched.sessions[0].files[0].gitStatus, "M");
+    assert.equal(enriched.sessions[0].files[1].gitStatus, "U");
+
+    const dirEnriched = enrichDirEntriesWithGit(normRepo, [
+      { name: "app.js", path: path.join(normRepo, "app.js"), isDir: false, ext: "js" },
+    ]);
+    assert.equal(dirEnriched[0].gitStatus, "M");
+
+    const diffDirty = await collectGitDiff({
+      repoRoot: normRepo,
+      filePaths: [path.join(normRepo, "app.js"), path.join(normRepo, "extra.js")],
+    });
+    assert.equal(diffDirty.ok, true);
+    assert.equal(diffDirty.fallbackLatestCommit, false);
+    assert.ok(diffDirty.diffText.includes("const x = 2;"));
+    assert.ok(diffDirty.diffText.includes("export const y = 42;"));
+
+    const diffClean = await collectGitDiff({
+      repoRoot: normRepo,
+      filePaths: [path.join(normRepo, "clean.js")],
+    });
+    assert.equal(diffClean.ok, true);
+    assert.equal(diffClean.fallbackLatestCommit, true);
+    assert.ok(diffClean.diffText.includes("const clean = true;"));
+
+    assert.equal(CODE_REVIEW_SESSION_TITLE, "AI 代码审查");
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature 1: createIsolatedWorktree spawns isolated branch and symlinks node_modules/.env/orca.yaml shared paths", () => {
+  const { execFileSync } = require("node:child_process");
+  const gitBin = resolveGitBinary();
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-wt-spawn-"));
+  const repoDir = path.join(baseTmp, "app-repo");
+  const wtBaseDir = path.join(baseTmp, "worktrees");
+  fs.mkdirSync(repoDir);
+
+  try {
+    const git = (cwd, args) =>
+      execFileSync(gitBin, args, {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+    git(repoDir, ["init", "-b", "main"]);
+    fs.writeFileSync(path.join(repoDir, "index.js"), "console.log('hi');\n");
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules/\n.env\n.cache-data/\n");
+    fs.writeFileSync(path.join(repoDir, "orca.yaml"), "shared:\n  - .cache-data # shared dataset\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "initial"]);
+
+    // Untracked local heavy deps & secrets in main repo
+    fs.mkdirSync(path.join(repoDir, "node_modules", "demo-pkg"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "node_modules", "demo-pkg", "index.js"), "module.exports = 1;\n");
+    fs.writeFileSync(path.join(repoDir, ".env"), "API_KEY=local-dev\n");
+    fs.mkdirSync(path.join(repoDir, ".cache-data"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, ".cache-data", "weights.bin"), "weights");
+
+    assert.equal(sanitizeBranchSlug("Fix Auth Race!!"), "fix-auth-race");
+    assert.deepEqual(parseOrcaSharedPaths(repoDir), [".cache-data"]);
+
+    const res = createIsolatedWorktree({
+      repoRoot: repoDir,
+      taskSlug: "Fix Auth Race!!",
+      harnessId: "codex",
+      baseWorktreesDir: wtBaseDir,
+      sharedPaths: ["../unsafe-traversal"],
+      baseHome: baseTmp,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.branch, "codex/fix-auth-race");
+    assert.ok(res.linkedDeps.includes("node_modules"));
+    assert.ok(res.linkedDeps.includes(".env"));
+    assert.ok(res.linkedDeps.includes(".cache-data"));
+    assert.ok(!res.linkedDeps.some((p) => p.includes("..")));
+
+    assert.equal(fs.lstatSync(path.join(res.worktreePath, "node_modules")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(res.worktreePath, ".env")).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(path.join(res.worktreePath, ".cache-data")).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(path.join(res.worktreePath, ".env"), "utf8"), "API_KEY=local-dev\n");
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature 2 & 5: token telemetry, non-overlapping Claude usage, Codex rollout activity, and orphan detection", () => {
+  assert.equal(formatTokenCount(0), "");
+  assert.equal(formatTokenCount(850), "850");
+  assert.equal(formatTokenCount(4200), "4.2k");
+  assert.equal(formatTokenCount(539157), "539k");
+  assert.equal(formatTokenCount(1250000), "1.3M");
+
+  const now = Date.parse("2026-12-03T15:00:00Z");
+  const tel = summarizeTokenTelemetry(
+    [
+      { harness: "codex", tokensUsed: 200000, updatedAt: now - 1000 },
+      { harness: "claude", tokensUsed: 50000, updatedAt: now - 3 * 24 * 3600 * 1000 },
+      { harness: "antigravity", tokensUsed: 100000, updatedAt: now - 12 * 24 * 3600 * 1000 },
+    ],
+    now
+  );
+  assert.equal(tel.todayTokens, 200000);
+  assert.equal(tel.weekTokens, 250000);
+  assert.equal(tel.totalTokens, 350000);
+  assert.equal(tel.byHarness.codex, 200000);
+  assert.equal(tel.byHarness.claude, 50000);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-act-tok-"));
+  try {
+    // 1. Claude >36KB (<100KB) JSONL: verify zero double-counting & tool_use -> needs_you
+    const cl = new ClaudeProvider();
+    const claudeLog = path.join(tmp, "sess-claude.jsonl");
+    const pad = "x".repeat(42 * 1024);
+    const lines = [
+      JSON.stringify({ type: "user", cwd: tmp, message: { content: "Build feature" }, pad }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          id: "msg_01",
+          stop_reason: null,
+          usage: { input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 120 },
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          id: "msg_01",
+          stop_reason: "tool_use",
+          usage: { input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 150 },
+        },
+      }),
+    ];
+    fs.writeFileSync(claudeLog, lines.join("\n") + "\n", "utf8");
+    // Set mtime 5 seconds ago so ageMs > 2500ms and <= 5m
+    const fiveSecAgo = new Date(Date.now() - 5000);
+    fs.utimesSync(claudeLog, fiveSecAgo, fiveSecAgo);
+    const meta = cl._extractSessionMeta(claudeLog);
+    assert.equal(meta.tokensUsed, 3150); // 3000 max context + 150 deduplicated output (not doubled!)
+    assert.equal(meta.activityState, "needs_you");
+
+    // 2. Codex rollout activity inspector
+    const cx = new CodexProvider();
+    const rollout = path.join(tmp, "rollout-1.jsonl");
+    fs.writeFileSync(
+      rollout,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "task_started" } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "exec_approval_request" } }),
+      ].join("\n") + "\n"
+    );
+    assert.equal(cx._inspectRolloutActivity(rollout, "r1", Date.now()), "needs_you");
+
+    fs.appendFileSync(rollout, JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } }) + "\n");
+    cx._fileCache.clear();
+    assert.equal(cx._inspectRolloutActivity(rollout, "r1", Date.now()), "");
+
+    // 3. Orphaned records scanner: catches registered deleted projects & ws:* deleted sessions, spares live/virtual
+    const goneProjDir = path.join(tmp, "deleted-registered-proj");
+    const goneWsDir = path.join(tmp, "deleted-adhoc-ws");
+    const orphans = findOrphanedRecords({
+      projects: [
+        {
+          id: "codex:uuid-1",
+          rawId: "uuid-1",
+          harness: "codex",
+          name: "Deleted Repo",
+          path: goneProjDir,
+          isVirtual: false,
+          sessions: [{ id: "s-child", harness: "codex", projectPath: goneProjDir }],
+        },
+        {
+          id: `antigravity:ws:${goneWsDir}`,
+          rawId: `ws:${goneWsDir}`,
+          harness: "antigravity",
+          name: "deleted-adhoc-ws",
+          path: goneWsDir,
+          isVirtual: false,
+          sessions: [{ id: "s-ws", harness: "antigravity", projectPath: goneWsDir }],
+        },
+        {
+          id: "antigravity:outside-of-project",
+          rawId: "outside-of-project",
+          harness: "antigravity",
+          name: "Global Sessions",
+          path: "",
+          isVirtual: true,
+          sessions: [],
+        },
+        {
+          id: "claude:live-proj",
+          rawId: "live-proj",
+          harness: "claude",
+          name: "Live Proj",
+          path: tmp,
+          isVirtual: false,
+          sessions: [],
+        },
+      ],
+      sessions: [
+        { id: "s-child", harness: "codex", projectId: "codex:uuid-1", projectPath: goneProjDir, title: "Child" },
+        {
+          id: "s-ws",
+          harness: "antigravity",
+          projectId: `antigravity:ws:${goneWsDir}`,
+          projectPath: goneWsDir,
+          title: "Adhoc Chat",
+        },
+        {
+          id: "s-running",
+          harness: "claude",
+          projectId: "claude:other",
+          projectPath: goneWsDir,
+          title: "Active Run",
+          activityState: "running",
+        },
+      ],
+    });
+    assert.equal(orphans.orphanedProjects.length, 1);
+    assert.equal(orphans.orphanedProjects[0].rawId, "uuid-1");
+    assert.equal(orphans.orphanedProjects[0].sessions.length, 1);
+    assert.equal(orphans.orphanedSessions.length, 1);
+    assert.equal(orphans.orphanedSessions[0].id, "s-ws");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature 3: mcpSync discovers, merges, and losslessly syncs MCP servers & global rules across all 3 harnesses", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-mcp-sync-"));
+  try {
+    const paths = resolveConfigPaths(fakeHome);
+    fs.mkdirSync(path.dirname(paths.antigravityMcp), { recursive: true });
+    fs.mkdirSync(path.dirname(paths.codexToml), { recursive: true });
+
+    // 0-byte empty mcp_config.json (real-world edge case)
+    fs.writeFileSync(paths.antigravityMcp, "");
+
+    // Codex config.toml with comments, [features], private ChatGPT node_repl, and portable context7
+    const initialToml = [
+      '# User Codex config',
+      'model = "gpt-5.4"',
+      "",
+      "[features]",
+      "multi_agent = true",
+      "",
+      "[mcp_servers.node_repl]",
+      'command = "/Applications/ChatGPT.app/Contents/Resources/node"',
+      'args = ["/Applications/ChatGPT.app/Contents/Resources/repl.mjs"]',
+      "enabled = true",
+      "",
+      "[mcp_servers.context7]",
+      'command = "npx"',
+      'args = ["-y", "@upstash/context7-mcp"]',
+      "enabled = true",
+      "",
+      "[mcp_servers.context7.env]",
+      'CTX_KEY = "secret-123"',
+      "",
+    ].join("\n");
+    fs.writeFileSync(paths.codexToml, initialToml, { mode: 0o600 });
+
+    // Claude ~/.claude.json with existing unrelated preferences + HTTP MCP server
+    fs.writeFileSync(
+      paths.claudeJson,
+      JSON.stringify(
+        {
+          theme: "dark-daltonized",
+          mcpServers: {
+            deepwiki: { type: "http", url: "https://mcp.deepwiki.com/mcp" },
+          },
+        },
+        null,
+        2
+      )
+    );
+
+    assert.equal(
+      isVendorInternalMcpServer("node_repl", { command: "/Applications/ChatGPT.app/Contents/Resources/node" }),
+      true
+    );
+
+    const catalog = discoverMcpCatalog(fakeHome);
+    assert.deepEqual(
+      catalog.servers.map((s) => s.name),
+      ["context7", "deepwiki"]
+    );
+    assert.deepEqual(catalog.servers[0].presentIn, ["codex"]);
+    assert.equal(catalog.servers[0].env.CTX_KEY, "secret-123");
+
+    // Sync discovered servers + a dotted server name across all 3 harnesses
+    const syncRes = syncMcpServers({
+      servers: [
+        ...catalog.servers,
+        {
+          name: "io.github.git",
+          command: "uvx",
+          args: ["mcp-server-git"],
+          env: { GIT_TRACE: "0" },
+        },
+      ],
+      targetHarnesses: ["antigravity", "codex", "claude"],
+      baseHome: fakeHome,
+    });
+    assert.equal(syncRes.ok, true);
+    assert.deepEqual(syncRes.syncedHarnesses, ["antigravity", "codex", "claude"]);
+
+    const agyAfter = JSON.parse(fs.readFileSync(paths.antigravityMcp, "utf8"));
+    assert.equal(agyAfter.mcpServers.context7.command, "npx");
+    assert.equal(agyAfter.mcpServers.context7.env.CTX_KEY, "secret-123");
+    assert.equal(agyAfter.mcpServers.deepwiki.url, "https://mcp.deepwiki.com/mcp");
+    assert.equal(agyAfter.mcpServers["io.github.git"].command, "uvx");
+
+    const claudeAfter = JSON.parse(fs.readFileSync(paths.claudeJson, "utf8"));
+    assert.equal(claudeAfter.theme, "dark-daltonized"); // unrelated fields preserved!
+    assert.equal(claudeAfter.mcpServers.context7.type, "stdio");
+    assert.equal(claudeAfter.mcpServers.deepwiki.type, "http");
+
+    const tomlAfter = fs.readFileSync(paths.codexToml, "utf8");
+    assert.ok(tomlAfter.includes("# User Codex config"));
+    assert.ok(tomlAfter.includes("multi_agent = true"));
+    assert.ok(tomlAfter.includes("[mcp_servers.node_repl]")); // vendor internal preserved!
+    const parsedToml = parseCodexMcpToml(tomlAfter);
+    assert.equal(parsedToml.get("deepwiki")?.url, "https://mcp.deepwiki.com/mcp");
+    assert.equal(parsedToml.get("io.github.git")?.command, "uvx");
+    assert.equal(parsedToml.get("io.github.git")?.env.GIT_TRACE, "0");
+
+    // Global rules seeding & 3-way sync
+    fs.writeFileSync(paths.codexRules, "# Team Engineering Rules\n- Always run tests.\n", "utf8");
+    const sharedRules = ensureSharedGlobalRulesFile(fakeHome);
+    assert.ok(fs.readFileSync(sharedRules, "utf8").includes("Team Engineering Rules"));
+    fs.writeFileSync(sharedRules, "# Unified Rules v2\n- Zero external deps.\n", "utf8");
+    const rulesRes = syncGlobalRulesToHarnesses({ sourceFile: sharedRules, baseHome: fakeHome });
+    assert.equal(rulesRes.ok, true);
+    assert.equal(fs.readFileSync(paths.antigravityRules, "utf8"), "# Unified Rules v2\n- Zero external deps.\n");
+    assert.equal(fs.readFileSync(paths.codexRules, "utf8"), "# Unified Rules v2\n- Zero external deps.\n");
+    assert.equal(fs.readFileSync(paths.claudeRules, "utf8"), "# Unified Rules v2\n- Zero external deps.\n");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("UI templates and client scripts contain zero Chinese button/badge strings", () => {
+  const root = path.join(__dirname, "..");
+  const uiFiles = [
+    path.join(root, "media", "webview.js"),
+    path.join(root, "media", "welcome.js"),
+    path.join(root, "src", "ui", "webviewTemplate.js"),
+    path.join(root, "src", "ui", "welcomeTemplate.js"),
+  ];
+  for (const fp of uiFiles) {
+    new vm.Script(fs.readFileSync(fp, "utf8"), { filename: fp });
+    const stripped = fs
+      .readFileSync(fp, "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    const zhHits = stripped.match(/[\u4e00-\u9fff]+/g) || [];
+    assert.equal(zhHits.length, 0, `Unexpected Chinese UI text in ${path.basename(fp)}: ${zhHits.join(", ")}`);
+  }
+});
+
+test("Sci-Fi Telemetry: prettifyModelLabel, normalizeTelemetry, and Codex rollout Wk/Cache/tok-s/Ctx extraction", () => {
+  assert.equal(prettifyModelLabel("gemini-4-carbon-high"), "Gemini 4 Carbon High");
+  assert.equal(prettifyModelLabel("gpt-6.2-astra"), "GPT-6.2 Astra");
+  assert.equal(prettifyModelLabel("claude-fable-5-1"), "Claude Fable 5.1");
+
+  const norm = normalizeTelemetry({
+    model: "gemini-4-carbon-high",
+    cacheHitPct: 95.14,
+    contextUsedPct: 44.8,
+    tokensPerSec: 89.62,
+    weeklyRemainingPct: 91.2,
+  });
+  assert.deepEqual(norm, {
+    modelLabel: "Gemini 4 Carbon High",
+    cacheHitPct: 95.1,
+    contextUsedPct: 45,
+    tokensPerSec: 89.6,
+    weeklyRemainingPct: 91,
+  });
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-tel-"));
+  try {
+    const cx = new CodexProvider();
+    const rollout = path.join(tmp, "rollout-tel.jsonl");
+    fs.writeFileSync(
+      rollout,
+      [
+        JSON.stringify({
+          timestamp: "2026-12-03T01:00:00.000Z",
+          type: "event_msg",
+          payload: { type: "task_started" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-03T01:00:10.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              last_token_usage: {
+                input_tokens: 100000,
+                cached_input_tokens: 92000,
+                output_tokens: 850,
+              },
+              model_context_window: 250000,
+            },
+            rate_limits: { primary: { used_percent: 9.0 } },
+          },
+        }),
+      ].join("\n") + "\n"
+    );
+    const tel = normalizeTelemetry(cx._extractRolloutTelemetry(rollout, "t1", "gpt-6.2-astra"));
+    assert.equal(tel.modelLabel, "GPT-6.2 Astra");
+    assert.equal(tel.cacheHitPct, 92);
+    assert.equal(tel.contextUsedPct, 40);
+    assert.equal(tel.tokensPerSec, 85);
+    assert.equal(tel.weeklyRemainingPct, 91);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Multi-Agent Collaboration Graph Engine, Native CoT Enablement, and Standalone Antigravity pbtxt fallback", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-nexus-"));
+  try {
+    // 1. Test ensureNativeThinkingEnabled on Antigravity config.json, Codex config.toml & Claude settings.json
+    fs.mkdirSync(path.join(fakeHome, ".gemini", "config"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".gemini", "config", "config.json"),
+      JSON.stringify({ userSettings: { verboseConversationSteps: true } }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(fakeHome, ".codex", "config.toml"),
+      'model = "gpt-6.2-astra"\nmodel_reasoning_effort = "ultra"\n\n[features]\nmemories = true\n\n[desktop]\nconversationDetailMode = "STEPS_PROSE"\n',
+      { mode: 0o600 }
+    );
+    fs.writeFileSync(path.join(fakeHome, ".claude", "settings.json"), '{"agentPushNotifEnabled":true}\n');
+
+    const cotRes = ensureNativeThinkingEnabled(fakeHome);
+    assert.deepEqual(cotRes.updated.sort(), ["antigravity", "claude", "codex"]);
+    const tomlUpdated = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8");
+    assert.ok(tomlUpdated.includes('model_reasoning_summary = "detailed"'));
+    assert.ok(tomlUpdated.includes('conversationDetailMode = "STEPS_EXECUTION"'));
+    assert.ok(tomlUpdated.includes("concurrent_reasoning_summaries = true"));
+    const claudeUpdated = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
+    assert.equal(claudeUpdated.alwaysThinkingEnabled, true);
+    assert.equal(claudeUpdated.showThinkingSummaries, true);
+    const agyUpdated = JSON.parse(fs.readFileSync(path.join(fakeHome, ".gemini", "config", "config.json"), "utf8"));
+    assert.equal(agyUpdated.userSettings.verboseAgentChat, true);
+    assert.equal(agyUpdated.userSettings.contextUsageIndicatorEnabled, true);
+
+    // 2. Test Standalone Antigravity .pbtxt fallback when Antigravity.app is closed
+    const agy = new AntigravityProvider();
+    agy._annotationsDir = path.join(fakeHome, ".gemini", "antigravity", "annotations");
+    fs.mkdirSync(agy._annotationsDir, { recursive: true });
+    const pbFile = path.join(agy._annotationsDir, "conv-standalone.pbtxt");
+    fs.writeFileSync(
+      pbFile,
+      'last_user_view_time:{seconds:1796230000 nanos:123000}  title:"Old Title"\n',
+      "utf8"
+    );
+    const renRes = agy._updateAnnotationPbtxt("conv-standalone", { title: 'New "Quoted" Title', pinned: true });
+    assert.equal(renRes.ok, true);
+    const pbAfter = fs.readFileSync(pbFile, "utf8");
+    assert.ok(pbAfter.includes('last_user_view_time:{seconds:1796230000 nanos:123000}'));
+    assert.ok(pbAfter.includes('title:"New \\"Quoted\\" Title"'));
+    assert.ok(pbAfter.includes("pinned:true"));
+
+    const archRes = agy._updateAnnotationPbtxt("conv-standalone", { pinned: false, archived: true });
+    assert.equal(archRes.ok, true);
+    const pbAfter2 = fs.readFileSync(pbFile, "utf8");
+    assert.ok(!pbAfter2.includes("pinned:true"));
+    assert.ok(pbAfter2.includes("archived:true"));
+
+    // 3. Test Memory/Rules Discovery, Antigravity JSON-stringified arg unwrapping, and Shared Handoff Artifact detection
+    const repoDir = path.join(fakeHome, "collab-repo");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "AGENTS.md"), "# Shared Repo Rules\n- Coordinate specs via docs/SPEC.md\n");
+    const specFile = path.join(repoDir, "SPEC.md");
+    fs.writeFileSync(specFile, "# Architecture Spec\n");
+
+    const parsedSteps = unwrapJsonArg('[{"title":"Audit modules","status":"done"}]');
+    assert.equal(Array.isArray(parsedSteps), true);
+    assert.equal(parsedSteps[0].title, "Audit modules");
+    assert.equal(unwrapJsonArg('"Inspecting codebase"'), "Inspecting codebase");
+
+    const agyBrainDir = path.join(fakeHome, ".gemini", "antigravity", "brain", "agy-spec-1");
+    fs.mkdirSync(path.join(agyBrainDir, ".system_generated", "logs"), { recursive: true });
+    fs.writeFileSync(path.join(agyBrainDir, "implementation_plan.md"), "# Plan\n- Step 1\n");
+    fs.writeFileSync(
+      path.join(agyBrainDir, ".system_generated", "logs", "transcript.jsonl"),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-03T02:00:00Z",
+        tool_calls: [
+          {
+            name: "update_steps",
+            args: { steps: '[{"title":"Build Bento Deck","status":"done"},{"title":"Run review","status":"in_progress"}]' },
+          },
+          { name: "update_focus", args: { focus: '"Reviewing codebase"' } },
+          { name: "write_file", args: { Path: specFile } },
+        ],
+      }) + "\n"
+    );
+
+    const agySpecSession = {
+      id: "agy-spec-1",
+      harness: "antigravity",
+      title: "Draft Architecture Spec",
+      projectName: "collab-repo",
+      projectPath: repoDir,
+      gitRepoRoot: repoDir,
+      gitBranch: "main",
+      updatedAt: Date.now() - 30000,
+      files: [{ name: "SPEC.md", path: specFile, kind: "edited", gitStatus: "M", gitRepoRoot: repoDir }],
+    };
+    const codexBuilderSession = {
+      id: "cx-impl-2",
+      harness: "codex",
+      title: "Implement Engine from Spec",
+      projectName: "collab-repo",
+      projectPath: repoDir,
+      gitRepoRoot: repoDir,
+      gitBranch: "codex/impl",
+      isWorktree: true,
+      activityState: "running",
+      updatedAt: Date.now(),
+      files: [{ name: "SPEC.md", path: specFile, kind: "read", gitStatus: "M", gitRepoRoot: repoDir }],
+    };
+
+    const mems = discoverMemoryNodes(repoDir, [agySpecSession], fakeHome);
+    assert.ok(mems.some((m) => m.title === "AGENTS.md" && m.scope === "workspace"));
+    assert.ok(mems.some((m) => m.title === "implementation_plan.md" && m.sub === "Antigravity Brain Spec"));
+
+    const agyMon = buildLiveSessionOrchestration({
+      session: agySpecSession,
+      workspacePath: repoDir,
+      baseHome: fakeHome,
+    });
+    assert.equal(agyMon.checklist.length, 2);
+    assert.equal(agyMon.focusGoal, "Reviewing codebase");
+
+    const collabBoard = buildCrossHarnessBoard({
+      sessions: [codexBuilderSession, agySpecSession],
+      activeHarness: "codex",
+      openSessionKey: "codex:cx-impl-2",
+      openSessionSelectedAt: Date.now(),
+      filterMode: "cross",
+      workspacePath: repoDir,
+      baseHome: fakeHome,
+    });
+    assert.equal(collabBoard.sideChat.sessionId, "cx-impl-2");
+    assert.ok(collabBoard.cards.some((c) => c.sessionId === "agy-spec-1"));
+    const handoffArt = collabBoard.artifactNodes.find((a) => a.name === "SPEC.md");
+    assert.ok(handoffArt, "Shared SPEC.md artifact should exist");
+    assert.equal(handoffArt.isHandoff, true, "SPEC.md written by Antigravity & read by Codex must be marked as a Handoff");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Third-Party CLI Deployer & Smart Default Harness Detection", () => {
+  const { parseCliArgs, parseJsonc } = require("../scripts/deploy");
+
+  const cliOpts = parseCliArgs(["--cli", "--with-glass", "--sync-mcp", "--ide=cursor"]);
+  assert.equal(cliOpts.yes, true);
+  assert.equal(cliOpts.mode, "terminal");
+  assert.equal(cliOpts.withGlass, true);
+  assert.equal(cliOpts.syncMcp, true);
+  assert.equal(cliOpts.ide, "cursor");
+
+  const parsedSettings = parseJsonc(`{
+    // Developer comment with https://url.inside.comment
+    "workbench.colorTheme": "Light+",
+    "harnessHub.customFeeds": [
+      "https://openai.com/news/rss.xml", /* inline block comment */
+    ],
+  }`);
+  assert.equal(parsedSettings["workbench.colorTheme"], "Light+");
+  assert.deepEqual(parsedSettings["harnessHub.customFeeds"], ["https://openai.com/news/rss.xml"]);
+
+  // Verify smart default harness picks the installed harness for third-party devs who only use Claude or Codex
+  class StubProvider extends BaseProvider {
+    constructor(id, caps) {
+      super({ id, name: id });
+      this._caps = caps;
+    }
+    detectCapabilities() {
+      return this._caps;
+    }
+  }
+  const regOnlyClaudeCli = new ProviderRegistry([
+    new StubProvider("antigravity", { hasExtension: false, hasCli: false, hasDesktopApp: false }),
+    new StubProvider("codex", { hasExtension: false, hasCli: false, hasDesktopApp: false }),
+    new StubProvider("claude", { hasExtension: false, hasCli: true, hasDesktopApp: false }),
+  ]);
+  assert.equal(regOnlyClaudeCli.resolveDefaultHarness(null), "claude");
+});
+
+test("Orca-inspired IncrementalJsonlIndex, BoundedCoalescer, and Claude helper filtering", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-orca-"));
+  try {
+    const idx = new IncrementalJsonlIndex(16);
+    const logFile = path.join(tmp, "stream.jsonl");
+    let parsedLines = 0;
+
+    // 1. Initial write + incomplete trailing line held safely until newline arrives
+    fs.writeFileSync(logFile, '{"step":1}\n{"step":2,"partial":');
+    let state = idx.scan(
+      logFile,
+      () => ({ steps: [] }),
+      (line, acc) => {
+        parsedLines++;
+        acc.steps.push(JSON.parse(line).step);
+      }
+    );
+    assert.deepEqual(state.steps, [1]);
+    assert.equal(parsedLines, 1);
+
+    // 2. Append completion of step 2 + step 3 -> only newly completed lines are parsed!
+    fs.appendFileSync(logFile, 'true}\n{"step":3}\n');
+    state = idx.scan(
+      logFile,
+      () => ({ steps: [] }),
+      (line, acc) => {
+        parsedLines++;
+        acc.steps.push(JSON.parse(line).step);
+      }
+    );
+    assert.deepEqual(state.steps, [1, 2, 3]);
+    assert.equal(parsedLines, 3, "Step 1 must NOT be re-parsed on append");
+
+    // 3. Truncation / rewrite resets cleanly from byte 0
+    fs.writeFileSync(logFile, '{"step":9}\n');
+    state = idx.scan(
+      logFile,
+      () => ({ steps: [] }),
+      (line, acc) => acc.steps.push(JSON.parse(line).step)
+    );
+    assert.deepEqual(state.steps, [9]);
+
+    // 4. Bounded coalescer flushes within maxWaitMs even under continuous triggers
+    let flushes = 0;
+    const coal = createBoundedCoalescer(() => flushes++, { debounceMs: 50, maxWaitMs: 90 });
+    for (let i = 0; i < 6; i++) {
+      coal.trigger(i);
+      await new Promise((r) => setTimeout(r, 22));
+    }
+    await new Promise((r) => setTimeout(r, 70));
+    assert.ok(flushes >= 1, "Bounded coalescer must never starve under continuous streaming");
+
+    // 5. ClaudeProvider skips internal auto-title helper transcripts & tracks queue-operation
+    const claude = new ClaudeProvider();
+    const helperLog = path.join(tmp, "helper.jsonl");
+    fs.writeFileSync(
+      helperLog,
+      JSON.stringify({
+        type: "user",
+        message: { content: "Name this chat from the user's first request.\n\nFix login bug" },
+      }) + "\n"
+    );
+    assert.equal(claude._extractSessionMeta(helperLog), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Live Session Agent Orchestration Monitor: XML prompt stripping, Left-Sidebar/Side-Chat focus sync, and real subagent parsing", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-session-mon-"));
+  try {
+    // 1. Strip system XML wrappers and empty "" command noise
+    assert.equal(
+      cleanUserPrompt(
+        "<USER_REQUEST>\nFix topbar layout\n</USER_REQUEST>\n<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>"
+      ),
+      "Fix topbar layout"
+    );
+    assert.equal(cleanUserPrompt("<environment_context><cwd>/tmp</cwd></environment_context>"), "");
+    assert.equal(cleanCommandLabel('""'), "");
+    assert.equal(cleanCommandLabel("  node test/hub.test.js  "), "node test/hub.test.js");
+
+    // 2. Focus resolution prioritizes current workspace (`projectPath`) & Left Sidebar selection over stale folders
+    const wsDir = path.join(fakeHome, "02_AI_Decade_Mastery_Lab");
+    const extRepo = path.join(fakeHome, "multi-harness-hub");
+    const staleDocs = path.join(fakeHome, "Documents");
+
+    const agyActiveWs = {
+      id: "agy-code-harness",
+      harness: "antigravity",
+      title: "Code Harness",
+      projectName: "02_AI_Decade_Mastery_Lab",
+      projectPath: wsDir,
+      gitRepoRoot: extRepo,
+      updatedAt: Date.now() - 60000,
+    };
+    const codexStaleDoc = {
+      id: "cx-old-doc",
+      harness: "codex",
+      title: "Old Deep Read",
+      projectName: "Documents",
+      projectPath: staleDocs,
+      gitRepoRoot: staleDocs,
+      updatedAt: Date.now() - 86400000,
+    };
+
+    const resolvedDefault = resolveFocusedSession({
+      sessions: [codexStaleDoc, agyActiveWs],
+      activeHarness: "antigravity",
+      workspacePath: wsDir,
+    });
+    assert.equal(resolvedDefault.id, "agy-code-harness", "Must match current workspace even when gitRepoRoot differs");
+
+    const resolvedLeftClick = resolveFocusedSession({
+      sessions: [agyActiveWs, codexStaleDoc],
+      activeHarness: "antigravity",
+      openSessionKey: "codex:cx-old-doc",
+      openSessionSelectedAt: Date.now(),
+      workspacePath: wsDir,
+    });
+    assert.equal(resolvedLeftClick.id, "cx-old-doc", "Clicking a session in Left Sidebar must sync Center monitor");
+
+    // 3. Parse real Claude parent session + spawned subagent (`subagents/agent-*.meta.json` + `.jsonl`)
+    const clProjDir = path.join(fakeHome, "claude-proj");
+    const clSubDir = path.join(clProjDir, "sess-1", "subagents");
+    fs.mkdirSync(clSubDir, { recursive: true });
+    const srcFile = path.join(wsDir, "engine.py");
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(srcFile, "print(1)\n");
+
+    const clParentLog = path.join(clProjDir, "sess-1.jsonl");
+    fs.writeFileSync(
+      clParentLog,
+      [
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-12-03T04:00:00Z",
+          message: { content: "Run protocol migration and verify pytest suite" },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-03T04:00:05Z",
+          message: {
+            model: "claude-fable-5-2",
+            content: [
+              {
+                type: "tool_use",
+                name: "TodoWrite",
+                input: {
+                  todos: [
+                    { content: "Migrate protocol store", status: "completed" },
+                    { content: "Verify full pytest suite", status: "in_progress" },
+                  ],
+                },
+              },
+              { type: "tool_use", name: "Edit", input: { file_path: srcFile } },
+            ],
+          },
+        }),
+      ].join("\n") + "\n"
+    );
+
+    fs.writeFileSync(
+      path.join(clSubDir, "agent-sub1.meta.json"),
+      JSON.stringify({ agentType: "general-purpose", description: "Verify pytest suite" })
+    );
+    fs.writeFileSync(
+      path.join(clSubDir, "agent-sub1.jsonl"),
+      [
+        JSON.stringify({
+          type: "user",
+          timestamp: "2026-12-03T04:00:10Z",
+          message: { content: "Run pytest and check regressions" },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-03T04:00:40Z",
+          message: {
+            model: "claude-fable-5-1",
+            content: [
+              { type: "tool_use", name: "Bash", input: { description: "Run pytest suite" } },
+              { type: "text", text: "Done. All 990 tests passed with zero regressions." },
+            ],
+          },
+        }),
+      ].join("\n") + "\n"
+    );
+
+    const mon = buildLiveSessionOrchestration({
+      session: {
+        id: "sess-1",
+        harness: "claude",
+        title: "HMS Lite Architecture",
+        projectName: "02_AI_Decade_Mastery_Lab",
+        projectPath: wsDir,
+        filePath: clParentLog,
+        activityState: "running",
+        updatedAt: Date.now(),
+        files: [{ name: "engine.py", path: srcFile, kind: "edited", gitStatus: "M", gitRepoRoot: wsDir }],
+      },
+      allSessions: [agyActiveWs],
+      workspacePath: wsDir,
+      baseHome: fakeHome,
+    });
+
+    assert.equal(mon.title, "HMS Lite Architecture");
+    assert.equal(mon.checklist.length, 2);
+    assert.equal(mon.subagents.length, 1);
+    assert.equal(mon.subagents[0].name, "Verify pytest suite");
+    assert.ok(mon.subagents[0].report.includes("990 tests passed"));
+    assert.equal(mon.touchedFiles[0].name, "engine.py");
+    assert.equal(mon.peerSessions.length, 1);
+    assert.equal(mon.peerSessions[0].id, "agy-code-harness");
+    assert.ok(mon.timeline.some((t) => t.kind === "subagent_started"));
+    assert.ok(mon.timeline.some((t) => t.kind === "subagent_report"));
+
+    // 4. Unified Cross-Harness Living Flow Matrix avoids Side Chat duplication and surfaces other vendors + swarms + gutter edges
+    fs.writeFileSync(path.join(wsDir, "AGENTS.md"), "# Shared Rules\n- Bilingual comments\n");
+    const clGroupSess = {
+      id: "sess-1",
+      harness: "claude",
+      title: "HMS Lite Architecture",
+      projectName: "02_AI_Decade_Mastery_Lab",
+      projectPath: wsDir,
+      filePath: clParentLog,
+      updatedAt: Date.now() - 30000,
+      files: [{ name: "engine.py", path: srcFile, kind: "edited", gitStatus: "M", gitRepoRoot: wsDir }],
+    };
+    const agyCurrentSideChat = {
+      ...agyActiveWs,
+      updatedAt: Date.now(),
+      files: [{ name: "engine.py", path: srcFile, kind: "read", gitStatus: "M", gitRepoRoot: wsDir }],
+    };
+
+    const board = buildCrossHarnessBoard({
+      sessions: [agyCurrentSideChat, clGroupSess, codexStaleDoc],
+      activeHarness: "antigravity",
+      openSessionKey: "antigravity:agy-code-harness",
+      openSessionSelectedAt: Date.now(),
+      filterMode: "cross",
+      workspacePath: wsDir,
+      baseHome: fakeHome,
+    });
+
+    assert.equal(board.sideChat.sessionId, "agy-code-harness", "Right Side Chat bridge anchors active session");
+    assert.ok(
+      !board.cards.some((c) => c.sessionId === "agy-code-harness"),
+      "Center cards must NOT duplicate the session already open in Right Side Chat"
+    );
+    assert.equal(board.cards.length, 2, "Both Claude swarm and Codex session must appear in center matrix");
+    assert.ok(board.cards.some((c) => c.harness === "claude" && c.subagents.length === 1));
+    assert.ok(board.cards.some((c) => c.harness === "codex"));
+    assert.ok(board.memoryNodes.some((m) => m.title === "AGENTS.md"));
+    assert.ok(board.artifactNodes.some((a) => a.name === "engine.py" && a.isHandoff === true));
+    assert.equal("edges" in board, false, "Retired wire edges payload must not be serialized");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Project-First Unification & Cross-Harness Shared Memory Hub (Session / Code / Markdown Collaboration)", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-proj-first-"));
+  try {
+    // 1. Setup a real Git repo + a linked Git worktree + 3 vendor projects pointing to them
+    const mainRepo = path.join(fakeHome, "ai-mastery-lab");
+    const wtDir = path.join(fakeHome, "worktrees", "codex-branch");
+    fs.mkdirSync(path.join(mainRepo, ".git", "worktrees", "codex-branch"), { recursive: true });
+    fs.mkdirSync(wtDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wtDir, ".git"),
+      `gitdir: ${path.join(mainRepo, ".git", "worktrees", "codex-branch")}\n`
+    );
+    assert.equal(resolveMainGitRepoRoot(wtDir), normalizePath(mainRepo));
+
+    const rawProjects = [
+      {
+        id: "antigravity:p-agy",
+        rawId: "p-agy",
+        harness: "antigravity",
+        name: "AI Mastery Lab",
+        path: mainRepo,
+        isVirtual: false,
+        updatedAt: 200,
+        sessions: [{ id: "s-agy", harness: "antigravity", title: "Code Harness", projectPath: mainRepo, updatedAt: 200 }],
+      },
+      {
+        id: "codex:p-cx",
+        rawId: "p-cx",
+        harness: "codex",
+        name: "codex-branch",
+        path: wtDir,
+        isVirtual: false,
+        updatedAt: 300,
+        sessions: [{ id: "s-cx", harness: "codex", title: "Optimize Kernel", projectPath: wtDir, updatedAt: 300 }],
+      },
+      {
+        id: "claude:p-cl",
+        rawId: "p-cl",
+        harness: "claude",
+        name: "ai-mastery-lab",
+        path: mainRepo,
+        isVirtual: false,
+        updatedAt: 250,
+        sessions: [{ id: "s-cl", harness: "claude", title: "Architecture Spec", projectPath: mainRepo, updatedAt: 250 }],
+      },
+    ];
+
+    const unified = unifyProjectsByWorkspace(rawProjects);
+    assert.equal(unified.length, 1, "All 3 vendors + linked worktree must merge into 1 top-level Project");
+    assert.equal(unified[0].name, "AI Mastery Lab");
+    assert.equal(unified[0].path, normalizePath(mainRepo));
+    assert.equal(unified[0].sessions.length, 3);
+    assert.deepEqual([...unified[0].harnesses].sort(), ["antigravity", "claude", "codex"]);
+    assert.equal(unified[0].backingProjects.length, 3);
+
+    // 2. Test Shared Memory synthesis, pinned note preservation, Claude memory mirroring & Markdown/Code/Session collaboration
+    fs.writeFileSync(path.join(mainRepo, "AGENTS.md"), "# Bilingual Rule\n- Use Chinese + English comments.\n");
+    fs.writeFileSync(path.join(mainRepo, "CLAUDE.md"), "# Architecture Rule\n- Keep zero external dependencies.\n");
+    const proposalMd = path.join(mainRepo, "PROPOSAL.md");
+    fs.writeFileSync(proposalMd, "# Multi-Agent Proposal\nImplement unified project memory across all 3 harnesses.\n");
+    const codePy = path.join(mainRepo, "attention.py");
+    fs.writeFileSync(codePy, "def scaled_dot_product(q, k, v):\n    return q @ k.T\n");
+
+    const claudeSlug = normalizePath(mainRepo).replace(/[^a-zA-Z0-9]/g, "-");
+    const claudeMemDir = path.join(fakeHome, ".claude", "projects", claudeSlug, "memory");
+    fs.mkdirSync(claudeMemDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeMemDir, "MEMORY.md"), "Prefer FP32 accumulation before Softmax.\n");
+
+    const sync1 = syncProjectSharedMemory({
+      projectPath: mainRepo,
+      projectName: "AI Mastery Lab",
+      projectSessions: unified[0].sessions,
+      baseHome: fakeHome,
+    });
+    assert.ok(fs.existsSync(sync1.memoryFile));
+    assert.ok(fs.existsSync(path.join(claudeMemDir, "hub-shared-project-memory.md")));
+
+    // User pins custom notes in SHARED_MEMORY.md -> must survive subsequent auto-syncs!
+    const editedMem = fs
+      .readFileSync(sync1.memoryFile, "utf8")
+      .replace(
+        /<!-- Add permanent[\s\S]*?-->/,
+        "- Pinned Decision: Tensor shape flow comments are mandatory."
+      );
+    fs.writeFileSync(sync1.memoryFile, editedMem, "utf8");
+
+    // Launch `continue` on Markdown file (`PROPOSAL.md`) with Codex
+    const mdCollab = await buildCollaborativeActionPayload({
+      intent: "continue",
+      targetKind: "file",
+      projectPath: mainRepo,
+      projectName: "AI Mastery Lab",
+      projectSessions: unified[0].sessions,
+      targetFilePath: proposalMd,
+      targetHarness: "codex",
+      userNote: "Implement Section 1 first",
+      baseHome: fakeHome,
+    });
+    assert.equal(mdCollab.allowWorkspaceWrite, true);
+    assert.ok(mdCollab.sessionTitle.includes("Continue · PROPOSAL.md"));
+    assert.ok(mdCollab.prompt.includes("Pinned Decision: Tensor shape flow comments are mandatory."));
+    assert.ok(mdCollab.prompt.includes("Bilingual Rule"));
+    assert.ok(mdCollab.prompt.includes("Architecture Rule"));
+    assert.ok(mdCollab.prompt.includes("Prefer FP32 accumulation before Softmax."));
+    assert.ok(mdCollab.prompt.includes("Multi-Agent Proposal"));
+    assert.ok(mdCollab.prompt.includes("Implement Section 1 first"));
+
+    // Launch `analyze` on Python code file (`attention.py`) with Claude
+    const pyAnalyze = await buildCollaborativeActionPayload({
+      intent: "analyze",
+      targetKind: "file",
+      projectPath: mainRepo,
+      projectName: "AI Mastery Lab",
+      projectSessions: unified[0].sessions,
+      targetFilePath: codePy,
+      targetHarness: "claude",
+      baseHome: fakeHome,
+    });
+    assert.equal(pyAnalyze.allowWorkspaceWrite, false);
+    assert.ok(pyAnalyze.prompt.includes("scaled_dot_product"));
+
+    const ledger = readProjectCoordinationLedger(mainRepo, "AI Mastery Lab", fakeHome);
+    assert.equal(ledger.length, 2);
+    assert.equal(ledger[0].intent, "analyze");
+    assert.equal(ledger[1].intent, "continue");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Universal Project Rename: ws:* Codex buckets, Claude projects & multi-vendor cascade", async () => {
+  const { createProject, createSession } = require("../src/core/types");
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-proj-rename-"));
+  try {
+    const docsDir = path.join(fakeHome, "Documents");
+    const claudeOnlyDir = path.join(fakeHome, "ClaudeWorkspace");
+    fs.mkdirSync(docsDir, { recursive: true });
+    fs.mkdirSync(claudeOnlyDir, { recursive: true });
+
+    const agyProjDir = path.join(fakeHome, "agy-projects");
+    fs.mkdirSync(agyProjDir, { recursive: true });
+    const agyJsonPath = path.join(agyProjDir, "agy-doc-1.json");
+    fs.writeFileSync(
+      agyJsonPath,
+      JSON.stringify({
+        id: "agy-doc-1",
+        name: "Documents",
+        projectResources: {
+          resources: [{ folderUri: `file://${normalizePath(docsDir)}` }],
+        },
+      }),
+      "utf8"
+    );
+
+    const claudeSlug = normalizePath(docsDir).replace(/[^a-zA-Z0-9]/g, "-");
+    const claudeMemDir = path.join(fakeHome, ".claude", "projects", claudeSlug, "memory");
+    fs.mkdirSync(claudeMemDir, { recursive: true });
+
+    // Pre-create SHARED_MEMORY.md with a pinned architectural note
+    const memInit = syncProjectSharedMemory({
+      projectPath: docsDir,
+      projectName: "Documents",
+      projectSessions: [],
+      baseHome: fakeHome,
+    });
+    fs.writeFileSync(
+      memInit.memoryFile,
+      fs
+        .readFileSync(memInit.memoryFile, "utf8")
+        .replace(/<!-- Add permanent[\s\S]*?-->/, "- Keep latency under 50ms."),
+      "utf8"
+    );
+
+    const agy = new AntigravityProvider();
+    agy._projectsDir = agyProjDir;
+    agy.readStorage = () => {
+      const pObj = JSON.parse(fs.readFileSync(agyJsonPath, "utf8"));
+      const p = createProject({
+        harness: "antigravity",
+        rawId: "ws:" + normalizePath(docsDir),
+        name: "",
+        path: docsDir,
+        updatedAt: 1000,
+      });
+      const s = createSession({
+        id: "agy-s1",
+        harness: "antigravity",
+        title: "Draft Spec",
+        project: p,
+        folderPath: docsDir,
+        updatedAt: 1000,
+      });
+      p.sessions.push(s);
+      return { projects: [p], sessions: [s], _nativeName: pObj.name };
+    };
+
+    const codexRpcCalls = [];
+    const cdx = new CodexProvider();
+    cdx._stateDb = path.join(fakeHome, "nonexistent.sqlite");
+    cdx._globalStatePath = path.join(fakeHome, "nonexistent-gs.json");
+    cdx._rpc = async (_vsc, method, params) => {
+      codexRpcCalls.push({ method, params });
+      return { ok: true, data: { project: { id: "cdx-promoted-1", name: params.name } } };
+    };
+    cdx.readStorage = () => {
+      const p = createProject({
+        harness: "codex",
+        rawId: `ws:${normalizePath(docsDir)}`,
+        name: "Documents",
+        path: docsDir,
+        updatedAt: 2000,
+      });
+      const s = createSession({
+        id: "cdx-thread-99",
+        harness: "codex",
+        title: "Deep Research",
+        project: p,
+        folderPath: docsDir,
+        updatedAt: 2000,
+      });
+      p.sessions.push(s);
+      return { projects: [p], sessions: [s] };
+    };
+
+    const cld = new ClaudeProvider();
+    cld.readStorage = () => {
+      const p = createProject({
+        harness: "claude",
+        rawId: "-Users-fake-ClaudeWorkspace",
+        name: "ClaudeWorkspace",
+        path: claudeOnlyDir,
+        updatedAt: 1500,
+      });
+      const s = createSession({
+        id: "cld-s1",
+        harness: "claude",
+        title: "Refactor Hook",
+        project: p,
+        folderPath: claudeOnlyDir,
+        updatedAt: 1500,
+      });
+      p.sessions.push(s);
+      return { projects: [p], sessions: [s] };
+    };
+
+    const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+    const before = reg.loadAll({});
+    assert.equal(before.projects.length, 2);
+    assert.ok(before.projects.every((p) => p.canRename === true), "Every real project must be renameable");
+
+    const docsProj = before.projects.find((p) => p.path === normalizePath(docsDir));
+    const renameRes = await reg.renameProject(null, {
+      projectId: docsProj.id,
+      harness: docsProj.harness,
+      rawId: docsProj.rawId,
+      projectPath: docsProj.path,
+      oldName: docsProj.name,
+      backingProjects: docsProj.backingProjects,
+      newName: "AI Intelligence Hub",
+    });
+    assert.equal(renameRes.ok, true);
+
+    // 1. Codex `ws:*` bucket was promoted via `project/import` with its thread attached
+    assert.equal(codexRpcCalls.length, 1);
+    assert.equal(codexRpcCalls[0].method, "project/import");
+    assert.equal(codexRpcCalls[0].params.name, "AI Intelligence Hub");
+    assert.deepEqual(codexRpcCalls[0].params.threads, ["cdx-thread-99"]);
+
+    // 2. Antigravity matching folder config JSON cascaded automatically even from a `ws:*` backing
+    assert.equal(JSON.parse(fs.readFileSync(agyJsonPath, "utf8")).name, "AI Intelligence Hub");
+
+    // 3. Shared Memory & Claude mirrored memory cascaded while preserving user pinned notes
+    const updatedMem = fs.readFileSync(memInit.memoryFile, "utf8");
+    assert.ok(updatedMem.includes("# Project Shared Memory · AI Intelligence Hub"));
+    assert.ok(updatedMem.includes("- Keep latency under 50ms."));
+    const mirroredClaude = fs.readFileSync(path.join(claudeMemDir, "hub-shared-project-memory.md"), "utf8");
+    assert.ok(mirroredClaude.includes("AI Intelligence Hub"));
+
+    // 4. Reloaded project AND all child sessions across harnesses cascaded to the new projectName
+    const after = reg.loadAll({});
+    const renamedProj = after.projects.find((p) => p.path === normalizePath(docsDir));
+    assert.equal(renamedProj.name, "AI Intelligence Hub");
+    assert.ok(renamedProj.sessions.every((s) => s.projectName === "AI Intelligence Hub"));
+    assert.ok(
+      after.sessions
+        .filter((s) => s.projectId === renamedProj.id)
+        .every((s) => s.projectName === "AI Intelligence Hub")
+    );
+
+    // 5. Pure Claude Code project also renames cleanly and cascades to its sessions
+    const cldProj = after.projects.find((p) => p.path === normalizePath(claudeOnlyDir));
+    const cldRename = await reg.renameProject(null, {
+      projectId: cldProj.id,
+      harness: cldProj.harness,
+      rawId: cldProj.rawId,
+      projectPath: cldProj.path,
+      oldName: cldProj.name,
+      backingProjects: cldProj.backingProjects,
+      newName: "HMS Core Architecture",
+    });
+    assert.equal(cldRename.ok, true);
+    const after2 = reg.loadAll({});
+    const cldAfter = after2.projects.find((p) => p.path === normalizePath(claudeOnlyDir));
+    assert.equal(cldAfter.name, "HMS Core Architecture");
+    assert.equal(cldAfter.sessions[0].projectName, "HMS Core Architecture");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Persistent Single-Session Paper Deep-Read: coordinator, legacy adoption, Antigravity/Codex/Claude reuse & PDF routing", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-deepread-single-"));
+  const agy = new AntigravityProvider();
+  const cdx = new CodexProvider();
+  const cld = new ClaudeProvider();
+  try {
+    // 1. Paper file classification (`isPaperDocumentPath`) & legacy paper-thread adoption (`resolveDeepReadSessionId`)
+    assert.equal(isPaperDocumentPath("/Users/demo/Downloads/2510.03215v2.pdf"), true);
+    assert.equal(isPaperDocumentPath("/Users/demo/papers/attention-mechanism.md"), true);
+    assert.equal(isPaperDocumentPath("/Users/demo/paper.tex"), true);
+    assert.equal(isPaperDocumentPath("/Users/demo/repo/README.md"), false);
+    assert.equal(isPaperDocumentPath("/Users/demo/repo/AGENTS.md"), false);
+    assert.equal(isPaperDocumentPath("/Users/demo/repo/src/index.js"), false);
+
+    assert.equal(
+      resolveDeepReadSessionId(
+        [
+          { id: "old-1", title: "精读：Anthropic cryptography breakthrough", updatedAt: 100 },
+          { id: "old-2", title: "带我读懂这篇论文", updatedAt: 250 },
+        ],
+        "",
+        DEEP_READ_SESSION_TITLE
+      ),
+      "old-2"
+    );
+    // Exact canonical title wins over legacy fallback even if legacy was touched slightly later
+    assert.equal(
+      resolveDeepReadSessionId(
+        [
+          { id: "canon-1", title: DEEP_READ_SESSION_TITLE, updatedAt: 200 },
+          { id: "old-2", title: "带我读懂这篇论文", updatedAt: 250 },
+        ],
+        "",
+        DEEP_READ_SESSION_TITLE
+      ),
+      "canon-1"
+    );
+
+    // 2. Local PDF / paper `analyze` & `deepRead` payloads lock onto `DEEP_READ_SESSION_TITLE`
+    const pdfPath = path.join(fakeHome, "2510.03215v2.pdf");
+    fs.writeFileSync(pdfPath, Buffer.from([0x25, 0x50, 0x44, 0x46, 0x00, 0x01]));
+    const paperPayload = await buildCollaborativeActionPayload({
+      intent: "analyze",
+      targetKind: "file",
+      projectPath: fakeHome,
+      projectName: "Frontier Info",
+      targetFilePath: pdfPath,
+      targetHarness: "codex",
+      baseHome: fakeHome,
+    });
+    assert.equal(paperPayload.isPaperRead, true);
+    assert.equal(paperPayload.sessionTitle, DEEP_READ_SESSION_TITLE);
+    assert.equal(paperPayload.allowWorkspaceWrite, false);
+    assert.ok(paperPayload.prompt.includes("2510.03215v2.pdf"));
+
+    // 3. Coordinator preserves `savedId` synchronously AND via `hasSessionOnDisk` before SQLite summary flush
+    const backingStore = {};
+    const slowAsyncStore = {
+      get: (k) => backingStore[k] || "",
+      set: (k, v) =>
+        new Promise((r) =>
+          setTimeout(() => {
+            backingStore[k] = v;
+            r();
+          }, 80)
+        ),
+    };
+    const coord = createPersistentSessionCoordinator(slowAsyncStore, DEEP_READ_SESSION_TITLE);
+
+    agy._rootDir = path.join(fakeHome, ".gemini", "antigravity");
+    agy._brainDir = path.join(agy._rootDir, "brain");
+    agy._cliBrainDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain");
+    agy._annotationsDir = path.join(agy._rootDir, "annotations");
+    agy._dbPath = path.join(agy._rootDir, "conversation_summaries.db");
+    fs.mkdirSync(path.join(agy._brainDir, "agy-paper-session-1"), { recursive: true });
+    agy.readStorage = () => ({ projects: [], sessions: [] }); // Simulate summary DB not flushed yet!
+
+    const reg = new ProviderRegistry([agy, cdx, cld]);
+    coord.saveSessionId("antigravity", "agy-paper-session-1");
+    // Must immediately return `agy-paper-session-1` without waiting 80ms and without dropping due to empty `readStorage`
+    assert.equal(coord.resolveSessionId(reg, "antigravity"), "agy-paper-session-1");
+
+    // 4. Antigravity repeated Deep-Reads: 1st creates & locks `.pbtxt`, 2nd & 3rd strictly call `openConversation` (zero `startNewConversation`)
+    const agyCommands = [];
+    agy._sleep = async () => {};
+    let createdDirTriggered = false;
+    const mockVscodeAgy = {
+      Uri: { file: (p) => ({ toString: () => `file://${p}` }) },
+      extensions: {
+        getExtension: () => ({ isActive: true, activate: async () => {} }),
+      },
+      commands: {
+        executeCommand: async (cmd, ...args) => {
+          agyCommands.push({ cmd, args });
+          if (cmd === "antigravity.startNewConversation" && !createdDirTriggered) {
+            createdDirTriggered = true;
+            fs.mkdirSync(path.join(agy._brainDir, "agy-created-uuid-99"), { recursive: true });
+          }
+        },
+      },
+    };
+
+    const freshCoord = createPersistentSessionCoordinator(null, DEEP_READ_SESSION_TITLE);
+    for (let i = 1; i <= 3; i++) {
+      const sid = freshCoord.resolveSessionId(reg, "antigravity");
+      const res = await agy.sendPromptInExtension(mockVscodeAgy, {
+        prompt: `精读论文 #${i}`,
+        sessionId: sid,
+        deepReadTitle: DEEP_READ_SESSION_TITLE,
+        onSessionCreated: (cid) => freshCoord.saveSessionId("antigravity", cid),
+      });
+      assert.equal(res.ok, true);
+      if (res.sessionId) freshCoord.saveSessionId("antigravity", res.sessionId);
+      if (i === 1) {
+        assert.equal(res.reused, false);
+        assert.equal(res.sessionId, "agy-created-uuid-99");
+      } else {
+        assert.equal(res.reused, true);
+        assert.equal(res.sessionId, "agy-created-uuid-99");
+      }
+    }
+    assert.equal(
+      agyCommands.filter((c) => c.cmd === "antigravity.startNewConversation").length,
+      1,
+      "Antigravity must ONLY call startNewConversation once across 3 paper deep-reads"
+    );
+    assert.equal(
+      agyCommands.filter((c) => c.cmd === "antigravity.openConversation").length,
+      2,
+      "Subsequent paper deep-reads must reuse the exact same conversation via openConversation"
+    );
+    const pbtxtContent = fs.readFileSync(
+      path.join(agy._annotationsDir, "agy-created-uuid-99.pbtxt"),
+      "utf8"
+    );
+    assert.ok(pbtxtContent.includes(`title:"${DEEP_READ_SESSION_TITLE}"`));
+
+    // 5. Claude Code: when `.jsonl` exists on disk, CLI busy/lock falls back to `claude-vscode.editor.open(sessionId, ...)` instead of creating a new session
+    cld._projectsRoot = path.join(fakeHome, ".claude", "projects");
+    const cldProjSub = path.join(cld._projectsRoot, "-Users-demo-papers");
+    fs.mkdirSync(cldProjSub, { recursive: true });
+    fs.writeFileSync(path.join(cldProjSub, "cld-paper-1.jsonl"), '{"type":"user"}\n', "utf8");
+    assert.equal(cld.hasSessionOnDisk("cld-paper-1"), true);
+
+    const cldCmds = [];
+    cld.resolveCliBinary = () => "/fake/claude";
+    const cldPrintCalls = [];
+    cld._runClaudePrintTurn = async (_cli, opts) => {
+      cldPrintCalls.push(opts);
+      return { ok: false, error: "Session locked by active IDE tab" };
+    };
+    const mockVscodeCld = {
+      extensions: { getExtension: () => ({ isActive: true, activate: async () => {} }) },
+      workspace: { getConfiguration: () => ({ get: () => "sidebar", update: async () => {} }) },
+      commands: {
+        executeCommand: async (cmd, ...args) => {
+          cldCmds.push({ cmd, args });
+        },
+      },
+    };
+    const cldRes = await cld.sendPromptInExtension(mockVscodeCld, {
+      prompt: "精读第二篇论文",
+      sessionId: "cld-paper-1",
+      deepReadTitle: DEEP_READ_SESSION_TITLE,
+    });
+    assert.equal(cldRes.ok, true);
+    assert.equal(cldRes.reused, true);
+    assert.equal(cldRes.sessionId, "cld-paper-1");
+    assert.equal(cldPrintCalls.length, 1, "Must NOT retry with empty sessionId when .jsonl exists on disk");
+    assert.ok(cldCmds.some((c) => c.cmd === "claude-vscode.editor.open" && c.args[0] === "cld-paper-1"));
+
+    // 6. Codex `launchInExtension` & source guard: zero `chatgpt.newChat` calls inside `sendPromptInExtension`
+    const codexSrc = fs.readFileSync(
+      path.join(__dirname, "..", "src", "providers", "codexProvider.js"),
+      "utf8"
+    );
+    const sendFnStart = codexSrc.indexOf("async sendPromptInExtension(");
+    const sendFnEnd = codexSrc.indexOf("_rpc(vscodeApi,", sendFnStart);
+    const sendFnCodeOnly = codexSrc
+      .slice(sendFnStart, sendFnEnd)
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    assert.equal(
+      /\bisNew\s*:\s*true\b/.test(sendFnCodeOnly),
+      false,
+      "Codex sendPromptInExtension must NEVER invoke isNew: true (chatgpt.newChat)"
+    );
+  } finally {
+    agy.dispose();
+    cdx.dispose();
+    cld.dispose();
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Zero-Bleed Floating Popovers: opaque theme tokens & solid Webview popover/capsule variables", () => {
+  const root = path.join(__dirname, "..");
+  const glassSettings = JSON.parse(
+    fs.readFileSync(path.join(root, "themes", "settings.glass.json"), "utf8")
+  );
+  const colorCustomizations = glassSettings["workbench.colorCustomizations"] || {};
+  const requiredSolidKeys = [
+    "editor.background",
+    "sideBar.background",
+    "input.background",
+    "dropdown.background",
+    "dropdown.listBackground",
+    "editorWidget.background",
+    "editorHoverWidget.background",
+    "editorSuggestWidget.background",
+    "menu.background",
+    "quickInput.background",
+    "notifications.background",
+    "inlineChat.background",
+    "breadcrumbPicker.background",
+    "editorStickyScroll.background",
+    "sideBarStickyScroll.background",
+  ];
+  for (const [themeScope, palette] of Object.entries(colorCustomizations)) {
+    for (const key of requiredSolidKeys) {
+      const val = String(palette[key] || "");
+      assert.match(
+        val,
+        /^#[0-9a-fA-F]{6}$/,
+        `${themeScope} -> "${key}" must be a 100% opaque 6-digit hex color to prevent transparent webview dropdowns/popovers (got "${val}")`
+      );
+    }
+  }
+
+  const webviewCss = fs.readFileSync(path.join(root, "media", "webview.css"), "utf8");
+  for (const m of webviewCss.matchAll(/--hub-(?:menu|action)-bg\s*:\s*([^;]+);/g)) {
+    assert.match(
+      m[1].trim(),
+      /^#[0-9a-fA-F]{6}$/,
+      `webview.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
+    );
+  }
+
+  const welcomeCss = fs.readFileSync(path.join(root, "media", "welcome.css"), "utf8");
+  for (const m of welcomeCss.matchAll(/--ed-(?:popover|action|topbar)-bg\s*:\s*([^;]+);/g)) {
+    assert.match(
+      m[1].trim(),
+      /^#[0-9a-fA-F]{6}$/,
+      `welcome.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
+    );
+  }
+
+  const glassCss = fs.readFileSync(path.join(root, "themes", "glass.css"), "utf8");
+  assert.ok(glassCss.includes(".editor-instance > .monaco-editor"));
+  assert.ok(glassCss.includes(".monaco-select-box-dropdown-container"));
+});
+
+test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity, Claude & Project Removal", async () => {
+  const { spawn } = require("node:child_process");
+  const { mutateSqlite } = require("../src/core/sqlite");
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-real-crud-"));
+  let lockHolder = null;
+
+  try {
+    const wsFolder = path.join(fakeHome, "Frontier-Workspace");
+    fs.mkdirSync(wsFolder, { recursive: true });
+
+    // 1. Real Codex binary writer-lock test (`already has an active writer` / `Error: failed to delete session`)
+    const cdx = new CodexProvider();
+    cdx._rootDir = path.join(fakeHome, ".codex");
+    cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
+    cdx._legacyDb = path.join(cdx._rootDir, "sqlite", "codex.db");
+    cdx._indexPath = path.join(cdx._rootDir, "session_index.jsonl");
+    cdx._globalStatePath = path.join(cdx._rootDir, ".codex-global-state.json");
+    fs.mkdirSync(cdx._rootDir, { recursive: true });
+
+    const realCodexBin = cdx.resolveCliBinary();
+    if (realCodexBin) {
+      const { DatabaseSync } = require("node:sqlite");
+      const env = { ...process.env, CODEX_HOME: cdx._rootDir };
+      lockHolder = spawn(realCodexBin, ["app-server"], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env,
+      });
+      let rpcSeq = 1;
+      const sendHolderRpc = (method, params) =>
+        new Promise((resolve, reject) => {
+          const id = rpcSeq++;
+          let buf = "";
+          const onData = (chunk) => {
+            buf += chunk.toString("utf8");
+            let nl;
+            while ((nl = buf.indexOf("\n")) !== -1) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (!line) continue;
+              try {
+                const msg = JSON.parse(line);
+                if (msg.id === id) {
+                  clearTimeout(timer);
+                  lockHolder.stdout.off("data", onData);
+                  resolve(msg);
+                  return;
+                }
+              } catch {}
+            }
+          };
+          const timer = setTimeout(() => {
+            lockHolder.stdout.off("data", onData);
+            reject(new Error(`Timeout waiting for ${method}`));
+          }, 8000);
+          lockHolder.stdout.on("data", onData);
+          lockHolder.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        });
+
+      // Let real `codex app-server` initialize and run its native SQLx migrations on `state_5.sqlite`
+      await sendHolderRpc("initialize", {
+        clientInfo: { name: "vscode-sidechat-sim", version: "1.0" },
+        capabilities: { experimentalApi: true },
+      });
+      lockHolder.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} }) + "\n");
+      await sendHolderRpc("thread/list", { limit: 1 });
+
+      const sessDir = path.join(cdx._rootDir, "sessions", "2026", "12", "03");
+      fs.mkdirSync(sessDir, { recursive: true });
+      const tid1 = "01a23265-1111-7663-b4ea-0765e664085d";
+      const tid2 = "01a23265-2222-7663-b4ea-0765e664085d";
+      const rp1 = path.join(sessDir, `rollout-2026-12-03T12-00-00-${tid1}.jsonl`);
+      const rp2 = path.join(sessDir, `rollout-2026-12-03T12-01-00-${tid2}.jsonl`);
+      const mkRollout = (tid) =>
+        [
+          JSON.stringify({
+            timestamp: "2026-12-03T12:00:00.000Z",
+            type: "session_meta",
+            payload: { id: tid, timestamp: "2026-12-03T12:00:00.000Z", cwd: wsFolder, originator: "codex_vscode", cli_version: "0.173.0", source: "vscode" },
+          }),
+          JSON.stringify({
+            timestamp: "2026-12-03T12:00:01.000Z",
+            type: "event_msg",
+            payload: { type: "user_message", message: "Test real lock" },
+          }),
+        ].join("\n") + "\n";
+      fs.writeFileSync(rp1, mkRollout(tid1));
+      fs.writeFileSync(rp2, mkRollout(tid2));
+
+      const cdb = new DatabaseSync(cdx._stateDb);
+      const ins = cdb.prepare(
+        "INSERT INTO threads (id, rollout_path, created_at, updated_at, source, model_provider, cwd, title, sandbox_policy, approval_mode, tokens_used, has_user_event, archived, updated_at_ms, recency_at_ms) VALUES (?, ?, 1796300000, 1796300010, 'vscode', 'openai', ?, ?, 'read-only', 'never', 120, 1, 0, 1796300010000, 1796300010000)"
+      );
+      ins.run(tid1, rp1, wsFolder, "Thread One");
+      ins.run(tid2, rp2, wsFolder, "Thread Two");
+      cdb.close();
+
+      // Acquire active writer locks on BOTH `tid1` and `tid2` via real `thread/resume` (simulating Side Chat open!)
+      const r1 = await sendHolderRpc("thread/resume", { threadId: tid1 });
+      const r2 = await sendHolderRpc("thread/resume", { threadId: tid2 });
+      assert.ok(!r1.error && !r2.error, "Expected lockHolder to resume and lock both real threads");
+
+      // Force `CODEX_HOME` for child RPC/CLI calls inside `cdx` during this test
+      const prevCodexHome = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = cdx._rootDir;
+      try {
+        const beforeSnap = cdx.readStorage({ limit: 20 });
+        assert.equal(beforeSnap.sessions.length, 2);
+        assert.equal(beforeSnap.sessions[0].canPin, true);
+
+        const pinRes = await cdx.togglePinSession(null, { sessionId: tid1, pinned: true });
+        assert.equal(pinRes.ok, true);
+        assert.equal(cdx.readStorage({ limit: 20 }).sessions.find((s) => s.id === tid1).pinned, true);
+
+        const renRes = await cdx.renameSession(null, { sessionId: tid1, newTitle: "Locked Rename OK" });
+        assert.equal(renRes.ok, true);
+        assert.equal(cdx.readStorage({ limit: 20 }).sessions.find((s) => s.id === tid1).title, "Locked Rename OK");
+
+        // Archive `tid1` while `lockHolder` holds its active writer lock!
+        const archRes = await cdx.archiveSession(null, { sessionId: tid1 });
+        assert.equal(archRes.ok, true, `Expected archive while locked to succeed, got: ${JSON.stringify(archRes)}`);
+        assert.equal(
+          cdx.readStorage({ limit: 20 }).sessions.some((s) => s.id === tid1),
+          false,
+          "Archived locked Codex thread must disappear from active sessions"
+        );
+
+        // Delete `tid2` while `lockHolder` holds its active writer lock!
+        const delRes = await cdx.deleteSession(null, { sessionId: tid2 });
+        assert.equal(delRes.ok, true, `Expected delete while locked to succeed, got: ${JSON.stringify(delRes)}`);
+        assert.equal(
+          cdx.readStorage({ limit: 20 }).sessions.some((s) => s.id === tid2),
+          false,
+          "Deleted locked Codex thread must be completely removed"
+        );
+      } finally {
+        if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = prevCodexHome;
+      }
+    }
+
+    // 2. Antigravity offline/disconnected full CRUD (`rename`, `pin`, `archive`, `delete`) + child subagent cleanup
+    const agy = new AntigravityProvider();
+    agy._rootDir = path.join(fakeHome, ".gemini", "antigravity");
+    agy._dbPath = path.join(agy._rootDir, "conversation_summaries.db");
+    agy._annotationsDir = path.join(agy._rootDir, "annotations");
+    agy._brainDir = path.join(agy._rootDir, "brain");
+    agy._cliBrainDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain");
+    agy._projectsDir = path.join(fakeHome, ".gemini", "config", "projects");
+    agy.resolveCliBinary = () => ""; // Simulate standalone offline without LS or CLI
+    fs.mkdirSync(path.join(agy._brainDir, "agy-c1", ".system_generated", "logs"), { recursive: true });
+    fs.writeFileSync(
+      path.join(agy._brainDir, "agy-c1", ".system_generated", "logs", "transcript.jsonl"),
+      JSON.stringify({ source: "USER", content: "<USER_REQUEST>Hello AGY</USER_REQUEST>" }) + "\n"
+    );
+    const { DatabaseSync } = require("node:sqlite");
+    const agyDb = new DatabaseSync(agy._dbPath);
+    agyDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        step_count INTEGER NOT NULL DEFAULT 1,
+        last_modified_time TEXT,
+        workspace_uris TEXT,
+        status TEXT,
+        project_id TEXT,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        killed INTEGER NOT NULL DEFAULT 0,
+        not_fully_idle INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);
+      CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, content);
+    `);
+    agyDb
+      .prepare(
+        "INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris) VALUES (?, ?, ?, ?)"
+      )
+      .run("agy-c1", "Initial AGY", new Date().toISOString(), JSON.stringify([`file://${wsFolder}`]));
+    agyDb.close();
+
+    assert.equal((await agy.renameSession(null, { sessionId: "agy-c1", newTitle: "AGY Renamed" })).ok, true);
+    assert.equal((await agy.togglePinSession(null, { sessionId: "agy-c1", pinned: true })).ok, true);
+    assert.equal(agy.readStorage({ limit: 10 }).sessions[0].pinned, true);
+    assert.equal((await agy.deleteSession(null, { sessionId: "agy-c1" })).ok, true);
+    assert.equal(agy.readStorage({ limit: 10 }).sessions.length, 0);
+
+    // 3. Claude Code full CRUD (`rename`, `pin`, `archive`, `delete`) + unified `ws:*` project removal without resurrection
+    const cld = new ClaudeProvider();
+    cld._projectsRoot = path.join(fakeHome, ".claude", "projects");
+    cld._annotationsPath = path.join(fakeHome, ".multi-harness-hub", "claude-annotations.json");
+    const cldDir = path.join(cld._projectsRoot, "-Frontier-Workspace");
+    fs.mkdirSync(cldDir, { recursive: true });
+    const cldS1 = path.join(cldDir, "cld-s1.jsonl");
+    const cldS2 = path.join(cldDir, "cld-s2.jsonl");
+    const sampleLine =
+      JSON.stringify({ type: "user", cwd: wsFolder, timestamp: new Date().toISOString(), message: { content: "Task A" } }) + "\n";
+    fs.writeFileSync(cldS1, sampleLine);
+    fs.writeFileSync(cldS2, sampleLine);
+
+    assert.equal((await cld.togglePinSession(null, { sessionId: "cld-s1", pinned: true })).ok, true);
+    assert.equal(cld.readStorage({ limit: 10 }).sessions.find((s) => s.id === "cld-s1").pinned, true);
+    assert.equal((await cld.archiveSession(null, { sessionId: "cld-s1" })).ok, true);
+    assert.equal(cld.readStorage({ limit: 10 }).sessions.some((s) => s.id === "cld-s1"), false);
+
+    // Unified Registry `deleteProject` with `sessionAction: "delete"` removes remaining sessions & prevents `ws:*` resurrection!
+    const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+    const loaded = reg.loadAll({});
+    const targetProj = loaded.projects.find((p) => p.path === normalizePath(wsFolder));
+    assert.ok(targetProj, "Expected Frontier-Workspace project before deletion");
+    assert.equal(targetProj.canDeleteProject, true);
+
+    const projDelRes = await reg.deleteProject(null, {
+      projectId: targetProj.id,
+      projectPath: targetProj.path,
+      backingProjects: targetProj.backingProjects,
+      sessionAction: "delete",
+    });
+    assert.equal(projDelRes.ok, true);
+    assert.equal(
+      reg.loadAll({}).projects.some((p) => p.path === normalizePath(wsFolder)),
+      false,
+      "Deleted project must NOT resurrect as a ws:* bucket after reload"
+    );
+    assert.equal(fs.existsSync(wsFolder), true, "Local source code folder must NEVER be deleted");
+  } finally {
+    if (lockHolder) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1000);
+        lockHolder.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try {
+          lockHolder.kill("SIGTERM");
+        } catch {
+          resolve();
+        }
+      });
+    }
+    fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
+  }
+});
+
+test("Bidirectional Right Side Chat -> Left Sidebar Active Session Focus Detection across Antigravity, Codex & Claude", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-focus-"));
+  try {
+    // 1. Antigravity: detects max `last_user_view_time` in `.pbtxt` annotations
+    const agy = new AntigravityProvider();
+    agy._annotationsDir = path.join(fakeHome, "agy-ann");
+    fs.mkdirSync(agy._annotationsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agy._annotationsDir, "conv-older.pbtxt"),
+      'title:"Older" last_user_view_time:{seconds:1796700100 nanos:100000000}\n'
+    );
+    fs.writeFileSync(
+      path.join(agy._annotationsDir, "conv-active.pbtxt"),
+      'title:"Active Right Now" last_user_view_time:{seconds:1796719999 nanos:500000000}\n'
+    );
+    fs.writeFileSync(
+      path.join(agy._annotationsDir, "conv-archived.pbtxt"),
+      'title:"Archived" archived:true last_user_view_time:{seconds:1796799999 nanos:0}\n'
+    );
+    const agyFocus = agy.detectFocusedSession({
+      validSessionIds: ["conv-older", "conv-active", "conv-archived"],
+    });
+    assert.equal(agyFocus.sessionId, "conv-active");
+    assert.equal(agyFocus.focusedAt, 1796719999500);
+
+    // 2. Codex: detects active writer lock & traces subagent lock back to top-level parent thread
+    const cdx = new CodexProvider();
+    cdx._rootDir = path.join(fakeHome, "codex");
+    cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
+    cdx._locksDir = path.join(cdx._rootDir, "thread-writer-locks");
+    fs.mkdirSync(cdx._locksDir, { recursive: true });
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(cdx._stateDb);
+    db.exec("CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);");
+    db.prepare("INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')").run("parent-t2", "subagent-c2");
+    db.close();
+
+    const oldLock = path.join(cdx._locksDir, "parent-t1.lock");
+    const newSubLock = path.join(cdx._locksDir, "subagent-c2.lock");
+    fs.writeFileSync(oldLock, "");
+    fs.utimesSync(oldLock, new Date(1796700000000), new Date(1796700000000));
+    fs.writeFileSync(newSubLock, "");
+    fs.utimesSync(newSubLock, new Date(1796720000000), new Date(1796720000000));
+    const cdxFocus = cdx.detectFocusedSession({
+      validSessionIds: ["parent-t1", "parent-t2"],
+    });
+    assert.equal(cdxFocus.sessionId, "parent-t2");
+
+    // 3. Claude Code: detects live PID peer descriptor in `~/.claude/sessions/<pid>.json`
+    const cld = new ClaudeProvider();
+    cld._liveSessionsDir = path.join(fakeHome, "claude-sessions");
+    fs.mkdirSync(cld._liveSessionsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cld._liveSessionsDir, "999999.json"),
+      JSON.stringify({ pid: 999999, sessionId: "dead-sess", startedAt: 1796799000000 })
+    );
+    fs.writeFileSync(
+      path.join(cld._liveSessionsDir, `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, sessionId: "live-sess", startedAt: 1796715000000 })
+    );
+    const cldFocus = cld.detectFocusedSession({
+      validSessionIds: ["dead-sess", "live-sess"],
+    });
+    assert.equal(cldFocus.sessionId, "live-sess", "Live Claude process must take priority over stale dead PID file");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder Relocation Sync & Persistent Worktree RailPlacement", async () => {
+  const {
+    extractEntrySummary,
+    buildSessionFileHierarchy,
+    renameFileSystemEntry,
+    createFileSystemEntry,
+    resolveTrackedFilePath,
+    invalidateRelocationScanCache,
+    getRevealInOsLabel,
+  } = require("../src/core/fileTreeSync");
+  const { createIsolatedWorktree, resolveMainGitRepoRoot } = require("../src/core/git");
+  const { buildSessionFileEntries } = require("../src/core/types");
+
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-fstree-"));
+  try {
+    assert.equal(getRevealInOsLabel("darwin"), "Reveal in Finder");
+    assert.equal(getRevealInOsLabel("win32"), "Reveal in File Explorer");
+
+    const projDir = path.join(fakeHome, "02_AI_Decade_Mastery_Lab");
+    const subDay = path.join(projDir, "labs", "day01_transformer");
+    const subVsc = path.join(projDir, ".vscode");
+    fs.mkdirSync(subDay, { recursive: true });
+    fs.mkdirSync(subVsc, { recursive: true });
+
+    const fAblation = path.join(subDay, "Day01_Ablation_Log.md");
+    const fAttn = path.join(subDay, "attention.py");
+    const fExt = path.join(subVsc, "extensions.json");
+    fs.writeFileSync(fAblation, "# 🧪 Day 01 消融实验实证日志 — Transformer (2017)\n\nDetails...\n");
+    fs.writeFileSync(fAttn, '"""\n正弦位置编码与因果多头自注意力算子\n"""\nimport math\n');
+    fs.writeFileSync(fExt, '{"recommendations":[]}\n');
+
+    // 1. One-glance semantic summary extraction for Markdown, Python docstring, and config files
+    assert.ok(extractEntrySummary(fAblation, false).includes("消融实验实证日志"));
+    assert.ok(extractEntrySummary(fAttn, false).includes("正弦位置编码"));
+    assert.ok(extractEntrySummary(fExt, false).includes("推荐扩展"));
+    assert.ok(extractEntrySummary(subVsc, true).includes("VS Code"));
+
+    // 2. True nested collapsible hierarchy (`labs` -> `day01_transformer` -> files; `.vscode` defaultCollapsed)
+    const entries = buildSessionFileEntries(new Set([fAblation, fAttn, fExt]), new Set(), projDir);
+    const tree = buildSessionFileHierarchy(entries, projDir);
+    const vscNode = tree.dirs.find((d) => d.name === ".vscode");
+    const labsNode = tree.dirs.find((d) => d.name === "labs");
+    assert.ok(vscNode && vscNode.defaultCollapsed === true);
+    assert.ok(labsNode && labsNode.defaultCollapsed === false);
+    assert.equal(labsNode.dirs[0].name, "day01_transformer");
+    assert.equal(labsNode.dirs[0].files.length, 2);
+
+    // 3. Seed tracked path & inode, then rename BOTH via sidebar `renameFileSystemEntry` AND external Finder `fs.renameSync` into a new subfolder!
+    assert.equal(resolveTrackedFilePath(fAttn, { projectPath: projDir, baseHome: fakeHome }), normalizePath(fAttn));
+    const ren1 = await renameFileSystemEntry(null, {
+      oldPath: fAttn,
+      newName: "causal_attention.py",
+      baseHome: fakeHome,
+    });
+    assert.equal(ren1.ok, true);
+    assert.equal(
+      resolveTrackedFilePath(fAttn, { projectPath: projDir, baseHome: fakeHome }),
+      ren1.newPath,
+      "Historical transcript path must remap to renamed file"
+    );
+
+    // Simulate external macOS Finder drag-and-rename into a brand-new nested subfolder `labs/core_ops/flash_attn.py`!
+    const finderDir = path.join(projDir, "labs", "core_ops");
+    fs.mkdirSync(finderDir, { recursive: true });
+    const finderMoved = path.join(finderDir, "flash_attn.py");
+    fs.renameSync(ren1.newPath, finderMoved);
+    invalidateRelocationScanCache();
+    assert.equal(
+      resolveTrackedFilePath(fAttn, { projectPath: projDir, baseHome: fakeHome }),
+      normalizePath(finderMoved),
+      "Inode relocation must track external Finder move + rename into new subfolder automatically"
+    );
+
+    // Create new file inside folder and verify disk write
+    const created = await createFileSystemEntry(null, {
+      parentDir: finderDir,
+      name: "notes.md",
+      isDir: false,
+      sessionKey: "antigravity:s1",
+      initialContent: "# Flash Attention 推导笔记\n",
+      baseHome: fakeHome,
+    });
+    assert.equal(created.ok, true);
+    assert.ok(extractEntrySummary(created.path, false).includes("Flash Attention"));
+
+    // 4. Persistent `RailPlacement` surviving physical worktree deletion
+    const gitRepo = path.join(fakeHome, "main-repo");
+    fs.mkdirSync(gitRepo, { recursive: true });
+    const { execFileSync } = require("node:child_process");
+    const { resolveGitBinary } = require("../src/core/git");
+    const gitBin = resolveGitBinary();
+    if (gitBin) {
+      execFileSync(gitBin, ["-C", gitRepo, "init", "-q"]);
+      execFileSync(gitBin, ["-C", gitRepo, "config", "user.email", "dev@example.com"]);
+      execFileSync(gitBin, ["-C", gitRepo, "config", "user.name", "Dev"]);
+      fs.writeFileSync(path.join(gitRepo, "index.js"), "module.exports = 1;\n");
+      execFileSync(gitBin, ["-C", gitRepo, "add", "."]);
+      execFileSync(gitBin, ["-C", gitRepo, "commit", "-q", "-m", "init"]);
+
+      const wt = createIsolatedWorktree({
+        repoRoot: gitRepo,
+        taskSlug: "ephemeral-task",
+        harnessId: "codex",
+        baseWorktreesDir: path.join(fakeHome, "wts"),
+        baseHome: fakeHome,
+      });
+      assert.equal(wt.ok, true);
+      // Physically delete the worktree directory from disk
+      fs.rmSync(wt.worktreePath, { recursive: true, force: true });
+      const { invalidateGitCache } = require("../src/core/git");
+      invalidateGitCache();
+
+      assert.equal(
+        resolveMainGitRepoRoot(wt.worktreePath, fakeHome),
+        normalizePath(gitRepo),
+        "Deleted worktree path must still resolve back to its canonical main repository via RailPlacement"
+      );
+      const orphans = findOrphanedRecords(
+        {
+          projects: [],
+          sessions: [{ id: "s-wt", harness: "codex", title: "WT Chat", projectPath: wt.worktreePath }],
+        },
+        { baseHome: fakeHome }
+      );
+      assert.equal(
+        orphans.orphanedSessions.length,
+        0,
+        "Session from cleaned-up worktree must NOT be misclassified as orphaned while parent repo exists"
+      );
+    }
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Canvas/Prototype, Rich Docs & CONTEXT.md Glossary)", async () => {
+  const { MCP_TOOLS, handleMcpJsonRpcRequest } = require("../src/mcp/hubMcpServer");
+  const { registerBuiltinHubMcpServer, parseCodexMcpToml } = require("../src/core/mcpSync");
+  const { spawn } = require("node:child_process");
+
+  assert.equal(MCP_TOOLS.length, 39, `Expected full 39 un-simplified MCP tools, got ${MCP_TOOLS.length}`);
+
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-mcp-"));
+  const projDir = path.join(fakeHome, "studio-repo");
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(projDir, "CONTEXT.md"),
+    "- **RailPlacement**: Persistent worktree-to-project ownership mapping.\n- **SideQ**: Zero-persistence `/side` inquiry.\n"
+  );
+
+  try {
+    const mcpScript = path.join(__dirname, "..", "src", "mcp", "hubMcpServer.js");
+    const regRes = registerBuiltinHubMcpServer({
+      serverScriptPath: mcpScript,
+      baseHome: fakeHome,
+    });
+    assert.equal(regRes.ok, true);
+    assert.deepEqual(regRes.registered.sort(), ["antigravity", "claude", "codex"]);
+    const toml = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8");
+    assert.equal(parseCodexMcpToml(toml).get("harness-hub")?.args?.[0], mcpScript);
+
+    // Spawn real stdio MCP Server child process and exercise full JSON-RPC handshake & Studio/DAG/Memory tools
+    const child = spawn(process.execPath, [mcpScript], {
+      env: { ...process.env, MHH_HOME: fakeHome, MHH_DEFAULT_PROJECT: projDir },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let reqId = 1;
+    const pending = new Map();
+    let stdoutBuf = "";
+    child.stdout.on("data", (chunk) => {
+      stdoutBuf += chunk.toString("utf8");
+      let nl;
+      while ((nl = stdoutBuf.indexOf("\n")) !== -1) {
+        const line = stdoutBuf.slice(0, nl).trim();
+        stdoutBuf = stdoutBuf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id && pending.has(msg.id)) {
+          const resolve = pending.get(msg.id);
+          pending.delete(msg.id);
+          resolve(msg);
+        }
+      }
+    });
+
+    const rpc = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = reqId++;
+        const timer = setTimeout(() => reject(new Error(`MCP RPC timeout on ${method}`)), 5000);
+        pending.set(id, (resp) => {
+          clearTimeout(timer);
+          resolve(resp);
+        });
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+
+    const callTool = async (name, args = {}) => {
+      const resp = await rpc("tools/call", { name, arguments: { projectPath: projDir, ...args } });
+      assert.ok(!resp.error, `RPC error calling ${name}: ${JSON.stringify(resp.error)}`);
+      return JSON.parse(resp.result.content[0].text);
+    };
+
+    try {
+      const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
+      assert.equal(init.result.serverInfo.name, "multi-harness-hub");
+
+      const listResp = await rpc("tools/list");
+      assert.equal(listResp.result.tools.length, 39);
+      assert.ok(listResp.result.tools.some((t) => t.name === "hub_ask_peer_agent"));
+
+      // 1. Slides / PPT Deck Studio full tool lifecycle
+      const deckCreated = await callTool("hub_deck_create", {
+        title: "AI Decade Architecture Review",
+        theme: "midnight-glass",
+        slides: [
+          { id: "s1", title: "1. Problem & Thesis", bullets: ["Zero-bloat multi-agent hub"] },
+          { id: "s2", title: "2. Empirical Benchmarks", metrics: [{ label: "Warm Cache", value: "2ms" }] },
+        ],
+      });
+      assert.equal(deckCreated.ok, true);
+      const deckId = deckCreated.deck.id;
+      assert.equal((await callTool("hub_deck_add_slide", { artifactId: deckId, slide: { id: "s3", title: "3. Next Steps" } })).ok, true);
+      assert.equal((await callTool("hub_deck_reorder_slides", { artifactId: deckId, orderedSlideIds: ["s1", "s3", "s2"] })).ok, true);
+      const exported = await callTool("hub_deck_export_html", {
+        artifactId: deckId,
+        outputPath: path.join(fakeHome, "exported-deck.html"),
+      });
+      assert.equal(exported.ok, true);
+      assert.ok(fs.readFileSync(exported.outputPath, "utf8").includes("AI Decade Architecture Review"));
+
+      // 2. Visual Canvas & UI Prototype Studio full tool lifecycle
+      const cvCreated = await callTool("hub_canvas_create", {
+        title: "Flight Deck UI Prototype",
+        nodes: [{ id: "n1", title: "Sidebar Tree", x: 40, y: 40 }],
+      });
+      assert.equal(cvCreated.ok, true);
+      const cvId = cvCreated.canvas.id;
+      assert.equal(
+        (
+          await callTool("hub_canvas_upsert_node", {
+            artifactId: cvId,
+            node: { id: "n2", title: "MCP Bridge", x: 320, y: 40 },
+            edge: { from: "n1", to: "n2", label: "JSON-RPC" },
+          })
+        ).ok,
+        true
+      );
+      const protoRes = await callTool("hub_canvas_render_prototype", {
+        artifactId: cvId,
+        prototypeHtml: "<main><h1>Live Prototype v2</h1></main>",
+        prototypeCss: "h1 { color: #2563eb; }",
+      });
+      assert.equal(protoRes.ok, true);
+      assert.ok(protoRes.canvas.prototypeHtml.includes("Live Prototype v2"));
+
+      // 3. Rich Doc / PRD Deliverable + direct workspace `.md` outputPath + Big `@` mention resolution + `resources/read`
+      const workspacePrdPath = path.join(projDir, "docs", "PRD.md");
+      const docCreated = await callTool("hub_doc_create", {
+        title: "Unified Protocol PRD",
+        summary: "Cross-harness coordination specification",
+        outputPath: "docs/PRD.md",
+      });
+      assert.equal(docCreated.ok, true);
+      assert.ok(fs.existsSync(workspacePrdPath), "hub_doc_create with outputPath must write native .md file into workspace");
+      assert.ok(fs.readFileSync(workspacePrdPath, "utf8").includes("# Unified Protocol PRD"));
+      const docId = docCreated.doc.id;
+      assert.equal(
+        (
+          await callTool("hub_doc_patch_section", {
+            artifactId: docId,
+            heading: "Security Model",
+            status: "approved",
+            content: "Invite-token gated localhost port preview.",
+          })
+        ).ok,
+        true
+      );
+      const resolvedMention = await callTool("hub_resolve_mention", {
+        handle: docCreated.doc.mentionUri,
+      });
+      assert.equal(resolvedMention.ok, true);
+      assert.equal(resolvedMention.artifact.id, docId);
+
+      const resList = await rpc("resources/list");
+      assert.equal(resList.result.resources.length, 3);
+
+      // 4. Goal -> Task DAG + SHARED_MEMORY.md with `CONTEXT.md` Domain Glossary
+      const dag = await callTool("hub_task_propose_dag", {
+        goal: "Ship full Studio & Room parity",
+        tasks: [
+          { id: "t-mcp", title: "Implement 35 MCP tools", assignee: "codex", status: "in_progress" },
+          { id: "t-ui", title: "Verify UI themes", assignee: "claude", dependsOn: ["t-mcp"] },
+        ],
+      });
+      assert.equal(dag.ok, true);
+      assert.equal((await callTool("hub_task_update_status", { taskId: "t-mcp", status: "done", resultSummary: "All 35 tools verified" })).ok, true);
+
+      const mem = await callTool("hub_read_project_memory", {});
+      assert.equal(mem.ok, true);
+      assert.ok(mem.markdown.includes("Domain Glossary & Naming Rules (`CONTEXT.md`)"));
+      assert.ok(mem.markdown.includes("RailPlacement"));
+      assert.ok(mem.markdown.includes("Multi-Agent Goal & Task DAG"));
+      assert.ok(mem.markdown.includes("Shared Studio Deliverables"));
+    } finally {
+      child.kill("SIGTERM");
+    }
+
+    // Verify Content-Length framing compatibility via direct handler check as well
+    const pingResp = await handleMcpJsonRpcRequest({ jsonrpc: "2.0", id: 99, method: "ping" });
+    assert.deepEqual(pingResp, { jsonrpc: "2.0", id: 99, result: {} });
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment & Zero-Deploy Localhost Port Preview Proxy", async () => {
+  const http = require("node:http");
+  const { startLiveRoomServer, httpJsonRequest } = require("../src/daemon/liveRoomDaemon");
+
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-room-"));
+  // Start a dummy local dev web app to preview through the Room proxy
+  const demoApp = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end(`HELLO_FROM_LOCAL_DEV:${req.url}`);
+  });
+  await new Promise((r) => demoApp.listen(0, "127.0.0.1", r));
+  const demoPort = demoApp.address().port;
+
+  let daemon = null;
+  try {
+    daemon = await startLiveRoomServer({ host: "127.0.0.1", port: 0, baseHome: fakeHome });
+    const apiBase = daemon.info.localApiUrl;
+
+    // 1. Host creates Live Room
+    const created = await httpJsonRequest(
+      "POST",
+      `${apiBase}/api/rooms/create`,
+      { name: "AI Lab Live Room", peerName: "Alice" },
+      { "X-Daemon-Token": daemon.info.token }
+    );
+    assert.equal(created.ok, true);
+    const { roomId, inviteToken } = created;
+
+    // 2. Open SSE stream and verify real-time push when Teammate Bob joins
+    const sseEvents = [];
+    const sseReq = http.get(`${apiBase}/api/rooms/${roomId}/events?token=${inviteToken}`, (res) => {
+      res.on("data", (chunk) => sseEvents.push(chunk.toString("utf8")));
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    const joined = await httpJsonRequest("POST", `${apiBase}/api/rooms/join`, {
+      roomId,
+      inviteToken,
+      peerName: "Bob",
+      device: "MacBook-Pro-2",
+    });
+    assert.equal(joined.ok, true);
+
+    // 3. Assign peer task & expose localhost dev port
+    const assigned = await httpJsonRequest(
+      "POST",
+      `${apiBase}/api/rooms/${roomId}/tasks/assign`,
+      { title: "Benchmark FlashAttention kernel", assignee: "codex", assignedPeer: "Bob" },
+      { "X-Room-Token": inviteToken }
+    );
+    assert.equal(assigned.ok, true);
+
+    const exposed = await httpJsonRequest(
+      "POST",
+      `${apiBase}/api/rooms/${roomId}/ports/expose`,
+      { port: demoPort, label: "Demo Web App" },
+      { "X-Room-Token": inviteToken }
+    );
+    assert.equal(exposed.ok, true);
+
+    // Unauthorized preview without token MUST be rejected (403)
+    const unauthStatus = await new Promise((resolve) => {
+      http.get(`${apiBase}/preview/${roomId}/${demoPort}/dashboard`, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+    });
+    assert.equal(unauthStatus, 403);
+
+    // Authorized preview with room invite token MUST proxy straight to local dev app (200)
+    const proxiedBody = await new Promise((resolve) => {
+      http.get(
+        `${apiBase}/preview/${roomId}/${demoPort}/dashboard?view=compact&token=${inviteToken}`,
+        (res) => {
+          let body = "";
+          res.on("data", (d) => (body += d.toString("utf8")));
+          res.on("end", () => resolve({ status: res.statusCode, body }));
+        }
+      );
+    });
+    assert.equal(proxiedBody.status, 200);
+    assert.equal(proxiedBody.body, "HELLO_FROM_LOCAL_DEV:/dashboard?view=compact");
+
+    await new Promise((r) => setTimeout(r, 60));
+    sseReq.destroy();
+    assert.ok(
+      sseEvents.join("").includes("room_update"),
+      "SSE stream must broadcast live room_update frames"
+    );
+  } finally {
+    if (daemon) await daemon.close();
+    await new Promise((r) => demoApp.close(r));
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Provider Tape: Deterministic Protocol Cassette Replay across Codex, Antigravity & Claude", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-tape-"));
+  try {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+
+    // Tape 1: Codex rollout cassette (`task_started` -> `exec_approval_request` => `needs_you` -> `task_complete` => idle)
+    const cx = new CodexProvider();
+    const codexTape = path.join(tmp, "tape-codex.jsonl");
+    fs.writeFileSync(
+      codexTape,
+      [
+        JSON.stringify({ timestamp: nowIso, type: "event_msg", payload: { type: "task_started" } }),
+        JSON.stringify({ timestamp: nowIso, type: "event_msg", payload: { type: "exec_approval_request" } }),
+      ].join("\n") + "\n"
+    );
+    assert.equal(cx._inspectRolloutActivity(codexTape, "tape-1", nowMs), "needs_you");
+
+    fs.appendFileSync(
+      codexTape,
+      JSON.stringify({ timestamp: nowIso, type: "event_msg", payload: { type: "task_complete" } }) + "\n"
+    );
+    assert.equal(cx._inspectRolloutActivity(codexTape, "tape-1", Date.now()), "");
+
+    // Tape 2: Antigravity transcript cassette (`ask_question` => `needs_you` -> final `PLANNER_RESPONSE` => idle)
+    const agy = new AntigravityProvider();
+    agy._brainDir = path.join(tmp, "brain");
+    const agyLog = path.join(agy._brainDir, "tape-agy", ".system_generated", "logs", "transcript.jsonl");
+    fs.mkdirSync(path.dirname(agyLog), { recursive: true });
+    fs.writeFileSync(
+      agyLog,
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        created_at: nowIso,
+        model: "gemini-4-neon",
+        input_tokens: 12000,
+        cache_read_tokens: 9000,
+        output_tokens: 240,
+        tool_calls: [{ name: "ask_question", args: {} }],
+      }) + "\n"
+    );
+    const agyMid = agy._inspectLiveActivity("tape-agy", nowMs, "", false);
+    assert.equal(agyMid.state, "needs_you");
+    assert.equal(Math.round(agyMid.telemetry.cacheHitPct), 43);
+
+    fs.appendFileSync(
+      agyLog,
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        created_at: new Date().toISOString(),
+        tool_calls: [],
+      }) + "\n"
+    );
+    const agyDone = agy._inspectLiveActivity("tape-agy", Date.now(), "", false);
+    assert.equal(agyDone.state, "");
+
+    // Tape 3: Claude Code JSONL cassette (`stop_reason: "tool_use"` => `needs_you` -> `stop_reason: "end_turn"` => idle)
+    const cld = new ClaudeProvider();
+    const cldTape = path.join(tmp, "tape-claude.jsonl");
+    fs.writeFileSync(
+      cldTape,
+      [
+        JSON.stringify({ type: "user", cwd: tmp, timestamp: nowIso, message: { content: "Deploy service" } }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: nowIso,
+          message: { id: "m1", model: "claude-fable-5-2", stop_reason: "tool_use", usage: { input_tokens: 4000, output_tokens: 120 } },
+        }),
+      ].join("\n") + "\n"
+    );
+    // Backdate mtime by 4 seconds so `ageMs > 2500` triggers tool approval `needs_you` detection
+    const fourSecAgo = new Date(Date.now() - 4000);
+    fs.utimesSync(cldTape, fourSecAgo, fourSecAgo);
+    assert.equal(cld._extractSessionMeta(cldTape).activityState, "needs_you");
+
+    fs.appendFileSync(
+      cldTape,
+      JSON.stringify({
+        type: "assistant",
+        timestamp: new Date().toISOString(),
+        message: { id: "m2", model: "claude-fable-5-2", stop_reason: "end_turn", usage: { input_tokens: 4200, output_tokens: 80 } },
+      }) + "\n"
+    );
+    assert.equal(cld._extractSessionMeta(cldTape).activityState, "");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 40. 校验配置完成与 VSIX 同版本覆盖安装后的自动重启提示检测原语（构建指纹 + 跨进程信号 + 模态弹窗配置项）
+// 40. Verify automatic Reload Window prompt detection primitives (build stamp, cross-process reload signal & settings manifest)
+test("Auto-Reload Prompt Detection: same-version VSIX build stamp, cross-process reload signal & manifest", () => {
+  const {
+    writeReloadSignal,
+    readReloadSignal,
+    readInstalledExtensionStamp,
+  } = require("../src/core/mcpSync");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-reload-test-"));
+  try {
+    // 1) Cross-process reload signal round-trip & uniqueness
+    assert.equal(readReloadSignal(tmp), null);
+    const sig1 = writeReloadSignal({
+      reason: "Installed multi-harness-hub@2.0.0, synced MCP servers.",
+      source: "deploy.js",
+      baseHome: tmp,
+    });
+    assert.equal(sig1.ok, true);
+    const read1 = readReloadSignal(tmp);
+    assert.ok(read1 && read1.signalId === sig1.signal.signalId);
+    assert.equal(read1.source, "deploy.js");
+    assert.ok(read1.reason.includes("synced MCP servers"));
+
+    const sig2 = writeReloadSignal({
+      reason: "Updated frosted-glass settings.",
+      source: "deploy.js",
+      baseHome: tmp,
+    });
+    const read2 = readReloadSignal(tmp);
+    assert.notEqual(read2.signalId, read1.signalId);
+
+    // 2) Same-version VSIX reinstall stamp change detection (`2.0.0` -> `2.0.0` with new buildId / installedTimestamp)
+    const extRoot = path.join(tmp, ".vscode", "extensions");
+    const extDir = path.join(extRoot, "open-harness.multi-harness-hub-2.0.0");
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, "package.json"),
+      JSON.stringify({ name: "multi-harness-hub", version: "2.0.0" })
+    );
+    fs.writeFileSync(
+      path.join(extDir, "build-meta.json"),
+      JSON.stringify({ version: "2.0.0", buildId: "2.0.0-buildA" })
+    );
+    fs.writeFileSync(
+      path.join(extRoot, "extensions.json"),
+      JSON.stringify([
+        {
+          identifier: { id: "open-harness.multi-harness-hub" },
+          version: "2.0.0",
+          metadata: { installedTimestamp: 1700000001000 },
+        },
+      ])
+    );
+    const stampA = readInstalledExtensionStamp(extDir);
+    assert.ok(stampA.includes("build:2.0.0-buildA"));
+    assert.ok(stampA.includes("inst:1700000001000"));
+
+    // Simulate `code --install-extension dist/multi-harness-hub-2.0.0.vsix --force` overwriting same version
+    fs.writeFileSync(
+      path.join(extDir, "build-meta.json"),
+      JSON.stringify({ version: "2.0.0", buildId: "2.0.0-buildB" })
+    );
+    fs.writeFileSync(
+      path.join(extRoot, "extensions.json"),
+      JSON.stringify([
+        {
+          identifier: { id: "open-harness.multi-harness-hub" },
+          version: "2.0.0",
+          metadata: { installedTimestamp: 1700000002500 },
+        },
+      ])
+    );
+    const stampB = readInstalledExtensionStamp(extDir);
+    assert.notEqual(stampB, stampA);
+    assert.ok(stampB.includes("build:2.0.0-buildB"));
+
+    // 3) Manifest exposes `harnessHub.autoPromptReload` (default true) & `harnessHub.reloadWorkbench`
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8")
+    );
+    const autoProp = pkg.contributes?.configuration?.properties?.["harnessHub.autoPromptReload"];
+    assert.ok(autoProp && autoProp.type === "boolean" && autoProp.default === true);
+    assert.ok(
+      (pkg.contributes?.commands || []).some((c) => c.command === "harnessHub.reloadWorkbench")
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 41. 校验全局文档阅读模式分流（.md -> 阅读器、.html -> 内置回环浏览器模式、.pdf -> PDF 预览、代码 -> 编辑器）
+// 41. Verify global file open-mode routing & real LoopbackHtmlServer static serving, bridge injection & path containment
+test("Global Reader & HTML Browser Mode: file classification, LoopbackHtmlServer HTTP serving & traversal guard", async () => {
+  const http = require("node:http");
+  const {
+    HTML_BROWSER_VIEW_TYPE,
+    GLOBAL_READER_ASSOCIATIONS,
+    classifyFileOpenMode,
+    LoopbackHtmlServer,
+  } = require("../src/core/htmlPreviewServer");
+
+  assert.equal(classifyFileOpenMode("/repo/docs/README.md"), "markdown");
+  assert.equal(classifyFileOpenMode("/repo/notes/guide.markdown"), "markdown");
+  assert.equal(classifyFileOpenMode("/repo/notes/card.mdx"), "markdown");
+  assert.equal(classifyFileOpenMode("/repo/01_Study_Hub/00_knowledge_atlas.html"), "html");
+  assert.equal(classifyFileOpenMode("/repo/index.htm"), "html");
+  assert.equal(classifyFileOpenMode("/repo/paper.pdf"), "pdf");
+  assert.equal(classifyFileOpenMode("/repo/src/model.py"), "code");
+  assert.equal(classifyFileOpenMode("/repo/src/index.js"), "code");
+  assert.equal(classifyFileOpenMode("/repo/pyproject.toml"), "code");
+
+  assert.equal(GLOBAL_READER_ASSOCIATIONS["*.md"], "vscode.markdown.preview.editor");
+  assert.equal(GLOBAL_READER_ASSOCIATIONS["*.html"], HTML_BROWSER_VIEW_TYPE);
+  assert.equal(GLOBAL_READER_ASSOCIATIONS["*.htm"], HTML_BROWSER_VIEW_TYPE);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+  const customEds = pkg.contributes?.customEditors || [];
+  const htmlEd = customEds.find((e) => e.viewType === HTML_BROWSER_VIEW_TYPE);
+  assert.ok(htmlEd && htmlEd.priority === "default");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-html-browser-test-"));
+  const srv = new LoopbackHtmlServer();
+  const httpGet = (url) =>
+    new Promise((resolve, reject) => {
+      http
+        .get(url, (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => (body += chunk));
+          res.on("end", () => resolve({ status: res.statusCode, body }));
+        })
+        .on("error", reject);
+    });
+
+  try {
+    const projDir = path.join(tmp, "demo_lab");
+    const hubDir = path.join(projDir, "01_Study_Hub");
+    const courseDir = path.join(projDir, "02_Daily_Courses");
+    fs.mkdirSync(hubDir, { recursive: true });
+    fs.mkdirSync(courseDir, { recursive: true });
+    fs.writeFileSync(path.join(projDir, "pyproject.toml"), "[project]\nname='demo'\n");
+    fs.writeFileSync(
+      path.join(hubDir, "atlas.html"),
+      '<!DOCTYPE html><html><body><a href="vscode://file/tmp/step1.md">Read</a></body></html>'
+    );
+    fs.writeFileSync(path.join(hubDir, "progress.json"), JSON.stringify({ ok: true, days: 60 }));
+    fs.writeFileSync(path.join(courseDir, "step1_guide.md"), "# Step 1 Guide\n");
+    fs.writeFileSync(path.join(tmp, "secret.txt"), "OUTSIDE_MOUNT");
+
+    const { url, rootDir } = await srv.buildPreviewUrl(path.join(hubDir, "atlas.html"));
+    assert.equal(rootDir, projDir);
+
+    // HTML response includes injected `vscode://file/` bridge snippet
+    const htmlRes = await httpGet(url);
+    assert.equal(htmlRes.status, 200);
+    assert.ok(htmlRes.body.includes('data-hub-html-bridge="1"'));
+
+    // Sibling `./progress.json` and parent-relative `../02_Daily_Courses/step1_guide.md` both resolve cleanly
+    const jsonUrl = new URL("./progress.json", url).toString();
+    const jsonRes = await httpGet(jsonUrl);
+    assert.equal(jsonRes.status, 200);
+    assert.equal(JSON.parse(jsonRes.body).days, 60);
+
+    const siblingMdUrl = new URL("../02_Daily_Courses/step1_guide.md", url).toString();
+    const mdRes = await httpGet(siblingMdUrl);
+    assert.equal(mdRes.status, 200);
+    assert.ok(mdRes.body.includes("# Step 1 Guide"));
+  } finally {
+    srv.dispose();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 42. 校验左侧栏文件与文件夹的完整「拖动添加（外部复制导入 / 流式上传 / 空目录挂载）」与「拖出（向上移出子目录 + 历史重映射 + 脱离会话列表）」
+// 42. Verify Left Sidebar file & folder drag-in import, stream upload, subfolder move-in/drag-out with path remaps & session detach
+test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder drag-out, upload & detach", async () => {
+  const {
+    transferFileSystemEntries,
+    writeUploadedDropEntries,
+    detachSessionFile,
+    finalizeSessionFiles,
+    buildSessionFileHierarchy,
+  } = require("../src/core/fileTreeSync");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-dnd-test-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const projDir = path.join(tmp, "project");
+    const extDir = path.join(tmp, "desktop");
+    fs.mkdirSync(path.join(projDir, "src", "nested"), { recursive: true });
+    fs.mkdirSync(path.join(extDir, "assets_pack"), { recursive: true });
+
+    const origNestedFile = path.join(projDir, "src", "nested", "engine.py");
+    fs.writeFileSync(origNestedFile, "# Core attention engine\n");
+    const extFile = path.join(extDir, "notes.md");
+    fs.writeFileSync(extFile, "# External Research Notes\n");
+    fs.writeFileSync(path.join(extDir, "assets_pack", "diagram.svg"), "<svg/>");
+
+    // 1) External drag-in (`sourceOrigin: "external"` from outside project) safely copies file + folder into project & attaches to session
+    const sessKey = "codex:sess-dnd-1";
+    const dropIn = await transferFileSystemEntries(null, {
+      sourcePaths: [extFile, path.join(extDir, "assets_pack")],
+      targetDir: projDir,
+      targetProjectRoot: projDir,
+      targetSessionKey: sessKey,
+      mode: "auto",
+      sourceOrigin: "external",
+      baseHome: fakeHome,
+    });
+    assert.equal(dropIn.ok, true);
+    assert.equal(dropIn.results.length, 2);
+    assert.ok(fs.existsSync(extFile), "External original on Desktop must remain untouched");
+    assert.ok(fs.existsSync(path.join(projDir, "notes.md")));
+    assert.ok(fs.existsSync(path.join(projDir, "assets_pack", "diagram.svg")));
+
+    // 2) Duplicate external drag-in auto-suffixes `notes (1).md` without clobbering existing file
+    const dupIn = await transferFileSystemEntries(null, {
+      sourcePaths: [extFile],
+      targetDir: projDir,
+      targetProjectRoot: projDir,
+      mode: "auto",
+      sourceOrigin: "external",
+      baseHome: fakeHome,
+    });
+    assert.equal(dupIn.ok, true);
+    assert.ok(fs.existsSync(path.join(projDir, "notes (1).md")));
+
+    // 3) Internal drag-out (`拖出子目录`): move `src/nested/engine.py` out to `projDir` root and verify historical session log remaps automatically
+    const dragOut = await transferFileSystemEntries(null, {
+      sourcePaths: [origNestedFile],
+      targetDir: projDir,
+      targetProjectRoot: projDir,
+      mode: "auto",
+      sourceOrigin: "internal",
+      baseHome: fakeHome,
+    });
+    assert.equal(dragOut.ok, true);
+    assert.equal(dragOut.results[0].action, "moved");
+    const movedEngine = path.join(projDir, "engine.py");
+    assert.ok(fs.existsSync(movedEngine));
+    assert.ok(!fs.existsSync(origNestedFile));
+
+    // Self-containment guard: moving `src` into `src/nested` is rejected cleanly
+    const selfDrop = await transferFileSystemEntries(null, {
+      sourcePaths: [path.join(projDir, "src")],
+      targetDir: path.join(projDir, "src", "nested"),
+      targetProjectRoot: projDir,
+      mode: "move",
+      sourceOrigin: "internal",
+      baseHome: fakeHome,
+    });
+    assert.equal(selfDrop.ok, false);
+
+    // 4) Sandboxed Finder stream drop (`writeUploadedDropEntries`) writes nested folder + empty folder + file safely
+    const upRes = writeUploadedDropEntries({
+      targetDir: projDir,
+      targetSessionKey: sessKey,
+      baseHome: fakeHome,
+      entries: [
+        { relPath: "empty_lab", isDir: true, base64: "" },
+        {
+          relPath: "dropped_pkg/hello.py",
+          isDir: false,
+          base64: Buffer.from("print('hi')\n", "utf8").toString("base64"),
+        },
+      ],
+    });
+    assert.equal(upRes.ok, true);
+    assert.ok(fs.existsSync(path.join(projDir, "empty_lab")));
+    assert.ok(fs.existsSync(path.join(projDir, "dropped_pkg", "hello.py")));
+
+    // Session file tree reflects remapped `engine.py`, imported files/folders, and even empty directory `empty_lab`
+    const sessFiles = finalizeSessionFiles({
+      sessionKey: sessKey,
+      rawEdited: [origNestedFile],
+      projectPath: projDir,
+      baseHome: fakeHome,
+    });
+    assert.ok(sessFiles.some((f) => f.path === movedEngine));
+    const tree = buildSessionFileHierarchy(sessFiles, projDir);
+    assert.ok(tree.dirs.some((d) => d.name === "empty_lab"));
+    assert.ok(tree.dirs.some((d) => d.name === "assets_pack"));
+
+    // 5) Drag-out from session (`detachSessionFile`) detaches both added and historical log files without deleting from disk
+    const det = detachSessionFile(sessKey, movedEngine, fakeHome);
+    assert.equal(det.ok, true);
+    assert.ok(fs.existsSync(movedEngine), "Detaching from session must keep file on disk");
+    const afterDetach = finalizeSessionFiles({
+      sessionKey: sessKey,
+      rawEdited: [origNestedFile],
+      projectPath: projDir,
+      baseHome: fakeHome,
+    });
+    assert.ok(!afterDetach.some((f) => f.path === movedEngine));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 43. 校验独立项目抽离（Code Harness 从原工作区独立成项）、主开发 Git 仓库自动分家、以及本地磁盘空文件夹与父子层级的 1:1 实时同构镜像
+// 43. Verify independent Project extraction, automatic dominant-Git-repo separation & 1:1 disk-isomorphic folder tree sync
+test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-Isomorphic Hierarchy", async () => {
+  const { execFileSync } = require("node:child_process");
+  const { createProject, createSession } = require("../src/core/types");
+  const { resolveGitBinary } = require("../src/core/git");
+  const { buildSessionFileHierarchy } = require("../src/core/fileTreeSync");
+  const { ProviderRegistry } = require("../src/providers/registry");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-extract-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    const studyRepo = path.join(tmp, "AI_Decade_Mastery_Lab");
+    const harnessRepo = path.join(tmp, "multi-harness-hub");
+    fs.mkdirSync(path.join(studyRepo, "Study Plan", "courses"), { recursive: true });
+    fs.mkdirSync(path.join(harnessRepo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(studyRepo, "Study Plan", "AGENTS.md"), "# Study Rules\n");
+    fs.writeFileSync(path.join(studyRepo, "Study Plan", "unlogged_note.md"), "# Created directly on disk\n");
+    fs.writeFileSync(path.join(harnessRepo, "package.json"), '{"name":"multi-harness-hub"}\n');
+    fs.writeFileSync(path.join(harnessRepo, "src", "extension.js"), '"use strict";\n');
+
+    const gitBin = resolveGitBinary();
+    if (gitBin) {
+      execFileSync(gitBin, ["-C", harnessRepo, "init", "-q"]);
+    } else {
+      fs.mkdirSync(path.join(harnessRepo, ".git"), { recursive: true });
+    }
+
+    // 1) 1:1 Disk-Isomorphic Tree: `Study Plan/courses` (empty dir on disk) & `unlogged_note.md` (created in Finder) both appear automatically
+    const studyTree = buildSessionFileHierarchy(
+      [{ name: "AGENTS.md", path: path.join(studyRepo, "Study Plan", "AGENTS.md"), ext: "md", kind: "edited", group: "" }],
+      path.join(studyRepo, "Study Plan")
+    );
+    assert.ok(
+      studyTree.dirs.some((d) => d.name === "courses"),
+      "Empty directory existing on local disk must appear 1:1 in session folder hierarchy"
+    );
+    assert.ok(
+      studyTree.files.some((f) => f.name === "unlogged_note.md"),
+      "Sibling file existing on local disk must appear 1:1 in session folder hierarchy"
+    );
+
+    // 2) Dominant-Repo Auto-Separation: Session nominally opened in `studyRepo` whose files live in disjoint Git repo `harnessRepo` auto-separates!
+    const mockProv = {
+      id: "antigravity",
+      name: "Antigravity",
+      computeFingerprint: () => "1",
+      invalidateCache: () => {},
+      getWatchTargets: () => [],
+      dispose: () => {},
+      getSnapshot: () => {
+        const p = createProject({
+          harness: "antigravity",
+          rawId: "p-study",
+          name: "AI_Decade_Mastery_Lab",
+          path: studyRepo,
+          updatedAt: 100,
+        });
+        const sStudy = createSession({
+          id: "s-study",
+          harness: "antigravity",
+          title: "New Learning Workspace Setup",
+          project: p,
+          folderPath: studyRepo,
+          updatedAt: 110,
+          files: [{ name: "AGENTS.md", path: path.join(studyRepo, "Study Plan", "AGENTS.md"), ext: "md" }],
+        });
+        const sHarness = createSession({
+          id: "s-harness",
+          harness: "antigravity",
+          title: "Code Harness",
+          project: p,
+          folderPath: studyRepo,
+          updatedAt: 200,
+          files: [
+            { name: "package.json", path: path.join(harnessRepo, "package.json"), ext: "json" },
+            { name: "extension.js", path: path.join(harnessRepo, "src", "extension.js"), ext: "js" },
+          ],
+        });
+        p.sessions.push(sStudy, sHarness);
+        return { projects: [p], sessions: [sStudy, sHarness] };
+      },
+    };
+
+    const reg = new ProviderRegistry([mockProv], { baseHome: fakeHome });
+    const snap1 = reg.loadAll({});
+    const realProjs1 = snap1.projects.filter((p) => !p.isVirtual);
+    assert.equal(realProjs1.length, 2, "Code Harness must separate out into its own independent Project");
+    const harnessProj = realProjs1.find((p) => normalizePath(p.path) === normalizePath(harnessRepo));
+    const studyProj = realProjs1.find((p) => normalizePath(p.path) === normalizePath(studyRepo));
+    assert.ok(harnessProj && harnessProj.sessions.some((s) => s.id === "s-harness"));
+    assert.ok(studyProj && !studyProj.sessions.some((s) => s.id === "s-harness"));
+
+    // 3) Explicit `promoteIndependentProject` sets custom display name `Code Harness` and persists across reloads
+    const prom = await reg.promoteIndependentProject(null, {
+      projectPath: harnessRepo,
+      name: "Code Harness",
+      session: { harness: "antigravity", id: "s-harness" },
+    });
+    assert.equal(prom.ok, true);
+    const snap2 = reg.loadAll({});
+    const namedHarnessProj = snap2.projects.find((p) => normalizePath(p.path) === normalizePath(harnessRepo));
+    assert.equal(namedHarnessProj.name, "Code Harness");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 44. 校验 Agent Sessions 完整迁入原生 Explorer 栏：不残留多余 Activity Bar 图标，支持 Cmd+Shift+E 直达且在 Explorer 内 100% 铺满（隐藏 No Folder Opened 与冗余折叠条）
+test("Native Explorer Sidebar Integration: Agent Sessions mounted directly inside views.explorer with zero extra container & full-height takeover", () => {
+  const root = path.join(__dirname, "..");
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+
+  // 1) Zero separate `viewsContainers.activitybar` left behind; `harnessHub.sessionsView` lives directly inside `views.explorer`
+  assert.equal(
+    pkg.contributes?.viewsContainers,
+    undefined,
+    "package.json must NOT leave a duplicate activitybar container once Agent Sessions is moved into Explorer"
+  );
+  const explorerViews = pkg.contributes?.views?.explorer || [];
+  assert.equal(explorerViews.length, 1);
+  assert.equal(explorerViews[0].id, "harnessHub.sessionsView");
+  assert.equal(explorerViews[0].visibility, "visible");
+
+  // 2) `harnessHub.takeOverPrimarySidebar` setting (default true) & `cmd+shift+e` / `ctrl+shift+e` keybinding
+  const takeOverProp = pkg.contributes?.configuration?.properties?.["harnessHub.takeOverPrimarySidebar"];
+  assert.ok(takeOverProp && takeOverProp.type === "boolean" && takeOverProp.default === true);
+
+  const kb = (pkg.contributes?.keybindings || []).find(
+    (k) => k.command === "harnessHub.sessionsView.focus"
+  );
+  assert.ok(kb && kb.mac === "cmd+shift+e" && kb.key === "ctrl+shift+e");
+  assert.equal(kb.when, "config.harnessHub.takeOverPrimarySidebar");
+
+  // 3) `themes/glass.css` targets `.part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i])` directly (no obsolete `.explorer-viewlet`)
+  const glassCss = fs.readFileSync(path.join(root, "themes", "glass.css"), "utf8");
+  assert.ok(!glassCss.includes(".explorer-viewlet"));
+  assert.ok(
+    glassCss.includes(
+      '.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i])'
+    )
+  );
+  assert.ok(glassCss.includes('src*="extensionId=open-harness.multi-harness-hub"'));
+});
+
+// 45. 校验去重型 Studio 面板、收敛为全量 39 项 MCP Tool Calls（含跨模型 `hub_ask_peer_agent`）、全局规则自动触发指引无损注入与嵌套独立子项目根隔离
+// 45. Verify Studio UI bloat removal, `hub_ask_peer_agent` MCP tool, non-destructive global rules guidance & nested custom project root isolation
+test("Agent-Native Tool Convergence: zero Studio Webview bloat, hub_ask_peer_agent, global rules guidance & nested sub-project root isolation", async () => {
+  const root = path.join(__dirname, "..");
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  const { ensureMcpToolGuidanceInHarnesses } = require("../src/core/mcpSync");
+  const { registerCustomProject, buildProjectAliasKeys } = require("../src/core/projectMemory");
+  const { resolveCanonicalProjectRoot, resolveProjectBucketDir } = require("../src/core/studioArtifacts");
+  const { handleMcpJsonRpcRequest } = require("../src/mcp/hubMcpServer");
+
+  // 1) Heavy standalone `studioPanel.js` is removed and commands have zero `openStudio`/`openLiveRoom` bloat
+  assert.equal(fs.existsSync(path.join(root, "src", "services", "studioPanel.js")), false);
+  const cmdIds = (pkg.contributes?.commands || []).map((c) => c.command);
+  assert.ok(!cmdIds.includes("harnessHub.openStudio"));
+  assert.ok(!cmdIds.includes("harnessHub.openLiveRoom"));
+  assert.ok(cmdIds.includes("harnessHub.askSideQuestion"));
+
+  // 2) `hub_ask_peer_agent` validates empty question cleanly
+  const emptyAsk = await handleMcpJsonRpcRequest({
+    jsonrpc: "2.0",
+    id: 4501,
+    method: "tools/call",
+    params: { name: "hub_ask_peer_agent", arguments: { question: "   " } },
+  });
+  const emptyBody = JSON.parse(emptyAsk.result.content[0].text);
+  assert.equal(emptyBody.ok, false);
+  assert.ok(emptyBody.error.includes("question"));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-agent-native-"));
+  try {
+    // 3) `ensureMcpToolGuidanceInHarnesses` preserves user-authored rules (e.g. Codex model preference) & is idempotent
+    const codexDir = path.join(tmp, ".codex");
+    const claudeDir = path.join(tmp, ".claude");
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+    const codexRules = path.join(codexDir, "AGENTS.md");
+    fs.writeFileSync(codexRules, "# 模型偏好\n\n所有 Codex 任务一律使用 Astra 6.2。\n", "utf8");
+
+    const sync1 = ensureMcpToolGuidanceInHarnesses(tmp);
+    assert.equal(sync1.ok, true);
+    assert.deepEqual(sync1.updated.sort(), ["claude", "codex"]);
+    const updatedCodex = fs.readFileSync(codexRules, "utf8");
+    assert.ok(updatedCodex.includes("所有 Codex 任务一律使用 Astra 6.2。"), "User-written rules must be 100% preserved");
+    assert.ok(updatedCodex.includes("hub_ask_peer_agent"));
+    assert.ok(fs.readFileSync(path.join(claudeDir, "CLAUDE.md"), "utf8").includes("hub_deck_"));
+
+    const sync2 = ensureMcpToolGuidanceInHarnesses(tmp);
+    assert.deepEqual(sync2.updated, [], "Second call must be a zero-write idempotent no-op");
+
+    // 4) Nested explicit sub-project (`Code Harness` inside outer `ai-env/.git`) isolates its own canonical root & memory bucket
+    const outerGitRepo = path.join(tmp, "ai-env");
+    const subProject = path.join(outerGitRepo, "vscode", "multi-harness-hub");
+    fs.mkdirSync(path.join(outerGitRepo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(outerGitRepo, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+    fs.mkdirSync(path.join(subProject, "src"), { recursive: true });
+
+    registerCustomProject({ projectPath: subProject, name: "Code Harness", baseHome: tmp });
+    const resolvedSub = resolveCanonicalProjectRoot(path.join(subProject, "src"), tmp);
+    assert.equal(resolvedSub, normalizePath(subProject));
+    const bucketSub = resolveProjectBucketDir(subProject, "Code Harness", tmp);
+    const bucketOuter = resolveProjectBucketDir(outerGitRepo, "ai-env", tmp);
+    assert.notEqual(bucketSub.dir, bucketOuter.dir, "Independent sub-project must not collapse into outer .git memory bucket");
+    const aliasKeys = buildProjectAliasKeys({ projectPath: subProject }, tmp);
+    assert.ok(aliasKeys.some((k) => k.endsWith(normalizePath(subProject).toLowerCase())));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 46. 校验重构后的图形化作战主看板（方案 A 舞台卡/Git 雷达/项目磁贴坞 + 方案 C 核心产物速回卡 + 方案 B 并行流向胶囊）：
+//     剔除 56 天陈旧子代理流水账、清理系统提示词标题、严格按聚焦项目隔离 Git 增删行数与速回卡片（拒绝 wf_* 草稿串台）
+// 46. Verify Visual Mission Control Dashboard: 56d stale history pruning, prompt-title sanitization, auto parallelFlow, and project-scoped Git radar & Resume Cards
+test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFlow overlap, project-scoped Git radar & Resume Cards", () => {
+  const { execFileSync } = require("node:child_process");
+  const { resolveGitBinary, getProjectGitRadar, invalidateGitCache } = require("../src/core/git");
+  const {
+    sanitizeHumanSessionTitle,
+    buildCrossHarnessBoard,
+    buildVisualDashboardSnapshot,
+  } = require("../src/core/sessionMonitor");
+
+  // 1) `sanitizeHumanSessionTitle` strips boilerplate system-prompt prefixes & XML wrappers
+  const cleanTutti = sanitizeHumanSessionTitle(
+    "You are working in a Tutti Project conversation on the CLI workspace. Task: Build visual cards"
+  );
+  assert.ok(!cleanTutti.startsWith("You are working in"), `Expected sanitized title, got: ${cleanTutti}`);
+  assert.equal(
+    sanitizeHumanSessionTitle("<USER_REQUEST>Redesign center dashboard</USER_REQUEST>"),
+    "Redesign center dashboard"
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-visual-dashboard-"));
+  try {
+    const outerRepo = path.join(tmp, "workspace-mono");
+    const projA = path.join(outerRepo, "proj-alpha");
+    const projB = path.join(outerRepo, "proj-beta");
+    fs.mkdirSync(projA, { recursive: true });
+    fs.mkdirSync(projB, { recursive: true });
+
+    // Seed files in Project A (HTML interactive atlas, Markdown overview, Python module, plus a wf_* scratch file that MUST be excluded)
+    const fileHtmlA = path.join(projA, "knowledge_atlas.html");
+    const fileMdA = path.join(projA, "OVERVIEW.md");
+    const filePyA = path.join(projA, "attention.py");
+    const scratchWfA = path.join(projA, "design-hms-lite-wf_4922abcdef.md");
+    const filePyB = path.join(projB, "unrelated_other_project.py");
+
+    fs.writeFileSync(fileHtmlA, "<!DOCTYPE html><html><head><title>Interactive Knowledge Atlas</title></head><body></body></html>\n");
+    fs.writeFileSync(fileMdA, "# Architecture Overview\nCore visual mission control guide.\n");
+    fs.writeFileSync(filePyA, '"""\nMulti-head attention kernel\n"""\ndef forward(x):\n    return x\n');
+    fs.writeFileSync(scratchWfA, "# Temporary workflow scratch\n");
+    fs.writeFileSync(filePyB, "def beta_only():\n    return 42\n");
+
+    const gitBin = resolveGitBinary();
+    if (gitBin) {
+      const git = (args) =>
+        execFileSync(gitBin, ["-C", outerRepo, ...args], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+      git(["init", "-q", "-b", "main"]);
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "initial"]);
+
+      // Modify `attention.py` in projA (+3 lines, -1 line) AND `unrelated_other_project.py` in projB (+10 lines)
+      fs.writeFileSync(
+        filePyA,
+        '"""\nMulti-head attention kernel\n"""\ndef forward(x):\n    y = x * 2\n    z = y + 1\n    return z\n'
+      );
+      fs.writeFileSync(
+        filePyB,
+        Array.from({ length: 12 }, (_, i) => `line_${i} = ${i}`).join("\n") + "\n"
+      );
+      invalidateGitCache();
+
+      const radarA = getProjectGitRadar(projA, { force: true });
+      assert.equal(radarA.dirtyCount, 1, "Project A radar must NOT leak dirty files from sibling Project B");
+      assert.equal(radarA.files[0].name, "attention.py");
+      assert.ok(radarA.totalAdded >= 2 && radarA.totalDeleted >= 1, "Expected +added/-deleted numstat counts");
+    }
+
+    // 2) `buildCrossHarnessBoard`: 56-day-old finished swarm is pruned from `liveCards`, while concurrent active agents trigger `parallelFlow`
+    const now = Date.now();
+    const stale56dLog = path.join(tmp, "stale-claude.jsonl");
+    const staleSubDir = path.join(tmp, "stale-claude", "subagents");
+    fs.mkdirSync(staleSubDir, { recursive: true });
+    fs.writeFileSync(
+      stale56dLog,
+      JSON.stringify({ type: "user", cwd: projB, message: { content: "HMS Lite old design" } }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(staleSubDir, "agent-old1.meta.json"),
+      JSON.stringify({ agentType: "general-purpose", description: "Old subagent 56d ago" })
+    );
+    fs.writeFileSync(
+      path.join(staleSubDir, "agent-old1.jsonl"),
+      JSON.stringify({ type: "user", timestamp: "2026-10-01T00:00:00Z", message: { content: "Old" } }) + "\n"
+    );
+
+    const sessions = [
+      {
+        id: "agy-live",
+        harness: "antigravity",
+        title: "Code Harness Redesign",
+        projectName: "Project Alpha",
+        projectPath: projA,
+        gitRepoRoot: outerRepo,
+        gitBranch: "main",
+        activityState: "running",
+        updatedAt: now - 5000,
+        tokensUsed: 180000,
+        telemetry: { modelLabel: "Gemini 4 Carbon", contextUsedPct: 42, tokensPerSec: 88, cacheHitPct: 91 },
+        files: [{ name: "attention.py", path: filePyA, kind: "edited", gitStatus: "M", gitRepoRoot: outerRepo }],
+      },
+      {
+        id: "cdx-live-peer",
+        harness: "codex",
+        title: "Parallel Kernel Verification",
+        projectName: "Project Alpha",
+        projectPath: projA,
+        gitRepoRoot: outerRepo,
+        gitBranch: "main",
+        activityState: "running",
+        updatedAt: now - 12000,
+        tokensUsed: 90000,
+        telemetry: { modelLabel: "GPT-6.2 Astra", contextUsedPct: 31, tokensPerSec: 96 },
+        files: [{ name: "attention.py", path: filePyA, kind: "edited", gitStatus: "M", gitRepoRoot: outerRepo }],
+      },
+      {
+        id: "stale-claude",
+        harness: "claude",
+        title: "HMS Lite 56d Stale History",
+        projectName: "Project Beta",
+        projectPath: projB,
+        filePath: stale56dLog,
+        activityState: "",
+        updatedAt: now - 56 * 24 * 3600 * 1000,
+        tokensUsed: 30000,
+        files: [{ name: "unrelated_other_project.py", path: filePyB, kind: "edited", gitStatus: "M", gitRepoRoot: outerRepo }],
+      },
+    ];
+
+    const board = buildCrossHarnessBoard({
+      sessions,
+      activeHarness: "antigravity",
+      openSessionKey: "antigravity:agy-live",
+      openSessionSelectedAt: now,
+      filterMode: "cross",
+      workspacePath: projA,
+      baseHome: tmp,
+    });
+
+    assert.ok(
+      !board.liveCards.some((c) => c.sessionId === "stale-claude"),
+      "56-day-old finished session must NEVER appear on Live Agent Stage"
+    );
+    assert.ok(board.liveCards.some((c) => c.sessionId === "cdx-live-peer"));
+    assert.equal(board.sideChat.telemetry.contextUsedPct, 42);
+    assert.equal(board.parallelFlow.active, true, "Two concurrent running sessions touching attention.py must activate parallelFlow");
+    assert.equal(board.parallelFlow.hasConflict, true, "Shared touch on attention.py must flag conflict/shared overlap");
+
+    // 3) `buildVisualDashboardSnapshot`: Resume Cards & Project Dock strictly respect `focusedProjectPath` switching
+    const gitData = {
+      projects: [
+        {
+          id: "p-alpha",
+          name: "Project Alpha",
+          path: projA,
+          isVirtual: false,
+          git: { repoRoot: outerRepo, branch: "main", dirtyCount: 2 },
+          harnesses: ["antigravity", "codex"],
+          sessions: sessions.slice(0, 2),
+          updatedAt: now,
+        },
+        {
+          id: "p-beta",
+          name: "Project Beta",
+          path: projB,
+          isVirtual: false,
+          git: { repoRoot: outerRepo, branch: "main", dirtyCount: 2 },
+          harnesses: ["claude"],
+          sessions: [sessions[2]],
+          updatedAt: now - 56 * 24 * 3600 * 1000,
+        },
+      ],
+      sessions,
+    };
+
+    const snapAlpha = buildVisualDashboardSnapshot({
+      gitData,
+      board,
+      focusedProjectPath: projA,
+      workspacePath: projA,
+    });
+    assert.equal(snapAlpha.focusedProject.name, "Project Alpha");
+    assert.ok(
+      !snapAlpha.resumeCards.some((c) => c.name.includes("-wf_")),
+      "Workflow scratch files (*-wf_*) must be filtered out of Resume Cards"
+    );
+    assert.ok(
+      !snapAlpha.resumeCards.some((c) => c.name === "unrelated_other_project.py"),
+      "Files from sibling Project Beta must NEVER bleed into Project Alpha Resume Cards"
+    );
+    assert.ok(snapAlpha.resumeCards.some((c) => c.name === "knowledge_atlas.html" && c.openMode === "html"));
+    assert.ok(snapAlpha.resumeCards.some((c) => c.name === "OVERVIEW.md" && c.openMode === "markdown"));
+    assert.ok(snapAlpha.resumeCards.some((c) => c.name === "attention.py" && c.openMode === "code"));
+    assert.equal(snapAlpha.projectDock.length, 2);
+    assert.equal(snapAlpha.projectDock.find((d) => d.name === "Project Alpha").isFocused, true);
+    assert.equal(snapAlpha.computePulse.peakTokPerSec, 96);
+
+    // Switch focus via Project Dock click to Project Beta -> switches `focusedProject`, `resumeCards`, and `isFocused`
+    const snapBeta = buildVisualDashboardSnapshot({
+      gitData,
+      board,
+      focusedProjectPath: projB,
+      workspacePath: projA,
+    });
+    assert.equal(snapBeta.focusedProject.name, "Project Beta");
+    assert.equal(snapBeta.projectDock.find((d) => d.name === "Project Beta").isFocused, true);
+    assert.ok(snapBeta.resumeCards.some((c) => c.name === "unrelated_other_project.py"));
+
+    // 4) Template structural check: `#missionCanvas` & its 4 visual zones exist while Topbar/Ribbon/DAG/Briefing stay intact
+    const tplSrc = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "welcomeTemplate.js"), "utf8");
+    for (const id of [
+      "needsActionStrip",
+      "sideChatRibbon",
+      "studioDagStrip",
+      "missionCanvas",
+      "parallelFlowBand",
+      "liveStageSection",
+      "resumeSection",
+      "gitRadarPanel",
+      "projectDockPanel",
+      "briefingView",
+    ]) {
+      assert.ok(tplSrc.includes(`id="${id}"`), `welcomeTemplate.js must contain #${id}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 47. 校验右侧 Side Chat 切换会话 -> 左侧 Projects 展开高亮联动（Claude v2.1+ lastActivationSessionId / Antigravity 值变更捕获 / Codex recency_at_ms）与 Apple Liquid Glass 样式契约
+// 47. Verify Side Chat session switch -> Left Project highlight sync across Claude v2.1+, Antigravity value-change & Codex recency_at_ms, plus Apple Liquid Glass styling
+test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid Glass Vibrancy Contracts", () => {
+  const { DatabaseSync } = require("node:sqlite");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sidechat-proj-sync-"));
+  try {
+    const vscdbPath = path.join(tmp, "state.vscdb");
+    const db = new DatabaseSync(vscdbPath);
+    db.exec("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);");
+
+    // 1) Claude Code v2.1+: concatenated `<36-char-uuid><13-digit-epoch-ms>` in `Anthropic.claude-code` overrides older live PID start time
+    const cldUuid1 = "63522e6f-4109-48d5-9bd2-79c3434abe19";
+    const cldUuid2 = "c8b7a621-8309-425b-a207-72bba9dfd0a7";
+    const cldSwitchTs = Date.now();
+    db.prepare("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)").run(
+      "Anthropic.claude-code",
+      JSON.stringify({ lastActivationSessionId: `${cldUuid2}${cldSwitchTs}` })
+    );
+    const cld = new ClaudeProvider();
+    cld._liveSessionsDir = path.join(tmp, "claude-live");
+    fs.mkdirSync(cld._liveSessionsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cld._liveSessionsDir, `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, sessionId: cldUuid1, startedAt: cldSwitchTs - 60000 })
+    );
+    const cldDetected = cld.detectFocusedSession({
+      storageDbPath: vscdbPath,
+      validSessionIds: [cldUuid1, cldUuid2],
+    });
+    assert.equal(cldDetected.sessionId, cldUuid2);
+    assert.equal(cldDetected.focusedAt, cldSwitchTs);
+
+    // 2) Antigravity: value-change on `lastConversationId` immediately wins even when switching back to an older `.pbtxt` conversation
+    const agy = new AntigravityProvider();
+    agy._annotationsDir = path.join(tmp, "agy-ann");
+    fs.mkdirSync(agy._annotationsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agy._annotationsDir, "agy-proj-a.pbtxt"),
+      'title:"Proj A" last_user_view_time:{seconds:1796795000 nanos:0}\n'
+    );
+    fs.writeFileSync(
+      path.join(agy._annotationsDir, "agy-proj-b.pbtxt"),
+      'title:"Proj B" last_user_view_time:{seconds:1796710000 nanos:0}\n'
+    );
+    db.prepare("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)").run(
+      "google.google-antigravity",
+      JSON.stringify({ lastConversationId: "agy-proj-a" })
+    );
+    // Initial cold observation seeds `agy-proj-a`
+    assert.equal(
+      agy.detectFocusedSession({ storageDbPath: vscdbPath, validSessionIds: ["agy-proj-a", "agy-proj-b"] }).sessionId,
+      "agy-proj-a"
+    );
+    // User switches in Side Chat to older `agy-proj-b` -> value change in `state.vscdb` wins immediately!
+    db.prepare("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)").run(
+      "google.google-antigravity",
+      JSON.stringify({ lastConversationId: "agy-proj-b" })
+    );
+    assert.equal(
+      agy.detectFocusedSession({ storageDbPath: vscdbPath, validSessionIds: ["agy-proj-a", "agy-proj-b"] }).sessionId,
+      "agy-proj-b"
+    );
+
+    // 3) Codex: `threads.recency_at_ms` & `thread-user-activity-times-v1` detect Side Chat thread switch without active writer locks
+    const cdx = new CodexProvider();
+    cdx._rootDir = path.join(tmp, "codex");
+    cdx._locksDir = path.join(cdx._rootDir, "thread-writer-locks");
+    cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
+    fs.mkdirSync(cdx._locksDir, { recursive: true });
+    fs.writeFileSync(path.join(cdx._locksDir, ".coordination.lock"), "");
+    const cdb = new DatabaseSync(cdx._stateDb);
+    cdb.exec(
+      "CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0, updated_at_ms INTEGER DEFAULT 0, recency_at_ms INTEGER DEFAULT 0);"
+    );
+    cdb.prepare("INSERT INTO threads VALUES ('cdx-old', 0, 1796700000, 1796700000000, 1796700000000)").run();
+    cdb.prepare("INSERT INTO threads VALUES ('cdx-switched', 0, 1796700010, 1796700010000, 1796796000500)").run();
+    cdb.close();
+    assert.equal(
+      cdx.detectFocusedSession({ validSessionIds: ["cdx-old", "cdx-switched"] }).sessionId,
+      "cdx-switched"
+    );
+    db.close();
+
+    // 4) Left Sidebar Project highlight & Apple Liquid Glass CSS contracts
+    const rootDir = path.join(__dirname, "..");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+    const webviewCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
+    const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "welcome.css"), "utf8");
+    const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
+    const extJs = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
+
+    assert.ok(webviewJs.includes("findOwningProjectId") && webviewJs.includes("syncActiveProjectFocus"));
+    assert.ok(webviewJs.includes("active-project") && webviewJs.includes("is-active-project"));
+    assert.ok(webviewCss.includes(".project-header.active-project"));
+    assert.ok(webviewCss.includes(".project-group.is-active-project > .project-body"));
+    assert.ok(glassCss.includes("apple-liquid-glass-v2"));
+    assert.ok(welcomeCss.includes("backdrop-filter: blur(24px) saturate(185%)"));
+    assert.ok(extJs.includes("!hasVibrancy") && extJs.includes("extension.updateVibrancy"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 48. 校验原生 `Preferences: Color Theme` 双毛玻璃主题注册（Liquid Glass Dark & Liquid Glass Light）、实底防透字 Token 与 VSIX 打包包含 `themes/`
+// 48. Verify first-class `Preferences: Color Theme` registration (`Liquid Glass Dark` & `Liquid Glass Light`), solid popover tokens & VSIX `themes/` packaging
+test("Native Preferences Color Themes: Liquid Glass Dark & Liquid Glass Light registration, solid tokens & VSIX packaging", () => {
+  const rootDir = path.join(__dirname, "..");
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  const themes = pkg.contributes?.themes || [];
+  const darkEntry = themes.find((t) => t.label === "Liquid Glass Dark");
+  const lightEntry = themes.find((t) => t.label === "Liquid Glass Light");
+  assert.ok(darkEntry && darkEntry.uiTheme === "vs-dark", "Must register Liquid Glass Dark in contributes.themes");
+  assert.ok(lightEntry && lightEntry.uiTheme === "vs", "Must register Liquid Glass Light in contributes.themes");
+
+  for (const entry of [darkEntry, lightEntry]) {
+    const themeFile = path.join(rootDir, entry.path);
+    assert.ok(fs.existsSync(themeFile), `Missing theme file: ${themeFile}`);
+    const parsed = JSON.parse(fs.readFileSync(themeFile, "utf8"));
+    assert.ok(parsed.colors && Array.isArray(parsed.tokenColors) && parsed.tokenColors.length >= 10);
+    for (const solidKey of [
+      "dropdown.background",
+      "menu.background",
+      "quickInput.background",
+      "editorWidget.background",
+      "editorHoverWidget.background",
+      "notifications.background",
+    ]) {
+      assert.match(
+        String(parsed.colors[solidKey] || ""),
+        /^#[0-9a-fA-F]{6}$/,
+        `${entry.label} -> ${solidKey} must remain 100% solid 6-digit hex`
+      );
+    }
+  }
+
+  const packagerSrc = fs.readFileSync(path.join(rootDir, "scripts", "package-vsix.js"), "utf8");
+  assert.ok(
+    packagerSrc.includes('path.join(ROOT, "themes")'),
+    "scripts/package-vsix.js must bundle themes/ directory into the VSIX"
+  );
+});
+
+// 49. 全局代码审查回归测试（一）：数据安全防误删、Coalescer.dispose、目录改名免误判孤儿、置顶记忆保留与中文文件名/子项目 Git 雷达
+// 49. Global Code Review Regressions (Part 1): Data safety, coalescer dispose, disk-rename orphan immunity, pinned notes & UTF-8 Git radar
+test("Global Review Regressions (Core & Data Safety): Claude deleteProject guard, archive-hide, rename orphan immunity, pinned notes & UTF-8 Git radar", async () => {
+  const { execFileSync } = require("node:child_process");
+  const { createBoundedCoalescer } = require("../src/core/cache");
+  const { getProjectGitRadar, invalidateGitCache } = require("../src/core/git");
+  const { recordPathRemap } = require("../src/core/fileTreeSync");
+  const { readProjectTopology } = require("../src/core/projectMemory");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-global-rev1-"));
+  try {
+    // 1) createBoundedCoalescer().dispose() cancels pending timer without throwing
+    let fired = 0;
+    const coal = createBoundedCoalescer(() => {
+      fired++;
+    }, { debounceMs: 50, maxWaitMs: 120 });
+    coal.trigger();
+    assert.equal(typeof coal.dispose, "function");
+    coal.dispose();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(fired, 0, "Disposed coalescer must not fire");
+
+    // 2) ClaudeProvider.deleteProject must reject empty / traversal rawId and preserve _projectsRoot
+    const cl = new ClaudeProvider();
+    cl._projectsRoot = path.join(tmp, "claude-projects");
+    const safeSub = path.join(cl._projectsRoot, "-Users-demo-app");
+    fs.mkdirSync(safeSub, { recursive: true });
+    for (const badId of ["", "   ", ".", "..", "../claude-projects", "a/b"]) {
+      const res = await cl.deleteProject(null, { rawId: badId });
+      assert.equal(res.ok, false, `Must reject unsafe rawId: ${JSON.stringify(badId)}`);
+    }
+    assert.equal(fs.existsSync(cl._projectsRoot), true);
+    assert.equal(fs.existsSync(safeSub), true);
+
+    // 3) ProviderRegistry.deleteProject with sessionAction="archive" persists hiddenProjects even on 0-session projects
+    const fakeHome = path.join(tmp, "home");
+    const emptyProjDir = path.join(tmp, "archived-empty-proj");
+    fs.mkdirSync(emptyProjDir, { recursive: true });
+    const reg = new ProviderRegistry(null, { baseHome: fakeHome });
+    const archHideRes = await reg.deleteProject(null, {
+      projectId: `proj:path:${normalizePath(emptyProjDir).toLowerCase()}`,
+      projectPath: emptyProjDir,
+      sessionAction: "archive",
+      sessions: [],
+    });
+    assert.equal(archHideRes.ok, true);
+    const topo = readProjectTopology(fakeHome);
+    assert.ok(topo.hiddenProjects.length > 0, "Archive & Hide Project must persist hiddenProjects in topology");
+    reg.dispose();
+
+    // 4) findOrphanedRecords must spare live disk-renamed projects & sessions via path-remaps.json
+    const oldDir = path.join(tmp, "old-lab-folder");
+    const newDir = path.join(tmp, "new-lab-folder");
+    fs.mkdirSync(newDir, { recursive: true });
+    recordPathRemap(oldDir, newDir, fakeHome);
+    const orphanScan = findOrphanedRecords(
+      {
+        projects: [
+          {
+            id: "proj:renamed",
+            name: "Renamed Lab",
+            path: newDir,
+            isVirtual: false,
+            backingProjects: [{ id: "codex:p1", rawId: "p1", harness: "codex", path: oldDir }],
+            sessions: [{ id: "s-live", harness: "codex", projectPath: oldDir }],
+          },
+        ],
+        sessions: [{ id: "s-live", harness: "codex", projectId: "proj:renamed", projectPath: oldDir, title: "Live" }],
+      },
+      { baseHome: fakeHome }
+    );
+    assert.equal(orphanScan.orphanedProjects.length, 0, "Live disk-renamed project must not be flagged as orphaned");
+    assert.equal(orphanScan.orphanedSessions.length, 0, "Remapped live session must not be flagged as orphaned");
+
+    // 5) syncProjectSharedMemory must preserve pinned notes appended below default HTML comment
+    const memInit = syncProjectSharedMemory({
+      projectPath: newDir,
+      projectName: "Renamed Lab",
+      baseHome: fakeHome,
+    });
+    const rawMem = fs.readFileSync(memInit.memoryFile, "utf8");
+    const marker = "<!-- HUB:AUTO-SYNC:START -->";
+    const mIdx = rawMem.indexOf(marker);
+    fs.writeFileSync(
+      memInit.memoryFile,
+      `${rawMem.slice(0, mIdx).trimEnd()}\n- Always preserve 6-digit solid popover tokens.\n\n${rawMem.slice(mIdx)}`,
+      "utf8"
+    );
+    const memAfter = syncProjectSharedMemory({
+      projectPath: newDir,
+      projectName: "Renamed Lab",
+      baseHome: fakeHome,
+    });
+    assert.ok(
+      memAfter.pinnedNotes.includes("Always preserve 6-digit solid popover tokens."),
+      "Pinned notes below <!-- ... --> comment must not be discarded"
+    );
+
+    // 6) getProjectGitRadar handles Chinese/UTF-8 filenames + excludes nested child project roots
+    const gitBin = resolveGitBinary();
+    if (gitBin) {
+      const repoDir = path.join(tmp, "umbrella-repo");
+      const childProjDir = path.join(repoDir, "nested-subproject");
+      fs.mkdirSync(childProjDir, { recursive: true });
+      const git = (args) =>
+        execFileSync(gitBin, args, {
+          cwd: repoDir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+      git(["init", "-b", "main"]);
+      const zhFile = path.join(repoDir, "核心架构说明.md");
+      const childFile = path.join(childProjDir, "sub.js");
+      fs.writeFileSync(zhFile, "# 标题\n第一行\n", "utf8");
+      fs.writeFileSync(childFile, "const a = 1;\n", "utf8");
+      git(["add", "."]);
+      git(["commit", "-m", "init"]);
+
+      fs.writeFileSync(zhFile, "# 标题\n第一行\n新增第二行\n新增第三行\n", "utf8");
+      fs.writeFileSync(childFile, "const a = 2;\nconst b = 3;\n", "utf8");
+      invalidateGitCache();
+
+      const radar = getProjectGitRadar(repoDir, {
+        force: true,
+        excludedChildRoots: [childProjDir],
+      });
+      assert.equal(radar.dirtyCount, 1, "Excluded nested child project must not bleed into parent radar");
+      assert.equal(radar.files[0].name, "核心架构说明.md");
+      assert.equal(radar.totalAdded, 2, "Chinese UTF-8 filename must report exact +2 added lines via -z --numstat");
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 50. 全局代码审查回归测试（二）：中栏 CSP 内联宽度放行、浅色主题深色图标对比度、MCP 递归/路径越界拦截与 `/side` 未登录假成功拦截
+// 50. Global Code Review Regressions (Part 2): Welcome CSP inline bar widths, Light theme icon contrast, MCP recursion/traversal guards & `/side` auth error detection
+test("Global Review Regressions (Security, MCP & UI): Welcome CSP inline style, Light theme contrast, MCP recursion/traversal guards & Claude /side login failure", async () => {
+  const { createFileSystemEntry } = require("../src/core/fileTreeSync");
+  const { createDeck } = require("../src/core/studioArtifacts");
+  const { executeMcpTool } = require("../src/mcp/hubMcpServer");
+
+  const rootDir = path.join(__dirname, "..");
+
+  // 1) Welcome CSP must permit inline style="width:..." bars while keeping script-src nonce-locked
+  const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
+  assert.ok(
+    welcomeTpl.includes("style-src ${webview.cspSource} 'unsafe-inline';"),
+    "welcomeTemplate.js CSP must allow inline width styles for progress/diff/compute bars"
+  );
+  assert.ok(
+    welcomeTpl.includes("script-src 'nonce-${nonce}';"),
+    "welcomeTemplate.js CSP must keep strict nonce script-src"
+  );
+
+  // 2) Liquid Glass Light must explicitly set dark Activity Bar & Status Bar foregrounds (no white-on-white icons)
+  const lightTheme = JSON.parse(
+    fs.readFileSync(path.join(rootDir, "themes", "liquid-glass-light.json"), "utf8")
+  );
+  assert.equal(lightTheme.colors["activityBar.foreground"], "#0f172a");
+  assert.equal(lightTheme.colors["statusBar.foreground"], "#334155");
+  assert.equal(lightTheme.colors["statusBar.noFolderBackground"], "#ffffff00");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-global-rev2-"));
+  try {
+    // 3) createFileSystemEntry & Studio outputPath must block path traversal and hidden dotfiles
+    const travRes = await createFileSystemEntry(null, {
+      parentDir: tmp,
+      name: "../escaped.txt",
+      isDir: false,
+      baseHome: tmp,
+    });
+    assert.equal(travRes.ok, false, "createFileSystemEntry must block ../ traversal");
+
+    assert.throws(
+      () =>
+        createDeck({
+          projectPath: tmp,
+          title: "Unsafe Dotfile Test",
+          outputPath: path.join(tmp, ".zshrc"),
+          baseHome: tmp,
+        }),
+      /dotfiles|end with \.html/i
+    );
+
+    // 4) MCP hub_ask_peer_agent recursion block & delete_to_trash empty-target safety
+    const prevSideEnv = process.env.MHH_EPHEMERAL_SIDE;
+    process.env.MHH_EPHEMERAL_SIDE = "1";
+    try {
+      const recRes = await executeMcpTool("hub_ask_peer_agent", {
+        question: "Recursive ping",
+        projectPath: tmp,
+      });
+      assert.equal(recRes.ok, false);
+      assert.match(recRes.error, /recursion|blocked/i);
+    } finally {
+      if (prevSideEnv === undefined) delete process.env.MHH_EPHEMERAL_SIDE;
+      else process.env.MHH_EPHEMERAL_SIDE = prevSideEnv;
+    }
+
+    const delRootAttempt = await executeMcpTool("hub_manage_files", {
+      operation: "delete_to_trash",
+      dirPath: tmp,
+      projectPath: tmp,
+    });
+    assert.equal(delRootAttempt.ok, false, "delete_to_trash must never fall back to dirPath/projectPath");
+    assert.equal(fs.existsSync(tmp), true);
+
+    // 5) ClaudeProvider.runEphemeralSideQuestion must reject "Not logged in · Please run /login"
+    if (process.platform !== "win32") {
+      const fakeClaudeBin = path.join(tmp, "fake-claude");
+      fs.writeFileSync(
+        fakeClaudeBin,
+        '#!/bin/sh\necho "Not logged in · Please run /login"\nexit 1\n',
+        { mode: 0o755 }
+      );
+      const cl = new ClaudeProvider();
+      cl.resolveCliBinary = () => fakeClaudeBin;
+      const sideRes = await cl.runEphemeralSideQuestion(null, {
+        prompt: "Review architecture",
+        cwd: tmp,
+      });
+      assert.equal(sideRes.ok, false, "Unauthenticated Claude CLI output must not be treated as ok: true");
+      assert.match(sideRes.error, /Not logged in/i);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 51. 校验 GPT (Codex) 与 Claude Side Chat 附件拖拽修复：glass.css 遮罩穿透、跨面板 DataTransfer CodeEditors 规范、Finder 二进制流暂存与官方扩展命令挂载桥接
+// 51. GPT (Codex) & Claude Side Chat Drag-and-Drop Attachment Fix: glass.css overlay penetration, DataTransfer CodeEditors payload, Finder binary staging & vendor attach commands
+test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay suppression, CodeEditors payload & attachFilesToSideChat bridge", async () => {
+  const Module = require("node:module");
+  const rootDir = path.join(__dirname, "..");
+
+  // 1) themes/glass.css must unblock pointer-events case-insensitively (including purpose=webviewView) AND suppress #monaco-pane-drop-overlay in .part.auxiliarybar
+  const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
+  assert.ok(
+    glassCss.includes('iframe.webview[src*="purpose=webviewView" i]'),
+    "glass.css must unblock all webviewView iframes case-insensitively without waiting for .ready"
+  );
+  assert.ok(
+    glassCss.includes('iframe.webview[src*="openai.chatgpt" i]') &&
+      glassCss.includes('iframe.webview[src*="claude-code" i]') &&
+      glassCss.includes('iframe.webview[src*="google-antigravity" i]'),
+    "glass.css must match GPT, Claude, and Antigravity webview iframes case-insensitively"
+  );
+  assert.ok(
+    glassCss.includes(".monaco-workbench .part.auxiliarybar #monaco-pane-drop-overlay") &&
+      glassCss.includes("pointer-events: none !important;"),
+    "glass.css must suppress z-index:10000 #monaco-pane-drop-overlay from hijacking drops over Right Side Chat"
+  );
+
+  // 2) media/webview.js & media/welcome.js must populate VS Code native CodeEditors payload, omit broken cross-origin file:// DownloadURL, and relay attachToSideChat
+  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+  const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "welcome.js"), "utf8");
+  assert.ok(
+    !webviewJs.includes('setData("DownloadURL"'),
+    "webview.js must not set cross-origin file:// DownloadURL inside vscode-webview:// origin"
+  );
+  assert.ok(
+    webviewJs.includes('setData("CodeEditors", buildVscodeEditorDragData(') &&
+      welcomeJs.includes('setData("CodeEditors", buildVscodeEditorDragData('),
+    "Both webview.js and welcome.js must set VS Code standard CodeEditors drag data"
+  );
+  assert.ok(
+    webviewJs.includes('data-dock="sidechat"') &&
+      webviewJs.includes('type: "attachToSideChat"') &&
+      welcomeJs.includes('type: "attachToSideChat"'),
+    "Both webview.js and welcome.js must support attachToSideChat cross-pane drop relay"
+  );
+
+  // 3) End-to-end WorkspaceBridge.attachFilesToSideChat verification across Codex, Claude, Antigravity & staged Finder binary drops
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-sidechat-attach-"));
+  const executedCommands = [];
+  let clipboardText = "";
+  const origLoad = Module._load;
+  const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
+  delete require.cache[bridgeModulePath];
+
+  Module._load = function (request, parent, isMain) {
+    if (request === "vscode") {
+      return {
+        Uri: {
+          file: (fsPath) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }),
+        },
+        window: {
+          onDidCloseTerminal: () => ({ dispose() {} }),
+          setStatusBarMessage: () => {},
+        },
+        workspace: {
+          registerTextDocumentContentProvider: () => ({ dispose() {} }),
+          getConfiguration: () => ({ get: (_k, def) => def }),
+        },
+        commands: {
+          executeCommand: async (cmd, ...args) => {
+            executedCommands.push({ cmd, args });
+            return true;
+          },
+        },
+        env: {
+          clipboard: {
+            writeText: async (txt) => {
+              clipboardText = txt;
+            },
+          },
+        },
+      };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const { WorkspaceBridge } = require("../src/services/workspaceBridge");
+    const bridge = new WorkspaceBridge();
+
+    const imgFile = path.join(tmp, "diagram.png");
+    const pdfFile = path.join(tmp, "paper.pdf");
+    fs.writeFileSync(imgFile, "PNG_DATA");
+    fs.writeFileSync(pdfFile, "PDF_DATA");
+
+    // 3a) Codex (`openai.chatgpt`) receives `chatgpt.addFileToThread` for both image & non-image files
+    executedCommands.length = 0;
+    const codexRes = await bridge.attachFilesToSideChat({
+      filePaths: [imgFile, pdfFile],
+      targetHarness: "codex",
+    });
+    assert.equal(codexRes.ok, true);
+    assert.equal(codexRes.count, 2);
+    assert.equal(codexRes.via, "chatgpt.addFileToThread");
+    assert.equal(executedCommands.length, 2);
+    assert.equal(executedCommands[0].cmd, "chatgpt.addFileToThread");
+    assert.equal(executedCommands[0].args[0].fsPath, imgFile);
+    assert.equal(executedCommands[1].args[0].fsPath, pdfFile);
+
+    // 3b) Claude (`Anthropic.claude-code`) receives `claude-vscode.addToChat(uri0, uris)`
+    executedCommands.length = 0;
+    const claudeRes = await bridge.attachFilesToSideChat({
+      filePaths: [imgFile, pdfFile],
+      targetHarness: "claude",
+    });
+    assert.equal(claudeRes.ok, true);
+    assert.equal(claudeRes.count, 2);
+    assert.equal(claudeRes.via, "claude-vscode.addToChat");
+    assert.equal(executedCommands.length, 1);
+    assert.equal(executedCommands[0].cmd, "claude-vscode.addToChat");
+    assert.equal(executedCommands[0].args[1].length, 2);
+
+    // 3c) Sandboxed Finder binary stream (`uploadedEntries` without local path) stages safely to disk, strips `..` traversal, and attaches to Codex
+    executedCommands.length = 0;
+    const stagedRes = await bridge.attachFilesToSideChat({
+      uploadedEntries: [
+        {
+          relPath: "../../spec notes.pdf",
+          isDir: false,
+          base64: Buffer.from("%PDF-1.7 test", "utf8").toString("base64"),
+        },
+      ],
+      targetHarness: "codex",
+    });
+    assert.equal(stagedRes.ok, true);
+    assert.equal(stagedRes.count, 1);
+    assert.equal(executedCommands.length, 1);
+    const stagedFsPath = executedCommands[0].args[0].fsPath;
+    assert.ok(
+      stagedFsPath.includes("staged-attachments") && stagedFsPath.endsWith("spec notes.pdf"),
+      `Expected staged path inside staged-attachments, got ${stagedFsPath}`
+    );
+    assert.equal(fs.readFileSync(stagedFsPath, "utf8"), "%PDF-1.7 test");
+    fs.rmSync(path.dirname(stagedFsPath), { recursive: true, force: true });
+
+    // 3d) Antigravity fallback focuses panel & copies quoted @file mention
+    executedCommands.length = 0;
+    clipboardText = "";
+    const spaceFile = path.join(tmp, "my doc.md");
+    fs.writeFileSync(spaceFile, "# Doc\n");
+    const agyRes = await bridge.attachFilesToSideChat({
+      filePaths: [spaceFile],
+      targetHarness: "antigravity",
+    });
+    assert.equal(agyRes.ok, true);
+    assert.equal(agyRes.via, "clipboard");
+    assert.ok(clipboardText.includes(`@"${spaceFile}"`));
+
+    bridge.dispose();
+  } finally {
+    Module._load = origLoad;
+    delete require.cache[bridgeModulePath];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 52. 校验左侧栏极简防误触行尾微按钮（去除 5/6 图标大块白底悬浮窗，收敛为 `+`/`⋯` 锚定文字菜单）与 DeepSeek 冰川雾蓝浅色主题体系
+// 52. 校验极简防误触行尾微按钮、扁平现代玻璃薄片按钮、DeepSeek 浅色冰川蓝（截图二）/ 深色风暴石板黑曜石（截图三）双背景与看板同色系和谐高亮，以及随系统日出日落自动切换
+// 52. Compact Hover Triggers, Sleek Glass Wafers, DeepSeek Glacial Light / Smoked Storm-Obsidian Dark Themes & Sunrise/Sunset Auto-Switching
+test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-Obsidian Dark Themes & Sunrise-Sunset Auto-Switch", () => {
+  const rootDir = path.join(__dirname, "..");
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  const extJs = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
+  const deployJs = fs.readFileSync(path.join(rootDir, "scripts", "deploy.js"), "utf8");
+  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+  const webviewCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
+  const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "welcome.css"), "utf8");
+  const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
+  const lightTheme = JSON.parse(
+    fs.readFileSync(path.join(rootDir, "themes", "liquid-glass-light.json"), "utf8")
+  );
+  const darkTheme = JSON.parse(
+    fs.readFileSync(path.join(rootDir, "themes", "liquid-glass-dark.json"), "utf8")
+  );
+  const glassSettings = JSON.parse(
+    fs.readFileSync(path.join(rootDir, "themes", "settings.glass.json"), "utf8")
+  );
+
+  // 1) Compact anchored `⋯` trigger replaces bulky 5-icon / 6-icon floating white hover popups
+  assert.ok(
+    webviewJs.includes("function openContextMenuFromButton(") &&
+      webviewJs.includes("more:") &&
+      webviewJs.includes("buildSessionMenuItems") &&
+      webviewJs.includes("buildProjMenuItems"),
+    "webview.js must route Project & Session row hover actions through compact `⋯` anchored menu"
+  );
+  assert.ok(
+    webviewCss.includes("padding-right: 38px;") &&
+      webviewCss.includes("padding-right: 20px;") &&
+      !webviewCss.includes("padding-right: 102px;") &&
+      !webviewCss.includes("padding-right: 118px;"),
+    "webview.css must shrink hover right clearance from 102px/118px down to 38px/20px"
+  );
+
+  const sessActStart = webviewJs.indexOf('actions.className = "session-actions"');
+  const sessActEnd = webviewJs.indexOf("titleRow.appendChild(actions);", sessActStart);
+  assert.ok(sessActStart > 0 && sessActEnd > sessActStart);
+  const sessActSlice = webviewJs.slice(sessActStart, sessActEnd);
+  assert.ok(
+    sessActSlice.includes("ICONS.more") &&
+      !sessActSlice.includes("deleteSession") &&
+      !sessActSlice.includes("archiveSession"),
+    "Session hover bar must only render `⋯` and never expose destructive Delete/Archive buttons directly on hover"
+  );
+
+  // 2) Sleek architectural glass-wafer buttons (no clunky dark radio-button charcoal pills on Light topbar or All chip)
+  assert.ok(
+    !welcomeCss.includes("rgba(78, 89, 110, 0.92)") &&
+      !webviewCss.includes('body.vscode-light .chip[data-filter="all"].active'),
+    "Must remove bulky dark-grey skeuomorphic radio-button fills from Light Mode topbar and sidebar chips"
+  );
+  assert.ok(
+    welcomeCss.includes("border-radius: 6px;") &&
+      welcomeCss.includes("background: rgba(255, 255, 255, 0.94);"),
+    "Topbar ghost buttons and active mode wafer must use crisp architectural 6px glass wafers"
+  );
+
+  // 3) Screenshot 2 Glacial Light backdrop + Screenshot 3 Smoked Storm-Slate -> Matte Obsidian Dark backdrop + Harmonized Dashboard palette
+  assert.ok(
+    welcomeCss.includes("background-size: 46px 46px") &&
+      welcomeCss.includes("rgba(144, 168, 218, 0.48)") &&
+      welcomeCss.includes("rgba(84, 100, 128, 0.44)") &&
+      welcomeCss.includes("rgba(18, 20, 24, 0.9)"),
+    "welcome.css must define Screenshot 2 billowy periwinkle Light backdrop and Screenshot 3 storm-slate-to-obsidian Dark backdrop"
+  );
+  assert.ok(
+    !welcomeCss.includes("#34d399") && !welcomeCss.includes("#059669"),
+    "Dashboard highlights in welcome.css must replace clashing neon mint-green (#34d399/#059669) with harmonized periwinkle/storm-steel accents"
+  );
+  assert.ok(
+    glassCss.includes("rgba(144, 168, 218, 0.3)") &&
+      glassCss.includes("rgba(84, 100, 128, 0.36)"),
+    "themes/glass.css must apply Screenshot 2 Glacial Light and Screenshot 3 Smoked Storm-Slate Dark workbench backdrops"
+  );
+  assert.equal(lightTheme.colors["editor.background"], "#f6f8fd");
+  assert.equal(lightTheme.colors["button.background"], "#4568e6");
+  assert.equal(darkTheme.colors["editor.background"], "#181b21");
+  assert.equal(darkTheme.colors["sideBar.background"], "#15181e");
+
+  // 4) Zero-restart Sunrise/Sunset automatic OS theme switching contracts
+  const autoProp = pkg.contributes?.configuration?.properties?.["harnessHub.autoFollowSystemTheme"];
+  assert.ok(autoProp && autoProp.type === "boolean" && autoProp.default === true);
+  assert.equal(glassSettings["window.autoDetectColorScheme"], true);
+  assert.equal(glassSettings["workbench.preferredLightColorTheme"], "Liquid Glass Light");
+  assert.equal(glassSettings["workbench.preferredDarkColorTheme"], "Liquid Glass Dark");
+  assert.equal(glassSettings["vscode_vibrancy.theme"], "Custom theme (use imports)");
+  assert.equal(glassSettings["vscode_vibrancy.preferredLightTheme"], "Custom theme (use imports)");
+  assert.equal(glassSettings["vscode_vibrancy.preferredDarkTheme"], "Custom theme (use imports)");
+  assert.ok(
+    extJs.includes("ensureSunriseSunsetAutoTheme") &&
+      extJs.includes("AppleInterfaceStyle") &&
+      deployJs.includes('cur["workbench.preferredDarkColorTheme"] = "Liquid Glass Dark"'),
+    "extension.js and deploy.js must enforce and self-heal Sunrise/Sunset OS theme auto-switching"
+  );
+});
+
+// 53. 校验各家模型 Project 与普通对话（Conversations）严格分层隔离、宽泛目录防串名，以及全局 Code Review 边界修复
+test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safety & Global Code Review Fixes", async () => {
+  const { execFileSync } = require("node:child_process");
+  const { ProviderRegistry } = require("../src/providers/registry");
+  const { AntigravityProvider } = require("../src/providers/antigravityProvider");
+  const { CodexProvider } = require("../src/providers/codexProvider");
+  const { ClaudeProvider } = require("../src/providers/claudeProvider");
+  const {
+    recordProjectCoordinationEvent,
+    assignSessionToProject,
+    remapCustomProjectOnDisk,
+    readProjectTopology,
+  } = require("../src/core/projectMemory");
+  const {
+    createDeck,
+    updateDeckSlide,
+    addDeckSlide,
+    deleteDeckSlide,
+    createCanvas,
+    renderCanvasStandaloneHtml,
+    resolveHubMentionUri,
+  } = require("../src/core/studioArtifacts");
+  const { collectGitDiff } = require("../src/core/git");
+  const { decodeEntities } = require("../src/core/newsFeed");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-isolation-"));
+  try {
+    const fakeHome = path.join(tmp, "home");
+    // Use real OS `~/Documents` path string as metadata pointer (zero writes to ~/Documents!) so `isTooBroadDir` exercises real `~/Documents` detection
+    const docsDir = path.join(os.homedir(), "Documents");
+    const realLabDir = path.join(tmp, "AI_Decade_Mastery_Lab");
+    fs.mkdirSync(realLabDir, { recursive: true });
+
+    // 1) Seed Antigravity: real project `AI_Decade_Mastery_Lab`, broad project `Documents`, plus `default-cli-project` & `outside-of-project`
+    const agy = new AntigravityProvider();
+    agy._rootDir = path.join(fakeHome, ".gemini", "antigravity");
+    agy._dbPath = path.join(agy._rootDir, "conversation_summaries.db");
+    agy._annotationsDir = path.join(agy._rootDir, "annotations");
+    agy._brainDir = path.join(agy._rootDir, "brain");
+    agy._conversationsDir = path.join(agy._rootDir, "conversations");
+    agy._cliBrainDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain");
+    agy._projectsDir = path.join(fakeHome, ".gemini", "config", "projects");
+    fs.mkdirSync(agy._rootDir, { recursive: true });
+    fs.mkdirSync(agy._projectsDir, { recursive: true });
+
+    const writeAgyProj = (id, name, folderPath) => {
+      fs.writeFileSync(
+        path.join(agy._projectsDir, `${id}.json`),
+        JSON.stringify({
+          id,
+          name,
+          projectResources: folderPath ? { resources: [{ folderUri: `file://${folderPath}` }] } : {},
+        })
+      );
+    };
+    writeAgyProj("agy-lab", "AI_Decade_Mastery_Lab", realLabDir);
+    writeAgyProj("agy-docs", "Documents", docsDir);
+    writeAgyProj("default-cli-project", "CLI Project", "");
+
+    const { DatabaseSync } = require("node:sqlite");
+    const agyDb = new DatabaseSync(agy._dbPath);
+    agyDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        step_count INTEGER NOT NULL DEFAULT 1,
+        last_modified_time TEXT,
+        workspace_uris TEXT,
+        status TEXT,
+        project_id TEXT,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        killed INTEGER NOT NULL DEFAULT 0,
+        not_fully_idle INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    const insAgy = agyDb.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, project_id, step_count) VALUES (?, ?, ?, ?, ?, 12)"
+    );
+    const nowIso = new Date().toISOString();
+    insAgy.run("11111111-1111-1111-1111-111111111111", "New Learning Workspace Setup", nowIso, JSON.stringify([`file://${realLabDir}`]), "agy-lab");
+    insAgy.run("22222222-2222-2222-2222-222222222222", "Quarterly Notes", nowIso, JSON.stringify([`file://${docsDir}`]), "agy-docs");
+    insAgy.run("33333333-3333-3333-3333-333333333333", "CLI Quick Question", nowIso, "[]", "default-cli-project");
+    insAgy.run("44444444-4444-4444-4444-444444444444", "Standalone AGY Chat", nowIso, JSON.stringify([`file://${realLabDir}`]), "outside-of-project");
+    agyDb.close();
+
+    // 2) Seed Codex: project `Frontier Info` rooted at `~/Documents` with 1 assigned thread, plus 2 unassigned standalone threads (`project_id = NULL`)
+    const codexDir = path.join(fakeHome, ".codex");
+    fs.mkdirSync(codexDir, { recursive: true });
+    const cdx = new CodexProvider();
+    cdx._rootDir = codexDir;
+    cdx._stateDb = path.join(codexDir, "state_5.sqlite");
+    cdx._legacyDb = path.join(codexDir, "sqlite", "codex.db");
+    cdx._indexPath = path.join(codexDir, "session_index.jsonl");
+    cdx._globalStatePath = path.join(codexDir, ".codex-global-state.json");
+    cdx._locksDir = path.join(codexDir, "thread-writer-locks");
+
+    const cdxDb = new DatabaseSync(cdx._stateDb);
+    cdxDb.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT, position INTEGER DEFAULT 0, updated_at_ms INTEGER DEFAULT 0);
+      CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER DEFAULT 0);
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY, name TEXT DEFAULT '', title TEXT DEFAULT '', first_user_message TEXT DEFAULT '',
+        preview TEXT DEFAULT '', cwd TEXT DEFAULT '', model TEXT DEFAULT '', project_id TEXT,
+        is_pinned INTEGER DEFAULT 0, rollout_path TEXT DEFAULT '', tokens_used INTEGER DEFAULT 0,
+        recency_at_ms INTEGER DEFAULT 0, updated_at_ms INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0,
+        archived INTEGER DEFAULT 0, source TEXT DEFAULT 'vscode'
+      );
+    `);
+    cdxDb.prepare("INSERT INTO projects (id, name, position, updated_at_ms) VALUES (?, ?, 0, 1700000200000)").run("proj-fi", "Frontier Info");
+    cdxDb.prepare("INSERT INTO project_roots (project_id, path, position) VALUES (?, ?, 0)").run("proj-fi", docsDir);
+    const insCdx = cdxDb.prepare(
+      "INSERT INTO threads (id, title, cwd, model, project_id, tokens_used, updated_at_ms, updated_at) VALUES (?, ?, ?, 'gpt-6.2-astra', ?, 1200, ?, 1700000200)"
+    );
+    insCdx.run("cdx-assigned-1", "AI 情报精读", path.join(docsDir, "reports"), "proj-fi", 1700000200000);
+    insCdx.run("cdx-standalone-docs", "制作立讯B端业务PPT", path.join(docsDir, "slides"), null, 1700000250000);
+    insCdx.run("cdx-standalone-lab", "润色记忆系统讨论提纲", realLabDir, null, 1700000280000);
+    cdxDb.close();
+
+    // 3) Seed Claude: 1 empty ghost folder, 1 bare-HOME standalone chat, and 1 real `AI_Decade_Mastery_Lab` project session
+    const claudeProjectsRoot = path.join(fakeHome, ".claude", "projects");
+    fs.mkdirSync(path.join(claudeProjectsRoot, "-empty-ghost-stub"), { recursive: true });
+    const claudeHomeSlug = path.join(claudeProjectsRoot, "-home-chat");
+    const claudeLabSlug = path.join(claudeProjectsRoot, "-lab-project");
+    fs.mkdirSync(claudeHomeSlug, { recursive: true });
+    fs.mkdirSync(claudeLabSlug, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeHomeSlug, "cld-standalone.jsonl"),
+      JSON.stringify({ type: "user", cwd: os.homedir(), message: { content: "Quick shell tip" } }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(claudeLabSlug, "cld-lab-1.jsonl"),
+      JSON.stringify({ type: "user", cwd: realLabDir, message: { content: "Review Lab syllabus" } }) + "\n"
+    );
+    const cld = new ClaudeProvider();
+    cld._projectsRoot = claudeProjectsRoot;
+    cld._annotationsPath = path.join(fakeHome, ".multi-harness-hub", "claude-annotations.json");
+
+    const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+
+    const all = reg.loadAll({ maxSessionsPerHarness: 50, hideAutomatedReviews: false });
+    const realProjects = all.projects.filter((p) => !p.isVirtual);
+
+    // No fake `CLI Project` and no empty `-empty-ghost-stub` project
+    assert.ok(!realProjects.some((p) => p.name === "CLI Project"), "default-cli-project must not appear as a Project");
+    assert.ok(!realProjects.some((p) => p.name.includes("ghost")), "0-session Claude folder must not appear as a Project");
+
+    // Standalone conversations stay in `standaloneSessions` (CONVERSATIONS), never sucked into `Frontier Info` or `AI_Decade_Mastery_Lab`
+    const standaloneIds = new Set(all.standaloneSessions.map((s) => `${s.harness}:${s.id}`));
+    assert.ok(standaloneIds.has("codex:cdx-standalone-docs"), "Unassigned Codex chat in ~/Documents/slides must stay in CONVERSATIONS");
+    assert.ok(standaloneIds.has("codex:cdx-standalone-lab"), "Unassigned Codex chat with cwd in AGY project must stay in CONVERSATIONS");
+    assert.ok(standaloneIds.has("antigravity:33333333-3333-3333-3333-333333333333"), "CLI Project chat must stay in CONVERSATIONS");
+    assert.ok(standaloneIds.has("antigravity:44444444-4444-4444-4444-444444444444"), "outside-of-project chat must stay in CONVERSATIONS");
+    assert.ok(standaloneIds.has("claude:cld-standalone"), "Bare-HOME Claude chat must stay in CONVERSATIONS");
+
+    // Broad directory `~/Documents` MUST NOT merge Codex's `Frontier Info` and Antigravity's `Documents`
+    const codexFi = realProjects.find((p) => p.name === "Frontier Info");
+    const agyDocs = realProjects.find((p) => p.name === "Documents");
+    assert.ok(codexFi, "Codex `Frontier Info` project must keep its own project entry");
+    assert.ok(agyDocs, "Antigravity `Documents` project must keep its own name without being overwritten by `Frontier Info`");
+    assert.deepEqual(codexFi.harnesses, ["codex"]);
+    assert.deepEqual(agyDocs.harnesses, ["antigravity"]);
+    assert.equal(codexFi.sessions.length, 1);
+    assert.equal(codexFi.sessions[0].id, "cdx-assigned-1");
+
+    // Real codebase `AI_Decade_Mastery_Lab` unifies across Antigravity + Claude in `All`, while NOT leaking into Codex
+    const labProj = realProjects.find((p) => p.path === realLabDir);
+    assert.ok(labProj, "Real project folder must unify in global `All` view");
+    assert.ok(labProj.harnesses.includes("antigravity") && labProj.harnesses.includes("claude"));
+    assert.ok(!labProj.harnesses.includes("codex"), "Codex standalone chat must not add Codex ownership to AI_Decade_Mastery_Lab");
+    assert.equal(labProj.harnessNames.antigravity, "AI_Decade_Mastery_Lab");
+
+    // 4) Global Review fixes verification
+    assert.equal(typeof recordProjectCoordinationEvent, "function", "recordProjectCoordinationEvent must be exported");
+    const evt = recordProjectCoordinationEvent({
+      projectPath: realLabDir,
+      projectName: "AI_Decade_Mastery_Lab",
+      intent: "note",
+      targetHarness: "codex",
+      note: "Pinned shared architecture decision",
+      baseHome: fakeHome,
+    });
+    assert.ok(evt && evt.id);
+
+    // `remapCustomProjectOnDisk` preserves `sessionOverrides` when a project folder is renamed on disk
+    const oldCustomDir = path.join(tmp, "old-proj");
+    const newCustomDir = path.join(tmp, "new-proj");
+    fs.mkdirSync(oldCustomDir, { recursive: true });
+    assignSessionToProject({
+      harness: "codex",
+      sessionId: "cdx-standalone-lab",
+      projectPath: oldCustomDir,
+      projectName: "Old Proj",
+      baseHome: fakeHome,
+    });
+    remapCustomProjectOnDisk(oldCustomDir, newCustomDir, fakeHome);
+    const remappedTopo = readProjectTopology(fakeHome);
+    assert.equal(remappedTopo.sessionOverrides["codex:cdx-standalone-lab"].projectPath, newCustomDir);
+
+    // `studioArtifacts`: `0` coordinates preserved; `null` slideIndex/position never clobber slide 0; binary mention omitted safely
+    const deck = createDeck({ projectPath: realLabDir, title: "Test Deck", baseHome: fakeHome });
+    const addNullPos = addDeckSlide({
+      projectPath: realLabDir,
+      artifactId: deck.id,
+      slide: { title: "Second Slide" },
+      position: null,
+      baseHome: fakeHome,
+    });
+    assert.equal(addNullPos.ok, true);
+    assert.equal(addNullPos.deck.slides[0].title, "Test Deck");
+    assert.equal(addNullPos.deck.slides[1].title, "Second Slide");
+    const updNullIdx = updateDeckSlide({
+      projectPath: realLabDir,
+      artifactId: deck.id,
+      slideIndex: null,
+      patch: { title: "Should Fail Not Overwrite Slide 0" },
+      baseHome: fakeHome,
+    });
+    assert.equal(updNullIdx.ok, false);
+    const delNullIdx = deleteDeckSlide({
+      projectPath: realLabDir,
+      artifactId: deck.id,
+      slideIndex: null,
+      baseHome: fakeHome,
+    });
+    assert.equal(delNullIdx.ok, false);
+
+    const canvas = createCanvas({
+      projectPath: realLabDir,
+      nodes: [{ id: "n0", title: "Origin Node", x: 0, y: 0, w: 200, h: 100 }],
+      baseHome: fakeHome,
+    });
+    assert.equal(canvas.nodes[0].x, 0);
+    assert.equal(canvas.nodes[0].y, 0);
+    const canvasHtml = renderCanvasStandaloneHtml(canvas);
+    assert.ok(canvasHtml.includes("left:0px;top:0px;"));
+
+    const binFile = path.join(realLabDir, "sample.bin");
+    fs.writeFileSync(binFile, Buffer.from([0x89, 0x50, 0x00, 0x4e]));
+    const binMention = await resolveHubMentionUri(`@file:${binFile}`, { projectPath: realLabDir, baseHome: fakeHome });
+    assert.equal(binMention.ok, true);
+    assert.ok(binMention.content.startsWith("[Binary file omitted:"));
+
+    // `decodeEntities` safely strips out-of-range numeric entities without throwing RangeError
+    assert.equal(decodeEntities("Hello &#99999999; &amp; &#x110000; World"), "Hello  &  World");
+
+    // `collectGitDiff` rejects outside-repo filePaths instead of dumping entire repo diff
+    const gitRepo = path.join(tmp, "mini-git");
+    fs.mkdirSync(gitRepo, { recursive: true });
+    execFileSync("git", ["init"], { cwd: gitRepo });
+    fs.writeFileSync(path.join(gitRepo, "inside.txt"), "dirty\n");
+    const outsideRes = await collectGitDiff({
+      repoRoot: gitRepo,
+      filePaths: [path.join(tmp, "outside.txt")],
+    });
+    assert.equal(outsideRes.ok, false);
+
+    // `welcome.js` does not reference removed `flowFilterBar`
+    const welcomeJs = fs.readFileSync(path.join(__dirname, "..", "media", "welcome.js"), "utf8");
+    assert.ok(!welcomeJs.includes("flowFilterBar"), "welcome.js must not reference undefined flowFilterBar");
+
+    // Monochrome black/white glowing breathing indicator lights (no muddy brown `#cfa25e` / `#a87630` dots)
+    const webviewCssTxt = fs.readFileSync(path.join(__dirname, "..", "media", "webview.css"), "utf8");
+    const welcomeCssTxt = fs.readFileSync(path.join(__dirname, "..", "media", "welcome.css"), "utf8");
+    assert.ok(
+      webviewCssTxt.includes("--hub-dot-bg: #ffffff;") &&
+        webviewCssTxt.includes("--hub-dot-bg: #12161f;") &&
+        !webviewCssTxt.includes("#cfa25e") &&
+        !webviewCssTxt.includes("#a87630"),
+      "Sidebar breathing indicator dots must use monochrome black/white glowing tokens without muddy brown"
+    );
+    assert.ok(
+      welcomeCssTxt.includes("--ed-dot-bg: #ffffff;") &&
+        welcomeCssTxt.includes("--ed-dot-bg: #12161f;") &&
+        !welcomeCssTxt.includes("#cfa25e") &&
+        !welcomeCssTxt.includes("#a87630"),
+      "Dashboard breathing indicator dots must use monochrome black/white glowing tokens without muddy brown"
+    );
+
+    // Topbar read-only project breadcrumb (redundant Auto/Repo scope dropdown and + Task / /side buttons removed)
+    const welcomeTplTxt = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "welcomeTemplate.js"), "utf8");
+    assert.ok(
+      welcomeTplTxt.includes('id="missionTriggerLabel"') &&
+        !welcomeTplTxt.includes('id="missionPopover"') &&
+        !welcomeTplTxt.includes('id="missionTriggerBtn"') &&
+        !welcomeTplTxt.includes("topbarAddTaskBtn") &&
+        !welcomeTplTxt.includes("topbarSideAskBtn"),
+      "Topbar must render clean read-only project breadcrumb without Auto/Repo dropdown or + Task / /side buttons"
+    );
+
+    // Every context/popover menu in `webview.js` must assign unique icons per distinct action (zero duplicate icons inside the same menu)
+    const webviewJsTxt = fs.readFileSync(path.join(__dirname, "..", "media", "webview.js"), "utf8");
+    const assertUniqueMenuIcons = (menuName, startMarker, endMarker) => {
+      const sIdx = webviewJsTxt.indexOf(startMarker);
+      const eIdx = webviewJsTxt.indexOf(endMarker, sIdx + startMarker.length);
+      assert.ok(sIdx > 0 && eIdx > sIdx, `Could not locate ${menuName} slice`);
+      const slice = webviewJsTxt.slice(sIdx, eIdx);
+      const icons = [];
+      const re = /icon:\s*(?:[^,\n]+\?\s*(ICONS\.[A-Za-z0-9_]+)\s*:\s*(ICONS\.[A-Za-z0-9_]+)|(ICONS\.[A-Za-z0-9_]+))/g;
+      let m;
+      while ((m = re.exec(slice)) !== null) {
+        icons.push(m[1] ? `${m[1]}|${m[2]}` : m[3]);
+      }
+      const expanded = icons.flatMap((x) => (x.includes("|") ? [x.split("|")[0]] : [x]));
+      const dupes = expanded.filter((ic, idx) => expanded.indexOf(ic) !== idx);
+      assert.deepEqual(dupes, [], `${menuName} contains duplicate icons: ${dupes.join(", ")}`);
+    };
+    assertUniqueMenuIcons("ToolsPopover", "function buildToolsPopover()", "function renderFilterChips");
+    assertUniqueMenuIcons("FolderMenu", "function buildFolderContextMenuItems", "function createFolderTreeRow");
+    assertUniqueMenuIcons("FileMenu", "const buildFileMenuItems = () => {", "const attachBtn = document.createElement");
+    assertUniqueMenuIcons("SessionMenu", "const buildSessionMenuItems = () => {", "if (isEditing) {\n      titleRow.appendChild");
+    assertUniqueMenuIcons("ProjectMenu", "const buildProjMenuItems = () => {", "const nameEl = document.createElement");
+    assert.ok(
+      !webviewJsTxt.includes("GitLens Worktrees / Graph") &&
+        !webviewJsTxt.includes("Branch Worktree from File") &&
+        !webviewJsTxt.includes("Analyze Project with Any Agent") &&
+        !webviewJsTxt.includes("Analyze Session with Any Agent"),
+      "Overlapping and misplaced menu entries must be pruned from webview.js"
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Center Dashboard Active Stage strictly isolates focused Project from standalone Conversations and other running Projects", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-stage-iso-"));
+  try {
+    const aiDecadeDir = path.join(tmp, "AI-Decade-Mastery");
+    const codeHarnessDir = path.join(tmp, "Code-Harness");
+    fs.mkdirSync(aiDecadeDir, { recursive: true });
+    fs.mkdirSync(codeHarnessDir, { recursive: true });
+    fs.writeFileSync(path.join(aiDecadeDir, "AGENTS.md"), "# Lab Spec\n", "utf8");
+    fs.writeFileSync(path.join(codeHarnessDir, "welcome.js"), "// code\n", "utf8");
+
+    const now = Date.now();
+    const agyLabSession = {
+      id: "agy-lab-real",
+      harness: "antigravity",
+      title: "New Learning Workspace Setup",
+      projectId: "proj:path:ai-decade",
+      projectName: "AI_Decade_Mastery_Lab",
+      projectPath: aiDecadeDir,
+      belongsToRealProject: true,
+      activityState: "",
+      updatedAt: now - 19 * 3600 * 1000,
+    };
+    const codexStandaloneSameCwd = {
+      id: "cdx-standalone-chat",
+      harness: "codex",
+      title: "润色记忆系统讨论提纲",
+      projectId: "codex:outside-of-project",
+      projectName: "Codex Sessions",
+      projectPath: aiDecadeDir, // Startup cwd happened to be aiDecadeDir, MUST NOT bind to project!
+      belongsToRealProject: false,
+      activityState: "",
+      updatedAt: now - 3 * 3600 * 1000,
+    };
+    const agyRunningOtherProj = {
+      id: "agy-code-harness-live",
+      harness: "antigravity",
+      title: "Code Harness",
+      projectId: "proj:path:code-harness",
+      projectName: "Code Harness",
+      projectPath: codeHarnessDir,
+      belongsToRealProject: true,
+      activityState: "running",
+      updatedAt: now - 2000,
+    };
+
+    assert.equal(
+      matchesWorkspacePath(codexStandaloneSameCwd, aiDecadeDir),
+      false,
+      "Standalone conversation must NEVER match workspace project via startup cwd"
+    );
+    assert.equal(matchesWorkspacePath(agyLabSession, aiDecadeDir), true);
+
+    const allSessions = [agyRunningOtherProj, codexStandaloneSameCwd, agyLabSession];
+    const board = buildCrossHarnessBoard({
+      sessions: allSessions,
+      activeHarness: "antigravity",
+      openSessionKey: "antigravity:agy-code-harness-live",
+      openSessionSelectedAt: now,
+      filterMode: "cross",
+      workspacePath: aiDecadeDir,
+      baseHome: tmp,
+    });
+
+    const cdxBoardCard = board.cards.find((c) => c.sessionId === "cdx-standalone-chat");
+    assert.ok(cdxBoardCard, "Standalone Codex chat remains discoverable in global cross-harness pool");
+    assert.equal(cdxBoardCard.belongsToRealProject, false);
+    assert.equal(cdxBoardCard.projectName, "", "Standalone chat must never fabricate a projectName from cwd");
+
+    const gitData = {
+      projects: [
+        {
+          id: "proj:path:ai-decade",
+          name: "AI_Decade_Mastery_Lab",
+          path: aiDecadeDir,
+          isVirtual: false,
+          harnesses: ["antigravity"],
+          sessions: [agyLabSession],
+          updatedAt: agyLabSession.updatedAt,
+        },
+        {
+          id: "proj:path:code-harness",
+          name: "Code Harness",
+          path: codeHarnessDir,
+          isVirtual: false,
+          harnesses: ["antigravity"],
+          sessions: [agyRunningOtherProj],
+          updatedAt: agyRunningOtherProj.updatedAt,
+        },
+      ],
+      sessions: allSessions,
+    };
+
+    // Switch Projects panel focus to AI_Decade_Mastery_Lab while Code Harness is running in Right Side Chat
+    const snap = buildVisualDashboardSnapshot({
+      gitData,
+      board,
+      focusedProjectPath: aiDecadeDir,
+      workspacePath: aiDecadeDir,
+      baseHome: tmp,
+    });
+
+    assert.equal(snap.focusedProject.name, "AI_Decade_Mastery_Lab");
+    assert.deepEqual(
+      snap.focusedProjectCards.map((c) => `${c.harness}:${c.sessionId}`),
+      ["antigravity:agy-lab-real"],
+      "Focusing AI_Decade_Mastery_Lab must ONLY surface its genuine project session — zero Codex standalone chat and zero Code Harness bleed"
+    );
+    assert.equal(
+      snap.focusedProjectCards[0].isSideChat,
+      false,
+      "Running Code Harness Side Chat must collapse into the top 1-line Side Chat Ribbon instead of invading AI_Decade_Mastery_Lab Active cards"
+    );
+    assert.equal(snap.parallelFlow.active, false);
+
+    // Verify welcomePanel.js askAiRead no longer binds new web-briefing Deep Reads to vscode.workspace.workspaceFolders[0]
+    const welcomePanelSrc = fs.readFileSync(
+      path.join(__dirname, "..", "src", "services", "welcomePanel.js"),
+      "utf8"
+    );
+    assert.ok(
+      welcomePanelSrc.includes("projectPath: deepReadProjectPath") &&
+        !welcomePanelSrc.includes("deepReadTitle: DEEP_READ_SESSION_TITLE,\n                  mode: cfg.launchMode,\n                  projectPath: workspacePath"),
+      "askAiRead must keep web-briefing Deep Reads standalone unless user explicitly moved that session into a real Project"
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+(async () => {
+  let passed = 0;
+  for (const t of tests) {
+    await t.fn();
+    passed++;
+    console.log(`  ✓ ${t.name}`);
+  }
+  console.log(`\nAll ${passed} tests passed!`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

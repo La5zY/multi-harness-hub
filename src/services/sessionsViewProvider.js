@@ -1,0 +1,1748 @@
+/**
+ * 左侧 Agent Sessions 侧边栏控制器
+ * 负责连接左侧会话/项目树 Webview、模型注册表（ProviderRegistry）与工作区桥接服务（WorkspaceBridge）。
+ */
+"use strict";
+
+const vscode = require("vscode");
+const fs = require("node:fs");
+const path = require("node:path");
+const { listDirectoryEntries, statToken, createBoundedCoalescer } = require("../core/cache");
+const { buildWebviewHtml } = require("../ui/webviewTemplate");
+const {
+  CODE_REVIEW_SESSION_TITLE,
+  summarizeTokenTelemetry,
+  findOrphanedRecords,
+} = require("../core/types");
+const {
+  findGitRoot,
+  enrichHubDataWithGit,
+  enrichDirEntriesWithGit,
+  collectGitDiff,
+  invalidateGitCache,
+} = require("../core/git");
+const {
+  invalidateRelocationScanCache,
+  isBroadUserDirectory,
+  detachSessionFile,
+  getRevealInOsLabel,
+  revealInFinder,
+  renameFileSystemEntry,
+  createFileSystemEntry,
+  deleteFileSystemEntry,
+  transferFileSystemEntries,
+  writeUploadedDropEntries,
+} = require("../core/fileTreeSync");
+const {
+  readHubConfig,
+  createPersistentSessionCoordinator,
+  resolveEffectiveWorkspaceStateDb,
+} = require("./workspaceBridge");
+
+class SessionsViewProvider {
+  constructor(
+    extensionUri,
+    registry,
+    bridge,
+    getActiveHarness = null,
+    codeReviewStore = null,
+    seenStore = null,
+    sideChatHud = null
+  ) {
+    this._extensionUri = extensionUri;
+    this._registry = registry;
+    this._bridge = bridge;
+    this._getActiveHarness = getActiveHarness;
+    this._seenStore = seenStore;
+    this._sideChatHud = sideChatHud;
+
+    this._view = null;
+    this._activeHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
+    this._currentOpenSessionKey = "";
+    this._lastSessionSelectAt = 0;
+    this._lastSessionSelectHarness = "";
+    this._lastObservedSideChatFocus = { key: "", focusedAt: 0 };
+    this._lastUnmatchedFocusProbeKey = "";
+    this._storageDbPath = "";
+    this._globalStorageDbPath = "";
+    this._pollTickCount = 0;
+    this._onSessionFocusChanged = null;
+    this._onAskSideQuestion = null;
+    this._clientExpandedDirs = new Set();
+    this._watchedDiskRoots = new Map();
+    this._viewDisposables = [];
+    this._diskCoalescer = createBoundedCoalescer(() => this.onExternalFsMutated(), {
+      debounceMs: 120,
+      maxWaitMs: 320,
+    });
+    this._lastSwitchAt = 0;
+    this._refreshTimer = null;
+    this._pollTimer = null;
+    this._hasPushedOnce = false;
+    this._hasLiveRunning = false;
+    this._lastFingerprint = "";
+    this._lastPayloadJson = "";
+    this._reviewCoord = createPersistentSessionCoordinator(codeReviewStore, CODE_REVIEW_SESSION_TITLE);
+  }
+
+  setStoragePaths({ storageDbPath = "", globalStorageDbPath = "" } = {}) {
+    this._storageDbPath = storageDbPath || "";
+    this._globalStorageDbPath = globalStorageDbPath || "";
+  }
+
+  setActionHandlers({ onAskSideQuestion = null } = {}) {
+    if (typeof onAskSideQuestion === "function") this._onAskSideQuestion = onAskSideQuestion;
+  }
+
+  // 当磁盘文件/文件夹发生任何改名、移动嵌套、新建或删除（含 Finder / VS Code Explorer / 终端 / 侧栏）时，实时刷新全部文件树
+  // Real-time refresh pipeline whenever files or folders change on disk from any source
+  onExternalFsMutated() {
+    invalidateRelocationScanCache();
+    invalidateGitCache();
+    this._registry.invalidateAll();
+    this._pushExpandedDirsToClient();
+    this.pushState(false, true);
+  }
+
+  _pushExpandedDirsToClient() {
+    if (!this._view || this._clientExpandedDirs.size === 0) return;
+    for (const dirPath of Array.from(this._clientExpandedDirs)) {
+      if (!dirPath || !fs.existsSync(dirPath)) {
+        this._clientExpandedDirs.delete(dirPath);
+        continue;
+      }
+      const res = listDirectoryEntries(dirPath);
+      const enrichedEntries = res.ok
+        ? enrichDirEntriesWithGit(res.dirPath || dirPath, res.entries, { force: true })
+        : res.entries;
+      this._view.webview.postMessage({
+        type: "dirEntries",
+        dirPath: res.dirPath || dirPath,
+        ok: res.ok,
+        entries: enrichedEntries,
+        truncated: res.truncated,
+        error: res.error || "",
+      });
+    }
+  }
+
+  // 动态为当前活跃项目与会话代码根目录挂载原生文件系统监听（macOS/Windows 原生递归 FSEvents，CPU 零开销）
+  // Dynamically watch active project & session file roots so Finder / CLI file edits & renames reflect live
+  _syncLiveRootWatchers(data) {
+    const desired = new Set();
+    for (const p of data?.projects || []) {
+      if (!p.isVirtual && p.path && fs.existsSync(p.path)) {
+        desired.add(p.path);
+        if (desired.size >= 14) break;
+      }
+    }
+    for (const s of (data?.sessions || []).slice(0, 12)) {
+      if (s.filesRootPath && fs.existsSync(s.filesRootPath)) {
+        const covered = Array.from(desired).some(
+          (r) => s.filesRootPath === r || s.filesRootPath.startsWith(r + path.sep)
+        );
+        if (!covered && desired.size < 18) desired.add(s.filesRootPath);
+      }
+    }
+    for (const d of this._clientExpandedDirs) {
+      if (d && fs.existsSync(d)) {
+        const covered = Array.from(desired).some((r) => d === r || d.startsWith(r + path.sep));
+        if (!covered && desired.size < 20) desired.add(d);
+      }
+    }
+
+    for (const [watchedDir, watcher] of this._watchedDiskRoots.entries()) {
+      if (!desired.has(watchedDir)) {
+        try {
+          watcher.close();
+        } catch {}
+        this._watchedDiskRoots.delete(watchedDir);
+      }
+    }
+
+    const canRecursive = process.platform === "darwin" || process.platform === "win32";
+    for (const dir of desired) {
+      if (this._watchedDiskRoots.has(dir)) continue;
+      // Code Review 修复：对 $HOME / ~/Documents / ~/Desktop 等宽泛目录禁用 recursive:true，防止全盘级 FSEvents 监听开销
+      // Disable recursive watching on broad user buckets ($HOME, ~/Documents, ~/Desktop) to prevent OS-wide watcher storms
+      const useRecursive = canRecursive && !isBroadUserDirectory(dir);
+      try {
+        const watcher = fs.watch(dir, { recursive: useRecursive }, (_eventType, filename) => {
+          const name = String(filename || "");
+          if (
+            name.includes(".git/") ||
+            name.includes(".git\\") ||
+            name.includes("node_modules") ||
+            name.endsWith(".DS_Store")
+          ) {
+            return;
+          }
+          this._diskCoalescer.trigger();
+        });
+        watcher.on("error", () => {
+          try {
+            watcher.close();
+          } catch {}
+          this._watchedDiskRoots.delete(dir);
+        });
+        this._watchedDiskRoots.set(dir, watcher);
+      } catch {}
+    }
+  }
+
+  // 解析当前窗口对应的 `workspaceStorage/*/state.vscdb`（复用 workspaceBridge 共享实现）
+  _resolveEffectiveStorageDbPath() {
+    return resolveEffectiveWorkspaceStateDb({
+      storageDbPath: this._storageDbPath,
+      globalStorageDbPath: this._globalStorageDbPath,
+    });
+  }
+
+  // 当目录在磁盘上改名或移动后，同步更新客户端已展开目录集合中的旧路径前缀
+  _remapClientExpandedDirs(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    for (const d of Array.from(this._clientExpandedDirs)) {
+      if (d === oldPath) {
+        this._clientExpandedDirs.delete(d);
+        this._clientExpandedDirs.add(newPath);
+      } else if (d.startsWith(oldPath + path.sep)) {
+        this._clientExpandedDirs.delete(d);
+        this._clientExpandedDirs.add(newPath + d.slice(oldPath.length));
+      }
+    }
+  }
+
+  // 右侧 Side Chat -> 左侧项目与会话树双向高亮同步：当用户在右侧直接切换对话或切换面板时，左侧对应 Project 与会话即时切换高亮，中央看板同步跟随
+  // Bidirectional Right Side Chat -> Left Sidebar Project & Session highlight sync without ping-pong against manual left clicks
+  _syncActiveSessionFromSideChat(data) {
+    const activeH = this._activeHarness || "antigravity";
+    const validIds = new Set(
+      (data?.sessions || []).filter((s) => s.harness === activeH).map((s) => s.id)
+    );
+    if (validIds.size === 0) return false;
+
+    const storageDbPath = this._resolveEffectiveStorageDbPath();
+    let detected = this._registry.detectFocusedSession(activeH, {
+      storageDbPath,
+      globalStorageDbPath: this._globalStorageDbPath,
+      validSessionIds: null,
+    });
+
+    if (detected?.sessionId && !validIds.has(detected.sessionId)) {
+      const probeKey = `${activeH}:${detected.sessionId}`;
+      if (this._lastUnmatchedFocusProbeKey !== probeKey) {
+        this._lastUnmatchedFocusProbeKey = probeKey;
+        this._registry.get(activeH)?.invalidateCache();
+        this.scheduleRefresh(80);
+      }
+      detected = this._registry.detectFocusedSession(activeH, {
+        storageDbPath,
+        globalStorageDbPath: this._globalStorageDbPath,
+        validSessionIds: validIds,
+      });
+    }
+
+    if (!detected?.sessionId || !validIds.has(detected.sessionId)) return false;
+
+    const detectedKey = `${activeH}:${detected.sessionId}`;
+    const focusedAt = Number(detected.focusedAt || 0);
+
+    if (!this._currentOpenSessionKey) {
+      this._currentOpenSessionKey = detectedKey;
+      this._lastObservedSideChatFocus = { key: detectedKey, focusedAt };
+      if (this._onSessionFocusChanged) {
+        this._onSessionFocusChanged(activeH, detected.sessionId);
+      }
+      return true;
+    }
+
+    const changedOnRight =
+      detectedKey !== this._lastObservedSideChatFocus.key ||
+      focusedAt > this._lastObservedSideChatFocus.focusedAt;
+
+    if (!changedOnRight) return false;
+
+    // 必须先判断同模型左栏手动点击的 2 秒防回弹保护期，再写入 `_lastObservedSideChatFocus`，防止旧快照污染观察基线导致后续右栏切换失效
+    // Guard manual Left Sidebar clicks on the same harness BEFORE updating `_lastObservedSideChatFocus`
+    const recentLeftClick =
+      this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2000;
+    if (recentLeftClick && focusedAt < (this._lastSessionSelectAt || 0) - 250) {
+      return false;
+    }
+    this._lastObservedSideChatFocus = { key: detectedKey, focusedAt };
+
+    if (this._currentOpenSessionKey !== detectedKey) {
+      this._currentOpenSessionKey = detectedKey;
+      if (this._seenStore) {
+        Promise.resolve(this._seenStore.markSeen(detectedKey, Date.now())).catch(() => {});
+      }
+      if (this._view?.webview) {
+        this._view.webview.postMessage({
+          type: "selectSession",
+          harness: activeH,
+          sessionId: detected.sessionId,
+          fromSideChat: true,
+        });
+      }
+      if (this._onSessionFocusChanged) {
+        this._onSessionFocusChanged(activeH, detected.sessionId);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // 一键提取指定文件/对话/项目的真实 Git Diff，并发送给当前右侧活跃 AI 模型做交叉 Code Review（复用专属“AI 代码审查”会话）
+  // Extract live Git Diff (file, session, or repo scope) and send to the active right Side Chat for cross-model Code Review
+  async reviewGitDiffWithActiveAi({ repoRoot = "", filePaths = [], label = "", sourceHarness = "" } = {}) {
+    const cfg = readHubConfig();
+    const targetHarness = (this._getActiveHarness && this._getActiveHarness()) || this._activeHarness || "antigravity";
+    const harnessName = this._registry.getLabel(targetHarness);
+
+    let effectiveRoot = repoRoot;
+    if (!effectiveRoot && Array.isArray(filePaths) && filePaths.length > 0) {
+      effectiveRoot = findGitRoot(filePaths[0]);
+    }
+    if (!effectiveRoot) {
+      const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
+      const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+      effectiveRoot = findGitRoot(activeFile) || findGitRoot(wsFolder);
+    }
+
+    const diffRes = await collectGitDiff({ repoRoot: effectiveRoot, filePaths });
+    if (!diffRes.ok) {
+      vscode.window.showInformationMessage(diffRes.error || "No Git changes found to review.");
+      return { ok: false, error: diffRes.error };
+    }
+
+    const scopeLabel = label || diffRes.repoName || "Current Changes";
+    const crossHint =
+      sourceHarness && sourceHarness !== targetHarness
+        ? `（由 ${this._registry.getLabel(sourceHarness)} 产出，交由 ${harnessName} 交叉审查）`
+        : "";
+
+    const promptLines = [
+      `请作为资深工程师，用中文对以下 Git 代码改动做高密度、去水话的 Code Review${crossHint}：`,
+      `1. **Bug / 边界条件 / 回归风险**（定位到具体文件与改动点，无问题则直接说无）；`,
+      `2. **安全、性能或可维护性隐患**（给出具体最小改动建议）；`,
+      `3. **建议的 Conventional Commit 提交信息**（1 行中文/英文皆可）。`,
+      ``,
+      `仓库：${diffRes.repoName}（分支：${diffRes.branch}${diffRes.isWorktree ? " · Worktree" : ""}）`,
+      `范围：${scopeLabel}${diffRes.fallbackLatestCommit ? "（工作区干净，已自动回退到最近一次提交 HEAD）" : ""}`,
+    ];
+    if (diffRes.filesSummary.length > 0) {
+      promptLines.push(`变更文件：${diffRes.filesSummary.join("，")}`);
+    }
+    promptLines.push(``, diffRes.diffText);
+    const prompt = promptLines.join("\n");
+
+    let res = { ok: false, error: `Failed to send to ${harnessName}` };
+    try {
+      res = await this._reviewCoord.enqueue(targetHarness, () =>
+        vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: `${harnessName} reviewing Git Diff for "${scopeLabel.slice(0, 32)}${scopeLabel.length > 32 ? "…" : ""}"…`,
+            cancellable: false,
+          },
+          async () => {
+            const persistentId = this._reviewCoord.resolveSessionId(this._registry, targetHarness);
+            try {
+              await vscode.env.clipboard.writeText(prompt);
+            } catch {}
+
+            return this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
+              prompt,
+              title: scopeLabel,
+              sessionId: persistentId,
+              deepReadTitle: CODE_REVIEW_SESSION_TITLE,
+              mode: cfg.launchMode,
+              projectPath: diffRes.repoRoot,
+              onSessionCreated: (createdId) => {
+                if (createdId) this._reviewCoord.saveSessionId(targetHarness, createdId);
+                this._registry.invalidateAll();
+                this.pushState(false, true);
+              },
+            });
+          }
+        )
+      );
+
+      if (res?.ok) {
+        if (res.sessionId) this._reviewCoord.saveSessionId(targetHarness, res.sessionId);
+        this._registry.invalidateAll();
+        this.pushState(false, true);
+        let hint = `${harnessName} completed Diff Review in "${CODE_REVIEW_SESSION_TITLE}"`;
+        if (res.via === "clipboard-fallback") {
+          hint = `Opened ${harnessName}; Diff Review prompt copied — press ⌘V to send`;
+        } else if (res.via === "prefill") {
+          hint = `Prefilled Diff Review in ${harnessName} "${CODE_REVIEW_SESSION_TITLE}" — press Enter to send`;
+        }
+        vscode.window.setStatusBarMessage(hint, 4500);
+      } else {
+        vscode.window.showWarningMessage(res?.error || `Failed to send Diff to ${harnessName} (copied to clipboard)`);
+      }
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err) };
+      vscode.window.showWarningMessage(`Failed to send Diff to ${harnessName}: ${res.error}`);
+    }
+    return res;
+  }
+
+  // Feature 4: 选中编辑器或 Diff 视图中的具体代码行，附加修改批注一键打回当前右侧 AI 精准返工
+  // Send annotated code/diff line selection directly to the active right Side Chat (reusing open coding session if matched)
+  async sendSelectionFeedbackToActiveAi() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      vscode.window.showInformationMessage("Open a file or Diff editor and select code lines first.");
+      return { ok: false };
+    }
+
+    const doc = editor.document;
+    let filePath = "";
+    if (doc.uri.scheme === "file") {
+      filePath = doc.uri.fsPath;
+    } else if (doc.uri.scheme === "harness-hub-git") {
+      const q = new URLSearchParams(doc.uri.query || "");
+      const repo = q.get("repo") || "";
+      const rel = q.get("rel") || "";
+      if (repo && rel) filePath = path.join(repo, rel);
+    }
+
+    const sel = editor.selection;
+    const startLine = sel.start.line + 1;
+    const endLine = sel.end.line + 1;
+    const selectedText = sel.isEmpty
+      ? doc.lineAt(sel.active.line).text
+      : doc.getText(sel);
+
+    if (!selectedText.trim()) {
+      vscode.window.showInformationMessage("Select one or more non-empty lines to annotate.");
+      return { ok: false };
+    }
+
+    const targetHarness =
+      (this._getActiveHarness && this._getActiveHarness()) || this._activeHarness || "antigravity";
+    const harnessName = this._registry.getLabel(targetHarness);
+    const repoRoot = filePath ? findGitRoot(filePath) : "";
+    const displayPath =
+      repoRoot && filePath
+        ? path.relative(repoRoot, filePath).replace(/\\/g, "/")
+        : filePath || doc.fileName || "selection";
+    const lineTag = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
+
+    const note = await vscode.window.showInputBox({
+      title: `Annotate ${displayPath}:${lineTag} → ${harnessName}`,
+      prompt: "Describe what to change, fix, or refactor on these exact lines",
+      placeHolder: "e.g. Avoid polling here; handle null response and add unit test",
+    });
+    if (!note || !note.trim()) return { ok: false };
+
+    let diffSnippet = "";
+    if (repoRoot && filePath) {
+      const diffRes = await collectGitDiff({ repoRoot, filePaths: [filePath], maxChars: 3600 });
+      if (diffRes.ok && !diffRes.fallbackLatestCommit) {
+        diffSnippet = diffRes.diffText;
+      }
+    }
+
+    const lang = doc.languageId || "";
+    const promptLines = [
+      `请针对以下精确代码位置按我的批注直接修改（最小改动，保持其余逻辑不变）：`,
+      ``,
+      `**修改批注**：${note.trim()}`,
+      `**目标文件**：\`${filePath || displayPath}\` (${lineTag})`,
+      ``,
+      `\`\`\`${lang}`,
+      selectedText.slice(0, 4000),
+      `\`\`\``,
+    ];
+    if (diffSnippet) {
+      promptLines.push(``, `当前文件未提交 Git Diff 上下文：`, diffSnippet);
+    }
+    const prompt = promptLines.join("\n");
+
+    // 若左侧当前正选中的对话就属于该目标 Harness 且仍存活，直接续聊回原开发对话精准返工
+    // Reuse the currently selected coding session for this harness if alive so edits stay in context
+    let resumeId = "";
+    if (this._currentOpenSessionKey.startsWith(`${targetHarness}:`)) {
+      const candidateId = this._currentOpenSessionKey.slice(targetHarness.length + 1);
+      const provider = this._registry.get(targetHarness);
+      if (provider && candidateId) {
+        provider.invalidateCache();
+        const snap = provider.getSnapshot({ maxSessionsPerHarness: 200, hideAutomatedReviews: true });
+        if (snap.sessions.some((s) => s.id === candidateId)) {
+          resumeId = candidateId;
+        }
+      }
+    }
+
+    const cfg = readHubConfig();
+    const wsPath = repoRoot || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+    try {
+      await vscode.env.clipboard.writeText(prompt);
+    } catch {}
+
+    const res = await this._reviewCoord.enqueue(targetHarness, () =>
+      vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `Sending ${displayPath}:${lineTag} feedback to ${harnessName}…`,
+          cancellable: false,
+        },
+        () =>
+          this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
+            prompt,
+            title: `${displayPath}:${lineTag}`,
+            sessionId: resumeId,
+            deepReadTitle: "",
+            mode: cfg.launchMode,
+            projectPath: wsPath,
+            onSessionCreated: () => {
+              this._registry.invalidateAll();
+              this.pushState(false, true);
+            },
+          })
+      )
+    );
+
+    if (res?.ok) {
+      vscode.window.setStatusBarMessage(`Sent ${displayPath}:${lineTag} feedback to ${harnessName}`, 4000);
+    } else {
+      vscode.window.showWarningMessage(res?.error || `Failed to send feedback to ${harnessName} (copied to clipboard)`);
+    }
+    return res;
+  }
+
+  // Feature 5b: 交互式扫描并安全清理指向已删除本地目录的孤儿项目与会话记录
+  // Scan & safely clean orphaned project/session records whose local workspace directories no longer exist
+  async cleanOrphanedRecordsInteractive() {
+    const cfg = readHubConfig();
+    this._registry.invalidateAll();
+    const data = this._registry.loadAll({ ...cfg, maxSessionsPerHarness: 200 });
+    const { orphanedProjects, orphanedSessions } = findOrphanedRecords(data);
+
+    if (orphanedProjects.length === 0 && orphanedSessions.length === 0) {
+      vscode.window.showInformationMessage(
+        "All project and session workspace paths exist on disk — 0 orphaned records found."
+      );
+      return { cleaned: 0 };
+    }
+
+    const picks = [
+      ...orphanedProjects.map((p) => ({
+        label: `$(folder) [${this._registry.getLabel(p.harness)}] ${p.name}`,
+        description: `Orphaned Project (${p.sessionCount} chats)`,
+        detail: `Missing folder: ${p.path}`,
+        picked: true,
+        kindType: "project",
+        item: p,
+      })),
+      ...orphanedSessions.map((s) => ({
+        label: `$(comment) [${this._registry.getLabel(s.harness)}] ${s.title}`,
+        description: "Orphaned Session",
+        detail: `Missing folder: ${s.projectPath}`,
+        picked: true,
+        kindType: "session",
+        item: s,
+      })),
+    ];
+
+    const selected = await vscode.window.showQuickPick(picks, {
+      canPickMany: true,
+      title: `Clean Orphaned Records (${picks.length} found)`,
+      placeHolder: "Uncheck any record you want to keep; confirmed records will be removed from harness storage",
+    });
+    if (!selected || selected.length === 0) return { cleaned: 0 };
+
+    let cleaned = 0;
+    for (const entry of selected) {
+      if (entry.kindType === "project") {
+        const p = entry.item;
+        const r = await this._registry.deleteProject(vscode, {
+          harness: p.harness,
+          rawId: p.rawId,
+          name: p.name,
+          projectPath: p.path,
+          sessionAction: p.harness === "claude" ? "" : "delete",
+          sessions: Array.isArray(p.sessions) ? p.sessions : [],
+        });
+        if (r?.ok) {
+          cleaned++;
+          for (const cs of p.sessions || []) {
+            this._clearRemovedSessionRefs(cs.harness || p.harness, cs.id);
+          }
+        }
+      } else {
+        const s = entry.item;
+        const r = await this._registry.deleteSession(vscode, {
+          harness: s.harness,
+          sessionId: s.id,
+          filePath: s.filePath,
+        });
+        if (r?.ok) {
+          cleaned++;
+          this._clearRemovedSessionRefs(s.harness, s.id);
+        }
+      }
+    }
+
+    this._registry.invalidateAll();
+    this.pushState(false, true);
+    vscode.window.setStatusBarMessage(`Cleaned ${cleaned} orphaned record(s)`, 4000);
+    return { cleaned };
+  }
+
+  resolveWebviewView(webviewView) {
+    for (const d of this._viewDisposables) {
+      try {
+        d.dispose();
+      } catch {}
+    }
+    this._viewDisposables = [];
+
+    this._view = webviewView;
+    this._hasPushedOnce = false;
+    this._hasLiveRunning = false;
+    this._lastFingerprint = "";
+    this._lastPayloadJson = "";
+
+    const cfg = readHubConfig();
+    const catalog = this._registry.getCatalog(vscode, cfg.enabledHarnesses);
+
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this._extensionUri, "media")],
+    };
+    webviewView.webview.html = buildWebviewHtml(webviewView.webview, this._extensionUri, catalog);
+
+    this._viewDisposables.push(
+      webviewView.webview.onDidReceiveMessage((msg) => {
+        Promise.resolve(this._handleMessage(msg)).catch(() => {});
+      }),
+      webviewView.onDidChangeVisibility(() => {
+        if (webviewView.visible) {
+          this.checkFingerprintAndRefresh(true);
+          this._startVisibilityPolling();
+        } else {
+          this._stopVisibilityPolling();
+        }
+      }),
+      webviewView.onDidDispose(() => {
+        if (this._view === webviewView) {
+          this._view = null;
+          this._stopVisibilityPolling();
+        }
+        for (const d of this._viewDisposables) {
+          try {
+            d.dispose();
+          } catch {}
+        }
+        this._viewDisposables = [];
+      })
+    );
+  }
+
+  async _handleMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    const cfg = readHubConfig();
+
+    switch (msg.type) {
+      case "ready":
+        this.pushState(true, true);
+        this._startVisibilityPolling();
+        break;
+
+      case "refresh":
+        invalidateGitCache();
+        this._registry.invalidateAll();
+        this.pushState(false, true);
+        break;
+
+      case "openWelcome":
+        await vscode.commands.executeCommand("harnessHub.openWelcome");
+        break;
+
+      case "openOmniSearch":
+        await vscode.commands.executeCommand("harnessHub.omniSearch");
+        break;
+
+      case "quickSwitch":
+        await vscode.commands.executeCommand("harnessHub.quickSwitch");
+        break;
+
+      case "openSetup": {
+        const snap = this._registry.loadAll(cfg);
+        await this._bridge.showSetupWizard(this._registry, {
+          sessions: snap.sessions,
+          onCleanOrphans: () => this.cleanOrphanedRecordsInteractive(),
+        });
+        this.pushState(false, true);
+        break;
+      }
+
+      case "createWorktree": {
+        const res = await this._bridge.promptAndCreateWorktree(this._registry, {
+          repoRoot: msg.repoRoot || "",
+          defaultHarness: msg.harness || "",
+        });
+        if (res?.ok) {
+          invalidateGitCache();
+          this.pushState(false, true);
+        }
+        break;
+      }
+
+      case "syncMcp":
+        await this._bridge.showMcpAndRulesSyncMenu();
+        break;
+
+      case "collaborate":
+        await this._bridge.runCollaborativeAction(this._registry, {
+          intent: msg.intent || "",
+          targetHarness: msg.targetHarness || "",
+          targetKind: msg.targetKind || "",
+          projectPath: msg.projectPath || "",
+          projectName: msg.projectName || "",
+          sessionId: msg.sessionId || "",
+          sourceHarness: msg.sourceHarness || "",
+          filePath: msg.filePath || "",
+          setActiveHarness: (h) => this.setActiveHarness(h),
+          onCompleted: () => {
+            invalidateGitCache();
+            this._registry.invalidateAll();
+            this.pushState(false, true);
+          },
+        });
+        break;
+
+      case "openProjectMemory":
+        await this._bridge.openProjectSharedMemory(this._registry, {
+          projectPath: msg.projectPath || "",
+          projectName: msg.projectName || "",
+        });
+        break;
+
+      case "cleanOrphans":
+        await this.cleanOrphanedRecordsInteractive();
+        break;
+
+      case "markAllRead":
+        if (this._seenStore) {
+          const snap = this._registry.loadAll(cfg);
+          await this._seenStore.markManySeen(snap.sessions);
+          this.pushState(false, true);
+        }
+        break;
+
+      case "switchHarness":
+      case "newSession":
+      case "openSession":
+      case "openInTerminal":
+      case "openInDesktop": {
+        const targetHarness = msg.harness || "antigravity";
+        const isExternalLaunch = msg.type === "openInTerminal" || msg.type === "openInDesktop";
+        const now = Date.now();
+        if (!isExternalLaunch) {
+          this._activeHarness = targetHarness;
+          this._lastSwitchAt = now;
+          if (msg.type === "newSession") {
+            this._currentOpenSessionKey = "";
+            this._lastSessionSelectAt = now;
+            this._lastSessionSelectHarness = targetHarness;
+          } else if (msg.sessionId) {
+            const sKey = `${targetHarness}:${msg.sessionId}`;
+            this._currentOpenSessionKey = sKey;
+            this._lastSessionSelectAt = now;
+            this._lastSessionSelectHarness = targetHarness;
+            this._lastObservedSideChatFocus = { key: sKey, focusedAt: now };
+            if (this._seenStore) {
+              Promise.resolve(this._seenStore.markSeen(sKey, now)).catch(() => {});
+            }
+            if (this._onSessionFocusChanged) {
+              this._onSessionFocusChanged(targetHarness, msg.sessionId);
+            }
+          }
+        } else if (msg.sessionId && this._seenStore) {
+          Promise.resolve(this._seenStore.markSeen(`${targetHarness}:${msg.sessionId}`, now)).catch(() => {});
+        }
+        const provider = this._registry.get(targetHarness);
+        const hasExt = provider ? provider.detectCapabilities(vscode).hasExtension : false;
+        const mode =
+          msg.type === "openInTerminal"
+            ? "terminal"
+            : msg.type === "openInDesktop"
+              ? "desktop"
+              : msg.type === "switchHarness" && hasExt
+                ? "extension"
+                : cfg.launchMode;
+        const res = await this._registry.launch(targetHarness, vscode, this._bridge, {
+          mode,
+          sessionId: msg.sessionId || null,
+          isNew: msg.type === "newSession",
+          projectPath: msg.projectPath || "",
+          modelLabel: msg.modelLabel || "",
+        });
+        if (!res.ok) {
+          const picked = await vscode.window.showWarningMessage(
+            res.error || `Unable to launch ${this._registry.getLabel(targetHarness)}`,
+            "Open Setup"
+          );
+          if (picked === "Open Setup") {
+            await this._bridge.showSetupWizard(this._registry);
+          }
+        }
+        if (msg.type === "newSession") {
+          this.scheduleRefresh(900);
+        } else if (msg.type === "switchHarness") {
+          this.pushState(false, false);
+        }
+        break;
+      }
+
+      case "openProjectFolder":
+        await this._bridge.openProjectFolder(msg.path);
+        break;
+
+      case "listFiles": {
+        const res = listDirectoryEntries(msg.dirPath);
+        if (res.ok && res.dirPath) {
+          this._clientExpandedDirs.add(res.dirPath);
+        }
+        const enrichedEntries = res.ok
+          ? enrichDirEntriesWithGit(res.dirPath || msg.dirPath, res.entries)
+          : res.entries;
+        this._view?.webview.postMessage({
+          type: "dirEntries",
+          dirPath: res.dirPath || msg.dirPath || "",
+          ok: res.ok,
+          entries: enrichedEntries,
+          truncated: res.truncated,
+          error: res.error || "",
+        });
+        break;
+      }
+
+      case "collapseDir":
+        if (msg.dirPath) this._clientExpandedDirs.delete(msg.dirPath);
+        break;
+
+      case "revealInFinder": {
+        const rev = await revealInFinder(vscode, msg.targetPath);
+        if (!rev.ok) {
+          vscode.window.showWarningMessage(rev.error || "Unable to reveal item in Finder");
+        }
+        break;
+      }
+
+      case "renameFsEntry": {
+        const res = await renameFileSystemEntry(vscode, {
+          oldPath: msg.oldPath,
+          newName: msg.newName,
+        });
+        if (!res.ok) {
+          vscode.window.showErrorMessage(`Rename failed: ${res.error || "Unknown error"}`);
+          this.pushState(false, true);
+          break;
+        }
+        if (!res.unchanged) {
+          this._remapClientExpandedDirs(res.oldPath, res.newPath);
+          this._view?.webview.postMessage({
+            type: "fsEntryRenamed",
+            oldPath: res.oldPath,
+            newPath: res.newPath,
+          });
+          this.onExternalFsMutated();
+          if (this._onDataMutated) this._onDataMutated();
+          vscode.window.setStatusBarMessage(`Renamed to "${res.newName}" and synced tree`, 3200);
+        }
+        break;
+      }
+
+      case "createFsEntry": {
+        const kindWord = msg.isDir ? "Folder" : "File";
+        const parentName = path.basename(msg.parentDir || "") || "Folder";
+        const entered =
+          msg.name ||
+          (await vscode.window.showInputBox({
+            title: `New ${kindWord} in "${parentName}"`,
+            prompt: `Enter ${kindWord.toLowerCase()} name (supports nested subpaths like sub/item.py)`,
+            placeHolder: msg.isDir ? "e.g. experiments" : "e.g. notes.md",
+          }));
+        if (!entered || !entered.trim()) break;
+        const created = await createFileSystemEntry(vscode, {
+          parentDir: msg.parentDir,
+          name: entered.trim(),
+          isDir: Boolean(msg.isDir),
+          sessionKey: msg.sessionKey || "",
+        });
+        if (!created.ok) {
+          vscode.window.showErrorMessage(`Create ${kindWord.toLowerCase()} failed: ${created.error}`);
+          break;
+        }
+        if (msg.parentDir) this._clientExpandedDirs.add(msg.parentDir);
+        this.onExternalFsMutated();
+        if (!created.isDir) {
+          // 新建的 0 字节空白文件直接打开源码编辑器方便立刻输入；已有内容文件按全局阅读/浏览器模式打开
+          // Open freshly created 0-byte empty files in source editor for immediate typing
+          let isEmptyNew = false;
+          try {
+            isEmptyNew = fs.statSync(created.path).size === 0;
+          } catch {}
+          await this._bridge.openCodeFile(created.path, { forceSource: isEmptyNew });
+        }
+        vscode.window.setStatusBarMessage(
+          `Created ${kindWord.toLowerCase()} "${path.basename(created.path)}"`,
+          3000
+        );
+        break;
+      }
+
+      case "deleteFsEntry": {
+        const base = path.basename(msg.targetPath || "") || "item";
+        const confirm = await vscode.window.showWarningMessage(
+          `Move "${base}" to Trash?`,
+          { modal: true },
+          "Move to Trash"
+        );
+        if (confirm !== "Move to Trash") break;
+        const del = await deleteFileSystemEntry(vscode, { targetPath: msg.targetPath });
+        if (!del.ok) {
+          vscode.window.showErrorMessage(`Delete failed: ${del.error}`);
+          break;
+        }
+        this._clientExpandedDirs.delete(msg.targetPath);
+        this.onExternalFsMutated();
+        vscode.window.setStatusBarMessage(`Moved "${base}" to Trash`, 3000);
+        break;
+      }
+
+      case "dropFsEntries": {
+        const res = await transferFileSystemEntries(vscode, {
+          sourcePaths: Array.isArray(msg.sourcePaths) ? msg.sourcePaths : [],
+          targetDir: msg.targetDir || "",
+          targetProjectRoot: msg.targetProjectRoot || "",
+          targetSessionKey: msg.targetSessionKey || "",
+          mode: msg.mode || "auto",
+          sourceOrigin: msg.sourceOrigin || "external",
+        });
+        if (!res.ok) {
+          vscode.window.showErrorMessage(`Drag & drop failed: ${res.error || "Unable to transfer"}`);
+          break;
+        }
+        for (const r of res.results || []) {
+          if (r.action === "moved" && r.oldPath && r.newPath && r.oldPath !== r.newPath) {
+            this._remapClientExpandedDirs(r.oldPath, r.newPath);
+            this._view?.webview.postMessage({
+              type: "fsEntryRenamed",
+              oldPath: r.oldPath,
+              newPath: r.newPath,
+            });
+          }
+        }
+        if (msg.targetDir) {
+          this._clientExpandedDirs.add(msg.targetDir);
+        }
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        if (res.error) {
+          vscode.window.showWarningMessage(`Partial transfer warning: ${res.error}`);
+        } else {
+          const verb =
+            res.results[0]?.action === "moved"
+              ? "Moved"
+              : res.results[0]?.action === "copied"
+                ? "Added"
+                : "Attached";
+          const destLabel = msg.targetDir
+            ? `"${path.basename(msg.targetDir)}"`
+            : "session";
+          vscode.window.setStatusBarMessage(
+            `${verb} ${res.results.length} item(s) to ${destLabel}`,
+            3200
+          );
+        }
+        break;
+      }
+
+      case "uploadDroppedEntries": {
+        const up = writeUploadedDropEntries({
+          targetDir: msg.targetDir || "",
+          entries: Array.isArray(msg.entries) ? msg.entries : [],
+          targetSessionKey: msg.targetSessionKey || "",
+        });
+        if (!up.ok) {
+          vscode.window.showErrorMessage(`Drop import failed: ${up.error || "Unable to write files"}`);
+          break;
+        }
+        if (msg.targetDir) {
+          this._clientExpandedDirs.add(msg.targetDir);
+        }
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        vscode.window.setStatusBarMessage(
+          `Imported ${up.written.length} dropped item(s) into "${path.basename(msg.targetDir || "")}"`,
+          3200
+        );
+        break;
+      }
+
+      case "detachSessionFile": {
+        const det = detachSessionFile(msg.sessionKey || "", msg.targetPath || "");
+        if (det.ok) {
+          this.onExternalFsMutated();
+          if (this._onDataMutated) this._onDataMutated();
+          vscode.window.setStatusBarMessage(
+            `Removed "${path.basename(msg.targetPath || "")}" from session list (kept on disk)`,
+            3200
+          );
+        }
+        break;
+      }
+
+      case "pickAndAddFsEntries": {
+        const defaultUri =
+          msg.targetDir && fs.existsSync(msg.targetDir)
+            ? vscode.Uri.file(msg.targetDir)
+            : undefined;
+        const uris = await vscode.window.showOpenDialog({
+          canSelectFiles: true,
+          canSelectFolders: true,
+          canSelectMany: true,
+          defaultUri,
+          openLabel: msg.targetDir ? "Add to Folder" : "Attach to Session",
+        });
+        if (!uris || uris.length === 0) break;
+        const pickedPaths = uris.map((u) => u.fsPath).filter(Boolean);
+        const res = await transferFileSystemEntries(vscode, {
+          sourcePaths: pickedPaths,
+          targetDir: msg.targetDir || "",
+          targetProjectRoot: msg.targetProjectRoot || "",
+          targetSessionKey: msg.targetSessionKey || "",
+          mode: "auto",
+          sourceOrigin: "external",
+        });
+        if (!res.ok) {
+          vscode.window.showErrorMessage(`Add failed: ${res.error || "Unable to add items"}`);
+          break;
+        }
+        if (msg.targetDir) {
+          this._clientExpandedDirs.add(msg.targetDir);
+        }
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        vscode.window.setStatusBarMessage(
+          `Added ${res.results.length} item(s)`,
+          3200
+        );
+        break;
+      }
+
+      case "dropOpenProject": {
+        const candidates = Array.isArray(msg.sourcePaths) ? msg.sourcePaths : [];
+        let registeredCount = 0;
+        for (const p of candidates) {
+          try {
+            if (p && fs.existsSync(p)) {
+              const dirPath = fs.statSync(p).isDirectory() ? p : path.dirname(p);
+              const r = await this._registry.promoteIndependentProject(vscode, {
+                projectPath: dirPath,
+              });
+              if (r?.ok) registeredCount++;
+            }
+          } catch {}
+        }
+        if (registeredCount > 0) {
+          this.onExternalFsMutated();
+          if (this._onDataMutated) this._onDataMutated();
+          vscode.window.setStatusBarMessage(
+            `Added ${registeredCount} independent project(s) to Left Sidebar`,
+            3200
+          );
+        }
+        break;
+      }
+
+      case "addLocalFolderProject": {
+        const uris = await vscode.window.showOpenDialog({
+          canSelectFiles: false,
+          canSelectFolders: true,
+          canSelectMany: true,
+          openLabel: "Add as Independent Project",
+        });
+        if (!uris || uris.length === 0) break;
+        let added = 0;
+        for (const u of uris) {
+          const r = await this._registry.promoteIndependentProject(vscode, {
+            projectPath: u.fsPath,
+          });
+          if (r?.ok) added++;
+        }
+        if (added > 0) {
+          this.onExternalFsMutated();
+          if (this._onDataMutated) this._onDataMutated();
+          vscode.window.setStatusBarMessage(`Added ${added} independent project(s)`, 3200);
+        }
+        break;
+      }
+
+      case "promoteToProject": {
+        let folderPath = String(msg.folderPath || "").trim();
+        if (!folderPath || !fs.existsSync(folderPath)) {
+          const picked = await vscode.window.showOpenDialog({
+            canSelectFiles: false,
+            canSelectFolders: true,
+            canSelectMany: false,
+            openLabel: "Select Folder for Independent Project",
+          });
+          if (!picked || !picked[0]) break;
+          folderPath = picked[0].fsPath;
+        }
+        const defaultName =
+          String(msg.suggestedName || "").trim() || path.basename(folderPath) || "Project";
+        const chosenName = msg.skipPrompt
+          ? defaultName
+          : await vscode.window.showInputBox({
+              title: "Promote to Independent Project",
+              prompt: `Project display name for "${folderPath}"`,
+              value: defaultName,
+            });
+        if (chosenName === undefined) break;
+        const res = await this._registry.promoteIndependentProject(vscode, {
+          projectPath: folderPath,
+          name: chosenName.trim() || defaultName,
+          session:
+            msg.harness && msg.sessionId
+              ? { harness: msg.harness, id: msg.sessionId }
+              : null,
+        });
+        if (!res.ok) {
+          vscode.window.showErrorMessage(`Promote failed: ${res.error}`);
+          break;
+        }
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        vscode.window.setStatusBarMessage(
+          `Extracted "${res.name}" as an independent Project`,
+          3400
+        );
+        break;
+      }
+
+      case "moveSessionToProject": {
+        let targetPath = msg.targetProjectPath;
+        let targetName = msg.targetProjectName || "";
+        if (targetPath === undefined) {
+          const snap = this._registry.loadAll(readHubConfig());
+          const picks = [
+            ...snap.projects
+              .filter((p) => !p.isVirtual && p.path)
+              .map((p) => ({
+                label: `$(folder) ${p.name}`,
+                description: p.path,
+                projectPath: p.path,
+                projectName: p.name,
+              })),
+            {
+              label: "$(new-folder) Select Another Local Folder as New Project…",
+              description: "Pick any directory on this computer",
+              action: "pickFolder",
+            },
+            {
+              label: "$(comment-discussion) Move to Standalone Conversations",
+              description: "Detach from project without deleting files",
+              projectPath: "",
+              projectName: "",
+            },
+          ];
+          const chosen = await vscode.window.showQuickPick(picks, {
+            title: `Move "${msg.title || "Session"}" to Project`,
+            placeHolder: "Choose target independent project or pick a local folder",
+          });
+          if (!chosen) break;
+          if (chosen.action === "pickFolder") {
+            const uris = await vscode.window.showOpenDialog({
+              canSelectFiles: false,
+              canSelectFolders: true,
+              canSelectMany: false,
+              openLabel: "Move Session to This Project Folder",
+            });
+            if (!uris || !uris[0]) break;
+            targetPath = uris[0].fsPath;
+            targetName = path.basename(targetPath);
+          } else {
+            targetPath = chosen.projectPath;
+            targetName = chosen.projectName;
+          }
+        }
+        const mv = await this._registry.moveSessionToProject(vscode, {
+          harness: msg.harness,
+          sessionId: msg.sessionId,
+          projectPath: targetPath,
+          projectName: targetName,
+        });
+        if (!mv.ok) {
+          vscode.window.showErrorMessage(`Move session failed: ${mv.error}`);
+          break;
+        }
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        vscode.window.setStatusBarMessage(
+          targetPath
+            ? `Moved session to project "${mv.projectName}"`
+            : "Moved session to Standalone Conversations",
+          3200
+        );
+        break;
+      }
+
+      case "renameProjectFolderOnDisk": {
+        const oldPath = String(msg.projectPath || "").trim();
+        if (!oldPath || !fs.existsSync(oldPath)) break;
+        const curFolder = path.basename(oldPath);
+        const entered = await vscode.window.showInputBox({
+          title: `Rename Folder on Disk ("${curFolder}")`,
+          prompt: "Renames the actual physical directory on local disk and cascades all session file paths",
+          value: curFolder,
+        });
+        if (!entered || !entered.trim() || entered.trim() === curFolder) break;
+        const ren = await this._registry.renameProjectFolderOnDisk(vscode, {
+          oldPath,
+          newFolderName: entered.trim(),
+          updateDisplayName: true,
+        });
+        if (!ren.ok) {
+          vscode.window.showErrorMessage(`Disk folder rename failed: ${ren.error}`);
+          break;
+        }
+        this._remapClientExpandedDirs(ren.oldPath, ren.newPath);
+        this._view?.webview.postMessage({
+          type: "fsEntryRenamed",
+          oldPath: ren.oldPath,
+          newPath: ren.newPath,
+        });
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        vscode.window.setStatusBarMessage(
+          `Renamed disk folder to "${ren.newName}" and synced all session paths`,
+          3400
+        );
+        break;
+      }
+
+      case "openTerminalAt": {
+        this._bridge.openIntegratedTerminalAt(msg.targetPath, msg.label || "");
+        break;
+      }
+
+      case "askSideQuestion":
+        if (this._onAskSideQuestion) {
+          await this._onAskSideQuestion(msg);
+        }
+        break;
+
+      case "attachToSideChat": {
+        const targetHarness =
+          msg.targetHarness ||
+          (this._getActiveHarness && this._getActiveHarness()) ||
+          this._activeHarness ||
+          "codex";
+        await this._bridge.attachFilesToSideChat({
+          filePaths: Array.isArray(msg.filePaths) ? msg.filePaths : [],
+          uploadedEntries: Array.isArray(msg.entries) ? msg.entries : [],
+          targetHarness,
+          registry: this._registry,
+        });
+        break;
+      }
+
+      case "openFile":
+        await this._bridge.openCodeFile(msg.filePath, {
+          forceSource: Boolean(msg.forceSource),
+        });
+        break;
+
+      case "openInExternalBrowser":
+        await this._bridge.openHtmlInExternalBrowser(msg.filePath);
+        break;
+
+      case "openFileDiff":
+        await this._bridge.openFileDiff(msg.filePath, {
+          gitStatus: msg.gitStatus || "",
+          repoRoot: msg.repoRoot || "",
+        });
+        break;
+
+      case "openFileHistory":
+        await this._bridge.openFileHistory(msg.filePath);
+        break;
+
+      case "openWorktree":
+        await this._bridge.openWorktreeFolder(msg.path, { newWindow: Boolean(msg.newWindow) });
+        break;
+
+      case "openGitLensWorktrees":
+        await this._bridge.openGitLensWorktrees();
+        break;
+
+      case "reviewGitDiff":
+        await this.reviewGitDiffWithActiveAi({
+          repoRoot: msg.repoRoot || "",
+          filePaths: Array.isArray(msg.filePaths) ? msg.filePaths : [],
+          label: msg.label || "",
+          sourceHarness: msg.sourceHarness || "",
+        });
+        break;
+
+      case "renameSession":
+        await this._runMutation(
+          () => this._registry.renameSession(vscode, msg),
+          `Renamed and synced to ${this._registry.getLabel(msg.harness)}`,
+          `Failed to rename ${this._registry.getLabel(msg.harness)} chat`
+        );
+        break;
+
+      case "togglePinSession":
+        await this._runMutation(
+          () => this._registry.togglePinSession(vscode, msg),
+          `${msg.pinned ? "Pinned" : "Unpinned"} and synced to ${this._registry.getLabel(msg.harness)}`,
+          "Pin toggle failed"
+        );
+        break;
+
+      case "archiveSession":
+        await this._runMutation(
+          async () => {
+            const r = await this._registry.archiveSession(vscode, msg);
+            if (r?.ok) this._clearRemovedSessionRefs(msg.harness, msg.sessionId);
+            return r;
+          },
+          `Archived and synced to ${this._registry.getLabel(msg.harness)}`,
+          `Failed to archive ${this._registry.getLabel(msg.harness)} chat`
+        );
+        break;
+
+      case "deleteSession":
+        await this._handleDeleteSession(msg);
+        break;
+
+      case "renameProject": {
+        const backing = Array.isArray(msg.backingProjects) && msg.backingProjects.length > 0
+          ? msg.backingProjects
+          : [{ harness: msg.harness }];
+        const labels = Array.from(
+          new Set(backing.map((b) => b?.harness && this._registry.getLabel(b.harness)).filter(Boolean))
+        ).join(" & ");
+        await this._runMutation(
+          () => this._registry.renameProject(vscode, msg),
+          `Project renamed to "${msg.newName}" and cascaded across ${labels || "Workspace"} & Shared Memory`,
+          "Failed to rename project"
+        );
+        break;
+      }
+
+      case "deleteProject":
+        await this._handleDeleteProject(msg);
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  async _runMutation(fn, okMsg, errPrefix) {
+    const res = await fn();
+    if (res.ok) {
+      vscode.window.setStatusBarMessage(okMsg, 3500);
+    } else {
+      vscode.window.showErrorMessage(`${errPrefix}: ${res.error || "Unknown error"}`);
+    }
+    this._registry.invalidateAll();
+    this.pushState(false, true);
+    if (this._onDataMutated) {
+      this._onDataMutated();
+    }
+    this.scheduleRefresh(650);
+  }
+
+  // 当某条会话被归档或彻底删除时，同步清除选中焦点与持久精读/代码审查缓存引用，防止后续动作指向已删 ID
+  // Clear active focus & persistent Deep-Read / Code-Review session pointers whenever a session is archived or deleted
+  _clearRemovedSessionRefs(harness, sessionId) {
+    if (!harness || !sessionId) return;
+    if (this._currentOpenSessionKey === `${harness}:${sessionId}`) {
+      this._currentOpenSessionKey = "";
+    }
+    if (this._reviewCoord && typeof this._reviewCoord.clearIfMatch === "function") {
+      this._reviewCoord.clearIfMatch(harness, sessionId);
+    }
+    const drCoord =
+      this._bridge && typeof this._bridge.getDeepReadCoordinator === "function"
+        ? this._bridge.getDeepReadCoordinator()
+        : null;
+    if (drCoord && typeof drCoord.clearIfMatch === "function") {
+      drCoord.clearIfMatch(harness, sessionId);
+    }
+  }
+
+  async _handleDeleteSession(msg) {
+    const label = this._registry.getLabel(msg.harness);
+    const title = String(msg.title || msg.sessionId || "this chat").slice(0, 60);
+
+    const choice = await vscode.window.showWarningMessage(
+      `Delete "${title}"?\n"Delete Permanently" removes the chat log (to Trash where supported), or choose "Archive Only" to hide it safely.`,
+      { modal: true },
+      "Delete Permanently",
+      "Archive Only"
+    );
+    if (!choice) return;
+
+    const isArchive = choice === "Archive Only";
+    await this._runMutation(
+      async () => {
+        const r = isArchive
+          ? await this._registry.archiveSession(vscode, msg)
+          : await this._registry.deleteSession(vscode, msg);
+        if (r?.ok) this._clearRemovedSessionRefs(msg.harness, msg.sessionId);
+        return r;
+      },
+      `${isArchive ? "Archived" : "Deleted"} and synced to ${label}`,
+      `Failed to ${isArchive ? "archive" : "delete"} ${label} chat`
+    );
+  }
+
+  async _handleDeleteProject(msg) {
+    const rawBacking = Array.isArray(msg.backingProjects) && msg.backingProjects.length > 0
+      ? msg.backingProjects
+      : [{ harness: msg.harness, rawId: msg.rawId }];
+    const labels =
+      Array.from(
+        new Set(rawBacking.map((b) => b?.harness && this._registry.getLabel(b.harness)).filter(Boolean))
+      ).join(" & ") || "Workspace";
+    const name = String(msg.name || msg.rawId || "this project").slice(0, 60);
+    const sessCnt = Number(msg.sessionCount || 0);
+
+    let sessionAction = "";
+    if (sessCnt > 0) {
+      const deleteAllLabel = `Delete Project & Chats (${sessCnt})`;
+      const archiveAllLabel = "Archive Chats & Hide Project";
+      const choice = await vscode.window.showWarningMessage(
+        `Remove project "${name}" (${labels})?\nYour local source code folder on disk will NOT be touched.`,
+        { modal: true },
+        deleteAllLabel,
+        archiveAllLabel
+      );
+      if (!choice) return;
+      sessionAction = choice === archiveAllLabel ? "archive" : "delete";
+    } else {
+      const choice = await vscode.window.showWarningMessage(
+        `Remove empty project "${name}" from ${labels}?\nYour local source code folder on disk will NOT be touched.`,
+        { modal: true },
+        "Remove Project"
+      );
+      if (choice !== "Remove Project") return;
+    }
+
+    await this._runMutation(
+      async () => {
+        const snap = this._registry.loadAll({ maxSessionsPerHarness: 200 });
+        const matched = snap.projects.find(
+          (p) =>
+            (msg.projectId && p.id === msg.projectId) ||
+            (msg.projectPath && p.path && p.path === msg.projectPath)
+        );
+        const r = await this._registry.deleteProject(vscode, {
+          ...msg,
+          sessionAction,
+          sessions: matched?.sessions || [],
+        });
+        if (r?.ok && matched?.sessions) {
+          for (const s of matched.sessions) {
+            this._clearRemovedSessionRefs(s.harness, s.id);
+          }
+        }
+        return r;
+      },
+      sessionAction === "archive"
+        ? `Archived ${sessCnt} chat(s) and hid project "${name}"`
+        : `Removed project "${name}" and synced to ${labels}`,
+      `Failed to remove ${labels} project`
+    );
+  }
+
+  _startVisibilityPolling() {
+    if (this._pollTimer) return;
+    this._pollTimer = setInterval(() => {
+      if (!this._view?.visible) return;
+      this._pollTickCount = (this._pollTickCount || 0) + 1;
+      this.checkFingerprintAndRefresh(false);
+    }, 900);
+  }
+
+  _stopVisibilityPolling() {
+    if (this._pollTimer) {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+  }
+
+  _computeVscdbTokens() {
+    const effStorageDb = this._resolveEffectiveStorageDbPath();
+    return [
+      statToken(effStorageDb),
+      statToken(effStorageDb ? `${effStorageDb}-wal` : ""),
+      statToken(effStorageDb ? `${effStorageDb}-shm` : ""),
+      statToken(this._globalStorageDbPath),
+      statToken(this._globalStorageDbPath ? `${this._globalStorageDbPath}-wal` : ""),
+      statToken(this._globalStorageDbPath ? `${this._globalStorageDbPath}-shm` : ""),
+    ].join(":");
+  }
+
+  // 即便 SQLite WAL 原地页写入未改变文件字节数，每 ~1.8s 轻量探测一次右栏当前活跃模型与焦点会话，有切换立即驱动左栏同步
+  // Lightweight Side Chat focus probe so in-place SQLite WAL page writes still trigger instant left-tree Project/Session switching
+  _probeSideChatFocusFast() {
+    const nextH = this._getActiveHarness ? this._getActiveHarness() : this._activeHarness;
+    if (nextH && nextH !== this._activeHarness) return true;
+    const activeH = nextH || this._activeHarness || "antigravity";
+    const detected = this._registry.detectFocusedSession(activeH, {
+      storageDbPath: this._resolveEffectiveStorageDbPath(),
+      globalStorageDbPath: this._globalStorageDbPath,
+      validSessionIds: null,
+    });
+    if (!detected?.sessionId) return false;
+    const detectedKey = `${activeH}:${detected.sessionId}`;
+    const focusedAt = Number(detected.focusedAt || 0);
+    return Boolean(
+      detectedKey !== this._currentOpenSessionKey &&
+        (detectedKey !== this._lastObservedSideChatFocus.key ||
+          focusedAt > (this._lastObservedSideChatFocus.focusedAt || 0))
+    );
+  }
+
+  checkFingerprintAndRefresh(force = false) {
+    if (!this._view) return;
+    const cfg = readHubConfig();
+    const liveTick = this._hasLiveRunning ? `|t=${Math.floor(Date.now() / 5000)}` : "";
+    const fp =
+      this._registry.computeFingerprint(cfg.enabledHarnesses) +
+      `|vsc=${this._computeVscdbTokens()}` +
+      liveTick;
+    const focusDrifted =
+      !force && fp === this._lastFingerprint && this._pollTickCount % 2 === 0
+        ? this._probeSideChatFocusFast()
+        : false;
+    if (force || fp !== this._lastFingerprint || focusDrifted) {
+      this._lastFingerprint = fp;
+      this.pushState(false, false);
+    }
+  }
+
+  setOnSessionFocusChanged(fn) {
+    this._onSessionFocusChanged = typeof fn === "function" ? fn : null;
+  }
+
+  setOnDataMutated(fn) {
+    this._onDataMutated = typeof fn === "function" ? fn : null;
+  }
+
+  getOpenSessionState() {
+    return {
+      openSessionKey: this._currentOpenSessionKey || "",
+      selectedAt: this._lastSessionSelectAt || 0,
+    };
+  }
+
+  // 与中央 Nexus Command 同步当前焦点会话高亮（不抢夺焦点、不重复拉起面板）
+  // Synchronize left-tree highlight when Center Nexus Command locks onto a live session
+  syncHighlightSession(harness, sessionId) {
+    if (!harness || !sessionId) return;
+    const sKey = `${harness}:${sessionId}`;
+    if (this._currentOpenSessionKey === sKey) return;
+    this._currentOpenSessionKey = sKey;
+    this._view?.webview.postMessage({ type: "selectSession", harness, sessionId });
+  }
+
+  getActiveHarnessState() {
+    return {
+      harness: this._activeHarness || "antigravity",
+      lastSwitchAt: this._lastSwitchAt || 0,
+    };
+  }
+
+  setActiveHarness(harnessId) {
+    this._activeHarness = harnessId;
+    this._lastSwitchAt = Date.now();
+    this.pushState(false, false);
+  }
+
+  notifySessionSelectedFromSearch(harness, sessionId) {
+    if (!harness || !sessionId) return;
+    const now = Date.now();
+    this._activeHarness = harness;
+    this._lastSwitchAt = now;
+    const sKey = `${harness}:${sessionId}`;
+    this._currentOpenSessionKey = sKey;
+    this._lastSessionSelectAt = now;
+    this._lastSessionSelectHarness = harness;
+    this._lastObservedSideChatFocus = { key: sKey, focusedAt: now };
+    if (this._seenStore) {
+      Promise.resolve(this._seenStore.markSeen(sKey, Date.now())).catch(() => {});
+    }
+    this._view?.webview.postMessage({ type: "selectSession", harness, sessionId });
+    if (this._onSessionFocusChanged) {
+      this._onSessionFocusChanged(harness, sessionId);
+    }
+    this.pushState(false, true);
+  }
+
+  // 限流刷新：连续流式输出时最多延迟 160ms 就强制刷新一次，避免高频写入期间界面一直不更新
+  scheduleRefresh(delayMs = 60) {
+    const now = Date.now();
+    if (!this._refreshFirstPendingAt) this._refreshFirstPendingAt = now;
+    if (this._refreshTimer) clearTimeout(this._refreshTimer);
+    const wait = Math.max(0, Math.min(delayMs, this._refreshFirstPendingAt + 160 - now));
+    this._refreshTimer = setTimeout(() => {
+      this._refreshTimer = null;
+      this._refreshFirstPendingAt = 0;
+      this.pushState(false, false);
+    }, wait);
+  }
+
+  _decorateActivityAndUnread(data) {
+    if (this._seenStore) {
+      this._seenStore.seedIfUninitialized(data.sessions || []);
+    }
+
+    const activityCounts = { running: 0, needsYou: 0, unread: 0, total: 0 };
+    const resolveState = (s) => {
+      let st = s.activityState || "";
+      const key = `${s.harness}:${s.id}`;
+      if (!st && this._seenStore && key !== this._currentOpenSessionKey) {
+        const seenAt = this._seenStore.get(key);
+        if (s.updatedAt > 0 && s.updatedAt > seenAt + 1000) {
+          st = "unread";
+        }
+      }
+      return st;
+    };
+
+    const stateByKey = new Map();
+    const sessions = (data.sessions || []).map((s) => {
+      const key = `${s.harness}:${s.id}`;
+      const st = resolveState(s);
+      stateByKey.set(key, st);
+      if (st === "running") activityCounts.running++;
+      else if (st === "needs_you") activityCounts.needsYou++;
+      else if (st === "unread") activityCounts.unread++;
+      return st === s.activityState ? s : { ...s, activityState: st };
+    });
+    activityCounts.total = activityCounts.running + activityCounts.needsYou + activityCounts.unread;
+
+    const patchSession = (s) => {
+      const st = stateByKey.get(`${s.harness}:${s.id}`);
+      return st !== undefined && st !== s.activityState ? { ...s, activityState: st } : s;
+    };
+
+    return {
+      ...data,
+      sessions,
+      standaloneSessions: (data.standaloneSessions || []).map(patchSession),
+      projects: (data.projects || []).map((p) => ({
+        ...p,
+        sessions: (p.sessions || []).map(patchSession),
+      })),
+      activityCounts,
+      tokenSummary: summarizeTokenTelemetry(sessions),
+    };
+  }
+
+  // 推送最新列表到 Webview；可见数据未变化时直接跳过，避免引起界面抖动
+  // Push state snapshot to webview, skipping identical payloads to keep hover/scroll rock-steady
+  pushState(isInitial = false, force = false) {
+    const cfg = readHubConfig();
+    const gitEnriched = enrichHubDataWithGit(this._registry.loadAll(cfg), { force });
+    if (this._getActiveHarness) {
+      const detected = this._getActiveHarness();
+      if (detected) this._activeHarness = detected;
+    }
+    this._syncActiveSessionFromSideChat(gitEnriched);
+    this._syncLiveRootWatchers(gitEnriched);
+    const data = this._decorateActivityAndUnread(gitEnriched);
+    if (this._sideChatHud) {
+      this._sideChatHud.update({
+        sessions: data.sessions,
+        catalog: this._registry.getCatalog(vscode, cfg.enabledHarnesses),
+        activeHarness: this._activeHarness,
+        openSessionKey: this._currentOpenSessionKey,
+      });
+    }
+    if (!this._view) return;
+    this._hasLiveRunning = Boolean(
+      (data.activityCounts?.running || 0) + (data.activityCounts?.needsYou || 0) > 0
+    );
+    const liveTick = this._hasLiveRunning ? `|t=${Math.floor(Date.now() / 5000)}` : "";
+    this._lastFingerprint =
+      this._registry.computeFingerprint(cfg.enabledHarnesses) +
+      `|vsc=${this._computeVscdbTokens()}` +
+      liveTick;
+    const capabilities = this._registry.detectAllCapabilities(vscode);
+    const hasGitLens = this._bridge.hasGitLens();
+    const revealLabel = getRevealInOsLabel();
+    const initialLoad = isInitial || !this._hasPushedOnce;
+
+    const dedupKey = JSON.stringify({
+      projects: data.projects,
+      standaloneSessions: data.standaloneSessions,
+      counts: data.counts,
+      activityCounts: data.activityCounts,
+      tokenSummary: data.tokenSummary,
+      activeHarness: this._activeHarness,
+      activeSessionKey: this._currentOpenSessionKey,
+      capabilities,
+      hasGitLens,
+      enabledHarnesses: cfg.enabledHarnesses,
+    });
+    if (!initialLoad && !force && dedupKey === this._lastPayloadJson) {
+      return;
+    }
+
+    this._lastPayloadJson = dedupKey;
+    this._hasPushedOnce = true;
+    this._view.webview.postMessage({
+      type: "state",
+      projects: data.projects,
+      sessions: data.sessions,
+      standaloneSessions: data.standaloneSessions,
+      counts: data.counts,
+      projectCounts: data.projectCounts,
+      activityCounts: data.activityCounts,
+      tokenSummary: data.tokenSummary,
+      activeHarness: this._activeHarness,
+      activeSessionKey: this._currentOpenSessionKey,
+      revealLabel,
+      capabilities,
+      hasGitLens,
+      enabledHarnesses: cfg.enabledHarnesses,
+      initialLoad,
+    });
+  }
+
+  dispose() {
+    if (this._refreshTimer) clearTimeout(this._refreshTimer);
+    this._stopVisibilityPolling();
+    this._diskCoalescer.dispose();
+    for (const d of this._viewDisposables) {
+      try {
+        d.dispose();
+      } catch {}
+    }
+    this._viewDisposables = [];
+    for (const w of this._watchedDiskRoots.values()) {
+      try {
+        w.close();
+      } catch {}
+    }
+    this._watchedDiskRoots.clear();
+  }
+}
+
+module.exports = { SessionsViewProvider };

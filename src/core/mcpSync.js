@@ -1,0 +1,884 @@
+/**
+ * 跨三家 AI Harness 的 MCP Server 与全局规则（AGENTS.md / CLAUDE.md）无损同步引擎
+ * Lossless cross-harness MCP server & global instructions sync engine (Antigravity, Codex, Claude Code).
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { HOME } = require("./types");
+
+function resolveConfigPaths(baseHome = HOME) {
+  return {
+    antigravityMcp: path.join(baseHome, ".gemini", "config", "mcp_config.json"),
+    codexToml: path.join(baseHome, ".codex", "config.toml"),
+    claudeJson: path.join(baseHome, ".claude.json"),
+    antigravityRules: path.join(baseHome, ".gemini", "config", "AGENTS.md"),
+    codexRules: path.join(baseHome, ".codex", "AGENTS.md"),
+    claudeRules: path.join(baseHome, ".claude", "CLAUDE.md"),
+    sharedRules: path.join(baseHome, ".multi-harness-hub", "AGENTS.md"),
+    hubStateDir: path.join(baseHome, ".multi-harness-hub"),
+    reloadSignal: path.join(baseHome, ".multi-harness-hub", "reload-signal.json"),
+  };
+}
+
+// 过滤厂商桌面端私有的内置辅助进程（如 ChatGPT.app 自带 node_repl / computer-use），避免误同步给其他工具
+// Exclude vendor-bundled private helper binaries so only user/portable MCP servers sync across harnesses
+function isVendorInternalMcpServer(name, cfg = {}) {
+  const lowName = String(name || "").toLowerCase();
+  const cmd = String(cfg.command || "");
+  if (
+    cmd.includes("/Applications/ChatGPT.app/") ||
+    cmd.includes("Codex Computer Use.app") ||
+    cmd.includes("SkyComputerUseClient")
+  ) {
+    return true;
+  }
+  if (lowName === "computer-use" && cmd.startsWith("./")) return true;
+  return false;
+}
+
+// 原子写入并保留原文件权限（默认 0600 保护含 token 的配置文件），同时轮转保留最近 3 份备份
+// Atomic write preserving file mode (default 0600) with bounded 3-copy backup rotation
+function writeFileSafeWithBackup(filePath, content, defaultMode = 0o600) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+
+  let fileMode = defaultMode;
+  if (fs.existsSync(filePath)) {
+    try {
+      const st = fs.statSync(filePath);
+      if (st.mode) fileMode = st.mode & 0o777;
+      if (st.size > 0) {
+        const bakName = `${path.basename(filePath)}.hub-bak.${Date.now()}`;
+        fs.copyFileSync(filePath, path.join(dir, bakName));
+        const prefix = `${path.basename(filePath)}.hub-bak.`;
+        const baks = fs
+          .readdirSync(dir)
+          .filter((n) => n.startsWith(prefix))
+          .sort();
+        while (baks.length > 3) {
+          const oldest = baks.shift();
+          try {
+            fs.unlinkSync(path.join(dir, oldest));
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  const tmpPath = `${filePath}.hub-tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: fileMode });
+  try {
+    if (process.platform !== "win32") fs.chmodSync(tmpPath, fileMode);
+  } catch {}
+  fs.renameSync(tmpPath, filePath);
+}
+
+function readJsonObjectSafe(filePath) {
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return null; // 标记文件存在但语法损坏，拒绝盲目覆盖 / Signal malformed JSON so we never clobber user files
+  }
+}
+
+/* ---- 零依赖 TOML [mcp_servers.*] 解析与无损局部更新器 / Surgical Codex TOML MCP codec ---- */
+
+function _unquoteTomlString(raw) {
+  const s = String(raw || "").trim();
+  if (s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  if (s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+function _parseTomlStringArray(raw) {
+  const s = String(raw || "").trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return [];
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+
+  const items = [];
+  let cur = "";
+  let quote = "";
+  let esc = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      cur += ch;
+      if (esc) esc = false;
+      else if (ch === "\\" && quote === '"') esc = true;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ",") {
+      const val = _unquoteTomlString(cur);
+      if (val !== "") items.push(val);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) items.push(_unquoteTomlString(cur));
+  return items;
+}
+
+function _parseMcpTableHeader(headerInner) {
+  // Matches: mcp_servers.foo, mcp_servers."foo.bar", mcp_servers.foo.env, mcp_servers."foo.bar".headers
+  const m = headerInner.match(
+    /^mcp_servers\.(?:"((?:\\.|[^"\\])+)"|([A-Za-z0-9_-]+))(?:\.([A-Za-z0-9_-]+))?$/
+  );
+  if (!m) return null;
+  const name = m[1] ? _unquoteTomlString(`"${m[1]}"`) : m[2];
+  const subKey = m[3] || "";
+  return { name, isEnv: subKey === "env", isSubtable: Boolean(subKey) };
+}
+
+function parseCodexMcpToml(raw) {
+  const servers = new Map();
+  if (!raw || typeof raw !== "string") return servers;
+
+  let current = null;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = _stripTomlInlineComment(line);
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith("[") && !trimmed.startsWith("[[") && trimmed.endsWith("]")) {
+      const inner = trimmed.slice(1, -1).trim();
+      current = _parseMcpTableHeader(inner);
+      if (current && !servers.has(current.name)) {
+        servers.set(current.name, { command: "", args: [], url: "", env: {}, enabled: true });
+      }
+      continue;
+    }
+
+    if (!current || (current.isSubtable && !current.isEnv)) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const rawKey = trimmed.slice(0, eqIdx).trim();
+    const rawVal = trimmed.slice(eqIdx + 1).trim();
+
+    const key = _unquoteTomlString(rawKey);
+    const entry = servers.get(current.name);
+    if (current.isEnv) {
+      entry.env[key] = _unquoteTomlString(rawVal);
+    } else if (key === "command") {
+      entry.command = _unquoteTomlString(rawVal);
+    } else if (key === "args") {
+      entry.args = _parseTomlStringArray(rawVal);
+    } else if (key === "url") {
+      entry.url = _unquoteTomlString(rawVal);
+    } else if (key === "enabled") {
+      entry.enabled = rawVal !== "false";
+    }
+  }
+
+  return servers;
+}
+
+function _formatTomlKey(key) {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(String(key));
+}
+
+function _serializeCodexMcpBlock(name, srv) {
+  const safeName = _formatTomlKey(name);
+  const lines = [`[mcp_servers.${safeName}]`];
+  if (srv.url) {
+    lines.push(`url = ${JSON.stringify(srv.url)}`);
+  } else if (srv.command) {
+    lines.push(`command = ${JSON.stringify(srv.command)}`);
+    const argsList = Array.isArray(srv.args) ? srv.args.map((a) => JSON.stringify(String(a))).join(", ") : "";
+    lines.push(`args = [${argsList}]`);
+  }
+  lines.push(`enabled = true`);
+
+  const envEntries = Object.entries(srv.env || {}).filter(([k, v]) => k && v !== undefined && v !== null);
+  if (envEntries.length > 0) {
+    lines.push("", `[mcp_servers.${safeName}.env]`);
+    for (const [k, v] of envEntries) {
+      lines.push(`${_formatTomlKey(k)} = ${JSON.stringify(String(v))}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function _stripTomlInlineComment(line) {
+  let inQ = "";
+  let esc = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQ) {
+      if (esc) esc = false;
+      else if (ch === "\\" && inQ === '"') esc = true;
+      else if (ch === inQ) inQ = "";
+    } else if (ch === '"' || ch === "'") {
+      inQ = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i).trim();
+    }
+  }
+  return line.trim();
+}
+
+// 仅替换或追加目标 [mcp_servers.<name>] 段落，100% 保留 config.toml 其余所有配置、注释与内置服务
+// Surgically replace/append `[mcp_servers.<name>]` sections without touching any unrelated TOML lines
+function upsertCodexMcpToml(existingRaw, serversMap) {
+  const targetNames = new Set(Object.keys(serversMap || {}));
+  if (targetNames.size === 0) return existingRaw || "";
+
+  const lines = (existingRaw || "").split(/\r?\n/);
+  const keptLines = [];
+  let skippingTargetSection = false;
+
+  for (const line of lines) {
+    const headerCandidate = _stripTomlInlineComment(line);
+    if (headerCandidate.startsWith("[[") && headerCandidate.endsWith("]]")) {
+      skippingTargetSection = false;
+    } else if (
+      headerCandidate.startsWith("[") &&
+      !headerCandidate.startsWith("[[") &&
+      headerCandidate.endsWith("]")
+    ) {
+      const inner = headerCandidate.slice(1, -1).trim();
+      const parsed = _parseMcpTableHeader(inner);
+      skippingTargetSection = Boolean(parsed && targetNames.has(parsed.name));
+    }
+    if (!skippingTargetSection) {
+      keptLines.push(line);
+    }
+  }
+
+  while (keptLines.length > 0 && keptLines[keptLines.length - 1].trim() === "") {
+    keptLines.pop();
+  }
+
+  const blocks = [];
+  for (const [name, srv] of Object.entries(serversMap)) {
+    blocks.push(_serializeCodexMcpBlock(name, srv));
+  }
+
+  const prefix = keptLines.length > 0 ? keptLines.join("\n") + "\n\n" : "";
+  return prefix + blocks.join("\n\n") + "\n";
+}
+
+function normalizeServerRecord(name, raw = {}) {
+  const url = String(raw.url || raw.serverUrl || "").trim();
+  const command = String(raw.command || "").trim();
+  if (!url && !command) return null;
+  const args = Array.isArray(raw.args) ? raw.args.map((a) => String(a)) : [];
+  const env = {};
+  if (raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)) {
+    for (const [k, v] of Object.entries(raw.env)) {
+      if (k && v !== undefined && v !== null) env[k] = String(v);
+    }
+  }
+  return {
+    name: String(name).trim(),
+    transport: url ? "http" : "stdio",
+    command: url ? "" : command,
+    args: url ? [] : args,
+    url,
+    env,
+    envCount: Object.keys(env).length,
+  };
+}
+
+// 扫描并合并三家工具当前已配置的全部可移植 MCP Servers
+// Discover and merge all portable MCP servers across Antigravity, Codex, and Claude Code
+function discoverMcpCatalog(baseHome = HOME) {
+  const paths = resolveConfigPaths(baseHome);
+  const byName = new Map();
+
+  const recordHit = (harnessId, name, rawCfg) => {
+    if (!name || isVendorInternalMcpServer(name, rawCfg)) return;
+    const norm = normalizeServerRecord(name, rawCfg);
+    if (!norm) return;
+    if (!byName.has(norm.name)) {
+      byName.set(norm.name, { ...norm, presentIn: [harnessId] });
+    } else {
+      const cur = byName.get(norm.name);
+      if (!cur.presentIn.includes(harnessId)) cur.presentIn.push(harnessId);
+      // 合并另一家配置中补充的环境变量键，已有的同名键保持优先不覆盖
+      if (norm.envCount > 0) {
+        cur.env = { ...norm.env, ...cur.env };
+        cur.envCount = Object.keys(cur.env).length;
+      }
+    }
+  };
+
+  // 1. Antigravity
+  const agyJson = readJsonObjectSafe(paths.antigravityMcp);
+  if (agyJson && agyJson.mcpServers && typeof agyJson.mcpServers === "object") {
+    for (const [name, cfg] of Object.entries(agyJson.mcpServers)) {
+      recordHit("antigravity", name, cfg);
+    }
+  }
+
+  // 2. Codex
+  if (fs.existsSync(paths.codexToml)) {
+    try {
+      const tomlMap = parseCodexMcpToml(fs.readFileSync(paths.codexToml, "utf8"));
+      for (const [name, cfg] of tomlMap.entries()) {
+        if (cfg.enabled === false) continue;
+        recordHit("codex", name, cfg);
+      }
+    } catch {}
+  }
+
+  // 3. Claude Code
+  const claudeJson = readJsonObjectSafe(paths.claudeJson);
+  if (claudeJson && claudeJson.mcpServers && typeof claudeJson.mcpServers === "object") {
+    for (const [name, cfg] of Object.entries(claudeJson.mcpServers)) {
+      recordHit("claude", name, cfg);
+    }
+  }
+
+  const servers = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+  return { servers, paths };
+}
+
+// 将选定（或新增）的 MCP Servers 一键同步写入指定的目标 Harness 配置文件
+// Sync selected or newly added MCP servers into target harnesses with safe backups
+function syncMcpServers({
+  servers = [],
+  targetHarnesses = ["antigravity", "codex", "claude"],
+  baseHome = HOME,
+} = {}) {
+  const paths = resolveConfigPaths(baseHome);
+  const validServers = [];
+  for (const s of Array.isArray(servers) ? servers : []) {
+    const norm = normalizeServerRecord(s?.name, s);
+    if (norm && norm.name) validServers.push(norm);
+  }
+  if (validServers.length === 0) {
+    return { ok: false, error: "No valid MCP servers provided to sync" };
+  }
+
+  const targets = new Set(targetHarnesses);
+  const syncedHarnesses = [];
+  const errors = [];
+
+  // 1. Antigravity (~/.gemini/config/mcp_config.json)
+  if (targets.has("antigravity")) {
+    const doc = readJsonObjectSafe(paths.antigravityMcp);
+    if (doc === null) {
+      errors.push("Antigravity mcp_config.json has invalid JSON syntax");
+    } else {
+      const next = { ...doc, mcpServers: { ...(doc.mcpServers || {}) } };
+      for (const srv of validServers) {
+        if (srv.transport === "http") {
+          next.mcpServers[srv.name] = { url: srv.url };
+        } else {
+          const entry = { command: srv.command, args: srv.args };
+          if (Object.keys(srv.env).length > 0) entry.env = srv.env;
+          next.mcpServers[srv.name] = entry;
+        }
+      }
+      writeFileSafeWithBackup(paths.antigravityMcp, JSON.stringify(next, null, 2) + "\n", 0o600);
+      syncedHarnesses.push("antigravity");
+    }
+  }
+
+  // 2. Codex (~/.codex/config.toml)
+  if (targets.has("codex")) {
+    try {
+      const existingToml = fs.existsSync(paths.codexToml) ? fs.readFileSync(paths.codexToml, "utf8") : "";
+      const mapObj = {};
+      for (const srv of validServers) mapObj[srv.name] = srv;
+      const updatedToml = upsertCodexMcpToml(existingToml, mapObj);
+      writeFileSafeWithBackup(paths.codexToml, updatedToml, 0o600);
+      syncedHarnesses.push("codex");
+    } catch (err) {
+      errors.push(`Codex config.toml: ${err?.message || String(err)}`);
+    }
+  }
+
+  // 3. Claude Code (~/.claude.json)
+  if (targets.has("claude")) {
+    const doc = readJsonObjectSafe(paths.claudeJson);
+    if (doc === null) {
+      errors.push("~/.claude.json has invalid JSON syntax");
+    } else {
+      const next = { ...doc, mcpServers: { ...(doc.mcpServers || {}) } };
+      for (const srv of validServers) {
+        if (srv.transport === "http") {
+          next.mcpServers[srv.name] = { type: "http", url: srv.url };
+        } else {
+          const entry = { type: "stdio", command: srv.command, args: srv.args };
+          if (Object.keys(srv.env).length > 0) entry.env = srv.env;
+          next.mcpServers[srv.name] = entry;
+        }
+      }
+      writeFileSafeWithBackup(paths.claudeJson, JSON.stringify(next, null, 2) + "\n", 0o600);
+      syncedHarnesses.push("claude");
+    }
+  }
+
+  return {
+    ok: syncedHarnesses.length > 0,
+    syncedHarnesses,
+    serverCount: validServers.length,
+    errors,
+  };
+}
+
+const MCP_GUIDANCE_START = "<!-- HUB:MCP-TOOL-GUIDANCE:START -->";
+const MCP_GUIDANCE_END = "<!-- HUB:MCP-TOOL-GUIDANCE:END -->";
+
+// 注入到三家全局规则的精炼 MCP 自动调用指引：使用闭合注释标记包裹，100% 保留用户原有个性化规则（如模型偏好），不产生多余备份
+// Fenced MCP auto-invocation guidance block losslessly upserted into each harness's global rules without clobbering user rules
+const HUB_MCP_TOOL_GUIDANCE_BLOCK = [
+  MCP_GUIDANCE_START,
+  "## Multi-Harness Hub (`harness-hub` MCP) — Automatic Tool Invocation",
+  "",
+  "When working in projects connected to the `harness-hub` MCP server, proactively invoke these tools based on task intent (no separate UI panel required):",
+  "- **Cross-Model Second Opinion & Ephemeral `/side` Review**: Call `hub_ask_peer_agent` (`targetHarness: \"codex\" | \"claude\"`, optional `contextHandle: \"@diff\" | \"@file:/abs/path\"`) to get a zero-persistence read-only review, bug check, or architectural second opinion without polluting session history.",
+  "- **Peer Agent Sync & Shared Memory**: Call `hub_read_project_memory` / `hub_write_project_memory` to align on `SHARED_MEMORY.md` & `CONTEXT.md`, and `hub_list_sessions` / `hub_read_peer_session` / `hub_read_git_diff` to inspect peer agent progress.",
+  "- **Multi-Agent Task DAG**: Call `hub_task_propose_dag`, `hub_task_list`, and `hub_task_update_status` to coordinate subtasks across Antigravity, Codex, and Claude Code.",
+  "- **Slides / Prototypes / Structured Specs**: Call `hub_deck_*` (Slides/PPT -> `.html`), `hub_canvas_*` (Architecture/UI Prototype -> `.html`), or `hub_doc_*` (PRD/Spec -> `.md`); pass `outputPath` when saving deliverables directly into the workspace (VS Code opens `.html` in Browser Mode and `.md` in Reading Mode automatically).",
+  "- **LAN Live Room & Localhost Port Preview**: Call `hub_room_create_or_join`, `hub_room_expose_port`, or `hub_room_share_artifact` when sharing live state or exposing a local dev server port on LAN.",
+  MCP_GUIDANCE_END,
+].join("\n");
+
+function upsertMcpGuidanceText(existingText = "") {
+  const raw = String(existingText || "");
+  const startIdx = raw.indexOf(MCP_GUIDANCE_START);
+  const endIdx = raw.indexOf(MCP_GUIDANCE_END);
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const before = raw.slice(0, startIdx).trimEnd();
+    const after = raw.slice(endIdx + MCP_GUIDANCE_END.length).trim();
+    const parts = [before, HUB_MCP_TOOL_GUIDANCE_BLOCK, after].filter(Boolean);
+    return `${parts.join("\n\n")}\n`;
+  }
+  const trimmed = raw.trimEnd();
+  return trimmed
+    ? `${trimmed}\n\n${HUB_MCP_TOOL_GUIDANCE_BLOCK}\n`
+    : `${HUB_MCP_TOOL_GUIDANCE_BLOCK}\n`;
+}
+
+// 无损将 `harness-hub` MCP 自动触发指引同步至已安装的各家全局规则文件（仅在内容实际变化时写入，绝不覆盖用户手写规则）
+// Idempotently upsert the fenced `harness-hub` MCP tool-invocation block into installed harness global rules
+function ensureMcpToolGuidanceInHarnesses(baseHome = HOME) {
+  const paths = resolveConfigPaths(baseHome);
+  const updated = [];
+  const targets = [
+    { id: "antigravity", vendorDir: path.join(baseHome, ".gemini"), rulePath: paths.antigravityRules },
+    { id: "codex", vendorDir: path.join(baseHome, ".codex"), rulePath: paths.codexRules },
+    { id: "claude", vendorDir: path.join(baseHome, ".claude"), rulePath: paths.claudeRules },
+  ];
+
+  for (const t of targets) {
+    try {
+      if (!fs.existsSync(t.vendorDir) && !fs.existsSync(t.rulePath)) continue;
+      const prev = fs.existsSync(t.rulePath) ? fs.readFileSync(t.rulePath, "utf8") : "";
+      const next = upsertMcpGuidanceText(prev);
+      if (next !== prev) {
+        writeFileSafeWithBackup(t.rulePath, next, 0o644);
+        updated.push(t.id);
+      }
+    } catch {}
+  }
+
+  if (fs.existsSync(paths.sharedRules)) {
+    try {
+      const prevShared = fs.readFileSync(paths.sharedRules, "utf8");
+      const nextShared = upsertMcpGuidanceText(prevShared);
+      if (nextShared !== prevShared) {
+        writeFileSafeWithBackup(paths.sharedRules, nextShared, 0o644);
+      }
+    } catch {}
+  }
+
+  return { ok: true, updated };
+}
+
+// 初始化或读取统一全局规则源文件 ~/.multi-harness-hub/AGENTS.md（若不存在则自动从已有规则继承）
+// Ensure the shared master global instructions file exists, seeding from existing harness rules if present
+function ensureSharedGlobalRulesFile(baseHome = HOME) {
+  const paths = resolveConfigPaths(baseHome);
+  if (fs.existsSync(paths.sharedRules)) {
+    return paths.sharedRules;
+  }
+
+  let seedContent = "";
+  for (const candidate of [paths.codexRules, paths.claudeRules, paths.antigravityRules]) {
+    if (fs.existsSync(candidate)) {
+      try {
+        const txt = fs.readFileSync(candidate, "utf8").trim();
+        if (txt) {
+          seedContent = txt + "\n";
+          break;
+        }
+      } catch {}
+    }
+  }
+
+  if (!seedContent) {
+    seedContent = [
+      "# Global Agent Instructions",
+      "",
+      "<!-- Edit this file and save (⌘S / Ctrl+S) to sync automatically across Antigravity, Codex, and Claude Code. -->",
+      "",
+      "- Keep changes minimal, modular, and backward-compatible.",
+      "- Verify edge cases and run relevant tests before finishing.",
+      "",
+    ].join("\n");
+  }
+
+  seedContent = upsertMcpGuidanceText(seedContent);
+  fs.mkdirSync(path.dirname(paths.sharedRules), { recursive: true });
+  fs.writeFileSync(paths.sharedRules, seedContent, "utf8");
+  return paths.sharedRules;
+}
+
+// 将共享全局规则一键同步到 Antigravity (~/.gemini/config/AGENTS.md)、Codex (~/.codex/AGENTS.md) 与 Claude (~/.claude/CLAUDE.md)
+// Propagate shared global rules file across all 3 harnesses with safe backups
+function syncGlobalRulesToHarnesses({
+  sourceFile = "",
+  targetHarnesses = ["antigravity", "codex", "claude"],
+  baseHome = HOME,
+} = {}) {
+  const paths = resolveConfigPaths(baseHome);
+  const src = sourceFile || paths.sharedRules;
+  if (!fs.existsSync(src)) {
+    return { ok: false, error: "Shared rules file does not exist" };
+  }
+
+  const content = fs.readFileSync(src, "utf8");
+  if (!content.trim()) {
+    return { ok: false, error: "Rules file is empty; skipped overwriting harness rules" };
+  }
+
+  const destMap = {
+    antigravity: paths.antigravityRules,
+    codex: paths.codexRules,
+    claude: paths.claudeRules,
+  };
+
+  const synced = [];
+  for (const h of targetHarnesses) {
+    const dst = destMap[h];
+    if (!dst) continue;
+    const prev = fs.existsSync(dst) ? fs.readFileSync(dst, "utf8") : null;
+    if (prev !== content) {
+      writeFileSafeWithBackup(dst, content, 0o644);
+    }
+    synced.push(h);
+  }
+  return { ok: synced.length > 0, syncedHarnesses: synced };
+}
+
+// 无损开启三家 Side Chat 的原生实时思维链（Claude thinking summaries + Codex STEPS_EXECUTION + Antigravity verbose steps）
+// Losslessly unlock native visible Chain-of-Thought & step details across Antigravity, Codex, and Claude Code
+function ensureNativeThinkingEnabled(baseHome = HOME) {
+  const updated = [];
+  const agyConfigPath = path.join(baseHome, ".gemini", "config", "config.json");
+  const claudeSettingsPath = path.join(baseHome, ".claude", "settings.json");
+  const codexTomlPath = path.join(baseHome, ".codex", "config.toml");
+
+  // 1. Antigravity (~/.gemini/config/config.json): 开启详细步骤与上下文用量指示器
+  // Enable verboseConversationSteps, verboseAgentChat, and contextUsageIndicatorEnabled
+  try {
+    if (fs.existsSync(agyConfigPath)) {
+      const doc = readJsonObjectSafe(agyConfigPath);
+      if (doc && typeof doc === "object") {
+        const us = doc.userSettings && typeof doc.userSettings === "object" ? doc.userSettings : {};
+        if (
+          us.verboseConversationSteps !== true ||
+          us.verboseAgentChat !== true ||
+          us.contextUsageIndicatorEnabled !== true
+        ) {
+          const next = {
+            ...doc,
+            userSettings: {
+              ...us,
+              verboseConversationSteps: true,
+              verboseAgentChat: true,
+              contextUsageIndicatorEnabled: true,
+            },
+          };
+          writeFileSafeWithBackup(agyConfigPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+          updated.push("antigravity");
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Claude Code (~/.claude/settings.json): 必须同时开启 alwaysThinkingEnabled 与 showThinkingSummaries 才会在对话框展示思维链
+  // Set both alwaysThinkingEnabled AND showThinkingSummaries so Claude 4/5 streams visible thinking into Side Chat
+  try {
+    if (fs.existsSync(path.dirname(claudeSettingsPath))) {
+      const doc = readJsonObjectSafe(claudeSettingsPath);
+      if (
+        doc !== null &&
+        (doc.alwaysThinkingEnabled !== true || doc.showThinkingSummaries !== true)
+      ) {
+        const next = {
+          ...doc,
+          alwaysThinkingEnabled: true,
+          showThinkingSummaries: true,
+        };
+        writeFileSafeWithBackup(claudeSettingsPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+        updated.push("claude");
+      }
+    }
+  } catch {}
+
+  // 3. Codex (~/.codex/config.toml): model_reasoning_summary="detailed" + STEPS_EXECUTION + concurrent_reasoning_summaries
+  try {
+    if (fs.existsSync(codexTomlPath)) {
+      let raw = fs.readFileSync(codexTomlPath, "utf8");
+      let changed = false;
+
+      if (!/^\s*model_reasoning_summary\s*=/m.test(raw)) {
+        const lines = raw.split(/\r?\n/);
+        const insertIdx = lines.findIndex((l) => /^\s*model_reasoning_effort\s*=/.test(l));
+        if (insertIdx !== -1) {
+          lines.splice(insertIdx + 1, 0, 'model_reasoning_summary = "detailed"');
+        } else {
+          const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+          if (firstTable === -1) lines.push('model_reasoning_summary = "detailed"');
+          else lines.splice(firstTable, 0, 'model_reasoning_summary = "detailed"', "");
+        }
+        raw = lines.join("\n");
+        changed = true;
+      }
+
+      if (/^\s*conversationDetailMode\s*=\s*"STEPS_PROSE"/m.test(raw)) {
+        raw = raw.replace(
+          /^\s*conversationDetailMode\s*=\s*"STEPS_PROSE"/m,
+          'conversationDetailMode = "STEPS_EXECUTION"'
+        );
+        changed = true;
+      }
+
+      if (/^\s*\[features\]\s*$/m.test(raw) && !/^\s*concurrent_reasoning_summaries\s*=/m.test(raw)) {
+        raw = raw.replace(
+          /^(\s*\[features\]\s*)$/m,
+          "$1\nconcurrent_reasoning_summaries = true"
+        );
+        changed = true;
+      }
+
+      if (changed) {
+        writeFileSafeWithBackup(codexTomlPath, raw, 0o600);
+        updated.push("codex");
+      }
+    }
+  } catch {}
+
+  return { updated };
+}
+
+// 自动将内置 `harness-hub` 全能力 MCP Server 无损注册到 Antigravity、Codex 与 Claude Code（若路径已一致则跳过写入避免多余备份）
+// Auto-register the built-in `harness-hub` 35-tool stdio MCP server across Antigravity, Codex, and Claude Code
+function registerBuiltinHubMcpServer({
+  serverScriptPath,
+  nodeBin = process.execPath,
+  baseHome = HOME,
+} = {}) {
+  if (!serverScriptPath || !fs.existsSync(serverScriptPath)) {
+    return { ok: false, registered: [], error: "hubMcpServer.js script path not found" };
+  }
+  const paths = resolveConfigPaths(baseHome);
+  const cmd = nodeBin || "node";
+  const args = [serverScriptPath];
+  const registered = [];
+
+  // 1. Antigravity (`~/.gemini/config/mcp_config.json`)
+  try {
+    const doc = readJsonObjectSafe(paths.antigravityMcp);
+    if (doc !== null) {
+      const prev = doc.mcpServers?.["harness-hub"];
+      const same =
+        prev &&
+        prev.command === cmd &&
+        Array.isArray(prev.args) &&
+        prev.args[0] === serverScriptPath;
+      if (!same) {
+        const next = {
+          ...doc,
+          mcpServers: {
+            ...(doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {}),
+            "harness-hub": { command: cmd, args },
+          },
+        };
+        writeFileSafeWithBackup(paths.antigravityMcp, JSON.stringify(next, null, 2) + "\n", 0o600);
+      }
+      registered.push("antigravity");
+    }
+  } catch {}
+
+  // 2. Codex (`~/.codex/config.toml`)
+  try {
+    const existingRaw = fs.existsSync(paths.codexToml)
+      ? fs.readFileSync(paths.codexToml, "utf8")
+      : "";
+    const parsed = parseCodexMcpToml(existingRaw);
+    const prev = parsed.get("harness-hub");
+    const same =
+      prev &&
+      prev.command === cmd &&
+      Array.isArray(prev.args) &&
+      prev.args[0] === serverScriptPath;
+    if (!same) {
+      const updatedToml = upsertCodexMcpToml(existingRaw, {
+        "harness-hub": { command: cmd, args, env: {} },
+      });
+      writeFileSafeWithBackup(paths.codexToml, updatedToml, 0o600);
+    }
+    registered.push("codex");
+  } catch {}
+
+  // 3. Claude Code (`~/.claude.json`)
+  try {
+    const doc = readJsonObjectSafe(paths.claudeJson);
+    if (doc !== null) {
+      const prev = doc.mcpServers?.["harness-hub"];
+      const same =
+        prev &&
+        prev.command === cmd &&
+        Array.isArray(prev.args) &&
+        prev.args[0] === serverScriptPath;
+      if (!same) {
+        const next = {
+          ...doc,
+          mcpServers: {
+            ...(doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {}),
+            "harness-hub": { type: "stdio", command: cmd, args },
+          },
+        };
+        writeFileSafeWithBackup(paths.claudeJson, JSON.stringify(next, null, 2) + "\n", 0o600);
+      }
+      registered.push("claude");
+    }
+  } catch {}
+
+  return { ok: true, registered };
+}
+
+// 写入跨进程重载信号文件（~/.multi-harness-hub/reload-signal.json）：
+// 为什么需要它：当用户在终端执行 deploy.js 或外部脚本更新了配置/主题/VSIX 时，正在运行的 VS Code 扩展宿主无法收到 CLI 回调；
+// 通过原子落盘带唯一 signalId 的信号文件，扩展宿主监听到变化即可立即弹出「Reload Window」确认弹窗。
+// Atomically write a cross-process reload signal so running VS Code windows immediately pop up a Reload prompt after CLI deploys/updates.
+function writeReloadSignal({
+  reason = "Multi-Harness Hub configuration or extension package was updated.",
+  source = "cli",
+  buildId = "",
+  baseHome = HOME,
+} = {}) {
+  try {
+    const { hubStateDir, reloadSignal } = resolveConfigPaths(baseHome);
+    fs.mkdirSync(hubStateDir, { recursive: true });
+    const now = Date.now();
+    const rand = Math.random().toString(36).slice(2, 8);
+    const signal = {
+      signalId: `${now}-${process.pid}-${rand}`,
+      timestamp: now,
+      reason: String(reason || "").trim() || "Configuration updated.",
+      source: String(source || "cli").trim(),
+      buildId: String(buildId || "").trim(),
+    };
+    const tmpPath = `${reloadSignal}.tmp.${process.pid}.${now}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(signal, null, 2) + "\n", "utf8");
+    fs.renameSync(tmpPath, reloadSignal);
+    return { ok: true, signalPath: reloadSignal, signal };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+// 安全读取当前磁盘上的重载信号；若文件不存在或损坏则返回 null，绝不阻塞启动
+// Safely read the latest cross-process reload signal from disk (returns null when absent or malformed).
+function readReloadSignal(baseHome = HOME) {
+  const { reloadSignal } = resolveConfigPaths(baseHome);
+  const doc = readJsonObjectSafe(reloadSignal);
+  if (!doc || typeof doc.signalId !== "string" || !doc.signalId.trim()) return null;
+  return {
+    signalId: doc.signalId.trim(),
+    timestamp: Number(doc.timestamp) || 0,
+    reason: String(doc.reason || ""),
+    source: String(doc.source || ""),
+    buildId: String(doc.buildId || ""),
+  };
+}
+
+// 读取已安装扩展目录的磁盘构建指纹（组合 VSIX 内嵌 build-meta.json、extensions.json 安装时间戳与 package.json mtime）：
+// 为什么不能只看版本号：日常迭代经常在不改 2.0.0 版本号的情况下重新打包并 `code --install-extension --force` 覆盖安装，
+// VS Code 原生因为版本号未变不会弹重载框；对比此组合指纹即可 100% 捕获同版本覆盖重装。
+// Compute a composite on-disk build stamp for the installed extension so same-version `--force` VSIX reinstalls are always detected.
+function readInstalledExtensionStamp(extensionPath, extensionsJsonPath = "") {
+  if (!extensionPath) return "";
+  const parts = [];
+  try {
+    const metaPath = path.join(extensionPath, "build-meta.json");
+    if (fs.existsSync(metaPath)) {
+      const meta = readJsonObjectSafe(metaPath);
+      if (meta?.buildId) parts.push(`build:${meta.buildId}`);
+    }
+  } catch {}
+
+  try {
+    const extJson =
+      extensionsJsonPath || path.join(path.dirname(extensionPath), "extensions.json");
+    if (fs.existsSync(extJson)) {
+      const list = JSON.parse(fs.readFileSync(extJson, "utf8"));
+      if (Array.isArray(list)) {
+        const hit = list.find(
+          (e) =>
+            String(e?.identifier?.id || "").toLowerCase() === "open-harness.multi-harness-hub"
+        );
+        if (hit?.metadata?.installedTimestamp) {
+          parts.push(`inst:${hit.metadata.installedTimestamp}`);
+        }
+        if (hit?.version) parts.push(`ver:${hit.version}`);
+      }
+    }
+  } catch {}
+
+  if (parts.length === 0) {
+    try {
+      const pkgPath = path.join(extensionPath, "package.json");
+      if (fs.existsSync(pkgPath)) {
+        const st = fs.statSync(pkgPath);
+        parts.push(`pkg:${Math.round(st.mtimeMs)}`);
+      }
+    } catch {}
+  }
+  return parts.join("|");
+}
+
+module.exports = {
+  resolveConfigPaths,
+  isVendorInternalMcpServer,
+  parseCodexMcpToml,
+  upsertCodexMcpToml,
+  discoverMcpCatalog,
+  syncMcpServers,
+  ensureSharedGlobalRulesFile,
+  syncGlobalRulesToHarnesses,
+  upsertMcpGuidanceText,
+  ensureMcpToolGuidanceInHarnesses,
+  ensureNativeThinkingEnabled,
+  registerBuiltinHubMcpServer,
+  writeReloadSignal,
+  readReloadSignal,
+  readInstalledExtensionStamp,
+};

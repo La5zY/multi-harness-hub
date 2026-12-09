@@ -1,0 +1,1013 @@
+/**
+ * 项目级统一共享记忆与跨模型协同上下文引擎（Project-First Shared Memory & Multi-Agent Synergy Hub）
+ *
+ * 设计动机（Why）：
+ * Antigravity 读 `AGENTS.md` + `brain/<id>`、Codex 读 `AGENTS.md` + `~/.codex/memories`、
+ * Claude Code 读 `CLAUDE.md` + `~/.claude/projects/<slug>/memory` —— 三家记忆原本彼此隔离。
+ * 本模块以「Project（项目）」为最高组织单元，把项目规则、三家历史记忆、并行会话进展与交接记录
+ * 实时汇聚到 `~/.multi-harness-hub/project-memory/<slug>/SHARED_MEMORY.md`（零污染 Git 工作区），
+ * 并在任意模型新建 Continue / Handoff / Branch / Analyze 会话时自动双向同步与注入完整上下文。
+ *
+ * Project-level shared memory & cross-agent context builder uniting Antigravity, Codex, and Claude Code.
+ */
+"use strict";
+
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  HOME,
+  DEEP_READ_SESSION_TITLE,
+  normalizePath,
+  projectNameFromPath,
+  cleanTitle,
+  isTooBroadDir,
+  isPaperDocumentPath,
+} = require("./types");
+const { readFileHeadTailUtf8 } = require("./cache");
+const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
+const { collectGitDiff, findGitRoot } = require("./git");
+const {
+  resolveCanonicalProjectRoot,
+  resolveProjectBucketDir,
+  listStudioArtifacts,
+  getProjectTaskBoard,
+} = require("./studioArtifacts");
+
+const AUTO_SYNC_START = "<!-- HUB:AUTO-SYNC:START -->";
+const AUTO_SYNC_END = "<!-- HUB:AUTO-SYNC:END -->";
+
+const HARNESS_LABELS = {
+  antigravity: "Antigravity",
+  codex: "Codex",
+  claude: "Claude Code",
+};
+
+const INTENT_META = {
+  continue: {
+    label: "Continue Work",
+    shortPrefix: "Continue",
+    allowWrite: true,
+    directive:
+      "Continue the implementation or writing seamlessly from the current project & target state below. Reuse completed work from peer agents, follow the shared project rules, and execute the next concrete steps directly.",
+  },
+  handoff: {
+    label: "Cross-Agent Handoff",
+    shortPrefix: "Handoff",
+    allowWrite: true,
+    directive:
+      "Take over this task handoff in the shared project workspace. Review upstream agent progress, verify touched files against shared rules, and complete the handoff objective.",
+  },
+  branch: {
+    label: "Parallel Branch Exploration",
+    shortPrefix: "Branch",
+    allowWrite: true,
+    directive:
+      "Work in this parallel branch/session while staying aligned with the shared project memory. Explore, implement, or refactor cleanly without breaking peer agent interfaces.",
+  },
+  analyze: {
+    label: "Deep Analysis & Cross-Review",
+    shortPrefix: "Analyze",
+    allowWrite: false,
+    directive:
+      "Perform a high-signal architectural, code, or document analysis in Chinese based on the shared project context: 1) Core findings / risks / gaps; 2) Concrete trade-offs & alignment with project rules; 3) Actionable next-step plan.",
+  },
+  deepRead: {
+    label: "Paper Deep Read",
+    shortPrefix: "Deep Read",
+    allowWrite: false,
+    directive:
+      "请用中文精读这篇论文/文献，按以下三点给出高密度、去水话的深度解析：1) 核心技术突破、数学机制或关键实验论断；2) 相对前代主流方案的迭代脉络与局限性；3) 结合当前项目记忆，对实际复现、工程落地或后续研究最值得借鉴的切入点。",
+  },
+};
+
+// 为任意项目生成确定性的共享记忆存储路径（统一复用 `resolveProjectBucketDir`，兼容已删 Worktree 的 `RailPlacement` 溯源）
+// Compute deterministic shared memory file & ledger paths under ~/.multi-harness-hub/project-memory
+function resolveProjectMemoryPaths(projectPath, projectName = "", baseHome = HOME) {
+  const { canonicalRoot, dir, memoryFile, ledgerFile } = resolveProjectBucketDir(
+    projectPath,
+    projectName,
+    baseHome
+  );
+  return { canonicalRoot, dir, memoryFile, ledgerFile };
+}
+
+function _readTextSlice(filePath, maxChars = 4200) {
+  if (!filePath || !fs.existsSync(filePath)) return "";
+  const slice = readFileHeadTailUtf8(filePath, Math.min(maxChars * 3, 24 * 1024), 0);
+  if (!slice?.head) return "";
+  if (slice.head.includes("\0")) return ""; // Skip binary files safely
+  const text = slice.head.trim();
+  if (!text) return "";
+  return text.length > maxChars ? `${text.slice(0, maxChars)}\n… [truncated]` : text;
+}
+
+function _compactSnippet(text, maxChars = 320) {
+  const clean = String(text || "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
+}
+
+// 读取项目的跨模型协同交接台账 / Read recent cross-agent coordination events for this project
+function readProjectCoordinationLedger(projectPath, projectName = "", baseHome = HOME) {
+  const { ledgerFile } = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
+  if (!fs.existsSync(ledgerFile)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+// 追加一条跨模型协同事件（Continue / Handoff / Branch / Analyze）到项目共享台账
+// Record a new cross-agent collaboration event in the project's shared ledger
+function recordProjectCoordinationEvent(
+  projectPath,
+  event = {},
+  { projectName = "", baseHome = HOME } = {}
+) {
+  const { dir, ledgerFile } = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
+  fs.mkdirSync(dir, { recursive: true });
+  const prev = readProjectCoordinationLedger(projectPath, projectName, baseHome);
+  const entry = {
+    id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    ts: Date.now(),
+    intent: String(event.intent || "continue"),
+    targetKind: String(event.targetKind || "project"),
+    targetLabel: cleanTitle(event.targetLabel || projectName || "Workspace", "Workspace", 80),
+    fromHarness: String(event.fromHarness || ""),
+    toHarness: String(event.toHarness || ""),
+    branch: String(event.branch || ""),
+    note: _compactSnippet(event.note || "", 200),
+  };
+  const next = [entry, ...prev].slice(0, 20);
+  fs.writeFileSync(ledgerFile, JSON.stringify(next, null, 2) + "\n", "utf8");
+  return entry;
+}
+
+function _extractPinnedSection(existingMd) {
+  if (!existingMd || typeof existingMd !== "string") return "";
+  const idx = existingMd.indexOf(AUTO_SYNC_START);
+  const headerPart = idx !== -1 ? existingMd.slice(0, idx) : existingMd;
+  const match = headerPart.match(/## Pinned Project Context & Architecture Notes\s*([\s\S]*)$/i);
+  if (!match) return "";
+  return match[1].trim();
+}
+
+// 复用 `discoverMemoryNodes` 采集该项目在三端的规则与历史记忆摘要，消除重复目录扫描
+// Harvest project rules (`AGENTS.md` / `CLAUDE.md`) and reuse `discoverMemoryNodes` for vendor memories
+function _collectProjectMemorySources({ projectPath, projectSessions = [], baseHome = HOME } = {}) {
+  const root = resolveCanonicalProjectRoot(projectPath, baseHome) || normalizePath(projectPath);
+  const rules = [];
+  let domainGlossary = "";
+  if (root && fs.existsSync(root)) {
+    for (const fileName of ["AGENTS.md", "CLAUDE.md"]) {
+      const fp = path.join(root, fileName);
+      const txt = _readTextSlice(fp, 1800);
+      if (txt) rules.push({ source: fileName, path: fp, content: txt });
+    }
+    // 借鉴 Tutti `CONTEXT.md` 约定：自动扫描项目领域术语词典与模块命名边界，防止多模型各自造词
+    // Auto-harvest `CONTEXT.md` (or `docs/CONTEXT.md`) for shared domain glossary & naming conventions
+    for (const relCtx of ["CONTEXT.md", path.join("docs", "CONTEXT.md")]) {
+      const cfp = path.join(root, relCtx);
+      const ctxt = _readTextSlice(cfp, 1800);
+      if (ctxt) {
+        domainGlossary = ctxt;
+        break;
+      }
+    }
+  }
+  const sharedGlobalRules = path.join(baseHome, ".multi-harness-hub", "AGENTS.md");
+  if (rules.length === 0 && fs.existsSync(sharedGlobalRules)) {
+    const txt = _readTextSlice(sharedGlobalRules, 1200);
+    if (txt) rules.push({ source: "Global AGENTS.md", path: sharedGlobalRules, content: txt });
+  }
+
+  const claudeDirs = new Set();
+  if (root) claudeDirs.add(path.join(baseHome, ".claude", "projects", root.replace(/[^a-zA-Z0-9]/g, "-"), "memory"));
+  for (const s of projectSessions) {
+    if (s?.harness === "claude" && s.filePath) claudeDirs.add(path.join(path.dirname(s.filePath), "memory"));
+  }
+
+  const memories = discoverMemoryNodes(root, projectSessions, baseHome)
+    .filter((m) => m.scope === "memory" || m.scope === "artifact-mem")
+    .map((m) => ({ label: `${m.sub} · ${m.title}`, path: m.filePath, snippet: m.snippet }));
+
+  // 补充扫描预期的 Claude 项目记忆目录（即使当前尚未加载对应会话）
+  for (const mDir of claudeDirs) {
+    if (!fs.existsSync(mDir)) continue;
+    try {
+      const memFile = path.join(mDir, "MEMORY.md");
+      if (fs.existsSync(memFile) && !memories.some((x) => x.path === memFile)) {
+        const snippet = _compactSnippet(_readTextSlice(memFile, 900), 340);
+        if (snippet) memories.unshift({ label: "Claude Memory · MEMORY.md", path: memFile, snippet });
+      }
+    } catch {}
+  }
+
+  return { root, rules, domainGlossary, memories, claudeDirs: Array.from(claudeDirs) };
+}
+
+// 同步刷新项目的统一 `SHARED_MEMORY.md`，并在已存在的 Claude 项目记忆目录中无损镜像一份共享摘要
+// Synthesize & persist `SHARED_MEMORY.md` for a project (preserving user pinned notes & keeping Git clean)
+function syncProjectSharedMemory({
+  projectPath = "",
+  projectName = "",
+  projectSessions = [],
+  baseHome = HOME,
+} = {}) {
+  const paths = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
+  fs.mkdirSync(paths.dir, { recursive: true });
+
+  const displayProjName =
+    projectName || projectNameFromPath(paths.canonicalRoot) || "Workspace Project";
+  const existingMd = fs.existsSync(paths.memoryFile)
+    ? fs.readFileSync(paths.memoryFile, "utf8")
+    : "";
+  const pinnedBody =
+    _extractPinnedSection(existingMd) ||
+    "<!-- Add permanent cross-agent architecture decisions, constraints, or conventions below. Multi-Harness Hub preserves this section across auto-syncs. -->";
+
+  const { rules, domainGlossary, memories, claudeDirs } = _collectProjectMemorySources({
+    projectPath: paths.canonicalRoot || projectPath,
+    projectSessions,
+    baseHome,
+  });
+
+  // 汇总当前项目下三家 Agent 的最新会话进展与改动文件
+  // Summarize peer sessions across Antigravity, Codex, and Claude Code in this project
+  const peerLines = [];
+  for (const s of projectSessions.slice(0, 8)) {
+    const mon = buildLiveSessionOrchestration({
+      session: s,
+      workspacePath: paths.canonicalRoot || projectPath,
+      baseHome,
+    });
+    const hLabel = HARNESS_LABELS[s.harness] || s.harness;
+    const stateTag =
+      s.activityState === "running"
+        ? "RUNNING"
+        : s.activityState === "needs_you"
+          ? "WAITING INPUT"
+          : "RECENT";
+    const branchTag = s.gitBranch && s.isWorktree ? ` · ⎇ ${s.gitBranch}` : "";
+    const edited = (mon?.touchedFiles || [])
+      .filter((f) => f.mode === "edited")
+      .map((f) => `\`${f.name}\``)
+      .slice(0, 5);
+    const phaseDone = (mon?.checklist || []).filter((c) => c.status === "done").length;
+    const phaseTotal = (mon?.checklist || []).length;
+    const phaseTag = phaseTotal > 0 ? ` · ${phaseDone}/${phaseTotal} phases` : "";
+    const summary = _compactSnippet(mon?.focusGoal || "", 140);
+    peerLines.push(
+      `- **[${hLabel}]** "${s.title}" (${stateTag}${branchTag}${phaseTag})` +
+        (summary ? ` — ${summary}` : "") +
+        (edited.length > 0 ? ` | Edited: ${edited.join(", ")}` : "")
+    );
+  }
+
+  const ledger = readProjectCoordinationLedger(paths.canonicalRoot || projectPath, displayProjName, baseHome);
+  const ledgerLines = ledger.slice(0, 8).map((ev) => {
+    const iso = new Date(ev.ts).toISOString().replace("T", " ").slice(0, 16);
+    const fromLbl = ev.fromHarness ? `${HARNESS_LABELS[ev.fromHarness] || ev.fromHarness} → ` : "";
+    const toLbl = HARNESS_LABELS[ev.toHarness] || ev.toHarness || "Agent";
+    const br = ev.branch ? ` (⎇ \`${ev.branch}\`)` : "";
+    return `- \`${iso}\` · **${ev.intent.toUpperCase()}** (${fromLbl}${toLbl}) on \`${ev.targetLabel}\`${br}${ev.note ? `: ${ev.note}` : ""}`;
+  });
+
+  const mdLines = [
+    `# Project Shared Memory · ${displayProjName}`,
+    paths.canonicalRoot ? `> Workspace Root: \`${paths.canonicalRoot}\`` : `> Scope: ${displayProjName}`,
+    `> Shared across **Antigravity · Codex · Claude Code** (auto-synced by Multi-Harness Hub)`,
+    "",
+    "## Pinned Project Context & Architecture Notes",
+    pinnedBody,
+    "",
+    AUTO_SYNC_START,
+    "## Consolidated Project Rules (`AGENTS.md` / `CLAUDE.md`)",
+  ];
+
+  if (rules.length === 0) {
+    mdLines.push("- No project-local `AGENTS.md` or `CLAUDE.md` detected yet.");
+  } else {
+    for (const r of rules) {
+      mdLines.push(`### From \`${r.source}\``, r.content, "");
+    }
+  }
+
+  if (domainGlossary) {
+    mdLines.push("## Domain Glossary & Naming Rules (`CONTEXT.md`)", domainGlossary, "");
+  }
+
+  const taskBoard = getProjectTaskBoard({
+    projectPath: paths.canonicalRoot || projectPath,
+    projectName: displayProjName,
+    baseHome,
+  });
+  if (taskBoard.goal || (taskBoard.tasks && taskBoard.tasks.length > 0)) {
+    mdLines.push("## Multi-Agent Goal & Task DAG");
+    if (taskBoard.goal) mdLines.push(`> **Active Goal**: ${taskBoard.goal}`);
+    for (const t of (taskBoard.tasks || []).slice(0, 16)) {
+      const deps = t.dependsOn && t.dependsOn.length ? ` (after: ${t.dependsOn.join(", ")})` : "";
+      mdLines.push(
+        `- \`[${String(t.status || "proposed").toUpperCase()}]\` **${t.title}** (\`${t.id}\` → ${
+          HARNESS_LABELS[t.assignee] || t.assignee
+        }${deps})${t.resultSummary ? ` — ${t.resultSummary}` : ""}`
+      );
+    }
+    mdLines.push("");
+  }
+
+  const studioItems = listStudioArtifacts({
+    projectPath: paths.canonicalRoot || projectPath,
+    projectName: displayProjName,
+    baseHome,
+  });
+  if (studioItems.length > 0) {
+    mdLines.push("## Shared Studio Deliverables (Slides · Canvas · Docs — `@` Referenceable)");
+    for (const art of studioItems.slice(0, 12)) {
+      mdLines.push(
+        `- **[${art.kind.toUpperCase()}]** ${art.title} — \`${art.mentionUri}\` (Export: \`${art.exportPath}\`)`
+      );
+    }
+    mdLines.push("");
+  }
+
+  mdLines.push("## Active & Recent Multi-Agent Sessions in This Project");
+  if (peerLines.length === 0) {
+    mdLines.push("- No prior agent sessions recorded in this project yet.");
+  } else {
+    mdLines.push(...peerLines);
+  }
+
+  if (memories.length > 0) {
+    mdLines.push("", "## Cross-Harness Memory & Spec Highlights");
+    for (const m of memories.slice(0, 6)) {
+      mdLines.push(`- **${m.label}** (\`${m.path}\`): ${m.snippet}`);
+    }
+  }
+
+  if (ledgerLines.length > 0) {
+    mdLines.push("", "## Cross-Agent Coordination & Handoff Ledger", ...ledgerLines);
+  }
+
+  mdLines.push(AUTO_SYNC_END, "");
+  const finalMd = mdLines.join("\n");
+  fs.writeFileSync(paths.memoryFile, finalMd, "utf8");
+
+  // 若该项目的 Claude memory 目录已存在，则无损同步一份 `hub-shared-project-memory.md`（不覆盖用户自己的 MEMORY.md）
+  // Mirror into existing Claude project memory dir so Claude Code sees peer Antigravity/Codex context natively
+  for (const cDir of claudeDirs) {
+    if (fs.existsSync(cDir)) {
+      try {
+        fs.writeFileSync(path.join(cDir, "hub-shared-project-memory.md"), finalMd, "utf8");
+      } catch {}
+    }
+  }
+
+  return {
+    memoryFile: paths.memoryFile,
+    canonicalRoot: paths.canonicalRoot,
+    pinnedNotes: pinnedBody.replace(/<!--[\s\S]*?-->/g, "").trim(),
+    rules,
+    memories,
+    peerLines,
+    ledger,
+  };
+}
+
+// 为任意目标（Project / Session / 代码文件 / Markdown 文档）和任意意图（Continue / Handoff / Branch / Analyze）生成高信噪比协同 Prompt
+// Build a rich, structured collaborative prompt carrying Shared Project Memory + exact Target Context
+async function buildCollaborativeActionPayload({
+  intent = "continue", // "continue" | "handoff" | "branch" | "analyze"
+  targetKind = "project", // "project" | "session" | "file"
+  projectPath = "",
+  projectName = "",
+  projectSessions = [],
+  sourceSession = null,
+  targetFilePath = "",
+  targetHarness = "antigravity",
+  branchName = "",
+  worktreePath = "",
+  userNote = "",
+  baseHome = HOME,
+} = {}) {
+  const meta = INTENT_META[intent] || INTENT_META.continue;
+  const effectiveProjectPath =
+    normalizePath(projectPath) ||
+    normalizePath(sourceSession?.projectPath || "") ||
+    (targetFilePath ? findGitRoot(targetFilePath) || normalizePath(path.dirname(targetFilePath)) : "");
+  const displayProj =
+    projectName ||
+    sourceSession?.projectName ||
+    projectNameFromPath(effectiveProjectPath) ||
+    "Project";
+
+  const targetLabel =
+    targetKind === "file" && targetFilePath
+      ? path.basename(targetFilePath)
+      : targetKind === "session" && sourceSession
+        ? sourceSession.title || "Session"
+        : displayProj;
+
+  const isPaperRead =
+    intent === "deepRead" ||
+    (intent === "analyze" && targetKind === "file" && isPaperDocumentPath(targetFilePath));
+  const effectiveMeta = isPaperRead ? INTENT_META.deepRead : meta;
+  const sessionTitle = isPaperRead
+    ? DEEP_READ_SESSION_TITLE
+    : cleanTitle(`${effectiveMeta.shortPrefix} · ${targetLabel}`, effectiveMeta.label, 68);
+
+  // 先把本次跨模型协同记录写进台账，再一次性刷新磁盘上的 SHARED_MEMORY.md（避免同一请求内重复刷盘两次）
+  recordProjectCoordinationEvent(
+    effectiveProjectPath,
+    {
+      intent: isPaperRead ? "deepRead" : intent,
+      targetKind,
+      targetLabel,
+      fromHarness: sourceSession?.harness || "",
+      toHarness: targetHarness,
+      branch: branchName,
+      note: userNote || effectiveMeta.label,
+    },
+    { projectName: displayProj, baseHome }
+  );
+
+  const synced = syncProjectSharedMemory({
+    projectPath: effectiveProjectPath,
+    projectName: displayProj,
+    projectSessions,
+    baseHome,
+  });
+  const sections = [
+    `# [${effectiveMeta.label}] Project: ${displayProj}`,
+    effectiveProjectPath ? `- **Project Root**: \`${worktreePath || effectiveProjectPath}\`` : "",
+    branchName ? `- **Active Branch / Worktree**: \`${branchName}\`${worktreePath ? ` (isolated worktree synced from \`${effectiveProjectPath}\`)` : ""}` : "",
+    `- **Shared Project Memory File**: \`${synced.memoryFile}\` (shared across Antigravity, Codex, and Claude Code)`,
+  ].filter(Boolean);
+
+  // 1. 注入用户置顶项目笔记与跨工具规则摘要（让 Claude 自动获得 AGENTS.md，让 Codex/AGY 自动获得 CLAUDE.md）
+  // 1. Inject pinned project notes & unified rules so rules are never lost across vendors
+  if (synced.pinnedNotes) {
+    sections.push("", "## Pinned Project Shared Memory", synced.pinnedNotes.slice(0, 1400));
+  }
+  if (synced.rules.length > 0) {
+    sections.push(
+      "",
+      "## Project Rules & Conventions (Synced Across All Agents)",
+      ...synced.rules.map((r) => `### ${r.source}\n${r.content.slice(0, 1200)}`)
+    );
+  }
+
+  // 2. 注入同项目下其他智能体会话与跨端记忆摘要，实现真正的多智能体协同感知
+  // 2. Inject peer agent activity & cross-harness memory highlights in this project
+  if (synced.peerLines.length > 0) {
+    sections.push(
+      "",
+      "## Peer Agent Sessions in This Project (Shared Awareness)",
+      ...synced.peerLines.slice(0, 5)
+    );
+  }
+  if (synced.memories.length > 0) {
+    sections.push(
+      "",
+      "## Cross-Harness Memory Highlights",
+      ...synced.memories.slice(0, 4).map((m) => `- **${m.label}**: ${m.snippet}`)
+    );
+  }
+
+  // 3. 按具体触发对象（Session / 代码文件 / Markdown 文件 / Project）精准提取上下文
+  // 3. Extract target-specific deep context (`session` vs `file` vs `project`)
+  if (targetKind === "session" && sourceSession) {
+    const mon = buildLiveSessionOrchestration({
+      session: sourceSession,
+      workspacePath: effectiveProjectPath,
+      baseHome,
+    });
+    const srcVendor = HARNESS_LABELS[sourceSession.harness] || sourceSession.harness;
+    const prompts = (mon?.timeline || []).filter((t) => t.kind === "user_prompt").map((t) => t.text);
+    const replies = (mon?.timeline || []).filter((t) => t.kind === "agent_reply").map((t) => t.text);
+    const editedFiles = (mon?.touchedFiles || []).filter((f) => f.mode === "edited");
+    const readFiles = (mon?.touchedFiles || []).filter((f) => f.mode !== "edited");
+
+    sections.push(
+      "",
+      `## Source Session Context (${srcVendor} · "${sourceSession.title}")`
+    );
+    if (prompts.length > 0) {
+      sections.push(`- **Original User Goal**: ${prompts[prompts.length - 1]}`);
+    }
+    if (mon?.focusGoal) {
+      sections.push(`- **Latest Focus**: ${mon.focusGoal}`);
+    }
+    if (Array.isArray(mon?.checklist) && mon.checklist.length > 0) {
+      sections.push(
+        "- **Task Checklist Progress**:",
+        ...mon.checklist.map(
+          (c) => `  - [${c.status === "done" ? "x" : c.status === "in_progress" ? "/" : " "}] ${c.title}`
+        )
+      );
+    }
+    if (Array.isArray(mon?.subagents) && mon.subagents.length > 0) {
+      sections.push(
+        "- **Spawned Subagent Reports**:",
+        ...mon.subagents
+          .slice(0, 4)
+          .map((sb) => `  - **${sb.name}** (${sb.role}): ${_compactSnippet(sb.report || sb.prompt, 200)}`)
+      );
+    }
+    if (replies.length > 0) {
+      sections.push(`- **Latest Agent Summary**:\n> ${replies[replies.length - 1]}`);
+    }
+    if (editedFiles.length > 0) {
+      sections.push(`- **Modified Files**: ${editedFiles.map((f) => `\`${f.path}\``).join(", ")}`);
+    } else if (readFiles.length > 0) {
+      sections.push(`- **Inspected Files**: ${readFiles.slice(0, 6).map((f) => `\`${f.path}\``).join(", ")}`);
+    }
+
+    const repoRoot = sourceSession.gitRepoRoot || findGitRoot(effectiveProjectPath);
+    if (repoRoot && editedFiles.length > 0) {
+      const diffRes = await collectGitDiff({
+        repoRoot,
+        filePaths: editedFiles.map((f) => f.path).slice(0, 6),
+        maxChars: 3600,
+      });
+      if (diffRes.ok && !diffRes.fallbackLatestCommit) {
+        sections.push("", "### Uncommitted Git Diff from Source Session", diffRes.diffText);
+      }
+    }
+  } else if (targetKind === "file" && targetFilePath) {
+    const normFp = normalizePath(targetFilePath);
+    const ext = path.extname(normFp).replace(/^\./, "").toLowerCase();
+    const isMarkdown = ext === "md" || ext === "mdx";
+    const fileExcerpt = _readTextSlice(normFp, isMarkdown ? 6000 : 4500);
+
+    // 追踪项目内最近触碰过该文件的会话来源 / Identify peer sessions that touched this file
+    const touchingSessions = projectSessions.filter((s) =>
+      (s.files || []).some((f) => normalizePath(f.path) === normFp)
+    );
+
+    sections.push(
+      "",
+      `## Target ${isMarkdown ? "Markdown Document / Spec" : "Source File"}: \`${normFp}\``
+    );
+    if (touchingSessions.length > 0) {
+      sections.push(
+        `- **Recent Agent Provenance**: Touched by ${touchingSessions
+          .slice(0, 3)
+          .map((s) => `${HARNESS_LABELS[s.harness] || s.harness} ("${s.title}")`)
+          .join(", ")}`
+      );
+    }
+    if (fileExcerpt) {
+      sections.push("", `### File Content (\`${path.basename(normFp)}\`)`, `\`\`\`${ext || "text"}`, fileExcerpt, "```");
+    } else if (ext === "pdf" || isPaperRead) {
+      // PDF 等二进制论文无法直接当 UTF-8 截断嵌入文本，显式指示 Agent 调用原生文件/PDF 读取工具直接精读原件
+      // For binary PDF papers, explicitly instruct the agent to inspect the exact file path via its native PDF/file reader
+      sections.push(
+        "",
+        `### Paper File Attachment`,
+        `- Please read the full paper directly from local path: \`${normFp}\``
+      );
+    }
+
+    const repoRoot = findGitRoot(normFp);
+    if (repoRoot) {
+      const diffRes = await collectGitDiff({
+        repoRoot,
+        filePaths: [normFp],
+        maxChars: 3000,
+      });
+      if (diffRes.ok && !diffRes.fallbackLatestCommit) {
+        sections.push("", "### Uncommitted Git Diff on Target File", diffRes.diffText);
+      }
+    }
+  } else {
+    const repoRoot = findGitRoot(effectiveProjectPath);
+    if (repoRoot) {
+      const diffRes = await collectGitDiff({ repoRoot, maxChars: 3200 });
+      if (diffRes.ok && diffRes.filesSummary?.length > 0) {
+        sections.push(
+          "",
+          `## Active Repository Changes (${diffRes.branch})`,
+          `- Changed files: ${diffRes.filesSummary.join(", ")}`
+        );
+      }
+    }
+  }
+
+  // 4. 附加协同动作说明与用户补充要求
+  sections.push("", "## Collaboration Directive", effectiveMeta.directive);
+  if (userNote && userNote.trim()) {
+    sections.push("", `**User Instruction**: ${userNote.trim()}`);
+  }
+
+  return {
+    prompt: sections.join("\n"),
+    sessionTitle,
+    isPaperRead,
+    allowWorkspaceWrite: effectiveMeta.allowWrite,
+    memoryFile: synced.memoryFile,
+    effectiveProjectPath: worktreePath || effectiveProjectPath,
+  };
+}
+
+// 统一项目别名存储路径（让任意厂商包括 Claude Code 与临时目录桶 `ws:*` 的项目都能自由重命名并跨端级联生效）
+// Unified project alias store path so ALL projects (including Claude Code & `ws:*` folder buckets) support cascading renames
+function resolveProjectAliasStorePath(baseHome = HOME) {
+  return path.join(baseHome, ".multi-harness-hub", "project-aliases.json");
+}
+
+function buildProjectAliasKeys(
+  { projectId = "", projectPath = "", backingProjects = [] } = {},
+  baseHome = HOME
+) {
+  const isCaseInsensitive = process.platform === "darwin" || process.platform === "win32";
+  const keys = new Set();
+  const mainRoot = resolveCanonicalProjectRoot(projectPath, baseHome) || normalizePath(projectPath);
+  // 像 ~/Documents、~/Desktop 这种系统级大目录不是单一代码仓，不能用路径别名把不同模型的项目名绑死在一起
+  if (mainRoot && !isTooBroadDir(mainRoot)) {
+    keys.add(`path:${isCaseInsensitive ? mainRoot.toLowerCase() : mainRoot}`);
+  }
+  if (projectId) {
+    keys.add(`id:${projectId}`);
+  }
+  if (Array.isArray(backingProjects)) {
+    for (const bp of backingProjects) {
+      if (bp?.harness && bp?.rawId) keys.add(`raw:${bp.harness}:${bp.rawId}`);
+    }
+  }
+  return Array.from(keys);
+}
+
+function readProjectAliases(baseHome = HOME) {
+  const fp = resolveProjectAliasStorePath(baseHome);
+  if (!fs.existsSync(fp)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProjectAlias({
+  projectId = "",
+  projectPath = "",
+  backingProjects = [],
+  newName = "",
+  baseHome = HOME,
+} = {}) {
+  const clean = String(newName || "").replace(/\s+/g, " ").trim();
+  if (!clean) return false;
+  const keys = buildProjectAliasKeys({ projectId, projectPath, backingProjects }, baseHome);
+  if (keys.length === 0) return false;
+  const fp = resolveProjectAliasStorePath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  const prev = readProjectAliases(baseHome);
+  const entry = { name: clean, updatedAt: Date.now() };
+  for (const k of keys) prev[k] = entry;
+  fs.writeFileSync(fp, JSON.stringify(prev, null, 2) + "\n", "utf8");
+  return true;
+}
+
+function deleteProjectAlias({
+  projectId = "",
+  projectPath = "",
+  backingProjects = [],
+  baseHome = HOME,
+} = {}) {
+  const fp = resolveProjectAliasStorePath(baseHome);
+  if (!fs.existsSync(fp)) return false;
+  const keys = buildProjectAliasKeys({ projectId, projectPath, backingProjects }, baseHome);
+  if (keys.length === 0) return false;
+  const prev = readProjectAliases(baseHome);
+  let changed = false;
+  for (const k of keys) {
+    if (k in prev) {
+      delete prev[k];
+      changed = true;
+    }
+  }
+  if (changed) fs.writeFileSync(fp, JSON.stringify(prev, null, 2) + "\n", "utf8");
+  return changed;
+}
+
+// 项目改名后级联更新共享记忆 `SHARED_MEMORY.md` 与 Claude 侧镜像摘要（保留用户手写 Pinned 段落与历史台账）
+// Cascade project rename into `SHARED_MEMORY.md` and Claude's mirrored shared memory file without losing pinned notes
+function cascadeProjectRenameToMemory({
+  projectPath = "",
+  oldName = "",
+  newName = "",
+  projectSessions = [],
+  baseHome = HOME,
+} = {}) {
+  const clean = String(newName || "").replace(/\s+/g, " ").trim();
+  if (!clean) return;
+  const oldPaths = oldName ? resolveProjectMemoryPaths(projectPath, oldName, baseHome) : null;
+  const newPaths = resolveProjectMemoryPaths(projectPath, clean, baseHome);
+
+  if (
+    oldPaths &&
+    oldPaths.dir !== newPaths.dir &&
+    fs.existsSync(oldPaths.dir) &&
+    !fs.existsSync(newPaths.dir)
+  ) {
+    try {
+      fs.renameSync(oldPaths.dir, newPaths.dir);
+    } catch {}
+  }
+
+  const root = newPaths.canonicalRoot;
+  const expectedClaudeMirrored = root
+    ? path.join(
+        baseHome,
+        ".claude",
+        "projects",
+        root.replace(/[^a-zA-Z0-9]/g, "-"),
+        "memory",
+        "hub-shared-project-memory.md"
+      )
+    : "";
+
+  if (
+    fs.existsSync(newPaths.memoryFile) ||
+    (expectedClaudeMirrored && fs.existsSync(expectedClaudeMirrored))
+  ) {
+    syncProjectSharedMemory({
+      projectPath: root || projectPath,
+      projectName: clean,
+      projectSessions,
+      baseHome,
+    });
+  }
+}
+
+/* ---- 全局项目拓扑台账（支持任意文件夹独立成项、跨项目抽离/迁移对话、隐藏空壳项目） ---- */
+/* ---- Global Project Topology Ledger (custom independent projects, session re-homing & empty-bucket hiding) ---- */
+
+function resolveProjectTopologyStorePath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
+}
+
+function readProjectTopology(baseHome = HOME) {
+  const fp = resolveProjectTopologyStorePath(baseHome);
+  if (!fs.existsSync(fp)) {
+    return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    return {
+      customProjects:
+        parsed?.customProjects && typeof parsed.customProjects === "object" && !Array.isArray(parsed.customProjects)
+          ? parsed.customProjects
+          : {},
+      sessionOverrides:
+        parsed?.sessionOverrides && typeof parsed.sessionOverrides === "object" && !Array.isArray(parsed.sessionOverrides)
+          ? parsed.sessionOverrides
+          : {},
+      hiddenProjects: Array.isArray(parsed?.hiddenProjects) ? parsed.hiddenProjects : [],
+    };
+  } catch {
+    return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
+  }
+}
+
+function _writeProjectTopology(topo, baseHome = HOME) {
+  const fp = resolveProjectTopologyStorePath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  const payload = {
+    version: 1,
+    customProjects: topo.customProjects || {},
+    sessionOverrides: topo.sessionOverrides || {},
+    hiddenProjects: Array.from(new Set(topo.hiddenProjects || [])),
+  };
+  fs.writeFileSync(fp, JSON.stringify(payload, null, 2) + "\n", "utf8");
+}
+
+// 将本机任意文件夹注册为顶层独立 Project（无需切换 VS Code 当前打开窗口，同时可选写入统一项目显示名）
+// Register any local folder on the machine as a top-level independent Project without reloading VS Code's workspace
+function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {}) {
+  const norm = normalizePath(projectPath);
+  if (!norm || !fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) {
+    return { ok: false, error: `Directory does not exist: ${projectPath || ""}` };
+  }
+  const cleanName = String(name || "").replace(/\s+/g, " ").trim() || projectNameFromPath(norm) || "Project";
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const key = isCI ? norm.toLowerCase() : norm;
+  const now = Date.now();
+
+  const topo = readProjectTopology(baseHome);
+  topo.customProjects[key] = {
+    path: norm,
+    name: cleanName,
+    createdAt: topo.customProjects[key]?.createdAt || now,
+    updatedAt: now,
+  };
+  topo.hiddenProjects = (topo.hiddenProjects || []).filter(
+    (h) => h !== `proj:path:${key}` && h !== key
+  );
+  _writeProjectTopology(topo, baseHome);
+
+  if (name && name.trim()) {
+    writeProjectAlias({
+      projectId: `proj:path:${key}`,
+      projectPath: norm,
+      newName: cleanName,
+      baseHome,
+    });
+  }
+  return { ok: true, projectId: `proj:path:${key}`, projectPath: norm, name: cleanName };
+}
+
+// 当项目文件夹在磁盘上改名时，把自定义项目记录和用户手动归属过的所有会话路径一并平滑迁移到新目录，绝不清空原有的会话绑定
+function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME) {
+  const fromNorm = normalizePath(oldPath);
+  const toNorm = normalizePath(newPath);
+  if (!fromNorm || !toNorm || fromNorm === toNorm) return false;
+
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const fromKey = isCI ? fromNorm.toLowerCase() : fromNorm;
+  const toKey = isCI ? toNorm.toLowerCase() : toNorm;
+  const oldBase = projectNameFromPath(fromNorm);
+  const newBase = projectNameFromPath(toNorm);
+
+  const topo = readProjectTopology(baseHome);
+  let changed = false;
+
+  if (topo.customProjects[fromKey]) {
+    const prev = topo.customProjects[fromKey];
+    delete topo.customProjects[fromKey];
+    topo.customProjects[toKey] = {
+      ...prev,
+      path: toNorm,
+      name: prev.name && prev.name !== oldBase ? prev.name : newBase || prev.name,
+      updatedAt: Date.now(),
+    };
+    changed = true;
+  }
+
+  for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
+    const ovNorm = normalizePath(ov?.projectPath || "");
+    if (!ovNorm) continue;
+    const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
+    if (ovKey === fromKey || ovKey.startsWith(fromKey + path.sep)) {
+      const nextOvPath =
+        ovKey === fromKey ? toNorm : normalizePath(toNorm + ovNorm.slice(fromNorm.length));
+      topo.sessionOverrides[sKey] = {
+        ...ov,
+        projectPath: nextOvPath,
+        projectName:
+          ov.projectName && ov.projectName !== oldBase
+            ? ov.projectName
+            : projectNameFromPath(nextOvPath) || ov.projectName,
+        updatedAt: Date.now(),
+      };
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(topo.hiddenProjects) && topo.hiddenProjects.length > 0) {
+    const remappedHidden = topo.hiddenProjects.map((h) => {
+      if (h === fromKey) return toKey;
+      if (h === `proj:path:${fromKey}`) return `proj:path:${toKey}`;
+      return h;
+    });
+    if (remappedHidden.some((v, idx) => v !== topo.hiddenProjects[idx])) {
+      topo.hiddenProjects = remappedHidden;
+      changed = true;
+    }
+  }
+
+  if (changed) _writeProjectTopology(topo, baseHome);
+  return changed;
+}
+
+// 归档隐藏项目（写入 hiddenProjects 并移除自定义置顶注册，支持空壳项目或选择「仅归档隐藏」时持久化生效）
+// Persist hidden project markers in `project-topology.json` when user selects "Archive Chats & Hide Project"
+function hideProjectInTopology({ projectId = "", projectPath = "", baseHome = HOME } = {}) {
+  const topo = readProjectTopology(baseHome);
+  const hidden = new Set(topo.hiddenProjects || []);
+  let changed = false;
+
+  if (projectId) {
+    if (!hidden.has(projectId)) {
+      hidden.add(projectId);
+      changed = true;
+    }
+  }
+  const norm = normalizePath(projectPath);
+  if (norm) {
+    const isCI = process.platform === "darwin" || process.platform === "win32";
+    const key = isCI ? norm.toLowerCase() : norm;
+    for (const token of [`proj:path:${key}`, key]) {
+      if (!hidden.has(token)) {
+        hidden.add(token);
+        changed = true;
+      }
+    }
+    if (topo.customProjects[key]) {
+      delete topo.customProjects[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    topo.hiddenProjects = Array.from(hidden);
+    _writeProjectTopology(topo, baseHome);
+  }
+  return changed;
+}
+
+// 将任意会话（Antigravity / Codex / Claude）抽离到独立新项目、迁移到另一项目，或移出为独立无项目会话（projectPath = ""）
+// Re-home any session to an independent Project, move it between Projects, or detach to standalone Conversations (`projectPath = ""`)
+function assignSessionToProject({
+  harness,
+  sessionId,
+  projectPath = "",
+  projectName = "",
+  baseHome = HOME,
+} = {}) {
+  const hid = String(harness || "").trim();
+  const sid = String(sessionId || "").trim();
+  if (!hid || !sid) return { ok: false, error: "Missing harness or sessionId" };
+
+  const normPath = projectPath ? normalizePath(projectPath) : "";
+  if (normPath && (!fs.existsSync(normPath) || !fs.statSync(normPath).isDirectory())) {
+    return { ok: false, error: `Target project directory does not exist: ${normPath}` };
+  }
+
+  const topo = readProjectTopology(baseHome);
+  const sKey = `${hid}:${sid}`;
+  const cleanName =
+    String(projectName || "").replace(/\s+/g, " ").trim() ||
+    (normPath ? projectNameFromPath(normPath) : "");
+
+  topo.sessionOverrides[sKey] = {
+    projectPath: normPath,
+    projectName: cleanName,
+    standalone: !normPath,
+    updatedAt: Date.now(),
+  };
+  _writeProjectTopology(topo, baseHome);
+
+  if (normPath) {
+    const defaultFolderName = projectNameFromPath(normPath);
+    const explicitAlias = cleanName && cleanName !== defaultFolderName ? cleanName : "";
+    registerCustomProject({ projectPath: normPath, name: explicitAlias, baseHome });
+  }
+  return {
+    ok: true,
+    sessionKey: sKey,
+    projectPath: normPath,
+    projectName: cleanName,
+  };
+}
+
+function unregisterCustomProject(projectPath, baseHome = HOME) {
+  const norm = normalizePath(projectPath);
+  if (!norm) return false;
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const key = isCI ? norm.toLowerCase() : norm;
+  const topo = readProjectTopology(baseHome);
+  let changed = false;
+  if (topo.customProjects[key]) {
+    delete topo.customProjects[key];
+    changed = true;
+  }
+  for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
+    const ovNorm = normalizePath(ov?.projectPath || "");
+    const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
+    if (ovKey && ovKey === key) {
+      delete topo.sessionOverrides[sKey];
+      changed = true;
+    }
+  }
+  if (changed) _writeProjectTopology(topo, baseHome);
+  return changed;
+}
+
+module.exports = {
+  INTENT_META,
+  resolveProjectMemoryPaths,
+  readProjectCoordinationLedger,
+  recordProjectCoordinationEvent,
+  syncProjectSharedMemory,
+  buildCollaborativeActionPayload,
+  resolveProjectAliasStorePath,
+  buildProjectAliasKeys,
+  readProjectAliases,
+  writeProjectAlias,
+  deleteProjectAlias,
+  cascadeProjectRenameToMemory,
+  resolveProjectTopologyStorePath,
+  readProjectTopology,
+  registerCustomProject,
+  unregisterCustomProject,
+  remapCustomProjectOnDisk,
+  hideProjectInTopology,
+  assignSessionToProject,
+};

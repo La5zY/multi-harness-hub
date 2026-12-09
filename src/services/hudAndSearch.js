@@ -1,0 +1,539 @@
+/**
+ * 全局搜索面板（Omni-Search `⌥⌘P`）与右下角实时用量状态栏（Telemetry HUD）
+ */
+"use strict";
+
+const path = require("node:path");
+const vscode = require("vscode");
+const { enrichHubDataWithGit } = require("../core/git");
+const { summarizeTokenTelemetry } = require("../core/types");
+const { readHubConfig } = require("./workspaceBridge");
+
+function contextRingGlyph(pct) {
+  if (pct === null || pct === undefined || !Number.isFinite(pct) || pct <= 0) return "○";
+  if (pct < 20) return "◔";
+  if (pct < 45) return "◑";
+  if (pct < 75) return "◕";
+  return "●";
+}
+
+function formatTelemetryInline(tel, fallbackTokensLabel = "") {
+  if (!tel && !fallbackTokensLabel) return "";
+  const parts = [];
+  if (tel?.weeklyRemainingPct !== null && tel?.weeklyRemainingPct !== undefined) {
+    parts.push(`Wk ${tel.weeklyRemainingPct}%`);
+  }
+  if (tel?.tokensPerSec) {
+    parts.push(`${tel.tokensPerSec} tok/s`);
+  }
+  if (tel?.cacheHitPct !== null && tel?.cacheHitPct !== undefined) {
+    parts.push(`Cache ${tel.cacheHitPct}%`);
+  }
+  if (tel?.contextUsedPct !== null && tel?.contextUsedPct !== undefined) {
+    parts.push(`${contextRingGlyph(tel.contextUsedPct)} ${tel.contextUsedPct}%`);
+  } else if (fallbackTokensLabel) {
+    parts.push(`${fallbackTokensLabel} tok`);
+  }
+  return parts.join(" · ");
+}
+
+// 解析指定 Harness 当前最相关的活跃对话遥测快照（优先当前打开对话，其次最新活跃对话）
+// Resolve the active or most recent session telemetry for a given harness
+function resolveActiveTelemetryPayload({
+  sessions = [],
+  catalog = [],
+  activeHarness = "antigravity",
+  openSessionKey = "",
+} = {}) {
+  const catEntry = catalog.find((c) => c.id === activeHarness);
+  const defaultModel = catEntry?.flagshipModel || activeHarness;
+
+  let chosen = null;
+  if (openSessionKey && openSessionKey.startsWith(`${activeHarness}:`)) {
+    const sid = openSessionKey.slice(activeHarness.length + 1);
+    chosen = sessions.find((s) => s.harness === activeHarness && s.id === sid) || null;
+  }
+  if (!chosen) {
+    chosen =
+      sessions.find((s) => s.harness === activeHarness && s.activityState === "running") ||
+      sessions.find((s) => s.harness === activeHarness && s.activityState === "needs_you") ||
+      sessions.find((s) => s.harness === activeHarness) ||
+      sessions[0] ||
+      null;
+  }
+
+  // Carry over harness-level weekly remaining quota if another recent session of the same harness recorded it
+  let weeklyPct = chosen?.telemetry?.weeklyRemainingPct ?? null;
+  if (weeklyPct === null) {
+    const withWk = sessions.find(
+      (s) => s.harness === activeHarness && typeof s.telemetry?.weeklyRemainingPct === "number"
+    );
+    if (withWk) weeklyPct = withWk.telemetry.weeklyRemainingPct;
+  }
+
+  const tel = chosen?.telemetry || null;
+  const modelLabel = tel?.modelLabel || (chosen?.meta && !chosen.meta.endsWith("steps") ? chosen.meta : "") || defaultModel;
+
+  return {
+    harness: chosen?.harness || activeHarness,
+    harnessName: catEntry?.name || activeHarness,
+    sessionId: chosen?.id || "",
+    sessionTitle: chosen?.title || "",
+    activityState: chosen?.activityState || "",
+    modelLabel,
+    weeklyRemainingPct: weeklyPct,
+    tokensPerSec: tel?.tokensPerSec ?? null,
+    cacheHitPct: tel?.cacheHitPct ?? null,
+    contextUsedPct: tel?.contextUsedPct ?? null,
+    tokensLabel: chosen?.tokensLabel || "",
+  };
+}
+
+/* ---- 右下角实时模型与 Token 用量状态栏 ---- */
+
+class SideChatTelemetryHud {
+  constructor(registry, resolveActiveHarness) {
+    this._registry = registry;
+    this._resolveActiveHarness = resolveActiveHarness;
+    this._lastOpenSessionKey = "";
+    this._lastCacheSig = "";
+    this._hasLiveActivity = false;
+    this._item = vscode.window.createStatusBarItem(
+      "harnessHub.sideChatHud",
+      vscode.StatusBarAlignment.Right,
+      -500
+    );
+    this._item.name = "Multi-Harness Hub · Live AI Telemetry";
+    this._item.command = "harnessHub.omniSearch";
+    this._pollTimer = setInterval(() => this.refreshFromCache(), 1200);
+  }
+
+  refreshFromCache() {
+    try {
+      const cfg = readHubConfig();
+      const activeHarness = this._resolveActiveHarness
+        ? this._resolveActiveHarness()
+        : this._registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
+      // 底层会话文件与当前焦点均未变化时直接跳过，避免空闲时每 1.2 秒重复重算状态栏
+      const liveTick = this._hasLiveActivity ? Math.floor(Date.now() / 5000) : 0;
+      const sig = `${this._registry.computeFingerprint(cfg.enabledHarnesses)}|${activeHarness}|${
+        this._lastOpenSessionKey || ""
+      }|${liveTick}`;
+      if (sig === this._lastCacheSig) return;
+      this._lastCacheSig = sig;
+
+      const snap = this._registry.loadAll(cfg);
+      this.update({
+        sessions: snap.sessions,
+        catalog: this._registry.getCatalog(vscode, cfg.enabledHarnesses),
+        activeHarness,
+        openSessionKey: this._lastOpenSessionKey || "",
+      });
+    } catch {}
+  }
+
+  update({ sessions = [], catalog = [], activeHarness = "antigravity", openSessionKey = "" } = {}) {
+    this._lastOpenSessionKey = openSessionKey;
+    const hud = resolveActiveTelemetryPayload({ sessions, catalog, activeHarness, openSessionKey });
+    this._hasLiveActivity = hud.activityState === "running" || hud.activityState === "needs_you";
+    const tokSummary = summarizeTokenTelemetry(sessions);
+
+    const icon =
+      hud.activityState === "running"
+        ? "$(sync~spin)"
+        : hud.activityState === "needs_you"
+          ? "$(bell-dot)"
+          : "$(sparkle)";
+
+    const inline = formatTelemetryInline(hud, hud.tokensLabel);
+    const metricStr = inline
+      ? `   ${inline}`
+      : tokSummary.todayLabel !== "0"
+        ? `   Today ${tokSummary.todayLabel}`
+        : "";
+    this._item.text = `${icon} ${hud.modelLabel}${metricStr}`;
+
+    const md = new vscode.MarkdownString("", true);
+    md.isTrusted = {
+      enabledCommands: [
+        "harnessHub.omniSearch",
+        "harnessHub.quickSwitch",
+        "harnessHub.syncMcpAndRules",
+      ],
+    };
+    md.appendMarkdown(`**${hud.harnessName} · ${hud.modelLabel}**\n\n`);
+    if (hud.sessionTitle) {
+      const cleanSessionTitle = String(hud.sessionTitle)
+        .replace(/[`\r\n]+/g, " ")
+        .trim()
+        .slice(0, 48);
+      if (cleanSessionTitle) {
+        md.appendMarkdown(`Active Thread: \`${cleanSessionTitle}\`\n\n`);
+      }
+    }
+    const detailRows = [
+      hud.weeklyRemainingPct !== null ? `- **Weekly Quota**: \`${hud.weeklyRemainingPct}%\` remaining` : "",
+      hud.tokensPerSec ? `- **Throughput**: \`${hud.tokensPerSec} tok/s\`` : "",
+      hud.cacheHitPct !== null ? `- **KV Cache Hit**: \`${hud.cacheHitPct}%\`` : "",
+      hud.contextUsedPct !== null ? `- **Context Window**: \`${hud.contextUsedPct}%\` utilized` : "",
+      `- **Local Tokens**: Today \`${tokSummary.todayLabel}\` · 7d \`${tokSummary.weekLabel}\` · Loaded \`${tokSummary.totalLabel}\``,
+    ].filter(Boolean);
+    md.appendMarkdown(detailRows.join("\n") + "\n\n---\n\n");
+    md.appendMarkdown(
+      `[$(search) Omni-Search (⌥⌘P)](command:harnessHub.omniSearch) &nbsp;·&nbsp; ` +
+        `[$(arrow-swap) Switch Model](command:harnessHub.quickSwitch) &nbsp;·&nbsp; ` +
+        `[$(sync) MCP Sync](command:harnessHub.syncMcpAndRules)`
+    );
+    this._item.tooltip = md;
+    this._item.show();
+  }
+
+  dispose() {
+    clearInterval(this._pollTimer);
+    this._item.dispose();
+  }
+}
+
+/* ---- 中央悬浮全局跨维搜索框 / Center-Floating Omni-Search Spotlight (`⌥⌘P`) ---- */
+
+async function showOmniSearchPalette({
+  registry,
+  bridge,
+  viewProvider,
+  initialQuery = "",
+} = {}) {
+  const hubCfg = readHubConfig();
+  const rawData = registry.loadAll({
+    maxSessionsPerHarness: Math.max(80, hubCfg.maxSessionsPerHarness),
+    hideAutomatedReviews: hubCfg.hideAutomatedReviews,
+    enabledHarnesses: hubCfg.enabledHarnesses,
+  });
+  const data = enrichHubDataWithGit(rawData, { force: false });
+
+  const qp = vscode.window.createQuickPick();
+  qp.title = "Multi-Harness Omni-Search · Chats, Code Files, Projects & Commands";
+  qp.placeholder = "Type anything to jump to a conversation, edited code file, workspace file, project, or action…";
+  qp.matchOnDescription = true;
+  qp.matchOnDetail = true;
+  if (initialQuery) qp.value = initialQuery;
+
+  const btnTerminal = { iconPath: new vscode.ThemeIcon("terminal"), tooltip: "Resume in Terminal CLI" };
+  const btnDiff = { iconPath: new vscode.ThemeIcon("diff"), tooltip: "Open Git Diff" };
+  const btnReview = { iconPath: new vscode.ThemeIcon("sparkle"), tooltip: "Review Git Diff with Active AI" };
+  const btnWorktree = { iconPath: new vscode.ThemeIcon("git-branch"), tooltip: "Spawn Isolated Worktree" };
+  const btnCollaborate = {
+    iconPath: new vscode.ThemeIcon("arrow-swap"),
+    tooltip: "Continue / Handoff / Branch / Analyze with Any Agent & Shared Memory…",
+  };
+
+  const harnessIcon = (h) =>
+    h === "antigravity" ? "$(sparkle)" : h === "codex" ? "$(hubot)" : "$(comment-discussion)";
+
+  const staticItems = [];
+
+  // 1. Conversations
+  if (data.sessions.length > 0) {
+    staticItems.push({ label: "Conversations", kind: vscode.QuickPickItemKind.Separator });
+    for (const s of data.sessions) {
+      const hName = registry.getLabel(s.harness);
+      const telStr = formatTelemetryInline(s.telemetry, s.tokensLabel);
+      const descParts = [hName];
+      if (s.projectName && s.belongsToRealProject) descParts.push(s.projectName);
+      if (telStr) descParts.push(telStr);
+
+      const fileNames = (s.files || []).slice(0, 6).map((f) => f.name).join(", ");
+      const detailParts = [];
+      if (s.gitBranch) detailParts.push(`⎇ ${s.gitBranch}`);
+      if (fileNames) detailParts.push(`Files: ${fileNames}`);
+      else if (s.projectPath) detailParts.push(s.projectPath);
+
+      const buttons = [btnCollaborate, btnTerminal];
+      if (s.gitRepoRoot) buttons.splice(1, 0, btnReview);
+
+      staticItems.push({
+        label: `${harnessIcon(s.harness)} ${s.title}`,
+        description: descParts.join(" · "),
+        detail: detailParts.join("  ·  ") || undefined,
+        buttons,
+        entryType: "session",
+        session: s,
+      });
+    }
+  }
+
+  // 2. AI-Touched Code Files across all conversations (deduplicated by path)
+  const seenFiles = new Map();
+  for (const s of data.sessions) {
+    for (const f of s.files || []) {
+      if (!f.path || seenFiles.has(f.path)) continue;
+      seenFiles.set(f.path, { file: f, session: s });
+    }
+  }
+  if (seenFiles.size > 0) {
+    staticItems.push({ label: "Session Code Files", kind: vscode.QuickPickItemKind.Separator });
+    for (const { file, session } of Array.from(seenFiles.values()).slice(0, 120)) {
+      const gitTag = file.gitStatus ? `[${file.gitStatus}] ` : "";
+      staticItems.push({
+        label: `$(file-code) ${gitTag}${file.name}`,
+        description: `${file.group ? file.group + " · " : ""}${session.title}`,
+        detail: file.path,
+        buttons: file.gitRepoRoot ? [btnCollaborate, btnDiff] : [btnCollaborate],
+        entryType: "file",
+        file,
+      });
+    }
+  }
+
+  // 3. Real Projects & Linked Worktrees
+  const realProjects = data.projects.filter((p) => !p.isVirtual);
+  if (realProjects.length > 0) {
+    staticItems.push({ label: "Projects & Worktrees", kind: vscode.QuickPickItemKind.Separator });
+    for (const p of realProjects) {
+      const branchInfo = p.git?.branch ? `⎇ ${p.git.branch}${p.git.isWorktree ? " (Worktree)" : ""}` : "";
+      const harnessList = (Array.isArray(p.harnesses) && p.harnesses.length > 0 ? p.harnesses : [p.harness])
+        .map((h) => registry.getLabel(h))
+        .join(" + ");
+      staticItems.push({
+        label: `${p.git?.isWorktree ? "$(git-branch)" : "$(folder)"} ${p.name}`,
+        description: [harnessList, branchInfo, `${p.sessions.length} chats`]
+          .filter(Boolean)
+          .join(" · "),
+        detail: p.path || undefined,
+        buttons: p.git ? [btnCollaborate, btnWorktree] : [btnCollaborate],
+        entryType: "project",
+        project: p,
+      });
+    }
+  }
+
+  // 4. Quick Workbench Actions
+  staticItems.push(
+    { label: "Workbench Commands", kind: vscode.QuickPickItemKind.Separator },
+    {
+      label: "$(add) New Flagship AI Chat",
+      description: "Gemini 4 Neon · GPT-6.2 Astra · Claude Fable 5.2",
+      entryType: "command",
+      commandId: "harnessHub.quickSwitch",
+    },
+    {
+      label: "$(git-branch) New Isolated Agent Worktree",
+      description: "Dedicated Git branch + symlinked node_modules/.venv/.env",
+      entryType: "command",
+      commandId: "harnessHub.newIsolatedWorktree",
+    },
+    {
+      label: "$(sync) Sync MCP Servers & Global Rules",
+      description: "Antigravity · Codex · Claude Code",
+      entryType: "command",
+      commandId: "harnessHub.syncMcpAndRules",
+    },
+    {
+      label: "$(globe) Open Global AI Intelligence Briefing",
+      description: "Economist × Substack daily stream (⌥⌘H)",
+      entryType: "command",
+      commandId: "harnessHub.openWelcome",
+    },
+    {
+      label: "$(trash) Clean Orphaned Projects & Sessions",
+      description: "Remove stale entries pointing to deleted local folders",
+      entryType: "command",
+      commandId: "harnessHub.cleanOrphanedRecords",
+    },
+    {
+      label: "$(question) Ask Ephemeral Side Question (/side)",
+      description: "Zero-pollution transient Q&A without cluttering chat history",
+      entryType: "command",
+      commandId: "harnessHub.askSideQuestion",
+    }
+  );
+
+  qp.items = staticItems;
+
+  // 5. Live Workspace File Search (`vscode.workspace.findFiles`) as user types
+  let searchTimer = null;
+  let cancelSource = null;
+
+  const updateWorkspaceMatches = (rawVal) => {
+    if (searchTimer) clearTimeout(searchTimer);
+    if (cancelSource) {
+      cancelSource.cancel();
+      cancelSource.dispose();
+      cancelSource = null;
+    }
+    const q = String(rawVal || "").trim();
+    if (q.length < 2 || !(vscode.workspace.workspaceFolders || []).length) {
+      qp.busy = false;
+      qp.items = staticItems;
+      return;
+    }
+
+    searchTimer = setTimeout(async () => {
+      const cts = new vscode.CancellationTokenSource();
+      cancelSource = cts;
+      qp.busy = true;
+      try {
+        const safeGlob = q.replace(/[*?[\]{}\\]/g, "");
+        if (!safeGlob) {
+          qp.busy = false;
+          return;
+        }
+        const uris = await vscode.workspace.findFiles(
+          `**/*${safeGlob}*`,
+          "**/{node_modules,.git,dist,build,.next,.venv,venv,__pycache__}/**",
+          30,
+          cts.token
+        );
+        if (cts.token.isCancellationRequested) return;
+
+        const extraFiles = [];
+        for (const u of uris) {
+          if (seenFiles.has(u.fsPath)) continue;
+          const rel = vscode.workspace.asRelativePath(u, false);
+          extraFiles.push({
+            label: `$(file) ${path.basename(u.fsPath)}`,
+            description: path.dirname(rel) === "." ? "Workspace" : path.dirname(rel),
+            detail: u.fsPath,
+            buttons: [btnCollaborate],
+            entryType: "wsFile",
+            fsPath: u.fsPath,
+          });
+        }
+
+        if (extraFiles.length > 0) {
+          qp.items = [
+            ...staticItems,
+            { label: "Workspace Files", kind: vscode.QuickPickItemKind.Separator },
+            ...extraFiles,
+          ];
+        } else {
+          qp.items = staticItems;
+        }
+      } catch {} finally {
+        if (cancelSource === cts) qp.busy = false;
+      }
+    }, 120);
+  };
+
+  if (initialQuery) updateWorkspaceMatches(initialQuery);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (searchTimer) clearTimeout(searchTimer);
+      if (cancelSource) {
+        cancelSource.cancel();
+        cancelSource.dispose();
+      }
+      qp.dispose();
+      resolve(val);
+    };
+
+    qp.onDidChangeValue((val) => updateWorkspaceMatches(val));
+
+    qp.onDidTriggerItemButton(async (ev) => {
+      const item = ev.item;
+      const btn = ev.button;
+      finish(item);
+      if (btn === btnCollaborate) {
+        const collabOpts =
+          item.entryType === "session"
+            ? {
+                targetKind: "session",
+                sessionId: item.session.id,
+                sourceHarness: item.session.harness,
+                projectPath: item.session.projectPath || "",
+                projectName: item.session.projectName || "",
+              }
+            : item.entryType === "file"
+              ? {
+                  targetKind: "file",
+                  filePath: item.file.path,
+                  projectPath: item.file.gitRepoRoot || "",
+                }
+              : item.entryType === "wsFile"
+                ? { targetKind: "file", filePath: item.fsPath }
+                : {
+                    targetKind: "project",
+                    projectPath: item.project?.path || "",
+                    projectName: item.project?.name || "",
+                  };
+        await bridge.runCollaborativeAction(registry, {
+          ...collabOpts,
+          setActiveHarness: viewProvider ? (h) => viewProvider.setActiveHarness(h) : null,
+          onCompleted: viewProvider ? () => viewProvider.pushState(false, true) : null,
+        });
+        return;
+      }
+      if (item.entryType === "session") {
+        const s = item.session;
+        if (btn === btnTerminal) {
+          await registry.launch(s.harness, vscode, bridge, {
+            mode: "terminal",
+            sessionId: s.id,
+            projectPath: s.projectPath || "",
+          });
+        } else if (btn === btnReview && viewProvider) {
+          const scopeFiles = (s.files || []).filter((f) => f.gitStatus).map((f) => f.path);
+          await viewProvider.reviewGitDiffWithActiveAi({
+            repoRoot: s.gitRepoRoot,
+            filePaths: scopeFiles,
+            label: s.title,
+            sourceHarness: s.harness,
+          });
+        }
+      } else if (item.entryType === "file" && btn === btnDiff) {
+        await bridge.openFileDiff(item.file.path, {
+          gitStatus: item.file.gitStatus || "",
+          repoRoot: item.file.gitRepoRoot || "",
+        });
+      } else if (item.entryType === "project" && btn === btnWorktree) {
+        await bridge.promptAndCreateWorktree(registry, {
+          repoRoot: item.project.git?.repoRoot || item.project.path,
+          defaultHarness: item.project.harness,
+        });
+      }
+    });
+
+    qp.onDidAccept(async () => {
+      const picked = qp.selectedItems[0];
+      if (!picked) return;
+      finish(picked);
+
+      if (picked.entryType === "session") {
+        const s = picked.session;
+        if (viewProvider) {
+          viewProvider.notifySessionSelectedFromSearch(s.harness, s.id);
+        }
+        await registry.launch(s.harness, vscode, bridge, {
+          mode: readHubConfig().launchMode,
+          sessionId: s.id,
+          projectPath: s.projectPath || "",
+        });
+      } else if (picked.entryType === "file") {
+        await bridge.openCodeFile(picked.file.path);
+      } else if (picked.entryType === "wsFile") {
+        await bridge.openCodeFile(picked.fsPath);
+      } else if (picked.entryType === "project") {
+        const p = picked.project;
+        if (p.canOpenFolder && p.path) {
+          await bridge.openProjectFolder(p.path);
+        }
+      } else if (picked.entryType === "command" && picked.commandId) {
+        await vscode.commands.executeCommand(picked.commandId);
+      }
+    });
+
+    qp.onDidHide(() => finish(null));
+    qp.show();
+  });
+}
+
+module.exports = {
+  contextRingGlyph,
+  formatTelemetryInline,
+  resolveActiveTelemetryPayload,
+  SideChatTelemetryHud,
+  showOmniSearchPalette,
+};

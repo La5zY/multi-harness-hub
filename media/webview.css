@@ -1,0 +1,1109 @@
+/*
+ * 左侧 Agent Sessions 侧边栏样式表：
+ * 自适应浅色与深色毛玻璃主题，右键菜单与浮层使用纯色不透明底防止文字重叠。
+ */
+
+:root {
+  --hub-border: rgba(255, 255, 255, 0.1);
+  --hub-menu-border: rgba(255, 255, 255, 0.14);
+  --hub-hover: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.055));
+  --hub-active: var(--vscode-list-activeSelectionBackground, rgba(132, 162, 238, 0.17));
+  --hub-menu-bg: #1e222a;
+  --hub-menu-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+  --hub-dot-bg: #ffffff;
+  --hub-dot-glow-strong: 0 0 5px rgba(255, 255, 255, 0.9), 0 0 11px rgba(255, 255, 255, 0.38);
+  --hub-dot-glow-soft: 0 0 2px rgba(255, 255, 255, 0.24), 0 0 4px rgba(255, 255, 255, 0.08);
+  --hub-fg: var(--vscode-foreground, #e8edf6);
+  --hub-muted: var(--vscode-descriptionForeground, rgba(174, 185, 204, 0.84));
+  --hub-agy: #84a4f2;
+  --hub-codex: #67a8a0;
+  --hub-claude: #cf876c;
+  --hub-folder: #98b4f4;
+  --hub-danger: #e57373;
+  --hub-scroll: rgba(164, 176, 196, 0.2);
+  --hub-scroll-hover: rgba(164, 176, 196, 0.35);
+}
+
+body.vscode-light,
+body.vscode-high-contrast-light {
+  -webkit-font-smoothing: auto;
+  --hub-fg: var(--vscode-foreground, #1b263b);
+  --hub-muted: var(--vscode-descriptionForeground, #566582);
+  --hub-hover: rgba(69, 94, 148, 0.065);
+  --hub-active: rgba(69, 104, 230, 0.12);
+  --hub-border: rgba(76, 98, 148, 0.12);
+  --hub-menu-border: rgba(76, 98, 148, 0.16);
+  --hub-menu-bg: #fafcff;
+  --hub-menu-shadow: 0 12px 28px rgba(34, 52, 92, 0.13);
+  --hub-dot-bg: #12161f;
+  --hub-dot-glow-strong: 0 0 0 1px rgba(255, 255, 255, 0.92), 0 0 6px rgba(15, 23, 42, 0.48), 0 0 12px rgba(15, 23, 42, 0.2);
+  --hub-dot-glow-soft: 0 0 0 1px rgba(255, 255, 255, 0.55), 0 0 2px rgba(15, 23, 42, 0.16);
+  --hub-agy: #4568e6;
+  --hub-codex: #2f7d79;
+  --hub-claude: #b8684b;
+  --hub-folder: #4568e6;
+  --hub-danger: #d63b4a;
+  --hub-scroll: rgba(74, 96, 144, 0.16);
+  --hub-scroll-hover: rgba(74, 96, 144, 0.28);
+}
+
+body.vscode-high-contrast:not(.vscode-high-contrast-light) {
+  --hub-border: rgba(255, 255, 255, 0.42);
+  --hub-menu-border: rgba(255, 255, 255, 0.55);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: transparent;
+  color: var(--hub-fg);
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif);
+  font-size: 12px;
+  line-height: 1.4;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--vscode-scrollbarSlider-background, var(--hub-scroll));
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--vscode-scrollbarSlider-hoverBackground, var(--hub-scroll-hover));
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 7px 8px 6px;
+  gap: 7px;
+  position: relative;
+  background:
+    radial-gradient(92% 48% at 15% 0%, rgba(84, 100, 128, 0.34), transparent 72%),
+    linear-gradient(180deg, rgba(40, 46, 57, 0.52) 0%, rgba(24, 27, 33, 0.68) 54%, rgba(17, 19, 24, 0.8) 100%);
+}
+body.vscode-light .app,
+body.vscode-high-contrast-light .app {
+  background:
+    linear-gradient(to right, rgba(92, 118, 174, 0.042) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(92, 118, 174, 0.042) 1px, transparent 1px),
+    radial-gradient(88% 54% at 92% 18%, rgba(144, 168, 218, 0.38), transparent 72%),
+    radial-gradient(84% 52% at 10% 78%, rgba(142, 165, 214, 0.34), transparent 72%),
+    linear-gradient(180deg, rgba(250, 252, 255, 0.56) 0%, rgba(238, 243, 252, 0.52) 60%, rgba(226, 234, 249, 0.56) 100%);
+  background-size: 40px 40px, 40px 40px, 100% 100%, 100% 100%, 100% 100%;
+}
+
+/* 顶部栏：左侧切换 All / 各家模型工作区，右侧放置新建与工具菜单（全局搜索通过 ⌥⌘P 打开） */
+.header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  position: relative;
+}
+
+.top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.new-menu-wrap { position: relative; flex-shrink: 0; }
+
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hub-muted);
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+.ghost-btn svg { width: 14px; height: 14px; display: block; }
+.ghost-btn:hover,
+.ghost-btn.open {
+  background: var(--hub-hover);
+  color: var(--hub-fg);
+  border-color: var(--hub-border);
+}
+
+/* 新建浮层、工具菜单与右键菜单（收窄精修 + 高密磨砂防透字）/ Narrow, zero-bleed frosted popovers */
+.new-popover,
+.ctx-menu {
+  padding: 4px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  border-radius: 10px;
+  border: 1px solid var(--hub-menu-border);
+  background: var(--hub-menu-bg);
+  box-shadow: var(--hub-menu-shadow);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  z-index: 200;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.new-popover { position: absolute; top: 29px; right: 0; width: 174px; }
+.tools-popover { width: 192px; }
+.ctx-menu { position: fixed; min-width: 158px; max-width: 228px; z-index: 240; }
+.new-popover.open,
+.ctx-menu.open { display: flex; }
+
+/* 光标悬停在截断的会话/项目标题上时展示极简全名浮签 / Compact full-name hover pill for truncated titles */
+.hover-fullname-tip {
+  position: fixed;
+  z-index: 260;
+  max-width: min(248px, calc(100vw - 16px));
+  padding: 3.5px 7.5px;
+  border-radius: 6px;
+  border: 1px solid var(--hub-menu-border);
+  background: var(--hub-menu-bg);
+  color: var(--hub-fg);
+  font-size: 10.9px;
+  font-weight: 500;
+  line-height: 1.32;
+  word-break: break-word;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+body.vscode-light .hover-fullname-tip,
+body.vscode-high-contrast-light .hover-fullname-tip {
+  box-shadow: 0 5px 15px rgba(28, 42, 72, 0.13);
+}
+.hover-fullname-tip.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.popover-title {
+  padding: 3px 7px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--hub-muted);
+  border-bottom: 1px solid var(--hub-border);
+  margin-bottom: 3px;
+}
+
+.popover-item,
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--hub-fg);
+  font-size: 11.6px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+.popover-item:hover,
+.ctx-item:hover { background: var(--hub-hover); }
+.ctx-item.danger { color: var(--hub-danger); }
+.ctx-item.danger:hover { background: rgba(248, 113, 113, 0.14); }
+.ctx-item svg { width: 13px; height: 13px; flex-shrink: 0; }
+.ctx-sep { height: 1px; background: var(--hub-border); margin: 3px 4px; }
+
+.popover-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.popover-icon svg { width: 14px; height: 14px; display: block; }
+.popover-icon.antigravity { color: var(--hub-agy); }
+.popover-icon.codex { color: var(--hub-codex); }
+.popover-icon.claude { color: var(--hub-claude); }
+
+.popover-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.popover-model { font-size: 11.8px; font-weight: 600; color: var(--hub-fg); line-height: 1.25; }
+.popover-harness { font-size: 10px; color: var(--hub-muted); line-height: 1.2; }
+
+/* 厂商过滤与联动切换胶囊栏 / Unified filter + harness switch pills */
+.chip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+}
+
+.chip {
+  height: 23px;
+  padding: 0 7.5px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.032);
+  box-shadow: none;
+  color: var(--hub-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+body.vscode-light .chip,
+body.vscode-high-contrast-light .chip {
+  background: rgba(255, 255, 255, 0.48);
+  border-color: rgba(84, 108, 162, 0.14);
+  box-shadow: none;
+}
+.chip svg { width: 11.5px; height: 11.5px; display: block; }
+.chip[data-filter="antigravity"] svg { color: var(--hub-agy); }
+.chip[data-filter="codex"] svg { color: var(--hub-codex); }
+.chip[data-filter="claude"] svg { color: var(--hub-claude); }
+.chip:hover { color: var(--hub-fg); background: var(--hub-hover); }
+
+.chip.active {
+  color: var(--hub-fg);
+  font-weight: 580;
+  border-color: rgba(136, 166, 240, 0.32);
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.18), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}
+body.vscode-light .chip.active,
+body.vscode-high-contrast-light .chip.active {
+  border-color: rgba(69, 104, 230, 0.28);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 1px 3px rgba(36, 56, 98, 0.07);
+}
+.chip[data-filter="codex"].active {
+  border-color: rgba(103, 168, 160, 0.42);
+  background: rgba(103, 168, 160, 0.13);
+}
+.chip[data-filter="claude"].active {
+  border-color: rgba(207, 135, 108, 0.44);
+  background: rgba(207, 135, 108, 0.14);
+}
+body.vscode-light .chip[data-filter="codex"].active,
+body.vscode-high-contrast-light .chip[data-filter="codex"].active {
+  border-color: rgba(47, 125, 121, 0.32);
+  background: rgba(255, 255, 255, 0.92);
+}
+body.vscode-light .chip[data-filter="claude"].active,
+body.vscode-high-contrast-light .chip[data-filter="claude"].active {
+  border-color: rgba(184, 104, 75, 0.32);
+  background: rgba(255, 255, 255, 0.92);
+}
+
+/* 主滚动列表区 / Main scrollable list */
+.list-container {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+
+.section { display: flex; flex-direction: column; gap: 3px; }
+.section + .section { margin-top: 4px; }
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 5px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--hub-border);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hub-muted);
+  user-select: none;
+}
+
+.section-count { font-size: 10px; font-weight: 600; color: var(--hub-muted); opacity: 0.85; }
+
+/* 项目行：固定高度 + 绝对定位浮层按钮，杜绝悬停抖动 / Fixed-height project header with zero-reflow overlay actions */
+.project-group { display: flex; flex-direction: column; gap: 2px; }
+
+.project-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 3px 6px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: background 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+.project-header:hover { background: var(--hub-hover); }
+.project-header:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, rgba(96, 165, 250, 0.65));
+}
+.project-header.editing { background: var(--hub-hover); cursor: default; }
+
+/* 当前聚焦会话所属的项目行：与右侧 Side Chat 同步高亮 */
+.project-header.active-project {
+  background: linear-gradient(90deg, rgba(132, 162, 238, 0.15) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border-color: rgba(136, 166, 240, 0.26);
+  box-shadow:
+    inset 2px 0 0 #88a6f0,
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 10px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(16px) saturate(165%);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+}
+body.vscode-light .project-header.active-project,
+body.vscode-high-contrast-light .project-header.active-project {
+  background: linear-gradient(90deg, rgba(69, 104, 230, 0.115) 0%, rgba(255, 255, 255, 0.8) 100%);
+  border-color: rgba(69, 104, 230, 0.24);
+  box-shadow:
+    inset 2px 0 0 #4568e6,
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 3px 10px rgba(34, 52, 92, 0.05);
+}
+.project-header.active-project .chevron,
+.project-header.active-project .proj-badge {
+  color: #8eaaf4;
+}
+body.vscode-light .project-header.active-project .chevron,
+body.vscode-light .project-header.active-project .proj-badge,
+body.vscode-high-contrast-light .project-header.active-project .chevron,
+body.vscode-high-contrast-light .project-header.active-project .proj-badge {
+  color: #4568e6;
+}
+.project-header.active-project .proj-name {
+  font-weight: 660;
+  color: #f3f6fc;
+}
+body.vscode-light .project-header.active-project .proj-name,
+body.vscode-high-contrast-light .project-header.active-project .proj-name {
+  color: #1b263b;
+}
+.project-header.active-project .proj-count {
+  background: rgba(136, 166, 240, 0.16);
+  color: #c7d7fb;
+  font-weight: 600;
+}
+body.vscode-light .project-header.active-project .proj-count,
+body.vscode-high-contrast-light .project-header.active-project .proj-count {
+  background: rgba(69, 104, 230, 0.11);
+  color: #3656c4;
+}
+
+.chevron {
+  width: 12px;
+  text-align: center;
+  font-size: 9px;
+  color: var(--hub-muted);
+  flex-shrink: 0;
+  transition: transform 120ms ease;
+}
+.project-group.collapsed .project-header .chevron,
+.tree-row.collapsed .chevron { transform: rotate(-90deg); }
+
+.proj-badge {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--hub-folder);
+}
+.proj-badge svg { width: 12.5px; height: 12.5px; display: block; }
+
+/* 全局 All 视图下展示该项目内有哪些模型参与过 */
+.proj-harnesses {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  opacity: 0.92;
+  transition: opacity 90ms ease;
+}
+.project-header:hover:not(.editing) .proj-harnesses,
+.project-header:focus-within:not(.editing) .proj-harnesses,
+.project-header.menu-active:not(.editing) .proj-harnesses,
+.project-header:hover:not(.editing) .proj-count,
+.project-header:focus-within:not(.editing) .proj-count,
+.project-header.menu-active:not(.editing) .proj-count,
+.project-header:hover:not(.editing) .proj-wt-pill,
+.project-header:focus-within:not(.editing) .proj-wt-pill,
+.project-header.menu-active:not(.editing) .proj-wt-pill,
+.project-header:hover:not(.editing) .proj-dirty-dot,
+.project-header:focus-within:not(.editing) .proj-dirty-dot,
+.project-header.menu-active:not(.editing) .proj-dirty-dot {
+  opacity: 0;
+  visibility: hidden;
+  animation: none;
+}
+.proj-h-ic {
+  width: 11px;
+  height: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.proj-h-ic svg { width: 10px; height: 10px; display: block; }
+.proj-h-ic.antigravity { color: var(--hub-agy); }
+.proj-h-ic.codex { color: var(--hub-codex); }
+.proj-h-ic.claude { color: var(--hub-claude); }
+
+.proj-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--hub-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proj-count,
+.session-files-count {
+  font-size: 10px;
+  color: var(--hub-muted);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.14);
+  flex-shrink: 0;
+}
+
+/* Git 状态徽标、脏改动提示与并行 Worktree 标签 / Git status badges & worktree pill */
+.proj-wt-pill {
+  max-width: 84px;
+  font-size: 9.8px;
+  font-weight: 600;
+  color: #88a6f0;
+  background: rgba(136, 166, 240, 0.12);
+  padding: 0 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+/* 项目与会话单色黑白发光呼吸提示灯（深色主题白光，浅色主题曜石黑核+白环微光） */
+.proj-dirty-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--hub-dot-bg);
+  box-shadow: var(--hub-dot-glow-strong);
+  animation: hub-breathe 2.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.session-dirty-badge {
+  font-size: 9.8px;
+  font-weight: 600;
+  color: #8eaaf0;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.git-badge {
+  font-size: 9.8px;
+  font-weight: 700;
+  line-height: 15px;
+  min-width: 15px;
+  text-align: center;
+  padding: 0 3px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 100ms ease, transform 80ms ease;
+}
+.git-badge:hover {
+  background: var(--hub-hover);
+  transform: scale(1.08);
+}
+.git-badge.git-M { color: #d4a662; }
+.git-badge.git-A,
+.git-badge.git-U { color: #84a4ee; }
+.git-badge.git-D { color: #d87a88; }
+.git-badge.git-R { color: #8eaaf4; }
+.git-badge.git-C { color: #e07c8e; }
+
+.tree-label.git-dirty-M { color: #e2c088; }
+.tree-label.git-dirty-A,
+.tree-label.git-dirty-U { color: #b8ccf8; }
+.tree-label.git-dirty-D { color: #e69aa6; text-decoration: line-through; }
+
+body.vscode-light .proj-wt-pill,
+body.vscode-high-contrast-light .proj-wt-pill { color: #3656c4; background: rgba(69, 104, 230, 0.1); }
+body.vscode-light .session-dirty-badge,
+body.vscode-high-contrast-light .session-dirty-badge { color: #4364c8; }
+body.vscode-light .git-badge.git-M,
+body.vscode-light .tree-label.git-dirty-M,
+body.vscode-high-contrast-light .git-badge.git-M,
+body.vscode-high-contrast-light .tree-label.git-dirty-M { color: #9c6a24; }
+body.vscode-light .git-badge.git-A,
+body.vscode-light .git-badge.git-U,
+body.vscode-light .tree-label.git-dirty-A,
+body.vscode-light .tree-label.git-dirty-U,
+body.vscode-high-contrast-light .git-badge.git-A,
+body.vscode-high-contrast-light .git-badge.git-U,
+body.vscode-high-contrast-light .tree-label.git-dirty-A,
+body.vscode-high-contrast-light .tree-label.git-dirty-U { color: #3d60d4; }
+body.vscode-light .git-badge.git-D,
+body.vscode-light .tree-label.git-dirty-D,
+body.vscode-high-contrast-light .git-badge.git-D,
+body.vscode-high-contrast-light .tree-label.git-dirty-D { color: #be5468; }
+body.vscode-light .git-badge.git-R,
+body.vscode-high-contrast-light .git-badge.git-R { color: #4568e6; }
+
+/* 悬停在项目或会话行时，只为行尾小按钮留出紧凑空间（项目行 `+`/`⋯` 38px，会话行 `⋯` 20px），避免大块浮窗遮挡标题 */
+.project-header:hover:not(.editing) .proj-name,
+.project-header:focus-within:not(.editing) .proj-name,
+.project-header.menu-active:not(.editing) .proj-name {
+  padding-right: 38px;
+}
+.session-item:hover:not(.editing) .session-title,
+.session-item:focus-within:not(.editing) .session-title,
+.session-item.menu-active:not(.editing) .session-title {
+  padding-right: 20px;
+}
+
+.proj-actions,
+.session-actions {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+.proj-actions { right: 4px; }
+.session-actions { right: 0; }
+
+.project-header:hover .proj-actions,
+.project-header:focus-within .proj-actions,
+.project-header.menu-active .proj-actions,
+.session-item:hover .session-actions,
+.session-item:focus-within .session-actions,
+.session-item.menu-active .session-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.project-header.editing .proj-actions,
+.session-item.editing .session-actions {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.mini-act {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--hub-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 90ms ease, color 90ms ease;
+}
+.mini-act svg { width: 11.5px; height: 11.5px; display: block; }
+.mini-act:hover,
+.mini-act.menu-open {
+  background: var(--hub-hover);
+  color: var(--hub-fg);
+}
+body.vscode-light .mini-act:hover,
+body.vscode-light .mini-act.menu-open,
+body.vscode-high-contrast-light .mini-act:hover,
+body.vscode-high-contrast-light .mini-act.menu-open {
+  background: rgba(56, 76, 116, 0.11);
+  color: #1b2538;
+}
+.mini-act.collab:hover { color: var(--hub-agy); background: rgba(59, 104, 232, 0.14); }
+
+.project-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hub-border);
+  transition: border-color 120ms ease;
+}
+.project-group.is-active-project > .project-body {
+  border-left-color: rgba(136, 166, 240, 0.34);
+}
+body.vscode-light .project-group.is-active-project > .project-body,
+body.vscode-high-contrast-light .project-group.is-active-project > .project-body {
+  border-left-color: rgba(69, 104, 230, 0.3);
+}
+.project-group.collapsed .project-body { display: none; }
+
+.proj-empty { padding: 3px 8px 5px; font-size: 10.5px; color: var(--hub-muted); opacity: 0.78; }
+
+/* 对话行 / Conversation rows */
+.session-wrap { display: flex; flex-direction: column; gap: 2px; }
+
+.session-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hub-fg);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+.session-item:hover { background: var(--hub-hover); }
+.session-item:focus-visible { border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.65)); }
+.session-item.active {
+  background: linear-gradient(135deg, rgba(136, 166, 240, 0.16), rgba(255, 255, 255, 0.04));
+  border-color: rgba(136, 166, 240, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 3px 10px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(16px) saturate(165%);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+}
+body.vscode-light .session-item.active,
+body.vscode-high-contrast-light .session-item.active {
+  background: linear-gradient(135deg, rgba(69, 104, 230, 0.11), rgba(255, 255, 255, 0.82));
+  border-color: rgba(69, 104, 230, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 3px 10px rgba(34, 52, 92, 0.05);
+}
+.session-item.editing {
+  background: var(--hub-hover);
+  border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.7));
+  cursor: default;
+}
+
+.sess-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.sess-icon svg { width: 12px; height: 12px; display: block; }
+.sess-icon.antigravity { color: var(--hub-agy); }
+.sess-icon.codex { color: var(--hub-codex); }
+.sess-icon.claude { color: var(--hub-claude); }
+
+.session-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+
+.session-title-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 20px;
+  line-height: 20px;
+}
+
+.pin-dot {
+  width: 11px;
+  height: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hub-agy);
+  flex-shrink: 0;
+}
+.pin-dot svg { width: 10px; height: 10px; display: block; }
+
+/* 会话运行中、待确认或有未读回复时的右侧黑白发光呼吸提示灯 */
+.status-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  margin-right: 2px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+  background: var(--hub-dot-bg);
+  box-shadow: var(--hub-dot-glow-strong);
+  animation: hub-breathe 2.1s ease-in-out infinite;
+  transition: opacity 90ms ease;
+}
+
+.session-item:hover .status-dot,
+.session-item:focus-within .status-dot,
+.session-item.menu-active .status-dot,
+.session-item.editing .status-dot {
+  opacity: 0;
+  visibility: hidden;
+  animation: none;
+}
+
+@keyframes hub-breathe {
+  0%, 100% {
+    opacity: 0.96;
+    transform: scale(1);
+    box-shadow: var(--hub-dot-glow-strong);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scale(0.84);
+    box-shadow: var(--hub-dot-glow-soft);
+  }
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.6px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--hub-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rename-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(96, 165, 250, 0.8);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+  background: var(--vscode-input-background, #11151e);
+  color: var(--vscode-input-foreground, var(--hub-fg));
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  outline: none;
+}
+body.vscode-light .rename-input,
+body.vscode-high-contrast-light .rename-input {
+  border-color: rgba(37, 99, 235, 0.72);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+.rename-input::selection {
+  background: rgba(96, 165, 250, 0.35);
+}
+
+.session-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.1px;
+  color: var(--hub-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.session-proj {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+
+.session-time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+
+/* 对话专属代码文件树与项目目录树 / Per-session & project file trees */
+.files-box { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
+
+.session-files-box {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 3px 14px;
+  padding-left: 7px;
+  border-left: 1px solid var(--hub-border);
+}
+
+.tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--hub-fg);
+  font-size: 11.2px;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition: background 90ms ease, border-color 90ms ease;
+}
+.tree-row:hover { background: var(--hub-hover); }
+.tree-row.active {
+  background: var(--hub-active);
+  border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.45));
+}
+.tree-row.editing {
+  background: var(--hub-hover);
+  border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.7));
+  cursor: default;
+}
+.tree-row.files-root,
+.tree-row.session-subdir {
+  color: var(--hub-muted);
+  font-size: 10.9px;
+  font-weight: 500;
+}
+.tree-row.files-root:hover,
+.tree-row.session-subdir:hover { color: var(--hub-fg); }
+
+.tree-icon {
+  width: 13px;
+  height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--hub-muted);
+}
+.tree-icon svg { width: 12px; height: 12px; display: block; }
+.tree-icon.dir { color: var(--hub-folder); }
+.tree-icon.ext-py { color: #60a5fa; }
+.tree-icon.ext-js { color: #facc15; }
+.tree-icon.ext-ts { color: #38bdf8; }
+.tree-icon.ext-md { color: #a78bfa; }
+.tree-icon.ext-json { color: #fb923c; }
+.tree-icon.ext-html { color: #f87171; }
+.tree-icon.ext-css { color: #c084fc; }
+.tree-icon.ext-sh { color: #34d399; }
+.tree-icon.ext-code { color: #93c5fd; }
+
+body.vscode-light .tree-icon.ext-js,
+body.vscode-high-contrast-light .tree-icon.ext-js { color: #b45309; }
+body.vscode-light .tree-icon.ext-py,
+body.vscode-high-contrast-light .tree-icon.ext-py { color: #2563eb; }
+body.vscode-light .tree-icon.ext-ts,
+body.vscode-high-contrast-light .tree-icon.ext-ts { color: #0284c7; }
+body.vscode-light .tree-icon.ext-md,
+body.vscode-high-contrast-light .tree-icon.ext-md { color: #7c3aed; }
+body.vscode-light .tree-icon.ext-sh,
+body.vscode-high-contrast-light .tree-icon.ext-sh { color: #059669; }
+body.vscode-light .tree-icon.ext-json,
+body.vscode-high-contrast-light .tree-icon.ext-json { color: #c2410c; }
+body.vscode-light .tree-icon.ext-html,
+body.vscode-high-contrast-light .tree-icon.ext-html { color: #dc2626; }
+body.vscode-light .tree-icon.ext-css,
+body.vscode-high-contrast-light .tree-icon.ext-css { color: #9333ea; }
+body.vscode-light .tree-icon.ext-code,
+body.vscode-high-contrast-light .tree-icon.ext-code { color: #2563eb; }
+
+.tree-label {
+  flex: 0 1 auto;
+  min-width: 44px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 文件与文件夹首行语义摘要微标：让中英文文件名一眼看懂用途，空间不足时优雅省略绝不挤占主文件名 */
+/* One-glance semantic purpose subtitle next to file & folder names; gracefully ellipsizes when narrow */
+.tree-summary {
+  flex: 1 1 28px;
+  min-width: 0;
+  font-size: 9.8px;
+  font-weight: 400;
+  color: var(--hub-muted);
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tree-summary::before {
+  content: "· ";
+  opacity: 0.65;
+}
+.tree-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.file-collab-act {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hub-muted);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 90ms ease, background 90ms ease, color 90ms ease;
+}
+.file-collab-act svg { width: 11px; height: 11px; display: block; }
+.tree-row:hover .file-collab-act,
+.tree-row.menu-active .file-collab-act { opacity: 0.88; }
+.file-collab-act:hover,
+.file-collab-act.menu-open {
+  opacity: 1 !important;
+  color: var(--hub-agy);
+  background: rgba(59, 104, 232, 0.14);
+}
+
+.tree-hint { padding: 2px 6px; font-size: 10.3px; color: var(--hub-muted); opacity: 0.78; }
+
+.empty { padding: 8px 6px; color: var(--hub-muted); font-size: 11px; opacity: 0.85; }
+
+.setup-cta {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--hub-border);
+  background: var(--hub-hover);
+  color: var(--hub-fg);
+  font-size: 11.2px;
+  cursor: pointer;
+}
+.setup-cta:hover { border-color: var(--vscode-focusBorder, #60a5fa); }
+
+/* 文件与文件夹拖拽高亮态及底部「向上拖出子目录 / 移出会话列表」快捷放置槽 */
+/* Drag-and-drop active drop-target highlight & bottom Quick Drop-Out dock */
+.dragging-row {
+  opacity: 0.55;
+}
+
+.tree-row.drop-target-active,
+.session-item.drop-target-active,
+.project-header.drop-target-active,
+.section-header.drop-target-active {
+  background: rgba(59, 130, 246, 0.16) !important;
+  outline: 1.5px dashed var(--vscode-focusBorder, #3b82f6);
+  outline-offset: -1.5px;
+  border-radius: 6px;
+}
+
+.drag-out-dock {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 95;
+  display: none;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--hub-menu-bg);
+  border: 1px solid var(--hub-menu-border);
+  box-shadow: var(--hub-menu-shadow);
+}
+.drag-out-dock.visible {
+  display: flex;
+}
+.drag-out-zone {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--hub-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.6px;
+  font-weight: 600;
+  color: var(--hub-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 90ms ease, border-color 90ms ease, color 90ms ease;
+}
+.drag-out-zone.drag-out-sidechat {
+  border-color: rgba(59, 130, 246, 0.45);
+  color: var(--hub-fg);
+  background: rgba(59, 130, 246, 0.08);
+}
+.drag-out-zone.drop-target-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: var(--vscode-focusBorder, #3b82f6);
+  color: var(--hub-fg);
+}
+
+.section-hdr-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.section-add-btn {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--hub-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 90ms ease, background 90ms ease, color 90ms ease;
+}
+.section-add-btn svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+.section-add-btn:hover {
+  opacity: 1;
+  color: var(--hub-fg);
+  background: var(--hub-hover);
+}

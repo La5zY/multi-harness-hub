@@ -1,0 +1,3410 @@
+/**
+ * 左侧 Agent Sessions 侧边栏前端脚本：
+ * 负责项目分组（All 全局汇总视图 / 单家模型独立视图）、普通对话列表（Conversations）、
+ * 行内重命名、右键与 `⋯` 菜单、以及文件/文件夹双向拖拽。
+ */
+(function () {
+  "use strict";
+
+  const vscode = acquireVsCodeApi();
+  const CATALOG = Array.isArray(window.__HUB_CATALOG__) ? window.__HUB_CATALOG__ : [];
+
+  const ICONS = {
+    antigravity: `<svg viewBox="0 0 113 113" fill="currentColor" aria-hidden="true"><path d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"/></svg>`,
+    codex: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z"/></svg>`,
+    claude: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>`,
+    folder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.5a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z"/></svg>`,
+    folderOpen: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.3a1.1 1.1 0 0 1 1.1 1.1v1H3.4a1.1 1.1 0 0 0-1.05.78L1.8 11.8z"/><path d="M2.1 12.2l1.2-4.6a1 1 0 0 1 .97-.75h9.9a.8.8 0 0 1 .77 1.02l-1.1 4.1a1.2 1.2 0 0 1-1.16.88H3.1a1 1 0 0 1-1-.65z"/></svg>`,
+    file: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2l3.3 3.3v9.1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9.2 1.8v3.3h3.3"/></svg>`,
+    codeFile: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2l3.3 3.3v9.1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M6.4 9.2L5 10.6 6.4 12"/><path d="M9.6 9.2l1.4 1.4L9.6 12"/></svg>`,
+    edit: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.5l2.2 2.2-7.6 7.6-2.9.7.7-2.9 7.6-7.6z"/></svg>`,
+    pin: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 2.2l4 4-1.4 1.4-1.1-.4-2.5 2.5.4 1.8-1.2 1.2-2.2-2.2-3 3-.6-.6 3-3-2.2-2.2 1.2-1.2 1.8.4 2.5-2.5-.4-1.1z"/></svg>`,
+    archive: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="3" rx="0.8"/><path d="M3.2 5.5v7.2a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.5"/><path d="M6.4 8.8h3.2"/></svg>`,
+    trash: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.4h10.4"/><path d="M6 4.4V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.4"/><path d="M4.2 4.4l.7 8.4a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.7-8.4"/></svg>`,
+    terminal: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><path d="M4.6 6.2L6.8 8 4.6 9.8"/><path d="M8.4 9.8h3"/></svg>`,
+    diff: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.2 3.5v5"/><path d="M2.7 6h5"/><path d="M8.8 10.5h4.5"/><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2"/></svg>`,
+    history: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.4-3.7L2.3 5.8"/><path d="M2.3 2.8v3h3"/><path d="M8 5.2v3l2 1.2"/></svg>`,
+    branch: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6"/><path d="M11.5 7c0 2.5-2 3-7 3.5"/></svg>`,
+    worktree: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.4" width="5.2" height="5.2" rx="1"/><rect x="8.8" y="8.4" width="5.2" height="5.2" rx="1"/><path d="M7.2 5h2.2a1.6 1.6 0 0 1 1.6 1.6v1.8"/></svg>`,
+    sparkle: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2l1.35 3.65L13 7l-3.65 1.35L8 12l-1.35-3.65L3 7l3.65-1.35z"/><path d="M12.6 10.8l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55z"/></svg>`,
+    chatPlus: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 3.2h11.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2l-3.2 2.4v-2.4H2.4a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M8 5.2v4.2M5.9 7.3h4.2"/></svg>`,
+    memory: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="3.6" rx="5" ry="1.8"/><path d="M3 3.6v4.2c0 1 2.24 1.8 5 1.8s5-.8 5-1.8V3.6"/><path d="M3 7.8v4.2c0 1 2.24 1.8 5 1.8s5-.8 5-1.8V7.8"/></svg>`,
+    book: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 3.4c1.8-.6 3.8-.4 5.8.6 2-1 4-1.2 5.8-.6v9.2c-1.8-.6-3.8-.4-5.8.6-2-1-4-1.2-5.8-.6z"/><path d="M8 4v9.2"/></svg>`,
+    filePlus: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2l3.3 3.3v9.1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9.2 1.8v3.3h3.3"/><path d="M7.8 7.6v3.6M6 9.4h3.6"/></svg>`,
+    upload: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.4V3.2"/><path d="M5.2 5.8L8 3l2.8 2.8"/><path d="M2.6 10.8v2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2"/></svg>`,
+    window: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.5"/><path d="M2 5.8h12"/><path d="M5.4 5.8v7.6"/></svg>`,
+    globe: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M2.4 8h11.2"/><path d="M8 2.2c1.7 1.6 2.6 3.6 2.6 5.8S9.7 12.2 8 13.8C6.3 12.2 5.4 10.2 5.4 8S6.3 3.8 8 2.2z"/></svg>`,
+    moveFolder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.5a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z"/><path d="M6 9.2h4.2"/><path d="M8.6 7.6l1.8 1.6-1.8 1.6"/></svg>`,
+    promote: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="6.2" width="7.6" height="7.2" rx="1.2"/><path d="M8.8 7.2L13.6 2.4"/><path d="M10 2.4h3.6V6"/></svg>`,
+    unlink: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M5.4 8h5.2"/></svg>`,
+    clean: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.5l3 3L12.8 5"/><path d="M2.5 4.5h4M2.5 12.5h2.5"/></svg>`,
+    allGrid: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1"/></svg>`,
+    plus: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>`,
+    external: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h6.5V10"/><path d="M12.5 3.5L5.5 10.5"/></svg>`,
+    sync: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 5.5h9.8l-2.2-2.2"/><path d="M13.2 10.5H3.4l2.2 2.2"/></svg>`,
+    check: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg>`,
+    home: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4L8 2.8l5.5 4.6"/><path d="M4.2 6.6v6.2a.8.8 0 0 0 .8.8h6a.8.8 0 0 0 .8-.8V6.6"/></svg>`,
+    refresh: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.6L13.5 6"/><path d="M13.5 2.8V6h-3.2"/></svg>`,
+    sliders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="8" r="1.2" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.2" fill="currentColor"/></svg>`,
+    sideQ: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 3.2h11.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2l-3.2 2.4v-2.4H2.4a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M6.8 6.1a1.3 1.3 0 1 1 1.7 1.2c-.4.2-.5.5-.5.9"/><circle cx="8" cy="9.9" r="0.5" fill="currentColor"/></svg>`,
+    attach: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.1 7.4l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.2 2.2 0 0 1 3.1 3.1l-5.7 5.7a1.1 1.1 0 0 1-1.6-1.6l5.1-5.1"/></svg>`,
+    more: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.6" cy="8" r="1.2"/></svg>`,
+  };
+
+  const CODE_EXTS = new Set([
+    "py", "js", "mjs", "cjs", "jsx", "ts", "tsx", "json", "md", "mdx",
+    "html", "htm", "css", "scss", "sh", "zsh", "bash", "toml", "yaml", "yml",
+    "rs", "go", "c", "cc", "cpp", "h", "hpp", "java", "kt", "swift", "rb",
+    "php", "sql", "ipynb", "xml", "vue", "svelte", "dockerfile", "makefile",
+  ]);
+
+  const state = {
+    projects: [],
+    sessions: [],
+    standaloneSessions: [],
+    counts: { all: 0, antigravity: 0, codex: 0, claude: 0 },
+    activityCounts: { running: 0, needsYou: 0, unread: 0, total: 0 },
+    tokenSummary: { todayLabel: "0", weekLabel: "0", totalLabel: "0" },
+    capabilities: {},
+    hasGitLens: false,
+    enabledHarnesses: CATALOG.map((c) => c.id),
+    activeHarness: "antigravity",
+    activeSessionKey: "",
+    activeFilePath: "",
+    editingSessionKey: "",
+    editingProjectId: "",
+    editingFsKey: "",
+    revealLabel: "Reveal in Finder",
+    isPointerOverList: false,
+    pendingRenderAfterHover: false,
+    forceNextStateRender: false,
+    filterHarness: "all",
+    expandedProjects: new Set(),
+    userExpandedProjects: new Set(),
+    shownProjectFiles: new Set(),
+    expandedDirs: new Set(),
+    expandedSessionFiles: new Set(),
+    collapsedSessionSubdirs: new Set(),
+    toggledSessionSubdirs: new Set(),
+    dirCache: new Map(),
+  };
+
+  const filterChips = document.getElementById("filterChips");
+  const listContainer = document.getElementById("listContainer");
+  const newBtn = document.getElementById("newBtn");
+  const newPopover = document.getElementById("newPopover");
+  const newPopoverItems = document.getElementById("newPopoverItems");
+  const toolsBtn = document.getElementById("toolsBtn");
+  const toolsPopover = document.getElementById("toolsPopover");
+  const toolsTokenBar = document.getElementById("toolsTokenBar");
+  const toolsPopoverItems = document.getElementById("toolsPopoverItems");
+  const ctxMenu = document.getElementById("ctxMenu");
+  const hoverTip = document.createElement("div");
+  hoverTip.className = "hover-fullname-tip";
+  document.body.appendChild(hoverTip);
+  let hoverTipTimer = null;
+
+  function hideHoverFullName() {
+    if (hoverTipTimer) {
+      clearTimeout(hoverTipTimer);
+      hoverTipTimer = null;
+    }
+    hoverTip.classList.remove("visible");
+  }
+
+  // 鼠标悬停在显示不全的标题上时，弹出小浮签显示完整名字，并限制在侧边栏宽度内防止右侧被裁掉
+  document.addEventListener("mouseover", (e) => {
+    if (e.target?.closest?.(".proj-actions, .session-actions, .file-collab-act, .ctx-menu, .new-popover")) {
+      hideHoverFullName();
+      return;
+    }
+    const target = e.target?.closest?.(".session-title, .proj-name, .tree-label, .tree-summary, .popover-model");
+    if (!target || target.scrollWidth <= target.clientWidth + 1) {
+      hideHoverFullName();
+      return;
+    }
+    const fullText = (target.textContent || "").trim();
+    if (!fullText) return;
+    if (hoverTipTimer) clearTimeout(hoverTipTimer);
+    hoverTipTimer = setTimeout(() => {
+      const rect = target.getBoundingClientRect();
+      const maxW = Math.max(120, Math.min(248, window.innerWidth - 12));
+      hoverTip.style.maxWidth = `${maxW}px`;
+      hoverTip.style.left = "6px";
+      hoverTip.textContent = fullText;
+      hoverTip.classList.add("visible");
+      const tipW = Math.min(maxW, hoverTip.offsetWidth || maxW);
+      const tipH = hoverTip.offsetHeight || 26;
+      const left = Math.max(6, Math.min(rect.left, window.innerWidth - tipW - 6));
+      const top =
+        rect.bottom + 6 + tipH > window.innerHeight
+          ? Math.max(6, rect.top - tipH - 5)
+          : rect.bottom + 6;
+      hoverTip.style.left = `${Math.round(left)}px`;
+      hoverTip.style.top = `${Math.round(top)}px`;
+    }, 340);
+  });
+  document.addEventListener("mouseout", (e) => {
+    if (!e.relatedTarget || !e.relatedTarget.closest?.(".session-title, .proj-name, .tree-label, .tree-summary, .popover-model")) {
+      hideHoverFullName();
+    }
+  });
+  document.addEventListener("scroll", hideHoverFullName, true);
+  document.addEventListener("mousedown", hideHoverFullName, true);
+
+  /* ---- 通用小组件：右键菜单、行内输入框、图标颜色 / Shared UI primitives ---- */
+
+  function openPopover() {
+    closeCtxMenu();
+    closeToolsPopover();
+    newPopover.classList.add("open");
+    newBtn.classList.add("open");
+  }
+
+  function closePopover() {
+    newPopover.classList.remove("open");
+    newBtn.classList.remove("open");
+  }
+
+  function openToolsPopover() {
+    closeCtxMenu();
+    closePopover();
+    buildToolsPopover();
+    if (toolsPopover) toolsPopover.classList.add("open");
+    if (toolsBtn) toolsBtn.classList.add("open");
+  }
+
+  function closeToolsPopover() {
+    if (toolsPopover) toolsPopover.classList.remove("open");
+    if (toolsBtn) toolsBtn.classList.remove("open");
+  }
+
+  let ctxMenuAnchor = null;
+
+  function closeCtxMenu() {
+    if (ctxMenuAnchor) {
+      ctxMenuAnchor.classList.remove("menu-open");
+      ctxMenuAnchor.closest?.(".project-header, .session-item, .tree-row")?.classList.remove("menu-active");
+      ctxMenuAnchor = null;
+    }
+    ctxMenu.classList.remove("open");
+    ctxMenu.innerHTML = "";
+  }
+
+  function populateContextMenuEntries(entries) {
+    ctxMenu.innerHTML = "";
+    for (const entry of entries) {
+      if (entry.separator) {
+        const sep = document.createElement("div");
+        sep.className = "ctx-sep";
+        ctxMenu.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.className = "ctx-item" + (entry.danger ? " danger" : "");
+      btn.setAttribute("role", "menuitem");
+      btn.innerHTML = (entry.icon || "") + "<span></span>";
+      btn.querySelector("span").textContent = entry.label;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeCtxMenu();
+        entry.onClick();
+      });
+      ctxMenu.appendChild(btn);
+    }
+  }
+
+  // 通用右键菜单，自动限制在视口内避免裁切 / Unified viewport-clamped context menu
+  function openContextMenu(e, entries) {
+    e.preventDefault();
+    e.stopPropagation();
+    hideHoverFullName();
+    closePopover();
+    closeToolsPopover();
+    closeCtxMenu();
+    populateContextMenuEntries(entries);
+
+    ctxMenu.classList.add("open");
+    const w = Math.max(ctxMenu.offsetWidth || 170, 170);
+    const h = Math.max(ctxMenu.offsetHeight || 110, 110);
+    ctxMenu.style.left = Math.min(e.clientX, Math.max(6, window.innerWidth - w - 8)) + "px";
+    ctxMenu.style.top = Math.min(e.clientY, Math.max(6, window.innerHeight - h - 8)) + "px";
+  }
+
+  // 点击行尾极简 `⋯` 微按钮时贴合锚点展开菜单（再次点击同一按钮自动收起，零大块悬浮工具条遮挡防误触）
+  // Open or toggle the unified labeled menu anchored neatly to a row's compact `⋯` button
+  function openContextMenuFromButton(anchorEl, entries) {
+    hideHoverFullName();
+    closePopover();
+    closeToolsPopover();
+    if (ctxMenu.classList.contains("open") && ctxMenuAnchor === anchorEl) {
+      closeCtxMenu();
+      return;
+    }
+    closeCtxMenu();
+    populateContextMenuEntries(entries);
+    ctxMenuAnchor = anchorEl;
+    anchorEl.classList.add("menu-open");
+    anchorEl.closest?.(".project-header, .session-item, .tree-row")?.classList.add("menu-active");
+
+    ctxMenu.classList.add("open");
+    const rect = anchorEl.getBoundingClientRect();
+    const w = Math.max(ctxMenu.offsetWidth || 172, 172);
+    const h = Math.max(ctxMenu.offsetHeight || 110, 110);
+    const left = Math.max(6, Math.min(rect.right - w, window.innerWidth - w - 6));
+    const top =
+      rect.bottom + 4 + h > window.innerHeight
+        ? Math.max(6, rect.top - h - 4)
+        : rect.bottom + 4;
+    ctxMenu.style.left = `${Math.round(left)}px`;
+    ctxMenu.style.top = `${Math.round(top)}px`;
+  }
+
+  // 通用行内重命名输入框 / Unified inline rename input for sessions and projects
+  function createInlineInput(initialValue, onCommit, onCancel) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "rename-input";
+    input.value = initialValue || "";
+    let done = false;
+
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("dblclick", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (done) return;
+        done = true;
+        onCommit(input.value);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (done) return;
+        done = true;
+        onCancel();
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (done) return;
+      done = true;
+      onCommit(input.value);
+    });
+    return input;
+  }
+
+  function focusInlineInput() {
+    requestAnimationFrame(() => {
+      const input = document.querySelector(".rename-input");
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    });
+  }
+
+  function isEditingAny() {
+    return Boolean(state.editingSessionKey || state.editingProjectId || state.editingFsKey);
+  }
+
+  function cancelAnyEdit() {
+    if (!isEditingAny()) return;
+    state.editingSessionKey = "";
+    state.editingProjectId = "";
+    state.editingFsKey = "";
+    renderAll();
+  }
+
+  // 统一管理会话、项目、文件三类行内重命名状态，确保同一时刻只有一个输入框处于编辑态
+  function startInlineEdit(field, value) {
+    if (!value) return;
+    closeCtxMenu();
+    closePopover();
+    closeToolsPopover();
+    state.editingSessionKey = "";
+    state.editingProjectId = "";
+    state.editingFsKey = "";
+    state[field] = value;
+    renderAll();
+    focusInlineInput();
+  }
+
+  function startSessionRename(key) {
+    startInlineEdit("editingSessionKey", key);
+  }
+
+  function startProjectRename(projId) {
+    startInlineEdit("editingProjectId", projId);
+  }
+
+  function startFsEntryRename(fsKey) {
+    startInlineEdit("editingFsKey", fsKey);
+  }
+
+  function commitFsEntryRename(oldPath, currentName, rawNewVal) {
+    const nextVal = String(rawNewVal || "").trim();
+    state.editingFsKey = "";
+    if (!oldPath || !nextVal || nextVal === currentName) {
+      renderAll();
+      return;
+    }
+    state.forceNextStateRender = true;
+    renderAll();
+    vscode.postMessage({
+      type: "renameFsEntry",
+      oldPath,
+      newName: nextVal,
+    });
+  }
+
+  function commitSessionRename(s, raw) {
+    const nextTitle = (raw || "").replace(/\s+/g, " ").trim();
+    state.editingSessionKey = "";
+    if (!nextTitle || nextTitle === s.title) {
+      renderAll();
+      return;
+    }
+    // 乐观更新本地视图，减少等待感 / Optimistic title update before server round-trip
+    s.title = nextTitle;
+    for (const list of [state.sessions, state.standaloneSessions]) {
+      for (const item of list) {
+        if (item.harness === s.harness && item.id === s.id) item.title = nextTitle;
+      }
+    }
+    for (const p of state.projects) {
+      for (const item of p.sessions || []) {
+        if (item.harness === s.harness && item.id === s.id) item.title = nextTitle;
+      }
+    }
+    renderAll();
+    state.forceNextStateRender = true;
+    vscode.postMessage({
+      type: "renameSession",
+      harness: s.harness,
+      sessionId: s.id,
+      newTitle: nextTitle,
+      filePath: s.filePath || "",
+    });
+  }
+
+  function commitProjectRename(proj, raw) {
+    const nextName = (raw || "").replace(/\s+/g, " ").trim();
+    state.editingProjectId = "";
+    if (!nextName || nextName === proj.name) {
+      renderAll();
+      return;
+    }
+    const oldName = proj.name;
+    // 先在前端立即更新项目名与子会话归属名，避免等后端刷新的延迟感
+    proj.name = nextName;
+    if (proj.harnessNames && typeof proj.harnessNames === "object") {
+      if (state.filterHarness !== "all") {
+        proj.harnessNames[state.filterHarness] = nextName;
+      } else {
+        for (const hk of Object.keys(proj.harnessNames)) proj.harnessNames[hk] = nextName;
+      }
+    }
+    if (Array.isArray(proj.backingProjects)) {
+      for (const bp of proj.backingProjects) bp.name = nextName;
+    }
+    const childKeys = new Set((proj.sessions || []).map((s) => `${s.harness}:${s.id}`));
+    for (const s of proj.sessions || []) s.projectName = nextName;
+    for (const list of [state.sessions, state.standaloneSessions]) {
+      for (const item of list || []) {
+        if (item.projectId === proj.id || childKeys.has(`${item.harness}:${item.id}`)) {
+          item.projectName = nextName;
+        }
+      }
+    }
+    renderAll();
+    state.forceNextStateRender = true;
+    vscode.postMessage({
+      type: "renameProject",
+      projectId: proj.id,
+      harness: proj.harness,
+      rawId: proj.rawId,
+      projectPath: proj.path || "",
+      oldName,
+      backingProjects: proj.backingProjects || [],
+      sessionIds: (proj.sessions || []).filter((s) => s.harness === "codex").map((s) => s.id),
+      newName: nextName,
+    });
+  }
+
+  // 触发项目级统一跨模型协同（支持在任意 Project / Session / 代码或 Markdown 文件上选用任意模型）
+  // Trigger Project-first multi-agent collaboration (`continue` | `handoff` | `branch` | `analyze`)
+  function triggerCollaborate(payload) {
+    closeCtxMenu();
+    closePopover();
+    closeToolsPopover();
+    vscode.postMessage({ type: "collaborate", ...payload });
+  }
+
+  function buildCollabMenuEntries(base, { continueLabel, handoffLabel, branchLabel, hasGit = false }) {
+    const out = [
+      {
+        icon: ICONS.chatPlus,
+        label: continueLabel,
+        onClick: () => triggerCollaborate({ ...base, intent: "continue" }),
+      },
+    ];
+    if (handoffLabel) {
+      out.push({
+        icon: ICONS.sync,
+        label: handoffLabel,
+        onClick: () => triggerCollaborate({ ...base, intent: "handoff" }),
+      });
+    }
+    if (hasGit) {
+      out.push({
+        icon: ICONS.branch,
+        label: branchLabel || "Branch in Isolated Worktree…",
+        onClick: () => triggerCollaborate({ ...base, intent: "branch" }),
+      });
+    }
+    return out;
+  }
+
+  function requestDeleteProject(proj, sessionCount) {
+    state.forceNextStateRender = true;
+    vscode.postMessage({
+      type: "deleteProject",
+      projectId: proj.id,
+      harness: proj.harness,
+      rawId: proj.rawId,
+      backingProjects: proj.backingProjects || [],
+      name: proj.name,
+      projectPath: proj.path || "",
+      sessionCount,
+    });
+  }
+
+  function extClass(ext) {
+    if (!ext) return "";
+    if (ext === "py" || ext === "ipynb") return "ext-py";
+    if (ext === "js" || ext === "jsx" || ext === "mjs" || ext === "cjs") return "ext-js";
+    if (ext === "ts" || ext === "tsx") return "ext-ts";
+    if (ext === "md" || ext === "mdx") return "ext-md";
+    if (ext === "json" || ext === "toml" || ext === "yaml" || ext === "yml") return "ext-json";
+    if (ext === "html" || ext === "htm" || ext === "xml") return "ext-html";
+    if (ext === "css" || ext === "scss") return "ext-css";
+    if (ext === "sh" || ext === "zsh" || ext === "bash") return "ext-sh";
+    return CODE_EXTS.has(ext) ? "ext-code" : "";
+  }
+
+  function formatRelTime(ts) {
+    if (!ts) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return "now";
+    const min = Math.floor(diffSec / 60);
+    if (min < 60) return min + "m";
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + "h";
+    const day = Math.floor(hr / 24);
+    if (day < 30) return day + "d";
+    const d = new Date(ts);
+    return d.getMonth() + 1 + "/" + d.getDate();
+  }
+
+  function capabilityTag(harnessId) {
+    const c = state.capabilities[harnessId] || {};
+    if (c.hasExtension) return "Side Chat";
+    if (c.hasCli) return "CLI";
+    if (c.hasDesktopApp) return "Desktop";
+    return "Not detected";
+  }
+
+  /* ---- 顶部新建旗舰菜单与胶囊切换栏 / Flagship popover & filter pills ---- */
+
+  function createPopoverButton({ iconHtml, iconCls = "", label, sub, onClick }) {
+    const btn = document.createElement("button");
+    btn.className = "popover-item";
+    btn.setAttribute("role", "menuitem");
+
+    const ic = document.createElement("span");
+    ic.className = "popover-icon" + (iconCls ? " " + iconCls : "");
+    ic.innerHTML = iconHtml || "";
+
+    const text = document.createElement("span");
+    text.className = "popover-text";
+    const l1 = document.createElement("span");
+    l1.className = "popover-model";
+    l1.textContent = label;
+    const l2 = document.createElement("span");
+    l2.className = "popover-harness";
+    l2.textContent = sub;
+    text.append(l1, l2);
+    btn.append(ic, text);
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  function buildNewChatPopover() {
+    newPopoverItems.innerHTML = "";
+    const enabledSet = new Set(state.enabledHarnesses);
+    for (const h of CATALOG) {
+      if (enabledSet.size > 0 && !enabledSet.has(h.id)) continue;
+      const flagship = h.flagshipModel || (h.models && h.models[0] ? h.models[0].label : h.name);
+      newPopoverItems.appendChild(
+        createPopoverButton({
+          iconHtml: ICONS[h.id] || "",
+          iconCls: h.id,
+          label: flagship,
+          sub: `${h.name} · ${capabilityTag(h.id)}`,
+          onClick: (e) => {
+            e.stopPropagation();
+            closePopover();
+            state.activeHarness = h.id;
+            state.activeSessionKey = "";
+            renderAll();
+            vscode.postMessage({ type: "newSession", harness: h.id, modelLabel: flagship });
+          },
+        })
+      );
+    }
+  }
+
+  function buildToolsPopover() {
+    if (!toolsPopoverItems) return;
+    toolsPopoverItems.innerHTML = "";
+    if (toolsTokenBar) {
+      const t = state.tokenSummary || {};
+      toolsTokenBar.textContent = `Tokens · Today ${t.todayLabel || "0"} · 7d ${t.weekLabel || "0"}`;
+    }
+
+    const toolEntries = [
+      {
+        icon: ICONS.home,
+        label: "Nexus Dashboard & AI Briefing",
+        sub: "Open center command deck · ⌥⌘H",
+        onClick: () => vscode.postMessage({ type: "openWelcome" }),
+      },
+      {
+        icon: ICONS.memory,
+        label: "Project Shared Memory",
+        sub: "Open unified SHARED_MEMORY.md",
+        onClick: () => vscode.postMessage({ type: "openProjectMemory" }),
+      },
+      {
+        icon: ICONS.branch,
+        label: "New Isolated Worktree",
+        sub: "Branch + symlinked deps",
+        onClick: () => vscode.postMessage({ type: "createWorktree" }),
+      },
+      {
+        icon: ICONS.sideQ,
+        label: "Ask Side Question (/side)",
+        sub: "Zero-pollution transient Q&A",
+        onClick: () => vscode.postMessage({ type: "askSideQuestion", targetKind: "workspace" }),
+      },
+      {
+        icon: ICONS.sparkle,
+        label: "Review Git Diff with AI",
+        sub: "Send changes to active Side Chat",
+        onClick: () => vscode.postMessage({ type: "reviewGitDiff" }),
+      },
+      {
+        icon: ICONS.sync,
+        label: "Sync MCP & Global Rules",
+        sub: "Antigravity · Codex · Claude",
+        onClick: () => vscode.postMessage({ type: "syncMcp" }),
+      },
+      {
+        icon: ICONS.refresh,
+        label: "Refresh All Sessions",
+        sub: "Reload SQLite, JSONL & Git status",
+        onClick: () => {
+          state.forceNextStateRender = true;
+          vscode.postMessage({ type: "refresh" });
+          for (const dirPath of state.expandedDirs) requestDirEntries(dirPath, true);
+        },
+      },
+    ];
+
+    if ((state.activityCounts?.unread || 0) > 0) {
+      toolEntries.push({
+        icon: ICONS.check,
+        label: `Mark All Read (${state.activityCounts.unread})`,
+        sub: "Clear unread indicators",
+        onClick: () => {
+          state.forceNextStateRender = true;
+          vscode.postMessage({ type: "markAllRead" });
+        },
+      });
+    }
+
+    toolEntries.push(
+      {
+        icon: ICONS.clean,
+        label: "Clean Orphaned Records",
+        sub: "Prune deleted folder entries",
+        onClick: () => vscode.postMessage({ type: "cleanOrphans" }),
+      },
+      {
+        icon: ICONS.sliders,
+        label: "Environment & Telemetry",
+        sub: `Total loaded: ${state.tokenSummary?.totalLabel || "0"} tok`,
+        onClick: () => vscode.postMessage({ type: "openSetup" }),
+      }
+    );
+
+    for (const item of toolEntries) {
+      toolsPopoverItems.appendChild(
+        createPopoverButton({
+          iconHtml: item.icon,
+          label: item.label,
+          sub: item.sub,
+          onClick: (e) => {
+            e.stopPropagation();
+            closeToolsPopover();
+            item.onClick();
+          },
+        })
+      );
+    }
+  }
+
+  function renderFilterChips() {
+    filterChips.innerHTML = "";
+    const enabledSet = new Set(state.enabledHarnesses);
+
+    const makeChip = (id, html, title) => {
+      const btn = document.createElement("button");
+      btn.className = "chip" + (state.filterHarness === id ? " active" : "");
+      btn.dataset.filter = id;
+      btn.title = title;
+      btn.innerHTML = html;
+      btn.addEventListener("click", () => {
+        closeCtxMenu();
+        closeToolsPopover();
+        state.filterHarness = id;
+        renderFilterChips();
+        renderAll();
+        if (id !== "all") {
+          state.activeHarness = id;
+          vscode.postMessage({ type: "switchHarness", harness: id });
+        }
+      });
+      return btn;
+    };
+
+    filterChips.appendChild(
+      makeChip("all", `${ICONS.allGrid}<span id="cnt-all">${state.counts.all || 0}</span>`, "All harnesses")
+    );
+
+    for (const h of CATALOG) {
+      if (enabledSet.size > 0 && !enabledSet.has(h.id)) continue;
+      const cnt = state.counts[h.id] || 0;
+      filterChips.appendChild(
+        makeChip(
+          h.id,
+          `${ICONS[h.id] || ""}<span id="cnt-${h.id}">${cnt}</span>`,
+          `${h.name} (${capabilityTag(h.id)})`
+        )
+      );
+    }
+  }
+
+  function updateChipCountsOnly() {
+    const allEl = document.getElementById("cnt-all");
+    if (allEl) allEl.textContent = String(state.counts.all || 0);
+    for (const h of CATALOG) {
+      const el = document.getElementById("cnt-" + h.id);
+      if (el) el.textContent = String(state.counts[h.id] || 0);
+    }
+  }
+
+  /* ---- 文件树（项目按需目录 + 对话专属代码文件）/ File trees ---- */
+
+  function requestDirEntries(dirPath, force = false) {
+    if (!dirPath) return;
+    const existing = state.dirCache.get(dirPath);
+    if (!force && existing && (existing.loading || existing.entries)) return;
+    state.dirCache.set(dirPath, { loading: true, entries: null, truncated: false, error: "" });
+    vscode.postMessage({ type: "listFiles", dirPath });
+  }
+
+  function toggleDir(dirPath) {
+    if (state.expandedDirs.has(dirPath)) {
+      state.expandedDirs.delete(dirPath);
+      vscode.postMessage({ type: "collapseDir", dirPath });
+    } else {
+      state.expandedDirs.add(dirPath);
+      requestDirEntries(dirPath, false);
+    }
+    renderAll();
+  }
+
+  // 控制项目顶层目录树开关：顶栏按钮负责「显示/隐藏整个目录入口」，点击 `Documents/` 行本身只折叠/展开子项而不消失
+  // Header folder button toggles root tree visibility; clicking `Documents/` row itself folds/unfolds in-place without vanishing
+  function toggleProjectRootFiles(proj, hasSessions = true) {
+    if (!proj?.path) return;
+    state.expandedProjects.add(proj.id);
+    if (!hasSessions) {
+      toggleDir(proj.path);
+      return;
+    }
+    if (state.shownProjectFiles.has(proj.path)) {
+      state.shownProjectFiles.delete(proj.path);
+      state.expandedDirs.delete(proj.path);
+      vscode.postMessage({ type: "collapseDir", dirPath: proj.path });
+    } else {
+      state.shownProjectFiles.add(proj.path);
+      state.expandedDirs.add(proj.path);
+      requestDirEntries(proj.path, false);
+    }
+    renderAll();
+  }
+
+  function appendSummaryOrSpacer(row, summaryText) {
+    if (summaryText) {
+      const sumEl = document.createElement("span");
+      sumEl.className = "tree-summary";
+      sumEl.textContent = summaryText;
+      row.appendChild(sumEl);
+    } else {
+      const sp = document.createElement("span");
+      sp.className = "tree-spacer";
+      row.appendChild(sp);
+    }
+  }
+
+  function parentDirOfPath(p) {
+    const s = String(p || "").replace(/[\\/]+$/, "");
+    const idx = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+    return idx > 0 ? s.slice(0, idx) : "";
+  }
+
+  function baseNameOfPath(p) {
+    const s = String(p || "").replace(/[\\/]+$/, "");
+    const idx = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+    return idx >= 0 ? s.slice(idx + 1) : s;
+  }
+
+  function isSameOrSubPath(candidate, baseDir) {
+    if (!candidate || !baseDir) return false;
+    const c = String(candidate).replace(/\\/g, "/").replace(/\/+$/, "");
+    const b = String(baseDir).replace(/\\/g, "/").replace(/\/+$/, "");
+    return c === b || c.startsWith(b + "/");
+  }
+
+  function canMoveOutToParent(entryPath, projectPath) {
+    const parent = parentDirOfPath(entryPath);
+    const grand = parentDirOfPath(parent);
+    if (!parent || !grand || grand === parent) return "";
+    if (projectPath && isSameOrSubPath(parent, projectPath)) {
+      if (!isSameOrSubPath(grand, projectPath)) return "";
+    }
+    return grand;
+  }
+
+  /* ---- 文件与文件夹双向拖拽引擎（支持 Finder/Explorer 外部拖入添加、子文件夹移入与向上拖出、跨面板投递） ---- */
+  /* ---- Bidirectional file & folder Drag-and-Drop engine (Finder/Explorer import, subfolder move-in/out & cross-pane drag-out) ---- */
+
+  let activeInternalDrag = null;
+  let activeDragSession = null;
+  let dragHoverExpandTimer = null;
+  let dragHoverExpandEl = null;
+
+  const dragOutDock = document.createElement("div");
+  dragOutDock.className = "drag-out-dock";
+  dragOutDock.innerHTML =
+    `<div class="drag-out-zone drag-out-sidechat" data-dock="sidechat">→ Attach to Side Chat</div>` +
+    `<div class="drag-out-zone" data-dock="parent">↑ Move Out to Parent</div>` +
+    `<div class="drag-out-zone" data-dock="promote">↗ Independent Project</div>` +
+    `<div class="drag-out-zone" data-dock="detach">✕ Remove from Session</div>`;
+  document.body.appendChild(dragOutDock);
+
+  const dockSideChatZone = dragOutDock.querySelector('[data-dock="sidechat"]');
+  const dockParentZone = dragOutDock.querySelector('[data-dock="parent"]');
+  const dockPromoteZone = dragOutDock.querySelector('[data-dock="promote"]');
+  const dockDetachZone = dragOutDock.querySelector('[data-dock="detach"]');
+
+  function activeSideChatName() {
+    if (state.activeHarness === "codex") return "Codex";
+    if (state.activeHarness === "claude") return "Claude";
+    if (state.activeHarness === "antigravity") return "Antigravity";
+    return "Side Chat";
+  }
+
+  function hasExternalFileDragTypes(dt) {
+    if (!dt || !dt.types) return false;
+    const types = Array.from(dt.types);
+    return (
+      types.includes("Files") ||
+      types.includes("application/vnd.code.uri-list") ||
+      types.includes("resourceurls") ||
+      types.includes("codeeditors") ||
+      types.includes("codefiles")
+    );
+  }
+
+  window.addEventListener(
+    "keydown",
+    (ev) => {
+      if (ev.key === "Escape" && activeDragSession) {
+        activeDragSession.cancelledByEsc = true;
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    "dragenter",
+    (ev) => {
+      if (activeInternalDrag || !hasExternalFileDragTypes(ev.dataTransfer)) return;
+      dockSideChatZone.style.display = "flex";
+      dockSideChatZone.textContent = `→ Attach to ${activeSideChatName()}`;
+      dockParentZone.style.display = "none";
+      dockPromoteZone.style.display = "none";
+      dockDetachZone.style.display = "none";
+      dragOutDock.classList.add("visible");
+    },
+    true
+  );
+
+  window.addEventListener(
+    "dragleave",
+    (ev) => {
+      if (!activeInternalDrag && ev.relatedTarget === null) {
+        clearDragVisuals();
+      }
+    },
+    true
+  );
+
+  window.addEventListener("mousemove", (ev) => {
+    if (ev.buttons === 0 && !activeInternalDrag && dragOutDock.classList.contains("visible")) {
+      clearDragVisuals();
+    }
+  });
+
+  function toFileUri(absPath) {
+    const norm = String(absPath || "").replace(/\\/g, "/");
+    return encodeURI(norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`);
+  }
+
+  function fromFileUri(rawUri) {
+    const t = String(rawUri || "").trim();
+    if (!t || t.startsWith("#")) return "";
+    if (/^file:\/\//i.test(t)) {
+      let rest = t.replace(/^file:\/\//i, "");
+      try {
+        rest = decodeURIComponent(rest);
+      } catch {}
+      if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
+      return rest;
+    }
+    if (t.startsWith("/") || /^[A-Za-z]:[\\/]/.test(t)) return t;
+    return "";
+  }
+
+  function clearDragVisuals() {
+    if (dragHoverExpandTimer) {
+      clearTimeout(dragHoverExpandTimer);
+      dragHoverExpandTimer = null;
+    }
+    dragHoverExpandEl = null;
+    dragOutDock.classList.remove("visible");
+    dockSideChatZone.classList.remove("drop-target-active");
+    dockParentZone.classList.remove("drop-target-active");
+    dockPromoteZone.classList.remove("drop-target-active");
+    dockDetachZone.classList.remove("drop-target-active");
+    for (const el of document.querySelectorAll(".drop-target-active, .dragging-row")) {
+      el.classList.remove("drop-target-active", "dragging-row");
+    }
+  }
+
+  function updateDragOutDockForPayload(payload) {
+    if (!payload) {
+      dragOutDock.classList.remove("visible");
+      return;
+    }
+    if (payload.isSession) {
+      dockSideChatZone.style.display = "none";
+      dockParentZone.style.display = "none";
+      dockDetachZone.style.display = "none";
+      dockPromoteZone.style.display = "flex";
+      dockPromoteZone.textContent = "↗ Extract as Independent Project";
+      dragOutDock.classList.add("visible");
+      return;
+    }
+    if (!payload.path) {
+      dragOutDock.classList.remove("visible");
+      return;
+    }
+    dockSideChatZone.style.display = "flex";
+    dockSideChatZone.textContent = `→ Attach to ${activeSideChatName()}`;
+    const grandParent = canMoveOutToParent(payload.path, payload.projectPath || "");
+    dockParentZone.style.display = grandParent ? "flex" : "none";
+    if (grandParent) {
+      dockParentZone.textContent = `↑ Move Out to "${baseNameOfPath(grandParent) || "Parent"}"`;
+    }
+    dockPromoteZone.style.display = payload.isDir ? "flex" : "none";
+    if (payload.isDir) {
+      dockPromoteZone.textContent = "↗ Promote to Independent Project";
+    }
+    dockDetachZone.style.display = payload.sessionKey ? "flex" : "none";
+    dragOutDock.classList.add("visible");
+  }
+
+  // 从 DataTransfer 提取所有本地文件与文件夹路径（兼容内部拖拽、VS Code 资源管理器、编辑器标签页及系统 Finder）
+  // Extract local file & folder paths across internal Hub drags, VS Code Explorer, Editor tabs, and OS Finder
+  function extractDroppedPaths(dt) {
+    if (!dt) return { paths: [], internal: null };
+    let internal = null;
+    const out = [];
+    const pushPath = (p) => {
+      const clean = fromFileUri(p);
+      if (clean && !out.includes(clean)) out.push(clean);
+    };
+
+    try {
+      const hubRaw = dt.getData("application/x-harness-hub-entry");
+      if (hubRaw) {
+        internal = JSON.parse(hubRaw);
+        if (internal && internal.path) pushPath(internal.path);
+      }
+    } catch {}
+
+    try {
+      const cfRaw = dt.getData("CodeFiles");
+      if (cfRaw) {
+        const arr = JSON.parse(cfRaw);
+        if (Array.isArray(arr)) arr.forEach(pushPath);
+      }
+    } catch {}
+
+    try {
+      const resRaw = dt.getData("ResourceURLs");
+      if (resRaw) {
+        const arr = JSON.parse(resRaw);
+        if (Array.isArray(arr)) arr.forEach(pushPath);
+      }
+    } catch {}
+
+    for (const mime of ["application/vnd.code.uri-list", "text/uri-list"]) {
+      try {
+        const listRaw = dt.getData(mime);
+        if (listRaw) {
+          listRaw
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l && !l.startsWith("#"))
+            .forEach(pushPath);
+        }
+      } catch {}
+    }
+
+    try {
+      const edRaw = dt.getData("CodeEditors");
+      if (edRaw) {
+        const arr = JSON.parse(edRaw);
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (item?.resource?.path) pushPath(item.resource.path);
+            else if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
+          }
+        }
+      }
+    } catch {}
+
+    if (dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        const fp = dt.files[i] && dt.files[i].path;
+        if (fp) pushPath(fp);
+      }
+    }
+
+    if (out.length === 0 && activeInternalDrag && activeInternalDrag.path) {
+      internal = activeInternalDrag;
+      pushPath(activeInternalDrag.path);
+    }
+
+    return { paths: out, internal };
+  }
+
+  // 当沙箱拦截了 Finder 拖入的本地绝对路径时，通过 webkitGetAsEntry 递归读取文件与多层子文件夹二进制流上传落盘
+  // Fallback recursive FileSystemEntry reader when sandboxed OS Finder drops omit `file://` path URIs
+  function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function readWebkitEntriesFromDrop(dt) {
+    const results = [];
+    const readEntry = (entry, prefix) =>
+      new Promise((resolve) => {
+        if (!entry) return resolve();
+        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isFile) {
+          entry.file(
+            (file) => {
+              file
+                .arrayBuffer()
+                .then((buf) => {
+                  results.push({ relPath, isDir: false, base64: arrayBufferToBase64(buf) });
+                  resolve();
+                })
+                .catch(() => resolve());
+            },
+            () => resolve()
+          );
+        } else if (entry.isDirectory) {
+          results.push({ relPath, isDir: true, base64: "" });
+          const reader = entry.createReader();
+          const allChildren = [];
+          const pump = () => {
+            reader.readEntries(
+              (batch) => {
+                if (!batch || batch.length === 0) {
+                  Promise.all(allChildren.map((c) => readEntry(c, relPath))).then(() => resolve());
+                } else {
+                  allChildren.push(...batch);
+                  pump();
+                }
+              },
+              () => resolve()
+            );
+          };
+          pump();
+        } else {
+          resolve();
+        }
+      });
+
+    if (dt.items && dt.items.length > 0) {
+      const roots = [];
+      for (let i = 0; i < dt.items.length; i++) {
+        const it = dt.items[i];
+        if (it.kind === "file" && typeof it.webkitGetAsEntry === "function") {
+          const ent = it.webkitGetAsEntry();
+          if (ent) roots.push(ent);
+        }
+      }
+      if (roots.length > 0) {
+        await Promise.all(roots.map((r) => readEntry(r, "")));
+        return results;
+      }
+    }
+
+    if (dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        const f = dt.files[i];
+        try {
+          const buf = await f.arrayBuffer();
+          results.push({ relPath: f.name, isDir: false, base64: arrayBufferToBase64(buf) });
+        } catch {}
+      }
+    }
+    return results;
+  }
+
+  function buildVscodeEditorDragData(absPath) {
+    const norm = String(absPath || "").replace(/\\/g, "/");
+    const uri = toFileUri(absPath);
+    return JSON.stringify([
+      {
+        resource: {
+          $mid: 1,
+          fsPath: absPath,
+          external: uri,
+          path: norm.startsWith("/") ? norm : "/" + norm,
+          scheme: "file",
+        },
+        isExternal: true,
+      },
+    ]);
+  }
+
+  function shouldRelayUnhandledDropToSideChat(ev, session) {
+    if (!session || !session.payload || !session.payload.path) return false;
+    if (session.internalDropHandled || session.cancelledByEsc) return false;
+    const dropEffect = ev.dataTransfer ? ev.dataTransfer.dropEffect : "none";
+    if (dropEffect && dropEffect !== "none") return false;
+
+    const endX = typeof ev.screenX === "number" && ev.screenX !== 0 ? ev.screenX : session.lastScreenX;
+    const endY = typeof ev.screenY === "number" && ev.screenY !== 0 ? ev.screenY : session.lastScreenY;
+    if (!endX && !endY) return false;
+
+    // On macOS, pressing Escape animates the drag preview back to startScreenX before firing dragend
+    if (
+      typeof ev.screenX === "number" &&
+      ev.screenX !== 0 &&
+      Math.abs(ev.screenX - session.startScreenX) < 48 &&
+      Math.abs(session.lastScreenX - session.startScreenX) > 120
+    ) {
+      return false;
+    }
+
+    const winLeft = typeof window.screenX === "number" ? window.screenX : window.screenLeft || 0;
+    const winTop = typeof window.screenY === "number" ? window.screenY : window.screenTop || 0;
+    const winW = window.outerWidth || 0;
+    const winH = window.outerHeight || 0;
+    if (winW <= 0 || winH <= 0) return false;
+
+    const relX = endX - winLeft;
+    const relY = endY - winTop;
+    const minRightZoneX = Math.max((window.innerWidth || 260) + 80, winW * 0.56);
+    return relX >= minRightZoneX && relX <= winW + 24 && relY >= -12 && relY <= winH + 24;
+  }
+
+  // 为任意文件行、文件夹行或项目头绑定「拖出」数据源（支持拖出到主编辑器、Side Chat、Finder 桌面及树内其他目录）
+  // Make any file row, folder row, or project header draggable out to Editor, Side Chat, OS Finder, or sibling/parent folders
+  function bindTreeDragSource(el, payload) {
+    if (!el || !payload || (!payload.path && !payload.isSession)) return;
+    el.draggable = true;
+    el.addEventListener("dragstart", (ev) => {
+      ev.stopPropagation();
+      closeCtxMenu();
+      activeInternalDrag = payload;
+      activeDragSession = {
+        payload,
+        startScreenX: ev.screenX || 0,
+        startScreenY: ev.screenY || 0,
+        lastScreenX: ev.screenX || 0,
+        lastScreenY: ev.screenY || 0,
+        cancelledByEsc: false,
+        internalDropHandled: false,
+      };
+      el.classList.add("dragging-row");
+      updateDragOutDockForPayload(payload);
+      if (!ev.dataTransfer) return;
+
+      ev.dataTransfer.effectAllowed = "all";
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify(payload));
+      if (payload.path) {
+        const uri = toFileUri(payload.path);
+        const uriList = `${uri}\r\n`;
+        ev.dataTransfer.setData("text/uri-list", uriList);
+        ev.dataTransfer.setData("application/vnd.code.uri-list", uriList);
+        ev.dataTransfer.setData("ResourceURLs", JSON.stringify([uri]));
+        ev.dataTransfer.setData("CodeFiles", JSON.stringify([payload.path]));
+        ev.dataTransfer.setData("CodeEditors", buildVscodeEditorDragData(payload.path));
+        ev.dataTransfer.setData("text/plain", payload.path);
+      } else {
+        ev.dataTransfer.setData("text/plain", payload.title || payload.sessionId || "");
+      }
+    });
+    el.addEventListener("drag", (ev) => {
+      if (activeDragSession && (ev.screenX !== 0 || ev.screenY !== 0)) {
+        activeDragSession.lastScreenX = ev.screenX;
+        activeDragSession.lastScreenY = ev.screenY;
+      }
+    });
+    el.addEventListener("dragend", (ev) => {
+      const finishedSession = activeDragSession;
+      activeDragSession = null;
+      activeInternalDrag = null;
+      clearDragVisuals();
+      if (shouldRelayUnhandledDropToSideChat(ev, finishedSession)) {
+        vscode.postMessage({
+          type: "attachToSideChat",
+          filePaths: [finishedSession.payload.path],
+        });
+      }
+    });
+  }
+
+  // 为文件夹行、会话行、项目标题行绑定「拖入添加 / 移动 / 悬停自动展开」放置目标
+  // Make any folder row, session card, or project header a rich drop target with 520ms auto-expand on hover
+  function bindTreeDropTarget(
+    el,
+    {
+      targetDir = "",
+      targetProjectRoot = "",
+      targetSessionKey = "",
+      defaultMode = "auto",
+      onAutoExpand = null,
+      onDropSuccess = null,
+      openAsProjectOnly = false,
+    } = {}
+  ) {
+    if (!el) return;
+
+    const isInvalidInternalSelfDrop = (altKey) => {
+      if (!activeInternalDrag) return false;
+      if (activeInternalDrag.isSession) {
+        // 会话行只能拖到「Projects 栏（独立成项）」或「另一个不同的项目头（迁移归属）」
+        // Session drags only drop onto `Projects` header (promote) or a different Project header (re-home)
+        if (openAsProjectOnly) return false;
+        if (targetProjectRoot && !targetSessionKey && activeInternalDrag.projectPath !== targetProjectRoot) {
+          return false;
+        }
+        return true;
+      }
+      if (!activeInternalDrag.path) return false;
+      if (openAsProjectOnly) return !activeInternalDrag.isDir;
+      const src = activeInternalDrag.path;
+      if (targetDir) {
+        if (activeInternalDrag.isDir && isSameOrSubPath(targetDir, src)) return true;
+        if (
+          !altKey &&
+          defaultMode !== "linkSessionOnly" &&
+          parentDirOfPath(src) === targetDir &&
+          (!targetSessionKey || targetSessionKey === activeInternalDrag.sessionKey)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    el.addEventListener("dragover", (ev) => {
+      if (isInvalidInternalSelfDrop(ev.altKey)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.dataTransfer) {
+        ev.dataTransfer.dropEffect = ev.altKey
+          ? "copy"
+          : activeInternalDrag
+            ? "move"
+            : "copy";
+      }
+      if (!el.classList.contains("drop-target-active")) {
+        for (const other of document.querySelectorAll(".drop-target-active")) {
+          if (other !== el) other.classList.remove("drop-target-active");
+        }
+        el.classList.add("drop-target-active");
+      }
+      if (typeof onAutoExpand === "function" && dragHoverExpandEl !== el) {
+        if (dragHoverExpandTimer) clearTimeout(dragHoverExpandTimer);
+        dragHoverExpandEl = el;
+        dragHoverExpandTimer = setTimeout(() => {
+          dragHoverExpandTimer = null;
+          onAutoExpand();
+        }, 520);
+      }
+    });
+
+    el.addEventListener("dragleave", (ev) => {
+      if (el.contains(ev.relatedTarget)) return;
+      el.classList.remove("drop-target-active");
+      if (dragHoverExpandEl === el) {
+        if (dragHoverExpandTimer) clearTimeout(dragHoverExpandTimer);
+        dragHoverExpandTimer = null;
+        dragHoverExpandEl = null;
+      }
+    });
+
+    el.addEventListener("drop", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (activeDragSession) activeDragSession.internalDropHandled = true;
+      const dt = ev.dataTransfer;
+      const altCopy = Boolean(ev.altKey);
+      const { paths, internal } = extractDroppedPaths(dt);
+      clearDragVisuals();
+      activeInternalDrag = null;
+
+      if (openAsProjectOnly) {
+        if (internal && internal.isSession) {
+          state.forceNextStateRender = true;
+          vscode.postMessage({
+            type: "promoteToProject",
+            harness: internal.harness,
+            sessionId: internal.sessionId,
+            folderPath: internal.filesRootPath || "",
+            suggestedName: internal.title || "",
+          });
+          return;
+        }
+        if (paths.length > 0) {
+          state.forceNextStateRender = true;
+          vscode.postMessage({ type: "dropOpenProject", sourcePaths: paths });
+        }
+        return;
+      }
+
+      if (internal && internal.isSession && targetProjectRoot && !targetSessionKey) {
+        state.forceNextStateRender = true;
+        if (typeof onDropSuccess === "function") onDropSuccess();
+        vscode.postMessage({
+          type: "moveSessionToProject",
+          harness: internal.harness,
+          sessionId: internal.sessionId,
+          title: internal.title || "",
+          targetProjectPath: targetProjectRoot,
+        });
+        return;
+      }
+
+      if (paths.length > 0) {
+        let mode = defaultMode;
+        if (altCopy) {
+          mode = "copy";
+        } else if (mode === "sessionSmart") {
+          // 保持与本地磁盘物理目录 100% 一致：只要目标会话对应具体磁盘目录，拖入即真实移动/复制到该磁盘目录
+          // Keep 1:1 disk consistency: when a session maps to a real disk folder, physically move/copy into that folder
+          mode = targetDir ? "auto" : "linkSessionOnly";
+        }
+
+        if (typeof onDropSuccess === "function") onDropSuccess();
+        state.forceNextStateRender = true;
+        vscode.postMessage({
+          type: "dropFsEntries",
+          sourcePaths: paths,
+          targetDir,
+          targetProjectRoot: targetProjectRoot || targetDir,
+          targetSessionKey,
+          mode,
+          sourceOrigin: internal ? "internal" : "external",
+        });
+        return;
+      }
+
+      // 回退：Finder 沙箱未暴露本地路径时读取二进制流写入 targetDir
+      // Fallback: stream files & folders via webkitGetAsEntry when OS Finder drops omit file:// URIs
+      if (targetDir && dt) {
+        const uploaded = await readWebkitEntriesFromDrop(dt);
+        if (uploaded.length > 0) {
+          if (typeof onDropSuccess === "function") onDropSuccess();
+          state.forceNextStateRender = true;
+          vscode.postMessage({
+            type: "uploadDroppedEntries",
+            targetDir,
+            targetSessionKey,
+            entries: uploaded,
+          });
+        }
+      }
+    });
+  }
+
+  // 绑定底部「向上拖出子文件夹」与「从会话列表移出」双快捷放置槽
+  // Wire bottom Quick Drop-Out zones ("Attach to Side Chat", "Move Out to Parent", "Promote", & "Remove from Session")
+  dockSideChatZone.addEventListener("dragover", (ev) => {
+    const canDropInternal = Boolean(activeInternalDrag && activeInternalDrag.path);
+    const canDropExternal = !activeInternalDrag && hasExternalFileDragTypes(ev.dataTransfer);
+    if (!canDropInternal && !canDropExternal) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    dockSideChatZone.classList.add("drop-target-active");
+  });
+  dockSideChatZone.addEventListener("dragleave", () => {
+    dockSideChatZone.classList.remove("drop-target-active");
+  });
+  dockSideChatZone.addEventListener("drop", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (activeDragSession) activeDragSession.internalDropHandled = true;
+    const dt = ev.dataTransfer;
+    const { paths, internal } = extractDroppedPaths(dt);
+    const fallbackPath = activeInternalDrag?.path || internal?.path || "";
+    clearDragVisuals();
+    activeInternalDrag = null;
+    if (paths.length > 0 || fallbackPath) {
+      vscode.postMessage({
+        type: "attachToSideChat",
+        filePaths: paths.length > 0 ? paths : [fallbackPath],
+      });
+      return;
+    }
+    if (dt) {
+      const uploaded = await readWebkitEntriesFromDrop(dt);
+      if (uploaded.length > 0) {
+        vscode.postMessage({
+          type: "attachToSideChat",
+          entries: uploaded,
+        });
+      }
+    }
+  });
+
+  dockParentZone.addEventListener("dragover", (ev) => {
+    if (!activeInternalDrag || !canMoveOutToParent(activeInternalDrag.path, activeInternalDrag.projectPath)) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    dockParentZone.classList.add("drop-target-active");
+  });
+  dockParentZone.addEventListener("dragleave", () => {
+    dockParentZone.classList.remove("drop-target-active");
+  });
+  dockParentZone.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (activeDragSession) activeDragSession.internalDropHandled = true;
+    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    clearDragVisuals();
+    activeInternalDrag = null;
+    if (!payload || !payload.path) return;
+    const grandParent = canMoveOutToParent(payload.path, payload.projectPath);
+    if (!grandParent) return;
+    state.forceNextStateRender = true;
+    vscode.postMessage({
+      type: "dropFsEntries",
+      sourcePaths: [payload.path],
+      targetDir: grandParent,
+      targetProjectRoot: payload.projectPath || grandParent,
+      targetSessionKey: payload.sessionKey || "",
+      mode: "move",
+      sourceOrigin: "internal",
+    });
+  });
+
+  dockDetachZone.addEventListener("dragover", (ev) => {
+    if (!activeInternalDrag || !activeInternalDrag.sessionKey) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    dockDetachZone.classList.add("drop-target-active");
+  });
+  dockDetachZone.addEventListener("dragleave", () => {
+    dockDetachZone.classList.remove("drop-target-active");
+  });
+  dockDetachZone.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (activeDragSession) activeDragSession.internalDropHandled = true;
+    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    clearDragVisuals();
+    activeInternalDrag = null;
+    if (!payload || !payload.path || !payload.sessionKey) return;
+    state.forceNextStateRender = true;
+    vscode.postMessage({
+      type: "detachSessionFile",
+      sessionKey: payload.sessionKey,
+      targetPath: payload.path,
+    });
+  });
+
+  dockPromoteZone.addEventListener("dragover", (ev) => {
+    if (!activeInternalDrag || (!activeInternalDrag.isDir && !activeInternalDrag.isSession)) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    dockPromoteZone.classList.add("drop-target-active");
+  });
+  dockPromoteZone.addEventListener("dragleave", () => {
+    dockPromoteZone.classList.remove("drop-target-active");
+  });
+  dockPromoteZone.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (activeDragSession) activeDragSession.internalDropHandled = true;
+    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    clearDragVisuals();
+    activeInternalDrag = null;
+    if (!payload) return;
+    state.forceNextStateRender = true;
+    if (payload.isSession) {
+      vscode.postMessage({
+        type: "promoteToProject",
+        harness: payload.harness,
+        sessionId: payload.sessionId,
+        folderPath: payload.filesRootPath || "",
+        suggestedName: payload.title || "",
+      });
+    } else if (payload.isDir && payload.path) {
+      vscode.postMessage({
+        type: "promoteToProject",
+        folderPath: payload.path,
+        suggestedName: payload.name || "",
+      });
+    }
+  });
+
+  function buildFolderContextMenuItems(dirPath, dirName, meta = {}) {
+    const items = [];
+    if (dirPath) {
+      const grandParent = canMoveOutToParent(dirPath, meta.projectPath || "");
+      const isAlreadyProjRoot = Boolean(meta.projectPath && dirPath === meta.projectPath);
+      items.push(
+        {
+          icon: ICONS.attach,
+          label: `Attach Folder to ${activeSideChatName()} Side Chat`,
+          onClick: () =>
+            vscode.postMessage({ type: "attachToSideChat", filePaths: [dirPath] }),
+        },
+        {
+          icon: ICONS.sideQ,
+          label: "Ask Side Question (/side) on Folder…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "askSideQuestion",
+              targetKind: "folder",
+              targetPath: dirPath,
+              label: dirName,
+              projectPath: meta.projectPath || dirPath,
+            }),
+        },
+        {
+          icon: ICONS.chatPlus,
+          label: "New Agent Session in Folder…",
+          onClick: () =>
+            triggerCollaborate({
+              targetKind: "project",
+              projectPath: dirPath,
+              projectName: meta.projectName || dirName,
+            }),
+        },
+        { separator: true },
+        {
+          icon: ICONS.filePlus,
+          label: "New File in Folder…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "createFsEntry",
+              parentDir: dirPath,
+              isDir: false,
+              sessionKey: meta.sessionKey || "",
+            }),
+        },
+        {
+          icon: ICONS.folder,
+          label: "New Subfolder…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "createFsEntry",
+              parentDir: dirPath,
+              isDir: true,
+              sessionKey: meta.sessionKey || "",
+            }),
+        },
+        {
+          icon: ICONS.upload,
+          label: "Add Existing Files / Folders…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "pickAndAddFsEntries",
+              targetDir: dirPath,
+              targetProjectRoot: meta.projectPath || dirPath,
+              targetSessionKey: meta.sessionKey || "",
+            }),
+        },
+        { separator: true },
+        {
+          icon: ICONS.window,
+          label: "Open Folder in VS Code",
+          onClick: () => vscode.postMessage({ type: "openProjectFolder", path: dirPath }),
+        },
+        {
+          icon: ICONS.external,
+          label: state.revealLabel || "Reveal in Finder",
+          onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath: dirPath }),
+        },
+        {
+          icon: ICONS.terminal,
+          label: "Open Terminal Here",
+          onClick: () =>
+            vscode.postMessage({ type: "openTerminalAt", targetPath: dirPath, label: dirName }),
+        },
+        {
+          icon: ICONS.edit,
+          label: "Rename Folder…",
+          onClick: () => startFsEntryRename(meta.editKey || `dir:${dirPath}`),
+        },
+        ...(!isAlreadyProjRoot
+          ? [
+              {
+                icon: ICONS.promote,
+                label: "Promote Folder to Independent Project…",
+                onClick: () =>
+                  vscode.postMessage({
+                    type: "promoteToProject",
+                    folderPath: dirPath,
+                    suggestedName: dirName,
+                  }),
+              },
+            ]
+          : []),
+        ...(grandParent
+          ? [
+              {
+                icon: ICONS.moveFolder,
+                label: `Move Out to "${baseNameOfPath(grandParent)}"`,
+                onClick: () => {
+                  state.forceNextStateRender = true;
+                  vscode.postMessage({
+                    type: "dropFsEntries",
+                    sourcePaths: [dirPath],
+                    targetDir: grandParent,
+                    targetProjectRoot: meta.projectPath || grandParent,
+                    targetSessionKey: meta.sessionKey || "",
+                    mode: "move",
+                    sourceOrigin: "internal",
+                  });
+                },
+              },
+            ]
+          : []),
+        ...(meta.sessionKey
+          ? [
+              {
+                icon: ICONS.unlink,
+                label: "Remove Folder from Session List",
+                onClick: () => {
+                  state.forceNextStateRender = true;
+                  vscode.postMessage({
+                    type: "detachSessionFile",
+                    sessionKey: meta.sessionKey,
+                    targetPath: dirPath,
+                  });
+                },
+              },
+            ]
+          : []),
+        { separator: true },
+        {
+          icon: ICONS.trash,
+          label: "Move Folder to Trash…",
+          danger: true,
+          onClick: () => vscode.postMessage({ type: "deleteFsEntry", targetPath: dirPath }),
+        }
+      );
+    }
+    return items;
+  }
+
+  // 统一文件夹树行组件：一处实现覆盖项目根目录（`Documents/`）、项目子目录、会话根目录与会话多层子文件夹
+  // Unified collapsible folder-row component shared across project roots, project subdirs, session roots, and session subdirs
+  function createFolderTreeRow({
+    labelText,
+    dirPath = "",
+    renameBaseName = "",
+    editKey = "",
+    summary = "",
+    fileCount = 0,
+    depth = null,
+    extraClass = "",
+    isOpen = false,
+    onToggle,
+    meta = {},
+  }) {
+    const effectiveBase =
+      renameBaseName ||
+      (dirPath ? dirPath.split(/[\\/]/).filter(Boolean).pop() : "") ||
+      labelText;
+    const isEditing = Boolean(dirPath && editKey && state.editingFsKey === editKey);
+
+    const row = document.createElement(isEditing ? "div" : "button");
+    if (!isEditing) row.type = "button";
+    row.className =
+      "tree-row" +
+      (extraClass ? " " + extraClass : "") +
+      (isOpen ? "" : " collapsed") +
+      (isEditing ? " editing" : "");
+    if (typeof depth === "number") {
+      row.style.paddingLeft = 8 + depth * 12 + "px";
+    }
+    row.title = [
+      summary ? `${labelText} — ${summary}` : labelText,
+      fileCount > 0 ? `${fileCount} file(s)` : "",
+      dirPath,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const chev = document.createElement("span");
+    chev.className = "chevron";
+    chev.textContent = "▾";
+
+    const icon = document.createElement("span");
+    icon.className = "tree-icon dir";
+    icon.innerHTML = isOpen ? ICONS.folderOpen : ICONS.folder;
+
+    row.appendChild(chev);
+    row.appendChild(icon);
+
+    if (isEditing) {
+      row.appendChild(
+        createInlineInput(
+          effectiveBase,
+          (val) => commitFsEntryRename(dirPath, effectiveBase, val),
+          () => cancelAnyEdit()
+        )
+      );
+      return row;
+    }
+
+    const label = document.createElement("span");
+    label.className = "tree-label";
+    label.textContent = labelText;
+    row.appendChild(label);
+
+    appendSummaryOrSpacer(row, summary);
+
+    if (dirPath) {
+      const moreBtn = document.createElement("span");
+      moreBtn.className = "file-collab-act";
+      moreBtn.title = "Folder actions…";
+      moreBtn.innerHTML = ICONS.more;
+      moreBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openContextMenuFromButton(
+          moreBtn,
+          buildFolderContextMenuItems(dirPath, effectiveBase, {
+            ...meta,
+            editKey,
+          })
+        );
+      });
+      row.appendChild(moreBtn);
+    }
+
+    if (fileCount > 0) {
+      const cnt = document.createElement("span");
+      cnt.className = "session-files-count";
+      cnt.textContent = String(fileCount);
+      row.appendChild(cnt);
+    }
+
+    row.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onToggle();
+    });
+
+    if (dirPath && !isEditing) {
+      bindTreeDragSource(row, {
+        path: dirPath,
+        isDir: true,
+        name: effectiveBase,
+        sessionKey: meta.sessionKey || "",
+        projectPath: meta.projectPath || "",
+      });
+    }
+
+    if ((dirPath || meta.projectPath) && !isEditing) {
+      bindTreeDropTarget(row, {
+        targetDir: dirPath || meta.projectPath || "",
+        targetProjectRoot: meta.projectPath || dirPath || "",
+        targetSessionKey: meta.sessionKey || "",
+        defaultMode: "auto",
+        onAutoExpand: !isOpen && typeof onToggle === "function" ? () => onToggle() : null,
+        onDropSuccess: () => {
+          if (!isOpen && typeof onToggle === "function") onToggle();
+        },
+      });
+    }
+
+    if (dirPath) {
+      if (editKey) {
+        row.addEventListener("keydown", (e) => {
+          if (e.key === "F2") {
+            e.preventDefault();
+            e.stopPropagation();
+            startFsEntryRename(editKey);
+          }
+        });
+      }
+      row.addEventListener("contextmenu", (e) => {
+        openContextMenu(
+          e,
+          buildFolderContextMenuItems(dirPath, effectiveBase, {
+            ...meta,
+            editKey,
+          })
+        );
+      });
+    }
+
+    return row;
+  }
+
+  function createFileRow(entry, depth, meta = {}) {
+    const editKey = `file:${meta.sessionKey || "proj"}:${entry.path}`;
+    const isEditing = state.editingFsKey === editKey;
+    const btn = document.createElement(isEditing ? "div" : "button");
+    if (!isEditing) btn.type = "button";
+    btn.className =
+      "tree-row" +
+      (state.activeFilePath === entry.path ? " active" : "") +
+      (isEditing ? " editing" : "");
+    btn.style.paddingLeft = 8 + depth * 12 + "px";
+    const statusMap = { M: "Modified", A: "Added", U: "Untracked", D: "Deleted", R: "Renamed", C: "Conflict" };
+    const statusHint = entry.gitStatus ? `Git: ${statusMap[entry.gitStatus] || entry.gitStatus} (click badge for diff)` : "";
+    btn.title = [
+      entry.summary ? `${entry.name} — ${entry.summary}` : entry.name,
+      entry.path,
+      statusHint,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    // 支持将文件从左侧会话树直接拖出到主编辑器、右侧 Side Chat、Finder 桌面，或在左侧目录树内拖入/拖出子文件夹
+    // Enable full bidirectional drag-out & internal tree re-nesting on file rows
+    if (entry.path && !isEditing) {
+      bindTreeDragSource(btn, {
+        path: entry.path,
+        isDir: false,
+        name: entry.name,
+        sessionKey: meta.sessionKey || "",
+        projectPath: meta.projectPath || entry.gitRepoRoot || "",
+      });
+    }
+
+    // 当用户把其他文件直接拖到某个文件行上时，智能投递到该文件所在的同级文件夹内
+    // Dropping onto a sibling file row routes cleanly into that file's parent folder
+    const fileParentDir = parentDirOfPath(entry.path);
+    if (fileParentDir && !isEditing) {
+      bindTreeDropTarget(btn, {
+        targetDir: fileParentDir,
+        targetProjectRoot: meta.projectPath || entry.gitRepoRoot || fileParentDir,
+        targetSessionKey: meta.sessionKey || "",
+        defaultMode: "auto",
+      });
+    }
+
+    const spacer = document.createElement("span");
+    spacer.className = "chevron";
+
+    const icon = document.createElement("span");
+    const cls = extClass(entry.ext);
+    icon.className = "tree-icon" + (cls ? " " + cls : "");
+    icon.innerHTML = CODE_EXTS.has(entry.ext) ? ICONS.codeFile : ICONS.file;
+
+    btn.appendChild(spacer);
+    btn.appendChild(icon);
+
+    if (isEditing) {
+      btn.appendChild(
+        createInlineInput(
+          entry.name,
+          (val) => commitFsEntryRename(entry.path, entry.name, val),
+          () => cancelAnyEdit()
+        )
+      );
+      return btn;
+    }
+
+    const label = document.createElement("span");
+    label.className = "tree-label" + (entry.gitStatus ? " git-dirty-" + entry.gitStatus : "");
+    label.textContent = entry.name;
+    btn.appendChild(label);
+
+    appendSummaryOrSpacer(btn, entry.summary || "");
+
+    const buildFileMenuItems = () => {
+      const isMd = entry.ext === "md" || entry.ext === "markdown" || entry.ext === "mdx";
+      const isHtml = entry.ext === "html" || entry.ext === "htm";
+      const parentDir = parentDirOfPath(entry.path);
+      const baseCollab = {
+        targetKind: "file",
+        filePath: entry.path,
+        projectPath: meta.projectPath || entry.gitRepoRoot || "",
+        projectName: meta.projectName || "",
+        sourceHarness: meta.sourceHarness || "",
+      };
+      const isPaper =
+        /\.(?:pdf|tex|bib|epub|djvu)$/i.test(entry.path) ||
+        (isMd && /\b\d{4}\.\d{4,5}(?:v\d+)?\b|\u8bba\u6587|\u6587\u732e|\u7cbe\u8bfb|paper|arxiv/i.test(entry.path));
+      const primaryOpenLabel = isMd
+        ? "Open in Markdown Reader"
+        : isHtml
+          ? "Open in Browser Mode"
+          : "Open in Code Editor";
+      const items = [
+        {
+          icon: isMd || isHtml ? ICONS.file : ICONS.codeFile,
+          label: primaryOpenLabel,
+          onClick: () => {
+            state.activeFilePath = entry.path;
+            renderAll();
+            vscode.postMessage({ type: "openFile", filePath: entry.path });
+          },
+        },
+        ...(isMd || isHtml
+          ? [
+              {
+                icon: ICONS.codeFile,
+                label: "Edit Source Code",
+                onClick: () => {
+                  state.activeFilePath = entry.path;
+                  renderAll();
+                  vscode.postMessage({
+                    type: "openFile",
+                    filePath: entry.path,
+                    forceSource: true,
+                  });
+                },
+              },
+            ]
+          : []),
+        ...(isHtml
+          ? [
+              {
+                icon: ICONS.globe,
+                label: "Open in System Browser",
+                onClick: () =>
+                  vscode.postMessage({
+                    type: "openInExternalBrowser",
+                    filePath: entry.path,
+                  }),
+              },
+            ]
+          : []),
+        {
+          icon: ICONS.attach,
+          label: `Attach to ${activeSideChatName()} Side Chat`,
+          onClick: () =>
+            vscode.postMessage({ type: "attachToSideChat", filePaths: [entry.path] }),
+        },
+        { separator: true },
+        ...(isPaper
+          ? [
+              {
+                icon: ICONS.book,
+                label: "Deep Read Paper (Same Persistent Session)…",
+                onClick: () => triggerCollaborate({ ...baseCollab, intent: "deepRead" }),
+              },
+            ]
+          : []),
+        {
+          icon: ICONS.sideQ,
+          label: "Ask Side Question (Ephemeral /side)…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "askSideQuestion",
+              targetKind: "file",
+              targetPath: entry.path,
+              label: entry.name,
+              projectPath: meta.projectPath || entry.gitRepoRoot || "",
+            }),
+        },
+        {
+          icon: ICONS.chatPlus,
+          label: "Collaborate on File with Agent…",
+          onClick: () => triggerCollaborate(baseCollab),
+        },
+      ];
+      if (entry.gitRepoRoot) {
+        items.push(
+          { separator: true },
+          {
+            icon: ICONS.diff,
+            label: entry.gitStatus ? "Open Git Diff (HEAD)" : "Diff with Previous",
+            onClick: () =>
+              vscode.postMessage({
+                type: "openFileDiff",
+                filePath: entry.path,
+                gitStatus: entry.gitStatus || "",
+                repoRoot: entry.gitRepoRoot,
+              }),
+          },
+          {
+            icon: ICONS.sparkle,
+            label: "Review Diff with Active AI",
+            onClick: () =>
+              vscode.postMessage({
+                type: "reviewGitDiff",
+                repoRoot: entry.gitRepoRoot,
+                filePaths: [entry.path],
+                label: entry.name,
+                sourceHarness: meta.sourceHarness || "",
+              }),
+          },
+          {
+            icon: ICONS.history,
+            label: state.hasGitLens ? "File History (GitLens)" : "File History (Timeline)",
+            onClick: () => vscode.postMessage({ type: "openFileHistory", filePath: entry.path }),
+          }
+        );
+      }
+      items.push(
+        { separator: true },
+        ...(parentDir
+          ? [
+              {
+                icon: ICONS.filePlus,
+                label: "New Sibling File…",
+                onClick: () =>
+                  vscode.postMessage({
+                    type: "createFsEntry",
+                    parentDir,
+                    isDir: false,
+                    sessionKey: meta.sessionKey || "",
+                  }),
+              },
+            ]
+          : []),
+        {
+          icon: ICONS.edit,
+          label: "Rename…",
+          onClick: () => startFsEntryRename(editKey),
+        },
+        {
+          icon: ICONS.external,
+          label: state.revealLabel || "Reveal in Finder",
+          onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath: entry.path }),
+        },
+        {
+          icon: ICONS.terminal,
+          label: "Open Terminal in File Folder",
+          onClick: () =>
+            vscode.postMessage({ type: "openTerminalAt", targetPath: entry.path, label: entry.name }),
+        }
+      );
+      if (parentDir) {
+        const grandParent = canMoveOutToParent(
+          entry.path,
+          meta.projectPath || entry.gitRepoRoot || ""
+        );
+        items.push(
+          ...(grandParent
+            ? [
+                {
+                  icon: ICONS.moveFolder,
+                  label: `Move Out to "${baseNameOfPath(grandParent)}"`,
+                  onClick: () => {
+                    state.forceNextStateRender = true;
+                    vscode.postMessage({
+                      type: "dropFsEntries",
+                      sourcePaths: [entry.path],
+                      targetDir: grandParent,
+                      targetProjectRoot: meta.projectPath || entry.gitRepoRoot || grandParent,
+                      targetSessionKey: meta.sessionKey || "",
+                      mode: "move",
+                      sourceOrigin: "internal",
+                    });
+                  },
+                },
+              ]
+            : []),
+          ...(meta.sessionKey
+            ? [
+                {
+                  icon: ICONS.unlink,
+                  label: "Remove from Session List",
+                  onClick: () => {
+                    state.forceNextStateRender = true;
+                    vscode.postMessage({
+                      type: "detachSessionFile",
+                      sessionKey: meta.sessionKey,
+                      targetPath: entry.path,
+                    });
+                  },
+                },
+              ]
+            : []),
+          { separator: true },
+          {
+            icon: ICONS.trash,
+            label: "Move to Trash…",
+            danger: true,
+            onClick: () => vscode.postMessage({ type: "deleteFsEntry", targetPath: entry.path }),
+          }
+        );
+      }
+      return items;
+    };
+
+    const attachBtn = document.createElement("span");
+    attachBtn.className = "file-collab-act";
+    attachBtn.title = `Attach to ${activeSideChatName()} Side Chat`;
+    attachBtn.innerHTML = ICONS.attach;
+    attachBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      vscode.postMessage({ type: "attachToSideChat", filePaths: [entry.path] });
+    });
+    btn.appendChild(attachBtn);
+
+    const moreBtn = document.createElement("span");
+    moreBtn.className = "file-collab-act";
+    moreBtn.title = "File actions…";
+    moreBtn.innerHTML = ICONS.more;
+    moreBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openContextMenuFromButton(moreBtn, buildFileMenuItems());
+    });
+    btn.appendChild(moreBtn);
+
+    if (entry.gitStatus) {
+      const badge = document.createElement("span");
+      badge.className = "git-badge git-" + entry.gitStatus;
+      badge.textContent = entry.gitStatus;
+      badge.title = `Open Git Diff: ${entry.name}`;
+      badge.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCtxMenu();
+        state.activeFilePath = entry.path;
+        renderAll();
+        vscode.postMessage({
+          type: "openFileDiff",
+          filePath: entry.path,
+          gitStatus: entry.gitStatus,
+          repoRoot: entry.gitRepoRoot || "",
+        });
+      });
+      btn.appendChild(badge);
+    }
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeCtxMenu();
+      state.activeFilePath = entry.path;
+      renderAll();
+      vscode.postMessage({ type: "openFile", filePath: entry.path });
+    });
+
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "F2") {
+        e.preventDefault();
+        e.stopPropagation();
+        startFsEntryRename(editKey);
+      }
+    });
+
+    btn.addEventListener("contextmenu", (e) => {
+      openContextMenu(e, buildFileMenuItems());
+    });
+    return btn;
+  }
+
+  function appendDirChildren(container, dirPath, depth, projMeta = {}) {
+    const cached = state.dirCache.get(dirPath);
+    if (!cached || cached.loading) {
+      const hint = document.createElement("div");
+      hint.className = "tree-hint";
+      hint.style.paddingLeft = 20 + depth * 12 + "px";
+      hint.textContent = "Loading...";
+      container.appendChild(hint);
+      return;
+    }
+    if (cached.error) {
+      const hint = document.createElement("div");
+      hint.className = "tree-hint";
+      hint.style.paddingLeft = 20 + depth * 12 + "px";
+      hint.textContent = "Unavailable: " + cached.error;
+      container.appendChild(hint);
+      return;
+    }
+
+    const entries = Array.isArray(cached.entries) ? cached.entries : [];
+    if (!entries.length) {
+      const hint = document.createElement("div");
+      hint.className = "tree-hint";
+      hint.style.paddingLeft = 20 + depth * 12 + "px";
+      hint.textContent = "Empty folder";
+      container.appendChild(hint);
+      return;
+    }
+
+    for (const entry of entries) {
+      if (entry.isDir) {
+        const isOpen = state.expandedDirs.has(entry.path);
+        container.appendChild(
+          createFolderTreeRow({
+            labelText: entry.name,
+            dirPath: entry.path,
+            renameBaseName: entry.name,
+            editKey: `pdir:${entry.path}`,
+            summary: entry.summary || "",
+            depth,
+            isOpen,
+            onToggle: () => toggleDir(entry.path),
+            meta: projMeta,
+          })
+        );
+        if (isOpen) appendDirChildren(container, entry.path, depth + 1, projMeta);
+      } else {
+        container.appendChild(createFileRow(entry, depth, projMeta));
+      }
+    }
+
+    if (cached.truncated) {
+      const more = document.createElement("div");
+      more.className = "tree-hint";
+      more.style.paddingLeft = 20 + depth * 12 + "px";
+      more.textContent = "First 160 items · open folder to view all";
+      container.appendChild(more);
+    }
+  }
+
+  // 递归渲染单条会话关联的子文件夹与文件树，每级目录都能独立展开、重命名或在 Finder 中查看
+  function appendSessionHierarchyNode(container, node, depth, sessionMeta) {
+    const dirs = Array.isArray(node?.dirs) ? node.dirs : [];
+    const files = Array.isArray(node?.files) ? node.files : [];
+
+    for (const dirNode of dirs) {
+      const subKey = `${sessionMeta.sessionKey}::${dirNode.path || dirNode.relKey || dirNode.name}`;
+      if (dirNode.defaultCollapsed && !state.toggledSessionSubdirs.has(subKey)) {
+        state.collapsedSessionSubdirs.add(subKey);
+      }
+      const isOpen = !state.collapsedSessionSubdirs.has(subKey);
+
+      container.appendChild(
+        createFolderTreeRow({
+          labelText: dirNode.name,
+          dirPath: dirNode.path || "",
+          renameBaseName: dirNode.name,
+          editKey: dirNode.path ? `sdir:${sessionMeta.sessionKey}:${dirNode.path}` : "",
+          summary: dirNode.summary || "",
+          fileCount: dirNode.fileCount || 0,
+          depth,
+          extraClass: "session-subdir",
+          isOpen,
+          onToggle: () => {
+            state.toggledSessionSubdirs.add(subKey);
+            if (state.collapsedSessionSubdirs.has(subKey)) state.collapsedSessionSubdirs.delete(subKey);
+            else state.collapsedSessionSubdirs.add(subKey);
+            renderAll();
+          },
+          meta: sessionMeta,
+        })
+      );
+      if (isOpen) {
+        appendSessionHierarchyNode(container, dirNode, depth + 1, sessionMeta);
+      }
+    }
+
+    for (const f of files) {
+      container.appendChild(createFileRow(f, depth, sessionMeta));
+    }
+  }
+
+  function appendSessionFileList(container, session, sessionMeta = {}) {
+    const files = Array.isArray(session?.files) ? session.files : [];
+    const tree = session?.fileTree;
+    if (tree && (Array.isArray(tree.dirs) || Array.isArray(tree.files))) {
+      appendSessionHierarchyNode(container, tree, 1, sessionMeta);
+      return;
+    }
+
+    for (const f of files) {
+      container.appendChild(createFileRow(f, 1, sessionMeta));
+    }
+  }
+
+  /* ---- 渲染单条对话行（项目内会话与独立对话共用） ---- */
+
+  function createSessionRow(s, showHarnessLabel) {
+    const key = s.harness + ":" + s.id;
+    const isEditing = state.editingSessionKey === key;
+    const caps = state.capabilities[s.harness] || {};
+    const wrap = document.createElement("div");
+    wrap.className = "session-wrap";
+
+    const row = document.createElement("div");
+    row.setAttribute("role", "button");
+    row.tabIndex = 0;
+    row.className =
+      "session-item" +
+      (key === state.activeSessionKey ? " active" : "") +
+      (isEditing ? " editing" : "");
+    const statusLabels = {
+      running: "Running",
+      needs_you: "Needs input",
+      unread: "Unread reply",
+    };
+    const tokTip = s.tokensUsed > 0 ? `${s.tokensUsed.toLocaleString()} tokens` : "";
+    row.title = [
+      s.title,
+      statusLabels[s.activityState] || "",
+      tokTip,
+      s.projectPath || s.projectName || "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "sess-icon " + s.harness;
+    iconWrap.innerHTML = ICONS[s.harness] || "";
+
+    const body = document.createElement("div");
+    body.className = "session-body";
+
+    const titleRow = document.createElement("div");
+    titleRow.className = "session-title-row";
+
+    const buildSessionMenuItems = () => {
+      const baseSessionCollab = {
+        targetKind: "session",
+        sessionId: s.id,
+        sourceHarness: s.harness,
+        projectPath: s.projectPath || "",
+        projectName: s.projectName || "",
+      };
+      const items = [
+        {
+          icon: ICONS.sideQ,
+          label: "Ask Side Question (Ephemeral /side)…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "askSideQuestion",
+              targetKind: "session",
+              sessionId: s.id,
+              sourceHarness: s.harness,
+              label: s.title,
+              projectPath: s.projectPath || "",
+            }),
+        },
+        ...buildCollabMenuEntries(baseSessionCollab, {
+          continueLabel: "Continue Work with Any Agent…",
+          handoffLabel: "Handoff Session & Memory to Agent…",
+          hasGit: Boolean(s.gitRepoRoot),
+        }),
+      ];
+      if (s.gitRepoRoot) {
+        const dirtyFiles = (s.files || []).filter((f) => f.gitStatus).map((f) => f.path);
+        const scopeFiles =
+          dirtyFiles.length > 0
+            ? dirtyFiles
+            : (s.files || []).filter((f) => f.gitRepoRoot === s.gitRepoRoot).map((f) => f.path);
+        items.push({
+          icon: ICONS.sparkle,
+          label:
+            s.gitDirtyCount > 0
+              ? `Review Diff with AI (${s.gitDirtyCount})`
+              : "Review Git Diff with AI",
+          onClick: () =>
+            vscode.postMessage({
+              type: "reviewGitDiff",
+              repoRoot: s.gitRepoRoot,
+              filePaths: scopeFiles,
+              label: s.title,
+              sourceHarness: s.harness,
+            }),
+        });
+      }
+      items.push(
+        { separator: true },
+        {
+          icon: ICONS.upload,
+          label: "Add Files / Folders to Session…",
+          onClick: () => {
+            state.expandedSessionFiles.add(key);
+            vscode.postMessage({
+              type: "pickAndAddFsEntries",
+              targetDir: s.filesRootPath || s.projectPath || "",
+              targetProjectRoot: s.projectPath || s.filesRootPath || "",
+              targetSessionKey: key,
+            });
+          },
+        }
+      );
+      if (caps.hasCli) {
+        items.push({
+          icon: ICONS.terminal,
+          label: "Resume in Terminal CLI",
+          onClick: () =>
+            vscode.postMessage({
+              type: "openInTerminal",
+              harness: s.harness,
+              sessionId: s.id,
+              projectPath: s.projectPath || "",
+            }),
+        });
+      }
+      items.push({ separator: true });
+      if (s.canPin) {
+        items.push({
+          icon: ICONS.pin,
+          label: s.pinned ? "Unpin" : "Pin",
+          onClick: () => {
+            state.forceNextStateRender = true;
+            vscode.postMessage({
+              type: "togglePinSession",
+              harness: s.harness,
+              sessionId: s.id,
+              pinned: !s.pinned,
+            });
+          },
+        });
+      }
+      items.push(
+        { icon: ICONS.edit, label: "Rename (F2)", onClick: () => startSessionRename(key) },
+        {
+          icon: ICONS.moveFolder,
+          label: "Move Session to Another Project…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "moveSessionToProject",
+              harness: s.harness,
+              sessionId: s.id,
+              title: s.title,
+            }),
+        }
+      );
+      if (!s.belongsToRealProject || (s.filesRootPath && s.filesRootPath !== s.projectPath)) {
+        items.push({
+          icon: ICONS.promote,
+          label: "Extract as Independent Project…",
+          onClick: () =>
+            vscode.postMessage({
+              type: "promoteToProject",
+              harness: s.harness,
+              sessionId: s.id,
+              folderPath: s.filesRootPath || "",
+              suggestedName: s.title,
+            }),
+        });
+      }
+      if (s.canArchive) {
+        items.push({
+          icon: ICONS.archive,
+          label: "Archive",
+          onClick: () => {
+            state.forceNextStateRender = true;
+            vscode.postMessage({ type: "archiveSession", harness: s.harness, sessionId: s.id });
+          },
+        });
+      }
+      items.push(
+        { separator: true },
+        {
+          icon: ICONS.trash,
+          label: "Delete...",
+          danger: true,
+          onClick: () => {
+            state.forceNextStateRender = true;
+            vscode.postMessage({
+              type: "deleteSession",
+              harness: s.harness,
+              sessionId: s.id,
+              title: s.title,
+              filePath: s.filePath || "",
+            });
+          },
+        }
+      );
+      return items;
+    };
+
+    if (isEditing) {
+      titleRow.appendChild(
+        createInlineInput(
+          s.title,
+          (val) => commitSessionRename(s, val),
+          () => cancelAnyEdit()
+        )
+      );
+    } else {
+      if (s.pinned) {
+        const pinDot = document.createElement("span");
+        pinDot.className = "pin-dot";
+        pinDot.title = "Pinned";
+        pinDot.innerHTML = ICONS.pin;
+        titleRow.appendChild(pinDot);
+      }
+
+      const titleEl = document.createElement("div");
+      titleEl.className = "session-title";
+      titleEl.textContent = s.title;
+      titleEl.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        startSessionRename(key);
+      });
+      titleRow.appendChild(titleEl);
+
+      if (s.activityState) {
+        const stDot = document.createElement("span");
+        stDot.className = "status-dot";
+        stDot.title = statusLabels[s.activityState] || "Active";
+        titleRow.appendChild(stDot);
+      }
+
+      // 彻底告别宽达 126px 的 6 图标白色悬浮窗：仅保留行尾 18px 极简 `⋯` 微按钮，完整露出标题并杜绝误点归档/删除
+      // Single compact 18px `⋯` trigger replaces the wide 6-icon floating popup to prevent accidental clicks
+      const actions = document.createElement("span");
+      actions.className = "session-actions";
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "mini-act";
+      moreBtn.title = "Session actions…";
+      moreBtn.innerHTML = ICONS.more;
+      moreBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openContextMenuFromButton(moreBtn, buildSessionMenuItems());
+      });
+      actions.appendChild(moreBtn);
+      titleRow.appendChild(actions);
+    }
+
+    const metaEl = document.createElement("div");
+    metaEl.className = "session-meta";
+
+    const projEl = document.createElement("span");
+    projEl.className = "session-proj";
+    const metaParts = [];
+    if (showHarnessLabel) {
+      metaParts.push(
+        s.harness === "antigravity" ? "Antigravity" : s.harness === "codex" ? "Codex" : "Claude Code"
+      );
+    }
+    if (s.meta) metaParts.push(s.meta);
+    if (s.isWorktree && s.gitBranch) metaParts.push(`⎇ ${s.gitBranch}`);
+    projEl.textContent = metaParts.join(" · ");
+
+    metaEl.appendChild(projEl);
+
+    if (s.gitDirtyCount > 0) {
+      const dirtyEl = document.createElement("span");
+      dirtyEl.className = "session-dirty-badge";
+      dirtyEl.textContent = `±${s.gitDirtyCount}`;
+      dirtyEl.title = `${s.gitDirtyCount} uncommitted Git change${s.gitDirtyCount > 1 ? "s" : ""}`;
+      metaEl.appendChild(dirtyEl);
+    }
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "session-time";
+    timeEl.textContent = formatRelTime(s.updatedAt);
+
+    metaEl.appendChild(timeEl);
+    body.appendChild(titleRow);
+    body.appendChild(metaEl);
+    row.appendChild(iconWrap);
+    row.appendChild(body);
+
+    if (!isEditing) {
+      // 支持拖动任意会话卡片：拖到 Projects 标题栏或底部槽直接独立成新 Project，拖到另一项目头直接迁移归属
+      // Make Session rows draggable to extract as an independent Project or move into another Project
+      bindTreeDragSource(row, {
+        isSession: true,
+        harness: s.harness,
+        sessionId: s.id,
+        title: s.title,
+        filesRootPath: s.filesRootPath || "",
+        projectPath: s.projectPath || "",
+      });
+
+      // 支持把外部或项目内的文件与文件夹直接拖到任意对话行上挂载添加
+      // Allow dragging files or folders directly onto a Conversation Session row to attach/import them
+      bindTreeDropTarget(row, {
+        targetDir: s.filesRootPath || s.projectPath || "",
+        targetProjectRoot: s.projectPath || s.filesRootPath || "",
+        targetSessionKey: key,
+        defaultMode: "sessionSmart",
+        onDropSuccess: () => {
+          state.expandedSessionFiles.add(key);
+        },
+      });
+
+      row.addEventListener("click", () => {
+        closeCtxMenu();
+        closeToolsPopover();
+        if (s.activityState === "unread") {
+          s.activityState = "";
+          if (state.activityCounts && state.activityCounts.unread > 0) {
+            state.activityCounts.unread--;
+            state.activityCounts.total = Math.max(0, (state.activityCounts.total || 1) - 1);
+          }
+        }
+        state.activeSessionKey = key;
+        state.activeHarness = s.harness;
+        renderFilterChips();
+        renderAll();
+        vscode.postMessage({
+          type: "openSession",
+          harness: s.harness,
+          sessionId: s.id,
+          projectPath: s.projectPath || "",
+        });
+      });
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          row.click();
+        } else if (e.key === "F2") {
+          e.preventDefault();
+          startSessionRename(key);
+        }
+      });
+      row.addEventListener("contextmenu", (e) => {
+        openContextMenu(e, buildSessionMenuItems());
+      });
+    }
+
+    wrap.appendChild(row);
+
+    // 对话专属代码文件树，紧贴在该对话下方；名称直接引用原对话指代的目录/文件，不再统称“代码与文件”
+    // Per-session files attached under this row, labeled with what the conversation actually references
+    const sessionFiles = Array.isArray(s.files) ? s.files : [];
+    if (sessionFiles.length > 0) {
+      const filesBox = document.createElement("div");
+      filesBox.className = "session-files-box";
+      const sessionMeta = {
+        sessionKey: key,
+        sourceHarness: s.harness,
+        projectPath: s.projectPath || "",
+        projectName: s.projectName || "",
+      };
+
+      if (sessionFiles.length === 1 && !sessionFiles[0].isDir) {
+        // 只有一个文件时直接铺开显示，点一下就能打开，不套多余文件夹
+        const only = sessionFiles[0];
+        filesBox.appendChild(createFileRow(only, 0, sessionMeta));
+      } else {
+        const isOpen = state.expandedSessionFiles.has(key);
+        const folderLabel = s.filesLabel || sessionFiles[0].name;
+        const rootPath = s.filesRootPath || "";
+
+        filesBox.appendChild(
+          createFolderTreeRow({
+            labelText: folderLabel,
+            dirPath: rootPath,
+            editKey: rootPath ? `sroot:${key}:${rootPath}` : "",
+            summary: s.filesRootSummary || "",
+            fileCount: sessionFiles.length,
+            extraClass: "files-root",
+            isOpen,
+            onToggle: () => {
+              if (state.expandedSessionFiles.has(key)) state.expandedSessionFiles.delete(key);
+              else state.expandedSessionFiles.add(key);
+              renderAll();
+            },
+            meta: sessionMeta,
+          })
+        );
+        if (isOpen) {
+          appendSessionFileList(filesBox, s, sessionMeta);
+        }
+      }
+      wrap.appendChild(filesBox);
+    }
+
+    return wrap;
+  }
+
+  /* ---- 主列表渲染：上方 Projects 项目区，下方 Conversations 独立对话区 ---- */
+
+  // 根据 `harness:sessionId` 找到该会话所属的真实 Project ID（独立对话返回空字符串）
+  function findOwningProjectId(sessionKey) {
+    if (!sessionKey) return "";
+    for (const p of state.projects) {
+      if (p.isVirtual) continue;
+      if ((p.sessions || []).some((s) => s.harness + ":" + s.id === sessionKey)) {
+        return p.id;
+      }
+    }
+    return "";
+  }
+
+  function projectHasLiveActivity(proj) {
+    return Boolean(
+      proj &&
+        (proj.sessions || []).some(
+          (s) => s.activityState === "running" || s.activityState === "needs_you"
+        )
+    );
+  }
+
+  // 右侧 Side Chat 切换会话时联动更新左栏：若当前处于另一家模型的单模型标签页，直接切到新会话对应的模型标签页，并展开目标项目
+  function syncActiveProjectFocus(nextSessionKey, prevSessionKey, opts = {}) {
+    const isSideChatSwitch = Boolean(opts.isSideChatSwitch);
+    const isInitial = Boolean(opts.isInitial);
+    const nextHarness = String(nextSessionKey || "").split(":")[0];
+    if (nextHarness && state.filterHarness !== "all" && state.filterHarness !== nextHarness) {
+      state.filterHarness = nextHarness;
+    }
+
+    const nextProjId = findOwningProjectId(nextSessionKey);
+    const prevProjId = findOwningProjectId(prevSessionKey);
+
+    if (isInitial) {
+      for (const p of state.projects) {
+        if (p.isVirtual || !Array.isArray(p.sessions) || p.sessions.length === 0) continue;
+        if (p.id === nextProjId || projectHasLiveActivity(p)) {
+          state.expandedProjects.add(p.id);
+        }
+      }
+      if (state.expandedProjects.size === 0) {
+        const firstReal = state.projects.find(
+          (p) => !p.isVirtual && Array.isArray(p.sessions) && p.sessions.length > 0
+        );
+        if (firstReal) state.expandedProjects.add(firstReal.id);
+      }
+    }
+
+    if (nextProjId) {
+      state.expandedProjects.add(nextProjId);
+    }
+    if (
+      isSideChatSwitch &&
+      prevProjId &&
+      prevProjId !== nextProjId &&
+      !state.userExpandedProjects.has(prevProjId)
+    ) {
+      const prevProj = state.projects.find((p) => p.id === prevProjId);
+      if (!projectHasLiveActivity(prevProj)) {
+        state.expandedProjects.delete(prevProjId);
+      }
+    }
+  }
+
+  function scrollActiveProjectAndSessionIntoView() {
+    requestAnimationFrame(() => {
+      const projHdr = listContainer.querySelector(".project-header.active-project");
+      const activeEl = listContainer.querySelector(".session-item.active");
+      if (projHdr && activeEl && listContainer) {
+        const cRect = listContainer.getBoundingClientRect();
+        const pRect = projHdr.getBoundingClientRect();
+        const sRect = activeEl.getBoundingClientRect();
+        const spanH = sRect.bottom - pRect.top;
+        if (spanH > 0 && spanH <= cRect.height - 20) {
+          if (pRect.top < cRect.top + 6) {
+            projHdr.scrollIntoView({ block: "start", behavior: "smooth" });
+            return;
+          }
+          if (sRect.bottom > cRect.bottom - 6) {
+            activeEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            return;
+          }
+          return;
+        }
+      }
+      if (activeEl && typeof activeEl.scrollIntoView === "function") {
+        activeEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      } else if (projHdr && typeof projHdr.scrollIntoView === "function") {
+        projHdr.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  }
+
+  function renderAll() {
+    updateChipCountsOnly();
+    const activeSessionHarness = String(state.activeSessionKey || "").split(":")[0];
+    const activeSessionVisibleInFilter =
+      state.filterHarness === "all" || !activeSessionHarness || state.filterHarness === activeSessionHarness;
+    const activeProjectId = activeSessionVisibleInFilter ? findOwningProjectId(state.activeSessionKey) : "";
+    const frag = document.createDocumentFragment();
+
+    const realProjects = state.projects.filter((p) => {
+      if (p.isVirtual) return false;
+      // 切到单家模型工作区时，只显示在这家模型下创建的原生 Project 或确有该模型项目会话的 Project，不把别家模型的项目套壳搬过来
+      if (state.filterHarness !== "all") {
+        const hasMatchingSess = (p.sessions || []).some((s) => s.harness === state.filterHarness);
+        const hasNativeProj = (p.backingProjects || []).some(
+          (bp) => bp.harness === state.filterHarness && !String(bp.rawId || "").startsWith("ws:")
+        );
+        if (!hasMatchingSess && !hasNativeProj) return false;
+      }
+      return true;
+    });
+
+    const baseStandalone = Array.isArray(state.standaloneSessions)
+      ? state.standaloneSessions
+      : state.sessions.filter((s) => !s.belongsToRealProject);
+
+    const filteredStandalone = baseStandalone.filter(
+      (s) => state.filterHarness === "all" || s.harness === state.filterHarness
+    );
+
+    // 首次安装且本地还没有任何会话时，展示环境检查向导入口
+    if (state.projects.length === 0 && state.sessions.length === 0) {
+      const box = document.createElement("div");
+      box.className = "empty";
+      box.textContent = "No local sessions yet. Click + to start a chat or open Setup.";
+      const cta = document.createElement("button");
+      cta.className = "setup-cta";
+      cta.textContent = "Setup & Environment Check";
+      cta.addEventListener("click", () => vscode.postMessage({ type: "openSetup" }));
+      box.appendChild(document.createElement("br"));
+      box.appendChild(cta);
+      frag.appendChild(box);
+      listContainer.innerHTML = "";
+      listContainer.appendChild(frag);
+      return;
+    }
+
+    // ---- 第一部分：PROJECTS（项目区） ----
+    const projSection = document.createElement("div");
+    projSection.className = "section";
+    const projHeader = document.createElement("div");
+    projHeader.className = "section-header";
+    projHeader.title = "Drag any folder or session here to extract it as an independent Project";
+    projHeader.innerHTML =
+      `<span>Projects</span>` +
+      `<span class="section-hdr-right">` +
+      `<span class="section-count">${realProjects.length}</span>` +
+      `<button type="button" class="section-add-btn" title="Add Local Folder as Independent Project…">${ICONS.plus}</button>` +
+      `</span>`;
+    projHeader.querySelector(".section-add-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      vscode.postMessage({ type: "addLocalFolderProject" });
+    });
+    bindTreeDropTarget(projHeader, { openAsProjectOnly: true });
+    projSection.appendChild(projHeader);
+
+    if (!realProjects.length) {
+      const emp = document.createElement("div");
+      emp.className = "empty";
+      emp.textContent = "No matching projects";
+      projSection.appendChild(emp);
+    } else {
+      for (const proj of realProjects) {
+        const groupEl = document.createElement("div");
+        const isExpanded = state.expandedProjects.has(proj.id);
+        const isActiveProj = Boolean(activeProjectId && proj.id === activeProjectId);
+        groupEl.className =
+          "project-group" +
+          (isExpanded ? "" : " collapsed") +
+          (isActiveProj ? " is-active-project" : "");
+
+        const displayProjName =
+          state.filterHarness !== "all" && proj.harnessNames && proj.harnessNames[state.filterHarness]
+            ? proj.harnessNames[state.filterHarness]
+            : proj.name;
+        const isEditingProj = state.editingProjectId === proj.id;
+        const header = document.createElement("div");
+        header.className =
+          "project-header" +
+          (isActiveProj ? " active-project" : "") +
+          (isEditingProj ? " editing" : "");
+        if (!isEditingProj) header.tabIndex = 0;
+        const gitTip = proj.git
+          ? [
+              `Branch: ${proj.git.branch}${proj.git.isWorktree ? " (Worktree)" : ""}`,
+              proj.git.dirtyCount > 0 ? `${proj.git.dirtyCount} uncommitted` : "Clean",
+              proj.git.worktreeCount > 1 ? `${proj.git.worktreeCount} worktrees` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : "";
+        header.title = [displayProjName, proj.path || "", gitTip].filter(Boolean).join("\n");
+
+        const chev = document.createElement("span");
+        chev.className = "chevron";
+        chev.textContent = "▾";
+
+        const badge = document.createElement("span");
+        badge.className = "proj-badge unified";
+        badge.innerHTML = isExpanded ? ICONS.folderOpen : ICONS.folder;
+
+        const allProjSessions = proj.sessions || [];
+        const sessions =
+          state.filterHarness === "all"
+            ? allProjSessions
+            : allProjSessions.filter((s) => s.harness === state.filterHarness);
+        const projHarnesses = Array.isArray(proj.harnesses) && proj.harnesses.length > 0
+          ? proj.harnesses
+          : [proj.harness].filter(Boolean);
+        const countEl = document.createElement("span");
+        countEl.className = "proj-count";
+        countEl.textContent = String(sessions.length);
+
+        header.appendChild(chev);
+        header.appendChild(badge);
+
+        if (isEditingProj) {
+          header.appendChild(
+            createInlineInput(
+              displayProjName,
+              (val) => commitProjectRename(proj, val),
+              () => cancelAnyEdit()
+            )
+          );
+        } else {
+          const canRenameProj = proj.canRename !== false;
+          const canDeleteProj = proj.canDeleteProject !== false;
+
+          const buildProjMenuItems = () => {
+            const baseProjCollab = {
+              targetKind: "project",
+              projectPath: proj.path || "",
+              projectName: displayProjName,
+            };
+            const items = [
+              ...buildCollabMenuEntries(baseProjCollab, {
+                continueLabel: "New / Continue Session with Agent…",
+                hasGit: Boolean(proj.git),
+              }),
+              ...(proj.git
+                ? [
+                    {
+                      icon: ICONS.sparkle,
+                      label:
+                        proj.git.dirtyCount > 0
+                          ? `Review Changes with AI (${proj.git.dirtyCount})`
+                          : `Review Latest Commit (${proj.git.branch})`,
+                      onClick: () =>
+                        vscode.postMessage({
+                          type: "reviewGitDiff",
+                          repoRoot: proj.git.repoRoot,
+                          filePaths: [],
+                          label: proj.name,
+                          sourceHarness: proj.harness,
+                        }),
+                    },
+                  ]
+                : []),
+              {
+                icon: ICONS.memory,
+                label: "Open Project Shared Memory (SHARED_MEMORY.md)",
+                onClick: () =>
+                  vscode.postMessage({
+                    type: "openProjectMemory",
+                    projectPath: proj.path || "",
+                    projectName: displayProjName,
+                  }),
+              },
+            ];
+            if (proj.canOpenFolder && proj.path) {
+              const isProjFilesVisible =
+                sessions.length === 0
+                  ? state.expandedDirs.has(proj.path)
+                  : state.shownProjectFiles.has(proj.path);
+              items.push(
+                { separator: true },
+                {
+                  icon: isProjFilesVisible ? ICONS.folderOpen : ICONS.folder,
+                  label: isProjFilesVisible ? "Hide Project Files" : "Show Project Files",
+                  onClick: () => toggleProjectRootFiles(proj, sessions.length > 0),
+                },
+                {
+                  icon: ICONS.upload,
+                  label: "Add Files / Folders to Project…",
+                  onClick: () => {
+                    state.expandedProjects.add(proj.id);
+                    state.shownProjectFiles.add(proj.path);
+                    state.expandedDirs.add(proj.path);
+                    vscode.postMessage({
+                      type: "pickAndAddFsEntries",
+                      targetDir: proj.path,
+                      targetProjectRoot: proj.path,
+                      targetSessionKey: "",
+                    });
+                  },
+                },
+                {
+                  icon: ICONS.window,
+                  label: "Open Folder in VS Code",
+                  onClick: () => vscode.postMessage({ type: "openProjectFolder", path: proj.path }),
+                },
+                {
+                  icon: ICONS.external,
+                  label: state.revealLabel || "Reveal in Finder",
+                  onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath: proj.path }),
+                },
+                {
+                  icon: ICONS.terminal,
+                  label: "Open Terminal in Project",
+                  onClick: () =>
+                    vscode.postMessage({
+                      type: "openTerminalAt",
+                      targetPath: proj.path,
+                      label: proj.name,
+                    }),
+                }
+              );
+            }
+            if (proj.git) {
+              const siblingWts = (proj.git.worktrees || []).filter((w) => !w.isCurrent);
+              if (siblingWts.length > 0) {
+                items.push({ separator: true });
+                for (const wt of siblingWts.slice(0, 5)) {
+                  items.push({
+                    icon: ICONS.worktree,
+                    label: `Open Worktree: ${wt.branch} (${wt.name})`,
+                    onClick: () =>
+                      vscode.postMessage({
+                        type: "openWorktree",
+                        path: wt.path,
+                        newWindow: true,
+                      }),
+                  });
+                }
+              }
+            }
+            if (canRenameProj || canDeleteProj) {
+              items.push({ separator: true });
+            }
+            if (canRenameProj) {
+              items.push({ icon: ICONS.edit, label: "Rename Project (F2)", onClick: () => startProjectRename(proj.id) });
+            }
+            if (canDeleteProj) {
+              items.push({
+                icon: ICONS.trash,
+                label: "Remove Project…",
+                danger: true,
+                onClick: () => requestDeleteProject(proj, allProjSessions.length),
+              });
+            }
+            return items;
+          };
+
+          const nameEl = document.createElement("span");
+          nameEl.className = "proj-name";
+          nameEl.textContent = displayProjName;
+
+          // 项目头仅保留 `+`（新建/协同）与 `⋯`（完整文字菜单）两枚 18px 幽灵微按钮，彻底消除 5 图标大白框遮挡与误删
+          const actions = document.createElement("span");
+          actions.className = "proj-actions";
+
+          const addProjBtn = document.createElement("button");
+          addProjBtn.type = "button";
+          addProjBtn.className = "mini-act collab";
+          addProjBtn.title = `New / Continue Session in "${displayProjName}"…`;
+          addProjBtn.innerHTML = ICONS.plus;
+          addProjBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            triggerCollaborate({
+              targetKind: "project",
+              projectPath: proj.path || "",
+              projectName: displayProjName,
+              ...(state.filterHarness !== "all" ? { targetHarness: state.filterHarness } : {}),
+            });
+          });
+          actions.appendChild(addProjBtn);
+
+          const moreProjBtn = document.createElement("button");
+          moreProjBtn.type = "button";
+          moreProjBtn.className = "mini-act";
+          moreProjBtn.title = "Project actions…";
+          moreProjBtn.innerHTML = ICONS.more;
+          moreProjBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openContextMenuFromButton(moreProjBtn, buildProjMenuItems());
+          });
+          actions.appendChild(moreProjBtn);
+
+          header.appendChild(nameEl);
+
+          // 仅在全局 All 视图下展示多模型协同徽标；单家模型视图下不再叠放别家模型图标，视觉干脆清爽
+          if (state.filterHarness === "all" && projHarnesses.length > 0) {
+            const hWrap = document.createElement("span");
+            hWrap.className = "proj-harnesses";
+            for (const hid of projHarnesses) {
+              if (!ICONS[hid]) continue;
+              const hDot = document.createElement("span");
+              hDot.className = "proj-h-ic " + hid;
+              hDot.innerHTML = ICONS[hid];
+              hWrap.appendChild(hDot);
+            }
+            header.appendChild(hWrap);
+          }
+
+          const hasLiveProj = projectHasLiveActivity(proj);
+          if (proj.git && proj.git.isWorktree && proj.git.branch) {
+            const wtPill = document.createElement("span");
+            wtPill.className = "proj-wt-pill";
+            wtPill.textContent = `⎇ ${proj.git.branch}`;
+            wtPill.title = `Git Worktree: ${proj.git.branch}`;
+            header.appendChild(wtPill);
+          } else if (hasLiveProj || (proj.git && proj.git.dirtyCount > 0)) {
+            const dirtyDot = document.createElement("span");
+            dirtyDot.className = "proj-dirty-dot";
+            dirtyDot.title =
+              proj.git && proj.git.dirtyCount > 0
+                ? `${proj.git.branch}: ${proj.git.dirtyCount} uncommitted changes`
+                : "Active agent session";
+            header.appendChild(dirtyDot);
+          }
+          header.appendChild(countEl);
+          header.appendChild(actions);
+
+          if (proj.canOpenFolder && proj.path) {
+            // 支持直接拖动项目头向外投递整个项目目录，或把深层子目录文件拖回项目头一键移出到项目根目录，以及从 Finder 拖入文件/文件夹添加进项目
+            // Project header acts as both drag-out folder source and drop target (moves nested items out to project root or imports external drops)
+            bindTreeDragSource(header, {
+              path: proj.path,
+              isDir: true,
+              name: proj.name,
+              sessionKey: "",
+              projectPath: proj.path,
+            });
+            bindTreeDropTarget(header, {
+              targetDir: proj.path,
+              targetProjectRoot: proj.path,
+              targetSessionKey: "",
+              defaultMode: "auto",
+              onAutoExpand: !isExpanded
+                ? () => {
+                    state.expandedProjects.add(proj.id);
+                    renderAll();
+                  }
+                : null,
+              onDropSuccess: () => {
+                state.expandedProjects.add(proj.id);
+                state.shownProjectFiles.add(proj.path);
+                state.expandedDirs.add(proj.path);
+              },
+            });
+          }
+
+          header.addEventListener("click", () => {
+            if (state.expandedProjects.has(proj.id)) {
+              state.expandedProjects.delete(proj.id);
+              state.userExpandedProjects.delete(proj.id);
+            } else {
+              state.expandedProjects.add(proj.id);
+              state.userExpandedProjects.add(proj.id);
+            }
+            renderAll();
+          });
+          header.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              header.click();
+            } else if (e.key === "F2" && canRenameProj) {
+              e.preventDefault();
+              startProjectRename(proj.id);
+            }
+          });
+          header.addEventListener("contextmenu", (e) => {
+            openContextMenu(e, buildProjMenuItems());
+          });
+        }
+
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "project-body";
+
+        if (sessions.length > 0) {
+          for (const s of sessions) {
+            bodyWrap.appendChild(createSessionRow(s, false));
+          }
+        } else if (!proj.canOpenFolder) {
+          const emp = document.createElement("div");
+          emp.className = "proj-empty";
+          emp.textContent = "No sessions · click + to start";
+          bodyWrap.appendChild(emp);
+        }
+
+        // 还没有会话的本地项目默认展示目录入口；有会话的项目开启文件树后，点击根目录行只折叠/展开子项而不把入口隐藏掉
+        const showRootFiles =
+          sessions.length === 0 ||
+          state.shownProjectFiles.has(proj.path) ||
+          state.expandedDirs.has(proj.path);
+        if (proj.canOpenFolder && proj.path && showRootFiles) {
+          const filesBox = document.createElement("div");
+          filesBox.className = "files-box";
+          const isFilesOpen = state.expandedDirs.has(proj.path);
+          const folderName = proj.path.split(/[\\/]/).filter(Boolean).pop() || proj.name || "Folder";
+
+          filesBox.appendChild(
+            createFolderTreeRow({
+              labelText: folderName + "/",
+              dirPath: proj.path,
+              renameBaseName: folderName,
+              editKey: `proot:${proj.path}`,
+              extraClass: "files-root",
+              isOpen: isFilesOpen,
+              onToggle: () => {
+                state.shownProjectFiles.add(proj.path);
+                toggleDir(proj.path);
+              },
+              meta: { projectPath: proj.path, projectName: proj.name },
+            })
+          );
+          if (isFilesOpen) {
+            appendDirChildren(filesBox, proj.path, 1, {
+              projectPath: proj.path,
+              projectName: proj.name,
+            });
+          }
+          bodyWrap.appendChild(filesBox);
+        }
+
+        groupEl.appendChild(header);
+        groupEl.appendChild(bodyWrap);
+        projSection.appendChild(groupEl);
+      }
+    }
+    frag.appendChild(projSection);
+
+    // ---- 第二部分：CONVERSATIONS（不属于任何 Project 的独立对话） ----
+    const convSection = document.createElement("div");
+    convSection.className = "section";
+    const convHeader = document.createElement("div");
+    convHeader.className = "section-header";
+    convHeader.innerHTML = `<span>Conversations</span><span class="section-count">${filteredStandalone.length}</span>`;
+    convSection.appendChild(convHeader);
+
+    if (!filteredStandalone.length) {
+      const emp = document.createElement("div");
+      emp.className = "empty";
+      emp.textContent = "No standalone conversations";
+      convSection.appendChild(emp);
+    } else {
+      for (const s of filteredStandalone) {
+        convSection.appendChild(createSessionRow(s, state.filterHarness === "all"));
+      }
+    }
+    frag.appendChild(convSection);
+
+    const prevScroll = listContainer.scrollTop;
+    listContainer.innerHTML = "";
+    listContainer.appendChild(frag);
+    listContainer.scrollTop = prevScroll;
+  }
+
+  /* ---- 事件绑定与消息监听 / Event listeners ---- */
+
+  newBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (newPopover.classList.contains("open")) closePopover();
+    else openPopover();
+  });
+
+  if (toolsBtn) {
+    toolsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (toolsPopover && toolsPopover.classList.contains("open")) closeToolsPopover();
+      else openToolsPopover();
+    });
+  }
+
+  document.addEventListener("click", () => {
+    closePopover();
+    closeToolsPopover();
+    closeCtxMenu();
+  });
+
+  const flushDeferredHoverRender = () => {
+    state.isPointerOverList = false;
+    if (state.pendingRenderAfterHover && !isEditingAny()) {
+      state.pendingRenderAfterHover = false;
+      renderAll();
+    }
+  };
+
+  listContainer.addEventListener("mouseenter", () => {
+    state.isPointerOverList = true;
+  });
+  listContainer.addEventListener("mouseleave", flushDeferredHoverRender);
+  listContainer.addEventListener("scroll", closeCtxMenu);
+  window.addEventListener("blur", () => {
+    closePopover();
+    closeToolsPopover();
+    closeCtxMenu();
+    flushDeferredHoverRender();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closePopover();
+      closeToolsPopover();
+      closeCtxMenu();
+      return;
+    }
+    if (isEditingAny()) return;
+    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K" || e.key === "p" || e.key === "P")) {
+      e.preventDefault();
+      vscode.postMessage({ type: "openOmniSearch" });
+    } else if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      vscode.postMessage({ type: "openOmniSearch" });
+    }
+  });
+
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "state") {
+      state.projects = Array.isArray(msg.projects) ? msg.projects : [];
+      state.sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+      state.standaloneSessions = Array.isArray(msg.standaloneSessions)
+        ? msg.standaloneSessions
+        : state.sessions.filter((s) => !s.belongsToRealProject);
+      state.counts = msg.counts || state.counts;
+      if (msg.activityCounts) state.activityCounts = msg.activityCounts;
+      if (msg.tokenSummary) state.tokenSummary = msg.tokenSummary;
+      if (msg.capabilities) state.capabilities = msg.capabilities;
+      if (typeof msg.hasGitLens === "boolean") state.hasGitLens = msg.hasGitLens;
+      if (Array.isArray(msg.enabledHarnesses) && msg.enabledHarnesses.length > 0) {
+        state.enabledHarnesses = msg.enabledHarnesses;
+      }
+      if (msg.activeHarness) state.activeHarness = msg.activeHarness;
+      if (typeof msg.revealLabel === "string" && msg.revealLabel) {
+        state.revealLabel = msg.revealLabel;
+      }
+
+      // 右侧 Side Chat 切换会话后，左侧自动联动切换到对应 Project 并高亮 Project Header + Session 行
+      // Auto-sync Left Sidebar Project focus, active Project highlight & scroll when Right Side Chat switches session
+      let activeSessionChangedFromBackend = false;
+      const prevSessionKey = state.activeSessionKey;
+      if (
+        typeof msg.activeSessionKey === "string" &&
+        msg.activeSessionKey &&
+        msg.activeSessionKey !== state.activeSessionKey
+      ) {
+        state.activeSessionKey = msg.activeSessionKey;
+        activeSessionChangedFromBackend = true;
+      }
+
+      if (msg.initialLoad || activeSessionChangedFromBackend) {
+        syncActiveProjectFocus(state.activeSessionKey, prevSessionKey, {
+          isSideChatSwitch: activeSessionChangedFromBackend && !msg.initialLoad,
+          isInitial: Boolean(msg.initialLoad),
+        });
+      }
+
+      buildNewChatPopover();
+      renderFilterChips();
+
+      const forceNow = Boolean(
+        msg.initialLoad || state.forceNextStateRender || activeSessionChangedFromBackend
+      );
+      state.forceNextStateRender = false;
+
+      if (isEditingAny()) {
+        return;
+      }
+      if (state.isPointerOverList && !forceNow) {
+        state.pendingRenderAfterHover = true;
+        updateChipCountsOnly();
+      } else {
+        state.pendingRenderAfterHover = false;
+        renderAll();
+        if (activeSessionChangedFromBackend || msg.initialLoad) {
+          scrollActiveProjectAndSessionIntoView();
+        }
+      }
+    } else if (msg.type === "selectSession" && msg.harness && msg.sessionId) {
+      const prevSessionKey = state.activeSessionKey;
+      const nextKey = msg.harness + ":" + msg.sessionId;
+      state.activeHarness = msg.harness;
+      state.activeSessionKey = nextKey;
+      syncActiveProjectFocus(nextKey, prevSessionKey, {
+        isSideChatSwitch: Boolean(msg.fromSideChat || nextKey !== prevSessionKey),
+        isInitial: false,
+      });
+      renderFilterChips();
+      renderAll();
+      scrollActiveProjectAndSessionIntoView();
+    } else if (msg.type === "dirEntries" && msg.dirPath) {
+      state.dirCache.set(msg.dirPath, {
+        loading: false,
+        entries: Array.isArray(msg.entries) ? msg.entries : [],
+        truncated: Boolean(msg.truncated),
+        error: msg.error || "",
+      });
+      if (!isEditingAny()) renderAll();
+    } else if (msg.type === "fsEntryRenamed" && msg.oldPath && msg.newPath) {
+      const oldP = String(msg.oldPath);
+      const newP = String(msg.newPath);
+      const remapPrefix = (val) => {
+        if (!val) return val;
+        if (val === oldP) return newP;
+        if (val.startsWith(oldP + "/") || val.startsWith(oldP + "\\")) {
+          return newP + val.slice(oldP.length);
+        }
+        return val;
+      };
+      state.activeFilePath = remapPrefix(state.activeFilePath);
+      for (const setObj of [state.expandedDirs, state.shownProjectFiles]) {
+        for (const v of Array.from(setObj)) {
+          const nextV = remapPrefix(v);
+          if (nextV !== v) {
+            setObj.delete(v);
+            setObj.add(nextV);
+          }
+        }
+      }
+      for (const [k, val] of Array.from(state.dirCache.entries())) {
+        const nextK = remapPrefix(k);
+        if (nextK !== k) {
+          state.dirCache.delete(k);
+          state.dirCache.set(nextK, val);
+        }
+      }
+    }
+  });
+
+  buildNewChatPopover();
+  renderFilterChips();
+  vscode.postMessage({ type: "ready" });
+})();

@@ -1,0 +1,1017 @@
+/**
+ * Anthropic Claude Code 适配器
+ * Anthropic Claude Code harness adapter (JSONL head/tail titles + custom-title.json + claude CLI).
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { BaseProvider } = require("./baseProvider");
+const {
+  HOME,
+  normalizePath,
+  parseTimestampMs,
+  cleanTitle,
+  computeStepTokensPerSec,
+  isExistingFile,
+  isOpenableFolder,
+  isNoiseFilePath,
+  createProject,
+  createSession,
+  isPidAlive,
+  toIdAllowSet,
+  removePathWithTrash,
+} = require("../core/types");
+const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/cache");
+const { findBinary, shellQuote } = require("../core/process");
+const { querySqliteRows } = require("../core/sqlite");
+const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
+
+const CLAUDE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+// 过滤 Claude 内部用于自动生成标题或语音整理的一次性辅助短记录，避免出现在用户会话列表里
+const INTERNAL_HELPER_PREFIXES = [
+  "Name this chat from the user's first request.",
+  "Clean up text someone dictated by voice.",
+];
+
+class ClaudeProvider extends BaseProvider {
+  constructor() {
+    super({
+      id: "claude",
+      name: "Claude Code",
+      shortName: "Claude",
+      extensionId: "Anthropic.claude-code",
+      flagshipModel: "Claude Fable 5.2",
+      models: [{ id: "claude-fable-5-2", label: "Claude Fable 5.2" }],
+      desktopAppPaths: ["/Applications/Claude.app"],
+    });
+    this._projectsRoot = path.join(HOME, ".claude", "projects");
+    this._liveSessionsDir = path.join(HOME, ".claude", "sessions");
+    this._annotationsPath = path.join(HOME, ".multi-harness-hub", "claude-annotations.json");
+  }
+
+  computeFingerprint() {
+    const liveTok = statDirFilesToken(this._liveSessionsDir, (n) => n.endsWith(".json"));
+    if (!fs.existsSync(this._projectsRoot)) return `${statToken(this._annotationsPath)}|${liveTok}`;
+    const parts = [statToken(this._projectsRoot), statToken(this._annotationsPath), liveTok];
+    try {
+      for (const ent of fs.readdirSync(this._projectsRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sub = path.join(this._projectsRoot, ent.name);
+        parts.push(`${ent.name}=${statToken(sub)}`);
+        try {
+          for (const f of fs.readdirSync(sub)) {
+            if (f.endsWith(".jsonl") && !f.startsWith("agent-")) {
+              parts.push(`${f}=${statToken(path.join(sub, f))}`);
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+    return parts.join("|");
+  }
+
+  getWatchTargets() {
+    return [
+      {
+        dir: this._projectsRoot,
+        recursive: true,
+        match: (f) => f.endsWith(".jsonl") || f.includes("custom-title"),
+      },
+      {
+        dir: this._liveSessionsDir,
+        recursive: false,
+        match: (f) => f.endsWith(".json"),
+      },
+    ];
+  }
+
+  // 同时读取 JSONL 头部（cwd / 首条提问）和尾部（最新的 custom-title / ai-title），避免加载超大文件全文
+  // Read both head (cwd / first prompt) and tail (latest custom-title / ai-title) without slurping huge logs
+  _extractSessionMeta(filePath) {
+    const sessionId = path.basename(filePath, ".jsonl");
+    const sidecarTitlePath = path.join(path.dirname(filePath), sessionId, "custom-title.json");
+    const sig = `${statToken(filePath)}|${statToken(sidecarTitlePath)}`;
+    if (sig.startsWith("0|")) return null;
+    const hit = this._fileCache.get(`meta:${filePath}`, sig);
+    if (hit !== undefined) return hit;
+
+    const slices = readFileHeadTailUtf8(filePath, 36 * 1024, 64 * 1024);
+    if (!slices) return null;
+    const { head, tail, mtimeMs } = slices;
+
+    let sidecarTitle = "";
+    if (fs.existsSync(sidecarTitlePath)) {
+      try {
+        const obj = JSON.parse(fs.readFileSync(sidecarTitlePath, "utf8"));
+        if (typeof obj?.customTitle === "string" && obj.customTitle.trim()) {
+          sidecarTitle = obj.customTitle.trim();
+        }
+      } catch {}
+    }
+
+    let cwd = "";
+    let customTitle = "";
+    let aiTitle = "";
+    let agentNameTitle = "";
+    let summaryTitle = "";
+    let firstUserTitle = "";
+    let fallbackTitle = "";
+    let userMsgCount = 0;
+    let queuedCount = 0;
+    let maxContextTokens = 0;
+    let unkeyedOutputSum = 0;
+    const outputByMsgId = new Map();
+    let lastEventType = "";
+    let lastStopReason = "";
+    let lastModel = "";
+    let lastPromptTokens = 0;
+    let lastCachedTokens = 0;
+    let lastTokPerSec = null;
+    let prevEventMs = 0;
+
+    const scan = (chunk) => {
+      for (const line of chunk.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed[0] !== "{") continue;
+        let obj;
+        try {
+          obj = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        if (!cwd && typeof obj.cwd === "string" && obj.cwd.trim()) cwd = normalizePath(obj.cwd);
+        const curMs = parseTimestampMs(obj.timestamp);
+        if (obj.type === "user" || obj.type === "assistant" || obj.type === "progress") {
+          lastEventType = obj.type;
+          if (obj.type === "assistant") {
+            lastStopReason = String(obj.message?.stop_reason || "");
+            if (typeof obj.message?.model === "string" && obj.message.model) {
+              lastModel = obj.message.model;
+            }
+            const u = obj.message?.usage;
+            if (u && typeof u === "object") {
+              const cached = Number(u.cache_read_input_tokens) || 0;
+              const ctx =
+                (Number(u.input_tokens) || 0) +
+                (Number(u.cache_creation_input_tokens) || 0) +
+                cached;
+              if (ctx > maxContextTokens) maxContextTokens = ctx;
+              const outTok = Number(u.output_tokens) || 0;
+              if (ctx > 0) {
+                lastPromptTokens = ctx;
+                lastCachedTokens = cached;
+              }
+              const rate = computeStepTokensPerSec(outTok, prevEventMs, curMs);
+              if (rate !== null) lastTokPerSec = rate;
+              const msgId = typeof obj.message?.id === "string" ? obj.message.id : "";
+              if (msgId) {
+                outputByMsgId.set(msgId, Math.max(outputByMsgId.get(msgId) || 0, outTok));
+              } else {
+                unkeyedOutputSum += outTok;
+              }
+            }
+          } else if (obj.type === "user") {
+            lastStopReason = "";
+          }
+        }
+        if (curMs > 0) prevEventMs = curMs;
+        if (obj.type === "custom-title" && typeof obj.customTitle === "string" && obj.customTitle.trim()) {
+          customTitle = obj.customTitle.trim();
+        } else if (obj.type === "ai-title" && typeof obj.aiTitle === "string" && obj.aiTitle.trim()) {
+          aiTitle = obj.aiTitle.trim();
+        } else if (obj.type === "agent-name" && typeof obj.agentName === "string" && obj.agentName.trim()) {
+          agentNameTitle = obj.agentName.trim();
+        } else if (obj.type === "summary" && typeof obj.summary === "string" && obj.summary.trim()) {
+          summaryTitle = obj.summary.trim();
+        } else if (obj.type === "queue-operation") {
+          if (obj.operation === "enqueue" && String(obj.content || "").trim()) {
+            queuedCount++;
+          } else if (obj.operation === "remove" || obj.operation === "dequeue") {
+            queuedCount = Math.max(0, queuedCount - 1);
+          }
+        } else if (obj.type === "user") {
+          userMsgCount++;
+          if (!firstUserTitle) {
+            const content = obj.message?.content;
+            let txt = "";
+            if (typeof content === "string") {
+              txt = content;
+            } else if (Array.isArray(content)) {
+              txt = content
+                .filter((b) => b?.type === "text" && typeof b.text === "string")
+                .map((b) => b.text)
+                .join(" ");
+            }
+            const compact = txt.replace(/\s+/g, " ").trim();
+            if (
+              compact &&
+              !compact.startsWith("<command-") &&
+              !compact.startsWith("<local-command") &&
+              !compact.startsWith("<system-reminder")
+            ) {
+              firstUserTitle = compact;
+            } else if (compact && !fallbackTitle) {
+              fallbackTitle = compact;
+            }
+          }
+        }
+      }
+    };
+
+    scan(head);
+    if (tail) scan(tail);
+
+    if (
+      userMsgCount <= 2 &&
+      !customTitle &&
+      !sidecarTitle &&
+      firstUserTitle &&
+      INTERNAL_HELPER_PREFIXES.some((pfx) => firstUserTitle.startsWith(pfx))
+    ) {
+      return this._fileCache.set(`meta:${filePath}`, sig, null);
+    }
+
+    const ageMs = Date.now() - mtimeMs;
+    let activityState = "";
+    if (ageMs <= 5 * 60 * 1000) {
+      if (lastEventType === "assistant" && lastStopReason === "tool_use" && ageMs > 2500) {
+        activityState = "needs_you";
+      } else if (
+        ((lastEventType === "user" || lastEventType === "progress") && ageMs < 90 * 1000) ||
+        (queuedCount > 0 && ageMs < 2 * 60 * 1000)
+      ) {
+        activityState = "running";
+      }
+    }
+
+    let outputTokensSum = unkeyedOutputSum;
+    for (const v of outputByMsgId.values()) outputTokensSum += v;
+
+    const ctxWindow = /1m/i.test(lastModel) ? 1000000 : 200000;
+    const telemetry =
+      lastPromptTokens > 0 || lastModel
+        ? {
+            model: lastModel || this.flagshipModel,
+            cacheHitPct: lastPromptTokens > 0 ? (lastCachedTokens / lastPromptTokens) * 100 : null,
+            contextUsedPct: lastPromptTokens > 0 ? (lastPromptTokens / ctxWindow) * 100 : null,
+            tokensPerSec: lastTokPerSec,
+          }
+        : null;
+
+    const chosen =
+      customTitle ||
+      sidecarTitle ||
+      aiTitle ||
+      agentNameTitle ||
+      summaryTitle ||
+      firstUserTitle ||
+      fallbackTitle;
+    const meta = {
+      id: sessionId,
+      title: cleanTitle(chosen, `Claude (${sessionId.slice(0, 8)})`),
+      cwd,
+      filePath,
+      updatedAt: Math.floor(mtimeMs),
+      tokensUsed: maxContextTokens + outputTokensSum,
+      telemetry,
+      activityState,
+    };
+    return this._fileCache.set(`meta:${filePath}`, sig, meta);
+  }
+
+  _extractSessionFiles(filePath, sessionId, projectPath) {
+    if (!filePath || !fs.existsSync(filePath)) return [];
+    const scriptsDir = path.join(path.dirname(filePath), sessionId, "workflows", "scripts");
+    const sig = `${statToken(filePath)}|${statToken(scriptsDir)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
+    const hit = this._fileCache.get(`files:${sessionId}`, sig);
+    if (hit !== undefined) return hit;
+
+    const fixedEdited = [];
+    if (fs.existsSync(scriptsDir)) {
+      try {
+        for (const ent of fs.readdirSync(scriptsDir, { withFileTypes: true })) {
+          if (!ent.isFile()) continue;
+          const full = path.join(scriptsDir, ent.name);
+          if (!isNoiseFilePath(full, true) && isExistingFile(full)) fixedEdited.push(full);
+        }
+      } catch {}
+    }
+
+    // 增量扫描 Claude 会话 JSONL，持续对话时只读末尾追加字节
+    // Incrementally index `tool_use` file touches from appended bytes only
+    const indexed = this._jsonlIndex.scan(
+      filePath,
+      () => ({ edited: new Set(), read: new Set() }),
+      (line, acc) => {
+        if (line[0] !== "{" || !line.includes("tool_use")) return;
+        let obj;
+        try {
+          obj = JSON.parse(line);
+        } catch {
+          return;
+        }
+        const blocks = Array.isArray(obj?.message?.content) ? obj.message.content : null;
+        if (!blocks) return;
+        for (const b of blocks) {
+          if (!b || b.type !== "tool_use" || !b.input) continue;
+          const isWrite = CLAUDE_WRITE_TOOLS.has(b.name);
+          const isRead = b.name === "Read";
+          if (!isWrite && !isRead) continue;
+          const p = normalizePath(b.input.file_path || b.input.notebook_path || b.input.path || "");
+          if (!p || isNoiseFilePath(p, isWrite)) continue;
+          if (isWrite) acc.edited.add(p);
+          else acc.read.add(p);
+        }
+      }
+    );
+
+    const files = finalizeSessionFiles({
+      sessionKey: `claude:${sessionId}`,
+      rawEdited: indexed.edited,
+      rawRead: indexed.read,
+      fixedEdited,
+      projectPath,
+    });
+    return this._fileCache.set(`files:${sessionId}`, sig, files);
+  }
+
+  readStorage({ limit = 50 }) {
+    if (!fs.existsSync(this._projectsRoot)) return { projects: [], sessions: [] };
+
+    let projDirs;
+    try {
+      projDirs = fs.readdirSync(this._projectsRoot, { withFileTypes: true });
+    } catch {
+      return { projects: [], sessions: [] };
+    }
+
+    const annMap = this._readAnnotationsMap();
+    const projects = [];
+    const allSessions = [];
+
+    for (const dirent of projDirs) {
+      if (!dirent.isDirectory()) continue;
+      const dirPath = path.join(this._projectsRoot, dirent.name);
+      let entries;
+      try {
+        entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      const files = [];
+      for (const f of entries) {
+        if (!f.isFile() || !f.name.endsWith(".jsonl") || f.name.startsWith("agent-")) continue;
+        const full = path.join(dirPath, f.name);
+        try {
+          const st = fs.statSync(full);
+          if (st.size > 0) files.push({ full, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+      files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+      let resolvedCwd = "";
+      const metas = [];
+      for (const f of files.slice(0, limit)) {
+        const meta = this._extractSessionMeta(f.full);
+        if (!meta) continue;
+        if (!resolvedCwd && meta.cwd) resolvedCwd = meta.cwd;
+        metas.push(meta);
+      }
+
+      if (!resolvedCwd) {
+        const guess = "/" + dirent.name.replace(/^-/, "").replace(/-/g, "/");
+        if (isOpenableFolder(guess)) resolvedCwd = guess;
+      }
+
+      let dirMtime = 0;
+      try {
+        dirMtime = Math.floor(fs.statSync(dirPath).mtimeMs || 0);
+      } catch {}
+
+      // Claude 按工作目录在 ~/.claude/projects/<slug> 下存会话：
+      // 1) 若目录下没有任何有效会话（比如只生成过空目录或记忆镜像），直接跳过，避免冒出 0 会话幽灵项目；
+      // 2) 若只是在个人主目录（~）或临时目录（/tmp）随手发起的对话，归入独立对话（CONVERSATIONS），不套项目壳。
+      const normHome = normalizePath(HOME);
+      const isBareGlobalDir =
+        !resolvedCwd ||
+        resolvedCwd === normHome ||
+        resolvedCwd === "/tmp" ||
+        resolvedCwd === "/private/tmp";
+
+      const proj = createProject({
+        harness: this.id,
+        rawId: dirent.name,
+        name: isBareGlobalDir ? "Claude Sessions" : "",
+        path: isBareGlobalDir ? "" : resolvedCwd,
+        isVirtual: isBareGlobalDir,
+        updatedAt: metas[0] ? metas[0].updatedAt : dirMtime,
+      });
+
+      for (const m of metas) {
+        const ann = annMap[m.id] || {};
+        if (ann.archived) continue;
+        const effectivePath = m.cwd || resolvedCwd;
+        const session = createSession({
+          id: m.id,
+          harness: this.id,
+          title: m.title,
+          project: proj,
+          folderPath: effectivePath,
+          updatedAt: m.updatedAt,
+          tokensUsed: m.tokensUsed || 0,
+          telemetry: m.telemetry || null,
+          activityState: m.activityState || "",
+          pinned: Boolean(ann.pinned),
+          canPin: true,
+          canArchive: true,
+          filePath: m.filePath,
+          files: this._extractSessionFiles(m.filePath, m.id, effectivePath),
+        });
+        proj.sessions.push(session);
+        allSessions.push(session);
+      }
+
+      if (proj.sessions.length > 0) {
+        projects.push(proj);
+      }
+    }
+
+    allSessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { projects, sessions: allSessions.slice(0, limit) };
+  }
+
+  resolveCliBinary(vscodeApi) {
+    const binName = process.platform === "win32" ? "claude.exe" : "claude";
+    const candidates = [
+      path.join(HOME, ".local", "bin", "claude"),
+      ...this._collectBundledCliCandidates(vscodeApi, "anthropic.claude-code-", [
+        path.join("resources", "native-binary", binName),
+      ]),
+    ];
+    return findBinary("claude", candidates);
+  }
+
+  buildTerminalCommand(cliBin, { sessionId, prompt } = {}) {
+    const parts = [shellQuote(cliBin)];
+    if (sessionId) parts.push("--resume", shellQuote(sessionId));
+    if (prompt) parts.push(shellQuote(prompt));
+    return parts.join(" ");
+  }
+
+  // 始终把 Claude Code 固定在右侧边栏，不抢占中间的代码主编辑区
+  // Keep Claude Code docked in the right sidebar so the center editor stays dedicated to code
+  async _ensureSidebarLocation(vscodeApi) {
+    const claudeCfg = vscodeApi.workspace.getConfiguration("claudeCode");
+    if (claudeCfg.get("preferredLocation") !== "sidebar") {
+      try {
+        await claudeCfg.update("preferredLocation", "sidebar", vscodeApi.ConfigurationTarget.Global);
+      } catch {}
+    }
+  }
+
+  async launchInExtension(vscodeApi, { sessionId, isNew } = {}) {
+    if (!(await this._ensureExtensionActive(vscodeApi))) return false;
+    await this._ensureSidebarLocation(vscodeApi);
+    const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
+
+    const focusClaudeSidebar = async () => {
+      let ok = false;
+      if (await exec("claude-vscode.sidebar.open")) ok = true;
+      if (await exec("claudeVSCodeSidebarSecondary.focus")) ok = true;
+      if (!ok && (await exec("claudeVSCodeSidebar.focus"))) ok = true;
+      return ok;
+    };
+
+    if (sessionId) {
+      const ok = await exec(
+        "claude-vscode.editor.open",
+        sessionId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { programmatic: "honor-preferred-location" }
+      );
+      if (ok) await exec("claudeVSCodeSidebarSecondary.focus");
+      else await focusClaudeSidebar();
+      return true;
+    }
+    if (isNew) {
+      await focusClaudeSidebar();
+      await exec("claude-vscode.newConversation");
+      return true;
+    }
+    return focusClaudeSidebar();
+  }
+
+  _runClaudePrintTurn(cli, { prompt, cwd, sessionId = "", deepReadTitle = "", allowWorkspaceWrite = false }) {
+    return new Promise((resolve) => {
+      const permMode = allowWorkspaceWrite ? "acceptEdits" : "plan";
+      const args = ["-p", "--output-format", "json", "--permission-mode", permMode];
+      if (sessionId) {
+        args.push("--resume", sessionId);
+      } else if (deepReadTitle) {
+        args.push("--name", deepReadTitle);
+      }
+
+      const child = spawn(cli, args, {
+        cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      this._activeChildren.add(child);
+
+      let stdout = "";
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this._activeChildren.delete(child);
+        resolve(val);
+      };
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+        finish({ ok: false, timedOut: true });
+      }, 150000);
+
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.on("error", () => finish({ ok: false }));
+      child.on("close", (code) => {
+        const trimmed = stdout.trim();
+        let parsed = null;
+        if (trimmed) {
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            const lines = trimmed.split(/\r?\n/).reverse();
+            for (const line of lines) {
+              if (!line.trim().startsWith("{")) continue;
+              try {
+                parsed = JSON.parse(line.trim());
+                break;
+              } catch {}
+            }
+          }
+        }
+        const sid = typeof parsed?.session_id === "string" ? parsed.session_id.trim() : "";
+        if (code === 0 && parsed && !parsed.is_error && sid) {
+          finish({ ok: true, sessionId: sid });
+        } else {
+          finish({ ok: false, error: parsed?.result || "" });
+        }
+      });
+
+      try {
+        child.stdin.write(prompt + "\n");
+        child.stdin.end();
+      } catch {
+        finish({ ok: false });
+      }
+    });
+  }
+
+  // 校验 Claude Code 会话 `.jsonl` 文件是否仍存在于磁盘上，避免因侧栏占用或临时异常误清空 sessionId 另开新框
+  // Check whether the Claude Code `.jsonl` session file still exists on disk so existing sessions are never duplicated
+  hasSessionOnDisk(sessionId) {
+    const cleanId = String(sessionId || "").trim();
+    return Boolean(cleanId && this._findSessionFile(cleanId));
+  }
+
+  // 优先通过 claude -p --resume 在固定会话中自动执行精读并切到右侧边栏；CLI 占锁或未登录时直接把内容送入右侧同一个会话
+  // Prefer `claude -p --resume` in the single deep-read session, falling back to right-sidebar prefill in that exact same session
+  async sendPromptInExtension(
+    vscodeApi,
+    {
+      prompt,
+      projectPath,
+      sessionId = "",
+      sessionTitle,
+      deepReadTitle = "",
+      allowWorkspaceWrite = false,
+      onSessionCreated,
+    } = {}
+  ) {
+    const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
+    if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return false;
+    await this._ensureSidebarLocation(vscodeApi);
+
+    const validCwd =
+      projectPath && fs.existsSync(projectPath) && fs.statSync(projectPath).isDirectory()
+        ? projectPath
+        : HOME;
+
+    // 1. 尝试官方 claude CLI 真实执行（复用已有 sessionId 或新建命名会话）
+    // Attempt real execution via official `claude -p` (reusing sessionId or creating a named session)
+    const cli = this.resolveCliBinary(vscodeApi);
+    if (cli) {
+      let runRes = await this._runClaudePrintTurn(cli, {
+        prompt,
+        cwd: validCwd,
+        sessionId,
+        deepReadTitle: targetTitle,
+        allowWorkspaceWrite,
+      });
+      let reused = Boolean(sessionId && runRes.ok);
+
+      // 仅当旧 sessionId 对应的磁盘文件确实已被外部删除时，才用同一标题平滑重建；
+      // 若文件仍存在（例如正被右侧 Claude 面板占用），绝不清空 sessionId 建新框，直接走下方同一 sessionId 侧栏投递
+      // Only create a replacement session when the `.jsonl` file was genuinely deleted from disk;
+      // if the file still exists, fall through to `claude-vscode.editor.open(sessionId, ...)` to stay in the same session!
+      if (
+        !runRes.ok &&
+        sessionId &&
+        !this.hasSessionOnDisk(sessionId) &&
+        !String(runRes.error || "").toLowerCase().includes("not logged in")
+      ) {
+        runRes = await this._runClaudePrintTurn(cli, {
+          prompt,
+          cwd: validCwd,
+          sessionId: "",
+          deepReadTitle: targetTitle,
+          allowWorkspaceWrite,
+        });
+        reused = false;
+      }
+
+      if (runRes.ok && runRes.sessionId) {
+        if (targetTitle) {
+          try {
+            await this.renameSession(vscodeApi, { sessionId: runRes.sessionId, newTitle: targetTitle });
+          } catch {}
+        }
+        this.invalidateCache();
+        if (typeof onSessionCreated === "function") {
+          try {
+            onSessionCreated(runRes.sessionId);
+          } catch {}
+        }
+        await this.launchInExtension(vscodeApi, { sessionId: runRes.sessionId });
+        return { ok: true, sessionId: runRes.sessionId, reused, via: "extension" };
+      }
+    }
+
+    // 2. CLI 未登录或不可用时，使用官方扩展命令把内容送入右侧边栏的对应会话
+    // Fallback when CLI is unauthenticated: target the sidebar session via official extension command
+    try {
+      if (sessionId) {
+        await vscodeApi.commands.executeCommand(
+          "claude-vscode.editor.open",
+          sessionId,
+          prompt,
+          undefined,
+          undefined,
+          undefined,
+          { programmatic: "honor-preferred-location" }
+        );
+        try {
+          await vscodeApi.commands.executeCommand("claudeVSCodeSidebarSecondary.focus");
+        } catch {}
+        return { ok: true, sessionId, reused: true, via: "prefill" };
+      }
+
+      this.invalidateCache();
+      const beforeIds = new Set(this.readStorage({ limit: 100 }).sessions.map((s) => s.id));
+      await vscodeApi.commands.executeCommand("claude-vscode.sidebar.open", { prompt });
+      try {
+        await vscodeApi.commands.executeCommand("claudeVSCodeSidebarSecondary.focus");
+      } catch {}
+      this._scheduleTerminalSessionAdoption(vscodeApi, beforeIds, targetTitle, onSessionCreated);
+      return { ok: true, sessionId: "", reused: false, via: "prefill" };
+    } catch {
+      return false;
+    }
+  }
+
+  _findSessionFile(sessionId, hintPath) {
+    if (hintPath && typeof hintPath === "string") {
+      const resolved = path.resolve(hintPath);
+      if (
+        resolved.startsWith(this._projectsRoot + path.sep) &&
+        resolved.endsWith(".jsonl") &&
+        isExistingFile(resolved)
+      ) {
+        return resolved;
+      }
+    }
+    if (!fs.existsSync(this._projectsRoot)) return "";
+    try {
+      for (const d of fs.readdirSync(this._projectsRoot, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        const candidate = path.join(this._projectsRoot, d.name, `${sessionId}.jsonl`);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    } catch {}
+    return "";
+  }
+
+  async renameSession(_vscodeApi, { sessionId, newTitle, filePath }) {
+    const target = this._findSessionFile(sessionId, filePath);
+    if (!target) return { ok: false, error: `Claude Code session file not found (${sessionId})` };
+    try {
+      // 遵循 Claude Code 原生协议：向 .jsonl 尾部追加 custom-title 事件，并同步同名目录的 custom-title.json
+      // Match Claude Code's native format: append custom-title event to .jsonl and mirror custom-title.json
+      const record = { type: "custom-title", sessionId, customTitle: newTitle };
+      fs.appendFileSync(target, JSON.stringify(record) + "\n", "utf8");
+
+      const sidecarDir = path.join(path.dirname(target), sessionId);
+      if (fs.existsSync(sidecarDir) && fs.statSync(sidecarDir).isDirectory()) {
+        fs.writeFileSync(
+          path.join(sidecarDir, "custom-title.json"),
+          JSON.stringify({ customTitle: newTitle, by: "user", at: new Date().toISOString() }, null, 2) + "\n",
+          "utf8"
+        );
+      }
+      this.invalidateCache();
+      return { ok: true, via: "claude-jsonl" };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  // 零侵入持久化 Claude Code 会话的置顶与归档标记（存放于 ~/.multi-harness-hub/claude-annotations.json，不污染原生 .jsonl）
+  // Zero-pollution persistence for Claude Code pin & archive states under ~/.multi-harness-hub/claude-annotations.json
+  _readAnnotationsMap() {
+    if (!fs.existsSync(this._annotationsPath)) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this._annotationsPath, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  _updateAnnotation(sessionId, patch) {
+    try {
+      const map = this._readAnnotationsMap();
+      if (patch === null) {
+        delete map[sessionId];
+      } else {
+        map[sessionId] = { ...(map[sessionId] || {}), ...patch, updatedAt: Date.now() };
+      }
+      fs.mkdirSync(path.dirname(this._annotationsPath), { recursive: true });
+      fs.writeFileSync(this._annotationsPath, JSON.stringify(map, null, 2) + "\n", "utf8");
+      this.invalidateCache();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  async togglePinSession(_vscodeApi, { sessionId, pinned }) {
+    if (!sessionId) return { ok: false, error: "Invalid Claude Code session ID" };
+    return this._updateAnnotation(sessionId, { pinned: Boolean(pinned) });
+  }
+
+  async archiveSession(_vscodeApi, { sessionId }) {
+    if (!sessionId) return { ok: false, error: "Invalid Claude Code session ID" };
+    return this._updateAnnotation(sessionId, { archived: true });
+  }
+
+  async deleteSession(vscodeApi, { sessionId, filePath }) {
+    const target = this._findSessionFile(sessionId, filePath);
+    this._updateAnnotation(sessionId, null);
+    if (!target) return { ok: false, error: `Claude Code session file not found (${sessionId})` };
+    try {
+      await removePathWithTrash(vscodeApi, target);
+      const sidecarDir = path.join(path.dirname(target), sessionId);
+      if (fs.existsSync(sidecarDir)) {
+        await removePathWithTrash(vscodeApi, sidecarDir);
+      }
+      this.invalidateCache();
+      return { ok: true, via: "claude-trash" };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  async deleteProject(vscodeApi, { rawId }) {
+    const cleanRaw = String(rawId || "").trim();
+    if (
+      !cleanRaw ||
+      cleanRaw === "." ||
+      cleanRaw === ".." ||
+      cleanRaw.includes("/") ||
+      cleanRaw.includes("\\")
+    ) {
+      return { ok: false, error: "Invalid Claude Code project ID" };
+    }
+    const root = path.resolve(this._projectsRoot);
+    const dir = path.resolve(root, cleanRaw);
+    if (!dir.startsWith(root + path.sep)) {
+      return { ok: false, error: "Invalid Claude Code project directory path" };
+    }
+    if (!fs.existsSync(dir)) return { ok: false, error: "Claude Code project directory not found" };
+    try {
+      await removePathWithTrash(vscodeApi, dir);
+      this.invalidateCache();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  // 实时识别右侧 Claude Code Side Chat 当前活跃会话：
+  // 兼容 Claude Code VS Code 扩展 v2.1+ 在 `state.vscdb`（`Anthropic.claude-code` -> `lastActivationSessionId`，36位UUID+13位毫秒时间戳）中的精准切换记录，
+  // 同时保留 `~/.claude/sessions/<pid>.json` 存活进程描述符与最新 JSONL 修改时间兜底。
+  // Detect active Claude Code Side Chat session via VS Code `state.vscdb` (`lastActivationSessionId`), live `<pid>.json` descriptors, and recent JSONL mtime.
+  detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
+    const allowSet = toIdAllowSet(validSessionIds);
+    if (!this._lastVscdbClaudeByDb) this._lastVscdbClaudeByDb = new Map();
+
+    let bestId = "";
+    let bestAt = 0;
+    let bestAlive = false;
+
+    if (fs.existsSync(this._liveSessionsDir)) {
+      try {
+        for (const f of fs.readdirSync(this._liveSessionsDir)) {
+          if (!f.endsWith(".json")) continue;
+          const full = path.join(this._liveSessionsDir, f);
+          let st;
+          let obj;
+          try {
+            st = fs.statSync(full);
+            obj = JSON.parse(fs.readFileSync(full, "utf8"));
+          } catch {
+            continue;
+          }
+          const sid = String(obj?.sessionId || "").trim();
+          if (!sid || (allowSet && !allowSet.has(sid))) continue;
+          const alive = isPidAlive(obj?.pid);
+          const ts = Number(obj?.startedAt) || Math.floor(st.mtimeMs || 0);
+          if (alive && !bestAlive) {
+            bestAlive = true;
+            bestId = sid;
+            bestAt = ts;
+          } else if (alive === bestAlive && ts > bestAt) {
+            bestId = sid;
+            bestAt = ts;
+          }
+        }
+      } catch {}
+    }
+
+    let hasVscdbHit = false;
+    for (const dbPath of [storageDbPath, globalStorageDbPath]) {
+      if (!dbPath || !fs.existsSync(dbPath)) continue;
+      try {
+        const rows = querySqliteRows(
+          dbPath,
+          "SELECT key, value FROM ItemTable WHERE key IN ('Anthropic.claude-code', 'memento/webviewView.claudeVSCodeSidebarSecondary')"
+        );
+        let rawAct = "";
+        let mementoTs = 0;
+        for (const r of rows) {
+          if (!r?.value) continue;
+          if (r.key === "Anthropic.claude-code") {
+            const parsed = JSON.parse(r.value);
+            rawAct = String(parsed?.lastActivationSessionId || "").trim();
+          } else if (r.key === "memento/webviewView.claudeVSCodeSidebarSecondary") {
+            try {
+              const outer = JSON.parse(r.value);
+              const inner =
+                typeof outer?.webviewState === "string"
+                  ? JSON.parse(outer.webviewState)
+                  : outer?.webviewState;
+              mementoTs = Number(inner?.sessionUpdatedAt || 0);
+            } catch {}
+          }
+        }
+        if (!rawAct) continue;
+
+        let actId = rawAct;
+        let actTs = 0;
+        const concatMatch = rawAct.match(
+          /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(\d{13})$/
+        );
+        if (concatMatch) {
+          actId = concatMatch[1];
+          actTs = Number(concatMatch[2]);
+        } else {
+          let prev = this._lastVscdbClaudeByDb.get(dbPath);
+          if (!prev) {
+            prev = { id: actId, changedAt: mementoTs || 0 };
+            this._lastVscdbClaudeByDb.set(dbPath, prev);
+          } else if (prev.id !== actId) {
+            prev = { id: actId, changedAt: Math.max(Date.now(), mementoTs || 0) };
+            this._lastVscdbClaudeByDb.set(dbPath, prev);
+          }
+          actTs = Math.max(mementoTs || 0, prev.changedAt || 0);
+        }
+
+        if (actId && (!allowSet || allowSet.has(actId))) {
+          hasVscdbHit = true;
+          if (actTs > bestAt || !bestId) {
+            bestId = actId;
+            if (actTs > 0) bestAt = actTs;
+          }
+          // Prefer current workspace window's state.vscdb over globalStorage fallback
+          break;
+        }
+      } catch {}
+    }
+
+    // 若 state.vscdb 尚未记录激活会话，或某个已知会话 JSONL 刚刚发生晚于上次切换时间戳的新交互，则采用最新会话
+    // Fall back to latest JSONL touch when `state.vscdb` has no activation record or a session was actively written after `bestAt`
+    if (this._snapshot?.sessions?.length) {
+      const latestSnap = this._snapshot.sessions[0];
+      if (
+        latestSnap?.id &&
+        (!allowSet || allowSet.has(latestSnap.id)) &&
+        (!bestId || ((!hasVscdbHit || bestAt > 0) && (latestSnap.updatedAt || 0) > bestAt + 1000))
+      ) {
+        bestId = latestSnap.id;
+        bestAt = latestSnap.updatedAt || bestAt;
+      }
+    }
+
+    return { sessionId: bestId, focusedAt: bestAt };
+  }
+
+  // 执行零落盘、零污染的临时旁路问答（`claude -p --no-session-persistence`），不写入 `~/.claude/projects` 会话记录
+  // Execute a zero-persistence ephemeral `/side` question via `claude -p --no-session-persistence`
+  async runEphemeralSideQuestion(vscodeApi, { prompt, contextText = "", cwd = "" } = {}) {
+    const cli = this.resolveCliBinary(vscodeApi);
+    if (!cli) return { ok: false, error: "Claude CLI binary not found" };
+    const cleanPrompt = String(prompt || "").trim();
+    if (!cleanPrompt) return { ok: false, error: "Empty side question" };
+
+    const fullPrompt = this._buildEphemeralSidePrompt(cleanPrompt, contextText);
+
+    return new Promise((resolve) => {
+      // 剥离父进程可能携带的嵌套会话环境变量，同时标记 MHH_EPHEMERAL_SIDE=1 阻止子模型再次递归调用 hub_ask_peer_agent
+      // Strip parent Claude session markers while setting MHH_EPHEMERAL_SIDE=1 to block mutual recursion
+      const cleanEnv = { ...process.env, MHH_EPHEMERAL_SIDE: "1" };
+      delete cleanEnv.CLAUDECODE;
+      delete cleanEnv.CLAUDE_CODE_ENTRYPOINT;
+      const child = spawn(cli, ["-p", "--no-session-persistence", fullPrompt], {
+        cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: cleanEnv,
+      });
+      this._activeChildren.add(child);
+      let out = "";
+      let err = "";
+      let settled = false;
+      let killTimer = null;
+
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        this._activeChildren.delete(child);
+        resolve(payload);
+      };
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }, 1200);
+        if (typeof killTimer.unref === "function") killTimer.unref();
+        finish({ ok: false, error: "Claude ephemeral /side timed out after 75s" });
+      }, 75000);
+
+      child.stdout.on("data", (d) => {
+        out += d.toString("utf8");
+      });
+      child.stderr.on("data", (d) => {
+        err += d.toString("utf8");
+      });
+      child.on("error", (e) => {
+        finish({ ok: false, error: e?.message || String(e) });
+      });
+      child.on("close", (code) => {
+        const answer = out.trim();
+        const isAuthOrCliFailure =
+          code !== 0 ||
+          /^(?:not logged in\b|error:|authentication failed)/i.test(answer) ||
+          /please run \/login/i.test(answer);
+        if (!isAuthOrCliFailure && answer) {
+          finish({ ok: true, answer });
+        } else {
+          finish({
+            ok: false,
+            error: (answer || err || `Claude ephemeral /side failed (exit ${code ?? "unknown"})`).trim(),
+          });
+        }
+      });
+    });
+  }
+}
+
+module.exports = { ClaudeProvider };

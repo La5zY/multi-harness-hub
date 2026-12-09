@@ -1,0 +1,1483 @@
+/**
+ * 实时文件系统双向同步、路径重映射（含 Inode 跨目录追踪）与文件语义摘要提取引擎
+ * Real-time filesystem read/write sync, transitive path-remap + inode relocation tracker,
+ * hierarchical session file tree builder, and instant human-readable file/folder purpose extractor.
+ *
+ * 设计动机（Why）：
+ * 1. 各家 AI 的历史对话 JSONL 日志是不可变的（记录的是当时的旧文件路径）。如果用户在侧边栏、VS Code 资源管理器
+ *    或 macOS Finder 中对文件/子文件夹改名、移动嵌套层级，若不做「前缀传递重映射 + Inode (dev:ino) 跨目录寻址」，
+ *    旧路径一旦 `existsSync === false` 就会从会话文件树里凭空消失，更无法实时刷新从属目录层级。
+ * 2. 面对 `Day01_Ablation_Log.md`、`P01_2017_Transformer.md`、`__init__.py`、`evo_llm/utils` 等中英文混杂命名，
+ *    只展示干巴巴的文件名让人每次都要猜文件用途。本模块仅读取文件开头 640 字节（按 `statToken` 缓存，零重复 I/O），
+ *    自动提取首行标题 / 模块 Docstring / 常见配置角色说明，让每个文件夹与文件一眼看懂。
+ */
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFile } = require("node:child_process");
+const {
+  HOME,
+  normalizePath,
+  isExistingFile,
+  buildSessionFileEntries,
+  removePathWithTrash,
+} = require("./types");
+const { StatCache, statToken, readFileHeadTailUtf8 } = require("./cache");
+
+const summaryCache = new StatCache(1024);
+const inodeMemory = new Map();
+const relocationScanCache = new Map();
+const RELOCATION_SCAN_TTL_MS = 1200;
+
+function _rememberInode(key, entry) {
+  if (!key || !entry) return;
+  if (inodeMemory.has(key)) inodeMemory.delete(key);
+  inodeMemory.set(key, entry);
+  if (inodeMemory.size > 2048) {
+    const oldest = inodeMemory.keys().next().value;
+    if (oldest !== undefined) inodeMemory.delete(oldest);
+  }
+}
+
+const SCAN_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".next",
+  ".nuxt",
+  ".cache",
+  ".Trash",
+  "dist",
+  "build",
+]);
+
+// 常见配置文件与标准目录的直观中文/双语用途兜底字典（当文件自身没有顶部注释或标题时直接给出大白话说明）
+// Self-explanatory purpose dictionary for common config files and standard engineering directories
+const WELL_KNOWN_FILE_SUMMARIES = new Map([
+  ["__init__.py", "Python 包初始化入口"],
+  ["pyproject.toml", "Python 项目与依赖配置"],
+  ["uv.lock", "Python 依赖版本锁定"],
+  ["requirements.txt", "Python 依赖包清单"],
+  ["setup.py", "Python 打包安装脚本"],
+  ["package.json", "Node 项目与脚本配置"],
+  ["package-lock.json", "NPM 依赖版本锁定"],
+  ["pnpm-lock.yaml", "PNPM 依赖版本锁定"],
+  ["yarn.lock", "Yarn 依赖版本锁定"],
+  ["tsconfig.json", "TypeScript 编译配置"],
+  ["jsconfig.json", "JavaScript 语言服务配置"],
+  [".gitignore", "Git 忽略文件规则"],
+  [".editorconfig", "跨编辑器代码格式规范"],
+  [".env.example", "环境变量示例模板"],
+  ["dockerfile", "Docker 容器镜像构建定义"],
+  ["docker-compose.yml", "Docker 多容器编排配置"],
+  ["makefile", "Make 自动化构建脚本"],
+  ["license", "开源许可证声明"],
+  ["agents.md", "AI Agent 工作区行为规范"],
+  ["claude.md", "Claude 项目指令与记忆规范"],
+  ["context.md", "项目领域术语与上下文约定"],
+  ["shared_memory.md", "跨模型项目统一共享记忆"],
+  ["extensions.json", "VS Code 推荐扩展清单"],
+  ["settings.json", "编辑器 / 工作区参数配置"],
+  ["launch.json", "VS Code 断点调试配置"],
+  ["tasks.json", "VS Code 自动化任务配置"],
+]);
+
+const WELL_KNOWN_DIR_SUMMARIES = new Map([
+  [".vscode", "VS Code 编辑器配置"],
+  [".github", "GitHub 工作流与模板"],
+  ["src", "核心源代码目录"],
+  ["core", "底层核心引擎模块"],
+  ["providers", "多模型适配器实现"],
+  ["services", "业务协调与面板服务"],
+  ["ui", "界面 HTML 模板构建"],
+  ["media", "前端交互脚本与样式"],
+  ["mcp", "MCP 跨模型协议服务"],
+  ["daemon", "本地实时协同守护服务"],
+  ["scripts", "自动化与工具脚本"],
+  ["test", "自动化单元测试"],
+  ["tests", "自动化测试套件"],
+  ["docs", "项目设计说明文档"],
+  ["themes", "主题配色与毛玻璃样式"],
+  ["labs", "实验代码与笔记目录"],
+  ["utils", "通用辅助工具函数"],
+  ["data", "数据集与采样加载"],
+  ["configs", "运行参数配置目录"],
+  ["templates", "标准文档与代码模板"],
+  ["concepts", "核心概念与数学推导库"],
+  ["artifacts", "会话生成产物与报告"],
+]);
+
+function resolvePathRemapStorePath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "path-remaps.json");
+}
+
+function resolveSessionExtraFilesStorePath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "session-extra-files.json");
+}
+
+let cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
+
+function readPathRemapStore(baseHome = HOME) {
+  const fp = resolvePathRemapStorePath(baseHome);
+  const sig = statToken(fp);
+  if (sig === "0") return { remaps: {} };
+  if (cachedRemapStore.filePath === fp && cachedRemapStore.sig === sig) {
+    return cachedRemapStore.data;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const remaps =
+      parsed && typeof parsed.remaps === "object" && !Array.isArray(parsed.remaps)
+        ? parsed.remaps
+        : {};
+    const data = { remaps };
+    cachedRemapStore = { filePath: fp, sig, data };
+    return data;
+  } catch {
+    return { remaps: {} };
+  }
+}
+
+function _writePathRemapStore(remaps, baseHome = HOME) {
+  const fp = resolvePathRemapStorePath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  const entries = Object.entries(remaps || {})
+    .filter(([from, rec]) => from && rec?.to && from !== rec.to)
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+    .slice(0, 1200);
+  const cleanObj = Object.fromEntries(entries);
+  const payload = JSON.stringify({ version: 1, remaps: cleanObj }, null, 2) + "\n";
+  fs.writeFileSync(fp, payload, "utf8");
+  cachedRemapStore = { filePath: fp, sig: statToken(fp), data: { remaps: cleanObj } };
+}
+
+// 记录文件或文件夹重命名/移动映射，自动合并传递链（A->B 且 B->C => A->C）及子目录前缀级联
+// Persist a file or folder rename/move rule, folding transitive chains and directory-prefix cascades
+function recordPathRemap(oldPath, newPath, baseHome = HOME) {
+  const from = normalizePath(oldPath);
+  const to = normalizePath(newPath);
+  if (!from || !to || from === to) return false;
+
+  const store = readPathRemapStore(baseHome);
+  const next = { ...store.remaps };
+  const now = Date.now();
+  const sep = path.sep;
+
+  // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
+  // Fold transitive chains where an earlier target was equal to or nested inside `from`
+  for (const [origKey, rec] of Object.entries(next)) {
+    const prevTarget = normalizePath(rec?.to || "");
+    if (!prevTarget) continue;
+    if (prevTarget === from) {
+      if (origKey === to) delete next[origKey];
+      else next[origKey] = { to, updatedAt: now };
+    } else if (prevTarget.startsWith(from + sep)) {
+      const cascaded = normalizePath(to + prevTarget.slice(from.length));
+      if (origKey === cascaded) delete next[origKey];
+      else next[origKey] = { to: cascaded, updatedAt: now };
+    }
+  }
+
+  // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
+  // Remove reverse self-loops if renamed back, then write the direct mapping
+  if (next[to]?.to === from) {
+    delete next[to];
+  }
+  next[from] = { to, updatedAt: now };
+
+  // 3. 同步更新内存中的 Inode 索引锚点
+  // Refresh in-memory inode tracking entries under the renamed prefix
+  try {
+    const st = fs.statSync(to);
+    const existing = inodeMemory.get(from);
+    const info = {
+      dev: st.dev,
+      ino: st.ino,
+      searchRoot: existing?.searchRoot || path.dirname(to),
+    };
+    _rememberInode(from, info);
+    _rememberInode(to, info);
+  } catch {}
+
+  _writePathRemapStore(next, baseHome);
+  invalidateRelocationScanCache();
+  return true;
+}
+
+// 按精确路径或最长父目录前缀解析改名映射（最多串联 4 跳，防止手工修改映射文件时遗漏多跳路径）
+function applyPathRemaps(rawPath, baseHome = HOME) {
+  let cur = normalizePath(rawPath);
+  if (!cur) return "";
+  const { remaps } = readPathRemapStore(baseHome);
+  const keys = Object.keys(remaps);
+  if (keys.length === 0) return cur;
+
+  const sep = path.sep;
+  for (let hop = 0; hop < 4; hop++) {
+    if (remaps[cur]?.to) {
+      const next = normalizePath(remaps[cur].to);
+      if (!next || next === cur) break;
+      cur = next;
+      continue;
+    }
+    let bestPrefix = "";
+    let bestTarget = "";
+    for (const k of keys) {
+      if (cur.startsWith(k + sep) && k.length > bestPrefix.length) {
+        bestPrefix = k;
+        bestTarget = remaps[k]?.to || "";
+      }
+    }
+    if (bestPrefix && bestTarget) {
+      const next = normalizePath(bestTarget + cur.slice(bestPrefix.length));
+      if (!next || next === cur) break;
+      cur = next;
+    } else {
+      break;
+    }
+  }
+  return cur;
+}
+
+function invalidateRelocationScanCache() {
+  relocationScanCache.clear();
+}
+
+function _resolveSearchRoot(rawPath, projectPath = "") {
+  const projNorm = normalizePath(projectPath);
+  if (projNorm && fs.existsSync(projNorm)) return projNorm;
+  let cur = normalizePath(path.dirname(rawPath));
+  let steps = 0;
+  while (cur && steps < 4) {
+    if (fs.existsSync(cur)) return cur;
+    const parent = normalizePath(path.dirname(cur));
+    if (!parent || parent === cur) break;
+    cur = parent;
+    steps++;
+  }
+  return "";
+}
+
+// 在限定根目录内做轻量有界扫描（深度<=5、文件数<=1800），构建 `dev:ino -> 当前路径` 索引，
+// 用于捕获用户在 macOS Finder 或终端里直接改名、拖拽移动文件到新子文件夹的操作
+// Bounded inode directory scanner so external Finder / `mv` renames & subfolder moves auto-relocate seamlessly
+function _scanRootInodes(searchRoot) {
+  const root = normalizePath(searchRoot);
+  if (!root || !fs.existsSync(root)) return new Map();
+  const now = Date.now();
+  const cached = relocationScanCache.get(root);
+  if (cached && now - cached.scannedAt < RELOCATION_SCAN_TTL_MS) {
+    return cached.byInode;
+  }
+
+  const byInode = new Map();
+  let visited = 0;
+  const walk = (dir, depth) => {
+    if (depth > 5 || visited > 1800) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (visited > 1800) break;
+      const name = ent.name;
+      if (!name || SCAN_SKIP_DIRS.has(name)) continue;
+      if (name.startsWith(".") && name !== ".vscode" && name !== ".github") continue;
+      const full = path.join(dir, name);
+      try {
+        const st = fs.statSync(full);
+        visited++;
+        if (st.ino && st.dev) {
+          byInode.set(`${st.dev}:${st.ino}`, normalizePath(full));
+        }
+        if (ent.isDirectory() && !ent.isSymbolicLink()) {
+          walk(full, depth + 1);
+        }
+      } catch {}
+    }
+  };
+
+  walk(root, 0);
+  if (relocationScanCache.has(root)) relocationScanCache.delete(root);
+  relocationScanCache.set(root, { scannedAt: now, byInode });
+  if (relocationScanCache.size > 64) {
+    const oldest = relocationScanCache.keys().next().value;
+    if (oldest !== undefined) relocationScanCache.delete(oldest);
+  }
+  return byInode;
+}
+
+// 解析会话引用的历史文件路径：先查改名映射表，若在 Finder 或终端里被直接移动则通过文件 Inode 找回新位置
+function resolveTrackedFilePath(rawPath, { projectPath = "", baseHome = HOME } = {}) {
+  const orig = normalizePath(rawPath);
+  if (!orig) return "";
+
+  const mapped = applyPathRemaps(orig, baseHome);
+  if (isExistingFile(mapped)) {
+    try {
+      const st = fs.statSync(mapped);
+      const searchRoot = _resolveSearchRoot(mapped, projectPath);
+      const info = { dev: st.dev, ino: st.ino, searchRoot };
+      _rememberInode(orig, info);
+      if (mapped !== orig) {
+        _rememberInode(mapped, info);
+      }
+    } catch {}
+    return mapped;
+  }
+
+  // 若旧路径刚在外部（例如 Finder 中改名或拖进子目录）发生变更，利用记录过的 (dev, ino) 瞬时找回新位置
+  // Relocate via cached (dev, ino) when user renames or drags a file into a new subfolder in Finder
+  const known = inodeMemory.get(mapped) || inodeMemory.get(orig);
+  if (known && known.dev && known.ino) {
+    const searchRoot = _resolveSearchRoot(mapped, projectPath) || known.searchRoot;
+    if (searchRoot) {
+      const byInode = _scanRootInodes(searchRoot);
+      const relocated = byInode.get(`${known.dev}:${known.ino}`);
+      if (relocated && isExistingFile(relocated)) {
+        recordPathRemap(orig, relocated, baseHome);
+        return relocated;
+      }
+    }
+  }
+
+  return "";
+}
+
+/* ---- 会话内手动附加/拖入与拖出脱离的文件及目录台账 / Per-session attached & detached files/folders ledger ---- */
+
+function readSessionExtraFilesMap(baseHome = HOME) {
+  const fp = resolveSessionExtraFilesStorePath(baseHome);
+  if (!fs.existsSync(fp)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function _writeSessionExtraFilesMap(map, baseHome = HOME) {
+  const fp = resolveSessionExtraFilesStorePath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  fs.writeFileSync(fp, JSON.stringify(map, null, 2) + "\n", "utf8");
+}
+
+function _collectFilesUnderDir(dirPath, maxCount = 64) {
+  const out = [];
+  const walk = (cur, depth) => {
+    if (depth > 5 || out.length >= maxCount) return;
+    let ents = [];
+    try {
+      ents = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of ents) {
+      if (out.length >= maxCount) break;
+      if (!ent.name || SCAN_SKIP_DIRS.has(ent.name)) continue;
+      if (ent.name.startsWith(".") && ent.name !== ".vscode" && ent.name !== ".github") continue;
+      const full = normalizePath(path.join(cur, ent.name));
+      if (ent.isDirectory() && !ent.isSymbolicLink()) {
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        out.push(full);
+      }
+    }
+  };
+  walk(dirPath, 0);
+  return out;
+}
+
+// 向指定会话挂载单个文件或整个文件夹（若为空文件夹也保留目录节点，确保拖入空目录同样立即可见）
+// Attach a file or entire folder (including empty folders) to a session's tracked file tree, clearing any prior detach exclusion.
+function recordSessionExtraFile(sessionKey, targetPath, baseHome = HOME) {
+  const key = String(sessionKey || "").trim();
+  const norm = normalizePath(targetPath);
+  if (!key || !norm) return;
+
+  const map = readSessionExtraFilesMap(baseHome);
+  const prev = Array.isArray(map[key]) ? [...map[key]] : [];
+  const hiddenMap =
+    map.__hidden && typeof map.__hidden === "object" && !Array.isArray(map.__hidden)
+      ? { ...map.__hidden }
+      : {};
+  const prevHidden = Array.isArray(hiddenMap[key]) ? hiddenMap[key] : [];
+
+  const toAdd = [];
+  try {
+    if (fs.existsSync(norm) && fs.statSync(norm).isDirectory()) {
+      const innerFiles = _collectFilesUnderDir(norm, 64);
+      if (innerFiles.length > 0) toAdd.push(...innerFiles);
+      else toAdd.push(norm); // 空目录直接记录目录路径本身 / Keep empty folder path itself so it renders immediately
+    } else {
+      toAdd.push(norm);
+    }
+  } catch {
+    toAdd.push(norm);
+  }
+
+  for (const item of toAdd) {
+    if (!prev.includes(item)) prev.push(item);
+  }
+  map[key] = prev.slice(-120);
+
+  if (prevHidden.length > 0) {
+    const sep = path.sep;
+    hiddenMap[key] = prevHidden.filter(
+      (h) => h !== norm && !h.startsWith(norm + sep) && !norm.startsWith(h + sep)
+    );
+    map.__hidden = hiddenMap;
+  }
+  _writeSessionExtraFilesMap(map, baseHome);
+}
+
+// 将文件或文件夹从指定会话列表中拖出脱离（不删除磁盘原文件，同时记录排除规则使历史 JSONL 引用也可干净移出）
+// Detach a file or folder from a session's file tree without deleting it on disk (works for both manually added and log-derived paths).
+function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
+  const key = String(sessionKey || "").trim();
+  const norm = normalizePath(targetPath);
+  if (!key || !norm) return { ok: false, error: "Missing sessionKey or targetPath" };
+
+  const sep = path.sep;
+  const map = readSessionExtraFilesMap(baseHome);
+  const prev = Array.isArray(map[key]) ? map[key] : [];
+  map[key] = prev.filter((p) => {
+    const resolved = applyPathRemaps(p, baseHome);
+    return (
+      p !== norm &&
+      !p.startsWith(norm + sep) &&
+      resolved !== norm &&
+      !resolved.startsWith(norm + sep)
+    );
+  });
+
+  const hiddenMap =
+    map.__hidden && typeof map.__hidden === "object" && !Array.isArray(map.__hidden)
+      ? { ...map.__hidden }
+      : {};
+  const prevHidden = Array.isArray(hiddenMap[key]) ? [...hiddenMap[key]] : [];
+  if (!prevHidden.includes(norm)) prevHidden.push(norm);
+  hiddenMap[key] = prevHidden.slice(-120);
+  map.__hidden = hiddenMap;
+  _writeSessionExtraFilesMap(map, baseHome);
+  return { ok: true, sessionKey: key, detachedPath: norm };
+}
+
+function getSessionExtraFiles(sessionKey, { projectPath = "", baseHome = HOME } = {}) {
+  const key = String(sessionKey || "").trim();
+  if (!key) return [];
+  const map = readSessionExtraFilesMap(baseHome);
+  const rawList = Array.isArray(map[key]) ? map[key] : [];
+  const resolved = [];
+  for (const p of rawList) {
+    const hitFile = resolveTrackedFilePath(p, { projectPath, baseHome });
+    if (hitFile) {
+      resolved.push(hitFile);
+      continue;
+    }
+    const mappedDir = applyPathRemaps(p, baseHome);
+    try {
+      if (mappedDir && fs.existsSync(mappedDir) && fs.statSync(mappedDir).isDirectory()) {
+        const inner = _collectFilesUnderDir(mappedDir, 64);
+        if (inner.length > 0) resolved.push(...inner);
+        else resolved.push(mappedDir);
+      }
+    } catch {}
+  }
+  return resolved;
+}
+
+function _getSessionDetachedSet(sessionKey, baseHome = HOME) {
+  const key = String(sessionKey || "").trim();
+  if (!key) return [];
+  const map = readSessionExtraFilesMap(baseHome);
+  const raw = Array.isArray(map.__hidden?.[key]) ? map.__hidden[key] : [];
+  return raw.map((p) => applyPathRemaps(p, baseHome)).filter(Boolean);
+}
+
+// 供三大适配器共用的重映射缓存签名与会话文件列表收口函数，消除三处重复遍历模板
+// Shared remap signature & tracked session-file finalizer across Antigravity, Codex, and Claude providers
+function sessionFilesRemapSig(baseHome = HOME) {
+  return `${statToken(resolvePathRemapStorePath(baseHome))}|${statToken(
+    resolveSessionExtraFilesStorePath(baseHome)
+  )}`;
+}
+
+function finalizeSessionFiles({
+  sessionKey,
+  rawEdited = [],
+  rawRead = [],
+  fixedEdited = [],
+  projectPath = "",
+  baseHome = HOME,
+} = {}) {
+  const edited = new Set(fixedEdited);
+  const readSet = new Set();
+  for (const p of rawEdited) {
+    const hit = resolveTrackedFilePath(p, { projectPath, baseHome });
+    if (hit) edited.add(hit);
+  }
+  for (const p of rawRead) {
+    const hit = resolveTrackedFilePath(p, { projectPath, baseHome });
+    if (hit) readSet.add(hit);
+  }
+
+  const extraDirs = [];
+  if (sessionKey) {
+    const hadEditedBeforeExtra = edited.size > 0;
+    for (const extra of getSessionExtraFiles(sessionKey, { projectPath, baseHome })) {
+      try {
+        if (fs.existsSync(extra) && fs.statSync(extra).isDirectory()) {
+          extraDirs.push(extra);
+          continue;
+        }
+      } catch {}
+      if (!hadEditedBeforeExtra && readSet.size > 0) {
+        readSet.add(extra);
+      } else {
+        edited.add(extra);
+      }
+    }
+  }
+
+  const detached = sessionKey ? _getSessionDetachedSet(sessionKey, baseHome) : [];
+  const sep = path.sep;
+  const isDetached = (p) =>
+    detached.some((d) => p === d || p.startsWith(d + sep));
+
+  if (detached.length > 0) {
+    for (const p of Array.from(edited)) if (isDetached(p)) edited.delete(p);
+    for (const p of Array.from(readSet)) if (isDetached(p)) readSet.delete(p);
+  }
+
+  const entries = buildSessionFileEntries(edited, readSet, projectPath);
+  for (const dirPath of extraDirs) {
+    if (isDetached(dirPath)) continue;
+    const base = normalizePath(projectPath);
+    const relGroup =
+      base && dirPath.startsWith(base + sep)
+        ? path.relative(base, dirPath).replace(/\\/g, "/")
+        : path.basename(dirPath);
+    entries.push({
+      name: path.basename(dirPath),
+      path: dirPath,
+      ext: "",
+      isDir: true,
+      kind: "edited",
+      group: relGroup,
+    });
+  }
+  return entries;
+}
+
+/* ---- 640 字节极速语义摘要提取器（让每个文件与文件夹一眼看懂） / Fast 640-byte semantic purpose extractor ---- */
+
+function _cleanSummaryLine(raw, fileBaseName = "") {
+  let s = String(raw || "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/^#+\s*/, "")
+    .replace(/^\*\s+/, "")
+    .replace(/^\/\/+\s*/, "")
+    .replace(/`+/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    // 去掉标题前装饰性 Emoji，保留清爽中英文核心语义
+    // Strip leading decorative emojis to keep sidebar tags clean and high-signal
+    .replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\s·—\-:：]+/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!s) return "";
+  // 过滤无实质语义的样板行 / Skip non-descriptive boilerplate lines
+  if (
+    /^(?:use strict|set -[euo]|coding[:=]|-\*-|eslint|prettier|@ts-|copyright|spdx-license)/i.test(s)
+  ) {
+    return "";
+  }
+  // 若摘要仅仅重复了文件名本身，则不冗余展示 / Avoid repeating the exact filename
+  const stem = fileBaseName.replace(/\.[^.]+$/, "").toLowerCase();
+  if (s.toLowerCase() === fileBaseName.toLowerCase() || s.toLowerCase() === stem) {
+    return "";
+  }
+  // 截断冗余的副标题后缀，保持侧边栏单行清爽精炼（最多 34 字符）
+  // Keep concise (<= 34 chars) so sidebar rows stay crisp at a single glance
+  s = s.replace(/\s*[（(][^）)]{14,}[）)]\s*$/, "").trim();
+  if (s.length > 34) {
+    s = `${s.slice(0, 33).trim()}…`;
+  }
+  return s;
+}
+
+function _readHeadUtf8(filePath, maxBytes = 680) {
+  const slice = readFileHeadTailUtf8(filePath, maxBytes, 0);
+  if (!slice || !slice.head || slice.head.includes("\0")) return "";
+  return slice.head;
+}
+
+function _extractSummaryFromFileContent(filePath, baseName, ext) {
+  const head = _readHeadUtf8(filePath, 720);
+  if (!head) return "";
+
+  if (baseName.toLowerCase() === "package.json") {
+    try {
+      const full = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (typeof full?.description === "string" && full.description.trim()) {
+        return _cleanSummaryLine(full.description, baseName);
+      }
+    } catch {}
+  }
+
+  const lines = head
+    .replace(/^\uFEFF/, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .split(/\r?\n/);
+
+  // 1. Markdown：优先取首个一级/二级标题，其次取首段说明文字
+  // Markdown: prefer first `#` heading, else first descriptive bullet/sentence
+  if (ext === "md" || ext === "mdx") {
+    for (const raw of lines) {
+      const t = raw.trim();
+      if (!t || t === "---") continue;
+      if (t.startsWith("#")) {
+        const cleaned = _cleanSummaryLine(t, baseName);
+        if (cleaned) return cleaned;
+      }
+    }
+    for (const raw of lines.slice(0, 8)) {
+      const t = raw.trim();
+      if (!t || t.startsWith("---") || t.startsWith(">") || t.startsWith("|")) continue;
+      const cleaned = _cleanSummaryLine(t, baseName);
+      if (cleaned) return cleaned;
+    }
+    return "";
+  }
+
+  // 2. Python：支持顶部 `"""..."""` / `'''...'''` 模块 docstring 或顶部 `#` 注释
+  // Python: extract module docstring (`"""..."""`) or top `#` comment
+  if (ext === "py") {
+    let inDoc = "";
+    for (const raw of lines.slice(0, 14)) {
+      const t = raw.trim();
+      if (!t || t.startsWith("#!")) continue;
+      if (!inDoc && (t.startsWith('"""') || t.startsWith("'''"))) {
+        const delim = t.slice(0, 3);
+        const rest = t.slice(3).replace(new RegExp(`${delim}\\s*$`), "").trim();
+        if (rest) {
+          const cleaned = _cleanSummaryLine(rest, baseName);
+          if (cleaned) return cleaned;
+        }
+        if (!t.slice(3).includes(delim)) inDoc = delim;
+        continue;
+      }
+      if (inDoc) {
+        if (t.includes(inDoc)) {
+          const before = t.split(inDoc)[0].trim();
+          const cleaned = _cleanSummaryLine(before, baseName);
+          if (cleaned) return cleaned;
+          break;
+        }
+        const cleaned = _cleanSummaryLine(t, baseName);
+        if (cleaned) return cleaned;
+        continue;
+      }
+      if (t.startsWith("#")) {
+        const cleaned = _cleanSummaryLine(t.replace(/^#+\s*/, ""), baseName);
+        if (cleaned) return cleaned;
+        continue;
+      }
+      break;
+    }
+    return "";
+  }
+
+  // 3. Shell / TOML / YAML：取顶部首行 `#` 业务说明注释
+  // Shell / YAML / TOML: extract top `#` descriptive comment
+  if (["sh", "bash", "zsh", "command", "yml", "yaml", "toml"].includes(ext)) {
+    for (const raw of lines.slice(0, 10)) {
+      const t = raw.trim();
+      if (!t || t.startsWith("#!")) continue;
+      if (t.startsWith("#")) {
+        const cleaned = _cleanSummaryLine(t.replace(/^#+\s*/, ""), baseName);
+        if (cleaned) return cleaned;
+        continue;
+      }
+      break;
+    }
+    return "";
+  }
+
+  // 4. JS / TS / CSS / C / Go / Rust / Lean：支持顶部 `/** ... */` 块注释或 `//` / `--` 单行注释
+  // JS / TS / CSS / Systems languages: extract top JSDoc block or line comment
+  if (
+    ["js", "cjs", "mjs", "ts", "tsx", "jsx", "css", "scss", "go", "rs", "c", "cpp", "h", "hpp", "java", "lean"].includes(
+      ext
+    )
+  ) {
+    let inBlock = false;
+    for (const raw of lines.slice(0, 14)) {
+      const t = raw.trim();
+      if (!t || t.startsWith("#!")) continue;
+      if (!inBlock && (t.startsWith("/*") || t.startsWith("/-"))) {
+        inBlock = true;
+        const inline = t
+          .replace(/^\/\*+\s*/, "")
+          .replace(/^\/-\s*/, "")
+          .replace(/\*+\/\s*$/, "")
+          .replace(/-\/\s*$/, "")
+          .trim();
+        if (inline) {
+          const cleaned = _cleanSummaryLine(inline, baseName);
+          if (cleaned) return cleaned;
+        }
+        if (t.endsWith("*/") || t.endsWith("-/")) inBlock = false;
+        continue;
+      }
+      if (inBlock) {
+        if (t.endsWith("*/") || t.endsWith("-/")) {
+          const before = t.replace(/\*+\/\s*$/, "").replace(/-\/\s*$/, "").replace(/^\*\s*/, "").trim();
+          const cleaned = _cleanSummaryLine(before, baseName);
+          if (cleaned) return cleaned;
+          break;
+        }
+        const cleaned = _cleanSummaryLine(t.replace(/^\*\s*/, ""), baseName);
+        if (cleaned) return cleaned;
+        continue;
+      }
+      if (t.startsWith("//") || (ext === "lean" && t.startsWith("--"))) {
+        const cleaned = _cleanSummaryLine(t.replace(/^(?:\/\/+|--+)\s*/, ""), baseName);
+        if (cleaned) return cleaned;
+        continue;
+      }
+      break;
+    }
+    return "";
+  }
+
+  // 5. HTML：提取 <title> 标签内容
+  // HTML: extract `<title>` text
+  if (ext === "html" || ext === "htm") {
+    const m = head.match(/<title[^>]*>([^<]+)<\/title>/i);
+    if (m && m[1]) return _cleanSummaryLine(m[1], baseName);
+  }
+
+  return "";
+}
+
+// 为任意文件或文件夹生成一眼即懂的用途摘要（结果按 statToken 缓存，毫秒级零负担）
+// Extract a concise human-readable purpose summary for any file or directory (memoized by statToken)
+function extractEntrySummary(targetPath, isDir = false) {
+  const norm = normalizePath(targetPath);
+  if (!norm) return "";
+  const baseName = path.basename(norm);
+  const lowBase = baseName.toLowerCase();
+
+  if (isDir) {
+    const readmePath = path.join(norm, "README.md");
+    const initPyPath = path.join(norm, "__init__.py");
+    const indexJsPath = path.join(norm, "index.js");
+    const sig = `${statToken(norm)}|${statToken(readmePath)}|${statToken(initPyPath)}|${statToken(indexJsPath)}`;
+    const hit = summaryCache.get(`dir:${norm}`, sig);
+    if (hit !== undefined) return hit;
+
+    let sum = "";
+    if (fs.existsSync(initPyPath)) {
+      sum = _extractSummaryFromFileContent(initPyPath, baseName, "py");
+    }
+    if (!sum && fs.existsSync(readmePath)) {
+      sum = _extractSummaryFromFileContent(readmePath, baseName, "md");
+    }
+    if (!sum && fs.existsSync(indexJsPath)) {
+      sum = _extractSummaryFromFileContent(indexJsPath, baseName, "js");
+    }
+    if (!sum && WELL_KNOWN_DIR_SUMMARIES.has(lowBase)) {
+      sum = WELL_KNOWN_DIR_SUMMARIES.get(lowBase) || "";
+    }
+    return summaryCache.set(`dir:${norm}`, sig, sum);
+  }
+
+  const sig = statToken(norm);
+  if (sig === "0") return WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
+  const hit = summaryCache.get(`file:${norm}`, sig);
+  if (hit !== undefined) return hit;
+
+  const ext = path.extname(baseName).replace(/^\./, "").toLowerCase();
+  let sum = _extractSummaryFromFileContent(norm, baseName, ext);
+  if (!sum && WELL_KNOWN_FILE_SUMMARIES.has(lowBase)) {
+    sum = WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
+  }
+  return summaryCache.set(`file:${norm}`, sig, sum);
+}
+
+// 为目录列表项批量补齐 `summary` 字段
+// Decorate directory entries from `listDirectoryEntries` with human-readable `summary` strings
+function decorateEntriesWithSummaries(entries = []) {
+  if (!Array.isArray(entries) || entries.length === 0) return entries;
+  return entries.map((e) => ({
+    ...e,
+    summary: e.summary !== undefined ? e.summary : extractEntrySummary(e.path, Boolean(e.isDir)),
+  }));
+}
+
+/* ---- 会话代码与材料的真实磁盘 1:1 同构嵌套目录树构建器 / 1:1 Disk-Isomorphic folder -> subfolder -> file tree builder ---- */
+
+// 判断某目录是否为过于宽泛的系统/用户顶层目录（如 $HOME、~/Desktop、~/Documents、/tmp），此类目录不做整盘扫描以保性能与信噪比
+// Guard against broad system/user bucket roots ($HOME, ~/Desktop, ~/Documents, /tmp) when performing live disk tree scans
+function isBroadUserDirectory(dirPath, baseHome = HOME) {
+  const norm = normalizePath(dirPath);
+  if (!norm || norm === "/" || /^[A-Za-z]:$/.test(norm)) return true;
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const eq = (a, b) => (isCI ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const homeNorm = normalizePath(baseHome || HOME);
+  const tmpNorm = normalizePath(os.tmpdir());
+  for (const sys of ["/", "/Users", "/home", "/tmp", "/var", "/var/tmp", homeNorm, tmpNorm]) {
+    if (sys && eq(norm, sys)) return true;
+  }
+  for (const sub of [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Projects",
+    "Library",
+    "Applications",
+    ".vscode",
+    ".gemini",
+    ".codex",
+    ".claude",
+    ".multi-harness-hub",
+  ]) {
+    if (eq(norm, normalizePath(path.join(homeNorm, sub)))) return true;
+  }
+  return false;
+}
+
+// 扫描具体工程根目录下的真实子目录与文件（限制深度<=5、数量<=220），让侧栏文件树与本地磁盘目录保持一致
+function _scanConcreteDiskTree(rootNorm, maxItems = 220, maxDepth = 5) {
+  const dirs = [];
+  const files = [];
+  let count = 0;
+
+  const walk = (curDir, depth) => {
+    if (depth > maxDepth || count >= maxItems) return;
+    let ents = [];
+    try {
+      ents = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of ents) {
+      if (count >= maxItems) break;
+      const name = ent.name;
+      if (!name || name === ".DS_Store" || SCAN_SKIP_DIRS.has(name)) continue;
+      if (name.endsWith(".pyc") || name.endsWith(".egg-info")) continue;
+      if (name.startsWith(".") && name !== ".vscode" && name !== ".github") continue;
+
+      const full = normalizePath(path.join(curDir, name));
+      if (ent.isDirectory() && !ent.isSymbolicLink()) {
+        count++;
+        dirs.push(full);
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        count++;
+        files.push(full);
+      }
+    }
+  };
+
+  walk(rootNorm, 0);
+  return { dirs, files, truncated: count >= maxItems };
+}
+
+// 把会话涉及的目录与文件还原为 100% 忠于本地磁盘真实父子从属关系的嵌套目录树：
+// 1. 若 `filesRootPath` 是具体的本地项目/专题目录（非 $HOME / ~/Documents 等宽泛顶层目录），实时合并该目录磁盘上的真实子目录（含空文件夹）与文件；
+// 2. 所有节点父子层级严格按磁盘真实相对路径构造，彻底消除旧日志残影与扁平伪分组造成的“侧栏与磁盘不一致”。
+// Build a recursive hierarchical folder/subfolder/file tree 100% isomorphic to actual local disk parent-child containment.
+function buildSessionFileHierarchy(files = [], filesRootPath = "") {
+  const list = Array.isArray(files) ? files : [];
+  const rootNorm = applyPathRemaps(filesRootPath) || normalizePath(filesRootPath);
+  const sep = path.sep;
+
+  const makeNode = (name, dirPath, relKey) => ({
+    name,
+    path: dirPath,
+    relKey,
+    isDir: true,
+    isExternalGroup: !dirPath,
+    defaultCollapsed: name.startsWith(".") && name !== ".",
+    summary: dirPath
+      ? extractEntrySummary(dirPath, true)
+      : WELL_KNOWN_DIR_SUMMARIES.get(name.toLowerCase()) || "",
+    fileCount: 0,
+    dirtyCount: 0,
+    dirMap: new Map(),
+    dirs: [],
+    files: [],
+  });
+
+  const root = makeNode(rootNorm ? path.basename(rootNorm) : "", rootNorm, "");
+
+  const ensureDirChainUnderRoot = (absDirPath) => {
+    const rel = path.relative(rootNorm, absDirPath);
+    if (!rel || rel === "." || rel.startsWith("..")) return root;
+    const segs = rel.split(/[\\/]/).filter(Boolean);
+    let cur = root;
+    let curDiskPath = rootNorm;
+    let relAcc = "";
+    for (const seg of segs) {
+      relAcc = relAcc ? `${relAcc}/${seg}` : seg;
+      curDiskPath = normalizePath(path.join(curDiskPath, seg));
+      if (!cur.dirMap.has(curDiskPath)) {
+        cur.dirMap.set(curDiskPath, makeNode(seg, curDiskPath, relAcc));
+      }
+      cur = cur.dirMap.get(curDiskPath);
+    }
+    return cur;
+  };
+
+  // 先建立会话已有文件的元数据索引（保留 Git M/A/U 状态与 edited/read 标记）
+  // Index session file metadata (Git status, repoRoot, edited/read kind) by normalized disk path
+  const byPath = new Map();
+  for (const rawFile of list) {
+    const fullPath = normalizePath(rawFile?.path);
+    if (!fullPath) continue;
+    if (!rawFile.isDir && !fs.existsSync(fullPath)) continue;
+    byPath.set(fullPath, rawFile);
+  }
+
+  // 当 rootNorm 是真实存在的具体工程/专题文件夹（且不是空会话）时，合并磁盘真实子文件夹（包括空目录）与同目录文件
+  // Merge live on-disk subfolders (including empty folders) & files when `rootNorm` is a concrete project directory
+  const canMirrorConcreteRoot =
+    Boolean(rootNorm) &&
+    byPath.size > 0 &&
+    !isBroadUserDirectory(rootNorm) &&
+    fs.existsSync(rootNorm) &&
+    (() => {
+      try {
+        return fs.statSync(rootNorm).isDirectory();
+      } catch {
+        return false;
+      }
+    })();
+
+  if (canMirrorConcreteRoot) {
+    const disk = _scanConcreteDiskTree(rootNorm, 220, 5);
+    for (const dirFull of disk.dirs) {
+      ensureDirChainUnderRoot(dirFull);
+    }
+    if (!disk.truncated) {
+      for (const fileFull of disk.files) {
+        if (!byPath.has(fileFull)) {
+          const baseName = path.basename(fileFull);
+          byPath.set(fileFull, {
+            name: baseName,
+            path: fileFull,
+            ext: path.extname(baseName).replace(/^\./, "").toLowerCase(),
+            kind: "disk",
+            group: path.relative(rootNorm, path.dirname(fileFull)).replace(/\\/g, "/") || "",
+          });
+        }
+      }
+    }
+  }
+
+  for (const [fullPath, rawFile] of byPath.entries()) {
+    if (rawFile.isDir) {
+      if (!fs.existsSync(fullPath)) continue;
+      if (rootNorm && (fullPath === rootNorm || fullPath.startsWith(rootNorm + sep))) {
+        ensureDirChainUnderRoot(fullPath);
+      } else {
+        const seg = path.basename(fullPath);
+        if (!root.dirMap.has(fullPath)) {
+          root.dirMap.set(fullPath, makeNode(seg, fullPath, seg));
+        }
+      }
+      continue;
+    }
+
+    const enrichedFile = {
+      ...rawFile,
+      name: path.basename(fullPath) || rawFile.name,
+      path: fullPath,
+      summary:
+        rawFile.summary !== undefined ? rawFile.summary : extractEntrySummary(fullPath, false),
+    };
+
+    if (rootNorm && fullPath.startsWith(rootNorm + sep)) {
+      const parentDir = normalizePath(path.dirname(fullPath));
+      const targetNode = parentDir === rootNorm ? root : ensureDirChainUnderRoot(parentDir);
+      targetNode.files.push(enrichedFile);
+      continue;
+    }
+
+    // 当 rootNorm 是具体本地工程目录时，严格保持与该物理目录 1:1 一致，不把历史对话顺手读过的系统外部目录（如 ~/Library/User、~/.gemini）伪装成该项目的同级子文件夹
+    // When `rootNorm` is a concrete project directory on disk, keep its folder tree 100% 1:1 with `rootNorm` on disk instead of mixing external system folders as fake sibling subdirs
+    if (canMirrorConcreteRoot) {
+      continue;
+    }
+
+    const fileDir = normalizePath(path.dirname(fullPath));
+    if (/\/\.gemini\/antigravity\/brain\/[^/]+$/.test(fileDir.replace(/\\/g, "/"))) {
+      const artKey = "grp:Artifacts";
+      if (!root.dirMap.has(artKey)) {
+        root.dirMap.set(artKey, makeNode("Artifacts", fileDir, "Artifacts"));
+      }
+      root.dirMap.get(artKey).files.push(enrichedFile);
+    } else {
+      const dirLabel = path.basename(fileDir) || fileDir;
+      const extKey = fileDir || `grp:${dirLabel}`;
+      if (!root.dirMap.has(extKey)) {
+        root.dirMap.set(extKey, makeNode(dirLabel, fileDir, dirLabel));
+      }
+      root.dirMap.get(extKey).files.push(enrichedFile);
+    }
+  }
+
+  const cmp = (a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  const finalize = (node) => {
+    node.dirs = Array.from(node.dirMap.values()).sort(cmp);
+    delete node.dirMap;
+    node.files.sort(cmp);
+    let totalFiles = node.files.length;
+    let totalDirty = node.files.filter((f) => Boolean(f.gitStatus)).length;
+    for (const child of node.dirs) {
+      finalize(child);
+      totalFiles += child.fileCount;
+      totalDirty += child.dirtyCount;
+    }
+    node.fileCount = totalFiles;
+    node.dirtyCount = totalDirty;
+    return node;
+  };
+
+  return finalize(root);
+}
+
+/* ---- 跨平台磁盘读写操作（重命名 / 新建文件或文件夹 / 移入废纸篓 / 在 Finder 中显示） ---- */
+
+// 获取跨平台系统文件管理器菜单文案（macOS 显示 "Reveal in Finder"，Windows/Linux 显示 "Reveal in File Explorer"）
+// Cross-platform OS file manager reveal label
+function getRevealInOsLabel(platform = process.platform) {
+  if (platform === "darwin") return "Reveal in Finder";
+  if (platform === "win32") return "Reveal in File Explorer";
+  return "Reveal in File Manager";
+}
+
+// 在 macOS Finder / Windows Explorer 中高亮定位指定文件或文件夹
+// Reveal and highlight a file or folder in macOS Finder / OS file manager
+async function revealInFinder(vscodeApi, targetPath) {
+  const norm = normalizePath(targetPath);
+  if (!norm || !fs.existsSync(norm)) {
+    return { ok: false, error: `Path does not exist on disk: ${targetPath || ""}` };
+  }
+
+  if (vscodeApi?.commands?.executeCommand && vscodeApi?.Uri?.file) {
+    try {
+      await vscodeApi.commands.executeCommand("revealFileInOS", vscodeApi.Uri.file(norm));
+      return { ok: true, path: norm, via: "vscode" };
+    } catch {}
+  }
+
+  if (process.platform === "darwin") {
+    return new Promise((resolve) => {
+      execFile("/usr/bin/open", ["-R", norm], (err) => {
+        resolve(err ? { ok: false, error: err.message } : { ok: true, path: norm, via: "open-R" });
+      });
+    });
+  }
+  return { ok: false, error: "Unable to reveal path in OS file manager" };
+}
+
+// 真实重命名（或相对路径移动嵌套）磁盘上的文件或文件夹，并立即写入重映射台账同步所有会话视图
+// Rename (or relatively re-nest) a file or directory on disk and immediately update path-remap ledger
+async function renameFileSystemEntry(vscodeApi, { oldPath, newName, baseHome = HOME } = {}) {
+  const src = normalizePath(oldPath);
+  if (!src || !fs.existsSync(src)) {
+    return { ok: false, error: "Target file or folder no longer exists on disk" };
+  }
+
+  const trimmed = String(newName || "").trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") {
+    return { ok: false, error: "New name cannot be empty" };
+  }
+  if (trimmed.includes("\0")) {
+    return { ok: false, error: "Invalid character in file name" };
+  }
+
+  // 支持直接改名（如 `bar.py`）以及带相对子目录的移动改名（如 `subfolder/bar.py` 或 `../bar.py`）以调整从属嵌套关系
+  // Support both in-place rename (`bar.py`) and relative subfolder re-nesting (`sub/bar.py` or `../bar.py`)
+  const parentDir = path.dirname(src);
+  const dest = path.isAbsolute(trimmed)
+    ? normalizePath(trimmed)
+    : normalizePath(path.resolve(parentDir, trimmed));
+
+  if (!dest || dest === src) {
+    return { ok: true, oldPath: src, newPath: src, unchanged: true };
+  }
+  // 禁止把父目录移动进它自己的子目录导致死循环 / Prevent moving a folder into its own descendant
+  if (dest.startsWith(src + path.sep)) {
+    return { ok: false, error: "Cannot move a folder inside itself" };
+  }
+
+  const isCaseOnlyRename =
+    (process.platform === "darwin" || process.platform === "win32") &&
+    src.toLowerCase() === dest.toLowerCase();
+
+  if (!isCaseOnlyRename && fs.existsSync(dest)) {
+    return { ok: false, error: `"${path.basename(dest)}" already exists at target location` };
+  }
+
+  const destParent = path.dirname(dest);
+  fs.mkdirSync(destParent, { recursive: true });
+
+  try {
+    if (vscodeApi?.workspace?.fs?.rename && vscodeApi?.Uri?.file && !isCaseOnlyRename) {
+      await vscodeApi.workspace.fs.rename(vscodeApi.Uri.file(src), vscodeApi.Uri.file(dest), {
+        overwrite: false,
+      });
+    } else {
+      fs.renameSync(src, dest);
+    }
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+
+  recordPathRemap(src, dest, baseHome);
+  return {
+    ok: true,
+    oldPath: src,
+    newPath: dest,
+    newName: path.basename(dest),
+  };
+}
+
+// 在指定文件夹内实时新建文件或子文件夹（若关联某条会话则同步挂入该会话文件树）
+// Create a new file or subfolder inside `parentDir` on disk
+async function createFileSystemEntry(
+  vscodeApi,
+  { parentDir, name, isDir = false, sessionKey = "", initialContent = "", baseHome = HOME } = {}
+) {
+  const dir = normalizePath(parentDir);
+  if (!dir || !fs.existsSync(dir)) {
+    return { ok: false, error: "Parent directory does not exist on disk" };
+  }
+  const clean = String(name || "").trim();
+  if (
+    !clean ||
+    clean === "." ||
+    clean === ".." ||
+    path.isAbsolute(clean) ||
+    clean.split(/[\\/]+/).some((seg) => seg === "..")
+  ) {
+    return { ok: false, error: "Invalid entry name" };
+  }
+  const target = normalizePath(path.resolve(dir, clean));
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const cmpDir = (isCI ? dir.toLowerCase() : dir).replace(/[\\/]+$/, "");
+  const cmpTarget = isCI ? target.toLowerCase() : target;
+  if (!cmpTarget.startsWith(cmpDir + path.sep)) {
+    return { ok: false, error: "Entry path cannot escape parent directory" };
+  }
+  if (fs.existsSync(target)) {
+    return { ok: false, error: `"${path.basename(target)}" already exists` };
+  }
+
+  try {
+    if (isDir) {
+      if (vscodeApi?.workspace?.fs?.createDirectory && vscodeApi?.Uri?.file) {
+        await vscodeApi.workspace.fs.createDirectory(vscodeApi.Uri.file(target));
+      } else {
+        fs.mkdirSync(target, { recursive: true });
+      }
+      if (sessionKey) {
+        recordSessionExtraFile(sessionKey, target, baseHome);
+      }
+    } else {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const buf = Buffer.from(String(initialContent || ""), "utf8");
+      if (vscodeApi?.workspace?.fs?.writeFile && vscodeApi?.Uri?.file) {
+        await vscodeApi.workspace.fs.writeFile(vscodeApi.Uri.file(target), buf);
+      } else {
+        fs.writeFileSync(target, buf);
+      }
+      if (sessionKey) {
+        recordSessionExtraFile(sessionKey, target, baseHome);
+      }
+    }
+    invalidateRelocationScanCache();
+    return { ok: true, path: target, isDir: Boolean(isDir) };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+// 安全删除文件或文件夹（默认优先移入系统废纸篓 Trash，零误删风险）
+// Safely delete a file or folder (moves to OS Trash when supported)
+async function deleteFileSystemEntry(vscodeApi, { targetPath } = {}) {
+  const norm = normalizePath(targetPath);
+  if (!norm || !fs.existsSync(norm)) {
+    return { ok: false, error: "Target path no longer exists on disk" };
+  }
+  if (isBroadUserDirectory(norm)) {
+    return { ok: false, error: "Refusing to delete broad system or user root directory" };
+  }
+  try {
+    await removePathWithTrash(vscodeApi, norm);
+    invalidateRelocationScanCache();
+    return { ok: true, path: norm };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+function _allocateUniqueDestPath(targetDir, baseName, isDir = false) {
+  let candidate = path.join(targetDir, baseName);
+  if (!fs.existsSync(candidate)) return normalizePath(candidate);
+
+  const ext = isDir ? "" : path.extname(baseName);
+  const stem = ext ? baseName.slice(0, -ext.length) : baseName;
+  for (let i = 1; i <= 99; i++) {
+    candidate = path.join(targetDir, `${stem} (${i})${ext}`);
+    if (!fs.existsSync(candidate)) return normalizePath(candidate);
+  }
+  return normalizePath(path.join(targetDir, `${stem}-${Date.now()}${ext}`));
+}
+
+// 批量拖拽处理引擎（统一覆盖「外部文件/文件夹拖入添加」「内部子目录移入/拖出到上级或根目录」「Alt 按住复制」「挂载到会话」）：
+// - mode = "linkSessionOnly": 不移动磁盘文件，直接将已有文件/文件夹关联挂载进目标会话树；
+// - mode = "move": 磁盘移动文件或整个目录（同级移动 / 拖出子目录到父目录），并自动写入 recordPathRemap 保持历史对话引用不丢；
+// - mode = "copy": 递归复制外部文件或整个目录进目标文件夹（重名自动加 ` (1)` 后缀绝不误覆盖）；
+// - mode = "auto": 侧边栏内部拖拽默认 move，从项目外部（如桌面/Finder）拖入默认安全 copy 导入。
+// Unified batch drag-and-drop engine handling external file/folder import, internal subfolder move-in / drag-out, Alt-copy, and session attach.
+async function transferFileSystemEntries(
+  vscodeApi,
+  {
+    sourcePaths = [],
+    targetDir = "",
+    targetProjectRoot = "",
+    targetSessionKey = "",
+    mode = "auto", // "auto" | "move" | "copy" | "linkSessionOnly"
+    sourceOrigin = "external", // "internal" | "external"
+    baseHome = HOME,
+  } = {}
+) {
+  const cleanSources = Array.from(
+    new Set((sourcePaths || []).map((p) => normalizePath(p)).filter(Boolean))
+  );
+  if (cleanSources.length === 0) {
+    return { ok: false, results: [], error: "No valid source files or folders found in drop" };
+  }
+
+  const destDir = normalizePath(targetDir);
+  const projRoot = normalizePath(targetProjectRoot) || destDir;
+  const sep = path.sep;
+
+  // 纯挂载到会话（如将项目内已有文件或独立会话外部材料拖到会话卡片上）
+  // Pure session attachment without moving files on disk
+  if (mode === "linkSessionOnly" || (!destDir && targetSessionKey)) {
+    const results = [];
+    for (const src of cleanSources) {
+      if (!fs.existsSync(src)) continue;
+      if (targetSessionKey) recordSessionExtraFile(targetSessionKey, src, baseHome);
+      results.push({ oldPath: src, newPath: src, action: "attached" });
+    }
+    invalidateRelocationScanCache();
+    return results.length > 0
+      ? { ok: true, results }
+      : { ok: false, results: [], error: "Dropped path does not exist on disk" };
+  }
+
+  if (!destDir || !fs.existsSync(destDir) || !fs.statSync(destDir).isDirectory()) {
+    return { ok: false, results: [], error: "Target drop folder does not exist on disk" };
+  }
+
+  const results = [];
+  const errors = [];
+
+  for (const src of cleanSources) {
+    if (!fs.existsSync(src)) {
+      errors.push(`Missing source: ${path.basename(src)}`);
+      continue;
+    }
+    const st = fs.statSync(src);
+    const isDir = st.isDirectory();
+    const baseName = path.basename(src);
+
+    if (isDir && (destDir === src || destDir.startsWith(src + sep))) {
+      errors.push(`Cannot move or copy folder "${baseName}" inside itself`);
+      continue;
+    }
+
+    let effectiveMode = mode;
+    if (effectiveMode === "auto") {
+      if (sourceOrigin === "internal") {
+        effectiveMode = "move";
+      } else {
+        const insideProj =
+          projRoot && (src === projRoot || src.startsWith(projRoot + sep));
+        effectiveMode = insideProj ? "move" : "copy";
+      }
+    }
+
+    const sameParent = normalizePath(path.dirname(src)) === destDir;
+    if (sameParent && effectiveMode === "move") {
+      if (targetSessionKey) {
+        recordSessionExtraFile(targetSessionKey, src, baseHome);
+      }
+      results.push({ oldPath: src, newPath: src, isDir, action: "attached" });
+      continue;
+    }
+
+    if (effectiveMode === "copy") {
+      const dest = _allocateUniqueDestPath(destDir, baseName, isDir);
+      try {
+        fs.cpSync(src, dest, { recursive: true });
+        if (targetSessionKey) {
+          recordSessionExtraFile(targetSessionKey, dest, baseHome);
+        }
+        results.push({ oldPath: src, newPath: dest, isDir, action: "copied" });
+      } catch (err) {
+        errors.push(`${baseName}: ${err?.message || String(err)}`);
+      }
+      continue;
+    }
+
+    // effectiveMode === "move"（含将深层子目录文件/文件夹向上拖出到父目录或项目根目录）
+    // Move on disk (including dragging nested files/folders out to a parent/root directory) and cascade path remaps
+    const dest = normalizePath(path.join(destDir, baseName));
+    if (fs.existsSync(dest)) {
+      errors.push(`"${baseName}" already exists in "${path.basename(destDir)}"`);
+      continue;
+    }
+
+    try {
+      if (vscodeApi?.workspace?.fs?.rename && vscodeApi?.Uri?.file) {
+        await vscodeApi.workspace.fs.rename(vscodeApi.Uri.file(src), vscodeApi.Uri.file(dest), {
+          overwrite: false,
+        });
+      } else {
+        try {
+          fs.renameSync(src, dest);
+        } catch (moveErr) {
+          if (moveErr && moveErr.code === "EXDEV") {
+            fs.cpSync(src, dest, { recursive: true });
+            fs.rmSync(src, { recursive: true, force: true });
+          } else {
+            throw moveErr;
+          }
+        }
+      }
+      recordPathRemap(src, dest, baseHome);
+      if (targetSessionKey) {
+        recordSessionExtraFile(targetSessionKey, dest, baseHome);
+      }
+      results.push({ oldPath: src, newPath: dest, isDir, action: "moved" });
+    } catch (err) {
+      errors.push(`${baseName}: ${err?.message || String(err)}`);
+    }
+  }
+
+  invalidateRelocationScanCache();
+  return {
+    ok: results.length > 0,
+    results,
+    error: errors.join("; "),
+  };
+}
+
+// 处理系统 Finder 沙箱流式拖入的文件与多层嵌套文件夹（当 Webview 未直接拿到本地 file:// URI 时通过 webkitGetAsEntry 回退落盘）
+// Write uploaded files and nested folder trees from sandboxed OS Finder drag-and-drop streams safely into `targetDir`.
+function writeUploadedDropEntries({
+  targetDir,
+  entries = [],
+  targetSessionKey = "",
+  baseHome = HOME,
+} = {}) {
+  const destRoot = normalizePath(targetDir);
+  if (!destRoot || !fs.existsSync(destRoot) || !fs.statSync(destRoot).isDirectory()) {
+    return { ok: false, written: [], error: "Target drop directory does not exist" };
+  }
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { ok: false, written: [], error: "No dropped entries received" };
+  }
+
+  const sep = path.sep;
+  const topRootRemap = new Map();
+  const written = [];
+
+  for (const item of entries) {
+    const cleanRel = String(item?.relPath || "")
+      .replace(/\\/g, "/")
+      .replace(/^\/+/, "")
+      .split("/")
+      .filter((seg) => seg && seg !== "." && seg !== "..")
+      .join(sep);
+    if (!cleanRel) continue;
+
+    const segs = cleanRel.split(sep);
+    const topSeg = segs[0];
+    if (!topRootRemap.has(topSeg)) {
+      const isTopDir = segs.length > 1 || Boolean(item.isDir);
+      const uniqueTop = path.basename(_allocateUniqueDestPath(destRoot, topSeg, isTopDir));
+      topRootRemap.set(topSeg, uniqueTop);
+    }
+    segs[0] = topRootRemap.get(topSeg);
+
+    const destPath = normalizePath(path.resolve(destRoot, segs.join(sep)));
+    if (destPath !== destRoot && !destPath.startsWith(destRoot + sep)) {
+      continue;
+    }
+
+    if (item.isDir) {
+      fs.mkdirSync(destPath, { recursive: true });
+      if (targetSessionKey) recordSessionExtraFile(targetSessionKey, destPath, baseHome);
+      written.push({ path: destPath, isDir: true });
+    } else {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      const buf = Buffer.from(String(item.base64 || ""), "base64");
+      fs.writeFileSync(destPath, buf);
+      if (targetSessionKey) recordSessionExtraFile(targetSessionKey, destPath, baseHome);
+      written.push({ path: destPath, isDir: false });
+    }
+  }
+
+  invalidateRelocationScanCache();
+  return {
+    ok: written.length > 0,
+    written,
+    error: written.length > 0 ? "" : "No valid files written",
+  };
+}
+
+module.exports = {
+  resolvePathRemapStorePath,
+  resolveSessionExtraFilesStorePath,
+  readPathRemapStore,
+  recordPathRemap,
+  applyPathRemaps,
+  resolveTrackedFilePath,
+  invalidateRelocationScanCache,
+  recordSessionExtraFile,
+  detachSessionFile,
+  getSessionExtraFiles,
+  sessionFilesRemapSig,
+  finalizeSessionFiles,
+  extractEntrySummary,
+  decorateEntriesWithSummaries,
+  isBroadUserDirectory,
+  buildSessionFileHierarchy,
+  getRevealInOsLabel,
+  revealInFinder,
+  renameFileSystemEntry,
+  createFileSystemEntry,
+  deleteFileSystemEntry,
+  transferFileSystemEntries,
+  writeUploadedDropEntries,
+};

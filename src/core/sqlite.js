@@ -1,0 +1,104 @@
+/**
+ * 零外部依赖的本地 SQLite 数据库读写工具。
+ * 优先使用 Node 内置的 `node:sqlite`，在旧版运行时下自动回退到系统 `sqlite3` 命令行。
+ */
+"use strict";
+
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { findBinary } = require("./process");
+
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = require("node:sqlite"));
+} catch {
+  DatabaseSync = null;
+}
+
+let cachedSqliteBin = null;
+
+function resolveSqliteCli() {
+  if (cachedSqliteBin !== null) return cachedSqliteBin;
+  cachedSqliteBin = findBinary(
+    "sqlite3",
+    process.platform === "win32"
+      ? []
+      : ["/usr/bin/sqlite3", "/opt/homebrew/bin/sqlite3", "/usr/local/bin/sqlite3"]
+  );
+  return cachedSqliteBin;
+}
+
+// 只读查询 SQLite 数据行（加 1.5 秒锁等待，避免后台进程正在写 WAL 时偶发报错返回空结果）
+function querySqliteRows(dbPath, sql, params = []) {
+  if (!dbPath || !fs.existsSync(dbPath)) return [];
+
+  if (DatabaseSync) {
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      db.exec("PRAGMA busy_timeout = 1500;");
+      return db.prepare(sql).all(...params);
+    } catch {
+      // 内置驱动失败时回退到 sqlite3 命令行
+    } finally {
+      try {
+        if (db) db.close();
+      } catch {}
+    }
+  }
+
+  // CLI 回退不支持位置参数绑定，仅在无 params 时执行
+  // CLI fallback does not bind positional params safely, so only run parameterless queries
+  if (params.length > 0) return [];
+  const cli = resolveSqliteCli();
+  if (!cli) return [];
+
+  try {
+    const out = execFileSync(cli, ["-json", dbPath, `PRAGMA query_only=ON; ${sql}`], {
+      encoding: "utf8",
+      timeout: 3000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const trimmed = (out || "").trim();
+    if (!trimmed) return [];
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+// 在 WAL 模式下执行并发安全的事务写操作（设置 5s busy_timeout 避开后台 daemon 短暂锁表，绝不卡死）
+// Execute a WAL-safe transactional write on SQLite (`busy_timeout = 5000`) when vendor CLI/RPC locks rollout files
+function mutateSqlite(dbPath, fn) {
+  if (!dbPath || !fs.existsSync(dbPath) || typeof fn !== "function") {
+    return { ok: false, error: "SQLite database not found" };
+  }
+  if (!DatabaseSync) {
+    return { ok: false, error: "Built-in node:sqlite is unavailable in this runtime" };
+  }
+
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+    db.exec("BEGIN IMMEDIATE;");
+    const result = fn(db);
+    db.exec("COMMIT;");
+    return { ok: true, result };
+  } catch (err) {
+    try {
+      if (db) db.exec("ROLLBACK;");
+    } catch {}
+    return { ok: false, error: err?.message || String(err) };
+  } finally {
+    try {
+      if (db) db.close();
+    } catch {}
+  }
+}
+
+module.exports = {
+  querySqliteRows,
+  mutateSqlite,
+};

@@ -1,0 +1,341 @@
+/*
+ * Apple Liquid Glass × DeepSeek Glacial/Obsidian 毛玻璃样式（apple-liquid-glass-v2，配合 illixion.vscode-vibrancy-continued `Custom theme (use imports)` 使用，随系统日出日落零重启实时切换）：
+ * - 浅色模式（日出）：冰雪亮白晴空 + 柔和矢车菊冰川蓝弥散云雾 + 1px 镜面折射边；
+ * - 深色模式（日落）：暮色风暴石板灰蓝与暖锡灰柔雾，向下丝滑沉入哑光深炭黑曜石基底。
+ * Apple Liquid Glass x DeepSeek Glacial Light / Smoked Storm-Obsidian Dark CSS (zero-restart sunrise/sunset switching).
+ */
+
+body,
+.monaco-workbench {
+  background: transparent !important;
+}
+
+.scroll-decoration {
+  box-shadow: none !important;
+}
+
+.monaco-workbench .part.editor,
+.monaco-workbench .part.sidebar,
+.monaco-workbench .part.auxiliarybar,
+.monaco-workbench .part.panel,
+.monaco-workbench .part.titlebar,
+.monaco-workbench .part.statusbar,
+.monaco-workbench .part.activitybar {
+  -webkit-backdrop-filter: saturate(180%) !important;
+  backdrop-filter: saturate(180%) !important;
+}
+
+/* 浅色模式（截图二风格）：通透冰雪亮白 + 柔和冰川矢车菊淡蓝云雾，无灰暗底色 */
+/* Light Mode (Screenshot 2 style): Airy icy-white clearings + billowy periwinkle-blue mist */
+body .monaco-workbench.vs {
+  -webkit-font-smoothing: auto !important;
+  text-rendering: optimizeLegibility;
+}
+
+body .monaco-workbench.vs .part.editor,
+body .monaco-workbench.vs .part.panel {
+  outline: none !important;
+  border-color: rgba(84, 108, 162, 0.12) !important;
+  background-color: rgba(247, 250, 255, 0.74) !important;
+  background-image:
+    radial-gradient(54% 56% at 86% 20%, rgba(144, 168, 218, 0.3), transparent 72%),
+    radial-gradient(52% 58% at 12% 82%, rgba(142, 165, 214, 0.26), transparent 72%),
+    linear-gradient(180deg, rgba(252, 253, 255, 0.36) 0%, rgba(235, 241, 252, 0.32) 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88) !important;
+  -webkit-backdrop-filter: saturate(175%) !important;
+  backdrop-filter: saturate(175%) !important;
+}
+
+body .monaco-workbench.vs .part.sidebar,
+body .monaco-workbench.vs .part.auxiliarybar {
+  outline: none !important;
+  border-color: rgba(84, 108, 162, 0.12) !important;
+  background-color: rgba(241, 245, 253, 0.78) !important;
+  background-image:
+    radial-gradient(78% 52% at 88% 18%, rgba(146, 170, 218, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(250, 252, 255, 0.38) 0%, rgba(232, 239, 251, 0.34) 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+  -webkit-backdrop-filter: saturate(180%) !important;
+  backdrop-filter: saturate(180%) !important;
+}
+
+body .monaco-workbench.vs .part.titlebar,
+body .monaco-workbench.vs .part.statusbar,
+body .monaco-workbench.vs .part.activitybar {
+  background-color: rgba(242, 246, 253, 0.82) !important;
+  border-color: rgba(84, 108, 162, 0.11) !important;
+}
+
+/* 深色模式（截图三风格）：顶部暮色风暴石板灰蓝与暖锡灰柔雾，向下丝滑沉入哑光深炭黑曜石基底 */
+/* Dark Mode (Screenshot 3 style): Smoked Storm-Slate & pewter upper mist sinking smoothly into matte graphite-obsidian */
+body .monaco-workbench.vs-dark {
+  -webkit-font-smoothing: antialiased !important;
+  text-rendering: optimizeLegibility;
+}
+
+body .monaco-workbench.vs-dark .part.editor {
+  outline: none !important;
+  border-color: rgba(255, 255, 255, 0.085) !important;
+  background-color: rgba(22, 25, 31, 0.8) !important;
+  background-image:
+    radial-gradient(64% 50% at 20% 4%, rgba(84, 100, 128, 0.36), transparent 72%),
+    radial-gradient(56% 46% at 72% 8%, rgba(102, 106, 118, 0.24), transparent 70%),
+    linear-gradient(180deg, rgba(44, 51, 63, 0.44) 0%, rgba(24, 27, 33, 0.48) 54%, rgba(16, 18, 22, 0.56) 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055) !important;
+}
+
+body .monaco-workbench.vs-dark .part.panel {
+  outline: none !important;
+  border-color: rgba(255, 255, 255, 0.085) !important;
+  background-color: rgba(19, 21, 26, 0.85) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+}
+
+body .monaco-workbench.vs-dark .part.sidebar,
+body .monaco-workbench.vs-dark .part.auxiliarybar {
+  outline: none !important;
+  border-color: rgba(255, 255, 255, 0.085) !important;
+  background-color: rgba(20, 23, 29, 0.84) !important;
+  background-image:
+    radial-gradient(84% 46% at 18% 0%, rgba(80, 96, 122, 0.28), transparent 72%),
+    linear-gradient(180deg, rgba(38, 44, 54, 0.36) 0%, rgba(17, 19, 24, 0.46) 100%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+}
+
+body .monaco-workbench.vs-dark .part.titlebar,
+body .monaco-workbench.vs-dark .part.statusbar,
+body .monaco-workbench.vs-dark .part.activitybar {
+  background-color: rgba(18, 20, 25, 0.88) !important;
+  border-color: rgba(255, 255, 255, 0.075) !important;
+}
+
+/* 仅让主代码编辑器画布、Webview 宿主壳层与侧栏外层容器透出毛玻璃，保留 `--vscode-editor-background` 为不透明实色供各扩展弹层安全使用 */
+/* Keep editor canvas, webview host wrappers & sidebar containers transparent for Vibrancy, while `--vscode-editor-background` stays solid for popovers */
+body .monaco-workbench .part.editor .content,
+body .monaco-workbench .part.editor .editor-group-container,
+body .monaco-workbench .part.editor .editor-group-watermark,
+body .monaco-workbench .part.editor .tabs-and-actions-container,
+body .monaco-workbench .part.editor .editor-container,
+body .monaco-workbench .part.editor .editor-instance > .monaco-editor,
+body .monaco-workbench .part.editor .editor-instance > .monaco-editor .monaco-editor-background,
+body .monaco-workbench .part.editor .editor-instance > .monaco-editor .margin,
+body .monaco-workbench .part.sidebar > .content,
+body .monaco-workbench .part.sidebar .pane-body,
+body .monaco-workbench .part.sidebar .pane-header,
+body .monaco-workbench .part.auxiliarybar > .content,
+body .monaco-workbench .part.auxiliarybar .pane-body,
+body .monaco-workbench .part.panel > .content,
+body .monaco-workbench .terminal-outer-container,
+body .monaco-workbench .xterm-viewport,
+body .monaco-workbench .xterm-rows {
+  background-color: transparent !important;
+}
+
+/* 去掉发虚的文字阴影，保持毛玻璃上的高对比清晰度 / Crisp typography without halo blur */
+.monaco-workbench .view-lines,
+.monaco-workbench .monaco-list-row,
+.monaco-workbench .part.sidebar,
+.monaco-workbench .part.auxiliarybar,
+.monaco-workbench .extension-list-item {
+  text-shadow: none !important;
+}
+
+.monaco-workbench .extension-list-item .details .description,
+.monaco-workbench .extension-list-item .details .footer .author {
+  opacity: 0.92 !important;
+}
+
+.monaco-workbench .monaco-list-row .label-description {
+  opacity: 0.88 !important;
+}
+
+/* 所有原生弹层、下拉框、右键菜单、悬停提示、查找重命名框与吸顶行：高不透明度实底防透字 / Zero-bleed solid popups, dropdowns, hovers & sticky headers */
+.monaco-workbench .monaco-menu-container,
+.monaco-workbench .quick-input-widget,
+.monaco-workbench .context-view .monaco-list,
+.monaco-workbench .monaco-select-box-dropdown-container,
+.monaco-workbench .suggest-widget,
+.monaco-workbench .parameter-hints-widget,
+.monaco-workbench .monaco-hover,
+.monaco-workbench .find-widget,
+.monaco-workbench .rename-box,
+.monaco-workbench .notifications-toasts .notification-toast,
+.monaco-workbench .notifications-center,
+.monaco-workbench .sticky-widget,
+.monaco-workbench .monaco-tree-sticky-container {
+  -webkit-backdrop-filter: blur(24px) saturate(150%) !important;
+  backdrop-filter: blur(24px) saturate(150%) !important;
+}
+
+body .monaco-workbench.vs .monaco-menu-container,
+body .monaco-workbench.vs .quick-input-widget,
+body .monaco-workbench.vs .context-view .monaco-list,
+body .monaco-workbench.vs .monaco-select-box-dropdown-container,
+body .monaco-workbench.vs .suggest-widget,
+body .monaco-workbench.vs .parameter-hints-widget,
+body .monaco-workbench.vs .monaco-hover,
+body .monaco-workbench.vs .find-widget,
+body .monaco-workbench.vs .rename-box,
+body .monaco-workbench.vs .notifications-toasts .notification-toast,
+body .monaco-workbench.vs .notifications-center {
+  background-color: rgba(249, 251, 255, 0.985) !important;
+  box-shadow: 0 12px 30px rgba(28, 42, 72, 0.15) !important;
+}
+
+body .monaco-workbench.vs .sticky-widget,
+body .monaco-workbench.vs .monaco-tree-sticky-container {
+  background-color: rgba(243, 246, 252, 0.98) !important;
+}
+
+body .monaco-workbench.vs-dark .monaco-menu-container,
+body .monaco-workbench.vs-dark .quick-input-widget,
+body .monaco-workbench.vs-dark .context-view .monaco-list,
+body .monaco-workbench.vs-dark .monaco-select-box-dropdown-container,
+body .monaco-workbench.vs-dark .suggest-widget,
+body .monaco-workbench.vs-dark .parameter-hints-widget,
+body .monaco-workbench.vs-dark .monaco-hover,
+body .monaco-workbench.vs-dark .find-widget,
+body .monaco-workbench.vs-dark .rename-box,
+body .monaco-workbench.vs-dark .notifications-toasts .notification-toast,
+body .monaco-workbench.vs-dark .notifications-center {
+  background-color: rgba(31, 35, 43, 0.985) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.54) !important;
+}
+
+body .monaco-workbench.vs-dark .sticky-widget,
+body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
+  background-color: rgba(24, 27, 34, 0.98) !important;
+}
+
+/* 允许直接向左侧 Agent Sessions 与右侧 Side Chat（Codex / Claude / Antigravity）拖拽添加文件、文件夹与图片附件（突破 VS Code 默认强制按住 Shift 限制，屏蔽 z-index:10000 面板分屏遮罩抢占 drop 事件，且不影响拖动分割线） */
+/* Unlock direct file, folder & image drag-and-drop into Left Agent Sessions & Right Side Chat webviews without holding Shift (suppressing z-index:10000 pane drop overlay hijack while preserving sash resize) */
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content,
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="multi-harness-hub" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="extensionId=open-harness.multi-harness-hub" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="openai.chatgpt" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="claude-code" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="google-antigravity" i] {
+  pointer-events: auto !important;
+}
+
+.monaco-workbench .part.auxiliarybar #monaco-pane-drop-overlay,
+.monaco-workbench .part.sidebar:has(.pane-header[aria-label*="Agent Sessions" i]) #monaco-pane-drop-overlay {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* 精简冗余顶栏：统一由左侧 Agent Sessions 切换右侧 Side Chat / Hide redundant top switcher */
+.monaco-workbench .part.auxiliarybar > .header-or-footer.header,
+.monaco-workbench .part.auxiliarybar > .composite.title > .composite-bar-container {
+  display: none !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+}
+
+/* 让 Agent Sessions 直接在原生 Explorer 栏内 100% 铺满（无论是否已打开文件夹，自动隐藏 No Folder Opened / 原生单目录树 / Outline / Timeline 及多余折叠条） */
+/* Let Agent Sessions seamlessly fill 100% of VS Code's native Explorer sidebar (hiding No Folder Opened / native folder tree / Outline / Timeline & redundant sub-header) */
+.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:not(:has(.pane-header[aria-label*="Agent Sessions" i])),
+.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .monaco-sash {
+  display: none !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) {
+  top: 0 !important;
+  height: 100% !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) > .pane {
+  height: 100% !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) > .pane > .pane-header {
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) > .pane > .pane-body {
+  flex: 1 1 auto !important;
+  height: 100% !important;
+  width: 100% !important;
+}
+
+/* 隐藏主编辑区右上角重复的 AI 启动图标 / Hide redundant AI icons in editor title bar */
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[aria-label*="Claude Code: Open"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[title*="Claude Code: Open"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[aria-label*="Open Codex"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[title*="Open Codex"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[aria-label*="Codex"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[title*="Codex"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[aria-label*="Antigravity: Focus"]),
+.monaco-workbench .part.editor .editor-actions .action-item:has(a[title*="Antigravity: Focus"]) {
+  display: none !important;
+}
+
+/* 右侧 Side Chat 左下角（及活动栏）三家 AI 图标彩色化（自适应浅色阴影与深色微光） / Vivid brand colors for Side Chat switcher icons */
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[class*="activity-antigravity"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[aria-label*="Antigravity"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[title*="Antigravity"] {
+  background-color: #3b82f6 !important;
+  background-image: linear-gradient(135deg, #60a5fa 0%, #3b82f6 48%, #10b981 84%, #f87171 100%) !important;
+  opacity: 0.86 !important;
+  transition: opacity 0.16s ease, transform 0.16s ease, filter 0.16s ease !important;
+}
+
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[class*="activity-claude"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[aria-label*="Claude"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[title*="Claude"] {
+  background-color: #e07f5f !important;
+  background-image: linear-gradient(135deg, #f29a7c 0%, #e07f5f 58%, #c96241 100%) !important;
+  opacity: 0.86 !important;
+  transition: opacity 0.16s ease, transform 0.16s ease, filter 0.16s ease !important;
+}
+
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[class*="activity-codex"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[class*="activity-chatgpt"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[aria-label*="Codex"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon > .action-label.uri-icon[title*="Codex"] {
+  background-color: #10b981 !important;
+  background-image: linear-gradient(135deg, #34d399 0%, #10b981 58%, #0d946b 100%) !important;
+  opacity: 0.86 !important;
+  transition: opacity 0.16s ease, transform 0.16s ease, filter 0.16s ease !important;
+}
+
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-antigravity"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[aria-label*="Antigravity"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[title*="Antigravity"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-claude"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[aria-label*="Claude"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[title*="Claude"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-codex"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-chatgpt"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[aria-label*="Codex"],
+html body .monaco-workbench .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[title*="Codex"] {
+  opacity: 1 !important;
+  transform: translateY(-0.5px);
+  filter: drop-shadow(0 1px 4px rgba(15, 23, 42, 0.18));
+}
+
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-antigravity"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[aria-label*="Antigravity"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[title*="Antigravity"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-claude"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[aria-label*="Claude"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[title*="Claude"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-codex"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[class*="activity-chatgpt"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[aria-label*="Codex"],
+html body .monaco-workbench.vs-dark .monaco-action-bar .action-item.icon:is(.checked, :hover) > .action-label.uri-icon[title*="Codex"] {
+  filter: drop-shadow(0 0 6px rgba(148, 197, 255, 0.34));
+}

@@ -1,0 +1,541 @@
+#!/usr/bin/env node
+/**
+ * 跨平台一键打包与安装脚本（零第三方依赖，支持 macOS / Linux / Windows，兼容 VS Code / Insiders / Cursor）
+ *
+ * 常用命令：
+ *   node scripts/deploy.js --yes          # 一键静默安装插件并写入基础配置
+ *   node scripts/deploy.js --cli          # 终端 CLI 优先模式安装
+ *   node scripts/deploy.js --with-glass   # 同时配置随系统日出日落切换的深浅毛玻璃主题
+ *   node scripts/deploy.js --sync-mcp     # 合并同步三家 AI 的 MCP 服务与全局规则
+ *   node scripts/deploy.js --doctor       # 只做环境检查，不改任何文件
+ *   node scripts/deploy.js --uninstall    # 卸载插件并清理关联配置
+ */
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const readline = require("node:readline");
+const { execFileSync } = require("node:child_process");
+
+const { findBinary } = require("../src/core/process");
+const { ProviderRegistry } = require("../src/providers/registry");
+const {
+  discoverMcpCatalog,
+  syncMcpServers,
+  ensureSharedGlobalRulesFile,
+  syncGlobalRulesToHarnesses,
+  ensureMcpToolGuidanceInHarnesses,
+  ensureNativeThinkingEnabled,
+  writeReloadSignal,
+} = require("../src/core/mcpSync");
+const {
+  HTML_BROWSER_VIEW_TYPE,
+  GLOBAL_READER_ASSOCIATIONS,
+  GLOBAL_MARKDOWN_READER_SETTINGS,
+} = require("../src/core/htmlPreviewServer");
+
+const ROOT = path.resolve(__dirname, "..");
+const HOME = os.homedir();
+
+function parseCliArgs(argv) {
+  const opts = {
+    yes: false,
+    withGlass: false,
+    syncMcp: false,
+    doctor: false,
+    dryRun: false,
+    uninstall: false,
+    help: false,
+    mode: "auto",
+    ide: "auto", // auto | code | code-insiders | cursor
+  };
+
+  for (const arg of argv) {
+    if (arg === "-y" || arg === "--yes") opts.yes = true;
+    else if (arg === "--cli") {
+      opts.yes = true;
+      opts.mode = "terminal";
+    } else if (arg === "--glass" || arg === "--with-glass") opts.withGlass = true;
+    else if (arg === "--sync-mcp") opts.syncMcp = true;
+    else if (arg === "--doctor" || arg === "--check") opts.doctor = true;
+    else if (arg === "--dry-run") opts.dryRun = true;
+    else if (arg === "--uninstall") opts.uninstall = true;
+    else if (arg === "-h" || arg === "--help") opts.help = true;
+    else if (arg.startsWith("--mode=")) opts.mode = arg.slice(7).trim() || "auto";
+    else if (arg.startsWith("--ide=")) opts.ide = arg.slice(6).trim() || "auto";
+  }
+  return opts;
+}
+
+// 兼容带 // 注释、/* */ 注释及尾逗号的 VS Code settings.json (JSONC)
+// Parse VS Code's JSONC settings.json safely without corrupting URLs inside strings
+function parseJsonc(raw) {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  const trimmed = out.replace(/,\s*([}\]])/g, "$1").trim();
+  return trimmed ? JSON.parse(trimmed) : {};
+}
+
+// 自动探测开发者的 VS Code / VS Code Insiders / Cursor 命令行与配置文件路径
+// Auto-discover IDE CLI binary and User settings.json across macOS, Linux, and Windows
+function resolveIdeEnvironment(preferredIde = "auto") {
+  const plat = process.platform;
+  const targets = [
+    {
+      id: "code",
+      name: "VS Code",
+      bins:
+        plat === "darwin"
+          ? [
+              "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+              path.join(HOME, "Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+            ]
+          : plat === "win32"
+            ? [
+                process.env.LOCALAPPDATA
+                  ? path.join(process.env.LOCALAPPDATA, "Programs", "Microsoft VS Code", "bin", "code.cmd")
+                  : "",
+                "C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd",
+              ]
+            : ["/usr/bin/code", "/snap/bin/code", "/usr/local/bin/code"],
+      settings:
+        plat === "darwin"
+          ? path.join(HOME, "Library", "Application Support", "Code", "User", "settings.json")
+          : plat === "win32"
+            ? path.join(process.env.APPDATA || path.join(HOME, "AppData", "Roaming"), "Code", "User", "settings.json")
+            : path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, ".config"), "Code", "User", "settings.json"),
+    },
+    {
+      id: "code-insiders",
+      name: "VS Code Insiders",
+      bins:
+        plat === "darwin"
+          ? ["/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders"]
+          : [],
+      settings:
+        plat === "darwin"
+          ? path.join(HOME, "Library", "Application Support", "Code - Insiders", "User", "settings.json")
+          : plat === "win32"
+            ? path.join(
+                process.env.APPDATA || path.join(HOME, "AppData", "Roaming"),
+                "Code - Insiders",
+                "User",
+                "settings.json"
+              )
+            : path.join(
+                process.env.XDG_CONFIG_HOME || path.join(HOME, ".config"),
+                "Code - Insiders",
+                "User",
+                "settings.json"
+              ),
+    },
+    {
+      id: "cursor",
+      name: "Cursor",
+      bins: plat === "darwin" ? ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor"] : [],
+      settings:
+        plat === "darwin"
+          ? path.join(HOME, "Library", "Application Support", "Cursor", "User", "settings.json")
+          : plat === "win32"
+            ? path.join(process.env.APPDATA || path.join(HOME, "AppData", "Roaming"), "Cursor", "User", "settings.json")
+            : path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, ".config"), "Cursor", "User", "settings.json"),
+    },
+  ];
+
+  const ordered =
+    preferredIde !== "auto"
+      ? targets.filter((t) => t.id === preferredIde)
+      : targets;
+
+  for (const t of ordered) {
+    const bin = findBinary(t.id, t.bins.filter(Boolean));
+    if (bin) {
+      return { id: t.id, name: t.name, cliBin: bin, settingsPath: t.settings };
+    }
+  }
+  return null;
+}
+
+function runIdeCli(cliBin, args) {
+  if (process.platform === "win32" && cliBin.toLowerCase().endsWith(".cmd")) {
+    return execFileSync("cmd.exe", ["/c", cliBin, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  }
+  return execFileSync(cliBin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+// 直接复用运行时的 ProviderRegistry 检测三家 AI 的扩展与命令行工具，避免维护两套检测代码
+function inspectEcosystem(ide) {
+  let extOut = "";
+  if (ide?.cliBin) {
+    try {
+      extOut = runIdeCli(ide.cliBin, ["--list-extensions"]).toLowerCase();
+    } catch {}
+  }
+  const extSet = new Set(extOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+  const registry = new ProviderRegistry();
+  const harnesses = registry.list().map((p) => ({
+    id: p.id,
+    name: p.name,
+    hasExt: Boolean(p.extensionId && extSet.has(p.extensionId.toLowerCase())),
+    cliPath: p.resolveCliBinary(null) || "",
+  }));
+  harnesses.hasPdfPreview = extSet.has("tomoki1207.pdf");
+  return harnesses;
+}
+
+function askYesNo(question) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (ans) => {
+      rl.close();
+      resolve(/^y(?:es)?$/i.test(String(ans || "").trim()));
+    });
+  });
+}
+
+function printHelp() {
+  console.log(`
+Multi-Harness Hub · 1-Click & CLI Deployer
+
+Usage:
+  ./install.sh [options]          (macOS / Linux)
+  .\\install.ps1 [options]         (Windows PowerShell)
+  npm run deploy -- [options]     (Cross-platform Node CLI)
+
+Options:
+  -y, --yes            Non-interactive 1-click install (auto Side Chat + CLI hybrid mode)
+  --cli                1-command CLI-first deployment (sets launchMode = "terminal")
+  --mode=<mode>        Default launch mode: auto | extension | terminal | desktop
+  --with-glass         Configure auto light/dark airy frosted-glass theme
+  --sync-mcp           Discover & sync portable MCP servers + shared AGENTS.md across harnesses
+  --ide=<ide>          Target IDE: auto | code | code-insiders | cursor
+  --doctor, --check    Inspect local AI extensions, CLIs & MCP servers without modifying files
+  --dry-run            Preview actions without writing to disk
+  --uninstall          Uninstall Multi-Harness Hub extension
+  -h, --help           Show this help message
+`);
+}
+
+async function main() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help) {
+    printHelp();
+    return;
+  }
+
+  const log = (tag, msg) => console.log(`[${tag}] ${msg}`);
+  const ide = resolveIdeEnvironment(opts.ide);
+
+  if (!ide) {
+    console.error("[Err] Visual Studio Code CLI not found. Install VS Code from https://code.visualstudio.com/");
+    process.exit(1);
+  }
+  log("OK", `Detected ${ide.name}: ${ide.cliBin}`);
+
+  if (opts.uninstall) {
+    if (opts.dryRun) {
+      log("DryRun", "Would uninstall open-harness.multi-harness-hub");
+      return;
+    }
+    for (const extId of ["open-harness.multi-harness-hub", "lazy-local.multi-harness-hub"]) {
+      try {
+        runIdeCli(ide.cliBin, ["--uninstall-extension", extId]);
+      } catch {}
+    }
+    if (ide.settingsPath && fs.existsSync(ide.settingsPath)) {
+      try {
+        const cur = parseJsonc(fs.readFileSync(ide.settingsPath, "utf8"));
+        const assoc = cur?.["workbench.editorAssociations"];
+        if (assoc && typeof assoc === "object") {
+          let dirty = false;
+          for (const [pat, viewType] of Object.entries(assoc)) {
+            if (viewType === HTML_BROWSER_VIEW_TYPE) {
+              delete assoc[pat];
+              dirty = true;
+            }
+          }
+          if (dirty) {
+            fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+          }
+        }
+      } catch {}
+    }
+    log("OK", `Uninstalled Multi-Harness Hub from ${ide.name}. Reload window to complete.`);
+    return;
+  }
+
+  const eco = inspectEcosystem(ide);
+  const mcpCat = discoverMcpCatalog(HOME);
+
+  console.log("\n  Harness         Extension    Local CLI");
+  console.log("  --------------  -----------  ------------------------------");
+  for (const h of eco) {
+    const extBadge = h.hasExt ? "✓ Ready    " : "✗ Not found";
+    const cliBadge = h.cliPath ? `✓ ${h.cliPath}` : "✗ Not found";
+    console.log(`  ${h.name.padEnd(14)}  ${extBadge}  ${cliBadge}`);
+  }
+  console.log(`  Portable MCP Servers discovered: ${mcpCat.servers.length}\n`);
+
+  if (opts.doctor) {
+    return;
+  }
+
+  // 没装侧边栏扩展但装了本地命令行工具时，保持 auto 模式即可自动回退到终端启动
+  const anyExt = eco.some((h) => h.hasExt);
+  const anyCli = eco.some((h) => Boolean(h.cliPath));
+  if (opts.mode === "auto" && !anyExt && anyCli) {
+    log("Info", "No Side Chat extensions detected, but vendor CLIs are ready — keeping launchMode='auto' (auto-routes to CLI terminal).");
+  }
+
+  if (!opts.yes && process.stdin.isTTY && !opts.withGlass && process.platform === "darwin") {
+    opts.withGlass = await askYesNo("Configure optional auto light/dark crystal frosted-glass theme? (y/N): ");
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const vsixPath = path.join(ROOT, "dist", `${pkg.name}-${pkg.version}.vsix`);
+
+  log("Build", `Packaging ${pkg.name} v${pkg.version}...`);
+  if (!opts.dryRun) {
+    require("./package-vsix");
+  }
+
+  log("Install", `Installing ${ path.basename(vsixPath) } into ${ide.name}...`);
+  if (!opts.dryRun) {
+    try {
+      runIdeCli(ide.cliBin, ["--uninstall-extension", "lazy-local.multi-harness-hub"]);
+    } catch {}
+    runIdeCli(ide.cliBin, ["--install-extension", vsixPath, "--force"]);
+    log("OK", `Installed ${pkg.publisher}.${pkg.name}@${pkg.version}`);
+  }
+
+  // 开启三家 AI 的思考过程摘要展示，并在不改动用户原有规则的前提下写入 MCP 工具调用说明
+  if (!opts.dryRun) {
+    const cotRes = ensureNativeThinkingEnabled(HOME);
+    if (cotRes.updated.length > 0) {
+      log("OK", `Enabled native Chain-of-Thought summary for: ${cotRes.updated.join(", ")}`);
+    }
+    const mcpRuleRes = ensureMcpToolGuidanceInHarnesses(HOME);
+    if (mcpRuleRes.updated.length > 0) {
+      log("OK", `Updated harness-hub MCP auto-invocation rules for: ${mcpRuleRes.updated.join(", ")}`);
+    }
+  }
+
+  // 可选：命令行直接同步三家 MCP 与全局 AGENTS.md / Optional 1-flag CLI MCP & global rules sync
+  if (opts.syncMcp && !opts.dryRun) {
+    if (mcpCat.servers.length > 0) {
+      const mRes = syncMcpServers({
+        servers: mcpCat.servers,
+        targetHarnesses: ["antigravity", "codex", "claude"],
+        baseHome: HOME,
+      });
+      if (mRes.ok) log("OK", `Synced ${mRes.serverCount} MCP server(s) across ${mRes.syncedHarnesses.join(", ")}`);
+    }
+    const rulesFile = ensureSharedGlobalRulesFile(HOME);
+    const rRes = syncGlobalRulesToHarnesses({ sourceFile: rulesFile, baseHome: HOME });
+    if (rRes.ok) log("OK", `Synced shared AGENTS.md rules across ${rRes.syncedHarnesses.join(", ")}`);
+  }
+
+  // 安全合并更新用户 settings.json（自动备份，绝不破坏用户原有注释外配置）
+  // Safely merge IDE settings.json with timestamped backup
+  const glassDest = path.join(HOME, ".multi-harness-hub", "glass.css");
+  if (opts.withGlass && !opts.dryRun) {
+    try {
+      runIdeCli(ide.cliBin, ["--install-extension", "illixion.vscode-vibrancy-continued", "--force"]);
+    } catch {
+      log("Warn", "Could not auto-install illixion.vscode-vibrancy-continued from Marketplace.");
+    }
+    fs.mkdirSync(path.dirname(glassDest), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, "themes", "glass.css"), glassDest);
+  }
+
+  if (!opts.dryRun) {
+    fs.mkdirSync(path.dirname(ide.settingsPath), { recursive: true });
+    let cur = {};
+    if (fs.existsSync(ide.settingsPath)) {
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+      const bakPath = `${ide.settingsPath}.bak.${stamp}`;
+      fs.copyFileSync(ide.settingsPath, bakPath);
+      // 只保留最近 3 份 settings.json 备份，防止用户目录堆积大量历史 .bak 文件
+      try {
+        const dir = path.dirname(ide.settingsPath);
+        const prefix = `${path.basename(ide.settingsPath)}.bak.`;
+        const baks = fs
+          .readdirSync(dir)
+          .filter((f) => f.startsWith(prefix))
+          .sort()
+          .reverse();
+        for (const oldBak of baks.slice(3)) {
+          fs.rmSync(path.join(dir, oldBak), { force: true });
+        }
+      } catch {}
+      try {
+        cur = parseJsonc(fs.readFileSync(ide.settingsPath, "utf8"));
+      } catch {
+        log("Warn", "Could not parse existing settings.json; skipped automatic settings merge.");
+        cur = null;
+      }
+    }
+
+    if (cur) {
+      cur["claudeCode.preferredLocation"] = "sidebar";
+      cur["workbench.startupEditor"] = "none";
+      cur["harnessHub.launchMode"] = opts.mode;
+
+      // 全局写入文档阅读模式与网页浏览器模式关联：.md 进阅读器、.html 进浏览器模式、代码走默认编辑器
+      // Configure global reader/browser editor associations: .md -> Reader, .html -> Browser Mode, code -> Default Editor
+      const prevAssoc =
+        cur["workbench.editorAssociations"] && typeof cur["workbench.editorAssociations"] === "object"
+          ? cur["workbench.editorAssociations"]
+          : {};
+      const desiredAssoc = { ...GLOBAL_READER_ASSOCIATIONS };
+      if (!eco.hasPdfPreview) {
+        delete desiredAssoc["*.pdf"];
+      }
+      cur["workbench.editorAssociations"] = {
+        ...prevAssoc,
+        ...desiredAssoc,
+      };
+      for (const [k, v] of Object.entries(GLOBAL_MARKDOWN_READER_SETTINGS)) {
+        if (cur[k] === undefined) cur[k] = v;
+      }
+
+      if (opts.withGlass) {
+        const glassCfg = JSON.parse(fs.readFileSync(path.join(ROOT, "themes", "settings.glass.json"), "utf8"));
+        const curColors =
+          cur["workbench.colorCustomizations"] && typeof cur["workbench.colorCustomizations"] === "object"
+            ? cur["workbench.colorCustomizations"]
+            : {};
+        const nextColors = { ...curColors };
+        for (const [k, v] of Object.entries(glassCfg["workbench.colorCustomizations"] || {})) {
+          nextColors[k] =
+            v && typeof v === "object" && nextColors[k] && typeof nextColors[k] === "object"
+              ? { ...nextColors[k], ...v }
+              : v;
+        }
+        for (const [k, v] of Object.entries(glassCfg)) {
+          if (k !== "workbench.colorCustomizations") cur[k] = v;
+        }
+        // 开启随系统日出日落自动切换（白天 Liquid Glass Light / 夜晚 Liquid Glass Dark），并按当前系统实际明暗对齐 `workbench.colorTheme`，防止 VS Code 反向把夜间偏好覆写成浅色
+        // Enable OS sunrise/sunset auto-switching and align `workbench.colorTheme` with the live OS appearance so VS Code never clobbers `preferredDarkColorTheme`
+        delete cur["window.systemColorTheme"];
+        cur["window.autoDetectColorScheme"] = true;
+        cur["workbench.preferredLightColorTheme"] = "Liquid Glass Light";
+        cur["workbench.preferredDarkColorTheme"] = "Liquid Glass Dark";
+
+        let osIsDark = true;
+        if (process.platform === "darwin") {
+          try {
+            const out = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleInterfaceStyle"], {
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "ignore"],
+            });
+            osIsDark = /dark/i.test(out);
+          } catch {
+            osIsDark = false;
+          }
+        }
+        cur["workbench.colorTheme"] = osIsDark ? "Liquid Glass Dark" : "Liquid Glass Light";
+
+        // 同步刷新可能残留在 settings.json 内的旧语法高亮覆写块，让新版主题的柔和语法色生效
+        // Refresh legacy tokenColorCustomizations blocks if present so updated Liquid Glass syntax tokens take effect cleanly
+        if (cur["editor.tokenColorCustomizations"] && typeof cur["editor.tokenColorCustomizations"] === "object") {
+          const lightTokens = JSON.parse(fs.readFileSync(path.join(ROOT, "themes", "liquid-glass-light.json"), "utf8")).tokenColors;
+          const darkTokens = JSON.parse(fs.readFileSync(path.join(ROOT, "themes", "liquid-glass-dark.json"), "utf8")).tokenColors;
+          const lightScope = "[Liquid Glass Light][Light+][Default Light+][Default Light Modern]";
+          const darkScope = "[Liquid Glass Dark][Dark+][Default Dark+][Default Dark Modern]";
+          if (cur["editor.tokenColorCustomizations"][lightScope] && Array.isArray(lightTokens)) {
+            cur["editor.tokenColorCustomizations"][lightScope] = { textMateRules: lightTokens };
+          }
+          if (cur["editor.tokenColorCustomizations"][darkScope] && Array.isArray(darkTokens)) {
+            cur["editor.tokenColorCustomizations"][darkScope] = { textMateRules: darkTokens };
+          }
+        }
+
+        if (process.platform === "win32" && cur["vscode_vibrancy.type"] === "under-window") {
+          cur["vscode_vibrancy.type"] = "acrylic";
+        }
+        cur["workbench.colorCustomizations"] = nextColors;
+
+        const imports = Array.isArray(cur["vscode_vibrancy.imports"])
+          ? cur["vscode_vibrancy.imports"].map((p) => String(p || "").replace(/^file:\/\//, ""))
+          : [];
+        if (!imports.some((p) => p.endsWith("glass.css"))) {
+          imports.push(glassDest);
+        }
+        cur["vscode_vibrancy.imports"] = imports;
+      }
+
+      // 若用户已配置了任意 `glass.css` 路径（如自定义路径或 `~/.multi-harness-hub/glass.css`），顺带同步最新毛玻璃样式文件
+      // Keep any configured `glass.css` import files synced with `themes/glass.css`
+      const activeImports = Array.isArray(cur["vscode_vibrancy.imports"]) ? cur["vscode_vibrancy.imports"] : [];
+      const srcGlass = path.join(ROOT, "themes", "glass.css");
+      for (const imp of activeImports) {
+        const cleanImp = String(imp || "").replace(/^file:\/\//, "");
+        if (cleanImp.endsWith("glass.css") && path.resolve(cleanImp) !== path.resolve(srcGlass)) {
+          try {
+            fs.mkdirSync(path.dirname(cleanImp), { recursive: true });
+            fs.copyFileSync(srcGlass, cleanImp);
+          } catch {}
+        }
+      }
+
+      fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+      log("OK", `Updated ${ide.name} settings (launchMode="${opts.mode}")`);
+    }
+
+    // 所有扩展安装、思维链、MCP 与 settings.json 全部落盘后，向正在运行的 IDE 发送重载信号以自动弹出「Reload Window」提示框
+    // Emit cross-process reload signal after all VSIX, MCP, and settings writes finish so running IDE windows auto-pop a Reload prompt
+    const summaryParts = [`Installed ${pkg.name}@${pkg.version}`];
+    if (opts.withGlass) summaryParts.push("configured crystal frosted-glass theme");
+    if (opts.syncMcp) summaryParts.push("synced MCP servers & global rules");
+    writeReloadSignal({
+      reason: `${summaryParts.join(", ")} in ${ide.name}.`,
+      source: "deploy.js",
+      baseHome: HOME,
+    });
+  }
+
+  console.log("");
+  log("Ready", `Deployment complete! Reload ${ide.name} — "Agent Sessions" will automatically take over the Left Sidebar (Cmd+Shift+E / Ctrl+Shift+E).`);
+  log("Shortcuts", "Sidebar: Shift+Cmd+E  |  Omni-Search: Opt+Cmd+P  |  Switch Model: Shift+Cmd+H  |  Annotate Code: Opt+Cmd+K");
+}
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error("[Err]", err?.message || err);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseCliArgs, parseJsonc, resolveIdeEnvironment, inspectEcosystem };

@@ -1,0 +1,752 @@
+/**
+ * 插件主入口：负责初始化三大模型适配器、左侧会话面板、中央 Nexus 看板、状态栏与全局快捷键。
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFile } = require("node:child_process");
+const vscode = require("vscode");
+const { ProviderRegistry } = require("./providers/registry");
+const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
+const { SessionsViewProvider } = require("./services/sessionsViewProvider");
+const { WelcomePanelController } = require("./services/welcomePanel");
+const {
+  HTML_BROWSER_VIEW_TYPE,
+  HtmlBrowserEditorProvider,
+} = require("./services/htmlBrowserEditor");
+const { SideChatTelemetryHud, showOmniSearchPalette } = require("./services/hudAndSearch");
+const { invalidateGitCache } = require("./core/git");
+const { recordPathRemap } = require("./core/fileTreeSync");
+const { normalizePath } = require("./core/types");
+const {
+  resolveConfigPaths,
+  syncGlobalRulesToHarnesses,
+  ensureMcpToolGuidanceInHarnesses,
+  ensureNativeThinkingEnabled,
+  registerBuiltinHubMcpServer,
+  readReloadSignal,
+  readInstalledExtensionStamp,
+} = require("./core/mcpSync");
+
+// 监听插件覆盖重装（同版本号 `--force` VSIX 安装）与 CLI 部署信号（~/.multi-harness-hub/reload-signal.json）：
+// 为什么监听父级 extensions 目录而不是 context.extensionPath 本身：
+// `code --install-extension --force` 会解压到临时目录后原子替换原目录 inode，直接 watch 旧目录句柄会在替换后失效；
+// 监听父目录 `extensions.json` / `multi-harness-hub` 事件配合 450ms 防抖合并，可在安装彻底落盘后精准弹出一次重启确认框。
+// Watch parent extensions dir & `~/.multi-harness-hub/reload-signal.json` so same-version VSIX reinstalls and CLI deploys auto-pop a Reload prompt.
+function createReloadPromptWatcher(context, bridge) {
+  const extensionPath = context.extensionPath || "";
+  const { hubStateDir } = resolveConfigPaths();
+  let currentStamp = readInstalledExtensionStamp(extensionPath);
+  let lastSignalId = readReloadSignal()?.signalId || "";
+  let settleTimer = null;
+  const watchers = [];
+
+  const checkDiskUpdates = () => {
+    settleTimer = null;
+    const nextSignal = readReloadSignal();
+    const nextStamp = readInstalledExtensionStamp(extensionPath);
+    const signalChanged = Boolean(
+      nextSignal && nextSignal.signalId && nextSignal.signalId !== lastSignalId
+    );
+    const stampChanged = Boolean(
+      nextStamp &&
+        ((currentStamp && nextStamp !== currentStamp) ||
+          (!currentStamp && nextStamp.includes("build:")))
+    );
+    if (!signalChanged && !stampChanged) return;
+
+    const prevStamp = currentStamp;
+    const prevSignal = lastSignalId;
+    if (nextStamp) currentStamp = nextStamp;
+    if (nextSignal?.signalId) lastSignalId = nextSignal.signalId;
+
+    const reason =
+      signalChanged && nextSignal?.reason
+        ? nextSignal.reason
+        : "A newly packaged Multi-Harness Hub build was installed on disk.";
+    const dedupKey = `${nextStamp || prevStamp}::${nextSignal?.signalId || prevSignal}`;
+    bridge.promptReloadWindow(reason, { dedupKey }).catch(() => {});
+  };
+
+  const scheduleCheck = (delayMs = 450) => {
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(checkDiskUpdates, delayMs);
+  };
+
+  const registerSafeWatcher = (w) => {
+    if (!w) return;
+    w.on("error", () => {
+      try {
+        w.close();
+      } catch {}
+    });
+    watchers.push(w);
+  };
+
+  try {
+    fs.mkdirSync(hubStateDir, { recursive: true });
+    registerSafeWatcher(
+      fs.watch(hubStateDir, (_evt, filename) => {
+        if (!filename || String(filename).includes("reload-signal")) {
+          scheduleCheck(350);
+        }
+      })
+    );
+  } catch {}
+
+  try {
+    const extParent = extensionPath ? path.dirname(extensionPath) : "";
+    if (extParent && fs.existsSync(extParent)) {
+      registerSafeWatcher(
+        fs.watch(extParent, (_evt, filename) => {
+          const name = String(filename || "").toLowerCase();
+          if (!name || name === "extensions.json" || name.includes("multi-harness-hub")) {
+            scheduleCheck(500);
+          }
+        })
+      );
+    }
+  } catch {}
+
+  return {
+    scheduleCheck,
+    dispose: () => {
+      if (settleTimer) clearTimeout(settleTimer);
+      for (const w of watchers) {
+        try {
+          w.close();
+        } catch {}
+      }
+    },
+  };
+}
+
+// 持久化每家模型专属长驻会话（如「AI 情报精读」和「AI 代码审查」）的会话 ID：
+// 同时维护进程内同步内存镜像 `memMap`，避免连续点击时因 `globalState.update` 异步落盘延迟而读到空 ID 误开新对话框
+// Persist dedicated long-lived session IDs per harness with a synchronous in-memory mirror to prevent back-to-back race conditions
+function makeSessionStore(globalState, storageKey) {
+  const initial = globalState.get(storageKey, {});
+  const memMap = initial && typeof initial === "object" ? { ...initial } : {};
+  return {
+    get: (harnessId) => {
+      if (memMap[harnessId]) return String(memMap[harnessId]);
+      const map = globalState.get(storageKey, {});
+      return map && typeof map === "object" ? String(map[harnessId] || "") : "";
+    },
+    set: async (harnessId, sessionId) => {
+      const clean = String(sessionId || "").trim();
+      memMap[harnessId] = clean;
+      const prev = globalState.get(storageKey, {});
+      const next = { ...(prev && typeof prev === "object" ? prev : {}), [harnessId]: clean };
+      await globalState.update(storageKey, next);
+    },
+  };
+}
+
+function makeSeenSessionStore(globalState) {
+  const KEY = "harnessHub.seenSessions";
+  const INIT_KEY = "harnessHub.seenSessionsInitialized";
+  const rawInitial = globalState.get(KEY, {});
+  let memMap = rawInitial && typeof rawInitial === "object" ? { ...rawInitial } : {};
+  let initialized = Boolean(globalState.get(INIT_KEY, false));
+
+  const capEntries = (obj, max = 400) => {
+    const entries = Object.entries(obj);
+    return entries.length > max
+      ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, max))
+      : obj;
+  };
+
+  return {
+    get: (sessionKey) => Number(memMap[sessionKey] || 0),
+    seedIfUninitialized: (sessions) => {
+      if (initialized) return;
+      initialized = true;
+      const seeded = {};
+      const now = Date.now();
+      for (const s of sessions || []) {
+        if (s?.harness && s?.id) {
+          seeded[`${s.harness}:${s.id}`] = Math.max(now, Number(s.updatedAt) || 0);
+        }
+      }
+      memMap = capEntries(seeded);
+      Promise.resolve(globalState.update(KEY, memMap)).catch(() => {});
+      Promise.resolve(globalState.update(INIT_KEY, true)).catch(() => {});
+    },
+    markSeen: async (sessionKey, ts = Date.now()) => {
+      memMap = capEntries({ ...memMap, [sessionKey]: ts });
+      await globalState.update(KEY, memMap);
+    },
+    markManySeen: async (sessions) => {
+      const next = { ...memMap };
+      const now = Date.now();
+      for (const s of sessions || []) {
+        if (s?.harness && s?.id) {
+          next[`${s.harness}:${s.id}`] = Math.max(now, Number(s.updatedAt) || 0);
+        }
+      }
+      memMap = capEntries(next);
+      await globalState.update(KEY, memMap);
+    },
+  };
+}
+
+function activate(context) {
+  const registry = new ProviderRegistry();
+  const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
+  const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions");
+  const bridge = new WorkspaceBridge(deepReadStore);
+  const htmlBrowserProvider = new HtmlBrowserEditorProvider(bridge);
+  bridge.setHtmlBrowserProvider(htmlBrowserProvider);
+  const seenStore = makeSeenSessionStore(context.globalState);
+  const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
+
+  let viewProvider = null;
+  const initialDefaultHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
+
+  const resolveActiveHarness = () => {
+    const { harness, lastSwitchAt } = viewProvider
+      ? viewProvider.getActiveHarnessState()
+      : { harness: initialDefaultHarness, lastSwitchAt: 0 };
+    return detectActiveSideChatHarness({
+      storageFsPath: context.storageUri?.fsPath || "",
+      globalStorageFsPath: context.globalStorageUri?.fsPath || "",
+      fallback: harness,
+      lastSwitchAt,
+    });
+  };
+
+  const sideChatHud = new SideChatTelemetryHud(registry, resolveActiveHarness);
+
+  viewProvider = new SessionsViewProvider(
+    context.extensionUri,
+    registry,
+    bridge,
+    resolveActiveHarness,
+    codeReviewStore,
+    seenStore,
+    sideChatHud
+  );
+  viewProvider.setStoragePaths({
+    storageDbPath: context.storageUri?.fsPath
+      ? path.join(path.dirname(context.storageUri.fsPath), "state.vscdb")
+      : "",
+    globalStorageDbPath: context.globalStorageUri?.fsPath
+      ? path.join(path.dirname(context.globalStorageUri.fsPath), "state.vscdb")
+      : "",
+  });
+
+  const welcomePanel = new WelcomePanelController(
+    context.extensionUri,
+    registry,
+    bridge,
+    resolveActiveHarness,
+    () => {
+      registry.invalidateAll();
+      viewProvider.pushState(false, true);
+    },
+    bridge.getDeepReadCoordinator(),
+    () => viewProvider
+  );
+
+  const handleQuickSideQuestion = (opts = {}) =>
+    bridge.askQuickSideQuestion(registry, {
+      ...opts,
+      preferredHarness: resolveActiveHarness(),
+    });
+
+  viewProvider.setActionHandlers({
+    onAskSideQuestion: handleQuickSideQuestion,
+  });
+
+  viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
+    welcomePanel.onExternalSessionSelected(harness, sessionId);
+  });
+  viewProvider.setOnDataMutated(() => {
+    welcomePanel.pushNexusState(true);
+  });
+
+  const launchHarness = async (harnessId, options = {}) => {
+    const { launchMode } = readHubConfig();
+    viewProvider.setActiveHarness(harnessId);
+    const res = await registry.launch(harnessId, vscode, bridge, { mode: launchMode, ...options });
+    welcomePanel.pushNexusState(true);
+    if (!res.ok) {
+      vscode.window.showWarningMessage(res.error || `Unable to launch ${registry.getLabel(harnessId)}`);
+    }
+  };
+
+  const refreshAllViews = (force = false) => {
+    viewProvider.pushState(false, force);
+    welcomePanel.pushNexusState(force);
+    welcomePanel.refresh(force);
+  };
+
+  let tabIdleTimer = null;
+  let configReloadTimer = null;
+  let autoSyncingVibrancyAt = 0;
+  const activatedAt = Date.now();
+  const reloadWatcher = createReloadPromptWatcher(context, bridge);
+
+  // 启动时自动聚焦挂载在原生 Explorer 栏内的 Agent Sessions 视图，使无文件夹窗口与常规项目窗口都直接在 Explorer 中呈现完整多模型会话树
+  const revealPrimarySidebarHub = () => {
+    if (readHubConfig().takeOverPrimarySidebar === false) return;
+    Promise.resolve(
+      vscode.commands.executeCommand("harnessHub.sessionsView.focus", { preserveFocus: true })
+    ).catch(() => {
+      Promise.resolve(
+        vscode.commands.executeCommand("workbench.view.explorer")
+      ).catch(() => {});
+    });
+  };
+
+  // 若用户安装了 `vscode-vibrancy-continued`：
+  // 1) 当 VS Code 版本升级覆盖了 `out/main.js`（导致 `VSCODE-VIBRANCY-START` 丢失、窗口彻底失去原生 macOS 毛玻璃）时，自动调用 `extension.updateVibrancy` 恢复；
+  // 2) 当 `glass.css` 升级了新的 Apple Liquid Glass 规则时，同样自动重编译一次（以 `mainMtime:glassMtime` 记入 globalState 防死循环）。
+  // Auto-restore macOS native Vibrancy after VS Code updates wipe `main.js`, and re-bundle once whenever `glass.css` is upgraded on disk.
+  const maybeRefreshVibrancyBundle = () => {
+    try {
+      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      if (!vibExt) return;
+      const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
+      const imports = vibCfg.get("imports", []);
+      const glassImportPath = Array.isArray(imports)
+        ? imports
+            .map((p) => normalizePath(String(p || "")))
+            .find((p) => p.endsWith("glass.css"))
+        : "";
+      if (!glassImportPath && !vibCfg.get("type")) return;
+
+      const appRoot = vscode.env.appRoot || "";
+      const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
+      if (!mainJsPath || !fs.existsSync(mainJsPath)) return;
+
+      const mainMtime = Math.floor(fs.statSync(mainJsPath).mtimeMs || 0);
+      const glassMtime =
+        glassImportPath && fs.existsSync(glassImportPath)
+          ? Math.floor(fs.statSync(glassImportPath).mtimeMs || 0)
+          : 0;
+      const desiredTheme = String(vibCfg.get("theme", "") || "");
+      const desiredOpacity = Number(vibCfg.get("opacity", -1));
+      const desiredAuto = Boolean(vibCfg.get("enableAutoTheme", false));
+      const mainTxt = fs.readFileSync(mainJsPath, "utf8");
+      const hasVibrancy = mainTxt.includes("VSCODE-VIBRANCY-START");
+      const hasHubRule =
+        (mainTxt.includes('src*=\\"multi-harness-hub\\"') ||
+          mainTxt.includes('src*="multi-harness-hub"') ||
+          mainTxt.includes('src*=\\"multi-harness-hub\\" i]') ||
+          mainTxt.includes('src*="multi-harness-hub" i]')) &&
+        mainTxt.includes("monaco-pane-drop-overlay") &&
+        !mainTxt.includes(".explorer-viewlet");
+      const themeOutOfSync =
+        hasVibrancy &&
+        desiredTheme &&
+        !mainTxt.includes(`"theme":${JSON.stringify(desiredTheme)}`);
+
+      const attemptKey = `${mainMtime}:${glassMtime}:${hasVibrancy ? 1 : 0}:${desiredTheme}:${desiredOpacity}:${desiredAuto ? 1 : 0}`;
+      const lastAttemptKey = context.globalState.get("harnessHub.vibrancySyncKey", "");
+      const lastGlassMtime = Number(context.globalState.get("harnessHub.vibrancyGlassMtime", 0));
+
+      const needsVibrancyRestore = !hasVibrancy || Boolean(glassImportPath && !hasHubRule) || themeOutOfSync;
+      const glassCssUpgraded = Boolean(glassMtime > 0 && glassMtime !== lastGlassMtime);
+
+      if ((needsVibrancyRestore || glassCssUpgraded) && attemptKey !== lastAttemptKey) {
+        Promise.resolve(vscode.commands.executeCommand("extension.updateVibrancy"))
+          .then(() => {
+            Promise.resolve(
+              context.globalState.update("harnessHub.vibrancySyncKey", attemptKey)
+            ).catch(() => {});
+            Promise.resolve(
+              context.globalState.update("harnessHub.vibrancyGlassMtime", glassMtime)
+            ).catch(() => {});
+          })
+          .catch(() => {});
+      }
+    } catch {}
+  };
+
+  let lastAutoThemeCheckAt = 0;
+
+  // 自动跟随系统日出日落（macOS Auto Appearance / Windows System Theme）切换浅色与深色毛玻璃主题：
+  // 1) 开启 `window.autoDetectColorScheme: true` 并清除锁死的 `window.systemColorTheme`，让 Electron `nativeTheme` 实时跟随系统日出日落；
+  // 2) 自愈被意外覆写的 `workbench.preferredLightColorTheme`（`Liquid Glass Light`）与 `workbench.preferredDarkColorTheme`（`Liquid Glass Dark`）；
+  // 3) 当配置了 `glass.css` 时统一采用 `Custom theme (use imports)`，使日出日落切换在渲染层 0ms 无感完成，绝不触发 Vibrancy 重启弹窗。
+  // Ensure zero-restart automatic Sunrise/Sunset Light <-> Dark theme switching synced with OS appearance.
+  const ensureSunriseSunsetAutoTheme = () => {
+    try {
+      const hubCfg = vscode.workspace.getConfiguration("harnessHub");
+      if (hubCfg.get("autoFollowSystemTheme", true) === false) return;
+
+      const now = Date.now();
+      if (now - lastAutoThemeCheckAt < 8000) return;
+      lastAutoThemeCheckAt = now;
+
+      const winCfg = vscode.workspace.getConfiguration("window");
+      if (winCfg.get("autoDetectColorScheme") !== true) {
+        autoSyncingVibrancyAt = Date.now();
+        Promise.resolve(
+          winCfg.update("autoDetectColorScheme", true, vscode.ConfigurationTarget.Global)
+        ).catch(() => {});
+      }
+      const sysThemeInspected = winCfg.inspect("systemColorTheme");
+      if (
+        sysThemeInspected?.globalValue === "light" ||
+        sysThemeInspected?.globalValue === "dark"
+      ) {
+        autoSyncingVibrancyAt = Date.now();
+        Promise.resolve(
+          winCfg.update("systemColorTheme", undefined, vscode.ConfigurationTarget.Global)
+        ).catch(() => {});
+      }
+
+      const wbCfg = vscode.workspace.getConfiguration("workbench");
+      let prefLight = String(wbCfg.get("preferredLightColorTheme") || "");
+      let prefDark = String(wbCfg.get("preferredDarkColorTheme") || "");
+
+      if (
+        !prefLight ||
+        /dark/i.test(prefLight) ||
+        prefLight === "Light+" ||
+        prefLight === "Default Light+" ||
+        prefLight === "Default Light Modern"
+      ) {
+        prefLight = "Liquid Glass Light";
+        Promise.resolve(
+          wbCfg.update("preferredLightColorTheme", prefLight, vscode.ConfigurationTarget.Global)
+        ).catch(() => {});
+      }
+      if (
+        !prefDark ||
+        /light/i.test(prefDark) ||
+        prefDark === "Dark+" ||
+        prefDark === "Default Dark+" ||
+        prefDark === "Default Dark Modern"
+      ) {
+        prefDark = "Liquid Glass Dark";
+        Promise.resolve(
+          wbCfg.update("preferredDarkColorTheme", prefDark, vscode.ConfigurationTarget.Global)
+        ).catch(() => {});
+      }
+
+      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      if (vibExt) {
+        const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
+        const hasGlassImport = (vibCfg.get("imports") || []).some((p) =>
+          String(p || "").endsWith("glass.css")
+        );
+        if (hasGlassImport) {
+          const customImportTheme = "Custom theme (use imports)";
+          for (const key of ["theme", "preferredLightTheme", "preferredDarkTheme"]) {
+            if (vibCfg.get(key) !== customImportTheme) {
+              autoSyncingVibrancyAt = Date.now();
+              Promise.resolve(
+                vibCfg.update(key, customImportTheme, vscode.ConfigurationTarget.Global)
+              ).catch(() => {});
+            }
+          }
+        }
+      }
+
+      if (process.platform === "darwin") {
+        execFile(
+          "/usr/bin/defaults",
+          ["read", "-g", "AppleInterfaceStyle"],
+          { timeout: 1200 },
+          (err, stdout) => {
+            const osIsDark = !err && /dark/i.test(String(stdout || ""));
+            const targetTheme = osIsDark ? prefDark : prefLight;
+            const currentTheme = String(wbCfg.get("colorTheme") || "");
+            if (targetTheme && currentTheme !== targetTheme) {
+              Promise.resolve(
+                wbCfg.update("colorTheme", targetTheme, vscode.ConfigurationTarget.Global)
+              ).catch(() => {});
+            }
+          }
+        );
+      }
+    } catch {}
+  };
+
+  const syncVibrancyWithActiveTheme = (activeColorTheme = vscode.window.activeColorTheme) => {
+    try {
+      const kind = activeColorTheme?.kind;
+      const isLight =
+        kind === vscode.ColorThemeKind.Light ||
+        kind === vscode.ColorThemeKind.HighContrastLight;
+      const winCfg = vscode.workspace.getConfiguration("window");
+      const targetSys = isLight ? "light" : "dark";
+      if (!winCfg.get("autoDetectColorScheme") && winCfg.get("systemColorTheme") !== targetSys) {
+        autoSyncingVibrancyAt = Date.now();
+        Promise.resolve(
+          winCfg.update("systemColorTheme", targetSys, vscode.ConfigurationTarget.Global)
+        ).catch(() => {});
+      }
+      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      if (vibExt) {
+        const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
+        const currentVibTheme = String(vibCfg.get("theme") || "");
+        if (currentVibTheme === "Custom theme (use imports)") {
+          return;
+        }
+        if (vibCfg.get("type") || (vibCfg.get("imports") || []).length > 0) {
+          const targetVib = String(
+            (isLight ? vibCfg.get("preferredLightTheme") : vibCfg.get("preferredDarkTheme")) ||
+              (isLight ? "Default Light" : "Default Dark")
+          );
+          if (currentVibTheme !== targetVib) {
+            autoSyncingVibrancyAt = Date.now();
+            Promise.resolve(
+              vibCfg.update("theme", targetVib, vscode.ConfigurationTarget.Global)
+            ).catch(() => {});
+          }
+        }
+      }
+    } catch {}
+  };
+
+  const earlySidebarTimer = setTimeout(revealPrimarySidebarHub, 60);
+  const startupTimer = setTimeout(() => {
+    revealPrimarySidebarHub();
+    ensureSunriseSunsetAutoTheme();
+    ensureNativeThinkingEnabled();
+    if (context.extensionPath) {
+      registerBuiltinHubMcpServer({
+        serverScriptPath: path.join(context.extensionPath, "src", "mcp", "hubMcpServer.js"),
+      });
+    }
+    ensureMcpToolGuidanceInHarnesses();
+    bridge.ensureGlobalReaderModeConfigured().catch(() => {});
+    sideChatHud.refreshFromCache();
+    welcomePanel.showIfEmpty(true).catch(() => {});
+    maybeRefreshVibrancyBundle();
+  }, 250);
+
+  context.subscriptions.push(
+    registry,
+    bridge,
+    sideChatHud,
+    viewProvider,
+    welcomePanel,
+    htmlBrowserProvider,
+    reloadWatcher,
+    {
+      dispose: () => {
+        clearTimeout(earlySidebarTimer);
+        clearTimeout(startupTimer);
+        if (tabIdleTimer) clearTimeout(tabIdleTimer);
+        if (configReloadTimer) clearTimeout(configReloadTimer);
+      },
+    },
+    vscode.window.registerWebviewViewProvider("harnessHub.sessionsView", viewProvider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.window.registerCustomEditorProvider(HTML_BROWSER_VIEW_TYPE, htmlBrowserProvider, {
+      webviewOptions: { retainContextWhenHidden: true },
+      supportsMultipleEditorsPerDocument: false,
+    }),
+    vscode.window.tabGroups.onDidChangeTabs(() => {
+      if (tabIdleTimer) clearTimeout(tabIdleTimer);
+      tabIdleTimer = setTimeout(() => {
+        tabIdleTimer = null;
+        welcomePanel.onTabsChanged();
+      }, 240);
+    }),
+    registry.createWatchers(() => {
+      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏和中央看板刷新
+      viewProvider.scheduleRefresh(20);
+      welcomePanel.pushNexusState(false);
+    }),
+    vscode.window.onDidChangeWindowState((winState) => {
+      if (winState.focused) {
+        ensureSunriseSunsetAutoTheme();
+        reloadWatcher.scheduleCheck(250);
+        invalidateGitCache();
+        viewProvider.pushState(false, false);
+        welcomePanel.pushNexusState(false);
+        welcomePanel.refresh(false);
+      }
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      invalidateGitCache();
+      viewProvider.scheduleRefresh(120);
+      if (doc?.uri?.fsPath && normalizePath(doc.uri.fsPath) === sharedRulesPath) {
+        const res = syncGlobalRulesToHarnesses({ sourceFile: sharedRulesPath });
+        if (res.ok) {
+          vscode.window.setStatusBarMessage(
+            `Global rules synced to ${res.syncedHarnesses.join(", ")}`,
+            4000
+          );
+          bridge
+            .promptReloadWindow(
+              `Saved & synced shared global rules across ${res.syncedHarnesses.join(", ")}.`
+            )
+            .catch(() => {});
+        }
+      }
+    }),
+    vscode.workspace.onDidRenameFiles((ev) => {
+      for (const item of ev.files || []) {
+        if (item.oldUri?.fsPath && item.newUri?.fsPath) {
+          recordPathRemap(item.oldUri.fsPath, item.newUri.fsPath);
+        }
+      }
+      viewProvider.onExternalFsMutated();
+      welcomePanel.pushNexusState(true);
+    }),
+    vscode.workspace.onDidCreateFiles(() => {
+      viewProvider.onExternalFsMutated();
+      welcomePanel.pushNexusState(false);
+    }),
+    vscode.workspace.onDidDeleteFiles(() => {
+      viewProvider.onExternalFsMutated();
+      welcomePanel.pushNexusState(false);
+    }),
+    vscode.window.onDidChangeActiveColorTheme((ct) => {
+      syncVibrancyWithActiveTheme(ct);
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("harnessHub")) {
+        registry.invalidateAll();
+        viewProvider.pushState(false, true);
+        if (e.affectsConfiguration("harnessHub.customFeeds")) {
+          welcomePanel.refresh(true);
+        }
+      }
+      if (e.affectsConfiguration("workbench.colorTheme")) {
+        syncVibrancyWithActiveTheme(vscode.window.activeColorTheme);
+      }
+      // 当用户在设置页修改了需要重启窗口才彻底生效的宿主级配置时，防抖后自动弹出重启提示框（跳过启动前 2.5s 初始化与主题自动同步产生的 vibrancy 写入）
+      // Prompt to reload window (debounced) when workbench/harness-level settings change after initial boot
+      const nonVibrancyHostChanged =
+        e.affectsConfiguration("harnessHub.enabledHarnesses") ||
+        e.affectsConfiguration("claudeCode.preferredLocation");
+      const manualVibrancyChanged =
+        e.affectsConfiguration("vscode_vibrancy") && Date.now() - autoSyncingVibrancyAt > 1500;
+      if (Date.now() - activatedAt > 2500 && (nonVibrancyHostChanged || manualVibrancyChanged)) {
+        if (configReloadTimer) clearTimeout(configReloadTimer);
+        configReloadTimer = setTimeout(() => {
+          configReloadTimer = null;
+          bridge
+            .promptReloadWindow("Workbench or AI harness settings changed.")
+            .catch(() => {});
+        }, 600);
+      }
+    }),
+    vscode.window.registerUriHandler({
+      handleUri(uri) {
+        if (uri?.path === "/reload") {
+          const params = new URLSearchParams(uri.query || "");
+          const reason =
+            params.get("reason") ||
+            "Multi-Harness Hub configuration or extension package was updated.";
+          bridge.promptReloadWindow(reason, { force: true }).catch(() => {});
+        }
+      },
+    }),
+    vscode.commands.registerCommand("harnessHub.reloadWorkbench", () =>
+      bridge.promptReloadWindow("Reload window to apply the latest Multi-Harness Hub updates.", {
+        force: true,
+      })
+    ),
+    vscode.commands.registerCommand("harnessHub.openWelcome", () => welcomePanel.show(false)),
+    vscode.commands.registerCommand("harnessHub.orchestrateAgents", () =>
+      welcomePanel.show(false, "nexus")
+    ),
+    vscode.commands.registerCommand("harnessHub.omniSearch", () =>
+      showOmniSearchPalette({ registry, bridge, viewProvider })
+    ),
+    vscode.commands.registerCommand("harnessHub.reviewGitDiff", () => {
+      const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
+      return viewProvider.reviewGitDiffWithActiveAi({
+        filePaths: activeFile ? [activeFile] : [],
+      });
+    }),
+    vscode.commands.registerCommand("harnessHub.sendSelectionToAi", () =>
+      viewProvider.sendSelectionFeedbackToActiveAi()
+    ),
+    vscode.commands.registerCommand("harnessHub.collaborateOnResource", async (resourceUri) => {
+      const targetUri = resourceUri || vscode.window.activeTextEditor?.document?.uri;
+      const fsPath = targetUri?.scheme === "file" ? targetUri.fsPath : "";
+      let isDir = false;
+      try {
+        isDir = Boolean(fsPath && fs.statSync(fsPath).isDirectory());
+      } catch {}
+      await bridge.runCollaborativeAction(registry, {
+        targetKind: isDir ? "project" : fsPath ? "file" : "project",
+        projectPath: isDir ? fsPath : "",
+        filePath: !isDir && fsPath ? fsPath : "",
+        setActiveHarness: (h) => viewProvider.setActiveHarness(h),
+        onCompleted: () => {
+          invalidateGitCache();
+          registry.invalidateAll();
+          refreshAllViews(true);
+        },
+      });
+    }),
+    vscode.commands.registerCommand("harnessHub.openProjectMemory", () =>
+      bridge.openProjectSharedMemory(registry)
+    ),
+    vscode.commands.registerCommand("harnessHub.newIsolatedWorktree", () =>
+      bridge.promptAndCreateWorktree(registry).then((res) => {
+        if (res?.ok) viewProvider.pushState(false, true);
+      })
+    ),
+    vscode.commands.registerCommand("harnessHub.syncMcpAndRules", () =>
+      bridge.showMcpAndRulesSyncMenu()
+    ),
+    vscode.commands.registerCommand("harnessHub.cleanOrphanedRecords", () =>
+      viewProvider.cleanOrphanedRecordsInteractive()
+    ),
+    vscode.commands.registerCommand("harnessHub.askSideQuestion", () => {
+      const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
+      return handleQuickSideQuestion({
+        targetKind: activeFile ? "file" : "workspace",
+        targetPath: activeFile,
+        label: activeFile ? path.basename(activeFile) : "Workspace",
+      });
+    }),
+    vscode.commands.registerCommand("harnessHub.switchAntigravity", () =>
+      launchHarness("antigravity")
+    ),
+    vscode.commands.registerCommand("harnessHub.switchCodex", () => launchHarness("codex")),
+    vscode.commands.registerCommand("harnessHub.switchClaude", () => launchHarness("claude")),
+    vscode.commands.registerCommand("harnessHub.refreshSessions", () => {
+      invalidateGitCache();
+      registry.invalidateAll();
+      refreshAllViews(true);
+    }),
+    vscode.commands.registerCommand("harnessHub.setupWorkbench", () => {
+      const snap = registry.loadAll();
+      return bridge.showSetupWizard(registry, {
+        sessions: snap.sessions,
+        onCleanOrphans: () => viewProvider.cleanOrphanedRecordsInteractive(),
+      });
+    }),
+    vscode.commands.registerCommand("harnessHub.quickSwitch", async () => {
+      const { enabledHarnesses } = readHubConfig();
+      const picks = [];
+      for (const h of registry.getCatalog(vscode, enabledHarnesses)) {
+        const caps = h.capabilities || {};
+        const tag = caps.hasExtension ? "Side Chat" : caps.hasCli ? "CLI Terminal" : "Desktop";
+        for (const m of h.models) {
+          picks.push({
+            label: m.label,
+            description: `${h.name} · ${tag}`,
+            harness: h.id,
+            modelLabel: m.label,
+          });
+        }
+      }
+      const picked = await vscode.window.showQuickPick(picks, {
+        placeHolder: "Select flagship model / harness (center editor stays on code)",
+      });
+      if (!picked) return;
+      await launchHarness(picked.harness, { modelLabel: picked.modelLabel });
+    })
+  );
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate };

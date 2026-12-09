@@ -1,0 +1,876 @@
+/**
+ * 全球高信噪比 AI 情报聚合引擎（零外部依赖，支持 RSS/Atom/HF Daily Papers + og:image 补全 + 磁盘缓存）
+ * Zero-dependency global AI intelligence feed aggregator (Labs, Industry, Research Papers, Substack Voices).
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { HOME } = require("./types");
+
+const CACHE_DIR = path.join(HOME, ".multi-harness-hub");
+const CACHE_FILE = path.join(CACHE_DIR, "ai-briefing-cache.json");
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30 分钟自动后台刷新 / 30 min SWR refresh window
+const BRIEFING_SCHEMA_VERSION = 3;
+
+// 严格精选的高信噪比全球 AI 信源（前沿实验室 / 产业深度 / 学术突破 / 独立专栏）
+// Curated high-signal global AI sources spanning frontier labs, industry, papers, and independent writers
+const DEFAULT_SOURCES = [
+  // ---- 产业与前沿实验室 / Industry & Frontier Labs ----
+  {
+    id: "anthropic-eng",
+    name: "Anthropic Engineering",
+    category: "industry",
+    rubric: "Frontier Eng",
+    type: "rss",
+    weight: 1.28,
+    maxItems: 4,
+    url: "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_engineering.xml",
+  },
+  {
+    id: "anthropic-news",
+    name: "Anthropic",
+    category: "industry",
+    rubric: "Frontier Lab",
+    type: "rss",
+    weight: 1.25,
+    maxItems: 4,
+    url: "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml",
+  },
+  {
+    id: "deepmind",
+    name: "Google DeepMind",
+    category: "industry",
+    rubric: "Frontier Lab",
+    type: "rss",
+    weight: 1.26,
+    maxItems: 4,
+    url: "https://deepmind.google/blog/rss.xml",
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    category: "industry",
+    rubric: "Frontier Lab",
+    type: "rss",
+    weight: 1.22,
+    maxItems: 4,
+    url: "https://openai.com/news/rss.xml",
+  },
+  {
+    id: "semianalysis",
+    name: "SemiAnalysis",
+    category: "industry",
+    rubric: "Compute & Infra",
+    type: "rss",
+    weight: 1.26,
+    maxItems: 4,
+    url: "https://www.semianalysis.com/feed",
+  },
+  {
+    id: "mit-tr",
+    name: "MIT Tech Review",
+    category: "industry",
+    rubric: "Industry",
+    type: "rss",
+    weight: 1.08,
+    maxItems: 4,
+    url: "https://www.technologyreview.com/topic/artificial-intelligence/feed",
+  },
+
+  // ---- 学术突破与开源研究 / Academic Breakthroughs & Open Research ----
+  {
+    id: "hf-papers",
+    name: "Hugging Face Papers",
+    category: "research",
+    rubric: "Daily Paper",
+    type: "hf-papers",
+    weight: 1.2,
+    maxItems: 8,
+    url: "https://huggingface.co/api/daily_papers?limit=16",
+  },
+  {
+    id: "hf-blog",
+    name: "Hugging Face",
+    category: "research",
+    rubric: "Open Research",
+    type: "rss",
+    weight: 1.16,
+    maxItems: 4,
+    url: "https://huggingface.co/blog/feed.xml",
+  },
+  {
+    id: "lillog",
+    name: "Lil'Log · Lilian Weng",
+    category: "research",
+    rubric: "Research Survey",
+    type: "rss",
+    weight: 1.26,
+    maxItems: 3,
+    url: "https://lilianweng.github.io/index.xml",
+  },
+
+  // ---- 独立深度观察与 Substack / Independent Voices & Substack ----
+  {
+    id: "ahead-of-ai",
+    name: "Ahead of AI · Sebastian Raschka",
+    category: "voices",
+    rubric: "Architecture",
+    type: "rss",
+    weight: 1.22,
+    maxItems: 4,
+    url: "https://magazine.sebastianraschka.com/feed",
+  },
+  {
+    id: "interconnects",
+    name: "Interconnects · Nathan Lambert",
+    category: "voices",
+    rubric: "Models & RL",
+    type: "rss",
+    weight: 1.2,
+    maxItems: 4,
+    url: "https://www.interconnects.ai/feed",
+  },
+  {
+    id: "one-useful-thing",
+    name: "One Useful Thing · Ethan Mollick",
+    category: "voices",
+    rubric: "Adoption",
+    type: "rss",
+    weight: 1.15,
+    maxItems: 3,
+    url: "https://www.oneusefulthing.org/feed",
+  },
+  {
+    id: "import-ai",
+    name: "Import AI · Jack Clark",
+    category: "voices",
+    rubric: "Dispatch",
+    type: "rss",
+    weight: 1.16,
+    maxItems: 3,
+    url: "https://importai.substack.com/feed",
+  },
+  {
+    id: "latent-space",
+    name: "Latent Space",
+    category: "voices",
+    rubric: "AI Engineering",
+    type: "rss",
+    weight: 1.12,
+    maxItems: 4,
+    url: "https://www.latent.space/feed",
+  },
+  {
+    id: "simon-willison",
+    name: "Simon Willison",
+    category: "voices",
+    rubric: "Engineering",
+    type: "rss",
+    weight: 1.06,
+    maxItems: 3,
+    aiKeywordFilter: true,
+    url: "https://simonwillison.net/atom/everything/",
+  },
+];
+
+// 自动识别迭代趋势赛道，帮助读者在 3 秒内抓住当下主线
+// Curated AI iteration tracks for instant trend synthesis
+const TREND_TRACKS = [
+  {
+    id: "agents",
+    label: "Agents",
+    pattern: /\b(agent|agentic|harness|tool[\s-]?use|mcp|autonomous|workflow|coding|claude code|codex|computer use|self-improv)/i,
+  },
+  {
+    id: "efficiency",
+    label: "Systems",
+    pattern: /\b(speculative|drafter|kv[\s-]?cache|quantiz|attention|positional|embedding|mamba|moe|inference|latency|rust|kernel|compress|flash|routing)/i,
+  },
+  {
+    id: "reasoning",
+    label: "Reasoning",
+    pattern: /\b(reasoning|post[\s-]?training|rlhf|reinforcement|rlvr|distill|verifier|alignment|eval|benchmark|test[\s-]?time|thinking)/i,
+  },
+  {
+    id: "infra",
+    label: "Compute",
+    pattern: /\b(datacenter|data center|gigawatt|gpu|nvidia|blackwell|rubin|tpu|chip|cluster|colossus|semiconductor|power|energy|hbm|rack)/i,
+  },
+  {
+    id: "open",
+    label: "Open",
+    pattern: /\b(open[\s-]?source|open[\s-]?weight|open[\s-]?model|hugging[\s-]?face|llama|qwen|deepseek|mistral|gemma|weights|fine[\s-]?tun)/i,
+  },
+  {
+    id: "science",
+    label: "Science",
+    pattern: /\b(molecule|protein|biology|chemistry|physics|video|vision|multimodal|world model|robot|embodied|3d|audio|speech|math|medical|climate)/i,
+  },
+  {
+    id: "industry",
+    label: "Industry",
+    pattern: /\b(enterprise|ipo|organization|adoption|policy|regulation|safety|security|economic|productivity|market|startup|revenue)/i,
+  },
+];
+
+const AI_SIGNAL_RE =
+  /\b(ai|llm|gpt|claude|gemini|openai|anthropic|deepmind|model|agent|transformer|neural|inference|training|benchmark|diffusion|embedding|mcp|codex|qwen|llama|deepseek|gpu|nvidia|token|prompt|rag)\b/i;
+
+// 过滤赞助软文、个人流水账与琐碎小版本发布日志，守住高信噪比底线
+// Reject sponsored advertorials, weekly diaries, and minor release changelogs to keep signal high
+function isLowSignalNoise({ title = "", summary = "", author = "", url = "", sourceId = "" }) {
+  const lowAuthor = author.toLowerCase();
+  const lowTitle = title.toLowerCase();
+  const lowUrl = url.toLowerCase();
+
+  if (
+    lowAuthor.includes("insights") ||
+    lowAuthor.includes("sponsored") ||
+    lowUrl.includes("/sponsored/") ||
+    lowTitle.startsWith("sponsored:")
+  ) {
+    return true;
+  }
+  if (/^(weeknotes?|week progress|weekly roundup|open thread)\b/i.test(title.trim())) {
+    return true;
+  }
+  if (sourceId === "simon-willison" && /\b\d+\.\d+(?:a|b|rc)\d+\b/i.test(title)) {
+    return true;
+  }
+  // 跳过 OpenAI 纯客户营销案例，保留模型发布、技术与核心观点
+  // Skip generic OpenAI enterprise customer case studies while keeping model/research/product news
+  if (
+    sourceId === "openai" &&
+    /\b(builds a|unlocks the|scales|transforms|partners with)\b/i.test(title) &&
+    /\b(enterprise|small business(?:es)?|customer|retail|bank|marketing)\b/i.test(`${title} ${summary}`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/* ---- HTML 实体解码与摘要清洗工具 / XML & HTML text utilities ---- */
+
+const NAMED_ENTITIES = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  mdash: "—",
+  ndash: "–",
+  hellip: "…",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  middot: "·",
+  bull: "•",
+};
+
+function decodeEntities(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  // 兼容 WordPress/Substack 常见的双重转义实体（如 &amp;#8217; / &amp;mdash;）
+  // Unwrap double-encoded entities common in RSS feeds before decoding
+  const unwrapped = raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;(#x?[0-9a-f]+;|[a-z]+;)/gi, "&$1");
+  return unwrapped
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&([a-z]+);/gi, (m, name) => NAMED_ENTITIES[name.toLowerCase()] ?? m);
+}
+
+function stripHtmlToText(raw, maxLen = 210) {
+  if (!raw || typeof raw !== "string") return "";
+  const decoded = decodeEntities(raw);
+  const text = decoded
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<figure[\s\S]*?<\/figure>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+  if (!text) return "";
+  if (text.length <= maxLen) return text;
+  const cut = text.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > maxLen * 0.65 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+}
+
+function normalizeImageUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  let u = decodeEntities(rawUrl).trim();
+  if (u.startsWith("//")) u = `https:${u}`;
+  return u;
+}
+
+function isUsableImageUrl(rawUrl) {
+  const u = normalizeImageUrl(rawUrl);
+  if (!u.startsWith("https://")) return false;
+  const low = u.toLowerCase();
+  if (
+    low.includes("favicon") ||
+    low.includes("pixel") ||
+    low.includes("spacer") ||
+    low.includes("1x1") ||
+    low.includes("tracking") ||
+    low.includes("gravatar") ||
+    low.includes("emoji") ||
+    low.includes("icon-") ||
+    low.endsWith(".ico") ||
+    low.endsWith(".svg") ||
+    low.includes("substackcdn.com/image/fetch/w_36") ||
+    low.includes("substackcdn.com/image/fetch/w_48") ||
+    low.includes("substackcdn.com/image/fetch/w_64") ||
+    low.includes("youtube.com/vi/")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function extractTag(block, tagName) {
+  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, "i");
+  const m = block.match(re);
+  return m ? m[1] : "";
+}
+
+function extractImageFromItemBlock(block) {
+  // 1. 优先取 RSS 标准媒体标签 <media:content> / <media:thumbnail> / <enclosure>
+  // Prefer structured media tags first
+  const candidates = [];
+  for (const m of block.matchAll(/<media:(?:content|thumbnail)[^>]+url=["']([^"']+)["'][^>]*>/gi)) {
+    candidates.push(m[1]);
+  }
+  for (const m of block.matchAll(/<enclosure[^>]+>/gi)) {
+    const tag = m[0];
+    if (/type=["'](?:audio|video)/i.test(tag)) continue;
+    const u = tag.match(/url=["']([^"']+)["']/i);
+    if (u) candidates.push(u[1]);
+  }
+
+  // 2. 再从正文/摘要 HTML 提取首张高质量正文配图
+  // Fallback to first usable inline <img> inside decoded content/description
+  const decoded = decodeEntities(block);
+  for (const m of decoded.matchAll(/<img[^>]+src=["']([^"']+)["'][^>]*>/gi)) {
+    candidates.push(m[1]);
+  }
+
+  for (const raw of candidates) {
+    const clean = normalizeImageUrl(raw);
+    if (isUsableImageUrl(clean)) return clean;
+  }
+  return "";
+}
+
+// 轻量零依赖 RSS 2.0 + Atom XML 解析器 / Lightweight zero-dep RSS & Atom parser
+function parseFeedXml(xml, source) {
+  if (!xml || typeof xml !== "string") return [];
+  const isAtom = /<feed[\s>]/i.test(xml) && !/<rss[\s>]/i.test(xml);
+  const blocks = isAtom
+    ? Array.from(xml.matchAll(/<entry[\s>][\s\S]*?<\/entry>/gi)).map((m) => m[0])
+    : Array.from(xml.matchAll(/<item[\s>][\s\S]*?<\/item>/gi)).map((m) => m[0]);
+
+  const items = [];
+  for (const block of blocks) {
+    const title = stripHtmlToText(extractTag(block, "title"), 150);
+    if (!title) continue;
+
+    let url = "";
+    if (isAtom) {
+      const altLink =
+        block.match(/<link[^>]+rel=["']alternate["'][^>]+href=["']([^"']+)["']/i) ||
+        block.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']alternate["']/i) ||
+        block.match(/<link[^>]+href=["']([^"']+)["']/i);
+      url = altLink ? decodeEntities(altLink[1]).trim() : "";
+    } else {
+      url = decodeEntities(extractTag(block, "link")).replace(/<[^>]+>/g, "").trim();
+      if (!url) {
+        const guid = decodeEntities(extractTag(block, "guid")).trim();
+        if (guid.startsWith("http")) url = guid;
+      }
+    }
+    if (!url || !url.startsWith("http")) continue;
+
+    const rawDate =
+      extractTag(block, "pubDate") ||
+      extractTag(block, "published") ||
+      extractTag(block, "updated") ||
+      extractTag(block, "dc:date");
+    const parsedTime = Date.parse(decodeEntities(rawDate).trim());
+    const publishedAt = Number.isFinite(parsedTime) ? parsedTime : 0;
+
+    const rawDesc =
+      extractTag(block, "description") ||
+      extractTag(block, "summary") ||
+      extractTag(block, "content:encoded") ||
+      extractTag(block, "content");
+    const summary = stripHtmlToText(rawDesc, 220);
+
+    const rawAuthor =
+      extractTag(block, "dc:creator") ||
+      extractTag(block, "author") ||
+      "";
+    const author = stripHtmlToText(extractTag(rawAuthor, "name") || rawAuthor, 48);
+
+    if (isLowSignalNoise({ title, summary, author, url, sourceId: source.id })) continue;
+
+    // 针对综合性个人博客（如 Simon Willison），仅保留实质性 AI/LLM 相关深度条目
+    // Filter multi-topic personal blogs strictly to substantive AI/LLM entries
+    if (source.aiKeywordFilter) {
+      const corpus = `${title} ${summary}`;
+      if (!AI_SIGNAL_RE.test(corpus) || summary.length < 55) continue;
+    }
+
+    const image = extractImageFromItemBlock(block);
+    items.push({
+      id: `${source.id}:${url}`,
+      title,
+      url,
+      summary,
+      image,
+      author,
+      sourceId: source.id,
+      sourceName: source.name,
+      category: source.category,
+      rubric: source.rubric,
+      weight: source.weight || 1,
+      publishedAt,
+      upvotes: 0,
+    });
+
+    if (items.length >= (source.maxItems || 4)) break;
+  }
+  return items;
+}
+
+function parseHfPapersJson(json, source) {
+  if (!Array.isArray(json)) return [];
+  const items = [];
+  for (const row of json) {
+    const paper = row?.paper || {};
+    const paperId = String(paper.id || "").trim();
+    const title = stripHtmlToText(row.title || paper.title || "", 150);
+    if (!title || !paperId) continue;
+
+    const url = `https://huggingface.co/papers/${encodeURIComponent(paperId)}`;
+    const summary = stripHtmlToText(paper.ai_summary || row.summary || paper.summary || "", 220);
+    const publishedAt = Date.parse(row.publishedAt || paper.publishedAt || "") || 0;
+    const upvotes = Number(paper.upvotes || 0);
+    const image = isUsableImageUrl(row.thumbnail) ? row.thumbnail : "";
+    const org = row.organization?.fullname || row.organization?.name || "";
+    const firstAuthor = Array.isArray(paper.authors) && paper.authors[0]?.name ? paper.authors[0].name : "";
+
+    items.push({
+      id: `hf-paper:${paperId}`,
+      title,
+      url,
+      arxivUrl: `https://arxiv.org/abs/${encodeURIComponent(paperId)}`,
+      summary,
+      image,
+      author: org || firstAuthor || "arXiv",
+      sourceId: source.id,
+      sourceName: source.name,
+      category: "research",
+      rubric: org ? `Paper · ${org}` : "Daily Paper",
+      weight: (source.weight || 1.15) + Math.min(0.25, upvotes / 160),
+      publishedAt,
+      upvotes,
+    });
+  }
+  return items
+    .sort((a, b) => b.upvotes - a.upvotes || b.publishedAt - a.publishedAt)
+    .slice(0, source.maxItems || 8);
+}
+
+// 为每条新闻打上趋势标签，并汇总当下最活跃的迭代主线
+// Tag each item with matching AI iteration tracks and synthesize active trends
+function classifyTrends(items) {
+  const counts = new Map();
+  for (const t of TREND_TRACKS) counts.set(t.id, { id: t.id, label: t.label, count: 0 });
+
+  for (const item of items) {
+    const corpus = `${item.title} ${item.summary}`;
+    const tags = [];
+    for (const track of TREND_TRACKS) {
+      if (track.pattern.test(corpus)) {
+        tags.push({ id: track.id, label: track.label });
+        counts.get(track.id).count += 1;
+      }
+    }
+    if (tags.length === 0) {
+      const fallbackId = item.category === "research" ? "reasoning" : "industry";
+      const fb = TREND_TRACKS.find((t) => t.id === fallbackId);
+      if (fb) {
+        tags.push({ id: fb.id, label: fb.label });
+        counts.get(fb.id).count += 1;
+      }
+    }
+    item.trends = tags.slice(0, 2);
+  }
+
+  return Array.from(counts.values())
+    .filter((t) => t.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+}
+
+// 综合新鲜度、信源权重、是否有配图做编辑级排序，并限制单源刷屏
+// Editorial ranking balancing freshness, source authority, cover imagery, and per-source diversity
+function rankAndCurateItems(rawItems, nowMs = Date.now()) {
+  const seenUrls = new Set();
+  const seenTitles = new Set();
+  const deduped = [];
+
+  for (const item of rawItems) {
+    const normUrl = String(item.url || "").replace(/\/+$/, "").toLowerCase();
+    const normTitle = String(item.title || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "");
+    if (!normUrl || seenUrls.has(normUrl) || (normTitle && seenTitles.has(normTitle))) continue;
+    seenUrls.add(normUrl);
+    if (normTitle) seenTitles.add(normTitle);
+
+    const ageHours = item.publishedAt > 0 ? Math.max(0, (nowMs - item.publishedAt) / 3600000) : 240;
+    // 半衰期约 6 天，让 24-72h 内的重磅发布稳居前排，同时保留本周重磅工程与深度长文
+    // ~6-day freshness half-life keeps breaking releases on top while preserving flagship deep dives
+    const freshness = 1 / (1 + ageHours / 144);
+    const score = freshness * (item.weight || 1);
+    deduped.push({ ...item, _score: score });
+  }
+
+  deduped.sort((a, b) => b._score - a._score || b.publishedAt - a.publishedAt);
+
+  // 单源限额：确保各大前沿实验室、学术论文与独立作者均衡呈现，避免单源霸屏
+  // Per-source diversity cap for a balanced global panoramic briefing
+  const perSource = new Map();
+  const curated = [];
+  for (const item of deduped) {
+    const cap = item.sourceId === "hf-papers" ? 6 : 2;
+    const cur = perSource.get(item.sourceId) || 0;
+    if (cur >= cap) continue;
+    perSource.set(item.sourceId, cur + 1);
+    const { _score, ...clean } = item;
+    curated.push(clean);
+  }
+
+  return curated.slice(0, 28);
+}
+
+/* ---- 网络抓取与 og:image 轻量补全 / Network fetcher & og:image enrichment ---- */
+
+function _isSafePublicHttpUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
+    if (
+      host === "::" ||
+      host === "::1" ||
+      host === "0:0:0:0:0:0:0:1" ||
+      host.startsWith("::ffff:") ||
+      /^f[cd][0-9a-f]{2}:/i.test(host) ||
+      /^fe80:/i.test(host)
+    ) {
+      return false;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 169 && b === 254) ||
+        (a === 192 && b === 168) ||
+        (a === 172 && b >= 16 && b <= 31)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchTextWithTimeout(url, timeoutMs = 6500, maxBytes = 512 * 1024) {
+  if (!_isSafePublicHttpUrl(url)) return "";
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      redirect: "follow",
+      headers: {
+        "User-Agent": "MultiHarnessHub/2.0 (Editorial AI Briefing)",
+        Accept: "application/rss+xml, application/atom+xml, application/json, text/html, */*;q=0.8",
+      },
+    });
+    if (!res.ok) return "";
+    if (res.url && !_isSafePublicHttpUrl(res.url)) return "";
+
+    if (!res.body || typeof res.body.getReader !== "function") {
+      return (await res.text()).slice(0, maxBytes);
+    }
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (total < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      total += value.byteLength;
+    }
+    try {
+      await reader.cancel();
+    } catch {}
+    return Buffer.concat(chunks).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchOgImage(articleUrl) {
+  const headHtml = await fetchTextWithTimeout(articleUrl, 4000, 48 * 1024);
+  if (!headHtml) return "";
+  const patterns = [
+    /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+    /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i,
+  ];
+  for (const re of patterns) {
+    const m = headHtml.match(re);
+    if (m && m[1]) {
+      let imgUrl = decodeEntities(m[1]).trim();
+      if (imgUrl.startsWith("/")) {
+        try {
+          imgUrl = new URL(imgUrl, articleUrl).toString();
+        } catch {}
+      }
+      if (isUsableImageUrl(imgUrl)) return imgUrl;
+    }
+  }
+  return "";
+}
+
+// 点击“发给 AI 精读”时抓取正文纯文本片段（2.5 秒超时，失败自动降级回 RSS 摘要）
+// Fetch clean readable excerpt of an article for AI deep-reading (2.5s timeout, graceful fallback)
+async function fetchArticleExcerpt(articleUrl, maxChars = 4200) {
+  if (!articleUrl || !/^https?:\/\//i.test(articleUrl)) return "";
+  const html = await fetchTextWithTimeout(articleUrl, 2800, 220 * 1024);
+  if (!html) return "";
+  const mainBlock =
+    (html.match(/<article[\s>][\s\S]*?<\/article>/i) ||
+      html.match(/<main[\s>][\s\S]*?<\/main>/i) ||
+      html.match(/<body[\s>][\s\S]*?<\/body>/i) ||
+      [])[0] || html;
+  const cleaned = mainBlock
+    .replace(/<(?:nav|header|footer|aside|noscript|svg|form|button|script|style)[\s>][\s\S]*?<\/(?:nav|header|footer|aside|noscript|svg|form|button|script|style)>/gi, " ");
+  return stripHtmlToText(cleaned, maxChars);
+}
+
+function readDiskCache() {
+  try {
+    if (!fs.existsSync(CACHE_FILE)) return null;
+    const parsed = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
+    if (parsed && Array.isArray(parsed.items) && parsed.items.length > 0) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function writeDiskCache(edition) {
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    fs.writeFileSync(CACHE_FILE, JSON.stringify(edition, null, 2), "utf8");
+  } catch {}
+}
+
+function buildSourceList(customFeeds = []) {
+  const list = [...DEFAULT_SOURCES];
+  if (Array.isArray(customFeeds)) {
+    for (let i = 0; i < customFeeds.length; i++) {
+      const raw = customFeeds[i];
+      const url = typeof raw === "string" ? raw.trim() : String(raw?.url || "").trim();
+      if (!url.startsWith("http")) continue;
+      let host = "Custom Feed";
+      try {
+        host = new URL(url).hostname.replace(/^www\./, "");
+      } catch {}
+      list.push({
+        id: `custom-${i}`,
+        name: (typeof raw === "object" && raw.name) || host,
+        category: (typeof raw === "object" && raw.category) || "voices",
+        rubric: (typeof raw === "object" && raw.rubric) || "Custom Feed",
+        type: "rss",
+        weight: 1.15,
+        maxItems: 4,
+        url,
+      });
+    }
+  }
+  return list;
+}
+
+// 抓取全网信源、补全头图、提炼趋势并写入磁盘缓存
+// Fetch all configured sources in parallel, enrich missing cover images, synthesize trends, and persist cache
+async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } = {}) {
+  const sources = buildSourceList(customFeeds);
+  const ogCache = { ...previousImageCache };
+
+  const settled = await Promise.allSettled(
+    sources.map(async (src) => {
+      const body = await fetchTextWithTimeout(src.url, 6500);
+      if (!body) return { id: src.id, ok: false, items: [] };
+      if (src.type === "hf-papers") {
+        try {
+          const json = JSON.parse(body);
+          return { id: src.id, ok: true, items: parseHfPapersJson(json, src) };
+        } catch {
+          return { id: src.id, ok: false, items: [] };
+        }
+      }
+      return { id: src.id, ok: true, items: parseFeedXml(body, src) };
+    })
+  );
+
+  const rawItems = [];
+  let okSources = 0;
+  for (const res of settled) {
+    if (res.status === "fulfilled" && res.value.ok) {
+      if (res.value.items.length > 0) okSources++;
+      rawItems.push(...res.value.items);
+    }
+  }
+
+  const curated = rankAndCurateItems(rawItems);
+
+  // 为前 10 篇缺少 RSS 配图的重磅文章并行抓取 og:image（命中本地缓存则跳过网络请求）
+  // Enrich top 10 imageless flagship articles via lightweight og:image head-fetch (cached by URL)
+  const needOg = [];
+  for (const item of curated) {
+    if (item.image) continue;
+    if (item.url in ogCache) {
+      item.image = ogCache[item.url] || "";
+      continue;
+    }
+    if (needOg.length < 10) needOg.push(item);
+  }
+
+  await Promise.allSettled(
+    needOg.map(async (item) => {
+      const img = await fetchOgImage(item.url);
+      ogCache[item.url] = img;
+      if (img) item.image = img;
+    })
+  );
+
+  // 裁剪 ogCache 体积，只保留最近 120 条 URL 映射 / Cap ogCache entries
+  const trimmedOg = {};
+  for (const k of Object.keys(ogCache).slice(-120)) trimmedOg[k] = ogCache[k];
+
+  const trends = classifyTrends(curated);
+
+  // 将首篇带高质量大图且权重高的前沿文章排到头版位置 / Promote top illustrated story to Lead Feature
+  const leadIdx = curated.findIndex((it) => it.image && it.category !== "research");
+  if (leadIdx > 0 && leadIdx < 10) {
+    const [lead] = curated.splice(leadIdx, 1);
+    curated.unshift(lead);
+  }
+
+  const edition = {
+    schemaVersion: BRIEFING_SCHEMA_VERSION,
+    updatedAt: Date.now(),
+    feedsKey: JSON.stringify(customFeeds || []),
+    sourceCount: okSources,
+    totalSources: sources.length,
+    trends,
+    items: curated,
+    ogCache: trimmedOg,
+  };
+
+  if (curated.length > 0) {
+    writeDiskCache(edition);
+  }
+  return edition;
+}
+
+class NewsBriefingService {
+  constructor() {
+    this._memoryEdition = null;
+    this._inFlight = null;
+  }
+
+  getCachedEdition() {
+    if (this._memoryEdition) return this._memoryEdition;
+    const disk = readDiskCache();
+    if (disk) this._memoryEdition = disk;
+    return disk;
+  }
+
+  isFresh(edition, customFeeds = []) {
+    if (!edition || !edition.updatedAt) return false;
+    if (edition.schemaVersion !== BRIEFING_SCHEMA_VERSION) return false;
+    if (edition.feedsKey !== undefined && edition.feedsKey !== JSON.stringify(customFeeds || [])) {
+      return false;
+    }
+    return Date.now() - edition.updatedAt < CACHE_TTL_MS;
+  }
+
+  async getEdition({ force = false, customFeeds = [] } = {}) {
+    const cached = this.getCachedEdition();
+    if (!force && this.isFresh(cached, customFeeds)) return cached;
+
+    if (!this._inFlight) {
+      this._inFlight = fetchLiveBriefing({
+        customFeeds,
+        previousImageCache: cached?.ogCache || {},
+      })
+        .then((ed) => {
+          if (ed && ed.items.length > 0) {
+            this._memoryEdition = ed;
+            return ed;
+          }
+          return cached || ed;
+        })
+        .finally(() => {
+          this._inFlight = null;
+        });
+    }
+    return this._inFlight;
+  }
+}
+
+module.exports = {
+  DEFAULT_SOURCES,
+  TREND_TRACKS,
+  NewsBriefingService,
+  decodeEntities,
+  stripHtmlToText,
+  isLowSignalNoise,
+  parseFeedXml,
+  parseHfPapersJson,
+  classifyTrends,
+  rankAndCurateItems,
+  fetchLiveBriefing,
+  fetchArticleExcerpt,
+};

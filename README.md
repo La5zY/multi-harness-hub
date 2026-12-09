@@ -1,0 +1,146 @@
+# Multi-Harness Hub
+
+[English](./README.en.md) | 简体中文
+
+把 **Google Antigravity**、**OpenAI Codex** 和 **Anthropic Claude Code** 收拢到同一个 VS Code 工作台里：左侧统一管理三家的项目、历史对话与每次对话改动过的代码文件，中间专心看代码和编辑，右侧（或集成终端 CLI）随时无缝切换三家模型。
+
+---
+
+## 为什么做这个组件
+
+同时用多家 AI 编程工具时，常见三个痛点：
+1. **记录分散**：项目和对话散落在三个不同侧边栏、桌面 App 和命令行里，找昨天改过的文件要来回翻。
+2. **割裂的交互形态**：有人喜欢 VS Code 右侧 Side Chat，老程序员习惯直接用 `agy` / `codex` / `claude` CLI，很多人则是两边混用。
+3. **门槛偏高**：新手想把三家工具配成一套顺手的“对话 + 看代码”工作台，要折腾一堆扩展、设置和主题。
+
+Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净、实时双向同步的聚合与调度层**。
+
+---
+
+## 核心能力
+
+- **以 Project 为最高层级的跨厂商统一视图 + 共享记忆协同（`Explorer → Agent Sessions`）**
+  - **打破厂商孤岛**：不再按工具厂商割裂项目，自动按真实代码仓库（含关联的隔离 Git Worktree 分支）归并为唯一顶层 **Project**，项目行直接展示多厂商彩色参与微标（Antigravity · Codex · Claude Code），展开后并排呈现该项目下所有模型的会话与文件。
+  - **任意对象一键发起跨模型协同**：在任意 **Project**、任意 **Session**、任意 **代码文件** 或 **Markdown 文档**（含侧边栏、中栏 Bento 及 VS Code 原生资源管理器/编辑器右键）均可自由选择**任意模型与 Agent** 发起 **`Continue Work`（接着推进）**、**`Handoff`（跨模型交接）**、**`Branch`（自动派生隔离 Worktree 并行探索）** 或 **`Analyze`（深度分析审查）**。
+  - **项目级全量共享记忆中枢（`SHARED_MEMORY.md`）**：自动汇合项目内 `AGENTS.md`、`CLAUDE.md`、Claude 项目 `MEMORY.md`、Antigravity Brain 规格文档、三家并行会话实时进展与交接台账（零污染 Git `status`，并支持置顶永久架构笔记），让不同厂商的 Agent 在同一项目内真正共享全部记忆协同工作。
+- **一键派生隔离 Git Worktree + 零重装依赖软链**
+  - 右键任意项目或点击顶部 `Tools → New Isolated Worktree`，一键基于当前仓库创建独立分支与隔离 Worktree（`~/.multi-harness-hub/worktrees/<repo>/<branch>`），自动软链主仓未追踪的 `node_modules`、`.venv`、`.env`（并兼容项目根目录 `orca.yaml` 的 `shared:` 列表），零依赖重装直接拉起对应 AI 并行开工。
+- **内置 39-Tool `harness-hub` MCP 服务端 + MCP Servers 与全局规则三家无损同步**
+  - 自动挂载内置零依赖 **`harness-hub` MCP Server（39 个完整 Tool Calls）**：三家模型均可在对话中自动调用无痕跨模型 `/side` 评审（`hub_ask_peer_agent`）、读写 `SHARED_MEMORY.md` 与多模型 Task DAG、生成 PPT 幻灯片 / 架构画布 UI 原型（`.html` 浏览器模式）与 PRD 文档（`.md` 阅读模式），以及操控局域网实时协同房间（Live Room）。
+  - 自动扫描合并 Antigravity（`~/.gemini/config/mcp_config.json`）、Codex（`~/.codex/config.toml`）与 Claude Code（`~/.claude.json`）的可移植 MCP 服务（自动排除客户端私有内置进程，修改前轮转 `.hub-bak` 备份并保持 `0600` 权限）；支持新增一次即同步三家。
+  - 统一全局指令源 `~/.multi-harness-hub/AGENTS.md`：编辑并按 `⌘S` 保存即自动同步至 `~/.gemini/config/AGENTS.md`、`~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md`。
+- **代码 / Diff 行级框选批注直发活跃 AI（`⌥⌘K` / `Ctrl+Alt+K`）**
+  - 在中间代码编辑器或跨工作区 Git Diff 对比视图中选中任意代码行，按 `⌥⌘K`（或右键 `Annotate Selection & Send to Active AI`）输入修改意见，自动携带精确文件路径、`L<start>-L<end>` 行号、代码片段及当前未提交 Diff 上下文直发右侧活跃 Side Chat（若左侧正打开对应开发会话则直接续聊返工）。
+- **纯本地 Token 消耗统计 + 孤儿记录一键清理**
+  - 100% 纯本地解析 SQLite 与 JSONL 日志统计每条会话及今日 / 7日 / 总计 Token 用量（零外部配额接口探测），并支持一键扫描清理本地目录已删除的残留孤儿项目与会话记录。
+- **对话专属代码文件树（语义命名 + Git & GitLens 深度联动）**
+  - 自动解析每条对话实际创建/编辑/查看过的本地文件（带 mtime 缓存，过滤日志与临时噪音），直接挂在对应对话正下方，并按对话真实涉及的仓库、子模块或工作流自动命名（单文件一步直达中间编辑区，不打断右侧对话）。
+  - 实时叠加原生 Git 状态徽标（`M` / `A` / `U` / `D` / `R`），点击徽标即可在中栏跨工作区一步打开 Before/After Diff 对比；右键任意文件/对话/项目支持**一键跨模型 AI 代码审查（Git Diff）**（每家模型独立维护固定 **`AI 代码审查`** 会话）、**并行 Agent Worktree 一键切换**，并自动为已安装 GitLens 的用户渐进增强文件历史与 Worktrees / Graph 入口。
+- **图形化多智能体作战指挥舱 + 全球 AI 每日情报双模主界面（`Nexus × Briefing`）**
+  - **双向焦点实时联动**：在右侧 `Side Chat` 切换任意对话或模型，左侧 `Projects` 与 `Session` 自动展开、高亮并滚动对齐；中间无代码标签时自动呈现 **`Nexus`** 图形化工作台（左上角一键切换 **`Briefing`**）。
+  - **清爽四层视觉层级（`Nexus`）**：单行 38px 顶栏（`+ Task` / `/side` 无痕旁路问答）；多智能体并行时自动浮现 `Parallel Agents ──▶ Hot Files` 拓扑胶囊；主舞台展示活跃任务 SVG 微环进度、Context 水位与里程碑；中部 **`Continue`** 卡片一键速回当前项目的 `.html`（浏览器模式）、`.md`（阅读模式）与核心源码；下部并排呈现严格按项目隔离的 **`Changes` Git 增删比例雷达** 与 **`Projects` 快捷坞 + 7 日三家算力光谱**。
+  - **全球 AI 每日情报**：采用 The Economist × Substack 杂志排版与极简栏目导航（`Top · Labs · Research · Agents · Voices`），聚合 15 个高信噪比前沿实验室、每日论文与专栏，内置 **`Deep Read`** 一键直发右侧活跃模型专属 **`AI 情报精读`** 会话。
+- **可编辑且双向实时同步（独立运行零依赖桌面端）**
+  - 支持对话行内重命名（双击 / `✏️` / `F2`）、置顶、归档、删除，以及项目重命名与安全删除（仅移记录，绝不删本地代码目录）。
+  - 全部通过各家官方接口/原生格式无损同步（即便完全退出 `Antigravity.app` 桌面端，在 VS Code 内独立使用右侧 Side Chat 与管理会话的体验也 100% 一致）。
+- **全面兼容扩展 / 纯 CLI / 桌面端 / 第三方混用环境**
+  - 自动探测本机已装扩展与全局 CLI（兼容 Homebrew、`npm -g`、`pnpm`、`bun`、`volta`、`nvm`、`~/.local/bin`），即使只安装了其中 1–2 家工具也能开箱即用；默认 `auto` 模式优先走右侧 Side Chat，无扩展自动回退集成终端 CLI。
+- **原生注册 `Liquid Glass Light` / `Liquid Glass Dark` 苹果液态毛玻璃主题**
+  - 直接在 VS Code `Preferences: Color Theme`（`⌘K ⌘T`）中一键切换 **`Liquid Glass Light`**（珍珠浅色磨砂）与 **`Liquid Glass Dark`**（黑曜石烟熏深色毛玻璃），内置 [themes/glass.css](./themes/glass.css) 与 [themes/settings.glass.json](./themes/settings.glass.json)，悬浮菜单零透字、文字高对比锐利清晰。
+
+---
+
+## 一键部署与 CLI 部署（零 Node.js 前置要求）
+
+无论电脑上是否安装过 Node.js（脚本会自动借用 VS Code / Cursor 内置运行时），均可一行命令或双击完成部署：
+
+### 方式一：macOS 桌面用户双击安装
+1. 下载压缩包并解压。
+2. 双击 **`Install-Workbench.command`** 即可自动完成体检与部署。
+
+### 方式二：macOS / Linux CLI 一键部署
+```bash
+./install.sh                    # 交互式引导安装
+./install.sh --yes              # 一键静默安装（自动兼容扩展与 CLI）
+./install.sh --cli              # 纯 CLI 开发者一键部署（终端优先模式）
+./install.sh --yes --with-glass # 同时配置自动明暗轻透毛玻璃主题
+./install.sh --yes --sync-mcp   # 部署同时无损同步三家 MCP 与全局 AGENTS.md
+./install.sh --doctor           # 只读环境体检（查看扩展 / CLI / MCP 就绪状态）
+```
+
+### 方式三：跨平台 npm / Node CLI（macOS / Linux / Windows 通用）
+```bash
+npm run deploy        # 一键静默部署
+npm run deploy:cli    # 纯 CLI 终端模式部署
+npm run deploy:glass  # 含轻透毛玻璃主题部署
+npm run doctor        # 环境体检
+```
+
+### 方式四：Windows (PowerShell)
+```powershell
+.\install.ps1 -Yes
+.\install.ps1 -Cli        # 纯 CLI 模式
+.\install.ps1 -WithGlass  # 含轻透毛玻璃主题
+```
+
+### 方式五：直接安装预打包 VSIX
+```bash
+code --install-extension dist/multi-harness-hub-2.0.0.vsix --force
+```
+
+卸载随时一键还原：`./install.sh --uninstall`（Windows：`.\install.ps1 -Uninstall`）。
+
+---
+
+## 常用快捷键与命令
+
+| 操作 | 触发方式 |
+| :--- | :--- |
+| **中央悬浮全局跨维搜索（Omni-Search）** | **`⌥⌘P`**（Windows/Linux: `Ctrl+Alt+P`）或点击侧边栏顶部搜索条（可一键跳转任意对话、会话改动文件、工作区代码文件、项目或命令） |
+| 快速切换旗舰模型 / Harness | `⇧⌘H`（Windows/Linux: `Ctrl+Shift+H`）或点击底部遥测栏模型胶囊 |
+| 打开工作台首页（全球 AI 情报看板） | `⌥⌘H`（Windows/Linux: `Ctrl+Alt+H`）或视图标题栏地球图标 |
+| 框选代码 / Diff 行添加批注发给当前 AI | `⌥⌘K`（Windows/Linux: `Ctrl+Alt+K`）或编辑器右键菜单 |
+| 一键新建隔离 Git Worktree 并拉起 AI | 项目右键 `New Isolated Worktree...` 或顶部 `Tools` 菜单 |
+| 同步三家 MCP Servers 与全局 `AGENTS.md` | 顶部 `Tools → Sync MCP & Global Rules` |
+| 清理已删目录残留的孤儿项目/会话记录 | 顶部 `Tools → Clean Orphaned Records` |
+| 打开环境体检与本地 Token 统计向导 | `⇧⌘P` → `Harness Hub: Setup & Environment Check` |
+| 重命名对话 | 双击标题 / 悬停编辑图标 / 选中按 `F2` / 右键菜单 |
+| 在集成终端 CLI 中继续某条对话 | 右键对话 → `Resume in Terminal CLI` |
+| 在中间主界面看代码或 Git Diff | 展开对话下方目录/文件入口，点击文件名或右侧 `M`/`A`/`U` 徽标 |
+
+---
+
+## 架构设计（便于二次开发与扩展第四家 Harness）
+
+```mermaid
+flowchart LR
+  UI["Agent Sessions\nmedia/webview.js + css"] <-->|"postMessage"| Med["SessionsViewProvider\n(Mediator)"]
+  Brief["Nexus Deck & AI Briefing\nmedia/welcome.js + css"] <-->|"postMessage"| WP["WelcomePanelController"]
+  WP --> Mon["sessionMonitor\n(Cross-Vendor Bento & Subagent Traces)"]
+  WP --> News["NewsBriefingService\n(RSS / Atom / HF Papers + SWR)"]
+  Med & WP --> Reg["ProviderRegistry\n(Facade + Composite)"]
+  Med & WP --> Bridge["WorkspaceBridge\n(Editor / Diff / Worktree / SideChat)"]
+  Reg --> AGY["AntigravityProvider\n(SQLite + pbtxt + ConversationService + agy)"]
+  Reg --> CX["CodexProvider\n(state_5.sqlite + app-server RPC + codex)"]
+  Reg --> CL["ClaudeProvider\n(JSONL head/tail + custom-title + claude)"]
+  AGY & CX & CL --> Core["src/core\n(StatCache · IncrementalJsonlIndex · Git · MCP)"]
+```
+
+- **Adapter + Strategy（`src/providers/baseProvider.js`）**：每家厂商的读取、文件提取、原生写操作、扩展/CLI/桌面端启动策略全部收敛在单个文件内；接入新厂商（如 Gemini CLI / OpenCode / Aider）只需继承 `BaseProvider` 并在 `registry.js` 注册一行。
+- **分片指纹缓存（`StatCache` + Provider Snapshot）**：每个 provider 独立维护轻量 `mtime+size` 指纹与 LRU 解析缓存，某一家变动时另外两家零 I/O、零 SQLite 开销。
+- **零抖动交互**：固定行高 + 绝对定位渐隐浮层按钮 + 悬停期间延后后台重绘 + 内容签名去重，彻底消除悬停闪烁。
+
+---
+
+## 开发、测试与重新打包
+
+本项目**零第三方依赖**，仅需 Node.js（推荐 Node 22+ / VS Code 内置 Node 24）：
+
+```bash
+npm test      # 运行单元测试（核心工具、缓存、三家 Provider、前端脚本语法校验）
+npm run build # 重新生成 dist/multi-harness-hub-2.0.0.vsix
+```
+
+## License
+
+[MIT](./LICENSE)

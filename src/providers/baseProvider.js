@@ -1,0 +1,417 @@
+/**
+ * Harness 适配器基类（Adapter + Strategy 模式）
+ * Base HarnessProvider contract (Adapter + Strategy pattern).
+ *
+ * 每家 AI 工具只需继承此类并实现各自的数据读取、变更写入与启动策略，
+ * 新增第四家工具时无需修改 UI 或其他适配器。
+ * Extend this class to plug in a new AI harness without touching UI or sibling providers.
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { HOME } = require("../core/types");
+const { StatCache, IncrementalJsonlIndex } = require("../core/cache");
+
+class BaseProvider {
+  constructor(meta) {
+    this.id = meta.id;
+    this.name = meta.name;
+    this.shortName = meta.shortName || meta.name;
+    this.extensionId = meta.extensionId || "";
+    this.flagshipModel = meta.flagshipModel || meta.name;
+    this.models = Array.isArray(meta.models) ? meta.models : [];
+    this.desktopAppPaths = Array.isArray(meta.desktopAppPaths) ? meta.desktopAppPaths : [];
+
+    // 每个适配器内部维护快照缓存、文件 stat 缓存、增量 JSONL 读取器及活跃子进程集合
+    this._snapshotSig = "";
+    this._snapshot = null;
+    this._fileCache = new StatCache(256);
+    this._jsonlIndex = new IncrementalJsonlIndex(256);
+    this._baseAdoptTimers = new Set();
+    this._activeChildren = new Set();
+  }
+
+  // 返回供 Webview / QuickPick 使用的轻量目录信息
+  // Lightweight catalog descriptor exposed to Webview and QuickPick
+  getCatalogEntry(capabilities = null) {
+    return {
+      id: this.id,
+      name: this.name,
+      shortName: this.shortName,
+      extensionId: this.extensionId,
+      flagshipModel: this.flagshipModel,
+      models: this.models,
+      capabilities: capabilities || undefined,
+    };
+  }
+
+  // 子类实现：返回当前 provider 底层存储的快速 stat 指纹
+  // Subclass hook: cheap stat fingerprint covering this provider's storage files
+  computeFingerprint() {
+    return "0";
+  }
+
+  // 子类实现：读取 { projects, sessions }
+  // Subclass hook: read raw { projects, sessions } from local storage
+  readStorage(_opts) {
+    return { projects: [], sessions: [] };
+  }
+
+  // 按指纹缓存快照：底层文件没变就直接复用内存结果，活跃任务按 5 秒粒度复核状态不拖尾
+  // Fingerprint-gated snapshot cache: skip disk/SQLite reads when unchanged, while aging live states every 5s
+  getSnapshot(opts = {}) {
+    const limit = Math.max(1, Math.min(200, Math.floor(Number(opts.maxSessionsPerHarness) || 50)));
+    const hideReviews = opts.hideAutomatedReviews !== false;
+    const fp = this.computeFingerprint();
+    const makeSig = (sessions) => {
+      const hasLive = Boolean(
+        sessions?.some((s) => s.activityState === "running" || s.activityState === "needs_you")
+      );
+      const tick = hasLive ? `|t=${Math.floor(Date.now() / 5000)}` : "";
+      return `${fp}|limit=${limit}|rev=${hideReviews ? 1 : 0}${tick}`;
+    };
+    if (this._snapshot && this._snapshotSig === makeSig(this._snapshot.sessions)) {
+      return this._snapshot;
+    }
+    const next = this.readStorage({ limit, hideAutomatedReviews: hideReviews });
+    this._snapshotSig = makeSig(next?.sessions);
+    this._snapshot = next;
+    return next;
+  }
+
+  invalidateCache() {
+    this._snapshotSig = "";
+    this._snapshot = null;
+  }
+
+  // 扩展退出时统一回收后台收编定时器与未退出的 CLI 子进程
+  dispose() {
+    for (const t of this._baseAdoptTimers) clearTimeout(t);
+    this._baseAdoptTimers.clear();
+    for (const child of this._activeChildren) {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    }
+    this._activeChildren.clear();
+  }
+
+  // 从已安装的官方 VS Code 扩展目录中收集内置的 CLI 二进制候选路径（供 Codex 与 Claude Code 共用）
+  _collectBundledCliCandidates(vscodeApi, extDirPrefix, relBinaryPaths = []) {
+    const candidates = [];
+    try {
+      const ext = vscodeApi?.extensions?.getExtension(this.extensionId);
+      if (ext?.extensionPath) {
+        for (const rel of relBinaryPaths) candidates.push(path.join(ext.extensionPath, rel));
+      }
+    } catch {}
+
+    const extRoot = path.join(HOME, ".vscode", "extensions");
+    if (extDirPrefix && fs.existsSync(extRoot)) {
+      try {
+        const dirs = fs
+          .readdirSync(extRoot)
+          .filter((d) => d.toLowerCase().startsWith(extDirPrefix.toLowerCase()))
+          .sort()
+          .reverse();
+        for (const d of dirs) {
+          for (const rel of relBinaryPaths) candidates.push(path.join(extRoot, d, rel));
+        }
+      } catch {}
+    }
+    return candidates;
+  }
+
+  // 组装临时只读 `/side` 旁路问答的完整提问文本（供 Codex 与 Claude Code 共用）
+  _buildEphemeralSidePrompt(cleanPrompt, contextText = "") {
+    return [
+      "You are answering a transient `/side` question in read-only mode. Give a concise, directly actionable answer without modifying any files.",
+      contextText ? `\n<REFERENCE_CONTEXT>\n${String(contextText).slice(0, 14000)}\n</REFERENCE_CONTEXT>` : "",
+      `\n<SIDE_QUESTION>\n${cleanPrompt}\n</SIDE_QUESTION>`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  // 子类实现：直接校验指定 sessionId 在磁盘/数据库中是否仍然存活（未归档/未删除），
+  // 防止新会话刚创建尚未进快照列表时被误判失效而重复开新对话框
+  // Subclass hook: check whether `sessionId` still exists on disk/DB (unarchived) even if outside snapshot top-N
+  hasSessionOnDisk(_sessionId) {
+    return false;
+  }
+
+  // 子类实现：返回需要监听的本地目录列表 [{ dir, recursive, match }]
+  // Subclass hook: directory watch descriptors for real-time updates
+  getWatchTargets() {
+    return [];
+  }
+
+  // 子类实现：定位本地 CLI 可执行路径
+  // Subclass hook: locate local vendor CLI binary
+  resolveCliBinary(_vscodeApi) {
+    return "";
+  }
+
+  // 子类实现：构造在集成终端里启动或恢复会话的 CLI 命令字符串
+  // Subclass hook: build shell command to start/resume a session in VS Code terminal
+  buildTerminalCommand(_cliBin, _options) {
+    return "";
+  }
+
+  // 供各家子类复用的轻量扩展激活、安全命令执行与延时工具
+  // Shared extension activation, safe command execution, and delay helpers for subclasses
+  _sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  async _execCommand(vscodeApi, cmd, ...args) {
+    try {
+      await vscodeApi.commands.executeCommand(cmd, ...args);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async _ensureExtensionActive(vscodeApi) {
+    if (!vscodeApi || !this.extensionId) return null;
+    const ext = vscodeApi.extensions.getExtension(this.extensionId);
+    if (!ext) return null;
+    if (!ext.isActive) {
+      try {
+        await ext.activate();
+      } catch {}
+    }
+    return ext;
+  }
+
+  // 子类实现：探测该模型当前在右侧 Side Chat 中正在聚焦/打开的会话 `{ sessionId, focusedAt }`
+  // Subclass hook: detect which conversation is currently focused/open in the right Side Chat
+  detectFocusedSession(_options = {}) {
+    return { sessionId: "", focusedAt: 0 };
+  }
+
+  // 子类实现：执行不写入历史会话库、不产生侧栏新记录的临时只读 `/side` 提问
+  async runEphemeralSideQuestion(_vscodeApi, _options = {}) {
+    return { ok: false, error: `${this.name} ephemeral /side execution not available` };
+  }
+
+  // 子类实现：通过已安装的 VS Code 扩展切换/打开右侧 Side Chat
+  // Subclass hook: open/focus this provider's VS Code Side Chat extension
+  async launchInExtension(_vscodeApi, _options) {
+    return false;
+  }
+
+  // 子类实现：直接向右侧 Side Chat 扩展发送一条 Prompt（用于“发给 AI 精读”等一键联动）
+  // Subclass hook: inject/submit a prompt directly into this provider's VS Code Side Chat
+  async sendPromptInExtension(_vscodeApi, _options) {
+    return false;
+  }
+
+  // 当走集成终端 CLI 启动首个持久会话（如首次精读）时，后台自动认领新生成的会话 ID 并锁定标题，保证后续全部续聊同一会话
+  // When launching the first persistent session via integrated CLI terminal, adopt & rename the created ID in background
+  _scheduleTerminalSessionAdoption(vscodeApi, beforeIds, targetTitle, onSessionCreated) {
+    if (!targetTitle && typeof onSessionCreated !== "function") return;
+    const delays = [3500, 9000, 18000];
+    let adopted = false;
+    for (const ms of delays) {
+      const timer = setTimeout(async () => {
+        this._baseAdoptTimers.delete(timer);
+        if (adopted) return;
+        this.invalidateCache();
+        const snap = this.readStorage({ limit: 30 });
+        const candidate = (snap?.sessions || []).find((s) => s?.id && !beforeIds.has(s.id));
+        if (!candidate) return;
+        adopted = true;
+        if (targetTitle && typeof this.renameSession === "function") {
+          try {
+            await this.renameSession(vscodeApi, {
+              sessionId: candidate.id,
+              newTitle: targetTitle,
+              filePath: candidate.filePath,
+            });
+          } catch {}
+        }
+        this.invalidateCache();
+        if (typeof onSessionCreated === "function") {
+          try {
+            onSessionCreated(candidate.id);
+          } catch {}
+        }
+      }, ms);
+      if (typeof timer.unref === "function") timer.unref();
+      this._baseAdoptTimers.add(timer);
+    }
+  }
+
+  // 统一发送 Prompt：优先直发右侧扩展，纯终端模式或无扩展时自动回退集成终端 CLI
+  // Unified prompt handoff: Side Chat extension first, falling back to integrated CLI terminal
+  async sendPrompt(vscodeApi, bridge, options = {}) {
+    const requestedMode = options.mode || "auto";
+    const caps = this.detectCapabilities(vscodeApi);
+    const targetTitle =
+      options.sessionTitle !== undefined ? options.sessionTitle : options.deepReadTitle || "";
+
+    if (requestedMode !== "terminal" && caps.hasExtension) {
+      const extRes = await this.sendPromptInExtension(vscodeApi, options);
+      if (extRes === true) {
+        return { ok: true, via: "extension", harnessName: this.name, sessionId: options.sessionId || "" };
+      }
+      if (extRes && typeof extRes === "object" && extRes.ok) {
+        return {
+          ok: true,
+          via: extRes.via || "extension",
+          harnessName: this.name,
+          sessionId: extRes.sessionId || options.sessionId || "",
+          reused: Boolean(extRes.reused),
+        };
+      }
+    }
+
+    if (caps.hasCli) {
+      const cmd = this.buildTerminalCommand(caps.cliPath, options);
+      if (cmd) {
+        let beforeIds = null;
+        if (!options.sessionId && (targetTitle || typeof options.onSessionCreated === "function")) {
+          this.invalidateCache();
+          beforeIds = new Set((this.readStorage({ limit: 120 })?.sessions || []).map((s) => s.id));
+        }
+        const ok = await bridge.runInHarnessTerminal({
+          harnessId: this.id,
+          title: `${this.name} CLI`,
+          command: cmd,
+          cwd: options.projectPath || "",
+        });
+        if (ok) {
+          if (beforeIds) {
+            this._scheduleTerminalSessionAdoption(vscodeApi, beforeIds, targetTitle, options.onSessionCreated);
+          }
+          return {
+            ok: true,
+            via: "terminal",
+            harnessName: this.name,
+            sessionId: options.sessionId || "",
+            reused: Boolean(options.sessionId),
+          };
+        }
+      }
+    }
+
+    if (caps.hasExtension && (await this.launchInExtension(vscodeApi, { sessionId: options.sessionId || "" }))) {
+      return {
+        ok: true,
+        via: "clipboard-fallback",
+        harnessName: this.name,
+        sessionId: options.sessionId || "",
+        reused: Boolean(options.sessionId),
+      };
+    }
+
+    return { ok: false, error: `Unable to send prompt to ${this.name}`, harnessName: this.name };
+  }
+
+  // 探测当前机器上可用的三种形态：VS Code 扩展 / 本地 CLI / 官方桌面端
+  // Detect available runtime surfaces on this machine: VS Code extension, CLI, or Desktop app
+  detectCapabilities(vscodeApi) {
+    let hasExtension = false;
+    if (vscodeApi && this.extensionId) {
+      try {
+        hasExtension = Boolean(vscodeApi.extensions.getExtension(this.extensionId));
+      } catch {}
+    }
+    const cliPath = this.resolveCliBinary(vscodeApi) || "";
+    const desktopApp = this.desktopAppPaths.find((p) => fs.existsSync(p)) || "";
+    return {
+      hasExtension,
+      cliPath,
+      hasCli: Boolean(cliPath),
+      desktopApp,
+      hasDesktopApp: Boolean(desktopApp),
+    };
+  }
+
+  // 混合模式统一调度：自动在扩展 / 集成终端 CLI / 桌面端之间选择最优入口
+  // Hybrid launch strategy: routes between Side Chat extension, integrated CLI terminal, and Desktop app
+  async launch(vscodeApi, bridge, options = {}) {
+    const requestedMode = options.mode || "auto";
+    const caps = this.detectCapabilities(vscodeApi);
+
+    const tryExtension = async () => {
+      if (!caps.hasExtension) return false;
+      return Boolean(await this.launchInExtension(vscodeApi, options));
+    };
+
+    const tryTerminal = async () => {
+      if (!caps.hasCli) return false;
+      const cmd = this.buildTerminalCommand(caps.cliPath, options);
+      if (!cmd) return false;
+      return bridge.runInHarnessTerminal({
+        harnessId: this.id,
+        title: `${this.name} CLI`,
+        command: cmd,
+        cwd: options.projectPath || "",
+      });
+    };
+
+    const tryDesktop = async () => {
+      if (!caps.hasDesktopApp) return false;
+      return bridge.openDesktopApp(caps.desktopApp);
+    };
+
+    if (requestedMode === "extension") {
+      if (await tryExtension()) return { ok: true, via: "extension" };
+      if (await tryTerminal()) return { ok: true, via: "terminal" };
+      return { ok: false, error: `${this.name} VS Code extension or local CLI not installed` };
+    }
+
+    if (requestedMode === "terminal") {
+      if (await tryTerminal()) return { ok: true, via: "terminal" };
+      return { ok: false, error: `${this.name} CLI binary not found on PATH` };
+    }
+
+    if (requestedMode === "desktop") {
+      if (await tryDesktop()) return { ok: true, via: "desktop" };
+      return { ok: false, error: `${this.name} Desktop application not found` };
+    }
+
+    // auto 策略：有扩展优先走右侧 Side Chat，否则自动降级到集成终端 CLI 或桌面端
+    // Auto strategy: Side Chat extension first, seamlessly falling back to CLI terminal or Desktop app
+    if (await tryExtension()) return { ok: true, via: "extension" };
+    if (await tryTerminal()) return { ok: true, via: "terminal" };
+    if (await tryDesktop()) return { ok: true, via: "desktop" };
+
+    return {
+      ok: false,
+      error: `No ${this.name} VS Code extension, CLI, or Desktop app detected`,
+    };
+  }
+
+  /* ---- 变更操作默认契约（由各子类覆写）/ Default mutation contracts ---- */
+
+  async renameSession(_vscodeApi, _params) {
+    return { ok: false, error: `${this.name} does not support renaming conversations` };
+  }
+
+  async togglePinSession(_vscodeApi, _params) {
+    return { ok: false, error: `${this.name} does not support native pinning` };
+  }
+
+  async archiveSession(_vscodeApi, _params) {
+    return { ok: false, error: `${this.name} does not support archiving; use Delete instead` };
+  }
+
+  async deleteSession(_vscodeApi, _params) {
+    return { ok: false, error: `${this.name} does not support deleting conversations` };
+  }
+
+  async renameProject(_vscodeApi, _params) {
+    return { ok: false, error: `${this.name} does not support renaming projects` };
+  }
+
+  async deleteProject(_vscodeApi, _params) {
+    return { ok: false, error: `${this.name} does not support removing projects` };
+  }
+}
+
+module.exports = { BaseProvider };
