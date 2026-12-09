@@ -154,6 +154,7 @@ function makeSessionStore(globalState, storageKey) {
   };
 }
 
+// 维护每条会话的“最后已读时间戳”（自动裁剪保留最近 400 条），用于准确计算左侧栏未读圆点提醒
 function makeSeenSessionStore(globalState) {
   const KEY = "harnessHub.seenSessions";
   const INIT_KEY = "harnessHub.seenSessionsInitialized";
@@ -202,6 +203,7 @@ function makeSeenSessionStore(globalState) {
   };
 }
 
+// VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧微缩轮次轨、中央 Nexus 看板、主题自愈与全局命令
 function activate(context) {
   const registry = new ProviderRegistry();
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
@@ -383,8 +385,10 @@ function activate(context) {
     bridge,
     resolveActiveHarness,
     () => {
+      invalidateGitCache();
       registry.invalidateAll();
       viewProvider.pushState(false, true);
+      refreshTurnRails(true);
     },
     bridge.getDeepReadCoordinator(),
     () => viewProvider
@@ -401,6 +405,7 @@ function activate(context) {
   });
 
   viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
+    bridge.invalidateTurnCursor(harness);
     welcomePanel.onExternalSessionSelected(harness, sessionId);
     refreshTurnRails(false);
   });
@@ -1090,6 +1095,7 @@ function activate(context) {
   );
 }
 
+// VS Code 扩展卸载钩子（所有资源均已注册至 context.subscriptions 自动销毁）
 function deactivate() {}
 
 module.exports = { activate, deactivate };

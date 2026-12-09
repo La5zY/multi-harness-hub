@@ -17,6 +17,7 @@ try {
 
 let cachedSqliteBin = null;
 
+// 查找并缓存系统 `sqlite3` 命令行路径（作为内置 `node:sqlite` 锁忙时的只读后备）
 function resolveSqliteCli() {
   if (cachedSqliteBin !== null) return cachedSqliteBin;
   cachedSqliteBin = findBinary(

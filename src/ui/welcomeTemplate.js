@@ -9,6 +9,7 @@
 const crypto = require("node:crypto");
 const vscode = require("vscode");
 
+// 生成中央 Nexus 任务看板与每日 AI 情报简报双模式面板的 Webview HTML
 function buildWelcomeHtml(webview, extensionUri) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "welcome.css"));

@@ -11,6 +11,7 @@ const { HOME } = require("./types");
 
 const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
 
+// 返回三家模型在用户主目录下的 MCP 配置文件、全局规则文件及 Hub 状态目录标准路径
 function resolveConfigPaths(baseHome = HOME) {
   return {
     antigravityMcp: path.join(baseHome, ".gemini", "config", "mcp_config.json"),
@@ -79,6 +80,7 @@ function writeFileSafeWithBackup(filePath, content, defaultMode = 0o600) {
   fs.renameSync(tmpPath, filePath);
 }
 
+// 安全读取 JSON 对象配置文件：文件不存在或空白返回 `{}`，语法损坏返回 `null` 以防误覆盖用户文件
 function readJsonObjectSafe(filePath) {
   if (!fs.existsSync(filePath)) return {};
   try {
@@ -93,6 +95,7 @@ function readJsonObjectSafe(filePath) {
 
 /* ---- 零依赖 TOML [mcp_servers.*] 解析与无损局部更新器 / Surgical Codex TOML MCP codec ---- */
 
+// 剥离 TOML 单引号或双引号字符串外壳并还原转义字符
 function _unquoteTomlString(raw) {
   const s = String(raw || "").trim();
   if (s.startsWith('"') && s.endsWith('"')) {
@@ -108,6 +111,7 @@ function _unquoteTomlString(raw) {
   return s;
 }
 
+// 解析 TOML 方括号字符串数组（如 `args = ["-y", "@upstash/context7-mcp"]`）
 function _parseTomlStringArray(raw) {
   const s = String(raw || "").trim();
   if (!s.startsWith("[") || !s.endsWith("]")) return [];
@@ -144,8 +148,8 @@ function _parseTomlStringArray(raw) {
   return items;
 }
 
+// 匹配并解析 Codex `config.toml` 中的 `[mcp_servers.<name>]` 及其 `.env` 子表头
 function _parseMcpTableHeader(headerInner) {
-  // Matches: mcp_servers.foo, mcp_servers."foo.bar", mcp_servers.foo.env, mcp_servers."foo.bar".headers
   const m = headerInner.match(
     /^mcp_servers\.(?:"((?:\\.|[^"\\])+)"|([A-Za-z0-9_-]+))(?:\.([A-Za-z0-9_-]+))?$/
   );
@@ -155,6 +159,7 @@ function _parseMcpTableHeader(headerInner) {
   return { name, isEnv: subKey === "env", isSubtable: Boolean(subKey) };
 }
 
+// 零依赖解析 Codex `config.toml` 中配置的所有 `[mcp_servers.*]` 服务条目
 function parseCodexMcpToml(raw) {
   const servers = new Map();
   if (!raw || typeof raw !== "string") return servers;
@@ -197,10 +202,12 @@ function parseCodexMcpToml(raw) {
   return servers;
 }
 
+// 将包含特殊字符（如点号或空格）的 TOML 键名安全加引号格式化
 function _formatTomlKey(key) {
   return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(String(key));
 }
 
+// 将单个标准化 MCP Server 描述对象序列化为 Codex `config.toml` 段落文本
 function _serializeCodexMcpBlock(name, srv) {
   const safeName = _formatTomlKey(name);
   const lines = [`[mcp_servers.${safeName}]`];
@@ -223,6 +230,7 @@ function _serializeCodexMcpBlock(name, srv) {
   return lines.join("\n");
 }
 
+// 剥离 TOML 单行末尾不在引号内的 `#` 注释
 function _stripTomlInlineComment(line) {
   let inQ = "";
   let esc = false;
@@ -282,6 +290,7 @@ function upsertCodexMcpToml(existingRaw, serversMap) {
   return prefix + blocks.join("\n\n") + "\n";
 }
 
+// 将不同厂商格式（Stdio 命令或 HTTP URL）的 MCP Server 配置统一成标准结构
 function normalizeServerRecord(name, raw = {}) {
   const url = String(raw.url || raw.serverUrl || "").trim();
   const command = String(raw.command || "").trim();
@@ -461,6 +470,7 @@ const HUB_MCP_TOOL_GUIDANCE_BLOCK = [
   MCP_GUIDANCE_END,
 ].join("\n");
 
+// 在保留用户原有全部自定义规则的前提下，幂等插入或原地更新 `harness-hub` MCP 工具调用指引块
 function upsertMcpGuidanceText(existingText = "") {
   const raw = String(existingText || "");
   const startIdx = raw.indexOf(MCP_GUIDANCE_START);
@@ -916,6 +926,7 @@ function recordVibrancyTurnRailStamp({
   }
 }
 
+// 读取磁盘上记录的毛玻璃悬浮轮次轨 CSS 补丁时间戳快照
 function readVibrancyTurnRailStamp(baseHome = HOME) {
   const { vibrancyCssStamp } = resolveConfigPaths(baseHome);
   const doc = readJsonObjectSafe(vibrancyCssStamp);
@@ -972,6 +983,7 @@ function getProcessStartTimeMs(pid) {
   return 0;
 }
 
+// 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了最新版悬浮轮次轨 CSS 规则
 function evaluateVibrancyTurnRailLiveState({
   mainJsText = "",
   mainJsMtimeMs = 0,
@@ -1018,7 +1030,6 @@ module.exports = {
   syncMcpServers,
   ensureSharedGlobalRulesFile,
   syncGlobalRulesToHarnesses,
-  upsertMcpGuidanceText,
   ensureMcpToolGuidanceInHarnesses,
   ensureNativeThinkingEnabled,
   registerBuiltinHubMcpServer,

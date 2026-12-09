@@ -4977,7 +4977,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(cldOutline.turns[0].files[0], "/repo/auth.js");
     assert.equal(cldOutline.turns[1].prompt, "Add unit tests");
 
-    const { extractSingleTurnFullSnapshot, resolveTurnRailTitle } = require("../src/core/turnOutline");
+    const { resolveTurnRailTitle } = require("../src/core/turnOutline");
     const {
       VIBRANCY_TURN_RAIL_MARKER,
       registerBuiltinHubMcpServer,
@@ -4987,19 +4987,10 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       evaluateVibrancyTurnRailLiveState,
     } = require("../src/core/mcpSync");
 
-    // 4d. Full Turn Snapshot on-demand extraction, Codex Naked Left-Gutter Turn Rail & Electron Boot-Time CSS Guard
-    const cldFull = extractSingleTurnFullSnapshot(
-      { harness: "claude", id: "cld-t1", title: "Auth", filePath: cldTurnFile },
-      0,
-      { baseHome: fakeHome }
-    );
-    assert.ok(cldFull && cldFull.prompt === "Refactor auth middleware");
-    assert.ok(cldFull.response.includes("Refactored token refresh flow."));
-
+    // 4d. Native Side Chat Turn Jumping (Zero Prompt Paste / Zero Clipboard Touch), Left-Gutter Turn Rail & Electron Boot-Time CSS Guard
     assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
     assert.equal(resolveTurnRailTitle(5, "sensor"), "Side Turn Rail Sensor");
     assert.equal(resolveTurnRailTitle(5, "rail"), "Side Turn Rail Active");
-    assert.equal(resolveTurnRailTitle(5, "preview"), "Side Turn Rail Preview");
 
     const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
     const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
@@ -5008,6 +4999,177 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     const turnRailJs = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
     const bridgeJs = fs.readFileSync(path.join(rootDir, "src", "services", "workspaceBridge.js"), "utf8");
     const hudJs = fs.readFileSync(path.join(rootDir, "src", "services", "hudAndSearch.js"), "utf8");
+    const jumpFnStart = bridgeJs.indexOf("async jumpToSideChatTurn(");
+    const jumpFnSlice = jumpFnStart >= 0 ? bridgeJs.slice(jumpFnStart) : "";
+    assert.ok(
+      jumpFnStart >= 0 &&
+        jumpFnSlice.includes("antigravity.dynamic.conversationView.jumpToPreviousTurn") &&
+        jumpFnSlice.includes("antigravity.dynamic.conversationView.jumpToNextTurn") &&
+        jumpFnSlice.includes("claude-vscode.focusLastMessage") &&
+        jumpFnSlice.includes("claude-vscode.previousPrompt") &&
+        jumpFnSlice.includes("claude-vscode.nextPrompt") &&
+        jumpFnSlice.includes("if (!alreadyOpenInSideChat)") &&
+        bridgeJs.includes("invalidateTurnCursor(") &&
+        !jumpFnSlice.includes("antigravity.dynamic.paste") &&
+        !jumpFnSlice.includes("findInConversation") &&
+        !jumpFnSlice.includes("clipboard.writeText"),
+      "jumpToSideChatTurn must use 100% native turn navigation commands without ever pasting into prompt input or writing to clipboard"
+    );
+
+    // Runtime behavioral verification of WorkspaceBridge.jumpToSideChatTurn & invalidateTurnCursor
+    {
+      const Module = require("node:module");
+      const origLoad = Module._load;
+      const executedCmds = [];
+      let clipboardWrites = 0;
+      let launches = 0;
+      const mockVscode = {
+        window: {
+          onDidCloseTerminal: () => ({ dispose() {} }),
+          setStatusBarMessage: () => ({ dispose() {} }),
+        },
+        workspace: {
+          registerTextDocumentContentProvider: () => ({ dispose() {} }),
+          getConfiguration: () => ({ get: (_k, def) => def }),
+        },
+        commands: {
+          executeCommand: async (cmd, ...args) => {
+            executedCmds.push([cmd, ...args]);
+            return true;
+          },
+        },
+        env: {
+          clipboard: {
+            writeText: async () => {
+              clipboardWrites++;
+            },
+          },
+        },
+      };
+      const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
+      delete require.cache[bridgeModulePath];
+      Module._load = function (req, parent, isMain) {
+        if (req === "vscode") return mockVscode;
+        return origLoad.call(this, req, parent, isMain);
+      };
+      try {
+        const { WorkspaceBridge } = require("../src/services/workspaceBridge");
+        const wb = new WorkspaceBridge();
+        const mockReg = {
+          launch: async () => {
+            launches++;
+            return { ok: true };
+          },
+        };
+
+        // 1) Antigravity already open in Side Chat: jump to Turn #8 / 10 -> skips launch, steps from bottom
+        await wb.jumpToSideChatTurn(mockReg, {
+          harness: "antigravity",
+          sessionId: "agy-s1",
+          turnIndex: 7,
+          turnNumber: 8,
+          totalTurns: 10,
+          prompt: "Check turn 8",
+          alreadyOpenInSideChat: true,
+        });
+        assert.equal(launches, 0, "Must NOT re-launch conversation when alreadyOpenInSideChat is true");
+        assert.equal(clipboardWrites, 0, "Must NEVER touch user clipboard during turn jump");
+
+        // 2) Incremental jump on same session from Turn #8 (idx 7) -> Turn #5 (idx 4): exact 3x jumpToPreviousTurn
+        executedCmds.length = 0;
+        await wb.jumpToSideChatTurn(mockReg, {
+          harness: "antigravity",
+          sessionId: "agy-s1",
+          turnIndex: 4,
+          turnNumber: 5,
+          totalTurns: 10,
+          prompt: "Check turn 5",
+          alreadyOpenInSideChat: true,
+        });
+        assert.deepEqual(
+          executedCmds.map((c) => c[0]),
+          [
+            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
+          ]
+        );
+
+        // 3) Claude already open in Side Chat: jump to Turn #1 / 3 -> focusLastMessage + 2x previousPrompt
+        executedCmds.length = 0;
+        await wb.jumpToSideChatTurn(mockReg, {
+          harness: "claude",
+          sessionId: "cld-s1",
+          turnIndex: 0,
+          turnNumber: 1,
+          totalTurns: 3,
+          prompt: "First claude prompt",
+          alreadyOpenInSideChat: true,
+        });
+        assert.deepEqual(
+          executedCmds.map((c) => c[0]),
+          [
+            "claude-vscode.focusLastMessage",
+            "claude-vscode.previousPrompt",
+            "claude-vscode.previousPrompt",
+          ]
+        );
+        assert.equal(clipboardWrites, 0);
+
+        wb.invalidateTurnCursor("antigravity");
+        assert.equal(wb._turnCursorBySession.has("antigravity:agy-s1"), false);
+        assert.equal(wb._turnCursorBySession.has("claude:cld-s1"), true);
+
+        // 4) Per-harness cancellation isolation: invalidating Codex must NOT cancel an in-flight Claude jump
+        const cldInFlight = wb.jumpToSideChatTurn(mockReg, {
+          harness: "claude",
+          sessionId: "cld-s1",
+          turnIndex: 1,
+          turnNumber: 2,
+          totalTurns: 3,
+          prompt: "Second claude prompt",
+          alreadyOpenInSideChat: true,
+        });
+        wb.invalidateTurnCursor("codex", "cx-other");
+        const cldDone = await cldInFlight;
+        assert.equal(cldDone.ok, true);
+        assert.equal(cldDone.navigatedInPlace, true);
+
+        // 5) Codex historical turn truthfully reports navigatedInPlace=false without touching clipboard
+        const cxRes = await wb.jumpToSideChatTurn(mockReg, {
+          harness: "codex",
+          sessionId: "cx-1",
+          turnIndex: 0,
+          turnNumber: 1,
+          totalTurns: 5,
+          prompt: "First codex turn",
+          alreadyOpenInSideChat: true,
+        });
+        assert.equal(cxRes.ok, true);
+        assert.equal(cxRes.navigatedInPlace, false);
+        assert.equal(clipboardWrites, 0);
+        wb.dispose();
+      } finally {
+        Module._load = origLoad;
+        delete require.cache[bridgeModulePath];
+      }
+    }
+
+    // Verify bare `@diff` shorthand handle resolves cleanly in resolveHubMentionUri (matches MCP tool schema)
+    const { resolveHubMentionUri } = require("../src/core/studioArtifacts");
+    const bareDiffMention = await resolveHubMentionUri("@diff", { projectPath: rootDir });
+    assert.equal(bareDiffMention.kind, "diff");
+    assert.equal(bareDiffMention.ok, true);
+
+    // Verify execFileAsync immediately sends EOF on child stdin so non-TTY CLIs (`codex exec`) never hang waiting for stdin
+    const { execFileAsync } = require("../src/core/process");
+    const eofCheck = await execFileAsync(
+      process.execPath,
+      ["-e", "let n=0; process.stdin.on('data', c => n+=c.length); process.stdin.on('end', () => { console.log('EOF:'+n); });"],
+      2000
+    );
+    assert.equal(eofCheck.ok, true);
+    assert.equal(eofCheck.stdout.trim(), "EOF:0");
     assert.ok(
       !welcomeTpl.includes('id="sideChatTurnRail"') && !webviewTpl.includes('id="turnDirectoryRail"'),
       "Turn Rail must NOT mount inside Left Agent Sessions sidebar or Center Nexus template"

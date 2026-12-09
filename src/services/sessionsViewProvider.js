@@ -40,6 +40,7 @@ const {
 } = require("./workspaceBridge");
 
 class SessionsViewProvider {
+  // 初始化左侧 Agent Sessions 视图控制器：连接模型注册表、工作区桥接、磁盘防抖监听与代码审查持久会话
   constructor(
     extensionUri,
     registry,
@@ -94,6 +95,7 @@ class SessionsViewProvider {
     } catch {}
   }
 
+  // 注入当前窗口与全局的 VS Code `state.vscdb` 数据库路径，供焦点会话实时探测使用
   setStoragePaths({ storageDbPath = "", globalStorageDbPath = "" } = {}) {
     this._storageDbPath = storageDbPath || "";
     this._globalStorageDbPath = globalStorageDbPath || "";
@@ -108,6 +110,7 @@ class SessionsViewProvider {
     } catch {}
   }
 
+  // 注册外部交互回调（如临时 `/side` 旁路提问处理器）
   setActionHandlers({ onAskSideQuestion = null } = {}) {
     if (typeof onAskSideQuestion === "function") this._onAskSideQuestion = onAskSideQuestion;
   }
@@ -122,6 +125,7 @@ class SessionsViewProvider {
     this.pushState(false, true);
   }
 
+  // 把客户端当前已展开的所有文件夹最新子项（含实时 Git 增删改状态）重新推送给前端树
   _pushExpandedDirsToClient() {
     if (!this._view || this._clientExpandedDirs.size === 0) return;
     for (const dirPath of Array.from(this._clientExpandedDirs)) {
@@ -365,10 +369,6 @@ class SessionsViewProvider {
           },
           async () => {
             const persistentId = this._reviewCoord.resolveSessionId(this._registry, targetHarness);
-            try {
-              await vscode.env.clipboard.writeText(prompt);
-            } catch {}
-
             return this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
               prompt,
               title: scopeLabel,
@@ -497,9 +497,6 @@ class SessionsViewProvider {
 
     const cfg = readHubConfig();
     const wsPath = repoRoot || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
-    try {
-      await vscode.env.clipboard.writeText(prompt);
-    } catch {}
 
     const res = await this._reviewCoord.enqueue(targetHarness, () =>
       vscode.window.withProgress(
@@ -633,6 +630,7 @@ class SessionsViewProvider {
     return { cleaned };
   }
 
+  // VS Code 挂载左侧 Agent Sessions Webview 面板时初始化 HTML、消息通道与可见性轮询
   resolveWebviewView(webviewView) {
     for (const d of this._viewDisposables) {
       try {
@@ -683,6 +681,7 @@ class SessionsViewProvider {
     );
   }
 
+  // 统一分发处理来自左侧 Agent Sessions 前端 Webview 的所有用户交互消息
   async _handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     const cfg = readHubConfig();
@@ -705,10 +704,6 @@ class SessionsViewProvider {
 
       case "openOmniSearch":
         await vscode.commands.executeCommand("harnessHub.omniSearch");
-        break;
-
-      case "quickSwitch":
-        await vscode.commands.executeCommand("harnessHub.quickSwitch");
         break;
 
       case "openSetup": {
@@ -752,6 +747,7 @@ class SessionsViewProvider {
             invalidateGitCache();
             this._registry.invalidateAll();
             this.pushState(false, true);
+            if (this._onDataMutated) this._onDataMutated();
           },
         });
         break;
@@ -782,10 +778,9 @@ class SessionsViewProvider {
       case "switchHarness":
       case "newSession":
       case "openSession":
-      case "openInTerminal":
-      case "openInDesktop": {
+      case "openInTerminal": {
         const targetHarness = msg.harness || "antigravity";
-        const isExternalLaunch = msg.type === "openInTerminal" || msg.type === "openInDesktop";
+        const isExternalLaunch = msg.type === "openInTerminal";
         const now = Date.now();
         if (!isExternalLaunch) {
           this._activeHarness = targetHarness;
@@ -794,6 +789,7 @@ class SessionsViewProvider {
             this._currentOpenSessionKey = "";
             this._lastSessionSelectAt = now;
             this._lastSessionSelectHarness = targetHarness;
+            this._bridge?.invalidateTurnCursor?.(targetHarness);
           } else if (msg.sessionId) {
             const sKey = `${targetHarness}:${msg.sessionId}`;
             this._currentOpenSessionKey = sKey;
@@ -815,11 +811,9 @@ class SessionsViewProvider {
         const mode =
           msg.type === "openInTerminal"
             ? "terminal"
-            : msg.type === "openInDesktop"
-              ? "desktop"
-              : msg.type === "switchHarness" && hasExt
-                ? "extension"
-                : cfg.launchMode;
+            : msg.type === "switchHarness" && hasExt
+              ? "extension"
+              : cfg.launchMode;
         const res = await this._registry.launch(targetHarness, vscode, this._bridge, {
           mode,
           sessionId: msg.sessionId || null,
@@ -838,8 +832,10 @@ class SessionsViewProvider {
         }
         if (msg.type === "newSession") {
           this.scheduleRefresh(900);
+          if (this._onDataMutated) this._onDataMutated();
         } else if (msg.type === "switchHarness") {
           this.pushState(false, false);
+          if (this._onDataMutated) this._onDataMutated();
         }
         break;
       }
@@ -1240,40 +1236,6 @@ class SessionsViewProvider {
         break;
       }
 
-      case "renameProjectFolderOnDisk": {
-        const oldPath = String(msg.projectPath || "").trim();
-        if (!oldPath || !fs.existsSync(oldPath)) break;
-        const curFolder = path.basename(oldPath);
-        const entered = await vscode.window.showInputBox({
-          title: `Rename Folder on Disk ("${curFolder}")`,
-          prompt: "Renames the actual physical directory on local disk and cascades all session file paths",
-          value: curFolder,
-        });
-        if (!entered || !entered.trim() || entered.trim() === curFolder) break;
-        const ren = await this._registry.renameProjectFolderOnDisk(vscode, {
-          oldPath,
-          newFolderName: entered.trim(),
-          updateDisplayName: true,
-        });
-        if (!ren.ok) {
-          vscode.window.showErrorMessage(`Disk folder rename failed: ${ren.error}`);
-          break;
-        }
-        this._remapClientExpandedDirs(ren.oldPath, ren.newPath);
-        this._view?.webview.postMessage({
-          type: "fsEntryRenamed",
-          oldPath: ren.oldPath,
-          newPath: ren.newPath,
-        });
-        this.onExternalFsMutated();
-        if (this._onDataMutated) this._onDataMutated();
-        vscode.window.setStatusBarMessage(
-          `Renamed disk folder to "${ren.newName}" and synced all session paths`,
-          3400
-        );
-        break;
-      }
-
       case "openTerminalAt": {
         this._bridge.openIntegratedTerminalAt(msg.targetPath, msg.label || "");
         break;
@@ -1323,10 +1285,6 @@ class SessionsViewProvider {
 
       case "openWorktree":
         await this._bridge.openWorktreeFolder(msg.path, { newWindow: Boolean(msg.newWindow) });
-        break;
-
-      case "openGitLensWorktrees":
-        await this._bridge.openGitLensWorktrees();
         break;
 
       case "reviewGitDiff":
@@ -1426,6 +1384,7 @@ class SessionsViewProvider {
     }, 180);
   }
 
+  // 统一执行重命名/置顶/归档/删除等数据变更，并在完成后串联刷新左栏、中央看板、右栏缓存及轮次条
   async _runMutation(fn, okMsg, errPrefix, opts = {}) {
     const res = await fn();
     if (res.ok) {
@@ -1444,13 +1403,17 @@ class SessionsViewProvider {
     this.scheduleRefresh(650);
   }
 
-  // 当某条会话被归档或彻底删除时，同步清除选中焦点与持久精读/代码审查缓存引用，防止后续动作指向已删 ID
-  // Clear active focus & persistent Deep-Read / Code-Review session pointers whenever a session is archived or deleted
+  // 当某条会话被归档或彻底删除时，同步清除选中焦点、右栏观察快照、轮次游标与持久精读/代码审查缓存引用
   _clearRemovedSessionRefs(harness, sessionId) {
     if (!harness || !sessionId) return;
-    if (this._currentOpenSessionKey === `${harness}:${sessionId}`) {
+    const removedKey = `${harness}:${sessionId}`;
+    if (this._currentOpenSessionKey === removedKey) {
       this._currentOpenSessionKey = "";
     }
+    if (this._lastObservedSideChatFocus?.key === removedKey) {
+      this._lastObservedSideChatFocus = { key: "", focusedAt: 0 };
+    }
+    this._bridge?.invalidateTurnCursor?.(harness, sessionId);
     if (this._reviewCoord && typeof this._reviewCoord.clearIfMatch === "function") {
       this._reviewCoord.clearIfMatch(harness, sessionId);
     }
@@ -1463,6 +1426,7 @@ class SessionsViewProvider {
     }
   }
 
+  // 弹出二次确认框并执行会话永久删除或仅归档隐藏，同时实时同步右侧 Side Chat 列表
   async _handleDeleteSession(msg) {
     const label = this._registry.getLabel(msg.harness);
     const title = String(msg.title || msg.sessionId || "this chat").slice(0, 60);
@@ -1490,6 +1454,7 @@ class SessionsViewProvider {
     );
   }
 
+  // 弹出项目移除确认框（保留本地磁盘源码目录不动），支持一并删除或归档该项目下的会话记录
   async _handleDeleteProject(msg) {
     const rawBacking = Array.isArray(msg.backingProjects) && msg.backingProjects.length > 0
       ? msg.backingProjects
@@ -1552,6 +1517,7 @@ class SessionsViewProvider {
     );
   }
 
+  // 侧边栏可见时开启轻量定时指纹检查（每 900ms），实时感知各家会话与右栏焦点变化
   _startVisibilityPolling() {
     if (this._pollTimer) return;
     this._pollTimer = setInterval(() => {
@@ -1561,6 +1527,7 @@ class SessionsViewProvider {
     }, 900);
   }
 
+  // 侧边栏隐藏或销毁时停止可见性轮询定时器，确保后台零空闲消耗
   _stopVisibilityPolling() {
     if (this._pollTimer) {
       clearInterval(this._pollTimer);
@@ -1568,6 +1535,7 @@ class SessionsViewProvider {
     }
   }
 
+  // 计算窗口级与全局 `state.vscdb`（含 `-wal`/`-shm`）文件状态签名，用于快速感知面板或焦点切换
   _computeVscdbTokens() {
     const effStorageDb = this._resolveEffectiveStorageDbPath();
     return [
@@ -1601,6 +1569,7 @@ class SessionsViewProvider {
     );
   }
 
+  // 比对底层会话文件与数据库指纹，仅在数据或焦点确实变化时才触发 `pushState` 刷新
   checkFingerprintAndRefresh(force = false) {
     if (!this._view) return;
     const cfg = readHubConfig();
@@ -1619,14 +1588,17 @@ class SessionsViewProvider {
     }
   }
 
+  // 注册焦点会话切换回调，用于联动中央 Nexus 看板与右侧微缩轮次条同步聚焦
   setOnSessionFocusChanged(fn) {
     this._onSessionFocusChanged = typeof fn === "function" ? fn : null;
   }
 
+  // 注册数据变更回调，当会话/项目发生增删改时通知中央看板与轮次条同步刷新
   setOnDataMutated(fn) {
     this._onDataMutated = typeof fn === "function" ? fn : null;
   }
 
+  // 返回当前左栏记录的活跃焦点会话 Key（`harness:sessionId`）与最近一次手动选中时间戳
   getOpenSessionState() {
     return {
       openSessionKey: this._currentOpenSessionKey || "",
@@ -1647,6 +1619,7 @@ class SessionsViewProvider {
     }
   }
 
+  // 返回当前活跃模型 ID 与最近一次手动切换模型的时间戳
   getActiveHarnessState() {
     return {
       harness: this._activeHarness || "antigravity",
@@ -1654,12 +1627,14 @@ class SessionsViewProvider {
     };
   }
 
+  // 切换当前活跃模型筛选状态并刷新左侧树
   setActiveHarness(harnessId) {
     this._activeHarness = harnessId;
     this._lastSwitchAt = Date.now();
     this.pushState(false, false);
   }
 
+  // 当通过全局搜索（`⌥⌘P`）、中央看板或精读流打开某条会话时，同步左栏选中高亮与已读状态
   notifySessionSelectedFromSearch(harness, sessionId) {
     if (!harness || !sessionId) return;
     const now = Date.now();
@@ -1693,6 +1668,7 @@ class SessionsViewProvider {
     }, wait);
   }
 
+  // 计算每条会话的实时运行态/待确认/未读红点，并汇总全局状态计数与 Token 消耗摘要
   _decorateActivityAndUnread(data) {
     if (this._seenStore) {
       this._seenStore.seedIfUninitialized(data.sessions || []);
@@ -1819,6 +1795,7 @@ class SessionsViewProvider {
     });
   }
 
+  // 销毁侧边栏控制器，清理全部定时器、事件订阅与本地目录监听器
   dispose() {
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
     if (this._sideChatReloadTimer) clearTimeout(this._sideChatReloadTimer);

@@ -127,6 +127,7 @@
     }
   } catch {}
 
+  // 将左侧树的展开状态、当前筛选模型、选中会话及滚动位置持久化到 VS Code Webview 状态中
   function savePersistedUiState() {
     try {
       if (typeof vscode.setState !== "function") return;
@@ -165,6 +166,7 @@
   document.body.appendChild(hoverTip);
   let hoverTipTimer = null;
 
+  // 隐藏长标题截断时悬浮显示的完整名称浮签
   function hideHoverFullName() {
     if (hoverTipTimer) {
       clearTimeout(hoverTipTimer);
@@ -215,6 +217,7 @@
 
   /* ---- 通用小组件：右键菜单、行内输入框、图标颜色 / Shared UI primitives ---- */
 
+  // 打开顶栏右上角 `+` 新建旗舰模型聊天菜单
   function openPopover() {
     closeCtxMenu();
     closeToolsPopover();
@@ -222,11 +225,13 @@
     newBtn.classList.add("open");
   }
 
+  // 收起顶栏 `+` 新建聊天菜单
   function closePopover() {
     newPopover.classList.remove("open");
     newBtn.classList.remove("open");
   }
 
+  // 打开顶栏 `Tools` 工具弹出菜单并刷新实时 Token 用量摘要
   function openToolsPopover() {
     closeCtxMenu();
     closePopover();
@@ -235,6 +240,7 @@
     if (toolsBtn) toolsBtn.classList.add("open");
   }
 
+  // 收起顶栏 `Tools` 工具弹出菜单
   function closeToolsPopover() {
     if (toolsPopover) toolsPopover.classList.remove("open");
     if (toolsBtn) toolsBtn.classList.remove("open");
@@ -242,6 +248,7 @@
 
   let ctxMenuAnchor = null;
 
+  // 关闭当前打开的右键或 `⋯` 操作菜单并移除锚点行高亮
   function closeCtxMenu() {
     if (ctxMenuAnchor) {
       ctxMenuAnchor.classList.remove("menu-open");
@@ -252,6 +259,7 @@
     ctxMenu.innerHTML = "";
   }
 
+  // 按给定菜单项配置填充操作菜单 DOM（支持分割线、图标与危险红色项）
   function populateContextMenuEntries(entries) {
     ctxMenu.innerHTML = "";
     for (const entry of entries) {
@@ -353,6 +361,7 @@
     return input;
   }
 
+  // 下一帧自动聚焦并全选当前行内重命名输入框中的文字
   function focusInlineInput() {
     requestAnimationFrame(() => {
       const input = document.querySelector(".rename-input");
@@ -363,10 +372,12 @@
     });
   }
 
+  // 判断当前侧边栏是否正处于会话、项目或文件的行内重命名输入态
   function isEditingAny() {
     return Boolean(state.editingSessionKey || state.editingProjectId || state.editingFsKey);
   }
 
+  // 取消当前正在进行的任何行内重命名并还原列表显示
   function cancelAnyEdit() {
     if (!isEditingAny()) return;
     state.editingSessionKey = "";
@@ -389,18 +400,22 @@
     focusInlineInput();
   }
 
+  // 进入指定会话标题的行内重命名状态
   function startSessionRename(key) {
     startInlineEdit("editingSessionKey", key);
   }
 
+  // 进入指定项目名称的行内重命名状态
   function startProjectRename(projId) {
     startInlineEdit("editingProjectId", projId);
   }
 
+  // 进入指定磁盘文件或子文件夹的行内重命名状态
   function startFsEntryRename(fsKey) {
     startInlineEdit("editingFsKey", fsKey);
   }
 
+  // 提交磁盘文件或子文件夹的新名称并通知扩展后端重命名与同步路径映射
   function commitFsEntryRename(oldPath, currentName, rawNewVal) {
     const nextVal = String(rawNewVal || "").trim();
     state.editingFsKey = "";
@@ -417,6 +432,7 @@
     });
   }
 
+  // 乐观更新会话标题并通知后端同步写入对应模型的会话存储
   function commitSessionRename(s, raw) {
     const nextTitle = (raw || "").replace(/\s+/g, " ").trim();
     state.editingSessionKey = "";
@@ -447,6 +463,7 @@
     });
   }
 
+  // 乐观更新项目名称并通知后端跨三家模型与共享记忆级联改名
   function commitProjectRename(proj, raw) {
     const nextName = (raw || "").replace(/\s+/g, " ").trim();
     state.editingProjectId = "";
@@ -500,6 +517,7 @@
     vscode.postMessage({ type: "collaborate", ...payload });
   }
 
+  // 构造统一的「继续工作 / 跨模型接力 / 新建隔离分支」协同菜单项数组
   function buildCollabMenuEntries(base, { continueLabel, handoffLabel, branchLabel, hasGit = false }) {
     const out = [
       {
@@ -525,6 +543,7 @@
     return out;
   }
 
+  // 向后端发起移除或归档隐藏整个项目的请求（保留本地磁盘源码不动）
   function requestDeleteProject(proj, sessionCount) {
     state.forceNextStateRender = true;
     vscode.postMessage({
@@ -539,6 +558,7 @@
     });
   }
 
+  // 根据文件扩展名返回对应的语法图标配色样式类名
   function extClass(ext) {
     if (!ext) return "";
     if (ext === "py" || ext === "ipynb") return "ext-py";
@@ -552,6 +572,7 @@
     return CODE_EXTS.has(ext) ? "ext-code" : "";
   }
 
+  // 将时间戳格式化为简短的相对时间标签（如 `now`、`5m`、`3h`、`2d`）
   function formatRelTime(ts) {
     if (!ts) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -566,6 +587,7 @@
     return d.getMonth() + 1 + "/" + d.getDate();
   }
 
+  // 返回指定模型在本机当前可用的最佳连接方式标签（`Side Chat` / `CLI` / `Desktop`）
   function capabilityTag(harnessId) {
     const c = state.capabilities[harnessId] || {};
     if (c.hasExtension) return "Side Chat";
@@ -576,6 +598,7 @@
 
   /* ---- 顶部新建旗舰菜单与胶囊切换栏 / Flagship popover & filter pills ---- */
 
+  // 创建弹出菜单中的单条带双行说明的按钮元素
   function createPopoverButton({ iconHtml, iconCls = "", label, sub, onClick }) {
     const btn = document.createElement("button");
     btn.className = "popover-item";
@@ -599,6 +622,7 @@
     return btn;
   }
 
+  // 构建顶栏 `+` 新建旗舰聊天菜单（列出已启用的三家模型入口）
   function buildNewChatPopover() {
     newPopoverItems.innerHTML = "";
     const enabledSet = new Set(state.enabledHarnesses);
@@ -624,6 +648,7 @@
     }
   }
 
+  // 构建顶栏 `Tools` 全局工具菜单（中央看板、轮次目录、共享记忆、Worktree、MCP 同步等）
   function buildToolsPopover() {
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
@@ -730,6 +755,7 @@
     }
   }
 
+  // 渲染顶栏模型筛选胶囊切换条（All / Antigravity / Codex / Claude）
   function renderFilterChips() {
     filterChips.innerHTML = "";
     const enabledSet = new Set(state.enabledHarnesses);
@@ -771,6 +797,7 @@
     }
   }
 
+  // 仅原地更新顶栏各模型胶囊上的会话数量数字，避免重绘按钮导致焦点闪烁
   function updateChipCountsOnly() {
     const allEl = document.getElementById("cnt-all");
     if (allEl) allEl.textContent = String(state.counts.all || 0);
@@ -782,6 +809,7 @@
 
   /* ---- 文件树（项目按需目录 + 对话专属代码文件）/ File trees ---- */
 
+  // 按需向后端请求读取指定文件夹下的第一层子目录与文件列表
   function requestDirEntries(dirPath, force = false) {
     if (!dirPath) return;
     const existing = state.dirCache.get(dirPath);
@@ -790,6 +818,7 @@
     vscode.postMessage({ type: "listFiles", dirPath });
   }
 
+  // 切换文件树中某个子文件夹的展开/折叠状态（首次展开时自动异步拉取目录内容）
   function toggleDir(dirPath) {
     if (state.expandedDirs.has(dirPath)) {
       state.expandedDirs.delete(dirPath);
@@ -822,6 +851,7 @@
     renderAll();
   }
 
+  // 在文件树行尾追加浅色一句话用途摘要（无摘要时插入弹性占位符把右侧按钮顶齐）
   function appendSummaryOrSpacer(row, summaryText) {
     if (summaryText) {
       const sumEl = document.createElement("span");
@@ -835,18 +865,21 @@
     }
   }
 
+  // 提取路径的上一级父目录路径
   function parentDirOfPath(p) {
     const s = String(p || "").replace(/[\\/]+$/, "");
     const idx = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
     return idx > 0 ? s.slice(0, idx) : "";
   }
 
+  // 提取路径末尾的文件名或文件夹名
   function baseNameOfPath(p) {
     const s = String(p || "").replace(/[\\/]+$/, "");
     const idx = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
     return idx >= 0 ? s.slice(idx + 1) : s;
   }
 
+  // 判断候选路径是否等于基准目录或位于基准目录内部
   function isSameOrSubPath(candidate, baseDir) {
     if (!candidate || !baseDir) return false;
     const c = String(candidate).replace(/\\/g, "/").replace(/\/+$/, "");
@@ -854,6 +887,7 @@
     return c === b || c.startsWith(b + "/");
   }
 
+  // 判断嵌套子目录或文件是否允许向上移出到祖父目录（不越出当前所属项目根目录边界）
   function canMoveOutToParent(entryPath, projectPath) {
     const parent = parentDirOfPath(entryPath);
     const grand = parentDirOfPath(parent);
@@ -886,6 +920,7 @@
   const dockPromoteZone = dragOutDock.querySelector('[data-dock="promote"]');
   const dockDetachZone = dragOutDock.querySelector('[data-dock="detach"]');
 
+  // 返回当前右侧活跃 Side Chat 对应的模型名称，用于拖拽投递栏与挂载按钮文案展示
   function activeSideChatName() {
     if (state.activeHarness === "codex") return "Codex";
     if (state.activeHarness === "claude") return "Claude";
@@ -893,6 +928,7 @@
     return "Side Chat";
   }
 
+  // 检测外部拖入事件是否携带本地文件或 VS Code 编辑器资源引用
   function hasExternalFileDragTypes(dt) {
     if (!dt || !dt.types) return false;
     const types = Array.from(dt.types);
@@ -945,11 +981,13 @@
     }
   });
 
+  // 将本地绝对路径编码为标准 `file://` URI
   function toFileUri(absPath) {
     const norm = String(absPath || "").replace(/\\/g, "/");
     return encodeURI(norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`);
   }
 
+  // 将 `file://` URI 或原始路径字符串还原为本地磁盘绝对路径
   function fromFileUri(rawUri) {
     const t = String(rawUri || "").trim();
     if (!t || t.startsWith("#")) return "";
@@ -965,6 +1003,7 @@
     return "";
   }
 
+  // 清除拖拽过程中的所有高亮样式、悬停自动展开定时器与底部拖拽投递坞
   function clearDragVisuals() {
     if (dragHoverExpandTimer) {
       clearTimeout(dragHoverExpandTimer);
@@ -981,6 +1020,7 @@
     }
   }
 
+  // 根据当前被拖拽的对象（会话、文件夹或文件）动态展示底部对应的快捷投递槽位
   function updateDragOutDockForPayload(payload) {
     if (!payload) {
       dragOutDock.classList.remove("visible");
@@ -1102,6 +1142,7 @@
     return btoa(bin);
   }
 
+  // 递归读取沙箱拖拽事件中的 `webkitGetAsEntry` 文件与子目录二进制流，供后端落盘导入
   async function readWebkitEntriesFromDrop(dt) {
     const results = [];
     const readEntry = (entry, prefix) =>
@@ -1171,6 +1212,7 @@
     return results;
   }
 
+  // 构造符合 VS Code 原生编辑区拖拽协议的 `CodeEditors` JSON 数据（支持从左栏直接拖进中间打开标签页）
   function buildVscodeEditorDragData(absPath) {
     const norm = String(absPath || "").replace(/\\/g, "/");
     const uri = toFileUri(absPath);
@@ -1188,6 +1230,7 @@
     ]);
   }
 
+  // 判断用户从左栏拖出文件并在窗口右侧松手时，是否应自动桥接挂载为右侧 Side Chat 附件
   function shouldRelayUnhandledDropToSideChat(ev, session) {
     if (!session || !session.payload || !session.payload.path) return false;
     if (session.internalDropHandled || session.cancelledByEsc) return false;
@@ -1581,6 +1624,7 @@
     }
   });
 
+  // 生成文件夹行右键或 `⋯` 菜单的完整操作项（挂载到聊天、旁路提问、新建文件/子目录、打开终端、升级独立项目等）
   function buildFolderContextMenuItems(dirPath, dirName, meta = {}) {
     const items = [];
     if (dirPath) {
@@ -1879,6 +1923,7 @@
     return row;
   }
 
+  // 创建单个文件树节点行（支持智能分流阅读/源码打开、Git Diff 徽标直跳、双向拖拽与行内改名）
   function createFileRow(entry, depth, meta = {}) {
     const editKey = `file:${meta.sessionKey || "proj"}:${entry.path}`;
     const isEditing = state.editingFsKey === editKey;
@@ -2231,6 +2276,7 @@
     return btn;
   }
 
+  // 将已展开文件夹下的子目录与文件按层级深度追加渲染进列表容器
   function appendDirChildren(container, dirPath, depth, projMeta = {}) {
     const cached = state.dirCache.get(dirPath);
     if (!cached || cached.loading) {
@@ -2333,6 +2379,7 @@
     }
   }
 
+  // 渲染单条会话下关联的代码与产物文件列表（有层级目录树时按树状展示，否则平铺展示）
   function appendSessionFileList(container, session, sessionMeta = {}) {
     const files = Array.isArray(session?.files) ? session.files : [];
     const tree = session?.fileTree;
@@ -2750,6 +2797,7 @@
     return "";
   }
 
+  // 判断某个项目下是否包含正在运行或等待用户确认的实时活跃对话
   function projectHasLiveActivity(proj) {
     return Boolean(
       proj &&
@@ -2802,6 +2850,7 @@
     }
   }
 
+  // 右侧切换会话联动左栏后，平滑滚动列表使当前聚焦项目头与激活会话同时保持在可视区内
   function scrollActiveProjectAndSessionIntoView() {
     requestAnimationFrame(() => {
       const projHdr = listContainer.querySelector(".project-header.active-project");
@@ -2831,6 +2880,7 @@
     });
   }
 
+  // 全量渲染左侧 Agent Sessions 面板（上方独立 PROJECTS 区 + 下方独立 CONVERSATIONS 区）
   function renderAll() {
     updateChipCountsOnly();
     const activeSessionHarness = String(state.activeSessionKey || "").split(":")[0];

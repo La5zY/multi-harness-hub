@@ -31,6 +31,7 @@ const inodeMemory = new Map();
 const relocationScanCache = new Map();
 const RELOCATION_SCAN_TTL_MS = 1200;
 
+// 在有界 LRU 内存中记住文件路径对应的 `(dev, ino)` 节点指纹，便于外部改名或移动后跨目录寻回
 function _rememberInode(key, entry) {
   if (!key || !entry) return;
   if (inodeMemory.has(key)) inodeMemory.delete(key);
@@ -113,16 +114,19 @@ const WELL_KNOWN_DIR_SUMMARIES = new Map([
   ["artifacts", "会话生成产物与报告"],
 ]);
 
+// 返回路径重映射账本 `~/.multi-harness-hub/path-remaps.json` 的存储路径
 function resolvePathRemapStorePath(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "path-remaps.json");
 }
 
+// 返回会话手动附加/脱离文件台账 `~/.multi-harness-hub/session-extra-files.json` 的存储路径
 function resolveSessionExtraFilesStorePath(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "session-extra-files.json");
 }
 
 let cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
 
+// 带文件签名缓存读取全局路径改名/移动重映射表
 function readPathRemapStore(baseHome = HOME) {
   const fp = resolvePathRemapStorePath(baseHome);
   const sig = statToken(fp);
@@ -144,6 +148,7 @@ function readPathRemapStore(baseHome = HOME) {
   }
 }
 
+// 将裁剪排序后的最新路径重映射规则落盘写回 `path-remaps.json`
 function _writePathRemapStore(remaps, baseHome = HOME) {
   const fp = resolvePathRemapStorePath(baseHome);
   fs.mkdirSync(path.dirname(fp), { recursive: true });
@@ -245,10 +250,12 @@ function applyPathRemaps(rawPath, baseHome = HOME) {
   return cur;
 }
 
+// 清空基于目录 Inode 的短期搬迁扫描缓存
 function invalidateRelocationScanCache() {
   relocationScanCache.clear();
 }
 
+// 确定用于 Inode 搬迁扫描的最优起始根目录（优先项目根目录，否则向上回退最多 4 层存活父目录）
 function _resolveSearchRoot(rawPath, projectPath = "") {
   const projNorm = normalizePath(projectPath);
   if (projNorm && fs.existsSync(projNorm)) return projNorm;
@@ -354,6 +361,7 @@ function resolveTrackedFilePath(rawPath, { projectPath = "", baseHome = HOME } =
 
 /* ---- 会话内手动附加/拖入与拖出脱离的文件及目录台账 / Per-session attached & detached files/folders ledger ---- */
 
+// 读取会话手动附加或拖出脱离的文件映射总表
 function readSessionExtraFilesMap(baseHome = HOME) {
   const fp = resolveSessionExtraFilesStorePath(baseHome);
   if (!fs.existsSync(fp)) return {};
@@ -365,12 +373,14 @@ function readSessionExtraFilesMap(baseHome = HOME) {
   }
 }
 
+// 将会话手动附加与脱离排除映射总表持久化写入磁盘
 function _writeSessionExtraFilesMap(map, baseHome = HOME) {
   const fp = resolveSessionExtraFilesStorePath(baseHome);
   fs.mkdirSync(path.dirname(fp), { recursive: true });
   fs.writeFileSync(fp, JSON.stringify(map, null, 2) + "\n", "utf8");
 }
 
+// 递归收集目录内的普通文件（跳过 node_modules / .git 等构建噪音目录，限制深度与总数量）
 function _collectFilesUnderDir(dirPath, maxCount = 64) {
   const out = [];
   const walk = (cur, depth) => {
@@ -472,6 +482,7 @@ function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
   return { ok: true, sessionKey: key, detachedPath: norm };
 }
 
+// 获取指定会话手动附加的所有文件与目录当前在磁盘上的真实有效路径列表
 function getSessionExtraFiles(sessionKey, { projectPath = "", baseHome = HOME } = {}) {
   const key = String(sessionKey || "").trim();
   if (!key) return [];
@@ -496,6 +507,7 @@ function getSessionExtraFiles(sessionKey, { projectPath = "", baseHome = HOME } 
   return resolved;
 }
 
+// 获取指定会话已被用户手动移除脱离（但保留在磁盘上）的路径排除集合
 function _getSessionDetachedSet(sessionKey, baseHome = HOME) {
   const key = String(sessionKey || "").trim();
   if (!key) return [];
@@ -512,6 +524,7 @@ function sessionFilesRemapSig(baseHome = HOME) {
   )}`;
 }
 
+// 合并会话日志中的编辑/读取文件、手动拖入文件与脱离排除列表，生成最终展示在侧栏的会话文件清单
 function finalizeSessionFiles({
   sessionKey,
   rawEdited = [],
@@ -581,6 +594,7 @@ function finalizeSessionFiles({
 
 /* ---- 640 字节极速语义摘要提取器（让每个文件与文件夹一眼看懂） / Fast 640-byte semantic purpose extractor ---- */
 
+// 清洗并截断提取出的单行文件用途摘要（去除装饰符号、版权样板与重复文件名，控制在 34 字以内）
 function _cleanSummaryLine(raw, fileBaseName = "") {
   let s = String(raw || "")
     .replace(/<!--[\s\S]*?-->/g, " ")
@@ -616,12 +630,14 @@ function _cleanSummaryLine(raw, fileBaseName = "") {
   return s;
 }
 
+// 安全读取文本文件开头的一小段 UTF-8 片段（遇到含 NUL 字节的二进制文件直接跳过）
 function _readHeadUtf8(filePath, maxBytes = 680) {
   const slice = readFileHeadTailUtf8(filePath, maxBytes, 0);
   if (!slice || !slice.head || slice.head.includes("\0")) return "";
   return slice.head;
 }
 
+// 从文件头部内容（Markdown 标题、代码顶部注释或 package.json description）提取一句话用途摘要
 function _extractSummaryFromFileContent(filePath, baseName, ext) {
   const head = _readHeadUtf8(filePath, 720);
   if (!head) return "";
@@ -1237,6 +1253,7 @@ async function deleteFileSystemEntry(vscodeApi, { targetPath } = {}) {
   }
 }
 
+// 在目标目录下分配不冲突的新路径（若同名文件/文件夹已存在，自动追加 ` (1)`、` (2)` 后缀防误覆盖）
 function _allocateUniqueDestPath(targetDir, baseName, isDir = false) {
   let candidate = path.join(targetDir, baseName);
   if (!fs.existsSync(candidate)) return normalizePath(candidate);
@@ -1458,15 +1475,11 @@ function writeUploadedDropEntries({
 
 module.exports = {
   resolvePathRemapStorePath,
-  resolveSessionExtraFilesStorePath,
-  readPathRemapStore,
   recordPathRemap,
   applyPathRemaps,
   resolveTrackedFilePath,
   invalidateRelocationScanCache,
-  recordSessionExtraFile,
   detachSessionFile,
-  getSessionExtraFiles,
   sessionFilesRemapSig,
   finalizeSessionFiles,
   extractEntrySummary,

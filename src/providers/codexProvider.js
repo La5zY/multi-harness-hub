@@ -33,6 +33,7 @@ const CLIENT_INFO = {
 };
 
 class CodexProvider extends BaseProvider {
+  // 初始化 Codex 提供器，关联 `~/.codex` 下的 SQLite 状态库、标题索引、全局状态与线程写锁目录
   constructor() {
     super({
       id: "codex",
@@ -52,6 +53,7 @@ class CodexProvider extends BaseProvider {
     this._locksDir = path.join(this._rootDir, "thread-writer-locks");
   }
 
+  // 计算 Codex 状态数据库、标题索引、归档目录、线程锁及当日 rollout 日志的复合指纹
   computeFingerprint() {
     const now = new Date();
     const todayRolloutsDir = path.join(
@@ -73,6 +75,7 @@ class CodexProvider extends BaseProvider {
     ].join("|");
   }
 
+  // 返回需要挂载文件监听的 `~/.codex` 子目录及文件匹配规则
   getWatchTargets() {
     const targets = [
       {
@@ -107,6 +110,7 @@ class CodexProvider extends BaseProvider {
     return targets;
   }
 
+  // 带缓存读取 `~/.codex/session_index.jsonl` 中的自定义线程标题与更新时间映射表
   _readSessionIndexMap() {
     const sig = statToken(this._indexPath);
     if (sig === "0") return new Map();
@@ -133,6 +137,7 @@ class CodexProvider extends BaseProvider {
     return this._fileCache.set("codex:index", sig, map);
   }
 
+  // 增量扫描 Codex rollout 日志，提取该会话新增或修改过的代码文件列表
   _extractRolloutFiles(rolloutPath, sessionId, projectPath) {
     if (!rolloutPath || !fs.existsSync(rolloutPath)) return [];
     const sig = `${statToken(rolloutPath)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
@@ -279,6 +284,7 @@ class CodexProvider extends BaseProvider {
     return this._fileCache.set(`tel:${sessionId}`, sig, result);
   }
 
+  // 从 `state_5.sqlite`（及回退旧库）聚合读取 Codex 的真实项目与未归档主对话列表
   readStorage({ limit = 50, hideAutomatedReviews = true }) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
     const projectsMap = new Map();
@@ -551,6 +557,7 @@ class CodexProvider extends BaseProvider {
     return { projects: Array.from(projectsMap.values()), sessions: sessions.slice(0, safeLimit) };
   }
 
+  // 查找本机可用的 `codex` 命令行二进制（含 `openai.chatgpt` 扩展自带内置二进制）
   resolveCliBinary(vscodeApi) {
     const subdirs =
       process.platform === "win32"
@@ -567,6 +574,7 @@ class CodexProvider extends BaseProvider {
     return findBinary("codex", candidates);
   }
 
+  // 组装在集成终端中启动或恢复指定 Codex 会话的命令行字符串
   buildTerminalCommand(cliBin, { sessionId, projectPath, prompt } = {}) {
     const parts = [shellQuote(cliBin)];
     if (sessionId) {
@@ -610,6 +618,7 @@ class CodexProvider extends BaseProvider {
     }
   }
 
+  // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
   async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
@@ -922,6 +931,7 @@ class CodexProvider extends BaseProvider {
     }
   }
 
+  // 通过 `codex app-server` 标准输入输出调用单次 JSON-RPC 接口
   _rpc(vscodeApi, method, params) {
     return callStdioJsonRpc({
       bin: this.resolveCliBinary(vscodeApi),
@@ -932,6 +942,7 @@ class CodexProvider extends BaseProvider {
     });
   }
 
+  // 重命名 Codex 会话标题，同步更新 `session_index.jsonl`、`app-server` / SQLite 及附属缓存库
   async renameSession(vscodeApi, { sessionId, newTitle }) {
     this._appendSessionIndexTitle(sessionId, newTitle);
     const res = await this._rpc(vscodeApi, "thread/name/set", { threadId: sessionId, name: newTitle });
@@ -955,6 +966,7 @@ class CodexProvider extends BaseProvider {
     return { ok: false, error: res.error || "Failed to rename Codex session" };
   }
 
+  // 判断 RPC 或 CLI 返回的错误文本是否代表该会话早已在磁盘/数据库中不存在
   _isSessionMissingError(errText) {
     const s = String(errText || "").toLowerCase();
     return (
@@ -965,6 +977,7 @@ class CodexProvider extends BaseProvider {
     );
   }
 
+  // 删除或归档前先把右侧 Codex Side Chat 导航回首页，避免面板继续持有待删线程焦点
   async _navigateSideChatAway(vscodeApi) {
     try {
       if (vscodeApi?.env?.openExternal && vscodeApi?.Uri?.parse) {
@@ -1421,6 +1434,7 @@ class CodexProvider extends BaseProvider {
     }
   }
 
+  // 切换 Codex 会话在 `state_5.sqlite` 中的置顶状态
   async togglePinSession(_vscodeApi, { sessionId, pinned }) {
     if (!fs.existsSync(this._stateDb)) {
       return { ok: false, error: "Codex state database not found" };
@@ -1486,6 +1500,7 @@ class CodexProvider extends BaseProvider {
     return { ok: false, error: res.error || cliErr || "Failed to update Codex session" };
   }
 
+  // 归档隐藏指定 Codex 会话（依次尝试 `app-server`、CLI 与本地 SQLite 兜底，并同步附属目录库）
   async archiveSession(vscodeApi, { sessionId }) {
     return this._mutateThreadWithCliFallback(
       vscodeApi,
@@ -1504,6 +1519,7 @@ class CodexProvider extends BaseProvider {
     );
   }
 
+  // 永久删除指定 Codex 会话及其派生子代理线程与 rollout 文件，同步清空附属目录幽灵缓存
   async deleteSession(vscodeApi, { sessionId, filePath = "" }) {
     return this._mutateThreadWithCliFallback(
       vscodeApi,
@@ -1515,6 +1531,7 @@ class CodexProvider extends BaseProvider {
     );
   }
 
+  // 同步更新 `.codex-global-state.json` 中对应本地项目的显示名称
   _syncGlobalStateProjectName(rawId, projectPath, newName) {
     if (!fs.existsSync(this._globalStatePath)) return false;
     try {
@@ -1599,6 +1616,7 @@ class CodexProvider extends BaseProvider {
     return { ok: false, error: "Codex project path not available for native sync" };
   }
 
+  // 从 `.codex-global-state.json` 的 `local-projects` 中移除已删除的项目条目，防止旧项目复活
   _scrubGlobalStateProject(rawId, name, projectPath) {
     if (!fs.existsSync(this._globalStatePath)) return;
     try {
@@ -1621,6 +1639,7 @@ class CodexProvider extends BaseProvider {
     } catch {}
   }
 
+  // 删除 Codex 原生项目记录（保留本地源码目录不动，并将关联线程的 `project_id` 置空）
   async deleteProject(vscodeApi, { rawId, name = "", projectPath = "" }) {
     const normPath = normalizePath(projectPath);
     let targetId = rawId && !String(rawId).startsWith("ws:") ? String(rawId) : "";
@@ -1776,14 +1795,26 @@ class CodexProvider extends BaseProvider {
     );
     const fullPrompt = this._buildEphemeralSidePrompt(cleanPrompt, contextText);
 
-    const args = ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-o", outPath];
+    const args = [
+      "exec",
+      "--ephemeral",
+      "--skip-git-repo-check",
+      "-s",
+      "read-only",
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      'model_reasoning_effort="high"',
+      "-o",
+      outPath,
+    ];
     if (cwd && fs.existsSync(cwd)) {
       args.push("-C", cwd);
     }
     args.push(fullPrompt);
 
     try {
-      const res = await execFileAsync(cli, args, 75000, {
+      const res = await execFileAsync(cli, args, 110000, {
         env: { ...process.env, MHH_EPHEMERAL_SIDE: "1" },
         maxBuffer: 8 * 1024 * 1024,
       });

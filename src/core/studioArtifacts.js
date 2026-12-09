@@ -45,6 +45,7 @@ function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
   return resolveMainGitRepoRoot(norm, baseHome) || norm;
 }
 
+// 为指定项目计算确定性的共享记忆、协同台账、Studio 制品与任务看板目录路径
 function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = HOME) {
   const canonicalRoot = resolveCanonicalProjectRoot(projectPath, baseHome);
   const rawKey = canonicalRoot || `virtual:${String(projectName || "workspace").trim().toLowerCase()}`;
@@ -67,6 +68,7 @@ function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = 
   };
 }
 
+// 生成带业务前缀与时间戳短串的唯一制品或节点 ID
 function _makeId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -78,6 +80,7 @@ function _numOr(val, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+// 解析可选整数下标（为空或非整数时返回 fallback）
 function _optIndex(val, fallback = -1) {
   if (val === null || val === undefined || val === "") return fallback;
   const n = Number(val);
@@ -90,6 +93,7 @@ const _escapeHtml = escapeHtml;
  * 一、`@` 引用句柄（`mention://hub-ref/<kind>/<id>`）构建与按需解析
  * ========================================================================== */
 
+// 构造可供任意模型按需延迟展开的 `mention://hub-ref/<kind>/<id>` 引用句柄
 function buildHubMentionUri({ kind, id, projectPath = "", label = "" } = {}) {
   const cleanKind = String(kind || "artifact").trim();
   const cleanId = encodeURIComponent(String(id || "").trim());
@@ -131,6 +135,9 @@ async function resolveHubMentionUri(
     if (idx > 0) {
       kind = clean.slice(0, idx).toLowerCase();
       targetId = clean.slice(idx + 1).trim();
+    } else if (clean.toLowerCase() === "diff" || clean.toLowerCase() === "git") {
+      kind = "diff";
+      targetId = "";
     } else if (fs.existsSync(clean)) {
       kind = "file";
       targetId = clean;
@@ -292,6 +299,7 @@ const DECK_THEMES = {
   },
 };
 
+// 将幻灯片 Deck 数据结构渲染为单文件零依赖的可交互独立 HTML 演示文稿（支持键盘翻页、演讲者备注与打印导出 PDF）
 function renderDeckStandaloneHtml(deck) {
   const theme = DECK_THEMES[deck.theme] || DECK_THEMES["midnight-glass"];
   const slides = Array.isArray(deck.slides) ? deck.slides : [];
@@ -411,6 +419,7 @@ function renderDeckStandaloneHtml(deck) {
   <script>
     let cur = 0;
     const all = Array.from(document.querySelectorAll('.slide'));
+    // 在浏览器演示页内切换到指定序号的幻灯片（支持首尾循环翻页）
     function show(i) {
       if (!all.length) return;
       cur = (i + all.length) % all.length;
@@ -431,6 +440,7 @@ function renderDeckStandaloneHtml(deck) {
 </html>\n`;
 }
 
+// 将架构画布节点、连线与内嵌 UI 原型渲染为单文件独立 HTML 看板页面
 function renderCanvasStandaloneHtml(canvas) {
   const nodes = Array.isArray(canvas.nodes) ? canvas.nodes : [];
   const edges = Array.isArray(canvas.edges) ? canvas.edges : [];
@@ -507,6 +517,7 @@ function renderCanvasStandaloneHtml(canvas) {
 </html>\n`;
 }
 
+// 将结构化规格文档（章节、状态标签与负责人）编译为标准 Markdown 文本
 function compileRichDocMarkdown(doc) {
   const lines = [`# ${doc.title || "Specification Document"}`, ""];
   if (doc.summary) {
@@ -525,6 +536,7 @@ function compileRichDocMarkdown(doc) {
   return lines.join("\n");
 }
 
+// 校验并规范化 Studio 导出文件的目标路径（拦截隐藏配置文件、凭证目录与非法扩展名）
 function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
   const clean = String(rawOut || "").trim();
   if (!clean) return "";
@@ -548,6 +560,7 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
   return resolved;
 }
 
+// 保存 Studio 制品元数据 JSON，并同步生成对应的 `.html` 或 `.md` 交付文件（含可选工作区输出副本）
 function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME) {
   const { canonicalRoot, studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(studioDir, { recursive: true });
@@ -600,6 +613,7 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
   return record;
 }
 
+// 列出指定项目桶下的所有 Studio 交付物（支持按 `deck`/`canvas`/`doc` 类型过滤，按更新时间倒序）
 function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", baseHome = HOME } = {}) {
   const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   if (!fs.existsSync(studioDir)) return [];
@@ -619,6 +633,7 @@ function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", ba
   return items;
 }
 
+// 按 ID 读取单个 Studio 交付物详情（未传项目路径时支持跨全部项目桶自动检索）
 function getStudioArtifact({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME } = {}) {
   const cleanId = String(artifactId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
   if (!cleanId) return null;
@@ -645,6 +660,7 @@ function getStudioArtifact({ projectPath = "", projectName = "", artifactId = ""
   return null;
 }
 
+// 删除指定 Studio 交付物的 JSON 元数据及导出的 HTML/Markdown 文件
 function deleteStudioArtifact({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME } = {}) {
   const existing = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
   if (!existing) return { ok: false, error: `Artifact not found: ${artifactId}` };
@@ -660,6 +676,7 @@ function deleteStudioArtifact({ projectPath = "", projectName = "", artifactId =
 
 /* ---- 2A-1: Slides / PPT Deck Studio 操作集 ---- */
 
+// 将单页幻灯片输入规范化为统一的布局、标题、要点、指标卡、代码块与备注结构
 function _normalizeSlide(s, index = 0) {
   return {
     id: String(s?.id || `slide-${index + 1}-${Math.random().toString(36).slice(2, 5)}`),
@@ -677,6 +694,7 @@ function _normalizeSlide(s, index = 0) {
   };
 }
 
+// 创建一套新的 HTML 演示文稿（Slides Deck）并立即导出可直接在浏览器预览的 `.html`
 function createDeck({
   projectPath = "",
   projectName = "",
@@ -725,6 +743,7 @@ function createDeck({
   );
 }
 
+// 按 slideId 或序号局部更新演示文稿中的某一页幻灯片（也可顺带修改标题或主题配色）
 function updateDeckSlide({
   projectPath = "",
   projectName = "",
@@ -767,6 +786,7 @@ function updateDeckSlide({
   return { ok: true, deck: next, updatedIndex: idx };
 }
 
+// 向现有演示文稿指定位置（或末尾）插入一页新幻灯片
 function addDeckSlide({
   projectPath = "",
   projectName = "",
@@ -789,6 +809,7 @@ function addDeckSlide({
   return { ok: true, deck: next, slide: norm };
 }
 
+// 按给定的幻灯片 ID 顺序重新排列演示文稿页序
 function reorderDeckSlides({
   projectPath = "",
   projectName = "",
@@ -816,6 +837,7 @@ function reorderDeckSlides({
   return { ok: true, deck: next };
 }
 
+// 从演示文稿中删除指定 ID 或下标的一页幻灯片
 function deleteDeckSlide({
   projectPath = "",
   projectName = "",
@@ -834,6 +856,7 @@ function deleteDeckSlide({
   return { ok: true, deck: next };
 }
 
+// 将演示文稿导出为独立的单文件 `.html` 到指定工作区路径
 function exportDeckStandaloneHtml({
   projectPath = "",
   projectName = "",
@@ -859,6 +882,7 @@ function exportDeckStandaloneHtml({
 
 /* ---- 2A-2: Visual Canvas & UI/UX Prototype Studio 操作集 ---- */
 
+// 规范化架构画布上的单个组件节点坐标、尺寸与配色字段
 function _normalizeCanvasNode(n, idx = 0) {
   return {
     id: String(n?.id || `node-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`),
@@ -873,6 +897,7 @@ function _normalizeCanvasNode(n, idx = 0) {
   };
 }
 
+// 创建可视化架构画布与可选 UI 交互原型，并导出为单文件 `.html`
 function createCanvas({
   projectPath = "",
   projectName = "",
@@ -916,6 +941,7 @@ function createCanvas({
   );
 }
 
+// 新增或原地更新架构画布中的组件节点与连接边
 function upsertCanvasNode({
   projectPath = "",
   projectName = "",
@@ -958,6 +984,7 @@ function upsertCanvasNode({
   return { ok: true, canvas: next, node: savedNode };
 }
 
+// 删除架构画布中的指定节点及其关联的所有连线
 function deleteCanvasNode({
   projectPath = "",
   projectName = "",
@@ -978,6 +1005,7 @@ function deleteCanvasNode({
   return { ok: true, canvas: next };
 }
 
+// 更新画布右侧内嵌的实时 UI/UX 交互原型 HTML 与 CSS 代码并重新渲染落盘
 function renderCanvasPrototype({
   projectPath = "",
   projectName = "",
@@ -1009,6 +1037,7 @@ function renderCanvasPrototype({
 
 /* ---- 2A-3: Rich Document / PRD Spec Studio 操作集 ---- */
 
+// 规范化富文档/PRD 中的单个章节（ID、标题、状态、负责人与正文）
 function _normalizeDocSection(sec, idx = 0) {
   return {
     id: String(sec?.id || `sec-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`),
@@ -1019,6 +1048,7 @@ function _normalizeDocSection(sec, idx = 0) {
   };
 }
 
+// 创建结构化技术方案或 PRD 规格文档，并编译导出为 `.md` 文件
 function createRichDoc({
   projectPath = "",
   projectName = "",
@@ -1073,6 +1103,7 @@ function createRichDoc({
   );
 }
 
+// 按章节 ID 或章节标题局部更新规格文档内容（未命中时自动追加为新章节）
 function patchDocSection({
   projectPath = "",
   projectName = "",
@@ -1130,6 +1161,7 @@ function patchDocSection({
   return { ok: true, doc: next, sectionIndex: idx };
 }
 
+// 向规格文档末尾追加一个新章节并重新编译 Markdown
 function appendDocSection({
   projectPath = "",
   projectName = "",
@@ -1159,6 +1191,7 @@ function appendDocSection({
  * 三、项目目标 -> 子任务（Task DAG）多模型分工看板
  * ========================================================================== */
 
+// 从磁盘读取指定项目的多模型目标与子任务（Task DAG）状态文件
 function _readTaskState(projectPath = "", projectName = "", baseHome = HOME) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   if (!fs.existsSync(tasksFile)) return { goal: "", updatedAt: 0, tasks: [] };
@@ -1174,6 +1207,7 @@ function _readTaskState(projectPath = "", projectName = "", baseHome = HOME) {
   }
 }
 
+// 将项目的总目标与子任务 DAG 列表持久化写回 `tasks.json`
 function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
   const { dir, tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(dir, { recursive: true });
@@ -1186,14 +1220,17 @@ function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
   return next;
 }
 
+// 获取项目完整的目标与多模型任务看板对象（含 goal、updatedAt 与 tasks）
 function getProjectTaskBoard({ projectPath = "", projectName = "", baseHome = HOME } = {}) {
   return _readTaskState(projectPath, projectName, baseHome);
 }
 
+// 获取项目当前的子任务列表数组
 function listProjectTasks({ projectPath = "", projectName = "", baseHome = HOME } = {}) {
   return _readTaskState(projectPath, projectName, baseHome).tasks;
 }
 
+// 规范化单个 DAG 子任务的标题、指派模型、状态枚举、前置依赖与产出摘要
 function _normalizeTask(t, idx = 0) {
   const validStatuses = new Set(["proposed", "approved", "in_progress", "review_gate", "done"]);
   const st = String(t?.status || "proposed").toLowerCase();
@@ -1211,6 +1248,7 @@ function _normalizeTask(t, idx = 0) {
   };
 }
 
+// 批量写入或替换项目的总目标与拆解出的多模型分工子任务 DAG
 function proposeGoalTaskDag({
   projectPath = "",
   projectName = "",
@@ -1233,6 +1271,7 @@ function proposeGoalTaskDag({
   );
 }
 
+// 新增单条项目子任务或按 task.id 更新已有子任务详情
 function upsertProjectTask({
   projectPath = "",
   projectName = "",
@@ -1260,6 +1299,7 @@ function upsertProjectTask({
   return { ok: true, task: saved, board };
 }
 
+// 更新指定子任务的执行状态（如 `in_progress` / `done`）、指派模型或阶段结论摘要
 function updateProjectTaskStatus({
   projectPath = "",
   projectName = "",
@@ -1288,6 +1328,7 @@ function updateProjectTaskStatus({
   return { ok: true, task: list[idx], board };
 }
 
+// 从项目任务看板中删除指定 taskId 的子任务
 function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHome = HOME } = {}) {
   const prev = _readTaskState(projectPath, projectName, baseHome);
   const nextTasks = prev.tasks.filter((t) => t.id !== taskId);
@@ -1296,17 +1337,13 @@ function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHom
 }
 
 module.exports = {
-  DECK_THEMES,
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
-  buildHubMentionUri,
   resolveHubMentionUri,
   listStudioArtifacts,
   getStudioArtifact,
   deleteStudioArtifact,
-  renderDeckStandaloneHtml,
   renderCanvasStandaloneHtml,
-  compileRichDocMarkdown,
   createDeck,
   updateDeckSlide,
   addDeckSlide,
@@ -1321,7 +1358,6 @@ module.exports = {
   patchDocSection,
   appendDocSection,
   getProjectTaskBoard,
-  listProjectTasks,
   proposeGoalTaskDag,
   upsertProjectTask,
   updateProjectTaskStatus,

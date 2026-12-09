@@ -270,6 +270,7 @@ const NAMED_ENTITIES = {
   bull: "•",
 };
 
+// 解码 RSS/Atom 中的 CDATA、十六进制/十进制字符实体及 WordPress/Substack 双重转义实体
 function decodeEntities(raw) {
   if (!raw || typeof raw !== "string") return "";
   // 兼容 WordPress/Substack 常见的双重转义实体（如 &amp;#8217; / &amp;mdash;）
@@ -293,6 +294,7 @@ function decodeEntities(raw) {
     .replace(/&([a-z]+);/gi, (m, name) => NAMED_ENTITIES[name.toLowerCase()] ?? m);
 }
 
+// 剥离 HTML 标签与脚本样式噪音，按整词边界截断为干净的纯文本摘要
 function stripHtmlToText(raw, maxLen = 210) {
   if (!raw || typeof raw !== "string") return "";
   const decoded = decodeEntities(raw);
@@ -311,6 +313,7 @@ function stripHtmlToText(raw, maxLen = 210) {
   return (lastSpace > maxLen * 0.65 ? cut.slice(0, lastSpace) : cut).trim() + "…";
 }
 
+// 规范化图片 URL（解码 HTML 实体并将 `//` 协议相对地址补全为 `https://`）
 function normalizeImageUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
   let u = decodeEntities(rawUrl).trim();
@@ -318,6 +321,7 @@ function normalizeImageUrl(rawUrl) {
   return u;
 }
 
+// 过滤掉网站图标、1x1 追踪像素、头像及超小缩略图，仅保留适合作为文章封面的 HTTPS 配图
 function isUsableImageUrl(rawUrl) {
   const u = normalizeImageUrl(rawUrl);
   if (!u.startsWith("https://")) return false;
@@ -343,12 +347,14 @@ function isUsableImageUrl(rawUrl) {
   return true;
 }
 
+// 从单条 RSS/Atom XML 节点文本中提取指定标签的内部内容
 function extractTag(block, tagName) {
   const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, "i");
   const m = block.match(re);
   return m ? m[1] : "";
 }
 
+// 从 RSS/Atom 条目中提取首张可用封面配图（优先媒体附件标签，其次正文 `<img>`）
 function extractImageFromItemBlock(block) {
   // 1. 优先取 RSS 标准媒体标签 <media:content> / <media:thumbnail> / <enclosure>
   // Prefer structured media tags first
@@ -458,6 +464,7 @@ function parseFeedXml(xml, source) {
   return items;
 }
 
+// 将 Hugging Face Daily Papers JSON 接口返回的热门论文解析为统一简报条目并按点赞数排序
 function parseHfPapersJson(json, source) {
   if (!Array.isArray(json)) return [];
   const items = [];
@@ -571,6 +578,7 @@ function rankAndCurateItems(rawItems, nowMs = Date.now()) {
 
 /* ---- 网络抓取与 og:image 轻量补全 / Network fetcher & og:image enrichment ---- */
 
+// 校验目标 URL 是否为安全的公网 HTTP(S) 地址（拦截本机回环、局域网与私网网段防止 SSRF）
 function _isSafePublicHttpUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ""));
@@ -607,6 +615,7 @@ function _isSafePublicHttpUrl(rawUrl) {
   }
 }
 
+// 带超时与最大字节上限地拉取公网文本内容，超出体积立即中断流读取以防大包撑爆内存
 async function fetchTextWithTimeout(url, timeoutMs = 6500, maxBytes = 512 * 1024) {
   if (!_isSafePublicHttpUrl(url)) return "";
   const ctrl = new AbortController();
@@ -647,6 +656,7 @@ async function fetchTextWithTimeout(url, timeoutMs = 6500, maxBytes = 512 * 1024
   }
 }
 
+// 轻量抓取网页前 48KB HTML 头部，提取 `og:image` 或 `twitter:image` 社交分享大图
 async function fetchOgImage(articleUrl) {
   const headHtml = await fetchTextWithTimeout(articleUrl, 4000, 48 * 1024);
   if (!headHtml) return "";
@@ -687,6 +697,7 @@ async function fetchArticleExcerpt(articleUrl, maxChars = 4200) {
   return stripHtmlToText(cleaned, maxChars);
 }
 
+// 从本地磁盘读取上一次缓存的每日 AI 简报数据，实现离线或启动首屏秒开
 function readDiskCache() {
   try {
     if (!fs.existsSync(CACHE_FILE)) return null;
@@ -698,6 +709,7 @@ function readDiskCache() {
   return null;
 }
 
+// 将最新抓取编排好的每日 AI 简报快照持久化写入本地缓存文件
 function writeDiskCache(edition) {
   try {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
@@ -705,6 +717,7 @@ function writeDiskCache(edition) {
   } catch {}
 }
 
+// 合并内置高信噪比全球 AI 信源与用户在设置中自定义的 RSS/Atom 订阅源
 function buildSourceList(customFeeds = []) {
   const list = [...DEFAULT_SOURCES];
   if (Array.isArray(customFeeds)) {
@@ -815,11 +828,13 @@ async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } =
 }
 
 class NewsBriefingService {
+  // 初始化每日 AI 情报服务（维护内存快照与并发请求去重锁）
   constructor() {
     this._memoryEdition = null;
     this._inFlight = null;
   }
 
+  // 优先从内存、其次从磁盘读取已缓存的简报快照
   getCachedEdition() {
     if (this._memoryEdition) return this._memoryEdition;
     const disk = readDiskCache();
@@ -827,6 +842,7 @@ class NewsBriefingService {
     return disk;
   }
 
+  // 检查缓存简报是否仍在有效期内且自定义订阅源配置未发生变化
   isFresh(edition, customFeeds = []) {
     if (!edition || !edition.updatedAt) return false;
     if (edition.schemaVersion !== BRIEFING_SCHEMA_VERSION) return false;
@@ -836,6 +852,7 @@ class NewsBriefingService {
     return Date.now() - edition.updatedAt < CACHE_TTL_MS;
   }
 
+  // 获取最新一期 AI 简报（未过期直接复用缓存，过期或强制刷新时合并并发请求抓取全网信源）
   async getEdition({ force = false, customFeeds = [] } = {}) {
     const cached = this.getCachedEdition();
     if (!force && this.isFresh(cached, customFeeds)) return cached;
@@ -861,8 +878,6 @@ class NewsBriefingService {
 }
 
 module.exports = {
-  DEFAULT_SOURCES,
-  TREND_TRACKS,
   NewsBriefingService,
   decodeEntities,
   stripHtmlToText,
@@ -871,6 +886,5 @@ module.exports = {
   parseHfPapersJson,
   classifyTrends,
   rankAndCurateItems,
-  fetchLiveBriefing,
   fetchArticleExcerpt,
 };

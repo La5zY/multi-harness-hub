@@ -10,6 +10,7 @@ const { summarizeTokenTelemetry } = require("../core/types");
 const { extractSessionTurnOutline } = require("../core/turnOutline");
 const { readHubConfig } = require("./workspaceBridge");
 
+// 根据上下文窗口占用百分比返回对应的环形进度字符图标
 function contextRingGlyph(pct) {
   if (pct === null || pct === undefined || !Number.isFinite(pct) || pct <= 0) return "○";
   if (pct < 20) return "◔";
@@ -18,6 +19,7 @@ function contextRingGlyph(pct) {
   return "●";
 }
 
+// 将周配额、吞吐速率、缓存命中率与上下文占用拼接成紧凑的单行状态栏文本
 function formatTelemetryInline(tel, fallbackTokensLabel = "") {
   if (!tel && !fallbackTokensLabel) return "";
   const parts = [];
@@ -93,6 +95,7 @@ function resolveActiveTelemetryPayload({
 /* ---- 右下角实时模型与 Token 用量状态栏 ---- */
 
 class SideChatTelemetryHud {
+  // 初始化右下角实时模型遥测与轮次计数状态栏，并启动 1.2 秒轻量缓存轮询
   constructor(registry, resolveActiveHarness, getOpenSessionKey = null) {
     this._registry = registry;
     this._resolveActiveHarness = resolveActiveHarness;
@@ -119,6 +122,7 @@ class SideChatTelemetryHud {
     this._pollTimer = setInterval(() => this.refreshFromCache(), 1200);
   }
 
+  // 按指纹比对底层会话缓存与当前焦点会话，仅在变化时刷新右下角状态栏文本与悬浮卡片
   refreshFromCache() {
     try {
       const cfg = readHubConfig();
@@ -145,6 +149,7 @@ class SideChatTelemetryHud {
     } catch {}
   }
 
+  // 用最新会话列表、活跃模型与焦点会话更新右下角模型用量与对话总轮次状态项
   update({ sessions = [], catalog = [], activeHarness = "antigravity", openSessionKey = "" } = {}) {
     this._lastOpenSessionKey = openSessionKey;
     const hud = resolveActiveTelemetryPayload({ sessions, catalog, activeHarness, openSessionKey });
@@ -227,6 +232,7 @@ class SideChatTelemetryHud {
     }
   }
 
+  // 停止状态栏轮询定时器并销毁状态栏组件
   dispose() {
     clearInterval(this._pollTimer);
     this._item.dispose();
@@ -236,6 +242,7 @@ class SideChatTelemetryHud {
 
 /* ---- 中央悬浮全局跨维搜索框 / Center-Floating Omni-Search Spotlight (`⌥⌘P`) ---- */
 
+// 打开全局跨维速搜面板（`⌥⌘P`），一站式检索对话、会话代码文件、工作区文件、独立项目与常用命令
 async function showOmniSearchPalette({
   registry,
   bridge,
@@ -572,6 +579,7 @@ async function showOmniSearchPalette({
 
 /* ---- 右侧活跃 Side Chat 对话轮次目录速跳面板 (`⌥⌘T`) ---- */
 
+// 打开当前活跃右侧 Side Chat 的对话轮次速跳面板（`⌥⌘T`），选中任一轮次后在聊天窗内原地滚动定位
 async function showTurnDirectoryPalette({
   registry,
   bridge,
@@ -589,11 +597,8 @@ async function showTurnDirectoryPalette({
     registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
 
   let targetSession = null;
-  if (openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
-    const sid = openState.openSessionKey.slice(activeHarness.length + 1);
-    targetSession = (data.sessions || []).find((s) => s.harness === activeHarness && s.id === sid) || null;
-  }
-  if (!targetSession && typeof registry.detectFocusedSession === "function") {
+  let detectedFocusedId = "";
+  if (typeof registry.detectFocusedSession === "function") {
     const validIds = (data.sessions || [])
       .filter((s) => s.harness === activeHarness)
       .map((s) => s.id);
@@ -603,9 +608,16 @@ async function showTurnDirectoryPalette({
       validSessionIds: validIds,
     });
     if (detected?.sessionId) {
-      targetSession =
-        (data.sessions || []).find((s) => s.harness === activeHarness && s.id === detected.sessionId) || null;
+      detectedFocusedId = detected.sessionId;
     }
+  }
+  if (openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
+    const sid = openState.openSessionKey.slice(activeHarness.length + 1);
+    targetSession = (data.sessions || []).find((s) => s.harness === activeHarness && s.id === sid) || null;
+  }
+  if (!targetSession && detectedFocusedId) {
+    targetSession =
+      (data.sessions || []).find((s) => s.harness === activeHarness && s.id === detectedFocusedId) || null;
   }
   if (!targetSession && openState.openSessionKey) {
     const [h, ...rest] = openState.openSessionKey.split(":");
@@ -624,7 +636,7 @@ async function showTurnDirectoryPalette({
     return null;
   }
 
-  const outline = extractSessionTurnOutline(targetSession, { maxTurns: 80 });
+  const outline = extractSessionTurnOutline(targetSession, { maxTurns: 240 });
   if (!outline.turns.length) {
     vscode.window.showInformationMessage("Active conversation has no recorded turns yet.");
     return null;
@@ -674,6 +686,11 @@ async function showTurnDirectoryPalette({
         turnNumber: t.turnNumber,
         totalTurns: outline.totalTurns,
         prompt: t.prompt,
+        alreadyOpenInSideChat: Boolean(
+          targetSession.harness === activeHarness &&
+            detectedFocusedId &&
+            detectedFocusedId === targetSession.id
+        ),
       });
     });
 
@@ -683,9 +700,6 @@ async function showTurnDirectoryPalette({
 }
 
 module.exports = {
-  contextRingGlyph,
-  formatTelemetryInline,
-  resolveActiveTelemetryPayload,
   SideChatTelemetryHud,
   showOmniSearchPalette,
   showTurnDirectoryPalette,

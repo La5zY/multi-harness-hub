@@ -76,6 +76,7 @@ function cleanPromptText(raw, maxLen = 220) {
   return s.length > maxLen ? s.slice(0, maxLen - 1).trimEnd() + "…" : s;
 }
 
+// 清洗 AI 回复正文中的代码块与 Markdown 修饰符，压缩成适合列表展示的简短单行摘要
 function cleanResponseText(raw, maxLen = 200) {
   if (!raw) return "";
   const s = String(raw)
@@ -89,6 +90,7 @@ function cleanResponseText(raw, maxLen = 200) {
   return s.length > maxLen ? s.slice(0, maxLen - 1).trimEnd() + "…" : s;
 }
 
+// 从多模态/分段消息数组（text / input_text / output_text）中提取纯文本内容
 function extractTextFromContentBlocks(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -107,6 +109,7 @@ function extractTextFromContentBlocks(content) {
   return parts.join("\n");
 }
 
+// 记录当前轮次中 AI 实际写入或修改过的源码文件路径（最多保留 4 个关键文件）
 function pushFileName(setObj, rawPath) {
   if (!rawPath || setObj.size >= 4) return;
   const norm = normalizePath(String(rawPath));
@@ -119,6 +122,7 @@ function pushFileName(setObj, rawPath) {
 
 /* ---- 1. Antigravity 对话轮次提取 (`transcript.jsonl`) ---- */
 
+// 从 Antigravity 本地的 `transcript.jsonl` 解析每一轮真实用户提问、AI 回复摘要与写入文件
 function parseAntigravityTurns(session, baseHome) {
   const sid = String(session?.id || "").trim();
   if (!sid) return [];
@@ -198,6 +202,7 @@ function parseAntigravityTurns(session, baseHome) {
 
 /* ---- 2. Codex 对话轮次提取 (`thread_history_1.sqlite` 优先 + `rollout-*.jsonl` 兜底) ---- */
 
+// 识别并过滤掉 Codex 会话开头的环境上下文、AGENTS.md 注入与权限指令等系统预置块
 function isCodexSystemPreamble(text) {
   const t = String(text || "").trim();
   return (
@@ -209,6 +214,7 @@ function isCodexSystemPreamble(text) {
   );
 }
 
+// 从 Codex 的 `thread_history_1.sqlite`（无记录时回退 `rollout-*.jsonl`）提取有序对话轮次
 function parseCodexTurns(session, baseHome) {
   const sid = String(session?.id || "").trim();
   if (!sid) return [];
@@ -341,6 +347,7 @@ function parseCodexTurns(session, baseHome) {
 
 /* ---- 3. Claude Code 对话轮次提取 (`~/.claude/projects/<slug>/<id>.jsonl`) ---- */
 
+// 从 Claude Code 的会话 JSONL 文件中提取真实人类提问轮次（合并同一 promptId、跳过纯工具回传块）
 function parseClaudeTurns(session) {
   const sid = String(session?.id || "").trim();
   const fp = session?.filePath && fs.existsSync(session.filePath) ? session.filePath : "";
@@ -439,7 +446,8 @@ function parseClaudeTurns(session) {
 
 /* ---- 统一对外接口 ---- */
 
-function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 48 } = {}) {
+// 统一入口：根据会话所属模型解析完整轮次目录（内置文件 stat 指纹缓存，文件未变时零磁盘开销）
+function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 240 } = {}) {
   if (!session || !session.id || !session.harness) {
     return {
       harness: "",
@@ -488,118 +496,7 @@ function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 48 } =
   };
 }
 
-function extractSingleTurnFullSnapshot(session, turnIndex, { baseHome = HOME } = {}) {
-  if (!session || !session.id || !session.harness) return null;
-  const targetIdx = Math.max(0, Number(turnIndex) || 0);
-  const sid = String(session.id).trim();
-
-  if (session.harness === "antigravity") {
-    const candidates = [
-      path.join(baseHome, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs", "transcript.jsonl"),
-      path.join(baseHome, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs", "transcript.jsonl"),
-    ];
-    if (session.filePath && String(session.filePath).endsWith(".jsonl")) candidates.unshift(session.filePath);
-    const transcriptPath = candidates.find((p) => p && fs.existsSync(p)) || "";
-    if (!transcriptPath) return null;
-    let curIdx = -1;
-    let prompt = "";
-    const responses = [];
-    try {
-      for (const line of fs.readFileSync(transcriptPath, "utf8").split(/\r?\n/)) {
-        const t = line.trim();
-        if (!t || t[0] !== "{") continue;
-        let obj;
-        try { obj = JSON.parse(t); } catch { continue; }
-        if (obj.type === "USER_INPUT") {
-          const raw = String(obj.content || obj.text || "");
-          if (raw.includes("<CONTEXT_SUMMARY>") && !raw.includes("<USER_REQUEST>")) continue;
-          const cleaned = cleanPromptText(raw, 2400);
-          if (!cleaned) continue;
-          curIdx++;
-          if (curIdx > targetIdx) break;
-          if (curIdx === targetIdx) prompt = cleaned;
-        } else if (curIdx === targetIdx && obj.type === "PLANNER_RESPONSE") {
-          const r = String(obj.response || obj.text || "").trim();
-          if (r) responses.push(r);
-        }
-      }
-    } catch {}
-    return prompt ? { prompt, response: responses.join("\n\n").slice(0, 6000) } : null;
-  }
-
-  if (session.harness === "codex") {
-    const histDb = path.join(baseHome, ".codex", "thread_history_1.sqlite");
-    const cleanId = sid.replace(/[^a-zA-Z0-9._:-]/g, "");
-    if (cleanId && fs.existsSync(histDb)) {
-      const rows = querySqliteRows(
-        histDb,
-        `SELECT item_type, item_json FROM thread_items WHERE thread_id = '${cleanId}' AND item_type IN ('userMessage', 'steeringUserMessage', 'agentMessage') ORDER BY rollout_ordinal ASC`
-      );
-      let curIdx = -1;
-      let prompt = "";
-      const responses = [];
-      for (const r of rows) {
-        if (!r?.item_json) continue;
-        let parsed;
-        try { parsed = JSON.parse(r.item_json); } catch { continue; }
-        if (r.item_type === "userMessage" || r.item_type === "steeringUserMessage") {
-          const rawTxt = extractTextFromContentBlocks(parsed.content || parsed.input || parsed.text || "");
-          if (isCodexSystemPreamble(rawTxt)) continue;
-          const cleaned = cleanPromptText(rawTxt, 2400);
-          if (!cleaned) continue;
-          curIdx++;
-          if (curIdx > targetIdx) break;
-          if (curIdx === targetIdx) prompt = cleaned;
-        } else if (curIdx === targetIdx && r.item_type === "agentMessage") {
-          const resp = String(parsed.text || extractTextFromContentBlocks(parsed.content) || "").trim();
-          if (resp) responses.push(resp);
-        }
-      }
-      if (prompt) return { prompt, response: responses.join("\n\n").slice(0, 6000) };
-    }
-    return null;
-  }
-
-  if (session.harness === "claude" && session.filePath && fs.existsSync(session.filePath)) {
-    let curIdx = -1;
-    let lastPid = "";
-    let prompt = "";
-    const responses = [];
-    try {
-      for (const line of fs.readFileSync(session.filePath, "utf8").split(/\r?\n/)) {
-        const t = line.trim();
-        if (!t || t[0] !== "{") continue;
-        let obj;
-        try { obj = JSON.parse(t); } catch { continue; }
-        if (obj.isSidechain) continue;
-        if (obj.type === "user") {
-          const mc = obj.message?.content;
-          if (Array.isArray(mc) && mc.length > 0 && mc.every((b) => b && b.type === "tool_result")) continue;
-          const rawTxt = extractTextFromContentBlocks(mc);
-          if (!rawTxt || CLAUDE_INTERNAL_PREFIXES.some((pre) => rawTxt.trim().startsWith(pre))) continue;
-          const cleaned = cleanPromptText(rawTxt, 2400);
-          if (!cleaned) continue;
-          const pid = typeof obj.promptId === "string" ? obj.promptId : "";
-          if (pid && pid === lastPid && curIdx >= 0) continue;
-          if (pid) lastPid = pid;
-          curIdx++;
-          if (curIdx > targetIdx) break;
-          if (curIdx === targetIdx) prompt = cleaned;
-        } else if (curIdx === targetIdx && obj.type === "assistant") {
-          const blocks = Array.isArray(obj.message?.content) ? obj.message.content : [];
-          for (const b of blocks) {
-            if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
-              responses.push(b.text.trim());
-            }
-          }
-        }
-      }
-    } catch {}
-    return prompt ? { prompt, response: responses.join("\n\n").slice(0, 6000) } : null;
-  }
-  return null;
-}
-
+// 根据轮次数量与当前交互态返回悬浮视图标题，用于驱动 `glass.css` 无感切换悬浮层宽度档位
 function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
   if (turnCount <= 0) return "Side Turn Rail Empty";
   if (uiMode === "preview") return "Side Turn Rail Preview";
@@ -608,9 +505,6 @@ function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
 }
 
 module.exports = {
-  cleanPromptText,
-  cleanResponseText,
   extractSessionTurnOutline,
-  extractSingleTurnFullSnapshot,
   resolveTurnRailTitle,
 };

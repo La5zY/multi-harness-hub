@@ -66,6 +66,7 @@ function resolveGitBinary() {
   return "";
 }
 
+// 清空所有 Git 仓库快照、根目录反查与项目变更雷达缓存
 function invalidateGitCache() {
   repoSnapshotCache.clear();
   rootLookupCache.clear();
@@ -74,12 +75,14 @@ function invalidateGitCache() {
 
 /* ---- 持久化 Worktree 归属记录：即使临时分支目录已被清理删除，原会话仍能找回所属主项目而不误报为孤儿记录 ---- */
 
+// 返回隔离 Worktree 与主仓库归属关系台账 `worktree-placements.json` 的存储路径
 function resolveWorktreePlacementsPath(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "worktree-placements.json");
 }
 
 let cachedPlacements = { filePath: "", sig: "", map: {} };
 
+// 带文件签名缓存读取历史 Worktree 到主仓库的映射记录
 function readWorktreePlacements(baseHome = HOME) {
   const fp = resolveWorktreePlacementsPath(baseHome);
   const sig = statToken(fp);
@@ -97,6 +100,7 @@ function readWorktreePlacements(baseHome = HOME) {
   }
 }
 
+// 记录某个隔离 Worktree 目录归属于哪个主 Git 仓库，便于后续 Worktree 被清理后仍能找回主项目
 function recordWorktreePlacement(worktreePath, mainRepoRoot, meta = {}, baseHome = HOME) {
   const wtNorm = normalizePath(worktreePath);
   const mainNorm = normalizePath(mainRepoRoot);
@@ -139,6 +143,7 @@ function recordWorktreePlacement(worktreePath, mainRepoRoot, meta = {}, baseHome
   return true;
 }
 
+// 根据历史台账反查已删除或外部隔离 Worktree 目录对应的主 Git 仓库根目录
 function lookupWorktreePlacement(targetPath, baseHome = HOME) {
   const norm = normalizePath(targetPath);
   if (!norm) return "";
@@ -340,12 +345,12 @@ function parseWorktreeListPorcelain(raw, currentRepoRoot = "") {
   return list;
 }
 
+// 计算 Git 仓库 `.git/HEAD` 与 `.git/index` 的轻量状态签名（兼容主仓与链接 Worktree）
 function _gitMetaSignature(repoRoot) {
   const dotGit = path.join(repoRoot, ".git");
   try {
     const st = fs.statSync(dotGit);
     if (st.isFile()) {
-      // Linked worktree: .git is a text file pointing to gitdir
       const content = fs.readFileSync(dotGit, "utf8").trim();
       const m = content.match(/^gitdir:\s*(.+)$/i);
       const gitDir = m ? path.resolve(repoRoot, m[1].trim()) : "";
@@ -367,6 +372,7 @@ function _gitMetaSignature(repoRoot) {
   }
 }
 
+// 判断给定仓库根目录是否为通过 `.git` 文本指针文件挂载的链接 Worktree
 function _isLinkedWorktree(repoRoot) {
   try {
     return fs.statSync(path.join(repoRoot, ".git")).isFile();
@@ -375,6 +381,7 @@ function _isLinkedWorktree(repoRoot) {
   }
 }
 
+// 判断给定仓库是否包含任何关联的并行 Worktree 分支
 function _hasAnyWorktrees(repoRoot) {
   if (_isLinkedWorktree(repoRoot)) return true;
   try {
@@ -587,6 +594,7 @@ function readGitFileAtRef(repoRoot, relPath, ref = "HEAD") {
   }
 }
 
+// 在指定 Git 仓库根目录下异步执行只读 git 子命令，失败或超时统一返回空字符串
 function _execGitAsync(repoRoot, args, timeoutMs = 4500) {
   const gitBin = resolveGitBinary();
   if (!gitBin) return Promise.resolve("");
@@ -1102,8 +1110,6 @@ module.exports = {
   findGitRoot,
   resolveMainGitRepoRoot,
   resolveWorktreePlacementsPath,
-  readWorktreePlacements,
-  recordWorktreePlacement,
   lookupWorktreePlacement,
   parsePorcelainStatusZ,
   parseWorktreeListPorcelain,

@@ -85,6 +85,7 @@ const WRITE_TOOLS = new Set([
 const READ_TOOLS = new Set(["read_file", "view_file"]);
 
 class AntigravityProvider extends BaseProvider {
+  // 初始化 Antigravity 提供器，绑定本地摘要库、对话 brain 目录、注释文件目录与项目配置目录
   constructor() {
     super({
       id: "antigravity",
@@ -105,6 +106,7 @@ class AntigravityProvider extends BaseProvider {
     this._timers = new Set();
   }
 
+  // 释放基类子进程并清理所有待执行的延时标题加固与会话认领定时器
   dispose() {
     super.dispose();
     for (const t of this._timers) clearTimeout(t);
@@ -201,6 +203,7 @@ class AntigravityProvider extends BaseProvider {
     }
   }
 
+  // 对比发送前后的会话快照与 brain 子目录列表，识别出刚创建的新主对话 UUID（自动剔除内部子代理线程）
   _findNewlyCreatedConversationId(beforeIds, beforeDirs) {
     this.invalidateCache();
     const fresh = this.readStorage({ limit: 40 }).sessions.find((s) => s?.id && !beforeIds.has(s.id));
@@ -232,6 +235,7 @@ class AntigravityProvider extends BaseProvider {
     return candidates[0]?.id || "";
   }
 
+  // 计算 Antigravity 本地数据库、注释文件、项目配置及最近活跃对话日志的复合状态指纹
   computeFingerprint() {
     const recentIds = Array.isArray(this._snapshot?.sessions)
       ? this._snapshot.sessions.slice(0, 8).map((s) => s.id)
@@ -251,6 +255,7 @@ class AntigravityProvider extends BaseProvider {
     ].join("|");
   }
 
+  // 返回需要挂载文件监听的 Antigravity 本地目录及文件后缀匹配规则
   getWatchTargets() {
     return [
       {
@@ -289,6 +294,7 @@ class AntigravityProvider extends BaseProvider {
     ];
   }
 
+  // 带缓存解析指定对话的 `.pbtxt` 注释文件（标题、置顶、收藏、归档标记及最后查看时间）
   _readAnnotation(conversationId) {
     const fp = path.join(this._annotationsDir, `${conversationId}.pbtxt`);
     const sig = statToken(fp);
@@ -317,6 +323,7 @@ class AntigravityProvider extends BaseProvider {
     return this._fileCache.set(`ann:${conversationId}`, sig, res);
   }
 
+  // 提取指定 Antigravity 对话产出的制品与读写过的代码文件列表（对超长日志采用增量字节偏移扫描）
   _extractSessionFiles(conversationId, projectPath) {
     const bDir = path.join(this._brainDir, conversationId);
     const tLog = path.join(bDir, ".system_generated", "logs", "transcript.jsonl");
@@ -494,6 +501,7 @@ class AntigravityProvider extends BaseProvider {
     };
   }
 
+  // 从 Antigravity 本地 SQLite 摘要库、项目配置与 brain 目录聚合读取项目及会话列表快照
   readStorage({ limit = 50 }) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
     const projectsMap = new Map();
@@ -728,6 +736,7 @@ class AntigravityProvider extends BaseProvider {
     return { projects: Array.from(projectsMap.values()), sessions: sessions.slice(0, safeLimit) };
   }
 
+  // 查找本机可用的 `agy` 命令行可执行文件路径
   resolveCliBinary() {
     return findBinary("agy", [
       path.join(HOME, ".gemini", "bin", "agy"),
@@ -748,6 +757,7 @@ class AntigravityProvider extends BaseProvider {
     return parts.join(" ");
   }
 
+  // 在 VS Code 右侧边栏唤醒 Antigravity 面板，并按需打开指定历史会话或新建空白对话
   async launchInExtension(vscodeApi, { sessionId, isNew, projectPath } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
@@ -883,6 +893,7 @@ class AntigravityProvider extends BaseProvider {
     return null;
   }
 
+  // 向 Antigravity 本地语言服务的 `ConversationService` 发起带 CSRF 校验的 HTTP RPC 请求
   async _callConversationService(vscodeApi, method, payload, timeoutMs = 6000) {
     const ep = await this._resolveServiceEndpoint(vscodeApi);
     if (!ep) {
@@ -990,14 +1001,17 @@ class AntigravityProvider extends BaseProvider {
     return this._updateAnnotationPbtxt(sessionId, patch);
   }
 
+  // 重命名 Antigravity 会话标题并同步落盘到 `.pbtxt`
   async renameSession(vscodeApi, { sessionId, newTitle }) {
     return this._updateSessionAnnotation(vscodeApi, sessionId, { title: newTitle });
   }
 
+  // 切换 Antigravity 会话的置顶状态并同步落盘
   async togglePinSession(vscodeApi, { sessionId, pinned }) {
     return this._updateSessionAnnotation(vscodeApi, sessionId, { pinned: Boolean(pinned) });
   }
 
+  // 将 Antigravity 会话标记为已归档隐藏
   async archiveSession(vscodeApi, { sessionId }) {
     return this._updateSessionAnnotation(vscodeApi, sessionId, { archived: true });
   }
@@ -1067,6 +1081,7 @@ class AntigravityProvider extends BaseProvider {
       : { ok: false, error: "Antigravity conversation not found on disk" };
   }
 
+  // 永久删除 Antigravity 会话（优先调官方服务与 CLI，离线或残留时自动通过本地 SQLite + 废纸篓彻底清理）
   async deleteSession(vscodeApi, { sessionId }) {
     const res = await this._callConversationService(vscodeApi, "DeleteConversation", {
       conversationId: sessionId,
@@ -1094,6 +1109,7 @@ class AntigravityProvider extends BaseProvider {
     return localRes.ok ? localRes : res;
   }
 
+  // 根据项目 ID 或物理文件夹路径查找 `~/.gemini/config/projects/` 下对应的项目配置文件
   _findProjectConfigFiles(rawId, projectPath = "") {
     const candidates = [];
     if (rawId && !String(rawId).startsWith("ws:")) {
@@ -1123,6 +1139,7 @@ class AntigravityProvider extends BaseProvider {
     return candidates;
   }
 
+  // 修改 Antigravity 原生项目配置文件中的项目显示名称
   async renameProject(_vscodeApi, { rawId, projectPath = "", newName }) {
     const candidates = this._findProjectConfigFiles(rawId, projectPath);
     if (candidates.length === 0) {
@@ -1147,6 +1164,7 @@ class AntigravityProvider extends BaseProvider {
     return { ok: false, error: lastErr || "Failed to update Antigravity project config" };
   }
 
+  // 将 Antigravity 原生项目配置文件移入废纸篓（绝不触碰用户源码目录）
   async deleteProject(vscodeApi, { rawId, projectPath = "" }) {
     const candidates = this._findProjectConfigFiles(rawId, projectPath);
     if (candidates.length === 0) {

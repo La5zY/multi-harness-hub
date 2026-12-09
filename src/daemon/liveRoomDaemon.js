@@ -23,6 +23,7 @@ const { escapeHtml: _escapeHtml, isPidAlive: isProcessAlive } = require("../core
 
 const DEFAULT_HOME = os.homedir();
 
+// 返回本地协同守护进程的状态、房间数据及当前激活房间配置文件路径
 function resolveDaemonStatePaths(baseHome = DEFAULT_HOME) {
   const root = path.join(baseHome || DEFAULT_HOME, ".multi-harness-hub");
   return {
@@ -33,6 +34,7 @@ function resolveDaemonStatePaths(baseHome = DEFAULT_HOME) {
   };
 }
 
+// 枚举本机所有非回环的局域网 IPv4 地址，用于生成跨设备访问的房间与端口预览链接
 function listLanIpv4Addresses() {
   const out = [];
   const nets = os.networkInterfaces() || {};
@@ -46,6 +48,7 @@ function listLanIpv4Addresses() {
   return out;
 }
 
+// 安全读取本地 JSON 文件，文件不存在或格式异常时返回默认值
 function _readJsonSafe(fp, fallback) {
   if (!fp || !fs.existsSync(fp)) return fallback;
   try {
@@ -55,6 +58,7 @@ function _readJsonSafe(fp, fallback) {
   }
 }
 
+// 以 `0600` 私有权限安全写入包含房间邀请令牌的 JSON 状态文件
 function _writeJsonSafe(fp, obj) {
   fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
   fs.writeFileSync(fp, JSON.stringify(obj, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
@@ -63,16 +67,19 @@ function _writeJsonSafe(fp, obj) {
   } catch {}
 }
 
+// 判断请求来源 IP 是否为本机回环地址（127.0.0.1 / ::1）
 function _isLoopbackAddress(addr) {
   const clean = String(addr || "").trim();
   return clean === "127.0.0.1" || clean === "::1" || clean === "::ffff:127.0.0.1";
 }
 
+// 读取当前工作区已加入或主持的活跃协同房间连接配置
 function readActiveRoomConfig(baseHome = DEFAULT_HOME) {
   const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
   return _readJsonSafe(activeRoomFile, null);
 }
 
+// 保存或清空（传 `null`）当前活跃的协同房间连接配置
 function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME) {
   const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
   if (!cfg) {
@@ -89,6 +96,7 @@ function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME) {
  * 一、进程内 / 独立后台共用的 HTTP + SSE + 端口预览代理服务器核心
  * ========================================================================== */
 
+// 创建进程内或守护进程共用的实时协同房间 HTTP + SSE + 本地端口反向代理服务实例
 function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {}) {
   const paths = resolveDaemonStatePaths(baseHome);
   fs.mkdirSync(paths.root, { recursive: true });
@@ -700,6 +708,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   return { server, daemonToken, rooms, closeSseClients };
 }
 
+// 启动协同房间 HTTP 服务器并把监听端口、PID 与管理令牌登记到 `daemon.json`
 function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HOME, adminToken = "" } = {}) {
   const { server, daemonToken, rooms, closeSseClients } = createLiveRoomServer({ baseHome, adminToken });
   const paths = resolveDaemonStatePaths(baseHome);
@@ -748,6 +757,7 @@ function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HO
  * 二、客户端 HTTP 调用与守护进程按需拉起管理（零配置自动唤醒）
  * ========================================================================== */
 
+// 发送带超时保护的 HTTP(S) JSON 请求并自动解析响应体
 function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs = 6000) {
   return new Promise((resolve) => {
     let u;
@@ -806,6 +816,7 @@ function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs =
   });
 }
 
+// 检查本机协同守护进程是否存活且健康探针可正常响应
 async function getDaemonStatus(baseHome = DEFAULT_HOME) {
   const { daemonInfoFile } = resolveDaemonStatePaths(baseHome);
   const info = _readJsonSafe(daemonInfoFile, null);
@@ -824,6 +835,7 @@ async function getDaemonStatus(baseHome = DEFAULT_HOME) {
   };
 }
 
+// 确保本机后台协同守护进程已运行（已存活直接复用，未启动则分离拉起独立 Node 子进程）
 async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HOME } = {}) {
   const cur = await getDaemonStatus(baseHome);
   if (cur.running && cur.info) return { ok: true, info: cur.info, reused: true };
@@ -853,20 +865,7 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
   return { ok: false, error: "Timed out starting local Live Room daemon" };
 }
 
-async function stopLocalDaemon(baseHome = DEFAULT_HOME) {
-  const { daemonInfoFile } = resolveDaemonStatePaths(baseHome);
-  const info = _readJsonSafe(daemonInfoFile, null);
-  if (info?.pid && isProcessAlive(info.pid)) {
-    try {
-      process.kill(info.pid, "SIGTERM");
-    } catch {}
-  }
-  try {
-    if (fs.existsSync(daemonInfoFile)) fs.unlinkSync(daemonInfoFile);
-  } catch {}
-  return { ok: true };
-}
-
+// 从完整的房间邀请链接中提取 `apiBaseUrl`、`roomId` 与 `inviteToken`
 function parseRoomJoinInput(rawUrlOrCode) {
   const s = String(rawUrlOrCode || "").trim();
   if (!s) return null;
@@ -899,15 +898,11 @@ if (require.main === module && process.argv.includes("--daemon")) {
 }
 
 module.exports = {
-  resolveDaemonStatePaths,
-  listLanIpv4Addresses,
   readActiveRoomConfig,
   writeActiveRoomConfig,
-  createLiveRoomServer,
   startLiveRoomServer,
   httpJsonRequest,
   getDaemonStatus,
   ensureLocalDaemonRunning,
-  stopLocalDaemon,
   parseRoomJoinInput,
 };

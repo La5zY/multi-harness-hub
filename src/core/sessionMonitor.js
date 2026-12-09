@@ -87,6 +87,7 @@ function cleanUserPrompt(raw) {
   return cleaned.length > 360 ? `${cleaned.slice(0, 359)}…` : cleaned;
 }
 
+// 清洗模型回复文本中的代码块与 HTML 标签，提取可读的一句话结论摘要
 function cleanAssistantSummary(raw, maxLen = 360) {
   const cleaned = String(raw || "")
     .replace(/```[\s\S]*?```/g, " ")
@@ -97,6 +98,7 @@ function cleanAssistantSummary(raw, maxLen = 360) {
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
+// 解包并清洗工具调用中的终端命令行字符串，截断为适合时间轴展示的短标签
 function cleanCommandLabel(raw) {
   const unwrapped = unwrapJsonArg(raw);
   const cleaned = String(unwrapped || "")
@@ -124,6 +126,7 @@ function unwrapJsonArg(val) {
   return val;
 }
 
+// 规范化并校验会话触碰的文件路径，过滤隐藏数据库、日志与系统临时噪音文件
 function cleanTrackedFilePath(rawPath, projectPath = "", isWrite = false) {
   const unq = unwrapQuotedPath(rawPath).replace(/^['"`]+|['"`]+$/g, "").trim();
   if (!unq) return "";
@@ -154,6 +157,7 @@ function _isRealProjectSession(session) {
   );
 }
 
+// 判断某条真实项目会话是否归属于当前打开的 VS Code 工作区目录（含父子目录关系）
 function matchesWorkspacePath(session, workspacePath) {
   const normWs = normalizePath(workspacePath);
   if (!normWs || !session || !_isRealProjectSession(session)) return false;
@@ -410,22 +414,28 @@ function _parseSubagentTranscript({ harness, logPath, projectPath = "", fallback
   if (!tail) return result;
 
   _scanSessionJsonlLines(harness, tail.split(/\r?\n/), projectPath, {
+    // 记录子代理日志的首尾事件时间戳
     onTime(ts) {
       if (!result.startedAt) result.startedAt = ts;
       if (ts > result.settledAt) result.settledAt = ts;
     },
+    // 记录子代理实际运行的模型名称
     onModel(m) {
       if (!result.model) result.model = m;
     },
+    // 更新子代理是否已输出最终完结状态
     onFinishState(done) {
       result.finished = done;
     },
+    // 捕获父代理派发给该子代理的初始任务提示词
     onUser(prompt) {
       if (!result.prompt) result.prompt = prompt;
     },
+    // 捕获子代理产出的最新结论汇报摘要
     onReply(reply) {
       result.report = reply.length > 320 ? `${reply.slice(0, 319)}…` : reply;
     },
+    // 聚合子代理执行过的关键读写与命令步骤（同名步骤去重合并）
     onStep(kind, label, filePath, _ts, detail) {
       const existing = result.steps.find((s) => s.kind === kind && s.label === label);
       if (existing) {
@@ -836,6 +846,7 @@ function buildLiveSessionOrchestration({
   };
 }
 
+// 收集与当前焦点会话处于同一真实工程目录下的其他模型/同伴会话（用于跨模型并行感知）
 function _collectSameWorkspacePeers(focusedSession, allSessions = []) {
   if (!_isRealProjectSession(focusedSession)) return [];
   const fProj = normalizePath(focusedSession.projectPath || focusedSession.gitRepoRoot || "");

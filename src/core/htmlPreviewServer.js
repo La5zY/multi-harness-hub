@@ -166,6 +166,7 @@ const HTML_BRIDGE_SNIPPET = `<script data-hub-html-bridge="1">
 })();
 </script>`;
 
+// 向预览 HTML 尾部注入父子窗口通信桥接脚本（支持前进/后退控制、外链浏览器打开与本地文件联动）
 function injectHtmlBridgeSnippet(htmlText) {
   const src = String(htmlText || "");
   if (src.includes('data-hub-html-bridge="1"')) return src;
@@ -177,6 +178,7 @@ function injectHtmlBridgeSnippet(htmlText) {
 }
 
 class LoopbackHtmlServer {
+  // 初始化仅监听 `127.0.0.1` 随机空闲端口的本地安全 HTML 静态预览服务器
   constructor() {
     this._server = null;
     this._port = 0;
@@ -190,6 +192,7 @@ class LoopbackHtmlServer {
     return this._port;
   }
 
+  // 按需懒启动本地回环 HTTP 服务并返回实际绑定的端口号
   async ensureStarted() {
     if (this._port > 0 && this._server) return this._port;
     if (this._startPromise) return this._startPromise;
@@ -225,6 +228,7 @@ class LoopbackHtmlServer {
     return { url, port, rootDir, relPath: path.relative(rootDir, absFile).replace(/\\/g, "/") };
   }
 
+  // 处理预览请求：校验挂载点路径沙箱边界、拦截 `.git`/`.env` 敏感文件并返回静态资源流
   _handleRequest(req, res) {
     try {
       const method = String(req.method || "GET").toUpperCase();
@@ -331,6 +335,7 @@ class LoopbackHtmlServer {
     }
   }
 
+  // 清空所有目录挂载点并关闭本地 HTTP 服务器
   dispose() {
     this._mounts.clear();
     if (this._server) {
@@ -350,7 +355,5 @@ module.exports = {
   GLOBAL_READER_ASSOCIATIONS,
   GLOBAL_MARKDOWN_READER_SETTINGS,
   classifyFileOpenMode,
-  resolveHtmlServeRoot,
-  injectHtmlBridgeSnippet,
   LoopbackHtmlServer,
 };

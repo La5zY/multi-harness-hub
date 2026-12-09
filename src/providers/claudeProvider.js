@@ -36,6 +36,7 @@ const INTERNAL_HELPER_PREFIXES = [
 ];
 
 class ClaudeProvider extends BaseProvider {
+  // 初始化 Claude Code 提供器，绑定 `~/.claude/projects` 会话目录、存活进程目录与本地置顶/归档注释表
   constructor() {
     super({
       id: "claude",
@@ -53,11 +54,13 @@ class ClaudeProvider extends BaseProvider {
     this._vscodeWorkspaceStateDbPath = "";
   }
 
+  // 注入当前窗口与全局的 VS Code `state.vscdb` 数据库路径，用于同步 Claude 原生隐藏会话与当前焦点
   setVscodeStoragePaths({ storageDbPath = "", globalStorageDbPath = "" } = {}) {
     if (storageDbPath) this._vscodeWorkspaceStateDbPath = storageDbPath;
     if (globalStorageDbPath) this._vscodeGlobalStateDbPath = globalStorageDbPath;
   }
 
+  // 检查指定 Claude 会话 JSONL 文件在磁盘上是否仍然存在且未被归档隐藏
   hasSessionOnDisk(sessionId) {
     const cleanId = String(sessionId || "").trim();
     if (!cleanId || cleanId.includes("/") || cleanId.includes("\\")) return false;
@@ -67,6 +70,7 @@ class ClaudeProvider extends BaseProvider {
     return Boolean(this._findSessionFile(cleanId));
   }
 
+  // 自动推断本机 VS Code `User/globalStorage/state.vscdb` 数据库文件路径
   _resolveVscodeGlobalStateDbPath() {
     if (this._vscodeGlobalStateDbPath) return this._vscodeGlobalStateDbPath;
     const candidates = [];
@@ -120,6 +124,7 @@ class ClaudeProvider extends BaseProvider {
     return hidden;
   }
 
+  // 计算 Claude 会话目录、存活进程文件、本地注释表及 VS Code 数据库的复合状态指纹
   computeFingerprint() {
     const liveTok = statDirFilesToken(this._liveSessionsDir, (n) => n.endsWith(".json"));
     const vscDb = this._resolveVscodeGlobalStateDbPath();
@@ -146,6 +151,7 @@ class ClaudeProvider extends BaseProvider {
     return parts.join("|");
   }
 
+  // 返回需要挂载文件监听的 `~/.claude` 子目录与文件匹配规则
   getWatchTargets() {
     return [
       {
@@ -355,6 +361,7 @@ class ClaudeProvider extends BaseProvider {
     return this._fileCache.set(`meta:${filePath}`, sig, meta);
   }
 
+  // 增量扫描 Claude 会话 JSONL 中的 `tool_use` 记录，提取该对话读写过的代码文件列表
   _extractSessionFiles(filePath, sessionId, projectPath) {
     if (!filePath || !fs.existsSync(filePath)) return [];
     const scriptsDir = path.join(path.dirname(filePath), sessionId, "workflows", "scripts");
@@ -411,6 +418,7 @@ class ClaudeProvider extends BaseProvider {
     return this._fileCache.set(`files:${sessionId}`, sig, files);
   }
 
+  // 扫描 `~/.claude/projects/*/*.jsonl` 并过滤内部辅助记录与隐藏会话，返回项目与会话快照
   readStorage({ limit = 50 }) {
     if (!fs.existsSync(this._projectsRoot)) return { projects: [], sessions: [] };
 
@@ -530,6 +538,7 @@ class ClaudeProvider extends BaseProvider {
     return { projects: nonEmptyProjects, sessions: allSessions.slice(0, limit) };
   }
 
+  // 查找本机可用的 `claude` 命令行二进制（含 `Anthropic.claude-code` 扩展内置原生二进制）
   resolveCliBinary(vscodeApi) {
     const binName = process.platform === "win32" ? "claude.exe" : "claude";
     const candidates = [
@@ -541,6 +550,7 @@ class ClaudeProvider extends BaseProvider {
     return findBinary("claude", candidates);
   }
 
+  // 组装在集成终端中启动或恢复指定 Claude Code 会话的命令行字符串
   buildTerminalCommand(cliBin, { sessionId, prompt } = {}) {
     const parts = [shellQuote(cliBin)];
     if (sessionId) parts.push("--resume", shellQuote(sessionId));
@@ -559,6 +569,7 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
+  // 在 VS Code 右侧边栏打开 Claude Code 面板，并按需定位到指定历史会话或新建空白对话
   async launchInExtension(vscodeApi, { sessionId, isNew } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     await this._ensureSidebarLocation(vscodeApi);
@@ -594,6 +605,7 @@ class ClaudeProvider extends BaseProvider {
     return focusClaudeSidebar();
   }
 
+  // 调用 `claude -p --output-format json` 执行单轮后台对话（支持 `--resume` 续聊已有会话）
   _runClaudePrintTurn(cli, { prompt, cwd, sessionId = "", deepReadTitle = "", allowWorkspaceWrite = false }) {
     return new Promise((resolve) => {
       const permMode = allowWorkspaceWrite ? "acceptEdits" : "plan";
@@ -771,6 +783,7 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
+  // 根据会话 ID（及可选提示路径）在 `~/.claude/projects` 下定位主 `.jsonl` 日志文件
   _findSessionFile(sessionId, hintPath) {
     if (hintPath && typeof hintPath === "string") {
       const resolved = path.resolve(hintPath);
@@ -793,6 +806,7 @@ class ClaudeProvider extends BaseProvider {
     return "";
   }
 
+  // 查找所有项目桶下同会话 ID 的全部 `.jsonl` 文件路径（用于跨桶同步重命名或彻底删除）
   _findAllSessionFiles(sessionId, hintFilePath = "") {
     const cleanId = String(sessionId || "").trim();
     if (!cleanId || cleanId.includes("/") || cleanId.includes("\\")) return [];
@@ -814,6 +828,7 @@ class ClaudeProvider extends BaseProvider {
     return Array.from(found);
   }
 
+  // 重命名 Claude Code 会话标题（按原生协议追加 `custom-title` 事件并写 `custom-title.json`）
   async renameSession(_vscodeApi, { sessionId, newTitle, filePath }) {
     const targets = this._findAllSessionFiles(sessionId, filePath);
     if (targets.length === 0) {
@@ -850,6 +865,7 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
+  // 更新或清除指定 Claude 会话在本地 `claude-annotations.json` 中的置顶/归档标记
   _updateAnnotation(sessionId, patch) {
     try {
       const map = this._readAnnotationsMap();
@@ -867,16 +883,19 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
+  // 切换 Claude Code 会话的置顶状态
   async togglePinSession(_vscodeApi, { sessionId, pinned }) {
     if (!sessionId) return { ok: false, error: "Invalid Claude Code session ID" };
     return this._updateAnnotation(sessionId, { pinned: Boolean(pinned) });
   }
 
+  // 将 Claude Code 会话标记为已归档隐藏
   async archiveSession(_vscodeApi, { sessionId }) {
     if (!sessionId) return { ok: false, error: "Invalid Claude Code session ID" };
     return this._updateAnnotation(sessionId, { archived: true });
   }
 
+  // 永久删除 Claude Code 会话（若当前右侧面板正打开该会话则先切走，再把日志文件与附属目录移入废纸篓）
   async deleteSession(vscodeApi, { sessionId, filePath }) {
     const targets = this._findAllSessionFiles(sessionId, filePath);
     this._updateAnnotation(sessionId, null);
@@ -909,6 +928,7 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
+  // 将 `~/.claude/projects/<rawId>` 下的 Claude 会话存储目录移入废纸篓（不影响用户本地源码目录）
   async deleteProject(vscodeApi, { rawId }) {
     const cleanRaw = String(rawId || "").trim();
     if (

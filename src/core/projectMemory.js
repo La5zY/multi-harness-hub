@@ -92,16 +92,18 @@ function resolveProjectMemoryPaths(projectPath, projectName = "", baseHome = HOM
   return { canonicalRoot, dir, memoryFile, ledgerFile };
 }
 
+// 安全读取文本文件头部指定字符数（自动跳过含 NUL 字节的二进制文件）
 function _readTextSlice(filePath, maxChars = 4200) {
   if (!filePath || !fs.existsSync(filePath)) return "";
   const slice = readFileHeadTailUtf8(filePath, Math.min(maxChars * 3, 24 * 1024), 0);
   if (!slice?.head) return "";
-  if (slice.head.includes("\0")) return ""; // Skip binary files safely
+  if (slice.head.includes("\0")) return "";
   const text = slice.head.trim();
   if (!text) return "";
   return text.length > maxChars ? `${text.slice(0, maxChars)}\n… [truncated]` : text;
 }
 
+// 去除 HTML 注释并把多行空白压缩为紧凑的单行摘要片段
 function _compactSnippet(text, maxChars = 320) {
   const clean = String(text || "")
     .replace(/<!--[\s\S]*?-->/g, " ")
@@ -149,6 +151,7 @@ function recordProjectCoordinationEvent(
   return entry;
 }
 
+// 从已有的 `SHARED_MEMORY.md` 中提取用户手写置顶的架构决策段落，自动刷新时原样保留绝不覆盖
 function _extractPinnedSection(existingMd) {
   if (!existingMd || typeof existingMd !== "string") return "";
   const idx = existingMd.indexOf(AUTO_SYNC_START);
@@ -622,6 +625,7 @@ function resolveProjectAliasStorePath(baseHome = HOME) {
   return path.join(baseHome, ".multi-harness-hub", "project-aliases.json");
 }
 
+// 为单个项目生成全部关联的别名索引键（覆盖规范根目录路径、统一项目 ID 与各厂商底层 rawId）
 function buildProjectAliasKeys(
   { projectId = "", projectPath = "", backingProjects = [] } = {},
   baseHome = HOME
@@ -644,6 +648,7 @@ function buildProjectAliasKeys(
   return Array.from(keys);
 }
 
+// 读取全局项目自定义显示名别名表 `project-aliases.json`
 function readProjectAliases(baseHome = HOME) {
   const fp = resolveProjectAliasStorePath(baseHome);
   if (!fs.existsSync(fp)) return {};
@@ -655,6 +660,7 @@ function readProjectAliases(baseHome = HOME) {
   }
 }
 
+// 写入项目自定义显示名别名，使同一项目在三家模型下保持统一命名
 function writeProjectAlias({
   projectId = "",
   projectPath = "",
@@ -675,6 +681,7 @@ function writeProjectAlias({
   return true;
 }
 
+// 删除指定项目在全局别名表中的所有自定义名称记录
 function deleteProjectAlias({
   projectId = "",
   projectPath = "",
@@ -750,10 +757,12 @@ function cascadeProjectRenameToMemory({
 /* ---- 全局项目拓扑台账（支持任意文件夹独立成项、跨项目抽离/迁移对话、隐藏空壳项目） ---- */
 /* ---- Global Project Topology Ledger (custom independent projects, session re-homing & empty-bucket hiding) ---- */
 
+// 返回全局项目拓扑台账 `project-topology.json` 的存储路径
 function resolveProjectTopologyStorePath(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
 }
 
+// 读取用户注册的独立项目、手动会话归属覆盖与已隐藏项目拓扑配置
 function readProjectTopology(baseHome = HOME) {
   const fp = resolveProjectTopologyStorePath(baseHome);
   if (!fs.existsSync(fp)) {
@@ -777,6 +786,7 @@ function readProjectTopology(baseHome = HOME) {
   }
 }
 
+// 将最新项目拓扑台账（自定义项目、会话归属覆盖与隐藏列表）持久化写入磁盘
 function _writeProjectTopology(topo, baseHome = HOME) {
   const fp = resolveProjectTopologyStorePath(baseHome);
   fs.mkdirSync(path.dirname(fp), { recursive: true });
@@ -967,6 +977,7 @@ function assignSessionToProject({
   };
 }
 
+// 取消注册用户手动添加的独立项目，并同步清理绑定到该目录的会话覆盖记录
 function unregisterCustomProject(projectPath, baseHome = HOME) {
   const norm = normalizePath(projectPath);
   if (!norm) return false;

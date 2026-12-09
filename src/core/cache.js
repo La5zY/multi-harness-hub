@@ -11,20 +11,22 @@ const { HOME, normalizePath } = require("./types");
 // 按 (key, signature) 缓存解析结果，带上限防止长驻进程内存缓慢膨胀
 // Bounded memoization cache keyed by stat signatures to cap memory in long-lived extension hosts
 class StatCache {
+  // 初始化带容量上限的按文件状态签名 LRU 缓存池
   constructor(maxEntries = 512) {
     this._max = maxEntries;
     this._map = new Map();
   }
 
+  // 当缓存键存在且文件状态签名未变时命中返回，并刷新最近访问顺序
   get(key, sig) {
     const hit = this._map.get(key);
     if (!hit || hit.sig !== sig) return undefined;
-    // 刷新 LRU 顺序 / Refresh recency order
     this._map.delete(key);
     this._map.set(key, hit);
     return hit.value;
   }
 
+  // 写入新的签名与计算结果，超出最大容量时自动淘汰最久未访问条目
   set(key, sig, value) {
     if (this._map.has(key)) this._map.delete(key);
     this._map.set(key, { sig, value });
@@ -35,6 +37,7 @@ class StatCache {
     return value;
   }
 
+  // 清空全部内存缓存条目
   clear() {
     this._map.clear();
   }
@@ -234,11 +237,13 @@ function readFileHeadTailUtf8(filePath, headBytes = 36 * 1024, tailBytes = 64 * 
 
 // 增量按行扫描 JSONL 日志：每次只读上次位置之后新追加的字节；未写完的半截末尾行留到下次再读
 class IncrementalJsonlIndex {
+  // 初始化增量 JSONL 字节偏移索引器
   constructor(maxEntries = 256) {
     this._max = maxEntries;
     this._entries = new Map();
   }
 
+  // 对指定 JSONL 文件执行增量扫描：只读取上次已消费换行符之后新追加的完整行
   scan(filePath, createState, onLine) {
     if (!filePath) return createState();
     let st;
@@ -327,6 +332,7 @@ class IncrementalJsonlIndex {
     return state;
   }
 
+  // 清空所有文件的增量扫描偏移记录
   clear() {
     this._entries.clear();
   }
@@ -350,6 +356,7 @@ function createBoundedCoalescer(fn, { debounceMs = 60, maxWaitMs = 180 } = {}) {
   };
 
   return {
+    // 触发一次防抖调度（超过最长等待时间会立即执行，绝不无限饿死）
     trigger(arg) {
       lastArg = arg;
       const now = Date.now();
@@ -360,6 +367,7 @@ function createBoundedCoalescer(fn, { debounceMs = 60, maxWaitMs = 180 } = {}) {
       timer = setTimeout(flush, wait);
       if (typeof timer.unref === "function") timer.unref();
     },
+    // 取消尚未触发的待执行定时器
     cancel() {
       if (timer) {
         clearTimeout(timer);
@@ -367,6 +375,7 @@ function createBoundedCoalescer(fn, { debounceMs = 60, maxWaitMs = 180 } = {}) {
       }
       firstPendingAt = 0;
     },
+    // 销毁防抖器并清理内部定时器
     dispose() {
       this.cancel();
     },

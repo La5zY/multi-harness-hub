@@ -63,6 +63,7 @@
     }
   } catch {}
 
+  // 持久化保存中央看板当前所处的模式（Nexus / Briefing）、分类标签与滚动条位置
   function saveWelcomeUiState() {
     try {
       if (typeof vscode.setState !== "function") return;
@@ -114,6 +115,7 @@
   document.body.appendChild(scrDiffPopover);
   let scrDiffHideTimer = null;
 
+  // 隐藏中央看板截断文字的悬浮完整提示框
   function hideFlowHoverTip() {
     if (flowTipTimer) {
       clearTimeout(flowTipTimer);
@@ -122,6 +124,7 @@
     flowHoverTip.classList.remove("visible");
   }
 
+  // 取消顶部修改文件 `±N files` 悬浮列表的延迟收起定时器
   function cancelHideScrDiffPopover() {
     if (scrDiffHideTimer) {
       clearTimeout(scrDiffHideTimer);
@@ -129,6 +132,7 @@
     }
   }
 
+  // 鼠标移出后延迟收起顶部修改文件 Diff 悬浮列表
   function scheduleHideScrDiffPopover(delayMs = 140) {
     cancelHideScrDiffPopover();
     scrDiffHideTimer = setTimeout(() => {
@@ -136,6 +140,7 @@
     }, delayMs);
   }
 
+  // 在顶部联动条锚点下方展开右侧活跃会话已修改的文件列表，点击任一文件直接打开 Git Diff
   function openScrDiffPopover(anchorEl, files, ownerCard) {
     if (!anchorEl || !Array.isArray(files) || files.length === 0) return;
     cancelHideScrDiffPopover();
@@ -240,12 +245,14 @@
     true
   );
 
+  // 将本地绝对路径编码为标准 `file://` URI
   function toFileUri(absPath) {
     if (!absPath) return "";
     const norm = String(absPath).replace(/\\/g, "/");
     return encodeURI(norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`);
   }
 
+  // 构造 VS Code 编辑器可识别的拖拽载荷，支持把中央看板里的文件胶囊直接拖进编辑区或右侧聊天栏
   function buildVscodeEditorDragData(absPath) {
     const norm = String(absPath || "").replace(/\\/g, "/");
     const uri = toFileUri(absPath);
@@ -263,6 +270,7 @@
     ]);
   }
 
+  // 为中央看板上的文件胶囊绑定原生拖拽能力（拖往窗口右侧松手时自动挂载到活跃 Side Chat）
   function bindFileDragSource(el, filePath) {
     if (!el || !filePath) return;
     el.draggable = true;
@@ -325,6 +333,7 @@
     });
   }
 
+  // 安全转义 HTML 特殊字符，防止动态会话标题或新闻内容引发 XSS 注入
   function esc(raw) {
     return String(raw || "")
       .replace(/&/g, "&amp;")
@@ -336,15 +345,18 @@
 
   const SAFE_HARNESS_SET = new Set(["antigravity", "codex", "claude"]);
   const SAFE_CHECKLIST_STATUS = new Set(["done", "in_progress", "pending"]);
+  // 校验并归一化模型标识名，非法值安全回退为 `antigravity`
   function safeHarnessToken(h) {
     const clean = String(h || "").trim().toLowerCase();
     return SAFE_HARNESS_SET.has(clean) ? clean : "antigravity";
   }
+  // 校验并归一化任务清单步骤状态枚举值（`done` / `in_progress` / `pending`）
   function safeChecklistStatus(st) {
     const clean = String(st || "").trim().toLowerCase();
     return SAFE_CHECKLIST_STATUS.has(clean) ? clean : "pending";
   }
 
+  // 将时间戳格式化为紧凑相对时间（`now` / `12m` / `4h` / `3d`）
   function formatRelShort(ts) {
     if (!ts) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -356,6 +368,7 @@
     return `${Math.floor(h / 24)}d`;
   }
 
+  // 将毫秒耗时格式化为易读的秒表字符串（如 `18s`、`2m 15s`）
   function formatDurationSec(ms) {
     const sec = Math.max(1, Math.round(Math.max(0, ms || 0) / 1000));
     if (sec < 60) return `${sec}s`;
@@ -364,6 +377,7 @@
     return s > 0 && m < 10 ? `${m}m ${s}s` : `${m}m`;
   }
 
+  // 在中央面板的「Nexus 任务看板」与「Briefing 每日 AI 简报」双模式之间切换
   function setMode(nextMode) {
     const isBriefing = nextMode === "briefing";
     state.mode = isBriefing ? "briefing" : "nexus";
@@ -384,6 +398,7 @@
     saveWelcomeUiState();
   }
 
+  // 从中央看板活跃卡片上一键发起跨模型接力或继续推进任务（自动附带项目共享记忆与最近触碰文件）
   function triggerRelayHandoff(sourceCard, targetHarness = "", intent = "handoff") {
     if (!sourceCard) return;
     const files = (sourceCard.touchedFiles || sourceCard.allFiles || [])
@@ -405,6 +420,7 @@
 
   /* ======== MODE 1 (PRIMARY): VISUAL MISSION CONTROL CANVAS ======== */
 
+  // 将大额 Token 数值压缩为简短的 `k` / `M` 单位标签
   function formatCompactTokens(n) {
     const val = Number(n) || 0;
     if (val <= 0) return "";
@@ -414,6 +430,7 @@
     return `${Math.round(val)}`;
   }
 
+  // 判断文件是否为支持直接以阅读器/内置浏览器打开的文档（Markdown / HTML / PDF）
   function isDirectReaderDocument(filePath) {
     return /\.(?:md|markdown|mdx|html|htm|pdf)$/i.test(String(filePath || ""));
   }
@@ -446,6 +463,7 @@
     );
   }
 
+  // 不区分大小写地判断两个工程目录路径是否相同或存在父子嵌套包含关系
   function isSameProjPath(pathA, pathB) {
     const clean = (v) => String(v || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     const a = clean(pathA);
@@ -1567,6 +1585,7 @@
     }
   }
 
+  // 串联渲染中央 Nexus 任务看板的全部区块（面包屑、待确认条、联动条、DAG、并行流、舞台卡、速回卡、Git 雷达与项目坞）
   function renderBentoDeck() {
     const board = state.board;
     if (!board) return;
@@ -1594,12 +1613,14 @@
 
   /* ======== MODE 2: ECONOMIST × SUBSTACK BRIEFING RENDERER ======== */
 
+  // 更新简报文章卡片上「Deep Read」按钮的状态文字与图标
   function setAiBtnLabel(btnEl, text) {
     if (!btnEl) return;
     btnEl.innerHTML = ICONS.sparkle + "<span></span>";
     btnEl.querySelector("span").textContent = text;
   }
 
+  // 渲染简报刊头顶部的当日英文日期刊号行
   function renderEditionDate() {
     const now = new Date();
     const formatted = now.toLocaleDateString("en-US", {
@@ -1611,6 +1632,7 @@
     editionLine.textContent = `GLOBAL AI BRIEFING · ${formatted.toUpperCase()}`;
   }
 
+  // 将文章发布时间格式化为友好的时间标签（`15m ago` / `Yesterday` / `Dec 9`）
   function formatDateLabel(ts) {
     if (!ts) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -1627,6 +1649,7 @@
     return dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   }
 
+  // 从信源名称提取两个首字母缩写（用于无配图文章的精致排版占位铭牌）
   function sourceMonogram(name) {
     const words = String(name || "AI")
       .replace(/[^A-Za-z0-9\s]/g, " ")
@@ -1638,6 +1661,7 @@
     return (words[0][0] + words[1][0]).toUpperCase();
   }
 
+  // 为没有封面图或图片加载失败的文章生成带信源缩写的极简杂志风占位图板
   function createFallbackPlate(item) {
     const box = document.createElement("div");
     box.className = "img-fallback";
@@ -1652,6 +1676,7 @@
     return box;
   }
 
+  // 将文章配图挂载到容器内（支持懒加载，加载报错时自动降级为排版占位图板）
   function mountImage(container, item, eager = false) {
     container.innerHTML = "";
     if (!item.image) {
@@ -1670,11 +1695,13 @@
     container.appendChild(img);
   }
 
+  // 请求扩展宿主在系统默认浏览器中打开外部原文链接
   function openExternal(url) {
     if (!url) return;
     vscode.postMessage({ type: "openExternal", url });
   }
 
+  // 将选中的文章或论文一键发往当前右侧活跃模型的固定「AI 情报精读」持久会话进行深度解读
   function askAiToRead(item, btnEl) {
     if (state.pendingReads.has(item.id)) return;
     state.pendingReads.set(item.id, "Sending…");
@@ -1692,6 +1719,7 @@
     });
   }
 
+  // 构建文章底部的元信息与操作栏（作者、发布时间、热度趋势标签、arXiv 直达与 AI 精读按钮）
   function buildMetaRow(item, showArxiv = false) {
     const meta = document.createElement("div");
     meta.className = "story-meta";
@@ -1754,6 +1782,7 @@
     return meta;
   }
 
+  // 构建简报顶部的头版头条双栏大图报道卡片
   function createLeadSpread(item) {
     const art = document.createElement("article");
     art.className = "lead-spread";
@@ -1790,6 +1819,7 @@
     return art;
   }
 
+  // 构建简报二屏的精选重点推荐图文卡片
   function createFeaturedStory(item) {
     const art = document.createElement("article");
     art.className = "feat-story";
@@ -1822,6 +1852,7 @@
     return art;
   }
 
+  // 构建简报分栏信息流中的紧凑单条文章/论文条目
   function createStreamItem(item) {
     const art = document.createElement("article");
     art.className = "stream-item";
@@ -1869,6 +1900,7 @@
     return art;
   }
 
+  // 构建简报各个专题分栏（如 Labs / Research / Voices）的标题分隔头
   function createDeskHeader(title, sub) {
     const head = document.createElement("div");
     head.className = "desk-header";
@@ -1883,6 +1915,7 @@
     return head;
   }
 
+  // 根据当前选中的栏目或趋势标签，完整排版渲染每日全球 AI 情报简报视图
   function renderBriefing() {
     renderEditionDate();
 

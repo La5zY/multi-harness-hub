@@ -7,6 +7,7 @@
 const crypto = require("node:crypto");
 const vscode = require("vscode");
 
+// 生成左侧 Agent Sessions 主侧栏的 Webview HTML（注入模型目录快照与随机 CSP nonce）
 function buildWebviewHtml(webview, extensionUri, catalog) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "webview.css"));

@@ -19,6 +19,7 @@ const {
 } = require("../core/htmlPreviewServer");
 
 class HtmlBrowserEditorProvider {
+  // 初始化内置 HTML 预览编辑器：启动本地回环 HTTP 服务并监听保存事件自动热刷新页面
   constructor(bridge) {
     this._bridge = bridge;
     this._server = new LoopbackHtmlServer();
@@ -42,16 +43,19 @@ class HtmlBrowserEditorProvider {
     });
   }
 
+  // 生成指定本地 HTML 文件对应的本地回环 HTTP 地址，供系统外部浏览器直接打开
   async getExternalBrowserUrl(filePath) {
     const wsRoots = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
     const { url } = await this._server.buildPreviewUrl(filePath, wsRoots);
     return url;
   }
 
+  // 创建 VS Code 自定义只读编辑器所需的轻量文档句柄
   openCustomDocument(uri) {
     return { uri, dispose() {} };
   }
 
+  // 将本地 HTML 文件渲染进内置预览面板，并挂载地址栏操作与磁盘外部改动热刷新监听
   async resolveCustomEditor(document, webviewPanel) {
     const filePath = document.uri.fsPath;
     const wsRoots = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
@@ -142,6 +146,7 @@ class HtmlBrowserEditorProvider {
     webviewPanel.onDidDispose(cleanupPanel);
   }
 
+  // 构建内置 HTML 浏览器的顶部导航工具栏（后退/前进/刷新/复制地址/源码编辑/外部浏览器）与沙箱 iframe 页面
   _buildBrowserHtml({ webview, nonce, url, port, displayPath, fullPath }) {
     const safeUrl = escapeHtml(url);
     const jsBaseUrl = JSON.stringify(url);
@@ -320,6 +325,7 @@ class HtmlBrowserEditorProvider {
 </html>`;
   }
 
+  // 关闭所有已打开的 HTML 预览面板并停止本地回环 HTTP 服务
   dispose() {
     this._saveSub.dispose();
     for (const rec of Array.from(this._activePanels)) {

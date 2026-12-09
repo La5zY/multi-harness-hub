@@ -30,6 +30,7 @@ function normalizePath(raw) {
   return s.replace(/[\\/]+$/, "");
 }
 
+// 从文件夹绝对路径提取简洁的项目名称（取末尾目录名）
 function projectNameFromPath(p) {
   const norm = normalizePath(p);
   if (!norm) return "";
@@ -84,6 +85,7 @@ function computeStepTokensPerSec(outTokens, prevMs, curMs) {
   return rate > 1 && rate < 2500 ? rate : null;
 }
 
+// 剥离路径字符串外层包裹的引号并统一规范化斜杠与末尾分隔符
 function unwrapQuotedPath(raw) {
   if (typeof raw !== "string") return "";
   let s = raw.trim();
@@ -98,6 +100,7 @@ function unwrapQuotedPath(raw) {
   return normalizePath(s);
 }
 
+// 判断给定路径在本地磁盘上是否存在且为普通文件
 function isExistingFile(p) {
   if (!p) return false;
   try {
@@ -524,6 +527,7 @@ function deriveSessionFilesLabel(files, projectPath = "") {
   };
 }
 
+// 计算文件相对于会话主导工程目录的分组显示标签（如 `src/services` 或 `Artifacts`）
 function computeFileGroup(fullPath, basePath) {
   const dir = path.dirname(fullPath);
   if (basePath && (dir === basePath || dir.startsWith(basePath + path.sep))) {
@@ -722,6 +726,7 @@ function createSession({
   };
 }
 
+// 对会话列表排序：已置顶会话排在最前，其余按最后更新时间倒序排列
 function sortSessionsPinnedFirst(list) {
   return list.sort((a, b) => {
     const ap = a.pinned ? 1 : 0;
@@ -820,7 +825,9 @@ function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSI
     }
   };
   return {
+    // 检查指定模型当前是否已有正在排队执行的持久会话任务
     isBusy: (harnessId) => queues.has(harnessId),
+    // 将任务排入指定模型的串行队列，避免多篇精读或多次审查并发抢占同一对话框
     enqueue(harnessId, taskFn) {
       const prev = queues.get(harnessId) || Promise.resolve();
       const run = prev.catch(() => {}).then(taskFn);
@@ -832,6 +839,7 @@ function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSI
     },
     saveSessionId,
     clearIfMatch,
+    // 解析并验证指定模型当前仍存活的持久会话 ID（含磁盘存活二次兜底）
     resolveSessionId(registry, harnessId) {
       const provider = registry.get(harnessId);
       const savedId = getSaved(harnessId);
@@ -871,6 +879,7 @@ const REPO_DOC_NAMES = new Set([
   "skill.md",
 ]);
 
+// 判断文件路径是否为学术论文或文献文档（PDF / TeX / Bib / ArXiv 编号文稿），以便自动路由至精读会话
 function isPaperDocumentPath(filePath = "") {
   const norm = normalizePath(filePath);
   if (!norm) return false;

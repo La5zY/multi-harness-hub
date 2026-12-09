@@ -23,6 +23,7 @@ const { readHubConfig, createPersistentSessionCoordinator } = require("./workspa
 const { DEEP_READ_SESSION_TITLE, projectNameFromPath } = require("../core/types");
 
 class WelcomePanelController {
+  // 初始化中央工作台控制器：连接情报源服务、精读会话协调器与多模型实时看板状态
   constructor(
     extensionUri,
     registry,
@@ -63,6 +64,7 @@ class WelcomePanelController {
     this.pushNexusState(true);
   }
 
+  // 统计当前编辑区打开的真实代码/文档标签页数量（排除 Welcome 与 Nexus Command 自身）
   _countRealCodeTabs() {
     const allTabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs || []);
     let count = 0;
@@ -93,6 +95,7 @@ class WelcomePanelController {
     this.show(preserveFocus);
   }
 
+  // 监听标签页开关变化：当用户关掉最后一个代码标签页时，自动重新唤起中央 Nexus 看板
   onTabsChanged() {
     const realCount = this._countRealCodeTabs();
     if (realCount > 0) {
@@ -104,6 +107,7 @@ class WelcomePanelController {
     }
   }
 
+  // 创建或聚焦中央 Nexus Command 看板面板，并可按需切到 `nexus` 或 `briefing` 模式
   show(preserveFocus = false, mode = "") {
     this._hadRealCodeTabSinceManualClose = true;
     if (this._panel) {
@@ -154,6 +158,7 @@ class WelcomePanelController {
     }
   }
 
+  // 启动中央面板的后台定时器：每 1 秒轻量同步一次 Nexus 看板，每 30 分钟自动刷新一次 AI 简报
   _startTimers() {
     if (!this._briefingTimer) {
       this._briefingTimer = setInterval(() => {
@@ -167,6 +172,7 @@ class WelcomePanelController {
     }
   }
 
+  // 停止中央面板的全部后台轮询定时器
   _stopTimers() {
     if (this._briefingTimer) {
       clearInterval(this._briefingTimer);
@@ -178,6 +184,7 @@ class WelcomePanelController {
     }
   }
 
+  // 汇总当前焦点项目、并行多模型流向、Git 改动雷达、常用恢复卡片与任务 DAG，并在有变化时推送给中央看板
   pushNexusState(force = false) {
     if (!this._panel || (!this._panel.visible && !force)) return;
     try {
@@ -298,6 +305,7 @@ class WelcomePanelController {
     } catch {}
   }
 
+  // 处理来自中央 Nexus / Briefing 前端面板的点击跳转、跨模型接力、DAG 派发与文章精读消息
   async _handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     const cfg = readHubConfig();
@@ -326,10 +334,9 @@ class WelcomePanelController {
         }
         break;
 
-      case "handoffToAgent":
       case "collaborate":
         await this._bridge.runCollaborativeAction(this._registry, {
-          intent: msg.intent || (msg.type === "handoffToAgent" ? "handoff" : ""),
+          intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
           targetKind: msg.targetKind || (msg.sessionId ? "session" : msg.filePath ? "file" : "project"),
           projectPath: msg.projectPath || "",
@@ -412,14 +419,6 @@ class WelcomePanelController {
         this.pushNexusState(true);
         break;
       }
-
-      case "switchHarness":
-        if (msg.harness) {
-          if (vp) vp.setActiveHarness(msg.harness);
-          await this._registry.launch(msg.harness, vscode, this._bridge, { mode: cfg.launchMode });
-          this.pushNexusState(true);
-        }
-        break;
 
       case "openSession":
         if (msg.harness && msg.sessionId) {
@@ -542,10 +541,6 @@ class WelcomePanelController {
                 }
                 const prompt = promptLines.join("\n");
 
-                try {
-                  await vscode.env.clipboard.writeText(prompt);
-                } catch {}
-
                 return this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
                   prompt,
                   title,
@@ -622,6 +617,7 @@ class WelcomePanelController {
     }
   }
 
+  // 刷新每日全球 AI 简报数据（先秒回本地磁盘缓存，过期或强制刷新时后台拉取最新订阅源）
   refresh(force = false) {
     if (!this._panel) return;
     const cfg = readHubConfig();
@@ -665,6 +661,7 @@ class WelcomePanelController {
       });
   }
 
+  // 销毁中央面板并清理后台轮询定时器
   dispose() {
     this._stopTimers();
     if (this._panel) {

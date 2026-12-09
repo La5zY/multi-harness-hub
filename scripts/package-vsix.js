@@ -15,6 +15,7 @@ const distDir = path.join(ROOT, "dist");
 fs.mkdirSync(distDir, { recursive: true });
 const outFile = path.join(distDir, `${pkg.name}-${pkg.version}.vsix`);
 
+// 转义 XML 属性与文本节点中的特殊字符，用于生成合法的 `extension.vsixmanifest`
 function escapeXml(str) {
   return String(str || "")
     .replace(/&/g, "&amp;")
@@ -24,6 +25,7 @@ function escapeXml(str) {
     .replace(/'/g, "&apos;");
 }
 
+// 递归复制源码/资源目录到打包临时目录（自动跳过以 `.` 开头的隐藏文件）
 function copyTree(srcDir, dstDir, filterFn = null) {
   fs.mkdirSync(dstDir, { recursive: true });
   for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {

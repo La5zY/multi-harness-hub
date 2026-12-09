@@ -14,6 +14,7 @@ const { HOME } = require("../core/types");
 const { StatCache, IncrementalJsonlIndex } = require("../core/cache");
 
 class BaseProvider {
+  // 初始化模型适配器基础元数据、快照缓存、文件指纹缓存及子进程托管集合
   constructor(meta) {
     this.id = meta.id;
     this.name = meta.name;
@@ -80,6 +81,7 @@ class BaseProvider {
     return next;
   }
 
+  // 清空当前适配器的内存快照缓存，强制下次读取重新扫描底层存储
   invalidateCache() {
     this._snapshotSig = "";
     this._snapshot = null;
@@ -165,6 +167,7 @@ class BaseProvider {
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  // 安全执行一条 VS Code 命令，成功返回 true，命令不存在或报错时静默返回 false
   async _execCommand(vscodeApi, cmd, ...args) {
     try {
       await vscodeApi.commands.executeCommand(cmd, ...args);
@@ -174,6 +177,7 @@ class BaseProvider {
     }
   }
 
+  // 确保对应的官方 Side Chat 扩展已被激活并返回扩展实例
   async _ensureExtensionActive(vscodeApi) {
     if (!vscodeApi || !this.extensionId) return null;
     const ext = vscodeApi.extensions.getExtension(this.extensionId);
@@ -298,16 +302,32 @@ class BaseProvider {
       }
     }
 
-    if (caps.hasExtension && (await this.launchInExtension(vscodeApi, { sessionId: options.sessionId || "" }))) {
-      return {
-        ok: true,
-        via: "clipboard-fallback",
-        harnessName: this.name,
-        sessionId: options.sessionId || "",
-        reused: Boolean(options.sessionId),
-      };
+    const copyPromptAsFallback = async () => {
+      if (!options.prompt || !vscodeApi?.env?.clipboard?.writeText) return false;
+      try {
+        await vscodeApi.env.clipboard.writeText(String(options.prompt));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    if (
+      caps.hasExtension &&
+      (await this.launchInExtension(vscodeApi, { sessionId: options.sessionId || "" }))
+    ) {
+      if (await copyPromptAsFallback()) {
+        return {
+          ok: true,
+          via: "clipboard-fallback",
+          harnessName: this.name,
+          sessionId: options.sessionId || "",
+          reused: Boolean(options.sessionId),
+        };
+      }
     }
 
+    await copyPromptAsFallback();
     return { ok: false, error: `Unable to send prompt to ${this.name}`, harnessName: this.name };
   }
 
@@ -387,28 +407,34 @@ class BaseProvider {
     };
   }
 
-  /* ---- 变更操作默认契约（由各子类覆写）/ Default mutation contracts ---- */
+  /* ---- 变更操作默认兜底实现（由各家模型子类按能力覆写） ---- */
 
+  // 子类覆写：重命名一条历史对话并同步到底层存储
   async renameSession(_vscodeApi, _params) {
     return { ok: false, error: `${this.name} does not support renaming conversations` };
   }
 
+  // 子类覆写：置顶或取消置顶一条历史对话
   async togglePinSession(_vscodeApi, _params) {
     return { ok: false, error: `${this.name} does not support native pinning` };
   }
 
+  // 子类覆写：归档隐藏一条历史对话（保留本地原始文件不删除）
   async archiveSession(_vscodeApi, _params) {
     return { ok: false, error: `${this.name} does not support archiving; use Delete instead` };
   }
 
+  // 子类覆写：彻底删除一条历史对话记录并同步清理索引
   async deleteSession(_vscodeApi, _params) {
     return { ok: false, error: `${this.name} does not support deleting conversations` };
   }
 
+  // 子类覆写：修改项目的显示名称
   async renameProject(_vscodeApi, _params) {
     return { ok: false, error: `${this.name} does not support renaming projects` };
   }
 
+  // 子类覆写：从会话列表中移除项目记录（绝不删除磁盘上的真实源码目录）
   async deleteProject(_vscodeApi, _params) {
     return { ok: false, error: `${this.name} does not support removing projects` };
   }

@@ -19,8 +19,6 @@ const { createBoundedCoalescer, statToken } = require("../core/cache");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/git");
 const {
   applyPathRemaps,
-  recordPathRemap,
-  renameFileSystemEntry,
   resolvePathRemapStorePath,
 } = require("../core/fileTreeSync");
 const {
@@ -34,7 +32,6 @@ const {
   readProjectTopology,
   registerCustomProject,
   unregisterCustomProject,
-  remapCustomProjectOnDisk,
   hideProjectInTopology,
   assignSessionToProject,
 } = require("../core/projectMemory");
@@ -264,6 +261,7 @@ function unifyProjectsByWorkspace(
 }
 
 class ProviderRegistry {
+  // 初始化多模型统一注册表，默认装载 Antigravity、Codex 与 Claude Code 三家提供器
   constructor(providers = null, { baseHome = HOME } = {}) {
     const list = providers || [
       new AntigravityProvider(),
@@ -275,14 +273,17 @@ class ProviderRegistry {
     for (const p of list) this.register(p);
   }
 
+  // 注册单个模型提供器实例
   register(provider) {
     this._providers.set(provider.id, provider);
   }
 
+  // 按模型 ID（`antigravity` / `codex` / `claude`）获取对应的提供器实例
   get(harnessId) {
     return this._providers.get(harnessId) || null;
   }
 
+  // 返回已启用的模型提供器数组（若传入过滤列表全不匹配则兜底返回全部）
   list(enabledIds = null) {
     const all = Array.from(this._providers.values());
     if (!Array.isArray(enabledIds) || enabledIds.length === 0) return all;
@@ -291,17 +292,20 @@ class ProviderRegistry {
     return filtered.length > 0 ? filtered : all;
   }
 
+  // 获取指定模型的友好显示名称（如 `Claude Code`）
   getLabel(harnessId) {
     const p = this.get(harnessId);
     return p ? p.name : harnessId || "Agent";
   }
 
+  // 构建供前端展示的模型目录清单（含各家旗舰模型名与本机安装能力状态）
   getCatalog(vscodeApi = null, enabledIds = null) {
     return this.list(enabledIds).map((p) =>
       p.getCatalogEntry(vscodeApi ? p.detectCapabilities(vscodeApi) : null)
     );
   }
 
+  // 一次性检测三家模型在本机的 VS Code 扩展、CLI 与桌面端就绪情况
   detectAllCapabilities(vscodeApi) {
     const map = {};
     for (const p of this.list()) {
@@ -596,6 +600,7 @@ class ProviderRegistry {
     };
   }
 
+  // 清空所有模型提供器的内存快照缓存，强制下次读取重新扫描磁盘
   invalidateAll() {
     for (const p of this._providers.values()) p.invalidateCache();
   }
@@ -639,6 +644,7 @@ class ProviderRegistry {
     return { ok: false, error: firstErr || "No local ephemeral CLI available for /side query" };
   }
 
+  // 释放所有模型提供器持有的后台定时器与子进程资源
   dispose() {
     for (const p of this._providers.values()) {
       try {
@@ -717,7 +723,8 @@ class ProviderRegistry {
     }
 
     return {
-      dispose() {
+      // 释放所有模型提供器持有的后台定时器与子进程资源
+  dispose() {
         for (const c of coalescers) c.cancel();
         for (const w of watchers) {
           try {
@@ -730,18 +737,21 @@ class ProviderRegistry {
 
   /* ---- 路由启动与写操作到对应 provider / Route launch & mutations ---- */
 
+  // 启动或聚焦指定模型的聊天面板/终端（支持打开历史会话或新建会话）
   async launch(harnessId, vscodeApi, bridge, options = {}) {
     const p = this.get(harnessId);
     if (!p) return { ok: false, error: `Unknown harness: ${harnessId}` };
     return p.launch(vscodeApi, bridge, options);
   }
 
+  // 向指定模型发送提示词（支持复用持久会话 ID 或自动创建新对话）
   async sendPrompt(harnessId, vscodeApi, bridge, options = {}) {
     const p = this.get(harnessId);
     if (!p) return { ok: false, error: `Unknown harness: ${harnessId}` };
     return p.sendPrompt(vscodeApi, bridge, options);
   }
 
+  // 清洗新标题并转发给对应模型提供器执行会话重命名
   async renameSession(vscodeApi, params) {
     const p = this.get(params.harness);
     const clean = typeof params.newTitle === "string" ? params.newTitle.replace(/\s+/g, " ").trim() : "";
@@ -749,18 +759,21 @@ class ProviderRegistry {
     return p.renameSession(vscodeApi, { ...params, newTitle: clean });
   }
 
+  // 转发会话置顶/取消置顶请求给对应模型提供器
   async togglePinSession(vscodeApi, params) {
     const p = this.get(params.harness);
     if (!p || !params.sessionId) return { ok: false, error: "Invalid session ID" };
     return p.togglePinSession(vscodeApi, params);
   }
 
+  // 转发会话归档请求给对应模型提供器
   async archiveSession(vscodeApi, params) {
     const p = this.get(params.harness);
     if (!p || !params.sessionId) return { ok: false, error: "Invalid session ID" };
     return p.archiveSession(vscodeApi, params);
   }
 
+  // 转发会话永久删除请求给对应模型提供器
   async deleteSession(vscodeApi, params) {
     const p = this.get(params.harness);
     if (!p || !params.sessionId) return { ok: false, error: "Invalid session ID" };
@@ -1006,33 +1019,6 @@ class ProviderRegistry {
 
     this.invalidateAll();
     return res;
-  }
-
-  // 在磁盘上重命名整个项目的文件夹，并把自定义项目记录、用户手动归属过的会话路径、重映射规则与项目显示名一并平滑迁移到新目录
-  async renameProjectFolderOnDisk(vscodeApi, { oldPath, newFolderName, updateDisplayName = true } = {}) {
-    const ren = await renameFileSystemEntry(vscodeApi, {
-      oldPath,
-      newName: newFolderName,
-      baseHome: this._baseHome,
-    });
-    if (!ren.ok || ren.unchanged) return ren;
-
-    remapCustomProjectOnDisk(ren.oldPath, ren.newPath, this._baseHome);
-    registerCustomProject({
-      projectPath: ren.newPath,
-      name: updateDisplayName ? ren.newName : "",
-      baseHome: this._baseHome,
-    });
-    recordPathRemap(ren.oldPath, ren.newPath, this._baseHome);
-
-    if (updateDisplayName) {
-      await this.renameProject(vscodeApi, {
-        projectPath: ren.newPath,
-        newName: ren.newName,
-      });
-    }
-    this.invalidateAll();
-    return ren;
   }
 }
 

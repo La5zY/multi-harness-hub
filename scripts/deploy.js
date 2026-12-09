@@ -40,6 +40,7 @@ const {
 const ROOT = path.resolve(__dirname, "..");
 const HOME = os.homedir();
 
+// 解析一键部署脚本支持的全部命令行参数开关（如 `--yes`、`--with-glass`、`--doctor`、`--uninstall`）
 function parseCliArgs(argv) {
   const opts = {
     yes: false,
@@ -212,6 +213,7 @@ function resolveIdeEnvironment(preferredIde = "auto") {
   return null;
 }
 
+// 同步调用目标 IDE 命令行工具（兼容 Windows `.cmd` 包装脚本）
 function runIdeCli(cliBin, args) {
   if (process.platform === "win32" && cliBin.toLowerCase().endsWith(".cmd")) {
     return execFileSync("cmd.exe", ["/c", cliBin, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -336,6 +338,7 @@ function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWri
   return report;
 }
 
+// 在终端向用户发起交互式 `[y/N]` 确认提问
 function askYesNo(question) {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -346,6 +349,7 @@ function askYesNo(question) {
   });
 }
 
+// 打印一键部署工具的参数说明与常见用法示例
 function printHelp() {
   console.log(`
 Multi-Harness Hub · 1-Click & CLI Deployer
@@ -370,6 +374,7 @@ Options:
 `);
 }
 
+// 执行全流程一键部署：探测 IDE 与权限 -> 打包安装 VSIX -> 配置自动明暗毛玻璃主题 -> 注册 MCP 与重载信号
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
@@ -742,8 +747,5 @@ if (require.main === module) {
 module.exports = {
   parseCliArgs,
   parseJsonc,
-  resolveIdeEnvironment,
-  resolveIdeMainJsPath,
-  inspectEcosystem,
   inspectPermissionsAndPrerequisites,
 };

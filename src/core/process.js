@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, execFile } = require("node:child_process");
 
+// 检查给定路径是否为本机存在且具备可执行权限的普通文件
 function isExecutableFile(p) {
   if (!p) return false;
   try {
@@ -89,22 +90,27 @@ function findBinary(name, extraCandidates = []) {
   return "";
 }
 
+// 异步调用外部可执行程序并返回 `{ ok, stdout, stderr }`，立即关闭子进程 stdin 防止 CLI（如 `codex exec`）阻塞等待标准输入
 function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
   return new Promise((resolve) => {
     const execOpts = {
       encoding: "utf8",
       timeout: timeoutMs,
       maxBuffer: options.maxBuffer || 8 * 1024 * 1024,
+      windowsHide: true,
     };
     if (options.env) execOpts.env = options.env;
     if (options.cwd) execOpts.cwd = options.cwd;
-    execFile(bin, args, execOpts, (err, stdout, stderr) => {
+    const child = execFile(bin, args, execOpts, (err, stdout, stderr) => {
       if (err) {
         resolve({ ok: false, stdout: stdout || "", stderr: stderr || err.message });
       } else {
         resolve({ ok: true, stdout: stdout || "", stderr: stderr || "" });
       }
     });
+    try {
+      if (child && child.stdin) child.stdin.end();
+    } catch {}
   });
 }
 
@@ -224,7 +230,6 @@ function shellQuote(arg) {
 }
 
 module.exports = {
-  isExecutableFile,
   findBinary,
   execFileAsync,
   callStdioJsonRpc,

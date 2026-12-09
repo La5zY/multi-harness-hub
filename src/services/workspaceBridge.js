@@ -82,6 +82,7 @@ function readHubConfig() {
 
 let _cachedFallbackWsStorageDb = { wsUri: "", dbPath: "", checkedAt: 0 };
 
+// 从插件的 globalStorage 目录向上反推 VS Code 的 User 配置根目录（用于定位 workspaceStorage）
 function findVscodeUserDirFromGlobalStorage(globalStorageFsPath) {
   if (!globalStorageFsPath) return "";
   let cur = path.dirname(globalStorageFsPath);
@@ -191,18 +192,19 @@ function detectActiveSideChatHarness({ storageFsPath = "", globalStorageFsPath =
 }
 
 class WorkspaceBridge {
+  // 初始化工作区桥接服务：挂载持久精读协调器、复用终端池、轮次跳转游标与只读 Git Diff 虚拟文档提供器
   constructor(deepReadStore = null) {
     // 共享全局「AI 情报精读」持久会话协调器，使情报流 Deep Read 与本地论文精读共用同一对话框
-    // Shared persistent Deep-Read coordinator so Briefing articles & local paper files route into one single session
     this._deepReadCoord = createPersistentSessionCoordinator(deepReadStore, DEEP_READ_SESSION_TITLE);
     // 为每个 Harness 复用独立集成终端，避免反复弹出一堆终端标签
-    // Track per-harness terminals so repeated CLI launches reuse cleanly
     this._terminals = new Map();
     // 防止多个监听器（如 VSIX 解压 + reload-signal.json）同一时刻触发双重重叠弹窗，并记住用户已点取消的同一批次指纹
-    // Coalesce concurrent reload triggers into a single modal sheet and remember dismissed build/signal keys
     this._reloadPromptInFlight = false;
     this._dismissedReloadKeys = new Set();
     this._htmlBrowserProvider = null;
+    this._turnJumpGenByHarness = new Map();
+    this._turnCursorBySession = new Map();
+    this._activeJumpSessionByHarness = new Map();
     this._disposables = [
       vscode.window.onDidCloseTerminal((closed) => {
         for (const [k, term] of this._terminals.entries()) {
@@ -224,14 +226,50 @@ class WorkspaceBridge {
     ];
   }
 
+  // 递增指定模型的轮次跳转代数锁，用于安全中断同一模型上未完成的旧步进而不干扰其他模型
+  _bumpHarnessJumpGen(harness) {
+    const next = (this._turnJumpGenByHarness.get(harness) || 0) + 1;
+    this._turnJumpGenByHarness.set(harness, next);
+    return next;
+  }
+
+  // 当右侧切换了活跃会话、新建了对话或删除了会话时，精准清空对应轮次游标并仅中断受影响的那条步进任务
+  invalidateTurnCursor(harness = "", sessionId = "") {
+    if (!harness) {
+      for (const h of ["antigravity", "codex", "claude", ...this._turnJumpGenByHarness.keys()]) {
+        this._bumpHarnessJumpGen(h);
+      }
+      this._turnCursorBySession.clear();
+      this._activeJumpSessionByHarness.clear();
+      return;
+    }
+    if (sessionId) {
+      this._turnCursorBySession.delete(`${harness}:${sessionId}`);
+      if (this._activeJumpSessionByHarness.get(harness) === sessionId) {
+        this._bumpHarnessJumpGen(harness);
+        this._activeJumpSessionByHarness.delete(harness);
+      }
+      return;
+    }
+    this._bumpHarnessJumpGen(harness);
+    this._activeJumpSessionByHarness.delete(harness);
+    const prefix = `${harness}:`;
+    for (const key of Array.from(this._turnCursorBySession.keys())) {
+      if (key.startsWith(prefix)) this._turnCursorBySession.delete(key);
+    }
+  }
+
+  // 获取全局共享的「AI 情报精读」持久会话协调器
   getDeepReadCoordinator() {
     return this._deepReadCoord;
   }
 
+  // 注入内置 HTML 本地预览编辑器实例，供外部浏览器打开时复用本地回环服务
   setHtmlBrowserProvider(provider) {
     this._htmlBrowserProvider = provider || null;
   }
 
+  // 检测当前 VS Code 是否已安装 GitLens 扩展
   hasGitLens() {
     try {
       return Boolean(vscode.extensions.getExtension("eamodio.gitlens"));
@@ -240,6 +278,7 @@ class WorkspaceBridge {
     }
   }
 
+  // 检测当前 VS Code 是否已安装 PDF 预览扩展
   hasPdfPreviewExtension() {
     try {
       return Boolean(vscode.extensions.getExtension("tomoki1207.pdf"));
@@ -521,6 +560,7 @@ class WorkspaceBridge {
     }
   }
 
+  // 在当前窗口或新窗口中打开指定的 Worktree 或本地项目文件夹
   async openWorktreeFolder(folderPath, { newWindow = false } = {}) {
     if (!folderPath || typeof folderPath !== "string" || !fs.existsSync(folderPath)) return false;
     try {
@@ -528,23 +568,6 @@ class WorkspaceBridge {
         forceNewWindow: Boolean(newWindow),
         forceReuseWindow: !newWindow,
       });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  async openGitLensWorktrees() {
-    if (this.hasGitLens()) {
-      for (const cmd of ["gitlens.showWorktreesView", "gitlens.showGraph"]) {
-        try {
-          await vscode.commands.executeCommand(cmd);
-          return true;
-        } catch {}
-      }
-    }
-    try {
-      await vscode.commands.executeCommand("workbench.view.scm");
       return true;
     } catch {
       return false;
@@ -966,12 +989,7 @@ class WorkspaceBridge {
             userNote: directiveNote,
           });
 
-          try {
-            await vscode.env.clipboard.writeText(payload.prompt);
-          } catch {}
-
           // 论文精读统一定向至固定「AI 情报精读」持久会话；同厂商 Continue Work 直接续聊源会话，绝不重复新开对话框
-          // Route all paper deep-reads into the single persistent Deep-Read session; continue same-vendor sessions in-place
           const reuseSessionId = routeToPersistentDeepRead
             ? this._deepReadCoord.resolveSessionId(registry, chosenHarness)
             : chosenIntent === "continue" && sourceSession && sourceSession.harness === chosenHarness
@@ -1242,16 +1260,9 @@ class WorkspaceBridge {
     }
   }
 
+  // 在当前 VS Code 窗口中直接切换打开指定的本地项目目录
   async openProjectFolder(folderPath) {
-    if (!folderPath || typeof folderPath !== "string") return false;
-    try {
-      await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(folderPath), {
-        forceReuseWindow: true,
-      });
-      return true;
-    } catch {
-      return false;
-    }
+    return this.openWorktreeFolder(folderPath, { newWindow: false });
   }
 
   // 在本机任意目录（即便不在当前 VS Code 工作区内）一键唤起定位到该路径的集成终端，实现跨全盘目录的全局终端管控
@@ -1707,11 +1718,11 @@ class WorkspaceBridge {
     return { ok: true, count: resolvedPaths.length, harness, paths: resolvedPaths, via: "clipboard" };
   }
 
-  // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地定位到指定对话轮次（绝不在中央看板打开任何 Peek 快照文档）：
-  // 1) Claude Code (`Anthropic.claude-code`)：调用官方内置 `claude-vscode.focusLastMessage` + `claude-vscode.previousPrompt` 快速步进滚动至目标轮次；
-  // 2) Antigravity (`google.google-antigravity`)：聚焦目标会话，历史轮次通过会话内查找定位（若支持动态粘贴则自动填入并无感还原用户剪贴板）；
-  // 3) Codex (`openai.chatgpt`)：原地聚焦目标本地线程。
-  // Jump active Right Side Chat directly to a specific conversation turn (`#1 .. #N`) in-place without opening any center-pane preview document
+  // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地滚动跳转到目标对话轮次：
+  // - 严禁调用任何剪贴板写入或 `paste` 命令，严禁在会话已打开时重复调用 `openConversation`（否则会触发 `focusInput` 抢焦点甚至把文字误粘贴进底部输入框）；
+  // - Antigravity：直接驱动内置原生 `antigravity.dynamic.conversationView.jumpToPreviousTurn` / `jumpToNextTurn` 精准滚动并高亮目标轮次；
+  // - Claude Code：按帧间隔（28ms，避开 Preact 信号同帧合并丢步）驱动官方 `claude-vscode.focusLastMessage` + `previousPrompt` / `nextPrompt` 精准步进；
+  // - 同时维护会话级相对游标与代数取消锁（`_turnJumpGen`），连续点击不同圆点时毫秒级增量跳转且自动中断旧步进。
   async jumpToSideChatTurn(
     registry,
     {
@@ -1723,6 +1734,7 @@ class WorkspaceBridge {
       turnNumber = 1,
       totalTurns = 1,
       prompt = "",
+      alreadyOpenInSideChat = false,
     } = {}
   ) {
     if (!harness || !sessionId) return { ok: false, error: "Missing harness or sessionId" };
@@ -1730,46 +1742,181 @@ class WorkspaceBridge {
     const safeIdx = Math.max(0, Math.min(safeTotal - 1, Number(turnIndex) || 0));
     const safeNum = Number(turnNumber) || safeIdx + 1;
     const stepsFromLatest = Math.max(0, safeTotal - 1 - safeIdx);
+    const jumpGen = this._bumpHarnessJumpGen(harness);
+    const isCurrentJump = () => this._turnJumpGenByHarness.get(harness) === jumpGen;
+    const cursorKey = `${harness}:${sessionId}`;
+    const prevHarnessSessionId = this._activeJumpSessionByHarness.get(harness) || "";
+    if (prevHarnessSessionId && prevHarnessSessionId !== sessionId) {
+      this._turnCursorBySession.delete(`${harness}:${prevHarnessSessionId}`);
+    }
+    this._activeJumpSessionByHarness.set(harness, sessionId);
 
-    await registry.launch(harness, vscode, this, {
-      mode: "extension",
-      sessionId,
-      projectPath,
-    });
+    // 步进开始前先取出并立刻销毁旧游标：若本次步进中途被快速连点打断，下一次点击会自动从首/尾边界重新校准，绝不复用半途失准游标
+    const prevCursor = this._turnCursorBySession.get(cursorKey);
+    this._turnCursorBySession.delete(cursorKey);
 
-    if (harness === "claude") {
+    const rememberTurnCursor = (reachedIdx) => {
+      if (!isCurrentJump() || !Number.isInteger(reachedIdx) || reachedIdx < 0) return;
+      if (!this._turnCursorBySession.has(cursorKey) && this._turnCursorBySession.size >= 32) {
+        const oldestKey = this._turnCursorBySession.keys().next().value;
+        if (oldestKey) this._turnCursorBySession.delete(oldestKey);
+      }
+      this._turnCursorBySession.set(cursorKey, {
+        idx: reachedIdx,
+        totalTurns: safeTotal,
+        at: Date.now(),
+      });
+    };
+
+    if (!alreadyOpenInSideChat) {
+      await registry.launch(harness, vscode, this, {
+        mode: "extension",
+        sessionId,
+        projectPath,
+      });
+      if (!isCurrentJump()) {
+        return { ok: false, cancelled: true };
+      }
+      await new Promise((r) => setTimeout(r, 220));
+      if (!isCurrentJump()) {
+        return { ok: false, cancelled: true };
+      }
+    }
+
+    const hasFreshCursor = Boolean(
+      alreadyOpenInSideChat &&
+        prevCursor &&
+        prevCursor.totalTurns === safeTotal &&
+        Date.now() - prevCursor.at < 15000
+    );
+
+    let navigatedInPlace = true;
+
+    if (harness === "antigravity") {
+      const PREV_CMD = "antigravity.dynamic.conversationView.jumpToPreviousTurn";
+      const NEXT_CMD = "antigravity.dynamic.conversationView.jumpToNextTurn";
+      const AGY_STEP_CEIL = 2000;
+      const stepMany = async (cmd, count) => {
+        for (let i = 0; i < count; i++) {
+          if (!isCurrentJump()) return false;
+          await vscode.commands.executeCommand(cmd);
+        }
+        return isCurrentJump();
+      };
+
       try {
-        await vscode.commands.executeCommand("claude-vscode.focusLastMessage");
-        const maxSteps = Math.min(stepsFromLatest, 80);
-        for (let i = 0; i < maxSteps; i++) {
-          await new Promise((r) => setTimeout(r, 10));
-          await vscode.commands.executeCommand("claude-vscode.previousPrompt");
+        if (hasFreshCursor && Math.abs(safeIdx - prevCursor.idx) <= AGY_STEP_CEIL) {
+          const delta = safeIdx - prevCursor.idx;
+          if (delta < 0) {
+            if (!(await stepMany(PREV_CMD, -delta))) return { ok: false, cancelled: true };
+          } else if (delta > 0) {
+            if (!(await stepMany(NEXT_CMD, delta))) return { ok: false, cancelled: true };
+          } else if (safeTotal > 1) {
+            if (safeIdx > 0) {
+              if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+              if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
+            } else {
+              if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
+              if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+            }
+          }
+          rememberTurnCursor(safeIdx);
+        } else if (safeIdx === 0 && safeTotal <= AGY_STEP_CEIL) {
+          if (!(await stepMany(PREV_CMD, safeTotal))) {
+            return { ok: false, cancelled: true };
+          }
+          rememberTurnCursor(0);
+        } else if (safeIdx < stepsFromLatest && safeTotal <= AGY_STEP_CEIL) {
+          if (!(await stepMany(PREV_CMD, safeTotal))) {
+            return { ok: false, cancelled: true };
+          }
+          if (!(await stepMany(NEXT_CMD, safeIdx))) {
+            return { ok: false, cancelled: true };
+          }
+          rememberTurnCursor(safeIdx);
+        } else {
+          const anchorSweep = Math.min(safeTotal, AGY_STEP_CEIL);
+          if (!(await stepMany(NEXT_CMD, anchorSweep))) {
+            return { ok: false, cancelled: true };
+          }
+          if (stepsFromLatest === 0 && safeTotal > 1) {
+            if (!(await stepMany(PREV_CMD, 1))) return { ok: false, cancelled: true };
+            if (!(await stepMany(NEXT_CMD, 1))) return { ok: false, cancelled: true };
+          } else if (stepsFromLatest > 0) {
+            if (!(await stepMany(PREV_CMD, Math.min(stepsFromLatest, AGY_STEP_CEIL)))) {
+              return { ok: false, cancelled: true };
+            }
+          }
+          if (safeTotal <= AGY_STEP_CEIL && stepsFromLatest <= AGY_STEP_CEIL) {
+            rememberTurnCursor(safeIdx);
+          }
+        }
+      } catch {
+        navigatedInPlace = false;
+      }
+    } else if (harness === "claude") {
+      const FOCUS_LAST = "claude-vscode.focusLastMessage";
+      const PREV_PROMPT = "claude-vscode.previousPrompt";
+      const NEXT_PROMPT = "claude-vscode.nextPrompt";
+      const CLAUDE_STEP_CEIL = 240;
+      const stepClaudeMany = async (cmd, count) => {
+        for (let i = 0; i < count; i++) {
+          if (!isCurrentJump()) return false;
+          await new Promise((r) => setTimeout(r, 28));
+          if (!isCurrentJump()) return false;
+          await vscode.commands.executeCommand(cmd);
+        }
+        return isCurrentJump();
+      };
+
+      try {
+        let reachedIdx = safeIdx;
+        if (stepsFromLatest === 0) {
+          await vscode.commands.executeCommand(FOCUS_LAST);
+          reachedIdx = safeTotal - 1;
+        } else if (hasFreshCursor) {
+          const delta = safeIdx - prevCursor.idx;
+          if (delta < 0) {
+            const actualBack = Math.min(-delta, CLAUDE_STEP_CEIL);
+            if (!(await stepClaudeMany(PREV_PROMPT, actualBack))) {
+              return { ok: false, cancelled: true };
+            }
+            reachedIdx = Math.max(0, prevCursor.idx - actualBack);
+          } else if (delta > 0) {
+            const actualFwd = Math.min(delta, CLAUDE_STEP_CEIL);
+            if (!(await stepClaudeMany(NEXT_PROMPT, actualFwd))) {
+              return { ok: false, cancelled: true };
+            }
+            reachedIdx = Math.min(safeTotal - 1, prevCursor.idx + actualFwd);
+          }
+        } else {
+          await vscode.commands.executeCommand(FOCUS_LAST);
+          const actualBack = Math.min(stepsFromLatest, CLAUDE_STEP_CEIL);
+          if (!(await stepClaudeMany(PREV_PROMPT, actualBack))) {
+            return { ok: false, cancelled: true };
+          }
+          reachedIdx = Math.max(0, safeTotal - 1 - actualBack);
+        }
+        rememberTurnCursor(reachedIdx);
+        navigatedInPlace = reachedIdx === safeIdx;
+      } catch {
+        navigatedInPlace = false;
+      }
+    } else if (harness === "codex") {
+      try {
+        let focused = false;
+        try {
+          await vscode.commands.executeCommand("chatgpt.sidebarSecondaryView.focus");
+          focused = true;
+        } catch {}
+        if (!focused) {
+          try {
+            await vscode.commands.executeCommand("chatgpt.sidebarView.focus");
+          } catch {}
         }
       } catch {}
-    } else if (harness === "antigravity" && stepsFromLatest > 0) {
-      const cleanQuery = String(prompt || "").replace(/\s+/g, " ").trim().slice(0, 32);
-      try {
-        if (!this._agyDynamicCmdSet) {
-          const cmds = await vscode.commands.getCommands(true);
-          this._agyDynamicCmdSet = new Set(cmds.filter((c) => c.startsWith("antigravity.")));
-        }
-        if (cleanQuery && this._agyDynamicCmdSet.has("antigravity.dynamic.paste")) {
-          const prevClip = await vscode.env.clipboard.readText();
-          await vscode.env.clipboard.writeText(cleanQuery);
-          await vscode.commands.executeCommand(
-            "antigravity.dynamic.conversationView.findInConversation"
-          );
-          await new Promise((r) => setTimeout(r, 35));
-          await vscode.commands.executeCommand("antigravity.dynamic.paste");
-          setTimeout(() => {
-            Promise.resolve(vscode.env.clipboard.writeText(prevClip)).catch(() => {});
-          }, 120);
-        } else if (cleanQuery) {
-          await vscode.commands.executeCommand(
-            "antigravity.dynamic.conversationView.findInConversation"
-          );
-        }
-      } catch {}
+      // Codex 扩展仅开放会话级路由（未开放跨扩展单轮滚动命令），定位最新轮次以外的历史轮次时如实标记 `navigatedInPlace: false`
+      navigatedInPlace = !alreadyOpenInSideChat && stepsFromLatest === 0;
     }
 
     const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
@@ -1777,10 +1924,19 @@ class WorkspaceBridge {
       `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}`,
       2800
     );
-    return { ok: true, harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
+    return {
+      ok: true,
+      navigatedInPlace,
+      harness,
+      sessionId,
+      turnIndex: safeIdx,
+      turnNumber: safeNum,
+    };
   }
 
+  // 释放虚拟文档提供器、已打开的复用集成终端及轮次游标资源
   dispose() {
+    this.invalidateTurnCursor();
     for (const d of this._disposables) {
       try {
         d.dispose();
@@ -1802,5 +1958,4 @@ module.exports = {
   createPersistentSessionCoordinator,
   resolveEffectiveWorkspaceStateDb,
   detectActiveSideChatHarness,
-  findVscodeUserDirFromGlobalStorage,
 };

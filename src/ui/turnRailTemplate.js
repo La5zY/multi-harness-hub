@@ -7,6 +7,7 @@
 const crypto = require("node:crypto");
 const vscode = require("vscode");
 
+// 生成右侧 Side Chat 左边界微缩对话轮次追踪轨的 Webview HTML（带随机 CSP nonce）
 function buildTurnRailHtml(webview, extensionUri, harnessId) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "turnRail.css"));

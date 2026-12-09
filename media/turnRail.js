@@ -1,7 +1,8 @@
 /**
- * 右侧 Side Chat 左边界微缩对话轮次追踪轨交互脚本（Codex 极简裸点 × Apple macOS Dock 磁吸波浪缩放 × 无框悬浮文字摘要）：
- * - 鼠标悬停节点时，在放大焦点圆点右侧以一条 9px 细导引线浮现无框单行文字摘要（零背景卡片框、零 Peek 按钮、零点击拦截）；
- * - 智能精简采样（最多 22 枚微缩锚点），静止总高始终控制在 ~50..106px 短簇，点击或按住滑动松手直接原地跳转对应对话轮次。
+ * 右侧 Side Chat 左边界微缩对话轮次追踪轨前端脚本：
+ * - 鼠标移近时呈现 Apple macOS Dock 式的余弦波浪放大动效，并在放大圆点旁用一条 9px 细线引出无框单行文字摘要；
+ * - 远离鼠标的节点微缩至 2.4px 紧凑聚拢，超长对话智能收敛为最多 22 枚节点，彻底告别通顶死板长条；
+ * - 点击圆点（或按住上下滑动松手）直接通知扩展在右侧对话框原地滚动跳转到对应轮次。
  */
 (function () {
   "use strict";
@@ -26,6 +27,7 @@
   let currentOutline = null;
   let activeTurnIdx = -1;
   let activeSessionKey = "";
+  let activeSessionTotalTurns = 0;
   let focalTurnIdx = -1;
   let captionTurnIdx = -1;
   let collapseRailTimer = null;
@@ -41,15 +43,16 @@
   let dockRafId = null;
   let pointerInitialized = false;
 
+  // 通知宿主切换悬浮层宽度档位（隐形窄感应带 / 仅显圆点列 / 展开无框文字摘要宽度）
   function setHostUiMode(nextMode) {
     if (hostMode === nextMode) return;
     hostMode = nextMode;
     vscode.postMessage({ type: "setRailUiState", mode: nextMode });
   }
 
-  // 提取干净精炼的单行无框摘要（剔除 Markdown 符号、代码块、路径噪音）
+  // 把用户原始提问清洗成干净易读的一句话无框摘要（去掉代码块、Markdown 符号与序号前缀）
   function summarizeTurnPrompt(raw) {
-    let s = String(raw || "")
+    const s = String(raw || "")
       .replace(/```[\s\S]*?```/g, " ")
       .replace(/`([^`]+)`/g, "$1")
       .replace(/!\[[^\]]*]\([^)]*\)/g, "")
@@ -61,7 +64,7 @@
     return s.length > 34 ? s.slice(0, 34).trimEnd() + "…" : s;
   }
 
-  // 超长会话（如 100+ 轮）智能收敛为最多 22 枚紧凑微缩点：前 7 枚均匀覆盖早期关键阶段，后 15 枚 1:1 对应最近连续轮次
+  // 将超长对话（如 100+ 轮）压缩为最多 22 枚节点：前 7 枚均匀保留早期里程碑，后 15 枚完整保留最近连续对话
   function sampleCompactTurns(turns, activeIdx) {
     if (!Array.isArray(turns) || turns.length <= MAX_VISIBLE_NODES) {
       return turns || [];
@@ -103,15 +106,18 @@
     return picked;
   }
 
+  // 根据节点数量计算静止未放大时的基础间距与微缩圆点直径，确保整条轨道始终保持短巧精致
   function computeRestMetrics(nodeCount) {
     const n = Math.max(1, nodeCount);
-    const baseNodeH = n <= 8 ? 6.0 : n <= 14 ? 5.2 : 4.5;
-    const baseTickH = n <= 10 ? 1.4 : 0.35;
-    const baseDot = n <= 10 ? 2.6 : 2.35;
-    const baseActive = n <= 10 ? 6.4 : 5.8;
-    return { baseNodeH, baseTickH, baseDot, baseActive };
+    return {
+      baseNodeH: n <= 8 ? 6.0 : n <= 14 ? 5.2 : 4.5,
+      baseTickH: n <= 10 ? 1.4 : 0.35,
+      baseDot: n <= 10 ? 2.6 : 2.35,
+      baseActive: n <= 10 ? 6.4 : 5.8,
+    };
   }
 
+  // 立即隐藏右侧无框文字摘要
   function hideCaption() {
     captionTurnIdx = -1;
     if (hoverCaption) {
@@ -120,6 +126,7 @@
     }
   }
 
+  // 将无框文字摘要精准对齐到当前放大的焦点圆点右侧，并实时更新轮次号与摘要文本
   function syncCaptionToRecord(rec) {
     if (!hoverCaption || !rec || !document.body.classList.contains("is-revealed")) {
       hideCaption();
@@ -131,12 +138,8 @@
     setHostUiMode("preview");
     if (captionTurnIdx !== rec.turn.index) {
       captionTurnIdx = rec.turn.index;
-      if (hoverIdxEl) {
-        hoverIdxEl.textContent = `#${rec.turn.turnNumber}`;
-      }
-      if (hoverTextEl) {
-        hoverTextEl.textContent = rec.summary;
-      }
+      if (hoverIdxEl) hoverIdxEl.textContent = `#${rec.turn.turnNumber}`;
+      if (hoverTextEl) hoverTextEl.textContent = rec.summary;
     }
     if (hoverCaption.hidden) {
       hoverCaption.hidden = false;
@@ -153,6 +156,7 @@
     hoverCaption.style.top = `${top.toFixed(1)}px`;
   }
 
+  // 高亮当前离鼠标最近的那枚焦点圆点
   function setFocalTurn(turnIdx) {
     if (focalTurnIdx === turnIdx) return;
     focalTurnIdx = turnIdx;
@@ -161,7 +165,7 @@
     }
   }
 
-  // 无振荡 Apple Dock 光标锚定波浪求解器 + 无框悬浮摘要实时跟随
+  // 每帧计算并渲染 Apple Dock 余弦波浪放大效果（以静止坐标求解权重，同时反向补偿垂直偏移使鼠标下的圆点绝不滑脱抖动）
   function applyDockWaveFrame() {
     dockRafId = null;
     if (!railNav || nodeRecords.length === 0) return;
@@ -234,7 +238,7 @@
     railNav.style.transform = `translate3d(${slideX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
 
     let bestRec = null;
-    let bestWeight = 0.34;
+    let bestWeight = 0.3;
 
     for (let i = 0; i < n; i++) {
       const rec = nodeRecords[i];
@@ -279,7 +283,7 @@
     }
 
     setFocalTurn(bestRec ? bestRec.turn.index : -1);
-    if (revealed && bestRec && targetWave > 0.25) {
+    if (revealed && bestRec && targetWave > 0.22) {
       syncCaptionToRecord(bestRec);
     } else {
       hideCaption();
@@ -294,11 +298,13 @@
     }
   }
 
+  // 请求下一帧波浪动画（动画收敛到位后自动停止循环，保持静止时 0% CPU 消耗）
   function scheduleDockFrame() {
     if (dockRafId !== null) return;
     dockRafId = requestAnimationFrame(applyDockWaveFrame);
   }
 
+  // 根据鼠标当前垂直位置更新 Dock 波浪焦点与波峰强度（兼容放大后首尾节点向外延展的实际边界，确保首尾圆点同样完整放大）
   function updateWaveFromPointer(clientY) {
     if (!currentOutline || nodeRecords.length === 0) return;
     if (!pointerInitialized || smoothWave < 0.03) {
@@ -311,8 +317,16 @@
     const n = nodeRecords.length;
     const { baseNodeH, baseTickH } = computeRestMetrics(n);
     const restTotalH = 8 + n * baseNodeH + Math.max(0, n - 1) * baseTickH;
-    const clusterTop = Math.max(8, (stageH - restTotalH) * 0.5);
-    const clusterBottom = clusterTop + restTotalH;
+    const firstRect = nodeRecords[0].btn.getBoundingClientRect();
+    const lastRect = nodeRecords[n - 1].btn.getBoundingClientRect();
+    const clusterTop = Math.min(
+      Math.max(8, (stageH - restTotalH) * 0.5) - 24,
+      firstRect.height > 0 ? firstRect.top - 6 : Infinity
+    );
+    const clusterBottom = Math.max(
+      Math.max(8, (stageH - restTotalH) * 0.5) + restTotalH + 24,
+      lastRect.height > 0 ? lastRect.bottom + 6 : 0
+    );
     const distOutside =
       clientY < clusterTop
         ? clusterTop - clientY
@@ -320,10 +334,11 @@
           ? clientY - clusterBottom
           : 0;
 
-    targetWave = distOutside > 22 ? 0 : Math.max(0, 1 - distOutside / 24);
+    targetWave = distOutside > 26 ? 0 : Math.max(0, 1 - distOutside / 28);
     scheduleDockFrame();
   }
 
+  // 当鼠标进入左侧边缘感应区时淡入显示微缩点阵
   function revealRail(initialY) {
     if (!currentOutline || nodeRecords.length === 0) return;
     if (collapseRailTimer) {
@@ -344,6 +359,7 @@
     scheduleDockFrame();
   }
 
+  // 立即收拢波浪、隐藏无框摘要并将整个悬浮层缩回隐形感应带
   function collapseAllNow() {
     if (collapseRailTimer) {
       clearTimeout(collapseRailTimer);
@@ -358,6 +374,7 @@
     scheduleDockFrame();
   }
 
+  // 鼠标离开左边缘后延迟几十毫秒平滑收回，防止手部微颤导致闪烁
   function scheduleCollapseAll(delay = 65) {
     if (collapseRailTimer) clearTimeout(collapseRailTimer);
     collapseRailTimer = setTimeout(() => {
@@ -367,6 +384,7 @@
     }, delay);
   }
 
+  // 查找屏幕垂直坐标离鼠标最近的那枚轮次节点
   function findClosestRecord(clientY, maxDist = 20) {
     let closest = null;
     let best = Infinity;
@@ -381,6 +399,7 @@
     return closest && best <= maxDist ? closest : null;
   }
 
+  // 点击或滑动松手时，把空心靶环切到目标节点并通知扩展在右侧对话框原地滚动跳转
   function dispatchJump(outline, turn) {
     if (!outline || !turn) return;
     activeTurnIdx = turn.index;
@@ -401,6 +420,7 @@
     });
   }
 
+  // 接收后端发来的最新会话轮次列表并重建微缩点阵（新发送对话使总轮数增加时自动将靶环推进到最新一轮）
   function renderOutline(outline) {
     currentOutline = outline || null;
     const allTurns = Array.isArray(outline?.turns) ? outline.turns : [];
@@ -413,9 +433,11 @@
 
     const sKey = `${outline.harness}:${outline.sessionId}`;
     const lastTurn = allTurns[allTurns.length - 1];
-    const switchedSession = sKey !== activeSessionKey;
-    if (switchedSession || activeTurnIdx < 0 || !allTurns.some((t) => t.index === activeTurnIdx)) {
+    const totalCount = Number(outline.totalTurns) || allTurns.length;
+    const switchedOrGrew = sKey !== activeSessionKey || totalCount !== activeSessionTotalTurns;
+    if (switchedOrGrew || activeTurnIdx < 0 || !allTurns.some((t) => t.index === activeTurnIdx)) {
       activeSessionKey = sKey;
+      activeSessionTotalTurns = totalCount;
       activeTurnIdx = lastTurn.index;
     }
 
@@ -464,7 +486,6 @@
     });
     railStage.addEventListener("pointermove", (ev) => {
       if (isScrubbing) return;
-      // 摘要文字纯展示不交互：鼠标一旦移出左侧 22px 圆点列进入聊天正文区，立即收回隐形，绝不阻挡聊天框点击与选词
       if (ev.clientX > RAIL_INTERACT_MAX_X) {
         if (document.body.classList.contains("is-revealed")) {
           collapseAllNow();
@@ -551,7 +572,7 @@
     });
   }
 
-  // 拖拽文件/图片跨过 Side Chat 左边界松手在感应带上时，无缝转发挂载至当前 Side Chat 附件栏（零死区）
+  // 拖拽文件或图片跨过左边缘松手在感应带上时，直接转发挂载到当前右侧聊天附件栏
   window.addEventListener("dragover", (ev) => {
     ev.preventDefault();
   });
@@ -610,6 +631,13 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "turnOutlineState") {
       renderOutline(msg.outline || null);
+    } else if (msg.type === "turnJumpUnsupported") {
+      const total = Math.max(1, Number(msg.totalTurns) || activeSessionTotalTurns || 1);
+      activeTurnIdx = total - 1;
+      for (const rec of dotRecords) {
+        rec.el.classList.toggle("active", rec.turn.index === activeTurnIdx);
+      }
+      scheduleDockFrame();
     }
   });
 

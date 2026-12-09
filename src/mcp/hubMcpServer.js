@@ -71,6 +71,7 @@ const { ProviderRegistry } = require("../providers/registry");
 const BASE_HOME = process.env.MHH_HOME || HOME;
 const registry = new ProviderRegistry(null, { baseHome: BASE_HOME });
 
+// 解析 MCP 调用传入的目标工程规范根目录与显示项目名（未传时默认取当前工作目录）
 function _resolveProject(args = {}) {
   const raw = args.projectPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
   const root = resolveCanonicalProjectRoot(raw, BASE_HOME) || normalizePath(raw);
@@ -958,6 +959,7 @@ async function handleMcpJsonRpcRequest(msg) {
   }
 }
 
+// 启动 MCP Server 的标准输入输出事件循环（自动兼容换行分隔 JSON 与 LSP `Content-Length` 帧协议）
 function startMcpStdioLoop() {
   const MAX_FRAME_BYTES = 16 * 1024 * 1024;
   let framingMode = "newline";
@@ -1041,5 +1043,4 @@ module.exports = {
   MCP_TOOLS,
   executeMcpTool,
   handleMcpJsonRpcRequest,
-  startMcpStdioLoop,
 };

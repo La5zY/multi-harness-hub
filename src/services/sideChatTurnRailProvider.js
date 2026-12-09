@@ -1,7 +1,7 @@
 /**
- * 右侧 Side Chat 左边界移入自动悬浮对话轮次目录辅助条控制器（Antigravity · Codex · Claude Code 各挂载一枚）：
- * - 直接挂载在三家模型的右侧 Side Chat 视图容器内，通过 `themes/glass.css` + VS Code 原生 CSS Anchor Positioning 贴合于 Side Chat 左侧边界内侧；
- * - 平时保持 `12px` 完全隐形的左边界感应带（`Turn Rail Sensor`），鼠标移至 Side Chat 左边界时丝滑悬浮滑出目录胶囊（`Turn Rail Active`）与右侧轮次预览卡（`Turn Rail Preview`），移开即自动收回隐藏。
+ * 右侧 Side Chat 左边界对话轮次微缩追踪轨控制器（Antigravity · Codex · Claude Code 各挂载一枚）：
+ * - 直接挂载在三家模型的右侧 Side Chat 容器内，配合 `themes/glass.css` 隐形悬浮于聊天框左边缘；
+ * - 实时追踪该家模型当前正在打开的会话，自动推送最新轮次目录，并处理圆点点击跳转与跨边栏拖拽附件。
  */
 "use strict";
 
@@ -14,6 +14,7 @@ const {
 } = require("./workspaceBridge");
 
 class SideChatTurnRailProvider {
+  // 初始化单家模型的右侧悬浮轮次轨实例及状态缓存
   constructor({
     harnessId,
     extensionUri,
@@ -37,8 +38,10 @@ class SideChatTurnRailProvider {
     this._railUiMode = "sensor";
     this._lastTurnCount = 0;
     this._lastSig = "";
+    this._lastTargetSessionId = "";
   }
 
+  // VS Code 首次渲染该悬浮 Webview 视图时绑定 HTML、消息监听与可见性轮询
   resolveWebviewView(webviewView) {
     this._clearViewDisposables();
     this._view = webviewView;
@@ -91,6 +94,7 @@ class SideChatTurnRailProvider {
     }
   }
 
+  // 通过更新视图标题（映射至 DOM `aria-label`）让 `glass.css` 实时切换悬浮层宽度档位
   _applyViewTitle() {
     if (!this._view) return;
     const desired = resolveTurnRailTitle(this._lastTurnCount, this._railUiMode);
@@ -99,6 +103,7 @@ class SideChatTurnRailProvider {
     }
   }
 
+  // 处理前端发来的准备就绪、悬浮宽度切换、拖拽附件转发以及点击节点原地跳转消息
   async _handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
@@ -133,9 +138,15 @@ class SideChatTurnRailProvider {
         break;
       }
 
-      case "jumpToSessionTurn":
-        await this._bridge.jumpToSideChatTurn(this._registry, {
-          harness: msg.harness || this._harness,
+      case "jumpToSessionTurn": {
+        const targetHarness = msg.harness || this._harness;
+        const liveFocused =
+          targetHarness === this._harness ? this._detectLiveFocusedSession() : null;
+        const alreadyOpen = Boolean(
+          liveFocused?.sessionId && liveFocused.sessionId === msg.sessionId
+        );
+        const res = await this._bridge.jumpToSideChatTurn(this._registry, {
+          harness: targetHarness,
           sessionId: msg.sessionId,
           sessionTitle: msg.sessionTitle || "",
           projectPath: msg.projectPath || "",
@@ -143,28 +154,43 @@ class SideChatTurnRailProvider {
           turnNumber: Number(msg.turnNumber) || 1,
           totalTurns: Number(msg.totalTurns) || 1,
           prompt: msg.prompt || "",
+          alreadyOpenInSideChat: alreadyOpen,
         });
+        if (this._view?.webview && res && res.navigatedInPlace === false) {
+          this._view.webview.postMessage({
+            type: "turnJumpUnsupported",
+            sessionId: msg.sessionId,
+            totalTurns: Number(msg.totalTurns) || 1,
+          });
+        }
         break;
+      }
 
       default:
         break;
     }
   }
 
+  // 实时探测右侧当前模型面板里真正处于打开焦点态的会话（供点击跳转前即时校验，防止误在旧对话或回退会话上发步进命令）
+  _detectLiveFocusedSession(validIds = null) {
+    const effStorageDb = resolveEffectiveWorkspaceStateDb({
+      storageDbPath: this._storageDbPath,
+      globalStorageDbPath: this._globalStorageDbPath,
+    });
+    return this._registry.detectFocusedSession(this._harness, {
+      storageDbPath: effStorageDb || this._storageDbPath,
+      globalStorageDbPath: this._globalStorageDbPath,
+      validSessionIds: validIds,
+    });
+  }
+
+  // 解析当前右侧 Side Chat 面板里实际正在展示的那条对话，并在用户在右侧切对话时反向同步左栏高亮
   _resolveTargetSession(sessions) {
     const harnessSessions = (sessions || []).filter((s) => s.harness === this._harness);
     if (harnessSessions.length === 0) return null;
 
     const validIds = harnessSessions.map((s) => s.id);
-    const effStorageDb = resolveEffectiveWorkspaceStateDb({
-      storageDbPath: this._storageDbPath,
-      globalStorageDbPath: this._globalStorageDbPath,
-    });
-    const detected = this._registry.detectFocusedSession(this._harness, {
-      storageDbPath: effStorageDb || this._storageDbPath,
-      globalStorageDbPath: this._globalStorageDbPath,
-      validSessionIds: validIds,
-    });
+    const detected = this._detectLiveFocusedSession(validIds);
     const detectedHit = detected?.sessionId
       ? harnessSessions.find((s) => s.id === detected.sessionId) || null
       : null;
@@ -179,8 +205,6 @@ class SideChatTurnRailProvider {
       openHit = harnessSessions.find((s) => s.id === sid) || null;
     }
 
-    // 1) 用户刚在左侧栏/搜索框点击了该家模型的某条对话（或点击时间晚于 Side Chat 本地记录的切换时间）：优先使用该点击会话；
-    // 2) 用户直接在右侧 Side Chat 内部切换了对话（即使左侧栏被 Cmd+B 折叠隐藏）：实时跟随 detectFocusedSession，并反向同步左栏高亮。
     if (
       openHit &&
       (!detectedHit ||
@@ -215,6 +239,7 @@ class SideChatTurnRailProvider {
     );
   }
 
+  // 重新提取当前焦点会话的轮次大纲；仅当轮次数量或最新提问/回复内容发生变化时才向前端发消息
   refresh(force = false) {
     if (!this._view || (!this._view.visible && !force)) return;
     try {
@@ -229,11 +254,19 @@ class SideChatTurnRailProvider {
 
       const snap = this._registry.loadAll(cfg);
       const target = this._resolveTargetSession(snap.sessions);
-      const outline = target ? extractSessionTurnOutline(target, { maxTurns: 48 }) : null;
+      const nextSid = target?.id || "";
+      if (nextSid !== this._lastTargetSessionId) {
+        this._lastTargetSessionId = nextSid;
+        this._bridge.invalidateTurnCursor?.(this._harness);
+      }
+
+      const outline = target ? extractSessionTurnOutline(target, { maxTurns: 240 }) : null;
       const count = outline?.turns?.length || 0;
-      const lastRespLen = count > 0 ? (outline.turns[count - 1]?.response?.length || 0) : 0;
+      const lastTurn = count > 0 ? outline.turns[count - 1] : null;
+      const lastPromptLen = lastTurn?.prompt?.length || 0;
+      const lastRespLen = lastTurn?.response?.length || 0;
       const sig = outline
-        ? `${outline.harness}:${outline.sessionId}:${outline.totalTurns}:${count}:${lastRespLen}`
+        ? `${outline.harness}:${outline.sessionId}:${outline.totalTurns}:${count}:${lastPromptLen}:${lastRespLen}`
         : "empty";
 
       this._lastTurnCount = count;
@@ -248,6 +281,7 @@ class SideChatTurnRailProvider {
     } catch {}
   }
 
+  // 面板可见期间以 1.1s 轻量轮询焦点会话与新轮次变化（底层有 stat 缓存，无变更零磁盘读取）
   _startPolling() {
     if (this._pollTimer) return;
     this._pollTimer = setInterval(() => {
@@ -255,6 +289,7 @@ class SideChatTurnRailProvider {
     }, 1100);
   }
 
+  // 面板隐藏或销毁时立刻停止轮询定时器
   _stopPolling() {
     if (this._pollTimer) {
       clearInterval(this._pollTimer);
@@ -262,6 +297,7 @@ class SideChatTurnRailProvider {
     }
   }
 
+  // 清理当前 Webview 实例绑定的事件订阅
   _clearViewDisposables() {
     for (const d of this._disposables) {
       try {
@@ -271,10 +307,11 @@ class SideChatTurnRailProvider {
     this._disposables = [];
   }
 
+  // 扩展卸载时彻底释放定时器与所有监听器
   dispose() {
     this._stopPolling();
     this._clearViewDisposables();
   }
 }
 
-module.exports = { SideChatTurnRailProvider, resolveTurnRailTitle };
+module.exports = { SideChatTurnRailProvider };
