@@ -4999,6 +4999,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
     assert.equal(resolveTurnRailTitle(5, "sensor"), "Side Turn Rail Sensor");
     assert.equal(resolveTurnRailTitle(5, "rail"), "Side Turn Rail Active");
+    assert.equal(resolveTurnRailTitle(5, "preview"), "Side Turn Rail Preview");
 
     const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
     const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
@@ -5013,13 +5014,17 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     );
     assert.ok(
       turnRailTpl.includes('id="turnRailNav"') &&
+        turnRailTpl.includes('id="turnHoverCaption"') &&
         !turnRailTpl.includes("turnRailPopover") &&
         !turnRailCss.includes("turn-dir-popover") &&
+        turnRailCss.includes(".turn-hover-caption") &&
+        turnRailCss.includes("paint-order: stroke fill;") &&
+        turnRailCss.includes("pointer-events: none !important;") &&
         !turnRailJs.includes("Peek ↗") &&
         !turnRailJs.includes("peekSnapshot") &&
         !bridgeJs.includes("sidechat-turn-snapshot.md") &&
         !hudJs.includes("peekSnapshot"),
-      "Turn Rail & Jump bridge must contain ZERO popover card, ZERO Peek button, and ZERO center-pane snapshot opening"
+      "Turn Rail must render a borderless/boxless floating hover summary caption (zero popover box, zero Peek button, zero center-pane snapshot)"
     );
     assert.ok(
       turnRailCss.includes("background: transparent !important;") &&

@@ -1,6 +1,6 @@
 /**
- * 右侧 Side Chat（Antigravity · Codex · Claude Code）左侧内边距移入自动显隐对话轮次微缩追踪轨 HTML 模板。
- * 无任何遮挡聊天的悬浮预览卡与 Peek 按钮；平时隐形，鼠标移入左边缘浮现微缩 Apple Dock 波浪点阵，点击圆点直接原地跳转。
+ * 右侧 Side Chat（Antigravity · Codex · Claude Code）左侧内边距微缩对话轮次追踪轨 HTML 模板。
+ * 平时完全隐形；鼠标滑过节点时呈现 Apple Dock 波浪放大与无框悬浮文字摘要（零背景卡片框、零 Peek 按钮），点击圆点原地跳转。
  */
 "use strict";
 
@@ -25,6 +25,11 @@ function buildTurnRailHtml(webview, extensionUri, harnessId) {
 <body data-harness="${safeHarness}">
   <div class="rail-stage" id="railStage">
     <nav class="turn-dir-rail" id="turnRailNav" hidden aria-label="Conversation Turn Rail"></nav>
+    <div class="turn-hover-caption" id="turnHoverCaption" hidden aria-hidden="true">
+      <span class="thc-leader"></span>
+      <span class="thc-idx" id="turnHoverIdx"></span>
+      <span class="thc-text" id="turnHoverText"></span>
+    </div>
   </div>
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>

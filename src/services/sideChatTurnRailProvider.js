@@ -108,7 +108,8 @@ class SideChatTurnRailProvider {
         break;
 
       case "setRailUiState": {
-        this._railUiMode = msg.mode === "rail" ? "rail" : "sensor";
+        const m = msg.mode === "preview" ? "preview" : msg.mode === "rail" ? "rail" : "sensor";
+        this._railUiMode = m;
         this._applyViewTitle();
         break;
       }

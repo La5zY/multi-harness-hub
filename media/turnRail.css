@@ -1,8 +1,7 @@
 /**
- * 右侧 Side Chat 左侧内边距微缩对话轮次追踪轨样式（Codex 极简裸点 × Apple macOS Dock 磁吸波浪缩放）：
- * - 零背景框、零悬浮卡片、零 Peek 弹窗（绝不遮挡半个聊天文字）；
- * - 远离鼠标处聚拢为 2.4px 精致微缩点阵（总高始终控制在 ~50..115px 的短巧悬浮簇，绝非通顶死板长条）；
- * - 靠近鼠标处按余弦钟形波平滑放大圆点、渐显细竖连接线并微向右弧形浮起，点击圆点直接跳转对应轮次。
+ * 右侧 Side Chat 左侧内边距微缩对话轮次追踪轨样式（Codex 极简裸点 × Apple Dock 波浪缩放 × 无框悬浮文字摘要）：
+ * - 零背景框、零边框、零阴影卡片：节点右侧仅通过一条 9px 渐变细导引线衔接着纯粹悬浮于半空的单行文字摘要；
+ * - 采用 `paint-order: stroke fill` 外轮廓字形光晕技术，在无任何矩形底框的前提下依然在底层聊天文字上方保持刀锋级清晰度。
  */
 html,
 body {
@@ -28,7 +27,8 @@ body {
   background: transparent !important;
 }
 
-.turn-dir-rail[hidden] {
+.turn-dir-rail[hidden],
+.turn-hover-caption[hidden] {
   display: none !important;
 }
 
@@ -134,4 +134,91 @@ body.is-revealed .turn-dir-rail {
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .tdr-tick {
   background: rgba(84, 100, 134, 0.44);
+}
+
+/* 无框悬浮节点摘要（零边框、零背景胶囊、纯文字光晕描边悬浮） */
+.turn-hover-caption {
+  position: fixed;
+  left: 17px;
+  top: 0;
+  max-width: min(238px, calc(100vw - 24px));
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 0;
+  margin: 0;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  pointer-events: none !important;
+  z-index: 30;
+  opacity: 0;
+  transform: translate3d(-4px, 0, 0);
+  will-change: top, opacity, transform;
+  transition:
+    opacity 115ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 125ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.turn-hover-caption.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.thc-leader {
+  width: 9px;
+  height: 1px;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, rgba(226, 234, 248, 0.72) 0%, rgba(226, 234, 248, 0.12) 100%);
+}
+
+.thc-idx {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 9.6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: rgba(178, 192, 218, 0.88);
+  paint-order: stroke fill;
+  -webkit-text-stroke: 3.4px rgba(19, 22, 28, 0.94);
+  text-shadow:
+    0 1px 5px rgba(12, 14, 19, 0.95),
+    0 0 12px rgba(14, 17, 23, 0.86);
+}
+
+.thc-text {
+  font-size: 11.2px;
+  font-weight: 520;
+  line-height: 1.35;
+  letter-spacing: 0.005em;
+  color: #f3f6fd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 3.6px rgba(19, 22, 28, 0.95);
+  text-shadow:
+    0 1px 6px rgba(12, 14, 19, 0.96),
+    0 0 14px rgba(14, 17, 23, 0.88);
+}
+
+:is(body.vscode-light, body.vscode-high-contrast-light) .thc-leader {
+  background: linear-gradient(90deg, rgba(42, 68, 168, 0.62) 0%, rgba(42, 68, 168, 0.1) 100%);
+}
+
+:is(body.vscode-light, body.vscode-high-contrast-light) .thc-idx {
+  color: rgba(68, 86, 126, 0.88);
+  -webkit-text-stroke: 3.4px rgba(242, 246, 253, 0.96);
+  text-shadow:
+    0 1px 5px rgba(238, 243, 252, 0.98),
+    0 0 12px rgba(236, 242, 252, 0.92);
+}
+
+:is(body.vscode-light, body.vscode-high-contrast-light) .thc-text {
+  color: #162238;
+  -webkit-text-stroke: 3.6px rgba(242, 246, 253, 0.97);
+  text-shadow:
+    0 1px 6px rgba(238, 243, 252, 0.98),
+    0 0 14px rgba(236, 242, 252, 0.92);
 }

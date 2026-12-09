@@ -1,8 +1,7 @@
 /**
- * 右侧 Side Chat 左边界微缩对话轮次追踪轨交互脚本（Codex 极简裸点 × Apple macOS Dock 磁吸波浪缩放）：
- * - 零悬浮预览卡、零 Peek 按钮、零中央面板打扰：点击或按住滑动松手直接跳转对应对话轮次；
- * - 智能精简采样（最多 22 枚微缩锚点：保留早期里程碑与最近连续轮次），无论 10 轮还是 144 轮长会话，静止总高始终控制在 ~50..110px 短簇；
- * - 远离鼠标处缩小至 2.4px 密集聚拢，靠近鼠标处以光标锚定余弦波平滑放大至 7.6px（当前轮次靶环 10.4px）、舒展细竖线并微向右弧形浮起。
+ * 右侧 Side Chat 左边界微缩对话轮次追踪轨交互脚本（Codex 极简裸点 × Apple macOS Dock 磁吸波浪缩放 × 无框悬浮文字摘要）：
+ * - 鼠标悬停节点时，在放大焦点圆点右侧以一条 9px 细导引线浮现无框单行文字摘要（零背景卡片框、零 Peek 按钮、零点击拦截）；
+ * - 智能精简采样（最多 22 枚微缩锚点），静止总高始终控制在 ~50..106px 短簇，点击或按住滑动松手直接原地跳转对应对话轮次。
  */
 (function () {
   "use strict";
@@ -11,6 +10,9 @@
 
   const railStage = document.getElementById("railStage");
   const railNav = document.getElementById("turnRailNav");
+  const hoverCaption = document.getElementById("turnHoverCaption");
+  const hoverIdxEl = document.getElementById("turnHoverIdx");
+  const hoverTextEl = document.getElementById("turnHoverText");
 
   const MAX_VISIBLE_NODES = 22;
   const WAVE_RADIUS_PX = 52;
@@ -19,17 +21,19 @@
   const PEAK_DOT_PX = 7.6;
   const PEAK_ACTIVE_PX = 10.4;
   const PEAK_SHIFT_X = 2.4;
+  const RAIL_INTERACT_MAX_X = 22;
 
   let currentOutline = null;
   let activeTurnIdx = -1;
   let activeSessionKey = "";
   let focalTurnIdx = -1;
+  let captionTurnIdx = -1;
   let collapseRailTimer = null;
   let isScrubbing = false;
   let scrubPointerDown = null; // { pointerId, startY }
-  let hostMode = "sensor"; // "sensor" | "rail"
+  let hostMode = "sensor"; // "sensor" | "rail" | "preview"
 
-  let nodeRecords = []; // [{ btn, dot, tickAfter, turn }]
+  let nodeRecords = []; // [{ btn, dot, tickAfter, turn, summary }]
   let targetPointerY = 0;
   let smoothPointerY = 0;
   let targetWave = 0;
@@ -43,13 +47,27 @@
     vscode.postMessage({ type: "setRailUiState", mode: nextMode });
   }
 
-  // 超长会话（如 100+ 轮）智能收敛为最多 22 枚紧凑微缩点：前 6 枚均匀覆盖早期关键阶段，后 16 枚 1:1 对应最近连续轮次，且确保当前选中轮次始终在列
+  // 提取干净精炼的单行无框摘要（剔除 Markdown 符号、代码块、路径噪音）
+  function summarizeTurnPrompt(raw) {
+    let s = String(raw || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[[^\]]*]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)]\([^)]*\)/g, "$1")
+      .replace(/^[\s>#*\-+0-9.)]+/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!s) return "Conversation turn";
+    return s.length > 34 ? s.slice(0, 34).trimEnd() + "…" : s;
+  }
+
+  // 超长会话（如 100+ 轮）智能收敛为最多 22 枚紧凑微缩点：前 7 枚均匀覆盖早期关键阶段，后 15 枚 1:1 对应最近连续轮次
   function sampleCompactTurns(turns, activeIdx) {
     if (!Array.isArray(turns) || turns.length <= MAX_VISIBLE_NODES) {
       return turns || [];
     }
     const recentCount = 15;
-    const headBudget = MAX_VISIBLE_NODES - recentCount; // 7
+    const headBudget = MAX_VISIBLE_NODES - recentCount;
     const earlyPool = turns.slice(0, turns.length - recentCount);
     const tailTurns = turns.slice(turns.length - recentCount);
     const picked = [];
@@ -87,12 +105,52 @@
 
   function computeRestMetrics(nodeCount) {
     const n = Math.max(1, nodeCount);
-    // 无论会话多长，静止点阵高度严格收敛在 ~45..106px 的精致短簇，绝不拉成通顶长条
     const baseNodeH = n <= 8 ? 6.0 : n <= 14 ? 5.2 : 4.5;
     const baseTickH = n <= 10 ? 1.4 : 0.35;
     const baseDot = n <= 10 ? 2.6 : 2.35;
     const baseActive = n <= 10 ? 6.4 : 5.8;
     return { baseNodeH, baseTickH, baseDot, baseActive };
+  }
+
+  function hideCaption() {
+    captionTurnIdx = -1;
+    if (hoverCaption) {
+      hoverCaption.classList.remove("is-visible");
+      hoverCaption.hidden = true;
+    }
+  }
+
+  function syncCaptionToRecord(rec) {
+    if (!hoverCaption || !rec || !document.body.classList.contains("is-revealed")) {
+      hideCaption();
+      if (document.body.classList.contains("is-revealed")) {
+        setHostUiMode("rail");
+      }
+      return;
+    }
+    setHostUiMode("preview");
+    if (captionTurnIdx !== rec.turn.index) {
+      captionTurnIdx = rec.turn.index;
+      if (hoverIdxEl) {
+        hoverIdxEl.textContent = `#${rec.turn.turnNumber}`;
+      }
+      if (hoverTextEl) {
+        hoverTextEl.textContent = rec.summary;
+      }
+    }
+    if (hoverCaption.hidden) {
+      hoverCaption.hidden = false;
+      requestAnimationFrame(() => {
+        if (!hoverCaption.hidden) hoverCaption.classList.add("is-visible");
+      });
+    } else {
+      hoverCaption.classList.add("is-visible");
+    }
+    const r = rec.btn.getBoundingClientRect();
+    const capH = hoverCaption.offsetHeight || 18;
+    const maxTop = Math.max(4, window.innerHeight - capH - 4);
+    const top = Math.max(4, Math.min(r.top + r.height * 0.5 - capH * 0.5, maxTop));
+    hoverCaption.style.top = `${top.toFixed(1)}px`;
   }
 
   function setFocalTurn(turnIdx) {
@@ -103,8 +161,7 @@
     }
   }
 
-  // 无振荡 Apple Dock 光标锚定波浪求解器：
-  // 以静止坐标计算余弦钟形放大权重 w_i ∈ [0, 1]，并通过加权偏移锁住鼠标正下方圆点不漂移
+  // 无振荡 Apple Dock 光标锚定波浪求解器 + 无框悬浮摘要实时跟随
   function applyDockWaveFrame() {
     dockRafId = null;
     if (!railNav || nodeRecords.length === 0) return;
@@ -145,7 +202,6 @@
       expTotalH += nodeHeights[i];
       if (i < n - 1) {
         const tw = 0.5 * (weights[i] + weights[i + 1]);
-        // 细竖线仅在靠近鼠标的 Dock 放大波峰内柔和舒展浮现，远离鼠标处收拢为纯微缩点阵
         const th = baseTickH + (PEAK_TICK_H - baseTickH) * Math.pow(tw, 1.15);
         tickHeights[i] = th;
         expTotalH += th;
@@ -177,18 +233,17 @@
     const slideX = revealed ? (1 - Math.min(1, 0.72 + smoothWave * 0.5)) * -3 : -3;
     railNav.style.transform = `translate3d(${slideX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
 
-    let bestIdx = -1;
-    let bestWeight = 0.22;
+    let bestRec = null;
+    let bestWeight = 0.34;
 
     for (let i = 0; i < n; i++) {
       const rec = nodeRecords[i];
       const w = weights[i];
       if (w > bestWeight) {
         bestWeight = w;
-        bestIdx = rec.turn.index;
+        bestRec = rec;
       }
 
-      // 两端边缘微缩渐隐（Apple Watch Digital Crown 视觉收尾），鼠标滑到两端时依然 100% 完整放大
       let edgeScale = 1;
       if (n >= 12 && w < 0.5) {
         const edgeDist = Math.min(i, n - 1 - i);
@@ -223,7 +278,13 @@
       }
     }
 
-    setFocalTurn(bestIdx);
+    setFocalTurn(bestRec ? bestRec.turn.index : -1);
+    if (revealed && bestRec && targetWave > 0.25) {
+      syncCaptionToRecord(bestRec);
+    } else {
+      hideCaption();
+      if (revealed) setHostUiMode("rail");
+    }
 
     if (
       Math.abs(targetPointerY - smoothPointerY) >= 0.08 ||
@@ -259,7 +320,7 @@
           ? clientY - clusterBottom
           : 0;
 
-    targetWave = distOutside > WAVE_RADIUS_PX ? 0 : Math.max(0, 1 - distOutside / WAVE_RADIUS_PX);
+    targetWave = distOutside > 22 ? 0 : Math.max(0, 1 - distOutside / 24);
     scheduleDockFrame();
   }
 
@@ -277,7 +338,9 @@
       }
       targetPointerY = initialY;
     }
-    setHostUiMode("rail");
+    if (hostMode === "sensor") {
+      setHostUiMode("rail");
+    }
     scheduleDockFrame();
   }
 
@@ -287,6 +350,7 @@
       collapseRailTimer = null;
     }
     setFocalTurn(-1);
+    hideCaption();
     targetWave = 0;
     pointerInitialized = false;
     document.body.classList.remove("is-revealed");
@@ -294,7 +358,7 @@
     scheduleDockFrame();
   }
 
-  function scheduleCollapseAll(delay = 75) {
+  function scheduleCollapseAll(delay = 65) {
     if (collapseRailTimer) clearTimeout(collapseRailTimer);
     collapseRailTimer = setTimeout(() => {
       collapseRailTimer = null;
@@ -361,11 +425,12 @@
     nodeRecords = [];
 
     displayTurns.forEach((turn, i) => {
+      const summary = summarizeTurnPrompt(turn.prompt);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "tdr-node" + (turn.index === activeTurnIdx ? " is-active" : "");
       btn.dataset.turnIdx = String(turn.index);
-      btn.setAttribute("aria-label", `Turn #${turn.turnNumber}`);
+      btn.setAttribute("aria-label", `Turn #${turn.turnNumber}: ${summary}`);
 
       const dot = document.createElement("span");
       dot.className = "tdr-dot";
@@ -384,7 +449,7 @@
         tickAfter.setAttribute("aria-hidden", "true");
         railNav.appendChild(tickAfter);
       }
-      nodeRecords.push({ btn, dot, tickAfter, turn });
+      nodeRecords.push({ btn, dot, tickAfter, turn, summary });
     });
 
     applyDockWaveFrame();
@@ -392,22 +457,39 @@
 
   if (railStage) {
     railStage.addEventListener("pointerenter", (ev) => {
-      revealRail(ev.clientY);
-      updateWaveFromPointer(ev.clientY);
-    });
-    railStage.addEventListener("pointermove", (ev) => {
-      if (isScrubbing) return;
-      if (document.body.classList.contains("is-revealed")) {
+      if (ev.clientX <= RAIL_INTERACT_MAX_X) {
+        revealRail(ev.clientY);
         updateWaveFromPointer(ev.clientY);
       }
     });
+    railStage.addEventListener("pointermove", (ev) => {
+      if (isScrubbing) return;
+      // 摘要文字纯展示不交互：鼠标一旦移出左侧 22px 圆点列进入聊天正文区，立即收回隐形，绝不阻挡聊天框点击与选词
+      if (ev.clientX > RAIL_INTERACT_MAX_X) {
+        if (document.body.classList.contains("is-revealed")) {
+          collapseAllNow();
+        }
+        return;
+      }
+      if (!document.body.classList.contains("is-revealed")) {
+        revealRail(ev.clientY);
+      }
+      updateWaveFromPointer(ev.clientY);
+    });
     railStage.addEventListener("pointerleave", () => {
       if (!isScrubbing) {
-        scheduleCollapseAll(70);
+        scheduleCollapseAll(60);
+      }
+    });
+    railStage.addEventListener("pointerdown", (ev) => {
+      if (ev.clientX > RAIL_INTERACT_MAX_X) {
+        collapseAllNow();
       }
     });
     railStage.addEventListener("click", (ev) => {
-      if (!currentOutline || ev.target?.closest?.(".tdr-node")) return;
+      if (!currentOutline || ev.clientX > RAIL_INTERACT_MAX_X || ev.target?.closest?.(".tdr-node")) {
+        return;
+      }
       const hit = findClosestRecord(ev.clientY, 18);
       if (hit) {
         dispatchJump(currentOutline, hit.turn);
@@ -442,6 +524,7 @@
         for (const rec of nodeRecords) {
           rec.btn.classList.toggle("is-active", rec === closestRec);
         }
+        syncCaptionToRecord(closestRec);
       }
     });
     const finishScrub = (ev) => {
@@ -456,6 +539,9 @@
       if (currentOutline) {
         const hit = nodeRecords.find((r) => r.turn.index === activeTurnIdx);
         if (hit) dispatchJump(currentOutline, hit.turn);
+      }
+      if (ev.clientX > RAIL_INTERACT_MAX_X) {
+        collapseAllNow();
       }
     };
     railNav.addEventListener("pointerup", finishScrub);
