@@ -2032,7 +2032,6 @@ class WorkspaceBridge {
 module.exports = {
   WorkspaceBridge,
   readHubConfig,
-  createPersistentSessionCoordinator,
   resolveEffectiveWorkspaceStateDb,
   detectActiveSideChatHarness,
 };

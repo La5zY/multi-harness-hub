@@ -15,7 +15,6 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const readline = require("node:readline");
 const { execFileSync } = require("node:child_process");
 
 const { findBinary } = require("../src/core/process");
@@ -336,17 +335,6 @@ function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWri
   }
 
   return report;
-}
-
-// 在终端向用户发起交互式 `[y/N]` 确认提问
-function askYesNo(question) {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (ans) => {
-      rl.close();
-      resolve(/^y(?:es)?$/i.test(String(ans || "").trim()));
-    });
-  });
 }
 
 // 打印一键部署工具的参数说明与常见用法示例

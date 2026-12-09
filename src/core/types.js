@@ -939,90 +939,6 @@ function summarizeTokenTelemetry(sessions = [], nowMs = Date.now()) {
   };
 }
 
-// 查找本地代码目录已被删除、只剩数据库空记录的失效项目与会话（自动跳过改名目录、Worktree 归属主仓仍存活的会话及运行中会话）
-function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome = HOME } = {}) {
-  const { applyPathRemaps } = require("./fileTreeSync");
-  const { lookupWorktreePlacement } = require("./git");
-  const isTempDir = (p) =>
-    !p || p === "/tmp" || p === "/private/tmp" || p.startsWith("/tmp/") || p.startsWith("/private/tmp/");
-
-  const resolveRemappedPath = (rawPath) =>
-    applyPathRemaps(rawPath, baseHome) || normalizePath(rawPath);
-
-  const hasSurvivingPlacementParent = (norm) => {
-    const mainRepo = lookupWorktreePlacement(norm, baseHome);
-    return Boolean(mainRepo && fs.existsSync(resolveRemappedPath(mainRepo)));
-  };
-
-  const orphanedProjects = [];
-  const orphanedProjIds = new Set();
-
-  for (const p of Array.isArray(projects) ? projects : []) {
-    if (!p || p.isVirtual) continue;
-    const projSessions = Array.isArray(p.sessions) ? p.sessions : [];
-    if (projSessions.some((s) => s?.activityState === "running" || s?.activityState === "needs_you")) {
-      continue;
-    }
-    const unifiedLivePath = p.path ? resolveRemappedPath(p.path) : "";
-    if (unifiedLivePath && fs.existsSync(unifiedLivePath)) {
-      continue;
-    }
-    // 兼容按 Project 聚合后的 `backingProjects` 底层记录列表与原始单厂商项目对象
-    // Support both unified projects (`backingProjects`) and raw single-vendor project descriptors
-    const backingList = Array.isArray(p.backingProjects) && p.backingProjects.length > 0 ? p.backingProjects : [p];
-    for (const bp of backingList) {
-      // `ws:*` 是按会话路径动态聚合的临时视图桶，无独立项目元数据，交由下方 orphanedSessions 逐条清理
-      // Skip synthetic `ws:*` buckets so their underlying sessions are cleaned directly via deleteSession
-      if (String(bp.rawId || "").startsWith("ws:")) continue;
-      const norm = resolveRemappedPath(bp.path || p.path);
-      if (!norm || isTempDir(norm)) continue;
-      if (norm.includes("/.codex/.chatgpt-projects/") || norm.includes("\\.codex\\.chatgpt-projects\\")) {
-        continue;
-      }
-      if (!fs.existsSync(norm) && !hasSurvivingPlacementParent(norm)) {
-        orphanedProjIds.add(p.id);
-        if (bp.id) orphanedProjIds.add(bp.id);
-        const bpSessions = projSessions.filter((s) => {
-          if (bp.harness && s.harness !== bp.harness) return false;
-          const sNorm = resolveRemappedPath(s.projectPath || bp.path || p.path);
-          return !sNorm || (!fs.existsSync(sNorm) && !hasSurvivingPlacementParent(sNorm));
-        });
-        orphanedProjects.push({
-          id: bp.id || p.id,
-          rawId: bp.rawId,
-          harness: bp.harness,
-          name: bp.name || p.name,
-          path: norm,
-          sessionCount: bpSessions.length,
-          sessions: bpSessions.map((s) => ({ id: s.id, filePath: s.filePath || "" })),
-        });
-      }
-    }
-  }
-
-  const orphanedSessions = [];
-  for (const s of Array.isArray(sessions) ? sessions : []) {
-    if (!s || s.activityState === "running" || s.activityState === "needs_you") continue;
-    if (orphanedProjIds.has(s.projectId)) continue;
-    const norm = resolveRemappedPath(s.projectPath);
-    if (!norm || isTempDir(norm)) continue;
-    if (norm.includes("/.codex/.chatgpt-projects/") || norm.includes("\\.codex\\.chatgpt-projects\\")) {
-      continue;
-    }
-    if (!fs.existsSync(norm) && !hasSurvivingPlacementParent(norm)) {
-      orphanedSessions.push({
-        id: s.id,
-        harness: s.harness,
-        title: s.title,
-        projectPath: norm,
-        filePath: s.filePath || "",
-      });
-    }
-  }
-
-  return { orphanedProjects, orphanedSessions };
-}
-
 // 通用 HTML 转义工具（供 Studio 导出、守护进程看板与 Webview 模板共用，消除多处重复定义）
 // Shared HTML entity escaper across Studio exports, Live Room dashboard, and UI templates
 function escapeHtml(raw) {
@@ -1147,7 +1063,6 @@ module.exports = {
   createPersistentSessionCoordinator,
   isPaperDocumentPath,
   summarizeTokenTelemetry,
-  findOrphanedRecords,
   escapeHtml,
   isPidAlive,
   toIdAllowSet,

@@ -21,7 +21,7 @@ const {
 } = require("./types");
 const { StatCache, statToken, readFileTailUtf8, readFileHeadTailUtf8 } = require("./cache");
 const { querySqliteRows } = require("./sqlite");
-const { getRepoGitSnapshot, getProjectGitRadar } = require("./git");
+const { getRepoGitSnapshot, getProjectGitRadar, resolveProjectBucketDir } = require("./git");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
 
@@ -903,8 +903,7 @@ function discoverMemoryNodes(workspacePath, visibleSessions = [], baseHome = HOM
   // 0. Surface the Project-First Shared Memory Hub (`SHARED_MEMORY.md`) first when present
   if (workspacePath) {
     try {
-      const { resolveProjectMemoryPaths } = require("./projectMemory");
-      const pm = resolveProjectMemoryPaths(workspacePath, "", baseHome);
+      const pm = resolveProjectBucketDir(workspacePath, "", baseHome);
       if (fs.existsSync(pm.memoryFile)) {
         addMem({
           id: "mem:project-shared",

@@ -9,64 +9,16 @@
  */
 "use strict";
 
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, normalizePath, cleanTitle, projectNameFromPath, escapeHtml } = require("./types");
+const { HOME, normalizePath, cleanTitle, escapeHtml } = require("./types");
 const { readFileHeadTailUtf8 } = require("./cache");
-const { resolveMainGitRepoRoot, collectGitDiff } = require("./git");
+const {
+  resolveCanonicalProjectRoot,
+  resolveProjectBucketDir,
+  collectGitDiff,
+} = require("./git");
 const { extractEntrySummary } = require("./fileTreeSync");
-
-// 解析项目根路径：若用户在 `project-topology.json` 中把某个子目录设为了独立项目，优先使用该子目录，避免被外层父级 `.git` 合并
-function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
-  const norm = normalizePath(projectPath);
-  if (!norm) return "";
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const cmpNorm = (isCI ? norm.toLowerCase() : norm).replace(/[\\/]+$/, "");
-  const topoPath = path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
-  if (fs.existsSync(topoPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(topoPath, "utf8"));
-      const customs = parsed?.customProjects && typeof parsed.customProjects === "object"
-        ? Object.values(parsed.customProjects)
-        : [];
-      let bestMatch = "";
-      for (const entry of customs) {
-        const cp = normalizePath(entry?.path || "");
-        if (!cp) continue;
-        const cmpCustom = (isCI ? cp.toLowerCase() : cp).replace(/[\\/]+$/, "");
-        if (cmpNorm === cmpCustom || cmpNorm.startsWith(cmpCustom + path.sep)) {
-          if (cp.length > bestMatch.length) bestMatch = cp;
-        }
-      }
-      if (bestMatch) return bestMatch;
-    } catch {}
-  }
-  return resolveMainGitRepoRoot(norm, baseHome) || norm;
-}
-
-// 为指定项目计算确定性的共享记忆、协同台账、Studio 制品与任务看板目录路径
-function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = HOME) {
-  const canonicalRoot = resolveCanonicalProjectRoot(projectPath, baseHome);
-  const rawKey = canonicalRoot || `virtual:${String(projectName || "workspace").trim().toLowerCase()}`;
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const hashInput = isCI ? rawKey.toLowerCase() : rawKey;
-  const hash = crypto.createHash("sha1").update(hashInput).digest("hex").slice(0, 8);
-  const readableSlug =
-    (projectNameFromPath(canonicalRoot) || projectName || "project")
-      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 36) || "project";
-  const dir = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory", `${readableSlug}-${hash}`);
-  return {
-    canonicalRoot,
-    dir,
-    memoryFile: path.join(dir, "SHARED_MEMORY.md"),
-    ledgerFile: path.join(dir, "ledger.json"),
-    studioDir: path.join(dir, "studio"),
-    tasksFile: path.join(dir, "tasks.json"),
-  };
-}
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
 function _makeId(prefix) {

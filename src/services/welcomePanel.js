@@ -19,8 +19,12 @@ const {
   updateProjectTaskStatus,
 } = require("../core/studioArtifacts");
 const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
-const { readHubConfig, createPersistentSessionCoordinator } = require("./workspaceBridge");
-const { DEEP_READ_SESSION_TITLE, projectNameFromPath } = require("../core/types");
+const { readHubConfig } = require("./workspaceBridge");
+const {
+  DEEP_READ_SESSION_TITLE,
+  createPersistentSessionCoordinator,
+  projectNameFromPath,
+} = require("../core/types");
 
 class WelcomePanelController {
   // 初始化中央工作台控制器：连接情报源服务、精读会话协调器与多模型实时看板状态

@@ -11,8 +11,8 @@ const { listDirectoryEntries, statToken, createBoundedCoalescer } = require("../
 const { buildWebviewHtml } = require("../ui/webviewTemplate");
 const {
   CODE_REVIEW_SESSION_TITLE,
+  createPersistentSessionCoordinator,
   summarizeTokenTelemetry,
-  findOrphanedRecords,
 } = require("../core/types");
 const {
   findGitRoot,
@@ -20,6 +20,7 @@ const {
   enrichDirEntriesWithGit,
   collectGitDiff,
   invalidateGitCache,
+  findOrphanedRecords,
 } = require("../core/git");
 const {
   invalidateRelocationScanCache,
@@ -35,7 +36,6 @@ const {
 } = require("../core/fileTreeSync");
 const {
   readHubConfig,
-  createPersistentSessionCoordinator,
   resolveEffectiveWorkspaceStateDb,
 } = require("./workspaceBridge");
 

@@ -26,7 +26,6 @@ const {
   createPersistentSessionCoordinator,
   isPaperDocumentPath,
   summarizeTokenTelemetry,
-  findOrphanedRecords,
 } = require("../src/core/types");
 const {
   StatCache,
@@ -46,6 +45,7 @@ const {
   readGitFileAtRef,
   collectGitDiff,
   sanitizeBranchSlug,
+  findOrphanedRecords,
   parseOrcaSharedPaths,
   createIsolatedWorktree,
   invalidateGitCache,
@@ -5454,6 +5454,53 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     const declaredCmds = new Set((pkg.contributes?.commands || []).map((c) => c.command));
     assert.ok(declaredCmds.has("harnessHub.enableLiquidGlass"));
     assert.ok(declaredCmds.has("harnessHub.openTurnDirectory"));
+
+    // 6) Strict Module Architecture Guard: 0 circular dependencies & 0 upward layer violations across all JS modules
+    const allJsModules = [];
+    for (const dirName of ["src", "media", "scripts"]) {
+      const walk = (d) => {
+        for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+          const full = path.join(d, ent.name);
+          if (ent.isDirectory()) walk(full);
+          else if (ent.name.endsWith(".js")) allJsModules.push(path.relative(rootDir, full).replace(/\\/g, "/"));
+        }
+      };
+      walk(path.join(rootDir, dirName));
+    }
+    const depGraph = new Map();
+    for (const relFp of allJsModules) {
+      const txt = fs.readFileSync(path.join(rootDir, relFp), "utf8");
+      const edges = [];
+      for (const m of txt.matchAll(/require\(["'](\.[^"']+)["']\)/g)) {
+        let tgt = path.posix.normalize(path.posix.join(path.posix.dirname(relFp), m[1]));
+        if (!tgt.endsWith(".js")) tgt += ".js";
+        edges.push(tgt);
+        if (relFp.startsWith("src/core/")) {
+          assert.ok(tgt.startsWith("src/core/"), `Core module ${relFp} must not import higher layer ${tgt}`);
+        }
+        if (relFp.startsWith("src/providers/")) {
+          assert.ok(
+            !tgt.startsWith("src/services/") && tgt !== "src/extension.js",
+            `Provider ${relFp} must not import service/extension ${tgt}`
+          );
+        }
+      }
+      depGraph.set(relFp, edges);
+    }
+    const visitedNodes = new Set();
+    const activeStack = new Set();
+    const visitDag = (u) => {
+      visitedNodes.add(u);
+      activeStack.add(u);
+      for (const v of depGraph.get(u) || []) {
+        assert.ok(!activeStack.has(v), `Circular require detected: ${u} -> ${v}`);
+        if (!visitedNodes.has(v)) visitDag(v);
+      }
+      activeStack.delete(u);
+    };
+    for (const node of depGraph.keys()) {
+      if (!visitedNodes.has(node)) visitDag(node);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

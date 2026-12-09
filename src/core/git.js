@@ -4,11 +4,12 @@
  */
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
-const { HOME, normalizePath } = require("./types");
+const { HOME, normalizePath, projectNameFromPath } = require("./types");
 const { statToken } = require("./cache");
 const {
   applyPathRemaps,
@@ -1105,10 +1106,142 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
   return radar;
 }
 
+// 查找本地代码目录已被删除、只剩数据库空记录的失效项目与会话（自动跳过改名目录、Worktree 归属主仓仍存活的会话及运行中会话）
+function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome = HOME } = {}) {
+  const isTempDir = (p) =>
+    !p || p === "/tmp" || p === "/private/tmp" || p.startsWith("/tmp/") || p.startsWith("/private/tmp/");
+
+  const resolveRemappedPath = (rawPath) =>
+    applyPathRemaps(rawPath, baseHome) || normalizePath(rawPath);
+
+  const hasSurvivingPlacementParent = (norm) => {
+    const mainRepo = lookupWorktreePlacement(norm, baseHome);
+    return Boolean(mainRepo && fs.existsSync(resolveRemappedPath(mainRepo)));
+  };
+
+  const orphanedProjects = [];
+  const orphanedProjIds = new Set();
+
+  for (const p of Array.isArray(projects) ? projects : []) {
+    if (!p || p.isVirtual) continue;
+    const projSessions = Array.isArray(p.sessions) ? p.sessions : [];
+    if (projSessions.some((s) => s?.activityState === "running" || s?.activityState === "needs_you")) {
+      continue;
+    }
+    const unifiedLivePath = p.path ? resolveRemappedPath(p.path) : "";
+    if (unifiedLivePath && fs.existsSync(unifiedLivePath)) {
+      continue;
+    }
+    const backingList = Array.isArray(p.backingProjects) && p.backingProjects.length > 0 ? p.backingProjects : [p];
+    for (const bp of backingList) {
+      if (String(bp.rawId || "").startsWith("ws:")) continue;
+      const norm = resolveRemappedPath(bp.path || p.path);
+      if (!norm || isTempDir(norm)) continue;
+      if (norm.includes("/.codex/.chatgpt-projects/") || norm.includes("\\.codex\\.chatgpt-projects\\")) {
+        continue;
+      }
+      if (!fs.existsSync(norm) && !hasSurvivingPlacementParent(norm)) {
+        orphanedProjIds.add(p.id);
+        if (bp.id) orphanedProjIds.add(bp.id);
+        const bpSessions = projSessions.filter((s) => {
+          if (bp.harness && s.harness !== bp.harness) return false;
+          const sNorm = resolveRemappedPath(s.projectPath || bp.path || p.path);
+          return !sNorm || (!fs.existsSync(sNorm) && !hasSurvivingPlacementParent(sNorm));
+        });
+        orphanedProjects.push({
+          id: bp.id || p.id,
+          rawId: bp.rawId,
+          harness: bp.harness,
+          name: bp.name || p.name,
+          path: norm,
+          sessionCount: bpSessions.length,
+          sessions: bpSessions.map((s) => ({ id: s.id, filePath: s.filePath || "" })),
+        });
+      }
+    }
+  }
+
+  const orphanedSessions = [];
+  for (const s of Array.isArray(sessions) ? sessions : []) {
+    if (!s || s.activityState === "running" || s.activityState === "needs_you") continue;
+    if (orphanedProjIds.has(s.projectId)) continue;
+    const norm = resolveRemappedPath(s.projectPath);
+    if (!norm || isTempDir(norm)) continue;
+    if (norm.includes("/.codex/.chatgpt-projects/") || norm.includes("\\.codex\\.chatgpt-projects\\")) {
+      continue;
+    }
+    if (!fs.existsSync(norm) && !hasSurvivingPlacementParent(norm)) {
+      orphanedSessions.push({
+        id: s.id,
+        harness: s.harness,
+        title: s.title,
+        projectPath: norm,
+        filePath: s.filePath || "",
+      });
+    }
+  }
+
+  return { orphanedProjects, orphanedSessions };
+}
+
+// 解析项目根路径：若用户在 `project-topology.json` 中把某个子目录设为了独立项目，优先使用该子目录，避免被外层父级 `.git` 合并
+function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
+  const norm = normalizePath(projectPath);
+  if (!norm) return "";
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const cmpNorm = (isCI ? norm.toLowerCase() : norm).replace(/[\\/]+$/, "");
+  const topoPath = path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
+  if (fs.existsSync(topoPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(topoPath, "utf8"));
+      const customs =
+        parsed?.customProjects && typeof parsed.customProjects === "object"
+          ? Object.values(parsed.customProjects)
+          : [];
+      let bestMatch = "";
+      for (const entry of customs) {
+        const cp = normalizePath(entry?.path || "");
+        if (!cp) continue;
+        const cmpCustom = (isCI ? cp.toLowerCase() : cp).replace(/[\\/]+$/, "");
+        if (cmpNorm === cmpCustom || cmpNorm.startsWith(cmpCustom + path.sep)) {
+          if (cp.length > bestMatch.length) bestMatch = cp;
+        }
+      }
+      if (bestMatch) return bestMatch;
+    } catch {}
+  }
+  return resolveMainGitRepoRoot(norm, baseHome) || norm;
+}
+
+// 为指定项目计算确定性的共享记忆、协同台账、Studio 制品与任务看板目录路径
+function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = HOME) {
+  const canonicalRoot = resolveCanonicalProjectRoot(projectPath, baseHome);
+  const rawKey = canonicalRoot || `virtual:${String(projectName || "workspace").trim().toLowerCase()}`;
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const hashInput = isCI ? rawKey.toLowerCase() : rawKey;
+  const hash = crypto.createHash("sha1").update(hashInput).digest("hex").slice(0, 8);
+  const readableSlug =
+    (projectNameFromPath(canonicalRoot) || projectName || "project")
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 36) || "project";
+  const dir = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory", `${readableSlug}-${hash}`);
+  return {
+    canonicalRoot,
+    dir,
+    memoryFile: path.join(dir, "SHARED_MEMORY.md"),
+    ledgerFile: path.join(dir, "ledger.json"),
+    studioDir: path.join(dir, "studio"),
+    tasksFile: path.join(dir, "tasks.json"),
+  };
+}
+
 module.exports = {
   resolveGitBinary,
   findGitRoot,
   resolveMainGitRepoRoot,
+  resolveCanonicalProjectRoot,
+  resolveProjectBucketDir,
   resolveWorktreePlacementsPath,
   lookupWorktreePlacement,
   parsePorcelainStatusZ,
@@ -1123,4 +1256,5 @@ module.exports = {
   parseOrcaSharedPaths,
   createIsolatedWorktree,
   invalidateGitCache,
+  findOrphanedRecords,
 };
