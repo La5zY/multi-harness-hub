@@ -1,0 +1,94 @@
+name: Package and publish extension
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VSCE: '@vscode/vsce@4.1.1'
+
+jobs:
+  build:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Check release tag
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected release tag v$version"
+            exit 1
+          fi
+
+      - name: Run regression tests
+        run: node test/hub.test.js
+
+      - name: Package and verify VSIX
+        run: |
+          mkdir -p dist
+          npx --yes "$VSCE" package --out dist/
+          unzip -tq dist/*.vsix
+          sha256sum dist/*.vsix
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-vsix
+          path: dist/*.vsix
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    name: Publish to ${{ matrix.registry }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        registry: [marketplace, open-vsx]
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-vsix
+          path: dist
+
+      - name: Install registry CLI
+        env:
+          CLI_PACKAGE: ${{ matrix.registry == 'marketplace' && env.VSCE || 'ovsx@1.4.0' }}
+        run: npm install --global "$CLI_PACKAGE"
+
+      - name: Publish to VS Code Marketplace
+        if: matrix.registry == 'marketplace'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          : "${VSCE_PAT:?Set the VSCE_PAT repository secret}"
+          vsce publish --packagePath dist/*.vsix
+
+      - name: Publish to Open VSX
+        if: matrix.registry == 'open-vsx'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          : "${OVSX_PAT:?Set the OVSX_PAT repository secret}"
+          ovsx publish dist/*.vsix
