@@ -118,19 +118,22 @@ class AntigravityProvider extends BaseProvider {
     if (!cleanId) return false;
     const ann = this._readAnnotation(cleanId);
     if (ann.archived) return false;
+    if (fs.existsSync(this._dbPath)) {
+      const rows = querySqliteRows(
+        this._dbPath,
+        `SELECT conversation_id, killed FROM conversation_summaries WHERE conversation_id = '${cleanId}' LIMIT 1`
+      );
+      if (rows.length > 0 && Number(rows[0].killed || 0) !== 0) {
+        return false;
+      }
+      if (rows.length > 0) return true;
+    }
     if (
       fs.existsSync(path.join(this._brainDir, cleanId)) ||
       fs.existsSync(path.join(this._cliBrainDir, cleanId)) ||
       fs.existsSync(path.join(this._annotationsDir, `${cleanId}.pbtxt`))
     ) {
       return true;
-    }
-    if (fs.existsSync(this._dbPath)) {
-      const rows = querySqliteRows(
-        this._dbPath,
-        `SELECT conversation_id, killed FROM conversation_summaries WHERE conversation_id = '${cleanId}' LIMIT 1`
-      );
-      if (rows.length > 0) return Number(rows[0].killed || 0) === 0;
     }
     return false;
   }

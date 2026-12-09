@@ -38,8 +38,11 @@ function querySqliteRows(dbPath, sql, params = []) {
       db = new DatabaseSync(dbPath, { readOnly: true });
       db.exec("PRAGMA busy_timeout = 1500;");
       return db.prepare(sql).all(...params);
-    } catch {
-      // 内置驱动失败时回退到 sqlite3 命令行
+    } catch (err) {
+      if (/no such table|no such column|syntax error/i.test(String(err?.message || ""))) {
+        return [];
+      }
+      // 内置驱动因锁竞争等瞬时原因失败时回退到 sqlite3 命令行
     } finally {
       try {
         if (db) db.close();
@@ -58,6 +61,7 @@ function querySqliteRows(dbPath, sql, params = []) {
       encoding: "utf8",
       timeout: 3000,
       maxBuffer: 4 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
     });
     const trimmed = (out || "").trim();
     if (!trimmed) return [];

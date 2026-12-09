@@ -93,9 +93,10 @@ function resolveActiveTelemetryPayload({
 /* ---- 右下角实时模型与 Token 用量状态栏 ---- */
 
 class SideChatTelemetryHud {
-  constructor(registry, resolveActiveHarness) {
+  constructor(registry, resolveActiveHarness, getOpenSessionKey = null) {
     this._registry = registry;
     this._resolveActiveHarness = resolveActiveHarness;
+    this._getOpenSessionKey = getOpenSessionKey;
     this._lastOpenSessionKey = "";
     this._lastCacheSig = "";
     this._hasLiveActivity = false;
@@ -125,10 +126,12 @@ class SideChatTelemetryHud {
         ? this._resolveActiveHarness()
         : this._registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
       // 底层会话文件与当前焦点均未变化时直接跳过，避免空闲时每 1.2 秒重复重算状态栏
+      const liveOpenKey =
+        (typeof this._getOpenSessionKey === "function" && this._getOpenSessionKey()) ||
+        this._lastOpenSessionKey ||
+        "";
       const liveTick = this._hasLiveActivity ? Math.floor(Date.now() / 5000) : 0;
-      const sig = `${this._registry.computeFingerprint(cfg.enabledHarnesses)}|${activeHarness}|${
-        this._lastOpenSessionKey || ""
-      }|${liveTick}`;
+      const sig = `${this._registry.computeFingerprint(cfg.enabledHarnesses)}|${activeHarness}|${liveOpenKey}|${liveTick}`;
       if (sig === this._lastCacheSig) return;
       this._lastCacheSig = sig;
 
@@ -137,7 +140,7 @@ class SideChatTelemetryHud {
         sessions: snap.sessions,
         catalog: this._registry.getCatalog(vscode, cfg.enabledHarnesses),
         activeHarness,
-        openSessionKey: this._lastOpenSessionKey || "",
+        openSessionKey: liveOpenKey,
       });
     } catch {}
   }
@@ -569,16 +572,42 @@ async function showOmniSearchPalette({
 
 /* ---- 右侧活跃 Side Chat 对话轮次目录速跳面板 (`⌥⌘T`) ---- */
 
-async function showTurnDirectoryPalette({ registry, bridge, viewProvider } = {}) {
+async function showTurnDirectoryPalette({
+  registry,
+  bridge,
+  viewProvider,
+  resolveActiveHarness = null,
+  storageDbPath = "",
+  globalStorageDbPath = "",
+} = {}) {
   const cfg = readHubConfig();
   const data = registry.loadAll(cfg);
   const openState = viewProvider ? viewProvider.getOpenSessionState() : { openSessionKey: "" };
-  const activeHarness = viewProvider
-    ? viewProvider.getActiveHarnessState().harness
-    : registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
+  const activeHarness =
+    (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
+    (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
+    registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
 
   let targetSession = null;
-  if (openState.openSessionKey) {
+  if (openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
+    const sid = openState.openSessionKey.slice(activeHarness.length + 1);
+    targetSession = (data.sessions || []).find((s) => s.harness === activeHarness && s.id === sid) || null;
+  }
+  if (!targetSession && typeof registry.detectFocusedSession === "function") {
+    const validIds = (data.sessions || [])
+      .filter((s) => s.harness === activeHarness)
+      .map((s) => s.id);
+    const detected = registry.detectFocusedSession(activeHarness, {
+      storageDbPath,
+      globalStorageDbPath,
+      validSessionIds: validIds,
+    });
+    if (detected?.sessionId) {
+      targetSession =
+        (data.sessions || []).find((s) => s.harness === activeHarness && s.id === detected.sessionId) || null;
+    }
+  }
+  if (!targetSession && openState.openSessionKey) {
     const [h, ...rest] = openState.openSessionKey.split(":");
     const sid = rest.join(":");
     targetSession = (data.sessions || []).find((s) => s.harness === h && s.id === sid) || null;

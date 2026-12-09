@@ -14,7 +14,6 @@ const {
   summarizeTokenTelemetry,
   findOrphanedRecords,
 } = require("../core/types");
-const { extractSessionTurnOutline } = require("../core/turnOutline");
 const {
   findGitRoot,
   enrichHubDataWithGit,
@@ -98,6 +97,15 @@ class SessionsViewProvider {
   setStoragePaths({ storageDbPath = "", globalStorageDbPath = "" } = {}) {
     this._storageDbPath = storageDbPath || "";
     this._globalStorageDbPath = globalStorageDbPath || "";
+    try {
+      const claudeProv = this._registry?.get?.("claude");
+      if (claudeProv && typeof claudeProv.setVscodeStoragePaths === "function") {
+        claudeProv.setVscodeStoragePaths({
+          storageDbPath: this._storageDbPath,
+          globalStorageDbPath: this._globalStorageDbPath,
+        });
+      }
+    } catch {}
   }
 
   setActionHandlers({ onAskSideQuestion = null } = {}) {
@@ -1298,22 +1306,6 @@ class SessionsViewProvider {
         });
         break;
 
-      case "jumpToSessionTurn":
-        await this._bridge.jumpToSideChatTurn(this._registry, {
-          harness: msg.harness,
-          sessionId: msg.sessionId,
-          sessionTitle: msg.sessionTitle || "",
-          projectPath: msg.projectPath || "",
-          turnIndex: Number(msg.turnIndex) || 0,
-          turnNumber: Number(msg.turnNumber) || 1,
-          totalTurns: Number(msg.totalTurns) || 1,
-          prompt: msg.prompt || "",
-          response: msg.response || "",
-          files: Array.isArray(msg.files) ? msg.files : [],
-          peekSnapshot: Boolean(msg.peekSnapshot),
-        });
-        break;
-
       case "openInExternalBrowser":
         await this._bridge.openHtmlInExternalBrowser(msg.filePath);
         break;
@@ -1642,14 +1634,17 @@ class SessionsViewProvider {
     };
   }
 
-  // 与中央 Nexus Command 同步当前焦点会话高亮（不抢夺焦点、不重复拉起面板）
-  // Synchronize left-tree highlight when Center Nexus Command locks onto a live session
-  syncHighlightSession(harness, sessionId) {
+  // 与中央 Nexus Command / 右侧悬浮目录条同步当前焦点会话高亮（不抢夺焦点、不重复拉起面板）
+  // Synchronize left-tree highlight when Center Nexus Command or Right Side Chat Turn Rail locks onto a live session
+  syncHighlightSession(harness, sessionId, { notifyFocusChanged = false } = {}) {
     if (!harness || !sessionId) return;
     const sKey = `${harness}:${sessionId}`;
     if (this._currentOpenSessionKey === sKey) return;
     this._currentOpenSessionKey = sKey;
     this._view?.webview.postMessage({ type: "selectSession", harness, sessionId });
+    if (notifyFocusChanged && this._onSessionFocusChanged) {
+      this._onSessionFocusChanged(harness, sessionId);
+    }
   }
 
   getActiveHarnessState() {
@@ -1755,6 +1750,13 @@ class SessionsViewProvider {
       const detected = this._getActiveHarness();
       if (detected) this._activeHarness = detected;
     }
+    if (
+      this._currentOpenSessionKey &&
+      Date.now() - (this._lastSessionSelectAt || 0) > 3000 &&
+      !(gitEnriched.sessions || []).some((s) => `${s.harness}:${s.id}` === this._currentOpenSessionKey)
+    ) {
+      this._currentOpenSessionKey = "";
+    }
     this._syncActiveSessionFromSideChat(gitEnriched);
     this._syncLiveRootWatchers(gitEnriched);
     const data = this._decorateActivityAndUnread(gitEnriched);
@@ -1780,24 +1782,6 @@ class SessionsViewProvider {
     const revealLabel = getRevealInOsLabel();
     const initialLoad = isInitial || !this._hasPushedOnce;
 
-    let activeSideSession = null;
-    if (this._currentOpenSessionKey) {
-      const [oh, ...rest] = this._currentOpenSessionKey.split(":");
-      const osid = rest.join(":");
-      activeSideSession = (data.sessions || []).find((s) => s.harness === oh && s.id === osid) || null;
-    }
-    if (!activeSideSession) {
-      activeSideSession =
-        (data.sessions || []).find(
-          (s) => s.harness === this._activeHarness && s.activityState === "running"
-        ) ||
-        (data.sessions || []).find((s) => s.harness === this._activeHarness) ||
-        null;
-    }
-    const activeSessionTurns = activeSideSession
-      ? extractSessionTurnOutline(activeSideSession, { maxTurns: 48 })
-      : null;
-
     const dedupKey = JSON.stringify({
       projects: data.projects,
       standaloneSessions: data.standaloneSessions,
@@ -1806,9 +1790,6 @@ class SessionsViewProvider {
       tokenSummary: data.tokenSummary,
       activeHarness: this._activeHarness,
       activeSessionKey: this._currentOpenSessionKey,
-      activeSessionTurnsSig: activeSessionTurns
-        ? `${activeSessionTurns.harness}:${activeSessionTurns.sessionId}:${activeSessionTurns.totalTurns}:${activeSessionTurns.turns[activeSessionTurns.turns.length - 1]?.response?.length || 0}`
-        : "",
       capabilities,
       hasGitLens,
       enabledHarnesses: cfg.enabledHarnesses,
@@ -1830,7 +1811,6 @@ class SessionsViewProvider {
       tokenSummary: data.tokenSummary,
       activeHarness: this._activeHarness,
       activeSessionKey: this._currentOpenSessionKey,
-      activeSessionTurns,
       revealLabel,
       capabilities,
       hasGitLens,

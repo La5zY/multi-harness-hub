@@ -10,6 +10,7 @@ const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/registry");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { SessionsViewProvider } = require("./services/sessionsViewProvider");
+const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
 const { WelcomePanelController } = require("./services/welcomePanel");
 const {
   HTML_BROWSER_VIEW_TYPE,
@@ -221,7 +222,17 @@ function activate(context) {
     });
   };
 
-  const sideChatHud = new SideChatTelemetryHud(registry, resolveActiveHarness);
+  const sideChatHud = new SideChatTelemetryHud(
+    registry,
+    resolveActiveHarness,
+    () => viewProvider?.getOpenSessionState()?.openSessionKey || ""
+  );
+  const storageDbPath = context.storageUri?.fsPath
+    ? path.join(path.dirname(context.storageUri.fsPath), "state.vscdb")
+    : "";
+  const globalStorageDbPath = context.globalStorageUri?.fsPath
+    ? path.join(path.dirname(context.globalStorageUri.fsPath), "state.vscdb")
+    : "";
 
   viewProvider = new SessionsViewProvider(
     context.extensionUri,
@@ -233,13 +244,64 @@ function activate(context) {
     sideChatHud
   );
   viewProvider.setStoragePaths({
-    storageDbPath: context.storageUri?.fsPath
-      ? path.join(path.dirname(context.storageUri.fsPath), "state.vscdb")
-      : "",
-    globalStorageDbPath: context.globalStorageUri?.fsPath
-      ? path.join(path.dirname(context.globalStorageUri.fsPath), "state.vscdb")
-      : "",
+    storageDbPath,
+    globalStorageDbPath,
   });
+
+  const turnRails = ["antigravity", "codex", "claude"].map(
+    (harnessId) =>
+      new SideChatTurnRailProvider({
+        harnessId,
+        extensionUri: context.extensionUri,
+        registry,
+        bridge,
+        getViewProvider: () => viewProvider,
+        storageDbPath,
+        globalStorageDbPath,
+      })
+  );
+  const refreshTurnRails = (force = false) => {
+    for (const rail of turnRails) {
+      rail.refresh(force);
+    }
+  };
+
+  let cachedMainJsCheck = { mtimeMs: -1, active: false };
+  const syncSideChatTurnRailContexts = () => {
+    const hasAgy = Boolean(vscode.extensions.getExtension("google.google-antigravity"));
+    const hasCodex = Boolean(vscode.extensions.getExtension("openai.chatgpt"));
+    const hasClaude = Boolean(vscode.extensions.getExtension("Anthropic.claude-code"));
+    let vibrancyActive = false;
+    try {
+      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      const appRoot = vscode.env.appRoot || "";
+      const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
+      if (vibExt && mainJsPath && fs.existsSync(mainJsPath)) {
+        const mtimeMs = Math.floor(fs.statSync(mainJsPath).mtimeMs || 0);
+        if (mtimeMs !== cachedMainJsCheck.mtimeMs) {
+          const mainTxt = fs.readFileSync(mainJsPath, "utf8");
+          cachedMainJsCheck = {
+            mtimeMs,
+            active: mainTxt.includes("VSCODE-VIBRANCY-START") && mainTxt.includes("Turn Rail"),
+          };
+        }
+        vibrancyActive = cachedMainJsCheck.active;
+      }
+    } catch {}
+    Promise.resolve(
+      vscode.commands.executeCommand("setContext", "harnessHub.hasAntigravityExt", hasAgy)
+    ).catch(() => {});
+    Promise.resolve(
+      vscode.commands.executeCommand("setContext", "harnessHub.hasCodexExt", hasCodex)
+    ).catch(() => {});
+    Promise.resolve(
+      vscode.commands.executeCommand("setContext", "harnessHub.hasClaudeExt", hasClaude)
+    ).catch(() => {});
+    Promise.resolve(
+      vscode.commands.executeCommand("setContext", "harnessHub.vibrancyCssActive", vibrancyActive)
+    ).catch(() => {});
+  };
+  syncSideChatTurnRailContexts();
 
   const welcomePanel = new WelcomePanelController(
     context.extensionUri,
@@ -266,9 +328,11 @@ function activate(context) {
 
   viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
     welcomePanel.onExternalSessionSelected(harness, sessionId);
+    refreshTurnRails(false);
   });
   viewProvider.setOnDataMutated(() => {
     welcomePanel.pushNexusState(true);
+    refreshTurnRails(true);
   });
 
   const launchHarness = async (harnessId, options = {}) => {
@@ -276,6 +340,7 @@ function activate(context) {
     viewProvider.setActiveHarness(harnessId);
     const res = await registry.launch(harnessId, vscode, bridge, { mode: launchMode, ...options });
     welcomePanel.pushNexusState(true);
+    refreshTurnRails(false);
     if (!res.ok) {
       vscode.window.showWarningMessage(res.error || `Unable to launch ${registry.getLabel(harnessId)}`);
     }
@@ -285,6 +350,7 @@ function activate(context) {
     viewProvider.pushState(false, force);
     welcomePanel.pushNexusState(force);
     welcomePanel.refresh(force);
+    refreshTurnRails(force);
   };
 
   let tabIdleTimer = null;
@@ -399,6 +465,20 @@ function activate(context) {
 
         const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
         const curImports = Array.isArray(vibCfg.get("imports")) ? [...vibCfg.get("imports")] : [];
+        if (fs.existsSync(srcGlass)) {
+          const srcGlassTxt = fs.readFileSync(srcGlass, "utf8");
+          for (const imp of curImports) {
+            const cleanImp = String(imp || "").replace(/^file:\/\//, "");
+            if (cleanImp.endsWith("glass.css") && path.resolve(cleanImp) !== path.resolve(srcGlass)) {
+              try {
+                if (!fs.existsSync(cleanImp) || fs.readFileSync(cleanImp, "utf8") !== srcGlassTxt) {
+                  fs.mkdirSync(path.dirname(cleanImp), { recursive: true });
+                  fs.copyFileSync(srcGlass, cleanImp);
+                }
+              } catch {}
+            }
+          }
+        }
         if (!curImports.some((p) => String(p || "").endsWith("glass.css"))) {
           curImports.push(destGlass);
           autoSyncingVibrancyAt = Date.now();
@@ -424,6 +504,7 @@ function activate(context) {
         }
         if (interactiveInstall) {
           await vscode.commands.executeCommand("extension.updateVibrancy");
+          syncSideChatTurnRailContexts();
         }
       } else if (!context.globalState.get("harnessHub.glassOnboardingPrompted", false)) {
         await context.globalState.update("harnessHub.glassOnboardingPrompted", true);
@@ -478,6 +559,7 @@ function activate(context) {
           mainTxt.includes('src*=\\"multi-harness-hub\\" i]') ||
           mainTxt.includes('src*="multi-harness-hub" i]')) &&
         mainTxt.includes("monaco-pane-drop-overlay") &&
+        mainTxt.includes("Turn Rail") &&
         !mainTxt.includes(".explorer-viewlet") &&
         !mainTxt.includes("split-view-container:has(.pane-header");
       const themeOutOfSync =
@@ -495,6 +577,7 @@ function activate(context) {
       if ((needsVibrancyRestore || glassCssUpgraded) && attemptKey !== lastAttemptKey) {
         Promise.resolve(vscode.commands.executeCommand("extension.updateVibrancy"))
           .then(() => {
+            syncSideChatTurnRailContexts();
             Promise.resolve(
               context.globalState.update("harnessHub.vibrancySyncKey", attemptKey)
             ).catch(() => {});
@@ -672,6 +755,7 @@ function activate(context) {
     bridge,
     sideChatHud,
     viewProvider,
+    ...turnRails,
     welcomePanel,
     htmlBrowserProvider,
     reloadWatcher,
@@ -686,6 +770,14 @@ function activate(context) {
     vscode.window.registerWebviewViewProvider("harnessHub.sessionsView", viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
+    ...turnRails.map((rail) =>
+      vscode.window.registerWebviewViewProvider(`harnessHub.turnRail.${rail._harness}`, rail, {
+        webviewOptions: { retainContextWhenHidden: true },
+      })
+    ),
+    vscode.extensions.onDidChange(() => {
+      syncSideChatTurnRailContexts();
+    }),
     vscode.window.registerCustomEditorProvider(HTML_BROWSER_VIEW_TYPE, htmlBrowserProvider, {
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: false,
@@ -698,9 +790,10 @@ function activate(context) {
       }, 240);
     }),
     registry.createWatchers(() => {
-      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏和中央看板刷新
+      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏、右侧目录条和中央看板刷新
       viewProvider.scheduleRefresh(20);
       welcomePanel.pushNexusState(false);
+      refreshTurnRails(false);
     }),
     vscode.window.onDidChangeWindowState((winState) => {
       if (winState.focused) {
@@ -710,6 +803,7 @@ function activate(context) {
         viewProvider.pushState(false, false);
         welcomePanel.pushNexusState(false);
         welcomePanel.refresh(false);
+        refreshTurnRails(false);
       }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -754,6 +848,7 @@ function activate(context) {
       if (e.affectsConfiguration("harnessHub")) {
         registry.invalidateAll();
         viewProvider.pushState(false, true);
+        refreshTurnRails(true);
         if (e.affectsConfiguration("harnessHub.customFeeds")) {
           welcomePanel.refresh(true);
         }
@@ -805,7 +900,14 @@ function activate(context) {
       showOmniSearchPalette({ registry, bridge, viewProvider })
     ),
     vscode.commands.registerCommand("harnessHub.openTurnDirectory", () =>
-      showTurnDirectoryPalette({ registry, bridge, viewProvider })
+      showTurnDirectoryPalette({
+        registry,
+        bridge,
+        viewProvider,
+        resolveActiveHarness,
+        storageDbPath,
+        globalStorageDbPath,
+      })
     ),
     vscode.commands.registerCommand("harnessHub.reviewGitDiff", () => {
       const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";

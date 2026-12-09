@@ -210,8 +210,8 @@ test("ProviderRegistry aggregates, deduplicates standalone sessions, and caches 
   );
 });
 
-test("media/webview.js and media/welcome.js pass strict JS syntax validation", () => {
-  for (const name of ["webview.js", "welcome.js"]) {
+test("media/webview.js, media/welcome.js, and media/turnRail.js pass strict JS syntax validation", () => {
+  for (const name of ["webview.js", "welcome.js", "turnRail.js"]) {
     const src = fs.readFileSync(path.join(__dirname, "..", "media", name), "utf8");
     new vm.Script(src, { filename: `media/${name}` });
   }
@@ -940,8 +940,10 @@ test("UI templates and client scripts contain zero Chinese button/badge strings"
   const uiFiles = [
     path.join(root, "media", "webview.js"),
     path.join(root, "media", "welcome.js"),
+    path.join(root, "media", "turnRail.js"),
     path.join(root, "src", "ui", "webviewTemplate.js"),
     path.join(root, "src", "ui", "welcomeTemplate.js"),
+    path.join(root, "src", "ui", "turnRailTemplate.js"),
   ];
   for (const fp of uiFiles) {
     new vm.Script(fs.readFileSync(fp, "utf8"), { filename: fp });
@@ -4975,9 +4977,99 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(cldOutline.turns[0].files[0], "/repo/auth.js");
     assert.equal(cldOutline.turns[1].prompt, "Add unit tests");
 
+    const { extractSingleTurnFullSnapshot } = require("../src/core/turnOutline");
+    const { registerBuiltinHubMcpServer } = require("../src/core/mcpSync");
+
+    // 4d. Full Turn Snapshot on-demand extraction & Left-Boundary Auto-Floating Side Chat Turn Rail contracts
+    const cldFull = extractSingleTurnFullSnapshot(
+      { harness: "claude", id: "cld-t1", title: "Auth", filePath: cldTurnFile },
+      0,
+      { baseHome: fakeHome }
+    );
+    assert.ok(cldFull && cldFull.prompt === "Refactor auth middleware");
+    assert.ok(cldFull.response.includes("Refactored token refresh flow."));
+
     const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
     const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
-    assert.ok(welcomeTpl.includes('id="sideChatTurnRail"') && webviewTpl.includes('id="turnDirectoryRail"'));
+    const turnRailTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "turnRailTemplate.js"), "utf8");
+    const turnRailCss = fs.readFileSync(path.join(rootDir, "media", "turnRail.css"), "utf8");
+    const turnRailJs = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
+    assert.ok(
+      !welcomeTpl.includes('id="sideChatTurnRail"') && !webviewTpl.includes('id="turnDirectoryRail"'),
+      "Turn Rail must NOT mount inside Left Agent Sessions sidebar or Center Nexus template"
+    );
+    assert.ok(
+      turnRailTpl.includes('id="turnRailNav"') && turnRailTpl.includes('id="turnRailPopover"'),
+      "turnRailTemplate.js must define #turnRailNav and #turnRailPopover"
+    );
+    assert.ok(
+      turnRailCss.includes("opacity: 0;") &&
+        turnRailCss.includes("transform: translateX(-8px);") &&
+        turnRailCss.includes("body.is-revealed .turn-dir-rail") &&
+        turnRailCss.includes("left: 28px;") &&
+        turnRailCss.includes(".turn-dir-popover::before"),
+      "turnRail.css must stay invisible at rest on Side Chat left boundary, auto-reveal smoothly, and bridge popover hover gap"
+    );
+    assert.ok(
+      turnRailJs.includes("Math.abs(ev.clientY - scrubPointerDown.startY) <= 4") &&
+        turnRailJs.includes("relPath: fname"),
+      "turnRail.js must preserve single-click before pointer-capture scrubbing and include relPath on file drops"
+    );
+    assert.ok(
+      glassCss.includes("left: 3px !important;") &&
+        glassCss.includes("width: 12px !important;") &&
+        glassCss.includes('aria-label*="Turn Rail Active" i]') &&
+        glassCss.includes('aria-label*="Turn Rail Preview" i]') &&
+        glassCss.includes(".monaco-workbench:has(.monaco-sash.active) .webview-overlay-content"),
+      "themes/glass.css must float Turn Rail on Side Chat left boundary (clearing sash at 0..3px) and disable webview pointer capture during sash resize"
+    );
+
+    const viewsCfg = pkg.contributes?.views || {};
+    assert.equal(viewsCfg["antigravity-sidebar"]?.[0]?.id, "harnessHub.turnRail.antigravity");
+    assert.equal(viewsCfg["codexSecondaryViewContainer"]?.[0]?.id, "harnessHub.turnRail.codex");
+    assert.equal(viewsCfg["claude-sidebar-secondary"]?.[0]?.id, "harnessHub.turnRail.claude");
+    for (const containerKey of ["antigravity-sidebar", "codexSecondaryViewContainer", "claude-sidebar-secondary"]) {
+      const w = String(viewsCfg[containerKey][0].when || "");
+      assert.ok(w.includes("harnessHub.vibrancyCssActive") && w.includes("config.harnessHub.sideChatTurnRail"));
+    }
+
+    // 4e. Synergy invariants: Antigravity `killed=1` precedence, Claude workspace `hiddenSessionIds` precedence, Electron MCP `ELECTRON_RUN_AS_NODE`, and unique command icons
+    const agyCheck = new AntigravityProvider();
+    agyCheck._rootDir = path.join(tmp, "agy-killed");
+    agyCheck._dbPath = path.join(agyCheck._rootDir, "conversation_summaries.db");
+    agyCheck._brainDir = path.join(agyCheck._rootDir, "brain");
+    agyCheck._cliBrainDir = path.join(agyCheck._rootDir, "cli-brain");
+    agyCheck._annotationsDir = path.join(agyCheck._rootDir, "annotations");
+    fs.mkdirSync(path.join(agyCheck._brainDir, "killed-uuid"), { recursive: true });
+    const kDb = new DatabaseSync(agyCheck._dbPath);
+    kDb.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, summary TEXT, updated_at TEXT, killed INTEGER);");
+    kDb.prepare("INSERT INTO conversation_summaries VALUES ('killed-uuid', 'Old', '1796800000', 1)").run();
+    kDb.close();
+    assert.equal(agyCheck.hasSessionOnDisk("killed-uuid"), false, "Killed Antigravity session must return false even if brain dir remains");
+
+    fs.writeFileSync(
+      path.join(slugA, "cld-live-keep.jsonl"),
+      JSON.stringify({ type: "user", cwd: slugA, message: { content: "Keep Alive" } }) + "\n"
+    );
+    cld.setVscodeStoragePaths({ storageDbPath: fakeVscDb });
+    assert.equal(cld.hasSessionOnDisk("cld-hidden"), false, "Hidden Claude session must return false in hasSessionOnDisk");
+    assert.equal(cld.hasSessionOnDisk("cld-live-keep"), true, "Visible Claude session must return true in hasSessionOnDisk");
+
+    const mcpHome = path.join(tmp, "mcp-electron-home");
+    fs.mkdirSync(path.join(mcpHome, ".gemini", "config"), { recursive: true });
+    fs.writeFileSync(path.join(mcpHome, ".gemini", "config", "mcp_config.json"), "{}\n");
+    fs.writeFileSync(path.join(mcpHome, ".claude.json"), "{}\n");
+    const mcpReg = registerBuiltinHubMcpServer({
+      serverScriptPath: path.join(rootDir, "src", "mcp", "hubMcpServer.js"),
+      nodeBin: "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin)",
+      baseHome: mcpHome,
+    });
+    assert.equal(mcpReg.ok, true);
+    const agyMcpDoc = JSON.parse(fs.readFileSync(path.join(mcpHome, ".gemini", "config", "mcp_config.json"), "utf8"));
+    assert.equal(agyMcpDoc.mcpServers["harness-hub"].env.ELECTRON_RUN_AS_NODE, "1");
+
+    const cmdIcons = (pkg.contributes?.commands || []).map((c) => c.icon).filter(Boolean);
+    assert.equal(new Set(cmdIcons).size, cmdIcons.length, "All command icons in package.json must be distinct");
 
     // 5) 1-Click Deployment Parity, OS Permissions Preflight & Official VS Code Marketplace Manifest/Icon
     assert.equal(parseCliArgs([]).withGlass, true, "withGlass must default to true for 1-click parity");

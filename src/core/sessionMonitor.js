@@ -21,7 +21,7 @@ const {
 } = require("./types");
 const { StatCache, statToken, readFileTailUtf8, readFileHeadTailUtf8 } = require("./cache");
 const { querySqliteRows } = require("./sqlite");
-const { findGitRoot, getRepoGitSnapshot, getProjectGitRadar } = require("./git");
+const { getRepoGitSnapshot, getProjectGitRadar } = require("./git");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
 

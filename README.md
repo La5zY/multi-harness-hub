@@ -31,6 +31,8 @@ Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净�
   - 统一全局指令源 `~/.multi-harness-hub/AGENTS.md`：编辑并按 `⌘S` 保存即自动同步至 `~/.gemini/config/AGENTS.md`、`~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md`。
 - **代码 / Diff 行级框选批注直发活跃 AI（`⌥⌘K` / `Ctrl+Alt+K`）**
   - 在中间代码编辑器或跨工作区 Git Diff 对比视图中选中任意代码行，按 `⌥⌘K`（或右键 `Annotate Selection & Send to Active AI`）输入修改意见，自动携带精确文件路径、`L<start>-L<end>` 行号、代码片段及当前未提交 Diff 上下文直发右侧活跃 Side Chat（若左侧正打开对应开发会话则直接续聊返工）。
+- **右侧 Side Chat 左边界移入自动悬浮对话轮次目录辅助条（`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`）**
+  - 平时完全隐藏零干扰，鼠标移至右侧 **Antigravity**、**Codex** 或 **Claude Code** 的 Side Chat 左侧边界时自动丝滑悬浮弹出紧凑对话轮次目录条（`• | • | ... ⦿`），支持圆点悬停向右展开磨砂预览、上下按住滑动寻址、点击直跳目标轮次与 `Peek ↗` 阅读完整问答快照。
 - **纯本地 Token 消耗统计 + 孤儿记录一键清理**
   - 100% 纯本地解析 SQLite 与 JSONL 日志统计每条会话及今日 / 7日 / 总计 Token 用量（零外部配额接口探测），并支持一键扫描清理本地目录已删除的残留孤儿项目与会话记录。
 - **对话专属代码文件树（语义命名 + Git & GitLens 深度联动）**
@@ -104,7 +106,7 @@ npm run publish:marketplace   # 使用 VSCE_PAT 发布至 VS Code 官方 Marketp
 | 操作 | 触发方式 |
 | :--- | :--- |
 | **中央悬浮全局跨维搜索（Omni-Search）** | **`⌥⌘P`**（Windows/Linux: `Ctrl+Alt+P`）或点击侧边栏顶部搜索条（可一键跳转任意对话、会话改动文件、工作区代码文件、项目或命令） |
-| **Side Chat 对话轮次目录辅助条与速跳** | 中栏 `Nexus` 与左栏 `Agent Sessions` 右侧边缘 **`• \| • \| ... ⦿` 目录辅助条**（悬浮预览提问与回复、拖拽寻址、点击直跳、`Peek ↗` 阅读完整轮次）或按 **`⌥⌘T`**（`Ctrl+Alt+T`） |
+| **Side Chat 左边界自动悬浮目录条与速跳** | 鼠标移至右侧三家模型 Side Chat **左侧边界**自动悬浮弹出 **`• \| • \| ... ⦿` 目录辅助条**（悬浮预览提问与回复、拖拽寻址、点击直跳、`Peek ↗` 阅读完整轮次）或按 **`⌥⌘T`**（`Ctrl+Alt+T`） |
 | 快速切换旗舰模型 / Harness | `⇧⌘H`（Windows/Linux: `Ctrl+Shift+H`）或点击底部遥测栏模型胶囊 |
 | 打开工作台首页（全球 AI 情报看板） | `⌥⌘H`（Windows/Linux: `Ctrl+Alt+H`）或视图标题栏地球图标 |
 | 框选代码 / Diff 行添加批注发给当前 AI | `⌥⌘K`（Windows/Linux: `Ctrl+Alt+K`）或编辑器右键菜单 |

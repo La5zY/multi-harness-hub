@@ -50,6 +50,21 @@ class ClaudeProvider extends BaseProvider {
     this._liveSessionsDir = path.join(HOME, ".claude", "sessions");
     this._annotationsPath = path.join(HOME, ".multi-harness-hub", "claude-annotations.json");
     this._vscodeGlobalStateDbPath = "";
+    this._vscodeWorkspaceStateDbPath = "";
+  }
+
+  setVscodeStoragePaths({ storageDbPath = "", globalStorageDbPath = "" } = {}) {
+    if (storageDbPath) this._vscodeWorkspaceStateDbPath = storageDbPath;
+    if (globalStorageDbPath) this._vscodeGlobalStateDbPath = globalStorageDbPath;
+  }
+
+  hasSessionOnDisk(sessionId) {
+    const cleanId = String(sessionId || "").trim();
+    if (!cleanId || cleanId.includes("/") || cleanId.includes("\\")) return false;
+    const annMap = this._readAnnotationsMap();
+    if (annMap[cleanId]?.archived) return false;
+    if (this._readNativeHiddenSessionIds().has(cleanId)) return false;
+    return Boolean(this._findSessionFile(cleanId));
   }
 
   _resolveVscodeGlobalStateDbPath() {
@@ -79,27 +94,37 @@ class ClaudeProvider extends BaseProvider {
   // 读取右侧 Claude Code 原生扩展在 `state.vscdb`（`Anthropic.claude-code` -> `hiddenSessionIds`）中归档隐藏的会话集合，实现双向实时隐藏同步
   // Read `Anthropic.claude-code` `hiddenSessionIds` from VS Code `globalStorage/state.vscdb` for bidirectional archive sync
   _readNativeHiddenSessionIds() {
-    const dbPath = this._resolveVscodeGlobalStateDbPath();
-    if (!dbPath || !fs.existsSync(dbPath)) return new Set();
-    try {
-      const rows = querySqliteRows(
-        dbPath,
-        "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' LIMIT 1"
-      );
-      if (rows[0]?.value) {
-        const parsed = JSON.parse(rows[0].value);
-        if (Array.isArray(parsed?.hiddenSessionIds)) {
-          return new Set(parsed.hiddenSessionIds.map((x) => String(x || "").trim()).filter(Boolean));
+    const hidden = new Set();
+    const candidates = [
+      this._vscodeWorkspaceStateDbPath,
+      this._resolveVscodeGlobalStateDbPath(),
+    ].filter(Boolean);
+    for (const dbPath of candidates) {
+      if (!fs.existsSync(dbPath)) continue;
+      try {
+        const rows = querySqliteRows(
+          dbPath,
+          "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' LIMIT 1"
+        );
+        if (rows[0]?.value) {
+          const parsed = JSON.parse(rows[0].value);
+          if (Array.isArray(parsed?.hiddenSessionIds)) {
+            for (const x of parsed.hiddenSessionIds) {
+              const id = String(x || "").trim();
+              if (id) hidden.add(id);
+            }
+          }
         }
-      }
-    } catch {}
-    return new Set();
+      } catch {}
+    }
+    return hidden;
   }
 
   computeFingerprint() {
     const liveTok = statDirFilesToken(this._liveSessionsDir, (n) => n.endsWith(".json"));
     const vscDb = this._resolveVscodeGlobalStateDbPath();
-    const vscTok = `${statToken(vscDb)}:${statToken(vscDb ? `${vscDb}-wal` : "")}`;
+    const wsDb = this._vscodeWorkspaceStateDbPath;
+    const vscTok = `${statToken(vscDb)}:${statToken(vscDb ? `${vscDb}-wal` : "")}:${statToken(wsDb)}:${statToken(wsDb ? `${wsDb}-wal` : "")}`;
     if (!fs.existsSync(this._projectsRoot)) {
       return `${statToken(this._annotationsPath)}|${liveTok}|${vscTok}`;
     }
@@ -639,13 +664,6 @@ class ClaudeProvider extends BaseProvider {
         finish({ ok: false });
       }
     });
-  }
-
-  // 校验 Claude Code 会话 `.jsonl` 文件是否仍存在于磁盘上，避免因侧栏占用或临时异常误清空 sessionId 另开新框
-  // Check whether the Claude Code `.jsonl` session file still exists on disk so existing sessions are never duplicated
-  hasSessionOnDisk(sessionId) {
-    const cleanId = String(sessionId || "").trim();
-    return Boolean(cleanId && this._findSessionFile(cleanId));
   }
 
   // 优先通过 claude -p --resume 在固定会话中自动执行精读并切到右侧边栏；CLI 占锁或未登录时直接把内容送入右侧同一个会话

@@ -21,7 +21,6 @@ const {
 const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
 const { readHubConfig, createPersistentSessionCoordinator } = require("./workspaceBridge");
 const { DEEP_READ_SESSION_TITLE, projectNameFromPath } = require("../core/types");
-const { extractSessionTurnOutline } = require("../core/turnOutline");
 
 class WelcomePanelController {
   constructor(
@@ -253,6 +252,7 @@ class WelcomePanelController {
         kind: a.kind,
         title: a.title,
         openPath: a.workspaceOutputPath || a.exportPath || "",
+        updatedAt: a.updatedAt || 0,
       }));
 
       board.needsActionSessions = needsActionSessions;
@@ -272,23 +272,11 @@ class WelcomePanelController {
       board.totalProjectCount = visualSnap.totalProjectCount;
       board.computePulse = visualSnap.computePulse;
 
-      const sideSessionRaw =
-        board.sideChat &&
-        (gitData.sessions || []).find(
-          (s) => s.harness === board.sideChat.harness && s.id === board.sideChat.sessionId
-        );
-      board.sideChatTurns = sideSessionRaw
-        ? extractSessionTurnOutline(sideSessionRaw, { maxTurns: 48 })
-        : null;
-
       const dedup = JSON.stringify({
         activeHarness,
         filterMode: board.filterMode,
         isProjectPinned: board.isProjectPinned,
         sideChat: board.sideChat,
-        sideChatTurnsSig: board.sideChatTurns
-          ? `${board.sideChatTurns.harness}:${board.sideChatTurns.sessionId}:${board.sideChatTurns.totalTurns}:${board.sideChatTurns.turns[board.sideChatTurns.turns.length - 1]?.response?.length || 0}`
-          : "",
         liveCards: board.liveCards,
         parallelFlow: board.parallelFlow,
         focusedParallelFlow: board.focusedParallelFlow,
@@ -324,22 +312,6 @@ class WelcomePanelController {
       case "focusDashboardProject":
         this._focusedProjectPath = String(msg.projectPath || "");
         this.pushNexusState(true);
-        break;
-
-      case "jumpToSessionTurn":
-        await this._bridge.jumpToSideChatTurn(this._registry, {
-          harness: msg.harness,
-          sessionId: msg.sessionId,
-          sessionTitle: msg.sessionTitle || "",
-          projectPath: msg.projectPath || "",
-          turnIndex: Number(msg.turnIndex) || 0,
-          turnNumber: Number(msg.turnNumber) || 1,
-          totalTurns: Number(msg.totalTurns) || 1,
-          prompt: msg.prompt || "",
-          response: msg.response || "",
-          files: Array.isArray(msg.files) ? msg.files : [],
-          peekSnapshot: Boolean(msg.peekSnapshot),
-        });
         break;
 
       case "openProjectTerminal":

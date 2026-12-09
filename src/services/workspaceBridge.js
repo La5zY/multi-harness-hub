@@ -52,6 +52,7 @@ const {
   GLOBAL_MARKDOWN_READER_SETTINGS,
   classifyFileOpenMode,
 } = require("../core/htmlPreviewServer");
+const { extractSingleTurnFullSnapshot } = require("../core/turnOutline");
 
 const GIT_DIFF_SCHEME = "harness-hub-git";
 
@@ -76,6 +77,7 @@ function readHubConfig() {
     autoPromptReload: cfg.get("autoPromptReload", true),
     autoReaderMode: cfg.get("autoReaderMode", true),
     takeOverPrimarySidebar: cfg.get("takeOverPrimarySidebar", true),
+    sideChatTurnRail: cfg.get("sideChatTurnRail", true),
   };
 }
 
@@ -1757,8 +1759,19 @@ class WorkspaceBridge {
       } catch {}
     }
 
-    if (peekSnapshot) {
+    const shouldOpenSnapshot = Boolean(peekSnapshot || (harness === "codex" && stepsFromLatest > 0));
+    if (shouldOpenSnapshot) {
       try {
+        let fullPrompt = prompt;
+        let fullResp = response;
+        try {
+          const snap = registry.loadAll ? registry.loadAll(readHubConfig()) : null;
+          const liveSess = snap?.sessions?.find((s) => s.harness === harness && s.id === sessionId);
+          const fullTurn = liveSess ? extractSingleTurnFullSnapshot(liveSess, safeIdx) : null;
+          if (fullTurn?.prompt) fullPrompt = fullTurn.prompt;
+          if (fullTurn?.response) fullResp = fullTurn.response;
+        } catch {}
+
         const sideDir = path.join(os.tmpdir(), "multi-harness-hub-side");
         fs.mkdirSync(sideDir, { recursive: true });
         const snapPath = path.join(sideDir, "sidechat-turn-snapshot.md");
@@ -1769,11 +1782,11 @@ class WorkspaceBridge {
           `> **Agent**: \`${label}\` · **Session**: \`${sessionId}\``,
           "",
           "### User Prompt",
-          prompt || "*(No prompt text captured)*",
+          fullPrompt || "*(No prompt text captured)*",
           "",
         ];
-        if (response) {
-          lines.push("### Assistant Summary", response, "");
+        if (fullResp) {
+          lines.push("### Assistant Response", fullResp, "");
         }
         if (Array.isArray(files) && files.length > 0) {
           lines.push("### Touched Files");
@@ -1783,7 +1796,16 @@ class WorkspaceBridge {
           lines.push("");
         }
         fs.writeFileSync(snapPath, lines.join("\n"), "utf8");
-        await this.openCodeFile(snapPath);
+        try {
+          await vscode.commands.executeCommand(
+            "vscode.openWith",
+            vscode.Uri.file(snapPath),
+            MARKDOWN_PREVIEW_VIEW_TYPE,
+            { viewColumn: vscode.ViewColumn.One, preserveFocus: true, preview: true }
+          );
+        } catch {
+          await this.openCodeFile(snapPath);
+        }
       } catch {}
     }
 

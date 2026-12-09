@@ -55,8 +55,6 @@ function buildWebviewHtml(webview, extensionUri, catalog) {
     </div>
   </div>
 
-  <aside class="turn-dir-rail" id="turnDirectoryRail" hidden aria-label="Side Chat Conversation Turn Directory"></aside>
-  <div class="turn-dir-popover" id="turnDirectoryPopover" hidden></div>
   <div class="ctx-menu" id="ctxMenu" role="menu"></div>
 
   <script nonce="${nonce}">window.__HUB_CATALOG__ = ${catalogJson};</script>

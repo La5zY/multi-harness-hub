@@ -1087,18 +1087,21 @@ class CodexProvider extends BaseProvider {
 
     if (fs.existsSync(this._stateDb)) {
       const dbRes = mutateSqlite(this._stateDb, (db) => {
-        const delEdges = db.prepare(
-          "DELETE FROM thread_spawn_edges WHERE parent_thread_id = ? OR child_thread_id = ?"
-        );
-        const delTools = db.prepare("DELETE FROM thread_dynamic_tools WHERE thread_id = ?");
-        const delReceipts = db.prepare("DELETE FROM thread_read_receipts WHERE thread_id = ?");
-        const delModels = db.prepare("DELETE FROM session_model_ids WHERE session_id = ?");
+        const tryRun = (sql, ...args) => {
+          try {
+            db.prepare(sql).run(...args);
+          } catch {}
+        };
         const delThread = db.prepare("DELETE FROM threads WHERE id = ?");
         for (const id of ids) {
-          try { delEdges.run(id, id); } catch {}
-          try { delTools.run(id); } catch {}
-          try { delReceipts.run(id); } catch {}
-          try { delModels.run(id); } catch {}
+          tryRun(
+            "DELETE FROM thread_spawn_edges WHERE parent_thread_id = ? OR child_thread_id = ?",
+            id,
+            id
+          );
+          tryRun("DELETE FROM thread_dynamic_tools WHERE thread_id = ?", id);
+          tryRun("DELETE FROM thread_read_receipts WHERE thread_id = ?", id);
+          tryRun("DELETE FROM session_model_ids WHERE session_id = ?", id);
           delThread.run(id);
         }
       });

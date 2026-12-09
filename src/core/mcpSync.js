@@ -691,14 +691,20 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
 // Auto-register the built-in `harness-hub` 35-tool stdio MCP server across Antigravity, Codex, and Claude Code
 function registerBuiltinHubMcpServer({
   serverScriptPath,
-  nodeBin = process.execPath,
+  nodeBin = "",
   baseHome = HOME,
 } = {}) {
   if (!serverScriptPath || !fs.existsSync(serverScriptPath)) {
     return { ok: false, registered: [], error: "hubMcpServer.js script path not found" };
   }
+  const { findBinary } = require("./process");
   const paths = resolveConfigPaths(baseHome);
-  const cmd = nodeBin || "node";
+  const resolvedNode = nodeBin || findBinary("node") || process.execPath || "node";
+  const cmd = resolvedNode;
+  const needsElectronNodeFlag =
+    /(?:electron|code|cursor)/i.test(path.basename(cmd)) &&
+    !/^node(?:\.exe)?$/i.test(path.basename(cmd));
+  const envObj = needsElectronNodeFlag ? { ELECTRON_RUN_AS_NODE: "1" } : null;
   const args = [serverScriptPath];
   const registered = [];
 
@@ -711,13 +717,15 @@ function registerBuiltinHubMcpServer({
         prev &&
         prev.command === cmd &&
         Array.isArray(prev.args) &&
-        prev.args[0] === serverScriptPath;
+        prev.args[0] === serverScriptPath &&
+        (!envObj || prev.env?.ELECTRON_RUN_AS_NODE === "1");
       if (!same) {
+        const entry = envObj ? { command: cmd, args, env: envObj } : { command: cmd, args };
         const next = {
           ...doc,
           mcpServers: {
             ...(doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {}),
-            "harness-hub": { command: cmd, args },
+            "harness-hub": entry,
           },
         };
         writeFileSafeWithBackup(paths.antigravityMcp, JSON.stringify(next, null, 2) + "\n", 0o600);
@@ -737,10 +745,11 @@ function registerBuiltinHubMcpServer({
       prev &&
       prev.command === cmd &&
       Array.isArray(prev.args) &&
-      prev.args[0] === serverScriptPath;
+      prev.args[0] === serverScriptPath &&
+      (!envObj || prev.env?.ELECTRON_RUN_AS_NODE === "1");
     if (!same) {
       const updatedToml = upsertCodexMcpToml(existingRaw, {
-        "harness-hub": { command: cmd, args, env: {} },
+        "harness-hub": { command: cmd, args, env: envObj || {} },
       });
       writeFileSafeWithBackup(paths.codexToml, updatedToml, 0o600);
     }
@@ -756,13 +765,17 @@ function registerBuiltinHubMcpServer({
         prev &&
         prev.command === cmd &&
         Array.isArray(prev.args) &&
-        prev.args[0] === serverScriptPath;
+        prev.args[0] === serverScriptPath &&
+        (!envObj || prev.env?.ELECTRON_RUN_AS_NODE === "1");
       if (!same) {
+        const entry = envObj
+          ? { type: "stdio", command: cmd, args, env: envObj }
+          : { type: "stdio", command: cmd, args };
         const next = {
           ...doc,
           mcpServers: {
             ...(doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {}),
-            "harness-hub": { type: "stdio", command: cmd, args },
+            "harness-hub": entry,
           },
         };
         writeFileSafeWithBackup(paths.claudeJson, JSON.stringify(next, null, 2) + "\n", 0o600);

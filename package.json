@@ -5,6 +5,14 @@
   "version": "2.0.0",
   "publisher": "open-harness",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-harness/multi-harness-hub.git"
+  },
+  "homepage": "https://github.com/open-harness/multi-harness-hub#readme",
+  "bugs": {
+    "url": "https://github.com/open-harness/multi-harness-hub/issues"
+  },
   "icon": "media/hub-icon.png",
   "galleryBanner": {
     "color": "#15181e",
@@ -44,7 +52,10 @@
   ],
   "activationEvents": [
     "onStartupFinished",
-    "onView:harnessHub.sessionsView"
+    "onView:harnessHub.sessionsView",
+    "onView:harnessHub.turnRail.antigravity",
+    "onView:harnessHub.turnRail.codex",
+    "onView:harnessHub.turnRail.claude"
   ],
   "main": "./src/extension.js",
   "bin": {
@@ -82,6 +93,33 @@
           "type": "webview",
           "id": "harnessHub.sessionsView",
           "name": "Agent Sessions",
+          "visibility": "visible"
+        }
+      ],
+      "antigravity-sidebar": [
+        {
+          "type": "webview",
+          "id": "harnessHub.turnRail.antigravity",
+          "name": "Turn Rail",
+          "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasAntigravityExt",
+          "visibility": "visible"
+        }
+      ],
+      "codexSecondaryViewContainer": [
+        {
+          "type": "webview",
+          "id": "harnessHub.turnRail.codex",
+          "name": "Turn Rail",
+          "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasCodexExt",
+          "visibility": "visible"
+        }
+      ],
+      "claude-sidebar-secondary": [
+        {
+          "type": "webview",
+          "id": "harnessHub.turnRail.claude",
+          "name": "Turn Rail",
+          "when": "harnessHub.vibrancyCssActive && config.harnessHub.sideChatTurnRail && harnessHub.hasClaudeExt",
           "visibility": "visible"
         }
       ]
@@ -182,7 +220,7 @@
       {
         "command": "harnessHub.enableLiquidGlass",
         "title": "Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes",
-        "icon": "$(sparkle)"
+        "icon": "$(color-mode)"
       },
       {
         "command": "harnessHub.reloadWorkbench",
@@ -344,6 +382,11 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."
+        },
+        "harnessHub.sideChatTurnRail": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto-float a compact conversation turn directory rail (• | • | ... ⦿) when hovering the left boundary of Antigravity, Codex, and Claude Code Side Chat panes."
         }
       }
     }
