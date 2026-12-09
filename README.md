@@ -37,8 +37,8 @@ Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净�
   - 自动解析每条对话实际创建/编辑/查看过的本地文件（带 mtime 缓存，过滤日志与临时噪音），直接挂在对应对话正下方，并按对话真实涉及的仓库、子模块或工作流自动命名（单文件一步直达中间编辑区，不打断右侧对话）。
   - 实时叠加原生 Git 状态徽标（`M` / `A` / `U` / `D` / `R`），点击徽标即可在中栏跨工作区一步打开 Before/After Diff 对比；右键任意文件/对话/项目支持**一键跨模型 AI 代码审查（Git Diff）**（每家模型独立维护固定 **`AI 代码审查`** 会话）、**并行 Agent Worktree 一键切换**，并自动为已安装 GitLens 的用户渐进增强文件历史与 Worktrees / Graph 入口。
 - **图形化多智能体作战指挥舱 + 全球 AI 每日情报双模主界面（`Nexus × Briefing`）**
-  - **双向焦点实时联动**：在右侧 `Side Chat` 切换任意对话或模型，左侧 `Projects` 与 `Session` 自动展开、高亮并滚动对齐；中间无代码标签时自动呈现 **`Nexus`** 图形化工作台（左上角一键切换 **`Briefing`**）。
-  - **清爽四层视觉层级（`Nexus`）**：单行 38px 顶栏（`+ Task` / `/side` 无痕旁路问答）；多智能体并行时自动浮现 `Parallel Agents ──▶ Hot Files` 拓扑胶囊；主舞台展示活跃任务 SVG 微环进度、Context 水位与里程碑；中部 **`Continue`** 卡片一键速回当前项目的 `.html`（浏览器模式）、`.md`（阅读模式）与核心源码；下部并排呈现严格按项目隔离的 **`Changes` Git 增删比例雷达** 与 **`Projects` 快捷坞 + 7 日三家算力光谱**。
+  - **双向焦点实时联动**：在右侧 `Side Chat` 切换、重命名、归档或删除任意对话，左侧 `Explorer → Agent Sessions`（与原生 `Folders` / `Outline` / `Timeline` 折叠栏完美共存）与右侧 `Side Chat` 双向实时同步；中间无代码标签时自动呈现 **`Nexus`** 图形化工作台（左上角一键切换 **`Briefing`**）。
+  - **清爽四层视觉层级（`Nexus`）**：单行 38px 极简顶栏（只读当前聚焦项目面包屑，复杂协同统一由内置 `harness-hub` MCP 工具自动调度）；多智能体并行时自动浮现 `Parallel Agents ──▶ Hot Files` 拓扑胶囊；主舞台严格按聚焦项目隔离展示活跃任务 SVG 微环进度、Context 水位与步骤里程碑；中部 **`Continue`** 卡片一键速回当前项目的 `.html`（浏览器模式）、`.md`（阅读模式）与核心源码；下部并排呈现严格按项目隔离的 **`Changes` Git 增删比例雷达** 与 **`Projects` 快捷坞 + 7 日三家算力光谱**。
   - **全球 AI 每日情报**：采用 The Economist × Substack 杂志排版与极简栏目导航（`Top · Labs · Research · Agents · Voices`），聚合 15 个高信噪比前沿实验室、每日论文与专栏，内置 **`Deep Read`** 一键直发右侧活跃模型专属 **`AI 情报精读`** 会话。
 - **可编辑且双向实时同步（独立运行零依赖桌面端）**
   - 支持对话行内重命名（双击 / `✏️` / `F2`）、置顶、归档、删除，以及项目重命名与安全删除（仅移记录，绝不删本地代码目录）。
@@ -50,42 +50,49 @@ Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净�
 
 ---
 
-## 一键部署与 CLI 部署（零 Node.js 前置要求）
+## 一键部署与跨机器一致性（零 Node.js 前置要求 + 自动权限预检）
 
-无论电脑上是否安装过 Node.js（脚本会自动借用 VS Code / Cursor 内置运行时），均可一行命令或双击完成部署：
+无论目标电脑是否安装过 Node.js（脚本会自动借用 VS Code / Cursor 内置运行时），均可一行命令、双击脚本，或直接从 VS Code 官方 Marketplace 安装获得 **100% 一致的双毛玻璃主题、随系统日出日落切换、内置 39-Tool MCP 与三家模型工作台效果**：
 
-### 方式一：macOS 桌面用户双击安装
-1. 下载压缩包并解压。
-2. 双击 **`Install-Workbench.command`** 即可自动完成体检与部署。
+### 部署前权限与系统预检说明（脚本已全部自动处理）
+- **macOS 下载隔离属性（Gatekeeper Quarantine）**：双击 `Install-Workbench.command` 或运行 `./install.sh` 时会自动清理 `com.apple.quarantine` 并赋权，无需手动敲 `xattr`。
+- **macOS 液态毛玻璃权限（`App Management`）**：启用原生窗口毛玻璃（Vibrancy）需写入 `/Applications/Visual Studio Code.app/Contents/Resources/app/out/main.js`。部署脚本会前置触发系统授权弹窗；若终端/VS Code 尚未开启该权限，会自动打开 **系统设置 → 隐私与安全性 → App 管理（App Management）** 引导一键开启（只读 DMG / `AppTranslocation` 目录启动也会提前识别提醒移入 `/Applications`）。
+- **VS Code 首次毛玻璃校验提示**：首次注入毛玻璃后若右下角出现一次 *"Your Code installation appears to be corrupt"* 提示，点击提示框右上角齿轮 → **Don't Show Again（不再显示）** 即可（部署已自动开启 `vscode_vibrancy.fixChecksums: true`）。
+- **Windows PowerShell 执行策略**：若系统限制脚本执行，使用 `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes` 即可一键完成（无需管理员权限，除非 VS Code 安装在受保护的 `C:\Program Files`）。
+- **应用商店直接安装用户（Marketplace 零脚本开箱即用）**：首次启动插件会自动同步内置 `harness-hub` MCP、思维链展示、阅读模式与日出日落主题，并弹出 **Enable Frosted Glass** 一键自动安装配置毛玻璃引擎（也可随时运行命令 `Harness Hub: Enable Liquid Glass`）。
+
+### 方式一：macOS 桌面用户双击一键完整部署（推荐）
+1. 下载项目或压缩包并解压。
+2. 双击 **`Install-Workbench.command`**（默认启用 `--yes --with-glass --sync-mcp` 全套毛玻璃与三家 MCP 同步）。
 
 ### 方式二：macOS / Linux CLI 一键部署
 ```bash
-./install.sh                    # 交互式引导安装
-./install.sh --yes              # 一键静默安装（自动兼容扩展与 CLI）
+./install.sh                    # 交互式引导安装（默认含毛玻璃主题与 MCP 同步）
+./install.sh --yes              # 一键全自动完整部署（默认含毛玻璃 + 日出日落自动切换 + MCP 同步）
+./install.sh --yes --no-glass   # 仅部署核心功能与主题配色，不修改 VS Code main.js 毛玻璃运行时
 ./install.sh --cli              # 纯 CLI 开发者一键部署（终端优先模式）
-./install.sh --yes --with-glass # 同时配置自动明暗轻透毛玻璃主题
-./install.sh --yes --sync-mcp   # 部署同时无损同步三家 MCP 与全局 AGENTS.md
-./install.sh --doctor           # 只读环境体检（查看扩展 / CLI / MCP 就绪状态）
+./install.sh --doctor           # 只读环境与系统写权限体检（查看扩展 / CLI / MCP / App Management 权限状态）
 ```
 
 ### 方式三：跨平台 npm / Node CLI（macOS / Linux / Windows 通用）
 ```bash
-npm run deploy        # 一键静默部署
+npm run deploy        # 一键静默完整部署（默认含毛玻璃与 MCP 同步）
 npm run deploy:cli    # 纯 CLI 终端模式部署
-npm run deploy:glass  # 含轻透毛玻璃主题部署
-npm run doctor        # 环境体检
+npm run doctor        # 环境与系统权限体检
 ```
 
 ### 方式四：Windows (PowerShell)
 ```powershell
-.\install.ps1 -Yes
-.\install.ps1 -Cli        # 纯 CLI 模式
-.\install.ps1 -WithGlass  # 含轻透毛玻璃主题
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes
+.\install.ps1 -Yes -NoGlass   # 跳过 Acrylic 毛玻璃注入
+.\install.ps1 -Cli            # 纯 CLI 模式
 ```
 
-### 方式五：直接安装预打包 VSIX
+### 方式五：直接安装预打包 VSIX 或发布至 VS Code 官方应用商店
 ```bash
 code --install-extension dist/multi-harness-hub-2.0.0.vsix --force
+npm run package:marketplace   # 使用官方 @vscode/vsce 校验并打包标准 Marketplace VSIX
+npm run publish:marketplace   # 使用 VSCE_PAT 发布至 VS Code 官方 Marketplace
 ```
 
 卸载随时一键还原：`./install.sh --uninstall`（Windows：`.\install.ps1 -Uninstall`）。
@@ -97,6 +104,7 @@ code --install-extension dist/multi-harness-hub-2.0.0.vsix --force
 | 操作 | 触发方式 |
 | :--- | :--- |
 | **中央悬浮全局跨维搜索（Omni-Search）** | **`⌥⌘P`**（Windows/Linux: `Ctrl+Alt+P`）或点击侧边栏顶部搜索条（可一键跳转任意对话、会话改动文件、工作区代码文件、项目或命令） |
+| **Side Chat 对话轮次目录辅助条与速跳** | 中栏 `Nexus` 与左栏 `Agent Sessions` 右侧边缘 **`• \| • \| ... ⦿` 目录辅助条**（悬浮预览提问与回复、拖拽寻址、点击直跳、`Peek ↗` 阅读完整轮次）或按 **`⌥⌘T`**（`Ctrl+Alt+T`） |
 | 快速切换旗舰模型 / Harness | `⇧⌘H`（Windows/Linux: `Ctrl+Shift+H`）或点击底部遥测栏模型胶囊 |
 | 打开工作台首页（全球 AI 情报看板） | `⌥⌘H`（Windows/Linux: `Ctrl+Alt+H`）或视图标题栏地球图标 |
 | 框选代码 / Diff 行添加批注发给当前 AI | `⌥⌘K`（Windows/Linux: `Ctrl+Alt+K`）或编辑器右键菜单 |

@@ -44,6 +44,7 @@ const contentTypesXml = `<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".js" ContentType="application/javascript"/>
   <Default Extension=".css" ContentType="text/css"/>
   <Default Extension=".svg" ContentType="image/svg+xml"/>
+  <Default Extension=".png" ContentType="image/png"/>
   <Default Extension=".md" ContentType="text/markdown"/>
   <Default Extension=".txt" ContentType="text/plain"/>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
@@ -57,6 +58,8 @@ const vsixManifestXml = `<?xml version="1.0" encoding="utf-8"?>
     <DisplayName>${escapeXml(pkg.displayName)}</DisplayName>
     <Description xml:space="preserve">${escapeXml(pkg.description)}</Description>
     <Categories>${escapeXml((pkg.categories || ["Other"]).join(","))}</Categories>
+    <Icon>extension/media/hub-icon.png</Icon>
+    <GalleryFlags>Public</GalleryFlags>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="${escapeXml(pkg.engines.vscode)}"/>
       <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value=""/>
@@ -71,8 +74,9 @@ const vsixManifestXml = `<?xml version="1.0" encoding="utf-8"?>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true"/>
-    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/media/hub-icon.svg" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/media/hub-icon.png" Addressable="true"/>
   </Assets>
 </PackageManifest>
 `;
@@ -85,7 +89,7 @@ try {
   fs.writeFileSync(path.join(stageDir, "[Content_Types].xml"), contentTypesXml, "utf8");
   fs.writeFileSync(path.join(stageDir, "extension.vsixmanifest"), vsixManifestXml, "utf8");
 
-  for (const topFile of ["package.json", "README.md", "README.en.md", "LICENSE"]) {
+  for (const topFile of ["package.json", "README.md", "README.en.md", "CHANGELOG.md", "LICENSE"]) {
     const src = path.join(ROOT, topFile);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(extDir, topFile));
   }

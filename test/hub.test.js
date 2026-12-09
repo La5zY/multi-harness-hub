@@ -3263,12 +3263,13 @@ test("Native Explorer Sidebar Integration: Agent Sessions mounted directly insid
   assert.ok(kb && kb.mac === "cmd+shift+e" && kb.key === "ctrl+shift+e");
   assert.equal(kb.when, "config.harnessHub.takeOverPrimarySidebar");
 
-  // 3) `themes/glass.css` targets `.part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i])` directly (no obsolete `.explorer-viewlet`)
+  // 3) `themes/glass.css` styles `Agent Sessions` pane-body cleanly while preserving all native Explorer sibling sections (no `.explorer-viewlet` or sibling-hiding `.split-view-container:has(...)`)
   const glassCss = fs.readFileSync(path.join(root, "themes", "glass.css"), "utf8");
   assert.ok(!glassCss.includes(".explorer-viewlet"));
+  assert.ok(!glassCss.includes("split-view-container:has(.pane-header"));
   assert.ok(
     glassCss.includes(
-      '.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i])'
+      '.monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i])'
     )
   );
   assert.ok(glassCss.includes('src*="extensionId=open-harness.multi-harness-hub"'));
@@ -4671,6 +4672,339 @@ test("Center Dashboard Active Stage strictly isolates focused Project from stand
         !welcomePanelSrc.includes("deepReadTitle: DEEP_READ_SESSION_TITLE,\n                  mode: cfg.launchMode,\n                  projectPath: workspacePath"),
       "askAiRead must keep web-briefing Deep Reads standalone unless user explicitly moved that session into a real Project"
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/rename sync, Turn Directory Rail & Marketplace readiness", async () => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
+  const {
+    parseCliArgs,
+    inspectPermissionsAndPrerequisites,
+  } = require("../scripts/deploy");
+
+  const rootDir = path.join(__dirname, "..");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-final-release-"));
+  try {
+    // 1) Explorer native sibling sections (`Open Editors`, `No Folder Opened`/Folders, `Outline`, `Timeline`) MUST NOT be hidden by glass.css
+    const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
+    assert.ok(
+      !glassCss.includes("split-view-container:has(.pane-header") &&
+        !glassCss.includes("> .monaco-sash {\n  display: none"),
+      "themes/glass.css must preserve all native Explorer sibling panes, headers, and sashes"
+    );
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+    const explorerView = pkg.contributes?.views?.explorer?.[0];
+    assert.ok(explorerView && explorerView.id === "harnessHub.sessionsView");
+    assert.equal(explorerView.name, "Agent Sessions");
+    assert.equal(explorerView.contextualTitle, undefined);
+
+    // 2) Codex companion catalog & global-state SQLite reconciliation (`sqlite/codex.db` + `.codex-global-state.sqlite`)
+    const codexDir = path.join(tmp, "codex");
+    fs.mkdirSync(path.join(codexDir, "sqlite"), { recursive: true });
+    const cdx = new CodexProvider();
+    cdx._rootDir = codexDir;
+    cdx._stateDb = path.join(codexDir, "state_5.sqlite");
+    cdx._legacyDb = path.join(codexDir, "sqlite", "codex.db");
+    cdx._indexPath = path.join(codexDir, "session_index.jsonl");
+    cdx._globalStatePath = path.join(codexDir, ".codex-global-state.json");
+    cdx._globalStateSqlitePath = path.join(codexDir, ".codex-global-state.sqlite");
+
+    const sdb = new DatabaseSync(cdx._stateDb);
+    sdb.exec(`
+      CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT DEFAULT '', title TEXT DEFAULT '', archived INTEGER DEFAULT 0);
+      CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);
+    `);
+    sdb.prepare("INSERT INTO threads (id, title, archived) VALUES ('cdx-keep', 'Keep Chat', 0)").run();
+    sdb.close();
+
+    const ldb = new DatabaseSync(cdx._legacyDb);
+    ldb.exec(`
+      CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT, display_title TEXT, pending_observed_title INTEGER DEFAULT 0);
+      CREATE TABLE thread_timeline_ledger (host_id TEXT, thread_id TEXT);
+      CREATE TABLE local_thread_catalog_scan_entries (host_id TEXT, thread_id TEXT, removed INTEGER DEFAULT 0);
+      CREATE TABLE active_chat_turns (thread_id TEXT);
+      CREATE TABLE local_thread_catalog_metadata (id INTEGER PRIMARY KEY, catalog_revision INTEGER DEFAULT 1);
+      INSERT INTO local_thread_catalog_metadata VALUES (1, 10);
+      INSERT INTO local_thread_catalog VALUES ('local', 'cdx-keep', 'Keep Chat', 0);
+      INSERT INTO local_thread_catalog VALUES ('local', 'cdx-ghost-deleted', 'Deleted Ghost Chat', 0);
+      INSERT INTO local_thread_catalog VALUES ('chatgpt:cloud', 'cloud-keep', 'Cloud Chat', 0);
+      INSERT INTO thread_timeline_ledger VALUES ('local', 'cdx-ghost-deleted');
+    `);
+    ldb.close();
+
+    const gsdb = new DatabaseSync(cdx._globalStateSqlitePath);
+    gsdb.exec("CREATE TABLE settings (scope TEXT, key TEXT, value TEXT, PRIMARY KEY (scope, key));");
+    gsdb.prepare("INSERT INTO settings VALUES ('atom', 'thread-tab-routes-v1:cdx-ghost-deleted', '{}')").run();
+    gsdb.prepare("INSERT INTO settings VALUES ('global', 'projectless-thread-ids', ?)").run(
+      JSON.stringify(["cdx-keep", "cdx-ghost-deleted"])
+    );
+    gsdb.prepare("INSERT INTO settings VALUES ('global', 'thread-project-assignments', ?)").run(
+      JSON.stringify({ "cdx-keep": "p1", "cdx-ghost-deleted": "p1" })
+    );
+    gsdb.close();
+
+    fs.writeFileSync(
+      cdx._indexPath,
+      JSON.stringify({ id: "cdx-keep", thread_name: "Keep Chat" }) +
+        "\n" +
+        JSON.stringify({ id: "cdx-ghost-deleted", thread_name: "Deleted Ghost Chat" }) +
+        "\n"
+    );
+
+    const rec = cdx.reconcileOrphanedCatalogEntries();
+    assert.equal(rec.ok, true);
+    assert.deepEqual(rec.prunedIds, ["cdx-ghost-deleted"]);
+
+    const ldbVerify = new DatabaseSync(cdx._legacyDb);
+    const leftCatalog = ldbVerify
+      .prepare("SELECT host_id, thread_id, display_title FROM local_thread_catalog ORDER BY thread_id")
+      .all();
+    assert.deepEqual(
+      leftCatalog.map((r) => r.thread_id),
+      ["cdx-keep", "cloud-keep"],
+      "Orphaned local ghost must be pruned while keeping live local & cloud threads"
+    );
+    const revRow = ldbVerify.prepare("SELECT catalog_revision FROM local_thread_catalog_metadata").get();
+    assert.equal(revRow.catalog_revision, 11);
+    ldbVerify.close();
+
+    const gsVerify = new DatabaseSync(cdx._globalStateSqlitePath);
+    const tomb = gsVerify
+      .prepare("SELECT value FROM settings WHERE key = 'codex-writing-block-deleted-thread-v1:cdx-ghost-deleted'")
+      .get();
+    assert.equal(tomb?.value, "true");
+    const pless = JSON.parse(
+      gsVerify.prepare("SELECT value FROM settings WHERE key = 'projectless-thread-ids'").get().value
+    );
+    assert.deepEqual(pless, ["cdx-keep"]);
+    gsVerify.close();
+
+    // Codex offline rename updates both state_5.sqlite and sqlite/codex.db display_title
+    await cdx.renameSession(null, { sessionId: "cdx-keep", newTitle: "Renamed Live Chat" });
+    const ldbRen = new DatabaseSync(cdx._legacyDb);
+    assert.equal(
+      ldbRen.prepare("SELECT display_title FROM local_thread_catalog WHERE thread_id = 'cdx-keep'").get().display_title,
+      "Renamed Live Chat"
+    );
+    ldbRen.close();
+
+    // 3) Claude bidirectional native `hiddenSessionIds` sync & multi-slug rename/delete
+    const cldRoot = path.join(tmp, "claude-projects");
+    const slugA = path.join(cldRoot, "-proj-a");
+    const slugB = path.join(cldRoot, "-proj-b");
+    fs.mkdirSync(slugA, { recursive: true });
+    fs.mkdirSync(slugB, { recursive: true });
+    fs.writeFileSync(
+      path.join(slugA, "cld-hidden.jsonl"),
+      JSON.stringify({ type: "user", cwd: slugA, message: { content: "Archived in Claude Side Chat" } }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(slugA, "cld-visible.jsonl"),
+      JSON.stringify({ type: "user", cwd: slugA, message: { content: "Active Claude Chat" } }) + "\n"
+    );
+    // Mirror stub in slugB
+    fs.writeFileSync(
+      path.join(slugB, "cld-visible.jsonl"),
+      JSON.stringify({ type: "user", cwd: slugA, message: { content: "Active Claude Chat" } }) + "\n"
+    );
+
+    const fakeVscDb = path.join(tmp, "claude-state.vscdb");
+    const vdb = new DatabaseSync(fakeVscDb);
+    vdb.exec("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);");
+    vdb
+      .prepare("INSERT INTO ItemTable VALUES ('Anthropic.claude-code', ?)")
+      .run(JSON.stringify({ hiddenSessionIds: ["cld-hidden"] }));
+    vdb.close();
+
+    const cld = new ClaudeProvider();
+    cld._projectsRoot = cldRoot;
+    cld._annotationsPath = path.join(tmp, "claude-ann.json");
+    cld._vscodeGlobalStateDbPath = fakeVscDb;
+
+    const cldRead = cld.readStorage({ limit: 20 });
+    assert.deepEqual(
+      cldRead.sessions.map((s) => s.id),
+      ["cld-visible"],
+      "Session hidden natively in Claude Side Chat must hide in Hub immediately"
+    );
+
+    await cld.renameSession(null, { sessionId: "cld-visible", newTitle: "Synced Claude Title" });
+    assert.ok(
+      fs.existsSync(path.join(slugA, "cld-visible", "custom-title.json")) &&
+        fs.existsSync(path.join(slugB, "cld-visible", "custom-title.json")),
+      "Claude rename must write custom-title.json across all matching project slugs"
+    );
+
+    await cld.deleteSession(null, { sessionId: "cld-visible" });
+    assert.equal(fs.existsSync(path.join(slugA, "cld-visible.jsonl")), false);
+    assert.equal(fs.existsSync(path.join(slugB, "cld-visible.jsonl")), false);
+
+    // Webview state persistence (`vscode.getState` / `vscode.setState`) + `reloadWebviewAction` sync
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+    const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "welcome.js"), "utf8");
+    const svpJs = fs.readFileSync(path.join(rootDir, "src", "services", "sessionsViewProvider.js"), "utf8");
+    assert.ok(webviewJs.includes("vscode.getState") && webviewJs.includes("vscode.setState"));
+    assert.ok(welcomeJs.includes("vscode.getState") && welcomeJs.includes("vscode.setState"));
+    assert.ok(svpJs.includes("workbench.action.webview.reloadWebviewAction"));
+
+    // 4) Universal Side Chat Turn Directory Rail (`• | • | ... ⦿`) across Antigravity, Codex, and Claude Code
+    const fakeHome = path.join(tmp, "turn-home");
+
+    // 4a. Antigravity transcript.jsonl
+    const agyLogDir = path.join(
+      fakeHome,
+      ".gemini",
+      "antigravity",
+      "brain",
+      "agy-turn-1",
+      ".system_generated",
+      "logs"
+    );
+    fs.mkdirSync(agyLogDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agyLogDir, "transcript.jsonl"),
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: "USER_INPUT",
+          created_at: "2026-12-09T10:00:00Z",
+          content: "<USER_REQUEST>\nBuild unified turn rail\n</USER_REQUEST>\n<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: "GENERIC",
+          tool_name: "write_file",
+          args: { Path: "/repo/src/rail.js" },
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          response: "Implemented `rail.js` with hover previews.",
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: "USER_INPUT",
+          created_at: "2026-12-09T10:05:00Z",
+          content: "<USER_REQUEST>\nAdapt light and dark glass themes\n</USER_REQUEST>",
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          response: "Adapted both Liquid Glass themes.",
+        }),
+      ].join("\n") + "\n"
+    );
+    const agyOutline = extractSessionTurnOutline(
+      { harness: "antigravity", id: "agy-turn-1", title: "Turn Rail" },
+      { baseHome: fakeHome }
+    );
+    assert.equal(agyOutline.totalTurns, 2);
+    assert.equal(agyOutline.turns[0].prompt, "Build unified turn rail");
+    assert.equal(agyOutline.turns[0].files[0], "/repo/src/rail.js");
+    assert.equal(agyOutline.turns[1].prompt, "Adapt light and dark glass themes");
+
+    // 4b. Codex thread_history_1.sqlite
+    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+    const chDb = new DatabaseSync(path.join(fakeHome, ".codex", "thread_history_1.sqlite"));
+    chDb.exec(
+      "CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, rollout_ordinal INTEGER, created_at_ms INTEGER, item_json TEXT, item_type TEXT);"
+    );
+    chDb
+      .prepare("INSERT INTO thread_items VALUES ('cdx-t1', 'turn-a', 'u1', 1, 1796800000000, ?, 'userMessage')")
+      .run(
+        JSON.stringify({
+          type: "userMessage",
+          content: [{ type: "text", text: "# Files mentioned by the user:\n## app.js: /repo/app.js\n\nAudit concurrency edge cases" }],
+        })
+      );
+    chDb
+      .prepare("INSERT INTO thread_items VALUES ('cdx-t1', 'turn-a', 'a1', 2, 1796800005000, ?, 'agentMessage')")
+      .run(JSON.stringify({ type: "agentMessage", text: "Verified mutex locks and WAL transactions." }));
+    chDb.close();
+    const cdxOutline = extractSessionTurnOutline(
+      { harness: "codex", id: "cdx-t1", title: "Audit" },
+      { baseHome: fakeHome }
+    );
+    assert.equal(cdxOutline.totalTurns, 1);
+    assert.equal(cdxOutline.turns[0].prompt, "Audit concurrency edge cases");
+    assert.ok(cdxOutline.turns[0].response.includes("Verified mutex locks"));
+
+    // 4c. Claude JSONL (deduplicating same promptId & skipping tool_result blocks)
+    const cldTurnFile = path.join(tmp, "cld-turns.jsonl");
+    fs.writeFileSync(
+      cldTurnFile,
+      [
+        JSON.stringify({
+          type: "user",
+          promptId: "p-1",
+          uuid: "u-1",
+          message: { role: "user", content: "Refactor auth middleware" },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "tool_use", name: "Edit", input: { file_path: "/repo/auth.js" } },
+              { type: "text", text: "Refactored token refresh flow." },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          message: { role: "user", content: [{ type: "tool_result", content: "ok" }] },
+        }),
+        JSON.stringify({
+          type: "user",
+          promptId: "p-2",
+          uuid: "u-2",
+          message: { role: "user", content: "Add unit tests" },
+        }),
+      ].join("\n") + "\n"
+    );
+    const cldOutline = extractSessionTurnOutline(
+      { harness: "claude", id: "cld-t1", title: "Auth", filePath: cldTurnFile },
+      { baseHome: fakeHome }
+    );
+    assert.equal(cldOutline.totalTurns, 2);
+    assert.equal(cldOutline.turns[0].prompt, "Refactor auth middleware");
+    assert.equal(cldOutline.turns[0].files[0], "/repo/auth.js");
+    assert.equal(cldOutline.turns[1].prompt, "Add unit tests");
+
+    const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
+    const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
+    assert.ok(welcomeTpl.includes('id="sideChatTurnRail"') && webviewTpl.includes('id="turnDirectoryRail"'));
+
+    // 5) 1-Click Deployment Parity, OS Permissions Preflight & Official VS Code Marketplace Manifest/Icon
+    assert.equal(parseCliArgs([]).withGlass, true, "withGlass must default to true for 1-click parity");
+    assert.equal(parseCliArgs(["--no-glass"]).withGlass, false, "--no-glass must cleanly opt out");
+    const permReport = inspectPermissionsAndPrerequisites(
+      { name: "VS Code", appDir: "", settingsPath: path.join(tmp, "User", "settings.json") },
+      { withGlass: false }
+    );
+    assert.equal(permReport.hubDirWritable, true);
+    assert.equal(permReport.settingsDirWritable, true);
+
+    const iconPngPath = path.join(rootDir, "media", "hub-icon.png");
+    assert.equal(pkg.icon, "media/hub-icon.png");
+    assert.ok(fs.existsSync(iconPngPath), "media/hub-icon.png must exist for @vscode/vsce");
+    const pngBuf = fs.readFileSync(iconPngPath);
+    assert.deepEqual(
+      Array.from(pngBuf.subarray(0, 8)),
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      "hub-icon.png must have a valid PNG signature"
+    );
+    assert.equal(pngBuf.readUInt32BE(16), 256, "hub-icon.png width must be 256px");
+    assert.equal(pngBuf.readUInt32BE(20), 256, "hub-icon.png height must be 256px");
+    assert.ok(fs.existsSync(path.join(rootDir, ".vscodeignore")), ".vscodeignore must exist");
+    assert.ok(fs.existsSync(path.join(rootDir, "CHANGELOG.md")), "CHANGELOG.md must exist");
+    const declaredCmds = new Set((pkg.contributes?.commands || []).map((c) => c.command));
+    assert.ok(declaredCmds.has("harnessHub.enableLiquidGlass"));
+    assert.ok(declaredCmds.has("harnessHub.openTurnDirectory"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

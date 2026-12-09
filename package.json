@@ -5,22 +5,42 @@
   "version": "2.0.0",
   "publisher": "open-harness",
   "license": "MIT",
-  "icon": "media/hub-icon.svg",
+  "icon": "media/hub-icon.png",
+  "galleryBanner": {
+    "color": "#15181e",
+    "theme": "dark"
+  },
+  "qna": "marketplace",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Local AI CLI execution, MCP server sync, and Git worktree creation require a trusted local workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Multi-Harness Hub reads local Antigravity, Codex, and Claude Code SQLite/JSONL stores on disk."
+    }
+  },
   "keywords": [
     "ai",
     "agent",
     "antigravity",
     "codex",
     "claude-code",
+    "mcp",
     "harness",
     "workbench",
-    "multi-agent"
+    "multi-agent",
+    "liquid-glass"
   ],
   "engines": {
     "vscode": "^1.96.0"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Chat",
+    "SCM Providers",
+    "Themes"
   ],
   "activationEvents": [
     "onStartupFinished",
@@ -37,7 +57,9 @@
     "deploy:cli": "node scripts/deploy.js --cli",
     "deploy:glass": "node scripts/deploy.js --yes --with-glass",
     "doctor": "node scripts/deploy.js --doctor",
-    "install:local": "bash install.sh --yes"
+    "install:local": "bash install.sh --yes",
+    "package:marketplace": "npx --yes @vscode/vsce package --out dist/",
+    "publish:marketplace": "npx --yes @vscode/vsce publish"
   },
   "contributes": {
     "themes": [
@@ -60,7 +82,6 @@
           "type": "webview",
           "id": "harnessHub.sessionsView",
           "name": "Agent Sessions",
-          "contextualTitle": "Explorer",
           "visibility": "visible"
         }
       ]
@@ -85,6 +106,11 @@
         "command": "harnessHub.omniSearch",
         "title": "Harness Hub: Omni-Search (Chats, Files & Projects)",
         "icon": "$(search)"
+      },
+      {
+        "command": "harnessHub.openTurnDirectory",
+        "title": "Harness Hub: Side Chat Conversation Turn Directory (Jump to Prompt)",
+        "icon": "$(list-ordered)"
       },
       {
         "command": "harnessHub.openWelcome",
@@ -154,6 +180,11 @@
         "title": "Harness Hub: Ask Ephemeral Side Question (/side)"
       },
       {
+        "command": "harnessHub.enableLiquidGlass",
+        "title": "Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes",
+        "icon": "$(sparkle)"
+      },
+      {
         "command": "harnessHub.reloadWorkbench",
         "title": "Harness Hub: Reload Window to Apply Updates",
         "icon": "$(debug-restart)"
@@ -189,6 +220,11 @@
         "command": "harnessHub.omniSearch",
         "key": "ctrl+alt+p",
         "mac": "cmd+alt+p"
+      },
+      {
+        "command": "harnessHub.openTurnDirectory",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t"
       },
       {
         "command": "harnessHub.quickSwitch",

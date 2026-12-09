@@ -12,6 +12,7 @@
   "vscode_vibrancy.preferredLightTheme": "Custom theme (use imports)",
   "vscode_vibrancy.preferredDarkTheme": "Custom theme (use imports)",
   "vscode_vibrancy.disableColorCustomizations": true,
+  "vscode_vibrancy.fixChecksums": true,
   "workbench.colorCustomizations": {
     "[Liquid Glass Light][Light+][Default Light+][Default Light Modern]": {
       "editor.background": "#f6f8fd",

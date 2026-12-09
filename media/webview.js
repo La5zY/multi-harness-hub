@@ -48,6 +48,7 @@
     sliders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="8" r="1.2" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.2" fill="currentColor"/></svg>`,
     sideQ: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 3.2h11.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2l-3.2 2.4v-2.4H2.4a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M6.8 6.1a1.3 1.3 0 1 1 1.7 1.2c-.4.2-.5.5-.5.9"/><circle cx="8" cy="9.9" r="0.5" fill="currentColor"/></svg>`,
     attach: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.1 7.4l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.2 2.2 0 0 1 3.1 3.1l-5.7 5.7a1.1 1.1 0 0 1-1.6-1.6l5.1-5.1"/></svg>`,
+    turnRail: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor" stroke="none"/><path d="M8 5.6v2.2"/><circle cx="8" cy="10" r="1.5" fill="currentColor" stroke="none"/><circle cx="8" cy="13.5" r="1.8"/></svg>`,
     more: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.6" cy="8" r="1.2"/></svg>`,
   };
 
@@ -70,6 +71,7 @@
     enabledHarnesses: CATALOG.map((c) => c.id),
     activeHarness: "antigravity",
     activeSessionKey: "",
+    activeSessionTurns: null,
     activeFilePath: "",
     editingSessionKey: "",
     editingProjectId: "",
@@ -88,6 +90,66 @@
     toggledSessionSubdirs: new Set(),
     dirCache: new Map(),
   };
+
+  let restoredFromVscodeState = false;
+  let pendingRestoredScrollTop = 0;
+  let scrollSaveTimer = null;
+
+  try {
+    const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
+    if (saved && typeof saved === "object") {
+      restoredFromVscodeState = true;
+      if (typeof saved.filterHarness === "string" && saved.filterHarness) {
+        state.filterHarness = saved.filterHarness;
+      }
+      if (typeof saved.activeHarness === "string" && saved.activeHarness) {
+        state.activeHarness = saved.activeHarness;
+      }
+      if (typeof saved.activeSessionKey === "string") {
+        state.activeSessionKey = saved.activeSessionKey;
+      }
+      if (typeof saved.activeFilePath === "string") {
+        state.activeFilePath = saved.activeFilePath;
+      }
+      for (const key of [
+        "expandedProjects",
+        "userExpandedProjects",
+        "shownProjectFiles",
+        "expandedDirs",
+        "expandedSessionFiles",
+        "collapsedSessionSubdirs",
+        "toggledSessionSubdirs",
+      ]) {
+        if (Array.isArray(saved[key])) {
+          state[key] = new Set(saved[key]);
+        }
+      }
+      pendingRestoredScrollTop = Number(saved.scrollTop) || 0;
+    }
+  } catch {}
+
+  function savePersistedUiState() {
+    try {
+      if (typeof vscode.setState !== "function") return;
+      vscode.setState({
+        filterHarness: state.filterHarness,
+        activeHarness: state.activeHarness,
+        activeSessionKey: state.activeSessionKey,
+        activeFilePath: state.activeFilePath,
+        expandedProjects: Array.from(state.expandedProjects),
+        userExpandedProjects: Array.from(state.userExpandedProjects),
+        shownProjectFiles: Array.from(state.shownProjectFiles),
+        expandedDirs: Array.from(state.expandedDirs),
+        expandedSessionFiles: Array.from(state.expandedSessionFiles),
+        collapsedSessionSubdirs: Array.from(state.collapsedSessionSubdirs),
+        toggledSessionSubdirs: Array.from(state.toggledSessionSubdirs),
+        scrollTop:
+          typeof listContainer !== "undefined" && listContainer
+            ? listContainer.scrollTop
+            : pendingRestoredScrollTop,
+      });
+    } catch {}
+  }
 
   const filterChips = document.getElementById("filterChips");
   const listContainer = document.getElementById("listContainer");
@@ -577,6 +639,12 @@
         label: "Nexus Dashboard & AI Briefing",
         sub: "Open center command deck · ⌥⌘H",
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
+      },
+      {
+        icon: ICONS.turnRail,
+        label: "Side Chat Turn Directory",
+        sub: "Jump to any prompt turn · ⌥⌘T",
+        onClick: () => vscode.postMessage({ type: "openTurnDirectory" }),
       },
       {
         icon: ICONS.memory,
@@ -3229,6 +3297,236 @@
     listContainer.innerHTML = "";
     listContainer.appendChild(frag);
     listContainer.scrollTop = prevScroll;
+    renderTurnDirectoryRail(state.activeSessionTurns);
+    savePersistedUiState();
+  }
+
+  /* ---- 右侧活跃 Side Chat 对话目录辅助条 (`• | • | ... ⦿`) ---- */
+  const turnDirectoryRail = document.getElementById("turnDirectoryRail");
+  const turnDirectoryPopover = document.getElementById("turnDirectoryPopover");
+  let sidebarTurnActiveIdx = -1;
+  let sidebarTurnSessionKey = "";
+  let sidebarTurnHideTimer = null;
+  let sidebarTurnScrubbing = false;
+
+  function hideSidebarTurnPopoverSoon(delay = 150) {
+    if (sidebarTurnHideTimer) clearTimeout(sidebarTurnHideTimer);
+    sidebarTurnHideTimer = setTimeout(() => {
+      sidebarTurnHideTimer = null;
+      if (turnDirectoryPopover) turnDirectoryPopover.hidden = true;
+      if (turnDirectoryRail) {
+        for (const el of turnDirectoryRail.querySelectorAll(".tdr-node.is-preview")) {
+          el.classList.remove("is-preview");
+        }
+      }
+    }, delay);
+  }
+
+  function showSidebarTurnPopover(outline, turn, anchorEl) {
+    if (!turnDirectoryPopover || !outline || !turn || !anchorEl) return;
+    if (sidebarTurnHideTimer) {
+      clearTimeout(sidebarTurnHideTimer);
+      sidebarTurnHideTimer = null;
+    }
+    for (const el of turnDirectoryRail.querySelectorAll(".tdr-node.is-preview")) {
+      el.classList.remove("is-preview");
+    }
+    anchorEl.classList.add("is-preview");
+
+    turnDirectoryPopover.innerHTML = "";
+    const hdr = document.createElement("div");
+    hdr.className = "tdp-hdr";
+    const meta = document.createElement("span");
+    meta.className = "tdp-meta";
+    const hKey = ICONS[outline.harness] ? outline.harness : "antigravity";
+    const relTime = turn.timestamp ? formatRelTime(turn.timestamp) : "";
+    const icSpan = document.createElement("span");
+    icSpan.className = "tdp-ic " + hKey;
+    icSpan.innerHTML = ICONS[hKey] || "";
+    const txtSpan = document.createElement("span");
+    txtSpan.textContent = `#${turn.turnNumber} / ${outline.totalTurns}${relTime ? " · " + relTime : ""}`;
+    meta.append(icSpan, txtSpan);
+    hdr.appendChild(meta);
+
+    const acts = document.createElement("span");
+    acts.className = "tdp-actions";
+    const peekBtn = document.createElement("button");
+    peekBtn.type = "button";
+    peekBtn.className = "tdp-btn";
+    peekBtn.textContent = "Peek ↗";
+    peekBtn.title = "Open full turn prompt & response in Reader Mode";
+    peekBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      sidebarTurnActiveIdx = turn.index;
+      renderTurnDirectoryRail(outline);
+      vscode.postMessage({
+        type: "jumpToSessionTurn",
+        harness: outline.harness,
+        sessionId: outline.sessionId,
+        sessionTitle: outline.sessionTitle || "",
+        projectPath: outline.projectPath || "",
+        turnIndex: turn.index,
+        turnNumber: turn.turnNumber,
+        totalTurns: outline.totalTurns,
+        prompt: turn.prompt || "",
+        response: turn.response || "",
+        files: turn.files || [],
+        peekSnapshot: true,
+      });
+    });
+    acts.appendChild(peekBtn);
+    hdr.appendChild(acts);
+    turnDirectoryPopover.appendChild(hdr);
+
+    const pEl = document.createElement("div");
+    pEl.className = "tdp-prompt";
+    pEl.textContent = turn.prompt || "(No prompt text)";
+    turnDirectoryPopover.appendChild(pEl);
+
+    if (turn.response) {
+      const rEl = document.createElement("div");
+      rEl.className = "tdp-resp";
+      rEl.textContent = turn.response;
+      turnDirectoryPopover.appendChild(rEl);
+    }
+
+    turnDirectoryPopover.hidden = false;
+    const rect = anchorEl.getBoundingClientRect();
+    const popH = Math.max(turnDirectoryPopover.offsetHeight || 78, 64);
+    const top = Math.max(8, Math.min(rect.top + rect.height / 2 - popH / 2, window.innerHeight - popH - 8));
+    turnDirectoryPopover.style.top = `${Math.round(top)}px`;
+  }
+
+  if (turnDirectoryPopover) {
+    turnDirectoryPopover.addEventListener("mouseenter", () => {
+      if (sidebarTurnHideTimer) {
+        clearTimeout(sidebarTurnHideTimer);
+        sidebarTurnHideTimer = null;
+      }
+    });
+    turnDirectoryPopover.addEventListener("mouseleave", () => hideSidebarTurnPopoverSoon(120));
+  }
+
+  function renderTurnDirectoryRail(outline) {
+    if (!turnDirectoryRail) return;
+    const turns = Array.isArray(outline?.turns) ? outline.turns : [];
+    if (!outline || !outline.sessionId || turns.length === 0) {
+      turnDirectoryRail.hidden = true;
+      document.body.classList.remove("has-turn-rail");
+      if (turnDirectoryPopover) turnDirectoryPopover.hidden = true;
+      return;
+    }
+
+    const sKey = `${outline.harness}:${outline.sessionId}`;
+    const lastTurn = turns[turns.length - 1];
+    if (sKey !== sidebarTurnSessionKey || sidebarTurnActiveIdx < 0) {
+      sidebarTurnSessionKey = sKey;
+      sidebarTurnActiveIdx = lastTurn.index;
+    } else if (!turns.some((t) => t.index === sidebarTurnActiveIdx)) {
+      sidebarTurnActiveIdx = lastTurn.index;
+    }
+
+    turnDirectoryRail.innerHTML = "";
+    turnDirectoryRail.hidden = false;
+    document.body.classList.add("has-turn-rail");
+
+    const dispatchJump = (turn, peekSnapshot = false) => {
+      sidebarTurnActiveIdx = turn.index;
+      for (const nd of turnDirectoryRail.querySelectorAll(".tdr-node")) {
+        nd.classList.toggle("is-active", Number(nd.dataset.turnIdx) === turn.index);
+      }
+      vscode.postMessage({
+        type: "jumpToSessionTurn",
+        harness: outline.harness,
+        sessionId: outline.sessionId,
+        sessionTitle: outline.sessionTitle || "",
+        projectPath: outline.projectPath || "",
+        turnIndex: turn.index,
+        turnNumber: turn.turnNumber,
+        totalTurns: outline.totalTurns,
+        prompt: turn.prompt || "",
+        response: turn.response || "",
+        files: turn.files || [],
+        peekSnapshot,
+      });
+    };
+
+    turns.forEach((turn, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tdr-node" + (turn.index === sidebarTurnActiveIdx ? " is-active" : "");
+      btn.dataset.turnIdx = String(turn.index);
+      btn.setAttribute("aria-label", `Turn #${turn.turnNumber}: ${turn.prompt || ""}`);
+      const dot = document.createElement("span");
+      dot.className = "tdr-dot";
+      btn.appendChild(dot);
+
+      btn.addEventListener("pointerenter", () => {
+        if (!sidebarTurnScrubbing) showSidebarTurnPopover(outline, turn, btn);
+      });
+      btn.addEventListener("focus", () => showSidebarTurnPopover(outline, turn, btn));
+      btn.addEventListener("blur", () => hideSidebarTurnPopoverSoon(120));
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        dispatchJump(turn, Boolean(ev.altKey));
+      });
+
+      turnDirectoryRail.appendChild(btn);
+      if (i < turns.length - 1) {
+        const tick = document.createElement("span");
+        tick.className = "tdr-tick";
+        tick.setAttribute("aria-hidden", "true");
+        turnDirectoryRail.appendChild(tick);
+      }
+    });
+
+    turnDirectoryRail.onpointerleave = () => {
+      if (!sidebarTurnScrubbing) hideSidebarTurnPopoverSoon(140);
+    };
+    turnDirectoryRail.onpointerdown = (ev) => {
+      if (ev.button !== 0) return;
+      sidebarTurnScrubbing = true;
+      try {
+        turnDirectoryRail.setPointerCapture(ev.pointerId);
+      } catch {}
+    };
+    turnDirectoryRail.onpointermove = (ev) => {
+      if (!sidebarTurnScrubbing) return;
+      const nodes = Array.from(turnDirectoryRail.querySelectorAll(".tdr-node"));
+      if (!nodes.length) return;
+      let closest = nodes[0];
+      let bestDist = Infinity;
+      for (const nd of nodes) {
+        const r = nd.getBoundingClientRect();
+        const d = Math.abs(r.top + r.height / 2 - ev.clientY);
+        if (d < bestDist) {
+          bestDist = d;
+          closest = nd;
+        }
+      }
+      const idx = Number(closest.dataset.turnIdx);
+      const t = turns.find((x) => x.index === idx);
+      if (t) {
+        sidebarTurnActiveIdx = t.index;
+        for (const nd of nodes) {
+          nd.classList.toggle("is-active", nd === closest);
+        }
+        showSidebarTurnPopover(outline, t, closest);
+      }
+    };
+    const finishScrub = (ev) => {
+      if (!sidebarTurnScrubbing) return;
+      sidebarTurnScrubbing = false;
+      try {
+        turnDirectoryRail.releasePointerCapture(ev.pointerId);
+      } catch {}
+      const t = turns.find((x) => x.index === sidebarTurnActiveIdx);
+      if (t) dispatchJump(t, Boolean(ev.altKey));
+    };
+    turnDirectoryRail.onpointerup = finishScrub;
+    turnDirectoryRail.onpointercancel = () => {
+      sidebarTurnScrubbing = false;
+    };
   }
 
   /* ---- 事件绑定与消息监听 / Event listeners ---- */
@@ -3265,7 +3563,14 @@
     state.isPointerOverList = true;
   });
   listContainer.addEventListener("mouseleave", flushDeferredHoverRender);
-  listContainer.addEventListener("scroll", closeCtxMenu);
+  listContainer.addEventListener("scroll", () => {
+    closeCtxMenu();
+    if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+    scrollSaveTimer = setTimeout(() => {
+      scrollSaveTimer = null;
+      savePersistedUiState();
+    }, 140);
+  });
   window.addEventListener("blur", () => {
     closePopover();
     closeToolsPopover();
@@ -3308,6 +3613,9 @@
         state.enabledHarnesses = msg.enabledHarnesses;
       }
       if (msg.activeHarness) state.activeHarness = msg.activeHarness;
+      if ("activeSessionTurns" in msg) {
+        state.activeSessionTurns = msg.activeSessionTurns || null;
+      }
       if (typeof msg.revealLabel === "string" && msg.revealLabel) {
         state.revealLabel = msg.revealLabel;
       }
@@ -3325,7 +3633,13 @@
         activeSessionChangedFromBackend = true;
       }
 
-      if (msg.initialLoad || activeSessionChangedFromBackend) {
+      const wasRestoredReload = Boolean(msg.initialLoad && restoredFromVscodeState);
+      if (wasRestoredReload) {
+        restoredFromVscodeState = false;
+        for (const dirPath of state.expandedDirs) {
+          requestDirEntries(dirPath, false);
+        }
+      } else if (msg.initialLoad || activeSessionChangedFromBackend) {
         syncActiveProjectFocus(state.activeSessionKey, prevSessionKey, {
           isSideChatSwitch: activeSessionChangedFromBackend && !msg.initialLoad,
           isInitial: Boolean(msg.initialLoad),
@@ -3346,10 +3660,16 @@
       if (state.isPointerOverList && !forceNow) {
         state.pendingRenderAfterHover = true;
         updateChipCountsOnly();
+        renderTurnDirectoryRail(state.activeSessionTurns);
       } else {
         state.pendingRenderAfterHover = false;
         renderAll();
-        if (activeSessionChangedFromBackend || msg.initialLoad) {
+        if (wasRestoredReload) {
+          if (pendingRestoredScrollTop > 0) {
+            listContainer.scrollTop = pendingRestoredScrollTop;
+            pendingRestoredScrollTop = 0;
+          }
+        } else if (activeSessionChangedFromBackend || msg.initialLoad) {
           scrollActiveProjectAndSessionIntoView();
         }
       }

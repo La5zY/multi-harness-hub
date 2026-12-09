@@ -972,14 +972,15 @@ class AntigravityProvider extends BaseProvider {
     }
   }
 
-  // 优先走本地 ConversationService，若桌面端关闭或服务未就绪则无损写回 pbtxt 注释文件
-  // Update via ConversationService first, gracefully falling back to `.pbtxt` on disk
+  // 优先走本地 ConversationService，成功后同步写回 pbtxt 注释镜像；若桌面端关闭或服务未就绪则直接写 pbtxt
+  // Update via ConversationService first and mirror `.pbtxt` on disk so live service and local storage never drift
   async _updateSessionAnnotation(vscodeApi, sessionId, patch) {
     const res = await this._callConversationService(vscodeApi, "UpdateConversation", {
       conversationId: sessionId,
       annotations: patch,
     });
     if (res.ok) {
+      this._updateAnnotationPbtxt(sessionId, patch);
       this.invalidateCache();
       return res;
     }
@@ -1037,11 +1038,19 @@ class AntigravityProvider extends BaseProvider {
 
     let removedAny = fs.existsSync(this._dbPath);
     for (const id of ids) {
-      for (const p of [
+      const candidatePaths = [
         path.join(this._brainDir, id),
         path.join(this._cliBrainDir, id),
         path.join(this._annotationsDir, `${id}.pbtxt`),
-      ]) {
+      ];
+      if (this._conversationsDir) {
+        candidatePaths.push(
+          path.join(this._conversationsDir, id),
+          path.join(this._conversationsDir, `${id}.pb`),
+          path.join(this._conversationsDir, `${id}.json`)
+        );
+      }
+      for (const p of candidatePaths) {
         if (fs.existsSync(p)) {
           removedAny = true;
           await removePathWithTrash(vscodeApi, p);
@@ -1060,6 +1069,9 @@ class AntigravityProvider extends BaseProvider {
       conversationId: sessionId,
     });
     if (res.ok) {
+      if (this.hasSessionOnDisk(sessionId)) {
+        await this._deleteSessionLocally(vscodeApi, sessionId);
+      }
       this.invalidateCache();
       return res;
     }

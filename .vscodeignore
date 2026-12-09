@@ -1,0 +1,12 @@
+.git/**
+.gitignore
+.DS_Store
+**/.DS_Store
+dist/**
+*.vsix
+test/**
+node_modules/**
+install.sh
+install.ps1
+Install-Workbench.command
+scripts/package-vsix.js

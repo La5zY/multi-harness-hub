@@ -236,39 +236,10 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   border: 0 !important;
 }
 
-/* 让 Agent Sessions 直接在原生 Explorer 栏内 100% 铺满（无论是否已打开文件夹，自动隐藏 No Folder Opened / 原生单目录树 / Outline / Timeline 及多余折叠条） */
-/* Let Agent Sessions seamlessly fill 100% of VS Code's native Explorer sidebar (hiding No Folder Opened / native folder tree / Outline / Timeline & redundant sub-header) */
-.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:not(:has(.pane-header[aria-label*="Agent Sessions" i])),
-.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .monaco-sash {
-  display: none !important;
-}
-
-.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) {
-  top: 0 !important;
-  height: 100% !important;
-}
-
-.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) > .pane {
-  height: 100% !important;
-  display: flex !important;
-  flex-direction: column !important;
-}
-
-.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) > .pane > .pane-header {
-  height: 0 !important;
-  min-height: 0 !important;
+/* 保留原生 Explorer 全部折叠栏目（Open Editors / Folders / Agent Sessions / Outline / Timeline）及其拖拽分割线与 `⋯` 菜单开关 */
+/* Preserve all native Explorer sibling accordion sections (Open Editors / Folders / Agent Sessions / Outline / Timeline), sashes & `⋯` toggles */
+.monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i]) {
   padding: 0 !important;
-  margin: 0 !important;
-  border: 0 !important;
-  overflow: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
-.monaco-workbench .part.sidebar .split-view-container:has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(.pane-header[aria-label*="Agent Sessions" i]) > .pane > .pane-body {
-  flex: 1 1 auto !important;
-  height: 100% !important;
-  width: 100% !important;
 }
 
 /* 隐藏主编辑区右上角重复的 AI 启动图标 / Hide redundant AI icons in editor title bar */

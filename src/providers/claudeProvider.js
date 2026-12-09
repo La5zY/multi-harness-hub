@@ -49,12 +49,61 @@ class ClaudeProvider extends BaseProvider {
     this._projectsRoot = path.join(HOME, ".claude", "projects");
     this._liveSessionsDir = path.join(HOME, ".claude", "sessions");
     this._annotationsPath = path.join(HOME, ".multi-harness-hub", "claude-annotations.json");
+    this._vscodeGlobalStateDbPath = "";
+  }
+
+  _resolveVscodeGlobalStateDbPath() {
+    if (this._vscodeGlobalStateDbPath) return this._vscodeGlobalStateDbPath;
+    const candidates = [];
+    if (process.platform === "darwin") {
+      candidates.push(
+        path.join(HOME, "Library", "Application Support", "Code", "User", "globalStorage", "state.vscdb"),
+        path.join(HOME, "Library", "Application Support", "Code - Insiders", "User", "globalStorage", "state.vscdb")
+      );
+    } else if (process.platform === "win32") {
+      const appData = process.env.APPDATA || path.join(HOME, "AppData", "Roaming");
+      candidates.push(
+        path.join(appData, "Code", "User", "globalStorage", "state.vscdb"),
+        path.join(appData, "Code - Insiders", "User", "globalStorage", "state.vscdb")
+      );
+    } else {
+      const xdg = process.env.XDG_CONFIG_HOME || path.join(HOME, ".config");
+      candidates.push(
+        path.join(xdg, "Code", "User", "globalStorage", "state.vscdb"),
+        path.join(xdg, "Code - Insiders", "User", "globalStorage", "state.vscdb")
+      );
+    }
+    return candidates.find((p) => fs.existsSync(p)) || candidates[0] || "";
+  }
+
+  // 读取右侧 Claude Code 原生扩展在 `state.vscdb`（`Anthropic.claude-code` -> `hiddenSessionIds`）中归档隐藏的会话集合，实现双向实时隐藏同步
+  // Read `Anthropic.claude-code` `hiddenSessionIds` from VS Code `globalStorage/state.vscdb` for bidirectional archive sync
+  _readNativeHiddenSessionIds() {
+    const dbPath = this._resolveVscodeGlobalStateDbPath();
+    if (!dbPath || !fs.existsSync(dbPath)) return new Set();
+    try {
+      const rows = querySqliteRows(
+        dbPath,
+        "SELECT value FROM ItemTable WHERE key = 'Anthropic.claude-code' LIMIT 1"
+      );
+      if (rows[0]?.value) {
+        const parsed = JSON.parse(rows[0].value);
+        if (Array.isArray(parsed?.hiddenSessionIds)) {
+          return new Set(parsed.hiddenSessionIds.map((x) => String(x || "").trim()).filter(Boolean));
+        }
+      }
+    } catch {}
+    return new Set();
   }
 
   computeFingerprint() {
     const liveTok = statDirFilesToken(this._liveSessionsDir, (n) => n.endsWith(".json"));
-    if (!fs.existsSync(this._projectsRoot)) return `${statToken(this._annotationsPath)}|${liveTok}`;
-    const parts = [statToken(this._projectsRoot), statToken(this._annotationsPath), liveTok];
+    const vscDb = this._resolveVscodeGlobalStateDbPath();
+    const vscTok = `${statToken(vscDb)}:${statToken(vscDb ? `${vscDb}-wal` : "")}`;
+    if (!fs.existsSync(this._projectsRoot)) {
+      return `${statToken(this._annotationsPath)}|${liveTok}|${vscTok}`;
+    }
+    const parts = [statToken(this._projectsRoot), statToken(this._annotationsPath), liveTok, vscTok];
     try {
       for (const ent of fs.readdirSync(this._projectsRoot, { withFileTypes: true })) {
         if (!ent.isDirectory()) continue;
@@ -348,8 +397,10 @@ class ClaudeProvider extends BaseProvider {
     }
 
     const annMap = this._readAnnotationsMap();
+    const nativeHiddenIds = this._readNativeHiddenSessionIds();
     const projects = [];
     const allSessions = [];
+    const sessionById = new Map();
 
     for (const dirent of projDirs) {
       if (!dirent.isDirectory()) continue;
@@ -412,7 +463,16 @@ class ClaudeProvider extends BaseProvider {
 
       for (const m of metas) {
         const ann = annMap[m.id] || {};
-        if (ann.archived) continue;
+        if (ann.archived || nativeHiddenIds.has(m.id)) continue;
+        const prevEntry = sessionById.get(m.id);
+        if (prevEntry && (prevEntry.session.updatedAt || 0) >= (m.updatedAt || 0)) {
+          continue;
+        }
+        if (prevEntry) {
+          prevEntry.proj.sessions = prevEntry.proj.sessions.filter((s) => s.id !== m.id);
+          const prevIdx = allSessions.findIndex((s) => s.id === m.id);
+          if (prevIdx >= 0) allSessions.splice(prevIdx, 1);
+        }
         const effectivePath = m.cwd || resolvedCwd;
         const session = createSession({
           id: m.id,
@@ -430,6 +490,7 @@ class ClaudeProvider extends BaseProvider {
           filePath: m.filePath,
           files: this._extractSessionFiles(m.filePath, m.id, effectivePath),
         });
+        sessionById.set(m.id, { session, proj });
         proj.sessions.push(session);
         allSessions.push(session);
       }
@@ -439,8 +500,9 @@ class ClaudeProvider extends BaseProvider {
       }
     }
 
+    const nonEmptyProjects = projects.filter((p) => p.sessions.length > 0);
     allSessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    return { projects, sessions: allSessions.slice(0, limit) };
+    return { projects: nonEmptyProjects, sessions: allSessions.slice(0, limit) };
   }
 
   resolveCliBinary(vscodeApi) {
@@ -713,22 +775,43 @@ class ClaudeProvider extends BaseProvider {
     return "";
   }
 
-  async renameSession(_vscodeApi, { sessionId, newTitle, filePath }) {
-    const target = this._findSessionFile(sessionId, filePath);
-    if (!target) return { ok: false, error: `Claude Code session file not found (${sessionId})` };
-    try {
-      // 遵循 Claude Code 原生协议：向 .jsonl 尾部追加 custom-title 事件，并同步同名目录的 custom-title.json
-      // Match Claude Code's native format: append custom-title event to .jsonl and mirror custom-title.json
-      const record = { type: "custom-title", sessionId, customTitle: newTitle };
-      fs.appendFileSync(target, JSON.stringify(record) + "\n", "utf8");
+  _findAllSessionFiles(sessionId, hintFilePath = "") {
+    const cleanId = String(sessionId || "").trim();
+    if (!cleanId || cleanId.includes("/") || cleanId.includes("\\")) return [];
+    const found = new Set();
+    const primary = this._findSessionFile(cleanId, hintFilePath);
+    if (primary) found.add(primary);
+    if (fs.existsSync(this._projectsRoot)) {
+      const root = path.resolve(this._projectsRoot);
+      try {
+        for (const d of fs.readdirSync(this._projectsRoot, { withFileTypes: true })) {
+          if (!d.isDirectory()) continue;
+          const candidate = path.resolve(root, d.name, `${cleanId}.jsonl`);
+          if (candidate.startsWith(root + path.sep) && fs.existsSync(candidate)) {
+            found.add(candidate);
+          }
+        }
+      } catch {}
+    }
+    return Array.from(found);
+  }
 
-      const sidecarDir = path.join(path.dirname(target), sessionId);
-      if (fs.existsSync(sidecarDir) && fs.statSync(sidecarDir).isDirectory()) {
-        fs.writeFileSync(
-          path.join(sidecarDir, "custom-title.json"),
-          JSON.stringify({ customTitle: newTitle, by: "user", at: new Date().toISOString() }, null, 2) + "\n",
-          "utf8"
-        );
+  async renameSession(_vscodeApi, { sessionId, newTitle, filePath }) {
+    const targets = this._findAllSessionFiles(sessionId, filePath);
+    if (targets.length === 0) {
+      return { ok: false, error: `Claude Code session file not found (${sessionId})` };
+    }
+    try {
+      // 遵循 Claude Code 原生协议：向所有同 ID .jsonl 尾部追加 custom-title 事件，并主动创建/同步同名目录的 custom-title.json
+      // Match Claude Code's native format: append custom-title event to .jsonl(s) and ensure <sidecarDir>/custom-title.json exists
+      const recordLine = JSON.stringify({ type: "custom-title", sessionId, customTitle: newTitle }) + "\n";
+      const sidecarJson =
+        JSON.stringify({ customTitle: newTitle, by: "user", at: new Date().toISOString() }, null, 2) + "\n";
+      for (const target of targets) {
+        fs.appendFileSync(target, recordLine, "utf8");
+        const sidecarDir = path.join(path.dirname(target), sessionId);
+        fs.mkdirSync(sidecarDir, { recursive: true });
+        fs.writeFileSync(path.join(sidecarDir, "custom-title.json"), sidecarJson, "utf8");
       }
       this.invalidateCache();
       return { ok: true, via: "claude-jsonl" };
@@ -777,14 +860,29 @@ class ClaudeProvider extends BaseProvider {
   }
 
   async deleteSession(vscodeApi, { sessionId, filePath }) {
-    const target = this._findSessionFile(sessionId, filePath);
+    const targets = this._findAllSessionFiles(sessionId, filePath);
     this._updateAnnotation(sessionId, null);
-    if (!target) return { ok: false, error: `Claude Code session file not found (${sessionId})` };
+    if (targets.length === 0) {
+      return { ok: false, error: `Claude Code session file not found (${sessionId})` };
+    }
     try {
-      await removePathWithTrash(vscodeApi, target);
-      const sidecarDir = path.join(path.dirname(target), sessionId);
-      if (fs.existsSync(sidecarDir)) {
-        await removePathWithTrash(vscodeApi, sidecarDir);
+      // 若右侧 Claude Code 面板当前正打开待删会话，先切走释放 `mayBeOpen(id)` 引用，确保重载后列表立即移除该条对话
+      // Navigate Claude Side Chat away if the deleted session is currently open so `dropGoneSessions()` purges it immediately
+      const ext = vscodeApi?.extensions?.getExtension?.(this.extensionId);
+      if (ext?.isActive) {
+        const focused = this.detectFocusedSession({
+          globalStorageDbPath: this._resolveVscodeGlobalStateDbPath(),
+        });
+        if (!focused.sessionId || focused.sessionId === sessionId) {
+          await this._execCommand(vscodeApi, "claude-vscode.newConversation");
+        }
+      }
+      for (const target of targets) {
+        await removePathWithTrash(vscodeApi, target);
+        const sidecarDir = path.join(path.dirname(target), sessionId);
+        if (fs.existsSync(sidecarDir)) {
+          await removePathWithTrash(vscodeApi, sidecarDir);
+        }
       }
       this.invalidateCache();
       return { ok: true, via: "claude-trash" };

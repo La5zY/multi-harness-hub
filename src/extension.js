@@ -15,7 +15,11 @@ const {
   HTML_BROWSER_VIEW_TYPE,
   HtmlBrowserEditorProvider,
 } = require("./services/htmlBrowserEditor");
-const { SideChatTelemetryHud, showOmniSearchPalette } = require("./services/hudAndSearch");
+const {
+  SideChatTelemetryHud,
+  showOmniSearchPalette,
+  showTurnDirectoryPalette,
+} = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const { normalizePath } = require("./core/types");
@@ -301,6 +305,142 @@ function activate(context) {
     });
   };
 
+  // 确保直接从 VS Code 官方 Marketplace 点击 Install 的用户（即使没运行过 install.sh）也能获得 100% 一致的开箱效果：
+  // 1) 自动同步内置 `themes/glass.css` 到 `~/.multi-harness-hub/glass.css`，并补齐深浅色弹窗防透字 colorCustomizations 与右侧栏偏好；
+  // 2) 若用户已装 `vscode-vibrancy-continued` 则自动绑定 `glass.css`；若首次安装尚未装毛玻璃引擎，则提供非阻塞的一键开启提示（含 macOS App 管理权限引导）。
+  const ensureOutOfBoxWorkbenchParity = async ({ interactiveInstall = false } = {}) => {
+    try {
+      const extRoot = context.extensionPath || "";
+      if (!extRoot) return;
+      const srcGlass = path.join(extRoot, "themes", "glass.css");
+      const srcSettings = path.join(extRoot, "themes", "settings.glass.json");
+      const { hubStateDir } = resolveConfigPaths();
+      const destGlass = path.join(hubStateDir, "glass.css");
+
+      if (fs.existsSync(srcGlass)) {
+        fs.mkdirSync(hubStateDir, { recursive: true, mode: 0o700 });
+        const needCopy =
+          !fs.existsSync(destGlass) ||
+          fs.readFileSync(srcGlass, "utf8") !== fs.readFileSync(destGlass, "utf8");
+        if (needCopy) {
+          fs.copyFileSync(srcGlass, destGlass);
+        }
+      }
+
+      const claudeCfg = vscode.workspace.getConfiguration("claudeCode");
+      if (!claudeCfg.inspect("preferredLocation")?.globalValue) {
+        Promise.resolve(
+          claudeCfg.update("preferredLocation", "sidebar", vscode.ConfigurationTarget.Global)
+        ).catch(() => {});
+      }
+
+      if (fs.existsSync(srcSettings)) {
+        const glassSpec = JSON.parse(fs.readFileSync(srcSettings, "utf8"));
+        const wbCfg = vscode.workspace.getConfiguration("workbench");
+        const curColors = wbCfg.get("colorCustomizations") || {};
+        const specColors = glassSpec["workbench.colorCustomizations"] || {};
+        let colorNeedsSeed = false;
+        const mergedColors = { ...curColors };
+        for (const [scopeKey, tokens] of Object.entries(specColors)) {
+          if (!mergedColors[scopeKey]) {
+            mergedColors[scopeKey] = tokens;
+            colorNeedsSeed = true;
+          }
+        }
+        if (colorNeedsSeed) {
+          Promise.resolve(
+            wbCfg.update("colorCustomizations", mergedColors, vscode.ConfigurationTarget.Global)
+          ).catch(() => {});
+        }
+      }
+
+      let vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      if (!vibExt && interactiveInstall) {
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: "Multi-Harness Hub: Installing frosted-glass engine (Vibrancy Continued)…",
+          },
+          async () => {
+            await vscode.commands.executeCommand(
+              "workbench.extensions.installExtension",
+              "illixion.vscode-vibrancy-continued"
+            );
+          }
+        );
+        vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      }
+
+      if (vibExt) {
+        // 预检 macOS「隐私与安全性 -> App 管理」对 VS Code app/out/main.js 的写权限，被拦截时一键引导打开系统权限面板
+        const appRoot = vscode.env.appRoot || "";
+        const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
+        if (interactiveInstall && mainJsPath && fs.existsSync(mainJsPath)) {
+          try {
+            const fd = fs.openSync(mainJsPath, "r+");
+            fs.closeSync(fd);
+          } catch {
+            if (process.platform === "darwin") {
+              const btn = await vscode.window.showWarningMessage(
+                "macOS requires 'App Management' permission for Visual Studio Code to apply Liquid Glass translucency. Enable Visual Studio Code in System Settings -> Privacy & Security -> App Management, then run this again.",
+                "Open Privacy Settings"
+              );
+              if (btn === "Open Privacy Settings") {
+                await vscode.env.openExternal(
+                  vscode.Uri.parse(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
+                  )
+                );
+              }
+              return;
+            }
+          }
+        }
+
+        const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
+        const curImports = Array.isArray(vibCfg.get("imports")) ? [...vibCfg.get("imports")] : [];
+        if (!curImports.some((p) => String(p || "").endsWith("glass.css"))) {
+          curImports.push(destGlass);
+          autoSyncingVibrancyAt = Date.now();
+          await vibCfg.update("imports", curImports, vscode.ConfigurationTarget.Global);
+        }
+        const desiredType = process.platform === "win32" ? "acrylic" : "under-window";
+        if (!vibCfg.get("type")) {
+          autoSyncingVibrancyAt = Date.now();
+          await vibCfg.update("type", desiredType, vscode.ConfigurationTarget.Global);
+        }
+        for (const [k, v] of [
+          ["theme", "Custom theme (use imports)"],
+          ["preferredLightTheme", "Custom theme (use imports)"],
+          ["preferredDarkTheme", "Custom theme (use imports)"],
+          ["enableAutoTheme", true],
+          ["disableColorCustomizations", true],
+          ["fixChecksums", true],
+        ]) {
+          if (vibCfg.get(k) !== v) {
+            autoSyncingVibrancyAt = Date.now();
+            await vibCfg.update(k, v, vscode.ConfigurationTarget.Global);
+          }
+        }
+        if (interactiveInstall) {
+          await vscode.commands.executeCommand("extension.updateVibrancy");
+        }
+      } else if (!context.globalState.get("harnessHub.glassOnboardingPrompted", false)) {
+        await context.globalState.update("harnessHub.glassOnboardingPrompted", true);
+        vscode.window
+          .showInformationMessage(
+            "Multi-Harness Hub: Enable Apple Liquid Glass frosted translucency & auto Sunrise/Sunset themes (1-click)?",
+            "Enable Frosted Glass",
+            "Later"
+          )
+          .then((choice) => {
+            if (choice === "Enable Frosted Glass") {
+              ensureOutOfBoxWorkbenchParity({ interactiveInstall: true }).catch(() => {});
+            }
+          });
+      }
+    } catch {}
+  };
   // 若用户安装了 `vscode-vibrancy-continued`：
   // 1) 当 VS Code 版本升级覆盖了 `out/main.js`（导致 `VSCODE-VIBRANCY-START` 丢失、窗口彻底失去原生 macOS 毛玻璃）时，自动调用 `extension.updateVibrancy` 恢复；
   // 2) 当 `glass.css` 升级了新的 Apple Liquid Glass 规则时，同样自动重编译一次（以 `mainMtime:glassMtime` 记入 globalState 防死循环）。
@@ -338,7 +478,8 @@ function activate(context) {
           mainTxt.includes('src*=\\"multi-harness-hub\\" i]') ||
           mainTxt.includes('src*="multi-harness-hub" i]')) &&
         mainTxt.includes("monaco-pane-drop-overlay") &&
-        !mainTxt.includes(".explorer-viewlet");
+        !mainTxt.includes(".explorer-viewlet") &&
+        !mainTxt.includes("split-view-container:has(.pane-header");
       const themeOutOfSync =
         hasVibrancy &&
         desiredTheme &&
@@ -508,7 +649,12 @@ function activate(context) {
   const earlySidebarTimer = setTimeout(revealPrimarySidebarHub, 60);
   const startupTimer = setTimeout(() => {
     revealPrimarySidebarHub();
-    ensureSunriseSunsetAutoTheme();
+    ensureOutOfBoxWorkbenchParity({ interactiveInstall: false })
+      .catch(() => {})
+      .finally(() => {
+        ensureSunriseSunsetAutoTheme();
+        maybeRefreshVibrancyBundle();
+      });
     ensureNativeThinkingEnabled();
     if (context.extensionPath) {
       registerBuiltinHubMcpServer({
@@ -519,7 +665,6 @@ function activate(context) {
     bridge.ensureGlobalReaderModeConfigured().catch(() => {});
     sideChatHud.refreshFromCache();
     welcomePanel.showIfEmpty(true).catch(() => {});
-    maybeRefreshVibrancyBundle();
   }, 250);
 
   context.subscriptions.push(
@@ -644,6 +789,9 @@ function activate(context) {
         }
       },
     }),
+    vscode.commands.registerCommand("harnessHub.enableLiquidGlass", () =>
+      ensureOutOfBoxWorkbenchParity({ interactiveInstall: true })
+    ),
     vscode.commands.registerCommand("harnessHub.reloadWorkbench", () =>
       bridge.promptReloadWindow("Reload window to apply the latest Multi-Harness Hub updates.", {
         force: true,
@@ -655,6 +803,9 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("harnessHub.omniSearch", () =>
       showOmniSearchPalette({ registry, bridge, viewProvider })
+    ),
+    vscode.commands.registerCommand("harnessHub.openTurnDirectory", () =>
+      showTurnDirectoryPalette({ registry, bridge, viewProvider })
     ),
     vscode.commands.registerCommand("harnessHub.reviewGitDiff", () => {
       const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";

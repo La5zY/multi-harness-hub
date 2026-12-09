@@ -7,6 +7,7 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { enrichHubDataWithGit } = require("../core/git");
 const { summarizeTokenTelemetry } = require("../core/types");
+const { extractSessionTurnOutline } = require("../core/turnOutline");
 const { readHubConfig } = require("./workspaceBridge");
 
 function contextRingGlyph(pct) {
@@ -105,6 +106,15 @@ class SideChatTelemetryHud {
     );
     this._item.name = "Multi-Harness Hub · Live AI Telemetry";
     this._item.command = "harnessHub.omniSearch";
+
+    this._turnItem = vscode.window.createStatusBarItem(
+      "harnessHub.sideChatTurnNav",
+      vscode.StatusBarAlignment.Right,
+      -499
+    );
+    this._turnItem.name = "Multi-Harness Hub · Side Chat Turn Directory";
+    this._turnItem.command = "harnessHub.openTurnDirectory";
+
     this._pollTimer = setInterval(() => this.refreshFromCache(), 1200);
   }
 
@@ -180,17 +190,44 @@ class SideChatTelemetryHud {
     ].filter(Boolean);
     md.appendMarkdown(detailRows.join("\n") + "\n\n---\n\n");
     md.appendMarkdown(
-      `[$(search) Omni-Search (⌥⌘P)](command:harnessHub.omniSearch) &nbsp;·&nbsp; ` +
+      `[$(list-ordered) Turn Directory (⌥⌘T)](command:harnessHub.openTurnDirectory) &nbsp;·&nbsp; ` +
+        `[$(search) Omni-Search (⌥⌘P)](command:harnessHub.omniSearch) &nbsp;·&nbsp; ` +
         `[$(arrow-swap) Switch Model](command:harnessHub.quickSwitch) &nbsp;·&nbsp; ` +
         `[$(sync) MCP Sync](command:harnessHub.syncMcpAndRules)`
     );
+    md.isTrusted.enabledCommands.push("harnessHub.openTurnDirectory");
     this._item.tooltip = md;
     this._item.show();
+
+    const activeSess =
+      hud.sessionId &&
+      sessions.find((s) => s.harness === hud.harness && s.id === hud.sessionId);
+    const outline = activeSess ? extractSessionTurnOutline(activeSess) : null;
+    if (outline && outline.totalTurns > 0) {
+      this._turnItem.text = `$(list-ordered) ${outline.totalTurns}`;
+      const tmd = new vscode.MarkdownString("", true);
+      tmd.isTrusted = { enabledCommands: ["harnessHub.openTurnDirectory"] };
+      tmd.appendMarkdown(
+        `**Side Chat Turn Directory · ${hud.harnessName}** (\`${outline.totalTurns}\` turns)\n\n`
+      );
+      for (const t of outline.turns.slice(-5)) {
+        const cleanP = String(t.prompt || "").replace(/[`\r\n|]+/g, " ").trim().slice(0, 56);
+        tmd.appendMarkdown(`- **#${t.turnNumber}** ${cleanP}\n`);
+      }
+      tmd.appendMarkdown(
+        `\n---\n[$(list-ordered) Jump to Any Turn (⌥⌘T)](command:harnessHub.openTurnDirectory)`
+      );
+      this._turnItem.tooltip = tmd;
+      this._turnItem.show();
+    } else {
+      this._turnItem.hide();
+    }
   }
 
   dispose() {
     clearInterval(this._pollTimer);
     this._item.dispose();
+    this._turnItem.dispose();
   }
 }
 
@@ -530,10 +567,124 @@ async function showOmniSearchPalette({
   });
 }
 
+/* ---- 右侧活跃 Side Chat 对话轮次目录速跳面板 (`⌥⌘T`) ---- */
+
+async function showTurnDirectoryPalette({ registry, bridge, viewProvider } = {}) {
+  const cfg = readHubConfig();
+  const data = registry.loadAll(cfg);
+  const openState = viewProvider ? viewProvider.getOpenSessionState() : { openSessionKey: "" };
+  const activeHarness = viewProvider
+    ? viewProvider.getActiveHarnessState().harness
+    : registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
+
+  let targetSession = null;
+  if (openState.openSessionKey) {
+    const [h, ...rest] = openState.openSessionKey.split(":");
+    const sid = rest.join(":");
+    targetSession = (data.sessions || []).find((s) => s.harness === h && s.id === sid) || null;
+  }
+  if (!targetSession) {
+    targetSession =
+      (data.sessions || []).find((s) => s.harness === activeHarness && s.activityState === "running") ||
+      (data.sessions || []).find((s) => s.harness === activeHarness) ||
+      (data.sessions || [])[0] ||
+      null;
+  }
+  if (!targetSession) {
+    vscode.window.showInformationMessage("No active Side Chat conversation found yet.");
+    return null;
+  }
+
+  const outline = extractSessionTurnOutline(targetSession, { maxTurns: 80 });
+  if (!outline.turns.length) {
+    vscode.window.showInformationMessage("Active conversation has no recorded turns yet.");
+    return null;
+  }
+
+  const btnPeek = {
+    iconPath: new vscode.ThemeIcon("open-preview"),
+    tooltip: "Peek Full Turn Snapshot in Reader Mode",
+  };
+  const qp = vscode.window.createQuickPick();
+  qp.title = `Side Chat Turn Directory · ${registry.getLabel(targetSession.harness)} · ${targetSession.title} (${outline.totalTurns} turns)`;
+  qp.placeholder = "Select a turn to jump in Side Chat (or click the preview icon to peek full prompt & response)…";
+  qp.matchOnDescription = true;
+  qp.matchOnDetail = true;
+
+  const items = outline.turns
+    .slice()
+    .reverse()
+    .map((t, revIdx) => ({
+      label: `${revIdx === 0 ? "⦿" : "•"}  #${t.turnNumber}  ${t.prompt}`,
+      description:
+        t.files && t.files.length > 0
+          ? `${t.files.map((fp) => path.basename(fp)).join(", ")}`
+          : revIdx === 0
+            ? "Latest turn"
+            : "",
+      detail: t.response || undefined,
+      buttons: [btnPeek],
+      turn: t,
+    }));
+  qp.items = items;
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      qp.dispose();
+      resolve(val);
+    };
+
+    qp.onDidTriggerItemButton(async (ev) => {
+      const t = ev.item?.turn;
+      if (!t) return;
+      finish(t);
+      await bridge.jumpToSideChatTurn(registry, {
+        harness: targetSession.harness,
+        sessionId: targetSession.id,
+        sessionTitle: targetSession.title,
+        projectPath: targetSession.projectPath || "",
+        turnIndex: t.index,
+        turnNumber: t.turnNumber,
+        totalTurns: outline.totalTurns,
+        prompt: t.prompt,
+        response: t.response,
+        files: t.files,
+        peekSnapshot: true,
+      });
+    });
+
+    qp.onDidAccept(async () => {
+      const t = qp.selectedItems[0]?.turn;
+      if (!t) return;
+      finish(t);
+      await bridge.jumpToSideChatTurn(registry, {
+        harness: targetSession.harness,
+        sessionId: targetSession.id,
+        sessionTitle: targetSession.title,
+        projectPath: targetSession.projectPath || "",
+        turnIndex: t.index,
+        turnNumber: t.turnNumber,
+        totalTurns: outline.totalTurns,
+        prompt: t.prompt,
+        response: t.response,
+        files: t.files,
+        peekSnapshot: false,
+      });
+    });
+
+    qp.onDidHide(() => finish(null));
+    qp.show();
+  });
+}
+
 module.exports = {
   contextRingGlyph,
   formatTelemetryInline,
   resolveActiveTelemetryPayload,
   SideChatTelemetryHud,
   showOmniSearchPalette,
+  showTurnDirectoryPalette,
 };

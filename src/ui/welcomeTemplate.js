@@ -119,6 +119,9 @@ function buildWelcomeHtml(webview, extensionUri) {
     </div>
   </div>
 
+  <aside class="turn-dir-rail" id="sideChatTurnRail" hidden aria-label="Side Chat Conversation Turn Directory"></aside>
+  <div class="turn-dir-popover" id="sideChatTurnPopover" hidden></div>
+
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>
 </html>`;

@@ -14,6 +14,7 @@ const {
   summarizeTokenTelemetry,
   findOrphanedRecords,
 } = require("../core/types");
+const { extractSessionTurnOutline } = require("../core/turnOutline");
 const {
   findGitRoot,
   enrichHubDataWithGit,
@@ -77,12 +78,21 @@ class SessionsViewProvider {
     });
     this._lastSwitchAt = 0;
     this._refreshTimer = null;
+    this._sideChatReloadTimer = null;
     this._pollTimer = null;
     this._hasPushedOnce = false;
     this._hasLiveRunning = false;
     this._lastFingerprint = "";
     this._lastPayloadJson = "";
     this._reviewCoord = createPersistentSessionCoordinator(codeReviewStore, CODE_REVIEW_SESSION_TITLE);
+
+    // 启动时静默清扫一次 Codex 本地附属目录缓存库中滞留的已删幽灵会话
+    try {
+      const codexProv = this._registry?.get?.("codex");
+      if (codexProv && typeof codexProv.reconcileOrphanedCatalogEntries === "function") {
+        codexProv.reconcileOrphanedCatalogEntries();
+      }
+    } catch {}
   }
 
   setStoragePaths({ storageDbPath = "", globalStorageDbPath = "" } = {}) {
@@ -517,12 +527,28 @@ class SessionsViewProvider {
   // Feature 5b: 交互式扫描并安全清理指向已删除本地目录的孤儿项目与会话记录
   // Scan & safely clean orphaned project/session records whose local workspace directories no longer exist
   async cleanOrphanedRecordsInteractive() {
+    let codexCatalogPruned = 0;
+    try {
+      const codexProv = this._registry?.get?.("codex");
+      if (codexProv && typeof codexProv.reconcileOrphanedCatalogEntries === "function") {
+        const rec = codexProv.reconcileOrphanedCatalogEntries();
+        codexCatalogPruned = Array.isArray(rec?.prunedIds) ? rec.prunedIds.length : 0;
+      }
+    } catch {}
+
     const cfg = readHubConfig();
     this._registry.invalidateAll();
     const data = this._registry.loadAll({ ...cfg, maxSessionsPerHarness: 200 });
     const { orphanedProjects, orphanedSessions } = findOrphanedRecords(data);
 
     if (orphanedProjects.length === 0 && orphanedSessions.length === 0) {
+      if (codexCatalogPruned > 0) {
+        this._syncSideChatWebviewsAfterMutation(["codex"]);
+        vscode.window.showInformationMessage(
+          `Synced & pruned ${codexCatalogPruned} stale Codex Side Chat catalog ghost(s).`
+        );
+        return { cleaned: codexCatalogPruned };
+      }
       vscode.window.showInformationMessage(
         "All project and session workspace paths exist on disk — 0 orphaned records found."
       );
@@ -556,6 +582,7 @@ class SessionsViewProvider {
     if (!selected || selected.length === 0) return { cleaned: 0 };
 
     let cleaned = 0;
+    const touchedHarnesses = new Set(codexCatalogPruned > 0 ? ["codex"] : []);
     for (const entry of selected) {
       if (entry.kindType === "project") {
         const p = entry.item;
@@ -569,6 +596,7 @@ class SessionsViewProvider {
         });
         if (r?.ok) {
           cleaned++;
+          touchedHarnesses.add(p.harness);
           for (const cs of p.sessions || []) {
             this._clearRemovedSessionRefs(cs.harness || p.harness, cs.id);
           }
@@ -582,11 +610,15 @@ class SessionsViewProvider {
         });
         if (r?.ok) {
           cleaned++;
+          touchedHarnesses.add(s.harness);
           this._clearRemovedSessionRefs(s.harness, s.id);
         }
       }
     }
 
+    if (touchedHarnesses.size > 0) {
+      this._syncSideChatWebviewsAfterMutation(Array.from(touchedHarnesses));
+    }
     this._registry.invalidateAll();
     this.pushState(false, true);
     vscode.window.setStatusBarMessage(`Cleaned ${cleaned} orphaned record(s)`, 4000);
@@ -725,6 +757,10 @@ class SessionsViewProvider {
 
       case "cleanOrphans":
         await this.cleanOrphanedRecordsInteractive();
+        break;
+
+      case "openTurnDirectory":
+        await vscode.commands.executeCommand("harnessHub.openTurnDirectory");
         break;
 
       case "markAllRead":
@@ -1262,6 +1298,22 @@ class SessionsViewProvider {
         });
         break;
 
+      case "jumpToSessionTurn":
+        await this._bridge.jumpToSideChatTurn(this._registry, {
+          harness: msg.harness,
+          sessionId: msg.sessionId,
+          sessionTitle: msg.sessionTitle || "",
+          projectPath: msg.projectPath || "",
+          turnIndex: Number(msg.turnIndex) || 0,
+          turnNumber: Number(msg.turnNumber) || 1,
+          totalTurns: Number(msg.totalTurns) || 1,
+          prompt: msg.prompt || "",
+          response: msg.response || "",
+          files: Array.isArray(msg.files) ? msg.files : [],
+          peekSnapshot: Boolean(msg.peekSnapshot),
+        });
+        break;
+
       case "openInExternalBrowser":
         await this._bridge.openHtmlInExternalBrowser(msg.filePath);
         break;
@@ -1298,7 +1350,8 @@ class SessionsViewProvider {
         await this._runMutation(
           () => this._registry.renameSession(vscode, msg),
           `Renamed and synced to ${this._registry.getLabel(msg.harness)}`,
-          `Failed to rename ${this._registry.getLabel(msg.harness)} chat`
+          `Failed to rename ${this._registry.getLabel(msg.harness)} chat`,
+          { syncSideChatHarnesses: [msg.harness] }
         );
         break;
 
@@ -1318,7 +1371,8 @@ class SessionsViewProvider {
             return r;
           },
           `Archived and synced to ${this._registry.getLabel(msg.harness)}`,
-          `Failed to archive ${this._registry.getLabel(msg.harness)} chat`
+          `Failed to archive ${this._registry.getLabel(msg.harness)} chat`,
+          { syncSideChatHarnesses: [msg.harness] }
         );
         break;
 
@@ -1350,10 +1404,43 @@ class SessionsViewProvider {
     }
   }
 
-  async _runMutation(fn, okMsg, errPrefix) {
+  // 当左侧删除、归档或重命名了 Codex / Claude 会话时：
+  // 由于 Codex (`openai.chatgpt`) Webview 对会话列表启用了 `staleTime: INFINITE` 内存强缓存，Claude (`Anthropic.claude-code`) 仅在 Webview 初始化时拉取 `readSessionList()`，
+  // 因此在底层 SQLite/JSONL 变更完成后触发一次轻量级 `workbench.action.webview.reloadWebviewAction`，让右侧 Side Chat 立即重新读取最新列表（左侧与中间看板已通过 `vscode.setState` 保持零跳变原地还原）。
+  // Force active Codex / Claude Side Chat webviews to drop stale in-memory conversation caches (`staleTime: INFINITE`) right after session delete/archive/rename
+  _syncSideChatWebviewsAfterMutation(harnesses = []) {
+    const set = new Set((harnesses || []).map((h) => String(h || "").trim()).filter(Boolean));
+    if (set.has("codex")) {
+      try {
+        const codexProv = this._registry?.get?.("codex");
+        if (codexProv && typeof codexProv.reconcileOrphanedCatalogEntries === "function") {
+          codexProv.reconcileOrphanedCatalogEntries();
+        }
+      } catch {}
+    }
+    const needsWebviewReload =
+      (set.has("codex") &&
+        Boolean(vscode.extensions.getExtension("openai.chatgpt")?.isActive)) ||
+      (set.has("claude") &&
+        Boolean(vscode.extensions.getExtension("Anthropic.claude-code")?.isActive));
+    if (!needsWebviewReload) return;
+
+    if (this._sideChatReloadTimer) clearTimeout(this._sideChatReloadTimer);
+    this._sideChatReloadTimer = setTimeout(() => {
+      this._sideChatReloadTimer = null;
+      Promise.resolve(
+        vscode.commands.executeCommand("workbench.action.webview.reloadWebviewAction")
+      ).catch(() => {});
+    }, 180);
+  }
+
+  async _runMutation(fn, okMsg, errPrefix, opts = {}) {
     const res = await fn();
     if (res.ok) {
       vscode.window.setStatusBarMessage(okMsg, 3500);
+      if (Array.isArray(opts.syncSideChatHarnesses) && opts.syncSideChatHarnesses.length > 0) {
+        this._syncSideChatWebviewsAfterMutation(opts.syncSideChatHarnesses);
+      }
     } else {
       vscode.window.showErrorMessage(`${errPrefix}: ${res.error || "Unknown error"}`);
     }
@@ -1406,7 +1493,8 @@ class SessionsViewProvider {
         return r;
       },
       `${isArchive ? "Archived" : "Deleted"} and synced to ${label}`,
-      `Failed to ${isArchive ? "archive" : "delete"} ${label} chat`
+      `Failed to ${isArchive ? "archive" : "delete"} ${label} chat`,
+      { syncSideChatHarnesses: [msg.harness] }
     );
   }
 
@@ -1465,7 +1553,10 @@ class SessionsViewProvider {
       sessionAction === "archive"
         ? `Archived ${sessCnt} chat(s) and hid project "${name}"`
         : `Removed project "${name}" and synced to ${labels}`,
-      `Failed to remove ${labels} project`
+      `Failed to remove ${labels} project`,
+      {
+        syncSideChatHarnesses: rawBacking.map((b) => b?.harness).filter(Boolean),
+      }
     );
   }
 
@@ -1689,6 +1780,24 @@ class SessionsViewProvider {
     const revealLabel = getRevealInOsLabel();
     const initialLoad = isInitial || !this._hasPushedOnce;
 
+    let activeSideSession = null;
+    if (this._currentOpenSessionKey) {
+      const [oh, ...rest] = this._currentOpenSessionKey.split(":");
+      const osid = rest.join(":");
+      activeSideSession = (data.sessions || []).find((s) => s.harness === oh && s.id === osid) || null;
+    }
+    if (!activeSideSession) {
+      activeSideSession =
+        (data.sessions || []).find(
+          (s) => s.harness === this._activeHarness && s.activityState === "running"
+        ) ||
+        (data.sessions || []).find((s) => s.harness === this._activeHarness) ||
+        null;
+    }
+    const activeSessionTurns = activeSideSession
+      ? extractSessionTurnOutline(activeSideSession, { maxTurns: 48 })
+      : null;
+
     const dedupKey = JSON.stringify({
       projects: data.projects,
       standaloneSessions: data.standaloneSessions,
@@ -1697,6 +1806,9 @@ class SessionsViewProvider {
       tokenSummary: data.tokenSummary,
       activeHarness: this._activeHarness,
       activeSessionKey: this._currentOpenSessionKey,
+      activeSessionTurnsSig: activeSessionTurns
+        ? `${activeSessionTurns.harness}:${activeSessionTurns.sessionId}:${activeSessionTurns.totalTurns}:${activeSessionTurns.turns[activeSessionTurns.turns.length - 1]?.response?.length || 0}`
+        : "",
       capabilities,
       hasGitLens,
       enabledHarnesses: cfg.enabledHarnesses,
@@ -1718,6 +1830,7 @@ class SessionsViewProvider {
       tokenSummary: data.tokenSummary,
       activeHarness: this._activeHarness,
       activeSessionKey: this._currentOpenSessionKey,
+      activeSessionTurns,
       revealLabel,
       capabilities,
       hasGitLens,
@@ -1728,6 +1841,7 @@ class SessionsViewProvider {
 
   dispose() {
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
+    if (this._sideChatReloadTimer) clearTimeout(this._sideChatReloadTimer);
     this._stopVisibilityPolling();
     this._diskCoalescer.dispose();
     for (const d of this._viewDisposables) {

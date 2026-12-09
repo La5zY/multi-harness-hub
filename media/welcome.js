@@ -48,6 +48,32 @@
     pendingReads: new Map(),
   };
 
+  let pendingRestoredScrollY = 0;
+  let welcomeScrollTimer = null;
+  try {
+    const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
+    if (saved && typeof saved === "object") {
+      if (saved.mode === "briefing" || saved.mode === "nexus") {
+        state.mode = saved.mode;
+      }
+      if (typeof saved.activeCategory === "string" && saved.activeCategory) {
+        state.activeCategory = saved.activeCategory;
+      }
+      pendingRestoredScrollY = Number(saved.scrollY) || 0;
+    }
+  } catch {}
+
+  function saveWelcomeUiState() {
+    try {
+      if (typeof vscode.setState !== "function") return;
+      vscode.setState({
+        mode: state.mode,
+        activeCategory: state.activeCategory,
+        scrollY: window.scrollY || 0,
+      });
+    } catch {}
+  }
+
   const nexusView = document.getElementById("nexusView");
   const briefingView = document.getElementById("briefingView");
   const modeNexusBtn = document.getElementById("modeNexusBtn");
@@ -63,6 +89,12 @@
   const resumeSection = document.getElementById("resumeSection");
   const gitRadarPanel = document.getElementById("gitRadarPanel");
   const projectDockPanel = document.getElementById("projectDockPanel");
+  const sideChatTurnRail = document.getElementById("sideChatTurnRail");
+  const sideChatTurnPopover = document.getElementById("sideChatTurnPopover");
+  let activeTurnRailIndex = -1;
+  let activeTurnRailSessionKey = "";
+  let turnPopoverHideTimer = null;
+  let isScrubbingTurnRail = false;
 
   const editionLine = document.getElementById("editionLine");
   const freshnessText = document.getElementById("freshnessText");
@@ -355,6 +387,7 @@
 
     if (isBriefing) renderBriefing();
     else renderBentoDeck();
+    saveWelcomeUiState();
   }
 
   function triggerRelayHandoff(sourceCard, targetHarness = "", intent = "handoff") {
@@ -1552,6 +1585,246 @@
     renderResumeSection(board);
     renderGitRadarPanel(board);
     renderProjectDockPanel(board);
+    renderSideChatTurnRail(board.sideChatTurns || null);
+  }
+
+  // 渲染右侧边缘对话轮次目录辅助条（`• | • | ... ⦿`）：支持悬浮预览、上下滑动拖拽寻址与点击直跳右侧 Side Chat
+  // Render right-edge Side Chat conversation turn directory rail (`• | • | ... ⦿`) with hover preview, pointer scrubbing & 1-click jump
+  function hideTurnRailPopoverSoon(delay = 160) {
+    if (turnPopoverHideTimer) clearTimeout(turnPopoverHideTimer);
+    turnPopoverHideTimer = setTimeout(() => {
+      turnPopoverHideTimer = null;
+      if (sideChatTurnPopover) sideChatTurnPopover.hidden = true;
+      if (sideChatTurnRail) {
+        for (const el of sideChatTurnRail.querySelectorAll(".tdr-node.is-preview")) {
+          el.classList.remove("is-preview");
+        }
+      }
+    }, delay);
+  }
+
+  function showTurnRailPopover(outline, turn, anchorEl) {
+    if (!sideChatTurnPopover || !outline || !turn || !anchorEl) return;
+    if (turnPopoverHideTimer) {
+      clearTimeout(turnPopoverHideTimer);
+      turnPopoverHideTimer = null;
+    }
+    for (const el of sideChatTurnRail.querySelectorAll(".tdr-node.is-preview")) {
+      el.classList.remove("is-preview");
+    }
+    anchorEl.classList.add("is-preview");
+
+    const hKey = safeHarnessToken(outline.harness);
+    const relTime = turn.timestamp ? formatRelShort(turn.timestamp) : "";
+    sideChatTurnPopover.innerHTML = "";
+
+    const hdr = document.createElement("div");
+    hdr.className = "tdp-hdr";
+    const meta = document.createElement("span");
+    meta.className = "tdp-meta";
+    meta.innerHTML =
+      `<span class="tdp-ic ${hKey}">${ICONS[hKey] || ""}</span>` +
+      `<span>#${turn.turnNumber} / ${outline.totalTurns}${relTime ? ` · ${esc(relTime)}` : ""}</span>`;
+    hdr.appendChild(meta);
+
+    const acts = document.createElement("span");
+    acts.className = "tdp-actions";
+    const peekBtn = document.createElement("button");
+    peekBtn.type = "button";
+    peekBtn.className = "tdp-btn";
+    peekBtn.textContent = "Peek ↗";
+    peekBtn.title = "Open full turn prompt & response in Reader Mode";
+    peekBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      activeTurnRailIndex = turn.index;
+      renderSideChatTurnRail(outline);
+      vscode.postMessage({
+        type: "jumpToSessionTurn",
+        harness: outline.harness,
+        sessionId: outline.sessionId,
+        sessionTitle: outline.sessionTitle || "",
+        projectPath: outline.projectPath || "",
+        turnIndex: turn.index,
+        turnNumber: turn.turnNumber,
+        totalTurns: outline.totalTurns,
+        prompt: turn.prompt || "",
+        response: turn.response || "",
+        files: turn.files || [],
+        peekSnapshot: true,
+      });
+    });
+    acts.appendChild(peekBtn);
+    hdr.appendChild(acts);
+    sideChatTurnPopover.appendChild(hdr);
+
+    const pEl = document.createElement("div");
+    pEl.className = "tdp-prompt";
+    pEl.textContent = turn.prompt || "(No prompt text)";
+    sideChatTurnPopover.appendChild(pEl);
+
+    if (turn.response) {
+      const rEl = document.createElement("div");
+      rEl.className = "tdp-resp";
+      rEl.textContent = turn.response;
+      sideChatTurnPopover.appendChild(rEl);
+    }
+
+    if (Array.isArray(turn.files) && turn.files.length > 0) {
+      const fWrap = document.createElement("div");
+      fWrap.className = "tdp-files";
+      for (const fp of turn.files.slice(0, 3)) {
+        const name = String(fp).split(/[\\/]/).pop() || fp;
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "sc-file-chip";
+        chip.textContent = name;
+        chip.title = fp;
+        chip.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          vscode.postMessage({ type: "openFile", filePath: fp });
+        });
+        fWrap.appendChild(chip);
+      }
+      sideChatTurnPopover.appendChild(fWrap);
+    }
+
+    sideChatTurnPopover.hidden = false;
+    const rect = anchorEl.getBoundingClientRect();
+    const popH = Math.max(sideChatTurnPopover.offsetHeight || 86, 68);
+    const top = Math.max(8, Math.min(rect.top + rect.height / 2 - popH / 2, window.innerHeight - popH - 10));
+    sideChatTurnPopover.style.top = `${Math.round(top)}px`;
+  }
+
+  if (sideChatTurnPopover) {
+    sideChatTurnPopover.addEventListener("mouseenter", () => {
+      if (turnPopoverHideTimer) {
+        clearTimeout(turnPopoverHideTimer);
+        turnPopoverHideTimer = null;
+      }
+    });
+    sideChatTurnPopover.addEventListener("mouseleave", () => hideTurnRailPopoverSoon(130));
+  }
+
+  function renderSideChatTurnRail(outline) {
+    if (!sideChatTurnRail) return;
+    const turns = Array.isArray(outline?.turns) ? outline.turns : [];
+    if (!outline || !outline.sessionId || turns.length === 0) {
+      sideChatTurnRail.hidden = true;
+      document.body.classList.remove("has-turn-rail");
+      if (sideChatTurnPopover) sideChatTurnPopover.hidden = true;
+      return;
+    }
+
+    const sKey = `${outline.harness}:${outline.sessionId}`;
+    const lastTurn = turns[turns.length - 1];
+    if (sKey !== activeTurnRailSessionKey || activeTurnRailIndex < 0) {
+      activeTurnRailSessionKey = sKey;
+      activeTurnRailIndex = lastTurn.index;
+    } else if (!turns.some((t) => t.index === activeTurnRailIndex)) {
+      activeTurnRailIndex = lastTurn.index;
+    }
+
+    sideChatTurnRail.innerHTML = "";
+    sideChatTurnRail.hidden = false;
+    document.body.classList.add("has-turn-rail");
+
+    const dispatchJump = (turn, peekSnapshot = false) => {
+      activeTurnRailIndex = turn.index;
+      for (const n of sideChatTurnRail.querySelectorAll(".tdr-node")) {
+        n.classList.toggle("is-active", Number(n.dataset.turnIdx) === turn.index);
+      }
+      vscode.postMessage({
+        type: "jumpToSessionTurn",
+        harness: outline.harness,
+        sessionId: outline.sessionId,
+        sessionTitle: outline.sessionTitle || "",
+        projectPath: outline.projectPath || "",
+        turnIndex: turn.index,
+        turnNumber: turn.turnNumber,
+        totalTurns: outline.totalTurns,
+        prompt: turn.prompt || "",
+        response: turn.response || "",
+        files: turn.files || [],
+        peekSnapshot,
+      });
+    };
+
+    turns.forEach((turn, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tdr-node" + (turn.index === activeTurnRailIndex ? " is-active" : "");
+      btn.dataset.turnIdx = String(turn.index);
+      btn.setAttribute("aria-label", `Turn #${turn.turnNumber}: ${turn.prompt || ""}`);
+      const dot = document.createElement("span");
+      dot.className = "tdr-dot";
+      btn.appendChild(dot);
+
+      btn.addEventListener("pointerenter", () => {
+        if (!isScrubbingTurnRail) showTurnRailPopover(outline, turn, btn);
+      });
+      btn.addEventListener("focus", () => showTurnRailPopover(outline, turn, btn));
+      btn.addEventListener("blur", () => hideTurnRailPopoverSoon(120));
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        dispatchJump(turn, Boolean(ev.altKey));
+      });
+
+      sideChatTurnRail.appendChild(btn);
+      if (i < turns.length - 1) {
+        const tick = document.createElement("span");
+        tick.className = "tdr-tick";
+        tick.setAttribute("aria-hidden", "true");
+        sideChatTurnRail.appendChild(tick);
+      }
+    });
+
+    sideChatTurnRail.onpointerleave = () => {
+      if (!isScrubbingTurnRail) hideTurnRailPopoverSoon(150);
+    };
+    sideChatTurnRail.onpointerdown = (ev) => {
+      if (ev.button !== 0) return;
+      isScrubbingTurnRail = true;
+      try {
+        sideChatTurnRail.setPointerCapture(ev.pointerId);
+      } catch {}
+    };
+    sideChatTurnRail.onpointermove = (ev) => {
+      if (!isScrubbingTurnRail) return;
+      const nodes = Array.from(sideChatTurnRail.querySelectorAll(".tdr-node"));
+      if (!nodes.length) return;
+      let closest = nodes[0];
+      let bestDist = Infinity;
+      for (const nd of nodes) {
+        const r = nd.getBoundingClientRect();
+        const d = Math.abs(r.top + r.height / 2 - ev.clientY);
+        if (d < bestDist) {
+          bestDist = d;
+          closest = nd;
+        }
+      }
+      const idx = Number(closest.dataset.turnIdx);
+      const t = turns.find((x) => x.index === idx);
+      if (t) {
+        activeTurnRailIndex = t.index;
+        for (const nd of nodes) {
+          nd.classList.toggle("is-active", nd === closest);
+        }
+        showTurnRailPopover(outline, t, closest);
+      }
+    };
+    const endScrub = (ev) => {
+      if (!isScrubbingTurnRail) return;
+      isScrubbingTurnRail = false;
+      try {
+        sideChatTurnRail.releasePointerCapture(ev.pointerId);
+      } catch {}
+      const t = turns.find((x) => x.index === activeTurnRailIndex);
+      if (t) dispatchJump(t, Boolean(ev.altKey));
+    };
+    sideChatTurnRail.onpointerup = endScrub;
+    sideChatTurnRail.onpointercancel = () => {
+      isScrubbingTurnRail = false;
+    };
   }
 
   // 仅在面板可见且处于 Nexus 模式时刷新活跃子代理秒表，隐藏标签页期间零 CPU 开销
@@ -1967,6 +2240,15 @@
     state.activeCategory = tab.dataset.cat;
     renderBriefing();
     window.scrollTo({ top: 0, behavior: "smooth" });
+    saveWelcomeUiState();
+  });
+
+  window.addEventListener("scroll", () => {
+    if (welcomeScrollTimer) clearTimeout(welcomeScrollTimer);
+    welcomeScrollTimer = setTimeout(() => {
+      welcomeScrollTimer = null;
+      saveWelcomeUiState();
+    }, 150);
   });
 
   refreshBtn.addEventListener("click", () => {
@@ -1996,14 +2278,27 @@
 
     if (msg.type === "nexusState" && msg.board) {
       state.board = msg.board;
-      if (state.mode === "nexus") renderBentoDeck();
+      renderSideChatTurnRail(msg.board.sideChatTurns || null);
+      if (state.mode === "nexus") {
+        renderBentoDeck();
+        if (pendingRestoredScrollY > 0) {
+          window.scrollTo(0, pendingRestoredScrollY);
+          pendingRestoredScrollY = 0;
+        }
+      }
     } else if (msg.type === "switchMode" && msg.mode) {
       setMode(msg.mode === "briefing" ? "briefing" : "nexus");
     } else if (msg.type === "briefingState") {
       state.edition = msg.edition || state.edition;
       state.loading = Boolean(msg.loading);
       refreshBtn.classList.toggle("spinning", state.loading);
-      if (state.mode === "briefing") renderBriefing();
+      if (state.mode === "briefing") {
+        renderBriefing();
+        if (pendingRestoredScrollY > 0) {
+          window.scrollTo(0, pendingRestoredScrollY);
+          pendingRestoredScrollY = 0;
+        }
+      }
     } else if (msg.type === "aiReadStarted") {
       const label = msg.queued
         ? `Queued (${msg.harnessName || "AI"})…`
@@ -2032,6 +2327,9 @@
     }
   });
 
+  if (state.mode === "briefing") {
+    setMode("briefing");
+  }
   renderEditionDate();
   vscode.postMessage({ type: "ready" });
 })();

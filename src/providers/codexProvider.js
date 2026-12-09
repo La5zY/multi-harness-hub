@@ -48,11 +48,11 @@ class CodexProvider extends BaseProvider {
     this._legacyDb = path.join(this._rootDir, "sqlite", "codex.db");
     this._indexPath = path.join(this._rootDir, "session_index.jsonl");
     this._globalStatePath = path.join(this._rootDir, ".codex-global-state.json");
+    this._globalStateSqlitePath = path.join(this._rootDir, ".codex-global-state.sqlite");
     this._locksDir = path.join(this._rootDir, "thread-writer-locks");
   }
 
   computeFingerprint() {
-    const hasStateDb = fs.existsSync(this._stateDb);
     const now = new Date();
     const todayRolloutsDir = path.join(
       this._rootDir,
@@ -66,9 +66,10 @@ class CodexProvider extends BaseProvider {
       statToken(`${this._stateDb}-wal`),
       statToken(this._indexPath),
       statToken(this._globalStatePath),
+      statToken(path.join(this._rootDir, "archived_sessions")),
       statDirFilesToken(this._locksDir, (n) => n.endsWith(".lock")),
       statDirFilesToken(todayRolloutsDir, (n) => n.endsWith(".jsonl")),
-      hasStateDb ? "0" : statToken(`${this._legacyDb}-wal`),
+      statToken(`${this._legacyDb}-wal`),
     ].join("|");
   }
 
@@ -88,18 +89,21 @@ class CodexProvider extends BaseProvider {
         match: (f) => f.endsWith(".jsonl"),
       },
       {
+        dir: path.join(this._rootDir, "archived_sessions"),
+        recursive: false,
+        match: (f) => f.endsWith(".jsonl"),
+      },
+      {
         dir: this._locksDir,
         recursive: false,
         match: (f) => f.endsWith(".lock"),
       },
-    ];
-    if (!fs.existsSync(this._stateDb)) {
-      targets.push({
+      {
         dir: path.join(this._rootDir, "sqlite"),
         recursive: false,
         match: (f) => f.includes("codex.db"),
-      });
-    }
+      },
+    ];
     return targets;
   }
 
@@ -931,14 +935,24 @@ class CodexProvider extends BaseProvider {
   async renameSession(vscodeApi, { sessionId, newTitle }) {
     this._appendSessionIndexTitle(sessionId, newTitle);
     const res = await this._rpc(vscodeApi, "thread/name/set", { threadId: sessionId, name: newTitle });
+    let dbUpdated = false;
+    if (!res.ok && fs.existsSync(this._stateDb)) {
+      const dbRes = mutateSqlite(this._stateDb, (db) => {
+        db.prepare(
+          "UPDATE threads SET name = ?, title = CASE WHEN title IS NULL OR title = '' THEN ? ELSE title END WHERE id = ?"
+        ).run(newTitle, newTitle, sessionId);
+      });
+      dbUpdated = Boolean(dbRes.ok);
+    }
+    this._syncCompanionStores([sessionId], { mode: "rename", newTitle });
+    this.invalidateCache();
     if (res.ok) {
-      this.invalidateCache();
       return { ok: true, via: "codex-app-server" };
     }
-    this.invalidateCache();
-    return fs.existsSync(this._indexPath)
-      ? { ok: true, via: "session-index" }
-      : { ok: false, error: res.error || "Failed to rename Codex session" };
+    if (dbUpdated || fs.existsSync(this._indexPath)) {
+      return { ok: true, via: dbUpdated ? "sqlite-rename" : "session-index" };
+    }
+    return { ok: false, error: res.error || "Failed to rename Codex session" };
   }
 
   _isSessionMissingError(errText) {
@@ -970,24 +984,42 @@ class CodexProvider extends BaseProvider {
     if (fs.existsSync(this._stateDb)) {
       const cleanId = String(sessionId || "").replace(/[^a-zA-Z0-9._:-]/g, "");
       if (cleanId) {
-        const edgeRows = querySqliteRows(
+        const hasSpawnTbl = querySqliteRows(
           this._stateDb,
-          `SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = '${cleanId}'`
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_spawn_edges' LIMIT 1"
         );
-        for (const r of edgeRows) {
-          if (r?.child_thread_id) ids.add(String(r.child_thread_id).trim());
+        if (hasSpawnTbl.length > 0) {
+          const edgeRows = querySqliteRows(
+            this._stateDb,
+            `SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = '${cleanId}'`
+          );
+          for (const r of edgeRows) {
+            if (r?.child_thread_id) ids.add(String(r.child_thread_id).trim());
+          }
         }
-        const subRows = querySqliteRows(
-          this._stateDb,
-          `SELECT id FROM threads WHERE attached_thread_parent_id = '${cleanId}' OR source LIKE '%"parent_thread_id":"${cleanId}"%'`
+        const threadCols = new Set(
+          querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map((c) => c?.name)
         );
-        for (const r of subRows) {
-          if (r?.id) ids.add(String(r.id).trim());
+        const conds = [];
+        if (threadCols.has("attached_thread_parent_id")) {
+          conds.push(`attached_thread_parent_id = '${cleanId}'`);
+        }
+        if (threadCols.has("source")) {
+          conds.push(`source LIKE '%"parent_thread_id":"${cleanId}"%'`);
+        }
+        if (conds.length > 0) {
+          const subRows = querySqliteRows(
+            this._stateDb,
+            `SELECT id FROM threads WHERE ${conds.join(" OR ")}`
+          );
+          for (const r of subRows) {
+            if (r?.id) ids.add(String(r.id).trim());
+          }
         }
         const quoted = Array.from(ids)
           .map((id) => `'${String(id).replace(/[^a-zA-Z0-9._:-]/g, "")}'`)
           .join(",");
-        if (quoted) {
+        if (quoted && threadCols.has("rollout_path")) {
           const tRows = querySqliteRows(
             this._stateDb,
             `SELECT id, rollout_path FROM threads WHERE id IN (${quoted})`
@@ -1113,41 +1145,8 @@ class CodexProvider extends BaseProvider {
       });
     }
 
-    // 清理 session_index.jsonl 与 .codex-global-state.json 中的残留引用
-    if (fs.existsSync(this._indexPath)) {
-      try {
-        const idSet = new Set(ids);
-        const kept = fs
-          .readFileSync(this._indexPath, "utf8")
-          .split(/\r?\n/)
-          .filter((line) => {
-            const t = line.trim();
-            if (!t) return false;
-            try {
-              return !idSet.has(String(JSON.parse(t)?.id || "").trim());
-            } catch {
-              return true;
-            }
-          });
-        fs.writeFileSync(this._indexPath, kept.length ? kept.join("\n") + "\n" : "", "utf8");
-      } catch {}
-    }
-    if (fs.existsSync(this._globalStatePath)) {
-      try {
-        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
-        const assign = gs?.["thread-project-assignments"];
-        if (assign && typeof assign === "object") {
-          let changed = false;
-          for (const id of ids) {
-            if (id in assign) {
-              delete assign[id];
-              changed = true;
-            }
-          }
-          if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
-        }
-      } catch {}
-    }
+    // 清理附属索引、目录缓存与全局状态库（`sqlite/codex.db`, `session_index.jsonl`, `.codex-global-state.json`, `.codex-global-state.sqlite`）
+    this._syncCompanionStores(ids, { mode: "delete" });
 
     for (const rp of rollouts) {
       await removePathWithTrash(vscodeApi, rp);
@@ -1166,6 +1165,259 @@ class CodexProvider extends BaseProvider {
     return { ok: false, error: "Codex session record not found" };
   }
 
+  // 同步清理或更新 Codex 桌面端与 VS Code 侧栏共用的附属目录缓存库（`sqlite/codex.db`、`session_index.jsonl`、`.codex-global-state.json/.sqlite`），彻底消除删后幽灵残留
+  // Atomically sync/scrub Codex companion catalog & global-state stores so deleted/archived/renamed chats never linger as ghosts
+  _syncCompanionStores(rawIds, { mode = "delete", newTitle = "" } = {}) {
+    const ids = Array.from(
+      new Set((rawIds || []).map((x) => String(x || "").trim()).filter(Boolean))
+    );
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+
+    // 1) `sqlite/codex.db` (`local_thread_catalog`, `thread_timeline_ledger`, `local_thread_catalog_metadata`, etc.)
+    const legacyDb = this._legacyDb || path.join(this._rootDir, "sqlite", "codex.db");
+    if (fs.existsSync(legacyDb)) {
+      mutateSqlite(legacyDb, (db) => {
+        if (mode === "rename" && newTitle) {
+          try {
+            const upd = db.prepare(
+              "UPDATE local_thread_catalog SET display_title = ?, pending_observed_title = 0 WHERE thread_id = ?"
+            );
+            for (const id of ids) upd.run(newTitle, id);
+          } catch {}
+        } else if (mode === "delete" || mode === "archive") {
+          for (const tbl of [
+            "local_thread_catalog",
+            "thread_timeline_ledger",
+            "local_thread_catalog_scan_entries",
+            "active_chat_turns",
+            "live_visualization_suggestions",
+            "inbox_items",
+          ]) {
+            try {
+              const del = db.prepare(`DELETE FROM ${tbl} WHERE thread_id = ?`);
+              for (const id of ids) del.run(id);
+            } catch {}
+          }
+        }
+        try {
+          db.prepare(
+            "UPDATE local_thread_catalog_metadata SET catalog_revision = catalog_revision + 1"
+          ).run();
+        } catch {}
+      });
+    }
+
+    // 2) `session_index.jsonl`
+    if (mode === "delete" && fs.existsSync(this._indexPath)) {
+      try {
+        const kept = fs
+          .readFileSync(this._indexPath, "utf8")
+          .split(/\r?\n/)
+          .filter((line) => {
+            const t = line.trim();
+            if (!t) return false;
+            try {
+              return !idSet.has(String(JSON.parse(t)?.id || "").trim());
+            } catch {
+              return true;
+            }
+          });
+        fs.writeFileSync(this._indexPath, kept.length ? kept.join("\n") + "\n" : "", "utf8");
+      } catch {}
+    }
+
+    // 3) `.codex-global-state.json`
+    if ((mode === "delete" || mode === "archive") && fs.existsSync(this._globalStatePath)) {
+      try {
+        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+        if (gs && typeof gs === "object") {
+          let changed = false;
+          for (const arrKey of ["projectless-thread-ids", "pinned-thread-ids"]) {
+            if (Array.isArray(gs[arrKey])) {
+              const next = gs[arrKey].filter((x) => !idSet.has(String(x || "").trim()));
+              if (next.length !== gs[arrKey].length) {
+                gs[arrKey] = next;
+                changed = true;
+              }
+            }
+          }
+          for (const mapKey of [
+            "thread-project-assignments",
+            "thread-project-membership-host-ids",
+          ]) {
+            const obj = gs[mapKey];
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+              for (const id of ids) {
+                if (id in obj) {
+                  delete obj[id];
+                  changed = true;
+                }
+              }
+            }
+          }
+          const orders = gs["sidebar-project-thread-orders"];
+          if (orders && typeof orders === "object" && !Array.isArray(orders)) {
+            for (const [pk, arr] of Object.entries(orders)) {
+              if (Array.isArray(arr)) {
+                const next = arr.filter((x) => !idSet.has(String(x || "").trim()));
+                if (next.length !== arr.length) {
+                  orders[pk] = next;
+                  changed = true;
+                }
+              }
+            }
+          }
+          if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
+        }
+      } catch {}
+    }
+
+    // 4) `.codex-global-state.sqlite` (`settings(scope, key, value)`)
+    const gsSqlite =
+      this._globalStateSqlitePath || path.join(this._rootDir, ".codex-global-state.sqlite");
+    if ((mode === "delete" || mode === "archive") && fs.existsSync(gsSqlite)) {
+      mutateSqlite(gsSqlite, (db) => {
+        const hasSettings = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+          .get();
+        if (!hasSettings) return;
+
+        if (mode === "delete") {
+          const delPerThread = db.prepare("DELETE FROM settings WHERE key LIKE '%:' || ?");
+          const insTombstone = db.prepare(
+            "INSERT OR REPLACE INTO settings (scope, key, value) VALUES ('atom', ?, 'true')"
+          );
+          for (const id of ids) {
+            try {
+              delPerThread.run(id);
+            } catch {}
+            try {
+              insTombstone.run(`codex-writing-block-deleted-thread-v1:${id}`);
+            } catch {}
+          }
+        }
+
+        const listKeys = [
+          "pinned-thread-ids",
+          "projectless-thread-ids",
+          "app-server-pinned-thread-order-v1",
+          "unified-sidebar-pinned-order-v1",
+        ];
+        const mapKeys = [
+          "thread-project-assignments",
+          "thread-project-membership-host-ids",
+          "electron-thread-read-state-v1",
+          "thread-user-activity-times-v1",
+          "prompt-history",
+          "composer-retained-documents-v1",
+          "sidebar-project-thread-orders",
+        ];
+        const targetKeys = [...listKeys, ...mapKeys];
+        const placeholders = targetKeys.map(() => "?").join(",");
+        const rows = db
+          .prepare(`SELECT scope, key, value FROM settings WHERE key IN (${placeholders})`)
+          .all(...targetKeys);
+        const upd = db.prepare("UPDATE settings SET value = ? WHERE scope = ? AND key = ?");
+
+        for (const row of rows) {
+          if (!row?.value) continue;
+          let parsed;
+          try {
+            parsed = JSON.parse(row.value);
+          } catch {
+            continue;
+          }
+          let mutated = false;
+          if (Array.isArray(parsed)) {
+            const next = parsed.filter((x) => !idSet.has(String(x || "").trim()));
+            if (next.length !== parsed.length) {
+              parsed = next;
+              mutated = true;
+            }
+          } else if (parsed && typeof parsed === "object") {
+            if (row.key === "sidebar-project-thread-orders") {
+              for (const [pk, arr] of Object.entries(parsed)) {
+                if (Array.isArray(arr)) {
+                  const next = arr.filter((x) => !idSet.has(String(x || "").trim()));
+                  if (next.length !== arr.length) {
+                    parsed[pk] = next;
+                    mutated = true;
+                  }
+                }
+              }
+            } else {
+              for (const k of Object.keys(parsed)) {
+                let hit = idSet.has(k);
+                if (!hit && k.startsWith("local:")) {
+                  hit = idSet.has(k.slice(6));
+                }
+                if (!hit && k.startsWith("[")) {
+                  try {
+                    const tup = JSON.parse(k);
+                    if (Array.isArray(tup) && tup.some((el) => idSet.has(String(el || "")))) {
+                      hit = true;
+                    }
+                  } catch {}
+                }
+                if (hit) {
+                  delete parsed[k];
+                  mutated = true;
+                }
+              }
+            }
+          }
+          if (mutated) {
+            try {
+              upd.run(JSON.stringify(parsed), row.scope, row.key);
+            } catch {}
+          }
+        }
+      });
+    }
+  }
+
+  // 对齐 `state_5.sqlite`（真值源）与 `sqlite/codex.db` 本地目录缓存，自动清理历史上已删但残留在 `local_thread_catalog` 中的幽灵会话
+  // Reconcile `sqlite/codex.db` (`local_thread_catalog`) against unarchived `state_5.sqlite` threads and prune stale ghost records
+  reconcileOrphanedCatalogEntries() {
+    const legacyDb = this._legacyDb || path.join(this._rootDir, "sqlite", "codex.db");
+    if (!fs.existsSync(this._stateDb) || !fs.existsSync(legacyDb)) {
+      return { ok: true, prunedIds: [] };
+    }
+    try {
+      const hasThreads = querySqliteRows(
+        this._stateDb,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'threads' LIMIT 1"
+      );
+      const hasCatalog = querySqliteRows(
+        legacyDb,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_thread_catalog' LIMIT 1"
+      );
+      if (!hasThreads.length || !hasCatalog.length) {
+        return { ok: true, prunedIds: [] };
+      }
+      const liveSet = new Set(
+        querySqliteRows(this._stateDb, "SELECT id FROM threads WHERE archived = 0")
+          .map((r) => String(r?.id || "").trim())
+          .filter(Boolean)
+      );
+      const catalogLocalIds = querySqliteRows(
+        legacyDb,
+        "SELECT thread_id FROM local_thread_catalog WHERE host_id = 'local'"
+      )
+        .map((r) => String(r?.thread_id || "").trim())
+        .filter(Boolean);
+      const orphanIds = catalogLocalIds.filter((id) => !liveSet.has(id));
+      if (orphanIds.length > 0) {
+        this._syncCompanionStores(orphanIds, { mode: "delete" });
+        this.invalidateCache();
+      }
+      return { ok: true, prunedIds: orphanIds };
+    } catch (err) {
+      return { ok: false, prunedIds: [], error: err?.message || String(err) };
+    }
+  }
+
   async togglePinSession(_vscodeApi, { sessionId, pinned }) {
     if (!fs.existsSync(this._stateDb)) {
       return { ok: false, error: "Codex state database not found" };
@@ -1180,22 +1432,36 @@ class CodexProvider extends BaseProvider {
     return res;
   }
 
-  // 优先走 codex app-server RPC -> codex CLI -> 占锁安全 SQLite 原地变更三级兜底
-  // Mutate Codex thread via `app-server` RPC -> `codex` CLI -> lock-proof WAL SQLite fallback
-  async _mutateThreadWithCliFallback(vscodeApi, sessionId, rpcMethod, cliArgs, localFallbackFn = null) {
+  // 优先走 codex app-server RPC -> codex CLI -> 占锁安全 SQLite 原地变更三级兜底，并始终同步清理附属目录缓存库
+  // Mutate Codex thread via `app-server` RPC -> `codex` CLI -> lock-proof WAL SQLite fallback, always syncing companion stores
+  async _mutateThreadWithCliFallback(
+    vscodeApi,
+    sessionId,
+    rpcMethod,
+    cliArgs,
+    localFallbackFn = null,
+    { companionMode = "", hintFilePath = "" } = {}
+  ) {
+    const preFamily = this._collectThreadFamily(sessionId, hintFilePath);
     await this._navigateSideChatAway(vscodeApi);
+
+    const finalizeOk = (via) => {
+      if (companionMode) {
+        this._syncCompanionStores(preFamily.ids, { mode: companionMode });
+      }
+      this.invalidateCache();
+      return { ok: true, via };
+    };
 
     const res = await this._rpc(vscodeApi, rpcMethod, { threadId: sessionId });
     if (res.ok) {
-      this.invalidateCache();
-      return { ok: true, via: "codex-app-server" };
+      return finalizeOk("codex-app-server");
     }
     if (this._isSessionMissingError(res.error)) {
       if (typeof localFallbackFn === "function") {
         await localFallbackFn();
       }
-      this.invalidateCache();
-      return { ok: true, via: "already-removed" };
+      return finalizeOk("already-removed");
     }
 
     const cli = this.resolveCliBinary(vscodeApi);
@@ -1203,15 +1469,16 @@ class CodexProvider extends BaseProvider {
     if (cli) {
       const cliRes = await execFileAsync(cli, cliArgs, 10000);
       if (cliRes.ok || this._isSessionMissingError(cliRes.stderr)) {
-        this.invalidateCache();
-        return { ok: true, via: cliRes.ok ? "codex-cli" : "already-removed" };
+        return finalizeOk(cliRes.ok ? "codex-cli" : "already-removed");
       }
       cliErr = cliRes.stderr;
     }
 
     if (typeof localFallbackFn === "function") {
       const localRes = await localFallbackFn();
-      if (localRes?.ok) return localRes;
+      if (localRes?.ok) {
+        return finalizeOk(localRes.via || "sqlite-direct");
+      }
     }
     return { ok: false, error: res.error || cliErr || "Failed to update Codex session" };
   }
@@ -1222,7 +1489,15 @@ class CodexProvider extends BaseProvider {
       sessionId,
       "thread/archive",
       ["archive", sessionId],
-      () => this._archiveThreadLocally(sessionId)
+      () => {
+        const r = this._archiveThreadLocally(sessionId);
+        if (r?.ok) {
+          const { ids } = this._collectThreadFamily(sessionId);
+          this._syncCompanionStores(ids, { mode: "archive" });
+        }
+        return r;
+      },
+      { companionMode: "archive" }
     );
   }
 
@@ -1232,7 +1507,8 @@ class CodexProvider extends BaseProvider {
       sessionId,
       "thread/delete",
       ["delete", "--force", sessionId],
-      () => this._deleteThreadLocally(vscodeApi, sessionId, filePath)
+      () => this._deleteThreadLocally(vscodeApi, sessionId, filePath),
+      { companionMode: "delete", hintFilePath: filePath }
     );
   }
 

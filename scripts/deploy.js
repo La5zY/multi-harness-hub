@@ -41,7 +41,7 @@ const HOME = os.homedir();
 function parseCliArgs(argv) {
   const opts = {
     yes: false,
-    withGlass: false,
+    withGlass: true, // 默认开启全套自动明暗毛玻璃主题，确保所有用户开箱视觉效果 100% 一致（可用 --no-glass 关闭）
     syncMcp: false,
     doctor: false,
     dryRun: false,
@@ -57,6 +57,7 @@ function parseCliArgs(argv) {
       opts.yes = true;
       opts.mode = "terminal";
     } else if (arg === "--glass" || arg === "--with-glass") opts.withGlass = true;
+    else if (arg === "--no-glass" || arg === "--without-glass") opts.withGlass = false;
     else if (arg === "--sync-mcp") opts.syncMcp = true;
     else if (arg === "--doctor" || arg === "--check") opts.doctor = true;
     else if (arg === "--dry-run") opts.dryRun = true;
@@ -141,8 +142,18 @@ function resolveIdeEnvironment(preferredIde = "auto") {
       name: "VS Code Insiders",
       bins:
         plat === "darwin"
-          ? ["/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders"]
-          : [],
+          ? [
+              "/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders",
+              path.join(HOME, "Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders"),
+            ]
+          : plat === "win32"
+            ? [
+                process.env.LOCALAPPDATA
+                  ? path.join(process.env.LOCALAPPDATA, "Programs", "Microsoft VS Code Insiders", "bin", "code-insiders.cmd")
+                  : "",
+                "C:\\Program Files\\Microsoft VS Code Insiders\\bin\\code-insiders.cmd",
+              ]
+            : ["/usr/bin/code-insiders", "/snap/bin/code-insiders", "/usr/local/bin/code-insiders"],
       settings:
         plat === "darwin"
           ? path.join(HOME, "Library", "Application Support", "Code - Insiders", "User", "settings.json")
@@ -163,7 +174,19 @@ function resolveIdeEnvironment(preferredIde = "auto") {
     {
       id: "cursor",
       name: "Cursor",
-      bins: plat === "darwin" ? ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor"] : [],
+      bins:
+        plat === "darwin"
+          ? [
+              "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+              path.join(HOME, "Applications/Cursor.app/Contents/Resources/app/bin/cursor"),
+            ]
+          : plat === "win32"
+            ? [
+                process.env.LOCALAPPDATA
+                  ? path.join(process.env.LOCALAPPDATA, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd")
+                  : "",
+              ]
+            : ["/usr/bin/cursor", "/usr/local/bin/cursor"],
       settings:
         plat === "darwin"
           ? path.join(HOME, "Library", "Application Support", "Cursor", "User", "settings.json")
@@ -211,7 +234,104 @@ function inspectEcosystem(ide) {
     cliPath: p.resolveCliBinary(null) || "",
   }));
   harnesses.hasPdfPreview = extSet.has("tomoki1207.pdf");
+  harnesses.hasVibrancy = extSet.has("illixion.vscode-vibrancy-continued");
   return harnesses;
+}
+
+// 根据 IDE CLI 路径反推其内置 `out/main.js` 位置（用于预检毛玻璃插件所需的应用程序目录写权限）
+function resolveIdeMainJsPath(cliBin) {
+  if (!cliBin) return "";
+  let realBin = cliBin;
+  try {
+    realBin = fs.realpathSync(cliBin);
+  } catch {}
+  const candidates = [
+    path.resolve(path.dirname(realBin), "..", "out", "main.js"),
+    path.resolve(path.dirname(realBin), "..", "resources", "app", "out", "main.js"),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || "";
+}
+
+// 部署前全量权限与运行前提预检：
+// 1) macOS 只读 DMG / AppTranslocation 检测（未拖入 /Applications 会导致插件与毛玻璃无法持久化）；
+// 2) macOS 13+「隐私与安全性 -> App 管理」权限（或 Linux /usr/share/code 目录归属）零写入探测；
+// 3) 用户配置目录（~/.multi-harness-hub 与 VS Code User/settings.json）可写性检测。
+function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWrite = false, baseHome = HOME } = {}) {
+  const report = {
+    isTranslocatedOrReadOnlyDmg: false,
+    hubDirWritable: true,
+    settingsDirWritable: true,
+    mainJsPath: resolveIdeMainJsPath(ide?.cliBin || ""),
+    appBundleWritable: true,
+    appWriteHint: "",
+  };
+
+  const rawBin = String(ide?.cliBin || "");
+  let realBin = rawBin;
+  try {
+    if (rawBin && fs.existsSync(rawBin)) realBin = fs.realpathSync(rawBin);
+  } catch {}
+
+  if (
+    process.platform === "darwin" &&
+    (realBin.startsWith("/Volumes/") || realBin.includes("/AppTranslocation/"))
+  ) {
+    report.isTranslocatedOrReadOnlyDmg = true;
+    report.appBundleWritable = false;
+    report.appWriteHint =
+      "VS Code is running from a read-only DMG / AppTranslocation mount. Drag 'Visual Studio Code.app' into /Applications first.";
+  }
+
+  const hubDir = path.join(baseHome, ".multi-harness-hub");
+  try {
+    if (probeAppWrite) {
+      fs.mkdirSync(hubDir, { recursive: true, mode: 0o700 });
+    } else if (fs.existsSync(hubDir)) {
+      fs.accessSync(hubDir, fs.constants.W_OK);
+    } else {
+      fs.accessSync(baseHome, fs.constants.W_OK);
+    }
+  } catch {
+    report.hubDirWritable = false;
+  }
+
+  if (ide?.settingsPath) {
+    const sDir = path.dirname(ide.settingsPath);
+    try {
+      if (probeAppWrite) {
+        fs.mkdirSync(sDir, { recursive: true });
+      } else if (fs.existsSync(sDir)) {
+        fs.accessSync(sDir, fs.constants.W_OK);
+      }
+    } catch {
+      report.settingsDirWritable = false;
+    }
+  }
+
+  if (withGlass && report.mainJsPath && !report.isTranslocatedOrReadOnlyDmg) {
+    try {
+      if (probeAppWrite) {
+        // 零字节 `r+` 打开后立即关闭：在 macOS 13+ 上会直接唤起系统原生「允许更新其他应用程序 (App Management)」授权弹窗
+        const fd = fs.openSync(report.mainJsPath, "r+");
+        fs.closeSync(fd);
+      } else {
+        fs.accessSync(report.mainJsPath, fs.constants.W_OK);
+      }
+    } catch {
+      report.appBundleWritable = false;
+      if (process.platform === "darwin") {
+        report.appWriteHint =
+          "macOS 'App Management' permission is required for Liquid Glass translucency: enable Terminal & Visual Studio Code in System Settings -> Privacy & Security -> App Management.";
+      } else if (process.platform === "linux") {
+        report.appWriteHint = `Grant write access to VS Code's app directory for frosted glass: sudo chown -R "$USER" ${JSON.stringify(path.resolve(path.dirname(report.mainJsPath), ".."))}`;
+      } else {
+        report.appWriteHint =
+          "Run PowerShell / VS Code once as Administrator if Windows blocks frosted-glass patching under C:\\Program Files.";
+      }
+    }
+  }
+
+  return report;
 }
 
 function askYesNo(question) {
@@ -234,13 +354,14 @@ Usage:
   npm run deploy -- [options]     (Cross-platform Node CLI)
 
 Options:
-  -y, --yes            Non-interactive 1-click install (auto Side Chat + CLI hybrid mode)
+  -y, --yes            Non-interactive 1-click install (auto Side Chat + CLI + Liquid Glass theme)
   --cli                1-command CLI-first deployment (sets launchMode = "terminal")
   --mode=<mode>        Default launch mode: auto | extension | terminal | desktop
-  --with-glass         Configure auto light/dark airy frosted-glass theme
+  --with-glass         Enable auto sunrise/sunset Liquid Glass frosted theme (default: enabled)
+  --no-glass           Opt out of frosted-glass translucency
   --sync-mcp           Discover & sync portable MCP servers + shared AGENTS.md across harnesses
   --ide=<ide>          Target IDE: auto | code | code-insiders | cursor
-  --doctor, --check    Inspect local AI extensions, CLIs & MCP servers without modifying files
+  --doctor, --check    Inspect local AI extensions, CLIs, permissions & MCP servers (read-only)
   --dry-run            Preview actions without writing to disk
   --uninstall          Uninstall Multi-Harness Hub extension
   -h, --help           Show this help message
@@ -297,6 +418,11 @@ async function main() {
 
   const eco = inspectEcosystem(ide);
   const mcpCat = discoverMcpCatalog(HOME);
+  const perm = inspectPermissionsAndPrerequisites(ide, {
+    withGlass: opts.withGlass,
+    probeAppWrite: !opts.doctor && !opts.dryRun && opts.withGlass,
+    baseHome: HOME,
+  });
 
   console.log("\n  Harness         Extension    Local CLI");
   console.log("  --------------  -----------  ------------------------------");
@@ -305,7 +431,30 @@ async function main() {
     const cliBadge = h.cliPath ? `✓ ${h.cliPath}` : "✗ Not found";
     console.log(`  ${h.name.padEnd(14)}  ${extBadge}  ${cliBadge}`);
   }
-  console.log(`  Portable MCP Servers discovered: ${mcpCat.servers.length}\n`);
+  console.log(`  Portable MCP Servers discovered: ${mcpCat.servers.length}`);
+  console.log(
+    `  Liquid Glass Permissions: ${
+      perm.appBundleWritable ? "✓ Ready" : "⚠ Needs OS App Management / Write Permission"
+    }\n`
+  );
+
+  if (perm.isTranslocatedOrReadOnlyDmg) {
+    console.error(`[Err] ${perm.appWriteHint}`);
+    process.exit(1);
+  }
+  if (!perm.hubDirWritable || !perm.settingsDirWritable) {
+    log("Warn", "Home config directory or IDE settings directory is not writable by current user; check folder ownership.");
+  }
+  if (!perm.appBundleWritable && perm.appWriteHint) {
+    log("Perm", perm.appWriteHint);
+    if (process.platform === "darwin" && !opts.doctor && !opts.dryRun) {
+      try {
+        execFileSync("open", [
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles",
+        ]);
+      } catch {}
+    }
+  }
 
   if (opts.doctor) {
     return;
@@ -316,10 +465,6 @@ async function main() {
   const anyCli = eco.some((h) => Boolean(h.cliPath));
   if (opts.mode === "auto" && !anyExt && anyCli) {
     log("Info", "No Side Chat extensions detected, but vendor CLIs are ready — keeping launchMode='auto' (auto-routes to CLI terminal).");
-  }
-
-  if (!opts.yes && process.stdin.isTTY && !opts.withGlass && process.platform === "darwin") {
-    opts.withGlass = await askYesNo("Configure optional auto light/dark crystal frosted-glass theme? (y/N): ");
   }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -370,12 +515,15 @@ async function main() {
   // Safely merge IDE settings.json with timestamped backup
   const glassDest = path.join(HOME, ".multi-harness-hub", "glass.css");
   if (opts.withGlass && !opts.dryRun) {
-    try {
-      runIdeCli(ide.cliBin, ["--install-extension", "illixion.vscode-vibrancy-continued", "--force"]);
-    } catch {
-      log("Warn", "Could not auto-install illixion.vscode-vibrancy-continued from Marketplace.");
+    if (!eco.hasVibrancy) {
+      try {
+        log("Install", "Installing companion frosted-glass engine (illixion.vscode-vibrancy-continued)...");
+        runIdeCli(ide.cliBin, ["--install-extension", "illixion.vscode-vibrancy-continued", "--force"]);
+      } catch {
+        log("Warn", "Could not auto-install illixion.vscode-vibrancy-continued from Marketplace.");
+      }
     }
-    fs.mkdirSync(path.dirname(glassDest), { recursive: true });
+    fs.mkdirSync(path.dirname(glassDest), { recursive: true, mode: 0o700 });
     fs.copyFileSync(path.join(ROOT, "themes", "glass.css"), glassDest);
   }
 
@@ -500,14 +648,48 @@ async function main() {
       // Keep any configured `glass.css` import files synced with `themes/glass.css`
       const activeImports = Array.isArray(cur["vscode_vibrancy.imports"]) ? cur["vscode_vibrancy.imports"] : [];
       const srcGlass = path.join(ROOT, "themes", "glass.css");
+      const cssTargets = [];
       for (const imp of activeImports) {
         const cleanImp = String(imp || "").replace(/^file:\/\//, "");
+        if (cleanImp.endsWith(".css")) {
+          cssTargets.push(cleanImp);
+        }
         if (cleanImp.endsWith("glass.css") && path.resolve(cleanImp) !== path.resolve(srcGlass)) {
           try {
             fs.mkdirSync(path.dirname(cleanImp), { recursive: true });
             fs.copyFileSync(srcGlass, cleanImp);
           } catch {}
         }
+      }
+
+      // 若 VS Code `out/main.js` 已注入 Vibrancy 运行时且可写，直接把最新 `glass.css` 热刷新进 `global.vscode_vibrancy_plugin.imports.css`，实现单次 Reload Window 即刻生效（无需二次重启）
+      // Directly hot-sync updated `glass.css` into `out/main.js` Vibrancy payload when writable so a single Window Reload applies CSS updates immediately
+      if (perm.appBundleWritable && perm.mainJsPath && fs.existsSync(perm.mainJsPath) && cssTargets.length > 0) {
+        try {
+          const mainRaw = fs.readFileSync(perm.mainJsPath, "utf8");
+          const marker = "global.vscode_vibrancy_plugin = ";
+          const endMarker = "; try{ import(";
+          const mStart = mainRaw.indexOf(marker);
+          const mEnd = mStart >= 0 ? mainRaw.indexOf(endMarker, mStart + marker.length) : -1;
+          if (mStart >= 0 && mEnd > mStart) {
+            const pluginObj = JSON.parse(mainRaw.slice(mStart + marker.length, mEnd));
+            let combinedCss = "";
+            for (const cssFp of cssTargets) {
+              if (fs.existsSync(cssFp)) {
+                combinedCss += `<style>${fs.readFileSync(cssFp, "utf8")}</style>`;
+              }
+            }
+            if (combinedCss && pluginObj?.imports && pluginObj.imports.css !== combinedCss) {
+              pluginObj.imports.css = combinedCss;
+              const updatedMain =
+                mainRaw.slice(0, mStart + marker.length) +
+                JSON.stringify(pluginObj) +
+                mainRaw.slice(mEnd);
+              fs.writeFileSync(perm.mainJsPath, updatedMain, "utf8");
+              log("OK", `Refreshed Vibrancy CSS bundle in ${path.basename(perm.mainJsPath)} (single-reload ready)`);
+            }
+          }
+        } catch {}
       }
 
       fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
@@ -527,7 +709,10 @@ async function main() {
   }
 
   console.log("");
-  log("Ready", `Deployment complete! Reload ${ide.name} — "Agent Sessions" will automatically take over the Left Sidebar (Cmd+Shift+E / Ctrl+Shift+E).`);
+  log("Ready", `Deployment complete! Reload ${ide.name} — "Agent Sessions" is mounted directly inside Explorer (Cmd+Shift+E / Ctrl+Shift+E).`);
+  if (opts.withGlass) {
+    log("Tip", "If VS Code shows a one-time 'installation appears to be corrupt' toast after enabling frosted glass, click its gear icon -> 'Don't Show Again'.");
+  }
   log("Shortcuts", "Sidebar: Shift+Cmd+E  |  Omni-Search: Opt+Cmd+P  |  Switch Model: Shift+Cmd+H  |  Annotate Code: Opt+Cmd+K");
 }
 
@@ -538,4 +723,11 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseCliArgs, parseJsonc, resolveIdeEnvironment, inspectEcosystem };
+module.exports = {
+  parseCliArgs,
+  parseJsonc,
+  resolveIdeEnvironment,
+  resolveIdeMainJsPath,
+  inspectEcosystem,
+  inspectPermissionsAndPrerequisites,
+};

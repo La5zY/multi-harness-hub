@@ -1341,6 +1341,7 @@ class WorkspaceBridge {
     }
 
     const hasGl = this.hasGitLens();
+    const hasVib = Boolean(vscode.extensions.getExtension("illixion.vscode-vibrancy-continued"));
     items.push(
       { label: "", kind: vscode.QuickPickItemKind.Separator },
       {
@@ -1356,6 +1357,12 @@ class WorkspaceBridge {
         action: "noop",
       },
       { label: "", kind: vscode.QuickPickItemKind.Separator },
+      {
+        label: "$(sparkle) Enable / Repair Liquid Glass Frosted Theme",
+        description: hasVib ? "Vibrancy Ready ✓ · Sunrise/Sunset Auto-Switch" : "1-Click Install Vibrancy + Liquid Glass CSS",
+        detail: "Auto-configures Glacial Light / Smoked Obsidian Dark themes, glass.css & checks macOS App Management permission",
+        action: "enableGlass",
+      },
       {
         label: "$(sync) Sync MCP Servers & Global Rules...",
         description: "Antigravity · Codex · Claude Code",
@@ -1384,6 +1391,11 @@ class WorkspaceBridge {
       placeHolder: "Inspect capabilities & token usage, sync MCP/rules, or clean orphaned records",
     });
     if (!picked) return;
+
+    if (picked.action === "enableGlass") {
+      await vscode.commands.executeCommand("harnessHub.enableLiquidGlass");
+      return;
+    }
 
     if (picked.action === "mcpSync") {
       await this.showMcpAndRulesSyncMenu();
@@ -1692,6 +1704,95 @@ class WorkspaceBridge {
       4200
     );
     return { ok: true, count: resolvedPaths.length, harness, paths: resolvedPaths, via: "clipboard" };
+  }
+
+  // 从对话目录辅助条（`• | • | ... ⦿`）或 `⌥⌘T` 轮次速跳面板精准定位到右侧 Side Chat 指定轮次：
+  // 1) Claude Code (`Anthropic.claude-code`)：调用官方内置 `claude-vscode.focusLastMessage` + `claude-vscode.previousPrompt` 步进滚动至目标轮次；
+  // 2) Antigravity (`google.google-antigravity`)：打开目标对话，若定位历史轮次则唤起会话内查找栏；
+  // 3) Codex (`openai.chatgpt`)：路由并聚焦目标本地线程；
+  // 4) 若开启 `peekSnapshot`（点击悬浮卡片上的 `Peek` 或按住 Alt 点击圆点），同步在主栏阅读模式打开该轮完整问答与改动文件快照（写入系统临时目录，零污染 Git）。
+  // Jump active Right Side Chat to a specific conversation turn (`#1 .. #N`), with optional transient Markdown Reader snapshot peek
+  async jumpToSideChatTurn(
+    registry,
+    {
+      harness = "",
+      sessionId = "",
+      sessionTitle = "",
+      projectPath = "",
+      turnIndex = 0,
+      turnNumber = 1,
+      totalTurns = 1,
+      prompt = "",
+      response = "",
+      files = [],
+      peekSnapshot = false,
+    } = {}
+  ) {
+    if (!harness || !sessionId) return { ok: false, error: "Missing harness or sessionId" };
+    const safeTotal = Math.max(1, Number(totalTurns) || 1);
+    const safeIdx = Math.max(0, Math.min(safeTotal - 1, Number(turnIndex) || 0));
+    const safeNum = Number(turnNumber) || safeIdx + 1;
+    const stepsFromLatest = Math.max(0, safeTotal - 1 - safeIdx);
+
+    await registry.launch(harness, vscode, this, {
+      mode: "extension",
+      sessionId,
+      projectPath,
+    });
+
+    if (harness === "claude") {
+      try {
+        await vscode.commands.executeCommand("claude-vscode.focusLastMessage");
+        const maxSteps = Math.min(stepsFromLatest, 60);
+        for (let i = 0; i < maxSteps; i++) {
+          await new Promise((r) => setTimeout(r, 16));
+          await vscode.commands.executeCommand("claude-vscode.previousPrompt");
+        }
+      } catch {}
+    } else if (harness === "antigravity" && stepsFromLatest > 0 && !peekSnapshot) {
+      try {
+        await vscode.commands.executeCommand(
+          "antigravity.dynamic.conversationView.findInConversation"
+        );
+      } catch {}
+    }
+
+    if (peekSnapshot) {
+      try {
+        const sideDir = path.join(os.tmpdir(), "multi-harness-hub-side");
+        fs.mkdirSync(sideDir, { recursive: true });
+        const snapPath = path.join(sideDir, "sidechat-turn-snapshot.md");
+        const label = registry.getLabel ? registry.getLabel(harness) : harness;
+        const lines = [
+          `# Turn #${safeNum} / ${safeTotal} · ${sessionTitle || label}`,
+          "",
+          `> **Agent**: \`${label}\` · **Session**: \`${sessionId}\``,
+          "",
+          "### User Prompt",
+          prompt || "*(No prompt text captured)*",
+          "",
+        ];
+        if (response) {
+          lines.push("### Assistant Summary", response, "");
+        }
+        if (Array.isArray(files) && files.length > 0) {
+          lines.push("### Touched Files");
+          for (const fp of files) {
+            lines.push(`- [${path.basename(fp)}](file://${encodeURI(String(fp).replace(/\\/g, "/"))})`);
+          }
+          lines.push("");
+        }
+        fs.writeFileSync(snapPath, lines.join("\n"), "utf8");
+        await this.openCodeFile(snapPath);
+      } catch {}
+    }
+
+    const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
+    vscode.window.setStatusBarMessage(
+      `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}`,
+      3600
+    );
+    return { ok: true, harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
   }
 
   dispose() {
