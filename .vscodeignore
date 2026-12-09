@@ -9,4 +9,4 @@ node_modules/**
 install.sh
 install.ps1
 Install-Workbench.command
-scripts/package-vsix.js
+scripts/**

@@ -681,6 +681,25 @@ async function showTurnDirectoryPalette({
       const t = qp.selectedItems[0]?.turn;
       if (!t) return;
       finish(t);
+      const currentActiveHarness =
+        (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
+        (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
+        activeHarness;
+      let liveFocusedId = "";
+      let liveIsHome = false;
+      if (typeof registry.detectFocusedSession === "function") {
+        const effStorageDb = resolveEffectiveWorkspaceStateDb({
+          storageDbPath,
+          globalStorageDbPath,
+        });
+        const liveDet = registry.detectFocusedSession(targetSession.harness, {
+          storageDbPath: effStorageDb || storageDbPath,
+          globalStorageDbPath,
+          validSessionIds: null,
+        });
+        liveFocusedId = liveDet?.sessionId || "";
+        liveIsHome = Boolean(liveDet?.isHomeScreen);
+      }
       await bridge.jumpToSideChatTurn(registry, {
         harness: targetSession.harness,
         sessionId: targetSession.id,
@@ -691,9 +710,10 @@ async function showTurnDirectoryPalette({
         totalTurns: outline.totalTurns,
         prompt: t.prompt,
         alreadyOpenInSideChat: Boolean(
-          targetSession.harness === activeHarness &&
-            detectedFocusedId &&
-            detectedFocusedId === targetSession.id
+          targetSession.harness === currentActiveHarness &&
+            !liveIsHome &&
+            liveFocusedId &&
+            liveFocusedId === targetSession.id
         ),
       });
     });
