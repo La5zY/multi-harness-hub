@@ -7077,15 +7077,33 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.equal(svp.getOpenSessionState().launchLocked, false, "Launch lock must auto-clear once target session mounts");
     assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
 
-    // 3. Flowing Prismatic Ultra-Shard active session highlight contracts in media/webview.js & media/webview.css
+    // 3. Semantic 4-Colorway 3D Embossed Pixel-Prism active highlight & README showcase visual contracts
     const wvJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
     const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
-    assert.ok(wvJs.includes("session-ultra-fx"), "webview.js must mount .session-ultra-fx on active session row");
-    assert.ok(wvJs.includes("ultra-shard s5"), "webview.js must render 5 polygonal Ultra crystal shards");
+    assert.ok(wvJs.includes("PIXEL_PRISM_PALETTES"), "webview.js must define 4-colorway embossed pixel-prism palettes");
+    assert.ok(wvJs.includes("pixel-prism-canvas"), "webview.js must mount canvas.pixel-prism-canvas on active session & collab project rows");
+    assert.ok(wvJs.includes("is-collab-project"), "webview.js must mark multi-agent Projects (>=2 harnesses) with is-collab-project");
+    for (const key of ["antigravity", "codex", "claude", "collab"]) {
+      assert.ok(wvJs.includes(`${key}:`), `PIXEL_PRISM_PALETTES must include ${key} colorway`);
+    }
     assert.ok(wvCss.includes("@property --hub-ultra-angle"), "webview.css must register @property --hub-ultra-angle");
-    assert.ok(wvCss.includes("hub-ultra-orbit"), "webview.css must animate segmented prismatic shard rim");
-    assert.ok(wvCss.includes("body.vscode-light .session-item.active::before"), "webview.css must adapt Ultra shard rim for Light theme");
+    assert.ok(wvCss.includes('.session-item.active[data-harness="antigravity"]::before'), "Antigravity blue pixel-prism rim rule required");
+    assert.ok(wvCss.includes('.session-item.active[data-harness="codex"]::before'), "Codex green pixel-prism rim rule required");
+    assert.ok(wvCss.includes(".project-header.is-collab-project::before"), "Collaborative project polychromatic pixel-prism rim rule required");
     assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "webview.css must respect prefers-reduced-motion");
+
+    const readmeTxt = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
+    assert.ok(readmeTxt.includes("## Design Philosophy"), "README.md must include Design Philosophy section");
+    for (const plate of ["workbench-overview.png", "design-language.png", "architecture-blueprint.png"]) {
+      const plateFp = path.join(rootDir, "docs", "assets", plate);
+      assert.ok(fs.existsSync(plateFp), `Retina showcase plate docs/assets/${plate} must exist`);
+      const sig = Array.from(fs.readFileSync(plateFp).subarray(0, 8));
+      assert.deepEqual(sig, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${plate} must be a valid PNG`);
+      assert.ok(
+        readmeTxt.includes(`https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/${plate}`),
+        `README.md must reference HTTPS Marketplace-compatible URL for ${plate}`
+      );
+    }
   } finally {
     Module._load = origLoad;
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -365,54 +365,230 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
   outline: none;
   transition: background 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
 }
+.project-header > *:not(.session-ultra-fx) {
+  position: relative;
+  z-index: 1;
+}
 .project-header:hover { background: var(--hub-hover); }
 .project-header:focus-visible {
   box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, rgba(96, 165, 250, 0.65));
 }
 .project-header.editing { background: var(--hub-hover); cursor: default; }
 
-/* 当前聚焦会话所属的项目行：与右侧 Side Chat 同步高亮 */
+/* 多模型协同 Project（>=2 家模型参与）：彩色流动凸起像素棱镜底座 + 细碎多色晶格边框 */
+.project-header.is-collab-project {
+  overflow: hidden;
+  isolation: isolate;
+  border-color: rgba(148, 130, 236, 0.20);
+  background: linear-gradient(
+    90deg,
+    rgba(59, 130, 246, 0.08) 0%,
+    rgba(16, 185, 129, 0.06) 46%,
+    rgba(139, 92, 246, 0.09) 100%
+  );
+}
+body.vscode-light .project-header.is-collab-project,
+body.vscode-high-contrast-light .project-header.is-collab-project {
+  border-color: rgba(99, 102, 241, 0.18);
+  background: linear-gradient(
+    90deg,
+    rgba(37, 99, 235, 0.06) 0%,
+    rgba(16, 185, 129, 0.05) 48%,
+    rgba(124, 58, 237, 0.07) 100%
+  );
+}
+.project-header.is-collab-project:not(.active-project) .pixel-prism-fx {
+  opacity: 0.58;
+}
+
+/* 当前聚焦会话所属的项目行：与右侧 Side Chat 同步高亮（单模型跟随蓝/绿/紫，多模型协同绽放彩色像素棱镜环） */
 .project-header.active-project {
-  background: linear-gradient(90deg, rgba(132, 162, 238, 0.15) 0%, rgba(255, 255, 255, 0.04) 100%);
-  border-color: rgba(136, 166, 240, 0.26);
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.16) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border-color: rgba(96, 165, 250, 0.28);
   box-shadow:
-    inset 2px 0 0 #88a6f0,
+    inset 2px 0 0 #60a5fa,
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 2px 10px rgba(0, 0, 0, 0.16);
+    0 2px 10px rgba(0, 0, 0, 0.18);
   backdrop-filter: blur(16px) saturate(165%);
   -webkit-backdrop-filter: blur(16px) saturate(165%);
 }
+.project-header.active-project[data-proj-accent="codex"] {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border-color: rgba(52, 211, 153, 0.28);
+  box-shadow:
+    inset 2px 0 0 #34d399,
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 10px rgba(0, 0, 0, 0.18);
+}
+.project-header.active-project[data-proj-accent="claude"] {
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.18) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border-color: rgba(167, 139, 250, 0.30);
+  box-shadow:
+    inset 2px 0 0 #a78bfa,
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 10px rgba(0, 0, 0, 0.18);
+}
+.project-header.active-project.is-collab-project {
+  border-color: transparent;
+  background: linear-gradient(
+    96deg,
+    rgba(30, 41, 68, 0.66) 0%,
+    rgba(20, 38, 42, 0.58) 48%,
+    rgba(36, 26, 58, 0.66) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 3px 12px rgba(0, 0, 0, 0.22),
+    0 0 14px rgba(139, 92, 246, 0.12);
+}
 body.vscode-light .project-header.active-project,
 body.vscode-high-contrast-light .project-header.active-project {
-  background: linear-gradient(90deg, rgba(69, 104, 230, 0.115) 0%, rgba(255, 255, 255, 0.8) 100%);
-  border-color: rgba(69, 104, 230, 0.24);
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.11) 0%, rgba(255, 255, 255, 0.84) 100%);
+  border-color: rgba(37, 99, 235, 0.24);
   box-shadow:
-    inset 2px 0 0 #4568e6,
+    inset 2px 0 0 #2563eb,
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 3px 10px rgba(34, 52, 92, 0.05);
+    0 3px 10px rgba(34, 52, 92, 0.06);
+}
+body.vscode-light .project-header.active-project[data-proj-accent="codex"],
+body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="codex"] {
+  background: linear-gradient(90deg, rgba(5, 150, 105, 0.11) 0%, rgba(255, 255, 255, 0.84) 100%);
+  border-color: rgba(5, 150, 105, 0.24);
+  box-shadow:
+    inset 2px 0 0 #059669,
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 3px 10px rgba(20, 68, 52, 0.06);
+}
+body.vscode-light .project-header.active-project[data-proj-accent="claude"],
+body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="claude"] {
+  background: linear-gradient(90deg, rgba(124, 58, 237, 0.11) 0%, rgba(255, 255, 255, 0.84) 100%);
+  border-color: rgba(124, 58, 237, 0.25);
+  box-shadow:
+    inset 2px 0 0 #7c3aed,
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 3px 10px rgba(56, 32, 108, 0.06);
+}
+body.vscode-light .project-header.active-project.is-collab-project,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project {
+  border-color: transparent;
+  background: linear-gradient(
+    96deg,
+    rgba(245, 249, 255, 0.90) 0%,
+    rgba(243, 253, 249, 0.86) 50%,
+    rgba(249, 245, 255, 0.90) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 3px 12px rgba(38, 58, 104, 0.07);
+}
+.project-header.is-collab-project::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.55;
+  background: repeating-conic-gradient(
+    from var(--hub-ultra-angle),
+    rgba(59, 130, 246, 0.86) 0deg 14deg,
+    rgba(255, 255, 255, 0.08) 14deg 22deg,
+    rgba(16, 185, 129, 0.86) 22deg 36deg,
+    rgba(255, 255, 255, 0.08) 36deg 44deg,
+    rgba(139, 92, 246, 0.90) 44deg 58deg,
+    rgba(255, 255, 255, 0.08) 58deg 66deg,
+    rgba(236, 72, 153, 0.82) 66deg 78deg,
+    rgba(245, 158, 11, 0.82) 78deg 84deg,
+    rgba(255, 255, 255, 0.08) 84deg 90deg
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: hub-ultra-orbit 8.4s linear infinite;
+}
+.project-header.active-project.is-collab-project::before {
+  opacity: 0.96;
+}
+body.vscode-light .project-header.is-collab-project::before,
+body.vscode-high-contrast-light .project-header.is-collab-project::before {
+  background: repeating-conic-gradient(
+    from var(--hub-ultra-angle),
+    rgba(37, 99, 235, 0.66) 0deg 14deg,
+    rgba(74, 96, 144, 0.10) 14deg 22deg,
+    rgba(5, 150, 105, 0.66) 22deg 36deg,
+    rgba(74, 96, 144, 0.10) 36deg 44deg,
+    rgba(124, 58, 237, 0.70) 44deg 58deg,
+    rgba(74, 96, 144, 0.10) 58deg 66deg,
+    rgba(219, 39, 119, 0.60) 66deg 78deg,
+    rgba(217, 119, 6, 0.58) 78deg 84deg,
+    rgba(74, 96, 144, 0.10) 84deg 90deg
+  );
 }
 .project-header.active-project .chevron,
 .project-header.active-project .proj-badge {
   color: #8eaaf4;
 }
+.project-header.active-project[data-proj-accent="codex"] .chevron,
+.project-header.active-project[data-proj-accent="codex"] .proj-badge {
+  color: #34d399;
+}
+.project-header.active-project[data-proj-accent="claude"] .chevron,
+.project-header.active-project[data-proj-accent="claude"] .proj-badge {
+  color: #b794f4;
+}
+.project-header.active-project.is-collab-project .chevron,
+.project-header.active-project.is-collab-project .proj-badge {
+  color: #c4b5fd;
+}
 body.vscode-light .project-header.active-project .chevron,
 body.vscode-light .project-header.active-project .proj-badge,
 body.vscode-high-contrast-light .project-header.active-project .chevron,
 body.vscode-high-contrast-light .project-header.active-project .proj-badge {
-  color: #4568e6;
+  color: #2563eb;
 }
-.project-header.active-project .proj-name {
+body.vscode-light .project-header.active-project[data-proj-accent="codex"] .chevron,
+body.vscode-light .project-header.active-project[data-proj-accent="codex"] .proj-badge,
+body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="codex"] .chevron,
+body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="codex"] .proj-badge {
+  color: #059669;
+}
+body.vscode-light .project-header.active-project[data-proj-accent="claude"] .chevron,
+body.vscode-light .project-header.active-project[data-proj-accent="claude"] .proj-badge,
+body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="claude"] .chevron,
+body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="claude"] .proj-badge {
+  color: #7c3aed;
+}
+.project-header.active-project .proj-name,
+.project-header.is-collab-project .proj-name {
   font-weight: 660;
-  color: #f3f6fc;
+  color: #f5f8ff;
+  text-shadow: 0 1px 6px rgba(8, 11, 20, 0.72);
 }
 body.vscode-light .project-header.active-project .proj-name,
-body.vscode-high-contrast-light .project-header.active-project .proj-name {
-  color: #1b263b;
+body.vscode-light .project-header.is-collab-project .proj-name,
+body.vscode-high-contrast-light .project-header.active-project .proj-name,
+body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
+  color: #162033;
+  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.85);
 }
 .project-header.active-project .proj-count {
-  background: rgba(136, 166, 240, 0.16);
+  background: rgba(96, 165, 250, 0.16);
   color: #c7d7fb;
   font-weight: 600;
+}
+.project-header.active-project[data-proj-accent="codex"] .proj-count {
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+.project-header.active-project[data-proj-accent="claude"] .proj-count,
+.project-header.active-project.is-collab-project .proj-count {
+  background: rgba(139, 92, 246, 0.18);
+  color: #ddd6fe;
 }
 body.vscode-light .project-header.active-project .proj-count,
 body.vscode-high-contrast-light .project-header.active-project .proj-count {
@@ -711,30 +887,66 @@ body.vscode-high-contrast-light .project-group.is-active-project > .project-body
 .session-item:hover { background: var(--hub-hover); }
 .session-item:focus-visible { border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.65)); }
 
-/* 激活会话：参考 Claude Code Fable 5.2 开启 Ultra 思考强度时的流动棱镜碎片（Segmented Prismatic Shards）设计 */
+/* 激活会话：细碎凸起像素棱镜流动设计（Antigravity 蓝 · ChatGPT/Codex 绿 · Claude 紫） */
 .session-item.active {
   overflow: hidden;
   isolation: isolate;
-  background: linear-gradient(135deg, rgba(28, 33, 46, 0.68), rgba(18, 22, 31, 0.52));
+  background: linear-gradient(135deg, rgba(24, 28, 44, 0.72), rgba(16, 19, 30, 0.56));
   border-color: transparent;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 4px 14px rgba(0, 0, 0, 0.22),
-    0 0 16px rgba(155, 130, 200, 0.10);
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 4px 14px rgba(0, 0, 0, 0.24),
+    0 0 16px rgba(139, 92, 246, 0.14);
   backdrop-filter: blur(18px) saturate(175%);
   -webkit-backdrop-filter: blur(18px) saturate(175%);
 }
+.session-item.active[data-harness="antigravity"] {
+  background: linear-gradient(135deg, rgba(18, 30, 56, 0.72), rgba(14, 22, 38, 0.56));
+  box-shadow:
+    inset 0 1px 0 rgba(191, 219, 254, 0.14),
+    0 4px 14px rgba(0, 0, 0, 0.24),
+    0 0 16px rgba(59, 130, 246, 0.16);
+}
+.session-item.active[data-harness="codex"] {
+  background: linear-gradient(135deg, rgba(14, 38, 34, 0.72), rgba(12, 26, 24, 0.56));
+  box-shadow:
+    inset 0 1px 0 rgba(167, 243, 208, 0.14),
+    0 4px 14px rgba(0, 0, 0, 0.24),
+    0 0 16px rgba(16, 185, 129, 0.15);
+}
+.session-item.active[data-harness="claude"] {
+  background: linear-gradient(135deg, rgba(32, 22, 54, 0.74), rgba(20, 15, 36, 0.58));
+  box-shadow:
+    inset 0 1px 0 rgba(221, 214, 254, 0.15),
+    0 4px 14px rgba(0, 0, 0, 0.24),
+    0 0 18px rgba(139, 92, 246, 0.18);
+}
+
 body.vscode-light .session-item.active,
 body.vscode-high-contrast-light .session-item.active {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.88), rgba(244, 248, 255, 0.78));
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.90), rgba(246, 244, 255, 0.82));
   border-color: transparent;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.98),
     0 4px 14px rgba(38, 58, 104, 0.07),
-    0 0 14px rgba(90, 65, 170, 0.06);
+    0 0 14px rgba(124, 58, 237, 0.08);
+}
+body.vscode-light .session-item.active[data-harness="antigravity"],
+body.vscode-high-contrast-light .session-item.active[data-harness="antigravity"] {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(240, 247, 255, 0.84));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 4px 14px rgba(37, 99, 235, 0.08);
+}
+body.vscode-light .session-item.active[data-harness="codex"],
+body.vscode-high-contrast-light .session-item.active[data-harness="codex"] {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(239, 253, 247, 0.84));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 4px 14px rgba(5, 150, 105, 0.08);
 }
 
-/* 外圈 1px 断裂式流动棱镜碎片光环：4 段色彩碎片由透明微缝分隔，沿卡片边缘匀速流转 */
+/* 外圈 1px 高密度像素化细碎光环：18 段微晶像素棱边沿卡片边缘持续流转（按模型自动切换紫/蓝/绿） */
 .session-item.active::before {
   content: "";
   position: absolute;
@@ -743,55 +955,83 @@ body.vscode-high-contrast-light .session-item.active {
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  background: conic-gradient(
+  background: repeating-conic-gradient(
     from var(--hub-ultra-angle),
-    rgba(235, 95, 87, 0.82) 0deg,
-    rgba(245, 139, 87, 0.86) 24deg,
-    rgba(250, 195, 95, 0.80) 52deg,
-    rgba(255, 255, 255, 0.09) 62deg 94deg,
-    rgba(130, 170, 220, 0.88) 104deg,
-    rgba(255, 255, 255, 0.88) 128deg,
-    rgba(145, 200, 130, 0.76) 152deg,
-    rgba(255, 255, 255, 0.09) 162deg 194deg,
-    rgba(155, 130, 200, 0.88) 204deg,
-    rgba(200, 130, 180, 0.86) 232deg,
-    rgba(245, 139, 87, 0.74) 256deg,
-    rgba(255, 255, 255, 0.09) 266deg 298deg,
-    rgba(255, 255, 255, 0.80) 310deg,
-    rgba(130, 170, 220, 0.72) 336deg,
-    rgba(255, 255, 255, 0.09) 346deg 360deg
+    rgba(139, 92, 246, 0.92) 0deg 8deg,
+    rgba(221, 214, 254, 0.92) 8deg 12deg,
+    rgba(255, 255, 255, 0.08) 12deg 20deg,
+    rgba(109, 40, 217, 0.86) 20deg 28deg,
+    rgba(167, 139, 250, 0.90) 28deg 33deg,
+    rgba(255, 255, 255, 0.08) 33deg 40deg
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  animation: hub-ultra-orbit 6.8s linear infinite;
+  animation: hub-ultra-orbit 7.2s linear infinite;
+}
+.session-item.active[data-harness="antigravity"]::before {
+  background: repeating-conic-gradient(
+    from var(--hub-ultra-angle),
+    rgba(59, 130, 246, 0.92) 0deg 8deg,
+    rgba(191, 219, 254, 0.92) 8deg 12deg,
+    rgba(255, 255, 255, 0.08) 12deg 20deg,
+    rgba(37, 99, 235, 0.86) 20deg 28deg,
+    rgba(96, 165, 250, 0.90) 28deg 33deg,
+    rgba(255, 255, 255, 0.08) 33deg 40deg
+  );
+}
+.session-item.active[data-harness="codex"]::before {
+  background: repeating-conic-gradient(
+    from var(--hub-ultra-angle),
+    rgba(16, 185, 129, 0.92) 0deg 8deg,
+    rgba(167, 243, 208, 0.92) 8deg 12deg,
+    rgba(255, 255, 255, 0.08) 12deg 20deg,
+    rgba(5, 150, 105, 0.86) 20deg 28deg,
+    rgba(52, 211, 153, 0.90) 28deg 33deg,
+    rgba(255, 255, 255, 0.08) 33deg 40deg
+  );
 }
 
 body.vscode-light .session-item.active::before,
 body.vscode-high-contrast-light .session-item.active::before {
-  background: conic-gradient(
+  background: repeating-conic-gradient(
     from var(--hub-ultra-angle),
-    rgba(200, 50, 45, 0.56) 0deg,
-    rgba(205, 95, 30, 0.60) 24deg,
-    rgba(165, 120, 0, 0.50) 52deg,
-    rgba(74, 96, 144, 0.14) 62deg 94deg,
-    rgba(40, 100, 185, 0.64) 104deg,
-    rgba(90, 65, 170, 0.58) 132deg,
-    rgba(45, 130, 60, 0.48) 152deg,
-    rgba(74, 96, 144, 0.14) 162deg 194deg,
-    rgba(90, 65, 170, 0.62) 204deg,
-    rgba(165, 60, 130, 0.58) 232deg,
-    rgba(205, 95, 30, 0.48) 256deg,
-    rgba(74, 96, 144, 0.14) 266deg 298deg,
-    rgba(40, 100, 185, 0.58) 312deg,
-    rgba(90, 65, 170, 0.46) 336deg,
-    rgba(74, 96, 144, 0.14) 346deg 360deg
+    rgba(124, 58, 237, 0.72) 0deg 8deg,
+    rgba(167, 139, 250, 0.74) 8deg 12deg,
+    rgba(74, 96, 144, 0.10) 12deg 20deg,
+    rgba(109, 40, 217, 0.64) 20deg 28deg,
+    rgba(139, 92, 246, 0.70) 28deg 33deg,
+    rgba(74, 96, 144, 0.10) 33deg 40deg
+  );
+}
+body.vscode-light .session-item.active[data-harness="antigravity"]::before,
+body.vscode-high-contrast-light .session-item.active[data-harness="antigravity"]::before {
+  background: repeating-conic-gradient(
+    from var(--hub-ultra-angle),
+    rgba(37, 99, 235, 0.72) 0deg 8deg,
+    rgba(96, 165, 250, 0.74) 8deg 12deg,
+    rgba(74, 96, 144, 0.10) 12deg 20deg,
+    rgba(29, 78, 216, 0.64) 20deg 28deg,
+    rgba(59, 130, 246, 0.70) 28deg 33deg,
+    rgba(74, 96, 144, 0.10) 33deg 40deg
+  );
+}
+body.vscode-light .session-item.active[data-harness="codex"]::before,
+body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::before {
+  background: repeating-conic-gradient(
+    from var(--hub-ultra-angle),
+    rgba(5, 150, 105, 0.72) 0deg 8deg,
+    rgba(52, 211, 153, 0.74) 8deg 12deg,
+    rgba(74, 96, 144, 0.10) 12deg 20deg,
+    rgba(4, 120, 87, 0.64) 20deg 28deg,
+    rgba(16, 185, 129, 0.70) 28deg 33deg,
+    rgba(74, 96, 144, 0.10) 33deg 40deg
   );
 }
 
-/* 内层几何玻璃切面碎片层：多枚斜切棱镜碎片以非谐波周期交错漂移折射，始终位于图标与文字底层 */
+/* 内层立体凸起微像素棱镜画布层：始终位于图标与标题底层（z-index: 0），渲染 2.3px 级带高光斜面的流动凸起像素晶格 */
 .session-ultra-fx {
   position: absolute;
   inset: 0;
@@ -801,154 +1041,52 @@ body.vscode-high-contrast-light .session-item.active::before {
   z-index: 0;
 }
 
+.pixel-prism-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
 .session-ultra-fx::after {
   content: "";
   position: absolute;
-  inset: -10% -40%;
+  inset: -10% -45%;
   background: linear-gradient(
     105deg,
-    transparent 38%,
-    rgba(255, 255, 255, 0.12) 48%,
-    rgba(155, 130, 200, 0.10) 52%,
-    transparent 62%
+    transparent 40%,
+    rgba(255, 255, 255, 0.11) 49%,
+    rgba(196, 181, 253, 0.09) 52%,
+    transparent 60%
   );
-  animation: hub-ultra-sheen 5.4s cubic-bezier(0.36, 0, 0.24, 1) infinite;
+  animation: hub-ultra-sheen 5.8s cubic-bezier(0.36, 0, 0.24, 1) infinite;
+}
+.session-item.active[data-harness="antigravity"] .session-ultra-fx::after {
+  background: linear-gradient(
+    105deg,
+    transparent 40%,
+    rgba(255, 255, 255, 0.11) 49%,
+    rgba(147, 197, 253, 0.10) 52%,
+    transparent 60%
+  );
+}
+.session-item.active[data-harness="codex"] .session-ultra-fx::after {
+  background: linear-gradient(
+    105deg,
+    transparent 40%,
+    rgba(255, 255, 255, 0.11) 49%,
+    rgba(110, 231, 183, 0.10) 52%,
+    transparent 60%
+  );
 }
 body.vscode-light .session-ultra-fx::after,
 body.vscode-high-contrast-light .session-ultra-fx::after {
   background: linear-gradient(
     105deg,
-    transparent 38%,
-    rgba(255, 255, 255, 0.68) 48%,
-    rgba(40, 100, 185, 0.08) 52%,
-    transparent 62%
-  );
-}
-
-.ultra-shard {
-  position: absolute;
-  pointer-events: none;
-  will-change: transform, opacity;
-}
-
-.ultra-shard.s1 {
-  top: -12%;
-  left: -6%;
-  width: 54%;
-  height: 76%;
-  clip-path: polygon(0% 0%, 72% 0%, 36% 88%, 0% 54%);
-  background: linear-gradient(
-    132deg,
-    rgba(235, 95, 87, 0.24) 0%,
-    rgba(245, 139, 87, 0.16) 46%,
-    rgba(250, 195, 95, 0.06) 100%
-  );
-  animation: hub-ultra-shard-a 7.2s ease-in-out infinite alternate;
-}
-
-.ultra-shard.s2 {
-  top: 4%;
-  left: 20%;
-  width: 52%;
-  height: 92%;
-  clip-path: polygon(22% 8%, 68% 0%, 94% 78%, 34% 100%);
-  background: linear-gradient(
-    122deg,
-    rgba(130, 170, 220, 0.24) 0%,
-    rgba(155, 130, 200, 0.19) 54%,
-    rgba(145, 200, 130, 0.08) 100%
-  );
-  animation: hub-ultra-shard-b 8.9s ease-in-out infinite alternate;
-}
-
-.ultra-shard.s3 {
-  top: -10%;
-  right: -8%;
-  width: 48%;
-  height: 84%;
-  clip-path: polygon(38% 0%, 100% 10%, 82% 100%, 12% 76%);
-  background: linear-gradient(
-    118deg,
-    rgba(200, 130, 180, 0.24) 0%,
-    rgba(155, 130, 200, 0.16) 52%,
-    rgba(255, 255, 255, 0.05) 100%
-  );
-  animation: hub-ultra-shard-c 6.4s ease-in-out infinite alternate;
-}
-
-.ultra-shard.s4 {
-  top: -8%;
-  left: 36%;
-  width: 22%;
-  height: 116%;
-  clip-path: polygon(46% 0%, 64% 0%, 26% 100%, 8% 100%);
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.24) 0%,
-    rgba(130, 170, 220, 0.14) 52%,
-    rgba(250, 195, 95, 0.09) 100%
-  );
-  animation: hub-ultra-shard-d 5.3s ease-in-out infinite alternate;
-}
-
-.ultra-shard.s5 {
-  bottom: -14%;
-  right: 8%;
-  width: 50%;
-  height: 68%;
-  clip-path: polygon(26% 24%, 92% 0%, 100% 100%, 4% 100%);
-  background: linear-gradient(
-    140deg,
-    rgba(145, 200, 130, 0.16) 0%,
-    rgba(130, 170, 220, 0.18) 54%,
-    rgba(155, 130, 200, 0.08) 100%
-  );
-  animation: hub-ultra-shard-e 8.1s ease-in-out infinite alternate;
-}
-
-body.vscode-light .ultra-shard.s1,
-body.vscode-high-contrast-light .ultra-shard.s1 {
-  background: linear-gradient(
-    132deg,
-    rgba(205, 95, 30, 0.13) 0%,
-    rgba(200, 50, 45, 0.09) 50%,
-    rgba(165, 120, 0, 0.04) 100%
-  );
-}
-body.vscode-light .ultra-shard.s2,
-body.vscode-high-contrast-light .ultra-shard.s2 {
-  background: linear-gradient(
-    122deg,
-    rgba(40, 100, 185, 0.14) 0%,
-    rgba(90, 65, 170, 0.11) 55%,
-    rgba(45, 130, 60, 0.05) 100%
-  );
-}
-body.vscode-light .ultra-shard.s3,
-body.vscode-high-contrast-light .ultra-shard.s3 {
-  background: linear-gradient(
-    118deg,
-    rgba(165, 60, 130, 0.13) 0%,
-    rgba(90, 65, 170, 0.10) 55%,
-    transparent 100%
-  );
-}
-body.vscode-light .ultra-shard.s4,
-body.vscode-high-contrast-light .ultra-shard.s4 {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.78) 0%,
-    rgba(40, 100, 185, 0.10) 60%,
-    transparent 100%
-  );
-}
-body.vscode-light .ultra-shard.s5,
-body.vscode-high-contrast-light .ultra-shard.s5 {
-  background: linear-gradient(
-    140deg,
-    rgba(45, 130, 60, 0.10) 0%,
-    rgba(40, 100, 185, 0.12) 55%,
-    transparent 100%
+    transparent 40%,
+    rgba(255, 255, 255, 0.65) 49%,
+    rgba(124, 58, 237, 0.06) 52%,
+    transparent 60%
   );
 }
 
@@ -975,65 +1113,10 @@ body.vscode-high-contrast-light .ultra-shard.s5 {
   }
 }
 
-@keyframes hub-ultra-shard-a {
-  0% {
-    transform: translate3d(-6%, 0, 0) skewX(-6deg) scaleX(0.94);
-    opacity: 0.72;
-  }
-  100% {
-    transform: translate3d(26%, 0, 0) skewX(5deg) scaleX(1.08);
-    opacity: 1;
-  }
-}
-
-@keyframes hub-ultra-shard-b {
-  0% {
-    transform: translate3d(14%, 0, 0) skewX(6deg) scaleX(1.05);
-    opacity: 0.95;
-  }
-  100% {
-    transform: translate3d(-22%, 0, 0) skewX(-7deg) scaleX(0.92);
-    opacity: 0.74;
-  }
-}
-
-@keyframes hub-ultra-shard-c {
-  0% {
-    transform: translate3d(8%, 0, 0) skewX(-4deg);
-    opacity: 0.68;
-  }
-  100% {
-    transform: translate3d(-24%, 0, 0) skewX(7deg);
-    opacity: 0.98;
-  }
-}
-
-@keyframes hub-ultra-shard-d {
-  0% {
-    transform: translate3d(-34%, 0, 0) skewX(-10deg);
-    opacity: 0.45;
-  }
-  100% {
-    transform: translate3d(42%, 0, 0) skewX(-2deg);
-    opacity: 0.95;
-  }
-}
-
-@keyframes hub-ultra-shard-e {
-  0% {
-    transform: translate3d(12%, 4%, 0) skewX(5deg) scale(0.95);
-    opacity: 0.62;
-  }
-  100% {
-    transform: translate3d(-18%, -4%, 0) skewX(-6deg) scale(1.06);
-    opacity: 0.96;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .session-item.active::before,
-  .session-ultra-fx::after,
-  .ultra-shard {
+  .project-header.is-collab-project::before,
+  .session-ultra-fx::after {
     animation: none !important;
   }
 }
@@ -1142,10 +1225,12 @@ body.vscode-high-contrast-light .ultra-shard.s5 {
 .session-item.active .session-title {
   font-weight: 600;
   color: #f6f9ff;
+  text-shadow: 0 1px 6px rgba(8, 11, 20, 0.76);
 }
 body.vscode-light .session-item.active .session-title,
 body.vscode-high-contrast-light .session-item.active .session-title {
   color: #162033;
+  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.88);
 }
 
 .rename-input {

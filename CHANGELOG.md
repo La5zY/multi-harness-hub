@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.4] - 2026-12-10
+
+### Added
+- **Semantic 4-Colorway 3D Embossed Pixel-Prism Relief**: Upgraded active conversation cards and multi-agent collaborative Project headers in `Agent Sessions` to a viewport-culled `2.3px` 3D embossed micro-pixel crystal lattice (top-left specular bevels, sub-pixel drop shadows, 18-segment micro-faceted rotating `1px` perimeter rings, and a calm text-reading sanctuary) tailored by agent identity — **Sapphire Blue** for **Antigravity**, **Jade Emerald Green** for **Codex / ChatGPT**, **Ultra Amethyst Purple** for **Claude Code**, and **Polychromatic Spectrum** for collaborative **Projects** involving two or more model families across both `Liquid Glass Dark` and `Liquid Glass Light`.
+- **Product Showcase, Design Philosophy & System Architecture Plates**: Added `2x` Retina workbench overview, tactile design-grammar comparison, and 3-layer system architecture blueprint plates (`docs/assets/`) along with a dedicated **Design Philosophy** guide across GitHub and VS Code Marketplace documentation.
+
 ## [2.0.3] - 2026-12-10
 
 ### Added

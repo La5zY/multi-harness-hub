@@ -10,6 +10,7 @@ coverage/**
 *.vsix
 *.log
 test/**
+docs/**
 node_modules/**
 install.sh
 install.ps1

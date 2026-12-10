@@ -98,6 +98,255 @@
   let lastAutoScrolledSessionKey = "";
   let lastManualSessionClick = { key: "", at: 0 };
 
+  /* ---- 流动凸起像素棱镜碎片渲染引擎（Antigravity 蓝 · Codex 绿 · Claude 紫 · 多模型协同 Project 彩色） ---- */
+  const PIXEL_PRISM_PALETTES = {
+    dark: {
+      antigravity: {
+        facets: [
+          [29, 78, 216],
+          [59, 130, 246],
+          [96, 165, 250],
+          [147, 197, 253],
+        ],
+        specular: [224, 242, 254],
+        shadow: "rgba(3, 8, 22, 0.48)",
+        alphaScale: 0.78,
+      },
+      codex: {
+        facets: [
+          [4, 120, 87],
+          [16, 185, 129],
+          [52, 211, 153],
+          [110, 231, 183],
+        ],
+        specular: [209, 250, 229],
+        shadow: "rgba(2, 16, 12, 0.48)",
+        alphaScale: 0.76,
+      },
+      claude: {
+        facets: [
+          [109, 40, 217],
+          [139, 92, 246],
+          [167, 139, 250],
+          [196, 181, 253],
+        ],
+        specular: [243, 232, 255],
+        shadow: "rgba(10, 5, 26, 0.50)",
+        alphaScale: 0.80,
+      },
+      collab: {
+        facets: [
+          [59, 130, 246],
+          [16, 185, 129],
+          [139, 92, 246],
+          [236, 72, 153],
+          [245, 158, 11],
+          [96, 165, 250],
+        ],
+        specular: [255, 250, 245],
+        shadow: "rgba(6, 8, 20, 0.48)",
+        alphaScale: 0.78,
+      },
+    },
+    light: {
+      antigravity: {
+        facets: [
+          [37, 99, 235],
+          [59, 130, 246],
+          [96, 165, 250],
+          [147, 197, 253],
+        ],
+        specular: [255, 255, 255],
+        shadow: "rgba(28, 54, 118, 0.19)",
+        alphaScale: 0.46,
+      },
+      codex: {
+        facets: [
+          [5, 150, 105],
+          [16, 185, 129],
+          [52, 211, 153],
+          [110, 231, 183],
+        ],
+        specular: [255, 255, 255],
+        shadow: "rgba(14, 82, 60, 0.19)",
+        alphaScale: 0.45,
+      },
+      claude: {
+        facets: [
+          [109, 40, 217],
+          [124, 58, 237],
+          [167, 139, 250],
+          [196, 181, 253],
+        ],
+        specular: [255, 255, 255],
+        shadow: "rgba(68, 32, 136, 0.20)",
+        alphaScale: 0.48,
+      },
+      collab: {
+        facets: [
+          [37, 99, 235],
+          [5, 150, 105],
+          [124, 58, 237],
+          [219, 39, 119],
+          [217, 119, 6],
+          [59, 130, 246],
+        ],
+        specular: [255, 255, 255],
+        shadow: "rgba(42, 52, 92, 0.19)",
+        alphaScale: 0.46,
+      },
+    },
+  };
+
+  let pixelPrismRafId = 0;
+  let pixelPrismLastDrawAt = 0;
+
+  // 创建挂载在激活会话卡片或协同项目头底层的细碎凸起像素棱镜图层 DOM
+  function createPixelPrismOverlay(themeKey, variant) {
+    const wrap = document.createElement("span");
+    wrap.className = "session-ultra-fx pixel-prism-fx " + (variant || "is-session");
+    wrap.dataset.prismTheme = themeKey || "claude";
+    wrap.setAttribute("aria-hidden", "true");
+    const cv = document.createElement("canvas");
+    cv.className = "pixel-prism-canvas";
+    cv.dataset.prismTheme = themeKey || "claude";
+    cv.dataset.prismVariant = variant || "session";
+    wrap.appendChild(cv);
+    return wrap;
+  }
+
+  // 在单张微缩画布上绘制一帧带左上高光斜面与右下微阴影的 3D 凸起流动像素棱镜矩阵
+  function drawPixelPrismFrame(cv, timeSec, isLight) {
+    const w = cv.clientWidth | 0;
+    const h = cv.clientHeight | 0;
+    if (w < 12 || h < 10) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bw = Math.round(w * dpr);
+    const bh = Math.round(h * dpr);
+    if (cv.width !== bw || cv.height !== bh) {
+      cv.width = bw;
+      cv.height = bh;
+    }
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const themeKey = cv.dataset.prismTheme || "claude";
+    const modeMap = isLight ? PIXEL_PRISM_PALETTES.light : PIXEL_PRISM_PALETTES.dark;
+    const pal = modeMap[themeKey] || modeMap.claude;
+    const facets = pal.facets;
+    const fLen = facets.length;
+    const isProject = cv.dataset.prismVariant === "project";
+
+    const pitch = isProject ? 3.2 : 3.4;
+    const baseTile = isProject ? 2.15 : 2.3;
+    const cols = Math.ceil(w / pitch);
+    const rows = Math.ceil(h / pitch);
+
+    for (let gy = 0; gy < rows; gy++) {
+      const py = gy * pitch + 0.6;
+      const ny = rows > 1 ? gy / (rows - 1) : 0.5;
+      const edgeY = Math.min(ny, 1 - ny) * 2;
+      for (let gx = 0; gx < cols; gx++) {
+        const px = gx * pitch + 0.6;
+        const nx = cols > 1 ? gx / (cols - 1) : 0.5;
+        const edgeX = Math.min(nx, 1 - nx) * 2;
+
+        // 两侧棱镜翼（尤其是右侧渐进像素尾流）与上下晶边保持饱满立体像素密度；标题文字阅读区柔和降噪且抑制刺眼白高光，确保字迹如刀刻般清晰
+        const inTextZoneX = nx > 0.08 && nx < 0.70 ? Math.sin(((nx - 0.08) / 0.62) * 3.14159) : 0;
+        const inTextZoneY = ny > 0.14 && ny < 0.86 ? Math.sin(((ny - 0.14) / 0.72) * 3.14159) : 0;
+        const textSanctuary = inTextZoneX * inTextZoneY;
+        const rightPrismBoost = nx > 0.56 ? (nx - 0.56) * 0.42 : 0;
+        const envelope = Math.min(
+          1.08,
+          Math.max(0.18, 1 - textSanctuary * (isProject ? 0.68 : 0.74) + rightPrismBoost)
+        );
+
+        // 确定性晶格相位哈希，使相邻微像素呈现细碎错落的晶体切面起伏而非机械整齐的条纹
+        const hash = (((gx * 73856093) ^ (gy * 19349663)) >>> 0) % 997;
+        const jitter = (hash / 997) * 6.28318;
+
+        const wave1 = Math.sin(gx * 0.29 - gy * 0.46 - timeSec * 2.55 + Math.sin(jitter) * 0.85);
+        const wave2 = Math.cos(gx * 0.17 + gy * 0.58 - timeSec * 1.75 + jitter * 0.32);
+        const sparkle = Math.sin(jitter + timeSec * 3.1 - gx * 0.12);
+        const rawElev = (wave1 * 0.46 + wave2 * 0.34 + sparkle * 0.2 + 1) * 0.5 * envelope;
+
+        if (rawElev < 0.27) continue;
+
+        const lift = Math.min(1, (rawElev - 0.27) / 0.52);
+        const tile = baseTile + lift * 0.42;
+        // 凸起位移：随波峰经过向左上微浮起 0.55px，并在右下投出微阴影形成真实浮雕颗粒感
+        const ox = px - lift * 0.45;
+        const oy = py - lift * 0.52;
+
+        if (lift > 0.24) {
+          ctx.fillStyle = pal.shadow;
+          ctx.fillRect(ox + 0.78, oy + 0.86, tile, tile);
+        }
+
+        const colorIdx =
+          themeKey === "collab"
+            ? Math.abs(Math.floor(gx * 0.22 + gy * 0.18 - timeSec * 1.35 + (hash % 3) * 0.6)) % fLen
+            : Math.min(fLen - 1, Math.floor(lift * (fLen - 0.01) + (hash % 2) * 0.35) % fLen);
+        const rgb = facets[colorIdx];
+        const alpha = Math.min(0.92, (0.22 + lift * 0.78) * pal.alphaScale);
+        ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
+        ctx.fillRect(ox, oy, tile, tile);
+
+        // 波峰像素叠加左上 0.85px 镜面高光斜面棱（仅在非文字核心遮挡区亮起），呈现持续流动且不干扰阅读的立体凸起晶体质感
+        if (lift > 0.44 && textSanctuary < 0.52) {
+          const specAlpha = Math.min(0.95, (lift - 0.44) * (isLight ? 1.55 : 1.32));
+          const sp = pal.specular;
+          ctx.fillStyle = `rgba(${sp[0]},${sp[1]},${sp[2]},${specAlpha.toFixed(3)})`;
+          ctx.fillRect(ox, oy, tile, 0.82);
+          ctx.fillRect(ox, oy + 0.82, 0.82, Math.max(0.5, tile - 0.82));
+        }
+      }
+    }
+  }
+
+  // 驱动所有可见凸起像素棱镜画布的共享帧循环（隐藏或无激活卡片时自动停表零消耗）
+  function stepPixelPrismLoop(nowMs) {
+    pixelPrismRafId = 0;
+    if (document.hidden) return;
+    const canvases = document.querySelectorAll("canvas.pixel-prism-canvas");
+    if (!canvases.length) return;
+    const reduced =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduced && nowMs - pixelPrismLastDrawAt < 34) {
+      pixelPrismRafId = window.requestAnimationFrame(stepPixelPrismLoop);
+      return;
+    }
+    pixelPrismLastDrawAt = nowMs;
+    const isLight =
+      document.body.classList.contains("vscode-light") ||
+      document.body.classList.contains("vscode-high-contrast-light");
+    const tSec = reduced ? 1.25 : nowMs * 0.001;
+    const vh = window.innerHeight || 900;
+    for (const cv of canvases) {
+      const rect = cv.getBoundingClientRect();
+      if (rect.bottom < -20 || rect.top > vh + 20) continue;
+      drawPixelPrismFrame(cv, tSec, isLight);
+    }
+    if (!reduced) {
+      pixelPrismRafId = window.requestAnimationFrame(stepPixelPrismLoop);
+    }
+  }
+
+  // 在列表重绘或页面重新可见时按需唤醒凸起像素棱镜流动动画
+  function ensurePixelPrismLoop() {
+    if (pixelPrismRafId || document.hidden) return;
+    if (!document.querySelector("canvas.pixel-prism-canvas")) return;
+    pixelPrismLastDrawAt = 0;
+    pixelPrismRafId = window.requestAnimationFrame(stepPixelPrismLoop);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) ensurePixelPrismLoop();
+  });
+
   try {
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
     if (saved && typeof saved === "object") {
@@ -2457,21 +2706,15 @@
     const row = document.createElement("div");
     row.setAttribute("role", "button");
     row.tabIndex = 0;
+    row.dataset.harness = s.harness || "antigravity";
     row.className =
       "session-item" +
       (isActive ? " active" : "") +
       (isEditing ? " editing" : "");
     if (isActive && !isEditing) {
-      const ultraFx = document.createElement("span");
-      ultraFx.className = "session-ultra-fx";
-      ultraFx.setAttribute("aria-hidden", "true");
-      ultraFx.innerHTML =
-        '<span class="ultra-shard s1"></span>' +
-        '<span class="ultra-shard s2"></span>' +
-        '<span class="ultra-shard s3"></span>' +
-        '<span class="ultra-shard s4"></span>' +
-        '<span class="ultra-shard s5"></span>';
-      row.appendChild(ultraFx);
+      const prismTheme =
+        s.harness === "codex" ? "codex" : s.harness === "claude" ? "claude" : "antigravity";
+      row.appendChild(createPixelPrismOverlay(prismTheme, "session"));
     }
     const statusLabels = {
       running: "Running",
@@ -3053,13 +3296,33 @@
           (isExpanded ? "" : " collapsed") +
           (isActiveProj ? " is-active-project" : "");
 
+        const allProjSessions = proj.sessions || [];
+        const sessions = allProjSessions;
+        const projHarnessSet = new Set(
+          (Array.isArray(proj.harnesses) && proj.harnesses.length > 0
+            ? proj.harnesses
+            : [proj.harness, ...allProjSessions.map((s) => s.harness)]
+          ).filter((hid) => hid && hid !== "hub")
+        );
+        const projHarnesses = Array.from(projHarnessSet);
+        const isCollabProj = projHarnesses.length >= 2;
+
         const displayProjName = proj.name;
         const isEditingProj = state.editingProjectId === proj.id;
         const header = document.createElement("div");
         header.className =
           "project-header" +
           (isActiveProj ? " active-project" : "") +
+          (isCollabProj ? " is-collab-project" : "") +
           (isEditingProj ? " editing" : "");
+        if (isCollabProj) {
+          header.dataset.projAccent = "collab";
+        } else if (projHarnesses[0]) {
+          header.dataset.projAccent = projHarnesses[0];
+        }
+        if (isCollabProj && !isEditingProj) {
+          header.appendChild(createPixelPrismOverlay("collab", "project"));
+        }
         if (!isEditingProj) header.tabIndex = 0;
         const gitTip = proj.git
           ? [
@@ -3080,11 +3343,6 @@
         badge.className = "proj-badge unified";
         badge.innerHTML = isExpanded ? ICONS.folderOpen : ICONS.folder;
 
-        const allProjSessions = proj.sessions || [];
-        const sessions = allProjSessions;
-        const projHarnesses = Array.isArray(proj.harnesses) && proj.harnesses.length > 0
-          ? proj.harnesses
-          : [proj.harness].filter(Boolean);
         const countEl = document.createElement("span");
         countEl.className = "proj-count";
         countEl.textContent = String(sessions.length);
@@ -3471,6 +3729,7 @@
     listContainer.appendChild(frag);
     listContainer.scrollTop = prevScroll;
     savePersistedUiState();
+    ensurePixelPrismLoop();
   }
 
 
