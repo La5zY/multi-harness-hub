@@ -7,6 +7,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
@@ -515,7 +516,7 @@ class AntigravityProvider extends BaseProvider {
 
   // 结合 SQLite 状态与 transcript.jsonl 尾部 24KB，一次提取实时活动状态与纯本地遥测（Cache % · tok/s · Ctx %）
   // Combine SQLite status with transcript.jsonl tail (24KB) to extract live activity & local telemetry
-  _inspectLiveActivity(conversationId, dbUpdatedAt, rawStatus, notFullyIdle) {
+  _inspectLiveActivity(conversationId, dbUpdatedAt, rawStatus, notFullyIdle, brainRoot = this._brainDir) {
     let state = "";
     let latestMs = dbUpdatedAt || 0;
 
@@ -534,7 +535,10 @@ class AntigravityProvider extends BaseProvider {
       state = "running";
     }
 
-    const tLog = path.join(this._brainDir, conversationId, ".system_generated", "logs", "transcript.jsonl");
+    const bootAgeMs = os.uptime() * 1000;
+    if (!dbUpdatedAt || Date.now() - dbUpdatedAt >= Math.min(30 * 60 * 1000, bootAgeMs)) state = "";
+
+    const tLog = path.join(brainRoot, conversationId, ".system_generated", "logs", "transcript.jsonl");
     if (!fs.existsSync(tLog)) return { state, latestMs, tokensUsed: 0, telemetry: null };
 
     let st;
@@ -547,11 +551,12 @@ class AntigravityProvider extends BaseProvider {
     if (mtimeMs > latestMs) latestMs = mtimeMs;
     if (st.size <= 0) return { state, latestMs, tokensUsed: 0, telemetry: null };
 
-    const sig = `${mtimeMs}:${st.size}`;
+    const sig = `${tLog}:${mtimeMs}:${st.size}`;
     let tailInfo = this._fileCache.get(`act:${conversationId}`, sig);
     if (!tailInfo) {
       tailInfo = {
         lastType: "",
+        lastEventMs: 0,
         hasToolCalls: false,
         waitingUser: false,
         tokensUsed: 0,
@@ -575,6 +580,7 @@ class AntigravityProvider extends BaseProvider {
             const curStepMs = parseTimestampMs(obj.created_at);
             const tcs = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
             tailInfo.lastType = String(obj.type);
+            tailInfo.lastEventMs = curStepMs;
             tailInfo.hasToolCalls = tcs.length > 0;
             tailInfo.waitingUser = tcs.some(
               (c) =>
@@ -610,15 +616,15 @@ class AntigravityProvider extends BaseProvider {
       this._fileCache.set(`act:${conversationId}`, sig, tailInfo);
     }
 
-    const ageMs = Date.now() - mtimeMs;
-    if (ageMs <= 5 * 60 * 1000) {
-      if (tailInfo.lastType === "PLANNER_RESPONSE" && !tailInfo.hasToolCalls) {
-        // Turn completed cleanly
-      } else if (tailInfo.waitingUser) {
+    const transcriptMs = Math.min(mtimeMs, tailInfo.lastEventMs || mtimeMs);
+    const ageMs = Date.now() - transcriptMs;
+    // 完整的最终回复覆盖尚未刷新的运行摘要，跨过新鲜度阈值也不会复活。
+    if (tailInfo.lastType === "PLANNER_RESPONSE" && !tailInfo.hasToolCalls) {
+      if (transcriptMs >= dbUpdatedAt - 1000) state = "";
+    } else if (ageMs < Math.min(5 * 60 * 1000, bootAgeMs)) {
+      if (tailInfo.waitingUser) {
         state = "needs_you";
-      } else if (tailInfo.lastType === "PLANNER_RESPONSE" && tailInfo.hasToolCalls && ageMs > 12000) {
-        state = "needs_you";
-      } else if (ageMs < 90 * 1000 && tailInfo.lastType) {
+      } else if (state !== "needs_you" && ageMs < 90 * 1000 && tailInfo.lastType) {
         state = "running";
       }
     }
@@ -836,7 +842,7 @@ class AntigravityProvider extends BaseProvider {
             );
           }
           const proj = projectsMap.get(projKey);
-          const live = this._inspectLiveActivity(id, Math.floor(st.mtimeMs), "RUNNING", 1);
+          const live = this._inspectLiveActivity(id, 0, "", false, brainRoot);
           const session = createSession({
             id,
             harness: this.id,
@@ -846,7 +852,7 @@ class AntigravityProvider extends BaseProvider {
             updatedAt: Math.max(Math.floor(st.mtimeMs), live.latestMs),
             tokensUsed: live.tokensUsed,
             telemetry: live.telemetry,
-            activityState: live.state || "running",
+            activityState: live.state,
             pinned: Boolean(ann.pinned),
             starred: Boolean(ann.starred),
             canPin: true,

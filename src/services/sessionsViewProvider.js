@@ -36,7 +36,7 @@ const {
   writeUploadedDropEntries,
 } = require("../core/fileTreeSync");
 const { sameHandoffProject } = require("../core/handoffRouting");
-const { assignSessionToProject } = require("../core/projectMemory");
+const { assignSessionToProject, moveProjectIntoFolder } = require("../core/projectMemory");
 const {
   readHubConfig,
   resolveActiveProjectWorkspaceFolder,
@@ -1348,6 +1348,67 @@ class SessionsViewProvider {
         break;
       }
 
+      case "moveProjectIntoFolder": {
+        const projects = this._registry.loadAll(readHubConfig()).projects.filter((p) =>
+          !p.isVirtual && !p.id.startsWith("proj:broad:") && p.canOpenFolder && p.path
+        );
+        const source = projects.find((p) => p.path === msg.projectPath);
+        if (!source) {
+          vscode.window.showErrorMessage("The project folder is no longer available.");
+          break;
+        }
+        let targetProjectRoot = msg.targetProjectRoot;
+        let targetDir = msg.targetDir;
+        if (targetProjectRoot === undefined && targetDir === undefined) {
+          const destinations = projects.filter((p) => {
+            const relative = path.relative(source.path, p.path);
+            return relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
+          });
+          const pick = await vscode.window.showQuickPick([
+            ...destinations.map((p) => ({ label: p.name, description: p.path, folder: p.path })),
+            { label: "$(folder-opened) Choose a Subfolder inside a Project…" },
+          ], { title: `Move "${source.name}" folder on disk`, placeHolder: "Choose the folder that will contain this project" });
+          if (!pick) break;
+          targetProjectRoot = targetDir = pick.folder;
+          if (!targetDir) {
+            const uris = await vscode.window.showOpenDialog({
+              title: "Move into a Project Subfolder", openLabel: "Move Here",
+              canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+            });
+            if (!uris?.length) break;
+            targetDir = uris[0].scheme === "file" ? uris[0].fsPath : "";
+            targetProjectRoot = destinations.filter((p) => {
+              if (!targetDir) return false;
+              const relative = path.relative(p.path, targetDir);
+              return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+            }).sort((a, b) => b.path.length - a.path.length)[0]?.path;
+          }
+        }
+        const target = projects.find((p) => p.path === targetProjectRoot && p.id !== source.id);
+        if (!targetDir || !target) {
+          vscode.window.showErrorMessage("Choose a destination inside another registered project.");
+          break;
+        }
+        const result = await moveProjectIntoFolder({
+          projectPath: source.path, projectName: source.name, targetProjectRoot, targetDir,
+          targetProjectName: target.name,
+          baseHome: this._registry._baseHome,
+        });
+        if (!result.ok) {
+          vscode.window.showErrorMessage(`Move project failed: ${result.error}`);
+          break;
+        }
+        this._remapClientExpandedDirs(result.oldPath, result.newPath);
+        this._view?.webview.postMessage({
+          type: "fsEntryRenamed", oldPath: result.oldPath, newPath: result.newPath, targetProjectRoot,
+          foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
+        });
+        this.onExternalFsMutated();
+        if (this._onDataMutated) this._onDataMutated();
+        vscode.window.setStatusBarMessage(`Moved project folder to "${result.newPath}"`, 3200);
+        break;
+      }
+
       case "moveSessionToProject": {
         let targetPath = msg.targetProjectPath;
         let targetName = msg.targetProjectName || "";
@@ -2149,6 +2210,7 @@ class SessionsViewProvider {
     this._hasPushedOnce = true;
     this._view.webview.postMessage({
       type: "state",
+      foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
       projects: data.projects,
       sessions: data.sessions,
       standaloneSessions: data.standaloneSessions,

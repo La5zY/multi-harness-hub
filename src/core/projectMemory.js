@@ -13,6 +13,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const childProcess = require("node:child_process");
 const path = require("node:path");
 const {
   HOME,
@@ -27,9 +28,9 @@ const {
   isTooBroadDir,
   isPaperDocumentPath,
 } = require("./types");
-const { recordPathRemap, applyPathRemaps } = require("./fileTreeSync");
+const { recordPathRemap, applyPathRemaps, resolvePathRemapStorePath } = require("./fileTreeSync");
 const {
-  readDirectoryIdentity, readProjectAliases, resolveProjectAliasStorePath,
+  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, readProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 } = require("./projectFolderStore");
 const { readFileHeadTailUtf8 } = require("./cache");
@@ -792,7 +793,7 @@ function isStandaloneProjectContext(folder, baseHome = HOME) {
   const key = process.platform === "darwin" || process.platform === "win32" ? root.toLowerCase() : root;
   const record = readProjectTopology(baseHome).customProjects[key];
   return !record || !isOpenableFolder(record.path) ||
-    Boolean(record.diskIdentity && record.diskIdentity !== readDirectoryIdentity(record.path));
+    Boolean(record.diskIdentity && !matchesProjectDirectory(record, record.path));
 }
 
 // 把已启用模型明确建过的本地项目登记到全局；重新扫描不会撤销用户隐藏或覆盖手动编辑。
@@ -800,7 +801,7 @@ function rememberModelProjects(projects, baseHome = HOME) {
   const snapshot = readProjectTopology(baseHome);
   const candidates = new Map();
   const renamed = new Map();
-  const knownIdentities = new Set(Object.values(snapshot.customProjects).map((r) => r.diskIdentity));
+  const knownProjects = Object.values(snapshot.customProjects);
   const insensitive = process.platform === "darwin" || process.platform === "win32";
   for (const project of projects) {
     if (project.isVirtual || !project.path || !project.rawId || String(project.rawId).startsWith("ws:")) continue;
@@ -812,7 +813,7 @@ function rememberModelProjects(projects, baseHome = HOME) {
       const nativeName = project.name === projectNameFromPath(project.path)
         ? projectNameFromPath(folder) : project.name;
       if (nativeName && previous.name !== nativeName && previous.modelSource === source &&
-          readDirectoryIdentity(folder) === previous.diskIdentity) {
+          matchesProjectDirectory(previous, folder)) {
         renamed.set(folderKey, { previous, nativeName });
       }
       continue;
@@ -826,12 +827,14 @@ function rememberModelProjects(projects, baseHome = HOME) {
     if (snapshot.customProjects[key] || snapshot.hiddenProjects.includes(`proj:path:${key}`) ||
         snapshot.hiddenProjects.includes(key) || candidates.has(key)) continue;
     const diskIdentity = readDirectoryIdentity(root);
-    if (!diskIdentity || knownIdentities.has(diskIdentity)) continue;
-    knownIdentities.add(diskIdentity);
+    if (!diskIdentity || knownProjects.some(r => matchesProjectDirectory(r, root, diskIdentity))) continue;
+    const diskVolumeId = readDataVolumeId(diskIdentity);
     candidates.set(key, {
       path: root, name: project.name || projectNameFromPath(root), diskIdentity, modelSource: source,
+      ...(diskVolumeId ? { diskVolumeId } : {}),
       createdAt: Date.now(), updatedAt: Number(project.updatedAt) || 0,
     });
+    knownProjects.push(candidates.get(key));
   }
   if (!candidates.size && !renamed.size) return;
   _mutateProjectTopology(baseHome, (latest) => {
@@ -839,15 +842,15 @@ function rememberModelProjects(projects, baseHome = HOME) {
     for (const [key, { previous, nativeName }] of renamed) {
       const current = latest.customProjects[key];
       if (current?.modelSource !== previous.modelSource || current?.name !== previous.name ||
-          current?.diskIdentity !== previous.diskIdentity) continue;
+          current?.diskIdentity !== previous.diskIdentity || !matchesProjectDirectory(current, current.path)) continue;
       current.name = nativeName;
       changed = true;
     }
-    const currentIds = new Set(Object.values(latest.customProjects).map((r) => r.diskIdentity));
+    const currentProjects = Object.values(latest.customProjects);
     for (const [key, record] of candidates) {
-      if (currentIds.has(record.diskIdentity) || latest.customProjects[key] || latest.hiddenProjects.includes(key) ||
-          latest.hiddenProjects.includes(`proj:path:${key}`) ||
-          readDirectoryIdentity(record.path) !== record.diskIdentity) continue;
+      if (latest.customProjects[key] || latest.hiddenProjects.includes(key) ||
+          latest.hiddenProjects.includes(`proj:path:${key}`) || !matchesProjectDirectory(record, record.path) ||
+          currentProjects.some(r => matchesProjectDirectory(r, record.path, record.diskIdentity))) continue;
       latest.customProjects[key] = record;
       changed = true;
     }
@@ -857,7 +860,7 @@ function rememberModelProjects(projects, baseHome = HOME) {
 
 // 将本机任意文件夹注册为顶层独立 Project（无需切换 VS Code 当前打开窗口，同时可选写入统一项目显示名）
 // Register any local folder on the machine as a top-level independent Project without reloading VS Code's workspace
-function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {}) {
+function registerCustomProject({ projectPath, name = "", independent = false, baseHome = HOME } = {}) {
   let norm = normalizePath(projectPath);
   if (!path.isAbsolute(norm) || !isOpenableFolder(norm)) {
     return { ok: false, error: `Directory does not exist: ${projectPath || ""}` };
@@ -867,10 +870,12 @@ function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {})
   }
   const diskIdentity = readDirectoryIdentity(norm);
   const catalog = readProjectTopology(baseHome);
-  const known = diskIdentity && Object.values(catalog.customProjects).find((entry) => entry.diskIdentity === diskIdentity);
+  const known = diskIdentity && Object.values(catalog.customProjects).find((entry) => matchesProjectDirectory(entry, norm, diskIdentity));
   if (known && known.path !== norm) {
     if (readDirectoryIdentity(known.path) === diskIdentity) norm = known.path;
-    else recordPathRemap(known.path, norm, baseHome, diskIdentity);
+    else if (!recordPathRemap(known.path, norm, baseHome, diskIdentity, known.diskIdentity)) {
+      return { ok: false, error: `Could not confirm project move: ${norm}` };
+    }
   }
   const typedName = String(name || "").replace(/\s+/g, " ").trim();
   const isCI = process.platform === "darwin" || process.platform === "win32";
@@ -879,12 +884,16 @@ function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {})
   let cleanName;
   const registered = _mutateProjectTopology(baseHome, (topo) => {
     const previous = topo.customProjects[key];
-    if (previous?.diskIdentity && diskIdentity && previous.diskIdentity !== diskIdentity) return false;
+    if (readDirectoryIdentity(norm) !== diskIdentity ||
+        (previous?.diskIdentity && !matchesProjectDirectory(previous, norm, diskIdentity))) return false;
+    const diskVolumeId = readDataVolumeId(diskIdentity);
     cleanName = typedName || previous?.name || projectNameFromPath(norm);
     topo.customProjects[key] = {
       ...previous, path: norm, diskIdentity: diskIdentity || previous?.diskIdentity || "",
+      ...(diskVolumeId ? { diskVolumeId } : {}),
       name: cleanName, createdAt: previous?.createdAt || now, updatedAt: now,
     };
+    if (independent) delete topo.customProjects[key].parentProjectPath;
     topo.hiddenProjects = (topo.hiddenProjects || []).filter(
       (h) => h !== `proj:path:${key}` && h !== key
     );
@@ -903,8 +912,199 @@ function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {})
   return { ok: true, projectId: `proj:path:${key}`, projectPath: norm, name: cleanName };
 }
 
+// 用同一套平台路径比较判断磁盘边界，兼容 Windows 大小写与不同盘符。
+function containsFolder(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+function pendingProjectMoveFile(baseHome) {
+  return path.join(path.dirname(resolveProjectTopologyStorePath(baseHome)), "pending-project-move.json");
+}
+
+// 路径映射与拓扑始终按相同顺序加锁，避免多窗口之间交叉等待。
+function withProjectMoveLocks(baseHome, callback) {
+  return withFileLockSync(resolvePathRemapStorePath(baseHome), () =>
+    withFileLockSync(resolveProjectTopologyStorePath(baseHome), callback));
+}
+
+// 仅拖入项目的显式操作建立父子关系，磁盘上原已嵌套的独立项目保持原归属。
+function setProjectMoveParent(folder, parent, baseHome) {
+  return _mutateProjectTopology(baseHome, topo => {
+    const key = process.platform === "darwin" || process.platform === "win32" ? folder.toLowerCase() : folder;
+    const record = topo.customProjects[key];
+    if (!record || !matchesProjectDirectory(record, folder)) throw Error("Moved project identity has changed");
+    if (record.parentProjectPath === parent) return false;
+    record.parentProjectPath = parent;
+    record.updatedAt = Date.now();
+    return true;
+  });
+}
+
+// 重启后按原目录身份恢复台账；源仍在原位时，说明移动尚未生效。
+function recoverPendingProjectMove(baseHome) {
+  const file = pendingProjectMoveFile(baseHome);
+  if (!fs.existsSync(file)) return true;
+  const { source, root, parent, dest } = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (![source, root, parent].every(record => record?.diskIdentity && path.isAbsolute(record.path)) ||
+      !path.isAbsolute(dest) || path.dirname(dest) !== parent.path || !containsFolder(root.path, dest)) return false;
+  if (!matchesProjectDirectory(source, source.path)) {
+    const observed = readDirectoryIdentity(dest);
+    if (!matchesProjectDirectory(root, root.path) || !matchesProjectDirectory(parent, parent.path) ||
+        fs.lstatSync(dest, { throwIfNoEntry: false })?.isDirectory() !== true ||
+        !matchesProjectDirectory(source, dest, observed) ||
+        !recordPathRemap(source.path, dest, baseHome, observed, source.diskIdentity)) return false;
+    setProjectMoveParent(dest, root.path, baseHome);
+  }
+  fs.unlinkSync(file);
+  return true;
+}
+
+// 与项目拓扑使用相同的卷 UUID、inode 与创建时间，以便设备号在重启后变化时继续恢复。
+function projectMoveIdentity(folder) {
+  const diskIdentity = readDirectoryIdentity(folder);
+  if (!diskIdentity) throw Error("Could not confirm project folder identity");
+  return { path: folder, diskIdentity, diskVolumeId: readDataVolumeId(diskIdentity) };
+}
+
+function isProtectedProjectFolder(folder, baseHome) {
+  const home = fs.realpathSync(baseHome);
+  const hub = path.dirname(resolveProjectTopologyStorePath(baseHome));
+  const hubDir = fs.existsSync(hub) ? fs.realpathSync(hub) : path.join(home, ".multi-harness-hub");
+  if (folder.split(path.sep).includes(".git")) return true;
+  if (isTooBroadDir(folder, home) || containsFolder(folder, home) || containsFolder(hubDir, folder)) return true;
+  const systemDirs = process.platform === "win32"
+    ? [process.env.SystemRoot, process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]
+    : ["/etc", "/private/etc", "/bin", "/sbin", "/usr", "/System", "/Library", "/proc", "/sys", "/dev"];
+  return systemDirs.some(dir => dir && containsFolder(dir, folder));
+}
+
+// 同设备的 Linux bind mount 仍可能触发 mv 回退为复制后删除。核对实际挂载点并拒绝跨挂载移动。
+function checkProjectMoveMounts(src, dir) {
+  if (process.platform !== "linux") return;
+  const mounts = fs.readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n").map(line =>
+    line.split(" ")[4].replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
+  const mountFor = folder => mounts.reduce((best, mount) =>
+    mount.length > best.length && containsFolder(mount, folder) ? mount : best, "");
+  if (!mountFor(src) || mountFor(src) !== mountFor(dir) || mounts.some(mount => containsFolder(src, mount))) {
+    throw Error("Cannot move a mounted directory or move a project across mount points");
+  }
+}
+
+// 逐层检查所有真实子目录，不跟随符号链接，也不扫描 Git 对象库。遍历失败时保留整个项目原位。
+async function checkMovableProjectTree(src, device) {
+  const pending = [src];
+  while (pending.length) {
+    const folder = pending.pop();
+    const stat = await fs.promises.lstat(folder);
+    if (!stat.isDirectory() || stat.dev !== device) throw Error("Project contains a changed or mounted directory: " + folder);
+    for (const entry of await fs.promises.readdir(folder, { withFileTypes: true })) {
+      const child = path.join(folder, entry.name);
+      if (entry.name.toLowerCase() === ".git") {
+        if (!entry.isDirectory() || ["worktrees", "modules"].some(name => {
+          const marker = path.join(child, name);
+          const type = fs.lstatSync(marker, { throwIfNoEntry: false });
+          return type && (!type.isDirectory() || fs.readdirSync(marker).length);
+        })) throw Error("This project uses a Git worktree, submodule, or external Git directory at " + folder + ". Move it with Git.");
+      } else if (entry.isDirectory()) pending.push(child);
+    }
+  }
+}
+
+// 拖动项目时先登记移动意图，再移动真实目录；注册边界与会话归属跟随原身份迁移。
+async function moveProjectIntoFolder({ projectPath, targetProjectRoot, targetDir = targetProjectRoot,
+  projectName = "", targetProjectName = "", baseHome = HOME } = {}) {
+  const inputs = [projectPath, targetProjectRoot, targetDir].map(normalizePath);
+  if (!inputs.every(value => path.isAbsolute(value))) return { ok: false, error: "Select local project folders" };
+  const [src, root, dir] = inputs.map(value => path.resolve(value));
+  const dest = path.join(dir, path.basename(src));
+  const success = unchanged => ({ ok: true, oldPath: src, newPath: dest, unchanged });
+  let moved = false;
+  try {
+    // 在加锁前完成可能较慢的整棵树检查，随后在锁内确认仍是已检查的目录。
+    let inspected;
+    const initial = fs.lstatSync(src, { throwIfNoEntry: false });
+    if (initial && src !== dest) {
+      const realSrc = fs.realpathSync(src);
+      const realDir = fs.realpathSync(dir);
+      if (!initial.isDirectory() || isProtectedProjectFolder(realSrc, baseHome) || containsFolder(realSrc, realDir) ||
+          isProtectedProjectFolder(realDir, baseHome)) throw Error("Cannot move this project folder into the selected destination");
+      inspected = readDirectoryIdentity(src);
+      checkProjectMoveMounts(realSrc, realDir);
+      await checkMovableProjectTree(realSrc, initial.dev);
+    }
+    return withProjectMoveLocks(baseHome, () => {
+      if (!recoverPendingProjectMove(baseHome)) throw Error("The previous project move needs its original folder or volume restored");
+      const realRoot = fs.realpathSync(root);
+      const realDir = fs.realpathSync(dir);
+      if (!containsFolder(root, dir) || !containsFolder(realRoot, realDir) || !fs.statSync(dir).isDirectory() ||
+          src === root || isTooBroadDir(src, baseHome) || isTooBroadDir(root, baseHome) ||
+          isProtectedProjectFolder(realRoot, baseHome) || isProtectedProjectFolder(realDir, baseHome)) {
+        throw Error("Select a folder within a different project");
+      }
+      const records = Object.values(readProjectTopology(baseHome).customProjects);
+      const recordFor = folder => records.find(record => path.relative(record.path, folder) === "");
+      const source = recordFor(src);
+      const target = recordFor(root);
+      if (target?.diskIdentity && !matchesProjectDirectory(target, root)) throw Error("Target project folder has changed");
+      const sourceStat = fs.lstatSync(src, { throwIfNoEntry: false });
+      if (!sourceStat) {
+        const previous = recordFor(dest);
+        if (previous && matchesProjectDirectory(previous, dest) && applyPathRemaps(src, baseHome) === dest) return success(true);
+        throw Error("Source project folder no longer exists");
+      }
+      const realSrc = fs.realpathSync(src);
+      if (!sourceStat.isDirectory() || isProtectedProjectFolder(realSrc, baseHome) || containsFolder(realSrc, realDir) ||
+          realSrc === realRoot) throw Error("Cannot move this project folder into the selected destination");
+      if (source?.diskIdentity && !matchesProjectDirectory(source, src)) throw Error("Source project folder has changed");
+      if (src !== dest && (fs.lstatSync(dest, { throwIfNoEntry: false }) || records.some(record => containsFolder(dest, record.path)))) {
+        throw Error("A folder or project already exists at the destination");
+      }
+      if (sourceStat.dev !== fs.statSync(dir).dev) throw Error("Project moves require folders on the same volume");
+      if (src !== dest && (!inspected || inspected !== readDirectoryIdentity(src))) throw Error("Source project folder changed during inspection");
+      for (const [folder, name, record] of [[root, targetProjectName, target], [src, projectName, source]]) {
+        if (record?.diskIdentity) continue;
+        const enrolled = registerCustomProject({ projectPath: folder, name, baseHome });
+        if (!enrolled.ok || enrolled.projectPath !== folder) throw Error(enrolled.error || "Project folder identity has changed");
+      }
+      if (src === dest) return success(!setProjectMoveParent(src, root, baseHome));
+      const intent = { source: projectMoveIdentity(src), root: projectMoveIdentity(root), parent: projectMoveIdentity(dir), dest };
+      const identity = intent.source.diskIdentity;
+      const file = pendingProjectMoveFile(baseHome);
+      atomicWriteTextSync(file, JSON.stringify(intent));
+      // POSIX 使用原生不覆盖移动，避免先创建占位目录时崩溃留下同名空目录。
+      try {
+        if (!matchesProjectDirectory(intent.parent, realDir) || !matchesProjectDirectory(intent.source, realSrc)) {
+          throw Error("Project folder changed before move");
+        }
+        checkProjectMoveMounts(realSrc, realDir);
+        // 通过工作目录绑定目标 inode；目标路径被移走时，不能将其旧名称误用作文件名。
+        if (process.platform === "win32") fs.renameSync(realSrc, path.join(realDir, path.basename(src)));
+        else childProcess.execFileSync("/bin/mv", ["-n", realSrc, "./"], { cwd: realDir, stdio: "pipe" });
+      } catch (error) {
+        if (readDirectoryIdentity(src) === identity) fs.unlinkSync(file);
+        throw error;
+      }
+      moved = readDirectoryIdentity(dest) === identity;
+      if (!moved) {
+        if (readDirectoryIdentity(src) === identity) fs.unlinkSync(file);
+        throw Error("Project move did not complete; check the destination for an existing folder");
+      }
+      if (!recoverPendingProjectMove(baseHome)) throw Error("Project identity changed while updating its records");
+      return success(false);
+    });
+  } catch (error) {
+    const detail = moved ? `Folder moved to ${dest}. Refresh to synchronize project records. ` : "";
+    return { ok: false, error: detail + error.message };
+  }
+}
+
 // 以持久磁盘身份在已知项目父目录中查找移动后的目录，窗口关闭期间的移动亦可恢复。
 function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
+  if (fs.existsSync(pendingProjectMoveFile(baseHome))) {
+    // 移动台账繁忙、离线或暂时不可读时，保留意图并继续刷新其他项目。
+    try { withProjectMoveLocks(baseHome, () => recoverPendingProjectMove(baseHome)); } catch {}
+  }
   let topo = readProjectTopology(baseHome);
   const records = Object.values(topo.customProjects);
   const parents = new Set(records.map(r => path.dirname(r.path)));
@@ -916,7 +1116,7 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     if (!identities.has(folder)) identities.set(folder, readDirectoryIdentity(folder));
     return identities.get(folder);
   };
-  const legacy = [];
+  const upgrades = new Map();
   const moves = [];
   for (const rec of records.sort((a, b) => a.path.length - b.path.length)) {
     let origin = rec.path;
@@ -924,11 +1124,14 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
       if (origin.startsWith(from + path.sep)) origin = to + origin.slice(from.length);
     }
     const identity = identify(origin);
-    if (!rec.diskIdentity) {
-      if (identity) legacy.push({ path: origin, diskIdentity: identity });
-      continue;
+    const matches = matchesProjectDirectory(rec, origin, identity);
+    const volumeId = readDataVolumeId(identity);
+    const needsUpgrade = identity !== rec.diskIdentity || (volumeId && !rec.diskVolumeId);
+    if (identity && (!rec.diskIdentity || (matches && needsUpgrade))) {
+      upgrades.set(origin, { previous: rec.diskIdentity, previousVolume: rec.diskVolumeId, identity, volumeId });
     }
-    if (identity === rec.diskIdentity) {
+    if (!rec.diskIdentity) continue;
+    if (matches) {
       // Native realpath also exposes casing-only renames on case-insensitive volumes.
       let actual;
       try { actual = fs.realpathSync.native(origin); } catch { continue; }
@@ -936,14 +1139,14 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
       const actualName = path.basename(actual);
       if (actualName !== originalName && actualName.toLowerCase() === originalName.toLowerCase()) {
         const destination = path.join(path.dirname(origin), actualName);
-        if (readDirectoryIdentity(destination) === rec.diskIdentity &&
-            recordPathRemap(origin, destination, baseHome, rec.diskIdentity)) moves.push([origin, destination]);
+        if (readDirectoryIdentity(destination) === identity &&
+            recordPathRemap(origin, destination, baseHome, identity, rec.diskIdentity)) moves.push([origin, destination]);
       }
       continue;
     }
     const mapped = applyPathRemaps(origin, baseHome);
-    if (mapped !== origin && identify(mapped) === rec.diskIdentity) {
-      if (recordPathRemap(origin, mapped, baseHome, rec.diskIdentity)) moves.push([origin, mapped]);
+    if (mapped !== origin && matchesProjectDirectory(rec, mapped, identify(mapped))) {
+      if (recordPathRemap(origin, mapped, baseHome, identify(mapped), rec.diskIdentity)) moves.push([origin, mapped]);
       continue;
     }
     if (!index) {
@@ -956,39 +1159,58 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
           const candidate = path.join(parent, entry.name);
           const id = identify(candidate);
           if (!id) continue;
-          if (!index.has(id)) index.set(id, new Set());
-          index.get(id).add(candidate);
+          const key = id.slice(id.indexOf(":") + 1);
+          if (!index.has(key)) index.set(key, new Set());
+          index.get(key).add(candidate);
         }
       }
     }
-    const candidates = index.get(rec.diskIdentity);
-    if (candidates?.size !== 1) continue;
+    const key = rec.diskIdentity.slice(rec.diskIdentity.indexOf(":") + 1);
+    const candidates = [...(index.get(key) || [])].filter(p => matchesProjectDirectory(rec, p, identify(p)));
+    if (candidates.length !== 1) continue;
     const [dest] = candidates;
-    if (readDirectoryIdentity(dest) !== rec.diskIdentity) continue;
-    if (origin !== dest && recordPathRemap(origin, dest, baseHome, rec.diskIdentity)) moves.push([origin, dest]);
+    const destinationIdentity = readDirectoryIdentity(dest);
+    if (!matchesProjectDirectory(rec, dest, destinationIdentity)) continue;
+    if (origin !== dest && recordPathRemap(origin, dest, baseHome, destinationIdentity, rec.diskIdentity)) moves.push([origin, dest]);
   }
-  if (legacy.length) _mutateProjectTopology(baseHome, latest => {
+  if (upgrades.size) _mutateProjectTopology(baseHome, latest => {
     let dirty = false;
     for (const rec of Object.values(latest.customProjects)) {
-      const prev = legacy.find(r => r.path === rec.path);
-      if (!rec.diskIdentity && prev && readDirectoryIdentity(rec.path) === prev.diskIdentity) {
-        rec.diskIdentity = prev.diskIdentity;
+      const prev = upgrades.get(rec.path);
+      if (prev && rec.diskIdentity === prev.previous && rec.diskVolumeId === prev.previousVolume &&
+          readDirectoryIdentity(rec.path) === prev.identity && readDataVolumeId(prev.identity) === prev.volumeId) {
+        rec.diskIdentity = prev.identity;
+        if (prev.volumeId) rec.diskVolumeId = prev.volumeId;
         dirty = true;
       }
     }
     return dirty;
   });
-  if (moves.length || legacy.length) topo = readProjectTopology(baseHome);
+  if (moves.length || upgrades.size) topo = readProjectTopology(baseHome);
   const unavailable = [];
+  const unavailableKeys = new Set();
   for (const [key, rec] of Object.entries(topo.customProjects)) {
-    if (rec.diskIdentity && identify(rec.path) !== rec.diskIdentity) {
+    if (rec.diskIdentity && !matchesProjectDirectory(rec, rec.path, identify(rec.path))) {
       unavailable.push(rec.path);
+      unavailableKeys.add(key);
       delete topo.customProjects[key];
     }
   }
   if (unavailable.length) {
+    const insensitive = process.platform === "darwin" || process.platform === "win32";
     for (const ov of Object.values(topo.sessionOverrides)) {
-      if (unavailable.some(p => ov.projectPath === p || ov.projectPath?.startsWith(p + path.sep))) ov.standalone = true;
+      let root = normalizePath(ov.projectPath || "");
+      if (insensitive) root = root.toLowerCase();
+      // 最近的独立项目决定归属；其上层项目离线不会影响仍在的子项目。
+      while (root && !topo.customProjects[root]) {
+        if (unavailableKeys.has(root)) {
+          ov.standalone = true;
+          break;
+        }
+        const parent = path.dirname(root);
+        if (parent === root) break;
+        root = parent;
+      }
     }
   }
   return { ...topo, unavailableProjectPaths: unavailable };
@@ -1097,6 +1319,14 @@ function unregisterCustomProject(projectPath, baseHome = HOME) {
         delete topo.customProjects[key];
         changed = true;
       }
+      // 删除父项目登记后，直接子项目恢复独立显示，避免未来同名目录继承旧关系。
+      for (const project of Object.values(topo.customProjects)) {
+        const parent = normalizePath(project.parentProjectPath);
+        if (parent && (isCI ? parent.toLowerCase() : parent) === key) {
+          delete project.parentProjectPath;
+          changed = true;
+        }
+      }
       for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
         const ovNorm = normalizePath(ov?.projectPath || "");
         const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
@@ -1127,6 +1357,7 @@ module.exports = {
   readProjectTopology,
   registerCustomProject,
   rememberModelProjects,
+  moveProjectIntoFolder,
   isStandaloneProjectContext,
   unregisterCustomProject,
   remapCustomProjectOnDisk,

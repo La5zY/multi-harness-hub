@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const { ProviderRegistry } = require("../src/providers/registry");
@@ -27,7 +29,114 @@ function sidebarHtml() {
   return buildWebviewHtml(webview, "/", new ProviderRegistry().getCatalog());
 }
 
-// 在无头浏览器中验证空库添加项目、文件展开和模型筛选。
+// 在真实 CSS 动画和悬停状态下核对运行灯，避免选中、Git 改动或过期的 DOM 状态冒充工作中。
+async function checkActivity(page, send) {
+  await page.locator('button[data-filter="all"]').click();
+  const session = { id: "s", title: "Face to Normal user app", harness: "codex", belongsToRealProject: true };
+  const empty = { id: "empty", name: "Multi Harness Extension", path: "/projects/empty", canOpenFolder: true,
+    harness: "antigravity", harnesses: ["antigravity"], sessions: [], git: { branch: "main", dirtyCount: 6 } };
+  const working = { id: "working", name: "Code Harness", path: "/projects/code", canOpenFolder: true, harness: "codex",
+    git: { branch: "feature", dirtyCount: 0, isWorktree: true } };
+  // 将同一条已选会话从运行推进到空闲，并保留其当前选择。
+  const push = async (activityState, initialLoad = false) => {
+    const row = { ...session, activityState };
+    await send({ type: "state", initialLoad, activeSessionKey: "codex:s",
+      projects: [empty, { ...working, sessions: [row] }], sessions: [row], standaloneSessions: [] });
+  };
+  const row = page.locator(".session-item").filter({ hasText: session.title });
+  const header = (id) => page.locator(`[data-project-id="${id}"] > .project-header`);
+  // 用浏览器的动画时间线检查呼吸灯确实在播放。
+  const breathing = (el) => el.getAnimations({ subtree: true }).some(a =>
+    a.animationName === "hub-breathe" && a.playState === "running");
+  await push("running", true);
+  await row.waitFor();
+  assert.equal(await row.evaluate(breathing), true);
+  assert.equal(await header("working").evaluate(breathing), true);
+  assert.equal(await header("empty").evaluate(breathing), false);
+  await row.hover();
+  await push("");
+  assert.equal(await row.evaluate(breathing), false);
+  assert.equal(await header("working").evaluate(breathing), false);
+  await push("running");
+  assert.equal(await row.evaluate(breathing), true);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await row.evaluate(breathing), false);
+  assert.equal(await row.getByTitle("Running", { exact: true }).isVisible(), true);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await push("needs_you");
+  assert.equal(await row.evaluate(breathing), false);
+  assert.equal(await row.getByTitle("Needs input").isVisible(), true);
+  assert.equal(await header("working").evaluate(breathing), false);
+  await page.mouse.move(0, 0);
+}
+
+// 将浏览器原生拖拽产生的宿主消息交给真实控制器，在临时目录检查磁盘和刷新后的项目树。
+async function checkProjectDrop(page, send) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sidebar-drag-"));
+  try {
+    const source = path.join(home, "旧项目");
+    const target = path.join(home, "新项目");
+    const materials = path.join(target, "物料");
+    fs.mkdirSync(source);
+    fs.mkdirSync(materials, { recursive: true });
+    fs.writeFileSync(path.join(source, "交付.txt"), "draft");
+    const registry = new ProviderRegistry([], { baseHome: home });
+    for (const projectPath of [source, target]) await registry.promoteIndependentProject(null, { projectPath });
+    const vscode = { workspace: { isTrusted: true, getConfiguration: () => ({ get: (_, fallback) => fallback }) },
+      window: { setStatusBarMessage() {}, showErrorMessage: (msg) => { throw Error(msg); } } };
+    const load = Module._load;
+    let SessionsViewProvider;
+    try {
+      Module._load = function (id, ...args) { return id === "vscode" ? vscode : load.call(this, id, ...args); };
+      ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+    } finally { Module._load = load; }
+    const messages = [];
+    const controller = Object.create(SessionsViewProvider.prototype);
+    Object.assign(controller, { _registry: registry, _clientExpandedDirs: new Set(),
+      _view: { webview: { postMessage: msg => messages.push(msg) } },
+      onExternalFsMutated: () => messages.push({ type: "state", ...registry.loadAll() }) });
+    const snapshot = registry.loadAll();
+    const parent = snapshot.projects.find(p => p.path === target);
+    await send({ type: "state", initialLoad: true, ...snapshot });
+    await send({ type: "projectAdded", projectId: parent.id });
+    await send({ type: "dirEntries", dirPath: target, entries: [{ name: "物料", path: materials, isDir: true }] });
+    const oldRow = page.locator(".project-header").filter({ has: page.getByText("旧项目", { exact: true }) });
+    const materialRow = page.locator(".tree-label").filter({ hasText: "物料" });
+    await oldRow.dragTo(materialRow);
+    const posted = await page.waitForFunction(() => window.sent.find(msg => msg.type === "moveProjectIntoFolder"));
+    const request = await posted.jsonValue();
+    assert.deepEqual([request.projectPath, request.targetProjectRoot, request.targetDir], [source, target, materials]);
+    await controller._handleMessage(request);
+    assert.equal(fs.existsSync(source), false);
+    assert.equal(fs.readFileSync(path.join(materials, "旧项目", "交付.txt"), "utf8"), "draft");
+    await page.mouse.move(0, 0);
+    for (const message of messages) await send(message);
+    const nested = page.locator(".project-group .project-body > .project-group > .project-header");
+    await nested.getByText("旧项目", { exact: true }).waitFor();
+    assert.equal(await page.locator(".project-header").count(), 2);
+    const fresh = new ProviderRegistry([], { baseHome: home }).loadAll();
+    const child = fresh.projects.find(p => p.path === path.join(materials, "旧项目"));
+    assert.equal(child.parentProjectPath, target);
+    const session = { id: "nested-session", harness: "codex", title: "子项目的运行会话", activityState: "running", belongsToRealProject: true };
+    const parentRow = page.locator(".project-header").filter({ has: page.getByText("新项目", { exact: true }) });
+    await parentRow.click();
+    await page.mouse.move(0, 0);
+    await send({ type: "state", ...fresh, projects: fresh.projects.map(p => p.id === child.id ? { ...p, sessions: [session] } : p), sessions: [session] });
+    await send({ type: "selectSession", harness: session.harness, sessionId: session.id, forceScroll: true });
+    await nested.getByText("旧项目", { exact: true }).waitFor();
+    await page.getByText(session.title, { exact: true }).waitFor();
+    assert.equal(await parentRow.getByTitle("Active agent session in a subproject").isVisible(), true);
+    await nested.hover();
+    await nested.getByTitle("Project actions…").press("Enter");
+    await page.getByText("Move Project Folder into Another Project…", { exact: true }).click();
+    const picked = await page.evaluate(() => window.sent.filter(m => m.type === "moveProjectIntoFolder").at(-1));
+    assert.deepEqual(picked, { type: "moveProjectIntoFolder", projectPath: child.path });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// 在无头浏览器中验证添加项目、模型筛选、活动灯和项目拖放。
 async function run() {
   const { chromium } = require("playwright-core");
   const browser = await chromium.launch({
@@ -112,6 +221,8 @@ async function run() {
         // 按当前筛选条件计算应显示的独立聊天标题。
         standalone.filter((s) => harness === "all" || harness === s.harness).map((s) => s.title));
     }
+    await checkActivity(page, send);
+    await checkProjectDrop(page, send);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

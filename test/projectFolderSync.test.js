@@ -193,3 +193,97 @@ test("renaming a replacement folder in Hub preserves the offline project's catal
   assert.equal(applyPathRemaps(project, home), project);
   assert.equal(fs.readFileSync(memoryFile, "utf8"), "original");
 });
+
+// 在独立进程模拟 macOS Data 卷，避免替换全局平台与系统命令影响其他用例。
+test("Data volume device renumbering preserves registered projects and explicit session assignments", t => {
+  const { home, folder } = setup(t);
+  const labels = ["project", "project/nested", "other-birth", "other-volume", "missing"];
+  for (const label of labels) folder(label);
+
+  function simulateReboot() {
+    const [home, modulePath, fixtures] = process.argv.slice(1);
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const cp = require("node:child_process");
+    const assert = require("node:assert/strict");
+    const uuid = "abababab-1111-2222-3333-cccccccccccc";
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    const statSync = fs.statSync;
+    fs.statSync = function (target, options) {
+      const stat = statSync(target === "/System/Volumes/Data" ? home : target, options);
+      if (options?.bigint && stat.birthtimeNs === 0n) stat.birthtimeNs = 1n;
+      return stat;
+    };
+    const exec = cp.execFileSync;
+    cp.execFileSync = function (command, args, options) {
+      if (command === "/usr/sbin/diskutil") {
+        return '<plist><dict><key>Internal</key><true/><key>VolumeUUID</key><string>' + uuid + '</string></dict></plist>';
+      }
+      return exec(command, args, options);
+    };
+    const {
+      assignSessionToProject, readProjectTopology, resolveProjectTopologyStorePath, syncProjectFoldersOnDisk,
+    } = require(modulePath);
+    const labels = JSON.parse(fixtures);
+    for (const label of labels) {
+      assert.equal(assignSessionToProject({
+        baseHome: home, harness: "codex", sessionId: label, projectPath: path.join(home, label),
+      }).ok, true);
+    }
+    const topology = readProjectTopology(home);
+    const currentIds = new Map();
+    for (const record of Object.values(topology.customProjects)) {
+      const label = path.relative(home, record.path);
+      const [dev, ino, birth] = record.diskIdentity.split(":").map(BigInt);
+      currentIds.set(label, record.diskIdentity);
+      record.diskIdentity = [dev + 1n, ino, label === "other-birth" ? birth + 1n : birth].join(":");
+      if (label === "other-volume") record.diskVolumeId = "abababab-1111-2222-3333-dddddddddddd";
+      else if (label === "project/nested") record.diskVolumeId = uuid;
+      else delete record.diskVolumeId;
+    }
+    fs.writeFileSync(resolveProjectTopologyStorePath(home), JSON.stringify(topology));
+    fs.rmdirSync(path.join(home, "missing"));
+    const snapshot = syncProjectFoldersOnDisk(home);
+    const unavailable = ["missing", "other-birth", "other-volume"];
+    assert.deepEqual(snapshot.unavailableProjectPaths.sort(), unavailable.map(label => path.join(home, label)));
+    const persisted = readProjectTopology(home);
+    for (const label of labels) {
+      const projectPath = path.join(home, label);
+      const available = !unavailable.includes(label);
+      const record = Object.values(persisted.customProjects).find(r => r.path === projectPath);
+      const previous = Object.values(topology.customProjects).find(r => r.path === projectPath);
+      assert.deepEqual(snapshot.sessionOverrides["codex:" + label].standalone, !available);
+      assert.equal(persisted.sessionOverrides["codex:" + label].projectPath, projectPath);
+      assert.equal(persisted.sessionOverrides["codex:" + label].standalone, false);
+      assert.equal(record.diskIdentity, available ? currentIds.get(label) : previous.diskIdentity);
+      if (available) assert.equal(record.diskVolumeId, uuid);
+    }
+  }
+  execFileSync(process.execPath, ["-e", '(' + simulateReboot.toString() + ')()',
+    home, require.resolve("../src/core/projectMemory"), JSON.stringify(labels)]);
+});
+
+test("a surviving registered child keeps its sessions when its parent is replaced", t => {
+  const { home, folder } = setup(t);
+  const parent = folder("projects/parent");
+  const child = folder("projects/parent/child");
+  for (const [sessionId, projectPath] of [["parent", parent], ["child", child]]) {
+    assert.equal(assignSessionToProject({ baseHome: home, harness: "codex", sessionId, projectPath }).ok, true);
+  }
+  // Move the original directory outside the scanned project parents, then put only the child back.
+  const parked = path.join(folder("offline"), "original-parent");
+  fs.renameSync(parent, parked);
+  fs.mkdirSync(parent);
+  fs.renameSync(path.join(parked, "child"), child);
+
+  const snapshot = syncProjectFoldersOnDisk(home);
+  assert.deepEqual(snapshot.unavailableProjectPaths, [parent]);
+  assert.deepEqual(Object.values(snapshot.customProjects).map(record => record.path), [child]);
+  assert.equal(snapshot.sessionOverrides["codex:child"].standalone, false);
+  assert.equal(snapshot.sessionOverrides["codex:parent"].standalone, true);
+
+  const saved = readProjectTopology(home);
+  assert.equal(saved.sessionOverrides["codex:parent"].standalone, false);
+  assert.equal(saved.sessionOverrides["codex:parent"].projectPath, parent);
+  assert.equal(saved.sessionOverrides["codex:child"].projectPath, child);
+});

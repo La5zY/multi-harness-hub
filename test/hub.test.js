@@ -737,7 +737,7 @@ test("Feature 2 & 5: token telemetry, non-overlapping Claude usage, Codex rollou
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-act-tok-"));
   try {
-    // 1. Claude >36KB (<100KB) JSONL: verify zero double-counting & tool_use -> needs_you
+    // 1. Claude >36KB (<100KB) JSONL: verify zero double-counting & ordinary tool use stays running
     const cl = new ClaudeProvider();
     const claudeLog = path.join(tmp, "sess-claude.jsonl");
     const pad = "x".repeat(42 * 1024);
@@ -761,12 +761,12 @@ test("Feature 2 & 5: token telemetry, non-overlapping Claude usage, Codex rollou
       }),
     ];
     fs.writeFileSync(claudeLog, lines.join("\n") + "\n", "utf8");
-    // Set mtime 5 seconds ago so ageMs > 2500ms and <= 5m
+    // A delayed tool call alone is still running
     const fiveSecAgo = new Date(Date.now() - 5000);
     fs.utimesSync(claudeLog, fiveSecAgo, fiveSecAgo);
     const meta = cl._extractSessionMeta(claudeLog);
     assert.equal(meta.tokensUsed, 3150); // 3000 max context + 150 deduplicated output (not doubled!)
-    assert.equal(meta.activityState, "needs_you");
+    assert.equal(meta.activityState, "running");
 
     // 2. Codex rollout activity inspector
     const cx = new CodexProvider();
@@ -2866,7 +2866,7 @@ test("Provider Tape: Deterministic Protocol Cassette Replay across Codex, Antigr
     const agyDone = agy._inspectLiveActivity("tape-agy", Date.now(), "", false);
     assert.equal(agyDone.state, "");
 
-    // Tape 3: Claude Code JSONL cassette (`stop_reason: "tool_use"` => `needs_you` -> `stop_reason: "end_turn"` => idle)
+    // Tape 3: Claude Code JSONL cassette (`AskUserQuestion` => `needs_you` -> `stop_reason: "end_turn"` => idle)
     const cld = new ClaudeProvider();
     const cldTape = path.join(tmp, "tape-claude.jsonl");
     fs.writeFileSync(
@@ -2876,11 +2876,11 @@ test("Provider Tape: Deterministic Protocol Cassette Replay across Codex, Antigr
         JSON.stringify({
           type: "assistant",
           timestamp: nowIso,
-          message: { id: "m1", model: "claude-fable-5-2", stop_reason: "tool_use", usage: { input_tokens: 4000, output_tokens: 120 } },
+          message: { id: "m1", model: "claude-fable-5-2", stop_reason: "tool_use", content: [{ type: "tool_use", name: "AskUserQuestion" }], usage: { input_tokens: 4000, output_tokens: 120 } },
         }),
       ].join("\n") + "\n"
     );
-    // Backdate mtime by 4 seconds so `ageMs > 2500` triggers tool approval `needs_you` detection
+    // An explicit user question remains pending until a response arrives
     const fourSecAgo = new Date(Date.now() - 4000);
     fs.utimesSync(cldTape, fourSecAgo, fourSecAgo);
     assert.equal(cld._extractSessionMeta(cldTape).activityState, "needs_you");
@@ -7828,7 +7828,7 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
 
 // 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
 test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
-  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects"];
+  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "codexActivity"];
   const paths = files.map((name) => path.join(__dirname, name + ".test.js"));
   require("node:child_process").execFileSync(process.execPath, ["--test", ...paths], { stdio: "inherit" });
 });

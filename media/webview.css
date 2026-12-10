@@ -738,7 +738,7 @@ body.vscode-high-contrast-light .project-header.is-collab-project .proj-count {
   border-radius: 50%;
   background: var(--hub-dot-bg);
   box-shadow: var(--hub-dot-glow-strong);
-  animation: hub-breathe 2.2s ease-in-out infinite;
+  animation: hub-breathe 2.1s ease-in-out infinite;
   flex-shrink: 0;
 }
 
@@ -1088,6 +1088,8 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .proj-dirty-dot,
+  .status-dot,
   .session-item.active::before,
   .project-header.is-collab-project::before,
   .session-ultra-fx::after,
@@ -1209,6 +1211,12 @@ body.vscode-light .session-item.active .status-dot,
 body.vscode-high-contrast-light .session-item.active .status-dot {
   background: #ffffff;
   box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
+}
+
+.proj-dirty-dot.needs_you,
+.status-dot.needs_you,
+.status-dot.unread {
+  animation: none;
 }
 
 .session-item.editing .status-dot {

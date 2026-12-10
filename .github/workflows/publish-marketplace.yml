@@ -22,6 +22,20 @@ env:
   VSCE: '@vscode/vsce@4.1.1'
 
 jobs:
+  project-regressions:
+    if: github.event_name != 'push' || !github.event.deleted
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --test test/projectNesting.test.js test/codexActivity.test.js
+
   build:
     if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
@@ -83,7 +97,7 @@ jobs:
           overwrite: true
 
   marketplace:
-    needs: build
+    needs: [build, project-regressions]
     if: (github.event_name == 'workflow_dispatch' && inputs.registry != 'open-vsx') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     name: Publish to marketplace
     runs-on: ubuntu-latest
@@ -114,7 +128,7 @@ jobs:
           fi
 
   open-vsx:
-    needs: build
+    needs: [build, project-regressions]
     if: (github.event_name == 'workflow_dispatch' && inputs.registry != 'marketplace') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     name: Publish to open-vsx
     runs-on: ubuntu-latest

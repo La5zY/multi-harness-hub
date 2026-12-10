@@ -78,6 +78,16 @@ function codexThreadTitle(row, indexTitles) {
   return cleanTitle(title, `Codex (${id.slice(0, 8)})`);
 }
 
+const ROLLOUT_ACTIVITY = new Map([
+  ["task_started", "running"], ["turn_started", "running"],
+  ["exec_approval_response", "running"], ["apply_patch_approval_response", "running"],
+  ["user_input_response", "running"],
+  ["exec_approval_request", "needs_you"], ["apply_patch_approval_request", "needs_you"],
+  ["request_user_input", "needs_you"],
+  ["task_complete", ""], ["turn_complete", ""], ["turn_aborted", ""],
+]);
+const ACTIVITY_EVENT_PATTERN = new RegExp(`"(?:${Array.from(ROLLOUT_ACTIVITY.keys()).join("|")})"`);
+
 class CodexProvider extends BaseProvider {
   // 初始化 Codex 提供器，关联 `~/.codex` 下的 SQLite 状态库、标题索引、全局状态与线程写锁目录
   constructor() {
@@ -183,19 +193,34 @@ class CodexProvider extends BaseProvider {
     return this._fileCache.set("codex:index", sig, map);
   }
 
-  // 增量扫描 Codex rollout 日志，提取该会话新增或修改过的代码文件列表
-  _extractRolloutFiles(rolloutPath, sessionId, projectPath) {
-    if (!rolloutPath || !fs.existsSync(rolloutPath)) return [];
-    const sig = `${statToken(rolloutPath)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
-    const hit = this._fileCache.get(`files:${sessionId}`, sig);
-    if (hit !== undefined) return hit;
-
-    // 增量扫描 rollout JSONL：流式执行期间每次只解析新增行，不再重复全量正则扫描
-    // Incrementally scan appended rollout lines instead of re-reading multi-MB logs from byte 0
-    const indexed = this._jsonlIndex.scan(
+  // 文件索引与活动状态共用一次增量扫描。
+  _indexRollout(rolloutPath, projectPath) {
+    return this._jsonlIndex.scan(
       rolloutPath,
-      () => ({ edited: new Set(), read: new Set() }),
+      () => ({ edited: new Set(), read: new Set(), activity: "", inputCall: "", ended: false }),
       (line, acc) => {
+        // 跟踪原生回合边界，较长工具输出不会覆盖运行或结束事件。
+        if (ACTIVITY_EVENT_PATTERN.test(line) || (acc.inputCall && line.includes("function_call_output"))) {
+          try {
+            const { type, payload } = JSON.parse(line);
+            if (type === "event_msg" && ROLLOUT_ACTIVITY.has(payload?.type)) {
+              const next = ROLLOUT_ACTIVITY.get(payload.type);
+              if (!next || acc.activity || payload.type.endsWith("_started") || next === "needs_you" && !acc.ended) {
+                acc.activity = next;
+                acc.inputCall = "";
+                acc.ended = !next;
+              }
+            } else if (type === "response_item" && payload?.type === "function_call" &&
+                       payload.name === "request_user_input" && payload.call_id && !acc.ended) {
+              acc.activity = "needs_you";
+              acc.inputCall = payload.call_id;
+            } else if (type === "response_item" && payload?.type === "function_call_output" &&
+                       acc.inputCall && payload.call_id === acc.inputCall) {
+              acc.activity = "running";
+              acc.inputCall = "";
+            }
+          } catch {}
+        }
         if (line.includes("*** Update File:") || line.includes("*** Add File:")) {
           for (const m of line.matchAll(/\*\*\*\s+(?:Update|Add)\s+File:\s+([^\n\\"]+)/g)) {
             let p = m[1].trim();
@@ -218,7 +243,16 @@ class CodexProvider extends BaseProvider {
         }
       }
     );
+  }
 
+  // 增量扫描 Codex rollout 日志，提取该会话新增或修改过的代码文件列表
+  _extractRolloutFiles(rolloutPath, sessionId, projectPath) {
+    if (!rolloutPath || !fs.existsSync(rolloutPath)) return [];
+    const sig = `${statToken(rolloutPath)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
+    const hit = this._fileCache.get(`files:${sessionId}`, sig);
+    if (hit !== undefined) return hit;
+
+    const indexed = this._indexRollout(rolloutPath, projectPath);
     const files = finalizeSessionFiles({
       sessionKey: `codex:${sessionId}`,
       rawEdited: indexed.edited,
@@ -228,48 +262,11 @@ class CodexProvider extends BaseProvider {
     return this._fileCache.set(`files:${sessionId}`, sig, files);
   }
 
-  // 仅对最近 5 分钟活跃的线程读取 rollout 尾部 4KB，零开销识别“运行中”与“等待用户审批”状态
-  // Read only the last 4KB of recently modified rollouts to detect `running` vs `needs_you`
-  _inspectRolloutActivity(rolloutPath, sessionId, updatedAt) {
-    if (!rolloutPath || Date.now() - (updatedAt || 0) > 5 * 60 * 1000) return "";
-    const sig = statToken(rolloutPath);
-    if (sig === "0") return "";
-    const cached = this._fileCache.get(`act:${sessionId}`, sig);
-    if (cached !== undefined) return cached;
-
-    let state = "";
-    try {
-      const ageMs = Date.now() - (fs.statSync(rolloutPath).mtimeMs || 0);
-      if (ageMs <= 5 * 60 * 1000) {
-        const tail = readFileTailUtf8(rolloutPath, 4096);
-        let finished = false;
-        let waitingApproval = false;
-        for (const line of tail.split(/\r?\n/)) {
-          const t = line.trim();
-          if (!t.startsWith("{")) continue;
-          try {
-            const obj = JSON.parse(t);
-            const evType = obj?.payload?.type || obj?.type || "";
-            if (evType === "task_complete" || evType === "turn_aborted") {
-              finished = true;
-              waitingApproval = false;
-            } else if (
-              evType === "exec_approval_request" ||
-              evType === "apply_patch_approval_request" ||
-              evType === "request_user_input"
-            ) {
-              waitingApproval = true;
-              finished = false;
-            } else if (evType === "task_started" || evType === "agent_reasoning" || evType === "item_started") {
-              finished = false;
-            }
-          } catch {}
-        }
-        if (waitingApproval) state = "needs_you";
-        else if (!finished && ageMs < 90 * 1000 && tail) state = "running";
-      }
-    } catch {}
-    return this._fileCache.set(`act:${sessionId}`, sig, state);
+  // 异常退出可能遗漏结束事件，超时或重启前的日志不再标记为运行。
+  _inspectRolloutActivity(rolloutPath, sessionId, rolloutMtimeMs, projectPath = "") {
+    const maxAgeMs = Math.min(30 * 60 * 1000, os.uptime() * 1000);
+    if (!rolloutPath || !rolloutMtimeMs || Date.now() - rolloutMtimeMs > maxAgeMs) return "";
+    return this._indexRollout(rolloutPath, projectPath).activity;
   }
 
   // 从 rollout JSONL 尾部 32KB 提取纯本地遥测数据（Wk 剩余配额 · tok/s · Cache 命中率 · Context 占用率）
@@ -541,9 +538,11 @@ class CodexProvider extends BaseProvider {
       const proj = projectsMap.get(projKey);
       const effectivePath = proj.path || folderPath;
       let liveUpdatedAt = updatedAt;
+      let rolloutMtimeMs = 0;
       if (rolloutPath) {
         try {
           const st = fs.statSync(rolloutPath);
+          rolloutMtimeMs = st.mtimeMs;
           if (st.mtimeMs > liveUpdatedAt) liveUpdatedAt = Math.floor(st.mtimeMs);
         } catch {}
       }
@@ -557,7 +556,7 @@ class CodexProvider extends BaseProvider {
         meta: model || "",
         tokensUsed,
         telemetry: this._extractRolloutTelemetry(rolloutPath, id, model),
-        activityState: this._inspectRolloutActivity(rolloutPath, id, liveUpdatedAt),
+        activityState: this._inspectRolloutActivity(rolloutPath, id, rolloutMtimeMs, effectivePath),
         pinned: Boolean(pinned),
         canPin: fs.existsSync(this._stateDb),
         canArchive: true,
