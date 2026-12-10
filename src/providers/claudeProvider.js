@@ -1068,7 +1068,8 @@ class ClaudeProvider extends BaseProvider {
               prev = { id: sidebarSid, changedAt: Math.max(Date.now(), mementoTs || 0, cleanMtime) };
               this._lastVscdbClaudeByDb.set(storageDbPath, prev);
             }
-            const actTs = Math.max(mementoTs || 0, prev.changedAt || 0, cleanMtime);
+            // 仅在 `sidebarSid` 真正改变或存在精确 `mementoTs` 时推进焦点时间戳，避免无关扩展写 `state.vscdb-wal` 把旧会话顶回高亮造成来回跳闪
+            const actTs = Math.max(mementoTs || 0, prev.changedAt || 0);
             if (allowSet && !allowSet.has(sidebarSid) && !this.hasSessionOnDisk(sidebarSid)) {
               return { sessionId: "", focusedAt: actTs, isHomeScreen: true };
             }
@@ -1086,7 +1087,7 @@ class ClaudeProvider extends BaseProvider {
             }
             return {
               sessionId: "",
-              focusedAt: Math.max(mementoTs || 0, prev.changedAt || 0, cleanMtime),
+              focusedAt: Math.max(mementoTs || 0, prev.changedAt || 0),
               isHomeScreen: true,
             };
           }

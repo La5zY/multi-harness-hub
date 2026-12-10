@@ -762,19 +762,21 @@ class AntigravityProvider extends BaseProvider {
     // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
 
-    // 先唤醒并聚焦 VS Code 自带独立 Antigravity 侧栏（由内置 agy --hub 驱动，即使关闭 Antigravity.app 桌面端也 100% 独立可用）
-    // Always focus VS Code's standalone Antigravity sidebar first so `agy --hub` wakes up even when Antigravity.app is closed
-    await exec("workbench.view.extension.antigravity-sidebar");
-    const focused = await exec("antigravity.panel.focus");
-
     if (sessionId) {
+      // 直接调用官方 `antigravity.openConversation`（内部一次性完成实例唤醒、面板聚焦与目标会话切换，避免先聚焦旧会话造成画面跳闪）
       let ok = await exec("antigravity.openConversation", sessionId, projectPath || undefined);
       if (!ok) {
-        await this._sleep(280);
+        await exec("workbench.view.extension.antigravity-sidebar");
+        await exec("antigravity.panel.focus");
+        await this._sleep(220);
         ok = await exec("antigravity.openConversation", sessionId, projectPath || undefined);
       }
-      return Boolean(ok || focused);
+      return Boolean(ok);
     }
+
+    // 非打开指定历史会话时，先唤醒并聚焦 VS Code 自带独立 Antigravity 侧栏
+    await exec("workbench.view.extension.antigravity-sidebar");
+    const focused = await exec("antigravity.panel.focus");
     if (isNew) {
       const targetFolder = projectPath || ensureStandaloneWorkspaceDir();
       if (targetFolder && vscodeApi?.Uri?.file) {
@@ -1287,12 +1289,13 @@ class AntigravityProvider extends BaseProvider {
             dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
           }
           const cleanMtime = Math.floor(dbMtime);
+          const annViewMs = Number(this._readAnnotation(lastId)?.lastUserViewMs || 0);
           let prev = this._lastVscdbConvByDb.get(storageDbPath);
           if (!prev) {
-            prev = { id: lastId, changedAt: cleanMtime };
+            prev = { id: lastId, changedAt: annViewMs || cleanMtime };
             this._lastVscdbConvByDb.set(storageDbPath, prev);
           } else if (prev.id !== lastId) {
-            prev = { id: lastId, changedAt: Math.max(Date.now(), cleanMtime) };
+            prev = { id: lastId, changedAt: Math.max(Date.now(), annViewMs, cleanMtime) };
             this._lastVscdbConvByDb.set(storageDbPath, prev);
           }
 
@@ -1303,10 +1306,10 @@ class AntigravityProvider extends BaseProvider {
               isHomeScreen: true,
             };
           }
-          const annViewMs = Number(this._readAnnotation(lastId)?.lastUserViewMs || 0);
+          // 仅以 `lastConversationId` 实际变化时刻与会话真实查看时间作为焦点时间戳，防止其他视图写入 `state.vscdb-wal` 时把旧会话伪造为最新聚焦导致左栏跳闪
           return {
             sessionId: lastId,
-            focusedAt: Math.max(prev.changedAt || 0, annViewMs, cleanMtime),
+            focusedAt: Math.max(prev.changedAt || 0, annViewMs),
             isHomeScreen: false,
           };
         }

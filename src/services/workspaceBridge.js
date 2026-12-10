@@ -100,6 +100,7 @@ function resolveActiveProjectWorkspaceFolder(vscodeApi = vscode) {
 }
 
 let _cachedFallbackWsStorageDb = { wsUri: "", dbPath: "", checkedAt: 0 };
+const _lastObservedAuxPanelByDb = new Map();
 
 // 从插件的 globalStorage 目录向上反推 VS Code 的 User 配置根目录（用于定位 workspaceStorage）
 function findVscodeUserDirFromGlobalStorage(globalStorageFsPath) {
@@ -214,13 +215,29 @@ function detectActiveSideChatHarness({ storageFsPath = "", globalStorageFsPath =
     candidateDbPaths.push(path.join(path.dirname(globalStorageFsPath), "state.vscdb"));
   }
 
-  // 先查当前窗口的 workspaceStorage，一旦窗口级数据库里已有该键就不再往下查全局数据库
+  // 先查当前窗口的 workspaceStorage，一旦窗口级数据库里已有该键就不再往下查全局数据库；
+  // 仅当 `workbench.auxiliarybar.activepanelid` 的值真正发生切换时才记录 `changedAt`（免疫无关 `state.vscdb-wal` 写入导致的旧模型面板闪回）
+  const now = Date.now();
+  const withinManualSwitchGrace = lastSwitchAt > 0 && now - lastSwitchAt < 2800;
   for (const dbPath of candidateDbPaths) {
     const hit = readActiveFromDb(dbPath);
     if (!hit) continue;
     if (hit.harness) {
-      if (lastSwitchAt > 0 && hit.mtimeMs > 0 && hit.mtimeMs < lastSwitchAt) {
-        return fallback || "antigravity";
+      let prev = _lastObservedAuxPanelByDb.get(dbPath);
+      if (!prev) {
+        prev = { harness: hit.harness, changedAt: Math.floor(hit.mtimeMs || 0) };
+        _lastObservedAuxPanelByDb.set(dbPath, prev);
+      } else if (prev.harness !== hit.harness) {
+        prev = { harness: hit.harness, changedAt: Math.max(now, Math.floor(hit.mtimeMs || 0)) };
+        _lastObservedAuxPanelByDb.set(dbPath, prev);
+      }
+      if (fallback && hit.harness !== fallback) {
+        if (withinManualSwitchGrace) {
+          return fallback;
+        }
+        if (lastSwitchAt > 0 && prev.changedAt > 0 && prev.changedAt < lastSwitchAt) {
+          return fallback;
+        }
       }
       return hit.harness;
     }

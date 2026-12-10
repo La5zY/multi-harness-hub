@@ -29,9 +29,9 @@ const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTree
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
   try {
-    return require("../../package.json").version || "2.0.2";
+    return require("../../package.json").version || "2.0.3";
   } catch {
-    return "2.0.2";
+    return "2.0.3";
   }
 })();
 
@@ -645,12 +645,13 @@ class CodexProvider extends BaseProvider {
     };
 
     if (sessionId) {
-      await focusCodexSidebar();
+      // 先通过官方 `vscode://openai.chatgpt/local/<id>` 路由投递目标会话（内部自动聚焦并导航到目标线程），再确保右侧辅助栏可见，杜绝先渲染旧会话再跳到目标会话的闪烁
       const query = refresh ? `?ts=${Date.now()}` : "";
       const uri = vscodeApi.Uri.parse(
         `vscode://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
       );
       await vscodeApi.env.openExternal(uri);
+      await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }
     if (isNew) {

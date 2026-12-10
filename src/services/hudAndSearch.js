@@ -562,11 +562,18 @@ async function showOmniSearchPalette({
         if (viewProvider) {
           viewProvider.notifySessionSelectedFromSearch(s.harness, s.id);
         }
-        await registry.launch(s.harness, vscode, bridge, {
-          mode: readHubConfig().launchMode,
-          sessionId: s.id,
-          projectPath: s.projectPath || "",
-        });
+        // 执行从全局速搜面板唤醒并定位到指定历史会话的动作
+        const doOpen = () =>
+          registry.launch(s.harness, vscode, bridge, {
+            mode: readHubConfig().launchMode,
+            sessionId: s.id,
+            projectPath: s.projectPath || "",
+          });
+        if (viewProvider && typeof viewProvider.runWithSessionLaunchLock === "function") {
+          await viewProvider.runWithSessionLaunchLock(s.harness, s.id, doOpen);
+        } else {
+          await doOpen();
+        }
       } else if (picked.entryType === "file") {
         await bridge.openCodeFile(picked.file.path);
       } else if (picked.entryType === "wsFile") {

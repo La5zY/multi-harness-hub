@@ -2,6 +2,17 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.3] - 2026-12-10
+
+### Added
+- **Flowing Prismatic Ultra-Shard Active Session Highlight**: Styled the active conversation card (`.session-item.active`) in `Agent Sessions` with a segmented rotating `1px` prismatic crystal border ring (`@property --hub-ultra-angle`) and five counter-drifting multi-angle polygonal glass facets inspired by Claude Code's `Fable` / `Ultra` thinking-effort aesthetic, tailored for both `Liquid Glass Dark` and `Liquid Glass Light` with full `prefers-reduced-motion` support.
+
+### Fixed
+- **Zero-Flicker Session Switching (Eliminated `Target -> Previous -> Target` Bounce)**:
+  - Fixed `AntigravityProvider.detectFocusedSession`, `ClaudeProvider.detectFocusedSession`, and `detectActiveSideChatHarness` treating unrelated `state.vscdb-wal` writes (such as the sidebar Webview's own `vscode.setState()` persistence ~140ms after a click) as fresh Side Chat focus timestamps for the previously open conversation or harness panel.
+  - Added end-to-end `runWithSessionLaunchLock` protection across Left `Agent Sessions`, Center `Nexus`, `Omni-Search`, and `SideChatTurnRailProvider` so neither active harness selection nor left-tree highlight can bounce back to the previous conversation while a Side Chat switch is in flight, automatically unlocking as soon as the target conversation mounts.
+  - Updated `AntigravityProvider.launchInExtension` and `CodexProvider.launchInExtension` to dispatch the target `sessionId` route directly before focusing the container, avoiding briefly painting the previous thread in the Right Side Chat pane.
+
 ## [2.0.2] - 2026-12-10
 
 ### Fixed

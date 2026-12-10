@@ -252,9 +252,12 @@ class SideChatTurnRailProvider {
       : null;
 
     const vp = this._getViewProvider ? this._getViewProvider() : null;
-    const openState = vp ? vp.getOpenSessionState() : { openSessionKey: "", selectedAt: 0 };
+    const openState = vp
+      ? vp.getOpenSessionState()
+      : { openSessionKey: "", selectedAt: 0, launchLocked: false };
     const openKey = openState?.openSessionKey || "";
     const selectedAt = Number(openState?.selectedAt || 0);
+    const launchLocked = Boolean(openState?.launchLocked);
     let openHit = null;
     if (openKey && openKey.startsWith(`${this._harness}:`)) {
       const sid = openKey.slice(this._harness.length + 1);
@@ -262,14 +265,14 @@ class SideChatTurnRailProvider {
     }
 
     const withinLeftClickGrace = Boolean(
-      openHit && selectedAt > 0 && Date.now() - selectedAt < 2500
+      openHit && (launchLocked || (selectedAt > 0 && Date.now() - selectedAt < 2500))
     );
 
-    // 当右侧处于开始页、会话列表页或新建空白对话页时，除左栏刚点击打开对话的 2.5s 过渡窗口外一律返回 null 彻底隐藏追踪节点轨
+    // 当右侧处于开始页、会话列表页或新建空白对话页时，除左栏刚点击打开对话的过渡窗口外一律返回 null 彻底隐藏追踪节点轨
     if (detected?.isHomeScreen) {
       if (
         withinLeftClickGrace &&
-        (!detected.focusedAt || selectedAt >= Number(detected.focusedAt))
+        (launchLocked || !detected.focusedAt || selectedAt >= Number(detected.focusedAt))
       ) {
         return openHit;
       }
@@ -286,6 +289,7 @@ class SideChatTurnRailProvider {
     }
     if (detectedHit) {
       if (
+        !launchLocked &&
         vp &&
         typeof vp.syncHighlightSession === "function" &&
         Date.now() - selectedAt >= 2500 &&

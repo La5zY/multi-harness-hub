@@ -440,11 +440,18 @@ class WelcomePanelController {
         if (msg.harness && msg.sessionId) {
           this._focusedProjectPath = "";
           if (vp) vp.notifySessionSelectedFromSearch(msg.harness, msg.sessionId);
-          await this._registry.launch(msg.harness, vscode, this._bridge, {
-            mode: cfg.launchMode,
-            sessionId: msg.sessionId,
-            projectPath: msg.projectPath || "",
-          });
+          // 执行从中央看板唤醒并定位到指定历史会话的动作
+          const doOpen = () =>
+            this._registry.launch(msg.harness, vscode, this._bridge, {
+              mode: cfg.launchMode,
+              sessionId: msg.sessionId,
+              projectPath: msg.projectPath || "",
+            });
+          if (vp && typeof vp.runWithSessionLaunchLock === "function") {
+            await vp.runWithSessionLaunchLock(msg.harness, msg.sessionId, doOpen);
+          } else {
+            await doOpen();
+          }
           this.pushNexusState(true);
         }
         break;

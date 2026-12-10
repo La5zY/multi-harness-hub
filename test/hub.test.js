@@ -6832,6 +6832,266 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
   }
 });
 
+test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultra-Shard Highlight", async () => {
+  const { DatabaseSync } = require("node:sqlite");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v203-test-"));
+  const Module = require("node:module");
+  const origLoad = Module._load;
+  try {
+    const rootDir = path.resolve(__dirname, "..");
+    const wsStorageDir = path.join(tmp, "User", "workspaceStorage", "win1");
+    const extStorageDir = path.join(wsStorageDir, "open-harness.multi-harness-hub");
+    fs.mkdirSync(extStorageDir, { recursive: true });
+    const vscDbPath = path.join(wsStorageDir, "state.vscdb");
+    const vscWalPath = `${vscDbPath}-wal`;
+
+    const vdb = new DatabaseSync(vscDbPath);
+    vdb.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);");
+    vdb
+      .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+      .run("workbench.auxiliarybar.activepanelid", "workbench.view.extension.antigravity-sidebar");
+    vdb
+      .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+      .run("google.google-antigravity", JSON.stringify({ lastConversationId: "agy-old" }));
+    vdb
+      .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+      .run("Anthropic.claude-code", JSON.stringify({ sidebarChatSession: "cld-old" }));
+    vdb.close();
+
+    const oldTimeSec = Math.floor((Date.now() - 20000) / 1000);
+    fs.utimesSync(vscDbPath, oldTimeSec, oldTimeSec);
+    fs.writeFileSync(vscWalPath, "wal-seed", "utf8");
+    fs.utimesSync(vscWalPath, oldTimeSec, oldTimeSec);
+
+    // 1. WAL mtime immunity in AntigravityProvider & ClaudeProvider: touching state.vscdb-wal without changing sessionId must NOT bump focusedAt
+    const agy = new AntigravityProvider();
+    agy._annotationsDir = path.join(tmp, "agy-ann");
+    agy._brainDir = path.join(tmp, "agy-brain");
+    fs.mkdirSync(path.join(agy._brainDir, "agy-old"), { recursive: true });
+    fs.mkdirSync(path.join(agy._brainDir, "agy-new"), { recursive: true });
+
+    const agyFocus1 = agy.detectFocusedSession({
+      storageDbPath: vscDbPath,
+      validSessionIds: ["agy-old", "agy-new"],
+    });
+    assert.equal(agyFocus1.sessionId, "agy-old");
+    const agyInitialTs = agyFocus1.focusedAt;
+
+    const cld = new ClaudeProvider();
+    cld._projectsRoot = path.join(tmp, ".claude", "projects");
+    const cldSlug = path.join(cld._projectsRoot, "-Proj");
+    fs.mkdirSync(cldSlug, { recursive: true });
+    fs.writeFileSync(
+      path.join(cldSlug, "cld-old.jsonl"),
+      JSON.stringify({ type: "user", cwd: tmp, message: { content: "Old" } }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(cldSlug, "cld-new.jsonl"),
+      JSON.stringify({ type: "user", cwd: tmp, message: { content: "New" } }) + "\n"
+    );
+    const cldFocus1 = cld.detectFocusedSession({
+      storageDbPath: vscDbPath,
+      validSessionIds: ["cld-old", "cld-new"],
+    });
+    assert.equal(cldFocus1.sessionId, "cld-old");
+    const cldInitialTs = cldFocus1.focusedAt;
+
+    // Simulate webview.js vscode.setState() touching state.vscdb-wal 150ms AFTER user clicked session B
+    const clickAt = Date.now();
+    const afterClickSec = (clickAt + 500) / 1000;
+    fs.utimesSync(vscWalPath, afterClickSec, afterClickSec);
+
+    const agyFocusAfterWal = agy.detectFocusedSession({
+      storageDbPath: vscDbPath,
+      validSessionIds: ["agy-old", "agy-new"],
+    });
+    assert.equal(
+      agyFocusAfterWal.focusedAt,
+      agyInitialTs,
+      "Unrelated state.vscdb-wal mtime update must never inflate Antigravity focusedAt for unchanged session"
+    );
+    assert.ok(agyFocusAfterWal.focusedAt < clickAt);
+
+    const cldFocusAfterWal = cld.detectFocusedSession({
+      storageDbPath: vscDbPath,
+      validSessionIds: ["cld-old", "cld-new"],
+    });
+    assert.equal(
+      cldFocusAfterWal.focusedAt,
+      cldInitialTs,
+      "Unrelated state.vscdb-wal mtime update must never inflate Claude focusedAt for unchanged session"
+    );
+    assert.ok(cldFocusAfterWal.focusedAt < clickAt);
+
+    // 2. Cross-harness WAL immunity in detectActiveSideChatHarness + SessionsViewProvider launch lock (zero B -> A -> B bounce)
+    const execOrder = [];
+    const openedUris = [];
+    Module._load = function (req, parent, isMain) {
+      if (req === "vscode") {
+        return {
+          workspace: {
+            workspaceFolders: [],
+            getConfiguration: () => ({ get: (_k, d) => d }),
+            registerTextDocumentContentProvider: () => ({ dispose() {} }),
+          },
+          window: {
+            activeTextEditor: null,
+            onDidCloseTerminal: () => ({ dispose() {} }),
+            setStatusBarMessage: () => {},
+            showWarningMessage: async () => undefined,
+            showInformationMessage: async () => undefined,
+          },
+          Uri: {
+            file: (fp) => ({ scheme: "file", fsPath: fp, toString: () => `file://${fp}` }),
+            parse: (s) => ({ toString: () => s }),
+            joinPath: (...parts) => parts.join("/"),
+          },
+          commands: {
+            executeCommand: async (cmd, ...args) => {
+              execOrder.push({ cmd, args });
+              return true;
+            },
+          },
+          extensions: {
+            getExtension: () => ({ isActive: true, activate: async () => ({}) }),
+          },
+          env: {
+            openExternal: async (uri) => {
+              openedUris.push(String(uri.toString()));
+              execOrder.push({ cmd: "env.openExternal", args: [String(uri.toString())] });
+              return true;
+            },
+            clipboard: { writeText: async () => {} },
+          },
+        };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+
+    delete require.cache[require.resolve("../src/services/workspaceBridge")];
+    delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    const { WorkspaceBridge, detectActiveSideChatHarness } = require("../src/services/workspaceBridge");
+    const { SessionsViewProvider } = require("../src/services/sessionsViewProvider");
+    const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
+
+    // Seed baseline panel observation as antigravity, then touch WAL after manual switch to claude
+    assert.equal(
+      detectActiveSideChatHarness({
+        storageFsPath: extStorageDir,
+        fallback: "antigravity",
+        lastSwitchAt: 0,
+      }),
+      "antigravity"
+    );
+    const manualSwitchAt = Date.now();
+    fs.utimesSync(vscWalPath, (manualSwitchAt + 400) / 1000, (manualSwitchAt + 400) / 1000);
+    assert.equal(
+      detectActiveSideChatHarness({
+        storageFsPath: extStorageDir,
+        fallback: "claude",
+        lastSwitchAt: manualSwitchAt,
+      }),
+      "claude",
+      "detectActiveSideChatHarness must keep manual target harness instead of bouncing back on WAL touch"
+    );
+
+    // Verify direct sessionId dispatch order in AntigravityProvider & CodexProvider launchInExtension
+    execOrder.length = 0;
+    const mockVs = require("vscode");
+    await agy.launchInExtension(mockVs, { sessionId: "agy-new", projectPath: tmp });
+    assert.equal(
+      execOrder[0].cmd,
+      "antigravity.openConversation",
+      "Antigravity launchInExtension must invoke openConversation directly first without pre-focusing old chat"
+    );
+
+    execOrder.length = 0;
+    const cdx = new CodexProvider();
+    await cdx.launchInExtension(mockVs, { sessionId: "cdx-target" });
+    assert.equal(
+      execOrder[0].cmd,
+      "env.openExternal",
+      "Codex launchInExtension must dispatch target URI route before focusing container"
+    );
+    assert.ok(openedUris[0].includes("vscode://openai.chatgpt/local/cdx-target"));
+
+    // Verify SessionsViewProvider.runWithSessionLaunchLock blocks stale A bounce and unlocks cleanly when B mounts
+    const reg = new ProviderRegistry([agy, cld], { baseHome: tmp });
+    const bridge = new WorkspaceBridge();
+    const posted = [];
+    const svp = new SessionsViewProvider("/ext", reg, bridge, () => "antigravity");
+    svp.setStoragePaths({ storageDbPath: vscDbPath });
+    svp._view = { webview: { postMessage: (m) => posted.push(m) } };
+    svp._currentOpenSessionKey = "antigravity:agy-old";
+
+    let releaseLaunch;
+    const launchGate = new Promise((r) => {
+      releaseLaunch = r;
+    });
+    svp._activeHarness = "claude";
+    svp._currentOpenSessionKey = "claude:cld-new";
+    const lockPromise = svp.runWithSessionLaunchLock("claude", "cld-new", () => launchGate);
+
+    assert.equal(svp.getOpenSessionState().launchLocked, true);
+    assert.equal(svp.getActiveHarnessState().harness, "claude");
+    // Attempt stale syncHighlightSession from old Antigravity Turn Rail while launch is locked -> must be ignored!
+    svp.syncHighlightSession("antigravity", "agy-old");
+    assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
+    assert.equal(
+      posted.some((m) => m.type === "selectSession" && m.sessionId === "agy-old"),
+      false,
+      "Stale old session must never post selectSession while target session launch is locked"
+    );
+
+    const agyRail = new SideChatTurnRailProvider({
+      harnessId: "antigravity",
+      extensionUri: "/ext",
+      registry: reg,
+      bridge,
+      getViewProvider: () => svp,
+      storageDbPath: vscDbPath,
+    });
+    agyRail._resolveTargetSession([
+      { id: "agy-old", harness: "antigravity" },
+      { id: "cld-new", harness: "claude" },
+    ]);
+    assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
+
+    releaseLaunch();
+    await lockPromise;
+    assert.equal(svp.getOpenSessionState().launchLocked, true, "Post-launch settle window stays locked until target mounts");
+
+    // Simulate Claude Side Chat finishing mount of cld-new in state.vscdb -> lock auto-clears early!
+    const vdb2 = new DatabaseSync(vscDbPath);
+    vdb2
+      .prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)")
+      .run("Anthropic.claude-code", JSON.stringify({ sidebarChatSession: "cld-new" }));
+    vdb2.close();
+    svp._syncActiveSessionFromSideChat({
+      sessions: [
+        { id: "cld-old", harness: "claude" },
+        { id: "cld-new", harness: "claude" },
+      ],
+    });
+    assert.equal(svp.getOpenSessionState().launchLocked, false, "Launch lock must auto-clear once target session mounts");
+    assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
+
+    // 3. Flowing Prismatic Ultra-Shard active session highlight contracts in media/webview.js & media/webview.css
+    const wvJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+    const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
+    assert.ok(wvJs.includes("session-ultra-fx"), "webview.js must mount .session-ultra-fx on active session row");
+    assert.ok(wvJs.includes("ultra-shard s5"), "webview.js must render 5 polygonal Ultra crystal shards");
+    assert.ok(wvCss.includes("@property --hub-ultra-angle"), "webview.css must register @property --hub-ultra-angle");
+    assert.ok(wvCss.includes("hub-ultra-orbit"), "webview.css must animate segmented prismatic shard rim");
+    assert.ok(wvCss.includes("body.vscode-light .session-item.active::before"), "webview.css must adapt Ultra shard rim for Light theme");
+    assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "webview.css must respect prefers-reduced-motion");
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

@@ -64,6 +64,9 @@ class SessionsViewProvider {
     this._currentOpenSessionKey = "";
     this._lastSessionSelectAt = 0;
     this._lastSessionSelectHarness = "";
+    this._launchInFlightCount = 0;
+    this._pendingLeftSelectedKey = "";
+    this._pendingLeftSelectedUntil = 0;
     this._lastObservedSideChatFocus = { key: "", focusedAt: 0 };
     this._lastUnmatchedFocusProbeKey = "";
     this._storageDbPath = "";
@@ -274,7 +277,12 @@ class SessionsViewProvider {
       });
     }
 
+    const lockedPendingKey = this._isSessionLaunchLocked() ? this._pendingLeftSelectedKey : "";
+
     if (detected?.isHomeScreen) {
+      if (lockedPendingKey) {
+        return false;
+      }
       const recentLeftClick =
         this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2500;
       const homeTs = Number(detected.focusedAt || 0);
@@ -298,6 +306,18 @@ class SessionsViewProvider {
     const detectedKey = `${activeH}:${detected.sessionId}`;
     const focusedAt = Number(detected.focusedAt || 0);
 
+    if (lockedPendingKey) {
+      if (detectedKey === lockedPendingKey) {
+        this._pendingLeftSelectedKey = "";
+        this._pendingLeftSelectedUntil = 0;
+        this._lastObservedSideChatFocus = {
+          key: detectedKey,
+          focusedAt: Math.max(focusedAt, Date.now()),
+        };
+      }
+      return false;
+    }
+
     if (!this._currentOpenSessionKey) {
       this._currentOpenSessionKey = detectedKey;
       this._lastObservedSideChatFocus = { key: detectedKey, focusedAt };
@@ -316,8 +336,8 @@ class SessionsViewProvider {
     // 必须先判断同模型左栏手动点击的 2 秒防回弹保护期，再写入 `_lastObservedSideChatFocus`，防止旧快照污染观察基线导致后续右栏切换失效
     // Guard manual Left Sidebar clicks on the same harness BEFORE updating `_lastObservedSideChatFocus`
     const recentLeftClick =
-      this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2000;
-    if (recentLeftClick && focusedAt < (this._lastSessionSelectAt || 0) - 250) {
+      this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2500;
+    if (recentLeftClick && focusedAt <= (this._lastSessionSelectAt || 0)) {
       return false;
     }
     this._lastObservedSideChatFocus = { key: detectedKey, focusedAt };
@@ -819,6 +839,8 @@ class SessionsViewProvider {
           this._lastSwitchAt = now;
           if (msg.type === "newSession") {
             this._currentOpenSessionKey = "";
+            this._pendingLeftSelectedKey = "";
+            this._pendingLeftSelectedUntil = 0;
             this._lastSessionSelectAt = now;
             this._lastSessionSelectHarness = targetHarness;
             this._bridge?.invalidateTurnCursor?.(targetHarness);
@@ -831,6 +853,8 @@ class SessionsViewProvider {
             this.clearPendingStandaloneLaunch(targetHarness);
             const sKey = `${targetHarness}:${msg.sessionId}`;
             this._currentOpenSessionKey = sKey;
+            this._pendingLeftSelectedKey = sKey;
+            this._pendingLeftSelectedUntil = now + 4200;
             this._lastSessionSelectAt = now;
             this._lastSessionSelectHarness = targetHarness;
             this._lastObservedSideChatFocus = { key: sKey, focusedAt: now };
@@ -852,13 +876,19 @@ class SessionsViewProvider {
             : msg.type === "switchHarness" && hasExt
               ? "extension"
               : cfg.launchMode;
-        const res = await this._registry.launch(targetHarness, vscode, this._bridge, {
-          mode,
-          sessionId: msg.sessionId || null,
-          isNew: msg.type === "newSession",
-          projectPath: msg.projectPath || "",
-          modelLabel: msg.modelLabel || "",
-        });
+        const trackLaunchLock = Boolean(!isExternalLaunch && msg.sessionId);
+        // 执行底层扩展或终端的会话唤醒与打开动作
+        const doLaunch = () =>
+          this._registry.launch(targetHarness, vscode, this._bridge, {
+            mode,
+            sessionId: msg.sessionId || null,
+            isNew: msg.type === "newSession",
+            projectPath: msg.projectPath || "",
+            modelLabel: msg.modelLabel || "",
+          });
+        const res = trackLaunchLock
+          ? await this.runWithSessionLaunchLock(targetHarness, msg.sessionId, doLaunch)
+          : await doLaunch();
         if (!res.ok) {
           const picked = await vscode.window.showWarningMessage(
             res.error || `Unable to launch ${this._registry.getLabel(targetHarness)}`,
@@ -1610,6 +1640,9 @@ class SessionsViewProvider {
   // 即便 SQLite WAL 原地页写入未改变文件字节数，每 ~1.8s 轻量探测一次右栏当前活跃模型与焦点会话，有切换立即驱动左栏同步
   // Lightweight Side Chat focus probe so in-place SQLite WAL page writes still trigger instant left-tree Project/Session switching
   _probeSideChatFocusFast() {
+    if (this._isSessionLaunchLocked()) {
+      return false;
+    }
     const nextH = this._getActiveHarness ? this._getActiveHarness() : this._activeHarness;
     if (nextH && nextH !== this._activeHarness) return true;
     const activeH = nextH || this._activeHarness || "antigravity";
@@ -1753,11 +1786,46 @@ class SessionsViewProvider {
     return mutated;
   }
 
-  // 返回当前左栏记录的活跃焦点会话 Key（`harness:sessionId`）与最近一次手动选中时间戳
+  // 判断当前是否处于用户主动点击切换历史会话的在途唤醒或落盘稳定保护期内
+  _isSessionLaunchLocked() {
+    return Boolean(
+      this._launchInFlightCount > 0 ||
+        (this._pendingLeftSelectedKey && Date.now() < Number(this._pendingLeftSelectedUntil || 0))
+    );
+  }
+
+  // 在从左栏、中央看板或全局速搜打开指定历史会话期间加锁保护目标高亮，彻底消除异步唤醒期的 B -> A -> B 回弹闪烁
+  async runWithSessionLaunchLock(harness, sessionId, launchFn) {
+    if (!harness || !sessionId || typeof launchFn !== "function") {
+      return typeof launchFn === "function" ? launchFn() : undefined;
+    }
+    const sKey = `${harness}:${sessionId}`;
+    const startNow = Date.now();
+    this._pendingLeftSelectedKey = sKey;
+    this._pendingLeftSelectedUntil = Math.max(
+      Number(this._pendingLeftSelectedUntil || 0),
+      startNow + 4500
+    );
+    this._launchInFlightCount++;
+    try {
+      return await launchFn();
+    } finally {
+      this._launchInFlightCount = Math.max(0, this._launchInFlightCount - 1);
+      const settledNow = Date.now();
+      if (this._pendingLeftSelectedKey === sKey) {
+        this._lastSwitchAt = settledNow;
+        this._lastSessionSelectAt = settledNow;
+        this._pendingLeftSelectedUntil = settledNow + 2600;
+      }
+    }
+  }
+
+  // 返回当前左栏记录的活跃焦点会话 Key（`harness:sessionId`）、最近一次手动选中时间戳与在途切换锁定状态
   getOpenSessionState() {
     return {
       openSessionKey: this._currentOpenSessionKey || "",
       selectedAt: this._lastSessionSelectAt || 0,
+      launchLocked: this._isSessionLaunchLocked(),
     };
   }
 
@@ -1766,6 +1834,14 @@ class SessionsViewProvider {
   syncHighlightSession(harness, sessionId, { notifyFocusChanged = false, shouldScroll = false } = {}) {
     if (!harness || !sessionId) return;
     const sKey = `${harness}:${sessionId}`;
+    if (this._isSessionLaunchLocked()) {
+      if (this._pendingLeftSelectedKey && sKey === this._pendingLeftSelectedKey) {
+        this._pendingLeftSelectedKey = "";
+        this._pendingLeftSelectedUntil = 0;
+      } else {
+        return;
+      }
+    }
     if (this._currentOpenSessionKey === sKey) return;
     this._currentOpenSessionKey = sKey;
     this._lastObservedSideChatFocus = { key: sKey, focusedAt: Date.now() };
@@ -1781,10 +1857,14 @@ class SessionsViewProvider {
     }
   }
 
-  // 返回当前活跃模型 ID 与最近一次手动切换模型的时间戳
+  // 返回当前活跃模型 ID 与最近一次手动切换模型的时间戳（切换历史会话锁定期间优先固定为目标会话所属模型）
   getActiveHarnessState() {
+    let harness = this._activeHarness || "antigravity";
+    if (this._isSessionLaunchLocked() && this._pendingLeftSelectedKey.includes(":")) {
+      harness = this._pendingLeftSelectedKey.split(":")[0] || harness;
+    }
     return {
-      harness: this._activeHarness || "antigravity",
+      harness,
       lastSwitchAt: this._lastSwitchAt || 0,
     };
   }
@@ -1804,6 +1884,8 @@ class SessionsViewProvider {
     this._lastSwitchAt = now;
     const sKey = `${harness}:${sessionId}`;
     this._currentOpenSessionKey = sKey;
+    this._pendingLeftSelectedKey = sKey;
+    this._pendingLeftSelectedUntil = now + 2600;
     this._lastSessionSelectAt = now;
     this._lastSessionSelectHarness = harness;
     this._lastObservedSideChatFocus = { key: sKey, focusedAt: now };
@@ -1895,7 +1977,10 @@ class SessionsViewProvider {
       loaded = this._registry.loadAll(cfg);
     }
     const gitEnriched = enrichHubDataWithGit(loaded, { force });
-    if (this._getActiveHarness) {
+    if (this._isSessionLaunchLocked() && this._pendingLeftSelectedKey.includes(":")) {
+      const lockedH = this._pendingLeftSelectedKey.split(":")[0];
+      if (lockedH) this._activeHarness = lockedH;
+    } else if (this._getActiveHarness) {
       const detected = this._getActiveHarness();
       if (detected) this._activeHarness = detected;
     }

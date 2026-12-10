@@ -96,6 +96,7 @@
   let lastUserScrollAt = 0;
   let programmaticScrollUntil = 0;
   let lastAutoScrolledSessionKey = "";
+  let lastManualSessionClick = { key: "", at: 0 };
 
   try {
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
@@ -635,6 +636,7 @@
     closeCtxMenu();
     state.activeHarness = target;
     state.activeSessionKey = "";
+    lastManualSessionClick = { key: "", at: 0 };
     renderAll();
     vscode.postMessage({
       type: "newSession",
@@ -2451,13 +2453,26 @@
     const wrap = document.createElement("div");
     wrap.className = "session-wrap";
 
+    const isActive = key === state.activeSessionKey;
     const row = document.createElement("div");
     row.setAttribute("role", "button");
     row.tabIndex = 0;
     row.className =
       "session-item" +
-      (key === state.activeSessionKey ? " active" : "") +
+      (isActive ? " active" : "") +
       (isEditing ? " editing" : "");
+    if (isActive && !isEditing) {
+      const ultraFx = document.createElement("span");
+      ultraFx.className = "session-ultra-fx";
+      ultraFx.setAttribute("aria-hidden", "true");
+      ultraFx.innerHTML =
+        '<span class="ultra-shard s1"></span>' +
+        '<span class="ultra-shard s2"></span>' +
+        '<span class="ultra-shard s3"></span>' +
+        '<span class="ultra-shard s4"></span>' +
+        '<span class="ultra-shard s5"></span>';
+      row.appendChild(ultraFx);
+    }
     const statusLabels = {
       running: "Running",
       needs_you: "Needs input",
@@ -2778,6 +2793,7 @@
         }
         state.activeSessionKey = key;
         lastAutoScrolledSessionKey = key;
+        lastManualSessionClick = { key, at: Date.now() };
         state.activeHarness = s.harness;
         if (state.filterHarness !== "all" && state.filterHarness !== s.harness) {
           state.filterHarness = s.harness;
@@ -3559,7 +3575,16 @@
       if (Array.isArray(msg.enabledHarnesses) && msg.enabledHarnesses.length > 0) {
         state.enabledHarnesses = msg.enabledHarnesses;
       }
-      if (msg.activeHarness) state.activeHarness = msg.activeHarness;
+      const manualClickLocked = Boolean(
+        !msg.initialLoad &&
+          lastManualSessionClick.key &&
+          Date.now() - lastManualSessionClick.at < 750
+      );
+      if (msg.activeHarness) {
+        if (!manualClickLocked) {
+          state.activeHarness = msg.activeHarness;
+        }
+      }
       if (typeof msg.revealLabel === "string" && msg.revealLabel) {
         state.revealLabel = msg.revealLabel;
       }
@@ -3569,15 +3594,20 @@
       let activeSessionChangedFromBackend = false;
       let activeSessionClearedFromBackend = false;
       const prevSessionKey = state.activeSessionKey;
-      if (
-        typeof msg.activeSessionKey === "string" &&
-        msg.activeSessionKey !== state.activeSessionKey
-      ) {
-        state.activeSessionKey = msg.activeSessionKey;
-        if (msg.activeSessionKey) {
-          activeSessionChangedFromBackend = true;
-        } else {
-          activeSessionClearedFromBackend = true;
+      if (typeof msg.activeSessionKey === "string") {
+        if (manualClickLocked && msg.activeSessionKey === lastManualSessionClick.key) {
+          lastManualSessionClick = { key: "", at: 0 };
+        }
+        if (
+          !(manualClickLocked && msg.activeSessionKey !== lastManualSessionClick.key) &&
+          msg.activeSessionKey !== state.activeSessionKey
+        ) {
+          state.activeSessionKey = msg.activeSessionKey;
+          if (msg.activeSessionKey) {
+            activeSessionChangedFromBackend = true;
+          } else {
+            activeSessionClearedFromBackend = true;
+          }
         }
       }
 
@@ -3644,6 +3674,15 @@
       const prevSessionKey = state.activeSessionKey;
       const nextKey = msg.harness + ":" + msg.sessionId;
       const forceScroll = Boolean(msg.forceScroll);
+      if (forceScroll) {
+        lastManualSessionClick = { key: nextKey, at: Date.now() };
+      } else if (
+        lastManualSessionClick.key &&
+        Date.now() - lastManualSessionClick.at < 750 &&
+        nextKey !== lastManualSessionClick.key
+      ) {
+        return;
+      }
       if (nextKey === prevSessionKey && !forceScroll) {
         return;
       }
