@@ -416,7 +416,7 @@ const MCP_TOOLS = [
   /* ---- Group 6: Live Collaboration Room, Multi-Peer Sync & Localhost Preview Daemon (7 tools) ---- */
   _tool(
     "hub_room_status",
-    "Check local Live Room daemon status, active Collaboration Room, LAN invite URL, peers, and exposed preview ports.",
+    "Check local Live Room daemon status, active Collaboration Room, peers, and exposed preview ports. Use room creation or joining for invitation links.",
     { autoStartDaemon: B("Start background daemon if not running") }
   ),
   _tool(
@@ -853,7 +853,15 @@ async function executeMcpTool(name, rawArgs = {}) {
         st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId
           ? await _callActiveRoom("GET", "state", null, projectPath)
           : null;
-      return { ok: true, ...st, roomState: roomState?.ok ? roomState : null };
+      // 仅读取运行状态不需要向模型会话公开守护进程密钥或含邀请令牌的链接。
+      const info = st.info && {
+        pid: st.info.pid, host: st.info.host, port: st.info.port, previewPort: st.info.previewPort,
+        localApiUrl: st.info.localApiUrl, lanIps: st.info.lanIps, startedAt: st.info.startedAt,
+      };
+      const activeRoom = st.activeRoom && {
+        mode: st.activeRoom.mode, roomId: st.activeRoom.roomId, projectPath: st.activeRoom.projectPath,
+      };
+      return { ok: true, running: st.running, health: st.health, info, activeRoom, roomState: roomState?.ok ? roomState : null };
     }
 
     case "hub_room_create_or_join": {

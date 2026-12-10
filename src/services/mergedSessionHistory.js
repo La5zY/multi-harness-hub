@@ -354,9 +354,10 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
   const images = new Map();
   let loadingImage = false;
   let snapshots, index = 0, hasNext = false, busy = false, disposed = false;
-  panel.onDidDispose(() => { disposed = true; });
+  let refreshQueued = false;
+  panel.onDidDispose(() => { disposed = true; refreshQueued = false; });
   const send = (data) => disposed ? false : panel.webview.postMessage(data);
-  panel.webview.onDidReceiveMessage(async (message) => {
+  async function handleMessage(message) {
     if (disposed || !message || typeof message !== "object") return;
     if (message.action === "image") {
       const locator = images.get(message.token);
@@ -375,7 +376,11 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
       }
       return;
     }
-    if (busy || !["ready", "prev", "next", "refresh"].includes(message.action)) return;
+    if (busy) {
+      if (message.action === "refresh") refreshQueued = true;
+      return;
+    }
+    if (!["ready", "prev", "next", "refresh"].includes(message.action)) return;
     busy = true;
     try {
       let target = index;
@@ -386,10 +391,13 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
       else if (message.action === "next" && hasNext) target++;
       else return;
       if (!snapshots) {
+        if (disposed) return;
         snapshots = (await Promise.all(sources.map(snapshotSource))).flat();
         pages[0] = snapshots.map(() => ({ offset: 0 }));
       }
+      if (disposed) return;
       const page = await readMergedPage(snapshots, pages[target]);
+      if (disposed) return;
       pages[target + 1] = page.after;
       index = target; hasNext = page.hasNext;
       images.clear();
@@ -406,8 +414,15 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
       await send({ type: "page", page: index + 1, items, hasNext });
     } catch {
       await send({ type: "error", text: "Could not read the original history. Reopen this view after checking the native rollout files." });
-    } finally { busy = false; }
-  });
+    } finally {
+      busy = false;
+      if (refreshQueued && !disposed) {
+        refreshQueued = false;
+        await handleMessage({ action: "refresh" });
+      }
+    }
+  }
+  panel.webview.onDidReceiveMessage(handleMessage);
   panel.webview.html = historyHtml(crypto.randomBytes(24).toString("base64"));
   return panel;
 }

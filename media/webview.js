@@ -3614,7 +3614,7 @@
         renderFilterChips();
         renderAll();
         vscode.postMessage({
-          type: s.mergedSourceKeys?.length ? "viewMergedHistory" : "openSession",
+          type: "openSession",
           clickSequence: pendingSessionClick,
           harness: s.harness,
           sessionId: s.id,

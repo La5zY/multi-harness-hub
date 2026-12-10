@@ -2611,6 +2611,26 @@ test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Can
       assert.equal(listResp.result.tools.length, 40);
       assert.ok(listResp.result.tools.some((t) => t.name === "hub_ask_peer_agent"));
 
+      // 对真实 stdio 状态响应做检查，隔离的回环守护进程和房间只使用临时测试账户。
+      const { startLiveRoomServer, httpJsonRequest, writeActiveRoomConfig } = require("../src/daemon/liveRoomDaemon");
+      const localDaemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: fakeHome });
+      try {
+        const room = await httpJsonRequest("POST", localDaemon.info.localApiUrl + "/api/rooms/create",
+          { projectPath: projDir }, { "X-Daemon-Token": localDaemon.info.token });
+        assert.ok(room.ok);
+        writeActiveRoomConfig({ mode: "host", roomId: room.roomId, projectPath: projDir,
+          apiBaseUrl: localDaemon.info.localApiUrl, localUrl: room.localUrl,
+          lanUrl: room.lanUrl, inviteToken: room.inviteToken }, fakeHome, projDir);
+        const status = await callTool("hub_room_status");
+        assert.equal(status.info.port, localDaemon.info.port);
+        assert.equal(status.activeRoom.roomId, room.roomId);
+        assert.equal(status.roomState.room.roomId, room.roomId);
+        assert.equal(JSON.stringify(status).includes(localDaemon.info.token), false);
+        assert.equal(JSON.stringify(status).includes(room.inviteToken), false);
+      } finally {
+        await localDaemon.close();
+      }
+
       // 1. Slides / PPT Deck Studio full tool lifecycle
       const deckCreated = await callTool("hub_deck_create", {
         title: "AI Decade Architecture Review",
@@ -2713,6 +2733,45 @@ test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Can
     assert.deepEqual(pingResp, { jsonrpc: "2.0", id: 99, result: {} });
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Live Room credential files use owner-only permissions on creation, restart and replacement", async () => {
+  const { startLiveRoomServer, httpJsonRequest, writeActiveRoomConfig } = require("../src/daemon/liveRoomDaemon");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-room-perms-"));
+  const root = path.join(temp, ".multi-harness-hub");
+  const files = ["daemon.json", "live-rooms.json", "active-room.json"].map(name => path.join(root, name));
+  // Windows 继承用户目录 ACL；所有平台都验证文件可读和状态保留，仅 POSIX 断言权限位。
+  const posix = typeof process.getuid === "function";
+  const check = () => {
+    for (const file of files) {
+      assert.ok(JSON.parse(fs.readFileSync(file, "utf8")));
+      if (posix) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    }
+  };
+  let daemon;
+  try {
+    daemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: temp });
+    const created = await httpJsonRequest("POST", daemon.info.localApiUrl + "/api/rooms/create",
+      { roomId: "fixture" }, { "X-Daemon-Token": daemon.info.token });
+    assert.ok(created.ok);
+    const cfg = { roomId: created.roomId, projectPath: temp, inviteToken: created.inviteToken };
+    writeActiveRoomConfig(cfg, temp, temp);
+    check();
+    await daemon.close();
+    daemon = null;
+    // 旧版或备份恢复的文件可已有宽权限，应在启动时迁移，之后替换仍保持私有。
+    fs.writeFileSync(files[0], "{}");
+    if (posix) for (const file of files) fs.chmodSync(file, 0o644);
+    daemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: temp });
+    check();
+    assert.equal(daemon.rooms.get("fixture").inviteToken, cfg.inviteToken);
+    if (posix) fs.chmodSync(files[2], 0o644);
+    writeActiveRoomConfig(cfg, temp, temp);
+    check();
+  } finally {
+    if (daemon) await daemon.close();
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });
 

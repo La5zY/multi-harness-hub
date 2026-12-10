@@ -744,9 +744,11 @@ class CodexProvider extends BaseProvider {
       // 先通过官方 `vscode://openai.chatgpt/local/<id>` 路由投递目标会话（内部自动聚焦并导航到目标线程），再确保右侧辅助栏可见，杜绝先渲染旧会话再跳到目标会话的闪烁
       const query = refresh ? `?ts=${Date.now()}` : "";
       const uri = vscodeApi.Uri.parse(
-        `vscode://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
+        `${vscodeApi.env.uriScheme || "vscode"}://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
       );
-      await vscodeApi.env.openExternal(uri);
+      const route = vscodeApi.env.asExternalUri ? await vscodeApi.env.asExternalUri(uri) : uri;
+      const opened = await vscodeApi.env.openExternal(route);
+      if (opened === false) return false;
       await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }

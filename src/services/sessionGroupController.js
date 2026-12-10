@@ -89,7 +89,7 @@ class SessionGroupController {
     }
     this._closeChangedPanels(mergeSessionGroups(targetKey, sourceKeys, this.baseHome, { requireTargetRoot: true }));
     this.refresh();
-    await this.open(targetKey, { userGesture: false });
+    this.vscode.window.setStatusBarMessage?.("Histories merged into " + target.label, 3500);
   }
 
   async _chooseGroup(targetKey, title) {
@@ -141,6 +141,14 @@ class SessionGroupController {
       if (this.panels.get(group.targetKey)?.panel === panel) this.panels.delete(group.targetKey);
       if (!this.panels.size) fs.unwatchFile(this.groupFile, this.onGroupFileChanged);
     });
+  }
+
+  captureVisibleReader(targetKey) {
+    const panel = this.panels.get(targetKey)?.panel;
+    if (!panel?.visible) return null;
+    return () => {
+      if (this.panels.get(targetKey)?.panel === panel && panel.visible) panel.dispose();
+    };
   }
 
   _closeChangedPanels(groups) {

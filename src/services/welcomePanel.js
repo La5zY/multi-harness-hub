@@ -446,20 +446,10 @@ class WelcomePanelController {
 
       case "openSession":
         if (msg.harness && msg.sessionId) {
-          if (await vp?.openGroupedHistory?.(msg.harness, msg.sessionId)) break;
-          if (vp) vp.notifySessionSelectedFromSearch(msg.harness, msg.sessionId);
-          // 执行从中央看板唤醒并定位到指定历史会话的动作
-          const doOpen = () =>
-            this._registry.launch(msg.harness, vscode, this._bridge, {
-              mode: cfg.launchMode,
-              sessionId: msg.sessionId,
-              projectPath: msg.projectPath || "",
-            });
-          if (vp && typeof vp.runWithSessionLaunchLock === "function") {
-            await vp.runWithSessionLaunchLock(msg.harness, msg.sessionId, doOpen);
-          } else {
-            await doOpen();
-          }
+          if (vp) await vp.openNativeSession(msg.harness, msg.sessionId, msg.projectPath);
+          else await this._registry.launch(msg.harness, vscode, this._bridge, {
+            mode: cfg.launchMode, sessionId: msg.sessionId, projectPath: msg.projectPath || "",
+          });
           this.pushNexusState(true);
         }
         break;

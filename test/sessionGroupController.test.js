@@ -46,7 +46,7 @@ test("picker groups native histories across harnesses, reopens by ID and continu
       reader = opts;
       created++;
       let onDispose;
-      return { reveal() { revealed++; }, onDidDispose(fn) { onDispose = fn; }, dispose() { closed++; onDispose(); } };
+      return { visible: true, reveal() { revealed++; }, onDidDispose(fn) { onDispose = fn; }, dispose() { closed++; onDispose(); } };
     },
     vscode: { window: {
       showWarningMessage: text => warnings.push(text),
@@ -67,17 +67,23 @@ test("picker groups native histories across harnesses, reopens by ID and continu
   await subject.merge(sourceKey);
   assert.deepEqual(warnings, []);
   assert.deepEqual(readSessionGroups(baseHome), [{ targetKey, sourceKeys: [sourceKey] }]);
+  assert.deepEqual([created, revealed, launches.length], [0, 0, 0]);
+  await subject.open(targetKey);
   assert.equal(reader.targetKey, targetKey);
   assert.deepEqual(reader.sources.map(s => s.filePath), [targetFile, fs.realpathSync(sourceFile)]);
   sessions = [];
   await subject.open(sourceKey);
   assert.deepEqual([created, revealed, closed], [1, 1, 0]);
   // A group change committed in another window releases the stale panel.
+  const closeFormerReader = subject.captureVisibleReader(targetKey);
+  assert.equal(subject.captureVisibleReader(sourceKey), null);
   mergeSessionGroups(targetKey, ["antigravity:missing"], baseHome);
   subject.onGroupFileChanged();
   assert.equal(closed, 1);
   await subject.open(sourceKey);
   assert.equal(created, 2);
+  closeFormerReader();
+  assert.equal(closed, 1);
   assert.equal(reader.sources[2].filePath, "");
   assert.deepEqual(reader.sources.map(s => s.key), [targetKey, sourceKey, "antigravity:missing"]);
   await reader.onContinue(sourceKey);

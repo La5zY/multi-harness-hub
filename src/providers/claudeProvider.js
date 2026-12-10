@@ -649,8 +649,8 @@ class ClaudeProvider extends BaseProvider {
         undefined,
         { programmatic: "honor-preferred-location" }
       );
-      if (ok) await exec("claudeVSCodeSidebarSecondary.focus");
-      else await focusClaudeSidebar();
+      if (!ok) return false;
+      await exec("claudeVSCodeSidebarSecondary.focus");
       return true;
     }
     if (isNew) {

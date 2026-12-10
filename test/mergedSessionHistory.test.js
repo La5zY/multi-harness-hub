@@ -143,3 +143,38 @@ test("native thread attachments appear only for their owner and expose reference
   assert.deepEqual(sent.at(-1).items.map(x=>[x.source,x.label,x.body]),[["owner","Native attachment · file","draw.pdf"]]);
   assert.doesNotMatch(JSON.stringify(sent),/private-payload|foreign-file/);
 });
+
+test("refresh during pagination takes one fresh snapshot and is cancelled on disposal", async t => {
+  const write = fixture(t);
+  for (const close of [false, true]) {
+    const id = close ? "closed" : "open";
+    const source = write(id, [row(0, "session_meta", { id }),
+      ...Array.from({ length: 43 }, (_, i) => message(i + 1, "user", "Row " + i))]);
+    const extra = write(id + "-extra", [row(0, "session_meta", { id: id + "-extra" })]);
+    const pages = [];
+    let receive, dispose, release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const panel = {
+      onDidDispose(fn) { dispose = fn; },
+      webview: {
+        onDidReceiveMessage(fn) { receive = fn; },
+        async postMessage(data) {
+          if (data.type === "page") pages.push(data);
+          if (data.page === 2) await gate;
+        },
+      },
+    };
+    const host = { ViewColumn: { Active: 1 }, window: { createWebviewPanel: () => panel } };
+    showMergedSessionHistory(host, { sources: [source, extra] });
+    await receive({ action: "ready" });
+    const openingNext = receive({ action: "next" });
+    await receive({ action: "refresh" });
+    await receive({ action: "refresh" });
+    fs.appendFileSync(extra.filePath, JSON.stringify(message(0, "assistant", "Added after snapshot")) + "\n");
+    if (close) dispose();
+    release();
+    await openingNext;
+    assert.deepEqual(pages.map(p => p.page), close ? [1] : [1, 2, 1]);
+    if (!close) assert.match(JSON.stringify(pages.at(-1).items), /Added after snapshot/);
+  }
+});

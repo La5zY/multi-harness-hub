@@ -73,69 +73,70 @@ function isStrictSubpath(rootDir, targetPath) {
 }
 
 const _inProcessHeldLocks = new Set();
+const lockWait = new Int32Array(new SharedArrayBuffer(4));
+const lockSharingErrors = new Set(["EPERM", "EACCES", "EBUSY"]);
 
-// 在跨进程互斥锁文件保护下同步执行临界区函数（支持同进程可重入，自动回收已退出进程或超时的陈旧锁，超时未获锁时拒绝无锁覆写）
+// Windows may temporarily refuse opens and deletes while another handle is closing.
+function releaseFileLock(lockPath, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      fs.unlinkSync(lockPath);
+      return;
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      if (!lockSharingErrors.has(error.code) || Date.now() >= deadline) throw error;
+      Atomics.wait(lockWait, 0, 0, 12);
+    }
+  }
+}
+
+// 在跨进程锁内写入；只有确认为失效的持有者或未完成初始化的旧锁才可回收。
 function withFileLockSync(targetPath, fn, { timeoutMs = 2500, staleMs = 15000 } = {}) {
   const resolved = path.resolve(String(targetPath));
   const lockPath = `${resolved}.mhh.lock`;
-  if (_inProcessHeldLocks.has(lockPath)) {
-    return fn();
-  }
+  if (_inProcessHeldLocks.has(lockPath)) return fn();
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
   const deadline = Date.now() + Math.max(100, timeoutMs);
-  let acquired = false;
-
-  while (Date.now() <= deadline) {
+  let fd;
+  for (;;) {
     try {
-      const fd = fs.openSync(lockPath, "wx");
-      try {
-        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-      acquired = true;
+      fd = fs.openSync(lockPath, "wx");
       break;
-    } catch (err) {
-      if (err && err.code === "EEXIST") {
+    } catch (error) {
+      if (error.code !== "EEXIST" && !lockSharingErrors.has(error.code)) throw error;
+      if (error.code === "EEXIST") {
         try {
           const st = fs.statSync(lockPath);
-          const raw = fs.readFileSync(lockPath, "utf8").trim();
-          const holderPid = Number(raw.split(":")[0]) || 0;
-          const isStale =
-            Date.now() - (st.mtimeMs || 0) > staleMs ||
-            (holderPid > 1 && holderPid !== process.pid && !isPidAlive(holderPid));
-          if (isStale) {
+          const holder = Number(fs.readFileSync(lockPath, "utf8").split(":")[0]);
+          if (holder > 1 ? holder !== process.pid && !isPidAlive(holder) : Date.now() - st.mtimeMs > staleMs) {
             fs.unlinkSync(lockPath);
-            continue;
           }
-        } catch {}
-        const waitUntil = Date.now() + 12;
-        while (Date.now() < waitUntil) {
-          /* spin 12ms */
-        }
-        continue;
+        } catch { /* Lock may already be deleted or temporarily unavailable. */ }
       }
-      break;
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out acquiring file lock: ${lockPath} (${error.code})`, { cause: error });
+      }
+      Atomics.wait(lockWait, 0, 0, 12);
     }
   }
 
-  if (!acquired) {
-    throw new Error(`Timed out acquiring file lock: ${lockPath}`);
-  }
-
-  _inProcessHeldLocks.add(lockPath);
   try {
+    try {
+      fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+    _inProcessHeldLocks.add(lockPath);
     return fn();
   } finally {
     _inProcessHeldLocks.delete(lockPath);
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {}
+    releaseFileLock(lockPath, Math.max(100, timeoutMs));
   }
 }
 
 // 原子替换写入文本文件（若目标本身是软链接则自动穿透到真实目标文件写入，绝不破坏用户 dotfiles 软链）
-function atomicWriteTextSync(filePath, content, { defaultMode = 0o644 } = {}) {
+function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveExistingMode = true } = {}) {
   let realTarget = path.resolve(String(filePath));
   try {
     if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
@@ -146,7 +147,7 @@ function atomicWriteTextSync(filePath, content, { defaultMode = 0o644 } = {}) {
   fs.mkdirSync(dir, { recursive: true });
   let mode = defaultMode;
   try {
-    if (fs.existsSync(realTarget)) {
+    if (preserveExistingMode && fs.existsSync(realTarget)) {
       const st = fs.statSync(realTarget);
       if (st.mode) mode = st.mode & 0o777;
     }
@@ -155,7 +156,7 @@ function atomicWriteTextSync(filePath, content, { defaultMode = 0o644 } = {}) {
     dir,
     `.${path.basename(realTarget)}.mhh-tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
   );
-  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
+  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode, flag: "wx" });
   try {
     if (process.platform !== "win32") fs.chmodSync(tmpPath, mode);
   } catch {}
@@ -1193,8 +1194,8 @@ function isPidAlive(pid) {
   try {
     process.kill(n, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return error.code === "EPERM";
   }
 }
 

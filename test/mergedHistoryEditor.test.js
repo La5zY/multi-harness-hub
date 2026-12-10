@@ -9,6 +9,63 @@ const { DatabaseSync } = require("node:sqlite");
 const { setTimeout: delay } = require("node:timers/promises");
 const { mergeSessionGroups } = require("../src/core/sessionGroups");
 
+// Runs inside the isolated extension host. Capture the native URI at the OS
+// boundary so neither a real Codex extension nor a protocol handler is needed.
+async function runInExtensionHost() {
+  const vscode = require("vscode");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { setTimeout: delay } = require("node:timers/promises");
+  const { HUB_FIXTURE_HOME: home, HUB_FIXTURE_DONE: done, HUB_FIXTURE_EVENTS: events } = process.env;
+  if (require("node:os").homedir() !== home) throw Error("Unexpected user profile");
+  const hub = vscode.extensions.getExtension("open-harness.multi-harness-hub");
+  const { CodexProvider } = require(path.join(hub.extensionPath, "src/providers/codexProvider"));
+  const log = event => fs.appendFileSync(events, JSON.stringify(event) + "\n");
+  const launch = CodexProvider.prototype.launchInExtension;
+  CodexProvider.prototype.detectCapabilities = () => ({ hasExtension: true, hasCli: false, hasDesktopApp: false });
+  CodexProvider.prototype.launchInExtension = function (_host, options) {
+    const capture = uri => {
+      log({ type: "native", scheme: uri.scheme, authority: uri.authority, path: uri.path, query: uri.query });
+      return true;
+    };
+    return launch.call(this, {
+      Uri: vscode.Uri,
+      extensions: { getExtension: id => id === "openai.chatgpt" ? { isActive: true } : undefined },
+      env: {
+        uriScheme: "vscode",
+        asExternalUri: async uri => {
+          log({ type: "route", path: uri.path });
+          return uri.with({ query: "windowId=42" });
+        },
+        openExternal: capture,
+      },
+      commands: { executeCommand: async (id, arg) => id === "vscode.open" && capture(arg) },
+    }, options);
+  };
+  const changes = vscode.window.tabGroups.onDidChangeTabs(event => {
+    for (const tab of event.opened) {
+      if (tab.input instanceof vscode.TabInputWebview) log({ type: "tab", viewType: tab.input.viewType });
+    }
+  });
+  try {
+    await hub.activate();
+    await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
+    for (let i = 0; i < 280 && !fs.existsSync(done); i++) await delay(250);
+  } finally {
+    changes.dispose();
+  }
+}
+
+async function findFrame(context, predicate, host) {
+  for (let i = 0; i < 160 && host.exitCode === null; i++) {
+    for (const page of context.pages()) for (const frame of page.frames()) {
+      if (await predicate(frame).catch(() => false)) return frame;
+    }
+    await delay(200);
+  }
+  throw Error("Expected VS Code webview did not render");
+}
+
 // 在专用用户目录内使用真实扩展打开两份合成原生记录，再读取编辑器实际渲染的网页。
 async function run() {
   const { chromium } = require("playwright-core");
@@ -21,10 +78,15 @@ async function run() {
   fs.mkdirSync(workspace);
   fs.mkdirSync(path.join(profile, "User"), { recursive: true });
   fs.writeFileSync(path.join(profile, "User", "settings.json"), JSON.stringify({
-    "workbench.startupEditor": "none", "harnessHub.autoFollowSystemTheme": false, "harnessHub.autoMountStandaloneWorkspace": false,
+    "workbench.startupEditor": "none", "harnessHub.enabledHarnesses": ["codex"], "harnessHub.launchMode": "extension", "harnessHub.autoFollowSystemTheme": false, "harnessHub.autoMountStandaloneWorkspace": false,
   }));
   const db = new DatabaseSync(path.join(nativeDir, "..", "state_5.sqlite"));
-  db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, cwd TEXT, rollout_path TEXT, archived INTEGER)");
+  db.exec(`CREATE TABLE threads (
+    id TEXT PRIMARY KEY, name TEXT, cwd TEXT, rollout_path TEXT, archived INTEGER,
+    title TEXT, first_user_message TEXT, preview TEXT, model TEXT, project_id TEXT,
+    is_pinned INTEGER DEFAULT 0, tokens_used INTEGER DEFAULT 0, recency_at_ms INTEGER DEFAULT 1000,
+    updated_at_ms INTEGER, updated_at INTEGER, source TEXT DEFAULT 'vscode'
+  )`);
   const ids = ["test-primary", "test-source"];
   try {
     for (const [i, id] of ids.entries()) {
@@ -34,25 +96,20 @@ async function run() {
         { type: "session_meta", payload: { id } },
         { timestamp, type: "event_msg", payload: { type: "user_message", message: "Rendered message " + i } },
       ].map(row => JSON.stringify(row)).join("\n") + "\n");
-      db.prepare("INSERT INTO threads VALUES (?,?,?,?,0)").run(id, "Native title " + i, workspace, file);
+      db.prepare("INSERT INTO threads (id,name,cwd,rollout_path,archived) VALUES (?,?,?,?,0)").run(id, "Native title " + i, workspace, file);
     }
   } finally { db.close(); }
   mergeSessionGroups("codex:" + ids[0], ["codex:" + ids[1]], home);
   const testRunner = path.join(temp, "open.cjs");
-  fs.writeFileSync(testRunner, `
-    exports.run = async () => {
-      const vscode = require("vscode"), fs = require("node:fs");
-      if (require("node:os").homedir() !== process.env.HUB_FIXTURE_HOME) throw Error("Unexpected user profile");
-      await vscode.extensions.getExtension("open-harness.multi-harness-hub").activate();
-      await vscode.commands.executeCommand("harnessHub.viewMergedHistory", "codex:test-primary");
-      for(let i=0;i<240&&!fs.existsSync(process.env.HUB_FIXTURE_DONE);i++) await new Promise(r=>setTimeout(r,250));
-    };
-  `);
+  fs.writeFileSync(testRunner, "exports.run = " + runInExtensionHost.toString());
+  const events = path.join(temp, "events.jsonl");
+  fs.writeFileSync(events, "");
+  const readEvents = () => fs.readFileSync(events, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
   const done = path.join(temp, "verified");
   // 仅把原生对话数据隔离到扩展宿主；macOS 桌面进程不使用虚构的登录用户目录。
   const extensionEnv = { HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"),
     CLAUDE_CONFIG_DIR: path.join(home, ".claude"), XDG_CONFIG_HOME: path.join(home, ".config"),
-    XDG_DATA_HOME: path.join(home, ".local", "share"), HUB_FIXTURE_HOME: home, HUB_FIXTURE_DONE: done };
+    XDG_DATA_HOME: path.join(home, ".local", "share"), HUB_FIXTURE_HOME: home, HUB_FIXTURE_DONE: done, HUB_FIXTURE_EVENTS: events };
   const env = process.platform === "darwin"
     ? { ...process.env }
     : { ...process.env, ...extensionEnv };
@@ -75,20 +132,29 @@ async function run() {
     for (let i=0; i<250 && !fs.existsSync(portFile) && host.exitCode === null; i++) await delay(100);
     if (!fs.existsSync(portFile)) throw Error("VS Code failed to start. " + log);
     cdp = await chromium.connectOverCDP("http://127.0.0.1:" + fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0]);
-    let found = false;
-    for (let i=0; i<160 && host.exitCode === null && !found; i++) {
-      for (const page of cdp.contexts()[0].pages()) for (const frame of page.frames()) {
-        const texts = await frame.locator("#items article pre").allTextContents().catch(() => []);
-        if (!texts.length) continue;
-        assert.deepEqual(texts, ["Rendered message 0", "Rendered message 1"]);
-        assert.equal(await frame.getByRole("button", { name: /Continue.*Native title 0/ }).count(), 1);
-        found = true;
-        break;
-      }
-      if (!found) await delay(200);
+    const context = cdp.contexts()[0];
+    const target = '[data-session-key="codex:test-primary"]';
+    const sidebar = await findFrame(context, frame => frame.locator(target).isVisible(), host);
+    assert.equal(await sidebar.locator('[data-session-key="codex:test-source"]').count(), 0);
+    await sidebar.locator(target + " .session-title").click();
+    for (let i = 0; i < 100 && !readEvents().some(e => e.type === "native"); i++) {
+      assert.ok(!readEvents().some(e => e.type === "tab" && e.viewType.includes("mergedSessionHistory")),
+        "Clicking the grouped row opened the history reader");
+      await delay(100);
     }
-    assert.ok(found, "Merged history did not render. " + log);
-    console.log("Real VS Code rendered both native histories and the target Continue action.");
+    const actual = readEvents();
+    const routes = actual.filter(event => event.type === "route" || event.type === "native");
+    assert.deepEqual(routes, [
+      { type: "route", path: "/local/test-primary" },
+      { type: "native", scheme: "vscode", authority: "openai.chatgpt", path: "/local/test-primary", query: "windowId=42" },
+    ], "Expected exactly one window route and one native open. Captured " + JSON.stringify(routes));
+    assert.ok(!actual.some(e => e.type === "tab" && e.viewType.includes("mergedSessionHistory")));
+    await sidebar.locator(target).click({ button: "right" });
+    await sidebar.getByText("View Merged History", { exact: true }).click();
+    const reader = await findFrame(context, frame => frame.locator("#items article pre").first().isVisible(), host);
+    assert.deepEqual(await reader.locator("#items article pre").allTextContents(), ["Rendered message 0", "Rendered message 1"]);
+    assert.equal(await reader.getByRole("button", { name: /Continue.*Native title 0/ }).count(), 1);
+    console.log("Grouped row requested the native target. Explicit history action rendered both records.");
   } finally {
     fs.writeFileSync(done, "");
     if (cdp) await cdp.close().catch(() => {});
