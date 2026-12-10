@@ -7,6 +7,7 @@
  */
 "use strict";
 
+const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
 const { antigravityReplyText } = require("./antigravityPublicHistory");
 const { isClaudeServiceRecord } = require("./claudePublicHistory");
@@ -35,8 +36,7 @@ const HARNESS_META = {
 function _readSnippetUtf8(filePath, maxChars = 260) {
   const slice = readFileHeadTailUtf8(filePath, 4096, 0);
   if (!slice?.head) return "";
-  const compact = slice.head
-    .replace(/<!--[\s\S]*?-->/g, "")
+  const compact = withoutMarkupComments(slice.head)
     .replace(/\s+/g, " ")
     .trim();
   if (!compact) return "";

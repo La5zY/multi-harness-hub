@@ -13,6 +13,7 @@
  */
 "use strict";
 
+const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
 const path = require("node:path");
 const { readDirectoryIdentity, remapCustomProjectOnDisk } = require("./projectFolderStore");
@@ -615,8 +616,7 @@ function finalizeSessionFiles({
 
 // 清洗并截断提取出的单行文件用途摘要（去除装饰符号、版权样板与重复文件名，控制在 34 字以内）
 function _cleanSummaryLine(raw, fileBaseName = "") {
-  let s = String(raw || "")
-    .replace(/<!--[\s\S]*?-->/g, " ")
+  let s = withoutMarkupComments(String(raw || ""))
     .replace(/^#+\s*/, "")
     .replace(/^\*\s+/, "")
     .replace(/^\/\/+\s*/, "")
@@ -670,9 +670,8 @@ function _extractSummaryFromFileContent(filePath, baseName, ext) {
     } catch {}
   }
 
-  const lines = head
+  const lines = withoutMarkupComments(head)
     .replace(/^\uFEFF/, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
     .split(/\r?\n/);
 
   // 1. Markdown：优先取首个一级/二级标题，其次取首段说明文字

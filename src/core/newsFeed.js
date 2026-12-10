@@ -4,6 +4,7 @@
  */
 "use strict";
 
+const { markupToText } = require("./markupText");
 const fs = require("node:fs");
 const path = require("node:path");
 const { HOME } = require("./workspacePaths");
@@ -296,14 +297,10 @@ function decodeEntities(raw) {
 }
 
 // 剥离 HTML 标签与脚本样式噪音，按整词边界截断为干净的纯文本摘要
-function stripHtmlToText(raw, maxLen = 210) {
+function stripHtmlToText(raw, maxLen = 210, article = false) {
   if (!raw || typeof raw !== "string") return "";
   const decoded = decodeEntities(raw);
-  const text = decoded
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<figure[\s\S]*?<\/figure>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+  const text = markupToText(decoded, article)
     .replace(/\s+/g, " ")
     .replace(/\s+([,.;:!?])/g, "$1")
     .trim();
@@ -405,13 +402,15 @@ function parseFeedXml(xml, source) {
         block.match(/<link[^>]+href=["']([^"']+)["']/i);
       url = altLink ? decodeEntities(altLink[1]).trim() : "";
     } else {
-      url = decodeEntities(extractTag(block, "link")).replace(/<[^>]+>/g, "").trim();
+      url = markupToText(decodeEntities(extractTag(block, "link"))).trim();
       if (!url) {
         const guid = decodeEntities(extractTag(block, "guid")).trim();
         if (guid.startsWith("http")) url = guid;
       }
     }
-    if (!url || !url.startsWith("http")) continue;
+    if (!URL.canParse(url) || /[<>\s]/u.test(url)) continue;
+    const link = new URL(url);
+    if (!["https:", "http:"].includes(link.protocol) || link.username || link.password) continue;
 
     const rawDate =
       extractTag(block, "pubDate") ||
@@ -829,9 +828,7 @@ async function fetchArticleExcerpt(articleUrl, maxChars = 4200) {
       html.match(/<main[\s>][\s\S]*?<\/main>/i) ||
       html.match(/<body[\s>][\s\S]*?<\/body>/i) ||
       [])[0] || html;
-  const cleaned = mainBlock
-    .replace(/<(?:nav|header|footer|aside|noscript|svg|form|button|script|style)[\s>][\s\S]*?<\/(?:nav|header|footer|aside|noscript|svg|form|button|script|style)>/gi, " ");
-  return stripHtmlToText(cleaned, maxChars);
+  return stripHtmlToText(mainBlock, maxChars, true);
 }
 
 // 从本地磁盘读取上一次缓存的每日 AI 简报数据，实现离线或启动首屏秒开

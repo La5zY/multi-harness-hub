@@ -12,6 +12,7 @@
  */
 "use strict";
 
+const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
 const childProcess = require("node:child_process");
 const path = require("node:path");
@@ -113,8 +114,7 @@ function _readTextSlice(filePath, maxChars = 4200) {
 
 // 去除 HTML 注释并把多行空白压缩为紧凑的单行摘要片段
 function _compactSnippet(text, maxChars = 320) {
-  const clean = String(text || "")
-    .replace(/<!--[\s\S]*?-->/g, " ")
+  const clean = withoutMarkupComments(String(text || ""))
     .replace(/\s+/g, " ")
     .trim();
   if (!clean) return "";
@@ -388,7 +388,7 @@ function syncProjectSharedMemory({
     memoryFile: paths.memoryFile,
     ...(paths.recoveryDir ? { recoveryDir: paths.recoveryDir } : {}),
     canonicalRoot: paths.canonicalRoot,
-    pinnedNotes: pinnedBody.replace(/<!--[\s\S]*?-->/g, "").trim(),
+    pinnedNotes: withoutMarkupComments(pinnedBody).trim(),
     rules,
     memories,
     peerLines,
