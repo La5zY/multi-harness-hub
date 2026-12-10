@@ -660,8 +660,8 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
-  opacity: 0.92;
-  transition: opacity 90ms ease, transform 90ms ease;
+  opacity: 1;
+  transition: transform 90ms ease;
 }
 /* 悬停在项目头时仅临时收起最右侧的数字计数胶囊与分支胶囊，把右端 38px 空间让给 `+` / `⋯` 微按钮，保留全部模型图标与活跃呼吸灯 */
 .project-header:is(:hover, :focus-visible, .menu-active):not(.editing),
@@ -1152,11 +1152,9 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 @keyframes hub-active-icon-glow {
   0%, 100% {
     transform: scale(1.06);
-    opacity: 1;
   }
   50% {
     transform: scale(1.13);
-    opacity: 0.94;
   }
 }
 
@@ -1485,6 +1483,10 @@ body.vscode-high-contrast-light .tree-icon.ext-code { color: #2563eb; }
 /* 文件与文件夹拖拽高亮态及底部「向上拖出子目录 / 移出会话列表」快捷放置槽 */
 /* Drag-and-drop active drop-target highlight & bottom Quick Drop-Out dock */
 .dragging-row {
+  border-style: dashed;
+  background: rgba(148, 163, 184, 0.08);
+}
+.dragging-row :is(.proj-name, .proj-count, .proj-wt-pill, .session-title, .session-sub, .tree-label, .tree-summary) {
   opacity: 0.55;
 }
 

@@ -74,7 +74,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.12.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.13.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```
@@ -102,6 +102,8 @@ See the [Release and maintenance guide](https://github.com/La5zY/multi-harness-h
 - `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + Side Chat attachment bridge + 3-harness turn jump + setup wizard), `SessionsViewProvider`, `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail & universal file dropzone), `WelcomePanelController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/webview.*`, `media/welcome.*`, `media/turnRail.*`).
 
 ## Test & Build
+
+Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI tests Explorer layout and icon rendering against the current stable VS Code and Chromium before packaging.
 
 ```bash
 npm test

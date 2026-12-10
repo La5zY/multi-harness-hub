@@ -1843,31 +1843,99 @@ class WorkspaceBridge {
       } catch {}
     }
 
-    // 通用兜底（Antigravity 或目标扩展尚未激活命令时）：聚焦对应 Side Chat 并将 `@path` 引用写入剪贴板
-    // Universal fallback (Antigravity or when vendor command is unavailable): focus Side Chat & copy `@path` mentions
+    // Antigravity 及通用兜底：原生 `antigravity.addFileToChat`、剪贴板 `@path` 复制与 `antigravity.panel.focus` 聚焦三步相互独立容错，避免剪贴板异常阻断原生挂载，并如实区分已注入文件数与已复制路径数
     const mentions = resolvedPaths
       .map((fp) => (/\s/.test(fp) ? `@"${fp}"` : `@${fp}`))
       .join(" ");
+    let addedFileCount = 0;
+    if (harness === "antigravity") {
+      try {
+        if (typeof vscode.commands.getCommands === "function") {
+          const allCmds = await vscode.commands.getCommands(true);
+          if (Array.isArray(allCmds) && allCmds.includes("antigravity.addFileToChat")) {
+            const fileUris = resolvedPaths
+              .filter((fp) => {
+                try {
+                  return fs.statSync(fp).isFile();
+                } catch {
+                  return false;
+                }
+              })
+              .map((fp) => vscode.Uri.file(fp));
+            if (fileUris.length > 0) {
+              await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
+              addedFileCount = fileUris.length;
+            }
+          }
+        }
+      } catch {}
+    }
+
+    let copiedOk = false;
+    let clipErrorMsg = "";
     try {
       await vscode.env.clipboard.writeText(mentions);
+      copiedOk = true;
     } catch (clipErr) {
+      clipErrorMsg = clipErr?.message || "Failed to copy @file mentions to clipboard";
+    }
+
+    if (harness === "antigravity") {
+      try {
+        await vscode.commands.executeCommand("antigravity.panel.focus");
+      } catch {
+        try {
+          await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
+        } catch {}
+      }
+    }
+
+    if (addedFileCount === 0 && !copiedOk) {
       return {
         ok: false,
         count: 0,
+        attachedCount: 0,
+        copiedCount: 0,
         harness,
-        error: clipErr?.message || "Failed to copy @file mentions to clipboard",
+        error: clipErrorMsg || "Failed to attach or copy @file mentions",
       };
     }
-    if (harness === "antigravity") {
-      try {
-        await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
-      } catch {}
+
+    if (addedFileCount > 0) {
+      const hasUnattachedFolders = addedFileCount < resolvedPaths.length;
+      const msg =
+        hasUnattachedFolders && copiedOk
+          ? `Attached ${addedFileCount} file(s) to ${label} & copied ${resolvedPaths.length} @path(s) (press ⌘V for folders)`
+          : copiedOk
+            ? `Attached ${addedFileCount} file(s) to ${label} & copied @paths`
+            : hasUnattachedFolders
+              ? `Attached ${addedFileCount} file(s) to ${label}. Could not copy remaining paths: ${clipErrorMsg}`
+              : `Attached ${addedFileCount} file(s) to ${label}`;
+      vscode.window.setStatusBarMessage(msg, 4200);
+      return {
+        ok: true,
+        count: addedFileCount,
+        attachedCount: addedFileCount,
+        copiedCount: copiedOk ? resolvedPaths.length : 0,
+        harness,
+        paths: resolvedPaths,
+        via: hasUnattachedFolders && copiedOk ? "antigravity.addFileToChat+clipboard" : "antigravity.addFileToChat",
+      };
     }
+
     vscode.window.setStatusBarMessage(
       `Copied ${resolvedPaths.length} @file reference(s) for ${label} — press ⌘V in Side Chat`,
       4200
     );
-    return { ok: true, count: resolvedPaths.length, harness, paths: resolvedPaths, via: "clipboard" };
+    return {
+      ok: true,
+      count: resolvedPaths.length,
+      attachedCount: 0,
+      copiedCount: resolvedPaths.length,
+      harness,
+      paths: resolvedPaths,
+      via: "clipboard",
+    };
   }
 
   // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地滚动跳转到目标对话轮次：

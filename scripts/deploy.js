@@ -40,8 +40,17 @@ const {
 } = require("../src/core/htmlPreviewServer");
 const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepper");
 
+const { atomicWriteTextSync, normalizePath } = require("../src/core/types");
+
+const { isHubManagedGlass, syncGlassImports, buildGlassBundle } = require("../src/core/glassImports");
+
 const ROOT = path.resolve(__dirname, "..");
 const HOME = os.homedir();
+
+// 报告过期的导入路径，保留用户设置以便其恢复样式文件。
+function warnMissingCss(fp) {
+  log("Warn", `Skipping missing CSS import: ${fp}`);
+}
 
 // 解析一键部署脚本支持的全部命令行参数开关（如 `--yes`、`--with-glass`、`--doctor`、`--uninstall`）
 function parseCliArgs(argv) {
@@ -453,15 +462,10 @@ async function main() {
           }
           const hubGlassPath = path.resolve(path.join(HOME, ".multi-harness-hub", "glass.css"));
           const repoGlassPath = path.resolve(path.join(ROOT, "themes", "glass.css"));
-          // 判断导入样式路径是否为 Multi-Harness Hub 自身托管的 `glass.css`（绝不误删用户个人的自定义样式表）
-          const isHubManagedGlass = (rawImp) => {
-            const resolved = path.resolve(String(rawImp || "").replace(/^file:\/\//, ""));
-            return resolved === hubGlassPath || resolved === repoGlassPath;
-          };
           let remainingCssImports = [];
           if (Array.isArray(cur["vscode_vibrancy.imports"])) {
-            const nextImports = cur["vscode_vibrancy.imports"].filter((p) => !isHubManagedGlass(p));
-            remainingCssImports = nextImports.map((p) => String(p || "").replace(/^file:\/\//, ""));
+            const nextImports = cur["vscode_vibrancy.imports"].filter((p) => !isHubManagedGlass(p, hubGlassPath, repoGlassPath));
+            remainingCssImports = nextImports.map(normalizePath);
             if (nextImports.length !== cur["vscode_vibrancy.imports"].length) {
               cur["vscode_vibrancy.imports"] = nextImports;
               dirty = true;
@@ -511,12 +515,7 @@ async function main() {
             if (mStart >= 0 && mEnd > mStart) {
               const pluginObj = JSON.parse(mainRaw.slice(mStart + marker.length, mEnd));
               if (pluginObj?.imports && typeof pluginObj.imports.css === "string") {
-                let rebuiltCss = "";
-                for (const cssFp of remainingCssImports) {
-                  if (cssFp.endsWith(".css") && fs.existsSync(cssFp)) {
-                    rebuiltCss += `<style>${fs.readFileSync(cssFp, "utf8")}</style>`;
-                  }
-                }
+                const rebuiltCss = buildGlassBundle(remainingCssImports, warnMissingCss);
                 if (pluginObj.imports.css !== rebuiltCss) {
                   pluginObj.imports.css = rebuiltCss;
                   const nextMain =
@@ -657,7 +656,7 @@ async function main() {
       }
     }
     fs.mkdirSync(path.dirname(glassDest), { recursive: true, mode: 0o700 });
-    fs.copyFileSync(path.join(ROOT, "themes", "glass.css"), glassDest);
+    atomicWriteTextSync(glassDest, fs.readFileSync(path.join(ROOT, "themes", "glass.css"), "utf8"));
   }
 
   if (!opts.dryRun) {
@@ -786,36 +785,12 @@ async function main() {
         }
         cur["workbench.colorCustomizations"] = nextColors;
 
-        const imports = Array.isArray(cur["vscode_vibrancy.imports"])
-          ? cur["vscode_vibrancy.imports"].map((p) => String(p || "").replace(/^file:\/\//, ""))
-          : [];
-        if (!imports.some((p) => p.endsWith("glass.css"))) {
-          imports.push(glassDest);
-        }
-        cur["vscode_vibrancy.imports"] = imports;
+        cur["vscode_vibrancy.imports"] = syncGlassImports(
+          cur["vscode_vibrancy.imports"], glassDest, path.join(ROOT, "themes", "glass.css")
+        );
       }
 
-      // 仅在启用毛玻璃且命中 Hub 托管的 `glass.css` 路径时同步内置样式表，绝不误覆盖用户自定义样式文件
-      const activeImports = Array.isArray(cur["vscode_vibrancy.imports"]) ? cur["vscode_vibrancy.imports"] : [];
-      const srcGlass = path.join(ROOT, "themes", "glass.css");
-      const hubManagedGlass = path.resolve(path.join(HOME, ".multi-harness-hub", "glass.css"));
-      const cssTargets = [];
-      for (const imp of activeImports) {
-        const cleanImp = String(imp || "").replace(/^file:\/\//, "");
-        if (cleanImp.endsWith(".css")) {
-          cssTargets.push(cleanImp);
-        }
-        if (
-          opts.withGlass &&
-          path.resolve(cleanImp) === hubManagedGlass &&
-          path.resolve(cleanImp) !== path.resolve(srcGlass)
-        ) {
-          try {
-            fs.mkdirSync(path.dirname(cleanImp), { recursive: true });
-            fs.copyFileSync(srcGlass, cleanImp);
-          } catch {}
-        }
-      }
+      const cssTargets = opts.withGlass ? cur["vscode_vibrancy.imports"] : [];
 
       // 若 VS Code `out/main.js` 已注入 Vibrancy 运行时且可写，通过同目录临时文件原子替换同步最新 `glass.css`（杜绝磁盘满原地截断损坏启动文件）
       let newlyPatchedTurnRailCss = false;
@@ -836,12 +811,7 @@ async function main() {
           const mEnd = mStart >= 0 ? mainRaw.indexOf(endMarker, mStart + marker.length) : -1;
           if (mStart >= 0 && mEnd > mStart) {
             const pluginObj = JSON.parse(mainRaw.slice(mStart + marker.length, mEnd));
-            let combinedCss = "";
-            for (const cssFp of cssTargets) {
-              if (fs.existsSync(cssFp)) {
-                combinedCss += `<style>${fs.readFileSync(cssFp, "utf8")}</style>`;
-              }
-            }
+            const combinedCss = buildGlassBundle(cssTargets, warnMissingCss);
             if (combinedCss && pluginObj?.imports) {
               if (pluginObj.imports.css !== combinedCss) {
                 pluginObj.imports.css = combinedCss;
@@ -849,9 +819,8 @@ async function main() {
                   mainRaw.slice(0, mStart + marker.length) +
                   JSON.stringify(pluginObj) +
                   mainRaw.slice(mEnd);
-                const tmpMain = `${perm.mainJsPath}.mhh-tmp.${process.pid}`;
-                fs.writeFileSync(tmpMain, updatedMain, "utf8");
-                fs.renameSync(tmpMain, perm.mainJsPath);
+                atomicWriteTextSync(perm.mainJsPath, updatedMain);
+                newlyPatchedTurnRailCss = true;
                 log("OK", `Refreshed Vibrancy CSS bundle in ${path.basename(perm.mainJsPath)}`);
               }
               if (combinedCss.includes(VIBRANCY_TURN_RAIL_MARKER)) {
@@ -859,7 +828,7 @@ async function main() {
                   hadMarkerBefore,
                   baseHome: HOME,
                 });
-                newlyPatchedTurnRailCss = Boolean(stampRes.newlyPatched);
+                newlyPatchedTurnRailCss ||= Boolean(stampRes.newlyPatched);
               }
               if (combinedCss.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER)) {
                 const expStampRes = recordVibrancyMarkerStamp({
@@ -871,15 +840,23 @@ async function main() {
                   newlyPatchedTurnRailCss = true;
                 }
               }
+            } else {
+              throw new Error("Missing Vibrancy imports in embedded configuration");
             }
+          } else if (mainRaw.includes("VSCODE-VIBRANCY-START")) {
+            throw new Error("Unrecognized Vibrancy configuration format");
+          } else {
+            log("Notice", "Enable Vibrancy and restart the IDE to load the configured CSS.");
           }
-        } catch {}
+        } catch (err) {
+          throw new Error(`Could not sync Vibrancy CSS in ${perm.mainJsPath}: ${err.message}`);
+        }
       }
 
       fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
       log("OK", `Updated ${ide.name} settings (launchMode="${opts.mode}")`);
       if (newlyPatchedTurnRailCss) {
-        log("Notice", `Side Chat Turn Rail CSS (${VIBRANCY_TURN_RAIL_MARKER}) was newly written to Electron main.js — click VS Code's [Restart] button (or Cmd+Q & reopen once) to activate.`);
+        log("Notice", `Updated Hub CSS was written to Electron main.js — click VS Code's [Restart] button (or Cmd+Q & reopen once) to activate.`);
       }
     }
 

@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -89,6 +89,12 @@
         "path": "./themes/liquid-glass-light.json"
       }
     ],
+    "icons": {
+      "hub-standalone-refresh": {
+        "description": "Refresh sessions in the Hub standalone workspace",
+        "default": "refresh"
+      }
+    },
     "views": {
       "explorer": [
         {
@@ -185,7 +191,7 @@
       {
         "command": "harnessHub.refreshSessions",
         "title": "Harness Hub: Refresh Projects & Conversations",
-        "icon": "$(refresh)"
+        "icon": "$(hub-standalone-refresh)"
       },
       {
         "command": "harnessHub.reviewGitDiff",
@@ -236,6 +242,13 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "harnessHub.refreshSessions",
+          "when": "view == harnessHub.sessionsView && harnessHub.isStandaloneWorkspace",
+          "group": "navigation"
+        }
+      ],
       "explorer/context": [
         {
           "command": "harnessHub.attachFilesToSideChat",

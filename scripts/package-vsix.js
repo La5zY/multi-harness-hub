@@ -10,6 +10,13 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
+
+// 打包前置强制防回归门禁：任何历史回归测试未通过时直接中止打包，从根源阻断旧 Bug 随新包溜入本机或市场
+execFileSync(process.execPath, [path.join(ROOT, "test", "hub.test.js")], {
+  cwd: ROOT,
+  stdio: "inherit",
+});
+
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const distDir = path.join(ROOT, "dist");
 fs.mkdirSync(distDir, { recursive: true });

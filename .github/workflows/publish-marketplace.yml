@@ -56,6 +56,17 @@ jobs:
       - name: Run regression tests
         run: node test/hub.test.js
 
+      - name: Check rendered UI against current stable VS Code
+        run: |
+          npm install --prefix "$RUNNER_TEMP/hub-ui" --no-package-lock --ignore-scripts playwright-core@1.55.0
+          curl --fail --location --retry 3 https://update.code.visualstudio.com/latest/linux-x64/stable -o "$RUNNER_TEMP/code.tgz"
+          mkdir "$RUNNER_TEMP/hub-code"
+          tar xzf "$RUNNER_TEMP/code.tgz" --strip-components=1 -C "$RUNNER_TEMP/hub-code"
+          export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
+          export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/code"
+          export CHROME_EXECUTABLE="$(command -v google-chrome)"
+          xvfb-run -a node test/rendered.test.js
+
       - name: Package and verify VSIX
         run: |
           mkdir -p dist

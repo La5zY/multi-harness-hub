@@ -3,6 +3,8 @@
  */
 "use strict";
 
+const { syncGlassImports, isHubManagedGlass, wrapGlassStyle } = require("./core/glassImports");
+const { atomicWriteTextSync } = require("./core/types");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
@@ -24,7 +26,7 @@ const {
 const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const { remapCustomProjectOnDisk } = require("./core/projectMemory");
-const { normalizePath, ensureStandaloneWorkspaceDir, isStandaloneScratchDir } = require("./core/types");
+const { normalizePath, resolveStandaloneWorkspaceDir, ensureStandaloneWorkspaceDir, isStandaloneScratchDir } = require("./core/types");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
@@ -251,6 +253,15 @@ function makeSeenSessionStore(globalState) {
 
 // VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧微缩轮次轨、中央 Nexus 看板、主题自愈与全局命令
 function activate(context) {
+  // 独立目录的视图工具栏由宿主创建，折叠状态下也能为 CSS 提供稳定的身份标记。
+  const syncStandaloneContext = () => {
+    const folders = vscode.workspace.workspaceFolders || [];
+    const standalone = !vscode.env.remoteName && folders.length === 1 &&
+      folders[0].uri.scheme === "file" && folders[0].uri.fsPath === resolveStandaloneWorkspaceDir();
+    return vscode.commands.executeCommand("setContext", "harnessHub.isStandaloneWorkspace", standalone);
+  };
+  syncStandaloneContext();
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(syncStandaloneContext));
   ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
@@ -571,7 +582,7 @@ function activate(context) {
           !fs.existsSync(destGlass) ||
           fs.readFileSync(srcGlass, "utf8") !== fs.readFileSync(destGlass, "utf8");
         if (needCopy) {
-          fs.copyFileSync(srcGlass, destGlass);
+          atomicWriteTextSync(destGlass, fs.readFileSync(srcGlass, "utf8"));
         }
       }
 
@@ -698,24 +709,10 @@ function activate(context) {
 
         const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
         const curImports = Array.isArray(vibCfg.get("imports")) ? [...vibCfg.get("imports")] : [];
-        if (fs.existsSync(srcGlass)) {
-          const srcGlassTxt = fs.readFileSync(srcGlass, "utf8");
-          for (const imp of curImports) {
-            const cleanImp = String(imp || "").replace(/^file:\/\//, "");
-            if (cleanImp.endsWith("glass.css") && path.resolve(cleanImp) !== path.resolve(srcGlass)) {
-              try {
-                if (!fs.existsSync(cleanImp) || fs.readFileSync(cleanImp, "utf8") !== srcGlassTxt) {
-                  fs.mkdirSync(path.dirname(cleanImp), { recursive: true });
-                  fs.copyFileSync(srcGlass, cleanImp);
-                }
-              } catch {}
-            }
-          }
-        }
-        if (!curImports.some((p) => String(p || "").endsWith("glass.css"))) {
-          curImports.push(destGlass);
+        const nextImports = syncGlassImports(curImports, destGlass, srcGlass);
+        if (JSON.stringify(nextImports) !== JSON.stringify(curImports)) {
           autoSyncingVibrancyAt = Date.now();
-          await vibCfg.update("imports", curImports, vscode.ConfigurationTarget.Global);
+          await vibCfg.update("imports", nextImports, vscode.ConfigurationTarget.Global);
         }
         const desiredType = process.platform === "win32" ? "acrylic" : "under-window";
         if (!vibCfg.get("type")) {
@@ -779,10 +776,10 @@ function activate(context) {
       if (!vibExt) return;
       const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
       const imports = vibCfg.get("imports", []);
+      const srcGlass = path.join(context.extensionPath, "themes", "glass.css");
+      const destGlass = path.join(resolveConfigPaths().hubStateDir, "glass.css");
       const glassImportPath = Array.isArray(imports)
-        ? imports
-            .map((p) => normalizePath(String(p || "")))
-            .find((p) => p.endsWith("glass.css"))
+        ? imports.map(normalizePath).find((fp) => isHubManagedGlass(fp, destGlass, srcGlass))
         : "";
       if (!glassImportPath && !vibCfg.get("type")) return;
 
@@ -800,16 +797,8 @@ function activate(context) {
       const desiredAuto = Boolean(vibCfg.get("enableAutoTheme", false));
       const mainTxt = fs.readFileSync(mainJsPath, "utf8");
       const hasVibrancy = mainTxt.includes("VSCODE-VIBRANCY-START");
-      const hasHubRule =
-        (mainTxt.includes("purpose=webviewView") ||
-          mainTxt.includes('src*=\\"multi-harness-hub\\"') ||
-          mainTxt.includes('src*="multi-harness-hub"')) &&
-        mainTxt.includes("monaco-pane-drop-overlay") &&
-        mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER) &&
-        mainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER) &&
-        mainTxt.includes("Turn Rail Preview Dropzone") &&
-        !mainTxt.includes(".explorer-viewlet") &&
-        !mainTxt.includes("split-view-container:has(.pane-header");
+      const bundledStyle = glassImportPath && wrapGlassStyle(fs.readFileSync(srcGlass, "utf8"));
+      const hasHubRule = bundledStyle && mainTxt.includes(JSON.stringify(bundledStyle).slice(1, -1));
       const hadMarkerBefore = mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
       const hadExplorerMarkerBefore = mainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
       const themeOutOfSync =

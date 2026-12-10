@@ -4120,6 +4120,10 @@ test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay su
     assert.equal(agyRes.ok, true);
     assert.equal(agyRes.via, "clipboard");
     assert.ok(clipboardText.includes(`@"${spaceFile}"`));
+    assert.ok(
+      executedCommands.some((c) => c.cmd === "antigravity.panel.focus"),
+      "Antigravity attach/copy must focus antigravity.panel.focus"
+    );
 
     bridge.dispose();
   } finally {
@@ -5332,9 +5336,14 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
 
     // Verify bare `@diff` shorthand handle resolves cleanly in resolveHubMentionUri (matches MCP tool schema)
     const { resolveHubMentionUri } = require("../src/core/studioArtifacts");
-    const bareDiffMention = await resolveHubMentionUri("@diff", { projectPath: rootDir });
+    const diffFixture = path.join(fakeHome, "diff-fixture");
+    fs.mkdirSync(diffFixture);
+    require("node:child_process").execFileSync("git", ["init", "--quiet", diffFixture]);
+    fs.writeFileSync(path.join(diffFixture, "example.txt"), "diff fixture content\n");
+    const bareDiffMention = await resolveHubMentionUri("@diff", { projectPath: diffFixture });
     assert.equal(bareDiffMention.kind, "diff");
-    assert.equal(bareDiffMention.ok, true);
+    assert.equal(bareDiffMention.ok, true, bareDiffMention.error);
+    assert.match(bareDiffMention.diffText, /diff fixture content/);
 
     // Verify execFileAsync immediately sends EOF on child stdin so non-TTY CLIs (`codex exec`) never hang waiting for stdin
     const { execFileAsync } = require("../src/core/process");
@@ -6682,9 +6691,8 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
   );
   const glassCssSrc = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
   assert.ok(
-    glassCssSrc.includes("hub-standalone-explorer-hide-v1") &&
-      glassCssSrc.includes('.pane-header > .icon[aria-label="Conversations" i]'),
-    "glass.css must hide the synthetic Explorer > Conversations header via collapse-safe unlocalized .icon[aria-label='Conversations' i]"
+    glassCssSrc.includes(require("../src/core/mcpSync").VIBRANCY_EXPLORER_SCRATCH_MARKER),
+    "Explorer deployment marker must match the bundled stylesheet"
   );
   assert.equal(
     glassCssSrc.includes('[aria-label^="Conversations " i]'),
@@ -7436,7 +7444,7 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     wvJs.indexOf("function renderFilterChips()")
   );
   assert.ok(toolsBlock.includes("Nexus Dashboard & AI Briefing"));
-  assert.ok(toolsBlock.includes("Copy @File Mentions for Antigravity…"));
+  assert.ok(toolsBlock.includes("Attach / Copy @Files for Antigravity…"));
   assert.ok(toolsBlock.includes("Sync MCP & Global Rules"));
   assert.ok(toolsBlock.includes("Environment & Maintenance"));
   for (const pruned of [
@@ -7449,6 +7457,16 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
   ]) {
     assert.equal(toolsBlock.includes(pruned), false, `Tools menu must prune redundant item: ${pruned}`);
   }
+  assert.equal(
+    wvJs.includes("Ask Side Question") || wvJs.includes("askSideQuestion"),
+    false,
+    "All manual /side context-menu entries must be removed from webview.js (ephemeral /side lives in MCP hub_ask_peer_agent)"
+  );
+  assert.equal(
+    wvCss.includes("opacity: 0.92;") || wvCss.includes("opacity: 0.94;") || welCss.includes("opacity: 0.94;"),
+    false,
+    "OEM brand icon containers must keep opacity: 1 without background alpha blending"
+  );
 
   // 3. Path/Session ID guards, POSIX root preservation, TOML quoted-header dedup & extra-field preservation
   const { isSafeSessionId, isStrictSubpath, normalizePath, atomicMutateJsonSync } = require("../src/core/types");
@@ -7545,6 +7563,143 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     assert.equal(rec.ok, true);
     assert.deepEqual(rec.prunedIds, ["gone-orphan"], "Archived threads must never be treated as deleted orphans");
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hide, Antigravity addFileToChat resilience & mixed counts, drag icon opacity & prepack gate", async () => {
+  const Module = require("node:module");
+  const rootDir = path.join(__dirname, "..");
+
+  // 1. Prepack gate & deploy Hub-authored glass.css auto-sync before baking out/main.js
+  const mcpSyncMod = require("../src/core/mcpSync");
+  const { syncGlassImports, buildGlassBundle } = require("../src/core/glassImports");
+  const glassDir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-glass-"));
+  try {
+    const src = path.join(rootDir, "themes", "glass.css");
+    const dest = path.join(glassDir, "managed", "glass.css");
+    const external = path.join(glassDir, "glass.css");
+    const uri = require("node:url").pathToFileURL(external).href;
+    const custom = "/* hub-side-turn-rail */ body { color: red }";
+    fs.writeFileSync(external, custom);
+    assert.deepEqual(syncGlassImports([uri], dest, src), [external, dest]);
+    assert.equal(fs.readFileSync(external, "utf8"), custom);
+    const current = fs.readFileSync(src, "utf8");
+    fs.writeFileSync(external, current.split("*/")[0] + "*/");
+    assert.deepEqual(syncGlassImports([uri], dest, src), [external]);
+    assert.equal(fs.readFileSync(external, "utf8"), current);
+    const missing = path.join(glassDir, "deleted.css");
+    const warnings = [];
+    const bundle = buildGlassBundle([missing, uri], warnings.push.bind(warnings));
+    assert.deepEqual(warnings, [missing]);
+    assert.equal(bundle, `<style>${current}</style>`);
+  } finally {
+    fs.rmSync(glassDir, { recursive: true, force: true });
+  }
+  assert.equal(mcpSyncMod.VIBRANCY_EXPLORER_SCRATCH_MARKER, "hub-standalone-explorer-hide-v3");
+
+  // 2. Dragging rows must never reduce OEM brand SVG opacity below 1
+  const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
+  assert.equal(
+    /\.dragging-row\s*\{\s*opacity:/m.test(wvCss),
+    false,
+    ".dragging-row must not apply container-level opacity < 1 over OEM brand SVGs"
+  );
+
+  // 3. Antigravity attachFilesToSideChat: clipboard failure must NOT block native addFileToChat + panel.focus,
+  //    and mixed file+folder selection must accurately report attachedCount=1, copiedCount=2
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-agy-attach-"));
+  const origLoad = Module._load;
+  const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
+  delete require.cache[bridgeModulePath];
+  const calls = [];
+  let failClipboard = false;
+  let failCommands = false;
+  let statusMsg = "";
+
+  Module._load = function (request, parent, isMain) {
+    if (request === "vscode") {
+      return {
+        Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
+        window: {
+          onDidCloseTerminal: () => ({ dispose() {} }),
+          setStatusBarMessage: (msg) => {
+            statusMsg = String(msg || "");
+          },
+        },
+        workspace: {
+          registerTextDocumentContentProvider: () => ({ dispose() {} }),
+          getConfiguration: () => ({ get: (_k, def) => def }),
+        },
+        commands: {
+          getCommands: async () => ["antigravity.addFileToChat", "antigravity.panel.focus"],
+          executeCommand: async (cmd, ...args) => {
+            calls.push({ cmd, args });
+            if (failCommands) throw new Error("Command unavailable");
+            return true;
+          },
+        },
+        env: {
+          clipboard: {
+            writeText: async (txt) => {
+              calls.push({ cmd: "clipboard.writeText", txt });
+              if (failClipboard) throw new Error("Simulated clipboard error");
+            },
+          },
+        },
+      };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const { WorkspaceBridge } = require("../src/services/workspaceBridge");
+    const bridge = new WorkspaceBridge();
+    const fileA = path.join(tmp, "note.md");
+    const subDir = path.join(tmp, "docs");
+    fs.writeFileSync(fileA, "hello");
+    fs.mkdirSync(subDir);
+
+    // 3a. Clipboard failure still attaches file natively and focuses antigravity.panel.focus
+    failClipboard = true;
+    calls.length = 0;
+    const clipFailRes = await bridge.attachFilesToSideChat({
+      filePaths: [fileA],
+      targetHarness: "antigravity",
+    });
+    assert.equal(clipFailRes.ok, true);
+    assert.equal(clipFailRes.attachedCount, 1);
+    assert.equal(clipFailRes.copiedCount, 0);
+    assert.ok(calls.some((c) => c.cmd === "antigravity.addFileToChat"));
+    assert.ok(calls.some((c) => c.cmd === "antigravity.panel.focus"));
+
+    // 3b. Mixed file + folder selection reports honest attachedCount=1, copiedCount=2
+    failClipboard = false;
+    calls.length = 0;
+    const mixedRes = await bridge.attachFilesToSideChat({
+      filePaths: [fileA, subDir],
+      targetHarness: "antigravity",
+    });
+    assert.equal(mixedRes.ok, true);
+    assert.equal(mixedRes.count, 1);
+    assert.equal(mixedRes.attachedCount, 1);
+    assert.equal(mixedRes.copiedCount, 2);
+    assert.equal(mixedRes.via, "antigravity.addFileToChat+clipboard");
+    assert.ok(statusMsg.includes("Attached 1 file(s)") && statusMsg.includes("copied 2 @path(s)"));
+
+    failCommands = true;
+    calls.length = 0;
+    const fallback = await bridge.attachFilesToSideChat({ filePaths: [fileA, subDir], targetHarness: "antigravity" });
+    assert.deepEqual([fallback.ok, fallback.attachedCount, fallback.copiedCount], [true, 0, 2]);
+    assert.ok(calls.some((call) => call.cmd === "antigravity.agentSidePanelView.focus"));
+    failClipboard = true;
+    const failed = await bridge.attachFilesToSideChat({ filePaths: [fileA], targetHarness: "antigravity" });
+    assert.deepEqual([failed.ok, failed.attachedCount, failed.copiedCount], [false, 0, 0]);
+
+    bridge.dispose();
+  } finally {
+    Module._load = origLoad;
+    delete require.cache[bridgeModulePath];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

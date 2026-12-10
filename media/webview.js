@@ -82,7 +82,6 @@
     home: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4L8 2.8l5.5 4.6"/><path d="M4.2 6.6v6.2a.8.8 0 0 0 .8.8h6a.8.8 0 0 0 .8-.8V6.6"/></svg>`,
     refresh: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.6L13.5 6"/><path d="M13.5 2.8V6h-3.2"/></svg>`,
     sliders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="8" r="1.2" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.2" fill="currentColor"/></svg>`,
-    sideQ: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 3.2h11.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2l-3.2 2.4v-2.4H2.4a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M6.8 6.1a1.3 1.3 0 1 1 1.7 1.2c-.4.2-.5.5-.5.9"/><circle cx="8" cy="9.9" r="0.5" fill="currentColor"/></svg>`,
     attach: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.1 7.4l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.2 2.2 0 0 1 3.1 3.1l-5.7 5.7a1.1 1.1 0 0 1-1.6-1.6l5.1-5.1"/></svg>`,
     turnRail: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor" stroke="none"/><path d="M8 5.6v2.2"/><circle cx="8" cy="10" r="1.5" fill="currentColor" stroke="none"/><circle cx="8" cy="13.5" r="1.8"/></svg>`,
     more: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.6" cy="8" r="1.2"/></svg>`,
@@ -1478,10 +1477,10 @@
       {
         icon: ICONS.attach,
         label: isAgyActive
-          ? "Copy @File Mentions for Antigravity…"
+          ? "Attach / Copy @Files for Antigravity…"
           : `Attach Files to ${activeSideChatName()} Side Chat…`,
         sub: isAgyActive
-          ? "Copy @paths to clipboard & focus chat · ⌥⌘A"
+          ? "Add to Antigravity Chat, copy @paths & focus panel · ⌥⌘A"
           : "Add PPTX, PDF, images, code or folders · ⌥⌘A",
         onClick: () => vscode.postMessage({ type: "pickAndAttachToSideChat" }),
       },
@@ -2451,18 +2450,6 @@
             vscode.postMessage({ type: "attachToSideChat", filePaths: [dirPath] }),
         },
         {
-          icon: ICONS.sideQ,
-          label: "Ask Side Question (/side) on Folder…",
-          onClick: () =>
-            vscode.postMessage({
-              type: "askSideQuestion",
-              targetKind: "folder",
-              targetPath: dirPath,
-              label: dirName,
-              projectPath: meta.projectPath || dirPath,
-            }),
-        },
-        {
           icon: ICONS.chatPlus,
           label: "New Agent Session in Folder…",
           onClick: () =>
@@ -2887,18 +2874,6 @@
             ]
           : []),
         {
-          icon: ICONS.sideQ,
-          label: "Ask Side Question (Ephemeral /side)…",
-          onClick: () =>
-            vscode.postMessage({
-              type: "askSideQuestion",
-              targetKind: "file",
-              targetPath: entry.path,
-              label: entry.name,
-              projectPath: meta.projectPath || entry.gitRepoRoot || "",
-            }),
-        },
-        {
           icon: ICONS.chatPlus,
           label: "Collaborate on File with Agent…",
           onClick: () => triggerCollaborate(baseCollab),
@@ -3259,7 +3234,7 @@
     const titleRow = document.createElement("div");
     titleRow.className = "session-title-row";
 
-    // 构建单条对话的右键上下文菜单（支持 `/side` 旁路咨询、接力、改名、归档与移入废纸篓）
+    // 构建单条对话的右键上下文菜单（支持继续工作、跨模型接力、改名、归档与移入废纸篓；无痕 `/side` 收敛由后台 MCP 自动调用）
     const buildSessionMenuItems = () => {
       const baseSessionCollab = {
         targetKind: "session",
@@ -3269,19 +3244,6 @@
         projectName: s.projectName || "",
       };
       const items = [
-        {
-          icon: ICONS.sideQ,
-          label: "Ask Side Question (Ephemeral /side)…",
-          onClick: () =>
-            vscode.postMessage({
-              type: "askSideQuestion",
-              targetKind: "session",
-              sessionId: s.id,
-              sourceHarness: s.harness,
-              label: s.title,
-              projectPath: s.projectPath || "",
-            }),
-        },
         ...buildCollabMenuEntries(baseSessionCollab, {
           continueLabel: "Continue Work with Any Agent…",
           handoffLabel: "Handoff Session & Memory to Agent…",

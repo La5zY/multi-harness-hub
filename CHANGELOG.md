@@ -2,6 +2,22 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.13] - 2026-12-10
+
+### Changed
+- **Unified Context-Menu Convergence (Agent-Native `/side`)**:
+  - Removed all duplicate manual `Ask Side Question (/side)` entries from Project, Session, Folder, and File right-click context menus so human conversations route cleanly through native Side Chat panels while ephemeral zero-pollution `/side` consultations run invisibly through the built-in `hub_ask_peer_agent` MCP tool.
+- **100% Zero-Blend OEM Brand Icon Opacity (Including Drag State)**:
+  - Locked `.proj-harnesses`, `hub-active-icon-glow`, `.dr-vendors`, and `.dragging-row` brand icons to `opacity: 1` across resting, hover, drag, and active animation midpoint states so OEM brand SVGs never alpha-blend with underlying surfaces.
+- **Multi-Layer Automated Anti-Regression Defense**:
+  - Added live VS Code Explorer DOM + Chromium computed-style regression testing (`test/rendered.test.js`), unified managed `glass.css` import sync (`src/core/glassImports.js`), staged-index Git `pre-commit` verification (`.githooks/pre-commit`), and mandatory pre-package / CI rendered gates.
+
+### Fixed
+- **Context-Scoped Explorer `> Conversations` Scratch Header Suppression Across VS Code 1.133+ / 1.150+**:
+  - Scoped `themes/glass.css` scratch-header hiding via a native `harnessHub.isStandaloneWorkspace` toolbar marker across `.pane-header`, `h3.title`, and legacy `.icon` structures (while preserving any real user project named `Conversations`), and unified external `vscode_vibrancy.imports` syncing before Electron `out/main.js` bundling.
+- **Antigravity Native Attachment, Resilient Fallback & Panel Focus Alignment**:
+  - Updated `attachFilesToSideChat` so native `antigravity.addFileToChat` file-chip injection, `@path` clipboard copy, and `antigravity.panel.focus` execute with independent fault tolerance and accurate mixed file/folder counts.
+
 ## [2.0.12] - 2026-12-10
 
 ### Changed

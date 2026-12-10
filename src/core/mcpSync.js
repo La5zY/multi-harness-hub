@@ -10,7 +10,7 @@ const { execFileSync } = require("node:child_process");
 const { HOME } = require("./types");
 
 const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
-const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v1";
+const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v3";
 
 // 返回三家模型在用户主目录下的 MCP 配置文件、全局规则文件及 Hub 状态目录标准路径
 function resolveConfigPaths(baseHome = HOME) {
