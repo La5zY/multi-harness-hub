@@ -785,8 +785,8 @@ test("Feature 2 & 5: token telemetry, non-overlapping Claude usage, Codex rollou
     assert.equal(cx._inspectRolloutActivity(rollout, "r1", Date.now()), "");
 
     // 3. Orphaned records scanner: catches registered deleted projects & ws:* deleted sessions, spares live/virtual
-    // The scanner intentionally ignores Linux /tmp. Model deleted user projects under the home directory.
-    const missingRoot = path.join(os.homedir(), path.basename(tmp));
+    // 仅构造从未创建的普通用户路径，避免 Linux 把隔离测试主目录识别为临时会话。
+    const missingRoot = path.join(path.parse(tmp).root, "home", "mhh-fixture", path.basename(tmp));
     const goneProjDir = path.join(missingRoot, "deleted-registered-proj");
     const goneWsDir = path.join(missingRoot, "deleted-adhoc-ws");
     const orphans = findOrphanedRecords({
