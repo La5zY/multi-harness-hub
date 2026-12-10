@@ -544,13 +544,18 @@ function _loadRealSubagentsForSession(session, baseHome = HOME) {
         const startTs = parsed.startedAt || parseTimestampMs(r.created_at) || Math.max(0, endTs - 20000);
         const isLiveRunning =
           !parsed.finished && session.activityState === "running" && Date.now() - endTs < 60000;
+        const subStatus = isLiveRunning
+          ? "running"
+          : parsed.finished || Boolean(parsed.report)
+            ? "succeeded"
+            : "idle";
         subagents.push({
           id: `sub:cx:${r.id}`,
           name: cleanTitle(nickname || r.name || r.title || role, "Subagent", 42),
           role: cleanTitle(role, "Subagent", 28),
           harness: "codex",
           model: parsed.model || session.telemetry?.modelLabel || HARNESS_META.codex.defaultModel,
-          status: isLiveRunning ? "running" : "succeeded",
+          status: subStatus,
           startedAt: startTs,
           settledAt: isLiveRunning ? 0 : endTs,
           workedMs: Math.max(1000, endTs - startTs),
@@ -598,13 +603,18 @@ function _loadRealSubagentsForSession(session, baseHome = HOME) {
           const endTs = parsed.settledAt || Math.floor(item.mtimeMs);
           const startTs = parsed.startedAt || Math.max(0, endTs - 20000);
           const isRecentRunning = session.activityState === "running" && Date.now() - item.mtimeMs < 15000 && !parsed.report;
+          const claudeSubStatus = isRecentRunning
+            ? "running"
+            : parsed.finished || Boolean(parsed.report)
+              ? "succeeded"
+              : "idle";
           subagents.push({
             id: `sub:cl:${path.basename(item.f, ".jsonl")}`,
             name: cleanTitle(desc || parsed.prompt || item.f, "Claude Subagent", 46),
             role: cleanTitle(agentType, "subagent", 28),
             harness: "claude",
             model: parsed.model || session.telemetry?.modelLabel || HARNESS_META.claude.defaultModel,
-            status: isRecentRunning ? "running" : "succeeded",
+            status: claudeSubStatus,
             startedAt: startTs,
             settledAt: isRecentRunning ? 0 : endTs,
             workedMs: Math.max(1000, endTs - startTs),
@@ -983,7 +993,7 @@ function discoverMemoryNodes(workspacePath, visibleSessions = [], baseHome = HOM
     });
   }
 
-  // 3. Codex 持久记忆库 / Codex Persistent Memory Bank (`~/.codex/memories/`)
+  // 3. Codex 持久记忆库（无项目归属的全局记忆标记为 `global-memory`，防止跨项目混入其他工程的 `SHARED_MEMORY.md`）
   const codexMemDir = path.join(baseHome, ".codex", "memories");
   if (fs.existsSync(codexMemDir)) {
     try {
@@ -996,12 +1006,14 @@ function discoverMemoryNodes(workspacePath, visibleSessions = [], baseHome = HOM
         })
         .sort((a, b) => b.m - a.m);
       if (mdFiles[0]) {
+        const projBase = workspacePath ? path.basename(workspacePath).toLowerCase() : "";
+        const matchesProj = Boolean(projBase && mdFiles[0].f.toLowerCase().includes(projBase));
         addMem({
           id: "mem:codex-bank",
           title: mdFiles[0].f,
           sub: "Codex Memory Bank",
           filePath: mdFiles[0].full,
-          scope: "memory",
+          scope: matchesProj ? "memory" : "global-memory",
           targetHarnesses: ["codex"],
         });
       }

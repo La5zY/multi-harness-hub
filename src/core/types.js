@@ -7,27 +7,177 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { fileURLToPath } = require("node:url");
+const { StringDecoder } = require("node:string_decoder");
 
 const HOME = os.homedir();
 
-// 统一转成无尾斜杠的本地路径（兼容 file:// URI 与 Windows/POSIX）
-// Normalize file:// URIs and filesystem paths without trailing separators
+// 统一转成无尾斜杠的本地路径（兼容 file:// URI、Windows 盘符根、POSIX `/` 根以及文件名合法尾随空格）
+// Normalize file:// URIs and filesystem paths while preserving roots (`/`, `C:\`) and real trailing-space filenames
 function normalizePath(raw) {
   if (!raw || typeof raw !== "string") return "";
+  if (!raw.startsWith("file://") && raw.trim() !== raw) {
+    try {
+      if (fs.existsSync(raw)) {
+        const parsedRaw = path.parse(raw);
+        if (parsedRaw.root && raw === parsedRaw.root) return raw;
+        return raw.replace(/[\\/]+$/, "");
+      }
+    } catch {}
+  }
   let s = raw.trim();
   if (!s) return "";
   if (s.startsWith("file://")) {
     try {
-      let pathname = decodeURIComponent(new URL(s).pathname);
-      if (process.platform === "win32" && /^\/[a-zA-Z]:/.test(pathname)) {
-        pathname = pathname.slice(1);
-      }
-      s = pathname;
+      s = fileURLToPath(s);
     } catch {
-      s = s.replace(/^file:\/\//, "");
+      try {
+        let pathname = decodeURIComponent(new URL(s).pathname);
+        if (process.platform === "win32" && /^\/[a-zA-Z]:/.test(pathname)) {
+          pathname = pathname.slice(1);
+        }
+        s = pathname;
+      } catch {
+        s = s.replace(/^file:\/\//, "");
+      }
     }
   }
-  return s.replace(/[\\/]+$/, "");
+  const stripped = s.replace(/[\\/]+$/, "");
+  if (!stripped && /^[\\/]+$/.test(s)) {
+    return process.platform === "win32" ? path.sep : "/";
+  }
+  if (process.platform === "win32" && /^[a-zA-Z]:$/.test(stripped) && /^[a-zA-Z]:[\\/]+$/.test(s)) {
+    return `${stripped}\\`;
+  }
+  return stripped;
+}
+
+// 校验会话或构件 ID 是否为安全的单段标识符（严禁 `.`、`..`、路径分隔符与空字节，防止拼路径越界误删父目录）
+function isSafeSessionId(raw) {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  if (!s || s === "." || s === ".." || s.includes("/") || s.includes("\\") || s.includes("\0")) {
+    return false;
+  }
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$/.test(s) && !s.includes("..");
+}
+
+// 严格校验目标路径是否为指定根目录的真实后代子路径（排除根目录自身、`..` 逃逸及跨盘符路径）
+function isStrictSubpath(rootDir, targetPath) {
+  if (!rootDir || !targetPath) return false;
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const r = path.resolve(String(rootDir));
+  const t = path.resolve(String(targetPath));
+  const rel = path.relative(isCI ? r.toLowerCase() : r, isCI ? t.toLowerCase() : t);
+  return Boolean(rel && rel !== "." && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+const _inProcessHeldLocks = new Set();
+
+// 在跨进程互斥锁文件保护下同步执行临界区函数（支持同进程可重入，自动回收已退出进程或超时的陈旧锁，超时未获锁时拒绝无锁覆写）
+function withFileLockSync(targetPath, fn, { timeoutMs = 2500, staleMs = 15000 } = {}) {
+  const resolved = path.resolve(String(targetPath));
+  const lockPath = `${resolved}.mhh.lock`;
+  if (_inProcessHeldLocks.has(lockPath)) {
+    return fn();
+  }
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  let acquired = false;
+
+  while (Date.now() <= deadline) {
+    try {
+      const fd = fs.openSync(lockPath, "wx");
+      try {
+        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err && err.code === "EEXIST") {
+        try {
+          const st = fs.statSync(lockPath);
+          const raw = fs.readFileSync(lockPath, "utf8").trim();
+          const holderPid = Number(raw.split(":")[0]) || 0;
+          const isStale =
+            Date.now() - (st.mtimeMs || 0) > staleMs ||
+            (holderPid > 1 && holderPid !== process.pid && !isPidAlive(holderPid));
+          if (isStale) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {}
+        const waitUntil = Date.now() + 12;
+        while (Date.now() < waitUntil) {
+          /* spin 12ms */
+        }
+        continue;
+      }
+      break;
+    }
+  }
+
+  if (!acquired) {
+    throw new Error(`Timed out acquiring file lock: ${lockPath}`);
+  }
+
+  _inProcessHeldLocks.add(lockPath);
+  try {
+    return fn();
+  } finally {
+    _inProcessHeldLocks.delete(lockPath);
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {}
+  }
+}
+
+// 原子替换写入文本文件（若目标本身是软链接则自动穿透到真实目标文件写入，绝不破坏用户 dotfiles 软链）
+function atomicWriteTextSync(filePath, content, { defaultMode = 0o644 } = {}) {
+  let realTarget = path.resolve(String(filePath));
+  try {
+    if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
+      realTarget = fs.realpathSync(realTarget);
+    }
+  } catch {}
+  const dir = path.dirname(realTarget);
+  fs.mkdirSync(dir, { recursive: true });
+  let mode = defaultMode;
+  try {
+    if (fs.existsSync(realTarget)) {
+      const st = fs.statSync(realTarget);
+      if (st.mode) mode = st.mode & 0o777;
+    }
+  } catch {}
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(realTarget)}.mhh-tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
+  );
+  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
+  try {
+    if (process.platform !== "win32") fs.chmodSync(tmpPath, mode);
+  } catch {}
+  fs.renameSync(tmpPath, realTarget);
+}
+
+// 跨进程加锁执行 JSON 账本的「读取 -> 合并修改 -> 原子替换落盘」完整事务，杜绝多窗口并发覆盖
+function atomicMutateJsonSync(filePath, fallbackValue, mutatorFn) {
+  return withFileLockSync(filePath, () => {
+    let current = fallbackValue;
+    if (fs.existsSync(filePath)) {
+      try {
+        const raw = fs.readFileSync(filePath, "utf8").trim();
+        if (raw) current = JSON.parse(raw);
+      } catch {}
+    }
+    const next = mutatorFn(current);
+    if (next !== undefined) {
+      atomicWriteTextSync(filePath, JSON.stringify(next, null, 2) + "\n");
+    }
+    return next !== undefined ? next : current;
+  });
 }
 
 // 从文件夹绝对路径提取简洁的项目名称（取末尾目录名）
@@ -1155,4 +1305,10 @@ module.exports = {
   isPidAlive,
   toIdAllowSet,
   removePathWithTrash,
+  isSafeSessionId,
+  isStrictSubpath,
+  withFileLockSync,
+  atomicWriteTextSync,
+  atomicMutateJsonSync,
+  StringDecoder,
 };

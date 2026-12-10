@@ -168,18 +168,25 @@ class SessionsViewProvider {
         if (desired.size >= 14) break;
       }
     }
+    const canRecursive = process.platform === "darwin" || process.platform === "win32";
+    // 判断候选目录是否已被某个支持递归监听的父级根目录完整覆盖（Linux 非递归与宽泛用户主目录均不视为覆盖子目录）
+    const isCoveredByRecursiveParent = (targetDir) =>
+      Array.from(desired).some(
+        (r) =>
+          targetDir === r ||
+          (canRecursive && !isBroadUserDirectory(r) && targetDir.startsWith(r + path.sep))
+      );
+
     for (const s of (data?.sessions || []).slice(0, 12)) {
       if (s.filesRootPath && fs.existsSync(s.filesRootPath)) {
-        const covered = Array.from(desired).some(
-          (r) => s.filesRootPath === r || s.filesRootPath.startsWith(r + path.sep)
-        );
-        if (!covered && desired.size < 18) desired.add(s.filesRootPath);
+        if (!isCoveredByRecursiveParent(s.filesRootPath) && desired.size < 18) {
+          desired.add(s.filesRootPath);
+        }
       }
     }
     for (const d of this._clientExpandedDirs) {
       if (d && fs.existsSync(d)) {
-        const covered = Array.from(desired).some((r) => d === r || d.startsWith(r + path.sep));
-        if (!covered && desired.size < 20) desired.add(d);
+        if (!isCoveredByRecursiveParent(d) && desired.size < 20) desired.add(d);
       }
     }
 
@@ -192,7 +199,6 @@ class SessionsViewProvider {
       }
     }
 
-    const canRecursive = process.platform === "darwin" || process.platform === "win32";
     for (const dir of desired) {
       if (this._watchedDiskRoots.has(dir)) continue;
       // Code Review 修复：对 $HOME / ~/Documents / ~/Desktop 等宽泛目录禁用 recursive:true，防止全盘级 FSEvents 监听开销
@@ -842,7 +848,15 @@ class SessionsViewProvider {
           (targetHarness === "codex" || (msg.type === "newSession" && !msg.projectPath)) &&
           (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0)
         ) {
-          if (this._onEnsureStandaloneWorkspace()) {
+          if (
+            this._onEnsureStandaloneWorkspace({
+              type: msg.type,
+              harness: targetHarness,
+              sessionId: msg.sessionId || "",
+              projectPath: msg.projectPath || "",
+              modelLabel: msg.modelLabel || "",
+            })
+          ) {
             break;
           }
         }
@@ -889,6 +903,7 @@ class SessionsViewProvider {
             : msg.type === "switchHarness" && hasExt
               ? "extension"
               : cfg.launchMode;
+        const launchToken = !isExternalLaunch ? (this._launchReqSeq = (this._launchReqSeq || 0) + 1) : 0;
         const trackLaunchLock = Boolean(!isExternalLaunch && msg.sessionId);
         // 执行底层扩展或终端的会话唤醒与打开动作
         const doLaunch = () =>
@@ -902,7 +917,21 @@ class SessionsViewProvider {
         const res = trackLaunchLock
           ? await this.runWithSessionLaunchLock(targetHarness, msg.sessionId, doLaunch)
           : await doLaunch();
+        if (!isExternalLaunch && launchToken !== this._launchReqSeq && this._pendingLeftSelectedKey) {
+          // 期间已有更新的一次会话点击生效：立即补发最新选中的目标会话，杜绝较慢的旧请求反超右侧面板
+          const [latestH, ...latestSidParts] = String(this._pendingLeftSelectedKey).split(":");
+          const latestSid = latestSidParts.join(":");
+          if (latestH && latestSid) {
+            this._registry
+              .launch(latestH, vscode, this._bridge, { mode: "extension", sessionId: latestSid })
+              .catch(() => {});
+          }
+          break;
+        }
         if (!res.ok) {
+          if (msg.type === "newSession" && !msg.projectPath) {
+            this.clearPendingStandaloneLaunch(targetHarness);
+          }
           const picked = await vscode.window.showWarningMessage(
             res.error || `Unable to launch ${this._registry.getLabel(targetHarness)}`,
             "Open Setup"
@@ -1087,13 +1116,18 @@ class SessionsViewProvider {
       }
 
       case "uploadDroppedEntries": {
+        const failedList = Array.isArray(msg.failedPaths) ? msg.failedPaths : [];
         const up = writeUploadedDropEntries({
           targetDir: msg.targetDir || "",
           entries: Array.isArray(msg.entries) ? msg.entries : [],
           targetSessionKey: msg.targetSessionKey || "",
         });
         if (!up.ok) {
-          vscode.window.showErrorMessage(`Drop import failed: ${up.error || "Unable to write files"}`);
+          const reason =
+            failedList.length > 0
+              ? `Unreadable file(s): ${failedList.slice(0, 3).join(", ")}`
+              : up.error || "Unable to write files";
+          vscode.window.showErrorMessage(`Drop import failed: ${reason}`);
           break;
         }
         if (msg.targetDir) {
@@ -1101,10 +1135,16 @@ class SessionsViewProvider {
         }
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
-        vscode.window.setStatusBarMessage(
-          `Imported ${up.written.length} dropped item(s) into "${path.basename(msg.targetDir || "")}"`,
-          3200
-        );
+        if (failedList.length > 0) {
+          vscode.window.showWarningMessage(
+            `Imported ${up.written.length} item(s), but skipped ${failedList.length} unreadable path(s): ${failedList.slice(0, 3).join(", ")}`
+          );
+        } else {
+          vscode.window.setStatusBarMessage(
+            `Imported ${up.written.length} dropped item(s) into "${path.basename(msg.targetDir || "")}"`,
+            3200
+          );
+        }
         break;
       }
 
@@ -1779,7 +1819,9 @@ class SessionsViewProvider {
           (!s.updatedAt || s.updatedAt >= entry.launchedAt - 5000)
       );
       if (newlyCreated.length === 0) continue;
-      for (const s of newlyCreated) {
+      // 仅在唯一命中单条新建对话时执行独立归属钉回；多窗口同时出现多条新对话时放弃盲改，绝不误动其他窗口的项目会话
+      if (newlyCreated.length === 1) {
+        const s = newlyCreated[0];
         entry.knownIds.add(s.id);
         if (s.belongsToRealProject) {
           try {

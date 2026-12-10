@@ -148,7 +148,7 @@ body.vscode-high-contrast-light .app {
 .new-popover,
 .ctx-menu {
   padding: 4px;
-  max-height: calc(100vh - 16px);
+  max-height: calc(100vh - 44px);
   overflow-y: auto;
   border-radius: 10px;
   border: 1px solid var(--hub-menu-border);
@@ -241,9 +241,10 @@ body.vscode-high-contrast-light .hover-fullname-tip {
   flex-shrink: 0;
 }
 .popover-icon svg { width: 14px; height: 14px; display: block; }
-.popover-icon.antigravity { color: var(--hub-agy); }
-.popover-icon.codex { color: var(--hub-codex); }
-.popover-icon.claude { color: var(--hub-claude); }
+/* 三家模型图标全界面锁定官方原厂原色（Antigravity 四色光谱渐变 / OpenAI #10A37F / Claude #D97757），不受深浅主题影响 */
+.oem-brand-svg { flex-shrink: 0; }
+.oem-brand-svg.oem-codex { fill: #10A37F !important; color: #10A37F !important; }
+.oem-brand-svg.oem-claude { fill: #D97757 !important; color: #D97757 !important; }
 
 .popover-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .popover-model { font-size: 11.8px; font-weight: 600; color: var(--hub-fg); line-height: 1.25; }
@@ -281,9 +282,6 @@ body.vscode-high-contrast-light .chip {
   box-shadow: none;
 }
 .chip svg { width: 11.5px; height: 11.5px; display: block; }
-.chip[data-filter="antigravity"] svg { color: var(--hub-agy); }
-.chip[data-filter="codex"] svg { color: var(--hub-codex); }
-.chip[data-filter="claude"] svg { color: var(--hub-claude); }
 .chip:hover { color: var(--hub-fg); background: var(--hub-hover); }
 
 .chip.active {
@@ -574,15 +572,25 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
-/* 协同项目右侧多模型参与小图标：因位于右端深色喷口区，无论深浅主题均采用纯白炽亮核心 + 对应品牌色霓虹辉光 + 锐利暗边分离，彻底告别蓝底蓝标糊成一团 */
-.project-header.is-collab-project .proj-harnesses,
-body.vscode-light .project-header.is-collab-project .proj-harnesses,
-body.vscode-high-contrast-light .project-header.is-collab-project .proj-harnesses {
-  background: none;
-  padding: 0;
+/* 协同项目右侧多模型参与小图标：保留 100% 官方原厂原色，搭配微透磨砂胶囊底座以在右端高饱和像素喷口上 100% 锐利可辨 */
+.project-header.is-collab-project .proj-harnesses {
+  background: rgba(13, 18, 30, 0.72);
+  padding: 2px 5.5px;
+  border-radius: 999px;
   gap: 4.5px;
   opacity: 1;
   filter: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.26), inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+body.vscode-light .project-header.is-collab-project .proj-harnesses,
+body.vscode-high-contrast-light .project-header.is-collab-project .proj-harnesses {
+  background: rgba(255, 255, 255, 0.88);
+  padding: 2px 5.5px;
+  border-radius: 999px;
+  gap: 4.5px;
+  opacity: 1;
+  filter: none;
+  box-shadow: 0 1px 2.5px rgba(15, 23, 42, 0.14);
 }
 .project-header.is-collab-project .proj-h-ic {
   width: 12px;
@@ -592,26 +600,10 @@ body.vscode-high-contrast-light .project-header.is-collab-project .proj-harnesse
   width: 11px;
   height: 11px;
 }
-.project-header.is-collab-project .proj-h-ic.antigravity {
-  color: #ffffff;
-  filter:
-    drop-shadow(0 0 1px rgba(8, 22, 64, 0.88))
-    drop-shadow(0 0 3.5px rgba(96, 165, 250, 1))
-    drop-shadow(0 0 7px rgba(59, 130, 246, 0.88));
-}
-.project-header.is-collab-project .proj-h-ic.codex {
-  color: #ffffff;
-  filter:
-    drop-shadow(0 0 1px rgba(4, 38, 28, 0.88))
-    drop-shadow(0 0 3.5px rgba(52, 211, 153, 1))
-    drop-shadow(0 0 7px rgba(16, 185, 129, 0.88));
-}
+.project-header.is-collab-project .proj-h-ic.antigravity,
+.project-header.is-collab-project .proj-h-ic.codex,
 .project-header.is-collab-project .proj-h-ic.claude {
-  color: #ffffff;
-  filter:
-    drop-shadow(0 0 1px rgba(38, 12, 82, 0.88))
-    drop-shadow(0 0 3.5px rgba(196, 181, 253, 1))
-    drop-shadow(0 0 7px rgba(139, 92, 246, 0.88));
+  filter: none;
 }
 /* 协同项目左侧文件夹与箭头发光提亮：深色主题白核蓝/彩辉光，浅色主题高饱和主色+晶白内光环+霓虹外晕 */
 .project-header.is-collab-project .proj-badge,
@@ -672,11 +664,14 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
   transition: opacity 90ms ease, transform 90ms ease;
 }
 /* 悬停在项目头时仅临时收起最右侧的数字计数胶囊与分支胶囊，把右端 38px 空间让给 `+` / `⋯` 微按钮，保留全部模型图标与活跃呼吸灯 */
-.project-header:is(:hover, :focus-visible, .menu-active):not(.editing) {
+.project-header:is(:hover, :focus-visible, .menu-active):not(.editing),
+.project-header:has(.mini-act:focus-visible):not(.editing) {
   padding-right: 43px;
 }
 .project-header:is(:hover, :focus-visible, .menu-active):not(.editing) .proj-count,
-.project-header:is(:hover, :focus-visible, .menu-active):not(.editing) .proj-wt-pill {
+.project-header:is(:hover, :focus-visible, .menu-active):not(.editing) .proj-wt-pill,
+.project-header:has(.mini-act:focus-visible):not(.editing) .proj-count,
+.project-header:has(.mini-act:focus-visible):not(.editing) .proj-wt-pill {
   display: none;
 }
 .proj-h-ic {
@@ -687,9 +682,6 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
   justify-content: center;
 }
 .proj-h-ic svg { width: 10px; height: 10px; display: block; }
-.proj-h-ic.antigravity { color: var(--hub-agy); }
-.proj-h-ic.codex { color: var(--hub-codex); }
-.proj-h-ic.claude { color: var(--hub-claude); }
 
 .proj-name {
   flex: 1;
@@ -839,9 +831,11 @@ body.vscode-high-contrast-light .git-badge.git-R { color: #4568e6; }
 
 .project-header:hover .proj-actions,
 .project-header:focus-visible .proj-actions,
+.project-header:has(.mini-act:focus-visible) .proj-actions,
 .project-header.menu-active .proj-actions,
 .session-item:hover .session-actions,
 .session-item:focus-visible .session-actions,
+.session-item:has(.mini-act:focus-visible) .session-actions,
 .session-item.menu-active .session-actions {
   opacity: 1;
   pointer-events: auto;
@@ -1123,73 +1117,36 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
   transition: transform 140ms ease, filter 140ms ease;
 }
 .sess-icon svg { width: 12px; height: 12px; display: block; }
-.sess-icon.antigravity { color: var(--hub-agy); }
-.sess-icon.codex { color: var(--hub-codex); }
-.sess-icon.claude { color: var(--hub-claude); }
 
-/* 选中高亮流动会话的模型图标自发光特效：
- * 1) 深色主题采用炽亮纯白核心 + 对应模型色双层霓虹光晕 + 1px 暗缘锐化；
- * 2) 浅色主题左端为晶白+流动彩晶颗粒，采用高饱和宝石核 + 柔白微光底座 + 纯白内隔离光环 + 浓郁模型色外发光，在任何像素流经时都醒目发光、一目了然。 */
+/* 选中高亮流动会话的模型图标发光衬托：100% 保留官方原厂原色且无白底圆贴纸，仅沿矢量轮廓勾勒微光与悬浮阴影，深浅主题下均清透醒目 */
 .session-item.active .sess-icon {
   z-index: 2;
   transform: scale(1.08);
-  background: radial-gradient(circle, rgba(var(--sess-tint), 0.34) 0%, rgba(var(--sess-tint), 0.10) 58%, transparent 78%);
+  background: none;
+  box-shadow: none;
   animation: hub-active-icon-glow 2.4s ease-in-out infinite;
 }
 .session-item.active .sess-icon svg {
   width: 12.8px;
   height: 12.8px;
 }
-.session-item.active .sess-icon.antigravity {
-  color: #ffffff;
-  filter:
-    drop-shadow(0 0 1px rgba(8, 22, 64, 0.85))
-    drop-shadow(0 0 4px rgba(96, 165, 250, 1))
-    drop-shadow(0 0 8.5px rgba(59, 130, 246, 0.92));
-}
-.session-item.active .sess-icon.codex {
-  color: #ffffff;
-  filter:
-    drop-shadow(0 0 1px rgba(4, 38, 28, 0.85))
-    drop-shadow(0 0 4px rgba(52, 211, 153, 1))
-    drop-shadow(0 0 8.5px rgba(16, 185, 129, 0.92));
-}
+.session-item.active .sess-icon.antigravity,
+.session-item.active .sess-icon.codex,
 .session-item.active .sess-icon.claude {
-  color: #ffffff;
   filter:
-    drop-shadow(0 0 1px rgba(38, 12, 82, 0.85))
-    drop-shadow(0 0 4px rgba(196, 181, 253, 1))
-    drop-shadow(0 0 8.5px rgba(139, 92, 246, 0.92));
+    drop-shadow(0 0 1px rgba(255, 255, 255, 0.62))
+    drop-shadow(0 1px 2.5px rgba(4, 10, 24, 0.52));
 }
 
-body.vscode-light .session-item.active .sess-icon,
-body.vscode-high-contrast-light .session-item.active .sess-icon {
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.98) 30%, rgba(var(--sess-tint), 0.24) 70%, transparent 100%);
-  box-shadow: 0 0 8px rgba(var(--sess-tint), 0.36);
-}
 body.vscode-light .session-item.active .sess-icon.antigravity,
-body.vscode-high-contrast-light .session-item.active .sess-icon.antigravity {
-  color: #1d4ed8;
-  filter:
-    drop-shadow(0 0 1.4px #ffffff)
-    drop-shadow(0 0 4px rgba(59, 130, 246, 0.95))
-    drop-shadow(0 0 8px rgba(37, 99, 235, 0.65));
-}
 body.vscode-light .session-item.active .sess-icon.codex,
-body.vscode-high-contrast-light .session-item.active .sess-icon.codex {
-  color: #047857;
-  filter:
-    drop-shadow(0 0 1.4px #ffffff)
-    drop-shadow(0 0 4px rgba(16, 185, 129, 0.95))
-    drop-shadow(0 0 8px rgba(5, 150, 105, 0.65));
-}
 body.vscode-light .session-item.active .sess-icon.claude,
+body.vscode-high-contrast-light .session-item.active .sess-icon.antigravity,
+body.vscode-high-contrast-light .session-item.active .sess-icon.codex,
 body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
-  color: #6d28d9;
   filter:
-    drop-shadow(0 0 1.4px #ffffff)
-    drop-shadow(0 0 4px rgba(139, 92, 246, 0.95))
-    drop-shadow(0 0 8px rgba(124, 58, 237, 0.65));
+    drop-shadow(0 0 1.2px rgba(255, 255, 255, 0.96))
+    drop-shadow(0 1px 2px rgba(15, 23, 42, 0.22));
 }
 
 @keyframes hub-active-icon-glow {

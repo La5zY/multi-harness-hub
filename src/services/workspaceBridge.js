@@ -650,6 +650,12 @@ class WorkspaceBridge {
   // 一键交互式创建隔离 Git Worktree + 自动软链依赖 + 直接拉起选定模型开工
   // Interactive isolated Git Worktree spawner with zero-reinstall shared symlinks and instant agent launch
   async promptAndCreateWorktree(registry, { repoRoot = "", defaultHarness = "" } = {}) {
+    if (vscode.workspace && vscode.workspace.isTrusted === false) {
+      vscode.window.showWarningMessage(
+        "Trust this workspace first before creating an isolated Git worktree."
+      );
+      return { ok: false, error: "Workspace is in Restricted Mode" };
+    }
     const activeDocPath = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
     const wsPath = resolveActiveProjectWorkspaceFolder(vscode);
     const effectiveRoot = findGitRoot(repoRoot) || findGitRoot(activeDocPath) || findGitRoot(wsPath);
@@ -1381,21 +1387,19 @@ class WorkspaceBridge {
           ? fallbackDir
           : undefined;
 
-    // 若原终端已存在，打开新终端以确保每个会话命令在干净环境启动（避免卡在交互态进程里）
-    // Spawn a fresh named terminal when switching sessions so commands never collide with an active TUI
-    const existing = this._terminals.get(harnessId);
-    if (existing) {
-      try {
-        existing.dispose();
-      } catch {}
-      this._terminals.delete(harnessId);
+    // 按具体会话/标题维度管理终端，仅清理已退出的失效终端句柄，绝不强杀正在前台跑任务的另一条会话终端
+    const termKey = `${harnessId}:${title || validCwd || "cli"}:${Date.now()}`;
+    for (const [k, prevTerm] of Array.from(this._terminals.entries())) {
+      if (prevTerm && prevTerm.exitStatus !== undefined) {
+        this._terminals.delete(k);
+      }
     }
 
     const terminal = vscode.window.createTerminal({
       name: title || `${harnessId} CLI`,
       cwd: validCwd,
     });
-    this._terminals.set(harnessId, terminal);
+    this._terminals.set(termKey, terminal);
     terminal.show(false);
     terminal.sendText(command, true);
     return true;
@@ -1489,6 +1493,11 @@ class WorkspaceBridge {
         action: "mcpSync",
       },
       {
+        label: "$(refresh) Refresh All Sessions & Git Status",
+        description: "Reload SQLite, JSONL & working-tree state",
+        action: "refreshAll",
+      },
+      {
         label: "$(trash) Clean Orphaned Projects & Sessions...",
         description: "Remove stale records whose local folders were deleted",
         action: "cleanOrphans",
@@ -1528,6 +1537,11 @@ class WorkspaceBridge {
 
     if (picked.action === "mcpSync") {
       await this.showMcpAndRulesSyncMenu();
+      return;
+    }
+
+    if (picked.action === "refreshAll") {
+      await vscode.commands.executeCommand("harnessHub.refreshSessions");
       return;
     }
 
@@ -1682,7 +1696,19 @@ class WorkspaceBridge {
 
     const sideDir = path.join(os.tmpdir(), "multi-harness-hub-side");
     fs.mkdirSync(sideDir, { recursive: true });
-    const sideMdPath = path.join(sideDir, "ephemeral-side-answer.md");
+    try {
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      for (const f of fs.readdirSync(sideDir)) {
+        const fp = path.join(sideDir, f);
+        try {
+          if ((fs.statSync(fp).mtimeMs || 0) < cutoff) fs.unlinkSync(fp);
+        } catch {}
+      }
+    } catch {}
+    const sideMdPath = path.join(
+      sideDir,
+      `ephemeral-side-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.md`
+    );
     const mdLines = [
       `# Ephemeral \`/side\` Answer · ${res.answeredByLabel || chosenHarness}`,
       "",
@@ -1824,7 +1850,14 @@ class WorkspaceBridge {
       .join(" ");
     try {
       await vscode.env.clipboard.writeText(mentions);
-    } catch {}
+    } catch (clipErr) {
+      return {
+        ok: false,
+        count: 0,
+        harness,
+        error: clipErr?.message || "Failed to copy @file mentions to clipboard",
+      };
+    }
     if (harness === "antigravity") {
       try {
         await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
@@ -1891,11 +1924,17 @@ class WorkspaceBridge {
     };
 
     if (!alreadyOpenInSideChat) {
-      await registry.launch(harness, vscode, this, {
+      const launchRes = await registry.launch(harness, vscode, this, {
         mode: "extension",
         sessionId,
         projectPath,
       });
+      if (launchRes === false || (launchRes && launchRes.ok === false)) {
+        return {
+          ok: false,
+          error: launchRes?.error || `Failed to focus ${harness} session before turn jump`,
+        };
+      }
       if (!isCurrentJump()) {
         return { ok: false, cancelled: true };
       }
@@ -2094,11 +2133,12 @@ class WorkspaceBridge {
       if (!isCurrentJump()) {
         return { ok: false, cancelled: true };
       }
-      if (focused) {
-        await new Promise((r) => setTimeout(r, 65));
-        if (!isCurrentJump()) {
-          return { ok: false, cancelled: true };
-        }
+      if (!focused) {
+        return { ok: false, reason: "focus_failed", error: "Unable to focus Codex Side Chat view" };
+      }
+      await new Promise((r) => setTimeout(r, 65));
+      if (!isCurrentJump()) {
+        return { ok: false, cancelled: true };
       }
 
       const plan = planCodexTurnKeySteps({

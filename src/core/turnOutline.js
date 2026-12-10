@@ -244,6 +244,7 @@ function parseCodexTurns(session, baseHome) {
 
   const rawTurns = [];
 
+  let hadSqliteBusy = false;
   // 1) 优先从 `thread_history_1.sqlite` 按 `rollout_ordinal` 精确读取结构化轮次
   if (fs.existsSync(histDb)) {
     const cleanId = sid.replace(/[^a-zA-Z0-9._:-]/g, "");
@@ -252,6 +253,7 @@ function parseCodexTurns(session, baseHome) {
         histDb,
         `SELECT turn_id, item_id, item_type, item_json, created_at_ms FROM thread_items WHERE thread_id = '${cleanId}' AND item_type IN ('userMessage', 'steeringUserMessage', 'agentMessage') ORDER BY rollout_ordinal ASC`
       );
+      if (rows._hadTransientError) hadSqliteBusy = true;
       let current = null;
       for (const r of rows) {
         if (!r?.item_json) continue;
@@ -357,6 +359,9 @@ function parseCodexTurns(session, baseHome) {
     response: t.response,
     files: Array.from(t.filesSet),
   }));
+  if (finalized.length === 0 && hadSqliteBusy) {
+    return finalized;
+  }
   return turnCache.set(`codex:${sid}`, sig, finalized);
 }
 

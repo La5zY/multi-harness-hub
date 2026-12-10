@@ -124,6 +124,10 @@ function resolveHtmlServeRoot(filePath, workspaceRoots = [], baseHome = HOME) {
     }
   }
 
+  if (isBroadUserDirectory(fileDir, baseHome)) {
+    // 当散落 HTML 直接放在用户主目录或桌面等宽泛目录时，仅允许单文件级挂载（通过虚拟单文件锚点或禁止兄弟扫描）
+    return absFile;
+  }
   return fileDir;
 }
 
@@ -219,13 +223,21 @@ class LoopbackHtmlServer {
   async buildPreviewUrl(filePath, workspaceRoots = []) {
     const absFile = path.resolve(String(filePath || ""));
     const rootDir = resolveHtmlServeRoot(absFile, workspaceRoots);
+    const singleFileMode = rootDir === absFile;
     const mountId = crypto.createHash("sha1").update(`${this._salt}:${rootDir}`).digest("hex").slice(0, 16);
     this._mounts.set(mountId, rootDir);
 
     const port = await this.ensureStarted();
-    const rel = path.relative(rootDir, absFile).split(path.sep).map(encodeURIComponent).join("/");
+    const rel = singleFileMode
+      ? encodeURIComponent(path.basename(absFile))
+      : path.relative(rootDir, absFile).split(path.sep).map(encodeURIComponent).join("/");
     const url = `http://127.0.0.1:${port}/m/${mountId}/${rel}`;
-    return { url, port, rootDir, relPath: path.relative(rootDir, absFile).replace(/\\/g, "/") };
+    return {
+      url,
+      port,
+      rootDir: singleFileMode ? path.dirname(absFile) : rootDir,
+      relPath: singleFileMode ? path.basename(absFile) : path.relative(rootDir, absFile).replace(/\\/g, "/"),
+    };
   }
 
   // 处理预览请求：校验挂载点路径沙箱边界、拦截 `.git`/`.env` 敏感文件并返回静态资源流
@@ -264,23 +276,33 @@ class LoopbackHtmlServer {
         })
         .join(path.sep);
 
-      let targetPath = path.resolve(rootDir, relDecoded || "index.html");
+      const singleFileMount = fs.existsSync(rootDir) && fs.statSync(rootDir).isFile();
+      let targetPath = singleFileMount
+        ? relDecoded === path.basename(rootDir) || !relDecoded
+          ? rootDir
+          : ""
+        : path.resolve(rootDir, relDecoded || "index.html");
+      if (!targetPath) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Forbidden");
+        return;
+      }
       // 严格校验路径边界与敏感隐藏文件，防止 `..` 或软链逃逸出挂载根目录
       // Enforce strict directory containment, symlink realpath checks, and `.git`/`.env` blocking
-      if (targetPath !== rootDir && !targetPath.startsWith(rootDir + path.sep)) {
+      if (!singleFileMount && targetPath !== rootDir && !targetPath.startsWith(rootDir + path.sep)) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Forbidden");
         return;
       }
 
-      const relCheck = path.relative(rootDir, targetPath).split(path.sep);
+      const relCheck = singleFileMount ? [path.basename(targetPath)] : path.relative(rootDir, targetPath).split(path.sep);
       if (relCheck.some((seg) => seg === ".git" || /^\.env(?:\..+)?$/i.test(seg))) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Forbidden");
         return;
       }
 
-      if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
+      if (!singleFileMount && fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
         targetPath = path.join(targetPath, "index.html");
       }
       if (!fs.existsSync(targetPath)) {
@@ -290,7 +312,13 @@ class LoopbackHtmlServer {
       }
       const realRoot = fs.realpathSync(rootDir);
       const realTarget = fs.realpathSync(targetPath);
-      if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+      if (singleFileMount ? realTarget !== realRoot : realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Forbidden");
+        return;
+      }
+      const realRelSegs = singleFileMount ? [path.basename(realTarget)] : path.relative(realRoot, realTarget).split(path.sep);
+      if (realRelSegs.some((seg) => seg === ".git" || /^\.env(?:\..+)?$/i.test(seg))) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Forbidden");
         return;

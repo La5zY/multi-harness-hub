@@ -644,7 +644,11 @@ async function showTurnDirectoryPalette({
     vscode.window.showInformationMessage("Open a conversation in Side Chat first to jump between turns.");
     return null;
   }
-  if (openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
+  if (!openState.launchLocked && detectedFocusedId) {
+    targetSession =
+      (data.sessions || []).find((s) => s.harness === activeHarness && s.id === detectedFocusedId) || null;
+  }
+  if (!targetSession && openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
     const sid = openState.openSessionKey.slice(activeHarness.length + 1);
     targetSession = (data.sessions || []).find((s) => s.harness === activeHarness && s.id === sid) || null;
   }

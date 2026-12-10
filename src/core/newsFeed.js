@@ -10,7 +10,8 @@ const { HOME } = require("./types");
 
 const CACHE_DIR = path.join(HOME, ".multi-harness-hub");
 const CACHE_FILE = path.join(CACHE_DIR, "ai-briefing-cache.json");
-const CACHE_TTL_MS = 30 * 60 * 1000; // 30 分钟自动后台刷新 / 30 min SWR refresh window
+// 后台静默刷新的缓存保鲜窗口（30 分钟）
+const CACHE_TTL_MS = 30 * 60 * 1000;
 const BRIEFING_SCHEMA_VERSION = 3;
 
 // 严格精选的高信噪比全球 AI 信源（前沿实验室 / 产业深度 / 学术突破 / 独立专栏）
@@ -578,6 +579,60 @@ function rankAndCurateItems(rawItems, nowMs = Date.now()) {
 
 /* ---- 网络抓取与 og:image 轻量补全 / Network fetcher & og:image enrichment ---- */
 
+// 校验 IP 字符串是否为回环、链路本地、保留段或内网私网地址（含十进制与十六进制 IPv4-mapped IPv6 归一化）
+function _isPrivateIpAddress(ipStr) {
+  let host = String(ipStr || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  const zoneIdx = host.indexOf("%");
+  if (zoneIdx !== -1) host = host.slice(0, zoneIdx);
+
+  let v4Candidate = host;
+  if (host.startsWith("::ffff:")) {
+    v4Candidate = host.slice(7);
+  } else if (/^(?:0+:){5}ffff:/i.test(host)) {
+    v4Candidate = host.replace(/^(?:0+:){5}ffff:/i, "");
+  }
+  const hexMapped = v4Candidate.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    const lo = parseInt(hexMapped[2], 16);
+    v4Candidate = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+
+  const ipv4 = v4Candidate.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const nums = [Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4])];
+    if (nums.some((n) => n < 0 || n > 255)) return true;
+    const [a, b] = nums;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 169 && b === 254) ||
+      (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (
+    host === "::" ||
+    host === "::1" ||
+    /^(?:0+:){7}0*1?$/.test(host) ||
+    /^f[cd][0-9a-f]{2}:/i.test(host) ||
+    /^fe[89ab][0-9a-f]:/i.test(host) ||
+    /^ff[0-9a-f]{2}:/i.test(host) ||
+    host.startsWith("2001:db8:")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 // 校验目标 URL 是否为安全的公网 HTTP(S) 地址（拦截本机回环、局域网与私网网段防止 SSRF）
 function _isSafePublicHttpUrl(rawUrl) {
   try {
@@ -585,75 +640,157 @@ function _isSafePublicHttpUrl(rawUrl) {
     if (u.protocol !== "https:" && u.protocol !== "http:") return false;
     const host = (u.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
     if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
-    if (
-      host === "::" ||
-      host === "::1" ||
-      host === "0:0:0:0:0:0:0:1" ||
-      host.startsWith("::ffff:") ||
-      /^f[cd][0-9a-f]{2}:/i.test(host) ||
-      /^fe80:/i.test(host)
-    ) {
-      return false;
-    }
-    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (ipv4) {
-      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-      if (
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        (a === 169 && b === 254) ||
-        (a === 192 && b === 168) ||
-        (a === 172 && b >= 16 && b <= 31)
-      ) {
-        return false;
-      }
-    }
+    if (_isPrivateIpAddress(host)) return false;
     return true;
   } catch {
     return false;
   }
 }
 
-// 带超时与最大字节上限地拉取公网文本内容，超出体积立即中断流读取以防大包撑爆内存
+// 解析域名并校验全部返回 IP 均为公网地址，返回已绑定的公网 IP 与协议族以彻底阻断 DNS Rebinding TOCTOU
+async function _resolvePinnedPublicEndpoint(rawUrl) {
+  if (!_isSafePublicHttpUrl(rawUrl)) return null;
+  try {
+    const net = require("node:net");
+    const dns = require("node:dns").promises;
+    const u = new URL(String(rawUrl));
+    const host = (u.hostname || "").replace(/^\[|\]$/g, "");
+    const ipVer = net.isIP(host);
+    if (ipVer) {
+      if (_isPrivateIpAddress(host)) return null;
+      return { address: host, family: ipVer };
+    }
+    const addrs = await dns.lookup(host, { all: true });
+    if (!Array.isArray(addrs) || addrs.length === 0) return null;
+    if (!addrs.every((rec) => rec && rec.address && !_isPrivateIpAddress(rec.address))) {
+      return null;
+    }
+    return { address: addrs[0].address, family: addrs[0].family || (addrs[0].address.includes(":") ? 6 : 4) };
+  } catch {
+    return null;
+  }
+}
+
+// 使用已通过私网校验的固定公网 IP 建立单跳 HTTP(S) 连接（同时保留原始 Host 与 TLS SNI），杜绝二次解析 DNS 重绑定
+function _requestPinnedOnce(targetUrl, pinned, remainingMs, maxBytes) {
+  const http = require("node:http");
+  const https = require("node:https");
+  const zlib = require("node:zlib");
+  return new Promise((resolve) => {
+    let settled = false;
+    // 确保单跳请求在成功、重定向、超时或异常时只触发一次结果回调
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    let u;
+    try {
+      u = new URL(targetUrl);
+    } catch {
+      return finish(null);
+    }
+    const isHttps = u.protocol === "https:";
+    const transport = isHttps ? https : http;
+    const rawHost = (u.hostname || "").replace(/^\[|\]$/g, "");
+    const req = transport.request(
+      {
+        protocol: u.protocol,
+        hostname: rawHost,
+        port: u.port || (isHttps ? 443 : 80),
+        path: `${u.pathname}${u.search}`,
+        method: "GET",
+        timeout: Math.max(400, remainingMs),
+        servername: isHttps && !require("node:net").isIP(rawHost) ? rawHost : undefined,
+        lookup: (_h, opts, cb) => {
+          if (opts && opts.all) {
+            return cb(null, [{ address: pinned.address, family: pinned.family }]);
+          }
+          return cb(null, pinned.address, pinned.family);
+        },
+        headers: {
+          Host: u.host,
+          "User-Agent": "MultiHarnessHub/2.0 (Editorial AI Briefing)",
+          Accept: "application/rss+xml, application/atom+xml, application/json, text/html, */*;q=0.8",
+          "Accept-Encoding": "gzip, deflate",
+        },
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          return finish({ status, location: res.headers.location || "", body: "" });
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          return finish(null);
+        }
+        const enc = String(res.headers["content-encoding"] || "").toLowerCase();
+        let stream = res;
+        if (enc === "gzip" || enc === "x-gzip") {
+          stream = res.pipe(zlib.createGunzip());
+        } else if (enc === "deflate") {
+          stream = res.pipe(zlib.createInflate());
+        }
+        const chunks = [];
+        let total = 0;
+        stream.on("data", (chunk) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          chunks.push(buf);
+          total += buf.byteLength;
+          if (total >= maxBytes) {
+            try {
+              req.destroy();
+            } catch {}
+            finish({ status, location: "", body: Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8") });
+          }
+        });
+        stream.on("end", () => {
+          finish({ status, location: "", body: Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8") });
+        });
+        stream.on("error", () => {
+          if (total > 0) {
+            finish({ status, location: "", body: Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8") });
+          } else {
+            finish(null);
+          }
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      finish(null);
+    });
+    req.on("error", () => finish(null));
+    req.end();
+  });
+}
+
+// 带超时、逐跳重定向 DNS 私网拦截与已校验 IP 绑定地安全拉取公网文本内容
 async function fetchTextWithTimeout(url, timeoutMs = 6500, maxBytes = 512 * 1024) {
   if (!_isSafePublicHttpUrl(url)) return "";
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      redirect: "follow",
-      headers: {
-        "User-Agent": "MultiHarnessHub/2.0 (Editorial AI Briefing)",
-        Accept: "application/rss+xml, application/atom+xml, application/json, text/html, */*;q=0.8",
-      },
-    });
-    if (!res.ok) return "";
-    if (res.url && !_isSafePublicHttpUrl(res.url)) return "";
-
-    if (!res.body || typeof res.body.getReader !== "function") {
-      return (await res.text()).slice(0, maxBytes);
+  const deadline = Date.now() + Math.max(500, timeoutMs);
+  let currentUrl = String(url);
+  for (let hop = 0; hop < 5; hop++) {
+    const rem = deadline - Date.now();
+    if (rem <= 0) return "";
+    const pinned = await _resolvePinnedPublicEndpoint(currentUrl);
+    if (!pinned) return "";
+    const hopRes = await _requestPinnedOnce(currentUrl, pinned, rem, maxBytes);
+    if (!hopRes) return "";
+    if (hopRes.status >= 300 && hopRes.status < 400) {
+      if (!hopRes.location) return "";
+      try {
+        currentUrl = new URL(hopRes.location, currentUrl).toString();
+      } catch {
+        return "";
+      }
+      if (!_isSafePublicHttpUrl(currentUrl)) return "";
+      continue;
     }
-
-    const reader = res.body.getReader();
-    const chunks = [];
-    let total = 0;
-    while (total < maxBytes) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      chunks.push(Buffer.from(value));
-      total += value.byteLength;
-    }
-    try {
-      await reader.cancel();
-    } catch {}
-    return Buffer.concat(chunks).toString("utf8");
-  } catch {
-    return "";
-  } finally {
-    clearTimeout(timer);
+    return hopRes.body || "";
   }
+  return "";
 }
 
 // 轻量抓取网页前 48KB HTML 头部，提取 `og:image` 或 `twitter:image` 社交分享大图
@@ -887,4 +1024,6 @@ module.exports = {
   classifyTrends,
   rankAndCurateItems,
   fetchArticleExcerpt,
+  fetchTextWithTimeout,
+  _isPrivateIpAddress,
 };

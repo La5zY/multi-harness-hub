@@ -115,9 +115,25 @@ class HtmlBrowserEditorProvider {
       } else if (msg.type === "openExternalBrowser") {
         await vscode.env.openExternal(vscode.Uri.parse(url));
       } else if (msg.type === "openLocalFile" && msg.filePath) {
-        await this._bridge.openCodeFile(msg.filePath);
+        const targetFp = String(msg.filePath);
+        const confirm = await vscode.window.showWarningMessage(
+          `Allow HTML preview to open local file "${path.basename(targetFp)}"?`,
+          { modal: true },
+          "Open File"
+        );
+        if (confirm === "Open File") {
+          await this._bridge.openCodeFile(targetFp);
+        }
       } else if (msg.type === "openExternalUrl" && msg.url && /^https?:\/\//i.test(String(msg.url))) {
-        await vscode.env.openExternal(vscode.Uri.parse(String(msg.url)));
+        const extUrl = String(msg.url);
+        const confirm = await vscode.window.showWarningMessage(
+          `Allow HTML preview to open external URL "${extUrl.slice(0, 120)}"?`,
+          { modal: true },
+          "Open URL"
+        );
+        if (confirm === "Open URL") {
+          await vscode.env.openExternal(vscode.Uri.parse(extUrl));
+        }
       } else if (msg.type === "copyUrl") {
         await vscode.env.clipboard.writeText(url);
         vscode.window.setStatusBarMessage(`Copied preview URL: ${url}`, 2500);

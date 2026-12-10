@@ -577,17 +577,22 @@
       if (ev.button !== 0) return;
       scrubPointerDown = { pointerId: ev.pointerId, startY: ev.clientY };
       isScrubbing = false;
+      try {
+        railNav.setPointerCapture(ev.pointerId);
+      } catch {}
       revealRail(ev.clientY);
       updateWaveFromPointer(ev.clientY);
     });
     railNav.addEventListener("pointermove", (ev) => {
       if (!scrubPointerDown || !currentOutline) return;
+      if (typeof ev.buttons === "number" && (ev.buttons & 1) === 0) {
+        scrubPointerDown = null;
+        isScrubbing = false;
+        return;
+      }
       if (!isScrubbing) {
         if (Math.abs(ev.clientY - scrubPointerDown.startY) <= 4) return;
         isScrubbing = true;
-        try {
-          railNav.setPointerCapture(scrubPointerDown.pointerId);
-        } catch {}
       }
       targetPointerY = ev.clientY;
       targetWave = 1;
@@ -629,6 +634,10 @@
     };
     railNav.addEventListener("pointerup", finishScrub);
     railNav.addEventListener("pointercancel", () => {
+      scrubPointerDown = null;
+      isScrubbing = false;
+    });
+    railNav.addEventListener("lostpointercapture", () => {
       scrubPointerDown = null;
       isScrubbing = false;
     });

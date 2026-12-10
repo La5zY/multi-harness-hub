@@ -477,7 +477,8 @@ function activate(context) {
 
   viewProvider.setActionHandlers({
     onAskSideQuestion: handleQuickSideQuestion,
-    onEnsureStandaloneWorkspace: () => ensureStandaloneWorkspaceMounted({ force: true }),
+    onEnsureStandaloneWorkspace: (pendingAction = null) =>
+      ensureStandaloneWorkspaceMounted({ force: true, pendingAction }),
   });
 
   viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
@@ -503,7 +504,19 @@ function activate(context) {
       (harnessId === "codex" || (options?.isNew && !options?.projectPath)) &&
       (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0)
     ) {
-      if (ensureStandaloneWorkspaceMounted({ force: true })) return;
+      if (
+        ensureStandaloneWorkspaceMounted({
+          force: true,
+          pendingAction: {
+            type: options?.isNew ? "newSession" : "openSession",
+            harness: harnessId,
+            sessionId: options?.sessionId || "",
+            projectPath: options?.projectPath || "",
+          },
+        })
+      ) {
+        return;
+      }
     }
     viewProvider.setActiveHarness(harnessId);
     const res = await registry.launch(harnessId, vscode, bridge, { mode: launchMode, ...options });
@@ -1008,10 +1021,11 @@ function activate(context) {
   // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
   // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
   // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
-  const ensureStandaloneWorkspaceMounted = ({ force = false } = {}) => {
+  const ensureStandaloneWorkspaceMounted = ({ force = false, pendingAction = null } = {}) => {
     try {
       if (!force && readHubConfig().autoMountStandaloneWorkspace === false) return false;
       if (vscode.env?.remoteName) return false;
+      if (vscode.workspace.workspaceFile) return false;
       const folders = vscode.workspace.workspaceFolders;
       if (Array.isArray(folders) && folders.length > 1) {
         const hasRealFolder = folders.some((f) => {
@@ -1030,7 +1044,6 @@ function activate(context) {
         }
         return false;
       }
-      if (vscode.workspace.workspaceFile) return false;
       if (Array.isArray(folders) && folders.length > 0) return false;
 
       const hasDirtyTab = (vscode.window.tabGroups?.all || []).some((g) =>
@@ -1047,6 +1060,14 @@ function activate(context) {
       const standaloneDir = ensureStandaloneWorkspaceDir();
       if (!standaloneDir || !fs.existsSync(standaloneDir)) return false;
 
+      if (pendingAction && typeof pendingAction === "object") {
+        Promise.resolve(
+          context.globalState.update("harnessHub.pendingPostMountAction", {
+            ...pendingAction,
+            savedAt: Date.now(),
+          })
+        ).catch(() => {});
+      }
       Promise.resolve(
         context.globalState.update("harnessHub.lastStandaloneAutoMountAt", Date.now())
       ).catch(() => {});
@@ -1055,7 +1076,11 @@ function activate(context) {
           forceNewWindow: false,
           forceReuseWindow: true,
         })
-      ).catch(() => {});
+      ).catch(() => {
+        Promise.resolve(
+          context.globalState.update("harnessHub.pendingPostMountAction", null)
+        ).catch(() => {});
+      });
       return true;
     } catch {
       return false;
@@ -1082,6 +1107,21 @@ function activate(context) {
     bridge.ensureGlobalReaderModeConfigured().catch(() => {});
     sideChatHud.refreshFromCache();
     welcomePanel.showIfEmpty(true).catch(() => {});
+    const pendingAct = context.globalState.get("harnessHub.pendingPostMountAction", null);
+    if (pendingAct && typeof pendingAct === "object") {
+      Promise.resolve(context.globalState.update("harnessHub.pendingPostMountAction", null)).catch(() => {});
+      if (Date.now() - Number(pendingAct.savedAt || 0) < 30000 && pendingAct.harness) {
+        registry
+          .launch(pendingAct.harness, vscode, bridge, {
+            mode: "extension",
+            sessionId: pendingAct.sessionId || null,
+            isNew: pendingAct.type === "newSession",
+            projectPath: pendingAct.projectPath || "",
+            modelLabel: pendingAct.modelLabel || "",
+          })
+          .catch(() => {});
+      }
+    }
   }, 250);
 
   context.subscriptions.push(

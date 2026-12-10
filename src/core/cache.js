@@ -37,6 +37,11 @@ class StatCache {
     return value;
   }
 
+  // 按键精确失效单条缓存记录，确保跨进程锁内重读磁盘最新状态
+  delete(key) {
+    return this._map.delete(key);
+  }
+
   // 清空全部内存缓存条目
   clear() {
     this._map.clear();
@@ -278,10 +283,10 @@ class IncrementalJsonlIndex {
       return entry.state;
     }
 
-    // 只有同一文件且字节数单调增长时才走增量追加；若文件被截断或替换成新文件则从头重扫
+    // 只有同一文件且字节数严格增长时才走增量追加；若文件被截断、替换或等字节原地覆写（size 相等但 mtime 改变）则从头重扫
     const sameInode = !ino || !entry?.ino || entry.ino === ino;
     const canAppend = Boolean(
-      entry && sameInode && size >= entry.size && size >= entry.byteOffset && mtimeMs >= entry.mtimeMs
+      entry && sameInode && size > entry.size && size >= entry.byteOffset && mtimeMs >= entry.mtimeMs
     );
     const startOffset = canAppend ? entry.byteOffset : 0;
     const state = canAppend ? entry.state : createState();

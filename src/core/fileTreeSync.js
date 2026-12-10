@@ -23,6 +23,9 @@ const {
   isTooBroadDir,
   buildSessionFileEntries,
   removePathWithTrash,
+  isStrictSubpath,
+  withFileLockSync,
+  atomicWriteTextSync,
 } = require("./types");
 const { StatCache, statToken, readFileHeadTailUtf8 } = require("./cache");
 
@@ -148,17 +151,16 @@ function readPathRemapStore(baseHome = HOME) {
   }
 }
 
-// 将裁剪排序后的最新路径重映射规则落盘写回 `path-remaps.json`
+// 将裁剪排序后的最新路径重映射规则跨进程原子落盘写回 `path-remaps.json`
 function _writePathRemapStore(remaps, baseHome = HOME) {
   const fp = resolvePathRemapStorePath(baseHome);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
   const entries = Object.entries(remaps || {})
     .filter(([from, rec]) => from && rec?.to && from !== rec.to)
     .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
     .slice(0, 1200);
   const cleanObj = Object.fromEntries(entries);
   const payload = JSON.stringify({ version: 1, remaps: cleanObj }, null, 2) + "\n";
-  fs.writeFileSync(fp, payload, "utf8");
+  atomicWriteTextSync(fp, payload);
   cachedRemapStore = { filePath: fp, sig: statToken(fp), data: { remaps: cleanObj } };
 }
 
@@ -169,50 +171,54 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME) {
   const to = normalizePath(newPath);
   if (!from || !to || from === to) return false;
 
-  const store = readPathRemapStore(baseHome);
-  const next = { ...store.remaps };
-  const now = Date.now();
-  const sep = path.sep;
+  const fp = resolvePathRemapStorePath(baseHome);
+  return withFileLockSync(fp, () => {
+    cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
+    const store = readPathRemapStore(baseHome);
+    const next = { ...store.remaps };
+    const now = Date.now();
+    const sep = path.sep;
 
-  // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
-  // Fold transitive chains where an earlier target was equal to or nested inside `from`
-  for (const [origKey, rec] of Object.entries(next)) {
-    const prevTarget = normalizePath(rec?.to || "");
-    if (!prevTarget) continue;
-    if (prevTarget === from) {
-      if (origKey === to) delete next[origKey];
-      else next[origKey] = { to, updatedAt: now };
-    } else if (prevTarget.startsWith(from + sep)) {
-      const cascaded = normalizePath(to + prevTarget.slice(from.length));
-      if (origKey === cascaded) delete next[origKey];
-      else next[origKey] = { to: cascaded, updatedAt: now };
+    // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
+    // Fold transitive chains where an earlier target was equal to or nested inside `from`
+    for (const [origKey, rec] of Object.entries(next)) {
+      const prevTarget = normalizePath(rec?.to || "");
+      if (!prevTarget) continue;
+      if (prevTarget === from) {
+        if (origKey === to) delete next[origKey];
+        else next[origKey] = { to, updatedAt: now };
+      } else if (prevTarget.startsWith(from + sep)) {
+        const cascaded = normalizePath(to + prevTarget.slice(from.length));
+        if (origKey === cascaded) delete next[origKey];
+        else next[origKey] = { to: cascaded, updatedAt: now };
+      }
     }
-  }
 
-  // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
-  // Remove reverse self-loops if renamed back, then write the direct mapping
-  if (next[to]?.to === from) {
-    delete next[to];
-  }
-  next[from] = { to, updatedAt: now };
+    // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
+    // Remove reverse self-loops if renamed back, then write the direct mapping
+    if (next[to]?.to === from) {
+      delete next[to];
+    }
+    next[from] = { to, updatedAt: now };
 
-  // 3. 同步更新内存中的 Inode 索引锚点
-  // Refresh in-memory inode tracking entries under the renamed prefix
-  try {
-    const st = fs.statSync(to);
-    const existing = inodeMemory.get(from);
-    const info = {
-      dev: st.dev,
-      ino: st.ino,
-      searchRoot: existing?.searchRoot || path.dirname(to),
-    };
-    _rememberInode(from, info);
-    _rememberInode(to, info);
-  } catch {}
+    // 3. 同步更新内存中的 Inode 索引锚点
+    // Refresh in-memory inode tracking entries under the renamed prefix
+    try {
+      const st = fs.statSync(to);
+      const existing = inodeMemory.get(from);
+      const info = {
+        dev: st.dev,
+        ino: st.ino,
+        searchRoot: existing?.searchRoot || path.dirname(to),
+      };
+      _rememberInode(from, info);
+      _rememberInode(to, info);
+    } catch {}
 
-  _writePathRemapStore(next, baseHome);
-  invalidateRelocationScanCache();
-  return true;
+    _writePathRemapStore(next, baseHome);
+    invalidateRelocationScanCache();
+    return true;
+  });
 }
 
 // 按精确路径或最长父目录前缀解析改名映射（最多串联 4 跳，防止手工修改映射文件时遗漏多跳路径）
@@ -374,11 +380,15 @@ function readSessionExtraFilesMap(baseHome = HOME) {
   }
 }
 
-// 将会话手动附加与脱离排除映射总表持久化写入磁盘
-function _writeSessionExtraFilesMap(map, baseHome = HOME) {
+// 在跨进程文件锁保护下完成会话附加/脱离文件映射总表的完整「读取 → 变更 → 原子落盘」，杜绝多窗口并发覆盖
+function _mutateSessionExtraFilesMap(baseHome = HOME, mutatorFn) {
   const fp = resolveSessionExtraFilesStorePath(baseHome);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
-  fs.writeFileSync(fp, JSON.stringify(map, null, 2) + "\n", "utf8");
+  return withFileLockSync(fp, () => {
+    const map = readSessionExtraFilesMap(baseHome);
+    const res = mutatorFn(map);
+    atomicWriteTextSync(fp, JSON.stringify(map, null, 2) + "\n");
+    return res;
+  });
 }
 
 // 递归收集目录内的普通文件（跳过 node_modules / .git 等构建噪音目录，限制深度与总数量）
@@ -416,20 +426,16 @@ function recordSessionExtraFile(sessionKey, targetPath, baseHome = HOME) {
   const norm = normalizePath(targetPath);
   if (!key || !norm) return;
 
-  const map = readSessionExtraFilesMap(baseHome);
-  const prev = Array.isArray(map[key]) ? [...map[key]] : [];
-  const hiddenMap =
-    map.__hidden && typeof map.__hidden === "object" && !Array.isArray(map.__hidden)
-      ? { ...map.__hidden }
-      : {};
-  const prevHidden = Array.isArray(hiddenMap[key]) ? hiddenMap[key] : [];
-
   const toAdd = [];
   try {
     if (fs.existsSync(norm) && fs.statSync(norm).isDirectory()) {
       const innerFiles = _collectFilesUnderDir(norm, 64);
-      if (innerFiles.length > 0) toAdd.push(...innerFiles);
-      else toAdd.push(norm); // 空目录直接记录目录路径本身 / Keep empty folder path itself so it renders immediately
+      if (innerFiles.length > 0) {
+        toAdd.push(...innerFiles);
+      } else {
+        // 空目录直接记录目录路径本身，以便前端立即渲染
+        toAdd.push(norm);
+      }
     } else {
       toAdd.push(norm);
     }
@@ -437,19 +443,27 @@ function recordSessionExtraFile(sessionKey, targetPath, baseHome = HOME) {
     toAdd.push(norm);
   }
 
-  for (const item of toAdd) {
-    if (!prev.includes(item)) prev.push(item);
-  }
-  map[key] = prev.slice(-120);
+  _mutateSessionExtraFilesMap(baseHome, (map) => {
+    const prev = Array.isArray(map[key]) ? [...map[key]] : [];
+    const hiddenMap =
+      map.__hidden && typeof map.__hidden === "object" && !Array.isArray(map.__hidden)
+        ? { ...map.__hidden }
+        : {};
+    const prevHidden = Array.isArray(hiddenMap[key]) ? hiddenMap[key] : [];
 
-  if (prevHidden.length > 0) {
-    const sep = path.sep;
-    hiddenMap[key] = prevHidden.filter(
-      (h) => h !== norm && !h.startsWith(norm + sep) && !norm.startsWith(h + sep)
-    );
-    map.__hidden = hiddenMap;
-  }
-  _writeSessionExtraFilesMap(map, baseHome);
+    for (const item of toAdd) {
+      if (!prev.includes(item)) prev.push(item);
+    }
+    map[key] = prev.slice(-120);
+
+    if (prevHidden.length > 0) {
+      const sep = path.sep;
+      hiddenMap[key] = prevHidden.filter(
+        (h) => h !== norm && !h.startsWith(norm + sep) && !norm.startsWith(h + sep)
+      );
+      map.__hidden = hiddenMap;
+    }
+  });
 }
 
 // 将文件或文件夹从指定会话列表中拖出脱离（不删除磁盘原文件，同时记录排除规则使历史 JSONL 引用也可干净移出）
@@ -460,27 +474,27 @@ function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
   if (!key || !norm) return { ok: false, error: "Missing sessionKey or targetPath" };
 
   const sep = path.sep;
-  const map = readSessionExtraFilesMap(baseHome);
-  const prev = Array.isArray(map[key]) ? map[key] : [];
-  map[key] = prev.filter((p) => {
-    const resolved = applyPathRemaps(p, baseHome);
-    return (
-      p !== norm &&
-      !p.startsWith(norm + sep) &&
-      resolved !== norm &&
-      !resolved.startsWith(norm + sep)
-    );
-  });
+  _mutateSessionExtraFilesMap(baseHome, (map) => {
+    const prev = Array.isArray(map[key]) ? map[key] : [];
+    map[key] = prev.filter((p) => {
+      const resolved = applyPathRemaps(p, baseHome);
+      return (
+        p !== norm &&
+        !p.startsWith(norm + sep) &&
+        resolved !== norm &&
+        !resolved.startsWith(norm + sep)
+      );
+    });
 
-  const hiddenMap =
-    map.__hidden && typeof map.__hidden === "object" && !Array.isArray(map.__hidden)
-      ? { ...map.__hidden }
-      : {};
-  const prevHidden = Array.isArray(hiddenMap[key]) ? [...hiddenMap[key]] : [];
-  if (!prevHidden.includes(norm)) prevHidden.push(norm);
-  hiddenMap[key] = prevHidden.slice(-120);
-  map.__hidden = hiddenMap;
-  _writeSessionExtraFilesMap(map, baseHome);
+    const hiddenMap =
+      map.__hidden && typeof map.__hidden === "object" && !Array.isArray(map.__hidden)
+        ? { ...map.__hidden }
+        : {};
+    const prevHidden = Array.isArray(hiddenMap[key]) ? [...hiddenMap[key]] : [];
+    if (!prevHidden.includes(norm)) prevHidden.push(norm);
+    hiddenMap[key] = prevHidden.slice(-120);
+    map.__hidden = hiddenMap;
+  });
   return { ok: true, sessionKey: key, detachedPath: norm };
 }
 
@@ -1125,11 +1139,18 @@ async function renameFileSystemEntry(vscodeApi, { oldPath, newName, baseHome = H
     return { ok: false, error: "Cannot move a folder inside itself" };
   }
 
-  const isCaseOnlyRename =
-    (process.platform === "darwin" || process.platform === "win32") &&
-    src.toLowerCase() === dest.toLowerCase();
+  // 通过真实文件系统节点 `(dev, ino)` 精确判定是否为同一文件的纯大小写改名（兼容区分大小写的 APFS / Linux 卷，杜绝误覆盖同名异大小写文件）
+  let isSameInodeCaseRename = false;
+  if (src.toLowerCase() === dest.toLowerCase() && fs.existsSync(dest)) {
+    try {
+      const stSrc = fs.lstatSync(src);
+      const stDst = fs.lstatSync(dest);
+      isSameInodeCaseRename =
+        stSrc.ino > 0 && stSrc.ino === stDst.ino && stSrc.dev === stDst.dev;
+    } catch {}
+  }
 
-  if (!isCaseOnlyRename && fs.existsSync(dest)) {
+  if (!isSameInodeCaseRename && fs.existsSync(dest)) {
     return { ok: false, error: `"${path.basename(dest)}" already exists at target location` };
   }
 
@@ -1137,7 +1158,7 @@ async function renameFileSystemEntry(vscodeApi, { oldPath, newName, baseHome = H
   fs.mkdirSync(destParent, { recursive: true });
 
   try {
-    if (vscodeApi?.workspace?.fs?.rename && vscodeApi?.Uri?.file && !isCaseOnlyRename) {
+    if (vscodeApi?.workspace?.fs?.rename && vscodeApi?.Uri?.file && !isSameInodeCaseRename) {
       await vscodeApi.workspace.fs.rename(vscodeApi.Uri.file(src), vscodeApi.Uri.file(dest), {
         overwrite: false,
       });
@@ -1178,11 +1199,24 @@ async function createFileSystemEntry(
     return { ok: false, error: "Invalid entry name" };
   }
   const target = normalizePath(path.resolve(dir, clean));
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const cmpDir = (isCI ? dir.toLowerCase() : dir).replace(/[\\/]+$/, "");
-  const cmpTarget = isCI ? target.toLowerCase() : target;
-  if (!cmpTarget.startsWith(cmpDir + path.sep)) {
+  if (!isStrictSubpath(dir, target)) {
     return { ok: false, error: "Entry path cannot escape parent directory" };
+  }
+  // 解析已存在祖先目录的真实物理路径，阻止通过项目内指向外部目录的软链接逃逸写入其他工作空间
+  try {
+    const realRoot = fs.realpathSync(dir);
+    let probe = path.dirname(target);
+    while (probe && probe !== path.dirname(probe) && !fs.existsSync(probe)) {
+      probe = path.dirname(probe);
+    }
+    if (probe && fs.existsSync(probe)) {
+      const realProbe = fs.realpathSync(probe);
+      if (realProbe !== realRoot && !isStrictSubpath(realRoot, realProbe)) {
+        return { ok: false, error: "Refusing to create entry through an external directory symlink" };
+      }
+    }
+  } catch (e) {
+    return { ok: false, error: e?.message || "Failed to verify target directory boundary" };
   }
   if (fs.existsSync(target)) {
     return { ok: false, error: `"${path.basename(target)}" already exists` };
@@ -1349,8 +1383,12 @@ async function transferFileSystemEntries(
       continue;
     }
 
-    // effectiveMode === "move"（含将深层子目录文件/文件夹向上拖出到父目录或项目根目录）
+    // effectiveMode === "move"（含将深层子目录文件/文件夹向上拖出到父目录或项目根目录；严禁把项目根目录本身移出项目边界）
     // Move on disk (including dragging nested files/folders out to a parent/root directory) and cascade path remaps
+    if (projRoot && src === projRoot && !isStrictSubpath(projRoot, destDir)) {
+      errors.push(`Refusing to move project root "${baseName}" outside its own boundary`);
+      continue;
+    }
     const dest = normalizePath(path.join(destDir, baseName));
     if (fs.existsSync(dest)) {
       errors.push(`"${baseName}" already exists in "${path.basename(destDir)}"`);

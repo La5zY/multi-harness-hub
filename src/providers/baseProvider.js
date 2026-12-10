@@ -225,8 +225,9 @@ class BaseProvider {
         if (adopted) return;
         this.invalidateCache();
         const snap = this.readStorage({ limit: 30 });
-        const candidate = (snap?.sessions || []).find((s) => s?.id && !beforeIds.has(s.id));
-        if (!candidate) return;
+        const freshCandidates = (snap?.sessions || []).filter((s) => s?.id && !beforeIds.has(s.id));
+        if (freshCandidates.length !== 1) return;
+        const candidate = freshCandidates[0];
         adopted = true;
         if (targetTitle && typeof this.renameSession === "function") {
           try {
@@ -269,6 +270,17 @@ class BaseProvider {
           harnessName: this.name,
           sessionId: extRes.sessionId || options.sessionId || "",
           reused: Boolean(extRes.reused),
+        };
+      }
+      if (extRes && typeof extRes === "object" && extRes.timedOut) {
+        return {
+          ok: false,
+          timedOut: true,
+          via: extRes.via || "extension",
+          harnessName: this.name,
+          sessionId: extRes.sessionId || options.sessionId || "",
+          reused: Boolean(extRes.reused),
+          error: extRes.error || `${this.name} turn timed out after dispatch`,
         };
       }
     }

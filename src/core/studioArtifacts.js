@@ -557,13 +557,18 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
     renderedText = compileRichDocMarkdown(record);
     record.markdown = renderedText;
   }
-  fs.writeFileSync(exportPath, renderedText, "utf8");
+  const { withFileLockSync, atomicWriteTextSync } = require("./types");
+  withFileLockSync(jsonPath, () => {
+    atomicWriteTextSync(jsonPath, JSON.stringify(record, null, 2) + "\n");
+    atomicWriteTextSync(exportPath, renderedText);
+  });
   if (workspaceOutputPath && workspaceOutputPath !== exportPath) {
-    fs.mkdirSync(path.dirname(workspaceOutputPath), { recursive: true });
-    fs.writeFileSync(workspaceOutputPath, renderedText, "utf8");
+    try {
+      atomicWriteTextSync(workspaceOutputPath, renderedText);
+    } catch (err) {
+      record.workspaceExportError = err?.message || String(err);
+    }
   }
-
-  fs.writeFileSync(jsonPath, JSON.stringify(record, null, 2) + "\n", "utf8");
   return record;
 }
 
@@ -587,8 +592,14 @@ function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", ba
   return items;
 }
 
-// 按 ID 读取单个 Studio 交付物详情（未传项目路径时支持跨全部项目桶自动检索）
-function getStudioArtifact({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME } = {}) {
+// 按 ID 读取单个 Studio 交付物详情（显式指定 `strictProject` 且传了项目路径时严格限定当前项目桶，禁止写/删操作串项目）
+function getStudioArtifact({
+  projectPath = "",
+  projectName = "",
+  artifactId = "",
+  baseHome = HOME,
+  strictProject = false,
+} = {}) {
   const cleanId = String(artifactId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
   if (!cleanId) return null;
   const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
@@ -597,6 +608,9 @@ function getStudioArtifact({ projectPath = "", projectName = "", artifactId = ""
     try {
       return JSON.parse(fs.readFileSync(direct, "utf8"));
     } catch {}
+  }
+  if (strictProject && (projectPath || projectName)) {
+    return null;
   }
   // 支持不传 projectPath 时跨所有项目桶按 artifactId 检索
   // Fallback lookup across all project memory buckets when `projectPath` was omitted
@@ -614,9 +628,15 @@ function getStudioArtifact({ projectPath = "", projectName = "", artifactId = ""
   return null;
 }
 
-// 删除指定 Studio 交付物的 JSON 元数据及导出的 HTML/Markdown 文件
+// 删除指定 Studio 交付物的 JSON 元数据及导出的 HTML/Markdown 文件（若传入了项目作用域则严格限制在该项目内）
 function deleteStudioArtifact({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME } = {}) {
-  const existing = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
+  const existing = getStudioArtifact({
+    projectPath,
+    projectName,
+    artifactId,
+    baseHome,
+    strictProject: Boolean(projectPath || projectName),
+  });
   if (!existing) return { ok: false, error: `Artifact not found: ${artifactId}` };
   const { studioDir } = resolveProjectBucketDir(existing.projectPath || projectPath, projectName, baseHome);
   for (const ext of ["json", "html", "md"]) {
@@ -1161,8 +1181,9 @@ function _readTaskState(projectPath = "", projectName = "", baseHome = HOME) {
   }
 }
 
-// 将项目的总目标与子任务 DAG 列表持久化写回 `tasks.json`
+// 将项目的总目标与子任务 DAG 列表跨进程原子持久化写回 `tasks.json`
 function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
+  const { atomicWriteTextSync } = require("./types");
   const { dir, tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(dir, { recursive: true });
   const next = {
@@ -1170,7 +1191,7 @@ function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
     updatedAt: Date.now(),
     tasks: Array.isArray(state.tasks) ? state.tasks : [],
   };
-  fs.writeFileSync(tasksFile, JSON.stringify(next, null, 2) + "\n", "utf8");
+  atomicWriteTextSync(tasksFile, JSON.stringify(next, null, 2) + "\n");
   return next;
 }
 
@@ -1202,7 +1223,7 @@ function _normalizeTask(t, idx = 0) {
   };
 }
 
-// 批量写入或替换项目的总目标与拆解出的多模型分工子任务 DAG
+// 批量写入或替换项目的总目标与拆解出的多模型分工子任务 DAG（全程持有文件互斥锁，防止并发覆盖）
 function proposeGoalTaskDag({
   projectPath = "",
   projectName = "",
@@ -1211,21 +1232,25 @@ function proposeGoalTaskDag({
   replaceExisting = false,
   baseHome = HOME,
 } = {}) {
-  const prev = _readTaskState(projectPath, projectName, baseHome);
-  const incoming = (Array.isArray(tasks) ? tasks : []).map((t, i) => _normalizeTask(t, i));
-  const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming];
-  return _writeTaskState(
-    projectPath,
-    projectName,
-    {
-      goal: goal || prev.goal,
-      tasks: merged,
-    },
-    baseHome
-  );
+  const { withFileLockSync } = require("./types");
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const incoming = (Array.isArray(tasks) ? tasks : []).map((t, i) => _normalizeTask(t, i));
+    const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming];
+    return _writeTaskState(
+      projectPath,
+      projectName,
+      {
+        goal: goal || prev.goal,
+        tasks: merged,
+      },
+      baseHome
+    );
+  });
 }
 
-// 新增单条项目子任务或按 task.id 更新已有子任务详情
+// 新增单条项目子任务或按 task.id 更新已有子任务详情（全程持有文件互斥锁，防止并发覆盖）
 function upsertProjectTask({
   projectPath = "",
   projectName = "",
@@ -1233,24 +1258,28 @@ function upsertProjectTask({
   goal = "",
   baseHome = HOME,
 } = {}) {
-  const prev = _readTaskState(projectPath, projectName, baseHome);
-  const list = [...prev.tasks];
-  const idx = task.id ? list.findIndex((x) => x.id === task.id) : -1;
-  let saved;
-  if (idx >= 0) {
-    saved = _normalizeTask({ ...list[idx], ...task, id: list[idx].id }, idx);
-    list[idx] = saved;
-  } else {
-    saved = _normalizeTask(task, list.length);
-    list.push(saved);
-  }
-  const board = _writeTaskState(
-    projectPath,
-    projectName,
-    { goal: goal || prev.goal, tasks: list },
-    baseHome
-  );
-  return { ok: true, task: saved, board };
+  const { withFileLockSync } = require("./types");
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const list = [...prev.tasks];
+    const idx = task.id ? list.findIndex((x) => x.id === task.id) : -1;
+    let saved;
+    if (idx >= 0) {
+      saved = _normalizeTask({ ...list[idx], ...task, id: list[idx].id }, idx);
+      list[idx] = saved;
+    } else {
+      saved = _normalizeTask(task, list.length);
+      list.push(saved);
+    }
+    const board = _writeTaskState(
+      projectPath,
+      projectName,
+      { goal: goal || prev.goal, tasks: list },
+      baseHome
+    );
+    return { ok: true, task: saved, board };
+  });
 }
 
 // 更新指定子任务的执行状态（如 `in_progress` / `done`）、指派模型或阶段结论摘要
@@ -1264,30 +1293,38 @@ function updateProjectTaskStatus({
   artifactId,
   baseHome = HOME,
 } = {}) {
-  const prev = _readTaskState(projectPath, projectName, baseHome);
-  const list = [...prev.tasks];
-  const idx = list.findIndex((t) => t.id === taskId);
-  if (idx < 0) return { ok: false, error: `Task not found: ${taskId}` };
-  list[idx] = _normalizeTask(
-    {
-      ...list[idx],
-      status: status || list[idx].status,
-      assignee: assignee || list[idx].assignee,
-      resultSummary: resultSummary !== undefined ? resultSummary : list[idx].resultSummary,
-      artifactId: artifactId !== undefined ? artifactId : list[idx].artifactId,
-    },
-    idx
-  );
-  const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: list }, baseHome);
-  return { ok: true, task: list[idx], board };
+  const { withFileLockSync } = require("./types");
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const list = [...prev.tasks];
+    const idx = list.findIndex((t) => t.id === taskId);
+    if (idx < 0) return { ok: false, error: `Task not found: ${taskId}` };
+    list[idx] = _normalizeTask(
+      {
+        ...list[idx],
+        status: status || list[idx].status,
+        assignee: assignee || list[idx].assignee,
+        resultSummary: resultSummary !== undefined ? resultSummary : list[idx].resultSummary,
+        artifactId: artifactId !== undefined ? artifactId : list[idx].artifactId,
+      },
+      idx
+    );
+    const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: list }, baseHome);
+    return { ok: true, task: list[idx], board };
+  });
 }
 
-// 从项目任务看板中删除指定 taskId 的子任务
+// 从项目任务看板中跨进程加锁原子删除指定 taskId 的子任务
 function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHome = HOME } = {}) {
-  const prev = _readTaskState(projectPath, projectName, baseHome);
-  const nextTasks = prev.tasks.filter((t) => t.id !== taskId);
-  const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: nextTasks }, baseHome);
-  return { ok: true, board };
+  const { withFileLockSync } = require("./types");
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const nextTasks = prev.tasks.filter((t) => t.id !== taskId);
+    const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: nextTasks }, baseHome);
+    return { ok: true, board };
+  });
 }
 
 module.exports = {

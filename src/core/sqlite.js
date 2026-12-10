@@ -29,9 +29,10 @@ function resolveSqliteCli() {
   return cachedSqliteBin;
 }
 
-// 只读查询 SQLite 数据行（加 1.5 秒锁等待，避免后台进程正在写 WAL 时偶发报错返回空结果）
+// 只读查询 SQLite 数据行（加 1.5 秒锁等待；若瞬时锁冲突导致查询失败，在返回空数组上标记 `_hadTransientError` 防止上层误缓存空结果）
 function querySqliteRows(dbPath, sql, params = []) {
   if (!dbPath || !fs.existsSync(dbPath)) return [];
+  let hadTransientError = false;
 
   if (DatabaseSync) {
     let db = null;
@@ -43,6 +44,7 @@ function querySqliteRows(dbPath, sql, params = []) {
       if (/no such table|no such column|syntax error/i.test(String(err?.message || ""))) {
         return [];
       }
+      hadTransientError = true;
       // 内置驱动因锁竞争等瞬时原因失败时回退到 sqlite3 命令行
     } finally {
       try {
@@ -53,23 +55,37 @@ function querySqliteRows(dbPath, sql, params = []) {
 
   // CLI 回退不支持位置参数绑定，仅在无 params 时执行
   // CLI fallback does not bind positional params safely, so only run parameterless queries
-  if (params.length > 0) return [];
+  if (params.length > 0) {
+    const empty = [];
+    if (hadTransientError) empty._hadTransientError = true;
+    return empty;
+  }
   const cli = resolveSqliteCli();
-  if (!cli) return [];
+  if (!cli) {
+    const empty = [];
+    if (hadTransientError) empty._hadTransientError = true;
+    return empty;
+  }
 
   try {
-    const out = execFileSync(cli, ["-json", dbPath, `PRAGMA query_only=ON; ${sql}`], {
-      encoding: "utf8",
-      timeout: 3000,
-      maxBuffer: 4 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    const out = execFileSync(
+      cli,
+      ["-cmd", ".timeout 1500", "-readonly", "-json", dbPath, sql],
+      {
+        encoding: "utf8",
+        timeout: 3000,
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+      }
+    );
     const trimmed = (out || "").trim();
     if (!trimmed) return [];
     const parsed = JSON.parse(trimmed);
     return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return [];
+    const empty = [];
+    empty._hadTransientError = true;
+    return empty;
   }
 }
 

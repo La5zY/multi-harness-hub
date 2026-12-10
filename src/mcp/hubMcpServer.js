@@ -95,10 +95,10 @@ function _resolveProject(args = {}) {
   return { projectPath: root, projectName: name };
 }
 
-// 统一封装当前活跃协同房间的鉴权 HTTP 请求，消除 5 个 Room 工具中的重复校验样板
-// Shared authenticated HTTP caller against the active Live Collaboration Room
-async function _callActiveRoom(method, subPath, body = null) {
-  const active = readActiveRoomConfig(BASE_HOME);
+// 统一封装当前项目所属活跃协同房间的鉴权 HTTP 请求，消除 5 个 Room 工具中的重复校验样板
+// Shared authenticated HTTP caller against the project-scoped active Live Collaboration Room
+async function _callActiveRoom(method, subPath, body = null, projectPath = "") {
+  const active = readActiveRoomConfig(BASE_HOME, projectPath);
   if (!active?.apiBaseUrl || !active?.roomId) {
     return { ok: false, error: "No active Live Collaboration Room configured" };
   }
@@ -492,8 +492,8 @@ async function executeMcpTool(name, rawArgs = {}) {
       const callerIsCodex = Boolean(process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX);
       const callerIsClaude = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
       const autoPreferred = callerIsCodex ? "claude" : callerIsClaude ? "codex" : "codex";
-      const preferred =
-        args.targetHarness && args.targetHarness !== "auto" ? String(args.targetHarness) : autoPreferred;
+      const isExplicitTarget = Boolean(args.targetHarness && args.targetHarness !== "auto");
+      const preferred = isExplicitTarget ? String(args.targetHarness) : autoPreferred;
 
       const ctxParts = [];
       if (args.contextHandle && String(args.contextHandle).trim()) {
@@ -520,6 +520,7 @@ async function executeMcpTool(name, rawArgs = {}) {
         prompt: question,
         contextText: mergedContext,
         cwd: projectPath,
+        allowFallback: !isExplicitTarget,
       });
       return res;
     }
@@ -823,8 +824,11 @@ async function executeMcpTool(name, rawArgs = {}) {
     /* ---- Live Collaboration Room & Daemon ---- */
     case "hub_room_status": {
       if (args.autoStartDaemon) await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
-      const st = await getDaemonStatus(BASE_HOME);
-      const roomState = st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId ? await _callActiveRoom("GET", "state") : null;
+      const st = await getDaemonStatus(BASE_HOME, projectPath);
+      const roomState =
+        st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId
+          ? await _callActiveRoom("GET", "state", null, projectPath)
+          : null;
       return { ok: true, ...st, roomState: roomState?.ok ? roomState : null };
     }
 
@@ -847,8 +851,10 @@ async function executeMcpTool(name, rawArgs = {}) {
               localUrl: args.inviteUrl,
               roomId: parsed.roomId,
               inviteToken: parsed.inviteToken,
+              projectPath,
             },
-            BASE_HOME
+            BASE_HOME,
+            projectPath
           );
         }
         return joined;
@@ -875,15 +881,17 @@ async function executeMcpTool(name, rawArgs = {}) {
             localUrl: created.localUrl,
             roomId: created.roomId,
             inviteToken: created.inviteToken,
+            projectPath,
           },
-          BASE_HOME
+          BASE_HOME,
+          projectPath
         );
       }
       return created;
     }
 
     case "hub_room_list_peers":
-      return _callActiveRoom("GET", "peers");
+      return _callActiveRoom("GET", "peers", null, projectPath);
 
     case "hub_room_share_artifact": {
       const artifacts = args.artifactId
@@ -894,32 +902,47 @@ async function executeMcpTool(name, rawArgs = {}) {
       const sharedMemoryMd = fs.existsSync(memPaths.memoryFile)
         ? fs.readFileSync(memPaths.memoryFile, "utf8")
         : "";
-      return _callActiveRoom("POST", "sync", {
-        author: args.author || "Agent MCP",
-        artifacts,
-        goal: board.goal,
-        tasks: board.tasks,
-        sharedMemoryMd,
-        message: args.message || `Shared ${artifacts.length} Studio deliverable(s)`,
-      });
+      return _callActiveRoom(
+        "POST",
+        "sync",
+        {
+          author: args.author || "Agent MCP",
+          artifacts,
+          goal: board.goal,
+          tasks: board.tasks,
+          sharedMemoryMd,
+          message: args.message || `Shared ${artifacts.length} Studio deliverable(s)`,
+        },
+        projectPath
+      );
     }
 
     case "hub_room_post_event":
-      return _callActiveRoom("POST", "events", {
-        author: args.author || "Agent MCP",
-        targetPeer: args.targetPeer || "",
-        mentionUri: args.mentionUri || "",
-        message: args.message,
-      });
+      return _callActiveRoom(
+        "POST",
+        "events",
+        {
+          author: args.author || "Agent MCP",
+          targetPeer: args.targetPeer || "",
+          mentionUri: args.mentionUri || "",
+          message: args.message,
+        },
+        projectPath
+      );
 
     case "hub_room_assign_task":
-      return _callActiveRoom("POST", "tasks/assign", args);
+      return _callActiveRoom("POST", "tasks/assign", args, projectPath);
 
     case "hub_room_expose_port":
-      return _callActiveRoom("POST", "ports/expose", {
-        port: args.port,
-        label: args.label || `Service :${args.port}`,
-      });
+      return _callActiveRoom(
+        "POST",
+        "ports/expose",
+        {
+          port: args.port,
+          label: args.label || `Service :${args.port}`,
+        },
+        projectPath
+      );
 
     default:
       throw new Error(`Unknown MCP tool: ${name}`);
@@ -1007,6 +1030,7 @@ async function handleMcpJsonRpcRequest(msg) {
 // 启动 MCP Server 的标准输入输出事件循环（自动兼容换行分隔 JSON 与 LSP `Content-Length` 帧协议）
 function startMcpStdioLoop() {
   const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+  const MAX_HEADER_BYTES = 16 * 1024;
   let framingMode = "newline";
   let rawBuf = Buffer.alloc(0);
 
@@ -1037,18 +1061,19 @@ function startMcpStdioLoop() {
 
   process.stdin.on("data", (chunk) => {
     rawBuf = Buffer.concat([rawBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
-    if (rawBuf.length > MAX_FRAME_BYTES) {
-      rawBuf = Buffer.alloc(0);
-      writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP frame exceeded 16MB limit" } });
-      return;
-    }
 
     while (rawBuf.length > 0) {
       const headPreview = rawBuf.subarray(0, Math.min(96, rawBuf.length)).toString("utf8");
       if (/^[A-Za-z-]+:\s*/.test(headPreview) && !headPreview.trimStart().startsWith("{")) {
         framingMode = "content-length";
         const sepIdx = rawBuf.indexOf("\r\n\r\n");
-        if (sepIdx === -1) return;
+        if (sepIdx === -1) {
+          if (rawBuf.length > MAX_HEADER_BYTES) {
+            rawBuf = Buffer.alloc(0);
+            writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP header exceeded 16KB limit" } });
+          }
+          return;
+        }
         const headerBlock = rawBuf.subarray(0, sepIdx).toString("utf8");
         const m = headerBlock.match(/Content-Length:\s*(\d+)/i);
         const bodyLen = m ? Number(m[1]) : -1;
@@ -1070,10 +1095,20 @@ function startMcpStdioLoop() {
       }
 
       const nlIdx = rawBuf.indexOf(0x0a);
-      if (nlIdx === -1) return;
+      if (nlIdx === -1) {
+        if (rawBuf.length > MAX_FRAME_BYTES) {
+          rawBuf = Buffer.alloc(0);
+          writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP frame exceeded 16MB limit" } });
+        }
+        return;
+      }
       const line = rawBuf.subarray(0, nlIdx).toString("utf8").trim();
       rawBuf = rawBuf.subarray(nlIdx + 1);
       if (!line) continue;
+      if (Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES) {
+        writeResponse({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP frame exceeded 16MB limit" } });
+        continue;
+      }
       try {
         dispatchParsed(JSON.parse(line));
       } catch {

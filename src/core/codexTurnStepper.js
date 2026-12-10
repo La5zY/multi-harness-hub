@@ -92,16 +92,20 @@ function planCodexTurnKeySteps({
 
   if (topTotalCost <= bottomTotalCost && safeTotal <= cap) {
     const actualFwd = Math.min(safeIdx, Math.max(0, cap - safeTotal));
+    const complete = actualFwd === safeIdx;
     return {
       steps: [...new Array(safeTotal).fill("up"), ...new Array(actualFwd).fill("down")],
-      reachedIdx: actualFwd,
-      complete: actualFwd === safeIdx,
+      reachedIdx: complete ? actualFwd : null,
+      cursorEstablished: complete,
+      complete,
     };
   }
 
   const actualBack = Math.min(stepsFromLatest, Math.max(0, cap - 3));
   const sweepDown = Math.min(safeTotal - 1, Math.max(1, cap - 2 - actualBack));
   const reachedIdx = Math.max(0, safeTotal - 1 - actualBack);
+  const anchorEstablished = sweepDown >= safeTotal - 1;
+  const complete = reachedIdx === safeIdx && anchorEstablished;
   return {
     steps: [
       ...new Array(sweepDown).fill("down"),
@@ -109,8 +113,9 @@ function planCodexTurnKeySteps({
       "down",
       ...new Array(actualBack).fill("up"),
     ],
-    reachedIdx,
-    complete: reachedIdx === safeIdx && sweepDown >= safeTotal - 1,
+    reachedIdx: anchorEstablished ? reachedIdx : null,
+    cursorEstablished: anchorEstablished,
+    complete,
   };
 }
 
@@ -279,7 +284,12 @@ function buildWin32PowerShellStepScript(steps, hostPid, stepDelayMs) {
     "  $fgPid = [uint32]0",
     "  [void][HubKeyStepper]::GetWindowThreadProcessId([HubKeyStepper]::GetForegroundWindow(), [ref]$fgPid)",
     '  if ($targetPid -gt 4 -and $fgPid -ne $targetPid) { Write-Output "ERR_NOT_FRONTMOST:$i"; exit 0 }',
-    `  if ($i -gt 0) { Start-Sleep -Milliseconds ${delayMs} }`,
+    `  if ($i -gt 0) {`,
+    `    Start-Sleep -Milliseconds ${delayMs}`,
+    "    $fgPidAfter = [uint32]0",
+    "    [void][HubKeyStepper]::GetWindowThreadProcessId([HubKeyStepper]::GetForegroundWindow(), [ref]$fgPidAfter)",
+    '    if ($targetPid -gt 4 -and $fgPidAfter -ne $targetPid) { Write-Output "ERR_NOT_FRONTMOST:$i"; exit 0 }',
+    "  }",
     "  [HubKeyStepper]::StepAltArrow([byte]$codes[$i])",
     "}",
     'Write-Output ("OK:" + $codes.Length)',
@@ -331,7 +341,13 @@ function runCodexTurnStepSequence(
       `    fg=$(${JSON.stringify(xdotool)} getactivewindow getwindowpid 2>/dev/null || echo 0)`,
       `    if [ "$fg" != "0" ] && [ "$fg" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
       "  fi",
-      `  if [ "$i" -gt 0 ]; then sleep ${delaySec}; fi`,
+      `  if [ "$i" -gt 0 ]; then`,
+      `    sleep ${delaySec}`,
+      `    if [ "${effectivePid}" -gt 1 ]; then`,
+      `      fgAfter=$(${JSON.stringify(xdotool)} getactivewindow getwindowpid 2>/dev/null || echo 0)`,
+      `      if [ "$fgAfter" != "0" ] && [ "$fgAfter" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
+      "    fi",
+      "  fi",
       `  ${JSON.stringify(xdotool)} key --clearmodifiers "$k"`,
       "  i=$((i + 1))",
       "done",

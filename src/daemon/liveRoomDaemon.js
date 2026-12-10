@@ -58,13 +58,13 @@ function _readJsonSafe(fp, fallback) {
   }
 }
 
-// 以 `0600` 私有权限安全写入包含房间邀请令牌的 JSON 状态文件
+// 以 `0600` 私有权限跨进程原子替换写入包含房间邀请令牌的 JSON 状态文件，绝不产生半截损坏文件
 function _writeJsonSafe(fp, obj) {
+  const { withFileLockSync, atomicWriteTextSync } = require("../core/types");
   fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(fp, JSON.stringify(obj, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
-  try {
-    if (process.platform !== "win32") fs.chmodSync(fp, 0o600);
-  } catch {}
+  withFileLockSync(fp, () => {
+    atomicWriteTextSync(fp, JSON.stringify(obj, null, 2) + "\n", { defaultMode: 0o600 });
+  });
 }
 
 // 判断请求来源 IP 是否为本机回环地址（127.0.0.1 / ::1）
@@ -73,23 +73,95 @@ function _isLoopbackAddress(addr) {
   return clean === "127.0.0.1" || clean === "::1" || clean === "::ffff:127.0.0.1";
 }
 
-// 读取当前工作区已加入或主持的活跃协同房间连接配置
-function readActiveRoomConfig(baseHome = DEFAULT_HOME) {
-  const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
-  return _readJsonSafe(activeRoomFile, null);
+// 从房间主邀请令牌单向派生仅限端口预览路由使用的只读预览令牌，彻底隔离预览脚本与房间写 API
+function _derivePreviewToken(room) {
+  if (!room || !room.inviteToken) return "";
+  return crypto
+    .createHash("sha256")
+    .update(`mhh-preview-v1:${room.roomId || ""}:${room.inviteToken}`)
+    .digest("hex")
+    .slice(0, 32);
 }
 
-// 保存或清空（传 `null`）当前活跃的协同房间连接配置
-function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME) {
+// 从房间主邀请令牌单向派生仅限 SSE 实时事件流订阅的只读令牌，杜绝看板 HTML 嵌入写令牌
+function _deriveEventsToken(room) {
+  if (!room || !room.inviteToken) return "";
+  return crypto
+    .createHash("sha256")
+    .update(`mhh-events-v1:${room.roomId || ""}:${room.inviteToken}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+// 从 Host 请求头中剥离端口号，仅保留纯净主机名或括号包裹的 IPv6 字面量以拼接独立预览端口源
+function _extractHostWithoutPort(hostHeader) {
+  const h = String(hostHeader || "127.0.0.1").trim();
+  if (h.startsWith("[")) {
+    const close = h.indexOf("]");
+    return close !== -1 ? h.slice(0, close + 1) : h;
+  }
+  return h.split(":")[0] || "127.0.0.1";
+}
+
+// 读取当前工作区（按 `projectPath` 隔离绑定，无项目路径时回退默认槽）已加入或主持的活跃协同房间连接配置
+function readActiveRoomConfig(baseHome = DEFAULT_HOME, projectPath = "") {
   const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
-  if (!cfg) {
-    try {
-      if (fs.existsSync(activeRoomFile)) fs.unlinkSync(activeRoomFile);
-    } catch {}
+  const raw = _readJsonSafe(activeRoomFile, null);
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.byProject && typeof raw.byProject === "object") {
+    if (projectPath) {
+      const key = path.resolve(String(projectPath));
+      if (raw.byProject[key]) return raw.byProject[key];
+      return null;
+    }
+    return raw.defaultRoom || Object.values(raw.byProject)[0] || null;
+  }
+  if (projectPath && raw.projectPath && path.resolve(String(raw.projectPath)) !== path.resolve(String(projectPath))) {
     return null;
   }
-  _writeJsonSafe(activeRoomFile, cfg);
-  return cfg;
+  return raw.roomId ? raw : null;
+}
+
+// 按项目路径隔离保存或清空（传 `null`）当前活跃的协同房间连接配置，避免多窗口串房间投递
+function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
+  const { withFileLockSync, atomicWriteTextSync } = require("../core/types");
+  const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
+  fs.mkdirSync(path.dirname(activeRoomFile), { recursive: true, mode: 0o700 });
+  const key = projectPath ? path.resolve(String(projectPath)) : cfg?.projectPath ? path.resolve(String(cfg.projectPath)) : "";
+  return withFileLockSync(activeRoomFile, () => {
+    const existing = _readJsonSafe(activeRoomFile, null);
+    const store =
+      existing && typeof existing === "object" && existing.byProject && typeof existing.byProject === "object"
+        ? { byProject: { ...existing.byProject }, defaultRoom: existing.defaultRoom || null }
+        : {
+            byProject: existing?.roomId && existing?.projectPath ? { [path.resolve(existing.projectPath)]: existing } : {},
+            defaultRoom: existing?.roomId ? existing : null,
+          };
+    if (!cfg) {
+      if (key) {
+        delete store.byProject[key];
+      } else {
+        store.byProject = {};
+        store.defaultRoom = null;
+      }
+      if (Object.keys(store.byProject).length === 0 && !store.defaultRoom) {
+        try {
+          if (fs.existsSync(activeRoomFile)) fs.unlinkSync(activeRoomFile);
+        } catch {}
+        return null;
+      }
+    } else {
+      if (key) store.byProject[key] = { ...cfg, projectPath: key };
+      store.defaultRoom = cfg;
+    }
+    const mergedOut = {
+      ...(store.defaultRoom || {}),
+      byProject: store.byProject,
+      defaultRoom: store.defaultRoom,
+    };
+    atomicWriteTextSync(activeRoomFile, JSON.stringify(mergedOut, null, 2) + "\n", { defaultMode: 0o600 });
+    return cfg;
+  });
 }
 
 /* ==========================================================================
@@ -120,13 +192,18 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     _writeJsonSafe(paths.roomsStoreFile, { version: 1, rooms: obj });
   };
 
-  // 向指定协同房间内所有在线的 SSE 客户端实时广播房间事件
+  // 向指定协同房间内所有在线的 SSE 客户端实时广播房间事件（对消费缓慢积压超 2MB 的慢连接自动断流防内存膨胀）
   const broadcastRoomEvent = (roomId, eventType, payload) => {
     const subs = sseClients.get(roomId);
     if (!subs || subs.size === 0) return;
     const msg = `event: ${eventType}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const res of Array.from(subs)) {
       try {
+        if (typeof res.writableLength === "number" && res.writableLength > 2 * 1024 * 1024) {
+          subs.delete(res);
+          res.end();
+          continue;
+        }
         res.write(msg);
       } catch {
         subs.delete(res);
@@ -175,33 +252,64 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     return _isLoopbackAddress(req.socket?.remoteAddress) && !req.headers.origin;
   };
 
-  // 校验请求头或 URL 参数中的房间邀请令牌是否具备该房间的访问权限
-  const verifyRoomAccess = (room, req, urlObj) => {
+  // 校验房间看板与房间 API 访问权限：POST 变更请求强制要求显式令牌头，SSE 流额外接受只读事件令牌
+  const verifyRoomAccess = (room, req, urlObj, { requireHeaderForPost = false, allowEventsToken = false } = {}) => {
     if (!room || !room.inviteToken) return false;
-    const tok = String(
+    const hdrTok = String(
+      req.headers["x-room-token"] || req.headers["x-daemon-token"] || ""
+    ).trim();
+    if (hdrTok && (hdrTok === room.inviteToken || hdrTok === daemonToken)) {
+      return true;
+    }
+    if (requireHeaderForPost && String(req.method || "GET").toUpperCase() !== "GET") {
+      return false;
+    }
+    const qTok = String(urlObj.searchParams.get("token") || "").trim();
+    if (qTok && (qTok === room.inviteToken || qTok === daemonToken)) {
+      return true;
+    }
+    if (allowEventsToken && qTok && qTok === _deriveEventsToken(room)) {
+      return true;
+    }
+    const safeRoomId = String(room.roomId || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const cookieHeader = String(req.headers.cookie || "");
+    const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)mhh_room_${safeRoomId}=([^;]+)`));
+    const cookieTok = cookieMatch ? cookieMatch[1].trim() : "";
+    return Boolean(cookieTok && cookieTok === room.inviteToken);
+  };
+
+  // 校验端口预览代理访问权限：支持单向派生的只读预览令牌与专属 `/preview/<roomId>/` 路径隔离 Cookie
+  const verifyPreviewAccess = (room, req, urlObj) => {
+    if (!room || !room.inviteToken) return false;
+    const previewTok = _derivePreviewToken(room);
+    const qTok = String(
       req.headers["x-room-token"] ||
         req.headers["x-daemon-token"] ||
         urlObj.searchParams.get("token") ||
         ""
     ).trim();
+    if (qTok && (qTok === previewTok || qTok === room.inviteToken || qTok === daemonToken)) {
+      return true;
+    }
     const safeRoomId = String(room.roomId || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const cookieHeader = String(req.headers.cookie || "");
-    const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)mhh_room_${safeRoomId}=([^;]+)`));
-    const cookieTok = cookieMatch ? cookieMatch[1].trim() : "";
-    return Boolean(
-      (tok && (tok === room.inviteToken || tok === daemonToken)) ||
-        (cookieTok && cookieTok === room.inviteToken)
-    );
+    const prevMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)mhh_prev_${safeRoomId}=([^;]+)`));
+    const cookieTok = prevMatch ? prevMatch[1].trim() : "";
+    return Boolean(cookieTok && cookieTok === previewTok);
   };
 
-  // 渲染局域网浏览器可直接打开查看的实时协同房间看板与共享产物网页
+  let getPreviewPort = () => 0;
+
+  // 渲染局域网浏览器可直接打开查看的实时协同房间看板与共享产物网页（绝不嵌入写令牌，预览全部跳往独立端口源）
   const renderBrowserRoomPage = (room, hostHeader) => {
     const peers = Object.values(room.peers || {});
     const artifacts = Object.values(room.artifacts || {});
     const tasks = Array.isArray(room.tasks) ? room.tasks : [];
     const ports = Object.values(room.exposedPorts || {});
     const events = (room.events || []).slice(0, 20);
-    const baseProto = `http://${hostHeader}`;
+    const hostOnly = _extractHostWithoutPort(hostHeader);
+    const pPort = getPreviewPort();
+    const previewBaseProto = pPort ? `http://${hostOnly}:${pPort}` : `http://${hostHeader}`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -245,9 +353,9 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       ${ports
         .map(
           (pt) =>
-            `<div class="row"><a href="${baseProto}/preview/${encodeURIComponent(room.roomId)}/${
+            `<div class="row"><a href="${previewBaseProto}/preview/${encodeURIComponent(room.roomId)}/${
               pt.port
-            }/?token=${encodeURIComponent(room.inviteToken)}" target="_blank">↗ Port ${
+            }/?token=${encodeURIComponent(_derivePreviewToken(room))}" target="_blank" rel="noopener noreferrer">↗ Port ${
               pt.port
             } · ${_escapeHtml(pt.label || "Local App")}</a></div>`
         )
@@ -291,7 +399,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   </main>
   <script>
     const es = new EventSource('/api/rooms/${encodeURIComponent(room.roomId)}/events?token=${encodeURIComponent(
-      room.inviteToken
+      _deriveEventsToken(room)
     )}');
     es.addEventListener('room_update', () => location.reload());
   </script>
@@ -456,6 +564,11 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     // 4. 浏览器可视化房间看板 / Browser Live Room Dashboard
     const roomPageMatch = pathname.match(/^\/room\/([A-Za-z0-9_-]+)$/);
     if (req.method === "GET" && roomPageMatch) {
+      const fetchDest = String(req.headers["sec-fetch-dest"] || "").toLowerCase();
+      if (fetchDest && fetchDest !== "document") {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        return res.end("403 Forbidden: Room dashboard requires top-level document navigation.");
+      }
       const room = rooms.get(roomPageMatch[1]);
       if (!verifyRoomAccess(room, req, urlObj)) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
@@ -463,7 +576,10 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       }
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Set-Cookie": `mhh_room_${room.roomId}=${room.inviteToken}; Path=/; HttpOnly; SameSite=Lax`,
+        "Cache-Control": "no-store",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Set-Cookie": `mhh_room_${room.roomId}=${room.inviteToken}; Path=/room/${room.roomId}; HttpOnly; SameSite=Strict`,
       });
       return res.end(renderBrowserRoomPage(room, hostHeader));
     }
@@ -475,14 +591,16 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       const action = apiMatch[2];
       const room = rooms.get(roomId);
       if (!room) return sendJson(res, 404, { ok: false, error: `Room not found: ${roomId}` });
-      if (!verifyRoomAccess(room, req, urlObj)) {
+      const isReadOnlySse = req.method === "GET" && action === "events";
+      if (!verifyRoomAccess(room, req, urlObj, { requireHeaderForPost: true, allowEventsToken: isReadOnlySse })) {
         return sendJson(res, 403, { ok: false, error: "Unauthorized room token" });
       }
 
       if (req.method === "GET" && action === "state") {
+        const { inviteToken: _omitInviteToken, ...publicRoom } = room;
         return sendJson(res, 200, {
           ok: true,
-          room,
+          room: publicRoom,
           peers: Object.values(room.peers || {}),
           artifacts: Object.values(room.artifacts || {}),
           exposedPorts: Object.values(room.exposedPorts || {}),
@@ -625,81 +743,43 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         };
         const addr = server.address();
         const daemonPort = typeof addr === "object" && addr ? addr.port : 0;
+        const isolatedPreviewPort = getPreviewPort() || daemonPort;
         const lanIp = listLanIpv4Addresses()[0] || "127.0.0.1";
-        const previewUrl = `http://${lanIp}:${daemonPort}/preview/${roomId}/${port}/?token=${room.inviteToken}`;
-        const localPreviewUrl = `http://127.0.0.1:${daemonPort}/preview/${roomId}/${port}/?token=${room.inviteToken}`;
+        const previewTok = _derivePreviewToken(room);
+        const previewUrl = `http://${lanIp}:${isolatedPreviewPort}/preview/${roomId}/${port}/?token=${previewTok}`;
+        const localPreviewUrl = `http://127.0.0.1:${isolatedPreviewPort}/preview/${roomId}/${port}/?token=${previewTok}`;
         room.updatedAt = now;
         persistRooms();
         broadcastRoomEvent(roomId, "room_update", { type: "port_exposed", port, previewUrl });
-        return sendJson(res, 200, { ok: true, port, previewUrl, localPreviewUrl });
+        return sendJson(res, 200, {
+          ok: true,
+          port,
+          previewPort: isolatedPreviewPort,
+          previewUrl,
+          localPreviewUrl,
+        });
       }
     }
 
-    // 6. 免部署本地开发端口反向代理（`/preview/:roomId/:port/*` -> `http://127.0.0.1:<port>/*`）
-    // Zero-deploy localhost port preview proxy gated by room invite token / session cookie
+    // 6. 看板同端口收到浏览器 `/preview/*` 请求时强制 307 跳转到独立预览端口源，彻底隔离浏览器同源上下文
     const previewMatch = pathname.match(/^\/preview\/([A-Za-z0-9_-]+)\/(\d+)(\/.*)?$/);
     if (previewMatch) {
-      const roomId = previewMatch[1];
-      const targetPort = Number(previewMatch[2]);
-      const forwardPath = previewMatch[3] || "/";
-      const room = rooms.get(roomId);
-      if (!verifyRoomAccess(room, req, urlObj)) {
-        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-        return res.end("403 Forbidden: Room invite token required for preview.");
-      }
-      if (!room.exposedPorts || !room.exposedPorts[String(targetPort)]) {
-        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-        return res.end(`Port ${targetPort} has not been explicitly exposed in Room ${roomId}.`);
-      }
-
-      const fwdParams = new URLSearchParams(urlObj.searchParams);
-      fwdParams.delete("token");
-      const fwdQs = fwdParams.toString();
-      const targetUrlPath = `${forwardPath}${fwdQs ? `?${fwdQs}` : ""}`;
-
-      const upstreamHeaders = { ...req.headers, host: `127.0.0.1:${targetPort}` };
-      delete upstreamHeaders["x-room-token"];
-      delete upstreamHeaders["x-daemon-token"];
-      if (upstreamHeaders.cookie) {
-        const filteredCookies = String(upstreamHeaders.cookie)
-          .split(";")
-          .map((c) => c.trim())
-          .filter((c) => c && !/^mhh_room_/i.test(c));
-        if (filteredCookies.length > 0) upstreamHeaders.cookie = filteredCookies.join("; ");
-        else delete upstreamHeaders.cookie;
-      }
-
-      const proxyReq = http.request(
-        {
-          hostname: "127.0.0.1",
-          port: targetPort,
-          path: targetUrlPath,
-          method: req.method,
-          headers: upstreamHeaders,
-          timeout: 15000,
-        },
-        (proxyRes) => {
-          const outHeaders = { ...proxyRes.headers };
-          if (urlObj.searchParams.get("token")) {
-            outHeaders["set-cookie"] = `mhh_room_${room.roomId}=${room.inviteToken}; Path=/; HttpOnly; SameSite=Lax`;
-          }
-          res.writeHead(proxyRes.statusCode || 200, outHeaders);
-          proxyRes.pipe(res);
-        }
+      const pPort = getPreviewPort();
+      const isBrowserTraffic = Boolean(
+        req.headers["sec-fetch-mode"] ||
+          req.headers["sec-fetch-dest"] ||
+          req.headers.origin ||
+          req.headers.referer
       );
-      proxyReq.on("timeout", () => {
-        proxyReq.destroy(new Error("Upstream preview timed out"));
-      });
-      proxyReq.on("error", (err) => {
-        if (!res.headersSent) {
-          res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
-          res.end(`502 Localhost Preview Unreachable (127.0.0.1:${targetPort}): ${err.message}`);
-        } else {
-          res.end();
-        }
-      });
-      req.pipe(proxyReq);
-      return;
+      if (pPort && isBrowserTraffic) {
+        const hostOnly = _extractHostWithoutPort(hostHeader);
+        res.writeHead(307, {
+          Location: `http://${hostOnly}:${pPort}${req.url || "/"}`,
+          "Cache-Control": "no-store",
+        });
+        return res.end();
+      }
+      return handlePreviewProxyRequest(req, res, urlObj, previewMatch);
     }
 
       return sendJson(res, 404, { ok: false, error: `Unknown daemon route: ${pathname}` });
@@ -713,49 +793,160 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     }
   });
 
-  return { server, daemonToken, rooms, closeSseClients };
+  // 在独立端口源上执行免部署本地开发端口反向代理（`/preview/:roomId/:port/*` -> `http://127.0.0.1:<port>/*`）
+  function handlePreviewProxyRequest(req, res, urlObj, previewMatch) {
+    const roomId = previewMatch[1];
+    const targetPort = Number(previewMatch[2]);
+    const forwardPath = previewMatch[3] || "/";
+    const room = rooms.get(roomId);
+    if (!verifyPreviewAccess(room, req, urlObj)) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end("403 Forbidden: Room invite token required for preview.");
+    }
+    if (!room.exposedPorts || !room.exposedPorts[String(targetPort)]) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end(`Port ${targetPort} has not been explicitly exposed in Room ${roomId}.`);
+    }
+
+    const fwdParams = new URLSearchParams(urlObj.searchParams);
+    fwdParams.delete("token");
+    const fwdQs = fwdParams.toString();
+    const targetUrlPath = `${forwardPath}${fwdQs ? `?${fwdQs}` : ""}`;
+
+    const upstreamHeaders = { ...req.headers, host: `127.0.0.1:${targetPort}` };
+    delete upstreamHeaders["x-room-token"];
+    delete upstreamHeaders["x-daemon-token"];
+    if (upstreamHeaders.cookie) {
+      const filteredCookies = String(upstreamHeaders.cookie)
+        .split(";")
+        .map((c) => c.trim())
+        .filter((c) => c && !/^mhh_(?:room|prev)_/i.test(c));
+      if (filteredCookies.length > 0) upstreamHeaders.cookie = filteredCookies.join("; ");
+      else delete upstreamHeaders.cookie;
+    }
+
+    const proxyReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: targetPort,
+        path: targetUrlPath,
+        method: req.method,
+        headers: upstreamHeaders,
+        timeout: 15000,
+      },
+      (proxyRes) => {
+        const outHeaders = { ...proxyRes.headers };
+        if (urlObj.searchParams.get("token")) {
+          outHeaders["set-cookie"] = `mhh_prev_${room.roomId}=${_derivePreviewToken(
+            room
+          )}; Path=/preview/${room.roomId}/; HttpOnly; SameSite=Lax`;
+        }
+        res.writeHead(proxyRes.statusCode || 200, outHeaders);
+        proxyRes.pipe(res);
+      }
+    );
+    proxyReq.on("timeout", () => {
+      proxyReq.destroy(new Error("Upstream preview timed out"));
+    });
+    proxyReq.on("error", (err) => {
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(`502 Localhost Preview Unreachable (127.0.0.1:${targetPort}): ${err.message}`);
+      } else {
+        res.end();
+      }
+    });
+    req.pipe(proxyReq);
+  }
+
+  // 独立浏览器源的预览 HTTP 服务器（端口与房间管理 API 不同，从根源阻断预览脚本访问房间看板同源上下文）
+  const previewServer = http.createServer((req, res) => {
+    try {
+      const hostHeader = req.headers.host || "127.0.0.1";
+      const urlObj = new URL(req.url || "/", `http://${hostHeader}`);
+      const previewMatch = urlObj.pathname.match(/^\/preview\/([A-Za-z0-9_-]+)\/(\d+)(\/.*)?$/);
+      if (!previewMatch) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        return res.end("404 Not Found: Isolated preview origin serves /preview/:roomId/:port/* only.");
+      }
+      return handlePreviewProxyRequest(req, res, urlObj, previewMatch);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(err?.message || "Bad Request");
+      } else {
+        try {
+          res.end();
+        } catch {}
+      }
+    }
+  });
+
+  // 读取独立预览源服务器当前绑定的监听端口号
+  getPreviewPort = () => {
+    const pAddr = previewServer.address();
+    return typeof pAddr === "object" && pAddr ? pAddr.port : 0;
+  };
+
+  return { server, previewServer, daemonToken, rooms, closeSseClients };
 }
 
-// 启动协同房间 HTTP 服务器并把监听端口、PID 与管理令牌登记到 `daemon.json`
+// 启动协同房间主 HTTP 服务器与独立源预览服务器，并把监听端口、PID 与管理令牌登记到 `daemon.json`
 function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HOME, adminToken = "" } = {}) {
-  const { server, daemonToken, rooms, closeSseClients } = createLiveRoomServer({ baseHome, adminToken });
+  const { server, previewServer, daemonToken, rooms, closeSseClients } = createLiveRoomServer({
+    baseHome,
+    adminToken,
+  });
   const paths = resolveDaemonStatePaths(baseHome);
 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {
-      const addr = server.address();
-      const actualPort = typeof addr === "object" && addr ? addr.port : port;
-      const info = {
-        pid: process.pid,
-        host,
-        port: actualPort,
-        token: daemonToken,
-        localApiUrl: `http://127.0.0.1:${actualPort}`,
-        lanIps: listLanIpv4Addresses(),
-        startedAt: Date.now(),
-      };
-      _writeJsonSafe(paths.daemonInfoFile, info);
-      resolve({
-        ok: true,
-        info,
-        rooms,
-        close: () =>
-          new Promise((r) => {
-            try {
-              if (fs.existsSync(paths.daemonInfoFile)) {
-                const cur = _readJsonSafe(paths.daemonInfoFile, null);
-                if (cur?.pid === process.pid) fs.unlinkSync(paths.daemonInfoFile);
-              }
-            } catch {}
-            closeSseClients();
-            if (typeof server.closeAllConnections === "function") {
+      previewServer.once("error", reject);
+      previewServer.listen(0, host, () => {
+        const addr = server.address();
+        const actualPort = typeof addr === "object" && addr ? addr.port : port;
+        const pAddr = previewServer.address();
+        const previewPort = typeof pAddr === "object" && pAddr ? pAddr.port : 0;
+        const info = {
+          pid: process.pid,
+          host,
+          port: actualPort,
+          previewPort,
+          token: daemonToken,
+          localApiUrl: `http://127.0.0.1:${actualPort}`,
+          lanIps: listLanIpv4Addresses(),
+          startedAt: Date.now(),
+        };
+        _writeJsonSafe(paths.daemonInfoFile, info);
+        resolve({
+          ok: true,
+          info,
+          rooms,
+          close: () =>
+            new Promise((r) => {
               try {
-                server.closeAllConnections();
+                if (fs.existsSync(paths.daemonInfoFile)) {
+                  const cur = _readJsonSafe(paths.daemonInfoFile, null);
+                  if (cur?.pid === process.pid) fs.unlinkSync(paths.daemonInfoFile);
+                }
               } catch {}
-            }
-            server.close(() => r());
-          }),
+              closeSseClients();
+              if (typeof server.closeAllConnections === "function") {
+                try {
+                  server.closeAllConnections();
+                } catch {}
+              }
+              if (typeof previewServer.closeAllConnections === "function") {
+                try {
+                  previewServer.closeAllConnections();
+                } catch {}
+              }
+              previewServer.close(() => {
+                server.close(() => r());
+              });
+            }),
+        });
       });
     });
   });
@@ -825,52 +1016,83 @@ function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs =
 }
 
 // 检查本机协同守护进程是否存活且健康探针可正常响应
-async function getDaemonStatus(baseHome = DEFAULT_HOME) {
+async function getDaemonStatus(baseHome = DEFAULT_HOME, projectPath = "") {
   const { daemonInfoFile } = resolveDaemonStatePaths(baseHome);
   const info = _readJsonSafe(daemonInfoFile, null);
+  const activeRoom = readActiveRoomConfig(baseHome, projectPath);
   if (!info || !info.port || !isProcessAlive(info.pid)) {
-    return { running: false, info: null, activeRoom: readActiveRoomConfig(baseHome) };
+    return { running: false, info: null, activeRoom };
   }
   const health = await httpJsonRequest("GET", `http://127.0.0.1:${info.port}/api/health`, null, {}, 1800);
   if (!health?.ok) {
-    return { running: false, info: null, activeRoom: readActiveRoomConfig(baseHome) };
+    return { running: false, info: null, activeRoom };
   }
   return {
     running: true,
     info,
     health,
-    activeRoom: readActiveRoomConfig(baseHome),
+    activeRoom,
   };
 }
 
-// 确保本机后台协同守护进程已运行（已存活直接复用，未启动则分离拉起独立 Node 子进程）
+// 确保本机后台协同守护进程已运行（通过启动锁文件串行冷启动，防止多窗口同时拉起双守护进程互覆状态）
 async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HOME } = {}) {
   const cur = await getDaemonStatus(baseHome);
   if (cur.running && cur.info) return { ok: true, info: cur.info, reused: true };
 
-  // 作为独立后台子进程分离启动，关闭单个 VS Code 窗口不中断多端协同房间
-  // Spawn detached pure-Node daemon process so Live Collaboration Rooms survive individual window reloads
-  const token = crypto.randomBytes(16).toString("hex");
-  const child = spawn(
-    process.execPath,
-    [__filename, "--daemon", "--host", host, "--port", String(port || 0), "--home", baseHome, "--token", token],
-    {
-      detached: true,
-      stdio: "ignore",
-      env: process.env,
-    }
-  );
-  child.unref();
+  const { root } = resolveDaemonStatePaths(baseHome);
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const spawnLock = path.join(root, "daemon-spawn.lock");
+  let weSpawned = false;
+  try {
+    const fd = fs.openSync(spawnLock, "wx");
+    fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+    fs.closeSync(fd);
+    weSpawned = true;
+  } catch {
+    try {
+      const st = fs.statSync(spawnLock);
+      if (Date.now() - (st.mtimeMs || 0) > 8000) {
+        fs.unlinkSync(spawnLock);
+        const fd = fs.openSync(spawnLock, "wx");
+        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+        fs.closeSync(fd);
+        weSpawned = true;
+      }
+    } catch {}
+  }
 
-  const deadline = Date.now() + 4500;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 120));
-    const st = await getDaemonStatus(baseHome);
-    if (st.running && st.info) {
-      return { ok: true, info: st.info, reused: false };
+  try {
+    if (weSpawned) {
+      const token = crypto.randomBytes(16).toString("hex");
+      const child = spawn(
+        process.execPath,
+        [__filename, "--daemon", "--host", host, "--port", String(port || 0), "--home", baseHome, "--token", token],
+        {
+          detached: true,
+          stdio: "ignore",
+          env: process.env,
+        }
+      );
+      child.unref();
+    }
+
+    const deadline = Date.now() + 4500;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 120));
+      const st = await getDaemonStatus(baseHome);
+      if (st.running && st.info) {
+        return { ok: true, info: st.info, reused: !weSpawned };
+      }
+    }
+    return { ok: false, error: "Timed out starting local Live Room daemon" };
+  } finally {
+    if (weSpawned) {
+      try {
+        fs.unlinkSync(spawnLock);
+      } catch {}
     }
   }
-  return { ok: false, error: "Timed out starting local Live Room daemon" };
 }
 
 // 从完整的房间邀请链接中提取 `apiBaseUrl`、`roomId` 与 `inviteToken`

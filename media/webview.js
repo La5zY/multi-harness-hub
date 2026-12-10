@@ -9,10 +9,46 @@
   const vscode = acquireVsCodeApi();
   const CATALOG = Array.isArray(window.__HUB_CATALOG__) ? window.__HUB_CATALOG__ : [];
 
+  let oemIconUidSeq = 0;
+
+  // 生成 Google Antigravity 原厂四色光谱渐变矢量图标（每次调用分配独立渐变 ID，避免多实例或折叠隐藏容器导致 SVG url(#id) 失效，深浅主题与选中态永不变色）
+  function buildAntigravityOemSvg() {
+    const uid = ++oemIconUidSeq;
+    const pathD =
+      "M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z";
+    return (
+      `<svg class="oem-brand-svg oem-agy" viewBox="0 0 113 113" fill="none" aria-hidden="true">` +
+      `<defs>` +
+      `<linearGradient id="agyOemBase_${uid}" x1="56" y1="18" x2="56" y2="96" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#F6A828"/>` +
+      `<stop offset="36%" stop-color="#4AA3F8"/>` +
+      `<stop offset="100%" stop-color="#2B88FF"/>` +
+      `</linearGradient>` +
+      `<radialGradient id="agyOemRed_${uid}" cx="70" cy="24" r="38" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#F3533E" stop-opacity="0.96"/>` +
+      `<stop offset="55%" stop-color="#C875A8" stop-opacity="0.48"/>` +
+      `<stop offset="100%" stop-color="#3C9CF9" stop-opacity="0"/>` +
+      `</radialGradient>` +
+      `<radialGradient id="agyOemGrn_${uid}" cx="36" cy="36" r="34" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#46BA77" stop-opacity="0.92"/>` +
+      `<stop offset="60%" stop-color="#45AEBE" stop-opacity="0.45"/>` +
+      `<stop offset="100%" stop-color="#3A9CFB" stop-opacity="0"/>` +
+      `</radialGradient>` +
+      `</defs>` +
+      `<path d="${pathD}" fill="url(#agyOemBase_${uid})"/>` +
+      `<path d="${pathD}" fill="url(#agyOemRed_${uid})"/>` +
+      `<path d="${pathD}" fill="url(#agyOemGrn_${uid})"/>` +
+      `</svg>`
+    );
+  }
+
   const ICONS = {
-    antigravity: `<svg viewBox="0 0 113 113" fill="currentColor" aria-hidden="true"><path d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"/></svg>`,
-    codex: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z"/></svg>`,
-    claude: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>`,
+    // 每次读取动态产出独立渐变 ID 的 Google Antigravity 原厂四色标
+    get antigravity() {
+      return buildAntigravityOemSvg();
+    },
+    codex: `<svg class="oem-brand-svg oem-codex" viewBox="0 0 24 24" fill="#10A37F" aria-hidden="true"><path fill="#10A37F" d="M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z"/></svg>`,
+    claude: `<svg class="oem-brand-svg oem-claude" viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>`,
     folder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.5a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z"/></svg>`,
     folderOpen: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.3a1.1 1.1 0 0 1 1.1 1.1v1H3.4a1.1 1.1 0 0 0-1.05.78L1.8 11.8z"/><path d="M2.1 12.2l1.2-4.6a1 1 0 0 1 .97-.75h9.9a.8.8 0 0 1 .77 1.02l-1.1 4.1a1.2 1.2 0 0 1-1.16.88H3.1a1 1 0 0 1-1-.65z"/></svg>`,
     file: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2l3.3 3.3v9.1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9.2 1.8v3.3h3.3"/></svg>`,
@@ -787,42 +823,45 @@
   // 立即重绘所有在视口内的像素棱镜画布（用于首帧、主题切换、窗口尺寸变化与减少动态模式）
   function paintVisiblePrisms(nowMs, onlyUnpainted) {
     const canvases = document.querySelectorAll("canvas.pixel-prism-canvas");
-    if (!canvases.length) return 0;
+    if (!canvases.length) return { painted: 0, inViewport: 0 };
     const isLight = isPrismLightTheme();
     const tSec = isPrismMotionReduced() ? 1.25 : nowMs * 0.001;
     const vh = window.innerHeight || 900;
-    let visible = 0;
+    let painted = 0;
+    let inViewport = 0;
     for (const cv of canvases) {
-      if (onlyUnpainted && cv.__prismPainted) continue;
       const rect = cv.getBoundingClientRect();
       if (rect.width < 1 || rect.bottom < -20 || rect.top > vh + 20) continue;
-      if (drawPixelPrismFrame(cv, tSec, isLight)) visible++;
+      inViewport++;
+      if (onlyUnpainted && cv.__prismPainted) continue;
+      if (drawPixelPrismFrame(cv, tSec, isLight)) painted++;
     }
-    return visible;
+    return { painted, inViewport };
   }
 
-  // 驱动像素流动的共享 60fps 帧循环：无论焦点在左侧栏、中间编辑器还是右侧 Side Chat 均保持满帧 60fps 丝滑渲染（避免 Webview iframe 失焦降频到 12fps 卡顿），仅在面板隐藏或减少动态时停止
+  // 驱动像素流动的共享 60fps 帧循环：在视口内保持满帧 60fps 丝滑渲染，当所有棱镜画布滚出视口外时自动休眠零开销，滚动回来瞬间唤醒
   function stepPixelPrismLoop(nowMs) {
     pixelPrismRafId = 0;
     if (document.hidden || isPrismMotionReduced()) return;
     if (!document.querySelector("canvas.pixel-prism-canvas")) return;
     if (nowMs - pixelPrismLastDrawAt >= 15) {
       pixelPrismLastDrawAt = nowMs;
-      paintVisiblePrisms(nowMs, false);
+      const res = paintVisiblePrisms(nowMs, false);
+      if (res.inViewport === 0) return;
     }
     pixelPrismRafId = window.requestAnimationFrame(stepPixelPrismLoop);
   }
 
-  // 列表重绘后调用：清理已离开页面的缓存图层，同步补画新出现的画布（不等下一帧），再按需启动帧循环
+  // 列表重绘或滚动后调用：清理已离开页面的缓存图层，同步补画刚进入视口的画布，并按需唤醒 60fps 帧循环
   function ensurePixelPrismLoop() {
     for (const [k, wrap] of prismOverlayCache) {
       if (!wrap.isConnected) prismOverlayCache.delete(k);
     }
     if (document.hidden) return;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    paintVisiblePrisms(now, true);
+    const res = paintVisiblePrisms(now, true);
     if (pixelPrismRafId || isPrismMotionReduced()) return;
-    if (!document.querySelector("canvas.pixel-prism-canvas")) return;
+    if (res.inViewport === 0) return;
     pixelPrismRafId = window.requestAnimationFrame(stepPixelPrismLoop);
   }
 
@@ -1224,6 +1263,10 @@
       return;
     }
     const oldName = proj.name;
+    // 在乐观改写前先拍下底层多厂商项目的原始名称快照，保证后端按旧名准确匹配各自配置记录
+    const originalBackingProjects = Array.isArray(proj.backingProjects)
+      ? proj.backingProjects.map((bp) => ({ ...bp }))
+      : [];
     // 先在前端立即更新项目名与子会话归属名，避免等后端刷新的延迟感
     proj.name = nextName;
     if (proj.harnessNames && typeof proj.harnessNames === "object") {
@@ -1250,7 +1293,7 @@
       rawId: proj.rawId,
       projectPath: proj.path || "",
       oldName,
-      backingProjects: proj.backingProjects || [],
+      backingProjects: originalBackingProjects,
       sessionIds: (proj.sessions || []).filter((s) => s.harness === "codex").map((s) => s.id),
       newName: nextName,
     });
@@ -1415,7 +1458,7 @@
     }
   }
 
-  // 构建顶栏 `Tools` 全局工具菜单（中央看板、轮次目录、共享记忆、Worktree、MCP 同步等）
+  // 构建精简纯粹的顶栏 `Tools` 全局菜单（仅保留真正跨项目全局的高频入口，砍掉与项目右键菜单、悬浮轮次条或系统维护二级页重复的冗余项）
   function buildToolsPopover() {
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
@@ -1424,13 +1467,8 @@
       toolsTokenBar.textContent = `Tokens · Today ${t.todayLabel || "0"} · 7d ${t.weekLabel || "0"}`;
     }
 
+    const isAgyActive = state.activeHarness === "antigravity";
     const toolEntries = [
-      {
-        icon: ICONS.attach,
-        label: `Attach Files to ${activeSideChatName()} Side Chat…`,
-        sub: "Add PPTX, PDF, images, code or folders · ⌥⌘A",
-        onClick: () => vscode.postMessage({ type: "pickAndAttachToSideChat" }),
-      },
       {
         icon: ICONS.home,
         label: "Nexus Dashboard & AI Briefing",
@@ -1438,50 +1476,20 @@
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
       },
       {
-        icon: ICONS.turnRail,
-        label: "Side Chat Turn Directory",
-        sub: "Jump to any prompt turn · ⌥⌘T",
-        onClick: () => vscode.postMessage({ type: "openTurnDirectory" }),
-      },
-      {
-        icon: ICONS.memory,
-        label: "Project Shared Memory",
-        sub: "Open unified SHARED_MEMORY.md",
-        onClick: () => vscode.postMessage({ type: "openProjectMemory" }),
-      },
-      {
-        icon: ICONS.branch,
-        label: "New Isolated Worktree",
-        sub: "Branch + symlinked deps",
-        onClick: () => vscode.postMessage({ type: "createWorktree" }),
-      },
-      {
-        icon: ICONS.sideQ,
-        label: "Ask Side Question (/side)",
-        sub: "Zero-pollution transient Q&A",
-        onClick: () => vscode.postMessage({ type: "askSideQuestion", targetKind: "workspace" }),
-      },
-      {
-        icon: ICONS.sparkle,
-        label: "Review Git Diff with AI",
-        sub: "Send changes to active Side Chat",
-        onClick: () => vscode.postMessage({ type: "reviewGitDiff" }),
+        icon: ICONS.attach,
+        label: isAgyActive
+          ? "Copy @File Mentions for Antigravity…"
+          : `Attach Files to ${activeSideChatName()} Side Chat…`,
+        sub: isAgyActive
+          ? "Copy @paths to clipboard & focus chat · ⌥⌘A"
+          : "Add PPTX, PDF, images, code or folders · ⌥⌘A",
+        onClick: () => vscode.postMessage({ type: "pickAndAttachToSideChat" }),
       },
       {
         icon: ICONS.sync,
         label: "Sync MCP & Global Rules",
         sub: "Antigravity · Codex · Claude",
         onClick: () => vscode.postMessage({ type: "syncMcp" }),
-      },
-      {
-        icon: ICONS.refresh,
-        label: "Refresh All Sessions",
-        sub: "Reload SQLite, JSONL & Git status",
-        onClick: () => {
-          state.forceNextStateRender = true;
-          vscode.postMessage({ type: "refresh" });
-          for (const dirPath of state.expandedDirs) requestDirEntries(dirPath, true);
-        },
       },
     ];
 
@@ -1497,20 +1505,12 @@
       });
     }
 
-    toolEntries.push(
-      {
-        icon: ICONS.clean,
-        label: "Clean Orphaned Records",
-        sub: "Prune deleted folder entries",
-        onClick: () => vscode.postMessage({ type: "cleanOrphans" }),
-      },
-      {
-        icon: ICONS.sliders,
-        label: "Environment & Telemetry",
-        sub: `Total loaded: ${state.tokenSummary?.totalLabel || "0"} tok`,
-        onClick: () => vscode.postMessage({ type: "openSetup" }),
-      }
-    );
+    toolEntries.push({
+      icon: ICONS.sliders,
+      label: "Environment & Maintenance",
+      sub: `Health, orphans & settings · ${state.tokenSummary?.totalLabel || "0"} tok`,
+      onClick: () => vscode.postMessage({ type: "openSetup" }),
+    });
 
     for (const item of toolEntries) {
       toolsPopoverItems.appendChild(
@@ -1661,14 +1661,18 @@
     return c === b || c.startsWith(b + "/");
   }
 
-  // 判断嵌套子目录或文件是否允许向上移出到祖父目录（不越出当前所属项目根目录边界）
+  // 判断嵌套子目录或文件是否允许向上移出到祖父目录（绝不允许把项目根目录自身移出项目边界）
   function canMoveOutToParent(entryPath, projectPath) {
+    if (!entryPath) return "";
+    if (projectPath) {
+      if (!isSameOrSubPath(entryPath, projectPath) || isSameOrSubPath(projectPath, entryPath)) {
+        return "";
+      }
+    }
     const parent = parentDirOfPath(entryPath);
     const grand = parentDirOfPath(parent);
     if (!parent || !grand || grand === parent) return "";
-    if (projectPath && isSameOrSubPath(parent, projectPath)) {
-      if (!isSameOrSubPath(grand, projectPath)) return "";
-    }
+    if (projectPath && !isSameOrSubPath(grand, projectPath)) return "";
     return grand;
   }
 
@@ -1922,9 +1926,10 @@
     return btoa(bin);
   }
 
-  // 递归读取沙箱拖拽事件中的 `webkitGetAsEntry` 文件与子目录二进制流，供后端落盘导入
+  // 递归读取沙箱拖拽事件中的 `webkitGetAsEntry` 文件与子目录二进制流，并汇总任何读取失败的路径防止静默漏文件
   async function readWebkitEntriesFromDrop(dt) {
     const results = [];
+    const failedPaths = [];
     // 递归读取浏览器拖拽 DataTransfer 中的单个文件或文件夹条目
     const readEntry = (entry, prefix) =>
       new Promise((resolve) => {
@@ -1939,9 +1944,15 @@
                   results.push({ relPath, isDir: false, base64: arrayBufferToBase64(buf) });
                   resolve();
                 })
-                .catch(() => resolve());
+                .catch(() => {
+                  failedPaths.push(relPath);
+                  resolve();
+                });
             },
-            () => resolve()
+            () => {
+              failedPaths.push(relPath);
+              resolve();
+            }
           );
         } else if (entry.isDirectory) {
           results.push({ relPath, isDir: true, base64: "" });
@@ -1958,7 +1969,10 @@
                   pump();
                 }
               },
-              () => resolve()
+              () => {
+                failedPaths.push(relPath);
+                resolve();
+              }
             );
           };
           pump();
@@ -1978,6 +1992,7 @@
       }
       if (roots.length > 0) {
         await Promise.all(roots.map((r) => readEntry(r, "")));
+        results.failedPaths = failedPaths;
         return results;
       }
     }
@@ -1988,9 +2003,12 @@
         try {
           const buf = await f.arrayBuffer();
           results.push({ relPath: f.name, isDir: false, base64: arrayBufferToBase64(buf) });
-        } catch {}
+        } catch {
+          failedPaths.push(f.name);
+        }
       }
     }
+    results.failedPaths = failedPaths;
     return results;
   }
 
@@ -2041,8 +2059,9 @@
 
     const relX = endX - winLeft;
     const relY = endY - winTop;
-    const minRightZoneX = Math.max((window.innerWidth || 260) + 80, winW * 0.56);
-    return relX >= minRightZoneX && relX <= winW + 24 && relY >= -12 && relY <= winH + 24;
+    // 严格收紧到右侧辅助栏（Side Chat）所在区域，避免在中间编辑器被拒放或窗口外松手误触发附件挂载
+    const minRightZoneX = Math.max((window.innerWidth || 260) + 180, winW * 0.72);
+    return relX >= minRightZoneX && relX <= winW - 4 && relY >= 28 && relY <= winH - 20;
   }
 
   // 为任意文件行、文件夹行或项目头绑定「拖出」数据源（支持拖出到主编辑器、Side Chat、Finder 桌面及树内其他目录）
@@ -2264,14 +2283,15 @@
       // Fallback: stream files & folders via webkitGetAsEntry when OS Finder drops omit file:// URIs
       if (targetDir && dt) {
         const uploaded = await readWebkitEntriesFromDrop(dt);
-        if (uploaded.length > 0) {
-          if (typeof onDropSuccess === "function") onDropSuccess();
+        if (uploaded.length > 0 || (uploaded.failedPaths && uploaded.failedPaths.length > 0)) {
+          if (uploaded.length > 0 && typeof onDropSuccess === "function") onDropSuccess();
           state.forceNextStateRender = true;
           vscode.postMessage({
             type: "uploadDroppedEntries",
             targetDir,
             targetSessionKey,
             entries: uploaded,
+            failedPaths: uploaded.failedPaths || [],
           });
         }
       }
@@ -3522,9 +3542,29 @@
         },
       });
 
-      row.addEventListener("click", () => {
+      row.addEventListener("click", (e) => {
         closeCtxMenu();
         closeToolsPopover();
+        // 双击标题触发行内重命名：第二次快速点击命中标题区域时直接切入编辑框，不被第一次点击触发的 DOM 重建吞掉
+        if (
+          e &&
+          e.target &&
+          typeof e.target.closest === "function" &&
+          e.target.closest(".session-title") &&
+          (e.detail >= 2 ||
+            (state._lastTitleClickKey === `s:${key}` && Date.now() - (state._lastTitleClickAt || 0) < 340))
+        ) {
+          state._lastTitleClickKey = "";
+          state._lastTitleClickAt = 0;
+          e.preventDefault();
+          e.stopPropagation();
+          startSessionRename(key);
+          return;
+        }
+        if (e && e.target && typeof e.target.closest === "function" && e.target.closest(".session-title")) {
+          state._lastTitleClickKey = `s:${key}`;
+          state._lastTitleClickAt = Date.now();
+        }
         if (s.activityState === "unread") {
           s.activityState = "";
           if (state.activityCounts && state.activityCounts.unread > 0) {
@@ -3549,6 +3589,7 @@
         });
       });
       row.addEventListener("keydown", (e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           row.click();
@@ -4088,7 +4129,12 @@
               onAutoExpand: !isExpanded
                 ? () => {
                     state.expandedProjects.add(proj.id);
-                    renderAll();
+                    if (activeDragSession) {
+                      group.classList.remove("collapsed");
+                      state.pendingRenderAfterHover = true;
+                    } else {
+                      renderAll();
+                    }
                   }
                 : null,
               onDropSuccess: () => {
@@ -4099,7 +4145,27 @@
             });
           }
 
-          header.addEventListener("click", () => {
+          header.addEventListener("click", (e) => {
+            if (
+              canRenameProj &&
+              e &&
+              e.target &&
+              typeof e.target.closest === "function" &&
+              e.target.closest(".proj-name") &&
+              (e.detail >= 2 ||
+                (state._lastTitleClickKey === `p:${proj.id}` && Date.now() - (state._lastTitleClickAt || 0) < 340))
+            ) {
+              state._lastTitleClickKey = "";
+              state._lastTitleClickAt = 0;
+              e.preventDefault();
+              e.stopPropagation();
+              startProjectRename(proj.id);
+              return;
+            }
+            if (canRenameProj && e && e.target && typeof e.target.closest === "function" && e.target.closest(".proj-name")) {
+              state._lastTitleClickKey = `p:${proj.id}`;
+              state._lastTitleClickAt = Date.now();
+            }
             if (state.expandedProjects.has(proj.id)) {
               state.expandedProjects.delete(proj.id);
               state.userExpandedProjects.delete(proj.id);
@@ -4110,6 +4176,7 @@
             renderAll();
           });
           header.addEventListener("keydown", (e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               header.click();
@@ -4126,22 +4193,26 @@
         const bodyWrap = document.createElement("div");
         bodyWrap.className = "project-body";
 
-        if (sessions.length > 0) {
-          for (const s of sessions) {
-            bodyWrap.appendChild(createSessionRow(s, true));
+        // 已折叠的项目跳过内部成百上千条隐藏会话与文件树的 DOM 构建与事件挂载，展开时才按需渲染
+        if (isExpanded) {
+          if (sessions.length > 0) {
+            for (const s of sessions) {
+              bodyWrap.appendChild(createSessionRow(s, true));
+            }
+          } else if (!proj.canOpenFolder) {
+            const emp = document.createElement("div");
+            emp.className = "proj-empty";
+            emp.textContent = "No sessions · click + to start";
+            bodyWrap.appendChild(emp);
           }
-        } else if (!proj.canOpenFolder) {
-          const emp = document.createElement("div");
-          emp.className = "proj-empty";
-          emp.textContent = "No sessions · click + to start";
-          bodyWrap.appendChild(emp);
         }
 
         // 还没有会话的本地项目默认展示目录入口；有会话的项目开启文件树后，点击根目录行只折叠/展开子项而不把入口隐藏掉
         const showRootFiles =
-          sessions.length === 0 ||
-          state.shownProjectFiles.has(proj.path) ||
-          state.expandedDirs.has(proj.path);
+          isExpanded &&
+          (sessions.length === 0 ||
+            state.shownProjectFiles.has(proj.path) ||
+            state.expandedDirs.has(proj.path));
         if (proj.canOpenFolder && proj.path && showRootFiles) {
           const filesBox = document.createElement("div");
           filesBox.className = "files-box";
@@ -4299,6 +4370,7 @@
       lastUserScrollAt = Date.now();
     }
     closeCtxMenu();
+    ensurePixelPrismLoop();
     if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
     scrollSaveTimer = setTimeout(() => {
       scrollSaveTimer = null;
@@ -4401,9 +4473,6 @@
         });
       }
 
-      buildNewChatPopover();
-      renderFilterChips();
-
       const genuinelySwitchedToNewSession = Boolean(
         activeSessionChangedFromBackend &&
           state.activeSessionKey &&
@@ -4422,8 +4491,17 @@
       }
       if (activeDragSession || (state.isPointerOverList && !forceNow)) {
         state.pendingRenderAfterHover = true;
-        updateChipCountsOnly();
+        if (filterChips && filterChips.children.length > 0) {
+          updateChipCountsOnly();
+        } else {
+          renderFilterChips();
+        }
+        if (newPopover && !newPopover.classList.contains("open")) {
+          buildNewChatPopover();
+        }
       } else {
+        buildNewChatPopover();
+        renderFilterChips();
         state.pendingRenderAfterHover = false;
         renderAll();
         if (wasRestoredReload) {
@@ -4479,7 +4557,11 @@
         truncated: Boolean(msg.truncated),
         error: msg.error || "",
       });
-      if (!isEditingAny()) renderAll();
+      if (activeDragSession) {
+        state.pendingRenderAfterHover = true;
+      } else if (!isEditingAny()) {
+        renderAll();
+      }
     } else if (msg.type === "fsEntryRenamed" && msg.oldPath && msg.newPath) {
       const oldP = String(msg.oldPath);
       const newP = String(msg.newPath);

@@ -7402,6 +7402,153 @@ test("v2.0.11 Regression: Antigravity multi-app_data_dir (antigravity-cli) sessi
   }
 });
 
+test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML merge & multi-root security guards", async () => {
+  const rootDir = path.resolve(__dirname, "..");
+  const wvJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+  const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
+  const welJs = fs.readFileSync(path.join(rootDir, "media", "welcome.js"), "utf8");
+  const welCss = fs.readFileSync(path.join(rootDir, "media", "welcome.css"), "utf8");
+
+  // 1. Theme-invariant OEM factory icons across Agent Sessions & Nexus Dashboard
+  assert.ok(
+    wvJs.includes("buildAntigravityOemSvg") &&
+      wvJs.includes('fill="#10A37F"') &&
+      wvJs.includes('fill="#D97757"'),
+    "webview.js must render Google 4-color gradient Antigravity, #10A37F OpenAI Codex, and #D97757 Claude OEM icons"
+  );
+  assert.ok(
+    welJs.includes("buildWelcomeAntigravityOemSvg") &&
+      welJs.includes('fill="#10A37F"') &&
+      welJs.includes('fill="#D97757"'),
+    "welcome.js must render OEM factory colors across Nexus & Briefing"
+  );
+  assert.equal(
+    wvCss.includes(".session-item.active .sess-icon.claude {\n  color: #ffffff;") ||
+      wvCss.includes("color: #6d28d9;") ||
+      welCss.includes(".orch-ic.claude { color:"),
+    false,
+    "CSS must never override OEM brand icons to white, purple, or muted theme variables"
+  );
+
+  // 2. Lean global Tools (`≡`) menu without redundant items
+  const toolsBlock = wvJs.slice(
+    wvJs.indexOf("function buildToolsPopover()"),
+    wvJs.indexOf("function renderFilterChips()")
+  );
+  assert.ok(toolsBlock.includes("Nexus Dashboard & AI Briefing"));
+  assert.ok(toolsBlock.includes("Copy @File Mentions for Antigravity…"));
+  assert.ok(toolsBlock.includes("Sync MCP & Global Rules"));
+  assert.ok(toolsBlock.includes("Environment & Maintenance"));
+  for (const pruned of [
+    "Side Chat Turn Directory",
+    "Project Shared Memory",
+    "New Isolated Worktree",
+    "Ask Side Question (/side)",
+    "Review Git Diff with AI",
+    "Clean Orphaned Records",
+  ]) {
+    assert.equal(toolsBlock.includes(pruned), false, `Tools menu must prune redundant item: ${pruned}`);
+  }
+
+  // 3. Path/Session ID guards, POSIX root preservation, TOML quoted-header dedup & extra-field preservation
+  const { isSafeSessionId, isStrictSubpath, normalizePath, atomicMutateJsonSync } = require("../src/core/types");
+  assert.equal(isSafeSessionId("."), false);
+  assert.equal(isSafeSessionId(".."), false);
+  assert.equal(isSafeSessionId("../etc"), false);
+  assert.equal(isSafeSessionId("a/b"), false);
+  assert.equal(isSafeSessionId("298b5c85-3529-476b-a978-721dd81acb7a"), true);
+  assert.equal(normalizePath("/"), process.platform === "win32" ? path.sep : "/");
+  assert.equal(isStrictSubpath("/tmp/root", "/tmp/root"), false);
+  assert.equal(isStrictSubpath("/tmp/root", "/tmp/root/../other"), false);
+  assert.equal(isStrictSubpath("/tmp/root", "/tmp/root/child.db"), true);
+
+  const { upsertCodexMcpToml, parseCodexMcpToml } = require("../src/core/mcpSync");
+  const mergedToml = upsertCodexMcpToml(
+    `[mcp_servers.'demo']\nurl = "https://old.example/mcp"\nenabled = false\nbearer_token_env_var = "DEMO_TOKEN"\nenabled_tools = [\n  "read_doc",\n  "search_docs"\n]\n`,
+    { demo: { url: "https://new.example/mcp", args: [], env: {} } }
+  );
+  assert.equal((mergedToml.match(/\[mcp_servers\./g) || []).length, 1, "Single-quoted TOML server header must be replaced in-place without duplication");
+  assert.ok(mergedToml.includes("enabled = false"), "Existing enabled=false flag must be preserved");
+  assert.ok(mergedToml.includes('bearer_token_env_var = "DEMO_TOKEN"'), "Vendor-specific auth fields must be preserved");
+  assert.ok(
+    mergedToml.includes('enabled_tools = [\n  "read_doc",\n  "search_docs"\n]'),
+    "Multiline vendor TOML arrays must be preserved intact without truncation"
+  );
+  assert.equal(parseCodexMcpToml(mergedToml).get("demo")?.url, "https://new.example/mcp");
+
+  // 3b. BaseProvider.sendPrompt must never double-dispatch via CLI after an accepted turn times out
+  const { BaseProvider } = require("../src/providers/baseProvider");
+  let cliCalledAfterTimeout = false;
+  class TimeoutDummyProvider extends BaseProvider {
+    constructor() {
+      super({ id: "dummy", name: "Dummy", extensionId: "dummy.ext" });
+    }
+    detectCapabilities() {
+      return { hasExtension: true, hasCli: true, cliPath: "/bin/echo", hasDesktopApp: false };
+    }
+    async sendPromptInExtension() {
+      return { ok: false, timedOut: true, sessionId: "s-timeout", error: "Timed out waiting for turn" };
+    }
+    buildTerminalCommand() {
+      cliCalledAfterTimeout = true;
+      return "echo duplicate";
+    }
+  }
+  const toRes = await new TimeoutDummyProvider().sendPrompt({}, { runInHarnessTerminal: async () => true }, { prompt: "hi" });
+  assert.equal(toRes.ok, false);
+  assert.equal(toRes.timedOut, true);
+  assert.equal(cliCalledAfterTimeout, false, "Timed-out in-flight turn must not resubmit duplicate prompt to CLI");
+
+  // 3c. Hex IPv4-mapped IPv6 SSRF block in newsFeed
+  const { fetchTextWithTimeout } = require("../src/core/newsFeed");
+  assert.equal(await fetchTextWithTimeout("http://[::ffff:7f00:1]/secret", 500), "");
+
+  // 4. Unanchored long-conversation Codex turn planner must not report an unverified cursor
+  const { planCodexTurnKeySteps } = require("../src/core/codexTurnStepper");
+  const unanchored = planCodexTurnKeySteps({
+    turnIndex: 99,
+    totalTurns: 100,
+    prevCursor: null,
+    freshlyOpened: false,
+  });
+  assert.equal(unanchored.complete, false);
+  assert.equal(unanchored.reachedIdx, null, "Unanchored capped sweep must not claim reachedIdx=99");
+
+  // 5. Codex orphan reconciliation must spare archived=1 threads & atomicMutateJsonSync works cleanly
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v2012-"));
+  try {
+    const ledgerFp = path.join(tmp, "ledger.json");
+    atomicMutateJsonSync(ledgerFp, { count: 0 }, (cur) => ({ count: (cur.count || 0) + 1 }));
+    atomicMutateJsonSync(ledgerFp, { count: 0 }, (cur) => ({ count: (cur.count || 0) + 2 }));
+    assert.equal(JSON.parse(fs.readFileSync(ledgerFp, "utf8")).count, 3);
+
+    const { DatabaseSync } = require("node:sqlite");
+    const cxRoot = path.join(tmp, ".codex");
+    fs.mkdirSync(path.join(cxRoot, "sqlite"), { recursive: true });
+    const stateDb = new DatabaseSync(path.join(cxRoot, "state_5.sqlite"));
+    stateDb.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER DEFAULT 0);");
+    stateDb.prepare("INSERT INTO threads (id, archived) VALUES ('arch-keep', 1), ('live-keep', 0)").run();
+    stateDb.close();
+
+    const catDb = new DatabaseSync(path.join(cxRoot, "sqlite", "codex.db"));
+    catDb.exec("CREATE TABLE local_thread_catalog (thread_id TEXT PRIMARY KEY, host_id TEXT);");
+    catDb.prepare("INSERT INTO local_thread_catalog (thread_id, host_id) VALUES ('arch-keep', 'local'), ('gone-orphan', 'local')").run();
+    catDb.close();
+
+    const cx = new CodexProvider();
+    cx._rootDir = cxRoot;
+    cx._stateDb = path.join(cxRoot, "state_5.sqlite");
+    cx._legacyDb = path.join(cxRoot, "sqlite", "codex.db");
+    cx._indexPath = path.join(cxRoot, "session_index.jsonl");
+    cx._globalStatePath = path.join(cxRoot, ".codex-global-state.json");
+    const rec = cx.reconcileOrphanedCatalogEntries();
+    assert.equal(rec.ok, true);
+    assert.deepEqual(rec.prunedIds, ["gone-orphan"], "Archived threads must never be treated as deleted orphans");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

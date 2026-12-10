@@ -397,11 +397,6 @@ class WelcomePanelController {
         const curBoard = getProjectTaskBoard({ projectPath: projPath, projectName: projName });
         const task = (curBoard.tasks || []).find((t) => t.id === msg.taskId);
         if (!task) break;
-        updateProjectTaskStatus({
-          projectPath: projPath,
-          taskId: task.id,
-          status: "in_progress",
-        });
         const snap = this._registry.loadAll(cfg);
         const mem = syncProjectSharedMemory({
           projectPath: projPath,
@@ -425,11 +420,22 @@ class WelcomePanelController {
           vp.clearPendingStandaloneLaunch?.(task.assignee);
           vp.setActiveHarness(task.assignee);
         }
-        await this._registry.sendPrompt(task.assignee, vscode, this._bridge, {
+        const dispatchRes = await this._registry.sendPrompt(task.assignee, vscode, this._bridge, {
           prompt,
           title: `DAG: ${task.title}`,
           mode: cfg.launchMode,
           projectPath: projPath,
+        });
+        if (!dispatchRes || dispatchRes.ok === false) {
+          vscode.window.showWarningMessage(
+            dispatchRes?.error || `Failed to dispatch task "${task.title}" to ${task.assignee}`
+          );
+          break;
+        }
+        updateProjectTaskStatus({
+          projectPath: projPath,
+          taskId: task.id,
+          status: "in_progress",
         });
         if (this._onSessionsChanged) this._onSessionsChanged();
         this.pushNexusState(true);

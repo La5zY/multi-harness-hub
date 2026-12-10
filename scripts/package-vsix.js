@@ -110,10 +110,10 @@ try {
     "utf8"
   );
 
-  if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
+  const zipTmp = `${outFile}.tmp.${process.pid}.zip`;
+  if (fs.existsSync(zipTmp)) fs.unlinkSync(zipTmp);
 
   if (process.platform === "win32") {
-    const zipTmp = `${outFile}.zip`;
     const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
     if (fs.existsSync(sysTar)) {
       execFileSync(sysTar, ["-a", "-c", "-f", zipTmp, "[Content_Types].xml", "extension.vsixmanifest", "extension"], {
@@ -136,7 +136,8 @@ try {
     fs.renameSync(zipTmp, outFile);
   } else {
     const zipBin = fs.existsSync("/usr/bin/zip") ? "/usr/bin/zip" : "zip";
-    execFileSync(zipBin, ["-rq", outFile, "."], { cwd: stageDir });
+    execFileSync(zipBin, ["-rq", zipTmp, "."], { cwd: stageDir });
+    fs.renameSync(zipTmp, outFile);
   }
 
   console.log("Packaged VSIX:", outFile);

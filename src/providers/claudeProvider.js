@@ -25,6 +25,10 @@ const {
   isPidAlive,
   toIdAllowSet,
   removePathWithTrash,
+  isSafeSessionId,
+  isStrictSubpath,
+  withFileLockSync,
+  atomicWriteTextSync,
 } = require("../core/types");
 const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/cache");
 const { findBinary, shellQuote } = require("../core/process");
@@ -811,13 +815,15 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
-  // 根据会话 ID（及可选提示路径）在 `~/.claude/projects` 下定位主 `.jsonl` 日志文件
+  // 根据会话 ID（及经过归属严格校验的可选提示路径）在 `~/.claude/projects` 下定位主 `.jsonl` 日志文件
   _findSessionFile(sessionId, hintPath) {
+    const cleanId = String(sessionId || "").trim();
+    if (!isSafeSessionId(cleanId)) return "";
     if (hintPath && typeof hintPath === "string") {
       const resolved = path.resolve(hintPath);
       if (
-        resolved.startsWith(this._projectsRoot + path.sep) &&
-        resolved.endsWith(".jsonl") &&
+        isStrictSubpath(this._projectsRoot, resolved) &&
+        path.basename(resolved) === `${cleanId}.jsonl` &&
         isExistingFile(resolved)
       ) {
         return resolved;
@@ -827,8 +833,10 @@ class ClaudeProvider extends BaseProvider {
     try {
       for (const d of fs.readdirSync(this._projectsRoot, { withFileTypes: true })) {
         if (!d.isDirectory()) continue;
-        const candidate = path.join(this._projectsRoot, d.name, `${sessionId}.jsonl`);
-        if (fs.existsSync(candidate)) return candidate;
+        const candidate = path.join(this._projectsRoot, d.name, `${cleanId}.jsonl`);
+        if (isStrictSubpath(this._projectsRoot, candidate) && fs.existsSync(candidate)) {
+          return candidate;
+        }
       }
     } catch {}
     return "";
@@ -837,7 +845,7 @@ class ClaudeProvider extends BaseProvider {
   // 查找所有项目桶下同会话 ID 的全部 `.jsonl` 文件路径（用于跨桶同步重命名或彻底删除）
   _findAllSessionFiles(sessionId, hintFilePath = "") {
     const cleanId = String(sessionId || "").trim();
-    if (!cleanId || cleanId.includes("/") || cleanId.includes("\\")) return [];
+    if (!isSafeSessionId(cleanId)) return [];
     const found = new Set();
     const primary = this._findSessionFile(cleanId, hintFilePath);
     if (primary) found.add(primary);
@@ -893,17 +901,18 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
-  // 更新或清除指定 Claude 会话在本地 `claude-annotations.json` 中的置顶/归档标记
+  // 跨进程加锁原子更新或清除指定 Claude 会话在本地 `claude-annotations.json` 中的置顶/归档标记
   _updateAnnotation(sessionId, patch) {
     try {
-      const map = this._readAnnotationsMap();
-      if (patch === null) {
-        delete map[sessionId];
-      } else {
-        map[sessionId] = { ...(map[sessionId] || {}), ...patch, updatedAt: Date.now() };
-      }
-      fs.mkdirSync(path.dirname(this._annotationsPath), { recursive: true });
-      fs.writeFileSync(this._annotationsPath, JSON.stringify(map, null, 2) + "\n", "utf8");
+      withFileLockSync(this._annotationsPath, () => {
+        const map = this._readAnnotationsMap();
+        if (patch === null) {
+          delete map[sessionId];
+        } else {
+          map[sessionId] = { ...(map[sessionId] || {}), ...patch, updatedAt: Date.now() };
+        }
+        atomicWriteTextSync(this._annotationsPath, JSON.stringify(map, null, 2) + "\n");
+      });
       this.invalidateCache();
       return { ok: true };
     } catch (err) {
@@ -957,8 +966,8 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
-  // 将 `~/.claude/projects/<rawId>` 下的 Claude 会话存储移入废纸篓（自动保护已被用户迁移到其他项目或独立对话的 `.jsonl` 会话文件）
-  async deleteProject(vscodeApi, { rawId, keepSessionIds = [] }) {
+  // 将 `~/.claude/projects/<rawId>` 下的 Claude 会话存储移入废纸篓（自动扫描全目录保护任何已迁移或不属于本次删除集合的历史 `.jsonl` 会话文件，不受快照上限 200 条影响）
+  async deleteProject(vscodeApi, { rawId, projectPath = "", keepSessionIds = [], deleteSessionIds }) {
     const cleanRaw = String(rawId || "").trim();
     if (
       !cleanRaw ||
@@ -976,9 +985,29 @@ class ClaudeProvider extends BaseProvider {
     }
     if (!fs.existsSync(dir)) return { ok: false, error: "Claude Code project directory not found" };
     const keepSet = new Set((Array.isArray(keepSessionIds) ? keepSessionIds : []).filter(Boolean));
+    const explicitDeleteSet = Array.isArray(deleteSessionIds)
+      ? new Set(deleteSessionIds.filter(Boolean))
+      : null;
+    const normTargetProj = normalizePath(projectPath);
     try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.name.endsWith(".jsonl") || ent.name.startsWith("agent-")) continue;
+        const sid = ent.name.slice(0, -6);
+        if (keepSet.has(sid)) continue;
+        if (explicitDeleteSet && explicitDeleteSet.size > 0 && !explicitDeleteSet.has(sid)) {
+          keepSet.add(sid);
+          continue;
+        }
+        if (normTargetProj) {
+          const meta = this._extractSessionMeta(path.join(dir, ent.name));
+          const resolvedProj = normalizePath(meta?.projectPath || "");
+          if (resolvedProj && resolvedProj !== normTargetProj) {
+            keepSet.add(sid);
+          }
+        }
+      }
       if (keepSet.size > 0) {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
         const hasProtected = entries.some((ent) => {
           const base = ent.name.endsWith(".jsonl") ? ent.name.slice(0, -6) : ent.name;
           return keepSet.has(base);
@@ -1221,24 +1250,39 @@ class ClaudeProvider extends BaseProvider {
       const cleanEnv = { ...process.env, MHH_EPHEMERAL_SIDE: "1" };
       delete cleanEnv.CLAUDECODE;
       delete cleanEnv.CLAUDE_CODE_ENTRYPOINT;
-      const child = spawn(cli, ["-p", "--no-session-persistence", fullPrompt], {
-        cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: cleanEnv,
-      });
+      const child = spawn(
+        cli,
+        ["-p", "--no-session-persistence", "--tools", "Read,Grep,Glob", fullPrompt],
+        {
+          cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
+          stdio: ["ignore", "pipe", "pipe"],
+          env: cleanEnv,
+        }
+      );
       this._activeChildren.add(child);
+      if (child.stdout && typeof child.stdout.setEncoding === "function") {
+        child.stdout.setEncoding("utf8");
+      }
+      if (child.stderr && typeof child.stderr.setEncoding === "function") {
+        child.stderr.setEncoding("utf8");
+      }
       let out = "";
       let err = "";
       let settled = false;
       let killTimer = null;
 
-      // 单次收口结束 `claude -p` 旁路问答子进程，清理超时计时器并返回回答文本
-      const finish = (payload) => {
+      // 单次收口结束 `claude -p` 旁路问答 Promise；若超时后仍在等待 SIGKILL 强杀，保留 killTimer 与进程追踪直至真正退出
+      const finish = (payload, fromClose = false) => {
+        if (fromClose) {
+          if (killTimer) {
+            clearTimeout(killTimer);
+            killTimer = null;
+          }
+          this._activeChildren.delete(child);
+        }
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (killTimer) clearTimeout(killTimer);
-        this._activeChildren.delete(child);
         resolve(payload);
       };
 
@@ -1247,22 +1291,24 @@ class ClaudeProvider extends BaseProvider {
           child.kill("SIGTERM");
         } catch {}
         killTimer = setTimeout(() => {
+          killTimer = null;
           try {
             child.kill("SIGKILL");
           } catch {}
+          this._activeChildren.delete(child);
         }, 1200);
         if (typeof killTimer.unref === "function") killTimer.unref();
-        finish({ ok: false, error: "Claude ephemeral /side timed out after 75s" });
+        finish({ ok: false, error: "Claude ephemeral /side timed out after 75s" }, false);
       }, 75000);
 
       child.stdout.on("data", (d) => {
-        out += d.toString("utf8");
+        out += typeof d === "string" ? d : d.toString("utf8");
       });
       child.stderr.on("data", (d) => {
-        err += d.toString("utf8");
+        err += typeof d === "string" ? d : d.toString("utf8");
       });
       child.on("error", (e) => {
-        finish({ ok: false, error: e?.message || String(e) });
+        finish({ ok: false, error: e?.message || String(e) }, true);
       });
       child.on("close", (code) => {
         const answer = out.trim();
@@ -1271,12 +1317,15 @@ class ClaudeProvider extends BaseProvider {
           /^(?:not logged in\b|error:|authentication failed)/i.test(answer) ||
           /please run \/login/i.test(answer);
         if (!isAuthOrCliFailure && answer) {
-          finish({ ok: true, answer });
+          finish({ ok: true, answer }, true);
         } else {
-          finish({
-            ok: false,
-            error: (answer || err || `Claude ephemeral /side failed (exit ${code ?? "unknown"})`).trim(),
-          });
+          finish(
+            {
+              ok: false,
+              error: (answer || err || `Claude ephemeral /side failed (exit ${code ?? "unknown"})`).trim(),
+            },
+            true
+          );
         }
       });
     });

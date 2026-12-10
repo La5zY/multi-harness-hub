@@ -22,6 +22,10 @@ const {
   createSession,
   toIdAllowSet,
   removePathWithTrash,
+  isSafeSessionId,
+  isStrictSubpath,
+  withFileLockSync,
+  atomicWriteTextSync,
 } = require("../core/types");
 const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/cache");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
@@ -30,9 +34,9 @@ const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTree
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
   try {
-    return require("../../package.json").version || "2.0.11";
+    return require("../../package.json").version || "2.0.12";
   } catch {
-    return "2.0.11";
+    return "2.0.12";
   }
 })();
 
@@ -947,7 +951,17 @@ class CodexProvider extends BaseProvider {
         await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
       } catch {}
 
-      const succeeded = Boolean(turnRes.ok || (turnRes.timedOut && activeThreadId));
+      if (turnRes.timedOut) {
+        return {
+          ok: false,
+          timedOut: true,
+          sessionId: activeThreadId,
+          reused,
+          via: "extension",
+          error: "Codex turn timed out before completion",
+        };
+      }
+      const succeeded = Boolean(turnRes.ok);
       return { ok: succeeded, sessionId: activeThreadId, reused, via: "extension" };
     } catch {
       cleanupChild();
@@ -1014,12 +1028,25 @@ class CodexProvider extends BaseProvider {
   // 收集主线程及其派生的所有内部子代理线程 ID 与 rollout 文件路径
   // Collect target thread ID plus any spawned child subagent thread IDs and their rollout paths
   _collectThreadFamily(sessionId, hintFilePath = "") {
-    const ids = new Set([sessionId]);
+    const cleanPrimary = String(sessionId || "").trim();
+    const ids = new Set(isSafeSessionId(cleanPrimary) ? [cleanPrimary] : []);
     const rollouts = new Set();
-    if (hintFilePath) rollouts.add(normalizePath(hintFilePath));
+    if (hintFilePath && isSafeSessionId(cleanPrimary)) {
+      const normHint = normalizePath(hintFilePath);
+      if (
+        normHint &&
+        isStrictSubpath(this._rootDir, normHint) &&
+        normHint.endsWith(".jsonl") &&
+        path.basename(normHint).includes(cleanPrimary)
+      ) {
+        rollouts.add(normHint);
+      }
+    }
 
     if (fs.existsSync(this._stateDb)) {
-      const cleanId = String(sessionId || "").replace(/[^a-zA-Z0-9._:-]/g, "");
+      const cleanId = isSafeSessionId(cleanPrimary)
+        ? cleanPrimary.replace(/[^a-zA-Z0-9._:-]/g, "")
+        : "";
       if (cleanId) {
         const hasSpawnTbl = querySqliteRows(
           this._stateDb,
@@ -1031,7 +1058,8 @@ class CodexProvider extends BaseProvider {
             `SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = '${cleanId}'`
           );
           for (const r of edgeRows) {
-            if (r?.child_thread_id) ids.add(String(r.child_thread_id).trim());
+            const cid = String(r?.child_thread_id || "").trim();
+            if (isSafeSessionId(cid)) ids.add(cid);
           }
         }
         const threadCols = new Set(
@@ -1050,7 +1078,8 @@ class CodexProvider extends BaseProvider {
             `SELECT id FROM threads WHERE ${conds.join(" OR ")}`
           );
           for (const r of subRows) {
-            if (r?.id) ids.add(String(r.id).trim());
+            const cid = String(r?.id || "").trim();
+            if (isSafeSessionId(cid)) ids.add(cid);
           }
         }
         const quoted = Array.from(ids)
@@ -1062,7 +1091,8 @@ class CodexProvider extends BaseProvider {
             `SELECT id, rollout_path FROM threads WHERE id IN (${quoted})`
           );
           for (const r of tRows) {
-            if (r?.rollout_path) rollouts.add(normalizePath(r.rollout_path));
+            const normRp = r?.rollout_path ? normalizePath(r.rollout_path) : "";
+            if (normRp && isStrictSubpath(this._rootDir, normRp)) rollouts.add(normRp);
           }
         }
       }
@@ -1083,6 +1113,7 @@ class CodexProvider extends BaseProvider {
       fs.mkdirSync(archivedDir, { recursive: true });
     } catch {}
     const nowSec = Math.floor(Date.now() / 1000);
+    const movedRollouts = [];
 
     const dbRes = mutateSqlite(this._stateDb, (db) => {
       const sel = db.prepare("SELECT rollout_path FROM threads WHERE id = ?");
@@ -1099,14 +1130,30 @@ class CodexProvider extends BaseProvider {
           const dest = path.join(archivedDir, path.basename(normCur));
           try {
             fs.renameSync(normCur, dest);
+            movedRollouts.push({ from: normCur, to: dest });
             nextPath = dest;
           } catch {}
+        } else if (normCur) {
+          const alreadyArchivedDest = path.join(archivedDir, path.basename(normCur));
+          if (!fs.existsSync(normCur) && fs.existsSync(alreadyArchivedDest)) {
+            nextPath = alreadyArchivedDest;
+          }
         }
         upd.run(nowSec, nextPath, id);
         changed++;
       }
       return changed;
     });
+
+    if (!dbRes.ok) {
+      for (const mv of movedRollouts) {
+        try {
+          if (fs.existsSync(mv.to) && !fs.existsSync(mv.from)) {
+            fs.renameSync(mv.to, mv.from);
+          }
+        } catch {}
+      }
+    }
 
     if (dbRes.ok) {
       this.invalidateCache();
@@ -1249,68 +1296,74 @@ class CodexProvider extends BaseProvider {
       });
     }
 
-    // 2) `session_index.jsonl`
+    // 2) `session_index.jsonl`（跨进程加锁原子替换，防止冲掉并发追加的原生索引行）
     if (mode === "delete" && fs.existsSync(this._indexPath)) {
       try {
-        const kept = fs
-          .readFileSync(this._indexPath, "utf8")
-          .split(/\r?\n/)
-          .filter((line) => {
-            const t = line.trim();
-            if (!t) return false;
-            try {
-              return !idSet.has(String(JSON.parse(t)?.id || "").trim());
-            } catch {
-              return true;
-            }
-          });
-        fs.writeFileSync(this._indexPath, kept.length ? kept.join("\n") + "\n" : "", "utf8");
+        withFileLockSync(this._indexPath, () => {
+          if (!fs.existsSync(this._indexPath)) return;
+          const kept = fs
+            .readFileSync(this._indexPath, "utf8")
+            .split(/\r?\n/)
+            .filter((line) => {
+              const t = line.trim();
+              if (!t) return false;
+              try {
+                return !idSet.has(String(JSON.parse(t)?.id || "").trim());
+              } catch {
+                return true;
+              }
+            });
+          atomicWriteTextSync(this._indexPath, kept.length ? kept.join("\n") + "\n" : "");
+        });
       } catch {}
     }
 
     // 3) `.codex-global-state.json`
     if ((mode === "delete" || mode === "archive") && fs.existsSync(this._globalStatePath)) {
       try {
-        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
-        if (gs && typeof gs === "object") {
-          let changed = false;
-          for (const arrKey of ["projectless-thread-ids", "pinned-thread-ids"]) {
-            if (Array.isArray(gs[arrKey])) {
-              const next = gs[arrKey].filter((x) => !idSet.has(String(x || "").trim()));
-              if (next.length !== gs[arrKey].length) {
-                gs[arrKey] = next;
-                changed = true;
-              }
-            }
-          }
-          for (const mapKey of [
-            "thread-project-assignments",
-            "thread-project-membership-host-ids",
-          ]) {
-            const obj = gs[mapKey];
-            if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-              for (const id of ids) {
-                if (id in obj) {
-                  delete obj[id];
+        withFileLockSync(this._globalStatePath, () => {
+          if (!fs.existsSync(this._globalStatePath)) return;
+          const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+          if (gs && typeof gs === "object") {
+            let changed = false;
+            for (const arrKey of ["projectless-thread-ids", "pinned-thread-ids"]) {
+              if (Array.isArray(gs[arrKey])) {
+                const next = gs[arrKey].filter((x) => !idSet.has(String(x || "").trim()));
+                if (next.length !== gs[arrKey].length) {
+                  gs[arrKey] = next;
                   changed = true;
                 }
               }
             }
-          }
-          const orders = gs["sidebar-project-thread-orders"];
-          if (orders && typeof orders === "object" && !Array.isArray(orders)) {
-            for (const [pk, arr] of Object.entries(orders)) {
-              if (Array.isArray(arr)) {
-                const next = arr.filter((x) => !idSet.has(String(x || "").trim()));
-                if (next.length !== arr.length) {
-                  orders[pk] = next;
-                  changed = true;
+            for (const mapKey of [
+              "thread-project-assignments",
+              "thread-project-membership-host-ids",
+            ]) {
+              const obj = gs[mapKey];
+              if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+                for (const id of ids) {
+                  if (id in obj) {
+                    delete obj[id];
+                    changed = true;
+                  }
                 }
               }
             }
+            const orders = gs["sidebar-project-thread-orders"];
+            if (orders && typeof orders === "object" && !Array.isArray(orders)) {
+              for (const [pk, arr] of Object.entries(orders)) {
+                if (Array.isArray(arr)) {
+                  const next = arr.filter((x) => !idSet.has(String(x || "").trim()));
+                  if (next.length !== arr.length) {
+                    orders[pk] = next;
+                    changed = true;
+                  }
+                }
+              }
+            }
+            if (changed) atomicWriteTextSync(this._globalStatePath, JSON.stringify(gs));
           }
-          if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
-        }
+        });
       } catch {}
     }
 
@@ -1437,18 +1490,27 @@ class CodexProvider extends BaseProvider {
       if (!hasThreads.length || !hasCatalog.length) {
         return { ok: true, prunedIds: [] };
       }
-      const liveSet = new Set(
-        querySqliteRows(this._stateDb, "SELECT id FROM threads WHERE archived = 0")
+      // 同时包含未归档与已归档（`archived = 1`）的存活记录，防止把正常已归档线程误判为已删除孤儿
+      const existingThreadRows = querySqliteRows(this._stateDb, "SELECT id FROM threads");
+      if (existingThreadRows._hadTransientError) {
+        return { ok: true, prunedIds: [] };
+      }
+      const liveOrArchivedSet = new Set(
+        existingThreadRows
           .map((r) => String(r?.id || "").trim())
           .filter(Boolean)
       );
-      const catalogLocalIds = querySqliteRows(
+      const catalogRows = querySqliteRows(
         legacyDb,
         "SELECT thread_id FROM local_thread_catalog WHERE host_id = 'local'"
-      )
+      );
+      if (catalogRows._hadTransientError) {
+        return { ok: true, prunedIds: [] };
+      }
+      const catalogLocalIds = catalogRows
         .map((r) => String(r?.thread_id || "").trim())
         .filter(Boolean);
-      const orphanIds = catalogLocalIds.filter((id) => !liveSet.has(id));
+      const orphanIds = catalogLocalIds.filter((id) => !liveOrArchivedSet.has(id));
       if (orphanIds.length > 0) {
         this._syncCompanionStores(orphanIds, { mode: "delete" });
         this.invalidateCache();
@@ -1557,25 +1619,27 @@ class CodexProvider extends BaseProvider {
     );
   }
 
-  // 同步更新 `.codex-global-state.json` 中对应本地项目的显示名称
+  // 跨进程加锁原子更新 `.codex-global-state.json` 中对应本地项目的显示名称
   _syncGlobalStateProjectName(rawId, projectPath, newName) {
     if (!fs.existsSync(this._globalStatePath)) return false;
     try {
-      const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
-      const lp = gs?.["local-projects"];
-      if (!lp || typeof lp !== "object") return false;
-      let changed = false;
-      const normPath = normalizePath(projectPath);
-      for (const [k, v] of Object.entries(lp)) {
-        if (!v || typeof v !== "object") continue;
-        const root0 = Array.isArray(v.rootPaths) && v.rootPaths[0] ? normalizePath(v.rootPaths[0]) : "";
-        if ((rawId && k === rawId) || (normPath && root0 === normPath)) {
-          v.name = newName;
-          changed = true;
+      return withFileLockSync(this._globalStatePath, () => {
+        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+        const lp = gs?.["local-projects"];
+        if (!lp || typeof lp !== "object") return false;
+        let changed = false;
+        const normPath = normalizePath(projectPath);
+        for (const [k, v] of Object.entries(lp)) {
+          if (!v || typeof v !== "object") continue;
+          const root0 = Array.isArray(v.rootPaths) && v.rootPaths[0] ? normalizePath(v.rootPaths[0]) : "";
+          if ((rawId && k === rawId) || (normPath && root0 === normPath)) {
+            v.name = newName;
+            changed = true;
+          }
         }
-      }
-      if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
-      return changed;
+        if (changed) atomicWriteTextSync(this._globalStatePath, JSON.stringify(gs));
+        return changed;
+      });
     } catch {
       return false;
     }
@@ -1642,26 +1706,30 @@ class CodexProvider extends BaseProvider {
     return { ok: false, error: "Codex project path not available for native sync" };
   }
 
-  // 从 `.codex-global-state.json` 的 `local-projects` 中移除已删除的项目条目，防止旧项目复活
+  // 跨进程加锁原子移除 `.codex-global-state.json` 中已删除的项目条目，防止旧项目复活
   _scrubGlobalStateProject(rawId, name, projectPath) {
     if (!fs.existsSync(this._globalStatePath)) return;
     try {
-      const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
-      const lp = gs?.["local-projects"];
-      if (!lp || typeof lp !== "object") return;
-      let changed = false;
-      for (const [k, v] of Object.entries(lp)) {
-        const root0 = Array.isArray(v?.rootPaths) ? v.rootPaths[0] : "";
-        if (
-          k === rawId ||
-          (projectPath && root0 === projectPath) ||
-          (name && v?.name === name && root0.includes("/.codex/.chatgpt-projects/"))
-        ) {
-          delete lp[k];
-          changed = true;
+      withFileLockSync(this._globalStatePath, () => {
+        const gs = JSON.parse(fs.readFileSync(this._globalStatePath, "utf8"));
+        const lp = gs?.["local-projects"];
+        if (!lp || typeof lp !== "object") return;
+        let changed = false;
+        const normProj = normalizePath(projectPath);
+        for (const [k, v] of Object.entries(lp)) {
+          const root0 = Array.isArray(v?.rootPaths) ? v.rootPaths[0] : "";
+          const normRoot0 = root0 ? normalizePath(root0) : "";
+          if (
+            k === rawId ||
+            (normProj && normRoot0 === normProj) ||
+            (name && v?.name === name && root0.includes("/.codex/.chatgpt-projects/"))
+          ) {
+            delete lp[k];
+            changed = true;
+          }
         }
-      }
-      if (changed) fs.writeFileSync(this._globalStatePath, JSON.stringify(gs), "utf8");
+        if (changed) atomicWriteTextSync(this._globalStatePath, JSON.stringify(gs));
+      });
     } catch {}
   }
 

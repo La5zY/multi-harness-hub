@@ -124,23 +124,28 @@ function recordWorktreePlacement(worktreePath, mainRepoRoot, meta = {}, baseHome
   }
 
   const fp = resolveWorktreePlacementsPath(baseHome);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
-  const next = {
-    ...existing,
-    [wtNorm]: {
-      mainRepoRoot: mainNorm,
-      branch: String(meta.branch || prev?.branch || ""),
-      harnessId: String(meta.harnessId || prev?.harnessId || ""),
-      updatedAt: Date.now(),
-    },
-  };
-  const capped = Object.fromEntries(
-    Object.entries(next)
-      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
-      .slice(0, 600)
-  );
-  fs.writeFileSync(fp, JSON.stringify(capped, null, 2) + "\n", "utf8");
-  cachedPlacements = { filePath: fp, sig: statToken(fp), map: capped };
+  const { withFileLockSync, atomicWriteTextSync } = require("./types");
+  withFileLockSync(fp, () => {
+    cachedPlacements = { filePath: "", sig: "", map: {} };
+    const latestExisting = readWorktreePlacements(baseHome);
+    const latestPrev = latestExisting[wtNorm];
+    const next = {
+      ...latestExisting,
+      [wtNorm]: {
+        mainRepoRoot: mainNorm,
+        branch: String(meta.branch || latestPrev?.branch || ""),
+        harnessId: String(meta.harnessId || latestPrev?.harnessId || ""),
+        updatedAt: Date.now(),
+      },
+    };
+    const capped = Object.fromEntries(
+      Object.entries(next)
+        .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+        .slice(0, 600)
+    );
+    atomicWriteTextSync(fp, JSON.stringify(capped, null, 2) + "\n");
+    cachedPlacements = { filePath: fp, sig: statToken(fp), map: capped };
+  });
   return true;
 }
 
@@ -673,22 +678,65 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   const untrackedSnippets = [];
   const changedSummaries = [];
 
+  // 递归收集未追踪文件或目录内的非忽略普通文件（通过 `git ls-files --others --exclude-standard` 严格遵守 `.gitignore`，并用 `lstatSync` 阻断软链越界）
+  const appendUntrackedPreview = async (absEntry, relEntry) => {
+    if (untrackedSnippets.length >= 4) return;
+    const baseLower = path.basename(relEntry).toLowerCase();
+    if (
+      (baseLower === ".env" || (baseLower.startsWith(".env.") && baseLower !== ".env.example")) ||
+      baseLower.endsWith(".pem") ||
+      baseLower === "id_rsa"
+    ) {
+      return;
+    }
+    let lst;
+    try {
+      lst = fs.lstatSync(absEntry);
+    } catch {
+      return;
+    }
+    if (lst.isSymbolicLink()) {
+      try {
+        const linkTarget = fs.readlinkSync(absEntry);
+        untrackedSnippets.push(`### [Added Symlink] ${relEntry}\n\`\`\`\n-> ${linkTarget}\n\`\`\``);
+      } catch {}
+      return;
+    }
+    if (lst.isFile()) {
+      if (lst.size > 0 && lst.size <= 64 * 1024) {
+        try {
+          const content = fs.readFileSync(absEntry, "utf8");
+          if (!content.includes("\0")) {
+            untrackedSnippets.push(
+              `### [Added File] ${relEntry}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``
+            );
+          }
+        } catch {}
+      }
+      return;
+    }
+    if (lst.isDirectory()) {
+      const listed = await _execGitAsync(effectiveRoot, [
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        relEntry,
+      ]);
+      for (const subRel of listed.split("\0")) {
+        if (!subRel || untrackedSnippets.length >= 4) break;
+        await appendUntrackedPreview(path.join(effectiveRoot, subRel), subRel.replace(/\\/g, "/"));
+      }
+    }
+  };
+
   for (const [absPath, info] of snap.files.entries()) {
     const posixRel = info.relPath.replace(/\\/g, "/");
     if (targetSet && !targetSet.has(posixRel)) continue;
     changedSummaries.push(`${info.code} ${posixRel}`);
     if (info.code === "U" && untrackedSnippets.length < 4) {
-      try {
-        const st = fs.statSync(absPath);
-        if (st.isFile() && st.size > 0 && st.size <= 64 * 1024) {
-          const content = fs.readFileSync(absPath, "utf8");
-          if (!content.includes("\0")) {
-            untrackedSnippets.push(
-              `### [Added File] ${posixRel}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``
-            );
-          }
-        }
-      } catch {}
+      await appendUntrackedPreview(absPath, posixRel);
     }
   }
 
@@ -700,7 +748,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   // 若目标文件当前无未提交改动，自动退回采集触及该目标的最近一次 Commit Diff（方便事后复盘审查）
   // Fall back to the most recent commit touching these files when working tree is clean
   let fallbackLatestCommit = false;
-  if (sections.length === 0) {
+  if (sections.length === 0 && changedSummaries.length === 0) {
     const lastCommitDiff = await _execGitAsync(effectiveRoot, [
       "log",
       "-n",

@@ -152,12 +152,19 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
       finish({ ok: false, error: err && err.message ? err.message : String(err) });
     });
 
+    if (child.stderr && typeof child.stderr.setEncoding === "function") {
+      child.stderr.setEncoding("utf8");
+    }
+    if (child.stdout && typeof child.stdout.setEncoding === "function") {
+      child.stdout.setEncoding("utf8");
+    }
+
     child.stderr.on("data", (chunk) => {
-      if (stderrBuf.length < 600) stderrBuf += chunk.toString("utf8");
+      if (stderrBuf.length < 600) stderrBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
     });
 
     child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
       let nl;
       while ((nl = buf.indexOf("\n")) !== -1) {
         const line = buf.slice(0, nl).trim();

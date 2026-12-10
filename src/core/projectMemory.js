@@ -222,9 +222,13 @@ function syncProjectSharedMemory({
   projectName = "",
   projectSessions = [],
   baseHome = HOME,
+  dryRun = false,
 } = {}) {
+  const { withFileLockSync, atomicWriteTextSync } = require("./types");
   const paths = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
-  fs.mkdirSync(paths.dir, { recursive: true });
+  if (!dryRun) {
+    fs.mkdirSync(paths.dir, { recursive: true });
+  }
 
   const displayProjName =
     projectName || projectNameFromPath(paths.canonicalRoot) || "Workspace Project";
@@ -359,16 +363,29 @@ function syncProjectSharedMemory({
   }
 
   mdLines.push(AUTO_SYNC_END, "");
-  const finalMd = mdLines.join("\n");
-  fs.writeFileSync(paths.memoryFile, finalMd, "utf8");
+  let finalMd = mdLines.join("\n");
+  if (!dryRun) {
+    withFileLockSync(paths.memoryFile, () => {
+      if (fs.existsSync(paths.memoryFile)) {
+        try {
+          const latestOnDisk = fs.readFileSync(paths.memoryFile, "utf8");
+          const latestPinned = _extractPinnedSection(latestOnDisk);
+          if (latestPinned && latestPinned !== pinnedBody) {
+            finalMd = finalMd.replace(pinnedBody, () => latestPinned);
+          }
+        } catch {}
+      }
+      atomicWriteTextSync(paths.memoryFile, finalMd);
+    });
 
-  // 若该项目的 Claude memory 目录已存在，则无损同步一份 `hub-shared-project-memory.md`（不覆盖用户自己的 MEMORY.md）
-  // Mirror into existing Claude project memory dir so Claude Code sees peer Antigravity/Codex context natively
-  for (const cDir of claudeDirs) {
-    if (fs.existsSync(cDir)) {
-      try {
-        fs.writeFileSync(path.join(cDir, "hub-shared-project-memory.md"), finalMd, "utf8");
-      } catch {}
+    // 若该项目的 Claude memory 目录已存在，则无损同步一份 `hub-shared-project-memory.md`（不覆盖用户自己的 MEMORY.md）
+    // Mirror into existing Claude project memory dir so Claude Code sees peer Antigravity/Codex context natively
+    for (const cDir of claudeDirs) {
+      if (fs.existsSync(cDir)) {
+        try {
+          atomicWriteTextSync(path.join(cDir, "hub-shared-project-memory.md"), finalMd);
+        } catch {}
+      }
     }
   }
 
@@ -803,17 +820,30 @@ function readProjectTopology(baseHome = HOME) {
   }
 }
 
-// 将最新项目拓扑台账（自定义项目、会话归属覆盖与隐藏列表）持久化写入磁盘
-function _writeProjectTopology(topo, baseHome = HOME) {
-  const fp = resolveProjectTopologyStorePath(baseHome);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
+// 将最新项目拓扑台账持久化写入磁盘（供 `_mutateProjectTopology` 在文件锁内或兼容直写时调用）
+function _writeProjectTopologyUnlocked(fp, topo) {
+  const { atomicWriteTextSync } = require("./types");
   const payload = {
     version: 1,
     customProjects: topo.customProjects || {},
     sessionOverrides: topo.sessionOverrides || {},
     hiddenProjects: Array.from(new Set(topo.hiddenProjects || [])),
   };
-  fs.writeFileSync(fp, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  atomicWriteTextSync(fp, JSON.stringify(payload, null, 2) + "\n");
+}
+
+// 在跨进程文件互斥锁保护下完成项目拓扑台账的完整「读取 → 变更 → 原子落盘」周期，杜绝多窗口并发互覆
+function _mutateProjectTopology(baseHome = HOME, mutatorFn) {
+  const { withFileLockSync } = require("./types");
+  const fp = resolveProjectTopologyStorePath(baseHome);
+  return withFileLockSync(fp, () => {
+    const topo = readProjectTopology(baseHome);
+    const shouldWrite = mutatorFn(topo);
+    if (shouldWrite !== false) {
+      _writeProjectTopologyUnlocked(fp, topo);
+    }
+    return shouldWrite;
+  });
 }
 
 // 将本机任意文件夹注册为顶层独立 Project（无需切换 VS Code 当前打开窗口，同时可选写入统一项目显示名）
@@ -831,17 +861,18 @@ function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {})
   const key = isCI ? norm.toLowerCase() : norm;
   const now = Date.now();
 
-  const topo = readProjectTopology(baseHome);
-  topo.customProjects[key] = {
-    path: norm,
-    name: cleanName,
-    createdAt: topo.customProjects[key]?.createdAt || now,
-    updatedAt: now,
-  };
-  topo.hiddenProjects = (topo.hiddenProjects || []).filter(
-    (h) => h !== `proj:path:${key}` && h !== key
-  );
-  _writeProjectTopology(topo, baseHome);
+  _mutateProjectTopology(baseHome, (topo) => {
+    topo.customProjects[key] = {
+      path: norm,
+      name: cleanName,
+      createdAt: topo.customProjects[key]?.createdAt || now,
+      updatedAt: now,
+    };
+    topo.hiddenProjects = (topo.hiddenProjects || []).filter(
+      (h) => h !== `proj:path:${key}` && h !== key
+    );
+    return true;
+  });
 
   if (name && name.trim()) {
     writeProjectAlias({
@@ -866,90 +897,88 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME) {
   const oldBase = projectNameFromPath(fromNorm);
   const newBase = projectNameFromPath(toNorm);
 
-  const topo = readProjectTopology(baseHome);
-  let changed = false;
+  return Boolean(
+    _mutateProjectTopology(baseHome, (topo) => {
+      let changed = false;
+      if (topo.customProjects[fromKey]) {
+        const prev = topo.customProjects[fromKey];
+        delete topo.customProjects[fromKey];
+        topo.customProjects[toKey] = {
+          ...prev,
+          path: toNorm,
+          name: prev.name && prev.name !== oldBase ? prev.name : newBase || prev.name,
+          updatedAt: Date.now(),
+        };
+        changed = true;
+      }
 
-  if (topo.customProjects[fromKey]) {
-    const prev = topo.customProjects[fromKey];
-    delete topo.customProjects[fromKey];
-    topo.customProjects[toKey] = {
-      ...prev,
-      path: toNorm,
-      name: prev.name && prev.name !== oldBase ? prev.name : newBase || prev.name,
-      updatedAt: Date.now(),
-    };
-    changed = true;
-  }
+      for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
+        const ovNorm = normalizePath(ov?.projectPath || "");
+        if (!ovNorm) continue;
+        const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
+        if (ovKey === fromKey || ovKey.startsWith(fromKey + path.sep)) {
+          const nextOvPath =
+            ovKey === fromKey ? toNorm : normalizePath(toNorm + ovNorm.slice(fromNorm.length));
+          topo.sessionOverrides[sKey] = {
+            ...ov,
+            projectPath: nextOvPath,
+            projectName:
+              ov.projectName && ov.projectName !== oldBase
+                ? ov.projectName
+                : projectNameFromPath(nextOvPath) || ov.projectName,
+            updatedAt: Date.now(),
+          };
+          changed = true;
+        }
+      }
 
-  for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
-    const ovNorm = normalizePath(ov?.projectPath || "");
-    if (!ovNorm) continue;
-    const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
-    if (ovKey === fromKey || ovKey.startsWith(fromKey + path.sep)) {
-      const nextOvPath =
-        ovKey === fromKey ? toNorm : normalizePath(toNorm + ovNorm.slice(fromNorm.length));
-      topo.sessionOverrides[sKey] = {
-        ...ov,
-        projectPath: nextOvPath,
-        projectName:
-          ov.projectName && ov.projectName !== oldBase
-            ? ov.projectName
-            : projectNameFromPath(nextOvPath) || ov.projectName,
-        updatedAt: Date.now(),
-      };
-      changed = true;
-    }
-  }
-
-  if (Array.isArray(topo.hiddenProjects) && topo.hiddenProjects.length > 0) {
-    const remappedHidden = topo.hiddenProjects.map((h) => {
-      if (h === fromKey) return toKey;
-      if (h === `proj:path:${fromKey}`) return `proj:path:${toKey}`;
-      return h;
-    });
-    if (remappedHidden.some((v, idx) => v !== topo.hiddenProjects[idx])) {
-      topo.hiddenProjects = remappedHidden;
-      changed = true;
-    }
-  }
-
-  if (changed) _writeProjectTopology(topo, baseHome);
-  return changed;
+      if (Array.isArray(topo.hiddenProjects) && topo.hiddenProjects.length > 0) {
+        const remappedHidden = topo.hiddenProjects.map((h) => {
+          if (h === fromKey) return toKey;
+          if (h === `proj:path:${fromKey}`) return `proj:path:${toKey}`;
+          return h;
+        });
+        if (remappedHidden.some((v, idx) => v !== topo.hiddenProjects[idx])) {
+          topo.hiddenProjects = remappedHidden;
+          changed = true;
+        }
+      }
+      return changed;
+    })
+  );
 }
 
 // 归档隐藏项目（写入 hiddenProjects 并移除自定义置顶注册，支持空壳项目或选择「仅归档隐藏」时持久化生效）
 // Persist hidden project markers in `project-topology.json` when user selects "Archive Chats & Hide Project"
 function hideProjectInTopology({ projectId = "", projectPath = "", baseHome = HOME } = {}) {
-  const topo = readProjectTopology(baseHome);
-  const hidden = new Set(topo.hiddenProjects || []);
-  let changed = false;
-
-  if (projectId) {
-    if (!hidden.has(projectId)) {
-      hidden.add(projectId);
-      changed = true;
-    }
-  }
   const norm = normalizePath(projectPath);
-  if (norm) {
-    const isCI = process.platform === "darwin" || process.platform === "win32";
-    const key = isCI ? norm.toLowerCase() : norm;
-    for (const token of [`proj:path:${key}`, key]) {
-      if (!hidden.has(token)) {
-        hidden.add(token);
+  const isCI = process.platform === "darwin" || process.platform === "win32";
+  const key = norm ? (isCI ? norm.toLowerCase() : norm) : "";
+
+  return Boolean(
+    _mutateProjectTopology(baseHome, (topo) => {
+      const hidden = new Set(topo.hiddenProjects || []);
+      let changed = false;
+      if (projectId && !hidden.has(projectId)) {
+        hidden.add(projectId);
         changed = true;
       }
-    }
-    if (topo.customProjects[key]) {
-      delete topo.customProjects[key];
-      changed = true;
-    }
-  }
-  if (changed) {
-    topo.hiddenProjects = Array.from(hidden);
-    _writeProjectTopology(topo, baseHome);
-  }
-  return changed;
+      if (norm) {
+        for (const token of [`proj:path:${key}`, key]) {
+          if (!hidden.has(token)) {
+            hidden.add(token);
+            changed = true;
+          }
+        }
+        if (topo.customProjects[key]) {
+          delete topo.customProjects[key];
+          changed = true;
+        }
+      }
+      if (changed) topo.hiddenProjects = Array.from(hidden);
+      return changed;
+    })
+  );
 }
 
 // 将任意会话（Antigravity / Codex / Claude）抽离到独立新项目、迁移到另一项目，或移出为独立无项目会话（projectPath = ""）
@@ -970,19 +999,20 @@ function assignSessionToProject({
     return { ok: false, error: `Target project directory does not exist: ${normPath}` };
   }
 
-  const topo = readProjectTopology(baseHome);
   const sKey = `${hid}:${sid}`;
   const cleanName =
     String(projectName || "").replace(/\s+/g, " ").trim() ||
     (normPath ? projectNameFromPath(normPath) : "");
 
-  topo.sessionOverrides[sKey] = {
-    projectPath: normPath,
-    projectName: cleanName,
-    standalone: !normPath,
-    updatedAt: Date.now(),
-  };
-  _writeProjectTopology(topo, baseHome);
+  _mutateProjectTopology(baseHome, (topo) => {
+    topo.sessionOverrides[sKey] = {
+      projectPath: normPath,
+      projectName: cleanName,
+      standalone: !normPath,
+      updatedAt: Date.now(),
+    };
+    return true;
+  });
 
   if (normPath) {
     const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
@@ -1008,22 +1038,24 @@ function unregisterCustomProject(projectPath, baseHome = HOME) {
   if (!norm) return false;
   const isCI = process.platform === "darwin" || process.platform === "win32";
   const key = isCI ? norm.toLowerCase() : norm;
-  const topo = readProjectTopology(baseHome);
-  let changed = false;
-  if (topo.customProjects[key]) {
-    delete topo.customProjects[key];
-    changed = true;
-  }
-  for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
-    const ovNorm = normalizePath(ov?.projectPath || "");
-    const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
-    if (ovKey && ovKey === key) {
-      delete topo.sessionOverrides[sKey];
-      changed = true;
-    }
-  }
-  if (changed) _writeProjectTopology(topo, baseHome);
-  return changed;
+  return Boolean(
+    _mutateProjectTopology(baseHome, (topo) => {
+      let changed = false;
+      if (topo.customProjects[key]) {
+        delete topo.customProjects[key];
+        changed = true;
+      }
+      for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
+        const ovNorm = normalizePath(ov?.projectPath || "");
+        const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
+        if (ovKey && ovKey === key) {
+          delete topo.sessionOverrides[sKey];
+          changed = true;
+        }
+      }
+      return changed;
+    })
+  );
 }
 
 module.exports = {

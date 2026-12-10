@@ -276,12 +276,10 @@ body[data-mode="nexus"] .deck-shell {
   flex-shrink: 0;
 }
 .orch-ic svg { width: 13px; height: 13px; display: block; }
-.orch-ic.antigravity { color: #84a4f2; }
-.orch-ic.codex { color: #67a8a0; }
-.orch-ic.claude { color: #cf876c; }
-:is(body.vscode-light, body.vscode-high-contrast-light) .orch-ic.antigravity { color: #4568e6; }
-:is(body.vscode-light, body.vscode-high-contrast-light) .orch-ic.codex { color: #2f7d79; }
-:is(body.vscode-light, body.vscode-high-contrast-light) .orch-ic.claude { color: #b8684b; }
+/* 中央看板所有模型图标统一锁定官方原厂原色，不随深浅主题变色 */
+.oem-brand-svg { flex-shrink: 0; }
+.oem-brand-svg.oem-codex { fill: #10A37F !important; color: #10A37F !important; }
+.oem-brand-svg.oem-claude { fill: #D97757 !important; color: #D97757 !important; }
 
 /* 顶部待用户确认提醒条（Needs Action）与协作任务条（Studio / Task DAG） */
 .needs-action-strip {
@@ -1034,23 +1032,13 @@ body[data-mode="nexus"] .deck-shell {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(132, 164, 242, 0.12);
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
 }
-.sc-vendor-well.codex {
-  background: rgba(103, 168, 160, 0.12);
-}
-.sc-vendor-well.claude {
-  background: rgba(207, 135, 108, 0.13);
-}
 :is(body.vscode-light, body.vscode-high-contrast-light) .sc-vendor-well {
-  background: rgba(69, 104, 230, 0.095);
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .sc-vendor-well.codex {
-  background: rgba(47, 125, 121, 0.095);
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .sc-vendor-well.claude {
-  background: rgba(184, 104, 75, 0.1);
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.075);
 }
 .sc-vendor-well .orch-ic {
   width: 12px;
@@ -1957,7 +1945,7 @@ body[data-mode="nexus"] .deck-shell {
   display: inline-flex;
   align-items: center;
   gap: 3.5px;
-  opacity: 0.68;
+  opacity: 0.94;
   flex-shrink: 0;
   transition: opacity 100ms ease;
 }

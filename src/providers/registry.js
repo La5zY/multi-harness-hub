@@ -403,11 +403,16 @@ class ProviderRegistry {
       );
     }
 
-    // 在重归属拓扑中查找或创建指定磁盘目录对应的实体 Project 容器
+    // 在重归属拓扑中查找或创建指定磁盘目录对应的实体 Project 容器（Linux 保留文件系统大小写区分）
+    const isCI = process.platform === "darwin" || process.platform === "win32";
     const ensurePathBucket = (folderPath, preferredName = "", updatedAt = 0, harness = "hub") => {
       const norm = normalizePath(folderPath);
+      const normCmp = isCI ? norm.toLowerCase() : norm;
       let hit = clonedProjects.find(
-        (p) => !p.isVirtual && p.path && normalizePath(p.path).toLowerCase() === norm.toLowerCase()
+        (p) =>
+          !p.isVirtual &&
+          p.path &&
+          (isCI ? normalizePath(p.path).toLowerCase() : normalizePath(p.path)) === normCmp
       );
       if (!hit) {
         hit = createProject({
@@ -638,13 +643,15 @@ class ProviderRegistry {
     return p.detectFocusedSession({ ...options, baseHome: this._baseHome });
   }
 
-  // 执行临时零污染 `/side` 旁路问答（若指定模型本地无瞬态 CLI 则自动回退至同机就绪的临时 CLI 模型并标明来源）
-  // Execute an ephemeral `/side` side question without persisting to main chat logs or cluttering sidebar
+  // 执行临时零污染 `/side` 旁路问答（仅在未显式锁死目标模型或显式允许 `allowFallback: true` 时跨模型回退，杜绝未经确认将代码上下文外发其他厂商）
+  // Execute an ephemeral `/side` side question without persisting to main chat logs or silently leaking explicit vendor targets
   async runEphemeralSideQuestion(harnessId, vscodeApi, options = {}) {
-    const order = [
-      harnessId,
-      ...Array.from(this._providers.keys()).filter((k) => k !== harnessId),
-    ].filter(Boolean);
+    const isAuto = !harnessId || harnessId === "auto";
+    const allowFallback = isAuto || options.allowFallback === true;
+    const primary = isAuto ? "codex" : harnessId;
+    const order = allowFallback
+      ? [primary, ...Array.from(this._providers.keys()).filter((k) => k !== primary)].filter(Boolean)
+      : [primary].filter(Boolean);
 
     let firstErr = "";
     for (const hid of order) {
@@ -659,7 +666,7 @@ class ProviderRegistry {
           ...res,
           answeredByHarness: hid,
           answeredByLabel: p.name,
-          fellBack: hid !== harnessId,
+          fellBack: !isAuto && hid !== primary,
         };
       }
       if (!firstErr && res?.error) firstErr = res.error;
@@ -959,10 +966,20 @@ class ProviderRegistry {
     const deletedClaudeIds = new Set(
       childSessions.filter((s) => s?.harness === "claude").map((s) => s.id)
     );
-    const keepClaudeSessionIds = Object.keys(topoForDelete.sessionOverrides || {})
-      .filter((k) => k.startsWith("claude:"))
-      .map((k) => k.slice("claude:".length))
-      .filter((sid) => sid && !deletedClaudeIds.has(sid));
+    const protectedClaudeSet = new Set(
+      Object.keys(topoForDelete.sessionOverrides || {})
+        .filter((k) => k.startsWith("claude:"))
+        .map((k) => k.slice("claude:".length))
+    );
+    // 同时保护已被主导 Git 仓库自动分家展示在其他项目或独立对话下的所有非目标 Claude 会话文件
+    for (const s of snap?.sessions || []) {
+      if (s?.harness === "claude" && s.id && !deletedClaudeIds.has(s.id)) {
+        protectedClaudeSet.add(s.id);
+      }
+    }
+    const keepClaudeSessionIds = Array.from(protectedClaudeSet).filter(
+      (sid) => sid && !deletedClaudeIds.has(sid)
+    );
 
     let anyOk = mutatedSessions > 0 || aliasRemoved || customRemoved || hiddenSaved;
     let lastErr = "Unable to remove project record";
@@ -978,6 +995,7 @@ class ProviderRegistry {
         rawId: t.rawId || "",
         projectPath: normalizePath(t.path || projectPath),
         keepSessionIds: t.harness === "claude" ? keepClaudeSessionIds : undefined,
+        deleteSessionIds: t.harness === "claude" ? Array.from(deletedClaudeIds) : undefined,
       });
       if (r?.ok) {
         anyOk = true;

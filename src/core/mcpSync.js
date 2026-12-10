@@ -44,21 +44,27 @@ function isVendorInternalMcpServer(name, cfg = {}) {
   return false;
 }
 
-// 原子写入并保留原文件权限（默认 0600 保护含 token 的配置文件），同时轮转保留最近 3 份备份
-// Atomic write preserving file mode (default 0600) with bounded 3-copy backup rotation
+// 原子写入并保留原文件权限（默认 0600 保护含 token 的配置文件，若目标是软链则穿透写真实文件保持软链不断），同时轮转保留最近 3 份备份
+// Atomic write preserving file mode (default 0600) and dotfiles symlinks with bounded 3-copy backup rotation
 function writeFileSafeWithBackup(filePath, content, defaultMode = 0o600) {
-  const dir = path.dirname(filePath);
+  let realTarget = path.resolve(String(filePath));
+  try {
+    if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
+      realTarget = fs.realpathSync(realTarget);
+    }
+  } catch {}
+  const dir = path.dirname(realTarget);
   fs.mkdirSync(dir, { recursive: true });
 
   let fileMode = defaultMode;
-  if (fs.existsSync(filePath)) {
+  if (fs.existsSync(realTarget)) {
     try {
-      const st = fs.statSync(filePath);
+      const st = fs.statSync(realTarget);
       if (st.mode) fileMode = st.mode & 0o777;
       if (st.size > 0) {
-        const bakName = `${path.basename(filePath)}.hub-bak.${Date.now()}`;
-        fs.copyFileSync(filePath, path.join(dir, bakName));
-        const prefix = `${path.basename(filePath)}.hub-bak.`;
+        const bakName = `${path.basename(realTarget)}.hub-bak.${Date.now()}`;
+        fs.copyFileSync(realTarget, path.join(dir, bakName));
+        const prefix = `${path.basename(realTarget)}.hub-bak.`;
         const baks = fs
           .readdirSync(dir)
           .filter((n) => n.startsWith(prefix))
@@ -73,12 +79,12 @@ function writeFileSafeWithBackup(filePath, content, defaultMode = 0o600) {
     } catch {}
   }
 
-  const tmpPath = `${filePath}.hub-tmp.${process.pid}.${Date.now()}`;
+  const tmpPath = `${realTarget}.hub-tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: fileMode });
   try {
     if (process.platform !== "win32") fs.chmodSync(tmpPath, fileMode);
   } catch {}
-  fs.renameSync(tmpPath, filePath);
+  fs.renameSync(tmpPath, realTarget);
 }
 
 // 安全读取 JSON 对象配置文件：文件不存在或空白返回 `{}`，语法损坏返回 `null` 以防误覆盖用户文件
@@ -90,7 +96,8 @@ function readJsonObjectSafe(filePath) {
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
-    return null; // 标记文件存在但语法损坏，拒绝盲目覆盖 / Signal malformed JSON so we never clobber user files
+    // 标记文件存在但语法损坏，拒绝盲目覆盖用户已有配置
+    return null;
   }
 }
 
@@ -149,15 +156,15 @@ function _parseTomlStringArray(raw) {
   return items;
 }
 
-// 匹配并解析 Codex `config.toml` 中的 `[mcp_servers.<name>]` 及其 `.env` 子表头
+// 匹配并解析 Codex `config.toml` 中的 `[mcp_servers.<name>]`（兼容裸键、双引号键与单引号键）及其 `.env` 子表头
 function _parseMcpTableHeader(headerInner) {
   const m = headerInner.match(
-    /^mcp_servers\.(?:"((?:\\.|[^"\\])+)"|([A-Za-z0-9_-]+))(?:\.([A-Za-z0-9_-]+))?$/
+    /^mcp_servers\.(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\.(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([A-Za-z0-9_-]+)))?$/
   );
   if (!m) return null;
-  const name = m[1] ? _unquoteTomlString(`"${m[1]}"`) : m[2];
-  const subKey = m[3] || "";
-  return { name, isEnv: subKey === "env", isSubtable: Boolean(subKey) };
+  const name = m[1] !== undefined ? _unquoteTomlString(`"${m[1]}"`) : m[2] !== undefined ? m[2] : m[3];
+  const subKey = m[4] !== undefined ? _unquoteTomlString(`"${m[4]}"`) : m[5] !== undefined ? m[5] : m[6] || "";
+  return { name, isEnv: subKey === "env", isSubtable: Boolean(subKey), subKey };
 }
 
 // 零依赖解析 Codex `config.toml` 中配置的所有 `[mcp_servers.*]` 服务条目
@@ -208,8 +215,8 @@ function _formatTomlKey(key) {
   return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(String(key));
 }
 
-// 将单个标准化 MCP Server 描述对象序列化为 Codex `config.toml` 段落文本
-function _serializeCodexMcpBlock(name, srv) {
+// 将单个标准化 MCP Server 描述对象序列化为 Codex `config.toml` 段落文本（无损保留原段落中的 `enabled` 与 `bearer_token_env_var` 等扩展配置行）
+function _serializeCodexMcpBlock(name, srv, preservedExtras = null) {
   const safeName = _formatTomlKey(name);
   const lines = [`[mcp_servers.${safeName}]`];
   if (srv.url) {
@@ -219,13 +226,29 @@ function _serializeCodexMcpBlock(name, srv) {
     const argsList = Array.isArray(srv.args) ? srv.args.map((a) => JSON.stringify(String(a))).join(", ") : "";
     lines.push(`args = [${argsList}]`);
   }
-  lines.push(`enabled = true`);
+  const enabledVal =
+    typeof srv.enabled === "boolean"
+      ? srv.enabled
+      : typeof preservedExtras?.enabled === "boolean"
+        ? preservedExtras.enabled
+        : true;
+  lines.push(`enabled = ${enabledVal ? "true" : "false"}`);
+  if (Array.isArray(preservedExtras?.extraMainLines)) {
+    for (const extraLine of preservedExtras.extraMainLines) {
+      lines.push(extraLine);
+    }
+  }
 
   const envEntries = Object.entries(srv.env || {}).filter(([k, v]) => k && v !== undefined && v !== null);
   if (envEntries.length > 0) {
     lines.push("", `[mcp_servers.${safeName}.env]`);
     for (const [k, v] of envEntries) {
       lines.push(`${_formatTomlKey(k)} = ${JSON.stringify(String(v))}`);
+    }
+  }
+  if (Array.isArray(preservedExtras?.extraSubBlocks) && preservedExtras.extraSubBlocks.length > 0) {
+    for (const subBlock of preservedExtras.extraSubBlocks) {
+      lines.push("", ...subBlock);
     }
   }
   return lines.join("\n");
@@ -250,6 +273,51 @@ function _stripTomlInlineComment(line) {
   return line.trim();
 }
 
+// 扫描单行 TOML 中的括号嵌套与三引号多行字符串开闭状态，确保跨行数组（如 `enabled_tools = [...]`）整体完整保留
+function _advanceTomlMultilineState(line, state) {
+  let i = 0;
+  while (i < line.length) {
+    if (state.multiQuote) {
+      if (state.multiQuote === '"""' && line[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(state.multiQuote, i)) {
+        state.multiQuote = "";
+        i += 3;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (state.singleQuote) {
+      if (state.singleQuote === '"' && line[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (line[i] === state.singleQuote) state.singleQuote = "";
+      i++;
+      continue;
+    }
+    if (line[i] === "#") break;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      state.multiQuote = line.slice(i, i + 3);
+      i += 3;
+      continue;
+    }
+    if (line[i] === '"' || line[i] === "'") {
+      state.singleQuote = line[i];
+      i++;
+      continue;
+    }
+    if (line[i] === "[" || line[i] === "{") state.depth++;
+    else if ((line[i] === "]" || line[i] === "}") && state.depth > 0) state.depth--;
+    i++;
+  }
+  state.singleQuote = "";
+  return state.depth > 0 || Boolean(state.multiQuote);
+}
+
 // 仅替换或追加目标 [mcp_servers.<name>] 段落，100% 保留 config.toml 其余所有配置、注释与内置服务
 // Surgically replace/append `[mcp_servers.<name>]` sections without touching any unrelated TOML lines
 function upsertCodexMcpToml(existingRaw, serversMap) {
@@ -258,12 +326,35 @@ function upsertCodexMcpToml(existingRaw, serversMap) {
 
   const lines = (existingRaw || "").split(/\r?\n/);
   const keptLines = [];
+  const preservedByServer = new Map();
   let skippingTargetSection = false;
+  let activePreserved = null;
+  let activeSectionInfo = null;
+  let activeExtraSubBlock = null;
+  const contState = { depth: 0, multiQuote: "", singleQuote: "", mode: "" };
+
+  const managedKeys = new Set(["url", "command", "args", "enabled"]);
 
   for (const line of lines) {
+    if (skippingTargetSection && contState.mode) {
+      if (contState.mode === "extra" && activePreserved) {
+        activePreserved.extraMainLines.push(line);
+      }
+      if (!_advanceTomlMultilineState(line, contState)) {
+        contState.mode = "";
+      }
+      continue;
+    }
+
     const headerCandidate = _stripTomlInlineComment(line);
     if (headerCandidate.startsWith("[[") && headerCandidate.endsWith("]]")) {
       skippingTargetSection = false;
+      activePreserved = null;
+      activeSectionInfo = null;
+      activeExtraSubBlock = null;
+      contState.depth = 0;
+      contState.multiQuote = "";
+      contState.mode = "";
     } else if (
       headerCandidate.startsWith("[") &&
       !headerCandidate.startsWith("[[") &&
@@ -272,10 +363,56 @@ function upsertCodexMcpToml(existingRaw, serversMap) {
       const inner = headerCandidate.slice(1, -1).trim();
       const parsed = _parseMcpTableHeader(inner);
       skippingTargetSection = Boolean(parsed && targetNames.has(parsed.name));
+      activeSectionInfo = skippingTargetSection ? parsed : null;
+      activeExtraSubBlock = null;
+      contState.depth = 0;
+      contState.multiQuote = "";
+      contState.mode = "";
+      if (skippingTargetSection) {
+        if (!preservedByServer.has(parsed.name)) {
+          preservedByServer.set(parsed.name, {
+            enabled: undefined,
+            extraMainLines: [],
+            extraSubBlocks: [],
+          });
+        }
+        activePreserved = preservedByServer.get(parsed.name);
+        if (parsed.isSubtable && !parsed.isEnv) {
+          activeExtraSubBlock = [line];
+          activePreserved.extraSubBlocks.push(activeExtraSubBlock);
+        }
+      } else {
+        activePreserved = null;
+      }
+      if (skippingTargetSection) continue;
     }
-    if (!skippingTargetSection) {
-      keptLines.push(line);
+    if (skippingTargetSection) {
+      if (activeExtraSubBlock) {
+        if (line.trim() !== "") activeExtraSubBlock.push(line);
+      } else if (activePreserved && activeSectionInfo && !activeSectionInfo.isSubtable) {
+        const clean = _stripTomlInlineComment(line);
+        const eq = clean.indexOf("=");
+        if (eq !== -1) {
+          const k = _unquoteTomlString(clean.slice(0, eq).trim());
+          const rhsRaw = line.slice(line.indexOf("=") + 1);
+          const v = clean.slice(eq + 1).trim();
+          if (k === "enabled") {
+            activePreserved.enabled = v !== "false";
+          } else if (k && !managedKeys.has(k)) {
+            activePreserved.extraMainLines.push(line);
+            if (_advanceTomlMultilineState(rhsRaw, contState)) {
+              contState.mode = "extra";
+            }
+          } else if (k && managedKeys.has(k)) {
+            if (_advanceTomlMultilineState(rhsRaw, contState)) {
+              contState.mode = "managed";
+            }
+          }
+        }
+      }
+      continue;
     }
+    keptLines.push(line);
   }
 
   while (keptLines.length > 0 && keptLines[keptLines.length - 1].trim() === "") {
@@ -285,7 +422,7 @@ function upsertCodexMcpToml(existingRaw, serversMap) {
   const blocks = [];
   for (const [name, srv] of Object.entries(serversMap)) {
     if (!srv) continue;
-    blocks.push(_serializeCodexMcpBlock(name, srv));
+    blocks.push(_serializeCodexMcpBlock(name, srv, preservedByServer.get(name) || null));
   }
   if (blocks.length === 0) {
     return keptLines.length > 0 ? keptLines.join("\n") + "\n" : "";
@@ -1116,6 +1253,12 @@ function evaluateVibrancyMarkerLiveState({
   }
 
   if (stamp && stamp.marker === cleanMarker) {
+    if (electronBootMs > 0 && stamp.patchedAtMs > 0) {
+      const live = electronBootMs >= stamp.patchedAtMs - 2000;
+      if (live) {
+        return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
+      }
+    }
     if (
       electronPid > 0 &&
       stamp.patchedDuringPid > 0 &&

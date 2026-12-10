@@ -329,11 +329,18 @@ class SideChatTurnRailProvider {
 
       const outline = target ? extractSessionTurnOutline(target, { maxTurns: 240 }) : null;
       const count = outline?.turns?.length || 0;
-      const lastTurn = count > 0 ? outline.turns[count - 1] : null;
-      const lastPromptLen = lastTurn?.prompt?.length || 0;
-      const lastRespLen = lastTurn?.response?.length || 0;
+      let contentHash = 2166136261;
+      if (outline && Array.isArray(outline.turns)) {
+        for (const t of outline.turns) {
+          const slice = `${t.turnId || ""}|${t.prompt || ""}|${(t.response || "").slice(0, 120)}`;
+          for (let i = 0; i < slice.length; i++) {
+            contentHash ^= slice.charCodeAt(i);
+            contentHash = Math.imul(contentHash, 16777619);
+          }
+        }
+      }
       const sig = outline
-        ? `${outline.harness}:${outline.sessionId}:${outline.totalTurns}:${count}:${lastPromptLen}:${lastRespLen}`
+        ? `${outline.harness}:${outline.sessionId}:${outline.totalTurns}:${count}:${contentHash >>> 0}`
         : "empty";
 
       this._lastTurnCount = count;

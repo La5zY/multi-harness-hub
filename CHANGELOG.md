@@ -2,6 +2,22 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.12] - 2026-12-10
+
+### Changed
+- **Theme-Invariant OEM Factory Brand Icons Across All Surfaces**:
+  - Replaced `fill="currentColor"` theme-tinted model glyphs across `Agent Sessions` (filter chips, `+` New Chat popover, Project participating-model badges, Session rows, context menus) and `Nexus × Briefing` (Active Stage badges, Parallel Flow pills, Handoff buttons, Project Dock, Deep-Read selector) with **100% authentic OEM factory brand colors**: Google Antigravity's official **4-color spectral gradient `A`** (unique per-instance SVG gradient IDs, immune to duplicate `<defs>` or hidden-container bugs), OpenAI Codex / ChatGPT's signature **`#10A37F` Emerald Blossom**, and Anthropic Claude Code's official **`#D97757` Terracotta Starburst**.
+  - Active flowing pixel-prism rows and collaborative Project headers now preserve the exact OEM icon colors untouched over a soft crystal separator halo instead of overriding icon fills to white or purple.
+- **Streamlined Global `≡` (`Tools`) Menu**:
+  - Focused the top-right `≡` menu on core global actions (`Nexus Dashboard & AI Briefing`, honest `Copy @File Mentions for Antigravity…` / `Attach Files to <Model> Side Chat…`, `Sync MCP & Global Rules`, conditional `Mark All Read (N)`, and `Environment & Maintenance` with integrated session refresh and orphan cleanup), eliminating 6 redundant items that duplicated per-Project context menus, the right-edge Turn Rail, or agent-native MCP tools.
+
+### Fixed
+- **Global Codex Deep Audit Hardening (Security, Cross-Process Atomicity, Concurrency & UI Performance)**:
+  - **Deletion & Filesystem Boundaries**: Enforced `isSafeSessionId` and `isStrictSubpath` across `AntigravityProvider`, `CodexProvider`, `ClaudeProvider`, and `fileTreeSync`; verified `(dev, ino)` identity on case-only renames; blocked external directory symlink escapes on file creation and untracked Git diff previews; protected dominant-repo rehomed Claude transcripts during Project deletion; prevented `reconcileDeletedCatalogSessions` from treating `archived = 1` Codex threads as deleted orphans; and blocked moving a Project root outside itself via drag-and-drop.
+  - **Cross-Process Atomic Locking & Multi-Window Isolation**: Added stale-recovering file locks and symlink-preserving atomic writes (`withFileLockSync` + `atomicWriteTextSync`) across `path-remaps.json`, `project-topology.json`, `session-extra-files.json`, `worktree-placements.json`, `SHARED_MEMORY.md`, Studio/Task-DAG stores, `claude-annotations.json`, `session_index.jsonl`, `.codex-global-state.json`, and Live Room stores; isolated concurrent `/side` answers, multi-session CLI terminals, and per-project Live Room bindings across windows; restricted Claude `/side` to read-only CLI tools (`--tools Read,Grep,Glob`) without silent cross-vendor fallback on explicit targets.
+  - **LAN Room, HTML Preview, RSS & Deploy Hardening**: Isolated Live Room localhost port previews onto derived one-way preview tokens and `/preview/<roomId>/` cookies while requiring explicit token headers on mutating room `POST` APIs; gated scripted HTML preview navigation behind modal confirmation; added DNS-resolved private-IP checks across HTTP redirects in `newsFeed.js`; enforced VS Code Restricted Mode trust checks on worktree creation; switched `deploy.js` `out/main.js` updates and `package-vsix.js` builds to atomic temp-file replacement with Hub-namespaced `.mhh-bak.` rotation.
+  - **Frontend Performance & Interaction Polish**: Lazy-rendered collapsed Project session trees on demand, auto-slept the 60fps Pixel-Prism `rAF` loop whenever all prism canvases scroll offscreen (waking instantly on scroll), fixed double-click title rename vs. single-click session open, guarded keyboard `Enter`/`Space` on child action buttons, and preserved post-mount Codex session launch intents.
+
 ## [2.0.11] - 2026-12-10
 
 ### Fixed
