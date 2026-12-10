@@ -11,10 +11,12 @@ CodeQL 在推送到 main 时也会建立基线。公开仓库使用标准 GitHub
 
 ## 开通和重试
 
+缺少密钥时，工作流摘要标明尚未配置并跳过模型和发表评论两个任务。CodeQL 继续运行。保存凭据后，下次 PR 事件即自动开始托管审查。
+
 1. 仓库管理员在 Settings → Secrets and variables → Actions → New repository secret 中保存 `OPENAI_API_KEY`。该 API 项目需要能调用 `gpt-6.2-astra`。请在 OpenAI 项目内管理模型权限、用量和预算。
-2. 将这两个工作流合入默认分支。Astra 在 PR 新建、重开、新增提交、转为可审查时运行。来自 fork 的 PR 也会触发，外部贡献者更新 PR 会产生模型调用。
+2. 仓库 Settings → Actions → Policies 中的 `Astra PR review events` 仅允许 `.github/workflows/astra-pr-review.yml` 使用 `pull_request_target` 和 `workflow_dispatch`。变更该文件名时应同步更新这条策略。将两个工作流合入默认分支。Astra 在 PR 新建、重开、新增提交、转为可审查时运行。来自 fork 的 PR 也会触发，外部贡献者更新 PR 会产生模型调用。
 3. 对开通前已存在的 PR 或已轮换密钥的失败运行，从 Actions → Astra PR review → Run workflow 选择 `main`，填写 PR 编号。CLI 等价操作为 `gh workflow run astra-pr-review.yml --ref main -f pr_number=5`。
-4. 密钥缺失、指定模型无权限、超时、空结果、提交过期或发布权限不足，均应查看对应失败步骤。新提交会发起新审查。两套工作流的触发器和配置分别维护在同目录的 `workflows/astra-pr-review.yml` 与 `workflows/codeql-review.yml`。
+4. 指定模型无权限、超时、空结果、提交过期或发布权限不足，均应查看对应失败步骤。新提交会发起新审查。两套工作流的触发器和配置分别维护在同目录的 `workflows/astra-pr-review.yml` 与 `workflows/codeql-review.yml`。
 
 ## 权限与适用范围
 

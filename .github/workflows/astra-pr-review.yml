@@ -18,8 +18,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  review:
+  credential:
+    name: Check whether hosted Astra review is configured
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check repository credential
+        id: check
+        env:
+          API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [[ -n "$API_KEY" ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo '**Hosted Astra review skipped.** Configure the OPENAI_API_KEY repository secret to enable it. No AI review was produced.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  review:
+    needs: credential
+    if: needs.credential.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -67,15 +88,6 @@ jobs:
           git -c fetch.recurseSubmodules=false fetch --no-tags --no-recurse-submodules origin "refs/pull/$NUMBER/head"
           [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$HEAD_SHA" ]]
           git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
-
-      - name: Verify Astra credential is configured
-        env:
-          API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          if [[ -z "$API_KEY" ]]; then
-            echo "::error::Configure the OPENAI_API_KEY Actions repository secret for Astra PR review."
-            exit 1
-          fi
 
       - name: Review PR source as read-only Git data
         id: astra
