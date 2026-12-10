@@ -24,11 +24,21 @@ async function runInExtensionHost() {
   const launch = CodexProvider.prototype.launchInExtension;
   CodexProvider.prototype.detectCapabilities = () => ({ hasExtension: true, hasCli: false, hasDesktopApp: false });
   CodexProvider.prototype.launchInExtension = function (_host, options) {
-    const capture = uri => { log({ type: "native", uri: uri.toString() }); return true; };
+    const capture = uri => {
+      log({ type: "native", scheme: uri.scheme, authority: uri.authority, path: uri.path, query: uri.query });
+      return true;
+    };
     return launch.call(this, {
       Uri: vscode.Uri,
       extensions: { getExtension: id => id === "openai.chatgpt" ? { isActive: true } : undefined },
-      env: { uriScheme: "vscode", asExternalUri: async uri => uri.with({ query: "windowId=42" }), openExternal: capture },
+      env: {
+        uriScheme: "vscode",
+        asExternalUri: async uri => {
+          log({ type: "route", path: uri.path });
+          return uri.with({ query: "windowId=42" });
+        },
+        openExternal: capture,
+      },
       commands: { executeCommand: async (id, arg) => id === "vscode.open" && capture(arg) },
     }, options);
   };
@@ -133,10 +143,11 @@ async function run() {
       await delay(100);
     }
     const actual = readEvents();
-    assert.deepEqual(actual.filter(e => e.type === "native").map(e => {
-      const uri = new URL(e.uri);
-      return [uri.protocol, uri.hostname, uri.pathname, uri.searchParams.get("windowId")];
-    }), [["vscode:", "openai.chatgpt", "/local/test-primary", "42"]]);
+    const routes = actual.filter(event => event.type === "route" || event.type === "native");
+    assert.deepEqual(routes, [
+      { type: "route", path: "/local/test-primary" },
+      { type: "native", scheme: "vscode", authority: "openai.chatgpt", path: "/local/test-primary", query: "windowId=42" },
+    ], "Expected exactly one window route and one native open. Captured " + JSON.stringify(routes));
     assert.ok(!actual.some(e => e.type === "tab" && e.viewType.includes("mergedSessionHistory")));
     await sidebar.locator(target).click({ button: "right" });
     await sidebar.getByText("View Merged History", { exact: true }).click();
