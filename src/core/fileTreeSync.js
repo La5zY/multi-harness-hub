@@ -1221,9 +1221,7 @@ async function createFileSystemEntry(
   } catch (e) {
     return { ok: false, error: e?.message || "Failed to verify target directory boundary" };
   }
-  if (fs.existsSync(target)) {
-    return { ok: false, error: `"${path.basename(target)}" already exists` };
-  }
+
 
   try {
     if (isDir) {
@@ -1244,6 +1242,7 @@ async function createFileSystemEntry(
     invalidateRelocationScanCache();
     return { ok: true, path: target, isDir: Boolean(isDir) };
   } catch (err) {
+    if (err.code === "EEXIST") return { ok: false, error: `"${path.basename(target)}" already exists` };
     return { ok: false, error: err?.message || String(err) };
   }
 }

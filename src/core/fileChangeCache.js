@@ -6,6 +6,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash } = require("node:crypto");
 const { HOME, normalizePath } = require("./workspacePaths");
 
 // 按 (key, signature) 缓存解析结果，带上限防止长驻进程内存缓慢膨胀
@@ -48,16 +49,60 @@ class StatCache {
   }
 }
 
-// 用文件的 ctime + mtime + size 生成变更指纹，连同字节数不变的原地替换也能识别到
-function statToken(targetPath) {
+// Windows 可在相同时间戳内改写等长文件。复用现有目录 watcher 的事件序号，
+// 对日志中未覆盖取样的旧行也能失效。未知文件名或记录上限触发整代更新。
+const changedWindowsFiles = new Map();
+let windowsGeneration = 0;
+let windowsFallback = 0;
+function noteNativeFileChange(filePath = "") {
+  if (process.platform !== "win32") return;
+  if (filePath && !/(?:\.jsonl|\.sqlite|\.db|\.vscdb|-wal)$/i.test(filePath)) return;
+  windowsGeneration++;
+  if (!filePath || changedWindowsFiles.size >= 1024) {
+    windowsFallback = windowsGeneration;
+    changedWindowsFiles.clear();
+  }
+  if (filePath) changedWindowsFiles.set(path.resolve(filePath), windowsGeneration);
+}
+function fileGeneration(filePath) {
+  return changedWindowsFiles.get(path.resolve(filePath)) || windowsFallback;
+}
+
+// 在现有描述符上每次最多读 768 字节；短文件全部核对，长文件取头、中、尾。
+function windowsContentSample(fd, size) {
+  const hash = createHash("sha256");
+  const length = Math.min(size, 256);
+  const sample = Buffer.allocUnsafe(Math.min(size, 768));
+  const positions = size <= 768 ? [0] : [0, Math.floor((size - length) / 2), size - length];
+  for (const position of positions) {
+    const bytes = size <= 768 ? size : length;
+    let offset = 0;
+    while (offset < bytes) {
+      const n = fs.readSync(fd, sample, offset, bytes - offset, position + offset);
+      if (!n) throw new Error("File changed during content sampling");
+      offset += n;
+    }
+    hash.update(sample.subarray(0, bytes));
+  }
+  return hash.digest("hex");
+}
+
+// 大批目录枚举仍只查元数据；正在显示的原生轮次可要求核验 Windows 内容。
+function statToken(targetPath, verifyNativeContent = false) {
   if (!targetPath) return "0";
+  let fd;
   try {
-    // 同一毫秒内可能原子替换两个等长文件；节点号和纳秒时间可以识别这类更新。
-    const st = fs.statSync(targetPath, { bigint: true });
-    return `${st.ino}:${st.ctimeNs}:${st.mtimeNs}:${st.size}`;
+    const windows = process.platform === "win32";
+    const verify = windows && verifyNativeContent === true;
+    if (verify) fd = fs.openSync(targetPath, "r");
+    const st = verify ? fs.fstatSync(fd, { bigint: true }) : fs.statSync(targetPath, { bigint: true });
+    const metadata = `${st.dev}:${st.ino}:${st.birthtimeNs}:${st.ctimeNs}:${st.mtimeNs}:${st.size}`;
+    if (!windows) return metadata;
+    const revision = fileGeneration(targetPath);
+    return verify && st.isFile() ? `${metadata}:${revision}:${windowsContentSample(fd, Number(st.size))}` : `${metadata}:${revision}`;
   } catch {
     return "0";
-  }
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 // 扫描目录内匹配后缀文件的 stat 摘要（用于快速判断是否需要重新读库/解析）
@@ -263,16 +308,21 @@ class IncrementalJsonlIndex {
         this._entries.delete(filePath);
         return createState();
       }
+      const size = Number(st.size);
+      const windows = process.platform === "win32";
+      const revision = windows ? fileGeneration(filePath) : 0;
+      const sample = windows ? windowsContentSample(fd, size) : "";
       const entry = this._entries.get(filePath);
       if (entry && entry.size === st.size && entry.ino === st.ino && entry.dev === st.dev &&
-          entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs) {
+          entry.birthtimeNs === st.birthtimeNs && entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs &&
+          entry.revision === revision && entry.sample === sample) {
         this._entries.delete(filePath);
         this._entries.set(filePath, entry);
         return entry.state;
       }
-      const size = Number(st.size);
       let append = entry && st.ino === entry.ino && st.dev === entry.dev &&
-        st.size > entry.size && st.mtimeNs >= entry.mtimeNs;
+        st.birthtimeNs === entry.birthtimeNs && st.size > entry.size && st.mtimeNs >= entry.mtimeNs;
+      if (append && windows) append = windowsContentSample(fd, Number(entry.size)) === entry.sample;
       if (append && entry.boundary.length) {
         const previous = Buffer.alloc(entry.boundary.length);
         append = fs.readSync(fd, previous, 0, previous.length, Number(entry.size) - previous.length) === previous.length &&
@@ -321,7 +371,8 @@ class IncrementalJsonlIndex {
       const boundary = Buffer.alloc(Math.min(size, 64));
       if (boundary.length) fs.readSync(fd, boundary, 0, boundary.length, size - boundary.length);
       nextEntry = { state, byteOffset: consumedThrough, boundary, unterminated,
-        size: st.size, ino: st.ino, dev: st.dev, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs };
+        size: st.size, ino: st.ino, dev: st.dev, birthtimeNs: st.birthtimeNs, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs,
+        revision, sample };
     } catch {
       this._entries.delete(filePath);
       return createState();
@@ -393,6 +444,7 @@ module.exports = {
   IncrementalJsonlIndex,
   createBoundedCoalescer,
   statToken,
+  noteNativeFileChange,
   statDirFilesToken,
   readFileTailUtf8,
   readFileHeadTailUtf8,

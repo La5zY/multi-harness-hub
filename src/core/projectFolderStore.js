@@ -125,8 +125,13 @@ function legacyBucketOwner(dir) {
   const owners = new Set();
   let hasUnscopedArtifact = false;
   const memory = path.join(dir, "SHARED_MEMORY.md");
-  if (fs.existsSync(memory)) {
-    const fd = fs.openSync(memory, "r");
+  let fd;
+  try {
+    fd = fs.openSync(memory, "r");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (fd !== undefined) {
     try {
       const head = Buffer.alloc(16384);
       const bytes = fs.readSync(fd, head, 0, head.length, 0);

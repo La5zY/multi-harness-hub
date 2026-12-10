@@ -15,7 +15,7 @@ const {
   isTooBroadDir,
 } = require("../core/workspacePaths");
 const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecords");
-const { createBoundedCoalescer, statToken } = require("../core/fileChangeCache");
+const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../core/fileChangeCache");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
@@ -733,8 +733,9 @@ class ProviderRegistry {
       for (const target of provider.getWatchTargets()) {
         if (!target.dir || !fs.existsSync(target.dir)) continue;
         // 按目标文件匹配规则过滤磁盘变动事件，命中时使对应 Provider 缓存失效并触发防抖刷新
-        const handleEvent = (_ev, filename) => {
+        const handleEvent = (_ev, filename, directory = target.dir) => {
           if (!filename || !target.match || target.match(String(filename))) {
+            noteNativeFileChange(filename ? path.join(directory, String(filename)) : "");
             coalescer.trigger(provider.id);
           }
         };
@@ -750,7 +751,8 @@ class ProviderRegistry {
               for (const ent of fs.readdirSync(target.dir, { withFileTypes: true })) {
                 if (!ent.isDirectory()) continue;
                 registerWatcher(
-                  fs.watch(path.join(target.dir, ent.name), { persistent: false }, handleEvent)
+                  fs.watch(path.join(target.dir, ent.name), { persistent: false },
+                    (event, filename) => handleEvent(event, filename, path.join(target.dir, ent.name)))
                 );
               }
             } catch {}

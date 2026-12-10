@@ -703,18 +703,18 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
 
       if (req.method === "POST" && action === "sync") {
         const body = await readJsonBody(req);
+        const artifacts = Object.hasOwn(body, "artifacts") ? body.artifacts :
+          Object.hasOwn(body, "artifact") ? [body.artifact] : [];
+        if (!Array.isArray(artifacts) || artifacts.some(artifact => !isJsonObject(artifact) ||
+            typeof artifact.id !== "string" || !artifact.id.trim() || artifact.id.length > 256)) {
+          return sendJson(res, 400, { ok: false, error: "Each artifact needs a non-empty string ID of at most 256 characters." });
+        }
         const now = Date.now();
         if (typeof body.sharedMemoryMd === "string") room.sharedMemoryMd = body.sharedMemoryMd;
         if (typeof body.goal === "string") room.goal = body.goal;
         if (Array.isArray(body.tasks)) room.tasks = body.tasks;
         if (Array.isArray(body.sharedSessions)) room.sharedSessions = body.sharedSessions.slice(0, 30);
-        if (Array.isArray(body.artifacts)) {
-          for (const art of body.artifacts) {
-            if (art?.id) setRoomEntry(room.artifacts, art.id, art);
-          }
-        } else if (body.artifact?.id) {
-          setRoomEntry(room.artifacts, body.artifact.id, body.artifact);
-        }
+        for (const artifact of artifacts) setRoomEntry(room.artifacts, artifact.id, artifact);
         if (body.message) {
           room.events = [
             {

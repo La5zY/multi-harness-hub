@@ -127,7 +127,7 @@ function pushFileName(setObj, rawPath) {
 // Claude 和 Antigravity 共用按行增量读取，按各自原生格式识别用户轮次和关联文件。
 function readTranscriptTurns(file, harness, index, accept) {
   const key = harness + ":" + file;
-  const sig = statToken(file);
+  const sig = statToken(file, true);
   const hit = turnCache.get(key, sig);
   if (hit) return hit;
   const state = index.scan(file, () => ({ turns: [], lastPromptId: "" }), (line, state) => {
@@ -305,8 +305,8 @@ function parseCodexTurns(session, baseHome) {
   if (!sid) return [];
   const histDb = path.join(baseHome, ".codex", "thread_history_1.sqlite");
   const rolloutPath = session.filePath || "";
-  const dbSig = statToken(histDb) + ":" + statToken(histDb + "-wal");
-  const sig = dbSig + ":" + statToken(rolloutPath);
+  const dbSig = statToken(histDb, true) + ":" + statToken(histDb + "-wal", true);
+  const sig = dbSig + ":" + statToken(rolloutPath, true);
   const cacheKey = "codex:" + histDb + ":" + sid + ":" + rolloutPath;
   const hit = turnCache.get(cacheKey, sig);
   if (hit !== undefined) return hit;
@@ -466,7 +466,7 @@ function turnNavigationContext(outline, native, readFocus, storageDbPath = "") {
     let observed;
     return { readNativeSessionId() {
       if (!storageDbPath) return readFocus();
-      const stamp = statToken(storageDbPath) + "|" + statToken(storageDbPath + "-wal");
+      const stamp = statToken(storageDbPath, true) + "|" + statToken(storageDbPath + "-wal", true);
       if (stamp !== previousStamp || !observed?.sessionId) {
         observed = readFocus();
         previousStamp = stamp;

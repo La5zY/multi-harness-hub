@@ -289,6 +289,28 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     await daemon.close();
     daemon = await startLiveRoomServer(options);
     checkRoom();
+    const savedStore = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");
+    const savedBytes = fs.readFileSync(savedStore);
+    const savedState = JSON.stringify(daemon.rooms.get("release"));
+    for (const invalidPart of [
+      {artifacts: [{id:"notes", title:"Changed"}, {id:7}]},
+      {artifact: {id:"  "}}, {artifacts: [{id:"n".repeat(257)}]}, {artifacts: {}},
+    ]) {
+      const rejection = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {
+        sharedMemoryMd:"new memory", goal:"new goal", tasks:[{title:"new task"}],
+        sharedSessions:["new"], message:"new event", ...invalidPart,
+      }, auth);
+      assert.equal(rejection.status,400);
+      assert.equal(JSON.stringify(daemon.rooms.get("release")),savedState);
+      assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
+    }
+    const validBatch = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {
+      artifacts:[{id:"notes",title:"Revised"}, {id:"Release 说明-2",title:"Second"}],
+    }, auth);
+    assert.equal(validBatch.ok,true);
+    const revised = daemon.rooms.get("release").artifacts;
+    assert.equal(revised.notes.title,"Revised");
+    assert.equal(revised["Release 说明-2"].title,"Second");
     const daemonInfoFile = path.join(baseHome, ".multi-harness-hub", "daemon.json");
     const info = JSON.parse(fs.readFileSync(daemonInfoFile, "utf8"));
     fs.writeFileSync(daemonInfoFile, JSON.stringify({...info, localApiUrl: "http://example.test"}));

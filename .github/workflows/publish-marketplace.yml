@@ -33,18 +33,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - id: node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24'
           package-manager-cache: false
       - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js test/codexRailJump.test.js test/codexAccessibilityNavigation.test.js test/turnRailHost.test.js
       - name: Check cross-window state and concurrent Studio edits
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test test/windowSessionStores.test.js test/studioOwnership.test.js
       - name: Check project visibility, live turn updates and feature contracts
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test test/globalProjects.test.js test/projectBucketOwnership.test.js test/liveTurnOutline.test.js test/featureContracts.test.js test/ephemeralSideAnswer.test.js
       - name: Check handoff selection, dispatch, cancellation and process ownership
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test test/handoffRouting.test.js test/handoffFlow.test.js test/codexHandoff.test.js test/sideChatTransport.test.js test/processLifecycle.test.js
       - name: Check project removal, recovery and metadata integrity
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
 
   build:

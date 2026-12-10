@@ -139,6 +139,7 @@ class CodexProvider extends BaseProvider {
         recursive: false,
         match: (f) =>
           f.includes("state_5.sqlite") ||
+          f.includes("thread_history_1.sqlite") ||
           f.includes("session_index.jsonl") ||
           f.includes(".codex-global-state"),
       },

@@ -188,3 +188,57 @@ test("long transcript retains historical markers, selected older prompt and full
   const kept=extractSessionTurnOutline(f.session,{maxTurns:240,spreadHistory:true,preserveTurn:hidden});
   assert.equal(matchOutlineTurn(kept,hidden),hidden);
 });
+
+// 同一目录兼容无可用文件 ID、粗粒度时间戳的 Windows 卷。用隔离文件冻结 stat 数值，保证每次都能复现。
+test("coarse Windows file identity refreshes three native outlines immediately and bounds large-file probes", t => {
+  const { noteNativeFileChange } = require("../src/core/fileChangeCache");
+  const fixtures = ["codex", "claude", "antigravity"].map(h => fixture(t, h));
+  function line(harness, word) {
+    if (harness === "codex") return { type: "event_msg", payload: { type: "user_message", message: word } };
+    if (harness === "claude") return { type: "user", uuid: "one", message: { content: word } };
+    return { type: "USER_INPUT", source: "USER", step_index: 1, content: word };
+  }
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    for (const method of ["statSync", "fstatSync"]) {
+      const original = fs[method];
+      t.mock.method(fs, method, function (...args) {
+        const st = original.apply(this, args);
+        if (args[1]?.bigint) {
+          st.ino = 0n; st.dev = 0n;
+          st.ctimeNs = st.mtimeNs = st.birthtimeNs = 100n;
+        }
+        return st;
+      });
+    }
+    for (const f of fixtures) {
+      const write = word => fs.writeFileSync(f.file, JSON.stringify(line(f.session.harness, word)) + "\n");
+      write("first");
+      assert.equal(f.read()[0].prompt, "first");
+      write("other");
+      assert.equal(f.read()[0].prompt, "other");
+      f.append(line(f.session.harness, "appended"));
+      assert.deepEqual(f.read().map(v => v.prompt), ["other", "appended"]);
+    }
+    const large = fixtures[1];
+    const header = JSON.stringify({ type: "ignored", text: "X".repeat(1000) }) + "\n";
+    const padding = JSON.stringify({ type: "ignored", text: "Y".repeat(16000) }) + "\n";
+    const writeLarge = word => fs.writeFileSync(large.file, header + JSON.stringify(line("claude", word)) + "\n" + padding);
+    writeLarge("first");
+    assert.equal(large.read()[0].prompt, "first");
+    let readBytes = 0;
+    const read = fs.readSync;
+    t.mock.method(fs, "readSync", function (...args) {
+      const bytes = read.apply(this, args); readBytes += bytes; return bytes;
+    });
+    assert.equal(large.read()[0].prompt, "first");
+    assert.ok(readBytes > 0 && readBytes <= 768, "hot outer-cache content probe has a fixed byte budget");
+    writeLarge("other"); // first/middle/tail all identical; the directory change notification must invalidate both layers.
+    noteNativeFileChange(large.file);
+    assert.equal(large.read()[0].prompt, "other");
+    writeLarge("again");
+    noteNativeFileChange(); // Windows also permits an event without a filename.
+    assert.equal(large.read()[0].prompt, "again");
+  } finally { Object.defineProperty(process, "platform", platform); }
+});
