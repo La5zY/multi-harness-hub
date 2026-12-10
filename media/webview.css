@@ -365,7 +365,8 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
   outline: none;
   transition: background 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
 }
-.project-header > *:not(.session-ultra-fx) {
+/* 让项目行里的文字与图标叠在像素棱镜画布之上；行尾悬停按钮 `.proj-actions` 必须保持绝对定位，不能被挤进文字流 */
+.project-header > *:not(.session-ultra-fx):not(.proj-actions) {
   position: relative;
   z-index: 1;
 }
@@ -399,6 +400,10 @@ body.vscode-high-contrast-light .project-header.is-collab-project {
 }
 .project-header.is-collab-project:not(.active-project) .pixel-prism-fx {
   opacity: 0.58;
+  transition: opacity 160ms ease;
+}
+.project-header.is-collab-project:not(.active-project):hover .pixel-prism-fx {
+  opacity: 0.82;
 }
 
 /* 当前聚焦会话所属的项目行：与右侧 Side Chat 同步高亮（单模型跟随蓝/绿/紫，多模型协同绽放彩色像素棱镜环） */

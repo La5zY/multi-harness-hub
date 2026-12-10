@@ -7083,6 +7083,21 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.ok(wvJs.includes("PIXEL_PRISM_PALETTES"), "webview.js must define 4-colorway embossed pixel-prism palettes");
     assert.ok(wvJs.includes("pixel-prism-canvas"), "webview.js must mount canvas.pixel-prism-canvas on active session & collab project rows");
     assert.ok(wvJs.includes("is-collab-project"), "webview.js must mark multi-agent Projects (>=2 harnesses) with is-collab-project");
+    // v2.0.5: batched device-pixel engine, overlay reuse across re-renders, and hover-action layout guard
+    assert.ok(wvJs.includes("PRISM_ALPHA_LEVELS"), "Pixel engine must quantize alpha into a cached color LUT");
+    assert.ok(wvJs.includes("function fillPrismBucket"), "Pixel engine must batch same-color pixels into a single fill");
+    assert.ok(wvJs.includes('"s:" + key') && wvJs.includes('"p:" + proj.id'), "Prism overlays must be reused per session/project to avoid blank-frame flicker");
+    assert.ok(wvJs.includes("paintVisiblePrisms(now, true)"), "New canvases must be painted synchronously right after each list render");
+    assert.ok(wvJs.includes("vscode-reduce-motion"), "Pixel engine must honor VS Code workbench.reduceMotion");
+    assert.ok(
+      wvCss.includes(".project-header > *:not(.session-ultra-fx):not(.proj-actions)"),
+      "Project-row child stacking rule must exclude .proj-actions so hover buttons stay absolutely positioned"
+    );
+    assert.equal(
+      wvCss.includes(".project-header > *:not(.session-ultra-fx) {"),
+      false,
+      "Legacy child stacking rule would override .proj-actions { position: absolute }"
+    );
     for (const key of ["antigravity", "codex", "claude", "collab"]) {
       assert.ok(wvJs.includes(`${key}:`), `PIXEL_PRISM_PALETTES must include ${key} colorway`);
     }

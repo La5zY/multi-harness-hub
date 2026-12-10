@@ -2,6 +2,16 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.5] - 2026-12-10
+
+### Fixed
+- **Project Row Hover Actions Layout Regression**: A v2.0.4 stacking rule (`.project-header > *`) outranked `.proj-actions { position: absolute }`, pushing every project's hover `+` / `⋯` buttons into the text flow. The rule now excludes `.proj-actions`, restoring the zero-reflow floating actions.
+- **Blank-Frame Flicker on List Refresh**: Active session and collaborative project prism canvases are now reused across sidebar re-renders and painted synchronously on first mount, so background state pushes never flash an empty card.
+
+### Changed
+- **Faster, Crisper Pixel-Prism Engine**: Rewrote the embossed pixel renderer to snap every tile to whole device pixels, cache per-canvas grid geometry, quantize colors into a pre-built lookup table, and batch same-color pixels into a single fill (about 0.2–0.6 ms per frame for all visible prisms). The loop drops to ~12 fps when the window is unfocused, stops when hidden, and honors both `prefers-reduced-motion` and VS Code's `workbench.reduceMotion`.
+- **Calmer, More Legible Relief**: Pixels now concentrate in a flowing perimeter band with a faint interior shimmer, keeping model icons, titles, metadata, status dots, and count badges fully legible in both Liquid Glass themes. README showcase plates were regenerated to match.
+
 ## [2.0.4] - 2026-12-10
 
 ### Added

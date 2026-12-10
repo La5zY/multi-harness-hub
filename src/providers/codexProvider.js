@@ -29,9 +29,9 @@ const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTree
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
   try {
-    return require("../../package.json").version || "2.0.4";
+    return require("../../package.json").version || "2.0.5";
   } catch {
-    return "2.0.4";
+    return "2.0.5";
   }
 })();
 
