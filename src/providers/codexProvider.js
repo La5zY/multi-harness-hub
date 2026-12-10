@@ -724,7 +724,7 @@ class CodexProvider extends BaseProvider {
   }
 
   // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
-  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
+  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false, nativeSessionOnly = false } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
@@ -744,9 +744,11 @@ class CodexProvider extends BaseProvider {
       // 先通过官方 `vscode://openai.chatgpt/local/<id>` 路由投递目标会话（内部自动聚焦并导航到目标线程），再确保右侧辅助栏可见，杜绝先渲染旧会话再跳到目标会话的闪烁
       const query = refresh ? `?ts=${Date.now()}` : "";
       const uri = vscodeApi.Uri.parse(
-        `vscode://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
+        `${vscodeApi.env.uriScheme || "vscode"}://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
       );
-      await vscodeApi.env.openExternal(uri);
+      const route = nativeSessionOnly && vscodeApi.env.asExternalUri ? await vscodeApi.env.asExternalUri(uri) : uri;
+      const opened = await vscodeApi.env.openExternal(route);
+      if (nativeSessionOnly && opened === false) return false;
       await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }

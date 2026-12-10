@@ -511,6 +511,7 @@ function activate(context) {
 
   viewProvider.setActionHandlers({
     onAskSideQuestion: handleQuickSideQuestion,
+    captureVisibleReader: key => sessionGroups.captureVisibleReader(key),
     onEnsureStandaloneWorkspace: (pendingAction = null) =>
       ensureStandaloneWorkspaceMounted({ force: true, pendingAction }),
   });
@@ -573,13 +574,7 @@ function activate(context) {
     vscode, registry, getConfig: readHubConfig,
     selectTarget: key => viewProvider.selectHubRow(key),
     refresh: () => refreshAllViews(true),
-    continueTarget: async session => {
-      viewProvider.notifySessionSelectedFromSearch(session.harness, session.id);
-      await viewProvider.runWithSessionLaunchLock(session.harness, session.id,
-        () => launchHarness(session.harness, {
-          mode: "extension", sessionId: session.id, projectPath: session.projectPath || "",
-        }));
-    },
+    continueTarget: session => viewProvider.openNativeSession(session.harness, session.id, session.projectPath),
   });
 
   let tabIdleTimer = null;
@@ -1140,6 +1135,7 @@ function activate(context) {
           .launch(pendingAct.harness, vscode, bridge, {
             mode: "extension",
             sessionId: pendingAct.sessionId || null,
+            nativeSessionOnly: Boolean(pendingAct.nativeSessionOnly),
             isNew: pendingAct.type === "newSession",
             projectPath: pendingAct.projectPath || "",
             modelLabel: pendingAct.modelLabel || "",

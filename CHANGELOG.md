@@ -2,6 +2,11 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.20] - 2026-12-10
+
+- Clicking a grouped conversation resumes the target native chat directly from Agent Sessions, Nexus or search. Choose **View Merged History** in the conversation menu to open the read-only timeline.
+- Completing a history merge keeps you in the current view.
+
 ## [2.0.19] - 2026-12-10
 
 - Click a conversation to select it in the Hub. Each running session has its own activity light. Background updates and native focus probes preserve the last clicked row. The turn rail and chat controls track the conversation open in Side Chat.

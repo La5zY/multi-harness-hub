@@ -624,7 +624,7 @@ class ClaudeProvider extends BaseProvider {
   }
 
   // 在 VS Code 右侧边栏打开 Claude Code 面板，并按需定位到指定历史会话或新建空白对话
-  async launchInExtension(vscodeApi, { sessionId, isNew } = {}) {
+  async launchInExtension(vscodeApi, { sessionId, isNew, nativeSessionOnly = false } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     await this._ensureSidebarLocation(vscodeApi);
     // 封装针对当前 VS Code 实例的安全命令调用简写
@@ -649,6 +649,7 @@ class ClaudeProvider extends BaseProvider {
         undefined,
         { programmatic: "honor-preferred-location" }
       );
+      if (!ok && nativeSessionOnly) return false;
       if (ok) await exec("claudeVSCodeSidebarSecondary.focus");
       else await focusClaudeSidebar();
       return true;

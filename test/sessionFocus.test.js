@@ -4,11 +4,14 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 const { resolveFocusedSession } = require("../src/core/sessionMonitor");
+const warnings = [];
+const vscodeMock = { window: { showWarningMessage: msg => warnings.push(msg) },
+  workspace: { getConfiguration: () => ({ get: (_, value) => value }) } };
 const load = Module._load;
 let SessionsViewProvider, SideChatTurnRailProvider;
 try {
   Module._load = function (name, ...args) {
-    if (name === "vscode") return { workspace: { getConfiguration: () => ({ get: (_, value) => value }) } };
+    if (name === "vscode") return vscodeMock;
     return load.call(this, name, ...args);
   };
   ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
@@ -73,23 +76,53 @@ test("native focus drives rail while explicit Hub selection survives native swit
   check("b", "");
 });
 
-test("stale ordinary row acknowledges the click before its merged history command finishes", async () => {
-  const view = new SessionsViewProvider("", { resolveDefaultHarness: () => "codex" }, {});
-  let finish;
-  const waiting = new Promise(resolve => { finish = resolve; });
-  view.openGroupedHistory = async (h, id, acknowledge) => {
-    assert.deepEqual([h, id], ["codex", "a"]);
-    acknowledge();
-    await waiting;
-    return true;
-  };
+test("sidebar, search and Nexus open the precise native representative; reader closes only after successful navigation", async t => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-native-click-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  require("../src/core/sessionGroups").mergeSessionGroups("codex:target", ["claude:source"], baseHome);
+  let present = true, succeeds = true, finish, closed = 0;
+  const target = { id: "target", harness: "codex", projectPath: "/target" };
+  const provider = { detectCapabilities: () => ({ hasExtension: true }),
+    findHistoryThread: id => present && id === target.id ? target : null };
+  const launches = [];
+  const registry = { _baseHome: baseHome, resolveDefaultHarness: () => "codex", get: () => provider,
+    launch: async (h, _v, _b, opts) => {
+      launches.push({ h, ...opts });
+      await new Promise(resolve => { finish = resolve; });
+      return { ok: succeeds };
+    }, getLabel: h => h };
+  const view = new SessionsViewProvider("", registry, {});
+  t.after(() => view.dispose());
   const acknowledgements = [];
   view.pushState = () => acknowledgements.push(view._clickSequence);
-  const action = view._handleMessage({ type: "openSession", harness: "codex", sessionId: "a", clickSequence: 7 });
+  view.scheduleRefresh = () => {};
+  view.setActionHandlers({ captureVisibleReader: k => k === "codex:target" ? () => closed++ : null });
+  const open = view._handleMessage({ type: "openSession", harness: "claude", sessionId: "source", projectPath: "/wrong", clickSequence: 7 });
   assert.deepEqual(acknowledgements, [7]);
+  assert.equal(view.getManualSelection().sessionKey, "codex:target");
+  assert.equal(view.getOpenSessionState("codex").launchLocked, true);
+  assert.deepEqual([launches[0].h, launches[0].sessionId, launches[0].projectPath, launches[0].mode, launches[0].nativeSessionOnly],
+    ["codex", "target", "/target", "extension", true]);
+  assert.equal(closed, 0);
   finish();
-  await action;
-  assert.deepEqual(acknowledgements, [7]);
+  await open;
+  assert.equal(closed, 1);
+  succeeds = false;
+  const other = view.openNativeSession("codex", "target");
+  finish();
+  await other;
+  assert.equal(closed, 1);
+  present = false;
+  await view.openNativeSession("claude", "source");
+  assert.match(warnings.at(-1), /target conversation is unavailable/);
+  assert.equal(launches.length, 2);
+  const ungrouped = view.openNativeSession("claude", "ordinary", "/ordinary");
+  assert.equal(launches.at(-1).nativeSessionOnly, false);
+  assert.equal(launches.at(-1).mode, "auto");
+  finish();
+  await ungrouped;
 });
 
 test("sidebar payload keeps two running lights independent from a clicked idle session and native Home", t => {

@@ -106,14 +106,26 @@ async function checkMergedHistoryMenu(page, send) {
   const row = page.locator(".session-item").filter({ hasText: grouped.title });
   await row.click();
   const posted = await page.evaluate(() => window.sent.filter(m => m.sessionId === "group-target"));
-  assert.deepEqual(posted.map(m => m.type), ["viewMergedHistory"]);
+  assert.deepEqual(posted.map(m => m.type), ["openSession"]);
+  assert.equal(posted[0].harness, "claude");
   await send({ type: "state", projects: [], sessions: [grouped], standaloneSessions: [grouped],
     manualSelection: { sessionKey: "claude:group-target" }, clickSequence: posted[0].clickSequence });
   assert.equal(await page.locator(".session-item.active .session-title").textContent(), grouped.title);
+  for (const key of ["Enter", "Space"]) {
+    await row.focus();
+    await row.press(key);
+    const request = await page.evaluate(() => window.sent.at(-1));
+    assert.equal(request.type, "openSession");
+    assert.equal(request.sessionId, grouped.id);
+    assert.equal(request.harness, grouped.harness);
+  }
   await row.click({ button: "right" });
   const menu = page.locator(".ctx-menu");
   await menu.getByText("Merge Histories…", { exact: true }).waitFor();
-  await menu.getByText("View Merged History", { exact: true }).waitFor();
+  await menu.getByText("View Merged History", { exact: true }).click();
+  const historyRequest = await page.evaluate(() => window.sent.at(-1));
+  assert.deepEqual(historyRequest, { type: "viewMergedHistory", harness: "claude", sessionId: "group-target" });
+  await row.click({ button: "right" });
   await menu.getByText("Dissolve History Group", { exact: true }).click();
   assert.equal(await page.evaluate(() => window.sent.at(-1).type), "dissolveHistoryGroup");
   await page.mouse.move(0, 0);

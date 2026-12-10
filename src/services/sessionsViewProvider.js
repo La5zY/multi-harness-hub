@@ -119,7 +119,8 @@ class SessionsViewProvider {
   }
 
   // 注册外部交互回调（如临时 `/side` 旁路提问处理器与无文件夹独立对话工作区兜底挂载器）
-  setActionHandlers({ onAskSideQuestion = null, onEnsureStandaloneWorkspace = null } = {}) {
+  setActionHandlers({ onAskSideQuestion = null, onEnsureStandaloneWorkspace = null, captureVisibleReader = null } = {}) {
+    if (captureVisibleReader) this._captureVisibleReader = captureVisibleReader;
     if (typeof onAskSideQuestion === "function") this._onAskSideQuestion = onAskSideQuestion;
     if (typeof onEnsureStandaloneWorkspace === "function") {
       this._onEnsureStandaloneWorkspace = onEnsureStandaloneWorkspace;
@@ -347,15 +348,8 @@ class SessionsViewProvider {
     this._onHubSelectionChanged = callback;
   }
 
-  async openGroupedHistory(harness, id, onGrouped) {
-    const key = harness + ":" + id;
-    const group = readGroupsForNavigation(this._registry._baseHome)
-      .find(g => g.targetKey === key || g.sourceKeys.includes(key));
-    if (!group) return false;
-    this.selectHubRow(group.targetKey);
-    onGrouped?.();
-    await vscode.commands.executeCommand("harnessHub.viewMergedHistory", group.targetKey, { userGesture: false });
-    return true;
+  openNativeSession(harness, sessionId, projectPath = "") {
+    return this._handleMessage({ type: "openSession", harness, sessionId, projectPath, forceScroll: true });
   }
 
   // 一键提取指定文件/对话/项目的真实 Git Diff，并发送给当前右侧活跃 AI 模型做交叉 Code Review（复用专属“AI 代码审查”会话）
@@ -852,15 +846,34 @@ class SessionsViewProvider {
       case "newSession":
       case "openSession":
       case "openInTerminal": {
-        const targetHarness = msg.harness || "antigravity";
+        let targetHarness = msg.harness || "antigravity";
         const isExternalLaunch = msg.type === "openInTerminal";
+        let nativeSessionOnly = false;
+        let closeReader = null;
         if (msg.clickSequence) this._clickSequence = msg.clickSequence;
-        if (msg.type === "openSession" && msg.sessionId) this.selectHubRow(targetHarness + ":" + msg.sessionId);
+        if (msg.type === "openSession") {
+          if (!msg.sessionId) break;
+          const key = targetHarness + ":" + msg.sessionId;
+          const group = readGroupsForNavigation(this._registry._baseHome)
+            .find(g => g.targetKey === key || g.sourceKeys.includes(key));
+          this.selectHubRow(group?.targetKey || key);
+          if (group) {
+            const colon = group.targetKey.indexOf(":");
+            targetHarness = group.targetKey.slice(0, colon);
+            const sessionId = group.targetKey.slice(colon + 1);
+            const provider = this._registry.get(targetHarness);
+            const target = provider?.findHistoryThread?.(sessionId);
+            if (!target && (targetHarness === "codex" || !provider?.hasSessionOnDisk?.(sessionId))) {
+              this.pushState(false, true);
+              await vscode.window.showWarningMessage("The target conversation is unavailable: " + group.targetKey);
+              break;
+            }
+            msg = { ...msg, harness: targetHarness, sessionId, projectPath: target?.projectPath || (key === group.targetKey ? msg.projectPath : "") || "" };
+            nativeSessionOnly = true;
+            closeReader = this._captureVisibleReader?.(group.targetKey);
+          }
+        }
         if (msg.type === "newSession") this.selectHubRow();
-        if (msg.type === "openSession" && await this.openGroupedHistory(targetHarness, msg.sessionId, () => {
-          this._clickSequence = msg.clickSequence || 0;
-          this.pushState(false, true);
-        })) break;
         if (
           !isExternalLaunch &&
           typeof this._onEnsureStandaloneWorkspace === "function" &&
@@ -874,6 +887,7 @@ class SessionsViewProvider {
               sessionId: msg.sessionId || "",
               projectPath: msg.projectPath || "",
               modelLabel: msg.modelLabel || "",
+              nativeSessionOnly,
             })
           ) {
             break;
@@ -902,7 +916,11 @@ class SessionsViewProvider {
             this._pendingLeftSelectedKey = sKey;
             this._pendingLeftSelectedUntil = now + 4200;
             this._rememberFocus(targetHarness, sKey, now);
-            this.scheduleRefresh(0);
+            if (msg.forceScroll) this._view?.webview.postMessage({
+              type: "selectSession", userSelected: true, harness: targetHarness, sessionId: msg.sessionId,
+              forceScroll: true, clickSequence: this._clickSequence || 0,
+            });
+            this.pushState(false, true);
             if (this._seenStore) {
               Promise.resolve(this._seenStore.markSeen(sKey, now)).catch(() => {});
             }
@@ -918,34 +936,28 @@ class SessionsViewProvider {
         const mode =
           msg.type === "openInTerminal"
             ? "terminal"
-            : msg.type === "switchHarness" && hasExt
+            : nativeSessionOnly || (msg.type === "switchHarness" && hasExt)
               ? "extension"
               : cfg.launchMode;
         const launchToken = !isExternalLaunch ? (this._launchReqSeq = (this._launchReqSeq || 0) + 1) : 0;
         const trackLaunchLock = Boolean(!isExternalLaunch && msg.sessionId);
         // 执行底层扩展或终端的会话唤醒与打开动作
-        const doLaunch = () =>
-          this._registry.launch(targetHarness, vscode, this._bridge, {
-            mode,
-            sessionId: msg.sessionId || null,
-            isNew: msg.type === "newSession",
-            projectPath: msg.projectPath || "",
-            modelLabel: msg.modelLabel || "",
-          });
+        const launchOptions = {
+          mode, sessionId: msg.sessionId || null, isNew: msg.type === "newSession",
+          projectPath: msg.projectPath || "", modelLabel: msg.modelLabel || "", nativeSessionOnly,
+        };
+        const doLaunch = () => this._registry.launch(targetHarness, vscode, this._bridge, launchOptions);
+        if (!isExternalLaunch) this._latestNativeLaunch = trackLaunchLock ? doLaunch : null;
         const res = trackLaunchLock
           ? await this.runWithSessionLaunchLock(targetHarness, msg.sessionId, doLaunch)
           : await doLaunch();
-        if (!isExternalLaunch && launchToken !== this._launchReqSeq && this._pendingLeftSelectedKey) {
-          // 期间已有更新的一次会话点击生效：立即补发最新选中的目标会话，杜绝较慢的旧请求反超右侧面板
-          const [latestH, ...latestSidParts] = String(this._pendingLeftSelectedKey).split(":");
-          const latestSid = latestSidParts.join(":");
-          if (latestH && latestSid) {
-            this._registry
-              .launch(latestH, vscode, this._bridge, { mode: "extension", sessionId: latestSid })
-              .catch(() => {});
+        if (!isExternalLaunch && launchToken !== this._launchReqSeq) {
+          if (this._latestNativeLaunch && this._pendingLeftSelectedKey) {
+            this._latestNativeLaunch().catch(() => {});
           }
           break;
         }
+        if (res.ok) closeReader?.();
         if (!res.ok) {
           if (msg.type === "newSession" && !msg.projectPath) {
             this.clearPendingStandaloneLaunch(targetHarness);
