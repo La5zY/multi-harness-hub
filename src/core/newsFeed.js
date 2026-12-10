@@ -397,7 +397,7 @@ function parseFeedXml(xml, source) {
     const title = stripHtmlToText(extractTag(block, "title"), 150);
     if (!title) continue;
 
-    let url = "";
+    let url;
     if (isAtom) {
       const altLink =
         block.match(/<link[^>]+rel=["']alternate["'][^>]+href=["']([^"']+)["']/i) ||
@@ -1025,5 +1025,4 @@ module.exports = {
   rankAndCurateItems,
   fetchArticleExcerpt,
   fetchTextWithTimeout,
-  _isPrivateIpAddress,
 };

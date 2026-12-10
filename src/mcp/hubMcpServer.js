@@ -927,8 +927,9 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     case "hub_room_share_artifact": {
       const artifacts = args.artifactId
-        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME })].filter(Boolean)
+        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME, strictProject: true })].filter(Boolean)
         : listStudioArtifacts({ projectPath, projectName, baseHome: BASE_HOME });
+      if (args.artifactId && !artifacts.length) return { ok: false, error: "Artifact not found in the active project" };
       const board = getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME });
       const memPaths = resolveProjectMemoryPaths(projectPath, projectName, BASE_HOME);
       const sharedMemoryMd = fs.existsSync(memPaths.memoryFile)

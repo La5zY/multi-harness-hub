@@ -19,7 +19,8 @@ const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { escapeHtml: _escapeHtml, isPidAlive: isProcessAlive } = require("../core/types");
+const { escapeHtml: _escapeHtml } = require("../core/types");
+const { isPidAlive: isProcessAlive } = require("../core/process");
 
 const DEFAULT_HOME = os.homedir();
 
@@ -79,7 +80,7 @@ function _readJsonSafe(fp, fallback) {
 
 // 以 `0600` 私有权限跨进程原子替换写入包含房间邀请令牌的 JSON 状态文件，绝不产生半截损坏文件
 function _writeJsonSafe(fp, obj) {
-  const { withFileLockSync, atomicWriteTextSync } = require("../core/types");
+  const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
   fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
   withFileLockSync(fp, () => {
     atomicWriteTextSync(fp, JSON.stringify(obj, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false });
@@ -143,7 +144,7 @@ function readActiveRoomConfig(baseHome = DEFAULT_HOME, projectPath = "") {
 
 // 按项目路径隔离保存或清空（传 `null`）当前活跃的协同房间连接配置，避免多窗口串房间投递
 function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
-  const { withFileLockSync, atomicWriteTextSync } = require("../core/types");
+  const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
   const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
   fs.mkdirSync(path.dirname(activeRoomFile), { recursive: true, mode: 0o700 });
   const key = projectPath ? path.resolve(String(projectPath)) : cfg?.projectPath ? path.resolve(String(cfg.projectPath)) : "";

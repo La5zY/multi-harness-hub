@@ -2,7 +2,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { atomicWriteTextSync, normalizePath } = require("./types");
+const { normalizePath } = require("./types");
+const { atomicWriteTextSync } = require("./fileStore");
 
 // 仅识别专属路径或带原始 Hub 文件头的同名样式，避免覆盖其他 Vibrancy 导入项。
 function isHubManagedGlass(rawPath, glassDest, srcGlass) {

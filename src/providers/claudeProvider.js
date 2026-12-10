@@ -24,14 +24,12 @@ const {
   isNoiseFilePath,
   createProject,
   createSession,
-  isPidAlive,
   toIdAllowSet,
   removePathWithTrash,
   isSafeSessionId,
   isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
 } = require("../core/types");
+const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/cache");
 const { findBinary, shellQuote } = require("../core/process");
 const { querySqliteRows } = require("../core/sqlite");

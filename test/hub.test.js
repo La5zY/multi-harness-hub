@@ -7313,8 +7313,9 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
 
     assert.equal(svp.getOpenSessionState().launchLocked, true);
     assert.equal(svp.getActiveHarnessState().harness, "claude");
-    // Attempt stale syncHighlightSession from old Antigravity Turn Rail while launch is locked -> must be ignored!
-    svp.syncHighlightSession("antigravity", "agy-old");
+    // A late native observation from another rail must not displace the pending Claude navigation.
+    svp.observeSideChatFocus("antigravity", [{ harness: "antigravity", id: "agy-old" }],
+      { sessionId: "agy-old", focusedAt: Date.now() });
     assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
     assert.equal(
       posted.some((m) => m.type === "selectSession" && m.sessionId === "agy-old"),
@@ -7677,7 +7678,8 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
   );
 
   // 3. Path/Session ID guards, POSIX root preservation, TOML quoted-header dedup & extra-field preservation
-  const { isSafeSessionId, isStrictSubpath, normalizePath, atomicMutateJsonSync } = require("../src/core/types");
+  const { isSafeSessionId, isStrictSubpath, normalizePath } = require("../src/core/types");
+  const { atomicMutateJsonSync } = require("../src/core/fileStore");
   assert.equal(isSafeSessionId("."), false);
   assert.equal(isSafeSessionId(".."), false);
   assert.equal(isSafeSessionId("../etc"), false);
@@ -7952,7 +7954,7 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
 
 // 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
 test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
-  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "sessionFocus", "sessionGroups", "sessionGroupController", "nativePublicHistory", "mergedSessionHistory", "codexActivity"];
+  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "sessionFocus", "sessionGroups", "sessionGroupController", "nativePublicHistory", "mergedSessionHistory", "codexActivity", "studioOwnership", "windowSessionStores"];
   const paths = files.map((name) => path.join(__dirname, name + ".test.js"));
   require("node:child_process").execFileSync(process.execPath, ["--test", ...paths], { stdio: "inherit" });
 });

@@ -8,12 +8,13 @@ const warnings = [];
 const vscodeMock = { window: { showWarningMessage: msg => warnings.push(msg) },
   workspace: { getConfiguration: () => ({ get: (_, value) => value }) } };
 const load = Module._load;
-let SessionsViewProvider, SideChatTurnRailProvider;
+let SessionsViewProvider, SideChatTurnRailProvider, WelcomePanelController;
 try {
   Module._load = function (name, ...args) {
     if (name === "vscode") return vscodeMock;
     return load.call(this, name, ...args);
   };
+  ({ WelcomePanelController } = require("../src/services/welcomePanel"));
   ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
   ({ SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider"));
 } finally {
@@ -37,7 +38,8 @@ test("native focus drives rail while explicit Hub selection survives native swit
     return view;
   }
   const view = windowWith(store);
-  view.notifySessionSelectedFromSearch("codex", "a");
+  view.selectHubRow("codex:a");
+  view.observeSideChatFocus("codex", sessions, { sessionId: "a", focusedAt: Date.now() });
   const clickedAt = view.getOpenSessionState().selectedAt;
   view._pendingLeftSelectedUntil = 0;
   const rail = new SideChatTurnRailProvider({ harnessId: "codex", getViewProvider: () => view });
@@ -246,4 +248,43 @@ test("standalone mounting resumes only in the initiating window after its destin
   assert.equal((await a.consume(folder)).sessionId, "A");
   assert.equal((await b.consume(folder)).sessionId, "B");
   assert.equal(await a.consume(folder), null);
+});
+
+test("a delayed Nexus Deep Read acknowledgement keeps the newer native focus and manual selection", async t => {
+  const registry = { getLabel: () => "Codex", resolveDefaultHarness: () => "codex" };
+  const view = new SessionsViewProvider("", registry, {});
+  t.after(() => view.dispose());
+  view.pushState = () => {};
+  view.scheduleRefresh = () => {};
+  let acknowledge;
+  const saved = [];
+  const coordinator = {
+    isBusy: () => false,
+    enqueue: () => new Promise(resolve => { acknowledge = resolve; }),
+    saveSessionId: (harness, id) => saved.push([harness, id]),
+  };
+  const welcome = new WelcomePanelController("", registry, {}, () => "codex", null, coordinator, () => view);
+  welcome.pushNexusState = () => {};
+  const messages = [];
+  welcome._panel = { webview: { postMessage: msg => messages.push(msg) } };
+  const originalStatus = vscodeMock.window.setStatusBarMessage;
+  const notices = [];
+  vscodeMock.window.setStatusBarMessage = text => notices.push(text);
+  t.after(() => { vscodeMock.window.setStatusBarMessage = originalStatus; });
+  const reading = welcome._handleMessage({ type: "askAiRead", title: "Paper", itemId: "article" });
+  view.selectHubRow("codex:newer");
+  view.observeSideChatFocus("codex", [{ harness: "codex", id: "newer" }],
+    { sessionId: "newer", focusedAt: Date.now() });
+  acknowledge({ ok: true, sessionId: "deep-read", via: "terminal" });
+  await reading;
+  assert.deepEqual(saved, [["codex", "deep-read"]]);
+  assert.equal(messages.at(-1).ok, true);
+  assert.equal(view.getOpenSessionState("codex").openSessionKey, "codex:newer");
+  assert.equal(view.getManualSelection().sessionKey, "codex:newer");
+  const copy = welcome._handleMessage({ type: "askAiRead", title: "Paper", itemId: "second" });
+  acknowledge({ ok: true, sessionId: "unsubmitted", via: "clipboard-fallback" });
+  await copy;
+  assert.equal(messages.at(-1).copied, true);
+  assert.match(notices.at(-1), /Paste it into Codex/);
+  assert.deepEqual(saved, [["codex", "deep-read"]]);
 });

@@ -81,3 +81,51 @@ test("native lookup checks exact ID, original file, duplicate buckets, and symli
   assert.equal(locate(ag,home),"");
   assert.equal(locate({...ag,id:"../outside"},home),"");
 });
+
+test("turn rail and monitor follow public Codex channels and both Antigravity transcript roots", t => {
+  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
+  const { buildLiveSessionOrchestration } = require("../src/core/sessionMonitor");
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-record-visibility-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const write = (file, records) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join("\n"));
+  };
+  const conversation = { harness: "codex", id: "visible-test", filePath: path.join(baseHome, "rollout.jsonl") };
+  const message = (role, content, extra) => ({ type: "response_item", payload: { type: "message", role, content, ...extra } });
+  write(conversation.filePath, [
+    message("user", "Question"), message("assistant", [{ type: "output_text", text: "Visible answer" }]),
+    message("assistant", [{ type: "output_text", text: "Excluded" }], { channel: "analysis" }),
+    { type: "event_msg", payload: { type: "agent_message", phase: "summary", message: "Excluded" } },
+  ]);
+  const outline = extractSessionTurnOutline(conversation, { baseHome });
+  assert.equal(outline.turns[0].response, "Visible answer");
+  const monitor = buildLiveSessionOrchestration({ session: conversation, baseHome });
+  assert.deepEqual(monitor.timeline.filter(item => item.kind === "agent_reply").map(item => item.text), ["Visible answer"]);
+  const session = { harness: "antigravity", id: "cli-visible-test" };
+  write(path.join(baseHome, ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>Question</USER_REQUEST>" },
+    { type: "PLANNER_RESPONSE", source: "MODEL", content: "CLI reply" },
+  ]);
+  assert.equal(extractSessionTurnOutline(session, { baseHome }).turns[0].response, "CLI reply");
+  assert.ok(buildLiveSessionOrchestration({ session, baseHome }).timeline.some(item => item.text === "CLI reply"));
+});
+
+test("Codex monitor selects children by their structured native parent ID before limiting results", t => {
+  const { buildLiveSessionOrchestration } = require("../src/core/sessionMonitor");
+  const { DatabaseSync } = require("node:sqlite");
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-subagent-family-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const dir = path.join(baseHome, ".codex");
+  fs.mkdirSync(dir);
+  const db = new DatabaseSync(path.join(dir, "state_5.sqlite"));
+  try {
+    db.exec("CREATE TABLE threads(id TEXT,name TEXT,title TEXT,first_user_message TEXT,source TEXT,rollout_path TEXT,created_at INTEGER,updated_at_ms INTEGER,updated_at INTEGER,archived INTEGER)");
+    const add = db.prepare("INSERT INTO threads(id,source,updated_at_ms,archived) VALUES (?,?,?,0)");
+    for (let i = 0; i < 9; i++) add.run("unrelated-" + i, JSON.stringify({ tag: "parent" }), i);
+    add.run("ordinary", "vscode", 9);
+    add.run("child", JSON.stringify({ subagent: { thread_spawn: { parent_thread_id: "parent", agent_role: "reviewer" } } }), 10);
+  } finally { db.close(); }
+  const monitor = buildLiveSessionOrchestration({ session: { harness: "codex", id: "parent" }, baseHome });
+  assert.deepEqual(monitor.subagents.map(s => s.id), ["sub:cx:child"]);
+});

@@ -40,7 +40,8 @@ const {
 } = require("../src/core/htmlPreviewServer");
 const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepper");
 
-const { atomicWriteTextSync, normalizePath } = require("../src/core/types");
+const { normalizePath } = require("../src/core/types");
+const { atomicWriteTextSync } = require("../src/core/fileStore");
 
 const { isHubManagedGlass, syncGlassImports, buildGlassBundle } = require("../src/core/glassImports");
 
@@ -501,7 +502,7 @@ async function main() {
             dirty = true;
           }
           if (dirty) {
-            fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+            atomicWriteTextSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n");
           }
 
           // 同步从 Electron `out/main.js` 的 Vibrancy 内联样式中剥离 `glass.css`，恢复原生右侧栏顶部切换头
@@ -522,9 +523,7 @@ async function main() {
                     mainRaw.slice(0, mStart + marker.length) +
                     JSON.stringify(pluginObj) +
                     mainRaw.slice(mEnd);
-                  const tmpMain = `${permCheck.mainJsPath}.mhh-tmp.${process.pid}`;
-                  fs.writeFileSync(tmpMain, nextMain, "utf8");
-                  fs.renameSync(tmpMain, permCheck.mainJsPath);
+                  atomicWriteTextSync(permCheck.mainJsPath, nextMain);
                   log("OK", `Cleaned Multi-Harness Hub CSS bundle from ${path.basename(permCheck.mainJsPath)}`);
                 }
               }
@@ -853,7 +852,7 @@ async function main() {
         }
       }
 
-      fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+      atomicWriteTextSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n");
       log("OK", `Updated ${ide.name} settings (launchMode="${opts.mode}")`);
       if (newlyPatchedTurnRailCss) {
         log("Notice", `Updated Hub CSS was written to Electron main.js — click VS Code's [Restart] button (or Cmd+Q & reopen once) to activate.`);

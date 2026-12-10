@@ -9,6 +9,19 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, execFile } = require("node:child_process");
 
+// 判断给定操作系统 PID 是否仍在运行（使用信号 0 零副作用探测）
+// Zero-side-effect OS process liveness probe via signal 0
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
 // 检查给定路径是否为本机存在且具备可执行权限的普通文件
 function isExecutableFile(p) {
   if (!p) return false;
@@ -238,6 +251,7 @@ function shellQuote(arg) {
 }
 
 module.exports = {
+  isPidAlive,
   findBinary,
   execFileAsync,
   callStdioJsonRpc,

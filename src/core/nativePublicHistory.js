@@ -45,6 +45,30 @@ function resolvePublicHistoryPath(session, baseHome = HOME) {
   return "";
 }
 
+// 从多模态/分段消息数组（text / input_text / output_text）中提取纯文本内容
+function extractTextFromContentBlocks(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const blk of content) {
+    if (!blk) continue;
+    if (typeof blk === "string") {
+      parts.push(blk);
+    } else if (
+      (blk.type === "text" || blk.type === "input_text" || blk.type === "output_text") &&
+      typeof blk.text === "string"
+    ) {
+      parts.push(blk.text);
+    }
+  }
+  return parts.join("\n");
+}
+
+// Codex uses both channel and phase across rollout and SQLite history formats.
+function isPrivateCodexItem(item) {
+  return ["analysis", "summary"].includes(item?.channel) || ["analysis", "summary"].includes(item?.phase);
+}
+
 // 原生附件仅显示名字或媒体类型，避免将二进制内容交给 Webview。
 function publicAttachment(item) {
   const kind = item?.mime_type || item?.source?.media_type || item?.type || "file";
@@ -65,4 +89,4 @@ function publicToolInput(value) {
   }, 2) || "";
 }
 
-module.exports = { resolvePublicHistoryPath, publicAttachment, publicToolInput };
+module.exports = { extractTextFromContentBlocks, isPrivateCodexItem, resolvePublicHistoryPath, publicAttachment, publicToolInput };

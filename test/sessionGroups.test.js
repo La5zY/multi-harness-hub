@@ -82,7 +82,7 @@ test("sidebar collapses both scopes, follows native source focus and keeps genui
 
 test("native file lock retries Windows sharing errors and keeps permanent error details", t => {
   const home = temporaryHome(t);
-  const { withFileLockSync } = require("../src/core/types");
+  const { withFileLockSync } = require("../src/core/fileStore");
   const file = resolveSessionGroupsPath(home);
   const lock = file + ".mhh.lock";
   const open = fs.openSync, unlink = fs.unlinkSync;
@@ -103,4 +103,20 @@ test("native file lock retries Windows sharing errors and keeps permanent error 
   fs.openSync.mock.mockImplementation(() => { throw Object.assign(Error("disk error"), { code: "EIO" }); });
   assert.throws(() => withFileLockSync(file, () => { calls++; }), { code: "EIO" });
   assert.equal(calls, 1);
+});
+
+test("atomic writes clean owned temporary files on write and rename failures", t => {
+  const { atomicWriteTextSync } = require("../src/core/fileStore");
+  const root = temporaryHome(t);
+  const file = path.join(root, "original.json");
+  fs.writeFileSync(file, "before");
+  for (const method of ["writeFileSync", "renameSync"]) {
+    const failure = Object.assign(new Error("simulated disk failure"), { code: "EIO" });
+    const stub = t.mock.method(fs, method, () => { throw failure; });
+    try {
+      assert.throws(() => atomicWriteTextSync(file, "after"), error => error === failure);
+    } finally { stub.mock.restore(); }
+    assert.deepEqual(fs.readdirSync(root), ["original.json"]);
+    assert.equal(fs.readFileSync(file, "utf8"), "before");
+  }
 });

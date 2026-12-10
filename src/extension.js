@@ -4,7 +4,7 @@
 "use strict";
 
 const { syncGlassImports, isHubManagedGlass, wrapGlassStyle } = require("./core/glassImports");
-const { atomicWriteTextSync } = require("./core/types");
+const { atomicWriteTextSync } = require("./core/fileStore");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
@@ -14,6 +14,7 @@ const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require(
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
+const { makeSessionStore, makeSeenSessionStore } = require("./core/windowSessionStores");
 const { SessionsViewProvider } = require("./services/sessionsViewProvider");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
 const { WelcomePanelController } = require("./services/welcomePanel");
@@ -177,78 +178,6 @@ function createReloadPromptWatcher(context, bridge) {
           w.close();
         } catch {}
       }
-    },
-  };
-}
-
-// 持久化每家模型专属长驻会话（如「AI 情报精读」和「AI 代码审查」）的会话 ID：
-// 同时维护进程内同步内存镜像 `memMap`，避免连续点击时因 `globalState.update` 异步落盘延迟而读到空 ID 误开新对话框
-// Persist dedicated long-lived session IDs per harness with a synchronous in-memory mirror to prevent back-to-back race conditions
-function makeSessionStore(globalState, storageKey) {
-  const initial = globalState.get(storageKey, {});
-  const memMap = initial && typeof initial === "object" ? { ...initial } : {};
-  return {
-    get: (harnessId) => {
-      if (memMap[harnessId]) return String(memMap[harnessId]);
-      const map = globalState.get(storageKey, {});
-      return map && typeof map === "object" ? String(map[harnessId] || "") : "";
-    },
-    set: async (harnessId, sessionId) => {
-      const clean = String(sessionId || "").trim();
-      memMap[harnessId] = clean;
-      const prev = globalState.get(storageKey, {});
-      const next = { ...(prev && typeof prev === "object" ? prev : {}), [harnessId]: clean };
-      await globalState.update(storageKey, next);
-    },
-  };
-}
-
-// 维护每条会话的“最后已读时间戳”（自动裁剪保留最近 400 条），用于准确计算左侧栏未读圆点提醒
-function makeSeenSessionStore(globalState) {
-  const KEY = "harnessHub.seenSessions";
-  const INIT_KEY = "harnessHub.seenSessionsInitialized";
-  const rawInitial = globalState.get(KEY, {});
-  let memMap = rawInitial && typeof rawInitial === "object" ? { ...rawInitial } : {};
-  let initialized = Boolean(globalState.get(INIT_KEY, false));
-
-  // 按时间戳保留最近活跃的前 N 条记录，防止全局持久化字典无限膨胀
-  const capEntries = (obj, max = 400) => {
-    const entries = Object.entries(obj);
-    return entries.length > max
-      ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, max))
-      : obj;
-  };
-
-  return {
-    get: (sessionKey) => Number(memMap[sessionKey] || 0),
-    seedIfUninitialized: (sessions) => {
-      if (initialized) return;
-      initialized = true;
-      const seeded = {};
-      const now = Date.now();
-      for (const s of sessions || []) {
-        if (s?.harness && s?.id) {
-          seeded[`${s.harness}:${s.id}`] = Math.max(now, Number(s.updatedAt) || 0);
-        }
-      }
-      memMap = capEntries(seeded);
-      Promise.resolve(globalState.update(KEY, memMap)).catch(() => {});
-      Promise.resolve(globalState.update(INIT_KEY, true)).catch(() => {});
-    },
-    markSeen: async (sessionKey, ts = Date.now()) => {
-      memMap = capEntries({ ...memMap, [sessionKey]: ts });
-      await globalState.update(KEY, memMap);
-    },
-    markManySeen: async (sessions) => {
-      const next = { ...memMap };
-      const now = Date.now();
-      for (const s of sessions || []) {
-        if (s?.harness && s?.id) {
-          next[`${s.harness}:${s.id}`] = Math.max(now, Number(s.updatedAt) || 0);
-        }
-      }
-      memMap = capEntries(next);
-      await globalState.update(KEY, memMap);
     },
   };
 }
@@ -511,13 +440,12 @@ function activate(context) {
     });
 
   viewProvider.setActionHandlers({
-    onAskSideQuestion: handleQuickSideQuestion,
     captureVisibleReader: key => sessionGroups.captureVisibleReader(key),
     onEnsureStandaloneWorkspace: (pendingAction = null) =>
       ensureStandaloneWorkspaceMounted({ force: true, pendingAction }),
   });
 
-  viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
+  viewProvider.setOnSessionFocusChanged(harness => {
     bridge.invalidateTurnCursor(harness);
     refreshTurnRails(false);
   });

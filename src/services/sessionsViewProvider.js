@@ -93,7 +93,6 @@ class SessionsViewProvider {
     this._globalStorageDbPath = "";
     this._pollTickCount = 0;
     this._onSessionFocusChanged = null;
-    this._onAskSideQuestion = null;
     this._onInternalFileDragState = null;
     this._pendingStandaloneLaunchByHarness = new Map();
     this._clientExpandedDirs = new Set();
@@ -130,9 +129,8 @@ class SessionsViewProvider {
   }
 
   // 注册外部交互回调（如临时 `/side` 旁路提问处理器与无文件夹独立对话工作区兜底挂载器）
-  setActionHandlers({ onAskSideQuestion = null, onEnsureStandaloneWorkspace = null, captureVisibleReader = null } = {}) {
+  setActionHandlers({ onEnsureStandaloneWorkspace = null, captureVisibleReader = null } = {}) {
     if (captureVisibleReader) this._captureVisibleReader = captureVisibleReader;
-    if (typeof onAskSideQuestion === "function") this._onAskSideQuestion = onAskSideQuestion;
     if (typeof onEnsureStandaloneWorkspace === "function") {
       this._onEnsureStandaloneWorkspace = onEnsureStandaloneWorkspace;
     }
@@ -408,7 +406,7 @@ class SessionsViewProvider {
     promptLines.push(``, diffRes.diffText);
     const prompt = promptLines.join("\n");
 
-    let res = { ok: false, error: `Failed to send to ${harnessName}` };
+    let res;
     try {
       res = await this._reviewCoord.enqueue(targetHarness, () =>
         vscode.window.withProgress(
@@ -769,12 +767,6 @@ class SessionsViewProvider {
         this._startVisibilityPolling();
         break;
 
-      case "refresh":
-        invalidateGitCache();
-        this._registry.invalidateAll();
-        this.pushState(false, true);
-        break;
-
       case "openWelcome":
         await vscode.commands.executeCommand("harnessHub.openWelcome");
         break;
@@ -790,18 +782,6 @@ class SessionsViewProvider {
           onCleanOrphans: () => this.cleanOrphanedRecordsInteractive(),
         });
         this.pushState(false, true);
-        break;
-      }
-
-      case "createWorktree": {
-        const res = await this._bridge.promptAndCreateWorktree(this._registry, {
-          repoRoot: msg.repoRoot || "",
-          defaultHarness: msg.harness || "",
-        });
-        if (res?.ok) {
-          invalidateGitCache();
-          this.pushState(false, true);
-        }
         break;
       }
 
@@ -835,14 +815,6 @@ class SessionsViewProvider {
           projectPath: msg.projectPath || "",
           projectName: msg.projectName || "",
         });
-        break;
-
-      case "cleanOrphans":
-        await this.cleanOrphanedRecordsInteractive();
-        break;
-
-      case "openTurnDirectory":
-        await vscode.commands.executeCommand("harnessHub.openTurnDirectory");
         break;
 
       case "markAllRead":
@@ -1491,12 +1463,6 @@ class SessionsViewProvider {
         break;
       }
 
-      case "askSideQuestion":
-        if (this._onAskSideQuestion) {
-          await this._onAskSideQuestion(msg);
-        }
-        break;
-
       case "attachToSideChat": {
         const targetHarness =
           msg.targetHarness ||
@@ -2019,26 +1985,6 @@ class SessionsViewProvider {
     };
   }
 
-  // 保留旧调用方的原生会话切换入口。
-  syncHighlightSession(harness, sessionId, { notifyFocusChanged = false } = {}) {
-    if (!harness || !sessionId) return;
-    const sKey = `${harness}:${sessionId}`;
-    if (this._isSessionLaunchLocked()) {
-      if (this._pendingLeftSelectedKey && sKey === this._pendingLeftSelectedKey) {
-        this._pendingLeftSelectedKey = "";
-        this._pendingLeftSelectedUntil = 0;
-      } else {
-        return;
-      }
-    }
-    if (this._currentOpenSessionKey === sKey) return;
-    this._currentOpenSessionKey = sKey;
-    this._rememberFocus(harness, sKey, Date.now());
-    if (notifyFocusChanged && this._onSessionFocusChanged) {
-      this._onSessionFocusChanged(harness, sessionId);
-    }
-  }
-
   // 返回当前活跃模型 ID 与最近一次手动切换模型的时间戳（切换历史会话锁定期间优先固定为目标会话所属模型）
   getActiveHarnessState() {
     let harness = this._activeHarness || "antigravity";
@@ -2056,35 +2002,6 @@ class SessionsViewProvider {
     this._activeHarness = harnessId;
     this._lastSwitchAt = Date.now();
     this.pushState(false, false);
-  }
-
-  // 当通过全局搜索（`⌥⌘P`）、中央看板或精读流打开某条会话时，同步左栏选中高亮与已读状态
-  notifySessionSelectedFromSearch(harness, sessionId, { selectRow = true } = {}) {
-    if (!harness || !sessionId) return;
-    const now = Date.now();
-    if (selectRow) this.selectHubRow(harness + ":" + sessionId);
-    this._activeHarness = harness;
-    this._lastSwitchAt = now;
-    const sKey = `${harness}:${sessionId}`;
-    this._currentOpenSessionKey = sKey;
-    this._pendingLeftSelectedKey = sKey;
-    this._pendingLeftSelectedUntil = now + 2600;
-    this._rememberFocus(harness, sKey, now);
-    if (this._seenStore) {
-      Promise.resolve(this._seenStore.markSeen(sKey, Date.now())).catch(() => {});
-    }
-    if (selectRow) this._view?.webview.postMessage({
-      type: "selectSession",
-      userSelected: true,
-      clickSequence: this._clickSequence || 0,
-      harness,
-      sessionId,
-      forceScroll: true,
-    });
-    if (this._onSessionFocusChanged) {
-      this._onSessionFocusChanged(harness, sessionId);
-    }
-    this.pushState(false, true);
   }
 
   // 限流刷新：连续流式输出时最多延迟 160ms 就强制刷新一次，避免高频写入期间界面一直不更新
@@ -2210,7 +2127,6 @@ class SessionsViewProvider {
       counts: data.counts,
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
-      activeSessionKey,
       manualSelection: { ...this._manualSelection, sessionKey: activeSessionKey },
       clickSequence: this._clickSequence || 0,
       capabilities,
@@ -2233,7 +2149,6 @@ class SessionsViewProvider {
       projectCounts: data.projectCounts,
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
-      activeSessionKey,
       manualSelection: { ...this._manualSelection, sessionKey: activeSessionKey },
       clickSequence: this._clickSequence || 0,
       revealLabel,

@@ -508,8 +508,7 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
 .project-header.active-project[data-proj-accent="claude"] .proj-badge {
   color: #b794f4;
 }
-.project-header.active-project.is-collab-project .chevron,
-.project-header.active-project.is-collab-project .proj-badge {
+.project-header.active-project.is-collab-project .chevron {
   color: rgb(var(--c1));
 }
 body.vscode-light .project-header.active-project .chevron,
@@ -552,19 +551,6 @@ body.vscode-high-contrast-light .project-header.active-project .proj-name {
 .project-header.active-project[data-proj-accent="claude"] .proj-count {
   background: rgba(139, 92, 246, 0.18);
   color: #ddd6fe;
-}
-/* 协同项目的计数徽标与右侧多模型小图标：保持清晰透光胶囊衬底与微投影，在深色渐变右端依然一眼可辨 */
-.project-header.active-project.is-collab-project .proj-count {
-  color: #f8fafc;
-  font-weight: 650;
-  background: rgba(15, 20, 32, 0.72);
-}
-body.vscode-light .project-header.active-project.is-collab-project .proj-count,
-body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-count {
-  color: #0f172a;
-  font-weight: 650;
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 /* 协同项目右侧多模型参与小图标：保留 100% 官方原厂原色，搭配微透磨砂胶囊底座以在右端高饱和像素喷口上 100% 锐利可辨 */
 .project-header.is-collab-project .proj-harnesses {

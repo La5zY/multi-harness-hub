@@ -8,6 +8,9 @@
 "use strict";
 
 const fs = require("node:fs");
+const { antigravityReplyText } = require("./antigravityPublicHistory");
+const { isClaudeServiceRecord } = require("./claudePublicHistory");
+const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
 const path = require("node:path");
 const {
   HOME,
@@ -295,8 +298,9 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
             cb.onSubagentCall?.(role, ts);
           }
         }
-        if (typeof obj.content === "string" && obj.content.trim()) {
-          const reply = cleanAssistantSummary(obj.content, 380);
+        const text = antigravityReplyText(obj);
+        if (text) {
+          const reply = cleanAssistantSummary(text, 380);
           if (reply) cb.onReply?.(reply, ts);
         }
       }
@@ -304,6 +308,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       const ts = parseTimestampMs(obj.timestamp);
       if (ts) cb.onTime?.(ts);
       const p = obj.payload || {};
+      if (isPrivateCodexItem(p)) continue;
       const evType = p.type || obj.type || "";
       if (evType === "thread_settings_applied" && p.thread_settings?.model) {
         cb.onModel?.(String(p.thread_settings.model));
@@ -316,11 +321,11 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
           if (cs) cb.onReply?.(cs, ts);
         }
       } else if (obj.type === "response_item" && p.type === "message" && p.role === "user") {
-        const txt = (p.content || []).map((c) => c?.text || "").join("\n");
+        const txt = extractTextFromContentBlocks(p.content);
         const prompt = cleanUserPrompt(txt);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "response_item" && p.type === "message" && p.role === "assistant") {
-        const txt = (p.content || []).map((c) => c?.text || "").join("\n");
+        const txt = extractTextFromContentBlocks(p.content);
         const sum = cleanAssistantSummary(txt, 380);
         if (sum) {
           if (p.phase === "commentary") cb.onFocus?.(sum, ts);
@@ -344,6 +349,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
         }
       }
     } else if (harness === "claude") {
+      if (isClaudeServiceRecord(obj)) continue;
       const ts = parseTimestampMs(obj.timestamp);
       if (ts) cb.onTime?.(ts);
       if (obj?.message?.model) cb.onModel?.(String(obj.message.model));
@@ -508,20 +514,15 @@ function _loadRealSubagentsForSession(session, baseHome = HOME) {
         cxDb,
         `SELECT id, name, title, first_user_message, source, rollout_path, created_at, COALESCE(updated_at_ms, updated_at * 1000) AS sort_ms
          FROM threads
-         WHERE archived = 0 AND source LIKE '%${safeId}%'
+         WHERE archived = 0 AND CASE WHEN json_valid(source)
+           THEN json_extract(source, '$.subagent.thread_spawn.parent_thread_id') END = ?
          ORDER BY sort_ms ASC
-         LIMIT 8`
+         LIMIT 8`, [session.id]
       );
       for (const r of rows) {
-        let nickname = "";
-        let role = "Subagent";
-        try {
-          const src = JSON.parse(r.source || "{}");
-          const ts = src?.subagent?.thread_spawn;
-          if (ts?.parent_thread_id && ts.parent_thread_id !== session.id) continue;
-          nickname = ts?.agent_nickname || "";
-          role = ts?.agent_role || (ts?.agent_path ? ts.agent_path.replace(/^\/root\//, "") : "Subagent");
-        } catch {}
+        const spawn = JSON.parse(r.source).subagent.thread_spawn;
+        const nickname = spawn.agent_nickname || "";
+        const role = spawn.agent_role || (spawn.agent_path ? spawn.agent_path.replace(/^\/root\//, "") : "Subagent");
         const parsed = _parseSubagentTranscript({
           harness: "codex",
           logPath: r.rollout_path || "",
@@ -647,19 +648,7 @@ function buildLiveSessionOrchestration({
 } = {}) {
   if (!session || !session.id) return null;
 
-  let logPath = session.filePath || "";
-  if (session.harness === "antigravity") {
-    logPath = path.join(
-      baseHome,
-      ".gemini",
-      "antigravity",
-      "brain",
-      session.id,
-      ".system_generated",
-      "logs",
-      "transcript.jsonl"
-    );
-  }
+  const logPath = session.harness === "antigravity" ? resolvePublicHistoryPath(session, baseHome) : session.filePath || "";
 
   const isRealProj = _isRealProjectSession(session);
   const subagents = _loadRealSubagentsForSession(session, baseHome);
@@ -1663,7 +1652,7 @@ function buildVisualDashboardSnapshot({
   if (activeProjPath && fs.existsSync(activeProjPath) && !isBroadUserDirectory(activeProjPath)) {
     // 在当前聚焦项目内做轻量浅层扫描，补充 README、网页原型与核心入口文件候选
     const scanDirShallow = (dir, depth) => {
-      let entries = [];
+      let entries;
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch {

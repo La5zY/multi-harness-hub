@@ -415,3 +415,76 @@ test("project and attachment mutations preserve unreadable or malformed ledgers"
     assert.doesNotThrow(store.mutate);
   }
 });
+
+test("renaming projects, tracking moves and appending handoffs preserve damaged ledgers", t => {
+  const home = fixture(t);
+  const memory = require("../src/core/projectMemory");
+  const files = require("../src/core/fileTreeSync");
+  const project = path.join(home, "project");
+  fs.mkdirSync(project);
+  const name = { projectPath: project, newName: "Original", baseHome: home };
+  const source = path.join(project, "report-before.md");
+  const destination = path.join(project, "report.md");
+  fs.writeFileSync(destination, "example");
+  const event = () => memory.recordProjectCoordinationEvent(project, { note: "handoff" }, { baseHome: home });
+  const stores = [
+    [memory.resolveProjectAliasStorePath(home), () => memory.writeProjectAlias(name), "[]"],
+    [files.resolvePathRemapStorePath(home), () => files.recordPathRemap(source, destination, home), '{"remaps":null}'],
+    [memory.resolveProjectMemoryPaths(project, "", home).ledgerFile, event, "{}"],
+  ];
+  for (const [file, update, wrongShape] of stores) {
+    update();
+    const original = fs.readFileSync(file);
+    for (const broken of ['{"truncated":', wrongShape]) {
+      fs.writeFileSync(file, broken);
+      assert.throws(update, /Cannot update/);
+      assert.equal(fs.readFileSync(file, "utf8"), broken);
+    }
+    fs.writeFileSync(file, original);
+    assert.doesNotThrow(update);
+  }
+});
+
+test("independent processes retain each project handoff and the most recent twenty events", async t => {
+  const home = fixture(t);
+  const project = path.join(home, "project");
+  fs.mkdirSync(project);
+  const memory = require("../src/core/projectMemory");
+  const program = `
+    const [mod, project, home, number] = process.argv.slice(1);
+    const { recordProjectCoordinationEvent } = require(mod);
+    for (let i = 0; i < 3; i++)
+      recordProjectCoordinationEvent(project, { note: number + "-" + i }, { baseHome: home });
+  `;
+  const run = require("node:util").promisify(require("node:child_process").execFile);
+  const workers = Array.from({ length: 6 }, (_, i) => run(process.execPath, [
+    "-e", program, require.resolve("../src/core/projectMemory"), project, home, String(i),
+  ]));
+  const outcomes = await Promise.allSettled(workers);
+  for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
+  const notes = memory.readProjectCoordinationLedger(project, "", home).map(e => e.note);
+  assert.equal(new Set(notes).size, 18);
+  for (let i = 0; i < 4; i++) memory.recordProjectCoordinationEvent(project, { note: "next-" + i }, { baseHome: home });
+  const limited = memory.readProjectCoordinationLedger(project, "", home);
+  assert.equal(limited.length, 20);
+  assert.deepEqual(limited.slice(0, 4).map(e => e.note), ["next-3","next-2","next-1","next-0"]);
+});
+
+test("worktree discovery can read Git metadata without overwriting a damaged placement map", t => {
+  const home = fixture(t);
+  const git = require("../src/core/git");
+  const run = require("node:child_process").execFileSync;
+  const main = path.join(home, "main");
+  const linked = path.join(home, "linked");
+  fs.mkdirSync(main);
+  const options = { stdio: "ignore" };
+  run("git", ["init", "-q", main], options);
+  run("git", ["-C", main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--allow-empty", "-m", "fixture"], options);
+  run("git", ["-C", main, "worktree", "add", "--detach", linked], options);
+  const file = git.resolveWorktreePlacementsPath(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{incomplete");
+  assert.equal(fs.realpathSync(git.resolveMainGitRepoRoot(linked, home)), fs.realpathSync(main));
+  assert.equal(fs.readFileSync(file, "utf8"), "{incomplete");
+});

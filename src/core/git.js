@@ -9,7 +9,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
-const { HOME, normalizePath, projectNameFromPath } = require("./types");
+const { HOME, normalizePath } = require("./types");
+const { withFileLockSync, atomicWriteTextSync, readJsonStore } = require("./fileStore");
 const { statToken } = require("./cache");
 const {
   applyPathRemaps,
@@ -91,14 +92,9 @@ function readWorktreePlacements(baseHome = HOME) {
   if (cachedPlacements.filePath === fp && cachedPlacements.sig === sig) {
     return cachedPlacements.map;
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    const map = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    cachedPlacements = { filePath: fp, sig, map };
-    return map;
-  } catch {
-    return {};
-  }
+  const map = readJsonStore(fp, {});
+  cachedPlacements = { filePath: fp, sig, map };
+  return map;
 }
 
 // 记录某个隔离 Worktree 目录归属于哪个主 Git 仓库，便于后续 Worktree 被清理后仍能找回主项目
@@ -124,10 +120,8 @@ function recordWorktreePlacement(worktreePath, mainRepoRoot, meta = {}, baseHome
   }
 
   const fp = resolveWorktreePlacementsPath(baseHome);
-  const { withFileLockSync, atomicWriteTextSync } = require("./types");
   withFileLockSync(fp, () => {
-    cachedPlacements = { filePath: "", sig: "", map: {} };
-    const latestExisting = readWorktreePlacements(baseHome);
+    const latestExisting = readJsonStore(fp, {}, { forUpdate: true });
     const latestPrev = latestExisting[wtNorm];
     const next = {
       ...latestExisting,
@@ -417,7 +411,7 @@ function getRepoGitSnapshot(repoRoot, { force = false } = {}) {
   const gitBin = resolveGitBinary();
   if (!gitBin) return cached ? cached.value : null;
 
-  let statusRaw = "";
+  let statusRaw;
   try {
     statusRaw = execFileSync(
       gitBin,
@@ -1024,7 +1018,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
   // 浅层展开未追踪的新增文件夹，提取其中的具体新增文件供变更雷达展示
   const collectUntrackedDirFiles = (dirPath, depth = 0) => {
     if (depth > 2 || dirtyEntries.length >= 24 || isExcludedChild(dirPath)) return;
-    let ents = [];
+    let ents;
     try {
       ents = fs.readdirSync(dirPath, { withFileTypes: true });
     } catch {

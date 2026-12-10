@@ -2,6 +2,12 @@
 
 const { publicAttachment, publicToolInput } = require("./nativePublicHistory");
 
+// Native transcripts use content; older exports use response or text.
+function antigravityReplyText(record) {
+  if (record?.type !== "PLANNER_RESPONSE" || (record.source && record.source !== "MODEL")) return "";
+  return [record.response, record.content, record.text].find(value => typeof value === "string" && value.length) || "";
+}
+
 // Antigravity 可能在导出记录时截断字段。保留这个事实，不用摘要补写原文。
 function normalizeAntigravityPublicRecord(record, printable = publicToolInput) {
   if (!record || record.source === "SYSTEM") return null;
@@ -17,8 +23,8 @@ function normalizeAntigravityPublicRecord(record, printable = publicToolInput) {
     if (Array.isArray(record.media)) pieces.push(...record.media.map(publicAttachment));
   } else if (record.type === "PLANNER_RESPONSE" && (!record.source || record.source === "MODEL")) {
     label = "Assistant";
-    const text = record.response ?? record.content ?? record.text;
-    if (typeof text === "string" && text) pieces.push(text);
+    const text = antigravityReplyText(record);
+    if (text) pieces.push(text);
     for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
       if (typeof call?.name !== "string") continue;
       const callLabel = "Tool call · " + call.name;
@@ -40,4 +46,4 @@ function normalizeAntigravityPublicRecord(record, printable = publicToolInput) {
   return { label, body: pieces.join("\n\n"), timestamp: typeof record.created_at === "string" ? record.created_at : "" };
 }
 
-module.exports = { normalizeAntigravityPublicRecord };
+module.exports = { antigravityReplyText, normalizeAntigravityPublicRecord };

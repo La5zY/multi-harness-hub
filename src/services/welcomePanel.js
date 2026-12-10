@@ -516,7 +516,7 @@ class WelcomePanelController {
           queued: isQueued,
         });
 
-        let res = { ok: false, error: `Failed to send to ${harnessName}` };
+        let res;
         try {
           res = await this._deepReadCoord.enqueue(targetHarness, () => {
             if (isQueued) {
@@ -597,14 +597,12 @@ class WelcomePanelController {
             );
           });
 
-          if (res?.ok) {
+          if (res?.ok && res.via === "clipboard-fallback") {
+            vscode.window.setStatusBarMessage(`Deep Read prompt copied. Paste it into ${harnessName} to send.`, 4500);
+          } else if (res?.ok) {
             const activeId = res.sessionId || this._deepReadCoord.resolveSessionId(this._registry, targetHarness);
             if (activeId) {
               this._deepReadCoord.saveSessionId(targetHarness, activeId);
-              const vp = this._getViewProvider && this._getViewProvider();
-              if (vp && typeof vp.notifySessionSelectedFromSearch === "function") {
-                vp.notifySessionSelectedFromSearch(targetHarness, activeId, { selectRow: false });
-              }
             }
             if (this._onSessionsChanged) this._onSessionsChanged();
             this.pushNexusState(true);
@@ -614,7 +612,7 @@ class WelcomePanelController {
             );
           } else {
             vscode.window.showWarningMessage(
-              res?.error || `Failed to send to ${harnessName} (prompt copied to clipboard)`
+              res?.error || `Failed to send to ${harnessName}`
             );
           }
         } catch (err) {
@@ -625,6 +623,7 @@ class WelcomePanelController {
             type: "aiReadResult",
             itemId,
             ok: Boolean(res?.ok),
+            copied: res?.via === "clipboard-fallback",
             harnessName,
           });
         }

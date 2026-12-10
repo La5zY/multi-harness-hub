@@ -2168,7 +2168,8 @@
         const isMatch = msg.itemId ? b.dataset.itemId === msg.itemId : b.dataset.pending === "1";
         if (isMatch) {
           delete b.dataset.pending;
-          setAiBtnLabel(b, msg.ok ? `Sent · ${msg.harnessName || "AI"}` : "Failed");
+          const resultLabel = msg.ok ? `Sent · ${msg.harnessName || "AI"}` : "Failed";
+          setAiBtnLabel(b, msg.copied ? "Prompt copied" : resultLabel);
           setTimeout(() => {
             if (b.isConnected && !state.pendingReads.has(b.dataset.itemId)) {
               setAiBtnLabel(b, "Deep Read");

@@ -2,6 +2,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const { isPrivateCodexItem } = require("../core/nativePublicHistory");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
@@ -70,7 +71,7 @@ function content(parts) {
 // 从 Codex 原始事件中提取允许展示的字段，并标记可能重复的镜像消息。
 function publicEntry(record) {
   const p = record?.payload;
-  if (!p || ["analysis", "summary"].includes(p.channel) || ["analysis", "summary"].includes(p.phase)) return null;
+  if (!p || isPrivateCodexItem(p)) return null;
   let label, body, mirror, refs = [];
   if (record.type === "event_msg" && ["user_message", "agent_message"].includes(p.type)) {
     label = p.type === "user_message" ? "User" : "Assistant";

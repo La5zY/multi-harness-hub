@@ -8,7 +8,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
-const { StringDecoder } = require("node:string_decoder");
 
 const HOME = os.homedir();
 
@@ -70,115 +69,6 @@ function isStrictSubpath(rootDir, targetPath) {
   const t = path.resolve(String(targetPath));
   const rel = path.relative(isCI ? r.toLowerCase() : r, isCI ? t.toLowerCase() : t);
   return Boolean(rel && rel !== "." && !rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-const _inProcessHeldLocks = new Set();
-const lockWait = new Int32Array(new SharedArrayBuffer(4));
-const lockSharingErrors = new Set(["EPERM", "EACCES", "EBUSY"]);
-
-// Windows may temporarily refuse opens and deletes while another handle is closing.
-function releaseFileLock(lockPath, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      fs.unlinkSync(lockPath);
-      return;
-    } catch (error) {
-      if (error.code === "ENOENT") return;
-      if (!lockSharingErrors.has(error.code) || Date.now() >= deadline) throw error;
-      Atomics.wait(lockWait, 0, 0, 12);
-    }
-  }
-}
-
-// 在跨进程锁内写入；只有确认为失效的持有者或未完成初始化的旧锁才可回收。
-function withFileLockSync(targetPath, fn, { timeoutMs = 2500, staleMs = 15000 } = {}) {
-  const resolved = path.resolve(String(targetPath));
-  const lockPath = `${resolved}.mhh.lock`;
-  if (_inProcessHeldLocks.has(lockPath)) return fn();
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
-  const deadline = Date.now() + Math.max(100, timeoutMs);
-  let fd;
-  for (;;) {
-    try {
-      fd = fs.openSync(lockPath, "wx");
-      break;
-    } catch (error) {
-      if (error.code !== "EEXIST" && !lockSharingErrors.has(error.code)) throw error;
-      if (error.code === "EEXIST") {
-        try {
-          const st = fs.statSync(lockPath);
-          const holder = Number(fs.readFileSync(lockPath, "utf8").split(":")[0]);
-          if (holder > 1 ? holder !== process.pid && !isPidAlive(holder) : Date.now() - st.mtimeMs > staleMs) {
-            fs.unlinkSync(lockPath);
-          }
-        } catch { /* Lock may already be deleted or temporarily unavailable. */ }
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`Timed out acquiring file lock: ${lockPath} (${error.code})`, { cause: error });
-      }
-      Atomics.wait(lockWait, 0, 0, 12);
-    }
-  }
-
-  try {
-    try {
-      fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-    } finally {
-      fs.closeSync(fd);
-    }
-    _inProcessHeldLocks.add(lockPath);
-    return fn();
-  } finally {
-    _inProcessHeldLocks.delete(lockPath);
-    releaseFileLock(lockPath, Math.max(100, timeoutMs));
-  }
-}
-
-// 原子替换写入文本文件（若目标本身是软链接则自动穿透到真实目标文件写入，绝不破坏用户 dotfiles 软链）
-function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveExistingMode = true } = {}) {
-  let realTarget = path.resolve(String(filePath));
-  try {
-    if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
-      realTarget = fs.realpathSync(realTarget);
-    }
-  } catch {}
-  const dir = path.dirname(realTarget);
-  fs.mkdirSync(dir, { recursive: true });
-  let mode = defaultMode;
-  try {
-    if (preserveExistingMode && fs.existsSync(realTarget)) {
-      const st = fs.statSync(realTarget);
-      if (st.mode) mode = st.mode & 0o777;
-    }
-  } catch {}
-  const tmpPath = path.join(
-    dir,
-    `.${path.basename(realTarget)}.mhh-tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`
-  );
-  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode, flag: "wx" });
-  try {
-    if (process.platform !== "win32") fs.chmodSync(tmpPath, mode);
-  } catch {}
-  fs.renameSync(tmpPath, realTarget);
-}
-
-// 跨进程加锁执行 JSON 账本的「读取 -> 合并修改 -> 原子替换落盘」完整事务，杜绝多窗口并发覆盖
-function atomicMutateJsonSync(filePath, fallbackValue, mutatorFn) {
-  return withFileLockSync(filePath, () => {
-    let current = fallbackValue;
-    if (fs.existsSync(filePath)) {
-      try {
-        const raw = fs.readFileSync(filePath, "utf8").trim();
-        if (raw) current = JSON.parse(raw);
-      } catch {}
-    }
-    const next = mutatorFn(current);
-    if (next !== undefined) {
-      atomicWriteTextSync(filePath, JSON.stringify(next, null, 2) + "\n");
-    }
-    return next !== undefined ? next : current;
-  });
 }
 
 // 从文件夹绝对路径提取简洁的项目名称（取末尾目录名）
@@ -1031,34 +921,28 @@ function resolveDeepReadSessionId(sessions, savedId = "", title = DEEP_READ_SESS
 function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSION_TITLE) {
   const queues = new Map();
   const memIds = new Map();
-  // 读取指定模型当前缓存或已持久化的固定会话 ID
-  const getSaved = (harnessId) => {
-    if (memIds.has(harnessId)) return memIds.get(harnessId);
-    const persisted =
-      store && typeof store.get === "function" ? String(store.get(harnessId) || "").trim() : "";
-    if (persisted) memIds.set(harnessId, persisted);
-    return persisted;
+  const getSaved = harness => memIds.get(harness)?.id ?? String(store?.get?.(harness) || "").trim();
+
+  // Retain a local value only while an asynchronous write is pending, or when no store exists.
+  function persist(harness, id, write) {
+    const pending = { id };
+    memIds.set(harness, pending);
+    if (!write) return;
+    Promise.resolve(write()).catch(() => {}).finally(() => {
+      if (memIds.get(harness) === pending) memIds.delete(harness);
+    });
+  }
+
+  const saveSessionId = (harness, sessionId) => {
+    const id = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (id && id !== getSaved(harness)) persist(harness, id, store?.set && (() => store.set(harness, id)));
   };
-  // 同步更新内存缓存与持久化存储中的固定会话 ID
-  const saveSessionId = (harnessId, sessionId) => {
-    const clean = typeof sessionId === "string" ? sessionId.trim() : "";
-    if (!clean) return;
-    memIds.set(harnessId, clean);
-    if (store && typeof store.set === "function") {
-      Promise.resolve(store.set(harnessId, clean)).catch(() => {});
-    }
-  };
-  // 当某个固定会话被删除或归档时，按匹配 ID 清空对应模型的缓存记录
-  const clearIfMatch = (harnessId, sessionId) => {
-    const clean = typeof sessionId === "string" ? sessionId.trim() : "";
-    if (!clean) return;
-    const current = getSaved(harnessId);
-    if (current && current === clean) {
-      memIds.delete(harnessId);
-      if (store && typeof store.set === "function") {
-        Promise.resolve(store.set(harnessId, "")).catch(() => {});
-      }
-    }
+  const clearIfMatch = (harness, sessionId) => {
+    const id = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!id || getSaved(harness) !== id) return;
+    const clear = store?.clearIfMatch ? () => store.clearIfMatch(harness, id)
+      : store?.set && (() => store.set(harness, ""));
+    persist(harness, "", clear);
   };
   return {
     // 检查指定模型当前是否已有正在排队执行的持久会话任务
@@ -1066,11 +950,10 @@ function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSI
     // 将任务排入指定模型的串行队列，避免多篇精读或多次审查并发抢占同一对话框
     enqueue(harnessId, taskFn) {
       const prev = queues.get(harnessId) || Promise.resolve();
-      const run = prev.catch(() => {}).then(taskFn);
-      queues.set(harnessId, run);
-      run.finally(() => {
+      const run = prev.catch(() => {}).then(taskFn).finally(() => {
         if (queues.get(harnessId) === run) queues.delete(harnessId);
       });
+      queues.set(harnessId, run);
       return run;
     },
     saveSessionId,
@@ -1186,19 +1069,6 @@ function escapeHtml(raw) {
     .replace(/'/g, "&#39;");
 }
 
-// 判断给定操作系统 PID 是否仍在运行（使用信号 0 零副作用探测）
-// Zero-side-effect OS process liveness probe via signal 0
-function isPidAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isInteger(n) || n <= 1) return false;
-  try {
-    process.kill(n, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
 // 将可选的 ID 集合（Set 或 Array）归一化为 Set 或 null，供三端焦点探测共用
 // Normalize optional allow-list (`Set | Array | null`) into `Set | null`
 function toIdAllowSet(validIds) {
@@ -1262,13 +1132,8 @@ module.exports = {
   isPaperDocumentPath,
   summarizeTokenTelemetry,
   escapeHtml,
-  isPidAlive,
   toIdAllowSet,
   removePathWithTrash,
   isSafeSessionId,
   isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
-  atomicMutateJsonSync,
-  StringDecoder,
 };

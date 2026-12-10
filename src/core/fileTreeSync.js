@@ -25,9 +25,8 @@ const {
   buildSessionFileEntries,
   removePathWithTrash,
   isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
 } = require("./types");
+const { withFileLockSync, atomicWriteTextSync, readJsonStore, isJsonObject } = require("./fileStore");
 const { StatCache, statToken, readFileHeadTailUtf8 } = require("./cache");
 
 const summaryCache = new StatCache(1024);
@@ -128,36 +127,24 @@ function resolveSessionExtraFilesStorePath(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "session-extra-files.json");
 }
 
-// 原子替换产生的新节点可区分同一毫秒内长度相同的跨窗口更新。
-function remapStoreToken(file) {
-  try {
-    const stat = fs.statSync(file, { bigint: true });
-    return [stat.ino, stat.ctimeNs, stat.size].join(":");
-  } catch { return "0"; }
-}
-
 let cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
 
 // 带文件签名缓存读取全局路径改名/移动重映射表
-function readPathRemapStore(baseHome = HOME) {
+function readPathRemapStore(baseHome = HOME, { forUpdate = false } = {}) {
   const fp = resolvePathRemapStorePath(baseHome);
-  const sig = remapStoreToken(fp);
-  if (sig === "0") return { remaps: {} };
-  if (cachedRemapStore.filePath === fp && cachedRemapStore.sig === sig) {
+  const sig = statToken(fp);
+  if (!forUpdate && sig === "0") return { remaps: {} };
+  if (!forUpdate && cachedRemapStore.filePath === fp && cachedRemapStore.sig === sig) {
     return cachedRemapStore.data;
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    const remaps =
-      parsed && typeof parsed.remaps === "object" && !Array.isArray(parsed.remaps)
-        ? parsed.remaps
-        : {};
-    const data = { remaps };
-    cachedRemapStore = { filePath: fp, sig, data };
-    return data;
-  } catch {
-    return { remaps: {} };
-  }
+  const { remaps } = readJsonStore(fp, { remaps: {} }, {
+    forUpdate,
+    validate: value => isJsonObject(value) && (value.version === undefined || value.version === 1) &&
+      isJsonObject(value.remaps) && Object.values(value.remaps).every(entry => typeof entry?.to === "string" && entry.to),
+  });
+  const data = { remaps };
+  cachedRemapStore = { filePath: fp, sig, data };
+  return data;
 }
 
 // 将裁剪排序后的最新路径重映射规则跨进程原子落盘写回 `path-remaps.json`
@@ -170,7 +157,7 @@ function _writePathRemapStore(remaps, baseHome = HOME) {
   const cleanObj = Object.fromEntries(entries);
   const payload = JSON.stringify({ version: 1, remaps: cleanObj }, null, 2) + "\n";
   atomicWriteTextSync(fp, payload);
-  cachedRemapStore = { filePath: fp, sig: remapStoreToken(fp), data: { remaps: cleanObj } };
+  cachedRemapStore = { filePath: fp, sig: statToken(fp), data: { remaps: cleanObj } };
 }
 
 // 记录文件或文件夹重命名/移动映射，自动合并传递链（A->B 且 B->C => A->C）及子目录前缀级联
@@ -184,8 +171,7 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
   const fp = resolvePathRemapStorePath(baseHome);
   return withFileLockSync(fp, () => {
     if (expectedIdentity && readDirectoryIdentity(to) !== expectedIdentity) return false;
-    cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
-    const store = readPathRemapStore(baseHome);
+    const store = readPathRemapStore(baseHome, { forUpdate: true });
     const next = { ...store.remaps };
     const now = Date.now();
     const sep = path.sep;
@@ -388,24 +374,12 @@ function resolveTrackedFilePath(rawPath, { projectPath = "", baseHome = HOME } =
 // 读取会话手动附加或拖出脱离的文件映射总表
 function readSessionExtraFilesMap(baseHome = HOME, { forUpdate = false } = {}) {
   const fp = resolveSessionExtraFilesStorePath(baseHome);
-  try {
-    const data = JSON.parse(fs.readFileSync(fp, "utf8"));
-    const isMap = value => value !== null && typeof value === "object" && !Array.isArray(value);
-    if (!isMap(data)) throw Error("Invalid session attachment map");
-    if (forUpdate) {
-      const paths = value => Array.isArray(value) && value.every(item => typeof item === "string");
-      for (const [key, value] of Object.entries(data)) {
-        const valid = key === "__hidden" ? isMap(value) && Object.values(value).every(paths) : paths(value);
-        if (!valid) throw Error("Invalid saved paths for " + key);
-      }
-    }
-    return data;
-  } catch (error) {
-    if (forUpdate && (error.code !== "ENOENT" || fs.lstatSync(fp, { throwIfNoEntry: false }))) {
-      throw new Error("Cannot update session attachment map at " + fp + ": " + error.message, { cause: error });
-    }
-    return {};
-  }
+  const paths = value => Array.isArray(value) && value.every(item => typeof item === "string");
+  return readJsonStore(fp, {}, {
+    forUpdate,
+    validate: data => isJsonObject(data) && (!forUpdate || Object.entries(data).every(([key, value]) =>
+      key === "__hidden" ? isJsonObject(value) && Object.values(value).every(paths) : paths(value))),
+  });
 }
 
 // 在跨进程文件锁保护下完成会话附加/脱离文件映射总表的完整「读取 → 变更 → 原子落盘」，杜绝多窗口并发覆盖
@@ -425,7 +399,7 @@ function _collectFilesUnderDir(dirPath, maxCount = 64) {
   // 递归遍历刚重命名文件夹下的所有子路径，为历史会话补齐子文件映射
   const walk = (cur, depth) => {
     if (depth > 5 || out.length >= maxCount) return;
-    let ents = [];
+    let ents;
     try {
       ents = fs.readdirSync(cur, { withFileTypes: true });
     } catch {
@@ -903,7 +877,7 @@ function _scanConcreteDiskTree(rootNorm, maxItems = 220, maxDepth = 5) {
   // 按最大深度与条目上限递归采集工程目录下的真实磁盘子目录与文件
   const walk = (curDir, depth) => {
     if (depth > maxDepth || count >= maxItems) return;
-    let ents = [];
+    let ents;
     try {
       ents = fs.readdirSync(curDir, { withFileTypes: true });
     } catch {

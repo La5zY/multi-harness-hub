@@ -52,8 +52,9 @@ class StatCache {
 function statToken(targetPath) {
   if (!targetPath) return "0";
   try {
-    const st = fs.statSync(targetPath);
-    return `${Math.trunc(st.ctimeMs)}:${Math.trunc(st.mtimeMs)}:${st.size}`;
+    // 同一毫秒内可能原子替换两个等长文件；节点号和纳秒时间可以识别这类更新。
+    const st = fs.statSync(targetPath, { bigint: true });
+    return `${st.ino}:${st.ctimeNs}:${st.mtimeNs}:${st.size}`;
   } catch {
     return "0";
   }

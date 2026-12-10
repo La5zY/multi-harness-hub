@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
-const { HOME, normalizePath, projectNameFromPath, atomicWriteTextSync, withFileLockSync } = require("./types");
+const { HOME, normalizePath, projectNameFromPath } = require("./types");
+const { atomicWriteTextSync, withFileLockSync, readJsonStore, isJsonObject } = require("./fileStore");
 
 const mountedVolumeIds = new Map();
 // 通过文件节点与创建时间区分路径复用；macOS 外置卷用卷 UUID 跨重新挂载识别。
@@ -110,15 +111,19 @@ function resolveProjectAliasStorePath(baseHome = HOME) {
 }
 
 // 读取全局项目自定义显示名别名表 `project-aliases.json`
-function readProjectAliases(baseHome = HOME) {
+function readProjectAliases(baseHome = HOME, options) {
+  return readJsonStore(resolveProjectAliasStorePath(baseHome), {}, options);
+}
+
+// 重命名、移除和路径迁移通过同一事务更新别名。
+function mutateProjectAliases(baseHome, change) {
   const fp = resolveProjectAliasStorePath(baseHome);
-  if (!fs.existsSync(fp)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
+  return withFileLockSync(fp, () => {
+    const aliases = readProjectAliases(baseHome, { forUpdate: true });
+    if (!change(aliases)) return false;
+    atomicWriteTextSync(fp, JSON.stringify(aliases, null, 2) + "\n");
+    return true;
+  });
 }
 
 // 返回全局项目拓扑台账 `project-topology.json` 的存储路径
@@ -128,27 +133,14 @@ function resolveProjectTopologyStorePath(baseHome = HOME) {
 
 // 读取用户注册的独立项目、手动会话归属覆盖与已隐藏项目拓扑配置
 function readProjectTopology(baseHome = HOME, { forUpdate = false } = {}) {
-  const fp = resolveProjectTopologyStorePath(baseHome);
-  try {
-    const data = JSON.parse(fs.readFileSync(fp, "utf8"));
-    const isMap = value => value !== null && typeof value === "object" && !Array.isArray(value);
-    if (!isMap(data) || (data.version !== undefined && data.version !== 1) ||
-        (data.customProjects !== undefined && !isMap(data.customProjects)) ||
-        (data.sessionOverrides !== undefined && !isMap(data.sessionOverrides)) ||
-        (data.hiddenProjects !== undefined && !Array.isArray(data.hiddenProjects))) {
-      throw Error("Unsupported project topology format");
-    }
-    return {
-      customProjects: data.customProjects || {},
-      sessionOverrides: data.sessionOverrides || {},
-      hiddenProjects: data.hiddenProjects || [],
-    };
-  } catch (error) {
-    if (forUpdate && (error.code !== "ENOENT" || fs.lstatSync(fp, { throwIfNoEntry: false }))) {
-      throw new Error("Cannot update project topology at " + fp + ": " + error.message, { cause: error });
-    }
-    return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
-  }
+  const data = readJsonStore(resolveProjectTopologyStorePath(baseHome), {}, {
+    forUpdate,
+    validate: value => isJsonObject(value) && (value.version === undefined || value.version === 1) &&
+      (value.customProjects === undefined || isJsonObject(value.customProjects)) &&
+      (value.sessionOverrides === undefined || isJsonObject(value.sessionOverrides)) &&
+      (value.hiddenProjects === undefined || Array.isArray(value.hiddenProjects)),
+  });
+  return { customProjects: data.customProjects || {}, sessionOverrides: data.sessionOverrides || {}, hiddenProjects: data.hiddenProjects || [] };
 }
 
 // 将最新项目拓扑台账持久化写入磁盘（供 `_mutateProjectTopology` 在文件锁内或兼容直写时调用）
@@ -278,8 +270,7 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
     }
   }
   const file = resolveProjectAliasStorePath(baseHome);
-  if (fs.existsSync(file)) withFileLockSync(file, () => {
-    const aliases = readProjectAliases(baseHome);
+  if (fs.existsSync(file)) mutateProjectAliases(baseHome, aliases => {
     let dirty = false;
     for (const [key, entry] of Object.entries(aliases)) {
       const prefix = ["path:", "id:proj:path:", "raw:hub:hub:", "raw:hub:ws:"].find(p => key.startsWith(p));
@@ -293,12 +284,12 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
       delete aliases[key];
       dirty = true;
     }
-    if (dirty) atomicWriteTextSync(file, JSON.stringify(aliases, null, 2) + "\n");
+    return dirty;
   });
   return Boolean(changed);
 }
 
 module.exports = {
-  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, resolveProjectAliasStorePath,
+  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 };

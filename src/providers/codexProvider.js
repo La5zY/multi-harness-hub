@@ -24,9 +24,8 @@ const {
   toIdAllowSet,
   isSafeSessionId,
   isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
 } = require("../core/types");
+const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/cache");
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
@@ -2057,7 +2056,7 @@ class CodexProvider extends BaseProvider {
       return null;
     }
 
-    let raw = "";
+    let raw;
     if (
       this._cachedCodexLogState &&
       this._cachedCodexLogState.logPath === logPath &&

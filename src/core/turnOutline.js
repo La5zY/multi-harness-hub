@@ -7,6 +7,9 @@
 "use strict";
 
 const fs = require("node:fs");
+const { antigravityReplyText } = require("./antigravityPublicHistory");
+const { isClaudeServiceRecord } = require("./claudePublicHistory");
+const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
 const path = require("node:path");
 const { HOME, normalizePath, parseTimestampMs } = require("./types");
 const { StatCache, statToken } = require("./cache");
@@ -105,25 +108,6 @@ function cleanResponseText(raw, maxLen = 200) {
   return s.length > maxLen ? s.slice(0, maxLen - 1).trimEnd() + "…" : s;
 }
 
-// 从多模态/分段消息数组（text / input_text / output_text）中提取纯文本内容
-function extractTextFromContentBlocks(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const blk of content) {
-    if (!blk) continue;
-    if (typeof blk === "string") {
-      parts.push(blk);
-    } else if (
-      (blk.type === "text" || blk.type === "input_text" || blk.type === "output_text") &&
-      typeof blk.text === "string"
-    ) {
-      parts.push(blk.text);
-    }
-  }
-  return parts.join("\n");
-}
-
 // 记录当前轮次中 AI 实际写入或修改过的源码文件路径（最多保留 4 个关键文件）
 function pushFileName(setObj, rawPath) {
   if (!rawPath || setObj.size >= 4) return;
@@ -141,14 +125,9 @@ function pushFileName(setObj, rawPath) {
 function parseAntigravityTurns(session, baseHome) {
   const sid = String(session?.id || "").trim();
   if (!sid) return [];
-  const candidates = [
-    path.join(baseHome, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs", "transcript.jsonl"),
-    path.join(baseHome, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs", "transcript.jsonl"),
-  ];
-  if (session?.filePath && String(session.filePath).endsWith(".jsonl")) {
-    candidates.unshift(session.filePath);
-  }
-  const transcriptPath = candidates.find((p) => p && fs.existsSync(p)) || "";
+  const hint = session.filePath;
+  const transcriptPath = typeof hint === "string" && hint.endsWith(".jsonl") && fs.existsSync(hint)
+    ? hint : resolvePublicHistoryPath(session, baseHome);
   if (!transcriptPath) return [];
 
   const sig = statToken(transcriptPath);
@@ -188,7 +167,7 @@ function parseAntigravityTurns(session, baseHome) {
         };
         rawTurns.push(current);
       } else if (current && obj.type === "PLANNER_RESPONSE") {
-        const resp = cleanResponseText(obj.response || obj.text || "");
+        const resp = cleanResponseText(antigravityReplyText(obj));
         if (resp) current.response = resp;
         if (!current.timestamp && obj.created_at) {
           current.timestamp = parseTimestampMs(obj.created_at) || 0;
@@ -263,6 +242,7 @@ function parseCodexTurns(session, baseHome) {
         } catch {
           continue;
         }
+        if (isPrivateCodexItem(parsed)) continue;
         if (r.item_type === "userMessage" || r.item_type === "steeringUserMessage") {
           const rawTxt = extractTextFromContentBlocks(parsed.content || parsed.input || parsed.text || "");
           if (isCodexSystemPreamble(rawTxt)) continue;
@@ -302,6 +282,7 @@ function parseCodexTurns(session, baseHome) {
         }
         const ts = parseTimestampMs(obj.timestamp) || 0;
         const pl = obj.payload || {};
+        if (isPrivateCodexItem(pl)) continue;
         if (obj.type === "turn_context" && pl.turn_id) {
           lastTurnId = String(pl.turn_id);
         } else if (obj.type === "event_msg") {
@@ -392,7 +373,7 @@ function parseClaudeTurns(session) {
       } catch {
         continue;
       }
-      if (obj.isSidechain) continue;
+      if (obj.isSidechain || isClaudeServiceRecord(obj)) continue;
 
       if (obj.type === "user") {
         const msgContent = obj.message?.content;

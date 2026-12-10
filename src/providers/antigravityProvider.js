@@ -22,7 +22,6 @@ const {
   unwrapQuotedPath,
   isExistingFile,
   isNoiseFilePath,
-  isTooBroadDir,
   isStandaloneScratchDir,
   ensureStandaloneWorkspaceDir,
   createProject,
@@ -31,9 +30,8 @@ const {
   removePathWithTrash,
   isSafeSessionId,
   isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
 } = require("../core/types");
+const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const {
   statToken,
   statDirFilesToken,

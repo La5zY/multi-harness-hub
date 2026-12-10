@@ -13,13 +13,18 @@ function blockText(block) {
   return "";
 }
 
+// Native task notifications and compaction records can also carry role=user.
+function isClaudeServiceRecord(record) {
+  return Boolean(record.isMeta || record.isCompactSummary || record.isApiErrorMessage ||
+    record.isVisibleInTranscriptOnly || record.promptSource === "system" ||
+    (record.turnOrigin && record.turnOrigin !== "human") ||
+    (record.origin?.kind && record.origin.kind !== "human"));
+}
+
 // 仅采纳人机消息及工具块，不序列化完整 message 或内部事件。
 function normalizeClaudePublicRecord(record, printable = publicToolInput) {
   if (!["assistant", "user"].includes(record?.type) || record.message?.role !== record.type ||
-      record.isMeta || record.isSidechain || record.isCompactSummary || record.isApiErrorMessage ||
-      record.isVisibleInTranscriptOnly || record.promptSource === "system" ||
-      (record.turnOrigin && record.turnOrigin !== "human") ||
-      (record.origin?.kind && record.origin.kind !== "human")) return null;
+      record.isSidechain || isClaudeServiceRecord(record)) return null;
   const content = record.message.content;
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
   if (!Array.isArray(blocks)) return null;
@@ -44,4 +49,4 @@ function normalizeClaudePublicRecord(record, printable = publicToolInput) {
   return { label, body, timestamp: typeof record.timestamp === "string" ? record.timestamp : "" };
 }
 
-module.exports = { normalizeClaudePublicRecord };
+module.exports = { isClaudeServiceRecord, normalizeClaudePublicRecord };
