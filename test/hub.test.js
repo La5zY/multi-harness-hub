@@ -2313,7 +2313,7 @@ test("Codex retains ambiguity across overlapping mounts and accepts a foreground
     mount("01.000", "a", true);
     assert.equal(sample().sessionId, "a");
     mount("02.000", "b", true);
-    assert.deepEqual(sample(), unknown);
+    assert.deepEqual(sample(), { ...unknown, mountedSessionIds: ["a", "b"] });
     emit("02.200", "name=thread_navigation outcome=success timingQuality=foreground destination_view_entered wallDurationMs=220");
     assert.equal(sample().sessionId, "b");
     mount("03.000", "b", false);
@@ -5180,7 +5180,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         jumpFnSlice.includes("claude-vscode.focusLastMessage") &&
         jumpFnSlice.includes("claude-vscode.previousPrompt") &&
         jumpFnSlice.includes("claude-vscode.nextPrompt") &&
-        jumpFnSlice.includes("if (!alreadyOpenInSideChat)") &&
+        jumpFnSlice.includes("!alreadyOpenInSideChat") &&
         bridgeJs.includes("invalidateTurnCursor(") &&
         !jumpFnSlice.includes("antigravity.dynamic.paste") &&
         !jumpFnSlice.includes("findInConversation") &&
@@ -5260,6 +5260,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       delete require.cache[extModulePath];
       Module._load = function (req, parent, isMain) {
         if (req === "vscode") return mockVscode;
+        if (req === "../core/codexAxTurn") return { navigateCodexAxTurn: async () => ({ ok: false, reason: "unsupported_platform" }) };
         if (req === "../core/codexTurnStepper") {
           return {
             ...realStepper,
@@ -5451,10 +5452,11 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         assert.equal(cldDone.ok, true);
         assert.equal(cldDone.navigatedInPlace, true);
 
-        // 5) Codex native turn stepping: plans exact Option+Up/Down steps, reuses 20s incremental cursor, and guides Accessibility permission if blocked
+        // 5) Codex native turn stepping: plans exact Option+Up/Down steps, re-anchors after manual scrolling, and guides Accessibility permission if blocked
         const cxRes = await wb.jumpToSideChatTurn(mockReg, {
           harness: "codex",
           sessionId: "cx-1",
+          readNativeSessionId: () => "cx-1",
           turnIndex: 0,
           turnNumber: 1,
           totalTurns: 5,
@@ -5462,13 +5464,15 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           alreadyOpenInSideChat: true,
         });
         assert.equal(cxRes.ok, true);
-        assert.equal(cxRes.navigatedInPlace, true);
+        assert.equal(cxRes.navigatedInPlace, false);
+        assert.equal(cxRes.navigationStatus, "dispatched");
         assert.deepEqual(dispatchedCodexBatches[0], ["up", "up", "up", "up", "up"]);
         assert.equal(clipboardWrites, 0);
 
         const cxInc = await wb.jumpToSideChatTurn(mockReg, {
           harness: "codex",
           sessionId: "cx-1",
+          readNativeSessionId: () => "cx-1",
           turnIndex: 2,
           turnNumber: 3,
           totalTurns: 5,
@@ -5476,14 +5480,16 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           alreadyOpenInSideChat: true,
         });
         assert.equal(cxInc.ok, true);
-        assert.equal(cxInc.navigatedInPlace, true);
-        assert.deepEqual(dispatchedCodexBatches[1], ["down", "down"]);
+        assert.equal(cxInc.navigatedInPlace, false);
+        assert.equal(cxInc.navigationStatus, "dispatched");
+        assert.deepEqual(dispatchedCodexBatches[1], ["up", "up", "up", "up", "up", "down", "down"]);
 
         mockCodexStepResult = { ok: false, reason: "accessibility_permission" };
         const infoBeforeAx = infoMessages;
         const cxAxBlocked = await wb.jumpToSideChatTurn(mockReg, {
           harness: "codex",
           sessionId: "cx-2",
+          readNativeSessionId: () => "cx-2",
           turnIndex: 1,
           turnNumber: 2,
           totalTurns: 4,
@@ -5557,8 +5563,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         turnRailJs.includes("applyDockWaveFrame") &&
         turnRailJs.includes("WAVE_RADIUS_PX") &&
         turnRailJs.includes("resolveTappedRecord") &&
-        turnRailJs.includes("lastJumpDispatchedAt") &&
-        turnRailJs.includes("Math.abs(ev.clientY - scrubPointerDown.startY) <= 4") &&
         turnRailJs.includes("relPath: fname") &&
         !turnRailJs.includes("dotRecords"),
       "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, first-click pointerup jump delivery, and zero undefined dotRecords references"
@@ -7734,6 +7738,7 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
   const unanchored = planCodexTurnKeySteps({
     turnIndex: 99,
     totalTurns: 100,
+    maxSteps: 32,
     prevCursor: null,
     freshlyOpened: false,
   });
@@ -7952,7 +7957,7 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
 
 // 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
 test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
-  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "sessionFocus", "sessionGroups", "sessionGroupController", "nativePublicHistory", "mergedSessionHistory", "codexActivity"];
+  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "sessionFocus", "sessionGroups", "sessionGroupController", "nativePublicHistory", "mergedSessionHistory", "codexActivity", "codexRailJump", "codexAxTurn", "turnRailHost"];
   const paths = files.map((name) => path.join(__dirname, name + ".test.js"));
   require("node:child_process").execFileSync(process.execPath, ["--test", ...paths], { stdio: "inherit" });
 });

@@ -32,13 +32,16 @@
   let focalTurnIdx = -1;
   let captionTurnIdx = -1;
   let transientHintText = "";
+  let transientHintTurnIdx = -1;
   let transientHintTimer = null;
   let collapseRailTimer = null;
   let postJumpBlurCollapseTimer = null;
   let isScrubbing = false;
-  let scrubPointerDown = null; // { pointerId, startY }
+  let scrubPointerDown = null;
+  let navHandledPress = false;
   let lastJumpDispatchedAt = 0;
   let jumpSeq = 0;
+  let pendingJump = null;
   let hostMode = "sensor"; // "sensor" | "rail" | "preview" | "dropzone"
   let dropzoneActive = false;
   let dropzoneEnteredAt = 0;
@@ -146,7 +149,7 @@
       return;
     }
     setHostUiMode("preview");
-    const renderedSummary = transientHintText
+    const renderedSummary = transientHintText && transientHintTurnIdx === rec.turn.index
       ? `${rec.summary} · ${transientHintText}`
       : rec.summary;
     if (captionTurnIdx !== rec.turn.index || (hoverTextEl && hoverTextEl.textContent !== renderedSummary)) {
@@ -296,7 +299,10 @@
     }
 
     setFocalTurn(bestRec ? bestRec.turn.index : -1);
-    if (revealed && bestRec && targetWave > 0.22) {
+    const hintRecord = transientHintText && nodeRecords.find(rec => rec.turn.index === transientHintTurnIdx);
+    if (revealed && hintRecord) {
+      syncCaptionToRecord(hintRecord);
+    } else if (revealed && bestRec && targetWave > 0.22) {
       syncCaptionToRecord(bestRec);
     } else {
       hideCaption();
@@ -418,16 +424,24 @@
     return closest && best <= maxDist ? closest : null;
   }
 
-  // 点击或滑动松手时，把空心靶环切到目标节点并通知扩展在右侧对话框原地滚动跳转
+  // 临时提示固定在对应请求的节点旁；新请求和切换会话时清除旧提示。
+  function setJumpHint(turnIndex = -1, text = "") {
+    clearTimeout(transientHintTimer);
+    transientHintTurnIdx = turnIndex;
+    transientHintText = text;
+    if (text) {
+      transientHintTimer = setTimeout(() => setJumpHint(), 2400);
+    }
+    scheduleDockFrame();
+  }
+
+  // 仅请求跳转，收到宿主的确认回执后再移动空心环。
   function dispatchJump(outline, turn) {
     if (!outline || !turn) return;
     lastJumpDispatchedAt = Date.now();
-    activeTurnIdx = turn.index;
-    for (const rec of nodeRecords) {
-      rec.btn.classList.toggle("is-active", rec.turn.index === turn.index);
-    }
-    scheduleDockFrame();
     const reqId = ++jumpSeq;
+    pendingJump = { reqId, sessionKey: activeSessionKey, index: turn.index };
+    setJumpHint();
     vscode.postMessage({
       type: "jumpToSessionTurn",
       jumpReqId: reqId,
@@ -436,6 +450,7 @@
       sessionTitle: outline.sessionTitle || "",
       projectPath: outline.projectPath || "",
       turnIndex: turn.index,
+      turnId: turn.turnId,
       turnNumber: turn.turnNumber,
       totalTurns: outline.totalTurns,
       prompt: turn.prompt || "",
@@ -463,9 +478,13 @@
 
   // 接收后端发来的最新会话轮次列表并重建微缩点阵（新发送对话使总轮数增加时自动将靶环推进到最新一轮）
   function renderOutline(outline) {
+    const previousTurns = currentOutline?.turns;
+    const previousTail = previousTurns?.[previousTurns.length - 1]?.index;
     currentOutline = outline || null;
     const allTurns = Array.isArray(outline?.turns) ? outline.turns : [];
     if (!railNav || !outline || !outline.sessionId || allTurns.length === 0) {
+      pendingJump = null;
+      setJumpHint();
       nodeRecords = [];
       if (railNav) railNav.hidden = true;
       collapseAllNow();
@@ -473,14 +492,18 @@
     }
 
     const sKey = `${outline.harness}:${outline.sessionId}`;
+    if (sKey !== activeSessionKey || (pendingJump && !allTurns.some(t => t.index === pendingJump.index))) {
+      pendingJump = null;
+      setJumpHint();
+    }
     const lastTurn = allTurns[allTurns.length - 1];
     const totalCount = Number(outline.totalTurns) || allTurns.length;
-    const switchedOrGrew = sKey !== activeSessionKey || totalCount !== activeSessionTotalTurns;
-    if (switchedOrGrew || activeTurnIdx < 0 || !allTurns.some((t) => t.index === activeTurnIdx)) {
-      activeSessionKey = sKey;
-      activeSessionTotalTurns = totalCount;
+    const followTail = totalCount > activeSessionTotalTurns && !pendingJump && activeTurnIdx === previousTail;
+    if (sKey !== activeSessionKey || followTail || !allTurns.some(t => t.index === activeTurnIdx)) {
       activeTurnIdx = lastTurn.index;
     }
+    activeSessionKey = sKey;
+    activeSessionTotalTurns = totalCount;
 
     const displayTurns = sampleCompactTurns(allTurns, activeTurnIdx);
     railNav.innerHTML = "";
@@ -501,7 +524,11 @@
 
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        if (Date.now() - lastJumpDispatchedAt < 260) return;
+        if (ev.detail > 0 && navHandledPress) return;
+        if (ev.detail === 0) {
+          const rect = btn.getBoundingClientRect();
+          revealRail(rect.top + rect.height / 2);
+        }
         dispatchJump(outline, turn);
       });
 
@@ -552,14 +579,14 @@
       }
     });
     railStage.addEventListener("pointerdown", (ev) => {
-      if (ev.clientX > RAIL_INTERACT_MAX_X) {
-        collapseAllNow();
-      }
-    });
+      if (!ev.isPrimary) return;
+      navHandledPress = false;
+      if (ev.clientX > RAIL_INTERACT_MAX_X) collapseAllNow();
+    }, true);
     railStage.addEventListener("click", (ev) => {
       if (
         !currentOutline ||
-        Date.now() - lastJumpDispatchedAt < 260 ||
+        (ev.detail > 0 && navHandledPress) ||
         ev.clientX > RAIL_INTERACT_MAX_X ||
         ev.target?.closest?.(".tdr-node")
       ) {
@@ -574,8 +601,13 @@
 
   if (railNav) {
     railNav.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
-      scrubPointerDown = { pointerId: ev.pointerId, startY: ev.clientY };
+      if (ev.button !== 0 || !ev.isPrimary || !currentOutline) return;
+      navHandledPress = true;
+      // 指针捕获会把松手目标改为导航容器。先记录实际按下的节点，避免动画位移改变单击目标。
+      scrubPointerDown = {
+        pointerId: ev.pointerId, startY: ev.clientY, sessionKey: activeSessionKey,
+        turnIndex: resolveTappedRecord(ev)?.turn.index,
+      };
       isScrubbing = false;
       try {
         railNav.setPointerCapture(ev.pointerId);
@@ -584,7 +616,8 @@
       updateWaveFromPointer(ev.clientY);
     });
     railNav.addEventListener("pointermove", (ev) => {
-      if (!scrubPointerDown || !currentOutline) return;
+      if (!scrubPointerDown || scrubPointerDown.pointerId !== ev.pointerId ||
+          scrubPointerDown.sessionKey !== activeSessionKey || !currentOutline) return;
       if (typeof ev.buttons === "number" && (ev.buttons & 1) === 0) {
         scrubPointerDown = null;
         isScrubbing = false;
@@ -599,48 +632,36 @@
       scheduleDockFrame();
 
       const closestRec = findClosestRecord(ev.clientY, Infinity);
-      if (closestRec) {
-        activeTurnIdx = closestRec.turn.index;
-        for (const rec of nodeRecords) {
-          rec.btn.classList.toggle("is-active", rec === closestRec);
-        }
-        syncCaptionToRecord(closestRec);
-      }
+      if (closestRec) syncCaptionToRecord(closestRec);
     });
     // 结束鼠标拖拽滑动选轮次状态，并在松手时触发跳转到最后悬停的目标轮次
     const finishScrub = (ev) => {
-      const hadDown = Boolean(scrubPointerDown);
+      const press = scrubPointerDown;
+      if (!press || press.pointerId !== ev.pointerId) return;
       const wasScrubbing = isScrubbing;
-      const capId = scrubPointerDown ? scrubPointerDown.pointerId : ev.pointerId;
       scrubPointerDown = null;
       isScrubbing = false;
+      if (!currentOutline || press.sessionKey !== activeSessionKey || ev.button !== 0) return;
       if (!wasScrubbing) {
-        if (hadDown && ev.button === 0 && currentOutline && ev.clientX <= RAIL_INTERACT_MAX_X) {
-          const tapped = resolveTappedRecord(ev);
-          if (tapped) dispatchJump(currentOutline, tapped.turn);
-        }
+        const tapped = nodeRecords.find(rec => rec.turn.index === press.turnIndex);
+        if (tapped && ev.clientX <= RAIL_INTERACT_MAX_X) dispatchJump(currentOutline, tapped.turn);
         return;
       }
-      try {
-        railNav.releasePointerCapture(capId);
-      } catch {}
-      if (currentOutline) {
-        const hit = nodeRecords.find((r) => r.turn.index === activeTurnIdx);
-        if (hit) dispatchJump(currentOutline, hit.turn);
-      }
+      const hit = findClosestRecord(ev.clientY, Infinity);
+      if (hit) dispatchJump(currentOutline, hit.turn);
       if (ev.clientX > RAIL_INTERACT_MAX_X) {
         collapseAllNow();
       }
     };
     railNav.addEventListener("pointerup", finishScrub);
-    railNav.addEventListener("pointercancel", () => {
+    // 另一触点取消时保留主指针正在进行的手势。
+    const cancelScrub = (ev) => {
+      if (scrubPointerDown?.pointerId !== ev.pointerId) return;
       scrubPointerDown = null;
       isScrubbing = false;
-    });
-    railNav.addEventListener("lostpointercapture", () => {
-      scrubPointerDown = null;
-      isScrubbing = false;
-    });
+    };
+    railNav.addEventListener("pointercancel", cancelScrub);
+    railNav.addEventListener("lostpointercapture", cancelScrub);
   }
 
   // 检测拖入事件是否携带任何本地文件、文件夹或 VS Code 资源引用（兼容 Finder、微信、桌面与左侧文件树）
@@ -954,33 +975,32 @@
       } else {
         exitDropzoneMode();
       }
-    } else if (msg.type === "turnJumpUnsupported") {
-      if (
-        !currentOutline ||
-        (msg.sessionId && msg.sessionId !== currentOutline.sessionId) ||
-        (msg.jumpReqId && msg.jumpReqId !== jumpSeq)
-      ) {
-        return;
+    } else if (msg.type === "turnJumpResult") {
+      if (!pendingJump || pendingJump.sessionKey !== activeSessionKey || msg.sessionId !== currentOutline?.sessionId ||
+          msg.jumpReqId !== pendingJump.reqId || msg.turnIndex !== pendingJump.index) return;
+
+      if (msg.status === "confirmed") {
+        activeTurnIdx = pendingJump.index;
+        pendingJump = null;
+        setJumpHint();
+        if (nodeRecords.some(rec => rec.turn.index === activeTurnIdx)) {
+          for (const rec of nodeRecords) rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
+        } else {
+          renderOutline(currentOutline);
+        }
+      } else if (msg.status === "dispatched") {
+        // 允许同一请求稍后收到 confirmed；派发成功本身不能证明对话已滚动。
+        setJumpHint(pendingJump.index, "Jump request sent");
+      } else if (msg.status === "failed") {
+        let hint = "Jump failed · click to retry";
+        if (msg.reason === "accessibility_permission") hint = "Allow Accessibility in Settings";
+        else if (msg.reason === "session_unconfirmed") hint = "Select this conversation in Codex and retry";
+        else if (msg.reason === "outline_changed") hint = "Turns changed · select a dot again";
+        else if (msg.reason === "ax_page_limit" || msg.reason === "ax_page_boundary") hint = "Turn not reached · click to continue";
+        else if (msg.shortcutHint) hint = `Try ${msg.shortcutHint} in chat`;
+        setJumpHint(pendingJump.index, hint);
+        pendingJump = null;
       }
-      const turns = Array.isArray(currentOutline?.turns) ? currentOutline.turns : [];
-      const total = Math.max(1, Number(msg.totalTurns) || activeSessionTotalTurns || 1);
-      activeTurnIdx = turns.length > 0 ? turns[turns.length - 1].index : total - 1;
-      for (const rec of nodeRecords) {
-        rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
-      }
-      if (msg.reason === "accessibility_permission" || msg.shortcutHint) {
-        if (transientHintTimer) clearTimeout(transientHintTimer);
-        transientHintText =
-          msg.reason === "accessibility_permission"
-            ? "Allow Accessibility in Settings"
-            : `${msg.shortcutHint} in chat`;
-        transientHintTimer = setTimeout(() => {
-          transientHintTimer = null;
-          transientHintText = "";
-          scheduleDockFrame();
-        }, 2400);
-      }
-      scheduleDockFrame();
     }
   });
 
