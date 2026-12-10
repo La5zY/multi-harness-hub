@@ -18,7 +18,12 @@
 
 const fs = require("node:fs");
 const os = require("node:os");
-const { HOME, normalizePath, projectNameFromPath } = require("../core/types");
+const {
+  HOME,
+  normalizePath,
+  projectNameFromPath,
+  isStandaloneScratchDir,
+} = require("../core/types");
 const { listDirectoryEntries } = require("../core/cache");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/git");
 const {
@@ -79,7 +84,13 @@ function _resolveProject(args = {}) {
     return { projectPath: "", projectName: explicitName };
   }
   const raw = explicitPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
+  if (!explicitPath && isStandaloneScratchDir(raw, BASE_HOME)) {
+    return { projectPath: "", projectName: explicitName || "Conversations" };
+  }
   const root = resolveCanonicalProjectRoot(raw, BASE_HOME) || normalizePath(raw);
+  if (isStandaloneScratchDir(root, BASE_HOME)) {
+    return { projectPath: "", projectName: explicitName || "Conversations" };
+  }
   const name = explicitName || projectNameFromPath(root) || "Workspace";
   return { projectPath: root, projectName: name };
 }
@@ -517,12 +528,18 @@ async function executeMcpTool(name, rawArgs = {}) {
       const data = registry.loadAll({ maxSessionsPerHarness: 100 });
       let list = data.sessions || [];
       if (args.projectPath) {
-        const targetRoot = resolveCanonicalProjectRoot(args.projectPath, BASE_HOME) || normalizePath(args.projectPath);
-        list = list.filter(
-          (s) =>
-            s.belongsToRealProject !== false &&
-            (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === targetRoot
-        );
+        if (isStandaloneScratchDir(args.projectPath, BASE_HOME)) {
+          list = list.filter((s) => !s.belongsToRealProject);
+        } else {
+          const targetRoot =
+            resolveCanonicalProjectRoot(args.projectPath, BASE_HOME) || normalizePath(args.projectPath);
+          list = list.filter(
+            (s) =>
+              s.belongsToRealProject !== false &&
+              (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) ===
+                targetRoot
+          );
+        }
       } else if (args.projectName) {
         const targetName = String(args.projectName).trim().toLowerCase();
         list = list.filter(

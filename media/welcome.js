@@ -245,11 +245,15 @@
     true
   );
 
-  // 将本地绝对路径编码为标准 `file://` URI
+  // 将本地绝对路径按分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含特殊符号时被截断）
   function toFileUri(absPath) {
     if (!absPath) return "";
     const norm = String(absPath).replace(/\\/g, "/");
-    return encodeURI(norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`);
+    const encoded = norm
+      .split("/")
+      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+      .join("/");
+    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
   }
 
   // 构造 VS Code 编辑器可识别的拖拽载荷，支持把中央看板里的文件胶囊直接拖进编辑区或右侧聊天栏
@@ -283,10 +287,12 @@
         lastClientX: ev.clientX || 0,
         cancelledByEsc: false,
       };
+      vscode.postMessage({ type: "internalFileDragState", active: true });
       if (!ev.dataTransfer) return;
       const uri = toFileUri(filePath);
       const uriList = `${uri}\r\n`;
       ev.dataTransfer.effectAllowed = "copyLink";
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath }));
       ev.dataTransfer.setData("text/uri-list", uriList);
       ev.dataTransfer.setData("application/vnd.code.uri-list", uriList);
       ev.dataTransfer.setData("ResourceURLs", JSON.stringify([uri]));
@@ -304,6 +310,7 @@
     el.addEventListener("dragend", (ev) => {
       const snap = activeNexusDrag;
       activeNexusDrag = null;
+      vscode.postMessage({ type: "internalFileDragState", active: false });
       if (!snap || !snap.filePath || snap.cancelledByEsc) return;
       const dropEffect = ev.dataTransfer ? ev.dataTransfer.dropEffect : "none";
       if (dropEffect && dropEffect !== "none") return;
@@ -323,10 +330,12 @@
       const winH = window.outerHeight || 0;
       const relX = endScreenX - winLeft;
       const relY = endScreenY - winTop;
-      const beyondRightEdge = snap.lastClientX > (window.innerWidth || 0) + 12;
       if (
-        (beyondRightEdge || (winW > 0 && relX >= winW * 0.58)) &&
-        (winW <= 0 || (relX <= winW + 24 && relY >= -12 && relY <= winH + 24))
+        winW > 0 &&
+        relX >= winW * 0.62 &&
+        relX <= winW + 24 &&
+        relY >= -12 &&
+        relY <= winH + 24
       ) {
         vscode.postMessage({ type: "attachToSideChat", filePaths: [snap.filePath] });
       }

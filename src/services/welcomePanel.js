@@ -52,12 +52,18 @@ class WelcomePanelController {
     this._briefingTimer = null;
     this._nexusPollTimer = null;
     this._hadRealCodeTabSinceManualClose = true;
+    this._onInternalFileDragState = null;
     this._deepReadCoord =
       deepReadCoordOrStore && typeof deepReadCoordOrStore.enqueue === "function"
         ? deepReadCoordOrStore
         : (bridge && typeof bridge.getDeepReadCoordinator === "function" && !deepReadCoordOrStore
             ? bridge.getDeepReadCoordinator()
             : createPersistentSessionCoordinator(deepReadCoordOrStore, DEEP_READ_SESSION_TITLE));
+  }
+
+  // 注册当中央看板开始或结束拖拽本地文件胶囊时的回调，联动展开右侧活跃 Side Chat 的附件投递层
+  setOnInternalFileDragState(fn) {
+    this._onInternalFileDragState = typeof fn === "function" ? fn : null;
   }
 
   // 当用户在左侧树或右侧 Side Chat 切换会话时，清空手动项目锁定并让中央看板立即跟随到新会话所属项目
@@ -222,10 +228,6 @@ class WelcomePanelController {
         workspacePath,
       });
 
-      if (vp && board.sideChat && !openState.openSessionKey) {
-        vp.syncHighlightSession(board.sideChat.harness, board.sideChat.sessionId);
-      }
-
       const visualSnap = buildVisualDashboardSnapshot({
         gitData,
         board,
@@ -339,6 +341,9 @@ class WelcomePanelController {
         break;
 
       case "collaborate":
+        if (vp && typeof vp.clearPendingStandaloneLaunch === "function") {
+          vp.clearPendingStandaloneLaunch(msg.targetHarness || "");
+        }
         await this._bridge.runCollaborativeAction(this._registry, {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
@@ -371,7 +376,8 @@ class WelcomePanelController {
         break;
 
       case "cycleDagTaskStatus": {
-        const projPath = msg.projectPath || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+        const projPath = msg.projectPath || resolveActiveProjectWorkspaceFolder(vscode) || "";
+        if (!projPath) break;
         const order = ["proposed", "approved", "in_progress", "review_gate", "done"];
         const curIdx = order.indexOf(String(msg.currentStatus || "proposed"));
         const nextStatus = order[(curIdx + 1) % order.length];
@@ -385,7 +391,8 @@ class WelcomePanelController {
       }
 
       case "dispatchDagTask": {
-        const projPath = msg.projectPath || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+        const projPath = msg.projectPath || resolveActiveProjectWorkspaceFolder(vscode) || "";
+        if (!projPath) break;
         const projName = projectNameFromPath(projPath) || "Workspace";
         const curBoard = getProjectTaskBoard({ projectPath: projPath, projectName: projName });
         const task = (curBoard.tasks || []).find((t) => t.id === msg.taskId);
@@ -414,7 +421,10 @@ class WelcomePanelController {
         ]
           .filter(Boolean)
           .join("\n");
-        if (vp) vp.setActiveHarness(task.assignee);
+        if (vp) {
+          vp.clearPendingStandaloneLaunch?.(task.assignee);
+          vp.setActiveHarness(task.assignee);
+        }
         await this._registry.sendPrompt(task.assignee, vscode, this._bridge, {
           prompt,
           title: `DAG: ${task.title}`,
@@ -441,6 +451,12 @@ class WelcomePanelController {
 
       case "openFile":
         if (msg.filePath) await this._bridge.openCodeFile(msg.filePath);
+        break;
+
+      case "internalFileDragState":
+        if (this._onInternalFileDragState) {
+          this._onInternalFileDragState(Boolean(msg.active));
+        }
         break;
 
       case "attachToSideChat": {

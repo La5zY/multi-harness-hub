@@ -2,6 +2,14 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.2] - 2026-12-10
+
+### Fixed
+- **Left `Agent Sessions` Scroll Sovereignty (Zero Auto-Yank)**: Eliminated the background focus ping-pong between `WelcomePanelController`, `SessionsViewProvider`, and `CodexProvider` that repeatedly scrolled the left sidebar back to the currently open conversation when users scrolled upward through long `PROJECTS` and `CONVERSATIONS` lists, and added explicit user-scroll and pointer-hover guards in the sidebar Webview.
+- **Clean Native `Explorer` Layout Without Synthetic `> Conversations` Folder Pane**: Removed automatic workspace-folder hijacking onto `~/.multi-harness-hub/Conversations` (and automatically closes legacy single-folder `Conversations` mounts on reload) so VS Code's native Explorer never renders a redundant `> Conversations` folder accordion above `Agent Sessions`, while keeping `PROJECTS` and `CONVERSATIONS` cleanly separated inside `Agent Sessions`.
+- **Fast-Drag Side Chat Dropzone & Center Editor File Drops**: Added a `360ms` IPC resize grace window on the Side Chat attachment dropzone to prevent premature `dragleave` collapse during fast Finder/Explorer drags, pre-expanded the dropzone when dragging file chips from Center `Nexus`, scoped `glass.css` Webview pointer-event overrides strictly to sidebar `WebviewView`s so dragging files onto the Center Editor opens tabs normally, and shrunk post-jump Turn Rail focus blur immediately so it never blocks Side Chat scrolling.
+- **Standalone vs. Project Isolation & Safe Teardown**: Prevented unsent standalone `+` clicks from re-homing subsequent Project/DAG launches, preserved original working directories for standalone Claude Code CLI `--resume`, isolated standalone and persistent `AI Briefing Deep Read` threads from overwriting project `SHARED_MEMORY.md`, hardened monorepo sub-project `collectGitDiff` and orphaned session cleanup, and expanded `--uninstall` to strip bundled `glass.css` from Electron `out/main.js`.
+
 ## [2.0.1] - 2026-12-10
 
 ### Added

@@ -41,6 +41,7 @@
   let jumpSeq = 0;
   let hostMode = "sensor"; // "sensor" | "rail" | "preview" | "dropzone"
   let dropzoneActive = false;
+  let dropzoneEnteredAt = 0;
   let hostExternalDragActive = false;
   let dropWatchdogTimer = null;
 
@@ -528,7 +529,7 @@
     });
     railStage.addEventListener("pointermove", (ev) => {
       if (dropzoneActive) {
-        if (!hostExternalDragActive && ev.buttons === 0) {
+        if (ev.buttons === 0) {
           exitDropzoneMode();
         }
         return;
@@ -648,12 +649,12 @@
     );
   }
 
-  // 将 `file://` URI 或本地路径字符串规范化还原为磁盘绝对路径
+  // 将 `file://`（含 `file://localhost/...`）URI 或本地路径字符串规范化还原为磁盘绝对路径
   function decodeDroppedFileUri(raw) {
     const t = String(raw || "").trim();
     if (!t || t.startsWith("#")) return "";
     if (/^file:\/\//i.test(t)) {
-      let rest = t.replace(/^file:\/\//i, "");
+      let rest = t.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
       try {
         rest = decodeURIComponent(rest);
       } catch {}
@@ -826,6 +827,9 @@
 
   // 展开右侧 Side Chat 全宽毛玻璃附件投递层（屏蔽 Electron 沙箱下 Codex Webview 吞掉非图片拖拽的问题）
   function enterDropzoneMode({ fromHost = false } = {}) {
+    if (!dropzoneActive) {
+      dropzoneEnteredAt = Date.now();
+    }
     dropzoneActive = true;
     hideCaption();
     document.body.classList.remove("is-revealed");
@@ -869,6 +873,12 @@
   });
   window.addEventListener("dragleave", (ev) => {
     if (ev.relatedTarget === null && !hostExternalDragActive) {
+      // 从 10px/18px 窄感应带异步 IPC 扩宽到 100% 期间（约 15~50ms），鼠标向右快速划入 Side Chat 会短暂飞出尚未扩宽的 iframe；
+      // 保留 360ms 扩宽保护窗并交由看门狗兜底收起，防止刚拖进右侧对话框投递层就被提前关掉
+      if (Date.now() - dropzoneEnteredAt < 360 || (window.innerWidth || 0) < 80) {
+        refreshDropWatchdog(520);
+        return;
+      }
       exitDropzoneMode();
     }
   });
@@ -907,13 +917,17 @@
       exitDropzoneMode();
     }
     if (Date.now() - lastJumpDispatchedAt < 500 && document.body.classList.contains("is-revealed")) {
+      if (!transientHintText) {
+        hideCaption();
+        setHostUiMode("rail");
+      }
       if (postJumpBlurCollapseTimer) clearTimeout(postJumpBlurCollapseTimer);
       postJumpBlurCollapseTimer = setTimeout(() => {
         postJumpBlurCollapseTimer = null;
         if (!document.hasFocus() && !isScrubbing) {
           collapseAllNow();
         }
-      }, 1800);
+      }, transientHintText ? 1500 : 650);
       return;
     }
     collapseAllNow();

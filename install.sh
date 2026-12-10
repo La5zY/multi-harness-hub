@@ -4,7 +4,7 @@
 # Zero-prerequisite installer (automatically borrows VS Code's Node runtime if needed).
 #
 # Usage:
-#   ./install.sh                  # Interactive guided install
+#   ./install.sh                  # One-step setup (Liquid Glass + built-in harness-hub MCP)
 #   ./install.sh --yes            # Silent 1-click full install (Side Chat + CLI)
 #   ./install.sh --cli            # CLI-first install (integrated terminal mode)
 #   ./install.sh --with-glass     # Configure auto Sunrise/Sunset Liquid Glass themes

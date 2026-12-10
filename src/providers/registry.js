@@ -450,9 +450,8 @@ class ProviderRegistry {
             const vBucket = ensureVirtualBucket(s.harness);
             const nextSess = {
               ...s,
-              projectId: vBucket.id,
+              projectId: "",
               projectName: "",
-              projectPath: "",
               belongsToRealProject: false,
             };
             rehomedByKey.set(sKey, { session: nextSess, targetBucket: vBucket });
@@ -603,7 +602,7 @@ class ProviderRegistry {
         const hit = projMetaBySession.get(`${s.harness}:${s.id}`);
         return hit
           ? { ...s, projectId: hit.projectId, projectName: hit.projectName, belongsToRealProject: true }
-          : { ...s, belongsToRealProject: false };
+          : { ...s, projectId: "", projectName: "", belongsToRealProject: false };
       })
     );
 
@@ -956,6 +955,15 @@ class ProviderRegistry {
       }
     }
 
+    const topoForDelete = readProjectTopology(this._baseHome);
+    const deletedClaudeIds = new Set(
+      childSessions.filter((s) => s?.harness === "claude").map((s) => s.id)
+    );
+    const keepClaudeSessionIds = Object.keys(topoForDelete.sessionOverrides || {})
+      .filter((k) => k.startsWith("claude:"))
+      .map((k) => k.slice("claude:".length))
+      .filter((sid) => sid && !deletedClaudeIds.has(sid));
+
     let anyOk = mutatedSessions > 0 || aliasRemoved || customRemoved || hiddenSaved;
     let lastErr = "Unable to remove project record";
     for (const t of targets) {
@@ -969,9 +977,20 @@ class ProviderRegistry {
         harness: t.harness,
         rawId: t.rawId || "",
         projectPath: normalizePath(t.path || projectPath),
+        keepSessionIds: t.harness === "claude" ? keepClaudeSessionIds : undefined,
       });
-      if (r?.ok) anyOk = true;
-      else if (!t.optional && r?.error) lastErr = r.error;
+      if (r?.ok) {
+        anyOk = true;
+        if (r.preservedRehomed) {
+          hideProjectInTopology({
+            projectId: params.projectId || matchedProj?.id || "",
+            projectPath,
+            baseHome: this._baseHome,
+          });
+        }
+      } else if (!t.optional && r?.error) {
+        lastErr = r.error;
+      }
     }
 
     this.invalidateAll();
@@ -984,6 +1003,9 @@ class ProviderRegistry {
     const norm = normalizePath(projectPath);
     if (!norm || !fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) {
       return { ok: false, error: "Target project directory does not exist on disk" };
+    }
+    if (isStandaloneScratchDir(norm, this._baseHome) || isTooBroadDir(norm, this._baseHome)) {
+      return { ok: false, error: "Cannot promote a standalone scratch or broad system directory into a Project" };
     }
     const cleanName = String(name || "").replace(/\s+/g, " ").trim() || projectNameFromPath(norm);
     const reg = registerCustomProject({

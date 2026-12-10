@@ -16,6 +16,7 @@ const {
   cleanTitle,
   computeStepTokensPerSec,
   isNoiseFilePath,
+  ensureStandaloneWorkspaceDir,
   createProject,
   createSession,
   toIdAllowSet,
@@ -25,11 +26,19 @@ const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/cach
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
 const { findBinary, execFileAsync, callStdioJsonRpc, shellQuote } = require("../core/process");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
+// 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
+const PKG_VERSION = (() => {
+  try {
+    return require("../../package.json").version || "2.0.2";
+  } catch {
+    return "2.0.2";
+  }
+})();
 
 const CLIENT_INFO = {
   name: "multi-harness-hub",
   title: "Multi-Harness Hub",
-  version: "2.0.0",
+  version: PKG_VERSION,
 };
 
 class CodexProvider extends BaseProvider {
@@ -681,7 +690,7 @@ class CodexProvider extends BaseProvider {
     const validCwd =
       projectPath && fs.existsSync(projectPath) && fs.statSync(projectPath).isDirectory()
         ? projectPath
-        : HOME;
+        : ensureStandaloneWorkspaceDir();
 
     const child = spawn(cli, ["app-server"], {
       cwd: validCwd,
@@ -1671,6 +1680,7 @@ class CodexProvider extends BaseProvider {
         if (fs.existsSync(this._stateDb)) {
           const dbRes = mutateSqlite(this._stateDb, (db) => {
             db.prepare("UPDATE threads SET project_id = NULL WHERE project_id = ?").run(targetId);
+            db.prepare("DELETE FROM project_roots WHERE project_id = ?").run(targetId);
             db.prepare("DELETE FROM project_idempotency_keys WHERE project_id = ?").run(targetId);
             db.prepare("DELETE FROM projects WHERE id = ?").run(targetId);
           });
@@ -1867,11 +1877,11 @@ class CodexProvider extends BaseProvider {
       }
 
       if (!this._cachedWindowExthost.dir) {
-        return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+        return null;
       }
       logPath = path.join(this._cachedWindowExthost.dir, "openai.chatgpt", "Codex.log");
       if (!fs.existsSync(logPath)) {
-        return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+        return null;
       }
     } else {
       return null;

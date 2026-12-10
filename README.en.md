@@ -40,8 +40,9 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
 - **macOS (Double-Click in Finder)**: Unzip and double-click **`Install-Workbench.command`**.
 - **macOS / Linux CLI**:
   ```bash
-  ./install.sh                    # Interactive setup (Liquid Glass + MCP sync enabled by default)
+  ./install.sh                    # One-step setup (Liquid Glass + built-in harness-hub MCP)
   ./install.sh --yes              # Silent 1-click full install
+  ./install.sh --sync-mcp         # Also unify third-party MCP servers & shared AGENTS.md
   ./install.sh --yes --no-glass   # Install without patching VS Code main.js Vibrancy runtime
   ./install.sh --cli              # CLI-first workflow (integrated terminal mode)
   ./install.sh --doctor           # Read-only environment & OS permission preflight check
@@ -61,7 +62,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.1.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.2.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```

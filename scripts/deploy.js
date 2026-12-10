@@ -63,6 +63,7 @@ function parseCliArgs(argv) {
     } else if (arg === "--glass" || arg === "--with-glass") opts.withGlass = true;
     else if (arg === "--no-glass" || arg === "--without-glass") opts.withGlass = false;
     else if (arg === "--sync-mcp") opts.syncMcp = true;
+    else if (arg === "--no-sync-mcp") opts.syncMcp = false;
     else if (arg === "--doctor" || arg === "--check") opts.doctor = true;
     else if (arg === "--dry-run") opts.dryRun = true;
     else if (arg === "--uninstall") opts.uninstall = true;
@@ -420,13 +421,39 @@ async function main() {
               }
             }
           }
+          let remainingCssImports = [];
           if (Array.isArray(cur["vscode_vibrancy.imports"])) {
             const nextImports = cur["vscode_vibrancy.imports"].filter(
               (p) => !String(p || "").replace(/^file:\/\//, "").endsWith("glass.css")
             );
+            remainingCssImports = nextImports.map((p) => String(p || "").replace(/^file:\/\//, ""));
             if (nextImports.length !== cur["vscode_vibrancy.imports"].length) {
               cur["vscode_vibrancy.imports"] = nextImports;
               dirty = true;
+            }
+          }
+          const colorCust = cur["workbench.colorCustomizations"];
+          if (colorCust && typeof colorCust === "object") {
+            for (const glassScope of ["[Liquid Glass Light]", "[Liquid Glass Dark]"]) {
+              if (glassScope in colorCust) {
+                delete colorCust[glassScope];
+                dirty = true;
+              }
+            }
+            for (const defScope of ["[Default Light Modern]", "[Default Dark Modern]"]) {
+              const block = colorCust[defScope];
+              if (block && typeof block === "object") {
+                for (const [k, v] of Object.entries(block)) {
+                  if (typeof v === "string" && /^#[0-9a-f]{6}00$/i.test(v)) {
+                    delete block[k];
+                    dirty = true;
+                  }
+                }
+                if (Object.keys(block).length === 0) {
+                  delete colorCust[defScope];
+                  dirty = true;
+                }
+              }
             }
           }
           if (cur["workbench.colorTheme"] === "Liquid Glass Light") {
@@ -446,6 +473,38 @@ async function main() {
           }
           if (dirty) {
             fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+          }
+
+          // 同步从 Electron `out/main.js` 的 Vibrancy 内联样式中剥离 `glass.css`，恢复原生右侧栏顶部切换头
+          const permCheck = inspectPermissionsAndPrerequisites(ide, { withGlass: true, syncMcp: false });
+          if (permCheck.appBundleWritable && permCheck.mainJsPath && fs.existsSync(permCheck.mainJsPath)) {
+            const mainRaw = fs.readFileSync(permCheck.mainJsPath, "utf8");
+            const marker = "global.vscode_vibrancy_plugin = ";
+            const endMarker = "; try{ import(";
+            const mStart = mainRaw.indexOf(marker);
+            const mEnd = mStart >= 0 ? mainRaw.indexOf(endMarker, mStart + marker.length) : -1;
+            if (mStart >= 0 && mEnd > mStart) {
+              const pluginObj = JSON.parse(mainRaw.slice(mStart + marker.length, mEnd));
+              if (pluginObj?.imports && typeof pluginObj.imports.css === "string") {
+                let rebuiltCss = "";
+                for (const cssFp of remainingCssImports) {
+                  if (cssFp.endsWith(".css") && fs.existsSync(cssFp)) {
+                    rebuiltCss += `<style>${fs.readFileSync(cssFp, "utf8")}</style>`;
+                  }
+                }
+                if (pluginObj.imports.css !== rebuiltCss) {
+                  pluginObj.imports.css = rebuiltCss;
+                  fs.writeFileSync(
+                    permCheck.mainJsPath,
+                    mainRaw.slice(0, mStart + marker.length) +
+                      JSON.stringify(pluginObj) +
+                      mainRaw.slice(mEnd),
+                    "utf8"
+                  );
+                  log("OK", `Cleaned Multi-Harness Hub CSS bundle from ${path.basename(permCheck.mainJsPath)}`);
+                }
+              }
+            }
           }
         }
       } catch {}

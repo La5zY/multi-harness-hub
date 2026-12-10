@@ -839,8 +839,9 @@ class AntigravityProvider extends BaseProvider {
     const beforeIds = new Set(this.readStorage({ limit: 200 }).sessions.map((s) => s.id));
     const beforeDirs = this._listBrainConversationDirs();
 
-    if (projectPath) {
-      const wsUri = vscodeApi.Uri.file(projectPath).toString();
+    const targetFolder = projectPath || ensureStandaloneWorkspaceDir();
+    if (targetFolder) {
+      const wsUri = vscodeApi.Uri.file(targetFolder).toString();
       if (!(await exec("antigravity.startNewConversation", wsUri))) {
         await exec("antigravity.startNewConversation");
       }

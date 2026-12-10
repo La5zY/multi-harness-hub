@@ -66,7 +66,7 @@ class SideChatTurnRailProvider {
       }),
       webviewView.onDidChangeVisibility(() => {
         if (webviewView.visible) {
-          this._railUiMode = "sensor";
+          this._railUiMode = this._externalDragActive ? "dropzone" : "sensor";
           this.refresh(true);
           this._startPolling();
         } else {

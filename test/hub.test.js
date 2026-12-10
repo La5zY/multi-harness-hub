@@ -99,7 +99,7 @@ function test(name, fn) {
   tests.push({ name, fn });
 }
 
-console.log("Running Multi-Harness Hub v2.0.1 tests...");
+console.log(`Running Multi-Harness Hub v${require("../package.json").version} tests...`);
 
 test("normalizePath handles file:// URIs and trailing slashes", () => {
   assert.equal(normalizePath("file:///Users/demo/my%20repo/"), "/Users/demo/my repo");
@@ -6630,6 +6630,204 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
     delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
     delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 60. v2.0.2 回归验证：左栏向上滚动防回拽、原生 Explorer 零 `> Conversations` 假目录栏、快速拖入防闪烁、子项目 Diff 与孤立会话清理
+test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer without synthetic Conversations pane, dropzone resize grace, subproject Git Diff & orphan session cleanup", async () => {
+  const rootDir = path.resolve(__dirname, "..");
+
+  // 1. Left Sidebar scroll sovereignty & zero WelcomePanelController synthetic selectSession ping-pong
+  const welcomePanelSrc = fs.readFileSync(
+    path.join(rootDir, "src", "services", "welcomePanel.js"),
+    "utf8"
+  );
+  assert.equal(
+    welcomePanelSrc.includes("vp.syncHighlightSession("),
+    false,
+    "WelcomePanelController.pushNexusState must never emit synthetic selectSession messages that yank left-sidebar scroll"
+  );
+
+  const webviewJsSrc = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+  assert.ok(
+    webviewJsSrc.includes("lastUserScrollAt") &&
+      webviewJsSrc.includes("lastAutoScrolledSessionKey") &&
+      webviewJsSrc.includes("markUserListScrollIntent"),
+    "webview.js must guard scrollActiveProjectAndSessionIntoView with lastUserScrollAt and lastAutoScrolledSessionKey"
+  );
+  assert.ok(
+    webviewJsSrc.includes("encodeURIComponent(seg)"),
+    "webview.js toFileUri must segment-encode # and ? safely"
+  );
+
+  // 2. No auto-mount of ~/.multi-harness-hub/Conversations into VS Code Explorer + auto-unmount legacy single-folder Conversations
+  const extSrc = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
+  assert.equal(
+    extSrc.includes("maybeAutoMountStandaloneWorkspace"),
+    false,
+    "extension.js must never auto-mount ~/.multi-harness-hub/Conversations as a workspace folder"
+  );
+  assert.ok(
+    extSrc.includes("maybeCloseLegacyStandaloneWorkspace") &&
+      extSrc.includes("workbench.action.closeFolder"),
+    "extension.js must auto-close legacy single-folder ~/.multi-harness-hub/Conversations mounts"
+  );
+
+  // 3. Fast-drag dropzone 360ms resize grace + Center Editor WebviewPanel pointer-events freedom
+  const turnRailJsSrc = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
+  assert.ok(
+    turnRailJsSrc.includes("dropzoneEnteredAt") && turnRailJsSrc.includes("refreshDropWatchdog(520)"),
+    "turnRail.js must apply a resize grace window on dragleave so fast drags across the 12px/18px sensor never collapse prematurely"
+  );
+  const glassCssSrc = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
+  assert.ok(
+    glassCssSrc.includes('.webview-overlay-content:has(iframe.webview[src*="purpose=webviewView" i])'),
+    "glass.css must scope webview-overlay-content pointer-events override strictly to sidebar WebviewViews"
+  );
+  assert.equal(
+    /\.monaco-workbench:not\(:has\(\.monaco-sash\.active\)\)\s+\.webview-overlay-content\s*,/.test(
+      glassCssSrc
+    ),
+    false,
+    "glass.css must not force pointer-events:auto on Center Editor WebviewPanel overlays"
+  );
+
+  // 4. Placeholder 0-turn blank session must not synthesize fake Turn #1
+  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
+  const blankOutline = extractSessionTurnOutline({
+    id: "blank-0",
+    harness: "codex",
+    title: "New Conversation",
+    projectPath: "",
+    filePath: "",
+  });
+  assert.equal(blankOutline.totalTurns, 0, "0-turn placeholder session must stay at 0 turns");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v202-reg-"));
+  try {
+    // 5. registerCustomProject & promoteIndependentProject must reject ~/.multi-harness-hub/Conversations
+    const {
+      registerCustomProject,
+      buildCollaborativeActionPayload,
+      resolveProjectMemoryPaths,
+    } = require("../src/core/projectMemory");
+    const { ensureStandaloneWorkspaceDir } = require("../src/core/types");
+    const scratchDir = ensureStandaloneWorkspaceDir(tmp);
+    const regScratch = registerCustomProject({ projectPath: scratchDir, baseHome: tmp });
+    assert.equal(regScratch.ok, false, "registerCustomProject must reject standalone scratch dir");
+
+    const reg = new ProviderRegistry(null, { baseHome: tmp });
+    const promScratch = await reg.promoteIndependentProject(null, { projectPath: scratchDir });
+    assert.equal(promScratch.ok, false, "promoteIndependentProject must reject standalone scratch dir");
+    reg.dispose();
+
+    // 6. Standalone / skipProjectMemoryWrite collaboration payload must never write project SHARED_MEMORY.md
+    const realProj = path.join(tmp, "RealCodeProject");
+    fs.mkdirSync(realProj, { recursive: true });
+    const memPaths = resolveProjectMemoryPaths(realProj, "RealCodeProject", tmp);
+    const standalonePayload = await buildCollaborativeActionPayload({
+      intent: "handoff",
+      targetKind: "session",
+      projectPath: "",
+      projectName: "Standalone Chat",
+      sourceSession: {
+        id: "standalone-s1",
+        harness: "codex",
+        title: "Polish Presentation Deck",
+        projectPath: realProj,
+        belongsToRealProject: false,
+      },
+      targetHarness: "claude",
+      skipProjectMemoryWrite: true,
+      baseHome: tmp,
+    });
+    assert.equal(standalonePayload.memoryFile, "");
+    assert.equal(
+      fs.existsSync(memPaths.memoryFile),
+      false,
+      "Standalone session collaboration must never create or overwrite a real Project's SHARED_MEMORY.md"
+    );
+
+    // 7. findOrphanedRecords preserves child session `harness` and matches unified `hub` backing projects
+    const { findOrphanedRecords, collectGitDiff, resolveGitBinary, invalidateGitCache } = require("../src/core/git");
+    const deletedDir = path.join("/nonexistent-mhh-v202-test-root", "DeletedProjectDir");
+    const orphanSess = {
+      id: "orph-s1",
+      harness: "claude",
+      title: "Orphaned Claude Chat",
+      projectId: `proj:path:${deletedDir.toLowerCase()}`,
+      projectPath: deletedDir,
+      belongsToRealProject: true,
+      filePath: path.join(tmp, "orph-s1.jsonl"),
+    };
+    const orphanRes = findOrphanedRecords(
+      {
+        projects: [
+          {
+            id: `proj:path:${deletedDir.toLowerCase()}`,
+            harness: "hub",
+            rawId: `ws:${deletedDir}`,
+            name: "DeletedProjectDir",
+            path: deletedDir,
+            isVirtual: false,
+            backingProjects: [{ harness: "hub", rawId: "custom", name: "DeletedProjectDir", path: deletedDir }],
+            sessions: [orphanSess],
+          },
+        ],
+        sessions: [orphanSess],
+      },
+      { baseHome: tmp }
+    );
+    assert.equal(orphanRes.orphanedProjects.length, 1);
+    assert.equal(orphanRes.orphanedProjects[0].sessions.length, 1);
+    assert.equal(
+      orphanRes.orphanedProjects[0].sessions[0].harness,
+      "claude",
+      "findOrphanedRecords must preserve child session harness so deleteProject deletes orphaned sessions"
+    );
+
+    // 8. collectGitDiff works cleanly on promoted monorepo subdirectory projects and scopes diff to that subdirectory
+    const { execFileSync } = require("node:child_process");
+    const gitBin = resolveGitBinary();
+    if (gitBin) {
+      const monoRoot = path.join(tmp, "monorepo-root");
+      const pkgA = path.join(monoRoot, "packages", "pkg-a");
+      const pkgB = path.join(monoRoot, "packages", "pkg-b");
+      fs.mkdirSync(pkgA, { recursive: true });
+      fs.mkdirSync(pkgB, { recursive: true });
+      const git = (args) =>
+        execFileSync(gitBin, args, {
+          cwd: monoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        });
+      git(["init", "-b", "main"]);
+      fs.writeFileSync(path.join(pkgA, "a.js"), "const a = 1;\n", "utf8");
+      fs.writeFileSync(path.join(pkgB, "b.js"), "const b = 1;\n", "utf8");
+      git(["add", "."]);
+      git(["commit", "-m", "init"]);
+
+      fs.writeFileSync(path.join(pkgA, "a.js"), "const a = 2;\n", "utf8");
+      fs.writeFileSync(path.join(pkgB, "b.js"), "const b = 999;\n", "utf8");
+      invalidateGitCache();
+
+      const subDiff = await collectGitDiff({ repoRoot: pkgA });
+      assert.equal(subDiff.ok, true, "collectGitDiff on a monorepo subdirectory must resolve parent Git root");
+      assert.ok(subDiff.diffText.includes("const a = 2;"));
+      assert.equal(
+        subDiff.diffText.includes("const b = 999;"),
+        false,
+        "Subdirectory collectGitDiff must stay scoped to packages/pkg-a"
+      );
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

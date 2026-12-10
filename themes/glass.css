@@ -207,12 +207,15 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   background-color: rgba(24, 27, 34, 0.98) !important;
 }
 
-/* 允许直接向左侧 Agent Sessions 与右侧 Side Chat（Codex / Claude / Antigravity）拖拽添加文件、文件夹与图片附件（突破 VS Code 默认强制按住 Shift 限制，屏蔽 z-index:10000 面板分屏遮罩抢占 drop 事件，且不影响拖动分割线） */
-/* Unlock direct file, folder & image drag-and-drop into Left Agent Sessions & Right Side Chat webviews without holding Shift (suppressing z-index:10000 pane drop overlay hijack while preserving sash resize) */
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content,
+/* 允许直接向左侧 Agent Sessions 与右侧 Side Chat（Codex / Claude / Antigravity）拖拽添加文件、文件夹与图片附件（仅限侧栏 `purpose=webviewView`，绝不拦截中央编辑区面板拖入打开代码标签页） */
+/* Unlock direct file, folder & image drag-and-drop into Left Agent Sessions & Right Side Chat sidebar WebviewViews (`purpose=webviewView`) without blocking drops onto the Center Editor */
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="purpose=webviewView" i]),
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="openai.chatgpt" i]),
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="claude-code" i]),
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="google-antigravity" i]),
 .monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="multi-harness-hub" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="extensionId=open-harness.multi-harness-hub" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i][src*="multi-harness-hub" i],
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i][src*="extensionId=open-harness.multi-harness-hub" i],
 .monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="openai.chatgpt" i],
 .monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="claude-code" i],
 .monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="google-antigravity" i] {
@@ -241,10 +244,64 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   border: 0 !important;
 }
 
-/* 保留原生 Explorer 全部折叠栏目（Open Editors / Folders / Agent Sessions / Outline / Timeline）及其拖拽分割线与 `⋯` 菜单开关 */
-/* Preserve all native Explorer sibling accordion sections (Open Editors / Folders / Agent Sessions / Outline / Timeline), sashes & `⋯` toggles */
+/* 保留原生 Explorer 全部真实折叠栏目（Open Editors / 真实项目目录 / Agent Sessions / Outline / Timeline），同时若误打开内部 `Conversations` 占位目录则自动隐藏多余的 `> Conversations` 折叠头 */
+/* Preserve all real native Explorer accordion sections while hiding any synthetic `> Conversations` scratch-folder header */
 .monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i]) {
   padding: 0 !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]),
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) {
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view),
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view) {
+  display: none !important;
+  flex: 0 0 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view,
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view {
+  position: relative !important;
+  top: auto !important;
+  left: auto !important;
+  width: 100% !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header:not(.expanded)),
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header:not(.expanded)) {
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]),
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 120px !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane,
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane > .pane-body,
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane > .pane-body {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
 }
 
 /* hub-side-turn-rail-v2
@@ -345,10 +402,10 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
 }
 
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]) > .split-view-view:has(.pane-header[aria-label*="Turn Rail Empty" i]) {
-  top: 52px !important;
-  bottom: 56px !important;
+  top: 48px !important;
+  bottom: 44px !important;
   left: 0 !important;
-  width: 10px !important;
+  width: 12px !important;
   height: auto !important;
   opacity: 0 !important;
   overflow: hidden !important;

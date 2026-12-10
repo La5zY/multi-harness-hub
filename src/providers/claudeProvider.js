@@ -17,6 +17,7 @@ const {
   isExistingFile,
   isOpenableFolder,
   isStandaloneScratchDir,
+  ensureStandaloneWorkspaceDir,
   isTooBroadDir,
   isNoiseFilePath,
   createProject,
@@ -701,10 +702,32 @@ class ClaudeProvider extends BaseProvider {
     if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return false;
     await this._ensureSidebarLocation(vscodeApi);
 
-    const validCwd =
+    const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
+    let resolvedCwd =
       projectPath && fs.existsSync(projectPath) && fs.statSync(projectPath).isDirectory()
         ? projectPath
-        : HOME;
+        : "";
+    if (!resolvedCwd && sessionId) {
+      const existingFile = this._findAllSessionFiles(sessionId)[0] || "";
+      if (existingFile && fs.existsSync(existingFile)) {
+        try {
+          const slice = readFileHeadTailUtf8(existingFile, 8192, 0);
+          for (const line of String(slice?.head || "").split(/\r?\n/)) {
+            if (!line.includes('"cwd"')) continue;
+            const parsed = JSON.parse(line);
+            if (
+              parsed?.cwd &&
+              fs.existsSync(parsed.cwd) &&
+              fs.statSync(parsed.cwd).isDirectory()
+            ) {
+              resolvedCwd = parsed.cwd;
+              break;
+            }
+          }
+        } catch {}
+      }
+    }
+    const validCwd = resolvedCwd || ensureStandaloneWorkspaceDir(inferredHome);
 
     // 1. 尝试官方 claude CLI 真实执行（复用已有 sessionId 或新建命名会话）
     // Attempt real execution via official `claude -p` (reusing sessionId or creating a named session)
@@ -934,8 +957,8 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
-  // 将 `~/.claude/projects/<rawId>` 下的 Claude 会话存储目录移入废纸篓（不影响用户本地源码目录）
-  async deleteProject(vscodeApi, { rawId }) {
+  // 将 `~/.claude/projects/<rawId>` 下的 Claude 会话存储移入废纸篓（自动保护已被用户迁移到其他项目或独立对话的 `.jsonl` 会话文件）
+  async deleteProject(vscodeApi, { rawId, keepSessionIds = [] }) {
     const cleanRaw = String(rawId || "").trim();
     if (
       !cleanRaw ||
@@ -952,7 +975,24 @@ class ClaudeProvider extends BaseProvider {
       return { ok: false, error: "Invalid Claude Code project directory path" };
     }
     if (!fs.existsSync(dir)) return { ok: false, error: "Claude Code project directory not found" };
+    const keepSet = new Set((Array.isArray(keepSessionIds) ? keepSessionIds : []).filter(Boolean));
     try {
+      if (keepSet.size > 0) {
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        const hasProtected = entries.some((ent) => {
+          const base = ent.name.endsWith(".jsonl") ? ent.name.slice(0, -6) : ent.name;
+          return keepSet.has(base);
+        });
+        if (hasProtected) {
+          for (const ent of entries) {
+            const base = ent.name.endsWith(".jsonl") ? ent.name.slice(0, -6) : ent.name;
+            if (keepSet.has(base)) continue;
+            await removePathWithTrash(vscodeApi, path.join(dir, ent.name));
+          }
+          this.invalidateCache();
+          return { ok: true, preservedRehomed: true };
+        }
+      }
       await removePathWithTrash(vscodeApi, dir);
       this.invalidateCache();
       return { ok: true };

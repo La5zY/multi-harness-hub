@@ -627,8 +627,15 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
     return { ok: false, error: "Target is not inside a Git repository" };
   }
 
+  const scopeDir = effectiveRoot;
+  const gitRoot = findGitRoot(effectiveRoot);
+  if (!gitRoot) {
+    return { ok: false, error: "Target is not inside a Git repository" };
+  }
+  effectiveRoot = gitRoot;
+
   const cleanFiles = rawList
-    .map((p) => (path.isAbsolute(p) ? normalizePath(p) : normalizePath(path.resolve(effectiveRoot, p))))
+    .map((p) => (path.isAbsolute(p) ? normalizePath(p) : normalizePath(path.resolve(scopeDir, p))))
     .filter(Boolean);
 
   const snap = getRepoGitSnapshot(effectiveRoot, { force: true });
@@ -636,7 +643,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
     return { ok: false, error: "Unable to read Git repository status" };
   }
 
-  // 只允许采集位于当前 Git 仓库内部的文件；若调用方指定了文件列表但全都在仓库外部，直接报错拒绝，绝不退化成全仓库 Diff
+  // 只允许采集位于当前 Git 仓库内部的文件；若传入的是升级为独立子项目的单仓子目录且未指定具体文件，自动将 Diff 限定在该子目录内
   const relTargets = [];
   for (const fp of cleanFiles) {
     const rel = path.relative(effectiveRoot, fp);
@@ -646,6 +653,12 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   }
   if (cleanFiles.length > 0 && relTargets.length === 0) {
     return { ok: false, error: "Requested filePaths are outside the Git repository" };
+  }
+  if (cleanFiles.length === 0 && scopeDir && scopeDir !== effectiveRoot) {
+    const subRel = path.relative(effectiveRoot, scopeDir);
+    if (subRel && !subRel.startsWith("..") && !path.isAbsolute(subRel)) {
+      relTargets.push(subRel.replace(/\\/g, "/"));
+    }
   }
 
   const pathArgs = relTargets.length > 0 ? ["--", ...relTargets] : [];
@@ -1154,7 +1167,7 @@ function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome =
         orphanedProjIds.add(p.id);
         if (bp.id) orphanedProjIds.add(bp.id);
         const bpSessions = projSessions.filter((s) => {
-          if (bp.harness && s.harness !== bp.harness) return false;
+          if (bp.harness && bp.harness !== "hub" && s.harness !== bp.harness) return false;
           const sNorm = resolveRemappedPath(s.projectPath || bp.path || p.path);
           return !sNorm || (!fs.existsSync(sNorm) && !hasSurvivingPlacementParent(sNorm));
         });
@@ -1165,7 +1178,11 @@ function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome =
           name: bp.name || p.name,
           path: norm,
           sessionCount: bpSessions.length,
-          sessions: bpSessions.map((s) => ({ id: s.id, filePath: s.filePath || "" })),
+          sessions: bpSessions.map((s) => ({
+            id: s.id,
+            harness: s.harness,
+            filePath: s.filePath || "",
+          })),
         });
       }
     }

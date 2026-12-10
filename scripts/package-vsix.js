@@ -42,14 +42,14 @@ function copyTree(srcDir, dstDir, filterFn = null) {
 
 const contentTypesXml = `<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension=".json" ContentType="application/json"/>
-  <Default Extension=".js" ContentType="application/javascript"/>
-  <Default Extension=".css" ContentType="text/css"/>
-  <Default Extension=".svg" ContentType="image/svg+xml"/>
-  <Default Extension=".png" ContentType="image/png"/>
-  <Default Extension=".md" ContentType="text/markdown"/>
-  <Default Extension=".txt" ContentType="text/plain"/>
-  <Default Extension=".vsixmanifest" ContentType="text/xml"/>
+  <Default Extension="json" ContentType="application/json"/>
+  <Default Extension="js" ContentType="application/javascript"/>
+  <Default Extension="css" ContentType="text/css"/>
+  <Default Extension="svg" ContentType="image/svg+xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="md" ContentType="text/markdown"/>
+  <Default Extension="txt" ContentType="text/plain"/>
+  <Default Extension="vsixmanifest" ContentType="text/xml"/>
 </Types>
 `;
 
@@ -114,17 +114,25 @@ try {
 
   if (process.platform === "win32") {
     const zipTmp = `${outFile}.zip`;
-    // 转义 PowerShell 单引号字符串中的引号字符，保证 Windows 打包命令安全
-    const escPs = (p) => String(p).replace(/'/g, "''");
-    execFileSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-Command",
-        `Compress-Archive -Path '${escPs(stageDir)}\\*' -DestinationPath '${escPs(zipTmp)}' -Force`,
-      ],
-      { stdio: "inherit" }
-    );
+    const sysTar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+    if (fs.existsSync(sysTar)) {
+      execFileSync(sysTar, ["-a", "-c", "-f", zipTmp, "[Content_Types].xml", "extension.vsixmanifest", "extension"], {
+        cwd: stageDir,
+        stdio: "inherit",
+      });
+    } else {
+      // 转义 PowerShell 单引号字符串中的引号字符，保证 Windows 打包命令安全
+      const escPs = (p) => String(p).replace(/'/g, "''");
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `Compress-Archive -Path '${escPs(stageDir)}\\*' -DestinationPath '${escPs(zipTmp)}' -Force`,
+        ],
+        { stdio: "inherit" }
+      );
+    }
     fs.renameSync(zipTmp, outFile);
   } else {
     const zipBin = fs.existsSync("/usr/bin/zip") ? "/usr/bin/zip" : "zip";

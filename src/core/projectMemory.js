@@ -20,6 +20,7 @@ const {
   normalizePath,
   projectNameFromPath,
   cleanTitle,
+  isStandaloneScratchDir,
   isTooBroadDir,
   isPaperDocumentPath,
 } = require("./types");
@@ -396,6 +397,7 @@ async function buildCollaborativeActionPayload({
   branchName = "",
   worktreePath = "",
   userNote = "",
+  skipProjectMemoryWrite = false,
   baseHome = HOME,
 } = {}) {
   const meta = INTENT_META[intent] || INTENT_META.continue;
@@ -424,32 +426,48 @@ async function buildCollaborativeActionPayload({
     ? DEEP_READ_SESSION_TITLE
     : cleanTitle(`${effectiveMeta.shortPrefix} · ${targetLabel}`, effectiveMeta.label, 68);
 
-  // 先把本次跨模型协同记录写进台账，再一次性刷新磁盘上的 SHARED_MEMORY.md（避免同一请求内重复刷盘两次）
-  recordProjectCoordinationEvent(
-    effectiveProjectPath,
-    {
-      intent: isPaperRead ? "deepRead" : intent,
-      targetKind,
-      targetLabel,
-      fromHarness: sourceSession?.harness || "",
-      toHarness: targetHarness,
-      branch: branchName,
-      note: userNote || effectiveMeta.label,
-    },
-    { projectName: displayProj, baseHome }
+  const shouldPersistMemory = Boolean(
+    !skipProjectMemoryWrite &&
+      !isPaperRead &&
+      effectiveProjectPath &&
+      !isStandaloneScratchDir(effectiveProjectPath, baseHome) &&
+      !isTooBroadDir(effectiveProjectPath, baseHome)
   );
 
-  const synced = syncProjectSharedMemory({
-    projectPath: effectiveProjectPath,
-    projectName: displayProj,
-    projectSessions,
-    baseHome,
-  });
+  // 仅当目标属于真实 Project 时才把跨模型协同记录写进项目台账并刷新磁盘 SHARED_MEMORY.md；独立普通对话与持久精读绝不污染无关项目记忆
+  if (shouldPersistMemory) {
+    recordProjectCoordinationEvent(
+      effectiveProjectPath,
+      {
+        intent: isPaperRead ? "deepRead" : intent,
+        targetKind,
+        targetLabel,
+        fromHarness: sourceSession?.harness || "",
+        toHarness: targetHarness,
+        branch: branchName,
+        note: userNote || effectiveMeta.label,
+      },
+      { projectName: displayProj, baseHome }
+    );
+  }
+
+  const synced = shouldPersistMemory
+    ? syncProjectSharedMemory({
+        projectPath: effectiveProjectPath,
+        projectName: displayProj,
+        projectSessions,
+        baseHome,
+      })
+    : { memoryFile: "", pinnedNotes: "", rules: [], peerLines: [], memories: [] };
   const sections = [
-    `# [${effectiveMeta.label}] Project: ${displayProj}`,
-    effectiveProjectPath ? `- **Project Root**: \`${worktreePath || effectiveProjectPath}\`` : "",
+    `# [${effectiveMeta.label}] ${shouldPersistMemory ? `Project: ${displayProj}` : targetLabel}`,
+    shouldPersistMemory && effectiveProjectPath
+      ? `- **Project Root**: \`${worktreePath || effectiveProjectPath}\``
+      : "",
     branchName ? `- **Active Branch / Worktree**: \`${branchName}\`${worktreePath ? ` (isolated worktree synced from \`${effectiveProjectPath}\`)` : ""}` : "",
-    `- **Shared Project Memory File**: \`${synced.memoryFile}\` (shared across Antigravity, Codex, and Claude Code)`,
+    synced.memoryFile
+      ? `- **Shared Project Memory File**: \`${synced.memoryFile}\` (shared across Antigravity, Codex, and Claude Code)`
+      : "",
   ].filter(Boolean);
 
   // 1. 注入用户置顶项目笔记与跨工具规则摘要（让 Claude 自动获得 AGENTS.md，让 Codex/AGY 自动获得 CLAUDE.md）
@@ -804,6 +822,9 @@ function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {})
   const norm = normalizePath(projectPath);
   if (!norm || !fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) {
     return { ok: false, error: `Directory does not exist: ${projectPath || ""}` };
+  }
+  if (isStandaloneScratchDir(norm, baseHome) || isTooBroadDir(norm, baseHome)) {
+    return { ok: false, error: `Cannot register standalone scratch or broad system directory as a Project: ${norm}` };
   }
   const cleanName = String(name || "").replace(/\s+/g, " ").trim() || projectNameFromPath(norm) || "Project";
   const isCI = process.platform === "darwin" || process.platform === "win32";

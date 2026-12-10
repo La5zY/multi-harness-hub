@@ -86,7 +86,7 @@ jobs:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
           if [[ -n "$VSCE_PAT" ]]; then
-            vsce publish --packagePath dist/*.vsix
+            vsce publish --skip-duplicate --packagePath dist/*.vsix
           else
             vsce publish --oidc --skip-duplicate --packagePath dist/*.vsix
           fi
@@ -112,4 +112,4 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           : "${OVSX_PAT:?Set the OVSX_PAT repository secret}"
-          ovsx publish dist/*.vsix
+          ovsx publish --skip-duplicate dist/*.vsix

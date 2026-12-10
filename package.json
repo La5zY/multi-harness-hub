@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -403,11 +403,6 @@
           "type": "boolean",
           "default": true,
           "description": "Auto-float a compact conversation turn directory rail (• | • | ... ⦿) when hovering the left boundary of Antigravity, Codex, and Claude Code Side Chat panes."
-        },
-        "harnessHub.autoMountStandaloneWorkspace": {
-          "type": "boolean",
-          "default": true,
-          "description": "Automatically mount a neutral standalone Conversations workspace (~/.multi-harness-hub/Conversations) when VS Code starts with No Folder Opened, unlocking direct projectless chats and file attachments in Codex, Antigravity, and Claude Code without merging chats into existing projects."
         }
       }
     }

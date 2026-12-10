@@ -93,6 +93,9 @@
   let restoredFromVscodeState = false;
   let pendingRestoredScrollTop = 0;
   let scrollSaveTimer = null;
+  let lastUserScrollAt = 0;
+  let programmaticScrollUntil = 0;
+  let lastAutoScrolledSessionKey = "";
 
   try {
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
@@ -106,6 +109,7 @@
       }
       if (typeof saved.activeSessionKey === "string") {
         state.activeSessionKey = saved.activeSessionKey;
+        lastAutoScrolledSessionKey = saved.activeSessionKey;
       }
       if (typeof saved.activeFilePath === "string") {
         state.activeFilePath = saved.activeFilePath;
@@ -952,10 +956,11 @@
   // 检测外部拖入事件是否携带本地文件或 VS Code 编辑器资源引用
   function hasExternalFileDragTypes(dt) {
     if (!dt || !dt.types) return false;
-    const types = Array.from(dt.types);
+    const types = Array.from(dt.types).map((t) => String(t).toLowerCase());
     return (
-      types.includes("Files") ||
+      types.includes("files") ||
       types.includes("application/vnd.code.uri-list") ||
+      types.includes("text/uri-list") ||
       types.includes("resourceurls") ||
       types.includes("codeeditors") ||
       types.includes("codefiles")
@@ -1002,18 +1007,22 @@
     }
   });
 
-  // 将本地绝对路径编码为标准 `file://` URI
+  // 将本地绝对路径按路径分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含井号或问号时路径被截断）
   function toFileUri(absPath) {
     const norm = String(absPath || "").replace(/\\/g, "/");
-    return encodeURI(norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`);
+    const encoded = norm
+      .split("/")
+      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+      .join("/");
+    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
   }
 
-  // 将 `file://` URI 或原始路径字符串还原为本地磁盘绝对路径
+  // 将 `file://`（含 `file://localhost/...`）URI 或原始路径字符串还原为本地磁盘绝对路径
   function fromFileUri(rawUri) {
     const t = String(rawUri || "").trim();
     if (!t || t.startsWith("#")) return "";
     if (/^file:\/\//i.test(t)) {
-      let rest = t.replace(/^file:\/\//i, "");
+      let rest = t.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
       try {
         rest = decodeURIComponent(rest);
       } catch {}
@@ -1340,6 +1349,10 @@
       clearDragVisuals();
       if (finishedSession?.payload?.path) {
         vscode.postMessage({ type: "internalFileDragState", active: false });
+      }
+      if (state.pendingRenderAfterHover && !state.isPointerOverList && !isEditingAny()) {
+        state.pendingRenderAfterHover = false;
+        renderAll();
       }
       if (shouldRelayUnhandledDropToSideChat(ev, finishedSession)) {
         vscode.postMessage({
@@ -2764,6 +2777,7 @@
           }
         }
         state.activeSessionKey = key;
+        lastAutoScrolledSessionKey = key;
         state.activeHarness = s.harness;
         if (state.filterHarness !== "all" && state.filterHarness !== s.harness) {
           state.filterHarness = s.harness;
@@ -2913,9 +2927,21 @@
     }
   }
 
-  // 右侧切换会话联动左栏后，平滑滚动列表使当前聚焦项目头与激活会话同时保持在可视区内
-  function scrollActiveProjectAndSessionIntoView() {
+  // 右侧切换会话或通过全局搜索跳转时，在绝不打断用户主动滚动的前提下平滑定位到激活会话（同一会话绝不重复拉拽）
+  function scrollActiveProjectAndSessionIntoView({ force = false } = {}) {
+    const targetKey = state.activeSessionKey || "";
+    if (!targetKey) return;
+    if (!force) {
+      if (targetKey === lastAutoScrolledSessionKey) return;
+      if (state.isPointerOverList || Date.now() - lastUserScrollAt < 2600) {
+        lastAutoScrolledSessionKey = targetKey;
+        return;
+      }
+    }
+    lastAutoScrolledSessionKey = targetKey;
+    programmaticScrollUntil = Date.now() + 520;
     requestAnimationFrame(() => {
+      programmaticScrollUntil = Date.now() + 520;
       const projHdr = listContainer.querySelector(".project-header.active-project");
       const activeEl = listContainer.querySelector(".session-item.active");
       if (projHdr && activeEl && listContainer) {
@@ -3461,20 +3487,30 @@
     closeCtxMenu();
   });
 
-  // 鼠标移出会话列表区域后，立即执行悬停期间被延迟挂起的状态重绘
+  // 鼠标移出会话列表区域后，在未处于拖拽或行内编辑状态时立即执行悬停期间被延迟挂起的状态重绘
   const flushDeferredHoverRender = () => {
     state.isPointerOverList = false;
-    if (state.pendingRenderAfterHover && !isEditingAny()) {
+    if (state.pendingRenderAfterHover && !isEditingAny() && !activeDragSession) {
       state.pendingRenderAfterHover = false;
       renderAll();
     }
+  };
+
+  // 记录用户主动滚动侧边栏的时间戳，防止后台轮询或右侧焦点抖动将用户正在向上翻阅的列表强行拉回当前对话
+  const markUserListScrollIntent = () => {
+    lastUserScrollAt = Date.now();
   };
 
   listContainer.addEventListener("mouseenter", () => {
     state.isPointerOverList = true;
   });
   listContainer.addEventListener("mouseleave", flushDeferredHoverRender);
+  listContainer.addEventListener("wheel", markUserListScrollIntent, { passive: true });
+  listContainer.addEventListener("touchmove", markUserListScrollIntent, { passive: true });
   listContainer.addEventListener("scroll", () => {
+    if (Date.now() > programmaticScrollUntil) {
+      lastUserScrollAt = Date.now();
+    }
     closeCtxMenu();
     if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
     scrollSaveTimer = setTimeout(() => {
@@ -3567,18 +3603,23 @@
       buildNewChatPopover();
       renderFilterChips();
 
+      const genuinelySwitchedToNewSession = Boolean(
+        activeSessionChangedFromBackend &&
+          state.activeSessionKey &&
+          state.activeSessionKey !== lastAutoScrolledSessionKey
+      );
       const forceNow = Boolean(
         msg.initialLoad ||
           state.forceNextStateRender ||
-          activeSessionChangedFromBackend ||
-          activeSessionClearedFromBackend
+          genuinelySwitchedToNewSession ||
+          (activeSessionClearedFromBackend && !state.isPointerOverList)
       );
       state.forceNextStateRender = false;
 
       if (isEditingAny()) {
         return;
       }
-      if (state.isPointerOverList && !forceNow) {
+      if (activeDragSession || (state.isPointerOverList && !forceNow)) {
         state.pendingRenderAfterHover = true;
         updateChipCountsOnly();
       } else {
@@ -3586,16 +3627,26 @@
         renderAll();
         if (wasRestoredReload) {
           if (pendingRestoredScrollTop > 0) {
+            programmaticScrollUntil = Date.now() + 360;
             listContainer.scrollTop = pendingRestoredScrollTop;
             pendingRestoredScrollTop = 0;
           }
-        } else if (activeSessionChangedFromBackend || msg.initialLoad) {
-          scrollActiveProjectAndSessionIntoView();
+          if (state.activeSessionKey) {
+            lastAutoScrolledSessionKey = state.activeSessionKey;
+          }
+        } else if (msg.initialLoad && state.activeSessionKey) {
+          scrollActiveProjectAndSessionIntoView({ force: true });
+        } else if (genuinelySwitchedToNewSession) {
+          scrollActiveProjectAndSessionIntoView({ force: false });
         }
       }
     } else if (msg.type === "selectSession" && msg.harness && msg.sessionId) {
       const prevSessionKey = state.activeSessionKey;
       const nextKey = msg.harness + ":" + msg.sessionId;
+      const forceScroll = Boolean(msg.forceScroll);
+      if (nextKey === prevSessionKey && !forceScroll) {
+        return;
+      }
       state.activeHarness = msg.harness;
       state.activeSessionKey = nextKey;
       syncActiveProjectFocus(nextKey, prevSessionKey, {
@@ -3603,8 +3654,14 @@
         isInitial: false,
       });
       renderFilterChips();
-      renderAll();
-      scrollActiveProjectAndSessionIntoView();
+      if (!activeDragSession && !isEditingAny()) {
+        renderAll();
+      } else {
+        state.pendingRenderAfterHover = true;
+      }
+      if (forceScroll || (msg.shouldScroll !== false && nextKey !== lastAutoScrolledSessionKey)) {
+        scrollActiveProjectAndSessionIntoView({ force: forceScroll });
+      }
     } else if (msg.type === "dirEntries" && msg.dirPath) {
       state.dirCache.set(msg.dirPath, {
         loading: false,

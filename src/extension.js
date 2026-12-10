@@ -317,11 +317,14 @@ function activate(context) {
       rail.refresh(force);
     }
   };
-  // 当左侧栏或中央看板开始/结束拖拽本地文件时，同步展开或收起右侧活跃 Side Chat 的全屏附件投递区
+  // 当左侧栏或中央看板开始/结束拖拽本地文件时，同步展开或收起右侧可见及活跃 Side Chat 的全屏附件投递区
   const syncTurnRailsExternalDrag = (active = false) => {
     const activeH = resolveActiveHarness();
     for (const rail of turnRails) {
-      rail.setExternalDragActive(Boolean(active && (!activeH || rail._harness === activeH)));
+      const shouldExpand = Boolean(
+        active && (rail._view?.visible || !activeH || rail._harness === activeH)
+      );
+      rail.setExternalDragActive(shouldExpand);
     }
   };
 
@@ -472,6 +475,9 @@ function activate(context) {
   viewProvider.setOnInternalFileDragState((active) => {
     syncTurnRailsExternalDrag(active);
   });
+  welcomePanel.setOnInternalFileDragState((active) => {
+    syncTurnRailsExternalDrag(active);
+  });
 
   // 切换活跃模型并按用户首选启动模式打开对应的右侧 Side Chat 或终端 CLI
   const launchHarness = async (harnessId, options = {}) => {
@@ -540,7 +546,10 @@ function activate(context) {
         ).catch(() => {});
       }
 
-      if (fs.existsSync(srcSettings)) {
+      const hasVibrancyNow =
+        interactiveInstall ||
+        Boolean(vscode.extensions.getExtension("illixion.vscode-vibrancy-continued"));
+      if (hasVibrancyNow && fs.existsSync(srcSettings)) {
         const glassSpec = JSON.parse(fs.readFileSync(srcSettings, "utf8"));
         const wbCfg = vscode.workspace.getConfiguration("workbench");
         const curColors = wbCfg.get("colorCustomizations") || {};
@@ -752,12 +761,12 @@ function activate(context) {
       const mainTxt = fs.readFileSync(mainJsPath, "utf8");
       const hasVibrancy = mainTxt.includes("VSCODE-VIBRANCY-START");
       const hasHubRule =
-        (mainTxt.includes('src*=\\"multi-harness-hub\\"') ||
-          mainTxt.includes('src*="multi-harness-hub"') ||
-          mainTxt.includes('src*=\\"multi-harness-hub\\" i]') ||
-          mainTxt.includes('src*="multi-harness-hub" i]')) &&
+        (mainTxt.includes("purpose=webviewView") ||
+          mainTxt.includes('src*=\\"multi-harness-hub\\"') ||
+          mainTxt.includes('src*="multi-harness-hub"')) &&
         mainTxt.includes("monaco-pane-drop-overlay") &&
         mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER) &&
+        mainTxt.includes("Turn Rail Preview Dropzone") &&
         !mainTxt.includes(".explorer-viewlet") &&
         !mainTxt.includes("split-view-container:has(.pane-header");
       const hadMarkerBefore = mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
@@ -829,6 +838,16 @@ function activate(context) {
       }
 
       const wbCfg = vscode.workspace.getConfiguration("workbench");
+      const currentTheme = String(wbCfg.get("colorTheme") || "");
+      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      const usesLiquidGlass =
+        currentTheme.startsWith("Liquid Glass") ||
+        String(wbCfg.get("preferredLightColorTheme") || "").startsWith("Liquid Glass") ||
+        String(wbCfg.get("preferredDarkColorTheme") || "").startsWith("Liquid Glass");
+      if (!vibExt && !usesLiquidGlass) {
+        return;
+      }
+
       let prefLight = String(wbCfg.get("preferredLightColorTheme") || "");
       let prefDark = String(wbCfg.get("preferredDarkColorTheme") || "");
 
@@ -857,7 +876,6 @@ function activate(context) {
         ).catch(() => {});
       }
 
-      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
       if (vibExt) {
         const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
         const hasGlassImport = (vibCfg.get("imports") || []).some((p) =>
@@ -876,6 +894,13 @@ function activate(context) {
         }
       }
 
+      // 仅当用户当前使用的是 Liquid Glass 或默认主题（未主动切换成 One Dark Pro 等第三方主题）时才自动跟随日出日落切换
+      const canAutoManageActiveTheme = (themeName) =>
+        !themeName ||
+        themeName.startsWith("Liquid Glass") ||
+        (Boolean(vibExt) &&
+          (themeName.startsWith("Default ") || themeName === "Light+" || themeName === "Dark+"));
+
       if (process.platform === "darwin") {
         execFile(
           "/usr/bin/defaults",
@@ -884,8 +909,8 @@ function activate(context) {
           (err, stdout) => {
             const osIsDark = !err && /dark/i.test(String(stdout || ""));
             const targetTheme = osIsDark ? prefDark : prefLight;
-            const currentTheme = String(wbCfg.get("colorTheme") || "");
-            if (targetTheme && currentTheme !== targetTheme) {
+            const liveTheme = String(wbCfg.get("colorTheme") || "");
+            if (targetTheme && liveTheme !== targetTheme && canAutoManageActiveTheme(liveTheme)) {
               Promise.resolve(
                 wbCfg.update("colorTheme", targetTheme, vscode.ConfigurationTarget.Global)
               ).catch(() => {});
@@ -898,15 +923,7 @@ function activate(context) {
           curKind === vscode.ColorThemeKind?.Light ||
           curKind === vscode.ColorThemeKind?.HighContrastLight;
         const targetTheme = isLightNow ? prefLight : prefDark;
-        const currentTheme = String(wbCfg.get("colorTheme") || "");
-        if (
-          targetTheme &&
-          currentTheme !== targetTheme &&
-          (currentTheme.startsWith("Default ") ||
-            currentTheme === "Light+" ||
-            currentTheme === "Dark+" ||
-            currentTheme.startsWith("Liquid Glass"))
-        ) {
+        if (targetTheme && currentTheme !== targetTheme && canAutoManageActiveTheme(currentTheme)) {
           Promise.resolve(
             wbCfg.update("colorTheme", targetTheme, vscode.ConfigurationTarget.Global)
           ).catch(() => {});
@@ -953,39 +970,29 @@ function activate(context) {
     } catch {}
   };
 
-  // 当 VS Code 以空白窗口（No Folder Opened）启动时，自动挂载中立独立对话目录 `~/.multi-harness-hub/Conversations`：
-  // 原因：Codex 等 VS Code 侧栏扩展在 `workspaceFolders` 为空时会禁用输入框并强制要求“Select your project”，
-  // Antigravity 也会引导借用既有项目导致普通聊天误并入旧项目；挂载 `Conversations` 单文件夹窗口后三家均可零配置一键发起纯独立对话与添加附件，且绝不在 PROJECTS 区生成假项目。
-  const maybeAutoMountStandaloneWorkspace = () => {
+  // 若当前窗口曾被旧版自动挂载到了 `~/.multi-harness-hub/Conversations` 内部草稿夹（导致原生 Explorer 顶部多出多余的 `> Conversations` 折叠栏），
+  // 自动卸载关闭该占位目录恢复清爽的「无文件夹」工作台（三家扩展均原生支持无项目独立聊天，由 Agent Sessions 内部分好 PROJECTS 与 CONVERSATIONS）
+  const maybeCloseLegacyStandaloneWorkspace = () => {
     try {
-      if (readHubConfig().autoMountStandaloneWorkspace === false) return false;
       if (vscode.env?.remoteName) return false;
       if (vscode.workspace.workspaceFile) return false;
-      if (
-        Array.isArray(vscode.workspace.workspaceFolders) &&
-        vscode.workspace.workspaceFolders.length > 0
-      ) {
-        return false;
-      }
+      const folders = vscode.workspace.workspaceFolders;
+      if (!Array.isArray(folders) || folders.length !== 1) return false;
+      const onlyPath = normalizePath(folders[0]?.uri?.fsPath || "").replace(/\\/g, "/");
+      if (!/\/\.multi-harness-hub\/conversations$/i.test(onlyPath)) return false;
+
       const hasDirtyTab = (vscode.window.tabGroups?.all || []).some((g) =>
         (g?.tabs || []).some((t) => Boolean(t?.isDirty))
       );
       if (hasDirtyTab) return false;
-      const lastAutoMountAt = Number(
-        context.globalState.get("harnessHub.lastStandaloneAutoMountAt", 0) || 0
+      const lastCloseAt = Number(
+        context.globalState.get("harnessHub.lastStandaloneAutoUnmountAt", 0) || 0
       );
-      if (Date.now() - lastAutoMountAt < 12000) return false;
-      const standaloneDir = ensureStandaloneWorkspaceDir();
-      if (!standaloneDir || !fs.existsSync(standaloneDir)) return false;
+      if (Date.now() - lastCloseAt < 12000) return false;
       Promise.resolve(
-        context.globalState.update("harnessHub.lastStandaloneAutoMountAt", Date.now())
+        context.globalState.update("harnessHub.lastStandaloneAutoUnmountAt", Date.now())
       ).catch(() => {});
-      Promise.resolve(
-        vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(standaloneDir), {
-          forceNewWindow: false,
-          forceReuseWindow: true,
-        })
-      ).catch(() => {});
+      Promise.resolve(vscode.commands.executeCommand("workbench.action.closeFolder")).catch(() => {});
       return true;
     } catch {
       return false;
@@ -994,7 +1001,7 @@ function activate(context) {
 
   const earlySidebarTimer = setTimeout(revealPrimarySidebarHub, 60);
   const startupTimer = setTimeout(() => {
-    if (maybeAutoMountStandaloneWorkspace()) return;
+    if (maybeCloseLegacyStandaloneWorkspace()) return;
     revealPrimarySidebarHub();
     ensureOutOfBoxWorkbenchParity({ interactiveInstall: false })
       .catch(() => {})

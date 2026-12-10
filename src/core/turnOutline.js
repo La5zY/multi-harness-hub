@@ -483,15 +483,21 @@ function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 240 } 
     turns = parseClaudeTurns(session);
   }
 
-  // 若会话刚创建尚无本地 transcript 落盘，用会话标题兜底生成第 1 轮节点
-  if (turns.length === 0 && session.title) {
+  // 若会话已真实发起提问但本地完整 transcript 尚未落盘，用非默认占位标题兜底生成第 1 轮节点（新建未发言的空白会话保持 0 轮不显示圆点）
+  const rawTitle = String(session.title || "").trim();
+  const isPlaceholderTitle =
+    !rawTitle ||
+    /^(?:new (?:conversation|chat|session)|untitled|(?:antigravity|codex|claude(?: code)?|conversation)\s*\([0-9a-f_-]+\))$/i.test(
+      rawTitle
+    );
+  if (turns.length === 0 && !isPlaceholderTitle) {
     turns = [
       {
         index: 0,
         turnNumber: 1,
         turnId: "turn-0",
         timestamp: Number(session.updatedAt) || 0,
-        prompt: cleanPromptText(session.title),
+        prompt: cleanPromptText(rawTitle),
         response: "",
         files: (session.files || []).slice(0, 3).map((f) => f.path).filter(Boolean),
       },

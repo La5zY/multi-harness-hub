@@ -18,6 +18,7 @@ const {
   createPersistentSessionCoordinator,
   isPaperDocumentPath,
   isStandaloneScratchDir,
+  ensureStandaloneWorkspaceDir,
   isTooBroadDir,
   summarizeTokenTelemetry,
 } = require("../core/types");
@@ -84,7 +85,6 @@ function readHubConfig() {
     autoReaderMode: cfg.get("autoReaderMode", true),
     takeOverPrimarySidebar: cfg.get("takeOverPrimarySidebar", true),
     sideChatTurnRail: cfg.get("sideChatTurnRail", true),
-    autoMountStandaloneWorkspace: cfg.get("autoMountStandaloneWorkspace", true),
   };
 }
 
@@ -821,7 +821,7 @@ class WorkspaceBridge {
     );
 
     const seedPath = isStandaloneSessionTarget
-      ? normalizePath(preloadedSession.projectPath || "")
+      ? ""
       : normalizePath(projectPath) ||
         (cleanFile
           ? fs.existsSync(cleanFile) && fs.statSync(cleanFile).isDirectory()
@@ -835,9 +835,8 @@ class WorkspaceBridge {
     const collected = isStandaloneSessionTarget
       ? {
           gitData: enrichHubDataWithGit(rawSnap, { force: false }),
-          canonicalRoot: seedPath,
-          resolvedName:
-            preloadedSession.title || projectNameFromPath(seedPath) || "Conversation",
+          canonicalRoot: "",
+          resolvedName: preloadedSession.title || "Conversation",
           projectSessions: [preloadedSession],
         }
       : this._collectProjectSessions(registry, seedPath, projectName, rawSnap);
@@ -851,8 +850,9 @@ class WorkspaceBridge {
           ) || preloadedSession
         : null;
 
-    const effectiveProjRoot =
-      canonicalRoot || normalizePath(sourceSession?.projectPath || "") || seedPath;
+    const effectiveProjRoot = isStandaloneSessionTarget
+      ? ""
+      : canonicalRoot || normalizePath(sourceSession?.projectPath || "") || seedPath;
     const targetSubjectLabel =
       effectiveKind === "file" && cleanFile
         ? path.basename(cleanFile)
@@ -1035,7 +1035,7 @@ class WorkspaceBridge {
           const payload = await buildCollaborativeActionPayload({
             intent: chosenIntent,
             targetKind: effectiveKind,
-            projectPath: effectiveProjRoot,
+            projectPath: routeToPersistentDeepRead ? "" : effectiveProjRoot,
             projectName: resolvedName,
             projectSessions,
             sourceSession,
@@ -1044,6 +1044,7 @@ class WorkspaceBridge {
             branchName,
             worktreePath,
             userNote: directiveNote,
+            skipProjectMemoryWrite: Boolean(isStandaloneSessionTarget || routeToPersistentDeepRead),
           });
 
           // 论文精读统一定向至固定「AI 情报精读」持久会话；同厂商 Continue Work 直接续聊源会话，绝不重复新开对话框
@@ -1057,6 +1058,7 @@ class WorkspaceBridge {
           // 自动把新建出的会话登记到该项目名下，让跨模型接力真正落在同一个 Project 里共享记忆，而普通聊天不受影响。
           const shouldBindToProject = Boolean(
             !routeToPersistentDeepRead &&
+              !isStandaloneSessionTarget &&
               effectiveProjRoot &&
               !isTooBroadDir(effectiveProjRoot) &&
               (effectiveKind === "project" || sourceSession?.belongsToRealProject)
@@ -1074,6 +1076,14 @@ class WorkspaceBridge {
             } catch {}
           };
 
+          const launchProjectPath = routeToPersistentDeepRead
+            ? ""
+            : isStandaloneSessionTarget
+              ? reuseSessionId && sourceSession?.projectPath
+                ? sourceSession.projectPath
+                : ""
+              : payload.effectiveProjectPath;
+
           const sendRes = await registry.sendPrompt(chosenHarness, vscode, this, {
             prompt: payload.prompt,
             title: payload.sessionTitle,
@@ -1082,7 +1092,7 @@ class WorkspaceBridge {
             deepReadTitle: routeToPersistentDeepRead ? DEEP_READ_SESSION_TITLE : "",
             allowWorkspaceWrite: payload.allowWorkspaceWrite,
             mode: cfg.launchMode,
-            projectPath: payload.effectiveProjectPath,
+            projectPath: launchProjectPath,
             onSessionCreated: (createdId) => {
               if (routeToPersistentDeepRead && createdId) {
                 this._deepReadCoord.saveSessionId(chosenHarness, createdId);
@@ -1345,7 +1355,13 @@ class WorkspaceBridge {
   // Launch or resume vendor CLI inside a dedicated VS Code terminal for CLI/hybrid workflows
   async runInHarnessTerminal({ harnessId, title, command, cwd }) {
     if (!command) return false;
-    const validCwd = cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory() ? cwd : undefined;
+    const fallbackDir = ensureStandaloneWorkspaceDir();
+    const validCwd =
+      cwd && fs.existsSync(cwd) && fs.statSync(cwd).isDirectory()
+        ? cwd
+        : fallbackDir && fs.existsSync(fallbackDir)
+          ? fallbackDir
+          : undefined;
 
     // 若原终端已存在，打开新终端以确保每个会话命令在干净环境启动（避免卡在交互态进程里）
     // Spawn a fresh named terminal when switching sessions so commands never collide with an active TUI

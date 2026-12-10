@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Multi-Harness Hub Windows 1-Click & CLI Installer.
   (If PowerShell execution policy blocks scripts, run: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes)

@@ -277,11 +277,16 @@ class SessionsViewProvider {
     if (detected?.isHomeScreen) {
       const recentLeftClick =
         this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2500;
-      if (!recentLeftClick && this._currentOpenSessionKey.startsWith(`${activeH}:`)) {
+      const homeTs = Number(detected.focusedAt || 0);
+      const staleBeforeLeftClick =
+        this._lastSessionSelectHarness === activeH &&
+        this._lastSessionSelectAt > 0 &&
+        homeTs <= this._lastSessionSelectAt;
+      if (!recentLeftClick && !staleBeforeLeftClick && this._currentOpenSessionKey.startsWith(`${activeH}:`)) {
         this._currentOpenSessionKey = "";
         this._lastObservedSideChatFocus = {
           key: `${activeH}:`,
-          focusedAt: Number(detected.focusedAt || Date.now()),
+          focusedAt: homeTs || Date.now(),
         };
         return true;
       }
@@ -343,6 +348,7 @@ class SessionsViewProvider {
   async reviewGitDiffWithActiveAi({ repoRoot = "", filePaths = [], label = "", sourceHarness = "" } = {}) {
     const cfg = readHubConfig();
     const targetHarness = (this._getActiveHarness && this._getActiveHarness()) || this._activeHarness || "antigravity";
+    this.clearPendingStandaloneLaunch(targetHarness);
     const harnessName = this._registry.getLabel(targetHarness);
 
     let effectiveRoot = repoRoot;
@@ -465,6 +471,7 @@ class SessionsViewProvider {
 
     const targetHarness =
       (this._getActiveHarness && this._getActiveHarness()) || this._activeHarness || "antigravity";
+    this.clearPendingStandaloneLaunch(targetHarness);
     const harnessName = this._registry.getLabel(targetHarness);
     const repoRoot = filePath ? findGitRoot(filePath) : "";
     const displayPath =
@@ -757,6 +764,7 @@ class SessionsViewProvider {
         break;
 
       case "collaborate":
+        this.clearPendingStandaloneLaunch(msg.targetHarness || "");
         await this._bridge.runCollaborativeAction(this._registry, {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
@@ -820,6 +828,7 @@ class SessionsViewProvider {
               this._pendingStandaloneLaunchByHarness.delete(targetHarness);
             }
           } else if (msg.sessionId) {
+            this.clearPendingStandaloneLaunch(targetHarness);
             const sKey = `${targetHarness}:${msg.sessionId}`;
             this._currentOpenSessionKey = sKey;
             this._lastSessionSelectAt = now;
@@ -1530,14 +1539,21 @@ class SessionsViewProvider {
       if (choice !== "Remove Project") return;
     }
 
+    const preSnap = this._registry.loadAll({ maxSessionsPerHarness: 200 });
+    const matched = preSnap.projects.find(
+      (p) =>
+        (msg.projectId && p.id === msg.projectId) ||
+        (msg.projectPath && p.path && p.path === msg.projectPath)
+    );
+    const syncHarnesses = Array.from(
+      new Set([
+        ...rawBacking.map((b) => b?.harness).filter(Boolean),
+        ...(matched?.sessions || []).map((s) => s?.harness).filter(Boolean),
+      ])
+    );
+
     await this._runMutation(
       async () => {
-        const snap = this._registry.loadAll({ maxSessionsPerHarness: 200 });
-        const matched = snap.projects.find(
-          (p) =>
-            (msg.projectId && p.id === msg.projectId) ||
-            (msg.projectPath && p.path && p.path === msg.projectPath)
-        );
         const r = await this._registry.deleteProject(vscode, {
           ...msg,
           sessionAction,
@@ -1555,7 +1571,7 @@ class SessionsViewProvider {
         : `Removed project "${name}" and synced to ${labels}`,
       `Failed to remove ${labels} project`,
       {
-        syncSideChatHarnesses: rawBacking.map((b) => b?.harness).filter(Boolean),
+        syncSideChatHarnesses: syncHarnesses,
       }
     );
   }
@@ -1691,6 +1707,15 @@ class SessionsViewProvider {
     });
   }
 
+  // 当用户随后改点真实 Project 动作（项目内新建、接力、打开既有会话或派发 DAG）时，清除未发送的独立新建挂起标记，绝不误把后续项目对话拔入 CONVERSATIONS
+  clearPendingStandaloneLaunch(harnessId = "") {
+    if (harnessId) {
+      this._pendingStandaloneLaunchByHarness.delete(harnessId);
+    } else {
+      this._pendingStandaloneLaunchByHarness.clear();
+    }
+  }
+
   // 检查近期独立新建入口产生的新会话：若因窗口当前打开了某个工程目录而被底层扩展顺带打上了工程路径，自动钉回独立对话区（CONVERSATIONS）
   _adoptPendingStandaloneSessions(rawData) {
     if (this._pendingStandaloneLaunchByHarness.size === 0) return false;
@@ -1736,14 +1761,21 @@ class SessionsViewProvider {
     };
   }
 
-  // 与中央 Nexus Command / 右侧悬浮目录条同步当前焦点会话高亮（不抢夺焦点、不重复拉起面板）
-  // Synchronize left-tree highlight when Center Nexus Command or Right Side Chat Turn Rail locks onto a live session
-  syncHighlightSession(harness, sessionId, { notifyFocusChanged = false } = {}) {
+  // 与右侧悬浮目录条同步当前焦点会话高亮（不抢夺焦点、不重复拉起面板，也不在用户主动滚动列表时强制拉拽滚动条）
+  // Synchronize left-tree highlight when Right Side Chat Turn Rail locks onto a live session
+  syncHighlightSession(harness, sessionId, { notifyFocusChanged = false, shouldScroll = false } = {}) {
     if (!harness || !sessionId) return;
     const sKey = `${harness}:${sessionId}`;
     if (this._currentOpenSessionKey === sKey) return;
     this._currentOpenSessionKey = sKey;
-    this._view?.webview.postMessage({ type: "selectSession", harness, sessionId });
+    this._lastObservedSideChatFocus = { key: sKey, focusedAt: Date.now() };
+    this._view?.webview.postMessage({
+      type: "selectSession",
+      harness,
+      sessionId,
+      fromSideChat: true,
+      shouldScroll,
+    });
     if (notifyFocusChanged && this._onSessionFocusChanged) {
       this._onSessionFocusChanged(harness, sessionId);
     }
@@ -1778,7 +1810,12 @@ class SessionsViewProvider {
     if (this._seenStore) {
       Promise.resolve(this._seenStore.markSeen(sKey, Date.now())).catch(() => {});
     }
-    this._view?.webview.postMessage({ type: "selectSession", harness, sessionId });
+    this._view?.webview.postMessage({
+      type: "selectSession",
+      harness,
+      sessionId,
+      forceScroll: true,
+    });
     if (this._onSessionFocusChanged) {
       this._onSessionFocusChanged(harness, sessionId);
     }
