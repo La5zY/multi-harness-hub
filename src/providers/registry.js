@@ -31,7 +31,9 @@ const {
   cascadeProjectRenameToMemory,
   resolveProjectTopologyStorePath,
   readProjectTopology,
+  syncProjectFoldersOnDisk,
   registerCustomProject,
+  rememberModelProjects,
   unregisterCustomProject,
   hideProjectInTopology,
   assignSessionToProject,
@@ -74,7 +76,7 @@ function unifyProjectsByWorkspace(
       continue;
     }
 
-    const rawNorm = applyPathRemaps(proj.path, baseHome) || normalizePath(proj.path);
+    const rawNorm = proj.harness === "hub" ? normalizePath(proj.path) : applyPathRemaps(proj.path, baseHome);
     const mainRoot = rawNorm
       ? explicitSet.has(normKey(rawNorm))
         ? rawNorm
@@ -109,7 +111,7 @@ function unifyProjectsByWorkspace(
     // 不同模型就算都选了 ~/Documents 当工作目录（比如 Codex 叫 Frontier Info、Antigravity 叫 Documents），
     // 也必须各自独立保留，不能按路径硬捏成同一个项目导致串名。
     const normRootKey = isCaseInsensitive ? mainRoot.toLowerCase() : mainRoot;
-    const isBroadContainer = !explicitSet.has(normKey(mainRoot)) && isTooBroadDir(mainRoot);
+    const isBroadContainer = !explicitSet.has(normKey(mainRoot)) && isTooBroadDir(mainRoot, baseHome);
     const key = isBroadContainer
       ? `broad:${proj.harness}:${proj.rawId || normRootKey}`
       : `path:${normRootKey}`;
@@ -140,7 +142,7 @@ function unifyProjectsByWorkspace(
     if (lowName && !cleanName.startsWith("-")) {
       const matches = [];
       for (const b of byKey.values()) {
-        if (!b.mainRoot || isTooBroadDir(b.mainRoot)) continue;
+        if (!b.mainRoot || isTooBroadDir(b.mainRoot, baseHome)) continue;
         const folderBase = projectNameFromPath(b.mainRoot).toLowerCase();
         if (
           folderBase === lowName ||
@@ -184,12 +186,14 @@ function unifyProjectsByWorkspace(
       path: bp.path,
     }));
     const primaryBacking =
-      backingProjects.find((bp) => !String(bp.rawId || "").startsWith("ws:")) || backingProjects[0] || {};
+      backingProjects.find((bp) => bp.harness !== "hub" && !String(bp.rawId || "").startsWith("ws:")) ||
+      backingProjects.find((bp) => bp.harness !== "hub") || backingProjects[0] || {};
 
     const defaultFolderName = projectNameFromPath(b.mainRoot);
-    const customNamed = sortedBacking.find(
+    const namedBacking = sortedBacking.filter(
       (bp) => bp.name && bp.name !== projectNameFromPath(bp.path) && !String(bp.rawId || "").startsWith("ws:")
     );
+    const customNamed = namedBacking.find((bp) => bp.harness !== "hub") || namedBacking[0];
     // 统一项目别名（`project-aliases.json`）与原生厂商改名双向对齐：若原生端刚在外部改过新名则以较新时间戳为准
     // Harmonize Hub project alias with native vendor custom titles (whichever has newer `updatedAt` wins)
     let aliasHit = null;
@@ -207,7 +211,7 @@ function unifyProjectsByWorkspace(
       }
     }
     const vendorOverrodeLater =
-      customNamed &&
+      customNamed && customNamed.harness !== "hub" &&
       aliasHit &&
       (customNamed.updatedAt || 0) > (aliasHit.updatedAt || 0) + 1000;
     const chosenName =
@@ -222,6 +226,7 @@ function unifyProjectsByWorkspace(
         ...s,
         projectId: b.id,
         projectName: chosenName,
+        projectPath: s.projectPath === b.mainRoot ? b.mainRoot : applyPathRemaps(s.projectPath, baseHome) || b.mainRoot,
       }))
     );
 
@@ -361,10 +366,11 @@ class ProviderRegistry {
     const topoTok = statToken(resolveProjectTopologyStorePath(this._baseHome));
     const remapTok = statToken(resolvePathRemapStorePath(this._baseHome));
     const wtTok = statToken(resolveWorktreePlacementsPath(this._baseHome));
+    const foldersTok = (this._folderFingerprintPaths || []).map(statToken).join(",");
     return (
       this.list(enabledIds)
         .map((p) => `${p.id}:${p.computeFingerprint()}`)
-        .join("||") + `||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}`
+        .join("||") + `||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||folders:${foldersTok}`
     );
   }
 
@@ -390,7 +396,7 @@ class ProviderRegistry {
     // 1. 注入用户显式提升/注册的本地独立项目目录
     // 1. Inject user-registered custom independent project folders
     for (const rec of Object.values(topo.customProjects || {})) {
-      const resolvedPath = applyPathRemaps(rec?.path, this._baseHome) || normalizePath(rec?.path);
+      const resolvedPath = normalizePath(rec?.path);
       if (!resolvedPath || !fs.existsSync(resolvedPath)) continue;
       clonedProjects.push(
         createProject({
@@ -408,12 +414,11 @@ class ProviderRegistry {
     const ensurePathBucket = (folderPath, preferredName = "", updatedAt = 0, harness = "hub") => {
       const norm = normalizePath(folderPath);
       const normCmp = isCI ? norm.toLowerCase() : norm;
-      let hit = clonedProjects.find(
-        (p) =>
-          !p.isVirtual &&
-          p.path &&
-          (isCI ? normalizePath(p.path).toLowerCase() : normalizePath(p.path)) === normCmp
-      );
+      let hit = clonedProjects.find((p) => {
+        if (p.isVirtual || !p.path) return false;
+        const currentPath = p.harness === "hub" ? normalizePath(p.path) : applyPathRemaps(p.path, this._baseHome);
+        return (isCI ? currentPath.toLowerCase() : currentPath) === normCmp;
+      });
       if (!hit) {
         hit = createProject({
           harness,
@@ -462,7 +467,8 @@ class ProviderRegistry {
             rehomedByKey.set(sKey, { session: nextSess, targetBucket: vBucket });
             continue;
           }
-          const ovPath = applyPathRemaps(ov.projectPath, this._baseHome) || normalizePath(ov.projectPath);
+          const ovKey = isCI ? ov.projectPath.toLowerCase() : ov.projectPath;
+          const ovPath = topo.customProjects[ovKey]?.path || applyPathRemaps(ov.projectPath, this._baseHome);
           if (ovPath && fs.existsSync(ovPath)) {
             const bucket = ensurePathBucket(ovPath, ov.projectName, s.updatedAt, s.harness);
             const nextSess = {
@@ -495,7 +501,7 @@ class ProviderRegistry {
               : "";
           if (
             domRepo &&
-            !isTooBroadDir(domRepo) &&
+            !isTooBroadDir(domRepo, this._baseHome) &&
             !/\/(?:\.claude|\.codex|\.gemini|\.multi-harness-hub)(?:\/|$)/i.test(domRepo.replace(/\\/g, "/")) &&
             fs.existsSync(domRepo)
           ) {
@@ -552,21 +558,27 @@ class ProviderRegistry {
     for (const p of activeProviders) {
       const snap = p.getSnapshot(opts);
       counts[p.id] = snap.sessions.length;
-      projectCounts[p.id] = snap.projects.length;
       rawSessions.push(...snap.sessions);
       for (const proj of snap.projects) {
         rawProjects.push(proj);
       }
     }
 
-    const topo = readProjectTopology(this._baseHome);
+    rememberModelProjects(rawProjects, this._baseHome);
+    const topo = syncProjectFoldersOnDisk(this._baseHome, rawProjects);
+    const projectWatchPaths = [...Object.values(topo.customProjects).map(r => r.path), ...topo.unavailableProjectPaths];
+    this._folderFingerprintPaths = [...new Set(projectWatchPaths.flatMap(p => [p, path.dirname(p)]))];
     const hiddenSet = new Set(topo.hiddenProjects || []);
-    const rehomed = this._applyTopologyAndDominantRepos(rawProjects, rawSessions, topo);
+    const unavailable = new Set(topo.unavailableProjectPaths);
+    const availableProjects = rawProjects.map((p) => unavailable.has(applyPathRemaps(p.path, this._baseHome))
+      ? { ...p, isVirtual: true, path: "" }
+      : p);
+    const rehomed = this._applyTopologyAndDominantRepos(availableProjects, rawSessions, topo);
 
     const isCI = process.platform === "darwin" || process.platform === "win32";
     const explicitRoots = new Set(
       Object.values(topo.customProjects || {})
-        .map((r) => applyPathRemaps(r?.path, this._baseHome) || normalizePath(r?.path))
+        .map((r) => normalizePath(r?.path))
         .filter(Boolean)
         .map((p) => (isCI ? p.toLowerCase() : p))
     );
@@ -599,14 +611,14 @@ class ProviderRegistry {
     for (const p of allProjects) {
       if (p.isVirtual) continue;
       for (const s of p.sessions) {
-        projMetaBySession.set(`${s.harness}:${s.id}`, { projectId: p.id, projectName: p.name });
+        projMetaBySession.set(`${s.harness}:${s.id}`, { projectId: p.id, projectName: p.name, projectPath: s.projectPath });
       }
     }
     const allSessions = sortSessionsPinnedFirst(
       rehomed.sessions.map((s) => {
         const hit = projMetaBySession.get(`${s.harness}:${s.id}`);
         return hit
-          ? { ...s, projectId: hit.projectId, projectName: hit.projectName, belongsToRealProject: true }
+          ? { ...s, ...hit, belongsToRealProject: true }
           : { ...s, projectId: "", projectName: "", belongsToRealProject: false };
       })
     );
@@ -617,9 +629,11 @@ class ProviderRegistry {
 
     counts.all = allSessions.length;
     projectCounts.all = allProjects.filter((p) => !p.isVirtual).length;
+    for (const p of activeProviders) projectCounts[p.id] = projectCounts.all;
 
     return {
       projects: allProjects,
+      projectWatchPaths,
       sessions: allSessions,
       standaloneSessions,
       counts,
@@ -823,8 +837,8 @@ class ProviderRegistry {
     const snap = this.loadAll({ maxSessionsPerHarness: 200 });
     const matchedProj = snap.projects.find(
       (p) =>
-        (params.projectId && p.id === params.projectId) ||
-        (params.projectPath && p.path && normalizePath(p.path) === normalizePath(params.projectPath))
+        params.projectId ? p.id === params.projectId :
+          (params.projectPath && p.path && normalizePath(p.path) === normalizePath(params.projectPath))
     );
 
     const projectId = params.projectId || matchedProj?.id || "";
@@ -871,7 +885,8 @@ class ProviderRegistry {
     }
 
     // 若该项目包含某家路径但尚未在 backingProjects 显式命中（如 Antigravity 同目录配置），一并级联改名
-    if (projectPath && !syncedHarnesses.includes("antigravity")) {
+    if (projectPath && !isTooBroadDir(projectPath, this._baseHome) &&
+        backingProjects.some((bp) => bp.harness === "antigravity") && !syncedHarnesses.includes("antigravity")) {
       const agy = this.get("antigravity");
       if (agy && typeof agy.renameProject === "function") {
         const r = await agy.renameProject(vscodeApi, { rawId: "", projectPath, newName: clean });
@@ -900,8 +915,8 @@ class ProviderRegistry {
     const snap = this.loadAll({ maxSessionsPerHarness: 200 });
     const matchedProj = snap.projects.find(
       (p) =>
-        (params.projectId && p.id === params.projectId) ||
-        (params.projectPath && p.path && normalizePath(p.path) === normalizePath(params.projectPath))
+        params.projectId ? p.id === params.projectId :
+          (params.projectPath && p.path && normalizePath(p.path) === normalizePath(params.projectPath))
     );
 
     const projectPath = normalizePath(params.projectPath || matchedProj?.path || "");
@@ -911,33 +926,20 @@ class ProviderRegistry {
         : matchedProj?.backingProjects ||
           (params.harness ? [{ harness: params.harness, rawId: params.rawId || "", path: projectPath }] : []);
 
-    const aliasRemoved = deleteProjectAlias({
-      projectId: params.projectId || matchedProj?.id || "",
-      projectPath,
-      backingProjects: backingList,
-      baseHome: this._baseHome,
-    });
-    const customRemoved = projectPath ? unregisterCustomProject(projectPath, this._baseHome) : false;
-
-    const sessionAction = params.sessionAction || ""; // "delete" | "archive" | ""
-    const hiddenSaved =
-      sessionAction === "archive"
-        ? hideProjectInTopology({
-            projectId: params.projectId || matchedProj?.id || "",
-            projectPath,
-            baseHome: this._baseHome,
-          })
-        : false;
+    const sessionAction = params.sessionAction || "";
     const childSessions = Array.isArray(params.sessions)
       ? params.sessions
       : matchedProj?.sessions || [];
 
+    const sessionResults = [];
+    const failures = [];
     let mutatedSessions = 0;
     if (sessionAction === "delete" || sessionAction === "archive") {
       for (const s of childSessions) {
         if (!s?.harness || !s?.id) continue;
-        const r =
-          sessionAction === "archive"
+        let r;
+        try {
+          r = sessionAction === "archive"
             ? await this.archiveSession(vscodeApi, {
                 harness: s.harness,
                 sessionId: s.id,
@@ -948,15 +950,25 @@ class ProviderRegistry {
                 sessionId: s.id,
                 filePath: s.filePath || "",
               });
+        } catch (err) {
+          r = { ok: false, error: err.message };
+        }
+        sessionResults.push({ id: s.id, harness: s.harness, ok: Boolean(r?.ok), error: r?.error });
+        if (!r?.ok) failures.push(s.harness + ":" + s.id + " — " + (r?.error || "operation failed"));
         if (r?.ok) mutatedSessions++;
       }
     }
 
+    if (failures.length) {
+      this.invalidateAll();
+      return { ok: false, mutatedSessions, sessionResults, error: failures.join("\n") };
+    }
+
     const targets = backingList.filter((bp) => !String(bp.rawId || "").startsWith("ws:"));
     // 即使 backingProjects 里只有 `ws:*`，也尝试清理 Antigravity / Codex 同路径下的原生项目配置文件
-    if (projectPath) {
+    if (projectPath && !isTooBroadDir(projectPath, this._baseHome) && !params.onlySelectedBacking) {
       for (const hid of ["antigravity", "codex"]) {
-        if (!targets.some((t) => t.harness === hid)) {
+        if (backingList.some((bp) => bp.harness === hid) && !targets.some((t) => t.harness === hid)) {
           targets.push({ harness: hid, rawId: "", path: projectPath, optional: true });
         }
       }
@@ -964,7 +976,7 @@ class ProviderRegistry {
 
     const topoForDelete = readProjectTopology(this._baseHome);
     const deletedClaudeIds = new Set(
-      childSessions.filter((s) => s?.harness === "claude").map((s) => s.id)
+      sessionAction === "delete" ? childSessions.filter((s) => s?.harness === "claude").map((s) => s.id) : []
     );
     const protectedClaudeSet = new Set(
       Object.keys(topoForDelete.sessionOverrides || {})
@@ -981,22 +993,26 @@ class ProviderRegistry {
       (sid) => sid && !deletedClaudeIds.has(sid)
     );
 
-    let anyOk = mutatedSessions > 0 || aliasRemoved || customRemoved || hiddenSaved;
-    let lastErr = "Unable to remove project record";
+    let anyOk = mutatedSessions > 0;
     for (const t of targets) {
       const p = this.get(t.harness);
       if (!p || typeof p.deleteProject !== "function") continue;
       if (!t.rawId && !t.path && !projectPath) continue;
       // Claude 项目删除会直接把整个项目会话目录移入废纸篓，仅在非纯归档模式且存在合法 rawId 时执行
       if (t.harness === "claude" && (sessionAction === "archive" || !t.rawId)) continue;
-      const r = await p.deleteProject(vscodeApi, {
-        ...params,
-        harness: t.harness,
-        rawId: t.rawId || "",
-        projectPath: normalizePath(t.path || projectPath),
-        keepSessionIds: t.harness === "claude" ? keepClaudeSessionIds : undefined,
-        deleteSessionIds: t.harness === "claude" ? Array.from(deletedClaudeIds) : undefined,
-      });
+      let r;
+      try {
+        r = await p.deleteProject(vscodeApi, {
+          ...params,
+          harness: t.harness,
+          rawId: t.rawId || "",
+          projectPath: normalizePath(t.path || projectPath),
+          keepSessionIds: t.harness === "claude" ? keepClaudeSessionIds : undefined,
+          deleteSessionIds: t.harness === "claude" ? Array.from(deletedClaudeIds) : undefined,
+        });
+      } catch (err) {
+        r = { ok: false, error: err.message };
+      }
       if (r?.ok) {
         anyOk = true;
         if (r.preservedRehomed) {
@@ -1006,44 +1022,61 @@ class ProviderRegistry {
             baseHome: this._baseHome,
           });
         }
-      } else if (!t.optional && r?.error) {
-        lastErr = r.error;
+      } else if (!t.optional) {
+        failures.push(t.harness + ": " + (r?.error || "Unable to remove project record"));
       }
     }
 
+    if (failures.length) {
+      this.invalidateAll();
+      return { ok: false, mutatedSessions, sessionResults, error: failures.join("\n") };
+    }
+    const aliasRemoved = deleteProjectAlias({
+      projectId: params.projectId || matchedProj?.id || "",
+      projectPath,
+      backingProjects: backingList,
+      baseHome: this._baseHome,
+    });
+    const customRemoved = projectPath && !isTooBroadDir(projectPath, this._baseHome) &&
+      unregisterCustomProject(projectPath, this._baseHome);
+
+    const hiddenSaved =
+      sessionAction === "archive"
+        ? hideProjectInTopology({
+            projectId: params.projectId || matchedProj?.id || "",
+            projectPath,
+            baseHome: this._baseHome,
+          })
+        : false;
     this.invalidateAll();
-    return anyOk ? { ok: true, mutatedSessions } : { ok: false, error: lastErr };
+    const ok = Boolean(anyOk || aliasRemoved || customRemoved || hiddenSaved);
+    return { ok, mutatedSessions, sessionResults, error: ok ? undefined : "Unable to remove project record" };
+
   }
 
-  // 将任意文件夹或某条会话升级/抽离为顶层独立 Project（同时在 Antigravity 侧确保独立项目配置存在）
+  // 将用户选定的文件夹登记到全局项目树，仅同步用户显式移动的原生会话
   // Promote any local folder or session into a top-level independent Project
   async promoteIndependentProject(vscodeApi, { projectPath, name = "", session = null } = {}) {
-    const norm = normalizePath(projectPath);
-    if (!norm || !fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) {
-      return { ok: false, error: "Target project directory does not exist on disk" };
-    }
-    if (isStandaloneScratchDir(norm, this._baseHome) || isTooBroadDir(norm, this._baseHome)) {
-      return { ok: false, error: "Cannot promote a standalone scratch or broad system directory into a Project" };
-    }
-    const cleanName = String(name || "").replace(/\s+/g, " ").trim() || projectNameFromPath(norm);
     const reg = registerCustomProject({
-      projectPath: norm,
-      name: cleanName,
+      projectPath,
+      name,
       baseHome: this._baseHome,
     });
     if (!reg.ok) return reg;
+    const { projectPath: norm, name: cleanName } = reg;
 
     if (session?.harness && session?.id) {
-      assignSessionToProject({
+      const assigned = assignSessionToProject({
         harness: session.harness,
         sessionId: session.id,
         projectPath: norm,
         projectName: cleanName,
         baseHome: this._baseHome,
       });
+      if (!assigned.ok) return assigned;
     }
 
-    const agy = this.get("antigravity");
+    const agy = session?.harness === "antigravity" && this.get("antigravity");
     if (agy && typeof agy.ensureProjectRegistered === "function") {
       try {
         await agy.ensureProjectRegistered({

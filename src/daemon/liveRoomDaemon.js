@@ -808,12 +808,19 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       return res.end(`Port ${targetPort} has not been explicitly exposed in Room ${roomId}.`);
     }
 
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { Allow: "GET, HEAD" });
+      return res.end("Read-only preview supports GET and HEAD.");
+    }
+
     const fwdParams = new URLSearchParams(urlObj.searchParams);
     fwdParams.delete("token");
     const fwdQs = fwdParams.toString();
     const targetUrlPath = `${forwardPath}${fwdQs ? `?${fwdQs}` : ""}`;
 
     const upstreamHeaders = { ...req.headers, host: `127.0.0.1:${targetPort}` };
+    // 引荐页面的查询参数可能包含房间令牌，避免转发给上游。
+    delete upstreamHeaders.referer;
     delete upstreamHeaders["x-room-token"];
     delete upstreamHeaders["x-daemon-token"];
     if (upstreamHeaders.cookie) {
@@ -866,6 +873,19 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       const urlObj = new URL(req.url || "/", `http://${hostHeader}`);
       const previewMatch = urlObj.pathname.match(/^\/preview\/([A-Za-z0-9_-]+)\/(\d+)(\/.*)?$/);
       if (!previewMatch) {
+        // 按同源引荐页面补全根路径资源的房间前缀，让浏览器使用对应房间的 Cookie。
+        const referrer = URL.canParse(req.headers.referer) ? new URL(req.headers.referer) : null;
+        const prefix = referrer?.origin === urlObj.origin &&
+          referrer.pathname.match(/^\/preview\/([A-Za-z0-9_-]+)\/(\d+)(?:\/|$)/);
+        if ((req.method === "GET" || req.method === "HEAD") && prefix &&
+            rooms.get(prefix[1])?.exposedPorts?.[prefix[2]] && !urlObj.pathname.startsWith("/preview/")) {
+          res.writeHead(307, {
+            Location: `/preview/${prefix[1]}/${prefix[2]}${urlObj.pathname}${urlObj.search}`,
+            "Cache-Control": "no-store",
+            Vary: "Referer",
+          });
+          return res.end();
+        }
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
         return res.end("404 Not Found: Isolated preview origin serves /preview/:roomId/:port/* only.");
       }
@@ -1071,7 +1091,9 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
         {
           detached: true,
           stdio: "ignore",
-          env: process.env,
+          windowsHide: true,
+          // 扩展宿主可能使用 Electron 可执行文件，守护进程只运行 Node 脚本。
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
         }
       );
       child.unref();

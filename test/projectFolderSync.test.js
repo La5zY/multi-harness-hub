@@ -1,0 +1,195 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const { execFileSync } = require("node:child_process");
+const {
+  registerCustomProject, assignSessionToProject, readProjectTopology, readProjectAliases,
+  syncProjectFoldersOnDisk, resolveProjectMemoryPaths,
+} = require("../src/core/projectMemory");
+const { readDirectoryIdentity, applyPathRemaps, renameFileSystemEntry } = require("../src/core/fileTreeSync");
+const { resolveCanonicalProjectRoot } = require("../src/core/git");
+
+// 为每个用例创建独立的用户目录与磁盘项目树。
+function setup(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-folders-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // 新建测试目录并返回其绝对路径。
+  const folder = relative => {
+    const dir = path.join(home, relative);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  return { home, folder };
+}
+
+// 检查真实文件移动经新进程扫描后是否跨窗口持久化。
+test("Finder move with the window closed migrates nested projects, overrides, aliases and memory", t => {
+  const { home, folder } = setup(t);
+  const oldRoot = folder("one/old");
+  const child = folder("one/old/nested");
+  const anchor = folder("two/anchor");
+  const dest = path.join(path.dirname(anchor), "moved");
+  for (const [projectPath, name] of [[oldRoot, "My alias"], [child, "Nested alias"], [anchor, ""]]) {
+    assert.equal(registerCustomProject({ projectPath, baseHome: home, name }).ok, true);
+  }
+  assignSessionToProject({ baseHome: home, harness: "codex", sessionId: "s", projectPath: child, projectName: "Nested alias" });
+  const { dir, memoryFile } = resolveProjectMemoryPaths(child, "", home);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(memoryFile, "pinned");
+  const identity = readDirectoryIdentity(oldRoot);
+  fs.renameSync(oldRoot, dest);
+  fs.mkdirSync(oldRoot);
+  execFileSync(process.execPath, ["-e", "require(process.argv[1]).syncProjectFoldersOnDisk(process.argv[2])",
+    require.resolve("../src/core/projectMemory"), home]);
+  const topo = syncProjectFoldersOnDisk(home);
+  const childDest = path.join(dest, "nested");
+  assert.deepEqual(Object.values(topo.customProjects).map(p => p.path).sort(), [anchor, dest, childDest].sort());
+  assert.equal(topo.sessionOverrides["codex:s"].projectPath, childDest);
+  assert.equal(applyPathRemaps(child, home), childDest);
+  assert.equal(readDirectoryIdentity(dest), identity);
+  assert.equal(fs.readFileSync(resolveProjectMemoryPaths(childDest, "", home).memoryFile, "utf8"), "pinned");
+  const aliases = readProjectAliases(home);
+  assert.equal(Object.entries(aliases).some(([k]) => k.includes(oldRoot.toLowerCase())), false);
+  assert.ok(Object.values(aliases).some(e => e.name === "Nested alias"));
+  assert.equal(registerCustomProject({ projectPath: oldRoot, baseHome: home }).ok, true);
+  assert.equal(resolveCanonicalProjectRoot(oldRoot, home), oldRoot);
+  assert.equal(applyPathRemaps(oldRoot, home), dest);
+});
+
+// 模拟卸载磁盘及挂载点被另一个目录短暂占用。
+test("an unavailable project stays registered and refuses a replacement at its old pathname", t => {
+  const { home, folder } = setup(t);
+  const project = folder("mounted/project");
+  const detached = folder("offline");
+  registerCustomProject({ projectPath: project, baseHome: home, name: "Saved name" });
+  const expected = readDirectoryIdentity(project);
+  const parked = path.join(detached, "retained");
+  fs.renameSync(project, parked);
+  fs.mkdirSync(project);
+  const snapshot = syncProjectFoldersOnDisk(home);
+  assert.deepEqual(snapshot.unavailableProjectPaths, [project]);
+  assert.deepEqual(Object.keys(snapshot.customProjects), []);
+  assert.equal(Object.values(readProjectTopology(home).customProjects)[0].diskIdentity, expected);
+  fs.rmdirSync(project);
+  fs.renameSync(parked, project);
+  const restored = Object.values(syncProjectFoldersOnDisk(home).customProjects)[0];
+  assert.equal(restored.path, project);
+  assert.equal(restored.name, "Saved name");
+});
+
+// 确保 Hub 文件改名直接迁移项目，即使未激活侧栏也会同步。
+test("Hub rename updates project topology before returning", async t => {
+  const { home, folder } = setup(t);
+  const project = folder("parent/project");
+  registerCustomProject({ projectPath: project, baseHome: home });
+  const result = await renameFileSystemEntry(null, { oldPath: project, newName: "renamed", baseHome: home });
+  assert.equal(result.ok, true);
+  assert.equal(Object.values(readProjectTopology(home).customProjects)[0].path, result.newPath);
+  assert.equal(applyPathRemaps(project, home), result.newPath);
+});
+
+// 使用实际文件事件验证超过旧监听上限的展开目录，收起时释放监听。
+test("expanded directory beyond the old watcher cap continues receiving disk events", async t => {
+  const { folder } = setup(t);
+  const Module = require("node:module");
+  const previous = Module._load;
+  let SessionsViewProvider;
+  try {
+    // 仅替代测试宿主不提供的 VS Code 模块。
+    Module._load = function (name, ...args) {
+      if (name === "vscode") return {};
+      return previous.call(this, name, ...args);
+    };
+    ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+  } finally { Module._load = previous; }
+  const dirs = Array.from({ length: 28 }, (_, i) => folder("unrelated-" + i));
+  let notify;
+  const event = new Promise(resolve => { notify = resolve; });
+  const tree = Object.create(SessionsViewProvider.prototype);
+  tree._clientExpandedDirs = new Set(dirs);
+  tree._watchedDiskRoots = new Map();
+  tree._diskCoalescer = { trigger: notify };
+  t.after(() => { for (const w of tree._watchedDiskRoots.values()) w.close(); });
+  tree._syncLiveRootWatchers({});
+  assert.equal(tree._watchedDiskRoots.size, dirs.length);
+  fs.writeFileSync(path.join(dirs.at(-1), "new-file"), "");
+  const poll = setInterval(() => tree._pollExpandedDirChanges(), 900);
+  let timer;
+  try {
+    await Promise.race([event, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("directory event missing")), 3000);
+    })]);
+  } finally { clearTimeout(timer); clearInterval(poll); }
+  tree._clientExpandedDirs.delete(dirs.at(-1));
+  tree._syncLiveRootWatchers({});
+  assert.equal(tree._watchedDiskRoots.has(dirs.at(-1)), false);
+});
+
+// 区分同一目录大小写变化与另一个同名目录的出现。
+test("case-only project renames preserve the original parent spelling", t => {
+  const { home, folder } = setup(t);
+  const project = folder("group/small");
+  const dest = path.join(path.dirname(project), "Small");
+  registerCustomProject({ projectPath: project, baseHome: home });
+  fs.renameSync(project, dest);
+  assert.equal(Object.values(syncProjectFoldersOnDisk(home).customProjects)[0].path, dest);
+  assert.equal(applyPathRemaps(project, home), dest);
+});
+
+// 保留旧父目录时，被移走的独立子项目应优先遵循自身映射。
+test("a moved nested project's historical path resolves to its new root", t => {
+  const { home, folder } = setup(t);
+  const parent = folder("parent");
+  const nested = folder("parent/child");
+  const peer = folder("other/peer");
+  for (const projectPath of [parent, nested, peer]) registerCustomProject({ projectPath, baseHome: home });
+  const dest = path.join(path.dirname(peer), "moved");
+  fs.renameSync(nested, dest);
+  syncProjectFoldersOnDisk(home);
+  assert.equal(resolveCanonicalProjectRoot(nested, home), dest);
+  fs.mkdirSync(nested);
+  registerCustomProject({ projectPath: nested, baseHome: home });
+  assert.equal(resolveCanonicalProjectRoot(nested, home), nested);
+});
+
+// 目录移到另一个失联项目的旧地址时，双方归属保持可恢复。
+test("identity conflicts at a destination do not migrate aliases, overrides or history to its old owner", t => {
+  const { home, folder } = setup(t);
+  const source = folder("group/source");
+  const target = folder("group/target");
+  const parked = path.join(folder("private"), "parked");
+  registerCustomProject({ projectPath: source, name: "Source", baseHome: home });
+  registerCustomProject({ projectPath: target, name: "Target", baseHome: home });
+  assignSessionToProject({ projectPath: source, harness: "claude", sessionId: "s", baseHome: home });
+  fs.renameSync(target, parked);
+  fs.renameSync(source, target);
+  const snapshot = syncProjectFoldersOnDisk(home);
+  assert.deepEqual(snapshot.unavailableProjectPaths.sort(), [source, target].sort());
+  assert.equal(applyPathRemaps(source, home), source);
+  assert.equal(readProjectTopology(home).sessionOverrides["claude:s"].projectPath, source);
+});
+
+// 同一路径被复用时，Hub 改名只能迁移被实际移动的项目。
+test("renaming a replacement folder in Hub preserves the offline project's catalog and memory", async t => {
+  const { home, folder } = setup(t);
+  const project = folder("group/project");
+  const parked = path.join(folder("offline"), "parked");
+  registerCustomProject({ projectPath: project, name: "Original", baseHome: home });
+  const identity = readDirectoryIdentity(project);
+  const { dir, memoryFile } = resolveProjectMemoryPaths(project, "", home);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(memoryFile, "original");
+  fs.renameSync(project, parked);
+  fs.mkdirSync(project);
+  const result = await renameFileSystemEntry(null, { oldPath: project, newName: "replacement", baseHome: home });
+  assert.equal(result.ok, true);
+  const [record] = Object.values(readProjectTopology(home).customProjects);
+  assert.equal(record.path, project);
+  assert.equal(record.diskIdentity, identity);
+  assert.equal(applyPathRemaps(project, home), project);
+  assert.equal(fs.readFileSync(memoryFile, "utf8"), "original");
+});

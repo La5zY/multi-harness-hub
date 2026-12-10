@@ -605,6 +605,7 @@ const HUB_MCP_TOOL_GUIDANCE_BLOCK = [
   "## Multi-Harness Hub (`harness-hub` MCP) — Automatic Tool Invocation",
   "",
   "When working in projects connected to the `harness-hub` MCP server, proactively invoke these tools based on task intent (no separate UI panel required):",
+  "- **Persistent Codex handoff**: When asked to send, hand back, or continue work in Codex Side Chat, call `hub_handoff_to_codex` with the exact open workspace path. Use mode=continue for follow-ups, and reuse the taskId returned from the first send or pass the actual source session ID and harness. For an explicitly named older thread, pass targetTitle (full name or leading version tag), or its exact targetSessionId. If multiple threads fit, ask which one. Use mode=new only for a new task. Acknowledgement means dispatched; do not resend on an uncertain receipt.",
   "- **Cross-Model Second Opinion & Ephemeral `/side` Review**: Call `hub_ask_peer_agent` (`targetHarness: \"codex\" | \"claude\"`, optional `contextHandle: \"@diff\" | \"@file:/abs/path\"`) to get a zero-persistence read-only review, bug check, or architectural second opinion without polluting session history.",
   "- **Peer Agent Sync & Shared Memory**: Call `hub_read_project_memory` / `hub_write_project_memory` to align on `SHARED_MEMORY.md` & `CONTEXT.md`, and `hub_list_sessions` / `hub_read_peer_session` / `hub_read_git_diff` to inspect peer agent progress.",
   "- **Multi-Agent Task DAG**: Call `hub_task_propose_dag`, `hub_task_list`, and `hub_task_update_status` to coordinate subtasks across Antigravity, Codex, and Claude Code.",
@@ -845,7 +846,7 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
 }
 
 // 自动将内置 `harness-hub` 全能力 MCP Server 无损注册到 Antigravity、Codex 与 Claude Code（若路径已一致则跳过写入避免多余备份）
-// Auto-register the built-in `harness-hub` 39-tool stdio MCP server across Antigravity, Codex, and Claude Code
+// Auto-register the built-in `harness-hub` 40-tool stdio MCP server across Antigravity, Codex, and Claude Code
 function registerBuiltinHubMcpServer({
   serverScriptPath,
   nodeBin = "",
@@ -859,7 +860,7 @@ function registerBuiltinHubMcpServer({
   const resolvedNode = nodeBin || findBinary("node") || process.execPath || "node";
   const cmd = resolvedNode;
   const needsElectronNodeFlag =
-    /(?:electron|code|cursor)/i.test(path.basename(cmd)) &&
+    // 自定义品牌的 Electron 宿主也必须以 Node 模式运行脚本。
     !/^node(?:\.exe)?$/i.test(path.basename(cmd));
   const envObj = needsElectronNodeFlag ? { ELECTRON_RUN_AS_NODE: "1" } : null;
   const args = [serverScriptPath];
@@ -945,14 +946,21 @@ function registerBuiltinHubMcpServer({
 }
 
 // 卸载插件时无损注销三家配置中的内置 `harness-hub` MCP Server 与自动注入的规则引导块，不留失效进程残留
-function unregisterBuiltinHubMcpServer({ baseHome = HOME } = {}) {
+function unregisterBuiltinHubMcpServer({
+  baseHome = HOME,
+  serverScriptPath = path.resolve(__dirname, "../mcp/hubMcpServer.js"),
+} = {}) {
+  // 按脚本绝对路径识别本次卸载拥有的注册项。
+  const ownsEntry = (entry) => Array.isArray(entry?.args) && entry.args.length === 1 &&
+    typeof entry.args[0] === "string" && path.isAbsolute(entry.args[0]) &&
+    path.resolve(entry.args[0]) === path.resolve(serverScriptPath);
   const paths = resolveConfigPaths(baseHome);
   const removed = [];
 
   try {
     if (fs.existsSync(paths.antigravityMcp)) {
       const doc = readJsonObjectSafe(paths.antigravityMcp);
-      if (doc?.mcpServers && Object.prototype.hasOwnProperty.call(doc.mcpServers, "harness-hub")) {
+      if (ownsEntry(doc?.mcpServers?.["harness-hub"])) {
         const nextServers = { ...doc.mcpServers };
         delete nextServers["harness-hub"];
         writeFileSafeWithBackup(
@@ -968,7 +976,7 @@ function unregisterBuiltinHubMcpServer({ baseHome = HOME } = {}) {
   try {
     if (fs.existsSync(paths.codexToml)) {
       const raw = fs.readFileSync(paths.codexToml, "utf8");
-      if (parseCodexMcpToml(raw).has("harness-hub")) {
+      if (ownsEntry(parseCodexMcpToml(raw).get("harness-hub"))) {
         const cleaned = upsertCodexMcpToml(raw, { "harness-hub": null });
         writeFileSafeWithBackup(paths.codexToml, cleaned, 0o600);
         removed.push("codex");
@@ -979,7 +987,7 @@ function unregisterBuiltinHubMcpServer({ baseHome = HOME } = {}) {
   try {
     if (fs.existsSync(paths.claudeJson)) {
       const doc = readJsonObjectSafe(paths.claudeJson);
-      if (doc?.mcpServers && Object.prototype.hasOwnProperty.call(doc.mcpServers, "harness-hub")) {
+      if (ownsEntry(doc?.mcpServers?.["harness-hub"])) {
         const nextServers = { ...doc.mcpServers };
         delete nextServers["harness-hub"];
         writeFileSafeWithBackup(
@@ -994,7 +1002,9 @@ function unregisterBuiltinHubMcpServer({ baseHome = HOME } = {}) {
 
   const blockRe =
     /\n?<!-- HUB:MCP-TOOL-GUIDANCE:START -->[\s\S]*?<!-- HUB:MCP-TOOL-GUIDANCE:END -->\n?/g;
-  for (const rulePath of [paths.antigravityRules, paths.codexRules, paths.claudeRules]) {
+  const rulePaths = { antigravity: paths.antigravityRules, codex: paths.codexRules, claude: paths.claudeRules };
+  for (const harness of removed) {
+    const rulePath = rulePaths[harness];
     try {
       if (rulePath && fs.existsSync(rulePath)) {
         const prev = fs.readFileSync(rulePath, "utf8");

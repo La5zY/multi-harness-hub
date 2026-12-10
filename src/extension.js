@@ -11,6 +11,8 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/registry");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
+const { registerSideChatWindow } = require("./core/sideChatTransport");
+const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionsViewProvider } = require("./services/sessionsViewProvider");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
 const { WelcomePanelController } = require("./services/welcomePanel");
@@ -25,8 +27,7 @@ const {
 } = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
-const { remapCustomProjectOnDisk } = require("./core/projectMemory");
-const { normalizePath, resolveStandaloneWorkspaceDir, ensureStandaloneWorkspaceDir, isStandaloneScratchDir } = require("./core/types");
+const { normalizePath, resolveStandaloneWorkspaceDir, ensureStandaloneWorkspaceDir } = require("./core/types");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
@@ -267,6 +268,24 @@ function activate(context) {
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions");
   const bridge = new WorkspaceBridge(deepReadStore);
+  // 仅向本机 MCP 暴露当前可信窗口中已打开的本地工作目录。
+  const getHandoffProjects = () => {
+    if (!vscode.workspace.isTrusted || vscode.env.remoteName) return [];
+    return (vscode.workspace.workspaceFolders || []).filter((folder) => folder.uri.scheme === "file")
+      .map((folder) => folder.uri.fsPath);
+  };
+  // 在目标窗口接收接续请求，传输层每次都重新检查工作区归属。
+  const onHandoff = (request) => sendCodexHandoff({ registry, vscode, bridge }, request);
+  try {
+    const handoffWindow = registerSideChatWindow({
+      // 读取窗口焦点，供跨窗口任务分派选择目标。
+      getProjects: getHandoffProjects, isFocused: () => vscode.window.state.focused, onDispatch: onHandoff,
+    });
+    context.subscriptions.push(handoffWindow);
+    handoffWindow.ready.catch((error) => console.warn("Side Chat handoff unavailable:", error.message));
+  } catch (error) {
+    console.warn("Side Chat handoff unavailable:", error.message);
+  }
   const htmlBrowserProvider = new HtmlBrowserEditorProvider(bridge);
   bridge.setHtmlBrowserProvider(htmlBrowserProvider);
   const seenStore = makeSeenSessionStore(context.globalState);
@@ -1019,12 +1038,12 @@ function activate(context) {
       if (Array.isArray(folders) && folders.length > 1) {
         const hasRealFolder = folders.some((f) => {
           const fp = f?.uri?.fsPath || "";
-          return fp && !isStandaloneScratchDir(fp);
+          return fp && fp !== resolveStandaloneWorkspaceDir();
         });
         if (hasRealFolder && typeof vscode.workspace.updateWorkspaceFolders === "function") {
           for (let idx = folders.length - 1; idx >= 0; idx--) {
             const fp = folders[idx]?.uri?.fsPath || "";
-            if (fp && isStandaloneScratchDir(fp)) {
+            if (fp && fp === resolveStandaloneWorkspaceDir()) {
               try {
                 vscode.workspace.updateWorkspaceFolders(idx, 1);
               } catch {}
@@ -1194,7 +1213,6 @@ function activate(context) {
       for (const item of ev.files || []) {
         if (item.oldUri?.fsPath && item.newUri?.fsPath) {
           recordPathRemap(item.oldUri.fsPath, item.newUri.fsPath);
-          remapCustomProjectOnDisk(item.oldUri.fsPath, item.newUri.fsPath);
         }
       }
       viewProvider.onExternalFsMutated();

@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
-  "version": "2.0.13",
+  "version": "2.0.16",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -71,6 +71,8 @@
     "deploy:glass": "node scripts/deploy.js --yes --with-glass",
     "doctor": "node scripts/deploy.js --doctor",
     "install:local": "bash install.sh --yes",
+    "vscode:prepublish": "npm test",
+    "vscode:uninstall": "node ./src/uninstall.js",
     "package:marketplace": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --out dist/",
     "publish:marketplace": "npx --yes @vscode/vsce publish"
   },

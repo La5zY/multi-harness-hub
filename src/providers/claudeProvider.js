@@ -935,7 +935,6 @@ class ClaudeProvider extends BaseProvider {
   // 永久删除 Claude Code 会话（若当前右侧面板正打开该会话则先切走，再把日志文件与附属目录移入废纸篓）
   async deleteSession(vscodeApi, { sessionId, filePath }) {
     const targets = this._findAllSessionFiles(sessionId, filePath);
-    this._updateAnnotation(sessionId, null);
     if (targets.length === 0) {
       return { ok: false, error: `Claude Code session file not found (${sessionId})` };
     }
@@ -959,6 +958,7 @@ class ClaudeProvider extends BaseProvider {
           await removePathWithTrash(vscodeApi, sidecarDir);
         }
       }
+      this._updateAnnotation(sessionId, null);
       this.invalidateCache();
       return { ok: true, via: "claude-trash" };
     } catch (err) {
@@ -995,7 +995,7 @@ class ClaudeProvider extends BaseProvider {
         if (!ent.name.endsWith(".jsonl") || ent.name.startsWith("agent-")) continue;
         const sid = ent.name.slice(0, -6);
         if (keepSet.has(sid)) continue;
-        if (explicitDeleteSet && explicitDeleteSet.size > 0 && !explicitDeleteSet.has(sid)) {
+        if (explicitDeleteSet && !explicitDeleteSet.has(sid)) {
           keepSet.add(sid);
           continue;
         }
@@ -1015,7 +1015,7 @@ class ClaudeProvider extends BaseProvider {
         if (hasProtected) {
           for (const ent of entries) {
             const base = ent.name.endsWith(".jsonl") ? ent.name.slice(0, -6) : ent.name;
-            if (keepSet.has(base)) continue;
+            if (keepSet.has(base) || (explicitDeleteSet && !explicitDeleteSet.has(base))) continue;
             await removePathWithTrash(vscodeApi, path.join(dir, ent.name));
           }
           this.invalidateCache();

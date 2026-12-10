@@ -49,7 +49,7 @@ const HOME = os.homedir();
 
 // 报告过期的导入路径，保留用户设置以便其恢复样式文件。
 function warnMissingCss(fp) {
-  log("Warn", `Skipping missing CSS import: ${fp}`);
+  console.warn(`[Warn] Skipping missing CSS import: ${fp}`);
 }
 
 // 解析一键部署脚本支持的全部命令行参数开关（如 `--yes`、`--with-glass`、`--doctor`、`--uninstall`）
@@ -432,7 +432,7 @@ async function main() {
   }
   log("OK", `Detected ${ide.name}: ${ide.cliBin}`);
 
-  if (opts.uninstall) {
+  if (opts.uninstall && !opts.doctor) {
     if (opts.dryRun) {
       log("DryRun", "Would uninstall open-harness.multi-harness-hub");
       return;
@@ -889,6 +889,7 @@ if (require.main === module) {
 
 module.exports = {
   parseCliArgs,
+  warnMissingCss,
   parseJsonc,
   inspectPermissionsAndPrerequisites,
 };

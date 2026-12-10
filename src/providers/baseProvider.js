@@ -253,6 +253,11 @@ class BaseProvider {
   // 统一发送 Prompt：优先直发右侧扩展，纯终端模式或无扩展时自动回退集成终端 CLI
   // Unified prompt handoff: Side Chat extension first, falling back to integrated CLI terminal
   async sendPrompt(vscodeApi, bridge, options = {}) {
+    if (options.sideChatHandoff) {
+      if (this.id !== "codex") return { ok: false, accepted: false, error: "Codex Side Chat is required" };
+      const result = await this.sendPromptInExtension(vscodeApi, options);
+      return result || { ok: false, accepted: false, error: "Codex Side Chat handoff failed" };
+    }
     const requestedMode = options.mode || "auto";
     const caps = this.detectCapabilities(vscodeApi);
     const targetTitle =

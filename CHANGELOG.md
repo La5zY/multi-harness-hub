@@ -2,6 +2,23 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.16] - 2026-12-10
+
+- Moving or renaming a replacement folder at an offline project's previous path now preserves the original project's identity, aliases and shared memory.
+- Codex Side Chat handoffs stop before dispatch when the selected project folder disappears during activation.
+- Session cleanup validates native log paths before sending files to Trash. The test suite now uses a temporary user profile for local commits, builds and CI.
+
+## [2.0.15] - 2026-12-10
+
+- Projects added in a model workspace or from the sidebar share one local folder catalog. Empty workspaces expose the add button, and selecting a folder opens its file tree.
+- The catalog tracks folder identity through local renames and retains session assignments. The project menu includes separate actions for editing its display name and renaming its folder on disk.
+- Fixed session cleanup and partial failure reporting, Codex handoff deadlines, workspace trust checks, read-only previews, and the install and packaging checks.
+
+## [2.0.14] - 2026-12-10
+
+- Codex handoffs can resume a named thread and remember its task across model switches. The new `hub_handoff_to_codex` MCP tool routes to a matching open workspace window and returns a dispatch receipt.
+- Ordinary test runs skip the separate VS Code window used to capture the Explorer DOM. CI explicitly enables the live capture.
+
 ## [2.0.13] - 2026-12-10
 
 ### Changed

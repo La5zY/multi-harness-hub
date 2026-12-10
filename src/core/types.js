@@ -436,7 +436,7 @@ function ensureStandaloneWorkspaceDir(baseHome = HOME) {
 }
 
 // 判断给定目录是否属于独立普通对话中立挂载目录或临时草稿目录（此类目录下的会话一律归入 CONVERSATIONS，绝不生成假 Project）
-function isStandaloneScratchDir(dirPath, baseHome = HOME) {
+function isStandaloneScratchDir(dirPath, baseHome = HOME, { explicitProject = false } = {}) {
   const norm = normalizePath(dirPath);
   if (!norm || norm === "/" || /^[a-zA-Z]:$/.test(norm)) return true;
 
@@ -468,9 +468,9 @@ function isStandaloneScratchDir(dirPath, baseHome = HOME) {
       rel === ".multi-harness-hub/staged-attachments" ||
       rel.startsWith(".multi-harness-hub/staged-attachments/") ||
       rel === "documents/codex" ||
-      rel.startsWith("documents/codex/") ||
+      (!explicitProject && rel.startsWith("documents/codex/")) ||
       rel === "documents/conversations" ||
-      rel.startsWith("documents/conversations/")
+      (!explicitProject && rel.startsWith("documents/conversations/"))
     ) {
       return true;
     }
@@ -1206,69 +1206,28 @@ function toIdAllowSet(validIds) {
   return null;
 }
 
-// 安全删除本地文件或文件夹：优先移入操作系统废纸篓，跨磁盘分区或无桌面环境时自动回退
+// Only the host Trash operation may remove the item. Surface failures to the caller.
 async function removePathWithTrash(vscodeApi, targetPath) {
   const norm = normalizePath(targetPath);
   if (!norm) return false;
-  let existsOnDisk = false;
   try {
     fs.lstatSync(norm);
-    existsOnDisk = true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err.code === "ENOENT") return false;
+    throw err;
   }
-  if (!existsOnDisk) return false;
   const homeNorm = normalizePath(HOME);
   if (norm === "/" || /^[A-Za-z]:[\\/]?$/.test(norm) || norm === homeNorm) {
     throw new Error("Refusing to delete system root or user home directory");
   }
   if (vscodeApi?.workspace?.fs?.delete && vscodeApi?.Uri?.file) {
-    try {
-      await vscodeApi.workspace.fs.delete(vscodeApi.Uri.file(norm), {
-        recursive: true,
-        useTrash: true,
-      });
-      return true;
-    } catch {}
+    await vscodeApi.workspace.fs.delete(vscodeApi.Uri.file(norm), {
+      recursive: true,
+      useTrash: true,
+    });
+    return true;
   }
-  const tmpNorm = normalizePath(os.tmpdir());
-  const isEphemeralTmp =
-    norm.startsWith(tmpNorm + path.sep) ||
-    norm.startsWith("/tmp/") ||
-    norm.startsWith("/private/tmp/");
-  if (!isEphemeralTmp) {
-    const osTrashDir =
-      process.platform === "darwin"
-        ? path.join(HOME, ".Trash")
-        : process.platform === "linux"
-          ? path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local", "share"), "Trash", "files")
-          : "";
-    if (osTrashDir && (process.platform !== "darwin" || fs.existsSync(osTrashDir))) {
-      try {
-        fs.mkdirSync(osTrashDir, { recursive: true });
-        const base = path.basename(norm);
-        let dest = path.join(osTrashDir, base);
-        if (fs.existsSync(dest)) {
-          const ext = path.extname(base);
-          const stem = ext ? base.slice(0, -ext.length) : base;
-          dest = path.join(osTrashDir, `${stem}-${Date.now()}${ext}`);
-        }
-        try {
-          fs.renameSync(norm, dest);
-        } catch (moveErr) {
-          if (moveErr && moveErr.code === "EXDEV") {
-            fs.cpSync(norm, dest, { recursive: true });
-            fs.rmSync(norm, { recursive: true, force: true });
-          } else {
-            throw moveErr;
-          }
-        }
-        return true;
-      } catch {}
-    }
-  }
-  fs.rmSync(norm, { recursive: true, force: true });
-  return true;
+  throw new Error("System Trash is unavailable. The item was kept on disk.");
 }
 
 module.exports = {

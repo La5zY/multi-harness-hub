@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 内置零依赖全能力 MCP Server（39 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
+ * 内置零依赖全能力 MCP Server（40 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
  * Built-in zero-dependency stdio MCP Server (`harness-hub`) shared across Antigravity, Codex, and Claude Code.
  *
  * 设计动机（Why）：
  * 过去跨模型交接要把几千字日志静态塞进首条 Prompt，或被迫打开厚重的独立面板 UI；现在三大 AI 工具均自动挂载本 MCP Server，
- * 任何模型在对话中途都可随时按需调用 39 个完整 Tool Calls：
+ * 任何模型在对话中途都可随时按需调用 40 个完整 Tool Calls：
  * - 按需拉取伙伴会话进度、文件语义树、Git Diff、统一共享记忆与 `CONTEXT.md` 术语表、解析 Big `@` 句柄；
  * - 零污染跨模型即时请教与交叉评审（`hub_ask_peer_agent`：无痕调用另一家模型的 `/side` 只读通道获取第二意见，不污染侧栏会话列表）；
  * - 读写项目 Goal -> Tasks 多模型协同 DAG 看板；
@@ -22,7 +22,6 @@ const {
   HOME,
   normalizePath,
   projectNameFromPath,
-  isStandaloneScratchDir,
 } = require("../core/types");
 const { listDirectoryEntries } = require("../core/cache");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/git");
@@ -36,6 +35,7 @@ const {
   syncProjectSharedMemory,
   recordProjectCoordinationEvent,
   resolveProjectMemoryPaths,
+  isStandaloneProjectContext,
 } = require("../core/projectMemory");
 const { buildLiveSessionOrchestration } = require("../core/sessionMonitor");
 const {
@@ -71,6 +71,7 @@ const {
   ensureLocalDaemonRunning,
   parseRoomJoinInput,
 } = require("../daemon/liveRoomDaemon");
+const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
 const { ProviderRegistry } = require("../providers/registry");
 
 const BASE_HOME = process.env.MHH_HOME || HOME;
@@ -84,11 +85,11 @@ function _resolveProject(args = {}) {
     return { projectPath: "", projectName: explicitName };
   }
   const raw = explicitPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
-  if (!explicitPath && isStandaloneScratchDir(raw, BASE_HOME)) {
+  if (!explicitPath && isStandaloneProjectContext(raw, BASE_HOME)) {
     return { projectPath: "", projectName: explicitName || "Conversations" };
   }
   const root = resolveCanonicalProjectRoot(raw, BASE_HOME) || normalizePath(raw);
-  if (isStandaloneScratchDir(root, BASE_HOME)) {
+  if (isStandaloneProjectContext(root, BASE_HOME)) {
     return { projectPath: "", projectName: explicitName || "Conversations" };
   }
   const name = explicitName || projectNameFromPath(root) || "Workspace";
@@ -111,7 +112,7 @@ async function _callActiveRoom(method, subPath, body = null, projectPath = "") {
 }
 
 /* ==========================================================================
- * 完整 39 项 MCP 工具 Schema 定义（供 Antigravity、Codex、Claude Code 自动按需调用）
+ * 完整 40 项 MCP 工具 Schema 定义（供 Antigravity、Codex、Claude Code 自动按需调用）
  * ========================================================================== */
 
 // 生成 JSON Schema 字符串类型属性定义
@@ -146,6 +147,21 @@ const MCP_TOOLS = [
       projectPath: S("Optional workspace root directory for read-only inspection"),
     },
     ["question"]
+  ),
+  _tool(
+    "hub_handoff_to_codex",
+    "Send a task to native Codex Side Chat in an already-open project window. Use for persistent work and follow-ups. Returns dispatch acknowledgement, sessionId and taskId. If a continuation needs a target, inspect the returned candidates and specify the intended ID.",
+    {
+      prompt: S("Message for the Codex thread"),
+      projectPath: S("Exact absolute path of the open workspace folder"),
+      mode: S("continue (default) requires a known thread; auto reuses a binding or starts one; new explicitly starts a separate thread", { enum: ["continue", "auto", "new"] }),
+      taskId: S("Stable task key from the previous handoff or the current task DAG"),
+      sourceHarness: S("Origin of sourceSessionId", { enum: ["antigravity", "claude", "codex"] }),
+      sourceSessionId: S("Current originating chat ID, when known"),
+      targetTitle: S("Explicit older conversation name or leading version label, e.g. v2.0.12; must match exactly one thread in this workspace"),
+      targetSessionId: S("Exact Codex thread to adopt, e.g. an explicitly named older review"),
+    },
+    ["prompt", "projectPath"]
   ),
   _tool("hub_list_sessions", "List active and recent AI sessions across Antigravity, Codex, and Claude Code.", {
     projectPath: S("Optional project root path filter"),
@@ -480,6 +496,14 @@ async function executeMcpTool(name, rawArgs = {}) {
       };
     }
 
+    case "hub_handoff_to_codex": {
+      if (process.env.MHH_EPHEMERAL_SIDE === "1") return { ok: false, error: "Persistent handoff is unavailable inside an ephemeral review" };
+      const { projectPath, prompt, mode, taskId, sourceHarness, sourceSessionId, targetSessionId, targetTitle } = args;
+      return dispatchToSideChatWindow({
+        baseHome: BASE_HOME, projectPath, prompt, mode, taskId, sourceHarness, sourceSessionId, targetSessionId, targetTitle,
+      });
+    }
+
     case "hub_ask_peer_agent": {
       if (process.env.MHH_EPHEMERAL_SIDE === "1") {
         return {
@@ -529,7 +553,7 @@ async function executeMcpTool(name, rawArgs = {}) {
       const data = registry.loadAll({ maxSessionsPerHarness: 100 });
       let list = data.sessions || [];
       if (args.projectPath) {
-        if (isStandaloneScratchDir(args.projectPath, BASE_HOME)) {
+        if (isStandaloneProjectContext(args.projectPath, BASE_HOME)) {
           list = list.filter((s) => !s.belongsToRealProject);
         } else {
           const targetRoot =

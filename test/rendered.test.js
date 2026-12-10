@@ -6,10 +6,9 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
-const { chromium } = require("playwright-core");
 
 // 读取隔离版原生 Explorer 的分栏 DOM，避免手写结构长期滞后于宿主升级。
-async function captureExplorer() {
+async function captureExplorer(chromium) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-render-"));
   const workspace = path.join(dir, "Conversations");
   const profile = path.join(dir, "profile");
@@ -64,7 +63,8 @@ async function captureExplorer() {
 
 // 在 Chromium 中验证宿主面板布局及不同交互状态下图标的最终绘制属性。
 async function run() {
-  const explorer = await captureExplorer();
+  const { chromium } = require("playwright-core");
+  const explorer = await captureExplorer(chromium);
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_EXECUTABLE || undefined,
     args: process.platform === "linux" ? ["--no-sandbox", "--disable-setuid-sandbox"] : [],
@@ -132,7 +132,12 @@ async function run() {
   }
 }
 
-run().then(() => console.log("Rendered Explorer and OEM icon regressions passed.")).catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+// 仅显式请求真实宿主采集时启动编辑器，避免测试发现或导入时弹出窗口。
+if (require.main === module && process.argv.includes("--capture-explorer")) {
+  run().then(() => console.log("Rendered Explorer and OEM icon regressions passed.")).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+} else if (require.main === module) {
+  console.log("Skipped live Explorer capture (requires --capture-explorer).");
+}

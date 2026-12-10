@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -166,10 +167,8 @@ class AntigravityProvider extends BaseProvider {
         }
       }
       const trimmed = merged.slice(-600);
-      try {
-        atomicWriteTextSync(fp, JSON.stringify({ updatedAt: Date.now(), ids: trimmed }, null, 2) + "\n");
-        this._fileCache.set("deletedTombstones", statToken(fp), new Set(trimmed));
-      } catch {}
+      atomicWriteTextSync(fp, JSON.stringify({ updatedAt: Date.now(), ids: trimmed }, null, 2) + "\n");
+      this._fileCache.set("deletedTombstones", statToken(fp), new Set(trimmed));
     });
   }
 
@@ -203,7 +202,7 @@ class AntigravityProvider extends BaseProvider {
         );
         for (const row of rows) {
           const dirName = String(row?.app_data_dir || "").trim();
-          if (dirName && /^[A-Za-z0-9._-]+$/.test(dirName)) {
+          if (dirName !== "." && dirName !== ".." && /^[A-Za-z0-9._-]+$/.test(dirName)) {
             roots.add(path.join(geminiDir, dirName));
           }
         }
@@ -659,7 +658,7 @@ class AntigravityProvider extends BaseProvider {
                 break;
               }
             }
-            if (folderPath && isStandaloneScratchDir(folderPath, inferredHome)) continue;
+            if (folderPath && isStandaloneScratchDir(folderPath, inferredHome, { explicitProject: true })) continue;
             const stat = fs.statSync(full);
             projectsMap.set(
               rawId,
@@ -720,7 +719,7 @@ class AntigravityProvider extends BaseProvider {
       const isExplicitStandalone =
         rawProjectId === "outside-of-project" ||
         rawProjectId === "default-cli-project" ||
-        (folderPath && isStandaloneScratchDir(folderPath, inferredHome));
+        (folderPath && isStandaloneScratchDir(folderPath, inferredHome, { explicitProject: true }));
 
       // 只有明确带有真实 `project_id` 的对话才归入对应 Project；
       // 普通对话（无 `project_id`、`outside-of-project`、`default-cli-project` 或独立对话中立目录）一律留在独立对话（CONVERSATIONS），
@@ -1153,15 +1152,12 @@ class AntigravityProvider extends BaseProvider {
 
   // 跨所有 Antigravity 数据根目录（`antigravity`、`antigravity-cli` 等）执行 WAL 事务清理摘要库、移除会话 `.db`/`.pb`/`presence.lock` 并写入墓碑
   // Multi-root WAL-safe SQLite + Trash cleanup across all `app_data_dir` roots (`antigravity`, `antigravity-cli`, etc.) + tombstone
-  async _deleteSessionLocally(vscodeApi, sessionId, { extraRoots = [], forceTombstone = false } = {}) {
+  // 将会话的本地文件移入回收站，并更新索引。
+  async _deleteSessionLocally(vscodeApi, sessionId) {
     const cleanId = String(sessionId || "").trim();
     if (!isSafeSessionId(cleanId)) return { ok: false, error: "Invalid Antigravity session ID" };
 
     const roots = new Set(this._collectAppDataRoots(cleanId));
-    for (const r of extraRoots || []) {
-      if (r) roots.add(r);
-    }
-
     const dbFiles = new Set([this._dbPath]);
     for (const root of roots) {
       dbFiles.add(path.join(root, "conversation_summaries.db"));
@@ -1174,6 +1170,7 @@ class AntigravityProvider extends BaseProvider {
         dbFile,
         `SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = '${cleanId}'`
       );
+      if (childRows._hadTransientError) throw Error("Cannot read session family: " + dbFile);
       for (const r of childRows) {
         const cid = String(r?.conversation_id || "").trim();
         if (isSafeSessionId(cid)) ids.add(cid);
@@ -1182,34 +1179,14 @@ class AntigravityProvider extends BaseProvider {
         dbFile,
         `SELECT conversation_id FROM conversation_parents WHERE parent_id = '${cleanId}'`
       );
+      if (pRows._hadTransientError) throw Error("Cannot read session parents: " + dbFile);
       for (const r of pRows) {
         const cid = String(r?.conversation_id || "").trim();
         if (isSafeSessionId(cid)) ids.add(cid);
       }
     }
 
-    let removedAny = false;
-    for (const dbFile of dbFiles) {
-      if (!dbFile || !fs.existsSync(dbFile)) continue;
-      const hitRows = querySqliteRows(
-        dbFile,
-        `SELECT conversation_id FROM conversation_summaries WHERE conversation_id = '${cleanId}' LIMIT 1`
-      );
-      if (hitRows.length > 0) removedAny = true;
-      mutateSqlite(dbFile, (db) => {
-        const delFts = db.prepare("DELETE FROM conversations_fts WHERE conversation_id = ?");
-        const delParents = db.prepare(
-          "DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?"
-        );
-        const delSum = db.prepare("DELETE FROM conversation_summaries WHERE conversation_id = ?");
-        for (const id of ids) {
-          try { delFts.run(id); } catch {}
-          try { delParents.run(id, id); } catch {}
-          try { delSum.run(id); } catch {}
-        }
-      });
-    }
-
+    const files = new Set();
     // 仅在目标路径严格位于预期的父存储目录内部时才允许放入待删集合，彻底杜绝目录自身被误删
     const addBoundedTarget = (set, baseDir, targetPath) => {
       if (baseDir && targetPath && isStrictSubpath(baseDir, targetPath)) {
@@ -1219,103 +1196,88 @@ class AntigravityProvider extends BaseProvider {
 
     for (const id of ids) {
       if (!isSafeSessionId(id)) continue;
-      const trashPaths = new Set();
-      const sidecarFiles = new Set();
-      addBoundedTarget(trashPaths, this._brainDir, path.join(this._brainDir, id));
-      addBoundedTarget(trashPaths, this._cliBrainDir, path.join(this._cliBrainDir, id));
-      addBoundedTarget(trashPaths, this._annotationsDir, path.join(this._annotationsDir, `${id}.pbtxt`));
+      addBoundedTarget(files, this._brainDir, path.join(this._brainDir, id));
+      addBoundedTarget(files, this._cliBrainDir, path.join(this._cliBrainDir, id));
+      addBoundedTarget(files, this._annotationsDir, path.join(this._annotationsDir, `${id}.pbtxt`));
       if (this._conversationsDir) {
         for (const ext of ["", ".pb", ".db", ".json"]) {
-          addBoundedTarget(trashPaths, this._conversationsDir, path.join(this._conversationsDir, `${id}${ext}`));
+          addBoundedTarget(files, this._conversationsDir, path.join(this._conversationsDir, `${id}${ext}`));
         }
-        addBoundedTarget(sidecarFiles, this._conversationsDir, path.join(this._conversationsDir, `${id}.db-wal`));
-        addBoundedTarget(sidecarFiles, this._conversationsDir, path.join(this._conversationsDir, `${id}.db-shm`));
+        addBoundedTarget(files, this._conversationsDir, path.join(this._conversationsDir, `${id}.db-wal`));
+        addBoundedTarget(files, this._conversationsDir, path.join(this._conversationsDir, `${id}.db-shm`));
       }
       for (const root of roots) {
-        addBoundedTarget(trashPaths, path.join(root, "brain"), path.join(root, "brain", id));
-        addBoundedTarget(trashPaths, path.join(root, "annotations"), path.join(root, "annotations", `${id}.pbtxt`));
+        addBoundedTarget(files, path.join(root, "brain"), path.join(root, "brain", id));
+        addBoundedTarget(files, path.join(root, "annotations"), path.join(root, "annotations", `${id}.pbtxt`));
         const convDir = path.join(root, "conversations");
         for (const ext of ["", ".pb", ".db", ".json"]) {
-          addBoundedTarget(trashPaths, convDir, path.join(convDir, `${id}${ext}`));
+          addBoundedTarget(files, convDir, path.join(convDir, `${id}${ext}`));
         }
-        addBoundedTarget(sidecarFiles, convDir, path.join(convDir, `${id}.db-wal`));
-        addBoundedTarget(sidecarFiles, convDir, path.join(convDir, `${id}.db-shm`));
-        addBoundedTarget(sidecarFiles, path.join(root, "presence"), path.join(root, "presence", `${id}.lock`));
-      }
-      for (const p of trashPaths) {
-        if (fs.existsSync(p)) {
-          removedAny = true;
-          await removePathWithTrash(vscodeApi, p);
-        }
-      }
-      for (const sf of sidecarFiles) {
-        if (fs.existsSync(sf)) {
-          removedAny = true;
-          try {
-            fs.rmSync(sf, { force: true });
-          } catch {}
-        }
+        addBoundedTarget(files, convDir, path.join(convDir, `${id}.db-wal`));
+        addBoundedTarget(files, convDir, path.join(convDir, `${id}.db-shm`));
+        addBoundedTarget(files, path.join(root, "presence"), path.join(root, "presence", `${id}.lock`));
       }
     }
 
-    if (removedAny || forceTombstone) {
-      this._recordDeletedTombstones(ids);
+    const databases = [...dbFiles].filter((file) => file && fs.existsSync(file));
+    const indexed = databases.some((file) => {
+      const rows = querySqliteRows(file, "SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?", [cleanId]);
+      if (rows._hadTransientError) throw Error("Conversation database is unavailable: " + file);
+      return rows.length > 0;
+    });
+    if (!indexed && ![...files].some((file) => fs.existsSync(file)) && !hasPendingSessionDeletion(this._rootDir, cleanId)) {
+      return { ok: false, missing: true, error: "Antigravity conversation not found on disk" };
     }
-    this.invalidateCache();
-    return removedAny || forceTombstone
-      ? { ok: true, via: "local-trash" }
-      : { ok: false, error: "Antigravity conversation not found on disk" };
+    return trashSessionFiles(vscodeApi, this._rootDir, cleanId, files, () => {
+      if (databases.length) {
+        const result = mutateSqlite(databases[0], (db) => {
+          for (const [index, file] of databases.entries()) {
+            const schema = index ? "store" + index : "main";
+            if (index) db.prepare(`ATTACH DATABASE ? AS ${schema}`).run(file);
+            const has = db.prepare(`SELECT 1 FROM ${schema}.sqlite_master WHERE name = ?`);
+            for (const [table, filter] of [
+              ["conversations_fts", "conversation_id = ?1"],
+              ["conversation_parents", "conversation_id = ?1 OR parent_id = ?1"],
+              ["conversation_summaries", "conversation_id = ?1"],
+            ]) {
+              if (!has.get(table)) continue;
+              const remove = db.prepare(`DELETE FROM ${schema}.${table} WHERE ${filter}`);
+              for (const id of ids) remove.run({ "1": id });
+            }
+          }
+          // A failed tombstone write rolls back every attached summary database.
+          this._recordDeletedTombstones(ids);
+        });
+        if (!result.ok) return result;
+      } else {
+        this._recordDeletedTombstones(ids);
+      }
+      this.invalidateCache();
+      return { ok: true, via: "local-trash" };
+    });
   }
 
-  // 永久删除 Antigravity 会话：先采集所有关联 `app_data_dir`（如 `antigravity-cli`），同步调用官方服务、CLI 与多根目录本地清理，并落盘防复活墓碑
   async deleteSession(vscodeApi, { sessionId }) {
     const cleanId = String(sessionId || "").trim();
     if (!isSafeSessionId(cleanId)) return { ok: false, error: "Invalid Antigravity session ID" };
-
-    // 在调用官方 RPC 删除主摘要表记录前，先拍下会话关联的所有 `app_data_dir` 根目录（例如 `antigravity-cli`）
-    const preRoots = this._collectAppDataRoots(cleanId);
-    const existedBefore = this.hasSessionOnDisk(cleanId);
-
-    const res = await this._callConversationService(vscodeApi, "DeleteConversation", {
-      conversationId: cleanId,
-    });
-
-    let cliCleaned = false;
+    const local = await this._deleteSessionLocally(vscodeApi, cleanId);
+    if (!local.missing) return local;
+    const result = await this._callConversationService(vscodeApi, "DeleteConversation", { conversationId: cleanId });
+    if (result.ok) {
+      this._recordDeletedTombstones([cleanId]);
+      this.invalidateCache();
+      return result;
+    }
     const cli = this.resolveCliBinary();
     if (cli) {
-      const appDirNames = new Set();
-      if (!res.ok) appDirNames.add("antigravity");
-      for (const root of preRoots) {
-        const base = path.basename(root);
-        if (base && base !== "antigravity" && /^[A-Za-z0-9._-]+$/.test(base)) {
-          if (
-            fs.existsSync(path.join(root, "conversations", `${cleanId}.db`)) ||
-            fs.existsSync(path.join(root, "conversations", `${cleanId}.pb`)) ||
-            fs.existsSync(path.join(root, "conversation_summaries.db"))
-          ) {
-            appDirNames.add(base);
-          }
-        }
-      }
-      for (const dirName of appDirNames) {
-        const cliRes = await execFileAsync(
-          cli,
-          [`--app_data_dir=${dirName}`, "conversations", "clean", "--yes", cleanId],
-          10000
-        );
-        if (cliRes.ok) cliCleaned = true;
+      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000);
+      if (cleanup.ok) {
+        this._recordDeletedTombstones([cleanId]);
+        this.invalidateCache();
+        return { ok: true, via: "agy-cli" };
       }
     }
-
-    // 无论 RPC 是否返回成功，都对所有关联 `app_data_dir` 执行一次全量兜底清理 + 墓碑登记，彻底杜绝 `antigravity-cli/*.db` 被重索引复活
-    const localRes = await this._deleteSessionLocally(vscodeApi, cleanId, {
-      extraRoots: preRoots,
-      forceTombstone: Boolean(res.ok || cliCleaned || existedBefore),
-    });
-
-    if (res.ok) return res;
-    if (cliCleaned && !this.hasSessionOnDisk(cleanId)) return { ok: true, via: "agy-cli" };
-    return localRes.ok ? localRes : res;
+    return result;
   }
 
   // 根据项目 ID 或物理文件夹路径查找 `~/.gemini/config/projects/` 下对应的项目配置文件

@@ -15,6 +15,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { readDirectoryIdentity, remapCustomProjectOnDisk } = require("./projectFolderStore");
 const { execFile } = require("node:child_process");
 const {
   HOME,
@@ -127,12 +128,20 @@ function resolveSessionExtraFilesStorePath(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "session-extra-files.json");
 }
 
+// 原子替换产生的新节点可区分同一毫秒内长度相同的跨窗口更新。
+function remapStoreToken(file) {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return [stat.ino, stat.ctimeNs, stat.size].join(":");
+  } catch { return "0"; }
+}
+
 let cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
 
 // 带文件签名缓存读取全局路径改名/移动重映射表
 function readPathRemapStore(baseHome = HOME) {
   const fp = resolvePathRemapStorePath(baseHome);
-  const sig = statToken(fp);
+  const sig = remapStoreToken(fp);
   if (sig === "0") return { remaps: {} };
   if (cachedRemapStore.filePath === fp && cachedRemapStore.sig === sig) {
     return cachedRemapStore.data;
@@ -161,18 +170,20 @@ function _writePathRemapStore(remaps, baseHome = HOME) {
   const cleanObj = Object.fromEntries(entries);
   const payload = JSON.stringify({ version: 1, remaps: cleanObj }, null, 2) + "\n";
   atomicWriteTextSync(fp, payload);
-  cachedRemapStore = { filePath: fp, sig: statToken(fp), data: { remaps: cleanObj } };
+  cachedRemapStore = { filePath: fp, sig: remapStoreToken(fp), data: { remaps: cleanObj } };
 }
 
 // 记录文件或文件夹重命名/移动映射，自动合并传递链（A->B 且 B->C => A->C）及子目录前缀级联
 // Persist a file or folder rename/move rule, folding transitive chains and directory-prefix cascades
-function recordPathRemap(oldPath, newPath, baseHome = HOME) {
+// 记录路径变更及目录身份，供后续刷新识别迁移。
+function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "", sourceIdentity = expectedIdentity) {
   const from = normalizePath(oldPath);
   const to = normalizePath(newPath);
   if (!from || !to || from === to) return false;
 
   const fp = resolvePathRemapStorePath(baseHome);
   return withFileLockSync(fp, () => {
+    if (expectedIdentity && readDirectoryIdentity(to) !== expectedIdentity) return false;
     cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
     const store = readPathRemapStore(baseHome);
     const next = { ...store.remaps };
@@ -215,7 +226,13 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME) {
       _rememberInode(to, info);
     } catch {}
 
-    _writePathRemapStore(next, baseHome);
+    // 在拓扑锁内确认源和目标归属后才发布跨窗口映射，避免迟到事件影响同名新项目。
+    const persist = () => _writePathRemapStore(next, baseHome);
+    if (fs.statSync(to, { throwIfNoEntry: false })?.isDirectory()) {
+      if (remapCustomProjectOnDisk(from, to, baseHome, expectedIdentity, persist, sourceIdentity) === null) return false;
+    } else {
+      persist();
+    }
     invalidateRelocationScanCache();
     return true;
   });
@@ -1154,6 +1171,7 @@ async function renameFileSystemEntry(vscodeApi, { oldPath, newName, baseHome = H
     return { ok: false, error: `"${path.basename(dest)}" already exists at target location` };
   }
 
+  const sourceIdentity = readDirectoryIdentity(src);
   const destParent = path.dirname(dest);
   fs.mkdirSync(destParent, { recursive: true });
 
@@ -1169,7 +1187,7 @@ async function renameFileSystemEntry(vscodeApi, { oldPath, newName, baseHome = H
     return { ok: false, error: err?.message || String(err) };
   }
 
-  recordPathRemap(src, dest, baseHome);
+  recordPathRemap(src, dest, baseHome, sourceIdentity ? readDirectoryIdentity(dest) : "", sourceIdentity);
   return {
     ok: true,
     oldPath: src,
@@ -1395,6 +1413,7 @@ async function transferFileSystemEntries(
       continue;
     }
 
+    const sourceIdentity = isDir ? readDirectoryIdentity(src) : "";
     try {
       if (vscodeApi?.workspace?.fs?.rename && vscodeApi?.Uri?.file) {
         await vscodeApi.workspace.fs.rename(vscodeApi.Uri.file(src), vscodeApi.Uri.file(dest), {
@@ -1412,7 +1431,7 @@ async function transferFileSystemEntries(
           }
         }
       }
-      recordPathRemap(src, dest, baseHome);
+      recordPathRemap(src, dest, baseHome, sourceIdentity ? readDirectoryIdentity(dest) : "", sourceIdentity);
       if (targetSessionKey) {
         recordSessionExtraFile(targetSessionKey, dest, baseHome);
       }
@@ -1496,6 +1515,8 @@ function writeUploadedDropEntries({
 
 module.exports = {
   resolvePathRemapStorePath,
+  readDirectoryIdentity,
+  readPathRemapStore,
   recordPathRemap,
   applyPathRemaps,
   resolveTrackedFilePath,

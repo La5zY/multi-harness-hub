@@ -17,10 +17,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Clear macOS Gatekeeper quarantine attributes on downloaded archives and ensure executable bits
-if [[ "$(uname -s)" == "Darwin" ]] && command -v xattr >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine "$SCRIPT_DIR" 2>/dev/null || true
+read_only=false
+for arg in "$@"; do
+  case "$arg" in
+    --doctor|--check|--dry-run|--help|-h) read_only=true ;;
+  esac
+done
+if [[ "$read_only" == false ]]; then
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "$SCRIPT_DIR" 2>/dev/null || true
+  fi
+  chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/Install-Workbench.command" "$SCRIPT_DIR/scripts/deploy.js" 2>/dev/null || true
 fi
-chmod +x "$SCRIPT_DIR/install.sh" "$SCRIPT_DIR/Install-Workbench.command" "$SCRIPT_DIR/scripts/deploy.js" 2>/dev/null || true
 
 # Use system `node` when available; otherwise borrow VS Code/Cursor's embedded Electron Node runtime
 if command -v node >/dev/null 2>&1; then

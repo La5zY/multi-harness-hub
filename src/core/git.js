@@ -4,7 +4,7 @@
  */
 "use strict";
 
-const crypto = require("node:crypto");
+const { projectBucketForRoot, readDirectoryIdentity } = require("./projectFolderStore");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -1275,14 +1275,21 @@ function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
         parsed?.customProjects && typeof parsed.customProjects === "object"
           ? Object.values(parsed.customProjects)
           : [];
+      const original = normalizePath(projectPath);
+      const originalKey = isCI ? original.toLowerCase() : original;
       let bestMatch = "";
+      let mappedMatch = "";
       for (const entry of customs) {
-        const cp = applyPathRemaps(entry?.path || "", baseHome) || normalizePath(entry?.path || "");
+        const cp = normalizePath(entry?.path || "");
         if (!cp) continue;
-        const cmpCustom = (isCI ? cp.toLowerCase() : cp).replace(/[\\/]+$/, "");
-        if (cmpNorm === cmpCustom || cmpNorm.startsWith(cmpCustom + path.sep)) {
-          if (cp.length > bestMatch.length) bestMatch = cp;
-        }
+        const key = isCI ? cp.toLowerCase() : cp;
+        if ((originalKey === key || originalKey.startsWith(key + path.sep)) &&
+            cp.length > bestMatch.length && entry.diskIdentity && readDirectoryIdentity(cp) === entry.diskIdentity) bestMatch = cp;
+        if ((cmpNorm === key || cmpNorm.startsWith(key + path.sep)) && cp.length > mappedMatch.length) mappedMatch = cp;
+      }
+      // 原父项目仍存在时，已搬出的子项目遵循历史映射；重新登记的旧目录保留自己的身份。
+      if (mappedMatch && (!bestMatch || (original !== norm && applyPathRemaps(bestMatch, baseHome) === bestMatch))) {
+        bestMatch = mappedMatch;
       }
       if (bestMatch) return bestMatch;
     } catch {}
@@ -1292,25 +1299,7 @@ function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
 
 // 为指定项目计算确定性的共享记忆、协同台账、Studio 制品与任务看板目录路径
 function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = HOME) {
-  const canonicalRoot = resolveCanonicalProjectRoot(projectPath, baseHome);
-  const rawKey = canonicalRoot || `virtual:${String(projectName || "workspace").trim().toLowerCase()}`;
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const hashInput = isCI ? rawKey.toLowerCase() : rawKey;
-  const hash = crypto.createHash("sha1").update(hashInput).digest("hex").slice(0, 8);
-  const readableSlug =
-    (projectNameFromPath(canonicalRoot) || projectName || "project")
-      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 36) || "project";
-  const dir = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory", `${readableSlug}-${hash}`);
-  return {
-    canonicalRoot,
-    dir,
-    memoryFile: path.join(dir, "SHARED_MEMORY.md"),
-    ledgerFile: path.join(dir, "ledger.json"),
-    studioDir: path.join(dir, "studio"),
-    tasksFile: path.join(dir, "tasks.json"),
-  };
+  return projectBucketForRoot(resolveCanonicalProjectRoot(projectPath, baseHome), projectName, baseHome);
 }
 
 module.exports = {
@@ -1319,6 +1308,7 @@ module.exports = {
   resolveMainGitRepoRoot,
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
+  projectBucketForRoot,
   resolveWorktreePlacementsPath,
   parsePorcelainStatusZ,
   parseWorktreeListPorcelain,

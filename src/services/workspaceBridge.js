@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
+const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
 const {
   DEEP_READ_SESSION_TITLE,
@@ -17,7 +18,6 @@ const {
   parseAuxiliaryPanelHarness,
   createPersistentSessionCoordinator,
   isPaperDocumentPath,
-  isStandaloneScratchDir,
   ensureStandaloneWorkspaceDir,
   isTooBroadDir,
   summarizeTokenTelemetry,
@@ -34,6 +34,7 @@ const {
   syncProjectSharedMemory,
   buildCollaborativeActionPayload,
   assignSessionToProject,
+  isStandaloneProjectContext,
 } = require("../core/projectMemory");
 const {
   resolveCanonicalProjectRoot,
@@ -89,13 +90,35 @@ function readHubConfig() {
   };
 }
 
+// 先尝试既有绑定。仅在确认尚未投递时请求选择旧线程或新建，再按用户选择发送。
+async function sendInteractiveCodexHandoff(services, request) {
+  const initial = await sendCodexHandoff(services, { ...request, mode: "continue" });
+  if (initial.accepted !== false || request.targetSessionId ||
+      !["HANDOFF_UNBOUND", "HANDOFF_AMBIGUOUS", "HANDOFF_TARGET_UNAVAILABLE"].includes(initial.code)) return initial;
+
+  const candidates = initial.candidates || [];
+  let choice = { mode: "auto" };
+  if (candidates.length || initial.code !== "HANDOFF_UNBOUND") {
+    choice = await vscode.window.showQuickPick([
+      ...candidates.map(({ sessionId, title }) => ({
+        label: title || sessionId, description: sessionId, mode: "continue", targetSessionId: sessionId,
+      })),
+      { label: "$(add) Start a new Codex conversation", mode: "new" },
+    ], { title: "Choose the Codex conversation for this task", placeHolder: initial.error });
+    if (!choice) return { ok: false, accepted: false, cancelled: true };
+  }
+  return sendCodexHandoff(services, {
+    ...request, taskId: request.taskId || initial.taskId, mode: choice.mode, targetSessionId: choice.targetSessionId,
+  });
+}
+
 // 获取当前窗口打开的真实项目根目录（自动排除 `~/.multi-harness-hub/Conversations` 等独立对话中立挂载目录）
 function resolveActiveProjectWorkspaceFolder(vscodeApi = vscode) {
   const folders = vscodeApi?.workspace?.workspaceFolders;
   if (!Array.isArray(folders) || folders.length === 0) return "";
   for (const f of folders) {
     const fp = f?.uri?.fsPath || "";
-    if (fp && !isStandaloneScratchDir(fp)) return fp;
+    if (fp && !isStandaloneProjectContext(fp)) return fp;
   }
   return "";
 }
@@ -814,12 +837,19 @@ class WorkspaceBridge {
       projectName = "",
       sessionId = "",
       sourceHarness = "",
+      taskId = "",
+      targetSessionId = "",
       filePath = "",
       userNote = undefined,
       setActiveHarness = null,
       onCompleted = null,
     } = {}
   ) {
+    if (!vscode.workspace.isTrusted) {
+      const error = "Trust this workspace before starting a collaborative action.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
     const cfg = readHubConfig();
     const cleanFile = normalizePath(filePath);
     let effectiveKind = targetKind;
@@ -1107,6 +1137,33 @@ class WorkspaceBridge {
                 ? sourceSession.projectPath
                 : ""
               : payload.effectiveProjectPath;
+
+          if (chosenHarness === "codex" && ["continue", "handoff"].includes(chosenIntent) &&
+              ["auto", "extension"].includes(cfg.launchMode)) {
+            const sourceId = sourceSession?.id || sessionId;
+            const sourceAgent = sourceSession?.harness || sourceHarness;
+            const nativeSource = sourceAgent === "codex" && sourceId
+              ? registry.get("codex").findHandoffThread(sourceId) : null;
+            const routeProject = nativeSource?.projectPath || (isStandaloneSessionTarget
+              ? normalizePath(preloadedSession?.projectPath) || ensureStandaloneWorkspaceDir()
+              : normalizePath(preloadedSession?.projectPath) || seedPath || launchProjectPath);
+            const res = await sendInteractiveCodexHandoff({ registry, vscode, bridge: this }, {
+              projectPath: routeProject, prompt: payload.prompt, taskId,
+              sourceHarness: sourceAgent, sourceSessionId: sourceId,
+              targetSessionId: targetSessionId || (chosenIntent === "continue" && sourceAgent === "codex" ? sourceId : ""),
+            });
+            if (res.cancelled) return res;
+            if (res.accepted === true) {
+              if (res.reused === false) bindProjectIfNeeded(res.sessionId);
+              registry.invalidateAll();
+              if (typeof onCompleted === "function") onCompleted();
+              vscode.window.setStatusBarMessage(`Codex: turn accepted in conversation ${res.sessionId}`, 4500);
+              if (res.warning) vscode.window.showWarningMessage(res.warning);
+            } else {
+              vscode.window.showWarningMessage(res.error || "Codex did not confirm the handoff.");
+            }
+            return res;
+          }
 
           const sendRes = await registry.sendPrompt(chosenHarness, vscode, this, {
             prompt: payload.prompt,

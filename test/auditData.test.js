@@ -1,0 +1,339 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const Module = require("node:module");
+const { DatabaseSync } = require("node:sqlite");
+const { removePathWithTrash } = require("../src/core/types");
+const { ProviderRegistry } = require("../src/providers/registry");
+const { CodexProvider } = require("../src/providers/codexProvider");
+
+const vscode = {
+  // 模拟配置查询并返回调用者提供的默认值。
+  workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) },
+  ProgressLocation: { Notification: 1 },
+  // 模拟状态栏及进度提示，在测试中立即执行进度任务。
+  window: { setStatusBarMessage() {}, withProgress: (_, run) => run() },
+};
+const originalLoad = Module._load;
+let SessionsViewProvider;
+try {
+  // 为待测模块注入测试版宿主接口。
+  Module._load = function (id, ...args) {
+    return id === "vscode" ? vscode : originalLoad.call(this, id, ...args);
+  };
+  ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+} finally {
+  Module._load = originalLoad;
+}
+
+// 创建测试目录并登记结束后的清理操作。
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-audit-data-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("failed or unavailable Trash leaves the original file in place", async (t) => {
+  const file = path.join(fixture(t), "notes");
+  fs.writeFileSync(file, "original");
+  // 模拟能构造文件 URI 但回收站写入失败的宿主。
+  const failed = { Uri: { file: (p) => p }, workspace: { fs: { delete: async () => { throw Error("Trash failed"); } } } };
+  for (const api of [failed, null]) {
+    await assert.rejects(removePathWithTrash(api, file), /Trash/);
+    assert.equal(fs.readFileSync(file, "utf8"), "original");
+  }
+});
+
+test("orphan cleanup previews, rechecks confirmed IDs and preserves other hosts", async (t) => {
+  const dir = fixture(t);
+  const provider = Object.create(CodexProvider.prototype);
+  provider._stateDb = path.join(dir, "state.sqlite");
+  provider._legacyDb = path.join(dir, "catalog.sqlite");
+  // 用空操作隔离提供器缓存刷新。
+  provider.invalidateCache = () => {};
+  const state = new DatabaseSync(provider._stateDb);
+  const catalog = new DatabaseSync(provider._legacyDb);
+  t.after(() => { catalog.close(); state.close(); });
+  state.exec("CREATE TABLE threads (id TEXT)");
+  catalog.exec("CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT)");
+  const insert = catalog.prepare("INSERT INTO local_thread_catalog VALUES (?, ?)");
+  for (const id of ["returned", "approved", "unselected"]) insert.run("local", id);
+  insert.run("remote", "approved");
+  assert.equal(provider.listOrphanedCatalogEntries().length, 3);
+  const view = Object.create(SessionsViewProvider.prototype);
+  // 提供假模型注册表及空的加载结果。
+  view._registry = { get: () => provider, invalidateAll() {}, loadAll: () => ({}) };
+  // 模拟用户取消选择。
+  vscode.window.showQuickPick = async () => undefined;
+  assert.deepEqual(await view.cleanOrphanedRecordsInteractive(), { cleaned: 0 });
+  assert.equal(catalog.prepare("SELECT count(*) AS n FROM local_thread_catalog").get().n, 4);
+  state.exec("INSERT INTO threads VALUES ('returned')");
+  assert.deepEqual(provider.reconcileOrphanedCatalogEntries(["approved", "returned"]).prunedIds, ["approved"]);
+  assert.deepEqual(catalog.prepare("SELECT host_id || ':' || thread_id AS k FROM local_thread_catalog ORDER BY k").all().map((r) => r.k),
+    ["local:returned", "local:unselected", "remote:approved"]);
+});
+
+test("project deletion reports every child and retains the project on partial failure", async (t) => {
+  const registry = Object.create(ProviderRegistry.prototype);
+  registry._baseHome = fixture(t);
+  // 为测试提供空项目与会话快照。
+  registry.loadAll = () => ({ projects: [], sessions: [] });
+  // 跳过缓存刷新以隔离删除流程。
+  registry.invalidateAll = () => {};
+  // 记录对注册表的会话删除请求。
+  registry.deleteSession = async (_, { sessionId }) => {
+    if (sessionId === "locked") throw Error("locked by writer");
+    return { ok: true };
+  };
+  const sessions = ["locked", "removed"].map((id) => ({ id, harness: "codex" }));
+  const result = await registry.deleteProject(null, { sessions, sessionAction: "delete" });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /locked by writer/);
+  assert.deepEqual(result.sessionResults.map((s) => [s.id, s.ok]), [["locked", false], ["removed", true]]);
+});
+
+test("selection feedback resumes only a session belonging to the editor project", async (t) => {
+  const dir = fixture(t);
+  const file = path.join(dir, "index.js");
+  fs.writeFileSync(file, "const x = 1;");
+  const pos = { line: 0 };
+  vscode.window.activeTextEditor = {
+    // 向编辑器选择区提供固定内容。
+    document: { uri: { scheme: "file", fsPath: file }, lineAt: () => ({ text: "const x = 1;" }) },
+    selection: { start: pos, end: pos, active: pos, isEmpty: true },
+  };
+  // 向宿主返回测试文件所属的工作区。
+  vscode.workspace.getWorkspaceFolder = () => ({ uri: { fsPath: dir } });
+  // 模拟用户输入审查提示。
+  vscode.window.showInputBox = async () => "rename x";
+  const view = Object.create(SessionsViewProvider.prototype);
+  view._activeHarness = "codex";
+  view._currentOpenSessionKey = "codex:active";
+  // 在测试视图中忽略待启动会话清理。
+  view.clearPendingStandaloneLaunch = () => {};
+  // 立即运行进入审查队列的任务。
+  view._reviewCoord = { enqueue: (_, run) => run() };
+  for (const [projectPath, expected] of [[dir + "-other", ""], [dir, "active"]]) {
+    view._registry = {
+      // 返回测试采用的模型名称。
+      getLabel: () => "Codex",
+      // 返回包含活动会话的测试提供器及其快照。
+      get: () => ({ invalidateCache() {}, getSnapshot: () => ({ sessions: [{ id: "active", projectPath }] }) }),
+      // 记录用于审查请求的会话及提示参数。
+      sendPrompt: async (_, __, ___, args) => {
+        assert.equal(args.sessionId, expected);
+        assert.equal(args.projectPath, dir);
+        return { ok: true };
+      },
+    };
+    await view.sendSelectionFeedbackToActiveAi();
+  }
+});
+
+test("partial project deletion clears only successful session references", async () => {
+  const sessions = ["kept", "removed"].map((id) => ({ id, harness: "codex" }));
+  const view = Object.create(SessionsViewProvider.prototype);
+  const cleared = [];
+  // 模拟用户确认删除操作。
+  vscode.window.showWarningMessage = async (_, __, action) => action;
+  // 记录从界面状态清除的会话。
+  view._clearRemovedSessionRefs = (harness, id) => cleared.push([harness, id]);
+  // 在测试中同步执行视图变更。
+  view._runMutation = (run) => run();
+  view._registry = {
+    // 返回测试项目使用的模型名称。
+    getLabel: () => "Codex",
+    // 返回待删除项目及其会话。
+    loadAll: () => ({ projects: [{ id: "project", sessions }] }),
+    // 模拟项目中仅部分会话删除成功的结果。
+    deleteProject: async () => ({
+      ok: false,
+      sessionResults: sessions.map((s) => ({ ...s, ok: s.id === "removed" })),
+    }),
+  };
+  await view._handleDeleteProject({ projectId: "project", harness: "codex", sessionCount: 2 });
+  assert.deepEqual(cleared, [["codex", "removed"]]);
+});
+
+// 创建可在指定调用次数模拟取消操作的回收站。
+function controlledTrash(dir) {
+  const calls = [];
+  const control = { fail: 0, calls };
+  const bin = path.join(dir, "trash");
+  fs.mkdirSync(bin);
+  control.api = {
+    // 通过临时文件路径模拟 VS Code URI。
+    Uri: { file: (file) => file },
+    // 记录移入回收站的顺序并按需模拟取消。
+    workspace: { fs: { delete: async (file, options) => {
+      assert.equal(options.useTrash, true);
+      assert.ok(path.resolve(file).startsWith(dir + path.sep));
+      calls.push(file);
+      if (calls.length === control.fail) throw Error("Trash cancelled");
+      fs.renameSync(file, path.join(bin, String(calls.length)));
+    } } },
+  };
+  return control;
+}
+
+test("Codex preserves all indexes on partial Trash and retries without deleting replacement payloads", async (t) => {
+  const root = fixture(t);
+  const provider = Object.create(CodexProvider.prototype);
+  provider._rootDir = root;
+  provider._stateDb = path.join(root, "state.sqlite");
+  provider._indexPath = path.join(root, "session_index.jsonl");
+  provider._globalStatePath = path.join(root, "global.json");
+  // 隔离测试不依赖扩展缓存。
+  provider.invalidateCache = () => {};
+  // 跳过没有桌面窗口的侧栏导航。
+  provider._navigateSideChatAway = async () => {};
+  const db = new DatabaseSync(provider._stateDb);
+  t.after(() => db.close());
+  db.exec("CREATE TABLE threads(id TEXT, rollout_path TEXT, attached_thread_parent_id TEXT)");
+  for (const id of ["parent", "child"]) {
+    const file = path.join(root, id + ".jsonl");
+    fs.writeFileSync(file, id);
+    db.prepare("INSERT INTO threads VALUES(?, ?, ?)").run(id, file, id === "child" ? "parent" : "");
+  }
+  fs.writeFileSync(provider._indexPath, '{"id":"parent"}\n{"id":"child"}\n');
+  const trash = controlledTrash(root);
+  trash.fail = 2;
+  const first = await provider.deleteSession(trash.api, { sessionId: "parent" });
+  assert.equal(first.ok, false);
+  assert.match(first.error, /1 file\(s\) processed.*Trash cancelled/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM threads").get().n, 2);
+  assert.match(fs.readFileSync(provider._indexPath, "utf8"), /parent/);
+  const moved = trash.calls[0];
+  fs.writeFileSync(moved, "replacement");
+  db.exec("CREATE TRIGGER busy BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'busy writer'); END");
+  const failedCommit = await provider.deleteSession(trash.api, { sessionId: "parent" });
+  assert.match(failedCommit.error, /busy writer/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM threads").get().n, 2);
+  db.exec("DROP TRIGGER busy");
+  const second = await provider.deleteSession(trash.api, { sessionId: "parent" });
+  assert.equal(second.ok, true, second.error);
+  assert.equal(trash.calls.filter((file) => file === moved).length, 1);
+  assert.equal(fs.readFileSync(moved, "utf8"), "replacement");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM threads").get().n, 0);
+});
+
+test("Antigravity retains both root indexes on Trash or second-database failure and retries once", async (t) => {
+  const { AntigravityProvider } = require("../src/providers/antigravityProvider");
+  const dir = fixture(t);
+  const p = Object.create(AntigravityProvider.prototype);
+  p._rootDir = path.join(dir, "antigravity");
+  const cliRoot = path.join(dir, "antigravity-cli");
+  const roots = [p._rootDir, cliRoot];
+  p._brainDir = path.join(p._rootDir, "brain");
+  p._cliBrainDir = path.join(cliRoot, "brain");
+  p._annotationsDir = path.join(p._rootDir, "annotations");
+  p._conversationsDir = path.join(p._rootDir, "conversations");
+  // 限定原生数据扫描到本测试的两个目录。
+  p._collectAppDataRoots = () => roots;
+  // 单独验证两个数据库的提交顺序。
+  p._recordDeletedTombstones = () => {};
+  // 临时适配器无须刷新界面缓存。
+  p.invalidateCache = () => {};
+  const dbs = roots.map((root) => {
+    fs.mkdirSync(path.join(root, "conversations"), { recursive: true });
+    fs.writeFileSync(path.join(root, "conversations", "chat.pb"), "payload");
+    const db = new DatabaseSync(path.join(root, "conversation_summaries.db"));
+    db.exec("CREATE TABLE conversation_summaries(conversation_id TEXT); INSERT INTO conversation_summaries VALUES('chat')");
+    t.after(() => db.close());
+    return db;
+  });
+  p._dbPath = path.join(p._rootDir, "conversation_summaries.db");
+  const trash = controlledTrash(dir);
+  trash.fail = 2;
+  // 使用相同的会话标识重试删除。
+  const run = () => p.deleteSession(trash.api, { sessionId: "chat" });
+  assert.match((await run()).error, /Trash cancelled/);
+  // 分别读取两个摘要数据库的记录数。
+  const counts = () => dbs.map((db) => db.prepare("SELECT count(*) AS n FROM conversation_summaries").get().n);
+  assert.deepEqual(counts(), [1, 1]);
+  dbs[1].exec("CREATE TRIGGER fail BEFORE DELETE ON conversation_summaries BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END");
+  assert.match((await run()).error, /storage unavailable/);
+  assert.deepEqual(counts(), [1, 1]);
+  const calls = trash.calls.length;
+  dbs[1].exec("DROP TRIGGER fail");
+  const last = await run();
+  assert.equal(last.ok, true, last.error);
+  assert.deepEqual(counts(), [0, 0]);
+  assert.equal(trash.calls.length, calls);
+});
+
+test("a failed session deletion offers Retry and reports completion only after success", async () => {
+  const messages = [];
+  // 记录失败通知并模拟用户选择重试。
+  vscode.window.showErrorMessage = async (message, action) => {
+    messages.push(message);
+    return action;
+  };
+  // 记录状态栏反馈以核对成功消息的时序。
+  vscode.window.setStatusBarMessage = (message) => messages.push(message);
+  const view = Object.create(SessionsViewProvider.prototype);
+  // 隔离测试不触发项目快照刷新。
+  view._registry = { invalidateAll() {} };
+  // 测试界面不安排后台刷新。
+  view.pushState = view.scheduleRefresh = () => {};
+  let count = 0;
+  await view._runMutation(async () => {
+    count++;
+    return count === 1 ? { ok: false, retryable: true, error: "Trash cancelled" } : { ok: true };
+  }, "Removed", "Failed");
+  assert.equal(count, 2);
+  assert.deepEqual(messages, ["Failed: Trash cancelled", "Removed"]);
+});
+
+test("resume after Trash moved a file before its success was recorded", async (t) => {
+  const { trashSessionFiles } = require("../src/core/sessionTrash");
+  const dir = fixture(t);
+  const original = path.join(dir, "unconfirmed.jsonl");
+  const backup = path.join(dir, "in-trash");
+  fs.writeFileSync(original, "original payload");
+  const calls = [];
+  const api = {
+    // 将测试 URI 映射回临时文件。
+    Uri: { file: (file) => file },
+    workspace: { fs: {
+      // 模拟宿主已移动文件但扩展尚未收到操作成功回执。
+      delete: async (file) => {
+        calls.push(file);
+        fs.renameSync(file, backup);
+        throw Error("Host disconnected after moving file");
+      },
+    } },
+  };
+  let finalized = 0;
+  // 只有所有回执都能确认时才允许提交索引。
+  const finish = () => { finalized++; return { ok: true }; };
+  assert.equal((await trashSessionFiles(api, dir, "chat", [original], finish)).ok, false);
+  fs.writeFileSync(original, "replacement");
+  const rejected = await trashSessionFiles(api, dir, "chat", [], finish);
+  assert.match(rejected.error, /ownership changed/);
+  assert.equal(fs.readFileSync(original, "utf8"), "replacement");
+  assert.equal(finalized, 0);
+  fs.renameSync(original, path.join(dir, "replacement-kept"));
+  const retried = await trashSessionFiles(api, dir, "chat", [], finish);
+  assert.equal(retried.ok, true, retried.error);
+  assert.equal(finalized, 1);
+  assert.deepEqual(calls, [original]);
+  assert.equal(fs.readFileSync(backup, "utf8"), "original payload");
+});
+
+test("Codex validates rollout metadata before starting a deletion", (t) => {
+  const root = fixture(t);
+  const provider = Object.create(CodexProvider.prototype);
+  provider._rootDir = root;
+  provider._stateDb = path.join(root, "state.sqlite");
+  provider._indexPath = path.join(root, "session_index.jsonl");
+  const db = new DatabaseSync(provider._stateDb);
+  t.after(() => db.close());
+  db.exec("CREATE TABLE threads(id TEXT, rollout_path TEXT)");
+  db.prepare("INSERT INTO threads VALUES(?, ?)").run("chat", provider._indexPath);
+  assert.throws(() => provider._collectThreadFamily("chat", "", true), /Invalid Codex rollout path/);
+});

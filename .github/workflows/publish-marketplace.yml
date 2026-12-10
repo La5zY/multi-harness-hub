@@ -65,7 +65,8 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
           export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/code"
           export CHROME_EXECUTABLE="$(command -v google-chrome)"
-          xvfb-run -a node test/rendered.test.js
+          node test/projectSidebar.test.js
+          xvfb-run -a node test/rendered.test.js --capture-explorer
 
       - name: Package and verify VSIX
         run: |

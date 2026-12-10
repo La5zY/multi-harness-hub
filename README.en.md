@@ -8,7 +8,7 @@ A zero-dependency VS Code AI workbench that unifies **Google Antigravity**, **Op
 
 Multi-Harness Hub is crafted around three core product principles:
 
-1. **Native Restraint Over Chrome Bloat**: Rather than bolting on another sidebar icon or noisy control panel, `Agent Sessions` mounts directly inside VS Code's native **Explorer** (`⇧⌘E`), complex cross-agent capabilities (ephemeral `/side` peer reviews, Task DAGs, Slide Decks, Architecture Canvases, LAN Rooms) operate invisibly as a **39-tool agent-native MCP bus**, and the Side Chat **Turn Rail** occupies `0px` of chrome at rest — blossoming with macOS Dock cosine-wave magnification only when your pointer approaches the left boundary.
+1. **Native Restraint Over Chrome Bloat**: Rather than bolting on another sidebar icon or noisy control panel, `Agent Sessions` mounts directly inside VS Code's native **Explorer** (`⇧⌘E`), complex cross-agent capabilities (ephemeral `/side` peer reviews, Task DAGs, Slide Decks, Architecture Canvases, LAN Rooms) operate invisibly as a **40-tool agent-native MCP bus**, and the Side Chat **Turn Rail** occupies `0px` of chrome at rest — blossoming with macOS Dock cosine-wave magnification only when your pointer approaches the left boundary.
 2. **Semantic Tactile Pixel-Prism Identity**: Active conversations and multi-agent projects flow from **Right to Left (`←`)** over a **solid horizontal gradient** (deep accent on the right fading smoothly through light crystal to pure white on the left — zero diagonal stripes) topped with **rocket-plume jetting 3D shattered-prism micro-pixels** (domain-warped isotropic billows + multi-size fractured prism chips with top-left specular bevels and bottom-right 3D extrusion) that encode model ownership at a glance — **Sapphire Blue → Sky → White** for **Antigravity**, **Jade Emerald → Mint → White** for **Codex / ChatGPT**, **Ultra Amethyst → Lavender → White** for **Claude Code**, and a **live participating-only multi-color blend** whenever several model families collaborate inside one Project (Antigravity + Codex flows blue and green; add Claude Code and purple joins in real time).
 3. **Lock-Proof Local Truth & Zero-Restart Dual Glass**: Reads live SQLite WAL and JSONL stores in read-only mode without fighting active extension locks, guards session transitions end-to-end against focus bounce, and shifts between **Liquid Glass Dark** (Smoked Storm-Obsidian) and **Liquid Glass Light** (Frosted Glacial-Pearl) automatically at Sunrise and Sunset in `0ms`.
 
@@ -28,7 +28,7 @@ Multi-Harness Hub is crafted around three core product principles:
 - **Active Isolated Worktree Spawner + Shared Symlinks**:
   - Spawn an isolated Git branch + worktree (`~/.multi-harness-hub/worktrees/<repo>/<branch>`) in one click with automatic zero-reinstall symlinking of `node_modules`, `.venv`, `.env`, and `orca.yaml` `shared:` entries, then launch your chosen AI harness right inside it.
 - **Built-In 39-Tool `harness-hub` MCP Server + Lossless 3-Way MCP & Global Rules Sync**:
-  - Auto-registers the zero-dependency 39-tool `harness-hub` stdio MCP server across all 3 harnesses: ephemeral zero-pollution `/side` peer reviews (`hub_ask_peer_agent`), Shared Project Memory, Multi-Agent Task DAGs, Slide Decks & Architecture Canvases (`.html` Browser Mode), Structured Specs (`.md` Reading Mode), and LAN Live Collaboration Rooms.
+  - Auto-registers the zero-dependency 40-tool `harness-hub` stdio MCP server across all 3 harnesses: ephemeral zero-pollution `/side` peer reviews (`hub_ask_peer_agent`), Shared Project Memory, Multi-Agent Task DAGs, Slide Decks & Architecture Canvases (`.html` Browser Mode), Structured Specs (`.md` Reading Mode), and LAN Live Collaboration Rooms.
   - Losslessly merges portable MCP servers across `~/.gemini/config/mcp_config.json`, `~/.codex/config.toml`, and `~/.claude.json` (`0600` permissions + `.hub-bak` rotation) and syncs `~/.multi-harness-hub/AGENTS.md` on save (`⌘S`).
 - **Line-Exact Code / Diff Annotation -> Active AI (`⌥⌘K` / `Ctrl+Alt+K`)**:
   - Select lines in any code editor or Before/After Git Diff view, add an instruction, and send the exact file path, `L<start>-L<end>` range, code snippet, and uncommitted diff context directly to the active Side Chat.
@@ -44,7 +44,7 @@ Multi-Harness Hub is crafted around three core product principles:
 
 ## One-Click Deployment & OS Permissions Preflight
 
-Whether installed from the official **VS Code Marketplace** (`@id:open-harness.multi-harness-hub`) or via the included 1-click scripts (zero Node.js prerequisite — automatically borrows VS Code's bundled Electron runtime), every machine gets identical **Liquid Glass Light/Dark themes**, **Sunrise/Sunset auto-switching**, and **39-tool `harness-hub` MCP integration**:
+Whether installed from the official **VS Code Marketplace** (`@id:open-harness.multi-harness-hub`) or via the included 1-click scripts (zero Node.js prerequisite — automatically borrows VS Code's bundled Electron runtime), every machine gets identical **Liquid Glass Light/Dark themes**, **Sunrise/Sunset auto-switching**, and **40-tool `harness-hub` MCP integration**:
 
 - **Automatic OS Permissions Preflight**:
   - **macOS Gatekeeper, `App Management` & `Accessibility`**: `Install-Workbench.command` and `install.sh` automatically clear `com.apple.quarantine`, detect read-only DMG/`AppTranslocation` mounts, preflight write access to `Visual Studio Code.app/Contents/Resources/app/out/main.js` (`System Settings -> Privacy & Security -> App Management`), and check `Privacy & Security -> Accessibility` for 1-click Codex Side Chat in-place turn stepping (with deep-link guidance).
@@ -74,7 +74,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.13.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.16.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```
@@ -98,8 +98,12 @@ See the [Release and maintenance guide](https://github.com/La5zY/multi-harness-h
 ![Multi-Harness Hub System Architecture Blueprint](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/architecture-blueprint.png)
 
 - `src/core/`: Path/time/telemetry & standalone scratch isolation (`types.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`cache.js`), native Git Diff & isolated worktree engine (`git.js`), live multi-agent & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`process.js`).
-- `src/providers/` & `src/mcp/`: `BaseProvider` implemented by `AntigravityProvider`, `CodexProvider`, and `ClaudeProvider`, aggregated by `ProviderRegistry`, plus the built-in zero-dependency 39-tool stdio MCP server (`src/mcp/hubMcpServer.js`).
+- `src/providers/` & `src/mcp/`: `BaseProvider` implemented by `AntigravityProvider`, `CodexProvider`, and `ClaudeProvider`, aggregated by `ProviderRegistry`, plus the built-in zero-dependency 40-tool stdio MCP server (`src/mcp/hubMcpServer.js`).
 - `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + Side Chat attachment bridge + 3-harness turn jump + setup wizard), `SessionsViewProvider`, `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail & universal file dropzone), `WelcomePanelController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/webview.*`, `media/welcome.*`, `media/turnRail.*`).
+
+## Continue a task in Codex Side Chat
+
+For a follow-up such as “send this back to Codex”, use `hub_handoff_to_codex` with the exact open workspace folder and a stable `taskId` or originating session ID. The default `continue` mode reuses the linked thread. On the first handoff to an older thread, pass its visible title or leading version tag as `targetTitle`, or choose its `targetSessionId` from the matching workspace candidates. A standalone Codex conversation can be resumed from its original working directory. Use `new` to start a separate task. The receipt confirms the turn was submitted. Background read-only reviews still use `hub_ask_peer_agent`.
 
 ## Test & Build
 

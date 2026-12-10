@@ -10,6 +10,40 @@ const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 
+// 在加载任何提供器前隔离测试账户，提交和打包时不会读取或登记开发者的真实项目。
+const suiteHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-test-profile-"));
+Object.assign(process.env, {
+  HOME: suiteHome,
+  USERPROFILE: suiteHome,
+  APPDATA: path.join(suiteHome, "AppData", "Roaming"),
+  LOCALAPPDATA: path.join(suiteHome, "AppData", "Local"),
+  XDG_CONFIG_HOME: path.join(suiteHome, ".config"),
+  MHH_HOME: suiteHome,
+  CODEX_HOME: path.join(suiteHome, ".codex"),
+  CLAUDE_CONFIG_DIR: path.join(suiteHome, ".claude"),
+});
+// 释放本次测试进程创建的临时数据。
+process.once("exit", () => fs.rmSync(suiteHome, { recursive: true, force: true, maxRetries: 3 }));
+
+// 创建隔离的回收站测试宿主。
+function fixtureTrash(root) {
+  return {
+    // 模拟本地未安装可调用的扩展。
+    extensions: { getExtension: () => undefined },
+    // 模拟执行无需返回值的编辑器命令。
+    commands: { executeCommand: async () => undefined },
+    // 在测试宿主中用文件路径表示 URI。
+    Uri: { file: (file) => file },
+    // 验证删除目标属于临时目录并将文件移入测试回收站。
+    workspace: { fs: { delete: async (file, options) => {
+      assert.ok(path.resolve(file).startsWith(path.resolve(root) + path.sep));
+      assert.equal(options.useTrash, true);
+      const bin = fs.mkdtempSync(path.join(root, "test-trash-"));
+      fs.renameSync(file, path.join(bin, path.basename(file)));
+    } } },
+  };
+}
+
 const {
   DEEP_READ_SESSION_TITLE,
   CODE_REVIEW_SESSION_TITLE,
@@ -1592,7 +1626,7 @@ test("Universal Project Rename: ws:* Codex buckets, Claude projects & multi-vend
   const { createProject, createSession } = require("../src/core/types");
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-proj-rename-"));
   try {
-    const docsDir = path.join(fakeHome, "Documents");
+    const docsDir = path.join(fakeHome, "Projects", "Documents");
     const claudeOnlyDir = path.join(fakeHome, "ClaudeWorkspace");
     fs.mkdirSync(docsDir, { recursive: true });
     fs.mkdirSync(claudeOnlyDir, { recursive: true });
@@ -2146,7 +2180,7 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
         );
 
         // Delete `tid2` while `lockHolder` holds its active writer lock!
-        const delRes = await cdx.deleteSession(null, { sessionId: tid2 });
+        const delRes = await cdx.deleteSession(fixtureTrash(fakeHome), { sessionId: tid2 });
         assert.equal(delRes.ok, true, `Expected delete while locked to succeed, got: ${JSON.stringify(delRes)}`);
         assert.equal(
           cdx.readStorage({ limit: 20 }).sessions.some((s) => s.id === tid2),
@@ -2203,7 +2237,7 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
     assert.equal((await agy.renameSession(null, { sessionId: "agy-c1", newTitle: "AGY Renamed" })).ok, true);
     assert.equal((await agy.togglePinSession(null, { sessionId: "agy-c1", pinned: true })).ok, true);
     assert.equal(agy.readStorage({ limit: 10 }).sessions[0].pinned, true);
-    assert.equal((await agy.deleteSession(null, { sessionId: "agy-c1" })).ok, true);
+    assert.equal((await agy.deleteSession(fixtureTrash(fakeHome), { sessionId: "agy-c1" })).ok, true);
     assert.equal(agy.readStorage({ limit: 10 }).sessions.length, 0);
 
     // 3. Claude Code full CRUD (`rename`, `pin`, `archive`, `delete`) + unified `ws:*` project removal without resurrection
@@ -2231,7 +2265,7 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
     assert.ok(targetProj, "Expected Frontier-Workspace project before deletion");
     assert.equal(targetProj.canDeleteProject, true);
 
-    const projDelRes = await reg.deleteProject(null, {
+    const projDelRes = await reg.deleteProject(fixtureTrash(fakeHome), {
       projectId: targetProj.id,
       projectPath: targetProj.path,
       backingProjects: targetProj.backingProjects,
@@ -2472,7 +2506,7 @@ test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Can
   const { registerBuiltinHubMcpServer, parseCodexMcpToml } = require("../src/core/mcpSync");
   const { spawn } = require("node:child_process");
 
-  assert.equal(MCP_TOOLS.length, 39, `Expected full 39 un-simplified MCP tools, got ${MCP_TOOLS.length}`);
+  assert.equal(MCP_TOOLS.length, 40, `Expected full 40 un-simplified MCP tools, got ${MCP_TOOLS.length}`);
 
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-mcp-"));
   const projDir = path.join(fakeHome, "studio-repo");
@@ -2540,7 +2574,7 @@ test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Can
       assert.equal(init.result.serverInfo.name, "multi-harness-hub");
 
       const listResp = await rpc("tools/list");
-      assert.equal(listResp.result.tools.length, 39);
+      assert.equal(listResp.result.tools.length, 40);
       assert.ok(listResp.result.tools.some((t) => t.name === "hub_ask_peer_agent"));
 
       // 1. Slides / PPT Deck Studio full tool lifecycle
@@ -2707,6 +2741,38 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
       { "X-Room-Token": inviteToken }
     );
     assert.equal(exposed.ok, true);
+
+    const preview = new URL(exposed.localPreviewUrl);
+    const previewDocument = await fetch(preview);
+    assert.equal(previewDocument.status, 200);
+    const cookie = previewDocument.headers.get("set-cookie").split(";")[0];
+    await previewDocument.text();
+    const readOnly = await fetch(preview, { method: "POST" });
+    assert.equal(readOnly.status, 405);
+    assert.equal(readOnly.headers.get("allow"), "GET, HEAD");
+    assert.equal((await fetch(preview, { method: "HEAD" })).status, 200);
+    const asset = new URL("/assets/main.css?v=2", preview);
+    const assetRequest = await fetch(asset, {
+      headers: { referer: preview.href }, redirect: "manual",
+    });
+    assert.equal(assetRequest.status, 307);
+    const location = assetRequest.headers.get("location");
+    assert.equal(location, `/preview/${roomId}/${demoPort}/assets/main.css?v=2`);
+    const assetUrl = new URL(location, preview);
+    assert.equal((await fetch(assetUrl)).status, 403);
+    assert.equal(await (await fetch(assetUrl, { headers: { cookie } })).text(),
+      "HELLO_FROM_LOCAL_DEV:/assets/main.css?v=2");
+    assert.equal((await fetch(asset)).status, 404);
+    const secondRoom = await httpJsonRequest("POST", `${apiBase}/api/rooms/create`, { name: "Second Room" },
+      { "X-Daemon-Token": daemon.info.token });
+    const secondShare = await httpJsonRequest("POST", `${apiBase}/api/rooms/${secondRoom.roomId}/ports/expose`,
+      { port: demoPort }, { "X-Room-Token": secondRoom.inviteToken });
+    const secondAsset = await fetch(asset, {
+      headers: { referer: secondShare.localPreviewUrl }, redirect: "manual",
+    });
+    const secondLocation = secondAsset.headers.get("location");
+    assert.equal(secondLocation, `/preview/${secondRoom.roomId}/${demoPort}/assets/main.css?v=2`);
+    assert.equal((await fetch(new URL(secondLocation, preview), { headers: { cookie } })).status, 403);
 
     // Unauthorized preview without token MUST be rejected (403)
     const unauthStatus = await new Promise((resolve) => {
@@ -4261,8 +4327,8 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-isolation-"));
   try {
     const fakeHome = path.join(tmp, "home");
-    // Use real OS `~/Documents` path string as metadata pointer (zero writes to ~/Documents!) so `isTooBroadDir` exercises real `~/Documents` detection
-    const docsDir = path.join(os.homedir(), "Documents");
+    // 使用注入的主目录验证宽泛目录规则，避免依赖运行测试的用户账户。
+    const docsDir = path.join(fakeHome, "Documents");
     const realLabDir = path.join(tmp, "AI_Decade_Mastery_Lab");
     fs.mkdirSync(realLabDir, { recursive: true });
 
@@ -4362,7 +4428,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     fs.mkdirSync(claudeLabSlug, { recursive: true });
     fs.writeFileSync(
       path.join(claudeHomeSlug, "cld-standalone.jsonl"),
-      JSON.stringify({ type: "user", cwd: os.homedir(), message: { content: "Quick shell tip" } }) + "\n"
+      JSON.stringify({ type: "user", cwd: fakeHome, message: { content: "Quick shell tip" } }) + "\n"
     );
     fs.writeFileSync(
       path.join(claudeLabSlug, "cld-lab-1.jsonl"),
@@ -4429,6 +4495,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
       projectName: "Old Proj",
       baseHome: fakeHome,
     });
+    fs.renameSync(oldCustomDir, newCustomDir);
     remapCustomProjectOnDisk(oldCustomDir, newCustomDir, fakeHome);
     const remappedTopo = readProjectTopology(fakeHome);
     assert.equal(remappedTopo.sessionOverrides["codex:cdx-standalone-lab"].projectPath, newCustomDir);
@@ -4765,7 +4832,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         "\n"
     );
 
-    const rec = cdx.reconcileOrphanedCatalogEntries();
+    const rec = cdx.reconcileOrphanedCatalogEntries(cdx.listOrphanedCatalogEntries());
     assert.equal(rec.ok, true);
     assert.deepEqual(rec.prunedIds, ["cdx-ghost-deleted"]);
 
@@ -4786,11 +4853,11 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     const tomb = gsVerify
       .prepare("SELECT value FROM settings WHERE key = 'codex-writing-block-deleted-thread-v1:cdx-ghost-deleted'")
       .get();
-    assert.equal(tomb?.value, "true");
+    assert.equal(tomb, undefined);
     const pless = JSON.parse(
       gsVerify.prepare("SELECT value FROM settings WHERE key = 'projectless-thread-ids'").get().value
     );
-    assert.deepEqual(pless, ["cdx-keep"]);
+    assert.deepEqual(pless, ["cdx-keep", "cdx-ghost-deleted"]);
     gsVerify.close();
 
     // Codex offline rename updates both state_5.sqlite and sqlite/codex.db display_title
@@ -4849,7 +4916,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       "Claude rename must write custom-title.json across all matching project slugs"
     );
 
-    await cld.deleteSession(null, { sessionId: "cld-visible" });
+    await cld.deleteSession(fixtureTrash(tmp), { sessionId: "cld-visible" });
     assert.equal(fs.existsSync(path.join(slugA, "cld-visible.jsonl")), false);
     assert.equal(fs.existsSync(path.join(slugB, "cld-visible.jsonl")), false);
 
@@ -6363,6 +6430,23 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
     assert.ok(parseCodexMcpToml(fs.readFileSync(cfgPaths.codexToml, "utf8")).has("harness-hub"));
     assert.ok(fs.readFileSync(cfgPaths.codexRules, "utf8").includes("HUB:MCP-TOOL-GUIDANCE:START"));
 
+    const otherPath = path.join(tmp, "other-install", "src", "mcp", "hubMcpServer.js");
+    const otherConfig = JSON.parse(fs.readFileSync(cfgPaths.claudeJson, "utf8"));
+    otherConfig.mcpServers["harness-hub"].args = [otherPath];
+    fs.writeFileSync(cfgPaths.claudeJson, JSON.stringify(otherConfig));
+    const pkg = require("../package.json");
+    assert.equal(pkg.scripts["vscode:prepublish"], "npm test");
+    const hook = pkg.scripts["vscode:uninstall"].split(" ");
+    assert.equal(hook[0], "node");
+    require("node:child_process").execFileSync(process.execPath, [hook[1]], {
+      cwd: path.dirname(require.resolve("../package.json")),
+      env: { ...process.env, HOME: mcpHome, USERPROFILE: mcpHome },
+    });
+    assert.equal(parseCodexMcpToml(fs.readFileSync(cfgPaths.codexToml, "utf8")).has("harness-hub"), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cfgPaths.claudeJson, "utf8")).mcpServers["harness-hub"].args, [otherPath]);
+    assert.ok(fs.readFileSync(cfgPaths.claudeRules, "utf8").includes("HUB:MCP-TOOL-GUIDANCE"));
+    registerBuiltinHubMcpServer({ serverScriptPath, baseHome: mcpHome });
+
     const unreg = unregisterBuiltinHubMcpServer({ baseHome: mcpHome });
     assert.deepEqual(unreg.removed.sort(), ["antigravity", "claude", "codex"]);
     assert.equal(
@@ -7371,7 +7455,7 @@ test("v2.0.11 Regression: Antigravity multi-app_data_dir (antigravity-cli) sessi
     assert.equal(prov.hasSessionOnDisk(targetId), true);
     assert.equal(prov.readStorage({ limit: 20 }).sessions.some((s) => s.id === targetId), true);
 
-    const delRes = await prov.deleteSession(null, { sessionId: targetId });
+    const delRes = await prov.deleteSession(fixtureTrash(tmpHome), { sessionId: targetId });
     assert.equal(delRes.ok, true);
 
     // Secondary `antigravity-cli` DB, conversation `.db` payload, WAL, and stale presence lock must all be purged
@@ -7559,11 +7643,38 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     cx._legacyDb = path.join(cxRoot, "sqlite", "codex.db");
     cx._indexPath = path.join(cxRoot, "session_index.jsonl");
     cx._globalStatePath = path.join(cxRoot, ".codex-global-state.json");
-    const rec = cx.reconcileOrphanedCatalogEntries();
+    const rec = cx.reconcileOrphanedCatalogEntries(cx.listOrphanedCatalogEntries());
     assert.equal(rec.ok, true);
     assert.deepEqual(rec.prunedIds, ["gone-orphan"], "Archived threads must never be treated as deleted orphans");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// 验证只读模式跳过权限与隔离属性修改，并将参数交给部署入口。
+test("read-only installer modes skip shell permission and quarantine changes", () => {
+  if (process.platform === "win32") return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-install-shell-"));
+  try {
+    const marker = path.join(dir, "mutation");
+    const commands = {
+      uname: "echo Darwin",
+      xattr: 'touch "$MHH_MUTATION_FILE"',
+      chmod: 'touch "$MHH_MUTATION_FILE"',
+      node: 'echo "$2"',
+    };
+    for (const [name, body] of Object.entries(commands)) {
+      fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+    }
+    for (const flag of ["--doctor", "--check", "--dry-run"]) {
+      const result = require("node:child_process").execFileSync("bash", [path.resolve(__dirname, "../install.sh"), flag], {
+        encoding: "utf8", env: { ...process.env, PATH: dir + ":" + process.env.PATH, MHH_MUTATION_FILE: marker },
+      });
+      assert.equal(result.trim(), flag);
+      assert.equal(fs.existsSync(marker), false);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -7592,6 +7703,17 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
     const warnings = [];
     const bundle = buildGlassBundle([missing, uri], warnings.push.bind(warnings));
     assert.deepEqual(warnings, [missing]);
+    const { warnMissingCss } = require("../scripts/deploy");
+    const originalWarn = console.warn;
+    const output = [];
+    try {
+      // 记录部署回调输出，检查警告包含失效的样式路径。
+      console.warn = (message) => output.push(message);
+      assert.equal(buildGlassBundle([missing, uri], warnMissingCss), bundle);
+    } finally {
+      console.warn = originalWarn;
+    }
+    assert.deepEqual(output, [`[Warn] Skipping missing CSS import: ${missing}`]);
     assert.equal(bundle, `<style>${current}</style>`);
   } finally {
     fs.rmSync(glassDir, { recursive: true, force: true });
@@ -7702,6 +7824,13 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
     delete require.cache[bridgeModulePath];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
+test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
+  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects"];
+  const paths = files.map((name) => path.join(__dirname, name + ".test.js"));
+  require("node:child_process").execFileSync(process.execPath, ["--test", ...paths], { stdio: "inherit" });
 });
 
 (async () => {

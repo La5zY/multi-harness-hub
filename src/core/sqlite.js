@@ -53,9 +53,8 @@ function querySqliteRows(dbPath, sql, params = []) {
     }
   }
 
-  // CLI 回退不支持位置参数绑定，仅在无 params 时执行
-  // CLI fallback does not bind positional params safely, so only run parameterless queries
-  if (params.length > 0) {
+  // 旧宿主通过 SQLite CLI 的参数表绑定文本，十六进制编码避免命令解析或引号歧义。
+  if (params.some(value => typeof value !== "string")) {
     const empty = [];
     if (hadTransientError) empty._hadTransientError = true;
     return empty;
@@ -68,14 +67,20 @@ function querySqliteRows(dbPath, sql, params = []) {
   }
 
   try {
+    const bindings = params.map((value, index) => {
+      const hex = Buffer.from(value, "utf8").toString("hex");
+      return `.parameter set ?${index + 1} "CAST(X'${hex}' AS TEXT)"`;
+    });
     const out = execFileSync(
       cli,
-      ["-cmd", ".timeout 1500", "-readonly", "-json", dbPath, sql],
+      ["-batch", "-bail", "-cmd", ".timeout 1500", "-readonly", "-json", dbPath],
       {
         encoding: "utf8",
         timeout: 3000,
         maxBuffer: 4 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "ignore"],
+        input: [...bindings, sql + ";"].join("\n"),
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "ignore"],
       }
     );
     const trimmed = (out || "").trim();

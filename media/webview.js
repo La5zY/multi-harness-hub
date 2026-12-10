@@ -926,10 +926,10 @@
         activeHarness: state.activeHarness,
         activeSessionKey: state.activeSessionKey,
         activeFilePath: state.activeFilePath,
-        expandedProjects: Array.from(state.expandedProjects).slice(-300),
-        userExpandedProjects: Array.from(state.userExpandedProjects).slice(-300),
-        shownProjectFiles: Array.from(state.shownProjectFiles).slice(-300),
-        expandedDirs: Array.from(state.expandedDirs).slice(-300),
+        expandedProjects: Array.from(state.expandedProjects),
+        userExpandedProjects: Array.from(state.userExpandedProjects),
+        shownProjectFiles: Array.from(state.shownProjectFiles),
+        expandedDirs: Array.from(state.expandedDirs),
         expandedSessionFiles: Array.from(state.expandedSessionFiles).slice(-300),
         collapsedSessionSubdirs: Array.from(state.collapsedSessionSubdirs).slice(-300),
         toggledSessionSubdirs: Array.from(state.toggledSessionSubdirs).slice(-300),
@@ -3758,9 +3758,6 @@
       box.appendChild(document.createElement("br"));
       box.appendChild(cta);
       frag.appendChild(box);
-      listContainer.innerHTML = "";
-      listContainer.appendChild(frag);
-      return;
     }
 
     // ---- 第一部分：PROJECTS（项目区） ----
@@ -3773,7 +3770,7 @@
       `<span>Projects</span>` +
       `<span class="section-hdr-right">` +
       `<span class="section-count">${realProjects.length}</span>` +
-      `<button type="button" class="section-add-btn" title="Add Local Folder as Independent Project…">${ICONS.plus}</button>` +
+      `<button type="button" class="section-add-btn" title="Add Global Project Folder…">${ICONS.plus}</button>` +
       `</span>`;
     projHeader.querySelector(".section-add-btn").addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -3790,6 +3787,7 @@
     } else {
       for (const proj of realProjects) {
         const groupEl = document.createElement("div");
+        groupEl.dataset.projectId = proj.id;
         const isExpanded = state.expandedProjects.has(proj.id);
         const isActiveProj = Boolean(activeProjectId && proj.id === activeProjectId);
         groupEl.className =
@@ -3932,6 +3930,12 @@
                   onClick: () => toggleProjectRootFiles(proj, sessions.length > 0),
                 },
                 {
+                  icon: ICONS.moveFolder,
+                  label: "Rename Folder on Disk…",
+                  // 向宿主请求重命名磁盘目录。
+                  onClick: () => vscode.postMessage({ type: "renameProjectFolder", oldPath: proj.path }),
+                },
+                {
                   icon: ICONS.upload,
                   label: "Add Files / Folders to Project…",
                   onClick: () => {
@@ -3990,7 +3994,8 @@
               items.push({ separator: true });
             }
             if (canRenameProj) {
-              items.push({ icon: ICONS.edit, label: "Rename Project (F2)", onClick: () => startProjectRename(proj.id) });
+              // 打开项目显示名称的内联编辑器。
+              items.push({ icon: ICONS.edit, label: "Rename Project Display Name (F2)", onClick: () => startProjectRename(proj.id) });
             }
             if (canDeleteProj) {
               items.push({
@@ -4092,7 +4097,7 @@
                 ? () => {
                     state.expandedProjects.add(proj.id);
                     if (activeDragSession) {
-                      group.classList.remove("collapsed");
+                      groupEl.classList.remove("collapsed");
                       state.pendingRenderAfterHover = true;
                     } else {
                       renderAll();
@@ -4512,6 +4517,17 @@
       if (forceScroll || (msg.shouldScroll !== false && nextKey !== lastAutoScrolledSessionKey)) {
         scrollActiveProjectAndSessionIntoView({ force: forceScroll });
       }
+    } else if (msg.type === "projectAdded") {
+      const project = state.projects.find((item) => item.id === msg.projectId);
+      if (project?.path) {
+        state.expandedProjects.add(project.id);
+        state.userExpandedProjects.add(project.id);
+        state.shownProjectFiles.add(project.path);
+        state.expandedDirs.add(project.path);
+        requestDirEntries(project.path, true);
+        renderAll();
+        listContainer.querySelector(`[data-project-id="${CSS.escape(project.id)}"]`)?.scrollIntoView({ block: "nearest" });
+      }
     } else if (msg.type === "dirEntries" && msg.dirPath) {
       state.dirCache.set(msg.dirPath, {
         loading: false,
@@ -4546,6 +4562,16 @@
           }
         }
       }
+      const oldId = "proj:path:" + (msg.foldProjectPaths ? oldP.toLowerCase() : oldP);
+      const newId = "proj:path:" + (msg.foldProjectPaths ? newP.toLowerCase() : newP);
+      for (const expanded of [state.expandedProjects, state.userExpandedProjects]) {
+        for (const id of Array.from(expanded)) {
+          if (id === oldId || id.startsWith(oldId + "/") || id.startsWith(oldId + "\\")) {
+            expanded.delete(id);
+            expanded.add(newId + id.slice(oldId.length));
+          }
+        }
+      }
       for (const [k, val] of Array.from(state.dirCache.entries())) {
         const nextK = remapPrefix(k);
         if (nextK !== k) {
@@ -4553,6 +4579,7 @@
           state.dirCache.set(nextK, val);
         }
       }
+      savePersistedUiState();
     }
   });
 

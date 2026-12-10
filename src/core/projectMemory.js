@@ -16,14 +16,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   HOME,
+  atomicWriteTextSync,
+  withFileLockSync,
   DEEP_READ_SESSION_TITLE,
   normalizePath,
   projectNameFromPath,
   cleanTitle,
+  isOpenableFolder,
   isStandaloneScratchDir,
   isTooBroadDir,
   isPaperDocumentPath,
 } = require("./types");
+const { recordPathRemap, applyPathRemaps } = require("./fileTreeSync");
+const {
+  readDirectoryIdentity, readProjectAliases, resolveProjectAliasStorePath,
+  readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
+} = require("./projectFolderStore");
 const { readFileHeadTailUtf8 } = require("./cache");
 const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
 const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./git");
@@ -447,7 +455,9 @@ async function buildCollaborativeActionPayload({
     !skipProjectMemoryWrite &&
       !isPaperRead &&
       effectiveProjectPath &&
-      !isStandaloneScratchDir(effectiveProjectPath, baseHome) &&
+      (!isStandaloneScratchDir(effectiveProjectPath, baseHome) ||
+       ((targetKind === "project" || sourceSession?.belongsToRealProject) &&
+        !isStandaloneScratchDir(effectiveProjectPath, baseHome, { explicitProject: true }))) &&
       !isTooBroadDir(effectiveProjectPath, baseHome)
   );
 
@@ -653,12 +663,6 @@ async function buildCollaborativeActionPayload({
   };
 }
 
-// 统一项目别名存储路径（让任意厂商包括 Claude Code 与临时目录桶 `ws:*` 的项目都能自由重命名并跨端级联生效）
-// Unified project alias store path so ALL projects (including Claude Code & `ws:*` folder buckets) support cascading renames
-function resolveProjectAliasStorePath(baseHome = HOME) {
-  return path.join(baseHome, ".multi-harness-hub", "project-aliases.json");
-}
-
 // 为单个项目生成全部关联的别名索引键（覆盖规范根目录路径、统一项目 ID 与各厂商底层 rawId）
 function buildProjectAliasKeys(
   { projectId = "", projectPath = "", backingProjects = [] } = {},
@@ -666,9 +670,12 @@ function buildProjectAliasKeys(
 ) {
   const isCaseInsensitive = process.platform === "darwin" || process.platform === "win32";
   const keys = new Set();
-  const mainRoot = resolveCanonicalProjectRoot(projectPath, baseHome) || normalizePath(projectPath);
+  const normalized = normalizePath(projectPath);
+  const key = isCaseInsensitive ? normalized.toLowerCase() : normalized;
+  const mainRoot = projectId === `proj:path:${key}` ? normalized
+    : resolveCanonicalProjectRoot(projectPath, baseHome) || normalized;
   // 像 ~/Documents、~/Desktop 这种系统级大目录不是单一代码仓，不能用路径别名把不同模型的项目名绑死在一起
-  if (mainRoot && !isTooBroadDir(mainRoot)) {
+  if (mainRoot && !isTooBroadDir(mainRoot, baseHome)) {
     keys.add(`path:${isCaseInsensitive ? mainRoot.toLowerCase() : mainRoot}`);
   }
   if (projectId) {
@@ -680,18 +687,6 @@ function buildProjectAliasKeys(
     }
   }
   return Array.from(keys);
-}
-
-// 读取全局项目自定义显示名别名表 `project-aliases.json`
-function readProjectAliases(baseHome = HOME) {
-  const fp = resolveProjectAliasStorePath(baseHome);
-  if (!fs.existsSync(fp)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
 }
 
 // 写入项目自定义显示名别名，使同一项目在三家模型下保持统一命名
@@ -708,11 +703,12 @@ function writeProjectAlias({
   if (keys.length === 0) return false;
   const fp = resolveProjectAliasStorePath(baseHome);
   fs.mkdirSync(path.dirname(fp), { recursive: true });
-  const prev = readProjectAliases(baseHome);
-  const entry = { name: clean, updatedAt: Date.now() };
-  for (const k of keys) prev[k] = entry;
-  fs.writeFileSync(fp, JSON.stringify(prev, null, 2) + "\n", "utf8");
-  return true;
+  return withFileLockSync(fp, () => {
+    const prev = readProjectAliases(baseHome);
+    for (const k of keys) prev[k] = { name: clean, updatedAt: Date.now() };
+    atomicWriteTextSync(fp, JSON.stringify(prev, null, 2) + "\n");
+    return true;
+  });
 }
 
 // 删除指定项目在全局别名表中的所有自定义名称记录
@@ -726,16 +722,13 @@ function deleteProjectAlias({
   if (!fs.existsSync(fp)) return false;
   const keys = buildProjectAliasKeys({ projectId, projectPath, backingProjects }, baseHome);
   if (keys.length === 0) return false;
-  const prev = readProjectAliases(baseHome);
-  let changed = false;
-  for (const k of keys) {
-    if (k in prev) {
-      delete prev[k];
-      changed = true;
-    }
-  }
-  if (changed) fs.writeFileSync(fp, JSON.stringify(prev, null, 2) + "\n", "utf8");
-  return changed;
+  return withFileLockSync(fp, () => {
+    const prev = readProjectAliases(baseHome);
+    if (!keys.some(k => k in prev)) return false;
+    for (const k of keys) delete prev[k];
+    atomicWriteTextSync(fp, JSON.stringify(prev, null, 2) + "\n");
+    return true;
+  });
 }
 
 // 项目改名后级联更新共享记忆 `SHARED_MEMORY.md` 与 Claude 侧镜像摘要（保留用户手写 Pinned 段落与历史台账）
@@ -791,90 +784,115 @@ function cascadeProjectRenameToMemory({
 /* ---- 全局项目拓扑台账（支持任意文件夹独立成项、跨项目抽离/迁移对话、隐藏空壳项目） ---- */
 /* ---- Global Project Topology Ledger (custom independent projects, session re-homing & empty-bucket hiding) ---- */
 
-// 返回全局项目拓扑台账 `project-topology.json` 的存储路径
-function resolveProjectTopologyStorePath(baseHome = HOME) {
-  return path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
+// 检查上下文是否是独立对话目录，同时尊重用户登记在 Codex 工作目录下的真实项目。
+function isStandaloneProjectContext(folder, baseHome = HOME) {
+  if (!isStandaloneScratchDir(folder, baseHome)) return false;
+  if (isStandaloneScratchDir(folder, baseHome, { explicitProject: true })) return true;
+  const root = resolveCanonicalProjectRoot(folder, baseHome) || normalizePath(folder);
+  const key = process.platform === "darwin" || process.platform === "win32" ? root.toLowerCase() : root;
+  const record = readProjectTopology(baseHome).customProjects[key];
+  return !record || !isOpenableFolder(record.path) ||
+    Boolean(record.diskIdentity && record.diskIdentity !== readDirectoryIdentity(record.path));
 }
 
-// 读取用户注册的独立项目、手动会话归属覆盖与已隐藏项目拓扑配置
-function readProjectTopology(baseHome = HOME) {
-  const fp = resolveProjectTopologyStorePath(baseHome);
-  if (!fs.existsSync(fp)) {
-    return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return {
-      customProjects:
-        parsed?.customProjects && typeof parsed.customProjects === "object" && !Array.isArray(parsed.customProjects)
-          ? parsed.customProjects
-          : {},
-      sessionOverrides:
-        parsed?.sessionOverrides && typeof parsed.sessionOverrides === "object" && !Array.isArray(parsed.sessionOverrides)
-          ? parsed.sessionOverrides
-          : {},
-      hiddenProjects: Array.isArray(parsed?.hiddenProjects) ? parsed.hiddenProjects : [],
-    };
-  } catch {
-    return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
-  }
-}
-
-// 将最新项目拓扑台账持久化写入磁盘（供 `_mutateProjectTopology` 在文件锁内或兼容直写时调用）
-function _writeProjectTopologyUnlocked(fp, topo) {
-  const { atomicWriteTextSync } = require("./types");
-  const payload = {
-    version: 1,
-    customProjects: topo.customProjects || {},
-    sessionOverrides: topo.sessionOverrides || {},
-    hiddenProjects: Array.from(new Set(topo.hiddenProjects || [])),
-  };
-  atomicWriteTextSync(fp, JSON.stringify(payload, null, 2) + "\n");
-}
-
-// 在跨进程文件互斥锁保护下完成项目拓扑台账的完整「读取 → 变更 → 原子落盘」周期，杜绝多窗口并发互覆
-function _mutateProjectTopology(baseHome = HOME, mutatorFn) {
-  const { withFileLockSync } = require("./types");
-  const fp = resolveProjectTopologyStorePath(baseHome);
-  return withFileLockSync(fp, () => {
-    const topo = readProjectTopology(baseHome);
-    const shouldWrite = mutatorFn(topo);
-    if (shouldWrite !== false) {
-      _writeProjectTopologyUnlocked(fp, topo);
+// 把已启用模型明确建过的本地项目登记到全局；重新扫描不会撤销用户隐藏或覆盖手动编辑。
+function rememberModelProjects(projects, baseHome = HOME) {
+  const snapshot = readProjectTopology(baseHome);
+  const candidates = new Map();
+  const renamed = new Map();
+  const knownIdentities = new Set(Object.values(snapshot.customProjects).map((r) => r.diskIdentity));
+  const insensitive = process.platform === "darwin" || process.platform === "win32";
+  for (const project of projects) {
+    if (project.isVirtual || !project.path || !project.rawId || String(project.rawId).startsWith("ws:")) continue;
+    const folder = applyPathRemaps(project.path, baseHome);
+    const folderKey = insensitive ? folder.toLowerCase() : folder;
+    const previous = snapshot.customProjects[folderKey];
+    const source = project.harness + ":" + project.rawId;
+    if (previous) {
+      const nativeName = project.name === projectNameFromPath(project.path)
+        ? projectNameFromPath(folder) : project.name;
+      if (nativeName && previous.name !== nativeName && previous.modelSource === source &&
+          readDirectoryIdentity(folder) === previous.diskIdentity) {
+        renamed.set(folderKey, { previous, nativeName });
+      }
+      continue;
     }
-    return shouldWrite;
+    if (!isOpenableFolder(folder) || isTooBroadDir(folder, baseHome) ||
+        isStandaloneScratchDir(folder, baseHome, { explicitProject: project.harness !== "claude" })) continue;
+    const gitRoot = findGitRoot(folder);
+    const mainRoot = gitRoot && resolveMainGitRepoRoot(gitRoot, baseHome);
+    const root = mainRoot && mainRoot !== gitRoot ? mainRoot : folder;
+    const key = insensitive ? root.toLowerCase() : root;
+    if (snapshot.customProjects[key] || snapshot.hiddenProjects.includes(`proj:path:${key}`) ||
+        snapshot.hiddenProjects.includes(key) || candidates.has(key)) continue;
+    const diskIdentity = readDirectoryIdentity(root);
+    if (!diskIdentity || knownIdentities.has(diskIdentity)) continue;
+    knownIdentities.add(diskIdentity);
+    candidates.set(key, {
+      path: root, name: project.name || projectNameFromPath(root), diskIdentity, modelSource: source,
+      createdAt: Date.now(), updatedAt: Number(project.updatedAt) || 0,
+    });
+  }
+  if (!candidates.size && !renamed.size) return;
+  _mutateProjectTopology(baseHome, (latest) => {
+    let changed = false;
+    for (const [key, { previous, nativeName }] of renamed) {
+      const current = latest.customProjects[key];
+      if (current?.modelSource !== previous.modelSource || current?.name !== previous.name ||
+          current?.diskIdentity !== previous.diskIdentity) continue;
+      current.name = nativeName;
+      changed = true;
+    }
+    const currentIds = new Set(Object.values(latest.customProjects).map((r) => r.diskIdentity));
+    for (const [key, record] of candidates) {
+      if (currentIds.has(record.diskIdentity) || latest.customProjects[key] || latest.hiddenProjects.includes(key) ||
+          latest.hiddenProjects.includes(`proj:path:${key}`) ||
+          readDirectoryIdentity(record.path) !== record.diskIdentity) continue;
+      latest.customProjects[key] = record;
+      changed = true;
+    }
+    return changed;
   });
 }
 
 // 将本机任意文件夹注册为顶层独立 Project（无需切换 VS Code 当前打开窗口，同时可选写入统一项目显示名）
 // Register any local folder on the machine as a top-level independent Project without reloading VS Code's workspace
 function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {}) {
-  const norm = normalizePath(projectPath);
-  if (!norm || !fs.existsSync(norm) || !fs.statSync(norm).isDirectory()) {
+  let norm = normalizePath(projectPath);
+  if (!path.isAbsolute(norm) || !isOpenableFolder(norm)) {
     return { ok: false, error: `Directory does not exist: ${projectPath || ""}` };
   }
-  if (isStandaloneScratchDir(norm, baseHome) || isTooBroadDir(norm, baseHome)) {
+  if (isStandaloneScratchDir(norm, baseHome, { explicitProject: true }) || isTooBroadDir(norm, baseHome)) {
     return { ok: false, error: `Cannot register standalone scratch or broad system directory as a Project: ${norm}` };
   }
-  const cleanName = String(name || "").replace(/\s+/g, " ").trim() || projectNameFromPath(norm) || "Project";
+  const diskIdentity = readDirectoryIdentity(norm);
+  const catalog = readProjectTopology(baseHome);
+  const known = diskIdentity && Object.values(catalog.customProjects).find((entry) => entry.diskIdentity === diskIdentity);
+  if (known && known.path !== norm) {
+    if (readDirectoryIdentity(known.path) === diskIdentity) norm = known.path;
+    else recordPathRemap(known.path, norm, baseHome, diskIdentity);
+  }
+  const typedName = String(name || "").replace(/\s+/g, " ").trim();
   const isCI = process.platform === "darwin" || process.platform === "win32";
   const key = isCI ? norm.toLowerCase() : norm;
   const now = Date.now();
-
-  _mutateProjectTopology(baseHome, (topo) => {
+  let cleanName;
+  const registered = _mutateProjectTopology(baseHome, (topo) => {
+    const previous = topo.customProjects[key];
+    if (previous?.diskIdentity && diskIdentity && previous.diskIdentity !== diskIdentity) return false;
+    cleanName = typedName || previous?.name || projectNameFromPath(norm);
     topo.customProjects[key] = {
-      path: norm,
-      name: cleanName,
-      createdAt: topo.customProjects[key]?.createdAt || now,
-      updatedAt: now,
+      ...previous, path: norm, diskIdentity: diskIdentity || previous?.diskIdentity || "",
+      name: cleanName, createdAt: previous?.createdAt || now, updatedAt: now,
     };
     topo.hiddenProjects = (topo.hiddenProjects || []).filter(
       (h) => h !== `proj:path:${key}` && h !== key
     );
     return true;
   });
+  if (!registered) return { ok: false, error: `A different project previously used this path. Add its moved folder first: ${norm}` };
 
-  if (name && name.trim()) {
+  if (typedName && cleanName !== projectNameFromPath(norm)) {
     writeProjectAlias({
       projectId: `proj:path:${key}`,
       projectPath: norm,
@@ -885,67 +903,95 @@ function registerCustomProject({ projectPath, name = "", baseHome = HOME } = {})
   return { ok: true, projectId: `proj:path:${key}`, projectPath: norm, name: cleanName };
 }
 
-// 当项目文件夹在磁盘上改名时，把自定义项目记录和用户手动归属过的所有会话路径一并平滑迁移到新目录，绝不清空原有的会话绑定
-function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME) {
-  const fromNorm = normalizePath(oldPath);
-  const toNorm = normalizePath(newPath);
-  if (!fromNorm || !toNorm || fromNorm === toNorm) return false;
-
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const fromKey = isCI ? fromNorm.toLowerCase() : fromNorm;
-  const toKey = isCI ? toNorm.toLowerCase() : toNorm;
-  const oldBase = projectNameFromPath(fromNorm);
-  const newBase = projectNameFromPath(toNorm);
-
-  return Boolean(
-    _mutateProjectTopology(baseHome, (topo) => {
-      let changed = false;
-      if (topo.customProjects[fromKey]) {
-        const prev = topo.customProjects[fromKey];
-        delete topo.customProjects[fromKey];
-        topo.customProjects[toKey] = {
-          ...prev,
-          path: toNorm,
-          name: prev.name && prev.name !== oldBase ? prev.name : newBase || prev.name,
-          updatedAt: Date.now(),
-        };
-        changed = true;
+// 以持久磁盘身份在已知项目父目录中查找移动后的目录，窗口关闭期间的移动亦可恢复。
+function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
+  let topo = readProjectTopology(baseHome);
+  const records = Object.values(topo.customProjects);
+  const parents = new Set(records.map(r => path.dirname(r.path)));
+  for (const p of nativeProjects) if (!p.isVirtual && p.path && path.isAbsolute(p.path)) parents.add(path.dirname(p.path));
+  let index;
+  const identities = new Map();
+  // 每轮同步只读取一次同一路径的磁盘身份。
+  const identify = folder => {
+    if (!identities.has(folder)) identities.set(folder, readDirectoryIdentity(folder));
+    return identities.get(folder);
+  };
+  const legacy = [];
+  const moves = [];
+  for (const rec of records.sort((a, b) => a.path.length - b.path.length)) {
+    let origin = rec.path;
+    for (const [from, to] of moves) {
+      if (origin.startsWith(from + path.sep)) origin = to + origin.slice(from.length);
+    }
+    const identity = identify(origin);
+    if (!rec.diskIdentity) {
+      if (identity) legacy.push({ path: origin, diskIdentity: identity });
+      continue;
+    }
+    if (identity === rec.diskIdentity) {
+      // Native realpath also exposes casing-only renames on case-insensitive volumes.
+      let actual;
+      try { actual = fs.realpathSync.native(origin); } catch { continue; }
+      const originalName = path.basename(origin);
+      const actualName = path.basename(actual);
+      if (actualName !== originalName && actualName.toLowerCase() === originalName.toLowerCase()) {
+        const destination = path.join(path.dirname(origin), actualName);
+        if (readDirectoryIdentity(destination) === rec.diskIdentity &&
+            recordPathRemap(origin, destination, baseHome, rec.diskIdentity)) moves.push([origin, destination]);
       }
-
-      for (const [sKey, ov] of Object.entries(topo.sessionOverrides)) {
-        const ovNorm = normalizePath(ov?.projectPath || "");
-        if (!ovNorm) continue;
-        const ovKey = isCI ? ovNorm.toLowerCase() : ovNorm;
-        if (ovKey === fromKey || ovKey.startsWith(fromKey + path.sep)) {
-          const nextOvPath =
-            ovKey === fromKey ? toNorm : normalizePath(toNorm + ovNorm.slice(fromNorm.length));
-          topo.sessionOverrides[sKey] = {
-            ...ov,
-            projectPath: nextOvPath,
-            projectName:
-              ov.projectName && ov.projectName !== oldBase
-                ? ov.projectName
-                : projectNameFromPath(nextOvPath) || ov.projectName,
-            updatedAt: Date.now(),
-          };
-          changed = true;
+      continue;
+    }
+    const mapped = applyPathRemaps(origin, baseHome);
+    if (mapped !== origin && identify(mapped) === rec.diskIdentity) {
+      if (recordPathRemap(origin, mapped, baseHome, rec.diskIdentity)) moves.push([origin, mapped]);
+      continue;
+    }
+    if (!index) {
+      index = new Map();
+      for (const parent of parents) {
+        let entries;
+        try { entries = fs.readdirSync(parent, { withFileTypes: true }); } catch { continue; }
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const candidate = path.join(parent, entry.name);
+          const id = identify(candidate);
+          if (!id) continue;
+          if (!index.has(id)) index.set(id, new Set());
+          index.get(id).add(candidate);
         }
       }
-
-      if (Array.isArray(topo.hiddenProjects) && topo.hiddenProjects.length > 0) {
-        const remappedHidden = topo.hiddenProjects.map((h) => {
-          if (h === fromKey) return toKey;
-          if (h === `proj:path:${fromKey}`) return `proj:path:${toKey}`;
-          return h;
-        });
-        if (remappedHidden.some((v, idx) => v !== topo.hiddenProjects[idx])) {
-          topo.hiddenProjects = remappedHidden;
-          changed = true;
-        }
+    }
+    const candidates = index.get(rec.diskIdentity);
+    if (candidates?.size !== 1) continue;
+    const [dest] = candidates;
+    if (readDirectoryIdentity(dest) !== rec.diskIdentity) continue;
+    if (origin !== dest && recordPathRemap(origin, dest, baseHome, rec.diskIdentity)) moves.push([origin, dest]);
+  }
+  if (legacy.length) _mutateProjectTopology(baseHome, latest => {
+    let dirty = false;
+    for (const rec of Object.values(latest.customProjects)) {
+      const prev = legacy.find(r => r.path === rec.path);
+      if (!rec.diskIdentity && prev && readDirectoryIdentity(rec.path) === prev.diskIdentity) {
+        rec.diskIdentity = prev.diskIdentity;
+        dirty = true;
       }
-      return changed;
-    })
-  );
+    }
+    return dirty;
+  });
+  if (moves.length || legacy.length) topo = readProjectTopology(baseHome);
+  const unavailable = [];
+  for (const [key, rec] of Object.entries(topo.customProjects)) {
+    if (rec.diskIdentity && identify(rec.path) !== rec.diskIdentity) {
+      unavailable.push(rec.path);
+      delete topo.customProjects[key];
+    }
+  }
+  if (unavailable.length) {
+    for (const ov of Object.values(topo.sessionOverrides)) {
+      if (unavailable.some(p => ov.projectPath === p || ov.projectPath?.startsWith(p + path.sep))) ov.standalone = true;
+    }
+  }
+  return { ...topo, unavailableProjectPaths: unavailable };
 }
 
 // 归档隐藏项目（写入 hiddenProjects 并移除自定义置顶注册，支持空壳项目或选择「仅归档隐藏」时持久化生效）
@@ -994,9 +1040,13 @@ function assignSessionToProject({
   const sid = String(sessionId || "").trim();
   if (!hid || !sid) return { ok: false, error: "Missing harness or sessionId" };
 
-  const normPath = projectPath ? normalizePath(projectPath) : "";
-  if (normPath && (!fs.existsSync(normPath) || !fs.statSync(normPath).isDirectory())) {
+  let normPath = projectPath ? normalizePath(projectPath) : "";
+  if (normPath && !isOpenableFolder(normPath)) {
     return { ok: false, error: `Target project directory does not exist: ${normPath}` };
+  }
+
+  if (normPath && isStandaloneScratchDir(normPath, baseHome, { explicitProject: true })) {
+    return { ok: false, error: "Select a project folder outside the reserved conversation directory" };
   }
 
   const sKey = `${hid}:${sid}`;
@@ -1004,6 +1054,18 @@ function assignSessionToProject({
     String(projectName || "").replace(/\s+/g, " ").trim() ||
     (normPath ? projectNameFromPath(normPath) : "");
 
+  if (normPath) {
+    const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
+    const isLinkedWorktree =
+      Boolean(mainRoot && mainRoot !== normPath && findGitRoot(normPath) === normPath);
+    if (!isLinkedWorktree && !isTooBroadDir(normPath, baseHome)) {
+      const defaultFolderName = projectNameFromPath(normPath);
+      const explicitAlias = cleanName && cleanName !== defaultFolderName ? cleanName : "";
+      const registered = registerCustomProject({ projectPath: normPath, name: explicitAlias, baseHome });
+      if (!registered.ok) return registered;
+      normPath = registered.projectPath;
+    }
+  }
   _mutateProjectTopology(baseHome, (topo) => {
     topo.sessionOverrides[sKey] = {
       projectPath: normPath,
@@ -1014,16 +1076,6 @@ function assignSessionToProject({
     return true;
   });
 
-  if (normPath) {
-    const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
-    const isLinkedWorktree =
-      Boolean(mainRoot && mainRoot !== normPath && findGitRoot(normPath) === normPath);
-    if (!isLinkedWorktree) {
-      const defaultFolderName = projectNameFromPath(normPath);
-      const explicitAlias = cleanName && cleanName !== defaultFolderName ? cleanName : "";
-      registerCustomProject({ projectPath: normPath, name: explicitAlias, baseHome });
-    }
-  }
   return {
     ok: true,
     sessionKey: sKey,
@@ -1074,8 +1126,12 @@ module.exports = {
   resolveProjectTopologyStorePath,
   readProjectTopology,
   registerCustomProject,
+  rememberModelProjects,
+  isStandaloneProjectContext,
   unregisterCustomProject,
   remapCustomProjectOnDisk,
+  readDirectoryIdentity,
+  syncProjectFoldersOnDisk,
   hideProjectInTopology,
   assignSessionToProject,
 };
