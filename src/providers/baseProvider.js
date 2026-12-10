@@ -170,8 +170,8 @@ class BaseProvider {
   // 安全执行一条 VS Code 命令，成功返回 true，命令不存在或报错时静默返回 false
   async _execCommand(vscodeApi, cmd, ...args) {
     try {
-      await vscodeApi.commands.executeCommand(cmd, ...args);
-      return true;
+      const result = await vscodeApi.commands.executeCommand(cmd, ...args);
+      return result !== false;
     } catch {
       return false;
     }

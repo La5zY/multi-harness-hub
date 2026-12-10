@@ -127,25 +127,26 @@ function resolveProjectTopologyStorePath(baseHome = HOME) {
 }
 
 // 读取用户注册的独立项目、手动会话归属覆盖与已隐藏项目拓扑配置
-function readProjectTopology(baseHome = HOME) {
+function readProjectTopology(baseHome = HOME, { forUpdate = false } = {}) {
   const fp = resolveProjectTopologyStorePath(baseHome);
-  if (!fs.existsSync(fp)) {
-    return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
-  }
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const data = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const isMap = value => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (!isMap(data) || (data.version !== undefined && data.version !== 1) ||
+        (data.customProjects !== undefined && !isMap(data.customProjects)) ||
+        (data.sessionOverrides !== undefined && !isMap(data.sessionOverrides)) ||
+        (data.hiddenProjects !== undefined && !Array.isArray(data.hiddenProjects))) {
+      throw Error("Unsupported project topology format");
+    }
     return {
-      customProjects:
-        parsed?.customProjects && typeof parsed.customProjects === "object" && !Array.isArray(parsed.customProjects)
-          ? parsed.customProjects
-          : {},
-      sessionOverrides:
-        parsed?.sessionOverrides && typeof parsed.sessionOverrides === "object" && !Array.isArray(parsed.sessionOverrides)
-          ? parsed.sessionOverrides
-          : {},
-      hiddenProjects: Array.isArray(parsed?.hiddenProjects) ? parsed.hiddenProjects : [],
+      customProjects: data.customProjects || {},
+      sessionOverrides: data.sessionOverrides || {},
+      hiddenProjects: data.hiddenProjects || [],
     };
-  } catch {
+  } catch (error) {
+    if (forUpdate && (error.code !== "ENOENT" || fs.lstatSync(fp, { throwIfNoEntry: false }))) {
+      throw new Error("Cannot update project topology at " + fp + ": " + error.message, { cause: error });
+    }
     return { customProjects: {}, sessionOverrides: {}, hiddenProjects: [] };
   }
 }
@@ -165,7 +166,7 @@ function _writeProjectTopologyUnlocked(fp, topo) {
 function _mutateProjectTopology(baseHome = HOME, mutatorFn) {
   const fp = resolveProjectTopologyStorePath(baseHome);
   return withFileLockSync(fp, () => {
-    const topo = readProjectTopology(baseHome);
+    const topo = readProjectTopology(baseHome, { forUpdate: true });
     const shouldWrite = mutatorFn(topo);
     if (shouldWrite !== false) {
       _writeProjectTopologyUnlocked(fp, topo);

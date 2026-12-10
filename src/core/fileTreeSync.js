@@ -386,13 +386,24 @@ function resolveTrackedFilePath(rawPath, { projectPath = "", baseHome = HOME } =
 /* ---- 会话内手动附加/拖入与拖出脱离的文件及目录台账 / Per-session attached & detached files/folders ledger ---- */
 
 // 读取会话手动附加或拖出脱离的文件映射总表
-function readSessionExtraFilesMap(baseHome = HOME) {
+function readSessionExtraFilesMap(baseHome = HOME, { forUpdate = false } = {}) {
   const fp = resolveSessionExtraFilesStorePath(baseHome);
-  if (!fs.existsSync(fp)) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
+    const data = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const isMap = value => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (!isMap(data)) throw Error("Invalid session attachment map");
+    if (forUpdate) {
+      const paths = value => Array.isArray(value) && value.every(item => typeof item === "string");
+      for (const [key, value] of Object.entries(data)) {
+        const valid = key === "__hidden" ? isMap(value) && Object.values(value).every(paths) : paths(value);
+        if (!valid) throw Error("Invalid saved paths for " + key);
+      }
+    }
+    return data;
+  } catch (error) {
+    if (forUpdate && (error.code !== "ENOENT" || fs.lstatSync(fp, { throwIfNoEntry: false }))) {
+      throw new Error("Cannot update session attachment map at " + fp + ": " + error.message, { cause: error });
+    }
     return {};
   }
 }
@@ -401,7 +412,7 @@ function readSessionExtraFilesMap(baseHome = HOME) {
 function _mutateSessionExtraFilesMap(baseHome = HOME, mutatorFn) {
   const fp = resolveSessionExtraFilesStorePath(baseHome);
   return withFileLockSync(fp, () => {
-    const map = readSessionExtraFilesMap(baseHome);
+    const map = readSessionExtraFilesMap(baseHome, { forUpdate: true });
     const res = mutatorFn(map);
     atomicWriteTextSync(fp, JSON.stringify(map, null, 2) + "\n");
     return res;

@@ -6,6 +6,9 @@ All notable changes to **Multi-Harness Hub** are documented in this file.
 
 - Clicking a grouped conversation resumes the target native chat directly from Agent Sessions, Nexus or search. Choose **View Merged History** in the conversation menu to open the read-only timeline.
 - Completing a history merge keeps you in the current view.
+- Rapid clicks open the most recently selected conversation in the originating window. If the group target was archived or removed, a surviving source can still be opened directly. Refreshing a busy history reader picks up newly appended messages.
+- Project removal counts native conversations and checks membership again after confirmation. An interrupted removal preserves a conversation that resumed writing. Project and attachment updates preserve unreadable metadata for recovery.
+- Concurrent history-group writes retry transient file-sharing errors on Windows. Live Room status returns room metadata, and local administrative credentials are kept out of status results and process arguments.
 
 ## [2.0.19] - 2026-12-10
 

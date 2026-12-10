@@ -75,6 +75,11 @@ async function trashSessionFiles(api, root, sessionId, targets, finalize) {
       entry.done = true;
       save();
     }
+    // A native writer may recreate a payload after Trash succeeded, or add a
+    // new payload between a failed finalization and a retry. Keep its index.
+    for (const file of new Set([...Object.keys(state.files), ...allowed])) {
+      if (identity(file)) throw Error("Session files changed during deletion: " + file);
+    }
     const result = finalize();
     if (!result.ok) throw Error(result.error);
     fs.unlinkSync(receipt);

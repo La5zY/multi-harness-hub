@@ -34,6 +34,25 @@ function resolveDaemonStatePaths(baseHome = DEFAULT_HOME) {
   };
 }
 
+// 启动时收紧旧版遗留的当前用户凭证文件，通过文件描述符操作以避免路径替换。
+function restrictLegacyRoomFiles(paths) {
+  if (typeof process.getuid !== "function") return;
+  for (const file of [paths.daemonInfoFile, paths.roomsStoreFile, paths.activeRoomFile]) {
+    let fd;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      if (stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o077)) {
+        fs.fchmodSync(fd, stat.mode & 0o600);
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ELOOP") throw error;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+}
+
 // 枚举本机所有非回环的局域网 IPv4 地址，用于生成跨设备访问的房间与端口预览链接
 function listLanIpv4Addresses() {
   const out = [];
@@ -63,7 +82,7 @@ function _writeJsonSafe(fp, obj) {
   const { withFileLockSync, atomicWriteTextSync } = require("../core/types");
   fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
   withFileLockSync(fp, () => {
-    atomicWriteTextSync(fp, JSON.stringify(obj, null, 2) + "\n", { defaultMode: 0o600 });
+    atomicWriteTextSync(fp, JSON.stringify(obj, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false });
   });
 }
 
@@ -159,7 +178,7 @@ function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
       byProject: store.byProject,
       defaultRoom: store.defaultRoom,
     };
-    atomicWriteTextSync(activeRoomFile, JSON.stringify(mergedOut, null, 2) + "\n", { defaultMode: 0o600 });
+    atomicWriteTextSync(activeRoomFile, JSON.stringify(mergedOut, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false });
     return cfg;
   });
 }
@@ -171,7 +190,8 @@ function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
 // 创建进程内或守护进程共用的实时协同房间 HTTP + SSE + 本地端口反向代理服务实例
 function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {}) {
   const paths = resolveDaemonStatePaths(baseHome);
-  fs.mkdirSync(paths.root, { recursive: true });
+  fs.mkdirSync(paths.root, { recursive: true, mode: 0o700 });
+  restrictLegacyRoomFiles(paths);
   const daemonToken = adminToken || crypto.randomBytes(16).toString("hex");
 
   // 恢复持久化的房间列表，重启后历史房间与共享产物不丢失
@@ -1084,10 +1104,10 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
 
   try {
     if (weSpawned) {
-      const token = crypto.randomBytes(16).toString("hex");
+      // 守护进程自行生成管理密钥，通过私有状态文件交给宿主。
       const child = spawn(
         process.execPath,
-        [__filename, "--daemon", "--host", host, "--port", String(port || 0), "--home", baseHome, "--token", token],
+        [__filename, "--daemon", "--host", host, "--port", String(port || 0), "--home", baseHome],
         {
           detached: true,
           stdio: "ignore",

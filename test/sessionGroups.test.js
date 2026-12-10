@@ -79,3 +79,28 @@ test("sidebar collapses both scopes, follows native source focus and keeps genui
   assert.equal(projectSessionGroups(missingTarget, groups, "codex:source").data, missingTarget);
   assert.equal(projectSessionGroups(data, [], "").data, data);
 });
+
+test("native file lock retries Windows sharing errors and keeps permanent error details", t => {
+  const home = temporaryHome(t);
+  const { withFileLockSync } = require("../src/core/types");
+  const file = resolveSessionGroupsPath(home);
+  const lock = file + ".mhh.lock";
+  const open = fs.openSync, unlink = fs.unlinkSync;
+  const codes = ["EPERM", "EBUSY", "EACCES"];
+  let deletes = 0;
+  let calls = 0;
+  t.mock.method(fs, "openSync", function (name, ...args) {
+    if (name === lock && codes.length) throw Object.assign(Error("sharing violation"), { code: codes.shift() });
+    return open.call(this, name, ...args);
+  });
+  t.mock.method(fs, "unlinkSync", function (name, ...args) {
+    if (name === lock && deletes++ === 0) throw Object.assign(Error("sharing violation"), { code: "EBUSY" });
+    return unlink.call(this, name, ...args);
+  });
+  withFileLockSync(file, () => { calls++; });
+  assert.equal(calls, 1);
+  assert.equal(fs.existsSync(lock), false);
+  fs.openSync.mock.mockImplementation(() => { throw Object.assign(Error("disk error"), { code: "EIO" }); });
+  assert.throws(() => withFileLockSync(file, () => { calls++; }), { code: "EIO" });
+  assert.equal(calls, 1);
+});

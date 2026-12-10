@@ -209,6 +209,11 @@ test("Codex preserves all indexes on partial Trash and retries without deleting 
   assert.match(fs.readFileSync(provider._indexPath, "utf8"), /parent/);
   const moved = trash.calls[0];
   fs.writeFileSync(moved, "replacement");
+  const withReplacement = await provider.deleteSession(trash.api, { sessionId: "parent" });
+  assert.match(withReplacement.error, /changed during deletion/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM threads").get().n, 2);
+  const preserved = path.join(root, "replacement-kept");
+  fs.renameSync(moved, preserved);
   db.exec("CREATE TRIGGER busy BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'busy writer'); END");
   const failedCommit = await provider.deleteSession(trash.api, { sessionId: "parent" });
   assert.match(failedCommit.error, /busy writer/);
@@ -217,7 +222,7 @@ test("Codex preserves all indexes on partial Trash and retries without deleting 
   const second = await provider.deleteSession(trash.api, { sessionId: "parent" });
   assert.equal(second.ok, true, second.error);
   assert.equal(trash.calls.filter((file) => file === moved).length, 1);
-  assert.equal(fs.readFileSync(moved, "utf8"), "replacement");
+  assert.equal(fs.readFileSync(preserved, "utf8"), "replacement");
   assert.equal(db.prepare("SELECT count(*) AS n FROM threads").get().n, 0);
 });
 
@@ -336,4 +341,77 @@ test("Codex validates rollout metadata before starting a deletion", (t) => {
   db.exec("CREATE TABLE threads(id TEXT, rollout_path TEXT)");
   db.prepare("INSERT INTO threads VALUES(?, ?)").run("chat", provider._indexPath);
   assert.throws(() => provider._collectThreadFamily("chat", "", true), /Invalid Codex rollout path/);
+});
+
+test("project removal confirms native chat count and stops on equal-count membership changes", async t => {
+  const registry = Object.create(ProviderRegistry.prototype);
+  registry._baseHome = fixture(t);
+  const project = { id: "proj", path: registry._baseHome, name: "Fixture",
+    backingProjects: [], sessions: [{ harness: "codex", id: "target" }, { harness: "claude", id: "source" }] };
+  registry.loadAll = () => ({ projects: [project], sessions: project.sessions });
+  registry.deleteSession = () => assert.fail("Unconfirmed chat deleted");
+  const view = Object.create(SessionsViewProvider.prototype);
+  view._registry = registry;
+  let result;
+  view._runMutation = async mutate => { result = await mutate(); };
+  const previous = vscode.window.showWarningMessage;
+  t.after(() => { vscode.window.showWarningMessage = previous; });
+  vscode.window.showWarningMessage = async (message, options, approve) => {
+    assert.equal(approve, "Delete Project & Chats (2)");
+    project.sessions = [project.sessions[0], { harness: "claude", id: "moved-in" }];
+    return approve;
+  };
+  await view._handleDeleteProject({ projectId: "proj", sessionCount: 1 });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /changed/);
+  assert.deepEqual(result.sessionResults, []);
+});
+
+test("retry retains the native index when a writer recreated an already trashed payload", async t => {
+  const { trashSessionFiles } = require("../src/core/sessionTrash");
+  const dir = fixture(t);
+  const payload = path.join(dir, "session.jsonl");
+  fs.writeFileSync(payload, "original");
+  const api = { Uri: { file: f => f }, workspace: { fs: { delete: async f => {
+    fs.renameSync(f, path.join(dir, "trashed"));
+  } } } };
+  assert.equal((await trashSessionFiles(api, dir, "chat", [payload],
+    () => ({ ok: false, error: "index busy" }))).ok, false);
+  fs.writeFileSync(payload, "continued session");
+  let finalized = 0;
+  const finish = () => { finalized++; return { ok: true }; };
+  assert.match((await trashSessionFiles(api, dir, "chat", [payload], finish)).error, /changed during deletion/);
+  assert.equal(finalized, 0);
+  assert.equal(fs.readFileSync(payload, "utf8"), "continued session");
+  fs.renameSync(payload, path.join(dir, "kept"));
+  assert.equal((await trashSessionFiles(api, dir, "chat", [], finish)).ok, true);
+  assert.equal(finalized, 1);
+});
+
+test("project and attachment mutations preserve unreadable or malformed ledgers", t => {
+  const home = fixture(t);
+  const { _mutateProjectTopology, resolveProjectTopologyStorePath } = require("../src/core/projectFolderStore");
+  const { detachSessionFile } = require("../src/core/fileTreeSync");
+  const stores = [
+    { path: resolveProjectTopologyStorePath(home), invalid: '{"version":1,"sessionOverrides":[]}',
+      mutate: () => _mutateProjectTopology(home, data => { data.hiddenProjects.push("project"); }) },
+    { path: path.join(home, ".multi-harness-hub", "session-extra-files.json"), invalid: '{"__hidden":{"claude:chat":1}}',
+      mutate: () => detachSessionFile("claude:chat", path.join(home, "report.md"), home) },
+  ];
+  for (const store of stores) {
+    store.mutate(); // A genuinely new ledger can still be created.
+    const good = fs.readFileSync(store.path);
+    for (const bad of ["", '{"incomplete":', "null", store.invalid]) {
+      fs.writeFileSync(store.path, bad);
+      assert.throws(store.mutate, /Cannot update/);
+      assert.equal(fs.readFileSync(store.path, "utf8"), bad);
+    }
+    fs.unlinkSync(store.path);
+    fs.mkdirSync(store.path);
+    assert.throws(store.mutate, /Cannot update/);
+    assert.ok(fs.statSync(store.path).isDirectory());
+    fs.rmdirSync(store.path);
+    fs.writeFileSync(store.path, good);
+    assert.doesNotThrow(store.mutate);
+  }
 });

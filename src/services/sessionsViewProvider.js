@@ -47,6 +47,17 @@ const { readSessionGroups, readGroupsForNavigation } = require("../core/sessionG
 const { supportsSessionHistory } = require("../core/historyEligibility");
 const { projectSessionGroups } = require("../core/sessionGroupProjection");
 
+// 通过宿主的稳定 ID 查找可继续的原生会话，包括已经离开最近列表的会话。
+function availableGroupMember(registry, key) {
+  const colon = key.indexOf(":");
+  const harness = key.slice(0, colon);
+  const sessionId = key.slice(colon + 1);
+  const provider = registry.get(harness);
+  const entry = provider?.findHistoryThread?.(sessionId);
+  if (!entry && (harness === "codex" || !provider?.hasSessionOnDisk?.(sessionId))) return null;
+  return { harness, sessionId, projectPath: entry?.projectPath || "" };
+}
+
 class SessionsViewProvider {
   // 初始化左侧 Agent Sessions 视图控制器：连接模型注册表、工作区桥接、磁盘防抖监听与代码审查持久会话
   constructor(
@@ -856,22 +867,23 @@ class SessionsViewProvider {
           const key = targetHarness + ":" + msg.sessionId;
           const group = readGroupsForNavigation(this._registry._baseHome)
             .find(g => g.targetKey === key || g.sourceKeys.includes(key));
-          this.selectHubRow(group?.targetKey || key);
           if (group) {
-            const colon = group.targetKey.indexOf(":");
-            targetHarness = group.targetKey.slice(0, colon);
-            const sessionId = group.targetKey.slice(colon + 1);
-            const provider = this._registry.get(targetHarness);
-            const target = provider?.findHistoryThread?.(sessionId);
-            if (!target && (targetHarness === "codex" || !provider?.hasSessionOnDisk?.(sessionId))) {
+            const target = availableGroupMember(this._registry, group.targetKey);
+            // 目标已归档或移除时，树中重新可见的来源仍能在原生对话里继续。
+            const member = target || (key !== group.targetKey && availableGroupMember(this._registry, key));
+            if (!member) {
+              this.selectHubRow(key);
               this.pushState(false, true);
               await vscode.window.showWarningMessage("The target conversation is unavailable: " + group.targetKey);
               break;
             }
-            msg = { ...msg, harness: targetHarness, sessionId, projectPath: target?.projectPath || (key === group.targetKey ? msg.projectPath : "") || "" };
+            const selectedKey = target ? group.targetKey : key;
+            this.selectHubRow(selectedKey);
+            targetHarness = member.harness;
+            msg = { ...msg, ...member, projectPath: member.projectPath || (selectedKey === key ? msg.projectPath : "") || "" };
             nativeSessionOnly = true;
-            closeReader = this._captureVisibleReader?.(group.targetKey);
-          }
+            if (target) closeReader = this._captureVisibleReader?.(group.targetKey);
+          } else this.selectHubRow(key);
         }
         if (msg.type === "newSession") this.selectHubRow();
         if (
@@ -881,7 +893,7 @@ class SessionsViewProvider {
           (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0)
         ) {
           if (
-            this._onEnsureStandaloneWorkspace({
+            await this._onEnsureStandaloneWorkspace({
               type: msg.type,
               harness: targetHarness,
               sessionId: msg.sessionId || "",
@@ -895,12 +907,8 @@ class SessionsViewProvider {
         }
         const now = Date.now();
         if (!isExternalLaunch) {
-          this._activeHarness = targetHarness;
           this._lastSwitchAt = now;
           if (msg.type === "newSession") {
-            this._currentOpenSessionKey = "";
-            this._rememberFocus(targetHarness, "", now);
-            this._onSessionFocusChanged?.(targetHarness, "");
             this._pendingLeftSelectedKey = "";
             this._pendingLeftSelectedUntil = 0;
             this._bridge?.invalidateTurnCursor?.(targetHarness);
@@ -912,10 +920,8 @@ class SessionsViewProvider {
           } else if (msg.sessionId) {
             this.clearPendingStandaloneLaunch(targetHarness);
             const sKey = `${targetHarness}:${msg.sessionId}`;
-            this._currentOpenSessionKey = sKey;
             this._pendingLeftSelectedKey = sKey;
             this._pendingLeftSelectedUntil = now + 4200;
-            this._rememberFocus(targetHarness, sKey, now);
             if (msg.forceScroll) this._view?.webview.postMessage({
               type: "selectSession", userSelected: true, harness: targetHarness, sessionId: msg.sessionId,
               forceScroll: true, clickSequence: this._clickSequence || 0,
@@ -923,9 +929,6 @@ class SessionsViewProvider {
             this.pushState(false, true);
             if (this._seenStore) {
               Promise.resolve(this._seenStore.markSeen(sKey, now)).catch(() => {});
-            }
-            if (this._onSessionFocusChanged) {
-              this._onSessionFocusChanged(targetHarness, msg.sessionId);
             }
           }
         } else if (msg.sessionId && this._seenStore) {
@@ -947,15 +950,37 @@ class SessionsViewProvider {
           projectPath: msg.projectPath || "", modelLabel: msg.modelLabel || "", nativeSessionOnly,
         };
         const doLaunch = () => this._registry.launch(targetHarness, vscode, this._bridge, launchOptions);
-        if (!isExternalLaunch) this._latestNativeLaunch = trackLaunchLock ? doLaunch : null;
-        const res = trackLaunchLock
-          ? await this.runWithSessionLaunchLock(targetHarness, msg.sessionId, doLaunch)
-          : await doLaunch();
-        if (!isExternalLaunch && launchToken !== this._launchReqSeq) {
-          if (this._latestNativeLaunch && this._pendingLeftSelectedKey) {
-            this._latestNativeLaunch().catch(() => {});
+        // Native UI navigation cannot be cancelled once dispatched. Keep dispatches in click order
+        // and skip superseded session opens that have not reached the native extension yet.
+        const dispatch = () => {
+          if (msg.type === "openSession" && launchToken !== this._launchReqSeq) return null;
+          return trackLaunchLock ? this.runWithSessionLaunchLock(targetHarness, msg.sessionId, doLaunch) : doLaunch();
+        };
+        const previous = !isExternalLaunch && this._nativeLaunchInFlight;
+        const launch = previous ? previous.then(dispatch, dispatch) : dispatch();
+        if (!isExternalLaunch) this._nativeLaunchInFlight = launch;
+        let res;
+        try {
+          res = await launch;
+        } catch (error) {
+          res = { ok: false, error: error.message };
+        } finally {
+          if (this._nativeLaunchInFlight === launch) this._nativeLaunchInFlight = null;
+        }
+        if (!isExternalLaunch && res?.ok && (!res.via || res.via === "extension")) {
+          this._activeHarness = targetHarness;
+          if (msg.type === "newSession" || msg.sessionId) {
+            const openedKey = msg.sessionId ? targetHarness + ":" + msg.sessionId : "";
+            this._currentOpenSessionKey = openedKey;
+            this._rememberFocus(targetHarness, openedKey, Date.now());
+            this._onSessionFocusChanged?.(targetHarness, msg.sessionId || "");
           }
-          break;
+        }
+        if (!isExternalLaunch && launchToken !== this._launchReqSeq) break;
+        if (!isExternalLaunch && (!res.ok || (res.via && res.via !== "extension"))) {
+          this._pendingLeftSelectedKey = "";
+          this._pendingLeftSelectedUntil = 0;
+          this.pushState(false, true);
         }
         if (res.ok) closeReader?.();
         if (!res.ok) {
@@ -1703,15 +1728,20 @@ class SessionsViewProvider {
 
   // 弹出项目移除确认框（保留本地磁盘源码目录不动），支持一并删除或归档该项目下的会话记录
   async _handleDeleteProject(msg) {
-    const rawBacking = Array.isArray(msg.backingProjects) && msg.backingProjects.length > 0
-      ? msg.backingProjects
-      : [{ harness: msg.harness, rawId: msg.rawId }];
-    const labels =
-      Array.from(
-        new Set(rawBacking.map((b) => b?.harness && this._registry.getLabel(b.harness)).filter(Boolean))
-      ).join(" & ") || "Workspace";
-    const name = String(msg.name || msg.rawId || "this project").slice(0, 60);
-    const sessCnt = Number(msg.sessionCount || 0);
+    // Freeze the native membership before showing the dialog. A merged row
+    // may represent multiple native chats, and another window can move one.
+    const snapshot = this._registry.loadAll({ maxSessionsPerHarness: 200 });
+    const matched = snapshot.projects.find(project => msg.projectId ? project.id === msg.projectId :
+      msg.projectPath && project.path === msg.projectPath);
+    if (!matched) {
+      await vscode.window.showWarningMessage("This project is no longer available. Refresh the project list.");
+      return;
+    }
+    const rawBacking = matched.backingProjects || [];
+    const labels = [...new Set(rawBacking.map(b => this._registry.getLabel(b.harness)).filter(Boolean))].join(" & ") || "Workspace";
+    const name = String(matched.name || msg.name || "this project").slice(0, 60);
+    const approvedSessions = (matched.sessions || []).map(({ harness, id }) => ({ harness, id }));
+    const sessCnt = approvedSessions.length;
 
     let sessionAction = "";
     if (sessCnt > 0) {
@@ -1734,12 +1764,6 @@ class SessionsViewProvider {
       if (choice !== "Remove Project") return;
     }
 
-    const preSnap = this._registry.loadAll({ maxSessionsPerHarness: 200 });
-    const matched = preSnap.projects.find(
-      (p) =>
-        (msg.projectId && p.id === msg.projectId) ||
-        (msg.projectPath && p.path && p.path === msg.projectPath)
-    );
     const syncHarnesses = Array.from(
       new Set([
         ...rawBacking.map((b) => b?.harness).filter(Boolean),
@@ -1750,9 +1774,13 @@ class SessionsViewProvider {
     await this._runMutation(
       async () => {
         const r = await this._registry.deleteProject(vscode, {
-          ...msg,
+          projectId: matched.id,
+          projectPath: matched.path || "",
+          name,
+          backingProjects: rawBacking,
           sessionAction,
-          sessions: matched?.sessions || [],
+          sessions: approvedSessions,
+          requireUnchangedProject: true,
         });
         for (const child of r.sessionResults || []) {
           if (child.ok) this._clearRemovedSessionRefs(child.harness, child.id);

@@ -927,6 +927,19 @@ class ProviderRegistry {
           (params.projectPath && p.path && normalizePath(p.path) === normalizePath(params.projectPath))
     );
 
+    if (params.requireUnchangedProject) {
+      const sameKeys = (left, right, keyOf) => {
+        const previous = new Set(left.map(keyOf));
+        const current = new Set(right.map(keyOf));
+        return previous.size === current.size && [...current].every(key => previous.has(key));
+      };
+      if (!matchedProj || normalizePath(matchedProj.path || "") !== normalizePath(params.projectPath || "") ||
+          !sameKeys(params.sessions, matchedProj.sessions || [], s => JSON.stringify([s.harness, s.id])) ||
+          !sameKeys(params.backingProjects, matchedProj.backingProjects || [], p => JSON.stringify([p.harness, p.rawId || "", normalizePath(p.path || "")]))) {
+        return { ok: false, mutatedSessions: 0, sessionResults: [], error: "The project's chats or backing records changed. Review the project again before removing it." };
+      }
+    }
+
     const projectPath = normalizePath(params.projectPath || matchedProj?.path || "");
     const backingList =
       Array.isArray(params.backingProjects) && params.backingProjects.length > 0
@@ -935,9 +948,8 @@ class ProviderRegistry {
           (params.harness ? [{ harness: params.harness, rawId: params.rawId || "", path: projectPath }] : []);
 
     const sessionAction = params.sessionAction || "";
-    const childSessions = Array.isArray(params.sessions)
-      ? params.sessions
-      : matchedProj?.sessions || [];
+    const childSessions = params.requireUnchangedProject ? matchedProj.sessions || [] :
+      Array.isArray(params.sessions) ? params.sessions : matchedProj?.sessions || [];
 
     const sessionResults = [];
     const failures = [];

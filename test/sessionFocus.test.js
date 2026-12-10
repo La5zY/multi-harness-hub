@@ -82,10 +82,11 @@ test("sidebar, search and Nexus open the precise native representative; reader c
   const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-native-click-"));
   t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
   require("../src/core/sessionGroups").mergeSessionGroups("codex:target", ["claude:source"], baseHome);
-  let present = true, succeeds = true, finish, closed = 0;
+  let present = true, sourcePresent = false, succeeds = true, finish, closed = 0;
   const target = { id: "target", harness: "codex", projectPath: "/target" };
   const provider = { detectCapabilities: () => ({ hasExtension: true }),
-    findHistoryThread: id => present && id === target.id ? target : null };
+    findHistoryThread: id => present && id === target.id ? target :
+      (sourcePresent && id === "source" ? { id, harness: "claude", projectPath: "/source" } : null) };
   const launches = [];
   const registry = { _baseHome: baseHome, resolveDefaultHarness: () => "codex", get: () => provider,
     launch: async (h, _v, _b, opts) => {
@@ -118,11 +119,27 @@ test("sidebar, search and Nexus open the precise native representative; reader c
   await view.openNativeSession("claude", "source");
   assert.match(warnings.at(-1), /target conversation is unavailable/);
   assert.equal(launches.length, 2);
+  sourcePresent = true;
+  succeeds = true;
+  const survivor = view.openNativeSession("claude", "source");
+  assert.equal(view.getManualSelection().sessionKey, "claude:source");
+  assert.deepEqual([launches.at(-1).h, launches.at(-1).sessionId, launches.at(-1).projectPath, launches.at(-1).nativeSessionOnly],
+    ["claude", "source", "/source", true]);
+  finish();
+  await survivor;
+  assert.equal(closed, 1);
+  await view.openNativeSession("codex", "target");
+  assert.equal(launches.length, 3);
+  succeeds = false;
   const ungrouped = view.openNativeSession("claude", "ordinary", "/ordinary");
   assert.equal(launches.at(-1).nativeSessionOnly, false);
   assert.equal(launches.at(-1).mode, "auto");
   finish();
   await ungrouped;
+  assert.equal(view.getOpenSessionState("claude").openSessionKey, "claude:source");
+  assert.equal(view.getOpenSessionState("codex").openSessionKey, "codex:target");
+  assert.equal(view.getManualSelection().sessionKey, "claude:ordinary");
+  assert.equal(view.getOpenSessionState("claude").launchLocked, false);
 });
 
 test("sidebar payload keeps two running lights independent from a clicked idle session and native Home", t => {
@@ -156,4 +173,77 @@ test("sidebar payload keeps two running lights independent from a clicked idle s
   verify("codex:idle");
   native = { isHomeScreen: true, focusedAt: 30 };
   verify("codex:idle");
+});
+
+test("a slow A followed by clicks B and C dispatches the latest navigation exactly once", async t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-open-order-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  let releaseA;
+  const gate = new Promise(resolve => { releaseA = resolve; });
+  const calls = [], mounted = [];
+  const registry = {
+    _baseHome: baseHome, resolveDefaultHarness: () => "codex",
+    get: () => ({ detectCapabilities: () => ({ hasExtension: true }) }),
+    launch: async (h, _api, _bridge, opts) => {
+      calls.push(h + ":" + opts.sessionId);
+      if (opts.sessionId === "A") await gate;
+      mounted.push(h + ":" + opts.sessionId);
+      return { ok: true };
+    },
+  };
+  const view = new SessionsViewProvider("", registry, {});
+  t.after(() => view.dispose());
+  view.pushState = () => {};
+  view.scheduleRefresh = () => {};
+  const a = view.openNativeSession("codex", "A");
+  const b = view.openNativeSession("antigravity", "B");
+  const c = view.openNativeSession("claude", "C");
+  assert.equal(view.getManualSelection().sessionKey, "claude:C");
+  releaseA();
+  await Promise.all([a, b, c]);
+  assert.deepEqual(calls, ["codex:A", "claude:C"]);
+  assert.deepEqual(mounted, calls);
+});
+
+test("ordinary native session requests use current-window Codex URIs and report rejected routes", async () => {
+  const { CodexProvider } = require("../src/providers/codexProvider");
+  const { ClaudeProvider } = require("../src/providers/claudeProvider");
+  const { AntigravityProvider } = require("../src/providers/antigravityProvider");
+  const destinations = [];
+  const host = {
+    extensions: { getExtension: () => ({ isActive: true }) },
+    workspace: { getConfiguration: () => ({ get: () => "sidebar" }) },
+    Uri: { parse: url => new URL(url) },
+    env: { uriScheme: "vscode-insiders", asExternalUri: async uri => {
+      uri.searchParams.set("windowId", "42"); return uri;
+    }, openExternal: async uri => { destinations.push(uri); return false; } },
+    commands: { executeCommand: async cmd => {
+      if (["claude-vscode.editor.open", "antigravity.openConversation"].includes(cmd)) return false;
+    } },
+  };
+  const codex = new CodexProvider();
+  const accepted = await codex.launchInExtension(host, { sessionId: "A" });
+  assert.equal(destinations.at(-1).searchParams.get("windowId"), "42");
+  assert.equal(accepted, false);
+  assert.equal(await new ClaudeProvider().launchInExtension(host, { sessionId: "B" }), false);
+  const agy = new AntigravityProvider();
+  agy._sleep = async () => {};
+  assert.equal(await agy.launchInExtension(host, { sessionId: "C" }), false);
+});
+
+test("standalone mounting resumes only in the initiating window after its destination is mounted", async () => {
+  const { createPostMountActions } = require("../src/core/postMountAction");
+  const records = new Map();
+  const store = { get: k => records.get(k), update: async (k, v) => records.set(k, v) };
+  const folder = [{ uri: { fsPath: "/scratch" } }];
+  const a = createPostMountActions(store, "window1", "/scratch");
+  const b = createPostMountActions(store, "window2", "/scratch");
+  await a.save({ harness: "codex", sessionId: "A" });
+  assert.equal(await b.consume(folder), null);
+  await b.save({ harness: "claude", sessionId: "B" });
+  assert.equal(await a.consume([{ uri: { fsPath: "/other" } }]), null);
+  assert.equal((await a.consume(folder)).sessionId, "A");
+  assert.equal((await b.consume(folder)).sessionId, "B");
+  assert.equal(await a.consume(folder), null);
 });

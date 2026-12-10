@@ -321,6 +321,7 @@ function activate(context) {
     ? path.join(path.dirname(context.globalStorageUri.fsPath), "state.vscdb")
     : "";
 
+  const windowIdentity = context.logUri?.fsPath?.match(/[\\/]logs[\\/]([^\\/]+[\\/]window\d+)(?:[\\/]|$)/i)?.[1] || vscode.env.sessionId;
   viewProvider = new SessionsViewProvider(
     context.extensionUri,
     registry,
@@ -330,7 +331,7 @@ function activate(context) {
     seenStore,
     sideChatHud,
     context.workspaceState,
-    context.logUri?.fsPath?.match(/[\\/]logs[\\/]([^\\/]+[\\/]window\d+)(?:[\\/]|$)/i)?.[1] || vscode.env.sessionId
+    windowIdentity
   );
   viewProvider.setStoragePaths({
     storageDbPath,
@@ -540,7 +541,7 @@ function activate(context) {
       (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0)
     ) {
       if (
-        ensureStandaloneWorkspaceMounted({
+        await ensureStandaloneWorkspaceMounted({
           force: true,
           pendingAction: {
             type: options?.isNew ? "newSession" : "openSession",
@@ -1041,7 +1042,11 @@ function activate(context) {
   // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
   // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
   // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
-  const ensureStandaloneWorkspaceMounted = ({ force = false, pendingAction = null } = {}) => {
+  const pendingMount = require("./core/postMountAction").createPostMountActions(
+    context.globalState, windowIdentity, resolveStandaloneWorkspaceDir()
+  );
+  const mountTimeKey = "harnessHub.lastStandaloneAutoMountAt." + windowIdentity;
+  const ensureStandaloneWorkspaceMounted = async ({ force = false, pendingAction = null } = {}) => {
     try {
       if (!force && readHubConfig().autoMountStandaloneWorkspace === false) return false;
       if (vscode.env?.remoteName) return false;
@@ -1073,7 +1078,7 @@ function activate(context) {
 
       const cooldownMs = force ? 2500 : 8000;
       const lastMountAt = Number(
-        context.globalState.get("harnessHub.lastStandaloneAutoMountAt", 0) || 0
+        context.globalState.get(mountTimeKey, 0) || 0
       );
       if (Date.now() - lastMountAt < cooldownMs) return false;
 
@@ -1081,26 +1086,18 @@ function activate(context) {
       if (!standaloneDir || !fs.existsSync(standaloneDir)) return false;
 
       if (pendingAction && typeof pendingAction === "object") {
-        Promise.resolve(
-          context.globalState.update("harnessHub.pendingPostMountAction", {
-            ...pendingAction,
-            savedAt: Date.now(),
-          })
-        ).catch(() => {});
+        if (!await pendingMount.save(pendingAction)) return false;
       }
-      Promise.resolve(
-        context.globalState.update("harnessHub.lastStandaloneAutoMountAt", Date.now())
-      ).catch(() => {});
-      Promise.resolve(
-        vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(standaloneDir), {
+      await context.globalState.update(mountTimeKey, Date.now());
+      try {
+        await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(standaloneDir), {
           forceNewWindow: false,
           forceReuseWindow: true,
-        })
-      ).catch(() => {
-        Promise.resolve(
-          context.globalState.update("harnessHub.pendingPostMountAction", null)
-        ).catch(() => {});
-      });
+        });
+      } catch {
+        await pendingMount.clear();
+        return false;
+      }
       return true;
     } catch {
       return false;
@@ -1108,8 +1105,8 @@ function activate(context) {
   };
 
   const earlySidebarTimer = setTimeout(revealPrimarySidebarHub, 60);
-  const startupTimer = setTimeout(() => {
-    if (ensureStandaloneWorkspaceMounted({ force: false })) return;
+  const startupTimer = setTimeout(async () => {
+    if (await ensureStandaloneWorkspaceMounted({ force: false })) return;
     revealPrimarySidebarHub();
     ensureOutOfBoxWorkbenchParity({ interactiveInstall: false })
       .catch(() => {})
@@ -1127,21 +1124,20 @@ function activate(context) {
     bridge.ensureGlobalReaderModeConfigured().catch(() => {});
     sideChatHud.refreshFromCache();
     welcomePanel.showIfEmpty(true).catch(() => {});
-    const pendingAct = context.globalState.get("harnessHub.pendingPostMountAction", null);
-    if (pendingAct && typeof pendingAct === "object") {
-      Promise.resolve(context.globalState.update("harnessHub.pendingPostMountAction", null)).catch(() => {});
-      if (Date.now() - Number(pendingAct.savedAt || 0) < 30000 && pendingAct.harness) {
-        registry
-          .launch(pendingAct.harness, vscode, bridge, {
-            mode: "extension",
-            sessionId: pendingAct.sessionId || null,
-            nativeSessionOnly: Boolean(pendingAct.nativeSessionOnly),
-            isNew: pendingAct.type === "newSession",
-            projectPath: pendingAct.projectPath || "",
-            modelLabel: pendingAct.modelLabel || "",
-          })
-          .catch(() => {});
-      }
+    const pendingAct = await pendingMount.consume(vscode.workspace.workspaceFolders).catch(() => null);
+    if (pendingAct?.type === "openSession" && pendingAct.sessionId) {
+      await viewProvider.openNativeSession(pendingAct.harness, pendingAct.sessionId, pendingAct.projectPath);
+    } else if (pendingAct) {
+      registry
+        .launch(pendingAct.harness, vscode, bridge, {
+          mode: "extension",
+          sessionId: pendingAct.sessionId || null,
+          nativeSessionOnly: Boolean(pendingAct.nativeSessionOnly),
+          isNew: pendingAct.type === "newSession",
+          projectPath: pendingAct.projectPath || "",
+          modelLabel: pendingAct.modelLabel || "",
+        })
+        .catch(() => {});
     }
   }, 250);
 

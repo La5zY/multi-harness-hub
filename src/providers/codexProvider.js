@@ -724,7 +724,7 @@ class CodexProvider extends BaseProvider {
   }
 
   // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
-  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false, nativeSessionOnly = false } = {}) {
+  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
@@ -746,9 +746,9 @@ class CodexProvider extends BaseProvider {
       const uri = vscodeApi.Uri.parse(
         `${vscodeApi.env.uriScheme || "vscode"}://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
       );
-      const route = nativeSessionOnly && vscodeApi.env.asExternalUri ? await vscodeApi.env.asExternalUri(uri) : uri;
+      const route = vscodeApi.env.asExternalUri ? await vscodeApi.env.asExternalUri(uri) : uri;
       const opened = await vscodeApi.env.openExternal(route);
-      if (nativeSessionOnly && opened === false) return false;
+      if (opened === false) return false;
       await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }
