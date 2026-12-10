@@ -597,6 +597,12 @@ class ProviderRegistry {
         return true;
       }
     );
+    // 仅显示用户明确拖入项目后写入的父项目关系。
+    for (const project of allProjects) {
+      const folder = normalizePath(project.path);
+      const record = topo.customProjects[isCI ? folder.toLowerCase() : folder];
+      if (record?.parentProjectPath) project.parentProjectPath = record.parentProjectPath;
+    }
     allProjects.sort((a, b) => {
       if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;
       const aHas = a.sessions.length > 0 ? 1 : 0;
@@ -1060,6 +1066,7 @@ class ProviderRegistry {
     const reg = registerCustomProject({
       projectPath,
       name,
+      independent: true,
       baseHome: this._baseHome,
     });
     if (!reg.ok) return reg;

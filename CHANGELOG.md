@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.17] - 2026-12-10
+
+- The sidebar pulses while a session is working. Waiting for input and unread replies have static indicators. Git changes in an empty project no longer light up its activity indicator.
+- Drag a project header onto another project or its materials folder to move the whole folder there. You can also open the project menu and choose **Move Project Folder into Another Project…**. The project keeps its sessions and files. The move stops if the destination name is taken or the folders are on different volumes.
+- Projects on the macOS Data volume retain their session assignments when the device number changes after reboot.
+
 ## [2.0.16] - 2026-12-10
 
 - Moving or renaming a replacement folder at an offline project's previous path now preserves the original project's identity, aliases and shared memory.

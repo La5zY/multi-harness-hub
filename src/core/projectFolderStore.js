@@ -237,6 +237,11 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
         name: prev.name === projectNameFromPath(prev.path) ? projectNameFromPath(dest) : prev.name,
         updatedAt: Date.now(),
       };
+      if (moved.parentProjectPath) {
+        const parent = remap(moved.parentProjectPath);
+        if (pathKey(dest).startsWith(pathKey(parent) + path.sep)) moved.parentProjectPath = parent;
+        else delete moved.parentProjectPath;
+      }
       if (!keepOriginal && observed) {
         const volumeId = readDataVolumeId(observed);
         if (volumeId) moved.diskVolumeId = volumeId;

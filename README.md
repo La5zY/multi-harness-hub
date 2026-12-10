@@ -20,6 +20,7 @@ Multi-Harness Hub is crafted around three core product principles:
   - **Cross-Vendor Project Continuity**: All **Projects** (and every cross-model conversation, task, and file inside each Project) remain globally accessible across `All`, `Antigravity`, `Codex`, and `Claude` workspace tabs so any agent can pick up shared memory or hand off tasks seamlessly.
   - **Direct 1-Click Standalone Conversations**: Start an ordinary standalone conversation directly in any model workspace via the top-bar `+` or the `CONVERSATIONS` `+` button — even when VS Code starts with **No Folder Opened** (powered by an automatic neutral `~/.multi-harness-hub/Conversations` workspace mount whose synthetic Explorer folder header is automatically hidden so `Explorer` stays spotless). Ordinary standalone chats stay strictly inside **`CONVERSATIONS`** and are never arbitrarily merged into existing Projects.
   - **1-Click Cross-Agent Collaboration**: Launch **any flagship model & agent** on **any Project, Session, Code File, or Markdown Document** to **Continue Work**, **Handoff**, **Branch (isolated Git worktree)**, or **Analyze** — backed by a Git-clean `SHARED_MEMORY.md` hub.
+- **Project folders and session activity**. Drag a project header onto another project or a folder in its file tree to nest the whole folder on disk. Its sessions stay with it. Use **Project actions → Show as Independent Project** to list it at the top level again. A pulsing dot indicates work in progress. Waiting for input and unread replies have static indicators.
 - **Universal Side Chat File & Folder Attachments (Drag-and-Drop + `⌥⌘A` / `Ctrl+Alt+A`)**:
   - Drag and drop **any** file or folder (`.pptx`, `.xlsx`, `.pdf`, `.docx`, images, Markdown, source code, or entire directories) from **macOS Finder / Windows Explorer, desktop apps, or Left `Agent Sessions`** straight into **Codex**, **Claude Code**, or **Antigravity** Side Chat — bypassing Electron webview sandbox path stripping via native extension attachment bridges (`chatgpt.addFileToThread` / `claude-vscode.addToChat`).
   - Or press **`⌥⌘A`** (`Ctrl+Alt+A`) / open **`Tools -> Attach Files to Side Chat…`** to attach multiple files and folders in one click.
@@ -74,7 +75,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.16.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.17.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```

@@ -70,6 +70,7 @@
     upload: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.4V3.2"/><path d="M5.2 5.8L8 3l2.8 2.8"/><path d="M2.6 10.8v2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2"/></svg>`,
     window: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="10.8" rx="1.5"/><path d="M2 5.8h12"/><path d="M5.4 5.8v7.6"/></svg>`,
     globe: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M2.4 8h11.2"/><path d="M8 2.2c1.7 1.6 2.6 3.6 2.6 5.8S9.7 12.2 8 13.8C6.3 12.2 5.4 10.2 5.4 8S6.3 3.8 8 2.2z"/></svg>`,
+    nestProject: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="1.5" width="6" height="4" rx="1"/><path d="M4.5 7.5v4h3"/><rect x="9" y="9" width="5.5" height="5" rx="1"/></svg>`,
     moveFolder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.5a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z"/><path d="M6 9.2h4.2"/><path d="M8.6 7.6l1.8 1.6-1.8 1.6"/></svg>`,
     promote: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="6.2" width="7.6" height="7.2" rx="1.2"/><path d="M8.8 7.2L13.6 2.4"/><path d="M10 2.4h3.6V6"/></svg>`,
     unlink: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M5.4 8h5.2"/></svg>`,
@@ -2142,13 +2143,21 @@
       onAutoExpand = null,
       onDropSuccess = null,
       openAsProjectOnly = false,
+      acceptsProjectFolder = false,
     } = {}
   ) {
     if (!el) return;
 
+    const canMoveProjectHere = (source) =>
+      acceptsProjectFolder && targetProjectRoot && targetDir &&
+      !isSameOrSubPath(targetDir, source) && source !== targetProjectRoot;
+
     // 校验内部拖拽是否落在了自身原目录或同级无效目标上，防止原地空操作
     const isInvalidInternalSelfDrop = (altKey) => {
       if (!activeInternalDrag) return false;
+      if (activeInternalDrag.isProject) {
+        return openAsProjectOnly ? !activeInternalDrag.parentProjectPath : !canMoveProjectHere(activeInternalDrag.path);
+      }
       if (activeInternalDrag.isSession) {
         // 会话行只能拖到「Projects 栏（独立成项）」或「另一个不同的项目头（迁移归属）」
         // Session drags only drop onto `Projects` header (promote) or a different Project header (re-home)
@@ -2180,7 +2189,7 @@
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.dataTransfer) {
-        ev.dataTransfer.dropEffect = ev.altKey
+        ev.dataTransfer.dropEffect = ev.altKey && !activeInternalDrag?.isProject
           ? "copy"
           : activeInternalDrag
             ? "move"
@@ -2192,7 +2201,8 @@
         }
         el.classList.add("drop-target-active");
       }
-      if (typeof onAutoExpand === "function" && dragHoverExpandEl !== el) {
+      // 重绘折叠的文件树会移除原生拖拽源；项目移动完成后再展开目标。
+      if (!activeInternalDrag?.isProject && typeof onAutoExpand === "function" && dragHoverExpandEl !== el) {
         if (dragHoverExpandTimer) clearTimeout(dragHoverExpandTimer);
         dragHoverExpandEl = el;
         dragHoverExpandTimer = setTimeout(() => {
@@ -2221,6 +2231,24 @@
       const { paths, internal } = extractDroppedPaths(dt);
       clearDragVisuals();
       activeInternalDrag = null;
+
+      if (internal?.isProject) {
+        if (openAsProjectOnly && internal.parentProjectPath) {
+          state.forceNextStateRender = true;
+          vscode.postMessage({ type: "promoteToProject", folderPath: internal.path, suggestedName: internal.name, skipPrompt: true });
+          return;
+        }
+        if (canMoveProjectHere(internal.path)) {
+          state.forceNextStateRender = true;
+          vscode.postMessage({
+            type: "moveProjectIntoFolder",
+            projectPath: internal.path,
+            targetProjectRoot,
+            targetDir,
+          });
+        }
+        return;
+      }
 
       if (openAsProjectOnly) {
         if (internal && internal.isSession) {
@@ -2361,6 +2389,13 @@
     const grandParent = canMoveOutToParent(payload.path, payload.projectPath);
     if (!grandParent) return;
     state.forceNextStateRender = true;
+    if (payload.isProject) {
+      vscode.postMessage({
+        type: "moveProjectIntoFolder", projectPath: payload.path,
+        targetProjectRoot: payload.projectPath, targetDir: grandParent,
+      });
+      return;
+    }
     vscode.postMessage({
       type: "dropFsEntries",
       sourcePaths: [payload.path],
@@ -2677,8 +2712,11 @@
     });
 
     if (dirPath && !isEditing) {
+      const project = state.projects.find((p) => !p.isVirtual && p.path === dirPath);
       bindTreeDragSource(row, {
         path: dirPath,
+        isProject: Boolean(project),
+        parentProjectPath: project?.parentProjectPath,
         isDir: true,
         name: effectiveBase,
         sessionKey: meta.sessionKey || "",
@@ -2688,6 +2726,7 @@
 
     if ((dirPath || meta.projectPath) && !isEditing) {
       bindTreeDropTarget(row, {
+        acceptsProjectFolder: !meta.sessionKey && Boolean(meta.projectPath),
         targetDir: dirPath || meta.projectPath || "",
         targetProjectRoot: meta.projectPath || dirPath || "",
         targetSessionKey: meta.sessionKey || "",
@@ -3187,6 +3226,46 @@
 
   /* ---- 渲染单条对话行（项目内会话与独立对话共用） ---- */
 
+  const statusLabels = { running: "Running", needs_you: "Needs input", unread: "Unread reply" };
+
+  function sessionTooltip(s) {
+    return [s.title, statusLabels[s.activityState],
+      s.tokensUsed > 0 ? `${s.tokensUsed.toLocaleString()} tokens` : "",
+      s.projectPath || s.projectName].filter(Boolean).join("\n");
+  }
+
+  // 原位更新状态灯，鼠标停留期间保留当前行和菜单。
+  function updateActivityDot(container, className, status, label, before = null) {
+    let dot = container.querySelector("." + className);
+    if (!status) {
+      if (dot) dot.remove();
+      return;
+    }
+    if (!dot) {
+      dot = document.createElement("span");
+      container.insertBefore(dot, before);
+      dot.style.animationDelay = `-${Date.now() % 2100}ms`;
+    }
+    dot.className = className + " " + status;
+    dot.title = label;
+  }
+
+  function refreshVisibleActivity() {
+    const sessions = new Map(state.sessions.map(s => [s.harness + ":" + s.id, s]));
+    for (const row of listContainer.querySelectorAll(".session-item[data-session-key]")) {
+      const s = sessions.get(row.dataset.sessionKey);
+      const title = row.querySelector(".session-title-row");
+      if (!title || row.classList.contains("editing")) continue;
+      if (s) row.title = sessionTooltip(s);
+      updateActivityDot(title, "status-dot", s?.activityState, statusLabels[s?.activityState], title.querySelector(".session-actions"));
+    }
+    for (const group of listContainer.querySelectorAll(".project-group")) {
+      const header = group.querySelector(":scope > .project-header");
+      if (!header || header.classList.contains("editing")) continue;
+      updateProjectActivityDot(header, group.dataset.projectId, header.querySelector(".proj-count, .proj-actions"));
+    }
+  }
+
   // 构造单条会话列表行 DOM（包含状态呼吸点、标题改名框、跨模型接力菜单与会话关联文件树）
   function createSessionRow(s, showHarnessLabel) {
     const key = s.harness + ":" + s.id;
@@ -3209,20 +3288,8 @@
         s.harness === "codex" ? "codex" : s.harness === "claude" ? "claude" : "antigravity";
       row.appendChild(createPixelPrismOverlay(prismTheme, "session", "s:" + key));
     }
-    const statusLabels = {
-      running: "Running",
-      needs_you: "Needs input",
-      unread: "Unread reply",
-    };
-    const tokTip = s.tokensUsed > 0 ? `${s.tokensUsed.toLocaleString()} tokens` : "";
-    row.title = [
-      s.title,
-      statusLabels[s.activityState] || "",
-      tokTip,
-      s.projectPath || s.projectName || "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    row.dataset.sessionKey = key;
+    row.title = sessionTooltip(s);
 
     const iconWrap = document.createElement("span");
     iconWrap.className = "sess-icon " + s.harness;
@@ -3421,12 +3488,7 @@
       });
       titleRow.appendChild(titleEl);
 
-      if (s.activityState) {
-        const stDot = document.createElement("span");
-        stDot.className = "status-dot";
-        stDot.title = statusLabels[s.activityState] || "Active";
-        titleRow.appendChild(stDot);
-      }
+      updateActivityDot(titleRow, "status-dot", s.activityState, statusLabels[s.activityState]);
 
       // 彻底告别宽达 126px 的 6 图标白色悬浮窗：仅保留行尾 18px 极简 `⋯` 微按钮，完整露出标题并杜绝误点归档/删除
       // Single compact 18px `⋯` trigger replaces the wide 6-icon floating popup to prevent accidental clicks
@@ -3618,7 +3680,36 @@
 
   /* ---- 主列表渲染：上方 Projects 项目区，下方 Conversations 独立对话区 ---- */
 
-  // 根据 `harness:sessionId` 找到该会话所属的真实 Project ID（独立对话返回空字符串）
+  let projectParents = new Map();
+  let projectActivity = new Map();
+  let directProjectActivity = new Map();
+
+  // 只有用户明确移动过的项目才作为子项目展示。
+  function indexProjectParents(projects, foldCase) {
+    const pathKey = (value) => {
+      const key = String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
+      return foldCase ? key.toLowerCase() : key;
+    };
+    const byPath = new Map(projects.filter((p) => !p.isVirtual && p.path).map((p) => [pathKey(p.path), p]));
+    const parents = new Map();
+    for (const p of projects) {
+      if (p.isVirtual || !p.parentProjectPath) continue;
+      const parentKey = pathKey(p.parentProjectPath);
+      const parent = byPath.get(parentKey);
+      if (parent && pathKey(p.path).startsWith(parentKey + "/")) {
+        parents.set(p.id, parent.id);
+      }
+    }
+    return parents;
+  }
+
+  function expandProjectAncestors(id) {
+    for (let parent = projectParents.get(id); parent; parent = projectParents.get(parent)) {
+      state.expandedProjects.add(parent);
+    }
+  }
+
+  // 根据 `harness:sessionId` 找到该会话所属的真实 Project ID（独立对话返回空字符串）。
   function findOwningProjectId(sessionKey) {
     if (!sessionKey) return "";
     for (const p of state.projects) {
@@ -3632,12 +3723,15 @@
 
   // 判断某个项目下是否包含正在运行或等待用户确认的实时活跃对话
   function projectHasLiveActivity(proj) {
-    return Boolean(
-      proj &&
-        (proj.sessions || []).some(
-          (s) => s.activityState === "running" || s.activityState === "needs_you"
-        )
-    );
+    return projectActivity.has(proj?.id);
+  }
+
+  // 项目头汇总直接会话与下级项目，运行优先于等待输入。
+  function updateProjectActivityDot(header, id, before = null) {
+    const status = projectActivity.get(id);
+    const inSubproject = status && directProjectActivity.get(id) !== status;
+    const label = status === "running" ? "Active agent session" : "Session needs input";
+    updateActivityDot(header, "proj-dirty-dot", status, label + (inSubproject ? " in a subproject" : ""), before);
   }
 
   // 右侧 Side Chat 切换会话时联动更新左栏：展开目标项目；若为独立对话或从右侧主动切模型则同步顶栏工作空间胶囊
@@ -3669,6 +3763,7 @@
         );
         if (firstReal) state.expandedProjects.add(firstReal.id);
       }
+      for (const id of state.expandedProjects) expandProjectAncestors(id);
     }
 
     if (nextProjId) {
@@ -3685,6 +3780,7 @@
         state.expandedProjects.delete(prevProjId);
       }
     }
+    if (nextProjId) expandProjectAncestors(nextProjId);
   }
 
   // 右侧切换会话或通过全局搜索跳转时，在绝不打断用户主动滚动的前提下平滑定位到激活会话（同一会话绝不重复拉拽）
@@ -3785,7 +3881,13 @@
       emp.textContent = "No matching projects";
       projSection.appendChild(emp);
     } else {
-      for (const proj of realProjects) {
+      const children = new Map();
+      for (const project of realProjects) {
+        const parentId = projectParents.get(project.id) || "";
+        if (!children.has(parentId)) children.set(parentId, []);
+        children.get(parentId).push(project);
+      }
+      const renderProject = (proj, container) => {
         const groupEl = document.createElement("div");
         groupEl.dataset.projectId = proj.id;
         const isExpanded = state.expandedProjects.has(proj.id);
@@ -3798,10 +3900,7 @@
         const allProjSessions = proj.sessions || [];
         const sessions = allProjSessions;
         const projHarnessSet = new Set(
-          (Array.isArray(proj.harnesses) && proj.harnesses.length > 0
-            ? proj.harnesses
-            : [proj.harness, ...allProjSessions.map((s) => s.harness)]
-          ).filter((hid) => hid && hid !== "hub")
+          allProjSessions.map((s) => s.harness).filter((hid) => hid && hid !== "hub")
         );
         // 参与模型按固定顺序（Antigravity → Codex → Claude）排列，保证同一组合的颜色顺序稳定；新模型加入后下一次刷新即实时换色
         const HARNESS_ORDER = ["antigravity", "codex", "claude"];
@@ -3936,6 +4035,16 @@
                   onClick: () => vscode.postMessage({ type: "renameProjectFolder", oldPath: proj.path }),
                 },
                 {
+                  icon: ICONS.nestProject,
+                  label: "Move Project Folder into Another Project…",
+                  onClick: () => vscode.postMessage({ type: "moveProjectIntoFolder", projectPath: proj.path }),
+                },
+                ...(proj.parentProjectPath ? [{
+                  icon: ICONS.promote,
+                  label: "Show as Independent Project",
+                  onClick: () => vscode.postMessage({ type: "promoteToProject", folderPath: proj.path, suggestedName: proj.name, skipPrompt: true }),
+                }] : []),
+                {
                   icon: ICONS.upload,
                   label: "Add Files / Folders to Project…",
                   onClick: () => {
@@ -4040,6 +4149,7 @@
           moreProjBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             openContextMenuFromButton(moreProjBtn, buildProjMenuItems());
+            if (e.detail === 0) ctxMenu.querySelector("button")?.focus();
           });
           actions.appendChild(moreProjBtn);
 
@@ -4059,21 +4169,20 @@
             header.appendChild(hWrap);
           }
 
-          const hasLiveProj = projectHasLiveActivity(proj);
           if (proj.git && proj.git.isWorktree && proj.git.branch) {
             const wtPill = document.createElement("span");
             wtPill.className = "proj-wt-pill";
             wtPill.textContent = `⎇ ${proj.git.branch}`;
             wtPill.title = `Git Worktree: ${proj.git.branch}`;
             header.appendChild(wtPill);
-          } else if (hasLiveProj || (proj.git && proj.git.dirtyCount > 0)) {
-            const dirtyDot = document.createElement("span");
-            dirtyDot.className = "proj-dirty-dot";
-            dirtyDot.title =
-              proj.git && proj.git.dirtyCount > 0
-                ? `${proj.git.branch}: ${proj.git.dirtyCount} uncommitted changes`
-                : "Active agent session";
-            header.appendChild(dirtyDot);
+          }
+          updateProjectActivityDot(header, proj.id);
+          if (proj.git?.dirtyCount > 0) {
+            const changes = document.createElement("span");
+            changes.className = "session-dirty-badge";
+            changes.textContent = `±${proj.git.dirtyCount}`;
+            changes.title = `${proj.git.dirtyCount} uncommitted changes`;
+            header.appendChild(changes);
           }
           header.appendChild(countEl);
           header.appendChild(actions);
@@ -4083,12 +4192,15 @@
             // Project header acts as both drag-out folder source and drop target (moves nested items out to project root or imports external drops)
             bindTreeDragSource(header, {
               path: proj.path,
+              isProject: true,
+              parentProjectPath: proj.parentProjectPath,
               isDir: true,
               name: proj.name,
               sessionKey: "",
               projectPath: proj.path,
             });
             bindTreeDropTarget(header, {
+              acceptsProjectFolder: true,
               targetDir: proj.path,
               targetProjectRoot: proj.path,
               targetSessionKey: "",
@@ -4162,6 +4274,7 @@
 
         // 已折叠的项目跳过内部成百上千条隐藏会话与文件树的 DOM 构建与事件挂载，展开时才按需渲染
         if (isExpanded) {
+          for (const child of children.get(proj.id) || []) renderProject(child, bodyWrap);
           if (sessions.length > 0) {
             for (const s of sessions) {
               bodyWrap.appendChild(createSessionRow(s, true));
@@ -4212,8 +4325,9 @@
 
         groupEl.appendChild(header);
         groupEl.appendChild(bodyWrap);
-        projSection.appendChild(groupEl);
-      }
+        container.appendChild(groupEl);
+      };
+      for (const root of children.get("") || []) renderProject(root, projSection);
     }
     frag.appendChild(projSection);
 
@@ -4373,6 +4487,20 @@
 
     if (msg.type === "state") {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
+      projectParents = indexProjectParents(state.projects, msg.foldProjectPaths);
+      projectActivity = new Map();
+      directProjectActivity = new Map();
+      for (const p of state.projects) {
+        const sessions = p.sessions || [];
+        const status = sessions.some(s => s.activityState === "running") ? "running" :
+          sessions.some(s => s.activityState === "needs_you") ? "needs_you" : "";
+        if (!status) continue;
+        directProjectActivity.set(p.id, status);
+        for (let id = p.id; id; id = projectParents.get(id)) {
+          if (projectActivity.get(id) === "running" || projectActivity.get(id) === status) break;
+          projectActivity.set(id, status);
+        }
+      }
       state.sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
       state.standaloneSessions = Array.isArray(msg.standaloneSessions)
         ? msg.standaloneSessions
@@ -4457,6 +4585,7 @@
         return;
       }
       if (activeDragSession || (state.isPointerOverList && !forceNow)) {
+        refreshVisibleActivity();
         state.pendingRenderAfterHover = true;
         if (filterChips && filterChips.children.length > 0) {
           updateChipCountsOnly();
@@ -4522,6 +4651,7 @@
       if (project?.path) {
         state.expandedProjects.add(project.id);
         state.userExpandedProjects.add(project.id);
+        expandProjectAncestors(project.id);
         state.shownProjectFiles.add(project.path);
         state.expandedDirs.add(project.path);
         requestDirEntries(project.path, true);
@@ -4543,6 +4673,14 @@
     } else if (msg.type === "fsEntryRenamed" && msg.oldPath && msg.newPath) {
       const oldP = String(msg.oldPath);
       const newP = String(msg.newPath);
+      if (msg.targetProjectRoot) {
+        const target = state.projects.find((p) => p.path === msg.targetProjectRoot);
+        if (target) {
+          state.expandedProjects.add(target.id);
+          expandProjectAncestors(target.id);
+        }
+        state.forceNextStateRender = true;
+      }
       // 将持久化展开集合中的旧目录前缀同步替换为改名后的新路径前缀
       const remapPrefix = (val) => {
         if (!val) return val;

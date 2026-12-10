@@ -6,6 +6,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { BaseProvider } = require("./baseProvider");
 const {
@@ -182,7 +183,8 @@ class ClaudeProvider extends BaseProvider {
     const sig = `${statToken(filePath)}|${statToken(sidecarTitlePath)}`;
     if (sig.startsWith("0|")) return null;
     const hit = this._fileCache.get(`meta:${filePath}`, sig);
-    if (hit !== undefined) return hit;
+    if (hit === null) return null;
+    if (hit && Date.now() < hit.recheckAt) return hit.meta;
 
     const slices = readFileHeadTailUtf8(filePath, 36 * 1024, 64 * 1024);
     if (!slices) return null;
@@ -212,6 +214,10 @@ class ClaudeProvider extends BaseProvider {
     const outputByMsgId = new Map();
     let lastEventType = "";
     let lastStopReason = "";
+    let lastActivityMs = 0;
+    let turnFinished = false;
+    let waitingForInput = false;
+    let permissionRequestId = "";
     let lastModel = "";
     let lastPromptTokens = 0;
     let lastCachedTokens = 0;
@@ -231,10 +237,41 @@ class ClaudeProvider extends BaseProvider {
         }
         if (!cwd && typeof obj.cwd === "string" && obj.cwd.trim()) cwd = normalizePath(obj.cwd);
         const curMs = parseTimestampMs(obj.timestamp);
+        if (!turnFinished && obj.type === "control_request" && obj.request?.subtype === "can_use_tool") {
+          waitingForInput = true;
+          permissionRequestId = obj.request_id || "";
+          lastActivityMs = curMs;
+        } else if (permissionRequestId && obj.type === "control_response" &&
+                   obj.response?.request_id === permissionRequestId) {
+          waitingForInput = false;
+          permissionRequestId = "";
+          lastEventType = "progress";
+          lastActivityMs = curMs;
+        }
         if (obj.type === "user" || obj.type === "assistant" || obj.type === "progress") {
-          lastEventType = obj.type;
+          if (obj.type === "user") {
+            turnFinished = false;
+            waitingForInput = false;
+            permissionRequestId = "";
+          }
+          if (obj.type !== "progress" || !turnFinished) {
+            lastEventType = obj.type;
+            lastActivityMs = curMs;
+          }
           if (obj.type === "assistant") {
             lastStopReason = String(obj.message?.stop_reason || "");
+            const content = obj.message?.content;
+            if (!lastStopReason && Array.isArray(content) && content.some(block => block?.type === "tool_use")) {
+              lastStopReason = "tool_use";
+            }
+            waitingForInput = Array.isArray(content) && content.some(block =>
+              block?.type === "tool_use" && (block.name === "AskUserQuestion" || block.name === "ExitPlanMode"));
+            permissionRequestId = "";
+            if (lastStopReason && lastStopReason !== "tool_use" && lastStopReason !== "pause_turn") {
+              turnFinished = true;
+              waitingForInput = false;
+              queuedCount = 0;
+            }
             if (typeof obj.message?.model === "string" && obj.message.model) {
               lastModel = obj.message.model;
             }
@@ -276,6 +313,7 @@ class ClaudeProvider extends BaseProvider {
         } else if (obj.type === "queue-operation") {
           if (obj.operation === "enqueue" && String(obj.content || "").trim()) {
             queuedCount++;
+            lastActivityMs = curMs;
           } else if (obj.operation === "remove" || obj.operation === "dequeue") {
             queuedCount = Math.max(0, queuedCount - 1);
           }
@@ -321,12 +359,14 @@ class ClaudeProvider extends BaseProvider {
       return this._fileCache.set(`meta:${filePath}`, sig, null);
     }
 
-    const ageMs = Date.now() - mtimeMs;
+    const activityMs = Math.min(lastActivityMs || mtimeMs, mtimeMs);
+    const ageMs = Date.now() - activityMs;
     let activityState = "";
-    if (ageMs <= 5 * 60 * 1000) {
-      if (lastEventType === "assistant" && lastStopReason === "tool_use" && ageMs > 2500) {
+    if (ageMs < Math.min(30 * 60 * 1000, os.uptime() * 1000)) {
+      if (waitingForInput) {
         activityState = "needs_you";
       } else if (
+        (lastEventType === "assistant" && lastStopReason === "tool_use") ||
         ((lastEventType === "user" || lastEventType === "progress") && ageMs < 90 * 1000) ||
         (queuedCount > 0 && ageMs < 2 * 60 * 1000)
       ) {
@@ -366,7 +406,13 @@ class ClaudeProvider extends BaseProvider {
       telemetry,
       activityState,
     };
-    return this._fileCache.set(`meta:${filePath}`, sig, meta);
+    // 文件不变时也重新核对时间阈值，避免缓存把正在运行的状态永久保留。
+    const thresholds = [90000, 120000, 30 * 60 * 1000];
+    const nextThreshold = thresholds.find(ms => ageMs < ms);
+    this._fileCache.set(`meta:${filePath}`, sig, {
+      meta, recheckAt: nextThreshold ? activityMs + nextThreshold : Infinity,
+    });
+    return meta;
   }
 
   // 增量扫描 Claude 会话 JSONL 中的 `tool_use` 记录，提取该对话读写过的代码文件列表
