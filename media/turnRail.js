@@ -33,6 +33,7 @@
   let transientHintText = "";
   let transientHintTimer = null;
   let collapseRailTimer = null;
+  let postJumpBlurCollapseTimer = null;
   let isScrubbing = false;
   let scrubPointerDown = null; // { pointerId, startY }
   let lastJumpDispatchedAt = 0;
@@ -372,6 +373,10 @@
       clearTimeout(collapseRailTimer);
       collapseRailTimer = null;
     }
+    if (postJumpBlurCollapseTimer) {
+      clearTimeout(postJumpBlurCollapseTimer);
+      postJumpBlurCollapseTimer = null;
+    }
     setFocalTurn(-1);
     hideCaption();
     targetWave = 0;
@@ -665,6 +670,17 @@
   window.addEventListener("blur", () => {
     scrubPointerDown = null;
     isScrubbing = false;
+    if (Date.now() - lastJumpDispatchedAt < 500 && document.body.classList.contains("is-revealed")) {
+      if (postJumpBlurCollapseTimer) clearTimeout(postJumpBlurCollapseTimer);
+      postJumpBlurCollapseTimer = setTimeout(() => {
+        postJumpBlurCollapseTimer = null;
+        if (!document.hasFocus() && hostMode === "preview") {
+          hideCaption();
+          setHostUiMode("rail");
+        }
+      }, 1800);
+      return;
+    }
     collapseAllNow();
   });
 
@@ -687,9 +703,12 @@
       for (const rec of nodeRecords) {
         rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
       }
-      if (msg.shortcutHint) {
+      if (msg.reason === "accessibility_permission" || msg.shortcutHint) {
         if (transientHintTimer) clearTimeout(transientHintTimer);
-        transientHintText = `${msg.shortcutHint} in chat`;
+        transientHintText =
+          msg.reason === "accessibility_permission"
+            ? "Allow Accessibility in Settings"
+            : `${msg.shortcutHint} in chat`;
         transientHintTimer = setTimeout(() => {
           transientHintTimer = null;
           transientHintText = "";

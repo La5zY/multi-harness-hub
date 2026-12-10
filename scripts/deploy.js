@@ -35,6 +35,7 @@ const {
   GLOBAL_READER_ASSOCIATIONS,
   GLOBAL_MARKDOWN_READER_SETTINGS,
 } = require("../src/core/htmlPreviewServer");
+const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepper");
 
 const ROOT = path.resolve(__dirname, "..");
 const HOME = os.homedir();
@@ -258,8 +259,12 @@ function resolveIdeMainJsPath(cliBin) {
 // 部署前全量权限与运行前提预检：
 // 1) macOS 只读 DMG / AppTranslocation 检测（未拖入 /Applications 会导致插件与毛玻璃无法持久化）；
 // 2) macOS 13+「隐私与安全性 -> App 管理」权限（或 Linux /usr/share/code 目录归属）零写入探测；
-// 3) 用户配置目录（~/.multi-harness-hub 与 VS Code User/settings.json）可写性检测。
-function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWrite = false, baseHome = HOME } = {}) {
+// 3) 用户配置目录（~/.multi-harness-hub 与 VS Code User/settings.json）可写性检测；
+// 4) macOS 辅助功能（Accessibility）权限状态检测（用于 Codex Side Chat 轮次节点点击原地跳转）。
+function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWrite = false, checkAccessibility = false, baseHome = HOME } = {}) {
+  const axStatus = checkAccessibility
+    ? checkMacAccessibilityTrustedSync()
+    : { applicable: process.platform === "darwin", trusted: true };
   const report = {
     isTranslocatedOrReadOnlyDmg: false,
     hubDirWritable: true,
@@ -267,6 +272,12 @@ function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWri
     mainJsPath: resolveIdeMainJsPath(ide?.cliBin || ""),
     appBundleWritable: true,
     appWriteHint: "",
+    accessibilityApplicable: axStatus.applicable,
+    accessibilityTrusted: axStatus.trusted,
+    accessibilityHint:
+      axStatus.applicable && !axStatus.trusted
+        ? `Allow "${ide?.name || "Visual Studio Code"}" in System Settings -> Privacy & Security -> Accessibility for 1-click Codex Turn Rail jumping.`
+        : "",
   };
 
   const rawBin = String(ide?.cliBin || "");
@@ -416,6 +427,7 @@ async function main() {
   const perm = inspectPermissionsAndPrerequisites(ide, {
     withGlass: opts.withGlass,
     probeAppWrite: !opts.doctor && !opts.dryRun && opts.withGlass,
+    checkAccessibility: process.platform === "darwin",
     baseHome: HOME,
   });
 
@@ -430,8 +442,18 @@ async function main() {
   console.log(
     `  Liquid Glass Permissions: ${
       perm.appBundleWritable ? "✓ Ready" : "⚠ Needs OS App Management / Write Permission"
-    }\n`
+    }`
   );
+  if (perm.accessibilityApplicable) {
+    console.log(
+      `  Codex Turn-Jump Access  : ${
+        perm.accessibilityTrusted
+          ? "✓ Ready (Ensure Visual Studio Code is also toggled ON in Accessibility)"
+          : "⚠ Enable Visual Studio Code in System Settings -> Privacy & Security -> Accessibility"
+      }`
+    );
+  }
+  console.log("");
 
   if (perm.isTranslocatedOrReadOnlyDmg) {
     console.error(`[Err] ${perm.appWriteHint}`);

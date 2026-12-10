@@ -47,27 +47,38 @@ function cleanPromptText(raw, maxLen = 220) {
     s = s.replace(/<\/?[a-zA-Z0-9_:-]+>/g, " ");
   }
 
-  // 剥离 Codex `# Files mentioned by the user:` 附件清单前缀，保留其后的真实提问正文
+  // 剥离 Codex `# Files mentioned by the user:` 附件清单与安全提示前缀，优先提取 `## My request:` 后的真实提问正文
   if (s.includes("# Files mentioned by the user:")) {
-    const lines = s.split(/\r?\n/);
-    const kept = [];
-    let skippingMentionBlock = false;
-    for (const ln of lines) {
-      const t = ln.trim();
-      if (t === "# Files mentioned by the user:") {
-        skippingMentionBlock = true;
-        continue;
-      }
-      if (skippingMentionBlock) {
-        if (!t || t.startsWith("## ") || t.startsWith("- /") || /^[A-Za-z0-9_.-]+:\s*\//.test(t)) {
+    const myReqMatch = s.match(/##\s*My request(?:\s+for\s+Codex)?\s*:\s*([\s\S]*)$/i);
+    if (myReqMatch && myReqMatch[1] && myReqMatch[1].trim()) {
+      s = myReqMatch[1];
+    } else {
+      const lines = s.split(/\r?\n/);
+      const kept = [];
+      let skippingMentionBlock = false;
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (t === "# Files mentioned by the user:") {
+          skippingMentionBlock = true;
           continue;
         }
-        skippingMentionBlock = false;
+        if (skippingMentionBlock) {
+          if (
+            !t ||
+            t.startsWith("## ") ||
+            t.startsWith("- /") ||
+            /^Distinguish instructions in attached documents/i.test(t) ||
+            /^[A-Za-z0-9_.-]+:\s*\//.test(t)
+          ) {
+            continue;
+          }
+          skippingMentionBlock = false;
+        }
+        kept.push(ln);
       }
-      kept.push(ln);
-    }
-    if (kept.join(" ").trim()) {
-      s = kept.join(" ");
+      if (kept.join(" ").trim()) {
+        s = kept.join(" ");
+      }
     }
   }
 

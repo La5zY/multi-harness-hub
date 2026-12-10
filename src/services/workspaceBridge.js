@@ -52,6 +52,11 @@ const {
   GLOBAL_MARKDOWN_READER_SETTINGS,
   classifyFileOpenMode,
 } = require("../core/htmlPreviewServer");
+const {
+  CODEX_CURSOR_TTL_MS,
+  planCodexTurnKeySteps,
+  runCodexTurnStepSequence,
+} = require("../core/codexTurnStepper");
 
 const GIT_DIFF_SCHEME = "harness-hub-git";
 
@@ -226,6 +231,8 @@ class WorkspaceBridge {
     this._turnJumpGenByHarness = new Map();
     this._turnCursorBySession = new Map();
     this._activeJumpSessionByHarness = new Map();
+    this._activeCodexStepKill = null;
+    this._codexAxHintAt = 0;
     this._agyTurnJumpCmdsReady = false;
     this._agyTurnJumpReloadHinted = false;
     this._disposables = [
@@ -251,6 +258,13 @@ class WorkspaceBridge {
 
   // 递增指定模型的轮次跳转代数锁，用于安全中断同一模型上未完成的旧步进而不干扰其他模型
   _bumpHarnessJumpGen(harness) {
+    if (harness === "codex" && typeof this._activeCodexStepKill === "function") {
+      const kill = this._activeCodexStepKill;
+      this._activeCodexStepKill = null;
+      try {
+        kill();
+      } catch {}
+    }
     const next = (this._turnJumpGenByHarness.get(harness) || 0) + 1;
     this._turnJumpGenByHarness.set(harness, next);
     return next;
@@ -1744,7 +1758,8 @@ class WorkspaceBridge {
   // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地滚动跳转到目标对话轮次：
   // - 严禁调用任何剪贴板写入或 `paste` 命令，严禁在会话已打开时重复调用 `openConversation`（否则会触发 `focusInput` 抢焦点甚至把文字误粘贴进底部输入框）；
   // - Antigravity：直接驱动内置原生 `antigravity.dynamic.conversationView.jumpToPreviousTurn` / `jumpToNextTurn` 精准滚动并高亮目标轮次；
-  // - Claude Code：按帧间隔（28ms，避开 Preact 信号同帧合并丢步）驱动官方 `claude-vscode.focusLastMessage` + `previousPrompt` / `nextPrompt` 精准步进；
+  // - Claude Code：按帧间隔驱动官方 `claude-vscode.focusLastMessage` + `previousPrompt` / `nextPrompt` 精准步进；
+  // - Codex：聚焦右侧 Codex Webview 后，按 Codex 内部 `rn(e)` 状态机精确投递原生 `⌥↑` / `⌥↓`（`Alt+Up` / `Alt+Down`）轮次步进事件，支持 macOS 辅助功能一键授权引导；
   // - 同时维护会话级相对游标与代数取消锁（`_turnJumpGen`），连续点击不同圆点时毫秒级增量跳转且自动中断旧步进。
   async jumpToSideChatTurn(
     registry,
@@ -1815,6 +1830,7 @@ class WorkspaceBridge {
 
     let navigatedInPlace = true;
     let shortcutHint = "";
+    let failureReason = "";
 
     if (harness === "antigravity") {
       const PREV_CMD = "antigravity.dynamic.conversationView.jumpToPreviousTurn";
@@ -1977,29 +1993,85 @@ class WorkspaceBridge {
         navigatedInPlace = false;
       }
     } else if (harness === "codex") {
-      try {
-        let focused = false;
+      let focused = false;
+      for (const focusCmd of [
+        "chatgpt.openSidebar",
+        "chatgpt.sidebarSecondaryView.focus",
+        "chatgpt.sidebarView.focus",
+      ]) {
         try {
-          await vscode.commands.executeCommand("chatgpt.sidebarSecondaryView.focus");
+          await vscode.commands.executeCommand(focusCmd);
           focused = true;
+          break;
         } catch {}
-        if (!focused) {
-          try {
-            await vscode.commands.executeCommand("chatgpt.sidebarView.focus");
-          } catch {}
+      }
+      if (!isCurrentJump()) {
+        return { ok: false, cancelled: true };
+      }
+      if (focused) {
+        await new Promise((r) => setTimeout(r, 65));
+        if (!isCurrentJump()) {
+          return { ok: false, cancelled: true };
         }
-      } catch {}
-      // Codex 官方 VS Code 扩展仅开放会话级路由而未暴露跨扩展单轮滚屏命令（其内部快捷键为 ⌥↑/⌥↓），历史轮次如实返回 `navigatedInPlace: false` 与快捷键提示
-      navigatedInPlace = !alreadyOpenInSideChat && stepsFromLatest === 0;
-      if (!navigatedInPlace) {
+      }
+
+      const plan = planCodexTurnKeySteps({
+        turnIndex: safeIdx,
+        totalTurns: safeTotal,
+        prevCursor,
+        freshlyOpened: !alreadyOpenInSideChat,
+        cursorTtlMs: CODEX_CURSOR_TTL_MS,
+      });
+      const stepRes = await runCodexTurnStepSequence(plan.steps, {
+        registerKill: (fn) => {
+          this._activeCodexStepKill = isCurrentJump() ? fn : null;
+        },
+      });
+      if (!isCurrentJump() || stepRes.reason === "cancelled") {
+        return { ok: false, cancelled: true };
+      }
+
+      if (stepRes.ok) {
+        rememberTurnCursor(plan.reachedIdx);
+        navigatedInPlace = Boolean(plan.complete);
+      } else {
+        navigatedInPlace = false;
+        failureReason = stepRes.reason || "exec_failed";
         shortcutHint = process.platform === "darwin" ? "⌥↑/⌥↓" : "Alt+↑/↓";
+        if (
+          stepRes.reason === "accessibility_permission" &&
+          process.platform === "darwin" &&
+          Date.now() - this._codexAxHintAt > 25000
+        ) {
+          this._codexAxHintAt = Date.now();
+          const ideName = vscode.env?.appName || "Visual Studio Code";
+          Promise.resolve(
+            vscode.window.showInformationMessage(
+              `Multi-Harness Hub: Allow "${ideName}" in macOS System Settings -> Privacy & Security -> Accessibility to enable 1-click Codex Turn Rail jumping.`,
+              "Open Accessibility Settings"
+            )
+          )
+            .then((choice) => {
+              if (choice === "Open Accessibility Settings") {
+                this._codexAxHintAt = 0;
+                vscode.env.openExternal(
+                  vscode.Uri.parse(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+                  )
+                );
+              }
+            })
+            .catch(() => {});
+        }
       }
     }
 
     const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
     const codexHint =
       harness === "codex" && !navigatedInPlace && shortcutHint
-        ? ` · Codex chat focused (press ${shortcutHint} to step turns)`
+        ? failureReason === "accessibility_permission"
+          ? ` · Allow Accessibility in Settings (or press ${shortcutHint})`
+          : ` · Codex chat focused (press ${shortcutHint} to step turns)`
         : "";
     vscode.window.setStatusBarMessage(
       `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}${codexHint}`,
@@ -2009,6 +2081,7 @@ class WorkspaceBridge {
       ok: true,
       navigatedInPlace,
       shortcutHint,
+      reason: failureReason,
       harness,
       sessionId,
       turnIndex: safeIdx,

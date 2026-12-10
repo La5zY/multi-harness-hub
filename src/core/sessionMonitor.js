@@ -80,6 +80,13 @@ function cleanUserPrompt(raw) {
       .replace(/<command-message>[\s\S]*?<\/command-message>/gi, "");
   }
 
+  if (text.includes("# Files mentioned by the user:")) {
+    const myReqMatch = text.match(/##\s*My request(?:\s+for\s+Codex)?\s*:\s*([\s\S]*)$/i);
+    if (myReqMatch && myReqMatch[1] && myReqMatch[1].trim()) {
+      text = myReqMatch[1];
+    }
+  }
+
   const cleaned = text.replace(/\s+/g, " ").trim();
   if (!cleaned) return "";
   if (/^You are Codex,/i.test(cleaned) || /^## Memory\b/i.test(cleaned)) return "";

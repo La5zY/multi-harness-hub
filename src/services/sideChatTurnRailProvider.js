@@ -168,6 +168,7 @@ class SideChatTurnRailProvider {
             jumpReqId: msg.jumpReqId || 0,
             totalTurns: Number(msg.totalTurns) || 1,
             shortcutHint: res.shortcutHint || "",
+            reason: res.reason || "",
           });
         }
         break;

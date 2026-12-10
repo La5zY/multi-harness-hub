@@ -5066,19 +5066,41 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           },
         },
         env: {
+          appName: "Visual Studio Code",
+          openExternal: async () => true,
           clipboard: {
             writeText: async () => {
               clipboardWrites++;
             },
           },
         },
+        Uri: {
+          parse: (s) => ({ toString: () => s }),
+          file: (s) => ({ scheme: "file", fsPath: s }),
+        },
       };
+      const realStepper = require("../src/core/codexTurnStepper");
+      const dispatchedCodexBatches = [];
+      let mockCodexStepResult = { ok: true };
       const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
       const extModulePath = require.resolve("../src/extension");
       delete require.cache[bridgeModulePath];
       delete require.cache[extModulePath];
       Module._load = function (req, parent, isMain) {
         if (req === "vscode") return mockVscode;
+        if (req === "../core/codexTurnStepper") {
+          return {
+            ...realStepper,
+            // 测试期间拦截系统级按键子进程，防止向宿主机真实窗口发送物理按键
+            runCodexTurnStepSequence: async (steps, opts = {}) => {
+              dispatchedCodexBatches.push([...steps]);
+              if (typeof opts.registerKill === "function") opts.registerKill(null);
+              return mockCodexStepResult.ok
+                ? { ok: true, stepsExecuted: steps.length }
+                : { ...mockCodexStepResult };
+            },
+          };
+        }
         return origLoad.call(this, req, parent, isMain);
       };
       try {
@@ -5250,7 +5272,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         assert.equal(cldDone.ok, true);
         assert.equal(cldDone.navigatedInPlace, true);
 
-        // 5) Codex historical turn truthfully reports navigatedInPlace=false without touching clipboard
+        // 5) Codex native turn stepping: plans exact Option+Up/Down steps, reuses 20s incremental cursor, and guides Accessibility permission if blocked
         const cxRes = await wb.jumpToSideChatTurn(mockReg, {
           harness: "codex",
           sessionId: "cx-1",
@@ -5261,7 +5283,40 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           alreadyOpenInSideChat: true,
         });
         assert.equal(cxRes.ok, true);
-        assert.equal(cxRes.navigatedInPlace, false);
+        assert.equal(cxRes.navigatedInPlace, true);
+        assert.deepEqual(dispatchedCodexBatches[0], ["up", "up", "up", "up", "up"]);
+        assert.equal(clipboardWrites, 0);
+
+        const cxInc = await wb.jumpToSideChatTurn(mockReg, {
+          harness: "codex",
+          sessionId: "cx-1",
+          turnIndex: 2,
+          turnNumber: 3,
+          totalTurns: 5,
+          prompt: "Third codex turn",
+          alreadyOpenInSideChat: true,
+        });
+        assert.equal(cxInc.ok, true);
+        assert.equal(cxInc.navigatedInPlace, true);
+        assert.deepEqual(dispatchedCodexBatches[1], ["down", "down"]);
+
+        mockCodexStepResult = { ok: false, reason: "accessibility_permission" };
+        const infoBeforeAx = infoMessages;
+        const cxAxBlocked = await wb.jumpToSideChatTurn(mockReg, {
+          harness: "codex",
+          sessionId: "cx-2",
+          turnIndex: 1,
+          turnNumber: 2,
+          totalTurns: 4,
+          prompt: "Blocked by macOS Accessibility",
+          alreadyOpenInSideChat: true,
+        });
+        assert.equal(cxAxBlocked.ok, true);
+        assert.equal(cxAxBlocked.navigatedInPlace, false);
+        assert.equal(cxAxBlocked.reason, "accessibility_permission");
+        if (process.platform === "darwin") {
+          assert.equal(infoMessages, infoBeforeAx + 1);
+        }
         assert.equal(clipboardWrites, 0);
         wb.dispose();
       } finally {
@@ -5811,6 +5866,161 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
     delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("Codex Native Turn-Jump State Machine (rn viewport parity), Cross-Platform Scripts & Mid-Flight Cancellation", async () => {
+  const { EventEmitter } = require("node:events");
+  const {
+    planCodexTurnKeySteps,
+    buildDarwinJxaStepScript,
+    buildWin32PowerShellStepScript,
+    runCodexTurnStepSequence,
+  } = require("../src/core/codexTurnStepper");
+
+  // 1:1 复刻 Codex 前端 `537379.f2298b2812.js` 中 `rn(e)` 的视口碰撞与滚屏对齐逻辑（每轮高度 1200px，阈值 ±24px）
+  function simulateCodexViewportSteps(totalTurns, startTurnIdx, subTurnScrollPx, steps) {
+    const turnH = 1200;
+    let scrollTop = startTurnIdx * turnH + subTurnScrollPx;
+    for (const dir of steps) {
+      const isNext = dir === "down";
+      let targetIdx = isNext ? 0 : totalTurns - 1;
+      let matched = false;
+      for (let idx = totalTurns - 1; idx >= 0; idx--) {
+        const c = idx * turnH - scrollTop;
+        if (c <= 24) {
+          if (isNext) {
+            targetIdx = idx + 1 < totalTurns ? idx + 1 : -1;
+          } else {
+            targetIdx = c < -24 ? idx : idx - 1;
+          }
+          matched = true;
+          break;
+        }
+        targetIdx = idx;
+      }
+      if (!matched && totalTurns === 0) targetIdx = -1;
+      if (targetIdx >= 0 && targetIdx < totalTurns) {
+        scrollTop = targetIdx * turnH;
+      }
+    }
+    return scrollTop;
+  }
+
+  // 全覆盖穷举校验：无论起始停在哪一轮的标题顶部（0px）还是长回复深处（+780px），规划出的按键序列都必须 100% 精准停在目标轮次顶部
+  for (const total of [1, 2, 4, 7, 12]) {
+    for (let startIdx = 0; startIdx < total; startIdx++) {
+      for (const subOffset of [0, 780]) {
+        for (let targetIdx = 0; targetIdx < total; targetIdx++) {
+          const plan = planCodexTurnKeySteps({
+            turnIndex: targetIdx,
+            totalTurns: total,
+            prevCursor: null,
+            freshlyOpened: false,
+          });
+          assert.equal(plan.complete, true);
+          assert.equal(plan.reachedIdx, targetIdx);
+          const finalScroll = simulateCodexViewportSteps(total, startIdx, subOffset, plan.steps);
+          assert.equal(
+            finalScroll,
+            targetIdx * 1200,
+            `Unanchored jump failed for total=${total}, start=${startIdx}+${subOffset}, target=${targetIdx}`
+          );
+        }
+      }
+    }
+  }
+
+  // 校验新打开会话（默认停在末轮标题或末轮长回复底部）与增量游标（前进、后退、手动下滚后重点同一圆点吸回标题）
+  for (const total of [2, 6, 10]) {
+    for (const subOffset of [0, 920]) {
+      for (let targetIdx = 0; targetIdx < total; targetIdx++) {
+        const freshPlan = planCodexTurnKeySteps({
+          turnIndex: targetIdx,
+          totalTurns: total,
+          freshlyOpened: true,
+        });
+        assert.equal(
+          simulateCodexViewportSteps(total, total - 1, subOffset, freshPlan.steps),
+          targetIdx * 1200
+        );
+      }
+    }
+    for (let curIdx = 0; curIdx < total; curIdx++) {
+      for (let targetIdx = 0; targetIdx < total; targetIdx++) {
+        const subOffset = curIdx === targetIdx ? 640 : 0;
+        const incPlan = planCodexTurnKeySteps({
+          turnIndex: targetIdx,
+          totalTurns: total,
+          prevCursor: { idx: curIdx, totalTurns: total, at: 1000 },
+          nowMs: 5000,
+        });
+        assert.equal(
+          simulateCodexViewportSteps(total, curIdx, subOffset, incPlan.steps),
+          targetIdx * 1200,
+          `Incremental cursor jump failed for total=${total}, cur=${curIdx}, target=${targetIdx}`
+        );
+      }
+    }
+  }
+
+  // 校验 macOS JXA 与 Windows PowerShell 脚本均内置前台 PID 安全守卫并在每步末尾完整释放 Option/Alt 修饰键
+  const jxaScript = buildDarwinJxaStepScript(["up", "down"], 71151, 260);
+  assert.ok(jxaScript.includes("$.AXIsProcessTrusted()"));
+  assert.ok(jxaScript.includes("var targetPid = 71151;"));
+  assert.ok(jxaScript.includes("var codes = [126,125];"));
+  assert.ok(jxaScript.includes("$.CGEventSetFlags(optUp, 0);"));
+
+  const psScript = buildWin32PowerShellStepScript(["up", "down"], 4242, 260);
+  assert.ok(psScript.includes("$targetPid = [uint32]4242"));
+  assert.ok(psScript.includes("0x26,0x28"));
+  assert.ok(psScript.includes("keybd_event(0x12, 0, 0x0002, UIntPtr.Zero)"));
+
+  // 校验子进程驱动器对 OK / ERR_AX_PERMISSION / 半途 kill 取消的精确解析
+  const makeFakeSpawn = (stdoutText, holdOpen = false) => (_cmd, _args) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.killedWith = "";
+    child.kill = (sig) => {
+      child.killedWith = sig;
+      setImmediate(() => child.emit("close", 0));
+    };
+    if (!holdOpen) {
+      setImmediate(() => {
+        child.stdout.emit("data", Buffer.from(stdoutText));
+        child.emit("close", 0);
+      });
+    }
+    return child;
+  };
+
+  const okRun = await runCodexTurnStepSequence(["up", "up"], {
+    platform: "darwin",
+    hostPid: 71151,
+    spawnImpl: makeFakeSpawn("OK:2\n"),
+  });
+  assert.deepEqual(okRun, { ok: true, stepsExecuted: 2 });
+
+  const axDenied = await runCodexTurnStepSequence(["up"], {
+    platform: "darwin",
+    hostPid: 71151,
+    spawnImpl: makeFakeSpawn("ERR_AX_PERMISSION\n"),
+  });
+  assert.deepEqual(axDenied, { ok: false, reason: "accessibility_permission" });
+
+  let registeredKiller = null;
+  const pendingRun = runCodexTurnStepSequence(["up", "up", "up"], {
+    platform: "darwin",
+    hostPid: 71151,
+    registerKill: (fn) => {
+      registeredKiller = fn;
+    },
+    spawnImpl: makeFakeSpawn("", true),
+  });
+  assert.equal(typeof registeredKiller, "function");
+  registeredKiller();
+  const cancelledRun = await pendingRun;
+  assert.deepEqual(cancelledRun, { ok: false, reason: "cancelled" });
 });
 
 (async () => {
