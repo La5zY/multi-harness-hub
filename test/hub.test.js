@@ -7098,6 +7098,11 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
       false,
       "Legacy child stacking rule would override .proj-actions { position: absolute }"
     );
+    // v2.0.6: active rows must stay translucent (no opaque white/navy slabs, no backdrop-filter inside the webview)
+    const activeBlock = wvCss.slice(wvCss.indexOf(".session-item.active {"), wvCss.indexOf(".session-item.active::before {"));
+    assert.equal(/backdrop-filter\s*:/.test(activeBlock), false, "Active session rows must not use backdrop-filter");
+    assert.equal(/rgba\(255, 255, 255, 0\.(8|9)\d*\)/.test(activeBlock), false, "Active session rows must not paint an opaque white fill");
+    assert.equal(/rgba\(\d+, \d+, \d+, 0\.(5|6|7|8|9)\d*\)/.test(activeBlock), false, "Active session fills must stay translucent");
     for (const key of ["antigravity", "codex", "claude", "collab"]) {
       assert.ok(wvJs.includes(`${key}:`), `PIXEL_PRISM_PALETTES must include ${key} colorway`);
     }

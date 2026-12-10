@@ -383,9 +383,9 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
   border-color: rgba(148, 130, 236, 0.20);
   background: linear-gradient(
     90deg,
-    rgba(59, 130, 246, 0.08) 0%,
-    rgba(16, 185, 129, 0.06) 46%,
-    rgba(139, 92, 246, 0.09) 100%
+    rgba(59, 130, 246, 0.05) 0%,
+    rgba(255, 255, 255, 0.025) 50%,
+    rgba(139, 92, 246, 0.06) 100%
   );
 }
 body.vscode-light .project-header.is-collab-project,
@@ -406,87 +406,64 @@ body.vscode-high-contrast-light .project-header.is-collab-project {
   opacity: 0.82;
 }
 
-/* 当前聚焦会话所属的项目行：与右侧 Side Chat 同步高亮（单模型跟随蓝/绿/紫，多模型协同绽放彩色像素棱镜环） */
+/* 当前聚焦会话所属的项目行：只用极淡的模型色调与左侧细色条提示，保持毛玻璃通透（不铺白底、不压黑底、不叠加 backdrop-filter） */
 .project-header.active-project {
   overflow: hidden;
   isolation: isolate;
-  background: linear-gradient(90deg, rgba(59, 130, 246, 0.16) 0%, rgba(255, 255, 255, 0.04) 100%);
-  border-color: rgba(96, 165, 250, 0.28);
+  --proj-tint: 59, 130, 246;
+  --proj-bar: #60a5fa;
+  background: linear-gradient(90deg, rgba(var(--proj-tint), 0.10) 0%, rgba(255, 255, 255, 0.035) 100%);
+  border-color: rgba(var(--proj-tint), 0.26);
   box-shadow:
-    inset 2px 0 0 #60a5fa,
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 2px 10px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(16px) saturate(165%);
-  -webkit-backdrop-filter: blur(16px) saturate(165%);
+    inset 2px 0 0 var(--proj-bar),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .project-header.active-project[data-proj-accent="codex"] {
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(255, 255, 255, 0.04) 100%);
-  border-color: rgba(52, 211, 153, 0.28);
-  box-shadow:
-    inset 2px 0 0 #34d399,
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 2px 10px rgba(0, 0, 0, 0.18);
+  --proj-tint: 16, 185, 129;
+  --proj-bar: #34d399;
 }
 .project-header.active-project[data-proj-accent="claude"] {
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.18) 0%, rgba(255, 255, 255, 0.04) 100%);
-  border-color: rgba(167, 139, 250, 0.30);
-  box-shadow:
-    inset 2px 0 0 #a78bfa,
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 2px 10px rgba(0, 0, 0, 0.18);
+  --proj-tint: 139, 92, 246;
+  --proj-bar: #a78bfa;
 }
 .project-header.active-project.is-collab-project {
   border-color: transparent;
   background: linear-gradient(
     96deg,
-    rgba(30, 41, 68, 0.66) 0%,
-    rgba(20, 38, 42, 0.58) 48%,
-    rgba(36, 26, 58, 0.66) 100%
+    rgba(59, 130, 246, 0.08) 0%,
+    rgba(255, 255, 255, 0.04) 50%,
+    rgba(139, 92, 246, 0.09) 100%
   );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 3px 12px rgba(0, 0, 0, 0.22),
-    0 0 14px rgba(139, 92, 246, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 body.vscode-light .project-header.active-project,
 body.vscode-high-contrast-light .project-header.active-project {
-  background: linear-gradient(90deg, rgba(37, 99, 235, 0.11) 0%, rgba(255, 255, 255, 0.84) 100%);
-  border-color: rgba(37, 99, 235, 0.24);
-  box-shadow:
-    inset 2px 0 0 #2563eb,
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 3px 10px rgba(34, 52, 92, 0.06);
+  --proj-tint: 37, 99, 235;
+  --proj-bar: #2563eb;
+  background: linear-gradient(90deg, rgba(var(--proj-tint), 0.10) 0%, rgba(var(--proj-tint), 0.025) 100%);
+  border-color: rgba(var(--proj-tint), 0.22);
+  box-shadow: inset 2px 0 0 var(--proj-bar);
 }
 body.vscode-light .project-header.active-project[data-proj-accent="codex"],
 body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="codex"] {
-  background: linear-gradient(90deg, rgba(5, 150, 105, 0.11) 0%, rgba(255, 255, 255, 0.84) 100%);
-  border-color: rgba(5, 150, 105, 0.24);
-  box-shadow:
-    inset 2px 0 0 #059669,
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 3px 10px rgba(20, 68, 52, 0.06);
+  --proj-tint: 5, 150, 105;
+  --proj-bar: #059669;
 }
 body.vscode-light .project-header.active-project[data-proj-accent="claude"],
 body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="claude"] {
-  background: linear-gradient(90deg, rgba(124, 58, 237, 0.11) 0%, rgba(255, 255, 255, 0.84) 100%);
-  border-color: rgba(124, 58, 237, 0.25);
-  box-shadow:
-    inset 2px 0 0 #7c3aed,
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 3px 10px rgba(56, 32, 108, 0.06);
+  --proj-tint: 124, 58, 237;
+  --proj-bar: #7c3aed;
 }
 body.vscode-light .project-header.active-project.is-collab-project,
 body.vscode-high-contrast-light .project-header.active-project.is-collab-project {
   border-color: transparent;
   background: linear-gradient(
     96deg,
-    rgba(245, 249, 255, 0.90) 0%,
-    rgba(243, 253, 249, 0.86) 50%,
-    rgba(249, 245, 255, 0.90) 100%
+    rgba(37, 99, 235, 0.09) 0%,
+    rgba(5, 150, 105, 0.07) 50%,
+    rgba(124, 58, 237, 0.10) 100%
   );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 3px 12px rgba(38, 58, 104, 0.07);
+  box-shadow: none;
 }
 .project-header.is-collab-project::before {
   content: "";
@@ -572,14 +549,14 @@ body.vscode-high-contrast-light .project-header.active-project[data-proj-accent=
 .project-header.is-collab-project .proj-name {
   font-weight: 660;
   color: #f5f8ff;
-  text-shadow: 0 1px 6px rgba(8, 11, 20, 0.72);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
 }
 body.vscode-light .project-header.active-project .proj-name,
 body.vscode-light .project-header.is-collab-project .proj-name,
 body.vscode-high-contrast-light .project-header.active-project .proj-name,
 body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
   color: #162033;
-  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.85);
+  text-shadow: none;
 }
 .project-header.active-project .proj-count {
   background: rgba(96, 165, 250, 0.16);
@@ -892,64 +869,31 @@ body.vscode-high-contrast-light .project-group.is-active-project > .project-body
 .session-item:hover { background: var(--hub-hover); }
 .session-item:focus-visible { border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.65)); }
 
-/* 激活会话：细碎凸起像素棱镜流动设计（Antigravity 蓝 · ChatGPT/Codex 绿 · Claude 紫） */
+/* 激活会话：通透的模型色调玻璃底 + 细碎凸起像素棱镜流动（Antigravity 蓝 · ChatGPT/Codex 绿 · Claude 紫）；不铺白底/黑底，也不叠加会在 Webview 里发黑的 backdrop-filter */
 .session-item.active {
   overflow: hidden;
   isolation: isolate;
-  background: linear-gradient(135deg, rgba(24, 28, 44, 0.72), rgba(16, 19, 30, 0.56));
+  --sess-tint: 139, 92, 246;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.055) 0%, rgba(var(--sess-tint), 0.07) 100%);
   border-color: transparent;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 4px 14px rgba(0, 0, 0, 0.24),
-    0 0 16px rgba(139, 92, 246, 0.14);
-  backdrop-filter: blur(18px) saturate(175%);
-  -webkit-backdrop-filter: blur(18px) saturate(175%);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 14px rgba(var(--sess-tint), 0.10);
 }
-.session-item.active[data-harness="antigravity"] {
-  background: linear-gradient(135deg, rgba(18, 30, 56, 0.72), rgba(14, 22, 38, 0.56));
-  box-shadow:
-    inset 0 1px 0 rgba(191, 219, 254, 0.14),
-    0 4px 14px rgba(0, 0, 0, 0.24),
-    0 0 16px rgba(59, 130, 246, 0.16);
-}
-.session-item.active[data-harness="codex"] {
-  background: linear-gradient(135deg, rgba(14, 38, 34, 0.72), rgba(12, 26, 24, 0.56));
-  box-shadow:
-    inset 0 1px 0 rgba(167, 243, 208, 0.14),
-    0 4px 14px rgba(0, 0, 0, 0.24),
-    0 0 16px rgba(16, 185, 129, 0.15);
-}
-.session-item.active[data-harness="claude"] {
-  background: linear-gradient(135deg, rgba(32, 22, 54, 0.74), rgba(20, 15, 36, 0.58));
-  box-shadow:
-    inset 0 1px 0 rgba(221, 214, 254, 0.15),
-    0 4px 14px rgba(0, 0, 0, 0.24),
-    0 0 18px rgba(139, 92, 246, 0.18);
-}
+.session-item.active[data-harness="antigravity"] { --sess-tint: 59, 130, 246; }
+.session-item.active[data-harness="codex"] { --sess-tint: 16, 185, 129; }
+.session-item.active[data-harness="claude"] { --sess-tint: 139, 92, 246; }
 
 body.vscode-light .session-item.active,
 body.vscode-high-contrast-light .session-item.active {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.90), rgba(246, 244, 255, 0.82));
-  border-color: transparent;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 4px 14px rgba(38, 58, 104, 0.07),
-    0 0 14px rgba(124, 58, 237, 0.08);
+  --sess-tint: 124, 58, 237;
+  background: linear-gradient(135deg, rgba(var(--sess-tint), 0.10) 0%, rgba(var(--sess-tint), 0.035) 100%);
+  box-shadow: 0 0 12px rgba(var(--sess-tint), 0.08);
 }
 body.vscode-light .session-item.active[data-harness="antigravity"],
-body.vscode-high-contrast-light .session-item.active[data-harness="antigravity"] {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(240, 247, 255, 0.84));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 4px 14px rgba(37, 99, 235, 0.08);
-}
+body.vscode-high-contrast-light .session-item.active[data-harness="antigravity"] { --sess-tint: 37, 99, 235; }
 body.vscode-light .session-item.active[data-harness="codex"],
-body.vscode-high-contrast-light .session-item.active[data-harness="codex"] {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(239, 253, 247, 0.84));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 4px 14px rgba(5, 150, 105, 0.08);
-}
+body.vscode-high-contrast-light .session-item.active[data-harness="codex"] { --sess-tint: 5, 150, 105; }
 
 /* 外圈 1px 高密度像素化细碎光环：18 段微晶像素棱边沿卡片边缘持续流转（按模型自动切换紫/蓝/绿） */
 .session-item.active::before {
@@ -1084,13 +1028,13 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
     transparent 60%
   );
 }
+/* 浅色主题的扫光只用极淡的模型色调，不再出现一道白色亮带 */
 body.vscode-light .session-ultra-fx::after,
 body.vscode-high-contrast-light .session-ultra-fx::after {
   background: linear-gradient(
     105deg,
     transparent 40%,
-    rgba(255, 255, 255, 0.65) 49%,
-    rgba(124, 58, 237, 0.06) 52%,
+    rgba(var(--sess-tint, 124, 58, 237), 0.07) 50%,
     transparent 60%
   );
 }
@@ -1230,12 +1174,12 @@ body.vscode-high-contrast-light .session-ultra-fx::after {
 .session-item.active .session-title {
   font-weight: 600;
   color: #f6f9ff;
-  text-shadow: 0 1px 6px rgba(8, 11, 20, 0.76);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
 }
 body.vscode-light .session-item.active .session-title,
 body.vscode-high-contrast-light .session-item.active .session-title {
   color: #162033;
-  text-shadow: 0 1px 4px rgba(255, 255, 255, 0.88);
+  text-shadow: none;
 }
 
 .rename-input {

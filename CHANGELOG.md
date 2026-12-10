@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.6] - 2026-12-10
+
+### Fixed
+- **No More White Slabs or Black Bars on Active Rows**: Active sessions and focused projects previously painted a near-opaque white fill (Light) or near-opaque navy fill (Dark) plus a `backdrop-filter` that can composite dark inside VS Code webviews, breaking the Liquid Glass translucency. They now use a faint model-tinted glass wash with a thin accent edge, so the frosted sidebar shows through in both themes.
+- **Cleaner Pixel Relief Colors**: Light-theme highlight bevels use pale model tints instead of pure white, the white sheen band is now a faint color sweep, dark-theme pixels use brighter luminous tones with softer relief shadows, and heavy text halos were removed.
+
 ## [2.0.5] - 2026-12-10
 
 ### Fixed

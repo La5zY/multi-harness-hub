@@ -103,35 +103,35 @@
     dark: {
       antigravity: {
         facets: [
-          [29, 78, 216],
           [59, 130, 246],
           [96, 165, 250],
           [147, 197, 253],
+          [191, 219, 254],
         ],
         specular: [224, 242, 254],
-        shadow: "rgba(3, 8, 22, 0.48)",
+        shadow: "rgba(3, 8, 22, 0.12)",
         alphaScale: 0.78,
       },
       codex: {
         facets: [
-          [4, 120, 87],
           [16, 185, 129],
           [52, 211, 153],
           [110, 231, 183],
+          [167, 243, 208],
         ],
         specular: [209, 250, 229],
-        shadow: "rgba(2, 16, 12, 0.48)",
+        shadow: "rgba(2, 16, 12, 0.12)",
         alphaScale: 0.76,
       },
       claude: {
         facets: [
-          [109, 40, 217],
           [139, 92, 246],
           [167, 139, 250],
           [196, 181, 253],
+          [221, 214, 254],
         ],
         specular: [243, 232, 255],
-        shadow: "rgba(10, 5, 26, 0.50)",
+        shadow: "rgba(10, 5, 26, 0.13)",
         alphaScale: 0.80,
       },
       collab: {
@@ -144,7 +144,7 @@
           [96, 165, 250],
         ],
         specular: [255, 250, 245],
-        shadow: "rgba(6, 8, 20, 0.48)",
+        shadow: "rgba(6, 8, 20, 0.12)",
         alphaScale: 0.78,
       },
     },
@@ -156,7 +156,7 @@
           [96, 165, 250],
           [147, 197, 253],
         ],
-        specular: [255, 255, 255],
+        specular: [191, 219, 254],
         shadow: "rgba(28, 54, 118, 0.19)",
         alphaScale: 0.46,
       },
@@ -167,7 +167,7 @@
           [52, 211, 153],
           [110, 231, 183],
         ],
-        specular: [255, 255, 255],
+        specular: [167, 243, 208],
         shadow: "rgba(14, 82, 60, 0.19)",
         alphaScale: 0.45,
       },
@@ -178,7 +178,7 @@
           [167, 139, 250],
           [196, 181, 253],
         ],
-        specular: [255, 255, 255],
+        specular: [221, 214, 254],
         shadow: "rgba(68, 32, 136, 0.20)",
         alphaScale: 0.48,
       },
@@ -191,7 +191,7 @@
           [217, 119, 6],
           [59, 130, 246],
         ],
-        specular: [255, 255, 255],
+        specular: [224, 231, 255],
         shadow: "rgba(42, 52, 92, 0.19)",
         alphaScale: 0.46,
       },
@@ -316,7 +316,7 @@
     const band = isProject
       ? { l: 4, r: 4, t: 5, b: 5 }
       : { l: 5, r: 7, t: 6, b: 6 };
-    const interiorFloor = isProject ? 0.3 : 0.34;
+    const interiorFloor = isProject ? 0.27 : 0.3;
 
     let i = 0;
     for (let gy = 0; gy < rows; gy++) {
