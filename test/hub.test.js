@@ -3342,7 +3342,9 @@ test("Agent-Native Tool Convergence: zero Studio Webview bloat, hub_ask_peer_age
     const bucketOuter = resolveProjectBucketDir(outerGitRepo, "ai-env", tmp);
     assert.notEqual(bucketSub.dir, bucketOuter.dir, "Independent sub-project must not collapse into outer .git memory bucket");
     const aliasKeys = buildProjectAliasKeys({ projectPath: subProject }, tmp);
-    assert.ok(aliasKeys.some((k) => k.endsWith(normalizePath(subProject).toLowerCase())));
+    const aliasPath = normalizePath(subProject);
+    const expectedPath = ["darwin", "win32"].includes(process.platform) ? aliasPath.toLowerCase() : aliasPath;
+    assert.ok(aliasKeys.includes(`path:${expectedPath}`));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
