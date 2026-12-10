@@ -11,8 +11,8 @@ function sessionKey(session) {
 }
 
 class SessionGroupController {
-  constructor({ vscode, registry, getConfig, continueTarget, refresh, baseHome, showHistory = showMergedSessionHistory }) {
-    Object.assign(this, { vscode, registry, getConfig, continueTarget, refresh, baseHome, showHistory });
+  constructor({ vscode, registry, getConfig, continueTarget, selectTarget, refresh, baseHome, showHistory = showMergedSessionHistory }) {
+    Object.assign(this, { vscode, registry, getConfig, continueTarget, selectTarget, refresh, baseHome, showHistory });
     this.panels = new Map();
     this.groupFile = resolveSessionGroupsPath(baseHome);
     this.onGroupFileChanged = () => {
@@ -89,7 +89,7 @@ class SessionGroupController {
     }
     this._closeChangedPanels(mergeSessionGroups(targetKey, sourceKeys, this.baseHome, { requireTargetRoot: true }));
     this.refresh();
-    await this.open(targetKey);
+    await this.open(targetKey, { userGesture: false });
   }
 
   async _chooseGroup(targetKey, title) {
@@ -106,9 +106,10 @@ class SessionGroupController {
     return selected?.group;
   }
 
-  async open(targetKey) {
+  async open(targetKey, { userGesture = true } = {}) {
     const group = await this._chooseGroup(targetKey, "View Merged History");
     if (!group) return;
+    if (userGesture) this.selectTarget?.(group.targetKey);
     const existing = this.panels.get(group.targetKey);
     const membership = JSON.stringify(group.sourceKeys);
     if (existing?.membership === membership) {

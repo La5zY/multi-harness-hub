@@ -579,6 +579,7 @@ async function showOmniSearchPalette({
         await bridge.openCodeFile(picked.fsPath);
       } else if (picked.entryType === "project") {
         const p = picked.project;
+        viewProvider?.selectHubRow?.("", p.id, p.path || "");
         if (p.canOpenFolder && p.path) {
           await bridge.openProjectFolder(p.path);
         }

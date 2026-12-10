@@ -7323,7 +7323,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.ok(wvJs.includes("header.dataset.collab = collabMembers.join"), "Project header must expose participants via data-collab");
     assert.ok(wvCss.includes('[data-collab="codex+claude"]') && wvCss.includes('[data-collab="antigravity+claude"]'), "CSS color slots must cover every 2-way combination");
     assert.ok(wvCss.includes('[data-collab-count="3"]::before'), "3-way collab rim must cycle three colors");
-    const collabRim = wvCss.slice(wvCss.indexOf(".project-header.is-collab-project::before {"), wvCss.indexOf(".project-header.active-project.is-collab-project::before"));
+    const collabRim = wvCss.slice(wvCss.indexOf(".project-header.active-project.is-collab-project::before {"), wvCss.indexOf(".project-header.active-project .chevron,"));
     assert.equal(/236, 72, 153|245, 158, 11|219, 39, 119|217, 119, 6/.test(collabRim), false, "Collab rim must not include colors of non-participating models");
     {
       const palBlock = wvJs.slice(wvJs.indexOf("const PIXEL_PRISM_PALETTES = {"), wvJs.indexOf("function buildCollabPalette"));
@@ -7359,7 +7359,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     );
     assert.ok(
       wvCss.includes(".session-item.active .mini-act") &&
-        wvCss.includes(".project-header.is-collab-project .mini-act"),
+        wvCss.includes(".project-header.active-project.is-collab-project .mini-act"),
       "Hover action buttons (+ / ...) on active prism rows must render high-contrast white glyphs"
     );
     assert.equal(wvCss.includes("hub-ultra-sheen"), false, "Sheen sweep must stay disabled to prevent milky haze");
@@ -7381,7 +7381,8 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.ok(wvCss.includes("@property --hub-ultra-angle"), "webview.css must register @property --hub-ultra-angle");
     assert.ok(wvCss.includes('.session-item.active[data-harness="antigravity"]::before'), "Antigravity blue pixel-prism rim rule required");
     assert.ok(wvCss.includes('.session-item.active[data-harness="codex"]::before'), "Codex green pixel-prism rim rule required");
-    assert.ok(wvCss.includes(".project-header.is-collab-project::before"), "Collaborative project polychromatic pixel-prism rim rule required");
+    assert.ok(wvCss.includes(".project-header.active-project.is-collab-project::before"), "The selected collaborative project must retain its polychromatic rim");
+    assert.ok(!wvCss.includes(".project-header.is-collab-project::before"), "Unselected collaborative projects must not draw a selection rim");
     assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "webview.css must respect prefers-reduced-motion");
 
     const readmeTxt = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");

@@ -106,6 +106,7 @@
     enabledHarnesses: CATALOG.map((c) => c.id),
     activeHarness: "antigravity",
     activeSessionKey: "",
+    selectedProjectId: "",
     activeFilePath: "",
     editingSessionKey: "",
     editingProjectId: "",
@@ -904,10 +905,6 @@
       if (typeof saved.activeHarness === "string" && saved.activeHarness) {
         state.activeHarness = saved.activeHarness;
       }
-      if (typeof saved.activeSessionKey === "string") {
-        state.activeSessionKey = saved.activeSessionKey;
-        lastAutoScrolledSessionKey = saved.activeSessionKey;
-      }
       if (typeof saved.activeFilePath === "string") {
         state.activeFilePath = saved.activeFilePath;
       }
@@ -935,7 +932,6 @@
       vscode.setState({
         filterHarness: state.filterHarness,
         activeHarness: state.activeHarness,
-        activeSessionKey: state.activeSessionKey,
         activeFilePath: state.activeFilePath,
         expandedProjects: Array.from(state.expandedProjects),
         userExpandedProjects: Array.from(state.userExpandedProjects),
@@ -1435,6 +1431,7 @@
     closeCtxMenu();
     state.activeHarness = target;
     state.activeSessionKey = "";
+    state.selectedProjectId = "";
     pendingSessionClick = ++sessionClickSequence;
     renderAll();
     vscode.postMessage({
@@ -3599,10 +3596,6 @@
           state._lastTitleClickKey = `s:${key}`;
           state._lastTitleClickAt = Date.now();
         }
-        if (s.mergedSourceKeys?.length) {
-          vscode.postMessage({ type: "viewMergedHistory", harness: s.harness, sessionId: s.id });
-          return;
-        }
         if (s.activityState === "unread") {
           s.activityState = "";
           if (state.activityCounts && state.activityCounts.unread > 0) {
@@ -3611,6 +3604,7 @@
           }
         }
         state.activeSessionKey = key;
+        state.selectedProjectId = "";
         lastAutoScrolledSessionKey = key;
         pendingSessionClick = ++sessionClickSequence;
         state.activeHarness = s.harness;
@@ -3620,7 +3614,7 @@
         renderFilterChips();
         renderAll();
         vscode.postMessage({
-          type: "openSession",
+          type: s.mergedSourceKeys?.length ? "viewMergedHistory" : "openSession",
           clickSequence: pendingSessionClick,
           harness: s.harness,
           sessionId: s.id,
@@ -3768,7 +3762,7 @@
     if (isInitial) {
       for (const p of state.projects) {
         if (p.isVirtual || !Array.isArray(p.sessions) || p.sessions.length === 0) continue;
-        if (p.id === nextProjId || projectHasLiveActivity(p)) {
+        if (p.id === nextProjId) {
           state.expandedProjects.add(p.id);
         }
       }
@@ -3843,7 +3837,7 @@
   // 全量渲染左侧 Agent Sessions 面板（上方独立 PROJECTS 区 + 下方独立 CONVERSATIONS 区）
   function renderAll() {
     updateChipCountsOnly();
-    const activeProjectId = findOwningProjectId(state.activeSessionKey);
+    const activeProjectId = state.selectedProjectId;
     const frag = document.createDocumentFragment();
 
     // PROJECTS 区在任意工作空间下均全局互通：随时可访问其他模型工作空间创建的全部 Project 及其内部所有跨模型对话与任务
@@ -3940,13 +3934,12 @@
         } else if (projHarnesses[0]) {
           header.dataset.projAccent = projHarnesses[0];
         }
-        if (isCollabProj && !isEditingProj) {
+        if (isActiveProj && isCollabProj && !isEditingProj) {
           header.appendChild(
             createPixelPrismOverlay(
               "collab:" + collabMembers.join("+"),
               "project",
-              "p:" + proj.id,
-              !isActiveProj
+              "p:" + proj.id
             )
           );
         }
@@ -4260,6 +4253,10 @@
               state._lastTitleClickKey = `p:${proj.id}`;
               state._lastTitleClickAt = Date.now();
             }
+            state.selectedProjectId = proj.id;
+            state.activeSessionKey = "";
+            pendingSessionClick = ++sessionClickSequence;
+            vscode.postMessage({ type: "selectProjectRow", projectId: proj.id, projectPath: proj.path || "", clickSequence: pendingSessionClick });
             if (state.expandedProjects.has(proj.id)) {
               state.expandedProjects.delete(proj.id);
               state.userExpandedProjects.delete(proj.id);
@@ -4528,6 +4525,9 @@
         state.enabledHarnesses = msg.enabledHarnesses;
       }
       const manualClickLocked = !acceptsFocusMessage(msg.clickSequence);
+      if (!manualClickLocked && msg.manualSelection) {
+        state.selectedProjectId = msg.manualSelection.projectId || "";
+      }
       if (msg.activeHarness && !manualClickLocked) state.activeHarness = msg.activeHarness;
       if (typeof msg.revealLabel === "string" && msg.revealLabel) {
         state.revealLabel = msg.revealLabel;
@@ -4538,29 +4538,16 @@
       let activeSessionChangedFromBackend = false;
       let activeSessionClearedFromBackend = false;
       const prevSessionKey = state.activeSessionKey;
-      if (typeof msg.activeSessionKey === "string") {
-        if (
-          !manualClickLocked &&
-          msg.activeSessionKey !== state.activeSessionKey
-        ) {
-          state.activeSessionKey = msg.activeSessionKey;
-          if (msg.activeSessionKey) {
-            activeSessionChangedFromBackend = true;
-          } else {
-            activeSessionClearedFromBackend = true;
-          }
-        }
+      const selectedKey = msg.manualSelection?.sessionKey;
+      if (!manualClickLocked && typeof selectedKey === "string" && selectedKey !== prevSessionKey) {
+        state.activeSessionKey = selectedKey;
+        activeSessionChangedFromBackend = Boolean(selectedKey);
+        activeSessionClearedFromBackend = !selectedKey;
       }
 
       const wasRestoredReload = Boolean(msg.initialLoad && restoredFromVscodeState);
       if (wasRestoredReload) {
         restoredFromVscodeState = false;
-        if (
-          state.activeSessionKey &&
-          !state.sessions.some((s) => s.harness + ":" + s.id === state.activeSessionKey)
-        ) {
-          state.activeSessionKey = msg.activeSessionKey || "";
-        }
         for (const dirPath of state.expandedDirs) {
           requestDirEntries(dirPath, false);
         }
@@ -4618,13 +4605,14 @@
           scrollActiveProjectAndSessionIntoView({ force: false });
         }
       }
-    } else if (msg.type === "selectSession" && msg.harness && msg.sessionId) {
+    } else if (msg.type === "selectSession" && msg.userSelected === true && msg.harness && msg.sessionId) {
       const prevSessionKey = state.activeSessionKey;
       const nativeKey = msg.harness + ":" + msg.sessionId;
       const group = state.sessions.find(s => s.mergedSourceKeys?.includes(nativeKey));
       const nextKey = group ? group.harness + ":" + group.id : nativeKey;
       const forceScroll = Boolean(msg.forceScroll);
       if (!acceptsFocusMessage(msg.clickSequence)) return;
+      state.selectedProjectId = "";
       if (nextKey === prevSessionKey && !forceScroll) {
         return;
       }

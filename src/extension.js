@@ -329,7 +329,8 @@ function activate(context) {
     codeReviewStore,
     seenStore,
     sideChatHud,
-    context.workspaceState
+    context.workspaceState,
+    context.logUri?.fsPath?.match(/[\\/]logs[\\/]([^\\/]+[\\/]window\d+)(?:[\\/]|$)/i)?.[1] || vscode.env.sessionId
   );
   viewProvider.setStoragePaths({
     storageDbPath,
@@ -516,9 +517,9 @@ function activate(context) {
 
   viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
     bridge.invalidateTurnCursor(harness);
-    welcomePanel.onExternalSessionSelected(harness, sessionId);
     refreshTurnRails(false);
   });
+  viewProvider.setOnHubSelectionChanged(() => welcomePanel.pushNexusState(true));
   viewProvider.setOnDataMutated(() => {
     welcomePanel.pushNexusState(true);
     refreshTurnRails(true);
@@ -570,6 +571,7 @@ function activate(context) {
 
   const sessionGroups = new SessionGroupController({
     vscode, registry, getConfig: readHubConfig,
+    selectTarget: key => viewProvider.selectHubRow(key),
     refresh: () => refreshAllViews(true),
     continueTarget: async session => {
       viewProvider.notifySessionSelectedFromSearch(session.harness, session.id);
@@ -1381,7 +1383,7 @@ function activate(context) {
     vscode.commands.registerCommand("harnessHub.switchClaude", () => launchHarness("claude")),
     vscode.commands.registerCommand("harnessHub.mergeSessionHistories", key => sessionGroups.merge(key)),
     vscode.commands.registerCommand("harnessHub.mergeCodexSessions", id => sessionGroups.merge(id ? "codex:" + id : undefined)),
-    vscode.commands.registerCommand("harnessHub.viewMergedHistory", id => sessionGroups.open(id)),
+    vscode.commands.registerCommand("harnessHub.viewMergedHistory", (id, options) => sessionGroups.open(id, options)),
     vscode.commands.registerCommand("harnessHub.dissolveHistoryGroup", id => sessionGroups.ungroup(id)),
     vscode.commands.registerCommand("harnessHub.refreshSessions", () => {
       invalidateGitCache();

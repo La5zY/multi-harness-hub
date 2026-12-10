@@ -49,13 +49,19 @@ async function run() {
     };
   `);
   const done = path.join(temp, "verified");
-  const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"),
+  // 仅把原生对话数据隔离到扩展宿主；macOS 桌面进程不使用虚构的登录用户目录。
+  const extensionEnv = { HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"),
     CLAUDE_CONFIG_DIR: path.join(home, ".claude"), XDG_CONFIG_HOME: path.join(home, ".config"),
     XDG_DATA_HOME: path.join(home, ".local", "share"), HUB_FIXTURE_HOME: home, HUB_FIXTURE_DONE: done };
+  const env = process.platform === "darwin"
+    ? { ...process.env }
+    : { ...process.env, ...extensionEnv };
   delete env.ELECTRON_RUN_AS_NODE;
   const host = spawn(process.env.VSCODE_EXECUTABLE, [
     ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--remote-debugging-port=0", "--disable-gpu",
     "--skip-welcome", "--disable-workspace-trust", "--disable-extensions", "--locale=en",
+    "--use-inmemory-secretstorage", "--extensionEnvironment=" + JSON.stringify(extensionEnv),
+    ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
     "--user-data-dir=" + profile, "--extensions-dir=" + path.join(temp, "extensions"),
     "--extensionDevelopmentPath=" + path.resolve(__dirname, ".."), "--extensionTestsPath=" + testRunner, workspace,
   ], { env, stdio: ["ignore", "pipe", "pipe"] });

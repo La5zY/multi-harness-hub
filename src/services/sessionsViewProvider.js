@@ -57,7 +57,8 @@ class SessionsViewProvider {
     codeReviewStore = null,
     seenStore = null,
     sideChatHud = null,
-    focusStore = null
+    focusStore = null,
+    windowKey = "window"
   ) {
     this._extensionUri = extensionUri;
     this._registry = registry;
@@ -69,6 +70,8 @@ class SessionsViewProvider {
     this._view = null;
     this._activeHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
     this._focusStore = focusStore;
+    this._selectionStorageKey = "hubSelection." + windowKey;
+    this._manualSelection = focusStore?.get(this._selectionStorageKey) || { sessionKey: "", projectId: "", projectPath: "" };
     this._focusByHarness = new Map();
     this._currentOpenSessionKey = this.getOpenSessionState(this._activeHarness).openSessionKey;
     this._launchInFlightCount = 0;
@@ -279,8 +282,7 @@ class SessionsViewProvider {
     }
   }
 
-  // 右侧 Side Chat -> 左侧项目与会话树双向高亮同步：当用户在右侧直接切换对话或切换面板时，左侧对应 Project 与会话即时切换高亮，中央看板同步跟随
-  // Bidirectional Right Side Chat -> Left Sidebar Project & Session highlight sync without ping-pong against manual left clicks
+  // 原生面板探测仅驱动 HUD 和 Turn Rail。Hub 高亮由显式点击单独持久化。
   _syncActiveSessionFromSideChat(data, observation) {
     const activeH = this._activeHarness || "antigravity";
     const validIds = new Set(
@@ -315,12 +317,7 @@ class SessionsViewProvider {
     }
     this._currentOpenSessionKey = key;
     if (previous === key) return false;
-    const id = key.slice(activeH.length + 1);
-    if (id) {
-      if (this._seenStore) Promise.resolve(this._seenStore.markSeen(key, Date.now())).catch(() => {});
-      this._view?.webview.postMessage({ type: "selectSession", clickSequence: this._clickSequence || 0, harness: activeH, sessionId: id, fromSideChat: true });
-    }
-    this._onSessionFocusChanged?.(activeH, id);
+    this._onSessionFocusChanged?.(activeH, key.slice(activeH.length + 1));
     return true;
   }
 
@@ -333,13 +330,31 @@ class SessionsViewProvider {
     if (!this._view?.visible && this._probeSideChatFocusFast()) this.pushState(false, false);
   }
 
+  getManualSelection() {
+    return this._manualSelection;
+  }
+
+  selectHubRow(sessionKey = "", projectId = "", projectPath = "") {
+    const current = this._manualSelection;
+    if (current.sessionKey === sessionKey && current.projectId === projectId && current.projectPath === projectPath) return;
+    this._manualSelection = { sessionKey, projectId, projectPath };
+    if (this._focusStore) Promise.resolve(this._focusStore.update(this._selectionStorageKey, this._manualSelection)).catch(() => {});
+    this._onHubSelectionChanged?.();
+    this.scheduleRefresh(0);
+  }
+
+  setOnHubSelectionChanged(callback) {
+    this._onHubSelectionChanged = callback;
+  }
+
   async openGroupedHistory(harness, id, onGrouped) {
     const key = harness + ":" + id;
     const group = readGroupsForNavigation(this._registry._baseHome)
       .find(g => g.targetKey === key || g.sourceKeys.includes(key));
     if (!group) return false;
+    this.selectHubRow(group.targetKey);
     onGrouped?.();
-    await vscode.commands.executeCommand("harnessHub.viewMergedHistory", group.targetKey);
+    await vscode.commands.executeCommand("harnessHub.viewMergedHistory", group.targetKey, { userGesture: false });
     return true;
   }
 
@@ -839,6 +854,9 @@ class SessionsViewProvider {
       case "openInTerminal": {
         const targetHarness = msg.harness || "antigravity";
         const isExternalLaunch = msg.type === "openInTerminal";
+        if (msg.clickSequence) this._clickSequence = msg.clickSequence;
+        if (msg.type === "openSession" && msg.sessionId) this.selectHubRow(targetHarness + ":" + msg.sessionId);
+        if (msg.type === "newSession") this.selectHubRow();
         if (msg.type === "openSession" && await this.openGroupedHistory(targetHarness, msg.sessionId, () => {
           this._clickSequence = msg.clickSequence || 0;
           this.pushState(false, true);
@@ -862,7 +880,6 @@ class SessionsViewProvider {
           }
         }
         const now = Date.now();
-        if (msg.clickSequence) this._clickSequence = msg.clickSequence || 0;
         if (!isExternalLaunch) {
           this._activeHarness = targetHarness;
           this._lastSwitchAt = now;
@@ -950,6 +967,12 @@ class SessionsViewProvider {
         }
         break;
       }
+
+      case "selectProjectRow":
+        this._clickSequence = msg.clickSequence || this._clickSequence;
+        this.selectHubRow("", msg.projectId || "", msg.projectPath || "");
+        this.pushState(false, true);
+        break;
 
       case "openProjectFolder":
         await this._bridge.openProjectFolder(msg.path);
@@ -1497,7 +1520,13 @@ class SessionsViewProvider {
       case "viewMergedHistory":
       case "dissolveHistoryGroup":
         if (typeof msg.harness === "string" && typeof msg.sessionId === "string" && msg.sessionId) {
-          await vscode.commands.executeCommand("harnessHub." + msg.type, msg.harness + ":" + msg.sessionId);
+          if (msg.type === "viewMergedHistory") {
+            this._clickSequence = msg.clickSequence || this._clickSequence;
+            this.selectHubRow(msg.harness + ":" + msg.sessionId);
+            this.pushState(false, true);
+          }
+          await vscode.commands.executeCommand("harnessHub." + msg.type, msg.harness + ":" + msg.sessionId,
+            msg.type === "viewMergedHistory" ? { userGesture: false } : undefined);
         }
         break;
 
@@ -1612,6 +1641,7 @@ class SessionsViewProvider {
   _clearRemovedSessionRefs(harness, sessionId) {
     if (!harness || !sessionId) return;
     const removedKey = `${harness}:${sessionId}`;
+    if (this._manualSelection.sessionKey === removedKey) this.selectHubRow();
     if (this._currentOpenSessionKey === removedKey) {
       this._currentOpenSessionKey = "";
     }
@@ -1949,9 +1979,8 @@ class SessionsViewProvider {
     };
   }
 
-  // 与右侧悬浮目录条同步当前焦点会话高亮（不抢夺焦点、不重复拉起面板，也不在用户主动滚动列表时强制拉拽滚动条）
-  // Synchronize left-tree highlight when Right Side Chat Turn Rail locks onto a live session
-  syncHighlightSession(harness, sessionId, { notifyFocusChanged = false, shouldScroll = false } = {}) {
+  // 保留旧调用方的原生会话切换入口。
+  syncHighlightSession(harness, sessionId, { notifyFocusChanged = false } = {}) {
     if (!harness || !sessionId) return;
     const sKey = `${harness}:${sessionId}`;
     if (this._isSessionLaunchLocked()) {
@@ -1965,14 +1994,6 @@ class SessionsViewProvider {
     if (this._currentOpenSessionKey === sKey) return;
     this._currentOpenSessionKey = sKey;
     this._rememberFocus(harness, sKey, Date.now());
-    this._view?.webview.postMessage({
-      type: "selectSession",
-      clickSequence: this._clickSequence || 0,
-      harness,
-      sessionId,
-      fromSideChat: true,
-      shouldScroll,
-    });
     if (notifyFocusChanged && this._onSessionFocusChanged) {
       this._onSessionFocusChanged(harness, sessionId);
     }
@@ -1998,9 +2019,10 @@ class SessionsViewProvider {
   }
 
   // 当通过全局搜索（`⌥⌘P`）、中央看板或精读流打开某条会话时，同步左栏选中高亮与已读状态
-  notifySessionSelectedFromSearch(harness, sessionId) {
+  notifySessionSelectedFromSearch(harness, sessionId, { selectRow = true } = {}) {
     if (!harness || !sessionId) return;
     const now = Date.now();
+    if (selectRow) this.selectHubRow(harness + ":" + sessionId);
     this._activeHarness = harness;
     this._lastSwitchAt = now;
     const sKey = `${harness}:${sessionId}`;
@@ -2011,8 +2033,9 @@ class SessionsViewProvider {
     if (this._seenStore) {
       Promise.resolve(this._seenStore.markSeen(sKey, Date.now())).catch(() => {});
     }
-    this._view?.webview.postMessage({
+    if (selectRow) this._view?.webview.postMessage({
       type: "selectSession",
+      userSelected: true,
       clickSequence: this._clickSequence || 0,
       harness,
       sessionId,
@@ -2127,7 +2150,7 @@ class SessionsViewProvider {
         vscode.window.showWarningMessage("Hub could not load merged histories: " + error.message);
       }
     }
-    const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._currentOpenSessionKey);
+    const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._manualSelection.sessionKey);
     this._hasLiveRunning = Boolean(
       (data.activityCounts?.running || 0) + (data.activityCounts?.needsYou || 0) > 0
     );
@@ -2148,6 +2171,7 @@ class SessionsViewProvider {
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
       activeSessionKey,
+      manualSelection: { ...this._manualSelection, sessionKey: activeSessionKey },
       clickSequence: this._clickSequence || 0,
       capabilities,
       hasGitLens,
@@ -2170,6 +2194,7 @@ class SessionsViewProvider {
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
       activeSessionKey,
+      manualSelection: { ...this._manualSelection, sessionKey: activeSessionKey },
       clickSequence: this._clickSequence || 0,
       revealLabel,
       capabilities,

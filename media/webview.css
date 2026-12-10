@@ -369,9 +369,9 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
   z-index: 1;
 }
 .project-header:hover { background: var(--hub-hover); }
-.project-header.is-collab-project:hover,
-body.vscode-light .project-header.is-collab-project:hover,
-body.vscode-high-contrast-light .project-header.is-collab-project:hover {
+.project-header.active-project.is-collab-project:hover,
+body.vscode-light .project-header.active-project.is-collab-project:hover,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project:hover {
   background: transparent;
 }
 .project-header:focus-visible {
@@ -463,7 +463,7 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   box-shadow: none;
 }
 /* 协同项目外圈 1px 从右向左渐变流光细边：右侧深饱和参与模型色 → 向左渐变浅化（彻底取消扇形放射线伪影） */
-.project-header.is-collab-project::before {
+.project-header.active-project.is-collab-project::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -471,7 +471,7 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  opacity: 0.86;
+  opacity: 0.98;
   background: linear-gradient(
     270deg,
     rgba(var(--c1), var(--rim-a)) 0%,
@@ -486,7 +486,7 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   mask-composite: exclude;
   animation: hub-ultra-orbit 4.6s linear infinite;
 }
-.project-header.is-collab-project[data-collab-count="3"]::before {
+.project-header.active-project.is-collab-project[data-collab-count="3"]::before {
   background: linear-gradient(
     270deg,
     rgba(var(--c1), var(--rim-a)) 0%,
@@ -495,9 +495,6 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
     rgba(255, 255, 255, 0.55) 100%
   );
   background-size: 180% 100%;
-}
-.project-header.active-project.is-collab-project::before {
-  opacity: 0.98;
 }
 .project-header.active-project .chevron,
 .project-header.active-project .proj-badge {
@@ -533,16 +530,13 @@ body.vscode-high-contrast-light .project-header.active-project[data-proj-accent=
 body.vscode-high-contrast-light .project-header.active-project[data-proj-accent="claude"] .proj-badge {
   color: #7c3aed;
 }
-.project-header.active-project .proj-name,
-.project-header.is-collab-project .proj-name {
+.project-header.active-project .proj-name {
   font-weight: 660;
   color: #f5f8ff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
 }
 body.vscode-light .project-header.active-project .proj-name,
-body.vscode-light .project-header.is-collab-project .proj-name,
-body.vscode-high-contrast-light .project-header.active-project .proj-name,
-body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
+body.vscode-high-contrast-light .project-header.active-project .proj-name {
   color: #162033;
   text-shadow: none;
 }
@@ -606,23 +600,22 @@ body.vscode-high-contrast-light .project-header.is-collab-project .proj-harnesse
   filter: none;
 }
 /* 协同项目左侧文件夹与箭头发光提亮：深色主题白核蓝/彩辉光，浅色主题高饱和主色+晶白内光环+霓虹外晕 */
-.project-header.is-collab-project .proj-badge,
 .project-header.active-project.is-collab-project .proj-badge {
   color: #ffffff;
   filter:
     drop-shadow(0 0 1px rgba(8, 20, 56, 0.78))
     drop-shadow(0 0 4.5px rgba(96, 165, 250, 0.96));
 }
-body.vscode-light .project-header.is-collab-project .proj-badge,
-body.vscode-high-contrast-light .project-header.is-collab-project .proj-badge {
+body.vscode-light .project-header.active-project.is-collab-project .proj-badge,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-badge {
   color: #1d4ed8;
   filter:
     drop-shadow(0 0 1.5px #ffffff)
     drop-shadow(0 0 4.5px rgba(59, 130, 246, 0.82));
 }
 /* 协同项目右端深色喷口上的脏改动呼吸灯：浅色主题下同样切换为纯白发光灯珠，避免深灰圆点陷进深蓝/深绿背景 */
-body.vscode-light .project-header.is-collab-project .proj-dirty-dot,
-body.vscode-high-contrast-light .project-header.is-collab-project .proj-dirty-dot {
+body.vscode-light .project-header.active-project.is-collab-project .proj-dirty-dot,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-dirty-dot {
   background: #ffffff;
   box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
 }
@@ -703,13 +696,13 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
   background: rgba(128, 128, 128, 0.14);
   flex-shrink: 0;
 }
-.project-header.is-collab-project .proj-count {
+.project-header.active-project.is-collab-project .proj-count {
   color: #f1f5f9;
   font-weight: 600;
   background: rgba(15, 20, 32, 0.62);
 }
-body.vscode-light .project-header.is-collab-project .proj-count,
-body.vscode-high-contrast-light .project-header.is-collab-project .proj-count {
+body.vscode-light .project-header.active-project.is-collab-project .proj-count,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-count {
   color: #0f172a;
   font-weight: 650;
   background: rgba(255, 255, 255, 0.90);
@@ -878,27 +871,27 @@ body.vscode-high-contrast-light .mini-act.menu-open {
 .mini-act.collab:hover { color: var(--hub-agy); background: rgba(59, 104, 232, 0.14); }
 /* 流动高亮的选中会话与多模型协同项目右端处于深色喷口与亮棱碎晶交界区，悬停出现的 `+` 与 `⋯` 采用微透暗晶圆片衬底 + 纯白锐利图标，任何像素流经都清晰醒目 */
 .session-item.active .mini-act,
-.project-header.is-collab-project .mini-act,
+.project-header.active-project.is-collab-project .mini-act,
 body.vscode-light .session-item.active .mini-act,
 body.vscode-high-contrast-light .session-item.active .mini-act,
-body.vscode-light .project-header.is-collab-project .mini-act,
-body.vscode-high-contrast-light .project-header.is-collab-project .mini-act {
+body.vscode-light .project-header.active-project.is-collab-project .mini-act,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .mini-act {
   color: #ffffff;
   background: rgba(12, 20, 38, 0.46);
   filter: drop-shadow(0 1px 1.5px rgba(4, 10, 24, 0.85));
 }
 .session-item.active .mini-act:hover,
 .session-item.active .mini-act.menu-open,
-.project-header.is-collab-project .mini-act:hover,
-.project-header.is-collab-project .mini-act.menu-open,
+.project-header.active-project.is-collab-project .mini-act:hover,
+.project-header.active-project.is-collab-project .mini-act.menu-open,
 body.vscode-light .session-item.active .mini-act:hover,
 body.vscode-light .session-item.active .mini-act.menu-open,
 body.vscode-high-contrast-light .session-item.active .mini-act:hover,
 body.vscode-high-contrast-light .session-item.active .mini-act.menu-open,
-body.vscode-light .project-header.is-collab-project .mini-act:hover,
-body.vscode-light .project-header.is-collab-project .mini-act.menu-open,
-body.vscode-high-contrast-light .project-header.is-collab-project .mini-act:hover,
-body.vscode-high-contrast-light .project-header.is-collab-project .mini-act.menu-open {
+body.vscode-light .project-header.active-project.is-collab-project .mini-act:hover,
+body.vscode-light .project-header.active-project.is-collab-project .mini-act.menu-open,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .mini-act:hover,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .mini-act.menu-open {
   color: #ffffff;
   background: rgba(12, 20, 38, 0.62);
 }
@@ -1091,7 +1084,7 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
   .proj-dirty-dot,
   .status-dot,
   .session-item.active::before,
-  .project-header.is-collab-project::before,
+  .project-header.active-project.is-collab-project::before,
   .session-ultra-fx::after,
   .session-item.active .sess-icon,
   .project-header.is-collab-project .proj-h-ic {
@@ -1268,12 +1261,12 @@ body.vscode-high-contrast-light .session-item.active .session-meta {
   color: #162235;
   text-shadow: 0 0 5px rgba(255, 255, 255, 0.88), 0 1px 1px rgba(255, 255, 255, 0.92);
 }
-.project-header.is-collab-project .proj-name {
+.project-header.active-project.is-collab-project .proj-name {
   color: #f8fafc;
   text-shadow: 0 1px 2px rgba(4, 8, 18, 0.75);
 }
-body.vscode-light .project-header.is-collab-project .proj-name,
-body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
+body.vscode-light .project-header.active-project.is-collab-project .proj-name,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-name {
   color: #0b1324;
   text-shadow: 0 0 6px rgba(255, 255, 255, 0.90), 0 1px 1px rgba(255, 255, 255, 0.94);
 }

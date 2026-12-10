@@ -40,7 +40,7 @@ async function checkActivity(page, send) {
   // 将同一条已选会话从运行推进到空闲，并保留其当前选择。
   const push = async (activityState, initialLoad = false) => {
     const row = { ...session, activityState };
-    await send({ type: "state", initialLoad, activeSessionKey: "codex:s",
+    await send({ type: "state", initialLoad, activeSessionKey: "codex:s", manualSelection: { sessionKey: "codex:s" },
       projects: [empty, { ...working, sessions: [row] }], sessions: [row], standaloneSessions: [] });
   };
   const row = page.locator(".session-item").filter({ hasText: session.title });
@@ -71,28 +71,30 @@ async function checkActivity(page, send) {
 }
 
 async function checkSessionFocus(page, send) {
-  const sessions = ["A", "B"].map(id => ({ harness: "codex", id, title: "Focus " + id }));
-  const snapshot = { type: "state", activeHarness: "codex", projects: [], sessions, standaloneSessions: sessions };
-  await send({ ...snapshot, activeSessionKey: "codex:B", initialLoad: true });
-  const rowA = page.locator(".session-item").filter({ hasText: "Focus A" });
+  const sessions = ["A", "B", "C"].map(id => ({ harness: "codex", id, title: "Focus " + id,
+    activityState: id === "C" ? "" : "running" }));
+  const snapshot = { type: "state", activeHarness: "codex", projects: [], sessions, standaloneSessions: sessions,
+    activityCounts: { running: 2, needsYou: 0, unread: 0, total: 2 } };
   const selection = page.locator(".session-item.active .session-title");
-  await rowA.click();
-  const clickSequence = await page.evaluate(() => window.sent.filter(m => m.type === "openSession").at(-1).clickSequence);
-  await page.mouse.move(0, 0);
-  await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence: 0 });
-  assert.deepEqual(await selection.allTextContents(), ["Focus A"]);
-  await send({ ...snapshot, activeSessionKey: "codex:A", clickSequence });
-  await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence: 0 });
-  await send({ type: "selectSession", harness: "codex", sessionId: "B", clickSequence: 0 });
-  assert.deepEqual(await selection.allTextContents(), ["Focus A"]);
-  await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence });
-  assert.deepEqual(await selection.allTextContents(), ["Focus B"]);
-  await send({ ...snapshot, activeSessionKey: "", clickSequence });
+  const lights = page.locator(".session-item:has(.status-dot.running) .session-title");
+  await send({ ...snapshot, manualSelection: { sessionKey: "" }, initialLoad: true });
   assert.equal(await selection.count(), 0);
-  const target = { ...sessions[0], mergedSourceKeys: ["codex:B"] };
-  await send({ ...snapshot, sessions: [target], standaloneSessions: [target], clickSequence });
-  await send({ type: "selectSession", harness: "codex", sessionId: "B", clickSequence });
-  assert.deepEqual(await selection.allTextContents(), ["Focus A"]);
+  let previousSequence = 0;
+  for (const id of ["A", "B", "C"]) {
+    const row = page.locator(".session-item").filter({ hasText: "Focus " + id });
+    await row.click();
+    await page.mouse.move(0, 0);
+    const seq = await page.evaluate(() => window.sent.filter(m => m.type === "openSession").at(-1).clickSequence);
+    const chosen = { ...snapshot, manualSelection: { sessionKey: "codex:" + id }, clickSequence: seq };
+    await send(chosen);
+    await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence: seq });
+    await send({ ...snapshot, manualSelection: { sessionKey: "" }, clickSequence: previousSequence });
+    await send({ type: "selectSession", harness: "codex", sessionId: "A", fromSideChat: true, clickSequence: seq });
+    await send({ ...chosen, activeSessionKey: "", activeHarness: "claude" });
+    assert.deepEqual(await selection.allTextContents(), ["Focus " + id]);
+    assert.deepEqual((await lights.allTextContents()).sort(), ["Focus A", "Focus B"]);
+    previousSequence = seq;
+  }
 }
 
 async function checkMergedHistoryMenu(page, send) {
@@ -105,6 +107,9 @@ async function checkMergedHistoryMenu(page, send) {
   await row.click();
   const posted = await page.evaluate(() => window.sent.filter(m => m.sessionId === "group-target"));
   assert.deepEqual(posted.map(m => m.type), ["viewMergedHistory"]);
+  await send({ type: "state", projects: [], sessions: [grouped], standaloneSessions: [grouped],
+    manualSelection: { sessionKey: "claude:group-target" }, clickSequence: posted[0].clickSequence });
+  assert.equal(await page.locator(".session-item.active .session-title").textContent(), grouped.title);
   await row.click({ button: "right" });
   const menu = page.locator(".ctx-menu");
   await menu.getByText("Merge Histories…", { exact: true }).waitFor();
@@ -162,13 +167,28 @@ async function checkProjectDrop(page, send) {
     const child = fresh.projects.find(p => p.path === path.join(materials, "旧项目"));
     assert.equal(child.parentProjectPath, target);
     const session = { id: "nested-session", harness: "codex", title: "子项目的运行会话", activityState: "running", belongsToRealProject: true };
+    const peer = { ...session, id: "claude-peer", harness: "claude", title: "Claude peer" };
     const parentRow = page.locator(".project-header").filter({ has: page.getByText("新项目", { exact: true }) });
     await parentRow.click();
     await page.mouse.move(0, 0);
-    await send({ type: "state", ...fresh, projects: fresh.projects.map(p => p.id === child.id ? { ...p, sessions: [session] } : p), sessions: [session] });
-    await send({ type: "selectSession", harness: session.harness, sessionId: session.id, forceScroll: true });
+    await send({ type: "state", ...fresh, projects: fresh.projects.map(p => p.id === child.id ? { ...p, sessions: [session, peer] } : p), sessions: [session, peer] });
+    const projectClick = await page.evaluate(() => window.sent.filter(m => m.type === "selectProjectRow").at(-1));
+    const withChild = { type: "state", ...fresh, projects: fresh.projects.map(p => p.id === child.id ? { ...p, sessions: [session, peer] } : p),
+      sessions: [session, peer], clickSequence: projectClick.clickSequence };
+    await send({ ...withChild, manualSelection: { sessionKey: "", projectId: parent.id, projectPath: target } });
+    assert.equal(await parentRow.evaluate(row => row.classList.contains("active-project")), true);
+    const highlighted = page.locator(".project-header.active-project, .session-item.active");
+    assert.equal(await highlighted.count(), 1);
+    await send({ type: "selectSession", harness: session.harness, sessionId: session.id, forceScroll: true,
+      userSelected: true, clickSequence: projectClick.clickSequence });
+    await send({ ...withChild, manualSelection: { sessionKey: "codex:" + session.id, projectId: "", projectPath: "" } });
     await nested.getByText("旧项目", { exact: true }).waitFor();
     await page.getByText(session.title, { exact: true }).waitFor();
+    assert.equal(await highlighted.count(), 1);
+    assert.equal(await highlighted.locator(".session-title").textContent(), session.title);
+    assert.equal(await nested.locator(".proj-h-ic").count(), 2);
+    assert.equal(await nested.locator(".pixel-prism-canvas").count(), 0);
+    assert.equal(await nested.evaluate(el => getComputedStyle(el, "::before").content), "none");
     assert.equal(await parentRow.getByTitle("Active agent session in a subproject").isVisible(), true);
     await nested.hover();
     await nested.getByTitle("Project actions…").press("Enter");
