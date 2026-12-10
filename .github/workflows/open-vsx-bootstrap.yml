@@ -1,0 +1,42 @@
+name: Publish existing v2.0.0 release to Open VSX
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency: open-vsx-bootstrap-v2
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify tag and download canonical release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v2.0.0" --jq .sha)" = 9e4e8f604efc29a3be60204371048db82aa7a5d1
+          gh release download v2.0.0 --repo "$GITHUB_REPOSITORY" --pattern multi-harness-hub-2.0.0.vsix
+          echo 'ceda884398f1740dad9b7d9f3a1a3a7207d320cc447a0ad4565af80d3a71d6af  multi-harness-hub-2.0.0.vsix' | sha256sum --check
+
+      - name: Install Open VSX CLI
+        run: npm install --global ovsx@1.4.0
+
+      - name: Register namespace and publish
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          : "${OVSX_PAT:?Set the OVSX_PAT repository secret}"
+          status=$(curl -sS -o namespace.json -w '%{http_code}' https://open-vsx.org/api/open-harness)
+          case "$status" in
+            404) jq -e '.error == "Namespace not found: open-harness"' namespace.json && ovsx create-namespace open-harness || exit 1 ;;
+            200) ;;
+            *) echo "Namespace lookup returned HTTP $status"; exit 1 ;;
+          esac
+          ovsx publish multi-harness-hub-2.0.0.vsix
