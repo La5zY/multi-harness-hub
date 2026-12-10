@@ -2531,7 +2531,7 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
   }
 });
 
-test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Canvas/Prototype, Rich Docs & CONTEXT.md Glossary)", async () => {
+test("Stdio MCP server discovers the full tool catalog and completes Studio, room and task workflows", async () => {
   const { MCP_TOOLS, handleMcpJsonRpcRequest } = require("../src/mcp/hubMcpServer");
   const { registerBuiltinHubMcpServer, parseCodexMcpToml } = require("../src/core/mcpSync");
   const { spawn } = require("node:child_process");
@@ -2707,12 +2707,12 @@ test("Built-in 35-Tool Stdio MCP Server (Big @, Task DAG, Slides/PPT, Visual Can
       const dag = await callTool("hub_task_propose_dag", {
         goal: "Ship full Studio & Room parity",
         tasks: [
-          { id: "t-mcp", title: "Implement 35 MCP tools", assignee: "codex", status: "in_progress" },
+          { id: "t-mcp", title: "Implement the MCP tool catalog", assignee: "codex", status: "in_progress" },
           { id: "t-ui", title: "Verify UI themes", assignee: "claude", dependsOn: ["t-mcp"] },
         ],
       });
       assert.equal(dag.ok, true);
-      assert.equal((await callTool("hub_task_update_status", { taskId: "t-mcp", status: "done", resultSummary: "All 35 tools verified" })).ok, true);
+      assert.equal((await callTool("hub_task_update_status", { taskId: "t-mcp", status: "done", resultSummary: "Tool catalog verified" })).ok, true);
 
       const mem = await callTool("hub_read_project_memory", {});
       assert.equal(mem.ok, true);
