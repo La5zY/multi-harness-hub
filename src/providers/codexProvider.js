@@ -7,31 +7,31 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
   normalizePath,
-  parseTimestampMs,
-  cleanTitle,
-  computeStepTokensPerSec,
-  isNoiseFilePath,
   ensureStandaloneWorkspaceDir,
   isStandaloneScratchDir,
+  isSafeSessionId,
+  isStrictSubpath,
+} = require("../core/workspacePaths");
+const {
+  parseTimestampMs,
+  cleanTitle,
   createProject,
   createSession,
   toIdAllowSet,
-  isSafeSessionId,
-  isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
-} = require("../core/types");
-const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/cache");
+} = require("../core/sessionRecords");
+const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
+const { isNoiseFilePath } = require("../core/sessionFiles");
+const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
+const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/fileChangeCache");
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
-const { findBinary, execFileAsync, callStdioJsonRpc, shellQuote } = require("../core/process");
+const { findBinary, spawnCliProcess, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure } = require("../core/cliProcesses");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
@@ -90,7 +90,7 @@ const ACTIVITY_EVENT_PATTERN = new RegExp(`"(?:${Array.from(ROLLOUT_ACTIVITY.key
 
 class CodexProvider extends BaseProvider {
   // 初始化 Codex 提供器，关联 `~/.codex` 下的 SQLite 状态库、标题索引、全局状态与线程写锁目录
-  constructor() {
+  constructor({ baseHome = HOME } = {}) {
     super({
       id: "codex",
       name: "Codex",
@@ -100,7 +100,7 @@ class CodexProvider extends BaseProvider {
       models: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }],
       desktopAppPaths: ["/Applications/Codex.app", "/Applications/ChatGPT.app"],
     });
-    this._rootDir = path.join(HOME, ".codex");
+    this._rootDir = path.join(baseHome, ".codex");
     this._stateDb = path.join(this._rootDir, "state_5.sqlite");
     this._legacyDb = path.join(this._rootDir, "sqlite", "codex.db");
     this._indexPath = path.join(this._rootDir, "session_index.jsonl");
@@ -139,6 +139,7 @@ class CodexProvider extends BaseProvider {
         recursive: false,
         match: (f) =>
           f.includes("state_5.sqlite") ||
+          f.includes("thread_history_1.sqlite") ||
           f.includes("session_index.jsonl") ||
           f.includes(".codex-global-state"),
       },
@@ -679,16 +680,16 @@ class CodexProvider extends BaseProvider {
     return findBinary("codex", candidates);
   }
 
-  // 组装在集成终端中启动或恢复指定 Codex 会话的命令行字符串
+  // 组装在集成终端中启动或恢复指定 Codex 会话的程序路径及逐项参数
   buildTerminalCommand(cliBin, { sessionId, projectPath, prompt } = {}) {
-    const parts = [shellQuote(cliBin)];
+    const parts = [cliBin];
     if (sessionId) {
-      parts.push("resume", shellQuote(sessionId));
+      parts.push("resume", sessionId);
     } else if (projectPath) {
-      parts.push("-C", shellQuote(projectPath));
+      parts.push("-C", projectPath);
     }
-    if (prompt) parts.push(shellQuote(prompt));
-    return parts.join(" ");
+    if (prompt) parts.push(prompt);
+    return parts;
   }
 
   // 校验指定 Codex 线程在本地数据库中是否仍然存活且未归档，防止有效精读线程被误丢弃导致另开新框
@@ -774,6 +775,7 @@ class CodexProvider extends BaseProvider {
       sessionTitle,
       deepReadTitle = "",
       allowWorkspaceWrite = false,
+      taskDispatch = false,
       sideChatHandoff = false,
       deadline = Date.now() + DISPATCH_TIMEOUT_MS, signal,
       onSessionCreated,
@@ -782,7 +784,7 @@ class CodexProvider extends BaseProvider {
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
     if (!prompt) return false;
     const cli = this.resolveCliBinary(vscodeApi);
-    if (!cli) return false;
+    if (!cli) return taskDispatch ? { ok: false, dispatched: false } : false;
 
     // 若已有固定会话 ID，先直接把右侧 Codex 面板定位到该会话（绝不调用 chatgpt.newChat 新建空对话框）
     // Focus Codex Side Chat directly onto the existing persistent session if known (never open a blank new chat)
@@ -816,7 +818,7 @@ class CodexProvider extends BaseProvider {
     }
     const validCwd = hasProject ? projectPath : ensureStandaloneWorkspaceDir();
 
-    const child = spawn(cli, ["app-server"], {
+    const child = spawnCliProcess(cli, ["app-server"], {
       cwd: validCwd,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -829,9 +831,8 @@ class CodexProvider extends BaseProvider {
     const listeners = [];
     let closed = false;
 
-    // 从活跃子进程集合移除 `codex app-server` 并清理未决 RPC 请求
+    // 关闭 RPC 并请求停止。进程和标准流实际关闭后再解除所有权。
     const cleanupChild = () => {
-      this._activeChildren.delete(child);
       if (closed) return;
       closed = true;
       for (const { reject } of pending.values()) {
@@ -841,9 +842,7 @@ class CodexProvider extends BaseProvider {
       try {
         child.stdin.end();
       } catch {}
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
     };
 
     // 优雅关闭 `codex app-server` 标准输入并等待退出，超时则强制终止避免僵尸进程
@@ -986,7 +985,10 @@ class CodexProvider extends BaseProvider {
 
     child.stderr.resume();
     child.stdin.on("error", cleanupChild);
-    child.on("close", cleanupChild);
+    child.once("close", () => {
+      this._activeChildren.delete(child);
+      cleanupChild();
+    });
     child.on("error", cleanupChild);
 
     let activeThreadId = "";
@@ -1160,7 +1162,7 @@ class CodexProvider extends BaseProvider {
         };
       }
       const succeeded = Boolean(turnRes.ok);
-      return { ok: succeeded, sessionId: activeThreadId, reused, via: "extension" };
+      return { ok: succeeded, ...(taskDispatch ? { accepted: succeeded } : {}), sessionId: activeThreadId, reused, via: "extension" };
     } catch (error) {
       cleanupChild();
       return sideChatHandoff ? {
@@ -1173,6 +1175,7 @@ class CodexProvider extends BaseProvider {
   // 通过 `codex app-server` 标准输入输出调用单次 JSON-RPC 接口
   _rpc(vscodeApi, method, params) {
     return callStdioJsonRpc({
+      children: this._activeChildren,
       bin: this.resolveCliBinary(vscodeApi),
       args: ["app-server"],
       clientInfo: CLIENT_INFO,
@@ -1752,7 +1755,7 @@ class CodexProvider extends BaseProvider {
     const cli = this.resolveCliBinary(vscodeApi);
     let cliErr = "";
     if (cli) {
-      const cliRes = await execFileAsync(cli, cliArgs, 10000);
+      const cliRes = await execFileAsync(cli, cliArgs, 10000, { children: this._activeChildren });
       if (cliRes.ok || this._isSessionMissingError(cliRes.stderr)) {
         return finalizeOk(cliRes.ok ? "codex-cli" : "already-removed");
       }
@@ -2057,7 +2060,7 @@ class CodexProvider extends BaseProvider {
       return null;
     }
 
-    let raw = "";
+    let raw;
     if (
       this._cachedCodexLogState &&
       this._cachedCodexLogState.logPath === logPath &&
@@ -2190,10 +2193,8 @@ class CodexProvider extends BaseProvider {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) return { ok: false, error: "Empty side question" };
 
-    const outPath = path.join(
-      os.tmpdir(),
-      `mhh-side-codex-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`
-    );
+    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-side-codex-"));
+    const outPath = path.join(outputDir, "answer.txt");
     const fullPrompt = this._buildEphemeralSidePrompt(cleanPrompt, contextText);
 
     const args = [
@@ -2212,27 +2213,20 @@ class CodexProvider extends BaseProvider {
     if (cwd && fs.existsSync(cwd)) {
       args.push("-C", cwd);
     }
-    args.push(fullPrompt);
+    args.push("-");
 
     try {
       const res = await execFileAsync(cli, args, 110000, {
+        children: this._activeChildren, input: fullPrompt,
         env: { ...process.env, MHH_EPHEMERAL_SIDE: "1" },
         maxBuffer: 8 * 1024 * 1024,
       });
-      let answer = "";
-      if (fs.existsSync(outPath)) {
-        answer = fs.readFileSync(outPath, "utf8").trim();
-      }
-      if (!answer && res.ok && res.stdout) {
-        answer = String(res.stdout).trim();
-      }
-      if (!answer) {
-        return { ok: false, error: (res.stderr || "Codex ephemeral /side returned empty response").trim() };
-      }
-      return { ok: true, answer };
+      if (!res.ok) return peerReviewFailure("Codex", res, 110);
+      const answer = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8").trim() : "";
+      return answer ? { ok: true, answer } : peerReviewFailure("Codex", res, 110);
     } finally {
       try {
-        if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+        fs.rmSync(outputDir, { recursive: true, force: true });
       } catch {}
     }
   }

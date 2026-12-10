@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
-const { ProviderRegistry } = require("../src/providers/registry");
+const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 
 const origin = "http://sidebar.test";
 const root = path.resolve(__dirname, "..");
@@ -13,20 +13,20 @@ const root = path.resolve(__dirname, "..");
 // 用模拟的宿主 URI 适配器渲染生产侧栏模板。
 function sidebarHtml() {
   const load = Module._load;
-  let buildWebviewHtml;
+  let buildAgentSessionsSidebarHtml;
   try {
     // 仅替换模板所需的 VS Code 模块，其余依赖使用原始加载器。
     Module._load = function (name, ...args) {
       if (name === "vscode") return { Uri: { joinPath: path.posix.join } };
       return load.call(this, name, ...args);
     };
-    ({ buildWebviewHtml } = require("../src/ui/webviewTemplate"));
+    ({ buildAgentSessionsSidebarHtml } = require("../src/ui/agentSessionsSidebarTemplate"));
   } finally {
     Module._load = load;
   }
   // 将扩展资源路径转换为浏览器测试源的地址。
   const webview = { cspSource: origin, asWebviewUri: (file) => origin + file };
-  return buildWebviewHtml(webview, "/", new ProviderRegistry().getCatalog());
+  return buildAgentSessionsSidebarHtml(webview, "/", new ProviderRegistry().getCatalog());
 }
 
 // 在真实 CSS 动画和悬停状态下核对运行灯，避免选中、Git 改动或过期的 DOM 状态冒充工作中。
@@ -146,13 +146,13 @@ async function checkProjectDrop(page, send) {
     const vscode = { workspace: { isTrusted: true, getConfiguration: () => ({ get: (_, fallback) => fallback }) },
       window: { setStatusBarMessage() {}, showErrorMessage: (msg) => { throw Error(msg); } } };
     const load = Module._load;
-    let SessionsViewProvider;
+    let AgentSessionsSidebarProvider;
     try {
       Module._load = function (id, ...args) { return id === "vscode" ? vscode : load.call(this, id, ...args); };
-      ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+      ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
     } finally { Module._load = load; }
     const messages = [];
-    const controller = Object.create(SessionsViewProvider.prototype);
+    const controller = Object.create(AgentSessionsSidebarProvider.prototype);
     Object.assign(controller, { _registry: registry, _clientExpandedDirs: new Set(),
       _view: { webview: { postMessage: msg => messages.push(msg) } },
       onExternalFsMutated: () => messages.push({ type: "state", ...registry.loadAll() }) });
@@ -231,7 +231,7 @@ async function run() {
     await page.route(origin + "/**", (route) => {
       const file = new URL(route.request().url()).pathname;
       if (file === "/") return route.fulfill({ contentType: "text/html", body: html });
-      if (file === "/media/webview.js" || file === "/media/webview.css") {
+      if (file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
         return route.fulfill({ path: path.join(root, file) });
       }
       return route.abort();

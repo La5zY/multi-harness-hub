@@ -17,25 +17,24 @@ const childProcess = require("node:child_process");
 const path = require("node:path");
 const {
   HOME,
-  atomicWriteTextSync,
-  withFileLockSync,
-  DEEP_READ_SESSION_TITLE,
   normalizePath,
   projectNameFromPath,
-  cleanTitle,
   isOpenableFolder,
   isStandaloneScratchDir,
   isTooBroadDir,
-  isPaperDocumentPath,
-} = require("./types");
+} = require("./workspacePaths");
+const { DEEP_READ_SESSION_TITLE } = require("./dedicatedChatSessions");
+const { cleanTitle } = require("./sessionRecords");
+const { isPaperDocumentPath } = require("./sessionFiles");
+const { atomicWriteTextSync, withFileLockSync, readJsonStore, atomicMutateJsonSync } = require("./fileStore");
 const { recordPathRemap, applyPathRemaps, resolvePathRemapStorePath } = require("./fileTreeSync");
 const {
-  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, readProjectAliases, resolveProjectAliasStorePath,
+  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 } = require("./projectFolderStore");
-const { readFileHeadTailUtf8 } = require("./cache");
+const { readFileHeadTailUtf8 } = require("./fileChangeCache");
 const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
-const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./git");
+const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./gitWorkspace");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
@@ -93,12 +92,12 @@ const INTENT_META = {
 // 为任意项目生成确定性的共享记忆存储路径（统一复用 `resolveProjectBucketDir`，兼容已删 Worktree 的 `RailPlacement` 溯源）
 // Compute deterministic shared memory file & ledger paths under ~/.multi-harness-hub/project-memory
 function resolveProjectMemoryPaths(projectPath, projectName = "", baseHome = HOME) {
-  const { canonicalRoot, dir, memoryFile, ledgerFile } = resolveProjectBucketDir(
+  const { canonicalRoot, dir, memoryFile, ledgerFile, recoveryDir } = resolveProjectBucketDir(
     projectPath,
     projectName,
     baseHome
   );
-  return { canonicalRoot, dir, memoryFile, ledgerFile };
+  return { canonicalRoot, dir, memoryFile, ledgerFile, ...(recoveryDir ? { recoveryDir } : {}) };
 }
 
 // 安全读取文本文件头部指定字符数（自动跳过含 NUL 字节的二进制文件）
@@ -125,13 +124,7 @@ function _compactSnippet(text, maxChars = 320) {
 // 读取项目的跨模型协同交接台账 / Read recent cross-agent coordination events for this project
 function readProjectCoordinationLedger(projectPath, projectName = "", baseHome = HOME) {
   const { ledgerFile } = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
-  if (!fs.existsSync(ledgerFile)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return readJsonStore(ledgerFile, []);
 }
 
 // 追加一条跨模型协同事件（Continue / Handoff / Branch / Analyze）到项目共享台账
@@ -141,9 +134,7 @@ function recordProjectCoordinationEvent(
   event = {},
   { projectName = "", baseHome = HOME } = {}
 ) {
-  const { dir, ledgerFile } = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
-  fs.mkdirSync(dir, { recursive: true });
-  const prev = readProjectCoordinationLedger(projectPath, projectName, baseHome);
+  const { ledgerFile } = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
   const entry = {
     id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     ts: Date.now(),
@@ -155,19 +146,17 @@ function recordProjectCoordinationEvent(
     branch: String(event.branch || ""),
     note: _compactSnippet(event.note || "", 200),
   };
-  const next = [entry, ...prev].slice(0, 20);
-  fs.writeFileSync(ledgerFile, JSON.stringify(next, null, 2) + "\n", "utf8");
+  atomicMutateJsonSync(ledgerFile, [], previous => [entry, ...previous].slice(0, 20));
   return entry;
 }
 
 // 从已有的 `SHARED_MEMORY.md` 中提取用户手写置顶的架构决策段落，自动刷新时原样保留绝不覆盖
 function _extractPinnedSection(existingMd) {
-  if (!existingMd || typeof existingMd !== "string") return "";
+  if (!existingMd || typeof existingMd !== "string") return null;
   const idx = existingMd.indexOf(AUTO_SYNC_START);
   const headerPart = idx !== -1 ? existingMd.slice(0, idx) : existingMd;
   const match = headerPart.match(/## Pinned Project Context & Architecture Notes\s*([\s\S]*)$/i);
-  if (!match) return "";
-  return match[1].trim();
+  return match ? match[1].trim() : null;
 }
 
 // 复用 `discoverMemoryNodes` 采集该项目在三端的规则与历史记忆摘要，消除重复目录扫描
@@ -227,13 +216,13 @@ function _collectProjectMemorySources({ projectPath, projectSessions = [], baseH
 // 同步刷新项目的统一 `SHARED_MEMORY.md`，并在已存在的 Claude 项目记忆目录中无损镜像一份共享摘要
 // Synthesize & persist `SHARED_MEMORY.md` for a project (preserving user pinned notes & keeping Git clean)
 function syncProjectSharedMemory({
+  appendPinnedNote = "",
   projectPath = "",
   projectName = "",
   projectSessions = [],
   baseHome = HOME,
   dryRun = false,
 } = {}) {
-  const { withFileLockSync, atomicWriteTextSync } = require("./types");
   const paths = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
   if (!dryRun) {
     fs.mkdirSync(paths.dir, { recursive: true });
@@ -241,12 +230,17 @@ function syncProjectSharedMemory({
 
   const displayProjName =
     projectName || projectNameFromPath(paths.canonicalRoot) || "Workspace Project";
-  const existingMd = fs.existsSync(paths.memoryFile)
-    ? fs.readFileSync(paths.memoryFile, "utf8")
-    : "";
-  const pinnedBody =
-    _extractPinnedSection(existingMd) ||
-    "<!-- Add permanent cross-agent architecture decisions, constraints, or conventions below. Multi-Harness Hub preserves this section across auto-syncs. -->";
+  // 仅文件确实不存在时才初始化。已有标题下的空段落表示用户明确清空了笔记。
+  const readPinned = () => {
+    let existingMd = "";
+    try {
+      existingMd = fs.readFileSync(paths.memoryFile, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT" || fs.lstatSync(paths.memoryFile, { throwIfNoEntry: false })) throw error;
+    }
+    return _extractPinnedSection(existingMd) ??
+      "<!-- Add permanent cross-agent architecture decisions, constraints, or conventions below. Multi-Harness Hub preserves this section across auto-syncs. -->";
+  };
 
   const { rules, domainGlossary, memories, claudeDirs } = _collectProjectMemorySources({
     projectPath: paths.canonicalRoot || projectPath,
@@ -295,14 +289,15 @@ function syncProjectSharedMemory({
     return `- \`${iso}\` · **${ev.intent.toUpperCase()}** (${fromLbl}${toLbl}) on \`${ev.targetLabel}\`${br}${ev.note ? `: ${ev.note}` : ""}`;
   });
 
-  const mdLines = [
+  const header = [
     `# Project Shared Memory · ${displayProjName}`,
     paths.canonicalRoot ? `> Workspace Root: \`${paths.canonicalRoot}\`` : `> Scope: ${displayProjName}`,
     `> Shared across **Antigravity · Codex · Claude Code** (auto-synced by Multi-Harness Hub)`,
+    ...(paths.recoveryDir ? [`> Previous project files awaiting ownership review: \`${paths.recoveryDir}\`.`] : []),
     "",
     "## Pinned Project Context & Architecture Notes",
-    pinnedBody,
-    "",
+  ];
+  const mdLines = [
     AUTO_SYNC_START,
     "## Consolidated Project Rules (`AGENTS.md` / `CLAUDE.md`)",
   ];
@@ -372,34 +367,26 @@ function syncProjectSharedMemory({
   }
 
   mdLines.push(AUTO_SYNC_END, "");
-  let finalMd = mdLines.join("\n");
-  if (!dryRun) {
-    withFileLockSync(paths.memoryFile, () => {
-      if (fs.existsSync(paths.memoryFile)) {
-        try {
-          const latestOnDisk = fs.readFileSync(paths.memoryFile, "utf8");
-          const latestPinned = _extractPinnedSection(latestOnDisk);
-          if (latestPinned && latestPinned !== pinnedBody) {
-            finalMd = finalMd.replace(pinnedBody, () => latestPinned);
-          }
-        } catch {}
-      }
-      atomicWriteTextSync(paths.memoryFile, finalMd);
-    });
-
-    // 若该项目的 Claude memory 目录已存在，则无损同步一份 `hub-shared-project-memory.md`（不覆盖用户自己的 MEMORY.md）
-    // Mirror into existing Claude project memory dir so Claude Code sees peer Antigravity/Codex context natively
+  // 在同一临界区读取最新笔记并更新主文件与镜像，避免较早的同步最后覆盖 Claude 副本。
+  const pinnedBody = dryRun ? readPinned() : withFileLockSync(paths.memoryFile, () => {
+    const existing = readPinned();
+    const note = String(appendPinnedNote || "").trim();
+    const pinned = note ? [existing.trimEnd(), "- " + note].filter(Boolean).join("\n") : existing;
+    const finalMd = [...header, pinned, "", ...mdLines].join("\n");
+    atomicWriteTextSync(paths.memoryFile, finalMd);
     for (const cDir of claudeDirs) {
       if (fs.existsSync(cDir)) {
         try {
           atomicWriteTextSync(path.join(cDir, "hub-shared-project-memory.md"), finalMd);
-        } catch {}
+        } catch { /* 可选镜像不可用时，主文件已保存。 */ }
       }
     }
-  }
+    return pinned;
+  });
 
   return {
     memoryFile: paths.memoryFile,
+    ...(paths.recoveryDir ? { recoveryDir: paths.recoveryDir } : {}),
     canonicalRoot: paths.canonicalRoot,
     pinnedNotes: pinnedBody.replace(/<!--[\s\S]*?-->/g, "").trim(),
     rules,
@@ -702,12 +689,8 @@ function writeProjectAlias({
   if (!clean) return false;
   const keys = buildProjectAliasKeys({ projectId, projectPath, backingProjects }, baseHome);
   if (keys.length === 0) return false;
-  const fp = resolveProjectAliasStorePath(baseHome);
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
-  return withFileLockSync(fp, () => {
-    const prev = readProjectAliases(baseHome);
+  return mutateProjectAliases(baseHome, prev => {
     for (const k of keys) prev[k] = { name: clean, updatedAt: Date.now() };
-    atomicWriteTextSync(fp, JSON.stringify(prev, null, 2) + "\n");
     return true;
   });
 }
@@ -723,11 +706,9 @@ function deleteProjectAlias({
   if (!fs.existsSync(fp)) return false;
   const keys = buildProjectAliasKeys({ projectId, projectPath, backingProjects }, baseHome);
   if (keys.length === 0) return false;
-  return withFileLockSync(fp, () => {
-    const prev = readProjectAliases(baseHome);
+  return mutateProjectAliases(baseHome, prev => {
     if (!keys.some(k => k in prev)) return false;
     for (const k of keys) delete prev[k];
-    atomicWriteTextSync(fp, JSON.stringify(prev, null, 2) + "\n");
     return true;
   });
 }

@@ -385,6 +385,22 @@
     });
   }
 
+  // 将显示值作为文本插入；图标标记仅来自本文件静态表。
+  function appendElement(parent, tag, className, text = "") {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = String(text ?? "");
+    parent.appendChild(element);
+    return element;
+  }
+
+  function appendHarnessIcon(parent, harness) {
+    const token = safeHarnessToken(harness);
+    const icon = appendElement(parent, "span", "orch-ic " + token);
+    icon.innerHTML = ICONS[token];
+    return icon;
+  }
+
   // 安全转义 HTML 特殊字符，防止动态会话标题或新闻内容引发 XSS 注入
   function esc(raw) {
     return String(raw || "")
@@ -629,18 +645,13 @@
     const scHarness = safeHarnessToken(sc.harness);
     const isVirtualProjName = /^(?:Global|Codex|Claude)\s+Sessions$/i.test(String(sc.projectName || ""));
     const cleanScProj = !isVirtualProjName ? sc.projectName : "";
-    mainBtn.innerHTML =
-      `<span class="scr-pulse"></span>` +
-      `<span class="scr-kicker">SELECTED CONVERSATION</span>` +
-      `<span class="orch-ic ${scHarness}">${ICONS[scHarness] || ICONS.sparkle}</span>` +
-      `<span class="scr-title">${esc(sc.title)}</span>` +
-      (cleanScProj ? `<span class="scr-proj">${esc(cleanScProj)}</span>` : "") +
-      (sc.totalPhases > 0
-        ? `<span class="scr-phase-pill">${sc.donePhases}/${sc.totalPhases}</span>`
-        : "") +
-      (sc.subagents?.length > 0
-        ? `<span class="scr-swarm-pill">${sc.subagents.length} subs</span>`
-        : "");
+    appendElement(mainBtn, "span", "scr-pulse");
+    appendElement(mainBtn, "span", "scr-kicker", "SELECTED CONVERSATION");
+    appendHarnessIcon(mainBtn, scHarness);
+    appendElement(mainBtn, "span", "scr-title", sc.title);
+    if (cleanScProj) appendElement(mainBtn, "span", "scr-proj", cleanScProj);
+    if (sc.totalPhases > 0) appendElement(mainBtn, "span", "scr-phase-pill", `${sc.donePhases}/${sc.totalPhases}`);
+    if (sc.subagents?.length) appendElement(mainBtn, "span", "scr-swarm-pill", `${sc.subagents.length} subs`);
     mainBtn.addEventListener("click", () => {
       if (sc.belongsToRealProject !== false && sc.projectPath) {
         vscode.postMessage({
@@ -773,13 +784,9 @@
       pill.className = "pf-agent-pill" + (isLive ? " is-live" : "");
       pill.dataset.tip = `${HARNESS_NAMES[ag.harness] || ag.harness}: ${ag.title} (${ag.branch})`;
       pill.dataset.tipAlways = "1";
-      const agHarness = safeHarnessToken(ag.harness);
-      pill.innerHTML =
-        `<span class="orch-ic ${agHarness}">${ICONS[agHarness] || ICONS.sparkle}</span>` +
-        `<span class="pf-agent-title">${esc(ag.title)}</span>` +
-        (ag.runningSubagents > 0
-          ? `<span class="pf-sub-tag">${ag.runningSubagents}w</span>`
-          : "");
+      appendHarnessIcon(pill, ag.harness);
+      appendElement(pill, "span", "pf-agent-title", ag.title);
+      if (ag.runningSubagents > 0) appendElement(pill, "span", "pf-sub-tag", `${ag.runningSubagents}w`);
       pill.addEventListener("click", () => {
         if (!ag.sessionId) return;
         vscode.postMessage({
@@ -1068,13 +1075,15 @@
           const pct = Math.max(14, Math.min(100, Math.round(((sb.workedMs || 1000) / maxMs) * 100)));
           const wRow = document.createElement("div");
           wRow.className = "sc-worker-row" + (sbRun ? " is-live" : "");
-          wRow.innerHTML =
-            `<span class="sc-glyph ${sbRun ? "live" : "done"}">${sbRun ? "●" : "✓"}</span>` +
-            `<span class="sc-w-name" data-tip="${esc(sb.report || sb.prompt || sb.name)}">${esc(sb.name)}</span>` +
-            `<span class="sc-w-bar"><span class="sc-w-fill ${sbRun ? "live" : ""}" style="width:${pct}%"></span></span>` +
-            `<span class="sc-w-dur" ${sbRun ? `data-live-since="${sb.startedAt}"` : ""}>${
-              sbRun ? formatDurationSec(Date.now() - sb.startedAt) : formatDurationSec(sb.workedMs)
-            }</span>`;
+          const stateClass = sbRun ? "live" : "done";
+          appendElement(wRow, "span", "sc-glyph " + stateClass, sbRun ? "●" : "✓");
+          const worker = appendElement(wRow, "span", "sc-w-name", sb.name);
+          worker.dataset.tip = sb.report || sb.prompt || sb.name || "";
+          const bar = appendElement(wRow, "span", "sc-w-bar");
+          appendElement(bar, "span", "sc-w-fill " + stateClass).style.width = `${pct}%`;
+          const duration = appendElement(wRow, "span", "sc-w-dur",
+            formatDurationSec(sbRun ? Date.now() - sb.startedAt : sb.workedMs));
+          if (sbRun) duration.dataset.liveSince = String(sb.startedAt);
           bodyEl.appendChild(wRow);
         }
       } else if (checklist.length > 0) {
@@ -1275,28 +1284,24 @@
           .filter(Boolean)
           .join(" ");
 
-        row.innerHTML =
-          `<span class="rr-code code-${esc(String(f.code || "M").replace(/\?/g, "U"))}">${esc(f.code || "M")}</span>` +
-          `<button class="rr-main" data-tip="${esc(tipText)}" data-tip-always="1">` +
-          `<span class="rr-name">${esc(f.name)}</span>` +
-          (f.relDir ? `<span class="rr-dir">${esc(f.relDir)}</span>` : "") +
-          `</button>` +
-          `<div class="rr-meter" aria-hidden="true">` +
-          `<span class="rr-nums">` +
-          (fAdd > 0 ? `<em class="add">+${fAdd}</em>` : "") +
-          (fDel > 0 ? `<em class="del">-${fDel}</em>` : "") +
-          `</span>` +
-          `<span class="rr-bar-track">` +
-          `<span class="rr-bar-add" style="width:${Math.max(fAdd > 0 ? 10 : 0, addW)}%"></span>` +
-          `<span class="rr-bar-del" style="width:${Math.max(fDel > 0 ? 10 : 0, delW)}%"></span>` +
-          `</span>` +
-          `</div>` +
-          `<div class="rr-acts">` +
-          `<button class="rr-btn" data-act="diff" data-tip="Git Diff" data-tip-always="1">Diff</button>` +
-          `<button class="rr-btn ai" data-act="review" data-tip="AI Diff Review" data-tip-always="1">${ICONS.sparkle}</button>` +
-          `</div>`;
-
-        const mainBtn = row.querySelector(".rr-main");
+        const code = String(f.code || "M");
+        appendElement(row, "span", "rr-code code-" + code.replace(/[^A-Z]/gi, "U"), code);
+        const mainBtn = appendElement(row, "button", "rr-main");
+        mainBtn.dataset.tip = tipText;
+        mainBtn.dataset.tipAlways = "1";
+        appendElement(mainBtn, "span", "rr-name", f.name);
+        if (f.relDir) appendElement(mainBtn, "span", "rr-dir", f.relDir);
+        const meter = appendElement(row, "div", "rr-meter");
+        meter.setAttribute("aria-hidden", "true");
+        const nums = appendElement(meter, "span", "rr-nums");
+        if (fAdd > 0) appendElement(nums, "em", "add", "+" + fAdd);
+        if (fDel > 0) appendElement(nums, "em", "del", "-" + fDel);
+        const track = appendElement(meter, "span", "rr-bar-track");
+        appendElement(track, "span", "rr-bar-add").style.width = `${Math.max(fAdd > 0 ? 10 : 0, addW)}%`;
+        appendElement(track, "span", "rr-bar-del").style.width = `${Math.max(fDel > 0 ? 10 : 0, delW)}%`;
+        const actions = appendElement(row, "div", "rr-acts");
+        actions.innerHTML = '<button class="rr-btn" data-act="diff" data-tip="Git Diff" data-tip-always="1">Diff</button>' +
+          '<button class="rr-btn ai" data-act="review" data-tip="AI Diff Review" data-tip-always="1">' + ICONS.sparkle + '</button>';
         bindFileDragSource(mainBtn, f.path);
         mainBtn.addEventListener("click", () => {
           if (isDirectReaderDocument(f.path)) {
@@ -1422,24 +1427,23 @@
         row.setAttribute("role", "button");
         row.dataset.tip = p.path || p.name;
 
-        const vendorIcons = (p.harnesses || [])
-          .slice(0, 3)
-          .map((h) => {
-            const sh = safeHarnessToken(h);
-            return `<span class="orch-ic ${sh}">${ICONS[sh] || ""}</span>`;
-          })
-          .join("");
-
-        row.innerHTML =
-          `<span class="dr-ind"></span>` +
-          `<span class="dr-name">${esc(p.name)}</span>` +
-          (p.dirtyCount > 0 ? `<span class="dr-dirty">${p.dirtyCount} Δ</span>` : "") +
-          (p.branch ? `<span class="dr-branch">${esc(p.branch)}</span>` : "") +
-          `<span class="dr-vendors">${vendorIcons}</span>` +
-          `<span class="dr-acts">` +
-          `<button class="dr-act-btn" data-act="term" data-tip="Open Terminal in ${esc(p.name)}" data-tip-always="1">${ICONS.terminal}</button>` +
-          `<button class="dr-act-btn" data-act="mem" data-tip="Open ${esc(p.name)} SHARED_MEMORY.md" data-tip-always="1">${ICONS.memory}</button>` +
-          `</span>`;
+        appendElement(row, "span", "dr-ind");
+        appendElement(row, "span", "dr-name", p.name);
+        if (p.dirtyCount > 0) appendElement(row, "span", "dr-dirty", `${p.dirtyCount} Δ`);
+        if (p.branch) appendElement(row, "span", "dr-branch", p.branch);
+        const vendors = appendElement(row, "span", "dr-vendors");
+        for (const h of (p.harnesses || []).slice(0, 3)) appendHarnessIcon(vendors, h);
+        const acts = appendElement(row, "span", "dr-acts");
+        for (const [action, tip, icon] of [
+          ["term", `Open Terminal in ${p.name}`, ICONS.terminal],
+          ["mem", `Open ${p.name} SHARED_MEMORY.md`, ICONS.memory],
+        ]) {
+          const button = appendElement(acts, "button", "dr-act-btn");
+          button.dataset.act = action;
+          button.dataset.tip = tip;
+          button.dataset.tipAlways = "1";
+          button.innerHTML = icon;
+        }
 
         // 点击项目坞条目时通知后端切换中央看板当前聚焦的项目
         const focusThisProject = () => {
@@ -1490,26 +1494,32 @@
     const meter = document.createElement("div");
     meter.className = "compute-footer";
 
-    const statTokens = [];
-    if (pulse.weekLabel) statTokens.push(`7d <strong>${esc(pulse.weekLabel)}</strong>`);
-    if (pulse.todayLabel) statTokens.push(`Today <strong>${esc(pulse.todayLabel)}</strong>`);
-    if (pulse.peakTokPerSec) statTokens.push(`${pulse.peakTokPerSec} tok/s`);
-    if (pulse.avgCacheHitPct) statTokens.push(`${pulse.avgCacheHitPct}% cache`);
-
-    meter.innerHTML =
-      `<div class="cf-top">` +
-      `<span class="cf-stats">${statTokens.join(`<i class="sep">·</i>`)}</span>` +
-      `<span class="cf-legend">` +
-      `<span><i class="dot agy"></i>AGY ${shares.antigravity || 0}%</span>` +
-      `<span><i class="dot cdx"></i>Codex ${shares.codex || 0}%</span>` +
-      `<span><i class="dot cld"></i>Claude ${shares.claude || 0}%</span>` +
-      `</span>` +
-      `</div>` +
-      `<div class="cf-bar" aria-hidden="true">` +
-      `<span class="cf-seg agy" style="width:${Math.max(0, shares.antigravity || 0)}%"></span>` +
-      `<span class="cf-seg cdx" style="width:${Math.max(0, shares.codex || 0)}%"></span>` +
-      `<span class="cf-seg cld" style="width:${Math.max(0, shares.claude || 0)}%"></span>` +
-      `</div>`;
+    const top = appendElement(meter, "div", "cf-top");
+    const stats = appendElement(top, "span", "cf-stats");
+    for (const [label, value, suffix] of [
+      ["7d ", pulse.weekLabel, ""], ["Today ", pulse.todayLabel, ""],
+      ["", pulse.peakTokPerSec, " tok/s"], ["", pulse.avgCacheHitPct, "% cache"],
+    ]) {
+      if (!value) continue;
+      if (stats.childNodes.length) appendElement(stats, "i", "sep", "·");
+      if (label) {
+        stats.append(label);
+        appendElement(stats, "strong", "", value);
+      } else stats.append(String(value) + suffix);
+    }
+    const legend = appendElement(top, "span", "cf-legend");
+    const bar = appendElement(meter, "div", "cf-bar");
+    bar.setAttribute("aria-hidden", "true");
+    for (const [harness, abbrev, name] of [
+      ["antigravity", "agy", "AGY"], ["codex", "cdx", "Codex"], ["claude", "cld", "Claude"],
+    ]) {
+      const value = Number(shares[harness]);
+      const share = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+      const item = appendElement(legend, "span", "");
+      appendElement(item, "i", "dot " + abbrev);
+      item.append(`${name} ${share}%`);
+      appendElement(bar, "span", "cf-seg " + abbrev).style.width = `${share}%`;
+    }
     body.appendChild(meter);
 
     projectDockPanel.appendChild(body);
@@ -1608,6 +1618,10 @@
       stSpan.textContent = String(t.status || "proposed").toUpperCase();
       stSpan.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (t.dispatch) {
+          goSpan.click();
+          return;
+        }
         vscode.postMessage({
           type: "cycleDagTaskStatus",
           projectPath: projPath,
@@ -1621,7 +1635,9 @@
 
       const goSpan = document.createElement("span");
       goSpan.className = "dag-go";
-      goSpan.textContent = `→ ${HARNESS_SHORT[t.assignee] || t.assignee}`;
+      goSpan.textContent = t.dispatch ? ({ unknown: "Check delivery", prefill: "Press Enter", "clipboard-fallback": "Paste & send", terminal: "Check terminal" }[t.dispatch.phase] || "Pending")
+        : `→ ${HARNESS_SHORT[t.assignee] || t.assignee}`;
+      if (t.dispatch) goSpan.title = "Check the native chat, then click here to confirm delivery or allow another attempt.";
       goSpan.addEventListener("click", (e) => {
         e.stopPropagation();
         vscode.postMessage({
@@ -1737,12 +1753,14 @@
   // 将文章配图挂载到容器内（支持懒加载，加载报错时自动降级为排版占位图板）
   function mountImage(container, item, eager = false) {
     container.innerHTML = "";
-    if (!item.image) {
+    let source;
+    try { source = new URL(item.image); } catch { /* 缺图或相对链接使用本地占位图。 */ }
+    if (source?.protocol !== "https:" || source.username || source.password) {
       container.appendChild(createFallbackPlate(item));
       return;
     }
     const img = document.createElement("img");
-    img.src = item.image;
+    img.src = source.href;
     img.alt = item.title;
     img.loading = eager ? "eager" : "lazy";
     img.referrerPolicy = "no-referrer";
@@ -2168,7 +2186,8 @@
         const isMatch = msg.itemId ? b.dataset.itemId === msg.itemId : b.dataset.pending === "1";
         if (isMatch) {
           delete b.dataset.pending;
-          setAiBtnLabel(b, msg.ok ? `Sent · ${msg.harnessName || "AI"}` : "Failed");
+          const resultLabel = msg.ok ? `Sent · ${msg.harnessName || "AI"}` : "Failed";
+          setAiBtnLabel(b, msg.copied ? "Prompt copied" : resultLabel);
           setTimeout(() => {
             if (b.isConnected && !state.pendingReads.has(b.dataset.itemId)) {
               setAiBtnLabel(b, "Deep Read");

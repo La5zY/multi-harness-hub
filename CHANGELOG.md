@@ -2,6 +2,17 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.1.0] - 2026-12-11
+
+- The Side Chat turn rail picks up new messages while a conversation is open. Codex reconciles native history with the live log, keeps the same turn selected when late replies arrive, and shows checkpoints for long conversations. The turn picker lists the full history.
+- Claude Code and Antigravity stop stepping when the active native chat or window changes. An out-of-range jump keeps its previous marker, and a delivered command is distinguished from a verified viewport.
+- Project task dispatch now reserves a task across windows before sending it. Late receipts preserve completed tasks. The dashboard only shows the selected project's collaboration room.
+- Multiple windows preserve unread timestamps, dedicated conversation IDs and concurrent project memory updates. Closing an HTML preview during startup releases its port. Timed-out peer reviews release their child process and return a short diagnostic.
+- Ephemeral peer answers open as read-only Markdown in the current window. Task receipts distinguish accepted work, a prepared draft, and a copy to the clipboard. Webviews render project and task labels as text.
+- Windows waits for the owned Codex process to close after a failed handoff. Concurrent file creation preserves the existing file, and project, annotation and settings writers check the latest stored values.
+- New project memory folders use the exact filesystem path and a full SHA-256 identifier. Verified legacy folders stay in place. The Hub shows a recovery location when old records do not identify their project.
+- Agent Sessions, Nexus, native session files, telemetry, Git and process management now have separate, explicitly named modules. The repository includes a feature verification table and a process lifecycle guide.
+
 ## [2.0.21] - 2026-12-10
 
 - The Side Chat turn rail keeps the turn you pressed while its dots animate. Dragging still selects the dot at the release position.

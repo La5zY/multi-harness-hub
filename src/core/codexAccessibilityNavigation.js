@@ -8,7 +8,7 @@ function navigateCodexAxTurn({ turnIndex, totalTurns, prompt, promptIsUnique, se
   if (process.platform !== "darwin") return Promise.resolve(failure("unsupported_platform"));
   if (signal?.aborted) return Promise.resolve(failure("cancelled"));
   return new Promise(resolve => {
-    const helper = spawn("/usr/bin/osascript", ["-l", "JavaScript", path.join(__dirname, "codexAxTurn.jxa.js")],
+    const helper = spawn("/usr/bin/osascript", ["-l", "JavaScript", path.join(__dirname, "codexAccessibilityNavigation.jxa.js")],
       { stdio: ["pipe", "pipe", "ignore"], signal });
     let output = "";
     // After an interrupted process we cannot tell whether an AX action already reached the host.

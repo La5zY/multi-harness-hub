@@ -81,7 +81,6 @@ body[data-mode="nexus"] {
 .journal[hidden],
 .bento-deck[hidden],
 .mission-picker-wrap[hidden],
-.needs-action-strip[hidden],
 .sidechat-ribbon[hidden],
 .studio-dag-strip[hidden] {
   display: none !important;

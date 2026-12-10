@@ -7,11 +7,13 @@
 "use strict";
 
 const { spawn, execFileSync } = require("node:child_process");
-const { findBinary } = require("./process");
-const { macAccessibility } = require("./codexAxTurn.jxa");
+const path = require("node:path");
+const { findBinary } = require("./cliProcesses");
+const { macAccessibility } = require("./codexAccessibilityNavigation.jxa");
 
 // Codex rechecks smooth-scroll alignment 350 ms after dispatch.
 const CODEX_STEP_DELAY_MS = 500;
+const WINDOWS_POWERSHELL = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
 let _cachedHostIdePid = 0;
 
@@ -85,7 +87,7 @@ function resolveHostIdeAppPid(startPid = process.pid) {
         "Write-Output $best",
       ].join(" ");
       const out = execFileSync(
-        "powershell.exe",
+        WINDOWS_POWERSHELL,
         ["-NoProfile", "-NonInteractive", "-Command", psScript],
         { encoding: "utf8", timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
       ).trim();
@@ -217,6 +219,29 @@ function buildWin32PowerShellStepScript(steps, hostPid, stepDelayMs) {
   ].join("\n");
 }
 
+// Linux 复用一个包装进程协调焦点与节拍；工具路径和按键全部作为独立参数传递。
+function buildLinuxStepArgs(xdotool, hostPid, delay, keys) {
+  const sh = [
+    "set -e",
+    "i=0",
+    'tool=$1; pid=$2; delay=$3; shift 3',
+    'check_focus() {',
+    '  if [ "$pid" -gt 1 ]; then',
+    '    fg=$("$tool" getactivewindow getwindowpid 2>/dev/null || echo 0)',
+    '    if [ "$fg" != "$pid" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi',
+    '  fi',
+    '}',
+    'for key in "$@"; do',
+    '  check_focus',
+    '  if [ "$i" -gt 0 ]; then sleep "$delay"; check_focus; fi',
+    '  "$tool" key --clearmodifiers "$key"',
+    '  i=$((i + 1))',
+    'done',
+    'echo "OK:$i"',
+  ].join("\n");
+  return ["-c", sh, "codex-turn-stepper", xdotool, String(hostPid), delay, ...keys];
+}
+
 // 异步执行整串 Codex 轮次步进按键，并支持随时通过 `registerKill` 在用户连点新圆点或切换会话时毫秒级终止
 function runCodexTurnStepSequence(
   steps,
@@ -244,7 +269,7 @@ function runCodexTurnStepSequence(
     cmd = "/usr/bin/osascript";
     args = ["-l", "JavaScript", "-e", buildDarwinJxaStepScript(steps, effectivePid, stepDelayMs, sessionId)];
   } else if (platform === "win32") {
-    cmd = "powershell.exe";
+    cmd = WINDOWS_POWERSHELL;
     args = [
       "-NoProfile",
       "-NonInteractive",
@@ -253,33 +278,13 @@ function runCodexTurnStepSequence(
     ];
   } else if (platform === "linux") {
     const xdotool = findBinary("xdotool", ["/usr/bin/xdotool", "/usr/local/bin/xdotool"]);
-    if (!xdotool) {
+    if (!xdotool || !path.isAbsolute(xdotool)) {
       return Promise.resolve({ ok: false, reason: "missing_tool" });
     }
     const keySeq = steps.map((d) => (d === "up" ? "Alt+Up" : "Alt+Down"));
     const delaySec = Math.max(0.05, (Number(stepDelayMs) || CODEX_STEP_DELAY_MS) / 1000).toFixed(3);
-    const sh = [
-      "set -e",
-      "i=0",
-      `for k in ${keySeq.join(" ")}; do`,
-      `  if [ "${effectivePid}" -gt 1 ]; then`,
-      `    fg=$(${JSON.stringify(xdotool)} getactivewindow getwindowpid 2>/dev/null || echo 0)`,
-      `    if [ "$fg" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
-      "  fi",
-      `  if [ "$i" -gt 0 ]; then`,
-      `    sleep ${delaySec}`,
-      `    if [ "${effectivePid}" -gt 1 ]; then`,
-      `      fgAfter=$(${JSON.stringify(xdotool)} getactivewindow getwindowpid 2>/dev/null || echo 0)`,
-      `      if [ "$fgAfter" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
-      "    fi",
-      "  fi",
-      `  ${JSON.stringify(xdotool)} key --clearmodifiers "$k"`,
-      "  i=$((i + 1))",
-      "done",
-      `echo "OK:${steps.length}"`,
-    ].join("\n");
     cmd = "/bin/sh";
-    args = ["-c", sh];
+    args = buildLinuxStepArgs(xdotool, effectivePid, delaySec, keySeq);
   } else {
     return Promise.resolve({ ok: false, reason: "unsupported_platform" });
   }
@@ -367,5 +372,6 @@ module.exports = {
   checkMacAccessibilityTrustedSync,
   buildDarwinJxaStepScript,
   buildWin32PowerShellStepScript,
+  buildLinuxStepArgs,
   runCodexTurnStepSequence,
 };

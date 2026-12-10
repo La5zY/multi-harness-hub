@@ -91,6 +91,7 @@ const vsixManifestXml = `<?xml version="1.0" encoding="utf-8"?>
 `;
 
 const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "vsix-stage-"));
+const zipTmp = `${outFile}.tmp.${process.pid}.zip`;
 try {
   const extDir = path.join(stageDir, "extension");
   fs.mkdirSync(extDir, { recursive: true });
@@ -117,7 +118,6 @@ try {
     "utf8"
   );
 
-  const zipTmp = `${outFile}.tmp.${process.pid}.zip`;
   if (fs.existsSync(zipTmp)) fs.unlinkSync(zipTmp);
 
   if (process.platform === "win32") {
@@ -140,14 +140,14 @@ try {
         { stdio: "inherit" }
       );
     }
-    fs.renameSync(zipTmp, outFile);
   } else {
     const zipBin = fs.existsSync("/usr/bin/zip") ? "/usr/bin/zip" : "zip";
     execFileSync(zipBin, ["-rq", zipTmp, "."], { cwd: stageDir });
-    fs.renameSync(zipTmp, outFile);
   }
 
+  fs.renameSync(zipTmp, outFile);
   console.log("Packaged VSIX:", outFile);
 } finally {
   fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.rmSync(zipTmp, { force: true });
 }

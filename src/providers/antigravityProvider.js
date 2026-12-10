@@ -16,32 +16,32 @@ const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
   normalizePath,
-  parseTimestampMs,
-  cleanTitle,
-  computeStepTokensPerSec,
   unwrapQuotedPath,
   isExistingFile,
-  isNoiseFilePath,
-  isTooBroadDir,
   isStandaloneScratchDir,
   ensureStandaloneWorkspaceDir,
-  createProject,
-  createSession,
-  toIdAllowSet,
   removePathWithTrash,
   isSafeSessionId,
   isStrictSubpath,
-  withFileLockSync,
-  atomicWriteTextSync,
-} = require("../core/types");
+} = require("../core/workspacePaths");
+const {
+  parseTimestampMs,
+  cleanTitle,
+  createProject,
+  createSession,
+  toIdAllowSet,
+} = require("../core/sessionRecords");
+const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
+const { isNoiseFilePath } = require("../core/sessionFiles");
+const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const {
   statToken,
   statDirFilesToken,
   readFileTailUtf8,
   readFileHeadTailUtf8,
-} = require("../core/cache");
+} = require("../core/fileChangeCache");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
-const { findBinary, execFileAsync, shellQuote } = require("../core/process");
+const { findBinary, execFileAsync } = require("../core/cliProcesses");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 
 // Antigravity 的 pbtxt 会把中文等非 ASCII 字符转成八进制字节序列（如 \344\270\255），需按字节拼回 UTF-8
@@ -95,7 +95,7 @@ const READ_TOOLS = new Set(["read_file", "view_file"]);
 
 class AntigravityProvider extends BaseProvider {
   // 初始化 Antigravity 提供器，绑定本地摘要库、对话 brain 目录、注释文件目录与项目配置目录
-  constructor() {
+  constructor({ baseHome = HOME } = {}) {
     super({
       id: "antigravity",
       name: "Antigravity",
@@ -105,13 +105,13 @@ class AntigravityProvider extends BaseProvider {
       models: [{ id: "ag-neon", label: "Gemini 4 Neon" }],
       desktopAppPaths: ["/Applications/Antigravity.app"],
     });
-    this._rootDir = path.join(HOME, ".gemini", "antigravity");
+    this._rootDir = path.join(baseHome, ".gemini", "antigravity");
     this._dbPath = path.join(this._rootDir, "conversation_summaries.db");
     this._annotationsDir = path.join(this._rootDir, "annotations");
     this._brainDir = path.join(this._rootDir, "brain");
     this._conversationsDir = path.join(this._rootDir, "conversations");
-    this._cliBrainDir = path.join(HOME, ".gemini", "antigravity-cli", "brain");
-    this._projectsDir = path.join(HOME, ".gemini", "config", "projects");
+    this._cliBrainDir = path.join(baseHome, ".gemini", "antigravity-cli", "brain");
+    this._projectsDir = path.join(baseHome, ".gemini", "config", "projects");
     this._timers = new Set();
   }
 
@@ -883,14 +883,14 @@ class AntigravityProvider extends BaseProvider {
   // 显式指定 --app_data_dir=antigravity，避免 agy CLI 默认写入隔离的 ~/.gemini/antigravity-cli 目录导致与桌面端脱节
   // Explicitly pass --app_data_dir=antigravity so CLI sessions share the exact same DB as Antigravity.app & VS Code
   buildTerminalCommand(cliBin, { sessionId, projectPath, prompt } = {}) {
-    const parts = [shellQuote(cliBin), "--app_data_dir=antigravity"];
+    const parts = [cliBin, "--app_data_dir=antigravity"];
     if (sessionId) {
-      parts.push("--resume", shellQuote(sessionId));
+      parts.push("--resume", sessionId);
     } else if (projectPath) {
-      parts.push("--add-dir", shellQuote(projectPath));
+      parts.push("--add-dir", projectPath);
     }
-    if (prompt) parts.push(shellQuote(prompt));
-    return parts.join(" ");
+    if (prompt) parts.push(prompt);
+    return parts;
   }
 
   // 在 VS Code 右侧边栏唤醒 Antigravity 面板，并按需打开指定历史会话或新建空白对话
@@ -933,10 +933,10 @@ class AntigravityProvider extends BaseProvider {
   // Reuse Antigravity's persistent deep-read conversation (or create & name it once), then inject & submit prompt
   async sendPromptInExtension(
     vscodeApi,
-    { prompt, projectPath, sessionId = "", sessionTitle, deepReadTitle = "", onSessionCreated } = {}
+    { prompt, projectPath, sessionId = "", sessionTitle, deepReadTitle = "", taskDispatch = false, onSessionCreated } = {}
   ) {
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
-    if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return false;
+    if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return taskDispatch ? { ok: false, dispatched: false } : false;
     // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
 
@@ -1092,37 +1092,41 @@ class AntigravityProvider extends BaseProvider {
   // 当 Antigravity 桌面端关闭时，直接无损更新 ~/.gemini/antigravity/annotations/<id>.pbtxt，供 VS Code 独立 agy --hub 实时同步读取
   // Lossless local pbtxt updater so rename/pin/archive keep working inside VS Code when Antigravity.app is closed
   _updateAnnotationPbtxt(conversationId, patch = {}) {
+    if (!isSafeSessionId(conversationId)) return { ok: false, error: "Invalid conversation ID" };
     try {
       fs.mkdirSync(this._annotationsDir, { recursive: true });
       const fp = path.join(this._annotationsDir, `${conversationId}.pbtxt`);
-      let raw = fs.existsSync(fp) ? fs.readFileSync(fp, "utf8").trim() : "";
+      return withFileLockSync(fp, () => {
+        const original = fs.existsSync(fp) ? fs.readFileSync(fp, "utf8") : null;
+        let raw = original?.trim() || "";
 
-      if (patch.title !== undefined) {
-        const escaped = String(patch.title).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        const field = `title:"${escaped}"`;
-        if (/\btitle\s*:\s*"(?:\\.|[^"\\])*"/.test(raw)) {
-          raw = raw.replace(/\btitle\s*:\s*"(?:\\.|[^"\\])*"/, field);
-        } else {
-          raw = raw ? `${field}  ${raw}` : field;
+        if (patch.title !== undefined) {
+          const escaped = String(patch.title).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const field = `title:"${escaped}"`;
+          if (/\btitle\s*:\s*"(?:\\.|[^"\\])*"/.test(raw)) {
+            raw = raw.replace(/\btitle\s*:\s*"(?:\\.|[^"\\])*"/, () => field);
+          } else {
+            raw = raw ? `${field}  ${raw}` : field;
+          }
         }
-      }
-      if (patch.pinned !== undefined) {
-        raw = raw.replace(/\s*\bpinned\s*:\s*(?:true|false)\b/g, "").trim();
-        if (patch.pinned) raw = raw ? `${raw}  pinned:true` : "pinned:true";
-      }
-      if (patch.archived !== undefined) {
-        raw = raw.replace(/\s*\barchived\s*:\s*(?:true|false)\b/g, "").trim();
-        if (patch.archived) {
-          const sec = Math.floor(Date.now() / 1000);
-          raw = raw
-            ? `${raw}  archived:true  archival_status_timestamp:{seconds:${sec}  nanos:0}`
-            : `archived:true  archival_status_timestamp:{seconds:${sec}  nanos:0}`;
+        if (patch.pinned !== undefined) {
+          raw = raw.replace(/\s*\bpinned\s*:\s*(?:true|false)\b/g, "").trim();
+          if (patch.pinned) raw = raw ? `${raw}  pinned:true` : "pinned:true";
         }
-      }
+        if (patch.archived !== undefined) {
+          raw = raw.replace(/\s*\barchived\s*:\s*(?:true|false)\b/g, "").trim();
+          if (patch.archived) {
+            const sec = Math.floor(Date.now() / 1000);
+            raw = raw
+              ? `${raw}  archived:true  archival_status_timestamp:{seconds:${sec}  nanos:0}`
+              : `archived:true  archival_status_timestamp:{seconds:${sec}  nanos:0}`;
+          }
+        }
 
-      fs.writeFileSync(fp, raw + "\n", "utf8");
-      this.invalidateCache();
-      return { ok: true, via: "pbtxt" };
+        atomicWriteTextSync(fp, raw + "\n", { expectedText: original });
+        this.invalidateCache();
+        return { ok: true, via: "pbtxt" };
+      });
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
     }
@@ -1278,7 +1282,7 @@ class AntigravityProvider extends BaseProvider {
     }
     const cli = this.resolveCliBinary();
     if (cli) {
-      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000);
+      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000, { children: this._activeChildren });
       if (cleanup.ok) {
         this._recordDeletedTombstones([cleanId]);
         this.invalidateCache();

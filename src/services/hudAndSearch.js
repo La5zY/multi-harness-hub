@@ -9,9 +9,9 @@ const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const path = require("node:path");
 const vscode = require("vscode");
-const { enrichHubDataWithGit } = require("../core/git");
-const { summarizeTokenTelemetry } = require("../core/types");
-const { codexNavigationContext, extractSessionTurnOutline } = require("../core/turnOutline");
+const { enrichHubDataWithGit } = require("../core/gitWorkspace");
+const { summarizeTokenTelemetry } = require("../core/tokenTelemetry");
+const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveActiveProjectWorkspaceFolder,
@@ -614,7 +614,7 @@ async function showTurnDirectoryPalette({
     return null;
   }
 
-  const outline = extractSessionTurnOutline(targetSession, { maxTurns: 240 });
+  const outline = extractSessionTurnOutline(targetSession, { maxTurns: Infinity });
   if (!outline.turns.length) {
     vscode.window.showInformationMessage("Active conversation has no recorded turns yet.");
     return null;
@@ -672,19 +672,28 @@ async function showTurnDirectoryPalette({
       const current = viewProvider?.getOpenSessionState(currentActiveHarness);
       if (liveDetected?.isHomeScreen || (liveDetected?.sessionId && liveDetected.sessionId !== targetSession.id) ||
           resolveSessionFocus(currentActiveHarness, current, liveDetected) !== key) return;
-      await bridge.jumpToSideChatTurn(registry, {
+      const latestSession = registry.loadAll(cfg).sessions.find(s => s.harness === currentActiveHarness && s.id === targetSession.id);
+      const latestOutline = extractSessionTurnOutline(latestSession, { maxTurns: Infinity });
+      const turn = matchOutlineTurn(latestOutline, t);
+      if (!turn) {
+        vscode.window.setStatusBarMessage?.("Turns changed. Open the turn directory again.", 3000);
+        return;
+      }
+      const result = await bridge.jumpToSideChatTurn(registry, {
         harness: targetSession.harness,
         sessionId: targetSession.id,
-        sessionTitle: targetSession.title,
-        projectPath: targetSession.projectPath || "",
-        turnIndex: t.index,
-        turnNumber: t.turnNumber,
-        totalTurns: outline.totalTurns,
-        prompt: t.prompt,
-        promptIsUnique: t.uniquePrompt === true,
-        ...codexNavigationContext(outline, liveDetected, readNativeSessionId),
-        alreadyOpenInSideChat: liveDetected?.sessionId === targetSession.id,
+        sessionTitle: latestSession.title,
+        projectPath: latestSession.projectPath || "",
+        turnIndex: turn.index,
+        turnNumber: turn.turnNumber,
+        totalTurns: latestOutline.totalTurns,
+        prompt: turn.prompt,
+        promptIsUnique: turn.uniquePrompt === true,
+        ...turnNavigationContext(latestOutline, liveDetected, readNativeSessionId, effStorageDb || storageDbPath),
       });
+      if (result?.reason === "step_limit") {
+        vscode.window.setStatusBarMessage("This turn exceeds the native chat navigation limit.", 3000);
+      }
     });
 
     qp.onDidHide(() => finish(null));

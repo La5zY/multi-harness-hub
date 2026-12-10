@@ -74,17 +74,14 @@
     moveFolder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.4 1.5h5.5a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z"/><path d="M6 9.2h4.2"/><path d="M8.6 7.6l1.8 1.6-1.8 1.6"/></svg>`,
     promote: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="6.2" width="7.6" height="7.2" rx="1.2"/><path d="M8.8 7.2L13.6 2.4"/><path d="M10 2.4h3.6V6"/></svg>`,
     unlink: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M5.4 8h5.2"/></svg>`,
-    clean: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.5l3 3L12.8 5"/><path d="M2.5 4.5h4M2.5 12.5h2.5"/></svg>`,
     allGrid: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1"/><rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1"/><rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1"/></svg>`,
     plus: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>`,
     external: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h6.5V10"/><path d="M12.5 3.5L5.5 10.5"/></svg>`,
     sync: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 5.5h9.8l-2.2-2.2"/><path d="M13.2 10.5H3.4l2.2 2.2"/></svg>`,
     check: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1 6.5-6.6"/></svg>`,
     home: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4L8 2.8l5.5 4.6"/><path d="M4.2 6.6v6.2a.8.8 0 0 0 .8.8h6a.8.8 0 0 0 .8-.8V6.6"/></svg>`,
-    refresh: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.6L13.5 6"/><path d="M13.5 2.8V6h-3.2"/></svg>`,
     sliders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="8" r="1.2" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.2" fill="currentColor"/></svg>`,
     attach: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.1 7.4l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.2 2.2 0 0 1 3.1 3.1l-5.7 5.7a1.1 1.1 0 0 1-1.6-1.6l5.1-5.1"/></svg>`,
-    turnRail: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor" stroke="none"/><path d="M8 5.6v2.2"/><circle cx="8" cy="10" r="1.5" fill="currentColor" stroke="none"/><circle cx="8" cy="13.5" r="1.8"/></svg>`,
     more: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.4" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.6" cy="8" r="1.2"/></svg>`,
   };
 
@@ -1526,12 +1523,16 @@
     const enabledSet = new Set(state.enabledHarnesses);
 
     // 创建顶部单个模型工作空间筛选胶囊按钮并绑定切换点击事件
-    const makeChip = (id, html, title) => {
+    const makeChip = (id, title) => {
       const btn = document.createElement("button");
       btn.className = "chip" + (state.filterHarness === id ? " active" : "");
       btn.dataset.filter = id;
       btn.title = title;
-      btn.innerHTML = html;
+      btn.innerHTML = id === "all" ? ICONS.allGrid : (Object.hasOwn(ICONS, id) ? ICONS[id] : "");
+      const count = document.createElement("span");
+      count.id = "cnt-" + id;
+      count.textContent = String(state.counts[id] || 0);
+      btn.appendChild(count);
       btn.addEventListener("click", () => {
         closeCtxMenu();
         closeToolsPopover();
@@ -1547,16 +1548,14 @@
     };
 
     filterChips.appendChild(
-      makeChip("all", `${ICONS.allGrid}<span id="cnt-all">${state.counts.all || 0}</span>`, "All harnesses")
+      makeChip("all", "All harnesses")
     );
 
     for (const h of CATALOG) {
       if (enabledSet.size > 0 && !enabledSet.has(h.id)) continue;
-      const cnt = state.counts[h.id] || 0;
       filterChips.appendChild(
         makeChip(
           h.id,
-          `${ICONS[h.id] || ""}<span id="cnt-${h.id}">${cnt}</span>`,
           `${h.name} (${capabilityTag(h.id)})`
         )
       );

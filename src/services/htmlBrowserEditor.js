@@ -12,7 +12,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
-const { escapeHtml } = require("../core/types");
+const { escapeHtml } = require("../core/htmlEscaping");
 const {
   HTML_BROWSER_VIEW_TYPE,
   LoopbackHtmlServer,

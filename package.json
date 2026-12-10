@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
-  "version": "2.0.21",
+  "version": "2.1.0",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {

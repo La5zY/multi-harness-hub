@@ -86,7 +86,7 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
   try {
     Module._load = function (name, ...args) {
       if (name === "vscode") return vscode;
-      if (name === "../core/codexAxTurn") return { async navigateCodexAxTurn(options) {
+      if (name === "../core/codexAccessibilityNavigation") return { async navigateCodexAxTurn(options) {
         axCalls.push(options);
         return axResult;
       } };
@@ -109,7 +109,7 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
     ({ WorkspaceBridge } = require("../src/services/workspaceBridge"));
   } finally { Module._load = load; }
   const bridge = Object.assign(Object.create(WorkspaceBridge.prototype), {
-    _turnJumpGenByHarness: new Map(), _activeJumpSessionByHarness: new Map(), _turnCursorBySession: new Map(),
+    _turnJumpGenByHarness: new Map(), _activeJumpSessionByHarness: new Map(),
   });
   const jump = () => bridge.jumpToSideChatTurn(null, {
     harness: "codex", sessionId: "fixture", turnIndex: 1, totalTurns: 3, alreadyOpenInSideChat: true,
@@ -117,7 +117,6 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
   });
   assert.equal((await jump()).navigationStatus, "dispatched");
   assert.deepEqual(commands, ["chatgpt.sidebarSecondaryView.focus"]);
-  assert.equal(bridge._turnCursorBySession.size, 0);
   vscode.window.state.focused = false;
   assert.equal((await jump()).reason, "focus_failed");
   assert.equal(dispatches, 1);

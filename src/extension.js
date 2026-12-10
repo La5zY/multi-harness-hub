@@ -4,19 +4,20 @@
 "use strict";
 
 const { syncGlassImports, isHubManagedGlass, wrapGlassStyle } = require("./core/glassImports");
-const { atomicWriteTextSync } = require("./core/types");
+const { atomicWriteTextSync } = require("./core/fileStore");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
-const { ProviderRegistry } = require("./providers/registry");
+const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
-const { SessionsViewProvider } = require("./services/sessionsViewProvider");
+const { makeSessionStore, makeSeenSessionStore } = require("./core/windowSessionStores");
+const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
-const { WelcomePanelController } = require("./services/welcomePanel");
+const { NexusDashboardController } = require("./services/nexusDashboardPanel");
 const {
   HTML_BROWSER_VIEW_TYPE,
   HtmlBrowserEditorProvider,
@@ -26,9 +27,14 @@ const {
   showOmniSearchPalette,
   showTurnDirectoryPalette,
 } = require("./services/hudAndSearch");
-const { invalidateGitCache } = require("./core/git");
+const { invalidateGitCache } = require("./core/gitWorkspace");
+const { onLegacyProjectBucket } = require("./core/projectFolderStore");
 const { recordPathRemap } = require("./core/fileTreeSync");
-const { normalizePath, resolveStandaloneWorkspaceDir, ensureStandaloneWorkspaceDir } = require("./core/types");
+const {
+  normalizePath,
+  resolveStandaloneWorkspaceDir,
+  ensureStandaloneWorkspaceDir,
+} = require("./core/workspacePaths");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
@@ -181,80 +187,20 @@ function createReloadPromptWatcher(context, bridge) {
   };
 }
 
-// 持久化每家模型专属长驻会话（如「AI 情报精读」和「AI 代码审查」）的会话 ID：
-// 同时维护进程内同步内存镜像 `memMap`，避免连续点击时因 `globalState.update` 异步落盘延迟而读到空 ID 误开新对话框
-// Persist dedicated long-lived session IDs per harness with a synchronous in-memory mirror to prevent back-to-back race conditions
-function makeSessionStore(globalState, storageKey) {
-  const initial = globalState.get(storageKey, {});
-  const memMap = initial && typeof initial === "object" ? { ...initial } : {};
-  return {
-    get: (harnessId) => {
-      if (memMap[harnessId]) return String(memMap[harnessId]);
-      const map = globalState.get(storageKey, {});
-      return map && typeof map === "object" ? String(map[harnessId] || "") : "";
-    },
-    set: async (harnessId, sessionId) => {
-      const clean = String(sessionId || "").trim();
-      memMap[harnessId] = clean;
-      const prev = globalState.get(storageKey, {});
-      const next = { ...(prev && typeof prev === "object" ? prev : {}), [harnessId]: clean };
-      await globalState.update(storageKey, next);
-    },
-  };
-}
-
-// 维护每条会话的“最后已读时间戳”（自动裁剪保留最近 400 条），用于准确计算左侧栏未读圆点提醒
-function makeSeenSessionStore(globalState) {
-  const KEY = "harnessHub.seenSessions";
-  const INIT_KEY = "harnessHub.seenSessionsInitialized";
-  const rawInitial = globalState.get(KEY, {});
-  let memMap = rawInitial && typeof rawInitial === "object" ? { ...rawInitial } : {};
-  let initialized = Boolean(globalState.get(INIT_KEY, false));
-
-  // 按时间戳保留最近活跃的前 N 条记录，防止全局持久化字典无限膨胀
-  const capEntries = (obj, max = 400) => {
-    const entries = Object.entries(obj);
-    return entries.length > max
-      ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, max))
-      : obj;
-  };
-
-  return {
-    get: (sessionKey) => Number(memMap[sessionKey] || 0),
-    seedIfUninitialized: (sessions) => {
-      if (initialized) return;
-      initialized = true;
-      const seeded = {};
-      const now = Date.now();
-      for (const s of sessions || []) {
-        if (s?.harness && s?.id) {
-          seeded[`${s.harness}:${s.id}`] = Math.max(now, Number(s.updatedAt) || 0);
-        }
-      }
-      memMap = capEntries(seeded);
-      Promise.resolve(globalState.update(KEY, memMap)).catch(() => {});
-      Promise.resolve(globalState.update(INIT_KEY, true)).catch(() => {});
-    },
-    markSeen: async (sessionKey, ts = Date.now()) => {
-      memMap = capEntries({ ...memMap, [sessionKey]: ts });
-      await globalState.update(KEY, memMap);
-    },
-    markManySeen: async (sessions) => {
-      const next = { ...memMap };
-      const now = Date.now();
-      for (const s of sessions || []) {
-        if (s?.harness && s?.id) {
-          next[`${s.harness}:${s.id}`] = Math.max(now, Number(s.updatedAt) || 0);
-        }
-      }
-      memMap = capEntries(next);
-      await globalState.update(KEY, memMap);
-    },
-  };
-}
-
 // VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧微缩轮次轨、中央 Nexus 看板、主题自愈与全局命令
 function activate(context) {
+  // 旧资料没有可验证的项目根时，显示原目录，允许用户检查并手动合并所需内容。
+  const recoveryNotices = new Set();
+  context.subscriptions.push(onLegacyProjectBucket(({ previous, current, project }) => {
+    const key = previous + "\n" + current;
+    if (recoveryNotices.has(key)) return;
+    recoveryNotices.add(key);
+    const message = `Previous Hub files may belong to ${project}. Previous folder: ${previous}. Current folder: ${current}. Review the previous files before copying or merging them.`;
+    Promise.resolve(vscode.window.showWarningMessage(message, "Reveal Previous Folder"))
+      .then(choice => choice === "Reveal Previous Folder" && vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(previous)))
+      .catch(() => {});
+  }));
+
   // 独立目录的视图工具栏由宿主创建，折叠状态下也能为 CSS 提供稳定的身份标记。
   const syncStandaloneContext = () => {
     const folders = vscode.workspace.workspaceFolders || [];
@@ -267,8 +213,9 @@ function activate(context) {
   ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   registry.get("codex").setWindowLogDirectory(context.logUri?.fsPath);
-  const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
-  const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions");
+  const profileDirectory = context.globalStorageUri?.fsPath;
+  const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions", profileDirectory);
+  const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions", profileDirectory);
   const bridge = new WorkspaceBridge(deepReadStore);
   // 仅向本机 MCP 暴露当前可信窗口中已打开的本地工作目录。
   const getHandoffProjects = () => {
@@ -290,7 +237,7 @@ function activate(context) {
   }
   const htmlBrowserProvider = new HtmlBrowserEditorProvider(bridge);
   bridge.setHtmlBrowserProvider(htmlBrowserProvider);
-  const seenStore = makeSeenSessionStore(context.globalState);
+  const seenStore = makeSeenSessionStore(context.globalState, profileDirectory);
   const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
 
   let viewProvider = null;
@@ -322,7 +269,7 @@ function activate(context) {
     : "";
 
   const windowIdentity = context.logUri?.fsPath?.match(/[\\/]logs[\\/]([^\\/]+[\\/]window\d+)(?:[\\/]|$)/i)?.[1] || vscode.env.sessionId;
-  viewProvider = new SessionsViewProvider(
+  viewProvider = new AgentSessionsSidebarProvider(
     context.extensionUri,
     registry,
     bridge,
@@ -488,7 +435,7 @@ function activate(context) {
   };
   syncSideChatTurnRailContexts();
 
-  const welcomePanel = new WelcomePanelController(
+  const welcomePanel = new NexusDashboardController(
     context.extensionUri,
     registry,
     bridge,
@@ -511,13 +458,12 @@ function activate(context) {
     });
 
   viewProvider.setActionHandlers({
-    onAskSideQuestion: handleQuickSideQuestion,
     captureVisibleReader: key => sessionGroups.captureVisibleReader(key),
     onEnsureStandaloneWorkspace: (pendingAction = null) =>
       ensureStandaloneWorkspaceMounted({ force: true, pendingAction }),
   });
 
-  viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
+  viewProvider.setOnSessionFocusChanged(harness => {
     bridge.invalidateTurnCursor(harness);
     refreshTurnRails(false);
   });

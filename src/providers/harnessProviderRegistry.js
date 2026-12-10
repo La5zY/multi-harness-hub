@@ -13,11 +13,10 @@ const {
   isOpenableFolder,
   isStandaloneScratchDir,
   isTooBroadDir,
-  sortSessionsPinnedFirst,
-  createProject,
-} = require("../core/types");
-const { createBoundedCoalescer, statToken } = require("../core/cache");
-const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/git");
+} = require("../core/workspacePaths");
+const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecords");
+const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../core/fileChangeCache");
+const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
   resolvePathRemapStorePath,
@@ -291,12 +290,13 @@ function unifyProjectsByWorkspace(
 class ProviderRegistry {
   // 初始化多模型统一注册表，默认装载 Antigravity、Codex 与 Claude Code 三家提供器
   constructor(providers = null, { baseHome = HOME } = {}) {
-    const list = providers || [
-      new AntigravityProvider(),
-      new CodexProvider(),
-      new ClaudeProvider(),
-    ];
     this._baseHome = baseHome || HOME;
+    const options = { baseHome: this._baseHome };
+    const list = providers || [
+      new AntigravityProvider(options),
+      new CodexProvider(options),
+      new ClaudeProvider(options),
+    ];
     this._providers = new Map();
     for (const p of list) this.register(p);
   }
@@ -733,8 +733,9 @@ class ProviderRegistry {
       for (const target of provider.getWatchTargets()) {
         if (!target.dir || !fs.existsSync(target.dir)) continue;
         // 按目标文件匹配规则过滤磁盘变动事件，命中时使对应 Provider 缓存失效并触发防抖刷新
-        const handleEvent = (_ev, filename) => {
+        const handleEvent = (_ev, filename, directory = target.dir) => {
           if (!filename || !target.match || target.match(String(filename))) {
+            noteNativeFileChange(filename ? path.join(directory, String(filename)) : "");
             coalescer.trigger(provider.id);
           }
         };
@@ -750,7 +751,8 @@ class ProviderRegistry {
               for (const ent of fs.readdirSync(target.dir, { withFileTypes: true })) {
                 if (!ent.isDirectory()) continue;
                 registerWatcher(
-                  fs.watch(path.join(target.dir, ent.name), { persistent: false }, handleEvent)
+                  fs.watch(path.join(target.dir, ent.name), { persistent: false },
+                    (event, filename) => handleEvent(event, filename, path.join(target.dir, ent.name)))
                 );
               }
             } catch {}

@@ -10,16 +10,16 @@ const crypto = require("node:crypto");
 const vscode = require("vscode");
 
 // 生成中央 Nexus 任务看板与每日 AI 情报简报双模式面板的 Webview HTML
-function buildWelcomeHtml(webview, extensionUri) {
+function buildNexusDashboardHtml(webview, extensionUri) {
   const nonce = crypto.randomBytes(16).toString("hex");
-  const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "welcome.css"));
-  const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "welcome.js"));
+  const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "nexusDashboard.css"));
+  const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "nexusDashboard.js"));
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nexus Command</title>
   <link rel="stylesheet" href="${cssUri}" />
@@ -125,4 +125,4 @@ function buildWelcomeHtml(webview, extensionUri) {
 </html>`;
 }
 
-module.exports = { buildWelcomeHtml };
+module.exports = { buildNexusDashboardHtml };

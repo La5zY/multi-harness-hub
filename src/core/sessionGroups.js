@@ -2,7 +2,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, isSafeSessionId, withFileLockSync, atomicWriteTextSync } = require("./types");
+const { HOME, isSafeSessionId } = require("./workspacePaths");
+const { withFileLockSync, atomicWriteTextSync } = require("./fileStore");
 
 // 原生记录只通过 harness:id 引用，Hub 独立保存分组。
 function resolveSessionGroupsPath(baseHome = HOME) {

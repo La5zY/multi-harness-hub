@@ -17,8 +17,9 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
-const { findBinary } = require("../src/core/process");
-const { ProviderRegistry } = require("../src/providers/registry");
+const { windowsBatchLaunch } = require("../src/core/windowsCliLaunch");
+const { findBinary } = require("../src/core/cliProcesses");
+const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
@@ -40,7 +41,8 @@ const {
 } = require("../src/core/htmlPreviewServer");
 const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepper");
 
-const { atomicWriteTextSync, normalizePath } = require("../src/core/types");
+const { normalizePath } = require("../src/core/workspacePaths");
+const { atomicWriteTextSync, withFileLockSync } = require("../src/core/fileStore");
 
 const { isHubManagedGlass, syncGlassImports, buildGlassBundle } = require("../src/core/glassImports");
 
@@ -152,6 +154,13 @@ function parseJsonc(raw) {
   return trimmed ? JSON.parse(trimmed) : {};
 }
 
+// 安装和卸载共用一把短锁；若编辑器已保存新内容，保留新版本并让下一次安装重新合并。
+function saveIdeSettings(settingsPath, settings, original) {
+  withFileLockSync(settingsPath, () => {
+    atomicWriteTextSync(settingsPath, JSON.stringify(settings, null, 2) + "\n", { expectedText: original });
+  });
+}
+
 // 自动探测开发者的 VS Code / VS Code Insiders / Cursor 命令行与配置文件路径
 // Auto-discover IDE CLI binary and User settings.json across macOS, Linux, and Windows
 function resolveIdeEnvironment(preferredIde = "auto") {
@@ -255,11 +264,26 @@ function resolveIdeEnvironment(preferredIde = "auto") {
 }
 
 // 同步调用目标 IDE 命令行工具（兼容 Windows `.cmd` 包装脚本）
-function runIdeCli(cliBin, args) {
-  if (process.platform === "win32" && cliBin.toLowerCase().endsWith(".cmd")) {
-    return execFileSync("cmd.exe", ["/c", cliBin, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+function runIdeCli(cliBin, args, platform = process.platform, execute = execFileSync) {
+  const options = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(cliBin)) return execute(cliBin, args, options);
+
+  const binDir = path.dirname(fs.realpathSync(cliBin));
+  const exeName = { code: "Code.exe", "code-insiders": "Code - Insiders.exe", cursor: "Cursor.exe" }[
+    path.basename(cliBin).replace(/\.(cmd|bat)$/i, "").toLowerCase()
+  ];
+  const root = path.dirname(binDir);
+  // VS Code 的 bin 位于安装根目录；Cursor 也会装在 resources/app/bin。
+  const nested = path.basename(root).toLowerCase() === "app" && path.basename(path.dirname(root)).toLowerCase() === "resources";
+  const install = nested ? path.resolve(root, "../..") : root;
+  const entry = path.join(install, "resources", "app", "out", "cli.js");
+  if (exeName && fs.existsSync(path.join(install, exeName)) && fs.existsSync(entry)) {
+    return execute(path.join(install, exeName), [entry, ...args], {
+      ...options, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", VSCODE_DEV: "" },
+    });
   }
-  return execFileSync(cliBin, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const batch = windowsBatchLaunch(cliBin, args);
+  return execute(batch.file, batch.args, { ...options, windowsVerbatimArguments: true, env: { ...process.env, ...batch.env } });
 }
 
 // 直接复用运行时的 ProviderRegistry 检测三家 AI 的扩展与命令行工具，避免维护两套检测代码
@@ -448,7 +472,8 @@ async function main() {
     }
     if (ide.settingsPath && fs.existsSync(ide.settingsPath)) {
       try {
-        const cur = parseJsonc(fs.readFileSync(ide.settingsPath, "utf8"));
+        const original = fs.readFileSync(ide.settingsPath, "utf8");
+        const cur = parseJsonc(original);
         if (cur && typeof cur === "object") {
           let dirty = false;
           const assoc = cur["workbench.editorAssociations"];
@@ -501,7 +526,7 @@ async function main() {
             dirty = true;
           }
           if (dirty) {
-            fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+            saveIdeSettings(ide.settingsPath, cur, original);
           }
 
           // 同步从 Electron `out/main.js` 的 Vibrancy 内联样式中剥离 `glass.css`，恢复原生右侧栏顶部切换头
@@ -522,16 +547,16 @@ async function main() {
                     mainRaw.slice(0, mStart + marker.length) +
                     JSON.stringify(pluginObj) +
                     mainRaw.slice(mEnd);
-                  const tmpMain = `${permCheck.mainJsPath}.mhh-tmp.${process.pid}`;
-                  fs.writeFileSync(tmpMain, nextMain, "utf8");
-                  fs.renameSync(tmpMain, permCheck.mainJsPath);
+                  atomicWriteTextSync(permCheck.mainJsPath, nextMain);
                   log("OK", `Cleaned Multi-Harness Hub CSS bundle from ${path.basename(permCheck.mainJsPath)}`);
                 }
               }
             }
           }
         }
-      } catch {}
+      } catch (error) {
+        throw new Error("Could not complete settings cleanup. " + error.message);
+      }
     }
     log("OK", `Uninstalled Multi-Harness Hub from ${ide.name}. Reload window to complete.`);
     return;
@@ -662,6 +687,7 @@ async function main() {
   if (!opts.dryRun) {
     fs.mkdirSync(path.dirname(ide.settingsPath), { recursive: true });
     let cur = {};
+    let original = null;
     if (fs.existsSync(ide.settingsPath)) {
       const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
       const bakPath = `${ide.settingsPath}.mhh-bak.${stamp}`;
@@ -680,7 +706,8 @@ async function main() {
         }
       } catch {}
       try {
-        cur = parseJsonc(fs.readFileSync(ide.settingsPath, "utf8"));
+        original = fs.readFileSync(ide.settingsPath, "utf8");
+        cur = parseJsonc(original);
       } catch {
         log("Warn", "Could not parse existing settings.json; skipped automatic settings merge.");
         cur = null;
@@ -853,7 +880,7 @@ async function main() {
         }
       }
 
-      fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
+      saveIdeSettings(ide.settingsPath, cur, original);
       log("OK", `Updated ${ide.name} settings (launchMode="${opts.mode}")`);
       if (newlyPatchedTurnRailCss) {
         log("Notice", `Updated Hub CSS was written to Electron main.js — click VS Code's [Restart] button (or Cmd+Q & reopen once) to activate.`);
@@ -888,6 +915,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  runIdeCli,
+  saveIdeSettings,
   parseCliArgs,
   warnMissingCss,
   parseJsonc,

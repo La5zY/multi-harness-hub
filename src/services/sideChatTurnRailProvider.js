@@ -9,7 +9,7 @@ const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const vscode = require("vscode");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
-const { codexNavigationContext, extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
+const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveEffectiveWorkspaceStateDb,
@@ -44,11 +44,15 @@ class SideChatTurnRailProvider {
     this._lastSig = "";
     this._lastTargetSessionId = "";
     this._outline = null;
+    this._pendingTurn = null;
+    this._selectedTurn = null;
   }
 
   // VS Code 首次渲染该悬浮 Webview 视图时绑定 HTML、消息监听与可见性轮询
   resolveWebviewView(webviewView) {
+    this._stopPolling();
     this._clearViewDisposables();
+    this._pendingTurn = null;
     this._view = webviewView;
     this._outline = null;
     this._railUiMode = "sensor";
@@ -77,6 +81,7 @@ class SideChatTurnRailProvider {
           this._railUiMode = "sensor";
           this._applyViewTitle();
           this._stopPolling();
+          this._pendingTurn = null;
           this._bridge.invalidateTurnCursor?.(this._harness);
         }
       }),
@@ -84,6 +89,7 @@ class SideChatTurnRailProvider {
         if (this._view === webviewView) {
           this._view = null;
           this._stopPolling();
+          this._pendingTurn = null;
           this._bridge.invalidateTurnCursor?.(this._harness);
         }
         this._clearViewDisposables();
@@ -91,13 +97,8 @@ class SideChatTurnRailProvider {
     );
 
     this._applyViewTitle();
-    if (!webviewView.visible) {
-      try {
-        webviewView.show(true);
-      } catch {}
-    }
-    this.refresh(true);
     if (webviewView.visible) {
+      this.refresh(true);
       this._startPolling();
     }
   }
@@ -204,6 +205,7 @@ class SideChatTurnRailProvider {
   // 点击属于发来消息的侧聊面板；左侧工作区筛选和正在运行的其他模型不决定跳转目标。
   async _jumpToTurn(msg) {
     const view = this._view;
+    if (view?.visible) this.refresh();
     const outline = this._outline;
     const reply = (status, reason = "", shortcutHint = "") => {
       if (view && this._view === view) return view.webview.postMessage({
@@ -213,38 +215,47 @@ class SideChatTurnRailProvider {
     };
     if (!view?.visible || !outline || msg.harness !== this._harness ||
         msg.sessionId !== outline.sessionId) return reply("failed", "session_changed");
-    const turn = outline.turns.find(t => t.index === msg.turnIndex);
-    if (!turn || turn.turnId !== msg.turnId || turn.prompt !== msg.prompt) {
+    const turn = matchOutlineTurn(outline, { ...msg, index: msg.turnIndex });
+    if (!turn) {
       this.refresh(true);
       return reply("failed", "outline_changed");
     }
+    const request = { turn, total: outline.totalTurns };
     try {
-      const native = this._detectLiveFocusedSession();
+      const storageDbPath = resolveEffectiveWorkspaceStateDb({
+        storageDbPath: this._storageDbPath, globalStorageDbPath: this._globalStorageDbPath,
+      }) || this._storageDbPath;
+      const readFocus = () => this._detectLiveFocusedSession(null, storageDbPath);
+      const native = readFocus();
       const state = this._getViewProvider?.()?.getOpenSessionState(this._harness);
       if (native?.isHomeScreen || (native?.sessionId && native.sessionId !== outline.sessionId) ||
           resolveSessionFocus(this._harness, state, native) !== this._harness + ":" + outline.sessionId) {
         this.refresh(true);
         return reply("failed", "session_changed");
       }
+      this._pendingTurn = request;
       const result = await this._bridge.jumpToSideChatTurn(this._registry, {
         harness: this._harness, sessionId: outline.sessionId, sessionTitle: outline.sessionTitle,
         projectPath: outline.projectPath, turnIndex: turn.index, turnNumber: turn.turnNumber,
         totalTurns: outline.totalTurns, prompt: turn.prompt,
         promptIsUnique: turn.uniquePrompt === true,
-        ...codexNavigationContext(outline, native, () => this._detectLiveFocusedSession()),
-        alreadyOpenInSideChat: native?.sessionId === outline.sessionId,
+        ...turnNavigationContext(outline, native, readFocus, storageDbPath),
       });
+      if (this._pendingTurn !== request) return reply("failed", "outline_changed");
       const status = result?.navigationStatus === "dispatched" ? "dispatched" :
         result?.ok && result.navigatedInPlace === true ? "confirmed" : "failed";
+      if (status === "confirmed") this._selectedTurn = turn;
       return reply(status, result?.reason || (result?.cancelled ? "cancelled" : ""), result?.shortcutHint);
     } catch {
       return reply("failed", "navigation_error");
+    } finally {
+      if (this._pendingTurn === request) this._pendingTurn = null;
     }
   }
 
   // 实时探测右侧当前模型面板里真正处于打开焦点态的会话（供点击跳转前即时校验，防止误在旧对话或回退会话上发步进命令）
-  _detectLiveFocusedSession(validIds = null) {
-    const effStorageDb = resolveEffectiveWorkspaceStateDb({
+  _detectLiveFocusedSession(validIds = null, resolvedDb = "") {
+    const effStorageDb = resolvedDb || resolveEffectiveWorkspaceStateDb({
       storageDbPath: this._storageDbPath,
       globalStorageDbPath: this._globalStorageDbPath,
     });
@@ -275,6 +286,12 @@ class SideChatTurnRailProvider {
     try {
       const cfg = readHubConfig();
       if (cfg.sideChatTurnRail === false) {
+        if (!force && this._lastSig === "disabled") return;
+        this._lastSig = "disabled";
+        if (this._lastTargetSessionId) this._bridge.invalidateTurnCursor?.(this._harness);
+        this._lastTargetSessionId = "";
+        this._selectedTurn = null;
+        this._pendingTurn = null;
         this._lastTurnCount = 0;
         this._outline = null;
         this._railUiMode = "sensor";
@@ -288,25 +305,26 @@ class SideChatTurnRailProvider {
       const nextSid = target?.id || "";
       if (nextSid !== this._lastTargetSessionId) {
         this._lastTargetSessionId = nextSid;
+        this._selectedTurn = null;
+        this._pendingTurn = null;
         this._bridge.invalidateTurnCursor?.(this._harness);
       }
 
-      const outline = target ? extractSessionTurnOutline(target, { maxTurns: 240 }) : null;
-      this._outline = outline;
-      const count = outline?.turns?.length || 0;
-      let contentHash = 2166136261;
-      if (outline && Array.isArray(outline.turns)) {
-        for (const t of outline.turns) {
-          const slice = `${t.turnId || ""}|${t.prompt || ""}|${(t.response || "").slice(0, 120)}`;
-          for (let i = 0; i < slice.length; i++) {
-            contentHash ^= slice.charCodeAt(i);
-            contentHash = Math.imul(contentHash, 16777619);
-          }
-        }
+      const outline = target ? extractSessionTurnOutline(target, { maxTurns: 240, spreadHistory: true, preserveTurn: this._pendingTurn?.turn || this._selectedTurn }) : null;
+      const pending = this._pendingTurn;
+      if (pending && (!outline || outline.totalTurns !== pending.total || !matchOutlineTurn(outline, pending.turn))) {
+        this._pendingTurn = null;
+        this._bridge.invalidateTurnCursor?.(this._harness);
       }
-      const sig = outline
-        ? `${outline.harness}:${outline.sessionId}:${outline.totalTurns}:${count}:${contentHash >>> 0}`
-        : "empty";
+      const previous = this._outline;
+      this._outline = outline;
+      const count = outline?.turns.length || 0;
+      if (!force && previous && outline && previous.sessionId === outline.sessionId &&
+          previous.sessionTitle === outline.sessionTitle && previous.projectPath === outline.projectPath &&
+          previous.totalTurns === outline.totalTurns && previous.turns.length === count &&
+          outline.turns.every((turn, index) => previous.turns[index] === turn)) return;
+      // 比较实际送入 Webview 的完整公开摘要、附件和时间戳，源未改变时直接复用轮次对象。
+      const sig = JSON.stringify(outline);
 
       this._lastTurnCount = count;
       if (count <= 0 && this._railUiMode !== "dropzone" && !this._externalDragActive) {
@@ -317,7 +335,15 @@ class SideChatTurnRailProvider {
       if (!force && sig === this._lastSig) return;
       this._lastSig = sig;
       this._view.webview.postMessage({ type: "turnOutlineState", outline });
-    } catch {}
+    } catch {
+      this._outline = null;
+      this._lastSig = "";
+      this._pendingTurn = null;
+      this._lastTurnCount = 0;
+      this._bridge.invalidateTurnCursor?.(this._harness);
+      this._applyViewTitle();
+      this._view?.webview.postMessage({ type: "turnOutlineState", outline: null });
+    }
   }
 
   // 面板可见期间以 1.1s 轻量轮询焦点会话与新轮次变化（底层有 stat 缓存，无变更零磁盘读取）
@@ -353,6 +379,9 @@ class SideChatTurnRailProvider {
       this._externalDragSafetyTimer = null;
     }
     this._stopPolling();
+    this._pendingTurn = null;
+    this._view = null;
+    this._bridge?.invalidateTurnCursor?.(this._harness);
     this._clearViewDisposables();
   }
 }

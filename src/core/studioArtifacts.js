@@ -11,13 +11,16 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, normalizePath, cleanTitle, escapeHtml } = require("./types");
-const { readFileHeadTailUtf8 } = require("./cache");
+const { HOME, normalizePath } = require("./workspacePaths");
+const { cleanTitle } = require("./sessionRecords");
+const { escapeHtml } = require("./htmlEscaping");
+const { atomicWriteTextSync, withFileLockSync, readJsonStore } = require("./fileStore");
+const { readFileHeadTailUtf8 } = require("./fileChangeCache");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
   collectGitDiff,
-} = require("./git");
+} = require("./gitWorkspace");
 const { extractEntrySummary } = require("./fileTreeSync");
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
@@ -38,8 +41,6 @@ function _optIndex(val, fallback = -1) {
   const n = Number(val);
   return Number.isInteger(n) ? n : fallback;
 }
-
-const _escapeHtml = escapeHtml;
 
 /* ==========================================================================
  * 一、`@` 引用句柄（`mention://hub-ref/<kind>/<id>`）构建与按需解析
@@ -65,7 +66,7 @@ async function resolveHubMentionUri(
   const raw = String(rawHandle || "").trim();
   if (!raw) return { ok: false, error: "Empty @ mention handle" };
 
-  let kind = "";
+  let kind;
   let targetId = "";
   let resolvedProject = projectPath;
 
@@ -121,7 +122,7 @@ async function resolveHubMentionUri(
 
   // 2. Task DAG 节点
   if (kind === "task") {
-    const tasks = listProjectTasks({ projectPath: resolvedProject, projectName, baseHome });
+    const { tasks } = getProjectTaskBoard({ projectPath: resolvedProject, projectName, baseHome });
     const hit = tasks.find((t) => t.id === targetId);
     if (!hit) return { ok: false, error: `Task not found: ${targetId}` };
     return { ok: true, kind: "task", task: hit };
@@ -258,37 +259,37 @@ function renderDeckStandaloneHtml(deck) {
   const slideSections = slides
     .map((s, idx) => {
       const bullets = Array.isArray(s.bullets)
-        ? s.bullets.map((b) => `<li>${_escapeHtml(b)}</li>`).join("")
+        ? s.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")
         : "";
       const codeBlock = s.code
-        ? `<pre class="slide-code"><code>${_escapeHtml(s.code)}</code></pre>`
+        ? `<pre class="slide-code"><code>${escapeHtml(s.code)}</code></pre>`
         : "";
       const metricsHtml =
         Array.isArray(s.metrics) && s.metrics.length > 0
           ? `<div class="slide-metrics">${s.metrics
               .map(
                 (m) =>
-                  `<div class="metric-card"><div class="metric-val">${_escapeHtml(
+                  `<div class="metric-card"><div class="metric-val">${escapeHtml(
                     m.value
-                  )}</div><div class="metric-lbl">${_escapeHtml(m.label)}</div></div>`
+                  )}</div><div class="metric-lbl">${escapeHtml(m.label)}</div></div>`
               )
               .join("")}</div>`
           : "";
       const notesHtml = s.notes
-        ? `<aside class="slide-notes"><strong>Speaker Notes:</strong> ${_escapeHtml(s.notes)}</aside>`
+        ? `<aside class="slide-notes"><strong>Speaker Notes:</strong> ${escapeHtml(s.notes)}</aside>`
         : "";
       return `<section class="slide${idx === 0 ? " active" : ""}" data-index="${idx}">
-  <div class="slide-kicker">${_escapeHtml(s.kicker || `${deck.title} · ${idx + 1}/${slides.length}`)}</div>
-  <h1>${_escapeHtml(s.title || `Slide ${idx + 1}`)}</h1>
-  ${s.subtitle ? `<p class="slide-sub">${_escapeHtml(s.subtitle)}</p>` : ""}
+  <div class="slide-kicker">${escapeHtml(s.kicker || `${deck.title} · ${idx + 1}/${slides.length}`)}</div>
+  <h1>${escapeHtml(s.title || `Slide ${idx + 1}`)}</h1>
+  ${s.subtitle ? `<p class="slide-sub">${escapeHtml(s.subtitle)}</p>` : ""}
   ${metricsHtml}
   <div class="slide-grid${s.code ? " two-col" : ""}">
     ${bullets ? `<ul class="slide-bullets">${bullets}</ul>` : ""}
     ${codeBlock}
   </div>
-  ${s.body ? `<div class="slide-body">${_escapeHtml(s.body)}</div>` : ""}
+  ${s.body ? `<div class="slide-body">${escapeHtml(s.body)}</div>` : ""}
   ${notesHtml}
-  <footer class="slide-foot"><span>${_escapeHtml(deck.title)}</span><span>${idx + 1} / ${slides.length}</span></footer>
+  <footer class="slide-foot"><span>${escapeHtml(deck.title)}</span><span>${idx + 1} / ${slides.length}</span></footer>
 </section>`;
     })
     .join("\n");
@@ -298,7 +299,7 @@ function renderDeckStandaloneHtml(deck) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>${_escapeHtml(deck.title || "Presentation Deck")}</title>
+<title>${escapeHtml(deck.title || "Presentation Deck")}</title>
 <style>
   :root {
     --bg: ${theme.bg}; --card: ${theme.card}; --fg: ${theme.fg};
@@ -359,7 +360,7 @@ function renderDeckStandaloneHtml(deck) {
 </head>
 <body>
   <header class="deck-bar">
-    <div><strong>${_escapeHtml(deck.title)}</strong> <span style="color:var(--muted);font-size:12px;">(${slides.length} slides · ←/→ keys)</span></div>
+    <div><strong>${escapeHtml(deck.title)}</strong> <span style="color:var(--muted);font-size:12px;">(${slides.length} slides · ←/→ keys)</span></div>
     <div class="deck-btns">
       <button id="btnPrev">← Prev</button>
       <button id="btnNext">Next →</button>
@@ -410,7 +411,7 @@ function renderCanvasStandaloneHtml(canvas) {
       const y2 = _numOr(b.y, 160) + _numOr(b.h, 110) / 2;
       return `<g><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5,4" />${
         e.label
-          ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}" fill="#94a3b8" font-size="11" text-anchor="middle">${_escapeHtml(
+          ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}" fill="#94a3b8" font-size="11" text-anchor="middle">${escapeHtml(
               e.label
             )}</text>`
           : ""
@@ -422,10 +423,10 @@ function renderCanvasStandaloneHtml(canvas) {
     .map(
       (n) => `<div class="canvas-node" style="left:${_numOr(n.x, 40)}px;top:${_numOr(n.y, 40)}px;width:${
         _numOr(n.w, 230)
-      }px;border-color:${_escapeHtml(n.color || "#38bdf8")};">
-  <div class="node-kind">${_escapeHtml(n.type || "component")}</div>
-  <div class="node-title">${_escapeHtml(n.title || n.id)}</div>
-  ${n.body ? `<div class="node-body">${_escapeHtml(n.body)}</div>` : ""}
+      }px;border-color:${escapeHtml(n.color || "#38bdf8")};">
+  <div class="node-kind">${escapeHtml(n.type || "component")}</div>
+  <div class="node-title">${escapeHtml(n.title || n.id)}</div>
+  ${n.body ? `<div class="node-body">${escapeHtml(n.body)}</div>` : ""}
 </div>`
     )
     .join("\n");
@@ -434,7 +435,7 @@ function renderCanvasStandaloneHtml(canvas) {
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>${_escapeHtml(canvas.title || "Visual Canvas & Prototype")}</title>
+<title>${escapeHtml(canvas.title || "Visual Canvas & Prototype")}</title>
 <style>
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; background: #0b101d; color: #f1f5f9; }
   header { padding: 12px 20px; background: #131b2e; border-bottom: 1px solid #23314d; display: flex; justify-content: space-between; }
@@ -454,14 +455,14 @@ function renderCanvasStandaloneHtml(canvas) {
 </style>
 </head>
 <body>
-  <header><strong>${_escapeHtml(canvas.title)}</strong><span style="color:#94a3b8;font-size:12px;">${nodes.length} nodes · ${edges.length} connections</span></header>
+  <header><strong>${escapeHtml(canvas.title)}</strong><span style="color:#94a3b8;font-size:12px;">${nodes.length} nodes · ${edges.length} connections</span></header>
   <div class="split">
     <div class="board"><svg>${svgLines}</svg>${cardsHtml}</div>
     ${
       canvas.prototypeHtml
-        ? `<div class="proto-pane"><div class="proto-head">Live UI/UX Prototype (${_escapeHtml(
+        ? `<div class="proto-pane"><div class="proto-head">Live UI/UX Prototype (${escapeHtml(
             canvas.viewport || "desktop"
-          )})</div><iframe class="proto-frame" sandbox="allow-scripts" srcdoc="${_escapeHtml(
+          )})</div><iframe class="proto-frame" sandbox="allow-scripts" srcdoc="${escapeHtml(
             `<style>${canvas.prototypeCss || ""}</style>${canvas.prototypeHtml}`
           )}"></iframe></div>`
         : ""
@@ -515,8 +516,9 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
 }
 
 // 保存 Studio 制品元数据 JSON，并同步生成对应的 `.html` 或 `.md` 交付文件（含可选工作区输出副本）
-function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME) {
-  const { canonicalRoot, studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME, existingDir) {
+  const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  const studioDir = existingDir || bucket.studioDir;
   fs.mkdirSync(studioDir, { recursive: true });
 
   const now = Date.now();
@@ -525,7 +527,7 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
   const exportExt = kind === "doc" ? "md" : "html";
   const exportPath = path.join(studioDir, `${id}.${exportExt}`);
   const jsonPath = path.join(studioDir, `${id}.json`);
-  const baseRoot = canonicalRoot || normalizePath(projectPath);
+  const baseRoot = bucket.canonicalRoot || normalizePath(projectPath);
   const rawOut = String(artifact.outputPath || artifact.workspaceOutputPath || "").trim();
   const workspaceOutputPath = rawOut ? _sanitizeStudioOutputPath(rawOut, baseRoot, exportExt) : "";
 
@@ -557,18 +559,17 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
     renderedText = compileRichDocMarkdown(record);
     record.markdown = renderedText;
   }
-  const { withFileLockSync, atomicWriteTextSync } = require("./types");
   withFileLockSync(jsonPath, () => {
     atomicWriteTextSync(jsonPath, JSON.stringify(record, null, 2) + "\n");
     atomicWriteTextSync(exportPath, renderedText);
-  });
-  if (workspaceOutputPath && workspaceOutputPath !== exportPath) {
-    try {
-      atomicWriteTextSync(workspaceOutputPath, renderedText);
-    } catch (err) {
-      record.workspaceExportError = err?.message || String(err);
+    if (workspaceOutputPath && workspaceOutputPath !== exportPath) {
+      try {
+        atomicWriteTextSync(workspaceOutputPath, renderedText);
+      } catch (err) {
+        record.workspaceExportError = err?.message || String(err);
+      }
     }
-  }
+  });
   return record;
 }
 
@@ -592,60 +593,73 @@ function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", ba
   return items;
 }
 
-// 按 ID 读取单个 Studio 交付物详情（显式指定 `strictProject` 且传了项目路径时严格限定当前项目桶，禁止写/删操作串项目）
-function getStudioArtifact({
-  projectPath = "",
-  projectName = "",
-  artifactId = "",
-  baseHome = HOME,
-  strictProject = false,
-} = {}) {
+// 仅定位元数据文件；修改操作须在锁内读取其内容，避免使用先前的快照。
+function findStudioArtifactFile({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME }) {
   const cleanId = String(artifactId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
-  if (!cleanId) return null;
-  const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  const direct = path.join(studioDir, `${cleanId}.json`);
-  if (fs.existsSync(direct)) {
-    try {
-      return JSON.parse(fs.readFileSync(direct, "utf8"));
-    } catch {}
+  if (!cleanId) return "";
+  const filename = cleanId + ".json";
+  if (projectPath || projectName) {
+    const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+    const direct = path.join(studioDir, filename);
+    return fs.existsSync(direct) ? direct : "";
   }
-  if (strictProject && (projectPath || projectName)) {
-    return null;
+  const root = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory");
+  let found = "";
+  if (fs.existsSync(root)) {
+    for (const bucket of fs.readdirSync(root)) {
+      const candidate = path.join(root, bucket, "studio", filename);
+      if (!fs.existsSync(candidate)) continue;
+      if (found) return ""; // 仅凭重复 ID 无法确认所属项目。
+      found = candidate;
+    }
   }
-  // 支持不传 projectPath 时跨所有项目桶按 artifactId 检索
-  // Fallback lookup across all project memory buckets when `projectPath` was omitted
-  const rootMem = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory");
-  if (fs.existsSync(rootMem)) {
-    try {
-      for (const bucket of fs.readdirSync(rootMem)) {
-        const cand = path.join(rootMem, bucket, "studio", `${cleanId}.json`);
-        if (fs.existsSync(cand)) {
-          return JSON.parse(fs.readFileSync(cand, "utf8"));
-        }
-      }
-    } catch {}
-  }
-  return null;
+  return found;
 }
 
-// 删除指定 Studio 交付物的 JSON 元数据及导出的 HTML/Markdown 文件（若传入了项目作用域则严格限制在该项目内）
-function deleteStudioArtifact({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME } = {}) {
-  const existing = getStudioArtifact({
-    projectPath,
-    projectName,
-    artifactId,
-    baseHome,
-    strictProject: Boolean(projectPath || projectName),
-  });
-  if (!existing) return { ok: false, error: `Artifact not found: ${artifactId}` };
-  const { studioDir } = resolveProjectBucketDir(existing.projectPath || projectPath, projectName, baseHome);
-  for (const ext of ["json", "html", "md"]) {
-    const fp = path.join(studioDir, `${existing.id}.${ext}`);
-    try {
-      if (fs.existsSync(fp)) fs.unlinkSync(fp);
-    } catch {}
+// 读取公开制品；没有指定项目的旧式 ID 引用仍可跨桶查找。
+function getStudioArtifact(options = {}) {
+  try {
+    const file = findStudioArtifactFile(options);
+    return file ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+  } catch {
+    return null;
   }
-  return { ok: true, deletedId: existing.id };
+}
+
+// 同一元数据文件串行执行读取、编辑、导出与删除。按 ID 定位到的虚拟项目也写回原桶。
+function withStudioArtifact(options, kind, edit) {
+  const label = { deck: "Deck", canvas: "Canvas", doc: "Document" }[kind] || "Artifact";
+  const missing = { ok: false, error: `${label} not found: ${options.artifactId}` };
+  const file = findStudioArtifactFile(options);
+  if (!file) return missing;
+  return withFileLockSync(file, () => {
+    let record;
+    try {
+      record = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return missing;
+    }
+    if (!record || (kind && record.kind !== kind)) return missing;
+    const dir = path.dirname(file);
+    const save = (updated) => _saveStudioArtifact(record.projectPath || options.projectPath,
+      options.projectName, updated, options.baseHome, dir);
+    return edit(record, save, file);
+  });
+}
+
+// 删除同一项目桶内的制品和原生导出；用户指定的工作区输出副本保留。
+function deleteStudioArtifact(options = {}) {
+  return withStudioArtifact(options, null, (record, _save, file) => {
+    const base = file.slice(0, -".json".length);
+    for (const ext of [".html", ".md", ".json"]) {
+      try {
+        fs.unlinkSync(base + ext);
+      } catch (error) {
+        if (error.code !== "ENOENT") return { ok: false, error: error.message };
+      }
+    }
+    return { ok: true, deletedId: record.id };
+  });
 }
 
 /* ---- 2A-1: Slides / PPT Deck Studio 操作集 ---- */
@@ -729,35 +743,29 @@ function updateDeckSlide({
   title = "",
   baseHome = HOME,
 } = {}) {
-  const deck = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!deck || deck.kind !== "deck") return { ok: false, error: `Deck not found: ${artifactId}` };
-
-  const slides = Array.isArray(deck.slides) ? [...deck.slides] : [];
-  const reqIdx = _optIndex(slideIndex);
-  let idx = slideId ? slides.findIndex((s) => s.id === slideId) : reqIdx;
-  if (idx < 0 || idx >= slides.length) {
-    if (reqIdx === slides.length) {
-      slides.push(_normalizeSlide(patch, slides.length));
-      idx = slides.length - 1;
-    } else if (Object.keys(patch || {}).length > 0) {
-      return { ok: false, error: `Slide target not found (slideId=${slideId}, slideIndex=${slideIndex})` };
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, save) => {
+    const slides = Array.isArray(deck.slides) ? [...deck.slides] : [];
+    const reqIdx = _optIndex(slideIndex);
+    let idx = slideId ? slides.findIndex((s) => s.id === slideId) : reqIdx;
+    if (idx < 0 || idx >= slides.length) {
+      if (reqIdx === slides.length) {
+        slides.push(_normalizeSlide(patch, slides.length));
+        idx = slides.length - 1;
+      } else if (Object.keys(patch || {}).length > 0) {
+        return { ok: false, error: `Slide target not found (slideId=${slideId}, slideIndex=${slideIndex})` };
+      }
+    } else {
+      slides[idx] = _normalizeSlide({ ...slides[idx], ...patch, id: slides[idx].id }, idx);
     }
-  } else {
-    slides[idx] = _normalizeSlide({ ...slides[idx], ...patch, id: slides[idx].id }, idx);
-  }
 
-  const next = _saveStudioArtifact(
-    deck.projectPath || projectPath,
-    projectName,
-    {
+    const next = save({
       ...deck,
       title: title || deck.title,
       theme: theme && DECK_THEMES[theme] ? theme : deck.theme,
       slides,
-    },
-    baseHome
-  );
-  return { ok: true, deck: next, updatedIndex: idx };
+    });
+    return { ok: true, deck: next, updatedIndex: idx };
+  });
 }
 
 // 向现有演示文稿指定位置（或末尾）插入一页新幻灯片
@@ -769,18 +777,18 @@ function addDeckSlide({
   position = -1,
   baseHome = HOME,
 } = {}) {
-  const deck = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!deck || deck.kind !== "deck") return { ok: false, error: `Deck not found: ${artifactId}` };
-  const slides = Array.isArray(deck.slides) ? [...deck.slides] : [];
-  const norm = _normalizeSlide(slide, slides.length);
-  const pos = _optIndex(position);
-  if (pos >= 0 && pos <= slides.length) {
-    slides.splice(pos, 0, norm);
-  } else {
-    slides.push(norm);
-  }
-  const next = _saveStudioArtifact(deck.projectPath || projectPath, projectName, { ...deck, slides }, baseHome);
-  return { ok: true, deck: next, slide: norm };
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, save) => {
+    const slides = Array.isArray(deck.slides) ? [...deck.slides] : [];
+    const norm = _normalizeSlide(slide, slides.length);
+    const pos = _optIndex(position);
+    if (pos >= 0 && pos <= slides.length) {
+      slides.splice(pos, 0, norm);
+    } else {
+      slides.push(norm);
+    }
+    const next = save({ ...deck, slides });
+    return { ok: true, deck: next, slide: norm };
+  });
 }
 
 // 按给定的幻灯片 ID 顺序重新排列演示文稿页序
@@ -791,24 +799,19 @@ function reorderDeckSlides({
   orderedSlideIds = [],
   baseHome = HOME,
 } = {}) {
-  const deck = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!deck || deck.kind !== "deck") return { ok: false, error: `Deck not found: ${artifactId}` };
-  const byId = new Map((deck.slides || []).map((s) => [s.id, s]));
-  const reordered = [];
-  for (const id of orderedSlideIds) {
-    if (byId.has(id)) {
-      reordered.push(byId.get(id));
-      byId.delete(id);
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, save) => {
+    const byId = new Map((deck.slides || []).map((s) => [s.id, s]));
+    const reordered = [];
+    for (const id of orderedSlideIds) {
+      if (byId.has(id)) {
+        reordered.push(byId.get(id));
+        byId.delete(id);
+      }
     }
-  }
-  for (const rem of byId.values()) reordered.push(rem);
-  const next = _saveStudioArtifact(
-    deck.projectPath || projectPath,
-    projectName,
-    { ...deck, slides: reordered },
-    baseHome
-  );
-  return { ok: true, deck: next };
+    for (const rem of byId.values()) reordered.push(rem);
+    const next = save({ ...deck, slides: reordered });
+    return { ok: true, deck: next };
+  });
 }
 
 // 从演示文稿中删除指定 ID 或下标的一页幻灯片
@@ -820,14 +823,14 @@ function deleteDeckSlide({
   slideIndex = -1,
   baseHome = HOME,
 } = {}) {
-  const deck = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!deck || deck.kind !== "deck") return { ok: false, error: `Deck not found: ${artifactId}` };
-  const slides = Array.isArray(deck.slides) ? [...deck.slides] : [];
-  const idx = slideId ? slides.findIndex((s) => s.id === slideId) : _optIndex(slideIndex);
-  if (idx < 0 || idx >= slides.length) return { ok: false, error: "Slide not found" };
-  slides.splice(idx, 1);
-  const next = _saveStudioArtifact(deck.projectPath || projectPath, projectName, { ...deck, slides }, baseHome);
-  return { ok: true, deck: next };
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, save) => {
+    const slides = Array.isArray(deck.slides) ? [...deck.slides] : [];
+    const idx = slideId ? slides.findIndex((s) => s.id === slideId) : _optIndex(slideIndex);
+    if (idx < 0 || idx >= slides.length) return { ok: false, error: "Slide not found" };
+    slides.splice(idx, 1);
+    const next = save({ ...deck, slides });
+    return { ok: true, deck: next };
+  });
 }
 
 // 将演示文稿导出为独立的单文件 `.html` 到指定工作区路径
@@ -838,20 +841,19 @@ function exportDeckStandaloneHtml({
   outputPath = "",
   baseHome = HOME,
 } = {}) {
-  const deck = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!deck || deck.kind !== "deck") return { ok: false, error: `Deck not found: ${artifactId}` };
-  const html = renderDeckStandaloneHtml(deck);
-  let dest = deck.exportPath;
-  if (outputPath) {
-    try {
-      dest = _sanitizeStudioOutputPath(outputPath, deck.projectPath || projectPath || process.cwd(), "html");
-    } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck) => {
+    const html = renderDeckStandaloneHtml(deck);
+    let dest = deck.exportPath;
+    if (outputPath) {
+      try {
+        dest = _sanitizeStudioOutputPath(outputPath, deck.projectPath || projectPath || process.cwd(), "html");
+      } catch (err) {
+        return { ok: false, error: err?.message || String(err) };
+      }
     }
-  }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, html, "utf8");
-  return { ok: true, outputPath: dest, slideCount: (deck.slides || []).length };
+    atomicWriteTextSync(dest, html);
+    return { ok: true, outputPath: dest, slideCount: (deck.slides || []).length };
+  });
 }
 
 /* ---- 2A-2: Visual Canvas & UI/UX Prototype Studio 操作集 ---- */
@@ -924,38 +926,33 @@ function upsertCanvasNode({
   edge = null,
   baseHome = HOME,
 } = {}) {
-  const canvas = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!canvas || canvas.kind !== "canvas") return { ok: false, error: `Canvas not found: ${artifactId}` };
-  const nodes = Array.isArray(canvas.nodes) ? [...canvas.nodes] : [];
-  const edges = Array.isArray(canvas.edges) ? [...canvas.edges] : [];
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "canvas", (canvas, save) => {
+    const nodes = Array.isArray(canvas.nodes) ? [...canvas.nodes] : [];
+    const edges = Array.isArray(canvas.edges) ? [...canvas.edges] : [];
 
-  let savedNode = null;
-  if (node && (node.id || node.title)) {
-    const idx = node.id ? nodes.findIndex((n) => n.id === node.id) : -1;
-    if (idx >= 0) {
-      savedNode = _normalizeCanvasNode({ ...nodes[idx], ...node, id: nodes[idx].id }, idx);
-      nodes[idx] = savedNode;
-    } else {
-      savedNode = _normalizeCanvasNode(node, nodes.length);
-      nodes.push(savedNode);
+    let savedNode = null;
+    if (node && (node.id || node.title)) {
+      const idx = node.id ? nodes.findIndex((n) => n.id === node.id) : -1;
+      if (idx >= 0) {
+        savedNode = _normalizeCanvasNode({ ...nodes[idx], ...node, id: nodes[idx].id }, idx);
+        nodes[idx] = savedNode;
+      } else {
+        savedNode = _normalizeCanvasNode(node, nodes.length);
+        nodes.push(savedNode);
+      }
     }
-  }
 
-  if (edge && edge.from && edge.to) {
-    const eid = String(edge.id || `${edge.from}->${edge.to}`);
-    const eIdx = edges.findIndex((e) => e.id === eid);
-    const normEdge = { id: eid, from: String(edge.from), to: String(edge.to), label: String(edge.label || "") };
-    if (eIdx >= 0) edges[eIdx] = normEdge;
-    else edges.push(normEdge);
-  }
+    if (edge && edge.from && edge.to) {
+      const eid = String(edge.id || `${edge.from}->${edge.to}`);
+      const eIdx = edges.findIndex((e) => e.id === eid);
+      const normEdge = { id: eid, from: String(edge.from), to: String(edge.to), label: String(edge.label || "") };
+      if (eIdx >= 0) edges[eIdx] = normEdge;
+      else edges.push(normEdge);
+    }
 
-  const next = _saveStudioArtifact(
-    canvas.projectPath || projectPath,
-    projectName,
-    { ...canvas, nodes, edges },
-    baseHome
-  );
-  return { ok: true, canvas: next, node: savedNode };
+    const next = save({ ...canvas, nodes, edges });
+    return { ok: true, canvas: next, node: savedNode };
+  });
 }
 
 // 删除架构画布中的指定节点及其关联的所有连线
@@ -966,17 +963,12 @@ function deleteCanvasNode({
   nodeId,
   baseHome = HOME,
 } = {}) {
-  const canvas = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!canvas || canvas.kind !== "canvas") return { ok: false, error: `Canvas not found: ${artifactId}` };
-  const nodes = (canvas.nodes || []).filter((n) => n.id !== nodeId);
-  const edges = (canvas.edges || []).filter((e) => e.from !== nodeId && e.to !== nodeId);
-  const next = _saveStudioArtifact(
-    canvas.projectPath || projectPath,
-    projectName,
-    { ...canvas, nodes, edges },
-    baseHome
-  );
-  return { ok: true, canvas: next };
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "canvas", (canvas, save) => {
+    const nodes = (canvas.nodes || []).filter((n) => n.id !== nodeId);
+    const edges = (canvas.edges || []).filter((e) => e.from !== nodeId && e.to !== nodeId);
+    const next = save({ ...canvas, nodes, edges });
+    return { ok: true, canvas: next };
+  });
 }
 
 // 更新画布右侧内嵌的实时 UI/UX 交互原型 HTML 与 CSS 代码并重新渲染落盘
@@ -985,28 +977,23 @@ function renderCanvasPrototype({
   projectName = "",
   artifactId,
   title = "",
-  prototypeHtml = "",
-  prototypeCss = "",
+  prototypeHtml,
+  prototypeCss,
   viewport = "",
   outputPath = "",
   baseHome = HOME,
 } = {}) {
-  const canvas = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!canvas || canvas.kind !== "canvas") return { ok: false, error: `Canvas not found: ${artifactId}` };
-  const next = _saveStudioArtifact(
-    canvas.projectPath || projectPath,
-    projectName,
-    {
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "canvas", (canvas, save) => {
+    const next = save({
       ...canvas,
       title: title || canvas.title,
       prototypeHtml: prototypeHtml !== undefined ? String(prototypeHtml) : canvas.prototypeHtml,
       prototypeCss: prototypeCss !== undefined ? String(prototypeCss) : canvas.prototypeCss,
       viewport: viewport || canvas.viewport || "desktop",
       outputPath: outputPath || canvas.workspaceOutputPath || "",
-    },
-    baseHome
-  );
-  return { ok: true, canvas: next };
+    });
+    return { ok: true, canvas: next };
+  });
 }
 
 /* ---- 2A-3: Rich Document / PRD Spec Studio 操作集 ---- */
@@ -1092,47 +1079,42 @@ function patchDocSection({
   outputPath = "",
   baseHome = HOME,
 } = {}) {
-  const doc = getStudioArtifact({ projectPath, projectName, artifactId, baseHome });
-  if (!doc || doc.kind !== "doc") return { ok: false, error: `Document not found: ${artifactId}` };
-  const sections = Array.isArray(doc.sections) ? [...doc.sections] : [];
-  let idx = sectionId
-    ? sections.findIndex((s) => s.id === sectionId)
-    : heading
-      ? sections.findIndex((s) => s.heading.toLowerCase() === heading.toLowerCase())
-      : -1;
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "doc", (doc, save) => {
+    const sections = Array.isArray(doc.sections) ? [...doc.sections] : [];
+    let idx = sectionId
+      ? sections.findIndex((s) => s.id === sectionId)
+      : heading
+        ? sections.findIndex((s) => s.heading.toLowerCase() === heading.toLowerCase())
+        : -1;
 
-  if (idx >= 0) {
-    sections[idx] = _normalizeDocSection(
-      {
-        ...sections[idx],
-        heading: heading || sections[idx].heading,
-        content: content !== undefined ? content : sections[idx].content,
-        status: status || sections[idx].status,
-        owner: owner || sections[idx].owner,
-        id: sections[idx].id,
-      },
-      idx
-    );
-  } else if (heading || content) {
-    sections.push(
-      _normalizeDocSection({ id: sectionId || undefined, heading, content, status, owner }, sections.length)
-    );
-    idx = sections.length - 1;
-  }
+    if (idx >= 0) {
+      sections[idx] = _normalizeDocSection(
+        {
+          ...sections[idx],
+          heading: heading || sections[idx].heading,
+          content: content !== undefined ? content : sections[idx].content,
+          status: status || sections[idx].status,
+          owner: owner || sections[idx].owner,
+          id: sections[idx].id,
+        },
+        idx
+      );
+    } else if (heading || content) {
+      sections.push(
+        _normalizeDocSection({ id: sectionId || undefined, heading, content, status, owner }, sections.length)
+      );
+      idx = sections.length - 1;
+    }
 
-  const next = _saveStudioArtifact(
-    doc.projectPath || projectPath,
-    projectName,
-    {
+    const next = save({
       ...doc,
       title: title || doc.title,
       summary: summary !== undefined ? String(summary) : doc.summary,
       sections,
       outputPath: outputPath || doc.workspaceOutputPath || "",
-    },
-    baseHome
-  );
-  return { ok: true, doc: next, sectionIndex: idx };
+    });
+    return { ok: true, doc: next, sectionIndex: idx };
+  });
 }
 
 // 向规格文档末尾追加一个新章节并重新编译 Markdown
@@ -1166,26 +1148,47 @@ function appendDocSection({
  * ========================================================================== */
 
 // 从磁盘读取指定项目的多模型目标与子任务（Task DAG）状态文件
-function _readTaskState(projectPath = "", projectName = "", baseHome = HOME) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  if (!fs.existsSync(tasksFile)) return { goal: "", updatedAt: 0, tasks: [] };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(tasksFile, "utf8"));
-    return {
-      goal: String(parsed?.goal || ""),
-      updatedAt: Number(parsed?.updatedAt) || 0,
-      tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
-    };
-  } catch {
-    return { goal: "", updatedAt: 0, tasks: [] };
+function _readTaskState(projectPath = "", projectName = "", baseHome = HOME, forUpdate = false,
+  { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome)) {
+  return readJsonStore(tasksFile, { goal: "", updatedAt: 0, tasks: [] }, {
+    forUpdate,
+    validate: state => state && Array.isArray(state.tasks) && state.tasks.every(task =>
+      task && typeof task.id === "string" && (!("dependsOn" in task) || Array.isArray(task.dependsOn))),
+  });
+}
+
+// 用拓扑排序检验整批节点。先加入所有 ID，因此同一批中允许先引用后声明。
+function validateTaskGraph(tasks) {
+  const remaining = new Map();
+  const followers = new Map();
+  for (const task of tasks) {
+    if (remaining.has(task.id)) throw new Error(`Duplicate task ID: ${task.id}`);
+    remaining.set(task.id, (task.dependsOn || []).length);
+    followers.set(task.id, []);
   }
+  const ready = [];
+  for (const task of tasks) {
+    if (!remaining.get(task.id)) ready.push(task.id);
+    for (const dependency of task.dependsOn || []) {
+      if (!followers.has(dependency)) throw new Error(`Unknown dependency ${dependency} for task ${task.id}`);
+      followers.get(dependency).push(task.id);
+    }
+  }
+  for (let i = 0; i < ready.length; i++) {
+    for (const id of followers.get(ready[i])) {
+      const count = remaining.get(id) - 1;
+      remaining.set(id, count);
+      if (count === 0) ready.push(id);
+    }
+  }
+  if (ready.length !== tasks.length) throw new Error("Task dependencies contain a cycle");
 }
 
 // 将项目的总目标与子任务 DAG 列表跨进程原子持久化写回 `tasks.json`
 function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
-  const { atomicWriteTextSync } = require("./types");
   const { dir, tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(dir, { recursive: true });
+  validateTaskGraph(state.tasks);
   const next = {
     goal: String(state.goal || ""),
     updatedAt: Date.now(),
@@ -1197,12 +1200,9 @@ function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
 
 // 获取项目完整的目标与多模型任务看板对象（含 goal、updatedAt 与 tasks）
 function getProjectTaskBoard({ projectPath = "", projectName = "", baseHome = HOME } = {}) {
-  return _readTaskState(projectPath, projectName, baseHome);
-}
-
-// 获取项目当前的子任务列表数组
-function listProjectTasks({ projectPath = "", projectName = "", baseHome = HOME } = {}) {
-  return _readTaskState(projectPath, projectName, baseHome).tasks;
+  const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  const state = _readTaskState(projectPath, projectName, baseHome, false, bucket);
+  return bucket.recoveryDir ? { ...state, recoveryDir: bucket.recoveryDir } : state;
 }
 
 // 规范化单个 DAG 子任务的标题、指派模型、状态枚举、前置依赖与产出摘要
@@ -1232,12 +1232,16 @@ function proposeGoalTaskDag({
   replaceExisting = false,
   baseHome = HOME,
 } = {}) {
-  const { withFileLockSync } = require("./types");
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
     const incoming = (Array.isArray(tasks) ? tasks : []).map((t, i) => _normalizeTask(t, i));
-    const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming];
+    if (replaceExisting && prev.tasks.some(t => t.dispatch)) throw new Error("Resolve pending task dispatch before replacing the board");
+    const incomingIds = new Set(incoming.map(t => t.id));
+    if (incomingIds.size !== incoming.length) throw new Error("Duplicate task IDs in proposal");
+    const existingIds = new Set(prev.tasks.map(t => t.id));
+    // 相同显式 ID 的提案可安全重试，已完成的任务不能退回到起始状态。
+    const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming.filter(t => !existingIds.has(t.id))];
     return _writeTaskState(
       projectPath,
       projectName,
@@ -1258,14 +1262,14 @@ function upsertProjectTask({
   goal = "",
   baseHome = HOME,
 } = {}) {
-  const { withFileLockSync } = require("./types");
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
     const list = [...prev.tasks];
     const idx = task.id ? list.findIndex((x) => x.id === task.id) : -1;
     let saved;
     if (idx >= 0) {
+      if (list[idx].dispatch) return { ok: false, error: "Resolve pending task dispatch before editing this task" };
       saved = _normalizeTask({ ...list[idx], ...task, id: list[idx].id }, idx);
       list[idx] = saved;
     } else {
@@ -1282,6 +1286,53 @@ function upsertProjectTask({
   });
 }
 
+// 在磁盘锁中预留一次外部派单，跨窗口共享；不把锁持有到模型响应结束。
+function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseHome = HOME }) {
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const board = _readTaskState(projectPath, projectName, baseHome, true);
+    validateTaskGraph(board.tasks);
+    const task = board.tasks.find(t => t.id === taskId);
+    if (!task) return { ok: false, error: `Task not found: ${taskId}` };
+    if (task.dispatch && !hasLiveDispatch(task)) return { ok: false, unresolved: task.dispatch };
+    if (task.dispatch || !["proposed", "approved"].includes(task.status)) {
+      return { ok: false, error: `Task "${task.title}" is already active, completed, or awaiting dispatch confirmation.` };
+    }
+    const finished = new Set(board.tasks.filter(t => t.status === "done").map(t => t.id));
+    const blocked = (task.dependsOn || []).filter(id => !finished.has(id));
+    if (blocked.length) return { ok: false, error: `Complete the prerequisites first: ${blocked.join(", ")}` };
+    const token = require("node:crypto").randomUUID();
+    task.dispatch = { token, phase: "pending", pid: process.pid, at: Date.now(), previousStatus: task.status };
+    _writeTaskState(projectPath, projectName, board, baseHome);
+    return { ok: true, goal: board.goal, task, token };
+  });
+}
+
+// 原生回执只更新自己的预留，迟到回执不能覆盖另一个窗口或模型已经推进的状态。
+function finishProjectTaskDispatch({ projectPath, projectName = "", taskId, token, outcome, baseHome = HOME }) {
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const board = _readTaskState(projectPath, projectName, baseHome, true);
+    const task = board.tasks.find(t => t.id === taskId);
+    if (!task || task.dispatch?.token !== token) return false;
+    if (["unknown", "prefill", "clipboard-fallback", "terminal"].includes(outcome) && task.status === task.dispatch.previousStatus) {
+      task.dispatch.phase = outcome;
+    } else {
+      if (outcome === "sent" && task.status === task.dispatch.previousStatus) task.status = "in_progress";
+      delete task.dispatch;
+    }
+    _writeTaskState(projectPath, projectName, board, baseHome);
+    return true;
+  });
+}
+
+// 涉及已派发任务的重写需要等回执；仅在不确定或持有进程已退出时允许显式解除。
+function hasLiveDispatch(task) {
+  if (task.dispatch?.phase !== "pending") return false;
+  try { process.kill(task.dispatch.pid, 0); return true; }
+  catch (error) { return error.code !== "ESRCH"; }
+}
+
 // 更新指定子任务的执行状态（如 `in_progress` / `done`）、指派模型或阶段结论摘要
 function updateProjectTaskStatus({
   projectPath = "",
@@ -1289,17 +1340,23 @@ function updateProjectTaskStatus({
   taskId,
   status = "",
   assignee = "",
+  expectedStatus,
   resultSummary,
   artifactId,
   baseHome = HOME,
 } = {}) {
-  const { withFileLockSync } = require("./types");
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
     const list = [...prev.tasks];
     const idx = list.findIndex((t) => t.id === taskId);
     if (idx < 0) return { ok: false, error: `Task not found: ${taskId}` };
+    if (expectedStatus && list[idx].status !== expectedStatus) return { ok: false, error: "Task status changed in another window" };
+    const dispatch = list[idx].dispatch;
+    const active = dispatch && hasLiveDispatch(list[idx]);
+    if (active && ["approved", "proposed"].includes(status)) {
+      return { ok: false, error: "Dispatch is still pending in another window" };
+    }
     list[idx] = _normalizeTask(
       {
         ...list[idx],
@@ -1310,6 +1367,7 @@ function updateProjectTaskStatus({
       },
       idx
     );
+    if (dispatch && (active || !status || status === "in_progress")) list[idx].dispatch = dispatch;
     const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: list }, baseHome);
     return { ok: true, task: list[idx], board };
   });
@@ -1317,11 +1375,12 @@ function updateProjectTaskStatus({
 
 // 从项目任务看板中跨进程加锁原子删除指定 taskId 的子任务
 function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHome = HOME } = {}) {
-  const { withFileLockSync } = require("./types");
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
-    const nextTasks = prev.tasks.filter((t) => t.id !== taskId);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
+    if (prev.tasks.find(t => t.id === taskId)?.dispatch) return { ok: false, error: "Resolve pending dispatch before removing this task" };
+    const nextTasks = prev.tasks.filter(t => t.id !== taskId).map(t =>
+      t.dependsOn?.includes(taskId) ? { ...t, dependsOn: t.dependsOn.filter(id => id !== taskId) } : t);
     const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: nextTasks }, baseHome);
     return { ok: true, board };
   });
@@ -1352,5 +1411,7 @@ module.exports = {
   proposeGoalTaskDag,
   upsertProjectTask,
   updateProjectTaskStatus,
+  claimProjectTaskDispatch,
+  finishProjectTaskDispatch,
   deleteProjectTask,
 };

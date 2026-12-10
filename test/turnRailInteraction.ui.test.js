@@ -167,6 +167,21 @@ async function run() {
     const finalRetry = await request(8);
     await reply(finalRetry, "confirmed");
     assert.equal(await activeIndex(), "8");
+    // Same session, same index and same visible text can belong to a different native message after a refresh.
+    const stale = await request(6);
+    const beforeReplace = (await jumps()).length;
+    const heldTurn = await center(6);
+    await page.mouse.move(heldTurn.x, heldTurn.y);
+    await page.mouse.down();
+    await frame.evaluate(outline => {
+      const turns = outline.turns.map(t => ({ ...t, messageId: "replacement-" + t.index }));
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "turnOutlineState", outline: { ...outline, turns } } }));
+    }, outline);
+    await page.mouse.up();
+    assert.equal((await jumps()).length, beforeReplace, "a held gesture cannot activate a replaced message");
+    const afterReplacement = await activeIndex();
+    await reply(stale, "confirmed");
+    assert.equal(await activeIndex(), afterReplacement, "the replacement cannot inherit an outstanding confirmation");
     console.log("Turn rail pointer, scrub, keyboard, acknowledgements and retries passed");
   } finally { await browser.close(); }
 }

@@ -97,3 +97,70 @@ test("concurrent native mounts expose candidates without selecting a background 
     assert.deepEqual(codexSessionEvidence(outline, { mountedSessionIds: [...live.mountedSessionIds, "missing"] }, dir), []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("Claude and Antigravity stop at native session changes, lost window focus and unsupported distances", async () => {
+  const { turnNavigationContext } = require("../src/core/turnOutline");
+  const bridgePath = require.resolve("../src/services/workspaceBridge");
+  const previous = require.cache[bridgePath];
+  const window = { state: { focused: true }, setStatusBarMessage() {} };
+  const log = [];
+  let afterStep;
+  let sessionId;
+  const commands = { async executeCommand(command) {
+    log.push(command);
+    // 让切换事件在宿主异步命令落地时发生；新会话对下一次命令可见。
+    await new Promise(resolve => setImmediate(resolve));
+    afterStep?.();
+  } };
+  let WorkspaceBridge;
+  try {
+    delete require.cache[bridgePath];
+    Module._load = function(name, ...args) {
+      return name === "vscode" ? { window, commands } : load.call(this, name, ...args);
+    };
+    ({ WorkspaceBridge } = require(bridgePath));
+  } finally {
+    Module._load = load;
+    if (previous) require.cache[bridgePath] = previous; else delete require.cache[bridgePath];
+  }
+  for (const harness of ["claude", "antigravity"]) {
+    const bridge = Object.assign(Object.create(WorkspaceBridge.prototype), {
+      _turnJumpGenByHarness: new Map(), _activeJumpSessionByHarness: new Map(), _agyTurnJumpCmdsReady: true,
+    });
+    const jump = (totalTurns, turnIndex = 0) => bridge.jumpToSideChatTurn(null, {
+      harness, sessionId: "A", totalTurns, turnIndex,
+      ...turnNavigationContext({ harness }, null, () => ({ sessionId, isHomeScreen: sessionId === "" })),
+    });
+    for (const action of [() => { sessionId = "B"; }, () => { sessionId = ""; }, () => { window.state.focused = false; }]) {
+      sessionId = "A"; window.state.focused = true; log.length = 0; afterStep = action;
+      const result = await jump(6);
+      assert.equal(result.cancelled, true);
+      assert.equal(log.length, 1, "only the command already dispatched before switching may run");
+    }
+    sessionId = "A"; window.state.focused = true; afterStep = null; log.length = 0;
+    assert.equal((await jump(5001)).reason, "step_limit");
+    assert.equal(log.length, 0);
+    const done = await jump(3, 2);
+    assert.equal(done.navigationStatus, "dispatched");
+    assert.equal(done.navigatedInPlace, false);
+  }
+});
+
+test("native focus is sampled again on same-length WAL replacement without reopening SQLite for each unchanged step", () => {
+  const { turnNavigationContext } = require("../src/core/turnOutline");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-focus-stamp-"));
+  try {
+    const db = path.join(dir, "state.vscdb");
+    fs.writeFileSync(db, "db"); fs.writeFileSync(db + "-wal", "A");
+    let reads = 0;
+    const { readNativeSessionId } = turnNavigationContext({ harness: "claude" }, null, () => {
+      reads++;
+      return { sessionId: fs.readFileSync(db + "-wal", "utf8") };
+    }, db);
+    for (let i = 0; i < 10; i++) assert.equal(readNativeSessionId().sessionId, "A");
+    assert.equal(reads, 1);
+    fs.writeFileSync(db + "-new", "B"); fs.renameSync(db + "-new", db + "-wal");
+    assert.equal(readNativeSessionId().sessionId, "B");
+    assert.equal(reads, 2);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

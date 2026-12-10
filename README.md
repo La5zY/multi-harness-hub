@@ -76,7 +76,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.20.vsix --force
+  code --install-extension dist/multi-harness-hub-2.1.0.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```
@@ -99,15 +99,17 @@ See the [Release and maintenance guide](https://github.com/La5zY/multi-harness-h
 
 ![Multi-Harness Hub System Architecture Blueprint](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/architecture-blueprint.png)
 
-- `src/core/`: Path/time/telemetry & standalone scratch isolation (`types.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`cache.js`), native Git Diff & isolated worktree engine (`git.js`), live multi-agent & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`process.js`).
+- `src/core/`: Path/time/telemetry & standalone scratch isolation (`workspacePaths.js`, `sessionFiles.js`, `sessionRecords.js`, `tokenTelemetry.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`fileChangeCache.js`), native Git Diff & isolated worktree engine (`gitWorkspace.js`), live multi-agent & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`cliProcesses.js`).
 - `src/providers/` & `src/mcp/`: `BaseProvider` implemented by `AntigravityProvider`, `CodexProvider`, and `ClaudeProvider`, aggregated by `ProviderRegistry`, plus the built-in zero-dependency 40-tool stdio MCP server (`src/mcp/hubMcpServer.js`).
-- `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + Side Chat attachment bridge + 3-harness turn jump + setup wizard), `SessionsViewProvider`, `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail & universal file dropzone), `WelcomePanelController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/webview.*`, `media/welcome.*`, `media/turnRail.*`).
+- `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + Side Chat attachment bridge + 3-harness turn jump + setup wizard), `AgentSessionsSidebarProvider`, `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail & universal file dropzone), `NexusDashboardController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/agentSessionsSidebar.*`, `media/nexusDashboard.*`, `media/turnRail.*`).
 
 ## Continue a task in Codex Side Chat
 
 For a follow-up such as “send this back to Codex”, use `hub_handoff_to_codex` with the exact open workspace folder and a stable `taskId` or originating session ID. The default `continue` mode reuses the linked thread. On the first handoff to an older thread, pass its visible title or leading version tag as `targetTitle`, or choose its `targetSessionId` from the matching workspace candidates. A standalone Codex conversation can be resumed from its original working directory. Use `new` to start a separate task. The receipt confirms the turn was submitted. Background read-only reviews still use `hub_ask_peer_agent`.
 
 ## Test & Build
+
+[Feature verification](https://github.com/La5zY/multi-harness-hub/blob/main/docs/feature-verification.md) · [Source map](https://github.com/La5zY/multi-harness-hub/blob/main/docs/code-map.md) · [Process lifecycle](https://github.com/La5zY/multi-harness-hub/blob/main/docs/process-lifecycle.md)
 
 Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI tests Explorer layout and icon rendering against the current stable VS Code and Chromium before packaging.
 

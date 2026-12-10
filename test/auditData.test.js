@@ -7,8 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const { DatabaseSync } = require("node:sqlite");
-const { removePathWithTrash } = require("../src/core/types");
-const { ProviderRegistry } = require("../src/providers/registry");
+const { removePathWithTrash } = require("../src/core/workspacePaths");
+const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 const { CodexProvider } = require("../src/providers/codexProvider");
 
 const vscode = {
@@ -19,13 +19,13 @@ const vscode = {
   window: { setStatusBarMessage() {}, withProgress: (_, run) => run() },
 };
 const originalLoad = Module._load;
-let SessionsViewProvider;
+let AgentSessionsSidebarProvider;
 try {
   // 为待测模块注入测试版宿主接口。
   Module._load = function (id, ...args) {
     return id === "vscode" ? vscode : originalLoad.call(this, id, ...args);
   };
-  ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+  ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
 } finally {
   Module._load = originalLoad;
 }
@@ -64,7 +64,7 @@ test("orphan cleanup previews, rechecks confirmed IDs and preserves other hosts"
   for (const id of ["returned", "approved", "unselected"]) insert.run("local", id);
   insert.run("remote", "approved");
   assert.equal(provider.listOrphanedCatalogEntries().length, 3);
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   // 提供假模型注册表及空的加载结果。
   view._registry = { get: () => provider, invalidateAll() {}, loadAll: () => ({}) };
   // 模拟用户取消选择。
@@ -110,7 +110,7 @@ test("selection feedback resumes only a session belonging to the editor project"
   vscode.workspace.getWorkspaceFolder = () => ({ uri: { fsPath: dir } });
   // 模拟用户输入审查提示。
   vscode.window.showInputBox = async () => "rename x";
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   view._activeHarness = "codex";
   view._currentOpenSessionKey = "codex:active";
   // 在测试视图中忽略待启动会话清理。
@@ -136,7 +136,7 @@ test("selection feedback resumes only a session belonging to the editor project"
 
 test("partial project deletion clears only successful session references", async () => {
   const sessions = ["kept", "removed"].map((id) => ({ id, harness: "codex" }));
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   const cleared = [];
   // 模拟用户确认删除操作。
   vscode.window.showWarningMessage = async (_, __, action) => action;
@@ -280,7 +280,7 @@ test("a failed session deletion offers Retry and reports completion only after s
   };
   // 记录状态栏反馈以核对成功消息的时序。
   vscode.window.setStatusBarMessage = (message) => messages.push(message);
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   // 隔离测试不触发项目快照刷新。
   view._registry = { invalidateAll() {} };
   // 测试界面不安排后台刷新。
@@ -350,7 +350,7 @@ test("project removal confirms native chat count and stops on equal-count member
     backingProjects: [], sessions: [{ harness: "codex", id: "target" }, { harness: "claude", id: "source" }] };
   registry.loadAll = () => ({ projects: [project], sessions: project.sessions });
   registry.deleteSession = () => assert.fail("Unconfirmed chat deleted");
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   view._registry = registry;
   let result;
   view._runMutation = async mutate => { result = await mutate(); };
@@ -414,4 +414,81 @@ test("project and attachment mutations preserve unreadable or malformed ledgers"
     fs.writeFileSync(store.path, good);
     assert.doesNotThrow(store.mutate);
   }
+});
+
+test("renaming projects, tracking moves and appending handoffs preserve damaged ledgers", t => {
+  const home = fixture(t);
+  const memory = require("../src/core/projectMemory");
+  const files = require("../src/core/fileTreeSync");
+  const project = path.join(home, "project");
+  fs.mkdirSync(project);
+  const name = { projectPath: project, newName: "Original", baseHome: home };
+  const source = path.join(project, "report-before.md");
+  const destination = path.join(project, "report.md");
+  fs.writeFileSync(destination, "example");
+  const event = () => memory.recordProjectCoordinationEvent(project, { note: "handoff" }, { baseHome: home });
+  const stores = [
+    [memory.resolveProjectAliasStorePath(home), () => memory.writeProjectAlias(name), "[]"],
+    [files.resolvePathRemapStorePath(home), () => files.recordPathRemap(source, destination, home), '{"remaps":null}'],
+    [memory.resolveProjectMemoryPaths(project, "", home).ledgerFile, event, "{}"],
+  ];
+  for (const [file, update, wrongShape] of stores) {
+    update();
+    const original = fs.readFileSync(file);
+    for (const broken of ['{"truncated":', wrongShape]) {
+      fs.writeFileSync(file, broken);
+      assert.throws(update, /Cannot update/);
+      assert.equal(fs.readFileSync(file, "utf8"), broken);
+    }
+    fs.writeFileSync(file, original);
+    assert.doesNotThrow(update);
+  }
+});
+
+test("independent processes retain each project handoff and the most recent twenty events", async t => {
+  const home = fixture(t);
+  const project = path.join(home, "project");
+  fs.mkdirSync(project);
+  const memory = require("../src/core/projectMemory");
+  const program = `
+    const [mod, project, home, number] = process.argv.slice(1);
+    const { recordProjectCoordinationEvent } = require(mod);
+    for (let i = 0; i < 3; i++)
+      recordProjectCoordinationEvent(project, { note: number + "-" + i }, { baseHome: home });
+  `;
+  const run = require("node:util").promisify(require("node:child_process").execFile);
+  const workers = Array.from({ length: 6 }, (_, i) => run(process.execPath, [
+    "-e", program, require.resolve("../src/core/projectMemory"), project, home, String(i),
+  ]));
+  const outcomes = await Promise.allSettled(workers);
+  for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
+  const notes = memory.readProjectCoordinationLedger(project, "", home).map(e => e.note);
+  assert.equal(new Set(notes).size, 18);
+  for (let i = 0; i < 4; i++) memory.recordProjectCoordinationEvent(project, { note: "next-" + i }, { baseHome: home });
+  const limited = memory.readProjectCoordinationLedger(project, "", home);
+  assert.equal(limited.length, 20);
+  assert.deepEqual(limited.slice(0, 4).map(e => e.note), ["next-3","next-2","next-1","next-0"]);
+});
+
+test("worktree discovery can read Git metadata without overwriting a damaged placement map", t => {
+  const home = fixture(t);
+  const git = require("../src/core/gitWorkspace");
+  const run = require("node:child_process").execFileSync;
+  const main = path.join(home, "main");
+  const linked = path.join(home, "linked");
+  fs.mkdirSync(main);
+  const options = { stdio: "ignore" };
+  run("git", ["init", "-q", main], options);
+  run("git", ["-C", main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--allow-empty", "-m", "fixture"], options);
+  run("git", ["-C", main, "worktree", "add", "--detach", linked], options);
+  const file = git.resolveWorktreePlacementsPath(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "{incomplete");
+  // Windows 上 Git 可以返回长路径，而临时目录来自同一目录的 8.3 短名。
+  const found = fs.statSync(git.resolveMainGitRepoRoot(linked, home), { bigint: true });
+  const expected = fs.statSync(main, { bigint: true });
+  assert.ok(found.isDirectory());
+  assert.deepEqual([found.dev, found.ino], [expected.dev, expected.ino]);
+  assert.equal(fs.readFileSync(file, "utf8"), "{incomplete");
 });

@@ -6,7 +6,7 @@
 
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
-const { findBinary } = require("./process");
+const { findBinary } = require("./cliProcesses");
 
 let DatabaseSync = null;
 try {

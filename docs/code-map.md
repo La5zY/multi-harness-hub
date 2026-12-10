@@ -1,0 +1,136 @@
+# Multi-Harness Hub 代码关系
+
+## 点一条会话，谁做什么
+
+```mermaid
+flowchart LR
+    Sidebar["Agent Sessions"] --> Open["AgentSessionsSidebarProvider.openNativeSession / openSession"]
+    Nexus["Nexus 会话入口"] --> Open
+    Search["Omni Search"] --> Open
+    Open --> Group["解析会话 ID 和可用分组目标"]
+    Group --> Row["记录用户选中的行"]
+    Row --> Launch["按点击顺序调度原生导航"]
+    Launch --> Registry["ProviderRegistry.launch"]
+    Registry --> Native["Codex / Claude / Antigravity"]
+    Native --> Focus["当前窗口的原生焦点"]
+    Focus --> Rail["Side Chat 轮次栏"]
+    History["View Merged History"] --> Reader["只读读取各原生会话历史"]
+```
+
+侧栏、Nexus 和搜索共用会话导航。点击分组时，控制器先确定实际打开的目标，再记录选中行并派发请求。若分组目标已归档而点击的来源仍存在，继续该来源。原生导航成功后才更新相应宿主的焦点。请求失败时，用户点过的行仍然可以高亮。分组改变 Hub 里的展示，不改原生会话 ID。
+
+| 问题 | 谁负责 | 主要调用方 |
+| --- | --- | --- |
+| 用户点了哪一行 | `src/services/agentSessionsSidebar.js` 的手动选择状态。Webview 立即反馈，随后接收宿主的选择快照 | Agent Sessions、Nexus、搜索 |
+| 哪些会话仍在运行 | `src/providers/` 读取各宿主的活动信号，侧栏按会话显示；`src/core/sessionGroupProjection.js` 汇总已合并条目 | 侧栏的呼吸灯、Nexus 的活动展示 |
+| 哪条会话正在右栏打开 | 各 provider 读取本窗口的原生状态，`src/core/sessionFocus.js` 处理检测时间、Home 和切换中的请求 | 轮次栏、焦点相关的聊天命令 |
+| 哪些消息能进入轮次或历史 | `src/core/nativePublicHistory.js` 及 Claude、Antigravity 的格式适配；`turnOutline.js` 取轮次，`sessionMonitor.js` 取活动摘要 | 原生轮次栏、Nexus、合并历史阅读器 |
+| 已读时间和精读专用会话 ID 放在哪里 | `src/core/windowSessionStores.js` 按 VS Code 配置文件使用带锁的独立 JSON 文件；`createPersistentSessionCoordinator` 串行安排同一宿主的专用任务 | 未读提示、精读、代码审查 |
+
+用户选中、原生焦点、运行中和已读时间可以同时指向不同会话。修改其中一种状态时，先核对触发它的是用户点击、原生回执还是后台采样。尤其要检查较慢请求的回执是否晚于下一次点击。
+
+## 项目、原生记录和写入
+
+| 数据 | 负责模块 | 需要守住的行为 |
+| --- | --- | --- |
+| 三家原生项目、会话、归档状态 | `src/providers/*Provider.js`、`harnessProviderRegistry.js` | 原生 ID 必须同时带宿主。删除项目按原生成员确认并复核。屏幕上一个分组行可能代表多条记录。 |
+| 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份；项目嵌套保留子项目和历史归属。 |
+| 历史文件路径、附件、Git worktree 归属 | `src/core/fileTreeSync.js`、`gitWorkspace.js` | 文件更名更新路径映射，已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |
+| 项目交接和置顶笔记 | `src/core/projectMemory.js` | 追加交接在锁内读改写，保留最近 20 条。同步共享记忆时在提交锁内读取置顶段，用户刚清空的内容也要保留。 |
+| 文档、幻灯片、画布 | `src/core/studioArtifacts.js` | 指定项目的修改须匹配该项目。按制品 ID 全局查找是单独的入口。同一制品的读取、编辑和导出使用同一把锁。 |
+| 锁、JSON 读取、原子替换 | `src/core/fileStore.js` | 展示可以采用空视图。写入既有登记遇到解析或结构错误时应报告错误、保留原件；新建文件才从初始值开始。 |
+
+合并历史的成员关系由 `src/core/sessionGroups.js` 独立保存，`sessionGroupController.js` 管理合并、解散和阅读器的生命周期。项目归属、原生归档和历史分组各自有独立的写入入口。
+
+## 宿主如何找到入口
+
+- VS Code 从 `package.json` 加载 `src/extension.js`。它注册命令、视图、编辑器、监听器和释放逻辑。三个 Webview 的 HTML 位于 `src/ui/`，对应脚本位于 `media/`。界面消息需要同时检查发送端和服务端分支。
+- `harnessHub.mergeCodexSessions` 是兼容旧调用方的已注册命令。`harnessHub.sessionsView.focus` 由 VS Code 为视图生成。`openCustomDocument` 和 `resolveCustomEditor` 是宿主调用的编辑器回调。判断这类入口时，还要查看清单和注册接口。
+- `src/mcp/hubMcpServer.js` 是独立的 stdio 进程。它将工具请求交给项目、Studio、原生 provider 或 Live Room。`src/daemon/liveRoomDaemon.js` 在另一进程处理房间通信。`src/core/sideChatTransport.js` 把定向聊天请求交给对应窗口。
+- `scripts/package-vsix.js` 供离线构建及本地部署使用；Marketplace 工作流使用 `@vscode/vsce` 打包和发布。卸载钩子由 `package.json` 指向 `src/uninstall.js`。这几个入口都可能没有来自扩展主进程的普通函数调用。
+
+## 修改后怎样验证
+
+运行 `node test/hub.test.js` 做全量回归。窗口状态重点看 `test/windowSessionStores.test.js` 和 `test/sessionFocus.test.js`；项目移动、损坏登记和交接记录看 `test/projectFolderSync.test.js`、`test/projectNesting.test.js`、`test/auditData.test.js`；跨进程制品编辑看 `test/studioOwnership.test.js`。发布 CI 另用真实 VS Code 测试打开会话与显式查看合并历史。
+
+`extension.js` 把 `context.globalStorageUri.fsPath` 传给 `windowSessionStores.js`。已读、精读和审查各有自己的 JSON 文件。第一次写入从旧 Memento 取出该功能的键，每次修改都在文件锁中重读、合并、原子替换。两个窗口同时标记已读时按会话取较晚时间，保留最近 400 项。清理专用会话时对照原 ID，避免清除另一个窗口刚登记的新会话。没有本地存储目录时才退回 Memento；该后备路径没有跨进程文件锁。读取失败可回看旧值，写入遇到损坏文件则报错并保留原件。
+
+## 其余源码按调用链定位
+
+下表的文件名均位于仓库内。功能的逐项操作、证据和仍待上机的项目见[功能验证](feature-verification.md)。并发任务的资源所有者、锁粒度与退出行为见[进程与并发](process-lifecycle.md)。
+
+| 从哪里开始 | 下游模块及负责的数据 |
+| --- | --- |
+| `src/extension.js` | 组合各个服务，注册视图和命令。服务目录中的 `workspaceBridge.js` 连接 VS Code 工作区、原生侧栏、终端和配置；`hudAndSearch.js` 处理命令面板、搜索及轮次选择。需要复用同一专用聊天的精读/代码审查用 `dedicatedChatSessions.js` 与上述 profile 存储配合。 |
+| Agent Sessions | `agentSessionsSidebarTemplate.js` 生成容器，`media/agentSessionsSidebar.js` 和同名 CSS 负责浏览器中的树、菜单、拖放和选中反馈。消息由 `src/services/agentSessionsSidebar.js` 处理。它从注册表获取已归一化的数据，根据当前工作区和全局项目归属生成快照。 |
+| Nexus | `nexusDashboardTemplate.js`、`media/nexusDashboard.js` 及同名 CSS 显示项目、看板和简报。`nexusDashboardPanel.js` 处理命令并发送快照。`newsFeed.js` 拉取、筛选与缓存新闻；`tokenTelemetry.js` 统计用量；`sessionMonitor.js` 整理会话活动摘要。 |
+| 侧聊天轮次 | 三个宿主各有视图注册。`sideChatTurnRailProvider.js` 根据当前宿主及焦点拉取目录，`turnRailTemplate.js`、`media/turnRail.js` 与同名 CSS 渲染和反馈点击。`turnOutline.js` 从公开对话记录构造轮次。Codex 定位经过 `codexTurnStepper.js`；macOS 的 `codexAccessibilityNavigation.js` 与 `codexAccessibilityNavigation.jxa.js` 负责读回原生界面。更换会话后，旧目录和迟到的跳转请求都需再次核对目标。 |
+| 原生数据源 | `baseProvider.js` 定义公共操作；`antigravityProvider.js`、`codexProvider.js`、`claudeProvider.js` 实现本机各宿主的数据读取和导航。`harnessProviderRegistry.js` 建立实例、传递数据根目录并按宿主分派。`sessionRecords.js` 统一记录和时间格式；`sqlite.js` 封装原生数据库访问。 |
+| 原生历史与 Hub 分组 | `historyEligibility.js` 按来源路径初筛，`nativePublicHistory.js` 及 `antigravityPublicHistory.js`、`claudePublicHistory.js` 处理相应格式。`sessionGroups.js` 存成员，`sessionGroupProjection.js` 汇总展示，`sessionGroupController.js` 响应显式合并及查看历史。`mergedSessionHistory.js` 提供只读分页，`mergedHistoryImages.js` 处理内嵌图片，`htmlEscaping.js` 转义展示文本。`sessionTrash.js` 处理回收记录。 |
+| 项目及物料 | `workspacePaths.js` 规范路径、辨别独立工作区并连接系统回收站。`sessionFiles.js` 从会话引用生成文件条目；`fileTreeSync.js` 处理文件树、重定位、移动及拖入。`projectFolderStore.js` 登记目录身份，`projectMemory.js` 协调跨窗口项目归属、物料和共享记忆。`fileStore.js` 提供文件锁和原子写；`fileChangeCache.js` 提供文件状态令牌、增量 JSONL 读取和事件合并。 |
+| 派任务与交接 | `studioArtifacts.js` 保存制品与任务图，验证依赖并在锁内认领派发资格。`nexusDashboardPanel.js` 锁外调用原生提供方，再用票据提交结果。`handoffRouting.js` 选择已有任务/会话并预留交接，`sideChatTransport.js` 识别负责该工作区的窗口，`codexHandoff.js` 连接 Codex app-server。`postMountAction.js` 暂存当前窗口重载后待执行的独立工作区动作。 |
+| 项目审查与外部命令 | `gitWorkspace.js` 读取项目和路径范围内的 Git 状态及变更；`cliProcesses.js` 封装进程执行和存活检查。CLI 回执、进程退出、用户取消和模型完成是不同事件；派发结果未知时保留待核实状态。 |
+| MCP、房间与预览 | `mcpSync.js` 协调宿主 MCP/规则配置，`hubMcpServer.js` 提供 stdio 工具。`liveRoomDaemon.js` 管理房间参与者、协作事件及共享预览。`htmlBrowserEditor.js` 借助 `htmlPreviewServer.js` 在本机预览 HTML；房间共享使用守护进程的预览端口。 |
+| 安装、主题与发布 | `Install-Workbench.command`、`install.sh`、`install.ps1` 为各平台入口；`scripts/deploy.js` 协调本地部署。`glassImports.js` 整理样式引用，`themes/` 提供宿主 CSS、明暗主题和预设。`scripts/package-vsix.js` 供本地打包，`.github/workflows/publish-marketplace.yml` 负责发布验证和商店投递。`src/uninstall.js` 是卸载钩子。 |
+
+## 静态审查能确认什么
+
+从清单中的命令、视图、编辑器和卸载钩子，Webview 消息的发送与接收，以及 MCP 的工具目录查起，再追到具体读取、写入和外部调用。仓库保留了旧命令别名；模板加载的浏览器脚本、系统执行的 JXA、原生提供方覆写的方法，以及商店/脚本启动的程序都可能没有普通 JavaScript 调用点。判断是否能删除代码时，需核对这些入口及其兼容调用。
+
+`test/featureContracts.test.js` 对照清单、路由和功能文档，并在隔离数据上调用 MCP 工具。源码检查可以发现不存在的目标、发送方和处理方错位；真实编辑器布局、原生辅助功能权限、不同版本聊天窗口的消息可见性和线上商店回执，需要各自环境的行为证据。运行结果与模拟边界按功能登记；不能由文件可达或一个通过的测试推定所有分支已经执行。
+
+本次对 2.1.0 候选版的 64 个生产、界面和打包 JavaScript 文件逐文件解析，共 42,234 行、2,640 个函数和 234 条本地静态加载边；未发现静态循环依赖。4 份 CSS 的语法树可解析。连同测试在内的 94 个 JavaScript 文件通过语法检查。未使用变量规则留下三个已核实的命中：JXA 的系统入口 `run`，以及在返回对象前显式剔除的新闻评分和房间邀请码字段。
+
+## GitHub CodeQL 基线逐项分流
+
+以下编号取自 `main@25b0eaa3225a5e5a060b9502a57d8c259733c26e` 的 73 条开放告警。编号标识同一次基线中的具体位置，旧文件名按当时提交。表中“已测”仅指相应本地行为；新 SHA 的 GitHub CodeQL 扫描可在仓库 Security → Code scanning 对照。下表保留未覆盖的竞态及其后果，不能以告警数量代替发布验收。
+
+### 文件竞争（`js/file-system-race`，25 处）
+
+| 编号 | 真实调用及文件 | 影响与验证边界 |
+| --- | --- | --- |
+| 22、23 | `scripts/deploy.js` 卸载/安装合并用户 settings，生产写入 | 两个部署进程共用文件锁。写入前核对配置原文；目标原先不存在时独占发布。测试在临时配置中让编辑器先创建或先保存，确认部署拒写且保留原文。未参与锁的 IDE 仍可能在最终校验与替换的极短间隔保存，主流平台没有统一的文件内容比较交换接口。 |
+| 24、25、26 | 原 `cache.js`：文件头、尾与追加的 JSONL，生产只读 | 轮换日志后新旧尺寸和内容可能不同，使一轮统计漏项或过期；无用户数据写入。需分别覆盖截断、重命名替换和持续追加。 |
+| 27、29 | 原 `git.js`：解释工作区的 `.git` 文件，生产只读 | worktree 移动可使一次仓库根目录判定过时。该判定供后续功能使用；需要验证搬移后重新定位。 |
+| 28 | `htmlPreviewServer.js`：向浏览器提供用户打开的 HTML，生产读取并对外响应 | 授权范围和实际打开文件的身份都要验证；更换路径后的读取不能依赖第一次 realpath 结果。该项需路径变化时的独立 HTTP 行为测试。 |
+| 30、32 | 原 `git.js`：读取变更文件及未跟踪文件做差异预览，生产只读 | 文件被替换后大小、文本性和范围判断可能失效；即使没有磁盘写入，也应限制发送给评审的内容、大小及所属项目。 |
+| 31 | `fileTreeSync.js`：用户在项目中新建文件或目录，生产写入 | 新建文件用独占创建，文件夹使用非递归创建最后一层。两个真实进程新建同名文件，只允许一方成功，内容以该创建者为准；父路径可由外部进程更名的情形需单独验证。 |
+| 33 | `mcpSync.js`：从现有规则初始化共享 AGENTS.md，生产写入 | 先完整写入同目录临时文件，再以排他方式发布名字；已有文件不会被种子覆盖。测试在发布前落盘普通用户规则并核对其内容。底层文件系统不支持硬链接时会报错。 |
+| 34、35 | 原 `types.js` 的文件锁与 `liveRoomDaemon.js` 的启动租约，生产删除租约/取得所有权 | 需要核实持有者、过期恢复与另一进程刚完成接管的顺序。独立进程的陈旧锁恢复和冷启动用例位于 `processLifecycle.test.js`。 |
+| 36、38 | `extension.js` 检查 Electron 主程序内容与 Vibrancy 标记，生产只读 | 编辑器升级会替换主程序，读取结果可陈旧。实际补丁是另一个写入口，不能由这两处读取成功推定补丁安全。 |
+| 37 | `extension.js` 用 `r+` 打开后关闭检查权限，生产权限探测 | 探测本身不改内容；以后执行补丁时仍需处理文件或权限已变的情况。 |
+| 39 | `antigravityProvider.js`：桌面端不可用时修改原生 pbtxt 的名称、置顶、归档，生产写入 | Hub 进程在锁内重读、合并，写前核对原文。两个进程同时改名称和置顶后两字段都存在；外部在提交前保存时已测拒写。原生应用不承诺参与 Hub 锁，最终校验至替换仍有平台边界。 |
+| 40、41、42、43 | `codexProvider.js`：读取原生扩展宿主日志及 Codex 日志（整文件或尾段），生产只读 | 日志轮换时可能读到过时焦点；其结果能影响界面导航，仍应核对窗口和会话身份，保留真实宿主轮换场景。 |
+| 44、45、46 | `auditData.test.js`、`sessionGroups.test.js`、`hub.test.js` 在临时目录写坏档案、修复登记或模拟人手编辑 | 这些是测试夹具的刻意写入，仅能说明对应临时数据处理路径；不能由此判定生产路径已经关闭。 |
+
+### 哈希标识、文本过滤及质量告警
+
+| 规则及编号 | 输入、用途与判断 |
+| --- | --- |
+| `js/weak-cryptographic-algorithm`，2 条，13、14 | HTML 预览用加盐摘要生成内部挂载标识，还需单独验证文件访问边界。项目目录用路径摘要后 8 位十六进制和可读名称定位长期记忆/任务/物料；短摘要碰撞以及大小写敏感卷上路径被折叠，可能让多个项目共用一个桶。改动需保留原桶、核对 canonicalRoot 并验证旧版迁移，不能统一替换摘要导致原资料不可见。 |
+| `js/bad-tag-filter`，2 条，15、16；`js/incomplete-multi-character-sanitization`，4 条，18–21 | 15/16 为新闻摘要/精读正文抽取；19 为 RSS 链接文字提取。18 为本地物料首段，20 为置顶笔记抽取，21 为会话活动摘要。这些正则输出仍是外部或用户文本。显示时应使用 textContent 或上下文转义，打开链接需另验协议；写入 Markdown/模型上下文也可能保留意外文本。各目的端应分别验证，畸形标记、超长输入和外部源未来格式仍是边界。 |
+| `js/incomplete-sanitization`，1 条，17 | 原 `process.js` 的 Windows shell 参数转义属于命令边界，和前述文字摘要分开。验证应覆盖实际 Windows 命令启动，不能用纯文本显示测试代替。 |
+| `js/trivial-conditional`，2 条，63、64 | Git 向上查找循环条件、Codex 原生线程恢复时对已有 ID 再判定，均为生产分支。删冗余条件应保持查找深度和线程身份验证。 |
+| `js/comparison-between-incompatible-types`，1 条，65 | 测试内复制的 Antigravity 扩展命令对象与可选属性判定；应核对覆盖到的 mock 分支，不能推及真实宿主参数。 |
+| `js/unused-local-variable`，7 条，66–72 | 66 是 macOS 系统执行 JXA 的 `run` 回调。67–69 为 Git 和两个 provider 的导入；70–72 为测试解构或局部变量，删除时须保留写入重载信号的副作用。 |
+| `js/useless-assignment-to-local`，1 条，73 | 侧栏 Git 差异审查给结果设置初值，后续各执行路径覆盖该值；审查预填/复制/已提交反馈是否准确是单独的行为检查。 |
+| 网络与本地文件交界，55–59 | 55 是定向交接用回环窗口服务；58 是其临时登记测试客户端。56/57 是 Live Room 的 HTTP 客户端：已绑定的远程房间需支持用户显式共享，守护进程管理凭据要求回环地址。59 是磁盘原子写工具，经 HTTP 引入的数据须在具体工具入口核对项目归属与写入授权。 |
+
+其余基线组为 Webview HTML/导航/消息来源（4–12、47、60–62）、Windows 命令执行（2、3、53、54）、临时文件（52），以及 Live Room 服务端错误与字典写入（1、48–51）。Live Room 专项测试通过普通名称验证持久化后各字典仍安全、服务端磁盘错误只返回固定提示。各组是否仍触发须以对应提交的远端扫描为准。
+
+### 旧项目存储的归属核验与恢复
+
+项目记忆、任务和 Studio 制品位于本机的 `~/.multi-harness-hub/project-memory/`。新目录使用实际路径拼写和完整 SHA-256。旧短哈希目录的记忆头或制品元数据能一致指向同一项目时，Hub 继续使用原目录。仓库登记、项目名和短哈希相同本身都不足以判定归属。
+
+出现 **Previous Hub files may belong to…** 提示时，可点 **Reveal Previous Folder** 查看旧目录。当前项目新生成的 `SHARED_MEMORY.md` 也会列出待核验位置。只有 `ledger.json` 或 `tasks.json` 的早期目录可能没有任何根路径。请先备份提示里列出的两个目录，再对照原始会话、任务 ID、制品的 `projectPath` 和原项目记录。确认归属后，关闭使用该项目的编辑器和 MCP 服务，把核实的资料复制到提示中的当前目录，保留旧副本。若目标已存在同名文件，记忆保留双方置顶段，台账和任务按 ID 对照合并，制品同时核对 JSON 元数据与导出的文档；一个旧桶含多个项目时按记录分别恢复。
+
+### PR #5 的复扫结论
+
+GitHub 对 PR 提交 `1a70829` 的合并快照 `24e8fbd` 完成扫描。SARIF 记录 11 条，上一轮为 13 条。下列编号对应仓库告警，端到端证据与本地补丁的时间分别注明。[扫描运行](https://github.com/La5zY/multi-harness-hub/actions/runs/48590279768)
+
+| 告警 | 复核结果 |
+| --- | --- |
+| #82 | Live Room 在新建和重载时恢复无原型字典，只写自身数据属性。该版本已在修改任何房间状态前校验整批制品 ID；后续补丁为创建/加入房间的显式成员 ID 使用相同的字符串校验。省略成员 ID 时沿用自动生成。普通回环测试确认错误批次和成员 ID 返回 400，内存、持久化文件均不变。 |
+| #76、#56、#57 | #76 的网络数据用于登记房间，文件名固定；损坏登记在锁内拒写。#56 的服务地址来自使用者加入的项目房间，管理凭据限本机回环。#57 的共享操作确实会发送该项目的制品、共享记忆及任务；接收者为所选房间成员。 |
+| #79 | 完整 SHA-256 为新项目选桶，短 SHA-1 只用于查找历史目录。归属标记或旧记忆、制品中一致的根路径可确认旧桶；缺证或冲突资料保留在原地。短摘要单独不足以授权读取另一项目。 |
+| #3、#54、#77、#78、#83、#84 | 两条生产记录指向轮次导航启动系统助手；四条来自 Linux 测试夹具的两次 shell 调用。Linux 命令模板固定，助手路径和按键经位置参数传入，测试验证含标点路径及焦点变化。助手可执行文件仍依赖本机安装环境的可信性；此次 Linux 夹具不能替代其他平台的原生 UI 验收。 |

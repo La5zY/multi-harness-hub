@@ -6,7 +6,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME } = require("./types");
+const { HOME } = require("./workspacePaths");
 
 const CACHE_DIR = path.join(HOME, ".multi-harness-hub");
 const CACHE_FILE = path.join(CACHE_DIR, "ai-briefing-cache.json");
@@ -397,7 +397,7 @@ function parseFeedXml(xml, source) {
     const title = stripHtmlToText(extractTag(block, "title"), 150);
     if (!title) continue;
 
-    let url = "";
+    let url;
     if (isAtom) {
       const altLink =
         block.match(/<link[^>]+rel=["']alternate["'][^>]+href=["']([^"']+)["']/i) ||
@@ -1025,5 +1025,4 @@ module.exports = {
   rankAndCurateItems,
   fetchArticleExcerpt,
   fetchTextWithTimeout,
-  _isPrivateIpAddress,
 };

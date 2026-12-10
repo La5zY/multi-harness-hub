@@ -8,13 +8,14 @@ const warnings = [];
 const vscodeMock = { window: { showWarningMessage: msg => warnings.push(msg) },
   workspace: { getConfiguration: () => ({ get: (_, value) => value }) } };
 const load = Module._load;
-let SessionsViewProvider, SideChatTurnRailProvider;
+let AgentSessionsSidebarProvider, SideChatTurnRailProvider, NexusDashboardController;
 try {
   Module._load = function (name, ...args) {
     if (name === "vscode") return vscodeMock;
     return load.call(this, name, ...args);
   };
-  ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+  ({ NexusDashboardController } = require("../src/services/nexusDashboardPanel"));
+  ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
   ({ SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider"));
 } finally {
   Module._load = load;
@@ -30,14 +31,15 @@ test("native focus drives rail while explicit Hub selection survives native swit
   const saved = new Map();
   const store = { get: k => saved.get(k), update: (k, v) => saved.set(k, v) };
   function windowWith(storage, windowKey = "window1") {
-    const view = new SessionsViewProvider("", registry, {}, null, null, null, null, storage, windowKey);
+    const view = new AgentSessionsSidebarProvider("", registry, {}, null, null, null, null, storage, windowKey);
     view.pushState = () => {};
     view.scheduleRefresh = () => {};
     view._resolveEffectiveStorageDbPath = () => "";
     return view;
   }
   const view = windowWith(store);
-  view.notifySessionSelectedFromSearch("codex", "a");
+  view.selectHubRow("codex:a");
+  view.observeSideChatFocus("codex", sessions, { sessionId: "a", focusedAt: Date.now() });
   const clickedAt = view.getOpenSessionState().selectedAt;
   view._pendingLeftSelectedUntil = 0;
   const rail = new SideChatTurnRailProvider({ harnessId: "codex", getViewProvider: () => view });
@@ -94,7 +96,7 @@ test("sidebar, search and Nexus open the precise native representative; reader c
       await new Promise(resolve => { finish = resolve; });
       return { ok: succeeds };
     }, getLabel: h => h };
-  const view = new SessionsViewProvider("", registry, {});
+  const view = new AgentSessionsSidebarProvider("", registry, {});
   t.after(() => view.dispose());
   const acknowledgements = [];
   view.pushState = () => acknowledgements.push(view._clickSequence);
@@ -152,7 +154,7 @@ test("sidebar payload keeps two running lights independent from a clicked idle s
   const registry = { _baseHome: baseHome, resolveDefaultHarness: () => "codex", detectFocusedSession: () => native,
     loadAll: () => ({ sessions, standaloneSessions: sessions, projects: [], counts: { all: 3 } }),
     computeFingerprint: () => "", detectAllCapabilities: () => ({}) };
-  const view = new SessionsViewProvider("", registry, { hasGitLens: () => false });
+  const view = new AgentSessionsSidebarProvider("", registry, { hasGitLens: () => false });
   t.after(() => view.dispose());
   view._resolveEffectiveStorageDbPath = () => "";
   const posted = [];
@@ -192,7 +194,7 @@ test("a slow A followed by clicks B and C dispatches the latest navigation exact
       return { ok: true };
     },
   };
-  const view = new SessionsViewProvider("", registry, {});
+  const view = new AgentSessionsSidebarProvider("", registry, {});
   t.after(() => view.dispose());
   view.pushState = () => {};
   view.scheduleRefresh = () => {};
@@ -246,4 +248,43 @@ test("standalone mounting resumes only in the initiating window after its destin
   assert.equal((await a.consume(folder)).sessionId, "A");
   assert.equal((await b.consume(folder)).sessionId, "B");
   assert.equal(await a.consume(folder), null);
+});
+
+test("a delayed Nexus Deep Read acknowledgement keeps the newer native focus and manual selection", async t => {
+  const registry = { getLabel: () => "Codex", resolveDefaultHarness: () => "codex" };
+  const view = new AgentSessionsSidebarProvider("", registry, {});
+  t.after(() => view.dispose());
+  view.pushState = () => {};
+  view.scheduleRefresh = () => {};
+  let acknowledge;
+  const saved = [];
+  const coordinator = {
+    isBusy: () => false,
+    enqueue: () => new Promise(resolve => { acknowledge = resolve; }),
+    saveSessionId: (harness, id) => saved.push([harness, id]),
+  };
+  const welcome = new NexusDashboardController("", registry, {}, () => "codex", null, coordinator, () => view);
+  welcome.pushNexusState = () => {};
+  const messages = [];
+  welcome._panel = { webview: { postMessage: msg => messages.push(msg) } };
+  const originalStatus = vscodeMock.window.setStatusBarMessage;
+  const notices = [];
+  vscodeMock.window.setStatusBarMessage = text => notices.push(text);
+  t.after(() => { vscodeMock.window.setStatusBarMessage = originalStatus; });
+  const reading = welcome._handleMessage({ type: "askAiRead", title: "Paper", itemId: "article" });
+  view.selectHubRow("codex:newer");
+  view.observeSideChatFocus("codex", [{ harness: "codex", id: "newer" }],
+    { sessionId: "newer", focusedAt: Date.now() });
+  acknowledge({ ok: true, sessionId: "deep-read", via: "terminal" });
+  await reading;
+  assert.deepEqual(saved, [["codex", "deep-read"]]);
+  assert.equal(messages.at(-1).ok, true);
+  assert.equal(view.getOpenSessionState("codex").openSessionKey, "codex:newer");
+  assert.equal(view.getManualSelection().sessionKey, "codex:newer");
+  const copy = welcome._handleMessage({ type: "askAiRead", title: "Paper", itemId: "second" });
+  acknowledge({ ok: true, sessionId: "unsubmitted", via: "clipboard-fallback" });
+  await copy;
+  assert.equal(messages.at(-1).copied, true);
+  assert.match(notices.at(-1), /Paste it into Codex/);
+  assert.deepEqual(saved, [["codex", "deep-read"]]);
 });

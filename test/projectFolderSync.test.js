@@ -11,7 +11,7 @@ const {
   syncProjectFoldersOnDisk, resolveProjectMemoryPaths,
 } = require("../src/core/projectMemory");
 const { readDirectoryIdentity, applyPathRemaps, renameFileSystemEntry } = require("../src/core/fileTreeSync");
-const { resolveCanonicalProjectRoot } = require("../src/core/git");
+const { resolveCanonicalProjectRoot } = require("../src/core/gitWorkspace");
 
 // 为每个用例创建独立的用户目录与磁盘项目树。
 function setup(t) {
@@ -97,19 +97,19 @@ test("expanded directory beyond the old watcher cap continues receiving disk eve
   const { folder } = setup(t);
   const Module = require("node:module");
   const previous = Module._load;
-  let SessionsViewProvider;
+  let AgentSessionsSidebarProvider;
   try {
     // 仅替代测试宿主不提供的 VS Code 模块。
     Module._load = function (name, ...args) {
       if (name === "vscode") return {};
       return previous.call(this, name, ...args);
     };
-    ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+    ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
   } finally { Module._load = previous; }
   const dirs = Array.from({ length: 28 }, (_, i) => folder("unrelated-" + i));
   let notify;
   const event = new Promise(resolve => { notify = resolve; });
-  const tree = Object.create(SessionsViewProvider.prototype);
+  const tree = Object.create(AgentSessionsSidebarProvider.prototype);
   tree._clientExpandedDirs = new Set(dirs);
   tree._watchedDiskRoots = new Map();
   tree._diskCoalescer = { trigger: notify };
@@ -286,4 +286,61 @@ test("a surviving registered child keeps its sessions when its parent is replace
   assert.equal(saved.sessionOverrides["codex:parent"].standalone, false);
   assert.equal(saved.sessionOverrides["codex:parent"].projectPath, parent);
   assert.equal(saved.sessionOverrides["codex:child"].projectPath, child);
+});
+
+test("refresh commits latest pinned notes, including clearing, and orders Claude mirrors under the same lock", t => {
+  const { home, folder } = setup(t);
+  const projectPath = folder("pinned-project");
+  const claudeDir = folder(path.join(".claude", "projects", projectPath.replace(/[^a-zA-Z0-9]/g, "-"), "memory"));
+  const mirror = path.join(claudeDir, "hub-shared-project-memory.md");
+  const options = { baseHome: home, projectPath };
+  const { syncProjectSharedMemory } = require("../src/core/projectMemory");
+  const { memoryFile } = syncProjectSharedMemory(options);
+  const lockFile = memoryFile + ".mhh.lock";
+  const section = note => "## Pinned Project Context & Architecture Notes\n" + note + "\n\n<!-- HUB:AUTO-SYNC:START -->\n";
+  fs.writeFileSync(memoryFile, section("Original note"));
+
+  // 模拟用户在生成自动摘要后、提交前编辑笔记；同时观测镜像提交是否仍由主文件锁保护。
+  const open = fs.openSync, rename = fs.renameSync;
+  let nextNote = "", mirrorWrites = 0;
+  t.mock.method(fs, "openSync", function(file, flags, ...args) {
+    if (file === lockFile && flags === "wx") fs.writeFileSync(memoryFile, section(nextNote));
+    return open.call(fs, file, flags, ...args);
+  });
+  t.mock.method(fs, "renameSync", function(from, to) {
+    if (to === mirror && fs.existsSync(lockFile)) mirrorWrites++;
+    return rename.call(fs, from, to);
+  });
+
+  for (const note of ["", "Updated $& note"]) {
+    nextNote = note;
+    assert.equal(syncProjectSharedMemory(options).pinnedNotes, note);
+    const committed = fs.readFileSync(memoryFile, "utf8");
+    assert.ok(committed.includes(section(note)));
+    assert.equal(fs.readFileSync(mirror, "utf8"), committed);
+  }
+  assert.equal(mirrorWrites, 2);
+});
+
+test("pinned note read errors abort refresh without changing the source or Claude mirror", t => {
+  const { home, folder } = setup(t);
+  const projectPath = folder("unreadable-pin");
+  const claudeDir = folder(path.join(".claude", "projects", projectPath.replace(/[^a-zA-Z0-9]/g, "-"), "memory"));
+  const options = { baseHome: home, projectPath };
+  const { syncProjectSharedMemory } = require("../src/core/projectMemory");
+  const { memoryFile } = syncProjectSharedMemory(options);
+  const mirror = path.join(claudeDir, "hub-shared-project-memory.md");
+  const previous = "## Pinned Project Context & Architecture Notes\nKeep this note";
+  fs.writeFileSync(memoryFile, previous);
+  const oldMirror = fs.readFileSync(mirror, "utf8"), read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", function(file, ...args) {
+    if (file === memoryFile && fs.existsSync(memoryFile + ".mhh.lock")) {
+      throw Object.assign(new Error("Temporary read error"), { code: "EACCES" });
+    }
+    return read.call(fs, file, ...args);
+  });
+  assert.throws(() => syncProjectSharedMemory(options), /Temporary read error/);
+  assert.equal(fs.existsSync(memoryFile + ".mhh.lock"), false);
+  assert.equal(fs.readFileSync(memoryFile, "utf8"), previous);
+  assert.equal(fs.readFileSync(mirror, "utf8"), oldMirror);
 });

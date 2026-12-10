@@ -6,7 +6,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, normalizePath } = require("./types");
+const { createHash } = require("node:crypto");
+const { HOME, normalizePath } = require("./workspacePaths");
 
 // 按 (key, signature) 缓存解析结果，带上限防止长驻进程内存缓慢膨胀
 // Bounded memoization cache keyed by stat signatures to cap memory in long-lived extension hosts
@@ -48,15 +49,60 @@ class StatCache {
   }
 }
 
-// 用文件的 ctime + mtime + size 生成变更指纹，连同字节数不变的原地替换也能识别到
-function statToken(targetPath) {
+// Windows 可在相同时间戳内改写等长文件。复用现有目录 watcher 的事件序号，
+// 对日志中未覆盖取样的旧行也能失效。未知文件名或记录上限触发整代更新。
+const changedWindowsFiles = new Map();
+let windowsGeneration = 0;
+let windowsFallback = 0;
+function noteNativeFileChange(filePath = "") {
+  if (process.platform !== "win32") return;
+  if (filePath && !/(?:\.jsonl|\.sqlite|\.db|\.vscdb|-wal)$/i.test(filePath)) return;
+  windowsGeneration++;
+  if (!filePath || changedWindowsFiles.size >= 1024) {
+    windowsFallback = windowsGeneration;
+    changedWindowsFiles.clear();
+  }
+  if (filePath) changedWindowsFiles.set(path.resolve(filePath), windowsGeneration);
+}
+function fileGeneration(filePath) {
+  return changedWindowsFiles.get(path.resolve(filePath)) || windowsFallback;
+}
+
+// 在现有描述符上每次最多读 768 字节；短文件全部核对，长文件取头、中、尾。
+function windowsContentSample(fd, size) {
+  const hash = createHash("sha256");
+  const length = Math.min(size, 256);
+  const sample = Buffer.allocUnsafe(Math.min(size, 768));
+  const positions = size <= 768 ? [0] : [0, Math.floor((size - length) / 2), size - length];
+  for (const position of positions) {
+    const bytes = size <= 768 ? size : length;
+    let offset = 0;
+    while (offset < bytes) {
+      const n = fs.readSync(fd, sample, offset, bytes - offset, position + offset);
+      if (!n) throw new Error("File changed during content sampling");
+      offset += n;
+    }
+    hash.update(sample.subarray(0, bytes));
+  }
+  return hash.digest("hex");
+}
+
+// 大批目录枚举仍只查元数据；正在显示的原生轮次可要求核验 Windows 内容。
+function statToken(targetPath, verifyNativeContent = false) {
   if (!targetPath) return "0";
+  let fd;
   try {
-    const st = fs.statSync(targetPath);
-    return `${Math.trunc(st.ctimeMs)}:${Math.trunc(st.mtimeMs)}:${st.size}`;
+    const windows = process.platform === "win32";
+    const verify = windows && verifyNativeContent === true;
+    if (verify) fd = fs.openSync(targetPath, "r");
+    const st = verify ? fs.fstatSync(fd, { bigint: true }) : fs.statSync(targetPath, { bigint: true });
+    const metadata = `${st.dev}:${st.ino}:${st.birthtimeNs}:${st.ctimeNs}:${st.mtimeNs}:${st.size}`;
+    if (!windows) return metadata;
+    const revision = fileGeneration(targetPath);
+    return verify && st.isFile() ? `${metadata}:${revision}:${windowsContentSample(fd, Number(st.size))}` : `${metadata}:${revision}`;
   } catch {
     return "0";
-  }
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 // 扫描目录内匹配后缀文件的 stat 摘要（用于快速判断是否需要重新读库/解析）
@@ -252,90 +298,94 @@ class IncrementalJsonlIndex {
   // 对指定 JSONL 文件执行增量扫描：只读取上次已消费换行符之后新追加的完整行
   scan(filePath, createState, onLine) {
     if (!filePath) return createState();
-    let st;
+    let fd;
+    let nextEntry;
     try {
-      st = fs.statSync(filePath);
+      // 在同一个描述符上判断缓存命中和读取追加内容，轮转后的文件不会与旧记录拼接。
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (!st.isFile() || st.size <= 0) {
+        this._entries.delete(filePath);
+        return createState();
+      }
+      const size = Number(st.size);
+      const windows = process.platform === "win32";
+      const revision = windows ? fileGeneration(filePath) : 0;
+      const sample = windows ? windowsContentSample(fd, size) : "";
+      const entry = this._entries.get(filePath);
+      if (entry && entry.size === st.size && entry.ino === st.ino && entry.dev === st.dev &&
+          entry.birthtimeNs === st.birthtimeNs && entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs &&
+          entry.revision === revision && entry.sample === sample) {
+        this._entries.delete(filePath);
+        this._entries.set(filePath, entry);
+        return entry.state;
+      }
+      let append = entry && st.ino === entry.ino && st.dev === entry.dev &&
+        st.birthtimeNs === entry.birthtimeNs && st.size > entry.size && st.mtimeNs >= entry.mtimeNs;
+      if (append && windows) append = windowsContentSample(fd, Number(entry.size)) === entry.sample;
+      if (append && entry.boundary.length) {
+        const previous = Buffer.alloc(entry.boundary.length);
+        append = fs.readSync(fd, previous, 0, previous.length, Number(entry.size) - previous.length) === previous.length &&
+          previous.equals(entry.boundary);
+      }
+      if (append && entry.unterminated) {
+        const delimiter = Buffer.alloc(1);
+        fs.readSync(fd, delimiter, 0, 1, entry.byteOffset);
+        append = delimiter[0] === 10 || delimiter[0] === 13;
+      }
+      const state = append ? entry.state : createState();
+      let offset = append ? entry.byteOffset : 0;
+      let consumedThrough = offset;
+      let unterminated = false;
+      // 单次只分配一个 64 KiB 读取块；跨块记录在完整换行后统一解码，保留 UTF-8 字符。
+      const buf = Buffer.alloc(Math.min(64 * 1024, size) || 1);
+      let fragments = [];
+      while (offset < size) {
+        const read = fs.readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+        if (!read) break;
+        const chunk = buf.subarray(0, read);
+        let start = 0;
+        let end;
+        while ((end = chunk.indexOf(10, start)) !== -1) {
+          const last = chunk.subarray(start, end);
+          const line = (fragments.length ? Buffer.concat([...fragments, last]) : last).toString("utf8").replace(/\r$/, "");
+          if (line) onLine(line, state);
+          fragments = [];
+          start = end + 1;
+          consumedThrough = offset + start;
+        }
+        if (start < read) fragments.push(Buffer.from(chunk.subarray(start)));
+        offset += read;
+      }
+      // 导入的 JSONL 可能没有末尾换行；只接纳已完整闭合的小记录，半行保留至下次追加。
+      if (fragments.length && size - consumedThrough <= 512 * 1024) {
+        const last = Buffer.concat(fragments).toString("utf8").trim();
+        let valid = false;
+        try { JSON.parse(last); valid = true; } catch {}
+        if (valid) {
+          onLine(last, state);
+          consumedThrough = offset;
+          unterminated = true;
+        }
+      }
+      const boundary = Buffer.alloc(Math.min(size, 64));
+      if (boundary.length) fs.readSync(fd, boundary, 0, boundary.length, size - boundary.length);
+      nextEntry = { state, byteOffset: consumedThrough, boundary, unterminated,
+        size: st.size, ino: st.ino, dev: st.dev, birthtimeNs: st.birthtimeNs, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs,
+        revision, sample };
     } catch {
       this._entries.delete(filePath);
       return createState();
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
-    if (!st.isFile() || st.size <= 0) {
-      this._entries.delete(filePath);
-      return createState();
-    }
-
-    const ctimeMs = Math.trunc(st.ctimeMs || 0);
-    const mtimeMs = Math.trunc(st.mtimeMs || 0);
-    const ino = st.ino || 0;
-    const size = st.size;
-    let entry = this._entries.get(filePath);
-
-    // 文件大小与修改时间都没变时，直接返回上次缓存的结果
-    if (
-      entry &&
-      entry.size === size &&
-      entry.mtimeMs === mtimeMs &&
-      entry.ctimeMs === ctimeMs &&
-      (!ino || !entry.ino || entry.ino === ino)
-    ) {
-      this._entries.delete(filePath);
-      this._entries.set(filePath, entry);
-      return entry.state;
-    }
-
-    // 只有同一文件且字节数严格增长时才走增量追加；若文件被截断、替换或等字节原地覆写（size 相等但 mtime 改变）则从头重扫
-    const sameInode = !ino || !entry?.ino || entry.ino === ino;
-    const canAppend = Boolean(
-      entry && sameInode && size > entry.size && size >= entry.byteOffset && mtimeMs >= entry.mtimeMs
-    );
-    const startOffset = canAppend ? entry.byteOffset : 0;
-    const state = canAppend ? entry.state : createState();
-
-    const toRead = size - startOffset;
-    let consumedThrough = startOffset;
-    if (toRead > 0) {
-      let fd = null;
-      try {
-        fd = fs.openSync(filePath, "r");
-        const buf = Buffer.alloc(toRead);
-        const bytesRead = fs.readSync(fd, buf, 0, toRead, startOffset);
-        if (bytesRead > 0) {
-          const slice = buf.subarray(0, bytesRead);
-          const lastNl = slice.lastIndexOf(0x0a); // '\n'
-          // 只推进到最后一个换行符，防止把正在写入的半行 JSON 提前解析报错
-          if (lastNl !== -1) {
-            consumedThrough = startOffset + lastNl + 1;
-            const completeText = slice.subarray(0, lastNl + 1).toString("utf8");
-            for (const line of completeText.split(/\r?\n/)) {
-              if (line) onLine(line, state);
-            }
-          } else if (size < 512 * 1024 && Date.now() - mtimeMs > 1500) {
-            // 已经停止写入的单行无换行小文件兜底解析
-            consumedThrough = startOffset + bytesRead;
-            const text = slice.toString("utf8").trim();
-            if (text) onLine(text, state);
-          }
-        }
-      } catch {
-        this._entries.delete(filePath);
-        return state;
-      } finally {
-        if (fd !== null) {
-          try {
-            fs.closeSync(fd);
-          } catch {}
-        }
-      }
-    }
-
-    const nextEntry = { byteOffset: consumedThrough, size, mtimeMs, ctimeMs, ino, state };
     this._entries.delete(filePath);
     this._entries.set(filePath, nextEntry);
     if (this._entries.size > this._max) {
       const oldest = this._entries.keys().next().value;
       if (oldest !== undefined) this._entries.delete(oldest);
     }
-    return state;
+    return nextEntry.state;
   }
 
   // 清空所有文件的增量扫描偏移记录
@@ -394,6 +444,7 @@ module.exports = {
   IncrementalJsonlIndex,
   createBoundedCoalescer,
   statToken,
+  noteNativeFileChange,
   statDirFilesToken,
   readFileTailUtf8,
   readFileHeadTailUtf8,

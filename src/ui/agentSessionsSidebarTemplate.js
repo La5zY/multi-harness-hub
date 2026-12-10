@@ -1,6 +1,6 @@
 /**
  * 左侧 Agent Sessions 侧边栏的 HTML 页面骨架。
- * 通过 CSP 随机 nonce 保护脚本安全，并加载外部的 media/webview.css 与 media/webview.js。
+ * 通过 CSP 随机 nonce 保护脚本安全，并加载外部的 media/agentSessionsSidebar.css 与 media/agentSessionsSidebar.js。
  */
 "use strict";
 
@@ -8,10 +8,10 @@ const crypto = require("node:crypto");
 const vscode = require("vscode");
 
 // 生成左侧 Agent Sessions 主侧栏的 Webview HTML（注入模型目录快照与随机 CSP nonce）
-function buildWebviewHtml(webview, extensionUri, catalog) {
+function buildAgentSessionsSidebarHtml(webview, extensionUri, catalog) {
   const nonce = crypto.randomBytes(16).toString("hex");
-  const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "webview.css"));
-  const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "webview.js"));
+  const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "agentSessionsSidebar.css"));
+  const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "agentSessionsSidebar.js"));
   const catalogJson = JSON.stringify(catalog || []).replace(/</g, "\\u003c");
 
   return `<!DOCTYPE html>
@@ -63,4 +63,4 @@ function buildWebviewHtml(webview, extensionUri, catalog) {
 </html>`;
 }
 
-module.exports = { buildWebviewHtml };
+module.exports = { buildAgentSessionsSidebarHtml };
