@@ -13,24 +13,26 @@ const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
   normalizePath,
-  parseTimestampMs,
-  cleanTitle,
-  computeStepTokensPerSec,
-  isNoiseFilePath,
   ensureStandaloneWorkspaceDir,
   isStandaloneScratchDir,
+  isSafeSessionId,
+  isStrictSubpath,
+} = require("../core/workspacePaths");
+const {
+  parseTimestampMs,
+  cleanTitle,
   createProject,
   createSession,
   toIdAllowSet,
-  isSafeSessionId,
-  isStrictSubpath,
-} = require("../core/types");
+} = require("../core/sessionRecords");
+const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
+const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
-const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/cache");
+const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/fileChangeCache");
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
-const { findBinary, execFileAsync, callStdioJsonRpc, shellQuote } = require("../core/process");
+const { findBinary, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure, shellQuote } = require("../core/cliProcesses");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
@@ -89,7 +91,7 @@ const ACTIVITY_EVENT_PATTERN = new RegExp(`"(?:${Array.from(ROLLOUT_ACTIVITY.key
 
 class CodexProvider extends BaseProvider {
   // 初始化 Codex 提供器，关联 `~/.codex` 下的 SQLite 状态库、标题索引、全局状态与线程写锁目录
-  constructor() {
+  constructor({ baseHome = HOME } = {}) {
     super({
       id: "codex",
       name: "Codex",
@@ -99,7 +101,7 @@ class CodexProvider extends BaseProvider {
       models: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }],
       desktopAppPaths: ["/Applications/Codex.app", "/Applications/ChatGPT.app"],
     });
-    this._rootDir = path.join(HOME, ".codex");
+    this._rootDir = path.join(baseHome, ".codex");
     this._stateDb = path.join(this._rootDir, "state_5.sqlite");
     this._legacyDb = path.join(this._rootDir, "sqlite", "codex.db");
     this._indexPath = path.join(this._rootDir, "session_index.jsonl");
@@ -840,9 +842,7 @@ class CodexProvider extends BaseProvider {
       try {
         child.stdin.end();
       } catch {}
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
     };
 
     // 优雅关闭 `codex app-server` 标准输入并等待退出，超时则强制终止避免僵尸进程
@@ -1172,6 +1172,7 @@ class CodexProvider extends BaseProvider {
   // 通过 `codex app-server` 标准输入输出调用单次 JSON-RPC 接口
   _rpc(vscodeApi, method, params) {
     return callStdioJsonRpc({
+      children: this._activeChildren,
       bin: this.resolveCliBinary(vscodeApi),
       args: ["app-server"],
       clientInfo: CLIENT_INFO,
@@ -1751,7 +1752,7 @@ class CodexProvider extends BaseProvider {
     const cli = this.resolveCliBinary(vscodeApi);
     let cliErr = "";
     if (cli) {
-      const cliRes = await execFileAsync(cli, cliArgs, 10000);
+      const cliRes = await execFileAsync(cli, cliArgs, 10000, { children: this._activeChildren });
       if (cliRes.ok || this._isSessionMissingError(cliRes.stderr)) {
         return finalizeOk(cliRes.ok ? "codex-cli" : "already-removed");
       }
@@ -2189,10 +2190,8 @@ class CodexProvider extends BaseProvider {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) return { ok: false, error: "Empty side question" };
 
-    const outPath = path.join(
-      os.tmpdir(),
-      `mhh-side-codex-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`
-    );
+    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-side-codex-"));
+    const outPath = path.join(outputDir, "answer.txt");
     const fullPrompt = this._buildEphemeralSidePrompt(cleanPrompt, contextText);
 
     const args = [
@@ -2211,27 +2210,20 @@ class CodexProvider extends BaseProvider {
     if (cwd && fs.existsSync(cwd)) {
       args.push("-C", cwd);
     }
-    args.push(fullPrompt);
+    args.push("-");
 
     try {
       const res = await execFileAsync(cli, args, 110000, {
+        children: this._activeChildren, input: fullPrompt,
         env: { ...process.env, MHH_EPHEMERAL_SIDE: "1" },
         maxBuffer: 8 * 1024 * 1024,
       });
-      let answer = "";
-      if (fs.existsSync(outPath)) {
-        answer = fs.readFileSync(outPath, "utf8").trim();
-      }
-      if (!answer && res.ok && res.stdout) {
-        answer = String(res.stdout).trim();
-      }
-      if (!answer) {
-        return { ok: false, error: (res.stderr || "Codex ephemeral /side returned empty response").trim() };
-      }
-      return { ok: true, answer };
+      if (!res.ok) return peerReviewFailure("Codex", res, 110);
+      const answer = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8").trim() : "";
+      return answer ? { ok: true, answer } : peerReviewFailure("Codex", res, 110);
     } finally {
       try {
-        if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+        fs.rmSync(outputDir, { recursive: true, force: true });
       } catch {}
     }
   }

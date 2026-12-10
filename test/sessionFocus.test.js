@@ -8,14 +8,14 @@ const warnings = [];
 const vscodeMock = { window: { showWarningMessage: msg => warnings.push(msg) },
   workspace: { getConfiguration: () => ({ get: (_, value) => value }) } };
 const load = Module._load;
-let SessionsViewProvider, SideChatTurnRailProvider, WelcomePanelController;
+let AgentSessionsSidebarProvider, SideChatTurnRailProvider, NexusDashboardController;
 try {
   Module._load = function (name, ...args) {
     if (name === "vscode") return vscodeMock;
     return load.call(this, name, ...args);
   };
-  ({ WelcomePanelController } = require("../src/services/welcomePanel"));
-  ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+  ({ NexusDashboardController } = require("../src/services/nexusDashboardPanel"));
+  ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
   ({ SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider"));
 } finally {
   Module._load = load;
@@ -31,7 +31,7 @@ test("native focus drives rail while explicit Hub selection survives native swit
   const saved = new Map();
   const store = { get: k => saved.get(k), update: (k, v) => saved.set(k, v) };
   function windowWith(storage, windowKey = "window1") {
-    const view = new SessionsViewProvider("", registry, {}, null, null, null, null, storage, windowKey);
+    const view = new AgentSessionsSidebarProvider("", registry, {}, null, null, null, null, storage, windowKey);
     view.pushState = () => {};
     view.scheduleRefresh = () => {};
     view._resolveEffectiveStorageDbPath = () => "";
@@ -96,7 +96,7 @@ test("sidebar, search and Nexus open the precise native representative; reader c
       await new Promise(resolve => { finish = resolve; });
       return { ok: succeeds };
     }, getLabel: h => h };
-  const view = new SessionsViewProvider("", registry, {});
+  const view = new AgentSessionsSidebarProvider("", registry, {});
   t.after(() => view.dispose());
   const acknowledgements = [];
   view.pushState = () => acknowledgements.push(view._clickSequence);
@@ -154,7 +154,7 @@ test("sidebar payload keeps two running lights independent from a clicked idle s
   const registry = { _baseHome: baseHome, resolveDefaultHarness: () => "codex", detectFocusedSession: () => native,
     loadAll: () => ({ sessions, standaloneSessions: sessions, projects: [], counts: { all: 3 } }),
     computeFingerprint: () => "", detectAllCapabilities: () => ({}) };
-  const view = new SessionsViewProvider("", registry, { hasGitLens: () => false });
+  const view = new AgentSessionsSidebarProvider("", registry, { hasGitLens: () => false });
   t.after(() => view.dispose());
   view._resolveEffectiveStorageDbPath = () => "";
   const posted = [];
@@ -194,7 +194,7 @@ test("a slow A followed by clicks B and C dispatches the latest navigation exact
       return { ok: true };
     },
   };
-  const view = new SessionsViewProvider("", registry, {});
+  const view = new AgentSessionsSidebarProvider("", registry, {});
   t.after(() => view.dispose());
   view.pushState = () => {};
   view.scheduleRefresh = () => {};
@@ -252,7 +252,7 @@ test("standalone mounting resumes only in the initiating window after its destin
 
 test("a delayed Nexus Deep Read acknowledgement keeps the newer native focus and manual selection", async t => {
   const registry = { getLabel: () => "Codex", resolveDefaultHarness: () => "codex" };
-  const view = new SessionsViewProvider("", registry, {});
+  const view = new AgentSessionsSidebarProvider("", registry, {});
   t.after(() => view.dispose());
   view.pushState = () => {};
   view.scheduleRefresh = () => {};
@@ -263,7 +263,7 @@ test("a delayed Nexus Deep Read acknowledgement keeps the newer native focus and
     enqueue: () => new Promise(resolve => { acknowledge = resolve; }),
     saveSessionId: (harness, id) => saved.push([harness, id]),
   };
-  const welcome = new WelcomePanelController("", registry, {}, () => "codex", null, coordinator, () => view);
+  const welcome = new NexusDashboardController("", registry, {}, () => "codex", null, coordinator, () => view);
   welcome.pushNexusState = () => {};
   const messages = [];
   welcome._panel = { webview: { postMessage: msg => messages.push(msg) } };

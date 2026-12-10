@@ -1,79 +1,102 @@
 "use strict";
 
-// 按宿主读取当前配置文件的会话 ID，其他窗口的更新由 VS Code 异步传入。
-function makeSessionStore(globalState, storageKey) {
-  const key = harness => storageKey + "." + harness;
-  const get = harness => globalState.get(key(harness), globalState.get(storageKey, {})?.[harness] || "");
-  const set = (harness, sessionId) => globalState.update(key(harness), String(sessionId || "").trim());
+const fs = require("node:fs");
+const path = require("node:path");
+const { atomicWriteTextSync, readJsonStore, withFileLockSync } = require("./fileStore");
+
+// 只迁移本功能拥有的旧键。新窗口每次写入都在磁盘锁内重新读取，避免覆盖其他窗口的更新。
+function openProfileStore(memento, namespace, directory) {
+  const file = directory && path.join(directory, namespace + ".json");
+  const belongs = key => key === namespace || key === namespace + "Initialized" || key.startsWith(namespace + ".");
+  const legacy = () => Object.fromEntries(memento.keys().filter(belongs).map(key => [key, memento.get(key)]));
+  const read = () => file && fs.lstatSync(file, { throwIfNoEntry: false }) ? readJsonStore(file, {}, { forUpdate: true }) : legacy();
+
   return {
-    get, set,
-    clearIfMatch(harness, expected) {
-      if (get(harness) === expected) return set(harness, "");
+    snapshot() {
+      try { return read(); } catch { return legacy(); }
+    },
+    async mutate(change) {
+      const apply = () => {
+        const old = read(), next = { ...old };
+        change(next);
+        if (file) {
+          const json = JSON.stringify(next);
+          if (json !== JSON.stringify(old) || !fs.existsSync(file)) {
+            atomicWriteTextSync(file, json + "\n", { defaultMode: 0o600 });
+          }
+          return;
+        }
+        // 没有本地存储目录的宿主仍使用 Memento；数据成功写回后再清除旧键。
+        return Promise.all(Object.keys(next).filter(k => next[k] !== old[k]).map(k => memento.update(k, next[k])))
+          .then(() => Promise.all(Object.keys(old).filter(k => !Object.hasOwn(next, k)).map(k => memento.update(k, undefined))));
+      };
+      return file ? withFileLockSync(file, apply) : apply();
     },
   };
 }
 
-// 按会话保存已读时间，并在首次使用时接续旧版本的整表记录。
-function makeSeenSessionStore(globalState) {
-  const legacyKey = "harnessHub.seenSessions";
-  const prefix = legacyKey + ".";
-  const initialized = "harnessHub.seenSessionsInitialized";
-  const read = key => Number(globalState.get(prefix + key, 0)) || 0;
-  const get = key => Math.max(read(key), Number(globalState.get(legacyKey, {})?.[key]) || 0);
-
-  // 迁移旧表后，只写变动的时间戳并淘汰超出上限的旧记录。
-  async function update(additions, seed = false) {
-    const legacy = globalState.get(legacyKey);
-    const entries = new Map();
-    for (const key of globalState.keys()) {
-      if (key.startsWith(prefix)) entries.set(key.slice(prefix.length), read(key.slice(prefix.length)));
-    }
-    for (const [key, value] of [...Object.entries(legacy || {}), ...additions]) {
-      const time = Number(value);
-      if (key && Number.isFinite(time) && time > (entries.get(key) || 0)) entries.set(key, time);
-    }
-    const newest = [...entries].sort(([a, ta], [b, tb]) => tb - ta || (a < b ? -1 : a > b ? 1 : 0));
-    const writes = [];
-    for (let i = 0; i < newest.length; i++) {
-      const [key, time] = newest[i];
-      if (i < 400) {
-        if (read(key) !== time) writes.push(globalState.update(prefix + key, time));
-      } else if (globalState.get(prefix + key) !== undefined) {
-        writes.push(globalState.update(prefix + key, undefined));
-      }
-    }
-    await Promise.all(writes);
-    // 新值全部写入后才能移除旧表，否则失败后要用原件重试。
-    if (legacy !== undefined) await globalState.update(legacyKey, undefined);
-    if (seed) await globalState.update(initialized, seed);
-  }
-
-  // 把原生会话转换为宿主与 ID 组成的键，并取最新的已读时间。
-  function sessionsToEntries(sessions) {
-    const now = Date.now();
-    return (sessions || []).filter(s => s?.harness && s.id)
-      .map(s => [s.harness + ":" + s.id, Math.max(now, Number(s.updatedAt) || 0)]);
-  }
-
+// 精读和审查各有自己的文件，按宿主保存原生会话，条件清理也在同一事务内完成。
+function makeSessionStore(memento, namespace, directory) {
+  const state = openProfileStore(memento, namespace, directory);
+  const read = (data, harness) => data[namespace + "." + harness] ?? data[namespace]?.[harness] ?? "";
   return {
-    get,
+    get: harness => read(state.snapshot(), harness),
+    set: (harness, id) => state.mutate(data => { data[namespace + "." + harness] = String(id || "").trim(); }),
+    clearIfMatch: (harness, expected) => state.mutate(data => {
+      if (read(data, harness) === expected) data[namespace + "." + harness] = "";
+    }),
+  };
+}
+
+// 已读时间只增不减，最多保留最近 400 条。一次界面刷新共享同一份时间快照。
+function makeSeenSessionStore(memento, directory) {
+  const namespace = "harnessHub.seenSessions";
+  const prefix = namespace + ".", initialized = namespace + "Initialized";
+  const state = openProfileStore(memento, namespace, directory);
+  const reader = data => key => Math.max(Number(data[prefix + key]) || 0, Number(data[namespace]?.[key]) || 0);
+
+  function merge(data, additions) {
+    const times = new Map();
+    const add = (key, value) => {
+      const time = Number(value);
+      if (key && Number.isFinite(time) && time > (times.get(key) || 0)) times.set(key, time);
+    };
+    for (const [key, value] of Object.entries(data)) if (key.startsWith(prefix)) add(key.slice(prefix.length), value);
+    for (const [key, value] of Object.entries(data[namespace] || {})) add(key, value);
+    for (const [key, value] of additions) add(key, value);
+    const sorted = [...times].sort(([a, ta], [b, tb]) => tb - ta || (a < b ? -1 : a > b ? 1 : 0));
+    sorted.forEach(([key, time], i) => {
+      if (i < 400) data[prefix + key] = time;
+      else delete data[prefix + key];
+    });
+    delete data[namespace];
+  }
+  const entries = rows => {
+    const now = Date.now();
+    return rows.filter(s => s?.harness && s.id).map(s => [s.harness + ":" + s.id, Math.max(now, Number(s.updatedAt) || 0)]);
+  };
+  return {
+    get: key => reader(state.snapshot())(key),
+    readTimes: () => reader(state.snapshot()),
     seedIfUninitialized(sessions) {
-      const baseline = globalState.get(initialized, false);
-      if (baseline !== true) {
-        const rows = (sessions || []).filter(s => s?.harness && s.id);
-        if (rows.length) {
-          // After an empty first snapshot, seed only activity that predates that snapshot.
-          const existing = typeof baseline === "number"
-            ? rows.filter(s => Number(s.updatedAt) > 0 && Number(s.updatedAt) <= baseline)
-            : rows;
-          return update(sessionsToEntries(existing), true).catch(() => {});
+      const prior = state.snapshot();
+      if (prior[initialized] === true && !prior[namespace]) return;
+      const rows = (sessions || []).filter(s => s?.harness && s.id);
+      if (typeof prior[initialized] === "number" && !prior[namespace] && !rows.length) return;
+      return state.mutate(data => {
+        const baseline = data[initialized];
+        if (baseline === true) { if (data[namespace]) merge(data, []); return; }
+        if (!rows.length) {
+          if (!baseline) data[initialized] = Date.now();
+          return;
         }
-        if (!baseline) return globalState.update(initialized, Date.now()).catch(() => {});
-      }
-      if (globalState.get(legacyKey) !== undefined) return update([]).catch(() => {});
+        const existing = typeof baseline === "number" ? rows.filter(s => s.updatedAt > 0 && s.updatedAt <= baseline) : rows;
+        merge(data, entries(existing));
+        data[initialized] = true;
+      }).catch(() => {});
     },
-    markSeen: (key, time = Date.now()) => update([[key, time]]),
-    markManySeen: sessions => update(sessionsToEntries(sessions)),
+    markSeen: (key, time = Date.now()) => state.mutate(data => merge(data, [[key, time]])),
+    markManySeen: rows => state.mutate(data => merge(data, entries(rows || []))),
   };
 }
 

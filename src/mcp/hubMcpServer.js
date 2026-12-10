@@ -18,13 +18,9 @@
 
 const fs = require("node:fs");
 const os = require("node:os");
-const {
-  HOME,
-  normalizePath,
-  projectNameFromPath,
-} = require("../core/types");
-const { listDirectoryEntries } = require("../core/cache");
-const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/git");
+const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
+const { listDirectoryEntries } = require("../core/fileChangeCache");
+const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/gitWorkspace");
 const {
   renameFileSystemEntry,
   createFileSystemEntry,
@@ -72,7 +68,7 @@ const {
   parseRoomJoinInput,
 } = require("../daemon/liveRoomDaemon");
 const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
-const { ProviderRegistry } = require("../providers/registry");
+const { ProviderRegistry } = require("../providers/harnessProviderRegistry");
 
 const BASE_HOME = process.env.MHH_HOME || HOME;
 const registry = new ProviderRegistry(null, { baseHome: BASE_HOME });
@@ -677,18 +673,8 @@ async function executeMcpTool(name, rawArgs = {}) {
           { projectName, baseHome: BASE_HOME }
         );
       }
-      const paths = resolveProjectMemoryPaths(projectPath, projectName, BASE_HOME);
-      if (args.appendPinnedNote && String(args.appendPinnedNote).trim()) {
-        syncProjectSharedMemory({ projectPath, projectName, projectSessions: projSessions, baseHome: BASE_HOME });
-        const cur = fs.readFileSync(paths.memoryFile, "utf8");
-        const marker = "<!-- HUB:AUTO-SYNC:START -->";
-        const idx = cur.indexOf(marker);
-        if (idx > 0) {
-          const updated = `${cur.slice(0, idx).trimEnd()}\n- ${String(args.appendPinnedNote).trim()}\n\n${cur.slice(idx)}`;
-          fs.writeFileSync(paths.memoryFile, updated, "utf8");
-        }
-      }
       const synced = syncProjectSharedMemory({
+        appendPinnedNote: args.appendPinnedNote,
         projectPath,
         projectName,
         projectSessions: projSessions,

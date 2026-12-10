@@ -105,11 +105,11 @@ async function run() {
     });
     assert.equal(await folders.evaluate(rowDisplay), "none");
 
-    const source = fs.readFileSync(path.join(__dirname, "../media/webview.js"), "utf8");
+    const source = fs.readFileSync(path.join(__dirname, "../media/agentSessionsSidebar.js"), "utf8");
     const icon = source.match(/codex: `(<svg class="oem-brand-svg oem-codex".*?<\/svg>)`/)[1];
     await page.setContent('<div class="project-header is-collab-project"><span class="proj-harnesses"><span class="proj-h-ic codex">' +
       icon + '</span></span></div><div class="session-item active"><span class="sess-icon codex">' + icon + '</span></div>');
-    await page.addStyleTag({ path: path.join(__dirname, "../media/webview.css") });
+    await page.addStyleTag({ path: path.join(__dirname, "../media/agentSessionsSidebar.css") });
     for (const selector of [".project-header", ".session-item"]) {
       const row = page.locator(selector);
       for (const state of ["rest", "hover", "drag"]) {

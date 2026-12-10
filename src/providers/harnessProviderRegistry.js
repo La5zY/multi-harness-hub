@@ -13,11 +13,10 @@ const {
   isOpenableFolder,
   isStandaloneScratchDir,
   isTooBroadDir,
-  sortSessionsPinnedFirst,
-  createProject,
-} = require("../core/types");
-const { createBoundedCoalescer, statToken } = require("../core/cache");
-const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/git");
+} = require("../core/workspacePaths");
+const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecords");
+const { createBoundedCoalescer, statToken } = require("../core/fileChangeCache");
+const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
   resolvePathRemapStorePath,
@@ -291,12 +290,13 @@ function unifyProjectsByWorkspace(
 class ProviderRegistry {
   // 初始化多模型统一注册表，默认装载 Antigravity、Codex 与 Claude Code 三家提供器
   constructor(providers = null, { baseHome = HOME } = {}) {
-    const list = providers || [
-      new AntigravityProvider(),
-      new CodexProvider(),
-      new ClaudeProvider(),
-    ];
     this._baseHome = baseHome || HOME;
+    const options = { baseHome: this._baseHome };
+    const list = providers || [
+      new AntigravityProvider(options),
+      new CodexProvider(options),
+      new ClaudeProvider(options),
+    ];
     this._providers = new Map();
     for (const p of list) this.register(p);
   }

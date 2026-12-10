@@ -17,24 +17,24 @@ const childProcess = require("node:child_process");
 const path = require("node:path");
 const {
   HOME,
-  DEEP_READ_SESSION_TITLE,
   normalizePath,
   projectNameFromPath,
-  cleanTitle,
   isOpenableFolder,
   isStandaloneScratchDir,
   isTooBroadDir,
-  isPaperDocumentPath,
-} = require("./types");
+} = require("./workspacePaths");
+const { DEEP_READ_SESSION_TITLE } = require("./dedicatedChatSessions");
+const { cleanTitle } = require("./sessionRecords");
+const { isPaperDocumentPath } = require("./sessionFiles");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, atomicMutateJsonSync } = require("./fileStore");
 const { recordPathRemap, applyPathRemaps, resolvePathRemapStorePath } = require("./fileTreeSync");
 const {
   readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 } = require("./projectFolderStore");
-const { readFileHeadTailUtf8 } = require("./cache");
+const { readFileHeadTailUtf8 } = require("./fileChangeCache");
 const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
-const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./git");
+const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./gitWorkspace");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
@@ -216,6 +216,7 @@ function _collectProjectMemorySources({ projectPath, projectSessions = [], baseH
 // 同步刷新项目的统一 `SHARED_MEMORY.md`，并在已存在的 Claude 项目记忆目录中无损镜像一份共享摘要
 // Synthesize & persist `SHARED_MEMORY.md` for a project (preserving user pinned notes & keeping Git clean)
 function syncProjectSharedMemory({
+  appendPinnedNote = "",
   projectPath = "",
   projectName = "",
   projectSessions = [],
@@ -367,7 +368,9 @@ function syncProjectSharedMemory({
   mdLines.push(AUTO_SYNC_END, "");
   // 在同一临界区读取最新笔记并更新主文件与镜像，避免较早的同步最后覆盖 Claude 副本。
   const pinnedBody = dryRun ? readPinned() : withFileLockSync(paths.memoryFile, () => {
-    const pinned = readPinned();
+    const existing = readPinned();
+    const note = String(appendPinnedNote || "").trim();
+    const pinned = note ? [existing.trimEnd(), "- " + note].filter(Boolean).join("\n") : existing;
     const finalMd = [...header, pinned, "", ...mdLines].join("\n");
     atomicWriteTextSync(paths.memoryFile, finalMd);
     for (const cDir of claudeDirs) {

@@ -22,12 +22,12 @@ const {
   normalizePath,
   isExistingFile,
   isTooBroadDir,
-  buildSessionFileEntries,
   removePathWithTrash,
   isStrictSubpath,
-} = require("./types");
+} = require("./workspacePaths");
+const { buildSessionFileEntries } = require("./sessionFiles");
 const { withFileLockSync, atomicWriteTextSync, readJsonStore, isJsonObject } = require("./fileStore");
-const { StatCache, statToken, readFileHeadTailUtf8 } = require("./cache");
+const { StatCache, statToken, readFileHeadTailUtf8 } = require("./fileChangeCache");
 
 const summaryCache = new StatCache(1024);
 const inodeMemory = new Map();

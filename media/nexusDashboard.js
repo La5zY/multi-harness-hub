@@ -1621,7 +1621,9 @@
 
       const goSpan = document.createElement("span");
       goSpan.className = "dag-go";
-      goSpan.textContent = `→ ${HARNESS_SHORT[t.assignee] || t.assignee}`;
+      goSpan.textContent = t.dispatch ? (t.dispatch.phase === "unknown" ? "Check delivery" : "Pending")
+        : `→ ${HARNESS_SHORT[t.assignee] || t.assignee}`;
+      if (t.dispatch) goSpan.title = "Check the native conversation before changing this task’s status to retry.";
       goSpan.addEventListener("click", (e) => {
         e.stopPropagation();
         vscode.postMessage({

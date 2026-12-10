@@ -19,8 +19,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { HOME } = require("./types");
-const { findGitRoot } = require("./git");
+const { HOME } = require("./workspacePaths");
+const { findGitRoot } = require("./gitWorkspace");
 const { isBroadUserDirectory } = require("./fileTreeSync");
 
 const HTML_BROWSER_VIEW_TYPE = "harnessHub.htmlBrowserPreview";
@@ -186,6 +186,7 @@ class LoopbackHtmlServer {
     this._server = null;
     this._port = 0;
     this._startPromise = null;
+    this._disposed = false;
     this._salt = crypto.randomBytes(12).toString("hex");
     // mountId -> absRootDir
     this._mounts = new Map();
@@ -198,6 +199,7 @@ class LoopbackHtmlServer {
 
   // 按需懒启动本地回环 HTTP 服务并返回实际绑定的端口号
   async ensureStarted() {
+    if (this._disposed) throw new Error("HTML preview server disposed");
     if (this._port > 0 && this._server) return this._port;
     if (this._startPromise) return this._startPromise;
 
@@ -208,6 +210,12 @@ class LoopbackHtmlServer {
         reject(err);
       });
       srv.listen(0, "127.0.0.1", () => {
+        if (this._disposed) {
+          srv.close();
+          this._startPromise = null;
+          reject(new Error("HTML preview server disposed"));
+          return;
+        }
         const addr = srv.address();
         this._server = srv;
         this._port = typeof addr === "object" && addr ? addr.port : 0;
@@ -225,9 +233,9 @@ class LoopbackHtmlServer {
     const rootDir = resolveHtmlServeRoot(absFile, workspaceRoots);
     const singleFileMode = rootDir === absFile;
     const mountId = crypto.createHash("sha1").update(`${this._salt}:${rootDir}`).digest("hex").slice(0, 16);
-    this._mounts.set(mountId, rootDir);
-
     const port = await this.ensureStarted();
+    if (this._disposed) throw new Error("HTML preview server disposed");
+    this._mounts.set(mountId, rootDir);
     const rel = singleFileMode
       ? encodeURIComponent(path.basename(absFile))
       : path.relative(rootDir, absFile).split(path.sep).map(encodeURIComponent).join("/");
@@ -356,6 +364,7 @@ class LoopbackHtmlServer {
         if (!res.headersSent) res.writeHead(500);
         res.end();
       });
+      res.once("close", () => stream.destroy());
       stream.pipe(res);
     } catch (err) {
       res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
@@ -365,10 +374,12 @@ class LoopbackHtmlServer {
 
   // 清空所有目录挂载点并关闭本地 HTTP 服务器
   dispose() {
+    this._disposed = true;
     this._mounts.clear();
     if (this._server) {
       try {
         this._server.close();
+        this._server.closeAllConnections?.();
       } catch {}
       this._server = null;
       this._port = 0;

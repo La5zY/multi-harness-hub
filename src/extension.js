@@ -9,15 +9,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
-const { ProviderRegistry } = require("./providers/registry");
+const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
 const { makeSessionStore, makeSeenSessionStore } = require("./core/windowSessionStores");
-const { SessionsViewProvider } = require("./services/sessionsViewProvider");
+const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
-const { WelcomePanelController } = require("./services/welcomePanel");
+const { NexusDashboardController } = require("./services/nexusDashboardPanel");
 const {
   HTML_BROWSER_VIEW_TYPE,
   HtmlBrowserEditorProvider,
@@ -27,9 +27,13 @@ const {
   showOmniSearchPalette,
   showTurnDirectoryPalette,
 } = require("./services/hudAndSearch");
-const { invalidateGitCache } = require("./core/git");
+const { invalidateGitCache } = require("./core/gitWorkspace");
 const { recordPathRemap } = require("./core/fileTreeSync");
-const { normalizePath, resolveStandaloneWorkspaceDir, ensureStandaloneWorkspaceDir } = require("./core/types");
+const {
+  normalizePath,
+  resolveStandaloneWorkspaceDir,
+  ensureStandaloneWorkspaceDir,
+} = require("./core/workspacePaths");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
@@ -196,8 +200,9 @@ function activate(context) {
   ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   registry.get("codex").setWindowLogDirectory(context.logUri?.fsPath);
-  const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
-  const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions");
+  const profileDirectory = context.globalStorageUri?.fsPath;
+  const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions", profileDirectory);
+  const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions", profileDirectory);
   const bridge = new WorkspaceBridge(deepReadStore);
   // 仅向本机 MCP 暴露当前可信窗口中已打开的本地工作目录。
   const getHandoffProjects = () => {
@@ -219,7 +224,7 @@ function activate(context) {
   }
   const htmlBrowserProvider = new HtmlBrowserEditorProvider(bridge);
   bridge.setHtmlBrowserProvider(htmlBrowserProvider);
-  const seenStore = makeSeenSessionStore(context.globalState);
+  const seenStore = makeSeenSessionStore(context.globalState, profileDirectory);
   const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
 
   let viewProvider = null;
@@ -251,7 +256,7 @@ function activate(context) {
     : "";
 
   const windowIdentity = context.logUri?.fsPath?.match(/[\\/]logs[\\/]([^\\/]+[\\/]window\d+)(?:[\\/]|$)/i)?.[1] || vscode.env.sessionId;
-  viewProvider = new SessionsViewProvider(
+  viewProvider = new AgentSessionsSidebarProvider(
     context.extensionUri,
     registry,
     bridge,
@@ -417,7 +422,7 @@ function activate(context) {
   };
   syncSideChatTurnRailContexts();
 
-  const welcomePanel = new WelcomePanelController(
+  const welcomePanel = new NexusDashboardController(
     context.extensionUri,
     registry,
     bridge,

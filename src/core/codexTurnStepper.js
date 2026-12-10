@@ -7,8 +7,8 @@
 "use strict";
 
 const { spawn, execFileSync } = require("node:child_process");
-const { findBinary } = require("./process");
-const { macAccessibility } = require("./codexAxTurn.jxa");
+const { findBinary } = require("./cliProcesses");
+const { macAccessibility } = require("./codexAccessibilityNavigation.jxa");
 
 // Codex rechecks smooth-scroll alignment 350 ms after dispatch.
 const CODEX_STEP_DELAY_MS = 500;

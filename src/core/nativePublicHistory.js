@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, isSafeSessionId } = require("./types");
+const { HOME, isSafeSessionId } = require("./workspacePaths");
 
 // 只认原生目录下的普通 JSONL，拒绝外部路径或链接替换。
 function verifiedTranscript(root, candidate) {

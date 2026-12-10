@@ -8,7 +8,7 @@ const test = require("node:test");
 const childProcess = require("node:child_process");
 const { moveProjectIntoFolder, readProjectTopology, registerCustomProject, assignSessionToProject, syncProjectFoldersOnDisk } = require("../src/core/projectMemory");
 const { applyPathRemaps, readDirectoryIdentity } = require("../src/core/fileTreeSync");
-const { resolveCanonicalProjectRoot } = require("../src/core/git");
+const { resolveCanonicalProjectRoot } = require("../src/core/gitWorkspace");
 
 function setup(t) {
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-project-nest-"));

@@ -2,6 +2,14 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.1.0] - 2026-12-10
+
+- The Side Chat turn rail picks up new messages while a conversation is open. Codex reconciles native history with the live log, keeps the same turn selected when late replies arrive, and shows checkpoints for long conversations. The turn picker lists the full history.
+- Claude Code and Antigravity stop stepping when the active native chat or window changes. An out-of-range jump keeps its previous marker, and a delivered command is distinguished from a verified viewport.
+- Project task dispatch now reserves a task across windows before sending it. Late receipts preserve completed tasks. The dashboard only shows the selected project's collaboration room.
+- Multiple windows preserve unread timestamps, dedicated conversation IDs and concurrent project memory updates. Closing an HTML preview during startup releases its port. Timed-out peer reviews release their child process and return a short diagnostic.
+- Agent Sessions, Nexus, native session files, telemetry, Git and process management now have separate, explicitly named modules. The repository includes a feature verification table and a process lifecycle guide.
+
 ## [2.0.21] - 2026-12-10
 
 - The Side Chat turn rail keeps the turn you pressed while its dots animate. Dragging still selects the dot at the release position.

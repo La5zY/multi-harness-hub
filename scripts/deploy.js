@@ -17,8 +17,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
-const { findBinary } = require("../src/core/process");
-const { ProviderRegistry } = require("../src/providers/registry");
+const { findBinary } = require("../src/core/cliProcesses");
+const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
@@ -40,7 +40,7 @@ const {
 } = require("../src/core/htmlPreviewServer");
 const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepper");
 
-const { normalizePath } = require("../src/core/types");
+const { normalizePath } = require("../src/core/workspacePaths");
 const { atomicWriteTextSync } = require("../src/core/fileStore");
 
 const { isHubManagedGlass, syncGlassImports, buildGlassBundle } = require("../src/core/glassImports");

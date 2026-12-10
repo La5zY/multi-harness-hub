@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { makeSessionStore, makeSeenSessionStore } = require("../src/core/windowSessionStores");
-const { createPersistentSessionCoordinator } = require("../src/core/types");
+const { createPersistentSessionCoordinator } = require("../src/core/dedicatedChatSessions");
 
 const legacy = "harnessHub.seenSessions";
 function memento(initial = {}) {
@@ -119,4 +119,37 @@ test("pending coordinator cache is isolated by harness and releases after its ow
   await new Promise(resolve => setImmediate(resolve));
   data.set("codex", "newer-remote");
   assert.equal(read("codex"), "newer-remote");
+});
+
+test("independent extension hosts keep read timestamps, dedicated IDs and conditional clears across restarts", async t => {
+  const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
+  const { execFile } = require("node:child_process");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "hub-window-stores-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const script = `
+    const {makeSeenSessionStore,makeSessionStore}=require(process.argv[1]);
+    const [dir,id]=process.argv.slice(2);
+    const old={ keys:()=>[],get:()=>undefined };
+    const seen=makeSeenSessionStore(old,dir), review=makeSessionStore(old,"review",dir);
+    (async()=>{for(let i=0;i<12;i++) await seen.markSeen(id+":"+i,i+1);
+      await seen.markSeen("shared",Number(id)+10); await review.set(id,"thread-"+id);})().catch(e=>{ console.error(e);process.exitCode=1; });`;
+  await Promise.all(["1","2","3"].map(id => new Promise((resolve,reject) =>
+    execFile(process.execPath, ["-e", script, require.resolve("../src/core/windowSessionStores"), directory, id],
+      err => err ? reject(err) : resolve()))));
+  const seen = makeSeenSessionStore(memento(), directory);
+  const review = makeSessionStore(memento(), "review", directory);
+  const snapshot = seen.readTimes();
+  assert.equal(snapshot("shared"), 13);
+  for (const id of ["1","2","3"]) {
+    for (let i = 0; i < 12; i++) assert.equal(snapshot(id + ":" + i), i + 1);
+    assert.equal(review.get(id), "thread-" + id);
+  }
+  await review.clearIfMatch("1", "previous");
+  assert.equal(review.get("1"), "thread-1");
+  await review.clearIfMatch("1", "thread-1");
+  assert.equal(makeSessionStore(memento({review:{"1":"old"}}), "review", directory).get("1"), "");
+  const file = path.join(directory, legacy + ".json");
+  fs.writeFileSync(file, "{broken");
+  await assert.rejects(seen.markSeen("new", 99));
+  assert.equal(fs.readFileSync(file, "utf8"), "{broken");
 });

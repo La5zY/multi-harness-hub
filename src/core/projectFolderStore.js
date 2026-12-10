@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
-const { HOME, normalizePath, projectNameFromPath } = require("./types");
+const { HOME, normalizePath, projectNameFromPath } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, isJsonObject } = require("./fileStore");
 
 const mountedVolumeIds = new Map();

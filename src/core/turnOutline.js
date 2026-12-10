@@ -7,15 +7,20 @@
 "use strict";
 
 const fs = require("node:fs");
-const { antigravityReplyText } = require("./antigravityPublicHistory");
+const { createHash } = require("node:crypto");
+const { antigravityReplyText, normalizeAntigravityPublicRecord } = require("./antigravityPublicHistory");
 const { isClaudeServiceRecord } = require("./claudePublicHistory");
 const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
 const path = require("node:path");
-const { HOME, normalizePath, parseTimestampMs } = require("./types");
-const { StatCache, statToken } = require("./cache");
+const { HOME, normalizePath } = require("./workspacePaths");
+const { parseTimestampMs } = require("./sessionRecords");
+const { StatCache, IncrementalJsonlIndex, statToken } = require("./fileChangeCache");
 const { querySqliteRows } = require("./sqlite");
 
 const turnCache = new StatCache(160);
+const codexLogs = new IncrementalJsonlIndex(32);
+const antigravityLogs = new IncrementalJsonlIndex(16);
+const claudeLogs = new IncrementalJsonlIndex(16);
 
 const CLAUDE_INTERNAL_PREFIXES = [
   "Name this chat from the user's first request.",
@@ -119,6 +124,23 @@ function pushFileName(setObj, rawPath) {
   }
 }
 
+// Claude 和 Antigravity 共用按行增量读取，按各自原生格式识别用户轮次和关联文件。
+function readTranscriptTurns(file, harness, index, accept) {
+  const key = harness + ":" + file;
+  const sig = statToken(file);
+  const hit = turnCache.get(key, sig);
+  if (hit) return hit;
+  const state = index.scan(file, () => ({ turns: [], lastPromptId: "" }), (line, state) => {
+    let record;
+    try { record = JSON.parse(line); } catch { return; }
+    if (record) accept(record, state);
+  });
+  return turnCache.set(key, sig, state.turns.map((t, i) => ({
+    index: i, turnNumber: i + 1, turnId: t.turnId, timestamp: t.timestamp,
+    prompt: t.prompt, response: t.response, files: [...t.filesSet],
+  })));
+}
+
 /* ---- 1. Antigravity 对话轮次提取 (`transcript.jsonl`) ---- */
 
 // 从 Antigravity 本地的 `transcript.jsonl` 解析每一轮真实用户提问、AI 回复摘要与写入文件
@@ -130,71 +152,36 @@ function parseAntigravityTurns(session, baseHome) {
     ? hint : resolvePublicHistoryPath(session, baseHome);
   if (!transcriptPath) return [];
 
-  const sig = statToken(transcriptPath);
-  const hit = turnCache.get(`agy:${sid}`, sig);
-  if (hit !== undefined) return hit;
-
-  const rawTurns = [];
-  let current = null;
-  try {
-    const content = fs.readFileSync(transcriptPath, "utf8");
-    for (const line of content.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed[0] !== "{") continue;
-      let obj;
-      try {
-        obj = JSON.parse(trimmed);
-      } catch {
-        continue;
+  return readTranscriptTurns(transcriptPath, "antigravity", antigravityLogs, (obj, state) => {
+    const current = state.turns.at(-1);
+    if (obj.type === "USER_INPUT") {
+      const input = normalizeAntigravityPublicRecord(obj);
+      const prompt = cleanPromptText(input?.body);
+      if (!prompt) return;
+      state.turns.push({
+        turnId: `step-${obj.step_index ?? state.turns.length}`,
+        timestamp: parseTimestampMs(obj.created_at) || 0,
+        prompt,
+        response: "",
+        filesSet: new Set(),
+      });
+    } else if (current && obj.type === "PLANNER_RESPONSE") {
+      const resp = cleanResponseText(antigravityReplyText(obj));
+      if (resp) current.response = resp;
+      if (!current.timestamp && obj.created_at) {
+        current.timestamp = parseTimestampMs(obj.created_at) || 0;
       }
-      if (obj.type === "USER_INPUT") {
-        const rawContent = String(obj.content || obj.text || "");
-        // 忽略系统上下文压缩后无 `<USER_REQUEST>` 的纯内部续接块
-        if (
-          rawContent.includes("<CONTEXT_SUMMARY>") &&
-          !rawContent.includes("<USER_REQUEST>")
-        ) {
-          continue;
-        }
-        const prompt = cleanPromptText(rawContent);
-        if (!prompt) continue;
-        current = {
-          turnId: `step-${obj.step_index ?? rawTurns.length}`,
-          timestamp: parseTimestampMs(obj.created_at) || 0,
-          prompt,
-          response: "",
-          filesSet: new Set(),
-        };
-        rawTurns.push(current);
-      } else if (current && obj.type === "PLANNER_RESPONSE") {
-        const resp = cleanResponseText(antigravityReplyText(obj));
-        if (resp) current.response = resp;
-        if (!current.timestamp && obj.created_at) {
-          current.timestamp = parseTimestampMs(obj.created_at) || 0;
-        }
-      } else if (current && obj.type === "GENERIC") {
-        const toolName = String(obj.tool_name || obj.tool || "");
-        if (toolName === "write_file" || toolName === "edit_file") {
-          const args = obj.args || obj.tool_args || {};
-          pushFileName(current.filesSet, args.Path || args.path || args.file_path || "");
-        }
+    } else if (current && obj.type === "GENERIC") {
+      const toolName = String(obj.tool_name || obj.tool || "");
+      if (toolName === "write_file" || toolName === "edit_file") {
+        const args = obj.args || obj.tool_args || {};
+        pushFileName(current.filesSet, args.Path || args.path || args.file_path || "");
       }
     }
-  } catch {}
-
-  const finalized = rawTurns.map((t, idx) => ({
-    index: idx,
-    turnNumber: idx + 1,
-    turnId: t.turnId,
-    timestamp: t.timestamp,
-    prompt: t.prompt,
-    response: t.response,
-    files: Array.from(t.filesSet),
-  }));
-  return turnCache.set(`agy:${sid}`, sig, finalized);
+  });
 }
 
-/* ---- 2. Codex 对话轮次提取 (`thread_history_1.sqlite` 优先 + `rollout-*.jsonl` 兜底) ---- */
+/* ---- 2. Codex 结构化历史与正在追加的 rollout ---- */
 
 // 识别并过滤掉 Codex 会话开头的环境上下文、AGENTS.md 注入与权限指令等系统预置块
 function isCodexSystemPreamble(text) {
@@ -204,154 +191,175 @@ function isCodexSystemPreamble(text) {
     t.startsWith("<environment_context>") ||
     t.startsWith("# AGENTS.md instructions") ||
     t.startsWith("<permissions instructions>") ||
+    t.startsWith("<subagent_notification>") ||
     t.startsWith("<collaboration_mode>")
   );
 }
 
-// 从 Codex 的 `thread_history_1.sqlite`（无记录时回退 `rollout-*.jsonl`）提取有序对话轮次
-function parseCodexTurns(session, baseHome) {
-  const sid = String(session?.id || "").trim();
-  if (!sid) return [];
-  const codexRoot = path.join(baseHome, ".codex");
-  const histDb = path.join(codexRoot, "thread_history_1.sqlite");
-  const rolloutPath = session?.filePath && fs.existsSync(session.filePath) ? session.filePath : "";
+// 纯附件提问也占一个原生轮次，目录只显示通用摘要，不复制附件内容。
+function publicPromptText(content, attachments = []) {
+  const text = extractTextFromContentBlocks(content);
+  if (text.trim()) return text;
+  const hasAttachment = attachments.length || (Array.isArray(content) &&
+    content.some(b => /^(?:input_image|image|image_url|localImage|file|document|input_file)$/.test(b?.type)));
+  return hasAttachment ? "[Attachment]" : "";
+}
 
-  const sig = `${statToken(histDb)}:${statToken(`${histDb}-wal`)}:${statToken(rolloutPath)}`;
-  if (sig === "0:0:0") return [];
-  const hit = turnCache.get(`codex:${sid}`, sig);
-  if (hit !== undefined) return hit;
+// 每行只解析一次。原生事件和响应记录可镜像同一输入；两个真实输入即使文字相同也分别计数。
+function parseRolloutTurn(line, state) {
+  let record;
+  try { record = JSON.parse(line); } catch { return; }
+  const payload = record?.payload;
+  if (!payload || isPrivateCodexItem(payload)) return;
+  if (record.type === "session_meta") {
+    state.sessionId = payload.id || "";
+    return;
+  }
+  if (record.type === "turn_context") {
+    if (payload.turn_id && payload.turn_id !== state.turnId) state.mirror = null;
+    state.turnId = payload.turn_id || state.turnId;
+    return;
+  }
+  const event = record.type === "event_msg";
+  if (event && payload.type === "thread_rolled_back" && Number.isSafeInteger(payload.num_turns) && payload.num_turns > 0) {
+    // 原生撤回按模型轮次计数；引导输入可以与同轮的首条问题共用 turn_id。
+    let count = payload.num_turns;
+    while (count-- > 0 && state.turns.length) {
+      const removed = state.turns.pop();
+      if (removed.nativeTurnId) state.byTurnId.delete(removed.nativeTurnId);
+      while (removed.nativeTurnId && state.turns.at(-1)?.nativeTurnId === removed.nativeTurnId) state.turns.pop();
+    }
+    state.rolledBack = true;
+    state.mirror = null;
+    state.turnId = "";
+    return;
+  }
+  const item = record.type === "response_item" && payload.type === "message";
+  const isUser = (event && payload.type === "user_message") || (item && payload.role === "user");
+  const timestamp = parseTimestampMs(record.timestamp) || 0;
+  if (isUser) {
+    const text = event ? publicPromptText(payload.message, [...(Array.isArray(payload.images) ? payload.images : []),
+      ...(Array.isArray(payload.local_images) ? payload.local_images : [])]) : publicPromptText(payload.content);
+    if (isCodexSystemPreamble(text)) return;
+    const prompt = cleanPromptText(text);
+    if (!prompt) return;
+    const key = createHash("sha256").update(text.trim()).digest("hex");
+    const id = payload.turn_id || state.turnId;
+    if (state.mirror && state.mirror.key === key && state.mirror.id === id && state.mirror.event !== event &&
+        (!timestamp || !state.mirror.timestamp || Math.abs(timestamp - state.mirror.timestamp) <= 2000)) {
+      if (item && payload.id) state.turns.at(-1).messageId = payload.id;
+      state.mirror = null;
+      return;
+    }
+    state.mirror = { key, id, event, timestamp };
+    const turn = { turnId: id || payload.id || `turn-${state.turns.length}`,
+      nativeTurnId: id, messageId: payload.id || "", key, timestamp, prompt, response: "", responseAt: 0 };
+    state.turns.push(turn);
+    if (id) state.byTurnId.set(id, turn);
+    return;
+  }
+  const current = payload.turn_id ? state.byTurnId.get(payload.turn_id) : state.turns.at(-1);
+  if (current && ((event && payload.type === "agent_message") || (item && payload.role === "assistant"))) {
+    state.mirror = null;
+    const response = cleanResponseText(event ? payload.message : extractTextFromContentBlocks(payload.content));
+    if (response) { current.response = response; current.responseAt = timestamp; }
+  }
+}
 
-  const rawTurns = [];
-
-  let hadSqliteBusy = false;
-  // 1) 优先从 `thread_history_1.sqlite` 按 `rollout_ordinal` 精确读取结构化轮次
-  if (fs.existsSync(histDb)) {
-    const cleanId = sid.replace(/[^a-zA-Z0-9._:-]/g, "");
-    if (cleanId) {
-      const rows = querySqliteRows(
-        histDb,
-        `SELECT turn_id, item_id, item_type, item_json, created_at_ms FROM thread_items WHERE thread_id = '${cleanId}' AND item_type IN ('userMessage', 'steeringUserMessage', 'agentMessage') ORDER BY rollout_ordinal ASC`
-      );
-      if (rows._hadTransientError) hadSqliteBusy = true;
-      let current = null;
-      for (const r of rows) {
-        if (!r?.item_json) continue;
-        let parsed;
-        try {
-          parsed = JSON.parse(r.item_json);
-        } catch {
-          continue;
-        }
-        if (isPrivateCodexItem(parsed)) continue;
-        if (r.item_type === "userMessage" || r.item_type === "steeringUserMessage") {
-          const rawTxt = extractTextFromContentBlocks(parsed.content || parsed.input || parsed.text || "");
-          if (isCodexSystemPreamble(rawTxt)) continue;
-          const prompt = cleanPromptText(rawTxt);
-          if (!prompt) continue;
-          current = {
-            turnId: String(r.turn_id || r.item_id || `turn-${rawTurns.length}`),
-            itemId: String(r.item_id || ""),
-            timestamp: Number(r.created_at_ms) || 0,
-            prompt,
-            response: "",
-            filesSet: new Set(),
-          };
-          rawTurns.push(current);
-        } else if (r.item_type === "agentMessage" && current) {
-          const resp = cleanResponseText(parsed.text || extractTextFromContentBlocks(parsed.content));
-          if (resp) current.response = resp;
-        }
+// 结构化历史和原生追加日志可能暂时相差数轮。只在同一轮次的原文匹配后接续日志。
+function reconcileCodexTurns(indexed, recorded) {
+  if (!indexed.length) return recorded;
+  if (!recorded.length) return indexed;
+  const last = indexed.at(-1);
+  let anchor = last.messageId ? recorded.findIndex(t => t.messageId === last.messageId && t.key === last.key) : -1;
+  if (anchor < 0) {
+    for (let i = 0; i < recorded.length; i++) {
+      const t = recorded[i];
+      if (t.nativeTurnId && t.nativeTurnId === last.nativeTurnId && t.key === last.key) {
+        if (anchor !== -1) { anchor = -1; break; }
+        anchor = i;
       }
     }
   }
+  // 旧版导出没有原生轮次 ID，只接纳与数据库完整前缀一致的追加记录。
+  if (anchor < 0 && indexed.length <= recorded.length && indexed.every((t, i) =>
+    t.key === recorded[i].key && (!t.nativeTurnId || !recorded[i].nativeTurnId || t.nativeTurnId === recorded[i].nativeTurnId))) {
+    anchor = indexed.length - 1;
+  }
+  if (anchor < 0) return indexed;
+  const first = anchor + 1 - indexed.length;
+  const synced = indexed.map((turn, i) => {
+    const local = recorded[first + i];
+    if (!local?.response || local.key !== turn.key ||
+        (local.nativeTurnId && turn.nativeTurnId && local.nativeTurnId !== turn.nativeTurnId) ||
+        (local.messageId && turn.messageId && local.messageId !== turn.messageId) ||
+        (turn.response && local.responseAt <= turn.responseAt)) return turn;
+    return { ...turn, response: local.response, responseAt: local.responseAt };
+  });
+  return synced.concat(recorded.slice(anchor + 1));
+}
 
-  // 2) 若 `thread_history_1.sqlite` 无记录（例如纯 CLI 会话或离线测试），回退扫描 `rollout-*.jsonl`
-  if (rawTurns.length === 0 && rolloutPath) {
-    try {
-      let current = null;
-      let lastTurnId = "";
-      const content = fs.readFileSync(rolloutPath, "utf8");
-      for (const line of content.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed[0] !== "{") continue;
-        let obj;
-        try {
-          obj = JSON.parse(trimmed);
-        } catch {
+// SQLite/WAL 和 JSONL 各自缓存：追加一次日志不会触发整库重读，其他线程写 WAL 也不会重新解析原始日志。
+function parseCodexTurns(session, baseHome) {
+  const sid = String(session?.id || "").trim();
+  if (!sid) return [];
+  const histDb = path.join(baseHome, ".codex", "thread_history_1.sqlite");
+  const rolloutPath = session.filePath || "";
+  const dbSig = statToken(histDb) + ":" + statToken(histDb + "-wal");
+  const sig = dbSig + ":" + statToken(rolloutPath);
+  const cacheKey = "codex:" + histDb + ":" + sid + ":" + rolloutPath;
+  const hit = turnCache.get(cacheKey, sig);
+  if (hit !== undefined) return hit;
+  const dbKey = "codex-index:" + histDb + ":" + sid;
+  let indexed = turnCache.get(dbKey, dbSig);
+  let transient = false;
+  if (!indexed) {
+    indexed = [];
+    if (dbSig !== "0:0") {
+      const rows = querySqliteRows(histDb,
+        "SELECT turn_id, item_id, item_type, item_json, created_at_ms FROM thread_items WHERE thread_id = ? AND item_type IN ('userMessage','steeringUserMessage','agentMessage') ORDER BY rollout_ordinal",
+        [sid]);
+      transient = Boolean(rows._hadTransientError);
+      const byId = new Map();
+      for (const r of rows) {
+        let item;
+        try { item = JSON.parse(r.item_json); } catch { continue; }
+        if (!item || isPrivateCodexItem(item)) continue;
+        if (r.item_type === "agentMessage") {
+          const turn = r.turn_id ? byId.get(r.turn_id) : indexed.at(-1);
+          const response = cleanResponseText(item.text || extractTextFromContentBlocks(item.content));
+          if (turn && response) { turn.response = response; turn.responseAt = Number(r.created_at_ms) || 0; }
           continue;
         }
-        const ts = parseTimestampMs(obj.timestamp) || 0;
-        const pl = obj.payload || {};
-        if (isPrivateCodexItem(pl)) continue;
-        if (obj.type === "turn_context" && pl.turn_id) {
-          lastTurnId = String(pl.turn_id);
-        } else if (obj.type === "event_msg") {
-          if (pl.type === "user_message" && typeof pl.message === "string") {
-            if (isCodexSystemPreamble(pl.message)) continue;
-            const prompt = cleanPromptText(pl.message);
-            if (!prompt) continue;
-            if (current && current.prompt === prompt && Math.abs(ts - current.timestamp) < 1500) {
-              continue;
-            }
-            current = {
-              turnId: lastTurnId || `turn-${rawTurns.length}`,
-              timestamp: ts,
-              prompt,
-              response: "",
-              filesSet: new Set(),
-            };
-            rawTurns.push(current);
-          } else if (pl.type === "agent_message" && current && typeof pl.message === "string") {
-            const resp = cleanResponseText(pl.message);
-            if (resp) current.response = resp;
-          }
-        } else if (obj.type === "response_item" && pl.type === "message") {
-          if (pl.role === "user") {
-            const txt = extractTextFromContentBlocks(pl.content);
-            if (isCodexSystemPreamble(txt)) continue;
-            const prompt = cleanPromptText(txt);
-            if (!prompt) continue;
-            if (current && current.prompt === prompt && Math.abs(ts - current.timestamp) < 2000) {
-              continue;
-            }
-            current = {
-              turnId: lastTurnId || String(pl.id || `turn-${rawTurns.length}`),
-              timestamp: ts,
-              prompt,
-              response: "",
-              filesSet: new Set(),
-            };
-            rawTurns.push(current);
-          } else if (pl.role === "assistant" && current) {
-            const resp = cleanResponseText(extractTextFromContentBlocks(pl.content));
-            if (resp) current.response = resp;
-          }
-        }
+        const text = publicPromptText(item.content || item.input || item.text);
+        if (isCodexSystemPreamble(text)) continue;
+        const prompt = cleanPromptText(text);
+        if (!prompt) continue;
+        const turn = { turnId: String(r.turn_id || r.item_id || `turn-${indexed.length}`),
+          nativeTurnId: r.turn_id, messageId: r.item_id || "", key: createHash("sha256").update(text.trim()).digest("hex"),
+          timestamp: Number(r.created_at_ms) || 0, prompt, response: "", responseAt: 0 };
+        indexed.push(turn);
+        if (r.turn_id) byId.set(r.turn_id, turn);
       }
-    } catch {}
+    }
+    if (!transient) turnCache.set(dbKey, dbSig, indexed);
   }
-
-  // 在裁剪展示列表前比对整段会话，防止同一句提示或相同的长前缀选中错误的气泡。
+  const log = rolloutPath ? codexLogs.scan(rolloutPath,
+    () => ({ sessionId: "", turnId: "", turns: [], byTurnId: new Map(), mirror: null }), parseRolloutTurn) : null;
+  const validLog = log && (!log.sessionId || log.sessionId === sid);
+  const turns = validLog && log.rolledBack && log.sessionId === sid
+    ? log.turns : reconcileCodexTurns(indexed, validLog ? log.turns : []);
   const counts = new Map();
   const promptKey = prompt => prompt.replace(/…$/, "").trimEnd();
-  for (const t of rawTurns) {
+  for (const t of turns) {
     const key = promptKey(t.prompt);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
-  const finalized = rawTurns.map((t, idx) => ({
-    index: idx,
-    turnNumber: idx + 1,
-    turnId: t.turnId,
-    uniquePrompt: counts.get(promptKey(t.prompt)) === 1,
-    timestamp: t.timestamp,
-    prompt: t.prompt,
-    response: t.response,
-    files: Array.from(t.filesSet),
+  const finalized = turns.map((t, index) => ({
+    index, turnNumber: index + 1, turnId: t.turnId, messageId: t.messageId, uniquePrompt: counts.get(promptKey(t.prompt)) === 1,
+    timestamp: t.timestamp, prompt: t.prompt, response: t.response, files: [],
   }));
-  if (finalized.length === 0 && hadSqliteBusy) {
-    return finalized;
-  }
-  return turnCache.set(`codex:${sid}`, sig, finalized);
+  return transient ? finalized : turnCache.set(cacheKey, sig, finalized);
 }
 
 /* ---- 3. Claude Code 对话轮次提取 (`~/.claude/projects/<slug>/<id>.jsonl`) ---- */
@@ -362,95 +370,65 @@ function parseClaudeTurns(session) {
   const fp = session?.filePath && fs.existsSync(session.filePath) ? session.filePath : "";
   if (!sid || !fp) return [];
 
-  const sig = statToken(fp);
-  const hit = turnCache.get(`claude:${sid}`, sig);
-  if (hit !== undefined) return hit;
+  return readTranscriptTurns(fp, "claude", claudeLogs, (obj, state) => {
+    const current = state.turns.at(-1);
+    if (obj.isSidechain || isClaudeServiceRecord(obj)) return;
 
-  const rawTurns = [];
-  let current = null;
-  let lastPromptId = "";
-
-  try {
-    const content = fs.readFileSync(fp, "utf8");
-    for (const line of content.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed[0] !== "{") continue;
-      let obj;
-      try {
-        obj = JSON.parse(trimmed);
-      } catch {
-        continue;
+    if (obj.type === "user") {
+      const msgContent = obj.message?.content;
+      // 跳过纯 tool_result 回传消息（非人类输入轮次）
+      if (
+        Array.isArray(msgContent) &&
+        msgContent.length > 0 &&
+        msgContent.every((b) => b && b.type === "tool_result")
+      ) {
+        return;
       }
-      if (obj.isSidechain || isClaudeServiceRecord(obj)) continue;
+      const rawTxt = publicPromptText(msgContent);
+      if (!rawTxt) return;
+      if (CLAUDE_INTERNAL_PREFIXES.some((pre) => rawTxt.trim().startsWith(pre))) {
+        return;
+      }
+      const prompt = cleanPromptText(rawTxt);
+      if (!prompt) return;
 
-      if (obj.type === "user") {
-        const msgContent = obj.message?.content;
-        // 跳过纯 tool_result 回传消息（非人类输入轮次）
-        if (
-          Array.isArray(msgContent) &&
-          msgContent.length > 0 &&
-          msgContent.every((b) => b && b.type === "tool_result")
+      const pid = typeof obj.promptId === "string" ? obj.promptId : "";
+      if (pid && pid === state.lastPromptId && current) {
+        // 同一 promptId 下的补充命令块合并到当前轮次，保证轮次序号与 Claude `previousPrompt` 1:1 严格对齐
+        if (!current.prompt.includes(prompt) && current.prompt.length < 140) {
+          current.prompt = cleanPromptText(`${current.prompt} · ${prompt}`);
+        }
+        return;
+      }
+      state.lastPromptId = pid;
+
+      state.turns.push({
+        turnId: String(obj.uuid || pid || `turn-${state.turns.length}`),
+        timestamp: parseTimestampMs(obj.timestamp) || 0,
+        prompt,
+        response: "",
+        filesSet: new Set(),
+      });
+    } else if (obj.type === "assistant" && current) {
+      const blocks = Array.isArray(obj.message?.content) ? obj.message.content : [];
+      for (const b of blocks) {
+        if (!b) continue;
+        if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
+          const resp = cleanResponseText(b.text);
+          if (resp) current.response = resp;
+        } else if (
+          b.type === "tool_use" &&
+          b.input &&
+          (b.name === "Write" || b.name === "Edit" || b.name === "MultiEdit" || b.name === "NotebookEdit")
         ) {
-          continue;
-        }
-        const rawTxt = extractTextFromContentBlocks(msgContent);
-        if (!rawTxt) continue;
-        if (CLAUDE_INTERNAL_PREFIXES.some((pre) => rawTxt.trim().startsWith(pre))) {
-          continue;
-        }
-        const prompt = cleanPromptText(rawTxt);
-        if (!prompt) continue;
-
-        const pid = typeof obj.promptId === "string" ? obj.promptId : "";
-        if (pid && pid === lastPromptId && current) {
-          // 同一 promptId 下的补充命令块合并到当前轮次，保证轮次序号与 Claude `previousPrompt` 1:1 严格对齐
-          if (!current.prompt.includes(prompt) && current.prompt.length < 140) {
-            current.prompt = cleanPromptText(`${current.prompt} · ${prompt}`);
-          }
-          continue;
-        }
-        if (pid) lastPromptId = pid;
-
-        current = {
-          turnId: String(obj.uuid || pid || `turn-${rawTurns.length}`),
-          timestamp: parseTimestampMs(obj.timestamp) || 0,
-          prompt,
-          response: "",
-          filesSet: new Set(),
-        };
-        rawTurns.push(current);
-      } else if (obj.type === "assistant" && current) {
-        const blocks = Array.isArray(obj.message?.content) ? obj.message.content : [];
-        for (const b of blocks) {
-          if (!b) continue;
-          if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-            const resp = cleanResponseText(b.text);
-            if (resp) current.response = resp;
-          } else if (
-            b.type === "tool_use" &&
-            b.input &&
-            (b.name === "Write" || b.name === "Edit" || b.name === "MultiEdit" || b.name === "NotebookEdit")
-          ) {
-            pushFileName(
-              current.filesSet,
-              b.input.file_path || b.input.notebook_path || b.input.path || ""
-            );
-          }
+          pushFileName(
+            current.filesSet,
+            b.input.file_path || b.input.notebook_path || b.input.path || ""
+          );
         }
       }
     }
-  } catch {}
-
-  const finalized = rawTurns.map((t, idx) => ({
-    index: idx,
-    turnNumber: idx + 1,
-    turnId: t.turnId,
-    timestamp: t.timestamp,
-    prompt: t.prompt,
-    response: t.response,
-    files: Array.from(t.filesSet),
-  }));
-  return turnCache.set(`claude:${sid}`, sig, finalized);
+  });
 }
 
 // 仅在并发挂载使原生窗口身份不明时，用该窗口的完整候选集排除其他会话也包含的气泡。
@@ -462,7 +440,10 @@ function codexSessionEvidence(outline, detected, baseHome = HOME) {
   const keyOf = prompt => prompt.replace(/…$/, "").trimEnd();
   for (const id of ids) {
     if (id === outline.sessionId) continue;
-    const turns = parseCodexTurns({ id }, baseHome);
+    const rows = querySqliteRows(path.join(baseHome, ".codex", "state_5.sqlite"),
+      "SELECT rollout_path FROM threads WHERE id = ?", [id]);
+    if (rows._hadTransientError) return [];
+    const turns = parseCodexTurns({ id, filePath: rows[0]?.rollout_path }, baseHome);
     if (!turns.length) return [];
     for (const t of turns) otherKeys.add(keyOf(t.prompt));
   }
@@ -470,9 +451,29 @@ function codexSessionEvidence(outline, detected, baseHome = HOME) {
     !otherKeys.has(keyOf(t.prompt))).map(t => t.prompt);
 }
 
+// 等待焦点切换或目录重绘后，仅相同位置的同一条原生用户记录可继续导航。
+function matchOutlineTurn(outline, wanted) {
+  const current = outline?.turns.find(t => t.index === wanted.index);
+  return current && current.turnId === wanted.turnId && current.messageId === wanted.messageId &&
+    current.prompt === wanted.prompt && current.timestamp === wanted.timestamp ? current : null;
+}
+
 // 圆点和快捷面板共用同一批会话证据。候选集合发生变化时，正在进行的查找须重新验证。
-function codexNavigationContext(outline, native, readFocus) {
-  if (outline.harness !== "codex") return {};
+function turnNavigationContext(outline, native, readFocus, storageDbPath = "") {
+  if (outline.harness !== "codex") {
+    // 两家原生侧聊把焦点写入本窗口的 SQLite。步进间检查库及 WAL 是否改变，避免每步重开库或派生 CLI。
+    let previousStamp = "";
+    let observed;
+    return { readNativeSessionId() {
+      if (!storageDbPath) return readFocus();
+      const stamp = statToken(storageDbPath) + "|" + statToken(storageDbPath + "-wal");
+      if (stamp !== previousStamp || !observed?.sessionId) {
+        observed = readFocus();
+        previousStamp = stamp;
+      }
+      return observed;
+    } };
+  }
   const candidates = native?.mountedSessionIds?.join("|");
   return {
     referenceTurns: outline.turns.filter(t => t.uniquePrompt).map(({ index, prompt }) => ({ index, prompt })),
@@ -490,7 +491,7 @@ function codexNavigationContext(outline, native, readFocus) {
 /* ---- 统一对外接口 ---- */
 
 // 统一入口：根据会话所属模型解析完整轮次目录（内置文件 stat 指纹缓存，文件未变时零磁盘开销）
-function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 240 } = {}) {
+function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 240, spreadHistory = false, preserveTurn = null } = {}) {
   if (!session || !session.id || !session.harness) {
     return {
       harness: "",
@@ -511,29 +512,25 @@ function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 240 } 
     turns = parseClaudeTurns(session);
   }
 
-  // 若会话已真实发起提问但本地完整 transcript 尚未落盘，用非默认占位标题兜底生成第 1 轮节点（新建未发言的空白会话保持 0 轮不显示圆点）
-  const rawTitle = String(session.title || "").trim();
-  const isPlaceholderTitle =
-    !rawTitle ||
-    /^(?:new (?:conversation|chat|session)|untitled|(?:antigravity|codex|claude(?: code)?|conversation)\s*\([0-9a-f_-]+\))$/i.test(
-      rawTitle
-    );
-  if (turns.length === 0 && !isPlaceholderTitle) {
-    turns = [
-      {
-        index: 0,
-        turnNumber: 1,
-        turnId: "turn-0",
-        timestamp: Number(session.updatedAt) || 0,
-        prompt: cleanPromptText(rawTitle),
-        response: "",
-        files: (session.files || []).slice(0, 3).map((f) => f.path).filter(Boolean),
-      },
-    ];
-  }
-
   const totalTurns = turns.length;
-  const sliced = totalTurns > maxTurns ? turns.slice(totalTurns - maxTurns) : turns;
+  let sliced = turns;
+  if (totalTurns > maxTurns) {
+    if (spreadHistory && maxTurns >= 4) {
+      const recent = Math.floor(maxTurns / 2);
+      const markers = maxTurns - recent;
+      const lastEarly = totalTurns - recent - 1;
+      sliced = Array.from({ length: markers }, (_, i) => turns[Math.round(i * lastEarly / (markers - 1))]);
+      sliced.push(...turns.slice(-recent));
+      const selected = preserveTurn && turns[preserveTurn.index];
+      if (selected && selected.turnId === preserveTurn.turnId && selected.prompt === preserveTurn.prompt &&
+          selected.messageId === preserveTurn.messageId && !sliced.includes(selected)) {
+        sliced.push(selected);
+        sliced.sort((a, b) => a.index - b.index);
+      }
+    } else {
+      sliced = maxTurns > 0 ? turns.slice(-maxTurns) : [];
+    }
+  }
 
   return {
     harness: session.harness,
@@ -556,7 +553,8 @@ function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
 
 module.exports = {
   codexSessionEvidence,
-  codexNavigationContext,
+  turnNavigationContext,
+  matchOutlineTurn,
   extractSessionTurnOutline,
   resolveTurnRailTitle,
 };

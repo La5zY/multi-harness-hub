@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { isPidAlive } = require("./process");
+const { randomUUID } = require("node:crypto");
 
 const _inProcessHeldLocks = new Set();
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
@@ -23,8 +23,56 @@ function releaseFileLock(lockPath, timeoutMs) {
   }
 }
 
-// 在跨进程锁内写入；只有确认为失效的持有者或未完成初始化的旧锁才可回收。
-function withFileLockSync(targetPath, fn, { timeoutMs = 2500, staleMs = 15000 } = {}) {
+// 仅删除眼前这代租约的唯一标记。目录换成新持有者后，rmdir 会因非空而失败。
+function releaseRecoveryClaim(directory, marker) {
+  try { fs.unlinkSync(path.join(directory, marker)); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  try { fs.rmdirSync(directory); }
+  catch (error) { if (!["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM", "EBUSY"].includes(error.code)) throw error; }
+}
+
+// 旧版本的主锁是普通文件。回收方先竞争一个带唯一所有者标记的非空目录，再重读主锁。
+function recoverDeadOwner(lockPath) {
+  const readOwner = () => fs.readFileSync(lockPath, "utf8");
+  const dead = pid => {
+    if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
+    try { process.kill(pid, 0); return false; }
+    catch (error) { return error.code === "ESRCH"; }
+  };
+  const observed = readOwner();
+  const ownerPid = Number(observed.split(":")[0]);
+  if (!dead(ownerPid)) return;
+  const gate = lockPath + ".recovery";
+  const marker = process.pid + "-" + randomUUID();
+  const stage = gate + "-" + marker;
+  fs.mkdirSync(stage, { mode: 0o700 });
+  let acquired = false;
+  try {
+    fs.writeFileSync(path.join(stage, marker), "", { mode: 0o600, flag: "wx" });
+    try {
+      // 原子发布时目录已经非空，下一位不能覆盖正在使用的回收资格。
+      fs.renameSync(stage, gate);
+      acquired = true;
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY", "EACCES", "EPERM", "EBUSY"].includes(error.code)) throw error;
+      const entries = fs.readdirSync(gate);
+      if (!entries.length) {
+        try { fs.rmdirSync(gate); } catch { /* 已由另一位接手。 */ }
+      } else if (entries.length === 1 && /^\d+-[0-9a-f-]{36}$/.test(entries[0]) &&
+                 dead(Number(entries[0].split("-")[0]))) {
+        releaseRecoveryClaim(gate, entries[0]);
+      }
+      return;
+    }
+    if (readOwner() === observed && dead(ownerPid)) fs.unlinkSync(lockPath);
+  } finally {
+    if (acquired) releaseRecoveryClaim(gate, marker);
+    else fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+// 在跨进程锁内写入。仅回收能证明 PID 已退出的主锁；不按修改时间猜测空锁的所有者。
+function withFileLockSync(targetPath, fn, { timeoutMs = 2500 } = {}) {
   const resolved = path.resolve(String(targetPath));
   const lockPath = `${resolved}.mhh.lock`;
   if (_inProcessHeldLocks.has(lockPath)) return fn();
@@ -39,11 +87,7 @@ function withFileLockSync(targetPath, fn, { timeoutMs = 2500, staleMs = 15000 } 
       if (error.code !== "EEXIST" && !lockSharingErrors.has(error.code)) throw error;
       if (error.code === "EEXIST") {
         try {
-          const st = fs.statSync(lockPath);
-          const holder = Number(fs.readFileSync(lockPath, "utf8").split(":")[0]);
-          if (holder > 1 ? holder !== process.pid && !isPidAlive(holder) : Date.now() - st.mtimeMs > staleMs) {
-            fs.unlinkSync(lockPath);
-          }
+          recoverDeadOwner(lockPath);
         } catch { /* Lock may already be deleted or temporarily unavailable. */ }
       }
       if (Date.now() >= deadline) {

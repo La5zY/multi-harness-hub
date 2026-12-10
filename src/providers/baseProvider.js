@@ -9,9 +9,10 @@
 "use strict";
 
 const fs = require("node:fs");
+const { terminateOwnedChild } = require("../core/cliProcesses");
 const path = require("node:path");
-const { HOME } = require("../core/types");
-const { StatCache, IncrementalJsonlIndex } = require("../core/cache");
+const { HOME } = require("../core/workspacePaths");
+const { StatCache, IncrementalJsonlIndex } = require("../core/fileChangeCache");
 
 class BaseProvider {
   // 初始化模型适配器基础元数据、快照缓存、文件指纹缓存及子进程托管集合
@@ -93,9 +94,7 @@ class BaseProvider {
     for (const t of this._baseAdoptTimers) clearTimeout(t);
     this._baseAdoptTimers.clear();
     for (const child of this._activeChildren) {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
     }
     this._activeChildren.clear();
   }

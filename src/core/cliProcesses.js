@@ -103,12 +103,26 @@ function findBinary(name, extraCandidates = []) {
   return "";
 }
 
+// 仅终止调用方持有的子进程。忽略 TERM 的 CLI 在宽限期后强制退出，close 时回收定时器。
+const terminatingChildren = new WeakSet();
+function terminateOwnedChild(child) {
+  if (!child?.pid || child.exitCode != null || child.signalCode != null || terminatingChildren.has(child)) return;
+  terminatingChildren.add(child);
+  const timer = setTimeout(() => {
+    if (child.exitCode == null && child.signalCode == null) child.kill("SIGKILL");
+  }, 1200);
+  timer.unref();
+  child.once("close", () => clearTimeout(timer));
+  child.kill("SIGTERM");
+}
+
 // 异步调用外部可执行程序并返回 `{ ok, stdout, stderr }`，立即关闭子进程 stdin 防止 CLI（如 `codex exec`）阻塞等待标准输入
 function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
   return new Promise((resolve) => {
     const execOpts = {
       encoding: "utf8",
       timeout: timeoutMs,
+      killSignal: "SIGKILL",
       maxBuffer: options.maxBuffer || 8 * 1024 * 1024,
       windowsHide: true,
     };
@@ -116,20 +130,40 @@ function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
     if (options.cwd) execOpts.cwd = options.cwd;
     const child = execFile(bin, args, execOpts, (err, stdout, stderr) => {
       if (err) {
-        resolve({ ok: false, stdout: stdout || "", stderr: stderr || err.message });
+        resolve({ ok: false, stdout: stdout || "", stderr: stderr || "", code: err.code, killed: err.killed, signal: err.signal });
       } else {
         resolve({ ok: true, stdout: stdout || "", stderr: stderr || "" });
       }
     });
+    if (options.children) {
+      options.children.add(child);
+      child.once("close", () => options.children.delete(child));
+    }
     try {
-      if (child && child.stdin) child.stdin.end();
+      if (child?.stdin) {
+        child.stdin.on("error", () => {}); // 子程序提前退出时由 execFile 的回调统一报告。
+        child.stdin.end(options.input);
+      }
     } catch {}
   });
 }
 
+// 旁路评审错误只暴露可操作的状态。子程序诊断、命令行和用户提示均可能包含项目私有内容。
+function peerReviewFailure(label, result, timeoutSeconds) {
+  if (/not logged in|authentication failed|please run \/login/i.test(
+    String(result.stderr || "").slice(0, 2048) + "\n" + String(result.stdout || "").slice(0, 2048))) {
+    return { ok: false, error: label + " CLI: Not logged in. Sign in to run a review." };
+  }
+  if (result.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { ok: false, error: label + " review exceeded its output limit." };
+  if (result.killed) return { ok: false, error: label + " review stopped before completion (" + timeoutSeconds + "s deadline)." };
+  if (result.code === "ENOENT" || result.code === "EACCES") return { ok: false, error: label + " review CLI could not start." };
+  const status = Number.isInteger(result.code) ? " (exit " + result.code + ")" : "";
+  return { ok: false, error: label + " review produced no final answer" + status + "." };
+}
+
 // 单次短生命周期的 Stdio JSON-RPC 调用，结束后立即清理子进程防止残留僵尸进程
 // One-shot newline-delimited JSON-RPC call over stdio with deterministic process cleanup
-function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8000 }) {
+function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8000, children }) {
   if (!bin) {
     return Promise.resolve({ ok: false, error: "Local vendor CLI binary not found" });
   }
@@ -143,6 +177,11 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
       env: process.env,
     });
 
+    if (children) {
+      children.add(child);
+      child.once("close", () => children.delete(child));
+    }
+
     // 单次收口结束子进程调用，清理超时定时器并返回标准输出与退出码
     const finish = (result) => {
       if (settled) return;
@@ -151,9 +190,7 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
       try {
         child.stdin.end();
       } catch {}
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
       resolve(result);
     };
 
@@ -213,7 +250,8 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
       }
     });
 
-    child.on("exit", (code) => {
+    child.stdin.on("error", error => finish({ ok: false, error: error.message }));
+    child.on("close", (code) => {
       if (!settled) {
         finish({
           ok: false,
@@ -252,6 +290,8 @@ function shellQuote(arg) {
 
 module.exports = {
   isPidAlive,
+  terminateOwnedChild,
+  peerReviewFailure,
   findBinary,
   execFileAsync,
   callStdioJsonRpc,

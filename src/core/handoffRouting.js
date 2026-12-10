@@ -4,9 +4,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { normalizePath } = require("./types");
+const { normalizePath } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync } = require("./fileStore");
-const { isPidAlive } = require("./process");
+const { isPidAlive } = require("./cliProcesses");
 
 // 为调用方提供稳定的错误代码和可直接显示的说明。
 function fail(code, message) {

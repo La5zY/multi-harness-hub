@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { navigate } = require("../src/core/codexAxTurn.jxa");
+const { navigate } = require("../src/core/codexAccessibilityNavigation.jxa");
 const req = { turnIndex: 82, totalTurns: 105, prompt: "Target user message", promptIsUnique: true };
 
 function fixture({ mounted = false, visible = false, markerCount = 105, renderTarget = true } = {}) {

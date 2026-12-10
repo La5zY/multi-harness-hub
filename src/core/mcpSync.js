@@ -7,7 +7,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { HOME } = require("./types");
+const { HOME } = require("./workspacePaths");
 
 const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
 const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v3";
@@ -855,7 +855,7 @@ function registerBuiltinHubMcpServer({
   if (!serverScriptPath || !fs.existsSync(serverScriptPath)) {
     return { ok: false, registered: [], error: "hubMcpServer.js script path not found" };
   }
-  const { findBinary } = require("./process");
+  const { findBinary } = require("./cliProcesses");
   const paths = resolveConfigPaths(baseHome);
   const resolvedNode = nodeBin || findBinary("node") || process.execPath || "node";
   const cmd = resolvedNode;

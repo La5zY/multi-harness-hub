@@ -47,26 +47,24 @@ function fixtureTrash(root) {
 const {
   DEEP_READ_SESSION_TITLE,
   CODE_REVIEW_SESSION_TITLE,
-  normalizePath,
-  parseTimestampMs,
-  cleanTitle,
+  resolveDeepReadSessionId,
+  createPersistentSessionCoordinator,
+} = require("../src/core/dedicatedChatSessions");
+const { normalizePath } = require("../src/core/workspacePaths");
+const { parseTimestampMs, cleanTitle, parseAuxiliaryPanelHarness } = require("../src/core/sessionRecords");
+const {
   formatTokenCount,
   prettifyModelLabel,
   normalizeTelemetry,
-  isNoiseFilePath,
-  deriveSessionFilesLabel,
-  parseAuxiliaryPanelHarness,
-  resolveDeepReadSessionId,
-  createPersistentSessionCoordinator,
-  isPaperDocumentPath,
   summarizeTokenTelemetry,
-} = require("../src/core/types");
+} = require("../src/core/tokenTelemetry");
+const { isNoiseFilePath, deriveSessionFilesLabel, isPaperDocumentPath } = require("../src/core/sessionFiles");
 const {
   StatCache,
   IncrementalJsonlIndex,
   createBoundedCoalescer,
   listDirectoryEntries,
-} = require("../src/core/cache");
+} = require("../src/core/fileChangeCache");
 const {
   resolveGitBinary,
   findGitRoot,
@@ -83,12 +81,11 @@ const {
   parseOrcaSharedPaths,
   createIsolatedWorktree,
   invalidateGitCache,
-} = require("../src/core/git");
+} = require("../src/core/gitWorkspace");
 const {
   resolveConfigPaths,
   isVendorInternalMcpServer,
   parseCodexMcpToml,
-  upsertCodexMcpToml,
   discoverMcpCatalog,
   syncMcpServers,
   ensureSharedGlobalRulesFile,
@@ -116,12 +113,12 @@ const {
   classifyTrends,
   rankAndCurateItems,
 } = require("../src/core/newsFeed");
-const { shellQuote } = require("../src/core/process");
+const { shellQuote } = require("../src/core/cliProcesses");
 const { BaseProvider } = require("../src/providers/baseProvider");
 const { AntigravityProvider, unescapePbtxtString } = require("../src/providers/antigravityProvider");
 const { CodexProvider } = require("../src/providers/codexProvider");
 const { ClaudeProvider } = require("../src/providers/claudeProvider");
-const { ProviderRegistry, unifyProjectsByWorkspace } = require("../src/providers/registry");
+const { ProviderRegistry, unifyProjectsByWorkspace } = require("../src/providers/harnessProviderRegistry");
 const {
   syncProjectSharedMemory,
   buildCollaborativeActionPayload,
@@ -244,8 +241,8 @@ test("ProviderRegistry aggregates, deduplicates standalone sessions, and caches 
   );
 });
 
-test("media/webview.js, media/welcome.js, and media/turnRail.js pass strict JS syntax validation", () => {
-  for (const name of ["webview.js", "welcome.js", "turnRail.js"]) {
+test("media/agentSessionsSidebar.js, media/nexusDashboard.js, and media/turnRail.js pass strict JS syntax validation", () => {
+  for (const name of ["agentSessionsSidebar.js", "nexusDashboard.js", "turnRail.js"]) {
     const src = fs.readFileSync(path.join(__dirname, "..", "media", name), "utf8");
     new vm.Script(src, { filename: `media/${name}` });
   }
@@ -443,7 +440,7 @@ test("deriveSessionFilesLabel names concrete dirs, subdirs, single files, and wo
   const crossProj = deriveSessionFilesLabel(
     [
       { name: "extension.js", path: "/Users/demo/Projects/ai/my-hub/src/extension.js" },
-      { name: "types.js", path: "/Users/demo/Projects/ai/my-hub/src/core/types.js" },
+      { name: "sessionRecords.js", path: "/Users/demo/Projects/ai/my-hub/src/core/sessionRecords.js" },
       { name: "package.json", path: "/Users/demo/Projects/ai/my-hub/package.json" },
       { name: "README.md", path: "/Users/demo/Projects/ai/my-hub/README.md" },
       { name: "settings.json", path: "/Users/demo/Library/Application Support/Code/User/settings.json" },
@@ -974,11 +971,11 @@ test("Feature 3: mcpSync discovers, merges, and losslessly syncs MCP servers & g
 test("UI templates and client scripts contain zero Chinese button/badge strings", () => {
   const root = path.join(__dirname, "..");
   const uiFiles = [
-    path.join(root, "media", "webview.js"),
-    path.join(root, "media", "welcome.js"),
+    path.join(root, "media", "agentSessionsSidebar.js"),
+    path.join(root, "media", "nexusDashboard.js"),
     path.join(root, "media", "turnRail.js"),
-    path.join(root, "src", "ui", "webviewTemplate.js"),
-    path.join(root, "src", "ui", "welcomeTemplate.js"),
+    path.join(root, "src", "ui", "agentSessionsSidebarTemplate.js"),
+    path.join(root, "src", "ui", "nexusDashboardTemplate.js"),
     path.join(root, "src", "ui", "turnRailTemplate.js"),
   ];
   for (const fp of uiFiles) {
@@ -1623,7 +1620,7 @@ test("Project-First Unification & Cross-Harness Shared Memory Hub (Session / Cod
 });
 
 test("Universal Project Rename: ws:* Codex buckets, Claude projects & multi-vendor cascade", async () => {
-  const { createProject, createSession } = require("../src/core/types");
+  const { createProject, createSession } = require("../src/core/sessionRecords");
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-proj-rename-"));
   try {
     const docsDir = path.join(fakeHome, "Projects", "Documents");
@@ -2030,21 +2027,21 @@ test("Zero-Bleed Floating Popovers: opaque theme tokens & solid Webview popover/
     }
   }
 
-  const webviewCss = fs.readFileSync(path.join(root, "media", "webview.css"), "utf8");
+  const webviewCss = fs.readFileSync(path.join(root, "media", "agentSessionsSidebar.css"), "utf8");
   for (const m of webviewCss.matchAll(/--hub-(?:menu|action)-bg\s*:\s*([^;]+);/g)) {
     assert.match(
       m[1].trim(),
       /^#[0-9a-fA-F]{6}$/,
-      `webview.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
+      `agentSessionsSidebar.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
     );
   }
 
-  const welcomeCss = fs.readFileSync(path.join(root, "media", "welcome.css"), "utf8");
+  const welcomeCss = fs.readFileSync(path.join(root, "media", "nexusDashboard.css"), "utf8");
   for (const m of welcomeCss.matchAll(/--ed-(?:popover|action|topbar)-bg\s*:\s*([^;]+);/g)) {
     assert.match(
       m[1].trim(),
       /^#[0-9a-fA-F]{6}$/,
-      `welcome.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
+      `nexusDashboard.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
     );
   }
 
@@ -2055,7 +2052,6 @@ test("Zero-Bleed Floating Popovers: opaque theme tokens & solid Webview popover/
 
 test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity, Claude & Project Removal", async () => {
   const { spawn } = require("node:child_process");
-  const { mutateSqlite } = require("../src/core/sqlite");
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-real-crud-"));
   let lockHolder = null;
 
@@ -2410,8 +2406,8 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     invalidateRelocationScanCache,
     getRevealInOsLabel,
   } = require("../src/core/fileTreeSync");
-  const { createIsolatedWorktree, resolveMainGitRepoRoot } = require("../src/core/git");
-  const { buildSessionFileEntries } = require("../src/core/types");
+  const { createIsolatedWorktree, resolveMainGitRepoRoot } = require("../src/core/gitWorkspace");
+  const { buildSessionFileEntries } = require("../src/core/sessionFiles");
 
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-fstree-"));
   try {
@@ -2489,7 +2485,7 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     const gitRepo = path.join(fakeHome, "main-repo");
     fs.mkdirSync(gitRepo, { recursive: true });
     const { execFileSync } = require("node:child_process");
-    const { resolveGitBinary } = require("../src/core/git");
+    const { resolveGitBinary } = require("../src/core/gitWorkspace");
     const gitBin = resolveGitBinary();
     if (gitBin) {
       execFileSync(gitBin, ["-C", gitRepo, "init", "-q"]);
@@ -2509,7 +2505,7 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
       assert.equal(wt.ok, true);
       // Physically delete the worktree directory from disk
       fs.rmSync(wt.worktreePath, { recursive: true, force: true });
-      const { invalidateGitCache } = require("../src/core/git");
+      const { invalidateGitCache } = require("../src/core/gitWorkspace");
       invalidateGitCache();
 
       assert.equal(
@@ -3021,7 +3017,9 @@ test("Auto-Reload Prompt Detection: same-version VSIX build stamp, cross-process
       source: "deploy.js",
       baseHome: tmp,
     });
+    assert.equal(sig2.ok, true);
     const read2 = readReloadSignal(tmp);
+    assert.equal(read2.signalId, sig2.signal.signalId);
     assert.notEqual(read2.signalId, read1.signalId);
 
     // 2) Same-version VSIX reinstall stamp change detection (`2.0.0` -> `2.0.0` with new buildId / installedTimestamp)
@@ -3296,10 +3294,10 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
 // 43. Verify independent Project extraction, automatic dominant-Git-repo separation & 1:1 disk-isomorphic folder tree sync
 test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-Isomorphic Hierarchy", async () => {
   const { execFileSync } = require("node:child_process");
-  const { createProject, createSession } = require("../src/core/types");
-  const { resolveGitBinary } = require("../src/core/git");
+  const { createProject, createSession } = require("../src/core/sessionRecords");
+  const { resolveGitBinary } = require("../src/core/gitWorkspace");
   const { buildSessionFileHierarchy } = require("../src/core/fileTreeSync");
-  const { ProviderRegistry } = require("../src/providers/registry");
+  const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-extract-"));
   try {
@@ -3514,7 +3512,7 @@ test("Agent-Native Tool Convergence: zero Studio Webview bloat, hub_ask_peer_age
 // 46. Verify Visual Mission Control Dashboard: 56d stale history pruning, prompt-title sanitization, auto parallelFlow, and project-scoped Git radar & Resume Cards
 test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFlow overlap, project-scoped Git radar & Resume Cards", () => {
   const { execFileSync } = require("node:child_process");
-  const { resolveGitBinary, getProjectGitRadar, invalidateGitCache } = require("../src/core/git");
+  const { resolveGitBinary, getProjectGitRadar, invalidateGitCache } = require("../src/core/gitWorkspace");
   const {
     sanitizeHumanSessionTitle,
     buildCrossHarnessBoard,
@@ -3731,7 +3729,7 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
     assert.ok(snapBeta.resumeCards.some((c) => c.name === "unrelated_other_project.py"));
 
     // 4) Template structural check: `#missionCanvas` & its 4 visual zones exist while Topbar/Ribbon/DAG/Briefing stay intact
-    const tplSrc = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "welcomeTemplate.js"), "utf8");
+    const tplSrc = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "nexusDashboardTemplate.js"), "utf8");
     for (const id of [
       "needsActionStrip",
       "sideChatRibbon",
@@ -3744,7 +3742,7 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
       "projectDockPanel",
       "briefingView",
     ]) {
-      assert.ok(tplSrc.includes(`id="${id}"`), `welcomeTemplate.js must contain #${id}`);
+      assert.ok(tplSrc.includes(`id="${id}"`), `nexusDashboardTemplate.js must contain #${id}`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -3836,9 +3834,9 @@ test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid G
 
     // 4) Left Sidebar Project highlight & Apple Liquid Glass CSS contracts
     const rootDir = path.join(__dirname, "..");
-    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
-    const webviewCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
-    const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "welcome.css"), "utf8");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const webviewCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
+    const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.css"), "utf8");
     const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
     const extJs = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
 
@@ -3897,8 +3895,8 @@ test("Native Preferences Color Themes: Liquid Glass Dark & Liquid Glass Light re
 // 49. Global Code Review Regressions (Part 1): Data safety, coalescer dispose, disk-rename orphan immunity, pinned notes & UTF-8 Git radar
 test("Global Review Regressions (Core & Data Safety): Claude deleteProject guard, archive-hide, rename orphan immunity, pinned notes & UTF-8 Git radar", async () => {
   const { execFileSync } = require("node:child_process");
-  const { createBoundedCoalescer } = require("../src/core/cache");
-  const { getProjectGitRadar, invalidateGitCache } = require("../src/core/git");
+  const { createBoundedCoalescer } = require("../src/core/fileChangeCache");
+  const { getProjectGitRadar, invalidateGitCache } = require("../src/core/gitWorkspace");
   const { recordPathRemap } = require("../src/core/fileTreeSync");
   const { readProjectTopology } = require("../src/core/projectMemory");
 
@@ -4044,14 +4042,14 @@ test("Global Review Regressions (Security, MCP & UI): Welcome CSP inline style, 
   const rootDir = path.join(__dirname, "..");
 
   // 1) Welcome CSP must permit inline style="width:..." bars while keeping script-src nonce-locked
-  const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
+  const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "nexusDashboardTemplate.js"), "utf8");
   assert.ok(
     welcomeTpl.includes("style-src ${webview.cspSource} 'unsafe-inline';"),
-    "welcomeTemplate.js CSP must allow inline width styles for progress/diff/compute bars"
+    "nexusDashboardTemplate.js CSP must allow inline width styles for progress/diff/compute bars"
   );
   assert.ok(
     welcomeTpl.includes("script-src 'nonce-${nonce}';"),
-    "welcomeTemplate.js CSP must keep strict nonce script-src"
+    "nexusDashboardTemplate.js CSP must keep strict nonce script-src"
   );
 
   // 2) Liquid Glass Light must explicitly set dark Activity Bar & Status Bar foregrounds (no white-on-white icons)
@@ -4153,23 +4151,23 @@ test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay su
     "glass.css must suppress z-index:10000 #monaco-pane-drop-overlay from hijacking drops over Right Side Chat"
   );
 
-  // 2) media/webview.js & media/welcome.js must populate VS Code native CodeEditors payload, omit broken cross-origin file:// DownloadURL, and relay attachToSideChat
-  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
-  const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "welcome.js"), "utf8");
+  // 2) media/agentSessionsSidebar.js & media/nexusDashboard.js must populate VS Code native CodeEditors payload, omit broken cross-origin file:// DownloadURL, and relay attachToSideChat
+  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
   assert.ok(
     !webviewJs.includes('setData("DownloadURL"'),
-    "webview.js must not set cross-origin file:// DownloadURL inside vscode-webview:// origin"
+    "agentSessionsSidebar.js must not set cross-origin file:// DownloadURL inside vscode-webview:// origin"
   );
   assert.ok(
     webviewJs.includes('setData("CodeEditors", buildVscodeEditorDragData(') &&
       welcomeJs.includes('setData("CodeEditors", buildVscodeEditorDragData('),
-    "Both webview.js and welcome.js must set VS Code standard CodeEditors drag data"
+    "Both agentSessionsSidebar.js and nexusDashboard.js must set VS Code standard CodeEditors drag data"
   );
   assert.ok(
     webviewJs.includes('data-dock="sidechat"') &&
       webviewJs.includes('type: "attachToSideChat"') &&
       welcomeJs.includes('type: "attachToSideChat"'),
-    "Both webview.js and welcome.js must support attachToSideChat cross-pane drop relay"
+    "Both agentSessionsSidebar.js and nexusDashboard.js must support attachToSideChat cross-pane drop relay"
   );
 
   // 3) End-to-end WorkspaceBridge.attachFilesToSideChat verification across Codex, Claude, Antigravity & staged Finder binary drops
@@ -4304,9 +4302,9 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
   const extJs = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
   const deployJs = fs.readFileSync(path.join(rootDir, "scripts", "deploy.js"), "utf8");
-  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
-  const webviewCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
-  const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "welcome.css"), "utf8");
+  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const webviewCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
+  const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.css"), "utf8");
   const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
   const lightTheme = JSON.parse(
     fs.readFileSync(path.join(rootDir, "themes", "liquid-glass-light.json"), "utf8")
@@ -4324,14 +4322,14 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
       webviewJs.includes("more:") &&
       webviewJs.includes("buildSessionMenuItems") &&
       webviewJs.includes("buildProjMenuItems"),
-    "webview.js must route Project & Session row hover actions through compact `⋯` anchored menu"
+    "agentSessionsSidebar.js must route Project & Session row hover actions through compact `⋯` anchored menu"
   );
   assert.ok(
     (webviewCss.includes("padding-right: 38px;") || webviewCss.includes("padding-right: 43px;")) &&
       webviewCss.includes("padding-right: 20px;") &&
       !webviewCss.includes("padding-right: 102px;") &&
       !webviewCss.includes("padding-right: 118px;"),
-    "webview.css must shrink hover right clearance from 102px/118px down to compact 38px-43px/20px"
+    "agentSessionsSidebar.css must shrink hover right clearance from 102px/118px down to compact 38px-43px/20px"
   );
 
   const sessActStart = webviewJs.indexOf('actions.className = "session-actions"');
@@ -4363,11 +4361,11 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
       welcomeCss.includes("rgba(144, 168, 218, 0.48)") &&
       welcomeCss.includes("rgba(84, 100, 128, 0.44)") &&
       welcomeCss.includes("rgba(18, 20, 24, 0.9)"),
-    "welcome.css must define Screenshot 2 billowy periwinkle Light backdrop and Screenshot 3 storm-slate-to-obsidian Dark backdrop"
+    "nexusDashboard.css must define Screenshot 2 billowy periwinkle Light backdrop and Screenshot 3 storm-slate-to-obsidian Dark backdrop"
   );
   assert.ok(
     !welcomeCss.includes("#34d399") && !welcomeCss.includes("#059669"),
-    "Dashboard highlights in welcome.css must replace clashing neon mint-green (#34d399/#059669) with harmonized periwinkle/storm-steel accents"
+    "Dashboard highlights in nexusDashboard.css must replace clashing neon mint-green (#34d399/#059669) with harmonized periwinkle/storm-steel accents"
   );
   assert.ok(
     glassCss.includes("rgba(144, 168, 218, 0.3)") &&
@@ -4399,7 +4397,7 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
 // 53. 校验各家模型 Project 与普通对话（Conversations）严格分层隔离、宽泛目录防串名，以及全局 Code Review 边界修复
 test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safety & Global Code Review Fixes", async () => {
   const { execFileSync } = require("node:child_process");
-  const { ProviderRegistry } = require("../src/providers/registry");
+  const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
   const { AntigravityProvider } = require("../src/providers/antigravityProvider");
   const { CodexProvider } = require("../src/providers/codexProvider");
   const { ClaudeProvider } = require("../src/providers/claudeProvider");
@@ -4418,7 +4416,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     renderCanvasStandaloneHtml,
     resolveHubMentionUri,
   } = require("../src/core/studioArtifacts");
-  const { collectGitDiff } = require("../src/core/git");
+  const { collectGitDiff } = require("../src/core/gitWorkspace");
   const { decodeEntities } = require("../src/core/newsFeed");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-isolation-"));
@@ -4655,13 +4653,13 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     });
     assert.equal(outsideRes.ok, false);
 
-    // `welcome.js` does not reference removed `flowFilterBar`
-    const welcomeJs = fs.readFileSync(path.join(__dirname, "..", "media", "welcome.js"), "utf8");
-    assert.ok(!welcomeJs.includes("flowFilterBar"), "welcome.js must not reference undefined flowFilterBar");
+    // `nexusDashboard.js` does not reference removed `flowFilterBar`
+    const welcomeJs = fs.readFileSync(path.join(__dirname, "..", "media", "nexusDashboard.js"), "utf8");
+    assert.ok(!welcomeJs.includes("flowFilterBar"), "nexusDashboard.js must not reference undefined flowFilterBar");
 
     // Monochrome black/white glowing breathing indicator lights (no muddy brown `#cfa25e` / `#a87630` dots)
-    const webviewCssTxt = fs.readFileSync(path.join(__dirname, "..", "media", "webview.css"), "utf8");
-    const welcomeCssTxt = fs.readFileSync(path.join(__dirname, "..", "media", "welcome.css"), "utf8");
+    const webviewCssTxt = fs.readFileSync(path.join(__dirname, "..", "media", "agentSessionsSidebar.css"), "utf8");
+    const welcomeCssTxt = fs.readFileSync(path.join(__dirname, "..", "media", "nexusDashboard.css"), "utf8");
     assert.ok(
       webviewCssTxt.includes("--hub-dot-bg: #ffffff;") &&
         webviewCssTxt.includes("--hub-dot-bg: #12161f;") &&
@@ -4678,7 +4676,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     );
 
     // Topbar read-only project breadcrumb (redundant Auto/Repo scope dropdown and + Task / /side buttons removed)
-    const welcomeTplTxt = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "welcomeTemplate.js"), "utf8");
+    const welcomeTplTxt = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "nexusDashboardTemplate.js"), "utf8");
     assert.ok(
       welcomeTplTxt.includes('id="missionTriggerLabel"') &&
         !welcomeTplTxt.includes('id="missionPopover"') &&
@@ -4688,8 +4686,8 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
       "Topbar must render clean read-only project breadcrumb without Auto/Repo dropdown or + Task / /side buttons"
     );
 
-    // Every context/popover menu in `webview.js` must assign unique icons per distinct action (zero duplicate icons inside the same menu)
-    const webviewJsTxt = fs.readFileSync(path.join(__dirname, "..", "media", "webview.js"), "utf8");
+    // Every context/popover menu in `agentSessionsSidebar.js` must assign unique icons per distinct action (zero duplicate icons inside the same menu)
+    const webviewJsTxt = fs.readFileSync(path.join(__dirname, "..", "media", "agentSessionsSidebar.js"), "utf8");
     const assertUniqueMenuIcons = (menuName, startMarker, endMarker) => {
       const sIdx = webviewJsTxt.indexOf(startMarker);
       const eIdx = webviewJsTxt.indexOf(endMarker, sIdx + startMarker.length);
@@ -4715,7 +4713,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
         !webviewJsTxt.includes("Branch Worktree from File") &&
         !webviewJsTxt.includes("Analyze Project with Any Agent") &&
         !webviewJsTxt.includes("Analyze Session with Any Agent"),
-      "Overlapping and misplaced menu entries must be pruned from webview.js"
+      "Overlapping and misplaced menu entries must be pruned from agentSessionsSidebar.js"
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -4730,7 +4728,7 @@ test("Center Dashboard Active Stage strictly isolates focused Project from stand
     fs.mkdirSync(aiDecadeDir, { recursive: true });
     fs.mkdirSync(codeHarnessDir, { recursive: true });
     fs.writeFileSync(path.join(aiDecadeDir, "AGENTS.md"), "# Lab Spec\n", "utf8");
-    fs.writeFileSync(path.join(codeHarnessDir, "welcome.js"), "// code\n", "utf8");
+    fs.writeFileSync(path.join(codeHarnessDir, "nexusDashboard.js"), "// code\n", "utf8");
 
     const now = Date.now();
     const agyLabSession = {
@@ -4836,9 +4834,9 @@ test("Center Dashboard Active Stage strictly isolates focused Project from stand
     );
     assert.equal(snap.parallelFlow.active, false);
 
-    // Verify welcomePanel.js askAiRead no longer binds new web-briefing Deep Reads to vscode.workspace.workspaceFolders[0]
+    // Verify nexusDashboardPanel.js askAiRead no longer binds new web-briefing Deep Reads to vscode.workspace.workspaceFolders[0]
     const welcomePanelSrc = fs.readFileSync(
-      path.join(__dirname, "..", "src", "services", "welcomePanel.js"),
+      path.join(__dirname, "..", "src", "services", "nexusDashboardPanel.js"),
       "utf8"
     );
     assert.ok(
@@ -5018,9 +5016,9 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(fs.existsSync(path.join(slugB, "cld-visible.jsonl")), false);
 
     // Webview state persistence (`vscode.getState` / `vscode.setState`) + `reloadWebviewAction` sync
-    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
-    const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "welcome.js"), "utf8");
-    const svpJs = fs.readFileSync(path.join(rootDir, "src", "services", "sessionsViewProvider.js"), "utf8");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
+    const svpJs = fs.readFileSync(path.join(rootDir, "src", "services", "agentSessionsSidebar.js"), "utf8");
     assert.ok(webviewJs.includes("vscode.getState") && webviewJs.includes("vscode.setState"));
     assert.ok(welcomeJs.includes("vscode.getState") && welcomeJs.includes("vscode.setState"));
     assert.ok(svpJs.includes("workbench.action.webview.reloadWebviewAction"));
@@ -5164,8 +5162,8 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(resolveTurnRailTitle(5, "sensor"), "Side Turn Rail Sensor");
     assert.equal(resolveTurnRailTitle(5, "rail"), "Side Turn Rail Active");
 
-    const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "welcomeTemplate.js"), "utf8");
-    const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "webviewTemplate.js"), "utf8");
+    const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "nexusDashboardTemplate.js"), "utf8");
+    const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "agentSessionsSidebarTemplate.js"), "utf8");
     const turnRailTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "turnRailTemplate.js"), "utf8");
     const turnRailCss = fs.readFileSync(path.join(rootDir, "media", "turnRail.css"), "utf8");
     const turnRailJs = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
@@ -5180,7 +5178,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         jumpFnSlice.includes("claude-vscode.focusLastMessage") &&
         jumpFnSlice.includes("claude-vscode.previousPrompt") &&
         jumpFnSlice.includes("claude-vscode.nextPrompt") &&
-        jumpFnSlice.includes("!alreadyOpenInSideChat") &&
+        jumpFnSlice.includes("stillOwnsNativePanel") &&
         bridgeJs.includes("invalidateTurnCursor(") &&
         !jumpFnSlice.includes("antigravity.dynamic.paste") &&
         !jumpFnSlice.includes("findInConversation") &&
@@ -5260,7 +5258,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       delete require.cache[extModulePath];
       Module._load = function (req, parent, isMain) {
         if (req === "vscode") return mockVscode;
-        if (req === "../core/codexAxTurn") return { navigateCodexAxTurn: async () => ({ ok: false, reason: "unsupported_platform" }) };
+        if (req === "../core/codexAccessibilityNavigation") return { navigateCodexAxTurn: async () => ({ ok: false, reason: "unsupported_platform" }) };
         if (req === "../core/codexTurnStepper") {
           return {
             ...realStepper,
@@ -5356,9 +5354,10 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           turnNumber: 8,
           totalTurns: 10,
           prompt: "Check turn 8",
-          alreadyOpenInSideChat: true,
+          readNativeSessionId: () => "agy-s1",
         });
-        assert.equal(agyJump1.navigatedInPlace, true);
+        assert.equal(agyJump1.navigationStatus, "dispatched");
+        assert.equal(agyJump1.navigatedInPlace, false);
         assert.equal(launches, 0, "Must NOT re-launch conversation when alreadyOpenInSideChat is true");
         assert.equal(clipboardWrites, 0, "Must NEVER touch user clipboard during turn jump");
         assert.deepEqual(
@@ -5371,7 +5370,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           ]
         );
 
-        // 2) Incremental scrub jump on same session within 1.5s from Turn #8 (idx 7) -> Turn #5 (idx 4): exact 3x jumpToPreviousTurn
+        // 2) A second jump must anchor again because the user can scroll between requests.
         executedCmds.length = 0;
         await wb.jumpToSideChatTurn(mockReg, {
           harness: "antigravity",
@@ -5380,16 +5379,12 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           turnNumber: 5,
           totalTurns: 10,
           prompt: "Check turn 5",
-          alreadyOpenInSideChat: true,
+          readNativeSessionId: () => "agy-s1",
         });
-        assert.deepEqual(
-          executedCmds.map((c) => c[0]),
-          [
-            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-          ]
-        );
+        assert.deepEqual(executedCmds.map(c => c[0]), [
+          ...Array(12).fill("antigravity.dynamic.conversationView.jumpToPreviousTurn"),
+          ...Array(4).fill("antigravity.dynamic.conversationView.jumpToNextTurn"),
+        ], "manual scrolling between clicks cannot invalidate a fresh boundary anchor");
 
         // 2b) When Antigravity turn commands were not registered yet (mid-session install before Reload Window), returns navigatedInPlace=false and prompts once
         const wbUnreg = new WorkspaceBridge();
@@ -5400,7 +5395,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           turnIndex: 2,
           turnNumber: 3,
           totalTurns: 10,
-          alreadyOpenInSideChat: true,
+          readNativeSessionId: () => "agy-s1",
         });
         assert.equal(unregRes.navigatedInPlace, false);
         assert.equal(infoMessages, 1);
@@ -5419,7 +5414,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           turnNumber: 2,
           totalTurns: 3,
           prompt: "Second claude prompt",
-          alreadyOpenInSideChat: true,
+          readNativeSessionId: () => "cld-s1",
         });
         assert.deepEqual(
           executedCmds.map((c) => c[0]),
@@ -5434,8 +5429,8 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         assert.equal(clipboardWrites, 0);
 
         wb.invalidateTurnCursor("antigravity");
-        assert.equal(wb._turnCursorBySession.has("antigravity:agy-s1"), false);
-        assert.equal(wb._turnCursorBySession.has("claude:cld-s1"), true);
+        assert.equal(wb._activeJumpSessionByHarness.has("antigravity"), false);
+        assert.equal(wb._activeJumpSessionByHarness.has("claude"), true);
 
         // 4) Per-harness cancellation isolation: invalidating Codex must NOT cancel an in-flight Claude jump
         const cldInFlight = wb.jumpToSideChatTurn(mockReg, {
@@ -5445,12 +5440,13 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           turnNumber: 1,
           totalTurns: 3,
           prompt: "First claude prompt",
-          alreadyOpenInSideChat: true,
+          readNativeSessionId: () => "cld-s1",
         });
         wb.invalidateTurnCursor("codex", "cx-other");
         const cldDone = await cldInFlight;
         assert.equal(cldDone.ok, true);
-        assert.equal(cldDone.navigatedInPlace, true);
+        assert.equal(cldDone.navigationStatus, "dispatched");
+        assert.equal(cldDone.navigatedInPlace, false);
 
         // 5) Codex native turn stepping: plans exact Option+Up/Down steps, re-anchors after manual scrolling, and guides Accessibility permission if blocked
         const cxRes = await wb.jumpToSideChatTurn(mockReg, {
@@ -5523,7 +5519,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.match(bareDiffMention.diffText, /diff fixture content/);
 
     // Verify execFileAsync immediately sends EOF on child stdin so non-TTY CLIs (`codex exec`) never hang waiting for stdin
-    const { execFileAsync } = require("../src/core/process");
+    const { execFileAsync } = require("../src/core/cliProcesses");
     const eofCheck = await execFileAsync(
       process.execPath,
       ["-e", "let n=0; process.stdin.on('data', c => n+=c.length); process.stdin.on('end', () => { console.log('EOF:'+n); });"],
@@ -6004,7 +6000,7 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
 
     // 5. Global Cross-Workspace Projects & All Cross-Model Project Conversations/Tasks Accessible Everywhere
     const rootDir = path.join(__dirname, "..");
-    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
     assert.ok(
       webviewJs.includes("const realProjects = state.projects.filter((p) => !p.isVirtual);"),
       "PROJECTS section must be globally accessible across all workspace tabs without hiding other models' projects"
@@ -6575,7 +6571,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     resolveStandaloneWorkspaceDir,
     ensureStandaloneWorkspaceDir,
     isStandaloneScratchDir,
-  } = require("../src/core/types");
+  } = require("../src/core/workspacePaths");
   const { resolveTurnRailTitle } = require("../src/core/turnOutline");
   const { readProjectTopology } = require("../src/core/projectMemory");
 
@@ -6728,10 +6724,10 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       return origLoad.call(this, req, parent, isMain);
     };
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
-    delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
+    delete require.cache[require.resolve("../src/services/agentSessionsSidebar")];
     delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
     const { WorkspaceBridge, resolveActiveProjectWorkspaceFolder } = require("../src/services/workspaceBridge");
-    const { SessionsViewProvider } = require("../src/services/sessionsViewProvider");
+    const { AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar");
     const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
 
     assert.equal(
@@ -6743,7 +6739,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     );
 
     const bridge = new WorkspaceBridge();
-    const svp = new SessionsViewProvider("/ext", reg, bridge);
+    const svp = new AgentSessionsSidebarProvider("/ext", reg, bridge);
     const launchTs = Date.now();
     svp._recordPendingStandaloneLaunch("claude", launchTs);
 
@@ -6826,7 +6822,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
   } finally {
     Module._load = origLoad;
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
-    delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
+    delete require.cache[require.resolve("../src/services/agentSessionsSidebar")];
     delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -6836,27 +6832,27 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
 test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer without synthetic Conversations pane, dropzone resize grace, subproject Git Diff & orphan session cleanup", async () => {
   const rootDir = path.resolve(__dirname, "..");
 
-  // 1. Left Sidebar scroll sovereignty & zero WelcomePanelController synthetic selectSession ping-pong
+  // 1. Left Sidebar scroll sovereignty & zero NexusDashboardController synthetic selectSession ping-pong
   const welcomePanelSrc = fs.readFileSync(
-    path.join(rootDir, "src", "services", "welcomePanel.js"),
+    path.join(rootDir, "src", "services", "nexusDashboardPanel.js"),
     "utf8"
   );
   assert.equal(
     welcomePanelSrc.includes("vp.syncHighlightSession("),
     false,
-    "WelcomePanelController.pushNexusState must never emit synthetic selectSession messages that yank left-sidebar scroll"
+    "NexusDashboardController.pushNexusState must never emit synthetic selectSession messages that yank left-sidebar scroll"
   );
 
-  const webviewJsSrc = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
+  const webviewJsSrc = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
   assert.ok(
     webviewJsSrc.includes("lastUserScrollAt") &&
       webviewJsSrc.includes("lastAutoScrolledSessionKey") &&
       webviewJsSrc.includes("markUserListScrollIntent"),
-    "webview.js must guard scrollActiveProjectAndSessionIntoView with lastUserScrollAt and lastAutoScrolledSessionKey"
+    "agentSessionsSidebar.js must guard scrollActiveProjectAndSessionIntoView with lastUserScrollAt and lastAutoScrolledSessionKey"
   );
   assert.ok(
     webviewJsSrc.includes("encodeURIComponent(seg)"),
-    "webview.js toFileUri must segment-encode # and ? safely"
+    "agentSessionsSidebar.js toFileUri must segment-encode # and ? safely"
   );
 
   // 2. Neutral ~/.multi-harness-hub/Conversations mount for 0-folder Codex compatibility + collapse-safe Explorer header hiding
@@ -6919,7 +6915,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
       buildCollaborativeActionPayload,
       resolveProjectMemoryPaths,
     } = require("../src/core/projectMemory");
-    const { ensureStandaloneWorkspaceDir } = require("../src/core/types");
+    const { ensureStandaloneWorkspaceDir } = require("../src/core/workspacePaths");
     const scratchDir = ensureStandaloneWorkspaceDir(tmp);
     const regScratch = registerCustomProject({ projectPath: scratchDir, baseHome: tmp });
     assert.equal(regScratch.ok, false, "registerCustomProject must reject standalone scratch dir");
@@ -7032,7 +7028,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     );
 
     // 7. findOrphanedRecords preserves child session `harness` and matches unified `hub` backing projects
-    const { findOrphanedRecords, collectGitDiff, resolveGitBinary, invalidateGitCache } = require("../src/core/git");
+    const { findOrphanedRecords, collectGitDiff, resolveGitBinary, invalidateGitCache } = require("../src/core/gitWorkspace");
     const deletedDir = path.join("/nonexistent-mhh-v202-test-root", "DeletedProjectDir");
     const orphanSess = {
       id: "orph-s1",
@@ -7178,7 +7174,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.equal(cldFocus1.sessionId, "cld-old");
     const cldInitialTs = cldFocus1.focusedAt;
 
-    // Simulate webview.js vscode.setState() touching state.vscdb-wal 150ms AFTER user clicked session B
+    // Simulate agentSessionsSidebar.js vscode.setState() touching state.vscdb-wal 150ms AFTER user clicked session B
     const clickAt = Date.now();
     const afterClickSec = (clickAt + 500) / 1000;
     fs.utimesSync(vscWalPath, afterClickSec, afterClickSec);
@@ -7205,7 +7201,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     );
     assert.ok(cldFocusAfterWal.focusedAt < clickAt);
 
-    // 2. Cross-harness WAL immunity in detectActiveSideChatHarness + SessionsViewProvider launch lock (zero B -> A -> B bounce)
+    // 2. Cross-harness WAL immunity in detectActiveSideChatHarness + AgentSessionsSidebarProvider launch lock (zero B -> A -> B bounce)
     const execOrder = [];
     const openedUris = [];
     Module._load = function (req, parent, isMain) {
@@ -7251,10 +7247,10 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     };
 
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
-    delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
+    delete require.cache[require.resolve("../src/services/agentSessionsSidebar")];
     delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
     const { WorkspaceBridge, detectActiveSideChatHarness } = require("../src/services/workspaceBridge");
-    const { SessionsViewProvider } = require("../src/services/sessionsViewProvider");
+    const { AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar");
     const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
 
     // Seed baseline panel observation as antigravity, then touch WAL after manual switch to claude
@@ -7298,11 +7294,11 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     );
     assert.ok(openedUris[0].includes("vscode://openai.chatgpt/local/cdx-target"));
 
-    // Verify SessionsViewProvider.runWithSessionLaunchLock blocks stale A bounce and unlocks cleanly when B mounts
+    // Verify AgentSessionsSidebarProvider.runWithSessionLaunchLock blocks stale A bounce and unlocks cleanly when B mounts
     const reg = new ProviderRegistry([agy, cld], { baseHome: tmp });
     const bridge = new WorkspaceBridge();
     const posted = [];
-    const svp = new SessionsViewProvider("/ext", reg, bridge, () => "antigravity");
+    const svp = new AgentSessionsSidebarProvider("/ext", reg, bridge, () => "antigravity");
     svp.setStoragePaths({ storageDbPath: vscDbPath });
     svp._view = { webview: { postMessage: (m) => posted.push(m) } };
     svp._currentOpenSessionKey = "antigravity:agy-old";
@@ -7361,11 +7357,11 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
 
     // 3. Semantic 4-Colorway 3D Embossed Pixel-Prism active highlight & README showcase visual contracts
-    const wvJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
-    const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
-    assert.ok(wvJs.includes("PIXEL_PRISM_PALETTES"), "webview.js must define 4-colorway embossed pixel-prism palettes");
-    assert.ok(wvJs.includes("pixel-prism-canvas"), "webview.js must mount canvas.pixel-prism-canvas on active session & collab project rows");
-    assert.ok(wvJs.includes("is-collab-project"), "webview.js must mark multi-agent Projects (>=2 harnesses) with is-collab-project");
+    const wvJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
+    assert.ok(wvJs.includes("PIXEL_PRISM_PALETTES"), "agentSessionsSidebar.js must define 4-colorway embossed pixel-prism palettes");
+    assert.ok(wvJs.includes("pixel-prism-canvas"), "agentSessionsSidebar.js must mount canvas.pixel-prism-canvas on active session & collab project rows");
+    assert.ok(wvJs.includes("is-collab-project"), "agentSessionsSidebar.js must mark multi-agent Projects (>=2 harnesses) with is-collab-project");
     // v2.0.5: batched device-pixel engine, overlay reuse across re-renders, and hover-action layout guard
     assert.ok(wvJs.includes("PRISM_ALPHA_LEVELS"), "Pixel engine must quantize alpha into a cached color LUT");
     assert.ok(wvJs.includes("function fillPrismBucket"), "Pixel engine must batch same-color pixels into a single fill");
@@ -7442,12 +7438,12 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     for (const key of ["antigravity", "codex", "claude", "collab"]) {
       assert.ok(wvJs.includes(`${key}:`), `PIXEL_PRISM_PALETTES must include ${key} colorway`);
     }
-    assert.ok(wvCss.includes("@property --hub-ultra-angle"), "webview.css must register @property --hub-ultra-angle");
+    assert.ok(wvCss.includes("@property --hub-ultra-angle"), "agentSessionsSidebar.css must register @property --hub-ultra-angle");
     assert.ok(wvCss.includes('.session-item.active[data-harness="antigravity"]::before'), "Antigravity blue pixel-prism rim rule required");
     assert.ok(wvCss.includes('.session-item.active[data-harness="codex"]::before'), "Codex green pixel-prism rim rule required");
     assert.ok(wvCss.includes(".project-header.active-project.is-collab-project::before"), "The selected collaborative project must retain its polychromatic rim");
     assert.ok(!wvCss.includes(".project-header.is-collab-project::before"), "Unselected collaborative projects must not draw a selection rim");
-    assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "webview.css must respect prefers-reduced-motion");
+    assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "agentSessionsSidebar.css must respect prefers-reduced-motion");
 
     const readmeTxt = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
     assert.ok(readmeTxt.includes("## Design Philosophy"), "README.md must include Design Philosophy section");
@@ -7603,23 +7599,23 @@ test("v2.0.11 Regression: Antigravity multi-app_data_dir (antigravity-cli) sessi
 
 test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML merge & multi-root security guards", async () => {
   const rootDir = path.resolve(__dirname, "..");
-  const wvJs = fs.readFileSync(path.join(rootDir, "media", "webview.js"), "utf8");
-  const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
-  const welJs = fs.readFileSync(path.join(rootDir, "media", "welcome.js"), "utf8");
-  const welCss = fs.readFileSync(path.join(rootDir, "media", "welcome.css"), "utf8");
+  const wvJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
+  const welJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
+  const welCss = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.css"), "utf8");
 
   // 1. Theme-invariant OEM factory icons across Agent Sessions & Nexus Dashboard
   assert.ok(
     wvJs.includes("buildAntigravityOemSvg") &&
       wvJs.includes('fill="#10A37F"') &&
       wvJs.includes('fill="#D97757"'),
-    "webview.js must render Google 4-color gradient Antigravity, #10A37F OpenAI Codex, and #D97757 Claude OEM icons"
+    "agentSessionsSidebar.js must render Google 4-color gradient Antigravity, #10A37F OpenAI Codex, and #D97757 Claude OEM icons"
   );
   assert.ok(
     welJs.includes("buildWelcomeAntigravityOemSvg") &&
       welJs.includes('fill="#10A37F"') &&
       welJs.includes('fill="#D97757"'),
-    "welcome.js must render OEM factory colors across Nexus & Briefing"
+    "nexusDashboard.js must render OEM factory colors across Nexus & Briefing"
   );
   assert.equal(
     wvCss.includes(".session-item.active .sess-icon.claude {\n  color: #ffffff;") ||
@@ -7673,7 +7669,7 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
   assert.equal(
     wvJs.includes("Ask Side Question") || wvJs.includes("askSideQuestion"),
     false,
-    "All manual /side context-menu entries must be removed from webview.js (ephemeral /side lives in MCP hub_ask_peer_agent)"
+    "All manual /side context-menu entries must be removed from agentSessionsSidebar.js (ephemeral /side lives in MCP hub_ask_peer_agent)"
   );
   assert.equal(
     wvCss.includes("opacity: 0.92;") || wvCss.includes("opacity: 0.94;") || welCss.includes("opacity: 0.94;"),
@@ -7682,7 +7678,7 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
   );
 
   // 3. Path/Session ID guards, POSIX root preservation, TOML quoted-header dedup & extra-field preservation
-  const { isSafeSessionId, isStrictSubpath, normalizePath } = require("../src/core/types");
+  const { isSafeSessionId, isStrictSubpath, normalizePath } = require("../src/core/workspacePaths");
   const { atomicMutateJsonSync } = require("../src/core/fileStore");
   assert.equal(isSafeSessionId("."), false);
   assert.equal(isSafeSessionId(".."), false);
@@ -7852,7 +7848,7 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
   assert.equal(mcpSyncMod.VIBRANCY_EXPLORER_SCRATCH_MARKER, "hub-standalone-explorer-hide-v3");
 
   // 2. Dragging rows must never reduce OEM brand SVG opacity below 1
-  const wvCss = fs.readFileSync(path.join(rootDir, "media", "webview.css"), "utf8");
+  const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
   assert.equal(
     /\.dragging-row\s*\{\s*opacity:/m.test(wvCss),
     false,
@@ -7959,9 +7955,10 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
 
 // 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
 test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
-  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "sessionFocus", "sessionGroups", "sessionGroupController", "nativePublicHistory", "mergedSessionHistory", "codexActivity", "codexRailJump", "codexAxTurn", "turnRailHost", "studioOwnership", "windowSessionStores"];
-  const paths = files.map((name) => path.join(__dirname, name + ".test.js"));
-  require("node:child_process").execFileSync(process.execPath, ["--test", ...paths], { stdio: "inherit" });
+  const paths = fs.readdirSync(__dirname)
+    .filter(name => name.endsWith(".test.js") && !name.endsWith(".ui.test.js") && name !== path.basename(__filename))
+    .sort().map(name => path.join(__dirname, name));
+  require("node:child_process").execFileSync(process.execPath, ["--test", "--test-concurrency=4", ...paths], { stdio: "inherit" });
 });
 
 (async () => {

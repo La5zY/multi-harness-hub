@@ -16,30 +16,32 @@ const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
   normalizePath,
-  parseTimestampMs,
-  cleanTitle,
-  computeStepTokensPerSec,
   unwrapQuotedPath,
   isExistingFile,
-  isNoiseFilePath,
   isStandaloneScratchDir,
   ensureStandaloneWorkspaceDir,
-  createProject,
-  createSession,
-  toIdAllowSet,
   removePathWithTrash,
   isSafeSessionId,
   isStrictSubpath,
-} = require("../core/types");
+} = require("../core/workspacePaths");
+const {
+  parseTimestampMs,
+  cleanTitle,
+  createProject,
+  createSession,
+  toIdAllowSet,
+} = require("../core/sessionRecords");
+const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
+const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const {
   statToken,
   statDirFilesToken,
   readFileTailUtf8,
   readFileHeadTailUtf8,
-} = require("../core/cache");
+} = require("../core/fileChangeCache");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
-const { findBinary, execFileAsync, shellQuote } = require("../core/process");
+const { findBinary, execFileAsync, shellQuote } = require("../core/cliProcesses");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 
 // Antigravity 的 pbtxt 会把中文等非 ASCII 字符转成八进制字节序列（如 \344\270\255），需按字节拼回 UTF-8
@@ -93,7 +95,7 @@ const READ_TOOLS = new Set(["read_file", "view_file"]);
 
 class AntigravityProvider extends BaseProvider {
   // 初始化 Antigravity 提供器，绑定本地摘要库、对话 brain 目录、注释文件目录与项目配置目录
-  constructor() {
+  constructor({ baseHome = HOME } = {}) {
     super({
       id: "antigravity",
       name: "Antigravity",
@@ -103,13 +105,13 @@ class AntigravityProvider extends BaseProvider {
       models: [{ id: "ag-neon", label: "Gemini 4 Neon" }],
       desktopAppPaths: ["/Applications/Antigravity.app"],
     });
-    this._rootDir = path.join(HOME, ".gemini", "antigravity");
+    this._rootDir = path.join(baseHome, ".gemini", "antigravity");
     this._dbPath = path.join(this._rootDir, "conversation_summaries.db");
     this._annotationsDir = path.join(this._rootDir, "annotations");
     this._brainDir = path.join(this._rootDir, "brain");
     this._conversationsDir = path.join(this._rootDir, "conversations");
-    this._cliBrainDir = path.join(HOME, ".gemini", "antigravity-cli", "brain");
-    this._projectsDir = path.join(HOME, ".gemini", "config", "projects");
+    this._cliBrainDir = path.join(baseHome, ".gemini", "antigravity-cli", "brain");
+    this._projectsDir = path.join(baseHome, ".gemini", "config", "projects");
     this._timers = new Set();
   }
 
@@ -1276,7 +1278,7 @@ class AntigravityProvider extends BaseProvider {
     }
     const cli = this.resolveCliBinary();
     if (cli) {
-      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000);
+      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000, { children: this._activeChildren });
       if (cleanup.ok) {
         this._recordDeletedTombstones([cleanId]);
         this.invalidateCache();

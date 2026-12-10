@@ -6,7 +6,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, normalizePath } = require("./types");
+const { HOME, normalizePath } = require("./workspacePaths");
 
 // 按 (key, signature) 缓存解析结果，带上限防止长驻进程内存缓慢膨胀
 // Bounded memoization cache keyed by stat signatures to cap memory in long-lived extension hosts
@@ -255,7 +255,7 @@ class IncrementalJsonlIndex {
     if (!filePath) return createState();
     let st;
     try {
-      st = fs.statSync(filePath);
+      st = fs.statSync(filePath, { bigint: true });
     } catch {
       this._entries.delete(filePath);
       return createState();
@@ -265,78 +265,86 @@ class IncrementalJsonlIndex {
       return createState();
     }
 
-    const ctimeMs = Math.trunc(st.ctimeMs || 0);
-    const mtimeMs = Math.trunc(st.mtimeMs || 0);
-    const ino = st.ino || 0;
-    const size = st.size;
-    let entry = this._entries.get(filePath);
-
-    // 文件大小与修改时间都没变时，直接返回上次缓存的结果
-    if (
-      entry &&
-      entry.size === size &&
-      entry.mtimeMs === mtimeMs &&
-      entry.ctimeMs === ctimeMs &&
-      (!ino || !entry.ino || entry.ino === ino)
-    ) {
+    const entry = this._entries.get(filePath);
+    const unchanged = entry && entry.size === st.size && entry.ino === st.ino &&
+      entry.dev === st.dev && entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs;
+    if (unchanged) {
       this._entries.delete(filePath);
       this._entries.set(filePath, entry);
       return entry.state;
     }
 
-    // 只有同一文件且字节数严格增长时才走增量追加；若文件被截断、替换或等字节原地覆写（size 相等但 mtime 改变）则从头重扫
-    const sameInode = !ino || !entry?.ino || entry.ino === ino;
-    const canAppend = Boolean(
-      entry && sameInode && size > entry.size && size >= entry.byteOffset && mtimeMs >= entry.mtimeMs
-    );
-    const startOffset = canAppend ? entry.byteOffset : 0;
-    const state = canAppend ? entry.state : createState();
-
-    const toRead = size - startOffset;
-    let consumedThrough = startOffset;
-    if (toRead > 0) {
-      let fd = null;
-      try {
-        fd = fs.openSync(filePath, "r");
-        const buf = Buffer.alloc(toRead);
-        const bytesRead = fs.readSync(fd, buf, 0, toRead, startOffset);
-        if (bytesRead > 0) {
-          const slice = buf.subarray(0, bytesRead);
-          const lastNl = slice.lastIndexOf(0x0a); // '\n'
-          // 只推进到最后一个换行符，防止把正在写入的半行 JSON 提前解析报错
-          if (lastNl !== -1) {
-            consumedThrough = startOffset + lastNl + 1;
-            const completeText = slice.subarray(0, lastNl + 1).toString("utf8");
-            for (const line of completeText.split(/\r?\n/)) {
-              if (line) onLine(line, state);
-            }
-          } else if (size < 512 * 1024 && Date.now() - mtimeMs > 1500) {
-            // 已经停止写入的单行无换行小文件兜底解析
-            consumedThrough = startOffset + bytesRead;
-            const text = slice.toString("utf8").trim();
-            if (text) onLine(text, state);
-          }
+    let fd;
+    let nextEntry;
+    try {
+      fd = fs.openSync(filePath, "r");
+      // 以真正打开的文件为准，避免 stat 后被另一进程原子替换时拼接两个不同文件。
+      st = fs.fstatSync(fd, { bigint: true });
+      const size = Number(st.size);
+      let append = entry && st.ino === entry.ino && st.dev === entry.dev &&
+        st.size > entry.size && st.mtimeNs >= entry.mtimeNs;
+      if (append && entry.boundary.length) {
+        const previous = Buffer.alloc(entry.boundary.length);
+        append = fs.readSync(fd, previous, 0, previous.length, Number(entry.size) - previous.length) === previous.length &&
+          previous.equals(entry.boundary);
+      }
+      if (append && entry.unterminated) {
+        const delimiter = Buffer.alloc(1);
+        fs.readSync(fd, delimiter, 0, 1, entry.byteOffset);
+        append = delimiter[0] === 10 || delimiter[0] === 13;
+      }
+      const state = append ? entry.state : createState();
+      let offset = append ? entry.byteOffset : 0;
+      let consumedThrough = offset;
+      let unterminated = false;
+      // 单次只分配一个 64 KiB 读取块；跨块记录在完整换行后统一解码，保留 UTF-8 字符。
+      const buf = Buffer.alloc(Math.min(64 * 1024, size) || 1);
+      let fragments = [];
+      while (offset < size) {
+        const read = fs.readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+        if (!read) break;
+        const chunk = buf.subarray(0, read);
+        let start = 0;
+        let end;
+        while ((end = chunk.indexOf(10, start)) !== -1) {
+          const last = chunk.subarray(start, end);
+          const line = (fragments.length ? Buffer.concat([...fragments, last]) : last).toString("utf8").replace(/\r$/, "");
+          if (line) onLine(line, state);
+          fragments = [];
+          start = end + 1;
+          consumedThrough = offset + start;
         }
-      } catch {
-        this._entries.delete(filePath);
-        return state;
-      } finally {
-        if (fd !== null) {
-          try {
-            fs.closeSync(fd);
-          } catch {}
+        if (start < read) fragments.push(Buffer.from(chunk.subarray(start)));
+        offset += read;
+      }
+      // 导入的 JSONL 可能没有末尾换行；只接纳已完整闭合的小记录，半行保留至下次追加。
+      if (fragments.length && size - consumedThrough <= 512 * 1024) {
+        const last = Buffer.concat(fragments).toString("utf8").trim();
+        let valid = false;
+        try { JSON.parse(last); valid = true; } catch {}
+        if (valid) {
+          onLine(last, state);
+          consumedThrough = offset;
+          unterminated = true;
         }
       }
+      const boundary = Buffer.alloc(Math.min(size, 64));
+      if (boundary.length) fs.readSync(fd, boundary, 0, boundary.length, size - boundary.length);
+      nextEntry = { state, byteOffset: consumedThrough, boundary, unterminated,
+        size: st.size, ino: st.ino, dev: st.dev, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs };
+    } catch {
+      this._entries.delete(filePath);
+      return createState();
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
-
-    const nextEntry = { byteOffset: consumedThrough, size, mtimeMs, ctimeMs, ino, state };
     this._entries.delete(filePath);
     this._entries.set(filePath, nextEntry);
     if (this._entries.size > this._max) {
       const oldest = this._entries.keys().next().value;
       if (oldest !== undefined) this._entries.delete(oldest);
     }
-    return state;
+    return nextEntry.state;
   }
 
   // 清空所有文件的增量扫描偏移记录

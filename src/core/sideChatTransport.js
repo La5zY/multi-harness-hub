@@ -159,7 +159,11 @@ function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocuse
     disposed = true;
     clearInterval(heartbeat);
     fs.rmSync(file, { force: true });
-    if (server.listening) server.close();
+    if (server.listening) {
+      server.close();
+      // 断开在途连接，触发其 AbortSignal，避免窗口重载后仍向旧窗口投递。
+      server.closeAllConnections();
+    }
   } };
 }
 

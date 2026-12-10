@@ -25,18 +25,25 @@ jobs:
   project-regressions:
     if: github.event_name != 'push' || !github.event.deleted
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js test/codexRailJump.test.js test/codexAxTurn.test.js test/turnRailHost.test.js
+      - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js test/codexRailJump.test.js test/codexAccessibilityNavigation.test.js test/turnRailHost.test.js
       - name: Check cross-window state and concurrent Studio edits
         run: node --test test/windowSessionStores.test.js test/studioOwnership.test.js
+      - name: Check project visibility, live turn updates and feature contracts
+        run: node --test test/globalProjects.test.js test/liveTurnOutline.test.js test/featureContracts.test.js
+      - name: Check handoff selection, dispatch, cancellation and process ownership
+        run: node --test test/handoffRouting.test.js test/handoffFlow.test.js test/codexHandoff.test.js test/sideChatTransport.test.js test/processLifecycle.test.js
       - name: Check project removal, recovery and metadata integrity
         run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
 
@@ -83,11 +90,13 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
           export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/code"
           export CHROME_EXECUTABLE="$(command -v google-chrome)"
-          node test/turnRailInteraction.test.js
+          test -x "$CHROME_EXECUTABLE"
+          test -x "$VSCODE_EXECUTABLE"
+          node test/turnRailInteraction.ui.test.js
           HUB_TEST_CHROMIUM="$CHROME_EXECUTABLE" node --test test/codexRailJump.test.js
-          node test/projectSidebar.test.js
-          xvfb-run -a node test/rendered.test.js --capture-explorer
-          xvfb-run -a node test/mergedHistoryEditor.test.js
+          node test/projectSidebar.ui.test.js
+          xvfb-run -a node test/workbenchAppearance.ui.test.js --capture-explorer
+          xvfb-run -a node test/mergedHistoryEditor.ui.test.js
 
       - name: Package and verify VSIX
         run: |

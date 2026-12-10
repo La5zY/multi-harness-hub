@@ -19,8 +19,9 @@ const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { escapeHtml: _escapeHtml } = require("../core/types");
-const { isPidAlive: isProcessAlive } = require("../core/process");
+const { escapeHtml: _escapeHtml } = require("../core/htmlEscaping");
+const { isPidAlive: isProcessAlive, terminateOwnedChild } = require("../core/cliProcesses");
+const { withFileLockSync } = require("../core/fileStore");
 
 const DEFAULT_HOME = os.homedir();
 
@@ -943,7 +944,7 @@ function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HO
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {
-      previewServer.once("error", reject);
+      previewServer.once("error", error => { server.close(); reject(error); });
       previewServer.listen(0, host, () => {
         const addr = server.address();
         const actualPort = typeof addr === "object" && addr ? addr.port : port;
@@ -959,7 +960,14 @@ function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HO
           lanIps: listLanIpv4Addresses(),
           startedAt: Date.now(),
         };
-        _writeJsonSafe(paths.daemonInfoFile, info);
+        try {
+          _writeJsonSafe(paths.daemonInfoFile, info);
+        } catch (error) {
+          server.close();
+          previewServer.close();
+          reject(error);
+          return;
+        }
         resolve({
           ok: true,
           info,
@@ -969,7 +977,7 @@ function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HO
               try {
                 if (fs.existsSync(paths.daemonInfoFile)) {
                   const cur = _readJsonSafe(paths.daemonInfoFile, null);
-                  if (cur?.pid === process.pid) fs.unlinkSync(paths.daemonInfoFile);
+                  if (cur?.pid === process.pid && cur.token === daemonToken && cur.port === actualPort) fs.unlinkSync(paths.daemonInfoFile);
                 }
               } catch {}
               closeSseClients();
@@ -1084,57 +1092,46 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
   const { root } = resolveDaemonStatePaths(baseHome);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const spawnLock = path.join(root, "daemon-spawn.lock");
-  let weSpawned = false;
-  try {
-    const fd = fs.openSync(spawnLock, "wx");
-    fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-    fs.closeSync(fd);
-    weSpawned = true;
-  } catch {
-    try {
-      const st = fs.statSync(spawnLock);
-      if (Date.now() - (st.mtimeMs || 0) > 8000) {
-        fs.unlinkSync(spawnLock);
-        const fd = fs.openSync(spawnLock, "wx");
-        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-        fs.closeSync(fd);
-        weSpawned = true;
-      }
-    } catch {}
-  }
-
-  try {
-    if (weSpawned) {
-      // 守护进程自行生成管理密钥，通过私有状态文件交给宿主。
-      const child = spawn(
-        process.execPath,
-        [__filename, "--daemon", "--host", host, "--port", String(port || 0), "--home", baseHome],
-        {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-          // 扩展宿主可能使用 Electron 可执行文件，守护进程只运行 Node 脚本。
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-        }
-      );
-      child.unref();
+  const owner = process.pid + ":" + crypto.randomUUID();
+  // 在短临界区内完成租约接管与释放；异步等候 daemon 上线时不会阻塞同一宿主的其他任务。
+  const acquire = () => withFileLockSync(spawnLock, () => {
+    if (fs.existsSync(spawnLock)) {
+      const holder = Number(fs.readFileSync(spawnLock, "utf8").split(":")[0]);
+      if (holder > 1 ? isProcessAlive(holder) : Date.now() - fs.statSync(spawnLock).mtimeMs < 8000) return false;
+      fs.unlinkSync(spawnLock);
     }
-
+    fs.writeFileSync(spawnLock, owner, { flag: "wx", mode: 0o600 });
+    return true;
+  });
+  let ownsLease = false, child = null, spawnFailure = "";
+  try {
     const deadline = Date.now() + 4500;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 120));
-      const st = await getDaemonStatus(baseHome);
-      if (st.running && st.info) {
-        return { ok: true, info: st.info, reused: !weSpawned };
+    do {
+      if (!ownsLease && acquire()) {
+        ownsLease = true;
+        // 第一次探活后可能已有其他窗口完整启动并释放了租约。
+        const latest = await getDaemonStatus(baseHome);
+        if (latest.running) return { ok: true, info: latest.info, reused: true };
+        child = spawn(process.execPath, [__filename, "--daemon", "--host", host,
+          "--port", String(port || 0), "--home", baseHome], {
+          detached: true, stdio: "ignore", windowsHide: true,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        });
+        child.once("error", error => { spawnFailure = error.message; });
+        child.once("exit", () => { spawnFailure ||= "Local Live Room daemon exited during startup"; });
+        child.unref();
       }
-    }
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const status = await getDaemonStatus(baseHome);
+      if (status.running) return { ok: true, info: status.info, reused: !child };
+      if (spawnFailure) return { ok: false, error: spawnFailure };
+    } while (Date.now() < deadline);
+    if (child) terminateOwnedChild(child);
     return { ok: false, error: "Timed out starting local Live Room daemon" };
   } finally {
-    if (weSpawned) {
-      try {
-        fs.unlinkSync(spawnLock);
-      } catch {}
-    }
+    if (ownsLease) withFileLockSync(spawnLock, () => {
+      if (fs.existsSync(spawnLock) && fs.readFileSync(spawnLock, "utf8") === owner) fs.unlinkSync(spawnLock);
+    });
   }
 }
 

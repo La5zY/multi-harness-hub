@@ -11,14 +11,16 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, normalizePath, cleanTitle, escapeHtml } = require("./types");
-const { atomicWriteTextSync, withFileLockSync } = require("./fileStore");
-const { readFileHeadTailUtf8 } = require("./cache");
+const { HOME, normalizePath } = require("./workspacePaths");
+const { cleanTitle } = require("./sessionRecords");
+const { escapeHtml } = require("./htmlEscaping");
+const { atomicWriteTextSync, withFileLockSync, readJsonStore } = require("./fileStore");
+const { readFileHeadTailUtf8 } = require("./fileChangeCache");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
   collectGitDiff,
-} = require("./git");
+} = require("./gitWorkspace");
 const { extractEntrySummary } = require("./fileTreeSync");
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
@@ -1142,25 +1144,47 @@ function appendDocSection({
  * ========================================================================== */
 
 // 从磁盘读取指定项目的多模型目标与子任务（Task DAG）状态文件
-function _readTaskState(projectPath = "", projectName = "", baseHome = HOME) {
+function _readTaskState(projectPath = "", projectName = "", baseHome = HOME, forUpdate = false) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  if (!fs.existsSync(tasksFile)) return { goal: "", updatedAt: 0, tasks: [] };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(tasksFile, "utf8"));
-    return {
-      goal: String(parsed?.goal || ""),
-      updatedAt: Number(parsed?.updatedAt) || 0,
-      tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
-    };
-  } catch {
-    return { goal: "", updatedAt: 0, tasks: [] };
+  return readJsonStore(tasksFile, { goal: "", updatedAt: 0, tasks: [] }, {
+    forUpdate,
+    validate: state => state && Array.isArray(state.tasks) && state.tasks.every(task =>
+      task && typeof task.id === "string" && (!("dependsOn" in task) || Array.isArray(task.dependsOn))),
+  });
+}
+
+// 用拓扑排序检验整批节点。先加入所有 ID，因此同一批中允许先引用后声明。
+function validateTaskGraph(tasks) {
+  const remaining = new Map();
+  const followers = new Map();
+  for (const task of tasks) {
+    if (remaining.has(task.id)) throw new Error(`Duplicate task ID: ${task.id}`);
+    remaining.set(task.id, (task.dependsOn || []).length);
+    followers.set(task.id, []);
   }
+  const ready = [];
+  for (const task of tasks) {
+    if (!remaining.get(task.id)) ready.push(task.id);
+    for (const dependency of task.dependsOn || []) {
+      if (!followers.has(dependency)) throw new Error(`Unknown dependency ${dependency} for task ${task.id}`);
+      followers.get(dependency).push(task.id);
+    }
+  }
+  for (let i = 0; i < ready.length; i++) {
+    for (const id of followers.get(ready[i])) {
+      const count = remaining.get(id) - 1;
+      remaining.set(id, count);
+      if (count === 0) ready.push(id);
+    }
+  }
+  if (ready.length !== tasks.length) throw new Error("Task dependencies contain a cycle");
 }
 
 // 将项目的总目标与子任务 DAG 列表跨进程原子持久化写回 `tasks.json`
 function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
   const { dir, tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(dir, { recursive: true });
+  validateTaskGraph(state.tasks);
   const next = {
     goal: String(state.goal || ""),
     updatedAt: Date.now(),
@@ -1204,9 +1228,14 @@ function proposeGoalTaskDag({
 } = {}) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
     const incoming = (Array.isArray(tasks) ? tasks : []).map((t, i) => _normalizeTask(t, i));
-    const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming];
+    if (replaceExisting && prev.tasks.some(t => t.dispatch)) throw new Error("Resolve pending task dispatch before replacing the board");
+    const incomingIds = new Set(incoming.map(t => t.id));
+    if (incomingIds.size !== incoming.length) throw new Error("Duplicate task IDs in proposal");
+    const existingIds = new Set(prev.tasks.map(t => t.id));
+    // 相同显式 ID 的提案可安全重试，已完成的任务不能退回到起始状态。
+    const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming.filter(t => !existingIds.has(t.id))];
     return _writeTaskState(
       projectPath,
       projectName,
@@ -1229,11 +1258,12 @@ function upsertProjectTask({
 } = {}) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
     const list = [...prev.tasks];
     const idx = task.id ? list.findIndex((x) => x.id === task.id) : -1;
     let saved;
     if (idx >= 0) {
+      if (list[idx].dispatch) return { ok: false, error: "Resolve pending task dispatch before editing this task" };
       saved = _normalizeTask({ ...list[idx], ...task, id: list[idx].id }, idx);
       list[idx] = saved;
     } else {
@@ -1250,6 +1280,52 @@ function upsertProjectTask({
   });
 }
 
+// 在磁盘锁中预留一次外部派单，跨窗口共享；不把锁持有到模型响应结束。
+function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseHome = HOME }) {
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const board = _readTaskState(projectPath, projectName, baseHome, true);
+    validateTaskGraph(board.tasks);
+    const task = board.tasks.find(t => t.id === taskId);
+    if (!task) return { ok: false, error: `Task not found: ${taskId}` };
+    if (task.dispatch || !["proposed", "approved"].includes(task.status)) {
+      return { ok: false, error: `Task "${task.title}" is already active, completed, or awaiting dispatch confirmation.` };
+    }
+    const finished = new Set(board.tasks.filter(t => t.status === "done").map(t => t.id));
+    const blocked = (task.dependsOn || []).filter(id => !finished.has(id));
+    if (blocked.length) return { ok: false, error: `Complete the prerequisites first: ${blocked.join(", ")}` };
+    const token = require("node:crypto").randomUUID();
+    task.dispatch = { token, phase: "pending", pid: process.pid, at: Date.now(), previousStatus: task.status };
+    task.status = "in_progress";
+    _writeTaskState(projectPath, projectName, board, baseHome);
+    return { ok: true, goal: board.goal, task, token };
+  });
+}
+
+// 原生回执只更新自己的预留，迟到回执不能覆盖另一个窗口或模型已经推进的状态。
+function finishProjectTaskDispatch({ projectPath, projectName = "", taskId, token, outcome, baseHome = HOME }) {
+  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  return withFileLockSync(tasksFile, () => {
+    const board = _readTaskState(projectPath, projectName, baseHome, true);
+    const task = board.tasks.find(t => t.id === taskId);
+    if (!task || task.dispatch?.token !== token) return false;
+    if (outcome === "unknown" && task.status === "in_progress") task.dispatch.phase = "unknown";
+    else {
+      if (outcome === "not_sent" && task.status === "in_progress") task.status = task.dispatch.previousStatus;
+      delete task.dispatch;
+    }
+    _writeTaskState(projectPath, projectName, board, baseHome);
+    return true;
+  });
+}
+
+// 涉及已派发任务的重写需要等回执；仅在不确定或持有进程已退出时允许显式解除。
+function hasLiveDispatch(task) {
+  if (task.dispatch?.phase !== "pending") return false;
+  try { process.kill(task.dispatch.pid, 0); return true; }
+  catch (error) { return error.code !== "ESRCH"; }
+}
+
 // 更新指定子任务的执行状态（如 `in_progress` / `done`）、指派模型或阶段结论摘要
 function updateProjectTaskStatus({
   projectPath = "",
@@ -1257,16 +1333,23 @@ function updateProjectTaskStatus({
   taskId,
   status = "",
   assignee = "",
+  expectedStatus,
   resultSummary,
   artifactId,
   baseHome = HOME,
 } = {}) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
     const list = [...prev.tasks];
     const idx = list.findIndex((t) => t.id === taskId);
     if (idx < 0) return { ok: false, error: `Task not found: ${taskId}` };
+    if (expectedStatus && list[idx].status !== expectedStatus) return { ok: false, error: "Task status changed in another window" };
+    const dispatch = list[idx].dispatch;
+    const active = dispatch && hasLiveDispatch(list[idx]);
+    if (active && ["approved", "proposed"].includes(status)) {
+      return { ok: false, error: "Dispatch is still pending in another window" };
+    }
     list[idx] = _normalizeTask(
       {
         ...list[idx],
@@ -1277,6 +1360,7 @@ function updateProjectTaskStatus({
       },
       idx
     );
+    if (dispatch && (active || !status || status === "in_progress")) list[idx].dispatch = dispatch;
     const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: list }, baseHome);
     return { ok: true, task: list[idx], board };
   });
@@ -1286,8 +1370,10 @@ function updateProjectTaskStatus({
 function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHome = HOME } = {}) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome);
-    const nextTasks = prev.tasks.filter((t) => t.id !== taskId);
+    const prev = _readTaskState(projectPath, projectName, baseHome, true);
+    if (prev.tasks.find(t => t.id === taskId)?.dispatch) return { ok: false, error: "Resolve pending dispatch before removing this task" };
+    const nextTasks = prev.tasks.filter(t => t.id !== taskId).map(t =>
+      t.dependsOn?.includes(taskId) ? { ...t, dependsOn: t.dependsOn.filter(id => id !== taskId) } : t);
     const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: nextTasks }, baseHome);
     return { ok: true, board };
   });
@@ -1318,5 +1404,7 @@ module.exports = {
   proposeGoalTaskDag,
   upsertProjectTask,
   updateProjectTaskStatus,
+  claimProjectTaskDispatch,
+  finishProjectTaskDispatch,
   deleteProjectTask,
 };

@@ -440,7 +440,7 @@
     if (!outline || !turn) return;
     lastJumpDispatchedAt = Date.now();
     const reqId = ++jumpSeq;
-    pendingJump = { reqId, sessionKey: activeSessionKey, index: turn.index };
+    pendingJump = { reqId, sessionKey: activeSessionKey, index: turn.index, turn };
     setJumpHint();
     vscode.postMessage({
       type: "jumpToSessionTurn",
@@ -451,6 +451,8 @@
       projectPath: outline.projectPath || "",
       turnIndex: turn.index,
       turnId: turn.turnId,
+      timestamp: turn.timestamp,
+      messageId: turn.messageId,
       turnNumber: turn.turnNumber,
       totalTurns: outline.totalTurns,
       prompt: turn.prompt || "",
@@ -476,14 +478,25 @@
     return findClosestRecord(ev.clientY, 20);
   }
 
+  // 来源记录被替换或重新排序后，旧手势和异步回执不能套用到相同序号的新提问。
+  function sameTurn(a, b) {
+    return a && b && a.index === b.index && a.turnId === b.turnId &&
+      a.prompt === b.prompt && a.timestamp === b.timestamp && a.messageId === b.messageId;
+  }
+
   // 接收后端发来的最新会话轮次列表并重建微缩点阵（新发送对话使总轮数增加时自动将靶环推进到最新一轮）
   function renderOutline(outline) {
     const previousTurns = currentOutline?.turns;
     const previousTail = previousTurns?.[previousTurns.length - 1]?.index;
+    const previousActive = previousTurns?.find(t => t.index === activeTurnIdx);
     currentOutline = outline || null;
     const allTurns = Array.isArray(outline?.turns) ? outline.turns : [];
     if (!railNav || !outline || !outline.sessionId || allTurns.length === 0) {
       pendingJump = null;
+      scrubPointerDown = null;
+      activeSessionKey = "";
+      activeTurnIdx = -1;
+      activeSessionTotalTurns = 0;
       setJumpHint();
       nodeRecords = [];
       if (railNav) railNav.hidden = true;
@@ -492,14 +505,14 @@
     }
 
     const sKey = `${outline.harness}:${outline.sessionId}`;
-    if (sKey !== activeSessionKey || (pendingJump && !allTurns.some(t => t.index === pendingJump.index))) {
+    if (sKey !== activeSessionKey || (pendingJump && !allTurns.some(t => sameTurn(t, pendingJump.turn)))) {
       pendingJump = null;
       setJumpHint();
     }
     const lastTurn = allTurns[allTurns.length - 1];
     const totalCount = Number(outline.totalTurns) || allTurns.length;
     const followTail = totalCount > activeSessionTotalTurns && !pendingJump && activeTurnIdx === previousTail;
-    if (sKey !== activeSessionKey || followTail || !allTurns.some(t => t.index === activeTurnIdx)) {
+    if (sKey !== activeSessionKey || followTail || !allTurns.some(t => sameTurn(t, previousActive))) {
       activeTurnIdx = lastTurn.index;
     }
     activeSessionKey = sKey;
@@ -606,7 +619,7 @@
       // 指针捕获会把松手目标改为导航容器。先记录实际按下的节点，避免动画位移改变单击目标。
       scrubPointerDown = {
         pointerId: ev.pointerId, startY: ev.clientY, sessionKey: activeSessionKey,
-        turnIndex: resolveTappedRecord(ev)?.turn.index,
+        turn: resolveTappedRecord(ev)?.turn,
       };
       isScrubbing = false;
       try {
@@ -643,7 +656,7 @@
       isScrubbing = false;
       if (!currentOutline || press.sessionKey !== activeSessionKey || ev.button !== 0) return;
       if (!wasScrubbing) {
-        const tapped = nodeRecords.find(rec => rec.turn.index === press.turnIndex);
+        const tapped = nodeRecords.find(rec => sameTurn(rec.turn, press.turn));
         if (tapped && ev.clientX <= RAIL_INTERACT_MAX_X) dispatchJump(currentOutline, tapped.turn);
         return;
       }

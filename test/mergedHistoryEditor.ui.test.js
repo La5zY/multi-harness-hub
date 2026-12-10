@@ -49,6 +49,12 @@ async function runInExtensionHost() {
   });
   try {
     await hub.activate();
+    const registered = new Set(await vscode.commands.getCommands(true));
+    const missing = hub.packageJSON.contributes.commands.filter(entry => !registered.has(entry.command));
+    if (missing.length) throw Error("Missing public commands after activation: " + missing.map(entry => entry.command).join(", "));
+    for (const key of Object.keys(hub.packageJSON.contributes.configuration.properties)) {
+      if (vscode.workspace.getConfiguration().inspect(key) === undefined) throw Error("Missing registered setting: " + key);
+    }
     await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
     for (let i = 0; i < 280 && !fs.existsSync(done); i++) await delay(250);
   } finally {

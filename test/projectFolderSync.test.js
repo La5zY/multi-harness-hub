@@ -11,7 +11,7 @@ const {
   syncProjectFoldersOnDisk, resolveProjectMemoryPaths,
 } = require("../src/core/projectMemory");
 const { readDirectoryIdentity, applyPathRemaps, renameFileSystemEntry } = require("../src/core/fileTreeSync");
-const { resolveCanonicalProjectRoot } = require("../src/core/git");
+const { resolveCanonicalProjectRoot } = require("../src/core/gitWorkspace");
 
 // 为每个用例创建独立的用户目录与磁盘项目树。
 function setup(t) {
@@ -97,19 +97,19 @@ test("expanded directory beyond the old watcher cap continues receiving disk eve
   const { folder } = setup(t);
   const Module = require("node:module");
   const previous = Module._load;
-  let SessionsViewProvider;
+  let AgentSessionsSidebarProvider;
   try {
     // 仅替代测试宿主不提供的 VS Code 模块。
     Module._load = function (name, ...args) {
       if (name === "vscode") return {};
       return previous.call(this, name, ...args);
     };
-    ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+    ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
   } finally { Module._load = previous; }
   const dirs = Array.from({ length: 28 }, (_, i) => folder("unrelated-" + i));
   let notify;
   const event = new Promise(resolve => { notify = resolve; });
-  const tree = Object.create(SessionsViewProvider.prototype);
+  const tree = Object.create(AgentSessionsSidebarProvider.prototype);
   tree._clientExpandedDirs = new Set(dirs);
   tree._watchedDiskRoots = new Map();
   tree._diskCoalescer = { trigger: notify };

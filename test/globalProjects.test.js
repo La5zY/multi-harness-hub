@@ -6,7 +6,7 @@ const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { ProviderRegistry } = require("../src/providers/registry");
+const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 const { CodexProvider } = require("../src/providers/codexProvider");
 const { assignSessionToProject, isStandaloneProjectContext, readProjectTopology, hideProjectInTopology } = require("../src/core/projectMemory");
 
@@ -22,15 +22,15 @@ function fixture(t) {
 // 加载真实侧栏控制器，用模拟的原生选目录对话框接入临时项目注册表。
 function sidebar(registry, vscode, messages) {
   const load = Module._load;
-  let SessionsViewProvider;
+  let AgentSessionsSidebarProvider;
   try {
     // 为宿主依赖提供当前用例的选择器。
     Module._load = function (id, ...args) {
       return id === "vscode" ? vscode : load.call(this, id, ...args);
     };
-    ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+    ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
   } finally { Module._load = load; }
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   view._registry = registry;
   // 将磁盘更新后的真实注册表状态传给视图。
   view.onExternalFsMutated = () => messages.push({ type: "state", ...registry.loadAll() });

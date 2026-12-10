@@ -12,19 +12,13 @@ const { antigravityReplyText } = require("./antigravityPublicHistory");
 const { isClaudeServiceRecord } = require("./claudePublicHistory");
 const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
 const path = require("node:path");
-const {
-  HOME,
-  normalizePath,
-  unwrapQuotedPath,
-  isNoiseFilePath,
-  parseTimestampMs,
-  cleanTitle,
-  projectNameFromPath,
-  summarizeTokenTelemetry,
-} = require("./types");
-const { StatCache, statToken, readFileTailUtf8, readFileHeadTailUtf8 } = require("./cache");
+const { HOME, normalizePath, unwrapQuotedPath, projectNameFromPath } = require("./workspacePaths");
+const { isNoiseFilePath } = require("./sessionFiles");
+const { parseTimestampMs, cleanTitle } = require("./sessionRecords");
+const { summarizeTokenTelemetry } = require("./tokenTelemetry");
+const { StatCache, statToken, readFileTailUtf8, readFileHeadTailUtf8 } = require("./fileChangeCache");
 const { querySqliteRows } = require("./sqlite");
-const { getRepoGitSnapshot, getProjectGitRadar, resolveProjectBucketDir } = require("./git");
+const { getRepoGitSnapshot, getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
 

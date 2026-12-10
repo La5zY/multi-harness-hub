@@ -4,9 +4,9 @@
 "use strict";
 
 const vscode = require("vscode");
-const { buildWelcomeHtml } = require("../ui/welcomeTemplate");
+const { buildNexusDashboardHtml } = require("../ui/nexusDashboardTemplate");
 const { NewsBriefingService, fetchArticleExcerpt } = require("../core/newsFeed");
-const { enrichHubDataWithGit } = require("../core/git");
+const { enrichHubDataWithGit } = require("../core/gitWorkspace");
 const {
   buildCrossHarnessBoard,
   buildVisualDashboardSnapshot,
@@ -17,16 +17,15 @@ const {
   listStudioArtifacts,
   getProjectTaskBoard,
   updateProjectTaskStatus,
+  claimProjectTaskDispatch,
+  finishProjectTaskDispatch,
 } = require("../core/studioArtifacts");
 const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
 const { readHubConfig, resolveActiveProjectWorkspaceFolder } = require("./workspaceBridge");
-const {
-  DEEP_READ_SESSION_TITLE,
-  createPersistentSessionCoordinator,
-  projectNameFromPath,
-} = require("../core/types");
+const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
+const { projectNameFromPath } = require("../core/workspacePaths");
 
-class WelcomePanelController {
+class NexusDashboardController {
   // 初始化中央工作台控制器：连接情报源服务、精读会话协调器与多模型实时看板状态
   constructor(
     extensionUri,
@@ -130,7 +129,7 @@ class WelcomePanelController {
       }
     );
     panel.iconPath = vscode.Uri.joinPath(this._extensionUri, "media", "hub-icon.svg");
-    panel.webview.html = buildWelcomeHtml(panel.webview, this._extensionUri);
+    panel.webview.html = buildNexusDashboardHtml(panel.webview, this._extensionUri);
 
     panel.onDidDispose(() => {
       this._panel = null;
@@ -150,7 +149,11 @@ class WelcomePanelController {
       }
     });
 
-    panel.webview.onDidReceiveMessage((msg) => this._handleMessage(msg));
+    panel.webview.onDidReceiveMessage((msg) =>
+      this._handleMessage(msg).catch((error) => {
+        vscode.window.showErrorMessage(`Harness Hub: ${error.message || error}`);
+      })
+    );
 
     this._panel = panel;
     this._startTimers();
@@ -252,7 +255,7 @@ class WelcomePanelController {
         }));
       const taskBoard = getProjectTaskBoard({ projectPath: effectiveProj, projectName: projName });
       const studioArtifacts = listStudioArtifacts({ projectPath: effectiveProj, projectName: projName });
-      const activeRoom = readActiveRoomConfig();
+      const activeRoom = effectiveProj ? readActiveRoomConfig(undefined, effectiveProj) : null;
       const studioDeliverables = studioArtifacts.slice(0, 4).map((a) => ({
         id: a.id,
         kind: a.kind,
@@ -383,11 +386,10 @@ class WelcomePanelController {
         const order = ["proposed", "approved", "in_progress", "review_gate", "done"];
         const curIdx = order.indexOf(String(msg.currentStatus || "proposed"));
         const nextStatus = order[(curIdx + 1) % order.length];
-        updateProjectTaskStatus({
-          projectPath: projPath,
-          taskId: msg.taskId,
-          status: nextStatus,
+        const result = updateProjectTaskStatus({
+          projectPath: projPath, taskId: msg.taskId, expectedStatus: msg.currentStatus, status: nextStatus,
         });
+        if (!result.ok) vscode.window.showWarningMessage(result.error);
         this.pushNexusState(true);
         break;
       }
@@ -396,49 +398,50 @@ class WelcomePanelController {
         const projPath = msg.projectPath || resolveActiveProjectWorkspaceFolder(vscode) || "";
         if (!projPath) break;
         const projName = projectNameFromPath(projPath) || "Workspace";
-        const curBoard = getProjectTaskBoard({ projectPath: projPath, projectName: projName });
-        const task = (curBoard.tasks || []).find((t) => t.id === msg.taskId);
-        if (!task) break;
-        const snap = this._registry.loadAll(cfg);
-        const mem = syncProjectSharedMemory({
-          projectPath: projPath,
-          projectName: projName,
-          projectSessions: (snap.sessions || []).filter(
-            (s) => s.belongsToRealProject !== false && s.projectPath === projPath
-          ),
-        });
-        const prompt = [
-          `Execute Task DAG Node \`${task.id}\` for project **${projName}**:`,
-          curBoard.goal ? `- **Overall Project Goal**: ${curBoard.goal}` : "",
-          `- **Assigned Subtask**: ${task.title}`,
-          task.description ? `- **Details**: ${task.description}` : "",
-          `- **Shared Project Memory**: \`${mem.memoryFile}\` (also accessible via MCP \`hub_read_project_memory\` and \`hub_task_update_status\`)`,
-          "",
-          "When completed, update task status via `hub_task_update_status` (or summarize deliverables clearly).",
-        ]
-          .filter(Boolean)
-          .join("\n");
-        if (vp) {
-          vp.clearPendingStandaloneLaunch?.(task.assignee);
-          vp.setActiveHarness(task.assignee);
-        }
-        const dispatchRes = await this._registry.sendPrompt(task.assignee, vscode, this._bridge, {
-          prompt,
-          title: `DAG: ${task.title}`,
-          mode: cfg.launchMode,
-          projectPath: projPath,
-        });
-        if (!dispatchRes || dispatchRes.ok === false) {
-          vscode.window.showWarningMessage(
-            dispatchRes?.error || `Failed to dispatch task "${task.title}" to ${task.assignee}`
-          );
+        const scope = { projectPath: projPath, projectName: projName, taskId: msg.taskId };
+        const claim = claimProjectTaskDispatch(scope);
+        if (!claim.ok) {
+          vscode.window.showWarningMessage(claim.error);
           break;
         }
-        updateProjectTaskStatus({
-          projectPath: projPath,
-          taskId: task.id,
-          status: "in_progress",
-        });
+        const task = claim.task;
+        let outcome = "not_sent";
+        try {
+          const snap = this._registry.loadAll(cfg);
+          const mem = syncProjectSharedMemory({
+            projectPath: projPath,
+            projectName: projName,
+            projectSessions: (snap.sessions || []).filter(
+              (s) => s.belongsToRealProject !== false && s.projectPath === projPath
+            ),
+          });
+          const prompt = [
+            `Execute Task DAG Node \`${task.id}\` for project **${projName}**:`,
+            claim.goal ? `- **Overall Project Goal**: ${claim.goal}` : "",
+            `- **Assigned Subtask**: ${task.title}`,
+            task.description ? `- **Details**: ${task.description}` : "",
+            `- **Shared Project Memory**: \`${mem.memoryFile}\` (also accessible via MCP \`hub_read_project_memory\` and \`hub_task_update_status\`)`,
+            "",
+            "When completed, update task status via `hub_task_update_status` (or summarize deliverables clearly).",
+          ]
+            .filter(Boolean)
+            .join("\n");
+          if (vp) {
+            vp.clearPendingStandaloneLaunch?.(task.assignee);
+            vp.setActiveHarness(task.assignee);
+          }
+          outcome = "unknown";
+          const response = await this._registry.sendPrompt(task.assignee, vscode, this._bridge, {
+            prompt, title: `DAG: ${task.title}`, mode: cfg.launchMode, projectPath: projPath,
+          });
+          if (response?.ok === true) outcome = "sent";
+          else if (response?.dispatched === false) outcome = "not_sent";
+          if (outcome !== "sent") vscode.window.showWarningMessage(response?.error || "Check the native conversation before retrying this task.");
+        } catch (error) {
+          vscode.window.showWarningMessage(String(error.message || error));
+        } finally {
+          finishProjectTaskDispatch({ ...scope, token: claim.token, outcome });
+        }
         if (this._onSessionsChanged) this._onSessionsChanged();
         this.pushNexusState(true);
         break;
@@ -699,4 +702,4 @@ class WelcomePanelController {
   }
 }
 
-module.exports = { WelcomePanelController };
+module.exports = { NexusDashboardController };

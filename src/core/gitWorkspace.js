@@ -9,9 +9,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
-const { HOME, normalizePath } = require("./types");
+const { HOME, normalizePath } = require("./workspacePaths");
 const { withFileLockSync, atomicWriteTextSync, readJsonStore } = require("./fileStore");
-const { statToken } = require("./cache");
+const { statToken } = require("./fileChangeCache");
 const {
   applyPathRemaps,
   extractEntrySummary,
@@ -415,7 +415,7 @@ function getRepoGitSnapshot(repoRoot, { force = false } = {}) {
   try {
     statusRaw = execFileSync(
       gitBin,
-      ["-C", normRoot, "status", "--porcelain=v1", "-z", "--branch", "--untracked-files=normal"],
+      ["--no-optional-locks", "-C", normRoot, "status", "--porcelain=v1", "-z", "--branch", "--untracked-files=normal"],
       { encoding: "utf8", timeout: 1500, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }
     );
   } catch {
@@ -637,11 +637,6 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
     .map((p) => (path.isAbsolute(p) ? normalizePath(p) : normalizePath(path.resolve(scopeDir, p))))
     .filter(Boolean);
 
-  const snap = getRepoGitSnapshot(effectiveRoot, { force: true });
-  if (!snap) {
-    return { ok: false, error: "Unable to read Git repository status" };
-  }
-
   // 只允许采集位于当前 Git 仓库内部的文件；若传入的是升级为独立子项目的单仓子目录且未指定具体文件，自动将 Diff 限定在该子目录内
   const relTargets = [];
   for (const fp of cleanFiles) {
@@ -661,19 +656,23 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   }
 
   const pathArgs = relTargets.length > 0 ? ["--", ...relTargets] : [];
+  // Git 自己解析文字路径范围与忽略规则，包含新目录里的单个文件。全库徽标另用紧凑状态缓存。
+  const status = await _execGitAsync(effectiveRoot, ["--no-optional-locks", "--literal-pathspecs",
+    "status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all", ...pathArgs]);
+  if (!status) return { ok: false, error: "Unable to read Git repository status" };
+  const snap = parsePorcelainStatusZ(status, effectiveRoot);
+  const changed = [...snap.files.values()];
+  const diffArgs = ["--no-color", "--unified=3", ...pathArgs];
   const [unstaged, staged] = await Promise.all([
-    _execGitAsync(effectiveRoot, ["diff", "--no-color", "--unified=3", ...pathArgs]),
-    _execGitAsync(effectiveRoot, ["diff", "--cached", "--no-color", "--unified=3", ...pathArgs]),
+    changed.some(f => f.unstaged) ? _execGitAsync(effectiveRoot, ["--literal-pathspecs", "diff", ...diffArgs]) : "",
+    changed.some(f => f.staged) ? _execGitAsync(effectiveRoot, ["--literal-pathspecs", "diff", "--cached", ...diffArgs]) : "",
   ]);
 
-  // 为新建未追踪文件（??）附加内容片段，避免 AI 漏审新写代码
-  // Include compact previews of untracked newly created files so AI reviews them too
-  const targetSet = relTargets.length > 0 ? new Set(relTargets) : null;
   const untrackedSnippets = [];
   const changedSummaries = [];
 
-  // 递归收集未追踪文件或目录内的非忽略普通文件（通过 `git ls-files --others --exclude-standard` 严格遵守 `.gitignore`，并用 `lstatSync` 阻断软链越界）
-  const appendUntrackedPreview = async (absEntry, relEntry) => {
+  // Git 已列出范围内的非忽略文件；目录形式的嵌套仓库保持独立。
+  const appendUntrackedPreview = (absEntry, relEntry) => {
     if (untrackedSnippets.length >= 4) return;
     const baseLower = path.basename(relEntry).toLowerCase();
     if (
@@ -709,28 +708,14 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
       }
       return;
     }
-    if (lst.isDirectory()) {
-      const listed = await _execGitAsync(effectiveRoot, [
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        relEntry,
-      ]);
-      for (const subRel of listed.split("\0")) {
-        if (!subRel || untrackedSnippets.length >= 4) break;
-        await appendUntrackedPreview(path.join(effectiveRoot, subRel), subRel.replace(/\\/g, "/"));
-      }
-    }
+
   };
 
   for (const [absPath, info] of snap.files.entries()) {
     const posixRel = info.relPath.replace(/\\/g, "/");
-    if (targetSet && !targetSet.has(posixRel)) continue;
     changedSummaries.push(`${info.code} ${posixRel}`);
     if (info.code === "U" && untrackedSnippets.length < 4) {
-      await appendUntrackedPreview(absPath, posixRel);
+      appendUntrackedPreview(absPath, posixRel);
     }
   }
 
@@ -738,13 +723,16 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   if (staged.trim()) sections.push(`### Staged Changes (git diff --cached)\n\`\`\`diff\n${staged.trim()}\n\`\`\``);
   if (unstaged.trim()) sections.push(`### Unstaged Working Tree Changes (git diff)\n\`\`\`diff\n${unstaged.trim()}\n\`\`\``);
   if (untrackedSnippets.length > 0) sections.push(untrackedSnippets.join("\n\n"));
+  if (!sections.length && changedSummaries.length) {
+    sections.push("### Changed paths without a text preview\n" + changedSummaries.slice(0, 25).join("\n"));
+  }
 
   // 若目标文件当前无未提交改动，自动退回采集触及该目标的最近一次 Commit Diff（方便事后复盘审查）
   // Fall back to the most recent commit touching these files when working tree is clean
   let fallbackLatestCommit = false;
   if (sections.length === 0 && changedSummaries.length === 0) {
     const lastCommitDiff = await _execGitAsync(effectiveRoot, [
-      "log",
+      "--literal-pathspecs", "log",
       "-n",
       "1",
       "--no-color",

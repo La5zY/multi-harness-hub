@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { removePathWithTrash } = require("./types");
+const { removePathWithTrash } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync } = require("./fileStore");
 
 const active = new Set();

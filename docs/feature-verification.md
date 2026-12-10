@@ -1,0 +1,192 @@
+# Multi-Harness Hub 功能与交叉验证
+
+本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。日期为 2026-12-10（上海）。
+
+**如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
+
+## Codex 真实会话与长历史验收
+
+在 macOS 的现有 Codex 会话中，Hub 生成了 37 个轮次。逐条从原生 SQLite 复核，37 个轮次 ID、37 个消息 ID 和 37 条正文摘要全部对应。只读辅助功能探测返回 `ax_focus_unavailable`，因此本次没有在用户的原生窗口执行滚动。Chromium 用例实际点击圆点并滚动不等高正文，验证了目标可见、输入框草稿及选区保留。两项结果应分别判断。
+
+在 Apple M5、Node 24.14.1 上，将 10,000 行合成日志分成 2,500 个轮次，独立运行 7 次。首次解析的中位数为 9.79 毫秒，读取 1,072,014 字节；未变刷新为 0.05 毫秒，读取 0 字节；追加一轮后为 0.39 毫秒，读取 559 字节，目录准确增至 2,501 轮。首次解析时应用缓存为空，操作系统页缓存未清空。
+
+Claude 和 Antigravity 的原生命令仅返回派发回执。切换线程、返回首页或窗口失焦时，回归确认最多发出当时正在执行的一条命令。5,001 轮的超限请求返回定位上限，未发出任何步进。
+
+## 复核入口
+
+| 代号 | 可执行用例与证据 |
+| --- | --- |
+| 总 | `node test/hub.test.js`。主用例区分纯断言、文件/SQLite/Git 集成、真实 stdio、HTTP/SSE，以及源码字符串契约；不要把总用例数视为端到端场景数。 |
+| 契 | `node --test test/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
+| 导 | `test/sessionFocus.test.js`、`test/codexActivity.test.js`、`test/windowSessionStores.test.js`。检查点击、并发活动、项目与原生焦点、重载、读标记。 |
+| 项 | `test/globalProjects.test.js`、`test/projectNesting.test.js`、`test/projectFolderSync.test.js`、`test/auditData.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
+| 并 | `test/sessionGroups.test.js`、`test/sessionGroupController.test.js`、`test/mergedSessionHistory.test.js`、`test/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
+| 轮 | `test/turnRailHost.test.js`、`test/codexRailJump.test.js`、`test/codexAccessibilityNavigation.test.js`、`node test/turnRailInteraction.ui.test.js`。覆盖路由、原生接口适配、真实浏览器点击与拖动。 |
+| 接 | `test/handoffRouting.test.js`、`test/handoffFlow.test.js`、`test/codexHandoff.test.js`、`test/sideChatTransport.test.js`。包含真实窗口间本地传输及模拟原生提交。 |
+| 屏 | `node test/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/workbenchAppearance.ui.test.js --capture-explorer`、`test/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
+| 物 | `test/studioOwnership.test.js` 与契。检查同一制品并发编辑、按项目写入、文档/幻灯片/画布读回、HTML/Markdown 文件。 |
+
+## 命令面板的 24 项公开操作
+
+以下 ID 前缀均为 `harnessHub.`。契逐项验证每个 ID 都有注册；表中另列操作本身的测试层级。
+
+| 命令 | 操作与主要交叉关系 | 已验证到哪一层 |
+| --- | --- | --- |
+| `omniSearch` | 综合搜索会话、项目、文件及命令；会话结果复用侧栏原生导航 | 导，模拟通过，同一分组的搜索、Nexus、侧栏打开同一线程 |
+| `openTurnDirectory` | 按侧聊真实线程列出提问，在 QuickPick 确认时重新检查焦点 | 总、轮，模拟通过；原生跨平台差异见下文 |
+| `openWelcome` | 打开/聚焦 Nexus 指挥台与简报 | 契，入口通过；总检查面板状态构建 |
+| `orchestrateAgents` | 打开同一 Nexus 面板并切至多模型任务看板 | 契，入口通过；任务数据与派单分别验收 |
+| `quickSwitch` | 选定模型后按安装能力及 launchMode 打开宿主 | 总，路由与 CLI 构造通过；真实桌面客户端未遍历 |
+| `setupWorkbench` | 环境检查、维护与孤儿记录操作入口 | 契，入口通过；清理的数据层见项 |
+| `switchAntigravity` | 直接切到 Antigravity | 总，模拟提供方路由通过 |
+| `switchCodex` | 直接切到 Codex | 导，当前窗口 URI 路由与拒绝回执通过 |
+| `switchClaude` | 直接切到 Claude Code | 总，模拟提供方路由通过 |
+| `mergeSessionHistories` | 指定保留入口和原生来源，合并 Hub 视图 | 并，分组持久化实测，选择器模拟通过 |
+| `viewMergedHistory` | 显式打开只读历史，支持分页、刷新和嵌入图预览 | 并、屏，分页、图片授权和阅读器路由通过 |
+| `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件 | 并，实测持久化 |
+| `refreshSessions` | 重新采集原生项目与会话；保留手动选择 | 总、导，模拟通过 |
+| `reviewGitDiff` | 收集当前仓库差异，交给当前模型做代码审查 | 总，Git 差异实测；提供方提交用模拟回执 |
+| `sendSelectionToAi` | 以所选代码及文件上下文向当前模型提问 | 总，选择反馈路由模拟通过；生成回复未实测 |
+| `collaborateOnResource` | 对文件或项目执行协作、继续、交接、分支或分析 | 接、项，交接存储与路由通过；各图形宿主最后一步未逐项实测 |
+| `openProjectMemory` | 汇总项目规则、术语、会话、任务和制品并打开 Markdown | 契、项，真实持久化与读回；默认编辑器打开为入口检查 |
+| `newIsolatedWorktree` | 为宿主任务创建独立分支、工作树和共享依赖链接 | 总，真实临时 Git 仓库通过 |
+| `syncMcpAndRules` | 在三家配置之间合并 MCP/RULES 并注册 Hub | 总，临时 JSON/TOML 与规则文件实测 |
+| `cleanOrphanedRecords` | 预览并复核孤儿项目/会话；保留仍有归属的工作树 | 项，实测文件、删除失败及恢复 |
+| `askSideQuestion` | 临时旁路问答；显式宿主失败不自动切换模型 | 契验证递归拒绝，总验证路由；命令面板入口使用模拟宿主，另以实际 Codex 独立旁路请求确认收到非空答复 |
+| `attachFilesToSideChat` | 导入一个/多个文件或目录并按宿主能力传递 | 总，原生命令、混合附件计数、降级都用模拟宿主验证 |
+| `enableLiquidGlass` | 部署透明主题、CSS 与原生面板装饰，涉及系统权限 | 总、屏，配置与最终绘制分开验证；本轮未改系统权限 |
+| `reloadWorkbench` | 调用 VS Code 的重载窗口命令 | 契，入口通过；未中断正在工作的 IDE |
+
+兼容命令 `harnessHub.mergeCodexSessions` 仍接收旧调用，走同一个合并控制器。VS Code 自行产生 `harnessHub.sessionsView.focus`。菜单中的 Agent Sessions 刷新、文件附件、资源协作和编辑区选择反馈均引用上述命令；快捷键共 7 条，命令/绑定一致性由契检查。
+
+## 界面操作：点击之后谁负责
+
+三组入口分别有 48、19、4 类接收消息（同名操作在不同面板各自计数，以契的集合比较为准）。表中分号分隔一组可独立触发的动作，信息展示与宿主写入分别验证。
+
+| 界面 | 消息或操作 | 实际检查 |
+| --- | --- | --- |
+| Agent Sessions 启动/导航 | `ready`；`openWelcome`；`openOmniSearch`；`openSetup`；`syncMcp` | 契验证各自消息；屏检查初次树渲染；维护、搜索、同步按上表单测 |
+| 模型与会话 | `switchHarness`；`newSession`；`openSession`；`openInTerminal` | 导检查切换、快速点击和三端分流；总检查三端 CLI 参数；真实终端内运行未遍历 |
+| 左树项目导航 | `selectProjectRow`；`openProjectFolder`；`dropOpenProject`；`openTerminalAt` | 项、屏检查全局项目及文件夹；模拟打开窗口与终端 |
+| 目录展开与查找 | `listFiles`；`collapseDir`；`revealInFinder` | 总实测目录排序、Git 状态；契验证 Finder 请求，未逐平台操作文件管理器 |
+| 目录内容修改 | `renameProjectFolder`；`renameFsEntry`；`createFsEntry`；`deleteFsEntry` | 项、总检查真实磁盘和映射，删除失败保持原件 |
+| 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 总、项实测复制/移动、上传与解除关联、文件冲突 |
+| 项目归属 | `addLocalFolderProject`；`promoteToProject`；`moveProjectIntoFolder`；`moveSessionToProject` | 项、屏，实测嵌套、移动后重开、重建登记、独立会话和原生归属 |
+| 会话管理 | `renameSession`；`togglePinSession`；`archiveSession`；`deleteSession`；`markAllRead` | 导、项、总，临时原生记录/已读状态。失败后重试不移除恢复中的写入 |
+| 项目管理 | `renameProject`；`deleteProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
+| 原生/分组 | `mergeSessionHistories`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
+| 资源 | `openFile`；`openInExternalBrowser`；`openFileDiff`；`openFileHistory`；`openWorktree`；`reviewGitDiff` | 总验证文件类型、临时 Git 差异与工作树；默认浏览器/外部编辑器启动为入口检查 |
+| 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
+| Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
+| Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
+| Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上预留、依赖、回执不明、恢复实测；下表列互斥 |
+| Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
+| 轮次栏 | `ready`；`setRailUiState`；`attachDroppedFiles`；`jumpToSessionTurn` | 轮、屏：侧聊首页、窄侧栏、点击/悬停/拖动、附件投递不触发轮次跳转，迟到/跨会话回执不会移动选中环 |
+
+**其他可见功能**　Agent Sessions 支持项目和会话折叠、运行呼吸灯、用户手动高亮、未读与置顶、Git 变更提示及文件摘要。Nexus 显示项目切换、并行活动、待处理事项、恢复卡片、Git 雷达、按模型拆分的用量、简报、共享制品与房间入口。总、导、项验证快照及过滤；屏验证部分 DOM 状态。单机统计不等于厂商账单，所有卡片也未在每个主题和分辨率逐像素验证。
+
+## 工作台设置、四个侧栏视图与编辑器
+
+以下设置统一以 `harnessHub.` 为前缀。默认值来自扩展清单，具体启用还受宿主安装状态、系统能力和当前位置影响。
+
+| 配置名 | 默认 | 功能及证据 |
+| --- | --- | --- |
+| `showWelcomeOnStartup` | true | 启动时显示 Nexus；注册与控制流核对，未在每个平台轮流重启 |
+| `customFeeds` | [] | 增补情报源；总验证固定输入的 RSS/Atom 解析及筛选 |
+| `launchMode` | auto | auto / extension / terminal / desktop；总验证能力判断与 CLI 构造 |
+| `enabledHarnesses` | 三个宿主 | 设置可见宿主；总验证原生聚合；切换不改变原生数据 |
+| `hideAutomatedReviews` | true | 过滤自动审查线程；总以临时 Codex 记录验证 |
+| `maxSessionsPerHarness` | 50 | 限制每一宿主加载的近期会话数；总验证采集，范围 5–200 |
+| `worktreeSharedPaths` | node_modules、.venv、venv、.env、.env.local | 工作树按配置共享未跟踪路径；总用真实仓库验证链接 |
+| `autoPromptReload` | true | 同版本重建、跨进程同步时提示选择重载；总验证构建标记与重载信号 |
+| `autoReaderMode` | true | Markdown、HTML、PDF、代码按类型选择阅读器；总测试分类与预览服务，PDF 最终依赖本机预览器 |
+| `takeOverPrimarySidebar` | true | 控制平台主侧栏快捷键和会话视图；契核对 when 与宿主命令，屏测 Explorer 布局 |
+| `autoMountStandaloneWorkspace` | true | 独立会话在目标窗口准备好后恢复；导验证原窗口与挂载顺序 |
+| `autoFollowSystemTheme` | true | 根据系统外观使用透明亮/暗主题；总验证主题与配置，未经历完整日出日落周期 |
+| `sideChatTurnRail` | true | 三端原生侧聊才挂载对应轮次栏；总、轮验证首页隐藏和设置门槛，用户当前会话不变 |
+
+四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideTurnRail.antigravity`、`.codex`、`.claude`。侧聊视图还依赖该宿主已安装、Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。
+
+## MCP 的 40 个工具
+
+契的用例执行 `tools/call`，并比较已调用名称集合与实际注册表。下面给出各工具的主断言；总另外在真实子进程中跑 stdio 握手与部分调用。无有效外部模型账户、原生会话或跨机网络的项目单列验证边界。
+
+| 工具 | 可观察结果 |
+| --- | --- |
+| `hub_list_projects` | 实测隔离账户列表包含合成 Claude 项目；项另验三端归属 |
+| `hub_ask_peer_agent` | 实测临时评审中的递归被拒；模型实际响应依赖用户的 CLI 和登录 |
+| `hub_handoff_to_codex` | 实测临时评审内禁止持久交接；接另验当前窗口、指定历史、派发去重与不确定回执 |
+| `hub_list_sessions` | 实测自定义账户按项目、Claude 筛选后仅返回合成会话；总、项另验三端原生记录与筛选 |
+| `hub_read_peer_session` | 实测读取合成 Claude 会话 ID；不存在的会话返回错误。并、导、总验证公共历史/活动组件 |
+| `hub_resolve_mention` | 实测新建文档的 mention URI 能还原原制品 ID |
+| `hub_read_project_memory` | 实测读回本项目的共享 Markdown、术语及置顶段 |
+| `hub_write_project_memory` | 实测真实写入并读回置顶笔记；项另验跨进程交接记录 |
+| `hub_read_git_diff` | 实测临时 Git 仓库写入文件后返回变更 |
+| `hub_manage_files` | 实测创建文件并核对内容，总、项另验列目录、更名、复制、移动、回收、提升独立项目、会话归属 |
+| `hub_task_list` | 实测返回本项目的目标、任务、状态与依赖 |
+| `hub_task_propose_dag` | 实测前向引用、原子整批持久化、相同显式任务 ID 重试、重复 ID 拒绝 |
+| `hub_task_upsert` | 实测新增依赖任务，环/不存在的依赖被拒，原文件保持一致 |
+| `hub_task_update_status` | 实测标记完成与读回，迟到的派单回执不能覆盖完成状态 |
+| `hub_task_delete` | 实测删除节点后其他任务的相应依赖边一起删除 |
+| `hub_studio_list` | 实测同一项目创建三种制品，再次列表计数为 3 |
+| `hub_studio_delete` | 实测删除目标文档后列表减少、按 ID 再读返回错误 |
+| `hub_deck_create` | 实测创建带演示页的幻灯片，返回制品 ID |
+| `hub_deck_get` | 实测读取排序后的页及修订标题 |
+| `hub_deck_add_slide` | 实测新增第二页，后续排序可找到新 ID |
+| `hub_deck_update_slide` | 实测按页 ID 修改，读取时标题为新值 |
+| `hub_deck_reorder_slides` | 实测调序后顺序为第二页、第一页 |
+| `hub_deck_delete_slide` | 实测删除指定页；保留下来的页可导出 |
+| `hub_deck_export_html` | 实测将 HTML 写入工作目录并核对修订标题 |
+| `hub_canvas_create` | 实测包含初始节点的画布可持久化 |
+| `hub_canvas_get` | 实测读回新增与删除后的实际节点列表 |
+| `hub_canvas_upsert_node` | 实测加入节点；总另验节点和边一次提交 |
+| `hub_canvas_delete_node` | 实测删除指定节点，保留第二节点 |
+| `hub_canvas_render_prototype` | 实测原型的 HTML 可读回 |
+| `hub_doc_create` | 实测结构化初始文档；总另验相对输出路径生成 Markdown |
+| `hub_doc_get` | 实测读取修改后的章节顺序与标题 |
+| `hub_doc_patch_section` | 实测按章节 ID 修改，其他章节未覆盖 |
+| `hub_doc_append_section` | 实测追加新章后仍能找到原章 |
+| `hub_room_status` | 实测真实回环 daemon、当前项目房间与状态；总另验状态回复隐藏房间凭据 |
+| `hub_room_create_or_join` | 实测回环服务器创建及绑定；总另验第二个本机客户端加入/SSE，不代表双物理设备联网 |
+| `hub_room_list_peers` | 实测经所绑定项目的房间 API 返回伙伴列表 |
+| `hub_room_share_artifact` | 实测将当前项目文档发布到隔离房间；物另验跨项目制品拒绝 |
+| `hub_room_post_event` | 实测向隔离房间写事件，成功响应 |
+| `hub_room_assign_task` | 实测在房间中分配任务；本机 DAG 派发是单独入口 |
+| `hub_room_expose_port` | 实测创建回环端口预览地址；总另验 GET、静态资源、只读限制 |
+
+## 原生信号、安装及维护入口
+
+| 操作 | 输入、输出与测试结论 |
+| --- | --- |
+| Antigravity 会话和项目发现 | 总以临时状态库、原生转录格式、多个数据目录测试识别及去重；归档/改名/删除见项 |
+| Codex 会话和项目发现 | 总、导、并：临时 SQLite、索引、日志和 rollout。只显示可见会话并保留同一窗口内多条活动信号；空首页不能选择旧线程 |
+| Claude Code 会话和项目发现 | 总、导、并：临时工作区状态和 JSONL，过滤服务记录及重复使用量；展示独立会话归属与可公开历史 |
+| 三端发送、终端与桌面回退 | 总、接验证模拟 provider、CLI 参数、回执和会话采用。是否实际运行外部二进制、系统权限以及厂商登录分别依赖安装机器 |
+| 三端上下文与共享记忆 | 总、项、契使用临时 HOME 验证规则、交接、术语及制品关系；同名项目必须以目录身份隔离 |
+| Codex 原生轮次定位 | 轮验直达可见消息、虚拟长历史、手动滚动、取消、确认/仅派送的区别；真实用户账号的每次滚动位置无法用模拟断言替代 |
+| Claude、Antigravity 原生轮次定位 | 总以命令适配器检查正确调用和取消；第三方命令的成功返回不提供每次滚动的最终像素 |
+| 从源码本机部署 | `install.sh`、`install.ps1`、`Install-Workbench.command`、npm deploy/doctor。总验证只读模式、预检逻辑与部署脚本契约。开发者这次未在三套干净系统执行全部安装、权限变更和卸载 |
+| 主题/安装更新与卸载 | 总检查外观文件、主题注册、更新信号及卸载钩子；屏验证 Explorer 共存与绘制。系统级权限弹窗、每个 VS Code 派生发行版属于环境验收 |
+| 离线 VSIX / 官方发布 | npm build 离线打包；正式工作流用 vsce 检查版本标签、测试、打包和上传产物，发布 Marketplace 与 Open VSX。公开可下载性须另查对应商店。发布标签与本次本地测试是独立证据 |
+
+## 交叉场景与边界
+
+| 同时发生的事 | 应保持的结果 | 证据 |
+| --- | --- | --- |
+| 点击空闲线程，两个其他线程继续输出 | 只有点击行高亮，每个运行线程各自显示指示灯；没有活跃子会话的项目不会借灯 | 导，独立状态断言通过 |
+| 点击 A、B、C 后 A 最晚回执 | 打开 C，旧回执不能复位焦点或点亮 B | 导，重叠请求模拟通过 |
+| 首页或另一个宿主活动，同时打开轮次栏 | 首页为空；当前右栏线程核验使用对应宿主，不随左树筛选变化 | 导、轮 |
+| 拖动附件经过侧栏，再点击放大中的轮次圆点 | 拖附件不跳轮次；按下后动画变化不改目标，旧回执不移动圆环 | 轮、屏及总的附件状态用例 |
+| 项目跨工作区显示，同时独立会话按标签筛选 | 项目内容始终可见，独立对话保持各自过滤，空文件夹可恢复 | 项、屏 |
+| 项目嵌套、目录移动，同时重开窗口 | 子层级和原生会话归属保留；重开后按真实目录身份恢复 | 项 |
+| 删除确认后成员变化，或文件刚被写回 | 停止过时的删除请求，只清成功项，不误删刚恢复的数据 | 项 |
+| 分组合并、归档其中一条、点击继续 | 只读阅读器显式打开；可用目标继续原生会话；解散不清空历史 | 并、导、屏 |
+| 同一制品并发编辑，另一个项目提供相同或外部 ID | 锁内更新，按项目限定写操作；明确的全局查询保留跨项目查找能力 | 物 |
+| 同一项目追加交接、置顶笔记、刷新共享记忆 | 变更在项目文件锁内合并，损坏原件保留 | 项、契及进程生命周期测试 |
+| DAG 批次追加、重试、删除先决任务 | 不形成重复 ID、悬空边及环；非法更新保留原文件 | 契 |
+| 两窗口同时派发同一节点 | 先检查依赖，再在盘上预留；新窗口不能重复认领 | 契 |
+| 外部派单回执迟到、失败或缺失 | 明确未发可重试；不明投递保留可检查状态；核对后人工重置，旧 token 不会更新重试任务 | 契 |
+| 不同项目同时开协作房间 | 依据面板的项目路径读取房间绑定，切项目不会沿用默认房间；回环客户端与端口代理共享同一独立 daemon | 契、总；不包含真实跨设备网络 |
+| 宿主更新、窗口重载和后台精读 | 接、导检查会话采用顺序、当前窗口及延迟回执；VS Code 自己的 Memento 快照并发边界见代码关系文档 |
+
+**剩余实际环境验证**　真实厂商账号生成文本、三种原生客户端在所有 OS 版本上的前台控制、局域网跨设备连通、系统级权限提示、全新 Windows/macOS 安装卸载和商店审核，均不能由本轮隔离回归直接证明。可复核发布渠道的上一次标签流水线，并用专用测试账号及干净系统做额外验收。涉及原生窗口的 UI 回归与可重复运行的项目/文件数据测试分列记录。

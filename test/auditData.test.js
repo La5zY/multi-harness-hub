@@ -7,8 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const { DatabaseSync } = require("node:sqlite");
-const { removePathWithTrash } = require("../src/core/types");
-const { ProviderRegistry } = require("../src/providers/registry");
+const { removePathWithTrash } = require("../src/core/workspacePaths");
+const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 const { CodexProvider } = require("../src/providers/codexProvider");
 
 const vscode = {
@@ -19,13 +19,13 @@ const vscode = {
   window: { setStatusBarMessage() {}, withProgress: (_, run) => run() },
 };
 const originalLoad = Module._load;
-let SessionsViewProvider;
+let AgentSessionsSidebarProvider;
 try {
   // 为待测模块注入测试版宿主接口。
   Module._load = function (id, ...args) {
     return id === "vscode" ? vscode : originalLoad.call(this, id, ...args);
   };
-  ({ SessionsViewProvider } = require("../src/services/sessionsViewProvider"));
+  ({ AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar"));
 } finally {
   Module._load = originalLoad;
 }
@@ -64,7 +64,7 @@ test("orphan cleanup previews, rechecks confirmed IDs and preserves other hosts"
   for (const id of ["returned", "approved", "unselected"]) insert.run("local", id);
   insert.run("remote", "approved");
   assert.equal(provider.listOrphanedCatalogEntries().length, 3);
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   // 提供假模型注册表及空的加载结果。
   view._registry = { get: () => provider, invalidateAll() {}, loadAll: () => ({}) };
   // 模拟用户取消选择。
@@ -110,7 +110,7 @@ test("selection feedback resumes only a session belonging to the editor project"
   vscode.workspace.getWorkspaceFolder = () => ({ uri: { fsPath: dir } });
   // 模拟用户输入审查提示。
   vscode.window.showInputBox = async () => "rename x";
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   view._activeHarness = "codex";
   view._currentOpenSessionKey = "codex:active";
   // 在测试视图中忽略待启动会话清理。
@@ -136,7 +136,7 @@ test("selection feedback resumes only a session belonging to the editor project"
 
 test("partial project deletion clears only successful session references", async () => {
   const sessions = ["kept", "removed"].map((id) => ({ id, harness: "codex" }));
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   const cleared = [];
   // 模拟用户确认删除操作。
   vscode.window.showWarningMessage = async (_, __, action) => action;
@@ -280,7 +280,7 @@ test("a failed session deletion offers Retry and reports completion only after s
   };
   // 记录状态栏反馈以核对成功消息的时序。
   vscode.window.setStatusBarMessage = (message) => messages.push(message);
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   // 隔离测试不触发项目快照刷新。
   view._registry = { invalidateAll() {} };
   // 测试界面不安排后台刷新。
@@ -350,7 +350,7 @@ test("project removal confirms native chat count and stops on equal-count member
     backingProjects: [], sessions: [{ harness: "codex", id: "target" }, { harness: "claude", id: "source" }] };
   registry.loadAll = () => ({ projects: [project], sessions: project.sessions });
   registry.deleteSession = () => assert.fail("Unconfirmed chat deleted");
-  const view = Object.create(SessionsViewProvider.prototype);
+  const view = Object.create(AgentSessionsSidebarProvider.prototype);
   view._registry = registry;
   let result;
   view._runMutation = async mutate => { result = await mutate(); };
@@ -472,7 +472,7 @@ test("independent processes retain each project handoff and the most recent twen
 
 test("worktree discovery can read Git metadata without overwriting a damaged placement map", t => {
   const home = fixture(t);
-  const git = require("../src/core/git");
+  const git = require("../src/core/gitWorkspace");
   const run = require("node:child_process").execFileSync;
   const main = path.join(home, "main");
   const linked = path.join(home, "linked");

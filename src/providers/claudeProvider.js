@@ -13,25 +13,27 @@ const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
   normalizePath,
-  parseTimestampMs,
-  cleanTitle,
-  computeStepTokensPerSec,
   isExistingFile,
   isOpenableFolder,
   isStandaloneScratchDir,
   ensureStandaloneWorkspaceDir,
   isTooBroadDir,
-  isNoiseFilePath,
-  createProject,
-  createSession,
-  toIdAllowSet,
   removePathWithTrash,
   isSafeSessionId,
   isStrictSubpath,
-} = require("../core/types");
+} = require("../core/workspacePaths");
+const {
+  parseTimestampMs,
+  cleanTitle,
+  createProject,
+  createSession,
+  toIdAllowSet,
+} = require("../core/sessionRecords");
+const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
+const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
-const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/cache");
-const { findBinary, shellQuote } = require("../core/process");
+const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/fileChangeCache");
+const { findBinary, execFileAsync, peerReviewFailure, terminateOwnedChild, shellQuote } = require("../core/cliProcesses");
 const { querySqliteRows } = require("../core/sqlite");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 
@@ -44,7 +46,7 @@ const INTERNAL_HELPER_PREFIXES = [
 
 class ClaudeProvider extends BaseProvider {
   // 初始化 Claude Code 提供器，绑定 `~/.claude/projects` 会话目录、存活进程目录与本地置顶/归档注释表
-  constructor() {
+  constructor({ baseHome = HOME } = {}) {
     super({
       id: "claude",
       name: "Claude Code",
@@ -54,9 +56,9 @@ class ClaudeProvider extends BaseProvider {
       models: [{ id: "claude-fable-5-2", label: "Claude Fable 5.2" }],
       desktopAppPaths: ["/Applications/Claude.app"],
     });
-    this._projectsRoot = path.join(HOME, ".claude", "projects");
-    this._liveSessionsDir = path.join(HOME, ".claude", "sessions");
-    this._annotationsPath = path.join(HOME, ".multi-harness-hub", "claude-annotations.json");
+    this._projectsRoot = path.join(baseHome, ".claude", "projects");
+    this._liveSessionsDir = path.join(baseHome, ".claude", "sessions");
+    this._annotationsPath = path.join(baseHome, ".multi-harness-hub", "claude-annotations.json");
     this._vscodeGlobalStateDbPath = "";
     this._vscodeWorkspaceStateDbPath = "";
   }
@@ -80,20 +82,21 @@ class ClaudeProvider extends BaseProvider {
   // 自动推断本机 VS Code `User/globalStorage/state.vscdb` 数据库文件路径
   _resolveVscodeGlobalStateDbPath() {
     if (this._vscodeGlobalStateDbPath) return this._vscodeGlobalStateDbPath;
+    const baseHome = path.dirname(path.dirname(this._projectsRoot));
     const candidates = [];
     if (process.platform === "darwin") {
       candidates.push(
-        path.join(HOME, "Library", "Application Support", "Code", "User", "globalStorage", "state.vscdb"),
-        path.join(HOME, "Library", "Application Support", "Code - Insiders", "User", "globalStorage", "state.vscdb")
+        path.join(baseHome, "Library", "Application Support", "Code", "User", "globalStorage", "state.vscdb"),
+        path.join(baseHome, "Library", "Application Support", "Code - Insiders", "User", "globalStorage", "state.vscdb")
       );
     } else if (process.platform === "win32") {
-      const appData = process.env.APPDATA || path.join(HOME, "AppData", "Roaming");
+      const appData = (baseHome === HOME && process.env.APPDATA) || path.join(baseHome, "AppData", "Roaming");
       candidates.push(
         path.join(appData, "Code", "User", "globalStorage", "state.vscdb"),
         path.join(appData, "Code - Insiders", "User", "globalStorage", "state.vscdb")
       );
     } else {
-      const xdg = process.env.XDG_CONFIG_HOME || path.join(HOME, ".config");
+      const xdg = (baseHome === HOME && process.env.XDG_CONFIG_HOME) || path.join(baseHome, ".config");
       candidates.push(
         path.join(xdg, "Code", "User", "globalStorage", "state.vscdb"),
         path.join(xdg, "Code - Insiders", "User", "globalStorage", "state.vscdb")
@@ -676,6 +679,9 @@ class ClaudeProvider extends BaseProvider {
         windowsHide: true,
       });
       this._activeChildren.add(child);
+      child.once("close", () => this._activeChildren.delete(child));
+      child.stderr.resume();
+      child.stdout.setEncoding("utf8");
 
       let stdout = "";
       let settled = false;
@@ -684,20 +690,18 @@ class ClaudeProvider extends BaseProvider {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this._activeChildren.delete(child);
         resolve(val);
       };
 
       const timer = setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {}
+        terminateOwnedChild(child);
         finish({ ok: false, timedOut: true });
       }, 150000);
 
       child.stdout.on("data", (chunk) => {
-        stdout += chunk.toString("utf8");
+        stdout += chunk;
       });
+      child.stdin.on("error", () => { terminateOwnedChild(child); finish({ ok: false }); });
       child.on("error", () => finish({ ok: false }));
       child.on("close", (code) => {
         const trimmed = stdout.trim();
@@ -1143,91 +1147,21 @@ class ClaudeProvider extends BaseProvider {
 
     const fullPrompt = this._buildEphemeralSidePrompt(cleanPrompt, contextText);
 
-    return new Promise((resolve) => {
-      // 剥离父进程可能携带的嵌套会话环境变量，同时标记 MHH_EPHEMERAL_SIDE=1 阻止子模型再次递归调用 hub_ask_peer_agent
-      // Strip parent Claude session markers while setting MHH_EPHEMERAL_SIDE=1 to block mutual recursion
-      const cleanEnv = { ...process.env, MHH_EPHEMERAL_SIDE: "1" };
-      delete cleanEnv.CLAUDECODE;
-      delete cleanEnv.CLAUDE_CODE_ENTRYPOINT;
-      const child = spawn(
-        cli,
-        ["-p", "--no-session-persistence", "--tools", "Read,Grep,Glob", fullPrompt],
-        {
-          cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
-          stdio: ["ignore", "pipe", "pipe"],
-          env: cleanEnv,
-        }
-      );
-      this._activeChildren.add(child);
-      if (child.stdout && typeof child.stdout.setEncoding === "function") {
-        child.stdout.setEncoding("utf8");
-      }
-      if (child.stderr && typeof child.stderr.setEncoding === "function") {
-        child.stderr.setEncoding("utf8");
-      }
-      let out = "";
-      let err = "";
-      let settled = false;
-      let killTimer = null;
-
-      // 单次收口结束 `claude -p` 旁路问答 Promise；若超时后仍在等待 SIGKILL 强杀，保留 killTimer 与进程追踪直至真正退出
-      const finish = (payload, fromClose = false) => {
-        if (fromClose) {
-          if (killTimer) {
-            clearTimeout(killTimer);
-            killTimer = null;
-          }
-          this._activeChildren.delete(child);
-        }
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(payload);
-      };
-
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {}
-        killTimer = setTimeout(() => {
-          killTimer = null;
-          try {
-            child.kill("SIGKILL");
-          } catch {}
-          this._activeChildren.delete(child);
-        }, 1200);
-        if (typeof killTimer.unref === "function") killTimer.unref();
-        finish({ ok: false, error: "Claude ephemeral /side timed out after 75s" }, false);
-      }, 75000);
-
-      child.stdout.on("data", (d) => {
-        out += typeof d === "string" ? d : d.toString("utf8");
-      });
-      child.stderr.on("data", (d) => {
-        err += typeof d === "string" ? d : d.toString("utf8");
-      });
-      child.on("error", (e) => {
-        finish({ ok: false, error: e?.message || String(e) }, true);
-      });
-      child.on("close", (code) => {
-        const answer = out.trim();
-        const isAuthOrCliFailure =
-          code !== 0 ||
-          /^(?:not logged in\b|error:|authentication failed)/i.test(answer) ||
-          /please run \/login/i.test(answer);
-        if (!isAuthOrCliFailure && answer) {
-          finish({ ok: true, answer }, true);
-        } else {
-          finish(
-            {
-              ok: false,
-              error: (answer || err || `Claude ephemeral /side failed (exit ${code ?? "unknown"})`).trim(),
-            },
-            true
-          );
-        }
-      });
+    const env = { ...process.env, MHH_EPHEMERAL_SIDE: "1" };
+    delete env.CLAUDECODE;
+    delete env.CLAUDE_CODE_ENTRYPOINT;
+    const result = await execFileAsync(cli, ["-p", "--output-format", "json", "--no-session-persistence", "--tools", "Read,Grep,Glob"], 75000, {
+      env, input: fullPrompt, cwd: cwd && fs.existsSync(cwd) ? cwd : undefined, children: this._activeChildren,
     });
+    if (!result.ok) return peerReviewFailure("Claude", result, 75);
+    try {
+      const final = JSON.parse(result.stdout);
+      if (final.type === "result" && !final.is_error && final.subtype === "success" &&
+          typeof final.result === "string" && final.result.trim()) {
+        return { ok: true, answer: final.result.trim() };
+      }
+    } catch { /* CLI 进度输出不能当作最终答复。 */ }
+    return peerReviewFailure("Claude", result, 75);
   }
 }
 
