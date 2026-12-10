@@ -4160,11 +4160,11 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
     "webview.js must route Project & Session row hover actions through compact `⋯` anchored menu"
   );
   assert.ok(
-    webviewCss.includes("padding-right: 38px;") &&
+    (webviewCss.includes("padding-right: 38px;") || webviewCss.includes("padding-right: 43px;")) &&
       webviewCss.includes("padding-right: 20px;") &&
       !webviewCss.includes("padding-right: 102px;") &&
       !webviewCss.includes("padding-right: 118px;"),
-    "webview.css must shrink hover right clearance from 102px/118px down to 38px/20px"
+    "webview.css must shrink hover right clearance from 102px/118px down to compact 38px-43px/20px"
   );
 
   const sessActStart = webviewJs.indexOf('actions.className = "session-actions"');
@@ -7215,6 +7215,19 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
         wvCss.includes(".project-header.is-collab-project .proj-h-ic.antigravity"),
       "Active session and collaborative Project icons must render self-luminous neon glow filters for high-contrast legibility"
     );
+    assert.equal(
+      wvCss.includes(".project-header:hover:not(.editing) .proj-harnesses") ||
+        wvCss.includes(".session-item:hover .status-dot") ||
+        wvCss.includes(".project-header:focus-within .proj-actions") ||
+        wvCss.includes(".session-item:focus-within .session-actions"),
+      false,
+      "Hovering or clicking a Project or Session row must never hide model icons (.proj-harnesses) or status dots (.status-dot) or stick hover actions via :focus-within"
+    );
+    assert.ok(
+      wvCss.includes(".session-item.active .mini-act") &&
+        wvCss.includes(".project-header.is-collab-project .mini-act"),
+      "Hover action buttons (+ / ...) on active prism rows must render high-contrast white glyphs"
+    );
     assert.equal(wvCss.includes("hub-ultra-sheen"), false, "Sheen sweep must stay disabled to prevent milky haze");
     assert.equal(
       wvCss.includes("repeating-conic-gradient"),
@@ -7252,6 +7265,140 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
   } finally {
     Module._load = origLoad;
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v2.0.11 Regression: Antigravity multi-app_data_dir (antigravity-cli) session deletion & anti-resurrection tombstone", async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-agy-cli-del-"));
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    const agyRoot = path.join(tmpHome, ".gemini", "antigravity");
+    const cliRoot = path.join(tmpHome, ".gemini", "antigravity-cli");
+    fs.mkdirSync(path.join(agyRoot, "conversations"), { recursive: true });
+    fs.mkdirSync(path.join(agyRoot, "brain"), { recursive: true });
+    fs.mkdirSync(path.join(agyRoot, "annotations"), { recursive: true });
+    fs.mkdirSync(path.join(cliRoot, "conversations"), { recursive: true });
+    fs.mkdirSync(path.join(cliRoot, "brain"), { recursive: true });
+    fs.mkdirSync(path.join(cliRoot, "presence"), { recursive: true });
+
+    const targetId = "298b5c85-3529-476b-a978-721dd81acb7a";
+    const initSummaryDb = (dbPath) => {
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT,
+          preview TEXT,
+          last_modified_time TEXT,
+          workspace_uris TEXT,
+          project_id TEXT,
+          app_data_dir TEXT,
+          parent_conversation_id TEXT,
+          nesting_depth INTEGER DEFAULT 0,
+          killed INTEGER DEFAULT 0,
+          step_count INTEGER DEFAULT 0,
+          status TEXT,
+          not_fully_idle INTEGER DEFAULT 0
+        );
+        CREATE TABLE conversation_parents (
+          conversation_id TEXT,
+          parent_id TEXT
+        );
+        CREATE TABLE conversations_fts (
+          conversation_id TEXT,
+          content TEXT
+        );
+      `);
+      db.prepare(
+        `INSERT INTO conversation_summaries
+         (conversation_id, title, preview, last_modified_time, workspace_uris, project_id, app_data_dir, nesting_depth, killed, step_count, status, not_fully_idle)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 57, 'IDLE', 0)`
+      ).run(
+        targetId,
+        "",
+        "",
+        "2026-12-08T09:00:00Z",
+        "[]",
+        "default-cli-project",
+        "antigravity-cli"
+      );
+      db.prepare("INSERT INTO conversations_fts (conversation_id, content) VALUES (?, ?)").run(
+        targetId,
+        "cli ghost session"
+      );
+      db.close();
+    };
+
+    const mainDbPath = path.join(agyRoot, "conversation_summaries.db");
+    const cliDbPath = path.join(cliRoot, "conversation_summaries.db");
+    initSummaryDb(mainDbPath);
+    initSummaryDb(cliDbPath);
+
+    const cliConvDb = path.join(cliRoot, "conversations", `${targetId}.db`);
+    const cliPresenceLock = path.join(cliRoot, "presence", `${targetId}.lock`);
+    fs.writeFileSync(cliConvDb, "sqlite-payload", "utf8");
+    fs.writeFileSync(`${cliConvDb}-wal`, "wal-bytes", "utf8");
+    fs.writeFileSync(cliPresenceLock, "", "utf8");
+
+    const prov = new AntigravityProvider();
+    prov._rootDir = agyRoot;
+    prov._dbPath = mainDbPath;
+    prov._annotationsDir = path.join(agyRoot, "annotations");
+    prov._brainDir = path.join(agyRoot, "brain");
+    prov._conversationsDir = path.join(agyRoot, "conversations");
+    prov._cliBrainDir = path.join(cliRoot, "brain");
+    prov._projectsDir = path.join(tmpHome, ".gemini", "config", "projects");
+    prov.resolveCliBinary = () => "";
+
+    // Simulate ConversationService/DeleteConversation removing ONLY from main `antigravity` summary DB
+    prov._callConversationService = async (_vscodeApi, method, payload) => {
+      assert.equal(method, "DeleteConversation");
+      assert.equal(payload.conversationId, targetId);
+      const db = new DatabaseSync(mainDbPath);
+      db.prepare("DELETE FROM conversation_summaries WHERE conversation_id = ?").run(targetId);
+      db.close();
+      return { ok: true };
+    };
+
+    assert.equal(prov.hasSessionOnDisk(targetId), true);
+    assert.equal(prov.readStorage({ limit: 20 }).sessions.some((s) => s.id === targetId), true);
+
+    const delRes = await prov.deleteSession(null, { sessionId: targetId });
+    assert.equal(delRes.ok, true);
+
+    // Secondary `antigravity-cli` DB, conversation `.db` payload, WAL, and stale presence lock must all be purged
+    assert.equal(fs.existsSync(cliConvDb), false, "antigravity-cli/conversations/<id>.db must be deleted");
+    assert.equal(fs.existsSync(`${cliConvDb}-wal`), false, "antigravity-cli/conversations/<id>.db-wal must be deleted");
+    assert.equal(fs.existsSync(cliPresenceLock), false, "antigravity-cli/presence/<id>.lock must be deleted");
+
+    const checkDb = new DatabaseSync(cliDbPath);
+    const leftCliRows = checkDb
+      .prepare("SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?")
+      .all(targetId);
+    checkDb.close();
+    assert.equal(leftCliRows.length, 0, "antigravity-cli/conversation_summaries.db row must be purged");
+    assert.equal(prov.hasSessionOnDisk(targetId), false);
+
+    // Even if a running Language Server flushes a stale in-memory row back into main summary DB, tombstone blocks resurrection
+    const reinsertDb = new DatabaseSync(mainDbPath);
+    reinsertDb
+      .prepare(
+        `INSERT INTO conversation_summaries
+         (conversation_id, title, preview, last_modified_time, workspace_uris, project_id, app_data_dir, nesting_depth, killed, step_count, status, not_fully_idle)
+         VALUES (?, '', '', '2026-12-08T09:05:00Z', '[]', 'default-cli-project', 'antigravity-cli', 0, 0, 57, 'IDLE', 0)`
+      )
+      .run(targetId);
+    reinsertDb.close();
+    prov.invalidateCache();
+
+    assert.equal(prov.hasSessionOnDisk(targetId), false, "Tombstoned session must report hasSessionOnDisk = false");
+    assert.equal(
+      prov.readStorage({ limit: 20 }).sessions.some((s) => s.id === targetId),
+      false,
+      "Tombstoned session must never resurrect in readStorage()"
+    );
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
 

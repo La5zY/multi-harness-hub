@@ -371,6 +371,11 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
   z-index: 1;
 }
 .project-header:hover { background: var(--hub-hover); }
+.project-header.is-collab-project:hover,
+body.vscode-light .project-header.is-collab-project:hover,
+body.vscode-high-contrast-light .project-header.is-collab-project:hover {
+  background: transparent;
+}
 .project-header:focus-visible {
   box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, rgba(96, 165, 250, 0.65));
 }
@@ -657,30 +662,22 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
 }
 .proj-badge svg { width: 12.5px; height: 12.5px; display: block; }
 
-/* 全局 All 视图下展示该项目内有哪些模型参与过 */
+/* 全局 All 视图下展示该项目内有哪些模型参与过（悬停与点击时始终保持可见发光，绝不隐藏消失） */
 .proj-harnesses {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
   opacity: 0.92;
-  transition: opacity 90ms ease;
+  transition: opacity 90ms ease, transform 90ms ease;
 }
-.project-header:hover:not(.editing) .proj-harnesses,
-.project-header:focus-within:not(.editing) .proj-harnesses,
-.project-header.menu-active:not(.editing) .proj-harnesses,
-.project-header:hover:not(.editing) .proj-count,
-.project-header:focus-within:not(.editing) .proj-count,
-.project-header.menu-active:not(.editing) .proj-count,
-.project-header:hover:not(.editing) .proj-wt-pill,
-.project-header:focus-within:not(.editing) .proj-wt-pill,
-.project-header.menu-active:not(.editing) .proj-wt-pill,
-.project-header:hover:not(.editing) .proj-dirty-dot,
-.project-header:focus-within:not(.editing) .proj-dirty-dot,
-.project-header.menu-active:not(.editing) .proj-dirty-dot {
-  opacity: 0;
-  visibility: hidden;
-  animation: none;
+/* 悬停在项目头时仅临时收起最右侧的数字计数胶囊与分支胶囊，把右端 38px 空间让给 `+` / `⋯` 微按钮，保留全部模型图标与活跃呼吸灯 */
+.project-header:is(:hover, :focus-visible, .menu-active):not(.editing) {
+  padding-right: 43px;
+}
+.project-header:is(:hover, :focus-visible, .menu-active):not(.editing) .proj-count,
+.project-header:is(:hover, :focus-visible, .menu-active):not(.editing) .proj-wt-pill {
+  display: none;
 }
 .proj-h-ic {
   width: 11px;
@@ -812,16 +809,12 @@ body.vscode-high-contrast-light .tree-label.git-dirty-D { color: #be5468; }
 body.vscode-light .git-badge.git-R,
 body.vscode-high-contrast-light .git-badge.git-R { color: #4568e6; }
 
-/* 悬停在项目或会话行时，只为行尾小按钮留出紧凑空间（项目行 `+`/`⋯` 38px，会话行 `⋯` 20px），避免大块浮窗遮挡标题 */
-.project-header:hover:not(.editing) .proj-name,
-.project-header:focus-within:not(.editing) .proj-name,
-.project-header.menu-active:not(.editing) .proj-name {
-  padding-right: 38px;
-}
-.session-item:hover:not(.editing) .session-title,
-.session-item:focus-within:not(.editing) .session-title,
-.session-item.menu-active:not(.editing) .session-title {
+/* 悬停在会话行（或打开右键菜单）时，为行尾 18px `⋯` 微按钮留出紧凑空间，同时保留状态呼吸灯向左轻移 23px 不消失；不使用 sticky 的 `:focus-within`，避免点击后移开鼠标仍卡在悬停态 */
+.session-item:is(:hover, :focus-visible, .menu-active):not(.editing):not(:has(.status-dot)) .session-title {
   padding-right: 20px;
+}
+.session-item:is(:hover, :focus-visible, .menu-active):not(.editing) .status-dot {
+  margin-right: 23px;
 }
 
 .proj-actions,
@@ -845,10 +838,10 @@ body.vscode-high-contrast-light .git-badge.git-R { color: #4568e6; }
 .session-actions { right: 0; }
 
 .project-header:hover .proj-actions,
-.project-header:focus-within .proj-actions,
+.project-header:focus-visible .proj-actions,
 .project-header.menu-active .proj-actions,
 .session-item:hover .session-actions,
-.session-item:focus-within .session-actions,
+.session-item:focus-visible .session-actions,
 .session-item.menu-active .session-actions {
   opacity: 1;
   pointer-events: auto;
@@ -889,6 +882,32 @@ body.vscode-high-contrast-light .mini-act.menu-open {
   color: #1b2538;
 }
 .mini-act.collab:hover { color: var(--hub-agy); background: rgba(59, 104, 232, 0.14); }
+/* 流动高亮的选中会话与多模型协同项目右端处于深色喷口与亮棱碎晶交界区，悬停出现的 `+` 与 `⋯` 采用微透暗晶圆片衬底 + 纯白锐利图标，任何像素流经都清晰醒目 */
+.session-item.active .mini-act,
+.project-header.is-collab-project .mini-act,
+body.vscode-light .session-item.active .mini-act,
+body.vscode-high-contrast-light .session-item.active .mini-act,
+body.vscode-light .project-header.is-collab-project .mini-act,
+body.vscode-high-contrast-light .project-header.is-collab-project .mini-act {
+  color: #ffffff;
+  background: rgba(12, 20, 38, 0.46);
+  filter: drop-shadow(0 1px 1.5px rgba(4, 10, 24, 0.85));
+}
+.session-item.active .mini-act:hover,
+.session-item.active .mini-act.menu-open,
+.project-header.is-collab-project .mini-act:hover,
+.project-header.is-collab-project .mini-act.menu-open,
+body.vscode-light .session-item.active .mini-act:hover,
+body.vscode-light .session-item.active .mini-act.menu-open,
+body.vscode-high-contrast-light .session-item.active .mini-act:hover,
+body.vscode-high-contrast-light .session-item.active .mini-act.menu-open,
+body.vscode-light .project-header.is-collab-project .mini-act:hover,
+body.vscode-light .project-header.is-collab-project .mini-act.menu-open,
+body.vscode-high-contrast-light .project-header.is-collab-project .mini-act:hover,
+body.vscode-high-contrast-light .project-header.is-collab-project .mini-act.menu-open {
+  color: #ffffff;
+  background: rgba(12, 20, 38, 0.62);
+}
 
 .project-body {
   display: flex;
@@ -948,7 +967,7 @@ body.vscode-high-contrast-light .project-group.is-active-project > .project-body
   box-shadow: none;
 }
 .session-item.active:hover {
-  background: var(--hub-hover);
+  background: transparent;
 }
 .session-item.active[data-harness="antigravity"] { --sess-tint: 59, 130, 246; }
 .session-item.active[data-harness="codex"] { --sess-tint: 16, 185, 129; }
@@ -1227,7 +1246,7 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
   background: var(--hub-dot-bg);
   box-shadow: var(--hub-dot-glow-strong);
   animation: hub-breathe 2.1s ease-in-out infinite;
-  transition: opacity 90ms ease;
+  transition: opacity 90ms ease, margin-right 90ms ease;
 }
 
 /* 选中高亮会话右端处于深色喷口区，浅色主题下也将右侧呼吸状态灯切换为纯白高亮灯珠，避免深色小圆点陷进深蓝/深绿/深紫喷口 */
@@ -1237,9 +1256,6 @@ body.vscode-high-contrast-light .session-item.active .status-dot {
   box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
 }
 
-.session-item:hover .status-dot,
-.session-item:focus-within .status-dot,
-.session-item.menu-active .status-dot,
 .session-item.editing .status-dot {
   opacity: 0;
   visibility: hidden;

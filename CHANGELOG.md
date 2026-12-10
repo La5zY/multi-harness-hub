@@ -2,6 +2,17 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.11] - 2026-12-10
+
+### Fixed
+- **Persistent Model Icons & Status Indicators on Hover / Click (Zero Disappearing Badges)**:
+  - Removed the hover/focus rules that hid participating Project model badges (`.proj-harnesses`: Antigravity, Codex, Claude Code), Project dirty indicators (`.proj-dirty-dot`), and Session activity dots (`.status-dot`) when hovering or clicking a Project or Session row.
+  - Project rows now yield only the rightmost count pill (`padding-right: 43px`) on hover so `[+]` and `[⋯]` appear cleanly beside the glowing model icons without overlap or vertical reflow; Session activity dots smoothly shift `23px` left of `[⋯]` on hover; removed sticky `:focus-within` action triggers so clicking a row and moving the pointer away immediately restores its clean resting layout.
+  - Illuminated `[+]` and `[⋯]` hover action buttons (`.mini-act`) in crisp pure white (`#ffffff`) on translucent dark micro-wafers over active session and collaborative Project right-hand deep prism nozzles.
+- **Permanent Multi-Root & Tombstone Deletion for Antigravity / CLI Conversations (No Self-Resurrection)**:
+  - Fixed a cross-root re-indexing bug where deleting an Antigravity conversation created under a secondary `app_data_dir` (such as `antigravity-cli`) via `ConversationService/DeleteConversation` only removed the summary row from `~/.gemini/antigravity/conversation_summaries.db`, allowing `~/.gemini/antigravity-cli/conversations/<id>.db` to be re-indexed back into `CONVERSATIONS` seconds later.
+  - `AntigravityProvider.deleteSession` now discovers all participating `~/.gemini/antigravity*` roots (`app_data_dir`), invokes CLI cleanup per secondary `app_data_dir`, purges `conversation_summaries`, `conversations_fts`, `conversation_parents`, `conversations/<id>.{db,pb,json}`, `brain/<id>`, `annotations/<id>.pbtxt`, and stale `presence/<id>.lock` across every root, and records a persistent deletion tombstone (`~/.multi-harness-hub/deleted-antigravity-sessions.json`) so background indexers can never resurrect a deleted conversation.
+
 ## [2.0.10] - 2026-12-10
 
 ### Changed

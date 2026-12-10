@@ -112,4 +112,12 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           : "${OVSX_PAT:?Set the OVSX_PAT repository secret}"
-          ovsx publish --skip-duplicate dist/*.vsix
+          set +e
+          out=$(ovsx publish --skip-duplicate dist/*.vsix 2>&1)
+          rc=$?
+          echo "$out"
+          if [[ $rc -ne 0 && "$out" == *"is already published"* ]]; then
+            echo "Open VSX already received this version (pending activation); treating as success."
+            exit 0
+          fi
+          exit $rc
