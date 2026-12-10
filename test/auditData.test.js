@@ -485,6 +485,10 @@ test("worktree discovery can read Git metadata without overwriting a damaged pla
   const file = git.resolveWorktreePlacementsPath(home);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, "{incomplete");
-  assert.equal(fs.realpathSync(git.resolveMainGitRepoRoot(linked, home)), fs.realpathSync(main));
+  // Windows 上 Git 可以返回长路径，而临时目录来自同一目录的 8.3 短名。
+  const found = fs.statSync(git.resolveMainGitRepoRoot(linked, home), { bigint: true });
+  const expected = fs.statSync(main, { bigint: true });
+  assert.ok(found.isDirectory());
+  assert.deepEqual([found.dev, found.ino], [expected.dev, expected.ino]);
   assert.equal(fs.readFileSync(file, "utf8"), "{incomplete");
 });
