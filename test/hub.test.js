@@ -7204,8 +7204,16 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
         wvJs.includes("coneSpread") &&
         wvJs.includes("sparkTile") &&
         wvJs.includes("smallTile") &&
-        wvJs.includes("crestTile"),
-      "Pixel-prism engine must render solid Right-to-Left bgStops + 2D isotropic rocket-plume billows + multi-size shattered prism shards"
+        wvJs.includes("crestTile") &&
+        wvJs.includes("smoothLift") &&
+        !wvJs.includes("document.hasFocus() ? 84"),
+      "Pixel-prism engine must render 60fps smooth Hermite Right-to-Left rocket-plume billows without 12fps iframe-unfocused throttling"
+    );
+    assert.ok(
+      wvCss.includes("@keyframes hub-active-icon-glow") &&
+        wvCss.includes(".session-item.active .sess-icon.antigravity") &&
+        wvCss.includes(".project-header.is-collab-project .proj-h-ic.antigravity"),
+      "Active session and collaborative Project icons must render self-luminous neon glow filters for high-contrast legibility"
     );
     assert.equal(wvCss.includes("hub-ultra-sheen"), false, "Sheen sweep must stay disabled to prevent milky haze");
     assert.equal(

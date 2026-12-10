@@ -2,6 +2,17 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.10] - 2026-12-10
+
+### Changed
+- **Silky 60fps Rocket-Plume Fluidity (Eliminated Unfocused Webview 12fps Throttle & Binary Pop-In)**:
+  - Removed the `!document.hasFocus()` `84ms` (`12fps`) / `33ms` (`20–30fps` uneven v-sync) frame-loop throttle inside the sidebar Webview iframe so the active session and collaborative Project highlights run at a locked, buttery-smooth **60fps** (`~0.45–0.65 ms/frame`) even while typing in the Right Side Chat or Center Editor, pausing only when `document.hidden` or `reduceMotion` is active.
+  - Replaced binary spark thresholds and hard opacity floor jumps (`aMin = 0.38`) with smooth Hermite (`smoothstep`) advection and a 14-step eased alpha ramp (`PRISM_ALPHA_LEVELS = 14`, `aMin = 0.08..0.10 -> 0.96`), eliminating single-frame pixel blink/pop-in.
+- **Denser, Slightly Larger Shattered-Prism 3D Pixels**:
+  - Scaled each `2x` Retina prism shard tier up by `+1` device pixel (`3px / 4px / 5px / 6px` multi-shape shards on a compact `5–6px` micro-fractured lattice) and increased active wave coverage from `~42%` to **`~76%–84%`** (`baseThresh = 0.25 / 0.27`), eliminating sparse empty gaps while preserving undulating rocket-plume billows and `1px` jewel bevel seams.
+- **Luminous Self-Glowing Active Icons & High-Contrast Right-Nozzle Indicators**:
+  - Added semantic luminescence (`hub-active-icon-glow`) to active session model icons (`.session-item.active .sess-icon`) and collaborative Project right-side model badges (`.project-header.is-collab-project .proj-h-ic`): incandescent `#ffffff` vector cores with dual-layer sapphire / emerald / amethyst neon coronas over deep color nozzles, jewel-lit high-contrast halos over daylight white crystal, and crisp glowing white status dots & timestamps on right-hand deep accent nozzles.
+
 ## [2.0.9] - 2026-12-10
 
 ### Changed

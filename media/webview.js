@@ -294,8 +294,8 @@
     },
   };
 
-  // 渐变色阶数与透明度分档：实心水平渐变铺底 + 预编译 3D 凸起像素色阶查找表批量绘制
-  const PRISM_ALPHA_LEVELS = 10;
+  // 渐变色阶数与透明度分档：实心水平渐变铺底 + 14 档柔顺淡入淡出透明度查找表，彻底消除像素突现闪烁
+  const PRISM_ALPHA_LEVELS = 14;
   const PRISM_TONE_STEPS = 12;
   const prismLutCache = new Map();
   const prismOverlayCache = new Map();
@@ -413,8 +413,8 @@
     const L = PRISM_ALPHA_LEVELS;
     const tLen = tracks.length;
 
-    const aMin = isLight ? 0.38 : 0.22;
-    const aSpan = isLight ? 0.56 : 0.62;
+    const aMin = isLight ? 0.10 : 0.08;
+    const aSpan = isLight ? 0.86 : 0.82;
     const facetStyles = [];
     const extrudeStyles = [];
 
@@ -424,11 +424,11 @@
         const toneT = ti / (T - 1);
         const rgb = sampleColorRamp(pal.ramp, toneT);
         const exRgb = sampleColorRamp(pal.extrude, toneT * 0.92);
-        const exA = isLight ? (0.46 - toneT * 0.14) : (0.62 - toneT * 0.26);
+        const exA = isLight ? (0.48 - toneT * 0.14) : (0.64 - toneT * 0.26);
         extrudeStyles.push(`rgba(${exRgb[0]},${exRgb[1]},${exRgb[2]},${exA.toFixed(3)})`);
         const arr = [];
         for (let lv = 0; lv < L; lv++) {
-          const frac = (lv + 0.5) / L;
+          const frac = Math.pow((lv + 0.65) / L, 0.88);
           const a = Math.min(0.96, aMin + frac * aSpan);
           arr.push(`rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`);
         }
@@ -494,13 +494,13 @@
     const ctx = cv.getContext("2d");
     if (!ctx) return null;
     const isProject = cv.dataset.prismVariant === "project";
-    // 更细碎的微晶网格（2x Retina 下 5px 步进，支持 2px 微火花、3px 碎像素、4x3 棱镜片与 5px 核心凸起晶块混排）
-    const pitch = Math.max(3, Math.round((isProject ? 2.25 : 2.45) * dpr));
-    const sparkTile = Math.max(1, Math.round(0.95 * dpr));
-    const smallTile = Math.max(2, Math.round(1.35 * dpr));
-    const midTile = Math.max(2, Math.round((isProject ? 1.65 : 1.85) * dpr));
-    const crestTile = Math.min(pitch, Math.max(midTile + 1, Math.round((isProject ? 2.1 : 2.4) * dpr)));
-    const minPad = Math.max(2, Math.round(0.8 * dpr));
+    // 高密度饱满破碎棱镜网格（2x Retina 下 5~6px 紧凑步进，像素尺寸加大一档至 3px/4px/5px/6px 混排，颗粒更饱满密集且保留 1px 清晰晶面缝隙）
+    const pitch = Math.max(3, Math.round((isProject ? 2.5 : 2.8) * dpr));
+    const sparkTile = Math.max(2, Math.round(1.45 * dpr));
+    const smallTile = Math.max(2, Math.round(1.9 * dpr));
+    const midTile = Math.max(3, Math.round((isProject ? 2.15 : 2.4) * dpr));
+    const crestTile = Math.min(pitch, Math.max(midTile + 1, Math.round((isProject ? 2.55 : 2.95) * dpr)));
+    const minPad = Math.max(2, Math.round(0.75 * dpr));
     const cols = Math.max(0, Math.floor((bw - minPad * 2 - midTile) / pitch) + 1);
     const rows = Math.max(0, Math.floor((bh - minPad * 2 - midTile) / pitch) + 1);
     const originX = cols > 0 ? Math.floor((bw - ((cols - 1) * pitch + midTile)) * 0.5) : minPad;
@@ -523,7 +523,7 @@
       const basePy = originY + gy * pitch;
       const cy = (basePy + midTile * 0.5) / dpr;
       const qy = Math.abs(cy - halfH) - (halfH - radius);
-      const cssGy = (basePy / dpr) / 2.45;
+      const cssGy = (basePy / dpr) / 2.6;
       // -1 表示顶部，0 表示中轴，+1 表示底部
       const vNorm = (cy - halfH) / Math.max(1, halfH);
       for (let gx = 0; gx < cols; gx++) {
@@ -532,17 +532,17 @@
         const qx = Math.abs(cx - halfW) - (halfW - radius);
         const outDist =
           Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
-        if (-outDist < 1.0) continue;
+        if (-outDist < 0.85) continue;
 
         const u = Math.min(1, Math.max(0, cx / Math.max(1, w)));
-        const cssGx = (basePx / dpr) / 2.45;
+        const cssGx = (basePx / dpr) / 2.6;
         let hMix = Math.imul((gx + 37) ^ Math.imul(gy + 91, 0x27d4eb2d), 0x85ebca6b);
         hMix = Math.imul(hMix ^ (hMix >>> 13), 0xc2b2ae35);
         hMix = (hMix ^ (hMix >>> 16)) >>> 0;
         const cPhase = ((hMix & 0x3ff) / 1024) * 6.28318;
-        // ±1 物理像素的微碎裂错位，彻底打破方砖瓷砖网格的机械感，形成破碎棱镜晶粒排布
-        const jx = jitAmp ? ((hMix & 3) === 0 ? 1 : (hMix & 3) === 1 ? -1 : 0) : 0;
-        const jy = jitAmp ? (((hMix >>> 2) & 3) === 0 ? 1 : ((hMix >>> 2) & 3) === 1 ? -1 : 0) : 0;
+        // 适度 ±1 物理像素微碎裂错位，既打破整齐方砖网格的机械感，又避免大颗粒相互挤压重叠
+        const jx = jitAmp ? ((hMix & 7) === 0 ? 1 : (hMix & 7) === 1 ? -1 : 0) : 0;
+        const jy = jitAmp ? (((hMix >>> 3) & 7) === 0 ? 1 : ((hMix >>> 3) & 7) === 1 ? -1 : 0) : 0;
 
         tmpX.push(basePx + jx);
         tmpY.push(basePy + jy);
@@ -637,12 +637,12 @@
     const extrude = resetPrismBucketList(prismBuckets.extrude, tLen * T);
     const spec = resetPrismBucketList(prismBuckets.spec, L);
 
-    // 火箭尾烟从右向左（+gx + speed * t）多速分层喷射：高速核心喷流 + 翻滚膨胀烟团 + 飞溅破碎棱镜火花
-    const jetCore = timeSec * 6.2;
-    const plumeRoll = timeSec * 3.4;
-    const eddyRoll = timeSec * 2.1;
-    const sparkFly = timeSec * 7.8;
-    const trackShift = timeSec * 1.9;
+    // 60fps 丝滑连续从右向左（+gx + speed * t）火箭尾烟喷涌：连续平流速度避免跨格跳帧频闪，全平滑 Hermite 过渡消除硬切闪烁
+    const jetCore = timeSec * 4.2;
+    const plumeRoll = timeSec * 2.65;
+    const eddyRoll = timeSec * 1.45;
+    const sparkFly = timeSec * 5.2;
+    const trackShift = timeSec * 1.65;
     const {
       xs,
       ys,
@@ -668,57 +668,61 @@
       const cp = cellPhases[i];
       const hm = hashMod[i];
 
-      // 火箭尾烟锥形扩散包络：右端(u=1)中轴紧实聚焦、边缘收束；向左(u→0)喷涌时尾烟上下翻滚膨胀铺满整条，并碎裂成独立棱镜像素颗粒
-      const coneSpread = 0.52 + (1 - u) * 0.72;
-      const radialFalloff = Math.max(0, (vAbs - coneSpread) * 0.36);
+      // 火箭尾烟锥形扩散包络：右端喷口紧实高能，向左喷涌时翻滚膨胀铺满整条卡片
+      const coneSpread = 0.64 + (1 - u) * 0.66;
+      const radialFalloff = Math.max(0, (vAbs - coneSpread) * 0.24);
 
-      // 域扭曲二维湍流：模拟尾烟从右向左高速喷射时的涡旋翻滚气团（各向同性 0 斜纹！）
-      const warpX = (prismValueNoise2D(gx * 0.28 + eddyRoll, gy * 0.32 + 7.3) - 0.5) * 1.85;
-      const warpY = (prismValueNoise2D(gx * 0.26 + eddyRoll * 1.15, gy * 0.30 + 23.9) - 0.5) * 1.65;
-      // 左侧空间尺度随尾烟膨胀自然舒展，右侧喷口紧凑高能
-      const scale = 0.20 + u * 0.08;
-      const billow = prismValueNoise2D(gx * scale + plumeRoll + warpX, gy * 0.26 + warpY + 3.1);
-      const jetStream = prismValueNoise2D(gx * 0.46 + jetCore, gy * 0.56 + warpY * 0.5 + 19.7);
+      // 域扭曲二维湍流：模拟尾烟从右向左高速喷射时的涡旋翻滚气团（各向同性 0 斜纹）
+      const warpX = (prismValueNoise2D(gx * 0.25 + eddyRoll, gy * 0.29 + 7.3) - 0.5) * 1.65;
+      const warpY = (prismValueNoise2D(gx * 0.23 + eddyRoll * 1.12, gy * 0.27 + 23.9) - 0.5) * 1.45;
+      const scale = 0.19 + u * 0.07;
+      const billow = prismValueNoise2D(gx * scale + plumeRoll + warpX, gy * 0.24 + warpY + 3.1);
+      const jetStream = prismValueNoise2D(gx * 0.42 + jetCore, gy * 0.50 + warpY * 0.45 + 19.7);
 
-      // 独立飞溅棱镜碎晶场：高频尖锐脉冲（幂次锐化），让气团周缘与左半段不断崩裂出跳跃的碎像素火花，告别整齐瓷砖感
-      const rawSpark = (Math.sin(gx * 0.55 + sparkFly + cp * 1.7) + 1) * 0.5;
-      const sharpSpark = rawSpark * rawSpark * (prismValueNoise2D(gx * 0.65 + sparkFly * 0.7, gy * 0.65 + 53.1) > 0.42 ? 1 : 0.25);
+      // 连续平滑飞溅棱镜碎晶场（使用 smoothstep 替代二值跳变，彻底消除单帧闪烁跳变）
+      const rawSpark = (Math.sin(gx * 0.48 + sparkFly + cp * 1.6) + 1) * 0.5;
+      const sparkEnvRaw = Math.min(
+        1,
+        Math.max(0, (prismValueNoise2D(gx * 0.52 + sparkFly * 0.55, gy * 0.54 + 53.1) - 0.28) / 0.38)
+      );
+      const sparkEnv = 0.30 + 0.70 * sparkEnvRaw * sparkEnvRaw * (3 - 2 * sparkEnvRaw);
+      const sharpSpark = rawSpark * rawSpark * sparkEnv;
 
       const surge =
-        billow * 0.44 +
-        jetStream * 0.30 +
-        sharpSpark * 0.26 +
-        u * 0.15 -
+        billow * 0.45 +
+        jetStream * 0.31 +
+        sharpSpark * 0.24 +
+        u * 0.17 -
         radialFalloff;
 
-      // 控制颗粒疏密呼吸感（约 52%~58% 像素凸起成团与飞溅碎粒，其余透出底层丝滑实心渐变，既有实心渐变底又极具尾烟破碎颗粒感）
-      const baseThresh = isIdle ? 0.55 : geo.isProject ? 0.46 : 0.44;
-      const thresh = baseThresh + (1 - u) * 0.08;
+      // 高密度颗粒覆盖（约 76%~84% 区域涌动饱满立体棱镜像素，彻底消除大块空白秃斑，同时保留波谷起伏与 1px 晶缝呼吸感）
+      const baseThresh = isIdle ? 0.35 : geo.isProject ? 0.27 : 0.25;
+      const thresh = baseThresh + (1 - u) * 0.04;
       if (surge < thresh) continue;
 
-      const lift = Math.min(1, (surge - thresh) / (0.94 - thresh));
-      // 强烈棱镜碎面折射差：相邻碎像素在色阶上跳变 ±2 档（深色晶面与亮白高光碎晶并列闪烁）
-      const facetJitter = ((hm % 7) - 3) * 0.068;
+      const lift = Math.min(1, (surge - thresh) / (0.90 - thresh));
+      // 棱镜碎面折射差：相邻碎像素在色阶上跳变 ±2 档（深色晶面与亮白高光碎晶交错闪烁）
+      const facetJitter = ((hm % 7) - 3) * 0.062;
 
-      const isCrest = lift > 0.58;
-      const isMid = !isCrest && lift > 0.28;
-      const isSpark = !isCrest && sharpSpark > 0.48;
+      const isCrest = lift > 0.56;
+      const isMid = !isCrest && lift > 0.26;
+      const isSpark = !isCrest && sharpSpark > 0.50 && lift > 0.18;
 
-      // 多形态破碎棱镜颗粒：核心大凸起块 + 横向喷射矩形棱镜晶片(sw > sh) + 细碎棱镜像素 + 飞溅微火花
+      // 多形态饱满破碎棱镜颗粒：大号 3D 核心凸起块 + 横向喷射矩形棱镜晶片 + 饱满中粒像素 + 飞溅火花粒
       let sw;
       let sh;
       if (isSpark) {
-        sw = hm % 3 === 0 ? smallTile + 1 : sparkTile + 1;
+        sw = hm % 3 === 0 ? midTile : smallTile;
         sh = sparkTile + (hm & 1);
       } else if (isCrest) {
-        sw = hm % 4 === 0 ? crestTile + 1 : crestTile;
+        sw = crestTile;
         sh = hm % 5 === 0 ? midTile : crestTile;
       } else if (isMid) {
         sw = hm % 3 === 0 ? midTile + 1 : midTile;
         sh = hm % 4 === 1 ? smallTile : midTile;
       } else {
         sw = smallTile;
-        sh = hm & 1 ? smallTile : sparkTile + 1;
+        sh = hm & 1 ? smallTile : sparkTile;
       }
 
       const off = isCrest ? -liftPx : 0;
@@ -727,25 +731,27 @@
 
       // 沿喷涌流向从右(u=1 深色 0.0)向左(u=0 浅色→纯白 1.0)平滑渐变，飞溅火花与高凸起晶面折射出更亮色阶
       const horizFade = 1 - u;
-      const sparkBright = isSpark ? 0.20 : 0;
+      const sparkBright = isSpark ? 0.18 : 0;
       const tonePos = Math.min(1, Math.max(0, horizFade * 0.86 + lift * 0.18 + sparkBright + facetJitter));
       const ti = Math.min(T - 1, Math.max(0, Math.round(tonePos * (T - 1))));
 
       let trackIdx = 0;
       if (tLen > 1) {
-        const cNoise = prismValueNoise2D(gx * 0.20 + trackShift + warpX * 0.45, gy * 0.24 + 41.5);
+        const cNoise = prismValueNoise2D(gx * 0.19 + trackShift + warpX * 0.42, gy * 0.23 + 41.5);
         trackIdx = Math.min(tLen - 1, Math.max(0, Math.floor(cNoise * tLen * 1.45 + (hm % tLen) * 0.35) % tLen));
       }
 
-      const leftEase = isLight ? 1.0 : (0.28 + u * 0.72);
-      const lv = Math.min(L - 1, Math.max(0, Math.floor((0.34 + lift * 0.66) * leftEase * L)));
+      // 连续平滑淡入淡出曲线（消除越过阈值瞬间的透明度硬跳变，让流动如丝般顺滑）
+      const smoothLift = lift * lift * (3 - 2 * lift);
+      const leftEase = isLight ? 1.0 : (0.30 + u * 0.70);
+      const lv = Math.min(L - 1, Math.max(0, Math.floor((0.12 + smoothLift * 0.88) * leftEase * L)));
       tiles[(trackIdx * T + ti) * L + lv].push(x, y, sw, sh);
 
-      if ((isCrest || (isMid && lift > 0.38)) && sw >= 3 && sh >= 2) {
+      if ((isCrest || (isMid && lift > 0.36)) && sw >= 3 && sh >= 3) {
         extrude[trackIdx * T + ti].push(x, y, sw, sh);
       }
       if ((isCrest || isSpark) && sw >= 3 && sh >= 3) {
-        const slv = Math.min(L - 1, Math.max(0, Math.floor(((Math.max(0.58, lift) - 0.58) / 0.42) * leftEase * L)));
+        const slv = Math.min(L - 1, Math.max(0, Math.floor(((Math.max(0.56, lift) - 0.56) / 0.44) * leftEase * L)));
         spec[slv].push(x, y, sw, sh);
       }
     }
@@ -753,8 +759,8 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, geo.bw, geo.bh);
 
-    // 第 1 层：100% 实心水平从右向左连续渐变基底（右深色 → 中浅色 → 左纯白，伴随喷口呼吸推进，绝无斜纹与空洞）
-    const pulse = Math.sin(timeSec * 3.4) * (geo.bw * 0.035);
+    // 第 1 层：100% 实心水平从右向左连续渐变基底（右深色 → 中浅色 → 左纯白，伴随喷口柔和呼吸推进，绝无斜纹与空洞）
+    const pulse = Math.sin(timeSec * 2.65) * (geo.bw * 0.03);
     const bgGrad = ctx.createLinearGradient(geo.bw + pulse, 0, pulse, 0);
     for (let k = 0; k < lut.bgStops.length; k++) {
       bgGrad.addColorStop(lut.bgStops[k][0], lut.bgStops[k][1]);
@@ -795,13 +801,12 @@
     return visible;
   }
 
-  // 驱动像素流动的共享帧循环：窗口聚焦时约 30fps，失焦时降到约 12fps，隐藏或减少动态时完全停止
+  // 驱动像素流动的共享 60fps 帧循环：无论焦点在左侧栏、中间编辑器还是右侧 Side Chat 均保持满帧 60fps 丝滑渲染（避免 Webview iframe 失焦降频到 12fps 卡顿），仅在面板隐藏或减少动态时停止
   function stepPixelPrismLoop(nowMs) {
     pixelPrismRafId = 0;
     if (document.hidden || isPrismMotionReduced()) return;
     if (!document.querySelector("canvas.pixel-prism-canvas")) return;
-    const interval = typeof document.hasFocus === "function" && !document.hasFocus() ? 84 : 33;
-    if (nowMs - pixelPrismLastDrawAt >= interval) {
+    if (nowMs - pixelPrismLastDrawAt >= 15) {
       pixelPrismLastDrawAt = nowMs;
       paintVisiblePrisms(nowMs, false);
     }

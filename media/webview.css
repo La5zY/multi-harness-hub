@@ -569,16 +569,65 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   background: rgba(255, 255, 255, 0.92);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
+/* 协同项目右侧多模型参与小图标：因位于右端深色喷口区，无论深浅主题均采用纯白炽亮核心 + 对应品牌色霓虹辉光 + 锐利暗边分离，彻底告别蓝底蓝标糊成一团 */
+.project-header.is-collab-project .proj-harnesses,
 body.vscode-light .project-header.is-collab-project .proj-harnesses,
 body.vscode-high-contrast-light .project-header.is-collab-project .proj-harnesses {
   background: none;
   padding: 0;
-  filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 1px rgba(255, 255, 255, 0.92));
+  gap: 4.5px;
+  opacity: 1;
+  filter: none;
 }
-.project-header.is-collab-project .proj-harnesses {
-  background: none;
-  padding: 0;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.78));
+.project-header.is-collab-project .proj-h-ic {
+  width: 12px;
+  height: 12px;
+}
+.project-header.is-collab-project .proj-h-ic svg {
+  width: 11px;
+  height: 11px;
+}
+.project-header.is-collab-project .proj-h-ic.antigravity {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(8, 22, 64, 0.88))
+    drop-shadow(0 0 3.5px rgba(96, 165, 250, 1))
+    drop-shadow(0 0 7px rgba(59, 130, 246, 0.88));
+}
+.project-header.is-collab-project .proj-h-ic.codex {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(4, 38, 28, 0.88))
+    drop-shadow(0 0 3.5px rgba(52, 211, 153, 1))
+    drop-shadow(0 0 7px rgba(16, 185, 129, 0.88));
+}
+.project-header.is-collab-project .proj-h-ic.claude {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(38, 12, 82, 0.88))
+    drop-shadow(0 0 3.5px rgba(196, 181, 253, 1))
+    drop-shadow(0 0 7px rgba(139, 92, 246, 0.88));
+}
+/* 协同项目左侧文件夹与箭头发光提亮：深色主题白核蓝/彩辉光，浅色主题高饱和主色+晶白内光环+霓虹外晕 */
+.project-header.is-collab-project .proj-badge,
+.project-header.active-project.is-collab-project .proj-badge {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(8, 20, 56, 0.78))
+    drop-shadow(0 0 4.5px rgba(96, 165, 250, 0.96));
+}
+body.vscode-light .project-header.is-collab-project .proj-badge,
+body.vscode-high-contrast-light .project-header.is-collab-project .proj-badge {
+  color: #1d4ed8;
+  filter:
+    drop-shadow(0 0 1.5px #ffffff)
+    drop-shadow(0 0 4.5px rgba(59, 130, 246, 0.82));
+}
+/* 协同项目右端深色喷口上的脏改动呼吸灯：浅色主题下同样切换为纯白发光灯珠，避免深灰圆点陷进深蓝/深绿背景 */
+body.vscode-light .project-header.is-collab-project .proj-dirty-dot,
+body.vscode-high-contrast-light .project-header.is-collab-project .proj-dirty-dot {
+  background: #ffffff;
+  box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
 }
 body.vscode-light .project-header.active-project .proj-count,
 body.vscode-high-contrast-light .project-header.active-project .proj-count {
@@ -1028,7 +1077,9 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
 @media (prefers-reduced-motion: reduce) {
   .session-item.active::before,
   .project-header.is-collab-project::before,
-  .session-ultra-fx::after {
+  .session-ultra-fx::after,
+  .session-item.active .sess-icon,
+  .project-header.is-collab-project .proj-h-ic {
     animation: none !important;
   }
 }
@@ -1049,11 +1100,89 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
   justify-content: center;
   flex-shrink: 0;
   margin-top: 2px;
+  border-radius: 5px;
+  transition: transform 140ms ease, filter 140ms ease;
 }
 .sess-icon svg { width: 12px; height: 12px; display: block; }
 .sess-icon.antigravity { color: var(--hub-agy); }
 .sess-icon.codex { color: var(--hub-codex); }
 .sess-icon.claude { color: var(--hub-claude); }
+
+/* 选中高亮流动会话的模型图标自发光特效：
+ * 1) 深色主题采用炽亮纯白核心 + 对应模型色双层霓虹光晕 + 1px 暗缘锐化；
+ * 2) 浅色主题左端为晶白+流动彩晶颗粒，采用高饱和宝石核 + 柔白微光底座 + 纯白内隔离光环 + 浓郁模型色外发光，在任何像素流经时都醒目发光、一目了然。 */
+.session-item.active .sess-icon {
+  z-index: 2;
+  transform: scale(1.08);
+  background: radial-gradient(circle, rgba(var(--sess-tint), 0.34) 0%, rgba(var(--sess-tint), 0.10) 58%, transparent 78%);
+  animation: hub-active-icon-glow 2.4s ease-in-out infinite;
+}
+.session-item.active .sess-icon svg {
+  width: 12.8px;
+  height: 12.8px;
+}
+.session-item.active .sess-icon.antigravity {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(8, 22, 64, 0.85))
+    drop-shadow(0 0 4px rgba(96, 165, 250, 1))
+    drop-shadow(0 0 8.5px rgba(59, 130, 246, 0.92));
+}
+.session-item.active .sess-icon.codex {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(4, 38, 28, 0.85))
+    drop-shadow(0 0 4px rgba(52, 211, 153, 1))
+    drop-shadow(0 0 8.5px rgba(16, 185, 129, 0.92));
+}
+.session-item.active .sess-icon.claude {
+  color: #ffffff;
+  filter:
+    drop-shadow(0 0 1px rgba(38, 12, 82, 0.85))
+    drop-shadow(0 0 4px rgba(196, 181, 253, 1))
+    drop-shadow(0 0 8.5px rgba(139, 92, 246, 0.92));
+}
+
+body.vscode-light .session-item.active .sess-icon,
+body.vscode-high-contrast-light .session-item.active .sess-icon {
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.98) 30%, rgba(var(--sess-tint), 0.24) 70%, transparent 100%);
+  box-shadow: 0 0 8px rgba(var(--sess-tint), 0.36);
+}
+body.vscode-light .session-item.active .sess-icon.antigravity,
+body.vscode-high-contrast-light .session-item.active .sess-icon.antigravity {
+  color: #1d4ed8;
+  filter:
+    drop-shadow(0 0 1.4px #ffffff)
+    drop-shadow(0 0 4px rgba(59, 130, 246, 0.95))
+    drop-shadow(0 0 8px rgba(37, 99, 235, 0.65));
+}
+body.vscode-light .session-item.active .sess-icon.codex,
+body.vscode-high-contrast-light .session-item.active .sess-icon.codex {
+  color: #047857;
+  filter:
+    drop-shadow(0 0 1.4px #ffffff)
+    drop-shadow(0 0 4px rgba(16, 185, 129, 0.95))
+    drop-shadow(0 0 8px rgba(5, 150, 105, 0.65));
+}
+body.vscode-light .session-item.active .sess-icon.claude,
+body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
+  color: #6d28d9;
+  filter:
+    drop-shadow(0 0 1.4px #ffffff)
+    drop-shadow(0 0 4px rgba(139, 92, 246, 0.95))
+    drop-shadow(0 0 8px rgba(124, 58, 237, 0.65));
+}
+
+@keyframes hub-active-icon-glow {
+  0%, 100% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.13);
+    opacity: 0.94;
+  }
+}
 
 .session-body {
   position: relative;
@@ -1099,6 +1228,13 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
   box-shadow: var(--hub-dot-glow-strong);
   animation: hub-breathe 2.1s ease-in-out infinite;
   transition: opacity 90ms ease;
+}
+
+/* 选中高亮会话右端处于深色喷口区，浅色主题下也将右侧呼吸状态灯切换为纯白高亮灯珠，避免深色小圆点陷进深蓝/深绿/深紫喷口 */
+body.vscode-light .session-item.active .status-dot,
+body.vscode-high-contrast-light .session-item.active .status-dot {
+  background: #ffffff;
+  box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
 }
 
 .session-item:hover .status-dot,
@@ -1205,11 +1341,14 @@ body.vscode-high-contrast-light .rename-input {
   min-width: 0;
 }
 
+/* 浅色主题下激活会话右侧时间戳与脏改动数正处于右端深色喷口之上，采用清亮纯白字配微暗边投影，消除黑字叠白雾光晕的浑浊感 */
 body.vscode-light .session-item.active .session-time,
-body.vscode-high-contrast-light .session-item.active .session-time {
-  font-weight: 600;
-  color: #0b1324;
-  text-shadow: 0 0 5px rgba(255, 255, 255, 0.92), 0 0 2px rgba(255, 255, 255, 0.95);
+body.vscode-high-contrast-light .session-item.active .session-time,
+body.vscode-light .session-item.active .session-dirty-badge,
+body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
+  font-weight: 650;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(8, 15, 32, 0.65), 0 0 5px rgba(8, 15, 32, 0.35);
 }
 .session-time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
