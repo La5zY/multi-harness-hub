@@ -7098,6 +7098,18 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
       false,
       "Legacy child stacking rule would override .proj-actions { position: absolute }"
     );
+    // v2.0.7: collaborative project colors are derived live from the participating harnesses only
+    assert.ok(wvJs.includes("function buildCollabPalette"), "Collab pixel palette must be built from participating harnesses");
+    assert.ok(wvJs.includes('"collab:" + collabMembers.join("+")'), "Collab overlay theme must encode the live participant list");
+    assert.ok(wvJs.includes("header.dataset.collab = collabMembers.join"), "Project header must expose participants via data-collab");
+    assert.ok(wvCss.includes('[data-collab="codex+claude"]') && wvCss.includes('[data-collab="antigravity+claude"]'), "CSS color slots must cover every 2-way combination");
+    assert.ok(wvCss.includes('[data-collab-count="3"]::before'), "3-way collab rim must cycle three colors");
+    const collabRim = wvCss.slice(wvCss.indexOf(".project-header.is-collab-project::before {"), wvCss.indexOf(".project-header.active-project.is-collab-project::before"));
+    assert.equal(/236, 72, 153|245, 158, 11|219, 39, 119|217, 119, 6/.test(collabRim), false, "Collab rim must not include colors of non-participating models");
+    {
+      const palBlock = wvJs.slice(wvJs.indexOf("const PIXEL_PRISM_PALETTES = {"), wvJs.indexOf("function buildCollabPalette"));
+      assert.equal(/236, 72, 153|245, 158, 11/.test(palBlock), false, "Collab fallback palette must only use the three model families");
+    }
     // v2.0.6: active rows must stay translucent (no opaque white/navy slabs, no backdrop-filter inside the webview)
     const activeBlock = wvCss.slice(wvCss.indexOf(".session-item.active {"), wvCss.indexOf(".session-item.active::before {"));
     assert.equal(/backdrop-filter\s*:/.test(activeBlock), false, "Active session rows must not use backdrop-filter");

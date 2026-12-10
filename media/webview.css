@@ -376,27 +376,46 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
 }
 .project-header.editing { background: var(--hub-hover); cursor: default; }
 
-/* 多模型协同 Project（>=2 家模型参与）：彩色流动凸起像素棱镜底座 + 细碎多色晶格边框 */
+/* 多模型协同 Project（>=2 家模型参与）：颜色按实际参与的模型实时组合——Antigravity 蓝、Codex 绿、Claude 紫，
+   前端把参与者写进 data-collab（如 "antigravity+codex"），这里把对应颜色填进 --c1/--c2/--c3 三个色槽 */
 .project-header.is-collab-project {
+  --rgb-antigravity: 96, 165, 250;
+  --rgb-codex: 52, 211, 153;
+  --rgb-claude: 167, 139, 250;
+  --rim-a: 0.88;
+  --rim-gap: rgba(255, 255, 255, 0.08);
+  --c1: var(--rgb-antigravity);
+  --c2: var(--rgb-codex);
+  --c3: var(--rgb-codex);
   overflow: hidden;
   isolation: isolate;
-  border-color: rgba(148, 130, 236, 0.20);
+  border-color: rgba(var(--c1), 0.22);
   background: linear-gradient(
     90deg,
-    rgba(59, 130, 246, 0.05) 0%,
-    rgba(255, 255, 255, 0.025) 50%,
-    rgba(139, 92, 246, 0.06) 100%
+    rgba(var(--c1), 0.07) 0%,
+    rgba(var(--c2), 0.045) 50%,
+    rgba(var(--c3), 0.07) 100%
   );
 }
 body.vscode-light .project-header.is-collab-project,
 body.vscode-high-contrast-light .project-header.is-collab-project {
-  border-color: rgba(99, 102, 241, 0.18);
-  background: linear-gradient(
-    90deg,
-    rgba(37, 99, 235, 0.06) 0%,
-    rgba(16, 185, 129, 0.05) 48%,
-    rgba(124, 58, 237, 0.07) 100%
-  );
+  --rgb-antigravity: 37, 99, 235;
+  --rgb-codex: 5, 150, 105;
+  --rgb-claude: 124, 58, 237;
+  --rim-a: 0.68;
+  --rim-gap: rgba(74, 96, 144, 0.10);
+}
+.project-header.is-collab-project[data-collab="antigravity+claude"] {
+  --c2: var(--rgb-claude);
+  --c3: var(--rgb-claude);
+}
+.project-header.is-collab-project[data-collab="codex+claude"] {
+  --c1: var(--rgb-codex);
+  --c2: var(--rgb-claude);
+  --c3: var(--rgb-claude);
+}
+.project-header.is-collab-project[data-collab="antigravity+codex+claude"] {
+  --c3: var(--rgb-claude);
 }
 .project-header.is-collab-project:not(.active-project) .pixel-prism-fx {
   opacity: 0.58;
@@ -430,9 +449,9 @@ body.vscode-high-contrast-light .project-header.is-collab-project {
   border-color: transparent;
   background: linear-gradient(
     96deg,
-    rgba(59, 130, 246, 0.08) 0%,
-    rgba(255, 255, 255, 0.04) 50%,
-    rgba(139, 92, 246, 0.09) 100%
+    rgba(var(--c1), 0.10) 0%,
+    rgba(var(--c2), 0.06) 50%,
+    rgba(var(--c3), 0.10) 100%
   );
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
@@ -459,12 +478,13 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   border-color: transparent;
   background: linear-gradient(
     96deg,
-    rgba(37, 99, 235, 0.09) 0%,
-    rgba(5, 150, 105, 0.07) 50%,
-    rgba(124, 58, 237, 0.10) 100%
+    rgba(var(--c1), 0.09) 0%,
+    rgba(var(--c2), 0.06) 50%,
+    rgba(var(--c3), 0.09) 100%
   );
   box-shadow: none;
 }
+/* 协同项目外圈 1px 像素碎片光环：两家协同就只流转两种颜色，三家协同流转三种颜色 */
 .project-header.is-collab-project::before {
   content: "";
   position: absolute;
@@ -476,15 +496,10 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   opacity: 0.55;
   background: repeating-conic-gradient(
     from var(--hub-ultra-angle),
-    rgba(59, 130, 246, 0.86) 0deg 14deg,
-    rgba(255, 255, 255, 0.08) 14deg 22deg,
-    rgba(16, 185, 129, 0.86) 22deg 36deg,
-    rgba(255, 255, 255, 0.08) 36deg 44deg,
-    rgba(139, 92, 246, 0.90) 44deg 58deg,
-    rgba(255, 255, 255, 0.08) 58deg 66deg,
-    rgba(236, 72, 153, 0.82) 66deg 78deg,
-    rgba(245, 158, 11, 0.82) 78deg 84deg,
-    rgba(255, 255, 255, 0.08) 84deg 90deg
+    rgba(var(--c1), var(--rim-a)) 0deg 14deg,
+    var(--rim-gap) 14deg 20deg,
+    rgba(var(--c2), var(--rim-a)) 20deg 34deg,
+    var(--rim-gap) 34deg 40deg
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
@@ -493,23 +508,19 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   mask-composite: exclude;
   animation: hub-ultra-orbit 8.4s linear infinite;
 }
-.project-header.active-project.is-collab-project::before {
-  opacity: 0.96;
-}
-body.vscode-light .project-header.is-collab-project::before,
-body.vscode-high-contrast-light .project-header.is-collab-project::before {
+.project-header.is-collab-project[data-collab-count="3"]::before {
   background: repeating-conic-gradient(
     from var(--hub-ultra-angle),
-    rgba(37, 99, 235, 0.66) 0deg 14deg,
-    rgba(74, 96, 144, 0.10) 14deg 22deg,
-    rgba(5, 150, 105, 0.66) 22deg 36deg,
-    rgba(74, 96, 144, 0.10) 36deg 44deg,
-    rgba(124, 58, 237, 0.70) 44deg 58deg,
-    rgba(74, 96, 144, 0.10) 58deg 66deg,
-    rgba(219, 39, 119, 0.60) 66deg 78deg,
-    rgba(217, 119, 6, 0.58) 78deg 84deg,
-    rgba(74, 96, 144, 0.10) 84deg 90deg
+    rgba(var(--c1), var(--rim-a)) 0deg 14deg,
+    var(--rim-gap) 14deg 20deg,
+    rgba(var(--c2), var(--rim-a)) 20deg 34deg,
+    var(--rim-gap) 34deg 40deg,
+    rgba(var(--c3), var(--rim-a)) 40deg 54deg,
+    var(--rim-gap) 54deg 60deg
   );
+}
+.project-header.active-project.is-collab-project::before {
+  opacity: 0.96;
 }
 .project-header.active-project .chevron,
 .project-header.active-project .proj-badge {
@@ -525,7 +536,7 @@ body.vscode-high-contrast-light .project-header.is-collab-project::before {
 }
 .project-header.active-project.is-collab-project .chevron,
 .project-header.active-project.is-collab-project .proj-badge {
-  color: #c4b5fd;
+  color: rgb(var(--c1));
 }
 body.vscode-light .project-header.active-project .chevron,
 body.vscode-light .project-header.active-project .proj-badge,
@@ -567,10 +578,15 @@ body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
   background: rgba(16, 185, 129, 0.16);
   color: #a7f3d0;
 }
-.project-header.active-project[data-proj-accent="claude"] .proj-count,
-.project-header.active-project.is-collab-project .proj-count {
+.project-header.active-project[data-proj-accent="claude"] .proj-count {
   background: rgba(139, 92, 246, 0.18);
   color: #ddd6fe;
+}
+/* 协同项目的计数徽标跟随最后一位参与模型的颜色（深浅主题通用） */
+.project-header.active-project.is-collab-project .proj-count,
+body.vscode-light .project-header.active-project.is-collab-project .proj-count,
+body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-count {
+  background: rgba(var(--c3), 0.16);
 }
 body.vscode-light .project-header.active-project .proj-count,
 body.vscode-high-contrast-light .project-header.active-project .proj-count {

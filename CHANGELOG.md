@@ -2,6 +2,11 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.7] - 2026-12-10
+
+### Changed
+- **Live Collaborative Project Colors**: Multi-agent Project headers now render exactly the colors of the agents that participate, recomputed on every refresh. Antigravity + Codex flows blue and green, Antigravity + Claude Code flows blue and purple, Codex + Claude Code flows green and purple, and all three flow blue, green and purple. The pixel relief, the rotating 1px shard rim, the glass tint, and the active icon/count accents all follow the live participant set (no more fixed rainbow with pink and amber).
+
 ## [2.0.6] - 2026-12-10
 
 ### Fixed

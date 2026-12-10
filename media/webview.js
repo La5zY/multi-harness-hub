@@ -136,12 +136,9 @@
       },
       collab: {
         facets: [
-          [59, 130, 246],
-          [16, 185, 129],
-          [139, 92, 246],
-          [236, 72, 153],
-          [245, 158, 11],
           [96, 165, 250],
+          [52, 211, 153],
+          [167, 139, 250],
         ],
         specular: [255, 250, 245],
         shadow: "rgba(6, 8, 20, 0.12)",
@@ -187,9 +184,6 @@
           [37, 99, 235],
           [5, 150, 105],
           [124, 58, 237],
-          [219, 39, 119],
-          [217, 119, 6],
-          [59, 130, 246],
         ],
         specular: [224, 231, 255],
         shadow: "rgba(42, 52, 92, 0.19)",
@@ -221,13 +215,29 @@
     return Boolean(cl && (cl.contains("vscode-light") || cl.contains("vscode-high-contrast-light")));
   }
 
+  // 协同项目的实时配色：themeKey 形如 "collab:antigravity+codex"，只取实际参与模型各自的两档主色交错组成像素色板（两家=蓝绿，三家=蓝绿紫）
+  function buildCollabPalette(modeMap, themeKey) {
+    if (typeof themeKey !== "string" || !themeKey.startsWith("collab:")) return null;
+    const members = themeKey
+      .slice(7)
+      .split("+")
+      .filter((h) => modeMap[h] && h !== "collab");
+    if (members.length < 2) return null;
+    const base = modeMap.collab;
+    const facets = [];
+    for (const h of members) {
+      facets.push(modeMap[h].facets[1], modeMap[h].facets[2]);
+    }
+    return { facets, specular: base.specular, shadow: base.shadow, alphaScale: base.alphaScale };
+  }
+
   // 按“深浅主题 + 色系”生成并缓存颜色查找表：每个切面色 12 档透明度、高光 12 档、阴影 1 档
   function getPrismLut(isLight, themeKey) {
     const key = (isLight ? "L:" : "D:") + themeKey;
     const hit = prismLutCache.get(key);
     if (hit) return hit;
     const modeMap = isLight ? PIXEL_PRISM_PALETTES.light : PIXEL_PRISM_PALETTES.dark;
-    const pal = modeMap[themeKey] || modeMap.claude;
+    const pal = modeMap[themeKey] || buildCollabPalette(modeMap, themeKey) || modeMap.claude;
     const L = PRISM_ALPHA_LEVELS;
     const facetStyles = pal.facets.map((rgb) => {
       const arr = [];
@@ -409,7 +419,7 @@
     const lut = getPrismLut(isLight, geo.theme);
     const L = PRISM_ALPHA_LEVELS;
     const fLen = lut.fLen;
-    const isCollab = geo.theme === "collab";
+    const isCollab = geo.theme.startsWith("collab");
     const tiles = resetPrismBucketList(prismBuckets.tiles, fLen * L);
     const spec = resetPrismBucketList(prismBuckets.spec, L);
     const shadow = resetPrismBucketList(prismBuckets.shadow, 1)[0];
@@ -3487,8 +3497,13 @@
             : [proj.harness, ...allProjSessions.map((s) => s.harness)]
           ).filter((hid) => hid && hid !== "hub")
         );
-        const projHarnesses = Array.from(projHarnessSet);
-        const isCollabProj = projHarnesses.length >= 2;
+        // 参与模型按固定顺序（Antigravity → Codex → Claude）排列，保证同一组合的颜色顺序稳定；新模型加入后下一次刷新即实时换色
+        const HARNESS_ORDER = ["antigravity", "codex", "claude"];
+        const projHarnesses = Array.from(projHarnessSet).sort(
+          (x, y) => HARNESS_ORDER.indexOf(x) - HARNESS_ORDER.indexOf(y)
+        );
+        const collabMembers = projHarnesses.filter((h) => HARNESS_ORDER.includes(h));
+        const isCollabProj = collabMembers.length >= 2;
 
         const displayProjName = proj.name;
         const isEditingProj = state.editingProjectId === proj.id;
@@ -3500,11 +3515,15 @@
           (isEditingProj ? " editing" : "");
         if (isCollabProj) {
           header.dataset.projAccent = "collab";
+          header.dataset.collab = collabMembers.join("+");
+          header.dataset.collabCount = String(collabMembers.length);
         } else if (projHarnesses[0]) {
           header.dataset.projAccent = projHarnesses[0];
         }
         if (isCollabProj && !isEditingProj) {
-          header.appendChild(createPixelPrismOverlay("collab", "project", "p:" + proj.id));
+          header.appendChild(
+            createPixelPrismOverlay("collab:" + collabMembers.join("+"), "project", "p:" + proj.id)
+          );
         }
         if (!isEditingProj) header.tabIndex = 0;
         const gitTip = proj.git
