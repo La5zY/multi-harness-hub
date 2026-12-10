@@ -98,6 +98,8 @@ npm run package:marketplace   # 使用官方 @vscode/vsce 校验并打包标准 
 npm run publish:marketplace   # 使用 VSCE_PAT 发布至 VS Code 官方 Marketplace
 ```
 
+[发布与维护指南](https://github.com/La5zY/multi-harness-hub/blob/main/.github/RELEASING.md)
+
 卸载随时一键还原：`./install.sh --uninstall`（Windows：`.\install.ps1 -Uninstall`）。
 
 ---

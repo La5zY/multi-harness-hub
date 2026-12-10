@@ -7,11 +7,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/open-harness/multi-harness-hub.git"
+    "url": "https://github.com/La5zY/multi-harness-hub.git"
   },
-  "homepage": "https://github.com/open-harness/multi-harness-hub#readme",
+  "homepage": "https://github.com/La5zY/multi-harness-hub#readme",
   "bugs": {
-    "url": "https://github.com/open-harness/multi-harness-hub/issues"
+    "url": "https://github.com/La5zY/multi-harness-hub/issues"
   },
   "icon": "media/hub-icon.png",
   "galleryBanner": {

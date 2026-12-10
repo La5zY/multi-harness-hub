@@ -55,6 +55,8 @@ Whether installed via 1-click scripts (zero Node.js prerequisite — automatical
   npm run publish:marketplace     # Publish to VS Code Marketplace using VSCE_PAT
   ```
 
+[Release and maintenance guide (Chinese)](https://github.com/La5zY/multi-harness-hub/blob/main/.github/RELEASING.md)
+
 ## Architecture
 
 - `src/core/`: Path/time/telemetry helpers (`types.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`cache.js`), native Git Diff & isolated worktree engine (`git.js`), cross-harness live session & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`process.js`).

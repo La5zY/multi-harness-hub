@@ -7,6 +7,13 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      registry:
+        description: Registry to publish to
+        type: choice
+        required: true
+        default: both
+        options: [both, marketplace, open-vsx]
 
 permissions:
   contents: read
@@ -53,15 +60,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  publish:
+  marketplace:
     needs: build
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-    name: Publish to ${{ matrix.registry }}
+    if: (github.event_name == 'workflow_dispatch' && inputs.registry != 'open-vsx') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    name: Publish to marketplace
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        registry: [marketplace, open-vsx]
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -72,21 +78,36 @@ jobs:
           name: release-vsix
           path: dist
 
-      - name: Install registry CLI
-        env:
-          CLI_PACKAGE: ${{ matrix.registry == 'marketplace' && env.VSCE || 'ovsx@1.4.0' }}
-        run: npm install --global "$CLI_PACKAGE"
+      - name: Install Marketplace CLI
+        run: npm install --global "$VSCE"
 
       - name: Publish to VS Code Marketplace
-        if: matrix.registry == 'marketplace'
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
-          : "${VSCE_PAT:?Set the VSCE_PAT repository secret}"
-          vsce publish --packagePath dist/*.vsix
+          if [[ -n "$VSCE_PAT" ]]; then
+            vsce publish --packagePath dist/*.vsix
+          else
+            vsce publish --oidc --packagePath dist/*.vsix
+          fi
 
+  open-vsx:
+    needs: build
+    if: (github.event_name == 'workflow_dispatch' && inputs.registry != 'marketplace') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    name: Publish to open-vsx
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-vsix
+          path: dist
+      - name: Install Open VSX CLI
+        run: npm install --global ovsx@1.4.0
       - name: Publish to Open VSX
-        if: matrix.registry == 'open-vsx'
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
