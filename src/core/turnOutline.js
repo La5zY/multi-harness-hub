@@ -350,10 +350,18 @@ function parseCodexTurns(session, baseHome) {
     } catch {}
   }
 
+  // 在裁剪展示列表前比对整段会话，防止同一句提示或相同的长前缀选中错误的气泡。
+  const counts = new Map();
+  const promptKey = prompt => prompt.replace(/…$/, "").trimEnd();
+  for (const t of rawTurns) {
+    const key = promptKey(t.prompt);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
   const finalized = rawTurns.map((t, idx) => ({
     index: idx,
     turnNumber: idx + 1,
     turnId: t.turnId,
+    uniquePrompt: counts.get(promptKey(t.prompt)) === 1,
     timestamp: t.timestamp,
     prompt: t.prompt,
     response: t.response,
@@ -464,6 +472,40 @@ function parseClaudeTurns(session) {
   return turnCache.set(`claude:${sid}`, sig, finalized);
 }
 
+// 仅在并发挂载使原生窗口身份不明时，用该窗口的完整候选集排除其他会话也包含的气泡。
+function codexSessionEvidence(outline, detected, baseHome = HOME) {
+  const ids = detected?.mountedSessionIds;
+  if (outline?.harness !== "codex" || detected?.isHomeScreen || detected?.sessionId ||
+      !Array.isArray(ids) || ids.length < 2 || ids.length > 32 || !ids.includes(outline.sessionId)) return [];
+  const otherKeys = new Set();
+  const keyOf = prompt => prompt.replace(/…$/, "").trimEnd();
+  for (const id of ids) {
+    if (id === outline.sessionId) continue;
+    const turns = parseCodexTurns({ id }, baseHome);
+    if (!turns.length) return [];
+    for (const t of turns) otherKeys.add(keyOf(t.prompt));
+  }
+  return outline.turns.filter(t => t.uniquePrompt && t.prompt.length >= 12 &&
+    !otherKeys.has(keyOf(t.prompt))).map(t => t.prompt);
+}
+
+// 圆点和快捷面板共用同一批会话证据。候选集合发生变化时，正在进行的查找须重新验证。
+function codexNavigationContext(outline, native, readFocus) {
+  if (outline.harness !== "codex") return {};
+  const candidates = native?.mountedSessionIds?.join("|");
+  return {
+    referenceTurns: outline.turns.filter(t => t.uniquePrompt).map(({ index, prompt }) => ({ index, prompt })),
+    sessionEvidence: codexSessionEvidence(outline, native),
+    readNativeSessionId() {
+      const current = readFocus();
+      if (candidates && !current?.sessionId && current?.mountedSessionIds?.join("|") !== candidates) {
+        return { ...current, navigationContextChanged: true };
+      }
+      return current;
+    },
+  };
+}
+
 /* ---- 统一对外接口 ---- */
 
 // 统一入口：根据会话所属模型解析完整轮次目录（内置文件 stat 指纹缓存，文件未变时零磁盘开销）
@@ -532,6 +574,8 @@ function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
 }
 
 module.exports = {
+  codexSessionEvidence,
+  codexNavigationContext,
   extractSessionTurnOutline,
   resolveTurnRailTitle,
 };

@@ -26,7 +26,7 @@ jobs:
     if: github.event_name != 'push' || !github.event.deleted
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -34,7 +34,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js
+      - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js test/codexRailJump.test.js test/codexAxTurn.test.js test/turnRailHost.test.js
       - name: Check project removal, recovery and metadata integrity
         run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations" test/auditData.test.js
 
@@ -81,6 +81,8 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
           export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/code"
           export CHROME_EXECUTABLE="$(command -v google-chrome)"
+          node test/turnRailInteraction.test.js
+          HUB_TEST_CHROMIUM="$CHROME_EXECUTABLE" node --test test/codexRailJump.test.js
           node test/projectSidebar.test.js
           xvfb-run -a node test/rendered.test.js --capture-explorer
           xvfb-run -a node test/mergedHistoryEditor.test.js

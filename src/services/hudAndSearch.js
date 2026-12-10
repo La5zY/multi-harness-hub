@@ -11,7 +11,7 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { enrichHubDataWithGit } = require("../core/git");
 const { summarizeTokenTelemetry } = require("../core/types");
-const { extractSessionTurnOutline } = require("../core/turnOutline");
+const { codexNavigationContext, extractSessionTurnOutline } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveActiveProjectWorkspaceFolder,
@@ -663,13 +663,15 @@ async function showTurnDirectoryPalette({
         (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
         activeHarness;
       if (currentActiveHarness !== targetSession.harness) return;
-      const liveDetected = registry.detectFocusedSession?.(currentActiveHarness, {
+      const readNativeSessionId = () => registry.detectFocusedSession?.(currentActiveHarness, {
         storageDbPath: effStorageDb || storageDbPath,
         globalStorageDbPath,
         validSessionIds: null,
       });
+      const liveDetected = readNativeSessionId();
       const current = viewProvider?.getOpenSessionState(currentActiveHarness);
-      if (resolveSessionFocus(currentActiveHarness, current, liveDetected) !== key) return;
+      if (liveDetected?.isHomeScreen || (liveDetected?.sessionId && liveDetected.sessionId !== targetSession.id) ||
+          resolveSessionFocus(currentActiveHarness, current, liveDetected) !== key) return;
       await bridge.jumpToSideChatTurn(registry, {
         harness: targetSession.harness,
         sessionId: targetSession.id,
@@ -679,6 +681,8 @@ async function showTurnDirectoryPalette({
         turnNumber: t.turnNumber,
         totalTurns: outline.totalTurns,
         prompt: t.prompt,
+        promptIsUnique: t.uniquePrompt === true,
+        ...codexNavigationContext(outline, liveDetected, readNativeSessionId),
         alreadyOpenInSideChat: liveDetected?.sessionId === targetSession.id,
       });
     });

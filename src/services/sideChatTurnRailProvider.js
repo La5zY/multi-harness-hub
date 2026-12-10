@@ -9,7 +9,7 @@ const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const vscode = require("vscode");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
-const { extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
+const { codexNavigationContext, extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveEffectiveWorkspaceStateDb,
@@ -43,12 +43,14 @@ class SideChatTurnRailProvider {
     this._lastTurnCount = 0;
     this._lastSig = "";
     this._lastTargetSessionId = "";
+    this._outline = null;
   }
 
   // VS Code 首次渲染该悬浮 Webview 视图时绑定 HTML、消息监听与可见性轮询
   resolveWebviewView(webviewView) {
     this._clearViewDisposables();
     this._view = webviewView;
+    this._outline = null;
     this._railUiMode = "sensor";
     this._lastSig = "";
 
@@ -75,12 +77,14 @@ class SideChatTurnRailProvider {
           this._railUiMode = "sensor";
           this._applyViewTitle();
           this._stopPolling();
+          this._bridge.invalidateTurnCursor?.(this._harness);
         }
       }),
       webviewView.onDidDispose(() => {
         if (this._view === webviewView) {
           this._view = null;
           this._stopPolling();
+          this._bridge.invalidateTurnCursor?.(this._harness);
         }
         this._clearViewDisposables();
       })
@@ -188,45 +192,53 @@ class SideChatTurnRailProvider {
         break;
       }
 
-      case "jumpToSessionTurn": {
-        const targetHarness = msg.harness || this._harness;
-        if (targetHarness !== this._harness) break;
-        const liveFocused = this._detectLiveFocusedSession();
-        const vp = this._getViewProvider?.();
-        const active = vp?.getActiveHarnessState?.().harness;
-        const state = vp?.getOpenSessionState(targetHarness);
-        const key = resolveSessionFocus(targetHarness, state, liveFocused);
-        if ((active && active !== targetHarness) || key !== targetHarness + ":" + msg.sessionId) {
-          this.refresh(true);
-          break;
-        }
-        const alreadyOpen = liveFocused?.sessionId === msg.sessionId;
-        const res = await this._bridge.jumpToSideChatTurn(this._registry, {
-          harness: targetHarness,
-          sessionId: msg.sessionId,
-          sessionTitle: msg.sessionTitle || "",
-          projectPath: msg.projectPath || "",
-          turnIndex: Number(msg.turnIndex) || 0,
-          turnNumber: Number(msg.turnNumber) || 1,
-          totalTurns: Number(msg.totalTurns) || 1,
-          prompt: msg.prompt || "",
-          alreadyOpenInSideChat: alreadyOpen,
-        });
-        if (this._view?.webview && res && res.navigatedInPlace === false) {
-          this._view.webview.postMessage({
-            type: "turnJumpUnsupported",
-            sessionId: msg.sessionId,
-            jumpReqId: msg.jumpReqId || 0,
-            totalTurns: Number(msg.totalTurns) || 1,
-            shortcutHint: res.shortcutHint || "",
-            reason: res.reason || "",
-          });
-        }
+      case "jumpToSessionTurn":
+        await this._jumpToTurn(msg);
         break;
-      }
 
       default:
         break;
+    }
+  }
+
+  // 点击属于发来消息的侧聊面板；左侧工作区筛选和正在运行的其他模型不决定跳转目标。
+  async _jumpToTurn(msg) {
+    const view = this._view;
+    const outline = this._outline;
+    const reply = (status, reason = "", shortcutHint = "") => {
+      if (view && this._view === view) return view.webview.postMessage({
+        type: "turnJumpResult", status, reason, shortcutHint,
+        sessionId: msg.sessionId, jumpReqId: msg.jumpReqId, turnIndex: msg.turnIndex,
+      });
+    };
+    if (!view?.visible || !outline || msg.harness !== this._harness ||
+        msg.sessionId !== outline.sessionId) return reply("failed", "session_changed");
+    const turn = outline.turns.find(t => t.index === msg.turnIndex);
+    if (!turn || turn.turnId !== msg.turnId || turn.prompt !== msg.prompt) {
+      this.refresh(true);
+      return reply("failed", "outline_changed");
+    }
+    try {
+      const native = this._detectLiveFocusedSession();
+      const state = this._getViewProvider?.()?.getOpenSessionState(this._harness);
+      if (native?.isHomeScreen || (native?.sessionId && native.sessionId !== outline.sessionId) ||
+          resolveSessionFocus(this._harness, state, native) !== this._harness + ":" + outline.sessionId) {
+        this.refresh(true);
+        return reply("failed", "session_changed");
+      }
+      const result = await this._bridge.jumpToSideChatTurn(this._registry, {
+        harness: this._harness, sessionId: outline.sessionId, sessionTitle: outline.sessionTitle,
+        projectPath: outline.projectPath, turnIndex: turn.index, turnNumber: turn.turnNumber,
+        totalTurns: outline.totalTurns, prompt: turn.prompt,
+        promptIsUnique: turn.uniquePrompt === true,
+        ...codexNavigationContext(outline, native, () => this._detectLiveFocusedSession()),
+        alreadyOpenInSideChat: native?.sessionId === outline.sessionId,
+      });
+      const status = result?.navigationStatus === "dispatched" ? "dispatched" :
+        result?.ok && result.navigatedInPlace === true ? "confirmed" : "failed";
+      return reply(status, result?.reason || (result?.cancelled ? "cancelled" : ""), result?.shortcutHint);
+    } catch {
+      return reply("failed", "navigation_error");
     }
   }
 
@@ -264,6 +276,7 @@ class SideChatTurnRailProvider {
       const cfg = readHubConfig();
       if (cfg.sideChatTurnRail === false) {
         this._lastTurnCount = 0;
+        this._outline = null;
         this._railUiMode = "sensor";
         this._applyViewTitle();
         this._view.webview.postMessage({ type: "turnOutlineState", outline: null });
@@ -279,6 +292,7 @@ class SideChatTurnRailProvider {
       }
 
       const outline = target ? extractSessionTurnOutline(target, { maxTurns: 240 }) : null;
+      this._outline = outline;
       const count = outline?.turns?.length || 0;
       let contentHash = 2166136261;
       if (outline && Array.isArray(outline.turns)) {

@@ -1,0 +1,35 @@
+"use strict";
+
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+
+function navigateCodexAxTurn({ turnIndex, totalTurns, prompt, promptIsUnique, sessionId, editorPid, requireSessionMatch = false, sessionEvidence = [], referenceTurns = [], probeOnly = false, signal } = {}) {
+  const failure = reason => ({ ok: false, dispatched: false, keyboardSafe: false, sessionVerified: false, reason });
+  if (process.platform !== "darwin") return Promise.resolve(failure("unsupported_platform"));
+  if (signal?.aborted) return Promise.resolve(failure("cancelled"));
+  return new Promise(resolve => {
+    const helper = spawn("/usr/bin/osascript", ["-l", "JavaScript", path.join(__dirname, "codexAxTurn.jxa.js")],
+      { stdio: ["pipe", "pipe", "ignore"], signal });
+    let output = "";
+    // After an interrupted process we cannot tell whether an AX action already reached the host.
+    const interrupted = reason => ({ ...failure(reason), dispatched: true });
+    const timer = setTimeout(() => { helper.kill(); }, 18000);
+    helper.stdout.setEncoding("utf8");
+    helper.stdout.on("data", data => { if (output.length < 4096) output += data; });
+    helper.stdin.on("error", () => {});
+    helper.once("error", error => {
+      clearTimeout(timer);
+      resolve(signal?.aborted ? interrupted("cancelled") : failure(error.code || "ax_unavailable"));
+    });
+    helper.once("close", code => {
+      clearTimeout(timer);
+      if (code === 0) {
+        try { resolve(JSON.parse(output)); return; } catch {}
+      }
+      resolve(interrupted(signal?.aborted ? "cancelled" : "ax_interrupted"));
+    });
+    helper.stdin.end(JSON.stringify({ turnIndex, totalTurns, prompt, promptIsUnique, sessionId, editorPid, requireSessionMatch, sessionEvidence, referenceTurns, probeOnly }));
+  });
+}
+
+module.exports = { navigateCodexAxTurn };
