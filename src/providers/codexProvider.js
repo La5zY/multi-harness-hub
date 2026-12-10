@@ -2146,6 +2146,10 @@ class CodexProvider extends BaseProvider {
       }
     }
 
+    // 保留本窗口完整日志中的候选集合；后台并发挂载本身不能当作前台切换。
+    if (!result.sessionId && !result.isHomeScreen && completeHistory && mounted.size > 1) {
+      result = { ...result, mountedSessionIds: [...mounted].sort() };
+    }
     this._cachedCodexLogState = { logPath, mtimeMs: st.mtimeMs, size: st.size, result };
     return { ...result };
   }

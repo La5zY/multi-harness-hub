@@ -8,115 +8,30 @@
 
 const { spawn, execFileSync } = require("node:child_process");
 const { findBinary } = require("./process");
+const { macAccessibility } = require("./codexAxTurn.jxa");
 
-const CODEX_CURSOR_TTL_MS = 20000;
-const CODEX_MAX_STEPS = 32;
-const CODEX_STEP_DELAY_MS = 260;
+// Codex rechecks smooth-scroll alignment 350 ms after dispatch.
+const CODEX_STEP_DELAY_MS = 500;
 
 let _cachedHostIdePid = 0;
 
 // 按 Codex 前端 `rn(e)` 的真实滚屏判定规则，规划跳到目标轮次所需的最短 `up` / `down` 按键序列
-function planCodexTurnKeySteps({
-  turnIndex = 0,
-  totalTurns = 1,
-  prevCursor = null,
-  freshlyOpened = false,
-  nowMs = Date.now(),
-  cursorTtlMs = CODEX_CURSOR_TTL_MS,
-  maxSteps = CODEX_MAX_STEPS,
-} = {}) {
-  const safeTotal = Math.max(1, Number(totalTurns) || 1);
-  const safeIdx = Math.max(0, Math.min(safeTotal - 1, Number(turnIndex) || 0));
-  const stepsFromLatest = Math.max(0, safeTotal - 1 - safeIdx);
-  const cap = Math.max(4, Number(maxSteps) || CODEX_MAX_STEPS);
-
-  // 只有 1 轮对话时，按一次 `up` 即可从长回复底部回到首轮提问标题（若已在顶部则原生无操作）
-  if (safeTotal === 1) {
-    return { steps: ["up"], reachedIdx: 0, complete: true };
+function planCodexTurnKeySteps({ turnIndex = 0, totalTurns = 1, maxSteps = Infinity } = {}) {
+  const total = Math.max(1, Math.trunc(Number(totalTurns)) || 1);
+  if (!Number.isSafeInteger(total)) return { steps: [], reachedIdx: null, complete: false };
+  const index = Math.max(0, Math.min(total - 1, Math.trunc(Number(turnIndex)) || 0));
+  // A reopened webview can restore its scroll position, and a user can scroll after any click.
+  // Neither VS Code nor Codex exposes a viewport cursor to another extension.
+  const fromTop = total + index;
+  const behindLast = total - 1 - index;
+  const fromBottom = total - 1 + 2 + behindLast;
+  if (Math.min(fromTop, fromBottom) > maxSteps) {
+    return { steps: [], reachedIdx: null, complete: false };
   }
-
-  const hasFreshCursor = Boolean(
-    !freshlyOpened &&
-      prevCursor &&
-      prevCursor.totalTurns === safeTotal &&
-      Number.isInteger(prevCursor.idx) &&
-      prevCursor.idx >= 0 &&
-      prevCursor.idx < safeTotal &&
-      nowMs - Number(prevCursor.at || 0) <= cursorTtlMs
-  );
-
-  // 20 秒内有同会话精确游标时，直接按差值增量步进；重复点击同一节点则用双向锚定吸回该轮提问顶部
-  if (hasFreshCursor) {
-    const delta = safeIdx - prevCursor.idx;
-    if (delta < 0) {
-      const actualBack = Math.min(-delta, cap);
-      const reachedIdx = Math.max(0, prevCursor.idx - actualBack);
-      return {
-        steps: new Array(actualBack).fill("up"),
-        reachedIdx,
-        complete: reachedIdx === safeIdx,
-      };
-    }
-    if (delta > 0) {
-      const actualFwd = Math.min(delta, cap);
-      const reachedIdx = Math.min(safeTotal - 1, prevCursor.idx + actualFwd);
-      return {
-        steps: new Array(actualFwd).fill("down"),
-        reachedIdx,
-        complete: reachedIdx === safeIdx,
-      };
-    }
-    return {
-      steps: safeIdx < safeTotal - 1 ? ["down", "up"] : ["up", "down"],
-      reachedIdx: safeIdx,
-      complete: true,
-    };
-  }
-
-  // 刚从会话列表/左栏新打开该会话时，Codex 默认停在末轮：只需 `up + down` 即可消除长短回复差异并精确锁死末轮顶部
-  if (freshlyOpened) {
-    const fromBottomSteps = 2 + stepsFromLatest;
-    const fromTopSteps = safeTotal + safeIdx;
-    if (fromBottomSteps <= fromTopSteps && fromBottomSteps <= cap) {
-      return {
-        steps: ["up", "down", ...new Array(stepsFromLatest).fill("up")],
-        reachedIdx: safeIdx,
-        complete: true,
-      };
-    }
-  }
-
-  // 无游标且会话原本已打开时，自动对比「归顶正向推进」与「归底反向回退」两条路径，取步数更短的一侧
-  const topTotalCost = safeTotal + safeIdx;
-  const bottomTotalCost = safeTotal - 1 + 2 + stepsFromLatest;
-
-  if (topTotalCost <= bottomTotalCost && safeTotal <= cap) {
-    const actualFwd = Math.min(safeIdx, Math.max(0, cap - safeTotal));
-    const complete = actualFwd === safeIdx;
-    return {
-      steps: [...new Array(safeTotal).fill("up"), ...new Array(actualFwd).fill("down")],
-      reachedIdx: complete ? actualFwd : null,
-      cursorEstablished: complete,
-      complete,
-    };
-  }
-
-  const actualBack = Math.min(stepsFromLatest, Math.max(0, cap - 3));
-  const sweepDown = Math.min(safeTotal - 1, Math.max(1, cap - 2 - actualBack));
-  const reachedIdx = Math.max(0, safeTotal - 1 - actualBack);
-  const anchorEstablished = sweepDown >= safeTotal - 1;
-  const complete = reachedIdx === safeIdx && anchorEstablished;
-  return {
-    steps: [
-      ...new Array(sweepDown).fill("down"),
-      "up",
-      "down",
-      ...new Array(actualBack).fill("up"),
-    ],
-    reachedIdx: anchorEstablished ? reachedIdx : null,
-    cursorEstablished: anchorEstablished,
-    complete,
-  };
+  const steps = fromTop <= fromBottom
+    ? [...Array(total).fill("up"), ...Array(index).fill("down")]
+    : [...Array(total - 1).fill("down"), "up", "down", ...Array(behindLast).fill("up")];
+  return { steps, reachedIdx: index, complete: true };
 }
 
 // 从当前 Extension Host 子进程向上回溯定位宿主 IDE 主程序 PID（兼容 VS Code / Insiders / Cursor / VSCodium）
@@ -208,19 +123,24 @@ function checkMacAccessibilityTrustedSync() {
 }
 
 // 生成 macOS JXA 按键投递脚本：先校验辅助功能权限与前台宿主进程 PID，再逐拍发送干净的 `⌥↑` / `⌥↓` 硬件级事件并立即释放修饰键
-function buildDarwinJxaStepScript(steps, hostPid, stepDelayMs) {
+function buildDarwinJxaStepScript(steps, hostPid, stepDelayMs, sessionId = "") {
   const codes = steps.map((dir) => (dir === "up" ? 126 : 125));
   const delaySec = Math.max(0.05, (Number(stepDelayMs) || CODEX_STEP_DELAY_MS) / 1000);
   const safePid = Math.max(0, Number(hostPid) || 0);
   return [
     'ObjC.import("ApplicationServices");',
     'ObjC.import("AppKit");',
+    macAccessibility.toString(),
     "function run() {",
     "  if (!$.AXIsProcessTrusted()) {",
     '    try { $.AXIsProcessTrustedWithOptions($({ "AXTrustedCheckOptionPrompt": true })); } catch (e) {}',
     '    return "ERR_AX_PERMISSION";',
     "  }",
     `  var targetPid = ${safePid};`,
+    `  var request = { editorPid: targetPid, sessionId: ${JSON.stringify(sessionId)} };`,
+    "  var ax = macAccessibility();",
+    "  var area = ax.focusedArea(request);",
+    '  if (!area) return "ERR_NOT_FRONTMOST:0";',
     `  var codes = [${codes.join(",")}];`,
     "  var optFlag = 0x00080000;",
     "  var arrowFlags = 0x00080000 | 0x00200000 | 0x00800000;",
@@ -238,6 +158,7 @@ function buildDarwinJxaStepScript(steps, hostPid, stepDelayMs) {
     '        return "ERR_NOT_FRONTMOST:" + i;',
     "      }",
     "    }",
+    '    if (!ax.same(area, ax.focusedArea(request))) return "ERR_NOT_FRONTMOST:" + i;',
     "    var code = codes[i];",
     "    var optDown = $.CGEventCreateKeyboardEvent($(), 58, true);",
     "    $.CGEventSetFlags(optDown, optFlag);",
@@ -301,13 +222,17 @@ function runCodexTurnStepSequence(
   steps,
   {
     hostPid = 0,
+    sessionId = "",
     stepDelayMs = CODEX_STEP_DELAY_MS,
     platform = process.platform,
     registerKill = null,
     spawnImpl = spawn,
   } = {}
 ) {
-  if (!Array.isArray(steps) || steps.length === 0) {
+  if (!Array.isArray(steps) || steps.some(step => step !== "up" && step !== "down")) {
+    return Promise.resolve({ ok: false, reason: "invalid_steps" });
+  }
+  if (steps.length === 0) {
     return Promise.resolve({ ok: true, stepsExecuted: 0 });
   }
   const effectivePid = Number(hostPid) > 1 ? Number(hostPid) : resolveHostIdeAppPid();
@@ -317,7 +242,7 @@ function runCodexTurnStepSequence(
   let args = [];
   if (platform === "darwin") {
     cmd = "/usr/bin/osascript";
-    args = ["-l", "JavaScript", "-e", buildDarwinJxaStepScript(steps, effectivePid, stepDelayMs)];
+    args = ["-l", "JavaScript", "-e", buildDarwinJxaStepScript(steps, effectivePid, stepDelayMs, sessionId)];
   } else if (platform === "win32") {
     cmd = "powershell.exe";
     args = [
@@ -339,13 +264,13 @@ function runCodexTurnStepSequence(
       `for k in ${keySeq.join(" ")}; do`,
       `  if [ "${effectivePid}" -gt 1 ]; then`,
       `    fg=$(${JSON.stringify(xdotool)} getactivewindow getwindowpid 2>/dev/null || echo 0)`,
-      `    if [ "$fg" != "0" ] && [ "$fg" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
+      `    if [ "$fg" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
       "  fi",
       `  if [ "$i" -gt 0 ]; then`,
       `    sleep ${delaySec}`,
       `    if [ "${effectivePid}" -gt 1 ]; then`,
       `      fgAfter=$(${JSON.stringify(xdotool)} getactivewindow getwindowpid 2>/dev/null || echo 0)`,
-      `      if [ "$fgAfter" != "0" ] && [ "$fgAfter" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
+      `      if [ "$fgAfter" != "${effectivePid}" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi`,
       "    fi",
       "  fi",
       `  ${JSON.stringify(xdotool)} key --clearmodifiers "$k"`,
@@ -364,6 +289,7 @@ function runCodexTurnStepSequence(
     let outBuf = "";
     let errBuf = "";
     let child = null;
+    let timer;
 
     // 单次收口清理超时计时器并返回按键步进子进程的执行结果
     const finish = (res) => {
@@ -396,9 +322,10 @@ function runCodexTurnStepSequence(
 
     if (typeof registerKill === "function") {
       registerKill(killNow);
+      if (settled) return;
     }
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try {
         child.kill("SIGTERM");
       } catch {}
@@ -414,11 +341,10 @@ function runCodexTurnStepSequence(
     child.on("error", (err) => {
       finish({ ok: false, reason: "spawn_error", error: String(err?.message || err) });
     });
-    child.on("close", () => {
+    child.on("close", (exitCode) => {
       const trimmed = outBuf.trim();
-      if (trimmed.startsWith("OK:")) {
-        const n = Number(trimmed.slice(3)) || steps.length;
-        finish({ ok: true, stepsExecuted: n });
+      if (exitCode === 0 && trimmed === "OK:" + steps.length) {
+        finish({ ok: true, stepsExecuted: steps.length });
       } else if (trimmed.includes("ERR_AX_PERMISSION")) {
         finish({ ok: false, reason: "accessibility_permission" });
       } else if (trimmed.includes("ERR_NOT_FRONTMOST")) {
@@ -435,7 +361,7 @@ function runCodexTurnStepSequence(
 }
 
 module.exports = {
-  CODEX_CURSOR_TTL_MS,
+  CODEX_STEP_DELAY_MS,
   planCodexTurnKeySteps,
   resolveHostIdeAppPid,
   checkMacAccessibilityTrustedSync,

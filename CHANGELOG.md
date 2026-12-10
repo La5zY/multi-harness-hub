@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.21] - 2026-12-10
+
+- The Side Chat turn rail keeps the turn you pressed while its dots animate. Dragging still selects the dot at the release position.
+- Codex turn navigation now checks the native pane independently of the Hub's workspace filter. On macOS it can locate a message in the native transcript and verify that it entered the viewport, including while other threads are running. A changed session or an unconfirmed jump leaves the previous marker in place.
+- Selecting a turn after manually scrolling or reopening a Codex thread starts from the actual view. Long keyboard navigation can be cancelled, and the rail distinguishes key delivery from a verified arrival.
+
 ## [2.0.20] - 2026-12-10
 
 - Clicking a grouped conversation resumes the target native chat directly from Agent Sessions, Nexus or search. Choose **View Merged History** in the conversation menu to open the read-only timeline.

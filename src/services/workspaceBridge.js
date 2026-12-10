@@ -56,11 +56,14 @@ const {
   classifyFileOpenMode,
 } = require("../core/htmlPreviewServer");
 const {
-  CODEX_CURSOR_TTL_MS,
+  CODEX_STEP_DELAY_MS,
+  resolveHostIdeAppPid,
   planCodexTurnKeySteps,
   checkMacAccessibilityTrustedSync,
   runCodexTurnStepSequence,
 } = require("../core/codexTurnStepper");
+
+const { navigateCodexAxTurn } = require("../core/codexAxTurn");
 
 const GIT_DIFF_SCHEME = "harness-hub-git";
 
@@ -1947,7 +1950,7 @@ class WorkspaceBridge {
   // - Antigravity：直接驱动内置原生 `antigravity.dynamic.conversationView.jumpToPreviousTurn` / `jumpToNextTurn` 精准滚动并高亮目标轮次；
   // - Claude Code：按帧间隔驱动官方 `claude-vscode.focusLastMessage` + `previousPrompt` / `nextPrompt` 精准步进；
   // - Codex：聚焦右侧 Codex Webview 后，按 Codex 内部 `rn(e)` 状态机精确投递原生 `⌥↑` / `⌥↓`（`Alt+Up` / `Alt+Down`）轮次步进事件，支持 macOS 辅助功能一键授权引导；
-  // - 同时维护会话级相对游标与代数取消锁（`_turnJumpGen`），连续点击不同圆点时毫秒级增量跳转且自动中断旧步进。
+  // - 每个模型独立取消过期请求；Codex 优先用原生辅助功能核验视口，手动滚动后重新定位。
   async jumpToSideChatTurn(
     registry,
     {
@@ -1960,6 +1963,10 @@ class WorkspaceBridge {
       totalTurns = 1,
       prompt = "",
       alreadyOpenInSideChat = false,
+      readNativeSessionId,
+      promptIsUnique = false,
+      sessionEvidence = [],
+      referenceTurns = [],
     } = {}
   ) {
     if (!harness || !sessionId) return { ok: false, error: "Missing harness or sessionId" };
@@ -1995,7 +2002,8 @@ class WorkspaceBridge {
       });
     };
 
-    if (!alreadyOpenInSideChat) {
+    // A speculative Codex re-open changes the panel before AX can compare its conversation to the rail.
+    if (!alreadyOpenInSideChat && harness !== "codex") {
       const launchRes = await registry.launch(harness, vscode, this, {
         mode: "extension",
         sessionId,
@@ -2190,48 +2198,129 @@ class WorkspaceBridge {
         navigatedInPlace = false;
       }
     } else if (harness === "codex") {
-      let focused = false;
-      for (const focusCmd of [
-        "chatgpt.openSidebar",
-        "chatgpt.sidebarSecondaryView.focus",
-        "chatgpt.sidebarView.focus",
-      ]) {
+      const lostFocus = () => vscode.window.state?.focused === false;
+      const focusFailure = { ok: false, navigatedInPlace: false, reason: "focus_failed" };
+      if (lostFocus()) return focusFailure;
+      const nativeFocus = () => {
         try {
-          await vscode.commands.executeCommand(focusCmd);
+          if (typeof readNativeSessionId !== "function") return "mismatch";
+          const observed = readNativeSessionId();
+          const id = typeof observed === "string" ? observed : observed?.sessionId;
+          if (observed?.navigationContextChanged || observed?.isHomeScreen || (id && id !== sessionId)) return "mismatch";
+          return id === sessionId ? "match" : "unknown";
+        } catch { return "mismatch"; }
+      };
+      const unconfirmed = { ok: false, navigatedInPlace: false, reason: "session_unconfirmed" };
+      if (nativeFocus() === "mismatch") return unconfirmed;
+      let focused = false;
+      // openSidebar swallows errors inside Codex. Use the contributed view focus commands directly.
+      for (const cmd of ["chatgpt.sidebarSecondaryView.focus", "chatgpt.sidebarView.focus"]) {
+        try {
+          await vscode.commands.executeCommand(cmd);
           focused = true;
           break;
         } catch {}
       }
-      if (!isCurrentJump()) {
-        return { ok: false, cancelled: true };
-      }
-      if (!focused) {
-        return { ok: false, reason: "focus_failed", error: "Unable to focus Codex Side Chat view" };
-      }
-      await new Promise((r) => setTimeout(r, 65));
-      if (!isCurrentJump()) {
-        return { ok: false, cancelled: true };
-      }
-
-      const plan = planCodexTurnKeySteps({
-        turnIndex: safeIdx,
-        totalTurns: safeTotal,
-        prevCursor,
-        freshlyOpened: !alreadyOpenInSideChat,
-        cursorTtlMs: CODEX_CURSOR_TTL_MS,
+      if (!isCurrentJump()) return { ok: false, cancelled: true };
+      if (!focused || lostFocus()) return focusFailure;
+      const initial = nativeFocus();
+      if (initial === "mismatch") return unconfirmed;
+      const requireSessionMatch = initial === "unknown";
+      const cancel = () => { if (isCurrentJump()) this._bumpHarnessJumpGen("codex"); };
+      const abort = new AbortController();
+      this._activeCodexStepKill = () => abort.abort();
+      // A different thread can take focus without changing the VS Code window or active text editor.
+      const guard = setInterval(() => {
+        const focus = nativeFocus();
+        if (lostFocus() || focus === "mismatch" || (!requireSessionMatch && focus !== "match")) cancel();
+      }, 350);
+      const listener = vscode.window.onDidChangeWindowState?.(state => {
+        if (!state.focused) cancel();
       });
-      const stepRes = await runCodexTurnStepSequence(plan.steps, {
-        registerKill: (fn) => {
-          this._activeCodexStepKill = isCurrentJump() ? fn : null;
-        },
+      const editorListener = vscode.window.onDidChangeActiveTextEditor?.(editor => {
+        if (editor) cancel();
       });
-      if (!isCurrentJump() || stepRes.reason === "cancelled") {
-        return { ok: false, cancelled: true };
+      const deliver = async (steps, progress, token) => {
+        const subscription = token?.onCancellationRequested(cancel);
+        try {
+          for (let i = 0; i < steps.length; i += 16) {
+            if (token?.isCancellationRequested || !isCurrentJump()) return { reason: "cancelled" };
+            if (i > 0) await new Promise(r => setTimeout(r, CODEX_STEP_DELAY_MS));
+            if (!isCurrentJump()) return { reason: "cancelled" };
+            if (lostFocus() || nativeFocus() !== "match") return focusFailure;
+            const batch = steps.slice(i, i + 16);
+            progress?.report({ message: `${i} / ${steps.length}` });
+            const result = await runCodexTurnStepSequence(batch, {
+              sessionId,
+              registerKill: fn => { if (isCurrentJump()) this._activeCodexStepKill = fn; },
+            });
+            if (!result.ok) return result;
+          }
+          return { ok: true };
+        } finally {
+          subscription?.dispose();
+        }
+      };
+      let stepRes;
+      try {
+        // The view-focus command can finish before Electron forwards focus into the guest webview.
+        await new Promise(r => setTimeout(r, 65));
+        if (!isCurrentJump() || lostFocus()) return { ok: false, cancelled: true };
+        const before = nativeFocus();
+        if (before === "mismatch" || (!requireSessionMatch && before !== "match")) return unconfirmed;
+        const axRequest = {
+          turnIndex: safeIdx, totalTurns: safeTotal, prompt, promptIsUnique, sessionId, sessionTitle, sessionEvidence, referenceTurns,
+          requireSessionMatch, editorPid: process.platform === "darwin" ? resolveHostIdeAppPid() : undefined,
+          signal: abort.signal,
+        };
+        const ax = await navigateCodexAxTurn(axRequest);
+        const after = nativeFocus();
+        if (!isCurrentJump() || lostFocus() || after === "mismatch" || (!requireSessionMatch && after !== "match")) {
+          return { ok: false, cancelled: true };
+        }
+        if (requireSessionMatch && !ax.sessionVerified && ax.reason !== "accessibility_permission") return unconfirmed;
+        if (ax.dispatched && !ax.ok && ax.reason && ax.reason !== "ax_unverified_viewport") {
+          return { ok: false, navigatedInPlace: false, reason: ax.reason };
+        }
+        if (ax.ok || ax.dispatched) {
+          return { ok: true, navigationStatus: ax.ok ? "confirmed" : "dispatched",
+            navigatedInPlace: Boolean(ax.ok), reason: ax.ok ? "" : "unverified_viewport",
+            harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
+        }
+        // Pane identity is evidence for the single AX action. Keyboard sequences require a live thread observation.
+        if (requireSessionMatch && ax.reason !== "accessibility_permission") return unconfirmed;
+        if (!ax.keyboardSafe && ax.reason !== "unsupported_platform") {
+          stepRes = { ok: false, reason: ax.reason || "focus_failed" };
+        } else {
+          const plan = planCodexTurnKeySteps({ turnIndex: safeIdx, totalTurns: safeTotal });
+          if (!plan.complete) return { ok: false, navigatedInPlace: false, reason: "invalid_turn" };
+          stepRes = plan.steps.length > 16 && vscode.window.withProgress
+            ? await vscode.window.withProgress({
+              location: vscode.ProgressLocation.Notification,
+              title: `Navigating to Codex turn #${safeNum}`,
+              cancellable: true,
+            }, (progress, token) => deliver(plan.steps, progress, token))
+            : await deliver(plan.steps);
+          if (stepRes.ok && process.platform === "darwin" && ax.keyboardSafe &&
+              isCurrentJump() && !lostFocus() && nativeFocus() === "match") {
+            const reading = await navigateCodexAxTurn({ ...axRequest, probeOnly: true });
+            if (reading.targetVisible && isCurrentJump() && !lostFocus() && nativeFocus() === "match") {
+              return { ok: true, navigationStatus: "confirmed", navigatedInPlace: true,
+                harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
+            }
+          }
+        }
+      } finally {
+        clearInterval(guard);
+        if (isCurrentJump()) this._activeCodexStepKill = null;
+        editorListener?.dispose();
+        listener?.dispose();
       }
-
+      if (!isCurrentJump() || stepRes.reason === "cancelled") return { ok: false, cancelled: true };
       if (stepRes.ok) {
-        rememberTurnCursor(plan.reachedIdx);
-        navigatedInPlace = Boolean(plan.complete);
+        // OS delivery has no native viewport acknowledgement.
+        return { ok: true, navigationStatus: "dispatched", navigatedInPlace: false,
+          reason: "unverified_viewport", harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
       } else {
         navigatedInPlace = false;
         failureReason = stepRes.reason || "exec_failed";
