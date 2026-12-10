@@ -26,7 +26,7 @@ function windowsBatchLaunch(file, args) {
 }
 
 // 优先解析官方 npm CLI 的原生/Node 入口，保留自定义批处理的普通参数调用。
-function windowsTerminalLaunch(file, args, harnessId, findBinary) {
+function resolveWindowsCli(file, args, harnessId, findBinary) {
   let launch = { file, args, env: {} };
   if (/\.(?:bat|cmd)$/i.test(file)) {
     const pkg = { codex: "@openai/codex", claude: "@anthropic-ai/claude-code" }[harnessId];
@@ -48,7 +48,12 @@ function windowsTerminalLaunch(file, args, harnessId, findBinary) {
     else if (target && /\.exe$/i.test(target)) launch.file = target;
     else launch = windowsBatchLaunch(file, args);
   }
-  // 在已有 cmd、PowerShell 或 Bash 终端里执行固定指令，完成后回到原来的交互 shell。
+  return launch;
+}
+
+// 在已有 cmd、PowerShell 或 Bash 终端里执行固定指令，完成后回到原来的交互 shell。
+function windowsTerminalLaunch(file, args, harnessId, findBinary) {
+  const launch = resolveWindowsCli(file, args, harnessId, findBinary);
   const script = [
     '$ErrorActionPreference = "Stop"',
     '$p = New-Object System.Diagnostics.ProcessStartInfo',
@@ -70,4 +75,4 @@ function windowsTerminalLaunch(file, args, harnessId, findBinary) {
   };
 }
 
-module.exports = { windowsBatchLaunch, windowsTerminalLaunch };
+module.exports = { windowsBatchLaunch, resolveWindowsCli, windowsTerminalLaunch };

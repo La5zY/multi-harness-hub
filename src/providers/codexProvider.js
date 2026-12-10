@@ -7,7 +7,6 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
 const { BaseProvider } = require("./baseProvider");
 const {
@@ -32,7 +31,7 @@ const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/file
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
-const { findBinary, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure } = require("../core/cliProcesses");
+const { findBinary, spawnCliProcess, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure } = require("../core/cliProcesses");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
@@ -818,7 +817,7 @@ class CodexProvider extends BaseProvider {
     }
     const validCwd = hasProject ? projectPath : ensureStandaloneWorkspaceDir();
 
-    const child = spawn(cli, ["app-server"], {
+    const child = spawnCliProcess(cli, ["app-server"], {
       cwd: validCwd,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

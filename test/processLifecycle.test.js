@@ -465,3 +465,35 @@ test("Linux turn navigation accepts an installed helper under a punctuated path 
   assert.equal((await exec("/bin/sh",args,options)).stdout.trim(),"ERR_NOT_FRONTMOST:0");
   assert.equal(fs.readFileSync(log,"utf8").trim().split("\n").length,2);
 });
+
+test("Claude background turns and one-shot review retain argv and stdin through a Windows npm shim", async t => {
+  const { ClaudeProvider } = require("../src/providers/claudeProvider");
+  const { execFileAsync } = require("../src/core/cliProcesses");
+  const dir = fixture(t), binDir = path.join(dir,"npm tools (local)");
+  const pkg = path.join(binDir,"node_modules","@anthropic-ai","claude-code");
+  fs.mkdirSync(pkg, {recursive:true});
+  const app = path.join(pkg,"cli.js");
+  fs.writeFileSync(app, [
+    '#!/usr/bin/env node',
+    'let input = ""; process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", chunk => { input += chunk; });',
+    'process.stdin.on("end", () => console.log(JSON.stringify({',
+    '  session_id: input.trim(), args: process.argv.slice(2), side: process.env.MHH_EPHEMERAL_SIDE',
+    '})));',
+  ].join("\n"),{mode:0o700});
+  fs.writeFileSync(path.join(pkg,"package.json"),JSON.stringify({bin:{claude:"cli.js"}}));
+  const wrapper = path.join(binDir,"claude.cmd");
+  fs.writeFileSync(wrapper,"@exit /b 9\r\n");
+  const entry = process.platform === "win32" ? wrapper : app;
+  const provider = new ClaudeProvider();
+  t.after(() => provider.dispose());
+  const input = 'Review R&D "summary"\n第二段';
+  const turn = await provider._runClaudePrintTurn(entry,{prompt:input,cwd:dir,sessionId:"existing"});
+  assert.deepEqual(turn,{ok:true,sessionId:input});
+  const argv = ["--name", "R&D (draft)"];
+  const result = await execFileAsync(entry,argv,5000,{
+    input, cwd:dir, env:{...process.env,MHH_EPHEMERAL_SIDE:"1"},
+  });
+  assert.ok(result.ok);
+  assert.deepEqual(JSON.parse(result.stdout),{session_id:input,args:argv,side:"1"});
+});

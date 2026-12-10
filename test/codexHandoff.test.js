@@ -9,7 +9,7 @@ const { once } = require("node:events");
 const { CodexProvider } = require("../src/providers/codexProvider");
 
 // 创建只处理模拟 RPC 的子进程和窗口 API。
-function fixture(t, { resumeError = false, windowId = "17", dropTurn = false, approval = false, terminal = "turn/completed" } = {}) {
+function fixture(t, { resumeError = false, windowId = "17", dropTurn = false, approval = false, terminal = "turn/completed", npmShim = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-handoff-"));
   const binary = path.join(dir, "app-server");
   const log = path.join(dir, "requests");
@@ -46,7 +46,17 @@ function fixture(t, { resumeError = false, windowId = "17", dropTurn = false, ap
   `, { mode: 0o700 });
   const provider = new CodexProvider();
   // 使用当前 Node 可执行文件启动测试服务。
-  provider.resolveCliBinary = () => process.execPath;
+  let launcher = process.execPath;
+  if (npmShim && process.platform === "win32") {
+    const shimDir = path.join(dir, "npm tools (local)");
+    const pkg = path.join(shimDir, "node_modules", "@openai", "codex");
+    fs.mkdirSync(pkg, { recursive: true });
+    launcher = path.join(shimDir, "codex.cmd");
+    fs.writeFileSync(launcher, "@exit /b 9\r\n");
+    fs.copyFileSync(binary, path.join(pkg, "cli.js"));
+    fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({bin:{codex:"cli.js"}}));
+  }
+  provider.resolveCliBinary = () => launcher;
   // 模拟扩展已成功激活。
   provider._ensureExtensionActive = async () => true;
   const routes = [];
@@ -104,6 +114,17 @@ for (const sessionId of ["existing", ""]) {
     assert.equal(requests[0].params.approvalPolicy, undefined);
   });
 }
+
+test("a persistent Codex server reached through the Windows npm launcher accepts JSON-RPC over stdin", async t => {
+  const f = fixture(t, { npmShim: true });
+  const result = await f.send("existing");
+  assert.equal(result.accepted, true);
+  const [child] = f.provider._activeChildren;
+  assert.ok(child);
+  await once(child, "close");
+  assert.equal(f.requests().filter(r => r.method === "turn/start").length, 1);
+  assert.equal(f.provider._activeChildren.size, 0);
+});
 
 test("failed resume never creates or sends another thread", async t => {
   const f = fixture(t, { resumeError: true });

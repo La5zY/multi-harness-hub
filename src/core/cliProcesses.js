@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, execFile } = require("node:child_process");
+const { resolveWindowsCli } = require("./windowsCliLaunch");
 
 // 判断给定操作系统 PID 是否仍在运行（使用信号 0 零副作用探测）
 // Zero-side-effect OS process liveness probe via signal 0
@@ -116,6 +117,23 @@ function terminateOwnedChild(child) {
   child.kill("SIGTERM");
 }
 
+// 终端和后台 RPC 共享 Windows 包装器解析。已有调用者的 cwd、管道和隔离环境原样传递。
+function cliProcessArgs(file, args, options) {
+  if (process.platform !== "win32" || !/\.(?:cmd|bat)$/i.test(file)) return [file, args, options];
+  const harness = path.basename(file, path.extname(file)).toLowerCase();
+  const launch = resolveWindowsCli(file, args, harness, findBinary);
+  return [launch.file, launch.args, {
+    ...options,
+    env: { ...(options.env || process.env), ...launch.env },
+    windowsVerbatimArguments: Boolean(launch.verbatim),
+  }];
+}
+
+// 用可持续读写的管道启动真实 CLI 进程。
+function spawnCliProcess(file, args, options) {
+  return spawn(...cliProcessArgs(file, args, options));
+}
+
 // 异步调用外部可执行程序并返回 `{ ok, stdout, stderr }`，立即关闭子进程 stdin 防止 CLI（如 `codex exec`）阻塞等待标准输入
 function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
   return new Promise((resolve) => {
@@ -128,7 +146,7 @@ function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
     };
     if (options.env) execOpts.env = options.env;
     if (options.cwd) execOpts.cwd = options.cwd;
-    const child = execFile(bin, args, execOpts, (err, stdout, stderr) => {
+    const child = execFile(...cliProcessArgs(bin, args, execOpts), (err, stdout, stderr) => {
       if (err) {
         resolve({ ok: false, stdout: stdout || "", stderr: stderr || "", code: err.code, killed: err.killed, signal: err.signal });
       } else {
@@ -172,7 +190,7 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
     let settled = false;
     let buf = "";
     let stderrBuf = "";
-    const child = spawn(bin, args, {
+    const child = spawnCliProcess(bin, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: process.env,
     });
@@ -288,6 +306,7 @@ function shellQuote(arg) {
 module.exports = {
   isPidAlive,
   terminateOwnedChild,
+  spawnCliProcess,
   peerReviewFailure,
   findBinary,
   execFileAsync,

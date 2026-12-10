@@ -7,7 +7,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { spawn } = require("node:child_process");
 const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
@@ -33,7 +32,7 @@ const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/fileChangeCache");
-const { findBinary, execFileAsync, peerReviewFailure, terminateOwnedChild } = require("../core/cliProcesses");
+const { findBinary, spawnCliProcess, execFileAsync, peerReviewFailure, terminateOwnedChild } = require("../core/cliProcesses");
 const { querySqliteRows } = require("../core/sqlite");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 
@@ -673,7 +672,7 @@ class ClaudeProvider extends BaseProvider {
         args.push("--name", deepReadTitle);
       }
 
-      const child = spawn(cli, args, {
+      const child = spawnCliProcess(cli, args, {
         cwd,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
