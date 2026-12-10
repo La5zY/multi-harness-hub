@@ -2,6 +2,10 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.18] - 2026-12-10
+
+- Removed the token totals from the sidebar Tools menu and its maintenance entry. The Nexus dashboard continues to show daily and weekly usage and the breakdown by harness.
+
 ## [2.0.17] - 2026-12-10
 
 - The sidebar pulses while a session is working. Waiting for input and unread replies have static indicators. Git changes in an empty project no longer light up its activity indicator.
