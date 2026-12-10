@@ -292,6 +292,16 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     const savedStore = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");
     const savedBytes = fs.readFileSync(savedStore);
     const savedState = JSON.stringify(daemon.rooms.get("release"));
+    for (const action of ["create","join"]) {
+      for (const peerId of [7,null," ","p".repeat(257)]) {
+        const result = await httpJsonRequest("POST", route("/api/rooms/" + action), {
+          roomId:"release", inviteToken:room.inviteToken, peerId, name:"Should remain unchanged",
+        });
+        assert.equal(result.status,400);
+        assert.equal(JSON.stringify(daemon.rooms.get("release")),savedState);
+        assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
+      }
+    }
     for (const invalidPart of [
       {artifacts: [{id:"notes", title:"Changed"}, {id:7}]},
       {artifact: {id:"  "}}, {artifacts: [{id:"n".repeat(257)}]}, {artifacts: {}},
@@ -311,6 +321,17 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     const revised = daemon.rooms.get("release").artifacts;
     assert.equal(revised.notes.title,"Revised");
     assert.equal(revised["Release 说明-2"].title,"Second");
+    const defaultHost = await httpJsonRequest("POST", route("/api/rooms/create"), {roomId:"second"});
+    assert.equal(defaultHost.ok,true);
+    assert.ok(Object.keys(defaultHost.room.peers).some(id => id.startsWith("peer-")));
+    for (const addition of [{}, {peerId:"协作者 2"}]) {
+      const joined = await httpJsonRequest("POST", route("/api/rooms/join"), {
+        roomId:"release",inviteToken:room.inviteToken,...addition,
+      });
+      assert.equal(joined.ok,true);
+      if (addition.peerId) assert.equal(joined.peerId,addition.peerId);
+      else assert.match(joined.peerId,/^peer-[a-f0-9]+$/);
+    }
     const daemonInfoFile = path.join(baseHome, ".multi-harness-hub", "daemon.json");
     const info = JSON.parse(fs.readFileSync(daemonInfoFile, "utf8"));
     fs.writeFileSync(daemonInfoFile, JSON.stringify({...info, localApiUrl: "http://example.test"}));
@@ -339,20 +360,38 @@ test("preview detects an editor's concurrent atomic save and reads the new revis
   t.after(() => server.dispose());
   const { url } = await server.buildPreviewUrl(file, [dir]);
   const originalOpen = fs.openSync;
-  let saved = false;
+  let saveAttempted = false;
+  let saveDeferred = false;
   const patch = t.mock.method(fs, "openSync", function(target, flags, ...rest) {
     const descriptor = originalOpen.call(this, target, flags, ...rest);
-    if (!saved && typeof flags === "number" && target === fs.realpathSync(file)) {
-      saved = true;
-      fs.renameSync(replacement, file);
+    if (!saveAttempted && typeof flags === "number" && target === fs.realpathSync(file)) {
+      saveAttempted = true;
+      try {
+        fs.renameSync(replacement, file);
+      } catch (error) {
+        if (process.platform !== "win32" || !["EACCES", "EPERM", "EBUSY"].includes(error.code)) {
+          fs.closeSync(descriptor);
+          throw error;
+        }
+        // Windows 编辑器须等当前预览描述符关闭后才能替换文件。
+        saveDeferred = true;
+      }
     }
     return descriptor;
   });
   const interrupted = await fetch(url);
-  assert.equal(saved, true);
-  assert.equal(interrupted.status, 403);
-  assert.doesNotMatch(await interrupted.text(), /initial revision|updated revision/);
+  const firstBody = await interrupted.text();
+  assert.equal(saveAttempted, true);
   patch.mock.restore();
+  if (saveDeferred) {
+    assert.equal(interrupted.status, 200);
+    assert.match(firstBody, /initial revision/);
+    assert.doesNotMatch(firstBody, /updated revision/);
+    fs.renameSync(replacement, file);
+  } else {
+    assert.equal(interrupted.status, 403);
+    assert.doesNotMatch(firstBody, /initial revision|updated revision/);
+  }
   const current = await fetch(url);
   assert.equal(current.status, 200);
   assert.match(await current.text(), /updated revision/);

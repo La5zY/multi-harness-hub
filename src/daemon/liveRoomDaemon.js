@@ -84,6 +84,11 @@ function roomDictionary(entries) {
   return Object.assign(Object.create(null), entries);
 }
 
+// 成员与制品保留原有字符串键；拒绝会被隐式转换或无限增长的标识。
+function validRoomEntryId(id) {
+  return typeof id === "string" && id.length <= 256 && id.trim().length > 0;
+}
+
 // 只定义可枚举的数据项，调用者给定的名称不参与对象行为。
 function setRoomEntry(dictionary, key, value) {
   Object.defineProperty(dictionary, key, { value, enumerable: true, writable: true, configurable: true });
@@ -534,7 +539,8 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         }
         const inviteToken =
           existing?.inviteToken || String(body.inviteToken || crypto.randomBytes(12).toString("hex"));
-        const peerId = String(body.peerId || `peer-${os.hostname()}`);
+        const peerId = body.peerId === undefined ? `peer-${os.hostname()}` : body.peerId;
+        if (!validRoomEntryId(peerId)) return sendJson(res, 400, {ok: false, error: "Invalid peer ID"});
         const peerName = String(body.peerName || os.userInfo().username || "Host");
         const now = Date.now();
 
@@ -604,7 +610,8 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           return sendJson(res, 403, { ok: false, error: "Invalid room invite token" });
         }
         const now = Date.now();
-        const peerId = String(body.peerId || `peer-${crypto.randomBytes(3).toString("hex")}`);
+        const peerId = body.peerId === undefined ? `peer-${crypto.randomBytes(3).toString("hex")}` : body.peerId;
+        if (!validRoomEntryId(peerId)) return sendJson(res, 400, {ok: false, error: "Invalid peer ID"});
         const peerName = String(body.peerName || os.hostname() || "Teammate");
         setRoomEntry(room.peers, peerId, {
           peerId,
@@ -706,7 +713,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         const artifacts = Object.hasOwn(body, "artifacts") ? body.artifacts :
           Object.hasOwn(body, "artifact") ? [body.artifact] : [];
         if (!Array.isArray(artifacts) || artifacts.some(artifact => !isJsonObject(artifact) ||
-            typeof artifact.id !== "string" || !artifact.id.trim() || artifact.id.length > 256)) {
+            !validRoomEntryId(artifact.id))) {
           return sendJson(res, 400, { ok: false, error: "Each artifact needs a non-empty string ID of at most 256 characters." });
         }
         const now = Date.now();
