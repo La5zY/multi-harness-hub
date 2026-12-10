@@ -182,7 +182,7 @@ function resolveFocusedSession({
   sessions = [],
   activeHarness = "antigravity",
   openSessionKey = "",
-  openSessionSelectedAt = 0,
+  allowFocusFallback = true,
   manualSessionKey = "",
   workspacePath = "",
 } = {}) {
@@ -202,8 +202,9 @@ function resolveFocusedSession({
   const manual = findByKey(manualSessionKey);
   if (manual) return manual;
 
-  // 2. 检查是否有正在实时执行（running / needs_you）的会话
-  // 2. Live running session (if newer than left-sidebar static click, auto-follow the live work!)
+  const selected = findByKey(openSessionKey);
+  if (selected || !allowFocusFallback || openSessionKey) return selected;
+
   const runningSessions = sessions
     .filter((s) => s.activityState === "running" || s.activityState === "needs_you")
     .sort((a, b) => {
@@ -216,20 +217,7 @@ function resolveFocusedSession({
       return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
 
-  const leftSelected = findByKey(openSessionKey);
-  if (leftSelected) {
-    if (
-      leftSelected.activityState === "running" ||
-      leftSelected.activityState === "needs_you" ||
-      runningSessions.length === 0 ||
-      openSessionSelectedAt > (runningSessions[0].updatedAt || 0)
-    ) {
-      return leftSelected;
-    }
-  }
-
   if (runningSessions.length > 0) return runningSessions[0];
-  if (leftSelected) return leftSelected;
 
   // 3. 当前 VS Code 打开的本地工作区（如 02_AI_Decade_Mastery_Lab）里最新的对话
   // 3. Latest session belonging to the current VS Code workspace folder
@@ -1186,7 +1174,7 @@ function buildCrossHarnessBoard({
   sessions = [],
   activeHarness = "antigravity",
   openSessionKey = "",
-  openSessionSelectedAt = 0,
+  allowFocusFallback = true,
   filterMode = "cross", // "cross" | "workspace" | "all" | "antigravity" | "codex" | "claude"
   workspacePath = "",
   baseHome = HOME,
@@ -1195,7 +1183,7 @@ function buildCrossHarnessBoard({
     sessions,
     activeHarness,
     openSessionKey,
-    openSessionSelectedAt,
+    allowFocusFallback,
     workspacePath,
   });
 

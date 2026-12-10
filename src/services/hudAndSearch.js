@@ -3,6 +3,10 @@
  */
 "use strict";
 
+const { readGroupsForNavigation } = require("../core/sessionGroups");
+const { projectSessionGroups } = require("../core/sessionGroupProjection");
+const { resolveSessionFocus } = require("../core/sessionFocus");
+
 const path = require("node:path");
 const vscode = require("vscode");
 const { enrichHubDataWithGit } = require("../core/git");
@@ -60,15 +64,6 @@ function resolveActiveTelemetryPayload({
     const sid = openSessionKey.slice(activeHarness.length + 1);
     chosen = sessions.find((s) => s.harness === activeHarness && s.id === sid) || null;
   }
-  if (!chosen) {
-    chosen =
-      sessions.find((s) => s.harness === activeHarness && s.activityState === "running") ||
-      sessions.find((s) => s.harness === activeHarness && s.activityState === "needs_you") ||
-      sessions.find((s) => s.harness === activeHarness) ||
-      sessions[0] ||
-      null;
-  }
-
   // Carry over harness-level weekly remaining quota if another recent session of the same harness recorded it
   let weeklyPct = chosen?.telemetry?.weeklyRemainingPct ?? null;
   if (weeklyPct === null) {
@@ -135,9 +130,7 @@ class SideChatTelemetryHud {
         : this._registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
       // 底层会话文件与当前焦点均未变化时直接跳过，避免空闲时每 1.2 秒重复重算状态栏
       const liveOpenKey =
-        (typeof this._getOpenSessionKey === "function" && this._getOpenSessionKey()) ||
-        this._lastOpenSessionKey ||
-        "";
+        typeof this._getOpenSessionKey === "function" ? this._getOpenSessionKey() : this._lastOpenSessionKey || "";
       const liveTick = this._hasLiveActivity ? Math.floor(Date.now() / 5000) : 0;
       const sig = `${this._registry.computeFingerprint(cfg.enabledHarnesses)}|${activeHarness}|${liveOpenKey}|${liveTick}`;
       if (sig === this._lastCacheSig) return;
@@ -290,9 +283,10 @@ async function showOmniSearchPalette({
   const staticItems = [];
 
   // 1. Conversations
-  if (data.sessions.length > 0) {
+  const conversations = projectSessionGroups(data, readGroupsForNavigation(registry._baseHome)).data.sessions;
+  if (conversations.length > 0) {
     staticItems.push({ label: "Conversations", kind: vscode.QuickPickItemKind.Separator });
-    for (const s of data.sessions) {
+    for (const s of conversations) {
       const hName = registry.getLabel(s.harness);
       const telStr = formatTelemetryInline(s.telemetry, s.tokensLabel);
       const descParts = [hName];
@@ -563,6 +557,7 @@ async function showOmniSearchPalette({
 
       if (picked.entryType === "session") {
         const s = picked.session;
+        if (await viewProvider?.openGroupedHistory?.(s.harness, s.id)) return;
         if (viewProvider) {
           viewProvider.notifySessionSelectedFromSearch(s.harness, s.id);
         }
@@ -610,57 +605,21 @@ async function showTurnDirectoryPalette({
 } = {}) {
   const cfg = readHubConfig();
   const data = registry.loadAll(cfg);
-  const openState = viewProvider ? viewProvider.getOpenSessionState() : { openSessionKey: "" };
   const activeHarness =
     (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
     (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
     registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
 
-  let targetSession = null;
-  let detectedFocusedId = "";
-  let detectedIsHome = false;
-  if (typeof registry.detectFocusedSession === "function") {
-    const validIds = (data.sessions || [])
-      .filter((s) => s.harness === activeHarness)
-      .map((s) => s.id);
-    const effStorageDb = resolveEffectiveWorkspaceStateDb({
-      storageDbPath,
-      globalStorageDbPath,
-    });
-    const detected = registry.detectFocusedSession(activeHarness, {
-      storageDbPath: effStorageDb || storageDbPath,
-      globalStorageDbPath,
-      validSessionIds: validIds,
-    });
-    if (detected?.isHomeScreen) {
-      detectedIsHome = true;
-    } else if (detected?.sessionId) {
-      detectedFocusedId = detected.sessionId;
-    }
-  }
-  const recentLeftClick =
-    Boolean(openState.selectedAt) && Date.now() - Number(openState.selectedAt || 0) < 2500;
-  if (detectedIsHome && !recentLeftClick) {
-    vscode.window.showInformationMessage("Open a conversation in Side Chat first to jump between turns.");
-    return null;
-  }
-  if (!openState.launchLocked && detectedFocusedId) {
-    targetSession =
-      (data.sessions || []).find((s) => s.harness === activeHarness && s.id === detectedFocusedId) || null;
-  }
-  if (!targetSession && openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
-    const sid = openState.openSessionKey.slice(activeHarness.length + 1);
-    targetSession = (data.sessions || []).find((s) => s.harness === activeHarness && s.id === sid) || null;
-  }
-  if (!targetSession && detectedFocusedId) {
-    targetSession =
-      (data.sessions || []).find((s) => s.harness === activeHarness && s.id === detectedFocusedId) || null;
-  }
-  if (!targetSession && openState.openSessionKey) {
-    const [h, ...rest] = openState.openSessionKey.split(":");
-    const sid = rest.join(":");
-    targetSession = (data.sessions || []).find((s) => s.harness === h && s.id === sid) || null;
-  }
+  const sessions = data.sessions || [];
+  const effStorageDb = resolveEffectiveWorkspaceStateDb({ storageDbPath, globalStorageDbPath });
+  const detected = registry.detectFocusedSession?.(activeHarness, {
+    storageDbPath: effStorageDb || storageDbPath,
+    globalStorageDbPath,
+    validSessionIds: null,
+  });
+  const state = viewProvider?.getOpenSessionState(activeHarness);
+  const key = resolveSessionFocus(activeHarness, state, detected);
+  const targetSession = sessions.find((s) => s.harness + ":" + s.id === key);
   if (!targetSession) {
     vscode.window.showInformationMessage("Open a conversation in Side Chat first to jump between turns.");
     return null;
@@ -714,21 +673,14 @@ async function showTurnDirectoryPalette({
         (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
         (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
         activeHarness;
-      let liveFocusedId = "";
-      let liveIsHome = false;
-      if (typeof registry.detectFocusedSession === "function") {
-        const effStorageDb = resolveEffectiveWorkspaceStateDb({
-          storageDbPath,
-          globalStorageDbPath,
-        });
-        const liveDet = registry.detectFocusedSession(targetSession.harness, {
-          storageDbPath: effStorageDb || storageDbPath,
-          globalStorageDbPath,
-          validSessionIds: null,
-        });
-        liveFocusedId = liveDet?.sessionId || "";
-        liveIsHome = Boolean(liveDet?.isHomeScreen);
-      }
+      if (currentActiveHarness !== targetSession.harness) return;
+      const liveDetected = registry.detectFocusedSession?.(currentActiveHarness, {
+        storageDbPath: effStorageDb || storageDbPath,
+        globalStorageDbPath,
+        validSessionIds: null,
+      });
+      const current = viewProvider?.getOpenSessionState(currentActiveHarness);
+      if (resolveSessionFocus(currentActiveHarness, current, liveDetected) !== key) return;
       await bridge.jumpToSideChatTurn(registry, {
         harness: targetSession.harness,
         sessionId: targetSession.id,
@@ -738,12 +690,7 @@ async function showTurnDirectoryPalette({
         turnNumber: t.turnNumber,
         totalTurns: outline.totalTurns,
         prompt: t.prompt,
-        alreadyOpenInSideChat: Boolean(
-          targetSession.harness === currentActiveHarness &&
-            !liveIsHome &&
-            liveFocusedId &&
-            liveFocusedId === targetSession.id
-        ),
+        alreadyOpenInSideChat: liveDetected?.sessionId === targetSession.id,
       });
     });
 

@@ -1256,6 +1256,7 @@ function assignSessionToProject({
   sessionId,
   projectPath = "",
   projectName = "",
+  onlyIfUnassigned = false,
   baseHome = HOME,
 } = {}) {
   const hid = String(harness || "").trim();
@@ -1276,7 +1277,7 @@ function assignSessionToProject({
     String(projectName || "").replace(/\s+/g, " ").trim() ||
     (normPath ? projectNameFromPath(normPath) : "");
 
-  if (normPath) {
+  if (normPath && !onlyIfUnassigned) {
     const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
     const isLinkedWorktree =
       Boolean(mainRoot && mainRoot !== normPath && findGitRoot(normPath) === normPath);
@@ -1288,7 +1289,13 @@ function assignSessionToProject({
       normPath = registered.projectPath;
     }
   }
+  let preserved;
   _mutateProjectTopology(baseHome, (topo) => {
+    // 自动接力和新对话检测可能晚于手动移动；在同一把锁内保留最新的明确归属。
+    if (onlyIfUnassigned && topo.sessionOverrides[sKey]) {
+      preserved = topo.sessionOverrides[sKey];
+      return false;
+    }
     topo.sessionOverrides[sKey] = {
       projectPath: normPath,
       projectName: cleanName,
@@ -1297,6 +1304,12 @@ function assignSessionToProject({
     };
     return true;
   });
+  if (preserved) {
+    return {
+      ok: true, sessionKey: sKey, projectPath: preserved.projectPath,
+      projectName: preserved.projectName, unchanged: true,
+    };
+  }
 
   return {
     ok: true,

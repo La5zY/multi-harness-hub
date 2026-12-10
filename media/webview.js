@@ -131,7 +131,18 @@
   let lastUserScrollAt = 0;
   let programmaticScrollUntil = 0;
   let lastAutoScrolledSessionKey = "";
-  let lastManualSessionClick = { key: "", at: 0 };
+  let pendingSessionClick = 0;
+  let sessionClickSequence = Date.now();
+  let acknowledgedClick = 0;
+
+  // 同时拒绝点击确认之前和确认之后才送达的旧焦点消息。
+  function acceptsFocusMessage(sequence) {
+    if (Number.isFinite(sequence) && sequence < acknowledgedClick) return false;
+    if (pendingSessionClick && sequence !== pendingSessionClick) return false;
+    if (Number.isFinite(sequence)) acknowledgedClick = sequence;
+    pendingSessionClick = 0;
+    return true;
+  }
 
   /* ---- 实心从右向左渐变 + 3D 凸起像素涌动渲染引擎（深色→浅色→白 · Antigravity 蓝 · Codex 绿 · Claude 紫 · 协同项目实时混色） ---- */
   const PIXEL_PRISM_PALETTES = {
@@ -1424,10 +1435,11 @@
     closeCtxMenu();
     state.activeHarness = target;
     state.activeSessionKey = "";
-    lastManualSessionClick = { key: "", at: 0 };
+    pendingSessionClick = ++sessionClickSequence;
     renderAll();
     vscode.postMessage({
       type: "newSession",
+      clickSequence: pendingSessionClick,
       harness: target,
       modelLabel: chosenModel,
       standalone: true,
@@ -1461,23 +1473,12 @@
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
 
-    const isAgyActive = state.activeHarness === "antigravity";
     const toolEntries = [
       {
         icon: ICONS.home,
         label: "Nexus Dashboard & AI Briefing",
         sub: "Open center command deck · ⌥⌘H",
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
-      },
-      {
-        icon: ICONS.attach,
-        label: isAgyActive
-          ? "Attach / Copy @Files for Antigravity…"
-          : `Attach Files to ${activeSideChatName()} Side Chat…`,
-        sub: isAgyActive
-          ? "Add to Antigravity Chat, copy @paths & focus panel · ⌥⌘A"
-          : "Add PPTX, PDF, images, code or folders · ⌥⌘A",
-        onClick: () => vscode.postMessage({ type: "pickAndAttachToSideChat" }),
       },
       {
         icon: ICONS.sync,
@@ -3380,6 +3381,21 @@
       }
       items.push(
         { icon: ICONS.edit, label: "Rename (F2)", onClick: () => startSessionRename(key) },
+        ...(s.historyMergeAvailable ? [{
+          icon: ICONS.nestProject,
+          label: "Merge Histories…",
+          onClick: () => vscode.postMessage({ type: "mergeSessionHistories", harness: s.harness, sessionId: s.id }),
+        }] : []),
+        ...(s.mergedSourceKeys?.length ? [
+          {
+            icon: ICONS.file, label: "View Merged History",
+            onClick: () => vscode.postMessage({ type: "viewMergedHistory", harness: s.harness, sessionId: s.id }),
+          },
+          {
+            icon: ICONS.branch, label: "Dissolve History Group",
+            onClick: () => vscode.postMessage({ type: "dissolveHistoryGroup", harness: s.harness, sessionId: s.id }),
+          },
+        ] : []),
         ...(s.belongsToRealProject
           ? [
               {
@@ -3583,6 +3599,10 @@
           state._lastTitleClickKey = `s:${key}`;
           state._lastTitleClickAt = Date.now();
         }
+        if (s.mergedSourceKeys?.length) {
+          vscode.postMessage({ type: "viewMergedHistory", harness: s.harness, sessionId: s.id });
+          return;
+        }
         if (s.activityState === "unread") {
           s.activityState = "";
           if (state.activityCounts && state.activityCounts.unread > 0) {
@@ -3592,7 +3612,7 @@
         }
         state.activeSessionKey = key;
         lastAutoScrolledSessionKey = key;
-        lastManualSessionClick = { key, at: Date.now() };
+        pendingSessionClick = ++sessionClickSequence;
         state.activeHarness = s.harness;
         if (state.filterHarness !== "all" && state.filterHarness !== s.harness) {
           state.filterHarness = s.harness;
@@ -3601,6 +3621,7 @@
         renderAll();
         vscode.postMessage({
           type: "openSession",
+          clickSequence: pendingSessionClick,
           harness: s.harness,
           sessionId: s.id,
           projectPath: s.projectPath || "",
@@ -4506,16 +4527,8 @@
       if (Array.isArray(msg.enabledHarnesses) && msg.enabledHarnesses.length > 0) {
         state.enabledHarnesses = msg.enabledHarnesses;
       }
-      const manualClickLocked = Boolean(
-        !msg.initialLoad &&
-          lastManualSessionClick.key &&
-          Date.now() - lastManualSessionClick.at < 750
-      );
-      if (msg.activeHarness) {
-        if (!manualClickLocked) {
-          state.activeHarness = msg.activeHarness;
-        }
-      }
+      const manualClickLocked = !acceptsFocusMessage(msg.clickSequence);
+      if (msg.activeHarness && !manualClickLocked) state.activeHarness = msg.activeHarness;
       if (typeof msg.revealLabel === "string" && msg.revealLabel) {
         state.revealLabel = msg.revealLabel;
       }
@@ -4526,11 +4539,8 @@
       let activeSessionClearedFromBackend = false;
       const prevSessionKey = state.activeSessionKey;
       if (typeof msg.activeSessionKey === "string") {
-        if (manualClickLocked && msg.activeSessionKey === lastManualSessionClick.key) {
-          lastManualSessionClick = { key: "", at: 0 };
-        }
         if (
-          !(manualClickLocked && msg.activeSessionKey !== lastManualSessionClick.key) &&
+          !manualClickLocked &&
           msg.activeSessionKey !== state.activeSessionKey
         ) {
           state.activeSessionKey = msg.activeSessionKey;
@@ -4570,7 +4580,7 @@
         msg.initialLoad ||
           state.forceNextStateRender ||
           genuinelySwitchedToNewSession ||
-          (activeSessionClearedFromBackend && !state.isPointerOverList)
+          activeSessionClearedFromBackend
       );
       state.forceNextStateRender = false;
 
@@ -4610,17 +4620,11 @@
       }
     } else if (msg.type === "selectSession" && msg.harness && msg.sessionId) {
       const prevSessionKey = state.activeSessionKey;
-      const nextKey = msg.harness + ":" + msg.sessionId;
+      const nativeKey = msg.harness + ":" + msg.sessionId;
+      const group = state.sessions.find(s => s.mergedSourceKeys?.includes(nativeKey));
+      const nextKey = group ? group.harness + ":" + group.id : nativeKey;
       const forceScroll = Boolean(msg.forceScroll);
-      if (forceScroll) {
-        lastManualSessionClick = { key: nextKey, at: Date.now() };
-      } else if (
-        lastManualSessionClick.key &&
-        Date.now() - lastManualSessionClick.at < 750 &&
-        nextKey !== lastManualSessionClick.key
-      ) {
-        return;
-      }
+      if (!acceptsFocusMessage(msg.clickSequence)) return;
       if (nextKey === prevSessionKey && !forceScroll) {
         return;
       }

@@ -69,7 +69,7 @@ class WelcomePanelController {
   // 当用户在左侧树或右侧 Side Chat 切换会话时，清空手动项目锁定并让中央看板立即跟随到新会话所属项目
   // Clear manual project pin and rotate Nexus Mission Control immediately whenever left tree or right Side Chat switches session
   onExternalSessionSelected(harness, sessionId) {
-    if (!harness || !sessionId) return;
+    if (!harness) return;
     this._focusedProjectPath = "";
     this.pushNexusState(true);
   }
@@ -202,7 +202,8 @@ class WelcomePanelController {
       const activeHarness = (this._getActiveHarness && this._getActiveHarness()) || "antigravity";
       const workspacePath = resolveActiveProjectWorkspaceFolder(vscode);
       const vp = this._getViewProvider ? this._getViewProvider() : null;
-      const openState = vp ? vp.getOpenSessionState() : { openSessionKey: "", selectedAt: 0 };
+      vp?.refreshFocusWhenSidebarHidden?.();
+      const openState = vp ? vp.getOpenSessionState(activeHarness) : { openSessionKey: "", selectedAt: 0 };
 
       // 1 秒轮询快速短路：会话指纹、当前焦点与视图筛选均未变化时，每 4 秒才重扫一次 Git/任务看板，减少空闲 CPU 开销
       const preSig = [
@@ -223,7 +224,7 @@ class WelcomePanelController {
         sessions: gitData.sessions,
         activeHarness,
         openSessionKey: openState.openSessionKey,
-        openSessionSelectedAt: openState.selectedAt,
+        allowFocusFallback: false,
         filterMode: "cross",
         workspacePath,
       });
@@ -445,6 +446,7 @@ class WelcomePanelController {
       case "openSession":
         if (msg.harness && msg.sessionId) {
           this._focusedProjectPath = "";
+          if (await vp?.openGroupedHistory?.(msg.harness, msg.sessionId)) break;
           if (vp) vp.notifySessionSelectedFromSearch(msg.harness, msg.sessionId);
           // 执行从中央看板唤醒并定位到指定历史会话的动作
           const doOpen = () =>

@@ -5,6 +5,7 @@
 "use strict";
 
 const vscode = require("vscode");
+const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
 const path = require("node:path");
 const { listDirectoryEntries, statToken, createBoundedCoalescer } = require("../core/cache");
@@ -42,6 +43,10 @@ const {
   resolveEffectiveWorkspaceStateDb,
 } = require("./workspaceBridge");
 
+const { readSessionGroups, readGroupsForNavigation } = require("../core/sessionGroups");
+const { supportsSessionHistory } = require("../core/historyEligibility");
+const { projectSessionGroups } = require("../core/sessionGroupProjection");
+
 class SessionsViewProvider {
   // 初始化左侧 Agent Sessions 视图控制器：连接模型注册表、工作区桥接、磁盘防抖监听与代码审查持久会话
   constructor(
@@ -51,7 +56,8 @@ class SessionsViewProvider {
     getActiveHarness = null,
     codeReviewStore = null,
     seenStore = null,
-    sideChatHud = null
+    sideChatHud = null,
+    focusStore = null
   ) {
     this._extensionUri = extensionUri;
     this._registry = registry;
@@ -62,13 +68,12 @@ class SessionsViewProvider {
 
     this._view = null;
     this._activeHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
-    this._currentOpenSessionKey = "";
-    this._lastSessionSelectAt = 0;
-    this._lastSessionSelectHarness = "";
+    this._focusStore = focusStore;
+    this._focusByHarness = new Map();
+    this._currentOpenSessionKey = this.getOpenSessionState(this._activeHarness).openSessionKey;
     this._launchInFlightCount = 0;
     this._pendingLeftSelectedKey = "";
     this._pendingLeftSelectedUntil = 0;
-    this._lastObservedSideChatFocus = { key: "", focusedAt: 0 };
     this._lastUnmatchedFocusProbeKey = "";
     this._storageDbPath = "";
     this._globalStorageDbPath = "";
@@ -276,124 +281,66 @@ class SessionsViewProvider {
 
   // 右侧 Side Chat -> 左侧项目与会话树双向高亮同步：当用户在右侧直接切换对话或切换面板时，左侧对应 Project 与会话即时切换高亮，中央看板同步跟随
   // Bidirectional Right Side Chat -> Left Sidebar Project & Session highlight sync without ping-pong against manual left clicks
-  _syncActiveSessionFromSideChat(data) {
+  _syncActiveSessionFromSideChat(data, observation) {
     const activeH = this._activeHarness || "antigravity";
     const validIds = new Set(
       (data?.sessions || []).filter((s) => s.harness === activeH).map((s) => s.id)
     );
-    if (validIds.size === 0) {
-      if (this._currentOpenSessionKey.startsWith(`${activeH}:`)) {
-        this._currentOpenSessionKey = "";
-        return true;
-      }
-      return false;
-    }
-
-    const storageDbPath = this._resolveEffectiveStorageDbPath();
-    let detected = this._registry.detectFocusedSession(activeH, {
-      storageDbPath,
+    let detected = observation ?? this._registry.detectFocusedSession(activeH, {
+      storageDbPath: this._resolveEffectiveStorageDbPath(),
       globalStorageDbPath: this._globalStorageDbPath,
       validSessionIds: null,
     });
-
     if (detected?.sessionId && !validIds.has(detected.sessionId)) {
-      const probeKey = `${activeH}:${detected.sessionId}`;
+      const probeKey = activeH + ":" + detected.sessionId;
       if (this._lastUnmatchedFocusProbeKey !== probeKey) {
         this._lastUnmatchedFocusProbeKey = probeKey;
         this._registry.get(activeH)?.invalidateCache();
         this.scheduleRefresh(80);
       }
-      detected = this._registry.detectFocusedSession(activeH, {
-        storageDbPath,
-        globalStorageDbPath: this._globalStorageDbPath,
-        validSessionIds: validIds,
-      });
+      detected = null;
+    } else {
+      this._lastUnmatchedFocusProbeKey = "";
     }
-
-    const lockedPendingKey = this._isSessionLaunchLocked() ? this._pendingLeftSelectedKey : "";
-
-    if (detected?.isHomeScreen) {
-      if (lockedPendingKey) {
-        return false;
-      }
-      const recentLeftClick =
-        this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2500;
-      const homeTs = Number(detected.focusedAt || 0);
-      const staleBeforeLeftClick =
-        this._lastSessionSelectHarness === activeH &&
-        this._lastSessionSelectAt > 0 &&
-        homeTs <= this._lastSessionSelectAt;
-      if (!recentLeftClick && !staleBeforeLeftClick && this._currentOpenSessionKey.startsWith(`${activeH}:`)) {
-        this._currentOpenSessionKey = "";
-        this._lastObservedSideChatFocus = {
-          key: `${activeH}:`,
-          focusedAt: homeTs || Date.now(),
-        };
-        return true;
-      }
-      return false;
+    const previous = this._currentOpenSessionKey;
+    const state = this.getOpenSessionState(activeH);
+    const key = resolveSessionFocus(activeH, state, detected);
+    const nativeKey = detected?.sessionId ? activeH + ":" + detected.sessionId : "";
+    if (nativeKey && nativeKey === this._pendingLeftSelectedKey) {
+      this._pendingLeftSelectedKey = "";
+      this._pendingLeftSelectedUntil = 0;
     }
-
-    if (!detected?.sessionId || !validIds.has(detected.sessionId)) return false;
-
-    const detectedKey = `${activeH}:${detected.sessionId}`;
-    const focusedAt = Number(detected.focusedAt || 0);
-
-    if (lockedPendingKey) {
-      if (detectedKey === lockedPendingKey) {
-        this._pendingLeftSelectedKey = "";
-        this._pendingLeftSelectedUntil = 0;
-        this._lastObservedSideChatFocus = {
-          key: detectedKey,
-          focusedAt: Math.max(focusedAt, Date.now()),
-        };
-      }
-      return false;
+    if ((detected?.isHomeScreen || nativeKey) && nativeKey === key) {
+      this._rememberFocus(activeH, key, Math.max(state.selectedAt, Number(detected.focusedAt || 0)));
     }
-
-    if (!this._currentOpenSessionKey) {
-      this._currentOpenSessionKey = detectedKey;
-      this._lastObservedSideChatFocus = { key: detectedKey, focusedAt };
-      if (this._onSessionFocusChanged) {
-        this._onSessionFocusChanged(activeH, detected.sessionId);
-      }
-      return true;
+    this._currentOpenSessionKey = key;
+    if (previous === key) return false;
+    const id = key.slice(activeH.length + 1);
+    if (id) {
+      if (this._seenStore) Promise.resolve(this._seenStore.markSeen(key, Date.now())).catch(() => {});
+      this._view?.webview.postMessage({ type: "selectSession", clickSequence: this._clickSequence || 0, harness: activeH, sessionId: id, fromSideChat: true });
     }
+    this._onSessionFocusChanged?.(activeH, id);
+    return true;
+  }
 
-    const changedOnRight =
-      detectedKey !== this._lastObservedSideChatFocus.key ||
-      focusedAt > this._lastObservedSideChatFocus.focusedAt;
+  observeSideChatFocus(harness, sessions, detected) {
+    if (harness !== this._activeHarness || !detected) return;
+    if (this._syncActiveSessionFromSideChat({ sessions }, detected)) this.scheduleRefresh(0);
+  }
 
-    if (!changedOnRight) return false;
+  refreshFocusWhenSidebarHidden() {
+    if (!this._view?.visible && this._probeSideChatFocusFast()) this.pushState(false, false);
+  }
 
-    // 必须先判断同模型左栏手动点击的 2 秒防回弹保护期，再写入 `_lastObservedSideChatFocus`，防止旧快照污染观察基线导致后续右栏切换失效
-    // Guard manual Left Sidebar clicks on the same harness BEFORE updating `_lastObservedSideChatFocus`
-    const recentLeftClick =
-      this._lastSessionSelectHarness === activeH && Date.now() - (this._lastSessionSelectAt || 0) < 2500;
-    if (recentLeftClick && focusedAt <= (this._lastSessionSelectAt || 0)) {
-      return false;
-    }
-    this._lastObservedSideChatFocus = { key: detectedKey, focusedAt };
-
-    if (this._currentOpenSessionKey !== detectedKey) {
-      this._currentOpenSessionKey = detectedKey;
-      if (this._seenStore) {
-        Promise.resolve(this._seenStore.markSeen(detectedKey, Date.now())).catch(() => {});
-      }
-      if (this._view?.webview) {
-        this._view.webview.postMessage({
-          type: "selectSession",
-          harness: activeH,
-          sessionId: detected.sessionId,
-          fromSideChat: true,
-        });
-      }
-      if (this._onSessionFocusChanged) {
-        this._onSessionFocusChanged(activeH, detected.sessionId);
-      }
-      return true;
-    }
-    return false;
+  async openGroupedHistory(harness, id, onGrouped) {
+    const key = harness + ":" + id;
+    const group = readGroupsForNavigation(this._registry._baseHome)
+      .find(g => g.targetKey === key || g.sourceKeys.includes(key));
+    if (!group) return false;
+    onGrouped?.();
+    await vscode.commands.executeCommand("harnessHub.viewMergedHistory", group.targetKey);
+    return true;
   }
 
   // 一键提取指定文件/对话/项目的真实 Git Diff，并发送给当前右侧活跃 AI 模型做交叉 Code Review（复用专属“AI 代码审查”会话）
@@ -892,6 +839,10 @@ class SessionsViewProvider {
       case "openInTerminal": {
         const targetHarness = msg.harness || "antigravity";
         const isExternalLaunch = msg.type === "openInTerminal";
+        if (msg.type === "openSession" && await this.openGroupedHistory(targetHarness, msg.sessionId, () => {
+          this._clickSequence = msg.clickSequence || 0;
+          this.pushState(false, true);
+        })) break;
         if (
           !isExternalLaunch &&
           typeof this._onEnsureStandaloneWorkspace === "function" &&
@@ -911,15 +862,16 @@ class SessionsViewProvider {
           }
         }
         const now = Date.now();
+        if (msg.clickSequence) this._clickSequence = msg.clickSequence || 0;
         if (!isExternalLaunch) {
           this._activeHarness = targetHarness;
           this._lastSwitchAt = now;
           if (msg.type === "newSession") {
             this._currentOpenSessionKey = "";
+            this._rememberFocus(targetHarness, "", now);
+            this._onSessionFocusChanged?.(targetHarness, "");
             this._pendingLeftSelectedKey = "";
             this._pendingLeftSelectedUntil = 0;
-            this._lastSessionSelectAt = now;
-            this._lastSessionSelectHarness = targetHarness;
             this._bridge?.invalidateTurnCursor?.(targetHarness);
             if (!msg.projectPath) {
               this._recordPendingStandaloneLaunch(targetHarness, now);
@@ -932,9 +884,8 @@ class SessionsViewProvider {
             this._currentOpenSessionKey = sKey;
             this._pendingLeftSelectedKey = sKey;
             this._pendingLeftSelectedUntil = now + 4200;
-            this._lastSessionSelectAt = now;
-            this._lastSessionSelectHarness = targetHarness;
-            this._lastObservedSideChatFocus = { key: sKey, focusedAt: now };
+            this._rememberFocus(targetHarness, sKey, now);
+            this.scheduleRefresh(0);
             if (this._seenStore) {
               Promise.resolve(this._seenStore.markSeen(sKey, now)).catch(() => {});
             }
@@ -1501,13 +1452,6 @@ class SessionsViewProvider {
         break;
       }
 
-      case "pickAndAttachToSideChat": {
-        await this.pickAndAttachFilesToSideChat({
-          targetHarness: msg.targetHarness || "",
-        });
-        break;
-      }
-
       case "internalFileDragState": {
         if (this._onInternalFileDragState) {
           this._onInternalFileDragState(Boolean(msg.active));
@@ -1547,6 +1491,14 @@ class SessionsViewProvider {
           label: msg.label || "",
           sourceHarness: msg.sourceHarness || "",
         });
+        break;
+
+      case "mergeSessionHistories":
+      case "viewMergedHistory":
+      case "dissolveHistoryGroup":
+        if (typeof msg.harness === "string" && typeof msg.sessionId === "string" && msg.sessionId) {
+          await vscode.commands.executeCommand("harnessHub." + msg.type, msg.harness + ":" + msg.sessionId);
+        }
         break;
 
       case "renameSession":
@@ -1663,8 +1615,8 @@ class SessionsViewProvider {
     if (this._currentOpenSessionKey === removedKey) {
       this._currentOpenSessionKey = "";
     }
-    if (this._lastObservedSideChatFocus?.key === removedKey) {
-      this._lastObservedSideChatFocus = { key: "", focusedAt: 0 };
+    if (this.getOpenSessionState(harness).openSessionKey === removedKey) {
+      this._rememberFocus(harness, "", Date.now());
     }
     this._bridge?.invalidateTurnCursor?.(harness, sessionId);
     if (this._reviewCoord && typeof this._reviewCoord.clearIfMatch === "function") {
@@ -1821,17 +1773,7 @@ class SessionsViewProvider {
       globalStorageDbPath: this._globalStorageDbPath,
       validSessionIds: null,
     });
-    if (detected?.isHomeScreen) {
-      return Boolean(this._currentOpenSessionKey.startsWith(`${activeH}:`));
-    }
-    if (!detected?.sessionId) return false;
-    const detectedKey = `${activeH}:${detected.sessionId}`;
-    const focusedAt = Number(detected.focusedAt || 0);
-    return Boolean(
-      detectedKey !== this._currentOpenSessionKey &&
-        (detectedKey !== this._lastObservedSideChatFocus.key ||
-          focusedAt > (this._lastObservedSideChatFocus.focusedAt || 0))
-    );
+    return resolveSessionFocus(activeH, this.getOpenSessionState(activeH), detected) !== this._currentOpenSessionKey;
   }
 
   // 比对底层会话文件与数据库指纹，仅在数据或焦点确实变化时才触发 `pushState` 刷新
@@ -1936,22 +1878,20 @@ class SessionsViewProvider {
           (!s.updatedAt || s.updatedAt >= entry.launchedAt - 5000)
       );
       if (newlyCreated.length === 0) continue;
-      // 仅在唯一命中单条新建对话时执行独立归属钉回；多窗口同时出现多条新对话时放弃盲改，绝不误动其他窗口的项目会话
-      if (newlyCreated.length === 1) {
-        const s = newlyCreated[0];
-        entry.knownIds.add(s.id);
-        if (s.belongsToRealProject) {
-          try {
-            assignSessionToProject({
-              harness: harnessId,
-              sessionId: s.id,
-              projectPath: "",
-              projectName: "",
-              baseHome: this._registry?._baseHome,
-            });
-            mutated = true;
-          } catch {}
-        }
+      // 全局会话表也会收到其他窗口的新记录，只能认领本次点击后由当前面板实际打开的会话。
+      const focused = this._registry.detectFocusedSession(harnessId, {
+        storageDbPath: this._resolveEffectiveStorageDbPath(),
+        globalStorageDbPath: this._globalStorageDbPath,
+      });
+      if (!focused?.sessionId || focused.isHomeScreen || !(focused.focusedAt >= entry.launchedAt)) continue;
+      const s = newlyCreated.find(candidate => candidate.id === focused.sessionId);
+      if (!s) continue;
+      if (s.belongsToRealProject) {
+        const changed = assignSessionToProject({
+          harness: harnessId, sessionId: s.id, onlyIfUnassigned: true,
+          baseHome: this._registry._baseHome,
+        });
+        if (changed.ok && !changed.unchanged) mutated = true;
       }
       this._pendingStandaloneLaunchByHarness.delete(harnessId);
     }
@@ -1986,18 +1926,26 @@ class SessionsViewProvider {
       const settledNow = Date.now();
       if (this._pendingLeftSelectedKey === sKey) {
         this._lastSwitchAt = settledNow;
-        this._lastSessionSelectAt = settledNow;
         this._pendingLeftSelectedUntil = settledNow + 2600;
       }
     }
   }
 
   // 返回当前左栏记录的活跃焦点会话 Key（`harness:sessionId`）、最近一次手动选中时间戳与在途切换锁定状态
-  getOpenSessionState() {
+  _rememberFocus(harness, openSessionKey, selectedAt) {
+    const previous = this._focusByHarness.get(harness);
+    if (previous?.openSessionKey === openSessionKey && previous.selectedAt === selectedAt) return;
+    const value = { openSessionKey, selectedAt };
+    this._focusByHarness.set(harness, value);
+    if (this._focusStore) Promise.resolve(this._focusStore.update("sessionFocus." + harness, value)).catch(() => {});
+  }
+
+  getOpenSessionState(harness = this._activeHarness) {
+    const saved = this._focusByHarness.get(harness) || this._focusStore?.get("sessionFocus." + harness);
     return {
-      openSessionKey: this._currentOpenSessionKey || "",
-      selectedAt: this._lastSessionSelectAt || 0,
-      launchLocked: this._isSessionLaunchLocked(),
+      openSessionKey: saved?.openSessionKey ?? (this._currentOpenSessionKey?.startsWith(harness + ":") ? this._currentOpenSessionKey : ""),
+      selectedAt: saved?.selectedAt || 0,
+      launchLocked: Boolean(this._pendingLeftSelectedKey?.startsWith(harness + ":") && this._isSessionLaunchLocked()),
     };
   }
 
@@ -2016,9 +1964,10 @@ class SessionsViewProvider {
     }
     if (this._currentOpenSessionKey === sKey) return;
     this._currentOpenSessionKey = sKey;
-    this._lastObservedSideChatFocus = { key: sKey, focusedAt: Date.now() };
+    this._rememberFocus(harness, sKey, Date.now());
     this._view?.webview.postMessage({
       type: "selectSession",
+      clickSequence: this._clickSequence || 0,
       harness,
       sessionId,
       fromSideChat: true,
@@ -2058,14 +2007,13 @@ class SessionsViewProvider {
     this._currentOpenSessionKey = sKey;
     this._pendingLeftSelectedKey = sKey;
     this._pendingLeftSelectedUntil = now + 2600;
-    this._lastSessionSelectAt = now;
-    this._lastSessionSelectHarness = harness;
-    this._lastObservedSideChatFocus = { key: sKey, focusedAt: now };
+    this._rememberFocus(harness, sKey, now);
     if (this._seenStore) {
       Promise.resolve(this._seenStore.markSeen(sKey, Date.now())).catch(() => {});
     }
     this._view?.webview.postMessage({
       type: "selectSession",
+      clickSequence: this._clickSequence || 0,
       harness,
       sessionId,
       forceScroll: true,
@@ -2109,22 +2057,23 @@ class SessionsViewProvider {
       return st;
     };
 
-    const stateByKey = new Map();
+    const detailsByKey = new Map();
     const sessions = (data.sessions || []).map((s) => {
       const key = `${s.harness}:${s.id}`;
       const st = resolveState(s);
-      stateByKey.set(key, st);
+      const details = { activityState: st, historyMergeAvailable: supportsSessionHistory(s) };
+      detailsByKey.set(key, details);
       if (st === "running") activityCounts.running++;
       else if (st === "needs_you") activityCounts.needsYou++;
       else if (st === "unread") activityCounts.unread++;
-      return st === s.activityState ? s : { ...s, activityState: st };
+      return { ...s, ...details };
     });
     activityCounts.total = activityCounts.running + activityCounts.needsYou + activityCounts.unread;
 
     // 将解析后的最新运行/未读活动状态无损回填到会话快照对象上
     const patchSession = (s) => {
-      const st = stateByKey.get(`${s.harness}:${s.id}`);
-      return st !== undefined && st !== s.activityState ? { ...s, activityState: st } : s;
+      const details = detailsByKey.get(`${s.harness}:${s.id}`);
+      return details ? { ...s, ...details } : s;
     };
 
     return {
@@ -2155,26 +2104,30 @@ class SessionsViewProvider {
       const detected = this._getActiveHarness();
       if (detected) this._activeHarness = detected;
     }
-    if (
-      this._currentOpenSessionKey &&
-      Date.now() - (this._lastSessionSelectAt || 0) > 3000 &&
-      !(gitEnriched.sessions || []).some((s) => `${s.harness}:${s.id}` === this._currentOpenSessionKey)
-    ) {
-      this._currentOpenSessionKey = "";
-    }
     this._syncActiveSessionFromSideChat(gitEnriched);
     this._syncExpandedPathRemaps(gitEnriched);
     this._syncLiveRootWatchers(gitEnriched);
-    const data = this._decorateActivityAndUnread(gitEnriched);
+    const nativeData = this._decorateActivityAndUnread(gitEnriched);
     if (this._sideChatHud) {
       this._sideChatHud.update({
-        sessions: data.sessions,
+        sessions: nativeData.sessions,
         catalog: this._registry.getCatalog(vscode, cfg.enabledHarnesses),
         activeHarness: this._activeHarness,
         openSessionKey: this._currentOpenSessionKey,
       });
     }
     if (!this._view) return;
+    let groups = [];
+    try {
+      groups = readSessionGroups(this._registry._baseHome);
+      this._reportedGroupError = "";
+    } catch (error) {
+      if (this._reportedGroupError !== error.message) {
+        this._reportedGroupError = error.message;
+        vscode.window.showWarningMessage("Hub could not load merged histories: " + error.message);
+      }
+    }
+    const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._currentOpenSessionKey);
     this._hasLiveRunning = Boolean(
       (data.activityCounts?.running || 0) + (data.activityCounts?.needsYou || 0) > 0
     );
@@ -2194,7 +2147,8 @@ class SessionsViewProvider {
       counts: data.counts,
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
-      activeSessionKey: this._currentOpenSessionKey,
+      activeSessionKey,
+      clickSequence: this._clickSequence || 0,
       capabilities,
       hasGitLens,
       enabledHarnesses: cfg.enabledHarnesses,
@@ -2215,7 +2169,8 @@ class SessionsViewProvider {
       projectCounts: data.projectCounts,
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
-      activeSessionKey: this._currentOpenSessionKey,
+      activeSessionKey,
+      clickSequence: this._clickSequence || 0,
       revealLabel,
       capabilities,
       hasGitLens,

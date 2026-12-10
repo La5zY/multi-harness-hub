@@ -23,7 +23,8 @@ Multi-Harness Hub is crafted around three core product principles:
 - **Project folders and session activity**. Drag a project header onto another project or a folder in its file tree to nest the whole folder on disk. Its sessions stay with it. Use **Project actions → Show as Independent Project** to list it at the top level again. A pulsing dot indicates work in progress. Waiting for input and unread replies have static indicators.
 - **Universal Side Chat File & Folder Attachments (Drag-and-Drop + `⌥⌘A` / `Ctrl+Alt+A`)**:
   - Drag and drop **any** file or folder (`.pptx`, `.xlsx`, `.pdf`, `.docx`, images, Markdown, source code, or entire directories) from **macOS Finder / Windows Explorer, desktop apps, or Left `Agent Sessions`** straight into **Codex**, **Claude Code**, or **Antigravity** Side Chat — bypassing Electron webview sandbox path stripping via native extension attachment bridges (`chatgpt.addFileToThread` / `claude-vscode.addToChat`).
-  - Or press **`⌥⌘A`** (`Ctrl+Alt+A`) / open **`Tools -> Attach Files to Side Chat…`** to attach multiple files and folders in one click.
+  - In **Agent Sessions**, open a conversation’s **…** menu and choose **Merge Histories…**. Pick the conversation to continue in, then select the histories to include. Click the grouped row to browse messages by time and source. **Continue** opens the target thread. **Dissolve History Group** restores the separate rows. Groups are local to this computer, and each native application keeps its original history.
+  - Use the **+** menu in the Codex chat composer to add attachments, or press **`⌥⌘A`** (`Ctrl+Alt+A`) to choose files and folders for the active Side Chat.
 - **Left-Boundary Auto-Floating Side Chat Turn Rail (`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`)**:
   - Strictly hidden on Start/New-Chat screens and invisible at rest; smoothly floats out when hovering the left boundary of active **Antigravity**, **Codex**, and **Claude Code** Side Chat conversations with **Apple macOS Dock cosine-wave magnification**, **frameless single-line prompt captions**, vertical pointer scrubbing, and 1-click in-place turn jumping across all 3 harnesses.
 - **Active Isolated Worktree Spawner + Shared Symlinks**:
@@ -75,7 +76,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.18.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.19.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```

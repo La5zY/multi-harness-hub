@@ -340,6 +340,34 @@ class CodexProvider extends BaseProvider {
     return { id: row.id, harness: this.id, projectPath: normalizePath(row.cwd), title: row.title || "" };
   }
 
+  // Resolve group members by their stable native thread IDs, including older threads outside Recents.
+  findHistoryThread(id, { includeArchived = false } = {}) {
+    if (!isSafeSessionId(id)) return null;
+    // Older databases omit title, source or archived, while newer ones also store a custom name.
+    const [row] = querySqliteRows(this._stateDb, "SELECT * FROM threads WHERE id = ? LIMIT 1", [id]);
+    if ((!row || Number(row.archived)) && !includeArchived) return null;
+    if (row?.source === "subagent") return null;
+    if (typeof row?.source === "string" && row.source.trimStart().startsWith("{")) {
+      try {
+        if (Object.hasOwn(JSON.parse(row.source), "subagent")) return null;
+      } catch { /* A free-form source value is valid in older databases. */ }
+    }
+    let filePath = normalizePath(row?.rollout_path);
+    if (includeArchived && (!filePath || !fs.existsSync(filePath))) {
+      const dir = path.join(this._rootDir, "archived_sessions");
+      try {
+        const archived = fs.readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile() &&
+          (entry.name === path.basename(filePath) || entry.name.endsWith("-" + id + ".jsonl")));
+        if (archived.length === 1) filePath = path.join(dir, archived[0].name);
+      } catch { /* The reader reports the unavailable source alongside the remaining histories. */ }
+    }
+    if (!row && !filePath) return null;
+    return {
+      id, harness: this.id, title: codexThreadTitle(row || { id }, this._readSessionIndexMap()),
+      projectPath: normalizePath(row?.cwd), filePath,
+    };
+  }
+
   // 先匹配原生工作目录及其符号链接别名，再仅查询这些目录的活动主线程和标题。
   listHandoffThreads(projectPath) {
     const cwdRows = querySqliteRows(this._stateDb, "SELECT DISTINCT cwd FROM threads WHERE archived = 0");
@@ -1924,106 +1952,11 @@ class CodexProvider extends BaseProvider {
       : { ok: false, error: lastErr || "Failed to delete Codex project" };
   }
 
-  // 实时识别右侧 Codex Side Chat 当前打开/聚焦的会话：
-  // 结合 `thread-writer-locks/*.lock`、`state_5.sqlite` 的 `recency_at_ms` 活跃度、子代理父链溯源与 VS Code `thread-user-activity-times-v1`
-  // 结合 `~/.codex/logs_2.sqlite` 检测用户在当前窗口 Codex Side Chat 打开会话后是否已点返回切回 `Chats` 开始页（规避页面缓存 900s 延迟释放）
-  _checkReturnedHomeViaLogsDb(activeSinceMs, appServerSpawnMs = 0) {
-    if (!activeSinceMs || !this._rootDir) return null;
-    const logsDb = path.join(this._rootDir, "logs_2.sqlite");
-    if (!fs.existsSync(logsDb)) return null;
-
-    try {
-      let targetUuid = "";
-      if (appServerSpawnMs > 0) {
-        const spawnSec = Math.floor(appServerSpawnMs / 1000);
-        if (
-          this._cachedAppServerUuid &&
-          this._cachedAppServerUuid.spawnSec === spawnSec &&
-          this._cachedAppServerUuid.uuid
-        ) {
-          targetUuid = this._cachedAppServerUuid.uuid;
-        } else {
-          const uuidRows = querySqliteRows(
-            logsDb,
-            `SELECT process_uuid FROM logs
-             WHERE id > (SELECT COALESCE(MAX(id), 0) - 2500 FROM logs)
-               AND ts BETWEEN ${spawnSec - 2} AND ${spawnSec + 20}
-               AND feedback_log_body LIKE '%extension-request:%'
-             ORDER BY id ASC LIMIT 1`
-          );
-          targetUuid = String(uuidRows[0]?.process_uuid || "").trim();
-          if (targetUuid) {
-            this._cachedAppServerUuid = { spawnSec, uuid: targetUuid };
-          }
-        }
-      }
-      if (!targetUuid) return null;
-
-      const sinceSec = Math.max(0, Math.floor(activeSinceMs / 1000));
-      const safeUuid = targetUuid.replace(/'/g, "''");
-      const rows = querySqliteRows(
-        logsDb,
-        `SELECT ts, ts_nanos, feedback_log_body FROM logs
-         WHERE id > (SELECT COALESCE(MAX(id), 0) - 900 FROM logs)
-           AND ts >= ${sinceSec}
-           AND process_uuid = '${safeUuid}'
-           AND feedback_log_body LIKE 'app-server request:%'
-         ORDER BY id ASC`
-      );
-      if (!rows || rows.length === 0) return null;
-
-      const bursts = [];
-      for (const r of rows) {
-        const tMs = Number(r.ts || 0) * 1000 + Math.floor(Number(r.ts_nanos || 0) / 1e6);
-        if (tMs <= activeSinceMs + 450) continue;
-        const body = String(r.feedback_log_body || "");
-        const afterPrefix = body.slice("app-server request:".length).trim();
-        const method = afterPrefix.split(/\s+/)[0] || "";
-        if (!method) continue;
-        const isExtAuth =
-          method === "getAuthStatus" && body.includes('request_id=String("extension-request:');
-        const prevBurst = bursts[bursts.length - 1];
-        if (!prevBurst || tMs - prevBurst.endMs > 450) {
-          bursts.push({
-            startMs: tMs,
-            endMs: tMs,
-            methods: [method],
-            extAuthCount: isExtAuth ? 1 : 0,
-          });
-        } else {
-          prevBurst.endMs = tMs;
-          prevBurst.methods.push(method);
-          if (isExtAuth) prevBurst.extAuthCount++;
-        }
-      }
-
-      const NON_ACTIVE_THREAD_RPCS = new Set([
-        "thread/list",
-        "thread/search",
-        "thread/loaded/list",
-        "thread/delete",
-        "thread/archive",
-        "thread/unarchive",
-      ]);
-      let returnedHome = false;
-      let homeAt = 0;
-      for (const b of bursts) {
-        const hasThreadRpc = b.methods.some(
-          (m) =>
-            m.startsWith("turn/") ||
-            (m.startsWith("thread/") && !NON_ACTIVE_THREAD_RPCS.has(m))
-        );
-        if (hasThreadRpc) {
-          returnedHome = false;
-        } else if (b.extAuthCount >= 2) {
-          returnedHome = true;
-          homeAt = b.endMs;
-        }
-      }
-      return returnedHome ? { isHomeScreen: true, focusedAt: homeAt } : null;
-    } catch {
-      return null;
-    }
+  // VS Code supplies the extension-specific log directory of this host.
+  setWindowLogDirectory(extensionLogDir) {
+    this._windowCodexLogPath = extensionLogDir
+      ? path.join(path.dirname(extensionLogDir), "openai.chatgpt", "Codex.log")
+      : "";
   }
 
   // 读取并解析当前 VS Code 窗口对应的 `Codex.log` 实时会话流挂载状态：
@@ -2033,10 +1966,10 @@ class CodexProvider extends BaseProvider {
     explicitCodexLogPath = "",
     targetExtHostPid = process.pid
   ) {
-    let logPath = String(explicitCodexLogPath || "").trim();
+    let logPath = String(explicitCodexLogPath || this._windowCodexLogPath || "").trim();
     if (logPath) {
       if (!fs.existsSync(logPath)) {
-        return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+        return null;
       }
     } else if (globalStorageDbPath) {
       const codeDir = path.resolve(path.dirname(globalStorageDbPath), "..", "..");
@@ -2051,7 +1984,7 @@ class CodexProvider extends BaseProvider {
         !fs.existsSync(this._cachedWindowExthost.dir)
       ) {
         let matchedDir = "";
-        const pidNeedle = `Extension host with pid ${targetExtHostPid} started`;
+        const pidMatches = /Extension host with pid (\d+) started/g;
         try {
           const allSessionNames = fs.readdirSync(logsRoot).sort().reverse();
           let inspectedGuiSessions = 0;
@@ -2092,7 +2025,7 @@ class CodexProvider extends BaseProvider {
                     fs.closeSync(fd);
                   }
                 }
-                if (ehText.includes(pidNeedle)) {
+                if (Number(Array.from(ehText.matchAll(pidMatches)).at(-1)?.[1]) === targetExtHostPid) {
                   matchedDir = ehDir;
                   break;
                 }
@@ -2119,7 +2052,7 @@ class CodexProvider extends BaseProvider {
     try {
       st = fs.statSync(logPath);
     } catch {
-      return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+      return null;
     }
 
     let raw = "";
@@ -2129,17 +2062,7 @@ class CodexProvider extends BaseProvider {
       this._cachedCodexLogState.mtimeMs === st.mtimeMs &&
       this._cachedCodexLogState.size === st.size
     ) {
-      const cachedRes = { ...this._cachedCodexLogState.result };
-      if (!cachedRes.isHomeScreen && cachedRes.sessionId) {
-        const homeRpc = this._checkReturnedHomeViaLogsDb(
-          cachedRes.focusedAt,
-          this._cachedCodexLogState.appServerSpawnMs || 0
-        );
-        if (homeRpc?.isHomeScreen) {
-          return { sessionId: "", focusedAt: homeRpc.focusedAt, isHomeScreen: true };
-        }
-      }
-      return cachedRes;
+      return { ...this._cachedCodexLogState.result };
     }
 
     try {
@@ -2157,7 +2080,7 @@ class CodexProvider extends BaseProvider {
         raw = fs.readFileSync(logPath, "utf8");
       }
     } catch {
-      return { sessionId: "", focusedAt: 0, isHomeScreen: true };
+      return null;
     }
 
     // 同一窗口执行 `Reload Window` 后会在同一份 `Codex.log` 末尾追加新的 `Activating Codex extension`，只取最后一次激活后的片段
@@ -2167,113 +2090,67 @@ class CodexProvider extends BaseProvider {
       raw = raw.slice(lineStart >= 0 ? lineStart + 1 : lastBootIdx);
     }
 
-    const activeMap = new Map();
-    let lastEventAt = 0;
-    let appServerSpawnMs = 0;
+    const mounted = new Set();
+    const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
+    let result = unknown;
+    let recentMounts = [];
+    let completeHistory = st.size <= 4 * 1024 * 1024 || lastBootIdx >= 0;
     for (const line of raw.split(/\r?\n/)) {
-      if (
-        !line.includes("thread_stream_view_activity_changed") &&
-        !line.includes("app_server_restart_recovery_done") &&
-        !line.includes("initialSurface=home") &&
-        !line.includes("Activating Codex extension") &&
-        !line.includes("Spawning codex app-server") &&
-        !line.includes("Failed to resume conversation") &&
-        !line.includes("vmEvent=thread_resume_failed")
-      ) {
-        continue;
-      }
-      const tsMatch = line.match(
-        /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?/
-      );
-      const lineTs = tsMatch
-        ? Date.parse(`${tsMatch[1]}T${tsMatch[2]}${tsMatch[3] || ""}`) || lastEventAt
-        : lastEventAt;
-
-      if (line.includes("Spawning codex app-server")) {
-        if (lineTs > 0) appServerSpawnMs = lineTs;
-      } else if (line.includes("Activating Codex extension") || line.includes("initialSurface=home")) {
-        activeMap.clear();
-        if (lineTs > 0) lastEventAt = lineTs;
-      } else if (line.includes("app_server_restart_recovery_done")) {
-        const m = line.match(/\bcurrentConversationId=([^\s]+)/);
-        if (m) {
-          const cid = m[1].trim();
-          if (!cid || cid === "null" || cid === "undefined") {
-            activeMap.clear();
-          } else {
-            activeMap.delete(cid);
-            activeMap.set(cid, lineTs);
+      const fields = line.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?/);
+      if (!fields) continue;
+      const at = Date.parse(fields[1] + "T" + fields[2] + (fields[3] || ""));
+      if (!Number.isFinite(at)) continue;
+      const id = line.match(/\b(?:conversationId|threadId)=([^\s]+)/)?.[1];
+      if (line.includes("app_server_restart_recovery_done") || line.includes("initialSurface=home")) {
+        const current = line.match(/\bcurrentConversationId=([^\s]+)/)?.[1];
+        if (current && current !== "null" && current !== "undefined") {
+          result = { sessionId: current, focusedAt: at, isHomeScreen: false };
+          mounted.add(current);
+        } else if (line.includes("initialSurface=home") || current === "null") {
+          mounted.clear();
+          recentMounts = [];
+          completeHistory = true;
+          result = { sessionId: "", focusedAt: at, isHomeScreen: true };
+        }
+      } else if (line.includes("thread_stream_view_activity_changed") && id) {
+        if (/\bactive=true\b/.test(line)) {
+          if (!mounted.has(id)) {
+            recentMounts = recentMounts.filter(m => at - m.at <= 30000);
+            recentMounts.push({ id, at });
+            // Retained views can mount concurrently. Only a fresh, sole mount
+            // identifies a destination without a foreground navigation span.
+            if (!mounted.size && completeHistory) {
+              result = { sessionId: id, focusedAt: at, isHomeScreen: false };
+            } else if (result.sessionId !== id) {
+              result = unknown;
+            }
+            mounted.add(id);
           }
-          if (lineTs > 0) lastEventAt = lineTs;
+        } else if (/\bactive=false\b/.test(line)) {
+          mounted.delete(id);
+          if (result.sessionId === id) result = unknown;
         }
-      } else if (line.includes("thread_stream_view_activity_changed")) {
-        const actM = line.match(/\bactive=(true|false)\b/);
-        const cidM = line.match(/\bconversationId=([^\s]+)/);
-        if (actM && cidM) {
-          const cid = cidM[1].trim();
-          if (actM[1] === "true") {
-            activeMap.delete(cid);
-            activeMap.set(cid, lineTs);
-          } else {
-            activeMap.delete(cid);
-          }
-          if (lineTs > 0) lastEventAt = lineTs;
+      } else if (line.includes("name=thread_navigation") && line.includes("outcome=success") &&
+                 line.includes("timingQuality=foreground") && line.includes("destination_view_entered")) {
+        // Native spans omit the destination ID. Correlate only when the span
+        // contains exactly one mounted destination (allow log rounding).
+        const duration = Number(line.match(/\bwallDurationMs=([\d.]+)/)?.[1]);
+        const candidates = recentMounts.filter(m => mounted.has(m.id) && m.at >= at - duration - 100 && m.at <= at);
+        if (candidates.length === 1) {
+          result = { sessionId: candidates[0].id, focusedAt: at, isHomeScreen: false };
         }
-      } else if (
-        line.includes("Failed to resume conversation") ||
-        line.includes("vmEvent=thread_resume_failed")
-      ) {
-        const cidM = line.match(/\b(?:conversationId|threadId)=([^\s]+)/);
-        if (cidM) {
-          activeMap.delete(cidM[1].trim());
-          if (lineTs > 0) lastEventAt = lineTs;
-        }
+      } else if (id && (line.includes("Failed to resume conversation") || line.includes("vmEvent=thread_resume_failed"))) {
+        mounted.delete(id);
+        if (result.sessionId === id) result = unknown;
       }
     }
 
-    let result;
-    if (activeMap.size === 0) {
-      result = {
-        sessionId: "",
-        focusedAt: lastEventAt || Math.floor(st.mtimeMs || 0),
-        isHomeScreen: true,
-      };
-    } else {
-      let pickedId = "";
-      let pickedTs = 0;
-      for (const [cid, ts] of activeMap.entries()) {
-        if (!pickedId || ts >= pickedTs) {
-          pickedId = cid;
-          pickedTs = ts;
-        }
-      }
-      result = {
-        sessionId: pickedId,
-        focusedAt: pickedTs || Math.floor(st.mtimeMs || 0),
-        isHomeScreen: false,
-      };
-    }
-
-    this._cachedCodexLogState = {
-      logPath,
-      mtimeMs: st.mtimeMs,
-      size: st.size,
-      appServerSpawnMs,
-      result,
-    };
-
-    if (!result.isHomeScreen && result.sessionId) {
-      const homeRpc = this._checkReturnedHomeViaLogsDb(result.focusedAt, appServerSpawnMs);
-      if (homeRpc?.isHomeScreen) {
-        return { sessionId: "", focusedAt: homeRpc.focusedAt, isHomeScreen: true };
-      }
-    }
+    this._cachedCodexLogState = { logPath, mtimeMs: st.mtimeMs, size: st.size, result };
     return { ...result };
   }
 
-  // 实时识别当前窗口 Codex Side Chat 正在打开的对话（停留在 `Chats` 开始页时返回 `isHomeScreen: true`），无窗口日志目录时回退锁与数据库
+  // 实时识别当前窗口 Codex Side Chat 正在打开的对话（停留在 `Chats` 开始页时返回 `isHomeScreen: true`）
   detectFocusedSession({
-    storageDbPath = "",
     globalStorageDbPath = "",
     codexLogPath = "",
     extHostPid = process.pid,
@@ -2281,134 +2158,22 @@ class CodexProvider extends BaseProvider {
   } = {}) {
     const allowSet = toIdAllowSet(validSessionIds);
 
-    const parentMap = new Map();
-    if (fs.existsSync(this._stateDb)) {
-      try {
-        for (const r of querySqliteRows(
-          this._stateDb,
-          "SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"
-        )) {
-          if (r?.child_thread_id && r?.parent_thread_id) {
-            parentMap.set(String(r.child_thread_id).trim(), String(r.parent_thread_id).trim());
-          }
-        }
-      } catch {}
-    }
-
-    // 沿 `thread_spawn_edges` 子代理派生链向上回溯顶层父对话 ID（最多 6 层防环）
-    const resolveTopThread = (rawId) => {
-      let cur = String(rawId || "").trim();
-      let guard = 0;
-      while (cur && parentMap.has(cur) && guard < 6) {
-        cur = parentMap.get(cur);
-        guard++;
-      }
-      return cur;
-    };
-
-    const liveLogState = this._resolveWindowCodexLogState(
-      globalStorageDbPath,
-      codexLogPath,
-      extHostPid
-    );
-    if (liveLogState) {
-      if (liveLogState.isHomeScreen || !liveLogState.sessionId) {
-        return {
-          sessionId: "",
-          focusedAt: liveLogState.focusedAt || 0,
-          isHomeScreen: true,
-        };
-      }
-      const topId = resolveTopThread(liveLogState.sessionId);
-      if (!topId || (allowSet && !allowSet.has(topId) && !this.hasSessionOnDisk(topId))) {
-        return {
-          sessionId: "",
-          focusedAt: liveLogState.focusedAt || 0,
-          isHomeScreen: true,
-        };
-      }
-      return {
-        sessionId: topId,
-        focusedAt: liveLogState.focusedAt || 0,
-        isHomeScreen: false,
-      };
-    }
-
-    let bestId = "";
-    let bestAt = 0;
-    // 回溯子代理顶层父会话并择优记录最近活跃的有效 Codex 线程 ID 与时间戳
-    const consider = (rawId, ts) => {
-      const id = resolveTopThread(rawId);
-      let numTs = Number(ts) || 0;
-      if (numTs > 0 && numTs < 1e11) numTs *= 1000;
-      const cleanTs = Math.floor(numTs);
-      if (!id || cleanTs <= bestAt) return;
-      if (allowSet && !allowSet.has(id)) return;
-      bestId = id;
-      bestAt = cleanTs;
-    };
-
-    if (fs.existsSync(this._locksDir)) {
-      try {
-        for (const f of fs.readdirSync(this._locksDir)) {
-          if (!f.endsWith(".lock")) continue;
-          const id = f.slice(0, -5).trim();
-          if (!id || id.startsWith(".")) continue;
-          const st = fs.statSync(path.join(this._locksDir, f));
-          consider(id, st.mtimeMs || 0);
-        }
-      } catch {}
-    }
-
-    if (fs.existsSync(this._stateDb)) {
-      try {
-        const hasThreadsTbl = querySqliteRows(
-          this._stateDb,
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'threads' LIMIT 1"
-        );
-        if (hasThreadsTbl.length > 0) {
-          const rows = querySqliteRows(
-            this._stateDb,
-            "SELECT id, recency_at_ms, updated_at_ms, updated_at FROM threads WHERE archived = 0 ORDER BY recency_at_ms DESC LIMIT 8"
-          );
-          for (const r of rows) {
-            consider(
-              r?.id,
-              Number(r?.recency_at_ms) || Number(r?.updated_at_ms) || Number(r?.updated_at) || 0
-            );
-          }
-        }
-      } catch {}
-    }
-
-    for (const dbPath of [storageDbPath, globalStorageDbPath]) {
-      if (!dbPath || !fs.existsSync(dbPath)) continue;
-      try {
-        const rows = querySqliteRows(
-          dbPath,
-          "SELECT value FROM ItemTable WHERE key = 'openai.chatgpt' LIMIT 1"
-        );
-        if (rows[0]?.value) {
-          const parsed = JSON.parse(rows[0].value);
-          const times = parsed?.["persisted-atom-state"]?.["thread-user-activity-times-v1"];
-          if (times && typeof times === "object") {
-            for (const [k, ts] of Object.entries(times)) {
-              let tid = k;
-              if (k.startsWith("[")) {
-                try {
-                  const arr = JSON.parse(k);
-                  if (Array.isArray(arr) && arr[1]) tid = String(arr[1]);
-                } catch {}
-              }
-              consider(tid, ts);
-            }
-            break;
-          }
-        }
-      } catch {}
-    }
-
-    return { sessionId: bestId, focusedAt: bestAt };
+    const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
+    const liveLogState = this._resolveWindowCodexLogState(globalStorageDbPath, codexLogPath, extHostPid);
+    if (!liveLogState?.sessionId) return liveLogState || unknown;
+    const ancestors = querySqliteRows(this._stateDb, `
+      WITH RECURSIVE ancestors(id, depth) AS (
+        SELECT ?, 0
+        UNION ALL
+        SELECT e.parent_thread_id, a.depth + 1
+        FROM thread_spawn_edges e JOIN ancestors a ON e.child_thread_id = a.id
+        WHERE a.depth < 6
+      )
+      SELECT id FROM ancestors ORDER BY depth DESC LIMIT 1
+    `, [liveLogState.sessionId]);
+    const topId = ancestors[0]?.id || liveLogState.sessionId;
+    if (!topId || (allowSet && !allowSet.has(topId) && !this.hasSessionOnDisk(topId))) return unknown;
+    return { ...liveLogState, sessionId: topId };
   }
 
   // 执行零落盘、零污染的临时旁路问答（`codex exec --ephemeral -s read-only`），回答完即销毁临时输出，绝不写入会话数据库

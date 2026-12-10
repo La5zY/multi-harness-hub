@@ -2297,10 +2297,42 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
   }
 });
 
-test("Bidirectional Right Side Chat -> Left Sidebar Active Session Focus Detection across Antigravity, Codex & Claude", () => {
+test("Codex retains ambiguity across overlapping mounts and accepts a foreground navigation", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-native-focus-"));
+  try {
+    const provider = new CodexProvider();
+    provider._stateDb = path.join(dir, "unused.sqlite");
+    const log = path.join(dir, "Codex.log");
+    const sample = () => provider.detectFocusedSession({ codexLogPath: log, validSessionIds: ["a", "b", "c"] });
+    const emit = (time, event) => fs.appendFileSync(log, `2026-12-10T10:00:${time}Z [info] ${event}\n`);
+    const mount = (time, id, active) => emit(time, `thread_stream_view_activity_changed active=${active} conversationId=${id}`);
+    const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
+    assert.deepEqual(sample(), unknown);
+    emit("00.000", "Activating Codex extension");
+    assert.deepEqual(sample(), unknown);
+    mount("01.000", "a", true);
+    assert.equal(sample().sessionId, "a");
+    mount("02.000", "b", true);
+    assert.deepEqual(sample(), unknown);
+    emit("02.200", "name=thread_navigation outcome=success timingQuality=foreground destination_view_entered wallDurationMs=220");
+    assert.equal(sample().sessionId, "b");
+    mount("03.000", "b", false);
+    assert.deepEqual(sample(), unknown);
+    emit("04.000", "maybe_resume_success conversationId=a documentVisibilityState=visible vmEvent=thread_resumed");
+    assert.deepEqual(sample(), unknown);
+    emit("05.000", "app_server_restart_recovery_done currentConversationId=c");
+    assert.equal(sample().sessionId, "c");
+    emit("06.000", "initialSurface=home");
+    assert.equal(sample().isHomeScreen, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Global activity cannot identify the current native Side Chat in any harness", () => {
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-focus-"));
   try {
-    // 1. Antigravity: detects max `last_user_view_time` in `.pbtxt` annotations
+    // Global annotations may describe a different window.
     const agy = new AntigravityProvider();
     agy._annotationsDir = path.join(fakeHome, "agy-ann");
     fs.mkdirSync(agy._annotationsDir, { recursive: true });
@@ -2319,10 +2351,10 @@ test("Bidirectional Right Side Chat -> Left Sidebar Active Session Focus Detecti
     const agyFocus = agy.detectFocusedSession({
       validSessionIds: ["conv-older", "conv-active", "conv-archived"],
     });
-    assert.equal(agyFocus.sessionId, "conv-active");
-    assert.equal(agyFocus.focusedAt, 1796719999500);
+    assert.equal(agyFocus.sessionId, "");
+    assert.equal(agyFocus.isHomeScreen, false);
 
-    // 2. Codex: detects active writer lock & traces subagent lock back to top-level parent thread
+    // Parent and child writers can both run outside the current window.
     const cdx = new CodexProvider();
     cdx._rootDir = path.join(fakeHome, "codex");
     cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
@@ -2343,9 +2375,10 @@ test("Bidirectional Right Side Chat -> Left Sidebar Active Session Focus Detecti
     const cdxFocus = cdx.detectFocusedSession({
       validSessionIds: ["parent-t1", "parent-t2"],
     });
-    assert.equal(cdxFocus.sessionId, "parent-t2");
+    assert.equal(cdxFocus.sessionId, "");
+    assert.equal(cdxFocus.isHomeScreen, false);
 
-    // 3. Claude Code: detects live PID peer descriptor in `~/.claude/sessions/<pid>.json`
+    // Even a live Claude process does not identify the visible sidebar.
     const cld = new ClaudeProvider();
     cld._liveSessionsDir = path.join(fakeHome, "claude-sessions");
     fs.mkdirSync(cld._liveSessionsDir, { recursive: true });
@@ -2360,7 +2393,8 @@ test("Bidirectional Right Side Chat -> Left Sidebar Active Session Focus Detecti
     const cldFocus = cld.detectFocusedSession({
       validSessionIds: ["dead-sess", "live-sess"],
     });
-    assert.equal(cldFocus.sessionId, "live-sess", "Live Claude process must take priority over stale dead PID file");
+    assert.equal(cldFocus.sessionId, "");
+    assert.equal(cldFocus.isHomeScreen, false);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -3721,7 +3755,7 @@ test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid G
       "agy-proj-b"
     );
 
-    // 3) Codex: `threads.recency_at_ms` & `thread-user-activity-times-v1` detect Side Chat thread switch without active writer locks
+    // Thread write recency alone cannot identify a native Side Chat switch.
     const cdx = new CodexProvider();
     cdx._rootDir = path.join(tmp, "codex");
     cdx._locksDir = path.join(cdx._rootDir, "thread-writer-locks");
@@ -3737,7 +3771,7 @@ test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid G
     cdb.close();
     assert.equal(
       cdx.detectFocusedSession({ validSessionIds: ["cdx-old", "cdx-switched"] }).sessionId,
-      "cdx-switched"
+      ""
     );
     db.close();
 
@@ -5239,6 +5273,13 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           "Empty window must resolve folderless workspaceStorage/<timestamp>/state.vscdb"
         );
 
+        const otherEmptyDb = path.join(fakeUserDir, "workspaceStorage", "another-empty", "state.vscdb");
+        fs.mkdirSync(path.dirname(otherEmptyDb), { recursive: true });
+        fs.writeFileSync(otherEmptyDb, "");
+        fs.utimesSync(otherEmptyDb, 100, 100);
+        assert.equal(resolveEffectiveWorkspaceStateDb({ globalStorageFsPath: fakeGlobalStorageDir }), "",
+          "Widely separated modification times still leave two folderless windows ambiguous");
+
         const wb = new WorkspaceBridge();
         const mockReg = {
           launch: async () => {
@@ -5697,9 +5738,9 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
       validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
     });
     assert.equal(cdxBackHome.sessionId, "");
-    assert.equal(cdxBackHome.isHomeScreen, true, "Returning to Codex Chats Start screen must report isHomeScreen=true");
+    assert.equal(cdxBackHome.isHomeScreen, false, "A stream unmount alone does not identify Home");
 
-    // 1b. Codex: skips empty CLI `code --install-extension` log dirs, matches reloaded PID past byte 2048 of `exthost.log`, and detects Back-to-Home via `logs_2.sqlite`
+    // 1b. Codex: skips empty CLI `code --install-extension` log dirs, matches reloaded PID past byte 2048 of `exthost.log`, and ignores global RPC bursts
     const fakeCodeDir = path.join(tmp, "CodeApp");
     const fakeGlobalDb = path.join(fakeCodeDir, "User", "globalStorage", "state.vscdb");
     const fakeLogsRoot = path.join(fakeCodeDir, "logs");
@@ -5783,13 +5824,8 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
       extHostPid: 93366,
       validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
     });
-    assert.equal(cdxInstantBack.sessionId, "");
-    assert.equal(
-      cdxInstantBack.isHomeScreen,
-      true,
-      "Clicking Back to Codex Chats Home screen must immediately flip isHomeScreen=true via logs_2.sqlite without waiting 900s"
-    );
-
+    assert.equal(cdxInstantBack.sessionId, "01a25b4e-7f06-7b81-8a49-365acd2a5b42");
+    assert.equal(cdxInstantBack.isHomeScreen, false, "Global RPC bursts cannot confirm window navigation");
     // 2. Antigravity: clearing `lastConversationId` on `"/"` Start screen hides rail even when `.pbtxt` exists
     const wsDbPath = path.join(tmp, "ws-state.vscdb");
     const wsDb = new DatabaseSync(wsDbPath);
@@ -6217,7 +6253,7 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
     );
     assert.equal(afterRefocus.sessionId, "01a25b4e-7f06-7b81-8a49-365acd2a5b42");
 
-    // User clicks Back to Home 10s later, where Home also refreshes `thread/list` alongside `getAuthStatus` x2
+    // Auth and list RPCs also occur during background refreshes.
     const homeSec = refocusSec + 10;
     ins.run(
       homeSec,
@@ -6244,12 +6280,8 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
       extHostPid: 77889,
       validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
     });
-    assert.equal(
-      afterBackWithList.isHomeScreen,
-      true,
-      "Home-screen `thread/list` refetch must not block Back-to-Home detection"
-    );
-    assert.equal(afterBackWithList.sessionId, "");
+    assert.equal(afterBackWithList.isHomeScreen, false);
+    assert.equal(afterBackWithList.sessionId, afterRefocus.sessionId);
 
     // 3. `findOrphanedRecords` never flags standalone `CONVERSATIONS` (`belongsToRealProject: false`) for deletion
     const deletedTmpCwd = path.join(tmp, "gone-launch-cwd");
@@ -6663,7 +6695,13 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       beforeAdopt.sessions.find((s) => s.id === "cld-spawned-from-plus")?.belongsToRealProject,
       true
     );
+    const nativeFocus = reg.detectFocusedSession;
+    reg.detectFocusedSession = () => ({ sessionId: "", focusedAt: 0 });
+    assert.equal(svp._adoptPendingStandaloneSessions(beforeAdopt), false);
+    assert.equal(readProjectTopology(tmp).sessionOverrides["claude:cld-spawned-from-plus"], undefined);
+    reg.detectFocusedSession = () => ({ sessionId: "cld-spawned-from-plus", focusedAt: launchTs + 1000 });
     assert.equal(svp._adoptPendingStandaloneSessions(beforeAdopt), true);
+    reg.detectFocusedSession = nativeFocus;
     const afterAdopt = reg.loadAll({});
     assert.equal(
       afterAdopt.sessions.find((s) => s.id === "cld-spawned-from-plus")?.belongsToRealProject,
@@ -7532,7 +7570,29 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     wvJs.indexOf("function renderFilterChips()")
   );
   assert.ok(toolsBlock.includes("Nexus Dashboard & AI Briefing"));
-  assert.ok(toolsBlock.includes("Attach / Copy @Files for Antigravity…"));
+  for (const activeHarness of ["codex", "claude", "antigravity"]) {
+    for (const unread of [0, 2]) {
+      const buttons = [];
+      const messages = [];
+      let closed = 0;
+      const state = { activeHarness, activityCounts: { unread } };
+      vm.runInNewContext(toolsBlock + "\nbuildToolsPopover();", {
+        state,
+        ICONS: {},
+        toolsPopoverItems: { appendChild: (button) => buttons.push(button) },
+        createPopoverButton: (options) => options,
+        closeToolsPopover: () => closed++,
+        vscode: { postMessage: (message) => messages.push(message.type) },
+      });
+      assert.deepEqual(buttons.map((button) => button.label), [
+        "Nexus Dashboard & AI Briefing", "Sync MCP & Global Rules",
+        ...(unread ? ["Mark All Read (2)"] : []), "Environment & Maintenance",
+      ]);
+      for (const button of buttons) button.onClick({ stopPropagation() {} });
+      assert.deepEqual(messages, ["openWelcome", "syncMcp", ...(unread ? ["markAllRead"] : []), "openSetup"]);
+      assert.equal(closed, buttons.length);
+    }
+  }
   assert.ok(toolsBlock.includes("Sync MCP & Global Rules"));
   assert.ok(toolsBlock.includes("Environment & Maintenance"));
   for (const pruned of [
@@ -7832,7 +7892,7 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
 
 // 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
 test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
-  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "codexActivity"];
+  const files = ["handoffRouting", "sideChatTransport", "codexHandoff", "handoffFlow", "auditData", "projectFolderSync", "globalProjects", "projectNesting", "sessionFocus", "sessionGroups", "sessionGroupController", "nativePublicHistory", "mergedSessionHistory", "codexActivity"];
   const paths = files.map((name) => path.join(__dirname, name + ".test.js"));
   require("node:child_process").execFileSync(process.execPath, ["--test", ...paths], { stdio: "inherit" });
 });

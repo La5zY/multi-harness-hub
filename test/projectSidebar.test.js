@@ -70,6 +70,50 @@ async function checkActivity(page, send) {
   await page.mouse.move(0, 0);
 }
 
+async function checkSessionFocus(page, send) {
+  const sessions = ["A", "B"].map(id => ({ harness: "codex", id, title: "Focus " + id }));
+  const snapshot = { type: "state", activeHarness: "codex", projects: [], sessions, standaloneSessions: sessions };
+  await send({ ...snapshot, activeSessionKey: "codex:B", initialLoad: true });
+  const rowA = page.locator(".session-item").filter({ hasText: "Focus A" });
+  const selection = page.locator(".session-item.active .session-title");
+  await rowA.click();
+  const clickSequence = await page.evaluate(() => window.sent.filter(m => m.type === "openSession").at(-1).clickSequence);
+  await page.mouse.move(0, 0);
+  await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence: 0 });
+  assert.deepEqual(await selection.allTextContents(), ["Focus A"]);
+  await send({ ...snapshot, activeSessionKey: "codex:A", clickSequence });
+  await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence: 0 });
+  await send({ type: "selectSession", harness: "codex", sessionId: "B", clickSequence: 0 });
+  assert.deepEqual(await selection.allTextContents(), ["Focus A"]);
+  await send({ ...snapshot, activeSessionKey: "codex:B", clickSequence });
+  assert.deepEqual(await selection.allTextContents(), ["Focus B"]);
+  await send({ ...snapshot, activeSessionKey: "", clickSequence });
+  assert.equal(await selection.count(), 0);
+  const target = { ...sessions[0], mergedSourceKeys: ["codex:B"] };
+  await send({ ...snapshot, sessions: [target], standaloneSessions: [target], clickSequence });
+  await send({ type: "selectSession", harness: "codex", sessionId: "B", clickSequence });
+  assert.deepEqual(await selection.allTextContents(), ["Focus A"]);
+}
+
+async function checkMergedHistoryMenu(page, send) {
+  const grouped = {
+    harness: "claude", id: "group-target", title: "Grouped Claude target",
+    historyMergeAvailable: true, mergedSourceKeys: ["codex:source"],
+  };
+  await send({ type: "state", initialLoad: true, projects: [], sessions: [grouped], standaloneSessions: [grouped] });
+  const row = page.locator(".session-item").filter({ hasText: grouped.title });
+  await row.click();
+  const posted = await page.evaluate(() => window.sent.filter(m => m.sessionId === "group-target"));
+  assert.deepEqual(posted.map(m => m.type), ["viewMergedHistory"]);
+  await row.click({ button: "right" });
+  const menu = page.locator(".ctx-menu");
+  await menu.getByText("Merge Histories…", { exact: true }).waitFor();
+  await menu.getByText("View Merged History", { exact: true }).waitFor();
+  await menu.getByText("Dissolve History Group", { exact: true }).click();
+  assert.equal(await page.evaluate(() => window.sent.at(-1).type), "dissolveHistoryGroup");
+  await page.mouse.move(0, 0);
+}
+
 // 将浏览器原生拖拽产生的宿主消息交给真实控制器，在临时目录检查磁盘和刷新后的项目树。
 async function checkProjectDrop(page, send) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sidebar-drag-"));
@@ -236,6 +280,8 @@ async function run() {
         standalone.filter((s) => harness === "all" || harness === s.harness).map((s) => s.title));
     }
     await checkActivity(page, send);
+    await checkSessionFocus(page, send);
+    await checkMergedHistoryMenu(page, send);
     await checkProjectDrop(page, send);
     assert.deepEqual(errors, []);
   } finally {

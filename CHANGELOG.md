@@ -2,6 +2,13 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.19] - 2026-12-10
+
+- The sidebar, Nexus, turn directory and Side Chat rail follow the selected conversation in the current window. A background thread can show a running indicator while the selection stays on another conversation. Returning to Home clears the selection.
+- **Merge Histories…** groups readable Codex, Claude Code and Antigravity histories under one sidebar entry. Browse messages by source and time, refresh to see new turns and continue in the chosen native thread. Ungrouping restores the separate entries.
+- Delayed project launches and handoffs preserve manual session assignments across windows.
+- Removed the duplicate attachment picker from Tools. The native composer, file drag and drop and the attachment shortcut remain available.
+
 ## [2.0.18] - 2026-12-10
 
 - Removed the token totals from the sidebar Tools menu and its maintenance entry. The Nexus dashboard continues to show daily and weekly usage and the breakdown by harness.
