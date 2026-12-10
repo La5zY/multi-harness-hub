@@ -4,7 +4,7 @@
  */
 "use strict";
 
-const { projectBucketForRoot, readDirectoryIdentity } = require("./projectFolderStore");
+const { projectBucketForRoot, matchesProjectDirectory } = require("./projectFolderStore");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -1284,7 +1284,7 @@ function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
         if (!cp) continue;
         const key = isCI ? cp.toLowerCase() : cp;
         if ((originalKey === key || originalKey.startsWith(key + path.sep)) &&
-            cp.length > bestMatch.length && entry.diskIdentity && readDirectoryIdentity(cp) === entry.diskIdentity) bestMatch = cp;
+            cp.length > bestMatch.length && entry.diskIdentity && matchesProjectDirectory(entry, cp)) bestMatch = cp;
         if ((cmpNorm === key || cmpNorm.startsWith(key + path.sep)) && cp.length > mappedMatch.length) mappedMatch = cp;
       }
       // 原父项目仍存在时，已搬出的子项目遵循历史映射；重新登记的旧目录保留自己的身份。

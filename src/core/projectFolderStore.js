@@ -36,6 +36,52 @@ function readDirectoryIdentity(folder) {
   } catch { return ""; }
 }
 
+// Keep the legacy dev:ino:birth string readable by older windows. On macOS the
+// Data volume's device number can change on reboot, while its UUID persists.
+const dataMount = "/System/Volumes/Data";
+let dataVolume;
+let retryVolumeAt = 0;
+// 确认设备属于 macOS 内置数据卷并读取稳定卷标识，查询失败时稍后重试。
+function readDataVolumeId(identity) {
+  if (process.platform !== "darwin" || !/^\d+:/.test(identity)) return "";
+  try {
+    const device = identity.split(":", 1)[0];
+    const mount = fs.statSync(dataMount, { bigint: true });
+    if (String(mount.dev) !== device) return "";
+    const key = [device, mount.ino, mount.birthtimeNs].join(":");
+    if (dataVolume?.key === key) return dataVolume.uuid;
+    if (Date.now() < retryVolumeAt) return "";
+    const plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
+      encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
+    });
+    const uuid = plist.match(/<key>VolumeUUID<\/key>\s*<string>([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})<\/string>/iu)?.[1];
+    if (!uuid || !/<key>Internal<\/key>\s*<true\s*\/>/u.test(plist)) {
+      retryVolumeAt = Date.now() + 30000;
+      return "";
+    }
+    dataVolume = { key, uuid: uuid.toLowerCase() };
+    return dataVolume.uuid;
+  } catch {
+    retryVolumeAt = Date.now() + 30000;
+    return "";
+  }
+}
+
+// 比较登记的目录和当前目录，仅在卷、文件节点及创建时间符合条件时接受设备号变化。
+function matchesProjectDirectory(record, folder, identity = readDirectoryIdentity(folder)) {
+  if (!identity || !record.diskIdentity) return false;
+  if (record.diskIdentity === identity) {
+    return !record.diskVolumeId || readDataVolumeId(identity) === record.diskVolumeId;
+  }
+  // Legacy records have no proof of their original volume. Only upgrade them
+  // at their recorded path. Once enrolled, the UUID also verifies offline moves.
+  if (!record.diskVolumeId && record.path !== folder) return false;
+  const previous = /^\d+:([1-9]\d*:[1-9]\d*)$/u.exec(record.diskIdentity);
+  if (!previous || !/^\d+:/u.test(identity) || identity.slice(identity.indexOf(":") + 1) !== previous[1]) return false;
+  const uuid = readDataVolumeId(identity);
+  return Boolean(uuid) && (!record.diskVolumeId || record.diskVolumeId === uuid);
+}
+
 // 用已经确认的原始根路径计算存储位置，使目录改名后仍能找到旧记忆。
 function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
   const rawKey = canonicalRoot || `virtual:${String(projectName || "workspace").trim().toLowerCase()}`;
@@ -168,18 +214,35 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
       }
       bucketMoves.set(prev.path, dest);
     }
+    const sameDirectory = sourceIdentity && (sourceIdentity === destinationIdentity ||
+      (current && matchesProjectDirectory(current, toNorm, destinationIdentity)));
+    if (destinationIdentity && readDirectoryIdentity(toNorm) !== destinationIdentity) {
+      superseded = true;
+      return false;
+    }
     if (beforeWrite) beforeWrite();
     let dirty = false;
     for (const [key, prev] of Object.entries(topo.customProjects)) {
       const dest = bucketMoves.get(prev.path);
       if (!dest || dest === prev.path) continue;
       const destKey = pathKey(dest);
+      const observed = readDirectoryIdentity(dest);
+      // A moved parent can contain a replacement for a previously registered child.
+      // Retain that child's original identity until it can be located independently.
+      const keepOriginal = sameDirectory && prev.diskIdentity && !matchesProjectDirectory(prev, dest, observed);
+      const nextIdentity = keepOriginal ? prev.diskIdentity : observed || prev.diskIdentity;
       delete topo.customProjects[key];
-      topo.customProjects[destKey] = {
-        ...prev, path: dest, diskIdentity: (sourceIdentity && sourceIdentity === destinationIdentity && prev.diskIdentity) || readDirectoryIdentity(dest) || prev.diskIdentity,
+      const moved = {
+        ...prev, path: dest, diskIdentity: nextIdentity,
         name: prev.name === projectNameFromPath(prev.path) ? projectNameFromPath(dest) : prev.name,
         updatedAt: Date.now(),
       };
+      if (!keepOriginal && observed) {
+        const volumeId = readDataVolumeId(observed);
+        if (volumeId) moved.diskVolumeId = volumeId;
+        else if (!sameDirectory) delete moved.diskVolumeId;
+      }
+      topo.customProjects[destKey] = moved;
       dirty = true;
     }
     for (const ov of Object.values(topo.sessionOverrides)) {
@@ -230,6 +293,6 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
 }
 
 module.exports = {
-  readDirectoryIdentity, projectBucketForRoot, readProjectAliases, resolveProjectAliasStorePath,
+  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 };
