@@ -511,8 +511,9 @@ function extractSessionTurnOutline(session, { baseHome = HOME, maxTurns = 240 } 
   };
 }
 
-// 根据轮次数量与当前交互态返回悬浮视图标题，用于驱动 `glass.css` 无感切换悬浮层宽度档位
+// 根据轮次数量与当前交互态返回悬浮视图标题，用于驱动 `glass.css` 无感切换悬浮层宽度档位（含跨面板拖拽附件全屏接力态）
 function resolveTurnRailTitle(turnCount, uiMode = "sensor") {
+  if (uiMode === "dropzone") return "Side Turn Rail Preview Dropzone";
   if (turnCount <= 0) return "Side Turn Rail Empty";
   if (uiMode === "preview") return "Side Turn Rail Preview";
   if (uiMode === "rail") return "Side Turn Rail Active";

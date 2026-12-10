@@ -671,7 +671,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
           const content = fs.readFileSync(absPath, "utf8");
           if (!content.includes("\0")) {
             untrackedSnippets.push(
-              `### [新增文件] ${posixRel}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``
+              `### [Added File] ${posixRel}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``
             );
           }
         }
@@ -680,8 +680,8 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   }
 
   const sections = [];
-  if (staged.trim()) sections.push(`### 已暂存改动 (git diff --cached)\n\`\`\`diff\n${staged.trim()}\n\`\`\``);
-  if (unstaged.trim()) sections.push(`### 工作区未暂存改动 (git diff)\n\`\`\`diff\n${unstaged.trim()}\n\`\`\``);
+  if (staged.trim()) sections.push(`### Staged Changes (git diff --cached)\n\`\`\`diff\n${staged.trim()}\n\`\`\``);
+  if (unstaged.trim()) sections.push(`### Unstaged Working Tree Changes (git diff)\n\`\`\`diff\n${unstaged.trim()}\n\`\`\``);
   if (untrackedSnippets.length > 0) sections.push(untrackedSnippets.join("\n\n"));
 
   // 若目标文件当前无未提交改动，自动退回采集触及该目标的最近一次 Commit Diff（方便事后复盘审查）
@@ -700,7 +700,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
     ]);
     if (lastCommitDiff.trim()) {
       fallbackLatestCommit = true;
-      sections.push(`### 最近一次相关提交改动 (git log -n 1 -p)\n\`\`\`diff\n${lastCommitDiff.trim()}\n\`\`\``);
+      sections.push(`### Latest Commit Changes (git log -n 1 -p)\n\`\`\`diff\n${lastCommitDiff.trim()}\n\`\`\``);
     }
   }
 
@@ -714,7 +714,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   let combined = sections.join("\n\n");
   if (combined.length > maxChars) {
     const omitted = combined.length - maxChars;
-    combined = `${combined.slice(0, maxChars)}\n\n... [Diff 已截断，省略约 ${omitted} 字符] ...`;
+    combined = `${combined.slice(0, maxChars)}\n\n... [Diff truncated, ~${omitted} chars omitted] ...`;
   }
 
   return {

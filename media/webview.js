@@ -618,6 +618,28 @@
     return btn;
   }
 
+  // 直接发起不属于任何 Project 的纯独立新对话（普通对话落入 CONVERSATIONS，绝不混入既有项目）
+  function startStandaloneConversation(harnessId, modelLabel = "") {
+    const target = harnessId || (state.filterHarness !== "all" ? state.filterHarness : state.activeHarness) || "antigravity";
+    const cat = CATALOG.find((c) => c.id === target);
+    const chosenModel =
+      modelLabel ||
+      cat?.flagshipModel ||
+      (cat?.models && cat.models[0] ? cat.models[0].label : cat?.name || "");
+    closePopover();
+    closeToolsPopover();
+    closeCtxMenu();
+    state.activeHarness = target;
+    state.activeSessionKey = "";
+    renderAll();
+    vscode.postMessage({
+      type: "newSession",
+      harness: target,
+      modelLabel: chosenModel,
+      standalone: true,
+    });
+  }
+
   // 构建顶栏 `+` 新建旗舰聊天菜单（列出已启用的三家模型入口）
   function buildNewChatPopover() {
     newPopoverItems.innerHTML = "";
@@ -630,14 +652,10 @@
           iconHtml: ICONS[h.id] || "",
           iconCls: h.id,
           label: flagship,
-          sub: `${h.name} · ${capabilityTag(h.id)}`,
+          sub: `${h.name} · Standalone Chat · ${capabilityTag(h.id)}`,
           onClick: (e) => {
             e.stopPropagation();
-            closePopover();
-            state.activeHarness = h.id;
-            state.activeSessionKey = "";
-            renderAll();
-            vscode.postMessage({ type: "newSession", harness: h.id, modelLabel: flagship });
+            startStandaloneConversation(h.id, flagship);
           },
         })
       );
@@ -654,6 +672,12 @@
     }
 
     const toolEntries = [
+      {
+        icon: ICONS.attach,
+        label: `Attach Files to ${activeSideChatName()} Side Chat…`,
+        sub: "Add PPTX, PDF, images, code or folders · ⌥⌘A",
+        onClick: () => vscode.postMessage({ type: "pickAndAttachToSideChat" }),
+      },
       {
         icon: ICONS.home,
         label: "Nexus Dashboard & AI Briefing",
@@ -1283,6 +1307,9 @@
       };
       el.classList.add("dragging-row");
       updateDragOutDockForPayload(payload);
+      if (payload.path) {
+        vscode.postMessage({ type: "internalFileDragState", active: true });
+      }
       if (!ev.dataTransfer) return;
 
       ev.dataTransfer.effectAllowed = "all";
@@ -1311,6 +1338,9 @@
       activeDragSession = null;
       activeInternalDrag = null;
       clearDragVisuals();
+      if (finishedSession?.payload?.path) {
+        vscode.postMessage({ type: "internalFileDragState", active: false });
+      }
       if (shouldRelayUnhandledDropToSideChat(ev, finishedSession)) {
         vscode.postMessage({
           type: "attachToSideChat",
@@ -2538,6 +2568,25 @@
       }
       items.push(
         { icon: ICONS.edit, label: "Rename (F2)", onClick: () => startSessionRename(key) },
+        ...(s.belongsToRealProject
+          ? [
+              {
+                icon: ICONS.unlink,
+                label: "Move to Standalone Conversations",
+                onClick: () => {
+                  state.forceNextStateRender = true;
+                  vscode.postMessage({
+                    type: "moveSessionToProject",
+                    harness: s.harness,
+                    sessionId: s.id,
+                    title: s.title,
+                    targetProjectPath: "",
+                    targetProjectName: "",
+                  });
+                },
+              },
+            ]
+          : []),
         {
           icon: ICONS.moveFolder,
           label: "Move Session to Another Project…",
@@ -3323,7 +3372,44 @@
     convSection.className = "section";
     const convHeader = document.createElement("div");
     convHeader.className = "section-header";
-    convHeader.innerHTML = `<span>Conversations</span><span class="section-count">${filteredStandalone.length}</span>`;
+    const convAddTitle =
+      state.filterHarness !== "all"
+        ? `New Standalone ${
+            state.filterHarness === "codex"
+              ? "Codex"
+              : state.filterHarness === "claude"
+                ? "Claude Code"
+                : "Antigravity"
+          } Conversation`
+        : "New Standalone Conversation…";
+    convHeader.innerHTML =
+      `<span>Conversations</span>` +
+      `<span class="section-hdr-right">` +
+      `<span class="section-count">${filteredStandalone.length}</span>` +
+      `<button type="button" class="section-add-btn" data-role="new-standalone-conv" title="${convAddTitle}">${ICONS.plus}</button>` +
+      `</span>`;
+    const convAddBtn = convHeader.querySelector('[data-role="new-standalone-conv"]');
+    convAddBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (state.filterHarness !== "all") {
+        startStandaloneConversation(state.filterHarness);
+        return;
+      }
+      const enabledSet = new Set(state.enabledHarnesses);
+      const enabledCatalog = CATALOG.filter((h) => enabledSet.size === 0 || enabledSet.has(h.id));
+      if (enabledCatalog.length === 1) {
+        startStandaloneConversation(enabledCatalog[0].id);
+        return;
+      }
+      openContextMenuFromButton(
+        convAddBtn,
+        enabledCatalog.map((h) => ({
+          icon: ICONS[h.id] || ICONS.chatPlus,
+          label: `New ${h.name} Conversation`,
+          onClick: () => startStandaloneConversation(h.id),
+        }))
+      );
+    });
     convSection.appendChild(convHeader);
 
     if (!filteredStandalone.length) {
@@ -3353,6 +3439,10 @@
 
   newBtn.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (state.filterHarness !== "all") {
+      startStandaloneConversation(state.filterHarness);
+      return;
+    }
     if (newPopover.classList.contains("open")) closePopover();
     else openPopover();
   });

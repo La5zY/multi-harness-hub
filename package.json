@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -220,6 +220,11 @@
         "title": "Harness Hub: Ask Ephemeral Side Question (/side)"
       },
       {
+        "command": "harnessHub.attachFilesToSideChat",
+        "title": "Harness Hub: Attach Files or Folders to Active Side Chat…",
+        "icon": "$(attach)"
+      },
+      {
         "command": "harnessHub.enableLiquidGlass",
         "title": "Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes",
         "icon": "$(color-mode)"
@@ -232,6 +237,10 @@
     ],
     "menus": {
       "explorer/context": [
+        {
+          "command": "harnessHub.attachFilesToSideChat",
+          "group": "7_modification@98"
+        },
         {
           "command": "harnessHub.collaborateOnResource",
           "group": "7_modification@99"
@@ -281,6 +290,11 @@
         "key": "ctrl+alt+k",
         "mac": "cmd+alt+k",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "harnessHub.attachFilesToSideChat",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a"
       },
       {
         "command": "harnessHub.sessionsView.focus",
@@ -389,6 +403,11 @@
           "type": "boolean",
           "default": true,
           "description": "Auto-float a compact conversation turn directory rail (• | • | ... ⦿) when hovering the left boundary of Antigravity, Codex, and Claude Code Side Chat panes."
+        },
+        "harnessHub.autoMountStandaloneWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically mount a neutral standalone Conversations workspace (~/.multi-harness-hub/Conversations) when VS Code starts with No Folder Opened, unlocking direct projectless chats and file attachments in Codex, Antigravity, and Claude Code without merging chats into existing projects."
         }
       }
     }

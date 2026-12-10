@@ -99,7 +99,7 @@ function test(name, fn) {
   tests.push({ name, fn });
 }
 
-console.log("Running Multi-Harness Hub v2.0.0 tests...");
+console.log("Running Multi-Harness Hub v2.0.1 tests...");
 
 test("normalizePath handles file:// URIs and trailing slashes", () => {
   assert.equal(normalizePath("file:///Users/demo/my%20repo/"), "/Users/demo/my repo");
@@ -611,7 +611,7 @@ test("git.js live repo + linked worktree inspection, enrichment, ref read, and d
     assert.equal(diffClean.fallbackLatestCommit, true);
     assert.ok(diffClean.diffText.includes("const clean = true;"));
 
-    assert.equal(CODE_REVIEW_SESSION_TITLE, "AI 代码审查");
+    assert.equal(CODE_REVIEW_SESSION_TITLE, "AI Code Review");
   } finally {
     fs.rmSync(baseTmp, { recursive: true, force: true });
   }
@@ -2366,7 +2366,7 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     // 1. One-glance semantic summary extraction for Markdown, Python docstring, and config files
     assert.ok(extractEntrySummary(fAblation, false).includes("消融实验实证日志"));
     assert.ok(extractEntrySummary(fAttn, false).includes("正弦位置编码"));
-    assert.ok(extractEntrySummary(fExt, false).includes("推荐扩展"));
+    assert.ok(extractEntrySummary(fExt, false).includes("Recommended VS Code extensions"));
     assert.ok(extractEntrySummary(subVsc, true).includes("VS Code"));
 
     // 2. True nested collapsible hierarchy (`labs` -> `day01_transformer` -> files; `.vscode` defaultCollapsed)
@@ -6372,6 +6372,264 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
     assert.ok(cleanedRules.includes("# My Custom Rule"));
   } finally {
     Module._load = origLoad;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal Dropzone (.pptx/Finder) & 100% English Public Docs/UI", async () => {
+  const Module = require("node:module");
+  const { DatabaseSync } = require("node:sqlite");
+  const {
+    resolveStandaloneWorkspaceDir,
+    ensureStandaloneWorkspaceDir,
+    isStandaloneScratchDir,
+  } = require("../src/core/types");
+  const { resolveTurnRailTitle } = require("../src/core/turnOutline");
+  const { readProjectTopology } = require("../src/core/projectMemory");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v201-"));
+  const origLoad = Module._load;
+  try {
+    // 1. Standalone scratch workspace recognition & backward-compatible Deep Read / Code Review title resolution
+    const standaloneDir = ensureStandaloneWorkspaceDir(tmp);
+    assert.equal(standaloneDir, resolveStandaloneWorkspaceDir(tmp));
+    assert.equal(fs.existsSync(standaloneDir), true);
+    assert.equal(isStandaloneScratchDir(standaloneDir, tmp), true);
+    assert.equal(isStandaloneScratchDir(path.join(tmp, "Documents", "Codex", "2026-12-10", "run"), tmp), true);
+    assert.equal(isStandaloneScratchDir(path.join(tmp, "Projects", "real-repo"), tmp), false);
+
+    assert.equal(DEEP_READ_SESSION_TITLE, "AI Briefing Deep Read");
+    assert.equal(CODE_REVIEW_SESSION_TITLE, "AI Code Review");
+    assert.equal(
+      resolveDeepReadSessionId([{ id: "legacy-dr", title: "AI 情报精读", updatedAt: 100 }], ""),
+      "legacy-dr",
+      "Existing Chinese deep-read threads on disk must still be adopted seamlessly"
+    );
+    assert.equal(
+      resolveDeepReadSessionId([{ id: "legacy-cr", title: "AI 代码审查", updatedAt: 100 }], "", CODE_REVIEW_SESSION_TITLE),
+      "legacy-cr"
+    );
+
+    // 2. Ordinary projectless Antigravity & Claude chats never merge into existing Projects via open folder / scratch dir
+    const realProjDir = path.join(tmp, "Projects", "CodeHarness");
+    fs.mkdirSync(realProjDir, { recursive: true });
+
+    const agy = new AntigravityProvider();
+    agy._rootDir = path.join(tmp, ".gemini", "antigravity");
+    agy._dbPath = path.join(agy._rootDir, "conversation_summaries.db");
+    agy._annotationsDir = path.join(agy._rootDir, "annotations");
+    agy._brainDir = path.join(agy._rootDir, "brain");
+    agy._cliBrainDir = path.join(tmp, ".gemini", "antigravity-cli", "brain");
+    agy._projectsDir = path.join(tmp, ".gemini", "config", "projects");
+    fs.mkdirSync(agy._rootDir, { recursive: true });
+    fs.mkdirSync(agy._projectsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agy._projectsDir, "p-real.json"),
+      JSON.stringify({
+        id: "p-real",
+        name: "Code Harness",
+        projectResources: { resources: [{ folderUri: `file://${realProjDir}` }] },
+      })
+    );
+    fs.writeFileSync(
+      path.join(agy._projectsDir, "p-scratch.json"),
+      JSON.stringify({
+        id: "p-scratch",
+        name: "Conversations",
+        isWorkspaceOnly: true,
+        projectResources: { resources: [{ folderUri: `file://${standaloneDir}` }] },
+      })
+    );
+    const agyDb = new DatabaseSync(agy._dbPath);
+    agyDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        step_count INTEGER NOT NULL DEFAULT 1,
+        last_modified_time TEXT,
+        workspace_uris TEXT,
+        status TEXT,
+        project_id TEXT,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        killed INTEGER NOT NULL DEFAULT 0,
+        not_fully_idle INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    const nowIso = new Date().toISOString();
+    // Session WITH no project_id even though realProjDir was open in workspace_uris -> MUST stay standalone!
+    agyDb
+      .prepare(
+        "INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, project_id) VALUES (?, ?, ?, ?, ?)"
+      )
+      .run("agy-plain-chat", "Ordinary Chat", nowIso, JSON.stringify([`file://${realProjDir}`]), "");
+    // Session started inside standalone Conversations mount -> MUST stay standalone!
+    agyDb
+      .prepare(
+        "INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, project_id) VALUES (?, ?, ?, ?, ?)"
+      )
+      .run("agy-conv-mount", "Mounted Standalone Chat", nowIso, JSON.stringify([`file://${standaloneDir}`]), "p-scratch");
+    agyDb.close();
+
+    const cld = new ClaudeProvider();
+    cld._projectsRoot = path.join(tmp, ".claude", "projects");
+    cld._annotationsPath = path.join(tmp, ".multi-harness-hub", "claude-annotations.json");
+    const cldScratchSlug = path.join(cld._projectsRoot, "-Conversations");
+    const cldDocsSlug = path.join(cld._projectsRoot, "-Documents");
+    fs.mkdirSync(cldScratchSlug, { recursive: true });
+    fs.mkdirSync(cldDocsSlug, { recursive: true });
+    fs.writeFileSync(
+      path.join(cldScratchSlug, "cld-conv-1.jsonl"),
+      JSON.stringify({ type: "user", cwd: standaloneDir, message: { content: "Hello standalone Claude" } }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(cldDocsSlug, "cld-docs-1.jsonl"),
+      JSON.stringify({ type: "user", cwd: path.join(tmp, "Documents"), message: { content: "Broad Documents chat" } }) + "\n"
+    );
+
+    const reg = new ProviderRegistry([agy, cld], { baseHome: tmp });
+    const loaded = reg.loadAll({});
+    const realProjs = loaded.projects.filter((p) => !p.isVirtual);
+    assert.equal(realProjs.some((p) => p.name === "Conversations"), false, "Standalone Conversations mount must never appear in PROJECTS");
+    assert.equal(realProjs.some((p) => p.name === "Documents"), false, "Broad ~/Documents Claude chat must never create a fake Project");
+    const standaloneKeys = new Set(loaded.standaloneSessions.map((s) => `${s.harness}:${s.id}`));
+    assert.equal(standaloneKeys.has("antigravity:agy-plain-chat"), true);
+    assert.equal(standaloneKeys.has("antigravity:agy-conv-mount"), true);
+    assert.equal(standaloneKeys.has("claude:cld-conv-1"), true);
+    assert.equal(standaloneKeys.has("claude:cld-docs-1"), true);
+
+    // 3. Pending standalone launch pinning: even if a real project session spawns right after clicking standalone `+`, it pins to CONVERSATIONS
+    const cldRealSlug = path.join(cld._projectsRoot, "-CodeHarness");
+    fs.mkdirSync(cldRealSlug, { recursive: true });
+
+    const attachedCalls = [];
+    Module._load = function (req, parent, isMain) {
+      if (req === "vscode") {
+        return {
+          workspace: {
+            workspaceFolders: [{ uri: { fsPath: standaloneDir, toString: () => `file://${standaloneDir}` } }],
+            getConfiguration: () => ({ get: (_k, d) => d }),
+            registerTextDocumentContentProvider: () => ({ dispose() {} }),
+          },
+          window: {
+            activeTextEditor: null,
+            onDidCloseTerminal: () => ({ dispose() {} }),
+            setStatusBarMessage: () => {},
+            showWarningMessage: async () => undefined,
+            showInformationMessage: async () => undefined,
+          },
+          Uri: {
+            file: (fp) => ({ scheme: "file", fsPath: fp, toString: () => `file://${fp}` }),
+            parse: (s) => ({ scheme: "file", fsPath: s.replace(/^file:\/\//, "") }),
+            joinPath: (...parts) => parts.join("/"),
+          },
+          commands: {
+            executeCommand: async (cmd, arg) => {
+              attachedCalls.push({ cmd, arg });
+            },
+          },
+          extensions: { getExtension: () => null },
+          env: { clipboard: { writeText: async () => {} } },
+        };
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+    delete require.cache[require.resolve("../src/services/workspaceBridge")];
+    delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    const { WorkspaceBridge, resolveActiveProjectWorkspaceFolder } = require("../src/services/workspaceBridge");
+    const { SessionsViewProvider } = require("../src/services/sessionsViewProvider");
+    const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
+
+    assert.equal(
+      resolveActiveProjectWorkspaceFolder({
+        workspace: { workspaceFolders: [{ uri: { fsPath: standaloneDir } }] },
+      }),
+      "",
+      "Neutral standalone Conversations folder must resolve to empty project workspace path"
+    );
+
+    const bridge = new WorkspaceBridge();
+    const svp = new SessionsViewProvider("/ext", reg, bridge);
+    const launchTs = Date.now();
+    svp._recordPendingStandaloneLaunch("claude", launchTs);
+
+    // Simulate Claude writing a brand-new session inside `realProjDir` 2 seconds after standalone `+` click
+    fs.writeFileSync(
+      path.join(cldRealSlug, "cld-spawned-from-plus.jsonl"),
+      JSON.stringify({ type: "user", cwd: realProjDir, message: { content: "Standalone question while project open" } }) + "\n"
+    );
+    reg.invalidateAll();
+    const beforeAdopt = reg.loadAll({});
+    assert.equal(
+      beforeAdopt.sessions.find((s) => s.id === "cld-spawned-from-plus")?.belongsToRealProject,
+      true
+    );
+    assert.equal(svp._adoptPendingStandaloneSessions(beforeAdopt), true);
+    const afterAdopt = reg.loadAll({});
+    assert.equal(
+      afterAdopt.sessions.find((s) => s.id === "cld-spawned-from-plus")?.belongsToRealProject,
+      false,
+      "Session spawned from standalone + button must stay pinned in CONVERSATIONS"
+    );
+    assert.equal(readProjectTopology(tmp).sessionOverrides["claude:cld-spawned-from-plus"]?.standalone, true);
+    svp.dispose();
+
+    // 4. Side Chat Turn Rail Dropzone title & sandboxed `.pptx` attachment relay to `chatgpt.addFileToThread`
+    assert.equal(resolveTurnRailTitle(0, "dropzone"), "Side Turn Rail Preview Dropzone");
+    assert.equal(resolveTurnRailTitle(8, "dropzone"), "Side Turn Rail Preview Dropzone");
+
+    const codexRail = new SideChatTurnRailProvider({
+      harnessId: "codex",
+      extensionUri: "/ext",
+      registry: reg,
+      bridge,
+    });
+    codexRail.setExternalDragActive(true);
+    assert.equal(codexRail._railUiMode, "dropzone");
+
+    await codexRail._handleMessage({
+      type: "attachDroppedFiles",
+      filePaths: [],
+      entries: [
+        {
+          relPath: "deck.pptx",
+          name: "deck.pptx",
+          isDir: false,
+          base64: Buffer.from("PPTX-BINARY-PAYLOAD").toString("base64"),
+        },
+      ],
+    });
+    assert.equal(codexRail._railUiMode, "sensor", "Dropzone must collapse back to sensor immediately after drop");
+    const addFileCall = attachedCalls.find((c) => c.cmd === "chatgpt.addFileToThread");
+    assert.ok(addFileCall, "Dropped .pptx must invoke chatgpt.addFileToThread");
+    assert.ok(String(addFileCall.arg?.fsPath || "").endsWith("deck.pptx"));
+    assert.equal(fs.existsSync(addFileCall.arg.fsPath), true);
+    codexRail.dispose();
+    bridge.dispose();
+
+    // 5. Public docs, installers, package manifest, and UI summaries contain zero Chinese characters
+    const rootDir = path.resolve(__dirname, "..");
+    for (const rel of [
+      "README.md",
+      "README.en.md",
+      "CHANGELOG.md",
+      ".github/RELEASING.md",
+      "Install-Workbench.command",
+      "install.sh",
+      "install.ps1",
+      "package.json",
+    ]) {
+      const content = fs.readFileSync(path.join(rootDir, rel), "utf8");
+      const zh = content.match(/[\u4e00-\u9fff]+/g) || [];
+      assert.equal(zh.length, 0, `Public file ${rel} must be 100% English (found: ${zh.join(", ")})`);
+    }
+  } finally {
+    Module._load = origLoad;
+    delete require.cache[require.resolve("../src/services/workspaceBridge")];
+    delete require.cache[require.resolve("../src/services/sessionsViewProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

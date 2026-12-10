@@ -1,14 +1,14 @@
 ﻿<#
 .SYNOPSIS
-  Multi-Harness Hub Windows 一键部署入口（若提示脚本策略受限，可执行：powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes）
-  Multi-Harness Hub Windows 1-click & CLI installer.
+  Multi-Harness Hub Windows 1-Click & CLI Installer.
+  (If PowerShell execution policy blocks scripts, run: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes)
 .EXAMPLE
-  .\install.ps1 -Yes              # 一键完整部署（默认开启自动明暗毛玻璃主题） / 1-click full install (Liquid Glass on by default)
-  .\install.ps1 -Cli              # 纯 CLI 终端模式部署 / CLI-first install
-  .\install.ps1 -NoGlass          # 禁用毛玻璃透明效果 / Opt out of frosted glass
-  .\install.ps1 -SyncMcp          # 同步三家 MCP 与 AGENTS.md / Sync MCP & global rules
-  .\install.ps1 -Doctor           # 环境与权限体检 / Environment & permissions check
-  .\install.ps1 -Uninstall        # 卸载 / Uninstall
+  .\install.ps1 -Yes              # 1-click full install (Liquid Glass enabled by default)
+  .\install.ps1 -Cli              # CLI-first install (integrated terminal mode)
+  .\install.ps1 -NoGlass          # Opt out of frosted glass translucency
+  .\install.ps1 -SyncMcp          # Sync MCP servers & global AGENTS.md across harnesses
+  .\install.ps1 -Doctor           # Environment & permissions preflight check
+  .\install.ps1 -Uninstall        # Cleanly uninstall extension
 #>
 param(
   [ValidateSet("auto", "extension", "terminal", "desktop")]
@@ -38,8 +38,7 @@ if ($Doctor)    { $ForwardArgs += "--doctor" }
 if ($DryRun)    { $ForwardArgs += "--dry-run" }
 if ($Uninstall) { $ForwardArgs += "--uninstall" }
 
-# 优先使用系统 node.exe，缺失时自动借用 VS Code / Insiders / Cursor 内置 Electron Node，零前置依赖
-# Prefer system node.exe; fall back to VS Code's embedded Electron Node runtime
+# Prefer system node.exe; fall back to VS Code / Insiders / Cursor embedded Electron Node runtime
 $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if ($NodeCmd) {
   & $NodeCmd.Source $DeployScript @ForwardArgs
@@ -62,5 +61,5 @@ foreach ($Exe in $ElectronCandidates) {
   }
 }
 
-Write-Error "未检测到 Node.js 或 Visual Studio Code，请先从 https://code.visualstudio.com/ 安装。"
+Write-Error "Neither Node.js nor Visual Studio Code was detected. Please install VS Code from https://code.visualstudio.com/ first."
 exit 1

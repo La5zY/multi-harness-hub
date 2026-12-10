@@ -17,6 +17,7 @@ const {
   parseAuxiliaryPanelHarness,
   createPersistentSessionCoordinator,
   isPaperDocumentPath,
+  isStandaloneScratchDir,
   isTooBroadDir,
   summarizeTokenTelemetry,
 } = require("../core/types");
@@ -83,7 +84,19 @@ function readHubConfig() {
     autoReaderMode: cfg.get("autoReaderMode", true),
     takeOverPrimarySidebar: cfg.get("takeOverPrimarySidebar", true),
     sideChatTurnRail: cfg.get("sideChatTurnRail", true),
+    autoMountStandaloneWorkspace: cfg.get("autoMountStandaloneWorkspace", true),
   };
+}
+
+// 获取当前窗口打开的真实项目根目录（自动排除 `~/.multi-harness-hub/Conversations` 等独立对话中立挂载目录）
+function resolveActiveProjectWorkspaceFolder(vscodeApi = vscode) {
+  const folders = vscodeApi?.workspace?.workspaceFolders;
+  if (!Array.isArray(folders) || folders.length === 0) return "";
+  for (const f of folders) {
+    const fp = f?.uri?.fsPath || "";
+    if (fp && !isStandaloneScratchDir(fp)) return fp;
+  }
+  return "";
 }
 
 let _cachedFallbackWsStorageDb = { wsUri: "", dbPath: "", checkedAt: 0 };
@@ -620,7 +633,7 @@ class WorkspaceBridge {
   // Interactive isolated Git Worktree spawner with zero-reinstall shared symlinks and instant agent launch
   async promptAndCreateWorktree(registry, { repoRoot = "", defaultHarness = "" } = {}) {
     const activeDocPath = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-    const wsPath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+    const wsPath = resolveActiveProjectWorkspaceFolder(vscode);
     const effectiveRoot = findGitRoot(repoRoot) || findGitRoot(activeDocPath) || findGitRoot(wsPath);
 
     if (!effectiveRoot) {
@@ -745,7 +758,7 @@ class WorkspaceBridge {
   // Sync & open the project's unified `SHARED_MEMORY.md` in the center code editor
   async openProjectSharedMemory(registry, { projectPath = "", projectName = "" } = {}) {
     const activeDoc = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-    const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+    const wsRoot = resolveActiveProjectWorkspaceFolder(vscode);
     const seedPath = projectPath || findGitRoot(activeDoc) || (activeDoc ? path.dirname(activeDoc) : "") || wsRoot;
     const { canonicalRoot, resolvedName, projectSessions } = this._collectProjectSessions(
       registry,
@@ -816,7 +829,7 @@ class WorkspaceBridge {
             : findGitRoot(cleanFile) || normalizePath(path.dirname(cleanFile))
           : "") ||
         normalizePath(preloadedSession?.projectPath || "") ||
-        vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ||
+        resolveActiveProjectWorkspaceFolder(vscode) ||
         "";
 
     const collected = isStandaloneSessionTarget
@@ -1570,7 +1583,7 @@ class WorkspaceBridge {
   ) {
     // 按项目路径、选中文件路径与当前打开工作区的优先级解析启动终端时的候选目录
     const rawDir = (() => {
-      const cand = projectPath || targetPath || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+      const cand = projectPath || targetPath || resolveActiveProjectWorkspaceFolder(vscode) || "";
       if (!cand || !fs.existsSync(cand)) return "";
       try {
         return fs.statSync(cand).isDirectory() ? cand : path.dirname(cand);
@@ -2149,6 +2162,7 @@ class WorkspaceBridge {
 module.exports = {
   WorkspaceBridge,
   readHubConfig,
+  resolveActiveProjectWorkspaceFolder,
   resolveEffectiveWorkspaceStateDb,
   detectActiveSideChatHarness,
 };

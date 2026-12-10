@@ -13,6 +13,12 @@ function buildTurnRailHtml(webview, extensionUri, harnessId) {
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "turnRail.css"));
   const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "turnRail.js"));
   const safeHarness = String(harnessId || "codex").replace(/[^a-z]/gi, "");
+  const harnessTitle =
+    safeHarness === "claude"
+      ? "Claude Code"
+      : safeHarness === "antigravity"
+        ? "Antigravity"
+        : "Codex";
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -30,6 +36,12 @@ function buildTurnRailHtml(webview, extensionUri, harnessId) {
       <span class="thc-leader"></span>
       <span class="thc-idx" id="turnHoverIdx"></span>
       <span class="thc-text" id="turnHoverText"></span>
+    </div>
+    <div class="turn-drop-overlay" id="turnDropOverlay" hidden aria-hidden="true">
+      <div class="tdo-card">
+        <span class="tdo-title">Drop to attach to ${harnessTitle}</span>
+        <span class="tdo-sub">PPTX · PDF · Images · Code · Folders</span>
+      </div>
     </div>
   </div>
   <script nonce="${nonce}" src="${jsUri}"></script>

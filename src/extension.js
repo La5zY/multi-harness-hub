@@ -24,7 +24,7 @@ const {
 const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const { remapCustomProjectOnDisk } = require("./core/projectMemory");
-const { normalizePath } = require("./core/types");
+const { normalizePath, ensureStandaloneWorkspaceDir } = require("./core/types");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
   resolveConfigPaths,
@@ -317,6 +317,13 @@ function activate(context) {
       rail.refresh(force);
     }
   };
+  // 当左侧栏或中央看板开始/结束拖拽本地文件时，同步展开或收起右侧活跃 Side Chat 的全屏附件投递区
+  const syncTurnRailsExternalDrag = (active = false) => {
+    const activeH = resolveActiveHarness();
+    for (const rail of turnRails) {
+      rail.setExternalDragActive(Boolean(active && (!activeH || rail._harness === activeH)));
+    }
+  };
 
   const TITLEBAR_RESTART_SENTINEL_KEY = "harnessHub.titleBarRestartSentinel";
   // 在 Electron 重启完成后自动恢复此前为唤醒原生重启提示而临时切换的标题栏样式
@@ -461,6 +468,9 @@ function activate(context) {
   viewProvider.setOnDataMutated(() => {
     welcomePanel.pushNexusState(true);
     refreshTurnRails(true);
+  });
+  viewProvider.setOnInternalFileDragState((active) => {
+    syncTurnRailsExternalDrag(active);
   });
 
   // 切换活跃模型并按用户首选启动模式打开对应的右侧 Side Chat 或终端 CLI
@@ -943,8 +953,48 @@ function activate(context) {
     } catch {}
   };
 
+  // 当 VS Code 以空白窗口（No Folder Opened）启动时，自动挂载中立独立对话目录 `~/.multi-harness-hub/Conversations`：
+  // 原因：Codex 等 VS Code 侧栏扩展在 `workspaceFolders` 为空时会禁用输入框并强制要求“Select your project”，
+  // Antigravity 也会引导借用既有项目导致普通聊天误并入旧项目；挂载 `Conversations` 单文件夹窗口后三家均可零配置一键发起纯独立对话与添加附件，且绝不在 PROJECTS 区生成假项目。
+  const maybeAutoMountStandaloneWorkspace = () => {
+    try {
+      if (readHubConfig().autoMountStandaloneWorkspace === false) return false;
+      if (vscode.env?.remoteName) return false;
+      if (vscode.workspace.workspaceFile) return false;
+      if (
+        Array.isArray(vscode.workspace.workspaceFolders) &&
+        vscode.workspace.workspaceFolders.length > 0
+      ) {
+        return false;
+      }
+      const hasDirtyTab = (vscode.window.tabGroups?.all || []).some((g) =>
+        (g?.tabs || []).some((t) => Boolean(t?.isDirty))
+      );
+      if (hasDirtyTab) return false;
+      const lastAutoMountAt = Number(
+        context.globalState.get("harnessHub.lastStandaloneAutoMountAt", 0) || 0
+      );
+      if (Date.now() - lastAutoMountAt < 12000) return false;
+      const standaloneDir = ensureStandaloneWorkspaceDir();
+      if (!standaloneDir || !fs.existsSync(standaloneDir)) return false;
+      Promise.resolve(
+        context.globalState.update("harnessHub.lastStandaloneAutoMountAt", Date.now())
+      ).catch(() => {});
+      Promise.resolve(
+        vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(standaloneDir), {
+          forceNewWindow: false,
+          forceReuseWindow: true,
+        })
+      ).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const earlySidebarTimer = setTimeout(revealPrimarySidebarHub, 60);
   const startupTimer = setTimeout(() => {
+    if (maybeAutoMountStandaloneWorkspace()) return;
     revealPrimarySidebarHub();
     ensureOutOfBoxWorkbenchParity({ interactiveInstall: false })
       .catch(() => {})
@@ -1010,6 +1060,9 @@ function activate(context) {
       refreshTurnRails(false);
     }),
     vscode.window.onDidChangeWindowState((winState) => {
+      if (!winState.focused) {
+        syncTurnRailsExternalDrag(false);
+      }
       if (winState.focused) {
         ensureSunriseSunsetAutoTheme();
         reloadWatcher.scheduleCheck(250);
@@ -1173,6 +1226,19 @@ function activate(context) {
         targetKind: activeFile ? "file" : "workspace",
         targetPath: activeFile,
         label: activeFile ? path.basename(activeFile) : "Workspace",
+      });
+    }),
+    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", async (resourceUri) => {
+      const fsPath = resourceUri?.scheme === "file" ? resourceUri.fsPath : "";
+      if (fsPath) {
+        return bridge.attachFilesToSideChat({
+          filePaths: [fsPath],
+          targetHarness: resolveActiveHarness(),
+          registry,
+        });
+      }
+      return viewProvider.pickAndAttachFilesToSideChat({
+        targetHarness: resolveActiveHarness(),
       });
     }),
     vscode.commands.registerCommand("harnessHub.switchAntigravity", () =>

@@ -16,6 +16,8 @@ const {
   computeStepTokensPerSec,
   isExistingFile,
   isOpenableFolder,
+  isStandaloneScratchDir,
+  isTooBroadDir,
   isNoiseFilePath,
   createProject,
   createSession,
@@ -478,13 +480,12 @@ class ClaudeProvider extends BaseProvider {
 
       // Claude 按工作目录在 ~/.claude/projects/<slug> 下存会话：
       // 1) 若目录下没有任何有效会话（比如只生成过空目录或记忆镜像），直接跳过，避免冒出 0 会话幽灵项目；
-      // 2) 若只是在个人主目录（~）或临时目录（/tmp）随手发起的对话，归入独立对话（CONVERSATIONS），不套项目壳。
-      const normHome = normalizePath(HOME);
+      // 2) 若只是在个人主目录、桌面/文档等宽泛目录、临时目录或独立对话中立目录发起的普通对话，一律归入独立对话（CONVERSATIONS），绝不套项目壳。
+      const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
       const isBareGlobalDir =
         !resolvedCwd ||
-        resolvedCwd === normHome ||
-        resolvedCwd === "/tmp" ||
-        resolvedCwd === "/private/tmp";
+        isStandaloneScratchDir(resolvedCwd, inferredHome) ||
+        isTooBroadDir(resolvedCwd, inferredHome);
 
       const proj = createProject({
         harness: this.id,

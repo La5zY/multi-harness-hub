@@ -14,6 +14,7 @@
   const hoverCaption = document.getElementById("turnHoverCaption");
   const hoverIdxEl = document.getElementById("turnHoverIdx");
   const hoverTextEl = document.getElementById("turnHoverText");
+  const dropOverlay = document.getElementById("turnDropOverlay");
 
   const MAX_VISIBLE_NODES = 22;
   const WAVE_RADIUS_PX = 52;
@@ -38,7 +39,10 @@
   let scrubPointerDown = null; // { pointerId, startY }
   let lastJumpDispatchedAt = 0;
   let jumpSeq = 0;
-  let hostMode = "sensor"; // "sensor" | "rail" | "preview"
+  let hostMode = "sensor"; // "sensor" | "rail" | "preview" | "dropzone"
+  let dropzoneActive = false;
+  let hostExternalDragActive = false;
+  let dropWatchdogTimer = null;
 
   let nodeRecords = []; // [{ btn, dot, tickAfter, turn, summary }]
   let targetPointerY = 0;
@@ -382,7 +386,9 @@
     targetWave = 0;
     pointerInitialized = false;
     document.body.classList.remove("is-revealed");
-    setHostUiMode("sensor");
+    if (!dropzoneActive) {
+      setHostUiMode("sensor");
+    }
     scheduleDockFrame();
   }
 
@@ -514,13 +520,20 @@
 
   if (railStage) {
     railStage.addEventListener("pointerenter", (ev) => {
+      if (dropzoneActive || !currentOutline || nodeRecords.length === 0) return;
       if (ev.clientX <= RAIL_INTERACT_MAX_X) {
         revealRail(ev.clientY);
         updateWaveFromPointer(ev.clientY);
       }
     });
     railStage.addEventListener("pointermove", (ev) => {
-      if (isScrubbing) return;
+      if (dropzoneActive) {
+        if (!hostExternalDragActive && ev.buttons === 0) {
+          exitDropzoneMode();
+        }
+        return;
+      }
+      if (isScrubbing || !currentOutline || nodeRecords.length === 0) return;
       if (ev.clientX > RAIL_INTERACT_MAX_X) {
         if (document.body.classList.contains("is-revealed")) {
           collapseAllNow();
@@ -620,39 +633,257 @@
     });
   }
 
-  // 拖拽文件或图片跨过左边缘松手在感应带上时，直接转发挂载到当前右侧聊天附件栏
-  window.addEventListener("dragover", (ev) => {
+  // 检测拖入事件是否携带任何本地文件、文件夹或 VS Code 资源引用（兼容 Finder、微信、桌面与左侧文件树）
+  function hasFileDragTypes(dt) {
+    if (!dt || !dt.types) return false;
+    const types = Array.from(dt.types).map((t) => String(t).toLowerCase());
+    return (
+      types.includes("files") ||
+      types.includes("application/x-harness-hub-entry") ||
+      types.includes("application/vnd.code.uri-list") ||
+      types.includes("text/uri-list") ||
+      types.includes("resourceurls") ||
+      types.includes("codefiles") ||
+      types.includes("codeeditors")
+    );
+  }
+
+  // 将 `file://` URI 或本地路径字符串规范化还原为磁盘绝对路径
+  function decodeDroppedFileUri(raw) {
+    const t = String(raw || "").trim();
+    if (!t || t.startsWith("#")) return "";
+    if (/^file:\/\//i.test(t)) {
+      let rest = t.replace(/^file:\/\//i, "");
+      try {
+        rest = decodeURIComponent(rest);
+      } catch {}
+      if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
+      return rest;
+    }
+    if (t.startsWith("/") || /^[A-Za-z]:[\\/]/.test(t)) return t;
+    return "";
+  }
+
+  // 从拖拽 DataTransfer 中提取全部可用的本地文件与文件夹路径
+  function extractDroppedFilePaths(dt) {
+    const out = [];
+    if (!dt) return out;
+    // 对解析出的本地路径去重后追加至待挂载列表
+    const pushPath = (raw) => {
+      const clean = decodeDroppedFileUri(raw);
+      if (clean && !out.includes(clean)) out.push(clean);
+    };
+
+    try {
+      const hubRaw = dt.getData("application/x-harness-hub-entry");
+      if (hubRaw) {
+        const parsed = JSON.parse(hubRaw);
+        if (parsed?.path) pushPath(parsed.path);
+      }
+    } catch {}
+
+    for (const jsonMime of ["CodeFiles", "ResourceURLs"]) {
+      try {
+        const raw = dt.getData(jsonMime);
+        if (raw) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) arr.forEach(pushPath);
+        }
+      } catch {}
+    }
+
+    for (const listMime of ["application/vnd.code.uri-list", "text/uri-list"]) {
+      try {
+        const raw = dt.getData(listMime);
+        if (raw) {
+          raw
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l && !l.startsWith("#"))
+            .forEach(pushPath);
+        }
+      } catch {}
+    }
+
+    try {
+      const edRaw = dt.getData("CodeEditors");
+      if (edRaw) {
+        const arr = JSON.parse(edRaw);
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
+            else if (item?.resource?.path) pushPath(item.resource.path);
+          }
+        }
+      }
+    } catch {}
+
+    if (dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        const fp = dt.files[i] && dt.files[i].path;
+        if (fp) pushPath(fp);
+      }
+    }
+    return out;
+  }
+
+  // 将二进制 ArrayBuffer 编码为 Base64 字符串供后端暂存挂载
+  function encodeBufferBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  // 当 Electron 沙箱剥离了外部 Finder / 微信文件的 `File.path` 时，通过 `webkitGetAsEntry` / `File` 读取原始字节流与完整文件名
+  async function readDroppedEntriesFallback(dt) {
+    const results = [];
+    const MAX_BYTES = 120 * 1024 * 1024;
+    // 递归读取单个沙箱拖拽文件或子文件夹条目
+    const readEntry = (entry, prefix) =>
+      new Promise((resolve) => {
+        if (!entry) return resolve();
+        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isFile) {
+          entry.file(
+            (file) => {
+              if (file.size > MAX_BYTES) return resolve();
+              file
+                .arrayBuffer()
+                .then((buf) => {
+                  results.push({ relPath, isDir: false, base64: encodeBufferBase64(buf) });
+                  resolve();
+                })
+                .catch(() => resolve());
+            },
+            () => resolve()
+          );
+        } else if (entry.isDirectory) {
+          results.push({ relPath, isDir: true, base64: "" });
+          const reader = entry.createReader();
+          const children = [];
+          // 循环拉取目录读取器中的全部子项直到返回空批次
+          const pump = () => {
+            reader.readEntries(
+              (batch) => {
+                if (!batch || batch.length === 0) {
+                  Promise.all(children.map((c) => readEntry(c, relPath))).then(() => resolve());
+                } else {
+                  children.push(...batch);
+                  pump();
+                }
+              },
+              () => resolve()
+            );
+          };
+          pump();
+        } else {
+          resolve();
+        }
+      });
+
+    if (dt?.items && dt.items.length > 0) {
+      const roots = [];
+      for (let i = 0; i < dt.items.length; i++) {
+        const it = dt.items[i];
+        if (it.kind === "file" && typeof it.webkitGetAsEntry === "function") {
+          const ent = it.webkitGetAsEntry();
+          if (ent) roots.push(ent);
+        }
+      }
+      if (roots.length > 0) {
+        await Promise.all(roots.map((r) => readEntry(r, "")));
+        if (results.length > 0) return results;
+      }
+    }
+
+    if (dt?.files && dt.files.length > 0) {
+      for (const file of Array.from(dt.files).slice(0, 16)) {
+        if (file.size > MAX_BYTES) continue;
+        try {
+          const buf = await file.arrayBuffer();
+          const fname = file.name || "attachment";
+          results.push({ relPath: fname, name: fname, isDir: false, base64: encodeBufferBase64(buf) });
+        } catch {}
+      }
+    }
+    return results;
+  }
+
+  // 刷新拖拽保活看门狗：若拖拽在窗口外取消导致未收到 dragleave，超时后自动收起投递层绝不遮挡点击
+  function refreshDropWatchdog(timeoutMs = 1200) {
+    if (dropWatchdogTimer) clearTimeout(dropWatchdogTimer);
+    dropWatchdogTimer = setTimeout(() => {
+      dropWatchdogTimer = null;
+      if (!hostExternalDragActive) {
+        exitDropzoneMode();
+      }
+    }, timeoutMs);
+  }
+
+  // 展开右侧 Side Chat 全宽毛玻璃附件投递层（屏蔽 Electron 沙箱下 Codex Webview 吞掉非图片拖拽的问题）
+  function enterDropzoneMode({ fromHost = false } = {}) {
+    dropzoneActive = true;
+    hideCaption();
+    document.body.classList.remove("is-revealed");
+    document.body.classList.add("is-dropzone");
+    if (dropOverlay) dropOverlay.hidden = false;
+    setHostUiMode("dropzone");
+    if (!fromHost) {
+      refreshDropWatchdog(1400);
+    }
+  }
+
+  // 立即退出附件投递层并恢复透明隐形感应带状态
+  function exitDropzoneMode() {
+    if (dropWatchdogTimer) {
+      clearTimeout(dropWatchdogTimer);
+      dropWatchdogTimer = null;
+    }
+    hostExternalDragActive = false;
+    if (!dropzoneActive && hostMode !== "dropzone") return;
+    dropzoneActive = false;
+    document.body.classList.remove("is-dropzone");
+    if (dropOverlay) dropOverlay.hidden = true;
+    setHostUiMode("sensor");
+  }
+
+  // 拖拽任意文件（PPTX / PDF / 图片 / 代码 / 文件夹）进入 Side Chat 时接管并转发给官方扩展命令挂载附件
+  window.addEventListener("dragenter", (ev) => {
+    if (!hasFileDragTypes(ev.dataTransfer)) return;
     ev.preventDefault();
+    enterDropzoneMode();
+  });
+  window.addEventListener("dragover", (ev) => {
+    if (!dropzoneActive && !hasFileDragTypes(ev.dataTransfer)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    if (!dropzoneActive) {
+      enterDropzoneMode();
+    } else {
+      refreshDropWatchdog(1200);
+    }
+  });
+  window.addEventListener("dragleave", (ev) => {
+    if (ev.relatedTarget === null && !hostExternalDragActive) {
+      exitDropzoneMode();
+    }
   });
   window.addEventListener("drop", async (ev) => {
     ev.preventDefault();
     const dt = ev.dataTransfer;
+    exitDropzoneMode();
     if (!dt) return;
-    const uriList =
-      dt.getData("application/vnd.code.uri-list") ||
-      dt.getData("text/uri-list") ||
-      "";
-    const uris = uriList
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter((s) => s && !s.startsWith("#"));
-    const entries = [];
-    if (uris.length === 0 && dt.files && dt.files.length > 0) {
-      for (const file of Array.from(dt.files).slice(0, 12)) {
-        if (file.size > 25 * 1024 * 1024) continue;
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let bin = "";
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-        }
-        const fname = file.name || "attachment";
-        entries.push({ relPath: fname, name: fname, base64: btoa(bin) });
-      }
+    const filePaths = extractDroppedFilePaths(dt);
+    let entries = [];
+    if (filePaths.length === 0) {
+      entries = await readDroppedEntriesFallback(dt);
     }
-    if (uris.length > 0 || entries.length > 0) {
-      vscode.postMessage({ type: "attachDroppedFiles", uris, entries });
+    if (filePaths.length > 0 || entries.length > 0) {
+      vscode.postMessage({ type: "attachDroppedFiles", filePaths, entries });
     }
   });
 
@@ -664,6 +895,7 @@
     if (ev.key === "Escape") {
       scrubPointerDown = null;
       isScrubbing = false;
+      exitDropzoneMode();
       collapseAllNow();
     }
   });
@@ -671,6 +903,9 @@
   window.addEventListener("blur", () => {
     scrubPointerDown = null;
     isScrubbing = false;
+    if (!hostExternalDragActive) {
+      exitDropzoneMode();
+    }
     if (Date.now() - lastJumpDispatchedAt < 500 && document.body.classList.contains("is-revealed")) {
       if (postJumpBlurCollapseTimer) clearTimeout(postJumpBlurCollapseTimer);
       postJumpBlurCollapseTimer = setTimeout(() => {
@@ -689,6 +924,13 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "turnOutlineState") {
       renderOutline(msg.outline || null);
+    } else if (msg.type === "externalDragState") {
+      hostExternalDragActive = Boolean(msg.active);
+      if (hostExternalDragActive) {
+        enterDropzoneMode({ fromHost: true });
+      } else {
+        exitDropzoneMode();
+      }
     } else if (msg.type === "turnJumpUnsupported") {
       if (
         !currentOutline ||

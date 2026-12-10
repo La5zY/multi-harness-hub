@@ -36,6 +36,8 @@ class SideChatTurnRailProvider {
     this._disposables = [];
     this._pollTimer = null;
     this._railUiMode = "sensor";
+    this._externalDragActive = false;
+    this._externalDragSafetyTimer = null;
     this._lastTurnCount = 0;
     this._lastSig = "";
     this._lastTargetSessionId = "";
@@ -94,6 +96,31 @@ class SideChatTurnRailProvider {
     }
   }
 
+  // 当左侧树开始或结束拖拽本地文件时，同步展开或收起右侧 Side Chat 的附件拖放接力区（内置 12s 安全超时防卡死）
+  setExternalDragActive(active = false) {
+    if (this._externalDragSafetyTimer) {
+      clearTimeout(this._externalDragSafetyTimer);
+      this._externalDragSafetyTimer = null;
+    }
+    const next = Boolean(active);
+    this._externalDragActive = next;
+    if (next) {
+      this._railUiMode = "dropzone";
+      this._externalDragSafetyTimer = setTimeout(() => {
+        this._externalDragSafetyTimer = null;
+        if (this._externalDragActive) {
+          this.setExternalDragActive(false);
+        }
+      }, 12000);
+    } else if (this._railUiMode === "dropzone") {
+      this._railUiMode = "sensor";
+    }
+    this._applyViewTitle();
+    try {
+      this._view?.webview?.postMessage({ type: "externalDragState", active: next });
+    } catch {}
+  }
+
   // 通过更新视图标题（映射至 DOM `aria-label`）让 `glass.css` 实时切换悬浮层宽度档位
   _applyViewTitle() {
     if (!this._view) return;
@@ -113,14 +140,35 @@ class SideChatTurnRailProvider {
         break;
 
       case "setRailUiState": {
-        const m = msg.mode === "preview" ? "preview" : msg.mode === "rail" ? "rail" : "sensor";
+        const m =
+          msg.mode === "dropzone"
+            ? "dropzone"
+            : msg.mode === "preview"
+              ? "preview"
+              : msg.mode === "rail"
+                ? "rail"
+                : "sensor";
+        if (m !== "dropzone" && this._externalDragActive) {
+          this.setExternalDragActive(false);
+        }
         this._railUiMode = m;
         this._applyViewTitle();
         break;
       }
 
       case "attachDroppedFiles": {
+        if (this._externalDragSafetyTimer) {
+          clearTimeout(this._externalDragSafetyTimer);
+          this._externalDragSafetyTimer = null;
+        }
+        this._externalDragActive = false;
+        this._railUiMode = "sensor";
+        this._applyViewTitle();
+
         const filePaths = [];
+        for (const fp of Array.isArray(msg.filePaths) ? msg.filePaths : []) {
+          if (typeof fp === "string" && fp.trim()) filePaths.push(fp.trim());
+        }
         for (const raw of Array.isArray(msg.uris) ? msg.uris : []) {
           try {
             const parsed = vscode.Uri.parse(String(raw));
@@ -285,7 +333,7 @@ class SideChatTurnRailProvider {
         : "empty";
 
       this._lastTurnCount = count;
-      if (count <= 0) {
+      if (count <= 0 && this._railUiMode !== "dropzone" && !this._externalDragActive) {
         this._railUiMode = "sensor";
       }
       this._applyViewTitle();
@@ -324,6 +372,10 @@ class SideChatTurnRailProvider {
 
   // 扩展卸载时彻底释放定时器与所有监听器
   dispose() {
+    if (this._externalDragSafetyTimer) {
+      clearTimeout(this._externalDragSafetyTimer);
+      this._externalDragSafetyTimer = null;
+    }
     this._stopPolling();
     this._clearViewDisposables();
   }

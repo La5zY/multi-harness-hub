@@ -1,40 +1,51 @@
 # Multi-Harness Hub
 
-English | [简体中文](./README.md)
-
-A zero-dependency VS Code workbench hub that unifies **Google Antigravity**, **OpenAI Codex**, and **Anthropic Claude Code** in one left sidebar: browse projects, real-time synced conversations, and per-session code files on the left, keep the center editor strictly for reading/editing code, and switch harnesses on the right (or inside integrated CLI terminals).
+A zero-dependency VS Code AI workbench that unifies **Google Antigravity**, **OpenAI Codex**, and **Anthropic Claude Code** into one seamless workspace: manage cross-model **Projects**, direct standalone **Conversations**, and per-chat **Code Files** in the left Explorer sidebar, orchestrate concurrent agents and frontier AI research in the center **Nexus × Briefing** deck, and work inside any Side Chat or integrated CLI terminal on the right.
 
 ## Highlights
 
-- **Project-First Global Cross-Workspace Hierarchy & Shared Memory Hub (`Explorer → Agent Sessions`)**: All **Projects** (and every cross-model conversation, task, and file inside each Project) remain globally accessible across `All`, `Antigravity`, `Codex`, and `Claude` workspace filters for seamless cross-vendor handoff and shared memory, while standalone **`CONVERSATIONS`** filter cleanly by workspace. Launch **any flagship model & agent** on **any Project, Session, Code File, or Markdown Doc** to **Continue Work**, **Handoff**, **Branch (isolated worktree)**, or **Analyze** — backed by a Git-clean `SHARED_MEMORY.md` hub.
-- **Active Isolated Worktree Spawner + Shared Symlinks**: Spawn an isolated Git branch + worktree in one click with automatic zero-reinstall symlinking of `node_modules`, `.venv`, `.env`, and `orca.yaml` `shared:` entries, then launch your chosen AI harness right inside it.
-- **Built-In 39-Tool `harness-hub` MCP Server + Unified MCP & Global Rules Sync**: Auto-registers the zero-dependency 39-tool `harness-hub` stdio MCP server across all 3 harnesses (ephemeral cross-model `/side` consultation via `hub_ask_peer_agent`, Shared Memory, Multi-Agent Task DAG, Slides/Canvas `.html` & Rich Doc `.md` generators, and LAN Live Collaboration Rooms), while losslessly syncing portable MCP servers (`0600` permissions + `.hub-bak` rotation) and `~/.multi-harness-hub/AGENTS.md`.
-- **Line-Exact Code / Diff Annotation → Active AI (`⌥⌘K` / `Ctrl+Alt+K`)**: Select lines in any code editor or Before/After Git Diff editor, write a focused instruction, and send the exact file path, `L<start>-L<end>` range, snippet, and uncommitted diff context straight into the active right Side Chat.
-- **Left-Boundary Auto-Floating Side Chat Turn Rail (`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`)**: Strictly hidden on Start/New-Chat screens and invisible at rest; smoothly floats out when hovering the left boundary of active Antigravity, Codex, and Claude Code Side Chat conversations with **Apple macOS Dock cosine-wave magnification**, **frameless single-line prompt captions**, vertical pointer scrubbing, and 1-click in-place turn jumping across all 3 harnesses.
-- **Local Token Telemetry & Orphaned Record Cleanup**: 100% local SQLite/JSONL token usage badges & Today / 7d / Total summary (zero external quota probing), plus interactive cleanup for stale projects/sessions whose local folders were deleted.
-- **Visual Multi-Agent Mission Control (`Nexus × Briefing`, `⌥⌘H` / `Ctrl+Alt+H`)**: Real-time bidirectional sync (focus, rename, pin, archive, delete) across Right `Side Chat`, Left `Explorer → Agent Sessions` (coexisting cleanly with native `Folders`, `Outline`, and `Timeline`), and Center `Nexus`:
-  - **Apple Liquid Glass Visual Flight Deck (`Nexus`)**: Minimal 38px topbar with read-only focused project breadcrumb, auto-expanding `Parallel Agents ──▶ Hot Files` band during concurrent runs, strictly project-isolated `Active` stage cards with SVG progress micro-rings & context gauges, project-scoped `Continue` resume cards (`.html` Browser Mode / `.md` Reader Mode / core code), and split `Changes` Git delta radar + `Projects` dock & 7-day compute spectrum.
-  - **Global AI Intelligence Briefing (`Briefing`)**: Curated Economist × Substack editorial stream aggregating frontier labs (Anthropic, OpenAI, DeepMind), industry analysis (SemiAnalysis, MIT Tech Review), daily papers (Hugging Face Papers, Lil'Log), and independent Substacks — with cover imagery, custom RSS feeds (`harnessHub.customFeeds`), and 1-click **Deep Read** into each harness's persistent **`AI 情报精读`** thread.
-- **Per-Session Code Files + Git / GitLens Synergy**: Extracts exact files created, edited, or inspected by each conversation right under that row with live Git status badges (`M`/`A`/`U`/`D`/`R`), one-click cross-workspace center-pane Diff preview, right-click **Cross-Model AI Code Review** (dedicated persistent **`AI 代码审查`** thread per harness), parallel `--worktree` branch pills & switchers, and progressive GitLens file-history/worktree enhancements.
-- **Live Two-Way Editing**: Inline rename (double-click / `✏️` / `F2`), pin, archive, and delete sessions or projects via each vendor's native protocol (Antigravity `ConversationService`, Codex `app-server` JSON-RPC, Claude Code `custom-title` JSONL). Changes sync in real time across VS Code extensions, vendor CLIs, and Desktop apps.
-- **Works for Extension, CLI-Only, Desktop, and Hybrid Users**: `harnessHub.launchMode` defaults to `auto` (prefers VS Code Side Chat, automatically falls back to integrated `agy` / `codex` / `claude` CLI terminal or Desktop app). Right-click any session to resume directly in the integrated terminal CLI at any time.
-- **First-Class `Liquid Glass Light` & `Liquid Glass Dark` Themes**: Select **`Liquid Glass Light`** or **`Liquid Glass Dark`** directly in VS Code `Preferences: Color Theme` (`⌘K ⌘T`), paired with [themes/glass.css](./themes/glass.css) and [themes/settings.glass.json](./themes/settings.glass.json) for Apple frosted-pearl / smoked-obsidian translucency and zero-bleed solid menus.
+- **Global Cross-Workspace `PROJECTS` + Strict Standalone `CONVERSATIONS` (`Explorer -> Agent Sessions`)**:
+  - **Cross-Vendor Project Continuity**: All **Projects** (and every cross-model conversation, task, and file inside each Project) remain globally accessible across `All`, `Antigravity`, `Codex`, and `Claude` workspace tabs so any agent can pick up shared memory or hand off tasks seamlessly.
+  - **Direct 1-Click Standalone Conversations**: Start an ordinary standalone conversation directly in any model workspace via the top-bar `+` or the `CONVERSATIONS` `+` button — even when VS Code starts with **No Folder Opened** (powered by an automatic neutral `~/.multi-harness-hub/Conversations` workspace mount). Ordinary standalone chats stay strictly inside **`CONVERSATIONS`** and are never arbitrarily merged into existing Projects.
+  - **1-Click Cross-Agent Collaboration**: Launch **any flagship model & agent** on **any Project, Session, Code File, or Markdown Document** to **Continue Work**, **Handoff**, **Branch (isolated Git worktree)**, or **Analyze** — backed by a Git-clean `SHARED_MEMORY.md` hub.
+- **Universal Side Chat File & Folder Attachments (Drag-and-Drop + `⌥⌘A` / `Ctrl+Alt+A`)**:
+  - Drag and drop **any** file or folder (`.pptx`, `.xlsx`, `.pdf`, `.docx`, images, Markdown, source code, or entire directories) from **macOS Finder / Windows Explorer, desktop apps, or Left `Agent Sessions`** straight into **Codex**, **Claude Code**, or **Antigravity** Side Chat — bypassing Electron webview sandbox path stripping via native extension attachment bridges (`chatgpt.addFileToThread` / `claude-vscode.addToChat`).
+  - Or press **`⌥⌘A`** (`Ctrl+Alt+A`) / open **`Tools -> Attach Files to Side Chat…`** to attach multiple files and folders in one click.
+- **Left-Boundary Auto-Floating Side Chat Turn Rail (`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`)**:
+  - Strictly hidden on Start/New-Chat screens and invisible at rest; smoothly floats out when hovering the left boundary of active **Antigravity**, **Codex**, and **Claude Code** Side Chat conversations with **Apple macOS Dock cosine-wave magnification**, **frameless single-line prompt captions**, vertical pointer scrubbing, and 1-click in-place turn jumping across all 3 harnesses.
+- **Active Isolated Worktree Spawner + Shared Symlinks**:
+  - Spawn an isolated Git branch + worktree (`~/.multi-harness-hub/worktrees/<repo>/<branch>`) in one click with automatic zero-reinstall symlinking of `node_modules`, `.venv`, `.env`, and `orca.yaml` `shared:` entries, then launch your chosen AI harness right inside it.
+- **Built-In 39-Tool `harness-hub` MCP Server + Lossless 3-Way MCP & Global Rules Sync**:
+  - Auto-registers the zero-dependency 39-tool `harness-hub` stdio MCP server across all 3 harnesses: ephemeral zero-pollution `/side` peer reviews (`hub_ask_peer_agent`), Shared Project Memory, Multi-Agent Task DAGs, Slide Decks & Architecture Canvases (`.html` Browser Mode), Structured Specs (`.md` Reading Mode), and LAN Live Collaboration Rooms.
+  - Losslessly merges portable MCP servers across `~/.gemini/config/mcp_config.json`, `~/.codex/config.toml`, and `~/.claude.json` (`0600` permissions + `.hub-bak` rotation) and syncs `~/.multi-harness-hub/AGENTS.md` on save (`⌘S`).
+- **Line-Exact Code / Diff Annotation -> Active AI (`⌥⌘K` / `Ctrl+Alt+K`)**:
+  - Select lines in any code editor or Before/After Git Diff view, add an instruction, and send the exact file path, `L<start>-L<end>` range, code snippet, and uncommitted diff context directly to the active Side Chat.
+- **Visual Multi-Agent Mission Control (`Nexus × Briefing`, `⌥⌘H` / `Ctrl+Alt+H`)**:
+  - **Apple Liquid Glass Flight Deck (`Nexus`)**: Auto-expanding `Parallel Agents ──▶ Hot Files` band during concurrent runs, project-scoped `Active` stage cards with SVG progress micro-rings & context gauges, `Continue` resume cards (`.html` Browser Mode / `.md` Reading Mode / core code), `Changes` Git delta radar, and `Projects` dock with a 7-day compute spectrum.
+  - **Global AI Intelligence Briefing (`Briefing`)**: Curated editorial stream aggregating frontier labs (Anthropic, OpenAI, Google DeepMind), industry analysis (SemiAnalysis, MIT Tech Review), daily papers (Hugging Face Papers, Lil'Log), and independent Substacks — with custom RSS feeds (`harnessHub.customFeeds`) and 1-click **Deep Read** into each harness's persistent **`AI Briefing Deep Read`** thread.
+- **Per-Session Code Files + Git / GitLens Synergy**:
+  - Surfaces exact files created, edited, or inspected by each conversation directly beneath that row with English file-purpose summaries, live Git status badges (`M`/`A`/`U`/`D`/`R`), one-click Diff preview, and right-click **Cross-Model AI Code Review** (dedicated persistent **`AI Code Review`** thread per harness).
+- **Local Token Telemetry & Orphaned Record Cleanup**:
+  - 100% local SQLite/JSONL token usage badges & Today / 7d / Total summary (zero external quota probing), plus interactive cleanup for stale projects and sessions whose local folders were removed.
+- **First-Class `Liquid Glass Light` & `Liquid Glass Dark` Themes**:
+  - Native VS Code Color Themes with zero-restart automatic OS Sunrise/Sunset appearance switching, paired with [themes/glass.css](./themes/glass.css) and [themes/settings.glass.json](./themes/settings.glass.json) for frosted-pearl / smoked-obsidian translucency and crisp solid popovers.
 
-## One-Click Deployment, OS Permissions Preflight & Marketplace Publishing
+## One-Click Deployment & OS Permissions Preflight
 
-Whether installed via 1-click scripts (zero Node.js prerequisite — automatically borrows VS Code's bundled Electron runtime) or directly from the official VS Code Marketplace, every machine receives identical **Apple Liquid Glass Light/Dark themes**, **automatic Sunrise/Sunset theme switching**, and **39-tool `harness-hub` MCP integration**:
+Whether installed from the official **VS Code Marketplace** (`@id:open-harness.multi-harness-hub`) or via the included 1-click scripts (zero Node.js prerequisite — automatically borrows VS Code's bundled Electron runtime), every machine gets identical **Liquid Glass Light/Dark themes**, **Sunrise/Sunset auto-switching**, and **39-tool `harness-hub` MCP integration**:
 
-- **OS Permissions Preflight (Handled Automatically)**:
-  - **macOS Gatekeeper, `App Management` & `Accessibility`**: `Install-Workbench.command` and `install.sh` automatically strip `com.apple.quarantine`, detect read-only DMG/`AppTranslocation` launches, preflight write access to `Visual Studio Code.app/Contents/Resources/app/out/main.js` (`Privacy & Security → App Management`), and check `Privacy & Security → Accessibility` for 1-click Codex Side Chat in-place turn stepping (with automatic runtime deep-link guidance).
-  - **Marketplace Out-of-the-Box Onboarding**: Users installing directly from the VS Code Marketplace get a 1-click **Enable Frosted Glass** prompt on first launch (or via `Harness Hub: Enable Liquid Glass`).
-- **macOS (Double-Click)**: Unzip and double-click **`Install-Workbench.command`** (runs `--yes --with-glass --sync-mcp` automatically).
+- **Automatic OS Permissions Preflight**:
+  - **macOS Gatekeeper, `App Management` & `Accessibility`**: `Install-Workbench.command` and `install.sh` automatically clear `com.apple.quarantine`, detect read-only DMG/`AppTranslocation` mounts, preflight write access to `Visual Studio Code.app/Contents/Resources/app/out/main.js` (`System Settings -> Privacy & Security -> App Management`), and check `Privacy & Security -> Accessibility` for 1-click Codex Side Chat in-place turn stepping (with deep-link guidance).
+  - **Marketplace Out-of-the-Box Onboarding**: Installing from the VS Code Marketplace prompts a 1-click **Enable Frosted Glass** setup on first launch (also available anytime via `Harness Hub: Enable Liquid Glass`).
+- **macOS (Double-Click in Finder)**: Unzip and double-click **`Install-Workbench.command`**.
 - **macOS / Linux CLI**:
   ```bash
-  ./install.sh                    # Interactive setup (Frosted Glass + MCP sync enabled by default)
-  ./install.sh --yes              # 1-click full install (Liquid Glass + Sunrise/Sunset + MCP sync)
+  ./install.sh                    # Interactive setup (Liquid Glass + MCP sync enabled by default)
+  ./install.sh --yes              # Silent 1-click full install
   ./install.sh --yes --no-glass   # Install without patching VS Code main.js Vibrancy runtime
-  ./install.sh --cli              # 1-command CLI-first workflow (terminal mode)
+  ./install.sh --cli              # CLI-first workflow (integrated terminal mode)
   ./install.sh --doctor           # Read-only environment & OS permission preflight check
+  ./install.sh --uninstall        # Cleanly uninstall extension & revert patches
   ```
 - **Cross-Platform npm / Node CLI**:
   ```bash
@@ -48,20 +59,32 @@ Whether installed via 1-click scripts (zero Node.js prerequisite — automatical
   .\install.ps1 -Yes -NoGlass
   .\install.ps1 -Cli
   ```
-- **Prebuilt VSIX & Official VS Code Marketplace**:
+- **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.0.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.1.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
-  npm run publish:marketplace     # Publish to VS Code Marketplace using VSCE_PAT
+  npm run publish:marketplace     # Publish to VS Code Marketplace
   ```
 
-[Release and maintenance guide (Chinese)](https://github.com/La5zY/multi-harness-hub/blob/main/.github/RELEASING.md)
+See the [Release and maintenance guide](https://github.com/La5zY/multi-harness-hub/blob/main/.github/RELEASING.md) for automated GitHub Actions OIDC Marketplace & Open VSX publishing details.
+
+## Keyboard Shortcuts
+
+| Action | macOS | Windows / Linux |
+| --- | --- | --- |
+| **Omni-Search** (Chats, Files, Projects & Commands) | `⌥⌘P` | `Ctrl+Alt+P` |
+| **Side Chat Conversation Turn Directory** | `⌥⌘T` | `Ctrl+Alt+T` |
+| **Attach Files or Folders to Active Side Chat** | `⌥⌘A` | `Ctrl+Alt+A` |
+| **Open Nexus Flight Deck & AI Briefing** | `⌥⌘H` | `Ctrl+Alt+H` |
+| **Annotate Code / Diff Selection -> Active AI** | `⌥⌘K` | `Ctrl+Alt+K` |
+| **Switch Flagship Model / Harness** | `⇧⌘H` | `Ctrl+Shift+H` |
+| **Focus `Explorer -> Agent Sessions`** | `⇧⌘E` | `Ctrl+Shift+E` |
 
 ## Architecture
 
-- `src/core/`: Path/time/telemetry helpers (`types.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`cache.js`), native Git Diff & isolated worktree engine (`git.js`), cross-harness live session & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`process.js`).
-- `src/providers/` & `src/mcp/`: `BaseProvider` (Adapter + Strategy) implemented by `AntigravityProvider`, `CodexProvider`, and `ClaudeProvider`, aggregated by `ProviderRegistry` (Facade + Composite), plus the built-in zero-dependency 39-tool stdio MCP server (`src/mcp/hubMcpServer.js`).
-- `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + CLI terminal + 3-harness turn jump + setup wizard), `SessionsViewProvider` (Mediator), `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail), `WelcomePanelController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/webview.*`, `media/welcome.*`, `media/turnRail.*`).
+- `src/core/`: Path/time/telemetry & standalone scratch isolation (`types.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`cache.js`), native Git Diff & isolated worktree engine (`git.js`), live multi-agent & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`process.js`).
+- `src/providers/` & `src/mcp/`: `BaseProvider` implemented by `AntigravityProvider`, `CodexProvider`, and `ClaudeProvider`, aggregated by `ProviderRegistry`, plus the built-in zero-dependency 39-tool stdio MCP server (`src/mcp/hubMcpServer.js`).
+- `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + Side Chat attachment bridge + 3-harness turn jump + setup wizard), `SessionsViewProvider`, `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail & universal file dropzone), `WelcomePanelController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/webview.*`, `media/welcome.*`, `media/turnRail.*`).
 
 ## Test & Build
 

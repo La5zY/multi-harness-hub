@@ -11,6 +11,7 @@ const {
   normalizePath,
   projectNameFromPath,
   isOpenableFolder,
+  isStandaloneScratchDir,
   isTooBroadDir,
   sortSessionsPinnedFirst,
   createProject,
@@ -81,6 +82,26 @@ function unifyProjectsByWorkspace(
       : "";
     if (!mainRoot) {
       pathless.push(proj);
+      continue;
+    }
+
+    // 独立对话中立挂载目录（如 `~/.multi-harness-hub/Conversations` 或 `~/Documents/Codex`）绝不渲染为顶层 Project，统一降级入独立对话桶
+    if (!explicitSet.has(normKey(mainRoot)) && isStandaloneScratchDir(mainRoot, baseHome)) {
+      virtualProjects.push({
+        ...proj,
+        path: "",
+        isVirtual: true,
+        harnesses: [proj.harness],
+        backingProjects: [{ id: proj.id, rawId: proj.rawId, harness: proj.harness, name: proj.name, path: "" }],
+        sessions: sortSessionsPinnedFirst(
+          (proj.sessions || []).map((s) => ({
+            ...s,
+            projectId: "",
+            projectName: "",
+            belongsToRealProject: false,
+          }))
+        ),
+      });
       continue;
     }
 

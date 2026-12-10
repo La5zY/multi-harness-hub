@@ -34,8 +34,10 @@ const {
   transferFileSystemEntries,
   writeUploadedDropEntries,
 } = require("../core/fileTreeSync");
+const { assignSessionToProject } = require("../core/projectMemory");
 const {
   readHubConfig,
+  resolveActiveProjectWorkspaceFolder,
   resolveEffectiveWorkspaceStateDb,
 } = require("./workspaceBridge");
 
@@ -69,6 +71,8 @@ class SessionsViewProvider {
     this._pollTickCount = 0;
     this._onSessionFocusChanged = null;
     this._onAskSideQuestion = null;
+    this._onInternalFileDragState = null;
+    this._pendingStandaloneLaunchByHarness = new Map();
     this._clientExpandedDirs = new Set();
     this._watchedDiskRoots = new Map();
     this._viewDisposables = [];
@@ -347,7 +351,7 @@ class SessionsViewProvider {
     }
     if (!effectiveRoot) {
       const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-      const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+      const wsFolder = resolveActiveProjectWorkspaceFolder(vscode);
       effectiveRoot = findGitRoot(activeFile) || findGitRoot(wsFolder);
     }
 
@@ -360,20 +364,20 @@ class SessionsViewProvider {
     const scopeLabel = label || diffRes.repoName || "Current Changes";
     const crossHint =
       sourceHarness && sourceHarness !== targetHarness
-        ? `（由 ${this._registry.getLabel(sourceHarness)} 产出，交由 ${harnessName} 交叉审查）`
+        ? ` (authored by ${this._registry.getLabel(sourceHarness)}, cross-reviewed by ${harnessName})`
         : "";
 
     const promptLines = [
-      `请作为资深工程师，用中文对以下 Git 代码改动做高密度、去水话的 Code Review${crossHint}：`,
-      `1. **Bug / 边界条件 / 回归风险**（定位到具体文件与改动点，无问题则直接说无）；`,
-      `2. **安全、性能或可维护性隐患**（给出具体最小改动建议）；`,
-      `3. **建议的 Conventional Commit 提交信息**（1 行中文/英文皆可）。`,
+      `Act as a senior staff engineer and provide a high-density, no-fluff Code Review of the following Git changes${crossHint}:`,
+      `1. **Bugs, Edge Cases & Regression Risks** (cite exact files and hunks; state "None" directly if clean);`,
+      `2. **Security, Performance & Maintainability Concerns** (with minimal concrete fix suggestions);`,
+      `3. **Suggested Conventional Commit Message** (single concise line).`,
       ``,
-      `仓库：${diffRes.repoName}（分支：${diffRes.branch}${diffRes.isWorktree ? " · Worktree" : ""}）`,
-      `范围：${scopeLabel}${diffRes.fallbackLatestCommit ? "（工作区干净，已自动回退到最近一次提交 HEAD）" : ""}`,
+      `Repository: ${diffRes.repoName} (Branch: ${diffRes.branch}${diffRes.isWorktree ? " · Worktree" : ""})`,
+      `Scope: ${scopeLabel}${diffRes.fallbackLatestCommit ? " (working tree clean; fell back to latest commit HEAD)" : ""}`,
     ];
     if (diffRes.filesSummary.length > 0) {
-      promptLines.push(`变更文件：${diffRes.filesSummary.join("，")}`);
+      promptLines.push(`Changed files: ${diffRes.filesSummary.join(", ")}`);
     }
     promptLines.push(``, diffRes.diffText);
     const prompt = promptLines.join("\n");
@@ -486,17 +490,17 @@ class SessionsViewProvider {
 
     const lang = doc.languageId || "";
     const promptLines = [
-      `请针对以下精确代码位置按我的批注直接修改（最小改动，保持其余逻辑不变）：`,
+      `Apply the following targeted modification to this exact code location (minimal surgical edit, preserve all surrounding behavior):`,
       ``,
-      `**修改批注**：${note.trim()}`,
-      `**目标文件**：\`${filePath || displayPath}\` (${lineTag})`,
+      `**Change Note**: ${note.trim()}`,
+      `**Target File**: \`${filePath || displayPath}\` (${lineTag})`,
       ``,
       `\`\`\`${lang}`,
       selectedText.slice(0, 4000),
       `\`\`\``,
     ];
     if (diffSnippet) {
-      promptLines.push(``, `当前文件未提交 Git Diff 上下文：`, diffSnippet);
+      promptLines.push(``, `Uncommitted Git Diff context for this file:`, diffSnippet);
     }
     const prompt = promptLines.join("\n");
 
@@ -516,7 +520,7 @@ class SessionsViewProvider {
     }
 
     const cfg = readHubConfig();
-    const wsPath = repoRoot || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+    const wsPath = repoRoot || resolveActiveProjectWorkspaceFolder(vscode);
 
     const res = await this._reviewCoord.enqueue(targetHarness, () =>
       vscode.window.withProgress(
@@ -810,6 +814,11 @@ class SessionsViewProvider {
             this._lastSessionSelectAt = now;
             this._lastSessionSelectHarness = targetHarness;
             this._bridge?.invalidateTurnCursor?.(targetHarness);
+            if (!msg.projectPath) {
+              this._recordPendingStandaloneLaunch(targetHarness, now);
+            } else {
+              this._pendingStandaloneLaunchByHarness.delete(targetHarness);
+            }
           } else if (msg.sessionId) {
             const sKey = `${targetHarness}:${msg.sessionId}`;
             this._currentOpenSessionKey = sKey;
@@ -1282,6 +1291,20 @@ class SessionsViewProvider {
         break;
       }
 
+      case "pickAndAttachToSideChat": {
+        await this.pickAndAttachFilesToSideChat({
+          targetHarness: msg.targetHarness || "",
+        });
+        break;
+      }
+
+      case "internalFileDragState": {
+        if (this._onInternalFileDragState) {
+          this._onInternalFileDragState(Boolean(msg.active));
+        }
+        break;
+      }
+
       case "openFile":
         await this._bridge.openCodeFile(msg.filePath, {
           forceSource: Boolean(msg.forceSource),
@@ -1621,6 +1644,90 @@ class SessionsViewProvider {
     this._onDataMutated = typeof fn === "function" ? fn : null;
   }
 
+  // 注册左侧栏内部文件拖拽状态回调，用于在拖拽文件时同步展开右侧 Side Chat 附件投递层
+  setOnInternalFileDragState(fn) {
+    this._onInternalFileDragState = typeof fn === "function" ? fn : null;
+  }
+
+  // 打开原生文件/文件夹多选对话框并将所选附件直接挂载到当前右侧活跃 Side Chat（兼容 Codex / Claude / Antigravity）
+  async pickAndAttachFilesToSideChat({ targetHarness = "" } = {}) {
+    const resolvedHarness =
+      targetHarness ||
+      (this._getActiveHarness && this._getActiveHarness()) ||
+      this._activeHarness ||
+      "codex";
+    const label = this._registry.getLabel(resolvedHarness);
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFiles: true,
+      canSelectFolders: true,
+      canSelectMany: true,
+      openLabel: `Attach to ${label}`,
+      title: `Attach Files or Folders to ${label} Side Chat`,
+    });
+    if (!uris || uris.length === 0) return { ok: false, cancelled: true };
+    const pickedPaths = uris.map((u) => u.fsPath).filter(Boolean);
+    return this._bridge.attachFilesToSideChat({
+      filePaths: pickedPaths,
+      targetHarness: resolvedHarness,
+      registry: this._registry,
+    });
+  }
+
+  // 记录用户刚刚通过独立对话入口发起的新建会话基线，确保随后落盘的第一条新会话留在 CONVERSATIONS 而绝不误并入已打开的 Project
+  _recordPendingStandaloneLaunch(harnessId, now = Date.now()) {
+    if (!harnessId) return;
+    let knownIds = new Set();
+    try {
+      const prov = this._registry.get(harnessId);
+      if (prov) {
+        prov.invalidateCache();
+        const snap = prov.getSnapshot({ maxSessionsPerHarness: 200, hideAutomatedReviews: false });
+        knownIds = new Set((snap.sessions || []).map((s) => s.id));
+      }
+    } catch {}
+    this._pendingStandaloneLaunchByHarness.set(harnessId, {
+      launchedAt: now,
+      knownIds,
+    });
+  }
+
+  // 检查近期独立新建入口产生的新会话：若因窗口当前打开了某个工程目录而被底层扩展顺带打上了工程路径，自动钉回独立对话区（CONVERSATIONS）
+  _adoptPendingStandaloneSessions(rawData) {
+    if (this._pendingStandaloneLaunchByHarness.size === 0) return false;
+    const now = Date.now();
+    let mutated = false;
+    for (const [harnessId, entry] of Array.from(this._pendingStandaloneLaunchByHarness.entries())) {
+      if (!entry || now - entry.launchedAt > 180000) {
+        this._pendingStandaloneLaunchByHarness.delete(harnessId);
+        continue;
+      }
+      const newlyCreated = (rawData?.sessions || []).filter(
+        (s) =>
+          s.harness === harnessId &&
+          !entry.knownIds.has(s.id) &&
+          (!s.updatedAt || s.updatedAt >= entry.launchedAt - 5000)
+      );
+      if (newlyCreated.length === 0) continue;
+      for (const s of newlyCreated) {
+        entry.knownIds.add(s.id);
+        if (s.belongsToRealProject) {
+          try {
+            assignSessionToProject({
+              harness: harnessId,
+              sessionId: s.id,
+              projectPath: "",
+              projectName: "",
+              baseHome: this._registry?._baseHome,
+            });
+            mutated = true;
+          } catch {}
+        }
+      }
+      this._pendingStandaloneLaunchByHarness.delete(harnessId);
+    }
+    return mutated;
+  }
+
   // 返回当前左栏记录的活跃焦点会话 Key（`harness:sessionId`）与最近一次手动选中时间戳
   getOpenSessionState() {
     return {
@@ -1746,7 +1853,11 @@ class SessionsViewProvider {
   // Push state snapshot to webview, skipping identical payloads to keep hover/scroll rock-steady
   pushState(isInitial = false, force = false) {
     const cfg = readHubConfig();
-    const gitEnriched = enrichHubDataWithGit(this._registry.loadAll(cfg), { force });
+    let loaded = this._registry.loadAll(cfg);
+    if (this._adoptPendingStandaloneSessions(loaded)) {
+      loaded = this._registry.loadAll(cfg);
+    }
+    const gitEnriched = enrichHubDataWithGit(loaded, { force });
     if (this._getActiveHarness) {
       const detected = this._getActiveHarness();
       if (detected) this._activeHarness = detected;

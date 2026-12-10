@@ -20,6 +20,8 @@ const {
   isExistingFile,
   isNoiseFilePath,
   isTooBroadDir,
+  isStandaloneScratchDir,
+  ensureStandaloneWorkspaceDir,
   createProject,
   createSession,
   toIdAllowSet,
@@ -504,6 +506,7 @@ class AntigravityProvider extends BaseProvider {
   // 从 Antigravity 本地 SQLite 摘要库、项目配置与 brain 目录聚合读取项目及会话列表快照
   readStorage({ limit = 50 }) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+    const inferredHome = path.dirname(path.dirname(this._rootDir)) || HOME;
     const projectsMap = new Map();
 
     // 读取 Antigravity 注册的真实项目配置，跳过内部 sidecar 与 CLI 默认兜底桶（default-cli-project / outside-of-project）
@@ -514,7 +517,7 @@ class AntigravityProvider extends BaseProvider {
           const full = path.join(this._projectsDir, ent.name);
           try {
             const obj = JSON.parse(fs.readFileSync(full, "utf8"));
-            if (!obj || typeof obj !== "object" || obj.sidecar) continue;
+            if (!obj || typeof obj !== "object" || obj.sidecar || obj.isWorkspaceOnly === true) continue;
             const rawId = String(obj.id || path.basename(ent.name, ".json")).trim();
             if (!rawId || rawId === "default-cli-project" || rawId === "outside-of-project") continue;
             let folderPath = "";
@@ -527,6 +530,7 @@ class AntigravityProvider extends BaseProvider {
                 break;
               }
             }
+            if (folderPath && isStandaloneScratchDir(folderPath, inferredHome)) continue;
             const stat = fs.statSync(full);
             projectsMap.set(
               rawId,
@@ -583,30 +587,25 @@ class AntigravityProvider extends BaseProvider {
       const rawProjectId = String(row.project_id || "").trim();
       const updatedAt = parseTimestampMs(row.last_modified_time);
       const title = cleanTitle(ann.title || row.title || row.preview, `Antigravity (${id.slice(0, 8)})`);
-      const hadRegisteredProjects = Array.from(projectsMap.values()).some(
-        (p) => !p.isVirtual && !String(p.rawId || "").startsWith("ws:")
-      );
       const isExplicitStandalone =
-        rawProjectId === "outside-of-project" || rawProjectId === "default-cli-project";
+        rawProjectId === "outside-of-project" ||
+        rawProjectId === "default-cli-project" ||
+        (folderPath && isStandaloneScratchDir(folderPath, inferredHome));
 
-      // 明确标记为项目外对话（outside-of-project / default-cli-project）的记录直接归入独立对话（CONVERSATIONS），
-      // 绝不因为带有打开窗口路径 workspace_uris 就擅自套一层假项目文件夹。
+      // 只有明确带有真实 `project_id` 的对话才归入对应 Project；
+      // 普通对话（无 `project_id`、`outside-of-project`、`default-cli-project` 或独立对话中立目录）一律留在独立对话（CONVERSATIONS），
+      // 绝不因为带有打开窗口路径 `workspace_uris` 就随意塞进既有项目或伪造 `ws:*` 套壳项目。
       let projKey = "";
-      if (!isExplicitStandalone && rawProjectId && projectsMap.has(rawProjectId)) {
-        projKey = rawProjectId;
-      } else if (!isExplicitStandalone && folderPath) {
-        for (const [k, p] of projectsMap.entries()) {
-          if (!p.isVirtual && p.path && p.path === folderPath) {
-            projKey = k;
-            break;
+      if (!isExplicitStandalone && rawProjectId) {
+        if (projectsMap.has(rawProjectId)) {
+          projKey = rawProjectId;
+        } else if (folderPath) {
+          for (const [k, p] of projectsMap.entries()) {
+            if (!p.isVirtual && p.path && p.path === folderPath) {
+              projKey = k;
+              break;
+            }
           }
-        }
-        if (!projKey && !hadRegisteredProjects && !isTooBroadDir(folderPath)) {
-          projKey = `ws:${folderPath}`;
-          projectsMap.set(
-            projKey,
-            createProject({ harness: this.id, rawId: projKey, path: folderPath, updatedAt })
-          );
         }
       }
       if (!projKey) {
@@ -777,8 +776,9 @@ class AntigravityProvider extends BaseProvider {
       return Boolean(ok || focused);
     }
     if (isNew) {
-      if (projectPath) {
-        const wsUri = vscodeApi.Uri.file(projectPath).toString();
+      const targetFolder = projectPath || ensureStandaloneWorkspaceDir();
+      if (targetFolder && vscodeApi?.Uri?.file) {
+        const wsUri = vscodeApi.Uri.file(targetFolder).toString();
         if (!(await exec("antigravity.startNewConversation", wsUri))) {
           await exec("antigravity.startNewConversation");
         }

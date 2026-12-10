@@ -19,7 +19,7 @@ const {
   updateProjectTaskStatus,
 } = require("../core/studioArtifacts");
 const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
-const { readHubConfig } = require("./workspaceBridge");
+const { readHubConfig, resolveActiveProjectWorkspaceFolder } = require("./workspaceBridge");
 const {
   DEEP_READ_SESSION_TITLE,
   createPersistentSessionCoordinator,
@@ -77,7 +77,7 @@ class WelcomePanelController {
       const vt = String(t.input?.viewType || "");
       if (vt.includes("harnessHub.welcomeHome")) continue;
       const label = String(t.label || "").toLowerCase();
-      if (label === "welcome" || label === "欢迎" || label === "get started" || label === "nexus command") {
+      if (label === "welcome" || label === "\u6b22\u8fce" || label === "get started" || label === "nexus command") {
         continue;
       }
       count++;
@@ -194,7 +194,7 @@ class WelcomePanelController {
     try {
       const cfg = readHubConfig();
       const activeHarness = (this._getActiveHarness && this._getActiveHarness()) || "antigravity";
-      const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
+      const workspacePath = resolveActiveProjectWorkspaceFolder(vscode);
       const vp = this._getViewProvider ? this._getViewProvider() : null;
       const openState = vp ? vp.getOpenSessionState() : { openSessionKey: "", selectedAt: 0 };
 
@@ -531,19 +531,19 @@ class WelcomePanelController {
 
                 const excerpt = await fetchArticleExcerpt(url, 3800);
                 const promptLines = [
-                  `请用中文精读这篇最新的 AI 文章/论文，按以下三点给出高密度、去水话的分析：`,
-                  `1. 核心技术突破或关键论断（具体到机制、数据或架构）；`,
-                  `2. 相对上一代方案/主流做法的迭代变化与趋势信号；`,
-                  `3. 对实际工程落地或后续研究最值得关注的点。`,
+                  `Provide a high-signal, no-fluff deep read of this AI article/paper covering the following three points:`,
+                  `1. Core technical breakthrough or key thesis (specific mechanisms, data, or architecture);`,
+                  `2. Evolution and trend signals compared with prior approaches;`,
+                  `3. Most actionable takeaways for engineering adoption or follow-up research.`,
                   ``,
-                  `标题：${title}`,
-                  `来源：${source}`,
-                  `链接：${url}`,
+                  `Title: ${title}`,
+                  `Source: ${source}`,
+                  `URL: ${url}`,
                 ];
                 if (excerpt && excerpt.length > Math.max(120, summary.length)) {
-                  promptLines.push(``, `正文节选：`, excerpt);
+                  promptLines.push(``, `Article Excerpt:`, excerpt);
                 } else if (summary) {
-                  promptLines.push(`摘要：${summary}`);
+                  promptLines.push(`Summary: ${summary}`);
                 }
                 const prompt = promptLines.join("\n");
 

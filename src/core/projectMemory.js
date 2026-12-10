@@ -69,14 +69,14 @@ const INTENT_META = {
     shortPrefix: "Analyze",
     allowWrite: false,
     directive:
-      "Perform a high-signal architectural, code, or document analysis in Chinese based on the shared project context: 1) Core findings / risks / gaps; 2) Concrete trade-offs & alignment with project rules; 3) Actionable next-step plan.",
+      "Perform a high-signal architectural, code, or document analysis based on the shared project context: 1) Core findings, risks, or gaps; 2) Concrete trade-offs and alignment with project rules; 3) Actionable next-step plan.",
   },
   deepRead: {
     label: "Paper Deep Read",
     shortPrefix: "Deep Read",
     allowWrite: false,
     directive:
-      "请用中文精读这篇论文/文献，按以下三点给出高密度、去水话的深度解析：1) 核心技术突破、数学机制或关键实验论断；2) 相对前代主流方案的迭代脉络与局限性；3) 结合当前项目记忆，对实际复现、工程落地或后续研究最值得借鉴的切入点。",
+      "Provide a high-signal, no-fluff deep read of this paper or technical article covering: 1) Core technical breakthrough, mathematical mechanism, or key empirical claims; 2) Evolution and limitations compared with prior approaches; 3) Actionable takeaways for reproduction, engineering implementation, or follow-up research given the shared project memory.",
   },
 };
 
