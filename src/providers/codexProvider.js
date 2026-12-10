@@ -27,7 +27,7 @@ const {
 const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
-const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/fileChangeCache");
+const { statToken, statDirFilesToken, readFileTailUtf8, readFileHeadTailUtf8, withRegularFile, readUtf8Range } = require("../core/fileChangeCache");
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
@@ -1027,7 +1027,7 @@ class CodexProvider extends BaseProvider {
           await this._sleep(350);
           resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
         }
-        if (resumeRes && !resumeRes.error && (resumeRes.result?.thread?.id || sessionId)) {
+        if (resumeRes && !resumeRes.error) {
           activeThreadId = String(resumeRes.result?.thread?.id || sessionId).trim();
           reused = true;
         }
@@ -1972,11 +1972,7 @@ class CodexProvider extends BaseProvider {
     targetExtHostPid = process.pid
   ) {
     let logPath = String(explicitCodexLogPath || this._windowCodexLogPath || "").trim();
-    if (logPath) {
-      if (!fs.existsSync(logPath)) {
-        return null;
-      }
-    } else if (globalStorageDbPath) {
+    if (!logPath && globalStorageDbPath) {
       const codeDir = path.resolve(path.dirname(globalStorageDbPath), "..", "..");
       const logsRoot = path.join(codeDir, "logs");
       if (!fs.existsSync(logsRoot)) return null;
@@ -2008,28 +2004,10 @@ class CodexProvider extends BaseProvider {
             for (const winName of winNames) {
               const ehDir = path.join(sessDir, winName, "exthost");
               const ehLog = path.join(ehDir, "exthost.log");
-              if (!fs.existsSync(ehLog)) continue;
               try {
-                const ehSt = fs.statSync(ehLog);
-                let ehText = "";
-                if (ehSt.size <= 512 * 1024) {
-                  ehText = fs.readFileSync(ehLog, "utf8");
-                } else {
-                  const fd = fs.openSync(ehLog, "r");
-                  try {
-                    const headBuf = Buffer.alloc(8192);
-                    const headBytes = fs.readSync(fd, headBuf, 0, headBuf.length, 0);
-                    const tailLen = 256 * 1024;
-                    const tailBuf = Buffer.alloc(tailLen);
-                    const tailBytes = fs.readSync(fd, tailBuf, 0, tailLen, ehSt.size - tailLen);
-                    ehText =
-                      headBuf.subarray(0, headBytes).toString("utf8") +
-                      "\n" +
-                      tailBuf.subarray(0, tailBytes).toString("utf8");
-                  } finally {
-                    fs.closeSync(fd);
-                  }
-                }
+                const chunks = readFileHeadTailUtf8(ehLog, 8192, 256 * 1024, 512 * 1024);
+                if (!chunks) continue;
+                const ehText = chunks.tail ? chunks.head + "\n" + chunks.tail : chunks.head;
                 if (Number(Array.from(ehText.matchAll(pidMatches)).at(-1)?.[1]) === targetExtHostPid) {
                   matchedDir = ehDir;
                   break;
@@ -2046,47 +2024,20 @@ class CodexProvider extends BaseProvider {
         return null;
       }
       logPath = path.join(this._cachedWindowExthost.dir, "openai.chatgpt", "Codex.log");
-      if (!fs.existsSync(logPath)) {
-        return null;
-      }
-    } else {
-      return null;
     }
+    if (!logPath) return null;
 
-    let st;
-    try {
-      st = fs.statSync(logPath);
-    } catch {
-      return null;
-    }
-
-    let raw;
-    if (
-      this._cachedCodexLogState &&
-      this._cachedCodexLogState.logPath === logPath &&
-      this._cachedCodexLogState.mtimeMs === st.mtimeMs &&
-      this._cachedCodexLogState.size === st.size
-    ) {
-      return { ...this._cachedCodexLogState.result };
-    }
-
-    try {
-      const maxRead = 4 * 1024 * 1024;
-      if (st.size > maxRead) {
-        const fd = fs.openSync(logPath, "r");
-        try {
-          const buf = Buffer.alloc(maxRead);
-          const bytes = fs.readSync(fd, buf, 0, maxRead, st.size - maxRead);
-          raw = buf.subarray(0, bytes).toString("utf8");
-        } finally {
-          fs.closeSync(fd);
-        }
-      } else {
-        raw = fs.readFileSync(logPath, "utf8");
-      }
-    } catch {
-      return null;
-    }
+    const opened = withRegularFile(logPath, (fd, st) => {
+      const revision = [st.dev, st.ino, st.ctimeMs, st.mtimeMs, st.size].join(":");
+      const cached = this._cachedCodexLogState;
+      if (cached?.logPath === logPath && cached.revision === revision) return { cached: cached.result };
+      const len = Math.min(st.size, 4 * 1024 * 1024);
+      return { raw: readUtf8Range(fd, st.size - len, len), st, revision };
+    });
+    if (!opened) return null;
+    if (opened.cached) return { ...opened.cached };
+    const { st, revision } = opened;
+    let raw = opened.raw;
 
     // 同一窗口执行 `Reload Window` 后会在同一份 `Codex.log` 末尾追加新的 `Activating Codex extension`，只取最后一次激活后的片段
     const lastBootIdx = raw.lastIndexOf("Activating Codex extension");
@@ -2154,7 +2105,7 @@ class CodexProvider extends BaseProvider {
     if (!result.sessionId && !result.isHomeScreen && completeHistory && mounted.size > 1) {
       result = { ...result, mountedSessionIds: [...mounted].sort() };
     }
-    this._cachedCodexLogState = { logPath, mtimeMs: st.mtimeMs, size: st.size, result };
+    this._cachedCodexLogState = { logPath, revision, result };
     return { ...result };
   }
 

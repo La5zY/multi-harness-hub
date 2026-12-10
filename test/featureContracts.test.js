@@ -115,6 +115,30 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     assert.equal((await call("hub_room_status")).activeRoom.roomId,room.roomId);
     assert.ok(Array.isArray((await call("hub_room_list_peers")).peers));
     await call("hub_room_share_artifact",{...docId,message:"release"});
+    const bucket = require("../src/core/studioArtifacts").resolveProjectBucketDir(projectPath, "", baseHome);
+    const legacyPath = path.join(bucket.studioDir, "release-notes.json");
+    fs.writeFileSync(legacyPath, JSON.stringify({id:"release notes", kind:"doc", title:"Older document", updatedAt:1}));
+    await call("hub_room_share_artifact",{artifactId:"release notes"});
+    assert.equal(daemon.rooms.get(room.roomId).artifacts["release notes"].title,"Older document");
+    fs.writeFileSync(legacyPath, JSON.stringify({id:"release notes", projectPath:baseHome, title:"Other project"}));
+    const previousRoom = JSON.stringify(daemon.rooms.get(room.roomId));
+    await call("hub_room_share_artifact",{artifactId:"release notes"},false);
+    await call("hub_room_share_artifact",{},false);
+    assert.equal(JSON.stringify(daemon.rooms.get(room.roomId)),previousRoom);
+    fs.unlinkSync(legacyPath);
+    const beforeShare = JSON.stringify(daemon.rooms.get(room.roomId));
+    const originalMemory = fs.readFileSync(bucket.memoryFile);
+    fs.unlinkSync(bucket.memoryFile);
+    const anotherNote = path.join(baseHome,"ordinary-note.md");
+    fs.writeFileSync(anotherNote,"another note");
+    fs.linkSync(anotherNote,bucket.memoryFile);
+    try {
+      await call("hub_room_share_artifact",{...docId},false);
+      assert.equal(JSON.stringify(daemon.rooms.get(room.roomId)),beforeShare);
+    } finally {
+      fs.unlinkSync(bucket.memoryFile);
+      fs.writeFileSync(bucket.memoryFile,originalMemory);
+    }
     await call("hub_room_post_event",{message:"fixture event"});
     await call("hub_room_assign_task",{title:"ship",assignedPeer:"Tester"});
     previewServer = require("node:http").createServer((_request, response) => response.end("fixture preview"));
@@ -162,6 +186,13 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
         assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
       } finally { fs.writeFileSync(infoFile,info); }
     } finally { await new Promise(resolve => remote.close(resolve)); }
+    const linkedRegistry = path.join(baseHome, "saved-room-registry.json");
+    fs.linkSync(activeFile, linkedRegistry);
+    try {
+      assert.equal(readActiveRoomConfig(baseHome, projectPath), null);
+      assert.throws(() => writeActiveRoomConfig({roomId:"notes"}, baseHome, projectPath), /Cannot update/);
+      assert.equal(fs.readFileSync(linkedRegistry, "utf8"), savedRoom);
+    } finally { fs.unlinkSync(linkedRegistry); }
     for (const damaged of ["incomplete", JSON.stringify({byProject:[]}), JSON.stringify({byProject:{[projectPath]:{roomId:7}}})]) {
       fs.writeFileSync(activeFile, damaged);
       assert.equal(readActiveRoomConfig(baseHome, projectPath),null);

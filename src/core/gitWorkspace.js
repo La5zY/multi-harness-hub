@@ -11,7 +11,7 @@ const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
 const { HOME, normalizePath } = require("./workspacePaths");
 const { withFileLockSync, atomicWriteTextSync, readJsonStore } = require("./fileStore");
-const { statToken } = require("./fileChangeCache");
+const { statToken, withRegularFile, readUtf8Range } = require("./fileChangeCache");
 const {
   applyPathRemaps,
   extractEntrySummary,
@@ -182,7 +182,7 @@ function findGitRoot(targetPath) {
 
   let cur = startDir;
   let found = "";
-  for (let depth = 0; depth < 18 && cur; depth++) {
+  for (let depth = 0; depth < 18; depth++) {
     try {
       if (fs.existsSync(path.join(cur, ".git"))) {
         found = cur;
@@ -202,6 +202,14 @@ function findGitRoot(targetPath) {
   return found;
 }
 
+// worktree 的 .git 文本指针只有一行；普通仓库的 .git 是目录。
+function readWorktreePointer(dotGit) {
+  return withRegularFile(dotGit, (fd, st) => {
+    if (!st.size || st.size > 65536) return null;
+    return { raw: readUtf8Range(fd, 0, st.size).trim(), token: [st.dev, st.ino, st.mtimeMs, st.size].join(":") };
+  });
+}
+
 // 解析真实主 Git 仓库根目录（若目标处于隔离 Worktree，自动通过 `.git` 指针文件或持久化的 `RailPlacement` 台账溯源回主仓目录）
 // Resolve the main Git repository root via live `.git` worktree pointer OR persisted `RailPlacement` ledger after worktree cleanup
 function resolveMainGitRepoRoot(targetPath, baseHome = HOME) {
@@ -215,8 +223,9 @@ function resolveMainGitRepoRoot(targetPath, baseHome = HOME) {
   }
   const dotGit = path.join(gitRoot, ".git");
   try {
-    if (fs.statSync(dotGit).isFile()) {
-      const raw = fs.readFileSync(dotGit, "utf8").trim();
+    const pointer = readWorktreePointer(dotGit);
+    if (pointer) {
+      const { raw } = pointer;
       const m = raw.match(/^gitdir:\s*(.+)$/i);
       if (m && m[1]) {
         const gitDir = normalizePath(path.resolve(gitRoot, m[1].trim()));
@@ -345,14 +354,14 @@ function parseWorktreeListPorcelain(raw, currentRepoRoot = "") {
 function _gitMetaSignature(repoRoot) {
   const dotGit = path.join(repoRoot, ".git");
   try {
-    const st = fs.statSync(dotGit);
-    if (st.isFile()) {
-      const content = fs.readFileSync(dotGit, "utf8").trim();
+    const pointer = readWorktreePointer(dotGit);
+    if (pointer) {
+      const content = pointer.raw;
       const m = content.match(/^gitdir:\s*(.+)$/i);
       const gitDir = m ? path.resolve(repoRoot, m[1].trim()) : "";
       return [
         "wt",
-        statToken(dotGit),
+        pointer.token,
         gitDir ? statToken(path.join(gitDir, "HEAD")) : "0",
         gitDir ? statToken(path.join(gitDir, "index")) : "0",
       ].join("|");
@@ -609,6 +618,30 @@ function _execGitAsync(repoRoot, args, timeoutMs = 4500) {
 }
 
 // 采集指定仓库或文件列表的完整 Git Diff（包含已暂存、未暂存与新建未追踪文件），供 AI 进行代码审查
+// 仅采样当前仓库目录里的普通文件。目录重定向、文件被替换或超出预算时舍弃此次样本。
+function readUntrackedText(root, file, byteLimit, observed) {
+  try {
+    const relative = path.relative(root, file);
+    if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return null;
+    const expected = path.join(fs.realpathSync(root), relative);
+    if (fs.realpathSync(file) !== expected) return null;
+    return withRegularFile(file, (fd, st) => {
+      if (st.size <= 0 || st.size > byteLimit) return null;
+      const identity = fs.fstatSync(fd, { bigint: true });
+      const sameEntry = () => {
+        const current = fs.lstatSync(file, { bigint: true });
+        return current.isFile() && current.dev === identity.dev && current.ino === identity.ino &&
+          current.size === identity.size && current.mtimeNs === identity.mtimeNs && fs.realpathSync(file) === expected;
+      };
+      if (observed && (observed.dev !== identity.dev || observed.ino !== identity.ino)) return null;
+      if (!sameEntry()) return null;
+      const sample = readUtf8Range(fd, 0, st.size);
+      return sameEntry() && !sample.includes("\0") ? sample : null;
+    }, fs.constants.O_NOFOLLOW || 0);
+  } catch { return null; }
+}
+
+// 采集 Git 变更，包括暂存、未暂存和请求范围内的新文件。
 async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 } = {}) {
   let effectiveRoot = normalizePath(repoRoot);
   const rawList = (Array.isArray(filePaths) ? filePaths : [])
@@ -680,7 +713,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
     }
     let lst;
     try {
-      lst = fs.lstatSync(absEntry);
+      lst = fs.lstatSync(absEntry, { bigint: true });
     } catch {
       return;
     }
@@ -692,17 +725,8 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
       return;
     }
     if (lst.isFile()) {
-      if (lst.size > 0 && lst.size <= 64 * 1024) {
-        try {
-          const content = fs.readFileSync(absEntry, "utf8");
-          if (!content.includes("\0")) {
-            untrackedSnippets.push(
-              `### [Added File] ${relEntry}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``
-            );
-          }
-        } catch {}
-      }
-      return;
+      const content = readUntrackedText(effectiveRoot, absEntry, 64 * 1024, lst);
+      if (content !== null) untrackedSnippets.push(`### [Added File] ${relEntry}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``);
     }
 
   };
@@ -1004,7 +1028,10 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     if (depth > 2 || dirtyEntries.length >= 24 || isExcludedChild(dirPath)) return;
     let ents;
     try {
+      const expected = path.join(fs.realpathSync(normProj), path.relative(normProj, dirPath));
+      if (fs.realpathSync(dirPath) !== expected) return;
       ents = fs.readdirSync(dirPath, { withFileTypes: true });
+      if (fs.realpathSync(dirPath) !== expected) return;
     } catch {
       return;
     }
@@ -1030,7 +1057,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     }
     if (!isStrictChildOfProject(absPath)) continue;
     try {
-      const st = fs.statSync(absPath);
+      const st = fs.lstatSync(absPath);
       if (st.isDirectory()) {
         if (info.code === "U") collectUntrackedDirFiles(absPath, 0);
         continue;
@@ -1100,16 +1127,11 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     // 对新增未追踪文本文件快速统计行数，使其也能呈现真实的绿色新增比例条
     // Count lines for untracked text files (<=128KB) so new files display accurate `+N` bars
     if (item.code === "U" && counts.added === 0 && detailedFiles.length < 18) {
-      try {
-        const st = fs.statSync(item.absPath);
-        if (st.isFile() && st.size > 0 && st.size <= 128 * 1024) {
-          const buf = fs.readFileSync(item.absPath, "utf8");
-          if (!buf.includes("\0")) {
-            const trimmedEof = buf.replace(/\r?\n$/, "");
-            counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
-          }
-        }
-      } catch {}
+      const text = readUntrackedText(normProj, item.absPath, 128 * 1024);
+      if (text !== null) {
+        const trimmedEof = text.replace(/\r?\n$/, "");
+        counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
+      }
     }
     totalAdded += counts.added;
     totalDeleted += counts.deleted;

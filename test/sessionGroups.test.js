@@ -43,7 +43,7 @@ test("invalid keys and damaged group files cannot overwrite prior state", t => {
   mergeSessionGroups("codex:a", ["codex:b"], home);
   const group = { targetKey: "codex:a", sourceKeys: ["codex:a"] };
   for (const corrupt of ["{", JSON.stringify({ version: 2 }), JSON.stringify({ version: 1, groups: [group] })]) {
-    fs.writeFileSync(file, corrupt);
+    require("../src/core/fileStore").atomicWriteTextSync(file, corrupt);
     assert.deepEqual(readGroupsForNavigation(home), []);
     assert.throws(() => ungroupSession("codex:a", home));
     assert.equal(fs.readFileSync(file, "utf8"), corrupt);

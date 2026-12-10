@@ -18,6 +18,8 @@
 
 const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
+const { readCommunicationFile } = require("../core/communicationFiles");
 const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/gitWorkspace");
@@ -30,12 +32,12 @@ const {
 const {
   syncProjectSharedMemory,
   recordProjectCoordinationEvent,
-  resolveProjectMemoryPaths,
   isStandaloneProjectContext,
 } = require("../core/projectMemory");
 const { buildLiveSessionOrchestration } = require("../core/sessionMonitor");
 const {
   resolveCanonicalProjectRoot,
+  resolveProjectBucketDir,
   resolveHubMentionUri,
   listStudioArtifacts,
   getStudioArtifact,
@@ -66,6 +68,7 @@ const {
   getDaemonStatus,
   ensureLocalDaemonRunning,
   parseRoomJoinInput,
+  MAX_ROOM_REQUEST_UNITS,
   listLanIpv4Addresses,
 } = require("../daemon/liveRoomDaemon");
 const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
@@ -94,6 +97,58 @@ function _resolveProject(args = {}) {
 }
 
 // 统一封装当前项目所属活跃协同房间的鉴权 HTTP 请求，消除 5 个 Room 工具中的重复校验样板
+// 只从选定项目存储桶的普通文件构造待发送快照；任一文件超限或越界时整次共享中止。
+function roomShareSnapshot(projectPath, projectName, artifactId) {
+  const bucket = resolveProjectBucketDir(projectPath, projectName, BASE_HOME);
+  const storage = path.join(BASE_HOME, ".multi-harness-hub");
+  let artifactUnits = 0;
+  function read(file) {
+    try {
+      // 磁盘上的缩进及 Unicode 字节长度与最终 JSON 长度不同，分别限制。
+      return readCommunicationFile(storage, file, { maxBytes: 4 * MAX_ROOM_REQUEST_UNITS }).text;
+    } catch (error) {
+      if (error.code === "ENOENT" && !fs.lstatSync(file, {throwIfNoEntry:false})) return null;
+      throw error;
+    }
+  }
+  let filenames;
+  if (artifactId) {
+    const id = String(artifactId).trim().replace(/[^a-zA-Z0-9._-]/g, "-");
+    filenames = [id + ".json"];
+  } else {
+    try { filenames = fs.readdirSync(bucket.studioDir).filter(name => name.endsWith(".json")); }
+    catch (error) { if (error.code !== "ENOENT") throw error; filenames = []; }
+  }
+  const artifacts = [];
+  for (const name of filenames) {
+    const raw = read(path.join(bucket.studioDir, name));
+    if (raw === null) continue;
+    const artifact = JSON.parse(raw);
+    if (typeof artifact?.id !== "string" || !artifact.id.trim() ||
+        artifact.id.trim().replace(/[^a-zA-Z0-9._-]/g, "-") + ".json" !== name) throw new Error("Artifact record and filename do not match");
+    if (artifact.projectPath) {
+      if (typeof artifact.projectPath !== "string" || !path.isAbsolute(artifact.projectPath) || !bucket.canonicalRoot) {
+        throw new Error("Artifact belongs to a different project");
+      }
+      const owner = resolveCanonicalProjectRoot(artifact.projectPath, BASE_HOME);
+      if (owner !== bucket.canonicalRoot &&
+          (!fs.existsSync(owner) || !fs.existsSync(bucket.canonicalRoot) || fs.realpathSync.native(owner) !== fs.realpathSync.native(bucket.canonicalRoot))) {
+        throw new Error("Artifact belongs to a different project");
+      }
+    }
+    artifactUnits += JSON.stringify(artifact).length;
+    if (artifactUnits > MAX_ROOM_REQUEST_UNITS) throw new Error("Room request exceeds the size limit");
+    artifacts.push(artifact);
+  }
+  artifacts.sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (artifactId && !artifacts.length) throw new Error("Artifact not found in the active project");
+  const boardText = read(bucket.tasksFile);
+  const board = boardText === null ? {goal:"",tasks:[]} : JSON.parse(boardText);
+  if (!board || !Array.isArray(board.tasks) || !board.tasks.every(task => task && typeof task.id === "string" &&
+      (task.dependsOn === undefined || Array.isArray(task.dependsOn))) || (board.goal !== undefined && typeof board.goal !== "string")) throw new Error("Invalid project task board");
+  return { artifacts, tasks: board.tasks, goal: board.goal || "", sharedMemoryMd: read(bucket.memoryFile) || "" };
+}
+
 // Shared authenticated HTTP caller against the project-scoped active Live Collaboration Room
 async function _callActiveRoom(method, subPath, body = null, projectPath = "") {
   const active = readActiveRoomConfig(BASE_HOME, projectPath);
@@ -925,25 +980,16 @@ async function executeMcpTool(name, rawArgs = {}) {
       return _callActiveRoom("GET", "peers", null, projectPath);
 
     case "hub_room_share_artifact": {
-      const artifacts = args.artifactId
-        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME })].filter(Boolean)
-        : listStudioArtifacts({ projectPath, projectName, baseHome: BASE_HOME });
-      if (args.artifactId && !artifacts.length) return { ok: false, error: "Artifact not found in the active project" };
-      const board = getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME });
-      const memPaths = resolveProjectMemoryPaths(projectPath, projectName, BASE_HOME);
-      const sharedMemoryMd = fs.existsSync(memPaths.memoryFile)
-        ? fs.readFileSync(memPaths.memoryFile, "utf8")
-        : "";
+      let snapshot;
+      try { snapshot = roomShareSnapshot(projectPath, projectName, args.artifactId); }
+      catch (error) { return { ok:false, error:error.message }; }
       return _callActiveRoom(
         "POST",
         "sync",
         {
           author: args.author || "Agent MCP",
-          artifacts,
-          goal: board.goal,
-          tasks: board.tasks,
-          sharedMemoryMd,
-          message: args.message || `Shared ${artifacts.length} Studio deliverable(s)`,
+          ...snapshot,
+          message: args.message || `Shared ${snapshot.artifacts.length} Studio deliverable(s)`,
         },
         projectPath
       );

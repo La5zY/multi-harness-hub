@@ -55,7 +55,28 @@ async function run() {
     const frame = page.frames().find(f => f.url().endsWith("/rail"));
     const outline = { harness: "codex", sessionId: "fixture", totalTurns: 18,
       turns: Array.from({ length: 18 }, (_, index) => ({ index, turnNumber: index + 1, prompt: "Question " + (index + 1) })) };
-    await frame.evaluate(outline => window.postMessage({ type: "turnOutlineState", outline }, "*"), outline);
+    // 用真实父窗口投递与 VS Code 包装页同源的消息，并等接收帧处理完毕。
+    const send = data => page.evaluate(payload => new Promise(resolve => {
+      const target = document.querySelector("iframe").contentWindow;
+      target.addEventListener("message", () => resolve(), { once: true });
+      target.postMessage(payload, window.origin);
+    }), data);
+    await send({ type: "turnOutlineState", outline });
+    // 第三方来源用真实浏览器 postMessage 发出正常的清空消息；宿主的同源更新仍然生效。
+    await page.route("http://foreign.test/fixture", route => route.fulfill({ contentType: "text/html",
+      body: '<script>parent.frames[0].postMessage({type:"turnOutlineState",outline:null},"http://hub.test");<\/script>' }));
+    await page.evaluate(() => new Promise(resolve => {
+      const railWindow = document.querySelector("iframe").contentWindow;
+      railWindow.addEventListener("message", function received(event) {
+        if (event.origin !== "http://foreign.test") return;
+        railWindow.removeEventListener("message", received);
+        resolve();
+      });
+      const unrelated = document.createElement("iframe");
+      unrelated.hidden = true;
+      unrelated.src = "http://foreign.test/fixture";
+      document.body.appendChild(unrelated);
+    }));
     const dots = frame.locator(".tdr-dot");
     await dots.first().waitFor({ state: "attached" });
     async function center(index) {
@@ -121,9 +142,7 @@ async function run() {
     const held = await center(9);
     await page.mouse.move(held.x, held.y);
     await page.mouse.down();
-    await frame.evaluate(outline => window.dispatchEvent(new MessageEvent("message", {
-      data: { type: "turnOutlineState", outline: { ...outline, sessionId: "other" } },
-    })), outline);
+    await send({ type: "turnOutlineState", outline: { ...outline, sessionId: "other" } });
     await page.mouse.up();
     assert.equal((await jumps()).length, afterScrub.length);
     const activeIndex = () => frame.locator(".tdr-node.is-active").getAttribute("data-turn-idx");
@@ -132,7 +151,7 @@ async function run() {
       return (await jumps()).at(-1);
     }
     async function reply(request, status, extra = {}) {
-      await frame.evaluate(message => window.dispatchEvent(new MessageEvent("message", { data: message })), {
+      await send({
         type: "turnJumpResult", sessionId: request.sessionId, jumpReqId: request.jumpReqId,
         turnIndex: request.turnIndex, status, ...extra,
       });
@@ -159,9 +178,7 @@ async function run() {
     await reply(newer, "confirmed");
     assert.equal(await activeIndex(), "9");
     const delayed = await request(8);
-    await frame.evaluate(outline => window.dispatchEvent(new MessageEvent("message", {
-      data: { type: "turnOutlineState", outline },
-    })), outline);
+    await send({ type: "turnOutlineState", outline });
     await reply(delayed, "confirmed");
     assert.equal(await activeIndex(), "17");
     const finalRetry = await request(8);
@@ -173,10 +190,8 @@ async function run() {
     const heldTurn = await center(6);
     await page.mouse.move(heldTurn.x, heldTurn.y);
     await page.mouse.down();
-    await frame.evaluate(outline => {
-      const turns = outline.turns.map(t => ({ ...t, messageId: "replacement-" + t.index }));
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "turnOutlineState", outline: { ...outline, turns } } }));
-    }, outline);
+    const replacement = outline.turns.map(t => ({ ...t, messageId: "replacement-" + t.index }));
+    await send({ type: "turnOutlineState", outline: { ...outline, turns: replacement } });
     await page.mouse.up();
     assert.equal((await jumps()).length, beforeReplace, "a held gesture cannot activate a replaced message");
     const afterReplacement = await activeIndex();

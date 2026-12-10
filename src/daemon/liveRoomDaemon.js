@@ -19,10 +19,13 @@ const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { readCommunicationFile } = require("../core/communicationFiles");
 const { escapeHtml: _escapeHtml } = require("../core/htmlEscaping");
 const { isPidAlive: isProcessAlive, terminateOwnedChild } = require("../core/cliProcesses");
-const { withFileLockSync, atomicWriteTextSync, readJsonStore, isJsonObject } = require("../core/fileStore");
+const { withFileLockSync, atomicWriteTextSync, isJsonObject } = require("../core/fileStore");
 
+const MAX_ROOM_REQUEST_UNITS = 6 * 1024 * 1024;
+const MAX_ROOM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_HOME = os.homedir();
 
 // 返回本地协同守护进程的状态、房间数据及当前激活房间配置文件路径
@@ -44,7 +47,7 @@ function restrictLegacyRoomFiles(paths) {
     try {
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       const stat = fs.fstatSync(fd);
-      if (stat.isFile() && stat.uid === process.getuid() && (stat.mode & 0o077)) {
+      if (stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o077)) {
         fs.fchmodSync(fd, stat.mode & 0o600);
       }
     } catch (error) {
@@ -169,10 +172,24 @@ function validRoomRegistry(data) {
     (data.defaultRoom == null || validRoomBinding(data.defaultRoom));
 }
 
+// 同一份快照用于验证、解析和写前比较；已存在但不可验证的文件必须原样保留。
+function readRoomRegistrySnapshot(file, restorePrivateMode = false) {
+  try {
+    const { text } = readCommunicationFile(path.dirname(file), file, { maxBytes: 8 * 1024 * 1024, privateMode: true, restorePrivateMode });
+    const value = JSON.parse(text);
+    if (!validRoomRegistry(value)) throw new Error("Invalid room registry");
+    return { text, value };
+  } catch (error) {
+    if (error.code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false })) return { text:null, value:null };
+    throw new Error("Cannot update active room registry: " + error.message);
+  }
+}
+
 // 读取当前工作区（按 `projectPath` 隔离绑定，无项目路径时回退默认槽）已加入或主持的活跃协同房间连接配置
 function readActiveRoomConfig(baseHome = DEFAULT_HOME, projectPath = "") {
   const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
-  const raw = readJsonStore(activeRoomFile, null, { validate: validRoomRegistry });
+  let raw;
+  try { raw = readRoomRegistrySnapshot(activeRoomFile).value; } catch { return null; }
   if (!raw || typeof raw !== "object") return null;
   if (raw.byProject && typeof raw.byProject === "object") {
     if (projectPath) {
@@ -196,7 +213,7 @@ function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
   const key = projectPath ? path.resolve(String(projectPath)) : cfg?.projectPath ? path.resolve(String(cfg.projectPath)) : "";
   return withFileLockSync(activeRoomFile, () => {
     if (cfg !== null && !validRoomBinding(cfg)) throw new Error("Invalid active room binding");
-    const existing = readJsonStore(activeRoomFile, null, { forUpdate: true, validate: validRoomRegistry });
+    const {text: original, value: existing} = readRoomRegistrySnapshot(activeRoomFile, true);
     const store =
       existing && typeof existing === "object" && existing.byProject && typeof existing.byProject === "object"
         ? { byProject: roomDictionary(existing.byProject), defaultRoom: existing.defaultRoom || null }
@@ -227,7 +244,7 @@ function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
       byProject: store.byProject,
       defaultRoom: store.defaultRoom,
     };
-    atomicWriteTextSync(activeRoomFile, JSON.stringify(mergedOut, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false });
+    atomicWriteTextSync(activeRoomFile, JSON.stringify(mergedOut, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false, expectedText: original });
     return cfg;
   });
 }
@@ -283,14 +300,16 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   // 读取并解析 HTTP 请求体中的 UTF-8 JSON 数据（带体积上限保护）
   const readJsonBody = (req) =>
     new Promise((resolve, reject) => {
-      let raw = "";
+      let raw = "", received = 0;
       req.setEncoding("utf8");
       req.on("data", (chunk) => {
-        raw += chunk;
-        if (raw.length > 6 * 1024 * 1024) {
+        received += chunk.length;
+        if (received > MAX_ROOM_REQUEST_UNITS) {
           reject(new Error("Payload too large"));
           req.destroy();
+          return;
         }
+        raw += chunk;
       });
       req.on("end", () => {
         if (!raw.trim()) return resolve({});
@@ -612,6 +631,9 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         const now = Date.now();
         const peerId = body.peerId === undefined ? `peer-${crypto.randomBytes(3).toString("hex")}` : body.peerId;
         if (!validRoomEntryId(peerId)) return sendJson(res, 400, {ok: false, error: "Invalid peer ID"});
+        if (room.peers[peerId]?.role === "host") {
+          return sendJson(res, 409, { ok: false, error: "That peer ID belongs to the room host" });
+        }
         const peerName = String(body.peerName || os.hostname() || "Teammate");
         setRoomEntry(room.peers, peerId, {
           peerId,
@@ -1073,11 +1095,13 @@ function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs =
     } catch (err) {
       return resolve({ ok: false, error: err?.message || "Invalid URL" });
     }
-    const payload = body !== null && body !== undefined ? Buffer.from(JSON.stringify(body), "utf8") : null;
+    const serialized = body == null ? "" : JSON.stringify(body);
+    if (serialized.length > MAX_ROOM_REQUEST_UNITS) return resolve({ok:false, error:"Room request exceeds the size limit"});
+    const payload = serialized ? Buffer.from(serialized, "utf8") : null;
     const transport = u.protocol === "https:" ? https : http;
     const req = transport.request(
       {
-        hostname: u.hostname,
+        hostname: u.hostname.replace(/^\[|\]$/g, ""),
         port: u.port,
         path: `${u.pathname}${u.search}`,
         method,
@@ -1096,7 +1120,15 @@ function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs =
       (res) => {
         let raw = "";
         res.setEncoding("utf8");
+        let received = 0;
+        res.on("error", () => resolve({ok:false, error:"Incomplete room service response"}));
         res.on("data", (d) => {
+          received += Buffer.byteLength(d);
+          if (received > MAX_ROOM_RESPONSE_BYTES) {
+            resolve({ok:false, error:"Room service response exceeds the size limit"});
+            res.destroy();
+            return;
+          }
           raw += d;
         });
         res.on("end", () => {
@@ -1238,6 +1270,7 @@ module.exports = {
   httpJsonRequest,
   getDaemonStatus,
   ensureLocalDaemonRunning,
+  MAX_ROOM_REQUEST_UNITS,
   parseRoomJoinInput,
   listLanIpv4Addresses,
 };

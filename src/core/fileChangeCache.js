@@ -227,64 +227,48 @@ function listDirectoryEntries(dirPath, limit = 160) {
   };
 }
 
-// 只读文件末尾指定字节（跳过动辄几十 MB 的历史对话全文，毫秒级拿到最新状态与遥测）
-// Read only the trailing `maxBytes` of a file so large JSONL logs never block the extension host
-function readFileTailUtf8(filePath, maxBytes = 32 * 1024) {
-  if (!filePath) return "";
-  let fd = null;
+// 打开后用同一个描述符判断文件类型及代际。非阻塞打开可避免误遇管道时挂住宿主。
+function withRegularFile(filePath, read, flags = 0) {
+  let fd;
   try {
-    const st = fs.statSync(filePath);
-    if (!st.isFile() || st.size <= 0) return "";
-    fd = fs.openSync(filePath, "r");
-    const len = Math.min(st.size, maxBytes);
-    const buf = Buffer.alloc(len);
-    const readBytes = fs.readSync(fd, buf, 0, len, Math.max(0, st.size - len));
-    return buf.subarray(0, readBytes).toString("utf8");
-  } catch {
-    return "";
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-  }
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | flags);
+    const st = fs.fstatSync(fd);
+    return st.isFile() ? read(fd, st) : null;
+  } catch { return null; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-// 同时读取大文件的开头和结尾（小于阈值时一次读完，避免首尾窗口重叠导致重复统计）
-// Read both head and tail slices of a file (single read when small so windows never overlap)
-function readFileHeadTailUtf8(filePath, headBytes = 36 * 1024, tailBytes = 64 * 1024) {
-  if (!filePath) return null;
-  let fd = null;
-  try {
-    const st = fs.statSync(filePath);
-    if (!st.isFile() || st.size <= 0) return null;
-    fd = fs.openSync(filePath, "r");
-    let head = "";
-    let tail = "";
-    if (st.size <= headBytes + Math.max(0, tailBytes)) {
-      const buf = Buffer.alloc(st.size);
-      head = buf.subarray(0, fs.readSync(fd, buf, 0, st.size, 0)).toString("utf8");
-    } else {
-      if (headBytes > 0) {
-        const headBuf = Buffer.alloc(headBytes);
-        head = headBuf.subarray(0, fs.readSync(fd, headBuf, 0, headBytes, 0)).toString("utf8");
-      }
-      if (tailBytes > 0) {
-        const tailBuf = Buffer.alloc(tailBytes);
-        tail = tailBuf.subarray(0, fs.readSync(fd, tailBuf, 0, tailBytes, st.size - tailBytes)).toString("utf8");
-      }
-    }
-    return { head, tail, size: st.size, mtimeMs: st.mtimeMs || 0 };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
+// 按指定范围读取；文件同时截短时仅返回仍可读取的字节。
+function readUtf8Range(fd, offset, length) {
+  const buffer = Buffer.alloc(length);
+  let used = 0;
+  while (used < length) {
+    const count = fs.readSync(fd, buffer, used, length - used, offset + used);
+    if (!count) break;
+    used += count;
   }
+  return buffer.subarray(0, used).toString("utf8");
+}
+
+// 只读取实际打开的文件末尾，大小和偏移均从同一代文件取得。
+function readFileTailUtf8(filePath, maxBytes = 32 * 1024) {
+  return withRegularFile(filePath, (fd, st) => {
+    const len = Math.min(st.size, maxBytes);
+    return readUtf8Range(fd, st.size - len, len);
+  }) || "";
+}
+
+// 小文件完整读取，大文件分开读取首尾；阈值可独立于首尾截取的大小。
+function readFileHeadTailUtf8(filePath, headBytes = 36 * 1024, tailBytes = 64 * 1024,
+  wholeFileLimit = headBytes + Math.max(0, tailBytes)) {
+  return withRegularFile(filePath, (fd, st) => {
+    if (!st.size) return null;
+    const whole = st.size <= wholeFileLimit;
+    const headLen = whole ? st.size : Math.min(headBytes, st.size);
+    const tailLen = whole ? 0 : Math.min(tailBytes, st.size - headLen);
+    return { head: readUtf8Range(fd, 0, headLen), tail: readUtf8Range(fd, st.size - tailLen, tailLen),
+      size: st.size, mtimeMs: st.mtimeMs || 0 };
+  });
 }
 
 // 增量按行扫描 JSONL 日志：每次只读上次位置之后新追加的字节；未写完的半截末尾行留到下次再读
@@ -447,6 +431,8 @@ module.exports = {
   noteNativeFileChange,
   statDirFilesToken,
   readFileTailUtf8,
+  withRegularFile,
+  readUtf8Range,
   readFileHeadTailUtf8,
   listDirectoryEntries,
 };

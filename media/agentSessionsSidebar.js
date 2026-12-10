@@ -1272,7 +1272,9 @@
     // 先在前端立即更新项目名与子会话归属名，避免等后端刷新的延迟感
     proj.name = nextName;
     if (proj.harnessNames && typeof proj.harnessNames === "object") {
-      for (const hk of Object.keys(proj.harnessNames)) proj.harnessNames[hk] = nextName;
+      for (const harness of ["antigravity", "codex", "claude"]) {
+        if (Object.hasOwn(proj.harnessNames, harness)) proj.harnessNames[harness] = nextName;
+      }
     }
     if (Array.isArray(proj.backingProjects)) {
       for (const bp of proj.backingProjects) bp.name = nextName;
@@ -4493,6 +4495,8 @@
   });
 
   window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
 

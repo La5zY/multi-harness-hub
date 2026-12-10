@@ -1573,7 +1573,7 @@ test("Project-First Unification & Cross-Harness Shared Memory Hub (Session / Cod
         /<!-- Add permanent[\s\S]*?-->/,
         "- Pinned Decision: Tensor shape flow comments are mandatory."
       );
-    fs.writeFileSync(sync1.memoryFile, editedMem, "utf8");
+    require("../src/core/fileStore").atomicWriteTextSync(sync1.memoryFile, editedMem);
 
     // Launch `continue` on Markdown file (`PROPOSAL.md`) with Codex
     const mdCollab = await buildCollaborativeActionPayload({
@@ -5284,20 +5284,12 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         );
         const registeredByAgyLoop = [];
         {
-          let a,
-            b,
-            c =
-              (a = mockAgyPkgJson) == null
-                ? void 0
-                : (b = a.contributes) == null
-                  ? void 0
-                  : b.commands;
-          if (Array.isArray(c)) {
-            a = "antigravity.dynamic.";
-            for (const d of c) {
-              if (typeof d.command === "string" && d.command.startsWith(a)) {
-                c = d.command;
-                registeredByAgyLoop.push([c, c.substring(a.length)]);
+          const commands = mockAgyPkgJson.contributes?.commands;
+          if (Array.isArray(commands)) {
+            const prefix = "antigravity.dynamic.";
+            for (const {command} of commands) {
+              if (typeof command === "string" && command.startsWith(prefix)) {
+                registeredByAgyLoop.push([command, command.substring(prefix.length)]);
               }
             }
           }
@@ -6143,15 +6135,15 @@ test("Codex Native Turn-Jump State Machine (rn viewport parity), Cross-Platform 
   }
 
   // 校验 macOS JXA 与 Windows PowerShell 脚本均内置前台 PID 安全守卫并在每步末尾完整释放 Option/Alt 修饰键
-  const jxaScript = buildDarwinJxaStepScript(["up", "down"], 71151, 260);
+  const jxaScript = buildDarwinJxaStepScript();
   assert.ok(jxaScript.includes("$.AXIsProcessTrusted()"));
-  assert.ok(jxaScript.includes("var targetPid = 71151;"));
-  assert.ok(jxaScript.includes("var codes = [126,125];"));
+  assert.ok(jxaScript.includes("var targetPid = request.editorPid;"));
+  assert.ok(jxaScript.includes("? 126 : 125"));
   assert.ok(jxaScript.includes("$.CGEventSetFlags(optUp, 0);"));
 
-  const psScript = buildWin32PowerShellStepScript(["up", "down"], 4242, 260);
-  assert.ok(psScript.includes("$targetPid = [uint32]4242"));
-  assert.ok(psScript.includes("0x26,0x28"));
+  const psScript = buildWin32PowerShellStepScript();
+  assert.ok(psScript.includes("$targetPid = [uint32]$request.editorPid"));
+  assert.ok(psScript.includes("{ 0x26 } else { 0x28 }"));
   assert.ok(psScript.includes("keybd_event(0x12, 0, 0x0002, UIntPtr.Zero)"));
 
   // 校验子进程驱动器对 OK / ERR_AX_PERMISSION / 半途 kill 取消的精确解析

@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
-const { execFileSync } = require("node:child_process");
-const { pathToFileURL } = require("node:url");
+const http = require("node:http");
+const { promisify } = require("node:util");
+const exec = promisify(require("node:child_process").execFile);
 
 const opened = [];
 const vscode = {
@@ -34,26 +35,35 @@ test("dashboard host accepts article and local live-room web links and rejects o
 // 真实 Chromium 使用两套生产模板和 CSP；普通标点必须保留在文本节点或指定原生属性中。
 test("dashboard and sidebar render literal labels, preserve controls and replace unsupported feed images", {
   skip: !process.env.HUB_TEST_CHROMIUM && "Set HUB_TEST_CHROMIUM to run the browser fixture",
-}, () => {
-  const base = pathToFileURL(path.resolve(__dirname, "..") + path.sep).href;
-  const webview = { cspSource: "file:", asWebviewUri: uri => uri };
+}, async () => {
+  let content = "";
+  const server = http.createServer((req, res) => {
+    if (req.url === "/") return res.end(content);
+    if (/^\/media\/(?:nexusDashboard|agentSessionsSidebar)\.(js|css)$/.test(req.url)) {
+      res.setHeader("Content-Type", req.url.endsWith("js") ? "text/javascript" : "text/css");
+      return res.end(fs.readFileSync(path.join(__dirname, "..", req.url)));
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  const webview = { cspSource: "'self'", asWebviewUri: uri => uri };
   const label = 'Review <notes> & "quotes"';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-webview-render-"));
-  const build = (html, verify) => {
+  const build = async (html, verify) => {
     const nonce = html.match(/<script nonce="([^"]+)"/)[1];
     const start = '<script nonce="' + nonce + '">window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(){}})</script>';
     const end = '<script nonce="' + nonce + '">(' + verify.toString() + ')(' + JSON.stringify(label) + ')</script>';
-    const fixture = path.join(dir, "render.html");
-    fs.writeFileSync(fixture, html.replace("</head>", start + "</head>").replace("</body>", end + "</body>"));
-    const dom = execFileSync(process.env.HUB_TEST_CHROMIUM, [
+    content = html.replace("</head>", start + "</head>").replace("</body>", end + "</body>");
+    const { stdout: dom } = await exec(process.env.HUB_TEST_CHROMIUM, [
       "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run", "--use-mock-keychain",
-      "--password-store=basic", "--user-data-dir=" + path.join(dir, "profile"), "--dump-dom", pathToFileURL(fixture).href,
+      "--password-store=basic", "--user-data-dir=" + path.join(dir, "profile"), "--dump-dom", base,
     ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
     assert.match(dom, /<output>verified<\/output>/);
   };
   try {
-    build(buildNexusDashboardHtml(webview, base), function (label) {
-      const send = data => window.dispatchEvent(new MessageEvent("message", { data }));
+    await build(buildNexusDashboardHtml(webview, base), function (label) {
+      const send = data => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data }));
       const at = s => document.querySelector(s);
       send({ type: "nexusState", board: {
         isProjectPinned: true, focusedProjectCards: [{ title: label, harness: "codex", subagents: [
@@ -65,6 +75,7 @@ test("dashboard and sidebar render literal labels, preserve controls and replace
         computePulse: { todayLabel: label, shares: { codex: 75, claude: 25 } },
       } });
       const labels = [".scr-title", ".pf-agent-title", ".sc-w-name", ".rr-name", ".dr-name", ".cf-stats strong"];
+      window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "nexusState", board: {} } }));
       const valid = labels.every(s => at(s)?.textContent === label && at(s)?.children.length === 0) &&
         at(".sc-w-name").dataset.tip === label && at(".rr-main").dataset.tip === label &&
         at('.dr-act-btn[data-act="term"]').dataset.tip.includes(label) && at(".cf-seg.cdx").style.width === "75%";
@@ -72,12 +83,16 @@ test("dashboard and sidebar render literal labels, preserve controls and replace
       send({ type: "briefingState", edition: { items: [{ id: "one", title: label, sourceName: "Example", image: "about:blank" }] } });
       if (valid && at(".img-fallback") && !at(".lead-spread img")) document.body.appendChild(document.createElement("output")).textContent = "verified";
     });
-    build(buildAgentSessionsSidebarHtml(webview, base, [{ id: "codex", name: label }]), function (label) {
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "state", counts: { all: label, codex: 2 } } }));
+    await build(buildAgentSessionsSidebarHtml(webview, base, [{ id: "codex", name: label }]), function (label) {
+      window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data: { type: "state", counts: { all: label, codex: 2 } } }));
+      window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "state", counts: {all: 99} } }));
       const count = document.querySelector("#cnt-all");
       if (count.textContent === label && !count.children.length && document.querySelector("#cnt-codex").textContent === "2") {
         document.body.appendChild(document.createElement("output")).textContent = "verified";
       }
     });
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

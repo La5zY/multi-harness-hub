@@ -57,6 +57,12 @@ test("routes exactly once to a private open Side Chat window", async (t) => {
   assert.equal((await dispatchToSideChatWindow({ ...request, command: "forbidden" })).ok, false);
   assert.equal((await dispatchToSideChatWindow({ ...request, prompt: "throw" })).uncertain, true);
   assert.deepEqual(calls, [0, 1, 1, 1]);
+  const registryPath = path.join(baseHome, ".multi-harness-hub", "side-chat-windows");
+  const fixtureFile = path.join(registryPath, "00000000-0000-0000-0000-000000000000.json");
+  fs.writeFileSync(fixtureFile, JSON.stringify({pid:process.pid,port:"42",key:"fixture",hook:""}), {mode:0o600});
+  assert.equal((await dispatchToSideChatWindow(request)).id,1);
+  assert.deepEqual(calls,[0,1,1,1,1]);
+  fs.unlinkSync(fixtureFile);
   const dir = path.join(baseHome, ".multi-harness-hub", "side-chat-windows");
   for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
@@ -73,14 +79,14 @@ test("routes exactly once to a private open Side Chat window", async (t) => {
     });
     assert.equal(status, 400);
   }
-  assert.deepEqual(calls, [0, 1, 1, 1]);
+  assert.deepEqual(calls, [0, 1, 1, 1, 1]);
   // 用独立 Node 进程模拟 stdio MCP，确认不依赖同进程内存或 editor API。
   const script = "require(process.argv[1]).dispatchToSideChatWindow(JSON.parse(process.argv[2])).then(r => console.log(JSON.stringify(r)))";
   const child = await promisify(execFile)(process.execPath, ["-e", script, require.resolve("../src/core/sideChatTransport"), JSON.stringify(request)], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true,
   });
   assert.deepEqual(JSON.parse(child.stdout), { ok: true, id: 1 });
-  assert.deepEqual(calls, [0, 1, 1, 1, 1]);
+  assert.deepEqual(calls, [0, 1, 1, 1, 1, 1]);
   for (const window of windows) window.dispose();
   assert.equal((await dispatchToSideChatWindow(request)).ok, false);
 });

@@ -252,7 +252,7 @@ async function run() {
     });
     await page.goto(origin);
     // 向侧栏发送模拟的宿主消息。
-    const send = (message) => page.evaluate((data) => window.dispatchEvent(new MessageEvent("message", { data })), message);
+    const send = (message) => page.evaluate((data) => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data })), message);
     // 等待侧栏发回匹配指定字段的消息。
     const waitForMessage = (message) => page.waitForFunction((expected) => window.sent.some((actual) =>
       // 按字段逐项核对消息内容。

@@ -260,4 +260,4 @@ function run() {
   return JSON.stringify(navigate(request, macAccessibility()));
 }
 
-if (typeof module !== "undefined") module.exports = { navigate, macAccessibility };
+if (typeof module !== "undefined") module.exports = { navigate, macAccessibility, run };

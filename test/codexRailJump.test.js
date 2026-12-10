@@ -50,6 +50,31 @@ test("driver rejects incomplete transmission and handles synchronous process lau
   assert.equal(partial.ok, false);
 });
 
+test("native interpreter arguments are fixed and carry the request through JSON stdin", async () => {
+  for (const platform of ["darwin", "win32"]) {
+    const label = "Session (A & B's review)";
+    let captured;
+    const result = await stepper.runCodexTurnStepSequence(["down"], {
+      hostPid: 42, sessionId: label, stepDelayMs: 150, platform,
+      spawnImpl(command, args, options) {
+        assert.equal(options.stdio[0], "pipe");
+        assert.ok(!args.some(a => a.includes(label)));
+        assert.equal(args.at(-1), platform === "darwin" ? stepper.buildDarwinJxaStepScript() : stepper.buildWin32PowerShellStepScript());
+        const child = new EventEmitter();
+        child.stdin = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin.end = json => {
+          captured = JSON.parse(json);
+          setImmediate(() => { child.stdout.emit("data", "OK:1"); child.emit("close", 0); });
+        };
+        return child;
+      },
+    });
+    assert.deepEqual(result, {ok:true,stepsExecuted:1});
+    assert.deepEqual(captured, {editorPid:42,sessionId:label,steps:["down"],delayMs:150});
+  }
+});
+
 test("bridge focuses Codex directly, distinguishes delivery from confirmation and cancels on window switch", async () => {
   const commands = [];
   let dispatches = 0;
@@ -222,8 +247,9 @@ test("generated macOS fallback stops before sending a second arrow when a differ
     CGEventSetFlags() {},
     CGEventPost: (_, event) => posts.push(event),
   });
-  const script = stepper.buildDarwinJxaStepScript(["up", "down"], 42, 500, "fixture");
-  const result = vm.runInNewContext(script + "\nmacAccessibility = () => fakeAx; run()", { $, ObjC: { import() {} }, fakeAx: ax });
+  const script = stepper.buildDarwinJxaStepScript();
+  const result = vm.runInNewContext(script + "\nmacAccessibility = () => fakeAx; step(request)", { $, ObjC: { import() {} }, fakeAx: ax,
+    request: { steps: ["up", "down"], editorPid: 42, delayMs: 500, sessionId: "fixture" } });
   assert.equal(result, "ERR_NOT_FRONTMOST:1");
   assert.deepEqual(posts.filter(e => e.down).map(e => e.code), [58, 126]);
 });

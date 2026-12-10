@@ -977,6 +977,8 @@
   });
 
   window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "turnOutlineState") {

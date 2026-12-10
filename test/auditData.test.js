@@ -411,7 +411,7 @@ test("project and attachment mutations preserve unreadable or malformed ledgers"
     assert.throws(store.mutate, /Cannot update/);
     assert.ok(fs.statSync(store.path).isDirectory());
     fs.rmdirSync(store.path);
-    fs.writeFileSync(store.path, good);
+    fs.writeFileSync(store.path, good, {flag: "wx"});
     assert.doesNotThrow(store.mutate);
   }
 });

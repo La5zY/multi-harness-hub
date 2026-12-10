@@ -299,8 +299,7 @@ function decodeEntities(raw) {
 // 剥离 HTML 标签与脚本样式噪音，按整词边界截断为干净的纯文本摘要
 function stripHtmlToText(raw, maxLen = 210, article = false) {
   if (!raw || typeof raw !== "string") return "";
-  const decoded = decodeEntities(raw);
-  const text = markupToText(decoded, article)
+  const text = decodeEntities(markupToText(raw, article))
     .replace(/\s+/g, " ")
     .replace(/\s+([,.;:!?])/g, "$1")
     .trim();
@@ -381,6 +380,12 @@ function extractImageFromItemBlock(block) {
   return "";
 }
 
+// 先解一层 XML 包装。CDATA 里的 HTML 保持原样，正文中的转义示例在取出文字后才解码。
+function unwrapFeedMarkup(raw) {
+  return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>|&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
+    (match, cdata) => cdata === undefined ? decodeEntities(match) : cdata);
+}
+
 // 轻量零依赖 RSS 2.0 + Atom XML 解析器 / Lightweight zero-dep RSS & Atom parser
 function parseFeedXml(xml, source) {
   if (!xml || typeof xml !== "string") return [];
@@ -391,7 +396,7 @@ function parseFeedXml(xml, source) {
 
   const items = [];
   for (const block of blocks) {
-    const title = stripHtmlToText(extractTag(block, "title"), 150);
+    const title = stripHtmlToText(unwrapFeedMarkup(extractTag(block, "title")), 150);
     if (!title) continue;
 
     let url;
@@ -402,7 +407,7 @@ function parseFeedXml(xml, source) {
         block.match(/<link[^>]+href=["']([^"']+)["']/i);
       url = altLink ? decodeEntities(altLink[1]).trim() : "";
     } else {
-      url = markupToText(decodeEntities(extractTag(block, "link"))).trim();
+      url = decodeEntities(markupToText(unwrapFeedMarkup(extractTag(block, "link")))).trim();
       if (!url) {
         const guid = decodeEntities(extractTag(block, "guid")).trim();
         if (guid.startsWith("http")) url = guid;
@@ -425,13 +430,13 @@ function parseFeedXml(xml, source) {
       extractTag(block, "summary") ||
       extractTag(block, "content:encoded") ||
       extractTag(block, "content");
-    const summary = stripHtmlToText(rawDesc, 220);
+    const summary = stripHtmlToText(unwrapFeedMarkup(rawDesc), 220);
 
     const rawAuthor =
       extractTag(block, "dc:creator") ||
       extractTag(block, "author") ||
       "";
-    const author = stripHtmlToText(extractTag(rawAuthor, "name") || rawAuthor, 48);
+    const author = stripHtmlToText(unwrapFeedMarkup(extractTag(rawAuthor, "name") || rawAuthor), 48);
 
     if (isLowSignalNoise({ title, summary, author, url, sourceId: source.id })) continue;
 

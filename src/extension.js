@@ -4,6 +4,7 @@
 "use strict";
 
 const { syncGlassImports, isHubManagedGlass, wrapGlassStyle } = require("./core/glassImports");
+const { withRegularFile, readUtf8Range } = require("./core/fileChangeCache");
 const { atomicWriteTextSync } = require("./core/fileStore");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -376,6 +377,14 @@ function activate(context) {
   const electronBootMs = getProcessStartTimeMs(electronRootPid);
   let cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
   // 检测各家扩展安装状态与毛玻璃悬浮轨 CSS 内存生效状态，同步更新视图 `when` 上下文键
+  // 安装更新可能原子替换 main.js，同一文件描述符提供缓存身份、时间和实际内容。
+  const readInstalledMain = mainPath => withRegularFile(mainPath, (fd, st) => {
+    const revision = [st.dev, st.ino, st.ctimeMs, st.mtimeMs, st.size].join(":");
+    if (cachedMainJsCheck.revision !== revision) {
+      cachedMainJsCheck = { revision, mtimeMs: Math.floor(st.mtimeMs || 0), mainTxt: readUtf8Range(fd, 0, st.size) };
+    }
+    return cachedMainJsCheck;
+  });
   const syncSideChatTurnRailContexts = () => {
     const hasAgy = Boolean(vscode.extensions.getExtension("google.google-antigravity"));
     const hasCodex = Boolean(vscode.extensions.getExtension("openai.chatgpt"));
@@ -385,17 +394,12 @@ function activate(context) {
       const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
       const appRoot = vscode.env.appRoot || "";
       const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
-      if (vibExt && mainJsPath && fs.existsSync(mainJsPath)) {
-        const mtimeMs = Math.floor(fs.statSync(mainJsPath).mtimeMs || 0);
-        if (mtimeMs !== cachedMainJsCheck.mtimeMs) {
-          cachedMainJsCheck = {
-            mtimeMs,
-            mainTxt: fs.readFileSync(mainJsPath, "utf8"),
-          };
-        }
+      const installed = vibExt && mainJsPath && readInstalledMain(mainJsPath);
+      if (installed) {
+        const {mtimeMs} = installed;
         const stamp = readVibrancyTurnRailStamp();
         const liveState = evaluateVibrancyTurnRailLiveState({
-          mainJsText: cachedMainJsCheck.mainTxt,
+          mainJsText: installed.mainTxt,
           mainJsMtimeMs: mtimeMs,
           electronPid: electronRootPid,
           electronBootMs,
@@ -405,7 +409,7 @@ function activate(context) {
         const explorerStamp = readVibrancyMarkerStamp(VIBRANCY_EXPLORER_SCRATCH_MARKER);
         const explorerLiveState = evaluateVibrancyMarkerLiveState({
           marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
-          mainJsText: cachedMainJsCheck.mainTxt,
+          mainJsText: installed.mainTxt,
           mainJsMtimeMs: mtimeMs,
           electronPid: electronRootPid,
           electronBootMs,
@@ -650,7 +654,7 @@ function activate(context) {
         // 预检 macOS「隐私与安全性 -> App 管理」对 VS Code app/out/main.js 的写权限，被拦截时一键引导打开系统权限面板
         const appRoot = vscode.env.appRoot || "";
         const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
-        if (interactiveInstall && mainJsPath && fs.existsSync(mainJsPath)) {
+        if (interactiveInstall && mainJsPath) {
           if (
             process.platform === "darwin" &&
             (mainJsPath.startsWith("/Volumes/") || mainJsPath.includes("/AppTranslocation/"))
@@ -663,25 +667,27 @@ function activate(context) {
           try {
             const fd = fs.openSync(mainJsPath, "r+");
             fs.closeSync(fd);
-          } catch {
-            if (process.platform === "darwin") {
-              const btn = await vscode.window.showWarningMessage(
-                "macOS requires 'App Management' permission for Visual Studio Code to apply Liquid Glass translucency. Enable Visual Studio Code in System Settings -> Privacy & Security -> App Management, then run this again.",
-                "Open Privacy Settings"
-              );
-              if (btn === "Open Privacy Settings") {
-                await vscode.env.openExternal(
-                  vscode.Uri.parse(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
-                  )
+          } catch (error) {
+            if (error.code !== "ENOENT") {
+              if (process.platform === "darwin") {
+                const btn = await vscode.window.showWarningMessage(
+                  "macOS requires 'App Management' permission for Visual Studio Code to apply Liquid Glass translucency. Enable Visual Studio Code in System Settings -> Privacy & Security -> App Management, then run this again.",
+                  "Open Privacy Settings"
                 );
+                if (btn === "Open Privacy Settings") {
+                  await vscode.env.openExternal(
+                    vscode.Uri.parse(
+                      "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
+                    )
+                  );
+                }
+                return;
               }
+              await vscode.window.showWarningMessage(
+                `Visual Studio Code installation directory (${path.dirname(mainJsPath)}) is read-only. Grant write permission to your user account or run VS Code once with elevated privileges to apply Liquid Glass.`
+              );
               return;
             }
-            await vscode.window.showWarningMessage(
-              `Visual Studio Code installation directory (${path.dirname(mainJsPath)}) is read-only. Grant write permission to your user account or run VS Code once with elevated privileges to apply Liquid Glass.`
-            );
-            return;
           }
         }
 
@@ -763,9 +769,9 @@ function activate(context) {
 
       const appRoot = vscode.env.appRoot || "";
       const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
-      if (!mainJsPath || !fs.existsSync(mainJsPath)) return;
-
-      const mainMtime = Math.floor(fs.statSync(mainJsPath).mtimeMs || 0);
+      const installed = mainJsPath && readInstalledMain(mainJsPath);
+      if (!installed) return;
+      const { mtimeMs: mainMtime, mainTxt } = installed;
       const glassMtime =
         glassImportPath && fs.existsSync(glassImportPath)
           ? Math.floor(fs.statSync(glassImportPath).mtimeMs || 0)
@@ -773,7 +779,6 @@ function activate(context) {
       const desiredTheme = String(vibCfg.get("theme", "") || "");
       const desiredOpacity = Number(vibCfg.get("opacity", -1));
       const desiredAuto = Boolean(vibCfg.get("enableAutoTheme", false));
-      const mainTxt = fs.readFileSync(mainJsPath, "utf8");
       const hasVibrancy = mainTxt.includes("VSCODE-VIBRANCY-START");
       const bundledStyle = glassImportPath && wrapGlassStyle(fs.readFileSync(srcGlass, "utf8"));
       const hasHubRule = bundledStyle && mainTxt.includes(JSON.stringify(bundledStyle).slice(1, -1));
