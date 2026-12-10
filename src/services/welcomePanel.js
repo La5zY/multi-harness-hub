@@ -399,7 +399,9 @@ class WelcomePanelController {
         const mem = syncProjectSharedMemory({
           projectPath: projPath,
           projectName: projName,
-          projectSessions: (snap.sessions || []).filter((s) => s.projectPath === projPath),
+          projectSessions: (snap.sessions || []).filter(
+            (s) => s.belongsToRealProject !== false && s.projectPath === projPath
+          ),
         });
         const prompt = [
           `Execute Task DAG Node \`${task.id}\` for project **${projName}**:`,

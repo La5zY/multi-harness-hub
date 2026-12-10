@@ -65,6 +65,7 @@ class BaseProvider {
     const limit = Math.max(1, Math.min(200, Math.floor(Number(opts.maxSessionsPerHarness) || 50)));
     const hideReviews = opts.hideAutomatedReviews !== false;
     const fp = this.computeFingerprint();
+    // 结合磁盘指纹与运行态脉冲窗口生成快照缓存签名，兼顾零冗余 I/O 与实时状态刷新
     const makeSig = (sessions) => {
       const hasLive = Boolean(
         sessions?.some((s) => s.activityState === "running" || s.activityState === "needs_you")
@@ -161,8 +162,7 @@ class BaseProvider {
     return "";
   }
 
-  // 供各家子类复用的轻量扩展激活、安全命令执行与延时工具
-  // Shared extension activation, safe command execution, and delay helpers for subclasses
+  // 按指定毫秒数异步延时等待，供子类轮询 UI 就绪或重试命令时复用
   _sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
   }
@@ -302,6 +302,7 @@ class BaseProvider {
       }
     }
 
+    // 当目标扩展不支持直传提问文本时，将提示词自动写入系统剪贴板并给出粘贴提示
     const copyPromptAsFallback = async () => {
       if (!options.prompt || !vscodeApi?.env?.clipboard?.writeText) return false;
       try {
@@ -357,11 +358,13 @@ class BaseProvider {
     const requestedMode = options.mode || "auto";
     const caps = this.detectCapabilities(vscodeApi);
 
+    // 尝试通过官方 VS Code 右侧 Side Chat 扩展打开或恢复会话
     const tryExtension = async () => {
       if (!caps.hasExtension) return false;
       return Boolean(await this.launchInExtension(vscodeApi, options));
     };
 
+    // 尝试在 VS Code 集成终端中拼装并执行对应厂商的 CLI 命令启动会话
     const tryTerminal = async () => {
       if (!caps.hasCli) return false;
       const cmd = this.buildTerminalCommand(caps.cliPath, options);
@@ -374,6 +377,7 @@ class BaseProvider {
       });
     };
 
+    // 尝试唤起本机安装的对应厂商独立桌面端 App
     const tryDesktop = async () => {
       if (!caps.hasDesktopApp) return false;
       return bridge.openDesktopApp(caps.desktopApp);

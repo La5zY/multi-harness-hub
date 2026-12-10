@@ -23,6 +23,7 @@ const {
 } = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
+const { remapCustomProjectOnDisk } = require("./core/projectMemory");
 const { normalizePath } = require("./core/types");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
@@ -89,6 +90,7 @@ function createReloadPromptWatcher(context, bridge) {
   let settleTimer = null;
   const watchers = [];
 
+  // 比对磁盘重载信号文件与已安装扩展版本戳，发现外部部署更新时自动提示重载窗口
   const checkDiskUpdates = () => {
     settleTimer = null;
     const nextSignal = readReloadSignal();
@@ -116,11 +118,13 @@ function createReloadPromptWatcher(context, bridge) {
     bridge.promptReloadWindow(reason, { dedupKey }).catch(() => {});
   };
 
+  // 对磁盘信号文件变更事件做防抖合并，避免部署过程中连续多次弹窗
   const scheduleCheck = (delayMs = 450) => {
     if (settleTimer) clearTimeout(settleTimer);
     settleTimer = setTimeout(checkDiskUpdates, delayMs);
   };
 
+  // 安全纳管 `fs.watch` 句柄并在异常时自动关闭，防止未捕获监听器错误
   const registerSafeWatcher = (w) => {
     if (!w) return;
     w.on("error", () => {
@@ -199,6 +203,7 @@ function makeSeenSessionStore(globalState) {
   let memMap = rawInitial && typeof rawInitial === "object" ? { ...rawInitial } : {};
   let initialized = Boolean(globalState.get(INIT_KEY, false));
 
+  // 按时间戳保留最近活跃的前 N 条记录，防止全局持久化字典无限膨胀
   const capEntries = (obj, max = 400) => {
     const entries = Object.entries(obj);
     return entries.length > max
@@ -255,6 +260,7 @@ function activate(context) {
   let viewProvider = null;
   const initialDefaultHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
 
+  // 综合左侧用户最近切换与右侧面板实际可见状态，解析当前活跃的 AI 模型标识
   const resolveActiveHarness = () => {
     const { harness, lastSwitchAt } = viewProvider
       ? viewProvider.getActiveHarnessState()
@@ -305,6 +311,7 @@ function activate(context) {
         globalStorageDbPath,
       })
   );
+  // 同步刷新三家 Side Chat 左侧边界挂载的对话轮次悬浮追踪条状态
   const refreshTurnRails = (force = false) => {
     for (const rail of turnRails) {
       rail.refresh(force);
@@ -312,6 +319,7 @@ function activate(context) {
   };
 
   const TITLEBAR_RESTART_SENTINEL_KEY = "harnessHub.titleBarRestartSentinel";
+  // 在 Electron 重启完成后自动恢复此前为唤醒原生重启提示而临时切换的标题栏样式
   const healStrandedTitleBarRestartToggle = async () => {
     try {
       const pending = context.globalState.get(TITLEBAR_RESTART_SENTINEL_KEY);
@@ -325,6 +333,7 @@ function activate(context) {
   healStrandedTitleBarRestartToggle();
 
   let restartToggleInFlight = false;
+  // 当首次向 `main.js` 注入悬浮轨 CSS 后，触发一次 VS Code 原生重启横幅使主进程样式生效
   const triggerNativeElectronRestartPromptOnce = async (patchKey) => {
     if (!patchKey || restartToggleInFlight) return;
     if (readHubConfig().autoPromptReload === false) return;
@@ -370,6 +379,7 @@ function activate(context) {
   const electronRootPid = Number(process.env.VSCODE_PID) || 0;
   const electronBootMs = getProcessStartTimeMs(electronRootPid);
   let cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
+  // 检测各家扩展安装状态与毛玻璃悬浮轨 CSS 内存生效状态，同步更新视图 `when` 上下文键
   const syncSideChatTurnRailContexts = () => {
     const hasAgy = Boolean(vscode.extensions.getExtension("google.google-antigravity"));
     const hasCodex = Boolean(vscode.extensions.getExtension("openai.chatgpt"));
@@ -432,6 +442,7 @@ function activate(context) {
     () => viewProvider
   );
 
+  // 发起不污染当前会话历史的跨模型 `/side` 临时旁路咨询
   const handleQuickSideQuestion = (opts = {}) =>
     bridge.askQuickSideQuestion(registry, {
       ...opts,
@@ -452,6 +463,7 @@ function activate(context) {
     refreshTurnRails(true);
   });
 
+  // 切换活跃模型并按用户首选启动模式打开对应的右侧 Side Chat 或终端 CLI
   const launchHarness = async (harnessId, options = {}) => {
     const { launchMode } = readHubConfig();
     viewProvider.setActiveHarness(harnessId);
@@ -463,6 +475,7 @@ function activate(context) {
     }
   };
 
+  // 一站式刷新左侧会话树、中央 Nexus 看板、右侧轮次追踪条与底部状态栏遥测
   const refreshAllViews = (force = false) => {
     viewProvider.pushState(false, force);
     welcomePanel.pushNexusState(force);
@@ -525,9 +538,16 @@ function activate(context) {
         let colorNeedsSeed = false;
         const mergedColors = { ...curColors };
         for (const [scopeKey, tokens] of Object.entries(specColors)) {
-          if (!mergedColors[scopeKey]) {
+          if (!mergedColors[scopeKey] || typeof mergedColors[scopeKey] !== "object") {
             mergedColors[scopeKey] = tokens;
             colorNeedsSeed = true;
+          } else if (tokens && typeof tokens === "object") {
+            for (const [tokKey, tokVal] of Object.entries(tokens)) {
+              if (mergedColors[scopeKey][tokKey] === undefined) {
+                mergedColors[scopeKey][tokKey] = tokVal;
+                colorNeedsSeed = true;
+              }
+            }
           }
         }
         if (colorNeedsSeed) {
@@ -535,6 +555,34 @@ function activate(context) {
             wbCfg.update("colorCustomizations", mergedColors, vscode.ConfigurationTarget.Global)
           ).catch(() => {});
         }
+      }
+
+      if (interactiveInstall) {
+        const winCfg = vscode.workspace.getConfiguration("window");
+        await winCfg.update("autoDetectColorScheme", true, vscode.ConfigurationTarget.Global);
+        if (winCfg.inspect("systemColorTheme")?.globalValue !== undefined) {
+          await winCfg.update("systemColorTheme", undefined, vscode.ConfigurationTarget.Global);
+        }
+        const wbCfg = vscode.workspace.getConfiguration("workbench");
+        await wbCfg.update(
+          "preferredLightColorTheme",
+          "Liquid Glass Light",
+          vscode.ConfigurationTarget.Global
+        );
+        await wbCfg.update(
+          "preferredDarkColorTheme",
+          "Liquid Glass Dark",
+          vscode.ConfigurationTarget.Global
+        );
+        const curKind = vscode.window.activeColorTheme?.kind;
+        const isLightNow =
+          curKind === vscode.ColorThemeKind?.Light ||
+          curKind === vscode.ColorThemeKind?.HighContrastLight;
+        await wbCfg.update(
+          "colorTheme",
+          isLightNow ? "Liquid Glass Light" : "Liquid Glass Dark",
+          vscode.ConfigurationTarget.Global
+        );
       }
 
       let vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
@@ -559,6 +607,15 @@ function activate(context) {
         const appRoot = vscode.env.appRoot || "";
         const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
         if (interactiveInstall && mainJsPath && fs.existsSync(mainJsPath)) {
+          if (
+            process.platform === "darwin" &&
+            (mainJsPath.startsWith("/Volumes/") || mainJsPath.includes("/AppTranslocation/"))
+          ) {
+            await vscode.window.showWarningMessage(
+              "Visual Studio Code is running from a read-only DMG or AppTranslocation mount. Drag 'Visual Studio Code.app' into /Applications and relaunch before enabling Liquid Glass."
+            );
+            return;
+          }
           try {
             const fd = fs.openSync(mainJsPath, "r+");
             fs.closeSync(fd);
@@ -577,6 +634,10 @@ function activate(context) {
               }
               return;
             }
+            await vscode.window.showWarningMessage(
+              `Visual Studio Code installation directory (${path.dirname(mainJsPath)}) is read-only. Grant write permission to your user account or run VS Code once with elevated privileges to apply Liquid Glass.`
+            );
+            return;
           }
         }
 
@@ -821,10 +882,30 @@ function activate(context) {
             }
           }
         );
+      } else {
+        const curKind = vscode.window.activeColorTheme?.kind;
+        const isLightNow =
+          curKind === vscode.ColorThemeKind?.Light ||
+          curKind === vscode.ColorThemeKind?.HighContrastLight;
+        const targetTheme = isLightNow ? prefLight : prefDark;
+        const currentTheme = String(wbCfg.get("colorTheme") || "");
+        if (
+          targetTheme &&
+          currentTheme !== targetTheme &&
+          (currentTheme.startsWith("Default ") ||
+            currentTheme === "Light+" ||
+            currentTheme === "Dark+" ||
+            currentTheme.startsWith("Liquid Glass"))
+        ) {
+          Promise.resolve(
+            wbCfg.update("colorTheme", targetTheme, vscode.ConfigurationTarget.Global)
+          ).catch(() => {});
+        }
       }
     } catch {}
   };
 
+  // 在 VS Code 切换深浅色主题时保持 Vibrancy 自定义导入配置与当前配色模式一致
   const syncVibrancyWithActiveTheme = (activeColorTheme = vscode.window.activeColorTheme) => {
     try {
       const kind = activeColorTheme?.kind;
@@ -961,6 +1042,7 @@ function activate(context) {
       for (const item of ev.files || []) {
         if (item.oldUri?.fsPath && item.newUri?.fsPath) {
           recordPathRemap(item.oldUri.fsPath, item.newUri.fsPath);
+          remapCustomProjectOnDisk(item.oldUri.fsPath, item.newUri.fsPath);
         }
       }
       viewProvider.onExternalFsMutated();
@@ -1007,6 +1089,7 @@ function activate(context) {
       }
     }),
     vscode.window.registerUriHandler({
+      // 响应 `vscode://open-harness.multi-harness-hub/reload` 外部部署通知并弹出重载确认框
       handleUri(uri) {
         if (uri?.path === "/reload") {
           const params = new URLSearchParams(uri.query || "");

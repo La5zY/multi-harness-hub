@@ -588,6 +588,7 @@
         syncCaptionToRecord(closestRec);
       }
     });
+    // 结束鼠标拖拽滑动选轮次状态，并在松手时触发跳转到最后悬停的目标轮次
     const finishScrub = (ev) => {
       const hadDown = Boolean(scrubPointerDown);
       const wasScrubbing = isScrubbing;
@@ -674,9 +675,8 @@
       if (postJumpBlurCollapseTimer) clearTimeout(postJumpBlurCollapseTimer);
       postJumpBlurCollapseTimer = setTimeout(() => {
         postJumpBlurCollapseTimer = null;
-        if (!document.hasFocus() && hostMode === "preview") {
-          hideCaption();
-          setHostUiMode("rail");
+        if (!document.hasFocus() && !isScrubbing) {
+          collapseAllNow();
         }
       }, 1800);
       return;

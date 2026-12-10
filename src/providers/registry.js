@@ -49,6 +49,7 @@ function unifyProjectsByWorkspace(
   explicitProjectRoots = null
 ) {
   const isCaseInsensitive = process.platform === "darwin" || process.platform === "win32";
+  // 生成按当前平台大小写规则标准化后的项目路径唯一索引键
   const normKey = (p) => (isCaseInsensitive ? normalizePath(p).toLowerCase() : normalizePath(p));
   const explicitSet =
     explicitProjectRoots instanceof Set
@@ -381,6 +382,7 @@ class ProviderRegistry {
       );
     }
 
+    // 在重归属拓扑中查找或创建指定磁盘目录对应的实体 Project 容器
     const ensurePathBucket = (folderPath, preferredName = "", updatedAt = 0, harness = "hub") => {
       const norm = normalizePath(folderPath);
       let hit = clonedProjects.find(
@@ -399,6 +401,7 @@ class ProviderRegistry {
       return hit;
     };
 
+    // 查找或创建指定模型用于承载纯独立聊天的虚拟兜底会话桶
     const ensureVirtualBucket = (harness) => {
       let hit = clonedProjects.find((p) => p.isVirtual && p.harness === harness);
       if (!hit) {
@@ -579,7 +582,7 @@ class ProviderRegistry {
         const hit = projMetaBySession.get(`${s.harness}:${s.id}`);
         return hit
           ? { ...s, projectId: hit.projectId, projectName: hit.projectName, belongsToRealProject: true }
-          : s;
+          : { ...s, belongsToRealProject: false };
       })
     );
 
@@ -657,6 +660,7 @@ class ProviderRegistry {
   createWatchers(onChange, { debounceMs = 60, maxWaitMs = 180 } = {}) {
     const watchers = [];
     const coalescers = [];
+    // 安全注册单个磁盘监听器并在出错时自动关闭句柄，防止异常外泄
     const registerWatcher = (w) => {
       if (!w) return;
       w.on("error", () => {
@@ -679,6 +683,7 @@ class ProviderRegistry {
 
       for (const target of provider.getWatchTargets()) {
         if (!target.dir || !fs.existsSync(target.dir)) continue;
+        // 按目标文件匹配规则过滤磁盘变动事件，命中时使对应 Provider 缓存失效并触发防抖刷新
         const handleEvent = (_ev, filename) => {
           if (!filename || !target.match || target.match(String(filename))) {
             coalescer.trigger(provider.id);
@@ -723,8 +728,8 @@ class ProviderRegistry {
     }
 
     return {
-      // 释放所有模型提供器持有的后台定时器与子进程资源
-  dispose() {
+      // 取消所有防抖合并计时器并关闭磁盘文件监听器，防止窗口关闭后句柄泄漏
+      dispose() {
         for (const c of coalescers) c.cancel();
         for (const w of watchers) {
           try {

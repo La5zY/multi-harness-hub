@@ -113,12 +113,14 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   // roomId -> Set<http.ServerResponse> (SSE 实时订阅连接池 / Active SSE subscribers per room)
   const sseClients = new Map();
 
+  // 将内存中的全部局域网协同房间状态原子持久化写入本地 JSON 存储
   const persistRooms = () => {
     const obj = {};
     for (const [k, v] of rooms.entries()) obj[k] = v;
     _writeJsonSafe(paths.roomsStoreFile, { version: 1, rooms: obj });
   };
 
+  // 向指定协同房间内所有在线的 SSE 客户端实时广播房间事件
   const broadcastRoomEvent = (roomId, eventType, payload) => {
     const subs = sseClients.get(roomId);
     if (!subs || subs.size === 0) return;
@@ -132,6 +134,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     }
   };
 
+  // 读取并解析 HTTP 请求体中的 UTF-8 JSON 数据（带体积上限保护）
   const readJsonBody = (req) =>
     new Promise((resolve, reject) => {
       let raw = "";
@@ -154,6 +157,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       req.on("error", reject);
     });
 
+  // 按指定 HTTP 状态码向客户端返回带跨域头的 JSON 响应
   const sendJson = (res, status, obj) => {
     const body = JSON.stringify(obj);
     res.writeHead(status, {
@@ -163,6 +167,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     res.end(body);
   };
 
+  // 校验请求是否携带本机守护进程管理令牌或来自本机回环管理调用
   const isPrivilegedHostCaller = (req) => {
     const hdrTok = String(req.headers["x-daemon-token"] || "").trim();
     if (hdrTok && hdrTok === daemonToken) return true;
@@ -170,6 +175,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     return _isLoopbackAddress(req.socket?.remoteAddress) && !req.headers.origin;
   };
 
+  // 校验请求头或 URL 参数中的房间邀请令牌是否具备该房间的访问权限
   const verifyRoomAccess = (room, req, urlObj) => {
     if (!room || !room.inviteToken) return false;
     const tok = String(
@@ -188,6 +194,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     );
   };
 
+  // 渲染局域网浏览器可直接打开查看的实时协同房间看板与共享产物网页
   const renderBrowserRoomPage = (room, hostHeader) => {
     const peers = Object.values(room.peers || {});
     const artifacts = Object.values(room.artifacts || {});
@@ -292,6 +299,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
 </html>`;
   };
 
+  // 在守护进程退出前主动关闭所有活跃的 SSE 实时订阅长连接
   const closeSseClients = () => {
     for (const subs of sseClients.values()) {
       for (const res of subs) {
@@ -883,6 +891,7 @@ function parseRoomJoinInput(rawUrlOrCode) {
 }
 
 if (require.main === module && process.argv.includes("--daemon")) {
+  // 从守护进程启动命令行参数中提取指定开关对应的配置值
   const argVal = (flag, def) => {
     const i = process.argv.indexOf(flag);
     return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : def;

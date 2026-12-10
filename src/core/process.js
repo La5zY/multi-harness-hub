@@ -130,6 +130,7 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
       env: process.env,
     });
 
+    // 单次收口结束子进程调用，清理超时定时器并返回标准输出与退出码
     const finish = (result) => {
       if (settled) return;
       settled = true;

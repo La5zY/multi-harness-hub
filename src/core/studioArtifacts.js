@@ -377,7 +377,9 @@ function renderDeckStandaloneHtml(deck) {
       cur = (i + all.length) % all.length;
       all.forEach((el, idx) => el.classList.toggle('active', idx === cur));
     }
+    // 切换到下一页幻灯片
     const next = () => show(cur + 1);
+    // 切换到上一页幻灯片
     const prev = () => show(cur - 1);
     document.getElementById('btnPrev').addEventListener('click', prev);
     document.getElementById('btnNext').addEventListener('click', next);

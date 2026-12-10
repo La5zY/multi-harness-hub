@@ -44,7 +44,11 @@ function cleanPromptText(raw, maxLen = 220) {
     const rest = s.replace(/<command-[a-z-]+>[\s\S]*?<\/command-[a-z-]+>/gi, "").trim();
     s = [`/${cmdName[1].trim().replace(/^\//, "")}`, argTxt, rest].filter(Boolean).join(" ");
   } else {
-    s = s.replace(/<\/?[a-zA-Z0-9_:-]+>/g, " ");
+    // 仅剥离已知系统/工具注入的 XML 包装标签，完整保留用户提问里的 `Promise<Result>` 等代码泛型
+    s = s.replace(
+      /<\/?(?:USER_REQUEST|CONTEXT_SUMMARY|ADDITIONAL_METADATA|SYSTEM_MESSAGE|INSTRUCTIONS|turn_aborted|environment_context|system-reminder|permissions|collaboration_mode|local-command-[a-z-]+|command-[a-z-]+|antml:[a-z_]+)(?:\s[^>]*)?>/gi,
+      " "
+    );
   }
 
   // 剥离 Codex `# Files mentioned by the user:` 附件清单与安全提示前缀，优先提取 `## My request:` 后的真实提问正文

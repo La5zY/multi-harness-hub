@@ -283,7 +283,11 @@ function upsertCodexMcpToml(existingRaw, serversMap) {
 
   const blocks = [];
   for (const [name, srv] of Object.entries(serversMap)) {
+    if (!srv) continue;
     blocks.push(_serializeCodexMcpBlock(name, srv));
+  }
+  if (blocks.length === 0) {
+    return keptLines.length > 0 ? keptLines.join("\n") + "\n" : "";
   }
 
   const prefix = keptLines.length > 0 ? keptLines.join("\n") + "\n\n" : "";
@@ -319,6 +323,7 @@ function discoverMcpCatalog(baseHome = HOME) {
   const paths = resolveConfigPaths(baseHome);
   const byName = new Map();
 
+  // 过滤掉厂商私有内置服务后，将可移植的 MCP 服务归并到跨模型目录表
   const recordHit = (harnessId, name, rawCfg) => {
     if (!name || isVendorInternalMcpServer(name, rawCfg)) return;
     const norm = normalizeServerRecord(name, rawCfg);
@@ -702,7 +707,7 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
 }
 
 // 自动将内置 `harness-hub` 全能力 MCP Server 无损注册到 Antigravity、Codex 与 Claude Code（若路径已一致则跳过写入避免多余备份）
-// Auto-register the built-in `harness-hub` 35-tool stdio MCP server across Antigravity, Codex, and Claude Code
+// Auto-register the built-in `harness-hub` 39-tool stdio MCP server across Antigravity, Codex, and Claude Code
 function registerBuiltinHubMcpServer({
   serverScriptPath,
   nodeBin = "",
@@ -799,6 +804,71 @@ function registerBuiltinHubMcpServer({
   } catch {}
 
   return { ok: true, registered };
+}
+
+// 卸载插件时无损注销三家配置中的内置 `harness-hub` MCP Server 与自动注入的规则引导块，不留失效进程残留
+function unregisterBuiltinHubMcpServer({ baseHome = HOME } = {}) {
+  const paths = resolveConfigPaths(baseHome);
+  const removed = [];
+
+  try {
+    if (fs.existsSync(paths.antigravityMcp)) {
+      const doc = readJsonObjectSafe(paths.antigravityMcp);
+      if (doc?.mcpServers && Object.prototype.hasOwnProperty.call(doc.mcpServers, "harness-hub")) {
+        const nextServers = { ...doc.mcpServers };
+        delete nextServers["harness-hub"];
+        writeFileSafeWithBackup(
+          paths.antigravityMcp,
+          JSON.stringify({ ...doc, mcpServers: nextServers }, null, 2) + "\n",
+          0o600
+        );
+        removed.push("antigravity");
+      }
+    }
+  } catch {}
+
+  try {
+    if (fs.existsSync(paths.codexToml)) {
+      const raw = fs.readFileSync(paths.codexToml, "utf8");
+      if (parseCodexMcpToml(raw).has("harness-hub")) {
+        const cleaned = upsertCodexMcpToml(raw, { "harness-hub": null });
+        writeFileSafeWithBackup(paths.codexToml, cleaned, 0o600);
+        removed.push("codex");
+      }
+    }
+  } catch {}
+
+  try {
+    if (fs.existsSync(paths.claudeJson)) {
+      const doc = readJsonObjectSafe(paths.claudeJson);
+      if (doc?.mcpServers && Object.prototype.hasOwnProperty.call(doc.mcpServers, "harness-hub")) {
+        const nextServers = { ...doc.mcpServers };
+        delete nextServers["harness-hub"];
+        writeFileSafeWithBackup(
+          paths.claudeJson,
+          JSON.stringify({ ...doc, mcpServers: nextServers }, null, 2) + "\n",
+          0o600
+        );
+        removed.push("claude");
+      }
+    }
+  } catch {}
+
+  const blockRe =
+    /\n?<!-- HUB:MCP-TOOL-GUIDANCE:START -->[\s\S]*?<!-- HUB:MCP-TOOL-GUIDANCE:END -->\n?/g;
+  for (const rulePath of [paths.antigravityRules, paths.codexRules, paths.claudeRules]) {
+    try {
+      if (rulePath && fs.existsSync(rulePath)) {
+        const prev = fs.readFileSync(rulePath, "utf8");
+        if (prev.includes("<!-- HUB:MCP-TOOL-GUIDANCE:START -->")) {
+          const next = prev.replace(blockRe, "\n").replace(/\n{3,}/g, "\n\n").trim();
+          writeFileSafeWithBackup(rulePath, next ? next + "\n" : "", 0o644);
+        }
+      }
+    } catch {}
+  }
+
+  return { ok: true, removed };
 }
 
 // 写入跨进程重载信号文件（~/.multi-harness-hub/reload-signal.json）：
@@ -1033,6 +1103,7 @@ module.exports = {
   ensureMcpToolGuidanceInHarnesses,
   ensureNativeThinkingEnabled,
   registerBuiltinHubMcpServer,
+  unregisterBuiltinHubMcpServer,
   writeReloadSignal,
   readReloadSignal,
   readInstalledExtensionStamp,

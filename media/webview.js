@@ -136,13 +136,13 @@
         activeHarness: state.activeHarness,
         activeSessionKey: state.activeSessionKey,
         activeFilePath: state.activeFilePath,
-        expandedProjects: Array.from(state.expandedProjects),
-        userExpandedProjects: Array.from(state.userExpandedProjects),
-        shownProjectFiles: Array.from(state.shownProjectFiles),
-        expandedDirs: Array.from(state.expandedDirs),
-        expandedSessionFiles: Array.from(state.expandedSessionFiles),
-        collapsedSessionSubdirs: Array.from(state.collapsedSessionSubdirs),
-        toggledSessionSubdirs: Array.from(state.toggledSessionSubdirs),
+        expandedProjects: Array.from(state.expandedProjects).slice(-300),
+        userExpandedProjects: Array.from(state.userExpandedProjects).slice(-300),
+        shownProjectFiles: Array.from(state.shownProjectFiles).slice(-300),
+        expandedDirs: Array.from(state.expandedDirs).slice(-300),
+        expandedSessionFiles: Array.from(state.expandedSessionFiles).slice(-300),
+        collapsedSessionSubdirs: Array.from(state.collapsedSessionSubdirs).slice(-300),
+        toggledSessionSubdirs: Array.from(state.toggledSessionSubdirs).slice(-300),
         scrollTop:
           typeof listContainer !== "undefined" && listContainer
             ? listContainer.scrollTop
@@ -756,6 +756,7 @@
     filterChips.innerHTML = "";
     const enabledSet = new Set(state.enabledHarnesses);
 
+    // 创建顶部单个模型工作空间筛选胶囊按钮并绑定切换点击事件
     const makeChip = (id, html, title) => {
       const btn = document.createElement("button");
       btn.className = "chip" + (state.filterHarness === id ? " active" : "");
@@ -1056,6 +1057,7 @@
     if (!dt) return { paths: [], internal: null };
     let internal = null;
     const out = [];
+    // 将拖拽解析出的文件 URI 规范化去重后收集到路径数组
     const pushPath = (p) => {
       const clean = fromFileUri(p);
       if (clean && !out.includes(clean)) out.push(clean);
@@ -1141,6 +1143,7 @@
   // 递归读取沙箱拖拽事件中的 `webkitGetAsEntry` 文件与子目录二进制流，供后端落盘导入
   async function readWebkitEntriesFromDrop(dt) {
     const results = [];
+    // 递归读取浏览器拖拽 DataTransfer 中的单个文件或文件夹条目
     const readEntry = (entry, prefix) =>
       new Promise((resolve) => {
         if (!entry) return resolve();
@@ -1162,6 +1165,7 @@
           results.push({ relPath, isDir: true, base64: "" });
           const reader = entry.createReader();
           const allChildren = [];
+          // 分批循环拉取 DirectoryReader 下的全部子目录项（规避浏览器单次 100 项上限）
           const pump = () => {
             reader.readEntries(
               (batch) => {
@@ -1332,6 +1336,7 @@
   ) {
     if (!el) return;
 
+    // 校验内部拖拽是否落在了自身原目录或同级无效目标上，防止原地空操作
     const isInvalidInternalSelfDrop = (altKey) => {
       if (!activeInternalDrag) return false;
       if (activeInternalDrag.isSession) {
@@ -1993,6 +1998,7 @@
 
     appendSummaryOrSpacer(btn, entry.summary || "");
 
+    // 构建单个文件或子文件夹行的右键快捷操作菜单项列表
     const buildFileMenuItems = () => {
       const isMd = entry.ext === "md" || entry.ext === "markdown" || entry.ext === "mdx";
       const isHtml = entry.ext === "html" || entry.ext === "htm";
@@ -2200,7 +2206,10 @@
             icon: ICONS.trash,
             label: "Move to Trash…",
             danger: true,
-            onClick: () => vscode.postMessage({ type: "deleteFsEntry", targetPath: entry.path }),
+            onClick: () => {
+              if (state.activeFilePath === entry.path) state.activeFilePath = "";
+              vscode.postMessage({ type: "deleteFsEntry", targetPath: entry.path });
+            },
           }
         );
       }
@@ -2391,6 +2400,7 @@
 
   /* ---- 渲染单条对话行（项目内会话与独立对话共用） ---- */
 
+  // 构造单条会话列表行 DOM（包含状态呼吸点、标题改名框、跨模型接力菜单与会话关联文件树）
   function createSessionRow(s, showHarnessLabel) {
     const key = s.harness + ":" + s.id;
     const isEditing = state.editingSessionKey === key;
@@ -2430,6 +2440,7 @@
     const titleRow = document.createElement("div");
     titleRow.className = "session-title-row";
 
+    // 构建单条对话的右键上下文菜单（支持 `/side` 旁路咨询、接力、改名、归档与移入废纸篓）
     const buildSessionMenuItems = () => {
       const baseSessionCollab = {
         targetKind: "session",
@@ -2705,6 +2716,9 @@
         }
         state.activeSessionKey = key;
         state.activeHarness = s.harness;
+        if (state.filterHarness !== "all" && state.filterHarness !== s.harness) {
+          state.filterHarness = s.harness;
+        }
         renderFilterChips();
         renderAll();
         vscode.postMessage({
@@ -2999,6 +3013,7 @@
           const canRenameProj = proj.canRename !== false;
           const canDeleteProj = proj.canDeleteProject !== false;
 
+          // 构建单个项目头部的右键操作菜单（新建/续接对话、独立 Worktree、代码审查、重命名与移除）
           const buildProjMenuItems = () => {
             const baseProjCollab = {
               targetKind: "project",
@@ -3356,6 +3371,7 @@
     closeCtxMenu();
   });
 
+  // 鼠标移出会话列表区域后，立即执行悬停期间被延迟挂起的状态重绘
   const flushDeferredHoverRender = () => {
     state.isPointerOverList = false;
     if (state.pendingRenderAfterHover && !isEditingAny()) {
@@ -3510,6 +3526,7 @@
     } else if (msg.type === "fsEntryRenamed" && msg.oldPath && msg.newPath) {
       const oldP = String(msg.oldPath);
       const newP = String(msg.newPath);
+      // 将持久化展开集合中的旧目录前缀同步替换为改名后的新路径前缀
       const remapPrefix = (val) => {
         if (!val) return val;
         if (val === oldP) return newP;

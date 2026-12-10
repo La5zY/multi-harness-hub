@@ -19,8 +19,8 @@ Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净�
 
 ## 核心能力
 
-- **以 Project 为最高层级的跨厂商统一视图 + 共享记忆协同（`Explorer → Agent Sessions`）**
-  - **打破厂商孤岛**：不再按工具厂商割裂项目，自动按真实代码仓库（含关联的隔离 Git Worktree 分支）归并为唯一顶层 **Project**，项目行直接展示多厂商彩色参与微标（Antigravity · Codex · Claude Code），展开后并排呈现该项目下所有模型的会话与文件。
+- **以 Project 为最高层级的全局跨工作空间视图 + 共享记忆协同（`Explorer → Agent Sessions`）**
+  - **全局 Project 跨工作空间互通，独立对话按模型清爽隔离**：**`PROJECTS`** 始终全局可见——无论顶部筛选切在 `All`、`Antigravity`、`Codex` 还是 `Claude` 工作空间，均可随时访问所有模型创建过的全部 Project 以及项目内的跨模型历史对话、任务与文件；而未绑定项目的纯聊天（**`CONVERSATIONS`**）则严格按当前模型工作空间清爽过滤。
   - **任意对象一键发起跨模型协同**：在任意 **Project**、任意 **Session**、任意 **代码文件** 或 **Markdown 文档**（含侧边栏、中栏 Bento 及 VS Code 原生资源管理器/编辑器右键）均可自由选择**任意模型与 Agent** 发起 **`Continue Work`（接着推进）**、**`Handoff`（跨模型交接）**、**`Branch`（自动派生隔离 Worktree 并行探索）** 或 **`Analyze`（深度分析审查）**。
   - **项目级全量共享记忆中枢（`SHARED_MEMORY.md`）**：自动汇合项目内 `AGENTS.md`、`CLAUDE.md`、Claude 项目 `MEMORY.md`、Antigravity Brain 规格文档、三家并行会话实时进展与交接台账（零污染 Git `status`，并支持置顶永久架构笔记），让不同厂商的 Agent 在同一项目内真正共享全部记忆协同工作。
 - **一键派生隔离 Git Worktree + 零重装依赖软链**
@@ -31,8 +31,8 @@ Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净�
   - 统一全局指令源 `~/.multi-harness-hub/AGENTS.md`：编辑并按 `⌘S` 保存即自动同步至 `~/.gemini/config/AGENTS.md`、`~/.codex/AGENTS.md` 与 `~/.claude/CLAUDE.md`。
 - **代码 / Diff 行级框选批注直发活跃 AI（`⌥⌘K` / `Ctrl+Alt+K`）**
   - 在中间代码编辑器或跨工作区 Git Diff 对比视图中选中任意代码行，按 `⌥⌘K`（或右键 `Annotate Selection & Send to Active AI`）输入修改意见，自动携带精确文件路径、`L<start>-L<end>` 行号、代码片段及当前未提交 Diff 上下文直发右侧活跃 Side Chat（若左侧正打开对应开发会话则直接续聊返工）。
-- **右侧 Side Chat 左边界移入自动悬浮对话轮次目录辅助条（`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`）**
-  - 平时完全隐藏零干扰，鼠标移至右侧 **Antigravity**、**Codex** 或 **Claude Code** 的 Side Chat 左侧边界时自动丝滑悬浮弹出紧凑对话轮次目录条（`• | • | ... ⦿`），支持圆点悬停向右展开磨砂预览、上下按住滑动寻址、点击直跳目标轮次与 `Peek ↗` 阅读完整问答快照。
+- **右侧 Side Chat 左边界移入自动悬浮对话轮次追踪条（Apple Dock 动效 `• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`）**
+  - 仅在右侧 **Antigravity**、**Codex** 或 **Claude Code** 打开具体对话时激活（开始页/新建空白页严格隐藏零干扰）；鼠标移至 Side Chat 左侧边界时自动浮现极简裸点追踪条（`• | • | ... ⦿`），自带 **Apple macOS Dock 余弦波浪放大动效** 与 **无边框单行悬浮提问摘要**，点击或按住上下滑动即可在三家 Side Chat 对话框内原地跳转到目标轮次。
 - **纯本地 Token 消耗统计 + 孤儿记录一键清理**
   - 100% 纯本地解析 SQLite 与 JSONL 日志统计每条会话及今日 / 7日 / 总计 Token 用量（零外部配额接口探测），并支持一键扫描清理本地目录已删除的残留孤儿项目与会话记录。
 - **对话专属代码文件树（语义命名 + Git & GitLens 深度联动）**
@@ -59,6 +59,7 @@ Multi-Harness Hub 零第三方 npm 依赖，只做一件事：**做一层干净�
 ### 部署前权限与系统预检说明（脚本已全部自动处理）
 - **macOS 下载隔离属性（Gatekeeper Quarantine）**：双击 `Install-Workbench.command` 或运行 `./install.sh` 时会自动清理 `com.apple.quarantine` 并赋权，无需手动敲 `xattr`。
 - **macOS 液态毛玻璃权限（`App Management`）**：启用原生窗口毛玻璃（Vibrancy）需写入 `/Applications/Visual Studio Code.app/Contents/Resources/app/out/main.js`。部署脚本会前置触发系统授权弹窗；若终端/VS Code 尚未开启该权限，会自动打开 **系统设置 → 隐私与安全性 → App 管理（App Management）** 引导一键开启（只读 DMG / `AppTranslocation` 目录启动也会提前识别提醒移入 `/Applications`）。
+- **macOS Codex 轮次一键跳转辅助功能权限（`Accessibility`）**：在 VS Code 右侧 Codex Side Chat 中点击悬浮圆点原地步进轮次（投递原生 `⌥↑` / `⌥↓`）需要为 **Visual Studio Code** 开启 **系统设置 → 隐私与安全性 → 辅助功能（Accessibility）**；`./install.sh --doctor`、环境体检向导与首次点击跳转时均会自动检测并一键深链引导开启。
 - **VS Code 首次毛玻璃校验提示**：首次注入毛玻璃后若右下角出现一次 *"Your Code installation appears to be corrupt"* 提示，点击提示框右上角齿轮 → **Don't Show Again（不再显示）** 即可（部署已自动开启 `vscode_vibrancy.fixChecksums: true`）。
 - **Windows PowerShell 执行策略**：若系统限制脚本执行，使用 `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes` 即可一键完成（无需管理员权限，除非 VS Code 安装在受保护的 `C:\Program Files`）。
 - **应用商店直接安装用户（Marketplace 零脚本开箱即用）**：首次启动插件会自动同步内置 `harness-hub` MCP、思维链展示、阅读模式与日出日落主题，并弹出 **Enable Frosted Glass** 一键自动安装配置毛玻璃引擎（也可随时运行命令 `Harness Hub: Enable Liquid Glass`）。
@@ -106,9 +107,9 @@ npm run publish:marketplace   # 使用 VSCE_PAT 发布至 VS Code 官方 Marketp
 | 操作 | 触发方式 |
 | :--- | :--- |
 | **中央悬浮全局跨维搜索（Omni-Search）** | **`⌥⌘P`**（Windows/Linux: `Ctrl+Alt+P`）或点击侧边栏顶部搜索条（可一键跳转任意对话、会话改动文件、工作区代码文件、项目或命令） |
-| **Side Chat 左边界自动悬浮目录条与速跳** | 鼠标移至右侧三家模型 Side Chat **左侧边界**自动悬浮弹出 **`• \| • \| ... ⦿` 目录辅助条**（悬浮预览提问与回复、拖拽寻址、点击直跳、`Peek ↗` 阅读完整轮次）或按 **`⌥⌘T`**（`Ctrl+Alt+T`） |
+| **Side Chat 左边界自动悬浮轮次追踪条与速跳** | 鼠标移至右侧三家模型 Side Chat **左侧边界**自动浮现 **Apple Dock 放大动效 `• \| • \| ... ⦿` 追踪节点**（无边框单行提问摘要、拖拽滑动寻址、三家原地点击直跳）或按 **`⌥⌘T`**（`Ctrl+Alt+T`） |
 | 快速切换旗舰模型 / Harness | `⇧⌘H`（Windows/Linux: `Ctrl+Shift+H`）或点击底部遥测栏模型胶囊 |
-| 打开工作台首页（全球 AI 情报看板） | `⌥⌘H`（Windows/Linux: `Ctrl+Alt+H`）或视图标题栏地球图标 |
+| 打开中央图形化工作台（`Nexus × Briefing`） | `⌥⌘H`（Windows/Linux: `Ctrl+Alt+H`）或无代码标签时自动呈现 |
 | 框选代码 / Diff 行添加批注发给当前 AI | `⌥⌘K`（Windows/Linux: `Ctrl+Alt+K`）或编辑器右键菜单 |
 | 一键新建隔离 Git Worktree 并拉起 AI | 项目右键 `New Isolated Worktree...` 或顶部 `Tools` 菜单 |
 | 同步三家 MCP Servers 与全局 `AGENTS.md` | 顶部 `Tools → Sync MCP & Global Rules` |

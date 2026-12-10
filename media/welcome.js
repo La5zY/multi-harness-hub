@@ -465,6 +465,7 @@
 
   // 不区分大小写地判断两个工程目录路径是否相同或存在父子嵌套包含关系
   function isSameProjPath(pathA, pathB) {
+    // 统一规范化路径斜杠与大小写，便于跨平台比对两个项目路径是否相同
     const clean = (v) => String(v || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     const a = clean(pathA);
     const b = clean(pathB);
@@ -506,6 +507,7 @@
     const rawLive = Array.isArray(board?.liveCards) ? board.liveCards : [];
     const fallbackAll = Array.isArray(board?.cards) ? board.cards : [];
     const focusedProjPath = board?.focusedProject?.path || "";
+    // 判断活跃任务卡片是否归属于当前看板聚焦的目标项目
     const matchesFocusedProj = (c) =>
       c &&
       c.belongsToRealProject !== false &&
@@ -834,6 +836,7 @@
       if (!card.isSideChat) {
         cardEl.tabIndex = 0;
         cardEl.setAttribute("role", "button");
+        // 点击活跃任务主卡片时在右侧 Side Chat 打开并聚焦该对话
         const openThisStageCard = () => {
           vscode.postMessage({
             type: "openSession",
@@ -1385,6 +1388,7 @@
           `<button class="dr-act-btn" data-act="mem" data-tip="Open ${esc(p.name)} SHARED_MEMORY.md" data-tip-always="1">${ICONS.memory}</button>` +
           `</span>`;
 
+        // 点击项目坞条目时通知后端切换中央看板当前聚焦的项目
         const focusThisProject = () => {
           vscode.postMessage({
             type: "focusDashboardProject",

@@ -225,7 +225,7 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
 }
 
 .monaco-workbench .part.auxiliarybar #monaco-pane-drop-overlay,
-.monaco-workbench .part.sidebar:has(.pane-header[aria-label*="Agent Sessions" i]) #monaco-pane-drop-overlay {
+.monaco-workbench .part.sidebar:has(.pane-header[aria-label*="Agent Sessions" i], [id*="antigravity" i], [id*="codex" i], [id*="chatgpt" i], [id*="claude" i]) #monaco-pane-drop-overlay {
   display: none !important;
   pointer-events: none !important;
 }
@@ -248,11 +248,11 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
 }
 
 /* hub-side-turn-rail-v2
- * 右侧 Side Chat（Antigravity · Codex · Claude Code）左侧内边距移入自动显隐对话轮次追踪点（Codex 极简裸点风格 `• | • | ... ⦿`）：
+ * 右侧 Side Chat（Antigravity · Codex · Claude Code）左侧内边距移入自动显隐对话轮次追踪点（Codex 极简裸点风格 + Apple Dock 余弦波浪放大 `• | • | ... ⦿`）：
  * 仅作用于三家模型 Side Chat 容器，彻底抹除任何独立折叠栏目头与分割线（零单独栏目感）；
  * 主对话区保持 100% 满宽满高；平时在 Side Chat 左侧内边距（left: 2px，宽度 18px，避开 0..2px 竖向分割线、顶部栏 0..52px 与底部输入框 0..118px）完全透明隐形；
- * 鼠标移入该左侧边缘时原地浮现 Codex 同款无底色圆点与细竖线（Active），悬停圆点向右浮出轮次预览卡（Preview），鼠标移走立即隐藏。 */
-/* Left-gutter auto-reveal Codex-style naked Conversation Turn Rail (`• | • | ... ⦿`): zero accordion header, invisible 18px left-gutter sensor at rest, fades in on hover and hides on leave */
+ * 鼠标移入该左侧边缘时原地浮现无底色圆点与细竖线，悬停圆点向右展示无边框单行提问摘要，点击或滑动原地跳转轮次，鼠标移走立即隐藏。 */
+/* Left-gutter auto-reveal Apple Dock magnified Conversation Turn Rail (`• | • | ... ⦿`): zero accordion header, invisible 18px left-gutter sensor at rest, frameless single-line prompt caption on hover, 1-click in-place turn jump */
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .monaco-split-view2:has(.pane-header[aria-label*="Turn Rail" i]) > .sash-container {
   display: none !important;
   pointer-events: none !important;

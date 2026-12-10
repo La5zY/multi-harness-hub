@@ -467,6 +467,7 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
   if (!data || typeof data !== "object") return data;
 
   const snapByRoot = new Map();
+  // 按文件或项目所属 Git 仓库根路径读取并复用本次刷新周期内的仓库状态快照
   const resolveSnapForPath = (p) => {
     const root = findGitRoot(p);
     if (!root) return null;
@@ -476,6 +477,7 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     return snapByRoot.get(root);
   };
 
+  // 为单条对话挂载其关联文件的实时 Git 增删改状态微标与分支 Worktree 信息
   const enrichSession = (s) => {
     let primarySnap =
       (s.filesRootPath ? resolveSnapForPath(s.filesRootPath) : null) ||
@@ -913,12 +915,14 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
   }
 
   const isCI = process.platform === "darwin" || process.platform === "win32";
+  // 按当前操作系统大小写规则生成用于前缀比对的规范化路径字符串
   const toCmp = (p) => (isCI ? normalizePath(p).toLowerCase() : normalizePath(p)).replace(/[\\/]+$/, "");
   const cmpProj = toCmp(normProj);
   const exclNorm = (Array.isArray(excludedChildRoots) ? excludedChildRoots : [])
     .map((p) => toCmp(p))
     .filter((p) => p && p !== cmpProj && p.startsWith(cmpProj + path.sep))
     .sort();
+  // 判断某路径是否位于已独立拆分为子项目的排除目录内，避免父子项目重复计入改动
   const isExcludedChild = (absPath) => {
     if (exclNorm.length === 0) return false;
     const cmp = toCmp(absPath);
@@ -949,12 +953,14 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     };
   }
 
+  // 判断某文件是否严格位于当前聚焦项目目录下且不属于被排除的独立子项目
   const isStrictChildOfProject = (absPath) => {
     const cmp = toCmp(absPath);
     return cmp.startsWith(cmpProj + path.sep) && !isExcludedChild(absPath);
   };
 
   const dirtyEntries = [];
+  // 浅层展开未追踪的新增文件夹，提取其中的具体新增文件供变更雷达展示
   const collectUntrackedDirFiles = (dirPath, depth = 0) => {
     if (depth > 2 || dirtyEntries.length >= 24 || isExcludedChild(dirPath)) return;
     let ents = [];
@@ -1000,6 +1006,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
   const gitBin = resolveGitBinary();
   if (gitBin && dirtyEntries.length > 0) {
     const relScope = path.relative(repoRoot, normProj);
+    // 对指定基准提交运行 `git diff --numstat`，累加每个改动文件的新增与删除行数
     const runNumstatAgainst = (baseRef) => {
       const diffArgs = ["-c", "core.quotepath=false", "-C", repoRoot, "diff", "-z", "--numstat", baseRef];
       if (relScope && !relScope.startsWith("..")) {
@@ -1108,12 +1115,15 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
 
 // 查找本地代码目录已被删除、只剩数据库空记录的失效项目与会话（自动跳过改名目录、Worktree 归属主仓仍存活的会话及运行中会话）
 function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome = HOME } = {}) {
+  // 判断路径是否属于系统临时目录，避免把临时沙箱会话误判为残留孤儿记录
   const isTempDir = (p) =>
     !p || p === "/tmp" || p === "/private/tmp" || p.startsWith("/tmp/") || p.startsWith("/private/tmp/");
 
+  // 优先应用重命名路径映射表将历史旧路径解析为当前最新磁盘路径
   const resolveRemappedPath = (rawPath) =>
     applyPathRemaps(rawPath, baseHome) || normalizePath(rawPath);
 
+  // 检查已清理的隔离 Worktree 是否仍拥有存活的主仓库，避免误删有效分支对话
   const hasSurvivingPlacementParent = (norm) => {
     const mainRepo = lookupWorktreePlacement(norm, baseHome);
     return Boolean(mainRepo && fs.existsSync(resolveRemappedPath(mainRepo)));
@@ -1164,6 +1174,8 @@ function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome =
   const orphanedSessions = [];
   for (const s of Array.isArray(sessions) ? sessions : []) {
     if (!s || s.activityState === "running" || s.activityState === "needs_you") continue;
+    // 独立对话（`CONVERSATIONS`）不绑定工程生命周期，启动时的临时目录删除后绝不误判为失效记录
+    if (s.belongsToRealProject === false) continue;
     if (orphanedProjIds.has(s.projectId)) continue;
     const norm = resolveRemappedPath(s.projectPath);
     if (!norm || isTempDir(norm)) continue;
@@ -1184,9 +1196,9 @@ function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome =
   return { orphanedProjects, orphanedSessions };
 }
 
-// 解析项目根路径：若用户在 `project-topology.json` 中把某个子目录设为了独立项目，优先使用该子目录，避免被外层父级 `.git` 合并
+// 解析项目根路径：先应用重命名路径映射，若用户在 `project-topology.json` 中把某个子目录设为了独立项目则优先保留该子目录
 function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
-  const norm = normalizePath(projectPath);
+  const norm = applyPathRemaps(projectPath, baseHome) || normalizePath(projectPath);
   if (!norm) return "";
   const isCI = process.platform === "darwin" || process.platform === "win32";
   const cmpNorm = (isCI ? norm.toLowerCase() : norm).replace(/[\\/]+$/, "");
@@ -1200,7 +1212,7 @@ function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
           : [];
       let bestMatch = "";
       for (const entry of customs) {
-        const cp = normalizePath(entry?.path || "");
+        const cp = applyPathRemaps(entry?.path || "", baseHome) || normalizePath(entry?.path || "");
         if (!cp) continue;
         const cmpCustom = (isCI ? cp.toLowerCase() : cp).replace(/[\\/]+$/, "");
         if (cmpNorm === cmpCustom || cmpNorm.startsWith(cmpCustom + path.sep)) {
@@ -1243,7 +1255,6 @@ module.exports = {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
   resolveWorktreePlacementsPath,
-  lookupWorktreePlacement,
   parsePorcelainStatusZ,
   parseWorktreeListPorcelain,
   getRepoGitSnapshot,

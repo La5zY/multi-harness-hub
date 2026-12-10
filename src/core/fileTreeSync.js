@@ -14,13 +14,13 @@
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const {
   HOME,
   normalizePath,
   isExistingFile,
+  isTooBroadDir,
   buildSessionFileEntries,
   removePathWithTrash,
 } = require("./types");
@@ -285,6 +285,7 @@ function _scanRootInodes(searchRoot) {
 
   const byInode = new Map();
   let visited = 0;
+  // 在限定深度与节点数上限内递归扫描目录，按 `(dev, ino)` 寻回被移动或改名的文件
   const walk = (dir, depth) => {
     if (depth > 5 || visited > 1800) return;
     let entries;
@@ -383,6 +384,7 @@ function _writeSessionExtraFilesMap(map, baseHome = HOME) {
 // 递归收集目录内的普通文件（跳过 node_modules / .git 等构建噪音目录，限制深度与总数量）
 function _collectFilesUnderDir(dirPath, maxCount = 64) {
   const out = [];
+  // 递归遍历刚重命名文件夹下的所有子路径，为历史会话补齐子文件映射
   const walk = (cur, depth) => {
     if (depth > 5 || out.length >= maxCount) return;
     let ents = [];
@@ -564,6 +566,7 @@ function finalizeSessionFiles({
 
   const detached = sessionKey ? _getSessionDetachedSet(sessionKey, baseHome) : [];
   const sep = path.sep;
+  // 判断文件路径是否已被移出当前会话关联的主目录树
   const isDetached = (p) =>
     detached.some((d) => p === d || p.startsWith(d + sep));
 
@@ -844,34 +847,9 @@ function decorateEntriesWithSummaries(entries = []) {
 
 /* ---- 会话代码与材料的真实磁盘 1:1 同构嵌套目录树构建器 / 1:1 Disk-Isomorphic folder -> subfolder -> file tree builder ---- */
 
-// 判断某目录是否为过于宽泛的系统/用户顶层目录（如 $HOME、~/Desktop、~/Documents、/tmp），此类目录不做整盘扫描以保性能与信噪比
-// Guard against broad system/user bucket roots ($HOME, ~/Desktop, ~/Documents, /tmp) when performing live disk tree scans
+// 判断某目录是否为过于宽泛的系统/用户顶层目录（复用 `isTooBroadDir` 单一事实源），避免整盘扫描
 function isBroadUserDirectory(dirPath, baseHome = HOME) {
-  const norm = normalizePath(dirPath);
-  if (!norm || norm === "/" || /^[A-Za-z]:$/.test(norm)) return true;
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const eq = (a, b) => (isCI ? a.toLowerCase() === b.toLowerCase() : a === b);
-  const homeNorm = normalizePath(baseHome || HOME);
-  const tmpNorm = normalizePath(os.tmpdir());
-  for (const sys of ["/", "/Users", "/home", "/tmp", "/var", "/var/tmp", homeNorm, tmpNorm]) {
-    if (sys && eq(norm, sys)) return true;
-  }
-  for (const sub of [
-    "Desktop",
-    "Documents",
-    "Downloads",
-    "Projects",
-    "Library",
-    "Applications",
-    ".vscode",
-    ".gemini",
-    ".codex",
-    ".claude",
-    ".multi-harness-hub",
-  ]) {
-    if (eq(norm, normalizePath(path.join(homeNorm, sub)))) return true;
-  }
-  return false;
+  return isTooBroadDir(dirPath, baseHome);
 }
 
 // 扫描具体工程根目录下的真实子目录与文件（限制深度<=5、数量<=220），让侧栏文件树与本地磁盘目录保持一致
@@ -880,6 +858,7 @@ function _scanConcreteDiskTree(rootNorm, maxItems = 220, maxDepth = 5) {
   const files = [];
   let count = 0;
 
+  // 按最大深度与条目上限递归采集工程目录下的真实磁盘子目录与文件
   const walk = (curDir, depth) => {
     if (depth > maxDepth || count >= maxItems) return;
     let ents = [];
@@ -920,6 +899,7 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "") {
   const rootNorm = applyPathRemaps(filesRootPath) || normalizePath(filesRootPath);
   const sep = path.sep;
 
+  // 创建统一结构的目录树节点对象（保存子目录映射、文件列表与相对路径键）
   const makeNode = (name, dirPath, relKey) => ({
     name,
     path: dirPath,
@@ -939,6 +919,7 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "") {
 
   const root = makeNode(rootNorm ? path.basename(rootNorm) : "", rootNorm, "");
 
+  // 沿相对路径逐级补齐从项目根到目标文件夹之间的目录树父节点链
   const ensureDirChainUnderRoot = (absDirPath) => {
     const rel = path.relative(rootNorm, absDirPath);
     if (!rel || rel === "." || rel.startsWith("..")) return root;
@@ -1055,8 +1036,10 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "") {
     }
   }
 
+  // 按自然数字与字母顺序对同级子文件夹或文件做稳定排序
   const cmp = (a, b) =>
     a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  // 递归将目录节点的临时 Map 转为排好序的数组并统计子树文件总数
   const finalize = (node) => {
     node.dirs = Array.from(node.dirMap.values()).sort(cmp);
     delete node.dirMap;

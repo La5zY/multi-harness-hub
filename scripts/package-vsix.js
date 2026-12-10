@@ -114,6 +114,7 @@ try {
 
   if (process.platform === "win32") {
     const zipTmp = `${outFile}.zip`;
+    // 转义 PowerShell 单引号字符串中的引号字符，保证 Windows 打包命令安全
     const escPs = (p) => String(p).replace(/'/g, "''");
     execFileSync(
       "powershell.exe",

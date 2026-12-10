@@ -63,18 +63,15 @@
     "onView:harnessHub.sideTurnRail.claude"
   ],
   "main": "./src/extension.js",
-  "bin": {
-    "multi-harness-hub": "./scripts/deploy.js"
-  },
   "scripts": {
     "build": "node scripts/package-vsix.js",
     "test": "node test/hub.test.js",
-    "deploy": "node scripts/deploy.js --yes",
+    "deploy": "node scripts/deploy.js --yes --with-glass --sync-mcp",
     "deploy:cli": "node scripts/deploy.js --cli",
     "deploy:glass": "node scripts/deploy.js --yes --with-glass",
     "doctor": "node scripts/deploy.js --doctor",
     "install:local": "bash install.sh --yes",
-    "package:marketplace": "npx --yes @vscode/vsce package --out dist/",
+    "package:marketplace": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --out dist/",
     "publish:marketplace": "npx --yes @vscode/vsce publish"
   },
   "contributes": {

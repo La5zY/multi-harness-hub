@@ -55,6 +55,7 @@ const {
 const {
   CODEX_CURSOR_TTL_MS,
   planCodexTurnKeySteps,
+  checkMacAccessibilityTrustedSync,
   runCodexTurnStepSequence,
 } = require("../core/codexTurnStepper");
 
@@ -173,6 +174,7 @@ function resolveEffectiveWorkspaceStateDb({
 
 // 实时识别当前窗口右侧聊天栏正在显示哪家模型（通过 VS Code 的 `state.vscdb` 读取当前激活面板 ID）
 function detectActiveSideChatHarness({ storageFsPath = "", globalStorageFsPath = "", fallback = "antigravity", lastSwitchAt = 0 } = {}) {
+  // 从指定 VS Code `state.vscdb` 中读取右侧辅助栏当前激活的 AI 面板标识
   const readActiveFromDb = (dbPath) => {
     if (!dbPath || !fs.existsSync(dbPath)) return null;
     let mtimeMs = 0;
@@ -244,6 +246,7 @@ class WorkspaceBridge {
       // 注册轻量只读 Git 虚拟文档提供器，支持跨工作区/Worktree 在中栏一步对比 HEAD 改动
       // Virtual read-only Git ref provider enabling native cross-workspace Diff in the center pane
       vscode.workspace.registerTextDocumentContentProvider(GIT_DIFF_SCHEME, {
+        // 按虚拟 URI 参数实时从指定 Git 引用（如 `HEAD`）读取历史文件内容供 Diff 编辑器对比
         provideTextDocumentContent(uri) {
           const params = new URLSearchParams(uri.query || "");
           const repoRoot = params.get("repo") || "";
@@ -503,6 +506,7 @@ class WorkspaceBridge {
     if (!relPath || relPath.startsWith("..")) return this.openCodeFile(filePath);
 
     const baseName = path.basename(filePath);
+    // 构造指向指定仓库文件与 Git 版本引用的只读虚拟文档 URI
     const makeGitUri = (ref) => {
       const q = new URLSearchParams({
         repo: effectiveRoot,
@@ -517,6 +521,7 @@ class WorkspaceBridge {
       });
     };
 
+    // 检查待对比的目标文件当前是否仍在工作区磁盘上存在（区分修改与已删除文件）
     const existsOnDisk = (() => {
       try {
         return fs.statSync(filePath).isFile();
@@ -710,6 +715,7 @@ class WorkspaceBridge {
     let matchedProject = null;
     if (mainRoot) {
       const isCi = process.platform === "darwin" || process.platform === "win32";
+      // 将路径统一转为正斜杠与对应平台大小写格式以便安全比对前缀
       const toCmp = (p) => (isCi ? p.toLowerCase() : p).replace(/\\/g, "/").replace(/\/+$/, "");
       const lhs = toCmp(mainRoot);
       const realProjects = gitData.projects.filter((p) => !p.isVirtual && p.path);
@@ -1004,6 +1010,7 @@ class WorkspaceBridge {
     const routeToPersistentDeepRead =
       chosenIntent === "deepRead" || (chosenIntent === "analyze" && isPaperFile);
 
+    // 在右下角进度提示下调用目标模型 Provider 发送提示词，并在新建项目会话后自动绑定工程归属
     const executeSend = () =>
       vscode.window.withProgress(
         {
@@ -1041,6 +1048,7 @@ class WorkspaceBridge {
               !isTooBroadDir(effectiveProjRoot) &&
               (effectiveKind === "project" || sourceSession?.belongsToRealProject)
           );
+          // 将从项目入口新发起的对话 ID 自动登记绑定到该 Project 名下，防止落入独立聊天
           const bindProjectIfNeeded = (sid) => {
             if (!shouldBindToProject || !sid) return;
             try {
@@ -1183,6 +1191,7 @@ class WorkspaceBridge {
         );
         return;
       }
+      // 生成标识某个 MCP 服务在三家模型中各自已启用或缺失状态的短徽标文本
       const badgeFor = (s) =>
         ["antigravity", "codex", "claude"]
           .map((h) => {
@@ -1391,6 +1400,8 @@ class WorkspaceBridge {
 
     const hasGl = this.hasGitLens();
     const hasVib = Boolean(vscode.extensions.getExtension("illixion.vscode-vibrancy-continued"));
+    const macAxTrusted =
+      process.platform === "darwin" ? checkMacAccessibilityTrustedSync() : true;
     items.push(
       { label: "", kind: vscode.QuickPickItemKind.Separator },
       {
@@ -1405,6 +1416,19 @@ class WorkspaceBridge {
         detail: "Supports M/A/U badges, cross-workspace Diff, isolated worktree spawner, and AI Review",
         action: "noop",
       },
+      ...(process.platform === "darwin"
+        ? [
+            {
+              label: "$(shield) macOS Accessibility Permission (Codex Turn Jump)",
+              description: macAxTrusted
+                ? "Trusted ✓ · 1-Click Codex Turn Rail Active"
+                : "Not Granted · Click to Open Privacy & Security -> Accessibility",
+              detail:
+                "Required by macOS for 1-click in-place turn stepping (⌥↑ / ⌥↓) inside Codex Side Chat",
+              action: "openAccessibility",
+            },
+          ]
+        : []),
       { label: "", kind: vscode.QuickPickItemKind.Separator },
       {
         label: "$(sparkle) Enable / Repair Liquid Glass Frosted Theme",
@@ -1443,6 +1467,15 @@ class WorkspaceBridge {
 
     if (picked.action === "enableGlass") {
       await vscode.commands.executeCommand("harnessHub.enableLiquidGlass");
+      return;
+    }
+
+    if (picked.action === "openAccessibility") {
+      await vscode.env.openExternal(
+        vscode.Uri.parse(
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        )
+      );
       return;
     }
 
@@ -1535,6 +1568,7 @@ class WorkspaceBridge {
       preferredHarness = "codex",
     } = {}
   ) {
+    // 按项目路径、选中文件路径与当前打开工作区的优先级解析启动终端时的候选目录
     const rawDir = (() => {
       const cand = projectPath || targetPath || vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "";
       if (!cand || !fs.existsSync(cand)) return "";
@@ -1633,6 +1667,7 @@ class WorkspaceBridge {
   } = {}) {
     const resolvedPaths = [];
     const seen = new Set();
+    // 校验附件路径在本地磁盘真实存在且未重复后加入待挂载文件列表
     const pushExisting = (raw) => {
       if (!raw || typeof raw !== "string") return;
       const norm = normalizePath(raw);
@@ -1781,6 +1816,7 @@ class WorkspaceBridge {
     const safeNum = Number(turnNumber) || safeIdx + 1;
     const stepsFromLatest = Math.max(0, safeTotal - 1 - safeIdx);
     const jumpGen = this._bumpHarnessJumpGen(harness);
+    // 校验当前轮次跳转序号是否仍为该模型的最新请求（防止用户在步进中途点击了新节点）
     const isCurrentJump = () => this._turnJumpGenByHarness.get(harness) === jumpGen;
     const cursorKey = `${harness}:${sessionId}`;
     const prevHarnessSessionId = this._activeJumpSessionByHarness.get(harness) || "";
@@ -1793,6 +1829,7 @@ class WorkspaceBridge {
     const prevCursor = this._turnCursorBySession.get(cursorKey);
     this._turnCursorBySession.delete(cursorKey);
 
+    // 记录当前会话在右侧面板已确认停靠的轮次下标与时间戳，供下次点击做就近相对步进
     const rememberTurnCursor = (reachedIdx) => {
       if (!isCurrentJump() || !Number.isInteger(reachedIdx) || reachedIdx < 0) return;
       if (!this._turnCursorBySession.has(cursorKey) && this._turnCursorBySession.size >= 32) {
@@ -1867,6 +1904,7 @@ class WorkspaceBridge {
       }
 
       if (navigatedInPlace) {
+        // 按指定次数顺序执行 Antigravity 原生上一轮/下一轮步进命令，中途被新点击抢占时立即中止
         const stepMany = async (cmd, count) => {
           for (let i = 0; i < count; i++) {
             if (!isCurrentJump()) return false;
@@ -1929,6 +1967,7 @@ class WorkspaceBridge {
       const PREV_PROMPT = "claude-vscode.previousPrompt";
       const NEXT_PROMPT = "claude-vscode.nextPrompt";
       const CLAUDE_STEP_CEIL = 240;
+      // 按指定次数顺序调用 Claude Code 消息导航命令，支持中途被新点击即时抢占取消
       const stepClaudeMany = async (cmd, count) => {
         for (let i = 0; i < count; i++) {
           if (!isCurrentJump()) return false;

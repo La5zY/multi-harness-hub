@@ -760,6 +760,7 @@ class AntigravityProvider extends BaseProvider {
   // 在 VS Code 右侧边栏唤醒 Antigravity 面板，并按需打开指定历史会话或新建空白对话
   async launchInExtension(vscodeApi, { sessionId, isNew, projectPath } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
+    // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
 
     // 先唤醒并聚焦 VS Code 自带独立 Antigravity 侧栏（由内置 agy --hub 驱动，即使关闭 Antigravity.app 桌面端也 100% 独立可用）
@@ -797,6 +798,7 @@ class AntigravityProvider extends BaseProvider {
   ) {
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
     if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return false;
+    // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
 
     await exec("workbench.view.extension.antigravity-sidebar");
@@ -1239,6 +1241,7 @@ class AntigravityProvider extends BaseProvider {
     const allowSet = toIdAllowSet(validSessionIds);
     if (!this._lastVscdbConvByDb) this._lastVscdbConvByDb = new Map();
 
+    // 从 Antigravity 工作区状态 JSON 中提取当前在右侧栏打开的会话 ID
     const extractStoredConversationId = (parsed) => {
       if (!parsed || typeof parsed !== "object") return "";
       let lastId = String(parsed.lastConversationId || "").trim();
@@ -1292,7 +1295,7 @@ class AntigravityProvider extends BaseProvider {
             this._lastVscdbConvByDb.set(storageDbPath, prev);
           }
 
-          if (!lastId || (allowSet && !allowSet.has(lastId))) {
+          if (!lastId || (allowSet && !allowSet.has(lastId) && !this.hasSessionOnDisk(lastId))) {
             return {
               sessionId: "",
               focusedAt: prev.changedAt || cleanMtime,

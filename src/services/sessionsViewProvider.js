@@ -241,7 +241,13 @@ class SessionsViewProvider {
     const validIds = new Set(
       (data?.sessions || []).filter((s) => s.harness === activeH).map((s) => s.id)
     );
-    if (validIds.size === 0) return false;
+    if (validIds.size === 0) {
+      if (this._currentOpenSessionKey.startsWith(`${activeH}:`)) {
+        this._currentOpenSessionKey = "";
+        return true;
+      }
+      return false;
+    }
 
     const storageDbPath = this._resolveEffectiveStorageDbPath();
     let detected = this._registry.detectFocusedSession(activeH, {
@@ -1692,6 +1698,7 @@ class SessionsViewProvider {
     }
 
     const activityCounts = { running: 0, needsYou: 0, unread: 0, total: 0 };
+    // 结合磁盘检测状态与未读回复记忆，解析单条会话最终展示的呼吸灯状态并累加统计
     const resolveState = (s) => {
       let st = s.activityState || "";
       const key = `${s.harness}:${s.id}`;
@@ -1716,6 +1723,7 @@ class SessionsViewProvider {
     });
     activityCounts.total = activityCounts.running + activityCounts.needsYou + activityCounts.unread;
 
+    // 将解析后的最新运行/未读活动状态无损回填到会话快照对象上
     const patchSession = (s) => {
       const st = stateByKey.get(`${s.harness}:${s.id}`);
       return st !== undefined && st !== s.activityState ? { ...s, activityState: st } : s;

@@ -17,7 +17,6 @@
 
 const fs = require("node:fs");
 const http = require("node:http");
-const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { HOME } = require("./types");

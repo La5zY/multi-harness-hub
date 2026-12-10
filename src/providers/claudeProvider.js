@@ -211,6 +211,7 @@ class ClaudeProvider extends BaseProvider {
     let lastTokPerSec = null;
     let prevEventMs = 0;
 
+    // 逐行解析 Claude JSONL 片段中的会话标题、模型名、提问与关联文件信息
     const scan = (chunk) => {
       for (const line of chunk.split(/\r?\n/)) {
         const trimmed = line.trim();
@@ -573,8 +574,10 @@ class ClaudeProvider extends BaseProvider {
   async launchInExtension(vscodeApi, { sessionId, isNew } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     await this._ensureSidebarLocation(vscodeApi);
+    // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
 
+    // 依次尝试新版与旧版命令唤醒并聚焦右侧 Claude Code 侧边栏视图
     const focusClaudeSidebar = async () => {
       let ok = false;
       if (await exec("claude-vscode.sidebar.open")) ok = true;
@@ -625,6 +628,7 @@ class ClaudeProvider extends BaseProvider {
 
       let stdout = "";
       let settled = false;
+      // 单次收口结束新会话落盘监听，清理超时与轮询定时器并返回新会话 ID
       const finish = (val) => {
         if (settled) return;
         settled = true;
@@ -908,6 +912,7 @@ class ClaudeProvider extends BaseProvider {
       const ext = vscodeApi?.extensions?.getExtension?.(this.extensionId);
       if (ext?.isActive) {
         const focused = this.detectFocusedSession({
+          storageDbPath: this._vscodeWorkspaceStateDbPath,
           globalStorageDbPath: this._resolveVscodeGlobalStateDbPath(),
         });
         if (!focused.sessionId || focused.sessionId === sessionId) {
@@ -1023,7 +1028,7 @@ class ClaudeProvider extends BaseProvider {
               this._lastVscdbClaudeByDb.set(storageDbPath, prev);
             }
             const actTs = Math.max(mementoTs || 0, prev.changedAt || 0, cleanMtime);
-            if (allowSet && !allowSet.has(sidebarSid)) {
+            if (allowSet && !allowSet.has(sidebarSid) && !this.hasSessionOnDisk(sidebarSid)) {
               return { sessionId: "", focusedAt: actTs, isHomeScreen: true };
             }
             return { sessionId: sidebarSid, focusedAt: actTs, isHomeScreen: false };
@@ -1185,6 +1190,7 @@ class ClaudeProvider extends BaseProvider {
       let settled = false;
       let killTimer = null;
 
+      // 单次收口结束 `claude -p` 旁路问答子进程，清理超时计时器并返回回答文本
       const finish = (payload) => {
         if (settled) return;
         settled = true;

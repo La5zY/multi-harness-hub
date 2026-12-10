@@ -211,9 +211,15 @@ const BROAD_HOME_DIRS = new Set([
   "repositories",
   "library",
   "library/application support",
+  "applications",
   "appdata",
   "appdata/local",
   "appdata/roaming",
+  ".vscode",
+  ".gemini",
+  ".codex",
+  ".claude",
+  ".multi-harness-hub",
 ]);
 
 const WORKFLOW_NOISE_TOKENS = new Set([
@@ -265,13 +271,26 @@ function isInternalSessionArtifact(filePath) {
   return "";
 }
 
-// 过滤掉过于宽泛的系统根目录或个人主目录容器，避免不相关项目误合并到 Desktop/Documents
+// 过滤掉过于宽泛的系统根目录或个人主目录容器，避免不相关项目误合并到 Desktop/Documents 或整盘扫描
 // Exclude overly broad OS/home containers so unrelated files do not collapse to ~/Desktop
-function isTooBroadDir(dirPath) {
+function isTooBroadDir(dirPath, baseHome = HOME) {
   const norm = normalizePath(dirPath);
   if (!norm || norm === "/" || /^[a-zA-Z]:$/.test(norm)) return true;
 
+  const isCI = process.platform === "darwin" || process.platform === "win32";
   const posix = norm.replace(/\\/g, "/");
+  const lhs = isCI ? posix.toLowerCase() : posix;
+  const tmpPosix = normalizePath(os.tmpdir()).replace(/\\/g, "/");
+  const cmpTmp = isCI ? tmpPosix.toLowerCase() : tmpPosix;
+  if (
+    lhs === "/tmp" ||
+    lhs === "/var" ||
+    lhs === "/var/tmp" ||
+    (cmpTmp && lhs === cmpTmp)
+  ) {
+    return true;
+  }
+
   const segs = posix.split("/").filter(Boolean);
   if (segs.length <= 1) return true;
   if (segs.length === 2 && (segs[0] === "Users" || segs[0] === "home" || segs[0] === "private")) {
@@ -285,10 +304,8 @@ function isTooBroadDir(dirPath) {
     return true;
   }
 
-  const homePosix = normalizePath(HOME).replace(/\\/g, "/");
-  const isWin = process.platform === "win32";
-  const lhs = isWin ? posix.toLowerCase() : posix;
-  const rhs = isWin ? homePosix.toLowerCase() : homePosix;
+  const homePosix = normalizePath(baseHome || HOME).replace(/\\/g, "/");
+  const rhs = isCI ? homePosix.toLowerCase() : homePosix;
 
   if (lhs === rhs) return true;
   if (rhs && lhs.startsWith(rhs + "/")) {
@@ -403,6 +420,7 @@ function summarizeSubdirsUnderBase(paths, baseDir) {
 // 从内部工作流/产物文件名提炼核心主题词（去掉随机 hash 与通用动词）
 // Extract dominant topic label from internal workflow script / artifact filenames
 function summarizeInternalFiles(files, isAllWorkflows) {
+  // 剥离内部工作流或临时产物文件名中的随机哈希后缀，提炼可读短词干
   const cleanStem = (name) => {
     const base = path.basename(name, path.extname(name));
     return base
@@ -798,6 +816,7 @@ function resolveDeepReadSessionId(sessions, savedId = "", title = DEEP_READ_SESS
 function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSION_TITLE) {
   const queues = new Map();
   const memIds = new Map();
+  // 读取指定模型当前缓存或已持久化的固定会话 ID
   const getSaved = (harnessId) => {
     if (memIds.has(harnessId)) return memIds.get(harnessId);
     const persisted =
@@ -805,6 +824,7 @@ function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSI
     if (persisted) memIds.set(harnessId, persisted);
     return persisted;
   };
+  // 同步更新内存缓存与持久化存储中的固定会话 ID
   const saveSessionId = (harnessId, sessionId) => {
     const clean = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!clean) return;
@@ -813,6 +833,7 @@ function createPersistentSessionCoordinator(store, targetTitle = DEEP_READ_SESSI
       Promise.resolve(store.set(harnessId, clean)).catch(() => {});
     }
   };
+  // 当某个固定会话被删除或归档时，按匹配 ID 清空对应模型的缓存记录
   const clearIfMatch = (harnessId, sessionId) => {
     const clean = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!clean) return;

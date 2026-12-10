@@ -1,10 +1,14 @@
 .git/**
 .github/**
+.vscode/**
+.claude/**
 .gitignore
 .DS_Store
 **/.DS_Store
 dist/**
+coverage/**
 *.vsix
+*.log
 test/**
 node_modules/**
 install.sh

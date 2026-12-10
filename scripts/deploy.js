@@ -27,6 +27,7 @@ const {
   syncGlobalRulesToHarnesses,
   ensureMcpToolGuidanceInHarnesses,
   ensureNativeThinkingEnabled,
+  unregisterBuiltinHubMcpServer,
   writeReloadSignal,
   recordVibrancyTurnRailStamp,
 } = require("../src/core/mcpSync");
@@ -381,6 +382,7 @@ async function main() {
     return;
   }
 
+  // 按统一 `[标签] 内容` 格式在终端输出部署步骤日志
   const log = (tag, msg) => console.log(`[${tag}] ${msg}`);
   const ide = resolveIdeEnvironment(opts.ide);
 
@@ -400,17 +402,47 @@ async function main() {
         runIdeCli(ide.cliBin, ["--uninstall-extension", extId]);
       } catch {}
     }
+    const mcpCleanup = unregisterBuiltinHubMcpServer({ baseHome: HOME });
+    if (mcpCleanup.removed.length > 0) {
+      log("OK", `Removed built-in harness-hub MCP registration from: ${mcpCleanup.removed.join(", ")}`);
+    }
     if (ide.settingsPath && fs.existsSync(ide.settingsPath)) {
       try {
         const cur = parseJsonc(fs.readFileSync(ide.settingsPath, "utf8"));
-        const assoc = cur?.["workbench.editorAssociations"];
-        if (assoc && typeof assoc === "object") {
+        if (cur && typeof cur === "object") {
           let dirty = false;
-          for (const [pat, viewType] of Object.entries(assoc)) {
-            if (viewType === HTML_BROWSER_VIEW_TYPE) {
-              delete assoc[pat];
+          const assoc = cur["workbench.editorAssociations"];
+          if (assoc && typeof assoc === "object") {
+            for (const [pat, viewType] of Object.entries(assoc)) {
+              if (viewType === HTML_BROWSER_VIEW_TYPE) {
+                delete assoc[pat];
+                dirty = true;
+              }
+            }
+          }
+          if (Array.isArray(cur["vscode_vibrancy.imports"])) {
+            const nextImports = cur["vscode_vibrancy.imports"].filter(
+              (p) => !String(p || "").replace(/^file:\/\//, "").endsWith("glass.css")
+            );
+            if (nextImports.length !== cur["vscode_vibrancy.imports"].length) {
+              cur["vscode_vibrancy.imports"] = nextImports;
               dirty = true;
             }
+          }
+          if (cur["workbench.colorTheme"] === "Liquid Glass Light") {
+            cur["workbench.colorTheme"] = "Default Light Modern";
+            dirty = true;
+          } else if (cur["workbench.colorTheme"] === "Liquid Glass Dark") {
+            cur["workbench.colorTheme"] = "Default Dark Modern";
+            dirty = true;
+          }
+          if (cur["workbench.preferredLightColorTheme"] === "Liquid Glass Light") {
+            cur["workbench.preferredLightColorTheme"] = "Default Light Modern";
+            dirty = true;
+          }
+          if (cur["workbench.preferredDarkColorTheme"] === "Liquid Glass Dark") {
+            cur["workbench.preferredDarkColorTheme"] = "Default Dark Modern";
+            dirty = true;
           }
           if (dirty) {
             fs.writeFileSync(ide.settingsPath, JSON.stringify(cur, null, 2) + "\n", "utf8");
@@ -618,7 +650,7 @@ async function main() {
         cur["workbench.preferredLightColorTheme"] = "Liquid Glass Light";
         cur["workbench.preferredDarkColorTheme"] = "Liquid Glass Dark";
 
-        let osIsDark = true;
+        let osIsDark = !/light/i.test(String(cur["workbench.colorTheme"] || ""));
         if (process.platform === "darwin") {
           try {
             const out = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleInterfaceStyle"], {
@@ -629,6 +661,24 @@ async function main() {
           } catch {
             osIsDark = false;
           }
+        } else if (process.platform === "win32") {
+          try {
+            const out = execFileSync(
+              "reg.exe",
+              [
+                "query",
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+              ],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+            );
+            if (/AppsUseLightTheme\s+REG_DWORD\s+0x1\b/i.test(out)) {
+              osIsDark = false;
+            } else if (/AppsUseLightTheme\s+REG_DWORD\s+0x0\b/i.test(out)) {
+              osIsDark = true;
+            }
+          } catch {}
         }
         cur["workbench.colorTheme"] = osIsDark ? "Liquid Glass Dark" : "Liquid Glass Light";
 
@@ -744,7 +794,7 @@ async function main() {
   if (opts.withGlass) {
     log("Tip", "If VS Code shows a one-time 'installation appears to be corrupt' toast after enabling frosted glass, click its gear icon -> 'Don't Show Again'.");
   }
-  log("Shortcuts", "Sidebar: Shift+Cmd+E  |  Omni-Search: Opt+Cmd+P  |  Switch Model: Shift+Cmd+H  |  Annotate Code: Opt+Cmd+K");
+  log("Shortcuts", "Sidebar: Shift+Cmd+E  |  Turn Jump: Opt+Cmd+T  |  Omni-Search: Opt+Cmd+P  |  Switch Model: Shift+Cmd+H  |  Annotate Code: Opt+Cmd+K");
 }
 
 if (require.main === module) {

@@ -160,6 +160,7 @@ function listDirectoryEntries(dirPath, limit = 160) {
     }
   }
 
+  // 按自然数字与字母不区分大小写顺序比较两个目录或文件名称
   const cmp = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   dirs.sort(cmp);
   files.sort(cmp);
@@ -344,6 +345,7 @@ function createBoundedCoalescer(fn, { debounceMs = 60, maxWaitMs = 180 } = {}) {
   let firstPendingAt = 0;
   let lastArg;
 
+  // 立即清空合并窗口内累积的变更源并触发一次防抖回调
   const flush = () => {
     if (timer) {
       clearTimeout(timer);

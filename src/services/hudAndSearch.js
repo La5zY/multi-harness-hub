@@ -207,10 +207,16 @@ class SideChatTelemetryHud {
     this._item.tooltip = md;
     this._item.show();
 
-    const activeSess =
-      hud.sessionId &&
-      sessions.find((s) => s.harness === hud.harness && s.id === hud.sessionId);
-    const outline = activeSess ? extractSessionTurnOutline(activeSess) : null;
+    let openSess = null;
+    if (openSessionKey && openSessionKey.includes(":")) {
+      const idx = openSessionKey.indexOf(":");
+      const oh = openSessionKey.slice(0, idx);
+      const oid = openSessionKey.slice(idx + 1);
+      if (oh === activeHarness && oid) {
+        openSess = sessions.find((s) => s.harness === oh && s.id === oid) || null;
+      }
+    }
+    const outline = openSess ? extractSessionTurnOutline(openSess) : null;
     if (outline && outline.totalTurns > 0) {
       this._turnItem.text = `$(list-ordered) ${outline.totalTurns}`;
       const tmd = new vscode.MarkdownString("", true);
@@ -273,6 +279,7 @@ async function showOmniSearchPalette({
     tooltip: "Continue / Handoff / Branch / Analyze with Any Agent & Shared Memory…",
   };
 
+  // 返回指定 AI 模型在 VS Code QuickPick 列表中对应的 Codicon 图标标记
   const harnessIcon = (h) =>
     h === "antigravity" ? "$(sparkle)" : h === "codex" ? "$(hubot)" : "$(comment-discussion)";
 
@@ -400,6 +407,7 @@ async function showOmniSearchPalette({
   let searchTimer = null;
   let cancelSource = null;
 
+  // 根据用户输入的关键词防抖异步检索工作区文件并动态拼接到速搜结果列表
   const updateWorkspaceMatches = (rawVal) => {
     if (searchTimer) clearTimeout(searchTimer);
     if (cancelSource) {
@@ -465,6 +473,7 @@ async function showOmniSearchPalette({
 
   return new Promise((resolve) => {
     let settled = false;
+    // 单次收口取消在途文件检索、销毁 QuickPick 面板并返回用户选中的条目
     const finish = (val) => {
       if (settled) return;
       settled = true;
@@ -598,6 +607,7 @@ async function showTurnDirectoryPalette({
 
   let targetSession = null;
   let detectedFocusedId = "";
+  let detectedIsHome = false;
   if (typeof registry.detectFocusedSession === "function") {
     const validIds = (data.sessions || [])
       .filter((s) => s.harness === activeHarness)
@@ -611,9 +621,17 @@ async function showTurnDirectoryPalette({
       globalStorageDbPath,
       validSessionIds: validIds,
     });
-    if (detected?.sessionId) {
+    if (detected?.isHomeScreen) {
+      detectedIsHome = true;
+    } else if (detected?.sessionId) {
       detectedFocusedId = detected.sessionId;
     }
+  }
+  const recentLeftClick =
+    Boolean(openState.selectedAt) && Date.now() - Number(openState.selectedAt || 0) < 2500;
+  if (detectedIsHome && !recentLeftClick) {
+    vscode.window.showInformationMessage("Open a conversation in Side Chat first to jump between turns.");
+    return null;
   }
   if (openState.openSessionKey && openState.openSessionKey.startsWith(`${activeHarness}:`)) {
     const sid = openState.openSessionKey.slice(activeHarness.length + 1);
@@ -629,14 +647,7 @@ async function showTurnDirectoryPalette({
     targetSession = (data.sessions || []).find((s) => s.harness === h && s.id === sid) || null;
   }
   if (!targetSession) {
-    targetSession =
-      (data.sessions || []).find((s) => s.harness === activeHarness && s.activityState === "running") ||
-      (data.sessions || []).find((s) => s.harness === activeHarness) ||
-      (data.sessions || [])[0] ||
-      null;
-  }
-  if (!targetSession) {
-    vscode.window.showInformationMessage("No active Side Chat conversation found yet.");
+    vscode.window.showInformationMessage("Open a conversation in Side Chat first to jump between turns.");
     return null;
   }
 
@@ -670,6 +681,7 @@ async function showTurnDirectoryPalette({
 
   return new Promise((resolve) => {
     let done = false;
+    // 单次收口关闭 QuickPick 并兑现选中结果，防止重复触发
     const finish = (val) => {
       if (done) return;
       done = true;
@@ -681,6 +693,8 @@ async function showTurnDirectoryPalette({
       const t = qp.selectedItems[0]?.turn;
       if (!t) return;
       finish(t);
+      // 等待 QuickPick 异步还原旧编辑器焦点的微任务排空，避免抢走随后 Codex Side Chat 的按键焦点
+      await new Promise((r) => setTimeout(r, 60));
       const currentActiveHarness =
         (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
         (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||

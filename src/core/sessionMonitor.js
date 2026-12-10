@@ -46,16 +46,16 @@ function _readSnippetUtf8(filePath, maxChars = 260) {
   return compact.length > maxChars ? `${compact.slice(0, maxChars - 1)}…` : compact;
 }
 
-// 跨平台安全判断两路径是否相同或互为父子目录（兼容 Windows 反斜杠与大小写）
-// Cross-platform path containment check supporting both POSIX `/` and Windows `\`
+// 跨平台安全判断两路径是否相同或互为父子目录（兼容 macOS/Windows 默认大小写不敏感与反斜杠）
+// Cross-platform path containment check supporting macOS/Windows case-insensitivity and separators
 function _isSameOrSubpath(targetPath, basePath) {
   if (!targetPath || !basePath) return false;
-  const isWin = process.platform === "win32";
+  const isCI = process.platform === "darwin" || process.platform === "win32";
   const a = normalizePath(targetPath).replace(/\\/g, "/");
   const b = normalizePath(basePath).replace(/\\/g, "/");
   if (!a || !b) return false;
-  const lhs = isWin ? a.toLowerCase() : a;
-  const rhs = isWin ? b.toLowerCase() : b;
+  const lhs = isCI ? a.toLowerCase() : a;
+  const rhs = isCI ? b.toLowerCase() : b;
   return lhs === rhs || lhs.startsWith(`${rhs}/`);
 }
 
@@ -188,6 +188,7 @@ function resolveFocusedSession({
 } = {}) {
   if (!Array.isArray(sessions) || sessions.length === 0) return null;
 
+  // 按 `harness:sessionId` 复合键在当前加载的会话列表中查找对应会话
   const findByKey = (key) => {
     if (!key || !key.includes(":")) return null;
     const idx = key.indexOf(":");
@@ -681,6 +682,7 @@ function buildLiveSessionOrchestration({
   const readMap = new Map();
   const editMap = new Map();
 
+  // 向会话实时时间轴推入一条去重合并后的读写文件或终端执行步骤
   const pushToolStep = (stepKind, label, filePath, ts, detail = "") => {
     const cleanLbl = String(label || "").trim();
     if (!cleanLbl) return;
@@ -702,16 +704,20 @@ function buildLiveSessionOrchestration({
   const tail = logPath && fs.existsSync(logPath) ? readFileTailUtf8(logPath, 128 * 1024) : "";
   if (tail) {
     _scanSessionJsonlLines(session.harness, tail.split(/\r?\n/), session.projectPath, {
+      // 记录用户在当前会话中发出的一条真实提问事件
       onUser(prompt, ts) {
         timeline.push({ id: `u-${timeline.length}`, kind: "user_prompt", text: prompt, ts: ts || session.updatedAt });
       },
+      // 更新当前执行焦点目标并推入时间轴焦点卡片
       onFocus(text, ts) {
         focusGoal = text.slice(0, 140);
         timeline.push({ id: `f-${timeline.length}`, kind: "focus_note", text, ts: ts || session.updatedAt });
       },
+      // 同步模型最新输出的任务步骤清单状态
       onChecklist(items) {
         checklist = items;
       },
+      // 记录读写文件或终端命令步骤，并维护已编辑/已读取文件集合
       onStep(stepKind, label, filePath, ts, detail) {
         if (filePath) {
           if (stepKind === "edit") editMap.set(filePath, label);
@@ -719,6 +725,7 @@ function buildLiveSessionOrchestration({
         }
         pushToolStep(stepKind, label, filePath, ts || session.updatedAt, detail);
       },
+      // 记录主会话派发子代理的启动节点
       onSubagentCall(role, ts) {
         timeline.push({
           id: `sa-${timeline.length}`,
@@ -728,6 +735,7 @@ function buildLiveSessionOrchestration({
           ts: ts || session.updatedAt,
         });
       },
+      // 记录模型的阶段性或最终回复摘要节点
       onReply(reply, ts) {
         timeline.push({ id: `r-${timeline.length}`, kind: "agent_reply", text: reply, ts: ts || session.updatedAt });
       },
@@ -883,6 +891,7 @@ function discoverMemoryNodes(workspacePath, visibleSessions = [], baseHome = HOM
   const memories = [];
   const seenPaths = new Set();
 
+  // 校验磁盘文件存在且未重复后，将其加入项目共享记忆节点清单
   const addMem = ({ id, title, sub, filePath, scope, targetHarnesses }) => {
     const norm = filePath ? normalizePath(filePath) : "";
     if (!norm || seenPaths.has(norm) || !fs.existsSync(norm)) return;
@@ -1251,6 +1260,7 @@ function buildCrossHarnessBoard({
     candidateMons.push({ session: s, mon });
   }
 
+  // 综合运行态、项目归属、近期活跃度与步骤丰富度为候选主舞台会话打分
   const scoreCandidate = ({ session: s, mon }) => {
     let score = 0;
     const ageHours = Math.max(0, (Date.now() - (s.updatedAt || 0)) / 3600000);
@@ -1310,6 +1320,7 @@ function buildCrossHarnessBoard({
   // 聚合各 Agent 组与右侧 Side Chat 读写的真实文件，识别跨会话共享交接文档（Shared Handoffs）
   // Aggregate touched files across parallel Agent Groups & Side Chat to surface shared handoffs & active diffs
   const artMap = new Map();
+  // 记录每个活跃 Agent 正在触碰的热点文件，用于识别多模型并行读写交集
   const registerArtifact = (f, ownerId, harness) => {
     if (!f?.path) return;
     const np = normalizePath(f.path);
@@ -1435,7 +1446,9 @@ function buildVisualDashboardSnapshot({
   baseHome = HOME,
 } = {}) {
   const isCI = process.platform === "darwin" || process.platform === "win32";
+  // 生成适配当前系统大小写敏感规则的无尾斜杠比对路径
   const toCmp = (p) => (isCI ? normalizePath(p).toLowerCase() : normalizePath(p)).replace(/[\\/]+$/, "");
+  // 判断目标路径是否等于或位于指定项目根目录之下
   const isInside = (childPath, rootPath) => {
     const c = toCmp(childPath);
     const r = toCmp(rootPath);
@@ -1448,6 +1461,7 @@ function buildVisualDashboardSnapshot({
   );
   const allSessions = Array.isArray(gitData?.sessions) ? gitData.sessions : [];
 
+  // 根据聚焦路径或虚拟项目 ID 匹配最深层吻合的顶层 Project 对象
   const matchBestProject = (seedPath) => {
     if (!seedPath) return null;
     if (String(seedPath).startsWith("id:")) {
@@ -1491,6 +1505,7 @@ function buildVisualDashboardSnapshot({
         .map((p) => normalizePath(p.path))
         .filter((pNorm) => pNorm && toCmp(pNorm) !== toCmp(activeProjPath) && isInside(pNorm, activeProjPath))
     : [];
+  // 判断文件路径是否属于已被单独拆出为独立子项目的嵌套目录
   const isInsideChildProject = (targetPath) =>
     childProjectRoots.some((childRoot) => isInside(targetPath, childRoot));
 
@@ -1581,6 +1596,7 @@ function buildVisualDashboardSnapshot({
   const scopedParallelFlow = _buildParallelFlowFromActors(focusedProjectCards, nowMs);
 
   const candidateMap = new Map();
+  // 按最近编辑权重累加收集当前项目值得在看板 `Continue` 区一键速回的核心文档与代码
   const addResumeCandidate = (absPath, weight = 0, touchMode = "") => {
     const np = normalizePath(absPath);
     if (!np || !activeProjPath || !isInside(np, activeProjPath) || isInsideChildProject(np)) return;
@@ -1645,6 +1661,7 @@ function buildVisualDashboardSnapshot({
 
   // Shallow 2-level landmark scan for flagship `.html` atlases, `README.md` guides, and entrypoints (skipped on broad user dirs like `~/Documents`)
   if (activeProjPath && fs.existsSync(activeProjPath) && !isBroadUserDirectory(activeProjPath)) {
+    // 在当前聚焦项目内做轻量浅层扫描，补充 README、网页原型与核心入口文件候选
     const scanDirShallow = (dir, depth) => {
       let entries = [];
       try {
@@ -1758,6 +1775,7 @@ function buildVisualDashboardSnapshot({
   const sessByH = board?.countsByHarness || { antigravity: 0, codex: 0, claude: 0 };
   const sessSum = (sessByH.antigravity || 0) + (sessByH.codex || 0) + (sessByH.claude || 0);
 
+  // 将三家模型的 Token 用量换算为总和严格等于 100% 的整数百分比三元组
   const normalizePctTriplet = (src, total) => {
     if (!total || total <= 0) return { antigravity: 0, codex: 0, claude: 0 };
     const out = {

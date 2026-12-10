@@ -124,6 +124,7 @@ class HtmlBrowserEditorProvider {
       }
     });
 
+    // 在自定义 HTML 预览标签页关闭时移除活动面板记录并释放消息订阅
     const cleanupPanel = () => {
       this._activePanels.delete(record);
       try {
@@ -290,6 +291,7 @@ class HtmlBrowserEditorProvider {
     const vscode = acquireVsCodeApi();
     const baseUrl = ${jsBaseUrl};
     const frame = document.getElementById("preview-frame");
+    // 向内嵌预览 iframe 发送前进/后退导航指令
     const sendFrameCmd = (cmd) => {
       if (frame && frame.contentWindow) {
         frame.contentWindow.postMessage({ __hubBrowserCmd: cmd }, "*");

@@ -621,6 +621,7 @@ class CodexProvider extends BaseProvider {
   // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
   async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
+    // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
 
     // 直接切换到右侧 Secondary Side Bar 的 Codex 视图，兼顾旧版 VS Code 侧栏容器
@@ -695,6 +696,7 @@ class CodexProvider extends BaseProvider {
     const listeners = [];
     let closed = false;
 
+    // 从活跃子进程集合移除 `codex app-server` 并清理未决 RPC 请求
     const cleanupChild = () => {
       this._activeChildren.delete(child);
       if (closed) return;
@@ -711,9 +713,11 @@ class CodexProvider extends BaseProvider {
       } catch {}
     };
 
+    // 优雅关闭 `codex app-server` 标准输入并等待退出，超时则强制终止避免僵尸进程
     const closeGracefully = () =>
       new Promise((resolve) => {
         if (closed) return resolve();
+        // 清理强制终止倒计时并标记 `codex app-server` 关闭流程完成
         const done = () => {
           clearTimeout(killTimer);
           cleanupChild();
@@ -728,6 +732,7 @@ class CodexProvider extends BaseProvider {
         }
       });
 
+    // 向 `codex app-server` 发送带超时保护的 JSON-RPC 请求并等待对应 ID 响应
     const sendRpc = (method, params, timeoutMs = 20000) =>
       new Promise((resolve, reject) => {
         if (closed) return reject(new Error("codex app-server closed"));
@@ -755,9 +760,11 @@ class CodexProvider extends BaseProvider {
         }
       });
 
+    // 监听 `codex app-server` 事件流直到目标线程本轮回复生成完毕（`turn/completed`）
     const waitTurnDone = (targetThreadId, timeoutMs = 180000) =>
       new Promise((resolve) => {
         let done = false;
+        // 单次收口解绑消息监听器、清理超时定时器并返回本轮生成结果
         const settle = (res) => {
           if (done) return;
           done = true;
@@ -768,7 +775,9 @@ class CodexProvider extends BaseProvider {
           resolve(res);
         };
         const timer = setTimeout(() => settle({ ok: false, timedOut: true }), timeoutMs);
+        // 当 `codex app-server` 提前断开时立即按关闭状态收口等待 Promise
         const onClose = () => settle({ ok: false, closed: true });
+        // 流式累加增量回答文本并在收到 `turn/completed` 或错误事件时完成收口
         const onMsg = (msg) => {
           if (msg.method === "turn/completed") {
             const tid = msg.params?.threadId;
@@ -1100,6 +1109,7 @@ class CodexProvider extends BaseProvider {
 
     if (fs.existsSync(this._stateDb)) {
       const dbRes = mutateSqlite(this._stateDb, (db) => {
+        // 安全执行单条 SQLite 写语句，忽略可选表不存在等非致命异常
         const tryRun = (sql, ...args) => {
           try {
             db.prepare(sql).run(...args);
@@ -1462,6 +1472,7 @@ class CodexProvider extends BaseProvider {
     const preFamily = this._collectThreadFamily(sessionId, hintFilePath);
     await this._navigateSideChatAway(vscodeApi);
 
+    // 同步清理或更新附属 SQLite 索引并使内存缓存失效，返回操作成功结果
     const finalizeOk = (via) => {
       if (companionMode) {
         this._syncCompanionStores(preFamily.ids, { mode: companionMode });
@@ -1734,27 +1745,35 @@ class CodexProvider extends BaseProvider {
         const isExtAuth =
           method === "getAuthStatus" && body.includes('request_id=String("extension-request:');
         const prevBurst = bursts[bursts.length - 1];
-        if (!prevBurst || tMs - prevBurst.endMs > 160) {
+        if (!prevBurst || tMs - prevBurst.endMs > 450) {
           bursts.push({
             startMs: tMs,
             endMs: tMs,
             methods: [method],
             extAuthCount: isExtAuth ? 1 : 0,
-            configReqCount: method === "configRequirements/read" ? 1 : 0,
           });
         } else {
           prevBurst.endMs = tMs;
           prevBurst.methods.push(method);
           if (isExtAuth) prevBurst.extAuthCount++;
-          if (method === "configRequirements/read") prevBurst.configReqCount++;
         }
       }
 
+      const NON_ACTIVE_THREAD_RPCS = new Set([
+        "thread/list",
+        "thread/search",
+        "thread/loaded/list",
+        "thread/delete",
+        "thread/archive",
+        "thread/unarchive",
+      ]);
       let returnedHome = false;
       let homeAt = 0;
       for (const b of bursts) {
         const hasThreadRpc = b.methods.some(
-          (m) => m.startsWith("thread/") || m.startsWith("turn/")
+          (m) =>
+            m.startsWith("turn/") ||
+            (m.startsWith("thread/") && !NON_ACTIVE_THREAD_RPCS.has(m))
         );
         if (hasThreadRpc) {
           returnedHome = false;
@@ -1925,8 +1944,12 @@ class CodexProvider extends BaseProvider {
       ) {
         continue;
       }
-      const tsMatch = line.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)/);
-      const lineTs = tsMatch ? Date.parse(`${tsMatch[1]}T${tsMatch[2]}`) || lastEventAt : lastEventAt;
+      const tsMatch = line.match(
+        /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?/
+      );
+      const lineTs = tsMatch
+        ? Date.parse(`${tsMatch[1]}T${tsMatch[2]}${tsMatch[3] || ""}`) || lastEventAt
+        : lastEventAt;
 
       if (line.includes("Spawning codex app-server")) {
         if (lineTs > 0) appServerSpawnMs = lineTs;
@@ -2034,6 +2057,7 @@ class CodexProvider extends BaseProvider {
       } catch {}
     }
 
+    // 沿 `thread_spawn_edges` 子代理派生链向上回溯顶层父对话 ID（最多 6 层防环）
     const resolveTopThread = (rawId) => {
       let cur = String(rawId || "").trim();
       let guard = 0;
@@ -2058,7 +2082,7 @@ class CodexProvider extends BaseProvider {
         };
       }
       const topId = resolveTopThread(liveLogState.sessionId);
-      if (!topId || (allowSet && !allowSet.has(topId))) {
+      if (!topId || (allowSet && !allowSet.has(topId) && !this.hasSessionOnDisk(topId))) {
         return {
           sessionId: "",
           focusedAt: liveLogState.focusedAt || 0,
@@ -2074,6 +2098,7 @@ class CodexProvider extends BaseProvider {
 
     let bestId = "";
     let bestAt = 0;
+    // 回溯子代理顶层父会话并择优记录最近活跃的有效 Codex 线程 ID 与时间戳
     const consider = (rawId, ts) => {
       const id = resolveTopThread(rawId);
       let numTs = Number(ts) || 0;

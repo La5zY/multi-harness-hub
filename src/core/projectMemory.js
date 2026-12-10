@@ -12,7 +12,6 @@
  */
 "use strict";
 
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
@@ -26,7 +25,7 @@ const {
 } = require("./types");
 const { readFileHeadTailUtf8 } = require("./cache");
 const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
-const { collectGitDiff, findGitRoot } = require("./git");
+const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./git");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
@@ -965,9 +964,14 @@ function assignSessionToProject({
   _writeProjectTopology(topo, baseHome);
 
   if (normPath) {
-    const defaultFolderName = projectNameFromPath(normPath);
-    const explicitAlias = cleanName && cleanName !== defaultFolderName ? cleanName : "";
-    registerCustomProject({ projectPath: normPath, name: explicitAlias, baseHome });
+    const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
+    const isLinkedWorktree =
+      Boolean(mainRoot && mainRoot !== normPath && findGitRoot(normPath) === normPath);
+    if (!isLinkedWorktree) {
+      const defaultFolderName = projectNameFromPath(normPath);
+      const explicitAlias = cleanName && cleanName !== defaultFolderName ? cleanName : "";
+      registerCustomProject({ projectPath: normPath, name: explicitAlias, baseHome });
+    }
   }
   return {
     ok: true,

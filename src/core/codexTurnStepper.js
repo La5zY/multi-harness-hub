@@ -349,6 +349,7 @@ function runCodexTurnStepSequence(
     let errBuf = "";
     let child = null;
 
+    // 单次收口清理超时计时器并返回按键步进子进程的执行结果
     const finish = (res) => {
       if (settled) return;
       settled = true;
@@ -369,6 +370,7 @@ function runCodexTurnStepSequence(
       return;
     }
 
+    // 在用户连点新节点或切换会话时立即终止当前正在执行的按键步进子进程
     const killNow = () => {
       try {
         child.kill("SIGTERM");
@@ -418,8 +420,6 @@ function runCodexTurnStepSequence(
 
 module.exports = {
   CODEX_CURSOR_TTL_MS,
-  CODEX_MAX_STEPS,
-  CODEX_STEP_DELAY_MS,
   planCodexTurnKeySteps,
   resolveHostIdeAppPid,
   checkMacAccessibilityTrustedSync,

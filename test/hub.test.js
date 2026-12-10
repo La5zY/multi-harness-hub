@@ -6023,6 +6023,355 @@ test("Codex Native Turn-Jump State Machine (rn viewport parity), Cross-Platform 
   assert.deepEqual(cancelledRun, { ok: false, reason: "cancelled" });
 });
 
+test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Screen HUD/⌥⌘T Guard, Generics Preservation, Standalone Safety & Clean Uninstall", async () => {
+  const Module = require("node:module");
+  const { DatabaseSync } = require("node:sqlite");
+  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
+  const {
+    registerBuiltinHubMcpServer,
+    unregisterBuiltinHubMcpServer,
+    ensureMcpToolGuidanceInHarnesses,
+    parseCodexMcpToml,
+    resolveConfigPaths,
+  } = require("../src/core/mcpSync");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-final-review-"));
+  const origLoad = Module._load;
+  try {
+    // 1. `extractSessionTurnOutline` preserves code generics (`Promise<Result>`, `Vec<Item>`) while stripping system XML wrappers
+    const genericJsonl = path.join(tmp, "generics-turn.jsonl");
+    fs.writeFileSync(
+      genericJsonl,
+      JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "user_message",
+          message: "<system-reminder>internal</system-reminder>Fix Promise<Result> and Map<string, Vec<Item>> handling",
+        },
+      }) + "\n"
+    );
+    const genericOutline = extractSessionTurnOutline({
+      id: "gen-1",
+      harness: "codex",
+      filePath: genericJsonl,
+    });
+    assert.equal(genericOutline.turns.length, 1);
+    assert.equal(
+      genericOutline.turns[0].prompt,
+      "Fix Promise<Result> and Map<string, Vec<Item>> handling"
+    );
+    // 2. Codex `logs_2.sqlite`: 235ms window-refocus burst with `thread/attachment/list` stays in-thread, while Back-to-Home with `thread/list` flips `isHomeScreen=true`
+    const cdx = new CodexProvider();
+    cdx._rootDir = path.join(tmp, "codex");
+    fs.mkdirSync(cdx._rootDir, { recursive: true });
+    const fakeCodeDir = path.join(tmp, "CodeApp");
+    const fakeGlobalDb = path.join(fakeCodeDir, "User", "globalStorage", "state.vscdb");
+    const guiExthostDir = path.join(fakeCodeDir, "logs", "20261210T102028", "window1", "exthost");
+    fs.mkdirSync(path.dirname(fakeGlobalDb), { recursive: true });
+    fs.writeFileSync(fakeGlobalDb, "");
+    fs.mkdirSync(path.join(guiExthostDir, "openai.chatgpt"), { recursive: true });
+    fs.writeFileSync(
+      path.join(guiExthostDir, "exthost.log"),
+      "2026-12-10 10:20:29.000 [info] Extension host with pid 77889 started\n"
+    );
+    const codexLog = path.join(guiExthostDir, "openai.chatgpt", "Codex.log");
+    fs.writeFileSync(
+      codexLog,
+      [
+        "2026-12-10 10:20:31.287 [info] Activating Codex extension",
+        "2026-12-10 10:20:31.287 [info] [CodexMcpConnection] Spawning codex app-server",
+        "2026-12-10 10:20:51.193 [info] [extension-app-server-manager] thread_stream_view_activity_changed active=true conversationId=01a25b4e-7f06-7b81-8a49-365acd2a5b42",
+      ].join("\n") + "\n"
+    );
+
+    const spawnSec = Math.floor(Date.parse("2026-12-10T10:20:31.287") / 1000);
+    const openMs = Date.parse("2026-12-10T10:20:51.193");
+    const logsDbPath = path.join(cdx._rootDir, "logs_2.sqlite");
+    const ldb = new DatabaseSync(logsDbPath);
+    ldb.exec(
+      "CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ts_nanos INTEGER, process_uuid TEXT, feedback_log_body TEXT);"
+    );
+    const ins = ldb.prepare(
+      "INSERT INTO logs (ts, ts_nanos, process_uuid, feedback_log_body) VALUES (?, ?, ?, ?)"
+    );
+    ins.run(
+      spawnSec + 1,
+      0,
+      "proc-live-1",
+      'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:1")'
+    );
+    // Window refocus 4s later: 235ms gap between getAuthStatus #11 and thread/attachment/list + getAuthStatus #12
+    const refocusSec = Math.floor((openMs + 4000) / 1000);
+    ins.run(
+      refocusSec,
+      202000000,
+      "proc-live-1",
+      'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:11")'
+    );
+    ins.run(
+      refocusSec,
+      438000000,
+      "proc-live-1",
+      'app-server request: thread/attachment/list connection_id=ConnectionId(0) request_id=String("app-server-manager:att-1")'
+    );
+    ins.run(
+      refocusSec,
+      443000000,
+      "proc-live-1",
+      'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:12")'
+    );
+
+    const afterRefocus = cdx.detectFocusedSession({
+      globalStorageDbPath: fakeGlobalDb,
+      extHostPid: 77889,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(
+      afterRefocus.isHomeScreen,
+      false,
+      "235ms window-refocus burst containing thread/attachment/list must NOT false-positive as Home screen"
+    );
+    assert.equal(afterRefocus.sessionId, "01a25b4e-7f06-7b81-8a49-365acd2a5b42");
+
+    // User clicks Back to Home 10s later, where Home also refreshes `thread/list` alongside `getAuthStatus` x2
+    const homeSec = refocusSec + 10;
+    ins.run(
+      homeSec,
+      100000000,
+      "proc-live-1",
+      'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:13")'
+    );
+    ins.run(
+      homeSec,
+      115000000,
+      "proc-live-1",
+      'app-server request: thread/list connection_id=ConnectionId(0) request_id=String("app-server-manager:list-1")'
+    );
+    ins.run(
+      homeSec,
+      120000000,
+      "proc-live-1",
+      'app-server request: getAuthStatus connection_id=ConnectionId(0) request_id=String("extension-request:14")'
+    );
+    ldb.close();
+
+    const afterBackWithList = cdx.detectFocusedSession({
+      globalStorageDbPath: fakeGlobalDb,
+      extHostPid: 77889,
+      validSessionIds: ["01a25b4e-7f06-7b81-8a49-365acd2a5b42"],
+    });
+    assert.equal(
+      afterBackWithList.isHomeScreen,
+      true,
+      "Home-screen `thread/list` refetch must not block Back-to-Home detection"
+    );
+    assert.equal(afterBackWithList.sessionId, "");
+
+    // 3. `findOrphanedRecords` never flags standalone `CONVERSATIONS` (`belongsToRealProject: false`) for deletion
+    const deletedTmpCwd = path.join(tmp, "gone-launch-cwd");
+    const orphanRes = findOrphanedRecords(
+      {
+        projects: [],
+        sessions: [
+          {
+            id: "standalone-1",
+            harness: "codex",
+            title: "Standalone Chat",
+            projectPath: deletedTmpCwd,
+            belongsToRealProject: false,
+          },
+        ],
+      },
+      { baseHome: tmp }
+    );
+    assert.equal(orphanRes.orphanedSessions.length, 0);
+
+    // 4. `ClaudeProvider.deleteSession` passes workspace `storageDbPath` when checking if deleted session is currently open
+    const cld = new ClaudeProvider();
+    const cldProjDir = path.join(tmp, "claude-projects", "-Users-test");
+    fs.mkdirSync(cldProjDir, { recursive: true });
+    const cldFile = path.join(cldProjDir, "sess-open-ws.jsonl");
+    fs.writeFileSync(cldFile, '{"type":"user","message":{"content":"hi"}}\n');
+    cld._projectsRoot = path.join(tmp, "claude-projects");
+    cld._annotationsPath = path.join(tmp, "claude-annotations.json");
+    cld._vscodeWorkspaceStateDbPath = path.join(tmp, "ws-claude.vscdb");
+    let observedStorageDb = "";
+    const executedCmds = [];
+    cld.detectFocusedSession = (opts = {}) => {
+      observedStorageDb = opts.storageDbPath || "";
+      return { sessionId: "sess-open-ws", focusedAt: Date.now(), isHomeScreen: false };
+    };
+    const fakeVscodeForClaude = {
+      extensions: { getExtension: () => ({ isActive: true }) },
+      commands: {
+        executeCommand: async (cmd) => {
+          executedCmds.push(cmd);
+        },
+      },
+      Uri: { file: (fp) => ({ fsPath: fp }) },
+      workspace: {
+        fs: {
+          delete: async (u) => fs.rmSync(u.fsPath, { recursive: true, force: true }),
+        },
+      },
+    };
+    const delRes = await cld.deleteSession(fakeVscodeForClaude, {
+      sessionId: "sess-open-ws",
+      filePath: cldFile,
+    });
+    assert.equal(delRes.ok, true);
+    assert.equal(observedStorageDb, cld._vscodeWorkspaceStateDbPath);
+    assert.ok(executedCmds.includes("claude-vscode.newConversation"));
+
+    // 5. `SideChatTelemetryHud` & `showTurnDirectoryPalette` hide/guard when on Start screen (`openSessionKey === ""` / `isHomeScreen === true`)
+    const infoMessages = [];
+    const makeStatusItem = () => ({
+      text: "",
+      tooltip: null,
+      visible: false,
+      show() {
+        this.visible = true;
+      },
+      hide() {
+        this.visible = false;
+      },
+      dispose() {},
+    });
+    const statusItems = [];
+    Module._load = function (req, parent, isMain) {
+      if (req === "vscode") {
+        return {
+          StatusBarAlignment: { Right: 2 },
+          MarkdownString: class {
+            constructor() {
+              this.value = "";
+              this.isTrusted = false;
+            }
+            appendMarkdown(s) {
+              this.value += s;
+            }
+          },
+          window: {
+            createStatusBarItem: () => {
+              const it = makeStatusItem();
+              statusItems.push(it);
+              return it;
+            },
+            showInformationMessage: (msg) => {
+              infoMessages.push(msg);
+            },
+          },
+          workspace: {
+            getConfiguration: () => ({ get: (_k, d) => d }),
+          },
+        };
+      }
+      return origLoad.apply(this, [req, parent, isMain]);
+    };
+    delete require.cache[require.resolve("../src/services/hudAndSearch")];
+    const { SideChatTelemetryHud, showTurnDirectoryPalette } = require("../src/services/hudAndSearch");
+
+    const sampleJsonl = path.join(tmp, "hud-turn-test.jsonl");
+    fs.writeFileSync(
+      sampleJsonl,
+      JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Hello turn 1" } }) + "\n"
+    );
+    const hud = new SideChatTelemetryHud({
+      registry: { computeFingerprint: () => "fp", loadAll: () => ({ sessions: [] }), getCatalog: () => [] },
+    });
+    clearInterval(hud._pollTimer);
+    const sampleSess = {
+      id: "s-hist",
+      harness: "codex",
+      title: "Historical Session",
+      filePath: sampleJsonl,
+      model: "gpt-5.4",
+      tokensUsed: 1200,
+      updatedAt: Date.now(),
+    };
+    hud.update({
+      sessions: [sampleSess],
+      catalog: [{ id: "codex", name: "Codex", flagshipModel: "gpt-5.4" }],
+      activeHarness: "codex",
+      openSessionKey: "",
+    });
+    assert.equal(
+      hud._turnItem.visible,
+      false,
+      "Turn-count status bar item must stay hidden on Start screen when openSessionKey is empty"
+    );
+    hud.update({
+      sessions: [sampleSess],
+      catalog: [{ id: "codex", name: "Codex", flagshipModel: "gpt-5.4" }],
+      activeHarness: "codex",
+      openSessionKey: "codex:s-hist",
+    });
+    assert.equal(hud._turnItem.visible, true);
+    hud.dispose();
+
+    const paletteOnHome = await showTurnDirectoryPalette({
+      registry: {
+        loadAll: () => ({ sessions: [sampleSess] }),
+        resolveDefaultHarness: () => "codex",
+        detectFocusedSession: () => ({ sessionId: "", focusedAt: Date.now(), isHomeScreen: true }),
+      },
+      bridge: {},
+      viewProvider: {
+        getOpenSessionState: () => ({ openSessionKey: "", selectedAt: 0 }),
+        getActiveHarnessState: () => ({ harness: "codex", lastSwitchAt: 0 }),
+      },
+    });
+    assert.equal(paletteOnHome, null);
+    assert.ok(infoMessages.some((m) => m.includes("Open a conversation in Side Chat first")));
+
+    // 6. `unregisterBuiltinHubMcpServer` cleanly removes `harness-hub` MCP & guidance block while preserving user MCP servers & rules
+    const mcpHome = path.join(tmp, "mcp-home");
+    const cfgPaths = resolveConfigPaths(mcpHome);
+    fs.mkdirSync(path.dirname(cfgPaths.antigravityMcp), { recursive: true });
+    fs.mkdirSync(path.dirname(cfgPaths.codexToml), { recursive: true });
+    fs.mkdirSync(path.dirname(cfgPaths.claudeRules), { recursive: true });
+    fs.writeFileSync(
+      cfgPaths.antigravityMcp,
+      JSON.stringify({ mcpServers: { context7: { command: "npx", args: ["-y", "ctx7"] } } }, null, 2)
+    );
+    fs.writeFileSync(
+      cfgPaths.codexToml,
+      'model = "gpt-5.4"\n\n[mcp_servers.context7]\ncommand = "npx"\nargs = ["-y", "ctx7"]\nenabled = true\n'
+    );
+    fs.writeFileSync(
+      cfgPaths.claudeJson,
+      JSON.stringify({ mcpServers: { context7: { type: "stdio", command: "npx", args: ["-y", "ctx7"] } } }, null, 2)
+    );
+    fs.writeFileSync(cfgPaths.codexRules, "# My Custom Rule\n- Keep code clean.\n");
+
+    const serverScriptPath = path.resolve(__dirname, "..", "src", "mcp", "hubMcpServer.js");
+    registerBuiltinHubMcpServer({ serverScriptPath, baseHome: mcpHome });
+    ensureMcpToolGuidanceInHarnesses(mcpHome);
+    assert.ok(parseCodexMcpToml(fs.readFileSync(cfgPaths.codexToml, "utf8")).has("harness-hub"));
+    assert.ok(fs.readFileSync(cfgPaths.codexRules, "utf8").includes("HUB:MCP-TOOL-GUIDANCE:START"));
+
+    const unreg = unregisterBuiltinHubMcpServer({ baseHome: mcpHome });
+    assert.deepEqual(unreg.removed.sort(), ["antigravity", "claude", "codex"]);
+    assert.equal(
+      JSON.parse(fs.readFileSync(cfgPaths.antigravityMcp, "utf8")).mcpServers["harness-hub"],
+      undefined
+    );
+    assert.ok(JSON.parse(fs.readFileSync(cfgPaths.antigravityMcp, "utf8")).mcpServers.context7);
+    assert.equal(parseCodexMcpToml(fs.readFileSync(cfgPaths.codexToml, "utf8")).has("harness-hub"), false);
+    assert.equal(parseCodexMcpToml(fs.readFileSync(cfgPaths.codexToml, "utf8")).has("context7"), true);
+    assert.equal(
+      JSON.parse(fs.readFileSync(cfgPaths.claudeJson, "utf8")).mcpServers["harness-hub"],
+      undefined
+    );
+    const cleanedRules = fs.readFileSync(cfgPaths.codexRules, "utf8");
+    assert.equal(cleanedRules.includes("HUB:MCP-TOOL-GUIDANCE"), false);
+    assert.ok(cleanedRules.includes("# My Custom Rule"));
+  } finally {
+    Module._load = origLoad;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

@@ -71,11 +71,16 @@ const { ProviderRegistry } = require("../providers/registry");
 const BASE_HOME = process.env.MHH_HOME || HOME;
 const registry = new ProviderRegistry(null, { baseHome: BASE_HOME });
 
-// 解析 MCP 调用传入的目标工程规范根目录与显示项目名（未传时默认取当前工作目录）
+// 解析 MCP 调用传入的目标工程规范根目录与显示项目名（支持无本地路径的纯命名虚拟项目，未传时默认取当前工作目录）
 function _resolveProject(args = {}) {
-  const raw = args.projectPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
+  const explicitPath = typeof args.projectPath === "string" ? args.projectPath.trim() : "";
+  const explicitName = typeof args.projectName === "string" ? args.projectName.trim() : "";
+  if (!explicitPath && explicitName) {
+    return { projectPath: "", projectName: explicitName };
+  }
+  const raw = explicitPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
   const root = resolveCanonicalProjectRoot(raw, BASE_HOME) || normalizePath(raw);
-  const name = args.projectName || projectNameFromPath(root) || "Workspace";
+  const name = explicitName || projectNameFromPath(root) || "Workspace";
   return { projectPath: root, projectName: name };
 }
 
@@ -98,10 +103,15 @@ async function _callActiveRoom(method, subPath, body = null) {
  * 完整 39 项 MCP 工具 Schema 定义（供 Antigravity、Codex、Claude Code 自动按需调用）
  * ========================================================================== */
 
+// 生成 JSON Schema 字符串类型属性定义
 const S = (description, extra = {}) => (description ? { type: "string", description, ...extra } : { type: "string", ...extra });
+// 生成 JSON Schema 数值类型属性定义
 const N = (description) => (description ? { type: "number", description } : { type: "number" });
+// 生成 JSON Schema 布尔类型属性定义
 const B = (description) => (description ? { type: "boolean", description } : { type: "boolean" });
+// 生成 JSON Schema 数组类型属性定义
 const ARR = (items = { type: "string" }) => ({ type: "array", items });
+// 组装单条标准 MCP 工具元数据与输入参数 Schema
 const _tool = (name, description, properties = {}, required = []) => ({
   name,
   description,
@@ -436,6 +446,7 @@ const MCP_TOOLS = [
  * 工具执行分发器（Tool Execution Dispatcher）
  * ========================================================================== */
 
+// 按工具名称分发并执行对应的 MCP 工具逻辑，返回结构化 JSON 结果
 async function executeMcpTool(name, rawArgs = {}) {
   const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
   const { projectPath, projectName } = _resolveProject(args);
@@ -509,7 +520,15 @@ async function executeMcpTool(name, rawArgs = {}) {
         const targetRoot = resolveCanonicalProjectRoot(args.projectPath, BASE_HOME) || normalizePath(args.projectPath);
         list = list.filter(
           (s) =>
+            s.belongsToRealProject !== false &&
             (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === targetRoot
+        );
+      } else if (args.projectName) {
+        const targetName = String(args.projectName).trim().toLowerCase();
+        list = list.filter(
+          (s) =>
+            s.belongsToRealProject !== false &&
+            String(s.projectName || "").trim().toLowerCase() === targetName
         );
       }
       if (args.harness) list = list.filter((s) => s.harness === args.harness);
@@ -521,8 +540,10 @@ async function executeMcpTool(name, rawArgs = {}) {
           id: s.id,
           harness: s.harness,
           title: s.title,
+          projectId: s.projectId || "",
           projectName: s.projectName,
           projectPath: s.projectPath,
+          belongsToRealProject: Boolean(s.belongsToRealProject),
           activityState: s.activityState,
           updatedAt: s.updatedAt,
           filesLabel: s.filesLabel,
@@ -570,10 +591,13 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     case "hub_read_project_memory": {
       const data = registry.loadAll({ maxSessionsPerHarness: 60 });
-      const projSessions = (data.sessions || []).filter(
-        (s) =>
-          (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath
-      );
+      const projSessions = (data.sessions || []).filter((s) => {
+        if (s.belongsToRealProject === false) return false;
+        if (projectPath) {
+          return (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath;
+        }
+        return String(s.projectName || "").trim().toLowerCase() === String(projectName || "").trim().toLowerCase();
+      });
       const res = syncProjectSharedMemory({
         projectPath,
         projectName,
@@ -590,10 +614,13 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     case "hub_write_project_memory": {
       const data = registry.loadAll({ maxSessionsPerHarness: 60 });
-      const projSessions = (data.sessions || []).filter(
-        (s) =>
-          (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath
-      );
+      const projSessions = (data.sessions || []).filter((s) => {
+        if (s.belongsToRealProject === false) return false;
+        if (projectPath) {
+          return (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath;
+        }
+        return String(s.projectName || "").trim().toLowerCase() === String(projectName || "").trim().toLowerCase();
+      });
       let ev = null;
       if (args.note || args.intent) {
         ev = recordProjectCoordinationEvent(
@@ -886,6 +913,7 @@ async function executeMcpTool(name, rawArgs = {}) {
  * MCP JSON-RPC 2.0 请求路由器与双模式（Newline / Content-Length）Stdio 传输层
  * ========================================================================== */
 
+// 处理单条 MCP JSON-RPC 2.0 请求消息（支持 initialize、tools/list、tools/call 与资源读取）
 async function handleMcpJsonRpcRequest(msg) {
   if (!msg || typeof msg !== "object") return null;
   const { id, method, params } = msg;
@@ -965,6 +993,7 @@ function startMcpStdioLoop() {
   let framingMode = "newline";
   let rawBuf = Buffer.alloc(0);
 
+  // 按客户端握手采用的换行分隔或 `Content-Length` 帧格式向 stdout 写回 JSON-RPC 响应
   const writeResponse = (resp) => {
     if (!resp) return;
     const json = JSON.stringify(resp);
@@ -975,10 +1004,12 @@ function startMcpStdioLoop() {
     }
   };
 
+  // 异步执行解析出的单条 JSON-RPC 请求并将返回结果写出到传输流
   const dispatchParsed = (obj) => {
     Promise.resolve(handleMcpJsonRpcRequest(obj)).then(writeResponse).catch(() => {});
   };
 
+  // 在 stdio 管道关闭或进程收到退出信号时释放注册表资源并干净退出
   const cleanup = () => {
     try {
       registry.dispose();
