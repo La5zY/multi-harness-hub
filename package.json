@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Unified VS Code AI workbench for Antigravity, Codex, and Claude Code: real-time synced Projects, Conversations & per-chat Code Files, Compact Bento Multi-Agent Flight Deck, and Global AI Briefing with 1-click Deep-Read.",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -393,6 +393,11 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically focus Agent Sessions inside VS Code's primary Explorer sidebar on startup and bind Cmd+Shift+E / Ctrl+Shift+E directly to Agent Sessions."
+        },
+        "harnessHub.autoMountStandaloneWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically mount a neutral standalone scratch workspace (~/.multi-harness-hub/Conversations) when VS Code starts with no folder open so Codex, Antigravity, and Claude Code can send standalone messages and attach files without requiring a project folder."
         },
         "harnessHub.autoFollowSystemTheme": {
           "type": "boolean",

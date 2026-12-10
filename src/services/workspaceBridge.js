@@ -84,6 +84,7 @@ function readHubConfig() {
     autoPromptReload: cfg.get("autoPromptReload", true),
     autoReaderMode: cfg.get("autoReaderMode", true),
     takeOverPrimarySidebar: cfg.get("takeOverPrimarySidebar", true),
+    autoMountStandaloneWorkspace: cfg.get("autoMountStandaloneWorkspace", true),
     sideChatTurnRail: cfg.get("sideChatTurnRail", true),
   };
 }

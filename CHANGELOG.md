@@ -2,6 +2,18 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.9] - 2026-12-10
+
+### Changed
+- **Right-to-Left Solid Gradient + Rocket-Plume Shattered-Prism 3D Pixel Highlight**:
+  - Replaced diagonal plane-wave and radial conic-fan patterns on active conversation cards and multi-agent Project headers with a **solid horizontal Right-to-Left (`270deg`) gradient** (`Deep Accent → Soft Crystal → Pure White`: Sapphire Blue for Antigravity, Jade Emerald for Codex / ChatGPT, Ultra Amethyst for Claude Code, and a live participating-only color blend for collaborative Projects).
+  - Upgraded the `2x` Retina canvas engine to **rocket-plume Right-to-Left (`←`) fluid dynamics** with **shattered-prism 3D pixel granularity**: a high-energy right-edge nozzle core expanding leftward via domain-warped 2D Murmur3 isotropic turbulent billows (zero diagonal stripe artifacts), multi-scale fractured prism chips (`sparkTile`, `smallTile`, `midTile`, rectangular `sw × sh` shards, and `crestTile` 3D raised blocks with `±1` device-pixel shatter jitter and `±2`-step facet refraction), top-left specular bevels, and bottom-right 3D extrusion at `~0.4–0.6 ms/frame`.
+
+### Fixed
+- **Permanent Fix for Codex Standalone No-Folder Chat (`"Unable to send message — Please open a folder or workspace to continue"`) Without Explorer Clutter**:
+  - Restored automatic neutral `~/.multi-harness-hub/Conversations` single-folder mounting (`ensureStandaloneWorkspaceMounted`, configurable via `harnessHub.autoMountStandaloneWorkspace`) when VS Code starts with zero open folders or launches a standalone Codex chat, satisfying OpenAI Codex's VS Code extension requirement (`canUseProjectlessThreads: false`) while automatically pruning the scratch folder whenever a real project folder is added in a multi-root workspace.
+  - Fixed `themes/glass.css` (`hub-standalone-explorer-hide-v1`) to match VS Code `ExplorerView`'s exact unlocalized `.pane-header > .icon[aria-label="Conversations" i]` DOM node in both collapsed (`>`) and expanded (`v`) states (and hide any stray split-view sash), completely eliminating the redundant `> Conversations` folder header above `Agent Sessions` while keeping all standalone chats strictly inside `CONVERSATIONS` across `AntigravityProvider`, `CodexProvider`, `ClaudeProvider`, and `ProviderRegistry`.
+
 ## [2.0.8] - 2026-12-10
 
 ### Fixed

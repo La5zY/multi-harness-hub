@@ -10,6 +10,7 @@ const { execFileSync } = require("node:child_process");
 const { HOME } = require("./types");
 
 const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
+const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v1";
 
 // 返回三家模型在用户主目录下的 MCP 配置文件、全局规则文件及 Hub 状态目录标准路径
 function resolveConfigPaths(baseHome = HOME) {
@@ -962,50 +963,93 @@ function readInstalledExtensionStamp(extensionPath, extensionsJsonPath = "") {
   return parts.join("|");
 }
 
-// 记录 `out/main.js` 首次写入当前版本 `hub-side-turn-rail-v2` 悬浮轨 CSS 的精确时间戳与宿主 PID：
-// 若 `out/main.js` 原本已包含同版本标记，则保留原时间戳，避免后续日常无变更部署重复要求重启 Electron 主进程。
-function recordVibrancyTurnRailStamp({
+// 记录指定毛玻璃 CSS 标记（如悬浮轮次轨 `hub-side-turn-rail-v2` 或独立草稿夹隐藏规则 `hub-standalone-explorer-hide-v1`）写入 `out/main.js` 的时间戳与当前进程 PID
+function recordVibrancyMarkerStamp({
+  marker = VIBRANCY_TURN_RAIL_MARKER,
   hadMarkerBefore = false,
   patchedDuringPid = 0,
   nowMs = Date.now(),
   baseHome = HOME,
 } = {}) {
   try {
+    const cleanMarker = String(marker || VIBRANCY_TURN_RAIL_MARKER).trim();
     const { hubStateDir, vibrancyCssStamp } = resolveConfigPaths(baseHome);
     fs.mkdirSync(hubStateDir, { recursive: true });
-    const prev = readVibrancyTurnRailStamp(baseHome);
+    const rawPrev = readJsonObjectSafe(vibrancyCssStamp) || {};
+    const prevMarkers =
+      rawPrev.markers && typeof rawPrev.markers === "object" && !Array.isArray(rawPrev.markers)
+        ? { ...rawPrev.markers }
+        : {};
     if (
-      hadMarkerBefore &&
-      prev &&
-      prev.marker === VIBRANCY_TURN_RAIL_MARKER &&
-      prev.patchedAtMs > 0
+      typeof rawPrev.marker === "string" &&
+      rawPrev.marker.trim() &&
+      Number(rawPrev.patchedAtMs) > 0 &&
+      !prevMarkers[rawPrev.marker.trim()]
     ) {
-      return { ok: true, stamp: prev, newlyPatched: false };
+      prevMarkers[rawPrev.marker.trim()] = {
+        marker: rawPrev.marker.trim(),
+        patchedAtMs: Number(rawPrev.patchedAtMs) || 0,
+        patchedDuringPid: Number(rawPrev.patchedDuringPid) || 0,
+      };
     }
-    const stamp = {
-      marker: VIBRANCY_TURN_RAIL_MARKER,
+    const existing = prevMarkers[cleanMarker];
+    if (hadMarkerBefore && existing && existing.patchedAtMs > 0) {
+      return { ok: true, stamp: existing, newlyPatched: false };
+    }
+    const entry = {
+      marker: cleanMarker,
       patchedAtMs: Number(nowMs) || Date.now(),
       patchedDuringPid: Number(patchedDuringPid) || 0,
     };
-    const tmpPath = `${vibrancyCssStamp}.tmp.${process.pid}.${stamp.patchedAtMs}`;
-    fs.writeFileSync(tmpPath, JSON.stringify(stamp, null, 2) + "\n", "utf8");
+    prevMarkers[cleanMarker] = entry;
+    const turnRailTop = prevMarkers[VIBRANCY_TURN_RAIL_MARKER] || entry;
+    const doc = {
+      marker: turnRailTop.marker,
+      patchedAtMs: turnRailTop.patchedAtMs,
+      patchedDuringPid: turnRailTop.patchedDuringPid,
+      markers: prevMarkers,
+    };
+    const tmpPath = `${vibrancyCssStamp}.tmp.${process.pid}.${entry.patchedAtMs}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(doc, null, 2) + "\n", "utf8");
     fs.renameSync(tmpPath, vibrancyCssStamp);
-    return { ok: true, stamp, newlyPatched: true };
+    return { ok: true, stamp: entry, newlyPatched: true };
   } catch (err) {
     return { ok: false, stamp: null, newlyPatched: false, error: err?.message || String(err) };
   }
 }
 
-// 读取磁盘上记录的毛玻璃悬浮轮次轨 CSS 补丁时间戳快照
-function readVibrancyTurnRailStamp(baseHome = HOME) {
+// 兼容封装：记录悬浮轮次轨 CSS 补丁时间戳快照
+function recordVibrancyTurnRailStamp(opts = {}) {
+  return recordVibrancyMarkerStamp({ ...opts, marker: VIBRANCY_TURN_RAIL_MARKER });
+}
+
+// 读取磁盘上记录的指定毛玻璃 CSS 标记补丁时间戳快照
+function readVibrancyMarkerStamp(marker = VIBRANCY_TURN_RAIL_MARKER, baseHome = HOME) {
+  const cleanMarker = String(marker || VIBRANCY_TURN_RAIL_MARKER).trim();
   const { vibrancyCssStamp } = resolveConfigPaths(baseHome);
   const doc = readJsonObjectSafe(vibrancyCssStamp);
-  if (!doc || typeof doc.marker !== "string") return null;
-  return {
-    marker: doc.marker.trim(),
-    patchedAtMs: Number(doc.patchedAtMs) || 0,
-    patchedDuringPid: Number(doc.patchedDuringPid) || 0,
-  };
+  if (!doc || typeof doc !== "object") return null;
+  const sub = doc.markers && typeof doc.markers === "object" ? doc.markers[cleanMarker] : null;
+  if (sub && typeof sub === "object" && Number(sub.patchedAtMs) > 0) {
+    return {
+      marker: cleanMarker,
+      patchedAtMs: Number(sub.patchedAtMs) || 0,
+      patchedDuringPid: Number(sub.patchedDuringPid) || 0,
+    };
+  }
+  if (typeof doc.marker === "string" && doc.marker.trim() === cleanMarker) {
+    return {
+      marker: cleanMarker,
+      patchedAtMs: Number(doc.patchedAtMs) || 0,
+      patchedDuringPid: Number(doc.patchedDuringPid) || 0,
+    };
+  }
+  return null;
+}
+
+// 读取磁盘上记录的毛玻璃悬浮轮次轨 CSS 补丁时间戳快照
+function readVibrancyTurnRailStamp(baseHome = HOME) {
+  return readVibrancyMarkerStamp(VIBRANCY_TURN_RAIL_MARKER, baseHome);
 }
 
 // 读取当前 VS Code Electron 主进程（`process.env.VSCODE_PID`）的真实启动时间戳（毫秒）：
@@ -1053,23 +1097,25 @@ function getProcessStartTimeMs(pid) {
   return 0;
 }
 
-// 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了最新版悬浮轮次轨 CSS 规则
-function evaluateVibrancyTurnRailLiveState({
+// 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了指定的毛玻璃 CSS 标记规则
+function evaluateVibrancyMarkerLiveState({
+  marker = VIBRANCY_TURN_RAIL_MARKER,
   mainJsText = "",
   mainJsMtimeMs = 0,
   electronPid = 0,
   electronBootMs = 0,
   stamp = null,
 } = {}) {
+  const cleanMarker = String(marker || VIBRANCY_TURN_RAIL_MARKER).trim();
   const hasOnDisk = Boolean(
     mainJsText.includes("VSCODE-VIBRANCY-START") &&
-      mainJsText.includes(VIBRANCY_TURN_RAIL_MARKER)
+      mainJsText.includes(cleanMarker)
   );
   if (!hasOnDisk) {
     return { hasOnDisk: false, liveInMemory: false, needsElectronRestart: false };
   }
 
-  if (stamp && stamp.marker === VIBRANCY_TURN_RAIL_MARKER) {
+  if (stamp && stamp.marker === cleanMarker) {
     if (
       electronPid > 0 &&
       stamp.patchedDuringPid > 0 &&
@@ -1090,8 +1136,14 @@ function evaluateVibrancyTurnRailLiveState({
   return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
 }
 
+// 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了最新版悬浮轮次轨 CSS 规则
+function evaluateVibrancyTurnRailLiveState(opts = {}) {
+  return evaluateVibrancyMarkerLiveState({ ...opts, marker: VIBRANCY_TURN_RAIL_MARKER });
+}
+
 module.exports = {
   VIBRANCY_TURN_RAIL_MARKER,
+  VIBRANCY_EXPLORER_SCRATCH_MARKER,
   resolveConfigPaths,
   isVendorInternalMcpServer,
   parseCodexMcpToml,
@@ -1107,8 +1159,11 @@ module.exports = {
   writeReloadSignal,
   readReloadSignal,
   readInstalledExtensionStamp,
+  recordVibrancyMarkerStamp,
+  readVibrancyMarkerStamp,
   recordVibrancyTurnRailStamp,
   readVibrancyTurnRailStamp,
   getProcessStartTimeMs,
+  evaluateVibrancyMarkerLiveState,
   evaluateVibrancyTurnRailLiveState,
 };

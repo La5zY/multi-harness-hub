@@ -6661,17 +6661,17 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     "webview.js toFileUri must segment-encode # and ? safely"
   );
 
-  // 2. No auto-mount of ~/.multi-harness-hub/Conversations into VS Code Explorer + auto-unmount legacy single-folder Conversations
+  // 2. Neutral ~/.multi-harness-hub/Conversations mount for 0-folder Codex compatibility + collapse-safe Explorer header hiding
   const extSrc = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
   assert.equal(
-    extSrc.includes("maybeAutoMountStandaloneWorkspace"),
+    extSrc.includes("maybeCloseLegacyStandaloneWorkspace"),
     false,
-    "extension.js must never auto-mount ~/.multi-harness-hub/Conversations as a workspace folder"
+    "extension.js must never force-close ~/.multi-harness-hub/Conversations (which triggers Codex 'Please open a folder or workspace to continue')"
   );
   assert.ok(
-    extSrc.includes("maybeCloseLegacyStandaloneWorkspace") &&
-      extSrc.includes("workbench.action.closeFolder"),
-    "extension.js must auto-close legacy single-folder ~/.multi-harness-hub/Conversations mounts"
+    extSrc.includes("ensureStandaloneWorkspaceMounted") &&
+      extSrc.includes("VIBRANCY_EXPLORER_SCRATCH_MARKER"),
+    "extension.js must mount ~/.multi-harness-hub/Conversations on 0-folder windows and track hub-standalone-explorer-hide-v1"
   );
 
   // 3. Fast-drag dropzone 360ms resize grace + Center Editor WebviewPanel pointer-events freedom
@@ -6681,6 +6681,16 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     "turnRail.js must apply a resize grace window on dragleave so fast drags across the 12px/18px sensor never collapse prematurely"
   );
   const glassCssSrc = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
+  assert.ok(
+    glassCssSrc.includes("hub-standalone-explorer-hide-v1") &&
+      glassCssSrc.includes('.pane-header > .icon[aria-label="Conversations" i]'),
+    "glass.css must hide the synthetic Explorer > Conversations header via collapse-safe unlocalized .icon[aria-label='Conversations' i]"
+  );
+  assert.equal(
+    glassCssSrc.includes('[aria-label^="Conversations " i]'),
+    false,
+    "glass.css must not rely on broken [aria-label^='Conversations '] selector (VS Code prefixes 'Explorer Section: ')"
+  );
   assert.ok(
     glassCssSrc.includes('.webview-overlay-content:has(iframe.webview[src*="purpose=webviewView" i])'),
     "glass.css must scope webview-overlay-content pointer-events override strictly to sidebar WebviewViews"
@@ -6721,6 +6731,81 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     const promScratch = await reg.promoteIndependentProject(null, { projectPath: scratchDir });
     assert.equal(promScratch.ok, false, "promoteIndependentProject must reject standalone scratch dir");
     reg.dispose();
+
+    // 5b. CodexProvider.readStorage must never expose ~/.multi-harness-hub/Conversations as a Project even if Codex SQLite / global-state recorded it
+    const { CodexProvider } = require("../src/providers/codexProvider");
+    const { DatabaseSync } = require("node:sqlite");
+    const cdxHome = path.join(tmp, ".codex");
+    fs.mkdirSync(cdxHome, { recursive: true });
+    const cdxDbPath = path.join(cdxHome, "state_5.sqlite");
+    const cdb = new DatabaseSync(cdxDbPath);
+    cdb.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT, position INTEGER, updated_at_ms INTEGER);
+      CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER);
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY, name TEXT, title TEXT, first_user_message TEXT, preview TEXT,
+        cwd TEXT, model TEXT, project_id TEXT, is_pinned INTEGER, rollout_path TEXT,
+        tokens_used INTEGER, archived INTEGER, source TEXT, recency_at_ms INTEGER, updated_at_ms INTEGER, updated_at INTEGER
+      );
+    `);
+    cdb.prepare("INSERT INTO projects VALUES (?, ?, ?, ?, ?)").run("proj-scratch", "Conversations", "{}", 0, 1700000000000);
+    cdb.prepare("INSERT INTO project_roots VALUES (?, ?, ?)").run("proj-scratch", scratchDir, 0);
+    cdb.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "thr-standalone-1", "", "CCFA vs SCI Paper Question", "CCFA vs SCI", "",
+      scratchDir, "gpt-6.2-astra", "proj-scratch", 0, "", 120, 0, "vscode", 1700000005000, 1700000005000, 1700000005
+    );
+    cdb.close();
+    fs.writeFileSync(
+      path.join(cdxHome, ".codex-global-state.json"),
+      JSON.stringify({
+        "local-projects": { "lp-scratch": { name: "Conversations", rootPaths: [scratchDir] } },
+        "thread-project-assignments": { "thr-standalone-1": { projectId: "proj-scratch" } },
+      }),
+      "utf8"
+    );
+    const cdxProv = new CodexProvider();
+    cdxProv._rootDir = cdxHome;
+    cdxProv._stateDb = cdxDbPath;
+    cdxProv._globalStatePath = path.join(cdxHome, ".codex-global-state.json");
+    const cdxSnap = cdxProv.readStorage({ limit: 20, hideAutomatedReviews: true });
+    assert.equal(
+      cdxSnap.projects.some((p) => !p.isVirtual),
+      false,
+      "CodexProvider must never materialize ~/.multi-harness-hub/Conversations as a real Project"
+    );
+    assert.equal(cdxSnap.sessions.length, 1);
+    assert.equal(cdxSnap.sessions[0].id, "thr-standalone-1");
+    assert.equal(cdxSnap.sessions[0].belongsToRealProject, false);
+
+    // 5c. Per-marker Vibrancy CSS stamp tracking preserves Turn Rail backward compatibility while tracking Explorer scratch CSS marker
+    const {
+      VIBRANCY_TURN_RAIL_MARKER,
+      VIBRANCY_EXPLORER_SCRATCH_MARKER,
+      recordVibrancyTurnRailStamp,
+      recordVibrancyMarkerStamp,
+      readVibrancyTurnRailStamp,
+      readVibrancyMarkerStamp,
+      evaluateVibrancyMarkerLiveState,
+    } = require("../src/core/mcpSync");
+    recordVibrancyTurnRailStamp({ hadMarkerBefore: false, patchedDuringPid: 100, nowMs: 10000, baseHome: tmp });
+    recordVibrancyMarkerStamp({
+      marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
+      hadMarkerBefore: false,
+      patchedDuringPid: 200,
+      nowMs: 20000,
+      baseHome: tmp,
+    });
+    assert.equal(readVibrancyTurnRailStamp(tmp)?.patchedAtMs, 10000);
+    assert.equal(readVibrancyMarkerStamp(VIBRANCY_EXPLORER_SCRATCH_MARKER, tmp)?.patchedAtMs, 20000);
+    const expLiveBeforeRestart = evaluateVibrancyMarkerLiveState({
+      marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
+      mainJsText: `/* VSCODE-VIBRANCY-START */ ${VIBRANCY_TURN_RAIL_MARKER} ${VIBRANCY_EXPLORER_SCRATCH_MARKER}`,
+      mainJsMtimeMs: 20000,
+      electronPid: 200,
+      electronBootMs: 15000,
+      stamp: readVibrancyMarkerStamp(VIBRANCY_EXPLORER_SCRATCH_MARKER, tmp),
+    });
+    assert.equal(expLiveBeforeRestart.needsElectronRestart, true);
 
     // 6. Standalone / skipProjectMemoryWrite collaboration payload must never write project SHARED_MEMORY.md
     const realProj = path.join(tmp, "RealCodeProject");
@@ -7110,12 +7195,26 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
       const palBlock = wvJs.slice(wvJs.indexOf("const PIXEL_PRISM_PALETTES = {"), wvJs.indexOf("function buildCollabPalette"));
       assert.equal(/236, 72, 153|245, 158, 11/.test(palBlock), false, "Collab fallback palette must only use the three model families");
     }
-    // v2.0.8: full-strip uniform 3-tier embossed crystal wave with zero milky wash, zero sanctuary hole, and zero external gray shadow bleed
+    // v2.0.8 & v2.0.9: solid Right-to-Left horizontal gradient + rocket-plume shattered-prism 3D micro-pixels (zero sanctuary hole, zero diagonal stripes, zero radial conic fan)
     assert.equal(wvJs.includes("const sanctuary"), false, "Pixel lattice must render uniformly across the entire row without carving an interior sanctuary hole");
-    assert.ok(wvJs.includes("smallTile") && wvJs.includes("crestTile"), "Pixel lattice must use 3-tier swelling & rising micro-pixel relief");
+    assert.ok(
+      wvJs.includes("bgStops") &&
+        wvJs.includes("PRISM_NOISE_VAL") &&
+        wvJs.includes("function prismValueNoise2D") &&
+        wvJs.includes("coneSpread") &&
+        wvJs.includes("sparkTile") &&
+        wvJs.includes("smallTile") &&
+        wvJs.includes("crestTile"),
+      "Pixel-prism engine must render solid Right-to-Left bgStops + 2D isotropic rocket-plume billows + multi-size shattered prism shards"
+    );
     assert.equal(wvCss.includes("hub-ultra-sheen"), false, "Sheen sweep must stay disabled to prevent milky haze");
-    assert.ok(/\.session-item\.active\s*\{[^}]*background:\s*transparent;/s.test(wvCss), "Active session card interior must stay pure transparent glass");
-    assert.ok(/\.project-header\.is-collab-project\s*\{[^}]*background:\s*transparent;/s.test(wvCss), "Collab project header interior must stay pure transparent glass");
+    assert.equal(
+      wvCss.includes("repeating-conic-gradient"),
+      false,
+      "Active session and collab project borders must use smooth 270deg Right-to-Left linear gradients rather than radial conic fans"
+    );
+    assert.ok(/\.session-item\.active\s*\{[^}]*background:\s*transparent;/s.test(wvCss), "Active session card CSS container must stay transparent so canvas renders solid R->L gradient cleanly");
+    assert.ok(/\.project-header\.is-collab-project\s*\{[^}]*background:\s*transparent;/s.test(wvCss), "Collab project header CSS container must stay transparent so canvas renders solid R->L gradient cleanly");
     // v2.0.6: active rows must stay translucent (no opaque white/navy slabs, no backdrop-filter inside the webview)
     const activeBlock = wvCss.slice(wvCss.indexOf(".session-item.active {"), wvCss.indexOf(".session-item.active::before {"));
     assert.equal(/backdrop-filter\s*:/.test(activeBlock), false, "Active session rows must not use backdrop-filter");

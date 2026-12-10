@@ -17,6 +17,7 @@ const {
   computeStepTokensPerSec,
   isNoiseFilePath,
   ensureStandaloneWorkspaceDir,
+  isStandaloneScratchDir,
   createProject,
   createSession,
   toIdAllowSet,
@@ -29,9 +30,9 @@ const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTree
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
   try {
-    return require("../../package.json").version || "2.0.8";
+    return require("../../package.json").version || "2.0.9";
   } catch {
-    return "2.0.8";
+    return "2.0.9";
   }
 })();
 
@@ -317,10 +318,12 @@ class CodexProvider extends BaseProvider {
       }
     }
 
+    const inferredHome = this._rootDir ? path.dirname(this._rootDir) : HOME;
     for (const r of projRows) {
       const rawId = String(r.id || "").trim();
       if (!rawId) continue;
       const folderPath = rootsByProj.get(rawId) || "";
+      if (folderPath && isStandaloneScratchDir(folderPath, inferredHome)) continue;
       const proj = createProject({
         harness: this.id,
         rawId,
@@ -359,6 +362,7 @@ class CodexProvider extends BaseProvider {
         for (const [lpId, lp] of Object.entries(localProjs)) {
           if (!lp || typeof lp !== "object" || aliasToKey.has(lpId)) continue;
           const root0 = Array.isArray(lp.rootPaths) && lp.rootPaths[0] ? normalizePath(lp.rootPaths[0]) : "";
+          if (root0 && isStandaloneScratchDir(root0, inferredHome)) continue;
           let matchedKey = null;
           for (const [k, existing] of projectsMap.entries()) {
             if (existing.name === lp.name || (root0 && existing.path === root0)) {
@@ -433,7 +437,8 @@ class CodexProvider extends BaseProvider {
       // 才代表用户真正在某个 Codex Project 里发起了对话；其余普通对话一律归入独立对话（CONVERSATIONS），
       // 绝不按 cwd 前缀强行塞进某个项目，也绝不拿 cwd 伪造假项目套壳。
       let projKey = "";
-      const assigned = rawProjectId || threadAssignmentMap.get(id) || "";
+      const isScratchCwd = Boolean(folderPath && isStandaloneScratchDir(folderPath, inferredHome));
+      const assigned = isScratchCwd ? "" : rawProjectId || threadAssignmentMap.get(id) || "";
       if (assigned) {
         const mapped = aliasToKey.get(assigned) || assigned;
         if (projectsMap.has(mapped)) {

@@ -244,64 +244,72 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   border: 0 !important;
 }
 
-/* 保留原生 Explorer 全部真实折叠栏目（Open Editors / 真实项目目录 / Agent Sessions / Outline / Timeline），同时若误打开内部 `Conversations` 占位目录则自动隐藏多余的 `> Conversations` 折叠头 */
-/* Preserve all real native Explorer accordion sections while hiding any synthetic `> Conversations` scratch-folder header */
+/* hub-standalone-explorer-hide-v1
+ * 保留原生 Explorer 全部真实折叠栏目（Open Editors / 真实项目目录 / Agent Sessions / Outline / Timeline），
+ * 同时隐藏独立普通对话专用中立占位目录 `~/.multi-harness-hub/Conversations` 在 Explorer 顶部的多余 `> Conversations` 折叠栏：
+ * VS Code 的 ExplorerView（`workbench.explorer.fileView`）在折叠态下尚未挂载 `.explorer-folders-view`，且 `.pane-header` 的 `aria-label` 为 `"Explorer Section: Conversations"`，
+ * 而 `.pane-header > .icon` 始终携带未经本地化的精确文件夹名 `aria-label="Conversations"`；匹配该图标标签即可在折叠态与展开态下 100% 精准隐藏占位栏且绝不误伤真实项目。 */
+/* Preserve all real native Explorer accordion sections while hiding the synthetic `> Conversations` standalone scratch-folder header in both collapsed and expanded states */
 .monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i]) {
   padding: 0 !important;
 }
 
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]),
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) {
+.monaco-workbench .part.sidebar .monaco-split-view2:has(> .monaco-scrollable-element > .split-view-container > .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .monaco-scrollable-element > .split-view-container > .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .sash-container {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) {
   display: flex !important;
   flex-direction: column !important;
   width: 100% !important;
   height: 100% !important;
 }
 
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view),
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view) {
-  display: none !important;
-  flex: 0 0 0 !important;
-  height: 0 !important;
-  min-height: 0 !important;
-  max-height: 0 !important;
-  overflow: hidden !important;
-}
-
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view,
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view {
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view {
   position: relative !important;
   top: auto !important;
   left: auto !important;
   width: 100% !important;
 }
 
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header:not(.expanded)),
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header:not(.expanded)) {
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header:not(.expanded)) {
   flex: 0 0 auto !important;
   height: auto !important;
   min-height: 0 !important;
 }
 
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]),
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) {
-  flex: 1 1 auto !important;
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:not(:has(> .pane > .pane-header > .icon[aria-label="Conversations" i])):has(> .pane > .pane-header.expanded) {
+  flex: 1 1 0% !important;
   height: auto !important;
-  min-height: 120px !important;
+  min-height: 96px !important;
 }
 
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane,
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane {
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) {
+  flex: 2 1 0% !important;
+  height: auto !important;
+  min-height: 160px !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:not(:has(> .pane > .pane-header > .icon[aria-label="Conversations" i])):has(> .pane > .pane-header.expanded) > .pane {
   display: flex !important;
   flex-direction: column !important;
   height: 100% !important;
 }
 
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label^="Conversations " i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane > .pane-body,
-.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label="Conversations" i]):has(.explorer-folders-view):has(.pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header.expanded[aria-label*="Agent Sessions" i]) > .pane > .pane-body {
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header > .icon[aria-label="Conversations" i]):has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:not(:has(> .pane > .pane-header > .icon[aria-label="Conversations" i])):has(> .pane > .pane-header.expanded) > .pane > .pane-body {
   flex: 1 1 auto !important;
   height: auto !important;
   min-height: 0 !important;
+}
+
+.monaco-workbench .part.sidebar .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Agent Sessions" i]) > .split-view-view:has(> .pane > .pane-header > .icon[aria-label="Conversations" i]) {
+  display: none !important;
+  flex: 0 0 0 !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
 }
 
 /* hub-side-turn-rail-v2

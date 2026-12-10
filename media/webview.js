@@ -98,116 +98,243 @@
   let lastAutoScrolledSessionKey = "";
   let lastManualSessionClick = { key: "", at: 0 };
 
-  /* ---- 整条全覆盖流动凸起像素棱镜渲染引擎（Antigravity 蓝 · Codex 绿 · Claude 紫 · 多模型协同 Project 实时双色/三色） ---- */
+  /* ---- 实心从右向左渐变 + 3D 凸起像素涌动渲染引擎（深色→浅色→白 · Antigravity 蓝 · Codex 绿 · Claude 紫 · 协同项目实时混色） ---- */
   const PIXEL_PRISM_PALETTES = {
-    dark: {
-      antigravity: {
-        facets: [
-          [30, 64, 175],
-          [37, 99, 235],
-          [59, 130, 246],
-          [96, 165, 250],
-        ],
-        specular: [147, 197, 253],
-        shadow: "rgba(10, 22, 64, 0.45)",
-        alphaMin: 0.30,
-        alphaMax: 0.64,
-      },
-      codex: {
-        facets: [
-          [6, 95, 70],
-          [5, 150, 105],
-          [16, 185, 129],
-          [52, 211, 153],
-        ],
-        specular: [110, 231, 183],
-        shadow: "rgba(4, 38, 28, 0.45)",
-        alphaMin: 0.28,
-        alphaMax: 0.62,
-      },
-      claude: {
-        facets: [
-          [91, 33, 182],
-          [109, 40, 217],
-          [124, 58, 237],
-          [167, 139, 250],
-        ],
-        specular: [196, 181, 253],
-        shadow: "rgba(28, 10, 64, 0.48)",
-        alphaMin: 0.32,
-        alphaMax: 0.66,
-      },
-      collab: {
-        facets: [
-          [37, 99, 235],
-          [5, 150, 105],
-          [124, 58, 237],
-        ],
-        specular: [199, 210, 254],
-        shadow: "rgba(12, 18, 46, 0.44)",
-        alphaMin: 0.30,
-        alphaMax: 0.62,
-      },
-    },
     light: {
       antigravity: {
-        facets: [
-          [37, 99, 235],
-          [59, 130, 246],
-          [29, 78, 216],
-          [14, 116, 244],
+        // 实心基底从右(0)向左(1)连续渐变色带：深宝蓝 → 蔚蓝 → 清透天蓝 → 冰晶浅蓝 → 纯白
+        bgStops: [
+          [0.0, "rgba(30, 74, 212, 0.78)"],
+          [0.28, "rgba(59, 130, 246, 0.70)"],
+          [0.56, "rgba(132, 192, 254, 0.68)"],
+          [0.80, "rgba(214, 235, 255, 0.82)"],
+          [1.0, "rgba(255, 255, 255, 0.96)"],
         ],
-        specular: [147, 197, 253],
-        shadow: "rgba(29, 78, 216, 0.34)",
-        alphaMin: 0.24,
-        alphaMax: 0.52,
+        // 凸起像素顶面色带（比同位置基底亮半阶，体现向上凸起受光感）
+        ramp: [
+          [37, 99, 235],
+          [72, 148, 250],
+          [147, 202, 255],
+          [224, 240, 255],
+          [255, 255, 255],
+        ],
+        // 凸起像素右下 1px 立体厚度阴影色带（从深海蓝平滑过渡至左端冰天蓝，让左端白像素也有清晰立体浮雕边）
+        extrude: [
+          [17, 40, 128],
+          [29, 78, 216],
+          [59, 130, 246],
+          [116, 174, 246],
+        ],
+        specular: [255, 255, 255],
       },
       codex: {
-        facets: [
-          [5, 150, 105],
-          [16, 185, 129],
-          [4, 120, 87],
-          [13, 148, 136],
+        bgStops: [
+          [0.0, "rgba(4, 120, 87, 0.78)"],
+          [0.28, "rgba(16, 185, 129, 0.70)"],
+          [0.56, "rgba(94, 226, 178, 0.68)"],
+          [0.80, "rgba(204, 248, 228, 0.82)"],
+          [1.0, "rgba(255, 255, 255, 0.96)"],
         ],
-        specular: [110, 231, 183],
-        shadow: "rgba(4, 120, 87, 0.34)",
-        alphaMin: 0.24,
-        alphaMax: 0.52,
+        ramp: [
+          [5, 150, 105],
+          [34, 202, 146],
+          [124, 236, 194],
+          [214, 251, 234],
+          [255, 255, 255],
+        ],
+        extrude: [
+          [4, 78, 56],
+          [4, 120, 87],
+          [16, 185, 129],
+          [74, 204, 160],
+        ],
+        specular: [255, 255, 255],
       },
       claude: {
-        facets: [
-          [109, 40, 217],
-          [124, 58, 237],
-          [139, 92, 246],
-          [91, 33, 182],
+        bgStops: [
+          [0.0, "rgba(104, 36, 212, 0.78)"],
+          [0.28, "rgba(139, 92, 246, 0.70)"],
+          [0.56, "rgba(184, 158, 253, 0.68)"],
+          [0.80, "rgba(232, 224, 255, 0.82)"],
+          [1.0, "rgba(255, 255, 255, 0.96)"],
         ],
-        specular: [196, 181, 253],
-        shadow: "rgba(91, 33, 182, 0.36)",
-        alphaMin: 0.24,
-        alphaMax: 0.52,
+        ramp: [
+          [124, 58, 237],
+          [156, 114, 250],
+          [198, 180, 254],
+          [238, 232, 255],
+          [255, 255, 255],
+        ],
+        extrude: [
+          [66, 20, 142],
+          [109, 40, 217],
+          [139, 92, 246],
+          [174, 148, 244],
+        ],
+        specular: [255, 255, 255],
       },
       collab: {
-        facets: [
-          [37, 99, 235],
-          [5, 150, 105],
-          [124, 58, 237],
+        bgStops: [
+          [0.0, "rgba(30, 74, 212, 0.76)"],
+          [0.34, "rgba(16, 185, 129, 0.68)"],
+          [0.64, "rgba(167, 139, 250, 0.66)"],
+          [0.84, "rgba(224, 238, 255, 0.84)"],
+          [1.0, "rgba(255, 255, 255, 0.96)"],
         ],
-        specular: [199, 210, 254],
-        shadow: "rgba(37, 99, 235, 0.30)",
-        alphaMin: 0.24,
-        alphaMax: 0.50,
+        ramp: [
+          [37, 99, 235],
+          [16, 185, 129],
+          [139, 92, 246],
+          [224, 240, 255],
+          [255, 255, 255],
+        ],
+        extrude: [
+          [20, 52, 152],
+          [5, 140, 98],
+          [109, 40, 217],
+          [124, 178, 244],
+        ],
+        specular: [255, 255, 255],
+      },
+    },
+    dark: {
+      antigravity: {
+        // 深色主题实心从右向左渐变：右端深邃皇家蓝 → 中段清亮蔚蓝 → 左端柔和冰蓝微光（既保留实心渐变，又确保左侧白字高对比锐利）
+        bgStops: [
+          [0.0, "rgba(23, 58, 168, 0.86)"],
+          [0.34, "rgba(37, 99, 235, 0.72)"],
+          [0.66, "rgba(76, 148, 246, 0.50)"],
+          [0.88, "rgba(147, 197, 253, 0.30)"],
+          [1.0, "rgba(224, 242, 254, 0.20)"],
+        ],
+        ramp: [
+          [37, 99, 235],
+          [68, 138, 248],
+          [122, 184, 253],
+          [191, 224, 255],
+          [242, 250, 255],
+        ],
+        extrude: [
+          [8, 20, 68],
+          [15, 40, 118],
+          [26, 68, 172],
+          [52, 110, 206],
+        ],
+        specular: [242, 250, 255],
+      },
+      codex: {
+        bgStops: [
+          [0.0, "rgba(4, 102, 74, 0.86)"],
+          [0.34, "rgba(5, 150, 105, 0.72)"],
+          [0.66, "rgba(38, 198, 142, 0.50)"],
+          [0.88, "rgba(134, 236, 192, 0.30)"],
+          [1.0, "rgba(220, 252, 236, 0.20)"],
+        ],
+        ramp: [
+          [5, 150, 105],
+          [28, 192, 136],
+          [92, 226, 178],
+          [176, 245, 216],
+          [238, 253, 246],
+        ],
+        extrude: [
+          [2, 38, 28],
+          [4, 74, 52],
+          [6, 116, 82],
+          [28, 158, 114],
+        ],
+        specular: [240, 253, 246],
+      },
+      claude: {
+        bgStops: [
+          [0.0, "rgba(82, 28, 172, 0.86)"],
+          [0.34, "rgba(124, 58, 237, 0.72)"],
+          [0.66, "rgba(158, 118, 248, 0.50)"],
+          [0.88, "rgba(206, 190, 254, 0.30)"],
+          [1.0, "rgba(243, 238, 255, 0.20)"],
+        ],
+        ramp: [
+          [109, 40, 217],
+          [142, 96, 246],
+          [180, 152, 252],
+          [221, 210, 255],
+          [248, 245, 255],
+        ],
+        extrude: [
+          [28, 8, 68],
+          [58, 18, 128],
+          [88, 38, 184],
+          [126, 90, 216],
+        ],
+        specular: [250, 247, 255],
+      },
+      collab: {
+        bgStops: [
+          [0.0, "rgba(29, 78, 216, 0.84)"],
+          [0.36, "rgba(5, 150, 105, 0.70)"],
+          [0.68, "rgba(124, 58, 237, 0.50)"],
+          [0.88, "rgba(176, 216, 254, 0.30)"],
+          [1.0, "rgba(240, 248, 255, 0.20)"],
+        ],
+        ramp: [
+          [37, 99, 235],
+          [16, 185, 129],
+          [142, 96, 246],
+          [196, 226, 254],
+          [246, 250, 255],
+        ],
+        extrude: [
+          [12, 32, 96],
+          [4, 78, 56],
+          [64, 22, 138],
+          [88, 144, 216],
+        ],
+        specular: [248, 250, 255],
       },
     },
   };
 
-  // 每档透明度量化级数：把逐像素的 rgba 字符串拼接替换为预生成查找表，并按颜色分桶批量填充
-  const PRISM_ALPHA_LEVELS = 12;
+  // 渐变色阶数与透明度分档：实心水平渐变铺底 + 预编译 3D 凸起像素色阶查找表批量绘制
+  const PRISM_ALPHA_LEVELS = 10;
+  const PRISM_TONE_STEPS = 12;
   const prismLutCache = new Map();
   const prismOverlayCache = new Map();
-  const prismBuckets = { tiles: [], spec: [], shadow: [] };
+  const prismBuckets = { tiles: [], extrude: [], spec: [] };
   let pixelPrismRafId = 0;
   let pixelPrismLastDrawAt = 0;
 
+  // 预生成 256 项 Murmur3 雪崩乱序哈希表与二维各向同性平滑噪声函数：100% 消除线性同余伪随机造成的斜向条纹，生成圆润自然的从右向左 3D 像素涌浪
+  const PRISM_NOISE_VAL = (() => {
+    const arr = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let h = Math.imul(i + 0x9e3779b9, 0x85ebca6b);
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+      h = (h ^ (h >>> 16)) >>> 0;
+      arr[i] = (h & 0xffff) / 65535;
+    }
+    return arr;
+  })();
+
+  // 二维各向同性双线性平滑噪声（无任何方向倾角偏置，传入 x + speed * t 即可产生纯粹从右向左翻涌的圆润 3D 像素起伏）
+  function prismValueNoise2D(x, y) {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const xf = x - xi;
+    const yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf);
+    const v = yf * yf * (3 - 2 * yf);
+    const x0 = xi & 255;
+    const x1 = (xi + 1) & 255;
+    const y0 = Math.imul(yi & 255, 57) & 255;
+    const y1 = Math.imul((yi + 1) & 255, 57) & 255;
+    const v00 = PRISM_NOISE_VAL[(x0 + y0) & 255];
+    const v10 = PRISM_NOISE_VAL[(x1 + y0) & 255];
+    const v01 = PRISM_NOISE_VAL[(x0 + y1) & 255];
+    const v11 = PRISM_NOISE_VAL[(x1 + y1) & 255];
+    const a = v00 + (v10 - v00) * u;
+    const b = v01 + (v11 - v01) * u;
+    return a + (b - a) * v;
+  }
   // 判断当前是否应关闭像素流动动画（系统“减少动态效果”或 VS Code 的 workbench.reduceMotion）
   function isPrismMotionReduced() {
     if (document.body && document.body.classList.contains("vscode-reduce-motion")) return true;
@@ -217,65 +344,111 @@
     );
   }
 
-  // 判断当前侧栏是否处于浅色主题（决定使用哪一套高饱和宝石像素配色）
+  // 判断当前侧栏是否处于浅色主题（决定使用浅色或深色实心渐变色带）
   function isPrismLightTheme() {
     const cl = document.body ? document.body.classList : null;
     return Boolean(cl && (cl.contains("vscode-light") || cl.contains("vscode-high-contrast-light")));
   }
 
-  // 协同项目的实时配色：themeKey 形如 "collab:antigravity+codex"，只取实际参与模型各自的两档高饱和主色交错组成色板（两家=蓝绿，三家=蓝绿紫）
-  function buildCollabPalette(modeMap, themeKey) {
+  // 在多段 RGB 色带中按 t ∈ [0, 1] 平滑线性插值，生成从深色→浅色→纯白的连续过渡色
+  function sampleColorRamp(stops, t) {
+    const clamped = Math.min(1, Math.max(0, t));
+    const maxIdx = stops.length - 1;
+    const pos = clamped * maxIdx;
+    const i0 = Math.min(maxIdx, pos | 0);
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const f = pos - i0;
+    const a = stops[i0];
+    const b = stops[i1];
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * f),
+      Math.round(a[1] + (b[1] - a[1]) * f),
+      Math.round(a[2] + (b[2] - a[2]) * f),
+    ];
+  }
+
+  // 协同项目的实时配色：严格只取实际参与的模型（如 "collab:antigravity+codex" = 蓝+绿），构建从右向左的实心多色→白渐变底与各自凸起像素色轨
+  function buildCollabPalette(modeMap, themeKey, isLight) {
     if (typeof themeKey !== "string" || !themeKey.startsWith("collab:")) return null;
     const members = themeKey
       .slice(7)
       .split("+")
       .filter((h) => modeMap[h] && h !== "collab");
     if (members.length < 2) return null;
-    const base = modeMap.collab;
-    const facets = [];
-    for (const h of members) {
-      facets.push(modeMap[h].facets[0], modeMap[h].facets[1]);
+    const tracks = members.map((h) => modeMap[h]);
+    const bgStops = [];
+    const mLen = members.length;
+    for (let idx = 0; idx < mLen; idx++) {
+      const rgb = modeMap[members[idx]].ramp[0];
+      const pos = (idx / mLen) * 0.62;
+      const alpha = isLight ? (0.74 - idx * 0.05) : (0.80 - idx * 0.12);
+      bgStops.push([Number(pos.toFixed(3)), `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(2)})`]);
     }
+    const lastLightRgb = modeMap[members[mLen - 1]].ramp[2];
+    bgStops.push([
+      0.82,
+      isLight
+        ? `rgba(${lastLightRgb[0]}, ${lastLightRgb[1]}, ${lastLightRgb[2]}, 0.78)`
+        : `rgba(${lastLightRgb[0]}, ${lastLightRgb[1]}, ${lastLightRgb[2]}, 0.30)`,
+    ]);
+    bgStops.push([1.0, isLight ? "rgba(255, 255, 255, 0.96)" : "rgba(240, 248, 255, 0.18)"]);
     return {
-      facets,
-      specular: base.specular,
-      shadow: base.shadow,
-      alphaMin: base.alphaMin,
-      alphaMax: base.alphaMax,
+      tracks,
+      bgStops,
+      specular: modeMap.collab.specular,
     };
   }
 
-  // 按“深浅主题 + 色系”生成并缓存高清晰颜色查找表：禁止低于 0.72 的半透明灰雾色，所有可见微像素均保持宝石级清透锐度
+  // 构建并缓存“实心渐变底 + 12 档深浅色阶 × 10 档凸起强度”查找表
   function getPrismLut(isLight, themeKey) {
     const key = (isLight ? "L:" : "D:") + themeKey;
     const hit = prismLutCache.get(key);
     if (hit) return hit;
     const modeMap = isLight ? PIXEL_PRISM_PALETTES.light : PIXEL_PRISM_PALETTES.dark;
-    const pal = modeMap[themeKey] || buildCollabPalette(modeMap, themeKey) || modeMap.claude;
+    const collabPal = buildCollabPalette(modeMap, themeKey, isLight);
+    const singlePal = modeMap[themeKey] || modeMap.claude;
+    const tracks = collabPal ? collabPal.tracks : [singlePal];
+    const bgStops = collabPal ? collabPal.bgStops : singlePal.bgStops;
+    const T = PRISM_TONE_STEPS;
     const L = PRISM_ALPHA_LEVELS;
-    const aMin = pal.alphaMin || 0.72;
-    const aSpan = (pal.alphaMax || 0.96) - aMin;
-    const facetStyles = pal.facets.map((rgb) => {
-      const arr = [];
-      for (let lv = 0; lv < L; lv++) {
-        const lift = (lv + 0.5) / L;
-        const a = Math.min(0.98, aMin + lift * aSpan);
-        arr.push(`rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`);
+    const tLen = tracks.length;
+
+    const aMin = isLight ? 0.38 : 0.22;
+    const aSpan = isLight ? 0.56 : 0.62;
+    const facetStyles = [];
+    const extrudeStyles = [];
+
+    for (let tr = 0; tr < tLen; tr++) {
+      const pal = tracks[tr];
+      for (let ti = 0; ti < T; ti++) {
+        const toneT = ti / (T - 1);
+        const rgb = sampleColorRamp(pal.ramp, toneT);
+        const exRgb = sampleColorRamp(pal.extrude, toneT * 0.92);
+        const exA = isLight ? (0.46 - toneT * 0.14) : (0.62 - toneT * 0.26);
+        extrudeStyles.push(`rgba(${exRgb[0]},${exRgb[1]},${exRgb[2]},${exA.toFixed(3)})`);
+        const arr = [];
+        for (let lv = 0; lv < L; lv++) {
+          const frac = (lv + 0.5) / L;
+          const a = Math.min(0.96, aMin + frac * aSpan);
+          arr.push(`rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`);
+        }
+        facetStyles.push(arr);
       }
-      return arr;
-    });
-    const sp = pal.specular;
+    }
+
+    const sp = (collabPal || singlePal).specular;
     const specStyles = [];
     for (let lv = 0; lv < L; lv++) {
-      const a = Math.min(0.55, (isLight ? 0.20 : 0.24) + ((lv + 1) / L) * 0.26);
+      const a = Math.min(0.94, (isLight ? 0.40 : 0.30) + ((lv + 1) / L) * 0.50);
       specStyles.push(`rgba(${sp[0]},${sp[1]},${sp[2]},${a.toFixed(3)})`);
     }
-    const lut = { facetStyles, specStyles, shadow: pal.shadow, fLen: pal.facets.length };
+
+    const lut = { bgStops, facetStyles, extrudeStyles, specStyles, tLen, bucketCount: tLen * T * L };
     prismLutCache.set(key, lut);
     return lut;
   }
 
-  // 创建（或复用上一帧同一行的）像素棱镜图层：同一会话/项目在列表重绘时沿用原画布，避免每次刷新出现一帧空白闪烁
+  // 创建（或复用上一帧同一行的）像素棱镜图层：同一会话/项目在列表重绘时沿用原画布，避免闪烁
   function createPixelPrismOverlay(themeKey, variant, cacheKey, isIdle) {
     const theme = themeKey || "claude";
     const v = variant || "session";
@@ -305,7 +478,7 @@
     return wrap;
   }
 
-  // 按圆角矩形真实几何边界预计算【整条全覆盖】的精细微像素晶格（绝不只画外围一圈，整条从左到右均匀铺满流动微晶粒，且颗粒间保留纯透明间隙）
+  // 预计算破碎棱镜像素粒子场：在精细网格基础上注入 ±1 物理像素微碎裂偏移与多尺寸棱镜碎块比例，打破死板瓷砖感，呈现真实破碎棱镜颗粒
   function ensurePrismGeometry(cv) {
     const w = cv.clientWidth;
     const h = cv.clientHeight;
@@ -321,53 +494,64 @@
     const ctx = cv.getContext("2d");
     if (!ctx) return null;
     const isProject = cv.dataset.prismVariant === "project";
-    // 精细微像素晶格：2x Retina 下 5px 物理步进，随波浪高度做 2px→3px→4px 三级物理尺寸涌动抬升，颗粒细碎立体且始终保留透明毛玻璃间隙
-    const pitch = Math.max(3, Math.round((isProject ? 2.4 : 2.55) * dpr));
-    const gap = Math.max(1, Math.round(1.0 * dpr));
-    const tile = Math.max(2, pitch - gap);
-    const smallTile = Math.max(1, tile - Math.max(1, Math.round(0.5 * dpr)));
-    const crestTile = Math.min(pitch - 1, tile + (dpr >= 1.5 ? 1 : 0));
-    const minPad = Math.max(2, Math.round(1.0 * dpr));
-    const cols = Math.max(0, Math.floor((bw - minPad * 2 - tile) / pitch) + 1);
-    const rows = Math.max(0, Math.floor((bh - minPad * 2 - tile) / pitch) + 1);
-    const originX = cols > 0 ? Math.floor((bw - ((cols - 1) * pitch + tile)) * 0.5) : minPad;
-    const originY = rows > 0 ? Math.floor((bh - ((rows - 1) * pitch + tile)) * 0.5) : minPad;
+    // 更细碎的微晶网格（2x Retina 下 5px 步进，支持 2px 微火花、3px 碎像素、4x3 棱镜片与 5px 核心凸起晶块混排）
+    const pitch = Math.max(3, Math.round((isProject ? 2.25 : 2.45) * dpr));
+    const sparkTile = Math.max(1, Math.round(0.95 * dpr));
+    const smallTile = Math.max(2, Math.round(1.35 * dpr));
+    const midTile = Math.max(2, Math.round((isProject ? 1.65 : 1.85) * dpr));
+    const crestTile = Math.min(pitch, Math.max(midTile + 1, Math.round((isProject ? 2.1 : 2.4) * dpr)));
+    const minPad = Math.max(2, Math.round(0.8 * dpr));
+    const cols = Math.max(0, Math.floor((bw - minPad * 2 - midTile) / pitch) + 1);
+    const rows = Math.max(0, Math.floor((bh - minPad * 2 - midTile) / pitch) + 1);
+    const originX = cols > 0 ? Math.floor((bw - ((cols - 1) * pitch + midTile)) * 0.5) : minPad;
+    const originY = rows > 0 ? Math.floor((bh - ((rows - 1) * pitch + midTile)) * 0.5) : minPad;
     const radius = isProject ? 7 : 7.5;
     const halfW = w * 0.5;
     const halfH = h * 0.5;
+    const jitAmp = dpr >= 1.5 ? 1 : 0;
 
     const tmpX = [];
     const tmpY = [];
+    const tmpU = [];
+    const tmpV = [];
     const tmpGx = [];
     const tmpGy = [];
-    const tmpJit = [];
-    const tmpSinJit = [];
+    const tmpCellPhase = [];
     const tmpHashMod = [];
 
     for (let gy = 0; gy < rows; gy++) {
-      const py = originY + gy * pitch;
-      const cy = (py + tile * 0.5) / dpr;
+      const basePy = originY + gy * pitch;
+      const cy = (basePy + midTile * 0.5) / dpr;
       const qy = Math.abs(cy - halfH) - (halfH - radius);
+      const cssGy = (basePy / dpr) / 2.45;
+      // -1 表示顶部，0 表示中轴，+1 表示底部
+      const vNorm = (cy - halfH) / Math.max(1, halfH);
       for (let gx = 0; gx < cols; gx++) {
-        const px = originX + gx * pitch;
-        const cx = (px + tile * 0.5) / dpr;
+        const basePx = originX + gx * pitch;
+        const cx = (basePx + midTile * 0.5) / dpr;
         const qx = Math.abs(cx - halfW) - (halfW - radius);
         const outDist =
           Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
-        // 仅裁剪圆角外侧与外圈 1px 边框线，卡片内部整条区域 100% 均匀参与像素波浪渲染（绝不挖空中间）
         if (-outDist < 1.0) continue;
 
-        const cssGx = (px / dpr) / 2.4;
-        const cssGy = (py / dpr) / 2.4;
-        const hash = (((gx * 73856093) ^ (gy * 19349663)) >>> 0) % 997;
-        const j = (hash / 997) * 6.28318;
-        tmpX.push(px);
-        tmpY.push(py);
+        const u = Math.min(1, Math.max(0, cx / Math.max(1, w)));
+        const cssGx = (basePx / dpr) / 2.45;
+        let hMix = Math.imul((gx + 37) ^ Math.imul(gy + 91, 0x27d4eb2d), 0x85ebca6b);
+        hMix = Math.imul(hMix ^ (hMix >>> 13), 0xc2b2ae35);
+        hMix = (hMix ^ (hMix >>> 16)) >>> 0;
+        const cPhase = ((hMix & 0x3ff) / 1024) * 6.28318;
+        // ±1 物理像素的微碎裂错位，彻底打破方砖瓷砖网格的机械感，形成破碎棱镜晶粒排布
+        const jx = jitAmp ? ((hMix & 3) === 0 ? 1 : (hMix & 3) === 1 ? -1 : 0) : 0;
+        const jy = jitAmp ? (((hMix >>> 2) & 3) === 0 ? 1 : ((hMix >>> 2) & 3) === 1 ? -1 : 0) : 0;
+
+        tmpX.push(basePx + jx);
+        tmpY.push(basePy + jy);
+        tmpU.push(u);
+        tmpV.push(vNorm);
         tmpGx.push(cssGx);
         tmpGy.push(cssGy);
-        tmpJit.push(j);
-        tmpSinJit.push(Math.sin(j) * 0.85);
-        tmpHashMod.push(hash % 6);
+        tmpCellPhase.push(cPhase);
+        tmpHashMod.push(hMix % 16);
       }
     }
 
@@ -377,20 +561,21 @@
       bw,
       bh,
       n,
-      tile,
+      sparkTile,
       smallTile,
+      midTile,
       crestTile,
       xs: Int16Array.from(tmpX),
       ys: Int16Array.from(tmpY),
+      us: Float32Array.from(tmpU),
+      vs: Float32Array.from(tmpV),
       gxs: Float32Array.from(tmpGx),
       gys: Float32Array.from(tmpGy),
-      jit: Float32Array.from(tmpJit),
-      sinJit: Float32Array.from(tmpSinJit),
+      cellPhases: Float32Array.from(tmpCellPhase),
       hashMod: Uint8Array.from(tmpHashMod),
       theme: cv.dataset.prismTheme || "claude",
       isProject,
-      lift: 1,
-      specW: 1,
+      liftPx: Math.max(1, Math.round(0.75 * dpr)),
     };
     cv.__prismGeo = geo;
     return geo;
@@ -405,93 +590,187 @@
     return list;
   }
 
-  // 批量填充同色微像素：mode=1 画晶粒顶部 1px 自然顶光切棱，mode=-1 画晶粒底部 1px 深宝石底棱（符合真实顶光折射，绝不产生刺眼白字噪点或灰影）
+  // 批量填充破碎棱镜像素分桶（每 4 项 x,y,w,h 支持正方形微像素与长方形棱镜碎晶片混排）：mode=-1 画右下 1px 立体底棱，mode=1 画左上 1px 高光晶棱
   function fillPrismBucket(ctx, style, coords, mode) {
     if (!coords.length) return;
     ctx.fillStyle = style;
     ctx.beginPath();
     if (mode > 0) {
-      for (let k = 0; k < coords.length; k += 3) {
-        const s = coords[k + 2];
-        if (s < 3) continue;
-        ctx.rect(coords[k], coords[k + 1], s, 1);
+      for (let k = 0; k < coords.length; k += 4) {
+        const x = coords[k];
+        const y = coords[k + 1];
+        const sw = coords[k + 2];
+        const sh = coords[k + 3];
+        if (sw < 3 || sh < 3) continue;
+        ctx.rect(x, y, sw, 1);
+        ctx.rect(x, y + 1, 1, sh - 2);
       }
     } else if (mode < 0) {
-      for (let k = 0; k < coords.length; k += 3) {
-        const s = coords[k + 2];
-        if (s < 3) continue;
-        ctx.rect(coords[k], coords[k + 1] + s - 1, s, 1);
+      for (let k = 0; k < coords.length; k += 4) {
+        const x = coords[k];
+        const y = coords[k + 1];
+        const sw = coords[k + 2];
+        const sh = coords[k + 3];
+        ctx.rect(x + 1, y + sh, sw, 1);
+        ctx.rect(x + sw, y + 1, 1, sh);
       }
     } else {
-      for (let k = 0; k < coords.length; k += 3) {
-        ctx.rect(coords[k], coords[k + 1], coords[k + 2], coords[k + 2]);
+      for (let k = 0; k < coords.length; k += 4) {
+        ctx.rect(coords[k], coords[k + 1], coords[k + 2], coords[k + 3]);
       }
     }
     ctx.fill();
   }
 
-  // 绘制整条全覆盖的 3D 涌动凸起微像素棱镜：微晶粒随斜向行波由 1px 细点涌动放大至 2px 凸起切面并微移抬升，整条通透流动且不遮字、不发雾
+  // 绘制【实心从右向左渐变 + 火箭尾烟喷涌流体动力学 + 棱镜破碎立体像素颗粒】
   function drawPixelPrismFrame(cv, timeSec, isLight) {
     const geo = ensurePrismGeometry(cv);
     if (!geo) return false;
     const ctx = geo.ctx;
     const lut = getPrismLut(isLight, geo.theme);
+    const T = PRISM_TONE_STEPS;
     const L = PRISM_ALPHA_LEVELS;
-    const fLen = lut.fLen;
-    const isCollab = geo.theme.startsWith("collab");
+    const tLen = lut.tLen;
     const isIdle = cv.dataset.prismIdle === "1";
-    const threshold = isIdle ? 0.52 : geo.isProject ? 0.42 : 0.38;
-    const invSpan = 1 / (0.98 - threshold);
-    const tiles = resetPrismBucketList(prismBuckets.tiles, fLen * L);
+
+    const tiles = resetPrismBucketList(prismBuckets.tiles, lut.bucketCount);
+    const extrude = resetPrismBucketList(prismBuckets.extrude, tLen * T);
     const spec = resetPrismBucketList(prismBuckets.spec, L);
-    const shadow = resetPrismBucketList(prismBuckets.shadow, 1)[0];
-    const t1 = timeSec * 2.5;
-    const t2 = timeSec * 1.75;
-    const t3 = timeSec * 3.1;
-    const tc = timeSec * 1.35;
-    const { xs, ys, gxs, gys, jit, sinJit, hashMod, tile, smallTile, crestTile, lift: liftPx } = geo;
+
+    // 火箭尾烟从右向左（+gx + speed * t）多速分层喷射：高速核心喷流 + 翻滚膨胀烟团 + 飞溅破碎棱镜火花
+    const jetCore = timeSec * 6.2;
+    const plumeRoll = timeSec * 3.4;
+    const eddyRoll = timeSec * 2.1;
+    const sparkFly = timeSec * 7.8;
+    const trackShift = timeSec * 1.9;
+    const {
+      xs,
+      ys,
+      us,
+      vs,
+      gxs,
+      gys,
+      cellPhases,
+      hashMod,
+      sparkTile,
+      smallTile,
+      midTile,
+      crestTile,
+      liftPx,
+    } = geo;
 
     for (let i = 0; i < geo.n; i++) {
+      // u: 1.0 为右侧高压深色核心喷口，0.0 为左侧渐浅至纯白与飞溅碎晶扩散端；vAbs: 0 为喷流中轴，1 为上下边缘
+      const u = us[i];
+      const vAbs = Math.abs(vs[i]);
       const gx = gxs[i];
       const gy = gys[i];
-      const j = jit[i];
-      const w1 = Math.sin(gx * 0.34 - gy * 0.52 - t1 + sinJit[i]);
-      const w2 = Math.cos(gx * 0.21 + gy * 0.44 - t2 + j * 0.34);
-      const sp = Math.sin(j + t3 - gx * 0.16);
-      const raw = (w1 * 0.48 + w2 * 0.34 + sp * 0.18 + 1) * 0.5;
-      if (raw < threshold) continue;
-      const lift = Math.min(1, (raw - threshold) * invSpan);
-      const raised = lift > 0.62;
-      const isSmall = lift < 0.32;
-      const s = raised ? crestTile : isSmall ? smallTile : tile;
-      const x = raised ? xs[i] - liftPx : isSmall ? xs[i] + 1 : xs[i];
-      const y = raised ? ys[i] - liftPx : isSmall ? ys[i] + 1 : ys[i];
-
+      const cp = cellPhases[i];
       const hm = hashMod[i];
-      let colorIdx;
-      if (isCollab) {
-        colorIdx = Math.abs(Math.floor(gx * 0.24 + gy * 0.20 - tc + (hm % 3) * 0.65)) % fLen;
-      } else {
-        colorIdx = Math.min(fLen - 1, Math.floor(lift * (fLen - 0.01) + (hm % 2) * 0.35));
-      }
-      const lv = Math.min(L - 1, (lift * L) | 0);
-      tiles[colorIdx * L + lv].push(x, y, s);
 
-      if (raised && s >= 3) {
-        shadow.push(x, y, s);
-        const slv = Math.min(L - 1, (((lift - 0.62) / 0.38) * L) | 0);
-        spec[slv].push(x, y, s);
+      // 火箭尾烟锥形扩散包络：右端(u=1)中轴紧实聚焦、边缘收束；向左(u→0)喷涌时尾烟上下翻滚膨胀铺满整条，并碎裂成独立棱镜像素颗粒
+      const coneSpread = 0.52 + (1 - u) * 0.72;
+      const radialFalloff = Math.max(0, (vAbs - coneSpread) * 0.36);
+
+      // 域扭曲二维湍流：模拟尾烟从右向左高速喷射时的涡旋翻滚气团（各向同性 0 斜纹！）
+      const warpX = (prismValueNoise2D(gx * 0.28 + eddyRoll, gy * 0.32 + 7.3) - 0.5) * 1.85;
+      const warpY = (prismValueNoise2D(gx * 0.26 + eddyRoll * 1.15, gy * 0.30 + 23.9) - 0.5) * 1.65;
+      // 左侧空间尺度随尾烟膨胀自然舒展，右侧喷口紧凑高能
+      const scale = 0.20 + u * 0.08;
+      const billow = prismValueNoise2D(gx * scale + plumeRoll + warpX, gy * 0.26 + warpY + 3.1);
+      const jetStream = prismValueNoise2D(gx * 0.46 + jetCore, gy * 0.56 + warpY * 0.5 + 19.7);
+
+      // 独立飞溅棱镜碎晶场：高频尖锐脉冲（幂次锐化），让气团周缘与左半段不断崩裂出跳跃的碎像素火花，告别整齐瓷砖感
+      const rawSpark = (Math.sin(gx * 0.55 + sparkFly + cp * 1.7) + 1) * 0.5;
+      const sharpSpark = rawSpark * rawSpark * (prismValueNoise2D(gx * 0.65 + sparkFly * 0.7, gy * 0.65 + 53.1) > 0.42 ? 1 : 0.25);
+
+      const surge =
+        billow * 0.44 +
+        jetStream * 0.30 +
+        sharpSpark * 0.26 +
+        u * 0.15 -
+        radialFalloff;
+
+      // 控制颗粒疏密呼吸感（约 52%~58% 像素凸起成团与飞溅碎粒，其余透出底层丝滑实心渐变，既有实心渐变底又极具尾烟破碎颗粒感）
+      const baseThresh = isIdle ? 0.55 : geo.isProject ? 0.46 : 0.44;
+      const thresh = baseThresh + (1 - u) * 0.08;
+      if (surge < thresh) continue;
+
+      const lift = Math.min(1, (surge - thresh) / (0.94 - thresh));
+      // 强烈棱镜碎面折射差：相邻碎像素在色阶上跳变 ±2 档（深色晶面与亮白高光碎晶并列闪烁）
+      const facetJitter = ((hm % 7) - 3) * 0.068;
+
+      const isCrest = lift > 0.58;
+      const isMid = !isCrest && lift > 0.28;
+      const isSpark = !isCrest && sharpSpark > 0.48;
+
+      // 多形态破碎棱镜颗粒：核心大凸起块 + 横向喷射矩形棱镜晶片(sw > sh) + 细碎棱镜像素 + 飞溅微火花
+      let sw;
+      let sh;
+      if (isSpark) {
+        sw = hm % 3 === 0 ? smallTile + 1 : sparkTile + 1;
+        sh = sparkTile + (hm & 1);
+      } else if (isCrest) {
+        sw = hm % 4 === 0 ? crestTile + 1 : crestTile;
+        sh = hm % 5 === 0 ? midTile : crestTile;
+      } else if (isMid) {
+        sw = hm % 3 === 0 ? midTile + 1 : midTile;
+        sh = hm % 4 === 1 ? smallTile : midTile;
+      } else {
+        sw = smallTile;
+        sh = hm & 1 ? smallTile : sparkTile + 1;
+      }
+
+      const off = isCrest ? -liftPx : 0;
+      const x = xs[i] + off;
+      const y = ys[i] + off;
+
+      // 沿喷涌流向从右(u=1 深色 0.0)向左(u=0 浅色→纯白 1.0)平滑渐变，飞溅火花与高凸起晶面折射出更亮色阶
+      const horizFade = 1 - u;
+      const sparkBright = isSpark ? 0.20 : 0;
+      const tonePos = Math.min(1, Math.max(0, horizFade * 0.86 + lift * 0.18 + sparkBright + facetJitter));
+      const ti = Math.min(T - 1, Math.max(0, Math.round(tonePos * (T - 1))));
+
+      let trackIdx = 0;
+      if (tLen > 1) {
+        const cNoise = prismValueNoise2D(gx * 0.20 + trackShift + warpX * 0.45, gy * 0.24 + 41.5);
+        trackIdx = Math.min(tLen - 1, Math.max(0, Math.floor(cNoise * tLen * 1.45 + (hm % tLen) * 0.35) % tLen));
+      }
+
+      const leftEase = isLight ? 1.0 : (0.28 + u * 0.72);
+      const lv = Math.min(L - 1, Math.max(0, Math.floor((0.34 + lift * 0.66) * leftEase * L)));
+      tiles[(trackIdx * T + ti) * L + lv].push(x, y, sw, sh);
+
+      if ((isCrest || (isMid && lift > 0.38)) && sw >= 3 && sh >= 2) {
+        extrude[trackIdx * T + ti].push(x, y, sw, sh);
+      }
+      if ((isCrest || isSpark) && sw >= 3 && sh >= 3) {
+        const slv = Math.min(L - 1, Math.max(0, Math.floor(((Math.max(0.58, lift) - 0.58) / 0.42) * leftEase * L)));
+        spec[slv].push(x, y, sw, sh);
       }
     }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, geo.bw, geo.bh);
-    for (let c = 0; c < fLen; c++) {
-      for (let lv = 0; lv < L; lv++) {
-        fillPrismBucket(ctx, lut.facetStyles[c][lv], tiles[c * L + lv], 0);
-      }
+
+    // 第 1 层：100% 实心水平从右向左连续渐变基底（右深色 → 中浅色 → 左纯白，伴随喷口呼吸推进，绝无斜纹与空洞）
+    const pulse = Math.sin(timeSec * 3.4) * (geo.bw * 0.035);
+    const bgGrad = ctx.createLinearGradient(geo.bw + pulse, 0, pulse, 0);
+    for (let k = 0; k < lut.bgStops.length; k++) {
+      bgGrad.addColorStop(lut.bgStops[k][0], lut.bgStops[k][1]);
     }
-    fillPrismBucket(ctx, lut.shadow, shadow, -1);
+    ctx.globalAlpha = isIdle ? 0.68 : 1.0;
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, geo.bw, geo.bh);
+    ctx.globalAlpha = 1.0;
+
+    // 第 2 层：在实心渐变之上批量绘制从右向左翻滚喷涌的棱镜破碎 3D 凸起像素颗粒与飞溅微晶片
+    for (let ei = 0; ei < tLen * T; ei++) {
+      fillPrismBucket(ctx, lut.extrudeStyles[ei], extrude[ei], -1);
+    }
+    for (let bi = 0; bi < lut.bucketCount; bi++) {
+      fillPrismBucket(ctx, lut.facetStyles[(bi / L) | 0][bi % L], tiles[bi], 0);
+    }
     for (let lv = 0; lv < L; lv++) {
       fillPrismBucket(ctx, lut.specStyles[lv], spec[lv], 1);
     }

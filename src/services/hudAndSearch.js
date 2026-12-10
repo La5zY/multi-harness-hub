@@ -8,7 +8,11 @@ const vscode = require("vscode");
 const { enrichHubDataWithGit } = require("../core/git");
 const { summarizeTokenTelemetry } = require("../core/types");
 const { extractSessionTurnOutline } = require("../core/turnOutline");
-const { readHubConfig, resolveEffectiveWorkspaceStateDb } = require("./workspaceBridge");
+const {
+  readHubConfig,
+  resolveActiveProjectWorkspaceFolder,
+  resolveEffectiveWorkspaceStateDb,
+} = require("./workspaceBridge");
 
 // 根据上下文窗口占用百分比返回对应的环形进度字符图标
 function contextRingGlyph(pct) {
@@ -416,7 +420,7 @@ async function showOmniSearchPalette({
       cancelSource = null;
     }
     const q = String(rawVal || "").trim();
-    if (q.length < 2 || !(vscode.workspace.workspaceFolders || []).length) {
+    if (q.length < 2 || !resolveActiveProjectWorkspaceFolder(vscode)) {
       qp.busy = false;
       qp.items = staticItems;
       return;

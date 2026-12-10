@@ -24,9 +24,10 @@ const {
 const { invalidateGitCache } = require("./core/git");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const { remapCustomProjectOnDisk } = require("./core/projectMemory");
-const { normalizePath, ensureStandaloneWorkspaceDir } = require("./core/types");
+const { normalizePath, ensureStandaloneWorkspaceDir, isStandaloneScratchDir } = require("./core/types");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
+  VIBRANCY_EXPLORER_SCRATCH_MARKER,
   resolveConfigPaths,
   syncGlobalRulesToHarnesses,
   ensureMcpToolGuidanceInHarnesses,
@@ -34,9 +35,12 @@ const {
   registerBuiltinHubMcpServer,
   readReloadSignal,
   readInstalledExtensionStamp,
+  recordVibrancyMarkerStamp,
+  readVibrancyMarkerStamp,
   recordVibrancyTurnRailStamp,
   readVibrancyTurnRailStamp,
   getProcessStartTimeMs,
+  evaluateVibrancyMarkerLiveState,
   evaluateVibrancyTurnRailLiveState,
 } = require("./core/mcpSync");
 
@@ -416,8 +420,20 @@ function activate(context) {
           stamp,
         });
         vibrancyActive = liveState.liveInMemory;
+        const explorerStamp = readVibrancyMarkerStamp(VIBRANCY_EXPLORER_SCRATCH_MARKER);
+        const explorerLiveState = evaluateVibrancyMarkerLiveState({
+          marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
+          mainJsText: cachedMainJsCheck.mainTxt,
+          mainJsMtimeMs: mtimeMs,
+          electronPid: electronRootPid,
+          electronBootMs,
+          stamp: explorerStamp,
+        });
         if (liveState.needsElectronRestart) {
           const patchKey = `${stamp?.marker || VIBRANCY_TURN_RAIL_MARKER}:${stamp?.patchedAtMs || mtimeMs}:${electronRootPid}`;
+          triggerNativeElectronRestartPromptOnce(patchKey).catch(() => {});
+        } else if (explorerLiveState.needsElectronRestart) {
+          const patchKey = `${VIBRANCY_EXPLORER_SCRATCH_MARKER}:${explorerStamp?.patchedAtMs || mtimeMs}:${electronRootPid}`;
           triggerNativeElectronRestartPromptOnce(patchKey).catch(() => {});
         }
       }
@@ -461,6 +477,7 @@ function activate(context) {
 
   viewProvider.setActionHandlers({
     onAskSideQuestion: handleQuickSideQuestion,
+    onEnsureStandaloneWorkspace: () => ensureStandaloneWorkspaceMounted({ force: true }),
   });
 
   viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
@@ -482,6 +499,12 @@ function activate(context) {
   // 切换活跃模型并按用户首选启动模式打开对应的右侧 Side Chat 或终端 CLI
   const launchHarness = async (harnessId, options = {}) => {
     const { launchMode } = readHubConfig();
+    if (
+      (harnessId === "codex" || (options?.isNew && !options?.projectPath)) &&
+      (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0)
+    ) {
+      if (ensureStandaloneWorkspaceMounted({ force: true })) return;
+    }
     viewProvider.setActiveHarness(harnessId);
     const res = await registry.launch(harnessId, vscode, bridge, { mode: launchMode, ...options });
     welcomePanel.pushNexusState(true);
@@ -700,15 +723,19 @@ function activate(context) {
           }
         }
         if (interactiveInstall) {
-          const hadMarkerBefore = Boolean(
-            mainJsPath &&
-              fs.existsSync(mainJsPath) &&
-              fs.readFileSync(mainJsPath, "utf8").includes(VIBRANCY_TURN_RAIL_MARKER)
-          );
+          const prevMainTxt =
+            mainJsPath && fs.existsSync(mainJsPath) ? fs.readFileSync(mainJsPath, "utf8") : "";
+          const hadMarkerBefore = prevMainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
+          const hadExplorerMarkerBefore = prevMainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
           await vscode.commands.executeCommand("extension.updateVibrancy");
           recordVibrancyTurnRailStamp({
             hadMarkerBefore,
             patchedDuringPid: electronRootPid,
+          });
+          recordVibrancyMarkerStamp({
+            marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
+            hadMarkerBefore: hadExplorerMarkerBefore,
+            patchedDuringPid: hadExplorerMarkerBefore ? 0 : electronRootPid,
           });
           cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
           syncSideChatTurnRailContexts();
@@ -766,10 +793,12 @@ function activate(context) {
           mainTxt.includes('src*="multi-harness-hub"')) &&
         mainTxt.includes("monaco-pane-drop-overlay") &&
         mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER) &&
+        mainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER) &&
         mainTxt.includes("Turn Rail Preview Dropzone") &&
         !mainTxt.includes(".explorer-viewlet") &&
         !mainTxt.includes("split-view-container:has(.pane-header");
       const hadMarkerBefore = mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
+      const hadExplorerMarkerBefore = mainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
       const themeOutOfSync =
         hasVibrancy &&
         desiredTheme &&
@@ -788,6 +817,11 @@ function activate(context) {
             recordVibrancyTurnRailStamp({
               hadMarkerBefore,
               patchedDuringPid: hadMarkerBefore ? 0 : electronRootPid,
+            });
+            recordVibrancyMarkerStamp({
+              marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
+              hadMarkerBefore: hadExplorerMarkerBefore,
+              patchedDuringPid: hadExplorerMarkerBefore ? 0 : electronRootPid,
             });
             cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
             syncSideChatTurnRailContexts();
@@ -970,29 +1004,58 @@ function activate(context) {
     } catch {}
   };
 
-  // 若当前窗口曾被旧版自动挂载到了 `~/.multi-harness-hub/Conversations` 内部草稿夹（导致原生 Explorer 顶部多出多余的 `> Conversations` 折叠栏），
-  // 自动卸载关闭该占位目录恢复清爽的「无文件夹」工作台（三家扩展均原生支持无项目独立聊天，由 Agent Sessions 内部分好 PROJECTS 与 CONVERSATIONS）
-  const maybeCloseLegacyStandaloneWorkspace = () => {
+  // 当 VS Code 处于无文件夹空白窗口（`workspaceFolders` 为空）时，自动挂载中立独立对话目录 `~/.multi-harness-hub/Conversations`：
+  // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
+  // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
+  // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
+  const ensureStandaloneWorkspaceMounted = ({ force = false } = {}) => {
     try {
+      if (!force && readHubConfig().autoMountStandaloneWorkspace === false) return false;
       if (vscode.env?.remoteName) return false;
-      if (vscode.workspace.workspaceFile) return false;
       const folders = vscode.workspace.workspaceFolders;
-      if (!Array.isArray(folders) || folders.length !== 1) return false;
-      const onlyPath = normalizePath(folders[0]?.uri?.fsPath || "").replace(/\\/g, "/");
-      if (!/\/\.multi-harness-hub\/conversations$/i.test(onlyPath)) return false;
+      if (Array.isArray(folders) && folders.length > 1) {
+        const hasRealFolder = folders.some((f) => {
+          const fp = f?.uri?.fsPath || "";
+          return fp && !isStandaloneScratchDir(fp);
+        });
+        if (hasRealFolder && typeof vscode.workspace.updateWorkspaceFolders === "function") {
+          for (let idx = folders.length - 1; idx >= 0; idx--) {
+            const fp = folders[idx]?.uri?.fsPath || "";
+            if (fp && isStandaloneScratchDir(fp)) {
+              try {
+                vscode.workspace.updateWorkspaceFolders(idx, 1);
+              } catch {}
+            }
+          }
+        }
+        return false;
+      }
+      if (vscode.workspace.workspaceFile) return false;
+      if (Array.isArray(folders) && folders.length > 0) return false;
 
       const hasDirtyTab = (vscode.window.tabGroups?.all || []).some((g) =>
         (g?.tabs || []).some((t) => Boolean(t?.isDirty))
       );
       if (hasDirtyTab) return false;
-      const lastCloseAt = Number(
-        context.globalState.get("harnessHub.lastStandaloneAutoUnmountAt", 0) || 0
+
+      const cooldownMs = force ? 2500 : 8000;
+      const lastMountAt = Number(
+        context.globalState.get("harnessHub.lastStandaloneAutoMountAt", 0) || 0
       );
-      if (Date.now() - lastCloseAt < 12000) return false;
+      if (Date.now() - lastMountAt < cooldownMs) return false;
+
+      const standaloneDir = ensureStandaloneWorkspaceDir();
+      if (!standaloneDir || !fs.existsSync(standaloneDir)) return false;
+
       Promise.resolve(
-        context.globalState.update("harnessHub.lastStandaloneAutoUnmountAt", Date.now())
+        context.globalState.update("harnessHub.lastStandaloneAutoMountAt", Date.now())
       ).catch(() => {});
-      Promise.resolve(vscode.commands.executeCommand("workbench.action.closeFolder")).catch(() => {});
+      Promise.resolve(
+        vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(standaloneDir), {
+          forceNewWindow: false,
+          forceReuseWindow: true,
+        })
+      ).catch(() => {});
       return true;
     } catch {
       return false;
@@ -1001,7 +1064,7 @@ function activate(context) {
 
   const earlySidebarTimer = setTimeout(revealPrimarySidebarHub, 60);
   const startupTimer = setTimeout(() => {
-    if (maybeCloseLegacyStandaloneWorkspace()) return;
+    if (ensureStandaloneWorkspaceMounted({ force: false })) return;
     revealPrimarySidebarHub();
     ensureOutOfBoxWorkbenchParity({ interactiveInstall: false })
       .catch(() => {})

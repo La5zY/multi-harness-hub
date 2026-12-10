@@ -117,9 +117,12 @@ class SessionsViewProvider {
     } catch {}
   }
 
-  // 注册外部交互回调（如临时 `/side` 旁路提问处理器）
-  setActionHandlers({ onAskSideQuestion = null } = {}) {
+  // 注册外部交互回调（如临时 `/side` 旁路提问处理器与无文件夹独立对话工作区兜底挂载器）
+  setActionHandlers({ onAskSideQuestion = null, onEnsureStandaloneWorkspace = null } = {}) {
     if (typeof onAskSideQuestion === "function") this._onAskSideQuestion = onAskSideQuestion;
+    if (typeof onEnsureStandaloneWorkspace === "function") {
+      this._onEnsureStandaloneWorkspace = onEnsureStandaloneWorkspace;
+    }
   }
 
   // 当磁盘文件/文件夹发生任何改名、移动嵌套、新建或删除（含 Finder / VS Code Explorer / 终端 / 侧栏）时，实时刷新全部文件树
@@ -833,6 +836,16 @@ class SessionsViewProvider {
       case "openInTerminal": {
         const targetHarness = msg.harness || "antigravity";
         const isExternalLaunch = msg.type === "openInTerminal";
+        if (
+          !isExternalLaunch &&
+          typeof this._onEnsureStandaloneWorkspace === "function" &&
+          (targetHarness === "codex" || (msg.type === "newSession" && !msg.projectPath)) &&
+          (!vscode.workspace.workspaceFolders || vscode.workspace.workspaceFolders.length === 0)
+        ) {
+          if (this._onEnsureStandaloneWorkspace()) {
+            break;
+          }
+        }
         const now = Date.now();
         if (!isExternalLaunch) {
           this._activeHarness = targetHarness;

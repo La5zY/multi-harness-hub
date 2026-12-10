@@ -21,6 +21,7 @@ const { findBinary } = require("../src/core/process");
 const { ProviderRegistry } = require("../src/providers/registry");
 const {
   VIBRANCY_TURN_RAIL_MARKER,
+  VIBRANCY_EXPLORER_SCRATCH_MARKER,
   discoverMcpCatalog,
   syncMcpServers,
   ensureSharedGlobalRulesFile,
@@ -29,6 +30,7 @@ const {
   ensureNativeThinkingEnabled,
   unregisterBuiltinHubMcpServer,
   writeReloadSignal,
+  recordVibrancyMarkerStamp,
   recordVibrancyTurnRailStamp,
 } = require("../src/core/mcpSync");
 const {
@@ -795,6 +797,7 @@ async function main() {
         try {
           const mainRaw = fs.readFileSync(perm.mainJsPath, "utf8");
           const hadMarkerBefore = mainRaw.includes(VIBRANCY_TURN_RAIL_MARKER);
+          const hadExplorerMarkerBefore = mainRaw.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
           const marker = "global.vscode_vibrancy_plugin = ";
           const endMarker = "; try{ import(";
           const mStart = mainRaw.indexOf(marker);
@@ -823,6 +826,16 @@ async function main() {
                   baseHome: HOME,
                 });
                 newlyPatchedTurnRailCss = Boolean(stampRes.newlyPatched);
+              }
+              if (combinedCss.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER)) {
+                const expStampRes = recordVibrancyMarkerStamp({
+                  marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
+                  hadMarkerBefore: hadExplorerMarkerBefore,
+                  baseHome: HOME,
+                });
+                if (expStampRes.newlyPatched) {
+                  newlyPatchedTurnRailCss = true;
+                }
               }
             }
           }

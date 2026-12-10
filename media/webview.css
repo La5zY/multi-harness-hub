@@ -459,7 +459,7 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   background: transparent;
   box-shadow: none;
 }
-/* 协同项目外圈 1px 高锐度细碎棱镜光环：波谷采用同色系纤细晶边（不断裂、不掺灰），两家协同流转双色，三家协同流转三色 */
+/* 协同项目外圈 1px 从右向左渐变流光细边：右侧深饱和参与模型色 → 向左渐变浅化（彻底取消扇形放射线伪影） */
 .project-header.is-collab-project::before {
   content: "";
   position: absolute;
@@ -468,31 +468,30 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  opacity: 0.84;
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(var(--c1), var(--rim-a)) 0deg 6deg,
-    rgba(var(--c1), var(--rim-low)) 6deg 10deg,
-    rgba(var(--c2), var(--rim-a)) 10deg 16deg,
-    rgba(var(--c2), var(--rim-low)) 16deg 20deg
+  opacity: 0.86;
+  background: linear-gradient(
+    270deg,
+    rgba(var(--c1), var(--rim-a)) 0%,
+    rgba(var(--c2), 0.72) 48%,
+    rgba(255, 255, 255, 0.55) 100%
   );
+  background-size: 180% 100%;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  animation: hub-ultra-orbit 8.4s linear infinite;
+  animation: hub-ultra-orbit 4.6s linear infinite;
 }
 .project-header.is-collab-project[data-collab-count="3"]::before {
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(var(--c1), var(--rim-a)) 0deg 6deg,
-    rgba(var(--c1), var(--rim-low)) 6deg 10deg,
-    rgba(var(--c2), var(--rim-a)) 10deg 16deg,
-    rgba(var(--c2), var(--rim-low)) 16deg 20deg,
-    rgba(var(--c3), var(--rim-a)) 20deg 26deg,
-    rgba(var(--c3), var(--rim-low)) 26deg 30deg
+  background: linear-gradient(
+    270deg,
+    rgba(var(--c1), var(--rim-a)) 0%,
+    rgba(var(--c2), 0.80) 35%,
+    rgba(var(--c3), 0.66) 68%,
+    rgba(255, 255, 255, 0.55) 100%
   );
+  background-size: 180% 100%;
 }
 .project-header.active-project.is-collab-project::before {
   opacity: 0.98;
@@ -557,11 +556,29 @@ body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
   background: rgba(139, 92, 246, 0.18);
   color: #ddd6fe;
 }
-/* 协同项目的计数徽标跟随最后一位参与模型的颜色（深浅主题通用） */
-.project-header.active-project.is-collab-project .proj-count,
+/* 协同项目的计数徽标与右侧多模型小图标：保持清晰透光胶囊衬底与微投影，在深色渐变右端依然一眼可辨 */
+.project-header.active-project.is-collab-project .proj-count {
+  color: #f8fafc;
+  font-weight: 650;
+  background: rgba(15, 20, 32, 0.72);
+}
 body.vscode-light .project-header.active-project.is-collab-project .proj-count,
 body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-count {
-  background: rgba(var(--c3), 0.16);
+  color: #0f172a;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+body.vscode-light .project-header.is-collab-project .proj-harnesses,
+body.vscode-high-contrast-light .project-header.is-collab-project .proj-harnesses {
+  background: none;
+  padding: 0;
+  filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 1px rgba(255, 255, 255, 0.92));
+}
+.project-header.is-collab-project .proj-harnesses {
+  background: none;
+  padding: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.78));
 }
 body.vscode-light .project-header.active-project .proj-count,
 body.vscode-high-contrast-light .project-header.active-project .proj-count {
@@ -655,8 +672,10 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
 }
 body.vscode-light .project-header.is-collab-project .proj-count,
 body.vscode-high-contrast-light .project-header.is-collab-project .proj-count {
-  color: #1e293b;
-  background: rgba(244, 247, 253, 0.78);
+  color: #0f172a;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.90);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
 }
 
 /* Git 状态徽标、脏改动提示与并行 Worktree 标签 / Git status badges & worktree pill */
@@ -897,7 +916,7 @@ body.vscode-high-contrast-light .session-item.active[data-harness="antigravity"]
 body.vscode-light .session-item.active[data-harness="codex"],
 body.vscode-high-contrast-light .session-item.active[data-harness="codex"] { --sess-tint: 5, 150, 105; }
 
-/* 外圈 1px 高密度锐利棱镜碎片边框：波谷保持同色系清透细线（轮廓完整不断裂、零灰雾杂色），高光碎片沿边缘持续流转（紫/蓝/绿） */
+/* 外圈 1px 从右向左渐变细晶边（右端深主色 → 中段浅亮色 → 左端晶白微光，与内部从右向左涌动像素浑然一体，无放射条纹） */
 .session-item.active::before {
   content: "";
   position: absolute;
@@ -906,80 +925,68 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"] { --s
   border-radius: inherit;
   pointer-events: none;
   z-index: 2;
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(139, 92, 246, 0.96) 0deg 5deg,
-    rgba(221, 214, 254, 0.98) 5deg 7.5deg,
-    rgba(139, 92, 246, 0.30) 7.5deg 11.25deg,
-    rgba(109, 40, 217, 0.92) 11.25deg 16deg,
-    rgba(167, 139, 250, 0.96) 16deg 18.5deg,
-    rgba(139, 92, 246, 0.30) 18.5deg 22.5deg
+  background: linear-gradient(
+    270deg,
+    rgba(109, 40, 217, 0.94) 0%,
+    rgba(167, 139, 250, 0.72) 52%,
+    rgba(245, 243, 255, 0.45) 100%
   );
+  background-size: 180% 100%;
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
     linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  animation: hub-ultra-orbit 7.2s linear infinite;
+  animation: hub-ultra-orbit 4.2s linear infinite;
 }
 .session-item.active[data-harness="antigravity"]::before {
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(59, 130, 246, 0.96) 0deg 5deg,
-    rgba(191, 219, 254, 0.98) 5deg 7.5deg,
-    rgba(59, 130, 246, 0.30) 7.5deg 11.25deg,
-    rgba(37, 99, 235, 0.92) 11.25deg 16deg,
-    rgba(96, 165, 250, 0.96) 16deg 18.5deg,
-    rgba(59, 130, 246, 0.30) 18.5deg 22.5deg
+  background: linear-gradient(
+    270deg,
+    rgba(29, 78, 216, 0.94) 0%,
+    rgba(96, 165, 250, 0.72) 52%,
+    rgba(240, 249, 255, 0.45) 100%
   );
+  background-size: 180% 100%;
 }
 .session-item.active[data-harness="codex"]::before {
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(16, 185, 129, 0.96) 0deg 5deg,
-    rgba(167, 243, 208, 0.98) 5deg 7.5deg,
-    rgba(16, 185, 129, 0.30) 7.5deg 11.25deg,
-    rgba(5, 150, 105, 0.92) 11.25deg 16deg,
-    rgba(52, 211, 153, 0.96) 16deg 18.5deg,
-    rgba(16, 185, 129, 0.30) 18.5deg 22.5deg
+  background: linear-gradient(
+    270deg,
+    rgba(4, 120, 87, 0.94) 0%,
+    rgba(52, 211, 153, 0.72) 52%,
+    rgba(236, 253, 245, 0.45) 100%
   );
+  background-size: 180% 100%;
 }
 
 body.vscode-light .session-item.active::before,
 body.vscode-high-contrast-light .session-item.active::before {
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(109, 40, 217, 0.94) 0deg 5deg,
-    rgba(139, 92, 246, 0.96) 5deg 7.5deg,
-    rgba(124, 58, 237, 0.28) 7.5deg 11.25deg,
-    rgba(91, 33, 182, 0.90) 11.25deg 16deg,
-    rgba(124, 58, 237, 0.94) 16deg 18.5deg,
-    rgba(124, 58, 237, 0.28) 18.5deg 22.5deg
+  background: linear-gradient(
+    270deg,
+    rgba(91, 33, 182, 0.90) 0%,
+    rgba(167, 139, 250, 0.68) 52%,
+    rgba(255, 255, 255, 0.92) 100%
   );
+  background-size: 180% 100%;
 }
 body.vscode-light .session-item.active[data-harness="antigravity"]::before,
 body.vscode-high-contrast-light .session-item.active[data-harness="antigravity"]::before {
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(29, 78, 216, 0.94) 0deg 5deg,
-    rgba(59, 130, 246, 0.96) 5deg 7.5deg,
-    rgba(37, 99, 235, 0.28) 7.5deg 11.25deg,
-    rgba(30, 64, 175, 0.90) 11.25deg 16deg,
-    rgba(37, 99, 235, 0.94) 16deg 18.5deg,
-    rgba(37, 99, 235, 0.28) 18.5deg 22.5deg
+  background: linear-gradient(
+    270deg,
+    rgba(29, 78, 216, 0.90) 0%,
+    rgba(96, 165, 250, 0.68) 52%,
+    rgba(255, 255, 255, 0.92) 100%
   );
+  background-size: 180% 100%;
 }
 body.vscode-light .session-item.active[data-harness="codex"]::before,
 body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::before {
-  background: repeating-conic-gradient(
-    from var(--hub-ultra-angle),
-    rgba(4, 120, 87, 0.94) 0deg 5deg,
-    rgba(16, 185, 129, 0.96) 5deg 7.5deg,
-    rgba(5, 150, 105, 0.28) 7.5deg 11.25deg,
-    rgba(6, 95, 70, 0.90) 11.25deg 16deg,
-    rgba(5, 150, 105, 0.94) 16deg 18.5deg,
-    rgba(5, 150, 105, 0.28) 18.5deg 22.5deg
+  background: linear-gradient(
+    270deg,
+    rgba(4, 120, 87, 0.90) 0%,
+    rgba(52, 211, 153, 0.68) 52%,
+    rgba(255, 255, 255, 0.92) 100%
   );
+  background-size: 180% 100%;
 }
 
 /* 内层立体凸起微像素棱镜画布层：始终位于图标与标题底层（z-index: 0），渲染 2.3px 级带高光斜面的流动凸起像素晶格 */
@@ -1005,8 +1012,16 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
 }
 
 @keyframes hub-ultra-orbit {
-  to {
+  0% {
+    --hub-ultra-angle: 0deg;
+    background-position: 100% 0%;
+  }
+  50% {
+    background-position: 25% 0%;
+  }
+  100% {
     --hub-ultra-angle: 360deg;
+    background-position: 100% 0%;
   }
 }
 
@@ -1127,25 +1142,25 @@ body.vscode-high-contrast-light .session-item.active[data-harness="codex"]::befo
 body.vscode-light .session-item.active .session-title,
 body.vscode-high-contrast-light .session-item.active .session-title {
   color: #0b1324;
-  text-shadow: none;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.90), 0 1px 1px rgba(255, 255, 255, 0.94);
 }
 .session-item.active .session-meta {
   color: #dce6f8;
-  text-shadow: 0 1px 2px rgba(4, 8, 18, 0.62);
+  text-shadow: 0 1px 2px rgba(4, 8, 18, 0.75);
 }
 body.vscode-light .session-item.active .session-meta,
 body.vscode-high-contrast-light .session-item.active .session-meta {
-  color: #1e293b;
-  text-shadow: none;
+  color: #162235;
+  text-shadow: 0 0 5px rgba(255, 255, 255, 0.88), 0 1px 1px rgba(255, 255, 255, 0.92);
 }
 .project-header.is-collab-project .proj-name {
   color: #f8fafc;
-  text-shadow: 0 1px 2px rgba(4, 8, 18, 0.62);
+  text-shadow: 0 1px 2px rgba(4, 8, 18, 0.75);
 }
 body.vscode-light .project-header.is-collab-project .proj-name,
 body.vscode-high-contrast-light .project-header.is-collab-project .proj-name {
   color: #0b1324;
-  text-shadow: none;
+  text-shadow: 0 0 6px rgba(255, 255, 255, 0.90), 0 1px 1px rgba(255, 255, 255, 0.94);
 }
 
 .rename-input {
@@ -1190,6 +1205,12 @@ body.vscode-high-contrast-light .rename-input {
   min-width: 0;
 }
 
+body.vscode-light .session-item.active .session-time,
+body.vscode-high-contrast-light .session-item.active .session-time {
+  font-weight: 600;
+  color: #0b1324;
+  text-shadow: 0 0 5px rgba(255, 255, 255, 0.92), 0 0 2px rgba(255, 255, 255, 0.95);
+}
 .session-time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
 /* 对话专属代码文件树与项目目录树 / Per-session & project file trees */
