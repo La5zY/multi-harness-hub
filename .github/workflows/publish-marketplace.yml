@@ -35,8 +35,10 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js
+      - name: Check cross-window state and concurrent Studio edits
+        run: node --test test/windowSessionStores.test.js test/studioOwnership.test.js
       - name: Check project removal, recovery and metadata integrity
-        run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations" test/auditData.test.js
+        run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
 
   build:
     if: github.event_name != 'push' || !github.event.deleted
