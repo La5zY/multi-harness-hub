@@ -6,6 +6,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { EventEmitter } = require("node:events");
 const { execFileSync } = require("node:child_process");
 const { HOME, normalizePath, projectNameFromPath } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, isJsonObject } = require("./fileStore");
@@ -83,21 +84,125 @@ function matchesProjectDirectory(record, folder, identity = readDirectoryIdentit
   return Boolean(uuid) && (!record.diskVolumeId || record.diskVolumeId === uuid);
 }
 
-// 用已经确认的原始根路径计算存储位置，使目录改名后仍能找到旧记忆。
+// 让文件系统提供实际拼写；离线目录保留最近可达祖先下面的原始大小写。
+function projectPathSpelling(folder) {
+  let ancestor = path.resolve(folder);
+  const missing = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(ancestor), ...missing.reverse()); }
+    catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return path.resolve(folder);
+      missing.push(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
+// 仅当实际文件系统确认两种拼写属于同一路径时，接受大小写不同的父目录匹配。
+function hasProjectPrefix(folder, root) {
+  if (folder === root || folder.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return true;
+  const prefix = folder.slice(0, root.length);
+  if ((folder.length !== root.length && folder[root.length] !== path.sep) ||
+      prefix.toLowerCase() !== root.toLowerCase()) return false;
+  return projectPathSpelling(prefix) === projectPathSpelling(root);
+}
+
+// 主窗口按需展示一次旧数据位置；独立 CLI 仍可从返回的 recoveryDir 查询。
+const bucketEvents = new EventEmitter();
+function onLegacyProjectBucket(listener) {
+  bucketEvents.on("unclaimed", listener);
+  return { dispose: () => bucketEvents.off("unclaimed", listener) };
+}
+
+function bucketSlug(name) {
+  return name.replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "project";
+}
+
+// 旧台账和 DAG 不记录项目路径。仅信任自动生成的记忆头或一致的制品元数据。
+function legacyBucketOwner(dir) {
+  const owners = new Set();
+  let hasUnscopedArtifact = false;
+  const memory = path.join(dir, "SHARED_MEMORY.md");
+  if (fs.existsSync(memory)) {
+    const fd = fs.openSync(memory, "r");
+    try {
+      const head = Buffer.alloc(16384);
+      const bytes = fs.readSync(fd, head, 0, head.length, 0);
+      const [title, root] = head.toString("utf8", 0, bytes).split(/\r?\n/);
+      if (title.startsWith("# Project Shared Memory · ")) {
+        const match = /^> Workspace Root: `(.+)`$/u.exec(root);
+        if (match && path.isAbsolute(match[1])) owners.add("path:" + projectPathSpelling(match[1]));
+        else if (root?.startsWith("> Scope: ")) owners.add("virtual:" + root.slice(9));
+      }
+    } finally { fs.closeSync(fd); }
+  }
+  const studio = path.join(dir, "studio");
+  if (fs.existsSync(studio)) for (const file of fs.readdirSync(studio)) {
+    if (!file.endsWith(".json")) continue;
+    const record = JSON.parse(fs.readFileSync(path.join(studio, file), "utf8"));
+    if (record.projectPath && path.isAbsolute(record.projectPath)) owners.add("path:" + projectPathSpelling(record.projectPath));
+    else if (record.projectPath) return "";
+    else hasUnscopedArtifact = true;
+  }
+  if (owners.size !== 1) return "";
+  const [owner] = owners;
+  return hasUnscopedArtifact && owner.startsWith("path:") ? "" : owner;
+}
+
+// 确认旧桶归属后保留其原位置和外部引用；新项目或无法确认的旧数据使用完整独立地址。
 function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
-  const rawKey = canonicalRoot || `virtual:${String(projectName || "workspace").trim().toLowerCase()}`;
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const hashInput = isCI ? rawKey.toLowerCase() : rawKey;
-  const hash = crypto.createHash("sha1").update(hashInput).digest("hex").slice(0, 8);
-  const readableSlug =
-    (projectNameFromPath(canonicalRoot) || projectName || "project")
-      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 36) || "project";
-  const dir = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory", `${readableSlug}-${hash}`);
+  const virtualName = String(projectName || "workspace").trim();
+  const spelling = canonicalRoot ? projectPathSpelling(canonicalRoot) : "";
+  const owner = canonicalRoot ? "path:" + spelling : "virtual:" + virtualName;
+  const base = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory");
+  const digest = crypto.createHash("sha256").update(owner).digest("hex");
+  const slug = bucketSlug(projectNameFromPath(spelling) || projectName || "project");
+  let dir = path.join(base, slug + "-" + digest);
+  const rawKey = canonicalRoot || "virtual:" + virtualName.toLowerCase();
+  const legacyKey = process.platform === "darwin" || process.platform === "win32" ? rawKey.toLowerCase() : rawKey;
+  const legacyHash = crypto.createHash("sha1").update(legacyKey).digest("hex").slice(0, 8);
+  const legacy = path.join(base, bucketSlug(projectNameFromPath(canonicalRoot) || projectName || "project") + "-" + legacyHash);
+  let recoveryDir = "";
+  if (fs.existsSync(legacy)) {
+    const marker = path.join(legacy, ".hub-project-owner-v2.json");
+    const readOwner = () => JSON.parse(fs.readFileSync(marker, "utf8")).owner;
+    let oldOwner = "";
+    try {
+      if (fs.existsSync(marker)) oldOwner = readOwner();
+      else {
+        oldOwner = legacyBucketOwner(legacy);
+        if (oldOwner === owner && !fs.existsSync(dir)) {
+          oldOwner = withFileLockSync(marker, () => {
+            if (fs.existsSync(marker)) return readOwner();
+            const confirmed = legacyBucketOwner(legacy);
+            if (confirmed === owner) atomicWriteTextSync(marker, JSON.stringify({ owner }) + "\n");
+            return confirmed;
+          });
+        }
+      }
+    } catch (error) {
+      // 不可读与归属不明是两种状态；瞬时 I/O 故障不能让项目改用其他桶。
+      const verifiedReadOnly = oldOwner === owner && ["EACCES", "EPERM", "EROFS"].includes(error.code);
+      if (!verifiedReadOnly && !(error instanceof SyntaxError)) throw error;
+      if (error instanceof SyntaxError) oldOwner = "";
+    }
+    if (oldOwner === owner && !fs.existsSync(dir)) dir = legacy;
+    else if ((!oldOwner || oldOwner === owner) && fs.readdirSync(legacy).length) {
+      recoveryDir = legacy;
+    }
+  }
+  const movedRecord = path.join(dir, ".hub-previous-bucket.json");
+  if (!recoveryDir && fs.existsSync(movedRecord)) {
+    const previous = JSON.parse(fs.readFileSync(movedRecord, "utf8")).previous;
+    if (typeof previous === "string" && path.dirname(previous) === base && fs.existsSync(previous)) recoveryDir = previous;
+  }
+  if (recoveryDir) bucketEvents.emit("unclaimed", { previous: recoveryDir, current: dir, project: canonicalRoot || virtualName });
   return {
     canonicalRoot,
     dir,
+    ...(recoveryDir ? { recoveryDir } : {}),
     memoryFile: path.join(dir, "SHARED_MEMORY.md"),
     ledgerFile: path.join(dir, "ledger.json"),
     studioDir: path.join(dir, "studio"),
@@ -178,8 +283,7 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
   // 将旧根及其后代映射到新根，保持子目录实际大小写。
   const remap = value => {
     if (!value) return value;
-    const key = isCI ? value.toLowerCase() : value;
-    return key === fromKey || key.startsWith(fromKey + path.sep)
+    return hasProjectPrefix(value, fromNorm)
       ? toNorm + value.slice(fromNorm.length) : value;
   };
   // 路径索引遵循平台大小写规则。
@@ -262,11 +366,20 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
   });
   if (superseded) return null;
   for (const [original, destination] of bucketMoves) {
-    const oldDir = projectBucketForRoot(original, "", baseHome).dir;
-    const newDir = projectBucketForRoot(destination, "", baseHome).dir;
-    if (oldDir === newDir || !fs.existsSync(oldDir) || fs.existsSync(newDir)) continue;
-    try { fs.renameSync(oldDir, newDir); } catch (error) {
-      if (!["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
+    const source = projectBucketForRoot(original, "", baseHome);
+    const destinationBucket = projectBucketForRoot(destination, "", baseHome);
+    const oldDir = source.dir;
+    const newDir = destinationBucket.dir;
+    if (oldDir === newDir) continue;
+    if (!fs.existsSync(newDir) && fs.existsSync(oldDir)) {
+      try { fs.renameSync(oldDir, newDir); }
+      catch (error) { if (!["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error.code)) throw error; }
+    }
+    // 目的桶已有数据或存在不明归属的源桶时，两份都保留，并在下次启动继续提示旧资料的位置。
+    const previous = fs.existsSync(oldDir) ? oldDir : source.recoveryDir;
+    if (previous && previous !== newDir) {
+      fs.mkdirSync(newDir, { recursive: true });
+      atomicWriteTextSync(path.join(newDir, ".hub-previous-bucket.json"), JSON.stringify({ previous }) + "\n");
     }
   }
   const file = resolveProjectAliasStorePath(baseHome);
@@ -290,6 +403,6 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
 }
 
 module.exports = {
-  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
+  onLegacyProjectBucket, hasProjectPrefix, readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 };

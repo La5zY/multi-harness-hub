@@ -32,7 +32,7 @@ const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/file
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
-const { findBinary, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure, shellQuote } = require("../core/cliProcesses");
+const { findBinary, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure } = require("../core/cliProcesses");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
@@ -680,16 +680,16 @@ class CodexProvider extends BaseProvider {
     return findBinary("codex", candidates);
   }
 
-  // 组装在集成终端中启动或恢复指定 Codex 会话的命令行字符串
+  // 组装在集成终端中启动或恢复指定 Codex 会话的程序路径及逐项参数
   buildTerminalCommand(cliBin, { sessionId, projectPath, prompt } = {}) {
-    const parts = [shellQuote(cliBin)];
+    const parts = [cliBin];
     if (sessionId) {
-      parts.push("resume", shellQuote(sessionId));
+      parts.push("resume", sessionId);
     } else if (projectPath) {
-      parts.push("-C", shellQuote(projectPath));
+      parts.push("-C", projectPath);
     }
-    if (prompt) parts.push(shellQuote(prompt));
-    return parts.join(" ");
+    if (prompt) parts.push(prompt);
+    return parts;
   }
 
   // 校验指定 Codex 线程在本地数据库中是否仍然存活且未归档，防止有效精读线程被误丢弃导致另开新框
@@ -775,6 +775,7 @@ class CodexProvider extends BaseProvider {
       sessionTitle,
       deepReadTitle = "",
       allowWorkspaceWrite = false,
+      taskDispatch = false,
       sideChatHandoff = false,
       deadline = Date.now() + DISPATCH_TIMEOUT_MS, signal,
       onSessionCreated,
@@ -783,7 +784,7 @@ class CodexProvider extends BaseProvider {
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
     if (!prompt) return false;
     const cli = this.resolveCliBinary(vscodeApi);
-    if (!cli) return false;
+    if (!cli) return taskDispatch ? { ok: false, dispatched: false } : false;
 
     // 若已有固定会话 ID，先直接把右侧 Codex 面板定位到该会话（绝不调用 chatgpt.newChat 新建空对话框）
     // Focus Codex Side Chat directly onto the existing persistent session if known (never open a blank new chat)
@@ -830,9 +831,8 @@ class CodexProvider extends BaseProvider {
     const listeners = [];
     let closed = false;
 
-    // 从活跃子进程集合移除 `codex app-server` 并清理未决 RPC 请求
+    // 关闭 RPC 并请求停止。进程和标准流实际关闭后再解除所有权。
     const cleanupChild = () => {
-      this._activeChildren.delete(child);
       if (closed) return;
       closed = true;
       for (const { reject } of pending.values()) {
@@ -985,7 +985,10 @@ class CodexProvider extends BaseProvider {
 
     child.stderr.resume();
     child.stdin.on("error", cleanupChild);
-    child.on("close", cleanupChild);
+    child.once("close", () => {
+      this._activeChildren.delete(child);
+      cleanupChild();
+    });
     child.on("error", cleanupChild);
 
     let activeThreadId = "";
@@ -1159,7 +1162,7 @@ class CodexProvider extends BaseProvider {
         };
       }
       const succeeded = Boolean(turnRes.ok);
-      return { ok: succeeded, sessionId: activeThreadId, reused, via: "extension" };
+      return { ok: succeeded, ...(taskDispatch ? { accepted: succeeded } : {}), sessionId: activeThreadId, reused, via: "extension" };
     } catch (error) {
       cleanupChild();
       return sideChatHandoff ? {

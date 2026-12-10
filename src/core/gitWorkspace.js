@@ -4,7 +4,7 @@
  */
 "use strict";
 
-const { projectBucketForRoot, matchesProjectDirectory } = require("./projectFolderStore");
+const { projectBucketForRoot, matchesProjectDirectory, hasProjectPrefix } = require("./projectFolderStore");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -148,16 +148,12 @@ function lookupWorktreePlacement(targetPath, baseHome = HOME) {
   const norm = normalizePath(targetPath);
   if (!norm) return "";
   const map = readWorktreePlacements(baseHome);
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const normCmp = isCI ? norm.toLowerCase() : norm;
-  const sep = path.sep;
 
   let bestLen = 0;
   let bestMain = "";
   for (const [wtKey, rec] of Object.entries(map)) {
     if (!rec?.mainRepoRoot) continue;
-    const keyCmp = isCI ? wtKey.toLowerCase() : wtKey;
-    if (normCmp === keyCmp || normCmp.startsWith(keyCmp + sep)) {
+    if (hasProjectPrefix(norm, wtKey)) {
       if (wtKey.length > bestLen) {
         bestLen = wtKey.length;
         bestMain = rec.mainRepoRoot;
@@ -1247,8 +1243,6 @@ function findOrphanedRecords({ projects = [], sessions = [] } = {}, { baseHome =
 function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
   const norm = applyPathRemaps(projectPath, baseHome) || normalizePath(projectPath);
   if (!norm) return "";
-  const isCI = process.platform === "darwin" || process.platform === "win32";
-  const cmpNorm = (isCI ? norm.toLowerCase() : norm).replace(/[\\/]+$/, "");
   const topoPath = path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
   if (fs.existsSync(topoPath)) {
     try {
@@ -1258,16 +1252,14 @@ function resolveCanonicalProjectRoot(projectPath = "", baseHome = HOME) {
           ? Object.values(parsed.customProjects)
           : [];
       const original = normalizePath(projectPath);
-      const originalKey = isCI ? original.toLowerCase() : original;
       let bestMatch = "";
       let mappedMatch = "";
       for (const entry of customs) {
         const cp = normalizePath(entry?.path || "");
         if (!cp) continue;
-        const key = isCI ? cp.toLowerCase() : cp;
-        if ((originalKey === key || originalKey.startsWith(key + path.sep)) &&
+        if (hasProjectPrefix(original, cp) &&
             cp.length > bestMatch.length && entry.diskIdentity && matchesProjectDirectory(entry, cp)) bestMatch = cp;
-        if ((cmpNorm === key || cmpNorm.startsWith(key + path.sep)) && cp.length > mappedMatch.length) mappedMatch = cp;
+        if (hasProjectPrefix(norm, cp) && cp.length > mappedMatch.length) mappedMatch = cp;
       }
       // 原父项目仍存在时，已搬出的子项目遵循历史映射；重新登记的旧目录保留自己的身份。
       if (mappedMatch && (!bestMatch || (original !== norm && applyPathRemaps(bestMatch, baseHome) === bestMatch))) {

@@ -66,6 +66,7 @@ const {
   getDaemonStatus,
   ensureLocalDaemonRunning,
   parseRoomJoinInput,
+  listLanIpv4Addresses,
 } = require("../daemon/liveRoomDaemon");
 const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
 const { ProviderRegistry } = require("../providers/harnessProviderRegistry");
@@ -861,12 +862,17 @@ async function executeMcpTool(name, rawArgs = {}) {
           device: os.hostname(),
         });
         if (joined?.ok) {
+          if (joined.room?.roomId !== parsed.roomId || joined.room?.inviteToken !== parsed.inviteToken ||
+              typeof joined.peerId !== "string" || !joined.peerId.trim()) {
+            return { ok: false, error: "Room service did not confirm the invited room and peer" };
+          }
+          const inviteUrl = `${parsed.apiBaseUrl}/room/${parsed.roomId}?token=${encodeURIComponent(parsed.inviteToken)}`;
           writeActiveRoomConfig(
             {
               mode: "member",
               apiBaseUrl: parsed.apiBaseUrl,
-              lanUrl: args.inviteUrl,
-              localUrl: args.inviteUrl,
+              lanUrl: inviteUrl,
+              localUrl: inviteUrl,
               roomId: parsed.roomId,
               inviteToken: parsed.inviteToken,
               projectPath,
@@ -891,12 +897,19 @@ async function executeMcpTool(name, rawArgs = {}) {
         { "X-Daemon-Token": daemon.info.token }
       );
       if (created?.ok) {
+        const local = parseRoomJoinInput(created.localUrl);
+        const lan = parseRoomJoinInput(created.lanUrl);
+        if (!local || !lan || local.apiBaseUrl !== daemon.info.localApiUrl ||
+            ![daemon.info.localApiUrl, ...listLanIpv4Addresses().map(ip => `http://${ip}:${daemon.info.port}`)].includes(lan.apiBaseUrl) ||
+            [local, lan, created.room].some(binding => binding?.roomId !== created.roomId || binding?.inviteToken !== created.inviteToken)) {
+          return { ok: false, error: "Local daemon did not confirm the room and its invite addresses" };
+        }
         writeActiveRoomConfig(
           {
             mode: "host",
             apiBaseUrl: daemon.info.localApiUrl,
-            lanUrl: created.lanUrl,
-            localUrl: created.localUrl,
+            lanUrl: `${lan.apiBaseUrl}/room/${lan.roomId}?token=${encodeURIComponent(lan.inviteToken)}`,
+            localUrl: `${local.apiBaseUrl}/room/${local.roomId}?token=${encodeURIComponent(local.inviteToken)}`,
             roomId: created.roomId,
             inviteToken: created.inviteToken,
             projectPath,
@@ -913,7 +926,7 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     case "hub_room_share_artifact": {
       const artifacts = args.artifactId
-        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME, strictProject: true })].filter(Boolean)
+        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME })].filter(Boolean)
         : listStudioArtifacts({ projectPath, projectName, baseHome: BASE_HOME });
       if (args.artifactId && !artifacts.length) return { ok: false, error: "Artifact not found in the active project" };
       const board = getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME });

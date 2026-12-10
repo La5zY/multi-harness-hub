@@ -1523,12 +1523,16 @@
     const enabledSet = new Set(state.enabledHarnesses);
 
     // 创建顶部单个模型工作空间筛选胶囊按钮并绑定切换点击事件
-    const makeChip = (id, html, title) => {
+    const makeChip = (id, title) => {
       const btn = document.createElement("button");
       btn.className = "chip" + (state.filterHarness === id ? " active" : "");
       btn.dataset.filter = id;
       btn.title = title;
-      btn.innerHTML = html;
+      btn.innerHTML = id === "all" ? ICONS.allGrid : (Object.hasOwn(ICONS, id) ? ICONS[id] : "");
+      const count = document.createElement("span");
+      count.id = "cnt-" + id;
+      count.textContent = String(state.counts[id] || 0);
+      btn.appendChild(count);
       btn.addEventListener("click", () => {
         closeCtxMenu();
         closeToolsPopover();
@@ -1544,16 +1548,14 @@
     };
 
     filterChips.appendChild(
-      makeChip("all", `${ICONS.allGrid}<span id="cnt-all">${state.counts.all || 0}</span>`, "All harnesses")
+      makeChip("all", "All harnesses")
     );
 
     for (const h of CATALOG) {
       if (enabledSet.size > 0 && !enabledSet.has(h.id)) continue;
-      const cnt = state.counts[h.id] || 0;
       filterChips.appendChild(
         makeChip(
           h.id,
-          `${ICONS[h.id] || ""}<span id="cnt-${h.id}">${cnt}</span>`,
           `${h.name} (${capabilityTag(h.id)})`
         )
       );

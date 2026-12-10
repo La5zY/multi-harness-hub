@@ -21,7 +21,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { escapeHtml: _escapeHtml } = require("../core/htmlEscaping");
 const { isPidAlive: isProcessAlive, terminateOwnedChild } = require("../core/cliProcesses");
-const { withFileLockSync } = require("../core/fileStore");
+const { withFileLockSync, atomicWriteTextSync, readJsonStore, isJsonObject } = require("../core/fileStore");
 
 const DEFAULT_HOME = os.homedir();
 
@@ -79,6 +79,16 @@ function _readJsonSafe(fp, fallback) {
   }
 }
 
+// 动态名称保留普通 JSON 对象的磁盘与 HTTP 格式，内存中仅访问字典自己的键。
+function roomDictionary(entries) {
+  return Object.assign(Object.create(null), entries);
+}
+
+// 只定义可枚举的数据项，调用者给定的名称不参与对象行为。
+function setRoomEntry(dictionary, key, value) {
+  Object.defineProperty(dictionary, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 // 以 `0600` 私有权限跨进程原子替换写入包含房间邀请令牌的 JSON 状态文件，绝不产生半截损坏文件
 function _writeJsonSafe(fp, obj) {
   const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
@@ -124,10 +134,40 @@ function _extractHostWithoutPort(hostHeader) {
   return h.split(":")[0] || "127.0.0.1";
 }
 
+// 旧登记可以只有房间标识；已提供的凭据与 URL 必须仍是同一份合法绑定。
+function validRoomBinding(binding) {
+  if (!isJsonObject(binding) || typeof binding.roomId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(binding.roomId)) return false;
+  if (binding.projectPath !== undefined && typeof binding.projectPath !== "string") return false;
+  if (binding.mode !== undefined && !["host", "member"].includes(binding.mode)) return false;
+  if (binding.inviteToken !== undefined && (typeof binding.inviteToken !== "string" || !/^[!-~]{1,512}$/.test(binding.inviteToken))) return false;
+  if (binding.apiBaseUrl !== undefined) {
+    try {
+      const url = new URL(binding.apiBaseUrl);
+      if (!["http:", "https:"].includes(url.protocol) || url.origin !== binding.apiBaseUrl || !binding.inviteToken) return false;
+      if (binding.mode === "host" && !_isLoopbackAddress(url.hostname.replace(/^\[|\]$/g, ""))) return false;
+    } catch { return false; }
+  }
+  for (const link of [binding.lanUrl, binding.localUrl]) {
+    if (link === undefined) continue;
+    const parsed = parseRoomJoinInput(link);
+    if (!parsed || parsed.roomId !== binding.roomId || parsed.inviteToken !== binding.inviteToken) return false;
+    if (binding.mode === "member" && parsed.apiBaseUrl !== binding.apiBaseUrl) return false;
+  }
+  return true;
+}
+
+function validRoomRegistry(data) {
+  if (!isJsonObject(data)) return false;
+  if (!Object.hasOwn(data, "byProject")) return validRoomBinding(data);
+  return isJsonObject(data.byProject) && Object.entries(data.byProject).every(([key, binding]) =>
+    path.isAbsolute(key) && validRoomBinding(binding) && (!binding.projectPath || path.resolve(binding.projectPath) === path.resolve(key))) &&
+    (data.defaultRoom == null || validRoomBinding(data.defaultRoom));
+}
+
 // 读取当前工作区（按 `projectPath` 隔离绑定，无项目路径时回退默认槽）已加入或主持的活跃协同房间连接配置
 function readActiveRoomConfig(baseHome = DEFAULT_HOME, projectPath = "") {
   const { activeRoomFile } = resolveDaemonStatePaths(baseHome);
-  const raw = _readJsonSafe(activeRoomFile, null);
+  const raw = readJsonStore(activeRoomFile, null, { validate: validRoomRegistry });
   if (!raw || typeof raw !== "object") return null;
   if (raw.byProject && typeof raw.byProject === "object") {
     if (projectPath) {
@@ -137,7 +177,7 @@ function readActiveRoomConfig(baseHome = DEFAULT_HOME, projectPath = "") {
     }
     return raw.defaultRoom || Object.values(raw.byProject)[0] || null;
   }
-  if (projectPath && raw.projectPath && path.resolve(String(raw.projectPath)) !== path.resolve(String(projectPath))) {
+  if (projectPath && (!raw.projectPath || path.resolve(raw.projectPath) !== path.resolve(String(projectPath)))) {
     return null;
   }
   return raw.roomId ? raw : null;
@@ -150,19 +190,21 @@ function writeActiveRoomConfig(cfg, baseHome = DEFAULT_HOME, projectPath = "") {
   fs.mkdirSync(path.dirname(activeRoomFile), { recursive: true, mode: 0o700 });
   const key = projectPath ? path.resolve(String(projectPath)) : cfg?.projectPath ? path.resolve(String(cfg.projectPath)) : "";
   return withFileLockSync(activeRoomFile, () => {
-    const existing = _readJsonSafe(activeRoomFile, null);
+    if (cfg !== null && !validRoomBinding(cfg)) throw new Error("Invalid active room binding");
+    const existing = readJsonStore(activeRoomFile, null, { forUpdate: true, validate: validRoomRegistry });
     const store =
       existing && typeof existing === "object" && existing.byProject && typeof existing.byProject === "object"
-        ? { byProject: { ...existing.byProject }, defaultRoom: existing.defaultRoom || null }
+        ? { byProject: roomDictionary(existing.byProject), defaultRoom: existing.defaultRoom || null }
         : {
-            byProject: existing?.roomId && existing?.projectPath ? { [path.resolve(existing.projectPath)]: existing } : {},
+            byProject: roomDictionary(existing?.roomId && existing?.projectPath ? { [path.resolve(existing.projectPath)]: existing } : null),
             defaultRoom: existing?.roomId ? existing : null,
           };
     if (!cfg) {
       if (key) {
         delete store.byProject[key];
+        if (store.defaultRoom?.projectPath && path.resolve(store.defaultRoom.projectPath) === key) store.defaultRoom = Object.values(store.byProject)[0] || null;
       } else {
-        store.byProject = {};
+        store.byProject = roomDictionary();
         store.defaultRoom = null;
       }
       if (Object.keys(store.byProject).length === 0 && !store.defaultRoom) {
@@ -201,7 +243,9 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   const persisted = _readJsonSafe(paths.roomsStoreFile, { rooms: {} });
   const rooms = new Map();
   for (const [rid, rObj] of Object.entries(persisted?.rooms || {})) {
-    if (rObj && rObj.roomId) rooms.set(rid, rObj);
+    if (rObj && rObj.roomId) {
+      rooms.set(rid, { ...rObj, peers: roomDictionary(rObj.peers), artifacts: roomDictionary(rObj.artifacts), exposedPorts: roomDictionary(rObj.exposedPorts) });
+    }
   }
 
   // roomId -> Set<http.ServerResponse> (SSE 实时订阅连接池 / Active SSE subscribers per room)
@@ -209,9 +253,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
 
   // 将内存中的全部局域网协同房间状态原子持久化写入本地 JSON 存储
   const persistRooms = () => {
-    const obj = {};
-    for (const [k, v] of rooms.entries()) obj[k] = v;
-    _writeJsonSafe(paths.roomsStoreFile, { version: 1, rooms: obj });
+    _writeJsonSafe(paths.roomsStoreFile, { version: 1, rooms: Object.fromEntries(rooms) });
   };
 
   // 向指定协同房间内所有在线的 SSE 客户端实时广播房间事件（对消费缓慢积压超 2MB 的慢连接自动断流防内存膨胀）
@@ -248,7 +290,9 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       req.on("end", () => {
         if (!raw.trim()) return resolve({});
         try {
-          resolve(JSON.parse(raw));
+          const value = JSON.parse(raw);
+          if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyntaxError();
+          resolve(value);
         } catch (err) {
           reject(err);
         }
@@ -265,6 +309,11 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     });
     res.end(body);
   };
+
+  // 客户端只收到稳定的分类提示，JSON 片段、内部路径和异常详情不进入网络响应。
+  const sendRequestError = (res, error) => error instanceof SyntaxError
+    ? sendJson(res, 400, { ok: false, error: "Expected a JSON object." })
+    : sendJson(res, 500, { ok: false, error: "Room request could not be completed." });
 
   // 校验请求是否携带本机守护进程管理令牌或来自本机回环管理调用
   const isPrivilegedHostCaller = (req) => {
@@ -496,20 +545,20 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           inviteToken,
           createdAt: now,
           updatedAt: now,
-          peers: {},
-          artifacts: {},
+          peers: roomDictionary(),
+          artifacts: roomDictionary(),
           tasks: [],
           goal: "",
           sharedMemoryMd: "",
           sharedSessions: [],
-          exposedPorts: {},
+          exposedPorts: roomDictionary(),
           events: [],
         };
 
         if (body.name) room.name = String(body.name);
         if (body.projectPath) room.projectPath = String(body.projectPath);
         room.updatedAt = now;
-        room.peers[peerId] = {
+        setRoomEntry(room.peers, peerId, {
           peerId,
           peerName,
           role: "host",
@@ -517,7 +566,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           harnesses: Array.isArray(body.harnesses) ? body.harnesses : ["antigravity", "codex", "claude"],
           joinedAt: now,
           lastSeenAt: now,
-        };
+        });
 
         rooms.set(roomId, room);
         persistRooms();
@@ -540,7 +589,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           room,
         });
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+        return sendRequestError(res, err);
       }
     }
 
@@ -557,7 +606,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         const now = Date.now();
         const peerId = String(body.peerId || `peer-${crypto.randomBytes(3).toString("hex")}`);
         const peerName = String(body.peerName || os.hostname() || "Teammate");
-        room.peers[peerId] = {
+        setRoomEntry(room.peers, peerId, {
           peerId,
           peerName,
           role: "member",
@@ -565,7 +614,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           harnesses: Array.isArray(body.harnesses) ? body.harnesses : ["antigravity", "codex", "claude"],
           joinedAt: room.peers[peerId]?.joinedAt || now,
           lastSeenAt: now,
-        };
+        });
         const ev = {
           id: `ev-${now.toString(36)}`,
           ts: now,
@@ -579,7 +628,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         broadcastRoomEvent(roomId, "room_update", { type: "peer_joined", peerId, peerName });
         return sendJson(res, 200, { ok: true, peerId, room });
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+        return sendRequestError(res, err);
       }
     }
 
@@ -661,10 +710,10 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         if (Array.isArray(body.sharedSessions)) room.sharedSessions = body.sharedSessions.slice(0, 30);
         if (Array.isArray(body.artifacts)) {
           for (const art of body.artifacts) {
-            if (art?.id) room.artifacts[art.id] = art;
+            if (art?.id) setRoomEntry(room.artifacts, art.id, art);
           }
         } else if (body.artifact?.id) {
-          room.artifacts[body.artifact.id] = body.artifact;
+          setRoomEntry(room.artifacts, body.artifact.id, body.artifact);
         }
         if (body.message) {
           room.events = [
@@ -756,7 +805,6 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           return sendJson(res, 400, { ok: false, error: "Invalid port number (1-65535)" });
         }
         const now = Date.now();
-        room.exposedPorts = room.exposedPorts || {};
         room.exposedPorts[String(port)] = {
           port,
           label: String(body.label || `Local Dev Server :${port}`),
@@ -807,7 +855,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       return sendJson(res, 404, { ok: false, error: `Unknown daemon route: ${pathname}` });
     } catch (err) {
       if (!res.headersSent) {
-        return sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+        return sendRequestError(res, err);
       }
       try {
         res.end();
@@ -877,10 +925,10 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     proxyReq.on("timeout", () => {
       proxyReq.destroy(new Error("Upstream preview timed out"));
     });
-    proxyReq.on("error", (err) => {
+    proxyReq.on("error", () => {
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end(`502 Localhost Preview Unreachable (127.0.0.1:${targetPort}): ${err.message}`);
+        res.end("Localhost preview is unavailable.");
       } else {
         res.end();
       }
@@ -915,7 +963,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
     } catch (err) {
       if (!res.headersSent) {
         res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end(err?.message || "Bad Request");
+        res.end("Invalid preview request.");
       } else {
         try {
           res.end();
@@ -1011,6 +1059,10 @@ function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs =
     let u;
     try {
       u = new URL(fullUrl);
+      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password) return resolve({ ok: false, error: "Invalid room service URL" });
+      if (Object.keys(headers).some(key => key.toLowerCase() === "x-daemon-token") && !_isLoopbackAddress(u.hostname.replace(/^\[|\]$/g, ""))) {
+        return resolve({ ok: false, error: "Daemon administration requires a loopback address" });
+      }
     } catch (err) {
       return resolve({ ok: false, error: err?.message || "Invalid URL" });
     }
@@ -1042,14 +1094,12 @@ function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs =
         });
         res.on("end", () => {
           try {
-            const parsed = JSON.parse(raw || "{}");
-            resolve({ status: res.statusCode || 200, ...parsed });
+            const parsed = JSON.parse(raw);
+            const status = res.statusCode || 500;
+            if (!isJsonObject(parsed) || typeof parsed.ok !== "boolean") throw Error();
+            resolve({ ...parsed, status, ok: status >= 200 && status < 300 && parsed.ok });
           } catch {
-            resolve({
-              ok: (res.statusCode || 500) < 400,
-              status: res.statusCode || 500,
-              raw,
-            });
+            resolve({ ok: false, status: res.statusCode || 500, error: "Invalid room service response" });
           }
         });
       }
@@ -1069,7 +1119,7 @@ async function getDaemonStatus(baseHome = DEFAULT_HOME, projectPath = "") {
   const { daemonInfoFile } = resolveDaemonStatePaths(baseHome);
   const info = _readJsonSafe(daemonInfoFile, null);
   const activeRoom = readActiveRoomConfig(baseHome, projectPath);
-  if (!info || !info.port || !isProcessAlive(info.pid)) {
+  if (!info || !Number.isInteger(info.port) || info.port < 1 || info.port > 65535 || !isProcessAlive(info.pid)) {
     return { running: false, info: null, activeRoom };
   }
   const health = await httpJsonRequest("GET", `http://127.0.0.1:${info.port}/api/health`, null, {}, 1800);
@@ -1078,7 +1128,7 @@ async function getDaemonStatus(baseHome = DEFAULT_HOME, projectPath = "") {
   }
   return {
     running: true,
-    info,
+    info: { ...info, localApiUrl: `http://127.0.0.1:${info.port}` },
     health,
     activeRoom,
   };
@@ -1095,12 +1145,14 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
   const owner = process.pid + ":" + crypto.randomUUID();
   // 在短临界区内完成租约接管与释放；异步等候 daemon 上线时不会阻塞同一宿主的其他任务。
   const acquire = () => withFileLockSync(spawnLock, () => {
-    if (fs.existsSync(spawnLock)) {
-      const holder = Number(fs.readFileSync(spawnLock, "utf8").split(":")[0]);
-      if (holder > 1 ? isProcessAlive(holder) : Date.now() - fs.statSync(spawnLock).mtimeMs < 8000) return false;
-      fs.unlinkSync(spawnLock);
+    let previous;
+    try { previous = fs.readFileSync(spawnLock, "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; previous = null; }
+    if (previous !== null) {
+      const holder = Number(previous.split(":")[0]);
+      if (!Number.isSafeInteger(holder) || holder <= 1 || isProcessAlive(holder)) return false;
     }
-    fs.writeFileSync(spawnLock, owner, { flag: "wx", mode: 0o600 });
+    atomicWriteTextSync(spawnLock, owner, { expectedText: previous, defaultMode: 0o600 });
     return true;
   });
   let ownsLease = false, child = null, spawnFailure = "";
@@ -1130,22 +1182,26 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
     return { ok: false, error: "Timed out starting local Live Room daemon" };
   } finally {
     if (ownsLease) withFileLockSync(spawnLock, () => {
-      if (fs.existsSync(spawnLock) && fs.readFileSync(spawnLock, "utf8") === owner) fs.unlinkSync(spawnLock);
+      try { if (fs.readFileSync(spawnLock, "utf8") === owner) fs.unlinkSync(spawnLock); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
     });
   }
 }
 
 // 从完整的房间邀请链接中提取 `apiBaseUrl`、`roomId` 与 `inviteToken`
 function parseRoomJoinInput(rawUrlOrCode) {
-  const s = String(rawUrlOrCode || "").trim();
+  if (typeof rawUrlOrCode !== "string") return null;
+  const s = rawUrlOrCode.trim();
   if (!s) return null;
   try {
     const u = new URL(s);
-    const m = u.pathname.match(/\/room\/([A-Za-z0-9_-]+)/);
+    if (!["https:", "http:"].includes(u.protocol) || u.username || u.password || u.hash) return null;
+    const m = u.pathname.match(/^\/room\/([A-Za-z0-9_-]+)\/?$/);
+    if (!m && u.pathname !== "/") return null;
     const roomId = m ? m[1] : u.searchParams.get("roomId") || "";
     const inviteToken = u.searchParams.get("token") || "";
     const apiBaseUrl = `${u.protocol}//${u.host}`;
-    if (roomId && inviteToken) {
+    if (/^[A-Za-z0-9_-]{1,256}$/.test(roomId) && /^[!-~]{1,512}$/.test(inviteToken)) {
       return { apiBaseUrl, roomId, inviteToken };
     }
   } catch {}
@@ -1176,4 +1232,5 @@ module.exports = {
   getDaemonStatus,
   ensureLocalDaemonRunning,
   parseRoomJoinInput,
+  listLanIpv4Addresses,
 };

@@ -1,6 +1,6 @@
 # Multi-Harness Hub 功能与交叉验证
 
-本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。日期为 2026-12-10（上海）。
+本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。验收日期为 2026-12-10 至 2026-12-11（上海）。
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
 
@@ -25,6 +25,8 @@ Claude 和 Antigravity 的原生命令仅返回派发回执。切换线程、返
 | 接 | `test/handoffRouting.test.js`、`test/handoffFlow.test.js`、`test/codexHandoff.test.js`、`test/sideChatTransport.test.js`。包含真实窗口间本地传输及模拟原生提交。 |
 | 屏 | `node test/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/workbenchAppearance.ui.test.js --capture-explorer`、`test/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
 | 物 | `test/studioOwnership.test.js` 与契。检查同一制品并发编辑、按项目写入、文档/幻灯片/画布读回、HTML/Markdown 文件。 |
+
+当前仓库在面向 `main` 的 PR 上运行 CodeQL。Astra 6.2 可以在同一 PR 发布审查意见。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
 
 ## 命令面板的 24 项公开操作
 
@@ -79,7 +81,7 @@ Claude 和 Antigravity 的原生命令仅返回派发回执。切换线程、返
 | 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
 | Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
 | Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
-| Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上预留、依赖、回执不明、恢复实测；下表列互斥 |
+| Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
 | Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
 | 轮次栏 | `ready`；`setRailUiState`；`attachDroppedFiles`；`jumpToSessionTurn` | 轮、屏：侧聊首页、窄侧栏、点击/悬停/拖动、附件投递不触发轮次跳转，迟到/跨会话回执不会移动选中环 |
 

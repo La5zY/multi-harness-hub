@@ -195,7 +195,7 @@ test("two same-title terminals launched in the same clock tick retain independen
   const cwd = fixture(t), bridge = new WorkspaceBridge(), now = Date.now;
   try {
     Date.now = () => 1700000000000;
-    await Promise.all(Array.from({length:3},() => bridge.runInHarnessTerminal({harnessId:"codex",title:"same",command:"fixture",cwd})));
+    await Promise.all(Array.from({length:3},() => bridge.runInHarnessTerminal({harnessId:"codex",title:"same",command:[process.execPath],cwd})));
   } finally { Date.now = now; }
   onClose(created[1]); bridge.dispose();
   assert.deepEqual(disposed,[created[0],created[2]]);
@@ -265,4 +265,203 @@ test("an unidentifiable lock stays intact; a crashed recovery owner with a known
   assert.equal(withFileLockSync(file,()=>42),42);
   assert.equal(fs.existsSync(lock),false);
   assert.equal(fs.existsSync(recovery),false);
+});
+
+test("Live Room dictionaries survive restart, public errors are bounded, and admin calls stay local", async t => {
+  const { startLiveRoomServer, httpJsonRequest, getDaemonStatus } = require("../src/daemon/liveRoomDaemon");
+  const baseHome = fixture(t);
+  const options = {host: "127.0.0.1", baseHome};
+  let daemon = await startLiveRoomServer(options);
+  try {
+    const route = suffix => daemon.info.localApiUrl + suffix;
+    const room = await httpJsonRequest("POST", route("/api/rooms/create"), {roomId: "release", peerId: "alice"});
+    assert.equal(room.ok, true);
+    const auth = {"X-Room-Token": room.inviteToken};
+    const checkRoom = () => {
+      const data = daemon.rooms.get("release");
+      for (const name of ["peers", "artifacts", "exposedPorts"]) assert.equal(Object.getPrototypeOf(data[name]), null);
+      assert.equal(data.peers.alice.peerId, "alice");
+      assert.equal(data.artifacts.notes.title, "Release notes");
+    };
+    const update = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {artifact: {id: "notes", title: "Release notes"}}, auth);
+    assert.equal(update.ok, true);
+    checkRoom();
+    await daemon.close();
+    daemon = await startLiveRoomServer(options);
+    checkRoom();
+    const daemonInfoFile = path.join(baseHome, ".multi-harness-hub", "daemon.json");
+    const info = JSON.parse(fs.readFileSync(daemonInfoFile, "utf8"));
+    fs.writeFileSync(daemonInfoFile, JSON.stringify({...info, localApiUrl: "http://example.test"}));
+    assert.equal((await getDaemonStatus(baseHome)).info.localApiUrl, daemon.info.localApiUrl);
+    const invalid = await fetch(route("/api/rooms/create"), {method: "POST", body: "incomplete fixture"});
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), {ok: false, error: "Expected a JSON object."});
+    const creds = await httpJsonRequest("GET", "https://example.test", null, {"X-Daemon-Token": "fixture"});
+    assert.deepEqual(creds, {ok: false, error: "Daemon administration requires a loopback address"});
+    const roomsStoreFile = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");
+    fs.unlinkSync(roomsStoreFile);
+    fs.mkdirSync(roomsStoreFile);
+    const unavailable = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {message: "ordinary update"}, auth);
+    assert.equal(unavailable.status, 500);
+    assert.equal(unavailable.error, "Room request could not be completed.");
+  } finally { await daemon.close(); }
+});
+
+test("preview detects an editor's concurrent atomic save and reads the new revision on refresh", async t => {
+  const dir = fixture(t);
+  const file = path.join(dir, "page.html");
+  const replacement = path.join(dir, "saved.html");
+  fs.writeFileSync(file, "<p>initial revision</p>");
+  fs.writeFileSync(replacement, "<p>updated revision</p>");
+  const server = new LoopbackHtmlServer();
+  t.after(() => server.dispose());
+  const { url } = await server.buildPreviewUrl(file, [dir]);
+  const originalOpen = fs.openSync;
+  let saved = false;
+  const patch = t.mock.method(fs, "openSync", function(target, flags, ...rest) {
+    const descriptor = originalOpen.call(this, target, flags, ...rest);
+    if (!saved && typeof flags === "number" && target === fs.realpathSync(file)) {
+      saved = true;
+      fs.renameSync(replacement, file);
+    }
+    return descriptor;
+  });
+  const interrupted = await fetch(url);
+  assert.equal(saved, true);
+  assert.equal(interrupted.status, 403);
+  assert.doesNotMatch(await interrupted.text(), /initial revision|updated revision/);
+  patch.mock.restore();
+  const current = await fetch(url);
+  assert.equal(current.status, 200);
+  assert.match(await current.text(), /updated revision/);
+});
+
+test("Windows deployment keeps a punctuated VSIX path separate from both bundled and custom editor commands", t => {
+  const { runIdeCli } = require("../scripts/deploy");
+  const dir = path.join(fixture(t), "Editor's R&D (local)");
+  const bin = path.join(dir, "bin"), app = path.join(dir, "resources", "app", "out");
+  fs.mkdirSync(bin, { recursive: true }); fs.mkdirSync(app, { recursive: true });
+  const wrapper = path.join(bin, "code.cmd"), exe = path.join(dir, "Code.exe"), entry = path.join(app, "cli.js");
+  for (const file of [wrapper, exe, entry]) fs.writeFileSync(file, "");
+  const args = ["--install-extension", path.join(dir, "Design 50% & review.vsix"), "--force"];
+  const bundled = runIdeCli(wrapper, args, "win32", (...parts) => parts);
+  assert.equal(bundled[0], fs.realpathSync(exe));
+  assert.deepEqual(bundled[1], [fs.realpathSync(entry), ...args]);
+  assert.equal(bundled[2].env.ELECTRON_RUN_AS_NODE, "1");
+  fs.unlinkSync(exe);
+  const custom = runIdeCli(wrapper, args, "win32", (...parts) => parts);
+  assert.equal(custom[2].windowsVerbatimArguments, true);
+  assert.equal(custom[2].env.MHH_BATCH_0, wrapper);
+  assert.equal(custom[2].env.MHH_BATCH_2, args[1]);
+  assert.ok(!custom[1].join(" ").includes(dir));
+  if (process.platform === "win32") {
+    fs.writeFileSync(path.join(bin,"observe.cjs"), 'console.log(JSON.stringify(process.argv.slice(2)))');
+    fs.writeFileSync(wrapper, '@"%MHH_FIXTURE_NODE%" "%~dp0observe.cjs" %*\r\n');
+    const observed = runIdeCli(wrapper, args, "win32", (file, argv, opts) =>
+      require("node:child_process").execFileSync(file, argv, { ...opts, env: { ...opts.env, MHH_FIXTURE_NODE:process.execPath } }));
+    assert.deepEqual(JSON.parse(observed), args);
+  }
+});
+
+test("Windows native terminal passes Unicode, punctuation and a trailing backslash as literal CLI arguments", t => {
+  const { windowsTerminalLaunch } = require("../src/core/windowsCliLaunch");
+  const dir = fixture(t), script = path.join(dir, "show args.cjs");
+  fs.writeFileSync(script, 'console.log(Buffer.from(JSON.stringify(process.argv.slice(2))).toString("base64"))');
+  const values = ["Review R&D (设计)", 'caption "review"', "C:\\Work Files\\"];
+  const launch = windowsTerminalLaunch(process.execPath, [script, ...values], "codex");
+  assert.ok(!launch.command.includes("caption"));
+  assert.equal(launch.env.MHH_TERMINAL_FILE, process.execPath);
+  if (process.platform === "win32") {
+    const [file,...args] = launch.command.split(" ");
+    const observed = require("node:child_process").execFileSync(file,args,{encoding:"utf8",env:{...process.env,...launch.env}});
+    assert.deepEqual(JSON.parse(Buffer.from(observed.trim(), "base64").toString("utf8")), values);
+  }
+});
+
+test("simultaneous local creates keep one complete winner; separate annotation edits retain both fields", async t => {
+  const baseHome = fixture(t);
+  const tree = require.resolve("../src/core/fileTreeSync");
+  const provider = require.resolve("../src/providers/antigravityProvider");
+  const source = `
+    const [op, filename, baseHome, arg] = process.argv.slice(1);
+    process.send("ready");
+    process.once("message", async () => {
+      if (op === "create") {
+        const result = await require(filename).createFileSystemEntry(null, {parentDir:baseHome,name:"notes.txt",initialContent:arg});
+        process.send(result.ok, () => process.disconnect());
+      } else {
+        const provider = new (require(filename).AntigravityProvider)({baseHome});
+        const result = provider._updateAnnotationPbtxt("daily", JSON.parse(arg));
+        process.send(result.ok, () => process.disconnect());
+      }
+    });`;
+  async function compete(op, filename, inputs) {
+    const children = inputs.map(arg => spawn(process.execPath, ["-e",source,op,filename,baseHome,arg], {stdio:["ignore","ignore","inherit","ipc"]}));
+    await Promise.all(children.map(child => once(child, "message")));
+    const results = children.map(child => once(child, "message"));
+    const exits = children.map(child => once(child, "exit"));
+    children.forEach(child => child.send("go"));
+    const replies = await Promise.all(results);
+    await Promise.all(exits);
+    return replies.map(([ok]) => ok);
+  }
+  const writes = await compete("create", tree, ["alice","bob"]);
+  assert.equal(writes.filter(Boolean).length, 1);
+  assert.equal(fs.readFileSync(path.join(baseHome,"notes.txt"),"utf8"), ["alice","bob"][writes.indexOf(true)]);
+  assert.deepEqual(await compete("annotate",provider,['{"title":"Notes"}','{"pinned":true}']), [true,true]);
+  const adapter = new (require(provider).AntigravityProvider)({baseHome});
+  const text = fs.readFileSync(path.join(adapter._annotationsDir,"daily.pbtxt"),"utf8");
+  assert.match(text,/title:"Notes"/);
+  assert.match(text,/pinned:true/);
+});
+
+test("a newly saved settings file, rules seed or annotation wins over an outdated write", t => {
+  const home = fixture(t);
+  const {saveIdeSettings} = require("../scripts/deploy");
+  const {ensureSharedGlobalRulesFile, resolveConfigPaths} = require("../src/core/mcpSync");
+  const {AntigravityProvider} = require("../src/providers/antigravityProvider");
+  const settings = path.join(home,"settings.json");
+  fs.writeFileSync(settings,'{"editor.fontSize":18}');
+  assert.throws(() => saveIdeSettings(settings, {theme:"glass"}, null), {code:"EEXIST"});
+  assert.throws(() => saveIdeSettings(settings, {theme:"glass"}, "{}"), /File changed/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings,"utf8")), {"editor.fontSize":18});
+  const rules = resolveConfigPaths(home).sharedRules;
+  const link = fs.linkSync;
+  fs.linkSync = function(source, target) {
+    if (target === rules) fs.writeFileSync(rules,"Rules saved by editor");
+    return link.call(this,source,target);
+  };
+  try { assert.equal(ensureSharedGlobalRulesFile(home),rules); }
+  finally { fs.linkSync = link; }
+  assert.equal(fs.readFileSync(rules,"utf8"),"Rules saved by editor");
+  const adapter = new AntigravityProvider({baseHome: home});
+  assert.equal(adapter._updateAnnotationPbtxt("daily",{title:"before"}).ok,true);
+  const note = path.join(adapter._annotationsDir,"daily.pbtxt");
+  const canonicalNote = fs.realpathSync(note);
+  const realRead = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = function(file, ...args) {
+    if ((file === note || file === canonicalNote) && ++reads === 2) fs.writeFileSync(note,'title:"Saved externally"');
+    return realRead.call(this,file,...args);
+  };
+  try { assert.equal(adapter._updateAnnotationPbtxt("daily",{pinned:true}).ok,false); }
+  finally { fs.readFileSync = realRead; }
+  assert.equal(fs.readFileSync(note,"utf8"),'title:"Saved externally"');
+});
+
+test("Linux turn navigation accepts an installed helper under a punctuated path and checks focus before every key", {skip:process.platform === "win32"}, async t => {
+  const {buildLinuxStepArgs} = require("../src/core/codexTurnStepper");
+  const dir = path.join(fixture(t), "Design & editor's tools");
+  fs.mkdirSync(dir);
+  const tool = path.join(dir, "xdotool");
+  fs.writeFileSync(tool, '#!/bin/sh\nif [ "$1" = getactivewindow ]; then echo "$TEST_PID"; else echo "$3" >> "$TEST_LOG"; fi\n', {mode:0o700});
+  const log = path.join(dir,"steps.txt");
+  const args = buildLinuxStepArgs(tool,44,"0.01",["Alt+Up","Alt+Down"]);
+  assert.ok(!args[1].includes(tool));
+  const options = { env: {...process.env,TEST_PID:"44",TEST_LOG:log} };
+  assert.equal((await exec("/bin/sh",args,options)).stdout.trim(),"OK:2");
+  assert.deepEqual(fs.readFileSync(log,"utf8").trim().split("\n"),["Alt+Up","Alt+Down"]);
+  options.env.TEST_PID = "45";
+  assert.equal((await exec("/bin/sh",args,options)).stdout.trim(),"ERR_NOT_FRONTMOST:0");
+  assert.equal(fs.readFileSync(log,"utf8").trim().split("\n").length,2);
 });

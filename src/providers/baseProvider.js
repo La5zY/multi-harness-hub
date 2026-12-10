@@ -155,8 +155,8 @@ class BaseProvider {
     return "";
   }
 
-  // 子类实现：构造在集成终端里启动或恢复会话的 CLI 命令字符串
-  // Subclass hook: build shell command to start/resume a session in VS Code terminal
+  // 子类实现：构造在集成终端里启动或恢复会话的 CLI 程序路径和逐项参数
+  // Subclass hook: build executable and argument list to start/resume a session in VS Code terminal
   buildTerminalCommand(_cliBin, _options) {
     return "";
   }
@@ -271,10 +271,14 @@ class BaseProvider {
         return {
           ok: true,
           via: extRes.via || "extension",
+          ...(options.taskDispatch ? { accepted: extRes.accepted === true } : {}),
           harnessName: this.name,
           sessionId: extRes.sessionId || options.sessionId || "",
           reused: Boolean(extRes.reused),
         };
+      }
+      if (options.taskDispatch && extRes?.dispatched !== false) {
+        return { ok: false, error: extRes?.error || "Native dispatch could not be confirmed. Check the conversation before retrying." };
       }
       if (extRes && typeof extRes === "object" && extRes.timedOut) {
         return {
@@ -345,7 +349,7 @@ class BaseProvider {
     }
 
     await copyPromptAsFallback();
-    return { ok: false, error: `Unable to send prompt to ${this.name}`, harnessName: this.name };
+    return { ok: false, dispatched: false, error: `Unable to send prompt to ${this.name}`, harnessName: this.name };
   }
 
   // 探测当前机器上可用的三种形态：VS Code 扩展 / 本地 CLI / 官方桌面端

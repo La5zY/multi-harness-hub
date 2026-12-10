@@ -282,9 +282,6 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
 // Escape a single POSIX shell argument for integrated terminal launch commands
 function shellQuote(arg) {
   const s = String(arg || "");
-  if (process.platform === "win32") {
-    return `"${s.replace(/"/g, '\\"')}"`;
-  }
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 

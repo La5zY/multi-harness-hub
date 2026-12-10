@@ -594,22 +594,26 @@ function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", ba
 }
 
 // 仅定位元数据文件；修改操作须在锁内读取其内容，避免使用先前的快照。
-function findStudioArtifactFile({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME, strictProject = false }) {
+function findStudioArtifactFile({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME }) {
   const cleanId = String(artifactId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
   if (!cleanId) return "";
   const filename = cleanId + ".json";
-  const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  const direct = path.join(studioDir, filename);
-  if (fs.existsSync(direct)) return direct;
-  if (strictProject && (projectPath || projectName)) return "";
+  if (projectPath || projectName) {
+    const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+    const direct = path.join(studioDir, filename);
+    return fs.existsSync(direct) ? direct : "";
+  }
   const root = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory");
+  let found = "";
   if (fs.existsSync(root)) {
     for (const bucket of fs.readdirSync(root)) {
       const candidate = path.join(root, bucket, "studio", filename);
-      if (fs.existsSync(candidate)) return candidate;
+      if (!fs.existsSync(candidate)) continue;
+      if (found) return ""; // 仅凭重复 ID 无法确认所属项目。
+      found = candidate;
     }
   }
-  return "";
+  return found;
 }
 
 // 读取公开制品；没有指定项目的旧式 ID 引用仍可跨桶查找。
@@ -626,7 +630,7 @@ function getStudioArtifact(options = {}) {
 function withStudioArtifact(options, kind, edit) {
   const label = { deck: "Deck", canvas: "Canvas", doc: "Document" }[kind] || "Artifact";
   const missing = { ok: false, error: `${label} not found: ${options.artifactId}` };
-  const file = findStudioArtifactFile({ ...options, strictProject: true });
+  const file = findStudioArtifactFile(options);
   if (!file) return missing;
   return withFileLockSync(file, () => {
     let record;
@@ -1144,8 +1148,8 @@ function appendDocSection({
  * ========================================================================== */
 
 // 从磁盘读取指定项目的多模型目标与子任务（Task DAG）状态文件
-function _readTaskState(projectPath = "", projectName = "", baseHome = HOME, forUpdate = false) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+function _readTaskState(projectPath = "", projectName = "", baseHome = HOME, forUpdate = false,
+  { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome)) {
   return readJsonStore(tasksFile, { goal: "", updatedAt: 0, tasks: [] }, {
     forUpdate,
     validate: state => state && Array.isArray(state.tasks) && state.tasks.every(task =>
@@ -1196,7 +1200,9 @@ function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
 
 // 获取项目完整的目标与多模型任务看板对象（含 goal、updatedAt 与 tasks）
 function getProjectTaskBoard({ projectPath = "", projectName = "", baseHome = HOME } = {}) {
-  return _readTaskState(projectPath, projectName, baseHome);
+  const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  const state = _readTaskState(projectPath, projectName, baseHome, false, bucket);
+  return bucket.recoveryDir ? { ...state, recoveryDir: bucket.recoveryDir } : state;
 }
 
 // 规范化单个 DAG 子任务的标题、指派模型、状态枚举、前置依赖与产出摘要
@@ -1288,6 +1294,7 @@ function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseH
     validateTaskGraph(board.tasks);
     const task = board.tasks.find(t => t.id === taskId);
     if (!task) return { ok: false, error: `Task not found: ${taskId}` };
+    if (task.dispatch && !hasLiveDispatch(task)) return { ok: false, unresolved: task.dispatch };
     if (task.dispatch || !["proposed", "approved"].includes(task.status)) {
       return { ok: false, error: `Task "${task.title}" is already active, completed, or awaiting dispatch confirmation.` };
     }
@@ -1296,7 +1303,6 @@ function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseH
     if (blocked.length) return { ok: false, error: `Complete the prerequisites first: ${blocked.join(", ")}` };
     const token = require("node:crypto").randomUUID();
     task.dispatch = { token, phase: "pending", pid: process.pid, at: Date.now(), previousStatus: task.status };
-    task.status = "in_progress";
     _writeTaskState(projectPath, projectName, board, baseHome);
     return { ok: true, goal: board.goal, task, token };
   });
@@ -1309,9 +1315,10 @@ function finishProjectTaskDispatch({ projectPath, projectName = "", taskId, toke
     const board = _readTaskState(projectPath, projectName, baseHome, true);
     const task = board.tasks.find(t => t.id === taskId);
     if (!task || task.dispatch?.token !== token) return false;
-    if (outcome === "unknown" && task.status === "in_progress") task.dispatch.phase = "unknown";
-    else {
-      if (outcome === "not_sent" && task.status === "in_progress") task.status = task.dispatch.previousStatus;
+    if (["unknown", "prefill", "clipboard-fallback", "terminal"].includes(outcome) && task.status === task.dispatch.previousStatus) {
+      task.dispatch.phase = outcome;
+    } else {
+      if (outcome === "sent" && task.status === task.dispatch.previousStatus) task.status = "in_progress";
       delete task.dispatch;
     }
     _writeTaskState(projectPath, projectName, board, baseHome);

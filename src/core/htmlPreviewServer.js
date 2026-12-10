@@ -187,8 +187,8 @@ class LoopbackHtmlServer {
     this._port = 0;
     this._startPromise = null;
     this._disposed = false;
-    this._salt = crypto.randomBytes(12).toString("hex");
-    // mountId -> absRootDir
+    this._salt = crypto.randomBytes(32);
+    // 每个挂载保存授权时的真实路径和文件/目录范围。
     this._mounts = new Map();
   }
 
@@ -232,10 +232,11 @@ class LoopbackHtmlServer {
     const absFile = path.resolve(String(filePath || ""));
     const rootDir = resolveHtmlServeRoot(absFile, workspaceRoots);
     const singleFileMode = rootDir === absFile;
-    const mountId = crypto.createHash("sha1").update(`${this._salt}:${rootDir}`).digest("hex").slice(0, 16);
+    const realRoot = fs.realpathSync(rootDir);
+    const mountId = crypto.createHmac("sha256", this._salt).update(JSON.stringify([rootDir, realRoot, singleFileMode])).digest("hex").slice(0, 32);
     const port = await this.ensureStarted();
     if (this._disposed) throw new Error("HTML preview server disposed");
-    this._mounts.set(mountId, rootDir);
+    this._mounts.set(mountId, { rootDir, realRoot, singleFileMode });
     const rel = singleFileMode
       ? encodeURIComponent(path.basename(absFile))
       : path.relative(rootDir, absFile).split(path.sep).map(encodeURIComponent).join("/");
@@ -250,6 +251,7 @@ class LoopbackHtmlServer {
 
   // 处理预览请求：校验挂载点路径沙箱边界、拦截 `.git`/`.env` 敏感文件并返回静态资源流
   _handleRequest(req, res) {
+    let file;
     try {
       const method = String(req.method || "GET").toUpperCase();
       if (method !== "GET" && method !== "HEAD") {
@@ -266,8 +268,8 @@ class LoopbackHtmlServer {
       }
 
       const mountId = segs[1];
-      const rootDir = this._mounts.get(mountId);
-      if (!rootDir) {
+      const mount = this._mounts.get(mountId);
+      if (!mount) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Unknown preview mount");
         return;
@@ -284,7 +286,7 @@ class LoopbackHtmlServer {
         })
         .join(path.sep);
 
-      const singleFileMount = fs.existsSync(rootDir) && fs.statSync(rootDir).isFile();
+      const { rootDir, realRoot, singleFileMode: singleFileMount } = mount;
       let targetPath = singleFileMount
         ? relDecoded === path.basename(rootDir) || !relDecoded
           ? rootDir
@@ -318,7 +320,6 @@ class LoopbackHtmlServer {
         res.end("File Not Found");
         return;
       }
-      const realRoot = fs.realpathSync(rootDir);
       const realTarget = fs.realpathSync(targetPath);
       if (singleFileMount ? realTarget !== realRoot : realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
@@ -331,7 +332,17 @@ class LoopbackHtmlServer {
         res.end("Forbidden");
         return;
       }
-      if (!fs.statSync(realTarget).isFile()) {
+      // 后续读取共用同一描述符。打开后复核真实路径和文件身份，避免替换时返回另一份内容。
+      file = fs.openSync(realTarget, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+      const opened = fs.fstatSync(file, { bigint: true });
+      const current = fs.statSync(realTarget, { bigint: true });
+      if (fs.realpathSync(targetPath) !== realTarget || fs.realpathSync(rootDir) !== realRoot ||
+          current.dev !== opened.dev || current.ino !== opened.ino) {
+        res.writeHead(403);
+        res.end("Preview target changed");
+        return;
+      }
+      if (!opened.isFile()) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("File Not Found");
         return;
@@ -351,7 +362,7 @@ class LoopbackHtmlServer {
       }
 
       if (ext === ".html" || ext === ".htm") {
-        const htmlRaw = fs.readFileSync(realTarget, "utf8");
+        const htmlRaw = fs.readFileSync(file, "utf8");
         const bridged = injectHtmlBridgeSnippet(htmlRaw);
         res.writeHead(200, headers);
         res.end(bridged, "utf8");
@@ -359,7 +370,8 @@ class LoopbackHtmlServer {
       }
 
       res.writeHead(200, headers);
-      const stream = fs.createReadStream(realTarget);
+      const stream = fs.createReadStream(realTarget, { fd: file, autoClose: true });
+      file = undefined;
       stream.on("error", () => {
         if (!res.headersSent) res.writeHead(500);
         res.end();
@@ -367,8 +379,11 @@ class LoopbackHtmlServer {
       res.once("close", () => stream.destroy());
       stream.pipe(res);
     } catch (err) {
-      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end(err?.message || "Internal Server Error");
+      const status = ["ENOENT", "ENOTDIR"].includes(err.code) ? 404 : ["EACCES", "EPERM", "ELOOP"].includes(err.code) ? 403 : 500;
+      if (!res.headersSent) res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(http.STATUS_CODES[status]);
+    } finally {
+      if (file !== undefined) fs.closeSync(file);
     }
   }
 

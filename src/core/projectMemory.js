@@ -92,12 +92,12 @@ const INTENT_META = {
 // 为任意项目生成确定性的共享记忆存储路径（统一复用 `resolveProjectBucketDir`，兼容已删 Worktree 的 `RailPlacement` 溯源）
 // Compute deterministic shared memory file & ledger paths under ~/.multi-harness-hub/project-memory
 function resolveProjectMemoryPaths(projectPath, projectName = "", baseHome = HOME) {
-  const { canonicalRoot, dir, memoryFile, ledgerFile } = resolveProjectBucketDir(
+  const { canonicalRoot, dir, memoryFile, ledgerFile, recoveryDir } = resolveProjectBucketDir(
     projectPath,
     projectName,
     baseHome
   );
-  return { canonicalRoot, dir, memoryFile, ledgerFile };
+  return { canonicalRoot, dir, memoryFile, ledgerFile, ...(recoveryDir ? { recoveryDir } : {}) };
 }
 
 // 安全读取文本文件头部指定字符数（自动跳过含 NUL 字节的二进制文件）
@@ -293,6 +293,7 @@ function syncProjectSharedMemory({
     `# Project Shared Memory · ${displayProjName}`,
     paths.canonicalRoot ? `> Workspace Root: \`${paths.canonicalRoot}\`` : `> Scope: ${displayProjName}`,
     `> Shared across **Antigravity · Codex · Claude Code** (auto-synced by Multi-Harness Hub)`,
+    ...(paths.recoveryDir ? [`> Previous project files awaiting ownership review: \`${paths.recoveryDir}\`.`] : []),
     "",
     "## Pinned Project Context & Architecture Notes",
   ];
@@ -385,6 +386,7 @@ function syncProjectSharedMemory({
 
   return {
     memoryFile: paths.memoryFile,
+    ...(paths.recoveryDir ? { recoveryDir: paths.recoveryDir } : {}),
     canonicalRoot: paths.canonicalRoot,
     pinnedNotes: pinnedBody.replace(/<!--[\s\S]*?-->/g, "").trim(),
     rules,

@@ -112,13 +112,14 @@ function withFileLockSync(targetPath, fn, { timeoutMs = 2500 } = {}) {
 }
 
 // 原子替换写入文本文件（若目标本身是软链接则自动穿透到真实目标文件写入，绝不破坏用户 dotfiles 软链）
-function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveExistingMode = true } = {}) {
+function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveExistingMode = true, expectedText } = {}) {
   let realTarget = path.resolve(String(filePath));
   try {
     if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
       realTarget = fs.realpathSync(realTarget);
     }
   } catch {}
+  if (typeof expectedText === "string") realTarget = fs.realpathSync(filePath);
   const dir = path.dirname(realTarget);
   fs.mkdirSync(dir, { recursive: true });
   let mode = defaultMode;
@@ -142,7 +143,17 @@ function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveE
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmpPath, realTarget);
+    if (expectedText === null) {
+      // 文件已完整写好后才公开名字；并发创建者先到时 link 以 EEXIST 失败，不会覆盖。
+      fs.linkSync(tmpPath, path.resolve(filePath));
+      fs.unlinkSync(tmpPath);
+    } else {
+      if (expectedText !== undefined && (fs.realpathSync(filePath) !== realTarget ||
+          fs.readFileSync(realTarget, "utf8") !== expectedText)) {
+        throw new Error(`File changed while preparing the update; retry with its latest contents: ${filePath}`);
+      }
+      fs.renameSync(tmpPath, realTarget);
+    }
   } catch (error) {
     try { fs.unlinkSync(tmpPath); } catch (cleanup) {
       if (cleanup.code !== "ENOENT") throw new AggregateError([error, cleanup], "Failed to write and remove temporary file " + tmpPath);

@@ -28,6 +28,7 @@ const {
   showTurnDirectoryPalette,
 } = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/gitWorkspace");
+const { onLegacyProjectBucket } = require("./core/projectFolderStore");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const {
   normalizePath,
@@ -188,6 +189,18 @@ function createReloadPromptWatcher(context, bridge) {
 
 // VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧微缩轮次轨、中央 Nexus 看板、主题自愈与全局命令
 function activate(context) {
+  // 旧资料没有可验证的项目根时，显示原目录，允许用户检查并手动合并所需内容。
+  const recoveryNotices = new Set();
+  context.subscriptions.push(onLegacyProjectBucket(({ previous, current, project }) => {
+    const key = previous + "\n" + current;
+    if (recoveryNotices.has(key)) return;
+    recoveryNotices.add(key);
+    const message = `Previous Hub files may belong to ${project}. Previous folder: ${previous}. Current folder: ${current}. Review the previous files before copying or merging them.`;
+    Promise.resolve(vscode.window.showWarningMessage(message, "Reveal Previous Folder"))
+      .then(choice => choice === "Reveal Previous Folder" && vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(previous)))
+      .catch(() => {});
+  }));
+
   // 独立目录的视图工具栏由宿主创建，折叠状态下也能为 CSS 提供稳定的身份标记。
   const syncStandaloneContext = () => {
     const folders = vscode.workspace.workspaceFolders || [];

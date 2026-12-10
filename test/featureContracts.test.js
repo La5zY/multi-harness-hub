@@ -129,6 +129,45 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     await call("hub_studio_delete",docId);
     assert.equal((await call("hub_studio_list")).artifacts.length,2);
     await call("hub_doc_get",docId,false);
+    const { readActiveRoomConfig, writeActiveRoomConfig } = require("../src/daemon/liveRoomDaemon");
+    const stateDir = path.join(baseHome, ".multi-harness-hub");
+    const activeFile = path.join(stateDir, "active-room.json");
+    await call("hub_room_create_or_join", {mode:"join", inviteUrl:room.localUrl});
+    const savedRoom = fs.readFileSync(activeFile, "utf8");
+    assert.equal(readActiveRoomConfig(baseHome, projectPath).mode, "member");
+    let status = 200;
+    let reply = {ok:true, peerId:"alice", room:{roomId:"other", inviteToken:"fixture"}};
+    const remote = require("node:http").createServer((request, response) => {
+      response.writeHead(request.url === "/api/health" ? 200 : status, {"content-type":"application/json"});
+      response.end(JSON.stringify(request.url === "/api/health" ? {ok:true} : reply));
+    });
+    await new Promise(resolve => remote.listen(0, "127.0.0.1", resolve));
+    try {
+      const origin = "http://127.0.0.1:" + remote.address().port;
+      const inviteUrl = origin + "/room/release?token=fixture";
+      for (const [code, receipt] of [[200, reply], [200, {ok:"true"}], [503, {ok:true, status:200}]]) {
+        status = code;
+        reply = receipt;
+        await call("hub_room_create_or_join", {mode:"join", inviteUrl}, false);
+        assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
+      }
+      const infoFile = path.join(stateDir, "daemon.json");
+      const info = fs.readFileSync(infoFile,"utf8");
+      try {
+        fs.writeFileSync(infoFile, JSON.stringify({...JSON.parse(info), port:remote.address().port}));
+        status = 200;
+        reply = {ok:true, roomId:"release", inviteToken:"fixture", room:{roomId:"release",inviteToken:"fixture"},
+          localUrl:inviteUrl, lanUrl:"https://example.test/room/release?token=fixture"};
+        await call("hub_room_create_or_join", {mode:"host"}, false);
+        assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
+      } finally { fs.writeFileSync(infoFile,info); }
+    } finally { await new Promise(resolve => remote.close(resolve)); }
+    for (const damaged of ["incomplete", JSON.stringify({byProject:[]}), JSON.stringify({byProject:{[projectPath]:{roomId:7}}})]) {
+      fs.writeFileSync(activeFile, damaged);
+      assert.equal(readActiveRoomConfig(baseHome, projectPath),null);
+      assert.throws(() => writeActiveRoomConfig({roomId:"valid"},baseHome,projectPath), /Cannot update/);
+      assert.equal(fs.readFileSync(activeFile,"utf8"), damaged);
+    }
     assert.deepEqual([...called].sort(), MCP_TOOLS.map(tool=>tool.name).sort());
     const inventory = read("docs/feature-verification.md");
     for (const name of called) assert.ok(inventory.includes("`" + name + "`"), "Undocumented MCP tool: " + name);
@@ -226,4 +265,84 @@ test("两个独立扩展进程同时认领同一节点，只产生一次派发�
     for (const {child} of workers) if (child.exitCode === null) child.kill();
     fs.rmSync(baseHome,{recursive:true,force:true});
   }
+});
+
+test("Nexus distinguishes native acceptance, a draft, clipboard and terminal delivery before permitting retry", async t => {
+  const Module = require("node:module");
+  const store = require("../src/core/studioArtifacts");
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-dag-receipts-"));
+  t.after(() => fs.rmSync(baseHome, {recursive: true, force: true}));
+  const scope = {baseHome, projectPath: path.join(baseHome, "project")};
+  fs.mkdirSync(scope.projectPath);
+  const file = require.resolve("../src/services/nexusDashboardPanel");
+  const loader = Module._load;
+  let choice;
+  const registered = Object.fromEntries(["claimProjectTaskDispatch", "finishProjectTaskDispatch"].map(name =>
+    [name, args => store[name]({...args, baseHome})]));
+  let NexusDashboardController;
+  try {
+    Module._load = function(request, parent, ...args) {
+      if (parent?.filename === file) {
+        if (request === "vscode") return {window: {showWarningMessage: async () => choice}};
+        if (request === "../ui/nexusDashboardTemplate") return {};
+        if (request === "./workspaceBridge") return {readHubConfig: () => ({launchMode: "auto"})};
+        if (request === "../core/projectMemory") return {syncProjectSharedMemory: () => ({memoryFile: "fixture"})};
+        if (request === "../core/studioArtifacts") return {...store, ...registered};
+      }
+      return loader.call(this, request, parent, ...args);
+    };
+    ({NexusDashboardController} = require(file));
+  } finally {Module._load = loader; delete require.cache[file];}
+  for (const [id, response, expected] of [
+    ["draft", {ok: true, via: "prefill"}, "prefill"],
+    ["copy", {ok: true, via: "clipboard-fallback"}, "clipboard-fallback"],
+    ["terminal", {ok: true, via: "terminal"}, "terminal"],
+    ["command", {ok: true, via: "extension"}, "unknown"],
+    ["failed", {ok: false, dispatched: false}, null],
+    ["received", {ok: true, accepted: true, via: "extension"}, "sent"],
+  ]) {
+    store.proposeGoalTaskDag({...scope, tasks: [{id, title: id}]});
+    let calls = 0;
+    const controller = Object.create(NexusDashboardController.prototype);
+    controller.pushNexusState = () => {};
+    controller._registry = {
+      loadAll: () => ({sessions: []}),
+      sendPrompt: async (_h, _vs, _b, options) => { assert.equal(options.taskDispatch, true); calls++; return response; },
+    };
+    const click = () => controller._handleMessage({type: "dispatchDagTask", projectPath: scope.projectPath, taskId: id});
+    const task = () => store.getProjectTaskBoard(scope).tasks.find(row => row.id === id);
+    choice = undefined;
+    await click();
+    assert.equal(task().status, expected === "sent" ? "in_progress" : "proposed");
+    if (expected && expected !== "sent") {
+      assert.equal(task().dispatch.phase, expected);
+      await click();
+      assert.equal(calls, 1);
+      choice = id === "copy" ? "Allow retry" : "Mark as sent";
+      await click();
+      assert.equal(calls, 1);
+      assert.equal(task().dispatch, undefined);
+      assert.equal(task().status, id === "copy" ? "proposed" : "in_progress");
+    } else assert.equal(task().dispatch, undefined);
+  }
+});
+
+test("a DAG provider never tries a second delivery channel after an uncertain native submission", async () => {
+  const { BaseProvider } = require("../src/providers/baseProvider");
+  let terminals = 0;
+  const provider = Object.create(BaseProvider.prototype);
+  provider.detectCapabilities = () => ({hasExtension: true, hasCli: true, cliPath: "fixture"});
+  provider.buildTerminalCommand = () => "fixture";
+  provider.sendPromptInExtension = async () => ({ok: false, error: "Receipt missing"});
+  const bridge = {runInHarnessTerminal: async () => { terminals++; return true; }};
+  const opts = {prompt: "fixture", taskDispatch: true};
+  const uncertain = await provider.sendPrompt({}, bridge, opts);
+  assert.equal(uncertain.ok, false);
+  assert.equal(terminals, 0);
+  provider.sendPromptInExtension = async () => ({ok: false, dispatched: false});
+  assert.equal((await provider.sendPrompt({}, bridge, opts)).via, "terminal");
+  assert.equal(terminals, 1);
+  provider.sendPromptInExtension = async () => ({ok: true, accepted: true, via: "extension"});
+  assert.equal((await provider.sendPrompt({}, bridge, opts)).accepted, true);
+  assert.equal(terminals, 1);
 });

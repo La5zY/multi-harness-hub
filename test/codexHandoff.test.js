@@ -65,7 +65,13 @@ function fixture(t, { resumeError = false, windowId = "17", dropTurn = false, ap
     // 公布模拟的打开命令并记录路由调用。
     commands: { getCommands: async () => ["vscode.open"], executeCommand: async (command, uri) => routes.push([command, uri]) },
   };
-  t.after(() => { provider.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => {
+    // Windows 在子进程关闭前会锁住其工作目录，先监听 close 再请求终止。
+    const closed = [...provider._activeChildren].map(child => once(child, "close"));
+    provider.dispose();
+    await Promise.all(closed);
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   return {
     provider, routes, api, dir,
     // 读取测试服务记录的请求。
@@ -104,6 +110,10 @@ test("failed resume never creates or sends another thread", async t => {
   assert.match((await f.send("existing")).error, /resume failed/);
   assert.deepEqual(f.routes, []);
   assert.equal(f.requests().at(-1).method, "thread/resume");
+  const [closing] = f.provider._activeChildren;
+  assert.ok(closing, "the failed RPC still owns its server until its pipes close");
+  await once(closing, "close");
+  assert.equal(f.provider._activeChildren.size, 0);
 });
 
 test("missing window routing fails before submitting a turn", async t => {

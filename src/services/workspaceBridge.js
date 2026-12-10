@@ -4,8 +4,11 @@
  */
 "use strict";
 
+const { shellQuote, findBinary } = require("../core/cliProcesses");
+const { windowsTerminalLaunch } = require("../core/windowsCliLaunch");
+
 const fs = require("node:fs");
-const os = require("node:os");
+const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
@@ -65,6 +68,7 @@ const {
 const { navigateCodexAxTurn } = require("../core/codexAccessibilityNavigation");
 
 const GIT_DIFF_SCHEME = "harness-hub-git";
+const SIDE_ANSWER_SCHEME = "harness-hub-side-answer";
 
 // 统一读取插件配置项，避免在多个服务里重复写默认值模板
 // Centralized reader for `harnessHub.*` settings so defaults stay in one place
@@ -237,7 +241,11 @@ class WorkspaceBridge {
     this._codexAxHintAt = 0;
     this._agyTurnJumpCmdsReady = false;
     this._agyTurnJumpReloadHinted = false;
+    this._sideAnswers = new Map();
     this._disposables = [
+      vscode.workspace.registerTextDocumentContentProvider(SIDE_ANSWER_SCHEME, {
+        provideTextDocumentContent: uri => this._sideAnswers.get(uri.toString()) || "",
+      }),
       vscode.window.onDidCloseTerminal(closed => this._terminals.delete(closed)),
       // 注册轻量只读 Git 虚拟文档提供器，支持跨工作区/Worktree 在中栏一步对比 HEAD 改动
       // Virtual read-only Git ref provider enabling native cross-workspace Diff in the center pane
@@ -253,6 +261,11 @@ class WorkspaceBridge {
         },
       }),
     ];
+    if (vscode.workspace.onDidCloseTextDocument) {
+      this._disposables.push(vscode.workspace.onDidCloseTextDocument(doc => {
+        if (doc.uri.scheme === SIDE_ANSWER_SCHEME) this._sideAnswers.delete(doc.uri.toString());
+      }));
+    }
   }
 
   // 递增指定模型的轮次跳转代数锁，用于安全中断同一模型上未完成的旧步进而不干扰其他模型
@@ -1373,7 +1386,16 @@ class WorkspaceBridge {
   // 在 VS Code 集成终端里启动/恢复各家官方 CLI，无缝兼容纯命令行与混用用户
   // Launch or resume vendor CLI inside a dedicated VS Code terminal for CLI/hybrid workflows
   async runInHarnessTerminal({ harnessId, title, command, cwd }) {
-    if (!command) return false;
+    if (!Array.isArray(command) || !command.length) return false;
+    const [file, ...args] = command;
+    let launch;
+    try {
+      launch = process.platform === "win32" ? windowsTerminalLaunch(file, args, harnessId, findBinary) :
+        { command: command.map(shellQuote).join(" ") };
+    } catch (error) {
+      vscode.window.showWarningMessage(error.message);
+      return false;
+    }
     let validCwd = cwd;
     if (!validCwd || !fs.statSync(validCwd, { throwIfNoEntry: false })?.isDirectory()) {
       const fallback = ensureStandaloneWorkspaceDir();
@@ -1384,10 +1406,11 @@ class WorkspaceBridge {
     const terminal = vscode.window.createTerminal({
       name: title || `${harnessId} CLI`,
       cwd: validCwd,
+      env: launch.env,
     });
     this._terminals.add(terminal);
     terminal.show(false);
-    terminal.sendText(command, true);
+    terminal.sendText(launch.command, true);
     return true;
   }
 
@@ -1680,21 +1703,6 @@ class WorkspaceBridge {
       return res || { ok: false };
     }
 
-    const sideDir = path.join(os.tmpdir(), "multi-harness-hub-side");
-    fs.mkdirSync(sideDir, { recursive: true });
-    try {
-      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-      for (const f of fs.readdirSync(sideDir)) {
-        const fp = path.join(sideDir, f);
-        try {
-          if ((fs.statSync(fp).mtimeMs || 0) < cutoff) fs.unlinkSync(fp);
-        } catch {}
-      }
-    } catch {}
-    const sideMdPath = path.join(
-      sideDir,
-      `ephemeral-side-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.md`
-    );
     const mdLines = [
       `# Ephemeral \`/side\` Answer · ${res.answeredByLabel || chosenHarness}`,
       "",
@@ -1707,8 +1715,19 @@ class WorkspaceBridge {
       String(res.answer || "").trim(),
       "",
     ];
-    fs.writeFileSync(sideMdPath, mdLines.join("\n"), "utf8");
-    await this.openCodeFile(sideMdPath);
+    // 旁路答案只归当前窗口持有，关闭只读文档后释放正文。
+    const uri = vscode.Uri.from({ scheme: SIDE_ANSWER_SCHEME, path: "/" + randomUUID() + "/Side Answer.md" });
+    this._sideAnswers.set(uri.toString(), mdLines.join("\n"));
+    try {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      if (readHubConfig().autoReaderMode !== false) {
+        try { await vscode.commands.executeCommand("markdown.showPreview", uri); return res; } catch {}
+      }
+      await vscode.window.showTextDocument(doc, { preview: true });
+    } catch (err) {
+      this._sideAnswers.delete(uri.toString());
+      throw err;
+    }
     return res;
   }
 
@@ -2245,6 +2264,7 @@ class WorkspaceBridge {
       } catch {}
     }
     this._terminals.clear();
+    this._sideAnswers.clear();
   }
 }
 

@@ -13,6 +13,7 @@
 | 临时 Codex / Claude 评审 | 每次用户请求启动一个只读 CLI，独立于持久对话。提示通过 stdin 输入 | 同时评审彼此独立；递归旁路请求被拦截。Codex 读取专用临时目录的最终答复，Claude 解析成功结果对象；超时、仅有进度或命令失败返回有界状态。默认期限分别为 110 秒和 75 秒 | `processLifecycle.test.js`、`hub.test.js` 的 `/side` 用例 |
 | Claude 精读与适配器 CLI | Claude 按请求启动一次打印模式。Codex/Antigravity 的命令由相应适配器追踪，收到 EOF 后无需继续等待输入 | 子进程结束时移出集合。适配器退出终止自己拥有的子进程；对忽略 TERM 的进程设置 1.2 秒退出宽限。Claude 精读持续排空 stderr，防止管道填满 | `processLifecycle.test.js`、`hub.test.js` 的精读及 stdin EOF 用例 |
 | Shell 与长期 CLI 终端 | 用户打开的通用 Shell 由编辑器拥有；Hub 为每次启动的 Harness CLI 保留对应终端实例 | 同模型、同名、同一毫秒启动的终端也能分别回收。一个终端关闭仅移除自己的句柄，其他终端继续 | `processLifecycle.test.js` 的同名终端用例 |
+| Windows CLI 与 Linux 原生轮次工具 | 标准 Windows IDE 入口按原生参数启动。自定义批处理走固定模板，不能无损传递的多行参数会显示提示。Linux 步进将工具路径和按键序列作为独立参数传入 | CLI 结束后原来的交互终端仍可用。回归使用带空格和标点的路径，并覆盖进程关闭与工作目录释放 | `windowsCliLaunch.js`、`processLifecycle.test.js`、`codexHandoff.test.js` |
 | Git 状态与代码审查 | 面板按仓库复用短期状态缓存。显式审查按选定目录读取一次完整的 Git 状态，再按实际索引和工作区改动决定是否需要 diff | 后台 status 禁用可选索引锁。仅有新增文件时无需运行 staged、unstaged diff 或额外的目录枚举进程。文件名中的方括号等按字面匹配 | `processLifecycle.test.js` 的真实临时 Git 仓库；`hub.test.js` 的 staged、工作树及最近提交用例 |
 | HTML 浏览器 | 一个编辑器提供器共享一个按需建立的回环 HTTP 服务，多个文件共享端口，各自有挂载范围 | 并发打开只启动一次；在 listen 回调前关闭也会退出。已绑定的服务在销毁时断开连接。响应中途关闭会清理文件流 | `processLifecycle.test.js`、`hub.test.js` 的 HTTP 预览用例 |
 | Live Room | 首次创建本地房间时，MCP 客户端按需启动用户级 detached Node 守护进程。房间 API 和预览分别占用端口，运行在同一个进程 | 同一用户目录以启动租约协调；取得租约后再次探活。等待者可接管已退出持有者的租约。关闭某一个 VS Code 或 MCP 客户端后，共享服务可继续为其他参与者工作 | `processLifecycle.test.js` 的四进程冷启动；`hub.test.js` 的房间、事件与预览用例 |

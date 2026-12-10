@@ -33,7 +33,7 @@ const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
 const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/fileChangeCache");
-const { findBinary, execFileAsync, peerReviewFailure, terminateOwnedChild, shellQuote } = require("../core/cliProcesses");
+const { findBinary, execFileAsync, peerReviewFailure, terminateOwnedChild } = require("../core/cliProcesses");
 const { querySqliteRows } = require("../core/sqlite");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 
@@ -605,12 +605,12 @@ class ClaudeProvider extends BaseProvider {
     return findBinary("claude", candidates);
   }
 
-  // 组装在集成终端中启动或恢复指定 Claude Code 会话的命令行字符串
+  // 组装在集成终端中启动或恢复指定 Claude Code 会话的程序路径及逐项参数
   buildTerminalCommand(cliBin, { sessionId, prompt } = {}) {
-    const parts = [shellQuote(cliBin)];
-    if (sessionId) parts.push("--resume", shellQuote(sessionId));
-    if (prompt) parts.push(shellQuote(prompt));
-    return parts.join(" ");
+    const parts = [cliBin];
+    if (sessionId) parts.push("--resume", sessionId);
+    if (prompt) parts.push(prompt);
+    return parts;
   }
 
   // 始终把 Claude Code 固定在右侧边栏，不抢占中间的代码主编辑区
@@ -748,11 +748,12 @@ class ClaudeProvider extends BaseProvider {
       sessionTitle,
       deepReadTitle = "",
       allowWorkspaceWrite = false,
+      taskDispatch = false,
       onSessionCreated,
     } = {}
   ) {
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
-    if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return false;
+    if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return taskDispatch ? { ok: false, dispatched: false } : false;
     await this._ensureSidebarLocation(vscodeApi);
 
     const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
@@ -800,6 +801,7 @@ class ClaudeProvider extends BaseProvider {
       // Only create a replacement session when the `.jsonl` file was genuinely deleted from disk;
       // if the file still exists, fall through to `claude-vscode.editor.open(sessionId, ...)` to stay in the same session!
       if (
+        !taskDispatch &&
         !runRes.ok &&
         sessionId &&
         !this.hasSessionOnDisk(sessionId) &&
@@ -828,8 +830,9 @@ class ClaudeProvider extends BaseProvider {
           } catch {}
         }
         await this.launchInExtension(vscodeApi, { sessionId: runRes.sessionId });
-        return { ok: true, sessionId: runRes.sessionId, reused, via: "extension" };
+        return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: runRes.sessionId, reused, via: "extension" };
       }
+      if (taskDispatch) return { ok: false, error: runRes.error || "Claude CLI did not confirm task delivery." };
     }
 
     // 2. CLI 未登录或不可用时，使用官方扩展命令把内容送入右侧边栏的对应会话

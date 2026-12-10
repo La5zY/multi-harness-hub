@@ -253,33 +253,23 @@ class IncrementalJsonlIndex {
   // 对指定 JSONL 文件执行增量扫描：只读取上次已消费换行符之后新追加的完整行
   scan(filePath, createState, onLine) {
     if (!filePath) return createState();
-    let st;
-    try {
-      st = fs.statSync(filePath, { bigint: true });
-    } catch {
-      this._entries.delete(filePath);
-      return createState();
-    }
-    if (!st.isFile() || st.size <= 0) {
-      this._entries.delete(filePath);
-      return createState();
-    }
-
-    const entry = this._entries.get(filePath);
-    const unchanged = entry && entry.size === st.size && entry.ino === st.ino &&
-      entry.dev === st.dev && entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs;
-    if (unchanged) {
-      this._entries.delete(filePath);
-      this._entries.set(filePath, entry);
-      return entry.state;
-    }
-
     let fd;
     let nextEntry;
     try {
-      fd = fs.openSync(filePath, "r");
-      // 以真正打开的文件为准，避免 stat 后被另一进程原子替换时拼接两个不同文件。
-      st = fs.fstatSync(fd, { bigint: true });
+      // 在同一个描述符上判断缓存命中和读取追加内容，轮转后的文件不会与旧记录拼接。
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (!st.isFile() || st.size <= 0) {
+        this._entries.delete(filePath);
+        return createState();
+      }
+      const entry = this._entries.get(filePath);
+      if (entry && entry.size === st.size && entry.ino === st.ino && entry.dev === st.dev &&
+          entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs) {
+        this._entries.delete(filePath);
+        this._entries.set(filePath, entry);
+        return entry.state;
+      }
       const size = Number(st.size);
       let append = entry && st.ino === entry.ino && st.dev === entry.dev &&
         st.size > entry.size && st.mtimeNs >= entry.mtimeNs;

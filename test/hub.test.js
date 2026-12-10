@@ -187,12 +187,12 @@ test("listDirectoryEntries sorts dirs before files and ignores .git/node_modules
   }
 });
 
-test("CLI terminal command builders generate valid quoted commands for all 3 providers", () => {
+test("CLI terminal launches preserve separate arguments for all three providers", () => {
   const agy = new AntigravityProvider();
   const cx = new CodexProvider();
   const cl = new ClaudeProvider();
   const agyCmd = agy.buildTerminalCommand("/bin/agy", { sessionId: "abc-123" });
-  assert.ok(agyCmd.includes("--resume") && agyCmd.includes("--app_data_dir=antigravity"));
+  assert.deepEqual(agyCmd, ["/bin/agy", "--app_data_dir=antigravity", "--resume", "abc-123"]);
   assert.ok(cx.buildTerminalCommand("/bin/codex", { sessionId: "abc-123" }).includes("resume"));
   assert.ok(cl.buildTerminalCommand("/bin/claude", { sessionId: "abc-123" }).includes("--resume"));
   assert.ok(agy.buildTerminalCommand("/bin/agy", { prompt: "精读文章" }).includes("精读文章"));

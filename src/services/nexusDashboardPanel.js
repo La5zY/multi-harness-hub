@@ -401,7 +401,16 @@ class NexusDashboardController {
         const scope = { projectPath: projPath, projectName: projName, taskId: msg.taskId };
         const claim = claimProjectTaskDispatch(scope);
         if (!claim.ok) {
-          vscode.window.showWarningMessage(claim.error);
+          if (claim.unresolved) {
+            const action = await vscode.window.showWarningMessage(
+              "Check the native chat or terminal. Was this task actually submitted?",
+              { modal: true }, "Mark as sent", "Allow retry"
+            );
+            if (action === "Mark as sent" || action === "Allow retry") {
+              finishProjectTaskDispatch({ ...scope, token: claim.unresolved.token, outcome: action === "Mark as sent" ? "sent" : "not_sent" });
+              this.pushNexusState(true);
+            }
+          } else vscode.window.showWarningMessage(claim.error);
           break;
         }
         const task = claim.task;
@@ -432,11 +441,19 @@ class NexusDashboardController {
           }
           outcome = "unknown";
           const response = await this._registry.sendPrompt(task.assignee, vscode, this._bridge, {
-            prompt, title: `DAG: ${task.title}`, mode: cfg.launchMode, projectPath: projPath,
+            prompt, title: `DAG: ${task.title}`, mode: cfg.launchMode, projectPath: projPath, taskDispatch: true,
           });
-          if (response?.ok === true) outcome = "sent";
+          if (response?.ok && ["clipboard-fallback", "prefill", "terminal"].includes(response.via)) outcome = response.via;
+          else if (response?.accepted === true) outcome = "sent";
           else if (response?.dispatched === false) outcome = "not_sent";
-          if (outcome !== "sent") vscode.window.showWarningMessage(response?.error || "Check the native conversation before retrying this task.");
+          if (outcome !== "sent") {
+            const hint = {
+              "clipboard-fallback": "Paste the copied task in the native chat and send it, then confirm on the task board.",
+              prefill: "Press Enter in the native chat to send the task, then confirm on the task board.",
+              terminal: "Check that the terminal accepted the task, then confirm on the task board.",
+            };
+            vscode.window.showWarningMessage(response?.error || hint[outcome] || "Check the native conversation before retrying this task.");
+          }
         } catch (error) {
           vscode.window.showWarningMessage(String(error.message || error));
         } finally {
@@ -495,11 +512,15 @@ class NexusDashboardController {
         this.refresh(true);
         break;
 
-      case "openExternal":
-        if (msg.url && typeof msg.url === "string" && /^https?:\/\//i.test(msg.url)) {
-          await vscode.env.openExternal(vscode.Uri.parse(msg.url));
+      case "openExternal": {
+        if (typeof msg.url !== "string" || !/^https?:\/\//i.test(msg.url)) break;
+        let url;
+        try { url = new URL(msg.url); } catch { break; }
+        if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) {
+          await vscode.env.openExternal(vscode.Uri.parse(url.href));
         }
         break;
+      }
 
       case "askAiRead": {
         const title = String(msg.title || "").trim();

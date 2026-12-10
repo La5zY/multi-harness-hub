@@ -1227,22 +1227,16 @@ async function createFileSystemEntry(
 
   try {
     if (isDir) {
-      if (vscodeApi?.workspace?.fs?.createDirectory && vscodeApi?.Uri?.file) {
-        await vscodeApi.workspace.fs.createDirectory(vscodeApi.Uri.file(target));
-      } else {
-        fs.mkdirSync(target, { recursive: true });
-      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.mkdirSync(target);
       if (sessionKey) {
         recordSessionExtraFile(sessionKey, target, baseHome);
       }
     } else {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       const buf = Buffer.from(String(initialContent || ""), "utf8");
-      if (vscodeApi?.workspace?.fs?.writeFile && vscodeApi?.Uri?.file) {
-        await vscodeApi.workspace.fs.writeFile(vscodeApi.Uri.file(target), buf);
-      } else {
-        fs.writeFileSync(target, buf);
-      }
+      // 本入口只处理本地绝对路径；独占创建避免另一个窗口同名新建时被覆盖。
+      fs.writeFileSync(target, buf, { flag: "wx" });
       if (sessionKey) {
         recordSessionExtraFile(sessionKey, target, baseHome);
       }
