@@ -99,12 +99,14 @@ test("picker groups native histories across harnesses, reopens by ID and continu
 
 test("exact Codex history lookup preserves custom names in older schemas and excludes native child threads", t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "hub-history-schema-"));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const codex = new CodexProvider();
   codex._stateDb = path.join(base, "state_5.sqlite");
   codex._indexPath = path.join(base, "session_index.jsonl");
   const db = new DatabaseSync(codex._stateDb);
-  t.after(() => db.close());
+  t.after(() => {
+    db.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 });
+  });
   db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, cwd TEXT, rollout_path TEXT, archived INTEGER)");
   db.prepare("INSERT INTO threads VALUES(?,?,?,?,0)").run("old-id", "Custom title", base, path.join(base, "old.jsonl"));
   assert.equal(codex.findHistoryThread("old-id").title, "Custom title");
