@@ -614,7 +614,7 @@
     left.className = "scr-left";
 
     const fullSummaryTip = [
-      `Side Chat (${HARNESS_NAMES[sc.harness] || sc.harness}): ${sc.title}`,
+      `Selected conversation · ${HARNESS_NAMES[sc.harness] || sc.harness} · ${sc.title}`,
       sc.projectName ? `Project: ${sc.projectName}` : "",
       sc.totalPhases > 0 ? `Progress: ${sc.donePhases}/${sc.totalPhases} phases` : "",
       sc.subagents?.length > 0 ? `${sc.subagents.length} subagents` : "",
@@ -631,7 +631,7 @@
     const cleanScProj = !isVirtualProjName ? sc.projectName : "";
     mainBtn.innerHTML =
       `<span class="scr-pulse"></span>` +
-      `<span class="scr-kicker">SIDE CHAT</span>` +
+      `<span class="scr-kicker">SELECTED CONVERSATION</span>` +
       `<span class="orch-ic ${scHarness}">${ICONS[scHarness] || ICONS.sparkle}</span>` +
       `<span class="scr-title">${esc(sc.title)}</span>` +
       (cleanScProj ? `<span class="scr-proj">${esc(cleanScProj)}</span>` : "") +

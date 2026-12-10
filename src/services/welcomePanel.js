@@ -46,7 +46,6 @@ class WelcomePanelController {
     this._news = new NewsBriefingService();
 
     this._panel = null;
-    this._focusedProjectPath = "";
     this._lastPreSig = "";
     this._lastNexusJson = "";
     this._briefingTimer = null;
@@ -64,14 +63,6 @@ class WelcomePanelController {
   // 注册当中央看板开始或结束拖拽本地文件胶囊时的回调，联动展开右侧活跃 Side Chat 的附件投递层
   setOnInternalFileDragState(fn) {
     this._onInternalFileDragState = typeof fn === "function" ? fn : null;
-  }
-
-  // 当用户在左侧树或右侧 Side Chat 切换会话时，清空手动项目锁定并让中央看板立即跟随到新会话所属项目
-  // Clear manual project pin and rotate Nexus Mission Control immediately whenever left tree or right Side Chat switches session
-  onExternalSessionSelected(harness, sessionId) {
-    if (!harness || !sessionId) return;
-    this._focusedProjectPath = "";
-    this.pushNexusState(true);
   }
 
   // 统计当前编辑区打开的真实代码/文档标签页数量（排除 Welcome 与 Nexus Command 自身）
@@ -202,14 +193,16 @@ class WelcomePanelController {
       const activeHarness = (this._getActiveHarness && this._getActiveHarness()) || "antigravity";
       const workspacePath = resolveActiveProjectWorkspaceFolder(vscode);
       const vp = this._getViewProvider ? this._getViewProvider() : null;
-      const openState = vp ? vp.getOpenSessionState() : { openSessionKey: "", selectedAt: 0 };
+      vp?.refreshFocusWhenSidebarHidden?.();
+      const selection = vp?.getManualSelection?.() || { sessionKey: "", projectId: "", projectPath: "" };
+      const focusedProjectPath = selection.projectPath || (selection.projectId ? "id:" + selection.projectId : "");
 
       // 1 秒轮询快速短路：会话指纹、当前焦点与视图筛选均未变化时，每 4 秒才重扫一次 Git/任务看板，减少空闲 CPU 开销
       const preSig = [
         this._registry.computeFingerprint(cfg.enabledHarnesses),
         activeHarness,
-        openState.openSessionKey,
-        this._focusedProjectPath,
+        selection.sessionKey,
+        focusedProjectPath,
         workspacePath,
         Math.floor(Date.now() / 4000),
       ].join("|");
@@ -222,8 +215,8 @@ class WelcomePanelController {
       const board = buildCrossHarnessBoard({
         sessions: gitData.sessions,
         activeHarness,
-        openSessionKey: openState.openSessionKey,
-        openSessionSelectedAt: openState.selectedAt,
+        openSessionKey: selection.sessionKey,
+        allowFocusFallback: false,
         filterMode: "cross",
         workspacePath,
       });
@@ -231,7 +224,7 @@ class WelcomePanelController {
       const visualSnap = buildVisualDashboardSnapshot({
         gitData,
         board,
-        focusedProjectPath: this._focusedProjectPath,
+        focusedProjectPath,
         workspacePath,
       });
 
@@ -275,13 +268,18 @@ class WelcomePanelController {
         ? { roomId: activeRoom.roomId, mode: activeRoom.mode, url: activeRoom.lanUrl || activeRoom.localUrl }
         : null;
       board.effectiveProjectPath = effectiveProj;
-      board.isProjectPinned = Boolean(this._focusedProjectPath);
+      board.isProjectPinned = Boolean(focusedProjectPath);
       board.focusedProject = visualSnap.focusedProject;
       board.focusedProjectCards = visualSnap.focusedProjectCards;
       board.focusedParallelFlow = visualSnap.parallelFlow;
       board.gitRadar = visualSnap.gitRadar;
       board.resumeCards = visualSnap.resumeCards;
-      board.projectDock = visualSnap.projectDock;
+      const selectedProjectId = selection.projectId;
+      const selectedProjectPath = selection.projectPath;
+      board.projectDock = visualSnap.projectDock.map(project => ({
+        ...project,
+        isFocused: selectedProjectId ? project.id === selectedProjectId : Boolean(selectedProjectPath && project.path === selectedProjectPath),
+      }));
       board.totalProjectCount = visualSnap.totalProjectCount;
       board.computePulse = visualSnap.computePulse;
 
@@ -324,7 +322,11 @@ class WelcomePanelController {
         break;
 
       case "focusDashboardProject":
-        this._focusedProjectPath = String(msg.projectPath || "");
+        {
+          const projectPath = String(msg.projectPath || "");
+          const project = this._registry.loadAll(cfg).projects.find(p => p.path === projectPath || "id:" + p.id === projectPath);
+          vp?.selectHubRow?.("", project?.id || "", projectPath);
+        }
         this.pushNexusState(true);
         break;
 
@@ -444,7 +446,7 @@ class WelcomePanelController {
 
       case "openSession":
         if (msg.harness && msg.sessionId) {
-          this._focusedProjectPath = "";
+          if (await vp?.openGroupedHistory?.(msg.harness, msg.sessionId)) break;
           if (vp) vp.notifySessionSelectedFromSearch(msg.harness, msg.sessionId);
           // 执行从中央看板唤醒并定位到指定历史会话的动作
           const doOpen = () =>
@@ -611,7 +613,7 @@ class WelcomePanelController {
               this._deepReadCoord.saveSessionId(targetHarness, activeId);
               const vp = this._getViewProvider && this._getViewProvider();
               if (vp && typeof vp.notifySessionSelectedFromSearch === "function") {
-                vp.notifySessionSelectedFromSearch(targetHarness, activeId);
+                vp.notifySessionSelectedFromSearch(targetHarness, activeId, { selectRow: false });
               }
             }
             if (this._onSessionsChanged) this._onSessionsChanged();

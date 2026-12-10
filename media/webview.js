@@ -106,6 +106,7 @@
     enabledHarnesses: CATALOG.map((c) => c.id),
     activeHarness: "antigravity",
     activeSessionKey: "",
+    selectedProjectId: "",
     activeFilePath: "",
     editingSessionKey: "",
     editingProjectId: "",
@@ -131,7 +132,18 @@
   let lastUserScrollAt = 0;
   let programmaticScrollUntil = 0;
   let lastAutoScrolledSessionKey = "";
-  let lastManualSessionClick = { key: "", at: 0 };
+  let pendingSessionClick = 0;
+  let sessionClickSequence = Date.now();
+  let acknowledgedClick = 0;
+
+  // 同时拒绝点击确认之前和确认之后才送达的旧焦点消息。
+  function acceptsFocusMessage(sequence) {
+    if (Number.isFinite(sequence) && sequence < acknowledgedClick) return false;
+    if (pendingSessionClick && sequence !== pendingSessionClick) return false;
+    if (Number.isFinite(sequence)) acknowledgedClick = sequence;
+    pendingSessionClick = 0;
+    return true;
+  }
 
   /* ---- 实心从右向左渐变 + 3D 凸起像素涌动渲染引擎（深色→浅色→白 · Antigravity 蓝 · Codex 绿 · Claude 紫 · 协同项目实时混色） ---- */
   const PIXEL_PRISM_PALETTES = {
@@ -893,10 +905,6 @@
       if (typeof saved.activeHarness === "string" && saved.activeHarness) {
         state.activeHarness = saved.activeHarness;
       }
-      if (typeof saved.activeSessionKey === "string") {
-        state.activeSessionKey = saved.activeSessionKey;
-        lastAutoScrolledSessionKey = saved.activeSessionKey;
-      }
       if (typeof saved.activeFilePath === "string") {
         state.activeFilePath = saved.activeFilePath;
       }
@@ -924,7 +932,6 @@
       vscode.setState({
         filterHarness: state.filterHarness,
         activeHarness: state.activeHarness,
-        activeSessionKey: state.activeSessionKey,
         activeFilePath: state.activeFilePath,
         expandedProjects: Array.from(state.expandedProjects),
         userExpandedProjects: Array.from(state.userExpandedProjects),
@@ -1424,10 +1431,12 @@
     closeCtxMenu();
     state.activeHarness = target;
     state.activeSessionKey = "";
-    lastManualSessionClick = { key: "", at: 0 };
+    state.selectedProjectId = "";
+    pendingSessionClick = ++sessionClickSequence;
     renderAll();
     vscode.postMessage({
       type: "newSession",
+      clickSequence: pendingSessionClick,
       harness: target,
       modelLabel: chosenModel,
       standalone: true,
@@ -1461,23 +1470,12 @@
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
 
-    const isAgyActive = state.activeHarness === "antigravity";
     const toolEntries = [
       {
         icon: ICONS.home,
         label: "Nexus Dashboard & AI Briefing",
         sub: "Open center command deck · ⌥⌘H",
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
-      },
-      {
-        icon: ICONS.attach,
-        label: isAgyActive
-          ? "Attach / Copy @Files for Antigravity…"
-          : `Attach Files to ${activeSideChatName()} Side Chat…`,
-        sub: isAgyActive
-          ? "Add to Antigravity Chat, copy @paths & focus panel · ⌥⌘A"
-          : "Add PPTX, PDF, images, code or folders · ⌥⌘A",
-        onClick: () => vscode.postMessage({ type: "pickAndAttachToSideChat" }),
       },
       {
         icon: ICONS.sync,
@@ -3380,6 +3378,21 @@
       }
       items.push(
         { icon: ICONS.edit, label: "Rename (F2)", onClick: () => startSessionRename(key) },
+        ...(s.historyMergeAvailable ? [{
+          icon: ICONS.nestProject,
+          label: "Merge Histories…",
+          onClick: () => vscode.postMessage({ type: "mergeSessionHistories", harness: s.harness, sessionId: s.id }),
+        }] : []),
+        ...(s.mergedSourceKeys?.length ? [
+          {
+            icon: ICONS.file, label: "View Merged History",
+            onClick: () => vscode.postMessage({ type: "viewMergedHistory", harness: s.harness, sessionId: s.id }),
+          },
+          {
+            icon: ICONS.branch, label: "Dissolve History Group",
+            onClick: () => vscode.postMessage({ type: "dissolveHistoryGroup", harness: s.harness, sessionId: s.id }),
+          },
+        ] : []),
         ...(s.belongsToRealProject
           ? [
               {
@@ -3591,8 +3604,9 @@
           }
         }
         state.activeSessionKey = key;
+        state.selectedProjectId = "";
         lastAutoScrolledSessionKey = key;
-        lastManualSessionClick = { key, at: Date.now() };
+        pendingSessionClick = ++sessionClickSequence;
         state.activeHarness = s.harness;
         if (state.filterHarness !== "all" && state.filterHarness !== s.harness) {
           state.filterHarness = s.harness;
@@ -3600,7 +3614,8 @@
         renderFilterChips();
         renderAll();
         vscode.postMessage({
-          type: "openSession",
+          type: s.mergedSourceKeys?.length ? "viewMergedHistory" : "openSession",
+          clickSequence: pendingSessionClick,
           harness: s.harness,
           sessionId: s.id,
           projectPath: s.projectPath || "",
@@ -3747,7 +3762,7 @@
     if (isInitial) {
       for (const p of state.projects) {
         if (p.isVirtual || !Array.isArray(p.sessions) || p.sessions.length === 0) continue;
-        if (p.id === nextProjId || projectHasLiveActivity(p)) {
+        if (p.id === nextProjId) {
           state.expandedProjects.add(p.id);
         }
       }
@@ -3822,7 +3837,7 @@
   // 全量渲染左侧 Agent Sessions 面板（上方独立 PROJECTS 区 + 下方独立 CONVERSATIONS 区）
   function renderAll() {
     updateChipCountsOnly();
-    const activeProjectId = findOwningProjectId(state.activeSessionKey);
+    const activeProjectId = state.selectedProjectId;
     const frag = document.createDocumentFragment();
 
     // PROJECTS 区在任意工作空间下均全局互通：随时可访问其他模型工作空间创建的全部 Project 及其内部所有跨模型对话与任务
@@ -3919,13 +3934,12 @@
         } else if (projHarnesses[0]) {
           header.dataset.projAccent = projHarnesses[0];
         }
-        if (isCollabProj && !isEditingProj) {
+        if (isActiveProj && isCollabProj && !isEditingProj) {
           header.appendChild(
             createPixelPrismOverlay(
               "collab:" + collabMembers.join("+"),
               "project",
-              "p:" + proj.id,
-              !isActiveProj
+              "p:" + proj.id
             )
           );
         }
@@ -4239,6 +4253,10 @@
               state._lastTitleClickKey = `p:${proj.id}`;
               state._lastTitleClickAt = Date.now();
             }
+            state.selectedProjectId = proj.id;
+            state.activeSessionKey = "";
+            pendingSessionClick = ++sessionClickSequence;
+            vscode.postMessage({ type: "selectProjectRow", projectId: proj.id, projectPath: proj.path || "", clickSequence: pendingSessionClick });
             if (state.expandedProjects.has(proj.id)) {
               state.expandedProjects.delete(proj.id);
               state.userExpandedProjects.delete(proj.id);
@@ -4506,16 +4524,11 @@
       if (Array.isArray(msg.enabledHarnesses) && msg.enabledHarnesses.length > 0) {
         state.enabledHarnesses = msg.enabledHarnesses;
       }
-      const manualClickLocked = Boolean(
-        !msg.initialLoad &&
-          lastManualSessionClick.key &&
-          Date.now() - lastManualSessionClick.at < 750
-      );
-      if (msg.activeHarness) {
-        if (!manualClickLocked) {
-          state.activeHarness = msg.activeHarness;
-        }
+      const manualClickLocked = !acceptsFocusMessage(msg.clickSequence);
+      if (!manualClickLocked && msg.manualSelection) {
+        state.selectedProjectId = msg.manualSelection.projectId || "";
       }
+      if (msg.activeHarness && !manualClickLocked) state.activeHarness = msg.activeHarness;
       if (typeof msg.revealLabel === "string" && msg.revealLabel) {
         state.revealLabel = msg.revealLabel;
       }
@@ -4525,32 +4538,16 @@
       let activeSessionChangedFromBackend = false;
       let activeSessionClearedFromBackend = false;
       const prevSessionKey = state.activeSessionKey;
-      if (typeof msg.activeSessionKey === "string") {
-        if (manualClickLocked && msg.activeSessionKey === lastManualSessionClick.key) {
-          lastManualSessionClick = { key: "", at: 0 };
-        }
-        if (
-          !(manualClickLocked && msg.activeSessionKey !== lastManualSessionClick.key) &&
-          msg.activeSessionKey !== state.activeSessionKey
-        ) {
-          state.activeSessionKey = msg.activeSessionKey;
-          if (msg.activeSessionKey) {
-            activeSessionChangedFromBackend = true;
-          } else {
-            activeSessionClearedFromBackend = true;
-          }
-        }
+      const selectedKey = msg.manualSelection?.sessionKey;
+      if (!manualClickLocked && typeof selectedKey === "string" && selectedKey !== prevSessionKey) {
+        state.activeSessionKey = selectedKey;
+        activeSessionChangedFromBackend = Boolean(selectedKey);
+        activeSessionClearedFromBackend = !selectedKey;
       }
 
       const wasRestoredReload = Boolean(msg.initialLoad && restoredFromVscodeState);
       if (wasRestoredReload) {
         restoredFromVscodeState = false;
-        if (
-          state.activeSessionKey &&
-          !state.sessions.some((s) => s.harness + ":" + s.id === state.activeSessionKey)
-        ) {
-          state.activeSessionKey = msg.activeSessionKey || "";
-        }
         for (const dirPath of state.expandedDirs) {
           requestDirEntries(dirPath, false);
         }
@@ -4570,7 +4567,7 @@
         msg.initialLoad ||
           state.forceNextStateRender ||
           genuinelySwitchedToNewSession ||
-          (activeSessionClearedFromBackend && !state.isPointerOverList)
+          activeSessionClearedFromBackend
       );
       state.forceNextStateRender = false;
 
@@ -4608,19 +4605,14 @@
           scrollActiveProjectAndSessionIntoView({ force: false });
         }
       }
-    } else if (msg.type === "selectSession" && msg.harness && msg.sessionId) {
+    } else if (msg.type === "selectSession" && msg.userSelected === true && msg.harness && msg.sessionId) {
       const prevSessionKey = state.activeSessionKey;
-      const nextKey = msg.harness + ":" + msg.sessionId;
+      const nativeKey = msg.harness + ":" + msg.sessionId;
+      const group = state.sessions.find(s => s.mergedSourceKeys?.includes(nativeKey));
+      const nextKey = group ? group.harness + ":" + group.id : nativeKey;
       const forceScroll = Boolean(msg.forceScroll);
-      if (forceScroll) {
-        lastManualSessionClick = { key: nextKey, at: Date.now() };
-      } else if (
-        lastManualSessionClick.key &&
-        Date.now() - lastManualSessionClick.at < 750 &&
-        nextKey !== lastManualSessionClick.key
-      ) {
-        return;
-      }
+      if (!acceptsFocusMessage(msg.clickSequence)) return;
+      state.selectedProjectId = "";
       if (nextKey === prevSessionKey && !forceScroll) {
         return;
       }

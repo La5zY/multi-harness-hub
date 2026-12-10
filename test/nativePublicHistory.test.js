@@ -1,0 +1,83 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { normalizeClaudePublicRecord: claude } = require("../src/core/claudePublicHistory");
+const { normalizeAntigravityPublicRecord: agy } = require("../src/core/antigravityPublicHistory");
+const { resolvePublicHistoryPath: locate } = require("../src/core/nativePublicHistory");
+const { ClaudeProvider } = require("../src/providers/claudeProvider");
+const { AntigravityProvider } = require("../src/providers/antigravityProvider");
+
+function claudeRow(role, content, extra = {}) {
+  return { type: role, message: { role, content }, timestamp: "2026-01-01T01:02:03Z", ...extra };
+}
+
+test("Claude renders ordered public blocks while omitting thinking, metadata and private attachment bytes", () => {
+  const entry = claude(claudeRow("assistant", [
+    { type: "thinking", thinking: "hidden" }, { type: "redacted_thinking", data: "hidden" },
+    { type: "text", text: "First." }, { type: "tool_use", name: "Read", input: { path: "app.js", token_secret: "hidden" } },
+    { type: "text", text: "Last." },
+  ]));
+  assert.match(entry.body, /First\.[\s\S]*Tool call · Read[\s\S]*app.js[\s\S]*Last\./);
+  assert.doesNotMatch(entry.body, /hidden/);
+  const tool = claude(claudeRow("user", [{ type: "tool_result", content: [
+    { type: "text", text: "read ok<system-reminder>hidden</system-reminder>" },
+    { type: "image", source: { media_type: "image/png", data: "hidden" } },
+  ] }]));
+  assert.equal(tool.label, "Tool result");
+  assert.equal(tool.body, "read ok\n[Native attachment] image/png");
+  for (const flags of [{isMeta:true}, {isSidechain:true}, {isCompactSummary:true}, {origin:{kind:"task-notification"}}, {promptSource:"system"}]) {
+    assert.equal(claude(claudeRow("user", "hidden", flags)), null);
+  }
+  assert.equal(claude(claudeRow("user", "<task-notification>hidden</task-notification>")), null);
+  assert.equal(claude(claudeRow("assistant", [{ type: "thinking", text: "hidden" }])), null);
+});
+
+test("Antigravity uses explicit public content from native transcript and reports export truncation", () => {
+  const user = agy({ type:"USER_INPUT", source:"USER_EXPLICIT",
+    content:"<USER_REQUEST>prompt</USER_REQUEST><ADDITIONAL_METADATA>hidden</ADDITIONAL_METADATA>",
+    media:[{ mime_type:"image/png", uri:"data:image/png;base64,hidden" }] });
+  assert.equal(user.body,"prompt\n\n[Native attachment] image/png");
+  const response = agy({ type:"PLANNER_RESPONSE", source:"MODEL", content:"reply", thinking:"hidden",
+    tool_calls:[{ name:"read_file", args:{ Path:"public" } }], truncated_fields:["content"] });
+  assert.match(response.body,/reply[\s\S]*read_file[\s\S]*public[\s\S]*Truncated/);
+  assert.doesNotMatch(response.body,/hidden/);
+  assert.equal(agy({type:"USER_INPUT", content:"<CONTEXT_SUMMARY>hidden</CONTEXT_SUMMARY>"}),null);
+  assert.equal(agy({type:"SYSTEM_MESSAGE",content:"hidden"}),null);
+  assert.equal(agy({type:"GENERIC",content:"hidden"}),null);
+});
+
+test("native lookup checks exact ID, original file, duplicate buckets, and symlink escape", t => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),"mhh-native-history-")));
+  t.after(() => fs.rmSync(home,{recursive:true,force:true}));
+  const put = (...parts) => {
+    const f = path.join(home,...parts); fs.mkdirSync(path.dirname(f),{recursive:true});
+    fs.writeFileSync(f,JSON.stringify(claudeRow("user","prompt"))+"\n"); return f;
+  };
+  const cl = {harness:"claude",id:"a"};
+  const first = put(".claude","projects","bucket","a.jsonl");
+  assert.equal(locate(cl,home),first);
+  const cp = new ClaudeProvider();
+  cp._projectsRoot = path.join(home,".claude","projects");
+  assert.equal(cp.findHistoryThread("a").filePath,first);
+  put(".claude","projects","bucket2","a.jsonl");
+  assert.equal(locate(cl,home),"");
+  assert.equal(locate({...cl,filePath:first},home),first);
+  const ag = {harness:"antigravity",id:"a"};
+  put(".gemini","antigravity","conversations","a.pb");
+  assert.equal(locate(ag,home),"");
+  const log = put(".gemini","antigravity-cli","brain","a",".system_generated","logs","transcript.jsonl");
+  assert.equal(locate(ag,home),log);
+  const ap = new AntigravityProvider();
+  ap._rootDir = path.join(home,".gemini","antigravity");
+  ap._annotationsDir = path.join(ap._rootDir,"annotations");
+  ap._dbPath = path.join(ap._rootDir,"conversation_summaries.db");
+  assert.equal(ap.findHistoryThread("a").filePath,log);
+  fs.unlinkSync(log);
+  fs.symlinkSync(first,log);
+  assert.equal(locate(ag,home),"");
+  assert.equal(locate({...ag,id:"../outside"},home),"");
+});

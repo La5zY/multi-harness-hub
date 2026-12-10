@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
+const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -1076,208 +1077,62 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
+  // 按原生 ID 跨项目桶寻找可读的主会话日志，不受列表展示上限影响。
+  findHistoryThread(id, { includeArchived = false } = {}) {
+    if (!includeArchived && !this.hasSessionOnDisk(id)) return null;
+    const baseHome = path.dirname(path.dirname(this._projectsRoot));
+    const filePath = resolvePublicHistoryPath({ harness: this.id, id }, baseHome);
+    if (!filePath) return null;
+    const meta = this._extractSessionMeta(filePath);
+    return { harness: this.id, id, title: meta?.title || id, projectPath: meta?.cwd || "", updatedAt: meta?.updatedAt || 0, filePath };
+  }
+
   // 实时识别右侧 Claude Code Side Chat 当前活跃会话：
   // 优先读取窗口级 `state.vscdb` 中的 `sidebarChatSession` 与侧栏 `webviewState.sessionID`（退回开始页或新建空白对话时清空为 `isHomeScreen: true`），
-  // 同时兼容 `lastActivationSessionId` 及无窗口数据库时的 `~/.claude/sessions/<pid>.json` 存活进程描述符兜底。
-  detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
-    const allowSet = toIdAllowSet(validSessionIds);
+  // 未能确认当前窗口侧栏状态时保留未知。
+  detectFocusedSession({ storageDbPath = "", validSessionIds = null } = {}) {
+    const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
+    if (!storageDbPath || !fs.existsSync(storageDbPath)) return unknown;
     if (!this._lastVscdbClaudeByDb) this._lastVscdbClaudeByDb = new Map();
-
-    if (storageDbPath && fs.existsSync(storageDbPath)) {
-      try {
-        const rows = querySqliteRows(
-          storageDbPath,
-          "SELECT key, value FROM ItemTable WHERE key IN ('Anthropic.claude-code', 'memento/webviewView.claudeVSCodeSidebarSecondary', 'memento/webviewView.claudeVSCodeSidebar')"
-        );
-        let parsedClaude = null;
-        let mementoSid = "";
-        let mementoTs = 0;
-        for (const r of rows) {
-          if (!r?.value) continue;
-          if (r.key === "Anthropic.claude-code") {
-            parsedClaude = JSON.parse(r.value);
-          } else if (
-            r.key === "memento/webviewView.claudeVSCodeSidebarSecondary" ||
-            r.key === "memento/webviewView.claudeVSCodeSidebar"
-          ) {
-            try {
-              const outer = JSON.parse(r.value);
-              const inner =
-                typeof outer?.webviewState === "string"
-                  ? JSON.parse(outer.webviewState)
-                  : outer?.webviewState;
-              if (inner && typeof inner === "object") {
-                if (!mementoSid && typeof inner.sessionID === "string" && inner.sessionID.trim()) {
-                  mementoSid = inner.sessionID.trim();
-                }
-                mementoTs = Math.max(mementoTs, Number(inner.sessionUpdatedAt || 0));
-              }
-            } catch {}
+    const allowSet = toIdAllowSet(validSessionIds);
+    try {
+      const rows = querySqliteRows(storageDbPath,
+        "SELECT key, value FROM ItemTable WHERE key IN ('Anthropic.claude-code', 'memento/webviewView.claudeVSCodeSidebarSecondary', 'memento/webviewView.claudeVSCodeSidebar')"
+      );
+      const state = JSON.parse(rows.find(r => r.key === "Anthropic.claude-code")?.value || "{}");
+      const prev = this._lastVscdbClaudeByDb.get(storageDbPath);
+      let id;
+      let at = 0;
+      if (Object.hasOwn(state, "sidebarChatSession")) {
+        id = state.sidebarChatSession || "";
+      } else if (prev?.source === "sidebar" && Array.isArray(state.panelTabSessions)) {
+        id = "";
+      } else {
+        const ids = new Set();
+        for (const row of rows.filter(r => r.key.startsWith("memento/"))) {
+          const outer = JSON.parse(row.value);
+          const view = typeof outer.webviewState === "string" ? JSON.parse(outer.webviewState) : outer.webviewState;
+          if (typeof view?.sessionID === "string") ids.add(view.sessionID.trim());
+        }
+        if (ids.size > 1) return unknown;
+        if (ids.size === 1) id = [...ids][0];
+        else if (!Array.isArray(state.panelTabSessions)) {
+          const activation = String(state.lastActivationSessionId || "").match(/^([a-f0-9-]{36})(\d{13})$/i);
+          if (activation) {
+            id = activation[1];
+            at = Number(activation[2]);
           }
         }
-
-        if (parsedClaude || mementoTs > 0 || mementoSid) {
-          let dbMtime = fs.statSync(storageDbPath).mtimeMs || 0;
-          const wal = `${storageDbPath}-wal`;
-          if (fs.existsSync(wal)) {
-            dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
-          }
-          const cleanMtime = Math.floor(dbMtime);
-          const sidebarSid = String(parsedClaude?.sidebarChatSession || mementoSid || "").trim();
-          const isRealExtState = Boolean(
-            mementoTs > 0 ||
-              mementoSid ||
-              (parsedClaude &&
-                ("sidebarChatSession" in parsedClaude ||
-                  "panelTabSessions" in parsedClaude ||
-                  "storedStartupConfig" in parsedClaude ||
-                  "lastCliConfigHome" in parsedClaude))
-          );
-
-          if (sidebarSid) {
-            let prev = this._lastVscdbClaudeByDb.get(storageDbPath);
-            if (!prev) {
-              prev = { id: sidebarSid, changedAt: mementoTs || cleanMtime };
-              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
-            } else if (prev.id !== sidebarSid) {
-              prev = { id: sidebarSid, changedAt: Math.max(Date.now(), mementoTs || 0, cleanMtime) };
-              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
-            }
-            // 仅在 `sidebarSid` 真正改变或存在精确 `mementoTs` 时推进焦点时间戳，避免无关扩展写 `state.vscdb-wal` 把旧会话顶回高亮造成来回跳闪
-            const actTs = Math.max(mementoTs || 0, prev.changedAt || 0);
-            if (allowSet && !allowSet.has(sidebarSid) && !this.hasSessionOnDisk(sidebarSid)) {
-              return { sessionId: "", focusedAt: actTs, isHomeScreen: true };
-            }
-            return { sessionId: sidebarSid, focusedAt: actTs, isHomeScreen: false };
-          }
-
-          if (isRealExtState) {
-            let prev = this._lastVscdbClaudeByDb.get(storageDbPath);
-            if (!prev) {
-              prev = { id: "", changedAt: mementoTs || cleanMtime };
-              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
-            } else if (prev.id !== "") {
-              prev = { id: "", changedAt: Math.max(Date.now(), mementoTs || 0, cleanMtime) };
-              this._lastVscdbClaudeByDb.set(storageDbPath, prev);
-            }
-            return {
-              sessionId: "",
-              focusedAt: Math.max(mementoTs || 0, prev.changedAt || 0),
-              isHomeScreen: true,
-            };
-          }
-        }
-      } catch {}
-    }
-
-    let bestId = "";
-    let bestAt = 0;
-    let bestAlive = false;
-
-    if (fs.existsSync(this._liveSessionsDir)) {
-      try {
-        for (const f of fs.readdirSync(this._liveSessionsDir)) {
-          if (!f.endsWith(".json")) continue;
-          const full = path.join(this._liveSessionsDir, f);
-          let st;
-          let obj;
-          try {
-            st = fs.statSync(full);
-            obj = JSON.parse(fs.readFileSync(full, "utf8"));
-          } catch {
-            continue;
-          }
-          const sid = String(obj?.sessionId || "").trim();
-          if (!sid || (allowSet && !allowSet.has(sid))) continue;
-          const alive = isPidAlive(obj?.pid);
-          const ts = Number(obj?.startedAt) || Math.floor(st.mtimeMs || 0);
-          if (alive && !bestAlive) {
-            bestAlive = true;
-            bestId = sid;
-            bestAt = ts;
-          } else if (alive === bestAlive && ts > bestAt) {
-            bestId = sid;
-            bestAt = ts;
-          }
-        }
-      } catch {}
-    }
-
-    let hasVscdbHit = false;
-    for (const dbPath of [storageDbPath, globalStorageDbPath]) {
-      if (!dbPath || !fs.existsSync(dbPath)) continue;
-      try {
-        const rows = querySqliteRows(
-          dbPath,
-          "SELECT key, value FROM ItemTable WHERE key IN ('Anthropic.claude-code', 'memento/webviewView.claudeVSCodeSidebarSecondary')"
-        );
-        let rawAct = "";
-        let mementoTs = 0;
-        for (const r of rows) {
-          if (!r?.value) continue;
-          if (r.key === "Anthropic.claude-code") {
-            const parsed = JSON.parse(r.value);
-            rawAct = String(parsed?.lastActivationSessionId || "").trim();
-          } else if (r.key === "memento/webviewView.claudeVSCodeSidebarSecondary") {
-            try {
-              const outer = JSON.parse(r.value);
-              const inner =
-                typeof outer?.webviewState === "string"
-                  ? JSON.parse(outer.webviewState)
-                  : outer?.webviewState;
-              mementoTs = Number(inner?.sessionUpdatedAt || 0);
-            } catch {}
-          }
-        }
-        if (!rawAct) continue;
-
-        let actId = rawAct;
-        let actTs = 0;
-        const concatMatch = rawAct.match(
-          /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(\d{13})$/
-        );
-        if (concatMatch) {
-          actId = concatMatch[1];
-          actTs = Number(concatMatch[2]);
-        } else {
-          let prev = this._lastVscdbClaudeByDb.get(dbPath);
-          if (!prev) {
-            prev = { id: actId, changedAt: mementoTs || 0 };
-            this._lastVscdbClaudeByDb.set(dbPath, prev);
-          } else if (prev.id !== actId) {
-            prev = { id: actId, changedAt: Math.max(Date.now(), mementoTs || 0) };
-            this._lastVscdbClaudeByDb.set(dbPath, prev);
-          }
-          actTs = Math.max(mementoTs || 0, prev.changedAt || 0);
-        }
-
-        if (actId && (!allowSet || allowSet.has(actId))) {
-          hasVscdbHit = true;
-          if (actTs > bestAt || !bestId) {
-            bestId = actId;
-            if (actTs > 0) bestAt = actTs;
-          }
-          // Prefer current workspace window's state.vscdb over globalStorage fallback
-          break;
-        }
-      } catch {}
-    }
-
-    // 若 state.vscdb 尚未记录激活会话，或某个已知会话 JSONL 刚刚发生晚于上次切换时间戳的新交互，则采用最新会话
-    // Fall back to latest JSONL touch when `state.vscdb` has no activation record or a session was actively written after `bestAt`
-    if (this._snapshot?.sessions?.length) {
-      const latestSnap = this._snapshot.sessions[0];
-      if (
-        latestSnap?.id &&
-        (!allowSet || allowSet.has(latestSnap.id)) &&
-        (!bestId || ((!hasVscdbHit || bestAt > 0) && (latestSnap.updatedAt || 0) > bestAt + 1000))
-      ) {
-        bestId = latestSnap.id;
-        bestAt = latestSnap.updatedAt || bestAt;
       }
+      if (typeof id !== "string") return unknown;
+      if (id && allowSet && !allowSet.has(id) && !this.hasSessionOnDisk(id)) return unknown;
+      const changedAt = prev?.id === id ? prev.changedAt : prev ? Date.now() : at;
+      const source = Object.hasOwn(state, "sidebarChatSession") || id === "" ? "sidebar" : "other";
+      this._lastVscdbClaudeByDb.set(storageDbPath, { id, changedAt, source });
+      return { sessionId: id, focusedAt: changedAt, isHomeScreen: !id };
+    } catch {
+      return unknown;
     }
-
-    return { sessionId: bestId, focusedAt: bestAt };
   }
 
   // 执行零落盘、零污染的临时旁路问答（`claude -p --no-session-persistence`），不写入 `~/.claude/projects` 会话记录

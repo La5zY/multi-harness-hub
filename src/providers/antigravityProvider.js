@@ -11,6 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
+const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -785,6 +786,7 @@ class AntigravityProvider extends BaseProvider {
         starred: Boolean(ann.starred),
         canPin: true,
         canArchive: true,
+        filePath: resolvePublicHistoryPath({ harness: this.id, id }, path.dirname(path.dirname(this._rootDir))),
         files: this._extractSessionFiles(id, effectivePath),
       });
       sessions.push(session);
@@ -1409,162 +1411,64 @@ class AntigravityProvider extends BaseProvider {
     return { ok: true, projectId, folderUri };
   }
 
+  // 仅返回确有原始 transcript 的会话，摘要库只用于取得标题。
+  findHistoryThread(id, { includeArchived = false } = {}) {
+    if (!includeArchived && !this.hasSessionOnDisk(id)) return null;
+    const baseHome = path.dirname(path.dirname(this._rootDir));
+    const filePath = resolvePublicHistoryPath({ harness: this.id, id }, baseHome);
+    if (!filePath) return null;
+    const rows = querySqliteRows(this._dbPath,
+      "SELECT title, workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1", [id]);
+    const title = this._readAnnotation(id).title || rows[0]?.title || id;
+    let projectPath = "";
+    try {
+      const uris = JSON.parse(rows[0]?.workspace_uris || "[]");
+      if (Array.isArray(uris) && typeof uris[0] === "string") projectPath = normalizePath(uris[0]);
+    } catch {}
+    return { harness: this.id, id, title, projectPath, filePath };
+  }
+
   // 识别右侧 Antigravity Side Chat 当前正在打开的会话：
   // 优先读取当前窗口 `workspaceStorage/state.vscdb` 的 `lastConversationId`（进入 `/c/<id>` 时写入，退回 `/` 开始页或新建空白对话时清空为 `undefined`），
-  // 确保开始页绝不残留旧会话轮次点；无窗口数据库时再回退 `annotations/<id>.pbtxt` 的 `last_user_view_time`。
-  detectFocusedSession({ storageDbPath = "", globalStorageDbPath = "", validSessionIds = null } = {}) {
-    const allowSet = toIdAllowSet(validSessionIds);
+  // 未能确认当前窗口侧栏状态时保留未知。
+  detectFocusedSession({ storageDbPath = "", validSessionIds = null } = {}) {
+    const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
+    if (!storageDbPath || !fs.existsSync(storageDbPath)) return unknown;
     if (!this._lastVscdbConvByDb) this._lastVscdbConvByDb = new Map();
-
-    // 从 Antigravity 工作区状态 JSON 中提取当前在右侧栏打开的会话 ID
-    const extractStoredConversationId = (parsed) => {
-      if (!parsed || typeof parsed !== "object") return "";
-      let lastId = String(parsed.lastConversationId || "").trim();
-      if (!lastId) {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (k.startsWith("lastConversationId:") && typeof v === "string" && v.trim()) {
-            lastId = v.trim();
-            break;
+    const allowSet = toIdAllowSet(validSessionIds);
+    try {
+      const rows = querySqliteRows(storageDbPath,
+        "SELECT value FROM ItemTable WHERE key = 'google.google-antigravity' LIMIT 1"
+      );
+      if (!rows[0]?.value) return unknown;
+      const state = JSON.parse(rows[0].value);
+      const prev = this._lastVscdbConvByDb.get(storageDbPath);
+      let id = state.lastConversationId;
+      if (id === undefined) {
+        const ids = new Set(Object.entries(state)
+          .filter(([key, value]) => key.startsWith("lastConversationId:") && typeof value === "string")
+          .map(([, value]) => value.trim()));
+        const stored = state["antigravity-storage"]?.["aux-pane-v2-session"];
+        if (stored) {
+          const panes = JSON.parse(stored)?.conversationPanes || {};
+          for (const pane of Object.values(panes)) {
+            const candidate = pane.activeConversationId || pane.conversationId;
+            if (candidate) ids.add(candidate);
           }
         }
+        if (ids.size > 1) return unknown;
+        if (ids.size === 1) id = [...ids][0];
+        else if (prev && "jetski.contentSnapshots" in state) id = "";
       }
-      if (!lastId && parsed?.["antigravity-storage"]?.["aux-pane-v2-session"]) {
-        try {
-          const aux = JSON.parse(parsed["antigravity-storage"]["aux-pane-v2-session"]);
-          const panes = aux?.conversationPanes;
-          if (panes && typeof panes === "object") {
-            for (const paneVal of Object.values(panes)) {
-              const cand = String(paneVal?.conversationId || paneVal?.activeConversationId || "").trim();
-              if (cand) {
-                lastId = cand;
-                break;
-              }
-            }
-          }
-        } catch {}
-      }
-      return lastId;
-    };
-
-    if (storageDbPath && fs.existsSync(storageDbPath)) {
-      try {
-        const rows = querySqliteRows(
-          storageDbPath,
-          "SELECT value FROM ItemTable WHERE key = 'google.google-antigravity' LIMIT 1"
-        );
-        if (rows[0]?.value) {
-          const parsed = JSON.parse(rows[0].value);
-          const lastId = extractStoredConversationId(parsed);
-          let dbMtime = fs.statSync(storageDbPath).mtimeMs || 0;
-          const wal = `${storageDbPath}-wal`;
-          if (fs.existsSync(wal)) {
-            dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
-          }
-          const cleanMtime = Math.floor(dbMtime);
-          const annViewMs = Number(this._readAnnotation(lastId)?.lastUserViewMs || 0);
-          let prev = this._lastVscdbConvByDb.get(storageDbPath);
-          if (!prev) {
-            prev = { id: lastId, changedAt: annViewMs || cleanMtime };
-            this._lastVscdbConvByDb.set(storageDbPath, prev);
-          } else if (prev.id !== lastId) {
-            prev = { id: lastId, changedAt: Math.max(Date.now(), annViewMs, cleanMtime) };
-            this._lastVscdbConvByDb.set(storageDbPath, prev);
-          }
-
-          if (!lastId || (allowSet && !allowSet.has(lastId) && !this.hasSessionOnDisk(lastId))) {
-            return {
-              sessionId: "",
-              focusedAt: prev.changedAt || cleanMtime,
-              isHomeScreen: true,
-            };
-          }
-          // 仅以 `lastConversationId` 实际变化时刻与会话真实查看时间作为焦点时间戳，防止其他视图写入 `state.vscdb-wal` 时把旧会话伪造为最新聚焦导致左栏跳闪
-          return {
-            sessionId: lastId,
-            focusedAt: Math.max(prev.changedAt || 0, annViewMs),
-            isHomeScreen: false,
-          };
-        }
-      } catch {}
+      if (id === null) id = "";
+      if (typeof id !== "string") return unknown;
+      if (id && allowSet && !allowSet.has(id) && !this.hasSessionOnDisk(id)) return unknown;
+      const changedAt = prev?.id === id ? prev.changedAt : prev ? Date.now() : 0;
+      this._lastVscdbConvByDb.set(storageDbPath, { id, changedAt });
+      return { sessionId: id, focusedAt: changedAt, isHomeScreen: !id };
+    } catch {
+      return unknown;
     }
-
-    let bestId = "";
-    let bestAt = 0;
-    let fallbackId = "";
-    let fallbackAt = 0;
-
-    if (fs.existsSync(this._annotationsDir)) {
-      try {
-        for (const name of fs.readdirSync(this._annotationsDir)) {
-          if (!name.endsWith(".pbtxt")) continue;
-          const id = name.slice(0, -6).trim();
-          if (!id || (allowSet && !allowSet.has(id))) continue;
-          const ann = this._readAnnotation(id);
-          if (ann?.archived) continue;
-          const viewTs = Number(ann?.lastUserViewMs || 0);
-          if (viewTs > 0) {
-            if (viewTs > bestAt) {
-              bestAt = viewTs;
-              bestId = id;
-            }
-          } else {
-            try {
-              const mt = Math.floor(
-                fs.statSync(path.join(this._annotationsDir, name)).mtimeMs || 0
-              );
-              if (mt > fallbackAt) {
-                fallbackAt = mt;
-                fallbackId = id;
-              }
-            } catch {}
-          }
-        }
-      } catch {}
-    }
-
-    if (!bestId && fallbackId) {
-      bestId = fallbackId;
-      bestAt = fallbackAt;
-    }
-
-    if (globalStorageDbPath && fs.existsSync(globalStorageDbPath)) {
-      try {
-        const rows = querySqliteRows(
-          globalStorageDbPath,
-          "SELECT value FROM ItemTable WHERE key = 'google.google-antigravity' LIMIT 1"
-        );
-        if (rows[0]?.value) {
-          const parsed = JSON.parse(rows[0].value);
-          const lastId = extractStoredConversationId(parsed);
-          if (lastId) {
-            let dbMtime = fs.statSync(globalStorageDbPath).mtimeMs || 0;
-            const wal = `${globalStorageDbPath}-wal`;
-            if (fs.existsSync(wal)) {
-              dbMtime = Math.max(dbMtime, fs.statSync(wal).mtimeMs || 0);
-            }
-            let prev = this._lastVscdbConvByDb.get(globalStorageDbPath);
-            if (!prev) {
-              this._lastVscdbConvByDb.set(globalStorageDbPath, { id: lastId, changedAt: 0 });
-              if ((!allowSet || allowSet.has(lastId)) && (!bestId || dbMtime > bestAt + 1500)) {
-                bestId = lastId;
-                bestAt = Math.floor(dbMtime);
-              }
-            } else {
-              if (prev.id !== lastId) {
-                prev = { id: lastId, changedAt: Math.max(Date.now(), Math.floor(dbMtime)) };
-                this._lastVscdbConvByDb.set(globalStorageDbPath, prev);
-              }
-              if (prev.changedAt > 0 && (!allowSet || allowSet.has(lastId)) && prev.changedAt >= bestAt) {
-                bestId = lastId;
-                bestAt = prev.changedAt;
-              }
-            }
-          }
-        }
-      } catch {}
-    }
-
-    return { sessionId: bestId, focusedAt: bestAt };
   }
 }
 

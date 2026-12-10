@@ -34,7 +34,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: node --test test/projectNesting.test.js test/codexActivity.test.js
+      - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js
 
   build:
     if: github.event_name != 'push' || !github.event.deleted
@@ -81,6 +81,7 @@ jobs:
           export CHROME_EXECUTABLE="$(command -v google-chrome)"
           node test/projectSidebar.test.js
           xvfb-run -a node test/rendered.test.js --capture-explorer
+          xvfb-run -a node test/mergedHistoryEditor.test.js
 
       - name: Package and verify VSIX
         run: |

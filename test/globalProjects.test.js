@@ -8,7 +8,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { ProviderRegistry } = require("../src/providers/registry");
 const { CodexProvider } = require("../src/providers/codexProvider");
-const { isStandaloneProjectContext, readProjectTopology, hideProjectInTopology } = require("../src/core/projectMemory");
+const { assignSessionToProject, isStandaloneProjectContext, readProjectTopology, hideProjectInTopology } = require("../src/core/projectMemory");
 
 // 在临时主目录模拟中文产物文件夹，不依赖本机账号和模型配置。
 function fixture(t) {
@@ -171,4 +171,21 @@ test("editing a native project in a shared home container targets its exact ID",
   assert.equal(result.ok, true);
   assert.deepEqual(recorded, ["codex"]);
   assert.deepEqual(registry.loadAll().projects.filter((p) => p.harness === "antigravity").map((p) => p.name), ["antigravity"]);
+});
+
+// 复现跨窗口延迟回调，只有新会话的首次绑定可以自动写入。
+test("delayed handoff and standalone adoption preserve the latest manual project assignment", t => {
+  const { home, folder } = fixture(t);
+  for (const harness of ["codex", "claude", "antigravity"]) {
+    const bind = args => assignSessionToProject({ harness, sessionId: "test", baseHome: home, ...args });
+    assert.equal(bind({ projectPath: folder, onlyIfUnassigned: true }).projectPath, folder);
+    assert.equal(bind({ onlyIfUnassigned: true }).unchanged, true);
+    assert.equal(bind({}).projectPath, "");
+    const retry = bind({ projectPath: folder, projectName: "stale", onlyIfUnassigned: true });
+    assert.equal(retry.unchanged, true);
+    assert.equal(retry.projectPath, "");
+    bind({ projectPath: folder, projectName: "Manual" });
+    assert.equal(bind({ onlyIfUnassigned: true }).projectName, "Manual");
+    assert.equal(readProjectTopology(home).sessionOverrides[harness + ":test"].projectPath, folder);
+  }
 });

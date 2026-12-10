@@ -34,6 +34,8 @@ async function captureExplorer(chromium) {
   const linuxNoSandbox = process.platform === "linux" ? ["--no-sandbox"] : [];
   const host = spawn(process.env.VSCODE_EXECUTABLE, [
     ...linuxNoSandbox,
+    "--use-inmemory-secretstorage", "--disable-extensions",
+    ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
     "--remote-debugging-port=0", "--locale=en", "--disable-workspace-trust",
     "--disable-gpu", "--skip-welcome", "--user-data-dir=" + profile,
     "--extensions-dir=" + path.join(dir, "extensions"), "--extensionDevelopmentPath=" + extension, workspace,

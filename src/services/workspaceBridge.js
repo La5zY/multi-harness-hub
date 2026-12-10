@@ -152,16 +152,16 @@ function resolveEffectiveWorkspaceStateDb({
 } = {}) {
   const directDb =
     storageDbPath || (storageFsPath ? path.join(path.dirname(storageFsPath), "state.vscdb") : "");
-  if (directDb && fs.existsSync(directDb)) return directDb;
+  if (directDb) return directDb;
 
-  const wsUri = vscode.workspace.workspaceFolders?.[0]?.uri?.toString() || "";
+  const wsUri = vscode.workspace.workspaceFile?.toString() || vscode.workspace.workspaceFolders?.[0]?.uri?.toString() || "";
   const globalSeed = globalStorageFsPath || globalStorageDbPath || "";
   if (!globalSeed) return directDb || "";
 
-  const cacheKey = wsUri || "__empty_window__";
+  const cacheKey = JSON.stringify([globalSeed, wsUri]);
   const now = Date.now();
   if (
-    cacheKey !== _cachedFallbackWsStorageDb.wsUri ||
+    !wsUri || cacheKey !== _cachedFallbackWsStorageDb.wsUri ||
     now - _cachedFallbackWsStorageDb.checkedAt > 6000
   ) {
     let matchedDb = "";
@@ -169,8 +169,6 @@ function resolveEffectiveWorkspaceStateDb({
       const userDir = findVscodeUserDirFromGlobalStorage(globalSeed);
       const wsRoot = userDir ? path.join(userDir, "workspaceStorage") : "";
       if (wsRoot && fs.existsSync(wsRoot)) {
-        let bestMt = 0;
-        let secondBestMt = 0;
         for (const dirName of fs.readdirSync(wsRoot)) {
           const wj = path.join(wsRoot, dirName, "workspace.json");
           const db = path.join(wsRoot, dirName, "state.vscdb");
@@ -186,22 +184,11 @@ function resolveEffectiveWorkspaceStateDb({
             isMatch = !hasWj;
           }
           if (!isMatch) continue;
-          let mt = fs.statSync(db).mtimeMs || 0;
-          const wal = `${db}-wal`;
-          if (fs.existsSync(wal)) {
-            mt = Math.max(mt, fs.statSync(wal).mtimeMs || 0);
+          if (matchedDb) {
+            matchedDb = "";
+            break;
           }
-          if (mt > bestMt) {
-            secondBestMt = bestMt;
-            bestMt = mt;
-            matchedDb = db;
-          } else if (mt > secondBestMt) {
-            secondBestMt = mt;
-          }
-        }
-        // 同时开着两个活跃空白窗口且写入时间几乎重叠时不做跨窗口猜测，防止串读另一空白窗口的会话态
-        if (!wsUri && secondBestMt > 0 && bestMt - secondBestMt < 3000) {
-          matchedDb = "";
+          matchedDb = db;
         }
       }
     } catch {}
@@ -212,65 +199,23 @@ function resolveEffectiveWorkspaceStateDb({
 
 // 实时识别当前窗口右侧聊天栏正在显示哪家模型（通过 VS Code 的 `state.vscdb` 读取当前激活面板 ID）
 function detectActiveSideChatHarness({ storageFsPath = "", globalStorageFsPath = "", fallback = "antigravity", lastSwitchAt = 0 } = {}) {
-  // 从指定 VS Code `state.vscdb` 中读取右侧辅助栏当前激活的 AI 面板标识
-  const readActiveFromDb = (dbPath) => {
-    if (!dbPath || !fs.existsSync(dbPath)) return null;
-    let mtimeMs = 0;
-    try {
-      mtimeMs = fs.statSync(dbPath).mtimeMs || 0;
-      const wal = `${dbPath}-wal`;
-      if (fs.existsSync(wal)) {
-        mtimeMs = Math.max(mtimeMs, fs.statSync(wal).mtimeMs || 0);
-      }
-    } catch {}
-    const rows = querySqliteRows(
-      dbPath,
-      "SELECT value FROM ItemTable WHERE key = 'workbench.auxiliarybar.activepanelid'"
-    );
-    if (!rows || rows.length === 0) return null;
-    const harness = parseAuxiliaryPanelHarness(rows[0]?.value);
-    return { hasKey: true, harness: harness || "", mtimeMs };
-  };
-
-  const candidateDbPaths = [];
-  const wsDb = resolveEffectiveWorkspaceStateDb({ storageFsPath, globalStorageFsPath });
-  if (wsDb) candidateDbPaths.push(wsDb);
-  if (globalStorageFsPath) {
-    candidateDbPaths.push(path.join(path.dirname(globalStorageFsPath), "state.vscdb"));
-  }
-
-  // 先查当前窗口的 workspaceStorage，一旦窗口级数据库里已有该键就不再往下查全局数据库；
-  // 仅当 `workbench.auxiliarybar.activepanelid` 的值真正发生切换时才记录 `changedAt`（免疫无关 `state.vscdb-wal` 写入导致的旧模型面板闪回）
+  const db = resolveEffectiveWorkspaceStateDb({ storageFsPath, globalStorageFsPath });
+  const previous = fallback || "antigravity";
+  if (!db || !fs.existsSync(db)) return previous;
+  const rows = querySqliteRows(db,
+    "SELECT value FROM ItemTable WHERE key = 'workbench.auxiliarybar.activepanelid'"
+  );
+  const harness = parseAuxiliaryPanelHarness(rows[0]?.value);
   const now = Date.now();
-  const withinManualSwitchGrace = lastSwitchAt > 0 && now - lastSwitchAt < 2800;
-  for (const dbPath of candidateDbPaths) {
-    const hit = readActiveFromDb(dbPath);
-    if (!hit) continue;
-    if (hit.harness) {
-      let prev = _lastObservedAuxPanelByDb.get(dbPath);
-      if (!prev) {
-        prev = { harness: hit.harness, changedAt: Math.floor(hit.mtimeMs || 0) };
-        _lastObservedAuxPanelByDb.set(dbPath, prev);
-      } else if (prev.harness !== hit.harness) {
-        prev = { harness: hit.harness, changedAt: Math.max(now, Math.floor(hit.mtimeMs || 0)) };
-        _lastObservedAuxPanelByDb.set(dbPath, prev);
-      }
-      if (fallback && hit.harness !== fallback) {
-        if (withinManualSwitchGrace) {
-          return fallback;
-        }
-        if (lastSwitchAt > 0 && prev.changedAt > 0 && prev.changedAt < lastSwitchAt) {
-          return fallback;
-        }
-      }
-      return hit.harness;
-    }
-    if (hit.hasKey) {
-      break;
-    }
+  let observed = _lastObservedAuxPanelByDb.get(db);
+  if (!observed || observed.harness !== harness) {
+    observed = { harness, changedAt: observed ? now : 0 };
+    _lastObservedAuxPanelByDb.set(db, observed);
   }
-
-  return fallback || "antigravity";
+  if (!harness) return previous;
+  if (lastSwitchAt > 0 && harness !== previous &&
+      (now - lastSwitchAt < 2800 || observed.changedAt < lastSwitchAt)) return previous;
+  return harness;
 }
 
 class WorkspaceBridge {
@@ -1119,13 +1064,15 @@ class WorkspaceBridge {
           );
           // 将从项目入口新发起的对话 ID 自动登记绑定到该 Project 名下，防止落入独立聊天
           const bindProjectIfNeeded = (sid) => {
-            if (!shouldBindToProject || !sid) return;
+            if (!shouldBindToProject || !sid || sid === reuseSessionId) return;
             try {
               assignSessionToProject({
                 harness: chosenHarness,
                 sessionId: sid,
                 projectPath: effectiveProjRoot,
                 projectName: resolvedName,
+                onlyIfUnassigned: true,
+                baseHome: registry._baseHome,
               });
             } catch {}
           };
@@ -1188,7 +1135,7 @@ class WorkspaceBridge {
             if (routeToPersistentDeepRead && sendRes.sessionId) {
               this._deepReadCoord.saveSessionId(chosenHarness, sendRes.sessionId);
             }
-            bindProjectIfNeeded(sendRes.sessionId);
+            if (!sendRes.reused) bindProjectIfNeeded(sendRes.sessionId);
             registry.invalidateAll();
             if (typeof onCompleted === "function") onCompleted();
             const wtBadge = branchName ? ` in ⎇ ${branchName}` : "";

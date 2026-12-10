@@ -5,6 +5,8 @@
  */
 "use strict";
 
+const { resolveSessionFocus } = require("../core/sessionFocus");
+
 const vscode = require("vscode");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
 const { extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
@@ -188,16 +190,17 @@ class SideChatTurnRailProvider {
 
       case "jumpToSessionTurn": {
         const targetHarness = msg.harness || this._harness;
-        const liveFocused =
-          targetHarness === this._harness ? this._detectLiveFocusedSession() : null;
-        const vp = this._getViewProvider ? this._getViewProvider() : null;
-        const openKey = vp?.getOpenSessionState?.()?.openSessionKey || "";
-        const alreadyOpen = Boolean(
-          (liveFocused?.sessionId && liveFocused.sessionId === msg.sessionId) ||
-            (!liveFocused?.isHomeScreen &&
-              !liveFocused?.sessionId &&
-              openKey === `${targetHarness}:${msg.sessionId}`)
-        );
+        if (targetHarness !== this._harness) break;
+        const liveFocused = this._detectLiveFocusedSession();
+        const vp = this._getViewProvider?.();
+        const active = vp?.getActiveHarnessState?.().harness;
+        const state = vp?.getOpenSessionState(targetHarness);
+        const key = resolveSessionFocus(targetHarness, state, liveFocused);
+        if ((active && active !== targetHarness) || key !== targetHarness + ":" + msg.sessionId) {
+          this.refresh(true);
+          break;
+        }
+        const alreadyOpen = liveFocused?.sessionId === msg.sessionId;
         const res = await this._bridge.jumpToSideChatTurn(this._registry, {
           harness: targetHarness,
           sessionId: msg.sessionId,
@@ -245,65 +248,13 @@ class SideChatTurnRailProvider {
     const harnessSessions = (sessions || []).filter((s) => s.harness === this._harness);
     if (harnessSessions.length === 0) return null;
 
-    const validIds = harnessSessions.map((s) => s.id);
-    const detected = this._detectLiveFocusedSession(validIds);
-    const detectedHit = detected?.sessionId
-      ? harnessSessions.find((s) => s.id === detected.sessionId) || null
-      : null;
-
-    const vp = this._getViewProvider ? this._getViewProvider() : null;
-    const openState = vp
-      ? vp.getOpenSessionState()
-      : { openSessionKey: "", selectedAt: 0, launchLocked: false };
-    const openKey = openState?.openSessionKey || "";
-    const selectedAt = Number(openState?.selectedAt || 0);
-    const launchLocked = Boolean(openState?.launchLocked);
-    let openHit = null;
-    if (openKey && openKey.startsWith(`${this._harness}:`)) {
-      const sid = openKey.slice(this._harness.length + 1);
-      openHit = harnessSessions.find((s) => s.id === sid) || null;
-    }
-
-    const withinLeftClickGrace = Boolean(
-      openHit && (launchLocked || (selectedAt > 0 && Date.now() - selectedAt < 2500))
-    );
-
-    // 当右侧处于开始页、会话列表页或新建空白对话页时，除左栏刚点击打开对话的过渡窗口外一律返回 null 彻底隐藏追踪节点轨
-    if (detected?.isHomeScreen) {
-      if (
-        withinLeftClickGrace &&
-        (launchLocked || !detected.focusedAt || selectedAt >= Number(detected.focusedAt))
-      ) {
-        return openHit;
-      }
-      return null;
-    }
-
-    if (
-      openHit &&
-      (withinLeftClickGrace ||
-        (!detectedHit && selectedAt > 0) ||
-        (selectedAt > 0 && selectedAt >= Number(detected?.focusedAt || 0)))
-    ) {
-      return openHit;
-    }
-    if (detectedHit) {
-      if (
-        !launchLocked &&
-        vp &&
-        typeof vp.syncHighlightSession === "function" &&
-        Date.now() - selectedAt >= 2500 &&
-        openKey !== `${this._harness}:${detectedHit.id}`
-      ) {
-        const activeH = vp.getActiveHarnessState?.().harness || "";
-        if (!activeH || activeH === this._harness) {
-          vp.syncHighlightSession(this._harness, detectedHit.id, { notifyFocusChanged: true });
-        }
-      }
-      return detectedHit;
-    }
-
-    return null;
+    const detected = this._detectLiveFocusedSession();
+    const vp = this._getViewProvider?.();
+    const state = vp?.getOpenSessionState(this._harness);
+    if (detected?.sessionId && !harnessSessions.some((s) => s.id === detected.sessionId)) return null;
+    vp?.observeSideChatFocus?.(this._harness, harnessSessions, detected);
+    const key = resolveSessionFocus(this._harness, state, detected);
+    return harnessSessions.find((s) => this._harness + ":" + s.id === key) || null;
   }
 
   // 重新提取当前焦点会话的轮次大纲；仅当轮次数量或最新提问/回复内容发生变化时才向前端发消息

@@ -13,6 +13,7 @@ const { ProviderRegistry } = require("./providers/registry");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
+const { SessionGroupController } = require("./services/sessionGroupController");
 const { SessionsViewProvider } = require("./services/sessionsViewProvider");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
 const { WelcomePanelController } = require("./services/welcomePanel");
@@ -265,6 +266,7 @@ function activate(context) {
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(syncStandaloneContext));
   ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
+  registry.get("codex").setWindowLogDirectory(context.logUri?.fsPath);
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions");
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions");
   const bridge = new WorkspaceBridge(deepReadStore);
@@ -326,7 +328,9 @@ function activate(context) {
     resolveActiveHarness,
     codeReviewStore,
     seenStore,
-    sideChatHud
+    sideChatHud,
+    context.workspaceState,
+    context.logUri?.fsPath?.match(/[\\/]logs[\\/]([^\\/]+[\\/]window\d+)(?:[\\/]|$)/i)?.[1] || vscode.env.sessionId
   );
   viewProvider.setStoragePaths({
     storageDbPath,
@@ -513,9 +517,9 @@ function activate(context) {
 
   viewProvider.setOnSessionFocusChanged((harness, sessionId) => {
     bridge.invalidateTurnCursor(harness);
-    welcomePanel.onExternalSessionSelected(harness, sessionId);
     refreshTurnRails(false);
   });
+  viewProvider.setOnHubSelectionChanged(() => welcomePanel.pushNexusState(true));
   viewProvider.setOnDataMutated(() => {
     welcomePanel.pushNexusState(true);
     refreshTurnRails(true);
@@ -564,6 +568,19 @@ function activate(context) {
     welcomePanel.refresh(force);
     refreshTurnRails(force);
   };
+
+  const sessionGroups = new SessionGroupController({
+    vscode, registry, getConfig: readHubConfig,
+    selectTarget: key => viewProvider.selectHubRow(key),
+    refresh: () => refreshAllViews(true),
+    continueTarget: async session => {
+      viewProvider.notifySessionSelectedFromSearch(session.harness, session.id);
+      await viewProvider.runWithSessionLaunchLock(session.harness, session.id,
+        () => launchHarness(session.harness, {
+          mode: "extension", sessionId: session.id, projectPath: session.projectPath || "",
+        }));
+    },
+  });
 
   let tabIdleTimer = null;
   let configReloadTimer = null;
@@ -1137,6 +1154,7 @@ function activate(context) {
     bridge,
     sideChatHud,
     viewProvider,
+    sessionGroups,
     ...turnRails,
     welcomePanel,
     htmlBrowserProvider,
@@ -1363,6 +1381,10 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("harnessHub.switchCodex", () => launchHarness("codex")),
     vscode.commands.registerCommand("harnessHub.switchClaude", () => launchHarness("claude")),
+    vscode.commands.registerCommand("harnessHub.mergeSessionHistories", key => sessionGroups.merge(key)),
+    vscode.commands.registerCommand("harnessHub.mergeCodexSessions", id => sessionGroups.merge(id ? "codex:" + id : undefined)),
+    vscode.commands.registerCommand("harnessHub.viewMergedHistory", (id, options) => sessionGroups.open(id, options)),
+    vscode.commands.registerCommand("harnessHub.dissolveHistoryGroup", id => sessionGroups.ungroup(id)),
     vscode.commands.registerCommand("harnessHub.refreshSessions", () => {
       invalidateGitCache();
       registry.invalidateAll();

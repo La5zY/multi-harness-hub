@@ -39,6 +39,7 @@ const {
   assignSessionToProject,
 } = require("../core/projectMemory");
 const { resolveCanonicalProjectRoot } = require("../core/studioArtifacts");
+const { resolveSessionGroupsPath } = require("../core/sessionGroups");
 const { AntigravityProvider } = require("./antigravityProvider");
 const { CodexProvider } = require("./codexProvider");
 const { ClaudeProvider } = require("./claudeProvider");
@@ -362,6 +363,7 @@ class ProviderRegistry {
   // 仅收集各 provider 的轻量 stat 指纹 + 统一项目别名指纹，用于毫秒级变更探测
   // Combine per-provider micro-fingerprints + unified project alias token for cheap change detection
   computeFingerprint(enabledIds = null) {
+    const groupsTok = statToken(resolveSessionGroupsPath(this._baseHome));
     const aliasTok = statToken(resolveProjectAliasStorePath(this._baseHome));
     const topoTok = statToken(resolveProjectTopologyStorePath(this._baseHome));
     const remapTok = statToken(resolvePathRemapStorePath(this._baseHome));
@@ -370,7 +372,7 @@ class ProviderRegistry {
     return (
       this.list(enabledIds)
         .map((p) => `${p.id}:${p.computeFingerprint()}`)
-        .join("||") + `||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||folders:${foldersTok}`
+        .join("||") + `||groups:${groupsTok}||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||folders:${foldersTok}`
     );
   }
 
