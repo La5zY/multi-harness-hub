@@ -12,7 +12,6 @@ const { buildWebviewHtml } = require("../ui/webviewTemplate");
 const {
   CODE_REVIEW_SESSION_TITLE,
   createPersistentSessionCoordinator,
-  summarizeTokenTelemetry,
 } = require("../core/types");
 const {
   findGitRoot,
@@ -2137,7 +2136,6 @@ class SessionsViewProvider {
         sessions: (p.sessions || []).map(patchSession),
       })),
       activityCounts,
-      tokenSummary: summarizeTokenTelemetry(sessions),
     };
   }
 
@@ -2195,7 +2193,6 @@ class SessionsViewProvider {
       standaloneSessions: data.standaloneSessions,
       counts: data.counts,
       activityCounts: data.activityCounts,
-      tokenSummary: data.tokenSummary,
       activeHarness: this._activeHarness,
       activeSessionKey: this._currentOpenSessionKey,
       capabilities,
@@ -2217,7 +2214,6 @@ class SessionsViewProvider {
       counts: data.counts,
       projectCounts: data.projectCounts,
       activityCounts: data.activityCounts,
-      tokenSummary: data.tokenSummary,
       activeHarness: this._activeHarness,
       activeSessionKey: this._currentOpenSessionKey,
       revealLabel,

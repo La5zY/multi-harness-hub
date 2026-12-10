@@ -3620,6 +3620,10 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
     assert.ok(snapAlpha.resumeCards.some((c) => c.name === "attention.py" && c.openMode === "code"));
     assert.equal(snapAlpha.projectDock.length, 2);
     assert.equal(snapAlpha.projectDock.find((d) => d.name === "Project Alpha").isFocused, true);
+    const dockUsage = summarizeTokenTelemetry(sessions);
+    assert.equal(snapAlpha.computePulse.todayLabel, dockUsage.todayLabel);
+    assert.equal(snapAlpha.computePulse.weekLabel, dockUsage.weekLabel);
+    assert.equal(snapAlpha.computePulse.avgCacheHitPct, 91);
     assert.equal(snapAlpha.computePulse.peakTokPerSec, 96);
 
     // Switch focus via Project Dock click to Project Beta -> switches `focusedProject`, `resumeCards`, and `isFocused`

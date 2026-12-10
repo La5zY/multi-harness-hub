@@ -43,8 +43,7 @@ function buildWebviewHtml(webview, extensionUri, catalog) {
           <button class="ghost-btn" id="toolsBtn" title="Tools · Nexus Deck / Attach / MCP Sync / Maintenance" aria-label="Tools">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.25" fill="currentColor"/><circle cx="10.5" cy="8" r="1.25" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.25" fill="currentColor"/></svg>
           </button>
-          <div class="new-popover tools-popover" id="toolsPopover" role="menu">
-            <div class="popover-title" id="toolsTokenBar">Tools</div>
+          <div class="new-popover tools-popover" id="toolsPopover" role="menu" aria-labelledby="toolsBtn">
             <div id="toolsPopoverItems"></div>
           </div>
         </div>

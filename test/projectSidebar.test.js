@@ -183,6 +183,20 @@ async function run() {
       Object.entries(expected).every(([key, value]) => actual[key] === value)), message);
     await waitForMessage({ type: "ready" });
 
+    await send({ type: "state", projects: [], sessions: [], tokenSummary: { todayLabel: "12K", weekLabel: "76K", totalLabel: "195K" } });
+    const toolsButton = page.getByRole("button", { name: "Tools", exact: true });
+    await toolsButton.focus();
+    await toolsButton.press("Enter");
+    const toolsMenu = page.getByRole("menu", { name: "Tools" });
+    await toolsMenu.waitFor();
+    assert.doesNotMatch(await toolsMenu.innerText(), /tokens?|12K|76K|195K/i);
+    const maintenance = toolsMenu.getByRole("menuitem", { name: /Environment & Maintenance/ });
+    assert.equal(await maintenance.locator(".popover-harness").textContent(), "Health, orphans & settings");
+    await toolsButton.press("Tab");
+    assert.equal(await toolsMenu.getByRole("menuitem").first().evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    await toolsMenu.waitFor({ state: "hidden" });
+
     await send({ type: "state", initialLoad: true, projects: [], sessions: [], standaloneSessions: [] });
     await page.locator(".section-header", { hasText: "Projects" }).getByRole("button").click();
     await waitForMessage({ type: "addLocalFolderProject" });

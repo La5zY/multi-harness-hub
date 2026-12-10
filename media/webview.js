@@ -101,7 +101,6 @@
     standaloneSessions: [],
     counts: { all: 0, antigravity: 0, codex: 0, claude: 0 },
     activityCounts: { running: 0, needsYou: 0, unread: 0, total: 0 },
-    tokenSummary: { todayLabel: "0", weekLabel: "0", totalLabel: "0" },
     capabilities: {},
     hasGitLens: false,
     enabledHarnesses: CATALOG.map((c) => c.id),
@@ -949,7 +948,6 @@
   const newPopoverItems = document.getElementById("newPopoverItems");
   const toolsBtn = document.getElementById("toolsBtn");
   const toolsPopover = document.getElementById("toolsPopover");
-  const toolsTokenBar = document.getElementById("toolsTokenBar");
   const toolsPopoverItems = document.getElementById("toolsPopoverItems");
   const ctxMenu = document.getElementById("ctxMenu");
   const hoverTip = document.createElement("div");
@@ -1462,10 +1460,6 @@
   function buildToolsPopover() {
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
-    if (toolsTokenBar) {
-      const t = state.tokenSummary || {};
-      toolsTokenBar.textContent = `Tokens · Today ${t.todayLabel || "0"} · 7d ${t.weekLabel || "0"}`;
-    }
 
     const isAgyActive = state.activeHarness === "antigravity";
     const toolEntries = [
@@ -1508,7 +1502,7 @@
     toolEntries.push({
       icon: ICONS.sliders,
       label: "Environment & Maintenance",
-      sub: `Health, orphans & settings · ${state.tokenSummary?.totalLabel || "0"} tok`,
+      sub: "Health, orphans & settings",
       onClick: () => vscode.postMessage({ type: "openSetup" }),
     });
 
@@ -4507,7 +4501,6 @@
         : state.sessions.filter((s) => !s.belongsToRealProject);
       state.counts = msg.counts || state.counts;
       if (msg.activityCounts) state.activityCounts = msg.activityCounts;
-      if (msg.tokenSummary) state.tokenSummary = msg.tokenSummary;
       if (msg.capabilities) state.capabilities = msg.capabilities;
       if (typeof msg.hasGitLens === "boolean") state.hasGitLens = msg.hasGitLens;
       if (Array.isArray(msg.enabledHarnesses) && msg.enabledHarnesses.length > 0) {
