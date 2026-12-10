@@ -98,51 +98,55 @@
   let lastAutoScrolledSessionKey = "";
   let lastManualSessionClick = { key: "", at: 0 };
 
-  /* ---- 流动凸起像素棱镜碎片渲染引擎（Antigravity 蓝 · Codex 绿 · Claude 紫 · 多模型协同 Project 彩色） ---- */
+  /* ---- 整条全覆盖流动凸起像素棱镜渲染引擎（Antigravity 蓝 · Codex 绿 · Claude 紫 · 多模型协同 Project 实时双色/三色） ---- */
   const PIXEL_PRISM_PALETTES = {
     dark: {
       antigravity: {
         facets: [
+          [30, 64, 175],
+          [37, 99, 235],
           [59, 130, 246],
           [96, 165, 250],
-          [147, 197, 253],
-          [191, 219, 254],
         ],
-        specular: [224, 242, 254],
-        shadow: "rgba(3, 8, 22, 0.12)",
-        alphaScale: 0.78,
+        specular: [147, 197, 253],
+        shadow: "rgba(10, 22, 64, 0.45)",
+        alphaMin: 0.30,
+        alphaMax: 0.64,
       },
       codex: {
         facets: [
+          [6, 95, 70],
+          [5, 150, 105],
           [16, 185, 129],
           [52, 211, 153],
-          [110, 231, 183],
-          [167, 243, 208],
         ],
-        specular: [209, 250, 229],
-        shadow: "rgba(2, 16, 12, 0.12)",
-        alphaScale: 0.76,
+        specular: [110, 231, 183],
+        shadow: "rgba(4, 38, 28, 0.45)",
+        alphaMin: 0.28,
+        alphaMax: 0.62,
       },
       claude: {
         facets: [
-          [139, 92, 246],
+          [91, 33, 182],
+          [109, 40, 217],
+          [124, 58, 237],
           [167, 139, 250],
-          [196, 181, 253],
-          [221, 214, 254],
         ],
-        specular: [243, 232, 255],
-        shadow: "rgba(10, 5, 26, 0.13)",
-        alphaScale: 0.80,
+        specular: [196, 181, 253],
+        shadow: "rgba(28, 10, 64, 0.48)",
+        alphaMin: 0.32,
+        alphaMax: 0.66,
       },
       collab: {
         facets: [
-          [96, 165, 250],
-          [52, 211, 153],
-          [167, 139, 250],
+          [37, 99, 235],
+          [5, 150, 105],
+          [124, 58, 237],
         ],
-        specular: [255, 250, 245],
-        shadow: "rgba(6, 8, 20, 0.12)",
-        alphaScale: 0.78,
+        specular: [199, 210, 254],
+        shadow: "rgba(12, 18, 46, 0.44)",
+        alphaMin: 0.30,
+        alphaMax: 0.62,
       },
     },
     light: {
@@ -150,34 +154,37 @@
         facets: [
           [37, 99, 235],
           [59, 130, 246],
-          [96, 165, 250],
-          [147, 197, 253],
+          [29, 78, 216],
+          [14, 116, 244],
         ],
-        specular: [191, 219, 254],
-        shadow: "rgba(28, 54, 118, 0.19)",
-        alphaScale: 0.46,
+        specular: [147, 197, 253],
+        shadow: "rgba(29, 78, 216, 0.34)",
+        alphaMin: 0.24,
+        alphaMax: 0.52,
       },
       codex: {
         facets: [
           [5, 150, 105],
           [16, 185, 129],
-          [52, 211, 153],
-          [110, 231, 183],
+          [4, 120, 87],
+          [13, 148, 136],
         ],
-        specular: [167, 243, 208],
-        shadow: "rgba(14, 82, 60, 0.19)",
-        alphaScale: 0.45,
+        specular: [110, 231, 183],
+        shadow: "rgba(4, 120, 87, 0.34)",
+        alphaMin: 0.24,
+        alphaMax: 0.52,
       },
       claude: {
         facets: [
           [109, 40, 217],
           [124, 58, 237],
-          [167, 139, 250],
-          [196, 181, 253],
+          [139, 92, 246],
+          [91, 33, 182],
         ],
-        specular: [221, 214, 254],
-        shadow: "rgba(68, 32, 136, 0.20)",
-        alphaScale: 0.48,
+        specular: [196, 181, 253],
+        shadow: "rgba(91, 33, 182, 0.36)",
+        alphaMin: 0.24,
+        alphaMax: 0.52,
       },
       collab: {
         facets: [
@@ -185,9 +192,10 @@
           [5, 150, 105],
           [124, 58, 237],
         ],
-        specular: [224, 231, 255],
-        shadow: "rgba(42, 52, 92, 0.19)",
-        alphaScale: 0.46,
+        specular: [199, 210, 254],
+        shadow: "rgba(37, 99, 235, 0.30)",
+        alphaMin: 0.24,
+        alphaMax: 0.50,
       },
     },
   };
@@ -209,13 +217,13 @@
     );
   }
 
-  // 判断当前侧栏是否处于浅色主题（决定使用哪一套像素配色）
+  // 判断当前侧栏是否处于浅色主题（决定使用哪一套高饱和宝石像素配色）
   function isPrismLightTheme() {
     const cl = document.body ? document.body.classList : null;
     return Boolean(cl && (cl.contains("vscode-light") || cl.contains("vscode-high-contrast-light")));
   }
 
-  // 协同项目的实时配色：themeKey 形如 "collab:antigravity+codex"，只取实际参与模型各自的两档主色交错组成像素色板（两家=蓝绿，三家=蓝绿紫）
+  // 协同项目的实时配色：themeKey 形如 "collab:antigravity+codex"，只取实际参与模型各自的两档高饱和主色交错组成色板（两家=蓝绿，三家=蓝绿紫）
   function buildCollabPalette(modeMap, themeKey) {
     if (typeof themeKey !== "string" || !themeKey.startsWith("collab:")) return null;
     const members = themeKey
@@ -226,12 +234,18 @@
     const base = modeMap.collab;
     const facets = [];
     for (const h of members) {
-      facets.push(modeMap[h].facets[1], modeMap[h].facets[2]);
+      facets.push(modeMap[h].facets[0], modeMap[h].facets[1]);
     }
-    return { facets, specular: base.specular, shadow: base.shadow, alphaScale: base.alphaScale };
+    return {
+      facets,
+      specular: base.specular,
+      shadow: base.shadow,
+      alphaMin: base.alphaMin,
+      alphaMax: base.alphaMax,
+    };
   }
 
-  // 按“深浅主题 + 色系”生成并缓存颜色查找表：每个切面色 12 档透明度、高光 12 档、阴影 1 档
+  // 按“深浅主题 + 色系”生成并缓存高清晰颜色查找表：禁止低于 0.72 的半透明灰雾色，所有可见微像素均保持宝石级清透锐度
   function getPrismLut(isLight, themeKey) {
     const key = (isLight ? "L:" : "D:") + themeKey;
     const hit = prismLutCache.get(key);
@@ -239,11 +253,13 @@
     const modeMap = isLight ? PIXEL_PRISM_PALETTES.light : PIXEL_PRISM_PALETTES.dark;
     const pal = modeMap[themeKey] || buildCollabPalette(modeMap, themeKey) || modeMap.claude;
     const L = PRISM_ALPHA_LEVELS;
+    const aMin = pal.alphaMin || 0.72;
+    const aSpan = (pal.alphaMax || 0.96) - aMin;
     const facetStyles = pal.facets.map((rgb) => {
       const arr = [];
       for (let lv = 0; lv < L; lv++) {
         const lift = (lv + 0.5) / L;
-        const a = Math.min(0.92, (0.22 + lift * 0.78) * pal.alphaScale);
+        const a = Math.min(0.98, aMin + lift * aSpan);
         arr.push(`rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`);
       }
       return arr;
@@ -251,7 +267,7 @@
     const sp = pal.specular;
     const specStyles = [];
     for (let lv = 0; lv < L; lv++) {
-      const a = Math.min(0.95, ((lv + 1) / L) * (isLight ? 0.62 : 0.78));
+      const a = Math.min(0.55, (isLight ? 0.20 : 0.24) + ((lv + 1) / L) * 0.26);
       specStyles.push(`rgba(${sp[0]},${sp[1]},${sp[2]},${a.toFixed(3)})`);
     }
     const lut = { facetStyles, specStyles, shadow: pal.shadow, fLen: pal.facets.length };
@@ -260,12 +276,16 @@
   }
 
   // 创建（或复用上一帧同一行的）像素棱镜图层：同一会话/项目在列表重绘时沿用原画布，避免每次刷新出现一帧空白闪烁
-  function createPixelPrismOverlay(themeKey, variant, cacheKey) {
+  function createPixelPrismOverlay(themeKey, variant, cacheKey, isIdle) {
     const theme = themeKey || "claude";
     const v = variant || "session";
+    const idleFlag = isIdle ? "1" : "0";
     if (cacheKey) {
       const cached = prismOverlayCache.get(cacheKey);
       if (cached && cached.dataset.prismTheme === theme && cached.dataset.prismVariant === v) {
+        cached.dataset.prismIdle = idleFlag;
+        const innerCv = cached.firstElementChild;
+        if (innerCv) innerCv.dataset.prismIdle = idleFlag;
         return cached;
       }
     }
@@ -273,17 +293,19 @@
     wrap.className = "session-ultra-fx pixel-prism-fx is-" + v;
     wrap.dataset.prismTheme = theme;
     wrap.dataset.prismVariant = v;
+    wrap.dataset.prismIdle = idleFlag;
     wrap.setAttribute("aria-hidden", "true");
     const cv = document.createElement("canvas");
     cv.className = "pixel-prism-canvas";
     cv.dataset.prismTheme = theme;
     cv.dataset.prismVariant = v;
+    cv.dataset.prismIdle = idleFlag;
     wrap.appendChild(cv);
     if (cacheKey) prismOverlayCache.set(cacheKey, wrap);
     return wrap;
   }
 
-  // 按画布当前尺寸预计算一次网格几何（坐标、文字避让系数、包络、晶格相位），尺寸不变时每帧直接复用
+  // 按圆角矩形真实几何边界预计算【整条全覆盖】的精细微像素晶格（绝不只画外围一圈，整条从左到右均匀铺满流动微晶粒，且颗粒间保留纯透明间隙）
   function ensurePrismGeometry(cv) {
     const w = cv.clientWidth;
     const h = cv.clientHeight;
@@ -299,83 +321,76 @@
     const ctx = cv.getContext("2d");
     if (!ctx) return null;
     const isProject = cv.dataset.prismVariant === "project";
-    // 全部按整数物理像素排布，保证每颗像素边缘锐利、不被抗锯齿糊成色块
-    const pitch = Math.max(3, Math.round((isProject ? 3.2 : 3.4) * dpr));
-    const gap = Math.max(1, Math.round(0.55 * dpr));
+    // 精细微像素晶格：2x Retina 下 5px 物理步进，随波浪高度做 2px→3px→4px 三级物理尺寸涌动抬升，颗粒细碎立体且始终保留透明毛玻璃间隙
+    const pitch = Math.max(3, Math.round((isProject ? 2.4 : 2.55) * dpr));
+    const gap = Math.max(1, Math.round(1.0 * dpr));
     const tile = Math.max(2, pitch - gap);
-    const origin = Math.max(1, Math.round(0.6 * dpr));
-    const cols = Math.ceil((bw - origin) / pitch);
-    const rows = Math.ceil((bh - origin) / pitch);
-    const n = Math.max(0, cols * rows);
-    const xs = new Int16Array(n);
-    const ys = new Int16Array(n);
-    const gxs = new Float32Array(n);
-    const gys = new Float32Array(n);
-    const env = new Float32Array(n);
-    const sanct = new Float32Array(n);
-    const jit = new Float32Array(n);
-    const sinJit = new Float32Array(n);
-    const hashMod = new Uint8Array(n);
-    // 平滑阶梯函数：让“文字安静区”中间是平台、边缘渐变，避免出现突兀的空洞或亮斑
-    const smooth = (a, b, v) => {
-      const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
-      return t * t * (3 - 2 * t);
-    };
+    const smallTile = Math.max(1, tile - Math.max(1, Math.round(0.5 * dpr)));
+    const crestTile = Math.min(pitch - 1, tile + (dpr >= 1.5 ? 1 : 0));
+    const minPad = Math.max(2, Math.round(1.0 * dpr));
+    const cols = Math.max(0, Math.floor((bw - minPad * 2 - tile) / pitch) + 1);
+    const rows = Math.max(0, Math.floor((bh - minPad * 2 - tile) / pitch) + 1);
+    const originX = cols > 0 ? Math.floor((bw - ((cols - 1) * pitch + tile)) * 0.5) : minPad;
+    const originY = rows > 0 ? Math.floor((bh - ((rows - 1) * pitch + tile)) * 0.5) : minPad;
+    const radius = isProject ? 7 : 7.5;
+    const halfW = w * 0.5;
+    const halfH = h * 0.5;
 
-    // 光带宽度按 CSS 像素定义：左侧要让出模型图标、右侧要让出状态点与计数徽标，上下则保留饱满的流动像素边
-    const band = isProject
-      ? { l: 4, r: 4, t: 5, b: 5 }
-      : { l: 5, r: 7, t: 6, b: 6 };
-    const interiorFloor = isProject ? 0.27 : 0.3;
+    const tmpX = [];
+    const tmpY = [];
+    const tmpGx = [];
+    const tmpGy = [];
+    const tmpJit = [];
+    const tmpSinJit = [];
+    const tmpHashMod = [];
 
-    let i = 0;
     for (let gy = 0; gy < rows; gy++) {
-      const cy = (origin + gy * pitch + tile / 2) / dpr;
-      const dyT = cy / band.t;
-      const dyB = (h - cy) / band.b;
-      for (let gx = 0; gx < cols; gx++, i++) {
-        const cx = (origin + gx * pitch + tile / 2) / dpr;
-        // 像素主要沿卡片四周形成流动光带，标题、图标与元信息所在的内部只保留轻微闪烁，保证文字始终清晰
-        const edge = Math.min(cx / band.l, (w - cx) / band.r, dyT, dyB);
-        const sanctuary = smooth(0.55, 1.25, edge);
-        // 晶格相位按 CSS 像素格计算，确保 1x 与 2x 屏幕上的流动图案一致
-        const cssGx = (gx * pitch) / dpr / 3.4;
-        const cssGy = (gy * pitch) / dpr / 3.4;
-        const hash = (((Math.round(cssGx) * 73856093) ^ (Math.round(cssGy) * 19349663)) >>> 0) % 997;
+      const py = originY + gy * pitch;
+      const cy = (py + tile * 0.5) / dpr;
+      const qy = Math.abs(cy - halfH) - (halfH - radius);
+      for (let gx = 0; gx < cols; gx++) {
+        const px = originX + gx * pitch;
+        const cx = (px + tile * 0.5) / dpr;
+        const qx = Math.abs(cx - halfW) - (halfW - radius);
+        const outDist =
+          Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
+        // 仅裁剪圆角外侧与外圈 1px 边框线，卡片内部整条区域 100% 均匀参与像素波浪渲染（绝不挖空中间）
+        if (-outDist < 1.0) continue;
+
+        const cssGx = (px / dpr) / 2.4;
+        const cssGy = (py / dpr) / 2.4;
+        const hash = (((gx * 73856093) ^ (gy * 19349663)) >>> 0) % 997;
         const j = (hash / 997) * 6.28318;
-        xs[i] = origin + gx * pitch;
-        ys[i] = origin + gy * pitch;
-        gxs[i] = cssGx;
-        gys[i] = cssGy;
-        env[i] = Math.max(interiorFloor, 1 - sanctuary * (1 - interiorFloor));
-        sanct[i] = sanctuary;
-        jit[i] = j;
-        sinJit[i] = Math.sin(j) * 0.85;
-        hashMod[i] = hash % 6;
+        tmpX.push(px);
+        tmpY.push(py);
+        tmpGx.push(cssGx);
+        tmpGy.push(cssGy);
+        tmpJit.push(j);
+        tmpSinJit.push(Math.sin(j) * 0.85);
+        tmpHashMod.push(hash % 6);
       }
     }
 
+    const n = tmpX.length;
     const geo = {
       ctx,
       bw,
       bh,
       n,
       tile,
-      xs,
-      ys,
-      gxs,
-      gys,
-      env,
-      sanct,
-      jit,
-      sinJit,
-      hashMod,
+      smallTile,
+      crestTile,
+      xs: Int16Array.from(tmpX),
+      ys: Int16Array.from(tmpY),
+      gxs: Float32Array.from(tmpGx),
+      gys: Float32Array.from(tmpGy),
+      jit: Float32Array.from(tmpJit),
+      sinJit: Float32Array.from(tmpSinJit),
+      hashMod: Uint8Array.from(tmpHashMod),
       theme: cv.dataset.prismTheme || "claude",
-      // 项目头只有 27px 高且挂满小图标，整体压低一档亮度，避免喧宾夺主
-      levelScale: isProject ? 0.78 : 1,
-      lift: Math.max(1, Math.round(0.5 * dpr)),
-      shadowOff: Math.max(1, Math.round(0.8 * dpr)),
-      specW: Math.max(1, Math.round(0.45 * dpr)),
+      isProject,
+      lift: 1,
+      specW: 1,
     };
     cv.__prismGeo = geo;
     return geo;
@@ -390,18 +405,22 @@
     return list;
   }
 
-  // 把同一颜色分桶内的所有像素合并成一条路径一次性填充，大幅减少画布状态切换
-  function fillPrismBucket(ctx, style, coords, specW) {
+  // 批量填充同色微像素：mode=1 画晶粒顶部 1px 自然顶光切棱，mode=-1 画晶粒底部 1px 深宝石底棱（符合真实顶光折射，绝不产生刺眼白字噪点或灰影）
+  function fillPrismBucket(ctx, style, coords, mode) {
     if (!coords.length) return;
     ctx.fillStyle = style;
     ctx.beginPath();
-    if (specW) {
+    if (mode > 0) {
       for (let k = 0; k < coords.length; k += 3) {
-        const x = coords[k];
-        const y = coords[k + 1];
         const s = coords[k + 2];
-        ctx.rect(x, y, s, specW);
-        ctx.rect(x, y + specW, specW, s - specW);
+        if (s < 3) continue;
+        ctx.rect(coords[k], coords[k + 1], s, 1);
+      }
+    } else if (mode < 0) {
+      for (let k = 0; k < coords.length; k += 3) {
+        const s = coords[k + 2];
+        if (s < 3) continue;
+        ctx.rect(coords[k], coords[k + 1] + s - 1, s, 1);
       }
     } else {
       for (let k = 0; k < coords.length; k += 3) {
@@ -411,7 +430,7 @@
     ctx.fill();
   }
 
-  // 绘制一帧 3D 凸起流动像素棱镜：波峰像素向左上浮起 1 个物理像素并放大，右下投出微阴影，左上叠加高光斜边
+  // 绘制整条全覆盖的 3D 涌动凸起微像素棱镜：微晶粒随斜向行波由 1px 细点涌动放大至 2px 凸起切面并微移抬升，整条通透流动且不遮字、不发雾
   function drawPixelPrismFrame(cv, timeSec, isLight) {
     const geo = ensurePrismGeometry(cv);
     if (!geo) return false;
@@ -420,59 +439,61 @@
     const L = PRISM_ALPHA_LEVELS;
     const fLen = lut.fLen;
     const isCollab = geo.theme.startsWith("collab");
+    const isIdle = cv.dataset.prismIdle === "1";
+    const threshold = isIdle ? 0.52 : geo.isProject ? 0.42 : 0.38;
+    const invSpan = 1 / (0.98 - threshold);
     const tiles = resetPrismBucketList(prismBuckets.tiles, fLen * L);
     const spec = resetPrismBucketList(prismBuckets.spec, L);
     const shadow = resetPrismBucketList(prismBuckets.shadow, 1)[0];
-    const t1 = timeSec * 2.55;
+    const t1 = timeSec * 2.5;
     const t2 = timeSec * 1.75;
     const t3 = timeSec * 3.1;
     const tc = timeSec * 1.35;
-    const { xs, ys, gxs, gys, env, sanct, jit, sinJit, hashMod, tile, lift: liftPx, shadowOff } = geo;
+    const { xs, ys, gxs, gys, jit, sinJit, hashMod, tile, smallTile, crestTile, lift: liftPx } = geo;
 
     for (let i = 0; i < geo.n; i++) {
       const gx = gxs[i];
       const gy = gys[i];
       const j = jit[i];
-      const w1 = Math.sin(gx * 0.29 - gy * 0.46 - t1 + sinJit[i]);
-      const w2 = Math.cos(gx * 0.17 + gy * 0.58 - t2 + j * 0.32);
-      const sp = Math.sin(j + t3 - gx * 0.12);
-      const raw = (w1 * 0.46 + w2 * 0.34 + sp * 0.2 + 1) * 0.5 * env[i];
-      if (raw < 0.27) continue;
-      const lift = Math.min(1, (raw - 0.27) / 0.52);
-      const calm = sanct[i];
-      // 文字区的像素不浮起、不投影、不加高光，只以较低透明度轻轻闪烁
-      const raised = lift > 0.5 && calm < 0.35;
-      const x = raised ? xs[i] - liftPx : xs[i];
-      const y = raised ? ys[i] - liftPx : ys[i];
-      const s = raised ? tile + liftPx : tile;
-      if (lift > 0.24 && calm < 0.45) shadow.push(x + shadowOff, y + shadowOff, s);
+      const w1 = Math.sin(gx * 0.34 - gy * 0.52 - t1 + sinJit[i]);
+      const w2 = Math.cos(gx * 0.21 + gy * 0.44 - t2 + j * 0.34);
+      const sp = Math.sin(j + t3 - gx * 0.16);
+      const raw = (w1 * 0.48 + w2 * 0.34 + sp * 0.18 + 1) * 0.5;
+      if (raw < threshold) continue;
+      const lift = Math.min(1, (raw - threshold) * invSpan);
+      const raised = lift > 0.62;
+      const isSmall = lift < 0.32;
+      const s = raised ? crestTile : isSmall ? smallTile : tile;
+      const x = raised ? xs[i] - liftPx : isSmall ? xs[i] + 1 : xs[i];
+      const y = raised ? ys[i] - liftPx : isSmall ? ys[i] + 1 : ys[i];
 
       const hm = hashMod[i];
       let colorIdx;
       if (isCollab) {
-        colorIdx = Math.abs(Math.floor(gx * 0.22 + gy * 0.18 - tc + (hm % 3) * 0.6)) % fLen;
+        colorIdx = Math.abs(Math.floor(gx * 0.24 + gy * 0.20 - tc + (hm % 3) * 0.65)) % fLen;
       } else {
         colorIdx = Math.min(fLen - 1, Math.floor(lift * (fLen - 0.01) + (hm % 2) * 0.35));
       }
-      const lv = Math.min(L - 1, (lift * (1 - calm * 0.6) * geo.levelScale * L) | 0);
+      const lv = Math.min(L - 1, (lift * L) | 0);
       tiles[colorIdx * L + lv].push(x, y, s);
 
-      if (lift > 0.44 && calm < 0.3) {
-        const slv = Math.min(L - 1, (((lift - 0.44) / 0.56) * L) | 0);
+      if (raised && s >= 3) {
+        shadow.push(x, y, s);
+        const slv = Math.min(L - 1, (((lift - 0.62) / 0.38) * L) | 0);
         spec[slv].push(x, y, s);
       }
     }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, geo.bw, geo.bh);
-    fillPrismBucket(ctx, lut.shadow, shadow, 0);
     for (let c = 0; c < fLen; c++) {
       for (let lv = 0; lv < L; lv++) {
         fillPrismBucket(ctx, lut.facetStyles[c][lv], tiles[c * L + lv], 0);
       }
     }
+    fillPrismBucket(ctx, lut.shadow, shadow, -1);
     for (let lv = 0; lv < L; lv++) {
-      fillPrismBucket(ctx, lut.specStyles[lv], spec[lv], geo.specW);
+      fillPrismBucket(ctx, lut.specStyles[lv], spec[lv], 1);
     }
     cv.__prismPainted = true;
     return true;
@@ -3522,7 +3543,12 @@
         }
         if (isCollabProj && !isEditingProj) {
           header.appendChild(
-            createPixelPrismOverlay("collab:" + collabMembers.join("+"), "project", "p:" + proj.id)
+            createPixelPrismOverlay(
+              "collab:" + collabMembers.join("+"),
+              "project",
+              "p:" + proj.id,
+              !isActiveProj
+            )
           );
         }
         if (!isEditingProj) header.tabIndex = 0;

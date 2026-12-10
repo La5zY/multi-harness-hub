@@ -7110,6 +7110,12 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
       const palBlock = wvJs.slice(wvJs.indexOf("const PIXEL_PRISM_PALETTES = {"), wvJs.indexOf("function buildCollabPalette"));
       assert.equal(/236, 72, 153|245, 158, 11/.test(palBlock), false, "Collab fallback palette must only use the three model families");
     }
+    // v2.0.8: full-strip uniform 3-tier embossed crystal wave with zero milky wash, zero sanctuary hole, and zero external gray shadow bleed
+    assert.equal(wvJs.includes("const sanctuary"), false, "Pixel lattice must render uniformly across the entire row without carving an interior sanctuary hole");
+    assert.ok(wvJs.includes("smallTile") && wvJs.includes("crestTile"), "Pixel lattice must use 3-tier swelling & rising micro-pixel relief");
+    assert.equal(wvCss.includes("hub-ultra-sheen"), false, "Sheen sweep must stay disabled to prevent milky haze");
+    assert.ok(/\.session-item\.active\s*\{[^}]*background:\s*transparent;/s.test(wvCss), "Active session card interior must stay pure transparent glass");
+    assert.ok(/\.project-header\.is-collab-project\s*\{[^}]*background:\s*transparent;/s.test(wvCss), "Collab project header interior must stay pure transparent glass");
     // v2.0.6: active rows must stay translucent (no opaque white/navy slabs, no backdrop-filter inside the webview)
     const activeBlock = wvCss.slice(wvCss.indexOf(".session-item.active {"), wvCss.indexOf(".session-item.active::before {"));
     assert.equal(/backdrop-filter\s*:/.test(activeBlock), false, "Active session rows must not use backdrop-filter");

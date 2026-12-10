@@ -9,7 +9,7 @@ A zero-dependency VS Code AI workbench that unifies **Google Antigravity**, **Op
 Multi-Harness Hub is crafted around three core product principles:
 
 1. **Native Restraint Over Chrome Bloat**: Rather than bolting on another sidebar icon or noisy control panel, `Agent Sessions` mounts directly inside VS Code's native **Explorer** (`⇧⌘E`), complex cross-agent capabilities (ephemeral `/side` peer reviews, Task DAGs, Slide Decks, Architecture Canvases, LAN Rooms) operate invisibly as a **39-tool agent-native MCP bus**, and the Side Chat **Turn Rail** occupies `0px` of chrome at rest — blossoming with macOS Dock cosine-wave magnification only when your pointer approaches the left boundary.
-2. **Semantic Tactile Pixel-Prism Identity**: Active conversations and multi-agent projects render a viewport-culled `2.3px` **3D embossed micro-pixel crystal wave** (top-left specular bevels + sub-pixel relief shadows with a calm text-reading sanctuary) that encodes model ownership at a glance — **Sapphire Blue** for **Antigravity**, **Jade Emerald Green** for **Codex / ChatGPT**, **Ultra Amethyst Purple** for **Claude Code**, and a **live multi-color blend** whenever several model families collaborate inside one Project — rendered from exactly the agents involved (Antigravity + Codex flows blue and green; add Claude Code and purple joins in real time).
+2. **Semantic Tactile Pixel-Prism Identity**: Active conversations and multi-agent projects render a crystal-clear, full-strip `2.5px` **3D swelling micro-pixel crystal wave** (3-tier device-pixel elevation with overhead jewel facet bevels and pure transparent Liquid Glass breathing room — zero milky background wash or carved-out center holes) that encodes model ownership at a glance — **Sapphire Blue** for **Antigravity**, **Jade Emerald Green** for **Codex / ChatGPT**, **Ultra Amethyst Purple** for **Claude Code**, and a **live multi-color blend** whenever several model families collaborate inside one Project — rendered from exactly the agents involved (Antigravity + Codex flows blue and green; add Claude Code and purple joins in real time).
 3. **Lock-Proof Local Truth & Zero-Restart Dual Glass**: Reads live SQLite WAL and JSONL stores in read-only mode without fighting active extension locks, guards session transitions end-to-end against focus bounce, and shifts between **Liquid Glass Dark** (Smoked Storm-Obsidian) and **Liquid Glass Light** (Frosted Glacial-Pearl) automatically at Sunrise and Sunset in `0ms`.
 
 ![Tactile Pixel-Prism Identity & Sunrise/Sunset Dual Liquid Glass](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/design-language.png)
@@ -74,7 +74,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.0.7.vsix --force
+  code --install-extension dist/multi-harness-hub-2.0.8.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```

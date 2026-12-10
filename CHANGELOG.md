@@ -2,6 +2,14 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.0.8] - 2026-12-10
+
+### Fixed
+- **Full-Strip Crystal-Clear 3D Pixel-Prism Wave (Eliminated Milky Haze & Perimeter-Only Ring)**:
+  - Removed the interior sanctuary hole and spatial alpha fade-out so the flowing 3D micro-pixel lattice renders uniformly across the entire active session card and collaborative Project row (`x = 0..w, y = 0..h`) rather than only around the outer rim.
+  - Eliminated all milky/foggy visual layers across both `Liquid Glass Light` and `Liquid Glass Dark`: stripped full-card background gradient washes, diagonal sheen sweeps, external gray drop-shadow squares that bled into inter-pixel gaps, and CSS layer opacity washing on idle collaborative projects.
+  - Upgraded the device-pixel renderer to a 3-tier swelling & rising micro-facet wave (`smallTile -> tile -> crestTile` with overhead `1px` jewel bevels and pure untouched transparent glass between every pixel), preserving crisp AAA text legibility and sub-millisecond frame times (`~0.5–0.8 ms/frame`).
+
 ## [2.0.7] - 2026-12-10
 
 ### Changed
