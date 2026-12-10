@@ -5,6 +5,7 @@ function normalizeText(value) { return String(value || "").replace(/\s+/g, " ").
 function navigate(request, ax) {
   let dispatched = false, sessionVerified = false;
   const result = (ok, reason, keyboardSafe) => ({ ok, reason, dispatched, keyboardSafe, sessionVerified });
+  if (ax.trusted && !ax.trusted()) return result(false, "accessibility_permission", false);
   const area = ax.focusedArea(request);
   if (!area) return result(false, "ax_focus_unavailable", false);
   const stillFocused = () => ax.same(area, ax.focusedArea(request));
@@ -34,7 +35,6 @@ function navigate(request, ax) {
         // A single bubble must never count twice, even if it matches two nested prefixes.
         const owned = evidence.filter(value => matches(text, value));
         if (owned.length === 1) matchedEvidence.add(owned[0]);
-
       } else if (role === "AXButton") {
         const n = ax.markerPosition(el);
         if (n) markers.set(n, markers.has(n) ? null : el);
@@ -245,7 +245,7 @@ function macAccessibility() {
     }
     return edge || (sawVisible ? clipped : null);
   }
-  return { focusedArea, routeSession, pageEdge, role, children, promptText, markerPosition, visible,
+  return { trusted: () => $.AXIsProcessTrusted(), focusedArea, routeSession, pageEdge, role, children, promptText, markerPosition, visible,
     same: (a,b) => !!a && !!b && !!a.isEqual(b),
     isBubble: el => { if (role(el) !== "AXGroup") return false; const names = classes(el); return names.includes("bg-user-message") && names.includes("text-user-message"); },
     perform: (el, action) => $.AXUIElementPerformAction(el, $(action)) === 0,
@@ -257,9 +257,7 @@ function run() {
   ObjC.import("Foundation");
   const bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   const request = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding)));
-  const ax = macAccessibility();
-  if (!$.AXIsProcessTrusted()) return JSON.stringify({ ok: false, dispatched: false, keyboardSafe: false, reason: "accessibility_permission" });
-  return JSON.stringify(navigate(request, ax));
+  return JSON.stringify(navigate(request, macAccessibility()));
 }
 
 if (typeof module !== "undefined") module.exports = { navigate, macAccessibility };
