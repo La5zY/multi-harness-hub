@@ -103,6 +103,122 @@ test("project labels survive restart and only a confirmed folder rename changes 
   assert.equal(fs.readFileSync(path.join(dir, "notes"), "utf8"), "original");
 });
 
+// 仅在隔离目录中模拟登记、离线和旧窗口确认；不读取本机项目。
+function offlineFixture(t) {
+  const baseHome = fs.realpathSync(fixture(t));
+  const projectPath = path.join(baseHome, "Missing");
+  const memory = require("../../src/core/projectMemory");
+  fs.mkdirSync(projectPath);
+  const registered = memory.registerCustomProject({ projectPath, name: "Shared label", baseHome });
+  assert.ok(registered.ok);
+  const { diskIdentity } = Object.values(memory.readProjectTopology(baseHome).customProjects)[0];
+  const request = { baseHome, projectPath, diskIdentity };
+  const forget = () => memory.forgetUnavailableProject(request);
+  const snapshot = () => fs.readFileSync(memory.resolveProjectTopologyStorePath(baseHome), "utf8");
+  return { memory, request, forget, snapshot };
+}
+
+test("offline removal from the sidebar confirms only the displayed path and rechecks it after the prompt", async t => {
+  const { request, snapshot } = offlineFixture(t);
+  const { projectPath, baseHome } = request;
+  fs.rmdirSync(projectPath);
+  const registry = new ProviderRegistry([], { baseHome });
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _registry: registry, _lastWatchData: registry.loadAll(), pushState() {}, scheduleRefresh() {},
+  });
+  const before = snapshot();
+  const prompts = [], errors = [];
+  const previous = vscode.window;
+  t.after(() => { vscode.window = previous; });
+  vscode.window = { ...previous, showErrorMessage: m => errors.push(m),
+    showWarningMessage: (_, options) => { prompts.push(options); } };
+  const message = { type: "forgetOfflineProject", projectPath };
+  await view._handleMessage({ ...message, projectPath: projectPath + "-other" });
+  assert.equal(prompts.length, 0);
+  await view._handleMessage(message);
+  assert.ok(prompts[0].modal && prompts[0].detail.includes(projectPath));
+  assert.equal(snapshot(), before);
+  vscode.window.showWarningMessage = (_, options, action) => { fs.mkdirSync(projectPath); return action; };
+  await view._handleMessage(message);
+  assert.equal(errors.length, 1);
+  assert.equal(snapshot(), before);
+  fs.rmdirSync(projectPath);
+  vscode.window.showWarningMessage = (_, options, action) => action;
+  await view._handleMessage(message);
+  assert.deepEqual(registry.loadAll().unavailableProjects, []);
+  assert.deepEqual(JSON.parse(snapshot()).customProjects, {});
+});
+
+test("forgetting an offline project removes only its registration, even with duplicate labels", t => {
+  const { memory, request, forget, snapshot } = offlineFixture(t);
+  const { projectPath, baseHome } = request;
+  const other = projectPath + "-other";
+  fs.mkdirSync(other);
+  const file = path.join(other, "notes");
+  fs.writeFileSync(file, "original");
+  assert.ok(memory.assignSessionToProject({ harness: "codex", sessionId: "other",
+    projectPath: other, projectName: "Shared label", baseHome }).ok);
+  fs.rmdirSync(projectPath);
+  const expected = JSON.parse(snapshot());
+  const key = Object.keys(expected.customProjects).find(k => expected.customProjects[k].path === projectPath);
+  delete expected.customProjects[key];
+  const aliases = memory.readProjectAliases(baseHome);
+  assert.deepEqual(forget(), { ok: true, projectPath });
+  assert.deepEqual(JSON.parse(snapshot()), expected);
+  assert.deepEqual(memory.readProjectAliases(baseHome), aliases);
+  assert.equal(fs.readFileSync(file, "utf8"), "original");
+  assert.equal(forget().ok, false);
+});
+
+test("offline removal rechecks the registration, recoverable moves and replacement folders", t => {
+  const { memory, request, forget, snapshot } = offlineFixture(t);
+  const { projectPath, baseHome } = request;
+  const before = snapshot();
+  assert.equal(forget().ok, false);
+  const moved = projectPath + "-moved";
+  fs.renameSync(projectPath, moved);
+  assert.equal(forget().ok, false);
+  fs.rmdirSync(moved);
+  fs.mkdirSync(projectPath);
+  fs.writeFileSync(path.join(projectPath, "replacement"), "keep");
+  assert.equal(forget().ok, false);
+  assert.equal(fs.readFileSync(path.join(projectPath, "replacement"), "utf8"), "keep");
+  fs.rmSync(projectPath, { recursive: true });
+  assert.equal(memory.forgetUnavailableProject({ ...request, diskIdentity: "stale" }).ok, false);
+  const pending = path.join(path.dirname(memory.resolveProjectTopologyStorePath(baseHome)), "pending-project-move.json");
+  fs.writeFileSync(pending, "{}");
+  assert.equal(forget().ok, false);
+  assert.equal(fs.readFileSync(pending, "utf8"), "{}");
+  assert.equal(snapshot(), before);
+});
+
+test("offline removal cannot silently reassign nested projects or linked conversations", t => {
+  for (const dependency of ["project", "session", "prior path"]) {
+    const { memory, request, forget, snapshot } = offlineFixture(t);
+    const { projectPath, baseHome } = request;
+    if (dependency === "project") {
+      const child = path.join(projectPath, "Child");
+      fs.mkdirSync(child);
+      assert.ok(memory.registerCustomProject({ projectPath: child, baseHome }).ok);
+    } else {
+      const prior = dependency === "prior path";
+      const linked = prior ? path.join(baseHome, "Former") : projectPath;
+      if (prior) fs.mkdirSync(linked);
+      assert.ok(memory.assignSessionToProject({ harness: "codex", sessionId: "linked",
+        projectPath: linked, onlyIfUnassigned: true, baseHome }).ok);
+      if (prior) {
+        const { resolvePathRemapStorePath } = require("../../src/core/fileTreeSync");
+        fs.rmdirSync(linked);
+        fs.writeFileSync(resolvePathRemapStorePath(baseHome), JSON.stringify({ remaps: { [linked]: { to: projectPath } } }));
+      }
+    }
+    fs.rmSync(projectPath, { recursive: true });
+    const before = snapshot();
+    assert.match(forget().error, /linked projects or conversations/);
+    assert.equal(snapshot(), before);
+  }
+});
+
 test("failed or unavailable Trash leaves the original file in place", async (t) => {
   const file = path.join(fixture(t), "notes");
   fs.writeFileSync(file, "original");

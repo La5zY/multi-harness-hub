@@ -200,13 +200,14 @@ class NexusDashboardController {
       const vp = this._getViewProvider ? this._getViewProvider() : null;
       vp?.refreshFocusWhenSidebarHidden?.();
       const selection = vp?.getManualSelection?.() || { sessionKey: "", projectId: "", projectPath: "" };
-      const focusedProjectPath = selection.projectPath || (selection.projectId ? "id:" + selection.projectId : "");
+      const { projectId: focusedProjectId, projectPath: focusedProjectPath } = selection;
 
       // 1 秒轮询快速短路：会话指纹、当前焦点与视图筛选均未变化时，每 4 秒才重扫一次 Git/任务看板，减少空闲 CPU 开销
       const preSig = [
         this._registry.computeFingerprint(cfg.enabledHarnesses),
         activeHarness,
         selection.sessionKey,
+        focusedProjectId,
         focusedProjectPath,
         workspacePath,
         Math.floor(Date.now() / 4000),
@@ -229,6 +230,7 @@ class NexusDashboardController {
       const visualSnap = buildVisualDashboardSnapshot({
         gitData,
         board,
+        focusedProjectId,
         focusedProjectPath,
         workspacePath,
       });
@@ -266,19 +268,12 @@ class NexusDashboardController {
         : null;
       board.effectiveProjectPath = effectiveProj;
       board.effectiveProjectName = projName;
-      board.isProjectPinned = Boolean(focusedProjectPath);
+      board.isProjectPinned = Boolean(focusedProjectId || focusedProjectPath);
       board.focusedProject = visualSnap.focusedProject;
       board.focusedProjectCards = visualSnap.focusedProjectCards;
       board.focusedParallelFlow = visualSnap.parallelFlow;
       board.gitRadar = visualSnap.gitRadar;
       board.resumeCards = visualSnap.resumeCards;
-      const selectedProjectId = selection.projectId;
-      const selectedProjectPath = selection.projectPath;
-      board.projectDock = visualSnap.projectDock.map(project => ({
-        ...project,
-        isFocused: selectedProjectId ? project.id === selectedProjectId : Boolean(selectedProjectPath && project.path === selectedProjectPath),
-      }));
-      board.totalProjectCount = visualSnap.totalProjectCount;
       board.computePulse = visualSnap.computePulse;
 
       const dedup = JSON.stringify({
@@ -295,8 +290,6 @@ class NexusDashboardController {
         focusedProjectCards: board.focusedProjectCards,
         gitRadar: board.gitRadar,
         resumeCards: board.resumeCards,
-        projectDock: board.projectDock,
-        totalProjectCount: board.totalProjectCount,
         computePulse: board.computePulse,
         needsActionSessions,
         taskBoard,
@@ -319,7 +312,7 @@ class NexusDashboardController {
     const cfg = readHubConfig();
     const vp = this._getViewProvider ? this._getViewProvider() : null;
 
-    if (msg.type === "cycleDagTaskStatus" || msg.type === "dispatchDagTask") {
+    if (["cycleDagTaskStatus", "dispatchDagTask", "openProjectMemory", "openProjectTerminal"].includes(msg.type)) {
       const scope = this._taskScope;
       const selected = vp?.getManualSelection?.() || {};
       // 切换项目的通知可能先于下一次渲染。旧面板的操作必须同时匹配已发送的看板和当前选择。
@@ -327,7 +320,7 @@ class NexusDashboardController {
           (!scope.projectPath && scope.projectName !== msg.projectName) ||
           scope.workspacePath !== resolveActiveProjectWorkspaceFolder(vscode) ||
           ["projectId", "projectPath", "sessionKey"].some(key => (scope.selection[key] || "") !== (selected[key] || ""))) {
-        vscode.window.showWarningMessage("The selected project changed. Select the task again.");
+        vscode.window.showWarningMessage("The selected project changed. Try again in the current project.");
         return;
       }
     }
@@ -341,16 +334,19 @@ class NexusDashboardController {
       case "focusDashboardProject":
         {
           const projectPath = String(msg.projectPath || "");
-          const project = projectPath && this._registry.loadAll(cfg).projects.find(p =>
-            p.path === projectPath || "id:" + p.id === projectPath);
-          vp?.selectHubRow?.("", project?.id || "", project?.path || (projectPath.startsWith("id:") ? "" : projectPath));
+          const projects = this._registry.loadAll(cfg).projects;
+          const project = msg.projectId
+            ? projects.find(p => p.id === msg.projectId)
+            : projectPath && projects.find(p => p.path === projectPath);
+          if (msg.projectId && !project) return;
+          vp?.selectHubRow?.("", project?.id || "", project?.path || projectPath);
         }
         this.pushNexusState(true);
         break;
 
       case "openProjectTerminal":
-        if (isOpenableFolder(msg.projectPath)) {
-          this._bridge.openIntegratedTerminalAt(msg.projectPath, msg.projectName || "");
+        if (isOpenableFolder(this._taskScope.projectPath)) {
+          this._bridge.openIntegratedTerminalAt(this._taskScope.projectPath, this._taskScope.projectName);
         }
         break;
 
@@ -385,8 +381,8 @@ class NexusDashboardController {
 
       case "openProjectMemory":
         await this._bridge.openProjectSharedMemory(this._registry, {
-          projectPath: msg.projectPath || "",
-          projectName: msg.projectName || "",
+          projectPath: this._taskScope.projectPath,
+          projectName: this._taskScope.projectName,
         });
         this.pushNexusState(true);
         break;

@@ -361,6 +361,60 @@ test("transit previews do not replace an active source drag or open a hidden pan
   assert.equal(f.messages.length, 0);
 });
 
+test("pure Finder images crossing another panel keep the composer clear without suppressing later files", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const f = fixture(t);
+  await f.rail.previewFileDrag(false, true);
+  f.messages.length = 0;
+  await f.rail.previewFileDrag(true);
+  assert.equal(f.messages.length, 0);
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  await f.rail.previewFileDrag(true, false);
+  assertDropzone(f);
+  await f.rail.previewFileDrag(false, true);
+  t.mock.timers.tick(1500);
+  await f.rail.previewFileDrag(true);
+  assertDropzone(f);
+  await f.rail.previewFileDrag(false, true);
+  f.rail.setExternalDragActive(true);
+  assertDropzone(f);
+});
+
+test("a new Finder image batch retracts a cancelled mixed drop without waiting for the rail watchdog", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const f = fixture(t);
+  let notify;
+  const { FinderDropController } = require("../../src/services/finderDropController");
+  const controller = new FinderDropController({
+    observe(listener) { notify = listener; return { dispose() {} }; },
+  });
+  t.after(() => controller.dispose());
+  controller.configure("codex");
+  controller.setVisible("codex", f.rail, true);
+
+  notify("files");
+  const entered = { type: "setRailUiState", mode: "dropzone", dragRevision: 0 };
+  await f.rail._handleMessage(entered);
+  notify("end");
+  assertDropzone(f); // 普通松手不抢先关闭，前端可能还没收到 drop。
+  t.mock.timers.tick(120);
+  notify("images");
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: false, revision: 1 });
+  await f.rail._handleMessage(entered); // 上一批延迟确认不能再遮住输入框。
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.messages.at(-1).revision, 1);
+  const count = f.messages.length;
+  t.mock.timers.tick(500);
+  notify("images");
+  await f.rail.previewFileDrag(true);
+  assert.equal(f.messages.length, count);
+  notify("files");
+  assertDropzone(f);
+  assert.deepEqual(f.messages.at(-1), { type: "previewFileDrag", active: true, revision: 1 });
+  assert.equal(f.attachments.length, 0);
+});
+
 test("a lost source receipt never auto-attaches, and late target drops win over the retry", async () => {
   const { deliverSideChatDrop } = require("../../src/services/sideChatAttachments");
   const deliveries = [], offers = [];

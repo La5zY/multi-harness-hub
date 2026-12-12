@@ -743,26 +743,22 @@
     setHostUiMode("sensor", dropReceived);
   }
 
-  // 拖拽任意文件（PPTX / PDF / 图片 / 代码 / 文件夹）进入 Side Chat 时接管并转发给官方扩展命令挂载附件
-  window.addEventListener("dragenter", (ev) => {
-    if (!hasFileDragTypes(ev.dataTransfer)) return;
+  // 经过窄边的外部纯图片继续交给 Codex。已展开的投递区保留到松手，避免中途切换接收窗口丢件。
+  function handleFileDrag(ev) {
+    const dt = ev.dataTransfer;
+    if (!hasFileDragTypes(dt)) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
+    dt.dropEffect = "copy";
+    if (!dropzoneActive && !hostExternalDragActive && document.body.dataset.harness === "codex" &&
+        dt.items?.length && Array.from(dt.items).every(item =>
+          item.kind === "file" && /^image\/(png|jpeg|webp)$/i.test(item.type))) return;
     previewingFileDrag = false;
-    enterDropzoneMode();
-  }, true);
-  window.addEventListener("dragover", (ev) => {
-    if (!hasFileDragTypes(ev.dataTransfer)) return;
-    ev.stopImmediatePropagation();
-    ev.preventDefault();
-    previewingFileDrag = false;
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
-    if (!dropzoneActive) {
-      enterDropzoneMode();
-    } else {
-      refreshDropWatchdog(1200);
-    }
-  }, true);
+    if (ev.type === "dragenter" || !dropzoneActive) enterDropzoneMode();
+    else refreshDropWatchdog();
+  }
+  window.addEventListener("dragenter", handleFileDrag, true);
+  window.addEventListener("dragover", handleFileDrag, true);
   window.addEventListener("dragleave", (ev) => {
     if (ev.relatedTarget === null && !hostExternalDragActive) {
       // 从 10px/18px 窄感应带异步 IPC 扩宽到 100% 期间（约 15~50ms），鼠标向右快速划入 Side Chat 会短暂飞出尚未扩宽的 iframe；

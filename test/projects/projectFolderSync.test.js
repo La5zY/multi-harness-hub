@@ -88,8 +88,12 @@ test("session folders follow new files, exclude detached children and retain exp
   assert.equal(getTree().fileCount,70);
   const later = path.join(imported,"zzz.md");
   fs.writeFileSync(later,"added later");
-  assert.equal(getTree().fileCount,71);
-  assert.equal(getTree().dirs[0].files.at(-1).path,later);
+  const refreshed = getTree();
+  assert.equal(refreshed.fileCount,71);
+  const newest = refreshed.dirs[0].files.at(-1);
+  assert.equal(newest.path,later);
+  assert.equal(newest.linked,true);
+  assert.equal(newest.kind,"disk");
   detachSessionFile(sessionKey,later,home);
   assert.equal(getTree().fileCount,70);
   assert.equal(fs.readFileSync(later,"utf8"),"added later");
@@ -137,6 +141,21 @@ test("mixed project and external links never move the original or mirror an unre
   assert.equal(fs.readFileSync(input,"utf8"),input);
   assert.equal(fs.existsSync(path.join(home,"work","input.json")),false);
   const files = finalizeSessionFiles({sessionKey,baseHome:home,projectPath});
+  assert.ok(files.every(f => f.linked && f.kind === "linked"));
+  const { buildLiveSessionOrchestration } = require("../../src/core/sessionMonitor");
+  const monitor = overrides => buildLiveSessionOrchestration({ baseHome:home, session:{
+    harness:"codex", id:"mixed", projectPath, updatedAt:100, files, ...overrides,
+  } });
+  // 拖入参考资料不会产生编辑事件。原生日志随后确认的读写应保留，并可独立刷新 Git 状态。
+  assert.deepEqual(monitor({}).touchedFiles, []);
+  const observed = finalizeSessionFiles({ sessionKey, baseHome:home, projectPath, rawRead:[outside], rawEdited:[input] });
+  assert.equal(observed.find(f => f.path === input).kind, "edited");
+  assert.equal(observed.find(f => f.path === outside).kind, "read");
+  const edited = observed.find(f => f.path === input);
+  for (const status of ["A", "M"]) {
+    const card = monitor({ files:[{ ...edited, gitStatus: status }] });
+    assert.equal(card.touchedFiles[0].gitStatus, status);
+  }
   const project = createProject({harness:"codex",rawId:"p",name:"Repo",path:projectPath});
   const s = createSession({harness:"codex",id:"mixed",files,project});
   const tree = enrichHubDataWithGit({projects:[{...project,sessions:[s]}],sessions:[s]}).sessions[0].fileTree;

@@ -4,7 +4,7 @@
  *    - 顶部按需展示待用户确认提醒、右侧活跃 Side Chat 联动条与多智能体并行文件提示
  *    - 上方展示当前正在工作的 AI 卡片（进度圆环、上下文占用、生成速度与核心步骤）
  *    - 中部展示当前项目的常用文档、网页与主力代码文件，点击即开
- *    - 下方左栏展示当前项目未提交的 Git 改动，右栏展示本机项目切换列表与近 7 天三家模型用量占比
+ *    - 下方展示当前项目的 Git 改动与近 7 天三家模型用量占比
  * 2) Briefing 每日简报：聚合展示主流 AI 实验室与技术博客文章，支持一键发送到右侧 AI 深度精读
  */
 (function () {
@@ -52,7 +52,6 @@
     },
     codex: `<svg class="oem-brand-svg oem-codex" viewBox="0 0 24 24" fill="#10A37F" aria-hidden="true"><path fill="#10A37F" d="M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z"/></svg>`,
     claude: `<svg class="oem-brand-svg oem-claude" viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>`,
-    memory: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="3.8" rx="5" ry="1.9"/><path d="M3 3.8v4.1c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V3.8"/><path d="M3 7.9v4.1c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V7.9"/></svg>`,
     doc: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5.5L13 5.5V14H4z"/><path d="M9.5 2v3.5H13"/><path d="M6 8.5h4.5M6 11h3.2"/></svg>`,
     browser: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M2 5.8h12"/><circle cx="4.3" cy="4.1" r="0.6" fill="currentColor"/><circle cx="6.3" cy="4.1" r="0.6" fill="currentColor"/></svg>`,
     code: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.8L2.2 8l3.3 3.2"/><path d="M10.5 4.8L13.8 8l-3.3 3.2"/><path d="M9 3.2L7 12.8"/></svg>`,
@@ -124,6 +123,9 @@
   const modeBriefingBtn = document.getElementById("modeBriefingBtn");
   const missionPickerWrap = document.getElementById("missionPickerWrap");
   const missionTriggerLabel = document.getElementById("missionTriggerLabel");
+  const openMemory = document.getElementById("openFocusedMemoryBtn");
+  const openTerminal = document.getElementById("openFocusedTerminalBtn");
+  openTerminal.innerHTML = ICONS.terminal;
 
   const needsActionStrip = document.getElementById("needsActionStrip");
   const sideChatRibbon = document.getElementById("sideChatRibbon");
@@ -132,7 +134,7 @@
   const liveStageSection = document.getElementById("liveStageSection");
   const resumeSection = document.getElementById("resumeSection");
   const gitRadarPanel = document.getElementById("gitRadarPanel");
-  const projectDockPanel = document.getElementById("projectDockPanel");
+  const computePulsePanel = document.getElementById("computePulsePanel");
 
   const editionLine = document.getElementById("editionLine");
   const freshnessText = document.getElementById("freshnessText");
@@ -145,7 +147,7 @@
   // 顶部修改文件胶囊窄屏自动聚合为 `±N files`，悬浮展开可点击 Diff 浮层
   // Instant crisp hover tooltip for truncated/co-scaled labels + interactive hover popover for modified files
   const HOVER_TIP_SELECTOR =
-    "[data-tip], .scr-title, .scr-proj, .scr-diff-chip, .sc-title, .sc-chk-txt, .sc-file-chip, .rc-title, .rc-summary, .rr-name, .dr-name, .pf-agent-title, .pf-file-chip, .mission-trigger-label";
+    "[data-tip], .scr-title, .scr-proj, .scr-diff-chip, .sc-title, .sc-chk-txt, .sc-file-chip, .rc-title, .rc-summary, .rr-name, .sch-branch, .sc-meta-items > span, .pf-agent-title, .pf-file-chip, .mission-trigger-label";
 
   const flowHoverTip = document.createElement("div");
   flowHoverTip.className = "flow-hover-tip";
@@ -478,87 +480,46 @@
     );
   }
 
-  // 不区分大小写地判断两个工程目录路径是否相同或存在父子嵌套包含关系
-  function isSameProjPath(pathA, pathB) {
-    // 统一规范化路径斜杠与大小写，便于跨平台比对两个项目路径是否相同
-    const clean = (v) => String(v || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    const a = clean(pathA);
-    const b = clean(pathB);
-    if (!a || !b) return false;
-    return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
-  }
-
-  // 精选上屏舞台卡：
-  // 平时单任务专注时仅展示当前聚焦项目的 1 张主活跃卡（绝不把其他项目已完结的历史会话塞进来挤占整屏）；
-  // 一旦存在真正并发运行 / 等待确认的多智能体，自动并排展开至 2~3 张实时卡片。
-  // Curate Stage Cards: 1 focused hero card during calm single-task work; auto-expands to 2-3 cards only when peer agents are genuinely live (`running` / `needs_you`) or when filtering by vendor.
+  // 独立会话只展示自身。项目卡片由宿主统一筛选，前端不按文件路径二次推测归属。
   function getStageCards(board) {
-    const sideCard = board?.sideChat
-      ? {
-          ...board.sideChat,
-          isSideChat: true,
-          harnessName: HARNESS_NAMES[board.sideChat.harness] || board.sideChat.harness,
-          latestSummary: board.sideChat.focusGoal || "",
-          touchedFiles:
-            board.sideChat.editedFiles && board.sideChat.editedFiles.length > 0
-              ? board.sideChat.editedFiles
-              : board.sideChat.allFiles || [],
-        }
-      : null;
-
-    // 若右侧正在查看独立对话（CONVERSATIONS）且用户未手动点选右下角某项目，则仅安静展示该独立对话本身
-    if (!board?.isProjectPinned && sideCard && sideCard.belongsToRealProject === false) {
-      return [sideCard];
+    const side = board?.sideChat;
+    if (!board?.isProjectPinned && side?.belongsToRealProject === false) {
+      return [{
+        ...side,
+        isSideChat: true,
+        harnessName: HARNESS_NAMES[side.harness] || side.harness,
+        latestSummary: side.focusGoal || "",
+        touchedFiles: side.editedFiles?.length ? side.editedFiles : side.allFiles || [],
+      }];
     }
-
-    // 聚焦具体项目时，严格使用后端按该项目真实归属算出的卡片列表（绝不混入独立散装对话或其他正在运行的无关项目）
-    if (Array.isArray(board?.focusedProjectCards)) {
-      return board.focusedProjectCards.slice(0, 3).map((c) => ({
-        ...c,
-        harnessName: HARNESS_NAMES[c.harness] || c.harnessName || c.harness,
-      }));
-    }
-
-    const rawLive = Array.isArray(board?.liveCards) ? board.liveCards : [];
-    const fallbackAll = Array.isArray(board?.cards) ? board.cards : [];
-    const focusedProjPath = board?.focusedProject?.path || "";
-    // 判断活跃任务卡片是否归属于当前看板聚焦的目标项目
-    const matchesFocusedProj = (c) =>
-      c &&
-      c.belongsToRealProject !== false &&
-      (!focusedProjPath || isSameProjPath(c.projectPath || c.gitRepoRoot || "", focusedProjPath));
-
-    const list = [];
-    if (sideCard && matchesFocusedProj(sideCard)) {
-      list.push(sideCard);
-    } else if (focusedProjPath) {
-      const projLead = rawLive.find(matchesFocusedProj) || fallbackAll.find(matchesFocusedProj);
-      if (projLead) list.push({ ...projLead, isFocusedProjLead: true });
-    } else if (sideCard) {
-      list.push(sideCard);
-    }
-
-    for (const c of rawLive) {
-      if (list.length >= 3) break;
-      if (c.activityState !== "running" && c.activityState !== "needs_you") continue;
-      if (!matchesFocusedProj(c)) continue;
-      if (list.some((x) => x.harness === c.harness && x.sessionId === c.sessionId)) continue;
-      list.push(c);
-    }
-
-    return list.slice(0, 3);
+    return (board?.focusedProjectCards || []).slice(0, 3).map(card => ({
+      ...card,
+      harnessName: HARNESS_NAMES[card.harness] || card.harnessName || card.harness,
+    }));
   }
 
-  // 顶栏只读当前聚焦项目标题（自动跟随当前选中会话或右下角 Projects 列表焦点）
+  // 项目只从左侧选择。名称用于展示，操作使用宿主给出的精确范围，匿名工作区保留空名称。
   function renderProjectBreadcrumb(board) {
-    const projName = board?.focusedProject?.name || "Workspace";
-    if (missionTriggerLabel) {
-      missionTriggerLabel.textContent = projName;
-      missionTriggerLabel.dataset.tip = board?.focusedProject?.path
-        ? `${projName} · ${board.focusedProject.path}`
-        : projName;
-    }
+    const name = board.focusedProject?.name || "Workspace";
+    const folder = board.effectiveProjectPath || "";
+    missionTriggerLabel.textContent = name;
+    missionTriggerLabel.dataset.tip = folder ? `${name} · ${folder}` : name;
+    openMemory.disabled = false;
+    openMemory.dataset.tip = `Open SHARED_MEMORY.md for ${name}`;
+    openTerminal.hidden = !folder;
+    openTerminal.dataset.tip = folder ? `Open Terminal in ${name} · ${folder}` : "";
   }
+
+  // 固定按钮只绑定一次，点击时读取最近展示的看板，宿主再次核验左侧选择。
+  function currentProject() {
+    return { projectPath: state.board.effectiveProjectPath, projectName: state.board.effectiveProjectName };
+  }
+  openMemory.addEventListener("click", () => {
+    if (state.board) vscode.postMessage({ type: "openProjectMemory", ...currentProject() });
+  });
+  openTerminal.addEventListener("click", () => {
+    if (state.board?.effectiveProjectPath) vscode.postMessage({ type: "openProjectTerminal", ...currentProject() });
+  });
 
   // 仅当聚焦项目切换到其他项目且右侧 Side Chat 仍在不同项目活跃时才浮现单行锚定条；当主卡片本身就是 Side Chat 时自动隐藏，彻底消除上下重复
   // Hide Side Chat Ribbon whenever Side Chat is already rendered as the primary Active Stage Card (zero vertical duplication)
@@ -600,17 +561,12 @@
     if (sc.totalPhases > 0) appendElement(mainBtn, "span", "scr-phase-pill", `${sc.donePhases}/${sc.totalPhases}`);
     if (sc.subagents?.length) appendElement(mainBtn, "span", "scr-swarm-pill", `${sc.subagents.length} subs`);
     mainBtn.addEventListener("click", () => {
-      if (sc.belongsToRealProject !== false && (sc.projectPath || sc.projectId)) {
-        vscode.postMessage({
-          type: "focusDashboardProject",
-          projectPath: sc.projectPath || "id:" + sc.projectId,
-        });
-      } else {
-        vscode.postMessage({
-          type: "focusDashboardProject",
-          projectPath: "",
-        });
-      }
+      const project = sc.belongsToRealProject === false ? null : sc;
+      vscode.postMessage({
+        type: "focusDashboardProject",
+        projectId: project?.projectId || "",
+        projectPath: project?.projectPath || "",
+      });
     });
     left.appendChild(mainBtn);
 
@@ -999,7 +955,7 @@
         `<div class="sc-meta-line">` +
         buildMicroRingHtml(ringDone, ringTotal, card.activityState) +
         (metaParts.length > 0
-          ? `<span class="sc-meta-items">${metaParts.join(`<i class="sep">·</i>`)}</span>`
+          ? `<span class="sc-meta-items">${metaParts.join("")}</span>`
           : "") +
         `</div>` +
         (barPct !== null
@@ -1155,7 +1111,7 @@
     resumeSection.appendChild(grid);
   }
 
-  // 渲染左下角当前项目的 Git 未提交改动：分割线直接反映增删行数比例，悬停文件行可一键查看 Diff 或让 AI 审查
+  // 渲染当前项目的 Git 未提交改动：分割线直接反映增删行数比例，悬停文件行可一键查看 Diff 或让 AI 审查
   function renderGitRadarPanel(board) {
     if (!gitRadarPanel) return;
     gitRadarPanel.innerHTML = "";
@@ -1168,22 +1124,15 @@
     const totalDel = Number(radar.totalDeleted) || 0;
     const dirtyCount = Number(radar.dirtyCount) || 0;
 
-    const hdr = document.createElement("div");
-    hdr.className = "swiss-col-hdr";
-    hdr.innerHTML =
-      `<div class="sch-left">` +
-      `<span class="mc-sec-title">Changes</span>` +
-      `<span class="mc-sec-sub">${esc(proj.name || "Project")}</span>` +
-      (radar.branch ? `<span class="sch-branch">⎇ ${esc(radar.branch)}</span>` : "") +
-      `</div>` +
-      `<div class="sch-right">` +
-      (dirtyCount > 0
-        ? (totalAdd > 0 ? `<span class="vp-delta-add">+${totalAdd}</span>` : "") +
-          (totalDel > 0 ? `<span class="vp-delta-del">-${totalDel}</span>` : "") +
-          `<span class="sch-muted">${dirtyCount}</span>`
-        : `<span class="sch-muted">Clean</span>`) +
-      `</div>`;
-    gitRadarPanel.appendChild(hdr);
+    const hdr = appendElement(gitRadarPanel, "div", "changes-header");
+    appendElement(hdr, "span", "mc-sec-title", "Changes");
+    if (radar.branch) appendElement(hdr, "span", "sch-branch", "⎇ " + radar.branch);
+    if (radar.hasGit !== false) {
+      const totals = appendElement(hdr, "div", "changes-totals");
+      if (totalAdd > 0) appendElement(totals, "span", "vp-delta-add", "+" + totalAdd);
+      if (totalDel > 0) appendElement(totals, "span", "vp-delta-del", "-" + totalDel);
+      appendElement(totals, "span", "sch-muted", dirtyCount || "Clean");
+    }
 
     // Hairline rule itself carries the proportional green/red delta ratio when dirty
     const rule = document.createElement("div");
@@ -1198,7 +1147,7 @@
     gitRadarPanel.appendChild(rule);
 
     const body = document.createElement("div");
-    body.className = "swiss-col-body";
+    body.className = "changes-body";
 
     if (worktrees.length > 1) {
       const wtBar = document.createElement("div");
@@ -1207,7 +1156,7 @@
         const tag = document.createElement("span");
         tag.className = "radar-wt-pill";
         tag.textContent = `⎇ ${wt.branch || "detached"}`;
-        tag.dataset.tip = wt.path;
+        tag.dataset.tip = [wt.branch, wt.path].filter(Boolean).join(" · ");
         tag.dataset.tipAlways = "1";
         wtBar.appendChild(tag);
       }
@@ -1291,7 +1240,10 @@
     } else {
       const cleanBox = document.createElement("div");
       cleanBox.className = "radar-clean-state";
-      cleanBox.innerHTML = `<div class="rcs-quiet">No uncommitted changes.</div>`;
+      const empty = radar.hasGit !== false ? "No uncommitted changes."
+        : proj.path ? "Git changes are unavailable for this folder."
+        : proj.id ? "This project has no folder." : "Select a project in Agent Sessions.";
+      appendElement(cleanBox, "div", "rcs-quiet", empty);
 
       const recentClean = Array.isArray(radar.recentCleanFiles) ? radar.recentCleanFiles : [];
       if (recentClean.length > 0) {
@@ -1320,143 +1272,23 @@
     gitRadarPanel.appendChild(body);
   }
 
-  // 渲染右下角本机项目切换列表与底部近 7 天三家 AI 用量占比条
-  function renderProjectDockPanel(board) {
-    if (!projectDockPanel) return;
-    projectDockPanel.innerHTML = "";
-
-    const dock = Array.isArray(board?.projectDock) ? board.projectDock : [];
-    const totalProjects = Number(board?.totalProjectCount) || dock.length;
-    const pulse = board?.computePulse || {};
-    const focusedProj = board?.focusedProject || {};
-
-    const hdr = document.createElement("div");
-    hdr.className = "swiss-col-hdr";
-    hdr.innerHTML =
-      `<div class="sch-left">` +
-      `<span class="mc-sec-title">Projects</span>` +
-      `<span class="mc-sec-sub">${totalProjects || ""}</span>` +
-      `</div>` +
-      `<button class="sch-link-btn" id="openFocusedMemoryBtn" data-tip="Open SHARED_MEMORY.md for ${esc(focusedProj.name || "Project")}" data-tip-always="1">` +
-      `<span>Memory ↗</span>` +
-      `</button>`;
-    projectDockPanel.appendChild(hdr);
-
-    const rule = document.createElement("div");
-    rule.className = "swiss-rule";
-    projectDockPanel.appendChild(rule);
-
-    const openMemBtn = hdr.querySelector("#openFocusedMemoryBtn");
-    if (openMemBtn) {
-      openMemBtn.addEventListener("click", () =>
-        vscode.postMessage({
-          type: "openProjectMemory",
-          projectPath: board?.effectiveProjectPath ?? focusedProj.path ?? "",
-          projectName: board?.effectiveProjectName ?? focusedProj.name ?? "",
-        })
-      );
-    }
-
-    const body = document.createElement("div");
-    body.className = "swiss-col-body dock-body";
-
-    if (dock.length > 0) {
-      const list = document.createElement("div");
-      list.className = "dock-list";
-
-      for (const p of dock) {
-        const row = document.createElement("div");
-        row.className =
-          "dock-row" +
-          (p.isFocused ? " is-focused" : "") +
-          (p.runningCount > 0 ? " has-running" : "");
-        row.tabIndex = 0;
-        row.setAttribute("role", "button");
-        row.dataset.tip = p.path || p.name;
-
-        appendElement(row, "span", "dr-ind");
-        appendElement(row, "span", "dr-name", p.name);
-        if (p.dirtyCount > 0) appendElement(row, "span", "dr-dirty", `${p.dirtyCount} Δ`);
-        if (p.branch) appendElement(row, "span", "dr-branch", p.branch);
-        const vendors = appendElement(row, "span", "dr-vendors");
-        for (const h of (p.harnesses || []).slice(0, 3)) appendHarnessIcon(vendors, h);
-        const acts = appendElement(row, "span", "dr-acts");
-        for (const [action, tip, icon] of [
-          ["term", `Open Terminal in ${p.name}`, ICONS.terminal],
-          ["mem", `Open ${p.name} SHARED_MEMORY.md`, ICONS.memory],
-        ]) {
-          const button = appendElement(acts, "button", "dr-act-btn");
-          if (action === "term" && !p.path) button.disabled = true;
-          button.dataset.act = action;
-          button.dataset.tip = tip;
-          button.dataset.tipAlways = "1";
-          button.innerHTML = icon;
-        }
-
-        // 点击项目坞条目时通知后端切换中央看板当前聚焦的项目
-        const focusThisProject = () => {
-          vscode.postMessage({
-            type: "focusDashboardProject",
-            projectPath: p.path || (p.id ? `id:${p.id}` : ""),
-          });
-        };
-        row.addEventListener("click", focusThisProject);
-        row.addEventListener("keydown", (e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            focusThisProject();
-          }
-        });
-        row.querySelector('[data-act="term"]').addEventListener("click", (e) => {
-          e.stopPropagation();
-          vscode.postMessage({
-            type: "openProjectTerminal",
-            projectPath: p.path,
-            projectName: p.name,
-          });
-        });
-        row.querySelector('[data-act="mem"]').addEventListener("click", (e) => {
-          e.stopPropagation();
-          vscode.postMessage({
-            type: "openProjectMemory",
-            projectPath: p.path,
-            projectName: p.name,
-          });
-        });
-
-        list.appendChild(row);
-      }
-
-      body.appendChild(list);
-      if (totalProjects > dock.length) {
-        const moreProj = document.createElement("div");
-        moreProj.className = "radar-more-note";
-        moreProj.textContent = `+${totalProjects - dock.length} more`;
-        body.appendChild(moreProj);
-      }
-    }
-
-    // Minimalist 3px 7-Day Compute Footer (Zero Inner Box)
-    const shares = pulse.shares || { antigravity: 34, codex: 33, claude: 33 };
-    const meter = document.createElement("div");
-    meter.className = "compute-footer";
-
-    const top = appendElement(meter, "div", "cf-top");
+  // 底部显示三家模型在所有项目中的总用量。
+  function renderComputePulse(pulse = {}) {
+    computePulsePanel.replaceChildren();
+    const shares = pulse.shares || {};
+    const top = appendElement(computePulsePanel, "div", "cf-top");
     const stats = appendElement(top, "span", "cf-stats");
     for (const [label, value, suffix] of [
       ["7d ", pulse.weekLabel, ""], ["Today ", pulse.todayLabel, ""],
       ["", pulse.peakTokPerSec, " tok/s"], ["", pulse.avgCacheHitPct, "% cache"],
     ]) {
-      if (!value) continue;
-      if (stats.childNodes.length) appendElement(stats, "i", "sep", "·");
-      if (label) {
-        stats.append(label);
-        appendElement(stats, "strong", "", value);
-      } else stats.append(String(value) + suffix);
+      if (value == null || value === "") continue;
+      const metric = appendElement(stats, "span", "", label);
+      if (label) appendElement(metric, "strong", "", value);
+      else metric.textContent = String(value) + suffix;
     }
     const legend = appendElement(top, "span", "cf-legend");
-    const bar = appendElement(meter, "div", "cf-bar");
+    const bar = appendElement(computePulsePanel, "div", "cf-bar");
     bar.setAttribute("aria-hidden", "true");
     for (const [harness, abbrev, name] of [
       ["antigravity", "agy", "AGY"], ["codex", "cdx", "Codex"], ["claude", "cld", "Claude"],
@@ -1468,9 +1300,6 @@
       item.append(`${name} ${share}%`);
       appendElement(bar, "span", "cf-seg " + abbrev).style.width = `${share}%`;
     }
-    body.appendChild(meter);
-
-    projectDockPanel.appendChild(body);
   }
 
   // 待审批收件箱横幅：一旦三家模型中任意会话处于等待确认/提问状态，顶栏高亮展示并支持一键跳入对应 Side Chat
@@ -1613,7 +1442,7 @@
     }
   }
 
-  // 串联渲染中央 Nexus 任务看板的全部区块（面包屑、待确认条、联动条、DAG、并行流、舞台卡、速回卡、Git 雷达与项目坞）
+  // 串联渲染中央 Nexus 任务看板的全部区块（面包屑、待确认条、联动条、DAG、并行流、舞台卡、速回卡、Git 改动与模型用量）
   function renderBentoDeck() {
     const board = state.board;
     if (!board) return;
@@ -1625,7 +1454,7 @@
     renderLiveStageSection(board);
     renderResumeSection(board);
     renderGitRadarPanel(board);
-    renderProjectDockPanel(board);
+    renderComputePulse(board.computePulse);
   }
 
   // 仅在面板可见且处于 Nexus 模式时刷新活跃子代理秒表，隐藏标签页期间零 CPU 开销

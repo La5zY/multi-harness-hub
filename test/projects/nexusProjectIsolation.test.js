@@ -78,13 +78,22 @@ test("Nexus keeps folderless memory, artifacts and task edits separate from the 
   assert.equal(warnings.filter(text => /changed/.test(text)).length, 2);
   assert.equal(readTask(a).status, "proposed");
   await select(root);
+  assert.equal(Object.hasOwn(board, "projectDock"), false);
+  assert.equal(Object.hasOwn(board, "totalProjectCount"), false);
   assert.equal(board.liveRoom.roomId, "roomA");
   assert.equal(board.taskBoard.tasks[0].title, "A-task");
+  const terminals = [];
+  bridge.openIntegratedTerminalAt = (...args) => terminals.push(args);
+  await nexus._handleMessage({ type: "openProjectTerminal", ...a });
   view.selectHubRow("", "b", "");
+  await nexus._handleMessage({ type: "openProjectTerminal", ...a });
+  await nexus._handleMessage({ type: "openProjectMemory", ...a });
+  assert.deepEqual(terminals, [[root, "A"]]);
+  assert.equal(opened, undefined);
   await nexus._handleMessage({ ...early, type: "cycleDagTaskStatus" });
   assert.equal(readTask(a).status, "proposed");
   assert.equal(board.focusedProject.id, "a");
-  await select("id:b");
+  nexus.pushNexusState(false);
   assert.equal(selection.projectPath, "");
   assert.equal(board.focusedProject.id, "b");
   assert.equal(board.effectiveProjectPath, "");
@@ -125,4 +134,60 @@ test("Nexus keeps folderless memory, artifacts and task edits separate from the 
   assert.match(warnings.at(-1), /changed/);
   assert.equal(readTask(a).status, "proposed");
   assert.equal(readTask(b).status, "approved");
+
+  // 两个原生项目可以共用同一个目录。左树和会话栏都应选中指定项目。
+  const shared = { id: "other", path: root, name: "Other", sessions: [] };
+  projects.push(shared);
+  view.selectHubRow("", shared.id, root);
+  nexus.pushNexusState(false);
+  assert.equal(board.focusedProject.id, shared.id);
+  await select(root);
+  assert.equal(board.focusedProject.id, "a");
+  await nexus._handleMessage({ type: "focusDashboardProject", projectId: shared.id, projectPath: root });
+  assert.equal(board.focusedProject.id, shared.id);
+  assert.equal(selection.projectId, shared.id);
+});
+
+test("Nexus follows a selected conversation between same-named parent and child without a new log entry", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-nexus-move-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.mock.method(os, "homedir", () => home);
+  const { buildCrossHarnessBoard, buildVisualDashboardSnapshot } = require("../../src/core/sessionMonitor");
+  const parent = { id: "parent", name: "Research", path: path.join(home, "project") };
+  const child = { id: "child", name: parent.name, path: path.join(parent.path, "nested"), parentProjectId: parent.id };
+  fs.mkdirSync(child.path, { recursive: true });
+  for (const owner of [parent, child, parent]) {
+    const session = { id: "move", harness: "codex", title: "Plan", updatedAt: 100, belongsToRealProject: true,
+      projectId: owner.id, projectPath: owner.path, projectName: owner.name, files: [{ path: "plan.md", kind: "edited" }] };
+    const sessions = [session];
+    const projects = [parent, child].map(p => ({ ...p, sessions: p === owner ? sessions : [] }));
+    const board = buildCrossHarnessBoard({ sessions, openSessionKey: "codex:move", allowFocusFallback: false, baseHome: home });
+    const view = buildVisualDashboardSnapshot({ gitData: { projects, sessions }, board, baseHome: home });
+    assert.equal(board.sideChat.projectId, owner.id);
+    assert.equal(board.sideChat.editedFiles[0].path, path.join(owner.path, "plan.md"));
+    assert.equal(view.focusedProject.id, owner.id);
+    assert.deepEqual(view.focusedProjectCards.map(card => card.key), ["codex:move"]);
+  }
+});
+
+test("Nexus never borrows another project's sessions just because both use the same folder", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-nexus-shared-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { buildLiveSessionOrchestration, buildVisualDashboardSnapshot } = require("../../src/core/sessionMonitor");
+  const session = { id: "shared", harness: "claude", projectId: "second", projectPath: home, belongsToRealProject: true };
+  const peers = [{ ...session, id: "foreign", projectId: "first" }, { ...session, id: "same-project" }];
+  const live = buildLiveSessionOrchestration({ session, allSessions: peers, baseHome: home });
+  assert.deepEqual(live.peerSessions.map(s => s.id), ["same-project"]);
+  const gitData = { sessions: [session], projects: [
+    { id: "first", path: home, name: "First", sessions: [] },
+    { id: "second", path: home, name: "Second", sessions: [session] },
+  ] };
+  const args = { gitData, board: { sideChat: session }, baseHome: home };
+  const current = buildVisualDashboardSnapshot(args);
+  assert.equal(current.focusedProject.id, "second");
+  assert.equal(current.focusedProject.sessionCount, 1);
+  const empty = buildVisualDashboardSnapshot({ ...args, focusedProjectPath: home, focusedProjectId: "first" });
+  assert.equal(empty.focusedProject.id, "first");
+  assert.equal(empty.focusedProject.sessionCount, 0);
+  assert.deepEqual(empty.focusedProjectCards, []);
 });

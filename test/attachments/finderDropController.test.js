@@ -44,6 +44,19 @@ test("a long file drag stays armed, cancellation and replacement by text end it 
   assert.deepEqual(events, ["files", "files", "end", "files", "end"]);
 });
 
+test("the drag board is classified once per file batch and an image drag stays native through repeated pulses", () => {
+  const events = [];
+  let probes = 0;
+  const sample = createDragSignal(0, event => events.push(event), () => ++probes === 1);
+  sample(1, () => false, () => true, 10);
+  sample(1, () => true, () => true, 50);
+  sample(1, () => true, () => true, 650);
+  sample(1, () => true, () => false, 700);
+  sample(2, () => true, () => false, 710);
+  assert.equal(probes, 2);
+  assert.deepEqual(events, ["images", "images", "end", "files"]);
+});
+
 // 提供可控的本地观察器。测试不进入系统拖放板、工作区或真实聊天。
 function fixture(t) {
   const listeners = [], events = [];
@@ -109,4 +122,17 @@ test("a helper crash retries with a bound and a hidden view cancels recovery", t
   controller.configure("all");
   assert.equal(listeners.length, 4);
   assert.deepEqual(events, ["unavailable"]);
+});
+
+test("only Codex yields image-only Finder drops to its native composer and keeps document batches together", t => {
+  const { listeners, events, controller, panel } = fixture(t);
+  controller.configure("all");
+  const names = ["codex", "claude", "antigravity"];
+  for (const name of names) controller.setVisible(name, panel(name), true);
+  listeners[0].notify("images");
+  assert.deepEqual(events.splice(0), [["codex", false], ["claude", true], ["antigravity", true]]);
+  listeners[0].notify("files");
+  assert.deepEqual(events.splice(0), names.map(name => [name, true]));
+  listeners[0].notify("end");
+  assert.deepEqual(events, names.map(name => [name, false]));
 });

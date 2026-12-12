@@ -19,7 +19,7 @@ const { parseTimestampMs, cleanTitle } = require("./sessionRecords");
 const { summarizeTokenTelemetry } = require("./tokenTelemetry");
 const { StatCache, statToken, readFileTailUtf8, readFileHeadTailUtf8 } = require("./fileChangeCache");
 const { querySqliteRows } = require("./sqlite");
-const { getRepoGitSnapshot, getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
+const { getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
 
@@ -646,8 +646,14 @@ function buildLiveSessionOrchestration({
 
   const isRealProj = _isRealProjectSession(session);
   const subagents = _loadRealSubagentsForSession(session, baseHome);
-  const subSig = subagents.map((s) => `${s.id}:${s.status}:${s.settledAt}`).join("|");
-  const sig = `${logPath ? statToken(logPath) : "0"}|${session.activityState || ""}|${session.updatedAt || 0}|${isRealProj ? 1 : 0}|${session.projectName || ""}|${subSig}`;
+  // 重新分配会话不会更新原生日志。同名项目也要按归属和根目录重新解析相对文件路径。
+  const sig = JSON.stringify([
+    logPath, logPath ? statToken(logPath) : "0", session.activityState, session.updatedAt,
+    isRealProj, session.projectId, session.projectPath, session.projectName,
+    session.title, session.summary, session.gitRepoRoot, session.gitBranch, session.isWorktree,
+    (session.files || []).map(f => [f.path, f.kind, f.gitStatus, f.gitRepoRoot]),
+    subagents.map(s => [s.id, s.status, s.settledAt]),
+  ]);
   const cacheKey = `mon:${session.harness}:${session.id}`;
   const cached = monitorCache.get(cacheKey, sig);
   if (cached) {
@@ -750,7 +756,9 @@ function buildLiveSessionOrchestration({
     }
   }
 
+  // 关联和目录扫描只表示可访问。没有读写证据的文件不能计入活跃会话与并行编辑冲突。
   for (const f of session.files || []) {
+    if (f.isDir || f.kind === "linked" || f.kind === "disk") continue;
     const norm = cleanTrackedFilePath(f.path, session.projectPath, f.kind === "edited");
     if (!norm) continue;
     if (f.kind === "edited" && !editMap.has(norm)) editMap.set(norm, path.basename(norm));
@@ -851,6 +859,7 @@ function _collectSameWorkspacePeers(focusedSession, allSessions = []) {
     .filter((s) => {
       if (!_isRealProjectSession(s)) return false;
       if (s.harness === focusedSession.harness && s.id === focusedSession.id) return false;
+      if (focusedSession.projectId && s.projectId) return s.projectId === focusedSession.projectId;
       const sProj = normalizePath(s.projectPath || s.gitRepoRoot || "");
       return Boolean(sProj && sProj === fProj);
     })
@@ -1416,14 +1425,11 @@ function _isScratchOrBackupFile(filePath) {
   return false;
 }
 
-// 组装中央看板所需的四块项目聚焦数据：
-// 1) `focusedProject` + `gitRadar`：当前项目的 Git 未提交改动与每文件增删行数；
-// 2) `resumeCards`：当前项目下最值得一键继续的文档（.md/.html/.pdf）与核心代码卡片；
-// 3) `projectDock`：全局真实项目列表（含分支、脏改动数与正在运行的会话数）；
-// 4) `computePulse`：近 7 天三家模型 Token 用量占比、峰值生成速度与缓存命中率。
+// 中央看板只计算当前项目的变更和继续工作卡片。用量汇总跨项目，项目目录由左侧栏维护。
 function buildVisualDashboardSnapshot({
   gitData = {},
   board = {},
+  focusedProjectId = "",
   focusedProjectPath = "",
   workspacePath = "",
   baseHome = HOME,
@@ -1444,13 +1450,11 @@ function buildVisualDashboardSnapshot({
   );
   const allSessions = Array.isArray(gitData?.sessions) ? gitData.sessions : [];
 
-  // 根据聚焦路径或虚拟项目 ID 匹配最深层吻合的顶层 Project 对象
-  const matchBestProject = (seedPath) => {
+  // 两个原生项目可能共用目录。优先按项目 ID 选择，只有缺少有效 ID 时才匹配目录。
+  const matchBestProject = (seedPath, id) => {
+    const project = id && realProjects.find(p => p.id === id);
+    if (project) return project;
     if (!seedPath) return null;
-    if (String(seedPath).startsWith("id:")) {
-      const targetId = String(seedPath).slice(3);
-      return realProjects.find((p) => p.id === targetId) || null;
-    }
     const containing = realProjects
       .filter((p) => p.path && isInside(seedPath, p.path))
       .sort((a, b) => b.path.length - a.path.length);
@@ -1459,26 +1463,17 @@ function buildVisualDashboardSnapshot({
   };
 
   // 右侧若打开的是独立对话（CONVERSATIONS，不属于任何文件夹项目），绝不用它的启动目录 cwd 反向锁定项目
-  const sideProjSeed =
-    board?.sideChat && board.sideChat.belongsToRealProject !== false
-      ? board.sideChat.projectPath || (board.sideChat.projectId ? `id:${board.sideChat.projectId}` : "")
-      : "";
-
+  const side = board.sideChat?.belongsToRealProject === false ? null : board.sideChat;
   const focusedProjObj =
-    matchBestProject(focusedProjectPath) ||
-    matchBestProject(sideProjSeed) ||
+    matchBestProject(focusedProjectPath, focusedProjectId) ||
+    matchBestProject(side?.projectPath, side?.projectId) ||
     matchBestProject(workspacePath) ||
     realProjects[0] ||
     null;
 
   const activeProjPath = focusedProjObj
     ? normalizePath(focusedProjObj.path || "")
-    : normalizePath(
-        (!String(focusedProjectPath).startsWith("id:") ? focusedProjectPath : "") ||
-          (!String(sideProjSeed).startsWith("id:") ? sideProjSeed : "") ||
-          workspacePath ||
-          ""
-      );
+    : normalizePath(focusedProjectPath || side?.projectPath || workspacePath || "");
   const activeProjName =
     focusedProjObj?.name || projectNameFromPath(activeProjPath) || "Workspace";
 
@@ -1497,7 +1492,7 @@ function buildVisualDashboardSnapshot({
 
   // 严格只收集真正归属于当前聚焦项目的会话（排除仅因启动 cwd 落在该目录下的独立散装对话）
   const projSessions = (
-    focusedProjObj?.sessions?.length
+    Array.isArray(focusedProjObj?.sessions)
       ? focusedProjObj.sessions.filter((s) => _isRealProjectSession(s))
       : allSessions.filter(
           (s) =>
@@ -1619,7 +1614,7 @@ function buildVisualDashboardSnapshot({
       addResumeCandidate(
         f.path,
         recencyBonus + (f.kind === "edited" ? 70 : 30),
-        f.kind === "edited" ? "edited" : "read"
+        f.kind || "read"
       );
     }
   }
@@ -1692,51 +1687,7 @@ function buildVisualDashboardSnapshot({
           .slice(0, 4)
       : [];
 
-  // 3. Global Mac Project Dock (strictly scoped dirty count per project tile, excluding nested child projects!)
-  const projectDock = realProjects.slice(0, 24).map((p) => {
-    const pNorm = p.path ? normalizePath(p.path) : "";
-    const pChildRoots = pNorm
-      ? realProjects
-          .map((other) => (other.path ? normalizePath(other.path) : ""))
-          .filter((oNorm) => oNorm && toCmp(oNorm) !== toCmp(pNorm) && isInside(oNorm, pNorm))
-      : [];
-    let scopedDirty = p.git?.dirtyCount || 0;
-    if (pNorm && p.git?.repoRoot && (toCmp(p.git.repoRoot) !== toCmp(pNorm) || pChildRoots.length > 0)) {
-      const snap = getRepoGitSnapshot(p.git.repoRoot);
-      if (snap?.files) {
-        const cmpRoot = toCmp(pNorm);
-        let cnt = 0;
-        for (const fp of snap.files.keys()) {
-          const cmpFp = toCmp(fp);
-          if (
-            cmpFp.startsWith(cmpRoot + path.sep) &&
-            !pChildRoots.some((cr) => isInside(fp, cr))
-          ) {
-            cnt++;
-          }
-        }
-        scopedDirty = cnt;
-      }
-    }
-    const pSessions = Array.isArray(p.sessions) ? p.sessions : [];
-    const runningCount = pSessions.filter(
-      (s) => s?.activityState === "running" || s?.activityState === "needs_you"
-    ).length;
-    return {
-      id: p.id,
-      name: p.name,
-      path: pNorm,
-      isFocused: pNorm ? toCmp(pNorm) === toCmp(activeProjPath) : p.id === focusedProjObj?.id,
-      branch: p.git?.branch || "",
-      dirtyCount: scopedDirty,
-      harnesses: Array.isArray(p.harnesses) ? p.harnesses : [],
-      sessionCount: pSessions.length,
-      runningCount,
-      updatedAt: p.updatedAt || 0,
-    };
-  });
-
-  // 4. 7-Day Multi-Vendor Compute & Velocity Pulse
+  // 3. 三家模型近七天用量、速度和缓存命中率。
   const tokSummary = summarizeTokenTelemetry(allSessions);
   const weekH = tokSummary.weekByHarness || { antigravity: 0, codex: 0, claude: 0 };
   const weekTokSum = (weekH.antigravity || 0) + (weekH.codex || 0) + (weekH.claude || 0);
@@ -1791,8 +1742,6 @@ function buildVisualDashboardSnapshot({
     parallelFlow: scopedParallelFlow,
     gitRadar,
     resumeCards,
-    projectDock,
-    totalProjectCount: realProjects.length,
     computePulse: {
       todayLabel: tokSummary.todayLabel,
       weekLabel: tokSummary.weekLabel,

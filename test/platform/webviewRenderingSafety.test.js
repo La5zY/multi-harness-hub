@@ -67,20 +67,52 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
     await build(buildNexusDashboardHtml(webview, base), function (label) {
       const send = data => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data }));
       const at = s => document.querySelector(s);
+      const branch = "feature/" + "session-merge-memory-".repeat(8);
       send({ type: "nexusState", board: {
-        isProjectPinned: true, focusedProjectCards: [{ title: label, harness: "codex", subagents: [
+        isProjectPinned: true, focusedProjectCards: [{ title: label, harness: "codex", gitBranch: branch, subagents: [
           { name: label, report: label, status: "running", startedAt: 10, workedMs: 2000 }
-        ] }], sideChat: { title: label, harness: "claude", totalPhases: 3, donePhases: 2 },
+        ] }], sideChat: { title: label, harness: "claude", projectId: "two", projectPath: "/work", totalPhases: 3, donePhases: 2 },
         parallelFlow: { active: true, agents: [{ title: label, harness: "antigravity", runningSubagents: 2 }] },
-        projectDock: [{ name: label, branch: label, dirtyCount: 3, harnesses: ["codex"] }],
-        gitRadar: { dirtyCount: 1, files: [{ name: label, relPath: label, added: 5, deleted: 1 }] },
+        focusedProject: { name: label, path: "/work" }, effectiveProjectPath: "/work", effectiveProjectName: label,
+        gitRadar: { branch, dirtyCount: 1, totalAdded: 12345678, totalDeleted: 9876543,
+          files: [{ name: label, relPath: label, added: 12345678, deleted: 9876543 }],
+          worktrees: [{ branch, path: "/work" }, { branch, path: "/work2" }] },
         computePulse: { todayLabel: label, shares: { codex: 75, claude: 25 } },
       } });
-      const labels = [".scr-title", ".pf-agent-title", ".sc-w-name", ".rr-name", ".dr-name", ".cf-stats strong"];
+      const labels = [".scr-title", ".pf-agent-title", ".sc-w-name", ".rr-name", "#missionTriggerLabel", ".cf-stats strong"];
       window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "nexusState", board: {} } }));
       const valid = labels.every(s => at(s)?.textContent === label && at(s)?.children.length === 0) &&
         at(".sc-w-name").dataset.tip === label && at(".rr-main").dataset.tip === label &&
-        at('.dr-act-btn[data-act="term"]').dataset.tip.includes(label) && at(".cf-seg.cdx").style.width === "75%";
+        at("#openFocusedTerminalBtn").dataset.tip.includes(label) && at(".cf-seg.cdx").style.width === "75%";
+      at(".scr-main-btn").click();
+      if (window.lastMessage.type !== "focusDashboardProject" || window.lastMessage.projectId !== "two" ||
+          window.lastMessage.projectPath !== "/work") return;
+      // 验证窄面板与常规宽度。键盘聚焦会额外展开 Diff、审查操作。
+      at(".rr-main").focus();
+      const canvas = at("#missionCanvas");
+      for (const width of [280, 340, 525, 750]) {
+        canvas.style.width = width + "px";
+        const ref = at(".sch-branch").getBoundingClientRect();
+        const totals = at(".changes-totals").getBoundingClientRect();
+        if (!ref.width || !totals.width || (ref.right > totals.left && ref.top < totals.bottom && totals.top < ref.bottom) ||
+            at(".sch-branch").textContent !== "⎇ " + branch || at(".vp-delta-add").textContent !== "+12345678" ||
+            at(".vp-delta-del").textContent !== "-9876543" || !at(".rr-acts").offsetWidth ||
+            [canvas, at(".stage-card"), at(".radar-panel")].some(el => el.scrollWidth > el.clientWidth + 1)) return;
+      }
+      canvas.style.width = "";
+      at("#openFocusedTerminalBtn").click();
+      if (window.lastMessage.type !== "openProjectTerminal" || window.lastMessage.projectPath !== "/work") return;
+      send({ type: "nexusState", board: { focusedProject: { id: "b", name: "B" },
+        effectiveProjectPath: "", effectiveProjectName: "B", gitRadar: { hasGit: false } } });
+      if (!at("#openFocusedTerminalBtn").hidden || at("#missionTriggerLabel").textContent !== "B" ||
+          !at(".rcs-quiet").textContent.includes("no folder") || at("#projectDockPanel, .dock-list")) return;
+      at("#openFocusedMemoryBtn").click();
+      if (window.lastMessage.type !== "openProjectMemory" || window.lastMessage.projectPath !== "" ||
+          window.lastMessage.projectName !== "B") return;
+      send({ type: "nexusState", board: { focusedProject: { name: "Workspace" },
+        effectiveProjectPath: "", effectiveProjectName: "", gitRadar: { hasGit: false } } });
+      at("#openFocusedMemoryBtn").click();
+      if (window.lastMessage.projectName !== "" || !at(".rcs-quiet").textContent.includes("Select a project")) return;
       send({ type: "switchMode", mode: "briefing" });
       send({ type: "briefingState", edition: { items: [{ id: "one", title: label, sourceName: "Example", image: "about:blank" }] } });
       if (valid && at(".img-fallback") && !at(".lead-spread img")) document.body.appendChild(document.createElement("output")).textContent = "verified";

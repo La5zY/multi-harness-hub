@@ -347,7 +347,26 @@ body.vscode-high-contrast-light .chip[data-filter="claude"].active {
 .section-count { font-size: 10px; font-weight: 600; color: var(--hub-muted); opacity: 0.85; }
 
 /* 项目行：固定高度 + 绝对定位浮层按钮，杜绝悬停抖动 / Fixed-height project header with zero-reflow overlay actions */
-.project-group { display: flex; flex-direction: column; gap: 2px; }
+.project-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.project-group[data-node-kind="subproject"] > .project-header .proj-name { font-weight: 500; }
+.unavailable-project {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  min-height: 27px;
+  user-select: none;
+}
+.offline-remove {
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--hub-muted);
+  font-size: 15px;
+  cursor: pointer;
+}
+.offline-remove:is(:hover, :focus-visible) { color: var(--hub-fg); background: var(--hub-hover); }
 
 .project-header {
   position: relative;
@@ -1365,6 +1384,7 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
   color: var(--hub-muted);
 }
 .project-files-toggle {
+  font: inherit;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1377,8 +1397,8 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
   text-align: left;
   cursor: pointer;
 }
-.files-caption { font-size: 10px; letter-spacing: 1px; font-weight: 600; text-transform: uppercase; }
-.project-files-toggle .tree-spacer { height: 1px; margin-left: 3px; background: var(--hub-border); }
+.files-caption { font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.files-box[data-file-scope="session"] .files-caption { color: var(--hub-fg); }
 .project-files-toggle:is(:hover, :focus-visible) { color: var(--hub-fg); }
 .project-files-bar .file-collab-act { padding: 0; border: 0; background: transparent; cursor: pointer; }
 .project-files-bar:is(:hover, :focus-within) .file-collab-act { opacity: 1; }

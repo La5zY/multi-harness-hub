@@ -209,7 +209,7 @@ const _tool = (name, description, properties = {}, required = []) => ({
 
 const MCP_TOOLS = [
   /* ---- Group 1: Big `@` Lazy Context, Cross-Model `/side` Consultation, Shared Memory & Live File Tree (9 tools) ---- */
-  _tool("hub_list_projects", "List unified projects across Antigravity, Codex, and Claude Code with workspace paths and session counts."),
+  _tool("hub_list_projects", "List projects with IDs, parentProjectId (empty for roots), linked folder paths and direct session counts."),
   _tool(
     "hub_ask_peer_agent",
     "Ask another AI model (Codex or Claude Code) an ephemeral read-only `/side` question, code review, or architectural second opinion with zero session history pollution and zero sidebar clutter.",
@@ -574,6 +574,7 @@ async function executeMcpTool(name, rawArgs = {}) {
           .filter((p) => !p.isVirtual)
           .map((p) => ({
             id: p.id,
+            parentProjectId: p.parentProjectId || "",
             name: p.name,
             path: p.path,
             harnesses: p.harnesses,

@@ -6,6 +6,13 @@
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
 
+## 2.2.1 项目层级和附件预览
+
+- 临时 Codex SQLite 库在两次独立进程读取前后内容一致。父子项目、会话归属和单文件筛选均保持一致。取消移除离线项目或确认时目录已恢复，登记保持原样。
+- 同名父子项目移动会话后，Nexus 按新的项目 ID 刷新相对文件路径。两个项目共用目录时，显式空会话列表保持为空。单纯关联资料不算作编辑。
+- Chromium 检查项目、子项目、文件夹图标及筛选切换。Nexus 窄屏检查长分支与增删统计的边界，项目选择由左树负责。
+- macOS 隔离窗口模拟 Finder 拖入四张 PNG，接收端逐件检查文件内容并解码。混合批次检查五件齐全，取消拖放后确认没有收到文件，另在浏览器模拟取消 120 毫秒后重拖图片。登录后的原生缩略图取决于 Codex 输入框及模型的图片能力。
+
 ## 侧聊历史、焦点与输入
 
 Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留新建和关闭历史，后台任务完成后不切换侧聊。Codex 和 Antigravity 内嵌历史菜单仍由各自插件管理。原生菜单、拖放接收和跳转耗时的具体测试边界见[2.1.1 复核](review-2.1.1.md#右侧工具栏拖放与轮次跳转)。
@@ -72,7 +79,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 
 ## 界面操作：点击之后谁负责
 
-三组入口分别有 49、19、4 类接收消息（同名操作在不同面板各自计数，以契的集合比较为准）。表中分号分隔一组可独立触发的动作，信息展示与宿主写入分别验证。
+契约测试逐个比对各面板接收的消息集合。信息展示与宿主写入分别验证。
 
 | 界面 | 消息或操作 | 实际检查 |
 | --- | --- | --- |
@@ -84,7 +91,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 选择文件或拖到会话行仅建立关联。明确拖到目录才执行移动或复制。验证目录新增、上传与解除关联、文件冲突 |
 | 项目归属 | `addLocalFolderProject`；`promoteToProject`；`moveProjectIntoFolder`；`moveSessionToProject` | 项、屏，实测嵌套、移动后重开、重建登记、独立会话和原生归属 |
 | 会话管理 | `renameSession`；`togglePinSession`；`archiveSession`；`deleteSession`；`markAllRead` | 导、项、总，临时原生记录/已读状态。失败后重试不移除恢复中的写入 |
-| 项目管理 | `renameProject`；`deleteProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
+| 项目管理 | `renameProject`、`deleteProject`、`forgetOfflineProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
 | 原生/分组 | `mergeSessionHistories`；`viewMergedMemory`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
 | 资源 | `openFile`；`openInExternalBrowser`；`openFileDiff`；`openFileHistory`；`openWorktree`；`reviewGitDiff` | 总验证文件类型、临时 Git 差异与工作树；默认浏览器/外部编辑器启动为入口检查 |
 | 协作 | `collaborate`；`openProjectMemory`、`beginSideChatDrop`、`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、松手时记录目标，投递前逐件复核会话及回执 |
@@ -94,7 +101,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
 | 轮次栏 | `ready`；`setRailUiState`；`attachDroppedFiles`；`jumpToSessionTurn` | 轮、屏：侧聊首页、窄侧栏、点击/悬停/拖动、附件投递不触发轮次跳转，迟到/跨会话回执不会移动选中环 |
 
-**其他可见功能**　Agent Sessions 支持项目和会话折叠、运行呼吸灯、用户手动高亮、未读与置顶、Git 变更提示及文件摘要。Nexus 显示项目切换、并行活动、待处理事项、恢复卡片、Git 雷达、按模型拆分的用量、简报、共享制品与房间入口。总、导、项验证快照及过滤；屏验证部分 DOM 状态。单机统计不等于厂商账单，所有卡片也未在每个主题和分辨率逐像素验证。
+**其他可见功能**　Agent Sessions 支持项目和会话折叠、运行呼吸灯、用户手动高亮、未读与置顶、Git 变更提示及文件摘要。Nexus 跟随左树选择，显示并行活动、待处理事项、恢复卡片、Git 雷达、按模型拆分的用量、简报、共享制品与房间入口。总、导、项验证快照及过滤；屏验证部分 DOM 状态。单机统计不等于厂商账单，所有卡片也未在每个主题和分辨率逐像素验证。
 
 ## 工作台设置、四个侧栏视图与编辑器
 
@@ -114,7 +121,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `takeOverPrimarySidebar` | true | 控制平台主侧栏快捷键和会话视图；契核对 when 与宿主命令，屏测 Explorer 布局 |
 | `autoMountStandaloneWorkspace` | true | 独立会话在目标窗口准备好后恢复；导验证原窗口与挂载顺序 |
 | `autoFollowSystemTheme` | true | 根据系统外观使用透明亮/暗主题；总验证主题与配置，未经历完整日出日落周期 |
-| `finderFileDrops` | codex | macOS 文件拖放可独立于轮次目录开启。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。可选 all 或 off。 |
+| `finderFileDrops` | codex | macOS 文件拖放可独立于轮次目录开启。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。纯 PNG、JPEG、WebP 拖入 Codex 由原生输入框接收，混合批次由 Hub 处理。可选 all 或 off。 |
 | `sideChatTurnRail` | true | 三端原生侧聊才挂载对应轮次栏；总、轮验证首页隐藏和设置门槛，用户当前会话不变 |
 
 四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideTurnRail.antigravity`、`.codex`、`.claude`。侧聊视图还依赖该宿主已安装、Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。

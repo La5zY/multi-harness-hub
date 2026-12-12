@@ -513,7 +513,6 @@ function finalizeSessionFiles({
   const extraDirs = [];
   const linked = new Set();
   if (sessionKey) {
-    const hadEditedBeforeExtra = edited.size > 0;
     for (const extra of getSessionExtraFiles(sessionKey, { projectPath, baseHome })) {
       try {
         if (fs.existsSync(extra) && fs.statSync(extra).isDirectory()) {
@@ -522,11 +521,6 @@ function finalizeSessionFiles({
         }
       } catch {}
       linked.add(extra);
-      if (!hadEditedBeforeExtra && readSet.size > 0) {
-        readSet.add(extra);
-      } else {
-        edited.add(extra);
-      }
     }
   }
 
@@ -541,7 +535,6 @@ function finalizeSessionFiles({
   }
 
   const entries = buildSessionFileEntries(edited, readSet, projectPath, 60, linked);
-  for (const file of entries) if (linked.has(file.path)) file.linked = true;
   for (const dirPath of extraDirs) {
     const base = normalizePath(projectPath);
     const relGroup =
@@ -555,7 +548,7 @@ function finalizeSessionFiles({
       isDir: true,
       linked: true,
       excludedPaths: detached.filter(d => d.startsWith(dirPath + sep)),
-      kind: "edited",
+      kind: "linked",
       group: relGroup,
     });
   }
@@ -921,8 +914,9 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot =
       const name = path.basename(full);
       const file = { name, path: full, ext: path.extname(name).slice(1).toLowerCase(), kind: "disk" };
       // 目录关联包含其子文件。独立目录中仅为浏览而显示的同级文件不纳入会话审查。
-      const linked = enrichLinkedFile && folders.some(folder => hasProjectPrefix(full, folder.path));
-      byPath.set(full, linked ? enrichLinkedFile(file) : file);
+      const folder = folders.find(entry => hasProjectPrefix(full, entry.path));
+      if (folder?.linked) file.linked = true;
+      byPath.set(full, folder && enrichLinkedFile ? enrichLinkedFile(file) : file);
     }
   }
 
