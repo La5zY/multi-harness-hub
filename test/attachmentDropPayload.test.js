@@ -1,0 +1,60 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const source = fs.readFileSync(require.resolve("../media/turnRail.js"), "utf8");
+const helpers = fs.readFileSync(require.resolve("../media/attachmentDrop.js"), "utf8");
+const drop = source.slice(source.indexOf('  window.addEventListener("drop",'), source.indexOf('  window.addEventListener("resize"'));
+function fixture(files, items = [], uri = "") {
+  let listener, result, stopped = false;
+  vm.runInNewContext(helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubAttachmentDrop;\n" + drop, {
+    window: { addEventListener(_, fn, capture) { assert.equal(capture, true); listener = fn; } },
+    dragRevision: 0, exitDropzoneMode() {}, vscode: { postMessage(m) { result = JSON.parse(JSON.stringify(m)); } }, btoa,
+  });
+  const dt = { types: ["Files"], files, items, getData(type) { return type === "text/uri-list" ? uri : ""; } };
+  const done = listener({ dataTransfer: dt, preventDefault() {}, stopImmediatePropagation() { stopped = true; } });
+  dt.files = dt.items = null;
+  return done.then(() => { assert.ok(stopped); return result; });
+}
+const file = (name, fields = {}) => ({ name, size: 1, arrayBuffer: async () => Uint8Array.of(7).buffer, ...fields });
+test("mixed paths and pathless files preserve same-name attachments and match alternate URI once", async () => {
+  const result = await fixture([file("a", { path: "/tmp/a" }), file("a"), file("b"), file("b")], [], "file:///tmp/a\nfile:///tmp/b");
+  assert.deepEqual(result.filePaths, ["/tmp/a", "/tmp/b"]);
+  assert.deepEqual(result.entries.map(e => e.relPath), ["a", "b"]);
+});
+test("all read failures reach host, including directory read failures", async () => {
+  const files = [file("folder"), file("large", { size: 121 * 1024 ** 2 }), file("broken", { async arrayBuffer() { throw Error("bad"); } })];
+  const entry = { name: "folder", isDirectory: true, createReader: () => ({ readEntries(_, fail) { fail(Error("denied")); } }) };
+  const items = files.map((f, index) => ({ kind: "file", getAsFile: () => f, webkitGetAsEntry: () => index ? null : entry }));
+  const result = await fixture(files, items);
+  assert.deepEqual(result.entries, []);
+  assert.deepEqual(result.failures.map(f => f.path), ["folder", "large", "broken"]);
+});
+test("more than sixteen pathless files are read sequentially", async () => {
+  let concurrent = 0, peak = 0;
+  const files = Array.from({ length: 22 }, (_, i) => file(String(i), { async arrayBuffer() {
+    peak = Math.max(peak, ++concurrent);
+    await Promise.resolve();
+    concurrent--;
+    return Uint8Array.of(i).buffer;
+  } }));
+  const result = await fixture(files);
+  assert.equal(peak, 1);
+  assert.equal(result.entries.length, files.length);
+  assert.deepEqual(result.failures, []);
+});
+test("successful directory children survive later enumeration failure and retain their root identity", async () => {
+  const child = { name: "inside", isFile: true, file(ok) { ok(file("inside")); } };
+  let reads = 0;
+  const dir = { name: "folder", isDirectory: true, createReader: () => ({
+    readEntries(ok, fail) { if (++reads === 1) ok([child]); else fail(Error("denied")); },
+  }) };
+  const result = await fixture([file("inside")], [
+    { kind: "file", webkitGetAsEntry: () => dir }, { kind: "file", webkitGetAsEntry: () => null },
+  ]);
+  assert.deepEqual(result.entries.map(e => [e.relPath, e.rootIndex]), [["folder/inside", 0], ["inside", 1]]);
+  assert.deepEqual(result.failures, [{ path: "folder", error: "denied" }]);
+});

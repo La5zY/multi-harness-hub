@@ -5,6 +5,7 @@
 "use strict";
 
 const vscode = require("vscode");
+const { deliverSideChatDrop } = require("./sideChatAttachments");
 const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -1469,12 +1470,7 @@ class AgentSessionsSidebarProvider {
           (this._getActiveHarness && this._getActiveHarness()) ||
           this._activeHarness ||
           "codex";
-        await this._bridge.attachFilesToSideChat({
-          filePaths: Array.isArray(msg.filePaths) ? msg.filePaths : [],
-          uploadedEntries: Array.isArray(msg.entries) ? msg.entries : [],
-          targetHarness,
-          registry: this._registry,
-        });
+        await deliverSideChatDrop(vscode, this._bridge, this._registry, targetHarness, msg);
         break;
       }
 

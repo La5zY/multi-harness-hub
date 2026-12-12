@@ -8,6 +8,7 @@
 const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const vscode = require("vscode");
+const { deliverSideChatDrop } = require("./sideChatAttachments");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
 const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
 const {
@@ -38,6 +39,7 @@ class SideChatTurnRailProvider {
     this._disposables = [];
     this._pollTimer = null;
     this._railUiMode = "sensor";
+    this._dragRevision = 0;
     this._externalDragActive = false;
     this._externalDragSafetyTimer = null;
     this._lastTurnCount = 0;
@@ -55,7 +57,7 @@ class SideChatTurnRailProvider {
     this._pendingTurn = null;
     this._view = webviewView;
     this._outline = null;
-    this._railUiMode = "sensor";
+    this._railUiMode = this._externalDragActive ? "dropzone" : "sensor";
     this._lastSig = "";
 
     webviewView.webview.options = {
@@ -110,6 +112,7 @@ class SideChatTurnRailProvider {
       this._externalDragSafetyTimer = null;
     }
     const next = Boolean(active);
+    if (next !== this._externalDragActive) this._dragRevision++;
     this._externalDragActive = next;
     if (next) {
       this._railUiMode = "dropzone";
@@ -123,8 +126,13 @@ class SideChatTurnRailProvider {
       this._railUiMode = "sensor";
     }
     this._applyViewTitle();
+    this._postExternalDragState();
+  }
+
+  // 重放当前拖拽状态以修复新挂载或延迟消息造成的前端偏差，不续期拖拽安全超时。
+  _postExternalDragState() {
     try {
-      this._view?.webview?.postMessage({ type: "externalDragState", active: next });
+      this._view?.webview?.postMessage({ type: "externalDragState", active: this._externalDragActive, revision: this._dragRevision });
     } catch {}
   }
 
@@ -142,8 +150,9 @@ class SideChatTurnRailProvider {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
       case "ready":
-        this._railUiMode = "sensor";
+        this._railUiMode = this._externalDragActive ? "dropzone" : "sensor";
         this.refresh(true);
+        if (this._externalDragActive || this._dragRevision) this._postExternalDragState();
         break;
 
       case "setRailUiState": {
@@ -155,8 +164,20 @@ class SideChatTurnRailProvider {
               : msg.mode === "rail"
                 ? "rail"
                 : "sensor";
+        if (m === "sensor" && msg.dropReceived) {
+          if (msg.dragRevision === this._dragRevision) this.setExternalDragActive(false);
+          break;
+        }
+        if (m === "dropzone" && (msg.dragRevision ?? 0) !== this._dragRevision) {
+          this._postExternalDragState();
+          break;
+        }
         if (m !== "dropzone" && this._externalDragActive) {
-          this.setExternalDragActive(false);
+          // 左栏与轮次轨属于不同 Webview，旧悬停消息不能取消仍在进行的文件拖拽。
+          this._railUiMode = "dropzone";
+          this._applyViewTitle();
+          this._postExternalDragState();
+          break;
         }
         this._railUiMode = m;
         this._applyViewTitle();
@@ -164,32 +185,10 @@ class SideChatTurnRailProvider {
       }
 
       case "attachDroppedFiles": {
-        if (this._externalDragSafetyTimer) {
-          clearTimeout(this._externalDragSafetyTimer);
-          this._externalDragSafetyTimer = null;
+        if (msg.dragRevision === undefined) {
+          this.setExternalDragActive(false);
         }
-        this._externalDragActive = false;
-        this._railUiMode = "sensor";
-        this._applyViewTitle();
-
-        const filePaths = [];
-        for (const fp of Array.isArray(msg.filePaths) ? msg.filePaths : []) {
-          if (typeof fp === "string" && fp.trim()) filePaths.push(fp.trim());
-        }
-        for (const raw of Array.isArray(msg.uris) ? msg.uris : []) {
-          try {
-            const parsed = vscode.Uri.parse(String(raw));
-            if (parsed.scheme === "file" && parsed.fsPath) {
-              filePaths.push(parsed.fsPath);
-            }
-          } catch {}
-        }
-        await this._bridge.attachFilesToSideChat({
-          filePaths,
-          uploadedEntries: Array.isArray(msg.entries) ? msg.entries : [],
-          targetHarness: this._harness,
-          registry: this._registry,
-        });
+        await deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, msg);
         break;
       }
 
@@ -294,7 +293,9 @@ class SideChatTurnRailProvider {
         this._pendingTurn = null;
         this._lastTurnCount = 0;
         this._outline = null;
-        this._railUiMode = "sensor";
+        // 轮次目录开关不控制附件接力；即使没有轮次，也保留当前文件投递区。
+        if (this._externalDragActive) this._railUiMode = "dropzone";
+        else if (this._railUiMode !== "dropzone") this._railUiMode = "sensor";
         this._applyViewTitle();
         this._view.webview.postMessage({ type: "turnOutlineState", outline: null });
         return;

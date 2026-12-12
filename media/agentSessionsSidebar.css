@@ -1564,3 +1564,7 @@ body.vscode-high-contrast-light .tree-icon.ext-code { color: #2563eb; }
   color: var(--hub-fg);
   background: var(--hub-hover);
 }
+
+.chip.drop-target-active {
+  outline: 2px solid var(--vscode-focusBorder);
+}

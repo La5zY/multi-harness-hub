@@ -11,6 +11,7 @@ const vscode = require("vscode");
 function buildTurnRailHtml(webview, extensionUri, harnessId) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "turnRail.css"));
+  const attachmentUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "attachmentDrop.js"));
   const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "turnRail.js"));
   const safeHarness = String(harnessId || "codex").replace(/[^a-z]/gi, "");
   const harnessTitle =
@@ -44,6 +45,7 @@ function buildTurnRailHtml(webview, extensionUri, harnessId) {
       </div>
     </div>
   </div>
+  <script nonce="${nonce}" src="${attachmentUri}"></script>
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>
 </html>`;

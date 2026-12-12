@@ -1,0 +1,284 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const Module = require("node:module");
+
+// 运行真实宿主状态机，只替换 VS Code、配置和无关 HTML 生成；测试不接触用户会话。
+function fixture(t, { enabled = true, attach = async () => ({ ok: true }) } = {}) {
+  const file = require.resolve("../src/services/sideChatTurnRailProvider");
+  const localRequire = Module.createRequire(file);
+  const mod = new Module(file, module);
+  const config = { sideChatTurnRail: enabled };
+  const messages = [], attachments = [], notifications = [];
+  const vscode = {
+    Uri: {
+      joinPath: (base, ...parts) => base + "/" + parts.join("/"),
+      parse: raw => ({ scheme: new URL(raw).protocol.slice(0, -1), fsPath: decodeURIComponent(new URL(raw).pathname) }),
+    },
+    window: {
+      setStatusBarMessage: message => notifications.push({ type: "status", message }),
+      showWarningMessage: message => notifications.push({ type: "warning", message }),
+      showErrorMessage: message => notifications.push({ type: "error", message }),
+    },
+  };
+  mod.filename = file;
+  mod.require = name => name === "vscode" ? vscode
+    : name === "./workspaceBridge" ? { readHubConfig: () => config, resolveEffectiveWorkspaceStateDb: () => "" }
+    : name === "../ui/turnRailTemplate" ? { buildTurnRailHtml: () => "<!doctype html>" }
+    : localRequire(name);
+  mod._compile(fs.readFileSync(file, "utf8"), file);
+  const rail = new mod.exports.SideChatTurnRailProvider({
+    harnessId: "codex", extensionUri: "/fixture", registry: { loadAll: () => ({ sessions: [] }) },
+    bridge: {
+      invalidateTurnCursor() {},
+      async attachFilesToSideChat(input) { attachments.push(input); return attach(input); },
+    },
+  });
+  const disposable = () => ({ dispose() {} });
+  const view = {
+    visible: true, title: "", onDidChangeVisibility: disposable, onDidDispose: disposable,
+    webview: {
+      onDidReceiveMessage: disposable,
+      postMessage(message) { messages.push(message); return Promise.resolve(true); },
+    },
+  };
+  rail._view = view;
+  t.after(() => rail.dispose());
+  return { rail, view, config, messages, attachments, notifications };
+}
+
+// 检查可见结果而非内部实现字符串，所有附件投递态都必须保留完整投递区。
+function assertDropzone(f) {
+  assert.equal(f.view.title, "Side Turn Rail Preview Dropzone");
+}
+
+test("a drag begun before webview mount survives ready and replays its active state", async t => {
+  const f = fixture(t);
+  f.rail._view = null;
+  f.rail.setExternalDragActive(true);
+  f.rail.resolveWebviewView(f.view);
+  assertDropzone(f);
+  f.messages.length = 0;
+  await f.rail._handleMessage({ type: "ready" });
+  assertDropzone(f);
+  assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: true, revision: 1 });
+});
+
+test("disabling the turn directory keeps both Finder and internal attachment drops available", async t => {
+  for (const internal of [false, true]) {
+    const f = fixture(t, { enabled: false });
+    if (internal) f.rail.setExternalDragActive(true);
+    else await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone" });
+    f.rail.refresh(true);
+    f.rail.refresh(false);
+    assertDropzone(f);
+    assert.ok(f.messages.some(message => message.type === "turnOutlineState" && message.outline === null));
+    await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
+    assert.equal(f.attachments.length, 1);
+    assert.deepEqual(f.attachments[0].filePaths, ["/fixture/image.png"]);
+    assert.equal(f.view.title, "Side Turn Rail Empty");
+  }
+});
+
+test("ordinary empty-outline refreshes do not interrupt either kind of active file drop", async t => {
+  for (const internal of [false, true]) {
+    const f = fixture(t);
+    if (internal) f.rail.setExternalDragActive(true);
+    else await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone" });
+    f.rail.refresh(true);
+    f.rail.refresh(false);
+    assertDropzone(f);
+  }
+});
+
+test("a Finder drag can still cancel its own overlay when the turn directory is disabled", async t => {
+  const f = fixture(t, { enabled: false });
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone" });
+  f.rail.refresh(true);
+  assertDropzone(f);
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor" });
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.attachments.length, 0);
+});
+
+test("late hover messages cannot cancel an active source drag and the source can still end it", async t => {
+  const f = fixture(t);
+  f.rail.setExternalDragActive(true);
+  for (const mode of ["sensor", "rail", "preview"]) {
+    f.messages.length = 0;
+    await f.rail._handleMessage({ type: "setRailUiState", mode });
+    assertDropzone(f);
+    assert.deepEqual(f.messages, [{ type: "externalDragState", active: true, revision: 1 }]);
+  }
+  f.rail.setExternalDragActive(false);
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: false, revision: 2 });
+  f.rail._lastTurnCount = 1;
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "preview" });
+  assert.equal(f.view.title, "Side Turn Rail Preview", "normal navigation resumes after drag end");
+});
+
+test("replaying ready or stale hover never prolongs the source drag safety timeout", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.rail.setExternalDragActive(true);
+  t.mock.timers.tick(11999);
+  await f.rail._handleMessage({ type: "ready" });
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor" });
+  assertDropzone(f);
+  t.mock.timers.tick(1);
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: false, revision: 2 });
+});
+
+test("a completed drop releases the overlay before waiting for the attachment command", async t => {
+  let finish;
+  const f = fixture(t, { attach: () => new Promise(resolve => { finish = resolve; }) });
+  f.rail.setExternalDragActive(true);
+  const pending = f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  f.rail._lastTurnCount = 1;
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "rail" });
+  assert.equal(f.view.title, "Side Turn Rail Active");
+  finish({ ok: true });
+  await pending;
+  assert.equal(f.attachments.length, 1);
+});
+
+test("a failed drop and an unexpected bridge exception both surface their error", async t => {
+  for (const attach of [
+    async () => ({ ok: false, status: "failed", failures: [{ path: "/fixture/image.png", error: "native command unavailable" }] }),
+    async () => { throw new Error("attachment staging failed"); },
+  ]) {
+    const f = fixture(t, { attach });
+    f.rail.setExternalDragActive(true);
+    await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
+    assert.equal(f.view.title, "Side Turn Rail Empty");
+    assert.equal(f.notifications.length, 1);
+    assert.equal(f.notifications[0].type, "error");
+    assert.match(f.notifications[0].message, /native command unavailable|attachment staging failed/);
+  }
+});
+
+test("partial delivery identifies failed items without claiming a successful attachment", async t => {
+  const f = fixture(t, { attach: async () => ({ ok: true, status: "partial", dispatchedCount: 1,
+    failures: [{ path: "/fixture/paper.pdf", error: "native command failed" }] }) });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png", "/fixture/paper.pdf"] });
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.notifications[0].type, "warning");
+  assert.match(f.notifications[0].message, /sent 1 attachment request\(s\); 1 item\(s\) failed/);
+  assert.match(f.notifications[0].message, /paper\.pdf: native command failed/);
+  assert.match(f.notifications[0].message, /Check the chat input/);
+  assert.doesNotMatch(f.notifications[0].message, /attached|success/i);
+});
+
+test("dispatch-only success relies on the bridge status and never shows a confirmed-success toast", async t => {
+  const f = fixture(t, { attach: async () => ({ ok: true, status: "dispatched", dispatchedCount: 1, confirmedCount: 0 }) });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
+  assert.deepEqual(f.notifications, []);
+});
+
+test("clipboard-only fallback is explicitly distinguished from attachment delivery", async t => {
+  for (const result of [
+    { ok: true, status: "copied", copiedCount: 1 },
+    { ok: true, via: "clipboard", attachedCount: 0, copiedCount: 1 },
+  ]) {
+    const f = fixture(t, { attach: async () => result });
+    await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
+    assert.equal(f.notifications.length, 1);
+    assert.equal(f.notifications[0].type, "warning");
+    assert.match(f.notifications[0].message, /only file paths were copied; no attachments were added/);
+  }
+});
+
+test("browser-only preparation failures release the overlay and do not invoke the attachment bridge", async t => {
+  const f = fixture(t, { attach: () => assert.fail("no attachment survived browser preparation") });
+  f.rail.setExternalDragActive(true);
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: [], entries: [],
+    failures: [{ path: "large.pdf", error: "File exceeds the 120 MiB limit" },
+      { path: "photo.png", error: "The file could not be read" }] });
+  assert.equal(f.attachments.length, 0);
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.notifications[0].type, "error");
+  assert.match(f.notifications[0].message, /large\.pdf: File exceeds the 120 MiB limit/);
+  assert.match(f.notifications[0].message, /photo\.png: The file could not be read/);
+  assert.doesNotMatch(f.notifications[0].message, /No attachable/);
+});
+
+test("an empty or malformed drop is reported without calling the bridge", async t => {
+  const f = fixture(t, { attach: () => assert.fail("empty payload") });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: [null, " "], entries: [null, {}, { relPath: "" }],
+    failures: [null, {}, { error: 1 }] });
+  assert.equal(f.attachments.length, 0);
+  assert.equal(f.notifications.length, 1);
+  assert.match(f.notifications[0].message, /No attachable local files were received/);
+});
+
+test("a successful dispatch plus a browser preparation failure produces one partial warning", async t => {
+  const f = fixture(t, { attach: async () => ({ ok: true, status: "dispatched", dispatchedCount: 1, failures: [] }) });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", entries: [{ relPath: "image.png", base64: "UE5H" }],
+    failures: [{ path: "large.pdf", error: "File exceeds the 120 MiB limit" }] });
+  assert.equal(f.attachments.length, 1);
+  assert.deepEqual(f.attachments[0].uploadedEntries, [{ relPath: "image.png", base64: "UE5H" }]);
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.notifications[0].type, "warning");
+  assert.match(f.notifications[0].message, /sent 1 attachment request\(s\); 1 item\(s\) failed/);
+  assert.match(f.notifications[0].message, /large\.pdf/);
+});
+
+test("browser preparation and native command failures are combined into one result", async t => {
+  const f = fixture(t, { attach: async () => ({ ok: true, status: "partial", dispatchedCount: 1,
+    failures: [{ path: "/fixture/native.png", error: "native command failed" }] }) });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/good.png", "/fixture/native.png"],
+    failures: [{ path: "large.pdf", error: "File exceeds the 120 MiB limit" }] });
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.notifications[0].type, "warning");
+  assert.match(f.notifications[0].message, /sent 1 attachment request\(s\); 2 item\(s\) failed/);
+  assert.match(f.notifications[0].message, /large\.pdf/);
+  assert.match(f.notifications[0].message, /native\.png: native command failed/);
+});
+
+test("a bridge exception does not hide the earlier browser preparation failure", async t => {
+  const f = fixture(t, { attach: async () => { throw new Error("cannot write staged file"); } });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", entries: [{ relPath: "image.png", base64: "UE5H" }],
+    failures: [{ path: "large.pdf", error: "File exceeds the 120 MiB limit" }] });
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.notifications[0].type, "error");
+  assert.match(f.notifications[0].message, /large\.pdf/);
+  assert.match(f.notifications[0].message, /cannot write staged file/);
+});
+
+test("preparation errors keep clipboard fallback distinct from dispatch", async t => {
+  const f = fixture(t, { attach: async () => ({ ok: true, status: "copied", count: 1, copiedCount: 1 }) });
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"],
+    failures: [{ path: "large.pdf", error: "File exceeds the 120 MiB limit" }] });
+  assert.equal(f.notifications.length, 1);
+  assert.equal(f.notifications[0].type, "warning");
+  assert.match(f.notifications[0].message, /only file paths were copied; no attachments were added/);
+  assert.match(f.notifications[0].message, /large\.pdf/);
+  assert.doesNotMatch(f.notifications[0].message, /sent .*attachment request/);
+});
+
+test("a queued expansion cannot cover the composer after cancellation", async t => {
+  const f = fixture(t);
+  f.rail.setExternalDragActive(true);
+  f.rail.setExternalDragActive(false);
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone", dragRevision: 1 });
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone", dragRevision: 2 });
+  assertDropzone(f);
+});
+
+test("finishing an earlier file read leaves the next drag active", async t => {
+  const f = fixture(t);
+  f.rail.setExternalDragActive(true);
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dragRevision: 1 });
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  f.rail.setExternalDragActive(true);
+  await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/previous.pdf"], dragRevision: 1 });
+  assertDropzone(f);
+  assert.equal(f.attachments.length, 1);
+});

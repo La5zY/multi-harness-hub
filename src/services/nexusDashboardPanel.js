@@ -4,6 +4,7 @@
 "use strict";
 
 const vscode = require("vscode");
+const { deliverSideChatDrop } = require("./sideChatAttachments");
 const { buildNexusDashboardHtml } = require("../ui/nexusDashboardTemplate");
 const { NewsBriefingService, fetchArticleExcerpt } = require("../core/newsFeed");
 const { enrichHubDataWithGit } = require("../core/gitWorkspace");
@@ -489,12 +490,7 @@ class NexusDashboardController {
           msg.targetHarness ||
           (this._getActiveHarness && this._getActiveHarness()) ||
           "codex";
-        await this._bridge.attachFilesToSideChat({
-          filePaths: Array.isArray(msg.filePaths) ? msg.filePaths : [],
-          uploadedEntries: Array.isArray(msg.entries) ? msg.entries : [],
-          targetHarness,
-          registry: this._registry,
-        });
+        await deliverSideChatDrop(vscode, this._bridge, this._registry, targetHarness, msg);
         break;
       }
 

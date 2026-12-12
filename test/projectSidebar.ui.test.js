@@ -212,6 +212,36 @@ async function checkProjectDrop(page, send) {
   }
 }
 
+// Use Chromium's native drag data so the webview must capture bytes before the event expires.
+async function checkAttachmentDrop(page) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-chip-drop-"));
+  const session = await page.context().newCDPSession(page);
+  try {
+    const names = ["report.pdf", "deck.pptx", "notes.docx", "budget.xlsx", "photo.png"];
+    const files = names.map((name, index) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, Buffer.from([index, 255, 0, 17]));
+      return file;
+    });
+    const chip = page.locator('button[data-filter="codex"]');
+    const bounds = await chip.boundingBox();
+    const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    for (const type of ["dragEnter", "dragOver", "drop"]) {
+      await session.send("Input.dispatchDragEvent", { type, ...point, data: { items: [], files, dragOperationsMask: 1 } });
+    }
+    await page.waitForFunction(() => window.sent.some(m => m.type === "attachToSideChat"));
+    const messages = await page.evaluate(() => window.sent.filter(m => m.type === "attachToSideChat"));
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].targetHarness, "codex");
+    assert.deepEqual(messages[0].failures, []);
+    assert.deepEqual(messages[0].entries.map(e => [e.relPath, e.base64]),
+      names.map((name, i) => [name, Buffer.from([i, 255, 0, 17]).toString("base64")]));
+  } finally {
+    await session.detach();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // 在无头浏览器中验证添加项目、模型筛选、活动灯和项目拖放。
 async function run() {
   const { chromium } = require("playwright-core");
@@ -231,7 +261,7 @@ async function run() {
     await page.route(origin + "/**", (route) => {
       const file = new URL(route.request().url()).pathname;
       if (file === "/") return route.fulfill({ contentType: "text/html", body: html });
-      if (file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
+      if (file === "/media/attachmentDrop.js" || file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
         return route.fulfill({ path: path.join(root, file) });
       }
       return route.abort();
@@ -258,6 +288,7 @@ async function run() {
       // 按字段逐项核对消息内容。
       Object.entries(expected).every(([key, value]) => actual[key] === value)), message);
     await waitForMessage({ type: "ready" });
+    await checkAttachmentDrop(page);
 
     await send({ type: "state", projects: [], sessions: [], tokenSummary: { todayLabel: "12K", weekLabel: "76K", totalLabel: "195K" } });
     const toolsButton = page.getByRole("button", { name: "Tools", exact: true });

@@ -5549,7 +5549,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         turnRailJs.includes("applyDockWaveFrame") &&
         turnRailJs.includes("WAVE_RADIUS_PX") &&
         turnRailJs.includes("resolveTappedRecord") &&
-        turnRailJs.includes("relPath: fname") &&
         !turnRailJs.includes("dotRecords"),
       "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, first-click pointerup jump delivery, and zero undefined dotRecords references"
     );

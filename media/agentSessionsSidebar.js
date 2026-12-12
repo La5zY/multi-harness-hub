@@ -1529,7 +1529,8 @@
       const btn = document.createElement("button");
       btn.className = "chip" + (state.filterHarness === id ? " active" : "");
       btn.dataset.filter = id;
-      btn.title = title;
+      btn.title = id === "all" ? title : title + " · Drop files to attach";
+      if (id !== "all") bindAttachmentDrop(btn, id);
       btn.innerHTML = id === "all" ? ICONS.allGrid : (Object.hasOwn(ICONS, id) ? ICONS[id] : "");
       const count = document.createElement("span");
       count.id = "cnt-" + id;
@@ -2320,44 +2321,36 @@
 
   // 绑定底部「向上拖出子文件夹」与「从会话列表移出」双快捷放置槽
   // Wire bottom Quick Drop-Out zones ("Attach to Side Chat", "Move Out to Parent", "Promote", & "Remove from Session")
-  dockSideChatZone.addEventListener("dragover", (ev) => {
-    const canDropInternal = Boolean(activeInternalDrag && activeInternalDrag.path);
-    const canDropExternal = !activeInternalDrag && hasExternalFileDragTypes(ev.dataTransfer);
-    if (!canDropInternal && !canDropExternal) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
-    dockSideChatZone.classList.add("drop-target-active");
-  });
-  dockSideChatZone.addEventListener("dragleave", () => {
-    dockSideChatZone.classList.remove("drop-target-active");
-  });
-  dockSideChatZone.addEventListener("drop", async (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const dt = ev.dataTransfer;
-    const { paths, internal } = extractDroppedPaths(dt);
-    const fallbackPath = activeInternalDrag?.path || internal?.path || "";
-    clearDragVisuals();
-    activeInternalDrag = null;
-    if (paths.length > 0 || fallbackPath) {
-      vscode.postMessage({
-        type: "attachToSideChat",
-        filePaths: paths.length > 0 ? paths : [fallbackPath],
-      });
-      return;
+  function bindAttachmentDrop(target, harness) {
+    const { hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubAttachmentDrop;
+    function accept(event) {
+      if (!hasFileDragTypes(event.dataTransfer)) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+      return true;
     }
-    if (dt) {
-      const uploaded = await readWebkitEntriesFromDrop(dt);
-      if (uploaded.length > 0) {
-        vscode.postMessage({
-          type: "attachToSideChat",
-          entries: uploaded,
-        });
+    target.addEventListener("dragenter", accept);
+    target.addEventListener("dragover", event => {
+      if (accept(event)) target.classList.add("drop-target-active");
+    });
+    target.addEventListener("dragleave", () => target.classList.remove("drop-target-active"));
+    target.addEventListener("drop", async event => {
+      if (!accept(event)) return;
+      if (activeDragSession) activeDragSession.internalDropHandled = true;
+      const captured = captureDrop(event.dataTransfer);
+      if (!captured.filePaths.length && !captured.unread.length && activeInternalDrag?.path) {
+        captured.filePaths.push(activeInternalDrag.path);
       }
-    }
-  });
+      const targetHarness = harness || state.activeHarness;
+      clearDragVisuals();
+      activeInternalDrag = null;
+      const payload = await readDroppedPayload(captured);
+      vscode.postMessage({ type: "attachToSideChat", targetHarness, ...payload });
+    });
+  }
+
+  bindAttachmentDrop(dockSideChatZone);
 
   dockParentZone.addEventListener("dragover", (ev) => {
     if (!activeInternalDrag || !canMoveOutToParent(activeInternalDrag.path, activeInternalDrag.projectPath)) {
