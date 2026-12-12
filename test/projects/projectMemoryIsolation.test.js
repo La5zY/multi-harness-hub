@@ -152,6 +152,7 @@ test("Explorer, session handoff and the memory command agree on the active proje
   const warnings = [];
   const vscode = {
     QuickPickItemKind: { Separator: 1 },
+    ProgressLocation: { Notification: 1 },
     workspace: {
       isTrusted: true, workspaceFolders: folders, getWorkspaceFolder: () => folders.at(-1),
       getConfiguration: () => ({ get: (_, fallback) => fallback }),
@@ -159,6 +160,7 @@ test("Explorer, session handoff and the memory command agree on the active proje
     window: {
       activeTextEditor: { document: folder(source) },
       showWarningMessage: text => warnings.push(text),
+      withProgress: (_, run) => run(),
       showQuickPick: items => items.find(item => item.intent === "openMemory"),
       setStatusBarMessage() {},
     },
@@ -248,6 +250,48 @@ test("Explorer, session handoff and the memory command agree on the active proje
     assert.equal(fs.existsSync(parentMemory), false);
     active.document = folder(source);
     warnings.length = 0;
+  });
+
+  await t.test("collaboration inherits a file's actual project and respects a newer manual move", async () => {
+    const request = { targetKind: "file", filePath: source, targetHarness: "claude", intent: "continue", userNote: "" };
+    const send = async (options, sessionId, beforeReceipt) => {
+      let sent;
+      const sender = { ...registry, getLabel: () => "Claude", invalidateAll() {},
+        async sendPrompt(_h, _v, _b, params) {
+          sent = params;
+          beforeReceipt?.();
+          params.onSessionCreated(sessionId);
+          return { ok: true, sessionId, reused: false };
+        },
+      };
+      assert.ok((await bridge.runCollaborativeAction(sender, options)).ok);
+      return { sent, owner: memory.readProjectTopology(home).sessionOverrides["claude:" + sessionId] };
+    };
+    const fromFile = await send(request, "from-file");
+    assert.equal(fromFile.sent.projectPath, child);
+    assert.equal(fromFile.owner?.projectPath, child);
+    const selectedFile = { ...request, projectPath: child, projectId: "Inner" };
+    const fromMenu = await send(selectedFile, "from-menu");
+    assert.equal(fromMenu.owner?.projectPath, child);
+    const stale = await bridge.runCollaborativeAction(registry, {
+      ...selectedFile, projectPath: parent, projectId: "Outer",
+    });
+    assert.equal(stale.ok, false);
+    assert.equal((await bridge.runCollaborativeAction(registry, { ...selectedFile, filePath: source + "-gone" })).ok, false);
+    assert.equal(fs.existsSync(parentMemory), false);
+    warnings.length = 0;
+    const fromPlus = await send({ ...selectedFile, targetKind: "project", filePath: "" }, "from-header");
+    assert.equal(fromPlus.owner?.projectPath, child);
+    const late = await send(request, "manual", () => {
+      memory.assignSessionToProject({ harness: "claude", sessionId: "manual", projectPath: parent, baseHome: home });
+    });
+    assert.equal(late.owner?.projectPath, parent);
+    const loose = path.join(home, "loose", "draft.js");
+    fs.mkdirSync(path.dirname(loose));
+    fs.writeFileSync(loose, "draft");
+    const outside = await send({ ...request, filePath: loose }, "loose");
+    assert.equal(outside.owner, undefined);
+    assert.equal(fs.existsSync(projectBucketForRoot(path.dirname(loose), "", home).memoryFile), false);
   });
 
   await t.test("same-folder projects use IDs and stale or ambiguous clicks leave memory untouched", async () => {

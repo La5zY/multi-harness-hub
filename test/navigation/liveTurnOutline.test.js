@@ -109,6 +109,19 @@ test("an identical prompt at a reused ordinal survives a legacy rollback with no
   }
 });
 
+test("Codex counts attachment-only turns once across live events, mirrored records and WAL", t => {
+  const { f, sql } = codexFixture(t);
+  const attachments = [{ filename: "report.pdf" }];
+  f.append({ type: "event_msg", payload: { type: "user_message", attachments: [{ channel: "analysis" }] } });
+  f.append({ type: "event_msg", payload: { type: "user_message", attachments } });
+  assert.deepEqual(f.read().map(t => t.prompt), ["[Attachment]"]);
+  f.append({ type: "response_item", payload: { type: "message", role: "user", id: "m1",
+    content: [{ type: "input_file", filename: "report.pdf" }] } });
+  assert.deepEqual(f.read().map(t => t.messageId), ["m1"]);
+  sql.run("a", "m1", "userMessage", JSON.stringify({ attachments }), 1, 1);
+  assert.deepEqual(f.read().map(t => [t.turnId, t.prompt]), [["a", "[Attachment]"]]);
+});
+
 test("Claude and Antigravity rails follow public replies, attachments, source replacement and file-only changes", t => {
   const a = fixture(t,"antigravity");
   a.append({type:"USER_INPUT",source:"SYSTEM",content:"automated summary"});

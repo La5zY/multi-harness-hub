@@ -869,12 +869,18 @@ class WorkspaceBridge {
       return { ok: false, error };
     }
 
-    // 会话按最新登记接力。没有项目 ID 的磁盘资源按真实位置归属，避免外层 Git 根覆盖内层项目。
-    const inferFile = effectiveKind === "file" && !projectId;
+    // 先按磁盘位置定位文件，再用项目 ID 复核点击。过期侧栏和目录别名不能覆盖内层项目。
+    const fileTarget = effectiveKind === "file";
     let seedPath = normalizePath(preloadedSession?.projectPath || projectPath);
     if (isStandaloneSessionTarget) seedPath = "";
-    else if (inferFile) seedPath = resolveResourceProject(cleanFile, registry._baseHome)?.folder || "";
-    else if (effectiveKind === "project" && !projectId) {
+    else if (fileTarget) {
+      if (!isExistingFile(cleanFile)) {
+        const error = "The file is unavailable. Select it again before collaborating.";
+        vscode.window.showWarningMessage(error);
+        return { ok: false, error };
+      }
+      seedPath = resolveResourceProject(cleanFile, registry._baseHome)?.folder || "";
+    } else if (effectiveKind === "project" && !projectId) {
       const folder = seedPath || cleanFile || resolveActiveProjectWorkspaceFolder(vscode);
       seedPath = resolveResourceProject(folder, registry._baseHome)?.folder || "";
       if (!seedPath) {
@@ -883,9 +889,7 @@ class WorkspaceBridge {
         return { ok: false, error };
       }
     }
-    const standalone = isStandaloneSessionTarget || (inferFile && !seedPath);
-
-    const collected = standalone
+    const collected = isStandaloneSessionTarget || (fileTarget && !seedPath && !projectId)
       ? {
           gitData: enrichHubDataWithGit(rawSnap, { force: false }),
           canonicalRoot: "",
@@ -900,6 +904,8 @@ class WorkspaceBridge {
     }
 
     const { gitData, canonicalRoot, resolvedName, projectSessions } = collected;
+    // 独立文件仍可使用所在目录作为工作环境，只有明确匹配的项目才能继承会话、写入共享记忆。
+    const standalone = isStandaloneSessionTarget || !collected.projectId;
 
     const sourceSession =
       effectiveKind === "session" && sessionId
@@ -1119,11 +1125,8 @@ class WorkspaceBridge {
           // 当用户在某个真实 Project（或项目内会话/文件）上显式发起跨模型接力（Handoff / Continue / 新建项目会话）时，
           // 自动把新建出的会话登记到该项目名下，让跨模型接力真正落在同一个 Project 里共享记忆，而普通聊天不受影响。
           const shouldBindToProject = Boolean(
-            !routeToPersistentDeepRead &&
-              !isStandaloneSessionTarget &&
-              effectiveProjRoot &&
-              !isTooBroadDir(effectiveProjRoot) &&
-              (effectiveKind === "project" || sourceSession?.belongsToRealProject)
+            !routeToPersistentDeepRead && !standalone && effectiveProjRoot &&
+              !isTooBroadDir(effectiveProjRoot, registry._baseHome)
           );
           // 将从项目入口新发起的对话 ID 自动登记绑定到该 Project 名下，防止落入独立聊天
           const bindProjectIfNeeded = (sid) => {

@@ -6,6 +6,20 @@
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
 
+## 2.2.3 工作区、项目与跨项目合并
+
+下表列出当前版本的验收用例与边界。旧版本记录保留当时的测试范围。
+
+| 操作 | 应观察到的结果 | 验证范围 |
+| --- | --- | --- |
+| 打开多根工作区、增加目录或预览文件 | 项目登记保持原样。选择 `Show or Add as Project…` 可单独登记子目录，随后选择目录内的文件定位到该项目 | `test/ui/installedExtension.ui.test.js` 在隔离 VS Code 中核对登记文件和项目 ID |
+| 在未登记的目录开始普通对话 | 首条会话出现在 Conversations。登记父目录不会吸收该对话。登记实际子目录后，重启仍能找到对应项目 | `test/projects/workspaceProjects.test.js` 使用临时 Claude 记录。契另检查 MCP 列表与项目筛选 |
+| 合并同项目会话或共同编辑文件 | 只展示一棵以磁盘目录命名的树。仅阅读同一文件时仍能从各自的 Files 查看。右键可单独查看合并组的文件 | `test/ui/projectSidebar.ui.test.js` 用合成会话检查按钮、目录、筛选和刷新 |
+| 将会话拖到另一项目的目标会话上 | 预览原路径和新路径，确认后只移动选中文件。同名文件分别保留。取消任一步保持原件、路径映射和分组不变 | `test/history/mergedMemory.test.js` 用模拟选择器和真实临时文件检查结果 |
+| 在确认期间保存文件、替换目标或让分组写入失败 | 放弃过期移动或回滚本批写入，保留他人的编辑。共享、忙碌和越过子项目边界的文件不进入清单 | 同一套件注入并发操作和写入失败。跨卷分支模拟 `EXDEV`，未覆盖物理磁盘断连或停电 |
+| 通过 MCP 在指定项目创建文档、画布或幻灯片 | 明确指定有效的已登记目录时默认按标题导出，保留同名原件。指定 `outputPath` 时按指定路径导出。仅有默认工作目录时不自动写入该目录 | `test/projects/studioOwnership.test.js` 逐项核对 Markdown、HTML、路径和原件内容 |
+| 读取公开历史、轮次和活动 | Codex 纯附件提问在实时事件、镜像和 WAL 中合计一次。Antigravity 系统记录及内部工具路径不进入轮次和监控 | `test/history/nativePublicHistory.test.js`、`test/navigation/liveTurnOutline.test.js` 使用合成记录，另查 Claude 与 Codex 嵌套内部内容 |
+
 ## 2.2.2 项目目录、会话文件与继承
 
 - 隔离 VS Code 安装包测试覆盖带自定义名称的父子工作区根、运行时增加目录、预览独立文件和命令定位。升级场景保留旧配置文件。
@@ -41,8 +55,8 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 总 | `node test/hub.test.js`。主用例区分纯断言、文件/SQLite/Git 集成、真实 stdio、HTTP/SSE，以及源码字符串契约；不要把总用例数视为端到端场景数。 |
 | 契 | `node --test test/platform/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
 | 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js`。检查点击、并发活动、项目与原生焦点、重载、读标记。 |
-| 项 | `test/projects/globalProjects.test.js`、`test/projects/projectNesting.test.js`、`test/projects/projectFolderSync.test.js`、`test/projects/projectDeletionAndRecovery.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
-| 并 | `test/history/sessionGroups.test.js`、`test/history/sessionGroupController.test.js`、`test/history/mergedSessionHistory.test.js`、`test/history/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
+| 项 | `test/projects/workspaceProjects.test.js`、`test/projects/globalProjects.test.js`、`test/projects/projectNesting.test.js`、`test/projects/projectFolderSync.test.js`、`test/projects/projectDeletionAndRecovery.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
+| 并 | `test/history/mergedMemory.test.js`、`test/history/sessionGroups.test.js`、`test/history/sessionGroupController.test.js`、`test/history/mergedSessionHistory.test.js`、`test/history/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
 | 轮 | `test/navigation/turnRailHost.test.js`、`test/navigation/codexRailJump.test.js`、`test/navigation/codexAccessibilityNavigation.test.js`、`node test/ui/turnRailInteraction.ui.test.js`。覆盖路由、原生接口适配、真实浏览器点击与拖动。 |
 | 接 | `test/handoff/handoffRouting.test.js`、`test/handoff/handoffFlow.test.js`、`test/handoff/codexHandoff.test.js`、`test/handoff/sideChatTransport.test.js`。包含真实窗口间本地传输及模拟原生提交。 |
 | 屏 | `node test/ui/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/ui/workbenchAppearance.ui.test.js --capture-explorer`、`test/ui/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
@@ -65,10 +79,10 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `switchAntigravity` | 直接切到 Antigravity | 总，模拟提供方路由通过 |
 | `switchCodex` | 直接切到 Codex | 导，当前窗口 URI 路由与拒绝回执通过 |
 | `switchClaude` | 直接切到 Claude Code | 总，模拟提供方路由通过 |
-| `mergeSessionHistories` | 指定保留入口和原生来源，合并 Hub 视图 | 并，分组持久化实测，选择器模拟通过 |
+| `mergeSessionHistories` | 指定保留入口和原生来源，跨项目时可预览并确认移动文件 | 并，模拟选择器，检查磁盘、映射与分组 |
 | `viewMergedMemory` | 查看合并记忆，按项目、会话、分类和关键词筛选，追溯引用、处理冲突、编辑和复制 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js` 覆盖三端公开记录、分组修改与 Chromium 交互 |
 | `viewMergedHistory` | 显式打开只读历史，支持分页、刷新和嵌入图预览 | 并、屏，分页、图片授权和阅读器路由通过 |
-| `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件 | 并，实测持久化 |
+| `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件当前位置 | 并，实测持久化 |
 | `refreshSessions` | 重新采集原生项目与会话；保留手动选择 | 总、导，模拟通过 |
 | `reviewGitDiff` | 收集当前仓库差异，交给当前模型做代码审查 | 总，Git 差异实测；提供方提交用模拟回执 |
 | `sendSelectionToAi` | 以所选代码及文件上下文向当前模型提问 | 总，选择反馈路由模拟通过；生成回复未实测 |
@@ -79,7 +93,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `cleanOrphanedRecords` | 预览并复核孤儿项目/会话；保留仍有归属的工作树 | 项，实测文件、删除失败及恢复 |
 | `askSideQuestion` | 临时旁路问答；显式宿主失败不自动切换模型 | 契验证递归拒绝，总验证路由；命令面板入口使用模拟宿主，另以实际 Codex 独立旁路请求确认收到非空答复 |
 | `attachFilesToSideChat` | 导入一个/多个文件或目录并按宿主能力传递 | 总，原生命令、混合附件计数、降级都用模拟宿主验证 |
-| `useAsProject` | 从资源管理器、文件标签页或命令面板定位已有项目，或确认登记独立文件的目录 | 目录边界、取消、嵌套、重启和真实宿主命令检查 |
+| `useAsProject` | 选择目录可独立建项。文件优先定位最深层已登记项目，无匹配时确认登记仓库或所在目录 | 项检查边界、取消、嵌套和重启。安装包用例检查宿主命令 |
 | `enableLiquidGlass` | 部署透明主题、CSS 与原生面板装饰，涉及系统权限 | 总、屏，配置与最终绘制分开验证；本轮未改系统权限 |
 | `reloadWorkbench` | 调用 VS Code 的重载窗口命令 | 契，入口通过；未中断正在工作的 IDE |
 
@@ -96,7 +110,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 左树项目导航 | `selectProjectRow`；`openProjectFolder`；`dropOpenProject`；`openTerminalAt` | 项、屏检查全局项目及文件夹；模拟打开窗口与终端 |
 | 目录展开与查找 | `listFiles`；`collapseDir`；`revealInFinder` | 总实测目录排序、Git 状态；契验证 Finder 请求，未逐平台操作文件管理器 |
 | 目录内容修改 | `renameProjectFolder`；`renameFsEntry`；`createFsEntry`；`deleteFsEntry` | 项、总检查真实磁盘和映射，删除失败保持原件 |
-| 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 选择文件或拖到会话行仅建立关联。明确拖到目录才执行移动或复制。验证目录新增、上传与解除关联、文件冲突 |
+| 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 选择文件或将文件拖到会话行仅建立关联。文件拖到目录时按操作移动或复制。会话间拖拽另见合并用例 |
 | 项目归属 | `addLocalFolderProject`；`promoteToProject`；`moveProjectIntoFolder`；`moveSessionToProject` | 项、屏，实测嵌套、移动后重开、重建登记、独立会话和原生归属 |
 | 会话管理 | `renameSession`；`togglePinSession`；`archiveSession`；`deleteSession`；`markAllRead` | 导、项、总，临时原生记录/已读状态。失败后重试不移除恢复中的写入 |
 | 项目管理 | `renameProject`、`deleteProject`、`forgetOfflineProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
@@ -140,10 +154,10 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 
 | 工具 | 可观察结果 |
 | --- | --- |
-| `hub_list_projects` | 实测隔离账户列表包含合成 Claude 项目；项另验三端归属 |
+| `hub_list_projects` | 契检查首条 Claude 对话未建项目，手动登记后项目 ID 与目录匹配 |
 | `hub_ask_peer_agent` | 实测临时评审中的递归被拒；模型实际响应依赖用户的 CLI 和登录 |
 | `hub_handoff_to_codex` | 实测临时评审内禁止持久交接；接另验当前窗口、指定历史、派发去重与不确定回执 |
-| `hub_list_sessions` | 实测自定义账户按项目、Claude 筛选后仅返回合成会话；总、项另验三端原生记录与筛选 |
+| `hub_list_sessions` | 契检查未登记的普通会话只在无项目筛选时可见，登记后按项目和 Claude 筛选可找到原会话 |
 | `hub_read_peer_session` | 实测读取合成 Claude 会话 ID；不存在的会话返回错误。并、导、总验证公共历史/活动组件 |
 | `hub_resolve_mention` | 实测新建文档的 mention URI 能还原原制品 ID |
 | `hub_read_project_memory` | 实测读回本项目的共享 Markdown、术语及置顶段 |

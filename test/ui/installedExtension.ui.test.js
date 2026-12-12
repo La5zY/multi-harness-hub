@@ -58,31 +58,38 @@ async function probe() {
     await new Promise(resolve => setTimeout(resolve, 500));
     assert.equal(vscode.workspace.getConfiguration("window").get("autoDetectColorScheme"), false,
       "a fresh install must respect an explicit appearance setting before Liquid Glass is enabled");
-    // 宿主自动登记当前根。有归属的文件命令只定位，孤立文件预览不得留下项目。
+    // 工作区的根和打开的编辑器只决定当前环境。升级时保留旧版已登记的项目。
     const roots = vscode.workspace.workspaceFolders.map(f => f.uri.fsPath);
     const folder = roots.at(-1);
     const topology = path.join(dir, "home", ".multi-harness-hub", "project-topology.json");
-    const before = fs.readFileSync(topology, "utf8");
-    const registered = raw => Object.values(JSON.parse(raw).customProjects).map(p => p.path).sort();
-    assert.deepEqual(registered(before), [...roots].sort());
+    const read = () => fs.existsSync(topology) ? fs.readFileSync(topology, "utf8") : "";
+    const registered = raw => raw ? Object.values(JSON.parse(raw).customProjects).map(p => p.path).sort() : [];
+    const before = process.env.HUB_TEST_UPGRADE === "yes"
+      ? fs.readFileSync(path.join(dir, "before-upgrade"), "utf8") : "";
+    assert.deepEqual(registered(read()), registered(before));
     const file = path.join(folder, "file in project.md");
     const loose = path.join(dir, "loose.md");
     fs.writeFileSync(file, "project");
     fs.writeFileSync(loose, "standalone");
     await vscode.window.showTextDocument(vscode.Uri.file(loose), { preview: true });
-    const selected = await vscode.commands.executeCommand("harnessHub.useAsProject", vscode.Uri.file(file));
-    assert.ok(selected.ok);
-    assert.equal(selected.projectPath, folder);
-    assert.equal(fs.readFileSync(topology, "utf8"), before, "file actions changed the workspace hierarchy");
     if (vscode.workspace.workspaceFile) {
       const extra = path.join(dir, "extra root");
       fs.mkdirSync(extra);
       assert.ok(vscode.workspace.updateWorkspaceFolders(roots.length, 0, { uri: vscode.Uri.file(extra) }));
-      for (let i = 0; i < 50 && !registered(fs.readFileSync(topology, "utf8")).includes(extra); i++) {
+      for (let i = 0; i < 50 && !vscode.workspace.workspaceFolders.some(f => f.uri.fsPath === extra); i++) {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      assert.deepEqual(registered(fs.readFileSync(topology, "utf8")), [...roots, extra].sort());
+      assert.ok(vscode.workspace.workspaceFolders.some(f => f.uri.fsPath === extra));
     }
+    assert.equal(read(), before, "previewing a file or changing workspace folders registered a project");
+    const add = resource => vscode.commands.executeCommand("harnessHub.useAsProject", vscode.Uri.file(resource));
+    const selected = await add(folder);
+    assert.ok(selected.ok);
+    assert.equal(selected.projectPath, folder);
+    const explicit = read();
+    assert.deepEqual(registered(explicit), [...new Set([...registered(before), folder])].sort());
+    assert.equal((await add(file)).projectId, selected.projectId);
+    assert.equal(read(), explicit, "file lookup rewrote the project hierarchy");
   }
   fs.writeFileSync(path.join(dir, "verified"), version);
 }
@@ -123,6 +130,8 @@ async function run() {
     for (const [index, vsix] of packages.entries()) {
       const settings = path.join(profile, "User", "settings.json");
       if (index > 0) {
+        const topology = path.join(home, ".multi-harness-hub", "project-topology.json");
+        fs.writeFileSync(path.join(dir, "before-upgrade"), fs.existsSync(topology) ? fs.readFileSync(topology) : "");
         const previous = JSON.parse(fs.readFileSync(settings, "utf8"));
         fs.writeFileSync(settings, JSON.stringify({ ...previous, "window.autoDetectColorScheme":false }));
       }

@@ -1667,6 +1667,8 @@ test("Universal Project Rename: ws:* Codex buckets, Claude projects & multi-vend
     };
 
     const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+    assert.deepEqual(reg.loadAll({}).standaloneSessions.map(s => s.id).sort(), ["agy-s1", "cdx-thread-99"]);
+    assert.ok((await reg.promoteIndependentProject(null, { projectPath: docsDir })).ok);
     const before = reg.loadAll({});
     assert.equal(before.projects.length, 2);
     assert.ok(before.projects.every((p) => p.canRename === true), "Every real project must be renameable");
@@ -2180,6 +2182,9 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
 
     // Unified Registry `deleteProject` with `sessionAction: "delete"` removes remaining sessions & prevents `ws:*` resurrection!
     const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+    assert.ok(reg.loadAll().standaloneSessions.some(s => s.id === "cld-s2"),
+      "A new Claude conversation does not register its working directory");
+    assert.ok((await reg.promoteIndependentProject(null, { projectPath: wsFolder })).ok);
     const loaded = reg.loadAll({});
     const targetProj = loaded.projects.find((p) => p.path === normalizePath(wsFolder));
     assert.ok(targetProj, "Expected Frontier-Workspace project before deletion");

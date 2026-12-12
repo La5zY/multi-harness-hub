@@ -66,13 +66,14 @@ function projectGroupFiles(target, sources, owners, identities) {
   function parentFor(file, source, project, links) {
     const dir = file.isDir ? file.path : path.dirname(file.path);
     const inside = project?.path && hasProjectPrefix(dir, project.path);
-    const shared = inside && owner === project && root.isProjectRoot;
+    // 迁移成功后来源仍属于旧对话，但文件已经位于目标的真实目录中。
+    const shared = owner && root.isProjectRoot && hasProjectPrefix(dir, owner.path) && (!inside || owner === project);
     let parent = root;
     if (!shared) {
       const key = project?.id || keyOf(source);
       if (!branches.has(key)) {
         const branch = {
-          name: "Inherited · " + (project?.name || source.title || keyOf(source)), path: "",
+          name: path.basename(project?.path || source.filesRootPath || dir) || source.title, path: "",
           isDir: true, relKey: "inherited:" + key, isExternalGroup: true, inherited: true, dirs: [], files: [],
         };
         branches.set(key, branch);
@@ -83,7 +84,7 @@ function projectGroupFiles(target, sources, owners, identities) {
     // 外部目录以用户挂载的最外层文件夹为界，独立会话沿用自己的工作目录。
     const link = !inside && links.find(folder => hasProjectPrefix(dir, folder.path));
     const workspace = source.fileTree?.path || source.filesRootPath;
-    const baseDir = inside ? project.path : link ? path.dirname(link.path) :
+    const baseDir = shared ? owner.path : inside ? project.path : link ? path.dirname(link.path) :
       workspace && hasProjectPrefix(dir, workspace) ? workspace : path.dirname(dir);
     const relative = dir.slice(baseDir.length).split(path.sep).filter(Boolean);
     let current = baseDir;

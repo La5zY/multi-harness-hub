@@ -386,7 +386,7 @@ test("renaming a session refreshes the Hub without reloading open webviews", asy
 });
 
 test("standalone mounting resumes only in the initiating window after its destination is mounted", async () => {
-  const { createPostMountActions } = require("../../src/core/postMountAction");
+  const { createPostMountActions } = require("../../src/core/windowSessionStores");
   const records = new Map();
   const store = { get: k => records.get(k), update: async (k, v) => records.set(k, v) };
   const folder = [{ uri: { fsPath: "/scratch" } }];

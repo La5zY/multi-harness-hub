@@ -6,7 +6,7 @@ const path = require("node:path");
 const { HOME, normalizePath, isStandaloneScratchDir, isTooBroadDir } = require("../core/workspacePaths");
 const { findGitRoot, verifiedWorktreeMain } = require("../core/gitWorkspace");
 const { hasProjectPrefix, matchesProjectDirectory, readDirectoryIdentity, readProjectTopology } = require("../core/projectFolderStore");
-const { registerCustomProject, rememberWorkspaceProjects } = require("../core/projectMemory");
+const { registerCustomProject } = require("../core/projectMemory");
 
 function localWorkspace(vscode) {
   return vscode.workspace.isTrusted && !vscode.env?.remoteName;
@@ -36,18 +36,6 @@ function localDirectory(folder, home) {
     const linked = physicalPath(main, home);
     return eligibleDirectory(linked, home) ? linked : "";
   } catch { return ""; }
-}
-
-// 只响应宿主工作区根变化与信任授权。打开编辑器、切换标签和关闭文件夹都不重写项目关系。
-function syncWorkspaceProjects(vscode, home = HOME) {
-  if (!localWorkspace(vscode)) return false;
-  const folders = new Set();
-  for (const { uri } of vscode.workspace.workspaceFolders || []) {
-    if (uri.scheme !== "file") continue;
-    const folder = localDirectory(uri.fsPath, home);
-    if (folder) folders.add(folder);
-  }
-  return rememberWorkspaceProjects([...folders], home);
 }
 
 // 文件先匹配最深的项目。用户点选目录时则允许在已登记的父目录内单独建项。
@@ -111,4 +99,4 @@ async function useResourceProject(vscode, uri, home = HOME) {
   return registerCustomProject({ projectPath: folder, baseHome: home });
 }
 
-module.exports = { syncWorkspaceProjects, resolveResourceProject, useResourceProject };
+module.exports = { resolveResourceProject, useResourceProject };

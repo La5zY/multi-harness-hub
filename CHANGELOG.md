@@ -2,6 +2,14 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.2.3] - 2026-12-13
+
+- Keep the project list unchanged when opening a workspace or previewing a file. Register folders explicitly and keep existing project names and nesting.
+- Show one disk folder for merged or jointly edited files. Independent conversations retain a compact file filter.
+- Preview cross-project moves, select files and confirm the final paths. Protect busy files, prevent overwrites and restore originals if saving the group fails.
+- Save new Hub documents, decks and canvases in an explicitly selected registered project by default.
+- Count attachment-only Codex turns once and keep internal Antigravity events out of navigation and activity.
+
 ## [2.2.2] - 2026-12-13
 
 - See the actual disk folder name beneath the project label. Select **Files** to see the current conversation’s references and **All files** to return to the folder.

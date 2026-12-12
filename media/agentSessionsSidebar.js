@@ -1617,6 +1617,50 @@
     }
   }
 
+  // 合并组和共同编辑同一文件的对话共用磁盘树。仅阅读或手动关联不会被当作共同编辑。
+  let sharedFileRows = new Set();
+  function indexSharedFiles(projects) {
+    const next = new Set();
+    for (const project of projects) {
+      if (project.isVirtual || !project.path || !project.canOpenFolder) continue;
+      const edits = new Map();
+      for (const session of project.sessions || []) {
+        const key = session.harness + ":" + session.id;
+        const merged = session.mergedSourceKeys?.length;
+        if (merged) next.add(key);
+        const recordEdit = file => {
+          if (!file.path || file.isDir) return;
+          const name = projectPathKey(file.path);
+          const other = edits.get(name);
+          if (other && key !== other) {
+            next.add(key);
+            next.add(other);
+          } else edits.set(name, key);
+        };
+        for (const file of session.files || []) if (file.kind === "edited") recordEdit(file);
+        // 合并行的原生 files 仅属于目标会话，来源记录在去重后的文件树里。
+        if (merged && session.fileTree) {
+          const pending = [session.fileTree];
+          while (pending.length) {
+            const node = pending.pop();
+            for (const file of node.files || []) {
+              if (file.inheritedFrom?.some(ref => ref.kind === "edited")) recordEdit(file);
+            }
+            pending.push(...(node.dirs || []));
+          }
+        }
+      }
+    }
+    // 兼容老版本保存的筛选状态。合并当下恢复完整目录，后续允许用户在右键菜单主动筛选。
+    let changed = next.size !== sharedFileRows.size;
+    for (const key of next) if (!sharedFileRows.has(key)) {
+      state.expandedSessionFiles.delete(key);
+      changed = true;
+    }
+    sharedFileRows = next;
+    return changed;
+  }
+
   // 仅同一项目的文件筛选互斥。独立目录和其他项目的展开状态互不影响。
   function projectFileFilter(proj) {
     return (proj.sessions || []).find(s => s.fileTree?.isProjectRoot &&
@@ -2688,12 +2732,13 @@
       };
       if (inherited) return [open, revealOnDisk(entry.path)];
       const parentDir = parentDirOfPath(entry.path);
+      const useOwner = !external && !inherited && meta.projectPath && isSameOrSubPath(entry.path, meta.projectPath);
       const baseCollab = {
         targetKind: "file",
-        projectId: meta.projectId || "",
+        projectId: useOwner ? meta.projectId || "" : "",
         filePath: entry.path,
-        projectPath: meta.projectPath || entry.gitRepoRoot || "",
-        projectName: meta.projectName || "",
+        projectPath: useOwner ? meta.projectPath : "",
+        projectName: useOwner ? meta.projectName || "" : "",
         sourceHarness: meta.sourceHarness || "",
       };
       const isPaper =
@@ -3112,9 +3157,24 @@
   function createSessionRow(s, showHarnessLabel, project = null) {
     const key = s.harness + ":" + s.id;
     const sharedRoot = project && s.fileTree?.isProjectRoot;
+    const usesProjectFiles = Boolean(project && sharedFileRows.has(key));
+    const fileCount = s.fileTree?.fileCount ?? s.files?.length ?? 0;
+    const hasFiles = fileCount > 0 || s.fileTree?.dirs?.length > 0;
+    const filesOpen = state.expandedSessionFiles.has(key);
     const showSessionFiles = () => {
       if (sharedRoot) showProjectFiles(project, s);
       else state.expandedSessionFiles.add(key);
+    };
+    const toggleFiles = () => {
+      if (sharedRoot) showProjectFiles(project, filesOpen ? null : s);
+      else if (filesOpen) state.expandedSessionFiles.delete(key);
+      else showSessionFiles();
+      renderAll();
+      if (!sharedRoot) return;
+      const tree = listContainer.querySelector(`[data-project-id="${CSS.escape(project.id)}"] > .project-body > .files-box`);
+      if (tree && tree.getBoundingClientRect().top > listContainer.getBoundingClientRect().bottom - 60) {
+        tree.scrollIntoView({ block: "start" });
+      }
     };
     const isEditing = state.editingSessionKey === key;
     const caps = state.capabilities[s.harness] || {};
@@ -3187,13 +3247,16 @@
             }),
         });
       }
+      if (usesProjectFiles && hasFiles) {
+        items.push({ icon: ICONS.folder, label: filesOpen ? "Close Conversation Files" : "Show Conversation Files", onClick: toggleFiles });
+      }
       items.push(
         { separator: true },
         {
           icon: ICONS.upload,
           label: "Link Files / Folders to Session…",
           onClick: () => {
-            showSessionFiles();
+            if (!usesProjectFiles) showSessionFiles();
             vscode.postMessage({
               type: "pickAndAddFsEntries",
               targetDir: "",
@@ -3385,27 +3448,17 @@
 
     metaEl.appendChild(projEl);
 
-    // 同根会话只控制项目树的筛选，不在会话下再画一棵树。
-    const sessionFiles = Array.isArray(s.files) ? s.files : [];
-    const fileCount = s.fileTree?.fileCount ?? sessionFiles.length;
-    const hasFiles = fileCount > 0 || s.fileTree?.dirs?.length > 0;
-    const filesOpen = state.expandedSessionFiles.has(key);
-    if (!isEditing && sharedRoot && hasFiles) {
+    // 独立会话和未汇入项目的文件只占一枚入口，点击时才展开。
+    if (!isEditing && hasFiles && !usesProjectFiles) {
       const files = document.createElement("button");
       files.type = "button";
       files.className = "session-files-toggle";
-      files.textContent = fileCount ? "Files · " + fileCount + (s.fileTree.truncated ? "+" : "") : "Files";
-      files.title = (filesOpen ? "Show all files in " : "Filter by conversation in ") +
-        (baseNameOfPath(project.path) || project.path) + "\n" + sessionFilesHint(s);
+      files.textContent = fileCount ? "Files · " + fileCount + (s.fileTree?.truncated ? "+" : "") : "Files";
+      files.title = sessionFilesHint(s);
       files.setAttribute("aria-pressed", String(filesOpen));
       files.addEventListener("click", event => {
         event.stopPropagation();
-        showProjectFiles(project, filesOpen ? null : s);
-        renderAll();
-        const tree = listContainer.querySelector(`[data-project-id="${CSS.escape(project.id)}"] > .project-body > .files-box`);
-        if (tree && tree.getBoundingClientRect().top > listContainer.getBoundingClientRect().bottom - 60) {
-          tree.scrollIntoView({ block: "start" });
-        }
+        toggleFiles();
       });
       metaEl.appendChild(files);
     }
@@ -3464,7 +3517,7 @@
         targetSessionKey: key,
         mergeTarget: s,
         defaultMode: "linkSessionOnly",
-        onDropSuccess: showSessionFiles,
+        onDropSuccess: usesProjectFiles ? () => showProjectFiles(project) : showSessionFiles,
       });
 
       row.addEventListener("click", (e) => {
@@ -3532,40 +3585,19 @@
 
     wrap.appendChild(row);
 
-    if (!sharedRoot && hasFiles) {
+    if (!sharedRoot && hasFiles && filesOpen) {
       const filesBox = document.createElement("div");
       filesBox.className = "session-files-box";
-      const sessionMeta = sessionFileMeta(s);
-      // 合并后的树包含继承来源，不能只按目标会话的文件数判断。
-      if (!s.mergedSourceKeys?.length && !s.fileTree?.inheritedCount && sessionFiles.length === 1 && !sessionFiles[0].isDir) {
-        // 只有一个文件时直接铺开显示，点一下就能打开，不套多余文件夹
-        const only = sessionFiles[0];
-        filesBox.appendChild(createFileRow(only, 0, sessionMeta));
-      } else {
-        const rootPath = s.filesRootPath || "";
-        const folderLabel = baseNameOfPath(rootPath) || s.filesLabel || "Conversation files";
-
-        filesBox.appendChild(
-          createFolderTreeRow({
-            labelText: folderLabel,
-            dirPath: rootPath,
-            editKey: rootPath ? `sroot:${key}:${rootPath}` : "",
-            summary: s.filesRootSummary || "",
-            fileCount,
-            extraClass: "files-root",
-            isOpen: filesOpen,
-            onToggle: () => {
-              if (filesOpen) state.expandedSessionFiles.delete(key);
-              else showSessionFiles();
-              renderAll();
-            },
-            meta: { ...sessionMeta, containsInherited: s.fileTree?.containsInherited || s.fileTree?.inheritedCount > 0 },
-          })
-        );
-        if (filesOpen) {
-          appendSessionFileList(filesBox, s, sessionMeta);
-        }
+      const meta = sessionFileMeta(s);
+      // 独立工作目录保留磁盘操作，单个文件和没有真实根目录的引用直接列出。
+      if (s.filesRootPath && s.fileTree && !s.fileTree.isProjectRoot && !s.mergedSourceKeys?.length) {
+        filesBox.appendChild(createFolderTreeRow({
+          labelText: baseNameOfPath(s.filesRootPath), dirPath: s.filesRootPath,
+          editKey: "sroot:" + key + ":" + s.filesRootPath, summary: s.filesRootSummary || "",
+          extraClass: "files-root", isOpen: true, onToggle: toggleFiles, meta,
+        }));
       }
+      appendSessionFileList(filesBox, s, meta);
       wrap.appendChild(filesBox);
     }
 
@@ -4458,6 +4490,7 @@
       }
       state.foldProjectPaths = Boolean(msg.foldProjectPaths);
       projectParents = indexProjectParents(state.projects);
+      const sharingChanged = indexSharedFiles(state.projects);
       syncDirectoryOwners(state.projects);
       projectActivity = new Map();
       directProjectActivity = new Map();
@@ -4524,6 +4557,7 @@
       );
       const forceNow = Boolean(
         msg.initialLoad ||
+          sharingChanged ||
           availabilityChanged ||
           state.forceNextStateRender ||
           genuinelySwitchedToNewSession ||

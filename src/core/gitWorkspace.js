@@ -209,7 +209,7 @@ function readWorktreePointer(dotGit) {
   return snapshot && { raw: snapshot.text.trim(), token: snapshot.token };
 }
 
-// Explorer 自动登记不能由一个单向 .git 文件决定。主仓也必须反向指向正在打开的工作树。
+// 手动选择 Git 工作树时，主仓也必须反向指向该目录。
 function verifiedWorktreeMain(root) {
   const dotGit = path.join(root, ".git");
   const target = readWorktreePointer(dotGit)?.raw.match(/^gitdir:\s*(.+)$/i)?.[1];

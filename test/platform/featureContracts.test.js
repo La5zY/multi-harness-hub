@@ -203,8 +203,18 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
       called.add(name);
       return result;
     }
+    // 首次使用工作目录只产生对话。MCP 的按项目查询不能把普通对话认作项目成员。
+    assert.deepEqual((await call("hub_list_projects")).projects, []);
+    const first = await call("hub_list_sessions", { harness: "claude", projectPath: "" });
+    assert.deepEqual(first.sessions.map(s => [s.id, s.projectId, s.belongsToRealProject]),
+      [["fixture-session", "", false]]);
+    assert.deepEqual((await call("hub_list_sessions", { harness: "claude" })).sessions, []);
+    const { registerCustomProject } = require("../../src/core/projectMemory");
+    const registered = registerCustomProject({ projectPath, baseHome });
+    assert.ok(registered.ok);
     const projects = await call("hub_list_projects");
     const owner = projects.projects.find(p => fs.realpathSync(p.path) === fs.realpathSync(projectPath));
+    assert.equal(owner.id, registered.projectId);
     assert.equal(owner.parentProjectId, "");
     const sessions = (await call("hub_list_sessions",{harness:"claude"})).sessions;
     assert.deepEqual(sessions.map(s => s.id), ["fixture-session"]);

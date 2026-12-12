@@ -9,9 +9,10 @@
 
 const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
-const { antigravityReplyText } = require("./antigravityPublicHistory");
-const { isClaudeServiceRecord } = require("./claudePublicHistory");
-const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
+const {
+  antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord,
+  isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, resolvePublicHistoryPath,
+} = require("./nativePublicHistory");
 const path = require("node:path");
 const { HOME, normalizePath, unwrapQuotedPath, projectNameFromPath } = require("./workspacePaths");
 const { isNoiseFilePath } = require("./sessionFiles");
@@ -251,15 +252,17 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       continue;
     }
 
+    if (!isPublicHistoryPart(obj)) continue;
     if (harness === "antigravity") {
       const ts = parseTimestampMs(obj.created_at);
       if (ts) cb.onTime?.(ts);
       if (obj.model) cb.onModel?.(String(obj.model));
       if (obj.type === "USER_INPUT") {
-        const prompt = cleanUserPrompt(obj.content);
+        const prompt = cleanUserPrompt(normalizeAntigravityPublicRecord(obj)?.body);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "PLANNER_RESPONSE") {
         for (const tc of Array.isArray(obj.tool_calls) ? obj.tool_calls : []) {
+          if (!isPublicHistoryPart(tc)) continue;
           const nm = tc?.name || "";
           const args = tc?.args || {};
           if (nm === "update_focus") {
@@ -302,7 +305,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       const ts = parseTimestampMs(obj.timestamp);
       if (ts) cb.onTime?.(ts);
       const p = obj.payload || {};
-      if (isPrivateCodexItem(p)) continue;
+      if (!isPublicHistoryPart(p)) continue;
       const evType = p.type || obj.type || "";
       if (evType === "thread_settings_applied" && p.thread_settings?.model) {
         cb.onModel?.(String(p.thread_settings.model));
@@ -315,7 +318,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
           if (cs) cb.onReply?.(cs, ts);
         }
       } else if (obj.type === "response_item" && p.type === "message" && p.role === "user") {
-        const txt = extractTextFromContentBlocks(p.content);
+        const txt = publicPromptText(p.content, p);
         const prompt = cleanUserPrompt(txt);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "response_item" && p.type === "message" && p.role === "assistant") {
@@ -348,18 +351,12 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       if (ts) cb.onTime?.(ts);
       if (obj?.message?.model) cb.onModel?.(String(obj.message.model));
       if (obj.type === "user") {
-        const rawC = obj?.message?.content;
-        const txt =
-          typeof rawC === "string"
-            ? rawC
-            : Array.isArray(rawC)
-              ? rawC.map((x) => x?.text || "").join("\n")
-              : "";
+        const txt = publicPromptText(obj.message?.content);
         const prompt = cleanUserPrompt(txt);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "assistant" && Array.isArray(obj?.message?.content)) {
         for (const b of obj.message.content) {
-          if (!b || typeof b !== "object") continue;
+          if (!b || typeof b !== "object" || !isPublicHistoryPart(b)) continue;
           if (b.type === "tool_use") {
             const nm = String(b.name || "");
             const inp = b.input || {};

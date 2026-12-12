@@ -13,7 +13,6 @@ const {
   HOME,
   normalizePath,
   isExistingFile,
-  isOpenableFolder,
   isStandaloneScratchDir,
   ensureStandaloneWorkspaceDir,
   isTooBroadDir,
@@ -490,7 +489,7 @@ class ClaudeProvider extends BaseProvider {
     const annMap = this._readAnnotationsMap();
     const nativeHiddenIds = this._readNativeHiddenSessionIds();
     const projects = [];
-    const allSessions = [];
+    const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
     const sessionById = new Map();
 
     for (const dirent of projDirs) {
@@ -514,44 +513,11 @@ class ClaudeProvider extends BaseProvider {
       }
       files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-      let resolvedCwd = "";
-      const metas = [];
+      // Claude 的存储目录名不能还原真实路径。每条会话只信任自己的 cwd，缺失时保持独立。
+      const workspaces = new Map();
       for (const f of files.slice(0, limit)) {
-        const meta = this._extractSessionMeta(f.full);
-        if (!meta) continue;
-        if (!resolvedCwd && meta.cwd) resolvedCwd = meta.cwd;
-        metas.push(meta);
-      }
-
-      if (!resolvedCwd) {
-        const guess = "/" + dirent.name.replace(/^-/, "").replace(/-/g, "/");
-        if (isOpenableFolder(guess)) resolvedCwd = guess;
-      }
-
-      let dirMtime = 0;
-      try {
-        dirMtime = Math.floor(fs.statSync(dirPath).mtimeMs || 0);
-      } catch {}
-
-      // Claude 按工作目录在 ~/.claude/projects/<slug> 下存会话：
-      // 1) 若目录下没有任何有效会话（比如只生成过空目录或记忆镜像），直接跳过，避免冒出 0 会话幽灵项目；
-      // 2) 若只是在个人主目录、桌面/文档等宽泛目录、临时目录或独立对话中立目录发起的普通对话，一律归入独立对话（CONVERSATIONS），绝不套项目壳。
-      const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
-      const isBareGlobalDir =
-        !resolvedCwd ||
-        isStandaloneScratchDir(resolvedCwd, inferredHome) ||
-        isTooBroadDir(resolvedCwd, inferredHome);
-
-      const proj = createProject({
-        harness: this.id,
-        rawId: dirent.name,
-        name: isBareGlobalDir ? "Claude Sessions" : "",
-        path: isBareGlobalDir ? "" : resolvedCwd,
-        isVirtual: isBareGlobalDir,
-        updatedAt: metas[0] ? metas[0].updatedAt : dirMtime,
-      });
-
-      for (const m of metas) {
+        const m = this._extractSessionMeta(f.full);
+        if (!m) continue;
         const ann = annMap[m.id] || {};
         if (ann.archived || nativeHiddenIds.has(m.id)) continue;
         const prevEntry = sessionById.get(m.id);
@@ -560,16 +526,26 @@ class ClaudeProvider extends BaseProvider {
         }
         if (prevEntry) {
           prevEntry.proj.sessions = prevEntry.proj.sessions.filter((s) => s.id !== m.id);
-          const prevIdx = allSessions.findIndex((s) => s.id === m.id);
-          if (prevIdx >= 0) allSessions.splice(prevIdx, 1);
         }
-        const effectivePath = m.cwd || resolvedCwd;
+        let proj = workspaces.get(m.cwd);
+        if (!proj) {
+          const standalone = !m.cwd || !path.isAbsolute(m.cwd) || isTooBroadDir(m.cwd, inferredHome) ||
+            isStandaloneScratchDir(m.cwd, inferredHome, { explicitProject: true });
+          proj = createProject({
+            harness: this.id, rawId: dirent.name, updatedAt: m.updatedAt,
+            name: standalone ? "Claude Sessions" : "",
+            path: standalone ? "" : m.cwd, isVirtual: standalone,
+          });
+          proj.isWorkspaceOnly = true;
+          workspaces.set(m.cwd, proj);
+          projects.push(proj);
+        }
         const session = createSession({
           id: m.id,
           harness: this.id,
           title: m.title,
           project: proj,
-          folderPath: effectivePath,
+          folderPath: m.cwd,
           updatedAt: m.updatedAt,
           tokensUsed: m.tokensUsed || 0,
           telemetry: m.telemetry || null,
@@ -578,19 +554,15 @@ class ClaudeProvider extends BaseProvider {
           canPin: true,
           canArchive: true,
           filePath: m.filePath,
-          files: this._extractSessionFiles(m.filePath, m.id, effectivePath, linkRevision),
+          files: this._extractSessionFiles(m.filePath, m.id, m.cwd, linkRevision),
         });
         sessionById.set(m.id, { session, proj });
         proj.sessions.push(session);
-        allSessions.push(session);
-      }
-
-      if (proj.sessions.length > 0) {
-        projects.push(proj);
       }
     }
 
     const nonEmptyProjects = projects.filter((p) => p.sessions.length > 0);
+    const allSessions = Array.from(sessionById.values(), entry => entry.session);
     allSessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     return { projects: nonEmptyProjects, sessions: allSessions.slice(0, limit) };
   }
@@ -1007,7 +979,7 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
-  // 将 `~/.claude/projects/<rawId>` 下的 Claude 会话存储移入废纸篓（自动扫描全目录保护任何已迁移或不属于本次删除集合的历史 `.jsonl` 会话文件，不受快照上限 200 条影响）
+  // 同一编码目录可包含多个项目。只移除归属明确的会话和同名附属目录，保留共享记忆及未知文件。
   async deleteProject(vscodeApi, { rawId, projectPath = "", keepSessionIds = [], deleteSessionIds }) {
     const cleanRaw = String(rawId || "").trim();
     if (
@@ -1030,42 +1002,32 @@ class ClaudeProvider extends BaseProvider {
       ? new Set(deleteSessionIds.filter(Boolean))
       : null;
     const normTargetProj = normalizePath(projectPath);
+    if (!normTargetProj && !explicitDeleteSet) {
+      return { ok: false, error: "Claude Code project requires a directory or selected sessions" };
+    }
     try {
+      const info = fs.lstatSync(dir);
+      if (!info.isDirectory()) return { ok: false, error: "Invalid Claude Code project directory" };
       const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const selected = new Set();
       for (const ent of entries) {
-        if (!ent.name.endsWith(".jsonl") || ent.name.startsWith("agent-")) continue;
+        if (!ent.isFile() || !ent.name.endsWith(".jsonl") || ent.name.startsWith("agent-")) continue;
         const sid = ent.name.slice(0, -6);
-        if (keepSet.has(sid)) continue;
-        if (explicitDeleteSet && !explicitDeleteSet.has(sid)) {
-          keepSet.add(sid);
-          continue;
-        }
+        if (keepSet.has(sid) || (explicitDeleteSet && !explicitDeleteSet.has(sid))) continue;
         if (normTargetProj) {
           const meta = this._extractSessionMeta(path.join(dir, ent.name));
-          const resolvedProj = normalizePath(meta?.projectPath || "");
-          if (resolvedProj && resolvedProj !== normTargetProj) {
-            keepSet.add(sid);
-          }
+          if (normalizePath(meta?.cwd || "") !== normTargetProj) continue;
         }
+        selected.add(sid);
       }
-      if (keepSet.size > 0) {
-        const hasProtected = entries.some((ent) => {
-          const base = ent.name.endsWith(".jsonl") ? ent.name.slice(0, -6) : ent.name;
-          return keepSet.has(base);
-        });
-        if (hasProtected) {
-          for (const ent of entries) {
-            const base = ent.name.endsWith(".jsonl") ? ent.name.slice(0, -6) : ent.name;
-            if (keepSet.has(base) || (explicitDeleteSet && !explicitDeleteSet.has(base))) continue;
-            await removePathWithTrash(vscodeApi, path.join(dir, ent.name));
-          }
-          this.invalidateCache();
-          return { ok: true, preservedRehomed: true };
-        }
+      for (const ent of entries) {
+        const log = ent.isFile() && ent.name.endsWith(".jsonl") && selected.has(ent.name.slice(0, -6));
+        const sidecar = ent.isDirectory() && ent.name !== "memory" && selected.has(ent.name);
+        if (log || sidecar) await removePathWithTrash(vscodeApi, path.join(dir, ent.name));
       }
-      await removePathWithTrash(vscodeApi, dir);
       this.invalidateCache();
-      return { ok: true };
+      return { ok: true, preservedRehomed: entries.some(ent =>
+        ent.name.endsWith(".jsonl") && !selected.has(ent.name.slice(0, -6))) };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
     }

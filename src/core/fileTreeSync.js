@@ -161,6 +161,59 @@ function _writePathRemapStore(remaps, baseHome = HOME) {
   cachedRemapStore = { filePath: fp, sig: statToken(fp), data: { remaps: cleanObj } };
 }
 
+// 单个改名和整批产出迁移共用相同的路径链折叠规则。
+function addRemap(next, from, to) {
+  const now = Date.now();
+  const sep = path.sep;
+
+  // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
+  // Fold transitive chains where an earlier target was equal to or nested inside `from`
+  for (const [origKey, rec] of Object.entries(next)) {
+    const prevTarget = normalizePath(rec?.to || "");
+    if (!prevTarget) continue;
+    if (prevTarget === from) {
+      if (origKey === to) delete next[origKey];
+      else next[origKey] = { ...rec, to, updatedAt: now };
+    } else if (prevTarget.startsWith(from + sep)) {
+      const cascaded = normalizePath(to + prevTarget.slice(from.length));
+      if (origKey === cascaded) delete next[origKey];
+      else next[origKey] = { ...rec, to: cascaded, updatedAt: now };
+    }
+  }
+
+  // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
+  // Remove reverse self-loops if renamed back, then write the direct mapping
+  if (next[to]?.to === from) {
+    delete next[to];
+  }
+  next[from] = { to, updatedAt: now };
+}
+
+// 同一批路径只落盘一次。分组保存失败时恢复原映射，其他窗口不能在中间改写台账。
+function withFileRemaps(moves, baseHome, commit) {
+  const fp = resolvePathRemapStorePath(baseHome);
+  return withFileLockSync(fp, () => {
+    const { remaps } = readPathRemapStore(baseHome, { forUpdate: true });
+    const next = { ...remaps };
+    for (const { from, to, key } of moves) {
+      addRemap(next, from, to);
+      next[from].sessionKey = key;
+    }
+    let saved = false;
+    try {
+      return commit(() => {
+        _writePathRemapStore(next, baseHome);
+        saved = true;
+      });
+    } catch (error) {
+      if (saved) _writePathRemapStore(remaps, baseHome);
+      throw error;
+    } finally {
+      invalidateRelocationScanCache();
+    }
+  });
+}
+
 // 记录文件或文件夹重命名/移动映射，自动合并传递链（A->B 且 B->C => A->C）及子目录前缀级联
 // Persist a file or folder rename/move rule, folding transitive chains and directory-prefix cascades
 // 记录路径变更及目录身份，供后续刷新识别迁移。
@@ -174,30 +227,7 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
     if (expectedIdentity && readDirectoryIdentity(to) !== expectedIdentity) return false;
     const store = readPathRemapStore(baseHome, { forUpdate: true });
     const next = { ...store.remaps };
-    const now = Date.now();
-    const sep = path.sep;
-
-    // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
-    // Fold transitive chains where an earlier target was equal to or nested inside `from`
-    for (const [origKey, rec] of Object.entries(next)) {
-      const prevTarget = normalizePath(rec?.to || "");
-      if (!prevTarget) continue;
-      if (prevTarget === from) {
-        if (origKey === to) delete next[origKey];
-        else next[origKey] = { to, updatedAt: now };
-      } else if (prevTarget.startsWith(from + sep)) {
-        const cascaded = normalizePath(to + prevTarget.slice(from.length));
-        if (origKey === cascaded) delete next[origKey];
-        else next[origKey] = { to: cascaded, updatedAt: now };
-      }
-    }
-
-    // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
-    // Remove reverse self-loops if renamed back, then write the direct mapping
-    if (next[to]?.to === from) {
-      delete next[to];
-    }
-    next[from] = { to, updatedAt: now };
+    addRemap(next, from, to);
 
     // 3. 同步更新内存中的 Inode 索引锚点
     // Refresh in-memory inode tracking entries under the renamed prefix
@@ -334,11 +364,16 @@ function _scanRootInodes(searchRoot) {
 }
 
 // 解析会话引用的历史文件路径：先查改名映射表，若在 Finder 或终端里被直接移动则通过文件 Inode 找回新位置
-function resolveTrackedFilePath(rawPath, { projectPath = "", baseHome = HOME } = {}) {
+function resolveTrackedFilePath(rawPath, { sessionKey, projectPath = "", baseHome = HOME } = {}) {
   const orig = normalizePath(rawPath);
   if (!orig) return "";
 
   const mapped = applyPathRemaps(orig, baseHome);
+  // 迁移后其他会话可能再次在旧路径创建同名文件，只有原会话继续沿历史映射查找。
+  if (sessionKey && mapped !== orig && isExistingFile(orig)) {
+    const owner = readPathRemapStore(baseHome).remaps[orig]?.sessionKey;
+    if (owner && owner !== sessionKey) return orig;
+  }
   if (isExistingFile(mapped)) {
     try {
       const st = fs.statSync(mapped);
@@ -458,7 +493,7 @@ function getSessionExtraFiles(sessionKey, { projectPath = "", baseHome = HOME } 
   const rawList = Array.isArray(map[key]) ? map[key] : [];
   const resolved = [];
   for (const p of rawList) {
-    const hitFile = resolveTrackedFilePath(p, { projectPath, baseHome });
+    const hitFile = resolveTrackedFilePath(p, { sessionKey, projectPath, baseHome });
     if (hitFile) {
       resolved.push(hitFile);
       continue;
@@ -501,12 +536,14 @@ function finalizeSessionFiles({
 } = {}) {
   const edited = new Set(fixedEdited);
   const readSet = new Set();
+  const relocated = new Set();
   for (const p of rawEdited) {
-    const hit = resolveTrackedFilePath(p, { projectPath, baseHome });
+    const hit = resolveTrackedFilePath(p, { sessionKey, projectPath, baseHome });
     if (hit) edited.add(hit);
+    if (hit && hit !== normalizePath(p)) relocated.add(hit);
   }
   for (const p of rawRead) {
-    const hit = resolveTrackedFilePath(p, { projectPath, baseHome });
+    const hit = resolveTrackedFilePath(p, { sessionKey, projectPath, baseHome });
     if (hit) readSet.add(hit);
   }
 
@@ -535,6 +572,7 @@ function finalizeSessionFiles({
   }
 
   const entries = buildSessionFileEntries(edited, readSet, projectPath, 60, linked);
+  for (const file of entries) if (relocated.has(file.path)) file.relocated = true;
   for (const dirPath of extraDirs) {
     const base = normalizePath(projectPath);
     const relGroup =
@@ -1226,15 +1264,16 @@ async function deleteFileSystemEntry(vscodeApi, { targetPath } = {}) {
 }
 
 // 在目标目录下分配不冲突的新路径（若同名文件/文件夹已存在，自动追加 ` (1)`、` (2)` 后缀防误覆盖）
-function _allocateUniqueDestPath(targetDir, baseName, isDir = false) {
+function allocateUniqueDestPath(targetDir, baseName, isDir = false, reserved = null) {
+  const available = file => !reserved?.(file) && !fs.lstatSync(file, { throwIfNoEntry: false });
   let candidate = path.join(targetDir, baseName);
-  if (!fs.existsSync(candidate)) return normalizePath(candidate);
+  if (available(candidate)) return normalizePath(candidate);
 
   const ext = isDir ? "" : path.extname(baseName);
   const stem = ext ? baseName.slice(0, -ext.length) : baseName;
   for (let i = 1; i <= 99; i++) {
     candidate = path.join(targetDir, `${stem} (${i})${ext}`);
-    if (!fs.existsSync(candidate)) return normalizePath(candidate);
+    if (available(candidate)) return normalizePath(candidate);
   }
   return normalizePath(path.join(targetDir, `${stem}-${Date.now()}${ext}`));
 }
@@ -1323,7 +1362,7 @@ async function transferFileSystemEntries(
     }
 
     if (effectiveMode === "copy") {
-      const dest = _allocateUniqueDestPath(destDir, baseName, isDir);
+      const dest = allocateUniqueDestPath(destDir, baseName, isDir);
       try {
         fs.cpSync(src, dest, { recursive: true });
         if (targetSessionKey) {
@@ -1494,6 +1533,7 @@ module.exports = {
   resolvePathRemapStorePath,
   readPathRemapStore,
   recordPathRemap,
+  withFileRemaps,
   applyPathRemaps,
   resolveTrackedFilePath,
   invalidateRelocationScanCache,
@@ -1511,6 +1551,7 @@ module.exports = {
   renameFileSystemEntry,
   createFileSystemEntry,
   deleteFileSystemEntry,
+  allocateUniqueDestPath,
   transferFileSystemEntries,
   writeUploadedDropEntries,
   decodeDroppedFile,

@@ -47,7 +47,7 @@ const {
 } = require("./workspaceBridge");
 
 const { readSessionGroups, readGroupsForNavigation } = require("../core/sessionGroups");
-const { supportsSessionHistory } = require("../core/historyEligibility");
+const { supportsSessionHistory } = require("../core/nativePublicHistory");
 const { projectSessionGroups } = require("../core/sessionGroupProjection");
 const foldProjectPaths = process.platform === "darwin" || process.platform === "win32";
 

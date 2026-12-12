@@ -1,9 +1,22 @@
-// 定位及校验原生历史，区分公开消息与内部记录
+// 统一三家原生历史的路径、公开消息和内容过滤。分页、图片预览和记忆提取均从这里读取。
 "use strict";
 
 const fs = require("node:fs");
 const path = require("node:path");
 const { HOME, isSafeSessionId } = require("./workspacePaths");
+
+// 列表刷新只检查文件名，真正读取时再核验原生目录、文件身份和会话 ID。
+function isHistoryFile(file) {
+  return typeof file === "string" && path.isAbsolute(file) && path.extname(file) === ".jsonl";
+}
+
+function supportsSessionHistory(session) {
+  const file = session?.filePath;
+  if (!isHistoryFile(file)) return false;
+  if (session.harness === "claude") return path.basename(file) === session.id + ".jsonl";
+  if (session.harness === "antigravity") return path.basename(file) === "transcript.jsonl";
+  return session.harness === "codex";
+}
 
 // 只认原生目录下的普通 JSONL，拒绝外部路径或链接替换。
 function verifiedTranscript(root, candidate) {
@@ -52,7 +65,7 @@ function extractTextFromContentBlocks(content) {
   if (!Array.isArray(content)) return "";
   const parts = [];
   for (const blk of content) {
-    if (!blk) continue;
+    if (!blk || !isPublicHistoryPart(blk)) continue;
     if (typeof blk === "string") {
       parts.push(blk);
     } else if (
@@ -65,7 +78,7 @@ function extractTextFromContentBlocks(content) {
   return parts.join("\n");
 }
 
-// Codex uses both channel and phase across rollout and SQLite history formats.
+// Codex 的日志和 SQLite 记录分别使用 channel 和 phase 标记内部内容。
 function isPrivateCodexItem(item) {
   return ["analysis", "summary"].includes(item?.channel) || ["analysis", "summary"].includes(item?.phase);
 }
@@ -78,16 +91,267 @@ function publicAttachment(item) {
   return "[Native attachment] " + reference;
 }
 
-// 工具的公开参数可能嵌套消息结构；过滤隐藏角色、推理块与凭证字段。
-function publicToolInput(value) {
-  return JSON.stringify(value, (key, val) => {
-    if (/^(?:thinking|redacted_thinking|reasoning|analysis|signature|encrypted_content|system_prompt|developer_instructions|wireToolInputs)$/i.test(key)) return undefined;
-    if (/password|secret|api[_-]?key|access[_-]?token|authorization|cookie|private[_-]?key/i.test(key)) return "[redacted]";
-    if (val && typeof val === "object" &&
-        (["system","developer"].includes(val.role) || ["thinking","redacted_thinking","reasoning"].includes(val.type) ||
-         ["analysis","summary"].includes(val.channel))) return undefined;
-    return val;
-  }, 2) || "";
+const CODEX_ATTACHMENT_KEYS = ["images", "local_images", "attachments"];
+const ATTACHMENT_TYPES = new Set(["input_image", "output_image", "input_audio", "input_file", "image", "file", "image_url", "localImage", "document"]);
+const SECRET_KEY = /authorization|cookie|password|passwd|secret|private[_-]?key|api[_-]?key|access[_-]?(?:key|token)|(?:^|[_-])token$/i;
+const INTERNAL_KEY = /^(?:encrypted(?:_.*)?|reasoning(?:_.*)?|internal_chat_message_metadata_passthrough|system|developer|system_prompt|developer_instructions|thinking|redacted_thinking|signature|wireToolInputs)$/i;
+
+// 遮盖公开文本中的常见凭证和内嵌二进制数据。
+function redactHistoryText(text) {
+  return String(text ?? "")
+    .replace(/(^|\n)([ \t]*(?:set-cookie|cookie)\s*:\s*)[^\r\n]*/gi, "$1$2[redacted]")
+    .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "[redacted]")
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.~-]+/gi, "[redacted]")
+    .replace(/\b(?:sk-[A-Za-z\d_-]{10,}|gh[pousr]_[A-Za-z\d_]{10,}|github_pat_[A-Za-z\d_]+|AKIA[A-Z0-9]{16}|eyJ[A-Za-z\d_-]+\.eyJ[A-Za-z\d_-]+\.[A-Za-z\d_-]+)\b/g, "[redacted]")
+    .replace(/((?:\b[\w-]{1,64}[_-])?(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
+    .replace(/(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, "$1[redacted]@")
+    .replace(/data:[\w.+/-]+(?:;[\w=.+/-]+)*;base64,[A-Za-z\d+/=\r\n]+/gi, "[embedded native attachment]");
 }
 
-module.exports = { extractTextFromContentBlocks, isPrivateCodexItem, resolvePublicHistoryPath, publicAttachment, publicToolInput };
+// 从原生附件描述中选取可显示的名称、路径或 ID。
+function historyAttachmentLabel(value) {
+  if (typeof value === "string") return /^data:/i.test(value) ? "[embedded native attachment]" : redactHistoryText(value);
+  return redactHistoryText(value?.filename || value?.name || value?.path || value?.file_id || value?.url || "embedded native attachment");
+}
+
+// 记录、消息和内容块都可能单独携带内部标记，不能只检查最外层。
+function isPublicHistoryPart(item) {
+  return item?.source !== "SYSTEM" && !isPrivateCodexItem(item) && !["system", "developer"].includes(item?.role) &&
+    !["reasoning", "analysis", "thinking", "redacted_thinking"].includes(item?.type);
+}
+
+// 纯附件提问也占一个轮次。实时事件、SQLite 和分块消息使用同一占位符以匹配镜像记录。
+function publicPromptText(content, record) {
+  const text = extractTextFromContentBlocks(content);
+  if (text.trim()) return text;
+  const hasAttachment = CODEX_ATTACHMENT_KEYS.some(key => Array.isArray(record?.[key]) &&
+    record[key].some(item => item && isPublicHistoryPart(item))) ||
+    (Array.isArray(content) && content.some(b => ATTACHMENT_TYPES.has(b?.type) && isPublicHistoryPart(b)));
+  return hasAttachment ? "[Attachment]" : "";
+}
+
+// 格式化工具参数和结果，同时过滤嵌套对象中的私密内容。
+function formatToolValue(value) {
+  if (typeof value === "string") {
+    if (/^\s*[{[]/.test(value)) {
+      try { return formatToolValue(JSON.parse(value)); } catch { /* ordinary command output */ }
+    }
+    return redactHistoryText(value);
+  }
+  if (value == null) return "";
+  const result = JSON.stringify(value, (key, val) => {
+    if (SECRET_KEY.test(key)) return "[redacted]";
+    if (INTERNAL_KEY.test(key)) return undefined;
+    if (val && typeof val === "object" && !isPublicHistoryPart(val)) return "[private content omitted]";
+    if (val && typeof val === "object" && ["image","input_image","output_image"].includes(val.type)) return "[Native attachment] " + historyAttachmentLabel(val.path || val.file_id || val.image_url || val);
+    return typeof val === "string" ? redactHistoryText(val) : val;
+  }, 2);
+  return result || "";
+}
+
+// 一次遍历生成展示正文、去重文本和附件引用，避免重复脱敏或从展示字符串反推附件。
+function codexContent(parts) {
+  if (!Array.isArray(parts)) {
+    const body = formatToolValue(parts);
+    return { body, mirror: body, refs: [] };
+  }
+  const display = [], text = [], refs = [];
+  for (const p of parts) {
+    if (typeof p === "string" || ["input_text", "output_text", "text"].includes(p?.type)) {
+      const value = redactHistoryText(typeof p === "string" ? p : p.text);
+      if (value) { display.push(value); text.push(value); }
+    } else if (ATTACHMENT_TYPES.has(p?.type)) {
+      const ref = historyAttachmentLabel(p.filename || p.path || p.file_id || p.image_url || p.audio_url || p.file_url || p);
+      refs.push(ref);
+      display.push("[Native attachment] " + ref);
+    }
+  }
+  return { body: display.join("\n"), mirror: text.join("\n"), refs };
+}
+
+// 从 Codex 原始事件中提取允许展示的字段，并标记可能重复的镜像消息。
+function normalizeCodexPublicRecord(record) {
+  const p = record?.payload;
+  let label, body, mirror, refs = [];
+  if (record.type === "event_msg") {
+    label = p.type === "user_message" ? "User" : "Assistant";
+    body = redactHistoryText(p.message);
+    refs = CODEX_ATTACHMENT_KEYS.flatMap(key => Array.isArray(p[key]) ? p[key] : []).map(historyAttachmentLabel);
+    mirror = body;
+    if (refs.length) body += "\n" + refs.map((r) => "[Native attachment] " + r).join("\n");
+  } else if (record.type === "response_item") {
+    if (p.type === "message" && ["user", "assistant"].includes(p.role)) {
+      label = p.role === "user" ? "User" : "Assistant";
+      ({ body, mirror, refs } = codexContent(p.content));
+    } else if (["function_call", "custom_tool_call", "local_shell_call", "web_search_call", "tool_search_call", "image_generation_call"].includes(p.type)) {
+      label = "Tool call · " + redactHistoryText(p.name || p.type);
+      body = formatToolValue(p.arguments ?? p.input ?? p.action ?? p.revised_prompt);
+      if (p.type === "image_generation_call" && p.result) body += "\n[Native attachment] generated image";
+    } else if (["function_call_output", "custom_tool_call_output", "tool_search_output"].includes(p.type)) {
+      label = "Tool result";
+      body = formatToolValue(p.output ?? p.tools);
+    } else return null;
+  } else return null;
+  if (mirror !== undefined && (!body.trim() || /^\s*(?:<environment_context>|<permissions instructions>|<subagent_notification>|# AGENTS\.md instructions\s*\n\s*<INSTRUCTIONS>)/i.test(mirror))) return null;
+  if (p.call_id) label += " · " + redactHistoryText(p.call_id);
+  return { label, body, timestamp: typeof record.timestamp === "string" ? record.timestamp : "", mirror, refs };
+}
+
+const SERVICE_ENVELOPE = /^\s*<(?:system-reminder|task-notification|local-command-caveat|command-message|command-name|local-command-stdout|local-command-stderr|teammate-message|tool-use-error)\b/i;
+
+// Claude 在 user 包装内也会保存工具结果；只取公开文本及附件引用。
+function blockText(block) {
+  if (block?.type === "text" && typeof block.text === "string") {
+    return block.text.replace(/<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/gi, "");
+  }
+  if (["image", "document"].includes(block?.type)) return publicAttachment(block);
+  return "";
+}
+
+// 自动任务通知和上下文压缩记录也可能使用 user 角色。
+function isClaudeServiceRecord(record) {
+  return Boolean(!isPublicHistoryPart(record) || !isPublicHistoryPart(record.message) || record.isMeta || record.isCompactSummary || record.isApiErrorMessage ||
+    record.isVisibleInTranscriptOnly || record.promptSource === "system" ||
+    (record.turnOrigin && record.turnOrigin !== "human") ||
+    (record.origin?.kind && record.origin.kind !== "human"));
+}
+
+// 仅采纳人机消息及工具块，不序列化完整 message 或内部事件。
+function normalizeClaudePublicRecord(record) {
+  if (!["assistant", "user"].includes(record?.type) || record.message?.role !== record.type ||
+      record.isSidechain) return null;
+  const content = record.message.content;
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  if (!Array.isArray(blocks)) return null;
+  const pieces = [];
+  for (const block of blocks) {
+    if (block?.type === "tool_use" && record.type === "assistant") {
+      pieces.push({ label: "Tool call · " + (block.name || "tool"), body: formatToolValue(block.input) || "" });
+    } else if (block?.type === "tool_result" && record.type === "user") {
+      const result = typeof block.content === "string" ? blockText({ type: "text", text: block.content }) :
+        Array.isArray(block.content) ? block.content.map(blockText).filter(Boolean).join("\n") : "";
+      pieces.push({ label: "Tool result", body: result });
+    } else {
+      const body = blockText(block);
+      if (body && !(record.type === "user" && SERVICE_ENVELOPE.test(body))) {
+        pieces.push({ label: record.type === "user" ? "User" : "Assistant", body });
+      }
+    }
+  }
+  if (!pieces.length) return null;
+  const label = pieces.length === 1 ? pieces[0].label : record.type === "user" ? "User" : "Assistant";
+  const body = pieces.map(p => p.label === label ? p.body : p.label + "\n" + p.body).join("\n\n");
+  return { label, body, timestamp: typeof record.timestamp === "string" ? record.timestamp : "" };
+}
+
+// 兼容不同版本导出的模型答复字段。
+function antigravityReplyText(record) {
+  if (!isPublicHistoryPart(record) || record?.type !== "PLANNER_RESPONSE" || (record.source && record.source !== "MODEL")) return "";
+  return [record.response, record.content, record.text].find(value => typeof value === "string" && value.length) || "";
+}
+
+// Antigravity 可能在导出记录时截断字段。保留这个事实，不用摘要补写原文。
+function normalizeAntigravityPublicRecord(record) {
+  if (!record || !isPublicHistoryPart(record)) return null;
+  const pieces = [];
+  let label;
+  if (record.type === "USER_INPUT" && (!record.source || ["USER","USER_EXPLICIT"].includes(record.source))) {
+    const content = record.content || record.text || "";
+    if (typeof content !== "string") return null;
+    const request = content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
+    if (!request && /<(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA|USER_REQUEST)>/i.test(content)) return null;
+    label = "User";
+    if (request || content) pieces.push(request ? request[1] : content);
+    if (Array.isArray(record.media)) pieces.push(...record.media.filter(isPublicHistoryPart).map(publicAttachment));
+  } else if (record.type === "PLANNER_RESPONSE" && (!record.source || record.source === "MODEL")) {
+    label = "Assistant";
+    const text = antigravityReplyText(record);
+    if (text) pieces.push(text);
+    for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
+      if (typeof call?.name !== "string") continue;
+      const callLabel = "Tool call · " + call.name;
+      const args = formatToolValue(call.args) || "";
+      if (!pieces.length && record.tool_calls.length === 1) {
+        label = callLabel;
+        pieces.push(args);
+      } else pieces.push(callLabel + "\n" + args);
+    }
+  } else if (record.type === "GENERIC" && typeof record.tool_name === "string" && record.tool_name) {
+    label = "Tool · " + record.tool_name;
+    if (record.args) pieces.push(formatToolValue(record.args));
+    if (typeof record.content === "string") pieces.push(record.content);
+  } else return null;
+  if (!pieces.length) return null;
+  if (Array.isArray(record.truncated_fields) && record.truncated_fields.some(key => ["content","tool_calls","response","text"].includes(key))) {
+    pieces.push("[Truncated in native transcript]");
+  }
+  return { label, body: pieces.join("\n\n"), timestamp: typeof record.created_at === "string" ? record.created_at : "" };
+}
+
+// 历史正文、图片索引和合并记忆共用归属校验和可见范围。记忆只取人机消息的文本。
+function publicRecord(source, record, messagesOnly) {
+  if (!record || typeof record !== "object" || !isPublicHistoryPart(record)) return null;
+  const id = source.nativeId || source.id;
+  if ([record.sessionId, record.conversation_id, record.conversationId].some(owner => owner && owner !== id)) return null;
+  if (source.harness === "claude") {
+    const message = record.message;
+    if (!message || isClaudeServiceRecord(record)) return null;
+    if (!Array.isArray(message.content)) return record;
+    const content = message.content.filter(part => isPublicHistoryPart(part) && (!messagesOnly || part?.type === "text"))
+      .map(part => part?.type === "tool_result" && Array.isArray(part.content)
+        ? { ...part, content: part.content.filter(isPublicHistoryPart) } : part);
+    return { ...record, message: { ...message, content } };
+  }
+  if (source.harness === "antigravity") {
+    if (messagesOnly && !["USER_INPUT", "PLANNER_RESPONSE"].includes(record.type)) return null;
+    return { ...record,
+      media: !messagesOnly && Array.isArray(record.media) ? record.media.filter(isPublicHistoryPart) : [],
+      tool_calls: !messagesOnly && Array.isArray(record.tool_calls) ? record.tool_calls.filter(isPublicHistoryPart) : [],
+    };
+  }
+  const p = record.payload;
+  if (!p || !isPublicHistoryPart(p)) return null;
+  const payload = { ...p };
+  if (record.type === "event_msg") {
+    if (!["user_message", "agent_message"].includes(p.type)) return null;
+    if (typeof p.message !== "string") payload.message = "";
+    for (const key of CODEX_ATTACHMENT_KEYS) {
+      if (Array.isArray(p[key])) payload[key] = messagesOnly ? [] : p[key].filter(isPublicHistoryPart);
+    }
+  } else if (record.type === "response_item" && p.type === "message") {
+    if (Array.isArray(p.content)) payload.content = p.content.filter(isPublicHistoryPart);
+    if (messagesOnly) payload.content = [{ type: "text", text: extractTextFromContentBlocks(payload.content) }];
+  } else {
+    if (messagesOnly) return null;
+    if (Array.isArray(p.output)) payload.output = p.output.filter(isPublicHistoryPart);
+  }
+  return { ...record, payload };
+}
+
+// 同时从过滤后的记录生成文本和图片，保证翻页和按序号预览时所见一致。
+function normalizeHistoryEntry(source, raw, { messagesOnly = false, collectImages } = {}) {
+  const record = publicRecord(source, raw, messagesOnly);
+  if (!record) return null;
+  let entry;
+  if (source.harness === "claude") {
+    entry = normalizeClaudePublicRecord(record);
+  } else if (source.harness === "antigravity") {
+    entry = normalizeAntigravityPublicRecord(record);
+  } else {
+    entry = normalizeCodexPublicRecord(record);
+  }
+  if (!entry || (messagesOnly && !["User", "Assistant"].includes(entry.label))) return null;
+  if (source.harness === "claude" || source.harness === "antigravity") {
+    entry.body = redactHistoryText(entry.body);
+    entry.label = redactHistoryText(entry.label);
+  }
+  if (!messagesOnly && collectImages) entry.images = collectImages(record, source.harness);
+  return entry;
+}
+
+module.exports = {
+  isHistoryFile, supportsSessionHistory, resolvePublicHistoryPath,
+  isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText,
+  isClaudeServiceRecord, antigravityReplyText, normalizeAntigravityPublicRecord,
+  normalizeHistoryEntry, redactHistoryText, historyAttachmentLabel,
+};

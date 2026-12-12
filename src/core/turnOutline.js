@@ -8,9 +8,10 @@
 
 const fs = require("node:fs");
 const { createHash } = require("node:crypto");
-const { antigravityReplyText, normalizeAntigravityPublicRecord } = require("./antigravityPublicHistory");
-const { isClaudeServiceRecord } = require("./claudePublicHistory");
-const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
+const {
+  antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord,
+  isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, resolvePublicHistoryPath,
+} = require("./nativePublicHistory");
 const path = require("node:path");
 const { HOME, normalizePath } = require("./workspacePaths");
 const { parseTimestampMs } = require("./sessionRecords");
@@ -153,6 +154,7 @@ function parseAntigravityTurns(session, baseHome) {
   if (!transcriptPath) return [];
 
   return readTranscriptTurns(transcriptPath, "antigravity", antigravityLogs, (obj, state) => {
+    if (!isPublicHistoryPart(obj)) return;
     const current = state.turns.at(-1);
     if (obj.type === "USER_INPUT") {
       const input = normalizeAntigravityPublicRecord(obj);
@@ -196,21 +198,12 @@ function isCodexSystemPreamble(text) {
   );
 }
 
-// 纯附件提问也占一个原生轮次，目录只显示通用摘要，不复制附件内容。
-function publicPromptText(content, attachments = []) {
-  const text = extractTextFromContentBlocks(content);
-  if (text.trim()) return text;
-  const hasAttachment = attachments.length || (Array.isArray(content) &&
-    content.some(b => /^(?:input_image|image|image_url|localImage|file|document|input_file)$/.test(b?.type)));
-  return hasAttachment ? "[Attachment]" : "";
-}
-
 // 每行只解析一次。原生事件和响应记录可镜像同一输入；两个真实输入即使文字相同也分别计数。
 function parseRolloutTurn(line, state) {
   let record;
   try { record = JSON.parse(line); } catch { return; }
   const payload = record?.payload;
-  if (!payload || isPrivateCodexItem(payload)) return;
+  if (!payload || !isPublicHistoryPart(record) || !isPublicHistoryPart(payload)) return;
   if (record.type === "session_meta") {
     state.sessionId = payload.id || "";
     return;
@@ -252,8 +245,7 @@ function parseRolloutTurn(line, state) {
   const isUser = (event && payload.type === "user_message") || (item && payload.role === "user");
   const timestamp = parseTimestampMs(record.timestamp) || 0;
   if (isUser) {
-    const text = event ? publicPromptText(payload.message, [...(Array.isArray(payload.images) ? payload.images : []),
-      ...(Array.isArray(payload.local_images) ? payload.local_images : [])]) : publicPromptText(payload.content);
+    const text = publicPromptText(event ? payload.message : payload.content, payload);
     if (isCodexSystemPreamble(text)) return;
     const prompt = cleanPromptText(text);
     if (!prompt) return;
@@ -357,14 +349,14 @@ function parseCodexTurns(session, baseHome) {
       for (const r of rows) {
         let item;
         try { item = JSON.parse(r.item_json); } catch { continue; }
-        if (!item || isPrivateCodexItem(item)) continue;
+        if (!item || !isPublicHistoryPart(item)) continue;
         if (r.item_type === "agentMessage") {
           const turn = r.turn_id ? byId.get(r.turn_id) : indexed.at(-1);
           const response = cleanResponseText(item.text || extractTextFromContentBlocks(item.content));
           if (turn && response) { turn.response = response; turn.responseAt = Number(r.created_at_ms) || 0; }
           continue;
         }
-        const text = publicPromptText(item.content || item.input || item.text);
+        const text = publicPromptText(item.content || item.input || item.text, item);
         if (isCodexSystemPreamble(text)) continue;
         const prompt = cleanPromptText(text);
         if (!prompt) continue;
@@ -456,7 +448,7 @@ function parseClaudeTurns(session) {
     } else if (obj.type === "assistant" && current) {
       const blocks = Array.isArray(obj.message?.content) ? obj.message.content : [];
       for (const b of blocks) {
-        if (!b) continue;
+        if (!b || !isPublicHistoryPart(b)) continue;
         if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
           const resp = cleanResponseText(b.text);
           if (resp) current.response = resp;

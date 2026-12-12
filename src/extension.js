@@ -11,12 +11,12 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
-const { syncWorkspaceProjects, useResourceProject } = require("./services/workspaceProjects");
+const { useResourceProject } = require("./services/workspaceProjects");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
-const { makeSessionStore, makeSeenSessionStore } = require("./core/windowSessionStores");
+const { makeSessionStore, makeSeenSessionStore, createPostMountActions } = require("./core/windowSessionStores");
 const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
 const { FinderDropController } = require("./services/finderDropController");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
@@ -211,6 +211,9 @@ function activate(context) {
       folders[0].uri.scheme === "file" && folders[0].uri.fsPath === resolveStandaloneWorkspaceDir();
     return vscode.commands.executeCommand("setContext", "harnessHub.isStandaloneWorkspace", standalone);
   };
+  // 工作区仅决定窗口状态。打开、切换和授权目录不代表要把它登记为项目。
+  syncStandaloneContext();
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(syncStandaloneContext));
   ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   registry.get("codex").setWindowLogDirectory(context.logUri?.fsPath);
@@ -536,24 +539,6 @@ function activate(context) {
     welcomePanel.refresh(force);
     refreshTurnRails(force);
   };
-
-  // 首次启动只登记目录，随后的工作区事件仅在台账发生变化时刷新各视图。
-  const syncOpenFolders = (initial = false) => {
-    syncStandaloneContext();
-    try {
-      if (syncWorkspaceProjects(vscode) && !initial) {
-        registry.invalidateAll();
-        refreshAllViews(true);
-      }
-    } catch (error) {
-      vscode.window.showWarningMessage("Could not register workspace folders: " + error.message);
-    }
-  };
-  syncOpenFolders(true);
-  context.subscriptions.push(
-    vscode.workspace.onDidChangeWorkspaceFolders(() => syncOpenFolders()),
-    vscode.workspace.onDidGrantWorkspaceTrust(() => syncOpenFolders())
-  );
 
   const sessionGroups = new SessionGroupController({
     vscode, registry, getConfig: readHubConfig,
@@ -1001,7 +986,7 @@ function activate(context) {
   // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
   // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
   // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
-  const pendingMount = require("./core/postMountAction").createPostMountActions(
+  const pendingMount = createPostMountActions(
     context.globalState, windowIdentity, resolveStandaloneWorkspaceDir()
   );
   const mountTimeKey = "harnessHub.lastStandaloneAutoMountAt." + windowIdentity;

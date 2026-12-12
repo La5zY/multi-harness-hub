@@ -6,9 +6,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { normalizeClaudePublicRecord: claude } = require("../../src/core/claudePublicHistory");
-const { normalizeAntigravityPublicRecord: agy } = require("../../src/core/antigravityPublicHistory");
-const { resolvePublicHistoryPath: locate } = require("../../src/core/nativePublicHistory");
+const { normalizeHistoryEntry, resolvePublicHistoryPath: locate } = require("../../src/core/nativePublicHistory");
+const claude = record => normalizeHistoryEntry({ harness: "claude" }, record);
+const agy = record => normalizeHistoryEntry({ harness: "antigravity" }, record);
 const { ClaudeProvider } = require("../../src/providers/claudeProvider");
 const { AntigravityProvider } = require("../../src/providers/antigravityProvider");
 
@@ -83,7 +83,7 @@ test("native lookup checks exact ID, original file, duplicate buckets, and symli
   assert.equal(locate({...ag,id:"../outside"},home),"");
 });
 
-test("turn rail and monitor follow public Codex channels and both Antigravity transcript roots", t => {
+test("turn rail and monitor share the public message boundary for all three harnesses", t => {
   const { extractSessionTurnOutline } = require("../../src/core/turnOutline");
   const { buildLiveSessionOrchestration } = require("../../src/core/sessionMonitor");
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-record-visibility-"));
@@ -95,21 +95,41 @@ test("turn rail and monitor follow public Codex channels and both Antigravity tr
   const conversation = { harness: "codex", id: "visible-test", filePath: path.join(baseHome, "rollout.jsonl") };
   const message = (role, content, extra) => ({ type: "response_item", payload: { type: "message", role, content, ...extra } });
   write(conversation.filePath, [
-    message("user", "Question"), message("assistant", [{ type: "output_text", text: "Visible answer" }]),
+    message("user", "Question"), message("assistant", [
+      { type: "output_text", text: "Visible answer" }, { type: "output_text", text: "Excluded", phase: "analysis" },
+    ]),
     message("assistant", [{ type: "output_text", text: "Excluded" }], { channel: "analysis" }),
+    { ...message("user", "Excluded"), channel: "summary" },
     { type: "event_msg", payload: { type: "agent_message", phase: "summary", message: "Excluded" } },
   ]);
   const outline = extractSessionTurnOutline(conversation, { baseHome });
   assert.equal(outline.turns[0].response, "Visible answer");
   const monitor = buildLiveSessionOrchestration({ session: conversation, baseHome });
+  assert.deepEqual(outline.turns.map(t => t.prompt), ["Question"]);
+  assert.doesNotMatch(JSON.stringify(monitor.timeline), /Excluded/);
   assert.deepEqual(monitor.timeline.filter(item => item.kind === "agent_reply").map(item => item.text), ["Visible answer"]);
+
+  const cl = { harness: "claude", id: "claude-visible-test", filePath: path.join(baseHome, "claude-visible-test.jsonl") };
+  write(cl.filePath, [
+    claudeRow("user", [{ type: "text", text: "Question" }, { type: "text", text: "Excluded", phase: "summary" }]),
+    claudeRow("user", [{ type: "image", channel: "analysis" }]),
+    claudeRow("assistant", [{ type: "text", text: "Reply" }, { type: "text", text: "Excluded", role: "developer" }]),
+  ]);
+  assert.deepEqual(extractSessionTurnOutline(cl, { baseHome }).turns.map(t => [t.prompt, t.response]), [["Question", "Reply"]]);
+  assert.doesNotMatch(JSON.stringify(buildLiveSessionOrchestration({ session: cl, baseHome }).timeline), /Excluded/);
+
   const session = { harness: "antigravity", id: "cli-visible-test" };
   write(path.join(baseHome, ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
+    { type: "USER_INPUT", source: "SYSTEM", content: "Excluded" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>Question</USER_REQUEST>" },
-    { type: "PLANNER_RESPONSE", source: "MODEL", content: "CLI reply" },
+    { type: "GENERIC", tool_name: "write_file", args: { Path: "/Excluded.js" }, channel: "analysis" },
+    { type: "PLANNER_RESPONSE", source: "MODEL", content: "CLI reply", tool_calls: [
+      { name: "update_focus", args: { focus: "Excluded" }, phase: "summary" },
+    ] },
   ]);
-  assert.equal(extractSessionTurnOutline(session, { baseHome }).turns[0].response, "CLI reply");
-  assert.ok(buildLiveSessionOrchestration({ session, baseHome }).timeline.some(item => item.text === "CLI reply"));
+  const turns = extractSessionTurnOutline(session, { baseHome }).turns;
+  assert.deepEqual(turns.map(t => [t.prompt, t.response, t.files]), [["Question", "CLI reply", []]]);
+  assert.deepEqual(buildLiveSessionOrchestration({ session, baseHome }).timeline.map(t => t.text), ["Question", "CLI reply"]);
 });
 
 test("Codex monitor selects children by their structured native parent ID before limiting results", t => {

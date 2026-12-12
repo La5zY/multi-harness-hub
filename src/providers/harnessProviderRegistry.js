@@ -250,7 +250,7 @@ function unifyProjectsByWorkspace(
       const rawAlias = bp?.rawId ? aliases?.[`raw:${hid}:${bp.rawId}`] : null;
       if (bp) {
         if (hid === "claude") {
-          harnessNames[hid] = rawAlias?.name || chosenName || bp.name;
+          harnessNames[hid] = chosenName || bp.name;
         } else if (rawAlias?.name && (rawAlias.updatedAt || 0) > (bp.updatedAt || 0) + 1000) {
           harnessNames[hid] = rawAlias.name;
         } else if (bp.name && !String(bp.rawId || "").startsWith("ws:")) {
@@ -463,7 +463,8 @@ class ProviderRegistry {
       if (!session.belongsToRealProject || !session.projectPath || !Array.isArray(session.files)) return "";
       const paths = new Set();
       for (const item of session.files) {
-        if (item?.kind !== "edited" || item.isDir || !item.path || !path.isAbsolute(item.path)) continue;
+        // 移动物料不是在目标目录里开发的证据，不能连同原生对话一起改绑。
+        if (item?.kind !== "edited" || item.relocated || item.isDir || !item.path || !path.isAbsolute(item.path)) continue;
         const file = path.normalize(item.path);
         if (hasProjectPrefix(file, session.projectPath)) return "";
         paths.add(file);
@@ -519,7 +520,7 @@ class ProviderRegistry {
           continue;
         }
 
-        const domRepo = editedProject(s);
+        const domRepo = !proj.isVirtual && editedProject(s);
         if (domRepo && !isTooBroadDir(domRepo, this._baseHome) &&
             !/\/(?:\.claude|\.codex|\.gemini|\.multi-harness-hub)(?:\/|$)/i.test(domRepo.replace(/\\/g, "/")) &&
             isOpenableFolder(domRepo)) {
@@ -564,7 +565,10 @@ class ProviderRegistry {
       counts[p.id] = snap.sessions.length;
       rawSessions.push(...snap.sessions);
       for (const proj of snap.projects) {
-        rawProjects.push(proj);
+        // 旧适配器用 ws: 表示工作目录。有对话时保留它们，仍要等用户登记才成为项目。
+        const workspaceOnly = proj.isWorkspaceOnly || String(proj.rawId).startsWith("ws:");
+        if (workspaceOnly && !proj.sessions?.length) continue;
+        rawProjects.push(workspaceOnly ? { ...proj, isWorkspaceOnly: true } : proj);
       }
     }
 
@@ -576,12 +580,18 @@ class ProviderRegistry {
     const isCI = process.platform === "darwin" || process.platform === "win32";
     const pathKey = folder => isCI ? normalizePath(folder).toLowerCase() : normalizePath(folder);
     const unavailable = new Set(topo.unavailableProjectPaths.map(pathKey));
-    const availableProjects = rawProjects.map((p) => unavailable.has(pathKey(applyPathRemaps(p.path, this._baseHome)))
-      ? { ...p, isVirtual: true, path: "" }
-      : p);
+    const explicitRoots = new Set(Object.values(topo.customProjects || {}).map(r => pathKey(r?.path)).filter(Boolean));
+    // 单独保留原生会话的 cwd 供续聊，目录本身不会创建项目，也不向上寻找同名项目。
+    const availableProjects = rawProjects.map(p => {
+      if (p.isVirtual) return p;
+      const key = pathKey(applyPathRemaps(p.path, this._baseHome));
+      if (unavailable.has(key) || (p.isWorkspaceOnly && !explicitRoots.has(key))) {
+        return { ...p, isVirtual: true, path: "" };
+      }
+      return p;
+    });
     const rehomed = this._applyTopologyAndDominantRepos(availableProjects, rawSessions, topo);
 
-    const explicitRoots = new Set(Object.values(topo.customProjects || {}).map(r => pathKey(r?.path)).filter(Boolean));
     const aliases = readProjectAliases(this._baseHome);
     // 失联目录仅供侧栏提示，不能参与项目合并、会话分配或目录操作。
     const unavailableProjects = [];
@@ -1035,7 +1045,7 @@ class ProviderRegistry {
       const p = this.get(t.harness);
       if (!p || typeof p.deleteProject !== "function") continue;
       if (!t.rawId && !t.path && !projectPath) continue;
-      // Claude 项目删除会直接把整个项目会话目录移入废纸篓，仅在非纯归档模式且存在合法 rawId 时执行
+      // Claude 的归档记录仍在原目录，不能连同项目一起清理。
       if (t.harness === "claude" && (sessionAction === "archive" || !t.rawId)) continue;
       let r;
       try {

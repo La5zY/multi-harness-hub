@@ -1,4 +1,4 @@
-// 按窗口保存已读状态和精读、审查会话标识
+// 按窗口保存待恢复动作、已读状态和精读、审查会话标识
 "use strict";
 
 const fs = require("node:fs");
@@ -102,4 +102,26 @@ function makeSeenSessionStore(memento, directory) {
   };
 }
 
-module.exports = { makeSessionStore, makeSeenSessionStore };
+// 只在发起挂载的窗口消费一次，避免重载后把操作交到别的窗口。
+function createPostMountActions(globalState, windowIdentity, standalonePath) {
+  const key = "harnessHub.pendingPostMountAction." + windowIdentity;
+  return {
+    async save(action) {
+      if (!windowIdentity) return false;
+      await globalState.update(key, { ...action, savedAt: Date.now() });
+      return true;
+    },
+    async clear() {
+      if (windowIdentity) await globalState.update(key, undefined);
+    },
+    async consume(folders) {
+      if (!windowIdentity || folders?.length !== 1 || folders[0]?.uri?.fsPath !== standalonePath) return null;
+      const action = globalState.get(key);
+      if (!action) return null;
+      await globalState.update(key, undefined);
+      return Date.now() - action.savedAt < 30000 && action.harness ? action : null;
+    },
+  };
+}
+
+module.exports = { makeSessionStore, makeSeenSessionStore, createPostMountActions };

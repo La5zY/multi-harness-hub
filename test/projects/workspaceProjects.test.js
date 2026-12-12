@@ -5,9 +5,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { syncWorkspaceProjects, useResourceProject, resolveResourceProject } = require("../../src/services/workspaceProjects");
+const { useResourceProject, resolveResourceProject } = require("../../src/services/workspaceProjects");
 const { hideProjectInTopology, registerCustomProject } = require("../../src/core/projectMemory");
 const { readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology } = require("../../src/core/projectFolderStore");
+const { ClaudeProvider } = require("../../src/providers/claudeProvider");
 const { ProviderRegistry } = require("../../src/providers/harnessProviderRegistry");
 const { createProject, createSession } = require("../../src/core/sessionRecords");
 const { enrichHubDataWithGit } = require("../../src/core/gitWorkspace");
@@ -27,28 +28,23 @@ function fixture(t) {
   const other = dir("Parent B", "子项目");
   const workspace = { isTrusted: true, workspaceFolders: [] };
   const vscode = { workspace, window: {}, env: {} };
-  const open = (...folders) => {
-    workspace.workspaceFolders = folders.map(folder => ({ uri: uri(folder), name: "Workspace alias" }));
-    return syncWorkspaceProjects(vscode, home);
-  };
+  const add = folder => useResourceProject(vscode, uri(folder), home);
   const snapshot = () => new ProviderRegistry([], { baseHome: home }).loadAll().projects;
   const contents = () => fs.readFileSync(resolveProjectTopologyStorePath(home), "utf8");
-  return { home, dir, outer, child, other, vscode, open, snapshot, contents };
+  return { home, dir, outer, child, other, vscode, add, snapshot, contents };
 }
 
-test("opening a trusted workspace registers each local root once without renaming or flattening a child", async t => {
-  const { home, dir, outer, child, other, vscode, open, snapshot, contents } = fixture(t);
+test("explicit folder registration keeps aliases and nesting, file lookup never registers another root", async t => {
+  const { home, dir, outer, child, other, vscode, add, snapshot, contents } = fixture(t);
   dir("Parent A", ".git");
   registerCustomProject({ projectPath: child, name: "研究", baseHome: home });
   _mutateProjectTopology(home, topo => {
     Object.values(topo.customProjects)[0].parentProjectPath = outer;
     topo.sessionOverrides["codex:manual"] = { projectPath: child };
   });
-  assert.equal(open(outer, child, other, child), true);
+  for (const folder of [outer, child, other]) assert.ok((await add(folder)).ok);
   const before = contents();
-  assert.equal(open(other, outer), false);
-  assert.equal(open(), false);
-  assert.equal(open(child, other, outer), false);
+  for (const folder of [child, other, outer]) assert.ok((await add(folder)).ok);
   const projects = snapshot();
   assert.equal(projects.length, 3);
   const parent = projects.find(p => p.path === outer);
@@ -63,29 +59,90 @@ test("opening a trusted workspace registers each local root once without renamin
   assert.equal(contents(), before);
   hideProjectInTopology({ projectPath: other, baseHome: home });
   const hidden = contents();
-  assert.equal(open(outer, other), false);
-  assert.equal(contents(), hidden);
   assert.ok(!snapshot().some(p => p.path === other));
+  assert.equal(contents(), hidden);
 });
 
 test("untrusted, remote, scratch, system, virtual and redirected private roots never become workspace projects", async t => {
-  const { home, dir, outer, vscode, open } = fixture(t);
+  const { home, dir, outer, vscode, add } = fixture(t);
   vscode.workspace.isTrusted = false;
-  assert.equal(open(outer), false);
   assert.equal((await useResourceProject(vscode, uri(outer), home)).ok, false);
   vscode.workspace.isTrusted = true;
   vscode.env.remoteName = "ssh-remote";
-  assert.equal(open(outer), false);
+  assert.equal((await add(outer)).ok, false);
   vscode.env.remoteName = "";
-  vscode.workspace.workspaceFolders = [{ uri: { scheme: "virtual", fsPath: outer } }];
-  assert.equal(syncWorkspaceProjects(vscode, home), false);
+  assert.equal((await useResourceProject(vscode, { scheme: "virtual", fsPath: outer }, home)).ok, false);
   const privateRoot = dir(".multi-harness-hub", "Conversations");
   const link = path.join(home, "alias");
   fs.symlinkSync(privateRoot, link, "junction");
-  assert.equal(open(home, dir("Documents"), privateRoot, link, dir(".codex", "sessions"),
+  for (const entry of [home, dir("Documents"), privateRoot, link, dir(".codex", "sessions"),
     dir(".multi-harness-hub", "staged-attachments", "batch"), dir("Parent A", "node_modules"),
-    path.join(home, "absent")), false);
+    path.join(home, "absent")]) assert.equal((await add(entry)).ok, false);
   assert.equal(fs.existsSync(resolveProjectTopologyStorePath(home)), false);
+});
+
+test("a workspace, an empty Claude log folder and a first ordinary chat leave the project catalog empty", async t => {
+  const { home, outer, child, dir, add } = fixture(t);
+  const logs = dir(".claude", "projects", "-work");
+  const claude = new ClaudeProvider({ baseHome: home });
+  const emptyRoot = createProject({ harness: "codex", rawId: "ws:" + outer, path: outer });
+  const placeholder = { id: "codex", getSnapshot: () => ({ projects: [emptyRoot], sessions: [] }) };
+  const registry = new ProviderRegistry([claude, placeholder], { baseHome: home });
+  assert.equal(registry.loadAll().projectCounts.all, 0);
+  fs.writeFileSync(path.join(logs, "first.jsonl"), JSON.stringify({
+    type: "user", cwd: child, message: { content: "Review project notes" },
+  }) + "\n");
+  claude.invalidateCache();
+  const first = registry.loadAll();
+  assert.equal(first.projectCounts.all, 0);
+  assert.deepEqual(first.standaloneSessions.map(s => [s.id, s.projectPath]), [["first", child]]);
+  assert.equal(fs.existsSync(resolveProjectTopologyStorePath(home)), false);
+  assert.ok((await add(outer)).ok);
+  assert.equal(registry.loadAll().standaloneSessions.length, 1, "parent registration cannot absorb a nested chat");
+  const added = await add(child);
+  assert.ok(added.ok);
+  const restarted = new ProviderRegistry([new ClaudeProvider({ baseHome: home })], { baseHome: home });
+  for (const view of [registry, restarted]) {
+    const data = view.loadAll();
+    assert.equal(data.projectCounts.all, 2);
+    assert.deepEqual(data.sessions.map(s => [s.id, s.projectId]), [["first", added.projectId]]);
+  }
+  hideProjectInTopology({ projectPath: child, baseHome: home });
+  assert.deepEqual(registry.loadAll().standaloneSessions.map(s => s.id), ["first"]);
+});
+
+test("Claude logs sharing one encoded directory keep separate working directories and project names", async t => {
+  const { home, dir, add } = fixture(t);
+  // Claude 把路径分隔符和连字符都编码成“-”，两个真实目录可能共享同一存储位置。
+  const left = dir("work", "docs");
+  const right = dir("work-docs");
+  const logs = dir(".claude", "projects", "-work-docs");
+  for (const [id, cwd] of [["left", left], ["right", right], ["unknown", undefined]]) {
+    fs.writeFileSync(path.join(logs, id + ".jsonl"), JSON.stringify({
+      type: "user", cwd, message: { content: "Write a note" },
+    }) + "\n");
+  }
+  const registry = new ProviderRegistry([new ClaudeProvider({ baseHome: home })], { baseHome: home });
+  const claude = await add(left);
+  const view = registry.loadAll();
+  assert.deepEqual(view.projects.find(p => p.id === claude.projectId).sessions.map(s => s.id), ["left"]);
+  assert.deepEqual(view.standaloneSessions.map(s => s.id).sort(), ["right", "unknown"]);
+  const second = await add(right);
+  await registry.renameProject(null, { projectId: claude.projectId, projectPath: left, newName: "First" });
+  const final = registry.loadAll();
+  const other = final.projects.find(p => p.id === second.projectId);
+  assert.deepEqual(other.sessions.map(s => s.id), ["right"]);
+  assert.equal(other.name, "work-docs");
+  assert.equal(other.harnessNames.claude, "work-docs");
+  assert.deepEqual(final.standaloneSessions.map(s => s.id), ["unknown"]);
+  const trashed = [];
+  fs.mkdirSync(path.join(logs, "memory"));
+  fs.mkdirSync(path.join(logs, "left"));
+  const result = await registry.get("claude").deleteProject({
+    Uri: { file: uri }, workspace: { fs: { delete: async item => trashed.push(item.fsPath) } },
+  }, { rawId: "-work-docs", projectPath: left });
+  assert.ok(result.ok);
+  assert.deepEqual(trashed.sort(), [path.join(logs, "left"), path.join(logs, "left.jsonl")]);
 });
 
 test("a loose file requires confirmation and cannot silently register a replacement directory", async t => {
@@ -124,44 +181,46 @@ test("a loose file requires confirmation and cannot silently register a replacem
   assert.equal(snapshot().length, 3);
 });
 
-test("only a live, two-way Git worktree link can enroll its main repository", t => {
-  const { open, outer, other, dir, snapshot } = fixture(t);
+test("only a live, two-way Git worktree link can enroll its main repository", async t => {
+  const { add, outer, other, dir, snapshot } = fixture(t);
   const admin = dir("Parent A", ".git", "worktrees", "linked");
   const pointer = path.join(other, ".git");
   fs.writeFileSync(pointer, "gitdir: " + admin + "\n");
   fs.writeFileSync(path.join(admin, "gitdir"), pointer + "\n");
-  assert.equal(open(other), true);
+  assert.equal((await add(other)).projectPath, outer);
   assert.deepEqual(snapshot().map(p => p.path), [outer]);
-  assert.equal(open(other, outer), false);
+  assert.equal((await add(outer)).projectId, (await add(other)).projectId);
   const unrelated = dir("unrelated");
   fs.writeFileSync(path.join(unrelated, ".git"), "gitdir: " + admin + "\n");
-  assert.equal(open(unrelated), true);
+  assert.equal((await add(unrelated)).projectPath, unrelated);
   assert.deepEqual(snapshot().map(p => p.path).sort(), [outer, unrelated].sort());
 });
 
-test("only distinct edits in a single other root can rehome a session, never references or mixed writes", t => {
-  const { home, open, outer, child, other } = fixture(t);
-  open(outer, child, other);
+test("only distinct edits in a single other root can rehome a session, never references or mixed writes", async t => {
+  const { home, add, outer, child, other } = fixture(t);
+  for (const folder of [outer, child, other]) assert.ok((await add(folder)).ok);
   const a = path.join(other, "a.js");
   const b = path.join(other, "b.js");
   const c = path.join(child, "c.js");
   const provider = { id: "codex", getSnapshot() {
     const project = createProject({ harness: "codex", rawId: "root", path: outer });
-    const add = (id, ...items) => project.sessions.push(createSession({
+    const addSession = (id, ...items) => project.sessions.push(createSession({
       harness: "codex", id, project,
       files: items.map(([file, kind = "edited"]) => ({ path: file, kind, name: path.basename(file) })),
     }));
-    add("linked", [a, "linked"], [b, "linked"]);
-    add("read", [a, "read"], [b, "read"]);
-    add("one-edit", [a], [b, "linked"]);
-    add("mixed", [a], [b], [c]);
-    add("duplicate", [a], [a]);
-    add("edited", [a], [b], [c, "linked"]);
+    addSession("linked", [a, "linked"], [b, "linked"]);
+    addSession("read", [a, "read"], [b, "read"]);
+    addSession("one-edit", [a], [b, "linked"]);
+    addSession("mixed", [a], [b], [c]);
+    addSession("moved", [a], [b]);
+    for (const file of project.sessions.at(-1).files) file.relocated = true;
+    addSession("duplicate", [a], [a]);
+    addSession("edited", [a], [b], [c, "linked"]);
     return { projects: [project], sessions: project.sessions };
   } };
   const result = new ProviderRegistry([provider], { baseHome: home }).loadAll();
   assert.deepEqual(result.projects.find(p => p.path === other).sessions.map(s => s.id), ["edited"]);
-  assert.equal(result.projects.find(p => p.path === outer).sessions.length, 5);
+  assert.equal(result.projects.find(p => p.path === outer).sessions.length, 6);
   assert.equal(Object.keys(readProjectTopology(home).sessionOverrides).length, 0);
 });
 
