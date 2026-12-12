@@ -54,7 +54,13 @@ static void postMouse(NSEventType type, NSPoint screenPoint) {
 }
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)op {
     // 仅报告系统结果。调用方还要核对接收目标与文件内容。
-    exit(op == (cancelDrag ? NSDragOperationNone : NSDragOperationCopy) ? 0 : 2);
+    NSDragOperation expected = cancelDrag ? NSDragOperationNone : NSDragOperationCopy;
+    if (op != expected) {
+        fprintf(stderr, "AppKit drag ended at (%.1f, %.1f), op %lu, expected %lu\n",
+            point.x, point.y, (unsigned long)op, (unsigned long)expected);
+        exit(2);
+    }
+    exit(0);
 }
 @end
 
@@ -108,7 +114,8 @@ int main(int argc, const char *argv[]) {
                 postMouse(NSEventTypeLeftMouseDown, start);
             } else if (step < release) {
                 double progress = fmin((step - 10.) / moves, 1.);
-                if (cancelDrag && step > 10 + moves) progress = 0;
+                // 松手前仍保持短距离移动，让低帧率虚拟显示器也会发送 dragover。
+                if (step > 10 + moves) progress = cancelDrag ? 0 : 1. - (release - step) / 100.;
                 postMouse(NSEventTypeLeftMouseDragged, NSMakePoint(start.x + (target.x - start.x) * progress, start.y));
             } else if (step == release) {
                 postMouse(NSEventTypeLeftMouseUp, cancelDrag ? start : target);

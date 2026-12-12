@@ -33,6 +33,17 @@ async function run() {
     let rail;
     for (const frame of f.page.frames()) if (await frame.locator("#railStage").count().catch(() => 0)) rail = frame;
     assert.ok(rail);
+    // 只记录隔离窗体的命中和事件类型，区分启动失败、系统拒收和命令分发失败。
+    for (const frame of [rail, f.native, f.page]) await frame.evaluate(() => {
+      window.dragTrace = [];
+      for (const type of ["dragenter", "dragleave", "dragover", "drop"]) {
+        window.addEventListener(type, event => {
+          if (window.dragTrace.at(-1)?.type !== type) window.dragTrace.push({
+            type, width: innerWidth, x: event.clientX, y: event.clientY, types: Array.from(event.dataTransfer.types),
+          });
+        }, true);
+      }
+    });
     const collapsed = () => rail.waitForFunction(() => innerWidth < 60 && !document.body.classList.contains("is-dropzone"), undefined, { timeout: 4000 });
     await collapsed();
     // 进入接收区后返回拖动源并松手。不得留下一条投递命令或遮挡下一次操作。
@@ -50,11 +61,19 @@ async function run() {
       });
       await collapsed();
       const previous = messages().length;
-      await dragToComposer(f, files, fast);
+      for (const frame of [rail, f.native, f.page]) await frame.evaluate(() => { window.dragTrace = []; });
+      let sourceError;
+      try { await dragToComposer(f, files, fast); } catch (error) { sourceError = error; }
       count += files.length;
       for (let n = 0; n < 30 && messages().filter(m => m.type === "received").length < count; n++) await delay(100);
       const events = messages().slice(previous);
       console.log(fast ? "fast" : "regular", events.map(m => m.event || m.type));
+      if (sourceError || events.filter(m => m.type === "received").length !== files.length) {
+        for (const [name, frame] of [["rail", rail], ["native", f.native], ["editor", f.page]]) {
+          console.error(name, JSON.stringify(await frame.evaluate(() => window.dragTrace)));
+        }
+        if (sourceError) throw sourceError;
+      }
       assert.equal(events.filter(m => m.type === "nativeDrop").length, 0);
       const delivered = events.filter(m => m.type === "received").map(m => m.file);
       assert.equal(delivered.length, files.length);
