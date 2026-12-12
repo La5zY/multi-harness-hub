@@ -21,7 +21,8 @@ const {
   resolveProjectBucketDir,
   collectGitDiff,
 } = require("./gitWorkspace");
-const { extractEntrySummary } = require("./fileTreeSync");
+const { applyPathRemaps, extractEntrySummary } = require("./fileTreeSync");
+const { matchesProjectDirectory, readProjectTopology } = require("./projectFolderStore");
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
 function _makeId(prefix) {
@@ -517,8 +518,9 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
 
 // 保存 Studio 制品元数据 JSON，并同步生成对应的 `.html` 或 `.md` 交付文件（含可选工作区输出副本）
 function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME, existingDir) {
-  const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  const studioDir = existingDir || bucket.studioDir;
+  const { studioDir, canonicalRoot } = existingDir
+    ? { studioDir: existingDir, canonicalRoot: projectPath }
+    : resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(studioDir, { recursive: true });
 
   const now = Date.now();
@@ -527,7 +529,7 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
   const exportExt = kind === "doc" ? "md" : "html";
   const exportPath = path.join(studioDir, `${id}.${exportExt}`);
   const jsonPath = path.join(studioDir, `${id}.json`);
-  const baseRoot = bucket.canonicalRoot || normalizePath(projectPath);
+  const baseRoot = canonicalRoot || normalizePath(projectPath);
   const rawOut = String(artifact.outputPath || artifact.workspaceOutputPath || "").trim();
   const workspaceOutputPath = rawOut ? _sanitizeStudioOutputPath(rawOut, baseRoot, exportExt) : "";
 
@@ -573,16 +575,48 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
   return record;
 }
 
+// 文件夹迁移会把整个 Studio 目录一起移动。读取时按当前归属恢复路径，旧记录等正常编辑时再保存。
+function readStudioRecord({ file, root }, baseHome = HOME) {
+  const item = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!item?.id || path.basename(file, ".json") !== item.id) return null;
+  const previous = normalizePath(item.projectPath);
+  if (root === undefined && previous) {
+    // 只凭 ID 打开的旧记录可能指向已被别的项目复用的目录。候选根必须反查到当前制品所在目录。
+    for (const candidate of new Set([applyPathRemaps(previous, baseHome), previous])) {
+      const bucket = resolveProjectBucketDir(candidate, "", baseHome);
+      if (bucket.studioDir === path.dirname(file)) {
+        root = bucket.canonicalRoot;
+        break;
+      }
+    }
+    if (!root) return null;
+  }
+  const projectPath = root || "";
+  if (item.workspaceOutputPath && previous && projectPath && previous !== projectPath) {
+    // 仅跟随项目内部的相对位置，用户指向项目外部的交付副本保持原址。
+    const relative = path.relative(previous, item.workspaceOutputPath);
+    if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep)) {
+      item.workspaceOutputPath = path.join(projectPath, relative);
+    }
+  }
+  item.projectPath = projectPath;
+  item.exportPath = file.slice(0, -".json".length) + (item.kind === "doc" ? ".md" : ".html");
+  if (previous !== projectPath) {
+    item.mentionUri = buildHubMentionUri({ kind: item.kind, id: item.id, projectPath, label: item.title || item.id });
+  }
+  return item;
+}
+
 // 列出指定项目桶下的所有 Studio 交付物（支持按 `deck`/`canvas`/`doc` 类型过滤，按更新时间倒序）
 function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", baseHome = HOME } = {}) {
-  const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  const { studioDir, canonicalRoot } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   if (!fs.existsSync(studioDir)) return [];
   const items = [];
   try {
     for (const f of fs.readdirSync(studioDir)) {
       if (!f.endsWith(".json")) continue;
       try {
-        const obj = JSON.parse(fs.readFileSync(path.join(studioDir, f), "utf8"));
+        const obj = readStudioRecord({ file: path.join(studioDir, f), root: canonicalRoot }, baseHome);
         if (!obj || !obj.id) continue;
         if (kind && obj.kind !== kind) continue;
         items.push(obj);
@@ -596,12 +630,12 @@ function listStudioArtifacts({ projectPath = "", projectName = "", kind = "", ba
 // 仅定位元数据文件；修改操作须在锁内读取其内容，避免使用先前的快照。
 function findStudioArtifactFile({ projectPath = "", projectName = "", artifactId = "", baseHome = HOME }) {
   const cleanId = String(artifactId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "-");
-  if (!cleanId) return "";
+  if (!cleanId) return null;
   const filename = cleanId + ".json";
   if (projectPath || projectName) {
-    const { studioDir } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-    const direct = path.join(studioDir, filename);
-    return fs.existsSync(direct) ? direct : "";
+    const { studioDir, canonicalRoot } = resolveProjectBucketDir(projectPath, projectName, baseHome);
+    const file = path.join(studioDir, filename);
+    return fs.existsSync(file) ? { file, root: canonicalRoot } : null;
   }
   const root = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory");
   let found = "";
@@ -609,18 +643,18 @@ function findStudioArtifactFile({ projectPath = "", projectName = "", artifactId
     for (const bucket of fs.readdirSync(root)) {
       const candidate = path.join(root, bucket, "studio", filename);
       if (!fs.existsSync(candidate)) continue;
-      if (found) return ""; // 仅凭重复 ID 无法确认所属项目。
+      if (found) return null; // 仅凭重复 ID 无法确认所属项目。
       found = candidate;
     }
   }
-  return found;
+  return found ? { file: found } : null;
 }
 
 // 读取公开制品；没有指定项目的旧式 ID 引用仍可跨桶查找。
 function getStudioArtifact(options = {}) {
   try {
-    const file = findStudioArtifactFile(options);
-    return file ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+    const location = findStudioArtifactFile(options);
+    return location ? readStudioRecord(location, options.baseHome) : null;
   } catch {
     return null;
   }
@@ -630,19 +664,28 @@ function getStudioArtifact(options = {}) {
 function withStudioArtifact(options, kind, edit) {
   const label = { deck: "Deck", canvas: "Canvas", doc: "Document" }[kind] || "Artifact";
   const missing = { ok: false, error: `${label} not found: ${options.artifactId}` };
-  const file = findStudioArtifactFile(options);
-  if (!file) return missing;
+  const location = findStudioArtifactFile(options);
+  if (!location) return missing;
+  const { file } = location;
   return withFileLockSync(file, () => {
     let record;
     try {
-      record = JSON.parse(fs.readFileSync(file, "utf8"));
+      record = readStudioRecord(location, options.baseHome);
     } catch {
       return missing;
     }
     if (!record || (kind && record.kind !== kind)) return missing;
-    const dir = path.dirname(file);
-    const save = (updated) => _saveStudioArtifact(record.projectPath || options.projectPath,
-      options.projectName, updated, options.baseHome, dir);
+    // 目录离线或原址已被另一目录占用时，不能把旧记录的工作区副本写给新项目。
+    if (record.projectPath && record.workspaceOutputPath) {
+      const key = process.platform === "darwin" || process.platform === "win32"
+        ? record.projectPath.toLowerCase() : record.projectPath;
+      const owner = readProjectTopology(options.baseHome, { forUpdate: true }).customProjects[key];
+      if (owner?.diskIdentity && !matchesProjectDirectory(owner, record.projectPath)) {
+        return { ok: false, error: "Studio project directory changed or is offline" };
+      }
+    }
+    const save = (updated) => _saveStudioArtifact(record.projectPath,
+      options.projectName, updated, options.baseHome, path.dirname(file));
     return edit(record, save, file);
   });
 }

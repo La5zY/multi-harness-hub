@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
-const { execFileSync } = require("node:child_process");
-const { pathToFileURL } = require("node:url");
+const http = require("node:http");
+const { promisify } = require("node:util");
+const exec = promisify(require("node:child_process").execFile);
 
 const opened = [];
 const vscode = {
@@ -15,12 +16,13 @@ const vscode = {
   workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) },
 };
 const loader = Module._load;
-let NexusDashboardController, buildNexusDashboardHtml, buildAgentSessionsSidebarHtml;
+let NexusDashboardController, buildNexusDashboardHtml, buildAgentSessionsSidebarHtml, buildTurnRailHtml;
 try {
   Module._load = function(name, ...args) { return name === "vscode" ? vscode : loader.call(this, name, ...args); };
   ({ NexusDashboardController } = require("../src/services/nexusDashboardPanel"));
   ({ buildNexusDashboardHtml } = require("../src/ui/nexusDashboardTemplate"));
   ({ buildAgentSessionsSidebarHtml } = require("../src/ui/agentSessionsSidebarTemplate"));
+  ({ buildTurnRailHtml } = require("../src/ui/turnRailTemplate"));
 } finally { Module._load = loader; }
 
 test("dashboard host accepts article and local live-room web links and rejects other URL schemes", async () => {
@@ -32,28 +34,37 @@ test("dashboard host accepts article and local live-room web links and rejects o
 });
 
 // 真实 Chromium 使用两套生产模板和 CSP；普通标点必须保留在文本节点或指定原生属性中。
-test("dashboard and sidebar render literal labels, preserve controls and replace unsupported feed images", {
+test("dashboard and sidebar render literal labels, preserve controls, limit project renames and replace unsupported feed images", {
   skip: !process.env.HUB_TEST_CHROMIUM && "Set HUB_TEST_CHROMIUM to run the browser fixture",
-}, () => {
-  const base = pathToFileURL(path.resolve(__dirname, "..") + path.sep).href;
-  const webview = { cspSource: "file:", asWebviewUri: uri => uri };
+}, async () => {
+  let content = "";
+  const server = http.createServer((req, res) => {
+    if (req.url === "/") return res.end(content);
+    if (/^\/media\/(?:nexusDashboard|agentSessionsSidebar|fileDragAndDrop)\.(js|css)$/.test(req.url)) {
+      res.setHeader("Content-Type", req.url.endsWith("js") ? "text/javascript" : "text/css");
+      return res.end(fs.readFileSync(path.join(__dirname, "..", req.url)));
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  const webview = { cspSource: "'self'", asWebviewUri: uri => uri };
   const label = 'Review <notes> & "quotes"';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-webview-render-"));
-  const build = (html, verify) => {
+  const build = async (html, verify) => {
     const nonce = html.match(/<script nonce="([^"]+)"/)[1];
-    const start = '<script nonce="' + nonce + '">window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(){}})</script>';
+    const start = '<script nonce="' + nonce + '">window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(msg){window.lastMessage=msg}})</script>';
     const end = '<script nonce="' + nonce + '">(' + verify.toString() + ')(' + JSON.stringify(label) + ')</script>';
-    const fixture = path.join(dir, "render.html");
-    fs.writeFileSync(fixture, html.replace("</head>", start + "</head>").replace("</body>", end + "</body>"));
-    const dom = execFileSync(process.env.HUB_TEST_CHROMIUM, [
+    content = html.replace("</head>", start + "</head>").replace("</body>", end + "</body>");
+    const { stdout: dom } = await exec(process.env.HUB_TEST_CHROMIUM, [
       "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run", "--use-mock-keychain",
-      "--password-store=basic", "--user-data-dir=" + path.join(dir, "profile"), "--dump-dom", pathToFileURL(fixture).href,
+      "--password-store=basic", "--user-data-dir=" + path.join(dir, "profile"), "--dump-dom", base,
     ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 });
     assert.match(dom, /<output>verified<\/output>/);
   };
   try {
-    build(buildNexusDashboardHtml(webview, base), function (label) {
-      const send = data => window.dispatchEvent(new MessageEvent("message", { data }));
+    await build(buildNexusDashboardHtml(webview, base), function (label) {
+      const send = data => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data }));
       const at = s => document.querySelector(s);
       send({ type: "nexusState", board: {
         isProjectPinned: true, focusedProjectCards: [{ title: label, harness: "codex", subagents: [
@@ -65,6 +76,7 @@ test("dashboard and sidebar render literal labels, preserve controls and replace
         computePulse: { todayLabel: label, shares: { codex: 75, claude: 25 } },
       } });
       const labels = [".scr-title", ".pf-agent-title", ".sc-w-name", ".rr-name", ".dr-name", ".cf-stats strong"];
+      window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "nexusState", board: {} } }));
       const valid = labels.every(s => at(s)?.textContent === label && at(s)?.children.length === 0) &&
         at(".sc-w-name").dataset.tip === label && at(".rr-main").dataset.tip === label &&
         at('.dr-act-btn[data-act="term"]').dataset.tip.includes(label) && at(".cf-seg.cdx").style.width === "75%";
@@ -72,12 +84,116 @@ test("dashboard and sidebar render literal labels, preserve controls and replace
       send({ type: "briefingState", edition: { items: [{ id: "one", title: label, sourceName: "Example", image: "about:blank" }] } });
       if (valid && at(".img-fallback") && !at(".lead-spread img")) document.body.appendChild(document.createElement("output")).textContent = "verified";
     });
-    build(buildAgentSessionsSidebarHtml(webview, base, [{ id: "codex", name: label }]), function (label) {
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "state", counts: { all: label, codex: 2 } } }));
+    await build(buildAgentSessionsSidebarHtml(webview, base, [{ id: "codex", name: label }]), function (label) {
+      const project = {
+        id: "fixture", name: "Old", harness: "codex", sessions: [],
+        harnessNames: { codex: "Old", claude: "Legacy", other: "Preserve" },
+        backingProjects: [{ harness: "codex", name: "Old" }, { harness: "claude", name: "Legacy" }],
+      };
+      window.dispatchEvent(new MessageEvent("message", {
+        origin: window.origin, source: window, data: { type: "state", projects: [project], counts: { all: label, codex: 2 } },
+      }));
+      window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "state", counts: {all: 99} } }));
       const count = document.querySelector("#cnt-all");
-      if (count.textContent === label && !count.children.length && document.querySelector("#cnt-codex").textContent === "2") {
+      if (count.textContent !== label || count.children.length || document.querySelector("#cnt-codex").textContent !== "2") return;
+      // 验证 F2 改名只同步项目已有的受支持模型，并使用原名向宿主发出请求。
+      document.querySelector(".project-header").dispatchEvent(new KeyboardEvent("keydown", { key: "F2" }));
+      const input = document.querySelector(".rename-input");
+      input.value = label;
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      const names = project.harnessNames;
+      const request = window.lastMessage;
+      if (names.codex === label && names.claude === label && names.other === "Preserve" && !Object.hasOwn(names, "antigravity") &&
+          request.type === "renameProject" && request.newName === label && request.oldName === "Old" &&
+          request.backingProjects.map(item => item.name).join(",") === "Old,Legacy") {
         document.body.appendChild(document.createElement("output")).textContent = "verified";
       }
     });
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 指向 VS Code 安装包内 out/vs/workbench/contrib/webview/browser/pre 目录。
+// 通过原版包装页的 MessagePort 投递消息，保留它的 CSP、沙箱和 acquireVsCodeApi 引导。
+test("VS Code webview wrapper forwards queued and live updates while direct cross-origin messages are ignored", {
+  skip: !process.env.HUB_TEST_WEBVIEW_PRE && "Set HUB_TEST_WEBVIEW_PRE and install playwright-core to test the installed wrapper",
+}, async t => {
+  const { chromium } = require("playwright-core");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || process.env.HUB_TEST_CHROMIUM });
+  t.after(() => browser.close());
+  const parentOrigin = "https://workbench.test";
+  const salt = "render-fixture";
+  const hash = require("node:crypto").createHash("sha256").update(JSON.stringify({ parentOrigin, salt })).digest("hex");
+  const origin = "https://" + BigInt("0x" + hash).toString(32).padStart(52, "0") + ".webview.test";
+  const params = new URLSearchParams({ parentOrigin, origin: salt, id: "fixture", platform: "electron", disableServiceWorker: "1" });
+  const webview = { cspSource: "'self'", asWebviewUri: uri => uri };
+  const base = origin + "/";
+  const cases = [
+    {
+      name: "dashboard", html: buildNexusDashboardHtml(webview, base),
+      initial: { type: "switchMode", mode: "briefing" }, update: { type: "switchMode", mode: "nexus" },
+      initialSelector: 'body[data-mode="briefing"]', updatedSelector: 'body[data-mode="nexus"]',
+    },
+    {
+      name: "sidebar", html: buildAgentSessionsSidebarHtml(webview, base, [{ id: "codex", name: "Codex" }]),
+      initial: { type: "state", counts: { all: 4 } }, update: { type: "state", counts: { all: 7 } },
+      initialSelector: '#cnt-all:text-is("4")', updatedSelector: '#cnt-all:text-is("7")',
+    },
+    {
+      name: "turn rail", html: buildTurnRailHtml(webview, base, "codex"),
+      initial: { type: "turnOutlineState", outline: { harness: "codex", sessionId: "fixture", turns: [
+        { index: 0, turnNumber: 1, prompt: "Question" },
+      ] } },
+      update: { type: "turnOutlineState", outline: null },
+      initialSelector: "#turnRailNav:not([hidden])", updatedSelector: "#turnRailNav[hidden]",
+    },
+  ];
+  for (const { name, html, initial, update, initialSelector, updatedSelector } of cases) {
+    await t.test(name, async t => {
+      const page = await browser.newPage();
+      t.after(() => page.close());
+      page.setDefaultTimeout(5000);
+      await page.route("**/*", route => {
+        const url = new URL(route.request().url());
+        if (url.origin === parentOrigin) return route.fulfill({ contentType: "text/html", body: "<!doctype html>" });
+        if (url.origin !== origin) return route.abort();
+        if (["/index.html", "/fake.html"].includes(url.pathname)) {
+          return route.fulfill({ path: path.join(process.env.HUB_TEST_WEBVIEW_PRE, url.pathname) });
+        }
+        if (/^\/media\/(?:agentSessionsSidebar|nexusDashboard|turnRail|fileDragAndDrop)\.(?:css|js)$/.test(url.pathname)) {
+          return route.fulfill({ path: path.join(__dirname, "..", url.pathname) });
+        }
+        return route.abort();
+      });
+      await page.goto(parentOrigin);
+      await page.evaluate(({ src, html, initial }) => {
+        const wrapper = document.createElement("iframe");
+        wrapper.src = src;
+        window.addEventListener("message", event => {
+          if (event.source !== wrapper.contentWindow || event.origin !== new URL(src).origin || event.data.channel !== "webview-ready") return;
+          window.port = event.ports[0];
+          port.postMessage({ channel: "content", args: { contents: html, options: { allowScripts: true } } });
+          port.postMessage({ channel: "message", args: { message: initial } });
+        });
+        document.body.appendChild(wrapper);
+      }, { src: base + "index.html?" + params, html, initial });
+      const content = await page.frameLocator("iframe").locator("#active-frame").elementHandle();
+      const frame = await content.contentFrame();
+      await frame.locator(initialSelector).waitFor({ state: "attached" });
+      assert.equal(await frame.evaluate(() => window.parent === window), true);
+      // 来源为空的合成事件即使携带同源字符串也不得更新界面。
+      await frame.evaluate(data => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, data })), update);
+      assert.equal(await frame.locator(initialSelector).count(), 1);
+      // 先从外层跨源窗口直发，再经包装页发送完全相同的更新。等浏览器确实投递后再读状态。
+      await frame.evaluate(() => window.addEventListener("message", e => { window.receivedOrigin = e.origin; }));
+      await page.evaluate(({ update, origin }) => frames[0].frames[0].postMessage(update, origin), { update, origin });
+      await frame.waitForFunction(expected => window.receivedOrigin === expected, parentOrigin);
+      assert.equal(await frame.locator(initialSelector).count(), 1);
+      await page.evaluate(message => port.postMessage({ channel: "message", args: { message } }), update);
+      await frame.waitForFunction(expected => window.receivedOrigin === expected, origin);
+      assert.equal(await frame.locator(updatedSelector).count(), 1);
+    });
+  }
 });

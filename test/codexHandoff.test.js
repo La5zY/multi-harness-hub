@@ -16,11 +16,13 @@ function fixture(t, { resumeError = false, windowId = "17", dropTurn = false, ap
   fs.writeFileSync(binary, `
     const fs = require("node:fs");
     const readline = require("node:readline");
+    let failNextResume = ${resumeError};
     readline.createInterface({ input: process.stdin }).on("line", line => {
       const { id, method, params } = JSON.parse(line);
       fs.appendFileSync(${JSON.stringify(log)}, line + "\\n");
       if (id === undefined || !method) return;
-      if (method === "thread/resume" && ${resumeError}) {
+      if (method === "thread/resume" && failNextResume) {
+        failNextResume = false;
         console.log(JSON.stringify({ id, error: { message: "resume failed" } }));
         return;
       }
@@ -108,7 +110,7 @@ for (const sessionId of ["existing", ""]) {
     }]]);
     const requests = f.requests().filter(req => req.method.startsWith("thread/") || req.method === "turn/start");
     assert.deepEqual(requests.map(r => r.method), [sessionId ? "thread/resume" : "thread/start", "turn/start"]);
-    for (const req of requests) assert.equal(req.params.model, "gpt-6.2-astra");
+    for (const req of requests) assert.equal(Object.hasOwn(req.params, "model"), false, "respect the active Codex profile");
     assert.equal(requests[1].params.threadId, threadId);
     assert.equal(requests[0].params.sandbox, undefined);
     assert.equal(requests[0].params.approvalPolicy, undefined);
@@ -142,6 +144,89 @@ test("missing window routing fails before submitting a turn", async t => {
   assert.match((await f.send("")).error, /current VS Code window/);
   assert.deepEqual(f.requests(), []);
   assert.deepEqual(f.routes, []);
+});
+
+test("a foreground resume retry stays in Insiders and submits the original thread once", async t => {
+  const f = fixture(t, { resumeError:true });
+  const opened = [];
+  f.api.env.uriScheme = "vscode-insiders";
+  f.api.env.openExternal = async ({ scheme, path, query }) => { opened.push([scheme, path, query]); return true; };
+  f.provider._sleep = async () => {};
+  f.provider.detectFocusedSession = () => ({ sessionId:"existing" });
+  f.provider.hasSessionOnDisk = () => true;
+  f.provider.detectCapabilities = () => ({ hasExtension:true });
+  const result = await f.send("existing", { sideChatHandoff:false, sessionTitle:"" });
+  assert.equal(result.ok, true);
+  assert.equal(result.sessionId, "existing");
+  assert.deepEqual(opened, ["/local/existing", "/", "/local/existing"].map(route =>
+    ["vscode-insiders", route, "windowId=17"]));
+  const methods = f.requests().filter(r => r.method.startsWith("thread/") || r.method === "turn/start");
+  assert.deepEqual(methods.map(r => r.method), ["thread/resume", "thread/resume", "turn/start"]);
+  assert.ok(methods.every(r => r.params.threadId === "existing"));
+
+  // 首次打开被拒时，精读的完成回执不能再次尝试导航。
+  const denied = fixture(t);
+  denied.provider.detectCapabilities = () => ({ hasExtension:true });
+  const refused = [];
+  denied.api.env.openExternal = async uri => { refused.push(uri.path); return false; };
+  const reply = await denied.send("existing", { sideChatHandoff:false, sessionTitle:"" });
+  assert.equal(reply.ok, true);
+  assert.deepEqual(refused, ["/local/existing"]);
+  assert.equal(denied.requests().filter(req => req.method === "turn/start").length, 1);
+});
+
+test("a rejected current-window command cannot submit or replay a handoff", async t => {
+  const f = fixture(t);
+  f.api.commands.executeCommand = async (cmd, uri) => { f.routes.push([cmd, uri]); return false; };
+  const response = await f.send("existing");
+  assert.equal(response.accepted, false);
+  assert.equal(f.routes.length, 1);
+  assert.deepEqual(f.requests().filter(req => req.method !== "initialize" && req.method !== "initialized")
+    .map(req => req.method), ["thread/resume"]);
+});
+
+test("Codex archive and delete leave only the targeted conversation in the current Insiders window", async t => {
+  const { api, provider } = fixture(t);
+  const opened = [], mutations = [];
+  api.env.uriScheme = "vscode-insiders";
+  api.env.openExternal = async ({ scheme, authority, path, query }) => {
+    opened.push([scheme, authority, path, query]);
+    return true;
+  };
+  provider._sleep = async () => {};
+  provider._rpc = async (_host, method) => { mutations.push(method); return { ok:true }; };
+  provider._syncCompanionStores = () => {};
+  provider.detectFocusedSession = () => ({ sessionId:"active" });
+  await provider.archiveSession(api, { sessionId:"other" });
+  assert.deepEqual(opened, []);
+  await provider.archiveSession(api, { sessionId:"active" });
+  await provider.deleteSession(api, { sessionId:"active" });
+  assert.deepEqual(opened, Array(2).fill(["vscode-insiders", "openai.chatgpt", "/", "windowId=17"]));
+  assert.deepEqual(mutations, ["thread/archive", "thread/archive", "thread/delete"]);
+});
+
+test("a stale or unaddressed window never receives an ordinary Codex route or a Home fallback", async t => {
+  const { api, provider, routes } = fixture(t);
+  api.window = { state: { focused:true } };
+  api.env.openExternal = async uri => { routes.push(uri); return true; };
+  provider.detectFocusedSession = () => ({ sessionId:"active" });
+  provider._sleep = async () => {};
+  for (const invalid of [{ query:"" }, { query:"windowId=1&windowId=2" }, { authority:"other" },
+    { scheme:"vscode-insiders" }, { path:"/local/wrong" }, null]) {
+    api.env.asExternalUri = async uri => {
+      if (!invalid) throw Error("closed");
+      return { ...uri, query:"windowId=17", ...invalid };
+    };
+    assert.equal(await provider.launchInExtension(api, { sessionId:"active" }), false);
+    await provider._navigateSideChatAway(api, "active");
+    assert.deepEqual(routes, []);
+  }
+  api.env.asExternalUri = async uri => {
+    api.window.state.focused = false;
+    return { ...uri, query:"windowId=17" };
+  };
+  assert.equal(await provider.launchInExtension(api, { sessionId:"active" }), false);
+  assert.deepEqual(routes, []);
 });
 
 test("connection lost after submission reports unknown acceptance and never repeats the turn", async t => {

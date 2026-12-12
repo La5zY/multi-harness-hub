@@ -1573,7 +1573,7 @@ test("Project-First Unification & Cross-Harness Shared Memory Hub (Session / Cod
         /<!-- Add permanent[\s\S]*?-->/,
         "- Pinned Decision: Tensor shape flow comments are mandatory."
       );
-    fs.writeFileSync(sync1.memoryFile, editedMem, "utf8");
+    require("../src/core/fileStore").atomicWriteTextSync(sync1.memoryFile, editedMem);
 
     // Launch `continue` on Markdown file (`PROPOSAL.md`) with Codex
     const mdCollab = await buildCollaborativeActionPayload({
@@ -2608,15 +2608,11 @@ test("Stdio MCP server discovers the full tool catalog and completes Studio, roo
       assert.ok(listResp.result.tools.some((t) => t.name === "hub_ask_peer_agent"));
 
       // 对真实 stdio 状态响应做检查，隔离的回环守护进程和房间只使用临时测试账户。
-      const { startLiveRoomServer, httpJsonRequest, writeActiveRoomConfig } = require("../src/daemon/liveRoomDaemon");
+      const { startLiveRoomServer, createHostedRoom } = require("../src/daemon/liveRoomDaemon");
       const localDaemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: fakeHome });
       try {
-        const room = await httpJsonRequest("POST", localDaemon.info.localApiUrl + "/api/rooms/create",
-          { projectPath: projDir }, { "X-Daemon-Token": localDaemon.info.token });
+        const room = await createHostedRoom(localDaemon.info, { projectPath: projDir, roomName: "MCP test room" }, fakeHome);
         assert.ok(room.ok);
-        writeActiveRoomConfig({ mode: "host", roomId: room.roomId, projectPath: projDir,
-          apiBaseUrl: localDaemon.info.localApiUrl, localUrl: room.localUrl,
-          lanUrl: room.lanUrl, inviteToken: room.inviteToken }, fakeHome, projDir);
         const status = await callTool("hub_room_status");
         assert.equal(status.info.port, localDaemon.info.port);
         assert.equal(status.activeRoom.roomId, room.roomId);
@@ -2748,10 +2744,12 @@ test("Live Room credential files use owner-only permissions on creation, restart
   let daemon;
   try {
     daemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: temp });
+    const cfg = { roomId: "fixture", projectPath: temp, inviteToken: "test-invite-for-this-room" };
     const created = await httpJsonRequest("POST", daemon.info.localApiUrl + "/api/rooms/create",
-      { roomId: "fixture" }, { "X-Daemon-Token": daemon.info.token });
-    assert.ok(created.ok);
-    const cfg = { roomId: created.roomId, projectPath: temp, inviteToken: created.inviteToken };
+      cfg, { "X-Daemon-Token": daemon.info.token });
+    assert.equal(created.ok, true);
+    assert.equal(created.roomId, cfg.roomId);
+    assert.equal(created.inviteToken, cfg.inviteToken);
     writeActiveRoomConfig(cfg, temp, temp);
     check();
     await daemon.close();
@@ -3433,7 +3431,8 @@ test("Native Explorer Sidebar Integration: Agent Sessions mounted directly insid
       '.monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i])'
     )
   );
-  assert.ok(glassCss.includes('src*="extensionId=open-harness.multi-harness-hub"'));
+  assert.ok(glassCss.includes('.webview-overlay-content iframe.webview[src*="purpose=webviewView" i]'),
+    "the Hub sidebar keeps the host drop target enabled");
 });
 
 // 45. 校验去重型 Studio 面板、收敛为全量 39 项 MCP Tool Calls（含跨模型 `hub_ask_peer_agent`）、全局规则自动触发指引无损注入与嵌套独立子项目根隔离
@@ -4139,12 +4138,8 @@ test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay su
     glassCss.includes('iframe.webview[src*="purpose=webviewView" i]'),
     "glass.css must unblock all webviewView iframes case-insensitively without waiting for .ready"
   );
-  assert.ok(
-    glassCss.includes('iframe.webview[src*="openai.chatgpt" i]') &&
-      glassCss.includes('iframe.webview[src*="claude-code" i]') &&
-      glassCss.includes('iframe.webview[src*="google-antigravity" i]'),
-    "glass.css must match GPT, Claude, and Antigravity webview iframes case-insensitively"
-  );
+  assert.doesNotMatch(glassCss, /iframe\.webview\[src\*="(?:openai\.chatgpt|claude-code|google-antigravity)"/i,
+    "extension-wide rules also match the native editor panel");
   assert.ok(
     glassCss.includes(".monaco-workbench .part.auxiliarybar #monaco-pane-drop-overlay") &&
       glassCss.includes("pointer-events: none !important;"),
@@ -5015,13 +5010,13 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(fs.existsSync(path.join(slugA, "cld-visible.jsonl")), false);
     assert.equal(fs.existsSync(path.join(slugB, "cld-visible.jsonl")), false);
 
-    // Webview state persistence (`vscode.getState` / `vscode.setState`) + `reloadWebviewAction` sync
+    // 保留面板状态，左侧会话变更不能重载整个窗口的 Webview。
     const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
     const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
     const svpJs = fs.readFileSync(path.join(rootDir, "src", "services", "agentSessionsSidebar.js"), "utf8");
     assert.ok(webviewJs.includes("vscode.getState") && webviewJs.includes("vscode.setState"));
     assert.ok(welcomeJs.includes("vscode.getState") && welcomeJs.includes("vscode.setState"));
-    assert.ok(svpJs.includes("workbench.action.webview.reloadWebviewAction"));
+    assert.ok(!svpJs.includes("workbench.action.webview.reloadWebviewAction"), "session changes must not reload unrelated chats");
 
     // 4) Universal Side Chat Turn Directory Rail (`• | • | ... ⦿`) across Antigravity, Codex, and Claude Code
     const fakeHome = path.join(tmp, "turn-home");
@@ -5284,20 +5279,12 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         );
         const registeredByAgyLoop = [];
         {
-          let a,
-            b,
-            c =
-              (a = mockAgyPkgJson) == null
-                ? void 0
-                : (b = a.contributes) == null
-                  ? void 0
-                  : b.commands;
-          if (Array.isArray(c)) {
-            a = "antigravity.dynamic.";
-            for (const d of c) {
-              if (typeof d.command === "string" && d.command.startsWith(a)) {
-                c = d.command;
-                registeredByAgyLoop.push([c, c.substring(a.length)]);
+          const commands = mockAgyPkgJson.contributes?.commands;
+          if (Array.isArray(commands)) {
+            const prefix = "antigravity.dynamic.";
+            for (const {command} of commands) {
+              if (typeof command === "string" && command.startsWith(prefix)) {
+                registeredByAgyLoop.push([command, command.substring(prefix.length)]);
               }
             }
           }
@@ -5559,7 +5546,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         turnRailJs.includes("applyDockWaveFrame") &&
         turnRailJs.includes("WAVE_RADIUS_PX") &&
         turnRailJs.includes("resolveTappedRecord") &&
-        turnRailJs.includes("relPath: fname") &&
         !turnRailJs.includes("dotRecords"),
       "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, first-click pointerup jump delivery, and zero undefined dotRecords references"
     );
@@ -6143,15 +6129,15 @@ test("Codex Native Turn-Jump State Machine (rn viewport parity), Cross-Platform 
   }
 
   // 校验 macOS JXA 与 Windows PowerShell 脚本均内置前台 PID 安全守卫并在每步末尾完整释放 Option/Alt 修饰键
-  const jxaScript = buildDarwinJxaStepScript(["up", "down"], 71151, 260);
+  const jxaScript = buildDarwinJxaStepScript();
   assert.ok(jxaScript.includes("$.AXIsProcessTrusted()"));
-  assert.ok(jxaScript.includes("var targetPid = 71151;"));
-  assert.ok(jxaScript.includes("var codes = [126,125];"));
+  assert.ok(jxaScript.includes("var targetPid = request.editorPid;"));
+  assert.ok(jxaScript.includes("? 126 : 125"));
   assert.ok(jxaScript.includes("$.CGEventSetFlags(optUp, 0);"));
 
-  const psScript = buildWin32PowerShellStepScript(["up", "down"], 4242, 260);
-  assert.ok(psScript.includes("$targetPid = [uint32]4242"));
-  assert.ok(psScript.includes("0x26,0x28"));
+  const psScript = buildWin32PowerShellStepScript();
+  assert.ok(psScript.includes("$targetPid = [uint32]$request.editorPid"));
+  assert.ok(psScript.includes("{ 0x26 } else { 0x28 }"));
   assert.ok(psScript.includes("keybd_event(0x12, 0, 0x0002, UIntPtr.Zero)"));
 
   // 校验子进程驱动器对 OK / ERR_AX_PERMISSION / 半途 kill 取消的精确解析
@@ -6780,11 +6766,13 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       registry: reg,
       bridge,
     });
+    codexRail._view = { visible: true, webview: { postMessage: async () => true } };
     codexRail.setExternalDragActive(true);
     assert.equal(codexRail._railUiMode, "dropzone");
 
+    await codexRail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 1, dragRevision: 1 });
     await codexRail._handleMessage({
-      type: "attachDroppedFiles",
+      type: "attachDroppedFiles", dropId: 1, dragRevision: 1,
       filePaths: [],
       entries: [
         {
@@ -6851,8 +6839,9 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     "agentSessionsSidebar.js must guard scrollActiveProjectAndSessionIntoView with lastUserScrollAt and lastAutoScrolledSessionKey"
   );
   assert.ok(
-    webviewJsSrc.includes("encodeURIComponent(seg)"),
-    "agentSessionsSidebar.js toFileUri must segment-encode # and ? safely"
+    webviewJsSrc.includes("window.hubFileDragAndDrop") &&
+      fs.readFileSync(path.join(rootDir, "media", "fileDragAndDrop.js"), "utf8").includes("encodeURIComponent(seg)"),
+    "shared toFileUri must segment-encode # and ? safely"
   );
 
   // 2. Neutral ~/.multi-harness-hub/Conversations mount for 0-folder Codex compatibility + collapse-safe Explorer header hiding
@@ -7234,6 +7223,13 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
             getExtension: () => ({ isActive: true, activate: async () => ({}) }),
           },
           env: {
+            uriScheme: "vscode",
+            asExternalUri: async uri => {
+              const u = new URL(String(uri));
+              u.searchParams.set("windowId", "42");
+              return { scheme:u.protocol.slice(0, -1), authority:u.host, path:u.pathname,
+                query:u.search.slice(1), toString: () => u.href };
+            },
             openExternal: async (uri) => {
               openedUris.push(String(uri.toString()));
               execOrder.push({ cmd: "env.openExternal", args: [String(uri.toString())] });

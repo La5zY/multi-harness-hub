@@ -27,7 +27,7 @@ const {
 const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
-const { statToken, statDirFilesToken, readFileTailUtf8 } = require("../core/fileChangeCache");
+const { statToken, statDirFilesToken, readFileTailUtf8, readFileHeadTailUtf8, withRegularFile, fileRevision, readUtf8Range } = require("../core/fileChangeCache");
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
@@ -70,6 +70,20 @@ async function beforeHandoffStart(deadline, signal, action) {
   }
 }
 
+// 由当前宿主生成带窗口编号的 URI。路由不完整时不交给系统选择默认编辑器。
+async function resolveCodexWindowRoute(vscodeApi, target, refresh = false) {
+  const { env, Uri } = vscodeApi;
+  const invalid = "Unable to address Codex Side Chat in the current VS Code window";
+  if (!env?.uriScheme || !env.asExternalUri) throw new Error(invalid);
+  const query = refresh ? `?ts=${Date.now()}` : "";
+  const uri = Uri.parse(`${env.uriScheme}://openai.chatgpt${target}${query}`);
+  const route = await env.asExternalUri(uri);
+  const ids = new URLSearchParams(route?.query).getAll("windowId");
+  if (ids.length !== 1 || !/^[1-9]\d*$/.test(ids[0]) || route.scheme !== env.uriScheme ||
+      route.authority !== "openai.chatgpt" || route.path !== decodeURIComponent(target)) throw new Error(invalid);
+  return route;
+}
+
 // 统一最近列表与旧线程选择器的标题优先级和展示长度。
 function codexThreadTitle(row, indexTitles) {
   const id = String(row.id || "").trim();
@@ -96,8 +110,7 @@ class CodexProvider extends BaseProvider {
       name: "Codex",
       shortName: "Codex",
       extensionId: "openai.chatgpt",
-      flagshipModel: "GPT-6.2 Astra",
-      models: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }],
+      flagshipModel: "Codex",
       desktopAppPaths: ["/Applications/Codex.app", "/Applications/ChatGPT.app"],
     });
     this._rootDir = path.join(baseHome, ".codex");
@@ -724,11 +737,25 @@ class CodexProvider extends BaseProvider {
     }
   }
 
-  // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
+  // 路由解析期间可能切换窗口或点击另一条会话，交付前后都要检查导航是否仍有效。
+  async _openWindowRoute(vscodeApi, target, isCurrent, refresh = false) {
+    try {
+      if (!isCurrent()) return false;
+      const route = await resolveCodexWindowRoute(vscodeApi, target, refresh);
+      if (!isCurrent()) return false;
+      return await vscodeApi.env.openExternal(route) !== false && isCurrent();
+    } catch {
+      return false;
+    }
+  }
+
+  // 在当前窗口打开指定线程或新建对话。
   async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
-    if (!(await this._ensureExtensionActive(vscodeApi))) return false;
-    // 封装针对当前 VS Code 实例的安全命令调用简写
-    const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
+    const navigation = Symbol();
+    this._navigationRequest = navigation;
+    const isCurrent = () => this._navigationRequest === navigation && vscodeApi.window?.state?.focused !== false;
+    if (!(await this._ensureExtensionActive(vscodeApi)) || !isCurrent()) return false;
+    const exec = cmd => isCurrent() && this._execCommand(vscodeApi, cmd);
 
     // 直接切换到右侧 Secondary Side Bar 的 Codex 视图，兼顾旧版 VS Code 侧栏容器
     // Switch the right Secondary Side Bar directly to Codex, falling back to chatgpt.openSidebar
@@ -742,21 +769,15 @@ class CodexProvider extends BaseProvider {
     };
 
     if (sessionId) {
-      // 先通过官方 `vscode://openai.chatgpt/local/<id>` 路由投递目标会话（内部自动聚焦并导航到目标线程），再确保右侧辅助栏可见，杜绝先渲染旧会话再跳到目标会话的闪烁
-      const query = refresh ? `?ts=${Date.now()}` : "";
-      const uri = vscodeApi.Uri.parse(
-        `${vscodeApi.env.uriScheme || "vscode"}://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
-      );
-      const route = vscodeApi.env.asExternalUri ? await vscodeApi.env.asExternalUri(uri) : uri;
-      const opened = await vscodeApi.env.openExternal(route);
-      if (opened === false) return false;
+      // 先打开目标，再显示容器，避免短暂露出旧会话。
+      const target = "/local/" + encodeURIComponent(sessionId);
+      if (!await this._openWindowRoute(vscodeApi, target, isCurrent, refresh)) return false;
       await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }
     if (isNew) {
-      await focusCodexSidebar();
-      await exec("chatgpt.newChat");
-      return true;
+      if (!await focusCodexSidebar()) return false;
+      return exec("chatgpt.newChat");
     }
     return focusCodexSidebar();
   }
@@ -790,26 +811,35 @@ class CodexProvider extends BaseProvider {
     // Focus Codex Side Chat directly onto the existing persistent session if known (never open a blank new chat)
     // 为接力准备步骤应用提交前的期限检查。
     const prepare = action => sideChatHandoff ? beforeHandoffStart(deadline, signal, action) : action();
-    let windowRoute;
+    let windowRoute, navigation, initialFocus;
+    // 启动期间有新点击，或原生面板已经切到别的会话时，迟到的结果只能更新记录。
+    const canRefreshThread = threadId => {
+      if (taskDispatch || sideChatHandoff || this._navigationRequest !== navigation ||
+          vscodeApi.window?.state?.focused === false) return false;
+      const current = this.detectFocusedSession();
+      return (threadId && current.sessionId === threadId) ||
+        (current.sessionId === initialFocus.sessionId && current.isHomeScreen === initialFocus.isHomeScreen &&
+          current.focusedAt === initialFocus.focusedAt);
+    };
     if (sideChatHandoff) {
       try {
         if (!(await prepare(() => this._ensureExtensionActive(vscodeApi)))) {
           return { ok: false, accepted: false, error: "The Codex extension is unavailable in this window" };
         }
-        const route = vscodeApi.Uri.parse(`${vscodeApi.env.uriScheme}://openai.chatgpt/local/`);
-        windowRoute = await prepare(() => vscodeApi.env.asExternalUri(route));
-        const windowId = new URLSearchParams(windowRoute.query).get("windowId");
+        windowRoute = await prepare(() => resolveCodexWindowRoute(vscodeApi, "/local/"));
         const commands = await prepare(() => vscodeApi.commands.getCommands());
-        if (!/^\d+$/.test(windowId || "") || windowRoute.authority !== route.authority ||
-            windowRoute.scheme !== route.scheme || windowRoute.path !== route.path ||
-            !commands.includes("vscode.open")) {
+        if (!commands.includes("vscode.open")) {
           throw new Error("Unable to address Codex Side Chat in the current VS Code window");
         }
       } catch (error) {
         return { ok: false, accepted: false, error: error.message };
       }
-    } else {
-      await this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
+    } else if (!taskDispatch) {
+      initialFocus = this.detectFocusedSession();
+      const opening = this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
+      navigation = this._navigationRequest;
+      // 原生路由被拒时 CLI 仍可完成已请求的精读，回执不得再次打开同一窗口。
+      if (!await opening) navigation = null;
     }
 
     const hasProject = projectPath && fs.statSync(projectPath, { throwIfNoEntry: false })?.isDirectory();
@@ -828,7 +858,7 @@ class CodexProvider extends BaseProvider {
     let nextRpcId = 1;
     let buf = "";
     const pending = new Map();
-    const listeners = [];
+    let onTurnMessage;
     let closed = false;
 
     // 关闭 RPC 并请求停止。进程和标准流实际关闭后再解除所有权。
@@ -892,46 +922,6 @@ class CodexProvider extends BaseProvider {
         }
       });
 
-    // 监听 `codex app-server` 事件流直到目标线程本轮回复生成完毕（`turn/completed`）
-    const waitTurnDone = (targetThreadId, timeoutMs = 180000) =>
-      new Promise((resolve) => {
-        let done = false;
-        // 单次收口解绑消息监听器、清理超时定时器并返回本轮生成结果
-        const settle = (res) => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          child.off("close", onClose);
-          const idx = listeners.indexOf(onMsg);
-          if (idx !== -1) listeners.splice(idx, 1);
-          resolve(res);
-        };
-        const timer = setTimeout(() => settle({ ok: false, timedOut: true }), timeoutMs);
-        // 当 `codex app-server` 提前断开时立即按关闭状态收口等待 Promise
-        const onClose = () => settle({ ok: false, closed: true });
-        // 流式累加增量回答文本并在收到 `turn/completed` 或错误事件时完成收口
-        const onMsg = (msg) => {
-          if (msg.method === "turn/completed") {
-            const tid = msg.params?.threadId;
-            if (!tid || tid === targetThreadId) {
-              const status = msg.params?.turn?.status || "";
-              settle({ ok: status !== "failed", status });
-              return true;
-            }
-          }
-          if (msg.method === "turn/failed" || msg.method === "error") {
-            const tid = msg.params?.threadId;
-            if (!tid || tid === targetThreadId) {
-              settle({ ok: false, error: msg.params?.message || "turn failed" });
-              return true;
-            }
-          }
-          return false;
-        };
-        listeners.push(onMsg);
-        child.once("close", onClose);
-      });
-
     // 将当前线程的操作审批交给用户，其余不支持的服务端请求显式拒绝。
     const replyToServerRequest = async ({ id, method, params }) => {
       let response = { error: { code: -32601, message: "Unsupported Codex client request" } };
@@ -975,10 +965,8 @@ class CodexProvider extends BaseProvider {
           const waiter = pending.get(msg.id);
           pending.delete(msg.id);
           waiter.resolve(msg);
-        } else if (msg.method) {
-          for (let i = listeners.length - 1; i >= 0; i--) {
-            if (listeners[i](msg)) listeners.splice(i, 1);
-          }
+        } else if (msg.method && msg.id === undefined) {
+          onTurnMessage?.(msg);
         }
       }
     });
@@ -1010,9 +998,9 @@ class CodexProvider extends BaseProvider {
 
       // 优先复用固定的精读会话；若因右侧面板正打开同一线程而短暂占锁，先切回根路由释放句柄再重试一次，杜绝误调 thread/start 新开对话框
       // Resume the persistent deep-read thread; if momentarily locked by the open webview, release via root route `/` and retry before ever creating a new thread
-      const model = sideChatHandoff ? { model: "gpt-6.2-astra" } : {};
+      // 模型和推理强度由当前 Codex 配置决定，Hub 不覆盖用户的选择。
       if (sideChatHandoff && sessionId) {
-        const response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId, ...model }));
+        const response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId }));
         if (response.error || response.result?.thread?.id !== sessionId) {
           throw new Error(response.error?.message || "Codex did not resume the requested thread");
         }
@@ -1020,14 +1008,12 @@ class CodexProvider extends BaseProvider {
         reused = true;
       } else if (sessionId) {
         let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
-        if ((!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
-          try {
-            await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-          } catch {}
+        if (!taskDispatch && (!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
+          if (canRefreshThread(sessionId)) await this._navigateSideChatAway(vscodeApi, sessionId, 0);
           await this._sleep(350);
           resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
         }
-        if (resumeRes && !resumeRes.error && (resumeRes.result?.thread?.id || sessionId)) {
+        if (resumeRes && !resumeRes.error) {
           activeThreadId = String(resumeRes.result?.thread?.id || sessionId).trim();
           reused = true;
         }
@@ -1041,7 +1027,6 @@ class CodexProvider extends BaseProvider {
             approvalPolicy: "never",
           }),
           ephemeral: false,
-          ...model,
         }));
         if (sideChatHandoff && startRes?.error) throw new Error(startRes.error.message);
         if (startRes?.error || !startRes?.result?.thread?.id) {
@@ -1053,30 +1038,29 @@ class CodexProvider extends BaseProvider {
 
       if (sideChatHandoff) {
         // 不传编辑器选项，让命令使用工作台协议处理器，并保留当前窗口编号。
-        await prepare(() => vscodeApi.commands.executeCommand("vscode.open", windowRoute.with({
+        this._navigationRequest = Symbol();
+        const opened = await prepare(() => vscodeApi.commands.executeCommand("vscode.open", windowRoute.with({
           path: `/local/${activeThreadId}`,
         })));
+        if (opened === false) throw new Error("The current VS Code window rejected the Codex conversation");
       }
 
-      // 完成通知可能和启动回执位于同一批输出，先按轮次编号暂存。
-      let acceptedTurnId = "";
-      const earlyCompletions = new Set();
-      if (sideChatHandoff) {
-        listeners.push((message) => {
-          const params = message.params;
-          if (params?.threadId !== activeThreadId) return false;
-          const terminal = message.method === "turn/completed" || message.method === "turn/failed" ||
-            (message.method === "error" && params.willRetry === false);
-          if (!terminal) return false;
-          const completedId = params.turn?.id || params.turnId;
-          if (!completedId) return false;
-          if (!acceptedTurnId) earlyCompletions.add(completedId);
-          if (completedId !== acceptedTurnId) return false;
-          void closeGracefully();
-          return true;
-        });
-      }
-      const turnDonePromise = sideChatHandoff ? null : waitTurnDone(activeThreadId);
+      // 启动回执和终态可能在同一批输出里，先按轮次编号暂存首个终态。
+      const earlyCompletions = new Map();
+      let onCompletion = (id, result) => {
+        if (!earlyCompletions.has(id)) earlyCompletions.set(id, result);
+      };
+      onTurnMessage = ({ method, params }) => {
+        if (params?.threadId !== activeThreadId) return;
+        const id = params.turn?.id || params.turnId;
+        if (!id) return;
+        if (method === "turn/completed") {
+          const status = params.turn?.status;
+          onCompletion(id, { ok: status === "completed", status });
+        } else if (method === "turn/failed" || (method === "error" && params.willRetry === false)) {
+          onCompletion(id, { ok: false, status: "failed" });
+        }
+      };
       if (sideChatHandoff && (Date.now() >= deadline || signal?.aborted)) {
         throw new Error("Codex handoff expired before turn submission");
       }
@@ -1085,7 +1069,6 @@ class CodexProvider extends BaseProvider {
         "turn/start",
         {
           threadId: activeThreadId,
-          ...model,
           input: [{ type: "text", text: prompt }],
         },
         sideChatHandoff ? Math.max(1, Math.min(30000, deadline - Date.now())) : 30000
@@ -1099,10 +1082,28 @@ class CodexProvider extends BaseProvider {
         return false;
       }
 
+      const acceptedTurnId = turnStartRes?.result?.turn?.id;
+      if (!acceptedTurnId) throw new Error("Codex did not acknowledge the turn");
+      // 只有回执指定的轮次可以结束等待。侧聊立即返回回执，其他调用等待执行结果。
+      const turnDonePromise = new Promise(resolve => {
+        const finish = result => {
+          clearTimeout(timer);
+          child.off("close", onClose);
+          onTurnMessage = null;
+          resolve(result);
+        };
+        const onClose = () => finish({ ok: false, closed: true });
+        const timer = sideChatHandoff ? null : setTimeout(() => finish({ ok: false, timedOut: true }), 180000);
+        child.once("close", onClose);
+        onCompletion = (id, result) => {
+          if (id === acceptedTurnId) finish(result);
+        };
+        if (earlyCompletions.has(acceptedTurnId)) finish(earlyCompletions.get(acceptedTurnId));
+        else if (closed) onClose();
+        earlyCompletions.clear();
+      });
       if (sideChatHandoff) {
-        if (!turnStartRes?.result?.turn?.id) throw new Error("Codex did not acknowledge the turn");
-        acceptedTurnId = turnStartRes.result.turn.id;
-        if (earlyCompletions.has(acceptedTurnId)) void closeGracefully();
+        void turnDonePromise.then(closeGracefully);
         this.invalidateCache();
         return { ok: true, accepted: true, sessionId: activeThreadId, reused, via: "extension" };
       }
@@ -1141,15 +1142,12 @@ class CodexProvider extends BaseProvider {
         } catch {}
       }
 
-      // 释放后台连接后，严禁调用 `chatgpt.newChat`（`isNew: true` 会在异步延迟后把右侧面板切进空白新对话框！）
-      // 改为统一走同通道 `navigateToRoute`：先轻切根路由 `/` 卸掉旧缓存，再带时间戳重进同一个 `activeThreadId`
-      // Never call `chatgpt.newChat` (`isNew: true`), which asynchronously spawns an empty dialog!
-      // Instead route cleanly via `navigateToRoute`: `/` -> `/local/<activeThreadId>?ts=...` in strict FIFO order
-      try {
-        await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-        await this._sleep(140);
-        await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
-      } catch {}
+      // 后台 DAG 完成时保留用户正在看的会话，只有前台请求需要打开目标。
+      if (turnRes.ok && canRefreshThread(activeThreadId)) {
+        try {
+          await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
+        } catch {}
+      }
 
       if (turnRes.timedOut) {
         return {
@@ -1161,11 +1159,15 @@ class CodexProvider extends BaseProvider {
           error: "Codex turn timed out before completion",
         };
       }
-      const succeeded = Boolean(turnRes.ok);
-      return { ok: succeeded, ...(taskDispatch ? { accepted: succeeded } : {}), sessionId: activeThreadId, reused, via: "extension" };
+      if (!turnRes.ok) {
+        const error = turnRes.closed ? "Codex closed before completion. Check the conversation before retrying."
+          : turnRes.status === "interrupted" ? "Codex turn was interrupted." : "Codex turn failed.";
+        return { ok: false, dispatched: true, sessionId: activeThreadId, reused, via: "extension", error };
+      }
+      return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: activeThreadId, reused, via: "extension" };
     } catch (error) {
       cleanupChild();
-      return sideChatHandoff ? {
+      return sideChatHandoff || turnStartPending ? {
         ok: false, accepted: turnStartPending ? null : false, uncertain: turnStartPending, sessionId: activeThreadId,
         reused, via: "extension", error: error.message,
       } : false;
@@ -1219,14 +1221,12 @@ class CodexProvider extends BaseProvider {
     );
   }
 
-  // 删除或归档前先把右侧 Codex Side Chat 导航回首页，避免面板继续持有待删线程焦点
-  async _navigateSideChatAway(vscodeApi) {
-    try {
-      if (vscodeApi?.env?.openExternal && vscodeApi?.Uri?.parse) {
-        await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-        await this._sleep(120);
-      }
-    } catch {}
+  // 仅在本窗口仍显示目标会话时返回首页释放占用。后台归档不打断其他对话。
+  async _navigateSideChatAway(vscodeApi, sessionId, settleMs = 120) {
+    const navigation = this._navigationRequest;
+    const ownsTarget = () => this._navigationRequest === navigation && vscodeApi?.window?.state?.focused !== false &&
+      sessionId && this.detectFocusedSession().sessionId === sessionId;
+    if (await this._openWindowRoute(vscodeApi, "/", ownsTarget) && settleMs) await this._sleep(settleMs);
   }
 
   // 收集主线程及其派生的所有内部子代理线程 ID 与 rollout 文件路径
@@ -1730,7 +1730,7 @@ class CodexProvider extends BaseProvider {
     { companionMode = "", hintFilePath = "" } = {}
   ) {
     const preFamily = this._collectThreadFamily(sessionId, hintFilePath);
-    await this._navigateSideChatAway(vscodeApi);
+    await this._navigateSideChatAway(vscodeApi, sessionId);
 
     // 同步清理或更新附属 SQLite 索引并使内存缓存失效，返回操作成功结果
     const finalizeOk = (via) => {
@@ -1797,7 +1797,7 @@ class CodexProvider extends BaseProvider {
     const rows = querySqliteRows(this._stateDb, "SELECT id FROM threads WHERE id = ?", [sessionId]);
     if (rows._hadTransientError) return { ok: false, error: "Codex thread database is unavailable" };
     if (rows.length || family.rollouts.length || hasPendingSessionDeletion(this._rootDir, sessionId)) {
-      await this._navigateSideChatAway(vscodeApi);
+      await this._navigateSideChatAway(vscodeApi, sessionId);
       return this._deleteThreadLocally(vscodeApi, sessionId, family);
     }
     return this._mutateThreadWithCliFallback(
@@ -1972,23 +1972,17 @@ class CodexProvider extends BaseProvider {
     targetExtHostPid = process.pid
   ) {
     let logPath = String(explicitCodexLogPath || this._windowCodexLogPath || "").trim();
-    if (logPath) {
-      if (!fs.existsSync(logPath)) {
-        return null;
-      }
-    } else if (globalStorageDbPath) {
+    if (!logPath && globalStorageDbPath) {
       const codeDir = path.resolve(path.dirname(globalStorageDbPath), "..", "..");
       const logsRoot = path.join(codeDir, "logs");
       if (!fs.existsSync(logsRoot)) return null;
 
-      if (
-        !this._cachedWindowExthost ||
-        this._cachedWindowExthost.pid !== targetExtHostPid ||
-        this._cachedWindowExthost.logsRoot !== logsRoot ||
-        !this._cachedWindowExthost.dir ||
-        !fs.existsSync(this._cachedWindowExthost.dir)
-      ) {
+      // Reload Window 可在原目录换用新的宿主 PID，缓存仅对已匹配的日志版本有效。
+      const cached = this._cachedWindowExthost;
+      if (!cached?.dir || cached.pid !== targetExtHostPid || cached.logsRoot !== logsRoot ||
+          withRegularFile(path.join(cached.dir, "exthost.log"), (_, st) => fileRevision(st)) !== cached.revision) {
         let matchedDir = "";
+        let revision = "";
         const pidMatches = /Extension host with pid (\d+) started/g;
         try {
           const allSessionNames = fs.readdirSync(logsRoot).sort().reverse();
@@ -2008,30 +2002,13 @@ class CodexProvider extends BaseProvider {
             for (const winName of winNames) {
               const ehDir = path.join(sessDir, winName, "exthost");
               const ehLog = path.join(ehDir, "exthost.log");
-              if (!fs.existsSync(ehLog)) continue;
               try {
-                const ehSt = fs.statSync(ehLog);
-                let ehText = "";
-                if (ehSt.size <= 512 * 1024) {
-                  ehText = fs.readFileSync(ehLog, "utf8");
-                } else {
-                  const fd = fs.openSync(ehLog, "r");
-                  try {
-                    const headBuf = Buffer.alloc(8192);
-                    const headBytes = fs.readSync(fd, headBuf, 0, headBuf.length, 0);
-                    const tailLen = 256 * 1024;
-                    const tailBuf = Buffer.alloc(tailLen);
-                    const tailBytes = fs.readSync(fd, tailBuf, 0, tailLen, ehSt.size - tailLen);
-                    ehText =
-                      headBuf.subarray(0, headBytes).toString("utf8") +
-                      "\n" +
-                      tailBuf.subarray(0, tailBytes).toString("utf8");
-                  } finally {
-                    fs.closeSync(fd);
-                  }
-                }
+                const chunks = readFileHeadTailUtf8(ehLog, 8192, 256 * 1024, 512 * 1024);
+                if (!chunks) continue;
+                const ehText = chunks.tail ? chunks.head + "\n" + chunks.tail : chunks.head;
                 if (Number(Array.from(ehText.matchAll(pidMatches)).at(-1)?.[1]) === targetExtHostPid) {
                   matchedDir = ehDir;
+                  revision = chunks.revision;
                   break;
                 }
               } catch {}
@@ -2039,54 +2016,27 @@ class CodexProvider extends BaseProvider {
             if (matchedDir) break;
           }
         } catch {}
-        this._cachedWindowExthost = { pid: targetExtHostPid, logsRoot, dir: matchedDir };
+        this._cachedWindowExthost = { pid: targetExtHostPid, logsRoot, dir: matchedDir, revision };
       }
 
       if (!this._cachedWindowExthost.dir) {
         return null;
       }
       logPath = path.join(this._cachedWindowExthost.dir, "openai.chatgpt", "Codex.log");
-      if (!fs.existsSync(logPath)) {
-        return null;
-      }
-    } else {
-      return null;
     }
+    if (!logPath) return null;
 
-    let st;
-    try {
-      st = fs.statSync(logPath);
-    } catch {
-      return null;
-    }
-
-    let raw;
-    if (
-      this._cachedCodexLogState &&
-      this._cachedCodexLogState.logPath === logPath &&
-      this._cachedCodexLogState.mtimeMs === st.mtimeMs &&
-      this._cachedCodexLogState.size === st.size
-    ) {
-      return { ...this._cachedCodexLogState.result };
-    }
-
-    try {
-      const maxRead = 4 * 1024 * 1024;
-      if (st.size > maxRead) {
-        const fd = fs.openSync(logPath, "r");
-        try {
-          const buf = Buffer.alloc(maxRead);
-          const bytes = fs.readSync(fd, buf, 0, maxRead, st.size - maxRead);
-          raw = buf.subarray(0, bytes).toString("utf8");
-        } finally {
-          fs.closeSync(fd);
-        }
-      } else {
-        raw = fs.readFileSync(logPath, "utf8");
-      }
-    } catch {
-      return null;
-    }
+    const opened = withRegularFile(logPath, (fd, st) => {
+      const revision = fileRevision(st);
+      const cached = this._cachedCodexLogState;
+      if (cached?.logPath === logPath && cached.revision === revision) return { cached: cached.result };
+      const len = Math.min(st.size, 4 * 1024 * 1024);
+      return { raw: readUtf8Range(fd, st.size - len, len), st, revision };
+    });
+    if (!opened) return null;
+    if (opened.cached) return { ...opened.cached };
+    const { st, revision } = opened;
+    let raw = opened.raw;
 
     // 同一窗口执行 `Reload Window` 后会在同一份 `Codex.log` 末尾追加新的 `Activating Codex extension`，只取最后一次激活后的片段
     const lastBootIdx = raw.lastIndexOf("Activating Codex extension");
@@ -2154,7 +2104,7 @@ class CodexProvider extends BaseProvider {
     if (!result.sessionId && !result.isHomeScreen && completeHistory && mounted.size > 1) {
       result = { ...result, mountedSessionIds: [...mounted].sort() };
     }
-    this._cachedCodexLogState = { logPath, mtimeMs: st.mtimeMs, size: st.size, result };
+    this._cachedCodexLogState = { logPath, revision, result };
     return { ...result };
   }
 
@@ -2205,8 +2155,6 @@ class CodexProvider extends BaseProvider {
       "read-only",
       "-c",
       'approval_policy="never"',
-      "-c",
-      'model_reasoning_effort="high"',
       "-o",
       outPath,
     ];

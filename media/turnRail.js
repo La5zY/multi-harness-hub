@@ -41,11 +41,14 @@
   let navHandledPress = false;
   let lastJumpDispatchedAt = 0;
   let jumpSeq = 0;
-  let pendingJump = null;
+  let latestJump = null;
   let hostMode = "sensor"; // "sensor" | "rail" | "preview" | "dropzone"
   let dropzoneActive = false;
   let dropzoneEnteredAt = 0;
+  let dragRevision = 0;
+  let nextDropId = 0;
   let hostExternalDragActive = false;
+  let previewingFileDrag = false;
   let dropWatchdogTimer = null;
 
   let nodeRecords = []; // [{ btn, dot, tickAfter, turn, summary }]
@@ -57,10 +60,16 @@
   let pointerInitialized = false;
 
   // 通知宿主切换悬浮层宽度档位（隐形窄感应带 / 仅显圆点列 / 展开无框文字摘要宽度）
-  function setHostUiMode(nextMode) {
-    if (hostMode === nextMode) return;
+  function setHostUiMode(nextMode, dropReceived = false) {
+    if (hostMode === nextMode && !dropReceived) return;
     hostMode = nextMode;
-    vscode.postMessage({ type: "setRailUiState", mode: nextMode });
+    const message = { type: "setRailUiState", mode: nextMode };
+    if (nextMode === "dropzone" || dropReceived) message.dragRevision = dragRevision;
+    if (dropReceived) {
+      message.dropReceived = true;
+      message.dropId = dropReceived;
+    }
+    vscode.postMessage(message);
   }
 
   // 把用户原始提问清洗成干净易读的一句话无框摘要（去掉代码块、Markdown 符号与序号前缀）
@@ -253,16 +262,9 @@
     const slideX = revealed ? (1 - Math.min(1, 0.72 + smoothWave * 0.5)) * -3 : -3;
     railNav.style.transform = `translate3d(${slideX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
 
-    let bestRec = null;
-    let bestWeight = 0.3;
-
     for (let i = 0; i < n; i++) {
       const rec = nodeRecords[i];
       const w = weights[i];
-      if (w > bestWeight) {
-        bestWeight = w;
-        bestRec = rec;
-      }
 
       let edgeScale = 1;
       if (n >= 12 && w < 0.5) {
@@ -298,9 +300,12 @@
       }
     }
 
+    // 波峰按静止坐标计算，圆点经过缩放和平移后，预览和点击必须共用实际的屏幕坐标。
+    const pressed = scrubPointerDown && !isScrubbing && nodeRecords.find(rec => sameTurn(rec.turn, scrubPointerDown.turn));
+    const bestRec = pressed || (revealed && targetWave > 0.22 && findClosestRecord(targetPointerY, isScrubbing ? Infinity : 20));
     setFocalTurn(bestRec ? bestRec.turn.index : -1);
     const hintRecord = transientHintText && nodeRecords.find(rec => rec.turn.index === transientHintTurnIdx);
-    if (revealed && hintRecord) {
+    if (revealed && hintRecord && !scrubPointerDown) {
       syncCaptionToRecord(hintRecord);
     } else if (revealed && bestRec && targetWave > 0.22) {
       syncCaptionToRecord(bestRec);
@@ -435,12 +440,23 @@
     scheduleDockFrame();
   }
 
-  // 仅请求跳转，收到宿主的确认回执后再移动空心环。
+  // 等待中的圆点和已确认的位置分开标记，刷新时也只保留当前请求。
+  function syncJumpIndicators() {
+    const waitingIndex = latestJump && !latestJump.dispatched ? latestJump.index : -1;
+    for (const { btn, turn } of nodeRecords) {
+      btn.classList.toggle("is-active", turn.index === activeTurnIdx);
+      if (turn.index === waitingIndex) btn.setAttribute("aria-busy", "true");
+      else btn.removeAttribute("aria-busy");
+    }
+  }
+
+  // 发出请求时只标记目标，收到确认回执后才移动空心环。
   function dispatchJump(outline, turn) {
-    if (!outline || !turn) return;
+    if (dropzoneActive || !outline || !turn) return;
     lastJumpDispatchedAt = Date.now();
     const reqId = ++jumpSeq;
-    pendingJump = { reqId, sessionKey: activeSessionKey, index: turn.index, turn };
+    latestJump = { reqId, sessionKey: activeSessionKey, index: turn.index, turn, dispatched: false };
+    syncJumpIndicators();
     setJumpHint();
     vscode.postMessage({
       type: "jumpToSessionTurn",
@@ -459,21 +475,12 @@
     });
   }
 
-  // 根据指针松手位置解析最匹配的轮次节点（优先取当前放大中的焦点节点，兼容首次点击跨 iframe 聚焦时节点位移）
+  // 优先采用实际按中的按钮，间隙按当前显示的节点位置判定。
   function resolveTappedRecord(ev) {
     const directBtn = ev?.target?.closest?.(".tdr-node");
     if (directBtn) {
       const directHit = nodeRecords.find((r) => r.btn === directBtn);
       if (directHit) return directHit;
-    }
-    if (focalTurnIdx >= 0) {
-      const focalHit = nodeRecords.find((r) => r.turn.index === focalTurnIdx);
-      if (focalHit) {
-        const rect = focalHit.btn.getBoundingClientRect();
-        if (Math.abs(rect.top + rect.height * 0.5 - ev.clientY) <= 18) {
-          return focalHit;
-        }
-      }
     }
     return findClosestRecord(ev.clientY, 20);
   }
@@ -492,26 +499,36 @@
     currentOutline = outline || null;
     const allTurns = Array.isArray(outline?.turns) ? outline.turns : [];
     if (!railNav || !outline || !outline.sessionId || allTurns.length === 0) {
-      pendingJump = null;
+      latestJump = null;
       scrubPointerDown = null;
+      isScrubbing = false;
       activeSessionKey = "";
       activeTurnIdx = -1;
       activeSessionTotalTurns = 0;
       setJumpHint();
       nodeRecords = [];
-      if (railNav) railNav.hidden = true;
+      if (railNav) {
+        railNav.hidden = true;
+        railNav.replaceChildren();
+      }
       collapseAllNow();
       return;
     }
 
     const sKey = `${outline.harness}:${outline.sessionId}`;
-    if (sKey !== activeSessionKey || (pendingJump && !allTurns.some(t => sameTurn(t, pendingJump.turn)))) {
-      pendingJump = null;
-      setJumpHint();
+    if (sKey !== activeSessionKey || (scrubPointerDown && !allTurns.some(t => sameTurn(t, scrubPointerDown.turn)))) {
+      scrubPointerDown = null;
+      isScrubbing = false;
     }
+    // 宿主在总轮数改变或目标被替换时终止旧请求。派发后没有第二次回执也要继续跟随末轮。
     const lastTurn = allTurns[allTurns.length - 1];
     const totalCount = Number(outline.totalTurns) || allTurns.length;
-    const followTail = totalCount > activeSessionTotalTurns && !pendingJump && activeTurnIdx === previousTail;
+    if (sKey !== activeSessionKey || totalCount !== activeSessionTotalTurns ||
+        (latestJump && !allTurns.some(t => sameTurn(t, latestJump.turn)))) {
+      latestJump = null;
+      setJumpHint();
+    }
+    const followTail = totalCount > activeSessionTotalTurns && activeTurnIdx === previousTail;
     if (sKey !== activeSessionKey || followTail || !allTurns.some(t => sameTurn(t, previousActive))) {
       activeTurnIdx = lastTurn.index;
     }
@@ -519,15 +536,16 @@
     activeSessionTotalTurns = totalCount;
 
     const displayTurns = sampleCompactTurns(allTurns, activeTurnIdx);
-    railNav.innerHTML = "";
+    railNav.replaceChildren();
     railNav.hidden = false;
+    focalTurnIdx = -1;
     nodeRecords = [];
 
     displayTurns.forEach((turn, i) => {
       const summary = summarizeTurnPrompt(turn.prompt);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "tdr-node" + (turn.index === activeTurnIdx ? " is-active" : "");
+      btn.className = "tdr-node";
       btn.dataset.turnIdx = String(turn.index);
       btn.setAttribute("aria-label", `Turn #${turn.turnNumber}: ${summary}`);
 
@@ -537,7 +555,7 @@
 
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        if (ev.detail > 0 && navHandledPress) return;
+        if (dropzoneActive || (ev.detail > 0 && navHandledPress)) return;
         if (ev.detail === 0) {
           const rect = btn.getBoundingClientRect();
           revealRail(rect.top + rect.height / 2);
@@ -556,6 +574,7 @@
       nodeRecords.push({ btn, dot, tickAfter, turn, summary });
     });
 
+    syncJumpIndicators();
     applyDockWaveFrame();
   }
 
@@ -575,6 +594,7 @@
         return;
       }
       if (isScrubbing || !currentOutline || nodeRecords.length === 0) return;
+      if (transientHintText && ev.clientY !== targetPointerY) setJumpHint();
       if (ev.clientX > RAIL_INTERACT_MAX_X) {
         if (document.body.classList.contains("is-revealed")) {
           collapseAllNow();
@@ -677,185 +697,7 @@
     railNav.addEventListener("lostpointercapture", cancelScrub);
   }
 
-  // 检测拖入事件是否携带任何本地文件、文件夹或 VS Code 资源引用（兼容 Finder、微信、桌面与左侧文件树）
-  function hasFileDragTypes(dt) {
-    if (!dt || !dt.types) return false;
-    const types = Array.from(dt.types).map((t) => String(t).toLowerCase());
-    return (
-      types.includes("files") ||
-      types.includes("application/x-harness-hub-entry") ||
-      types.includes("application/vnd.code.uri-list") ||
-      types.includes("text/uri-list") ||
-      types.includes("resourceurls") ||
-      types.includes("codefiles") ||
-      types.includes("codeeditors")
-    );
-  }
-
-  // 将 `file://`（含 `file://localhost/...`）URI 或本地路径字符串规范化还原为磁盘绝对路径
-  function decodeDroppedFileUri(raw) {
-    const t = String(raw || "").trim();
-    if (!t || t.startsWith("#")) return "";
-    if (/^file:\/\//i.test(t)) {
-      let rest = t.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
-      try {
-        rest = decodeURIComponent(rest);
-      } catch {}
-      if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
-      return rest;
-    }
-    if (t.startsWith("/") || /^[A-Za-z]:[\\/]/.test(t)) return t;
-    return "";
-  }
-
-  // 从拖拽 DataTransfer 中提取全部可用的本地文件与文件夹路径
-  function extractDroppedFilePaths(dt) {
-    const out = [];
-    if (!dt) return out;
-    // 对解析出的本地路径去重后追加至待挂载列表
-    const pushPath = (raw) => {
-      const clean = decodeDroppedFileUri(raw);
-      if (clean && !out.includes(clean)) out.push(clean);
-    };
-
-    try {
-      const hubRaw = dt.getData("application/x-harness-hub-entry");
-      if (hubRaw) {
-        const parsed = JSON.parse(hubRaw);
-        if (parsed?.path) pushPath(parsed.path);
-      }
-    } catch {}
-
-    for (const jsonMime of ["CodeFiles", "ResourceURLs"]) {
-      try {
-        const raw = dt.getData(jsonMime);
-        if (raw) {
-          const arr = JSON.parse(raw);
-          if (Array.isArray(arr)) arr.forEach(pushPath);
-        }
-      } catch {}
-    }
-
-    for (const listMime of ["application/vnd.code.uri-list", "text/uri-list"]) {
-      try {
-        const raw = dt.getData(listMime);
-        if (raw) {
-          raw
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter((l) => l && !l.startsWith("#"))
-            .forEach(pushPath);
-        }
-      } catch {}
-    }
-
-    try {
-      const edRaw = dt.getData("CodeEditors");
-      if (edRaw) {
-        const arr = JSON.parse(edRaw);
-        if (Array.isArray(arr)) {
-          for (const item of arr) {
-            if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
-            else if (item?.resource?.path) pushPath(item.resource.path);
-          }
-        }
-      }
-    } catch {}
-
-    if (dt.files && dt.files.length > 0) {
-      for (let i = 0; i < dt.files.length; i++) {
-        const fp = dt.files[i] && dt.files[i].path;
-        if (fp) pushPath(fp);
-      }
-    }
-    return out;
-  }
-
-  // 将二进制 ArrayBuffer 编码为 Base64 字符串供后端暂存挂载
-  function encodeBufferBase64(buf) {
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-    }
-    return btoa(bin);
-  }
-
-  // 当 Electron 沙箱剥离了外部 Finder / 微信文件的 `File.path` 时，通过 `webkitGetAsEntry` / `File` 读取原始字节流与完整文件名
-  async function readDroppedEntriesFallback(dt) {
-    const results = [];
-    const MAX_BYTES = 120 * 1024 * 1024;
-    // 递归读取单个沙箱拖拽文件或子文件夹条目
-    const readEntry = (entry, prefix) =>
-      new Promise((resolve) => {
-        if (!entry) return resolve();
-        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isFile) {
-          entry.file(
-            (file) => {
-              if (file.size > MAX_BYTES) return resolve();
-              file
-                .arrayBuffer()
-                .then((buf) => {
-                  results.push({ relPath, isDir: false, base64: encodeBufferBase64(buf) });
-                  resolve();
-                })
-                .catch(() => resolve());
-            },
-            () => resolve()
-          );
-        } else if (entry.isDirectory) {
-          results.push({ relPath, isDir: true, base64: "" });
-          const reader = entry.createReader();
-          const children = [];
-          // 循环拉取目录读取器中的全部子项直到返回空批次
-          const pump = () => {
-            reader.readEntries(
-              (batch) => {
-                if (!batch || batch.length === 0) {
-                  Promise.all(children.map((c) => readEntry(c, relPath))).then(() => resolve());
-                } else {
-                  children.push(...batch);
-                  pump();
-                }
-              },
-              () => resolve()
-            );
-          };
-          pump();
-        } else {
-          resolve();
-        }
-      });
-
-    if (dt?.items && dt.items.length > 0) {
-      const roots = [];
-      for (let i = 0; i < dt.items.length; i++) {
-        const it = dt.items[i];
-        if (it.kind === "file" && typeof it.webkitGetAsEntry === "function") {
-          const ent = it.webkitGetAsEntry();
-          if (ent) roots.push(ent);
-        }
-      }
-      if (roots.length > 0) {
-        await Promise.all(roots.map((r) => readEntry(r, "")));
-        if (results.length > 0) return results;
-      }
-    }
-
-    if (dt?.files && dt.files.length > 0) {
-      for (const file of Array.from(dt.files).slice(0, 16)) {
-        if (file.size > MAX_BYTES) continue;
-        try {
-          const buf = await file.arrayBuffer();
-          const fname = file.name || "attachment";
-          results.push({ relPath: fname, name: fname, isDir: false, base64: encodeBufferBase64(buf) });
-        } catch {}
-      }
-    }
-    return results;
-  }
+  const { hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
 
   // 刷新拖拽保活看门狗：若拖拽在窗口外取消导致未收到 dragleave，超时后自动收起投递层绝不遮挡点击
   function refreshDropWatchdog(timeoutMs = 1200) {
@@ -871,6 +713,8 @@
   // 展开右侧 Side Chat 全宽毛玻璃附件投递层（屏蔽 Electron 沙箱下 Codex Webview 吞掉非图片拖拽的问题）
   function enterDropzoneMode({ fromHost = false } = {}) {
     if (!dropzoneActive) {
+      scrubPointerDown = null;
+      isScrubbing = false;
       dropzoneEnteredAt = Date.now();
     }
     dropzoneActive = true;
@@ -885,35 +729,40 @@
   }
 
   // 立即退出附件投递层并恢复透明隐形感应带状态
-  function exitDropzoneMode() {
+  function exitDropzoneMode(dropReceived = false) {
     if (dropWatchdogTimer) {
       clearTimeout(dropWatchdogTimer);
       dropWatchdogTimer = null;
     }
     hostExternalDragActive = false;
-    if (!dropzoneActive && hostMode !== "dropzone") return;
+    previewingFileDrag = false;
+    if (!dropzoneActive && hostMode !== "dropzone" && !dropReceived) return;
     dropzoneActive = false;
     document.body.classList.remove("is-dropzone");
     if (dropOverlay) dropOverlay.hidden = true;
-    setHostUiMode("sensor");
+    setHostUiMode("sensor", dropReceived);
   }
 
   // 拖拽任意文件（PPTX / PDF / 图片 / 代码 / 文件夹）进入 Side Chat 时接管并转发给官方扩展命令挂载附件
   window.addEventListener("dragenter", (ev) => {
     if (!hasFileDragTypes(ev.dataTransfer)) return;
     ev.preventDefault();
+    ev.stopImmediatePropagation();
+    previewingFileDrag = false;
     enterDropzoneMode();
-  });
+  }, true);
   window.addEventListener("dragover", (ev) => {
-    if (!dropzoneActive && !hasFileDragTypes(ev.dataTransfer)) return;
+    if (!hasFileDragTypes(ev.dataTransfer)) return;
+    ev.stopImmediatePropagation();
     ev.preventDefault();
+    previewingFileDrag = false;
     if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
     if (!dropzoneActive) {
       enterDropzoneMode();
     } else {
       refreshDropWatchdog(1200);
     }
-  });
+  }, true);
   window.addEventListener("dragleave", (ev) => {
     if (ev.relatedTarget === null && !hostExternalDragActive) {
       // 从 10px/18px 窄感应带异步 IPC 扩宽到 100% 期间（约 15~50ms），鼠标向右快速划入 Side Chat 会短暂飞出尚未扩宽的 iframe；
@@ -926,19 +775,24 @@
     }
   });
   window.addEventListener("drop", async (ev) => {
-    ev.preventDefault();
     const dt = ev.dataTransfer;
-    exitDropzoneMode();
-    if (!dt) return;
-    const filePaths = extractDroppedFilePaths(dt);
-    let entries = [];
-    if (filePaths.length === 0) {
-      entries = await readDroppedEntriesFallback(dt);
+    if (!hasFileDragTypes(dt)) return;
+    const revision = dragRevision;
+    const captured = captureDrop(dt);
+    if (!captured.filePaths.length && !captured.unread.length) {
+      if (!Array.from(dt.types || []).some(type => String(type).toLowerCase() === "files")) {
+        exitDropzoneMode();
+        return;
+      }
+      captured.unread.push({});
     }
-    if (filePaths.length > 0 || entries.length > 0) {
-      vscode.postMessage({ type: "attachDroppedFiles", filePaths, entries });
-    }
-  });
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    const dropId = ++nextDropId;
+    exitDropzoneMode(dropId);
+    const payload = await readDroppedPayload(captured);
+    vscode.postMessage({ type: "attachDroppedFiles", dropId, dragId: captured.internal?.dragId, dragRevision: revision, ...payload });
+  }, true);
 
   window.addEventListener("resize", () => {
     scheduleDockFrame();
@@ -956,9 +810,8 @@
   window.addEventListener("blur", () => {
     scrubPointerDown = null;
     isScrubbing = false;
-    if (!hostExternalDragActive) {
-      exitDropzoneMode();
-    }
+    // Finder 拖入时 Webview 可能处于失焦状态。拖放由 drop、离开、取消或超时结束。
+    if (dropzoneActive) return;
     if (Date.now() - lastJumpDispatchedAt < 500 && document.body.classList.contains("is-revealed")) {
       if (!transientHintText) {
         hideCaption();
@@ -977,11 +830,24 @@
   });
 
   window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "turnOutlineState") {
       renderOutline(msg.outline || null);
+    } else if (msg.type === "previewFileDrag") {
+      if (msg.revision !== dragRevision || hostExternalDragActive || (dropzoneActive && !previewingFileDrag)) return;
+      if (msg.active) {
+        previewingFileDrag = true;
+        enterDropzoneMode();
+      } else if (previewingFileDrag) exitDropzoneMode();
     } else if (msg.type === "externalDragState") {
+      if (Number.isSafeInteger(msg.revision)) {
+        if (msg.revision < dragRevision) return;
+        dragRevision = msg.revision;
+      }
+      previewingFileDrag = false;
       hostExternalDragActive = Boolean(msg.active);
       if (hostExternalDragActive) {
         enterDropzoneMode({ fromHost: true });
@@ -989,31 +855,30 @@
         exitDropzoneMode();
       }
     } else if (msg.type === "turnJumpResult") {
-      if (!pendingJump || pendingJump.sessionKey !== activeSessionKey || msg.sessionId !== currentOutline?.sessionId ||
-          msg.jumpReqId !== pendingJump.reqId || msg.turnIndex !== pendingJump.index) return;
+      if (!latestJump || latestJump.sessionKey !== activeSessionKey || msg.sessionId !== currentOutline?.sessionId ||
+          msg.jumpReqId !== latestJump.reqId || msg.turnIndex !== latestJump.index) return;
 
       if (msg.status === "confirmed") {
-        activeTurnIdx = pendingJump.index;
-        pendingJump = null;
+        activeTurnIdx = latestJump.index;
+        latestJump = null;
         setJumpHint();
-        if (nodeRecords.some(rec => rec.turn.index === activeTurnIdx)) {
-          for (const rec of nodeRecords) rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
-        } else {
-          renderOutline(currentOutline);
-        }
+        if (!nodeRecords.some(rec => rec.turn.index === activeTurnIdx)) return renderOutline(currentOutline);
       } else if (msg.status === "dispatched") {
-        // 允许同一请求稍后收到 confirmed；派发成功本身不能证明对话已滚动。
-        setJumpHint(pendingJump.index, "Jump request sent");
+        // 派发结束等待，保留请求身份以接收同一轮次的后续确认。
+        latestJump.dispatched = true;
+        setJumpHint(latestJump.index, "Jump request sent");
       } else if (msg.status === "failed") {
         let hint = "Jump failed · click to retry";
         if (msg.reason === "accessibility_permission") hint = "Allow Accessibility in Settings";
         else if (msg.reason === "session_unconfirmed") hint = "Select this conversation in Codex and retry";
         else if (msg.reason === "outline_changed") hint = "Turns changed · select a dot again";
         else if (msg.reason === "ax_page_limit" || msg.reason === "ax_page_boundary") hint = "Turn not reached · click to continue";
+        else if (msg.reason === "missing_tool") hint = "Install xdotool on X11 or use Alt+↑/↓ in chat";
         else if (msg.shortcutHint) hint = `Try ${msg.shortcutHint} in chat`;
-        setJumpHint(pendingJump.index, hint);
-        pendingJump = null;
+        setJumpHint(latestJump.index, hint);
+        latestJump = null;
       }
+      syncJumpIndicators();
     }
   });
 

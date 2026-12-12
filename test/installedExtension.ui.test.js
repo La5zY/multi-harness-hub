@@ -1,0 +1,122 @@
+"use strict";
+
+// 只把测试探针作为开发扩展。被测 Hub 必须由宿主从实际安装的 VSIX 加载。
+const assert = require("node:assert/strict");
+const { execFile } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const execute = require("node:util").promisify(execFile);
+
+async function probe() {
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vscode = require("vscode");
+  const { HUB_TEST_ROOT: dir, HUB_TEST_VERSION: version } = process.env;
+  assert.equal(require("node:os").homedir(), path.join(dir, "home"));
+  const hub = vscode.extensions.getExtension("open-harness.multi-harness-hub");
+  assert.equal(hub?.packageJSON.version, version);
+  assert.equal(path.dirname(hub.extensionPath), path.join(dir, "extensions"));
+  assert.equal(hub.packageJSON.publisher, "open-harness");
+  for (const name of ["openai.chatgpt", "anthropic.claude-code", "google.google-antigravity", "illixion.vscode-vibrancy-continued"]) {
+    assert.equal(vscode.extensions.getExtension(name), undefined);
+  }
+  // 不通过显式 activate 绕过用户首次启动路径。
+  for (let i = 0; i < 120 && !hub.isActive; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(hub.isActive, "Hub failed to start automatically");
+  const commands = new Set(await vscode.commands.getCommands(true));
+  for (const {command} of hub.packageJSON.contributes.commands) assert.ok(commands.has(command), command);
+  for (const setting of Object.keys(hub.packageJSON.contributes.configuration.properties)) {
+    assert.ok(vscode.workspace.getConfiguration().inspect(setting), setting);
+  }
+  await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
+  // 用当前宿主真实的 URI 转换验证窗口定位。没有向协议处理程序发送会话。
+  const uri = vscode.Uri.parse(vscode.env.uriScheme + "://openai.chatgpt/local/check");
+  const routed = await vscode.env.asExternalUri(uri);
+  assert.equal(routed.path, uri.path);
+  assert.equal(routed.scheme, uri.scheme);
+  assert.equal(routed.authority, uri.authority);
+  assert.match(new URLSearchParams(routed.query).get("windowId") || "", /^[1-9]\d*$/);
+  const css = path.join(dir, "home", ".multi-harness-hub", "glass.css");
+  const expected = fs.readFileSync(path.join(hub.extensionPath, "themes/glass.css"), "utf8");
+  for (let i = 0; i < 60; i++) {
+    try {
+      if (fs.readFileSync(css, "utf8") === expected) break;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(fs.readFileSync(css, "utf8") === expected, true, "profile stylesheet not synchronized");
+  const marker = path.join(dir, "home", ".multi-harness-hub", "test-upgrade.txt");
+  if (process.env.HUB_TEST_UPGRADE === "yes") {
+    assert.equal(fs.readFileSync(marker, "utf8"), "retain this user file");
+  }
+  if (process.env.HUB_TEST_CURRENT === "yes") {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(vscode.workspace.getConfiguration("window").get("autoDetectColorScheme"), false,
+      "a fresh install must respect an explicit appearance setting before Liquid Glass is enabled");
+  }
+  fs.writeFileSync(path.join(dir, "verified"), version);
+}
+
+// 参数可依次指定旧版和新版，使用同一个全新用户目录验收升级。
+async function run() {
+  const binary = process.env.VSCODE_EXECUTABLE;
+  const cli = process.env.VSCODE_CLI || path.join(path.dirname(binary), "bin", "code");
+  const packages = process.argv.slice(2);
+  assert.ok(packages.length, "provide a packaged VSIX");
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hub-install-")));
+  const home = path.join(dir, "home");
+  const profile = path.join(dir, "profile");
+  const runner = path.join(dir, "probe");
+  const workspace = path.join(dir, "新项目 with spaces");
+  const verified = path.join(dir, "verified");
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const args = ["--user-data-dir=" + profile, "--extensions-dir=" + path.join(dir, "extensions"),
+    "--use-inmemory-secretstorage", ...(process.platform === "darwin" ? ["--use-mock-keychain"] : ["--no-sandbox"])];
+  try {
+    for (const p of [home, runner, workspace, path.join(profile, "User")]) fs.mkdirSync(p, {recursive:true});
+    fs.writeFileSync(path.join(runner, "package.json"), JSON.stringify({
+      publisher:"fixture", name:"hub-install-probe", version:"1.0.0", engines:{ vscode:"^1.96.0" },
+    }));
+    const script = path.join(dir, "test.cjs");
+    fs.writeFileSync(script, "exports.run = " + probe.toString());
+    fs.writeFileSync(path.join(profile, "User", "settings.json"), JSON.stringify({
+      "telemetry.telemetryLevel":"off", "extensions.autoUpdate":false, "extensions.autoCheckUpdates":false,
+      "workbench.startupEditor":"none", "update.mode":"none", "window.autoDetectColorScheme":false,
+    }));
+    for (const [index, vsix] of packages.entries()) {
+      const settings = path.join(profile, "User", "settings.json");
+      if (index > 0) {
+        const previous = JSON.parse(fs.readFileSync(settings, "utf8"));
+        fs.writeFileSync(settings, JSON.stringify({ ...previous, "window.autoDetectColorScheme":false }));
+      }
+      const version = path.basename(vsix).match(/-(\d+\.\d+\.\d+)\.vsix$/)?.[1];
+      assert.ok(version, "expected versioned VSIX filename");
+      await execute(cli, [...args, "--install-extension", path.resolve(vsix), "--force"], {env, timeout:60000});
+      const isolated = { HOME:home, USERPROFILE:home, CODEX_HOME:path.join(home,".codex"),
+        CLAUDE_CONFIG_DIR:path.join(home,".claude"), XDG_CONFIG_HOME:path.join(home,".config"),
+        XDG_DATA_HOME:path.join(home,".local","share"), HUB_TEST_ROOT:dir, HUB_TEST_VERSION:version,
+        HUB_TEST_CURRENT:index === packages.length - 1 ? "yes" : "no", HUB_TEST_UPGRADE:index ? "yes" : "no" };
+      await execute(binary, [...args, "--disable-gpu", "--disable-workspace-trust", "--skip-welcome",
+        "--extensionEnvironment=" + JSON.stringify(isolated), "--extensionDevelopmentPath=" + runner,
+        "--extensionTestsPath=" + script, workspace], {
+        timeout:60000, maxBuffer:2*1024*1024, env:process.platform === "darwin" ? env : {...env,...isolated},
+      });
+      assert.equal(fs.readFileSync(verified, "utf8"), version);
+      fs.unlinkSync(verified);
+      fs.writeFileSync(path.join(home, ".multi-harness-hub", "test-upgrade.txt"), "retain this user file");
+      console.log("Installed VSIX verified in isolated VS Code", version);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive:true, force:true, maxRetries:5 });
+  }
+}
+
+run().catch(error => {
+  console.error(error.message, error.stdout?.slice(-2000), error.stderr?.slice(-2000));
+  process.exitCode = 1;
+});

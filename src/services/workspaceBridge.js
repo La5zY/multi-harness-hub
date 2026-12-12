@@ -14,6 +14,8 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
+const { SideChatSetup } = require("./sideChatSetup");
+const { prepareAttachmentFiles } = require("../core/attachmentFiles");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
   normalizePath,
@@ -226,7 +228,8 @@ function detectActiveSideChatHarness({ storageFsPath = "", globalStorageFsPath =
 
 class WorkspaceBridge {
   // 初始化工作区桥接服务：挂载持久精读协调器、复用终端池、轮次跳转游标与只读 Git Diff 虚拟文档提供器
-  constructor(deepReadStore = null) {
+  constructor(deepReadStore = null, globalState) {
+    this.sideChatSetup = new SideChatSetup(vscode, globalState);
     // 共享全局「AI 情报精读」持久会话协调器，使情报流 Deep Read 与本地论文精读共用同一对话框
     this._deepReadCoord = createPersistentSessionCoordinator(deepReadStore, DEEP_READ_SESSION_TITLE);
     // 为每个 Harness 复用独立集成终端，避免反复弹出一堆终端标签
@@ -736,10 +739,10 @@ class WorkspaceBridge {
         .sort((a, b) => b.path.length - a.path.length);
       matchedProject = containing[0] || null;
     }
-    if (!matchedProject && projectName) {
-      const low = String(projectName).trim().toLowerCase();
+    if (!mainRoot && projectName) {
+      // 无目录项目按原名存储。即使本机另有同名文件夹，也不能借用它的会话或记忆。
       matchedProject = gitData.projects.find(
-        (p) => !p.isVirtual && String(p.name || "").trim().toLowerCase() === low
+        (p) => !p.isVirtual && !p.path && p.name === projectName
       );
     }
     return {
@@ -752,10 +755,12 @@ class WorkspaceBridge {
 
   // 一键同步并在编辑器中打开当前 Project 的跨端共享记忆文档 `SHARED_MEMORY.md`
   // Sync & open the project's unified `SHARED_MEMORY.md` in the center code editor
-  async openProjectSharedMemory(registry, { projectPath = "", projectName = "" } = {}) {
+  async openProjectSharedMemory(registry, selection) {
+    const { projectPath = "", projectName = "" } = selection || {};
     const activeDoc = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-    const wsRoot = resolveActiveProjectWorkspaceFolder(vscode);
-    const seedPath = projectPath || findGitRoot(activeDoc) || (activeDoc ? path.dirname(activeDoc) : "") || wsRoot;
+    // 仅没有提供目标的命令面板入口需要根据编辑器推断项目。
+    const seedPath = selection ? projectPath :
+      findGitRoot(activeDoc) || (activeDoc ? path.dirname(activeDoc) : "") || resolveActiveProjectWorkspaceFolder(vscode);
     const { canonicalRoot, resolvedName, projectSessions } = this._collectProjectSessions(
       registry,
       seedPath,
@@ -763,7 +768,7 @@ class WorkspaceBridge {
     );
     const synced = syncProjectSharedMemory({
       projectPath: canonicalRoot || seedPath,
-      projectName: resolvedName,
+      projectName: seedPath ? resolvedName : projectName,
       projectSessions,
     });
     await this.openCodeFile(synced.memoryFile);
@@ -822,6 +827,14 @@ class WorkspaceBridge {
     const isStandaloneSessionTarget = Boolean(
       effectiveKind === "session" && preloadedSession && !preloadedSession.belongsToRealProject
     );
+
+    if ((effectiveKind === "project" && projectName && !projectPath) ||
+        (effectiveKind === "session" && !isStandaloneSessionTarget &&
+          (preloadedSession ? !preloadedSession.projectPath : !projectPath))) {
+      const error = "Select a project folder before starting a collaborative action.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
 
     const seedPath = isStandaloneSessionTarget
       ? ""
@@ -1492,10 +1505,12 @@ class WorkspaceBridge {
       { label: "", kind: vscode.QuickPickItemKind.Separator },
       {
         label: "$(sparkle) Enable / Repair Liquid Glass Frosted Theme",
-        description: hasVib ? "Vibrancy Ready ✓ · Sunrise/Sunset Auto-Switch" : "1-Click Install Vibrancy + Liquid Glass CSS",
+        description: this.sideChatSetup.glassActive ? "Liquid Glass loaded" :
+          hasVib ? "Vibrancy installed · check setup or restart VS Code" : "Install Vibrancy + Liquid Glass CSS",
         detail: "Auto-configures Glacial Light / Smoked Obsidian Dark themes, glass.css & checks macOS App Management permission",
         action: "enableGlass",
       },
+      ...this.sideChatSetup.inspectEnvironment(),
       {
         label: "$(sync) Sync MCP Servers & Global Rules...",
         description: "Antigravity · Codex · Claude Code",
@@ -1530,6 +1545,7 @@ class WorkspaceBridge {
     });
     if (!picked) return;
 
+    if (picked.action === "claudeLook") return this.sideChatSetup.offerClaudeLook(true);
     if (picked.action === "enableGlass") {
       await vscode.commands.executeCommand("harnessHub.enableLiquidGlass");
       return;
@@ -1731,84 +1747,27 @@ class WorkspaceBridge {
     return res;
   }
 
-  // 跨面板将任意本地文件、图片、PDF、文件夹或 Finder 二进制流无缝挂载为右侧活跃 Side Chat（Codex / Claude / Antigravity）附件：
-  // 1) OpenAI ChatGPT / Codex (`openai.chatgpt`)：Webview 原生仅监听 `Files` 且在 Electron 43 下 `canCopyBrowserFileAttachments: false` + `File.path` 被移除，
-  //    通过官方扩展命令 `chatgpt.addFileToThread(Uri)` 直连 `addContextFile`，图片自动加载缩略图 DataURL、各类代码/PDF/文档/目录直接挂载为附件 Chip；
+  // 跨面板向右侧活跃 Side Chat（Codex / Claude / Antigravity）发送本地文件、图片、PDF、文件夹或暂存的 Finder 二进制流：
+  // 1) Codex 的 `chatgpt.addFileToThread(Uri)` 发送文件引用；命令返回没有 Webview 接收回执，不能据此声称附件已上传或显示缩略图。
+  //    返回的 count/dispatchedCount 仅表示命令已接受，confirmedCount 保持 0；逐文件报告失败，不把剪贴板复制当作成功附件。
   // 2) Claude Code (`Anthropic.claude-code`)：通过官方 `claude-vscode.addToChat(uri, uris)` 直投当前对话输入框；
   // 3) 若拖拽源自 Electron 43 剥离了 `File.path` 的外部 Finder / 浏览器二进制流，先落盘至 `~/.multi-harness-hub/staged-attachments/` 再挂载。
-  // Seamlessly attach local files, images, PDFs, folders, or sandboxed Finder binary drops into the active Right Side Chat (Codex / Claude / Antigravity).
   async attachFilesToSideChat({
     filePaths = [],
     uploadedEntries = [],
+    pathCopies = [],
+    isCurrentTarget = null,
     targetHarness = "",
     registry = null,
   } = {}) {
-    const resolvedPaths = [];
-    const seen = new Set();
-    // 校验附件路径在本地磁盘真实存在且未重复后加入待挂载文件列表
-    const pushExisting = (raw) => {
-      if (!raw || typeof raw !== "string") return;
-      const norm = normalizePath(raw);
-      if (!norm || seen.has(norm)) return;
-      try {
-        if (fs.existsSync(norm)) {
-          seen.add(norm);
-          resolvedPaths.push(norm);
-        }
-      } catch {}
-    };
-
-    if (Array.isArray(filePaths)) {
-      for (const fp of filePaths) pushExisting(fp);
-    }
-
-    if (Array.isArray(uploadedEntries) && uploadedEntries.length > 0) {
-      const stageRoot = path.join(resolveConfigPaths().hubStateDir, "staged-attachments");
-      const batchDir = path.join(stageRoot, `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-      try {
-        fs.mkdirSync(batchDir, { recursive: true });
-        // 顺手清理超过 7 天的历史临时附件目录
-        // Opportunistically prune staged attachment batches older than 7 days
-        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-        for (const name of fs.readdirSync(stageRoot)) {
-          const full = path.join(stageRoot, name);
-          const tsPrefix = Number(String(name).split("-")[0]);
-          if (Number.isFinite(tsPrefix) && tsPrefix > 0 && tsPrefix < cutoff) {
-            try {
-              fs.rmSync(full, { recursive: true, force: true });
-            } catch {}
-          }
-        }
-      } catch {}
-
-      const topStaged = new Set();
-      for (const ent of uploadedEntries) {
-        if (!ent || typeof ent.relPath !== "string") continue;
-        const safeSegments = ent.relPath
-          .replace(/\\/g, "/")
-          .split("/")
-          .map((s) => s.trim())
-          .filter((s) => s && s !== "." && s !== "..");
-        if (safeSegments.length === 0) continue;
-        const dest = path.resolve(batchDir, ...safeSegments);
-        const relCheck = path.relative(batchDir, dest);
-        if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) continue;
-        try {
-          if (ent.isDir) {
-            fs.mkdirSync(dest, { recursive: true });
-          } else {
-            fs.mkdirSync(path.dirname(dest), { recursive: true });
-            const buf = Buffer.from(String(ent.base64 || ""), "base64");
-            fs.writeFileSync(dest, buf);
-          }
-          topStaged.add(path.resolve(batchDir, safeSegments[0]));
-        } catch {}
-      }
-      for (const p of topStaged) pushExisting(p);
-    }
-
+    const { resolvedPaths, failures } = await prepareAttachmentFiles({
+      filePaths, uploadedEntries, pathCopies, stateDir: resolveConfigPaths().hubStateDir,
+    });
     if (resolvedPaths.length === 0) {
-      return { ok: false, count: 0, error: "No attachable local files found." };
+      return {
+        ok: false, status: "failed", count: 0, dispatchedCount: 0, confirmedCount: 0,
+        paths: [], failures, error: "No attachable local files found. Choose an existing local file or folder and try again.",
+      };
     }
 
     const harness = String(targetHarness || "codex").toLowerCase();
@@ -1816,21 +1775,49 @@ class WorkspaceBridge {
       (registry && typeof registry.getLabel === "function" && registry.getLabel(harness)) ||
       (harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : "Antigravity");
 
+    // 暂存和原生命令都可能跨越一次会话切换。切换后不再向新会话发送剩余文件。
+    const changed = "The chat changed while preparing files. Drop the remaining items again in the intended chat.";
+    if (isCurrentTarget && !isCurrentTarget()) {
+      return { ok: false, status: "failed", count: 0, dispatchedCount: 0, failures: [...failures, { path: "", error: changed }], error: changed };
+    }
     if (harness === "codex") {
-      let attached = 0;
-      for (const fp of resolvedPaths) {
+      let dispatchedCount = 0;
+      for (const [index, fp] of resolvedPaths.entries()) {
+        if (index && isCurrentTarget && !isCurrentTarget()) {
+          for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
+          break;
+        }
         try {
           await vscode.commands.executeCommand("chatgpt.addFileToThread", vscode.Uri.file(fp));
-          attached++;
-        } catch {}
+          dispatchedCount++;
+        } catch (err) {
+          failures.push({ path: fp, error: String(err?.message || err || "Codex rejected the file reference") });
+        }
       }
-      if (attached > 0) {
-        vscode.window.setStatusBarMessage(
-          `Attached ${attached} item(s) to ${label} Side Chat`,
-          3400
-        );
-        return { ok: true, count: attached, harness, paths: resolvedPaths, via: "chatgpt.addFileToThread" };
-      }
+      const status = failures.length ? (dispatchedCount ? "partial" : "failed") : "dispatched";
+      const error = failures.length
+        ? `Could not send ${failures.length} file reference(s) to ${label}: ${failures.map(item => `${item.path}: ${item.error}`).join("; ")}. Open ${label} Side Chat and retry the failed files, or use its attachment picker.`
+        : "";
+      vscode.window.setStatusBarMessage(
+        dispatchedCount
+          ? `Sent ${dispatchedCount} file reference request(s) to ${label}; check the chat input${failures.length ? ` (${failures.length} failed)` : ""}`
+          : `Could not send files to ${label}. Open its Side Chat and retry, or use its attachment picker.`,
+        4200
+      );
+      return {
+        ok: dispatchedCount > 0,
+        status,
+        count: dispatchedCount,
+        dispatchedCount,
+        confirmedCount: 0,
+        attachedCount: 0,
+        copiedCount: 0,
+        harness,
+        paths: resolvedPaths,
+        failures,
+        error,
+        via: "chatgpt.addFileToThread",
+      };
     } else if (harness === "claude") {
       const uris = resolvedPaths.map((fp) => vscode.Uri.file(fp));
       try {
@@ -1844,7 +1831,7 @@ class WorkspaceBridge {
           `Attached ${uris.length} item(s) to ${label} Side Chat`,
           3400
         );
-        return { ok: true, count: uris.length, harness, paths: resolvedPaths, via: "claude-vscode.addToChat" };
+        return { ok: true, count: uris.length, dispatchedCount: uris.length, status: failures.length ? "partial" : "dispatched", failures, harness, paths: resolvedPaths, via: "claude-vscode.addToChat" };
       } catch {}
     }
 
@@ -1868,6 +1855,9 @@ class WorkspaceBridge {
               })
               .map((fp) => vscode.Uri.file(fp));
             if (fileUris.length > 0) {
+              if (isCurrentTarget && !isCurrentTarget()) {
+                return { ok: false, status: "failed", count: 0, dispatchedCount: 0, failures: [...failures, { path: "", error: changed }], error: changed };
+              }
               await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
               addedFileCount = fileUris.length;
             }
@@ -1901,6 +1891,7 @@ class WorkspaceBridge {
         count: 0,
         attachedCount: 0,
         copiedCount: 0,
+        failures,
         harness,
         error: clipErrorMsg || "Failed to attach or copy @file mentions",
       };
@@ -1920,6 +1911,9 @@ class WorkspaceBridge {
       return {
         ok: true,
         count: addedFileCount,
+        dispatchedCount: addedFileCount,
+        status: failures.length ? "partial" : "dispatched",
+        failures,
         attachedCount: addedFileCount,
         copiedCount: copiedOk ? resolvedPaths.length : 0,
         harness,
@@ -1934,6 +1928,8 @@ class WorkspaceBridge {
     );
     return {
       ok: true,
+      status: "copied",
+      failures,
       count: resolvedPaths.length,
       attachedCount: 0,
       copiedCount: resolvedPaths.length,
@@ -2094,7 +2090,12 @@ class WorkspaceBridge {
       const requireSessionMatch = initial === "unknown";
       const cancel = () => { if (isCurrentJump()) this._bumpHarnessJumpGen("codex"); };
       const abort = new AbortController();
-      this._activeCodexStepKill = () => abort.abort();
+      // 步进器结束时只撤销本批按键的取消回调，保留后续视口复查的中止信号。
+      let killBatch = null;
+      this._activeCodexStepKill = () => {
+        abort.abort();
+        killBatch?.();
+      };
       // A different thread can take focus without changing the VS Code window or active text editor.
       const guard = setInterval(() => {
         const focus = nativeFocus();
@@ -2118,7 +2119,7 @@ class WorkspaceBridge {
             progress?.report({ message: `${i} / ${steps.length}` });
             const result = await runCodexTurnStepSequence(batch, {
               sessionId,
-              registerKill: fn => { if (isCurrentJump()) this._activeCodexStepKill = fn; },
+              registerKill: fn => { killBatch = fn; },
             });
             if (!result.ok) return result;
           }
@@ -2129,8 +2130,8 @@ class WorkspaceBridge {
       };
       let stepRes;
       try {
-        // The view-focus command can finish before Electron forwards focus into the guest webview.
-        await new Promise(r => setTimeout(r, 65));
+        // macOS 由辅助功能按实际焦点等待，其他平台仍需给原生输入控件留出聚焦时间。
+        if (process.platform !== "darwin") await new Promise(r => setTimeout(r, 65));
         if (!isCurrentJump() || lostFocus()) return { ok: false, cancelled: true };
         const before = nativeFocus();
         if (before === "mismatch" || (!requireSessionMatch && before !== "match")) return unconfirmed;

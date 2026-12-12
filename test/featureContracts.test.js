@@ -39,6 +39,47 @@ test("公开命令、菜单、快捷键与三个 Webview 的消息都有实际�
   }
 });
 
+// 只在临时目录写入时间戳。模拟 Vibrancy 1.7.1 的序列化方式，其他导入可位于 Hub 样式两侧。
+test("Liquid Glass verifies the complete bundled CSS on install and same-marker upgrades", async t => {
+  const { wrapGlassStyle, containsGlassStyle, ensureGlassBundle } = require("../src/core/glassImports");
+  const { recordVibrancyTurnRailStamp, readVibrancyTurnRailStamp, evaluateVibrancyTurnRailLiveState } =
+    require("../src/core/mcpSync");
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-glass-upgrade-"));
+  t.after(() => fs.rmSync(baseHome, { recursive:true, force:true }));
+  const css = read("themes/glass.css");
+  const theme = "Custom theme (use imports)";
+  const bundle = (style, chosen = theme) => "/* VSCODE-VIBRANCY-START */ global.vscode_vibrancy_plugin = " +
+    JSON.stringify({ config:{ theme:chosen }, imports:{ css:"<style>A</style>" + wrapGlassStyle(style) + "<style>B</style>" } });
+  let main = "original", updates = 0;
+  const old = bundle(css + "/* previous release */");
+  assert.equal(containsGlassStyle(old, css), false);
+  const apply = (next, force = false) => ensureGlassBundle({
+    css, theme, force, readMain: () => main,
+    update: async () => { updates++; main = next; },
+    recordChange: () => recordVibrancyTurnRailStamp({ baseHome, patchedDuringPid:101, nowMs:10000 + updates }),
+  });
+  assert.equal(await apply(main), false);
+  assert.equal(readVibrancyTurnRailStamp(baseHome), null, "cancelled install records no stamp");
+  assert.equal(await apply(bundle(css)), true);
+  const installed = readVibrancyTurnRailStamp(baseHome);
+  assert.equal(installed.patchedAtMs, 10002);
+  assert.equal(await apply("must never replace a current bundle"), true);
+  assert.equal(updates, 2, "a reload of a verified bundle does not run another update");
+  main = old;
+  assert.equal(await apply(main), false, "a cancelled update cannot inherit the old marker");
+  assert.equal(await apply(bundle(css, "Default Dark")), false, "the wrong theme is not a confirmed update");
+  assert.deepEqual(readVibrancyTurnRailStamp(baseHome), installed);
+  assert.equal(await apply(bundle(css)), true);
+  const stamp = readVibrancyTurnRailStamp(baseHome);
+  assert.ok(stamp.patchedAtMs > installed.patchedAtMs);
+  assert.equal(await apply(main, true), true);
+  assert.deepEqual(readVibrancyTurnRailStamp(baseHome), stamp, "manual refresh of unchanged CSS keeps its stamp");
+  const state = { mainJsText:main, stamp, electronPid:101, electronBootMs:10000 };
+  assert.equal(evaluateVibrancyTurnRailLiveState(state).needsElectronRestart, true,
+    "a patch during Electron's first second still requires a process restart");
+  assert.equal(evaluateVibrancyTurnRailLiveState({ ...state, electronPid:102, electronBootMs:11000 }).liveInMemory, true);
+});
+
 test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、隔离和失败语义", async () => {
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-feature-matrix-"));
   const projectPath = path.join(baseHome, "repo");
@@ -115,6 +156,30 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     assert.equal((await call("hub_room_status")).activeRoom.roomId,room.roomId);
     assert.ok(Array.isArray((await call("hub_room_list_peers")).peers));
     await call("hub_room_share_artifact",{...docId,message:"release"});
+    const bucket = require("../src/core/studioArtifacts").resolveProjectBucketDir(projectPath, "", baseHome);
+    const legacyPath = path.join(bucket.studioDir, "release-notes.json");
+    fs.writeFileSync(legacyPath, JSON.stringify({id:"release notes", kind:"doc", title:"Older document", updatedAt:1}));
+    await call("hub_room_share_artifact",{artifactId:"release notes"});
+    assert.equal(daemon.rooms.get(room.roomId).artifacts.get("release notes").title,"Older document");
+    fs.writeFileSync(legacyPath, JSON.stringify({id:"release notes", projectPath:baseHome, title:"Other project"}));
+    const previousRoom = JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
+    await call("hub_room_share_artifact",{artifactId:"release notes"},false);
+    await call("hub_room_share_artifact",{},false);
+    assert.equal(JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),previousRoom);
+    fs.unlinkSync(legacyPath);
+    const beforeShare = JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
+    const originalMemory = fs.readFileSync(bucket.memoryFile);
+    fs.unlinkSync(bucket.memoryFile);
+    const anotherNote = path.join(baseHome,"ordinary-note.md");
+    fs.writeFileSync(anotherNote,"another note");
+    fs.linkSync(anotherNote,bucket.memoryFile);
+    try {
+      await call("hub_room_share_artifact",{...docId},false);
+      assert.equal(JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),beforeShare);
+    } finally {
+      fs.unlinkSync(bucket.memoryFile);
+      fs.writeFileSync(bucket.memoryFile,originalMemory);
+    }
     await call("hub_room_post_event",{message:"fixture event"});
     await call("hub_room_assign_task",{title:"ship",assignedPeer:"Tester"});
     previewServer = require("node:http").createServer((_request, response) => response.end("fixture preview"));
@@ -158,10 +223,26 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
         status = 200;
         reply = {ok:true, roomId:"release", inviteToken:"fixture", room:{roomId:"release",inviteToken:"fixture"},
           localUrl:inviteUrl, lanUrl:"https://example.test/room/release?token=fixture"};
-        await call("hub_room_create_or_join", {mode:"host"}, false);
+        const mismatched = await call("hub_room_create_or_join", {mode:"host"}, false);
+        assert.match(mismatched.error, /Cannot confirm the running/);
+        assert.equal(JSON.parse(fs.readFileSync(infoFile,"utf8")).port, remote.address().port);
+        assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
+        // 单独覆盖通过身份检查后，建房回执给出了错误房间或外部地址的情况。
+        const { createHostedRoom } = require("../src/daemon/liveRoomDaemon");
+        const rejected = await createHostedRoom({localApiUrl:origin, port:remote.address().port, token:"fixture"},
+          {projectPath, roomName:"Local", peerName:"Tester"}, baseHome);
+        assert.equal(rejected.ok, false);
+        assert.match(rejected.error, /did not confirm/);
         assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
       } finally { fs.writeFileSync(infoFile,info); }
     } finally { await new Promise(resolve => remote.close(resolve)); }
+    const linkedRegistry = path.join(baseHome, "saved-room-registry.json");
+    fs.linkSync(activeFile, linkedRegistry);
+    try {
+      assert.equal(readActiveRoomConfig(baseHome, projectPath), null);
+      assert.throws(() => writeActiveRoomConfig({roomId:"notes"}, baseHome, projectPath), /Cannot update/);
+      assert.equal(fs.readFileSync(linkedRegistry, "utf8"), savedRoom);
+    } finally { fs.unlinkSync(linkedRegistry); }
     for (const damaged of ["incomplete", JSON.stringify({byProject:[]}), JSON.stringify({byProject:{[projectPath]:{roomId:7}}})]) {
       fs.writeFileSync(activeFile, damaged);
       assert.equal(readActiveRoomConfig(baseHome, projectPath),null);
@@ -285,7 +366,9 @@ test("Nexus distinguishes native acceptance, a draft, clipboard and terminal del
       if (parent?.filename === file) {
         if (request === "vscode") return {window: {showWarningMessage: async () => choice}};
         if (request === "../ui/nexusDashboardTemplate") return {};
-        if (request === "./workspaceBridge") return {readHubConfig: () => ({launchMode: "auto"})};
+        if (request === "./workspaceBridge") return {
+          readHubConfig: () => ({launchMode: "auto"}), resolveActiveProjectWorkspaceFolder: () => scope.projectPath,
+        };
         if (request === "../core/projectMemory") return {syncProjectSharedMemory: () => ({memoryFile: "fixture"})};
         if (request === "../core/studioArtifacts") return {...store, ...registered};
       }
@@ -305,6 +388,9 @@ test("Nexus distinguishes native acceptance, a draft, clipboard and terminal del
     let calls = 0;
     const controller = Object.create(NexusDashboardController.prototype);
     controller.pushNexusState = () => {};
+    controller._taskScope = {
+      projectPath: scope.projectPath, projectName: "project", selection: {}, workspacePath: scope.projectPath,
+    };
     controller._registry = {
       loadAll: () => ({sessions: []}),
       sendPrompt: async (_h, _vs, _b, options) => { assert.equal(options.taskDispatch, true); calls++; return response; },

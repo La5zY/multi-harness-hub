@@ -94,6 +94,7 @@
 
   const state = {
     projects: [],
+    unavailableProjects: [],
     sessions: [],
     standaloneSessions: [],
     counts: { all: 0, antigravity: 0, codex: 0, claude: 0 },
@@ -1147,7 +1148,7 @@
       }
     });
     input.addEventListener("blur", () => {
-      if (done) return;
+      if (done || !isEditingAny()) return;
       done = true;
       onCommit(input.value);
     });
@@ -1272,7 +1273,9 @@
     // 先在前端立即更新项目名与子会话归属名，避免等后端刷新的延迟感
     proj.name = nextName;
     if (proj.harnessNames && typeof proj.harnessNames === "object") {
-      for (const hk of Object.keys(proj.harnessNames)) proj.harnessNames[hk] = nextName;
+      for (const harness of ["antigravity", "codex", "claude"]) {
+        if (Object.hasOwn(proj.harnessNames, harness)) proj.harnessNames[harness] = nextName;
+      }
     }
     if (Array.isArray(proj.backingProjects)) {
       for (const bp of proj.backingProjects) bp.name = nextName;
@@ -1527,7 +1530,8 @@
       const btn = document.createElement("button");
       btn.className = "chip" + (state.filterHarness === id ? " active" : "");
       btn.dataset.filter = id;
-      btn.title = title;
+      btn.title = id === "all" ? title : title + " · Drop files to attach";
+      if (id !== "all") bindAttachmentDrop(btn, id);
       btn.innerHTML = id === "all" ? ICONS.allGrid : (Object.hasOwn(ICONS, id) ? ICONS[id] : "");
       const count = document.createElement("span");
       count.id = "cnt-" + id;
@@ -1725,12 +1729,19 @@
     "dragenter",
     (ev) => {
       if (activeInternalDrag || !hasExternalFileDragTypes(ev.dataTransfer)) return;
+      // An unclaimed dragenter makes VS Code disable iframe hit-testing before the pointer reaches the drop target.
+      ev.preventDefault();
       dockSideChatZone.style.display = "flex";
       dockSideChatZone.textContent = `→ Attach to ${activeSideChatName()}`;
       dockParentZone.style.display = "none";
       dockPromoteZone.style.display = "none";
       dockDetachZone.style.display = "none";
       dragOutDock.classList.add("visible");
+      // The dock can cover the entire project row in a short Explorer pane.
+      if (ev.target?.closest?.("[data-drop-target], button[data-filter]") &&
+          dragOutDock.contains(document.elementFromPoint(ev.clientX, ev.clientY))) {
+        dragOutDock.classList.remove("visible");
+      }
     },
     true
   );
@@ -1751,31 +1762,8 @@
     }
   });
 
-  // 将本地绝对路径按路径分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含井号或问号时路径被截断）
-  function toFileUri(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
-    const encoded = norm
-      .split("/")
-      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
-      .join("/");
-    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
-  }
-
-  // 将 `file://`（含 `file://localhost/...`）URI 或原始路径字符串还原为本地磁盘绝对路径
-  function fromFileUri(rawUri) {
-    const t = String(rawUri || "").trim();
-    if (!t || t.startsWith("#")) return "";
-    if (/^file:\/\//i.test(t)) {
-      let rest = t.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
-      try {
-        rest = decodeURIComponent(rest);
-      } catch {}
-      if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
-      return rest;
-    }
-    if (t.startsWith("/") || /^[A-Za-z]:[\\/]/.test(t)) return t;
-    return "";
-  }
+  const { newDragId, mayNeedDropRetry, toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
+  window.hubFileDragAndDrop.prepareSideChatOnTransit(active => vscode.postMessage({ type: "previewFileDrag", active }));
 
   // 清除拖拽过程中的所有高亮样式、悬停自动展开定时器与底部拖拽投递坞
   function clearDragVisuals() {
@@ -1828,233 +1816,6 @@
     dragOutDock.classList.add("visible");
   }
 
-  // 从 DataTransfer 提取所有本地文件与文件夹路径（兼容内部拖拽、VS Code 资源管理器、编辑器标签页及系统 Finder）
-  // Extract local file & folder paths across internal Hub drags, VS Code Explorer, Editor tabs, and OS Finder
-  function extractDroppedPaths(dt) {
-    if (!dt) return { paths: [], internal: null };
-    let internal = null;
-    const out = [];
-    // 将拖拽解析出的文件 URI 规范化去重后收集到路径数组
-    const pushPath = (p) => {
-      const clean = fromFileUri(p);
-      if (clean && !out.includes(clean)) out.push(clean);
-    };
-
-    try {
-      const hubRaw = dt.getData("application/x-harness-hub-entry");
-      if (hubRaw) {
-        internal = JSON.parse(hubRaw);
-        if (internal && internal.path) pushPath(internal.path);
-      }
-    } catch {}
-
-    try {
-      const cfRaw = dt.getData("CodeFiles");
-      if (cfRaw) {
-        const arr = JSON.parse(cfRaw);
-        if (Array.isArray(arr)) arr.forEach(pushPath);
-      }
-    } catch {}
-
-    try {
-      const resRaw = dt.getData("ResourceURLs");
-      if (resRaw) {
-        const arr = JSON.parse(resRaw);
-        if (Array.isArray(arr)) arr.forEach(pushPath);
-      }
-    } catch {}
-
-    for (const mime of ["application/vnd.code.uri-list", "text/uri-list"]) {
-      try {
-        const listRaw = dt.getData(mime);
-        if (listRaw) {
-          listRaw
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter((l) => l && !l.startsWith("#"))
-            .forEach(pushPath);
-        }
-      } catch {}
-    }
-
-    try {
-      const edRaw = dt.getData("CodeEditors");
-      if (edRaw) {
-        const arr = JSON.parse(edRaw);
-        if (Array.isArray(arr)) {
-          for (const item of arr) {
-            if (item?.resource?.path) pushPath(item.resource.path);
-            else if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
-          }
-        }
-      }
-    } catch {}
-
-    if (dt.files && dt.files.length > 0) {
-      for (let i = 0; i < dt.files.length; i++) {
-        const fp = dt.files[i] && dt.files[i].path;
-        if (fp) pushPath(fp);
-      }
-    }
-
-    if (out.length === 0 && activeInternalDrag && activeInternalDrag.path) {
-      internal = activeInternalDrag;
-      pushPath(activeInternalDrag.path);
-    }
-
-    return { paths: out, internal };
-  }
-
-  // 当沙箱拦截了 Finder 拖入的本地绝对路径时，通过 webkitGetAsEntry 递归读取文件与多层子文件夹二进制流上传落盘
-  // Fallback recursive FileSystemEntry reader when sandboxed OS Finder drops omit `file://` path URIs
-  function arrayBufferToBase64(buf) {
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-    }
-    return btoa(bin);
-  }
-
-  // 递归读取沙箱拖拽事件中的 `webkitGetAsEntry` 文件与子目录二进制流，并汇总任何读取失败的路径防止静默漏文件
-  async function readWebkitEntriesFromDrop(dt) {
-    const results = [];
-    const failedPaths = [];
-    // 递归读取浏览器拖拽 DataTransfer 中的单个文件或文件夹条目
-    const readEntry = (entry, prefix) =>
-      new Promise((resolve) => {
-        if (!entry) return resolve();
-        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isFile) {
-          entry.file(
-            (file) => {
-              file
-                .arrayBuffer()
-                .then((buf) => {
-                  results.push({ relPath, isDir: false, base64: arrayBufferToBase64(buf) });
-                  resolve();
-                })
-                .catch(() => {
-                  failedPaths.push(relPath);
-                  resolve();
-                });
-            },
-            () => {
-              failedPaths.push(relPath);
-              resolve();
-            }
-          );
-        } else if (entry.isDirectory) {
-          results.push({ relPath, isDir: true, base64: "" });
-          const reader = entry.createReader();
-          const allChildren = [];
-          // 分批循环拉取 DirectoryReader 下的全部子目录项（规避浏览器单次 100 项上限）
-          const pump = () => {
-            reader.readEntries(
-              (batch) => {
-                if (!batch || batch.length === 0) {
-                  Promise.all(allChildren.map((c) => readEntry(c, relPath))).then(() => resolve());
-                } else {
-                  allChildren.push(...batch);
-                  pump();
-                }
-              },
-              () => {
-                failedPaths.push(relPath);
-                resolve();
-              }
-            );
-          };
-          pump();
-        } else {
-          resolve();
-        }
-      });
-
-    if (dt.items && dt.items.length > 0) {
-      const roots = [];
-      for (let i = 0; i < dt.items.length; i++) {
-        const it = dt.items[i];
-        if (it.kind === "file" && typeof it.webkitGetAsEntry === "function") {
-          const ent = it.webkitGetAsEntry();
-          if (ent) roots.push(ent);
-        }
-      }
-      if (roots.length > 0) {
-        await Promise.all(roots.map((r) => readEntry(r, "")));
-        results.failedPaths = failedPaths;
-        return results;
-      }
-    }
-
-    if (dt.files && dt.files.length > 0) {
-      for (let i = 0; i < dt.files.length; i++) {
-        const f = dt.files[i];
-        try {
-          const buf = await f.arrayBuffer();
-          results.push({ relPath: f.name, isDir: false, base64: arrayBufferToBase64(buf) });
-        } catch {
-          failedPaths.push(f.name);
-        }
-      }
-    }
-    results.failedPaths = failedPaths;
-    return results;
-  }
-
-  // 构造符合 VS Code 原生编辑区拖拽协议的 `CodeEditors` JSON 数据（支持从左栏直接拖进中间打开标签页）
-  function buildVscodeEditorDragData(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
-    const uri = toFileUri(absPath);
-    return JSON.stringify([
-      {
-        resource: {
-          $mid: 1,
-          fsPath: absPath,
-          external: uri,
-          path: norm.startsWith("/") ? norm : "/" + norm,
-          scheme: "file",
-        },
-        isExternal: true,
-      },
-    ]);
-  }
-
-  // 判断用户从左栏拖出文件并在窗口右侧松手时，是否应自动桥接挂载为右侧 Side Chat 附件
-  function shouldRelayUnhandledDropToSideChat(ev, session) {
-    if (!session || !session.payload || !session.payload.path) return false;
-    if (session.internalDropHandled || session.cancelledByEsc) return false;
-    const dropEffect = ev.dataTransfer ? ev.dataTransfer.dropEffect : "none";
-    if (dropEffect && dropEffect !== "none") return false;
-
-    const endX = typeof ev.screenX === "number" && ev.screenX !== 0 ? ev.screenX : session.lastScreenX;
-    const endY = typeof ev.screenY === "number" && ev.screenY !== 0 ? ev.screenY : session.lastScreenY;
-    if (!endX && !endY) return false;
-
-    // On macOS, pressing Escape animates the drag preview back to startScreenX before firing dragend
-    if (
-      typeof ev.screenX === "number" &&
-      ev.screenX !== 0 &&
-      Math.abs(ev.screenX - session.startScreenX) < 48 &&
-      Math.abs(session.lastScreenX - session.startScreenX) > 120
-    ) {
-      return false;
-    }
-
-    const winLeft = typeof window.screenX === "number" ? window.screenX : window.screenLeft || 0;
-    const winTop = typeof window.screenY === "number" ? window.screenY : window.screenTop || 0;
-    const winW = window.outerWidth || 0;
-    const winH = window.outerHeight || 0;
-    if (winW <= 0 || winH <= 0) return false;
-
-    const relX = endX - winLeft;
-    const relY = endY - winTop;
-    // 严格收紧到右侧辅助栏（Side Chat）所在区域，避免在中间编辑器被拒放或窗口外松手误触发附件挂载
-    const minRightZoneX = Math.max((window.innerWidth || 260) + 180, winW * 0.72);
-    return relX >= minRightZoneX && relX <= winW - 4 && relY >= 28 && relY <= winH - 20;
-  }
-
   // 为任意文件行、文件夹行或项目头绑定「拖出」数据源（支持拖出到主编辑器、Side Chat、Finder 桌面及树内其他目录）
   // Make any file row, folder row, or project header draggable out to Editor, Side Chat, OS Finder, or sibling/parent folders
   function bindTreeDragSource(el, payload) {
@@ -2065,6 +1826,7 @@
       closeCtxMenu();
       activeInternalDrag = payload;
       activeDragSession = {
+        dragId: payload.path ? newDragId() : "",
         payload,
         startScreenX: ev.screenX || 0,
         startScreenY: ev.screenY || 0,
@@ -2081,7 +1843,7 @@
       if (!ev.dataTransfer) return;
 
       ev.dataTransfer.effectAllowed = "all";
-      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify(payload));
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ ...payload, dragId: activeDragSession.dragId }));
       if (payload.path) {
         const uri = toFileUri(payload.path);
         const uriList = `${uri}\r\n`;
@@ -2113,9 +1875,9 @@
         state.pendingRenderAfterHover = false;
         renderAll();
       }
-      if (shouldRelayUnhandledDropToSideChat(ev, finishedSession)) {
+      if (finishedSession?.payload?.path && mayNeedDropRetry(ev, finishedSession)) {
         vscode.postMessage({
-          type: "attachToSideChat",
+          type: "attachToSideChat", dragId: finishedSession.dragId, offerRetry: true,
           filePaths: [finishedSession.payload.path],
         });
       }
@@ -2139,6 +1901,7 @@
   ) {
     if (!el) return;
 
+    el.dataset.dropTarget = "true";
     const canMoveProjectHere = (source) =>
       acceptsProjectFolder && targetProjectRoot && targetDir &&
       !isSameOrSubPath(targetDir, source) && source !== targetProjectRoot;
@@ -2219,7 +1982,10 @@
       if (activeDragSession) activeDragSession.internalDropHandled = true;
       const dt = ev.dataTransfer;
       const altCopy = Boolean(ev.altKey);
-      const { paths, internal } = extractDroppedPaths(dt);
+      const captured = captureDrop(dt || {});
+      const paths = captured.filePaths;
+      const internal = captured.internal || (!paths.length && !captured.unread.length ? activeInternalDrag : null);
+      if (!paths.length && internal?.path) paths.push(internal.path);
       clearDragVisuals();
       activeInternalDrag = null;
 
@@ -2253,9 +2019,9 @@
           });
           return;
         }
-        if (paths.length > 0) {
+        if (paths.length || captured.unread.length) {
           state.forceNextStateRender = true;
-          vscode.postMessage({ type: "dropOpenProject", sourcePaths: paths });
+          vscode.postMessage({ type: "dropOpenProject", sourcePaths: paths, missingPaths: captured.unread.length });
         }
         return;
       }
@@ -2273,6 +2039,21 @@
         return;
       }
 
+      // 同批文件可能部分有绝对路径、部分只有内容。先导入内容，再按原有模式移动或复制路径。
+      const unread = captured.unread;
+      if (unread.length && !internal) {
+        const { entries, failures } = targetDir
+          ? await readDroppedPayload(captured, { includeDirectories: true })
+          : { entries: [], failures: [{ error: "Choose a destination folder for files without local paths." }] };
+        vscode.postMessage({
+          type: "uploadDroppedEntries", targetDir, targetSessionKey, entries,
+          failedPaths: failures.map(f => [f.path, f.error].filter(Boolean).join(": ")),
+        });
+        if (!entries.length && !paths.length) return;
+      }
+      if (!unread.length && !paths.length) return;
+      if (typeof onDropSuccess === "function") onDropSuccess();
+      state.forceNextStateRender = true;
       if (paths.length > 0) {
         let mode = defaultMode;
         if (altCopy) {
@@ -2283,8 +2064,6 @@
           mode = targetDir ? "auto" : "linkSessionOnly";
         }
 
-        if (typeof onDropSuccess === "function") onDropSuccess();
-        state.forceNextStateRender = true;
         vscode.postMessage({
           type: "dropFsEntries",
           sourcePaths: paths,
@@ -2294,68 +2073,41 @@
           mode,
           sourceOrigin: internal ? "internal" : "external",
         });
-        return;
-      }
-
-      // 回退：Finder 沙箱未暴露本地路径时读取二进制流写入 targetDir
-      // Fallback: stream files & folders via webkitGetAsEntry when OS Finder drops omit file:// URIs
-      if (targetDir && dt) {
-        const uploaded = await readWebkitEntriesFromDrop(dt);
-        if (uploaded.length > 0 || (uploaded.failedPaths && uploaded.failedPaths.length > 0)) {
-          if (uploaded.length > 0 && typeof onDropSuccess === "function") onDropSuccess();
-          state.forceNextStateRender = true;
-          vscode.postMessage({
-            type: "uploadDroppedEntries",
-            targetDir,
-            targetSessionKey,
-            entries: uploaded,
-            failedPaths: uploaded.failedPaths || [],
-          });
-        }
       }
     });
   }
 
   // 绑定底部「向上拖出子文件夹」与「从会话列表移出」双快捷放置槽
   // Wire bottom Quick Drop-Out zones ("Attach to Side Chat", "Move Out to Parent", "Promote", & "Remove from Session")
-  dockSideChatZone.addEventListener("dragover", (ev) => {
-    const canDropInternal = Boolean(activeInternalDrag && activeInternalDrag.path);
-    const canDropExternal = !activeInternalDrag && hasExternalFileDragTypes(ev.dataTransfer);
-    if (!canDropInternal && !canDropExternal) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
-    dockSideChatZone.classList.add("drop-target-active");
-  });
-  dockSideChatZone.addEventListener("dragleave", () => {
-    dockSideChatZone.classList.remove("drop-target-active");
-  });
-  dockSideChatZone.addEventListener("drop", async (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const dt = ev.dataTransfer;
-    const { paths, internal } = extractDroppedPaths(dt);
-    const fallbackPath = activeInternalDrag?.path || internal?.path || "";
-    clearDragVisuals();
-    activeInternalDrag = null;
-    if (paths.length > 0 || fallbackPath) {
-      vscode.postMessage({
-        type: "attachToSideChat",
-        filePaths: paths.length > 0 ? paths : [fallbackPath],
-      });
-      return;
+  function bindAttachmentDrop(target, harness) {
+    function accept(event) {
+      if (!hasFileDragTypes(event.dataTransfer)) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+      return true;
     }
-    if (dt) {
-      const uploaded = await readWebkitEntriesFromDrop(dt);
-      if (uploaded.length > 0) {
-        vscode.postMessage({
-          type: "attachToSideChat",
-          entries: uploaded,
-        });
+    target.addEventListener("dragenter", accept);
+    target.addEventListener("dragover", event => {
+      if (accept(event)) target.classList.add("drop-target-active");
+    });
+    target.addEventListener("dragleave", () => target.classList.remove("drop-target-active"));
+    target.addEventListener("drop", async event => {
+      if (!accept(event)) return;
+      if (activeDragSession) activeDragSession.internalDropHandled = true;
+      const captured = captureDrop(event.dataTransfer);
+      if (!captured.filePaths.length && !captured.unread.length && activeInternalDrag?.path) {
+        captured.filePaths.push(activeInternalDrag.path);
       }
-    }
-  });
+      const targetHarness = harness || state.activeHarness;
+      clearDragVisuals();
+      activeInternalDrag = null;
+      const payload = await readDroppedPayload(captured);
+      vscode.postMessage({ type: "attachToSideChat", targetHarness, dragId: captured.internal?.dragId, ...payload });
+    });
+  }
+
+  bindAttachmentDrop(dockSideChatZone);
 
   dockParentZone.addEventListener("dragover", (ev) => {
     if (!activeInternalDrag || !canMoveOutToParent(activeInternalDrag.path, activeInternalDrag.projectPath)) {
@@ -2373,7 +2125,7 @@
     ev.preventDefault();
     ev.stopPropagation();
     if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    const payload = activeInternalDrag || captureDrop(ev.dataTransfer).internal;
     clearDragVisuals();
     activeInternalDrag = null;
     if (!payload || !payload.path) return;
@@ -2412,7 +2164,7 @@
     ev.preventDefault();
     ev.stopPropagation();
     if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    const payload = activeInternalDrag || captureDrop(ev.dataTransfer).internal;
     clearDragVisuals();
     activeInternalDrag = null;
     if (!payload || !payload.path || !payload.sessionKey) return;
@@ -2440,7 +2192,7 @@
     ev.preventDefault();
     ev.stopPropagation();
     if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    const payload = activeInternalDrag || captureDrop(ev.dataTransfer).internal;
     clearDragVisuals();
     activeInternalDrag = null;
     if (!payload) return;
@@ -3851,7 +3603,7 @@
     );
 
     // 首次安装且本地还没有任何会话时，展示环境检查向导入口
-    if (state.projects.length === 0 && state.sessions.length === 0) {
+    if (!state.projects.length && !state.unavailableProjects.length && !state.sessions.length) {
       const box = document.createElement("div");
       box.className = "empty";
       box.textContent = "No local sessions yet. Click + to start a chat or open Setup.";
@@ -3883,7 +3635,7 @@
     bindTreeDropTarget(projHeader, { openAsProjectOnly: true });
     projSection.appendChild(projHeader);
 
-    if (!realProjects.length) {
+    if (!realProjects.length && !state.unavailableProjects.length) {
       const emp = document.createElement("div");
       emp.className = "empty";
       emp.textContent = "No matching projects";
@@ -4340,6 +4092,21 @@
       };
       for (const root of children.get("") || []) renderProject(root, projSection);
     }
+    // 使用独立的静态提示行，避免绑定项目选择、删除和文件拖放入口。
+    for (const project of state.unavailableProjects) {
+      const row = document.createElement("div");
+      row.className = "unavailable-project";
+      row.style.cssText = "display:flex;align-items:center;gap:5px;padding:3px 6px;height:27px;user-select:none";
+      row.title = `Project folder unavailable. Check the original path: ${project.path}`;
+      const name = document.createElement("span");
+      name.className = "proj-name";
+      name.textContent = project.name;
+      const status = document.createElement("span");
+      status.className = "proj-count";
+      status.textContent = "Offline";
+      row.append(name, status);
+      projSection.appendChild(row);
+    }
     frag.appendChild(projSection);
 
     // ---- 第二部分：CONVERSATIONS（不属于任何 Project 的独立对话） ----
@@ -4493,11 +4260,26 @@
   });
 
   window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
 
     if (msg.type === "state") {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
+      const unavailable = Array.isArray(msg.unavailableProjects) ? msg.unavailableProjects : [];
+      const availabilityChanged = unavailable.length !== state.unavailableProjects.length ||
+        unavailable.some((project, index) => project.path !== state.unavailableProjects[index].path);
+      state.unavailableProjects = unavailable;
+      // 悬停不能让失联前的项目行和操作菜单继续生效。
+      if (availabilityChanged) {
+        closeCtxMenu();
+        const owner = listContainer.querySelector(".rename-input")?.closest(".project-group");
+        if (owner && !state.projects.some(p => !p.isVirtual && p.id === owner.dataset.projectId)) {
+          state.editingProjectId = "";
+          state.editingFsKey = "";
+        }
+      }
       projectParents = indexProjectParents(state.projects, msg.foldProjectPaths);
       projectActivity = new Map();
       directProjectActivity = new Map();
@@ -4532,8 +4314,7 @@
         state.revealLabel = msg.revealLabel;
       }
 
-      // 右侧 Side Chat 切换会话后，左侧自动联动切换到对应 Project 并高亮 Project Header + Session 行
-      // Auto-sync Left Sidebar Project focus, active Project highlight & scroll when Right Side Chat switches session
+      // 高亮只跟随手动选择及其合并行映射，运行状态和原生焦点独立更新。
       let activeSessionChangedFromBackend = false;
       let activeSessionClearedFromBackend = false;
       const prevSessionKey = state.activeSessionKey;
@@ -4564,6 +4345,7 @@
       );
       const forceNow = Boolean(
         msg.initialLoad ||
+          availabilityChanged ||
           state.forceNextStateRender ||
           genuinelySwitchedToNewSession ||
           activeSessionClearedFromBackend

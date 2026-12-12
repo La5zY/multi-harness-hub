@@ -2,13 +2,16 @@
  * Codex Side Chat 原地轮次步进引擎（跨平台驱动 Codex 内置 `⌥↑` / `⌥↓` 轮次跳转监听器）：
  * - 根因背景：Codex 桌面端与 VS Code 插件共用同一套前端包，但 OpenAI 规定聊天区两侧留白 `< 48px`（总宽 `< 864px`）时自动卸载自带横线导航轨，且未开放跨插件滚屏命令；
  * - 不过 Codex 会话 Webview 始终挂载了不受宽度与 4 轮门槛限制的 `Alt+ArrowUp` / `Alt+ArrowDown` 原生逐轮滚屏监听器；
- * - 本模块精确推演 Codex 内部 `rn(e)` 视口状态机生成最短按键序列，并在确认宿主 IDE 处于前台焦点时安全投递组合键（支持随时中断与 macOS 辅助功能权限自检引导）。
+ * - 本模块精确推演 Codex 内部 `rn(e)` 视口状态机生成按键序列，并在确认宿主 IDE 处于前台焦点时安全投递组合键（支持随时中断与 macOS 辅助功能权限自检引导）。
  */
 "use strict";
 
-const { spawn, execFileSync } = require("node:child_process");
+const { spawn, execFile, execFileSync } = require("node:child_process");
 const path = require("node:path");
-const { findBinary } = require("./cliProcesses");
+const { promisify } = require("node:util");
+const { setTimeout: delay } = require("node:timers/promises");
+const executeFile = promisify(execFile);
+const { findBinary, terminateOwnedChild } = require("./cliProcesses");
 const { macAccessibility } = require("./codexAccessibilityNavigation.jxa");
 
 // Codex rechecks smooth-scroll alignment 350 ms after dispatch.
@@ -17,22 +20,19 @@ const WINDOWS_POWERSHELL = path.win32.join(process.env.SystemRoot || "C:\\Window
 
 let _cachedHostIdePid = 0;
 
-// 按 Codex 前端 `rn(e)` 的真实滚屏判定规则，规划跳到目标轮次所需的最短 `up` / `down` 按键序列
+// 按 Codex 前端 `rn(e)` 的真实滚屏判定规则，规划跳到目标轮次所需的 `up` / `down` 按键序列
 function planCodexTurnKeySteps({ turnIndex = 0, totalTurns = 1, maxSteps = Infinity } = {}) {
   const total = Math.max(1, Math.trunc(Number(totalTurns)) || 1);
   if (!Number.isSafeInteger(total)) return { steps: [], reachedIdx: null, complete: false };
   const index = Math.max(0, Math.min(total - 1, Math.trunc(Number(turnIndex)) || 0));
-  // A reopened webview can restore its scroll position, and a user can scroll after any click.
-  // Neither VS Code nor Codex exposes a viewport cursor to another extension.
-  const fromTop = total + index;
-  const behindLast = total - 1 - index;
-  const fromBottom = total - 1 + 2 + behindLast;
-  if (Math.min(fromTop, fromBottom) > maxSteps) {
-    return { steps: [], reachedIdx: null, complete: false };
-  }
-  const steps = fromTop <= fromBottom
-    ? [...Array(total).fill("up"), ...Array(index).fill("down")]
-    : [...Array(total - 1).fill("down"), "up", "down", ...Array(behindLast).fill("up")];
+  // 末尾多条短消息可能共用同一最大滚动位置，从底部倒数会错一轮甚至多轮。
+  // 只有目标就是最后一轮时可以从末尾对齐，其他目标先回到首轮，再正向计数。
+  const seekLast = index === total - 1 && total > 2;
+  const count = seekLast ? total + 1 : total + index;
+  if (count > maxSteps) return { steps: [], reachedIdx: null, complete: false };
+  const steps = seekLast
+    ? [...Array(total - 1).fill("down"), "up", "down"]
+    : [...Array(total).fill("up"), ...Array(index).fill("down")];
   return { steps, reachedIdx: index, complete: true };
 }
 
@@ -125,25 +125,21 @@ function checkMacAccessibilityTrustedSync() {
 }
 
 // 生成 macOS JXA 按键投递脚本：先校验辅助功能权限与前台宿主进程 PID，再逐拍发送干净的 `⌥↑` / `⌥↓` 硬件级事件并立即释放修饰键
-function buildDarwinJxaStepScript(steps, hostPid, stepDelayMs, sessionId = "") {
-  const codes = steps.map((dir) => (dir === "up" ? 126 : 125));
-  const delaySec = Math.max(0.05, (Number(stepDelayMs) || CODEX_STEP_DELAY_MS) / 1000);
-  const safePid = Math.max(0, Number(hostPid) || 0);
+function buildDarwinJxaStepScript() {
   return [
     'ObjC.import("ApplicationServices");',
     'ObjC.import("AppKit");',
     macAccessibility.toString(),
-    "function run() {",
+    "function step(request) {",
     "  if (!$.AXIsProcessTrusted()) {",
     '    try { $.AXIsProcessTrustedWithOptions($({ "AXTrustedCheckOptionPrompt": true })); } catch (e) {}',
     '    return "ERR_AX_PERMISSION";',
     "  }",
-    `  var targetPid = ${safePid};`,
-    `  var request = { editorPid: targetPid, sessionId: ${JSON.stringify(sessionId)} };`,
+    "  var targetPid = request.editorPid;",
     "  var ax = macAccessibility();",
     "  var area = ax.focusedArea(request);",
     '  if (!area) return "ERR_NOT_FRONTMOST:0";',
-    `  var codes = [${codes.join(",")}];`,
+    "  var codes = request.steps.map(function(direction) { return direction === 'up' ? 126 : 125; });",
     "  var optFlag = 0x00080000;",
     "  var arrowFlags = 0x00080000 | 0x00200000 | 0x00800000;",
     "  for (var i = 0; i < codes.length; i++) {",
@@ -153,7 +149,7 @@ function buildDarwinJxaStepScript(steps, hostPid, stepDelayMs, sessionId = "") {
     '      return "ERR_NOT_FRONTMOST:" + i;',
     "    }",
     "    if (i > 0) {",
-    `      $.NSThread.sleepForTimeInterval(${delaySec.toFixed(3)});`,
+    "      $.NSThread.sleepForTimeInterval(request.delayMs / 1000);",
     "      var frontAfter = $.NSWorkspace.sharedWorkspace.frontmostApplication;",
     "      var frontPidAfter = frontAfter ? Number(frontAfter.processIdentifier) : 0;",
     "      if (targetPid > 1 && frontPidAfter !== targetPid) {",
@@ -177,14 +173,16 @@ function buildDarwinJxaStepScript(steps, hostPid, stepDelayMs, sessionId = "") {
     "  }",
     '  return "OK:" + codes.length;',
     "}",
+    "function run() {",
+    '  ObjC.import("Foundation");',
+    "  var bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;",
+    "  return step(JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding))));",
+    "}",
   ].join("\n");
 }
 
 // 生成 Windows PowerShell 按键投递脚本：校验前台窗口属于当前 IDE 进程树后，调用 Win32 `keybd_event` 投递 `Alt+Up` / `Alt+Down`
-function buildWin32PowerShellStepScript(steps, hostPid, stepDelayMs) {
-  const vkCodes = steps.map((dir) => (dir === "up" ? "0x26" : "0x28"));
-  const delayMs = Math.max(50, Math.round(Number(stepDelayMs) || CODEX_STEP_DELAY_MS));
-  const safePid = Math.max(0, Number(hostPid) || 0);
+function buildWin32PowerShellStepScript() {
   return [
     "Add-Type -TypeDefinition @'",
     "using System;",
@@ -201,14 +199,15 @@ function buildWin32PowerShellStepScript(steps, hostPid, stepDelayMs) {
     "  }",
     "}",
     "'@",
-    `$targetPid = [uint32]${safePid}`,
-    `$codes = @(${vkCodes.join(",")})`,
+    "$request = [Console]::In.ReadToEnd() | ConvertFrom-Json",
+    "$targetPid = [uint32]$request.editorPid",
+    "$codes = @($request.steps | ForEach-Object { if ($_ -eq 'up') { 0x26 } else { 0x28 } })",
     "for ($i = 0; $i -lt $codes.Length; $i++) {",
     "  $fgPid = [uint32]0",
     "  [void][HubKeyStepper]::GetWindowThreadProcessId([HubKeyStepper]::GetForegroundWindow(), [ref]$fgPid)",
     '  if ($targetPid -gt 4 -and $fgPid -ne $targetPid) { Write-Output "ERR_NOT_FRONTMOST:$i"; exit 0 }',
     `  if ($i -gt 0) {`,
-    `    Start-Sleep -Milliseconds ${delayMs}`,
+    "    Start-Sleep -Milliseconds $request.delayMs",
     "    $fgPidAfter = [uint32]0",
     "    [void][HubKeyStepper]::GetWindowThreadProcessId([HubKeyStepper]::GetForegroundWindow(), [ref]$fgPidAfter)",
     '    if ($targetPid -gt 4 -and $fgPidAfter -ne $targetPid) { Write-Output "ERR_NOT_FRONTMOST:$i"; exit 0 }',
@@ -219,27 +218,34 @@ function buildWin32PowerShellStepScript(steps, hostPid, stepDelayMs) {
   ].join("\n");
 }
 
-// Linux 复用一个包装进程协调焦点与节拍；工具路径和按键全部作为独立参数传递。
-function buildLinuxStepArgs(xdotool, hostPid, delay, keys) {
-  const sh = [
-    "set -e",
-    "i=0",
-    'tool=$1; pid=$2; delay=$3; shift 3',
-    'check_focus() {',
-    '  if [ "$pid" -gt 1 ]; then',
-    '    fg=$("$tool" getactivewindow getwindowpid 2>/dev/null || echo 0)',
-    '    if [ "$fg" != "$pid" ]; then echo "ERR_NOT_FRONTMOST:$i"; exit 0; fi',
-    '  fi',
-    '}',
-    'for key in "$@"; do',
-    '  check_focus',
-    '  if [ "$i" -gt 0 ]; then sleep "$delay"; check_focus; fi',
-    '  "$tool" key --clearmodifiers "$key"',
-    '  i=$((i + 1))',
-    'done',
-    'echo "OK:$i"',
-  ].join("\n");
-  return ["-c", sh, "codex-turn-stepper", xdotool, String(hostPid), delay, ...keys];
+// 设置页与跳转共用探测规则，避免把命令缺失误判为会话错误。
+function linuxTurnTool() {
+  const tool = findBinary("xdotool", ["/usr/bin/xdotool", "/usr/local/bin/xdotool"]);
+  return tool && path.isAbsolute(tool) ? tool : "";
+}
+
+// Linux 直接以 argv 调用现有 xdotool，节拍在 Node 进程内处理。取消同时终止等待与当前子进程。
+async function runLinuxTurnSteps(tool, steps, hostPid, interval, timeout, registerKill) {
+  if (!Number.isSafeInteger(hostPid) || hostPid <= 1) return { ok: false, reason: "not_frontmost" };
+  const controller = new AbortController();
+  let reason = "cancelled";
+  const timer = setTimeout(() => { reason = "timeout"; controller.abort(); }, timeout);
+  const opts = { encoding: "utf8", signal: controller.signal, killSignal: "SIGKILL", maxBuffer: 4096 };
+  try {
+    registerKill?.(() => controller.abort());
+    for (let i = 0; i < steps.length; i++) {
+      if (i) await delay(interval, undefined, { signal: controller.signal });
+      const { stdout } = await executeFile(tool, ["getactivewindow", "getwindowpid"], opts);
+      if (stdout.trim() !== String(hostPid)) return { ok: false, reason: "not_frontmost" };
+      await executeFile(tool, ["key", "--clearmodifiers", steps[i] === "up" ? "Alt+Up" : "Alt+Down"], opts);
+    }
+    return { ok: true, stepsExecuted: steps.length };
+  } catch {
+    return { ok: false, reason: controller.signal.aborted ? reason : "exec_failed" };
+  } finally {
+    clearTimeout(timer);
+    registerKill?.(null);
+  }
 }
 
 // 异步执行整串 Codex 轮次步进按键，并支持随时通过 `registerKill` 在用户连点新圆点或切换会话时毫秒级终止
@@ -261,30 +267,31 @@ function runCodexTurnStepSequence(
     return Promise.resolve({ ok: true, stepsExecuted: 0 });
   }
   const effectivePid = Number(hostPid) > 1 ? Number(hostPid) : resolveHostIdeAppPid();
-  const maxDurationMs = Math.max(3500, steps.length * (stepDelayMs + 90) + 2500);
+  if (!Number.isSafeInteger(effectivePid) || effectivePid <= (platform === "win32" ? 4 : 1)) {
+    return Promise.resolve({ ok: false, reason: "not_frontmost" });
+  }
+  const delayMs = Number.isFinite(stepDelayMs) ? Math.max(50, Math.round(stepDelayMs)) : CODEX_STEP_DELAY_MS;
+  const maxDurationMs = Math.max(3500, steps.length * (delayMs + 90) + 2500);
 
   let cmd = "";
   let args = [];
   if (platform === "darwin") {
     cmd = "/usr/bin/osascript";
-    args = ["-l", "JavaScript", "-e", buildDarwinJxaStepScript(steps, effectivePid, stepDelayMs, sessionId)];
+    args = ["-l", "JavaScript", "-e", buildDarwinJxaStepScript()];
   } else if (platform === "win32") {
     cmd = WINDOWS_POWERSHELL;
     args = [
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      buildWin32PowerShellStepScript(steps, effectivePid, stepDelayMs),
+      buildWin32PowerShellStepScript(),
     ];
   } else if (platform === "linux") {
-    const xdotool = findBinary("xdotool", ["/usr/bin/xdotool", "/usr/local/bin/xdotool"]);
-    if (!xdotool || !path.isAbsolute(xdotool)) {
+    const xdotool = linuxTurnTool();
+    if (!xdotool) {
       return Promise.resolve({ ok: false, reason: "missing_tool" });
     }
-    const keySeq = steps.map((d) => (d === "up" ? "Alt+Up" : "Alt+Down"));
-    const delaySec = Math.max(0.05, (Number(stepDelayMs) || CODEX_STEP_DELAY_MS) / 1000).toFixed(3);
-    cmd = "/bin/sh";
-    args = buildLinuxStepArgs(xdotool, effectivePid, delaySec, keySeq);
+    return runLinuxTurnSteps(xdotool, steps, effectivePid, delayMs, maxDurationMs, registerKill);
   } else {
     return Promise.resolve({ ok: false, reason: "unsupported_platform" });
   }
@@ -309,9 +316,11 @@ function runCodexTurnStepSequence(
 
     try {
       child = spawnImpl(cmd, args, {
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(JSON.stringify({ editorPid: effectivePid, sessionId, steps, delayMs }));
     } catch (e) {
       finish({ ok: false, reason: "spawn_error", error: String(e?.message || e) });
       return;
@@ -319,9 +328,7 @@ function runCodexTurnStepSequence(
 
     // 在用户连点新节点或切换会话时立即终止当前正在执行的按键步进子进程
     const killNow = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
       finish({ ok: false, reason: "cancelled" });
     };
 
@@ -331,9 +338,7 @@ function runCodexTurnStepSequence(
     }
 
     timer = setTimeout(() => {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
       finish({ ok: false, reason: "timeout" });
     }, maxDurationMs);
 
@@ -372,6 +377,7 @@ module.exports = {
   checkMacAccessibilityTrustedSync,
   buildDarwinJxaStepScript,
   buildWin32PowerShellStepScript,
-  buildLinuxStepArgs,
+  linuxTurnTool,
+  runLinuxTurnSteps,
   runCodexTurnStepSequence,
 };

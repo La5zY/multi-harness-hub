@@ -71,6 +71,26 @@ test("Home, other native session, replaced turn, hidden pane and native errors a
   assert.equal(f.messages[0].reason, "navigation_error");
 });
 
+test("a late navigation result cannot confirm a different native session, pane or turn", async () => {
+  for (const change of [
+    f => { f.rail._detectLiveFocusedSession = () => ({ sessionId: "other" }); },
+    f => { f.rail._detectLiveFocusedSession = () => ({ isHomeScreen: true }); },
+    f => { f.rail._view.visible = false; },
+    (_f, result) => { result.sessionId = "other"; },
+    (_f, result) => { result.turnIndex = 3; },
+  ]) {
+    const f = fixture(async () => {
+      const result = { ok: true, navigatedInPlace: true, sessionId: "current", turnIndex: 7 };
+      await new Promise(resolve => setImmediate(resolve));
+      change(f, result);
+      return result;
+    });
+    await f.rail._handleMessage(f.msg);
+    assert.equal(f.messages.at(-1).status, "failed");
+    assert.equal(f.rail._selectedTurn, null);
+  }
+});
+
 test("concurrent native mounts expose candidates without selecting a background thread; forked and duplicate text cannot establish identity", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-rail-evidence-"));
   try {

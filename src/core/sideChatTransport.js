@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { readCommunicationFile } = require("./communicationFiles");
 
 const MAX_BYTES = 256 * 1024;
 // 三个顺序 RPC 最多占用 20 + 20 + 30 秒，预留工作台打开视图和传输时间。
@@ -150,7 +151,7 @@ function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocuse
         }, HEARTBEAT_MS);
         heartbeat.unref();
         server.unref();
-        resolve();
+        resolve({ port: entry.port });
       } catch (error) { server.close(); reject(error); }
     });
   });
@@ -197,18 +198,33 @@ async function dispatchToSideChatWindow({ baseHome = os.homedir(), ...request })
     const names = fs.readdirSync(dir).filter((n) => /^[0-9a-f-]{36}\.json$/.test(n));
     const hook = cliHook();
     const entries = [];
+    const readRegistration = file => readCommunicationFile(dir, file, { maxBytes: 16384, privateMode: true });
     for (const name of names) {
       const file = path.join(dir, name);
+      let snapshot;
       try {
-        const entry = JSON.parse(fs.readFileSync(file, "utf8"));
+        snapshot = readRegistration(file);
+      } catch (error) {
+        if (error.code !== "MHH_COMMUNICATION_FILE_CHANGED") continue;
+        // 心跳续租可能恰好改变时间戳。只重读登记一次，仍不稳定则中止整次路由，
+        // 防止漏掉前台窗口后把同项目的后台窗口当作唯一目标。
+        snapshot = readRegistration(file);
+      }
+      try {
+        const { text, mtimeMs } = snapshot;
+        const entry = JSON.parse(text);
+        if (!entry || !Number.isSafeInteger(entry.pid) || entry.pid < 1 || !Number.isInteger(entry.port) ||
+            entry.port < 1 || entry.port > 65535 || typeof entry.key !== "string" || !/^[a-f0-9]{64}$/i.test(entry.key) ||
+            typeof entry.hook !== "string") throw new Error("Invalid Side Chat window registration");
         try { process.kill(entry.pid, 0); } catch (e) {
           if (e.code !== "ESRCH") throw e;
           fs.rmSync(file, { force: true });
           continue;
         }
-        if (Date.now() - fs.statSync(file).mtimeMs <= LEASE_MS) entries.push(entry);
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
+        if (Date.now() - mtimeMs <= LEASE_MS) entries.push(entry);
+      } catch {
+        // 无效/不可读取的登记不具备路由资格。认证后无回执的请求仍不得重试。
+        continue;
       }
     }
     // 已继承 CLI 管道的窗口先探测；同一管道内仍需排除同项目歧义。

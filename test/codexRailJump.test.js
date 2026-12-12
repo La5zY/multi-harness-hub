@@ -50,6 +50,31 @@ test("driver rejects incomplete transmission and handles synchronous process lau
   assert.equal(partial.ok, false);
 });
 
+test("native interpreter arguments are fixed and carry the request through JSON stdin", async () => {
+  for (const platform of ["darwin", "win32"]) {
+    const label = "Session (A & B's review)";
+    let captured;
+    const result = await stepper.runCodexTurnStepSequence(["down"], {
+      hostPid: 42, sessionId: label, stepDelayMs: 150, platform,
+      spawnImpl(command, args, options) {
+        assert.equal(options.stdio[0], "pipe");
+        assert.ok(!args.some(a => a.includes(label)));
+        assert.equal(args.at(-1), platform === "darwin" ? stepper.buildDarwinJxaStepScript() : stepper.buildWin32PowerShellStepScript());
+        const child = new EventEmitter();
+        child.stdin = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin.end = json => {
+          captured = JSON.parse(json);
+          setImmediate(() => { child.stdout.emit("data", "OK:1"); child.emit("close", 0); });
+        };
+        return child;
+      },
+    });
+    assert.deepEqual(result, {ok:true,stepsExecuted:1});
+    assert.deepEqual(captured, {editorPid:42,sessionId:label,steps:["down"],delayMs:150});
+  }
+});
+
 test("bridge focuses Codex directly, distinguishes delivery from confirmation and cancels on window switch", async () => {
   const commands = [];
   let dispatches = 0;
@@ -88,6 +113,7 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
       if (name === "vscode") return vscode;
       if (name === "../core/codexAccessibilityNavigation") return { async navigateCodexAxTurn(options) {
         axCalls.push(options);
+        if (options.probeOnly) onStateChange({ focused: false });
         return axResult;
       } };
       if (name === "../core/codexTurnStepper") return { ...stepper, resolveHostIdeAppPid: () => 4242, async runCodexTurnStepSequence(steps, opts) {
@@ -164,6 +190,20 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
   axResult = { ok: true, dispatched: true, sessionVerified: true };
   assert.equal((await jump()).navigationStatus, "confirmed");
   assert.equal(dispatches, before);
+
+  // 模拟 macOS 在最后一批按键发完、辅助功能正在复查视口时切换窗口。
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    nativeSessionId = "fixture";
+    axResult = { ok: false, dispatched: false, keyboardSafe: true };
+    assert.equal((await jump()).cancelled, true);
+    assert.equal(axCalls.at(-1).probeOnly, true);
+    assert.equal(axCalls.at(-1).signal.aborted, true);
+    assert.equal(onStateChange, null);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 });
 
 test("headless Chromium lays out unequal prompts and scrolls the requested one from a focused composer", {
@@ -222,8 +262,43 @@ test("generated macOS fallback stops before sending a second arrow when a differ
     CGEventSetFlags() {},
     CGEventPost: (_, event) => posts.push(event),
   });
-  const script = stepper.buildDarwinJxaStepScript(["up", "down"], 42, 500, "fixture");
-  const result = vm.runInNewContext(script + "\nmacAccessibility = () => fakeAx; run()", { $, ObjC: { import() {} }, fakeAx: ax });
+  const script = stepper.buildDarwinJxaStepScript();
+  const result = vm.runInNewContext(script + "\nmacAccessibility = () => fakeAx; step(request)", { $, ObjC: { import() {} }, fakeAx: ax,
+    request: { steps: ["up", "down"], editorPid: 42, delayMs: 500, sessionId: "fixture" } });
   assert.equal(result, "ERR_NOT_FRONTMOST:1");
   assert.deepEqual(posts.filter(e => e.down).map(e => e.code), [58, 126]);
+});
+
+test("cancelling a turn helper reaps an owned process that ignores graceful termination", { skip: process.platform === "win32", timeout: 10000 }, async t => {
+  const { spawn } = require("node:child_process");
+  const { once } = require("node:events");
+  let cancel;
+  let closed;
+  const result = stepper.runCodexTurnStepSequence(["up"], {
+    platform: "darwin", hostPid: 42,
+    registerKill(handler) { cancel = handler; },
+    spawnImpl() {
+      const child = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000);']);
+      t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
+      closed = once(child, "close");
+      child.stdout.once("data", () => cancel());
+      return child;
+    },
+  });
+  assert.deepEqual(await result, { ok: false, reason: "cancelled" });
+  assert.equal((await closed)[1], "SIGKILL");
+});
+
+test("short trailing turns share a clamped scroll position and cannot anchor backwards counting", () => {
+  const heights = [900, 900, 900, 900, 900, 900, 900, 900, 120, 120];
+  const max = heights.reduce((sum, h) => sum + h) - 640;
+  let top = 0;
+  for (let turnIndex = 0; turnIndex < heights.length; turnIndex++) {
+    const plan = stepper.planCodexTurnKeySteps({ turnIndex, totalTurns: heights.length });
+    for (let y of [0, 3971, max]) {
+      for (const dir of plan.steps) y = Math.min(max, simulateViewport(y, heights, [dir]));
+      assert.equal(y, Math.min(top, max), "turn " + (turnIndex + 1));
+    }
+    top += heights[turnIndex];
+  }
 });

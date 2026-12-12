@@ -1,8 +1,14 @@
 # Multi-Harness Hub 功能与交叉验证
 
-本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。验收日期为 2026-12-10 至 2026-12-11（上海）。
+2.1.1 的新增复现、修复、跨平台检查和已知限制见[本轮复核记录](review-2.1.1.md)。
+
+本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。验收日期为 2026-12-10 至 2026-12-12（上海）。
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
+
+## 侧聊历史、焦点与输入
+
+Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留新建和关闭历史，后台任务完成后不切换侧聊。Codex 和 Antigravity 内嵌历史菜单仍由各自插件管理。原生菜单、拖放接收和跳转耗时的具体测试边界见[本轮复核](review-2.1.1.md#右侧工具栏拖放与轮次跳转)。
 
 ## Codex 真实会话与长历史验收
 
@@ -28,7 +34,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 屏 | `node test/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/workbenchAppearance.ui.test.js --capture-explorer`、`test/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
 | 物 | `test/studioOwnership.test.js` 与契。检查同一制品并发编辑、按项目写入、文档/幻灯片/画布读回、HTML/Markdown 文件。 |
 
-当前仓库在面向 `main` 的 PR 上运行 CodeQL。Astra 6.2 可以在同一 PR 发布审查意见。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
+当前仓库在面向 `main` 的 PR 上运行 CodeQL。本分支将托管审查更新到 Astra 6.3，合入默认分支后对后续 PR 生效。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
 
 ## 命令面板的 24 项公开操作
 
@@ -80,9 +86,9 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 项目管理 | `renameProject`；`deleteProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
 | 原生/分组 | `mergeSessionHistories`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
 | 资源 | `openFile`；`openInExternalBrowser`；`openFileDiff`；`openFileHistory`；`openWorktree`；`reviewGitDiff` | 总验证文件类型、临时 Git 差异与工作树；默认浏览器/外部编辑器启动为入口检查 |
-| 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
+| 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
 | Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
-| Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
+| Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
 | Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
 | Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
 | 轮次栏 | `ready`；`setRailUiState`；`attachDroppedFiles`；`jumpToSessionTurn` | 轮、屏：侧聊首页、窄侧栏、点击/悬停/拖动、附件投递不触发轮次跳转，迟到/跨会话回执不会移动选中环 |
@@ -107,6 +113,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `takeOverPrimarySidebar` | true | 控制平台主侧栏快捷键和会话视图；契核对 when 与宿主命令，屏测 Explorer 布局 |
 | `autoMountStandaloneWorkspace` | true | 独立会话在目标窗口准备好后恢复；导验证原窗口与挂载顺序 |
 | `autoFollowSystemTheme` | true | 根据系统外观使用透明亮/暗主题；总验证主题与配置，未经历完整日出日落周期 |
+| `finderFileDrops` | codex | macOS 文件拖放可独立于轮次目录开启。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。可选 all 或 off。 |
 | `sideChatTurnRail` | true | 三端原生侧聊才挂载对应轮次栏；总、轮验证首页隐藏和设置门槛，用户当前会话不变 |
 
 四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideTurnRail.antigravity`、`.codex`、`.claude`。侧聊视图还依赖该宿主已安装、Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。

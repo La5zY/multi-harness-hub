@@ -279,9 +279,9 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     const auth = {"X-Room-Token": room.inviteToken};
     const checkRoom = () => {
       const data = daemon.rooms.get("release");
-      for (const name of ["peers", "artifacts", "exposedPorts"]) assert.equal(Object.getPrototypeOf(data[name]), null);
-      assert.equal(data.peers.alice.peerId, "alice");
-      assert.equal(data.artifacts.notes.title, "Release notes");
+      for (const name of ["peers", "artifacts", "exposedPorts"]) assert.ok(data[name] instanceof Map);
+      assert.equal(data.peers.get("alice").peerId, "alice");
+      assert.equal(data.artifacts.get("notes").title, "Release notes");
     };
     const update = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {artifact: {id: "notes", title: "Release notes"}}, auth);
     assert.equal(update.ok, true);
@@ -289,19 +289,30 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     await daemon.close();
     daemon = await startLiveRoomServer(options);
     checkRoom();
+    const stateReply = await httpJsonRequest("GET", route("/api/rooms/release/state"), null, auth);
+    assert.equal(stateReply.room.peers.alice.role, "host");
+    assert.equal(stateReply.room.artifacts.notes.title, "Release notes");
+    assert.ok(stateReply.artifacts.some(artifact => artifact.id === "notes"));
+    assert.equal(stateReply.room.inviteToken, undefined);
     const savedStore = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");
     const savedBytes = fs.readFileSync(savedStore);
-    const savedState = JSON.stringify(daemon.rooms.get("release"));
+    const savedState = JSON.stringify(daemon.rooms.get("release"), (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
     for (const action of ["create","join"]) {
       for (const peerId of [7,null," ","p".repeat(257)]) {
         const result = await httpJsonRequest("POST", route("/api/rooms/" + action), {
           roomId:"release", inviteToken:room.inviteToken, peerId, name:"Should remain unchanged",
         });
         assert.equal(result.status,400);
-        assert.equal(JSON.stringify(daemon.rooms.get("release")),savedState);
+        assert.equal(JSON.stringify(daemon.rooms.get("release"), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),savedState);
         assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
       }
     }
+    const hostCollision = await httpJsonRequest("POST", route("/api/rooms/join"), {
+      roomId:"release", inviteToken:room.inviteToken, peerId:"alice",
+    });
+    assert.equal(hostCollision.status,409);
+    assert.equal(daemon.rooms.get("release").peers.get("alice").role,"host");
+    assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
     for (const invalidPart of [
       {artifacts: [{id:"notes", title:"Changed"}, {id:7}]},
       {artifact: {id:"  "}}, {artifacts: [{id:"n".repeat(257)}]}, {artifacts: {}},
@@ -311,7 +322,7 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
         sharedSessions:["new"], message:"new event", ...invalidPart,
       }, auth);
       assert.equal(rejection.status,400);
-      assert.equal(JSON.stringify(daemon.rooms.get("release")),savedState);
+      assert.equal(JSON.stringify(daemon.rooms.get("release"), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),savedState);
       assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
     }
     const validBatch = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {
@@ -319,8 +330,8 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     }, auth);
     assert.equal(validBatch.ok,true);
     const revised = daemon.rooms.get("release").artifacts;
-    assert.equal(revised.notes.title,"Revised");
-    assert.equal(revised["Release 说明-2"].title,"Second");
+    assert.equal(revised.get("notes").title,"Revised");
+    assert.equal(revised.get("Release 说明-2").title,"Second");
     const defaultHost = await httpJsonRequest("POST", route("/api/rooms/create"), {roomId:"second"});
     assert.equal(defaultHost.ok,true);
     assert.ok(Object.keys(defaultHost.room.peers).some(id => id.startsWith("peer-")));
@@ -332,6 +343,13 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
       if (addition.peerId) assert.equal(joined.peerId,addition.peerId);
       else assert.match(joined.peerId,/^peer-[a-f0-9]+$/);
     }
+    const member = daemon.rooms.get("release").peers.get("协作者 2");
+    const again = await httpJsonRequest("POST", route("/api/rooms/join"), {
+      roomId:"release", inviteToken:room.inviteToken, peerId:"协作者 2", peerName:"Updated name",
+    });
+    assert.equal(again.room.peers["协作者 2"].joinedAt,member.joinedAt);
+    assert.equal(again.room.peers["协作者 2"].peerName,"Updated name");
+    assert.equal(JSON.parse(fs.readFileSync(savedStore,"utf8")).rooms.release.artifacts.notes.title, "Revised");
     const daemonInfoFile = path.join(baseHome, ".multi-harness-hub", "daemon.json");
     const info = JSON.parse(fs.readFileSync(daemonInfoFile, "utf8"));
     fs.writeFileSync(daemonInfoFile, JSON.stringify({...info, localApiUrl: "http://example.test"}));
@@ -339,6 +357,22 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     const invalid = await fetch(route("/api/rooms/create"), {method: "POST", body: "incomplete fixture"});
     assert.equal(invalid.status, 400);
     assert.deepEqual(await invalid.json(), {ok: false, error: "Expected a JSON object."});
+    // 中文正文 UTF-8 编码超过 6 MiB，但仍在旧协议的 JSON 长度上限以内。
+    const limit = require("../src/daemon/liveRoomDaemon").MAX_ROOM_REQUEST_UNITS;
+    const note = "文".repeat(Math.floor(limit / 3) + 16);
+    const syncUrl = route("/api/rooms/release/sync");
+    assert.equal((await httpJsonRequest("POST",syncUrl,{sharedMemoryMd:note},auth)).ok,true);
+    assert.equal(daemon.rooms.get("release").sharedMemoryMd,note);
+    const tooLong = await httpJsonRequest("POST",syncUrl,{sharedMemoryMd:"a".repeat(limit)},auth);
+    assert.equal(tooLong.ok,false);
+    assert.match(tooLong.error,/size limit/);
+    assert.equal(daemon.rooms.get("release").sharedMemoryMd,note);
+    const large = http.createServer((_request, response) => response.end("a".repeat(8 * 1024 * 1024 + 1)));
+    await new Promise(resolve => large.listen(0, "127.0.0.1", resolve));
+    try {
+      const result = await httpJsonRequest("GET", "http://127.0.0.1:" + large.address().port);
+      assert.deepEqual(result, {ok:false, error:"Room service response exceeds the size limit"});
+    } finally { await new Promise(resolve => large.close(resolve)); }
     const creds = await httpJsonRequest("GET", "https://example.test", null, {"X-Daemon-Token": "fixture"});
     assert.deepEqual(creds, {ok: false, error: "Daemon administration requires a loopback address"});
     const roomsStoreFile = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");
@@ -511,20 +545,23 @@ test("a newly saved settings file, rules seed or annotation wins over an outdate
 });
 
 test("Linux turn navigation accepts an installed helper under a punctuated path and checks focus before every key", {skip:process.platform === "win32"}, async t => {
-  const {buildLinuxStepArgs} = require("../src/core/codexTurnStepper");
+  const {runLinuxTurnSteps} = require("../src/core/codexTurnStepper");
   const dir = path.join(fixture(t), "Design & editor's tools");
   fs.mkdirSync(dir);
   const tool = path.join(dir, "xdotool");
-  fs.writeFileSync(tool, '#!/bin/sh\nif [ "$1" = getactivewindow ]; then echo "$TEST_PID"; else echo "$3" >> "$TEST_LOG"; fi\n', {mode:0o700});
-  const log = path.join(dir,"steps.txt");
-  const args = buildLinuxStepArgs(tool,44,"0.01",["Alt+Up","Alt+Down"]);
-  assert.ok(!args[1].includes(tool));
-  const options = { env: {...process.env,TEST_PID:"44",TEST_LOG:log} };
-  assert.equal((await exec("/bin/sh",args,options)).stdout.trim(),"OK:2");
-  assert.deepEqual(fs.readFileSync(log,"utf8").trim().split("\n"),["Alt+Up","Alt+Down"]);
-  options.env.TEST_PID = "45";
-  assert.equal((await exec("/bin/sh",args,options)).stdout.trim(),"ERR_NOT_FRONTMOST:0");
-  assert.equal(fs.readFileSync(log,"utf8").trim().split("\n").length,2);
+  // 替身仅向自己的临时目录写记录，每发一次按键后模拟焦点换到另一个窗口。
+  fs.writeFileSync(tool, `#!/bin/sh
+dir=\${0%/*}
+if [ "$1" = getactivewindow ]; then cat "$dir/pid"; else echo "$3" >> "$dir/steps.txt"; echo 45 > "$dir/pid"; fi
+`, {mode:0o700});
+  fs.writeFileSync(path.join(dir, "pid"), "44");
+  const result = await runLinuxTurnSteps(tool, ["up", "down"], 44, 50, 3000);
+  assert.equal(result.reason, "not_frontmost");
+  assert.equal(fs.readFileSync(path.join(dir, "steps.txt"), "utf8"), "Alt+Up\n");
+  assert.deepEqual(await runLinuxTurnSteps(tool, ["down"], 45, 50, 3000), {ok:true, stepsExecuted:1});
+  const cancelled = await runLinuxTurnSteps(tool, ["up"], 45, 50, 3000, cancel => cancel?.());
+  assert.equal(cancelled.reason, "cancelled");
+  assert.equal(fs.readFileSync(path.join(dir, "steps.txt"), "utf8"), "Alt+Up\nAlt+Down\n");
 });
 
 test("Claude background turns and one-shot review retain argv and stdin through a Windows npm shim", async t => {
@@ -557,4 +594,59 @@ test("Claude background turns and one-shot review retain argv and stdin through 
   });
   assert.ok(result.ok);
   assert.deepEqual(JSON.parse(result.stdout),{session_id:input,args:argv,side:"1"});
+});
+
+test("file samples follow a log rotation, bound large reads, and keep non-overlapping head and tail", t => {
+  const dir = fixture(t), log = path.join(dir, "Codex.log"), next = path.join(dir, "next.log");
+  const {readFileHeadTailUtf8, readFileTailUtf8} = require("../src/core/fileChangeCache");
+  fs.writeFileSync(log, "old");
+  fs.writeFileSync(next, "1234567890");
+  const open = fs.openSync;
+  let swapped = false;
+  t.mock.method(fs, "openSync", function(file, flags, ...args) {
+    if (!swapped && file === log) { swapped = true; fs.renameSync(next, log); }
+    return open.call(this, file, flags, ...args);
+  });
+  assert.equal(readFileTailUtf8(log, 4), "7890");
+  assert.equal(swapped, true);
+  assert.deepEqual([readFileHeadTailUtf8(log, 3, 2).head, readFileHeadTailUtf8(log, 3, 2).tail], ["123", "90"]);
+  const whole = readFileHeadTailUtf8(log, 5, 5);
+  assert.deepEqual([whole.head, whole.tail], ["1234567890", ""]);
+  const provider = new (require("../src/providers/codexProvider").CodexProvider)();
+  const state = id => '2026-12-11T10:00:01Z [info] app_server_restart_recovery_done currentConversationId=' + id + '\n';
+  const sameTime = new Date("2026-11-25T00:00:00Z");
+  for (const [file,id] of [[log,"thread1"],[next,"thread2"]]) {
+    fs.writeFileSync(file, state(id)); fs.utimesSync(file,sameTime,sameTime);
+  }
+  assert.equal(provider._resolveWindowCodexLogState("",log).sessionId,"thread1");
+  fs.renameSync(next,log);
+  assert.equal(provider._resolveWindowCodexLogState("",log).sessionId,"thread2");
+});
+
+test("scoped review keeps the byte budget across editor saves and excludes a replaced untracked file", async t => {
+  const root = fixture(t), folder = path.join(root,"scope"), file = path.join(folder,"notes.txt");
+  fs.mkdirSync(folder);
+  await exec("git",["-C",root,"init","-q"]);
+  fs.writeFileSync(file,"first revision");
+  fs.writeFileSync(path.join(root,"outside.txt"),"sibling content");
+  fs.writeFileSync(path.join(folder,"large.txt"),"large marker " + "x".repeat(66 * 1024));
+  const next = path.join(root,"save.tmp");
+  fs.writeFileSync(next,"replacement text");
+  const {collectGitDiff} = require("../src/core/gitWorkspace");
+  const open = fs.openSync;
+  let swapped = false;
+  const patch = t.mock.method(fs,"openSync",function(name,flags,...args) {
+    if (!swapped && path.resolve(name) === file && typeof flags === "number") {
+      swapped = true;
+      fs.renameSync(next,file);
+    }
+    return open.call(this,name,flags,...args);
+  });
+  const first = await collectGitDiff({repoRoot:folder});
+  assert.equal(swapped,true);
+  assert.doesNotMatch(first.diffText,/first revision|replacement text|large marker|sibling content/);
+  patch.mock.restore();
+  const refreshed = await collectGitDiff({repoRoot:folder});
+  assert.match(refreshed.diffText,/replacement text/);
+  assert.doesNotMatch(refreshed.diffText,/large marker|sibling content/);
 });

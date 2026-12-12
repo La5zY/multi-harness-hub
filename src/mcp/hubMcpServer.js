@@ -18,6 +18,8 @@
 
 const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
+const { readCommunicationFile } = require("../core/communicationFiles");
 const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/gitWorkspace");
@@ -30,12 +32,12 @@ const {
 const {
   syncProjectSharedMemory,
   recordProjectCoordinationEvent,
-  resolveProjectMemoryPaths,
   isStandaloneProjectContext,
 } = require("../core/projectMemory");
 const { buildLiveSessionOrchestration } = require("../core/sessionMonitor");
 const {
   resolveCanonicalProjectRoot,
+  resolveProjectBucketDir,
   resolveHubMentionUri,
   listStudioArtifacts,
   getStudioArtifact,
@@ -66,7 +68,8 @@ const {
   getDaemonStatus,
   ensureLocalDaemonRunning,
   parseRoomJoinInput,
-  listLanIpv4Addresses,
+  MAX_ROOM_REQUEST_UNITS,
+  createHostedRoom,
 } = require("../daemon/liveRoomDaemon");
 const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
 const { ProviderRegistry } = require("../providers/harnessProviderRegistry");
@@ -93,7 +96,69 @@ function _resolveProject(args = {}) {
   return { projectPath: root, projectName: name };
 }
 
-// 统一封装当前项目所属活跃协同房间的鉴权 HTTP 请求，消除 5 个 Room 工具中的重复校验样板
+// 命名项目按原名独立存储。搜索允许模糊匹配，写入共享记忆必须精确匹配所属项目。
+function projectMemorySessions(projectPath, projectName) {
+  const { sessions = [] } = registry.loadAll({ maxSessionsPerHarness: 60 });
+  return sessions.filter(session => {
+    if (session.belongsToRealProject === false) return false;
+    const root = normalizePath(session.projectPath);
+    if (!projectPath) return !root && String(session.projectName || "").trim() === projectName;
+    return Boolean(root) && (resolveCanonicalProjectRoot(root, BASE_HOME) || root) === projectPath;
+  });
+}
+
+// 只从选定项目存储桶的普通文件构造待发送快照；任一文件超限或越界时整次共享中止。
+function roomShareSnapshot(projectPath, projectName, artifactId) {
+  const bucket = resolveProjectBucketDir(projectPath, projectName, BASE_HOME);
+  const storage = path.join(BASE_HOME, ".multi-harness-hub");
+  let artifactUnits = 0;
+  function read(file) {
+    try {
+      // 磁盘上的缩进及 Unicode 字节长度与最终 JSON 长度不同，分别限制。
+      return readCommunicationFile(storage, file, { maxBytes: 4 * MAX_ROOM_REQUEST_UNITS }).text;
+    } catch (error) {
+      if (error.code === "ENOENT" && !fs.lstatSync(file, {throwIfNoEntry:false})) return null;
+      throw error;
+    }
+  }
+  let filenames;
+  if (artifactId) {
+    const id = String(artifactId).trim().replace(/[^a-zA-Z0-9._-]/g, "-");
+    filenames = [id + ".json"];
+  } else {
+    try { filenames = fs.readdirSync(bucket.studioDir).filter(name => name.endsWith(".json")); }
+    catch (error) { if (error.code !== "ENOENT") throw error; filenames = []; }
+  }
+  const artifacts = [];
+  for (const name of filenames) {
+    const raw = read(path.join(bucket.studioDir, name));
+    if (raw === null) continue;
+    const artifact = JSON.parse(raw);
+    if (typeof artifact?.id !== "string" || !artifact.id.trim() ||
+        artifact.id.trim().replace(/[^a-zA-Z0-9._-]/g, "-") + ".json" !== name) throw new Error("Artifact record and filename do not match");
+    if (artifact.projectPath) {
+      if (typeof artifact.projectPath !== "string" || !path.isAbsolute(artifact.projectPath) || !bucket.canonicalRoot) {
+        throw new Error("Artifact belongs to a different project");
+      }
+      const owner = resolveCanonicalProjectRoot(artifact.projectPath, BASE_HOME);
+      if (owner !== bucket.canonicalRoot &&
+          (!fs.existsSync(owner) || !fs.existsSync(bucket.canonicalRoot) || fs.realpathSync.native(owner) !== fs.realpathSync.native(bucket.canonicalRoot))) {
+        throw new Error("Artifact belongs to a different project");
+      }
+    }
+    artifactUnits += JSON.stringify(artifact).length;
+    if (artifactUnits > MAX_ROOM_REQUEST_UNITS) throw new Error("Room request exceeds the size limit");
+    artifacts.push(artifact);
+  }
+  artifacts.sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (artifactId && !artifacts.length) throw new Error("Artifact not found in the active project");
+  const boardText = read(bucket.tasksFile);
+  const board = boardText === null ? {goal:"",tasks:[]} : JSON.parse(boardText);
+  if (!board || !Array.isArray(board.tasks) || !board.tasks.every(task => task && typeof task.id === "string" &&
+      (task.dependsOn === undefined || Array.isArray(task.dependsOn))) || (board.goal !== undefined && typeof board.goal !== "string")) throw new Error("Invalid project task board");
+  return { artifacts, tasks: board.tasks, goal: board.goal || "", sharedMemoryMd: read(bucket.memoryFile) || "" };
+}
+
 // Shared authenticated HTTP caller against the project-scoped active Live Collaboration Room
 async function _callActiveRoom(method, subPath, body = null, projectPath = "") {
   const active = readActiveRoomConfig(BASE_HOME, projectPath);
@@ -629,14 +694,7 @@ async function executeMcpTool(name, rawArgs = {}) {
       });
 
     case "hub_read_project_memory": {
-      const data = registry.loadAll({ maxSessionsPerHarness: 60 });
-      const projSessions = (data.sessions || []).filter((s) => {
-        if (s.belongsToRealProject === false) return false;
-        if (projectPath) {
-          return (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath;
-        }
-        return String(s.projectName || "").trim().toLowerCase() === String(projectName || "").trim().toLowerCase();
-      });
+      const projSessions = projectMemorySessions(projectPath, projectName);
       const res = syncProjectSharedMemory({
         projectPath,
         projectName,
@@ -652,14 +710,7 @@ async function executeMcpTool(name, rawArgs = {}) {
     }
 
     case "hub_write_project_memory": {
-      const data = registry.loadAll({ maxSessionsPerHarness: 60 });
-      const projSessions = (data.sessions || []).filter((s) => {
-        if (s.belongsToRealProject === false) return false;
-        if (projectPath) {
-          return (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath;
-        }
-        return String(s.projectName || "").trim().toLowerCase() === String(projectName || "").trim().toLowerCase();
-      });
+      const projSessions = projectMemorySessions(projectPath, projectName);
       let ev = null;
       if (args.note || args.intent) {
         ev = recordProjectCoordinationEvent(
@@ -834,7 +885,10 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     /* ---- Live Collaboration Room & Daemon ---- */
     case "hub_room_status": {
-      if (args.autoStartDaemon) await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+      if (args.autoStartDaemon) {
+        const started = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+        if (!started.ok) return started;
+      }
       const st = await getDaemonStatus(BASE_HOME, projectPath);
       const roomState =
         st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId
@@ -848,7 +902,7 @@ async function executeMcpTool(name, rawArgs = {}) {
       const activeRoom = st.activeRoom && {
         mode: st.activeRoom.mode, roomId: st.activeRoom.roomId, projectPath: st.activeRoom.projectPath,
       };
-      return { ok: true, running: st.running, health: st.health, info, activeRoom, roomState: roomState?.ok ? roomState : null };
+      return { ok: true, running: st.running, health: st.health, daemonError: st.error, info, activeRoom, roomState: roomState?.ok ? roomState : null };
     }
 
     case "hub_room_create_or_join": {
@@ -886,64 +940,26 @@ async function executeMcpTool(name, rawArgs = {}) {
 
       const daemon = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
       if (!daemon.ok) return daemon;
-      const created = await httpJsonRequest(
-        "POST",
-        `${daemon.info.localApiUrl}/api/rooms/create`,
-        {
-          name: args.roomName || `${projectName} Live Room`,
-          projectPath,
-          peerName: args.peerName || os.userInfo().username || os.hostname(),
-        },
-        { "X-Daemon-Token": daemon.info.token }
-      );
-      if (created?.ok) {
-        const local = parseRoomJoinInput(created.localUrl);
-        const lan = parseRoomJoinInput(created.lanUrl);
-        if (!local || !lan || local.apiBaseUrl !== daemon.info.localApiUrl ||
-            ![daemon.info.localApiUrl, ...listLanIpv4Addresses().map(ip => `http://${ip}:${daemon.info.port}`)].includes(lan.apiBaseUrl) ||
-            [local, lan, created.room].some(binding => binding?.roomId !== created.roomId || binding?.inviteToken !== created.inviteToken)) {
-          return { ok: false, error: "Local daemon did not confirm the room and its invite addresses" };
-        }
-        writeActiveRoomConfig(
-          {
-            mode: "host",
-            apiBaseUrl: daemon.info.localApiUrl,
-            lanUrl: `${lan.apiBaseUrl}/room/${lan.roomId}?token=${encodeURIComponent(lan.inviteToken)}`,
-            localUrl: `${local.apiBaseUrl}/room/${local.roomId}?token=${encodeURIComponent(local.inviteToken)}`,
-            roomId: created.roomId,
-            inviteToken: created.inviteToken,
-            projectPath,
-          },
-          BASE_HOME,
-          projectPath
-        );
-      }
-      return created;
+      return createHostedRoom(daemon.info, {
+        projectPath, roomName: args.roomName || `${projectName} Live Room`,
+        peerName: args.peerName || os.userInfo().username || os.hostname(),
+      }, BASE_HOME);
     }
 
     case "hub_room_list_peers":
       return _callActiveRoom("GET", "peers", null, projectPath);
 
     case "hub_room_share_artifact": {
-      const artifacts = args.artifactId
-        ? [getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME })].filter(Boolean)
-        : listStudioArtifacts({ projectPath, projectName, baseHome: BASE_HOME });
-      if (args.artifactId && !artifacts.length) return { ok: false, error: "Artifact not found in the active project" };
-      const board = getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME });
-      const memPaths = resolveProjectMemoryPaths(projectPath, projectName, BASE_HOME);
-      const sharedMemoryMd = fs.existsSync(memPaths.memoryFile)
-        ? fs.readFileSync(memPaths.memoryFile, "utf8")
-        : "";
+      let snapshot;
+      try { snapshot = roomShareSnapshot(projectPath, projectName, args.artifactId); }
+      catch (error) { return { ok:false, error:error.message }; }
       return _callActiveRoom(
         "POST",
         "sync",
         {
           author: args.author || "Agent MCP",
-          artifacts,
-          goal: board.goal,
-          tasks: board.tasks,
-          sharedMemoryMd,
-          message: args.message || `Shared ${artifacts.length} Studio deliverable(s)`,
+          ...snapshot,
+          message: args.message || `Shared ${snapshot.artifacts.length} Studio deliverable(s)`,
         },
         projectPath
       );

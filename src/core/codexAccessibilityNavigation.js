@@ -1,6 +1,7 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const { terminateOwnedChild } = require("./cliProcesses");
 const path = require("node:path");
 
 function navigateCodexAxTurn({ turnIndex, totalTurns, prompt, promptIsUnique, sessionId, editorPid, requireSessionMatch = false, sessionEvidence = [], referenceTurns = [], probeOnly = false, signal } = {}) {
@@ -13,12 +14,13 @@ function navigateCodexAxTurn({ turnIndex, totalTurns, prompt, promptIsUnique, se
     let output = "";
     // After an interrupted process we cannot tell whether an AX action already reached the host.
     const interrupted = reason => ({ ...failure(reason), dispatched: true });
-    const timer = setTimeout(() => { helper.kill(); }, 18000);
+    const timer = setTimeout(() => terminateOwnedChild(helper), 18000);
     helper.stdout.setEncoding("utf8");
     helper.stdout.on("data", data => { if (output.length < 4096) output += data; });
     helper.stdin.on("error", () => {});
     helper.once("error", error => {
       clearTimeout(timer);
+      if (signal?.aborted) terminateOwnedChild(helper);
       resolve(signal?.aborted ? interrupted("cancelled") : failure(error.code || "ax_unavailable"));
     });
     helper.once("close", code => {

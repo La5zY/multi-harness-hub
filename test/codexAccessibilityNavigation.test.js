@@ -40,6 +40,65 @@ test("scrolls only an owned unique bubble and requires a viewport match after di
   assert.deepEqual(navigate(req, stale.ax), {ok:false,dispatched:true,reason:"ax_unverified_viewport",keyboardSafe:true,sessionVerified:false});
 });
 
+test("a mounted unique prompt reads one tree, skips leaf and directory work and rechecks the target", () => {
+  const f = fixture({ mounted:true });
+  for (let i = 0; i < 1000; i++) f.area.children.push({ role:"AXStaticText" });
+  let scans = 0, reads = 0;
+  f.ax.children = el => { assert.equal(el, f.area); scans++; return el.children; };
+  f.ax.promptText = el => { reads++; return el.text; };
+  f.ax.markerPosition = () => assert.fail("unneeded directory lookup");
+  f.ax.isAttachedBubble = (el, area) => el === f.target && area === f.area;
+  assert.equal(navigate(req, f.ax).ok, true);
+  assert.deepEqual([scans, reads, f.log.length], [1, 2, 1]);
+});
+
+test("smooth scrolling can finish without rereading the transcript on every frame", () => {
+  const f = fixture({ mounted:true, markerCount:0 });
+  let scans = 0, frames = 0;
+  f.ax.children = el => { scans++; return el.children; };
+  f.ax.isAttachedBubble = () => true;
+  f.ax.visible = () => frames === 3;
+  f.ax.wait = () => { frames++; };
+  assert.equal(navigate(req, f.ax).ok, true);
+  assert.deepEqual([scans, frames, f.log.length], [1, 3, 1]);
+});
+
+test("a recycled bubble, a changed route or lost focus cannot confirm an old jump", () => {
+  for (const mode of ["reused", "detached", "route", "focus", "focus-after-scan", "replaced"]) {
+    const f = fixture({ mounted:true, markerCount:0 });
+    f.ax.routeSession = () => mode === "route" && f.log.length ? "other" : "target";
+    f.ax.isAttachedBubble = () => {
+      if (mode === "reused") f.target.text = "not the target";
+      if (mode === "focus") f.blur();
+      if (mode === "replaced" || mode === "detached") {
+        f.area.children = mode === "replaced" ? [{ ...f.target }] : [];
+        return false;
+      }
+      return mode !== "focus-after-scan";
+    };
+    f.ax.promptText = el => {
+      if (mode === "focus-after-scan" && f.log.length) f.blur();
+      return el.text;
+    };
+    const res = navigate({ ...req, sessionId:"target" }, f.ax);
+    assert.equal(res.ok, mode === "replaced", mode);
+    assert.equal(f.log.length, 1);
+    if (mode === "route" || mode.startsWith("focus")) assert.equal(res.keyboardSafe, false);
+  }
+});
+
+test("a virtual page cannot inherit session evidence from the previous page", () => {
+  const f = fixture({markerCount:0});
+  const evidence = ["First distinctive question", "Second distinctive question"];
+  const referenceTurns = evidence.map((prompt, index) => ({ prompt, index }));
+  f.area.children = evidence.map(text => ({ role:"AXGroup", text, visible:false }));
+  f.ax.pageEdge = () => null;
+  f.ax.perform = () => { f.area.children = [{ ...f.target, visible:true }]; return true; };
+  const result = navigate({ ...req, requireSessionMatch:true, sessionEvidence:evidence, referenceTurns }, f.ax);
+  assert.equal(result.reason, "ax_session_unverified");
+  assert.equal(result.keyboardSafe, false);
+});
+
 test("stale focus, missing directory markers, duplicate prompts, foreign nested webviews and short prefixes cannot dispatch", () => {
   const f = fixture({ markerCount: 101 });
   f.area.children.push({ role:"AXWebArea", children:[f.target] });
@@ -129,4 +188,121 @@ test("paging stops at its time budget and a focus probe never dispatches", () =>
     assert.equal(res.reason,"ax_page_limit");
     assert.equal(f.log.length,0);
   } finally { Date.now=clock; }
+});
+
+test("virtual pages allow a delayed render without scrolling the same edge twice", () => {
+  const f = fixture({ markerCount: 0 });
+  const anchor = { role: "AXGroup", text: "First rendered prompt", visible: false };
+  f.area.children.push(anchor);
+  f.ax.pageEdge = () => null;
+  let polls = 0;
+  f.ax.wait = () => {
+    if (++polls === 3) f.area.children = [{ ...f.target, visible: true }];
+  };
+  const result = navigate({ ...req, referenceTurns: [{index:0, prompt:anchor.text}] }, f.ax);
+  assert.equal(result.ok, true);
+  assert.equal(f.log.length, 1);
+});
+
+test("a numbered native directory can reveal a repeated prompt without claiming a text match", () => {
+  const f = fixture();
+  f.area.children.push({...f.target, visible:true});
+  const result = navigate({ ...req, promptIsUnique:false }, f.ax);
+  assert.deepEqual(f.log.map(c => [c.action,c.el.position]), [["AXPress",83]]);
+  assert.equal(result.ok, false);
+  assert.equal(result.dispatched, true);
+  assert.equal(result.reason, "ax_unverified_viewport");
+});
+
+// 执行与 osascript 相同的 macAccessibility 函数，所有属性只来自构造的树。
+function macFixture() {
+  const { macAccessibility } = require("../src/core/codexAccessibilityNavigation.jxa");
+  const host = {};
+  const $ = Object.assign(value => value, {
+    AXIsProcessTrusted: () => true,
+    NSMutableData: { dataWithLength: () => { const bytes = {}; return { bytes, mutableBytes:bytes }; } },
+    NSValue: { valueWithBytesObjCType: bytes => ({ pointValue:bytes, sizeValue:bytes }) },
+    AXValueGetValue: (value, type, out) => Object.assign(out, value),
+    NSWorkspace: { sharedWorkspace: { frontmostApplication: { bundleIdentifier:"com.microsoft.VSCode", processIdentifier:42 } } },
+    AXUIElementCreateApplication: () => host,
+    AXUIElementCopyAttributeValue: (el, key, ref) => {
+      if (!(key in el)) return 1;
+      ref[0] = el[key];
+      return 0;
+    },
+  });
+  const ax = require("node:vm").runInNewContext("(" + macAccessibility.toString() + ")()", {
+    $, Ref: () => [], ObjC: { import() {}, bindFunction() {}, unwrap: v => v },
+  });
+  return {ax,host};
+}
+
+test("a reused macOS accessibility element must belong to the original web area", () => {
+  const {ax} = macFixture();
+  const area = { AXRole:"AXWebArea", isEqual: el => el === area };
+  const bubble = { AXRole:"AXGroup", AXParent:area, AXDOMClassList: {
+    count:2, objectAtIndex:i => ["bg-user-message", "text-user-message"][i],
+  }};
+  assert.equal(ax.isAttachedBubble(bubble, area), true);
+  assert.equal(ax.isAttachedBubble(bubble, {}), false);
+  bubble.AXParent = null;
+  assert.equal(ax.isAttachedBubble(bubble, area), false);
+});
+
+test("localized Codex markers require the matching navigation landmark", () => {
+  const {ax} = macFixture();
+  for (const [heading, regular, bookmarked] of [
+    ["User messages","Jump to user message 22","Jump to user message 22, bookmarked turn"],
+    ["用户消息","跳转到用户消息 22","跳转到用户消息 22，已收藏此轮对话"],
+    ["用戶訊息","跳至用戶訊息 22","跳至已加入書籤的第 22 則用戶訊息"],
+    ["使用者訊息","跳至使用者訊息 22","跳至使用者訊息 22，已加入書籤的對話輪次"],
+  ]) {
+    const parent = { AXSubrole:"AXLandmarkNavigation", AXTitle:heading };
+    assert.equal(ax.markerPosition({ AXDescription:regular, AXParent:parent }), 22);
+    assert.equal(ax.markerPosition({ AXTitle:bookmarked, AXParent:parent }), 22);
+    parent.AXTitle = "Other";
+    assert.equal(ax.markerPosition({ AXDescription:regular, AXParent:parent }), 0);
+  }
+});
+
+test("an editor inner frame is owned only by the matching Codex outer webview", () => {
+  const {ax,host} = macFixture();
+  const outer = { AXRole:"AXWebArea" };
+  const inner = { AXRole:"AXWebArea", AXURL:{absoluteString:"vscode-webview://origin/fake.html?id=fixture-42"}, AXParent:outer };
+  host.AXFocusedUIElement = { AXParent:inner };
+  const request = { editorPid:42, sessionId:"thread" };
+  for (const url of [
+    "vscode-webview://origin/index.html?id=fixture-42&extensionId=other",
+    "vscode-webview://other/index.html?id=fixture-42&extensionId=openai.chatgpt",
+    "vscode-webview://origin/index.html?id=fixture-43&extensionId=openai.chatgpt",
+  ]) {
+    outer.AXURL = { absoluteString:url };
+    assert.equal(ax.focusedArea(request), null);
+  }
+  outer.AXURL = { absoluteString:"vscode-webview://origin/index.html?id=fixture-42&extensionId=openai.chatgpt" };
+  assert.equal(ax.focusedArea(request), inner);
+});
+
+test("a slow editor focus and smooth scroll may settle after the first accessibility read", () => {
+  const f = fixture({ markerCount:0 });
+  let waits = 0;
+  f.ax.focusedArea = () => waits < 2 ? null : f.area;
+  f.ax.wait = () => {
+    if (++waits === 7) f.area.children = [{ ...f.target, visible:true }];
+  };
+  const result = navigate({ ...req, probeOnly:true }, f.ax);
+  assert.equal(result.targetVisible, true);
+  assert.equal(f.log.length, 0);
+});
+
+test("a clipped sliver of the prompt does not confirm the selected turn", () => {
+  const {ax} = macFixture();
+  const rect = (y, height) => ({ AXPosition: { x:0, y }, AXSize: { width:300, height } });
+  const area = { AXRole:"AXWebArea", ...rect(0, 800) };
+  const pane = { AXDOMClassList:{count:1,objectAtIndex:()=>"thread-scroll-container"}, ...rect(80, 500), AXParent:area };
+  const visible = (y, height) => ax.visible({ AXParent:pane, ...rect(y, height) }, area);
+  assert.equal(visible(579, 45), false);
+  assert.equal(visible(37, 45), false);
+  assert.equal(visible(100, 45), true);
+  assert.equal(visible(80, 1200), true);
 });

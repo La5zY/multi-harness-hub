@@ -60,6 +60,56 @@ test("Finder move with the window closed migrates nested projects, overrides, al
   assert.equal(applyPathRemaps(oldRoot, home), dest);
 });
 
+// 完全离开已知父目录时仍按文件身份重连，保留旧别名、子目录归属与共享记忆。
+test("macOS recovers a Finder move to an unknown parent across restart without guessing by name",
+  { skip: process.platform !== "darwin" }, t => {
+    const { home, folder } = setup(t);
+    const original = folder("Old Parent/Named");
+    const target = path.join(folder("Elsewhere/新目录"), "Renamed");
+    const child = folder("Old Parent/Named/Inside");
+    const twin = folder("Elsewhere/Named");
+    for (const [sessionId, projectPath] of [["first", original], ["second", child]]) {
+      assert.equal(assignSessionToProject({ baseHome: home, harness: "codex", sessionId, projectPath, projectName: "Display " + sessionId }).ok, true);
+    }
+    const store = require("../src/core/projectFolderStore");
+    const first = Object.values(readProjectTopology(home).customProjects).find(p => p.path === original);
+    if (!first.diskVolumeId) return t.skip("No internal Data volume");
+    const memory = path.join(home, ".multi-harness-hub", "project-memory", "Named-1234abcd");
+    fs.mkdirSync(memory, { recursive: true });
+    const marker = ".hub-project-owner-v2.json";
+    fs.writeFileSync(path.join(memory, marker), JSON.stringify({ owner: "path:" + fs.realpathSync.native(original) }));
+    fs.writeFileSync(path.join(memory, "SHARED_MEMORY.md"), "unmodified");
+    fs.renameSync(original, target);
+    fs.rmdirSync(path.dirname(original));
+    assert.equal(store.locateMovedDataDirectory({ ...first, diskVolumeId: "wrong" }, home), "");
+    assert.equal(store.locateMovedDataDirectory({ ...first, diskIdentity: first.diskIdentity + "1" }, home), "");
+    assert.equal(store.locateMovedDataDirectory(first, twin), "");
+    execFileSync(process.execPath, ["-e", "require(process.argv[1]).syncProjectFoldersOnDisk(process.argv[2])",
+      require.resolve("../src/core/projectMemory"), home]);
+    const snapshot = syncProjectFoldersOnDisk(home);
+    assert.deepEqual(snapshot.unavailableProjects, []);
+    assert.equal(snapshot.sessionOverrides["codex:first"].projectPath, target);
+    assert.equal(snapshot.sessionOverrides["codex:second"].projectPath, path.join(target, "Inside"));
+    assert.equal(applyPathRemaps(original, home), target);
+    const aliases = readProjectAliases(home);
+    assert.equal(aliases["path:" + target.toLowerCase()].name, "Display first");
+    assert.equal(aliases["id:proj:path:" + original.toLowerCase()], undefined);
+    const moved = resolveProjectMemoryPaths(target, "", home);
+    assert.equal(fs.readFileSync(moved.memoryFile, "utf8"), "unmodified");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(moved.dir, marker))).owner, "path:" + fs.realpathSync.native(target));
+  });
+
+// 不把废纸篓或内部资料目录当作新的项目位置。
+test("moving into hidden storage leaves an offline project intact", t => {
+  const { home, folder } = setup(t);
+  const original = folder("Projects/Entry");
+  registerCustomProject({ projectPath: original, baseHome: home, name: "Friendly" });
+  fs.renameSync(original, path.join(folder(".Trash"), "Entry"));
+  const snapshot = syncProjectFoldersOnDisk(home);
+  assert.deepEqual(snapshot.unavailableProjects, [{ name: "Friendly", path: original }]);
+  assert.equal(applyPathRemaps(original, home), original);
+});
+
 // 模拟卸载磁盘及挂载点被另一个目录短暂占用。
 test("an unavailable project stays registered and refuses a replacement at its old pathname", t => {
   const { home, folder } = setup(t);

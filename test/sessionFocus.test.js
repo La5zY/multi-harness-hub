@@ -177,6 +177,28 @@ test("sidebar payload keeps two running lights independent from a clicked idle s
   verify("codex:idle");
 });
 
+test("sidebar refreshes when only the offline project notice changes", t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-offline-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const snapshot = { projects: [], sessions: [], standaloneSessions: [], counts: { all: 0 }, unavailableProjects: [] };
+  const registry = { _baseHome: baseHome, resolveDefaultHarness: () => "codex", detectFocusedSession: () => null,
+    loadAll: () => snapshot, computeFingerprint: () => "", detectAllCapabilities: () => ({}) };
+  const view = new AgentSessionsSidebarProvider("", registry, { hasGitLens: () => false });
+  t.after(() => view.dispose());
+  view._resolveEffectiveStorageDbPath = () => "";
+  const posted = [];
+  view._view = { webview: { postMessage: m => posted.push(m) } };
+  view.pushState();
+  const notice = { path: path.join(baseHome, "old"), name: "Original" };
+  snapshot.unavailableProjects = [notice];
+  view.pushState();
+  view.pushState();
+  snapshot.unavailableProjects = [];
+  view.pushState();
+  assert.deepEqual(posted.filter(m => m.type === "state").map(m => m.unavailableProjects), [[], [notice], []]);
+});
+
 test("a slow A followed by clicks B and C dispatches the latest navigation exactly once", async t => {
   const fs = require("node:fs"), path = require("node:path");
   const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-open-order-"));
@@ -216,22 +238,150 @@ test("ordinary native session requests use current-window Codex URIs and report 
   const host = {
     extensions: { getExtension: () => ({ isActive: true }) },
     workspace: { getConfiguration: () => ({ get: () => "sidebar" }) },
-    Uri: { parse: url => new URL(url) },
-    env: { uriScheme: "vscode-insiders", asExternalUri: async uri => {
-      uri.searchParams.set("windowId", "42"); return uri;
-    }, openExternal: async uri => { destinations.push(uri); return false; } },
+    Uri: { parse(value) {
+      const url = new URL(value);
+      return { scheme:url.protocol.slice(0, -1), authority:url.host, path:url.pathname };
+    } },
+    env: { uriScheme: "vscode-insiders", asExternalUri: async uri => ({ ...uri, query:"windowId=42" }),
+      openExternal: async uri => { destinations.push(uri); return false; } },
     commands: { executeCommand: async cmd => {
       if (["claude-vscode.editor.open", "antigravity.openConversation"].includes(cmd)) return false;
     } },
   };
   const codex = new CodexProvider();
   const accepted = await codex.launchInExtension(host, { sessionId: "A" });
-  assert.equal(destinations.at(-1).searchParams.get("windowId"), "42");
+  assert.deepEqual(destinations, [{ scheme:"vscode-insiders", authority:"openai.chatgpt", path:"/local/A", query:"windowId=42" }]);
   assert.equal(accepted, false);
   assert.equal(await new ClaudeProvider().launchInExtension(host, { sessionId: "B" }), false);
   const agy = new AntigravityProvider();
   agy._sleep = async () => {};
   assert.equal(await agy.launchInExtension(host, { sessionId: "C" }), false);
+});
+
+// 只记录发给 Claude 扩展的命令。预填测试显式禁用本机 CLI。
+function claudeSideChat({ newLook = true, execute } = {}) {
+  const { ClaudeProvider } = require("../src/providers/claudeProvider");
+  const provider = new ClaudeProvider();
+  provider.resolveCliBinary = () => "";
+  const calls = [];
+  const host = {
+    window: { state: { focused: true } },
+    extensions: { getExtension: () => ({ isActive: true }) },
+    workspace: { getConfiguration: () => ({
+      get: key => key === "preferredLocation" ? "sidebar" : undefined,
+      inspect: key => key === "newLook" ? { globalValue: newLook } : undefined,
+    }) },
+    commands: { executeCommand: async (name, ...args) => {
+      calls.push([name, ...args]);
+      return execute?.(name, host);
+    } },
+  };
+  return { host, provider, calls, commands: () => calls.map(([name]) => name) };
+}
+
+test("Claude opens the requested conversation or draft before closing history, and creates only on explicit request", async () => {
+  const { host, provider, calls, commands } = claudeSideChat();
+  const open = "claude-vscode.editor.open", hide = "claude-vscode.sideBar.hideHistory";
+  assert.equal(await provider.launchInExtension(host, { sessionId: "target" }), true);
+  assert.deepEqual(commands(), [open, hide]);
+  assert.equal(calls[0][1], "target");
+  calls.length = 0;
+  const result = await provider.sendPromptInExtension(host, { sessionId: "draft", prompt: "review", projectPath: __dirname });
+  assert.deepEqual(result, { ok: true, sessionId: "draft", reused: true, via: "prefill" });
+  assert.deepEqual(commands(), [open, hide]);
+  assert.deepEqual(calls[0].slice(1, 3), ["draft", "review"]);
+  calls.length = 0;
+  assert.equal(await provider.launchInExtension(host, { isNew: true }), true);
+  assert.deepEqual(commands(), ["claude-vscode.sidebar.open", "claude-vscode.newConversation", hide]);
+});
+
+test("Claude falls back to focus on the old UI or missing history command, and stops after rejection or lost focus", async () => {
+  const open = "claude-vscode.editor.open", hide = "claude-vscode.sideBar.hideHistory";
+  const focus = "claudeVSCodeSidebarSecondary.focus";
+  for (const { options, expected, accepted } of [
+    { options: { newLook: false }, expected: [open, focus], accepted: true },
+    { options: { execute(name) { if (name === hide) throw new Error("unknown command"); } }, expected: [open, hide, focus], accepted: true },
+    { options: { execute: () => false }, expected: [open], accepted: false },
+    { options: { execute(name, host) { if (name === open) host.window.state.focused = false; } }, expected: [open], accepted: true },
+    { options: { execute(name, host) {
+      if (name !== open) return;
+      const input = { viewType: "workbench.webview.claudeVSCodePanel" };
+      host.window.tabGroups = { activeTabGroup: { activeTab: { input } } };
+    } }, expected: [open], accepted: true },
+  ]) {
+    const { host, provider, commands } = claudeSideChat(options);
+    assert.equal(await provider.launchInExtension(host, { sessionId: "target" }), accepted);
+    assert.deepEqual(commands(), expected);
+  }
+});
+
+test("Claude background tasks and late CLI responses leave the active Side Chat alone", async () => {
+  const options = { prompt: "review", sessionId: "target", projectPath: __dirname };
+  for (const taskDispatch of [true, false]) {
+    const { host, provider, calls } = claudeSideChat();
+    provider.resolveCliBinary = () => "mock-claude";
+    provider._runClaudePrintTurn = async () => {
+      if (!taskDispatch) host.window.state.focused = false;
+      return { ok: true, sessionId: "target" };
+    };
+    const result = await provider.sendPromptInExtension(host, { ...options, taskDispatch });
+    assert.equal(result.ok, true);
+    if (taskDispatch) assert.equal(result.accepted, true);
+    assert.equal(result.sessionId, "target");
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("Claude without a CLI never redirects unattended requests to a draft or the clipboard", async () => {
+  for (const { taskDispatch, focused } of [
+    { taskDispatch: true, focused: true },
+    { taskDispatch: false, focused: false },
+  ]) {
+    const { host, provider, calls } = claudeSideChat();
+    host.window.state.focused = focused;
+    host.env = { clipboard: { writeText: async text => calls.push(["clipboard", text]) } };
+    const options = { prompt: "review", sessionId: "target", projectPath: __dirname, taskDispatch };
+    const direct = await provider.sendPromptInExtension(host, options);
+    if (taskDispatch) assert.deepEqual(direct, { ok: false, dispatched: false });
+    else assert.equal(direct, false);
+    const result = await provider.sendPrompt(host, {}, options);
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("renaming a session refreshes the Hub without reloading open webviews", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const saved = { ...vscodeMock };
+  const changes = [], commands = [];
+  vscodeMock.window = { ...saved.window, setStatusBarMessage() {} };
+  vscodeMock.extensions = { getExtension: () => ({ isActive: true }) };
+  vscodeMock.commands = { executeCommand: async name => commands.push(name) };
+  t.after(() => {
+    delete vscodeMock.extensions;
+    delete vscodeMock.commands;
+    Object.assign(vscodeMock, saved);
+  });
+  const registry = {
+    resolveDefaultHarness: () => "codex",
+    getLabel: harness => harness,
+    renameSession: async (_host, msg) => {
+      changes.push([msg.harness, msg.sessionId, msg.newTitle]);
+      return { ok: true };
+    },
+    invalidateAll: () => changes.push("invalidate"),
+  };
+  const view = new AgentSessionsSidebarProvider("", registry, {});
+  t.after(() => view.dispose());
+  view.pushState = () => changes.push("sidebar");
+  view.scheduleRefresh = () => {};
+  view.setOnDataMutated(() => changes.push("listeners"));
+  for (const harness of ["codex", "claude"]) {
+    await view._handleMessage({ type: "renameSession", harness, sessionId: "target", newTitle: "renamed" });
+    t.mock.timers.tick(1000);
+    assert.deepEqual(changes.splice(0), [[harness, "target", "renamed"], "invalidate", "sidebar", "listeners"]);
+    assert.deepEqual(commands, []);
+  }
 });
 
 test("standalone mounting resumes only in the initiating window after its destination is mounted", async () => {
@@ -287,4 +437,58 @@ test("a delayed Nexus Deep Read acknowledgement keeps the newer native focus and
   assert.equal(messages.at(-1).copied, true);
   assert.match(notices.at(-1), /Paste it into Codex/);
   assert.deepEqual(saved, [["codex", "deep-read"]]);
+});
+
+test("clicking a visible group source keeps its highlight when the native target is outside the recent list", async t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-offlist-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  require("../src/core/sessionGroups").mergeSessionGroups("codex:target", ["claude:source"], baseHome);
+  const target = { harness: "codex", id: "target", projectPath: "/target" };
+  const source = { harness: "claude", id: "source", projectPath: "/source" };
+  const sessions = [source], launches = [], posted = [];
+  const registry = {
+    _baseHome: baseHome, resolveDefaultHarness: () => "codex", detectFocusedSession: () => ({}),
+    loadAll: () => ({ sessions, standaloneSessions: sessions, projects: [], counts: { all: sessions.length } }),
+    get: () => ({ detectCapabilities: () => ({ hasExtension: true }), findHistoryThread: id => id === target.id ? target : source }),
+    launch: async (h, _v, _b, opts) => { launches.push([h, opts.sessionId]); return { ok: true }; },
+    computeFingerprint: () => "", detectAllCapabilities: () => ({}),
+  };
+  const view = new AgentSessionsSidebarProvider("", registry, { hasGitLens: () => false });
+  t.after(() => view.dispose());
+  view._resolveEffectiveStorageDbPath = () => "";
+  view._view = { webview: { postMessage: m => posted.push(m) } };
+  view.pushState(false, true);
+  await view._handleMessage({ type: "openSession", harness: "claude", sessionId: "source", clickSequence: 1 });
+  function check(key) {
+    view.pushState(false, true);
+    const payload = posted.at(-1);
+    assert.equal(payload.manualSelection.sessionKey, key);
+    assert.deepEqual(payload.sessions.map(row => row.harness + ":" + row.id), [key]);
+  }
+  check("claude:source");
+  sessions.push(target);
+  check("codex:target");
+  sessions.pop();
+  check("claude:source");
+  assert.deepEqual(launches, [["codex", "target"]]);
+});
+
+test("workspace selection survives a new log session but native focus never crosses windows or launches", () => {
+  const data = new Map();
+  const store = { get: k => data.get(k), update: (k, v) => data.set(k, v) };
+  const make = key => new AgentSessionsSidebarProvider("", { resolveDefaultHarness: () => "codex" }, {}, null, null, null, null, store, key);
+  const first = make("20261211T100000/window1");
+  first.scheduleRefresh = () => {};
+  first.selectHubRow("codex:clicked");
+  first._rememberFocus("codex", "codex:active", 150);
+  const other = make("20261211T100000/window2");
+  const reload = make("20261211T100000/window1");
+  const restarted = make("20261212T100000\\window1");
+  assert.equal(other.getManualSelection().sessionKey, "");
+  assert.equal(other.getOpenSessionState().openSessionKey, "");
+  assert.equal(reload.getOpenSessionState().openSessionKey, "codex:active");
+  assert.equal(restarted.getManualSelection().sessionKey, "codex:clicked");
+  assert.equal(restarted.getOpenSessionState().openSessionKey, "");
+  for (const view of [first, other, reload, restarted]) view.dispose();
 });

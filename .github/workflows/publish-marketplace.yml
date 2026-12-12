@@ -38,19 +38,34 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: node --test test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js test/codexRailJump.test.js test/codexAccessibilityNavigation.test.js test/turnRailHost.test.js
+      - run: node --test test/sideChatSetup.test.js test/projectNesting.test.js test/codexActivity.test.js test/sessionGroups.test.js test/sessionFocus.test.js test/nativePublicHistory.test.js test/mergedSessionHistory.test.js test/sessionGroupController.test.js test/codexRailJump.test.js test/codexAccessibilityNavigation.test.js test/turnRailHost.test.js
       - name: Check cross-window state and concurrent Studio edits
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test test/windowSessionStores.test.js test/studioOwnership.test.js
+        run: node --test test/windowSessionStores.test.js test/studioOwnership.test.js test/nexusProjectIsolation.test.js test/projectMemoryIsolation.test.js
       - name: Check project visibility, live turn updates and feature contracts
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test test/globalProjects.test.js test/projectBucketOwnership.test.js test/liveTurnOutline.test.js test/featureContracts.test.js test/ephemeralSideAnswer.test.js
       - name: Check handoff selection, dispatch, cancellation and process ownership
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test test/handoffRouting.test.js test/handoffFlow.test.js test/codexHandoff.test.js test/sideChatTransport.test.js test/processLifecycle.test.js
+        run: node --test test/handoffRouting.test.js test/handoffFlow.test.js test/codexHandoff.test.js test/codexDispatchLifecycle.test.js test/sideChatTransport.test.js test/processLifecycle.test.js
+      - name: Check file snapshots, mixed drops and duplicate imports
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node --test test/fileSnapshotRegression.test.js test/dropImport.test.js test/attachmentDropPayload.test.js test/attachmentBridge.test.js test/attachmentDragState.test.js test/finderDropController.test.js
       - name: Check project removal, recovery and metadata integrity
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
+        run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|macOS recovers a Finder move|moving into hidden storage|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
+
+      - name: Check AppKit drag signals and center drops on the virtual display
+        if: runner.os == 'macOS'
+        timeout-minutes: 7
+        run: |
+          npm install --prefix "$RUNNER_TEMP/hub-ui" --no-package-lock --ignore-scripts playwright-core@1.55.0
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 https://update.code.visualstudio.com/latest/darwin/stable -o "$RUNNER_TEMP/code.zip"
+          ditto -x -k "$RUNNER_TEMP/code.zip" "$RUNNER_TEMP/hub-code"
+          export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
+          export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/Visual Studio Code.app/Contents/MacOS/Code"
+          test -x "$VSCODE_EXECUTABLE"
+          node test/finderAttachment.ui.test.js --virtual-display
 
   build:
     if: github.event_name != 'push' || !github.event.deleted
@@ -89,7 +104,7 @@ jobs:
       - name: Check rendered UI against current stable VS Code
         run: |
           npm install --prefix "$RUNNER_TEMP/hub-ui" --no-package-lock --ignore-scripts playwright-core@1.55.0
-          curl --fail --location --retry 3 https://update.code.visualstudio.com/latest/linux-x64/stable -o "$RUNNER_TEMP/code.tgz"
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 https://update.code.visualstudio.com/latest/linux-x64/stable -o "$RUNNER_TEMP/code.tgz"
           mkdir "$RUNNER_TEMP/hub-code"
           tar xzf "$RUNNER_TEMP/code.tgz" --strip-components=1 -C "$RUNNER_TEMP/hub-code"
           export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
@@ -98,10 +113,13 @@ jobs:
           test -x "$CHROME_EXECUTABLE"
           test -x "$VSCODE_EXECUTABLE"
           node test/turnRailInteraction.ui.test.js
+          export HUB_TEST_WEBVIEW_PRE="$RUNNER_TEMP/hub-code/resources/app/out/vs/workbench/contrib/webview/browser/pre"
+          test -d "$HUB_TEST_WEBVIEW_PRE"
           HUB_TEST_CHROMIUM="$CHROME_EXECUTABLE" node --test test/codexRailJump.test.js test/webviewRenderingSafety.test.js
           node test/projectSidebar.ui.test.js
           xvfb-run -a node test/workbenchAppearance.ui.test.js --capture-explorer
           xvfb-run -a node test/mergedHistoryEditor.ui.test.js
+          xvfb-run -a node test/attachmentWorkbench.ui.test.js
 
       - name: Package and verify VSIX
         run: |
@@ -110,6 +128,11 @@ jobs:
           unzip -tq dist/*.vsix
           sha256sum dist/*.vsix
 
+      - name: Activate the packaged extension in a fresh VS Code profile
+        env:
+          VSCODE_EXECUTABLE: ${{ runner.temp }}/hub-code/code
+        run: xvfb-run -a node test/installedExtension.ui.test.js dist/*.vsix
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-vsix
@@ -117,8 +140,15 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  release-review:
+    if: github.event_name == 'workflow_dispatch' || (github.ref_type == 'tag' && !github.event.deleted)
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql-review.yml
+
   marketplace:
-    needs: [build, project-regressions]
+    needs: [build, project-regressions, release-review]
     if: (github.event_name == 'workflow_dispatch' && inputs.registry != 'open-vsx') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     name: Publish to marketplace
     runs-on: ubuntu-latest
@@ -149,7 +179,7 @@ jobs:
           fi
 
   open-vsx:
-    needs: [build, project-regressions]
+    needs: [build, project-regressions, release-review]
     if: (github.event_name == 'workflow_dispatch' && inputs.registry != 'marketplace') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     name: Publish to open-vsx
     runs-on: ubuntu-latest

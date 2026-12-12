@@ -21,10 +21,13 @@ Multi-Harness Hub is crafted around three core product principles:
   - **Direct 1-Click Standalone Conversations**: Start an ordinary standalone conversation directly in any model workspace via the top-bar `+` or the `CONVERSATIONS` `+` button — even when VS Code starts with **No Folder Opened** (powered by an automatic neutral `~/.multi-harness-hub/Conversations` workspace mount whose synthetic Explorer folder header is automatically hidden so `Explorer` stays spotless). Ordinary standalone chats stay strictly inside **`CONVERSATIONS`** and are never arbitrarily merged into existing Projects.
   - **1-Click Cross-Agent Collaboration**: Launch **any flagship model & agent** on **any Project, Session, Code File, or Markdown Document** to **Continue Work**, **Handoff**, **Branch (isolated Git worktree)**, or **Analyze** — backed by a Git-clean `SHARED_MEMORY.md` hub.
 - **Project folders and session activity**. Drag a project header onto another project or a folder in its file tree to nest the whole folder on disk. Its sessions stay with it. Use **Project actions → Show as Independent Project** to list it at the top level again. A pulsing dot indicates work in progress. Waiting for input and unread replies have static indicators.
-- **Universal Side Chat File & Folder Attachments (Drag-and-Drop + `⌥⌘A` / `Ctrl+Alt+A`)**:
-  - Drag and drop **any** file or folder (`.pptx`, `.xlsx`, `.pdf`, `.docx`, images, Markdown, source code, or entire directories) from **macOS Finder / Windows Explorer, desktop apps, or Left `Agent Sessions`** straight into **Codex**, **Claude Code**, or **Antigravity** Side Chat — bypassing Electron webview sandbox path stripping via native extension attachment bridges (`chatgpt.addFileToThread` / `claude-vscode.addToChat`).
-  - In **Agent Sessions**, open a conversation’s **…** menu and choose **Merge Histories…**. Pick the conversation to continue in, then select the histories to include. Click the grouped row to continue in the target conversation. To browse both histories by time and source, open the row’s **…** menu and choose **View Merged History**. **Dissolve History Group** restores the separate rows. Groups are local to this computer, and each native application keeps its original history.
-  - Use the **+** menu in the Codex chat composer to add attachments, or press **`⌥⌘A`** (`Ctrl+Alt+A`) to choose files and folders for the active Side Chat.
+- **Attach files to Side Chat**. Drag PDFs, presentations, documents, spreadsheets, images or folders onto the **Codex**, **Claude Code** or **Antigravity** icon at the top of **Agent Sessions**. You can also press **`⌥⌘A`** (`Ctrl+Alt+A`) for the active chat.
+  - On a local Mac with Liquid Glass enabled, open Codex Side Chat first. Drag directly from Finder to the center of the chat and release when **Drop to attach to Codex** appears. The turn rail may be switched off. Set `harnessHub.finderFileDrops` to `codex` (default), `all` for all three providers, or `off` to disable automatic detection.
+  - Each window with a supported visible chat uses one local helper to detect file drags. It checks the drag type and mouse button state. Only the receiving panel reads files after you drop them. The helper stops when you hide the last supported panel.
+  - With Liquid Glass, moving a file across Agent Sessions or Nexus prepares a drop area in Side Chat. Release when **Drop to attach** appears. You can also enter from the left edge of Side Chat. A missed drag from Hub offers a retry if the pointer ends on the right. Choosing the action sends the reference to the named chat.
+  - If the browser supplies only file contents, Hub stages up to 120 MiB per drop in `~/.multi-harness-hub/staged-attachments`. Staging another batch removes batches older than seven days. For larger batches, choose files by path with the shortcut. Codex accepts a file-reference request without confirming that a chip appeared. Check the chat input before sending.
+- **Side Chat history**. Select conversations in Agent Sessions. With Liquid Glass and the Claude Code user setting `claudeCode.newLook` enabled, the right toolbar hides Session History and keeps New Session. Reload the window after changing the setting. Codex and Antigravity still control the history menus inside their chat views.
+- **Merge local histories**. In **Agent Sessions**, open a conversation’s **…** menu and choose **Merge Histories…**. Pick the conversation to continue in, then select the histories to include. Click the grouped row to continue in the target conversation. To browse both histories by time and source, open the row’s **…** menu and choose **View Merged History**. **Dissolve History Group** restores the separate rows. Groups are local to this computer, and each native application keeps its original history.
 - **Left-Boundary Auto-Floating Side Chat Turn Rail (`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`)**:
   - Strictly hidden on Start/New-Chat screens and invisible at rest; smoothly floats out when hovering the left boundary of active **Antigravity**, **Codex**, and **Claude Code** Side Chat conversations with **Apple macOS Dock cosine-wave magnification**, **frameless single-line prompt captions**, vertical pointer scrubbing, and 1-click in-place turn jumping across all 3 harnesses.
 - **Active Isolated Worktree Spawner + Shared Symlinks**:
@@ -46,7 +49,12 @@ Multi-Harness Hub is crafted around three core product principles:
 
 ## One-Click Deployment & OS Permissions Preflight
 
-Whether installed from the official **VS Code Marketplace** (`@id:open-harness.multi-harness-hub`) or via the included 1-click scripts (zero Node.js prerequisite — automatically borrows VS Code's bundled Electron runtime), every machine gets identical **Liquid Glass Light/Dark themes**, **Sunrise/Sunset auto-switching**, and **40-tool `harness-hub` MCP integration**:
+Install **open-harness.multi-harness-hub** in desktop VS Code and install the official extensions for the providers you use. Sign in to each provider separately. The Marketplace package runs with VS Code’s built-in runtime. No source checkout or separate Node installation is required for Hub.
+
+1. Open **Explorer → Agent Sessions**. Run **Harness Hub: Setup & Environment Check** to see installed providers, SQLite support and available Side Chat features. Update VS Code if its runtime lacks built-in SQLite. The optional `sqlite3` command only provides read access.
+2. For floating turn dots and the direct Finder drop target, select **Enable Frosted Glass** or run **Harness Hub: Enable Liquid Glass**. Vibrancy updates the local VS Code installation and may need OS permission. Fully quit and reopen VS Code when prompted. With a read-only installation, use the Turn Directory and Attach Files or Folders commands instead.
+3. To keep Claude history on the left, accept **Enable New Look** and reload the window. If you chose Later, open **Setup & Environment Check → Claude Side Chat history**. This user preference applies across windows. The Codex and Antigravity extensions control their own embedded history menus.
+4. If Antigravity replaces Explorer, move its entire Activity Bar icon to the Secondary Side Bar so its chat and turn rail stay together. On macOS, Codex turn jumps require Accessibility permission. Linux keyboard navigation needs `xdotool` and a compatible X11 window. For direct Finder drops, use a local macOS window with an open chat.
 
 - **Automatic OS Permissions Preflight**:
   - **macOS Gatekeeper, `App Management` & `Accessibility`**: `Install-Workbench.command` and `install.sh` automatically clear `com.apple.quarantine`, detect read-only DMG/`AppTranslocation` mounts, preflight write access to `Visual Studio Code.app/Contents/Resources/app/out/main.js` (`System Settings -> Privacy & Security -> App Management`), and check `Privacy & Security -> Accessibility` for 1-click Codex Side Chat in-place turn stepping (with deep-link guidance).
@@ -76,7 +84,7 @@ Whether installed from the official **VS Code Marketplace** (`@id:open-harness.m
   ```
 - **Prebuilt VSIX & Marketplace Packaging**:
   ```bash
-  code --install-extension dist/multi-harness-hub-2.1.0.vsix --force
+  code --install-extension dist/multi-harness-hub-2.1.1.vsix --force
   npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
   npm run publish:marketplace     # Publish to VS Code Marketplace
   ```
@@ -111,7 +119,7 @@ For a follow-up such as “send this back to Codex”, use `hub_handoff_to_codex
 
 [Feature verification](https://github.com/La5zY/multi-harness-hub/blob/main/docs/feature-verification.md) · [Source map](https://github.com/La5zY/multi-harness-hub/blob/main/docs/code-map.md) · [Process lifecycle](https://github.com/La5zY/multi-harness-hub/blob/main/docs/process-lifecycle.md)
 
-Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI tests Explorer layout and icon rendering against the current stable VS Code and Chromium before packaging.
+Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI checks Explorer, chat interactions and file drops in VS Code and Chromium. It then installs the packaged VSIX in a clean VS Code profile and verifies startup, commands, settings, routing and the bundled stylesheet.
 
 ```bash
 npm test

@@ -400,7 +400,8 @@ test("project and attachment mutations preserve unreadable or malformed ledgers"
   ];
   for (const store of stores) {
     store.mutate(); // A genuinely new ledger can still be created.
-    const good = fs.readFileSync(store.path);
+    const backup = path.join(home, "external-editor-save.tmp");
+    fs.copyFileSync(store.path, backup, fs.constants.COPYFILE_EXCL);
     for (const bad of ["", '{"incomplete":', "null", store.invalid]) {
       fs.writeFileSync(store.path, bad);
       assert.throws(store.mutate, /Cannot update/);
@@ -409,9 +410,8 @@ test("project and attachment mutations preserve unreadable or malformed ledgers"
     fs.unlinkSync(store.path);
     fs.mkdirSync(store.path);
     assert.throws(store.mutate, /Cannot update/);
-    assert.ok(fs.statSync(store.path).isDirectory());
-    fs.rmdirSync(store.path);
-    fs.writeFileSync(store.path, good);
+    assert.doesNotThrow(() => fs.rmdirSync(store.path), "the rejected mutation must leave the empty directory intact");
+    fs.renameSync(backup, store.path);
     assert.doesNotThrow(store.mutate);
   }
 });

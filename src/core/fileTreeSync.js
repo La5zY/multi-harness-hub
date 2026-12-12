@@ -13,6 +13,7 @@
  */
 "use strict";
 
+const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
 const path = require("node:path");
 const { readDirectoryIdentity, remapCustomProjectOnDisk } = require("./projectFolderStore");
@@ -615,8 +616,7 @@ function finalizeSessionFiles({
 
 // 清洗并截断提取出的单行文件用途摘要（去除装饰符号、版权样板与重复文件名，控制在 34 字以内）
 function _cleanSummaryLine(raw, fileBaseName = "") {
-  let s = String(raw || "")
-    .replace(/<!--[\s\S]*?-->/g, " ")
+  let s = withoutMarkupComments(String(raw || ""))
     .replace(/^#+\s*/, "")
     .replace(/^\*\s+/, "")
     .replace(/^\/\/+\s*/, "")
@@ -657,22 +657,21 @@ function _readHeadUtf8(filePath, maxBytes = 680) {
 }
 
 // 从文件头部内容（Markdown 标题、代码顶部注释或 package.json description）提取一句话用途摘要
-function _extractSummaryFromFileContent(filePath, baseName, ext) {
-  const head = _readHeadUtf8(filePath, 720);
+function _extractSummaryFromFileContent(filePath, baseName, ext, snapshot) {
+  const head = snapshot === undefined ? _readHeadUtf8(filePath, 720) : snapshot.slice(0, 720);
   if (!head) return "";
 
   if (baseName.toLowerCase() === "package.json") {
     try {
-      const full = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const full = JSON.parse(snapshot ?? fs.readFileSync(filePath, "utf8"));
       if (typeof full?.description === "string" && full.description.trim()) {
         return _cleanSummaryLine(full.description, baseName);
       }
     } catch {}
   }
 
-  const lines = head
+  const lines = withoutMarkupComments(head)
     .replace(/^\uFEFF/, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
     .split(/\r?\n/);
 
   // 1. Markdown：优先取首个一级/二级标题，其次取首段说明文字
@@ -808,7 +807,7 @@ function _extractSummaryFromFileContent(filePath, baseName, ext) {
 
 // 为任意文件或文件夹生成一眼即懂的用途摘要（结果按 statToken 缓存，毫秒级零负担）
 // Extract a concise human-readable purpose summary for any file or directory (memoized by statToken)
-function extractEntrySummary(targetPath, isDir = false) {
+function extractEntrySummary(targetPath, isDir = false, snapshot) {
   const norm = normalizePath(targetPath);
   if (!norm) return "";
   const baseName = path.basename(norm);
@@ -838,12 +837,15 @@ function extractEntrySummary(targetPath, isDir = false) {
     return summaryCache.set(`dir:${norm}`, sig, sum);
   }
 
+  const ext = path.extname(baseName).replace(/^\./, "").toLowerCase();
+  if (typeof snapshot === "string") {
+    return _extractSummaryFromFileContent(norm, baseName, ext, snapshot) || WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
+  }
   const sig = statToken(norm);
   if (sig === "0") return WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
   const hit = summaryCache.get(`file:${norm}`, sig);
   if (hit !== undefined) return hit;
 
-  const ext = path.extname(baseName).replace(/^\./, "").toLowerCase();
   let sum = _extractSummaryFromFileContent(norm, baseName, ext);
   if (!sum && WELL_KNOWN_FILE_SUMMARIES.has(lowBase)) {
     sum = WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
@@ -1427,8 +1429,46 @@ async function transferFileSystemEntries(
   };
 }
 
-// 处理系统 Finder 沙箱流式拖入的文件与多层嵌套文件夹（当 Webview 未直接拿到本地 file:// URI 时通过 webkitGetAsEntry 回退落盘）
-// Write uploaded files and nested folder trees from sandboxed OS Finder drag-and-drop streams safely into `targetDir`.
+// 排他创建顶层文件或目录，其他批次正在写入的同名项目自动避让。
+function createDroppedRoot(parent, name, bytes) {
+  const extension = bytes === null ? "" : path.extname(name);
+  const stem = name.slice(0, name.length - extension.length);
+  for (let suffix = 0; ; suffix++) {
+    const candidate = path.join(parent, suffix ? `${stem} (${suffix})${extension}` : name);
+    try {
+      if (bytes === null) fs.mkdirSync(candidate);
+      else writeNewDroppedFile(candidate, bytes);
+      return candidate;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+}
+
+// 只删除本次创建但未完整写入的文件。
+function writeNewDroppedFile(dest, bytes) {
+  const fd = fs.openSync(dest, "wx");
+  try {
+    try {
+      fs.writeFileSync(fd, bytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    fs.unlinkSync(dest);
+    throw error;
+  }
+}
+
+// 导入和聊天暂存使用相同的内容校验，空文件和缺失数据需要分开处理。
+function decodeDroppedFile(base64) {
+  if (typeof base64 !== "string" || base64.length % 4 !== 0 || /[^a-zA-Z0-9+/=]/.test(base64) ||
+      (base64.includes("=") && !/^={1,2}$/.test(base64.slice(base64.indexOf("="))))) {
+    throw new Error("Missing or invalid Base64 file contents");
+  }
+  return Buffer.from(base64, "base64");
+}
+
 function writeUploadedDropEntries({
   targetDir,
   entries = [],
@@ -1436,50 +1476,53 @@ function writeUploadedDropEntries({
   baseHome = HOME,
 } = {}) {
   const destRoot = normalizePath(targetDir);
-  if (!destRoot || !fs.existsSync(destRoot) || !fs.statSync(destRoot).isDirectory()) {
-    return { ok: false, written: [], error: "Target drop directory does not exist" };
+  try {
+    if (!destRoot || !fs.statSync(destRoot).isDirectory()) throw new Error("Expected a directory");
+  } catch (error) {
+    return { ok: false, written: [], failures: [], error: "Target drop directory does not exist: " + error.message };
   }
   if (!Array.isArray(entries) || entries.length === 0) {
-    return { ok: false, written: [], error: "No dropped entries received" };
+    return { ok: false, written: [], failures: [], error: "No dropped entries received" };
   }
 
-  const sep = path.sep;
-  const topRootRemap = new Map();
+  const roots = new Map();
   const written = [];
-
+  const failures = [];
   for (const item of entries) {
-    const cleanRel = String(item?.relPath || "")
-      .replace(/\\/g, "/")
-      .replace(/^\/+/, "")
-      .split("/")
-      .filter((seg) => seg && seg !== "." && seg !== "..")
-      .join(sep);
-    if (!cleanRel) continue;
-
-    const segs = cleanRel.split(sep);
-    const topSeg = segs[0];
-    if (!topRootRemap.has(topSeg)) {
-      const isTopDir = segs.length > 1 || Boolean(item.isDir);
-      const uniqueTop = path.basename(_allocateUniqueDestPath(destRoot, topSeg, isTopDir));
-      topRootRemap.set(topSeg, uniqueTop);
-    }
-    segs[0] = topRootRemap.get(topSeg);
-
-    const destPath = normalizePath(path.resolve(destRoot, segs.join(sep)));
-    if (destPath !== destRoot && !destPath.startsWith(destRoot + sep)) {
-      continue;
-    }
-
-    if (item.isDir) {
-      fs.mkdirSync(destPath, { recursive: true });
-      if (targetSessionKey) recordSessionExtraFile(targetSessionKey, destPath, baseHome);
-      written.push({ path: destPath, isDir: true });
-    } else {
-      fs.mkdirSync(path.dirname(destPath), { recursive: true });
-      const buf = Buffer.from(String(item.base64 || ""), "base64");
-      fs.writeFileSync(destPath, buf);
-      if (targetSessionKey) recordSessionExtraFile(targetSessionKey, destPath, baseHome);
-      written.push({ path: destPath, isDir: false });
+    const relPath = typeof item?.relPath === "string" ? item.relPath : "";
+    try {
+      const segments = relPath.replace(/\\/g, "/").split("/").filter(segment => segment && segment !== ".");
+      if (!segments.length || segments.includes("..") || segments.some(segment => path.parse(segment).root)) {
+        throw new Error("Invalid dropped path");
+      }
+      const [name, ...children] = segments;
+      const isDir = Boolean(item.isDir);
+      const bytes = isDir ? null : decodeDroppedFile(item.base64);
+      let dest;
+      if (!isDir && !children.length) {
+        dest = createDroppedRoot(destRoot, name, bytes);
+      } else {
+        // The old webview provided only the relative path. Its folder children share the top name.
+        const rootKey = Number.isSafeInteger(item.rootIndex) && item.rootIndex >= 0 ? item.rootIndex : name;
+        if (!roots.has(rootKey)) roots.set(rootKey, createDroppedRoot(destRoot, name, null));
+        dest = roots.get(rootKey);
+        for (const child of (isDir ? children : children.slice(0, -1))) {
+          dest = path.join(dest, child);
+          try {
+            fs.mkdirSync(dest);
+          } catch (error) {
+            if (error.code !== "EEXIST" || !fs.lstatSync(dest).isDirectory()) throw error;
+          }
+        }
+        if (!isDir) {
+          dest = path.join(dest, children.at(-1));
+          writeNewDroppedFile(dest, bytes);
+        }
+      }
+      written.push({ path: dest, isDir });
+      if (targetSessionKey) recordSessionExtraFile(targetSessionKey, dest, baseHome);
+    } catch (error) {
+      failures.push({ path: relPath, error: error.message });
     }
   }
 
@@ -1487,7 +1530,8 @@ function writeUploadedDropEntries({
   return {
     ok: written.length > 0,
     written,
-    error: written.length > 0 ? "" : "No valid files written",
+    failures,
+    error: failures.map(failure => [failure.path, failure.error].filter(Boolean).join(": ")).join("; "),
   };
 }
 
@@ -1513,4 +1557,5 @@ module.exports = {
   deleteFileSystemEntry,
   transferFileSystemEntries,
   writeUploadedDropEntries,
+  decodeDroppedFile,
 };

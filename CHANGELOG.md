@@ -2,6 +2,28 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.1.1] - 2026-12-12
+
+- Studio follows documents, slides and canvases when their project moves. Reusing the old directory for another project no longer sends edits to its copy. Explicit exports outside the project keep their destination.
+- Codex opens conversations in the originating editor window, including VS Code Insiders. Stale navigation stops when you switch windows.
+- Setup now checks the installed Liquid Glass stylesheet and offers Claude’s new look when available. Hub leaves your appearance settings alone before you opt in. Setup & Environment Check reports SQLite availability and Linux turn navigation requirements.
+
+- Drag files directly from Finder into an open Codex Side Chat on macOS with Liquid Glass. The new `harnessHub.finderFileDrops` setting controls automatic detection. The receiver checks the target again before sending file references and reports a detected chat switch.
+- Drop files onto a provider icon in Agent Sessions. File imports preserve same-name documents, distinguish missing data from empty files and report partial failures. When a browser supplies a file and a matching name, Hub checks the bytes before reusing a local path.
+- Crossing Agent Sessions or Nexus with local files prepares the Side Chat drop target. If the receiving pane misses a Hub drag, a retry action lets you choose whether to send it. Dropping on a project in a short Explorer pane keeps the file in that project.
+- With Liquid Glass and Claude Code’s new look, the Side Chat toolbar hides the duplicate Session History action and keeps New Session. Background Claude tasks leave the current chat in place. Renaming, archiving or deleting a chat no longer reloads unrelated Webviews.
+- Codex turn jumps on macOS skip redundant accessibility scans. The clicked dot shows a pending state immediately and the ring moves after confirmation.
+- The turn rail uses the magnified dot position for the caption and the click. Codex navigation handles Chinese marker labels, delayed content and short final turns.
+- On macOS, Hub can reconnect moved folders on the internal Data volume by matching the folder identity inside your home directory. Unavailable projects keep their names and show Offline.
+- Named projects without folders keep their own tasks, artifacts and notes. Changes from an outdated dashboard are rejected. Pinned Markdown examples survive refreshes.
+- A manual row selection stays independent of background activity and the native conversation used for turn navigation. Marking all recent conversations read now covers all three providers at their maximum settings.
+- Codex uses its configured model. Dispatch waits for the matching thread and turn, leaves the current chat in place for background tasks and avoids resending after a lost receipt.
+
+- Git review reads bounded snapshots of untracked files. Codex detects replaced window logs, including a replacement with the previous file size and modification time.
+- The sidebar, Nexus and conversation rail check the origin of incoming UI messages. Native turn navigation keeps request data separate from the operating system script and checks the foreground before sending each key.
+- Old project directories are discovered from ownership records. The Hub preserves ambiguous copies for review. Feed excerpts, project notes and file summaries handle incomplete markup and preserve literal code examples.
+- Local handoff and Live Room sharing validate the selected communication files and project records. Invalid registrations or share requests leave existing records intact.
+
 ## [2.1.0] - 2026-12-11
 
 - The Side Chat turn rail picks up new messages while a conversation is open. Codex reconciles native history with the live log, keeps the same turn selected when late replies arrive, and shows checkpoints for long conversations. The turn picker lists the full history.

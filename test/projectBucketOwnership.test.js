@@ -115,3 +115,96 @@ test("moving an owned legacy bucket keeps its contents; a populated destination 
   assert.equal(projectBucketForRoot(next, "", home).recoveryDir, moved.dir);
   assert.equal(fs.readFileSync(moved.memoryFile, "utf8"), legacyHeader(src));
 });
+
+test("legacy buckets sharing a name are selected by owner, and ambiguous duplicates stay accessible for review", t => {
+  const home = temporaryHome(t), root = path.join(home, "one", "demo");
+  const other = path.join(home, "two", "demo");
+  const base = path.join(home, ".multi-harness-hub", "project-memory");
+  const folder = suffix => path.join(base, "demo-" + suffix);
+  const a = folder("00123456"), b = folder("00123457"), c = folder("00123458");
+  for (const [dir, owner] of [[a, root], [b, other]]) {
+    fs.mkdirSync(dir, {recursive:true});
+    fs.writeFileSync(path.join(dir, "SHARED_MEMORY.md"), legacyHeader(owner));
+  }
+  assert.equal(projectBucketForRoot(root, "", home).dir, a);
+  assert.equal(projectBucketForRoot(other, "", home).dir, b);
+  fs.mkdirSync(c);
+  fs.writeFileSync(path.join(c, "SHARED_MEMORY.md"), legacyHeader(root));
+  const candidate = projectBucketForRoot(root, "", home);
+  assert.match(path.basename(candidate.dir), /^demo-[a-f0-9]{64}$/u);
+  assert.equal(candidate.recoveryDir, base);
+  assert.equal(projectBucketForRoot(other, "", home).dir, b);
+});
+
+test("v2.0.21 memory written through a differently named directory alias is reused by the real path and concurrent readers", async t => {
+  const home = temporaryHome(t), root = path.join(home,"current-project"), alias = path.join(home,"previous-link");
+  fs.mkdirSync(root);
+  fs.symlinkSync(root,alias,process.platform === "win32" ? "junction" : "dir");
+  const old = oldBucket(home,alias);
+  // 还原 2.0.21 导出的文件名、路径原文和覆写前后要保留的真实笔记格式。
+  const memory = "# Project Shared Memory · Project\n> Workspace Root: `" + alias + "`\n\n## Pinned Notes\n- Keep this decision.\n";
+  fs.writeFileSync(path.join(old,"SHARED_MEMORY.md"),memory);
+  fs.writeFileSync(path.join(old,"tasks.json"),JSON.stringify({tasks:[{id:"prior-task"}]}));
+  const source = 'process.stdout.write(require(process.argv[1]).projectBucketForRoot(process.argv[2],"Project",process.argv[3]).dir)';
+  const resolved = await Promise.all([root,alias,root,alias].map(folder =>
+    promisify(execFile)(process.execPath,["-e",source,require.resolve("../src/core/projectFolderStore"),folder,home])));
+  assert.ok(resolved.every(x => x.stdout === old));
+  assert.equal(getProjectTaskBoard({projectPath:root,baseHome:home}).tasks[0].id,"prior-task");
+  assert.equal(fs.readFileSync(path.join(old,"SHARED_MEMORY.md"),"utf8"),memory);
+});
+
+test("an unreadable unrelated bucket cannot block a verified project and unidentified directories retain their files", t => {
+  const home = temporaryHome(t), root = path.join(home,"verified","demo");
+  const good = oldBucket(home,root);
+  fs.writeFileSync(path.join(good,"SHARED_MEMORY.md"),legacyHeader(root));
+  const base = path.dirname(good);
+  const candidates = ["demo-11111111","demo-22222222","other-33333333"].map(name => path.join(base,name));
+  for (const dir of candidates) { fs.mkdirSync(dir); fs.writeFileSync(path.join(dir,"tasks.json"),"old tasks"); }
+  const original = fs.readFileSync;
+  const denied = path.join(candidates[0],".hub-project-owner-v2.json");
+  t.mock.method(fs,"readFileSync",function(file,...args) {
+    if (file === denied) throw Object.assign(Error("fixture record is in use"),{code:"EACCES"});
+    return original.call(this,file,...args);
+  });
+  const selected = projectBucketForRoot(root,"",home);
+  assert.equal(selected.dir,good);
+  assert.equal(selected.recoveryDir,base);
+  for (const dir of candidates) {
+    assert.deepEqual(fs.readdirSync(dir),["tasks.json"]);
+    assert.equal(fs.readFileSync(path.join(dir,"tasks.json"),"utf8"),"old tasks");
+  }
+});
+
+test("the original anonymous virtual workspace and an explicitly named Workspace Project keep distinct v2.0.21 memories", t => {
+  const home = temporaryHome(t), base = path.join(home,".multi-harness-hub","project-memory");
+  const named = path.join(base,"Workspace-Project-81beaba0"), anonymous = path.join(base,"project-c0c06434");
+  for (const dir of [named,anonymous]) {
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,"SHARED_MEMORY.md"),"# Project Shared Memory · Workspace Project\n> Scope: Workspace Project\n");
+  }
+  assert.equal(projectBucketForRoot("","",home).dir,anonymous);
+  assert.equal(projectBucketForRoot("","Workspace Project",home).dir,named);
+});
+
+test("repeated unrelated lookups share one short-lived index; marked and memory-owned buckets avoid loading their Studio documents", t => {
+  const home = temporaryHome(t), base = path.join(home,".multi-harness-hub","project-memory");
+  for (let i=0; i<20; i++) {
+    const dir = path.join(base,"old-" + i.toString(16).padStart(8,"0"));
+    fs.mkdirSync(path.join(dir,"studio"),{recursive:true});
+    fs.writeFileSync(path.join(dir,"SHARED_MEMORY.md"),legacyHeader(path.join(home,"project-"+i)));
+    fs.writeFileSync(path.join(dir,"studio","large.json"),JSON.stringify({projectPath:path.join(home,"project-"+i),text:"x".repeat(8192)}));
+  }
+  const readDir = fs.readdirSync, readFile = fs.readFileSync;
+  let scans=0, documents=0;
+  t.mock.method(fs,"readdirSync",function(file,...args) {
+    if(file===base) scans++;
+    return readDir.call(this,file,...args);
+  });
+  t.mock.method(fs,"readFileSync",function(file,...args) {
+    if(typeof file === "string" && file.endsWith("large.json")) documents++;
+    return readFile.call(this,file,...args);
+  });
+  for(let i=0;i<10;i++) projectBucketForRoot(path.join(home,"unrelated-"+i),"",home);
+  assert.equal(scans,1);
+  assert.equal(documents,0);
+});

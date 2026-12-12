@@ -5,6 +5,7 @@
 | 功能 | 谁启动、能否共享 | 并发约束与退出 | 验证入口 |
 | --- | --- | --- | --- |
 | 侧栏、Nexus、状态栏与轮次目录 | VS Code 扩展宿主进程内的视图、轮询和文件监听。渲染点阵不会为每个点创建进程 | 窗口持有自己的状态；轮次点击按面板与请求编号处理。一个模型的新跳转取消该模型旧跳转。后台活动不会改变左侧选中行 | `sessionFocus.test.js`、`codexActivity.test.js`、`turnRailHost.test.js`、`turnRailInteraction.ui.test.js` |
+| Finder 直接拖放 | 每个本地 Mac 窗口内，可见且启用的侧聊共享一个系统 `osascript` 观察器。每 40 毫秒检查拖放板版本，变更后只查询文件类型，按住时每半秒延长等待 | 只有真正收到放置事件的面板读取内容。每批独立核对接收会话，取消或超时释放投递层。隐藏最后一个接收面板、关闭设置、卸载扩展或宿主退出时结束。异常退出最多重试两次 | `finderDropController.test.js`、`finderAttachment.ui.test.js`、`attachmentDragState.test.js` |
 | 原生 Codex 消息定位 | macOS 辅助功能由按需启动的系统 JXA 读取或操作当前原生聊天；键盘路径按批次运行，Linux 和 Windows 使用各自的系统工具 | 线程未知需要额外的视口身份证据。键盘投递与确认消息进入视口分开处理。切换线程、窗口或编辑器可以取消 | `codexRailJump.test.js`、`codexAccessibilityNavigation.test.js` |
 | MCP 工具目录、项目读取、Studio、任务 DAG | 每个 MCP 客户端拥有一个 stdio 服务进程。同个服务复用注册表，工具调用不逐次启动另一个 MCP 服务 | 可并发接收请求；需要一致性的项目记录在各自的文件锁内更新。stdin 关闭时释放适配器资源 | `hub.test.js` 的 MCP 帧与工具用例、`studioOwnership.test.js` |
 | 跨窗口定向交接 | 一个 VS Code 窗口注册一个回环 HTTP 服务和一份短租约。MCP 先探测再选择目标窗口 | 开启同一项目多个窗口时使用继承管道及前台信息消歧。每次投递前再查工作区；关窗断开在途连接并取消。已发出的未知结果只回报一次 | `sideChatTransport.test.js`、`handoffFlow.test.js`、`processLifecycle.test.js` |
@@ -19,6 +20,13 @@
 | Live Room | 首次创建本地房间时，MCP 客户端按需启动用户级 detached Node 守护进程。房间 API 和预览分别占用端口，运行在同一个进程 | 同一用户目录以启动租约协调；取得租约后再次探活。等待者可接管已退出持有者的租约。关闭某一个 VS Code 或 MCP 客户端后，共享服务可继续为其他参与者工作 | `processLifecycle.test.js` 的四进程冷启动；`hub.test.js` 的房间、事件与预览用例 |
 | 共享记忆、任务记录、物料文件 | 扩展与 MCP 直接读写同一持久目录，文件更新不要求另起服务 | 追加钉选与定时同步在同一个源文件锁内重读最新值，随后更新源文件与可用镜像。项目嵌套、改名和搬移由项目拓扑与路径映射锁协调 | `processLifecycle.test.js`、`projectFolderSync.test.js`、`projectNesting.test.js` |
 | SQLite、安装与打包 | 日常读取优先使用宿主的 SQLite；兼容环境可调用系统 sqlite3。打包、安装、打开系统设置由显式用户动作或发布 CI 启动 | 不把部署与系统权限操作放入日常面板刷新。打包和安装结果分别验证；SQLite 忙与历史缺失的处理依具体读入口 | `hub.test.js`、`handoffRouting.test.js`、发布工作流 |
+
+## 2.1.1 的并发约束
+
+- Side Chat 的本机窗口登记可能与心跳续租同时变动。发出请求前仅重读一次不稳定的登记，仍不稳定就停止。请求已经交给进程时，回执丢失不能触发第二次投递。
+- Codex 的 `turn/start` 回执和首个终态可能同批到达。按线程和轮次关联，重试事件继续等待。后台 DAG 不切换窗口，前台请求完成时核对用户是否已经切走。
+- 按键批次结束时仅撤销本批的停止回调。窗口或会话变更仍能取消最后的视口校验。应用退出会释放本窗口持有的助手进程。
+- 拖放时同步取出数据句柄，逐个读取无路径的文件，避免并行解码整个目录。顶层目标排他创建，遇到同名项另取文件名。导入、聊天暂存和原生文件引用分别返回各自的结果。
 
 ## 本轮实跑的冲突组合
 

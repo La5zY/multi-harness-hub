@@ -13,6 +13,7 @@ const vscode = require("vscode");
 function buildNexusDashboardHtml(webview, extensionUri) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "nexusDashboard.css"));
+  const attachmentUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "fileDragAndDrop.js"));
   const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "nexusDashboard.js"));
 
   return `<!DOCTYPE html>
@@ -120,6 +121,7 @@ function buildNexusDashboardHtml(webview, extensionUri) {
     </div>
   </div>
 
+  <script nonce="${nonce}" src="${attachmentUri}"></script>
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>
 </html>`;

@@ -4,12 +4,14 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'release/**']
+  workflow_dispatch:
+  workflow_call:
 
 permissions: {}
 
 concurrency:
-  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  group: codeql-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,6 +31,11 @@ jobs:
           languages: javascript-typescript
           build-mode: none
           queries: security-and-quality
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+      - id: scan
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:javascript-typescript
+      - name: Require a complete CodeQL report with no findings
+        env:
+          REPORT_DIRECTORY: ${{ steps.scan.outputs.sarif-output }}
+        run: node scripts/verify-codeql-report.js "$REPORT_DIRECTORY"

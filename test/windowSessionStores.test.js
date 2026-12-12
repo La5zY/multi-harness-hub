@@ -36,17 +36,17 @@ test("seen timestamps migrate only after persistence succeeds, including already
 });
 
 test("seen cap is deterministic for tied timestamps and older observations cannot undo newer ones", async () => {
-  const keys = Array.from({ length: 403 }, (_, i) => String(i).padStart(3, "0"));
+  const keys = Array.from({ length: 1203 }, (_, i) => String(i).padStart(4, "0"));
   const a = memento({ [legacy]: Object.fromEntries(keys.slice().reverse().map(k => [k, 10])) });
   const b = memento({ [legacy]: Object.fromEntries(keys.map(k => [k, 10])) });
   for (const host of [a, b]) {
     const seen = makeSeenSessionStore(host);
-    await seen.markSeen("402", 20);
-    await seen.markSeen("402", 1);
-    assert.equal(seen.get("402"), 20);
-    assert.equal(seen.get("398"), 10);
-    assert.equal(seen.get("399"), 0);
-    assert.equal(host.keys().length, 400);
+    await seen.markSeen("1202", 20);
+    await seen.markSeen("1202", 1);
+    assert.equal(seen.get("1202"), 20);
+    assert.equal(seen.get("1198"), 10);
+    assert.equal(seen.get("1199"), 0);
+    assert.equal(host.keys().length, 1200);
   }
   assert.deepEqual(a.snapshot(), b.snapshot());
 });
@@ -152,4 +152,26 @@ test("independent extension hosts keep read timestamps, dedicated IDs and condit
   fs.writeFileSync(file, "{broken");
   await assert.rejects(seen.markSeen("new", 99));
   assert.equal(fs.readFileSync(file, "utf8"), "{broken");
+});
+
+test("all three providers at the configured maximum stay read after seeding, mark-all and restart", async t => {
+  const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-all-read-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const limit = require("../package.json").contributes.configuration.properties["harnessHub.maxSessionsPerHarness"].maximum;
+  const rows = ["codex", "claude", "antigravity"].flatMap(harness =>
+    Array.from({ length: limit }, (_, i) => ({ harness, id: String(i), updatedAt: 12345 })));
+  const open = () => makeSeenSessionStore(memento(), dir);
+  const unread = () => {
+    const times = open().readTimes();
+    return rows.filter(r => r.updatedAt > times(r.harness + ":" + r.id) + 1000).length;
+  };
+  await open().seedIfUninitialized(rows);
+  assert.equal(unread(), 0);
+  for (const row of rows) row.updatedAt = Date.now() + 10000;
+  assert.equal(unread(), rows.length);
+  await open().markManySeen(rows);
+  assert.equal(unread(), 0);
+  rows[0].updatedAt += 2000;
+  assert.equal(unread(), 1);
 });

@@ -29,6 +29,46 @@ function sidebarHtml() {
   return buildAgentSessionsSidebarHtml(webview, "/", new ProviderRegistry().getCatalog());
 }
 
+// 唯一项目失联时仍显示名称和旧路径，但不能打开、删除或接收拖放。
+async function checkOfflineProject(page, send) {
+  const project = { name: "Saved <project>", path: "/old/projects/folder" };
+  const online = { ...project, id: "original", canOpenFolder: true, sessions: [] };
+  await send({ type: "state", initialLoad: true, projects: [online], sessions: [] });
+  await page.locator(".project-header").click({ button: "right" });
+  assert.equal(await page.locator(".ctx-menu.open").count(), 1);
+  await send({ type: "state", projects: [], sessions: [], unavailableProjects: [project] });
+  assert.equal(await page.locator(".ctx-menu.open").count(), 0);
+  const row = page.locator(".unavailable-project");
+  assert.equal(await row.locator(".proj-name").textContent(), project.name);
+  assert.equal(await row.locator(".proj-count").textContent(), "Offline");
+  assert.ok((await row.getAttribute("title")).includes(project.path));
+  assert.equal(await page.locator(".project-header, .project-group, .setup-cta").count(), 0);
+  assert.equal(await row.locator("button, a, [draggable=true], [data-project-id]").count(), 0);
+  assert.equal(await page.getByText("No matching projects", { exact: true }).count(), 0);
+  const previous = await page.evaluate(() => window.sent.length);
+  await row.click();
+  await row.click({ button: "right" });
+  await page.keyboard.press("Delete");
+  await row.evaluate(el => {
+    if (el.draggable || el.tabIndex >= 0) throw Error("Interactive offline project");
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/uri-list", "file:///other/project");
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+    }
+  });
+  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), previous), []);
+  await send({ type: "state", projects: [online], sessions: [] });
+  assert.equal(await row.count(), 0);
+  await page.locator(".project-header").press("F2");
+  await page.locator(".rename-input").fill("Stale edit");
+  await send({ type: "state", projects: [], sessions: [], unavailableProjects: [project] });
+  assert.equal(await page.locator(".rename-input").count(), 0);
+  assert.equal(await row.count(), 1);
+  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), previous), []);
+  await page.mouse.move(0, 0);
+}
+
 // 在真实 CSS 动画和悬停状态下核对运行灯，避免选中、Git 改动或过期的 DOM 状态冒充工作中。
 async function checkActivity(page, send) {
   await page.locator('button[data-filter="all"]').click();
@@ -212,6 +252,39 @@ async function checkProjectDrop(page, send) {
   }
 }
 
+// Use Chromium's native drag data so the webview must capture bytes before the event expires.
+async function checkAttachmentDrop(page) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-chip-drop-"));
+  const session = await page.context().newCDPSession(page);
+  try {
+    const names = ["report.pdf", "deck.pptx", "notes.docx", "budget.xlsx", "photo.png"];
+    const files = names.map((name, index) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, Buffer.from([index, 255, 0, 17]));
+      return file;
+    });
+    for (const [index, harness] of ["codex", "claude", "antigravity"].entries()) {
+      const chip = page.locator(`button[data-filter="${harness}"]`);
+      const bounds = await chip.boundingBox();
+      const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      for (const type of ["dragEnter", "dragOver", "drop"]) {
+        await session.send("Input.dispatchDragEvent", { type, ...point, data: { items: [], files, dragOperationsMask: 1 } });
+      }
+      await page.waitForFunction(target => window.sent.some(m => m.type === "attachToSideChat" && m.targetHarness === target), harness);
+      const messages = await page.evaluate(() => window.sent.filter(m => m.type === "attachToSideChat"));
+      assert.equal(messages.length, index + 1);
+      const received = messages.at(-1);
+      assert.equal(received.targetHarness, harness);
+      assert.deepEqual(received.failures, []);
+      assert.deepEqual(received.entries.map(e => [e.relPath, e.base64]),
+        names.map((name, i) => [name, Buffer.from([i, 255, 0, 17]).toString("base64")]));
+    }
+  } finally {
+    await session.detach();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // 在无头浏览器中验证添加项目、模型筛选、活动灯和项目拖放。
 async function run() {
   const { chromium } = require("playwright-core");
@@ -231,7 +304,7 @@ async function run() {
     await page.route(origin + "/**", (route) => {
       const file = new URL(route.request().url()).pathname;
       if (file === "/") return route.fulfill({ contentType: "text/html", body: html });
-      if (file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
+      if (file === "/media/fileDragAndDrop.js" || file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
         return route.fulfill({ path: path.join(root, file) });
       }
       return route.abort();
@@ -252,12 +325,13 @@ async function run() {
     });
     await page.goto(origin);
     // 向侧栏发送模拟的宿主消息。
-    const send = (message) => page.evaluate((data) => window.dispatchEvent(new MessageEvent("message", { data })), message);
+    const send = (message) => page.evaluate((data) => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data })), message);
     // 等待侧栏发回匹配指定字段的消息。
     const waitForMessage = (message) => page.waitForFunction((expected) => window.sent.some((actual) =>
       // 按字段逐项核对消息内容。
       Object.entries(expected).every(([key, value]) => actual[key] === value)), message);
     await waitForMessage({ type: "ready" });
+    await checkAttachmentDrop(page);
 
     await send({ type: "state", projects: [], sessions: [], tokenSummary: { todayLabel: "12K", weekLabel: "76K", totalLabel: "195K" } });
     const toolsButton = page.getByRole("button", { name: "Tools", exact: true });
@@ -289,6 +363,19 @@ async function run() {
     await send({ type: "dirEntries", dirPath: dir, entries: [{ name: "说明.md", path: dir + "/说明.md", isDir: false }] });
     await group.locator(".tree-label", { hasText: "说明.md" }).waitFor();
 
+    // 一个拖放事件同时提供一个磁盘路径和两份同名内存文件。每份只投递一次。
+    await group.locator(".project-header").first().evaluate(el => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData("text/uri-list", "file:///workspace/clip%23%3F.pdf");
+      for (const value of ["A", "B"]) dataTransfer.items.add(new File([value], "same.pdf"));
+      el.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    await waitForMessage({ type: "dropFsEntries", targetDir: dir });
+    const uploads = await page.evaluate(() => window.sent.filter(m => ["uploadDroppedEntries", "dropFsEntries"].includes(m.type)));
+    assert.equal(uploads.length, 2);
+    assert.deepEqual(uploads[0].entries.map(e => [e.rootIndex, e.relPath, e.base64]), [[0, "same.pdf", "QQ=="], [1, "same.pdf", "Qg=="]]);
+    assert.deepEqual(uploads[1].sourcePaths, ["/workspace/clip#?.pdf"]);
+
     const participant = { id: "task", title: "项目中的任务", harness: "codex", belongsToRealProject: true };
     const harnesses = ["codex", "claude", "antigravity"];
     // 为每个模型构造一条独立聊天。
@@ -311,6 +398,7 @@ async function run() {
         // 按当前筛选条件计算应显示的独立聊天标题。
         standalone.filter((s) => harness === "all" || harness === s.harness).map((s) => s.title));
     }
+    await checkOfflineProject(page, send);
     await checkActivity(page, send);
     await checkSessionFocus(page, send);
     await checkMergedHistoryMenu(page, send);

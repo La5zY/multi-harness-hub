@@ -12,6 +12,7 @@
  */
 "use strict";
 
+const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
 const childProcess = require("node:child_process");
 const path = require("node:path");
@@ -29,7 +30,7 @@ const { isPaperDocumentPath } = require("./sessionFiles");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, atomicMutateJsonSync } = require("./fileStore");
 const { recordPathRemap, applyPathRemaps, resolvePathRemapStorePath } = require("./fileTreeSync");
 const {
-  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
+  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, locateMovedDataDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 } = require("./projectFolderStore");
 const { readFileHeadTailUtf8 } = require("./fileChangeCache");
@@ -44,6 +45,7 @@ const {
 
 const AUTO_SYNC_START = "<!-- HUB:AUTO-SYNC:START -->";
 const AUTO_SYNC_END = "<!-- HUB:AUTO-SYNC:END -->";
+const RULES_HEADING = "## Consolidated Project Rules (`AGENTS.md` / `CLAUDE.md`)";
 
 const HARNESS_LABELS = {
   antigravity: "Antigravity",
@@ -113,8 +115,7 @@ function _readTextSlice(filePath, maxChars = 4200) {
 
 // 去除 HTML 注释并把多行空白压缩为紧凑的单行摘要片段
 function _compactSnippet(text, maxChars = 320) {
-  const clean = String(text || "")
-    .replace(/<!--[\s\S]*?-->/g, " ")
+  const clean = withoutMarkupComments(String(text || ""))
     .replace(/\s+/g, " ")
     .trim();
   if (!clean) return "";
@@ -153,10 +154,52 @@ function recordProjectCoordinationEvent(
 // 从已有的 `SHARED_MEMORY.md` 中提取用户手写置顶的架构决策段落，自动刷新时原样保留绝不覆盖
 function _extractPinnedSection(existingMd) {
   if (!existingMd || typeof existingMd !== "string") return null;
-  const idx = existingMd.indexOf(AUTO_SYNC_START);
-  const headerPart = idx !== -1 ? existingMd.slice(0, idx) : existingMd;
-  const match = headerPart.match(/## Pinned Project Context & Architecture Notes\s*([\s\S]*)$/i);
-  return match ? match[1].trim() : null;
+  const heading = /## Pinned Project Context & Architecture Notes/i.exec(existingMd);
+  if (!heading) return null;
+  return pinnedMarkdown(existingMd.slice(heading.index + heading[0].length));
+}
+
+// 保存时保留手写原文，注入时只隐藏完整注释。两种读取方式都跳过 Markdown 代码示例中的标记。
+function pinnedMarkdown(text, hideComments = false) {
+  const tokens = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)|^<!-- HUB:AUTO-SYNC:START -->$|`+|<!--|--!?>/gm;
+  let fence = "", inline = "", comment = -1, start = 0;
+  let generated = -1;
+  const parts = [];
+  for (const match of text.matchAll(tokens)) {
+    const [token, delimiter, rest] = match;
+    if (!hideComments && token === AUTO_SYNC_START) {
+      if (!fence) return text.slice(0, match.index).trim();
+      // 未闭合的手写围栏也不能使每次同步都重新追加自动段落。
+      const nextLine = text.indexOf("\n", match.index) + 1;
+      if (nextLine && text.startsWith(RULES_HEADING, nextLine)) generated = match.index;
+      continue;
+    }
+    if (fence) {
+      if (delimiter?.startsWith(fence) && !rest.trim()) fence = "";
+      continue;
+    }
+    if (delimiter) {
+      fence = delimiter;
+      inline = "";
+      continue;
+    }
+    if (!hideComments) continue;
+    if (comment >= 0) {
+      if (token === "-->" || token === "--!>") {
+        parts.push(text.slice(start, comment), " ");
+        start = match.index + token.length;
+        comment = -1;
+      }
+    } else if (inline) {
+      if (token === inline) inline = "";
+    } else if (token === "<!--") {
+      comment = match.index;
+    } else if (token.startsWith("`")) {
+      inline = token;
+    }
+  }
+  if (generated >= 0) return text.slice(0, generated).trim();
+  return (parts.join("") + text.slice(start)).trim();
 }
 
 // 复用 `discoverMemoryNodes` 采集该项目在三端的规则与历史记忆摘要，消除重复目录扫描
@@ -280,7 +323,8 @@ function syncProjectSharedMemory({
     );
   }
 
-  const ledger = readProjectCoordinationLedger(paths.canonicalRoot || projectPath, displayProjName, baseHome);
+  // 展示名可与真实的具名项目相同。台账、看板和制品沿用查找记忆文件时的原始标识。
+  const ledger = readProjectCoordinationLedger(paths.canonicalRoot || projectPath, projectName, baseHome);
   const ledgerLines = ledger.slice(0, 8).map((ev) => {
     const iso = new Date(ev.ts).toISOString().replace("T", " ").slice(0, 16);
     const fromLbl = ev.fromHarness ? `${HARNESS_LABELS[ev.fromHarness] || ev.fromHarness} → ` : "";
@@ -297,10 +341,7 @@ function syncProjectSharedMemory({
     "",
     "## Pinned Project Context & Architecture Notes",
   ];
-  const mdLines = [
-    AUTO_SYNC_START,
-    "## Consolidated Project Rules (`AGENTS.md` / `CLAUDE.md`)",
-  ];
+  const mdLines = [AUTO_SYNC_START, RULES_HEADING];
 
   if (rules.length === 0) {
     mdLines.push("- No project-local `AGENTS.md` or `CLAUDE.md` detected yet.");
@@ -316,7 +357,7 @@ function syncProjectSharedMemory({
 
   const taskBoard = getProjectTaskBoard({
     projectPath: paths.canonicalRoot || projectPath,
-    projectName: displayProjName,
+    projectName,
     baseHome,
   });
   if (taskBoard.goal || (taskBoard.tasks && taskBoard.tasks.length > 0)) {
@@ -335,7 +376,7 @@ function syncProjectSharedMemory({
 
   const studioItems = listStudioArtifacts({
     projectPath: paths.canonicalRoot || projectPath,
-    projectName: displayProjName,
+    projectName,
     baseHome,
   });
   if (studioItems.length > 0) {
@@ -388,7 +429,7 @@ function syncProjectSharedMemory({
     memoryFile: paths.memoryFile,
     ...(paths.recoveryDir ? { recoveryDir: paths.recoveryDir } : {}),
     canonicalRoot: paths.canonicalRoot,
-    pinnedNotes: pinnedBody.replace(/<!--[\s\S]*?-->/g, "").trim(),
+    pinnedNotes: pinnedMarkdown(pinnedBody, true),
     rules,
     memories,
     peerLines,
@@ -1148,6 +1189,12 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     }
     const key = rec.diskIdentity.slice(rec.diskIdentity.indexOf(":") + 1);
     const candidates = [...(index.get(key) || [])].filter(p => matchesProjectDirectory(rec, p, identify(p)));
+    if (!identity && candidates.length === 0) {
+      const moved = locateMovedDataDirectory({ ...rec, path: origin }, baseHome);
+      if (moved && !isTooBroadDir(moved, baseHome) && !isStandaloneScratchDir(moved, baseHome, { explicitProject: true })) {
+        candidates.push(moved);
+      }
+    }
     if (candidates.length !== 1) continue;
     const [dest] = candidates;
     const destinationIdentity = readDirectoryIdentity(dest);
@@ -1168,16 +1215,16 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     return dirty;
   });
   if (moves.length || upgrades.size) topo = readProjectTopology(baseHome);
-  const unavailable = [];
+  const unavailableProjects = [];
   const unavailableKeys = new Set();
   for (const [key, rec] of Object.entries(topo.customProjects)) {
     if (rec.diskIdentity && !matchesProjectDirectory(rec, rec.path, identify(rec.path))) {
-      unavailable.push(rec.path);
+      unavailableProjects.push({ path: rec.path, name: rec.name });
       unavailableKeys.add(key);
       delete topo.customProjects[key];
     }
   }
-  if (unavailable.length) {
+  if (unavailableProjects.length) {
     const insensitive = process.platform === "darwin" || process.platform === "win32";
     for (const ov of Object.values(topo.sessionOverrides)) {
       let root = normalizePath(ov.projectPath || "");
@@ -1194,7 +1241,7 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
       }
     }
   }
-  return { ...topo, unavailableProjectPaths: unavailable };
+  return { ...topo, unavailableProjects, unavailableProjectPaths: unavailableProjects.map(p => p.path) };
 }
 
 // 归档隐藏项目（写入 hiddenProjects 并移除自定义置顶注册，支持空壳项目或选择「仅归档隐藏」时持久化生效）

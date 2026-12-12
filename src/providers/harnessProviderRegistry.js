@@ -43,6 +43,16 @@ const { AntigravityProvider } = require("./antigravityProvider");
 const { CodexProvider } = require("./codexProvider");
 const { ClaudeProvider } = require("./claudeProvider");
 
+// 在线和离线项目沿用同一套别名优先级。
+function latestProjectAlias(aliases, project, baseHome) {
+  let latest = null;
+  for (const key of buildProjectAliasKeys(project, baseHome)) {
+    const candidate = aliases?.[key];
+    if (candidate?.name && (!latest || (candidate.updatedAt || 0) > (latest.updatedAt || 0))) latest = candidate;
+  }
+  return latest;
+}
+
 // 以 Project（真实代码目录 / 主 Git 仓库）作为最高层级归并三家厂商项目与隔离 Worktree 分支
 // Unify vendor-siloed project buckets & linked Git worktrees into a single top-level Project entity
 function unifyProjectsByWorkspace(
@@ -196,20 +206,7 @@ function unifyProjectsByWorkspace(
     const customNamed = namedBacking.find((bp) => bp.harness !== "hub") || namedBacking[0];
     // 统一项目别名（`project-aliases.json`）与原生厂商改名双向对齐：若原生端刚在外部改过新名则以较新时间戳为准
     // Harmonize Hub project alias with native vendor custom titles (whichever has newer `updatedAt` wins)
-    let aliasHit = null;
-    for (const ak of buildProjectAliasKeys(
-      {
-        projectId: b.id,
-        projectPath: b.mainRoot,
-        backingProjects,
-      },
-      baseHome
-    )) {
-      const cand = aliases && aliases[ak];
-      if (cand?.name && (!aliasHit || (cand.updatedAt || 0) > (aliasHit.updatedAt || 0))) {
-        aliasHit = cand;
-      }
-    }
+    const aliasHit = latestProjectAlias(aliases, { projectId: b.id, projectPath: b.mainRoot, backingProjects }, baseHome);
     const vendorOverrodeLater =
       customNamed && customNamed.harness !== "hub" &&
       aliasHit &&
@@ -571,20 +568,27 @@ class ProviderRegistry {
     const projectWatchPaths = [...Object.values(topo.customProjects).map(r => r.path), ...topo.unavailableProjectPaths];
     this._folderFingerprintPaths = [...new Set(projectWatchPaths.flatMap(p => [p, path.dirname(p)]))];
     const hiddenSet = new Set(topo.hiddenProjects || []);
-    const unavailable = new Set(topo.unavailableProjectPaths);
-    const availableProjects = rawProjects.map((p) => unavailable.has(applyPathRemaps(p.path, this._baseHome))
+    const isCI = process.platform === "darwin" || process.platform === "win32";
+    const pathKey = folder => isCI ? normalizePath(folder).toLowerCase() : normalizePath(folder);
+    const unavailable = new Set(topo.unavailableProjectPaths.map(pathKey));
+    const availableProjects = rawProjects.map((p) => unavailable.has(pathKey(applyPathRemaps(p.path, this._baseHome)))
       ? { ...p, isVirtual: true, path: "" }
       : p);
     const rehomed = this._applyTopologyAndDominantRepos(availableProjects, rawSessions, topo);
 
-    const isCI = process.platform === "darwin" || process.platform === "win32";
-    const explicitRoots = new Set(
-      Object.values(topo.customProjects || {})
-        .map((r) => normalizePath(r?.path))
-        .filter(Boolean)
-        .map((p) => (isCI ? p.toLowerCase() : p))
-    );
+    const explicitRoots = new Set(Object.values(topo.customProjects || {}).map(r => pathKey(r?.path)).filter(Boolean));
     const aliases = readProjectAliases(this._baseHome);
+    // 失联目录仅供侧栏提示，不能参与项目合并、会话分配或目录操作。
+    const unavailableProjects = [];
+    for (const rec of topo.unavailableProjects) {
+      const key = pathKey(rec.path);
+      const projectId = `proj:path:${key}`;
+      if (!key || hiddenSet.has(projectId) || hiddenSet.has(key)) continue;
+      const alias = latestProjectAlias(aliases, {
+        projectId, projectPath: rec.path, backingProjects: [{ harness: "hub", rawId: `hub:${rec.path}` }],
+      }, this._baseHome);
+      unavailableProjects.push({ path: rec.path, name: alias?.name || rec.name || projectNameFromPath(rec.path) });
+    }
     const allProjects = unifyProjectsByWorkspace(
       rehomed.projects,
       aliases,
@@ -592,7 +596,7 @@ class ProviderRegistry {
       explicitRoots
     ).filter(
       (p) => {
-        if (hiddenSet.has(p.id)) return false;
+        if (hiddenSet.has(p.id) || (p.path && unavailable.has(pathKey(p.path)))) return false;
         // 过滤无本地目录且无任何对话的空壳占位项目（如 default-cli-project -> CLI Project）
         // Filter out empty pathless placeholder buckets (e.g. empty `CLI Project` with 0 sessions and no folder)
         if (!p.isVirtual && !p.path && (!p.sessions || p.sessions.length === 0)) return false;
@@ -641,6 +645,7 @@ class ProviderRegistry {
 
     return {
       projects: allProjects,
+      unavailableProjects,
       projectWatchPaths,
       sessions: allSessions,
       standaloneSessions,

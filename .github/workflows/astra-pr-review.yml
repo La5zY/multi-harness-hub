@@ -95,7 +95,7 @@ jobs:
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           codex-version: 0.175.0
-          model: gpt-6.2-astra
+          model: gpt-6.3-astra
           permission-profile: ':read-only'
           safety-strategy: drop-sudo
           allow-users: '*'

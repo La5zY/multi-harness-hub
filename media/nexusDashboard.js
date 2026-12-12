@@ -288,46 +288,19 @@
     true
   );
 
-  // 将本地绝对路径按分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含特殊符号时被截断）
-  function toFileUri(absPath) {
-    if (!absPath) return "";
-    const norm = String(absPath).replace(/\\/g, "/");
-    const encoded = norm
-      .split("/")
-      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
-      .join("/");
-    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
-  }
+  const { newDragId, mayNeedDropRetry, toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
+  window.hubFileDragAndDrop.prepareSideChatOnTransit(active => vscode.postMessage({ type: "previewFileDrag", active }));
 
-  // 构造 VS Code 编辑器可识别的拖拽载荷，支持把中央看板里的文件胶囊直接拖进编辑区或右侧聊天栏
-  function buildVscodeEditorDragData(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
-    const uri = toFileUri(absPath);
-    return JSON.stringify([
-      {
-        resource: {
-          $mid: 1,
-          fsPath: absPath,
-          external: uri,
-          path: norm.startsWith("/") ? norm : "/" + norm,
-          scheme: "file",
-        },
-        isExternal: true,
-      },
-    ]);
-  }
-
-  // 为中央看板上的文件胶囊绑定原生拖拽能力（拖往窗口右侧松手时自动挂载到活跃 Side Chat）
+  // 为中央看板上的文件胶囊绑定原生拖拽能力，由接收面板决定附件归属
   function bindFileDragSource(el, filePath) {
     if (!el || !filePath) return;
     el.draggable = true;
     el.addEventListener("dragstart", (ev) => {
       activeNexusDrag = {
-        filePath,
+        dragId: newDragId(), filePath,
         startScreenX: ev.screenX || 0,
         lastScreenX: ev.screenX || 0,
         lastScreenY: ev.screenY || 0,
-        lastClientX: ev.clientX || 0,
         cancelledByEsc: false,
       };
       vscode.postMessage({ type: "internalFileDragState", active: true });
@@ -335,7 +308,7 @@
       const uri = toFileUri(filePath);
       const uriList = `${uri}\r\n`;
       ev.dataTransfer.effectAllowed = "copyLink";
-      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath }));
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath, dragId: activeNexusDrag.dragId }));
       ev.dataTransfer.setData("text/uri-list", uriList);
       ev.dataTransfer.setData("application/vnd.code.uri-list", uriList);
       ev.dataTransfer.setData("ResourceURLs", JSON.stringify([uri]));
@@ -347,40 +320,14 @@
       if (activeNexusDrag && (ev.screenX !== 0 || ev.screenY !== 0)) {
         activeNexusDrag.lastScreenX = ev.screenX;
         activeNexusDrag.lastScreenY = ev.screenY;
-        activeNexusDrag.lastClientX = ev.clientX;
       }
     });
     el.addEventListener("dragend", (ev) => {
       const snap = activeNexusDrag;
       activeNexusDrag = null;
       vscode.postMessage({ type: "internalFileDragState", active: false });
-      if (!snap || !snap.filePath || snap.cancelledByEsc) return;
-      const dropEffect = ev.dataTransfer ? ev.dataTransfer.dropEffect : "none";
-      if (dropEffect && dropEffect !== "none") return;
-      if (
-        typeof ev.screenX === "number" &&
-        ev.screenX !== 0 &&
-        Math.abs(ev.screenX - snap.startScreenX) < 48 &&
-        Math.abs(snap.lastScreenX - snap.startScreenX) > 100
-      ) {
-        return;
-      }
-      const endScreenX = typeof ev.screenX === "number" && ev.screenX !== 0 ? ev.screenX : snap.lastScreenX;
-      const endScreenY = typeof ev.screenY === "number" && ev.screenY !== 0 ? ev.screenY : snap.lastScreenY;
-      const winLeft = typeof window.screenX === "number" ? window.screenX : window.screenLeft || 0;
-      const winTop = typeof window.screenY === "number" ? window.screenY : window.screenTop || 0;
-      const winW = window.outerWidth || 0;
-      const winH = window.outerHeight || 0;
-      const relX = endScreenX - winLeft;
-      const relY = endScreenY - winTop;
-      if (
-        winW > 0 &&
-        relX >= winW * 0.62 &&
-        relX <= winW + 24 &&
-        relY >= -12 &&
-        relY <= winH + 24
-      ) {
-        vscode.postMessage({ type: "attachToSideChat", filePaths: [snap.filePath] });
+      if (mayNeedDropRetry(ev, snap)) {
+        vscode.postMessage({ type: "attachToSideChat", dragId: snap.dragId, offerRetry: true, filePaths: [snap.filePath] });
       }
     });
   }
@@ -653,10 +600,10 @@
     if (sc.totalPhases > 0) appendElement(mainBtn, "span", "scr-phase-pill", `${sc.donePhases}/${sc.totalPhases}`);
     if (sc.subagents?.length) appendElement(mainBtn, "span", "scr-swarm-pill", `${sc.subagents.length} subs`);
     mainBtn.addEventListener("click", () => {
-      if (sc.belongsToRealProject !== false && sc.projectPath) {
+      if (sc.belongsToRealProject !== false && (sc.projectPath || sc.projectId)) {
         vscode.postMessage({
           type: "focusDashboardProject",
-          projectPath: sc.projectPath,
+          projectPath: sc.projectPath || "id:" + sc.projectId,
         });
       } else {
         vscode.postMessage({
@@ -1404,8 +1351,8 @@
       openMemBtn.addEventListener("click", () =>
         vscode.postMessage({
           type: "openProjectMemory",
-          projectPath: focusedProj.path || board?.effectiveProjectPath || "",
-          projectName: focusedProj.name || "",
+          projectPath: board?.effectiveProjectPath ?? focusedProj.path ?? "",
+          projectName: board?.effectiveProjectName ?? focusedProj.name ?? "",
         })
       );
     }
@@ -1439,6 +1386,7 @@
           ["mem", `Open ${p.name} SHARED_MEMORY.md`, ICONS.memory],
         ]) {
           const button = appendElement(acts, "button", "dr-act-btn");
+          if (action === "term" && !p.path) button.disabled = true;
           button.dataset.act = action;
           button.dataset.tip = tip;
           button.dataset.tipAlways = "1";
@@ -1611,7 +1559,9 @@
     for (const t of tasks.slice(0, 4)) {
       const pill = document.createElement("div");
       pill.className = "dag-task-pill";
-      pill.title = `${t.title} (${t.status}) — click status to cycle, click Dispatch to launch in ${HARNESS_NAMES[t.assignee] || t.assignee}`;
+      pill.title = projPath
+        ? `${t.title} (${t.status}) — click status to cycle, click Dispatch to launch in ${HARNESS_NAMES[t.assignee] || t.assignee}`
+        : `${t.title} (${t.status}) — click status to cycle. Dispatch requires a project folder.`;
 
       const stSpan = document.createElement("span");
       stSpan.className = "dag-st";
@@ -1619,12 +1569,13 @@
       stSpan.addEventListener("click", (e) => {
         e.stopPropagation();
         if (t.dispatch) {
-          goSpan.click();
+          if (projPath) goSpan.click();
           return;
         }
         vscode.postMessage({
           type: "cycleDagTaskStatus",
           projectPath: projPath,
+          projectName: board.effectiveProjectName,
           taskId: t.id,
           currentStatus: t.status,
         });
@@ -1643,13 +1594,14 @@
         vscode.postMessage({
           type: "dispatchDagTask",
           projectPath: projPath,
+          projectName: board.effectiveProjectName,
           taskId: t.id,
         });
       });
 
       pill.appendChild(stSpan);
       pill.appendChild(titleSpan);
-      pill.appendChild(goSpan);
+      if (projPath) pill.appendChild(goSpan);
       right.appendChild(pill);
     }
 
@@ -2142,6 +2094,8 @@
   });
 
   window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
 
