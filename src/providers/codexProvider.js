@@ -27,7 +27,7 @@ const {
 const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
-const { statToken, statDirFilesToken, readFileTailUtf8, readFileHeadTailUtf8, withRegularFile, readUtf8Range } = require("../core/fileChangeCache");
+const { statToken, statDirFilesToken, readFileTailUtf8, readFileHeadTailUtf8, withRegularFile, fileRevision, readUtf8Range } = require("../core/fileChangeCache");
 const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
@@ -1977,14 +1977,12 @@ class CodexProvider extends BaseProvider {
       const logsRoot = path.join(codeDir, "logs");
       if (!fs.existsSync(logsRoot)) return null;
 
-      if (
-        !this._cachedWindowExthost ||
-        this._cachedWindowExthost.pid !== targetExtHostPid ||
-        this._cachedWindowExthost.logsRoot !== logsRoot ||
-        !this._cachedWindowExthost.dir ||
-        !fs.existsSync(this._cachedWindowExthost.dir)
-      ) {
+      // Reload Window 可在原目录换用新的宿主 PID，缓存仅对已匹配的日志版本有效。
+      const cached = this._cachedWindowExthost;
+      if (!cached?.dir || cached.pid !== targetExtHostPid || cached.logsRoot !== logsRoot ||
+          withRegularFile(path.join(cached.dir, "exthost.log"), (_, st) => fileRevision(st)) !== cached.revision) {
         let matchedDir = "";
+        let revision = "";
         const pidMatches = /Extension host with pid (\d+) started/g;
         try {
           const allSessionNames = fs.readdirSync(logsRoot).sort().reverse();
@@ -2010,6 +2008,7 @@ class CodexProvider extends BaseProvider {
                 const ehText = chunks.tail ? chunks.head + "\n" + chunks.tail : chunks.head;
                 if (Number(Array.from(ehText.matchAll(pidMatches)).at(-1)?.[1]) === targetExtHostPid) {
                   matchedDir = ehDir;
+                  revision = chunks.revision;
                   break;
                 }
               } catch {}
@@ -2017,7 +2016,7 @@ class CodexProvider extends BaseProvider {
             if (matchedDir) break;
           }
         } catch {}
-        this._cachedWindowExthost = { pid: targetExtHostPid, logsRoot, dir: matchedDir };
+        this._cachedWindowExthost = { pid: targetExtHostPid, logsRoot, dir: matchedDir, revision };
       }
 
       if (!this._cachedWindowExthost.dir) {
@@ -2028,7 +2027,7 @@ class CodexProvider extends BaseProvider {
     if (!logPath) return null;
 
     const opened = withRegularFile(logPath, (fd, st) => {
-      const revision = [st.dev, st.ino, st.ctimeMs, st.mtimeMs, st.size].join(":");
+      const revision = fileRevision(st);
       const cached = this._cachedCodexLogState;
       if (cached?.logPath === logPath && cached.revision === revision) return { cached: cached.result };
       const len = Math.min(st.size, 4 * 1024 * 1024);

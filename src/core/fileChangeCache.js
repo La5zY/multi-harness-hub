@@ -238,6 +238,11 @@ function withRegularFile(filePath, read, flags = 0) {
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
+// 日志轮换时路径和修改时间可能完全不变，用打开的文件身份区分缓存。
+function fileRevision(st) {
+  return [st.dev, st.ino, st.birthtimeMs, st.ctimeMs, st.mtimeMs, st.size].join(":");
+}
+
 // 按指定范围读取；文件同时截短时仅返回仍可读取的字节。
 function readUtf8Range(fd, offset, length) {
   const buffer = Buffer.alloc(length);
@@ -267,7 +272,7 @@ function readFileHeadTailUtf8(filePath, headBytes = 36 * 1024, tailBytes = 64 * 
     const headLen = whole ? st.size : Math.min(headBytes, st.size);
     const tailLen = whole ? 0 : Math.min(tailBytes, st.size - headLen);
     return { head: readUtf8Range(fd, 0, headLen), tail: readUtf8Range(fd, st.size - tailLen, tailLen),
-      size: st.size, mtimeMs: st.mtimeMs || 0 };
+      size: st.size, mtimeMs: st.mtimeMs || 0, revision: fileRevision(st) };
   });
 }
 
@@ -432,6 +437,7 @@ module.exports = {
   statDirFilesToken,
   readFileTailUtf8,
   withRegularFile,
+  fileRevision,
   readUtf8Range,
   readFileHeadTailUtf8,
   listDirectoryEntries,

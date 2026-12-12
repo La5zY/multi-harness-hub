@@ -657,13 +657,13 @@ function _readHeadUtf8(filePath, maxBytes = 680) {
 }
 
 // 从文件头部内容（Markdown 标题、代码顶部注释或 package.json description）提取一句话用途摘要
-function _extractSummaryFromFileContent(filePath, baseName, ext) {
-  const head = _readHeadUtf8(filePath, 720);
+function _extractSummaryFromFileContent(filePath, baseName, ext, snapshot) {
+  const head = snapshot === undefined ? _readHeadUtf8(filePath, 720) : snapshot.slice(0, 720);
   if (!head) return "";
 
   if (baseName.toLowerCase() === "package.json") {
     try {
-      const full = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const full = JSON.parse(snapshot ?? fs.readFileSync(filePath, "utf8"));
       if (typeof full?.description === "string" && full.description.trim()) {
         return _cleanSummaryLine(full.description, baseName);
       }
@@ -807,7 +807,7 @@ function _extractSummaryFromFileContent(filePath, baseName, ext) {
 
 // 为任意文件或文件夹生成一眼即懂的用途摘要（结果按 statToken 缓存，毫秒级零负担）
 // Extract a concise human-readable purpose summary for any file or directory (memoized by statToken)
-function extractEntrySummary(targetPath, isDir = false) {
+function extractEntrySummary(targetPath, isDir = false, snapshot) {
   const norm = normalizePath(targetPath);
   if (!norm) return "";
   const baseName = path.basename(norm);
@@ -837,12 +837,15 @@ function extractEntrySummary(targetPath, isDir = false) {
     return summaryCache.set(`dir:${norm}`, sig, sum);
   }
 
+  const ext = path.extname(baseName).replace(/^\./, "").toLowerCase();
+  if (typeof snapshot === "string") {
+    return _extractSummaryFromFileContent(norm, baseName, ext, snapshot) || WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
+  }
   const sig = statToken(norm);
   if (sig === "0") return WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";
   const hit = summaryCache.get(`file:${norm}`, sig);
   if (hit !== undefined) return hit;
 
-  const ext = path.extname(baseName).replace(/^\./, "").toLowerCase();
   let sum = _extractSummaryFromFileContent(norm, baseName, ext);
   if (!sum && WELL_KNOWN_FILE_SUMMARIES.has(lowBase)) {
     sum = WELL_KNOWN_FILE_SUMMARIES.get(lowBase) || "";

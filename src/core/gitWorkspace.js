@@ -204,10 +204,8 @@ function findGitRoot(targetPath) {
 
 // worktree 的 .git 文本指针只有一行；普通仓库的 .git 是目录。
 function readWorktreePointer(dotGit) {
-  return withRegularFile(dotGit, (fd, st) => {
-    if (!st.size || st.size > 65536) return null;
-    return { raw: readUtf8Range(fd, 0, st.size).trim(), token: [st.dev, st.ino, st.mtimeMs, st.size].join(":") };
-  });
+  const snapshot = readWorkspaceSnapshot(path.dirname(dotGit), dotGit, 64 * 1024);
+  return snapshot && { raw: snapshot.text.trim(), token: snapshot.token };
 }
 
 // 解析真实主 Git 仓库根目录（若目标处于隔离 Worktree，自动通过 `.git` 指针文件或持久化的 `RailPlacement` 台账溯源回主仓目录）
@@ -617,9 +615,8 @@ function _execGitAsync(repoRoot, args, timeoutMs = 4500) {
   });
 }
 
-// 采集指定仓库或文件列表的完整 Git Diff（包含已暂存、未暂存与新建未追踪文件），供 AI 进行代码审查
 // 仅采样当前仓库目录里的普通文件。目录重定向、文件被替换或超出预算时舍弃此次样本。
-function readUntrackedText(root, file, byteLimit, observed) {
+function readWorkspaceSnapshot(root, file, byteLimit, observed) {
   try {
     const relative = path.relative(root, file);
     if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return null;
@@ -628,15 +625,14 @@ function readUntrackedText(root, file, byteLimit, observed) {
     return withRegularFile(file, (fd, st) => {
       if (st.size <= 0 || st.size > byteLimit) return null;
       const identity = fs.fstatSync(fd, { bigint: true });
-      const sameEntry = () => {
-        const current = fs.lstatSync(file, { bigint: true });
-        return current.isFile() && current.dev === identity.dev && current.ino === identity.ino &&
-          current.size === identity.size && current.mtimeNs === identity.mtimeNs && fs.realpathSync(file) === expected;
-      };
-      if (observed && (observed.dev !== identity.dev || observed.ino !== identity.ino)) return null;
-      if (!sameEntry()) return null;
-      const sample = readUtf8Range(fd, 0, st.size);
-      return sameEntry() && !sample.includes("\0") ? sample : null;
+      if (identity.size !== BigInt(st.size)) return null;
+      const matches = entry => entry.isFile() && entry.dev === identity.dev && entry.ino === identity.ino &&
+        entry.size === identity.size && entry.mtimeNs === identity.mtimeNs && entry.ctimeNs === identity.ctimeNs;
+      const sameEntry = () => matches(fs.lstatSync(file, { bigint: true })) && fs.realpathSync(file) === expected;
+      if ((observed && !matches(observed)) || !sameEntry()) return null;
+      const text = readUtf8Range(fd, 0, st.size);
+      if (!sameEntry() || text.includes("\0")) return null;
+      return { text, token: [identity.dev, identity.ino, identity.ctimeNs, identity.mtimeNs, identity.size].join(":") };
     }, fs.constants.O_NOFOLLOW || 0);
   } catch { return null; }
 }
@@ -725,8 +721,8 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
       return;
     }
     if (lst.isFile()) {
-      const content = readUntrackedText(effectiveRoot, absEntry, 64 * 1024, lst);
-      if (content !== null) untrackedSnippets.push(`### [Added File] ${relEntry}\n\`\`\`\n${content.slice(0, 2600)}\n\`\`\``);
+      const content = readWorkspaceSnapshot(effectiveRoot, absEntry, 64 * 1024, lst);
+      if (content !== null) untrackedSnippets.push(`### [Added File] ${relEntry}\n\`\`\`\n${content.text.slice(0, 2600)}\n\`\`\``);
     }
 
   };
@@ -1041,7 +1037,9 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
       const full = normalizePath(path.join(dirPath, ent.name));
       if (isExcludedChild(full)) continue;
       if (ent.isFile()) {
-        dirtyEntries.push({ absPath: full, code: "U" });
+        try {
+          dirtyEntries.push({ absPath: full, code: "U", observed: fs.lstatSync(full, { bigint: true }) });
+        } catch { /* 文件已移走，等待下一次刷新。 */ }
       } else if (ent.isDirectory()) {
         collectUntrackedDirFiles(full, depth + 1);
       }
@@ -1056,16 +1054,17 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
       continue;
     }
     if (!isStrictChildOfProject(absPath)) continue;
+    let observed;
     try {
-      const st = fs.lstatSync(absPath);
-      if (st.isDirectory()) {
+      observed = fs.lstatSync(absPath, { bigint: true });
+      if (observed.isDirectory()) {
         if (info.code === "U") collectUntrackedDirFiles(absPath, 0);
         continue;
       }
     } catch {
       // Deleted tracked files won't exist on disk; keep them in dirtyEntries so `-deleted` lines still appear
     }
-    dirtyEntries.push({ absPath, code: info.code || "M" });
+    dirtyEntries.push({ absPath, code: info.code || "M", observed });
   }
 
   const numstatByPath = new Map();
@@ -1126,12 +1125,12 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     let counts = numstatByPath.get(item.absPath) || { added: 0, deleted: 0 };
     // 对新增未追踪文本文件快速统计行数，使其也能呈现真实的绿色新增比例条
     // Count lines for untracked text files (<=128KB) so new files display accurate `+N` bars
-    if (item.code === "U" && counts.added === 0 && detailedFiles.length < 18) {
-      const text = readUntrackedText(normProj, item.absPath, 128 * 1024);
-      if (text !== null) {
-        const trimmedEof = text.replace(/\r?\n$/, "");
-        counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
-      }
+    const untracked = item.code === "U";
+    const sample = untracked && item.observed?.isFile() && detailedFiles.length < 18
+      ? readWorkspaceSnapshot(normProj, item.absPath, 128 * 1024, item.observed) : null;
+    if (sample && counts.added === 0) {
+      const trimmedEof = sample.text.replace(/\r?\n$/, "");
+      counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
     }
     totalAdded += counts.added;
     totalDeleted += counts.deleted;
@@ -1146,7 +1145,10 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
       code: item.code,
       added: counts.added,
       deleted: counts.deleted,
-      summary: extractEntrySummary(item.absPath, false) || "",
+      // 新文件只使用已核验的那份内容，样本被拒绝时也不能按路径重读。
+      summary: untracked
+        ? (sample ? extractEntrySummary(item.absPath, false, sample.text) : "")
+        : extractEntrySummary(item.absPath, false),
       repoRoot,
     });
   }
