@@ -19,6 +19,8 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+// 直接读取启动此服务的安装包，避免升级后仍向客户端报告旧版本。
+const { name, version } = require("../../package.json");
 const { readCommunicationFile } = require("../core/communicationFiles");
 const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
@@ -1035,7 +1037,7 @@ async function handleMcpJsonRpcRequest(msg) {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
           },
-          serverInfo: { name: "multi-harness-hub", version: "2.0.0" },
+          serverInfo: { name, version },
         },
       };
     }

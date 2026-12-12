@@ -9,6 +9,7 @@ All notable changes to **Multi-Harness Hub** are documented in this file.
 - Open trusted local workspace folders as projects. Use **Harness Hub: Show or Add as Project…** on a file or folder to locate its project or confirm adding a new one.
 - Keep nested projects and their memory separate when switching between workspace roots. Reading or linking files from another project no longer moves a conversation there.
 - Keep activity, file counts and merged memory controls legible in narrow sidebars.
+- Report the installed extension version when an MCP client connects.
 
 ## [2.2.1] - 2026-12-13
 

@@ -2522,6 +2522,7 @@ test("Stdio MCP server discovers the full tool catalog and completes Studio, roo
     try {
       const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
       assert.equal(init.result.serverInfo.name, "multi-harness-hub");
+      assert.equal(init.result.serverInfo.version, require("../package.json").version);
 
       const listResp = await rpc("tools/list");
       assert.equal(listResp.result.tools.length, 40);
