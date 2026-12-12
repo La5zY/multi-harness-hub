@@ -113,7 +113,7 @@ function withFileLockSync(targetPath, fn, { timeoutMs = 2500 } = {}) {
 }
 
 // 原子替换写入文本文件（若目标本身是软链接则自动穿透到真实目标文件写入，绝不破坏用户 dotfiles 软链）
-function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveExistingMode = true, expectedText } = {}) {
+function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveExistingMode = true, expectedText, expectedFile } = {}) {
   let realTarget = path.resolve(String(filePath));
   try {
     if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
@@ -151,8 +151,9 @@ function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveE
     } else {
       // Windows 可能在其他进程短暂持有目标文件时拒绝替换。只重试最终改名，每次重新核验原文。
       for (let attempt = 0; ; attempt++) {
-        if (expectedText !== undefined && (fs.realpathSync(filePath) !== realTarget ||
-            fs.readFileSync(realTarget, "utf8") !== expectedText)) {
+        if ((expectedText !== undefined && (fs.realpathSync(filePath) !== realTarget ||
+            fs.readFileSync(realTarget, "utf8") !== expectedText)) ||
+            (expectedFile && !matchesRegularFile(filePath, expectedFile))) {
           throw new Error(`File changed while preparing the update; retry with its latest contents: ${filePath}`);
         }
         try {
@@ -171,6 +172,12 @@ function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveE
     }
     throw error;
   }
+}
+
+// 原文相同也可能已被另一个文件替换。用打开时的卷号、文件编号核对目录项，不跟随符号链接。
+function matchesRegularFile(file, expected) {
+  const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return current?.isFile() && current.dev === expected.dev && current.ino === expected.ino;
 }
 
 // 登记表读失败时，界面可暂用空视图；写入者只有在文件确实不存在时才可从头创建。
@@ -204,4 +211,4 @@ function atomicMutateJsonSync(filePath, fallbackValue, mutatorFn) {
   });
 }
 
-module.exports = { withFileLockSync, atomicWriteTextSync, atomicMutateJsonSync, readJsonStore, isJsonObject };
+module.exports = { withFileLockSync, atomicWriteTextSync, matchesRegularFile, atomicMutateJsonSync, readJsonStore, isJsonObject };

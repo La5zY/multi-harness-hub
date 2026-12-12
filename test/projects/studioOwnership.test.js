@@ -362,33 +362,40 @@ test("a standalone slide export protects manual changes without redirecting auto
   assert.match(fs.readFileSync(deck.workspaceOutputPath, "utf8"), /Latest slides/);
 });
 
-test("an editor save during Studio's temporary write keeps both the user's file and the previous Studio revision", t => {
-  const { owner } = setup(t);
-  const outputPath = path.join(owner.projectPath, "race.md");
-  const original = studio.createRichDoc({ ...owner, title: "Before", outputPath });
-  const write = fs.writeFileSync;
-  let intervened = false;
-  fs.writeFileSync = function(file, data, ...options) {
-    const result = write.call(this, file, data, ...options);
-    if (!intervened && typeof file === "number" && String(data).includes("Next revision")) {
-      intervened = true;
-      assert.equal(fs.existsSync(outputPath + ".mhh.lock"), true);
-      write(outputPath, "saved by editor");
+for (const identical of [false, true]) {
+  test("Studio rejects an editor " + (identical ? "replacement with identical text" : "save") + " during a temporary write", t => {
+    const { owner } = setup(t);
+    const outputPath = path.join(owner.projectPath, "race.md");
+    const original = studio.createRichDoc({ ...owner, title: "Before", outputPath });
+    const write = fs.writeFileSync;
+    let intervened = false;
+    fs.writeFileSync = function(file, data, ...options) {
+      const result = write.call(this, file, data, ...options);
+      if (!intervened && typeof file === "number" && String(data).includes("Next revision")) {
+        intervened = true;
+        assert.equal(fs.existsSync(outputPath + ".mhh.lock"), true);
+        if (identical) {
+          fs.renameSync(outputPath, outputPath + ".prior");
+          fs.copyFileSync(outputPath + ".prior", outputPath);
+        } else {
+          write(outputPath, "saved by editor");
+        }
+      }
+      return result;
+    };
+    let answer;
+    try {
+      answer = studio.patchDocSection({ ...owner, artifactId: original.id, title: "Next revision" });
+    } finally {
+      fs.writeFileSync = write;
     }
-    return result;
-  };
-  let answer;
-  try {
-    answer = studio.patchDocSection({ ...owner, artifactId: original.id, title: "Next revision" });
-  } finally {
-    fs.writeFileSync = write;
-  }
-  assert.equal(intervened, true);
-  assert.equal(answer.code, "STUDIO_OUTPUT_CONFLICT");
-  assert.equal(fs.readFileSync(outputPath, "utf8"), "saved by editor");
-  assert.deepEqual(studio.getStudioArtifact({ ...owner, artifactId: original.id }), original);
-  assert.deepEqual(fs.readdirSync(owner.projectPath), ["race.md"]);
-});
+    assert.equal(intervened, true);
+    assert.equal(answer.code, "STUDIO_OUTPUT_CONFLICT");
+    assert.equal(fs.readFileSync(outputPath, "utf8"), identical ? original.markdown : "saved by editor");
+    assert.deepEqual(studio.getStudioArtifact({ ...owner, artifactId: original.id }), original);
+    assert.deepEqual(fs.readdirSync(owner.projectPath).sort(), identical ? ["race.md", "race.md.prior"] : ["race.md"]);
+  });
+}
 
 // 把故障注入到两个导出已发布、JSON 即将提交的位置，模拟磁盘报错或第三方恰好先保存。
 function failStudioMetadataCommit(run, beforeFailure = () => {}) {
@@ -420,7 +427,8 @@ test("an interrupted metadata commit restores the original Studio files and perm
   for (const file of [outputPath, original.exportPath]) assert.equal(fs.readFileSync(file, "utf8"), original.markdown);
   assert.deepEqual(fs.readdirSync(owner.projectPath), ["proposal.md"]);
   assert.deepEqual(fs.readdirSync(path.dirname(original.exportPath)).sort(), ["proposal.json", "proposal.md"]);
-  assert.equal(edit().ok, true);
+  const retry = edit();
+  assert.equal(retry.ok, true, retry.code + " " + retry.error);
 });
 
 test("metadata rollback leaves a third party's edit and an identical replacement untouched", t => {

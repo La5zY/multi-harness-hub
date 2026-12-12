@@ -15,7 +15,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { HOME, normalizePath } = require("./workspacePaths");
 const { cleanTitle } = require("./sessionRecords");
 const { escapeHtml } = require("./htmlEscaping");
-const { atomicWriteTextSync, withFileLockSync, readJsonStore } = require("./fileStore");
+const { atomicWriteTextSync, withFileLockSync, matchesRegularFile, readJsonStore } = require("./fileStore");
 const { readFileHeadTailUtf8, withRegularFile } = require("./fileChangeCache");
 const {
   resolveCanonicalProjectRoot,
@@ -535,20 +535,23 @@ function studioBaseline(previous, destination) {
   return { sha256: studioDigest(original), bytes: original.length };
 }
 
-// 同名文件删后重建，即使内容一样也可能属于另一制品。保留随同卷移动不变的文件编号和创建时间。
+// Windows 恢复同名硬链接时，创建时间可能跟随文件名。使用卷号和文件编号，内容另用摘要核对。
 function outputIdentity(stat) {
+  if (process.platform === "win32" && stat.ino !== 0n) return `win:${stat.dev}:${stat.ino}`;
   return `${stat.ino}:${stat.birthtimeNs}`;
 }
 
 // 写前和撤销前用同一套身份、大小、内容检查。路径被换掉时放弃操作，不接管替换者的文件。
-function matchingStudioText(destination, version) {
+function readOwnedOutput(destination, version) {
   return withRegularFile(destination, (fd, stat) => {
-    const opened = outputIdentity(fs.fstatSync(fd, { bigint: true }));
-    if (stat.size !== version.bytes || (version.identity && opened !== version.identity)) return null;
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (stat.size !== version.bytes) return null;
+    // 旧候选版的编号和创建时间必须同时匹配，保存成功后才采用新标识。
+    if (version.identity && version.identity !== outputIdentity(opened) &&
+        version.identity !== `${opened.ino}:${opened.birthtimeNs}`) return null;
     const current = fs.readFileSync(fd);
-    const entry = fs.lstatSync(destination, { bigint: true });
-    if (!entry.isFile() || outputIdentity(entry) !== opened || studioDigest(current) !== version.sha256) return null;
-    return current.toString("utf8");
+    if (!matchesRegularFile(destination, opened) || studioDigest(current) !== version.sha256) return null;
+    return { text: current.toString("utf8"), stat: opened };
   }, fs.constants.O_NOFOLLOW || 0);
 }
 
@@ -558,8 +561,9 @@ function withStudioOutput(destination, text, previous, commit) {
     `Studio output already exists or changed outside this artifact: ${destination}. Compare the file or choose a new outputPath.`
   ), { code: "STUDIO_OUTPUT_CONFLICT" });
   return withFileLockSync(destination, () => {
-    const expectedText = previous ? matchingStudioText(destination, previous) : null;
-    if (previous && expectedText === null) throw conflict();
+    const original = previous ? readOwnedOutput(destination, previous) : null;
+    if (previous && !original) throw conflict();
+    const expectedText = original?.text ?? null;
     const changed = expectedText !== text;
     const backup = previous && changed ? path.join(path.dirname(destination), ".mhh-previous-" + randomUUID()) : "";
     if (backup) fs.linkSync(destination, backup);
@@ -567,7 +571,8 @@ function withStudioOutput(destination, text, previous, commit) {
     try {
       try {
         // 新文件原子占位，旧文件等临时副本写完再复核原文。
-        if (changed) atomicWriteTextSync(destination, text, { expectedText });
+        if (backup && !matchesRegularFile(backup, original.stat)) throw conflict();
+        if (changed) atomicWriteTextSync(destination, text, { expectedText, expectedFile: original?.stat });
       } catch (error) {
         if (error.code === "EEXIST" || error.code === "ENOENT" || error.message.startsWith("File changed while")) throw conflict();
         throw error;
@@ -577,8 +582,9 @@ function withStudioOutput(destination, text, previous, commit) {
       try {
         return commit(version);
       } catch (error) {
-        if (changed && matchingStudioText(destination, version) !== null) {
+        if (changed && readOwnedOutput(destination, version)) {
           try {
+            if (backup && !matchesRegularFile(backup, original.stat)) throw conflict();
             if (backup) fs.renameSync(backup, destination);
             else fs.unlinkSync(destination);
           } catch (rollback) {

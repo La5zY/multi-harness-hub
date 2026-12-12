@@ -128,9 +128,9 @@ test("stale dissolution does not archive old notes and a failed backup keeps the
     return action;
   };
   await assert.rejects(controller.ungroup(a), /changed in another window/);
-  assert.equal(fs.existsSync(dir), false);
+  // 排他创建同时证明旧请求没有生成归档目录，并模拟目录位置被文件占用。
+  fs.writeFileSync(dir, "not a directory", { flag: "wx" });
   window.showWarningMessage = (_, options, action) => action;
-  fs.writeFileSync(dir, "not a directory");
   await assert.rejects(controller.ungroup(a));
   assert.equal(readSessionGroups(home)[0].memory[0].text, "new");
   assert.deepEqual(statuses, []);

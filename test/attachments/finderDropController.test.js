@@ -16,6 +16,20 @@ test("retained Mac drag types, repeated sampling and text never arm a drop", () 
   assert.deepEqual(events, ["files"]);
 });
 
+test("AppKit can publish file types after the drag board revision changes, without another changeCount", () => {
+  const events = [];
+  const sample = createDragSignal(4, event => events.push(event));
+  const unexpected = () => { throw Error("Unexpected metadata query"); };
+  // clearContents 已经更新 changeCount，writeObjects 尚未发布多文件的类型。
+  sample(5, () => false, unexpected, 0);
+  sample(5, () => false, unexpected, 40);
+  sample(5, () => true, () => false, 120);
+  sample(5, unexpected, unexpected, 160);
+  sample(6, () => false, unexpected, 200);
+  sample(6, unexpected, unexpected, 1000);
+  assert.deepEqual(events, ["files"]);
+});
+
 test("a long file drag stays armed, cancellation and replacement by text end it exactly once", () => {
   const events = [];
   const sample = createDragSignal(0, event => events.push(event));

@@ -14,6 +14,8 @@ All notable changes to **Multi-Harness Hub** are documented in this file.
 - Keep selection on a renamed project and refresh linked files across windows even when the original conversation log has not changed.
 - Discard callbacks from a closed Side Chat and reject actions from stale merged history or memory views.
 - Protect user MCP settings during upgrades. Preserve unrelated TOML examples and array tables, skip identical writes and report configurations that cannot be merged safely.
+- Retry a Studio save after a failed metadata commit on Windows. Protect files replaced during a save even when their text is identical.
+- Pick up macOS file drags that announce their file types late, including the next drop after cancellation.
 - Drag conversations between projects and providers to merge histories. The drop target stays the native chat for future messages. Source projects retain a link, and activity stays with its original project.
 - Open **Memory · N** to review local excerpts, compare sources, resolve conflicts and manage personal notes. Memory is created on demand for groups only. It never updates project memory or sends messages to a provider.
 - Use **Files · N** to filter the existing project tree to one conversation. Click it again or choose **All files** to clear the filter without switching chats.

@@ -57,10 +57,12 @@
 | 侧聊隐藏、重挂载，旧的拖放回调迟到 | 旧回调不能投递或释放新视图的监听器。重新显示时需要重新核对目标。 | `test/attachments/attachmentDragState.test.js` |
 | 其他窗口改变分组后继续聊天或解散分组 | 重新核对目标和分组版本，旧页面不能跳到另一条会话或归档过期记忆。 | `test/history/mergedMemory.test.js`、`test/history/sessionGroupController.test.js` |
 | 三家升级及重注册 MCP 服务 | 无效的 JSON 结构、未闭合的多行内容、无法安全合并的环境变量保留原文件。说明文字内的示例不参与同步，其他配置可独立更新。 | `test/platform/featureContracts.test.js` |
+| Studio 提交中断后重试，或临时写入时出现同名同内容的替换件 | 核对备份和当前文件身份。Windows 以卷号和文件编号跟踪本次恢复，继续核对大小和摘要。编辑器换入另一份文件时拒绝覆盖。 | `test/projects/studioOwnership.test.js` |
+| 拖动取消后立刻开始下一批，文件类型比系统拖放板版本晚到 | 在新一轮拖动开始时短暂复查文件类型，同一批只触发一次预热。始终由实际收到放置的窗口投递文件。 | `test/attachments/finderDropController.test.js`、`test/ui/finderAttachment.ui.test.js` |
 
 对比整理前的本机候选版，主要精简了 MCP 配置读写、侧栏菜单和附件监听器。两个独立 Webview 各自保留消息来源检查。测试脚本和文档由 `.vscodeignore` 排除，不占安装包空间。
 
-macOS 隔离环境下，`npm test` 的 65 组主测试通过，内含 351 个分项，跳过 0 项。另验证项目侧栏、合并记忆、轮次栏、合并历史编辑器、Explorer 外观、工作台附件协议和虚拟显示器拖放。普通与快速拖动各有 5 个合成文件抵达测试命令接收器，取消时为 0。没有向三家已登录账号上传。
+macOS 隔离环境下，`npm test` 的 65 组主测试通过，内含 353 个分项，跳过 0 项。另验证项目侧栏、合并记忆、轮次栏、合并历史编辑器、Explorer 外观、工作台附件协议和虚拟显示器拖放。普通与快速拖动各有 5 个合成文件抵达测试命令接收器，取消时为 0。没有向三家已登录账号上传。
 
 使用 `@vscode/vsce@4.1.1` 打包，90 个条目中的 84 份源码、资源与主题逐字节匹配。全新安装、从正式版 2.1.1 升级和同版本覆盖均使用独立 VS Code 配置。跨平台检查与 CodeQL 结果见 [GitHub Actions](https://github.com/La5zY/multi-harness-hub/actions)，正式包校验值见 [GitHub Release](https://github.com/La5zY/multi-harness-hub/releases/tag/v2.2.0)。
 
