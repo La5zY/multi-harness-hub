@@ -44,7 +44,7 @@ const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepp
 const { normalizePath } = require("../src/core/workspacePaths");
 const { atomicWriteTextSync, withFileLockSync } = require("../src/core/fileStore");
 
-const { isHubManagedGlass, syncGlassImports, buildGlassBundle } = require("../src/core/glassImports");
+const { isHubManagedGlass, syncGlassImports, buildGlassBundle, containsGlassStyle } = require("../src/core/glassImports");
 
 const ROOT = path.resolve(__dirname, "..");
 const HOME = os.homedir();
@@ -830,8 +830,7 @@ async function main() {
       ) {
         try {
           const mainRaw = fs.readFileSync(perm.mainJsPath, "utf8");
-          const hadMarkerBefore = mainRaw.includes(VIBRANCY_TURN_RAIL_MARKER);
-          const hadExplorerMarkerBefore = mainRaw.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
+          const hadCurrentStyle = containsGlassStyle(mainRaw, fs.readFileSync(path.join(ROOT, "themes", "glass.css"), "utf8"));
           const marker = "global.vscode_vibrancy_plugin = ";
           const endMarker = "; try{ import(";
           const mStart = mainRaw.indexOf(marker);
@@ -852,7 +851,7 @@ async function main() {
               }
               if (combinedCss.includes(VIBRANCY_TURN_RAIL_MARKER)) {
                 const stampRes = recordVibrancyTurnRailStamp({
-                  hadMarkerBefore,
+                  hadMarkerBefore: hadCurrentStyle,
                   baseHome: HOME,
                 });
                 newlyPatchedTurnRailCss ||= Boolean(stampRes.newlyPatched);
@@ -860,7 +859,7 @@ async function main() {
               if (combinedCss.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER)) {
                 const expStampRes = recordVibrancyMarkerStamp({
                   marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
-                  hadMarkerBefore: hadExplorerMarkerBefore,
+                  hadMarkerBefore: hadCurrentStyle,
                   baseHome: HOME,
                 });
                 if (expStampRes.newlyPatched) {

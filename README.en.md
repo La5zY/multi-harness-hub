@@ -49,7 +49,12 @@ Multi-Harness Hub is crafted around three core product principles:
 
 ## One-Click Deployment & OS Permissions Preflight
 
-Whether installed from the official **VS Code Marketplace** (`@id:open-harness.multi-harness-hub`) or via the included 1-click scripts (zero Node.js prerequisite — automatically borrows VS Code's bundled Electron runtime), every machine gets identical **Liquid Glass Light/Dark themes**, **Sunrise/Sunset auto-switching**, and **40-tool `harness-hub` MCP integration**:
+Install **open-harness.multi-harness-hub** in desktop VS Code and install the official extensions for the providers you use. Sign in to each provider separately. The Marketplace package runs with VS Code’s built-in runtime. No source checkout or separate Node installation is required for Hub.
+
+1. Open **Explorer → Agent Sessions**. Run **Harness Hub: Setup & Environment Check** to see installed providers, SQLite support and available Side Chat features. Update VS Code if its runtime lacks built-in SQLite. The optional `sqlite3` command only provides read access.
+2. For floating turn dots and the direct Finder drop target, select **Enable Frosted Glass** or run **Harness Hub: Enable Liquid Glass**. Vibrancy updates the local VS Code installation and may need OS permission. Fully quit and reopen VS Code when prompted. With a read-only installation, use the Turn Directory and Attach Files or Folders commands instead.
+3. To keep Claude history on the left, accept **Enable New Look** and reload the window. If you chose Later, open **Setup & Environment Check → Claude Side Chat history**. This user preference applies across windows. The Codex and Antigravity extensions control their own embedded history menus.
+4. If Antigravity replaces Explorer, move its entire Activity Bar icon to the Secondary Side Bar so its chat and turn rail stay together. On macOS, Codex turn jumps require Accessibility permission. Linux keyboard navigation needs `xdotool` and a compatible X11 window. For direct Finder drops, use a local macOS window with an open chat.
 
 - **Automatic OS Permissions Preflight**:
   - **macOS Gatekeeper, `App Management` & `Accessibility`**: `Install-Workbench.command` and `install.sh` automatically clear `com.apple.quarantine`, detect read-only DMG/`AppTranslocation` mounts, preflight write access to `Visual Studio Code.app/Contents/Resources/app/out/main.js` (`System Settings -> Privacy & Security -> App Management`), and check `Privacy & Security -> Accessibility` for 1-click Codex Side Chat in-place turn stepping (with deep-link guidance).
@@ -114,7 +119,7 @@ For a follow-up such as “send this back to Codex”, use `hub_handoff_to_codex
 
 [Feature verification](https://github.com/La5zY/multi-harness-hub/blob/main/docs/feature-verification.md) · [Source map](https://github.com/La5zY/multi-harness-hub/blob/main/docs/code-map.md) · [Process lifecycle](https://github.com/La5zY/multi-harness-hub/blob/main/docs/process-lifecycle.md)
 
-Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI tests Explorer layout and icon rendering against the current stable VS Code and Chromium before packaging.
+Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI checks Explorer, chat interactions and file drops in VS Code and Chromium. It then installs the packaged VSIX in a clean VS Code profile and verifies startup, commands, settings, routing and the bundled stylesheet.
 
 ```bash
 npm test

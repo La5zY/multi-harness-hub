@@ -14,6 +14,7 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
+const { SideChatSetup } = require("./sideChatSetup");
 const { prepareAttachmentFiles } = require("../core/attachmentFiles");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
@@ -227,7 +228,8 @@ function detectActiveSideChatHarness({ storageFsPath = "", globalStorageFsPath =
 
 class WorkspaceBridge {
   // 初始化工作区桥接服务：挂载持久精读协调器、复用终端池、轮次跳转游标与只读 Git Diff 虚拟文档提供器
-  constructor(deepReadStore = null) {
+  constructor(deepReadStore = null, globalState) {
+    this.sideChatSetup = new SideChatSetup(vscode, globalState);
     // 共享全局「AI 情报精读」持久会话协调器，使情报流 Deep Read 与本地论文精读共用同一对话框
     this._deepReadCoord = createPersistentSessionCoordinator(deepReadStore, DEEP_READ_SESSION_TITLE);
     // 为每个 Harness 复用独立集成终端，避免反复弹出一堆终端标签
@@ -1503,10 +1505,12 @@ class WorkspaceBridge {
       { label: "", kind: vscode.QuickPickItemKind.Separator },
       {
         label: "$(sparkle) Enable / Repair Liquid Glass Frosted Theme",
-        description: hasVib ? "Vibrancy Ready ✓ · Sunrise/Sunset Auto-Switch" : "1-Click Install Vibrancy + Liquid Glass CSS",
+        description: this.sideChatSetup.glassActive ? "Liquid Glass loaded" :
+          hasVib ? "Vibrancy installed · check setup or restart VS Code" : "Install Vibrancy + Liquid Glass CSS",
         detail: "Auto-configures Glacial Light / Smoked Obsidian Dark themes, glass.css & checks macOS App Management permission",
         action: "enableGlass",
       },
+      ...this.sideChatSetup.inspectEnvironment(),
       {
         label: "$(sync) Sync MCP Servers & Global Rules...",
         description: "Antigravity · Codex · Claude Code",
@@ -1541,6 +1545,7 @@ class WorkspaceBridge {
     });
     if (!picked) return;
 
+    if (picked.action === "claudeLook") return this.sideChatSetup.offerClaudeLook(true);
     if (picked.action === "enableGlass") {
       await vscode.commands.executeCommand("harnessHub.enableLiquidGlass");
       return;

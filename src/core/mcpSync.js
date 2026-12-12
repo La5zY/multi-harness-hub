@@ -1267,31 +1267,13 @@ function evaluateVibrancyMarkerLiveState({
     return { hasOnDisk: false, liveInMemory: false, needsElectronRestart: false };
   }
 
-  if (stamp && stamp.marker === cleanMarker) {
-    if (electronBootMs > 0 && stamp.patchedAtMs > 0) {
-      const live = electronBootMs >= stamp.patchedAtMs - 2000;
-      if (live) {
-        return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
-      }
-    }
-    if (
-      electronPid > 0 &&
-      stamp.patchedDuringPid > 0 &&
-      electronPid === stamp.patchedDuringPid
-    ) {
-      return { hasOnDisk: true, liveInMemory: false, needsElectronRestart: true };
-    }
-    if (electronBootMs > 0 && stamp.patchedAtMs > 0) {
-      const live = electronBootMs >= stamp.patchedAtMs - 2000;
-      return { hasOnDisk: true, liveInMemory: live, needsElectronRestart: !live };
-    }
-    return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
-  }
-
-  if (electronBootMs > 0 && mainJsMtimeMs > 0 && electronBootMs < mainJsMtimeMs - 2000) {
-    return { hasOnDisk: true, liveInMemory: false, needsElectronRestart: true };
-  }
-  return { hasOnDisk: true, liveInMemory: true, needsElectronRestart: false };
+  // 进程启动时间只有秒级精度。同一进程内刚写入的样式不能因 2 秒容差被误认成已加载。
+  const matchingStamp = stamp?.marker === cleanMarker ? stamp : null;
+  const patchedAtMs = matchingStamp?.patchedAtMs || mainJsMtimeMs;
+  const sameProcess = electronPid > 0 && matchingStamp?.patchedDuringPid === electronPid &&
+    (!electronBootMs || electronBootMs <= patchedAtMs);
+  const needsElectronRestart = sameProcess || (electronBootMs > 0 && electronBootMs < patchedAtMs - 2000);
+  return { hasOnDisk: true, liveInMemory: !needsElectronRestart, needsElectronRestart };
 }
 
 // 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了最新版悬浮轮次轨 CSS 规则

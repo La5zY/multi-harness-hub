@@ -7223,6 +7223,13 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
             getExtension: () => ({ isActive: true, activate: async () => ({}) }),
           },
           env: {
+            uriScheme: "vscode",
+            asExternalUri: async uri => {
+              const u = new URL(String(uri));
+              u.searchParams.set("windowId", "42");
+              return { scheme:u.protocol.slice(0, -1), authority:u.host, path:u.pathname,
+                query:u.search.slice(1), toString: () => u.href };
+            },
             openExternal: async (uri) => {
               openedUris.push(String(uri.toString()));
               execOrder.push({ cmd: "env.openExternal", args: [String(uri.toString())] });

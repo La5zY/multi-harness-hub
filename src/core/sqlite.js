@@ -124,7 +124,13 @@ function mutateSqlite(dbPath, fn) {
   }
 }
 
+// 环境检查和实际查询共用同一套驱动发现逻辑。命令行后备只支持读取。
+function sqliteSupport() {
+  return DatabaseSync ? "native" : resolveSqliteCli() ? "read-only" : "unavailable";
+}
+
 module.exports = {
+  sqliteSupport,
   querySqliteRows,
   mutateSqlite,
 };

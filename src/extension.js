@@ -3,7 +3,7 @@
  */
 "use strict";
 
-const { syncGlassImports, isHubManagedGlass, wrapGlassStyle } = require("./core/glassImports");
+const { syncGlassImports, isHubManagedGlass, containsGlassStyle, ensureGlassBundle } = require("./core/glassImports");
 const { withRegularFile, readUtf8Range } = require("./core/fileChangeCache");
 const { atomicWriteTextSync } = require("./core/fileStore");
 const fs = require("node:fs");
@@ -218,7 +218,7 @@ function activate(context) {
   const profileDirectory = context.globalStorageUri?.fsPath;
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions", profileDirectory);
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions", profileDirectory);
-  const bridge = new WorkspaceBridge(deepReadStore);
+  const bridge = new WorkspaceBridge(deepReadStore, context.globalState);
   // 仅向本机 MCP 暴露当前可信窗口中已打开的本地工作目录。
   const getHandoffProjects = () => {
     if (!vscode.workspace.isTrusted || vscode.env.remoteName) return [];
@@ -391,6 +391,10 @@ function activate(context) {
   const electronRootPid = Number(process.env.VSCODE_PID) || 0;
   const electronBootMs = getProcessStartTimeMs(electronRootPid);
   let cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
+  // 激活后只读一次包内样式，避免同名旧标记把已升级的侧聊入口提前打开。
+  const bundledGlassCss = context.extensionPath && withRegularFile(
+    path.join(context.extensionPath, "themes", "glass.css"), (fd, st) => readUtf8Range(fd, 0, st.size)
+  );
   // 检测各家扩展安装状态与毛玻璃悬浮轨 CSS 内存生效状态，同步更新视图 `when` 上下文键
   // 安装更新可能原子替换 main.js，同一文件描述符提供缓存身份、时间和实际内容。
   const readInstalledMain = mainPath => withRegularFile(mainPath, (fd, st) => {
@@ -410,7 +414,7 @@ function activate(context) {
       const appRoot = vscode.env.appRoot || "";
       const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
       const installed = vibExt && mainJsPath && readInstalledMain(mainJsPath);
-      if (installed) {
+      if (installed && containsGlassStyle(installed.mainTxt, bundledGlassCss)) {
         const {mtimeMs} = installed;
         const stamp = readVibrancyTurnRailStamp();
         const liveState = evaluateVibrancyTurnRailLiveState({
@@ -451,6 +455,8 @@ function activate(context) {
     Promise.resolve(
       vscode.commands.executeCommand("setContext", "harnessHub.vibrancyCssActive", vibrancyActive)
     ).catch(() => {});
+    bridge.sideChatSetup.glassActive = vibrancyActive;
+    if (hasClaude && vibrancyActive) void bridge.sideChatSetup.offerClaudeLook();
   };
   syncSideChatTurnRailContexts();
 
@@ -557,9 +563,15 @@ function activate(context) {
     });
   };
 
-  // 确保直接从 VS Code 官方 Marketplace 点击 Install 的用户（即使没运行过 install.sh）也能获得 100% 一致的开箱效果：
-  // 1) 自动同步内置 `themes/glass.css` 到 `~/.multi-harness-hub/glass.css`，并补齐深浅色弹窗防透字 colorCustomizations 与右侧栏偏好；
-  // 2) 若用户已装 `vscode-vibrancy-continued` 则自动绑定 `glass.css`；若首次安装尚未装毛玻璃引擎，则提供非阻塞的一键开启提示（含 macOS App 管理权限引导）。
+  // 仅维护用户已启用的 Hub 样式。机器上已有别的 Vibrancy 主题时，先提供相同的启用入口。
+  const hasHubGlassImport = () => {
+    const imports = vscode.workspace.getConfiguration("vscode_vibrancy").inspect("imports")?.globalValue;
+    if (!Array.isArray(imports)) return false;
+    const dest = path.join(resolveConfigPaths().hubStateDir, "glass.css");
+    const source = path.join(context.extensionPath, "themes", "glass.css");
+    return imports.some(fp => isHubManagedGlass(fp, dest, source));
+  };
+
   const ensureOutOfBoxWorkbenchParity = async ({ interactiveInstall = false } = {}) => {
     try {
       const extRoot = context.extensionPath || "";
@@ -579,69 +591,22 @@ function activate(context) {
         }
       }
 
-      const claudeCfg = vscode.workspace.getConfiguration("claudeCode");
-      if (!claudeCfg.inspect("preferredLocation")?.globalValue) {
-        Promise.resolve(
-          claudeCfg.update("preferredLocation", "sidebar", vscode.ConfigurationTarget.Global)
-        ).catch(() => {});
-      }
-
-      const hasVibrancyNow =
-        interactiveInstall ||
-        Boolean(vscode.extensions.getExtension("illixion.vscode-vibrancy-continued"));
-      if (hasVibrancyNow && fs.existsSync(srcSettings)) {
-        const glassSpec = JSON.parse(fs.readFileSync(srcSettings, "utf8"));
-        const wbCfg = vscode.workspace.getConfiguration("workbench");
-        const curColors = wbCfg.get("colorCustomizations") || {};
-        const specColors = glassSpec["workbench.colorCustomizations"] || {};
-        let colorNeedsSeed = false;
-        const mergedColors = { ...curColors };
-        for (const [scopeKey, tokens] of Object.entries(specColors)) {
-          if (!mergedColors[scopeKey] || typeof mergedColors[scopeKey] !== "object") {
-            mergedColors[scopeKey] = tokens;
-            colorNeedsSeed = true;
-          } else if (tokens && typeof tokens === "object") {
-            for (const [tokKey, tokVal] of Object.entries(tokens)) {
-              if (mergedColors[scopeKey][tokKey] === undefined) {
-                mergedColors[scopeKey][tokKey] = tokVal;
-                colorNeedsSeed = true;
+      if (!interactiveInstall && !hasHubGlassImport()) {
+        if (!context.globalState.get("harnessHub.glassOnboardingPrompted", false)) {
+          await context.globalState.update("harnessHub.glassOnboardingPrompted", true);
+          vscode.window
+            .showInformationMessage(
+              "Enable Liquid Glass for Side Chat turn dots and automatic themes? Vibrancy updates VS Code application files and requires a restart.",
+              "Enable Frosted Glass",
+              "Later"
+            )
+            .then((choice) => {
+              if (choice === "Enable Frosted Glass") {
+                ensureOutOfBoxWorkbenchParity({ interactiveInstall: true }).catch(() => {});
               }
-            }
-          }
+            });
         }
-        if (colorNeedsSeed) {
-          Promise.resolve(
-            wbCfg.update("colorCustomizations", mergedColors, vscode.ConfigurationTarget.Global)
-          ).catch(() => {});
-        }
-      }
-
-      if (interactiveInstall) {
-        const winCfg = vscode.workspace.getConfiguration("window");
-        await winCfg.update("autoDetectColorScheme", true, vscode.ConfigurationTarget.Global);
-        if (winCfg.inspect("systemColorTheme")?.globalValue !== undefined) {
-          await winCfg.update("systemColorTheme", undefined, vscode.ConfigurationTarget.Global);
-        }
-        const wbCfg = vscode.workspace.getConfiguration("workbench");
-        await wbCfg.update(
-          "preferredLightColorTheme",
-          "Liquid Glass Light",
-          vscode.ConfigurationTarget.Global
-        );
-        await wbCfg.update(
-          "preferredDarkColorTheme",
-          "Liquid Glass Dark",
-          vscode.ConfigurationTarget.Global
-        );
-        const curKind = vscode.window.activeColorTheme?.kind;
-        const isLightNow =
-          curKind === vscode.ColorThemeKind?.Light ||
-          curKind === vscode.ColorThemeKind?.HighContrastLight;
-        await wbCfg.update(
-          "colorTheme",
-          isLightNow ? "Liquid Glass Light" : "Liquid Glass Dark",
-          vscode.ConfigurationTarget.Global
-        );
+        return;
       }
 
       let vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
@@ -702,8 +667,63 @@ function activate(context) {
           }
         }
 
+        if (fs.existsSync(srcSettings)) {
+          const glassSpec = JSON.parse(fs.readFileSync(srcSettings, "utf8"));
+          const wbCfg = vscode.workspace.getConfiguration("workbench");
+          const curColors = wbCfg.inspect("colorCustomizations")?.globalValue || {};
+          const specColors = glassSpec["workbench.colorCustomizations"] || {};
+          let colorNeedsSeed = false;
+          const mergedColors = { ...curColors };
+          for (const [scopeKey, tokens] of Object.entries(specColors)) {
+            if (!mergedColors[scopeKey] || typeof mergedColors[scopeKey] !== "object") {
+              mergedColors[scopeKey] = tokens;
+              colorNeedsSeed = true;
+            } else if (tokens && typeof tokens === "object") {
+              mergedColors[scopeKey] = { ...mergedColors[scopeKey] };
+              for (const [tokKey, tokVal] of Object.entries(tokens)) {
+                if (mergedColors[scopeKey][tokKey] === undefined) {
+                  mergedColors[scopeKey][tokKey] = tokVal;
+                  colorNeedsSeed = true;
+                }
+              }
+            }
+          }
+          if (colorNeedsSeed) {
+            await wbCfg.update("colorCustomizations", mergedColors, vscode.ConfigurationTarget.Global);
+          }
+        }
+
+        if (interactiveInstall) {
+          const winCfg = vscode.workspace.getConfiguration("window");
+          await winCfg.update("autoDetectColorScheme", true, vscode.ConfigurationTarget.Global);
+          if (winCfg.inspect("systemColorTheme")?.globalValue !== undefined) {
+            await winCfg.update("systemColorTheme", undefined, vscode.ConfigurationTarget.Global);
+          }
+          const wbCfg = vscode.workspace.getConfiguration("workbench");
+          await wbCfg.update(
+            "preferredLightColorTheme",
+            "Liquid Glass Light",
+            vscode.ConfigurationTarget.Global
+          );
+          await wbCfg.update(
+            "preferredDarkColorTheme",
+            "Liquid Glass Dark",
+            vscode.ConfigurationTarget.Global
+          );
+          const curKind = vscode.window.activeColorTheme?.kind;
+          const isLightNow =
+            curKind === vscode.ColorThemeKind?.Light ||
+            curKind === vscode.ColorThemeKind?.HighContrastLight;
+          await wbCfg.update(
+            "colorTheme",
+            isLightNow ? "Liquid Glass Light" : "Liquid Glass Dark",
+            vscode.ConfigurationTarget.Global
+          );
+        }
+
         const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
-        const curImports = Array.isArray(vibCfg.get("imports")) ? [...vibCfg.get("imports")] : [];
+        const userImports = vibCfg.inspect("imports")?.globalValue;
+        const curImports = Array.isArray(userImports) ? userImports : [];
         const nextImports = syncGlassImports(curImports, destGlass, srcGlass);
         if (JSON.stringify(nextImports) !== JSON.stringify(curImports)) {
           autoSyncingVibrancyAt = Date.now();
@@ -727,110 +747,68 @@ function activate(context) {
             await vibCfg.update(k, v, vscode.ConfigurationTarget.Global);
           }
         }
-        if (interactiveInstall) {
-          const prevMainTxt =
-            mainJsPath && fs.existsSync(mainJsPath) ? fs.readFileSync(mainJsPath, "utf8") : "";
-          const hadMarkerBefore = prevMainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
-          const hadExplorerMarkerBefore = prevMainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
-          await vscode.commands.executeCommand("extension.updateVibrancy");
-          recordVibrancyTurnRailStamp({
-            hadMarkerBefore,
-            patchedDuringPid: electronRootPid,
-          });
-          recordVibrancyMarkerStamp({
-            marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
-            hadMarkerBefore: hadExplorerMarkerBefore,
-            patchedDuringPid: hadExplorerMarkerBefore ? 0 : electronRootPid,
-          });
-          cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
-          syncSideChatTurnRailContexts();
-        }
-      } else if (!context.globalState.get("harnessHub.glassOnboardingPrompted", false)) {
-        await context.globalState.update("harnessHub.glassOnboardingPrompted", true);
-        vscode.window
-          .showInformationMessage(
-            "Multi-Harness Hub: Enable Apple Liquid Glass frosted translucency & auto Sunrise/Sunset themes (1-click)?",
-            "Enable Frosted Glass",
-            "Later"
-          )
-          .then((choice) => {
-            if (choice === "Enable Frosted Glass") {
-              ensureOutOfBoxWorkbenchParity({ interactiveInstall: true }).catch(() => {});
-            }
-          });
+        if (interactiveInstall) await maybeRefreshVibrancyBundle(true);
+      } else if (interactiveInstall) {
+        vscode.window.showWarningMessage(
+          "Vibrancy is unavailable. Check the extension is enabled, reload the window and run Harness Hub: Enable Liquid Glass again."
+        );
       }
-    } catch {}
+    } catch {
+      if (interactiveInstall) showGlassUpdateWarning();
+    }
   };
-  // 若用户安装了 `vscode-vibrancy-continued`：
-  // 1) 当 VS Code 版本升级覆盖了 `out/main.js`（导致 `VSCODE-VIBRANCY-START` 丢失、窗口彻底失去原生 macOS 毛玻璃）时，自动调用 `extension.updateVibrancy` 恢复；
-  // 2) 当 `glass.css` 升级了新的 Apple Liquid Glass 规则时，同样自动重编译一次（以 `mainMtime:glassMtime` 记入 globalState 防死循环）。
-  // Auto-restore macOS native Vibrancy after VS Code updates wipe `main.js`, and re-bundle once whenever `glass.css` is upgraded on disk.
-  const maybeRefreshVibrancyBundle = () => {
+
+  // 拒绝授权或其他窗口正在更新时，保留不依赖悬浮层的跳转和附件入口。
+  const showGlassUpdateWarning = () => vscode.window.showWarningMessage(
+    "Hub could not verify the Liquid Glass update. Retry with Harness Hub: Enable Liquid Glass. " +
+    "The Turn Directory and Attach Files or Folders commands are still available."
+  );
+
+  // 首次安装、升级和手动修复共用回读校验。相同进程内的失败只提示一次，手动重试始终可用。
+  let updatingGlass = false;
+  const maybeRefreshVibrancyBundle = async (force = false) => {
+    const hasVibrancy = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+    if (!hasVibrancy || updatingGlass) return;
+    const warningKey = "harnessHub.glassUpdateWarning";
+    const processKey = electronRootPid || vscode.env.sessionId;
+    const warningId = `${processKey}:${context.extension?.packageJSON?.version}`;
+    if (!force && context.globalState.get(warningKey) === warningId) return;
+
+    updatingGlass = true;
     try {
-      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
-      if (!vibExt) return;
       const vibCfg = vscode.workspace.getConfiguration("vscode_vibrancy");
-      const imports = vibCfg.get("imports", []);
-      const srcGlass = path.join(context.extensionPath, "themes", "glass.css");
-      const destGlass = path.join(resolveConfigPaths().hubStateDir, "glass.css");
-      const glassImportPath = Array.isArray(imports)
-        ? imports.map(normalizePath).find((fp) => isHubManagedGlass(fp, destGlass, srcGlass))
-        : "";
-      if (!glassImportPath && !vibCfg.get("type")) return;
+      const managed = hasHubGlassImport();
+      if (!managed && !force) return;
+      const mainJsPath = vscode.env.appRoot && path.join(vscode.env.appRoot, "out", "main.js");
+      if (!managed || !mainJsPath || !bundledGlassCss) throw new Error("Missing Liquid Glass resources");
 
-      const appRoot = vscode.env.appRoot || "";
-      const mainJsPath = appRoot ? path.join(appRoot, "out", "main.js") : "";
-      const installed = mainJsPath && readInstalledMain(mainJsPath);
-      if (!installed) return;
-      const { mtimeMs: mainMtime, mainTxt } = installed;
-      const glassMtime =
-        glassImportPath && fs.existsSync(glassImportPath)
-          ? Math.floor(fs.statSync(glassImportPath).mtimeMs || 0)
-          : 0;
-      const desiredTheme = String(vibCfg.get("theme", "") || "");
-      const desiredOpacity = Number(vibCfg.get("opacity", -1));
-      const desiredAuto = Boolean(vibCfg.get("enableAutoTheme", false));
-      const hasVibrancy = mainTxt.includes("VSCODE-VIBRANCY-START");
-      const bundledStyle = glassImportPath && wrapGlassStyle(fs.readFileSync(srcGlass, "utf8"));
-      const hasHubRule = bundledStyle && mainTxt.includes(JSON.stringify(bundledStyle).slice(1, -1));
-      const hadMarkerBefore = mainTxt.includes(VIBRANCY_TURN_RAIL_MARKER);
-      const hadExplorerMarkerBefore = mainTxt.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER);
-      const themeOutOfSync =
-        hasVibrancy &&
-        desiredTheme &&
-        !mainTxt.includes(`"theme":${JSON.stringify(desiredTheme)}`);
-
-      const attemptKey = `${mainMtime}:${glassMtime}:${hasVibrancy ? 1 : 0}:${desiredTheme}:${desiredOpacity}:${desiredAuto ? 1 : 0}`;
-      const lastAttemptKey = context.globalState.get("harnessHub.vibrancySyncKey", "");
-      const lastGlassMtime = Number(context.globalState.get("harnessHub.vibrancyGlassMtime", 0));
-
-      const needsVibrancyRestore = !hasVibrancy || Boolean(glassImportPath && !hasHubRule) || themeOutOfSync;
-      const glassCssUpgraded = Boolean(glassMtime > 0 && glassMtime !== lastGlassMtime);
-
-      if ((needsVibrancyRestore || glassCssUpgraded) && attemptKey !== lastAttemptKey) {
-        Promise.resolve(vscode.commands.executeCommand("extension.updateVibrancy"))
-          .then(() => {
-            recordVibrancyTurnRailStamp({
-              hadMarkerBefore,
-              patchedDuringPid: hadMarkerBefore ? 0 : electronRootPid,
-            });
-            recordVibrancyMarkerStamp({
-              marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
-              hadMarkerBefore: hadExplorerMarkerBefore,
-              patchedDuringPid: hadExplorerMarkerBefore ? 0 : electronRootPid,
-            });
-            cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
-            syncSideChatTurnRailContexts();
-            Promise.resolve(
-              context.globalState.update("harnessHub.vibrancySyncKey", attemptKey)
-            ).catch(() => {});
-            Promise.resolve(
-              context.globalState.update("harnessHub.vibrancyGlassMtime", glassMtime)
-            ).catch(() => {});
-          })
-          .catch(() => {});
-      }
-    } catch {}
+      const verified = await ensureGlassBundle({
+        css: bundledGlassCss,
+        theme: vibCfg.get("theme", ""),
+        force,
+        readMain: () => readInstalledMain(mainJsPath)?.mainTxt,
+        update: async () => {
+          const result = await vscode.commands.executeCommand("extension.updateVibrancy");
+          cachedMainJsCheck = { mtimeMs: -1, mainTxt: "" };
+          return result;
+        },
+        recordChange: () => {
+          // 标记名不变也可能更新了规则，旧时间戳无法证明当前 Electron 已加载新样式。
+          recordVibrancyTurnRailStamp({ patchedDuringPid: electronRootPid });
+          recordVibrancyMarkerStamp({
+            marker: VIBRANCY_EXPLORER_SCRATCH_MARKER, patchedDuringPid: electronRootPid,
+          });
+        },
+      });
+      if (!verified) throw new Error("Vibrancy did not apply the current Hub stylesheet");
+      if (context.globalState.get(warningKey)) await context.globalState.update(warningKey, undefined);
+    } catch {
+      Promise.resolve(context.globalState.update(warningKey, warningId)).catch(() => {});
+      showGlassUpdateWarning();
+    } finally {
+      updatingGlass = false;
+      syncSideChatTurnRailContexts();
+    }
   };
 
   let lastAutoThemeCheckAt = 0;
@@ -849,6 +827,17 @@ function activate(context) {
       if (now - lastAutoThemeCheckAt < 8000) return;
       lastAutoThemeCheckAt = now;
 
+      const wbCfg = vscode.workspace.getConfiguration("workbench");
+      const currentTheme = String(wbCfg.get("colorTheme") || "");
+      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      const usesLiquidGlass =
+        currentTheme.startsWith("Liquid Glass") ||
+        String(wbCfg.get("preferredLightColorTheme") || "").startsWith("Liquid Glass") ||
+        String(wbCfg.get("preferredDarkColorTheme") || "").startsWith("Liquid Glass");
+      if (!usesLiquidGlass && !(vibExt && hasHubGlassImport())) {
+        return;
+      }
+
       const winCfg = vscode.workspace.getConfiguration("window");
       if (winCfg.get("autoDetectColorScheme") !== true) {
         autoSyncingVibrancyAt = Date.now();
@@ -865,17 +854,6 @@ function activate(context) {
         Promise.resolve(
           winCfg.update("systemColorTheme", undefined, vscode.ConfigurationTarget.Global)
         ).catch(() => {});
-      }
-
-      const wbCfg = vscode.workspace.getConfiguration("workbench");
-      const currentTheme = String(wbCfg.get("colorTheme") || "");
-      const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
-      const usesLiquidGlass =
-        currentTheme.startsWith("Liquid Glass") ||
-        String(wbCfg.get("preferredLightColorTheme") || "").startsWith("Liquid Glass") ||
-        String(wbCfg.get("preferredDarkColorTheme") || "").startsWith("Liquid Glass");
-      if (!vibExt && !usesLiquidGlass) {
-        return;
       }
 
       let prefLight = String(wbCfg.get("preferredLightColorTheme") || "");
@@ -965,6 +943,7 @@ function activate(context) {
   // 在 VS Code 切换深浅色主题时保持 Vibrancy 自定义导入配置与当前配色模式一致
   const syncVibrancyWithActiveTheme = (activeColorTheme = vscode.window.activeColorTheme) => {
     try {
+      if (!hasHubGlassImport()) return;
       const kind = activeColorTheme?.kind;
       const isLight =
         kind === vscode.ColorThemeKind.Light ||
@@ -1131,7 +1110,11 @@ function activate(context) {
       })
     ),
     vscode.extensions.onDidChange(() => {
+      // 插件可在 Hub 启动后才安装。重新发现命令、能力和视图，无需等到下次打开工作区。
+      ensureAntigravityDynamicTurnCommandsSeeded();
       syncSideChatTurnRailContexts();
+      registry.invalidateAll();
+      refreshAllViews(true);
     }),
     vscode.window.registerCustomEditorProvider(HTML_BROWSER_VIEW_TYPE, htmlBrowserProvider, {
       webviewOptions: { retainContextWhenHidden: true },
@@ -1156,6 +1139,7 @@ function activate(context) {
         for (const rail of turnRails) if (rail._externalDragActive) rail.setExternalDragActive(false);
       }
       if (winState.focused) {
+        void bridge.sideChatSetup.offerClaudeLook();
         ensureSunriseSunsetAutoTheme();
         reloadWatcher.scheduleCheck(250);
         invalidateGitCache();
@@ -1207,6 +1191,7 @@ function activate(context) {
       if (e.affectsConfiguration("harnessHub")) {
         registry.invalidateAll();
         if (e.affectsConfiguration("harnessHub.finderFileDrops")) configureFinderDrops();
+        if (e.affectsConfiguration("harnessHub.enabledHarnesses")) void bridge.sideChatSetup.offerClaudeLook();
         viewProvider.pushState(false, true);
         refreshTurnRails(true);
         if (e.affectsConfiguration("harnessHub.customFeeds")) {

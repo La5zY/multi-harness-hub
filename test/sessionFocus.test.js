@@ -238,17 +238,19 @@ test("ordinary native session requests use current-window Codex URIs and report 
   const host = {
     extensions: { getExtension: () => ({ isActive: true }) },
     workspace: { getConfiguration: () => ({ get: () => "sidebar" }) },
-    Uri: { parse: url => new URL(url) },
-    env: { uriScheme: "vscode-insiders", asExternalUri: async uri => {
-      uri.searchParams.set("windowId", "42"); return uri;
-    }, openExternal: async uri => { destinations.push(uri); return false; } },
+    Uri: { parse(value) {
+      const url = new URL(value);
+      return { scheme:url.protocol.slice(0, -1), authority:url.host, path:url.pathname };
+    } },
+    env: { uriScheme: "vscode-insiders", asExternalUri: async uri => ({ ...uri, query:"windowId=42" }),
+      openExternal: async uri => { destinations.push(uri); return false; } },
     commands: { executeCommand: async cmd => {
       if (["claude-vscode.editor.open", "antigravity.openConversation"].includes(cmd)) return false;
     } },
   };
   const codex = new CodexProvider();
   const accepted = await codex.launchInExtension(host, { sessionId: "A" });
-  assert.equal(destinations.at(-1).searchParams.get("windowId"), "42");
+  assert.deepEqual(destinations, [{ scheme:"vscode-insiders", authority:"openai.chatgpt", path:"/local/A", query:"windowId=42" }]);
   assert.equal(accepted, false);
   assert.equal(await new ClaudeProvider().launchInExtension(host, { sessionId: "B" }), false);
   const agy = new AntigravityProvider();

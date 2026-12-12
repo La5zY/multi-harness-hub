@@ -2,7 +2,11 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
-## [2.1.1] - Unreleased
+## [2.1.1] - 2026-12-12
+
+- Studio follows documents, slides and canvases when their project moves. Reusing the old directory for another project no longer sends edits to its copy. Explicit exports outside the project keep their destination.
+- Codex opens conversations in the originating editor window, including VS Code Insiders. Stale navigation stops when you switch windows.
+- Setup now checks the installed Liquid Glass stylesheet and offers Claude’s new look when available. Hub leaves your appearance settings alone before you opt in. Setup & Environment Check reports SQLite availability and Linux turn navigation requirements.
 
 - Drag files directly from Finder into an open Codex Side Chat on macOS with Liquid Glass. The new `harnessHub.finderFileDrops` setting controls automatic detection. The receiver checks the target again before sending file references and reports a detected chat switch.
 - Drop files onto a provider icon in Agent Sessions. File imports preserve same-name documents, distinguish missing data from empty files and report partial failures. When a browser supplies a file and a matching name, Hub checks the bytes before reusing a local path.

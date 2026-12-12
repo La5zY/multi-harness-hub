@@ -1,4 +1,4 @@
-# Multi-Harness Hub 2.1.1 候选版复核
+# Multi-Harness Hub 2.1.1 发布复核
 
 2026-12-12 · 基线 `main@c804577` / `v2.1.0` · [PR #9](https://github.com/La5zY/multi-harness-hub/pull/9)
 
@@ -37,7 +37,7 @@ GitHub 主分支分析 2366972524 共 43 项，25 条高危、14 条中危、4 �
 
 - 对 `daa159b` 的 110 个跟踪 JavaScript 文件做语法树解析。69 个非测试文件合计 42,621 行，2,677 个函数节点，246 条文件间静态相对 JavaScript 依赖，未发现未解析的本地模块、静态依赖环或重复的对象字面量键。两个看似未用的变量用于在返回结果里剔除内部评分及邀请令牌，予以保留。动态加载、宿主命令和用户真实操作不能仅凭语法树判定可用。
 - [功能清单](feature-verification.md)覆盖 24 个公开命令、面板、设置及 40 个 MCP 工具。历史记录按各自日期读取。[代码关系](code-map.md)和[进程与并发](process-lifecycle.md)列出入口、状态归属和释放条件。
-- 本机启用浏览器和 VS Code 包装页后，`npm test` 的 68 组主回归和 294 项子测试通过，未跳过用例。提供 `HUB_TEST_CHROMIUM`、`CHROME_EXECUTABLE`、`HUB_TEST_WEBVIEW_PRE` 和 Playwright Core 后可运行全部浏览器条件测试。另有六个 `*.ui.test.js` 需按[工作流](../.github/workflows/publish-marketplace.yml)单独执行。
+- 本机启用浏览器和 VS Code 包装页后，`npm test` 的 68 组主回归和 305 项子测试通过，未跳过用例。提供 `HUB_TEST_CHROMIUM`、`CHROME_EXECUTABLE`、`HUB_TEST_WEBVIEW_PRE` 和 Playwright Core 后可运行全部浏览器条件测试。另有七个 `*.ui.test.js` 需按[工作流](../.github/workflows/publish-marketplace.yml)单独执行。
 - macOS 文件夹从已登记的父目录移到未知位置时，按内置数据卷标识、文件编号和创建时间核对身份。在全新进程中核对项目别名、父子项目会话与共享记忆。无法确认的项目显示 Offline，原始归属保留在本机。
 - 真实 Chromium 中测试了放大后圆点的坐标、按下后切换会话、拖动取消、旧回执与重复点击。中文目录和短轮次滚动使用合成数据测试。键盘回退从首轮正向计数，长会话可能耗时。
 - 已在 Chromium 投递 PDF、PPTX、DOCX、XLSX、PNG 测试文件并逐份核对字节。macOS 的 `finderAttachment.ui.test.js` 用单独的 AppKit 程序从输入框右侧直接拖入隔离 VS Code。测试绕过左侧边缘，走生产接收面板、暂存函数和命令分发，以模拟输入框和同名命令记录接收的文件及字节。在有桌面的 Mac 上运行 `node test/finderAttachment.ui.test.js`。GitHub 的 Intel Mac 虚拟显示器在指针仍位于拖动源时就取消了 AppKit 合成事件，工作流明确使用 `--virtual-display`。此模式由 AppKit 写入专用拖放板，再由 Chromium 在输入框中央投递文件，检查系统信号、实际命中、命令次数和字节。它不覆盖系统跨进程鼠标轨迹。文件样本只验证传输，不测试文档解析。未操作用户的 Finder 或已登录 Codex 输入框。原生命令接收请求不保证附件已显示。macOS 原生辅助功能也需实机权限。日志轮换可能造成识别问题，但无法据现有证据还原旧截图当时的故障。
@@ -59,3 +59,11 @@ GitHub 主分支分析 2366972524 共 43 项，25 条高危、14 条中危、4 �
 | 同一虚拟列表从第 83 轮回到第 2 轮 | 8,455 ms | 2,928 ms |
 
 最后一项需连续加载约 77 批数据。缩短为每次等待 5 ms 的试验出现了失效节点，已舍弃。回归用例检查读取次数、节点回收、页面切换和焦点丢失，避免把特定机器的耗时作为测试门槛。
+
+## 2026-12-12 安装与升级
+
+- 用公开的 2.1.0 VSIX 和新包连续安装到同一隔离配置。另一轮从空目录安装新包。宿主使用独立的用户目录、扩展目录和含中文与空格的工作区。测试探针只检查已安装的扩展，等待其自动激活，核对公开命令、设置、侧栏聚焦、真实窗口 URI、样式同步和合成文件保留。CI 中的 `installedExtension.ui.test.js` 将全新安装检查置于打包后、上传前。
+- 旧版项目移动后，Studio 的元数据曾保留原路径。用另一个项目占用原路径并写入同名文件后，复现了错写。现在从制品所在目录重新确认项目，项目内副本随项目移动，显式指定的外部副本保留。正常保存后更新元数据。对无法确定归属的目录停止写入。见 `studioOwnership.test.js`。
+- 普通打开、归档后离开和接力共用宿主窗口路由。错误地址、切换窗口和会话过期都不会再触发第二次打开。见 `codexHandoff.test.js` 和 `sessionFocus.test.js`。
+- 旧版主题标记可能仍然存在。加载前核对完整样式，更新后再读实际写入的主题，取消时不记录成功。Claude 新版需要用户确认，保留主动关闭的选择。见 `featureContracts.test.js` 和 `sideChatSetup.test.js`。
+- 需要回退时可在扩展页选择 Install Another Version。先备份项目和 Hub 数据，特别是移动过项目的 Studio 副本。旧版不会执行新的路径校验，回退后不要用它编辑移动前留下的记录。

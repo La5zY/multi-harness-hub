@@ -218,6 +218,12 @@ function buildWin32PowerShellStepScript() {
   ].join("\n");
 }
 
+// 设置页与跳转共用探测规则，避免把命令缺失误判为会话错误。
+function linuxTurnTool() {
+  const tool = findBinary("xdotool", ["/usr/bin/xdotool", "/usr/local/bin/xdotool"]);
+  return tool && path.isAbsolute(tool) ? tool : "";
+}
+
 // Linux 直接以 argv 调用现有 xdotool，节拍在 Node 进程内处理。取消同时终止等待与当前子进程。
 async function runLinuxTurnSteps(tool, steps, hostPid, interval, timeout, registerKill) {
   if (!Number.isSafeInteger(hostPid) || hostPid <= 1) return { ok: false, reason: "not_frontmost" };
@@ -281,8 +287,8 @@ function runCodexTurnStepSequence(
       buildWin32PowerShellStepScript(),
     ];
   } else if (platform === "linux") {
-    const xdotool = findBinary("xdotool", ["/usr/bin/xdotool", "/usr/local/bin/xdotool"]);
-    if (!xdotool || !path.isAbsolute(xdotool)) {
+    const xdotool = linuxTurnTool();
+    if (!xdotool) {
       return Promise.resolve({ ok: false, reason: "missing_tool" });
     }
     return runLinuxTurnSteps(xdotool, steps, effectivePid, delayMs, maxDurationMs, registerKill);
@@ -371,6 +377,7 @@ module.exports = {
   checkMacAccessibilityTrustedSync,
   buildDarwinJxaStepScript,
   buildWin32PowerShellStepScript,
+  linuxTurnTool,
   runLinuxTurnSteps,
   runCodexTurnStepSequence,
 };

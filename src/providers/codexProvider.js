@@ -70,6 +70,20 @@ async function beforeHandoffStart(deadline, signal, action) {
   }
 }
 
+// 由当前宿主生成带窗口编号的 URI。路由不完整时不交给系统选择默认编辑器。
+async function resolveCodexWindowRoute(vscodeApi, target, refresh = false) {
+  const { env, Uri } = vscodeApi;
+  const invalid = "Unable to address Codex Side Chat in the current VS Code window";
+  if (!env?.uriScheme || !env.asExternalUri) throw new Error(invalid);
+  const query = refresh ? `?ts=${Date.now()}` : "";
+  const uri = Uri.parse(`${env.uriScheme}://openai.chatgpt${target}${query}`);
+  const route = await env.asExternalUri(uri);
+  const ids = new URLSearchParams(route?.query).getAll("windowId");
+  if (ids.length !== 1 || !/^[1-9]\d*$/.test(ids[0]) || route.scheme !== env.uriScheme ||
+      route.authority !== "openai.chatgpt" || route.path !== decodeURIComponent(target)) throw new Error(invalid);
+  return route;
+}
+
 // 统一最近列表与旧线程选择器的标题优先级和展示长度。
 function codexThreadTitle(row, indexTitles) {
   const id = String(row.id || "").trim();
@@ -723,12 +737,25 @@ class CodexProvider extends BaseProvider {
     }
   }
 
-  // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
+  // 路由解析期间可能切换窗口或点击另一条会话，交付前后都要检查导航是否仍有效。
+  async _openWindowRoute(vscodeApi, target, isCurrent, refresh = false) {
+    try {
+      if (!isCurrent()) return false;
+      const route = await resolveCodexWindowRoute(vscodeApi, target, refresh);
+      if (!isCurrent()) return false;
+      return await vscodeApi.env.openExternal(route) !== false && isCurrent();
+    } catch {
+      return false;
+    }
+  }
+
+  // 在当前窗口打开指定线程或新建对话。
   async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
-    this._navigationRequest = Symbol();
-    if (!(await this._ensureExtensionActive(vscodeApi))) return false;
-    // 封装针对当前 VS Code 实例的安全命令调用简写
-    const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
+    const navigation = Symbol();
+    this._navigationRequest = navigation;
+    const isCurrent = () => this._navigationRequest === navigation && vscodeApi.window?.state?.focused !== false;
+    if (!(await this._ensureExtensionActive(vscodeApi)) || !isCurrent()) return false;
+    const exec = cmd => isCurrent() && this._execCommand(vscodeApi, cmd);
 
     // 直接切换到右侧 Secondary Side Bar 的 Codex 视图，兼顾旧版 VS Code 侧栏容器
     // Switch the right Secondary Side Bar directly to Codex, falling back to chatgpt.openSidebar
@@ -742,21 +769,15 @@ class CodexProvider extends BaseProvider {
     };
 
     if (sessionId) {
-      // 先通过官方 `vscode://openai.chatgpt/local/<id>` 路由投递目标会话（内部自动聚焦并导航到目标线程），再确保右侧辅助栏可见，杜绝先渲染旧会话再跳到目标会话的闪烁
-      const query = refresh ? `?ts=${Date.now()}` : "";
-      const uri = vscodeApi.Uri.parse(
-        `${vscodeApi.env.uriScheme || "vscode"}://openai.chatgpt/local/${encodeURIComponent(sessionId)}${query}`
-      );
-      const route = vscodeApi.env.asExternalUri ? await vscodeApi.env.asExternalUri(uri) : uri;
-      const opened = await vscodeApi.env.openExternal(route);
-      if (opened === false) return false;
+      // 先打开目标，再显示容器，避免短暂露出旧会话。
+      const target = "/local/" + encodeURIComponent(sessionId);
+      if (!await this._openWindowRoute(vscodeApi, target, isCurrent, refresh)) return false;
       await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }
     if (isNew) {
-      await focusCodexSidebar();
-      await exec("chatgpt.newChat");
-      return true;
+      if (!await focusCodexSidebar()) return false;
+      return exec("chatgpt.newChat");
     }
     return focusCodexSidebar();
   }
@@ -793,7 +814,8 @@ class CodexProvider extends BaseProvider {
     let windowRoute, navigation, initialFocus;
     // 启动期间有新点击，或原生面板已经切到别的会话时，迟到的结果只能更新记录。
     const canRefreshThread = threadId => {
-      if (taskDispatch || sideChatHandoff || this._navigationRequest !== navigation) return false;
+      if (taskDispatch || sideChatHandoff || this._navigationRequest !== navigation ||
+          vscodeApi.window?.state?.focused === false) return false;
       const current = this.detectFocusedSession();
       return (threadId && current.sessionId === threadId) ||
         (current.sessionId === initialFocus.sessionId && current.isHomeScreen === initialFocus.isHomeScreen &&
@@ -804,13 +826,9 @@ class CodexProvider extends BaseProvider {
         if (!(await prepare(() => this._ensureExtensionActive(vscodeApi)))) {
           return { ok: false, accepted: false, error: "The Codex extension is unavailable in this window" };
         }
-        const route = vscodeApi.Uri.parse(`${vscodeApi.env.uriScheme}://openai.chatgpt/local/`);
-        windowRoute = await prepare(() => vscodeApi.env.asExternalUri(route));
-        const windowId = new URLSearchParams(windowRoute.query).get("windowId");
+        windowRoute = await prepare(() => resolveCodexWindowRoute(vscodeApi, "/local/"));
         const commands = await prepare(() => vscodeApi.commands.getCommands());
-        if (!/^\d+$/.test(windowId || "") || windowRoute.authority !== route.authority ||
-            windowRoute.scheme !== route.scheme || windowRoute.path !== route.path ||
-            !commands.includes("vscode.open")) {
+        if (!commands.includes("vscode.open")) {
           throw new Error("Unable to address Codex Side Chat in the current VS Code window");
         }
       } catch (error) {
@@ -820,7 +838,8 @@ class CodexProvider extends BaseProvider {
       initialFocus = this.detectFocusedSession();
       const opening = this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
       navigation = this._navigationRequest;
-      await opening;
+      // 原生路由被拒时 CLI 仍可完成已请求的精读，回执不得再次打开同一窗口。
+      if (!await opening) navigation = null;
     }
 
     const hasProject = projectPath && fs.statSync(projectPath, { throwIfNoEntry: false })?.isDirectory();
@@ -990,11 +1009,7 @@ class CodexProvider extends BaseProvider {
       } else if (sessionId) {
         let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
         if (!taskDispatch && (!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
-          if (canRefreshThread(sessionId)) {
-            try {
-              await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-            } catch {}
-          }
+          if (canRefreshThread(sessionId)) await this._navigateSideChatAway(vscodeApi, sessionId, 0);
           await this._sleep(350);
           resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
         }
@@ -1024,9 +1039,10 @@ class CodexProvider extends BaseProvider {
       if (sideChatHandoff) {
         // 不传编辑器选项，让命令使用工作台协议处理器，并保留当前窗口编号。
         this._navigationRequest = Symbol();
-        await prepare(() => vscodeApi.commands.executeCommand("vscode.open", windowRoute.with({
+        const opened = await prepare(() => vscodeApi.commands.executeCommand("vscode.open", windowRoute.with({
           path: `/local/${activeThreadId}`,
         })));
+        if (opened === false) throw new Error("The current VS Code window rejected the Codex conversation");
       }
 
       // 启动回执和终态可能在同一批输出里，先按轮次编号暂存首个终态。
@@ -1205,14 +1221,12 @@ class CodexProvider extends BaseProvider {
     );
   }
 
-  // 删除或归档前先把右侧 Codex Side Chat 导航回首页，避免面板继续持有待删线程焦点
-  async _navigateSideChatAway(vscodeApi) {
-    try {
-      if (vscodeApi?.env?.openExternal && vscodeApi?.Uri?.parse) {
-        await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-        await this._sleep(120);
-      }
-    } catch {}
+  // 仅在本窗口仍显示目标会话时返回首页释放占用。后台归档不打断其他对话。
+  async _navigateSideChatAway(vscodeApi, sessionId, settleMs = 120) {
+    const navigation = this._navigationRequest;
+    const ownsTarget = () => this._navigationRequest === navigation && vscodeApi?.window?.state?.focused !== false &&
+      sessionId && this.detectFocusedSession().sessionId === sessionId;
+    if (await this._openWindowRoute(vscodeApi, "/", ownsTarget) && settleMs) await this._sleep(settleMs);
   }
 
   // 收集主线程及其派生的所有内部子代理线程 ID 与 rollout 文件路径
@@ -1716,7 +1730,7 @@ class CodexProvider extends BaseProvider {
     { companionMode = "", hintFilePath = "" } = {}
   ) {
     const preFamily = this._collectThreadFamily(sessionId, hintFilePath);
-    await this._navigateSideChatAway(vscodeApi);
+    await this._navigateSideChatAway(vscodeApi, sessionId);
 
     // 同步清理或更新附属 SQLite 索引并使内存缓存失效，返回操作成功结果
     const finalizeOk = (via) => {
@@ -1783,7 +1797,7 @@ class CodexProvider extends BaseProvider {
     const rows = querySqliteRows(this._stateDb, "SELECT id FROM threads WHERE id = ?", [sessionId]);
     if (rows._hadTransientError) return { ok: false, error: "Codex thread database is unavailable" };
     if (rows.length || family.rollouts.length || hasPendingSessionDeletion(this._rootDir, sessionId)) {
-      await this._navigateSideChatAway(vscodeApi);
+      await this._navigateSideChatAway(vscodeApi, sessionId);
       return this._deleteThreadLocally(vscodeApi, sessionId, family);
     }
     return this._mutateThreadWithCliFallback(

@@ -873,6 +873,7 @@
         else if (msg.reason === "session_unconfirmed") hint = "Select this conversation in Codex and retry";
         else if (msg.reason === "outline_changed") hint = "Turns changed · select a dot again";
         else if (msg.reason === "ax_page_limit" || msg.reason === "ax_page_boundary") hint = "Turn not reached · click to continue";
+        else if (msg.reason === "missing_tool") hint = "Install xdotool on X11 or use Alt+↑/↓ in chat";
         else if (msg.shortcutHint) hint = `Try ${msg.shortcutHint} in chat`;
         setJumpHint(latestJump.index, hint);
         latestJump = null;
