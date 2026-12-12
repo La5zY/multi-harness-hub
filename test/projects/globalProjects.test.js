@@ -48,6 +48,7 @@ test("folder picker registers nested output globally and reports partial failure
   const messages = [];
   const errors = [];
   const vscode = { workspace: {
+    isTrusted: true,
     // 返回侧栏默认配置。
     getConfiguration: () => ({
       // 使用调用方声明的默认值。

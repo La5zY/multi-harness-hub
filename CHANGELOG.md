@@ -2,6 +2,14 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.2.2] - 2026-12-13
+
+- See the actual disk folder name beneath the project label. Select **Files** to see the current conversation’s references and **All files** to return to the folder.
+- See inherited files and their sources in a merged conversation. Shared files appear once. Merging and dissolving histories leave the originals in place.
+- Open trusted local workspace folders as projects. Use **Harness Hub: Show or Add as Project…** on a file or folder to locate its project or confirm adding a new one.
+- Keep nested projects and their memory separate when switching between workspace roots. Reading or linking files from another project no longer moves a conversation there.
+- Keep activity, file counts and merged memory controls legible in narrow sidebars.
+
 ## [2.2.1] - 2026-12-13
 
 - Choose projects once in Agent Sessions. Nexus follows that selection, keeps Memory and Terminal available, and gives the Git branch and change totals separate space in narrow layouts.

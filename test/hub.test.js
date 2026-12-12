@@ -3299,8 +3299,8 @@ test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-I
           folderPath: studyRepo,
           updatedAt: 200,
           files: [
-            { name: "package.json", path: path.join(harnessRepo, "package.json"), ext: "json" },
-            { name: "extension.js", path: path.join(harnessRepo, "src", "extension.js"), ext: "js" },
+            { name: "package.json", kind: "edited", path: path.join(harnessRepo, "package.json"), ext: "json" },
+            { name: "extension.js", kind: "edited", path: path.join(harnessRepo, "src", "extension.js"), ext: "js" },
           ],
         });
         p.sessions.push(sStudy, sHarness);

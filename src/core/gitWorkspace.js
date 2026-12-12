@@ -16,6 +16,7 @@ const {
   applyPathRemaps,
   extractEntrySummary,
   decorateEntriesWithSummaries,
+  sessionFileOwners,
   buildSessionFileHierarchy,
 } = require("./fileTreeSync");
 
@@ -206,6 +207,23 @@ function findGitRoot(targetPath) {
 function readWorktreePointer(dotGit) {
   const snapshot = readWorkspaceSnapshot(path.dirname(dotGit), dotGit, 64 * 1024);
   return snapshot && { raw: snapshot.text.trim(), token: snapshot.token };
+}
+
+// Explorer 自动登记不能由一个单向 .git 文件决定。主仓也必须反向指向正在打开的工作树。
+function verifiedWorktreeMain(root) {
+  const dotGit = path.join(root, ".git");
+  const target = readWorktreePointer(dotGit)?.raw.match(/^gitdir:\s*(.+)$/i)?.[1];
+  if (!target) return "";
+  const admin = path.resolve(root, target.trim());
+  const worktrees = path.dirname(admin);
+  const git = path.dirname(worktrees);
+  if (path.basename(worktrees) !== "worktrees" || path.basename(git) !== ".git") return "";
+  const main = path.dirname(git);
+  const backlink = readWorkspaceSnapshot(main, path.join(admin, "gitdir"), 64 * 1024)?.text.trim();
+  if (!backlink) return "";
+  try {
+    return fs.realpathSync(path.resolve(admin, backlink)) === fs.realpathSync(dotGit) ? main : "";
+  } catch { return ""; }
 }
 
 // 解析真实主 Git 仓库根目录（若目标处于隔离 Worktree，自动通过 `.git` 指针文件或持久化的 `RailPlacement` 台账溯源回主仓目录）
@@ -479,14 +497,8 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     return snapByRoot.get(root);
   };
 
-  // 以侧栏实际归属为准。独立会话、离线项目和不同工作树仍保留自己的目录入口。
-  const projectRoots = new Map();
-  for (const project of data.projects || []) {
-    if (project.isVirtual || !project.canOpenFolder || !project.path) continue;
-    for (const session of project.sessions || []) {
-      projectRoots.set(session.harness + ":" + session.id, project.path);
-    }
-  }
+  // 文件筛选锚定会话的所属项目，外部引用和工作树保留原路径。
+  const owners = sessionFileOwners(data.projects);
 
   // 为单条对话挂载其关联文件的实时 Git 增删改状态微标与分支 Worktree 信息
   const enrichSession = (s) => {
@@ -510,12 +522,14 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     };
     const nextFiles = (Array.isArray(s.files) ? s.files : []).map(enrichFile);
 
-    // 项目内即使只关联了一个文件，也按项目相对路径筛选。独立会话的单文件不扫描同级目录。
+    // 阅读或关联外部资料不能把它们的父目录变成可操作的工作目录。
+    // 会话在独立工作树里实际产出的文件仍保留原目录入口。
     const linkedFiles = [];
-    const projectRoot = projectRoots.get(s.harness + ":" + s.id);
-    const inProject = projectRoot && nextFiles[0]?.path && hasProjectPrefix(nextFiles[0].path, projectRoot);
-    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir || inProject
-      ? buildSessionFileHierarchy(nextFiles, s.filesRootPath, projectRoot, file => {
+    const projectRoot = owners.get(s.harness + ":" + s.id)?.path;
+    const filterInProject = projectRoot && nextFiles.some(f =>
+      f.linked || f.kind === "read" || f.kind === "linked" || (f.path && hasProjectPrefix(f.path, projectRoot)));
+    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir || filterInProject
+      ? buildSessionFileHierarchy(nextFiles, filterInProject ? projectRoot : s.filesRootPath, projectRoot, file => {
           const child = enrichFile(file);
           linkedFiles.push(child);
           return child;
@@ -1296,6 +1310,7 @@ function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = 
 
 module.exports = {
   resolveGitBinary,
+  verifiedWorktreeMain,
   findGitRoot,
   resolveMainGitRepoRoot,
   resolveCanonicalProjectRoot,

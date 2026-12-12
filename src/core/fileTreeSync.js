@@ -853,6 +853,16 @@ function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
   return { dirs, files, truncated };
 }
 
+// 文件归属以当前可打开的真实项目为准，独立会话的启动路径不代表用户登记了该项目。
+function sessionFileOwners(projects) {
+  const owners = new Map();
+  for (const project of projects || []) {
+    if (project.isVirtual || !project.canOpenFolder || !project.path) continue;
+    for (const session of project.sessions || []) owners.set(session.harness + ":" + session.id, project);
+  }
+  return owners;
+}
+
 // 项目内的会话共用项目根，按相对路径筛选。项目外的独立目录保留自己的层级。
 function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot = "", enrichLinkedFile) {
   const list = Array.isArray(files) ? files : [];
@@ -896,7 +906,7 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot =
   // 仅从显式挂载的目录向下扫描。独立工作目录仍保留原有的磁盘镜像。
   const folders = [...byPath.values()].filter(f => f.isDir && fs.existsSync(f.path));
   const excluded = new Set(folders.flatMap(f => f.excludedPaths || []));
-  const mirror = !inProject && !list.some(f => f?.linked) && rootNorm && byPath.size &&
+  const mirror = !project && !list.some(f => f?.linked) && rootNorm && byPath.size &&
     !isBroadUserDirectory(rootNorm) && fs.existsSync(rootNorm);
   const candidates = folders.map(f => normalizePath(f.path));
   if (mirror) candidates.push(rootNorm);
@@ -990,27 +1000,38 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot =
     }
   }
 
-  // 按自然数字与字母顺序对同级子文件夹或文件做稳定排序
-  const cmp = (a, b) =>
-    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-  // 递归将目录节点的临时 Map 转为排好序的数组并统计子树文件总数
-  const finalize = (node) => {
-    node.dirs = Array.from(node.dirMap.values()).sort(cmp);
-    delete node.dirMap;
-    node.files.sort(cmp);
-    let totalFiles = node.files.length;
-    let totalDirty = node.files.filter((f) => Boolean(f.gitStatus)).length;
-    for (const child of node.dirs) {
-      finalize(child);
-      totalFiles += child.fileCount;
-      totalDirty += child.dirtyCount;
-    }
-    node.fileCount = totalFiles;
-    node.dirtyCount = totalDirty;
-    return node;
-  };
+  return finalizeSessionFileTree(root);
+}
 
-  return finalize(root);
+// 多轮刷新共用自然排序器，避免在文件比较内反复创建语言环境对象。
+const treeOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const compareTreeEntries = (a, b) => treeOrder.compare(a.name, b.name);
+
+// 原生与合并视图共用排序和统计。来源资料可浏览，其 Git 改动不计入当前会话。
+function finalizeSessionFileTree(node) {
+  if (node.dirMap) {
+    node.dirs = Array.from(node.dirMap.values());
+    delete node.dirMap;
+  }
+  node.dirs.sort(compareTreeEntries);
+  node.files.sort(compareTreeEntries);
+  node.fileCount = node.files.length;
+  node.inheritedCount = 0;
+  node.dirtyCount = 0;
+  if (node.inherited || node.inheritedFrom) node.containsInherited = true;
+  for (const file of node.files) {
+    if (file.inheritedFrom) node.containsInherited = true;
+    if (file.inherited) node.inheritedCount++;
+    else if (file.gitStatus) node.dirtyCount++;
+  }
+  for (const child of node.dirs) {
+    finalizeSessionFileTree(child);
+    node.fileCount += child.fileCount;
+    node.inheritedCount += child.inheritedCount;
+    node.dirtyCount += child.dirtyCount;
+    if (child.containsInherited) node.containsInherited = true;
+  }
+  return node;
 }
 
 /* ---- 跨平台磁盘读写操作（重命名 / 新建文件或文件夹 / 移入废纸篓 / 在 Finder 中显示） ---- */
@@ -1482,7 +1503,9 @@ module.exports = {
   extractEntrySummary,
   decorateEntriesWithSummaries,
   isBroadUserDirectory,
+  sessionFileOwners,
   buildSessionFileHierarchy,
+  finalizeSessionFileTree,
   getRevealInOsLabel,
   revealInFinder,
   renameFileSystemEntry,

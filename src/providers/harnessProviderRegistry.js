@@ -37,7 +37,7 @@ const {
   hideProjectInTopology,
   assignSessionToProject,
 } = require("../core/projectMemory");
-const { resolveCanonicalProjectRoot } = require("../core/studioArtifacts");
+const { hasProjectPrefix } = require("../core/projectFolderStore");
 const { resolveSessionGroupsPath } = require("../core/sessionGroups");
 const { AntigravityProvider } = require("./antigravityProvider");
 const { CodexProvider } = require("./codexProvider");
@@ -446,6 +446,41 @@ class ProviderRegistry {
       return hit;
     };
 
+    // 文件列表包含阅读和手工引用。只有不同的编辑路径一致指向另一项目，才有迁移依据。
+    // 每次构建快照只解析一次同目录的归属，避免逐文件重读台账。
+    const registered = Object.values(topo.customProjects).map(p => p.path).filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    const owners = new Map();
+    const ownerOf = dir => {
+      if (!owners.has(dir)) {
+        const local = registered.find(root => hasProjectPrefix(dir, root));
+        const root = local || (findGitRoot(dir) && resolveMainGitRepoRoot(dir, this._baseHome));
+        owners.set(dir, root || "");
+      }
+      return owners.get(dir);
+    };
+    const editedProject = session => {
+      if (!session.belongsToRealProject || !session.projectPath || !Array.isArray(session.files)) return "";
+      const paths = new Set();
+      for (const item of session.files) {
+        if (item?.kind !== "edited" || item.isDir || !item.path || !path.isAbsolute(item.path)) continue;
+        const file = path.normalize(item.path);
+        if (hasProjectPrefix(file, session.projectPath)) return "";
+        paths.add(file);
+      }
+      if (paths.size < 2) return "";
+      let project = "";
+      for (const file of paths) {
+        const root = ownerOf(path.dirname(file));
+        if (!root || (project && project !== root)) return "";
+        project = root;
+      }
+      if (this._isSameOrNestedPath(project, ownerOf(session.projectPath) || session.projectPath)) return "";
+      const key = isCI ? project.toLowerCase() : project;
+      if (topo.hiddenProjects.includes(key) || topo.hiddenProjects.includes("proj:path:" + key)) return "";
+      return project;
+    };
+
     // 2. 检查每条会话的显式归属覆盖（sessionOverrides）与主开发 Git 仓库自动抽离
     // 2. Re-home sessions based on explicit user overrides or disjoint dominant edited Git repository
     const rehomedByKey = new Map();
@@ -484,44 +519,14 @@ class ProviderRegistry {
           continue;
         }
 
-        // 智能仓库分家（仅限原本就在某个真实 Project 里的会话）：
-        // 若会话原本在项目 A 窗口发起，但实际改写的 >=2 个代码文件全都属于另一个独立 Git 仓库 B，则自动归入仓库 B；
-        // 用户普通发起的独立对话（!s.belongsToRealProject）就是纯对话，绝不自动套进任何 Project。
-        if (s.belongsToRealProject && s.filesRootPath && Array.isArray(s.files) && s.files.length >= 2) {
-          const gitRepo =
-            resolveMainGitRepoRoot(s.filesRootPath, this._baseHome) || findGitRoot(s.filesRootPath);
-          const customHit = Object.values(topo.customProjects || {}).some((cp) => {
-            const p = normalizePath(cp?.path || "");
-            return p && (s.filesRootPath === p || s.filesRootPath.startsWith(p + path.sep));
-          });
-          const domRepo =
-            gitRepo || customHit
-              ? resolveCanonicalProjectRoot(s.filesRootPath, this._baseHome) || gitRepo
-              : "";
-          if (
-            domRepo &&
-            !isTooBroadDir(domRepo, this._baseHome) &&
+        const domRepo = editedProject(s);
+        if (domRepo && !isTooBroadDir(domRepo, this._baseHome) &&
             !/\/(?:\.claude|\.codex|\.gemini|\.multi-harness-hub)(?:\/|$)/i.test(domRepo.replace(/\\/g, "/")) &&
-            fs.existsSync(domRepo)
-          ) {
-            const curRoot = s.projectPath
-              ? resolveCanonicalProjectRoot(s.projectPath, this._baseHome) ||
-                resolveMainGitRepoRoot(s.projectPath, this._baseHome) ||
-                findGitRoot(s.projectPath) ||
-                normalizePath(s.projectPath)
-              : "";
-            if (!curRoot || !this._isSameOrNestedPath(domRepo, curRoot)) {
-              const bucket = ensurePathBucket(domRepo, projectNameFromPath(domRepo), s.updatedAt, s.harness);
-              const nextSess = {
-                ...s,
-                projectPath: domRepo,
-                projectName: bucket.name,
-                belongsToRealProject: true,
-              };
-              rehomedByKey.set(sKey, { session: nextSess, targetBucket: bucket });
-              continue;
-            }
-          }
+            isOpenableFolder(domRepo)) {
+          const bucket = ensurePathBucket(domRepo, projectNameFromPath(domRepo), s.updatedAt, s.harness);
+          const nextSess = { ...s, projectPath: domRepo, projectName: bucket.name, belongsToRealProject: true };
+          rehomedByKey.set(sKey, { session: nextSess, targetBucket: bucket });
+          continue;
         }
         kept.push(s);
       }

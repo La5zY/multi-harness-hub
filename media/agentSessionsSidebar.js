@@ -1639,6 +1639,16 @@
     openDirectory(proj.path, proj.id);
   }
 
+  // 会话文件是关联路径的视图，合并后仍指向各自来源的原文件。
+  function sessionFilesHint(session) {
+    const inherited = session.fileTree?.inheritedCount;
+    return [
+      session.title || "This conversation",
+      inherited ? `${inherited} inherited from earlier conversations` : "",
+      "Filtering does not move or copy files.",
+    ].filter(Boolean).join("\n");
+  }
+
   // 切换当前项目下的目录，其他项目保留各自的展开状态。
   function toggleDir(dirPath, projectId) {
     const owners = state.expandedDirs.get(dirPath);
@@ -1693,8 +1703,8 @@
   // 判断候选路径是否等于基准目录或位于基准目录内部
   function isSameOrSubPath(candidate, baseDir) {
     if (!candidate || !baseDir) return false;
-    const c = String(candidate).replace(/\\/g, "/").replace(/\/+$/, "");
-    const b = String(baseDir).replace(/\\/g, "/").replace(/\/+$/, "");
+    const c = projectPathKey(candidate);
+    const b = projectPathKey(baseDir);
     return c === b || c.startsWith(b + "/");
   }
 
@@ -2274,8 +2284,30 @@
     }
   });
 
+  // 文件和文件夹都按磁盘上的原路径定位，继承的条目也不改写为当前项目路径。
+  function revealOnDisk(targetPath) {
+    return {
+      icon: ICONS.external,
+      label: state.revealLabel || "Reveal in Finder",
+      onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath }),
+    };
+  }
+
+  // 解除关联只更新指定会话的清单，文件夹和文件共用同一条宿主消息。
+  function unlinkFromSession(sessionKey, targetPath, label) {
+    return sessionKey ? [{
+      icon: ICONS.unlink,
+      label,
+      onClick: () => {
+        state.forceNextStateRender = true;
+        vscode.postMessage({ type: "detachSessionFile", sessionKey, targetPath });
+      },
+    }] : [];
+  }
+
   // 生成文件夹行右键或 `⋯` 菜单的完整操作项（挂载到聊天、旁路提问、新建文件/子目录、打开终端、升级独立项目等）
   function buildFolderContextMenuItems(dirPath, dirName, meta = {}) {
+    if (meta.containsInherited) return [revealOnDisk(dirPath)];
     const items = [];
     const addToFolder = message => {
       meta.onAddFiles?.();
@@ -2285,19 +2317,22 @@
       const linked = projectsByPath.has(projectPathKey(dirPath));
       const grandParent = !linked && canMoveOutToParent(dirPath, meta.projectPath || "");
       const isAlreadyProjRoot = linked || (meta.projectPath && dirPath === meta.projectPath);
+      const attach = {
+        icon: ICONS.attach,
+        label: `Attach Folder to ${activeSideChatName()} Side Chat`,
+        onClick: () => vscode.postMessage({ type: "attachToSideChat", filePaths: [dirPath] }),
+      };
+      if (meta.external) return [attach, revealOnDisk(dirPath),
+        ...unlinkFromSession(meta.sessionKey, dirPath, "Unlink from Current Session Only")];
       items.push(
-        {
-          icon: ICONS.attach,
-          label: `Attach Folder to ${activeSideChatName()} Side Chat`,
-          onClick: () =>
-            vscode.postMessage({ type: "attachToSideChat", filePaths: [dirPath] }),
-        },
+        attach,
         {
           icon: ICONS.chatPlus,
           label: "New Agent Session in Folder…",
           onClick: () =>
             triggerCollaborate({
               targetKind: "project",
+              projectId: meta.rootProjectId || (dirPath === meta.projectPath ? meta.projectId : ""),
               projectPath: dirPath,
               projectName: meta.projectName || dirName,
             }),
@@ -2346,7 +2381,7 @@
           ? () => vscode.postMessage({ type: "renameProjectFolder", projectId: meta.rootProjectId, oldPath: dirPath })
           : () => startFsEntryRename(meta.editKey || `dir:${dirPath}`),
       };
-      if (meta.rootProjectId) return [...items, { separator: true }, rename];
+      if (meta.rootProjectId) return [...items, { separator: true }, revealOnDisk(dirPath), rename];
       items.push(
         { separator: true },
         {
@@ -2354,11 +2389,7 @@
           label: "Open Folder in VS Code",
           onClick: () => vscode.postMessage({ type: "openProjectFolder", path: dirPath }),
         },
-        {
-          icon: ICONS.external,
-          label: state.revealLabel || "Reveal in Finder",
-          onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath: dirPath }),
-        },
+        revealOnDisk(dirPath),
         {
           icon: ICONS.terminal,
           label: "Open Terminal Here",
@@ -2400,22 +2431,7 @@
               },
             ]
           : []),
-        ...(meta.sessionKey
-          ? [
-              {
-                icon: ICONS.unlink,
-                label: "Remove Folder from Session List",
-                onClick: () => {
-                  state.forceNextStateRender = true;
-                  vscode.postMessage({
-                    type: "detachSessionFile",
-                    sessionKey: meta.sessionKey,
-                    targetPath: dirPath,
-                  });
-                },
-              },
-            ]
-          : []),
+        ...unlinkFromSession(meta.sessionKey, dirPath, "Remove Folder from Session List"),
         ...(!linked ? [{ separator: true }, {
           icon: ICONS.trash,
           label: "Move Folder to Trash…",
@@ -2445,7 +2461,9 @@
       renameBaseName ||
       (dirPath ? dirPath.split(/[\\/]/).filter(Boolean).pop() : "") ||
       labelText;
-    const isEditing = Boolean(dirPath && editKey && state.editingFsKey === editKey);
+    // 虚拟分组没有落盘位置。含继承文件的目录也不能从会话视图整体移动或删除。
+    const canModify = Boolean(dirPath && !meta.containsInherited && !meta.external);
+    const isEditing = Boolean(canModify && editKey && state.editingFsKey === editKey);
 
     const row = document.createElement(isEditing ? "div" : "button");
     if (!isEditing) row.type = "button";
@@ -2460,6 +2478,8 @@
     row.title = [
       summary ? `${labelText} — ${summary}` : labelText,
       fileCount > 0 ? `${fileCount} file(s)` : "",
+      meta.containsInherited ? "Includes inherited files · browse only in this view" : "",
+      meta.external && dirPath && !meta.containsInherited ? "Linked folder outside this project" : "",
       dirPath,
     ]
       .filter(Boolean)
@@ -2511,7 +2531,7 @@
       onToggle();
     });
 
-    if (dirPath) {
+    if (canModify) {
       const project = projectsByPath.get(projectPathKey(dirPath));
       bindTreeDragSource(row, {
         path: dirPath,
@@ -2522,12 +2542,9 @@
         sessionKey: meta.sessionKey || "",
         projectPath: meta.projectPath || "",
       });
-    }
-
-    if (dirPath || meta.projectPath) {
       bindTreeDropTarget(row, {
         acceptsProjectFolder: !meta.sessionKey && Boolean(meta.projectPath),
-        targetDir: dirPath || meta.projectPath || "",
+        targetDir: dirPath,
         targetProjectRoot: meta.projectPath || dirPath || "",
         targetSessionKey: meta.sessionKey || "",
         defaultMode: "auto",
@@ -2540,7 +2557,7 @@
     }
 
     if (dirPath) {
-      if (editKey) {
+      if (canModify && editKey) {
         row.addEventListener("keydown", (e) => {
           if (e.key === "F2") {
             e.preventDefault();
@@ -2566,7 +2583,13 @@
   // 创建单个文件树节点行（支持智能分流阅读/源码打开、Git Diff 徽标直跳、双向拖拽与行内改名）
   function createFileRow(entry, depth, meta = {}) {
     const editKey = `file:${meta.sessionKey || "proj"}:${entry.path}`;
-    const isEditing = state.editingFsKey === editKey;
+    // 同一路径也在当前会话出现时可单独解除关联，磁盘改名、移动和删除留在完整目录里。
+    const inherited = Boolean(entry.inherited);
+    const sources = (entry.inheritedFrom || []).map(source =>
+      [source.title || source.sessionKey, source.projectName || source.projectPath].filter(Boolean).join(" · "));
+    const external = meta.filterRoot && !isSameOrSubPath(entry.path, meta.filterRoot);
+    const canModify = !inherited && !sources.length && !external;
+    const isEditing = canModify && state.editingFsKey === editKey;
     const btn = document.createElement(isEditing ? "div" : "button");
     if (!isEditing) btn.type = "button";
     btn.className =
@@ -2576,13 +2599,15 @@
     btn.style.paddingLeft = 8 + depth * 12 + "px";
     const statusMap = { M: "Modified", A: "Added", U: "Untracked", D: "Deleted", R: "Renamed", C: "Conflict" };
     const statusHint = entry.gitStatus ? `Git: ${statusMap[entry.gitStatus] || entry.gitStatus} (click badge for diff)` : "";
-    const origin = !meta.sessionKey ? "disk" : entry.linked ? "linked" :
+    const origin = inherited ? "inherited" : !meta.sessionKey ? "disk" : entry.linked ? "linked" :
       entry.kind === "edited" ? "edited" : entry.kind === "read" ? "read" : "disk";
     btn.dataset.fileSource = origin;
     const provenance = { edited: "Edited in this session", read: "Read in this session",
-      linked: "Linked to this session", disk: "File on disk" };
+      linked: "Linked to this session", disk: "File on disk", inherited: "Inherited file · open or reveal the original" };
     btn.title = [
       provenance[origin],
+      external && !inherited ? "Outside this project · unlinking keeps the original file" : "",
+      ...sources.map(source => (inherited ? "From " : "Also in ") + source),
       entry.summary ? `${entry.name} — ${entry.summary}` : entry.name,
       entry.path,
       statusHint,
@@ -2592,7 +2617,7 @@
 
     // 支持将文件从左侧会话树直接拖出到主编辑器、右侧 Side Chat、Finder 桌面，或在左侧目录树内拖入/拖出子文件夹
     // Enable full bidirectional drag-out & internal tree re-nesting on file rows
-    if (entry.path && !isEditing) {
+    if (entry.path && !isEditing && canModify) {
       bindTreeDragSource(btn, {
         path: entry.path,
         isDir: false,
@@ -2605,7 +2630,7 @@
     // 当用户把其他文件直接拖到某个文件行上时，智能投递到该文件所在的同级文件夹内
     // Dropping onto a sibling file row routes cleanly into that file's parent folder
     const fileParentDir = parentDirOfPath(entry.path);
-    if (fileParentDir && !isEditing) {
+    if (fileParentDir && !isEditing && canModify) {
       bindTreeDropTarget(btn, {
         targetDir: fileParentDir,
         targetProjectRoot: meta.projectPath || entry.gitRepoRoot || fileParentDir,
@@ -2641,15 +2666,31 @@
     label.textContent = entry.name;
     btn.appendChild(label);
 
-    appendSummaryOrSpacer(btn, entry.summary || "");
+    const sourceHint = inherited ? "From " + (sources[0] || "earlier session") : sources.length ? "Also in " + sources[0] : "";
+    appendSummaryOrSpacer(btn, sourceHint || entry.summary || "");
+
+    // 行点击和菜单共用同一条打开路径。
+    const openFile = () => {
+      closeCtxMenu();
+      state.activeFilePath = entry.path;
+      renderAll();
+      vscode.postMessage({ type: "openFile", filePath: entry.path });
+    };
 
     // 构建单个文件或子文件夹行的右键快捷操作菜单项列表
     const buildFileMenuItems = () => {
       const isMd = entry.ext === "md" || entry.ext === "markdown" || entry.ext === "mdx";
       const isHtml = entry.ext === "html" || entry.ext === "htm";
+      const open = {
+        icon: isMd || isHtml ? ICONS.file : ICONS.codeFile,
+        label: isMd ? "Open in Markdown Reader" : isHtml ? "Open in Browser Mode" : "Open in Code Editor",
+        onClick: openFile,
+      };
+      if (inherited) return [open, revealOnDisk(entry.path)];
       const parentDir = parentDirOfPath(entry.path);
       const baseCollab = {
         targetKind: "file",
+        projectId: meta.projectId || "",
         filePath: entry.path,
         projectPath: meta.projectPath || entry.gitRepoRoot || "",
         projectName: meta.projectName || "",
@@ -2658,21 +2699,8 @@
       const isPaper =
         /\.(?:pdf|tex|bib|epub|djvu)$/i.test(entry.path) ||
         (isMd && /\b\d{4}\.\d{4,5}(?:v\d+)?\b|\u8bba\u6587|\u6587\u732e|\u7cbe\u8bfb|paper|arxiv/i.test(entry.path));
-      const primaryOpenLabel = isMd
-        ? "Open in Markdown Reader"
-        : isHtml
-          ? "Open in Browser Mode"
-          : "Open in Code Editor";
       const items = [
-        {
-          icon: isMd || isHtml ? ICONS.file : ICONS.codeFile,
-          label: primaryOpenLabel,
-          onClick: () => {
-            state.activeFilePath = entry.path;
-            renderAll();
-            vscode.postMessage({ type: "openFile", filePath: entry.path });
-          },
-        },
+        open,
         ...(isMd || isHtml
           ? [
               {
@@ -2758,6 +2786,9 @@
           }
         );
       }
+      const detach = unlinkFromSession(meta.sessionKey, entry.path,
+        canModify ? "Remove from Session List" : "Unlink from Current Session Only");
+      if (!canModify) return [...items, { separator: true }, revealOnDisk(entry.path), ...detach];
       items.push(
         { separator: true },
         ...(parentDir
@@ -2780,11 +2811,7 @@
           label: "Rename…",
           onClick: () => startFsEntryRename(editKey),
         },
-        {
-          icon: ICONS.external,
-          label: state.revealLabel || "Reveal in Finder",
-          onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath: entry.path }),
-        },
+        revealOnDisk(entry.path),
         {
           icon: ICONS.terminal,
           label: "Open Terminal in File Folder",
@@ -2818,22 +2845,7 @@
                 },
               ]
             : []),
-          ...(meta.sessionKey
-            ? [
-                {
-                  icon: ICONS.unlink,
-                  label: "Remove from Session List",
-                  onClick: () => {
-                    state.forceNextStateRender = true;
-                    vscode.postMessage({
-                      type: "detachSessionFile",
-                      sessionKey: meta.sessionKey,
-                      targetPath: entry.path,
-                    });
-                  },
-                },
-              ]
-            : []),
+          ...detach,
           { separator: true },
           {
             icon: ICONS.trash,
@@ -2849,16 +2861,18 @@
       return items;
     };
 
-    const attachBtn = document.createElement("span");
-    attachBtn.className = "file-collab-act";
-    attachBtn.title = `Attach to ${activeSideChatName()} Side Chat`;
-    attachBtn.innerHTML = ICONS.attach;
-    attachBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      vscode.postMessage({ type: "attachToSideChat", filePaths: [entry.path] });
-    });
-    btn.appendChild(attachBtn);
+    if (!inherited) {
+      const attachBtn = document.createElement("span");
+      attachBtn.className = "file-collab-act";
+      attachBtn.title = `Attach to ${activeSideChatName()} Side Chat`;
+      attachBtn.innerHTML = ICONS.attach;
+      attachBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        vscode.postMessage({ type: "attachToSideChat", filePaths: [entry.path] });
+      });
+      btn.appendChild(attachBtn);
+    }
 
     const moreBtn = document.createElement("span");
     moreBtn.className = "file-collab-act";
@@ -2890,14 +2904,11 @@
 
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      closeCtxMenu();
-      state.activeFilePath = entry.path;
-      renderAll();
-      vscode.postMessage({ type: "openFile", filePath: entry.path });
+      openFile();
     });
 
     btn.addEventListener("keydown", (e) => {
-      if (e.key === "F2") {
+      if (canModify && e.key === "F2") {
         e.preventDefault();
         e.stopPropagation();
         startFsEntryRename(editKey);
@@ -3002,7 +3013,11 @@
             else state.collapsedSessionSubdirs.add(subKey);
             renderAll();
           },
-          meta: sessionMeta,
+          meta: {
+            ...sessionMeta,
+            containsInherited: dirNode.inherited || dirNode.containsInherited,
+            external: sessionMeta.filterRoot && !isSameOrSubPath(dirNode.path, sessionMeta.filterRoot),
+          },
         })
       );
       if (isOpen) {
@@ -3082,11 +3097,13 @@
   }
 
   // 筛选后的子项仍属于具体会话，保留拖放和移出会话所需的身份。
-  function sessionFileMeta(s) {
+  function sessionFileMeta(s, filterRoot = "") {
     return {
+      filterRoot,
       sessionKey: s.harness + ":" + s.id,
       sourceHarness: s.harness,
-      projectPath: s.projectPath || "",
+      projectId: s.projectId || "",
+      projectPath: filterRoot || s.projectPath || "",
       projectName: s.projectName || "",
     };
   }
@@ -3137,6 +3154,7 @@
         targetKind: "session",
         sessionId: s.id,
         sourceHarness: s.harness,
+        projectId: s.projectId || "",
         projectPath: s.projectPath || "",
         projectName: s.projectName || "",
       };
@@ -3369,13 +3387,16 @@
 
     // 同根会话只控制项目树的筛选，不在会话下再画一棵树。
     const sessionFiles = Array.isArray(s.files) ? s.files : [];
+    const fileCount = s.fileTree?.fileCount ?? sessionFiles.length;
+    const hasFiles = fileCount > 0 || s.fileTree?.dirs?.length > 0;
     const filesOpen = state.expandedSessionFiles.has(key);
-    if (!isEditing && sharedRoot && (s.fileTree.fileCount || s.fileTree.dirs.length)) {
+    if (!isEditing && sharedRoot && hasFiles) {
       const files = document.createElement("button");
       files.type = "button";
       files.className = "session-files-toggle";
-      files.textContent = s.fileTree.fileCount ? "Files · " + s.fileTree.fileCount + (s.fileTree.truncated ? "+" : "") : "Files";
-      files.title = filesOpen ? "Show all project files" : "Filter project files by this session";
+      files.textContent = fileCount ? "Files · " + fileCount + (s.fileTree.truncated ? "+" : "") : "Files";
+      files.title = (filesOpen ? "Show all files in " : "Filter by conversation in ") +
+        (baseNameOfPath(project.path) || project.path) + "\n" + sessionFilesHint(s);
       files.setAttribute("aria-pressed", String(filesOpen));
       files.addEventListener("click", event => {
         event.stopPropagation();
@@ -3511,17 +3532,18 @@
 
     wrap.appendChild(row);
 
-    if (!sharedRoot && sessionFiles.length > 0) {
+    if (!sharedRoot && hasFiles) {
       const filesBox = document.createElement("div");
       filesBox.className = "session-files-box";
       const sessionMeta = sessionFileMeta(s);
-      if (sessionFiles.length === 1 && !sessionFiles[0].isDir) {
+      // 合并后的树包含继承来源，不能只按目标会话的文件数判断。
+      if (!s.mergedSourceKeys?.length && !s.fileTree?.inheritedCount && sessionFiles.length === 1 && !sessionFiles[0].isDir) {
         // 只有一个文件时直接铺开显示，点一下就能打开，不套多余文件夹
         const only = sessionFiles[0];
         filesBox.appendChild(createFileRow(only, 0, sessionMeta));
       } else {
-        const folderLabel = s.filesLabel || sessionFiles[0].name;
         const rootPath = s.filesRootPath || "";
+        const folderLabel = baseNameOfPath(rootPath) || s.filesLabel || "Conversation files";
 
         filesBox.appendChild(
           createFolderTreeRow({
@@ -3529,7 +3551,7 @@
             dirPath: rootPath,
             editKey: rootPath ? `sroot:${key}:${rootPath}` : "",
             summary: s.filesRootSummary || "",
-            fileCount: s.fileTree?.fileCount ?? sessionFiles.length,
+            fileCount,
             extraClass: "files-root",
             isOpen: filesOpen,
             onToggle: () => {
@@ -3537,7 +3559,7 @@
               else showSessionFiles();
               renderAll();
             },
-            meta: sessionMeta,
+            meta: { ...sessionMeta, containsInherited: s.fileTree?.containsInherited || s.fileTree?.inheritedCount > 0 },
           })
         );
         if (filesOpen) {
@@ -3707,29 +3729,36 @@
     toggle.type = "button";
     toggle.className = "project-files-toggle";
     toggle.setAttribute("aria-expanded", String(open));
-    const caption = filter ? "Session files" : "Project files";
+    const caption = baseNameOfPath(proj.path) || proj.path;
     box.dataset.fileScope = filter ? "session" : "project";
     if (filter) box.dataset.filterKey = filter.harness + ":" + filter.id;
-    toggle.title = [caption, filter?.title, proj.path].filter(Boolean).join("\n");
+    toggle.title = ["Folder on disk · " + proj.path, "Project · " + proj.name,
+      filter && sessionFilesHint(filter)].filter(Boolean).join("\n");
     toggle.innerHTML = '<span class="chevron" aria-hidden="true">▾</span>';
     const label = document.createElement("span");
     label.className = "files-caption";
     label.textContent = caption;
     toggle.append(folderIcon(open), label);
-    appendSummaryOrSpacer(toggle, filter?.title);
     toggle.addEventListener("click", () => toggleProjectRootFiles(proj));
     bar.appendChild(toggle);
+    box.appendChild(bar);
     if (filter) {
+      const scope = document.createElement("div");
+      scope.className = "session-file-filter";
+      scope.title = sessionFilesHint(filter);
+      const title = document.createElement("span");
+      title.textContent = "Filtered · " + (filter.title || "This conversation");
       const clear = document.createElement("button");
       clear.type = "button";
       clear.className = "clear-file-filter";
       clear.textContent = "All files";
-      clear.title = "Clear session filter";
+      clear.title = "Clear conversation filter · " + proj.path;
       clear.addEventListener("click", () => {
         showProjectFiles(proj);
         renderAll();
       });
-      bar.appendChild(clear);
+      scope.append(title, clear);
+      box.appendChild(scope);
     }
 
     const meta = { projectPath: proj.path, projectName: proj.name };
@@ -3740,7 +3769,7 @@
     const more = document.createElement("button");
     more.type = "button";
     more.className = "file-collab-act";
-    more.title = "Project file actions…";
+    more.title = "Folder actions on disk · " + caption;
     more.setAttribute("aria-label", more.title);
     more.innerHTML = ICONS.more;
     more.addEventListener("click", e => openContextMenuFromButton(e, menu()));
@@ -3750,9 +3779,8 @@
       onAutoExpand: open ? null : () => { showProjectFiles(proj); renderAll(); },
       onDropSuccess: () => showProjectFiles(proj),
     });
-    box.appendChild(bar);
     if (open) {
-      if (filter) appendSessionFileList(box, filter, sessionFileMeta(filter), 1);
+      if (filter) appendSessionFileList(box, filter, sessionFileMeta(filter, proj.path), 1);
       else appendDirChildren(box, proj.path, 1, {
         ...meta, projectId: proj.id, childRoots: new Set(children.map(child => projectPathKey(child.path))),
       });
@@ -3916,13 +3944,14 @@
           const buildProjMenuItems = () => {
             const baseProjCollab = {
               targetKind: "project",
+              projectId: proj.id,
               projectPath: proj.path || "",
               projectName: displayProjName,
             };
             const items = [
               ...(canRenameProj ? [{
                 icon: ICONS.edit,
-                label: "Rename Project (F2)",
+                label: "Rename Project Label (F2)",
                 onClick: () => startProjectRename(proj.id),
               }, { separator: true }] : []),
               ...buildCollabMenuEntries(baseProjCollab, {
@@ -3954,6 +3983,7 @@
                 onClick: () =>
                   vscode.postMessage({
                     type: "openProjectMemory",
+                    projectId: proj.id,
                     projectPath: proj.path || "",
                     projectName: displayProjName,
                   }),
@@ -3965,7 +3995,7 @@
                 { separator: true },
                 {
                   icon: isProjFilesVisible ? ICONS.folderOpen : ICONS.folder,
-                  label: isProjFilesVisible ? "Hide Project Files" : "Show Project Files",
+                  label: (isProjFilesVisible ? "Collapse Folder · " : "Expand Folder · ") + (baseNameOfPath(proj.path) || proj.path),
                   onClick: () => toggleProjectRootFiles(proj),
                 },
                 {
@@ -3997,11 +4027,7 @@
                   label: "Open Folder in VS Code",
                   onClick: () => vscode.postMessage({ type: "openProjectFolder", path: proj.path }),
                 },
-                {
-                  icon: ICONS.external,
-                  label: state.revealLabel || "Reveal in Finder",
-                  onClick: () => vscode.postMessage({ type: "revealInFinder", targetPath: proj.path }),
-                },
+                revealOnDisk(proj.path),
                 {
                   icon: ICONS.terminal,
                   label: "Open Terminal in Project",
@@ -4061,6 +4087,7 @@
             e.stopPropagation();
             triggerCollaborate({
               targetKind: "project",
+              projectId: proj.id,
               projectPath: proj.path || "",
               projectName: displayProjName,
               ...(state.filterHarness !== "all" ? { targetHarness: state.filterHarness } : {}),

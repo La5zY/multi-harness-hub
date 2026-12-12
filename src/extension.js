@@ -11,6 +11,7 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
+const { syncWorkspaceProjects, useResourceProject } = require("./services/workspaceProjects");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
@@ -210,8 +211,6 @@ function activate(context) {
       folders[0].uri.scheme === "file" && folders[0].uri.fsPath === resolveStandaloneWorkspaceDir();
     return vscode.commands.executeCommand("setContext", "harnessHub.isStandaloneWorkspace", standalone);
   };
-  syncStandaloneContext();
-  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(syncStandaloneContext));
   ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   registry.get("codex").setWindowLogDirectory(context.logUri?.fsPath);
@@ -537,6 +536,24 @@ function activate(context) {
     welcomePanel.refresh(force);
     refreshTurnRails(force);
   };
+
+  // 首次启动只登记目录，随后的工作区事件仅在台账发生变化时刷新各视图。
+  const syncOpenFolders = (initial = false) => {
+    syncStandaloneContext();
+    try {
+      if (syncWorkspaceProjects(vscode) && !initial) {
+        registry.invalidateAll();
+        refreshAllViews(true);
+      }
+    } catch (error) {
+      vscode.window.showWarningMessage("Could not register workspace folders: " + error.message);
+    }
+  };
+  syncOpenFolders(true);
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => syncOpenFolders()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => syncOpenFolders())
+  );
 
   const sessionGroups = new SessionGroupController({
     vscode, registry, getConfig: readHubConfig,
@@ -1267,6 +1284,10 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("harnessHub.collaborateOnResource", async (resourceUri) => {
       const targetUri = resourceUri || vscode.window.activeTextEditor?.document?.uri;
+      if (targetUri && (targetUri.scheme !== "file" || !targetUri.fsPath)) {
+        vscode.window.showWarningMessage("Select a local file or folder to collaborate.");
+        return;
+      }
       const fsPath = targetUri?.scheme === "file" ? targetUri.fsPath : "";
       let isDir = false;
       try {
@@ -1287,6 +1308,16 @@ function activate(context) {
     vscode.commands.registerCommand("harnessHub.openProjectMemory", () =>
       bridge.openProjectSharedMemory(registry)
     ),
+    vscode.commands.registerCommand("harnessHub.useAsProject", async resource => {
+      const result = await useResourceProject(vscode, resource || vscode.window.activeTextEditor?.document.uri);
+      if (result.ok) {
+        await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
+        viewProvider.revealProject(result.projectId, result.projectPath);
+      } else if (!result.cancelled) {
+        vscode.window.showWarningMessage(result.error);
+      }
+      return result;
+    }),
     vscode.commands.registerCommand("harnessHub.newIsolatedWorktree", () =>
       bridge.promptAndCreateWorktree(registry).then((res) => {
         if (res?.ok) viewProvider.pushState(false, true);

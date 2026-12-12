@@ -4,18 +4,18 @@
 
 ## 先看文件放在哪里
 
-2.2.0 的 125 个 JavaScript 文件中，74 个会装到 VS Code。其余 3 个属于构建和审查，48 个用于测试。扩展加载入口由 `package.json` 决定，侧栏显示目录内容并不代表当前会话执行或修改了目录中的每个文件。
+2.2.2 的 127 个 JavaScript 文件中，75 个会装到 VS Code。其余 3 个属于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定，侧栏显示目录内容并不代表当前会话执行或修改了目录中的每个文件。
 
 | 位置 | JS 数量 | 归属和入口 |
 | --- | ---: | --- |
 | `src/` 顶层 | 2 | VS Code 启动时加载扩展入口，卸载时调用清理脚本 |
 | `src/providers/` | 5 | 三个原生插件适配器、公共基类及统一注册表 |
 | `src/core/` | 42 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
-| `src/services/` | 15 | 执行用户操作并管理各窗口的视图、投递和监听器 |
+| `src/services/` | 16 | 执行用户操作并管理各窗口的视图、投递和监听器 |
 | `src/ui/`、`media/` | 3 + 5 | 构建视图模板和运行浏览器端交互 |
 | `src/mcp/`、`src/daemon/` | 1 + 1 | 独立启动的 MCP 工具入口和 Live Room 服务 |
 | `scripts/` | 3 | 本地部署、离线打包和发布前的 `verify-codeql-report.js` |
-| `test/` | 48 | `hub.test.js` 是总入口。38 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
+| `test/` | 49 | `hub.test.js` 是总入口。39 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
 
 ### 测试目录索引
 
@@ -74,6 +74,8 @@ flowchart LR
 | 数据 | 负责模块 | 需要守住的行为 |
 | --- | --- | --- |
 | 三家原生项目、会话、归档状态 | `src/providers/*Provider.js`、`harnessProviderRegistry.js` | 原生 ID 必须同时带宿主。删除项目按原生成员确认并复核。屏幕上一个分组行可能代表多条记录。 |
+| Explorer 与编辑器文件的归属 | `src/services/workspaceProjects.js` 判断工作区信任、真实路径和最深层项目。`projectMemory.js` 批量登记，并在锁内核对目录身份 | 激活、增加本机工作区根及授予信任时检查。关闭文件夹保留项目。单独打开文件不会自动建项。恢复已有项目时保留别名、父子关系与隐藏选择。 |
+| 项目目录、会话筛选和继承文件 | `sessionFiles.js` 识别编辑、读取和手动引用。`fileTreeSync.js` 组合目录。`sessionGroupProjection.js` 汇总组内可用文件 | 项目目录列出磁盘内容。点击 Files 仅更新显示范围。同一实体去重，继承项标注来源。合并和解散都不复制磁盘文件，也不把来源的编辑归给目标会话。 |
 | 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，文件筛选只改变视图。 |
 | Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatTurnRailProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
 | 历史文件路径、Git worktree 归属 | `src/core/fileTreeSync.js`、`gitWorkspace.js` | 文件更名更新路径映射，已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |

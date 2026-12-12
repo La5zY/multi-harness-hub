@@ -820,18 +820,30 @@ function isStandaloneProjectContext(folder, baseHome = HOME) {
 
 // 把已启用模型明确建过的本地项目登记到全局；重新扫描不会撤销用户隐藏或覆盖手动编辑。
 function rememberModelProjects(projects, baseHome = HOME) {
+  return rememberProjectFolders(projects, baseHome, false);
+}
+
+// Explorer 已校验本机目录。沿用模型的身份去重和加锁写入，但不冒充模型，也不接管已有名称和层级。
+function rememberWorkspaceProjects(folders, baseHome = HOME) {
+  return rememberProjectFolders(folders.map(folder => ({ path: folder })), baseHome, true);
+}
+
+function rememberProjectFolders(projects, baseHome, fromWorkspace) {
+  if (!projects.length) return false;
   const snapshot = readProjectTopology(baseHome);
   const candidates = new Map();
   const renamed = new Map();
   const knownProjects = Object.values(snapshot.customProjects);
   const insensitive = process.platform === "darwin" || process.platform === "win32";
   for (const project of projects) {
-    if (project.isVirtual || !project.path || !project.rawId || String(project.rawId).startsWith("ws:")) continue;
-    const folder = applyPathRemaps(project.path, baseHome);
+    if (project.isVirtual || !project.path ||
+        (!fromWorkspace && (!project.rawId || String(project.rawId).startsWith("ws:")))) continue;
+    const folder = fromWorkspace ? normalizePath(project.path) : applyPathRemaps(project.path, baseHome);
     const folderKey = insensitive ? folder.toLowerCase() : folder;
     const previous = snapshot.customProjects[folderKey];
-    const source = project.harness + ":" + project.rawId;
+    const source = fromWorkspace ? "" : project.harness + ":" + project.rawId;
     if (previous) {
+      if (fromWorkspace) continue;
       const nativeName = project.name === projectNameFromPath(project.path)
         ? projectNameFromPath(folder) : project.name;
       if (nativeName && previous.name !== nativeName && previous.modelSource === source &&
@@ -842,7 +854,7 @@ function rememberModelProjects(projects, baseHome = HOME) {
     }
     if (!isOpenableFolder(folder) || isTooBroadDir(folder, baseHome) ||
         isStandaloneScratchDir(folder, baseHome, { explicitProject: project.harness !== "claude" })) continue;
-    const gitRoot = findGitRoot(folder);
+    const gitRoot = !fromWorkspace && findGitRoot(folder);
     const mainRoot = gitRoot && resolveMainGitRepoRoot(gitRoot, baseHome);
     const root = mainRoot && mainRoot !== gitRoot ? mainRoot : folder;
     const key = insensitive ? root.toLowerCase() : root;
@@ -852,14 +864,15 @@ function rememberModelProjects(projects, baseHome = HOME) {
     if (!diskIdentity || knownProjects.some(r => matchesProjectDirectory(r, root, diskIdentity))) continue;
     const diskVolumeId = readDataVolumeId(diskIdentity);
     candidates.set(key, {
-      path: root, name: project.name || projectNameFromPath(root), diskIdentity, modelSource: source,
+      path: root, name: project.name || projectNameFromPath(root), diskIdentity,
+      ...(source ? { modelSource: source } : {}),
       ...(diskVolumeId ? { diskVolumeId } : {}),
       createdAt: Date.now(), updatedAt: Number(project.updatedAt) || 0,
     });
     knownProjects.push(candidates.get(key));
   }
-  if (!candidates.size && !renamed.size) return;
-  _mutateProjectTopology(baseHome, (latest) => {
+  if (!candidates.size && !renamed.size) return false;
+  return _mutateProjectTopology(baseHome, (latest) => {
     let changed = false;
     for (const [key, { previous, nativeName }] of renamed) {
       const current = latest.customProjects[key];
@@ -1451,6 +1464,7 @@ module.exports = {
   readProjectTopology,
   registerCustomProject,
   rememberModelProjects,
+  rememberWorkspaceProjects,
   moveProjectIntoFolder,
   isStandaloneProjectContext,
   unregisterCustomProject,

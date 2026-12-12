@@ -497,6 +497,7 @@ async function showOmniSearchPalette({
                 targetKind: "session",
                 sessionId: item.session.id,
                 sourceHarness: item.session.harness,
+                projectId: item.session.projectId || "",
                 projectPath: item.session.projectPath || "",
                 projectName: item.session.projectName || "",
               }
@@ -504,12 +505,12 @@ async function showOmniSearchPalette({
               ? {
                   targetKind: "file",
                   filePath: item.file.path,
-                  projectPath: item.file.gitRepoRoot || "",
                 }
               : item.entryType === "wsFile"
                 ? { targetKind: "file", filePath: item.fsPath }
                 : {
                     targetKind: "project",
+                    projectId: item.project?.id || "",
                     projectPath: item.project?.path || "",
                     projectName: item.project?.name || "",
                   };

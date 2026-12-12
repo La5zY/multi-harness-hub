@@ -429,8 +429,9 @@
       sessionId: sourceCard.sessionId || "",
       sourceHarness: sourceCard.harness || "",
       targetHarness,
+      projectId: sourceCard.projectId || "",
       projectName: sourceCard.projectName || "",
-      projectPath: sourceCard.gitRepoRoot || sourceCard.projectPath || "",
+      projectPath: sourceCard.projectPath || sourceCard.gitRepoRoot || "",
       filePaths: files,
     });
   }
@@ -512,7 +513,8 @@
 
   // 固定按钮只绑定一次，点击时读取最近展示的看板，宿主再次核验左侧选择。
   function currentProject() {
-    return { projectPath: state.board.effectiveProjectPath, projectName: state.board.effectiveProjectName };
+    const board = state.board;
+    return { projectId: board.focusedProject?.id || "", projectPath: board.effectiveProjectPath, projectName: board.effectiveProjectName };
   }
   openMemory.addEventListener("click", () => {
     if (state.board) vscode.postMessage({ type: "openProjectMemory", ...currentProject() });
@@ -1403,6 +1405,7 @@
         }
         vscode.postMessage({
           type: "cycleDagTaskStatus",
+          projectId: board.focusedProject?.id || "",
           projectPath: projPath,
           projectName: board.effectiveProjectName,
           taskId: t.id,
@@ -1423,6 +1426,7 @@
         e.stopPropagation();
         vscode.postMessage({
           type: "dispatchDagTask",
+          projectId: board.focusedProject?.id || "",
           projectPath: projPath,
           projectName: board.effectiveProjectName,
           taskId: t.id,

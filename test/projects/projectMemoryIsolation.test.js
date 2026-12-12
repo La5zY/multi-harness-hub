@@ -125,3 +125,150 @@ test("both MCP memory operations keep named projects separate from folders with 
   assert.match(folder.markdown, /folder record/);
   assert.doesNotMatch(folder.markdown, /virtual record|other case/);
 });
+
+test("Explorer, session handoff and the memory command agree on the active project", async t => {
+  const home = fs.realpathSync(temporaryHome(t));
+  const parent = path.join(home, "repo");
+  const child = path.join(parent, "child");
+  const source = path.join(child, "src", "main.js");
+  fs.mkdirSync(path.join(parent, ".git"), { recursive: true });
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, "hello");
+  const memory = require("../../src/core/projectMemory");
+  for (const projectPath of [parent, child]) {
+    assert.equal(memory.registerCustomProject({ projectPath, baseHome: home }).ok, true);
+  }
+
+  // 即使作用域回归，也绝不把测试记忆写进用户主目录。
+  t.mock.method(memory, "syncProjectSharedMemory", args => {
+    assert.equal(args.baseHome, home);
+    return syncProjectSharedMemory(args);
+  });
+  const folder = (fsPath, scheme = "file") => ({ uri: { scheme, fsPath } });
+  const folders = [
+    folder(path.join(home, ".multi-harness-hub", "Conversations")),
+    folder(child, "vscode-remote"), folder(parent), folder(child),
+  ];
+  const warnings = [];
+  const vscode = {
+    QuickPickItemKind: { Separator: 1 },
+    workspace: {
+      isTrusted: true, workspaceFolders: folders, getWorkspaceFolder: () => folders.at(-1),
+      getConfiguration: () => ({ get: (_, fallback) => fallback }),
+    },
+    window: {
+      activeTextEditor: { document: folder(source) },
+      showWarningMessage: text => warnings.push(text),
+      showQuickPick: items => items.find(item => item.intent === "openMemory"),
+      setStatusBarMessage() {},
+    },
+  };
+  const Module = require("node:module");
+  const load = Module._load;
+  const mock = t.mock.method(Module, "_load", function (request, ...args) {
+    return request === "vscode" ? vscode : load.call(this, request, ...args);
+  });
+  const { WorkspaceBridge, resolveActiveProjectWorkspaceFolder } = require("../../src/services/workspaceBridge");
+  mock.mock.restore();
+  const bridge = Object.create(WorkspaceBridge.prototype);
+  let opened = "";
+  bridge.openCodeFile = file => { opened = file; };
+  function project(id, root) {
+    const session = { id: id + "-session", harness: "codex", title: id + "-thread",
+      projectId: id, projectPath: root, projectName: id, belongsToRealProject: true };
+    return { id, path: root, name: id, sessions: [session] };
+  }
+  const projects = [project("Outer", parent), project("Inner", child)];
+  const registry = {
+    _baseHome: home, loadAll: () => ({ projects, sessions: projects.flatMap(p => p.sessions) }),
+  };
+  const childMemory = projectBucketForRoot(child, "", home).memoryFile;
+  const parentMemory = projectBucketForRoot(parent, "", home).memoryFile;
+
+  await t.test("trusted multi-root selection ignores neutral and remote roots, including legacy path-only URIs", () => {
+    assert.equal(resolveActiveProjectWorkspaceFolder(vscode), child);
+    const workspace = { workspaceFolders: [folders[0], folders[1], { uri: { fsPath: parent } }] };
+    assert.equal(resolveActiveProjectWorkspaceFolder({ workspace }), parent);
+    workspace.workspaceFolders.push({ uri: { fsPath: child } });
+    assert.equal(resolveActiveProjectWorkspaceFolder({ workspace, window: vscode.window }), child);
+    workspace.isTrusted = false;
+    assert.equal(resolveActiveProjectWorkspaceFolder({ workspace, window: vscode.window }), "");
+    assert.equal(fs.existsSync(childMemory), false);
+    assert.equal(fs.existsSync(parentMemory), false);
+  });
+
+  await t.test("a registered inner directory wins over its enclosing Git repository", async () => {
+    await bridge.openProjectSharedMemory(registry);
+    assert.equal(opened, childMemory);
+    for (const request of [
+      { targetKind: "file", filePath: source },
+      { targetKind: "file", filePath: source, projectPath: parent },
+      { targetKind: "session", sessionId: "Inner-session", sourceHarness: "codex", projectPath: parent },
+    ]) {
+      opened = "";
+      const result = await bridge.runCollaborativeAction(registry, request);
+      assert.equal(result.openedMemory, true);
+      assert.equal(opened, childMemory);
+      assert.match(fs.readFileSync(opened, "utf8"), /Inner-thread/);
+      assert.doesNotMatch(fs.readFileSync(opened, "utf8"), /Outer-thread/);
+    }
+    assert.equal(fs.existsSync(parentMemory), false);
+    assert.deepEqual(warnings, []);
+  });
+
+  await t.test("a missing child never falls back to a parent session", () => {
+    const raw = registry.loadAll();
+    raw.projects = raw.projects.slice(0, 1);
+    const scope = bridge._collectProjectSessions(registry, path.dirname(source), "", raw);
+    assert.equal(scope.canonicalRoot, child);
+    assert.deepEqual(scope.projectSessions, []);
+  });
+
+  await t.test("linked folders resolve to the registered owner and remote or neutral documents never reuse it", async () => {
+    const alias = path.join(home, "alias");
+    fs.symlinkSync(child, alias, "junction");
+    const active = vscode.window.activeTextEditor;
+    active.document = folder(path.join(alias, "src", "main.js"));
+    const fromFolder = await bridge.runCollaborativeAction(registry, { targetKind: "project", projectPath: alias });
+    assert.equal(fromFolder.openedMemory, true);
+    assert.equal(opened, childMemory);
+    opened = "";
+    await bridge.openProjectSharedMemory(registry);
+    assert.equal(opened, childMemory);
+    const neutral = path.join(folders[0].uri.fsPath, "scratch.md");
+    fs.mkdirSync(path.dirname(neutral), { recursive: true });
+    fs.writeFileSync(neutral, "scratch");
+    opened = "";
+    for (const doc of [folder(source, "vscode-remote"), folder(neutral)]) {
+      active.document = doc;
+      assert.equal(resolveActiveProjectWorkspaceFolder(vscode), "");
+      assert.equal((await bridge.openProjectSharedMemory(registry)).ok, false);
+    }
+    assert.equal(opened, "");
+    assert.equal(fs.existsSync(parentMemory), false);
+    active.document = folder(source);
+    warnings.length = 0;
+  });
+
+  await t.test("same-folder projects use IDs and stale or ambiguous clicks leave memory untouched", async () => {
+    const other = project("Other", child);
+    projects.push(other);
+    const selection = { projectPath: child, projectName: other.name };
+    assert.equal(bridge._collectProjectSessions(registry, child, other.name).projectId, other.id);
+    other.name = "Inner";
+    await bridge.openProjectSharedMemory(registry, { ...selection, projectId: other.id });
+    const current = fs.readFileSync(childMemory, "utf8");
+    assert.match(current, /Other-thread/);
+    assert.doesNotMatch(current, /Inner-thread|Outer-thread/);
+    opened = "";
+    assert.equal((await bridge.openProjectSharedMemory(registry)).ok, false);
+    assert.equal((await bridge.openProjectSharedMemory(registry, { ...selection, projectId: "gone" })).ok, false);
+    assert.equal((await bridge.runCollaborativeAction(registry, { targetKind: "file", filePath: source })).ok, false);
+    assert.equal((await bridge.runCollaborativeAction(registry, {
+      targetKind: "session", sessionId: "Inner-session", sourceHarness: "codex", projectId: "Outer",
+    })).ok, false);
+    assert.equal(opened, "");
+    assert.equal(fs.readFileSync(childMemory, "utf8"), current);
+    assert.equal(warnings.length, 4);
+  });
+});

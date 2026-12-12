@@ -146,6 +146,12 @@ test("Nexus keeps folderless memory, artifacts and task edits separate from the 
   await nexus._handleMessage({ type: "focusDashboardProject", projectId: shared.id, projectPath: root });
   assert.equal(board.focusedProject.id, shared.id);
   assert.equal(selection.projectId, shared.id);
+  opened = "";
+  await nexus._handleMessage({ type: "openProjectMemory", projectId: "a", ...a });
+  assert.equal(opened, "");
+  assert.match(warnings.at(-1), /changed/);
+  await nexus._handleMessage({ type: "openProjectMemory", projectId: shared.id, projectPath: root, projectName: shared.name });
+  assert.match(fs.readFileSync(opened, "utf8"), /Shared Memory · Other/);
 });
 
 test("Nexus follows a selected conversation between same-named parent and child without a new log entry", t => {

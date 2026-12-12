@@ -300,7 +300,7 @@ class NexusDashboardController {
       this._lastNexusJson = dedup;
       this._panel.webview.postMessage({ type: "nexusState", board });
       this._taskScope = {
-        projectPath: effectiveProj, projectName: projName,
+        projectId: id, projectPath: effectiveProj, projectName: projName,
         selection: { ...selection }, workspacePath,
       };
     } catch {}
@@ -316,7 +316,7 @@ class NexusDashboardController {
       const scope = this._taskScope;
       const selected = vp?.getManualSelection?.() || {};
       // 切换项目的通知可能先于下一次渲染。旧面板的操作必须同时匹配已发送的看板和当前选择。
-      if (!scope || scope.projectPath !== msg.projectPath ||
+      if (!scope || scope.projectPath !== msg.projectPath || (msg.projectId !== undefined && msg.projectId !== scope.projectId) ||
           (!scope.projectPath && scope.projectName !== msg.projectName) ||
           scope.workspacePath !== resolveActiveProjectWorkspaceFolder(vscode) ||
           ["projectId", "projectPath", "sessionKey"].some(key => (scope.selection[key] || "") !== (selected[key] || ""))) {
@@ -364,6 +364,7 @@ class NexusDashboardController {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
           targetKind: msg.targetKind || (msg.sessionId ? "session" : msg.filePath ? "file" : "project"),
+          projectId: msg.projectId || "",
           projectPath: msg.projectPath || "",
           projectName: msg.projectName || "",
           sessionId: msg.sessionId || "",
@@ -381,6 +382,7 @@ class NexusDashboardController {
 
       case "openProjectMemory":
         await this._bridge.openProjectSharedMemory(this._registry, {
+          projectId: this._taskScope.projectId,
           projectPath: this._taskScope.projectPath,
           projectName: this._taskScope.projectName,
         });
@@ -406,7 +408,7 @@ class NexusDashboardController {
       }
 
       case "dispatchDagTask": {
-        const { projectPath: projPath, projectName: projName } = this._taskScope;
+        const { projectId, projectPath: projPath, projectName: projName } = this._taskScope;
         if (!isOpenableFolder(projPath)) {
           vscode.window.showWarningMessage("Select an available project folder before dispatching a task.");
           break;
@@ -437,7 +439,7 @@ class NexusDashboardController {
             projectPath: projPath,
             projectName: projName,
             projectSessions: (snap.sessions || []).filter(
-              (s) => s.belongsToRealProject !== false && s.projectPath === projPath
+              s => s.belongsToRealProject !== false && (projectId ? s.projectId === projectId : s.projectPath === projPath)
             ),
           });
           const prompt = [

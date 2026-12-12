@@ -58,6 +58,31 @@ async function probe() {
     await new Promise(resolve => setTimeout(resolve, 500));
     assert.equal(vscode.workspace.getConfiguration("window").get("autoDetectColorScheme"), false,
       "a fresh install must respect an explicit appearance setting before Liquid Glass is enabled");
+    // 宿主自动登记当前根。有归属的文件命令只定位，孤立文件预览不得留下项目。
+    const roots = vscode.workspace.workspaceFolders.map(f => f.uri.fsPath);
+    const folder = roots.at(-1);
+    const topology = path.join(dir, "home", ".multi-harness-hub", "project-topology.json");
+    const before = fs.readFileSync(topology, "utf8");
+    const registered = raw => Object.values(JSON.parse(raw).customProjects).map(p => p.path).sort();
+    assert.deepEqual(registered(before), [...roots].sort());
+    const file = path.join(folder, "file in project.md");
+    const loose = path.join(dir, "loose.md");
+    fs.writeFileSync(file, "project");
+    fs.writeFileSync(loose, "standalone");
+    await vscode.window.showTextDocument(vscode.Uri.file(loose), { preview: true });
+    const selected = await vscode.commands.executeCommand("harnessHub.useAsProject", vscode.Uri.file(file));
+    assert.ok(selected.ok);
+    assert.equal(selected.projectPath, folder);
+    assert.equal(fs.readFileSync(topology, "utf8"), before, "file actions changed the workspace hierarchy");
+    if (vscode.workspace.workspaceFile) {
+      const extra = path.join(dir, "extra root");
+      fs.mkdirSync(extra);
+      assert.ok(vscode.workspace.updateWorkspaceFolders(roots.length, 0, { uri: vscode.Uri.file(extra) }));
+      for (let i = 0; i < 50 && !registered(fs.readFileSync(topology, "utf8")).includes(extra); i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      assert.deepEqual(registered(fs.readFileSync(topology, "utf8")), [...roots, extra].sort());
+    }
   }
   fs.writeFileSync(path.join(dir, "verified"), version);
 }
@@ -73,6 +98,7 @@ async function run() {
   const profile = path.join(dir, "profile");
   const runner = path.join(dir, "probe");
   const workspace = path.join(dir, "新项目 with spaces");
+  const workspaceFile = path.join(dir, "multi-root.code-workspace");
   const verified = path.join(dir, "verified");
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -80,6 +106,11 @@ async function run() {
     "--use-inmemory-secretstorage", ...(process.platform === "darwin" ? ["--use-mock-keychain"] : ["--no-sandbox"])];
   try {
     for (const p of [home, runner, workspace, path.join(profile, "User")]) fs.mkdirSync(p, {recursive:true});
+    const nested = path.join(workspace, "inner");
+    fs.mkdirSync(nested);
+    fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [
+      { path: workspace, name: "Outer label" }, { path: nested, name: "Inner label" },
+    ] }));
     fs.writeFileSync(path.join(runner, "package.json"), JSON.stringify({
       publisher:"fixture", name:"hub-install-probe", version:"1.0.0", engines:{ vscode:"^1.96.0" },
     }));
@@ -104,7 +135,7 @@ async function run() {
         HUB_TEST_CURRENT:index === packages.length - 1 ? "yes" : "no", HUB_TEST_UPGRADE:index ? "yes" : "no" };
       await execute(binary, [...args, "--disable-gpu", "--disable-workspace-trust", "--skip-welcome",
         "--extensionEnvironment=" + JSON.stringify(isolated), "--extensionDevelopmentPath=" + runner,
-        "--extensionTestsPath=" + script, workspace], {
+        "--extensionTestsPath=" + script, packages.length === 1 ? workspaceFile : workspace], {
         timeout:60000, maxBuffer:2*1024*1024, env:process.platform === "darwin" ? env : {...env,...isolated},
       });
       assert.equal(fs.readFileSync(verified, "utf8"), version);

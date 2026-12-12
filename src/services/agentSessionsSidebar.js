@@ -6,6 +6,7 @@
 
 const vscode = require("vscode");
 const { captureAttachmentTarget, deliverSideChatDrop } = require("./sideChatAttachments");
+const { useResourceProject } = require("./workspaceProjects");
 const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -355,6 +356,13 @@ class AgentSessionsSidebarProvider {
 
   getManualSelection() {
     return this._manualSelection;
+  }
+
+  // 外部命令可能先于 Webview 初始化完成。等前端已接收最新项目列表后再定位。
+  revealProject(projectId, projectPath) {
+    this.selectHubRow("", projectId, projectPath);
+    this._pendingProjectReveal = projectId;
+    if (this._viewReady) this.pushState(false, true);
   }
 
   selectHubRow(sessionKey = "", projectId = "", projectPath = "") {
@@ -708,6 +716,7 @@ class AgentSessionsSidebarProvider {
 
   // 先解除当前视图的归属，再释放监听。排队中的旧回调不能操作下一次挂载。
   _detachView() {
+    this._viewReady = false;
     this._pendingAttachmentDrops.clear();
     const listeners = this._viewDisposables;
     this._viewDisposables = [];
@@ -800,6 +809,7 @@ class AgentSessionsSidebarProvider {
 
     switch (msg.type) {
       case "ready":
+        this._viewReady = true;
         this.pushState(true, true);
         this._startVisibilityPolling();
         break;
@@ -832,6 +842,7 @@ class AgentSessionsSidebarProvider {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
           targetKind: msg.targetKind || "",
+          projectId: msg.projectId || "",
           projectPath: msg.projectPath || "",
           projectName: msg.projectName || "",
           sessionId: msg.sessionId || "",
@@ -849,6 +860,7 @@ class AgentSessionsSidebarProvider {
 
       case "openProjectMemory":
         await this._bridge.openProjectSharedMemory(this._registry, {
+          projectId: msg.projectId || "",
           projectPath: msg.projectPath || "",
           projectName: msg.projectName || "",
         });
@@ -1281,10 +1293,7 @@ class AgentSessionsSidebarProvider {
           if (msg.missingPaths) {
             vscode.window.showWarningMessage("Some items have no local path. Use the Projects + button to select their folders.");
           }
-          folders = (Array.isArray(msg.sourcePaths) ? msg.sourcePaths : []).filter(Boolean).map((p) => {
-            const entry = fs.statSync(p, { throwIfNoEntry: false });
-            return entry?.isFile() ? path.dirname(p) : p;
-          });
+          folders = (Array.isArray(msg.sourcePaths) ? msg.sourcePaths : []).filter(Boolean);
         } else {
           const uris = await vscode.window.showOpenDialog({
             title: "Add a Global Project Folder",
@@ -1300,9 +1309,10 @@ class AgentSessionsSidebarProvider {
         const failures = [];
         for (const folder of new Set(folders)) {
           try {
-            const result = await this._registry.promoteIndependentProject(vscode, { projectPath: folder });
-            if (result.ok) added.push(result);
-            else failures.push(result.error);
+            const result = await useResourceProject(vscode, { scheme: "file", fsPath: folder }, this._registry._baseHome);
+            if (result.ok) {
+              if (!added.some(p => p.projectId === result.projectId)) added.push(result);
+            } else if (!result.cancelled) failures.push(result.error);
           } catch (error) {
             failures.push(`${folder}: ${error.message}`);
           }
@@ -1311,7 +1321,7 @@ class AgentSessionsSidebarProvider {
           this.onExternalFsMutated();
           if (this._onDataMutated) this._onDataMutated();
           this._view?.webview.postMessage({ type: "projectAdded", projectId: added[0].projectId });
-          vscode.window.setStatusBarMessage(`Added ${added.length} global project(s)`, 3200);
+          vscode.window.setStatusBarMessage(`${added.length} project(s) available in Projects`, 3200);
         }
         if (failures.length) vscode.window.showErrorMessage(failures.join("\n"));
         break;
@@ -2219,6 +2229,11 @@ class AgentSessionsSidebarProvider {
       enabledHarnesses: cfg.enabledHarnesses,
       initialLoad,
     });
+    if (this._viewReady && this._pendingProjectReveal) {
+      const projectId = this._pendingProjectReveal;
+      this._pendingProjectReveal = "";
+      this._view.webview.postMessage({ type: "projectAdded", projectId });
+    }
   }
 
   // 销毁侧边栏控制器，清理全部定时器、事件订阅与本地目录监听器

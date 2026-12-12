@@ -121,6 +121,137 @@ test("project projection links each remote target once without transferring file
   assert.equal(standalone.data.standaloneSessions[0].id, "outside");
 });
 
+// 文件只在筛选视图汇总，不能改变原生归属、Git 计数或磁盘内容。
+test("merged file filters follow both projects, deduplicate real files and undo without transferring anything", t => {
+  const { projectSessionGroups } = require("../../src/core/sessionGroupProjection");
+  const { enrichHubDataWithGit } = require("../../src/core/gitWorkspace");
+  const home = temporaryHome(t);
+  const root = path.join(home, "Main");
+  const other = path.join(root, "Nested");
+  const create = (dir, name) => {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, name);
+    return { path: file, kind: "edited" };
+  };
+  const shared = create(root, "src/index.js");
+  const local = create(root, "src/new.js");
+  const incoming = create(other, "docs/index.js");
+  const alias = path.join(other, "docs/alias.js");
+  fs.linkSync(shared.path, alias);
+  const target = { harness: "codex", id: "target", files: [], filesRootPath: root };
+  const source = { harness: "claude", id: "a", title: "Earlier", files: [shared, local], filesRootPath: root };
+  const remote = { harness: "antigravity", id: "b", title: "Other", filesRootPath: other,
+    files: [{ path: path.dirname(incoming.path), isDir: true, linked: true }] };
+  const data = {
+    sessions: [target, source, remote],
+    projects: [
+      { id: "p", name: "Project", sessions: [target, source], canOpenFolder: true, path: root },
+      { id: "q", name: "Other project", sessions: [remote], canOpenFolder: true, path: other },
+    ],
+  };
+  const snapshot = () => {
+    const native = enrichHubDataWithGit(data);
+    const original = JSON.stringify(native);
+    const projected = projectSessionGroups(native, readSessionGroups(home)).data;
+    assert.equal(JSON.stringify(native), original);
+    return projected;
+  };
+  const flatten = node => node.files.concat(node.dirs.flatMap(flatten));
+  mergeSessionGroups("codex:target", ["claude:a", "antigravity:b"], home);
+  const first = snapshot().sessions[0];
+  assert.equal(first.fileTree?.isProjectRoot, true);
+  assert.equal(first.fileTree.fileCount, 3);
+  assert.equal(first.fileTree.inheritedCount, 3);
+  assert.deepEqual(first.files, []);
+  assert.ok(flatten(first.fileTree).every(file => file.inherited));
+  assert.equal(first.fileTree.dirs.find(node => node.path === path.dirname(local.path)).inherited, true);
+  const linked = first.fileTree.dirs.find(node => node.isExternalGroup);
+  assert.equal(linked.path, "");
+  assert.equal(linked.inherited, true);
+  assert.equal(linked.dirs[0].path, path.dirname(incoming.path));
+  assert.equal(linked.dirs[0].files[0].inheritedFrom[0].projectPath, other);
+  assert.equal(linked.dirs[0].files[0].inheritedFrom[0].title, remote.title);
+
+  const later = create(other, "docs/nested/index.js");
+  target.files.push(shared, create(root, "src/later.js"));
+  const refreshed = snapshot();
+  const tree = refreshed.projects[0].sessions[0].fileTree;
+  assert.equal(tree.fileCount, 5);
+  assert.equal(tree.inheritedCount, 3);
+  assert.equal(tree.dirs.find(node => node.path === path.dirname(local.path)).containsInherited, true);
+  const files = flatten(tree);
+  assert.equal(files.filter(file => file.name === "index.js").length, 3);
+  assert.ok(files.some(file => file.path === later.path && file.inherited));
+  assert.ok(!files.some(file => file.path === alias));
+  const both = files.find(file => file.path === shared.path);
+  assert.ok(!both.inherited);
+  assert.deepEqual(both.inheritedFrom.map(info => info.sessionKey), ["claude:a", "antigravity:b"]);
+  assert.equal(refreshed.sessions[0].files.length, 2);
+  assert.equal(refreshed.sessions[0].gitDirtyCount, 0);
+  assert.equal(refreshed.projects[1].mergedLinks.length, 1);
+
+  fs.unlinkSync(local.path);
+  assert.equal(snapshot().sessions[0].fileTree.fileCount, 4);
+  ungroupSession("antigravity:b", home);
+  assert.equal(snapshot().sessions[0].fileTree.fileCount, 2);
+  ungroupSession("codex:target", home);
+  const restored = snapshot();
+  assert.equal(restored.sessions.length, 3);
+  assert.equal(restored.projects[1].sessions[0].id, "b");
+  assert.ok(flatten(restored.sessions[0].fileTree).every(file => !file.inheritedFrom));
+  assert.equal(fs.readFileSync(later.path, "utf8"), "docs/nested/index.js");
+  assert.equal(fs.readFileSync(alias, "utf8"), "src/index.js");
+});
+
+// 独立会话可以浏览工作目录。合并只能继承明确使用、关联或由关联目录展开的资料。
+test("standalone groups exclude mirror neighbours and retain linked directory structure and native Git state", t => {
+  const { projectSessionGroups } = require("../../src/core/sessionGroupProjection");
+  const { enrichHubDataWithGit } = require("../../src/core/gitWorkspace");
+  const home = temporaryHome(t);
+  const folder = path.join(home, "Docs");
+  const nested = path.join(folder, "nested");
+  fs.mkdirSync(nested, { recursive: true });
+  const own = path.join(home, "mine.md");
+  const second = path.join(home, "second.md");
+  const later = path.join(nested, "other.md");
+  const sibling = path.join(home, "private.md");
+  const first = path.join(folder, "first.md");
+  for (const file of [own, second, sibling, first, later]) fs.writeFileSync(file, "data");
+  const target = { harness: "codex", id: "target", filesRootPath: home, files: [{ path: own }] };
+  const source = { harness: "claude", id: "source", filesRootPath: home, files: [{ path: first }, { path: later }] };
+  const group = [{ targetKey: "codex:target", sourceKeys: ["claude:source"] }];
+  const sessions = [target, source];
+  const project = () => {
+    const data = enrichHubDataWithGit({ projects: [], sessions, standaloneSessions: sessions });
+    const child = data.sessions[1].files.find(f => f.path === later);
+    child.gitStatus = "M";
+    return projectSessionGroups(data, group).data.standaloneSessions[0];
+  };
+  const merged = project();
+  assert.equal(merged.fileTree.fileCount, 3);
+  assert.equal(merged.fileTree.dirtyCount, 0);
+  assert.ok(!JSON.stringify(merged).includes(sibling));
+  assert.equal(merged.files.length, 1);
+  assert.equal(merged.files[0].path, own);
+  assert.equal(merged.fileTree.dirs[0].dirs[0].dirs[0].files[0].path, later);
+  target.files.push({ path: second });
+  source.files = [{ path: folder, linked: true, isDir: true }];
+  const linked = project();
+  assert.equal(linked.fileTree.dirs.length, 1, "target mirror cannot create a second empty source directory");
+  assert.equal(linked.fileTree.fileCount, 4);
+  assert.equal(linked.fileTree.inheritedCount, 2);
+  assert.equal(linked.fileTree.dirs[0].dirs[0].dirs[0].files[0].path, later);
+  assert.equal(linked.fileTree.dirs[0].dirs[0].dirs[0].files[0].inheritedFrom[0].kind, "disk");
+  target.files = [];
+  target.filesRootPath = "";
+  const empty = project();
+  assert.equal(empty.fileTree.isProjectRoot, false);
+  assert.equal(empty.fileTree.path, "");
+  assert.equal(empty.fileTree.fileCount, 2);
+  assert.equal(empty.filesRootPath, "");
+});
+
 test("native file lock retries Windows sharing errors and keeps permanent error details", t => {
   const home = temporaryHome(t);
   const { withFileLockSync } = require("../../src/core/fileStore");
