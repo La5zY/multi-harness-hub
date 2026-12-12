@@ -28,7 +28,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 屏 | `node test/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/workbenchAppearance.ui.test.js --capture-explorer`、`test/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
 | 物 | `test/studioOwnership.test.js` 与契。检查同一制品并发编辑、按项目写入、文档/幻灯片/画布读回、HTML/Markdown 文件。 |
 
-当前仓库在面向 `main` 的 PR 上运行 CodeQL。Astra 6.2 可以在同一 PR 发布审查意见。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
+当前仓库在面向 `main` 的 PR 上运行 CodeQL。本分支将托管审查更新到 Astra 6.3，合入默认分支后对后续 PR 生效。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
 
 ## 命令面板的 24 项公开操作
 
