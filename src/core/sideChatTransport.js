@@ -1,3 +1,4 @@
+// 在本机编辑器窗口间转发侧聊请求和回执
 "use strict";
 
 const crypto = require("node:crypto");

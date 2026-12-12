@@ -1,3 +1,4 @@
+// 区分用户点选、原生会话焦点和后台活动
 "use strict";
 
 // Only an explicit native session or Home observation can supersede a local selection.

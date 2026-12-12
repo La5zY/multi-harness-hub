@@ -479,6 +479,15 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     return snapByRoot.get(root);
   };
 
+  // 以侧栏实际归属为准。独立会话、离线项目和不同工作树仍保留自己的目录入口。
+  const projectRoots = new Map();
+  for (const project of data.projects || []) {
+    if (project.isVirtual || !project.canOpenFolder || !project.path) continue;
+    for (const session of project.sessions || []) {
+      projectRoots.set(session.harness + ":" + session.id, project.path);
+    }
+  }
+
   // 为单条对话挂载其关联文件的实时 Git 增删改状态微标与分支 Worktree 信息
   const enrichSession = (s) => {
     let primarySnap =
@@ -486,25 +495,34 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
       (s.projectPath ? resolveSnapForPath(s.projectPath) : null);
     let dirtyCount = 0;
 
-    const nextFiles = (Array.isArray(s.files) ? s.files : []).map((f) => {
+    // 显式文件与用户挂载的目录子项共享同一份仓库快照和计数。
+    const enrichFile = f => {
       const snap = resolveSnapForPath(f.path);
       if (!primarySnap && snap) primarySnap = snap;
       const st = snap?.files?.get(normalizePath(f.path));
       if (st) dirtyCount++;
       return {
         ...f,
-        summary: f.summary !== undefined ? f.summary : extractEntrySummary(f.path, false),
+        summary: f.summary !== undefined ? f.summary : extractEntrySummary(f.path, Boolean(f.isDir)),
         gitStatus: st ? st.code : "",
         gitRepoRoot: snap ? snap.repoRoot : "",
       };
-    });
+    };
+    const nextFiles = (Array.isArray(s.files) ? s.files : []).map(enrichFile);
 
-    const fileTree =
-      nextFiles.length > 0 ? buildSessionFileHierarchy(nextFiles, s.filesRootPath) : null;
+    // 侧栏直接展示单个文件，无需扫描它的同级目录。单个文件夹仍要展开子项。
+    const linkedFiles = [];
+    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir
+      ? buildSessionFileHierarchy(nextFiles, s.filesRootPath, projectRoots.get(s.harness + ":" + s.id), file => {
+          const child = enrichFile(file);
+          linkedFiles.push(child);
+          return child;
+        })
+      : null;
 
     return {
       ...s,
-      files: nextFiles,
+      files: nextFiles.concat(linkedFiles),
       fileTree,
       filesRootSummary: fileTree?.summary || "",
       gitRepoRoot: primarySnap ? primarySnap.repoRoot : "",
@@ -938,40 +956,27 @@ function createIsolatedWorktree({
   };
 }
 
-// 计算指定项目目录的实时 Git 变更雷达（严格限定在该项目目录边界内，杜绝父级仓库跨子项目串台，附带每文件 `+added / -deleted` 行数统计与语义摘要）
-// Build strictly project-scoped Git Change Radar with per-file `+added / -deleted` line deltas and 1-line semantic summaries
+// 每次单独分配空列表。仓库已找到但状态暂不可读时，保留仓库路径。
+function emptyProjectGitRadar(repoRoot = "") {
+  return {
+    hasGit: false,
+    repoRoot,
+    branch: "",
+    ahead: 0,
+    behind: 0,
+    dirtyCount: 0,
+    totalAdded: 0,
+    totalDeleted: 0,
+    worktrees: [],
+    files: [],
+  };
+}
+
+// 只统计当前项目的 Git 改动，独立子项目单独计算。
 function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [] } = {}) {
   const normProj = normalizePath(projectPath);
-  if (!normProj || !fs.existsSync(normProj)) {
-    return {
-      hasGit: false,
-      repoRoot: "",
-      branch: "",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      totalAdded: 0,
-      totalDeleted: 0,
-      worktrees: [],
-      files: [],
-    };
-  }
-
-  const repoRoot = findGitRoot(normProj);
-  if (!repoRoot) {
-    return {
-      hasGit: false,
-      repoRoot: "",
-      branch: "",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      totalAdded: 0,
-      totalDeleted: 0,
-      worktrees: [],
-      files: [],
-    };
-  }
+  const repoRoot = normProj && fs.existsSync(normProj) ? findGitRoot(normProj) : "";
+  if (!repoRoot) return emptyProjectGitRadar();
 
   const isCI = process.platform === "darwin" || process.platform === "win32";
   // 按当前操作系统大小写规则生成用于前缀比对的规范化路径字符串
@@ -997,20 +1002,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
   }
 
   const snap = getRepoGitSnapshot(repoRoot, { force });
-  if (!snap) {
-    return {
-      hasGit: false,
-      repoRoot,
-      branch: "",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      totalAdded: 0,
-      totalDeleted: 0,
-      worktrees: [],
-      files: [],
-    };
-  }
+  if (!snap) return emptyProjectGitRadar(repoRoot);
 
   // 判断某文件是否严格位于当前聚焦项目目录下且不属于被排除的独立子项目
   const isStrictChildOfProject = (absPath) => {
@@ -1306,7 +1298,6 @@ module.exports = {
   resolveMainGitRepoRoot,
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
-  projectBucketForRoot,
   resolveWorktreePlacementsPath,
   parsePorcelainStatusZ,
   parseWorktreeListPorcelain,

@@ -1,7 +1,25 @@
+// 验证侧聊拖放目标并汇报每批附件的投递结果
 "use strict";
 
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
+
+// 在松手、打开选择器或等待重试确认之前固定原生目标。未知焦点不能借用旧高亮或冒充新对话。
+function captureAttachmentTarget(readFocus) {
+  const readKey = () => {
+    try {
+      const focus = readFocus();
+      if (!focus || focus.navigationContextChanged) return null;
+      if (focus.isHomeScreen) return "home:" + (focus.focusedAt || 0);
+      return focus.sessionId ? "session:" + focus.sessionId : null;
+    } catch {
+      return null;
+    }
+  };
+  const target = readKey();
+  let valid = target !== null;
+  return () => (valid &&= readKey() === target);
+}
 
 // 两个 Webview 的 drop 和 dragend 顺序不固定。记录最近收到的拖拽编号，不保存文件内容或路径。
 const receivedDrags = new Set();
@@ -65,7 +83,7 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
   }
   let result;
   try {
-    if (isCurrentTarget && !isCurrentTarget()) throw new Error("The chat changed while reading files. Drop them again in the intended chat.");
+    if (isCurrentTarget && !isCurrentTarget()) throw new Error("The chat changed or could not be identified. Open the intended chat and retry.");
     result = await bridge.attachFilesToSideChat({
       isCurrentTarget,
       filePaths,
@@ -93,6 +111,7 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
     };
   }
   showAttachmentResult(vscode.window, harness, result);
+  return result;
 }
 
 function showAttachmentResult(window, harness, result) {
@@ -115,4 +134,4 @@ function showAttachmentResult(window, harness, result) {
   }
 }
 
-module.exports = { deliverSideChatDrop };
+module.exports = { captureAttachmentTarget, deliverSideChatDrop };

@@ -1,3 +1,4 @@
+// 按窗口保存已读状态和精读、审查会话标识
 "use strict";
 
 const fs = require("node:fs");

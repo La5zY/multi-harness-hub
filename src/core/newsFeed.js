@@ -560,25 +560,25 @@ function rankAndCurateItems(rawItems, nowMs = Date.now()) {
     // ~6-day freshness half-life keeps breaking releases on top while preserving flagship deep dives
     const freshness = 1 / (1 + ageHours / 144);
     const score = freshness * (item.weight || 1);
-    deduped.push({ ...item, _score: score });
+    deduped.push({ item, score });
   }
 
-  deduped.sort((a, b) => b._score - a._score || b.publishedAt - a.publishedAt);
+  deduped.sort((a, b) => b.score - a.score || b.item.publishedAt - a.item.publishedAt);
 
   // 单源限额：确保各大前沿实验室、学术论文与独立作者均衡呈现，避免单源霸屏
   // Per-source diversity cap for a balanced global panoramic briefing
   const perSource = new Map();
   const curated = [];
-  for (const item of deduped) {
+  for (const { item } of deduped) {
     const cap = item.sourceId === "hf-papers" ? 6 : 2;
     const cur = perSource.get(item.sourceId) || 0;
     if (cur >= cap) continue;
     perSource.set(item.sourceId, cur + 1);
-    const { _score, ...clean } = item;
-    curated.push(clean);
+    curated.push({ ...item });
+    if (curated.length === 28) break;
   }
 
-  return curated.slice(0, 28);
+  return curated;
 }
 
 /* ---- 网络抓取与 og:image 轻量补全 / Network fetcher & og:image enrichment ---- */

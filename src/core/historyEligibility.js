@@ -1,3 +1,4 @@
+// 判断原生对话能否加入合并历史
 "use strict";
 
 const path = require("node:path");

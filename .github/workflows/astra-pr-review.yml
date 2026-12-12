@@ -144,5 +144,5 @@ jobs:
           gh api "$endpoint" | jq -e --arg head "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" \
             '.state == "open" and .head.sha == $head and .base.ref == "main" and .base.repo.full_name == $repo' >/dev/null
           jq -en --argjson text "$BODY_JSON" --arg sha "$HEAD_SHA" \
-            'select(($text|type) == "string" and ($text|length) > 0) | {event:"COMMENT",commit_id:$sha,body:("### Astra 6.2 PR review\n\n" + $text)}' \
+            'select(($text|type) == "string" and ($text|length) > 0) | {event:"COMMENT",commit_id:$sha,body:("### Astra PR review\n\n" + $text)}' \
             | gh api --method POST "$endpoint/reviews" --input - --silent

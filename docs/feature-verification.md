@@ -1,14 +1,14 @@
 # Multi-Harness Hub 功能与交叉验证
 
-2.1.1 的新增复现、修复、跨平台检查和已知限制见[本轮复核记录](review-2.1.1.md)。
+[2.2.0 会话拖拽与合并记忆复核](review-2.2.0.md)收录了操作示例、界面截图、复现问题和本机验证边界。此前的跨平台复核见 [2.1.1 记录](review-2.1.1.md)。
 
-本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。验收日期为 2026-12-10 至 2026-12-12（上海）。
+本清单按用户操作记录验收结果。同一条会话可以在另一个项目里运行，同时保持未读，用户则选中了别的行。验收时分别检查每种状态的最终值。测试使用临时项目、合成会话、回环服务和隔离浏览器。验收日期为 2026-12-10 至 2026-12-13（上海）。
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
 
 ## 侧聊历史、焦点与输入
 
-Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留新建和关闭历史，后台任务完成后不切换侧聊。Codex 和 Antigravity 内嵌历史菜单仍由各自插件管理。原生菜单、拖放接收和跳转耗时的具体测试边界见[本轮复核](review-2.1.1.md#右侧工具栏拖放与轮次跳转)。
+Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留新建和关闭历史，后台任务完成后不切换侧聊。Codex 和 Antigravity 内嵌历史菜单仍由各自插件管理。原生菜单、拖放接收和跳转耗时的具体测试边界见[2.1.1 复核](review-2.1.1.md#右侧工具栏拖放与轮次跳转)。
 
 ## Codex 真实会话与长历史验收
 
@@ -25,18 +25,18 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 代号 | 可执行用例与证据 |
 | --- | --- |
 | 总 | `node test/hub.test.js`。主用例区分纯断言、文件/SQLite/Git 集成、真实 stdio、HTTP/SSE，以及源码字符串契约；不要把总用例数视为端到端场景数。 |
-| 契 | `node --test test/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
-| 导 | `test/sessionFocus.test.js`、`test/codexActivity.test.js`、`test/windowSessionStores.test.js`。检查点击、并发活动、项目与原生焦点、重载、读标记。 |
-| 项 | `test/globalProjects.test.js`、`test/projectNesting.test.js`、`test/projectFolderSync.test.js`、`test/auditData.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
-| 并 | `test/sessionGroups.test.js`、`test/sessionGroupController.test.js`、`test/mergedSessionHistory.test.js`、`test/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
-| 轮 | `test/turnRailHost.test.js`、`test/codexRailJump.test.js`、`test/codexAccessibilityNavigation.test.js`、`node test/turnRailInteraction.ui.test.js`。覆盖路由、原生接口适配、真实浏览器点击与拖动。 |
-| 接 | `test/handoffRouting.test.js`、`test/handoffFlow.test.js`、`test/codexHandoff.test.js`、`test/sideChatTransport.test.js`。包含真实窗口间本地传输及模拟原生提交。 |
-| 屏 | `node test/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/workbenchAppearance.ui.test.js --capture-explorer`、`test/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
-| 物 | `test/studioOwnership.test.js` 与契。检查同一制品并发编辑、按项目写入、文档/幻灯片/画布读回、HTML/Markdown 文件。 |
+| 契 | `node --test test/platform/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
+| 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js`。检查点击、并发活动、项目与原生焦点、重载、读标记。 |
+| 项 | `test/projects/globalProjects.test.js`、`test/projects/projectNesting.test.js`、`test/projects/projectFolderSync.test.js`、`test/projects/projectDeletionAndRecovery.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
+| 并 | `test/history/sessionGroups.test.js`、`test/history/sessionGroupController.test.js`、`test/history/mergedSessionHistory.test.js`、`test/history/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
+| 轮 | `test/navigation/turnRailHost.test.js`、`test/navigation/codexRailJump.test.js`、`test/navigation/codexAccessibilityNavigation.test.js`、`node test/ui/turnRailInteraction.ui.test.js`。覆盖路由、原生接口适配、真实浏览器点击与拖动。 |
+| 接 | `test/handoff/handoffRouting.test.js`、`test/handoff/handoffFlow.test.js`、`test/handoff/codexHandoff.test.js`、`test/handoff/sideChatTransport.test.js`。包含真实窗口间本地传输及模拟原生提交。 |
+| 屏 | `node test/ui/projectSidebar.ui.test.js` 用 Chromium 检查项目树；发布工作流另以隔离 VS Code 运行 `test/ui/workbenchAppearance.ui.test.js --capture-explorer`、`test/ui/mergedHistoryEditor.ui.test.js`，覆盖真实 Explorer 布局和显式打开历史。 |
+| 物 | `test/projects/studioOwnership.test.js` 与契。检查同一制品并发编辑、按项目写入、文档/幻灯片/画布读回、HTML/Markdown 文件。 |
 
 当前仓库在面向 `main` 的 PR 上运行 CodeQL。本分支将托管审查更新到 Astra 6.3，合入默认分支后对后续 PR 生效。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
 
-## 命令面板的 24 项公开操作
+## 命令面板的 25 项公开操作
 
 以下 ID 前缀均为 `harnessHub.`。契逐项验证每个 ID 都有注册；表中另列操作本身的测试层级。
 
@@ -52,6 +52,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `switchCodex` | 直接切到 Codex | 导，当前窗口 URI 路由与拒绝回执通过 |
 | `switchClaude` | 直接切到 Claude Code | 总，模拟提供方路由通过 |
 | `mergeSessionHistories` | 指定保留入口和原生来源，合并 Hub 视图 | 并，分组持久化实测，选择器模拟通过 |
+| `viewMergedMemory` | 查看合并记忆，按项目、会话、分类和关键词筛选，追溯引用、处理冲突、编辑和复制 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js` 覆盖三端公开记录、分组修改与 Chromium 交互 |
 | `viewMergedHistory` | 显式打开只读历史，支持分页、刷新和嵌入图预览 | 并、屏，分页、图片授权和阅读器路由通过 |
 | `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件 | 并，实测持久化 |
 | `refreshSessions` | 重新采集原生项目与会话；保留手动选择 | 总、导，模拟通过 |
@@ -60,7 +61,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `collaborateOnResource` | 对文件或项目执行协作、继续、交接、分支或分析 | 接、项，交接存储与路由通过；各图形宿主最后一步未逐项实测 |
 | `openProjectMemory` | 汇总项目规则、术语、会话、任务和制品并打开 Markdown | 契、项，真实持久化与读回；默认编辑器打开为入口检查 |
 | `newIsolatedWorktree` | 为宿主任务创建独立分支、工作树和共享依赖链接 | 总，真实临时 Git 仓库通过 |
-| `syncMcpAndRules` | 在三家配置之间合并 MCP/RULES 并注册 Hub | 总，临时 JSON/TOML 与规则文件实测 |
+| `syncMcpAndRules` | 在三家配置之间合并 MCP/RULES 并注册 Hub | 临时 JSON、TOML 与规则文件实测，覆盖无效结构、跨行示例、数组表、重复注册、单个配置拒写和卸载 |
 | `cleanOrphanedRecords` | 预览并复核孤儿项目/会话；保留仍有归属的工作树 | 项，实测文件、删除失败及恢复 |
 | `askSideQuestion` | 临时旁路问答；显式宿主失败不自动切换模型 | 契验证递归拒绝，总验证路由；命令面板入口使用模拟宿主，另以实际 Codex 独立旁路请求确认收到非空答复 |
 | `attachFilesToSideChat` | 导入一个/多个文件或目录并按宿主能力传递 | 总，原生命令、混合附件计数、降级都用模拟宿主验证 |
@@ -71,7 +72,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 
 ## 界面操作：点击之后谁负责
 
-三组入口分别有 48、19、4 类接收消息（同名操作在不同面板各自计数，以契的集合比较为准）。表中分号分隔一组可独立触发的动作，信息展示与宿主写入分别验证。
+三组入口分别有 49、19、4 类接收消息（同名操作在不同面板各自计数，以契的集合比较为准）。表中分号分隔一组可独立触发的动作，信息展示与宿主写入分别验证。
 
 | 界面 | 消息或操作 | 实际检查 |
 | --- | --- | --- |
@@ -80,13 +81,13 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 左树项目导航 | `selectProjectRow`；`openProjectFolder`；`dropOpenProject`；`openTerminalAt` | 项、屏检查全局项目及文件夹；模拟打开窗口与终端 |
 | 目录展开与查找 | `listFiles`；`collapseDir`；`revealInFinder` | 总实测目录排序、Git 状态；契验证 Finder 请求，未逐平台操作文件管理器 |
 | 目录内容修改 | `renameProjectFolder`；`renameFsEntry`；`createFsEntry`；`deleteFsEntry` | 项、总检查真实磁盘和映射，删除失败保持原件 |
-| 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 总、项实测复制/移动、上传与解除关联、文件冲突 |
+| 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 选择文件或拖到会话行仅建立关联。明确拖到目录才执行移动或复制。验证目录新增、上传与解除关联、文件冲突 |
 | 项目归属 | `addLocalFolderProject`；`promoteToProject`；`moveProjectIntoFolder`；`moveSessionToProject` | 项、屏，实测嵌套、移动后重开、重建登记、独立会话和原生归属 |
 | 会话管理 | `renameSession`；`togglePinSession`；`archiveSession`；`deleteSession`；`markAllRead` | 导、项、总，临时原生记录/已读状态。失败后重试不移除恢复中的写入 |
 | 项目管理 | `renameProject`；`deleteProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
-| 原生/分组 | `mergeSessionHistories`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
+| 原生/分组 | `mergeSessionHistories`；`viewMergedMemory`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
 | 资源 | `openFile`；`openInExternalBrowser`；`openFileDiff`；`openFileHistory`；`openWorktree`；`reviewGitDiff` | 总验证文件类型、临时 Git 差异与工作树；默认浏览器/外部编辑器启动为入口检查 |
-| 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
+| 协作 | `collaborate`；`openProjectMemory`、`beginSideChatDrop`、`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、松手时记录目标，投递前逐件复核会话及回执 |
 | Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
 | Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
 | Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
@@ -160,7 +161,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `hub_room_status` | 实测真实回环 daemon、当前项目房间与状态；总另验状态回复隐藏房间凭据 |
 | `hub_room_create_or_join` | 实测回环服务器创建及绑定；总另验第二个本机客户端加入/SSE，不代表双物理设备联网 |
 | `hub_room_list_peers` | 实测经所绑定项目的房间 API 返回伙伴列表 |
-| `hub_room_share_artifact` | 实测将当前项目文档发布到隔离房间；物另验跨项目制品拒绝 |
+| `hub_room_share_artifact` | 默认只分享制品。更改已分享的制品须带版本。同步任务与记忆需显式传入 `syncProjectState` 和 `hub_room_status` 返回的 `roomState.room.stateRevision` 作为 `expectedRevision`。验证派单后旧版本被拒、缺失本地文件时保留原值、跨项目制品被拒 |
 | `hub_room_post_event` | 实测向隔离房间写事件，成功响应 |
 | `hub_room_assign_task` | 实测在房间中分配任务；本机 DAG 派发是单独入口 |
 | `hub_room_expose_port` | 实测创建回环端口预览地址；总另验 GET、静态资源、只读限制 |

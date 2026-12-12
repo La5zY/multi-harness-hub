@@ -1,3 +1,4 @@
+// 检查侧聊环境并引导配置 Claude 工具栏
 "use strict";
 
 const { sqliteSupport } = require("../core/sqlite");

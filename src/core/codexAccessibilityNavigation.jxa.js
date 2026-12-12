@@ -219,7 +219,7 @@ function macAccessibility() {
       const vendorResource = /^https:\/\/[^/]*\.vscode-cdn\.net\//i.test(address) &&
         /\/openai\.chatgpt-[^/]+\/webview(?:\/|$)/i.test(decoded);
       const vendorFrame = /^vscode-webview:\/\//i.test(address) &&
-        /(?:[?&=\/])openai\.chatgpt(?:[-/.?&#]|$)/i.test(decoded);
+        /[?&=/]openai\.chatgpt(?:[-/.?&#]|$)/i.test(decoded);
       if (!vendorResource && !vendorFrame) return null;
       const route = address.match(/\/local\/([\w-]+)(?:[/?#]|$)/);
       if (route && route[1] !== request.sessionId) return null;

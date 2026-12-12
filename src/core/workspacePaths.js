@@ -1,3 +1,4 @@
+// 统一工作区路径、独立会话目录和安全路径判断
 "use strict";
 
 const os = require("node:os");

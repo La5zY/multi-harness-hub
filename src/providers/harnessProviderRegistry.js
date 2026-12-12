@@ -19,7 +19,7 @@ const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
-  resolvePathRemapStorePath,
+  sessionFilesRemapSig,
 } = require("../core/fileTreeSync");
 const {
   resolveProjectAliasStorePath,
@@ -363,7 +363,7 @@ class ProviderRegistry {
     const groupsTok = statToken(resolveSessionGroupsPath(this._baseHome));
     const aliasTok = statToken(resolveProjectAliasStorePath(this._baseHome));
     const topoTok = statToken(resolveProjectTopologyStorePath(this._baseHome));
-    const remapTok = statToken(resolvePathRemapStorePath(this._baseHome));
+    const remapTok = sessionFilesRemapSig(this._baseHome);
     const wtTok = statToken(resolveWorktreePlacementsPath(this._baseHome));
     const foldersTok = (this._folderFingerprintPaths || []).map(statToken).join(",");
     return (

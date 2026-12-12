@@ -11,11 +11,12 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash, randomUUID } = require("node:crypto");
 const { HOME, normalizePath } = require("./workspacePaths");
 const { cleanTitle } = require("./sessionRecords");
 const { escapeHtml } = require("./htmlEscaping");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore } = require("./fileStore");
-const { readFileHeadTailUtf8 } = require("./fileChangeCache");
+const { readFileHeadTailUtf8, withRegularFile } = require("./fileChangeCache");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
@@ -516,10 +517,87 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
   return resolved;
 }
 
+// 工作区文件及另存目标的摘要均不进入交付文件正文。
+function studioDigest(content) {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+// 旧制品尚无摘要，只用上一次内部导出作对照，不能把工作区的现状当成上次写入的内容。
+function studioBaseline(previous, destination) {
+  if (!previous) return null;
+  if (destination === previous.exportPath) {
+    if (previous.internalExport) return previous.internalExport;
+  } else {
+    if (destination !== previous.workspaceOutputPath) return null;
+    if (previous.workspaceExport) return previous.workspaceExport;
+  }
+  const original = fs.readFileSync(previous.exportPath);
+  return { sha256: studioDigest(original), bytes: original.length };
+}
+
+// 同名文件删后重建，即使内容一样也可能属于另一制品。保留随同卷移动不变的文件编号和创建时间。
+function outputIdentity(stat) {
+  return `${stat.ino}:${stat.birthtimeNs}`;
+}
+
+// 写前和撤销前用同一套身份、大小、内容检查。路径被换掉时放弃操作，不接管替换者的文件。
+function matchingStudioText(destination, version) {
+  return withRegularFile(destination, (fd, stat) => {
+    const opened = outputIdentity(fs.fstatSync(fd, { bigint: true }));
+    if (stat.size !== version.bytes || (version.identity && opened !== version.identity)) return null;
+    const current = fs.readFileSync(fd);
+    const entry = fs.lstatSync(destination, { bigint: true });
+    if (!entry.isFile() || outputIdentity(entry) !== opened || studioDigest(current) !== version.sha256) return null;
+    return current.toString("utf8");
+  }, fs.constants.O_NOFOLLOW || 0);
+}
+
+// 按制品、工作区输出、内部导出的顺序上锁。提交元数据前保留旧文件的硬链接，失败时恢复原身份。
+function withStudioOutput(destination, text, previous, commit) {
+  const conflict = () => Object.assign(new Error(
+    `Studio output already exists or changed outside this artifact: ${destination}. Compare the file or choose a new outputPath.`
+  ), { code: "STUDIO_OUTPUT_CONFLICT" });
+  return withFileLockSync(destination, () => {
+    const expectedText = previous ? matchingStudioText(destination, previous) : null;
+    if (previous && expectedText === null) throw conflict();
+    const changed = expectedText !== text;
+    const backup = previous && changed ? path.join(path.dirname(destination), ".mhh-previous-" + randomUUID()) : "";
+    if (backup) fs.linkSync(destination, backup);
+    let retainBackup = false;
+    try {
+      try {
+        // 新文件原子占位，旧文件等临时副本写完再复核原文。
+        if (changed) atomicWriteTextSync(destination, text, { expectedText });
+      } catch (error) {
+        if (error.code === "EEXIST" || error.code === "ENOENT" || error.message.startsWith("File changed while")) throw conflict();
+        throw error;
+      }
+      const version = { sha256: studioDigest(text), bytes: Buffer.byteLength(text),
+        identity: outputIdentity(fs.lstatSync(destination, { bigint: true })) };
+      try {
+        return commit(version);
+      } catch (error) {
+        if (changed && matchingStudioText(destination, version) !== null) {
+          try {
+            if (backup) fs.renameSync(backup, destination);
+            else fs.unlinkSync(destination);
+          } catch (rollback) {
+            retainBackup = Boolean(backup);
+            throw new AggregateError([error, rollback], `Studio rollback failed for ${destination}: ${rollback.message}`);
+          }
+        }
+        throw error;
+      }
+    } finally {
+      if (backup && !retainBackup) fs.rmSync(backup, { force: true });
+    }
+  });
+}
+
 // 保存 Studio 制品元数据 JSON，并同步生成对应的 `.html` 或 `.md` 交付文件（含可选工作区输出副本）
-function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME, existingDir) {
-  const { studioDir, canonicalRoot } = existingDir
-    ? { studioDir: existingDir, canonicalRoot: projectPath }
+function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME, previous) {
+  const { studioDir, canonicalRoot } = previous
+    ? { studioDir: path.dirname(previous.exportPath), canonicalRoot: projectPath }
     : resolveProjectBucketDir(projectPath, projectName, baseHome);
   fs.mkdirSync(studioDir, { recursive: true });
 
@@ -562,15 +640,18 @@ function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME
     record.markdown = renderedText;
   }
   withFileLockSync(jsonPath, () => {
-    atomicWriteTextSync(jsonPath, JSON.stringify(record, null, 2) + "\n");
-    atomicWriteTextSync(exportPath, renderedText);
-    if (workspaceOutputPath && workspaceOutputPath !== exportPath) {
-      try {
-        atomicWriteTextSync(workspaceOutputPath, renderedText);
-      } catch (err) {
-        record.workspaceExportError = err?.message || String(err);
-      }
+    if (!previous && fs.existsSync(jsonPath)) {
+      throw new Error(`Studio artifact already exists: ${id}. Edit it by artifactId or choose a new ID.`);
     }
+    const saveInternal = () => withStudioOutput(exportPath, renderedText, studioBaseline(previous, exportPath), version => {
+      record.internalExport = version;
+      atomicWriteTextSync(jsonPath, JSON.stringify(record, null, 2) + "\n");
+    });
+    if (!workspaceOutputPath || workspaceOutputPath === exportPath) return saveInternal();
+    return withStudioOutput(workspaceOutputPath, renderedText, studioBaseline(previous, workspaceOutputPath), version => {
+      record.workspaceExport = version;
+      saveInternal();
+    });
   });
   return record;
 }
@@ -685,8 +766,12 @@ function withStudioArtifact(options, kind, edit) {
       }
     }
     const save = (updated) => _saveStudioArtifact(record.projectPath,
-      options.projectName, updated, options.baseHome, path.dirname(file));
-    return edit(record, save, file);
+      options.projectName, updated, options.baseHome, record);
+    try {
+      return edit(record, save, file);
+    } catch (error) {
+      return { ok: false, code: error.code, error: error.message };
+    }
   });
 }
 
@@ -784,6 +869,7 @@ function updateDeckSlide({
   patch = {},
   theme = "",
   title = "",
+  outputPath = "",
   baseHome = HOME,
 } = {}) {
   return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, save) => {
@@ -803,6 +889,7 @@ function updateDeckSlide({
 
     const next = save({
       ...deck,
+      outputPath: outputPath || deck.workspaceOutputPath,
       title: title || deck.title,
       theme: theme && DECK_THEMES[theme] ? theme : deck.theme,
       slides,
@@ -884,7 +971,7 @@ function exportDeckStandaloneHtml({
   outputPath = "",
   baseHome = HOME,
 } = {}) {
-  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck) => {
+  return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, _save, file) => {
     const html = renderDeckStandaloneHtml(deck);
     let dest = deck.exportPath;
     if (outputPath) {
@@ -894,7 +981,15 @@ function exportDeckStandaloneHtml({
         return { ok: false, error: err?.message || String(err) };
       }
     }
-    atomicWriteTextSync(dest, html);
+    // 独立导出不改变自动同步的工作区路径，按目标分别核验上一次由该演示文稿导出的内容。
+    const key = studioDigest(dest);
+    const baseline = studioBaseline(deck, dest) || deck.standaloneExports?.[key];
+    withStudioOutput(dest, html, baseline, version => {
+      if (dest === deck.exportPath) deck.internalExport = version;
+      else if (dest === deck.workspaceOutputPath) deck.workspaceExport = version;
+      else deck.standaloneExports = { ...deck.standaloneExports, [key]: version };
+      atomicWriteTextSync(file, JSON.stringify(deck, null, 2) + "\n");
+    });
     return { ok: true, outputPath: dest, slideCount: (deck.slides || []).length };
   });
 }
@@ -1241,10 +1336,18 @@ function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
   return next;
 }
 
+// 目标、任务、指派和投递预留共同确定卡片版本。只在界面快照附加，避免写回磁盘或传入模型。
+function taskCardVersion(goal, task) {
+  return createHash("sha256").update(JSON.stringify([goal, task])).digest("hex");
+}
+
 // 获取项目完整的目标与多模型任务看板对象（含 goal、updatedAt 与 tasks）
-function getProjectTaskBoard({ projectPath = "", projectName = "", baseHome = HOME } = {}) {
+function getProjectTaskBoard({ projectPath = "", projectName = "", baseHome = HOME, includeCardVersion = false } = {}) {
   const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
   const state = _readTaskState(projectPath, projectName, baseHome, false, bucket);
+  if (includeCardVersion) {
+    state.tasks = state.tasks.map(task => ({ ...task, cardVersion: taskCardVersion(state.goal, task) }));
+  }
   return bucket.recoveryDir ? { ...state, recoveryDir: bucket.recoveryDir } : state;
 }
 
@@ -1330,13 +1433,17 @@ function upsertProjectTask({
 }
 
 // 在磁盘锁中预留一次外部派单，跨窗口共享；不把锁持有到模型响应结束。
-function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseHome = HOME }) {
+function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, expectedTaskVersion, baseHome = HOME }) {
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
     const board = _readTaskState(projectPath, projectName, baseHome, true);
     validateTaskGraph(board.tasks);
     const task = board.tasks.find(t => t.id === taskId);
     if (!task) return { ok: false, error: `Task not found: ${taskId}` };
+    // 旧窗口的「核对」按钮不能在另一窗口已解除预留后变成「发送」，也不能确认新一轮投递。
+    if (expectedTaskVersion !== taskCardVersion(board.goal, task)) {
+      return { ok: false, error: "This task or goal changed in another window. Check the refreshed task board." };
+    }
     if (task.dispatch && !hasLiveDispatch(task)) return { ok: false, unresolved: task.dispatch };
     if (task.dispatch || !["proposed", "approved"].includes(task.status)) {
       return { ok: false, error: `Task "${task.title}" is already active, completed, or awaiting dispatch confirmation.` };
@@ -1344,7 +1451,7 @@ function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseH
     const finished = new Set(board.tasks.filter(t => t.status === "done").map(t => t.id));
     const blocked = (task.dependsOn || []).filter(id => !finished.has(id));
     if (blocked.length) return { ok: false, error: `Complete the prerequisites first: ${blocked.join(", ")}` };
-    const token = require("node:crypto").randomUUID();
+    const token = randomUUID();
     task.dispatch = { token, phase: "pending", pid: process.pid, at: Date.now(), previousStatus: task.status };
     _writeTaskState(projectPath, projectName, board, baseHome);
     return { ok: true, goal: board.goal, task, token };
@@ -1353,12 +1460,14 @@ function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, baseH
 
 // 原生回执只更新自己的预留，迟到回执不能覆盖另一个窗口或模型已经推进的状态。
 function finishProjectTaskDispatch({ projectPath, projectName = "", taskId, token, outcome, baseHome = HOME }) {
+  const awaitingConfirmation = ["unknown", "prefill", "clipboard-fallback", "terminal"].includes(outcome);
+  if (!token || (!awaitingConfirmation && outcome !== "sent" && outcome !== "not_sent")) return false;
   const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
   return withFileLockSync(tasksFile, () => {
     const board = _readTaskState(projectPath, projectName, baseHome, true);
     const task = board.tasks.find(t => t.id === taskId);
     if (!task || task.dispatch?.token !== token) return false;
-    if (["unknown", "prefill", "clipboard-fallback", "terminal"].includes(outcome) && task.status === task.dispatch.previousStatus) {
+    if (awaitingConfirmation && task.status === task.dispatch.previousStatus) {
       task.dispatch.phase = outcome;
     } else {
       if (outcome === "sent" && task.status === task.dispatch.previousStatus) task.status = "in_progress";
@@ -1384,6 +1493,7 @@ function updateProjectTaskStatus({
   status = "",
   assignee = "",
   expectedStatus,
+  expectedTaskVersion,
   resultSummary,
   artifactId,
   baseHome = HOME,
@@ -1394,11 +1504,15 @@ function updateProjectTaskStatus({
     const list = [...prev.tasks];
     const idx = list.findIndex((t) => t.id === taskId);
     if (idx < 0) return { ok: false, error: `Task not found: ${taskId}` };
-    if (expectedStatus && list[idx].status !== expectedStatus) return { ok: false, error: "Task status changed in another window" };
+    if ((expectedStatus && list[idx].status !== expectedStatus) ||
+        (expectedTaskVersion !== undefined && expectedTaskVersion !== taskCardVersion(prev.goal, list[idx]))) {
+      return { ok: false, error: "This task or goal changed in another window. Check the refreshed task board." };
+    }
     const dispatch = list[idx].dispatch;
-    const active = dispatch && hasLiveDispatch(list[idx]);
-    if (active && ["approved", "proposed"].includes(status)) {
-      return { ok: false, error: "Dispatch is still pending in another window" };
+    // 旧窗口只能看到业务状态，无法证明上一次投递未送达。只允许模型补充结果或推进执行。
+    if (dispatch && (expectedStatus !== undefined || (assignee && assignee !== list[idx].assignee) ||
+        (status && !["in_progress", "review_gate", "done"].includes(status)))) {
+      return { ok: false, error: "Check delivery on the task board before changing or retrying this task." };
     }
     list[idx] = _normalizeTask(
       {
@@ -1410,7 +1524,7 @@ function updateProjectTaskStatus({
       },
       idx
     );
-    if (dispatch && (active || !status || status === "in_progress")) list[idx].dispatch = dispatch;
+    if (dispatch) list[idx].dispatch = dispatch;
     const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: list }, baseHome);
     return { ok: true, task: list[idx], board };
   });

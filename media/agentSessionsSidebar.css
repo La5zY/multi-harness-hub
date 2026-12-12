@@ -620,6 +620,7 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
   transition: transform 120ms ease;
 }
 .project-group.collapsed .project-header .chevron,
+.project-files-toggle[aria-expanded="false"] .chevron,
 .tree-row.collapsed .chevron { transform: rotate(-90deg); }
 
 .proj-badge {
@@ -1310,8 +1311,78 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
 }
 .session-time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
+/* 轻量的组入口与时间同排，保持主标题、呼吸灯和更多菜单的位置不变。 */
+.clear-file-filter,
+.session-files-toggle,
+.session-memory {
+  flex: none;
+  padding: 0 4px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  border: 1px solid var(--hub-border);
+  border-radius: 5px;
+  background: var(--hub-hover);
+  cursor: pointer;
+}
+.clear-file-filter:is(:hover, :focus-visible),
+.session-files-toggle[aria-pressed="true"],
+.session-files-toggle:is(:hover, :focus-visible),
+.session-memory:is(:hover, :focus-visible) { border-color: currentColor; }
+.project-memory-link {
+  display: block;
+  max-width: 100%;
+  padding: 4px 7px;
+  text-align: left;
+  font: inherit;
+  color: var(--hub-muted);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.project-memory-link:is(:hover, :focus-visible) { background: var(--hub-hover); color: var(--hub-fg); }
+.session-item.merge-drop .session-meta > * { display: none; }
+.session-item.merge-drop .session-meta::before {
+  content: "Drop to merge histories here";
+  color: var(--hub-fg);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
 /* 对话专属代码文件树与项目目录树 / Per-session & project file trees */
 .files-box { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
+
+.project-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 5px;
+  color: var(--hub-muted);
+}
+.project-files-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 0 4px 6px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.files-caption { font-size: 10px; letter-spacing: 1px; font-weight: 600; text-transform: uppercase; }
+.project-files-toggle .tree-spacer { height: 1px; margin-left: 3px; background: var(--hub-border); }
+.project-files-toggle:is(:hover, :focus-visible) { color: var(--hub-fg); }
+.project-files-bar .file-collab-act { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.project-files-bar:is(:hover, :focus-within) .file-collab-act { opacity: 1; }
+.clear-file-filter { font-size: 10px; }
 
 .session-files-box {
   display: flex;
@@ -1478,6 +1549,7 @@ body.vscode-high-contrast-light .tree-icon.ext-code { color: #2563eb; }
 }
 
 .tree-row.drop-target-active,
+.project-files-bar.drop-target-active,
 .session-item.drop-target-active,
 .project-header.drop-target-active,
 .section-header.drop-target-active {
@@ -1503,6 +1575,12 @@ body.vscode-high-contrast-light .tree-icon.ext-code { color: #2563eb; }
 }
 .drag-out-dock.visible {
   display: flex;
+}
+/* 会话拖动时使用固定工具栏的空间，避免投递区遮住最后一个可见的会话或项目。 */
+.drag-out-dock.session-drag {
+  top: 3px;
+  bottom: auto;
+  padding: 2px;
 }
 .drag-out-zone {
   flex: 1;

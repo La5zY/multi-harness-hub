@@ -1,3 +1,4 @@
+// 文件锁、原子写入和并发修改检查
 "use strict";
 
 const fs = require("node:fs");

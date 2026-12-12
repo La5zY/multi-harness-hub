@@ -47,6 +47,7 @@ class ClaudeProvider extends BaseProvider {
   // 初始化 Claude Code 提供器，绑定 `~/.claude/projects` 会话目录、存活进程目录与本地置顶/归档注释表
   constructor({ baseHome = HOME } = {}) {
     super({
+      baseHome,
       id: "claude",
       name: "Claude Code",
       shortName: "Claude",
@@ -417,10 +418,11 @@ class ClaudeProvider extends BaseProvider {
   }
 
   // 增量扫描 Claude 会话 JSONL 中的 `tool_use` 记录，提取该对话读写过的代码文件列表
-  _extractSessionFiles(filePath, sessionId, projectPath) {
-    if (!filePath || !fs.existsSync(filePath)) return [];
+  _extractSessionFiles(filePath, sessionId, projectPath, linkRevision = sessionFilesRemapSig(this._baseHome)) {
+    const log = statToken(filePath);
+    if (log === "0") return finalizeSessionFiles({ sessionKey: "claude:" + sessionId, projectPath, baseHome: this._baseHome });
     const scriptsDir = path.join(path.dirname(filePath), sessionId, "workflows", "scripts");
-    const sig = `${statToken(filePath)}|${statToken(scriptsDir)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
+    const sig = `${log}|${statToken(scriptsDir)}|${linkRevision}|${projectPath || ""}`;
     const hit = this._fileCache.get(`files:${sessionId}`, sig);
     if (hit !== undefined) return hit;
 
@@ -464,6 +466,7 @@ class ClaudeProvider extends BaseProvider {
     );
 
     const files = finalizeSessionFiles({
+      baseHome: this._baseHome,
       sessionKey: `claude:${sessionId}`,
       rawEdited: indexed.edited,
       rawRead: indexed.read,
@@ -474,7 +477,7 @@ class ClaudeProvider extends BaseProvider {
   }
 
   // 扫描 `~/.claude/projects/*/*.jsonl` 并过滤内部辅助记录与隐藏会话，返回项目与会话快照
-  readStorage({ limit = 50 }) {
+  readStorage({ linkRevision = sessionFilesRemapSig(this._baseHome), limit = 50 }) {
     if (!fs.existsSync(this._projectsRoot)) return { projects: [], sessions: [] };
 
     let projDirs;
@@ -575,7 +578,7 @@ class ClaudeProvider extends BaseProvider {
           canPin: true,
           canArchive: true,
           filePath: m.filePath,
-          files: this._extractSessionFiles(m.filePath, m.id, effectivePath),
+          files: this._extractSessionFiles(m.filePath, m.id, effectivePath, linkRevision),
         });
         sessionById.set(m.id, { session, proj });
         proj.sessions.push(session);

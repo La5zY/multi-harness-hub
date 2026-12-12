@@ -9,6 +9,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
+const Module = require("node:module");
+const { execFileSync, spawn } = require("node:child_process");
+const { DatabaseSync } = require("node:sqlite");
 
 // 在加载任何提供器前隔离测试账户，提交和打包时不会读取或登记开发者的真实项目。
 const suiteHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-test-profile-"));
@@ -241,13 +244,6 @@ test("ProviderRegistry aggregates, deduplicates standalone sessions, and caches 
   );
 });
 
-test("media/agentSessionsSidebar.js, media/nexusDashboard.js, and media/turnRail.js pass strict JS syntax validation", () => {
-  for (const name of ["agentSessionsSidebar.js", "nexusDashboard.js", "turnRail.js"]) {
-    const src = fs.readFileSync(path.join(__dirname, "..", "media", name), "utf8");
-    new vm.Script(src, { filename: `media/${name}` });
-  }
-});
-
 test("newsFeed parses RSS/Atom & HF Papers, strips sponsored noise, and synthesizes trends", () => {
   assert.equal(decodeEntities("xAI&#8217;s Colossus &amp; &quot;AI&quot;"), 'xAI’s Colossus & "AI"');
   assert.equal(decodeEntities("Double&amp;#8217;s &amp;mdash; test"), "Double’s — test");
@@ -324,45 +320,10 @@ test("parseAuxiliaryPanelHarness maps right Side Chat panel IDs to all 3 harness
   assert.equal(parseAuxiliaryPanelHarness(""), "");
 });
 
-test("All src/**/*.js and scripts/*.js files pass JS syntax validation", () => {
-  const root = path.join(__dirname, "..");
-  const checkDir = (dir) => {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) checkDir(full);
-      else if (ent.isFile() && ent.name.endsWith(".js")) {
-        const code = fs.readFileSync(full, "utf8");
-        new vm.Script(code, { filename: full });
-      }
-    }
-  };
-  checkDir(path.join(root, "src"));
-  checkDir(path.join(root, "scripts"));
-});
-
-test("CodexProvider ignores stale legacy ghost sessions, subagents, and missing-session errors", () => {
+test("CodexProvider distinguishes missing sessions from transient failures", () => {
   const cx = new CodexProvider();
   assert.equal(cx._isSessionMissingError("Error: No active or archived session found matching id"), true);
   assert.equal(cx._isSessionMissingError("Network timeout"), false);
-  if (fs.existsSync(cx._stateDb)) {
-    const snap = cx.readStorage({ limit: 30, hideAutomatedReviews: true });
-    // 不应再从旧版 codex.db 复活无法删除的幽灵线程
-    assert.ok(
-      !snap.sessions.some((s) => s.id === "01a1a1fc-eb3e-7733-a514-2f73e86a1d10"),
-      "Stale legacy codex.db ghost session must not resurface when state_5.sqlite exists"
-    );
-    // 不应把内部 thread_spawn 子代理当作独立会话展示
-    assert.ok(
-      !snap.sessions.some((s) =>
-        [
-          "01a23242-7dc8-7622-903b-745ff98e7c12",
-          "01a23242-aad9-7bd0-921a-63b5d59ad163",
-          "01a23242-ba41-7f30-908f-0da2e30b6567",
-        ].includes(s.id)
-      ),
-      "Codex internal subagent threads must be excluded from session snapshots"
-    );
-  }
 });
 
 test("resolveDeepReadSessionId reuses persisted ID, adopts by title, and resets when deleted", () => {
@@ -405,23 +366,25 @@ test("BaseProvider.sendPrompt propagates structured sessionId and reused metadat
   assert.equal(r2.reused, true);
 });
 
-test("No hardcoded personal username paths leak into repo source/scripts/themes", () => {
+// 一次遍历同时验证生产脚本语法、界面文案和发布文件中的个人路径。
+test("Release files are portable, JavaScript parses and UI strings are in English", () => {
   const root = path.join(__dirname, "..");
-  const checkDirs = ["src", "media", "scripts", "themes"];
-  const checkFiles = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "README.md", "README.en.md"];
-  const scanFile = (fp) => {
-    const txt = fs.readFileSync(fp, "utf8");
-    assert.ok(!txt.includes("/Users/lazy"), `Hardcoded personal path found in ${fp}`);
-  };
-  for (const f of checkFiles) scanFile(path.join(root, f));
-  const walk = (dir) => {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(full);
-      else if (ent.isFile()) scanFile(full);
+  const files = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "README.md"];
+  for (const dir of ["src", "media", "scripts", "themes"]) {
+    for (const entry of fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) files.push(path.relative(root, path.join(entry.parentPath, entry.name)));
     }
-  };
-  for (const d of checkDirs) walk(path.join(root, d));
+  }
+  for (const file of files) {
+    const content = fs.readFileSync(path.join(root, file), "utf8");
+    assert.ok(!content.includes("/Users/lazy"), `Hardcoded personal path found in ${file}`);
+    if (!file.endsWith(".js")) continue;
+    new vm.Script(content, { filename: file });
+    if (["media", path.join("src", "ui")].includes(path.dirname(file))) {
+      const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      assert.doesNotMatch(code, /[\u4e00-\u9fff]/, `Unexpected Chinese UI text in ${file}`);
+    }
+  }
 });
 
 test("cleanTitle trims and truncates cleanly", () => {
@@ -503,7 +466,7 @@ test("deriveSessionFilesLabel names concrete dirs, subdirs, single files, and wo
   assert.equal(loose.label, "alpha.md · beta.py");
 });
 
-test("git.js parses porcelain -z status (incl. renames/Unicode) and worktree topology", () => {
+test("gitWorkspace.js parses porcelain -z status (incl. renames/Unicode) and worktree topology", () => {
   const rawStatus = [
     "## feat/agent-hub...origin/feat/agent-hub [ahead 2, behind 1]",
     " M src/app.js",
@@ -544,8 +507,17 @@ test("git.js parses porcelain -z status (incl. renames/Unicode) and worktree top
   assert.equal(wts[1].branch, "codex/feature-1");
 });
 
-test("git.js live repo + linked worktree inspection, enrichment, ref read, and diff collection", async () => {
-  const { execFileSync } = require("node:child_process");
+// 只在用例的临时仓库内创建提交，不依赖开发者的全局 Git 配置。
+function fixtureGit(binary, cwd) {
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  return args => execFileSync(binary, args, { cwd, env, encoding: "utf8" });
+}
+
+test("gitWorkspace.js live repo + linked worktree inspection, enrichment, ref read, and diff collection", async () => {
   const gitBin = resolveGitBinary();
   assert.ok(gitBin, "A working git binary must be resolved");
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-git-test-"));
@@ -553,26 +525,15 @@ test("git.js live repo + linked worktree inspection, enrichment, ref read, and d
   const wtDir = path.join(baseTmp, "agent-wt");
   fs.mkdirSync(repoDir);
   try {
-    const git = (cwd, args) =>
-      execFileSync(gitBin, args, {
-        cwd,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GIT_AUTHOR_NAME: "Test",
-          GIT_AUTHOR_EMAIL: "test@example.com",
-          GIT_COMMITTER_NAME: "Test",
-          GIT_COMMITTER_EMAIL: "test@example.com",
-        },
-      });
-    git(repoDir, ["init", "-b", "main"]);
+    const git = fixtureGit(gitBin, repoDir);
+    git(["init", "-b", "main"]);
     fs.writeFileSync(path.join(repoDir, "app.js"), "const x = 1;\n");
     fs.writeFileSync(path.join(repoDir, "clean.js"), "const clean = true;\n");
-    git(repoDir, ["add", "."]);
-    git(repoDir, ["commit", "-m", "init"]);
+    git(["add", "."]);
+    git(["commit", "-m", "init"]);
 
     // Create linked worktree like Codex/Claude --worktree
-    git(repoDir, ["worktree", "add", "-b", "agent/feature", wtDir]);
+    git(["worktree", "add", "-b", "agent/feature", wtDir]);
 
     // Modify one tracked file and add one untracked file in main repo
     fs.writeFileSync(path.join(repoDir, "app.js"), "const x = 2;\n");
@@ -596,19 +557,15 @@ test("git.js live repo + linked worktree inspection, enrichment, ref read, and d
 
     assert.equal(readGitFileAtRef(normRepo, "app.js", "HEAD"), "const x = 1;\n");
 
+    const app = { name: "app.js", path: path.join(normRepo, "app.js"), ext: "js" };
+    const session = { harness: "claude", projectPath: normRepo, filesRootPath: normRepo };
     const enriched = enrichHubDataWithGit(
       {
         projects: [{ id: "codex:p1", harness: "codex", path: normWt, sessions: [] }],
         sessions: [
-          {
-            id: "s1",
-            harness: "claude",
-            projectPath: normRepo,
-            files: [
-              { name: "app.js", path: path.join(normRepo, "app.js"), ext: "js" },
-              { name: "extra.js", path: path.join(normRepo, "extra.js"), ext: "js" },
-            ],
-          },
+          { ...session, id: "s1", files: [app, { name: "extra.js", path: path.join(normRepo, "extra.js"), ext: "js" }] },
+          { ...session, id: "s2", files: [app] },
+          { ...session, id: "s3", files: [{ name: "main-repo", path: normRepo, isDir: true }] },
         ],
         standaloneSessions: [],
       },
@@ -619,6 +576,14 @@ test("git.js live repo + linked worktree inspection, enrichment, ref read, and d
     assert.equal(enriched.sessions[0].gitDirtyCount, 2);
     assert.equal(enriched.sessions[0].files[0].gitStatus, "M");
     assert.equal(enriched.sessions[0].files[1].gitStatus, "U");
+    assert.ok(enriched.sessions[0].fileTree.files.some(f => f.name === "extra.js"));
+    assert.equal(enriched.sessions[1].fileTree, null);
+    assert.equal(enriched.sessions[1].files[0].gitStatus, "M");
+    assert.ok(enriched.sessions[2].fileTree.files.some(f => f.name === "clean.js"));
+    assert.equal(enriched.sessions[2].fileTree.files.find(f => f.name === "app.js").gitStatus, "M");
+    assert.equal(enriched.sessions[2].fileTree.dirtyCount, 2);
+    assert.equal(enriched.sessions[2].gitDirtyCount, 2);
+    assert.equal(enriched.sessions[2].files.filter(f => f.gitStatus).length, 2);
 
     const dirEnriched = enrichDirEntriesWithGit(normRepo, [
       { name: "app.js", path: path.join(normRepo, "app.js"), isDir: false, ext: "js" },
@@ -649,7 +614,6 @@ test("git.js live repo + linked worktree inspection, enrichment, ref read, and d
 });
 
 test("Feature 1: createIsolatedWorktree spawns isolated branch and symlinks node_modules/.env/orca.yaml shared paths", () => {
-  const { execFileSync } = require("node:child_process");
   const gitBin = resolveGitBinary();
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-wt-spawn-"));
   const repoDir = path.join(baseTmp, "app-repo");
@@ -657,24 +621,13 @@ test("Feature 1: createIsolatedWorktree spawns isolated branch and symlinks node
   fs.mkdirSync(repoDir);
 
   try {
-    const git = (cwd, args) =>
-      execFileSync(gitBin, args, {
-        cwd,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GIT_AUTHOR_NAME: "Test",
-          GIT_AUTHOR_EMAIL: "test@example.com",
-          GIT_COMMITTER_NAME: "Test",
-          GIT_COMMITTER_EMAIL: "test@example.com",
-        },
-      });
-    git(repoDir, ["init", "-b", "main"]);
+    const git = fixtureGit(gitBin, repoDir);
+    git(["init", "-b", "main"]);
     fs.writeFileSync(path.join(repoDir, "index.js"), "console.log('hi');\n");
     fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules/\n.env\n.cache-data/\n");
     fs.writeFileSync(path.join(repoDir, "orca.yaml"), "shared:\n  - .cache-data # shared dataset\n");
-    git(repoDir, ["add", "."]);
-    git(repoDir, ["commit", "-m", "initial"]);
+    git(["add", "."]);
+    git(["commit", "-m", "initial"]);
 
     // Untracked local heavy deps & secrets in main repo
     fs.mkdirSync(path.join(repoDir, "node_modules", "demo-pkg"), { recursive: true });
@@ -775,11 +728,11 @@ test("Feature 2 & 5: token telemetry, non-overlapping Claude usage, Codex rollou
         JSON.stringify({ type: "event_msg", payload: { type: "exec_approval_request" } }),
       ].join("\n") + "\n"
     );
-    assert.equal(cx._inspectRolloutActivity(rollout, "r1", Date.now()), "needs_you");
+    assert.equal(cx._inspectRolloutActivity(rollout, Date.now()), "needs_you");
 
     fs.appendFileSync(rollout, JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } }) + "\n");
     cx._fileCache.clear();
-    assert.equal(cx._inspectRolloutActivity(rollout, "r1", Date.now()), "");
+    assert.equal(cx._inspectRolloutActivity(rollout, Date.now()), "");
 
     // 3. Orphaned records scanner: catches registered deleted projects & ws:* deleted sessions, spares live/virtual
     // 仅构造从未创建的普通用户路径，避免 Linux 把隔离测试主目录识别为临时会话。
@@ -965,27 +918,6 @@ test("Feature 3: mcpSync discovers, merges, and losslessly syncs MCP servers & g
     assert.equal(fs.readFileSync(paths.claudeRules, "utf8"), "# Unified Rules v2\n- Zero external deps.\n");
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
-  }
-});
-
-test("UI templates and client scripts contain zero Chinese button/badge strings", () => {
-  const root = path.join(__dirname, "..");
-  const uiFiles = [
-    path.join(root, "media", "agentSessionsSidebar.js"),
-    path.join(root, "media", "nexusDashboard.js"),
-    path.join(root, "media", "turnRail.js"),
-    path.join(root, "src", "ui", "agentSessionsSidebarTemplate.js"),
-    path.join(root, "src", "ui", "nexusDashboardTemplate.js"),
-    path.join(root, "src", "ui", "turnRailTemplate.js"),
-  ];
-  for (const fp of uiFiles) {
-    new vm.Script(fs.readFileSync(fp, "utf8"), { filename: fp });
-    const stripped = fs
-      .readFileSync(fp, "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/^\s*\/\/.*$/gm, "");
-    const zhHits = stripped.match(/[\u4e00-\u9fff]+/g) || [];
-    assert.equal(zhHits.length, 0, `Unexpected Chinese UI text in ${path.basename(fp)}: ${zhHits.join(", ")}`);
   }
 });
 
@@ -2051,7 +1983,6 @@ test("Zero-Bleed Floating Popovers: opaque theme tokens & solid Webview popover/
 });
 
 test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity, Claude & Project Removal", async () => {
-  const { spawn } = require("node:child_process");
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-real-crud-"));
   let lockHolder = null;
 
@@ -2060,17 +1991,11 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
     fs.mkdirSync(wsFolder, { recursive: true });
 
     // 1. Real Codex binary writer-lock test (`already has an active writer` / `Error: failed to delete session`)
-    const cdx = new CodexProvider();
-    cdx._rootDir = path.join(fakeHome, ".codex");
-    cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
-    cdx._legacyDb = path.join(cdx._rootDir, "sqlite", "codex.db");
-    cdx._indexPath = path.join(cdx._rootDir, "session_index.jsonl");
-    cdx._globalStatePath = path.join(cdx._rootDir, ".codex-global-state.json");
+    const cdx = new CodexProvider({ baseHome: fakeHome });
     fs.mkdirSync(cdx._rootDir, { recursive: true });
 
     const realCodexBin = cdx.resolveCliBinary();
     if (realCodexBin) {
-      const { DatabaseSync } = require("node:sqlite");
       const env = { ...process.env, CODEX_HOME: cdx._rootDir };
       lockHolder = spawn(realCodexBin, ["app-server"], {
         stdio: ["pipe", "pipe", "pipe"],
@@ -2203,7 +2128,6 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
       path.join(agy._brainDir, "agy-c1", ".system_generated", "logs", "transcript.jsonl"),
       JSON.stringify({ source: "USER", content: "<USER_REQUEST>Hello AGY</USER_REQUEST>" }) + "\n"
     );
-    const { DatabaseSync } = require("node:sqlite");
     const agyDb = new DatabaseSync(agy._dbPath);
     agyDb.exec(`
       CREATE TABLE conversation_summaries (
@@ -2356,7 +2280,6 @@ test("Global activity cannot identify the current native Side Chat in any harnes
     cdx._stateDb = path.join(cdx._rootDir, "state_5.sqlite");
     cdx._locksDir = path.join(cdx._rootDir, "thread-writer-locks");
     fs.mkdirSync(cdx._locksDir, { recursive: true });
-    const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(cdx._stateDb);
     db.exec("CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);");
     db.prepare("INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')").run("parent-t2", "subagent-c2");
@@ -2484,8 +2407,6 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     // 4. Persistent `RailPlacement` surviving physical worktree deletion
     const gitRepo = path.join(fakeHome, "main-repo");
     fs.mkdirSync(gitRepo, { recursive: true });
-    const { execFileSync } = require("node:child_process");
-    const { resolveGitBinary } = require("../src/core/gitWorkspace");
     const gitBin = resolveGitBinary();
     if (gitBin) {
       execFileSync(gitBin, ["-C", gitRepo, "init", "-q"]);
@@ -2534,7 +2455,6 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
 test("Stdio MCP server discovers the full tool catalog and completes Studio, room and task workflows", async () => {
   const { MCP_TOOLS, handleMcpJsonRpcRequest } = require("../src/mcp/hubMcpServer");
   const { registerBuiltinHubMcpServer, parseCodexMcpToml } = require("../src/core/mcpSync");
-  const { spawn } = require("node:child_process");
 
   assert.equal(MCP_TOOLS.length, 40, `Expected full 40 un-simplified MCP tools, got ${MCP_TOOLS.length}`);
 
@@ -2913,13 +2833,13 @@ test("Provider Tape: Deterministic Protocol Cassette Replay across Codex, Antigr
         JSON.stringify({ timestamp: nowIso, type: "event_msg", payload: { type: "exec_approval_request" } }),
       ].join("\n") + "\n"
     );
-    assert.equal(cx._inspectRolloutActivity(codexTape, "tape-1", nowMs), "needs_you");
+    assert.equal(cx._inspectRolloutActivity(codexTape, nowMs), "needs_you");
 
     fs.appendFileSync(
       codexTape,
       JSON.stringify({ timestamp: nowIso, type: "event_msg", payload: { type: "task_complete" } }) + "\n"
     );
-    assert.equal(cx._inspectRolloutActivity(codexTape, "tape-1", Date.now()), "");
+    assert.equal(cx._inspectRolloutActivity(codexTape, Date.now()), "");
 
     // Tape 2: Antigravity transcript cassette (`ask_question` => `needs_you` -> final `PLANNER_RESPONSE` => idle)
     const agy = new AntigravityProvider();
@@ -3272,6 +3192,23 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
     assert.ok(tree.dirs.some((d) => d.name === "empty_lab"));
     assert.ok(tree.dirs.some((d) => d.name === "assets_pack"));
 
+    // 同根会话只展开明确挂载的子树。相邻目录再大也不能挤掉会话物料。
+    const linked = path.join(projDir, "shared", "files");
+    fs.mkdirSync(linked, { recursive: true });
+    fs.writeFileSync(path.join(linked, "keep.js"), "content");
+    fs.writeFileSync(path.join(projDir, "shared", "skip.js"), "unrelated");
+    const attached = buildSessionFileHierarchy([{ path: linked, isDir: true }], projDir, projDir + path.sep);
+    assert.equal(attached.isProjectRoot, true);
+    assert.equal(attached.fileCount, 1);
+    assert.deepEqual(attached.dirs.map(d => d.name), ["shared"]);
+    assert.equal(attached.dirs[0].dirs[0].files[0].name, "keep.js");
+    const scoped = buildSessionFileHierarchy([{ path: path.join(linked, "keep.js") }], linked, projDir);
+    assert.equal(scoped.isProjectRoot, true);
+    assert.equal(scoped.path, projDir);
+    assert.equal(scoped.fileCount, 1);
+    assert.equal(scoped.dirs[0].dirs[0].files[0].name, "keep.js");
+    assert.equal(buildSessionFileHierarchy(sessFiles, projDir, projDir + "-other").isProjectRoot, false);
+
     // 5) Drag-out from session (`detachSessionFile`) detaches both added and historical log files without deleting from disk
     const det = detachSessionFile(sessKey, movedEngine, fakeHome);
     assert.equal(det.ok, true);
@@ -3291,7 +3228,6 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
 // 43. 校验独立项目抽离（Code Harness 从原工作区独立成项）、主开发 Git 仓库自动分家、以及本地磁盘空文件夹与父子层级的 1:1 实时同构镜像
 // 43. Verify independent Project extraction, automatic dominant-Git-repo separation & 1:1 disk-isomorphic folder tree sync
 test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-Isomorphic Hierarchy", async () => {
-  const { execFileSync } = require("node:child_process");
   const { createProject, createSession } = require("../src/core/sessionRecords");
   const { resolveGitBinary } = require("../src/core/gitWorkspace");
   const { buildSessionFileHierarchy } = require("../src/core/fileTreeSync");
@@ -3510,7 +3446,6 @@ test("Agent-Native Tool Convergence: zero Studio Webview bloat, hub_ask_peer_age
 //     剔除 56 天陈旧子代理流水账、清理系统提示词标题、严格按聚焦项目隔离 Git 增删行数与速回卡片（拒绝 wf_* 草稿串台）
 // 46. Verify Visual Mission Control Dashboard: 56d stale history pruning, prompt-title sanitization, auto parallelFlow, and project-scoped Git radar & Resume Cards
 test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFlow overlap, project-scoped Git radar & Resume Cards", () => {
-  const { execFileSync } = require("node:child_process");
   const { resolveGitBinary, getProjectGitRadar, invalidateGitCache } = require("../src/core/gitWorkspace");
   const {
     sanitizeHumanSessionTitle,
@@ -3551,17 +3486,7 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
 
     const gitBin = resolveGitBinary();
     if (gitBin) {
-      const git = (args) =>
-        execFileSync(gitBin, ["-C", outerRepo, ...args], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: "Test",
-            GIT_AUTHOR_EMAIL: "test@example.com",
-            GIT_COMMITTER_NAME: "Test",
-            GIT_COMMITTER_EMAIL: "test@example.com",
-          },
-        });
+      const git = fixtureGit(gitBin, outerRepo);
       git(["init", "-q", "-b", "main"]);
       git(["add", "."]);
       git(["commit", "-q", "-m", "initial"]);
@@ -3751,7 +3676,6 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
 // 47. 校验右侧 Side Chat 切换会话 -> 左侧 Projects 展开高亮联动（Claude v2.1+ lastActivationSessionId / Antigravity 值变更捕获 / Codex recency_at_ms）与 Apple Liquid Glass 样式契约
 // 47. Verify Side Chat session switch -> Left Project highlight sync across Claude v2.1+, Antigravity value-change & Codex recency_at_ms, plus Apple Liquid Glass styling
 test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid Glass Vibrancy Contracts", () => {
-  const { DatabaseSync } = require("node:sqlite");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sidechat-proj-sync-"));
   try {
     const vscdbPath = path.join(tmp, "state.vscdb");
@@ -3893,7 +3817,6 @@ test("Native Preferences Color Themes: Liquid Glass Dark & Liquid Glass Light re
 // 49. 全局代码审查回归测试（一）：数据安全防误删、Coalescer.dispose、目录改名免误判孤儿、置顶记忆保留与中文文件名/子项目 Git 雷达
 // 49. Global Code Review Regressions (Part 1): Data safety, coalescer dispose, disk-rename orphan immunity, pinned notes & UTF-8 Git radar
 test("Global Review Regressions (Core & Data Safety): Claude deleteProject guard, archive-hide, rename orphan immunity, pinned notes & UTF-8 Git radar", async () => {
-  const { execFileSync } = require("node:child_process");
   const { createBoundedCoalescer } = require("../src/core/fileChangeCache");
   const { getProjectGitRadar, invalidateGitCache } = require("../src/core/gitWorkspace");
   const { recordPathRemap } = require("../src/core/fileTreeSync");
@@ -3994,18 +3917,7 @@ test("Global Review Regressions (Core & Data Safety): Claude deleteProject guard
       const repoDir = path.join(tmp, "umbrella-repo");
       const childProjDir = path.join(repoDir, "nested-subproject");
       fs.mkdirSync(childProjDir, { recursive: true });
-      const git = (args) =>
-        execFileSync(gitBin, args, {
-          cwd: repoDir,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: "Test",
-            GIT_AUTHOR_EMAIL: "test@example.com",
-            GIT_COMMITTER_NAME: "Test",
-            GIT_COMMITTER_EMAIL: "test@example.com",
-          },
-        });
+      const git = fixtureGit(gitBin, repoDir);
       git(["init", "-b", "main"]);
       const zhFile = path.join(repoDir, "核心架构说明.md");
       const childFile = path.join(childProjDir, "sub.js");
@@ -4126,10 +4038,7 @@ test("Global Review Regressions (Security, MCP & UI): Welcome CSP inline style, 
   }
 });
 
-// 51. 校验 GPT (Codex) 与 Claude Side Chat 附件拖拽修复：glass.css 遮罩穿透、跨面板 DataTransfer CodeEditors 规范、Finder 二进制流暂存与官方扩展命令挂载桥接
-// 51. GPT (Codex) & Claude Side Chat Drag-and-Drop Attachment Fix: glass.css overlay penetration, DataTransfer CodeEditors payload, Finder binary staging & vendor attach commands
-test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay suppression, CodeEditors payload & attachFilesToSideChat bridge", async () => {
-  const Module = require("node:module");
+test("Side Chat drag targets suppress the workbench overlay and relay CodeEditors payloads", () => {
   const rootDir = path.join(__dirname, "..");
 
   // 1) themes/glass.css must unblock pointer-events case-insensitively (including purpose=webviewView) AND suppress #monaco-pane-drop-overlay in .part.auxiliarybar
@@ -4164,129 +4073,6 @@ test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay su
       welcomeJs.includes('type: "attachToSideChat"'),
     "Both agentSessionsSidebar.js and nexusDashboard.js must support attachToSideChat cross-pane drop relay"
   );
-
-  // 3) End-to-end WorkspaceBridge.attachFilesToSideChat verification across Codex, Claude, Antigravity & staged Finder binary drops
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-sidechat-attach-"));
-  const executedCommands = [];
-  let clipboardText = "";
-  const origLoad = Module._load;
-  const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
-  delete require.cache[bridgeModulePath];
-
-  Module._load = function (request, parent, isMain) {
-    if (request === "vscode") {
-      return {
-        Uri: {
-          file: (fsPath) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` }),
-        },
-        window: {
-          onDidCloseTerminal: () => ({ dispose() {} }),
-          setStatusBarMessage: () => {},
-        },
-        workspace: {
-          registerTextDocumentContentProvider: () => ({ dispose() {} }),
-          getConfiguration: () => ({ get: (_k, def) => def }),
-        },
-        commands: {
-          executeCommand: async (cmd, ...args) => {
-            executedCommands.push({ cmd, args });
-            return true;
-          },
-        },
-        env: {
-          clipboard: {
-            writeText: async (txt) => {
-              clipboardText = txt;
-            },
-          },
-        },
-      };
-    }
-    return origLoad.call(this, request, parent, isMain);
-  };
-
-  try {
-    const { WorkspaceBridge } = require("../src/services/workspaceBridge");
-    const bridge = new WorkspaceBridge();
-
-    const imgFile = path.join(tmp, "diagram.png");
-    const pdfFile = path.join(tmp, "paper.pdf");
-    fs.writeFileSync(imgFile, "PNG_DATA");
-    fs.writeFileSync(pdfFile, "PDF_DATA");
-
-    // 3a) Codex (`openai.chatgpt`) receives `chatgpt.addFileToThread` for both image & non-image files
-    executedCommands.length = 0;
-    const codexRes = await bridge.attachFilesToSideChat({
-      filePaths: [imgFile, pdfFile],
-      targetHarness: "codex",
-    });
-    assert.equal(codexRes.ok, true);
-    assert.equal(codexRes.count, 2);
-    assert.equal(codexRes.via, "chatgpt.addFileToThread");
-    assert.equal(executedCommands.length, 2);
-    assert.equal(executedCommands[0].cmd, "chatgpt.addFileToThread");
-    assert.equal(executedCommands[0].args[0].fsPath, imgFile);
-    assert.equal(executedCommands[1].args[0].fsPath, pdfFile);
-
-    // 3b) Claude (`Anthropic.claude-code`) receives `claude-vscode.addToChat(uri0, uris)`
-    executedCommands.length = 0;
-    const claudeRes = await bridge.attachFilesToSideChat({
-      filePaths: [imgFile, pdfFile],
-      targetHarness: "claude",
-    });
-    assert.equal(claudeRes.ok, true);
-    assert.equal(claudeRes.count, 2);
-    assert.equal(claudeRes.via, "claude-vscode.addToChat");
-    assert.equal(executedCommands.length, 1);
-    assert.equal(executedCommands[0].cmd, "claude-vscode.addToChat");
-    assert.equal(executedCommands[0].args[1].length, 2);
-
-    // 3c) Sandboxed Finder binary stream (`uploadedEntries` without local path) stages safely to disk, strips `..` traversal, and attaches to Codex
-    executedCommands.length = 0;
-    const stagedRes = await bridge.attachFilesToSideChat({
-      uploadedEntries: [
-        {
-          relPath: "../../spec notes.pdf",
-          isDir: false,
-          base64: Buffer.from("%PDF-1.7 test", "utf8").toString("base64"),
-        },
-      ],
-      targetHarness: "codex",
-    });
-    assert.equal(stagedRes.ok, true);
-    assert.equal(stagedRes.count, 1);
-    assert.equal(executedCommands.length, 1);
-    const stagedFsPath = executedCommands[0].args[0].fsPath;
-    assert.ok(
-      stagedFsPath.includes("staged-attachments") && stagedFsPath.endsWith("spec notes.pdf"),
-      `Expected staged path inside staged-attachments, got ${stagedFsPath}`
-    );
-    assert.equal(fs.readFileSync(stagedFsPath, "utf8"), "%PDF-1.7 test");
-    fs.rmSync(path.dirname(stagedFsPath), { recursive: true, force: true });
-
-    // 3d) Antigravity fallback focuses panel & copies quoted @file mention
-    executedCommands.length = 0;
-    clipboardText = "";
-    const spaceFile = path.join(tmp, "my doc.md");
-    fs.writeFileSync(spaceFile, "# Doc\n");
-    const agyRes = await bridge.attachFilesToSideChat({
-      filePaths: [spaceFile],
-      targetHarness: "antigravity",
-    });
-    assert.equal(agyRes.ok, true);
-    assert.equal(agyRes.via, "clipboard");
-    assert.ok(clipboardText.includes(`@"${spaceFile}"`));
-    assert.ok(
-      executedCommands.some((c) => c.cmd === "antigravity.panel.focus"),
-      "Antigravity attach/copy must focus antigravity.panel.focus"
-    );
-
-    bridge.dispose();
-  } finally {
-    Module._load = origLoad;
-    delete require.cache[bridgeModulePath];
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
 });
 
 // 52. 校验左侧栏极简防误触行尾微按钮（去除 5/6 图标大块白底悬浮窗，收敛为 `+`/`⋯` 锚定文字菜单）与 DeepSeek 冰川雾蓝浅色主题体系
@@ -4391,7 +4177,6 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
 
 // 53. 校验各家模型 Project 与普通对话（Conversations）严格分层隔离、宽泛目录防串名，以及全局 Code Review 边界修复
 test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safety & Global Code Review Fixes", async () => {
-  const { execFileSync } = require("node:child_process");
   const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
   const { AntigravityProvider } = require("../src/providers/antigravityProvider");
   const { CodexProvider } = require("../src/providers/codexProvider");
@@ -4448,7 +4233,6 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     writeAgyProj("agy-docs", "Documents", docsDir);
     writeAgyProj("default-cli-project", "CLI Project", "");
 
-    const { DatabaseSync } = require("node:sqlite");
     const agyDb = new DatabaseSync(agy._dbPath);
     agyDb.exec(`
       CREATE TABLE conversation_summaries (
@@ -4479,13 +4263,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     // 2) Seed Codex: project `Frontier Info` rooted at `~/Documents` with 1 assigned thread, plus 2 unassigned standalone threads (`project_id = NULL`)
     const codexDir = path.join(fakeHome, ".codex");
     fs.mkdirSync(codexDir, { recursive: true });
-    const cdx = new CodexProvider();
-    cdx._rootDir = codexDir;
-    cdx._stateDb = path.join(codexDir, "state_5.sqlite");
-    cdx._legacyDb = path.join(codexDir, "sqlite", "codex.db");
-    cdx._indexPath = path.join(codexDir, "session_index.jsonl");
-    cdx._globalStatePath = path.join(codexDir, ".codex-global-state.json");
-    cdx._locksDir = path.join(codexDir, "thread-writer-locks");
+    const cdx = new CodexProvider({ baseHome: fakeHome });
 
     const cdxDb = new DatabaseSync(cdx._stateDb);
     cdxDb.exec(`
@@ -4845,7 +4623,6 @@ test("Center Dashboard Active Stage strictly isolates focused Project from stand
 });
 
 test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/rename sync, Turn Directory Rail & Marketplace readiness", async () => {
-  const { DatabaseSync } = require("node:sqlite");
   const { extractSessionTurnOutline } = require("../src/core/turnOutline");
   const {
     parseCliArgs,
@@ -4870,15 +4647,9 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(explorerView.contextualTitle, undefined);
 
     // 2) Codex companion catalog & global-state SQLite reconciliation (`sqlite/codex.db` + `.codex-global-state.sqlite`)
-    const codexDir = path.join(tmp, "codex");
+    const codexDir = path.join(tmp, ".codex");
     fs.mkdirSync(path.join(codexDir, "sqlite"), { recursive: true });
-    const cdx = new CodexProvider();
-    cdx._rootDir = codexDir;
-    cdx._stateDb = path.join(codexDir, "state_5.sqlite");
-    cdx._legacyDb = path.join(codexDir, "sqlite", "codex.db");
-    cdx._indexPath = path.join(codexDir, "session_index.jsonl");
-    cdx._globalStatePath = path.join(codexDir, ".codex-global-state.json");
-    cdx._globalStateSqlitePath = path.join(codexDir, ".codex-global-state.sqlite");
+    const cdx = new CodexProvider({ baseHome: tmp });
 
     const sdb = new DatabaseSync(cdx._stateDb);
     sdb.exec(`
@@ -5183,7 +4954,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
 
     // Runtime behavioral verification of WorkspaceBridge.jumpToSideChatTurn & invalidateTurnCursor
     {
-      const Module = require("node:module");
       const origLoad = Module._load;
       const executedCmds = [];
       let clipboardWrites = 0;
@@ -5732,8 +5502,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
 });
 
 test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cross-Workspace Project Access", async () => {
-  const Module = require("node:module");
-  const { DatabaseSync } = require("node:sqlite");
   const { AntigravityProvider } = require("../src/providers/antigravityProvider");
   const { CodexProvider } = require("../src/providers/codexProvider");
   const { ClaudeProvider } = require("../src/providers/claudeProvider");
@@ -5996,7 +5764,7 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
       "Expanding any Project in any workspace tab must display all cross-model conversations/tasks inside that Project"
     );
     assert.ok(
-      webviewJs.includes("bodyWrap.appendChild(createSessionRow(s, true));"),
+      webviewJs.includes("bodyWrap.appendChild(createSessionRow(s, true, proj));"),
       "Project session rows must always display their model label for cross-workspace clarity"
     );
     assert.ok(
@@ -6189,8 +5957,6 @@ test("Codex Native Turn-Jump State Machine (rn viewport parity), Cross-Platform 
 });
 
 test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Screen HUD/⌥⌘T Guard, Generics Preservation, Standalone Safety & Clean Uninstall", async () => {
-  const Module = require("node:module");
-  const { DatabaseSync } = require("node:sqlite");
   const { extractSessionTurnOutline } = require("../src/core/turnOutline");
   const {
     registerBuiltinHubMcpServer,
@@ -6519,7 +6285,7 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
     assert.equal(pkg.scripts["vscode:prepublish"], "npm test");
     const hook = pkg.scripts["vscode:uninstall"].split(" ");
     assert.equal(hook[0], "node");
-    require("node:child_process").execFileSync(process.execPath, [hook[1]], {
+    execFileSync(process.execPath, [hook[1]], {
       cwd: path.dirname(require.resolve("../package.json")),
       env: { ...process.env, HOME: mcpHome, USERPROFILE: mcpHome },
     });
@@ -6551,8 +6317,6 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
 });
 
 test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal Dropzone (.pptx/Finder) & 100% English Public Docs/UI", async () => {
-  const Module = require("node:module");
-  const { DatabaseSync } = require("node:sqlite");
   const {
     resolveStandaloneWorkspaceDir,
     ensureStandaloneWorkspaceDir,
@@ -6678,6 +6442,8 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     fs.mkdirSync(cldRealSlug, { recursive: true });
 
     const attachedCalls = [];
+    const pickedFile = path.join(realProjDir, "picker-input.json");
+    fs.writeFileSync(pickedFile, "{}");
     Module._load = function (req, parent, isMain) {
       if (req === "vscode") {
         return {
@@ -6690,6 +6456,11 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
             activeTextEditor: null,
             onDidCloseTerminal: () => ({ dispose() {} }),
             setStatusBarMessage: () => {},
+            showErrorMessage: text => assert.fail(text),
+            showOpenDialog: async options => {
+              assert.equal(options.openLabel, "Link to Session");
+              return [{fsPath:pickedFile}];
+            },
             showWarningMessage: async () => undefined,
             showInformationMessage: async () => undefined,
           },
@@ -6754,6 +6525,15 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       "Session spawned from standalone + button must stay pinned in CONVERSATIONS"
     );
     assert.equal(readProjectTopology(tmp).sessionOverrides["claude:cld-spawned-from-plus"]?.standalone, true);
+    // 重载期间旧侧栏可能仍传入推断的父目录。关联文件不得把原件移出项目。
+    svp.onExternalFsMutated = () => {};
+    const guessed = path.dirname(realProjDir);
+    await svp._handleMessage({type:"pickAndAddFsEntries",targetSessionKey:"codex:picker",
+      targetDir:guessed,targetProjectRoot:realProjDir});
+    assert.equal(fs.readFileSync(pickedFile,"utf8"),"{}");
+    assert.equal(fs.existsSync(path.join(guessed,path.basename(pickedFile))),false);
+    const links = require("../src/core/fileTreeSync").finalizeSessionFiles({sessionKey:"codex:picker",projectPath:realProjDir});
+    assert.ok(links.some(file => file.path === pickedFile));
     svp.dispose();
 
     // 4. Side Chat Turn Rail Dropzone title & sandboxed `.pptx` attachment relay to `chatgpt.addFileToThread`
@@ -6766,6 +6546,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       registry: reg,
       bridge,
     });
+    reg.detectFocusedSession = () => ({sessionId:"codex-drop-target",focusedAt:launchTs});
     codexRail._view = { visible: true, webview: { postMessage: async () => true } };
     codexRail.setExternalDragActive(true);
     assert.equal(codexRail._railUiMode, "dropzone");
@@ -6788,6 +6569,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     assert.ok(addFileCall, "Dropped .pptx must invoke chatgpt.addFileToThread");
     assert.ok(String(addFileCall.arg?.fsPath || "").endsWith("deck.pptx"));
     assert.equal(fs.existsSync(addFileCall.arg.fsPath), true);
+    reg.detectFocusedSession = nativeFocus;
     codexRail.dispose();
     bridge.dispose();
 
@@ -6795,7 +6577,6 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     const rootDir = path.resolve(__dirname, "..");
     for (const rel of [
       "README.md",
-      "README.en.md",
       "CHANGELOG.md",
       ".github/RELEASING.md",
       "Install-Workbench.command",
@@ -6916,7 +6697,6 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
 
     // 5b. CodexProvider.readStorage must never expose ~/.multi-harness-hub/Conversations as a Project even if Codex SQLite / global-state recorded it
     const { CodexProvider } = require("../src/providers/codexProvider");
-    const { DatabaseSync } = require("node:sqlite");
     const cdxHome = path.join(tmp, ".codex");
     fs.mkdirSync(cdxHome, { recursive: true });
     const cdxDbPath = path.join(cdxHome, "state_5.sqlite");
@@ -7055,7 +6835,6 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     );
 
     // 8. collectGitDiff works cleanly on promoted monorepo subdirectory projects and scopes diff to that subdirectory
-    const { execFileSync } = require("node:child_process");
     const gitBin = resolveGitBinary();
     if (gitBin) {
       const monoRoot = path.join(tmp, "monorepo-root");
@@ -7063,18 +6842,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
       const pkgB = path.join(monoRoot, "packages", "pkg-b");
       fs.mkdirSync(pkgA, { recursive: true });
       fs.mkdirSync(pkgB, { recursive: true });
-      const git = (args) =>
-        execFileSync(gitBin, args, {
-          cwd: monoRoot,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: "Test",
-            GIT_AUTHOR_EMAIL: "test@example.com",
-            GIT_COMMITTER_NAME: "Test",
-            GIT_COMMITTER_EMAIL: "test@example.com",
-          },
-        });
+      const git = fixtureGit(gitBin, monoRoot);
       git(["init", "-b", "main"]);
       fs.writeFileSync(path.join(pkgA, "a.js"), "const a = 1;\n", "utf8");
       fs.writeFileSync(path.join(pkgB, "b.js"), "const b = 1;\n", "utf8");
@@ -7100,9 +6868,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
 });
 
 test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultra-Shard Highlight", async () => {
-  const { DatabaseSync } = require("node:sqlite");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v203-test-"));
-  const Module = require("node:module");
   const origLoad = Module._load;
   try {
     const rootDir = path.resolve(__dirname, "..");
@@ -7462,7 +7228,6 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
 test("v2.0.11 Regression: Antigravity multi-app_data_dir (antigravity-cli) session deletion & anti-resurrection tombstone", async () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-agy-cli-del-"));
   try {
-    const { DatabaseSync } = require("node:sqlite");
     const agyRoot = path.join(tmpHome, ".gemini", "antigravity");
     const cliRoot = path.join(tmpHome, ".gemini", "antigravity-cli");
     fs.mkdirSync(path.join(agyRoot, "conversations"), { recursive: true });
@@ -7747,7 +7512,6 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     atomicMutateJsonSync(ledgerFp, { count: 0 }, (cur) => ({ count: (cur.count || 0) + 2 }));
     assert.equal(JSON.parse(fs.readFileSync(ledgerFp, "utf8")).count, 3);
 
-    const { DatabaseSync } = require("node:sqlite");
     const cxRoot = path.join(tmp, ".codex");
     fs.mkdirSync(path.join(cxRoot, "sqlite"), { recursive: true });
     const stateDb = new DatabaseSync(path.join(cxRoot, "state_5.sqlite"));
@@ -7801,8 +7565,7 @@ test("read-only installer modes skip shell permission and quarantine changes", (
   }
 });
 
-test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hide, Antigravity addFileToChat resilience & mixed counts, drag icon opacity & prepack gate", async () => {
-  const Module = require("node:module");
+test("Glass imports sync before packaging and dragged brand icons retain their opacity", () => {
   const rootDir = path.join(__dirname, "..");
 
   // 1. Prepack gate & deploy Hub-authored glass.css auto-sync before baking out/main.js
@@ -7850,111 +7613,16 @@ test("v2.0.13 Anti-Regression Guards: VS Code 1.133+ Explorer > Conversations hi
     false,
     ".dragging-row must not apply container-level opacity < 1 over OEM brand SVGs"
   );
-
-  // 3. Antigravity attachFilesToSideChat: clipboard failure must NOT block native addFileToChat + panel.focus,
-  //    and mixed file+folder selection must accurately report attachedCount=1, copiedCount=2
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-agy-attach-"));
-  const origLoad = Module._load;
-  const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
-  delete require.cache[bridgeModulePath];
-  const calls = [];
-  let failClipboard = false;
-  let failCommands = false;
-  let statusMsg = "";
-
-  Module._load = function (request, parent, isMain) {
-    if (request === "vscode") {
-      return {
-        Uri: { file: (fsPath) => ({ scheme: "file", fsPath }) },
-        window: {
-          onDidCloseTerminal: () => ({ dispose() {} }),
-          setStatusBarMessage: (msg) => {
-            statusMsg = String(msg || "");
-          },
-        },
-        workspace: {
-          registerTextDocumentContentProvider: () => ({ dispose() {} }),
-          getConfiguration: () => ({ get: (_k, def) => def }),
-        },
-        commands: {
-          getCommands: async () => ["antigravity.addFileToChat", "antigravity.panel.focus"],
-          executeCommand: async (cmd, ...args) => {
-            calls.push({ cmd, args });
-            if (failCommands) throw new Error("Command unavailable");
-            return true;
-          },
-        },
-        env: {
-          clipboard: {
-            writeText: async (txt) => {
-              calls.push({ cmd: "clipboard.writeText", txt });
-              if (failClipboard) throw new Error("Simulated clipboard error");
-            },
-          },
-        },
-      };
-    }
-    return origLoad.call(this, request, parent, isMain);
-  };
-
-  try {
-    const { WorkspaceBridge } = require("../src/services/workspaceBridge");
-    const bridge = new WorkspaceBridge();
-    const fileA = path.join(tmp, "note.md");
-    const subDir = path.join(tmp, "docs");
-    fs.writeFileSync(fileA, "hello");
-    fs.mkdirSync(subDir);
-
-    // 3a. Clipboard failure still attaches file natively and focuses antigravity.panel.focus
-    failClipboard = true;
-    calls.length = 0;
-    const clipFailRes = await bridge.attachFilesToSideChat({
-      filePaths: [fileA],
-      targetHarness: "antigravity",
-    });
-    assert.equal(clipFailRes.ok, true);
-    assert.equal(clipFailRes.attachedCount, 1);
-    assert.equal(clipFailRes.copiedCount, 0);
-    assert.ok(calls.some((c) => c.cmd === "antigravity.addFileToChat"));
-    assert.ok(calls.some((c) => c.cmd === "antigravity.panel.focus"));
-
-    // 3b. Mixed file + folder selection reports honest attachedCount=1, copiedCount=2
-    failClipboard = false;
-    calls.length = 0;
-    const mixedRes = await bridge.attachFilesToSideChat({
-      filePaths: [fileA, subDir],
-      targetHarness: "antigravity",
-    });
-    assert.equal(mixedRes.ok, true);
-    assert.equal(mixedRes.count, 1);
-    assert.equal(mixedRes.attachedCount, 1);
-    assert.equal(mixedRes.copiedCount, 2);
-    assert.equal(mixedRes.via, "antigravity.addFileToChat+clipboard");
-    assert.ok(statusMsg.includes("Attached 1 file(s)") && statusMsg.includes("copied 2 @path(s)"));
-
-    failCommands = true;
-    calls.length = 0;
-    const fallback = await bridge.attachFilesToSideChat({ filePaths: [fileA, subDir], targetHarness: "antigravity" });
-    assert.deepEqual([fallback.ok, fallback.attachedCount, fallback.copiedCount], [true, 0, 2]);
-    assert.ok(calls.some((call) => call.cmd === "antigravity.agentSidePanelView.focus"));
-    failClipboard = true;
-    const failed = await bridge.attachFilesToSideChat({ filePaths: [fileA], targetHarness: "antigravity" });
-    assert.deepEqual([failed.ok, failed.attachedCount, failed.copiedCount], [false, 0, 0]);
-
-    bridge.dispose();
-  } finally {
-    Module._load = origLoad;
-    delete require.cache[bridgeModulePath];
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
 });
 
-// 将进程隔离的窗口、路由和原生协议用例纳入提交、打包与 CI 使用的主门禁。
-test("Global projects, filesystem sync, data safety and persistent Codex handoff", () => {
-  const paths = fs.readdirSync(__dirname)
-    .filter(name => name.endsWith(".test.js") && !name.endsWith(".ui.test.js") && name !== path.basename(__filename))
-    .sort().map(name => path.join(__dirname, name));
-  require("node:child_process").execFileSync(process.execPath, ["--test", "--test-concurrency=4", ...paths], { stdio: "inherit" });
+// 按功能目录发现独立测试。需要浏览器或 VS Code 的用例由 CI 在对应平台运行。
+test("Run all non-UI regression suites in isolated processes", () => {
+  const paths = fs.readdirSync(__dirname, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith(".test.js") && !entry.name.endsWith(".ui.test.js"))
+    .map(entry => path.join(entry.parentPath, entry.name))
+    .filter(file => file !== __filename).sort();
+  assert.ok(paths.length, "No regression suites found");
+  execFileSync(process.execPath, ["--test", "--test-concurrency=4", ...paths], { stdio: "inherit" });
 });
 
 (async () => {

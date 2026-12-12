@@ -1,3 +1,4 @@
+// 解析 Antigravity 公开历史中的对话与附件
 "use strict";
 
 const { publicAttachment, publicToolInput } = require("./nativePublicHistory");

@@ -2,7 +2,7 @@
 "use strict";
 
 const fs = require("node:fs");
-const { isPrivateCodexItem } = require("../core/nativePublicHistory");
+const { extractTextFromContentBlocks, isPrivateCodexItem } = require("../core/nativePublicHistory");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
@@ -14,6 +14,7 @@ const { imageCandidates, inspectImage } = require("./mergedHistoryImages");
 
 const PAGE_ITEMS = 40;
 const TEXT_CHUNK = 12000;
+const ATTACHMENT_TYPES = new Set(["input_image", "output_image", "input_audio", "input_file", "image", "file"]);
 const SECRET_KEY = /^(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|client_secret|private_key|(?:.*[_-])?(?:token|api[_-]?key|access[_-]?key))$/i;
 const INTERNAL_KEY = /^(?:encrypted(?:_.*)?|reasoning(?:_.*)?|internal_chat_message_metadata_passthrough|system|developer|system_prompt|developer_instructions|thinking|redacted_thinking|signature)$/i;
 
@@ -35,6 +36,12 @@ function attachment(value) {
   return redact(value?.filename || value?.name || value?.path || value?.file_id || value?.url || "embedded native attachment");
 }
 
+// 记录、消息和内容块都可能单独携带内部标记，不能只检查最外层。
+function publicPart(item) {
+  return !isPrivateCodexItem(item) && !["system", "developer"].includes(item?.role) &&
+    !["reasoning", "analysis", "thinking", "redacted_thinking"].includes(item?.type);
+}
+
 // 格式化工具参数和结果，同时过滤嵌套对象中的私密内容。
 function printable(value) {
   if (typeof value === "string") {
@@ -47,33 +54,38 @@ function printable(value) {
   const result = JSON.stringify(value, (key, val) => {
     if (SECRET_KEY.test(key)) return "[redacted]";
     if (INTERNAL_KEY.test(key)) return undefined;
+    if (val && typeof val === "object" && !publicPart(val)) return "[private content omitted]";
     if (val && typeof val === "object" && ["image","input_image","output_image"].includes(val.type)) return "[Native attachment] " + attachment(val.path || val.file_id || val.image_url || val);
-    if (val && typeof val === "object" && (["system", "developer"].includes(val.role) ||
-      ["reasoning", "analysis", "thinking", "redacted_thinking"].includes(val.type) || val.channel === "analysis")) return "[private content omitted]";
     return typeof val === "string" ? redact(val) : val;
   }, 2);
   return result || "";
 }
 
-// 按原始顺序拼接 Codex 公开消息的文本和附件引用。
+// 一次遍历生成展示正文、去重文本和附件引用，避免重复脱敏或从展示字符串反推附件。
 function content(parts) {
-  if (!Array.isArray(parts)) return printable(parts);
-  return parts.map((p) => {
-    if (typeof p === "string") return redact(p);
-    if (["input_text", "output_text", "text"].includes(p?.type)) return redact(p.text);
-    if (["input_image", "input_audio", "input_file", "image", "file"].includes(p?.type)) {
-      return "[Native attachment] " + attachment(p.filename || p.path || p.file_id || p.image_url || p.audio_url || p.file_url || p);
+  if (!Array.isArray(parts)) {
+    const body = printable(parts);
+    return { body, mirror: body, refs: [] };
+  }
+  const display = [], text = [], refs = [];
+  for (const p of parts) {
+    if (typeof p === "string" || ["input_text", "output_text", "text"].includes(p?.type)) {
+      const value = redact(typeof p === "string" ? p : p.text);
+      if (value) { display.push(value); text.push(value); }
+    } else if (ATTACHMENT_TYPES.has(p?.type)) {
+      const ref = attachment(p.filename || p.path || p.file_id || p.image_url || p.audio_url || p.file_url || p);
+      refs.push(ref);
+      display.push("[Native attachment] " + ref);
     }
-    return "";
-  }).filter(Boolean).join("\n");
+  }
+  return { body: display.join("\n"), mirror: text.join("\n"), refs };
 }
 
 // 从 Codex 原始事件中提取允许展示的字段，并标记可能重复的镜像消息。
 function publicEntry(record) {
   const p = record?.payload;
-  if (!p || isPrivateCodexItem(p)) return null;
   let label, body, mirror, refs = [];
-  if (record.type === "event_msg" && ["user_message", "agent_message"].includes(p.type)) {
+  if (record.type === "event_msg") {
     label = p.type === "user_message" ? "User" : "Assistant";
     body = redact(p.message);
     refs = [p.images, p.local_images, p.attachments].filter(Array.isArray).flat().map(attachment);
@@ -82,9 +94,7 @@ function publicEntry(record) {
   } else if (record.type === "response_item") {
     if (p.type === "message" && ["user", "assistant"].includes(p.role)) {
       label = p.role === "user" ? "User" : "Assistant";
-      body = content(p.content);
-      refs = Array.isArray(p.content) ? p.content.filter((c) => ["input_image", "input_audio", "input_file", "image", "file"].includes(c?.type)).map((c) => content([c]).slice("[Native attachment] ".length)) : [];
-      mirror = Array.isArray(p.content) ? content(p.content.filter((c) => ["input_text","output_text","text"].includes(c?.type))) : body;
+      ({ body, mirror, refs } = content(p.content));
     } else if (["function_call", "custom_tool_call", "local_shell_call", "web_search_call", "tool_search_call", "image_generation_call"].includes(p.type)) {
       label = "Tool call · " + redact(p.name || p.type);
       body = printable(p.arguments ?? p.input ?? p.action ?? p.revised_prompt);
@@ -94,7 +104,7 @@ function publicEntry(record) {
       body = printable(p.output ?? p.tools);
     } else return null;
   } else return null;
-  if (mirror !== undefined && /^\s*(?:<environment_context>|<permissions instructions>|<subagent_notification>|# AGENTS\.md instructions\s*\n\s*<INSTRUCTIONS>)/i.test(mirror)) return null;
+  if (mirror !== undefined && (!body.trim() || /^\s*(?:<environment_context>|<permissions instructions>|<subagent_notification>|# AGENTS\.md instructions\s*\n\s*<INSTRUCTIONS>)/i.test(mirror))) return null;
   if (p.call_id) label += " · " + redact(p.call_id);
   return { label, body, timestamp: typeof record.timestamp === "string" ? record.timestamp : "", mirror, refs };
 }
@@ -102,7 +112,7 @@ function publicEntry(record) {
 // 逐行读取快照内的 JSONL，以原始字节记录分页位置，兼容 CRLF 和多字节字符。
 async function* records(filePath, start, end, identity) {
   if (start >= end) return;
-  const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   let stream;
   try {
     const stat = await handle.stat();
@@ -131,19 +141,65 @@ async function* records(filePath, start, end, identity) {
   } finally { stream.destroy(); }
 }
 
-// 按会话所属宿主选择公开记录解析器，检查记录归属。
-function normalizeEntry(source, record) {
-  if (!record || typeof record !== "object") return null;
+// 历史正文、图片索引和合并记忆共用归属校验和可见范围。记忆只取人机消息的文本。
+function publicRecord(source, record, messagesOnly) {
+  if (!record || typeof record !== "object" || !publicPart(record)) return null;
+  const id = source.nativeId || source.id;
+  if ([record.sessionId, record.conversation_id, record.conversationId].some(owner => owner && owner !== id)) return null;
+  if (source.harness === "claude") {
+    const message = record.message;
+    if (!message || !publicPart(message)) return null;
+    if (!Array.isArray(message.content)) return record;
+    const content = message.content.filter(part => publicPart(part) && (!messagesOnly || part?.type === "text"))
+      .map(part => part?.type === "tool_result" && Array.isArray(part.content)
+        ? { ...part, content: part.content.filter(publicPart) } : part);
+    return { ...record, message: { ...message, content } };
+  }
+  if (source.harness === "antigravity") {
+    if (messagesOnly && !["USER_INPUT", "PLANNER_RESPONSE"].includes(record.type)) return null;
+    return { ...record,
+      media: !messagesOnly && Array.isArray(record.media) ? record.media.filter(publicPart) : [],
+      tool_calls: !messagesOnly && Array.isArray(record.tool_calls) ? record.tool_calls.filter(publicPart) : [],
+    };
+  }
+  const p = record.payload;
+  if (!p || !publicPart(p)) return null;
+  const payload = { ...p };
+  if (record.type === "event_msg") {
+    if (!["user_message", "agent_message"].includes(p.type)) return null;
+    if (typeof p.message !== "string") payload.message = "";
+    for (const key of ["images", "local_images", "attachments"]) {
+      if (Array.isArray(p[key])) payload[key] = messagesOnly ? [] : p[key].filter(publicPart);
+    }
+  } else if (record.type === "response_item" && p.type === "message") {
+    if (Array.isArray(p.content)) payload.content = p.content.filter(publicPart);
+    if (messagesOnly) payload.content = [{ type: "text", text: extractTextFromContentBlocks(payload.content) }];
+  } else {
+    if (messagesOnly) return null;
+    if (Array.isArray(p.output)) payload.output = p.output.filter(publicPart);
+  }
+  return { ...record, payload };
+}
+
+// 同时从过滤后的记录生成文本和图片，保证翻页和按序号预览时所见一致。
+function normalizeEntry(source, raw, { messagesOnly = false, includeImages = false } = {}) {
+  const record = publicRecord(source, raw, messagesOnly);
+  if (!record) return null;
   let entry;
   if (source.harness === "claude") {
-    if (source.nativeId && record.sessionId && record.sessionId !== source.nativeId) return null;
     entry = normalizeClaudePublicRecord(record, printable);
   } else if (source.harness === "antigravity") {
     entry = normalizeAntigravityPublicRecord(record, printable);
   } else {
-    return publicEntry(record);
+    entry = publicEntry(record);
   }
-  return entry && { ...entry, body: redact(entry.body), label: redact(entry.label) };
+  if (!entry || (messagesOnly && !["User", "Assistant"].includes(entry.label))) return null;
+  if (source.harness === "claude" || source.harness === "antigravity") {
+    entry.body = redact(entry.body);
+    entry.label = redact(entry.label);
+  }
+  if (includeImages) entry.images = imageCandidates(record, source.harness);
+  return entry;
 }
 
 // 从游标开始生成可见条目，合并镜像消息并将长文本分段。
@@ -155,9 +211,9 @@ async function* visible(source, cursor) {
       yield { label: "History notice", body: "Unreadable native record.", timestamp: "", after: { offset: row.next, last } };
       continue;
     }
-    let entry = normalizeEntry(source, record);
+    let entry = normalizeEntry(source, record, { includeImages: true });
     if (!entry) continue;
-    const images = imageCandidates(record, source.harness);
+    const images = entry.images;
     const before = last;
     if (entry.mirror !== undefined) {
       const hash = crypto.createHash("sha256").update(entry.label + "\n" + entry.mirror).digest("hex");
@@ -243,17 +299,18 @@ async function snapshotSource(source) {
     try {
       const stat = await fs.promises.stat(source.filePath);
       if (stat.isFile()) {
+        const identity = { dev: stat.dev, ino: stat.ino };
         let verified = true;
         if (!source.harness || source.harness === "codex") {
           verified = false;
-          for await (const row of records(source.filePath, 0, stat.size)) {
+          for await (const row of records(source.filePath, 0, stat.size, identity)) {
             if (!row.text.trim()) continue;
             const record = JSON.parse(row.text);
             verified = record.type === "session_meta" && record.payload?.id === source.id;
             break;
           }
         }
-        if (verified) result.push({ id, nativeId: source.id, filePath: source.filePath, harness: source.harness, end: stat.size, identity: { dev: stat.dev, ino: stat.ino } });
+        if (verified) result.push({ id, nativeId: source.id, filePath: source.filePath, harness: source.harness, end: stat.size, identity });
       }
     } catch { /* Keep other sources available. */ }
     if (!source.harness || source.harness === "codex") {
@@ -288,8 +345,7 @@ async function loadImage(locator) {
   for await (const row of records(source.filePath, offset, end, source.identity)) {
     if (crypto.createHash("sha256").update(row.text).digest("hex") !== hash) break;
     const record = JSON.parse(row.text);
-    if (!normalizeEntry(source, record)) break;
-    const value = imageCandidates(record, source.harness)[ordinal];
+    const value = normalizeEntry(source, record, { includeImages: true })?.images[ordinal];
     if (value) return inspectImage(value);
   }
   return { error: "The original record has changed. Refresh history to reload it." };
@@ -307,7 +363,8 @@ function historyHtml(nonce) {
 const api=acquireVsCodeApi(), byId=(id)=>document.getElementById(id);
 let labels=new Map(), previews=new Map();
 for(const action of ['prev','next','refresh']) byId(action).onclick=()=>{byId('prev').disabled=true;byId('next').disabled=true;api.postMessage({action});};
-window.addEventListener('message',({data})=>{
+window.addEventListener('message',({data,origin,source})=>{
+  if(!origin || origin==='null' || origin!==window.origin || !source || !data)return;
   if(data.type==='init'){
     byId('heading').textContent=data.title; labels=new Map(data.sources.map(s=>[s.id,s.title]));
     byId('sources').replaceChildren();
@@ -344,11 +401,10 @@ api.postMessage({action:'ready'});</script></body></html>`;
 }
 
 // 打开只读面板，处理翻页、刷新、图片预览和继续目标会话操作。
-function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey, onContinue }) {
-  const safeTitle = redact(title || "Merged history");
+function showMergedSessionHistory(vscode, { title, sources, resolveSources, targetId, targetKey, onContinue }) {
+  let safeTitle = redact(title || "Merged history");
   const panel = vscode.window.createWebviewPanel("harnessHub.mergedSessionHistory", safeTitle,
     vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
-  const names = sources.map(({ id, key, title: name, harness }) => ({ id: key || id, title: redact([harness, name || id].filter(Boolean).join(" · ")) }));
   const target = sources.find((s) => targetKey ? s.key === targetKey : s.id === targetId) || sources[0];
   const nativeTargetKey = target?.key || target?.id;
   const pages = [];
@@ -366,7 +422,8 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
       if (loadingImage) { await send({ type: "image", token: message.token, error: "Another image is loading. Try again." }); return; }
       loadingImage = true;
       try {
-        await send({ type: "image", token: message.token, ...await loadImage(locator) });
+        const result = await loadImage(locator);
+        if (images.has(message.token)) await send({ type: "image", token: message.token, ...result });
       } catch { await send({ type: "image", token: message.token, error: "Original image unavailable." }); }
       finally { loadingImage = false; }
       return;
@@ -385,10 +442,24 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
     busy = true;
     try {
       let target = index;
-      if (message.action === "ready") {
+      if (message.action === "refresh") {
+        snapshots = null;
+        pages.length = 0;
+        images.clear();
+        hasNext = false;
+        target = index = 0;
+        if (resolveSources) {
+          sources = resolveSources();
+          safeTitle = redact(sources[0].title || "Merged history");
+          panel.title = safeTitle;
+        }
+      }
+      if (message.action === "ready" || message.action === "refresh") {
+        const names = sources.map(({ id, key, title: name, harness }) => ({
+          id: key || id, title: redact([harness, name || id].filter(Boolean).join(" · ")),
+        }));
         await send({ type: "init", title: safeTitle, sources: names, targetKey: nativeTargetKey, canContinue: Boolean(onContinue) });
-      } else if (message.action === "refresh") { snapshots = null; pages.length = 0; target = 0; }
-      else if (message.action === "prev" && index > 0) target--;
+      } else if (message.action === "prev" && index > 0) target--;
       else if (message.action === "next" && hasNext) target++;
       else return;
       if (!snapshots) {
@@ -428,4 +499,4 @@ function showMergedSessionHistory(vscode, { title, sources, targetId, targetKey,
   return panel;
 }
 
-module.exports = { showMergedSessionHistory, readMergedPage, isReadablePublicHistory };
+module.exports = { showMergedSessionHistory, readMergedPage, isReadablePublicHistory, normalizeHistoryEntry: normalizeEntry };

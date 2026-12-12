@@ -1,3 +1,4 @@
+// 解析 Claude 对话中的公开消息和工具记录
 "use strict";
 
 const { publicAttachment, publicToolInput } = require("./nativePublicHistory");

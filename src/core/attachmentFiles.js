@@ -1,3 +1,4 @@
+// 核对拖入文件的路径与内容，暂存没有可用路径的附件
 "use strict";
 
 const fs = require("node:fs");

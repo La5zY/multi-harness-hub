@@ -2,6 +2,23 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.2.0] - 2026-12-13
+
+- Show each project root once. Expand **Files** for its contents. Registered subprojects keep their own headings without a duplicate folder in the parent tree.
+- Rename projects inline with **F2**. The **Files** menu now stays open when clicked and asks for confirmation before renaming a linked folder on disk.
+- Link files or folders to a session without moving the originals. Linked folders follow new children, respect exclusions, and show a notice when the preview is incomplete.
+- Studio checks the last exported content before saving. If another document or an editor changed the destination, compare it or choose another path. Stale task cards cannot resend a pending assignment.
+- Live Room shares deliverables independently. Replacing a task board or shared memory requires an explicit request with the current room revision.
+- File pickers and drops verify the native chat throughout delivery. Codex turn navigation resumes tracking new database entries after a rollback.
+- Merged history checks message ownership and visibility, and refreshes archived sources. Edited memory entries are checked again for conflicts before copying.
+- Keep selection on a renamed project and refresh linked files across windows even when the original conversation log has not changed.
+- Discard callbacks from a closed Side Chat and reject actions from stale merged history or memory views.
+- Protect user MCP settings during upgrades. Preserve unrelated TOML examples and array tables, skip identical writes and report configurations that cannot be merged safely.
+- Drag conversations between projects and providers to merge histories. The drop target stays the native chat for future messages. Source projects retain a link, and activity stays with its original project.
+- Open **Memory · N** to review local excerpts, compare sources, resolve conflicts and manage personal notes. Memory is created on demand for groups only. It never updates project memory or sends messages to a provider.
+- Use **Files · N** to filter the existing project tree to one conversation. Click it again or choose **All files** to clear the filter without switching chats.
+- Restore individual conversations or dissolve a group. Manual notes and edits can be saved locally before dissolution. Concurrent changes require a refresh.
+
 ## [2.1.1] - 2026-12-12
 
 - Studio follows documents, slides and canvases when their project moves. Reusing the old directory for another project no longer sends edits to its copy. Explicit exports outside the project keep their destination.

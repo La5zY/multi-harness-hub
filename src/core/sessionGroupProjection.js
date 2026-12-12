@@ -1,3 +1,4 @@
+// 生成合并行和来源链接，分别计算组与项目的活动状态
 "use strict";
 
 // 只有目标可见时才收起来源，离线、归档或超出列表上限的目标不会吞掉其余会话。
@@ -30,10 +31,27 @@ function projectSessionGroups(data, groups, selectedKey = "") {
   const counts = Object.fromEntries(Object.keys(data.counts || {}).map(k => [k, 0]));
   for (const s of sessions) counts[s.harness] = (counts[s.harness] || 0) + 1;
   counts.all = sessions.length;
+  // 跨项目时，在来源项目保留通向合并记忆的轻量链接。同一目标只显示一次，不参与会话计数或活动计算。
+  const projects = (data.projects || []).map(project => {
+    const original = project.sessions || [];
+    // 组行汇总成员状态，项目灯只统计原生归属，避免跨项目合并后借灯。
+    const nativeActivity = original.some(s => s.activityState === "running") ? "running" :
+      original.some(s => s.activityState === "needs_you") ? "needs_you" : "";
+    const projected = { ...project, sessions: rows(original), nativeActivity };
+    if (project.isVirtual || projected.sessions.length === original.length) return projected;
+    const links = new Set(original.map(s => hidden.get(keyOf(s))).filter(Boolean));
+    for (const session of projected.sessions) links.delete(keyOf(session));
+    if (links.size) {
+      projected.mergedLinks = [...links].map(key => {
+        const { harness, id, title, projectName } = byKey.get(key);
+        return { harness, id, title, projectName };
+      });
+    }
+    return projected;
+  });
   return { activeSessionKey, data: {
-    ...data, counts, sessions,
+    ...data, counts, sessions, projects,
     standaloneSessions: rows(data.standaloneSessions || []),
-    projects: (data.projects || []).map(p => ({ ...p, sessions: rows(p.sessions || []) })),
   } };
 }
 

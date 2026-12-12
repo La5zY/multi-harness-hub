@@ -223,13 +223,27 @@ function parseRolloutTurn(line, state) {
   const event = record.type === "event_msg";
   if (event && payload.type === "thread_rolled_back" && Number.isSafeInteger(payload.num_turns) && payload.num_turns > 0) {
     // 原生撤回按模型轮次计数；引导输入可以与同轮的首条问题共用 turn_id。
+    const withdrawn = state.withdrawn ??= { turns: new Set(), messages: new Set(), unmatched: [] };
+    const rollbackAt = parseTimestampMs(record.timestamp);
     let count = payload.num_turns;
     while (count-- > 0 && state.turns.length) {
-      const removed = state.turns.pop();
-      if (removed.nativeTurnId) state.byTurnId.delete(removed.nativeTurnId);
-      while (removed.nativeTurnId && state.turns.at(-1)?.nativeTurnId === removed.nativeTurnId) state.turns.pop();
+      const id = state.turns.at(-1).nativeTurnId;
+      if (id) {
+        withdrawn.turns.add(id);
+        state.byTurnId.delete(id);
+      }
+      do {
+        const removed = state.turns.pop();
+        if (removed.messageId) withdrawn.messages.add(removed.messageId);
+        // 旧日志可能只给轮次 ID，而 WAL 只给消息 ID，或反之。优先使用撤回前已核对过的身份。
+        if (removed.walIdentity) {
+          rememberWithdrawnRow(withdrawn, removed.walIdentity);
+        } else if (!id || !removed.messageId) {
+          withdrawn.unmatched.push({ index: state.turns.length, key: removed.key, nativeTurnId: id,
+            messageId: removed.messageId, timestamp: removed.timestamp, rollbackAt });
+        }
+      } while (id && state.turns.at(-1)?.nativeTurnId === id);
     }
-    state.rolledBack = true;
     state.mirror = null;
     state.turnId = "";
     return;
@@ -266,6 +280,21 @@ function parseRolloutTurn(line, state) {
   }
 }
 
+// 仅在识别旧数据时借助顺序与原文。不能把索引下标或相同提示词永久视作撤回凭证。
+function matchesWalRow(local, row) {
+  if (!local || !row || local.key !== row.key) return false;
+  if (local.nativeTurnId && row.nativeTurnId && local.nativeTurnId !== row.nativeTurnId) return false;
+  if (local.messageId && row.messageId && local.messageId !== row.messageId) return false;
+  if (local.rollbackAt && row.timestamp > local.rollbackAt) return false;
+  return !local.timestamp || !row.timestamp || row.timestamp <= local.timestamp + 2000;
+}
+
+// 同轮引导消息可能共享 turn_id，能定位到单条消息时优先使用 item_id。
+function rememberWithdrawnRow(withdrawn, row) {
+  if (row.messageId) withdrawn.messages.add(row.messageId);
+  else if (row.nativeTurnId) withdrawn.turns.add(row.nativeTurnId);
+}
+
 // 结构化历史和原生追加日志可能暂时相差数轮。只在同一轮次的原文匹配后接续日志。
 function reconcileCodexTurns(indexed, recorded) {
   if (!indexed.length) return recorded;
@@ -290,6 +319,10 @@ function reconcileCodexTurns(indexed, recorded) {
   const first = anchor + 1 - indexed.length;
   const synced = indexed.map((turn, i) => {
     const local = recorded[first + i];
+    if (local && !local.walIdentity && (!local.nativeTurnId || !local.messageId) &&
+        (turn.nativeTurnId || turn.messageId) && matchesWalRow(local, turn)) {
+      local.walIdentity = { nativeTurnId: turn.nativeTurnId, messageId: turn.messageId };
+    }
     if (!local?.response || local.key !== turn.key ||
         (local.nativeTurnId && turn.nativeTurnId && local.nativeTurnId !== turn.nativeTurnId) ||
         (local.messageId && turn.messageId && local.messageId !== turn.messageId) ||
@@ -347,8 +380,19 @@ function parseCodexTurns(session, baseHome) {
   const log = rolloutPath ? codexLogs.scan(rolloutPath,
     () => ({ sessionId: "", turnId: "", turns: [], byTurnId: new Map(), mirror: null }), parseRolloutTurn) : null;
   const validLog = log && (!log.sessionId || log.sessionId === sid);
-  const turns = validLog && log.rolledBack && log.sessionId === sid
-    ? log.turns : reconcileCodexTurns(indexed, validLog ? log.turns : []);
+  // WAL 与日志先后落盘。只屏蔽已撤回的旧记录，让新的数据库轮次和回复继续即时进入目录。
+  const withdrawn = validLog ? log.withdrawn : null;
+  // 首次打开时日志中可能已有撤回。只在首次成功的索引快照中认领候选，后续同位置的新输入不再参与匹配。
+  if (withdrawn?.unmatched.length && !transient) {
+    for (const removed of withdrawn.unmatched) {
+      const row = indexed[removed.index];
+      if (matchesWalRow(removed, row)) rememberWithdrawnRow(withdrawn, row);
+    }
+    withdrawn.unmatched.length = 0;
+  }
+  const current = withdrawn ? indexed.filter(turn =>
+    !withdrawn.turns.has(turn.nativeTurnId) && !withdrawn.messages.has(turn.messageId)) : indexed;
+  const turns = reconcileCodexTurns(current, validLog ? log.turns : []);
   const counts = new Map();
   const promptKey = prompt => prompt.replace(/…$/, "").trimEnd();
   for (const t of turns) {
