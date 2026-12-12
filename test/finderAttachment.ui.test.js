@@ -7,6 +7,25 @@ const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const { launchFixture } = require("./attachmentWorkbench.ui.test");
 const execute = promisify(execFile);
+const virtualDisplay = process.argv.includes("--virtual-display");
+
+// 无物理输入设备的虚拟机将系统拖放板与 Chromium 投递分开驱动。宿主必须自行识别文件并改变命中范围。
+async function dropOnVirtualDisplay(f, box, files, fast, cancel) {
+  if (cancel) return;
+  await delay(fast ? 100 : 550);
+  const cdp = await f.context.newCDPSession(f.page);
+  const target = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const data = { items: [], files, dragOperationsMask: 1 };
+  try {
+    for (const type of ["dragEnter", "dragOver", "drop"]) {
+      await cdp.send("Input.dispatchDragEvent", { type, ...target, data });
+      if (type !== "drop") await delay(fast ? 25 : 100);
+    }
+  } finally {
+    await cdp.send("Input.cancelDragging").catch(() => {});
+    await cdp.detach();
+  }
+}
 
 // 拖动源从输入框右侧进入，路线不经过 Hub 侧栏、Nexus 或左缘传感器。
 async function dragToComposer(f, files, fast, cancel = false) {
@@ -16,8 +35,13 @@ async function dragToComposer(f, files, fast, cancel = false) {
   const x = Math.round(origin.x + box.x + box.width / 2);
   const y = Math.round(origin.y + box.y + box.height / 2);
   await execute("./macosFileDrag", [String(f.pid), String(x), String(y), "100", ...files], {
-    cwd: f.dir, env: { ...process.env, HUB_TEST_FAST_DRAG: fast ? "1" : "0", HUB_TEST_CANCEL_DRAG: cancel ? "1" : "0" }, timeout: 8000,
+    cwd: f.dir, timeout: 8000,
+    env: {
+      ...process.env, HUB_TEST_FAST_DRAG: fast ? "1" : "0",
+      HUB_TEST_CANCEL_DRAG: cancel ? "1" : "0", HUB_TEST_VIRTUAL_DISPLAY: virtualDisplay ? "1" : "0",
+    },
   });
+  if (virtualDisplay) await dropOnVirtualDisplay(f, box, files, fast, cancel);
 }
 
 async function run() {
@@ -46,8 +70,12 @@ async function run() {
     });
     const collapsed = () => rail.waitForFunction(() => innerWidth < 60 && !document.body.classList.contains("is-dropzone"), undefined, { timeout: 4000 });
     await collapsed();
-    // 进入接收区后返回拖动源并松手。不得留下一条投递命令或遮挡下一次操作。
+    console.log(virtualDisplay ? "Virtual display, AppKit drag board and Chromium hit testing" : "AppKit cross-process drag");
+    // 取消后不得留下投递命令或遮挡下一次操作。虚拟显示器只预热，不在目标放置。
     await dragToComposer(f, [f.file], false, true);
+    if (virtualDisplay) {
+      await rail.waitForFunction(() => innerWidth > 100 && document.body.classList.contains("is-dropzone"), undefined, { timeout: 4000 });
+    }
     assert.ok(messages().some(m => m.event === "files"));
     await collapsed();
     assert.equal(messages().filter(m => m.type === "received" || m.type === "nativeDrop").length, 0);
@@ -75,6 +103,7 @@ async function run() {
         if (sourceError) throw sourceError;
       }
       assert.equal(events.filter(m => m.type === "nativeDrop").length, 0);
+      assert.ok(events.some(m => m.event === "files"), "every batch requires a fresh AppKit file signal");
       const delivered = events.filter(m => m.type === "received").map(m => m.file);
       assert.equal(delivered.length, files.length);
       for (const source of files) {

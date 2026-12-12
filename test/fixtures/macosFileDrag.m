@@ -85,6 +85,15 @@ int main(int argc, const char *argv[]) {
         }
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        // 虚拟显示器没有物理鼠标，AppKit 会直接取消合成拖动。只在独立测试进程写入临时文件的拖放类型。
+        if ([NSProcessInfo.processInfo.environment[@"HUB_TEST_VIRTUAL_DISPLAY"] boolValue]) {
+            NSPasteboard *board = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+            [board clearContents];
+            if (![board writeObjects:files]) return 75;
+            // 拖放板的类型只在来源应用存活时可用，保留足够的系统采样时间。
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.20]];
+            return 0;
+        }
         NSPoint target = NSMakePoint(atof(argv[2]), NSMaxY(NSScreen.screens.firstObject.frame) - atof(argv[3]));
         NSPoint start = NSMakePoint(target.x + atof(argv[4]), target.y);
         sourceWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(start.x - 32, start.y - 32, 64, 64)

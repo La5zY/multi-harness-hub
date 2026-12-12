@@ -55,7 +55,7 @@ jobs:
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|macOS recovers a Finder move|moving into hidden storage|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
 
-      - name: Verify macOS file drags directly into Side Chat
+      - name: Check AppKit drag signals and center drops on the virtual display
         if: runner.os == 'macOS'
         timeout-minutes: 7
         run: |
@@ -65,7 +65,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
           export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/Visual Studio Code.app/Contents/MacOS/Code"
           test -x "$VSCODE_EXECUTABLE"
-          node test/finderAttachment.ui.test.js
+          node test/finderAttachment.ui.test.js --virtual-display
 
   build:
     if: github.event_name != 'push' || !github.event.deleted
