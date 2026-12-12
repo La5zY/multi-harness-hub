@@ -94,6 +94,7 @@
 
   const state = {
     projects: [],
+    unavailableProjects: [],
     sessions: [],
     standaloneSessions: [],
     counts: { all: 0, antigravity: 0, codex: 0, claude: 0 },
@@ -1147,7 +1148,7 @@
       }
     });
     input.addEventListener("blur", () => {
-      if (done) return;
+      if (done || !isEditingAny()) return;
       done = true;
       onCommit(input.value);
     });
@@ -1728,12 +1729,19 @@
     "dragenter",
     (ev) => {
       if (activeInternalDrag || !hasExternalFileDragTypes(ev.dataTransfer)) return;
+      // An unclaimed dragenter makes VS Code disable iframe hit-testing before the pointer reaches the drop target.
+      ev.preventDefault();
       dockSideChatZone.style.display = "flex";
       dockSideChatZone.textContent = `→ Attach to ${activeSideChatName()}`;
       dockParentZone.style.display = "none";
       dockPromoteZone.style.display = "none";
       dockDetachZone.style.display = "none";
       dragOutDock.classList.add("visible");
+      // The dock can cover the entire project row in a short Explorer pane.
+      if (ev.target?.closest?.("[data-drop-target], button[data-filter]") &&
+          dragOutDock.contains(document.elementFromPoint(ev.clientX, ev.clientY))) {
+        dragOutDock.classList.remove("visible");
+      }
     },
     true
   );
@@ -1754,7 +1762,8 @@
     }
   });
 
-  const { toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
+  const { newDragId, mayNeedDropRetry, toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
+  window.hubFileDragAndDrop.prepareSideChatOnTransit(active => vscode.postMessage({ type: "previewFileDrag", active }));
 
   // 清除拖拽过程中的所有高亮样式、悬停自动展开定时器与底部拖拽投递坞
   function clearDragVisuals() {
@@ -1807,40 +1816,6 @@
     dragOutDock.classList.add("visible");
   }
 
-  // 判断用户从左栏拖出文件并在窗口右侧松手时，是否应自动桥接挂载为右侧 Side Chat 附件
-  function shouldRelayUnhandledDropToSideChat(ev, session) {
-    if (!session || !session.payload || !session.payload.path) return false;
-    if (session.internalDropHandled || session.cancelledByEsc) return false;
-    const dropEffect = ev.dataTransfer ? ev.dataTransfer.dropEffect : "none";
-    if (dropEffect && dropEffect !== "none") return false;
-
-    const endX = typeof ev.screenX === "number" && ev.screenX !== 0 ? ev.screenX : session.lastScreenX;
-    const endY = typeof ev.screenY === "number" && ev.screenY !== 0 ? ev.screenY : session.lastScreenY;
-    if (!endX && !endY) return false;
-
-    // On macOS, pressing Escape animates the drag preview back to startScreenX before firing dragend
-    if (
-      typeof ev.screenX === "number" &&
-      ev.screenX !== 0 &&
-      Math.abs(ev.screenX - session.startScreenX) < 48 &&
-      Math.abs(session.lastScreenX - session.startScreenX) > 120
-    ) {
-      return false;
-    }
-
-    const winLeft = typeof window.screenX === "number" ? window.screenX : window.screenLeft || 0;
-    const winTop = typeof window.screenY === "number" ? window.screenY : window.screenTop || 0;
-    const winW = window.outerWidth || 0;
-    const winH = window.outerHeight || 0;
-    if (winW <= 0 || winH <= 0) return false;
-
-    const relX = endX - winLeft;
-    const relY = endY - winTop;
-    // 严格收紧到右侧辅助栏（Side Chat）所在区域，避免在中间编辑器被拒放或窗口外松手误触发附件挂载
-    const minRightZoneX = Math.max((window.innerWidth || 260) + 180, winW * 0.72);
-    return relX >= minRightZoneX && relX <= winW - 4 && relY >= 28 && relY <= winH - 20;
-  }
-
   // 为任意文件行、文件夹行或项目头绑定「拖出」数据源（支持拖出到主编辑器、Side Chat、Finder 桌面及树内其他目录）
   // Make any file row, folder row, or project header draggable out to Editor, Side Chat, OS Finder, or sibling/parent folders
   function bindTreeDragSource(el, payload) {
@@ -1851,6 +1826,7 @@
       closeCtxMenu();
       activeInternalDrag = payload;
       activeDragSession = {
+        dragId: payload.path ? newDragId() : "",
         payload,
         startScreenX: ev.screenX || 0,
         startScreenY: ev.screenY || 0,
@@ -1867,7 +1843,7 @@
       if (!ev.dataTransfer) return;
 
       ev.dataTransfer.effectAllowed = "all";
-      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify(payload));
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ ...payload, dragId: activeDragSession.dragId }));
       if (payload.path) {
         const uri = toFileUri(payload.path);
         const uriList = `${uri}\r\n`;
@@ -1899,9 +1875,9 @@
         state.pendingRenderAfterHover = false;
         renderAll();
       }
-      if (shouldRelayUnhandledDropToSideChat(ev, finishedSession)) {
+      if (finishedSession?.payload?.path && mayNeedDropRetry(ev, finishedSession)) {
         vscode.postMessage({
-          type: "attachToSideChat",
+          type: "attachToSideChat", dragId: finishedSession.dragId, offerRetry: true,
           filePaths: [finishedSession.payload.path],
         });
       }
@@ -1925,6 +1901,7 @@
   ) {
     if (!el) return;
 
+    el.dataset.dropTarget = "true";
     const canMoveProjectHere = (source) =>
       acceptsProjectFolder && targetProjectRoot && targetDir &&
       !isSameOrSubPath(targetDir, source) && source !== targetProjectRoot;
@@ -2126,7 +2103,7 @@
       clearDragVisuals();
       activeInternalDrag = null;
       const payload = await readDroppedPayload(captured);
-      vscode.postMessage({ type: "attachToSideChat", targetHarness, ...payload });
+      vscode.postMessage({ type: "attachToSideChat", targetHarness, dragId: captured.internal?.dragId, ...payload });
     });
   }
 
@@ -3626,7 +3603,7 @@
     );
 
     // 首次安装且本地还没有任何会话时，展示环境检查向导入口
-    if (state.projects.length === 0 && state.sessions.length === 0) {
+    if (!state.projects.length && !state.unavailableProjects.length && !state.sessions.length) {
       const box = document.createElement("div");
       box.className = "empty";
       box.textContent = "No local sessions yet. Click + to start a chat or open Setup.";
@@ -3658,7 +3635,7 @@
     bindTreeDropTarget(projHeader, { openAsProjectOnly: true });
     projSection.appendChild(projHeader);
 
-    if (!realProjects.length) {
+    if (!realProjects.length && !state.unavailableProjects.length) {
       const emp = document.createElement("div");
       emp.className = "empty";
       emp.textContent = "No matching projects";
@@ -4115,6 +4092,21 @@
       };
       for (const root of children.get("") || []) renderProject(root, projSection);
     }
+    // 使用独立的静态提示行，避免绑定项目选择、删除和文件拖放入口。
+    for (const project of state.unavailableProjects) {
+      const row = document.createElement("div");
+      row.className = "unavailable-project";
+      row.style.cssText = "display:flex;align-items:center;gap:5px;padding:3px 6px;height:27px;user-select:none";
+      row.title = `Project folder unavailable. Check the original path: ${project.path}`;
+      const name = document.createElement("span");
+      name.className = "proj-name";
+      name.textContent = project.name;
+      const status = document.createElement("span");
+      status.className = "proj-count";
+      status.textContent = "Offline";
+      row.append(name, status);
+      projSection.appendChild(row);
+    }
     frag.appendChild(projSection);
 
     // ---- 第二部分：CONVERSATIONS（不属于任何 Project 的独立对话） ----
@@ -4275,6 +4267,19 @@
 
     if (msg.type === "state") {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
+      const unavailable = Array.isArray(msg.unavailableProjects) ? msg.unavailableProjects : [];
+      const availabilityChanged = unavailable.length !== state.unavailableProjects.length ||
+        unavailable.some((project, index) => project.path !== state.unavailableProjects[index].path);
+      state.unavailableProjects = unavailable;
+      // 悬停不能让失联前的项目行和操作菜单继续生效。
+      if (availabilityChanged) {
+        closeCtxMenu();
+        const owner = listContainer.querySelector(".rename-input")?.closest(".project-group");
+        if (owner && !state.projects.some(p => !p.isVirtual && p.id === owner.dataset.projectId)) {
+          state.editingProjectId = "";
+          state.editingFsKey = "";
+        }
+      }
       projectParents = indexProjectParents(state.projects, msg.foldProjectPaths);
       projectActivity = new Map();
       directProjectActivity = new Map();
@@ -4340,6 +4345,7 @@
       );
       const forceNow = Boolean(
         msg.initialLoad ||
+          availabilityChanged ||
           state.forceNextStateRender ||
           genuinelySwitchedToNewSession ||
           activeSessionClearedFromBackend

@@ -29,6 +29,46 @@ function sidebarHtml() {
   return buildAgentSessionsSidebarHtml(webview, "/", new ProviderRegistry().getCatalog());
 }
 
+// 唯一项目失联时仍显示名称和旧路径，但不能打开、删除或接收拖放。
+async function checkOfflineProject(page, send) {
+  const project = { name: "Saved <project>", path: "/old/projects/folder" };
+  const online = { ...project, id: "original", canOpenFolder: true, sessions: [] };
+  await send({ type: "state", initialLoad: true, projects: [online], sessions: [] });
+  await page.locator(".project-header").click({ button: "right" });
+  assert.equal(await page.locator(".ctx-menu.open").count(), 1);
+  await send({ type: "state", projects: [], sessions: [], unavailableProjects: [project] });
+  assert.equal(await page.locator(".ctx-menu.open").count(), 0);
+  const row = page.locator(".unavailable-project");
+  assert.equal(await row.locator(".proj-name").textContent(), project.name);
+  assert.equal(await row.locator(".proj-count").textContent(), "Offline");
+  assert.ok((await row.getAttribute("title")).includes(project.path));
+  assert.equal(await page.locator(".project-header, .project-group, .setup-cta").count(), 0);
+  assert.equal(await row.locator("button, a, [draggable=true], [data-project-id]").count(), 0);
+  assert.equal(await page.getByText("No matching projects", { exact: true }).count(), 0);
+  const previous = await page.evaluate(() => window.sent.length);
+  await row.click();
+  await row.click({ button: "right" });
+  await page.keyboard.press("Delete");
+  await row.evaluate(el => {
+    if (el.draggable || el.tabIndex >= 0) throw Error("Interactive offline project");
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/uri-list", "file:///other/project");
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+    }
+  });
+  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), previous), []);
+  await send({ type: "state", projects: [online], sessions: [] });
+  assert.equal(await row.count(), 0);
+  await page.locator(".project-header").press("F2");
+  await page.locator(".rename-input").fill("Stale edit");
+  await send({ type: "state", projects: [], sessions: [], unavailableProjects: [project] });
+  assert.equal(await page.locator(".rename-input").count(), 0);
+  assert.equal(await row.count(), 1);
+  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), previous), []);
+  await page.mouse.move(0, 0);
+}
+
 // 在真实 CSS 动画和悬停状态下核对运行灯，避免选中、Git 改动或过期的 DOM 状态冒充工作中。
 async function checkActivity(page, send) {
   await page.locator('button[data-filter="all"]').click();
@@ -223,19 +263,22 @@ async function checkAttachmentDrop(page) {
       fs.writeFileSync(file, Buffer.from([index, 255, 0, 17]));
       return file;
     });
-    const chip = page.locator('button[data-filter="codex"]');
-    const bounds = await chip.boundingBox();
-    const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-    for (const type of ["dragEnter", "dragOver", "drop"]) {
-      await session.send("Input.dispatchDragEvent", { type, ...point, data: { items: [], files, dragOperationsMask: 1 } });
+    for (const [index, harness] of ["codex", "claude", "antigravity"].entries()) {
+      const chip = page.locator(`button[data-filter="${harness}"]`);
+      const bounds = await chip.boundingBox();
+      const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      for (const type of ["dragEnter", "dragOver", "drop"]) {
+        await session.send("Input.dispatchDragEvent", { type, ...point, data: { items: [], files, dragOperationsMask: 1 } });
+      }
+      await page.waitForFunction(target => window.sent.some(m => m.type === "attachToSideChat" && m.targetHarness === target), harness);
+      const messages = await page.evaluate(() => window.sent.filter(m => m.type === "attachToSideChat"));
+      assert.equal(messages.length, index + 1);
+      const received = messages.at(-1);
+      assert.equal(received.targetHarness, harness);
+      assert.deepEqual(received.failures, []);
+      assert.deepEqual(received.entries.map(e => [e.relPath, e.base64]),
+        names.map((name, i) => [name, Buffer.from([i, 255, 0, 17]).toString("base64")]));
     }
-    await page.waitForFunction(() => window.sent.some(m => m.type === "attachToSideChat"));
-    const messages = await page.evaluate(() => window.sent.filter(m => m.type === "attachToSideChat"));
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].targetHarness, "codex");
-    assert.deepEqual(messages[0].failures, []);
-    assert.deepEqual(messages[0].entries.map(e => [e.relPath, e.base64]),
-      names.map((name, i) => [name, Buffer.from([i, 255, 0, 17]).toString("base64")]));
   } finally {
     await session.detach();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -355,6 +398,7 @@ async function run() {
         // 按当前筛选条件计算应显示的独立聊天标题。
         standalone.filter((s) => harness === "all" || harness === s.harness).map((s) => s.title));
     }
+    await checkOfflineProject(page, send);
     await checkActivity(page, send);
     await checkSessionFocus(page, send);
     await checkMergedHistoryMenu(page, send);

@@ -1480,6 +1480,10 @@ class AgentSessionsSidebarProvider {
         break;
       }
 
+      case "previewFileDrag":
+        this._onInternalFileDragState?.(Boolean(msg.active), true);
+        break;
+
       case "internalFileDragState": {
         if (this._onInternalFileDragState) {
           this._onInternalFileDragState(Boolean(msg.active));
@@ -2128,6 +2132,7 @@ class AgentSessionsSidebarProvider {
 
     const dedupKey = JSON.stringify({
       projects: data.projects,
+      unavailableProjects: data.unavailableProjects || [],
       standaloneSessions: data.standaloneSessions,
       counts: data.counts,
       activityCounts: data.activityCounts,
@@ -2148,6 +2153,7 @@ class AgentSessionsSidebarProvider {
       type: "state",
       foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
       projects: data.projects,
+      unavailableProjects: data.unavailableProjects || [],
       sessions: data.sessions,
       standaloneSessions: data.standaloneSessions,
       counts: data.counts,

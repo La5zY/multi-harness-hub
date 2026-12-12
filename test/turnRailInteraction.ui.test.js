@@ -85,10 +85,44 @@ async function run() {
       const { x, y, width, height } = await dots.nth(index).boundingBox();
       return { x: x + width / 2, y: y + height / 2 };
     }
+    // 跨过左栏的文件会提前展开接收区。取消时不留下阻挡轮次点击的透明层。
+    const preview = active => send({ type: "previewFileDrag", active, revision: 0 });
+    await preview(true);
+    await frame.waitForFunction(() => innerWidth > 350 && document.body.classList.contains("is-dropzone"));
+    await preview(false);
+    await frame.waitForFunction(() => innerWidth < 50 && !document.body.classList.contains("is-dropzone"));
+    await preview(true);
+    await frame.waitForFunction(() => !document.body.classList.contains("is-dropzone"));
     const initial = await center(8);
     await page.mouse.move(initial.x, initial.y);
     await frame.waitForFunction(() => document.body.classList.contains("is-revealed") && !document.getElementById("turnHoverCaption").hidden);
     await frame.evaluate(() => new Promise(resolve => setTimeout(resolve, 350)));
+
+    // 放大后的首尾节点已偏离静止坐标。用户读到的编号、按下的节点和请求必须一致。
+    const railBox = await page.locator("iframe").first().boundingBox();
+    for (const delta of [-38, -33, 33, 37]) {
+      const y = Math.floor(initial.y) + delta;
+      await page.mouse.move(railBox.x + 6, y);
+      await page.waitForTimeout(420);
+      const preview = await frame.evaluate(clientY => {
+        const nodes = Array.from(document.querySelectorAll(".tdr-node"));
+        const distance = node => {
+          const rect = node.getBoundingClientRect();
+          return Math.abs(clientY - rect.top - rect.height / 2);
+        };
+        return {
+          closest: Number(nodes.sort((a,b) => distance(a)-distance(b))[0].dataset.turnIdx),
+          label: document.getElementById("turnHoverIdx").textContent,
+          focal: document.querySelector(".tdr-node.is-focal")?.dataset.turnIdx,
+        };
+      }, y - railBox.y);
+      assert.equal(preview.label, "#" + (preview.closest + 1), "preview must follow the visible dot");
+      assert.equal(Number(preview.focal), preview.closest);
+      await page.mouse.down();
+      await page.mouse.up();
+      const jump = await frame.evaluate(() => window.messages.filter(m => m.type === "jumpToSessionTurn").at(-1));
+      assert.equal(jump.turnIndex, preview.closest);
+    }
 
     let checkedDots = 0;
     for (const index of [7, 5, 2, 4, 15, 11, 8, 2, 7, 10]) {
@@ -97,6 +131,7 @@ async function run() {
       await page.mouse.move(p.x, p.y);
       await page.mouse.down();
       await new Promise(r => setTimeout(r, 180));
+      const heldLabel = await frame.locator("#turnHoverIdx").textContent();
       await page.mouse.up();
       const { down, jumps } = await frame.evaluate(() => ({
         down: window.downs.at(-1),
@@ -104,6 +139,7 @@ async function run() {
       }));
       // 指针移入时动画可能把原坐标变成节点间隙；只有按到节点才应锁定这个轮次。
       if (down !== undefined) {
+        assert.equal(heldLabel, "#" + (Number(down) + 1), "the preview stays on the pressed turn during animation");
         assert.equal(jumps.at(-1)?.turnIndex, Number(down), "jump to the dot under pointerdown");
         assert.equal(jumps.length, before + 1, "one jump per dot gesture");
         checkedDots++;
@@ -145,8 +181,10 @@ async function run() {
     await page.mouse.move(held.x, held.y);
     await page.mouse.down();
     await send({ type: "turnOutlineState", outline: { ...outline, sessionId: "other" } });
+    await send({ type: "turnOutlineState", outline });
     await page.mouse.up();
     assert.equal((await jumps()).length, afterScrub.length);
+    await send({ type: "turnOutlineState", outline: { ...outline, sessionId: "other" } });
     const activeIndex = () => frame.locator(".tdr-node.is-active").getAttribute("data-turn-idx");
     async function request(index) {
       await frame.locator(".tdr-node").nth(index).press("Enter");

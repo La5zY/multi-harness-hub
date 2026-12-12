@@ -494,6 +494,10 @@ class NexusDashboardController {
         if (msg.filePath) await this._bridge.openCodeFile(msg.filePath);
         break;
 
+      case "previewFileDrag":
+        this._onInternalFileDragState?.(Boolean(msg.active), true);
+        break;
+
       case "internalFileDragState":
         if (this._onInternalFileDragState) {
           this._onInternalFileDragState(Boolean(msg.active));

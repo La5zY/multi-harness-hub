@@ -288,19 +288,19 @@
     true
   );
 
-  const { toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
+  const { newDragId, mayNeedDropRetry, toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
+  window.hubFileDragAndDrop.prepareSideChatOnTransit(active => vscode.postMessage({ type: "previewFileDrag", active }));
 
-  // 为中央看板上的文件胶囊绑定原生拖拽能力（拖往窗口右侧松手时自动挂载到活跃 Side Chat）
+  // 为中央看板上的文件胶囊绑定原生拖拽能力，由接收面板决定附件归属
   function bindFileDragSource(el, filePath) {
     if (!el || !filePath) return;
     el.draggable = true;
     el.addEventListener("dragstart", (ev) => {
       activeNexusDrag = {
-        filePath,
+        dragId: newDragId(), filePath,
         startScreenX: ev.screenX || 0,
         lastScreenX: ev.screenX || 0,
         lastScreenY: ev.screenY || 0,
-        lastClientX: ev.clientX || 0,
         cancelledByEsc: false,
       };
       vscode.postMessage({ type: "internalFileDragState", active: true });
@@ -308,7 +308,7 @@
       const uri = toFileUri(filePath);
       const uriList = `${uri}\r\n`;
       ev.dataTransfer.effectAllowed = "copyLink";
-      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath }));
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath, dragId: activeNexusDrag.dragId }));
       ev.dataTransfer.setData("text/uri-list", uriList);
       ev.dataTransfer.setData("application/vnd.code.uri-list", uriList);
       ev.dataTransfer.setData("ResourceURLs", JSON.stringify([uri]));
@@ -320,40 +320,14 @@
       if (activeNexusDrag && (ev.screenX !== 0 || ev.screenY !== 0)) {
         activeNexusDrag.lastScreenX = ev.screenX;
         activeNexusDrag.lastScreenY = ev.screenY;
-        activeNexusDrag.lastClientX = ev.clientX;
       }
     });
     el.addEventListener("dragend", (ev) => {
       const snap = activeNexusDrag;
       activeNexusDrag = null;
       vscode.postMessage({ type: "internalFileDragState", active: false });
-      if (!snap || !snap.filePath || snap.cancelledByEsc) return;
-      const dropEffect = ev.dataTransfer ? ev.dataTransfer.dropEffect : "none";
-      if (dropEffect && dropEffect !== "none") return;
-      if (
-        typeof ev.screenX === "number" &&
-        ev.screenX !== 0 &&
-        Math.abs(ev.screenX - snap.startScreenX) < 48 &&
-        Math.abs(snap.lastScreenX - snap.startScreenX) > 100
-      ) {
-        return;
-      }
-      const endScreenX = typeof ev.screenX === "number" && ev.screenX !== 0 ? ev.screenX : snap.lastScreenX;
-      const endScreenY = typeof ev.screenY === "number" && ev.screenY !== 0 ? ev.screenY : snap.lastScreenY;
-      const winLeft = typeof window.screenX === "number" ? window.screenX : window.screenLeft || 0;
-      const winTop = typeof window.screenY === "number" ? window.screenY : window.screenTop || 0;
-      const winW = window.outerWidth || 0;
-      const winH = window.outerHeight || 0;
-      const relX = endScreenX - winLeft;
-      const relY = endScreenY - winTop;
-      if (
-        winW > 0 &&
-        relX >= winW * 0.62 &&
-        relX <= winW + 24 &&
-        relY >= -12 &&
-        relY <= winH + 24
-      ) {
-        vscode.postMessage({ type: "attachToSideChat", filePaths: [snap.filePath] });
+      if (mayNeedDropRetry(ev, snap)) {
+        vscode.postMessage({ type: "attachToSideChat", dragId: snap.dragId, offerRetry: true, filePaths: [snap.filePath] });
       }
     });
   }

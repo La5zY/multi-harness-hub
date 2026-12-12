@@ -30,7 +30,7 @@ const { isPaperDocumentPath } = require("./sessionFiles");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, atomicMutateJsonSync } = require("./fileStore");
 const { recordPathRemap, applyPathRemaps, resolvePathRemapStorePath } = require("./fileTreeSync");
 const {
-  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
+  readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, locateMovedDataDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 } = require("./projectFolderStore");
 const { readFileHeadTailUtf8 } = require("./fileChangeCache");
@@ -1189,6 +1189,12 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     }
     const key = rec.diskIdentity.slice(rec.diskIdentity.indexOf(":") + 1);
     const candidates = [...(index.get(key) || [])].filter(p => matchesProjectDirectory(rec, p, identify(p)));
+    if (!identity && candidates.length === 0) {
+      const moved = locateMovedDataDirectory({ ...rec, path: origin }, baseHome);
+      if (moved && !isTooBroadDir(moved, baseHome) && !isStandaloneScratchDir(moved, baseHome, { explicitProject: true })) {
+        candidates.push(moved);
+      }
+    }
     if (candidates.length !== 1) continue;
     const [dest] = candidates;
     const destinationIdentity = readDirectoryIdentity(dest);
@@ -1209,16 +1215,16 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     return dirty;
   });
   if (moves.length || upgrades.size) topo = readProjectTopology(baseHome);
-  const unavailable = [];
+  const unavailableProjects = [];
   const unavailableKeys = new Set();
   for (const [key, rec] of Object.entries(topo.customProjects)) {
     if (rec.diskIdentity && !matchesProjectDirectory(rec, rec.path, identify(rec.path))) {
-      unavailable.push(rec.path);
+      unavailableProjects.push({ path: rec.path, name: rec.name });
       unavailableKeys.add(key);
       delete topo.customProjects[key];
     }
   }
-  if (unavailable.length) {
+  if (unavailableProjects.length) {
     const insensitive = process.platform === "darwin" || process.platform === "win32";
     for (const ov of Object.values(topo.sessionOverrides)) {
       let root = normalizePath(ov.projectPath || "");
@@ -1235,7 +1241,7 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
       }
     }
   }
-  return { ...topo, unavailableProjectPaths: unavailable };
+  return { ...topo, unavailableProjects, unavailableProjectPaths: unavailableProjects.map(p => p.path) };
 }
 
 // 归档隐藏项目（写入 hiddenProjects 并移除自定义置顶注册，支持空壳项目或选择「仅归档隐藏」时持久化生效）

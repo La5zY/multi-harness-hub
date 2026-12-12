@@ -177,6 +177,28 @@ test("sidebar payload keeps two running lights independent from a clicked idle s
   verify("codex:idle");
 });
 
+test("sidebar refreshes when only the offline project notice changes", t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-offline-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const snapshot = { projects: [], sessions: [], standaloneSessions: [], counts: { all: 0 }, unavailableProjects: [] };
+  const registry = { _baseHome: baseHome, resolveDefaultHarness: () => "codex", detectFocusedSession: () => null,
+    loadAll: () => snapshot, computeFingerprint: () => "", detectAllCapabilities: () => ({}) };
+  const view = new AgentSessionsSidebarProvider("", registry, { hasGitLens: () => false });
+  t.after(() => view.dispose());
+  view._resolveEffectiveStorageDbPath = () => "";
+  const posted = [];
+  view._view = { webview: { postMessage: m => posted.push(m) } };
+  view.pushState();
+  const notice = { path: path.join(baseHome, "old"), name: "Original" };
+  snapshot.unavailableProjects = [notice];
+  view.pushState();
+  view.pushState();
+  snapshot.unavailableProjects = [];
+  view.pushState();
+  assert.deepEqual(posted.filter(m => m.type === "state").map(m => m.unavailableProjects), [[], [notice], []]);
+});
+
 test("a slow A followed by clicks B and C dispatches the latest navigation exactly once", async t => {
   const fs = require("node:fs"), path = require("node:path");
   const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-open-order-"));

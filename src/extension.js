@@ -305,13 +305,15 @@ function activate(context) {
     }
   };
   // 当左侧栏或中央看板开始/结束拖拽本地文件时，同步展开或收起右侧可见及活跃 Side Chat 的全屏附件投递区
-  const syncTurnRailsExternalDrag = (active = false) => {
-    const activeH = resolveActiveHarness();
+  const syncTurnRailsExternalDrag = (active = false, preview = false) => {
+    // 预热仅通知可见侧栏，避免拖拽时反复查询原生窗口的状态数据库。
+    if (preview) {
+      for (const rail of turnRails) rail.previewFileDrag(active);
+      return;
+    }
+    const activeH = active && !turnRails.some(rail => rail._view?.visible) ? resolveActiveHarness() : "";
     for (const rail of turnRails) {
-      const shouldExpand = Boolean(
-        active && (rail._view?.visible || !activeH || rail._harness === activeH)
-      );
-      rail.setExternalDragActive(shouldExpand);
+      rail.setExternalDragActive(Boolean(active && (rail._view?.visible || rail._harness === activeH)));
     }
   };
 
@@ -476,12 +478,8 @@ function activate(context) {
     welcomePanel.pushNexusState(true);
     refreshTurnRails(true);
   });
-  viewProvider.setOnInternalFileDragState((active) => {
-    syncTurnRailsExternalDrag(active);
-  });
-  welcomePanel.setOnInternalFileDragState((active) => {
-    syncTurnRailsExternalDrag(active);
-  });
+  viewProvider.setOnInternalFileDragState(syncTurnRailsExternalDrag);
+  welcomePanel.setOnInternalFileDragState(syncTurnRailsExternalDrag);
 
   // 切换活跃模型并按用户首选启动模式打开对应的右侧 Side Chat 或终端 CLI
   const launchHarness = async (harnessId, options = {}) => {

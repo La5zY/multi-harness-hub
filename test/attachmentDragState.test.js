@@ -282,3 +282,40 @@ test("finishing an earlier file read leaves the next drag active", async t => {
   assertDropzone(f);
   assert.equal(f.attachments.length, 1);
 });
+
+test("transit previews do not replace an active source drag or open a hidden panel", async t => {
+  const f = fixture(t);
+  await f.rail.previewFileDrag(true);
+  assert.deepEqual(f.messages.pop(), { type: "previewFileDrag", active: true, revision: 0 });
+  f.rail.setExternalDragActive(true);
+  f.messages.length = 0;
+  await f.rail.previewFileDrag(false);
+  assertDropzone(f);
+  assert.equal(f.messages.length, 0);
+  f.rail.setExternalDragActive(false);
+  f.view.visible = false;
+  f.messages.length = 0;
+  await f.rail.previewFileDrag(true);
+  assert.equal(f.messages.length, 0);
+});
+
+test("a lost source receipt never auto-attaches, and late target drops win over the retry", async () => {
+  const { deliverSideChatDrop } = require("../src/services/sideChatAttachments");
+  const deliveries = [], offers = [];
+  const bridge = { async attachFilesToSideChat(payload) { deliveries.push(payload.targetHarness); return { ok: true }; } };
+  const send = (id, retry, choose) => deliverSideChatDrop({
+    window: { async showInformationMessage(message, action) { offers.push(message); return choose?.(action); } },
+  }, bridge, null, retry ? "codex" : "claude", { filePaths: ["/fixture/deck.pptx"], dragId: id.repeat(32), offerRetry: retry });
+
+  await Promise.all([send("1", true), send("1", false), send("1", false)]);
+  assert.deepEqual(deliveries, ["claude"]);
+  assert.equal(offers.length, 0);
+  await send("2", true);
+  assert.equal(offers.length, 1);
+  assert.deepEqual(deliveries, ["claude"]);
+  await send("3", true, async action => { await send("3", false); return action; });
+  assert.deepEqual(deliveries, ["claude", "claude"]);
+  await send("4", true, action => action);
+  await send("4", false);
+  assert.deepEqual(deliveries, ["claude", "claude", "codex"]);
+});

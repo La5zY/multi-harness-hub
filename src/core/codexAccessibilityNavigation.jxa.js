@@ -6,7 +6,12 @@ function navigate(request, ax) {
   let dispatched = false, sessionVerified = false;
   const result = (ok, reason, keyboardSafe) => ({ ok, reason, dispatched, keyboardSafe, sessionVerified });
   if (ax.trusted && !ax.trusted()) return result(false, "accessibility_permission", false);
-  const area = ax.focusedArea(request);
+  // Electron can acknowledge the focus command before the guest frame has focus.
+  let area = ax.focusedArea(request);
+  for (let attempt = 0; !area && attempt < 4 && ax.wait; attempt++) {
+    ax.wait();
+    area = ax.focusedArea(request);
+  }
   if (!area) return result(false, "ax_focus_unavailable", false);
   const stillFocused = () => ax.same(area, ax.focusedArea(request));
   const fail = reason => result(false, reason, (!request.requireSessionMatch || sessionVerified) && stillFocused());
@@ -45,48 +50,68 @@ function navigate(request, ax) {
   }
   let before = snapshot();
   if (!before) return fail("ax_ambiguous_target");
+  // The last key can finish before Codex's 350 ms smooth-scroll correction.
+  // Probe without acting and allow the target to be mounted asynchronously.
+  if (request.probeOnly && request.promptIsUnique && expected) {
+    const deadline = Date.now() + 800;
+    for (let attempt = 0; attempt < 8 && Date.now() < deadline; attempt++) {
+      if (before.candidates.length === 1 && ax.visible(before.candidates[0], area)) break;
+      ax.wait();
+      if (!stillFocused()) return result(false, "ax_focus_changed", false);
+      before = snapshot();
+      if (!before) return fail("ax_ambiguous_target");
+    }
+  }
   sessionVerified = (!!request.sessionId && ax.routeSession?.(area) === request.sessionId) || before.matchedEvidence.size >= 2;
   if (request.probeOnly) return { ...result(false, "ax_probe", stillFocused() && (!request.requireSessionMatch || sessionVerified)),
     targetVisible: Boolean(request.promptIsUnique && expected && before.candidates.length === 1 &&
       stillFocused() && (!request.requireSessionMatch || sessionVerified) && ax.visible(before.candidates[0], area)),
     matchedEvidenceCount:before.matchedEvidence.size, renderedReferenceCount:before.indices.length, nativeMarkerCount:before.markers.size };
   if (request.requireSessionMatch && !sessionVerified) return result(false, "ax_session_unverified", false);
-  if (!request.promptIsUnique || !expected || !Number.isInteger(request.turnIndex) || request.turnIndex < 0 ||
-      !Number.isInteger(request.totalTurns) || request.turnIndex >= request.totalTurns || before.candidates.length > 1) return fail("ax_ambiguous_target");
-  if (before.candidates.length === 1 && ax.visible(before.candidates[0], area) && stillFocused()) return result(true, "ax_verified", true);
-  let target = before.candidates[0], action = "AXScrollToVisible";
+  const n = request.totalTurns;
+  if (!expected || !Number.isInteger(request.turnIndex) || request.turnIndex < 0 ||
+      !Number.isInteger(n) || request.turnIndex >= n) return fail("ax_ambiguous_target");
+  // 重复提问只能按经过完整校验的原生目录编号定位，不能用当前已挂载的同文气泡确认。
+  const completeDirectory = before.markers.size === n && [...before.markers.values()].every(Boolean) &&
+    [...before.markers.keys()].every(i => Number.isInteger(i) && i >= 1 && i <= n);
+  if (request.promptIsUnique ? before.candidates.length > 1 : !completeDirectory) return fail("ax_ambiguous_target");
+  let target = request.promptIsUnique && before.candidates[0], action = "AXScrollToVisible";
+  if (target && ax.visible(target, area) && stillFocused()) return result(true, "ax_verified", true);
   if (!target) {
-    const n = request.totalTurns;
-    // Model-specific imports can add or omit prompts. Verify the entire numbered native directory.
-    const completeDirectory = before.markers.size === n && [...before.markers.values()].every(Boolean) &&
-      [...before.markers.keys()].every(i => Number.isInteger(i) && i >= 1 && i <= n);
     if (completeDirectory) {
       target = before.markers.get(request.turnIndex + 1);
       action = "AXPress";
     } else {
       const deadline = Date.now() + 12000;
       const seenPages = new Set();
+      let waiting = 0;
       while (!target) {
         if (!stillFocused()) return result(false, "ax_focus_changed", false);
         if (Date.now() >= deadline || seenPages.size >= 128) return fail("ax_page_limit");
         const ids = before.indices;
-        if (!ids.length || !ax.pageEdge) return fail("ax_target_unavailable");
+        if (!ax.pageEdge || (!ids.length && !dispatched)) return fail("ax_target_unavailable");
         const low = Math.min(...ids), high = Math.max(...ids);
         const direction = request.turnIndex < low ? -1 : request.turnIndex > high ? 1 : 0;
-        if (!direction) return fail("ax_target_unavailable");
-        // Never guess a direction from elapsed time, total length, or the last click.
+        // Pages can keep their old rows or be empty while the next batch renders.
+        // Wait for a new observation without sending the same action a second time.
         const furthest = before.indexedBubbles.find(item => item.index === (direction > 0 ? high : low));
-        const edge = furthest && !ax.visible(furthest.el, area)
+        const edge = !ids.length || !direction ? null : furthest && !ax.visible(furthest.el, area)
           ? { el:furthest.el, position:"prompt-" + furthest.index } : ax.pageEdge(area, direction);
-        if (!edge) return fail("ax_page_boundary");
-        const signature = low + ":" + high + ":" + edge.position;
-        if (seenPages.has(signature)) return fail("ax_page_stalled");
-        seenPages.add(signature);
-        if (request.requireSessionMatch && !(ax.routeSession?.(area) === request.sessionId && request.sessionId) &&
-            before.matchedEvidence.size < 2) return result(false, "ax_session_unverified", false);
-        if (!stillFocused()) return result(false, "ax_focus_changed", false);
-        if (!ax.perform(edge.el, "AXScrollToVisible")) return fail("ax_action_unavailable");
-        dispatched = true;
+        const signature = edge && low + ":" + high + ":" + edge.position;
+        if (!edge || seenPages.has(signature)) {
+          if (!dispatched || ++waiting >= 8) {
+            if (!ids.length || !direction) return fail("ax_target_unavailable");
+            return fail(edge ? "ax_page_stalled" : "ax_page_boundary");
+          }
+        } else {
+          if (request.requireSessionMatch && !(ax.routeSession?.(area) === request.sessionId && request.sessionId) &&
+              before.matchedEvidence.size < 2) return result(false, "ax_session_unverified", false);
+          if (!stillFocused()) return result(false, "ax_focus_changed", false);
+          if (!ax.perform(edge.el, "AXScrollToVisible")) return fail("ax_action_unavailable");
+          dispatched = true;
+          seenPages.add(signature);
+          waiting = 0;
+        }
         ax.wait();
         if (!stillFocused()) return result(false, "ax_focus_changed", false);
         before = snapshot();
@@ -101,6 +126,7 @@ function navigate(request, ax) {
       before.matchedEvidence.size < 2) return result(false, "ax_session_unverified", false);
   if (!ax.perform(target, action)) return fail("ax_action_unavailable");
   dispatched = true;
+  if (!request.promptIsUnique) return result(false, "ax_unverified_viewport", false);
   for (let attempt = 0; attempt < 9; attempt++) {
     if (!stillFocused()) return result(false, "ax_focus_changed", false);
     const after = snapshot();
@@ -142,12 +168,26 @@ function macAccessibility() {
     if (!app || !["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.google.antigravity", "com.todesktop.230313mzl4w4u92"].includes(ObjC.unwrap(app.bundleIdentifier))) return null;
     if (request.editorPid && app.processIdentifier !== request.editorPid) return null;
     let el = attr($.AXUIElementCreateApplication(app.processIdentifier), "AXFocusedUIElement");
+    let innerFrame = null;
     for (let i = 0; el && i < 64; i++, el = attr(el, "AXParent")) {
       if (role(el) !== "AXWebArea") continue;
       const address = pageUrl(el);
       // The official editor serves its renderer from the installed openai.chatgpt extension resources.
       let decoded;
       try { decoded = decodeURIComponent(address); } catch { return null; }
+      // VS Code can expose the focused transcript as fake.html inside a host index.html.
+      // Require the immediately enclosing webview to own the same origin and editor frame ID.
+      const frame = /^(vscode-webview:\/\/[^/?#]+)\/(fake|index)\.html\?([^#]+)$/i.exec(address);
+      const id = frame && /(?:^|&)id=([\w-]+)(?:&|$)/.exec(frame[3])?.[1];
+      if (innerFrame) {
+        if (!frame || frame[2] !== "index" || frame[1] !== innerFrame.origin || id !== innerFrame.id ||
+            !/(?:^|&)extensionId=openai\.chatgpt(?:&|$)/i.test(frame[3])) return null;
+        return innerFrame.el;
+      }
+      if (frame && frame[2] === "fake" && id) {
+        innerFrame = { el, origin:frame[1], id };
+        continue;
+      }
       const vendorResource = /^https:\/\/[^/]*\.vscode-cdn\.net\//i.test(address) &&
         /\/openai\.chatgpt-[^/]+\/webview(?:\/|$)/i.test(decoded);
       const vendorFrame = /^vscode-webview:\/\//i.test(address) &&
@@ -169,17 +209,29 @@ function macAccessibility() {
     }
     return text.join(" ");
   }
+  // Codex localizes the navigation landmark and its bookmark labels together.
+  const markerLabels = [
+    ["User messages", /^Jump to user message (\d+)(?:, bookmarked turn)?$/i],
+    ["用户消息", /^跳转到用户消息\s*(\d+)(?:，已收藏此轮对话)?$/],
+    ["用戶訊息", /^跳至用戶訊息\s*(\d+)$/],
+    ["用戶訊息", /^跳至已加入書籤的第\s*(\d+)\s*則用戶訊息$/],
+    ["使用者訊息", /^跳至使用者訊息\s*(\d+)(?:，已加入書籤的對話輪次)?$/],
+  ];
   function markerPosition(el) {
-    let position = 0;
+    let position = 0, heading;
     for (const name of ["AXTitle", "AXDescription"]) {
-      const match = /^Jump to user message (\d+)(?:, bookmarked turn)?$/i.exec(string(el, name));
-      if (match) { position = Number(match[1]); break; }
+      const label = string(el, name);
+      for (const [title, pattern] of markerLabels) {
+        const match = pattern.exec(label);
+        if (match) { position = Number(match[1]); heading = title; break; }
+      }
+      if (position) break;
     }
     if (!position) return 0;
     for (let i = 0, parent = attr(el,"AXParent"); parent && i < 12; i++, parent = attr(parent,"AXParent")) {
       if (role(parent) === "AXWebArea") break;
       if (string(parent,"AXSubrole") === "AXLandmarkNavigation" &&
-          ["AXTitle","AXDescription"].some(name => string(parent, name) === "User messages")) return position;
+          ["AXTitle","AXDescription"].some(name => string(parent, name) === heading)) return position;
     }
     return 0;
   }
@@ -201,8 +253,12 @@ function macAccessibility() {
       if (role(parent) === "AXWebArea") break;
       if (!classes(parent).includes("thread-scroll-container")) continue;
       const viewport = rect(parent);
-      return !!viewport && Math.min(bubble.right, viewport.right, outer.right) > Math.max(bubble.x, viewport.x, outer.x) &&
-        Math.min(bubble.bottom, viewport.bottom, outer.bottom) > Math.max(bubble.y, viewport.y, outer.y);
+      if (!viewport) return false;
+      const top = Math.max(viewport.y, outer.y), bottom = Math.min(viewport.bottom, outer.bottom);
+      // The beginning of the question must be readable. A long prompt may exceed the viewport.
+      const leadingHeight = Math.min(40, bubble.bottom - bubble.y, bottom - top);
+      return leadingHeight > 0 && bubble.y >= top - 1 && bubble.y + leadingHeight <= bottom + 1 &&
+        Math.min(bubble.right, viewport.right, outer.right) > Math.max(bubble.x, viewport.x, outer.x);
     }
     return false;
   }

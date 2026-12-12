@@ -138,14 +138,41 @@ test("choosing a moved folder reconnects the same project outside observed paren
   const { home, folder } = fixture(t);
   const registry = new ProviderRegistry([], { baseHome: home });
   await registry.promoteIndependentProject(null, { projectPath: folder, name: "交付", session: { harness: "codex", id: "work" } });
-  const dest = path.join(home, "unrelated", "destination");
-  fs.mkdirSync(path.dirname(dest));
+  // 目标在模拟用户目录以外，所有平台均须手动确认。用户目录内的自动重连另有测试。
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "hub-external-parent-"));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const dest = path.join(outside, "destination");
   fs.renameSync(folder, dest);
   assert.equal(registry.loadAll().projects.length, 0);
   const selected = await registry.promoteIndependentProject(null, { projectPath: dest });
   assert.equal(selected.ok, true);
   assert.deepEqual(registry.loadAll().projects.map((p) => [p.path, p.name]), [[dest, "交付"]]);
   assert.equal(readProjectTopology(home).sessionOverrides["codex:work"].projectPath, dest);
+});
+
+// 同名目录占用旧路径时只提示原项目，不能让替换目录接收会话或继承项目别名。
+test("offline projects keep aliases without exposing replacement folders, sessions or hidden rows", async t => {
+  const { home, folder } = fixture(t);
+  const registry = new ProviderRegistry([], { baseHome: home });
+  await registry.promoteIndependentProject(null, { projectPath: folder, name: "Original" });
+  const { id } = registry.loadAll().projects[0];
+  await registry.renameProject(null, { projectId: id, projectPath: folder, newName: "客户交付" });
+  const parked = path.join(home, ".Trash", "original");
+  fs.mkdirSync(path.dirname(parked));
+  fs.renameSync(folder, parked);
+  fs.mkdirSync(folder);
+  const session = { id: "s", harness: "codex", belongsToRealProject: true, projectPath: folder };
+  const native = { harness: "codex", rawId: "native", name: "Replacement", path: folder, sessions: [session] };
+  const provider = { id: "codex", getSnapshot: () => ({ projects: [native], sessions: [session] }) };
+  const reopened = new ProviderRegistry([provider], { baseHome: home });
+  const snapshot = reopened.loadAll();
+  assert.deepEqual(snapshot.unavailableProjects, [{ name: "客户交付", path: folder }]);
+  assert.equal(snapshot.projectCounts.all, 0);
+  assert.ok(snapshot.projects.every(p => p.isVirtual && !p.path));
+  assert.deepEqual(snapshot.standaloneSessions.map(s => [s.id, s.projectId]), [["s", ""]]);
+  assert.deepEqual(registry.loadAll().projects, []);
+  hideProjectInTopology({ baseHome: home, projectId: id });
+  assert.deepEqual(reopened.loadAll().unavailableProjects, []);
 });
 
 // 验证共享宽泛目录的两个原生项目仍按原生身份分别编辑。

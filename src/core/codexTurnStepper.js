@@ -2,7 +2,7 @@
  * Codex Side Chat 原地轮次步进引擎（跨平台驱动 Codex 内置 `⌥↑` / `⌥↓` 轮次跳转监听器）：
  * - 根因背景：Codex 桌面端与 VS Code 插件共用同一套前端包，但 OpenAI 规定聊天区两侧留白 `< 48px`（总宽 `< 864px`）时自动卸载自带横线导航轨，且未开放跨插件滚屏命令；
  * - 不过 Codex 会话 Webview 始终挂载了不受宽度与 4 轮门槛限制的 `Alt+ArrowUp` / `Alt+ArrowDown` 原生逐轮滚屏监听器；
- * - 本模块精确推演 Codex 内部 `rn(e)` 视口状态机生成最短按键序列，并在确认宿主 IDE 处于前台焦点时安全投递组合键（支持随时中断与 macOS 辅助功能权限自检引导）。
+ * - 本模块精确推演 Codex 内部 `rn(e)` 视口状态机生成按键序列，并在确认宿主 IDE 处于前台焦点时安全投递组合键（支持随时中断与 macOS 辅助功能权限自检引导）。
  */
 "use strict";
 
@@ -20,22 +20,19 @@ const WINDOWS_POWERSHELL = path.win32.join(process.env.SystemRoot || "C:\\Window
 
 let _cachedHostIdePid = 0;
 
-// 按 Codex 前端 `rn(e)` 的真实滚屏判定规则，规划跳到目标轮次所需的最短 `up` / `down` 按键序列
+// 按 Codex 前端 `rn(e)` 的真实滚屏判定规则，规划跳到目标轮次所需的 `up` / `down` 按键序列
 function planCodexTurnKeySteps({ turnIndex = 0, totalTurns = 1, maxSteps = Infinity } = {}) {
   const total = Math.max(1, Math.trunc(Number(totalTurns)) || 1);
   if (!Number.isSafeInteger(total)) return { steps: [], reachedIdx: null, complete: false };
   const index = Math.max(0, Math.min(total - 1, Math.trunc(Number(turnIndex)) || 0));
-  // A reopened webview can restore its scroll position, and a user can scroll after any click.
-  // Neither VS Code nor Codex exposes a viewport cursor to another extension.
-  const fromTop = total + index;
-  const behindLast = total - 1 - index;
-  const fromBottom = total - 1 + 2 + behindLast;
-  if (Math.min(fromTop, fromBottom) > maxSteps) {
-    return { steps: [], reachedIdx: null, complete: false };
-  }
-  const steps = fromTop <= fromBottom
-    ? [...Array(total).fill("up"), ...Array(index).fill("down")]
-    : [...Array(total - 1).fill("down"), "up", "down", ...Array(behindLast).fill("up")];
+  // 末尾多条短消息可能共用同一最大滚动位置，从底部倒数会错一轮甚至多轮。
+  // 只有目标就是最后一轮时可以从末尾对齐，其他目标先回到首轮，再正向计数。
+  const seekLast = index === total - 1 && total > 2;
+  const count = seekLast ? total + 1 : total + index;
+  if (count > maxSteps) return { steps: [], reachedIdx: null, complete: false };
+  const steps = seekLast
+    ? [...Array(total - 1).fill("down"), "up", "down"]
+    : [...Array(total).fill("up"), ...Array(index).fill("down")];
   return { steps, reachedIdx: index, complete: true };
 }
 

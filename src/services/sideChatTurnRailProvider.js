@@ -105,6 +105,12 @@ class SideChatTurnRailProvider {
     }
   }
 
+  // 外部拖拽只预热已显示的接收面板，由前端在未实际进入时自动收起。
+  previewFileDrag(active) {
+    if (!this._view?.visible || this._externalDragActive) return;
+    return this._view.webview.postMessage({ type: "previewFileDrag", active, revision: this._dragRevision });
+  }
+
   // 当左侧树开始或结束拖拽本地文件时，同步展开或收起右侧 Side Chat 的附件拖放接力区（内置 12s 安全超时防卡死）
   setExternalDragActive(active = false) {
     if (this._externalDragSafetyTimer) {
@@ -226,21 +232,33 @@ class SideChatTurnRailProvider {
       }) || this._storageDbPath;
       const readFocus = () => this._detectLiveFocusedSession(null, storageDbPath);
       const native = readFocus();
-      const state = this._getViewProvider?.()?.getOpenSessionState(this._harness);
-      if (native?.isHomeScreen || (native?.sessionId && native.sessionId !== outline.sessionId) ||
-          resolveSessionFocus(this._harness, state, native) !== this._harness + ":" + outline.sessionId) {
+      const matchesSession = observed => {
+        const state = this._getViewProvider?.()?.getOpenSessionState(this._harness);
+        return !observed?.isHomeScreen && !observed?.navigationContextChanged &&
+          (!observed?.sessionId || observed.sessionId === outline.sessionId) &&
+          resolveSessionFocus(this._harness, state, observed) === this._harness + ":" + outline.sessionId;
+      };
+      if (!matchesSession(native)) {
         this.refresh(true);
         return reply("failed", "session_changed");
       }
       this._pendingTurn = request;
+      const context = turnNavigationContext(outline, native, readFocus, storageDbPath);
       const result = await this._bridge.jumpToSideChatTurn(this._registry, {
         harness: this._harness, sessionId: outline.sessionId, sessionTitle: outline.sessionTitle,
         projectPath: outline.projectPath, turnIndex: turn.index, turnNumber: turn.turnNumber,
         totalTurns: outline.totalTurns, prompt: turn.prompt,
         promptIsUnique: turn.uniquePrompt === true,
-        ...turnNavigationContext(outline, native, readFocus, storageDbPath),
+        ...context,
       });
       if (this._pendingTurn !== request) return reply("failed", "outline_changed");
+      if (result?.ok && (!view.visible || this._view !== view || !matchesSession(context.readNativeSessionId()) ||
+          (result.harness != null && result.harness !== this._harness) ||
+          (result.sessionId != null && result.sessionId !== outline.sessionId))) {
+        this.refresh(true);
+        return reply("failed", "session_changed");
+      }
+      if (result?.turnIndex != null && result.turnIndex !== turn.index) return reply("failed", "outline_changed");
       const status = result?.navigationStatus === "dispatched" ? "dispatched" :
         result?.ok && result.navigatedInPlace === true ? "confirmed" : "failed";
       if (status === "confirmed") this._selectedTurn = turn;

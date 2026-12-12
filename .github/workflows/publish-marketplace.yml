@@ -53,7 +53,7 @@ jobs:
         run: node --test test/fileSnapshotRegression.test.js test/dropImport.test.js test/attachmentDropPayload.test.js test/attachmentBridge.test.js test/attachmentDragState.test.js
       - name: Check project removal, recovery and metadata integrity
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
+        run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|macOS recovers a Finder move|moving into hidden storage|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
 
   build:
     if: github.event_name != 'push' || !github.event.deleted

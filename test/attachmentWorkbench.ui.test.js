@@ -40,14 +40,15 @@ async function launchFixture(chromium) {
   const extension = path.join(dir, "fixture");
   const workspace = path.join(dir, "workspace");
   for (const p of [extension, workspace, path.join(extension, "media")]) fs.mkdirSync(p, { recursive: true });
-  for (const name of ["fileDragAndDrop.js", "turnRail.js", "turnRail.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
+  for (const name of ["fileDragAndDrop.js", "turnRail.js", "turnRail.css", "agentSessionsSidebar.js", "agentSessionsSidebar.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
   fs.copyFileSync(path.join(root, "src/ui/turnRailTemplate.js"), path.join(extension, "turnRailTemplate.js"));
+  fs.copyFileSync(path.join(root, "src/ui/agentSessionsSidebarTemplate.js"), path.join(extension, "agentSessionsSidebarTemplate.js"));
   fs.writeFileSync(path.join(extension, "package.json"), JSON.stringify({
     name: "attachment-workbench-fixture", publisher: "fixture", version: "1.0.0",
     engines: { vscode: "^1.90.0" }, main: "./extension.js", activationEvents: ["onStartupFinished"],
     contributes: {
       viewsContainers: { secondarySidebar: [{ id: "codexSecondaryViewContainer", title: "Attachment Fixture", icon: "fixture.svg" }] },
-      views: { codexSecondaryViewContainer: [
+      views: { explorer: [{ type: "webview", id: "attachmentFixture.sidebar", name: "Attachment sources" }], codexSecondaryViewContainer: [
         { type: "webview", id: "attachmentFixture.native", name: "Codex fixture", visibility: "visible" },
         { type: "webview", id: "attachmentFixture.rail", name: "Side Turn Rail Empty", visibility: "visible" },
       ] },
@@ -57,17 +58,37 @@ async function launchFixture(chromium) {
   fs.writeFileSync(path.join(extension, "extension.js"), `
     const vscode=require('vscode');const fs=require('node:fs');const path=require('node:path');
     const {buildTurnRailHtml}=require('./turnRailTemplate');
-    const events=[];const save=m=>{events.push(m);fs.writeFileSync(${JSON.stringify(path.join(dir, "messages.json"))},JSON.stringify(events));};
+    const events=[], messagesFile=${JSON.stringify(path.join(dir, "messages.json"))};
+    const save=m=>{events.push(m);fs.writeFileSync(messagesFile+'.tmp',JSON.stringify(events));fs.renameSync(messagesFile+'.tmp',messagesFile);};
+    const {buildAgentSessionsSidebarHtml}=require('./agentSessionsSidebarTemplate');
+    let rail;
     exports.activate=async context=>{
+      context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.sidebar',{resolveWebviewView(view){
+        view.webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
+        view.webview.html=buildAgentSessionsSidebarHtml(view.webview,context.extensionUri,[{id:'codex',name:'Codex'}]);
+        view.webview.onDidReceiveMessage(m=>{
+          save(m);
+          if(m.type==='ready'){
+            const project={id:'sample',name:'Import here',path:${JSON.stringify(workspace)},canOpenFolder:true,harness:'codex',harnesses:['codex'],sessions:[]};
+            view.webview.postMessage({type:'state',activeHarness:'codex',projects:[project],sessions:[],standaloneSessions:[]});
+          }
+          if(m.type==='previewFileDrag' && rail) rail.webview.postMessage({...m,revision:0});
+          if(m.type==='internalFileDragState' && rail) {
+            rail.title=m.active?'Side Turn Rail Preview Dropzone':'Side Turn Rail Empty';
+            rail.webview.postMessage({type:'externalDragState',active:m.active});
+          }
+        });
+      }}));
       context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.native',{resolveWebviewView(view){
         view.webview.options={enableScripts:true};view.webview.html=${JSON.stringify(nativeHtml())};
         view.webview.onDidReceiveMessage(save);
       }}));
       context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.rail',{resolveWebviewView(view){
         view.webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
-        view.webview.html=buildTurnRailHtml(view.webview,context.extensionUri,'codex');
+        rail=view;view.webview.html=buildTurnRailHtml(view.webview,context.extensionUri,'codex');
         view.webview.onDidReceiveMessage(m=>{save(m);if(m.type==='setRailUiState')view.title='Side Turn Rail '+({rail:'Active',preview:'Preview',dropzone:'Preview Dropzone'}[m.mode]||'Empty');});
       }}));
+      await vscode.commands.executeCommand('attachmentFixture.sidebar.focus');
       await vscode.commands.executeCommand('attachmentFixture.native.focus');
     };`);
   const file = path.join(dir, "attachment-fixture.txt");
@@ -118,7 +139,7 @@ async function launchFixture(chromium) {
 }
 
 // 从顶层浏览器命中测试派发受信任文件拖放，实际跨过宿主和 portaled iframe。
-async function nativeDrop(fixture, name, { receiver = fixture.native, selector = "#composer" } = {}) {
+async function nativeDrop(fixture, name, { receiver = fixture.native, selector = "#composer", dragData } = {}) {
   const { page, native, file, context } = fixture;
   await native.evaluate(() => { window.fixtureEvents = []; });
   await page.evaluate(() => { window.fixtureHostDrags = []; });
@@ -126,7 +147,7 @@ async function nativeDrop(fixture, name, { receiver = fixture.native, selector =
   assert.ok(box && box.width > 10 && box.height > 10, "native target has visible bounds");
   const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const cdp = await context.newCDPSession(page);
-  const data = { items: [], files: [file], dragOperationsMask: 1 };
+  const data = dragData || { items: [], files: [file], dragOperationsMask: 1 };
   try {
     await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...point, data });
     await delay(150);
@@ -150,6 +171,23 @@ async function run() {
   const { chromium } = require("playwright-core");
   const fixture = await launchFixture(chromium);
   try {
+    let sidebar;
+    for (const frame of fixture.page.frames()) if (await frame.locator("#filterChips").count().catch(() => 0)) sidebar = frame;
+    assert.ok(sidebar, "the Hub sidebar is visible in the Explorer");
+    await sidebar.locator(".project-header").first().waitFor();
+    const sidebarDrop = await nativeDrop(fixture, "official-wrapper-sidebar-directory", {
+      receiver: sidebar, selector: ".project-header",
+    });
+    assert.equal(sidebarDrop.framesDuring.filter(f => f.pointerEvents === "none").length, 0,
+      "a file entering a Hub import target must not disable the webviews in the VS Code workbench");
+    const imported = JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8"))
+      .filter(m => m.type === "uploadDroppedEntries" || m.type === "dropFsEntries");
+    assert.equal(imported.length, 1, "the file is imported into the targeted project exactly once");
+    if (imported[0].entries) {
+      assert.deepEqual(Buffer.from(imported[0].entries[0].base64, "base64"), fs.readFileSync(fixture.file));
+    } else {
+      assert.deepEqual(imported[0].sourcePaths, [fixture.file]);
+    }
     const baseline = await nativeDrop(fixture, "installed-host-direct-native");
     assert.ok(baseline.events.some(e => e.type === "drop" && e.trusted && e.files[0]?.name === "attachment-fixture.txt"), "native listener receives trusted drop through official wrapper");
     const css = await fixture.page.addStyleTag({ path: path.join(root, "themes/glass.css") });
@@ -172,8 +210,61 @@ async function run() {
     } else {
       assert.deepEqual(drop.filePaths, [fixture.file]);
     }
+    // Replay the source webview's real MIME payload through the workbench while the receiver covers the composer.
+    const source = sidebar.locator(".project-header").first();
+    const items = await source.evaluate(el => {
+      const dataTransfer = new DataTransfer();
+      el.dispatchEvent(new DragEvent("dragstart", { dataTransfer, bubbles: true, cancelable: true }));
+      return Array.from(dataTransfer.types, mimeType => ({ mimeType, data: dataTransfer.getData(mimeType) }));
+    });
+    await rail.locator("body.is-dropzone").waitFor();
+    await rail.waitForFunction(() => innerWidth > 100);
+    await fixture.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await nativeDrop(fixture, "official-wrapper-hub-source-to-composer", {
+      dragData: { items, dragOperationsMask: 1 },
+    });
+    await source.evaluate(el => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.dropEffect = "copy";
+      el.dispatchEvent(new DragEvent("dragend", { dataTransfer, bubbles: true }));
+    });
+    const receipts = JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8"));
+    assert.equal(receipts.filter(m => m.type === "attachToSideChat").length, 0);
+    const railReceipts = receipts.filter(m => m.type === "attachDroppedFiles");
+    assert.equal(railReceipts.length, 2, "one external file drop and one Hub source drop");
+    assert.deepEqual(railReceipts.at(-1).filePaths, [path.join(fixture.dir, "workspace")]);
+    assert.match(railReceipts.at(-1).dragId, /^[a-f0-9]{32}$/);
+    assert.equal(railReceipts.at(-1).dragId, JSON.parse(items.find(i => i.mimeType === "application/x-harness-hub-entry").data).dragId);
     const nativeMessages = () => JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8")).filter(m => m.type === "nativeDrop");
+    // 从左侧外部文件拖拽直接跨到输入框中心，全程跳过窄感应带。
+    const panel = await sidebar.locator("body").boundingBox();
+    const start = { x: panel.x + panel.width * 0.82, y: panel.y + 12 };
+    const composer = await fixture.native.locator("#composer").boundingBox();
+    const end = { x: composer.x + composer.width / 2, y: composer.y + composer.height / 2 };
+    const cdp = await fixture.context.newCDPSession(fixture.page);
+    const data = { files: [fixture.file], items: [], dragOperationsMask: 1 };
     const accepted = nativeMessages().length;
+    try {
+      await rail.waitForFunction(() => innerWidth < 60 && !document.body.classList.contains("is-dropzone"));
+      await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...start, data });
+      await rail.waitForFunction(() => innerWidth > 100 && document.body.classList.contains("is-dropzone"), null, { timeout: 2500 });
+      // 内层已排版时，宿主的合成帧可能仍是窄边。等待实际绘制并模拟进入另一个 iframe。
+      await fixture.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...start, data });
+      await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...end, data });
+      await delay(100);
+      await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...end, data });
+      await delay(100);
+      await cdp.send("Input.dispatchDragEvent", { type: "drop", ...end, data });
+      await delay(250);
+      const all = JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8"));
+      const drops = all.filter(m => m.type === "attachDroppedFiles");
+      assert.equal(drops.length, 3, "transit from the sidebar reaches the composer through the Hub exactly once");
+      const last = drops.at(-1);
+      if (last.entries?.length) assert.deepEqual(Buffer.from(last.entries[0].base64, "base64"), fs.readFileSync(fixture.file));
+      else assert.deepEqual(last.filePaths, [fixture.file]);
+      assert.equal(nativeMessages().length, accepted, "the composer did not receive a duplicate");
+    } finally { await cdp.send("Input.cancelDragging").catch(() => {}); await cdp.detach(); }
     await fixture.native.evaluate(() => { window.fixtureLocked = true; });
     const locked = await nativeDrop(fixture, "official-wrapper-native-submit-lock");
     assert.ok(locked.events.some(e => e.type === "dragenter" && e.trusted && e.locked), "native lock receives dragenter before refusing the file");

@@ -5,6 +5,9 @@ All notable changes to **Multi-Harness Hub** are documented in this file.
 ## [2.1.1] - Unreleased
 
 - Drop files onto a provider icon in Agent Sessions. File imports preserve same-name documents, distinguish missing data from empty files and report partial failures. The native chat controls its own composer.
+- Crossing Agent Sessions or Nexus with local files prepares the Side Chat drop target. If the receiving pane misses a Hub drag, a retry action lets you choose whether to send it. Dropping on a project in a short Explorer pane keeps the file in that project.
+- The turn rail uses the magnified dot position for the caption and the click. Codex navigation handles Chinese marker labels, delayed content and short final turns.
+- On macOS, Hub can reconnect moved folders on the internal Data volume by matching the folder identity inside your home directory. Unavailable projects keep their names and show Offline.
 - Named projects without folders keep their own tasks, artifacts and notes. Changes from an outdated dashboard are rejected. Pinned Markdown examples survive refreshes.
 - A manual row selection stays independent of background activity and the native conversation used for turn navigation. Marking all recent conversations read now covers all three providers at their maximum settings.
 - Codex uses its configured model. Dispatch waits for the matching thread and turn, leaves the current chat in place for background tasks and avoids resending after a lost receipt.

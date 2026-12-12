@@ -1,6 +1,41 @@
 /* Shared by Hub attachment drop targets. Capture protected drag data during the drop event. */
 (() => {
   "use strict";
+  // 为每次跨 Webview 拖拽生成独立编号。同一文件连续拖两次也是两个独立操作。
+  function newDragId() {
+    return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
+  }
+
+  // 坐标只能用于提示用户重试。没有接收方回执时，不能按窗口宽度猜测文件投给了哪个聊天。
+  function mayNeedDropRetry(ev, drag) {
+    if (!drag || drag.cancelledByEsc || drag.internalDropHandled || ev.dataTransfer?.dropEffect !== "none") return false;
+    const endX = ev.screenX || drag.lastScreenX;
+    const endY = ev.screenY || drag.lastScreenY;
+    const x = endX - window.screenX, y = endY - window.screenY;
+    return Math.abs(endX - drag.startScreenX) >= 48 && x >= window.outerWidth * 0.62 &&
+      x < window.outerWidth && y >= 28 && y < window.outerHeight - 20;
+  }
+
+  // 外部文件横穿 Hub 到侧聊时提前打开接收层，避免依赖鼠标恰好停在十几个像素的感应带。
+  // 只提示接收方准备，不接管当前窗格的 drop，也不在拖动期间读取受保护的内容。
+  function prepareSideChatOnTransit(notify) {
+    let lastPreview = 0;
+    const preview = ev => {
+      if (!hasFileDragTypes(ev.dataTransfer) || Array.from(ev.dataTransfer.types).includes("application/x-harness-hub-entry") ||
+          ev.target?.closest?.(".unavailable-project")) return;
+      const now = Date.now();
+      if (now - lastPreview < 500) return;
+      lastPreview = now;
+      notify(true);
+    };
+    window.addEventListener("dragenter", preview, true);
+    window.addEventListener("dragover", preview, true);
+    window.addEventListener("drop", () => {
+      if (lastPreview && Date.now() - lastPreview < 1500) notify(false);
+      lastPreview = 0;
+    }, true);
+  }
+
   // 将本地绝对路径按分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含特殊符号时被截断）
   function toFileUri(absPath) {
     if (!absPath) return "";
@@ -217,6 +252,6 @@
   }
 
   window.hubFileDragAndDrop = {
-    toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload,
+    newDragId, mayNeedDropRetry, prepareSideChatOnTransit, toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload,
   };
 })();

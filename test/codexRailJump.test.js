@@ -288,3 +288,17 @@ test("cancelling a turn helper reaps an owned process that ignores graceful term
   assert.deepEqual(await result, { ok: false, reason: "cancelled" });
   assert.equal((await closed)[1], "SIGKILL");
 });
+
+test("short trailing turns share a clamped scroll position and cannot anchor backwards counting", () => {
+  const heights = [900, 900, 900, 900, 900, 900, 900, 900, 120, 120];
+  const max = heights.reduce((sum, h) => sum + h) - 640;
+  let top = 0;
+  for (let turnIndex = 0; turnIndex < heights.length; turnIndex++) {
+    const plan = stepper.planCodexTurnKeySteps({ turnIndex, totalTurns: heights.length });
+    for (let y of [0, 3971, max]) {
+      for (const dir of plan.steps) y = Math.min(max, simulateViewport(y, heights, [dir]));
+      assert.equal(y, Math.min(top, max), "turn " + (turnIndex + 1));
+    }
+    top += heights[turnIndex];
+  }
+});

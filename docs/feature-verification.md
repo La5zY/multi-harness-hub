@@ -82,9 +82,9 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 项目管理 | `renameProject`；`deleteProject` | 项，三个宿主记录、同名项目、操作途中成员更换与实际目录保留 |
 | 原生/分组 | `mergeSessionHistories`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
 | 资源 | `openFile`；`openInExternalBrowser`；`openFileDiff`；`openFileHistory`；`openWorktree`；`reviewGitDiff` | 总验证文件类型、临时 Git 差异与工作树；默认浏览器/外部编辑器启动为入口检查 |
-| 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
+| 协作 | `collaborate`；`openProjectMemory`；`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、拖拽状态及附件回执 |
 | Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
-| Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
+| Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
 | Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
 | Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
 | 轮次栏 | `ready`；`setRailUiState`；`attachDroppedFiles`；`jumpToSessionTurn` | 轮、屏：侧聊首页、窄侧栏、点击/悬停/拖动、附件投递不触发轮次跳转，迟到/跨会话回执不会移动选中环 |

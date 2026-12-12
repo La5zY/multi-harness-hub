@@ -47,6 +47,7 @@
   let dropzoneEnteredAt = 0;
   let dragRevision = 0;
   let hostExternalDragActive = false;
+  let previewingFileDrag = false;
   let dropWatchdogTimer = null;
 
   let nodeRecords = []; // [{ btn, dot, tickAfter, turn, summary }]
@@ -257,16 +258,9 @@
     const slideX = revealed ? (1 - Math.min(1, 0.72 + smoothWave * 0.5)) * -3 : -3;
     railNav.style.transform = `translate3d(${slideX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
 
-    let bestRec = null;
-    let bestWeight = 0.3;
-
     for (let i = 0; i < n; i++) {
       const rec = nodeRecords[i];
       const w = weights[i];
-      if (w > bestWeight) {
-        bestWeight = w;
-        bestRec = rec;
-      }
 
       let edgeScale = 1;
       if (n >= 12 && w < 0.5) {
@@ -302,9 +296,12 @@
       }
     }
 
+    // 波峰按静止坐标计算，圆点经过缩放和平移后，预览和点击必须共用实际的屏幕坐标。
+    const pressed = scrubPointerDown && !isScrubbing && nodeRecords.find(rec => sameTurn(rec.turn, scrubPointerDown.turn));
+    const bestRec = pressed || (revealed && targetWave > 0.22 && findClosestRecord(targetPointerY, isScrubbing ? Infinity : 20));
     setFocalTurn(bestRec ? bestRec.turn.index : -1);
     const hintRecord = transientHintText && nodeRecords.find(rec => rec.turn.index === transientHintTurnIdx);
-    if (revealed && hintRecord) {
+    if (revealed && hintRecord && !scrubPointerDown) {
       syncCaptionToRecord(hintRecord);
     } else if (revealed && bestRec && targetWave > 0.22) {
       syncCaptionToRecord(bestRec);
@@ -463,21 +460,12 @@
     });
   }
 
-  // 根据指针松手位置解析最匹配的轮次节点（优先取当前放大中的焦点节点，兼容首次点击跨 iframe 聚焦时节点位移）
+  // 优先采用实际按中的按钮，间隙按当前显示的节点位置判定。
   function resolveTappedRecord(ev) {
     const directBtn = ev?.target?.closest?.(".tdr-node");
     if (directBtn) {
       const directHit = nodeRecords.find((r) => r.btn === directBtn);
       if (directHit) return directHit;
-    }
-    if (focalTurnIdx >= 0) {
-      const focalHit = nodeRecords.find((r) => r.turn.index === focalTurnIdx);
-      if (focalHit) {
-        const rect = focalHit.btn.getBoundingClientRect();
-        if (Math.abs(rect.top + rect.height * 0.5 - ev.clientY) <= 18) {
-          return focalHit;
-        }
-      }
     }
     return findClosestRecord(ev.clientY, 20);
   }
@@ -498,6 +486,7 @@
     if (!railNav || !outline || !outline.sessionId || allTurns.length === 0) {
       pendingJump = null;
       scrubPointerDown = null;
+      isScrubbing = false;
       activeSessionKey = "";
       activeTurnIdx = -1;
       activeSessionTotalTurns = 0;
@@ -509,6 +498,10 @@
     }
 
     const sKey = `${outline.harness}:${outline.sessionId}`;
+    if (sKey !== activeSessionKey || (scrubPointerDown && !allTurns.some(t => sameTurn(t, scrubPointerDown.turn)))) {
+      scrubPointerDown = null;
+      isScrubbing = false;
+    }
     if (sKey !== activeSessionKey || (pendingJump && !allTurns.some(t => sameTurn(t, pendingJump.turn)))) {
       pendingJump = null;
       setJumpHint();
@@ -525,6 +518,7 @@
     const displayTurns = sampleCompactTurns(allTurns, activeTurnIdx);
     railNav.innerHTML = "";
     railNav.hidden = false;
+    focalTurnIdx = -1;
     nodeRecords = [];
 
     displayTurns.forEach((turn, i) => {
@@ -579,6 +573,7 @@
         return;
       }
       if (isScrubbing || !currentOutline || nodeRecords.length === 0) return;
+      if (transientHintText && ev.clientY !== targetPointerY) setJumpHint();
       if (ev.clientX > RAIL_INTERACT_MAX_X) {
         if (document.body.classList.contains("is-revealed")) {
           collapseAllNow();
@@ -717,6 +712,7 @@
       dropWatchdogTimer = null;
     }
     hostExternalDragActive = false;
+    previewingFileDrag = false;
     if (!dropzoneActive && hostMode !== "dropzone" && !dropReceived) return;
     dropzoneActive = false;
     document.body.classList.remove("is-dropzone");
@@ -729,12 +725,14 @@
     if (!hasFileDragTypes(ev.dataTransfer)) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
+    previewingFileDrag = false;
     enterDropzoneMode();
   }, true);
   window.addEventListener("dragover", (ev) => {
     if (!hasFileDragTypes(ev.dataTransfer)) return;
     ev.stopImmediatePropagation();
     ev.preventDefault();
+    previewingFileDrag = false;
     if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
     if (!dropzoneActive) {
       enterDropzoneMode();
@@ -769,7 +767,7 @@
     ev.stopImmediatePropagation();
     exitDropzoneMode(true);
     const payload = await readDroppedPayload(captured);
-    vscode.postMessage({ type: "attachDroppedFiles", dragRevision: revision, ...payload });
+    vscode.postMessage({ type: "attachDroppedFiles", dragId: captured.internal?.dragId, dragRevision: revision, ...payload });
   }, true);
 
   window.addEventListener("resize", () => {
@@ -815,11 +813,18 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "turnOutlineState") {
       renderOutline(msg.outline || null);
+    } else if (msg.type === "previewFileDrag") {
+      if (msg.revision !== dragRevision || hostExternalDragActive || (dropzoneActive && !previewingFileDrag)) return;
+      if (msg.active) {
+        previewingFileDrag = true;
+        enterDropzoneMode();
+      } else if (previewingFileDrag) exitDropzoneMode();
     } else if (msg.type === "externalDragState") {
       if (Number.isSafeInteger(msg.revision)) {
         if (msg.revision < dragRevision) return;
         dragRevision = msg.revision;
       }
+      previewingFileDrag = false;
       hostExternalDragActive = Boolean(msg.active);
       if (hostExternalDragActive) {
         enterDropzoneMode({ fromHost: true });

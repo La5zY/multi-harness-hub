@@ -84,6 +84,30 @@ function matchesProjectDirectory(record, folder, identity = readDirectoryIdentit
   return Boolean(uuid) && (!record.diskVolumeId || record.diskVolumeId === uuid);
 }
 
+// Finder 把目录移出所有已知父目录时，按内置数据卷的文件编号定位，无需遍历用户目录。
+function locateMovedDataDirectory(record, baseHome) {
+  if (process.platform !== "darwin" || !record.diskVolumeId) return "";
+  const inode = /^\d+:([1-9]\d{0,19}):[1-9]\d*$/u.exec(record.diskIdentity)?.[1];
+  if (!inode) return "";
+  try {
+    if (fs.lstatSync(record.path, { throwIfNoEntry: false })) return "";
+    const device = fs.statSync(dataMount, { bigint: true }).dev;
+    const reference = "/.vol/" + device + "/" + inode;
+    if (!matchesProjectDirectory(record, reference)) return "";
+    // macOS 的 /.vol 是虚拟入口，realpath 无法解析它。仅在文件身份已确认后读取物理路径。
+    const actual = execFileSync("/bin/pwd", ["-P"], {
+      cwd: reference, encoding: "utf8", timeout: 500, stdio: ["ignore", "pipe", "ignore"],
+    }).replace(/\n$/u, "");
+    const root = fs.realpathSync.native(baseHome);
+    if (!actual.startsWith(root + path.sep) || /[\r\n]/u.test(actual)) return "";
+    const parts = actual.slice(root.length + 1).split(path.sep);
+    if (parts[0].toLowerCase() === "library" || parts.some(p => !p || p.startsWith("."))) return "";
+    const candidate = path.join(baseHome, ...parts);
+    if (fs.realpathSync.native(candidate) !== actual || !matchesProjectDirectory(record, candidate)) return "";
+    return candidate;
+  } catch { return ""; }
+}
+
 // 让文件系统提供实际拼写；离线目录保留最近可达祖先下面的原始大小写。
 function projectPathSpelling(folder) {
   let ancestor = path.resolve(folder);
@@ -345,6 +369,28 @@ function _mutateProjectTopology(baseHome = HOME, mutatorFn) {
   });
 }
 
+// 只更新可核验的旧版记忆标记，保留用户原文与未知字段。
+function updateMovedBucketOwner(dir, original, destination) {
+  const marker = path.join(dir, ".hub-project-owner-v2.json");
+  let fd, expectedText, data;
+  try {
+    fd = fs.openSync(marker, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 16384) return;
+    expectedText = fs.readFileSync(fd, "utf8");
+    data = JSON.parse(expectedText);
+  } catch (error) {
+    if (error instanceof SyntaxError || ["ENOENT", "ELOOP"].includes(error.code)) return;
+    throw error;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  if (data?.owner === "path:" + projectPathSpelling(original)) {
+    data.owner = "path:" + projectPathSpelling(destination);
+    atomicWriteTextSync(marker, JSON.stringify(data) + "\n", { expectedText });
+  }
+}
+
 // 当项目文件夹在磁盘上改名时，把自定义项目记录和用户手动归属过的所有会话路径一并平滑迁移到新目录，绝不清空原有的会话绑定
 function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destinationIdentity = "", beforeWrite, sourceIdentity = destinationIdentity) {
   const fromNorm = normalizePath(oldPath);
@@ -361,6 +407,9 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
   };
   // 路径索引遵循平台大小写规则。
   const pathKey = value => isCI ? value.toLowerCase() : value;
+  // 索引键已折叠大小写。旧父目录已消失时无法再借助 realpath 还原其拼写。
+  const remapIndex = value => value === fromKey || value.startsWith(fromKey + path.sep)
+    ? pathKey(toNorm) + value.slice(fromKey.length) : value;
 
   const bucketMoves = new Map([[fromNorm, toNorm]]);
   let superseded = false;
@@ -430,8 +479,8 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
     }
     topo.hiddenProjects = topo.hiddenProjects.map(h => {
       const prefix = h.startsWith("proj:path:") ? "proj:path:" : "";
-      const next = prefix + pathKey(remap(h.slice(prefix.length)));
-      if (next === h || remap(h.slice(prefix.length)) === h.slice(prefix.length)) return h;
+      const next = prefix + remapIndex(h.slice(prefix.length));
+      if (next === h) return h;
       dirty = true;
       return next;
     });
@@ -445,8 +494,10 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
     const newDir = destinationBucket.dir;
     if (oldDir === newDir) continue;
     if (!fs.existsSync(newDir) && fs.existsSync(oldDir)) {
-      try { fs.renameSync(oldDir, newDir); }
-      catch (error) { if (!["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error.code)) throw error; }
+      try {
+        fs.renameSync(oldDir, newDir);
+        updateMovedBucketOwner(newDir, original, destination);
+      } catch (error) { if (!["ENOENT", "EEXIST", "ENOTEMPTY"].includes(error.code)) throw error; }
     }
     // 目的桶已有数据或存在不明归属的源桶时，两份都保留，并在下次启动继续提示旧资料的位置。
     const previous = fs.existsSync(oldDir) ? oldDir : source.recoveryDir;
@@ -462,9 +513,8 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
       const prefix = ["path:", "id:proj:path:", "raw:hub:hub:", "raw:hub:ws:"].find(p => key.startsWith(p));
       if (!prefix) continue;
       const original = key.slice(prefix.length);
-      const dest = remap(original);
-      if (dest === original) continue;
-      const destKey = prefix + (prefix.startsWith("raw:") ? dest : pathKey(dest));
+      const dest = prefix.startsWith("raw:") ? remap(original) : remapIndex(original);
+      const destKey = prefix + dest;
       if (destKey === key) continue;
       if (!aliases[destKey] || entry.updatedAt >= aliases[destKey].updatedAt) aliases[destKey] = entry;
       delete aliases[key];
@@ -476,6 +526,6 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
 }
 
 module.exports = {
-  onLegacyProjectBucket, hasProjectPrefix, readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
+  onLegacyProjectBucket, hasProjectPrefix, locateMovedDataDirectory, readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 };

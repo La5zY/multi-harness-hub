@@ -1,6 +1,34 @@
 "use strict";
 
+const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
+
+// 两个 Webview 的 drop 和 dragend 顺序不固定。记录最近收到的拖拽编号，不保存文件内容或路径。
+const receivedDrags = new Set();
+async function claimDrop(window, harness, msg) {
+  const id = msg.dragId;
+  if (typeof id !== "string" || !/^[a-f0-9]{32}$/u.test(id)) return !msg.offerRetry;
+  if (receivedDrags.has(id)) return false;
+  if (msg.offerRetry) {
+    // 给正常接收方一个事件循环上的宽限期。确认前后都复查，迟到的 drop 优先。
+    await delay(300);
+    if (receivedDrags.has(id)) return false;
+    const name = path.basename(String(msg.filePaths?.[0] || ""));
+    const target = { codex: "Codex", antigravity: "Antigravity", claude: "Claude Code" }[harness];
+    if (!name || !target) return false;
+    const retry = "Attach to " + target;
+    const choice = await window.showInformationMessage(
+      "Hub did not receive the drop for “" + name + "”. Check the chat input before retrying.", retry
+    );
+    if (choice !== retry || receivedDrags.has(id)) return false;
+  }
+  if (receivedDrags.size >= 128) receivedDrags.delete(receivedDrags.values().next().value);
+  receivedDrags.add(id);
+  return true;
+}
+
 async function deliverSideChatDrop(vscode, bridge, registry, harness, msg) {
+  if ((msg.dragId || msg.offerRetry) && !await claimDrop(vscode.window, harness, msg)) return;
   const invalidPaths = [];
   const filePaths = [];
   for (const fp of Array.isArray(msg.filePaths) ? msg.filePaths : []) {

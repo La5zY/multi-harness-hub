@@ -130,3 +130,108 @@ test("paging stops at its time budget and a focus probe never dispatches", () =>
     assert.equal(f.log.length,0);
   } finally { Date.now=clock; }
 });
+
+test("virtual pages allow a delayed render without scrolling the same edge twice", () => {
+  const f = fixture({ markerCount: 0 });
+  const anchor = { role: "AXGroup", text: "First rendered prompt", visible: false };
+  f.area.children.push(anchor);
+  f.ax.pageEdge = () => null;
+  let polls = 0;
+  f.ax.wait = () => {
+    if (++polls === 3) f.area.children = [{ ...f.target, visible: true }];
+  };
+  const result = navigate({ ...req, referenceTurns: [{index:0, prompt:anchor.text}] }, f.ax);
+  assert.equal(result.ok, true);
+  assert.equal(f.log.length, 1);
+});
+
+test("a numbered native directory can reveal a repeated prompt without claiming a text match", () => {
+  const f = fixture();
+  f.area.children.push({...f.target, visible:true});
+  const result = navigate({ ...req, promptIsUnique:false }, f.ax);
+  assert.deepEqual(f.log.map(c => [c.action,c.el.position]), [["AXPress",83]]);
+  assert.equal(result.ok, false);
+  assert.equal(result.dispatched, true);
+  assert.equal(result.reason, "ax_unverified_viewport");
+});
+
+// 执行与 osascript 相同的 macAccessibility 函数，所有属性只来自构造的树。
+function macFixture() {
+  const { macAccessibility } = require("../src/core/codexAccessibilityNavigation.jxa");
+  const host = {};
+  const $ = Object.assign(value => value, {
+    AXIsProcessTrusted: () => true,
+    NSMutableData: { dataWithLength: () => { const bytes = {}; return { bytes, mutableBytes:bytes }; } },
+    NSValue: { valueWithBytesObjCType: bytes => ({ pointValue:bytes, sizeValue:bytes }) },
+    AXValueGetValue: (value, type, out) => Object.assign(out, value),
+    NSWorkspace: { sharedWorkspace: { frontmostApplication: { bundleIdentifier:"com.microsoft.VSCode", processIdentifier:42 } } },
+    AXUIElementCreateApplication: () => host,
+    AXUIElementCopyAttributeValue: (el, key, ref) => {
+      if (!(key in el)) return 1;
+      ref[0] = el[key];
+      return 0;
+    },
+  });
+  const ax = require("node:vm").runInNewContext("(" + macAccessibility.toString() + ")()", {
+    $, Ref: () => [], ObjC: { import() {}, bindFunction() {}, unwrap: v => v },
+  });
+  return {ax,host};
+}
+
+test("localized Codex markers require the matching navigation landmark", () => {
+  const {ax} = macFixture();
+  for (const [heading, regular, bookmarked] of [
+    ["User messages","Jump to user message 22","Jump to user message 22, bookmarked turn"],
+    ["用户消息","跳转到用户消息 22","跳转到用户消息 22，已收藏此轮对话"],
+    ["用戶訊息","跳至用戶訊息 22","跳至已加入書籤的第 22 則用戶訊息"],
+    ["使用者訊息","跳至使用者訊息 22","跳至使用者訊息 22，已加入書籤的對話輪次"],
+  ]) {
+    const parent = { AXSubrole:"AXLandmarkNavigation", AXTitle:heading };
+    assert.equal(ax.markerPosition({ AXDescription:regular, AXParent:parent }), 22);
+    assert.equal(ax.markerPosition({ AXTitle:bookmarked, AXParent:parent }), 22);
+    parent.AXTitle = "Other";
+    assert.equal(ax.markerPosition({ AXDescription:regular, AXParent:parent }), 0);
+  }
+});
+
+test("an editor inner frame is owned only by the matching Codex outer webview", () => {
+  const {ax,host} = macFixture();
+  const outer = { AXRole:"AXWebArea" };
+  const inner = { AXRole:"AXWebArea", AXURL:{absoluteString:"vscode-webview://origin/fake.html?id=fixture-42"}, AXParent:outer };
+  host.AXFocusedUIElement = { AXParent:inner };
+  const request = { editorPid:42, sessionId:"thread" };
+  for (const url of [
+    "vscode-webview://origin/index.html?id=fixture-42&extensionId=other",
+    "vscode-webview://other/index.html?id=fixture-42&extensionId=openai.chatgpt",
+    "vscode-webview://origin/index.html?id=fixture-43&extensionId=openai.chatgpt",
+  ]) {
+    outer.AXURL = { absoluteString:url };
+    assert.equal(ax.focusedArea(request), null);
+  }
+  outer.AXURL = { absoluteString:"vscode-webview://origin/index.html?id=fixture-42&extensionId=openai.chatgpt" };
+  assert.equal(ax.focusedArea(request), inner);
+});
+
+test("a slow editor focus and smooth scroll may settle after the first accessibility read", () => {
+  const f = fixture({ markerCount:0 });
+  let waits = 0;
+  f.ax.focusedArea = () => waits < 2 ? null : f.area;
+  f.ax.wait = () => {
+    if (++waits === 7) f.area.children = [{ ...f.target, visible:true }];
+  };
+  const result = navigate({ ...req, probeOnly:true }, f.ax);
+  assert.equal(result.targetVisible, true);
+  assert.equal(f.log.length, 0);
+});
+
+test("a clipped sliver of the prompt does not confirm the selected turn", () => {
+  const {ax} = macFixture();
+  const rect = (y, height) => ({ AXPosition: { x:0, y }, AXSize: { width:300, height } });
+  const area = { AXRole:"AXWebArea", ...rect(0, 800) };
+  const pane = { AXDOMClassList:{count:1,objectAtIndex:()=>"thread-scroll-container"}, ...rect(80, 500), AXParent:area };
+  const visible = (y, height) => ax.visible({ AXParent:pane, ...rect(y, height) }, area);
+  assert.equal(visible(579, 45), false);
+  assert.equal(visible(37, 45), false);
+  assert.equal(visible(100, 45), true);
+  assert.equal(visible(80, 1200), true);
+});
