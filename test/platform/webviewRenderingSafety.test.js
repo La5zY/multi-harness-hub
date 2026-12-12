@@ -71,7 +71,7 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       send({ type: "nexusState", board: {
         isProjectPinned: true, focusedProjectCards: [{ title: label, harness: "codex", gitBranch: branch, subagents: [
           { name: label, report: label, status: "running", startedAt: 10, workedMs: 2000 }
-        ] }], sideChat: { title: label, harness: "claude", totalPhases: 3, donePhases: 2 },
+        ] }], sideChat: { title: label, harness: "claude", projectId: "two", projectPath: "/work", totalPhases: 3, donePhases: 2 },
         parallelFlow: { active: true, agents: [{ title: label, harness: "antigravity", runningSubagents: 2 }] },
         focusedProject: { name: label, path: "/work" }, effectiveProjectPath: "/work", effectiveProjectName: label,
         gitRadar: { branch, dirtyCount: 1, totalAdded: 12345678, totalDeleted: 9876543,
@@ -84,6 +84,9 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       const valid = labels.every(s => at(s)?.textContent === label && at(s)?.children.length === 0) &&
         at(".sc-w-name").dataset.tip === label && at(".rr-main").dataset.tip === label &&
         at("#openFocusedTerminalBtn").dataset.tip.includes(label) && at(".cf-seg.cdx").style.width === "75%";
+      at(".scr-main-btn").click();
+      if (window.lastMessage.type !== "focusDashboardProject" || window.lastMessage.projectId !== "two" ||
+          window.lastMessage.projectPath !== "/work") return;
       // 验证窄面板与常规宽度。键盘聚焦会额外展开 Diff、审查操作。
       at(".rr-main").focus();
       const canvas = at("#missionCanvas");

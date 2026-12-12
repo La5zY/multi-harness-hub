@@ -646,8 +646,14 @@ function buildLiveSessionOrchestration({
 
   const isRealProj = _isRealProjectSession(session);
   const subagents = _loadRealSubagentsForSession(session, baseHome);
-  const subSig = subagents.map((s) => `${s.id}:${s.status}:${s.settledAt}`).join("|");
-  const sig = `${logPath ? statToken(logPath) : "0"}|${session.activityState || ""}|${session.updatedAt || 0}|${isRealProj ? 1 : 0}|${session.projectName || ""}|${subSig}`;
+  // 重新分配会话不会更新原生日志。同名项目也要按归属和根目录重新解析相对文件路径。
+  const sig = JSON.stringify([
+    logPath, logPath ? statToken(logPath) : "0", session.activityState, session.updatedAt,
+    isRealProj, session.projectId, session.projectPath, session.projectName,
+    session.title, session.summary, session.gitRepoRoot, session.gitBranch, session.isWorktree,
+    (session.files || []).map(f => [f.path, f.kind, f.gitStatus, f.gitRepoRoot]),
+    subagents.map(s => [s.id, s.status, s.settledAt]),
+  ]);
   const cacheKey = `mon:${session.harness}:${session.id}`;
   const cached = monitorCache.get(cacheKey, sig);
   if (cached) {
@@ -750,7 +756,9 @@ function buildLiveSessionOrchestration({
     }
   }
 
+  // 关联和目录扫描只表示可访问。没有读写证据的文件不能计入活跃会话与并行编辑冲突。
   for (const f of session.files || []) {
+    if (f.isDir || f.kind === "linked" || f.kind === "disk") continue;
     const norm = cleanTrackedFilePath(f.path, session.projectPath, f.kind === "edited");
     if (!norm) continue;
     if (f.kind === "edited" && !editMap.has(norm)) editMap.set(norm, path.basename(norm));
@@ -851,6 +859,7 @@ function _collectSameWorkspacePeers(focusedSession, allSessions = []) {
     .filter((s) => {
       if (!_isRealProjectSession(s)) return false;
       if (s.harness === focusedSession.harness && s.id === focusedSession.id) return false;
+      if (focusedSession.projectId && s.projectId) return s.projectId === focusedSession.projectId;
       const sProj = normalizePath(s.projectPath || s.gitRepoRoot || "");
       return Boolean(sProj && sProj === fProj);
     })
@@ -1420,6 +1429,7 @@ function _isScratchOrBackupFile(filePath) {
 function buildVisualDashboardSnapshot({
   gitData = {},
   board = {},
+  focusedProjectId = "",
   focusedProjectPath = "",
   workspacePath = "",
   baseHome = HOME,
@@ -1440,13 +1450,11 @@ function buildVisualDashboardSnapshot({
   );
   const allSessions = Array.isArray(gitData?.sessions) ? gitData.sessions : [];
 
-  // 根据聚焦路径或虚拟项目 ID 匹配最深层吻合的顶层 Project 对象
-  const matchBestProject = (seedPath) => {
+  // 两个原生项目可能共用目录。优先按项目 ID 选择，只有缺少有效 ID 时才匹配目录。
+  const matchBestProject = (seedPath, id) => {
+    const project = id && realProjects.find(p => p.id === id);
+    if (project) return project;
     if (!seedPath) return null;
-    if (String(seedPath).startsWith("id:")) {
-      const targetId = String(seedPath).slice(3);
-      return realProjects.find((p) => p.id === targetId) || null;
-    }
     const containing = realProjects
       .filter((p) => p.path && isInside(seedPath, p.path))
       .sort((a, b) => b.path.length - a.path.length);
@@ -1455,26 +1463,17 @@ function buildVisualDashboardSnapshot({
   };
 
   // 右侧若打开的是独立对话（CONVERSATIONS，不属于任何文件夹项目），绝不用它的启动目录 cwd 反向锁定项目
-  const sideProjSeed =
-    board?.sideChat && board.sideChat.belongsToRealProject !== false
-      ? board.sideChat.projectPath || (board.sideChat.projectId ? `id:${board.sideChat.projectId}` : "")
-      : "";
-
+  const side = board.sideChat?.belongsToRealProject === false ? null : board.sideChat;
   const focusedProjObj =
-    matchBestProject(focusedProjectPath) ||
-    matchBestProject(sideProjSeed) ||
+    matchBestProject(focusedProjectPath, focusedProjectId) ||
+    matchBestProject(side?.projectPath, side?.projectId) ||
     matchBestProject(workspacePath) ||
     realProjects[0] ||
     null;
 
   const activeProjPath = focusedProjObj
     ? normalizePath(focusedProjObj.path || "")
-    : normalizePath(
-        (!String(focusedProjectPath).startsWith("id:") ? focusedProjectPath : "") ||
-          (!String(sideProjSeed).startsWith("id:") ? sideProjSeed : "") ||
-          workspacePath ||
-          ""
-      );
+    : normalizePath(focusedProjectPath || side?.projectPath || workspacePath || "");
   const activeProjName =
     focusedProjObj?.name || projectNameFromPath(activeProjPath) || "Workspace";
 
@@ -1493,7 +1492,7 @@ function buildVisualDashboardSnapshot({
 
   // 严格只收集真正归属于当前聚焦项目的会话（排除仅因启动 cwd 落在该目录下的独立散装对话）
   const projSessions = (
-    focusedProjObj?.sessions?.length
+    Array.isArray(focusedProjObj?.sessions)
       ? focusedProjObj.sessions.filter((s) => _isRealProjectSession(s))
       : allSessions.filter(
           (s) =>
@@ -1615,7 +1614,7 @@ function buildVisualDashboardSnapshot({
       addResumeCandidate(
         f.path,
         recencyBonus + (f.kind === "edited" ? 70 : 30),
-        f.kind === "edited" ? "edited" : "read"
+        f.kind || "read"
       );
     }
   }

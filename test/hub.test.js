@@ -5787,7 +5787,7 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
         ],
         sessions: [],
       },
-      focusedProjectPath: "id:proj:name:frontier info",
+      focusedProjectId: "proj:name:frontier info",
       workspacePath: rootDir,
       baseHome: tmp,
     });

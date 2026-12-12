@@ -200,13 +200,14 @@ class NexusDashboardController {
       const vp = this._getViewProvider ? this._getViewProvider() : null;
       vp?.refreshFocusWhenSidebarHidden?.();
       const selection = vp?.getManualSelection?.() || { sessionKey: "", projectId: "", projectPath: "" };
-      const focusedProjectPath = selection.projectPath || (selection.projectId ? "id:" + selection.projectId : "");
+      const { projectId: focusedProjectId, projectPath: focusedProjectPath } = selection;
 
       // 1 秒轮询快速短路：会话指纹、当前焦点与视图筛选均未变化时，每 4 秒才重扫一次 Git/任务看板，减少空闲 CPU 开销
       const preSig = [
         this._registry.computeFingerprint(cfg.enabledHarnesses),
         activeHarness,
         selection.sessionKey,
+        focusedProjectId,
         focusedProjectPath,
         workspacePath,
         Math.floor(Date.now() / 4000),
@@ -229,6 +230,7 @@ class NexusDashboardController {
       const visualSnap = buildVisualDashboardSnapshot({
         gitData,
         board,
+        focusedProjectId,
         focusedProjectPath,
         workspacePath,
       });
@@ -266,7 +268,7 @@ class NexusDashboardController {
         : null;
       board.effectiveProjectPath = effectiveProj;
       board.effectiveProjectName = projName;
-      board.isProjectPinned = Boolean(focusedProjectPath);
+      board.isProjectPinned = Boolean(focusedProjectId || focusedProjectPath);
       board.focusedProject = visualSnap.focusedProject;
       board.focusedProjectCards = visualSnap.focusedProjectCards;
       board.focusedParallelFlow = visualSnap.parallelFlow;
@@ -332,9 +334,12 @@ class NexusDashboardController {
       case "focusDashboardProject":
         {
           const projectPath = String(msg.projectPath || "");
-          const project = projectPath && this._registry.loadAll(cfg).projects.find(p =>
-            p.path === projectPath || "id:" + p.id === projectPath);
-          vp?.selectHubRow?.("", project?.id || "", project?.path || (projectPath.startsWith("id:") ? "" : projectPath));
+          const projects = this._registry.loadAll(cfg).projects;
+          const project = msg.projectId
+            ? projects.find(p => p.id === msg.projectId)
+            : projectPath && projects.find(p => p.path === projectPath);
+          if (msg.projectId && !project) return;
+          vp?.selectHubRow?.("", project?.id || "", project?.path || projectPath);
         }
         this.pushNexusState(true);
         break;

@@ -6,6 +6,7 @@ All notable changes to **Multi-Harness Hub** are documented in this file.
 
 - Choose projects once in Agent Sessions. Nexus follows that selection, keeps Memory and Terminal available, and gives the Git branch and change totals separate space in narrow layouts.
 - Distinguish projects, subprojects and folders with separate icons. Project files show the linked folder. Session files show the filtered working set, including single files. Hover for the path and file source.
+- Keep separate projects distinct when names or paths match. Manually linked reference files no longer count as edits or simultaneous work.
 - Use the same parent and session project IDs in the sidebar and MCP tools. Verify existing Codex thread assignments across restarts without rewriting the native database.
 - Remove a stale offline project from the list after confirmation. Hub checks for linked sessions, nested projects and folders that came back online before changing its registry.
 - On macOS, drag PNG, JPEG or WebP images together from Finder directly into the Codex composer for native previews. Mixed batches and the Hub picker continue to use file references.

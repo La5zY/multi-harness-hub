@@ -118,7 +118,8 @@
     filterHarness: "all",
     expandedProjects: new Set(),
     userExpandedProjects: new Set(),
-    expandedDirs: new Set(),
+    // 目录路径 → 在该目录展开的项目 ID 集合
+    expandedDirs: new Map(),
     expandedSessionFiles: new Set(),
     collapsedSessionSubdirs: new Set(),
     toggledSessionSubdirs: new Set(),
@@ -910,7 +911,6 @@
       for (const key of [
         "expandedProjects",
         "userExpandedProjects",
-        "expandedDirs",
         "expandedSessionFiles",
         "collapsedSessionSubdirs",
         "toggledSessionSubdirs",
@@ -918,6 +918,11 @@
         if (Array.isArray(saved[key])) {
           state[key] = new Set(saved[key]);
         }
+      }
+      for (const item of Array.isArray(saved.expandedDirs) ? saved.expandedDirs : []) {
+        // 旧版只保存路径，收到项目清单后再补归属。
+        const [dir, owners] = Array.isArray(item) ? item : [item, []];
+        if (typeof dir === "string" && Array.isArray(owners)) state.expandedDirs.set(dir, new Set(owners));
       }
       pendingRestoredScrollTop = Number(saved.scrollTop) || 0;
     }
@@ -933,7 +938,7 @@
         activeFilePath: state.activeFilePath,
         expandedProjects: Array.from(state.expandedProjects),
         userExpandedProjects: Array.from(state.userExpandedProjects),
-        expandedDirs: Array.from(state.expandedDirs),
+        expandedDirs: Array.from(state.expandedDirs, ([dir, owners]) => [dir, [...owners]]),
         expandedSessionFiles: Array.from(state.expandedSessionFiles).slice(-300),
         collapsedSessionSubdirs: Array.from(state.collapsedSessionSubdirs).slice(-300),
         toggledSessionSubdirs: Array.from(state.toggledSessionSubdirs).slice(-300),
@@ -1574,17 +1579,42 @@
     vscode.postMessage({ type: "listFiles", dirPath });
   }
 
-  // 目录折叠后宿主已停止监听，再次打开时即使已有缓存也要重新订阅。
-  function openDirectory(dirPath) {
-    if (state.expandedDirs.has(dirPath)) return;
-    state.expandedDirs.add(dirPath);
-    requestDirEntries(dirPath, true);
+  // 显示状态按项目隔离，目录读取和监听按路径共享。只有首个打开的项目需要发起订阅。
+  function openDirectory(dirPath, projectId) {
+    const owners = state.expandedDirs.get(dirPath);
+    if (owners) owners.add(projectId);
+    else {
+      state.expandedDirs.set(dirPath, new Set([projectId]));
+      requestDirEntries(dirPath, true);
+    }
   }
 
-  // 目录内容可以暂存，文件监听随折叠释放。
-  function closeDirectory(dirPath) {
+  // 只有最后一个使用该目录的项目折叠或移除时才停止监听。
+  function releaseUnusedDirectory(dirPath, owners) {
+    if (owners.size) return;
     state.expandedDirs.delete(dirPath);
-    vscode.postMessage({ type: "collapseDir", dirPath });
+    if (!restoredFromVscodeState) vscode.postMessage({ type: "collapseDir", dirPath });
+  }
+
+  // 旧存档的路径归到最深的项目。刷新时删除失效的 ID，避免已移除项目占用监听。
+  function syncDirectoryOwners(projects) {
+    if (!state.expandedDirs.size) return;
+    const roots = new Map(projects.filter(p => !p.isVirtual && p.canOpenFolder && p.path)
+      .map(p => [p.id, projectPathKey(p.path)]));
+    for (const [dirPath, owners] of state.expandedDirs) {
+      const key = projectPathKey(dirPath);
+      const contains = root => root !== undefined && (key === root || key.startsWith(root + "/"));
+      if (!owners.size) {
+        let best;
+        for (const [id, root] of roots) {
+          if (contains(root) && (!best || root.length > roots.get(best).length)) best = id;
+        }
+        if (best) owners.add(best);
+      } else {
+        for (const id of owners) if (!contains(roots.get(id))) owners.delete(id);
+      }
+      releaseUnusedDirectory(dirPath, owners);
+    }
   }
 
   // 仅同一项目的文件筛选互斥。独立目录和其他项目的展开状态互不影响。
@@ -1606,13 +1636,14 @@
   // 展开同一棵项目树，根据选中的会话切换显示范围。
   function showProjectFiles(proj, selected = null) {
     setProjectFileFilter(proj, selected);
-    openDirectory(proj.path);
+    openDirectory(proj.path, proj.id);
   }
 
-  // 切换磁盘目录的可见性。
-  function toggleDir(dirPath) {
-    if (state.expandedDirs.has(dirPath)) closeDirectory(dirPath);
-    else openDirectory(dirPath);
+  // 切换当前项目下的目录，其他项目保留各自的展开状态。
+  function toggleDir(dirPath, projectId) {
+    const owners = state.expandedDirs.get(dirPath);
+    if (!owners?.delete(projectId)) openDirectory(dirPath, projectId);
+    else releaseUnusedDirectory(dirPath, owners);
     renderAll();
   }
 
@@ -1621,7 +1652,7 @@
     if (!proj?.path) return;
     state.expandedProjects.add(proj.id);
     setProjectFileFilter(proj);
-    toggleDir(proj.path);
+    toggleDir(proj.path, proj.id);
   }
 
   function folderIcon(isOpen) {
@@ -2913,7 +2944,7 @@
 
     for (const entry of entries) {
       if (entry.isDir) {
-        const isOpen = state.expandedDirs.has(entry.path);
+        const isOpen = state.expandedDirs.get(entry.path)?.has(projMeta.projectId) || false;
         container.appendChild(
           createFolderTreeRow({
             labelText: entry.name,
@@ -2923,7 +2954,7 @@
             summary: entry.summary || "",
             depth,
             isOpen,
-            onToggle: () => toggleDir(entry.path),
+            onToggle: () => toggleDir(entry.path, projMeta.projectId),
             meta: projMeta,
           })
         );
@@ -3670,7 +3701,7 @@
     box.className = "files-box";
     const bar = document.createElement("div");
     bar.className = "project-files-bar";
-    const open = state.expandedDirs.has(proj.path);
+    const open = state.expandedDirs.get(proj.path)?.has(proj.id) || false;
     const filter = projectFileFilter(proj);
     const toggle = document.createElement("button");
     toggle.type = "button";
@@ -3723,7 +3754,7 @@
     if (open) {
       if (filter) appendSessionFileList(box, filter, sessionFileMeta(filter), 1);
       else appendDirChildren(box, proj.path, 1, {
-        ...meta, childRoots: new Set(children.map(child => projectPathKey(child.path))),
+        ...meta, projectId: proj.id, childRoots: new Set(children.map(child => projectPathKey(child.path))),
       });
     }
     container.appendChild(box);
@@ -3929,7 +3960,7 @@
               },
             ];
             if (proj.canOpenFolder && proj.path) {
-              const isProjFilesVisible = state.expandedDirs.has(proj.path);
+              const isProjFilesVisible = state.expandedDirs.get(proj.path)?.has(proj.id);
               items.push(
                 { separator: true },
                 {
@@ -4400,6 +4431,7 @@
       }
       state.foldProjectPaths = Boolean(msg.foldProjectPaths);
       projectParents = indexProjectParents(state.projects);
+      syncDirectoryOwners(state.projects);
       projectActivity = new Map();
       directProjectActivity = new Map();
       for (const p of state.projects) {
@@ -4450,9 +4482,7 @@
       const wasRestoredReload = Boolean(msg.initialLoad && restoredFromVscodeState);
       if (wasRestoredReload) {
         restoredFromVscodeState = false;
-        for (const dirPath of state.expandedDirs) {
-          requestDirEntries(dirPath, false);
-        }
+        for (const dirPath of state.expandedDirs.keys()) requestDirEntries(dirPath);
       } else if (msg.initialLoad || activeSessionChangedFromBackend) {
         syncActiveProjectFocus(state.activeSessionKey, prevSessionKey, {
           isSideChatSwitch: activeSessionChangedFromBackend && !msg.initialLoad,
@@ -4577,15 +4607,15 @@
         return val;
       };
       state.activeFilePath = remapPrefix(state.activeFilePath);
-      for (const dir of Array.from(state.expandedDirs)) {
+      for (const [dir, owners] of Array.from(state.expandedDirs)) {
         const next = remapPrefix(dir);
         if (next === dir) continue;
         state.expandedDirs.delete(dir);
-        state.expandedDirs.add(next);
+        state.expandedDirs.set(next, owners);
       }
       const oldId = "proj:path:" + (msg.foldProjectPaths ? oldP.toLowerCase() : oldP);
       const newId = "proj:path:" + (msg.foldProjectPaths ? newP.toLowerCase() : newP);
-      for (const expanded of [state.expandedProjects, state.userExpandedProjects]) {
+      for (const expanded of [state.expandedProjects, state.userExpandedProjects, ...state.expandedDirs.values()]) {
         for (const id of Array.from(expanded)) {
           if (id === oldId || id.startsWith(oldId + "/") || id.startsWith(oldId + "\\")) {
             expanded.delete(id);

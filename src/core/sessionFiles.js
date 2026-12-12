@@ -381,8 +381,8 @@ function computeFileGroup(fullPath, basePath) {
 // Prefer files created or modified by the session; fall back to read files for Q&A walkthroughs
 function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, linked = null) {
   const source = editedSet.size > 0 ? editedSet : readSet;
-  const kind = editedSet.size > 0 ? "edited" : "read";
-  const allPaths = Array.from(source);
+  // 手动关联与日志读写是两种独立事实，同一个路径只展示一次。
+  const allPaths = linked?.size ? [...new Set([...source, ...linked])] : Array.from(source);
   const realPaths = allPaths.filter((p) => !isInternalSessionArtifact(p));
   const groupBase = findDominantDirectory(realPaths) || normalizePath(projectPath);
 
@@ -394,7 +394,8 @@ function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, li
       name,
       path: fullPath,
       ext,
-      kind,
+      kind: editedSet.has(fullPath) ? "edited" : readSet.has(fullPath) ? "read" : "linked",
+      ...(linked?.has(fullPath) ? { linked: true } : {}),
       group: computeFileGroup(fullPath, groupBase),
     });
   }

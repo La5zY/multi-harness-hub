@@ -113,7 +113,8 @@ async function run() {
       return { x: x + width / 2, y: y + height / 2 };
     }
     // 跨过左栏的文件会提前展开接收区。取消时不留下阻挡轮次点击的透明层。
-    const preview = active => send({ type: "previewFileDrag", active, revision: 0 });
+    let dragRevision = 0;
+    const preview = active => send({ type: "previewFileDrag", active, revision: dragRevision });
     await preview(true);
     await frame.waitForFunction(() => innerWidth > 350 && document.body.classList.contains("is-dropzone"));
     await frame.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -122,6 +123,28 @@ async function run() {
     await frame.waitForFunction(() => innerWidth < 50 && !document.body.classList.contains("is-dropzone"));
     await preview(true);
     await frame.waitForFunction(() => !document.body.classList.contains("is-dropzone"));
+    // 混合批次刚进投递区即取消，保护窗尚未到期时收到纯图片。旧预热和新图片都不应撑开轨道。
+    const reenter = await frame.evaluate(revision => {
+      const drag = (type, types) => {
+        const dataTransfer = new DataTransfer();
+        for (const mime of types) dataTransfer.items.add(new File(["fixture"], mime.split("/")[1], { type: mime }));
+        window.dispatchEvent(new DragEvent(type, { dataTransfer, cancelable: true }));
+      };
+      const send = data => window.dispatchEvent(new MessageEvent("message", { source: window, origin: window.origin, data }));
+      const active = () => document.body.classList.contains("is-dropzone");
+      const mixed = ["image/png", "application/pdf"];
+      drag("dragenter", mixed);
+      drag("dragleave", mixed);
+      send({ type: "previewFileDrag", active: false, revision });
+      const held = active();
+      send({ type: "externalDragState", active: false, revision: revision + 1 });
+      send({ type: "previewFileDrag", active: true, revision });
+      drag("dragenter", ["image/png", "image/jpeg", "image/webp"]);
+      return { held, after: active(), attached: window.messages.some(m => m.type === "attachDroppedFiles") };
+    }, dragRevision);
+    dragRevision++;
+    assert.deepEqual(reenter, { held: true, after: false, attached: false });
+    await frame.waitForFunction(() => innerWidth < 50);
     const initial = await center(8);
     await page.mouse.move(initial.x, initial.y);
     await frame.waitForFunction(() => document.body.classList.contains("is-revealed") && !document.getElementById("turnHoverCaption").hidden);

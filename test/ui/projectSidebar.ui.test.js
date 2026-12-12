@@ -159,7 +159,7 @@ async function checkSessionFiles(page, send) {
     const sibling = { ...session, id: "other", title: "Other directory", filesRootPath: other,
       files: [makeFile(other, "a.js"), makeFile(other, "b.js")], mergedSourceKeys: [] };
     const peer = { ...session, id: "peer", title: "Another session", harness: "claude",
-      files: [files[0], disk], mergedSourceKeys: [] };
+      files: [{...files[0], linked:true}, {...disk, kind:"read"}], mergedSourceKeys: [] };
     const nested = { ...session, id: "nested", title: "Nested changes", harness: "antigravity",
       filesRootPath: path.join(root, "src"), filesLabel: "src", mergedSourceKeys: [],
       files: [files[1], makeFile(path.join(root, "src"), "third.js")] };
@@ -201,6 +201,8 @@ async function checkSessionFiles(page, send) {
     await peerToggle.click();
     assert.equal(await toggle.getAttribute("aria-pressed"), "false");
     await checkTree(["first.js", "unrelated.js"]);
+    assert.equal(await tree.locator('[data-file-source="linked"] .tree-label').textContent(), "first.js");
+    assert.equal(await tree.locator('[data-file-source="read"] .tree-label').textContent(), "unrelated.js");
     await body.locator('[data-session-key="antigravity:nested"] .session-files-toggle').click();
     await checkTree(["src", "second.js", "third.js"]);
     await body.locator('[data-session-key="codex:single"] .session-files-toggle').click();
@@ -366,6 +368,77 @@ async function checkUniqueProjectRoot(page, send) {
   assert.ok(await page.evaluate(p => window.sent.some(m => m.type === "listFiles" && m.dirPath === p), moved));
   await list(moved, ["cached"]);
   assert.ok((await tree.locator(".tree-row").getAttribute("title")).includes(moved + "/cached"));
+}
+
+// 同一磁盘路径只订阅一次，项目和子文件夹独立展开。重载或改名后仍能还原各自状态。
+async function checkSharedProjectFiles(page, send) {
+  const root = "/work/Documents";
+  const file = { name: "one.md", path: root + "/one.md", kind: "edited" };
+  const session = { harness: "codex", id: "only", title: "One", files: [file],
+    fileTree: { isProjectRoot: true, files: [file], dirs: [], fileCount: 1 } };
+  const projects = ["codex", "claude"].map(name => ({
+    id: "proj:broad:" + name, name, path: root, canOpenFolder: true, sessions: name === "codex" ? [session] : [],
+  }));
+  const state = { type: "state", projects, sessions: [session], standaloneSessions: [], initialLoad: true };
+  await page.evaluate(ids => sessionStorage.setItem("restore", JSON.stringify({ expandedProjects: ids })), projects.map(p => p.id));
+  await page.reload();
+  await send(state);
+  const buttons = page.locator(".project-files-toggle");
+  const expanded = () => buttons.evaluateAll(items => items.map(item => item.getAttribute("aria-expanded") === "true"));
+  const count = (type, dirPath = root) => page.evaluate(([type, dir]) =>
+    window.sent.filter(m => m.type === type && m.dirPath === dir).length, [type, dirPath]);
+  await page.locator(".session-files-toggle").click();
+  assert.deepEqual(await expanded(), [true, false]);
+  await buttons.last().click();
+  assert.deepEqual(await expanded(), [true, true]);
+  assert.equal(await count("listFiles"), 1);
+  await buttons.last().click();
+  await send(state);
+  assert.deepEqual(await expanded(), [true, false]);
+  assert.equal(await count("collapseDir"), 0);
+  await page.evaluate(() => sessionStorage.setItem("restore", JSON.stringify(window.acquireVsCodeApi().getState())));
+  await page.reload();
+  await page.evaluate(() => sessionStorage.removeItem("restore"));
+  await send(state);
+  assert.deepEqual(await expanded(), [true, false]);
+  assert.equal(await count("listFiles"), 1);
+  await buttons.first().click();
+  assert.equal(await count("collapseDir"), 1);
+  await buttons.first().click();
+  await buttons.last().click();
+  await send({ type: "dirEntries", dirPath: root, entries: [{ name: "src", path: root + "/src", isDir: true }] });
+  await page.locator(".tree-label").first().click();
+  await send({ type: "dirEntries", dirPath: root + "/src", entries: [file] });
+  assert.deepEqual(await page.locator(".tree-label").allTextContents(), ["src", "one.md", "src"]);
+  await buttons.last().click();
+  const moved = root + "-renamed";
+  await send({ type: "fsEntryRenamed", oldPath: root, newPath: moved });
+  await send({ ...state, projects: projects.map(p => ({ ...p, path: moved })) });
+  assert.deepEqual(await expanded(), [true, false]);
+  assert.equal(await count("listFiles", moved), 1);
+  assert.equal(await count("listFiles", moved + "/src"), 1);
+
+  // 移除其中一个项目后，另一项目折叠必须能释放最后一份订阅。
+  await buttons.last().click();
+  await send({ ...state, projects: [{ ...projects[0], path: moved }] });
+  await buttons.first().click();
+  assert.equal(await count("collapseDir", moved), 1);
+
+  // 旧路径存档只归到最深的项目。新格式中失效的同路径项目 ID 不能继续保有订阅。
+  const child = { id: "proj:path:" + root + "/src", path: root + "/src", name: "Child", canOpenFolder: true, sessions: [] };
+  await page.evaluate(saved => sessionStorage.setItem("restore", JSON.stringify(saved)), {
+    expandedProjects: [projects[0].id, child.id], expandedDirs: [[root, projects.map(p => p.id)], child.path],
+  });
+  await page.reload();
+  await page.evaluate(() => sessionStorage.removeItem("restore"));
+  await send({ ...state, projects: [projects[0], child] });
+  assert.deepEqual(await expanded(), [true, true]);
+  await send({ type: "dirEntries", dirPath: root, entries: [{ name: "src", path: child.path, isDir: true }] });
+  assert.equal(await page.locator(".tree-row.collapsed").count(), 1);
+  await buttons.first().click();
+  assert.equal(await count("collapseDir"), 1);
+  await buttons.last().click();
+  assert.equal(await count("collapseDir", child.path), 1);
 }
 
 async function checkMergedHistoryMenu(page, send) {
@@ -752,6 +825,7 @@ async function run() {
     await checkSessionMergeDrop(page, send);
     await checkProjectDrop(page, send);
     await checkUniqueProjectRoot(page, send);
+    await checkSharedProjectFiles(page, send);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

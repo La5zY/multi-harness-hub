@@ -480,75 +480,22 @@
     );
   }
 
-  // 不区分大小写地判断两个工程目录路径是否相同或存在父子嵌套包含关系
-  function isSameProjPath(pathA, pathB) {
-    // 统一规范化路径斜杠与大小写，便于跨平台比对两个项目路径是否相同
-    const clean = (v) => String(v || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    const a = clean(pathA);
-    const b = clean(pathB);
-    if (!a || !b) return false;
-    return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
-  }
-
-  // 精选上屏舞台卡：
-  // 平时单任务专注时仅展示当前聚焦项目的 1 张主活跃卡（绝不把其他项目已完结的历史会话塞进来挤占整屏）；
-  // 一旦存在真正并发运行 / 等待确认的多智能体，自动并排展开至 2~3 张实时卡片。
-  // Curate Stage Cards: 1 focused hero card during calm single-task work; auto-expands to 2-3 cards only when peer agents are genuinely live (`running` / `needs_you`) or when filtering by vendor.
+  // 独立会话只展示自身。项目卡片由宿主统一筛选，前端不按文件路径二次推测归属。
   function getStageCards(board) {
-    const sideCard = board?.sideChat
-      ? {
-          ...board.sideChat,
-          isSideChat: true,
-          harnessName: HARNESS_NAMES[board.sideChat.harness] || board.sideChat.harness,
-          latestSummary: board.sideChat.focusGoal || "",
-          touchedFiles:
-            board.sideChat.editedFiles && board.sideChat.editedFiles.length > 0
-              ? board.sideChat.editedFiles
-              : board.sideChat.allFiles || [],
-        }
-      : null;
-
-    // 若右侧正在查看独立对话（CONVERSATIONS）且用户未手动点选右下角某项目，则仅安静展示该独立对话本身
-    if (!board?.isProjectPinned && sideCard && sideCard.belongsToRealProject === false) {
-      return [sideCard];
+    const side = board?.sideChat;
+    if (!board?.isProjectPinned && side?.belongsToRealProject === false) {
+      return [{
+        ...side,
+        isSideChat: true,
+        harnessName: HARNESS_NAMES[side.harness] || side.harness,
+        latestSummary: side.focusGoal || "",
+        touchedFiles: side.editedFiles?.length ? side.editedFiles : side.allFiles || [],
+      }];
     }
-
-    // 聚焦具体项目时，严格使用后端按该项目真实归属算出的卡片列表（绝不混入独立散装对话或其他正在运行的无关项目）
-    if (Array.isArray(board?.focusedProjectCards)) {
-      return board.focusedProjectCards.slice(0, 3).map((c) => ({
-        ...c,
-        harnessName: HARNESS_NAMES[c.harness] || c.harnessName || c.harness,
-      }));
-    }
-
-    const rawLive = Array.isArray(board?.liveCards) ? board.liveCards : [];
-    const fallbackAll = Array.isArray(board?.cards) ? board.cards : [];
-    const focusedProjPath = board?.focusedProject?.path || "";
-    // 判断活跃任务卡片是否归属于当前看板聚焦的目标项目
-    const matchesFocusedProj = (c) =>
-      c &&
-      c.belongsToRealProject !== false &&
-      (!focusedProjPath || isSameProjPath(c.projectPath || c.gitRepoRoot || "", focusedProjPath));
-
-    const list = [];
-    if (sideCard && matchesFocusedProj(sideCard)) {
-      list.push(sideCard);
-    } else if (focusedProjPath) {
-      const projLead = rawLive.find(matchesFocusedProj) || fallbackAll.find(matchesFocusedProj);
-      if (projLead) list.push({ ...projLead, isFocusedProjLead: true });
-    } else if (sideCard) {
-      list.push(sideCard);
-    }
-
-    for (const c of rawLive) {
-      if (list.length >= 3) break;
-      if (c.activityState !== "running" && c.activityState !== "needs_you") continue;
-      if (!matchesFocusedProj(c)) continue;
-      if (list.some((x) => x.harness === c.harness && x.sessionId === c.sessionId)) continue;
-      list.push(c);
-    }
-
-    return list.slice(0, 3);
+    return (board?.focusedProjectCards || []).slice(0, 3).map(card => ({
+      ...card,
+      harnessName: HARNESS_NAMES[card.harness] || card.harnessName || card.harness,
+    }));
   }
 
   // 项目只从左侧选择。名称用于展示，操作使用宿主给出的精确范围，匿名工作区保留空名称。
@@ -614,17 +561,12 @@
     if (sc.totalPhases > 0) appendElement(mainBtn, "span", "scr-phase-pill", `${sc.donePhases}/${sc.totalPhases}`);
     if (sc.subagents?.length) appendElement(mainBtn, "span", "scr-swarm-pill", `${sc.subagents.length} subs`);
     mainBtn.addEventListener("click", () => {
-      if (sc.belongsToRealProject !== false && (sc.projectPath || sc.projectId)) {
-        vscode.postMessage({
-          type: "focusDashboardProject",
-          projectPath: sc.projectPath || "id:" + sc.projectId,
-        });
-      } else {
-        vscode.postMessage({
-          type: "focusDashboardProject",
-          projectPath: "",
-        });
-      }
+      const project = sc.belongsToRealProject === false ? null : sc;
+      vscode.postMessage({
+        type: "focusDashboardProject",
+        projectId: project?.projectId || "",
+        projectPath: project?.projectPath || "",
+      });
     });
     left.appendChild(mainBtn);
 

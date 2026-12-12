@@ -107,9 +107,19 @@ class SideChatTurnRailProvider {
   // 宿主先扩大命中范围，省去等待前端回信的一次往返。实际拖入后由接收面板管理投递区。
   async previewFileDrag(active, nativeImages) {
     if (!this._view?.visible || this._externalDragActive) return;
-    // Finder 已识别的纯图片经过左栏或 Nexus 时，不能让途经面板的预热重新遮住原生输入框。
-    if (nativeImages !== undefined) this._nativeImageUntil = nativeImages ? Date.now() + 1400 : 0;
-    if (active && Date.now() < this._nativeImageUntil) return;
+    const now = Date.now();
+    if (nativeImages) {
+      // 上一批可能还在等待 drop。新图片批次立即让出输入框，并使旧投递区的延迟展开失效。
+      if (now >= this._nativeImageUntil) {
+        this._dragRevision++;
+        this.setExternalDragActive(false);
+      }
+      this._nativeImageUntil = now + 1400;
+      return;
+    }
+    // Finder 的下一批文件立即接管。仅途经左栏或 Nexus 的预热不能覆盖纯图片拖放。
+    if (nativeImages === false) this._nativeImageUntil = 0;
+    if (active && now < this._nativeImageUntil) return;
     this._clearPreview();
     if (active && this._railUiMode !== "dropzone") {
       this._previewTimer = setTimeout(() => {
