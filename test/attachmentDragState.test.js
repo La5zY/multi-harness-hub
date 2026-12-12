@@ -319,3 +319,47 @@ test("a lost source receipt never auto-attaches, and late target drops win over 
   await send("4", false);
   assert.deepEqual(deliveries, ["claude", "claude", "codex"]);
 });
+
+test("the host expands immediately and restores the composer when the Webview misses a preview", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.view.webview.postMessage = async () => false;
+  const pending = f.rail.previewFileDrag(true);
+  assertDropzone(f);
+  await pending;
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  f.view.webview.postMessage = async () => true;
+  await f.rail.previewFileDrag(true);
+  assertDropzone(f);
+  t.mock.timers.tick(1500);
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  await f.rail.previewFileDrag(true);
+  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone", dragRevision: 0 });
+  t.mock.timers.tick(2000);
+  assertDropzone(f);
+});
+
+test("simultaneous reads retain the target at release, including home, without replay", async t => {
+  const f = fixture(t, { enabled: false });
+  let live = { isHomeScreen: true };
+  f.rail._detectLiveFocusedSession = () => live;
+  const start = dropId => f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId, dragRevision: 0 });
+  const finish = dropId => f.rail._handleMessage({ type: "attachDroppedFiles", dropId, dragRevision: 0, filePaths: ["/fixture/" + dropId + ".pdf"] });
+  await start(1);
+  live = { sessionId: "A" };
+  await start(2);
+  await start(3);
+  await finish(3);
+  await finish(2);
+  await finish(1);
+  await finish(3);
+  await start(4);
+  live = { sessionId: "B" };
+  await finish(4);
+  await start(5);
+  f.view.visible = false;
+  await finish(5);
+  assert.deepEqual(f.attachments.map(a => a.filePaths[0]), ["/fixture/3.pdf", "/fixture/2.pdf"]);
+  assert.equal(f.notifications.length, 4);
+  assert.ok(f.notifications.every(item => item.message.includes("chat changed")));
+});

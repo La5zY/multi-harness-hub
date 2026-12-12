@@ -37,8 +37,8 @@ GitHub 主分支分析 2366972524 共 43 项，25 条高危、14 条中危、4 �
 
 - 对 `daa159b` 的 110 个跟踪 JavaScript 文件做语法树解析。69 个非测试文件合计 42,621 行，2,677 个函数节点，246 条文件间静态相对 JavaScript 依赖，未发现未解析的本地模块、静态依赖环或重复的对象字面量键。两个看似未用的变量用于在返回结果里剔除内部评分及邀请令牌，予以保留。动态加载、宿主命令和用户真实操作不能仅凭语法树判定可用。
 - [功能清单](feature-verification.md)覆盖 24 个公开命令、面板、设置及 40 个 MCP 工具。历史记录按各自日期读取。[代码关系](code-map.md)和[进程与并发](process-lifecycle.md)列出入口、状态归属和释放条件。
-- 本机启用浏览器和 VS Code 包装页后，`npm test` 的 68 组主回归和 270 项子测试通过，未跳过用例。提供 `HUB_TEST_CHROMIUM`、`CHROME_EXECUTABLE`、`HUB_TEST_WEBVIEW_PRE` 和 Playwright Core 后可运行全部浏览器条件测试。另有五个 `*.ui.test.js` 需按[工作流](../.github/workflows/publish-marketplace.yml)单独执行。
+- 本机启用浏览器和 VS Code 包装页后，`npm test` 的 68 组主回归和 284 项子测试通过，未跳过用例。提供 `HUB_TEST_CHROMIUM`、`CHROME_EXECUTABLE`、`HUB_TEST_WEBVIEW_PRE` 和 Playwright Core 后可运行全部浏览器条件测试。另有六个 `*.ui.test.js` 需按[工作流](../.github/workflows/publish-marketplace.yml)单独执行。
 - macOS 文件夹从已登记的父目录移到未知位置时，按内置数据卷标识、文件编号和创建时间核对身份。在全新进程中核对项目别名、父子项目会话与共享记忆。无法确认的项目显示 Offline，原始归属保留在本机。
 - 真实 Chromium 中测试了放大后圆点的坐标、按下后切换会话、拖动取消、旧回执与重复点击。中文目录和短轮次滚动使用合成数据测试。键盘回退从首轮正向计数，长会话可能耗时。
-- 已在 Chromium 投递 PDF、PPTX、DOCX、XLSX、PNG 测试文件并逐份核对字节。隔离 VS Code 用真实包装页和模拟输入框验证拖放路由，未覆盖已登录 Codex 输入框中央的物理鼠标拖放。原生命令接收请求不保证附件已显示。macOS 原生辅助功能也需实机权限。日志轮换可能造成识别问题，但无法据现有证据还原旧截图当时的故障。
+- 已在 Chromium 投递 PDF、PPTX、DOCX、XLSX、PNG 测试文件并逐份核对字节。macOS 的 `finderAttachment.ui.test.js` 用单独的 AppKit 程序从输入框右侧直接拖入隔离 VS Code。测试绕过左侧边缘，走生产接收面板、暂存函数和命令分发，以模拟输入框和同名命令记录接收的文件及字节。文件样本只验证传输，不测试文档解析。未操作用户的 Finder 或已登录 Codex 输入框。原生命令接收请求不保证附件已显示。macOS 原生辅助功能也需实机权限。日志轮换可能造成识别问题，但无法据现有证据还原旧截图当时的故障。
 - 每次标签或手动发布均对该提交运行 CodeQL。空报告、关键规则缺失、任务失败及任何扫描结果都会阻止两个商店任务。扫描规则保持 `security-and-quality`。本 PR 的绿色检查只说明该提交通过相应检查，公开商店和主分支在正式合入、发版前仍保持原版本。

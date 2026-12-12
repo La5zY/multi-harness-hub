@@ -109,6 +109,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `takeOverPrimarySidebar` | true | 控制平台主侧栏快捷键和会话视图；契核对 when 与宿主命令，屏测 Explorer 布局 |
 | `autoMountStandaloneWorkspace` | true | 独立会话在目标窗口准备好后恢复；导验证原窗口与挂载顺序 |
 | `autoFollowSystemTheme` | true | 根据系统外观使用透明亮/暗主题；总验证主题与配置，未经历完整日出日落周期 |
+| `finderFileDrops` | codex | macOS 文件拖放可独立于轮次目录开启。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。可选 all 或 off。 |
 | `sideChatTurnRail` | true | 三端原生侧聊才挂载对应轮次栏；总、轮验证首页隐藏和设置门槛，用户当前会话不变 |
 
 四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideTurnRail.antigravity`、`.codex`、`.claude`。侧聊视图还依赖该宿主已安装、Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。

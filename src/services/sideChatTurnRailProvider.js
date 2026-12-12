@@ -24,6 +24,7 @@ class SideChatTurnRailProvider {
     registry,
     bridge,
     getViewProvider = null,
+    finderDrops = null,
     storageDbPath = "",
     globalStorageDbPath = "",
   }) {
@@ -32,6 +33,7 @@ class SideChatTurnRailProvider {
     this._registry = registry;
     this._bridge = bridge;
     this._getViewProvider = getViewProvider;
+    this._finderDrops = finderDrops;
     this._storageDbPath = storageDbPath;
     this._globalStorageDbPath = globalStorageDbPath;
 
@@ -39,6 +41,8 @@ class SideChatTurnRailProvider {
     this._disposables = [];
     this._pollTimer = null;
     this._railUiMode = "sensor";
+    this._previewTimer = null;
+    this._pendingDrops = new Map();
     this._dragRevision = 0;
     this._externalDragActive = false;
     this._externalDragSafetyTimer = null;
@@ -55,6 +59,8 @@ class SideChatTurnRailProvider {
     this._stopPolling();
     this._clearViewDisposables();
     this._pendingTurn = null;
+    this._clearPreview();
+    this._pendingDrops.clear();
     this._view = webviewView;
     this._outline = null;
     this._railUiMode = this._externalDragActive ? "dropzone" : "sensor";
@@ -75,6 +81,9 @@ class SideChatTurnRailProvider {
         Promise.resolve(this._handleMessage(msg)).catch(() => {});
       }),
       webviewView.onDidChangeVisibility(() => {
+        this._clearPreview();
+        this._finderDrops?.setVisible(this._harness, this, webviewView.visible);
+        if (!webviewView.visible) this._pendingDrops.clear();
         if (webviewView.visible) {
           this._railUiMode = this._externalDragActive ? "dropzone" : "sensor";
           this.refresh(true);
@@ -89,6 +98,9 @@ class SideChatTurnRailProvider {
       }),
       webviewView.onDidDispose(() => {
         if (this._view === webviewView) {
+          this._clearPreview();
+          this._finderDrops?.setVisible(this._harness, this, false);
+          this._pendingDrops.clear();
           this._view = null;
           this._stopPolling();
           this._pendingTurn = null;
@@ -98,6 +110,7 @@ class SideChatTurnRailProvider {
       })
     );
 
+    this._finderDrops?.setVisible(this._harness, this, webviewView.visible);
     this._applyViewTitle();
     if (webviewView.visible) {
       this.refresh(true);
@@ -105,14 +118,39 @@ class SideChatTurnRailProvider {
     }
   }
 
-  // 外部拖拽只预热已显示的接收面板，由前端在未实际进入时自动收起。
-  previewFileDrag(active) {
+  // 宿主先扩大命中范围，省去等待前端回信的一次往返。实际拖入后由接收面板管理投递区。
+  async previewFileDrag(active) {
     if (!this._view?.visible || this._externalDragActive) return;
-    return this._view.webview.postMessage({ type: "previewFileDrag", active, revision: this._dragRevision });
+    this._clearPreview();
+    if (active && this._railUiMode !== "dropzone") {
+      this._previewTimer = setTimeout(() => {
+        this._previewTimer = null;
+        this._applyViewTitle();
+      }, 1400);
+    }
+    this._applyViewTitle();
+    const pending = this._previewTimer;
+    let sent = false;
+    try {
+      sent = await this._view.webview.postMessage({ type: "previewFileDrag", active, revision: this._dragRevision });
+    } catch {
+      // 面板可能已被销毁或换代，不能用旧请求关闭后来的拖拽。
+    }
+    if (!sent && pending && this._previewTimer === pending) {
+      this._clearPreview();
+      this._applyViewTitle();
+    }
+  }
+
+  // 前端确认、面板销毁或其他来源接手时，清理尚未确认的预热。
+  _clearPreview() {
+    clearTimeout(this._previewTimer);
+    this._previewTimer = null;
   }
 
   // 当左侧树开始或结束拖拽本地文件时，同步展开或收起右侧 Side Chat 的附件拖放接力区（内置 12s 安全超时防卡死）
   setExternalDragActive(active = false) {
+    this._clearPreview();
     if (this._externalDragSafetyTimer) {
       clearTimeout(this._externalDragSafetyTimer);
       this._externalDragSafetyTimer = null;
@@ -145,7 +183,7 @@ class SideChatTurnRailProvider {
   // 通过更新视图标题（映射至 DOM `aria-label`）让 `glass.css` 实时切换悬浮层宽度档位
   _applyViewTitle() {
     if (!this._view) return;
-    const desired = resolveTurnRailTitle(this._lastTurnCount, this._railUiMode);
+    const desired = resolveTurnRailTitle(this._lastTurnCount, this._previewTimer ? "dropzone" : this._railUiMode);
     if (this._view.title !== desired) {
       this._view.title = desired;
     }
@@ -172,6 +210,11 @@ class SideChatTurnRailProvider {
                 : "sensor";
         if (m === "sensor" && msg.dropReceived) {
           if (msg.dragRevision === this._dragRevision) this.setExternalDragActive(false);
+          if (Number.isSafeInteger(msg.dropId) && this._view?.visible) {
+            // 文件读取是异步的，每批独立绑定松手时的会话。读取失败时限制未完成记录数。
+            if (this._pendingDrops.size >= 32) this._pendingDrops.delete(this._pendingDrops.keys().next().value);
+            this._pendingDrops.set(msg.dropId, this._attachmentTarget());
+          }
           break;
         }
         if (m === "dropzone" && (msg.dragRevision ?? 0) !== this._dragRevision) {
@@ -185,6 +228,7 @@ class SideChatTurnRailProvider {
           this._postExternalDragState();
           break;
         }
+        if (m === "dropzone") this._clearPreview();
         this._railUiMode = m;
         this._applyViewTitle();
         break;
@@ -194,7 +238,12 @@ class SideChatTurnRailProvider {
         if (msg.dragRevision === undefined) {
           this.setExternalDragActive(false);
         }
-        await deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, msg);
+        const view = this._view;
+        const target = this._pendingDrops.get(msg.dropId);
+        this._pendingDrops.delete(msg.dropId);
+        const isCurrentTarget = () => view?.visible && this._view === view &&
+          (msg.dropId === undefined || (target !== undefined && target === this._attachmentTarget()));
+        await deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, msg, isCurrentTarget);
         break;
       }
 
@@ -205,6 +254,16 @@ class SideChatTurnRailProvider {
       default:
         break;
     }
+  }
+
+  // 新对话也允许添加文件。轮次目录关闭时仍核对原生侧聊的焦点。
+  _attachmentTarget() {
+    try {
+      const live = this._detectLiveFocusedSession();
+      if (live?.isHomeScreen) return "";
+      if (live?.sessionId) return live.sessionId;
+    } catch {}
+    return this._lastTargetSessionId;
   }
 
   // 点击属于发来消息的侧聊面板；左侧工作区筛选和正在运行的其他模型不决定跳转目标。
@@ -393,12 +452,15 @@ class SideChatTurnRailProvider {
 
   // 扩展卸载时彻底释放定时器与所有监听器
   dispose() {
+    this._clearPreview();
+    this._finderDrops?.setVisible(this._harness, this, false);
     if (this._externalDragSafetyTimer) {
       clearTimeout(this._externalDragSafetyTimer);
       this._externalDragSafetyTimer = null;
     }
     this._stopPolling();
     this._pendingTurn = null;
+    this._pendingDrops.clear();
     this._view = null;
     this._bridge?.invalidateTurnCursor?.(this._harness);
     this._clearViewDisposables();

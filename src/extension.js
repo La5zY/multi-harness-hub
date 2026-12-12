@@ -17,6 +17,7 @@ const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
 const { makeSessionStore, makeSeenSessionStore } = require("./core/windowSessionStores");
 const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
+const { FinderDropController } = require("./services/finderDropController");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
 const { NexusDashboardController } = require("./services/nexusDashboardPanel");
 const {
@@ -286,9 +287,21 @@ function activate(context) {
     globalStorageDbPath,
   });
 
+  const finderDrops = new FinderDropController({
+    unavailable: () => vscode.window.showWarningMessage(
+      "Finder drop detection is unavailable. Drop files on a model icon in Agent Sessions or use Attach Files to Side Chat."
+    ),
+  });
+  // 只在实际运行本地桌面扩展的 Mac 上接收拖拽信号，不向远程主机发送拖动信息。
+  const configureFinderDrops = () => finderDrops.configure(
+    process.platform === "darwin" && !vscode.env.remoteName
+      ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "codex") : "off"
+  );
+  configureFinderDrops();
   const turnRails = ["antigravity", "codex", "claude"].map(
     (harnessId) =>
       new SideChatTurnRailProvider({
+        finderDrops,
         harnessId,
         extensionUri: context.extensionUri,
         registry,
@@ -1097,6 +1110,7 @@ function activate(context) {
     viewProvider,
     sessionGroups,
     ...turnRails,
+    finderDrops,
     welcomePanel,
     htmlBrowserProvider,
     reloadWatcher,
@@ -1138,7 +1152,8 @@ function activate(context) {
     }),
     vscode.window.onDidChangeWindowState((winState) => {
       if (!winState.focused) {
-        syncTurnRailsExternalDrag(false);
+        // Finder 保持前台时也能把文件拖入。失焦只结束由本窗口发起的拖动。
+        for (const rail of turnRails) if (rail._externalDragActive) rail.setExternalDragActive(false);
       }
       if (winState.focused) {
         ensureSunriseSunsetAutoTheme();
@@ -1191,6 +1206,7 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("harnessHub")) {
         registry.invalidateAll();
+        if (e.affectsConfiguration("harnessHub.finderFileDrops")) configureFinderDrops();
         viewProvider.pushState(false, true);
         refreshTurnRails(true);
         if (e.affectsConfiguration("harnessHub.customFeeds")) {

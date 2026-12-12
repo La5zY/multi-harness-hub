@@ -50,10 +50,22 @@ jobs:
         run: node --test test/handoffRouting.test.js test/handoffFlow.test.js test/codexHandoff.test.js test/codexDispatchLifecycle.test.js test/sideChatTransport.test.js test/processLifecycle.test.js
       - name: Check file snapshots, mixed drops and duplicate imports
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test test/fileSnapshotRegression.test.js test/dropImport.test.js test/attachmentDropPayload.test.js test/attachmentBridge.test.js test/attachmentDragState.test.js
+        run: node --test test/fileSnapshotRegression.test.js test/dropImport.test.js test/attachmentDropPayload.test.js test/attachmentBridge.test.js test/attachmentDragState.test.js test/finderDropController.test.js
       - name: Check project removal, recovery and metadata integrity
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|macOS recovers a Finder move|moving into hidden storage|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js
+
+      - name: Verify macOS file drags directly into Side Chat
+        if: runner.os == 'macOS'
+        timeout-minutes: 7
+        run: |
+          npm install --prefix "$RUNNER_TEMP/hub-ui" --no-package-lock --ignore-scripts playwright-core@1.55.0
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 180 https://update.code.visualstudio.com/latest/darwin/stable -o "$RUNNER_TEMP/code.zip"
+          ditto -x -k "$RUNNER_TEMP/code.zip" "$RUNNER_TEMP/hub-code"
+          export NODE_PATH="$RUNNER_TEMP/hub-ui/node_modules"
+          export VSCODE_EXECUTABLE="$RUNNER_TEMP/hub-code/Visual Studio Code.app/Contents/MacOS/Code"
+          test -x "$VSCODE_EXECUTABLE"
+          node test/finderAttachment.ui.test.js
 
   build:
     if: github.event_name != 'push' || !github.event.deleted

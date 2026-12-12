@@ -6769,11 +6769,13 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       registry: reg,
       bridge,
     });
+    codexRail._view = { visible: true, webview: { postMessage: async () => true } };
     codexRail.setExternalDragActive(true);
     assert.equal(codexRail._railUiMode, "dropzone");
 
+    await codexRail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 1, dragRevision: 1 });
     await codexRail._handleMessage({
-      type: "attachDroppedFiles",
+      type: "attachDroppedFiles", dropId: 1, dragRevision: 1,
       filePaths: [],
       entries: [
         {

@@ -46,6 +46,7 @@
   let dropzoneActive = false;
   let dropzoneEnteredAt = 0;
   let dragRevision = 0;
+  let nextDropId = 0;
   let hostExternalDragActive = false;
   let previewingFileDrag = false;
   let dropWatchdogTimer = null;
@@ -64,7 +65,10 @@
     hostMode = nextMode;
     const message = { type: "setRailUiState", mode: nextMode };
     if (nextMode === "dropzone" || dropReceived) message.dragRevision = dragRevision;
-    if (dropReceived) message.dropReceived = true;
+    if (dropReceived) {
+      message.dropReceived = true;
+      message.dropId = dropReceived;
+    }
     vscode.postMessage(message);
   }
 
@@ -765,9 +769,10 @@
     }
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    exitDropzoneMode(true);
+    const dropId = ++nextDropId;
+    exitDropzoneMode(dropId);
     const payload = await readDroppedPayload(captured);
-    vscode.postMessage({ type: "attachDroppedFiles", dragId: captured.internal?.dragId, dragRevision: revision, ...payload });
+    vscode.postMessage({ type: "attachDroppedFiles", dropId, dragId: captured.internal?.dragId, dragRevision: revision, ...payload });
   }, true);
 
   window.addEventListener("resize", () => {
@@ -786,9 +791,8 @@
   window.addEventListener("blur", () => {
     scrubPointerDown = null;
     isScrubbing = false;
-    if (!hostExternalDragActive) {
-      exitDropzoneMode();
-    }
+    // Finder 拖入时 Webview 可能处于失焦状态。拖放由 drop、离开、取消或超时结束。
+    if (dropzoneActive) return;
     if (Date.now() - lastJumpDispatchedAt < 500 && document.body.classList.contains("is-revealed")) {
       if (!transientHintText) {
         hideCaption();

@@ -14,7 +14,7 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
-const { decodeDroppedFile } = require("../core/fileTreeSync");
+const { prepareAttachmentFiles } = require("../core/attachmentFiles");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
   normalizePath,
@@ -1750,84 +1750,14 @@ class WorkspaceBridge {
   async attachFilesToSideChat({
     filePaths = [],
     uploadedEntries = [],
+    pathCopies = [],
+    isCurrentTarget = null,
     targetHarness = "",
     registry = null,
   } = {}) {
-    const resolvedPaths = [];
-    const failures = [];
-    const seen = new Set();
-    function recordPath(filePath) {
-      if (!seen.has(filePath)) {
-        seen.add(filePath);
-        resolvedPaths.push(filePath);
-      }
-    }
-
-    for (const raw of Array.isArray(filePaths) ? filePaths : []) {
-      const filePath = normalizePath(raw);
-      try {
-        if (!path.isAbsolute(filePath)) throw new Error("Expected an absolute local path.");
-        const stat = await fs.promises.stat(filePath);
-        if (!stat.isFile() && !stat.isDirectory()) throw new Error("Expected a regular file or folder.");
-        recordPath(filePath);
-      } catch (error) {
-        failures.push({ path: String(raw || ""), error: error.message });
-      }
-    }
-
-    if (Array.isArray(uploadedEntries) && uploadedEntries.length) {
-      const stageRoot = path.join(resolveConfigPaths().hubStateDir, "staged-attachments");
-      let batchDir;
-      try {
-        await fs.promises.mkdir(stageRoot, { recursive: true, mode: 0o700 });
-        batchDir = await fs.promises.mkdtemp(path.join(stageRoot, Date.now() + "-"));
-      } catch (error) {
-        for (const entry of uploadedEntries) failures.push({ path: entry?.relPath || "", error: error.message });
-      }
-      if (batchDir) {
-        // Only prune old batches created by the stager.
-        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-        for (const name of await fs.promises.readdir(stageRoot).catch(() => [])) {
-          if (/^\d{13}-[a-z0-9]+$/i.test(name) && Number(name.split("-")[0]) < cutoff) {
-            await fs.promises.rm(path.join(stageRoot, name), { recursive: true, force: true }).catch(() => {});
-          }
-        }
-        for (const entry of uploadedEntries) {
-          try {
-            const segments = (entry?.relPath || "").replace(/\\/g, "/").split("/")
-              .filter(segment => segment && segment !== "." && segment !== "..");
-            if (!segments.length) throw new Error("Missing local filename.");
-            const root = Number.isSafeInteger(entry.rootIndex) && entry.rootIndex >= 0
-              ? path.join(batchDir, String(entry.rootIndex)) : batchDir;
-            const dest = path.resolve(root, ...segments);
-            const rel = path.relative(root, dest);
-            if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
-              throw new Error("Invalid local filename.");
-            }
-            if (entry.isDir) {
-              await fs.promises.mkdir(dest, { recursive: true, mode: 0o700 });
-            } else {
-              const bytes = decodeDroppedFile(entry.base64);
-              await fs.promises.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
-              const handle = await fs.promises.open(dest, "wx", 0o600);
-              try {
-                await handle.writeFile(bytes);
-              } catch (error) {
-                // A sibling in this folder may still be delivered. Remove the incomplete file.
-                await fs.promises.unlink(dest).catch(() => {});
-                throw error;
-              } finally {
-                await handle.close();
-              }
-            }
-            recordPath(path.join(root, segments[0]));
-          } catch (error) {
-            failures.push({ path: entry?.relPath || "", error: error.message });
-          }
-        }
-      }
-    }
-
+    const { resolvedPaths, failures } = await prepareAttachmentFiles({
+      filePaths, uploadedEntries, pathCopies, stateDir: resolveConfigPaths().hubStateDir,
+    });
     if (resolvedPaths.length === 0) {
       return {
         ok: false, status: "failed", count: 0, dispatchedCount: 0, confirmedCount: 0,
@@ -1840,9 +1770,18 @@ class WorkspaceBridge {
       (registry && typeof registry.getLabel === "function" && registry.getLabel(harness)) ||
       (harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : "Antigravity");
 
+    // 暂存和原生命令都可能跨越一次会话切换。切换后不再向新会话发送剩余文件。
+    const changed = "The chat changed while preparing files. Drop the remaining items again in the intended chat.";
+    if (isCurrentTarget && !isCurrentTarget()) {
+      return { ok: false, status: "failed", count: 0, dispatchedCount: 0, failures: [...failures, { path: "", error: changed }], error: changed };
+    }
     if (harness === "codex") {
       let dispatchedCount = 0;
-      for (const fp of resolvedPaths) {
+      for (const [index, fp] of resolvedPaths.entries()) {
+        if (index && isCurrentTarget && !isCurrentTarget()) {
+          for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
+          break;
+        }
         try {
           await vscode.commands.executeCommand("chatgpt.addFileToThread", vscode.Uri.file(fp));
           dispatchedCount++;
@@ -1911,6 +1850,9 @@ class WorkspaceBridge {
               })
               .map((fp) => vscode.Uri.file(fp));
             if (fileUris.length > 0) {
+              if (isCurrentTarget && !isCurrentTarget()) {
+                return { ok: false, status: "failed", count: 0, dispatchedCount: 0, failures: [...failures, { path: "", error: changed }], error: changed };
+              }
               await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
               addedFileCount = fileUris.length;
             }

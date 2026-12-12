@@ -89,6 +89,8 @@ async function run() {
     const preview = active => send({ type: "previewFileDrag", active, revision: 0 });
     await preview(true);
     await frame.waitForFunction(() => innerWidth > 350 && document.body.classList.contains("is-dropzone"));
+    await frame.evaluate(() => window.dispatchEvent(new Event("blur")));
+    assert.ok(await frame.evaluate(() => document.body.classList.contains("is-dropzone")));
     await preview(false);
     await frame.waitForFunction(() => innerWidth < 50 && !document.body.classList.contains("is-dropzone"));
     await preview(true);

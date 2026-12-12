@@ -34,7 +34,7 @@ function nativeHtml() {
 }
 
 // 启动无登录、无用户扩展、无真实工作区数据的原生 VS Code 宿主。
-async function launchFixture(chromium) {
+async function launchFixture(chromium, { finder = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-attachment-workbench-"));
   const profile = path.join(dir, "profile");
   const extension = path.join(dir, "fixture");
@@ -43,6 +43,10 @@ async function launchFixture(chromium) {
   for (const name of ["fileDragAndDrop.js", "turnRail.js", "turnRail.css", "agentSessionsSidebar.js", "agentSessionsSidebar.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
   fs.copyFileSync(path.join(root, "src/ui/turnRailTemplate.js"), path.join(extension, "turnRailTemplate.js"));
   fs.copyFileSync(path.join(root, "src/ui/agentSessionsSidebarTemplate.js"), path.join(extension, "agentSessionsSidebarTemplate.js"));
+  if (finder) {
+    fs.cpSync(path.join(root, "src"), path.join(extension, "src"), { recursive: true });
+    fs.copyFileSync(path.join(root, "test/fixtures/finderAttachmentHost.js"), path.join(extension, "finderAttachmentHost.js"));
+  }
   fs.writeFileSync(path.join(extension, "package.json"), JSON.stringify({
     name: "attachment-workbench-fixture", publisher: "fixture", version: "1.0.0",
     engines: { vscode: "^1.90.0" }, main: "./extension.js", activationEvents: ["onStartupFinished"],
@@ -83,7 +87,8 @@ async function launchFixture(chromium) {
         view.webview.options={enableScripts:true};view.webview.html=${JSON.stringify(nativeHtml())};
         view.webview.onDidReceiveMessage(save);
       }}));
-      context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.rail',{resolveWebviewView(view){
+      if (${finder}) require('./finderAttachmentHost')(context, save);
+      else context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.rail',{resolveWebviewView(view){
         view.webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
         rail=view;view.webview.html=buildTurnRailHtml(view.webview,context.extensionUri,'codex');
         view.webview.onDidReceiveMessage(m=>{save(m);if(m.type==='setRailUiState')view.title='Side Turn Rail '+({rail:'Active',preview:'Preview',dropzone:'Preview Dropzone'}[m.mode]||'Empty');});
@@ -134,7 +139,7 @@ async function launchFixture(chromium) {
         window.fixtureHostDrags.push({ type: event.type, trusted: event.isTrusted, targetTag: event.target?.tagName, pointerEvents: event.target?.style?.pointerEvents });
       }, true);
     });
-    return { dir, file, page, native, browser, context, close };
+    return { dir, file, pid: host.pid, page, native, browser, context, close };
   } catch (error) { await close(); throw error; }
 }
 
@@ -279,4 +284,5 @@ async function run() {
   } finally { await fixture.close(); }
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { launchFixture };

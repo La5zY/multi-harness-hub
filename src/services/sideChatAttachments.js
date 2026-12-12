@@ -27,7 +27,7 @@ async function claimDrop(window, harness, msg) {
   return true;
 }
 
-async function deliverSideChatDrop(vscode, bridge, registry, harness, msg) {
+async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCurrentTarget) {
   if ((msg.dragId || msg.offerRetry) && !await claimDrop(vscode.window, harness, msg)) return;
   const invalidPaths = [];
   const filePaths = [];
@@ -65,9 +65,12 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg) {
   }
   let result;
   try {
+    if (isCurrentTarget && !isCurrentTarget()) throw new Error("The chat changed while reading files. Drop them again in the intended chat.");
     result = await bridge.attachFilesToSideChat({
+      isCurrentTarget,
       filePaths,
       uploadedEntries,
+      pathCopies: msg.pathCopies,
       targetHarness: harness,
       registry,
     });

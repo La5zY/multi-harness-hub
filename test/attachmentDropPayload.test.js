@@ -12,7 +12,7 @@ function fixture(files, items = [], uri = "") {
   let listener, result, stopped = false;
   vm.runInNewContext(helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubFileDragAndDrop;\n" + drop, {
     window: { addEventListener(_, fn, capture) { assert.equal(capture, true); listener = fn; } },
-    dragRevision: 0, exitDropzoneMode() {}, vscode: { postMessage(m) { result = JSON.parse(JSON.stringify(m)); } }, btoa,
+    nextDropId: 0, dragRevision: 0, exitDropzoneMode() {}, vscode: { postMessage(m) { result = JSON.parse(JSON.stringify(m)); } }, btoa,
   });
   const dt = { types: ["Files"], files, items, getData(type) { return type === "text/uri-list" ? uri : ""; } };
   const done = listener({ dataTransfer: dt, preventDefault() {}, stopImmediatePropagation() { stopped = true; } });
@@ -70,4 +70,44 @@ test("the shared editor payload round-trips reserved characters and deduplicates
   const result = captureDrop({ getData: type => data[type] || "", files: [file("素材 #50?.pdf", { path: original })] });
   assert.deepEqual(Array.from(result.filePaths), ["C:/work/素材 #50?.pdf"]);
   assert.equal(result.unread.length, 0);
+});
+
+test("a browser file plus a file URI keeps byte evidence for the host without duplicate project import", async () => {
+  const window = {};
+  vm.runInNewContext(helpers, { window, btoa });
+  const { captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
+  const dt = { files: [file("课件 #1.pptx")], getData: type =>
+    type === "text/uri-list" ? "file:///tmp/课件%20%231.pptx" : "" };
+  const captured = captureDrop(dt);
+  const imported = await readDroppedPayload(captured, { includeDirectories: true });
+  assert.deepEqual(Array.from(imported.filePaths), ["/tmp/课件 #1.pptx"]);
+  assert.equal(imported.entries.length, 0);
+  assert.equal(imported.pathCopies, undefined);
+  const result = await fixture(dt.files, [], dt.getData("text/uri-list"));
+  assert.deepEqual(result.filePaths, ["/tmp/课件 #1.pptx"]);
+  assert.equal(result.entries.length, 0);
+  assert.deepEqual(result.pathCopies, [{ rootIndex: 0, relPath: "课件 #1.pptx", base64: "Bw==", path: "/tmp/课件 #1.pptx" }]);
+});
+
+test("POSIX backslashes survive the URI and CodeEditors drag representations", () => {
+  const window = {};
+  vm.runInNewContext(helpers, { window, btoa });
+  const { captureDrop, toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
+  const original = "/tmp/Slides\\Design.pptx";
+  const uri = toFileUri(original);
+  assert.equal(uri, "file:///tmp/Slides%5CDesign.pptx");
+  const editor = buildVscodeEditorDragData(original);
+  assert.equal(JSON.parse(editor)[0].resource.path, original);
+  const data = { CodeEditors: editor, "text/uri-list": uri };
+  const result = captureDrop({ getData: type => data[type] || "", files: [file("Slides\\Design.pptx", { path: original })] });
+  assert.deepEqual(Array.from(result.filePaths), [original]);
+  assert.equal(result.unread.length, 0);
+});
+
+test("failed browser reads do not silently substitute an unverified same-name URI", async () => {
+  const blocked = file("draft.pdf", { async arrayBuffer() { throw Error("not available"); } });
+  const result = await fixture([blocked], [], "file:///tmp/draft.pdf\nfile:///tmp/other.xlsx");
+  assert.deepEqual(result.filePaths, ["/tmp/other.xlsx"]);
+  assert.deepEqual(result.failures, [{ path: "draft.pdf", error: "not available" }]);
+  assert.equal(result.pathCopies, undefined);
 });

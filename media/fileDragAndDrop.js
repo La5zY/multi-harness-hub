@@ -36,10 +36,15 @@
     }, true);
   }
 
+  // 仅转换 Windows 路径分隔符。Finder 允许反斜杠出现在单个文件名中。
+  function dragPath(value) {
+    return /^(?:[a-z]:[\\/]|\\\\)/i.test(value) ? value.replace(/\\/g, "/") : value;
+  }
+
   // 将本地绝对路径按分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含特殊符号时被截断）
   function toFileUri(absPath) {
     if (!absPath) return "";
-    const norm = String(absPath).replace(/\\/g, "/");
+    const norm = dragPath(String(absPath));
     const encoded = norm
       .split("/")
       .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
@@ -49,7 +54,7 @@
 
   // 构造 VS Code 编辑器可识别的拖拽载荷，支持把文件条目直接拖进编辑区或右侧聊天栏
   function buildVscodeEditorDragData(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
+    const norm = dragPath(String(absPath || ""));
     const uri = toFileUri(absPath);
     return JSON.stringify([
       {
@@ -203,23 +208,26 @@
         pending.push(root);
       }
     }
-    // Match alternate URI representations one-for-one, preserving duplicate names.
+    // 同名 URI 只确定候选，不能证明它和用户拖入的文件是同一份内容。
     const alternate = filePaths.filter(path => !native.has(path));
+    const pairs = [];
     const unread = pending.filter(({ file, entry }) => {
       const name = entry?.name || file?.name;
-      const index = alternate.findIndex(path => path.split(/[\\/]/).pop() === name);
+      const index = alternate.findIndex(path => path.split("/").pop() === name);
       if (index < 0) return true;
-      alternate.splice(index, 1);
+      const [path] = alternate.splice(index, 1);
+      if (!entry?.isDirectory) pairs.push({ file, entry, path });
       return false;
     });
-    return { filePaths, unread, internal };
+    return { filePaths, unread, internal, pairs };
   }
 
-  async function readDroppedPayload({ filePaths, unread }, { includeDirectories = false } = {}) {
-    const entries = [], failures = [];
+  async function readDroppedPayload({ filePaths, unread, pairs = [] }, { includeDirectories = false } = {}) {
+    const entries = [], failures = [], pathCopies = [];
+    const unverified = new Set();
     const limit = 120 * 1024 * 1024;
     let bytes = 0;
-    async function readRoot({ file, entry }, rootIndex, parent = "") {
+    async function readRoot({ file, entry, path }, rootIndex, parent = "") {
       const name = entry?.name || file?.name || "attachment";
       const relPath = parent ? parent + "/" + name : name;
       try {
@@ -241,14 +249,25 @@
         if (file.size > limit) throw new Error("单个文件超过 120 MiB");
         if (bytes + file.size > limit) throw new Error("本批次读取数据超过 120 MiB");
         const buffer = await file.arrayBuffer();
-        entries.push({ rootIndex, relPath, isDir: false, base64: encodeBufferBase64(buffer) });
+        const base64 = encodeBufferBase64(buffer);
+        if (path) pathCopies.push({ rootIndex, relPath, base64, path });
+        else entries.push({ rootIndex, relPath, isDir: false, base64 });
         bytes += buffer.byteLength;
       } catch (error) {
+        if (path) unverified.add(path);
         failures.push({ path: relPath, error: error?.message || "读取失败" });
       }
     }
     for (const [index, root] of unread.entries()) await readRoot(root, index);
-    return { filePaths, entries, failures };
+    // 项目导入保留原路径协议。附件才需要将同名文件的字节交给宿主核对。
+    if (!includeDirectories) {
+      for (const [index, pair] of pairs.entries()) await readRoot(pair, unread.length + index);
+    }
+    return {
+      filePaths: filePaths.filter(path => !unverified.has(path)),
+      entries, failures,
+      ...(pathCopies.length ? { pathCopies } : {}),
+    };
   }
 
   window.hubFileDragAndDrop = {

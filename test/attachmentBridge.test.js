@@ -205,3 +205,81 @@ test("a staging directory error reports every affected document", async t => {
   assert.deepEqual(result.failures.map(failure => failure.path), ["report.pdf", "deck.pptx"]);
   assert.equal(f.commands.length, 0);
 });
+
+test("the receiver verifies file URI bytes, keeps matching paths and stages the actual drop otherwise", async t => {
+  const { deliverSideChatDrop } = require("../src/services/sideChatAttachments");
+  const f = createFixture(t);
+  const files = [f.filePaths[1], f.filePaths[2], path.join(f.dir, "unmounted.pptx")];
+  const input = [fs.readFileSync(files[0]), Buffer.from("new bytes"), Buffer.from("browser-only")];
+  const pathCopies = files.map((file, i) => ({
+    path: file, relPath: path.basename(file), base64: input[i].toString("base64"), rootIndex: i,
+  }));
+  const notice = message => assert.fail(message);
+  await deliverSideChatDrop({ window: { showErrorMessage: notice, showWarningMessage: notice } }, f.bridge, null, "codex",
+    { filePaths: files, pathCopies });
+  const sent = f.commands.map(c => c.args[0].fsPath);
+  assert.deepEqual(sent.map(p => fs.readFileSync(p)), input);
+  assert.equal(sent[0], files[0]);
+  assert.notEqual(sent[1], files[1]);
+  assert.equal(fs.readFileSync(files[1], "utf8"), "fixture: notes.docx");
+});
+
+test("a stat-able unreadable file cannot masquerade as a sent reference and usable browser bytes provide recovery", async t => {
+  const f = createFixture(t);
+  const blocked = f.filePaths[1];
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, "open", async (file, ...args) => {
+    if (file === blocked) throw Object.assign(Error("fixture permission denied"), { code: "EACCES" });
+    return open(file, ...args);
+  });
+  const denied = await f.bridge.attachFilesToSideChat({ filePaths: [blocked] });
+  assert.equal(denied.status, "failed");
+  assert.match(denied.failures[0].error, /permission denied/);
+  assert.equal(f.commands.length, 0);
+  const recovered = await f.bridge.attachFilesToSideChat({ filePaths: [blocked],
+    pathCopies: [{ path: blocked, relPath: "report.pdf", rootIndex: 0, base64: "YQ==" }] });
+  assert.equal(recovered.status, "dispatched");
+  assert.equal(f.commands.length, 1);
+  assert.equal(fs.readFileSync(recovered.paths[0], "utf8"), "a");
+});
+
+test("a backslash in a Finder file name is a literal POSIX character", { skip: process.platform === "win32" }, async t => {
+  const f = createFixture(t);
+  const name = "Slides\\Design.pptx";
+  const result = await f.bridge.attachFilesToSideChat({ uploadedEntries: [{ rootIndex: 0, relPath: name, base64: "Yg==" }] });
+  assert.equal(path.basename(result.paths[0]), name);
+  assert.equal(fs.readFileSync(result.paths[0], "utf8"), "b");
+});
+
+test("same-name files that diverge after 64 KiB retain their dropped bytes, including empty files", async t => {
+  const f = createFixture(t);
+  const paths = [f.filePaths[1], f.filePaths[2]];
+  const contents = [Buffer.alloc(65537, 65), Buffer.alloc(0)];
+  fs.writeFileSync(paths[0], contents[0]);
+  contents[0][65536] = 66;
+  fs.writeFileSync(paths[1], contents[1]);
+  const result = await f.bridge.attachFilesToSideChat({ filePaths: paths, pathCopies: paths.map((file, index) => ({
+    path: file, rootIndex: index, relPath: path.basename(file), base64: contents[index].toString("base64"),
+  })) });
+  assert.equal(result.dispatchedCount, 2);
+  assert.ok(result.paths.includes(paths[1]));
+  assert.ok(!result.paths.includes(paths[0]));
+  assert.deepEqual(fs.readFileSync(result.paths.find(p => p !== paths[1])), contents[0]);
+});
+
+test("a chat switch during staging or between Codex commands stops remaining requests", async t => {
+  let current = false;
+  const f = createFixture(t, { execute() { current = false; } });
+  const send = () => f.bridge.attachFilesToSideChat({ filePaths: f.filePaths, isCurrentTarget: () => current });
+  const refused = await send();
+  assert.equal(refused.status, "failed");
+  assert.match(refused.error, /chat changed/);
+  assert.equal(f.commands.length, 0);
+  current = true;
+  const result = await send();
+  assert.equal(result.status, "partial");
+  assert.equal(result.dispatchedCount, 1);
+  assert.deepEqual(result.failures.map(item => item.path), f.filePaths.slice(1));
+  assert.equal(f.commands.length, 1);
+  assert.deepEqual(f.copies, []);
+});

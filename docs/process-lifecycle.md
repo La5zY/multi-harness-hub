@@ -5,6 +5,7 @@
 | 功能 | 谁启动、能否共享 | 并发约束与退出 | 验证入口 |
 | --- | --- | --- | --- |
 | 侧栏、Nexus、状态栏与轮次目录 | VS Code 扩展宿主进程内的视图、轮询和文件监听。渲染点阵不会为每个点创建进程 | 窗口持有自己的状态；轮次点击按面板与请求编号处理。一个模型的新跳转取消该模型旧跳转。后台活动不会改变左侧选中行 | `sessionFocus.test.js`、`codexActivity.test.js`、`turnRailHost.test.js`、`turnRailInteraction.ui.test.js` |
+| Finder 直接拖放 | 每个本地 Mac 窗口内，可见且启用的侧聊共享一个系统 `osascript` 观察器。每 40 毫秒检查拖放板版本，变更后只查询文件类型，按住时每半秒延长等待 | 只有真正收到放置事件的面板读取内容。每批独立核对接收会话，取消或超时释放投递层。隐藏最后一个接收面板、关闭设置、卸载扩展或宿主退出时结束。异常退出最多重试两次 | `finderDropController.test.js`、`finderAttachment.ui.test.js`、`attachmentDragState.test.js` |
 | 原生 Codex 消息定位 | macOS 辅助功能由按需启动的系统 JXA 读取或操作当前原生聊天；键盘路径按批次运行，Linux 和 Windows 使用各自的系统工具 | 线程未知需要额外的视口身份证据。键盘投递与确认消息进入视口分开处理。切换线程、窗口或编辑器可以取消 | `codexRailJump.test.js`、`codexAccessibilityNavigation.test.js` |
 | MCP 工具目录、项目读取、Studio、任务 DAG | 每个 MCP 客户端拥有一个 stdio 服务进程。同个服务复用注册表，工具调用不逐次启动另一个 MCP 服务 | 可并发接收请求；需要一致性的项目记录在各自的文件锁内更新。stdin 关闭时释放适配器资源 | `hub.test.js` 的 MCP 帧与工具用例、`studioOwnership.test.js` |
 | 跨窗口定向交接 | 一个 VS Code 窗口注册一个回环 HTTP 服务和一份短租约。MCP 先探测再选择目标窗口 | 开启同一项目多个窗口时使用继承管道及前台信息消歧。每次投递前再查工作区；关窗断开在途连接并取消。已发出的未知结果只回报一次 | `sideChatTransport.test.js`、`handoffFlow.test.js`、`processLifecycle.test.js` |
