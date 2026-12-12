@@ -297,6 +297,10 @@ class BaseProvider {
       }
     }
 
+    // 用户已离开当前窗口时，失败的投递不能再拉起终端或改写剪贴板。
+    if (vscodeApi?.window?.state?.focused === false) {
+      return { ok: false, dispatched: false, error: "Window lost focus before fallback", harnessName: this.name };
+    }
     if (caps.hasCli) {
       const cmd = this.buildTerminalCommand(caps.cliPath, options);
       if (cmd) {
@@ -326,9 +330,13 @@ class BaseProvider {
       }
     }
 
+    if (options.taskDispatch || vscodeApi?.window?.state?.focused === false) {
+      return { ok: false, dispatched: false, error: `No delivery channel available for ${this.name}`, harnessName: this.name };
+    }
+
     // 当目标扩展不支持直传提问文本时，将提示词自动写入系统剪贴板并给出粘贴提示
     const copyPromptAsFallback = async () => {
-      if (!options.prompt || !vscodeApi?.env?.clipboard?.writeText) return false;
+      if (vscodeApi?.window?.state?.focused === false || !options.prompt || !vscodeApi?.env?.clipboard?.writeText) return false;
       try {
         await vscodeApi.env.clipboard.writeText(String(options.prompt));
         return true;

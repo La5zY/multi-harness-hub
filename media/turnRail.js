@@ -41,7 +41,7 @@
   let navHandledPress = false;
   let lastJumpDispatchedAt = 0;
   let jumpSeq = 0;
-  let pendingJump = null;
+  let latestJump = null;
   let hostMode = "sensor"; // "sensor" | "rail" | "preview" | "dropzone"
   let dropzoneActive = false;
   let dropzoneEnteredAt = 0;
@@ -440,12 +440,23 @@
     scheduleDockFrame();
   }
 
-  // 仅请求跳转，收到宿主的确认回执后再移动空心环。
+  // 等待中的圆点和已确认的位置分开标记，刷新时也只保留当前请求。
+  function syncJumpIndicators() {
+    const waitingIndex = latestJump && !latestJump.dispatched ? latestJump.index : -1;
+    for (const { btn, turn } of nodeRecords) {
+      btn.classList.toggle("is-active", turn.index === activeTurnIdx);
+      if (turn.index === waitingIndex) btn.setAttribute("aria-busy", "true");
+      else btn.removeAttribute("aria-busy");
+    }
+  }
+
+  // 发出请求时只标记目标，收到确认回执后才移动空心环。
   function dispatchJump(outline, turn) {
-    if (!outline || !turn) return;
+    if (dropzoneActive || !outline || !turn) return;
     lastJumpDispatchedAt = Date.now();
     const reqId = ++jumpSeq;
-    pendingJump = { reqId, sessionKey: activeSessionKey, index: turn.index, turn };
+    latestJump = { reqId, sessionKey: activeSessionKey, index: turn.index, turn, dispatched: false };
+    syncJumpIndicators();
     setJumpHint();
     vscode.postMessage({
       type: "jumpToSessionTurn",
@@ -488,7 +499,7 @@
     currentOutline = outline || null;
     const allTurns = Array.isArray(outline?.turns) ? outline.turns : [];
     if (!railNav || !outline || !outline.sessionId || allTurns.length === 0) {
-      pendingJump = null;
+      latestJump = null;
       scrubPointerDown = null;
       isScrubbing = false;
       activeSessionKey = "";
@@ -496,7 +507,10 @@
       activeSessionTotalTurns = 0;
       setJumpHint();
       nodeRecords = [];
-      if (railNav) railNav.hidden = true;
+      if (railNav) {
+        railNav.hidden = true;
+        railNav.replaceChildren();
+      }
       collapseAllNow();
       return;
     }
@@ -506,13 +520,15 @@
       scrubPointerDown = null;
       isScrubbing = false;
     }
-    if (sKey !== activeSessionKey || (pendingJump && !allTurns.some(t => sameTurn(t, pendingJump.turn)))) {
-      pendingJump = null;
-      setJumpHint();
-    }
+    // 宿主在总轮数改变或目标被替换时终止旧请求。派发后没有第二次回执也要继续跟随末轮。
     const lastTurn = allTurns[allTurns.length - 1];
     const totalCount = Number(outline.totalTurns) || allTurns.length;
-    const followTail = totalCount > activeSessionTotalTurns && !pendingJump && activeTurnIdx === previousTail;
+    if (sKey !== activeSessionKey || totalCount !== activeSessionTotalTurns ||
+        (latestJump && !allTurns.some(t => sameTurn(t, latestJump.turn)))) {
+      latestJump = null;
+      setJumpHint();
+    }
+    const followTail = totalCount > activeSessionTotalTurns && activeTurnIdx === previousTail;
     if (sKey !== activeSessionKey || followTail || !allTurns.some(t => sameTurn(t, previousActive))) {
       activeTurnIdx = lastTurn.index;
     }
@@ -520,7 +536,7 @@
     activeSessionTotalTurns = totalCount;
 
     const displayTurns = sampleCompactTurns(allTurns, activeTurnIdx);
-    railNav.innerHTML = "";
+    railNav.replaceChildren();
     railNav.hidden = false;
     focalTurnIdx = -1;
     nodeRecords = [];
@@ -529,7 +545,7 @@
       const summary = summarizeTurnPrompt(turn.prompt);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "tdr-node" + (turn.index === activeTurnIdx ? " is-active" : "");
+      btn.className = "tdr-node";
       btn.dataset.turnIdx = String(turn.index);
       btn.setAttribute("aria-label", `Turn #${turn.turnNumber}: ${summary}`);
 
@@ -539,7 +555,7 @@
 
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        if (ev.detail > 0 && navHandledPress) return;
+        if (dropzoneActive || (ev.detail > 0 && navHandledPress)) return;
         if (ev.detail === 0) {
           const rect = btn.getBoundingClientRect();
           revealRail(rect.top + rect.height / 2);
@@ -558,6 +574,7 @@
       nodeRecords.push({ btn, dot, tickAfter, turn, summary });
     });
 
+    syncJumpIndicators();
     applyDockWaveFrame();
   }
 
@@ -696,6 +713,8 @@
   // 展开右侧 Side Chat 全宽毛玻璃附件投递层（屏蔽 Electron 沙箱下 Codex Webview 吞掉非图片拖拽的问题）
   function enterDropzoneMode({ fromHost = false } = {}) {
     if (!dropzoneActive) {
+      scrubPointerDown = null;
+      isScrubbing = false;
       dropzoneEnteredAt = Date.now();
     }
     dropzoneActive = true;
@@ -836,21 +855,18 @@
         exitDropzoneMode();
       }
     } else if (msg.type === "turnJumpResult") {
-      if (!pendingJump || pendingJump.sessionKey !== activeSessionKey || msg.sessionId !== currentOutline?.sessionId ||
-          msg.jumpReqId !== pendingJump.reqId || msg.turnIndex !== pendingJump.index) return;
+      if (!latestJump || latestJump.sessionKey !== activeSessionKey || msg.sessionId !== currentOutline?.sessionId ||
+          msg.jumpReqId !== latestJump.reqId || msg.turnIndex !== latestJump.index) return;
 
       if (msg.status === "confirmed") {
-        activeTurnIdx = pendingJump.index;
-        pendingJump = null;
+        activeTurnIdx = latestJump.index;
+        latestJump = null;
         setJumpHint();
-        if (nodeRecords.some(rec => rec.turn.index === activeTurnIdx)) {
-          for (const rec of nodeRecords) rec.btn.classList.toggle("is-active", rec.turn.index === activeTurnIdx);
-        } else {
-          renderOutline(currentOutline);
-        }
+        if (!nodeRecords.some(rec => rec.turn.index === activeTurnIdx)) return renderOutline(currentOutline);
       } else if (msg.status === "dispatched") {
-        // 允许同一请求稍后收到 confirmed；派发成功本身不能证明对话已滚动。
-        setJumpHint(pendingJump.index, "Jump request sent");
+        // 派发结束等待，保留请求身份以接收同一轮次的后续确认。
+        latestJump.dispatched = true;
+        setJumpHint(latestJump.index, "Jump request sent");
       } else if (msg.status === "failed") {
         let hint = "Jump failed · click to retry";
         if (msg.reason === "accessibility_permission") hint = "Allow Accessibility in Settings";
@@ -858,9 +874,10 @@
         else if (msg.reason === "outline_changed") hint = "Turns changed · select a dot again";
         else if (msg.reason === "ax_page_limit" || msg.reason === "ax_page_boundary") hint = "Turn not reached · click to continue";
         else if (msg.shortcutHint) hint = `Try ${msg.shortcutHint} in chat`;
-        setJumpHint(pendingJump.index, hint);
-        pendingJump = null;
+        setJumpHint(latestJump.index, hint);
+        latestJump = null;
       }
+      syncJumpIndicators();
     }
   });
 

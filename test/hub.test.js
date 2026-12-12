@@ -3431,7 +3431,8 @@ test("Native Explorer Sidebar Integration: Agent Sessions mounted directly insid
       '.monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i])'
     )
   );
-  assert.ok(glassCss.includes('src*="extensionId=open-harness.multi-harness-hub"'));
+  assert.ok(glassCss.includes('.webview-overlay-content iframe.webview[src*="purpose=webviewView" i]'),
+    "the Hub sidebar keeps the host drop target enabled");
 });
 
 // 45. 校验去重型 Studio 面板、收敛为全量 39 项 MCP Tool Calls（含跨模型 `hub_ask_peer_agent`）、全局规则自动触发指引无损注入与嵌套独立子项目根隔离
@@ -4137,12 +4138,8 @@ test("GPT & Claude Side Chat Attachment Drag-and-Drop: glass.css pane overlay su
     glassCss.includes('iframe.webview[src*="purpose=webviewView" i]'),
     "glass.css must unblock all webviewView iframes case-insensitively without waiting for .ready"
   );
-  assert.ok(
-    glassCss.includes('iframe.webview[src*="openai.chatgpt" i]') &&
-      glassCss.includes('iframe.webview[src*="claude-code" i]') &&
-      glassCss.includes('iframe.webview[src*="google-antigravity" i]'),
-    "glass.css must match GPT, Claude, and Antigravity webview iframes case-insensitively"
-  );
+  assert.doesNotMatch(glassCss, /iframe\.webview\[src\*="(?:openai\.chatgpt|claude-code|google-antigravity)"/i,
+    "extension-wide rules also match the native editor panel");
   assert.ok(
     glassCss.includes(".monaco-workbench .part.auxiliarybar #monaco-pane-drop-overlay") &&
       glassCss.includes("pointer-events: none !important;"),
@@ -5013,13 +5010,13 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(fs.existsSync(path.join(slugA, "cld-visible.jsonl")), false);
     assert.equal(fs.existsSync(path.join(slugB, "cld-visible.jsonl")), false);
 
-    // Webview state persistence (`vscode.getState` / `vscode.setState`) + `reloadWebviewAction` sync
+    // 保留面板状态，左侧会话变更不能重载整个窗口的 Webview。
     const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
     const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
     const svpJs = fs.readFileSync(path.join(rootDir, "src", "services", "agentSessionsSidebar.js"), "utf8");
     assert.ok(webviewJs.includes("vscode.getState") && webviewJs.includes("vscode.setState"));
     assert.ok(welcomeJs.includes("vscode.getState") && welcomeJs.includes("vscode.setState"));
-    assert.ok(svpJs.includes("workbench.action.webview.reloadWebviewAction"));
+    assert.ok(!svpJs.includes("workbench.action.webview.reloadWebviewAction"), "session changes must not reload unrelated chats");
 
     // 4) Universal Side Chat Turn Directory Rail (`• | • | ... ⦿`) across Antigravity, Codex, and Claude Code
     const fakeHome = path.join(tmp, "turn-home");

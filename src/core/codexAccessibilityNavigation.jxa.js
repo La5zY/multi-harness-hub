@@ -1,12 +1,11 @@
-// This file runs in macOS's system JavaScript for Automation interpreter.
-// Tests exercise the same selection and verification logic with a synthetic accessibility tree.
+// 由 macOS 系统 JXA 运行。定位算法只依赖下方适配器，回归测试可用隔离的辅助功能树替换它。
 function normalizeText(value) { return String(value || "").replace(/\s+/g, " ").trim(); }
 
 function navigate(request, ax) {
   let dispatched = false, sessionVerified = false;
   const result = (ok, reason, keyboardSafe) => ({ ok, reason, dispatched, keyboardSafe, sessionVerified });
   if (ax.trusted && !ax.trusted()) return result(false, "accessibility_permission", false);
-  // Electron can acknowledge the focus command before the guest frame has focus.
+  // 聚焦命令可能早于 Webview 生效。先立即检查，只有焦点尚未就绪时才等待。
   let area = ax.focusedArea(request);
   for (let attempt = 0; !area && attempt < 4 && ax.wait; attempt++) {
     ax.wait();
@@ -14,6 +13,14 @@ function navigate(request, ax) {
   }
   if (!area) return result(false, "ax_focus_unavailable", false);
   const stillFocused = () => ax.same(area, ax.focusedArea(request));
+  // 明确的路由优先于文本证据。没有路由时，重新挂载的页面必须独立证明会话归属。
+  function verifySession(view) {
+    const route = ax.routeSession?.(area);
+    sessionVerified = route ? route === request.sessionId : view.matchedEvidence.size >= 2;
+    return sessionVerified || (!route && !request.requireSessionMatch);
+  }
+  const wrongSession = () => result(false, "ax_session_unverified", false);
+  const lostFocus = () => result(false, "ax_focus_changed", false);
   const fail = reason => result(false, reason, (!request.requireSessionMatch || sessionVerified) && stillFocused());
   function matches(text, expected) {
     if (text === expected) return true;
@@ -23,13 +30,20 @@ function navigate(request, ax) {
   const evidence = [...new Set((request.sessionEvidence || []).map(normalizeText).filter(s => s.length >= 12))];
   const reference = (request.referenceTurns || []).filter(t => Number.isInteger(t.index) && t.index >= 0 &&
     t.index < request.totalTurns && typeof t.prompt === "string").map(t => ({ index:t.index, prompt:normalizeText(t.prompt) }));
-  function snapshot() {
-    const indices = [], indexedBubbles = [], queue = [area], candidates = [], markers = new Map(), matchedEvidence = new Set();
+  // 辅助功能属性每次读取都可能跨进程。每次扫描只读取一次角色，目录编号仅在需要按编号定位时解析。
+  function snapshot(allowDirectory = false) {
+    const indices = [], indexedBubbles = [], queue = [area], candidates = [], matchedEvidence = new Set();
+    const buttons = [], markers = new Map();
     for (let i = 0; i < queue.length; i++) {
       if (queue.length > 5000) return null;
       const el = queue[i], role = ax.role(el);
       if (role === "AXWebArea" && i > 0) continue;
-      if (ax.isBubble(el)) {
+      if (role === "AXStaticText" || role === "AXImage" || role === "AXTextArea") continue;
+      if (role === "AXButton") {
+        if (allowDirectory) buttons.push(el);
+        continue;
+      }
+      if (role === "AXGroup" && ax.isBubble(el)) {
         const text = normalizeText(ax.promptText(el));
         if (matches(text, expected)) candidates.push(el);
         const known = reference.filter(turn => matches(text, turn.prompt));
@@ -37,37 +51,43 @@ function navigate(request, ax) {
           indices.push(known[0].index);
           indexedBubbles.push({ index:known[0].index, el });
         }
-        // A single bubble must never count twice, even if it matches two nested prefixes.
+        // 同一气泡即使匹配多个截断前缀，也不能当作两条会话证据。
         const owned = evidence.filter(value => matches(text, value));
         if (owned.length === 1) matchedEvidence.add(owned[0]);
-      } else if (role === "AXButton") {
-        const n = ax.markerPosition(el);
-        if (n) markers.set(n, markers.has(n) ? null : el);
+        continue;
       }
       queue.push(...ax.children(el));
     }
+    if (request.probeOnly || !request.promptIsUnique || !candidates.length) {
+      for (const button of buttons) {
+        const n = ax.markerPosition(button);
+        if (n) markers.set(n, markers.has(n) ? null : button);
+      }
+    }
     return { candidates, markers, matchedEvidence, indices, indexedBubbles };
   }
-  let before = snapshot();
+  let before = snapshot(true);
   if (!before) return fail("ax_ambiguous_target");
-  // The last key can finish before Codex's 350 ms smooth-scroll correction.
-  // Probe without acting and allow the target to be mounted asynchronously.
+  // 最后一次按键返回时，原生平滑滚动可能尚未结束。此处只复查视口，不补发动作。
   if (request.probeOnly && request.promptIsUnique && expected) {
     const deadline = Date.now() + 800;
     for (let attempt = 0; attempt < 8 && Date.now() < deadline; attempt++) {
       if (before.candidates.length === 1 && ax.visible(before.candidates[0], area)) break;
       ax.wait();
-      if (!stillFocused()) return result(false, "ax_focus_changed", false);
-      before = snapshot();
+      if (!stillFocused()) return lostFocus();
+      before = snapshot(true);
       if (!before) return fail("ax_ambiguous_target");
     }
   }
-  sessionVerified = (!!request.sessionId && ax.routeSession?.(area) === request.sessionId) || before.matchedEvidence.size >= 2;
-  if (request.probeOnly) return { ...result(false, "ax_probe", stillFocused() && (!request.requireSessionMatch || sessionVerified)),
-    targetVisible: Boolean(request.promptIsUnique && expected && before.candidates.length === 1 &&
-      stillFocused() && (!request.requireSessionMatch || sessionVerified) && ax.visible(before.candidates[0], area)),
-    matchedEvidenceCount:before.matchedEvidence.size, renderedReferenceCount:before.indices.length, nativeMarkerCount:before.markers.size };
-  if (request.requireSessionMatch && !sessionVerified) return result(false, "ax_session_unverified", false);
+  const matched = verifySession(before);
+  if (request.probeOnly) {
+    const visible = request.promptIsUnique && expected && before.candidates.length === 1 && ax.visible(before.candidates[0], area);
+    const safe = matched && stillFocused();
+    return { ...result(false, "ax_probe", safe), targetVisible: Boolean(safe && visible),
+      matchedEvidenceCount:before.matchedEvidence.size, renderedReferenceCount:before.indices.length, nativeMarkerCount:before.markers.size };
+  }
+  if (!matched) return wrongSession();
+  if (!stillFocused()) return lostFocus();
   const n = request.totalTurns;
   if (!expected || !Number.isInteger(request.turnIndex) || request.turnIndex < 0 ||
       !Number.isInteger(n) || request.turnIndex >= n) return fail("ax_ambiguous_target");
@@ -86,14 +106,13 @@ function navigate(request, ax) {
       const seenPages = new Set();
       let waiting = 0;
       while (!target) {
-        if (!stillFocused()) return result(false, "ax_focus_changed", false);
+        if (!stillFocused()) return lostFocus();
         if (Date.now() >= deadline || seenPages.size >= 128) return fail("ax_page_limit");
         const ids = before.indices;
         if (!ax.pageEdge || (!ids.length && !dispatched)) return fail("ax_target_unavailable");
         const low = Math.min(...ids), high = Math.max(...ids);
         const direction = request.turnIndex < low ? -1 : request.turnIndex > high ? 1 : 0;
-        // Pages can keep their old rows or be empty while the next batch renders.
-        // Wait for a new observation without sending the same action a second time.
+        // 虚拟列表换页时可能保留旧节点或短暂清空。每个边界只滚动一次，等待新一页实际出现。
         const furthest = before.indexedBubbles.find(item => item.index === (direction > 0 ? high : low));
         const edge = !ids.length || !direction ? null : furthest && !ax.visible(furthest.el, area)
           ? { el:furthest.el, position:"prompt-" + furthest.index } : ax.pageEdge(area, direction);
@@ -104,33 +123,42 @@ function navigate(request, ax) {
             return fail(edge ? "ax_page_stalled" : "ax_page_boundary");
           }
         } else {
-          if (request.requireSessionMatch && !(ax.routeSession?.(area) === request.sessionId && request.sessionId) &&
-              before.matchedEvidence.size < 2) return result(false, "ax_session_unverified", false);
-          if (!stillFocused()) return result(false, "ax_focus_changed", false);
+          if (!stillFocused()) return lostFocus();
           if (!ax.perform(edge.el, "AXScrollToVisible")) return fail("ax_action_unavailable");
           dispatched = true;
           seenPages.add(signature);
           waiting = 0;
         }
-        ax.wait();
-        if (!stillFocused()) return result(false, "ax_focus_changed", false);
+        // 第一帧就绪即可继续翻页，渲染较慢时恢复常规轮询间隔。
+        ax.wait(waiting ? 80 : 16);
+        if (!stillFocused()) return lostFocus();
         before = snapshot();
         if (!before || before.candidates.length > 1) return fail("ax_ambiguous_target");
+        // 空白过渡帧没有可操作的节点。等下一帧后再查归属，不能沿用旧页的证据。
         target = before.candidates[0];
+        if ((target || before.indices.length) && !verifySession(before)) return wrongSession();
       }
       if (ax.visible(target, area) && stillFocused()) return result(true, "ax_verified", true);
     }
   }
-  if (!stillFocused()) return result(false, "ax_focus_changed", false);
-  if (request.requireSessionMatch && !(ax.routeSession?.(area) === request.sessionId && request.sessionId) &&
-      before.matchedEvidence.size < 2) return result(false, "ax_session_unverified", false);
+  if (!stillFocused()) return lostFocus();
+  if (!verifySession(before)) return wrongSession();
   if (!ax.perform(target, action)) return fail("ax_action_unavailable");
   dispatched = true;
   if (!request.promptIsUnique) return result(false, "ax_unverified_viewport", false);
   for (let attempt = 0; attempt < 9; attempt++) {
-    if (!stillFocused()) return result(false, "ax_focus_changed", false);
-    const after = snapshot();
-    if (after?.candidates.length === 1 && ax.visible(after.candidates[0], area)) return result(true, "ax_verified", true);
+    if (!stillFocused()) return lostFocus();
+    // 平滑滚动时只复查原节点。若已被回收或需要从页面核实会话身份，重新扫描。
+    const attached = action === "AXScrollToVisible" && !request.requireSessionMatch &&
+      ax.isAttachedBubble?.(target, area) && matches(normalizeText(ax.promptText(target)), expected);
+    const view = attached ? before : snapshot();
+    const bubble = view?.candidates.length === 1 && view.candidates[0];
+    const visible = bubble && ax.visible(bubble, area);
+    if (!stillFocused()) return lostFocus();
+    if (visible) {
+      if (!verifySession(view)) return wrongSession();
+      return result(true, "ax_verified", true);
+    }
     if (attempt < 8) ax.wait();
   }
   return fail("ax_unverified_viewport");
@@ -209,7 +237,7 @@ function macAccessibility() {
     }
     return text.join(" ");
   }
-  // Codex localizes the navigation landmark and its bookmark labels together.
+  // 原生导航区的标题和书签文案需同时匹配，避免把回复中的普通按钮当成目录。
   const markerLabels = [
     ["User messages", /^Jump to user message (\d+)(?:, bookmarked turn)?$/i],
     ["用户消息", /^跳转到用户消息\s*(\d+)(?:，已收藏此轮对话)?$/],
@@ -255,15 +283,14 @@ function macAccessibility() {
       const viewport = rect(parent);
       if (!viewport) return false;
       const top = Math.max(viewport.y, outer.y), bottom = Math.min(viewport.bottom, outer.bottom);
-      // The beginning of the question must be readable. A long prompt may exceed the viewport.
+      // 至少显示问题开头，允许长问题超出视口。
       const leadingHeight = Math.min(40, bubble.bottom - bubble.y, bottom - top);
       return leadingHeight > 0 && bubble.y >= top - 1 && bubble.y + leadingHeight <= bottom + 1 &&
         Math.min(bubble.right, viewport.right, outer.right) > Math.max(bubble.x, viewport.x, outer.x);
     }
     return false;
   }
-  // Chromium does not export a settable scrollbar for this div. Bring an already-mounted
-  // transcript text row beyond the viewport into view to load the adjacent virtual rows.
+  // Chromium 没有暴露可直接赋值的滚动条，使用已挂载的边缘文字加载下一批虚拟行。
   function pageEdge(area, direction) {
     const queue = [area], panes = [];
     for (let i = 0; i < queue.length && queue.length < 5000; i++) {
@@ -283,7 +310,7 @@ function macAccessibility() {
       if (r !== "AXStaticText") { rows.push(...children(el).reverse()); continue; }
       const box = rect(el);
       if (!box) {
-        // Chromium sometimes reports zero-size bounds for clipped text that is already mounted.
+        // 已挂载但被裁切的文字可能没有有效的尺寸。
         if ((direction < 0 && !sawVisible && !clipped) || (direction > 0 && sawVisible)) {
           clipped = { el, position:"text-" + string(el, "ChromeAXNodeId") };
         }
@@ -301,11 +328,25 @@ function macAccessibility() {
     }
     return edge || (sawVisible ? clipped : null);
   }
+  const same = (a,b) => !!a && !!b && !!a.isEqual(b);
+  function isBubble(el) {
+    const names = classes(el);
+    return names.includes("bg-user-message") && names.includes("text-user-message");
+  }
+  // 元素可能被回收、挪到另一页面或被复用。不能只凭旧坐标宣布成功。
+  function isAttachedBubble(el, area) {
+    if (role(el) !== "AXGroup" || !isBubble(el)) return false;
+    let parent = el;
+    for (let i = 0; parent && i < 64; i++) {
+      parent = attr(parent, "AXParent");
+      if (role(parent) === "AXWebArea") return same(parent, area);
+    }
+    return false;
+  }
   return { trusted: () => $.AXIsProcessTrusted(), focusedArea, routeSession, pageEdge, role, children, promptText, markerPosition, visible,
-    same: (a,b) => !!a && !!b && !!a.isEqual(b),
-    isBubble: el => { if (role(el) !== "AXGroup") return false; const names = classes(el); return names.includes("bg-user-message") && names.includes("text-user-message"); },
+    same, isBubble, isAttachedBubble,
     perform: (el, action) => $.AXUIElementPerformAction(el, $(action)) === 0,
-    wait: () => $.NSThread.sleepForTimeInterval(0.08),
+    wait: (ms = 80) => $.NSThread.sleepForTimeInterval(ms / 1000),
   };
 }
 

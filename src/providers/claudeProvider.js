@@ -612,8 +612,7 @@ class ClaudeProvider extends BaseProvider {
     return parts;
   }
 
-  // 始终把 Claude Code 固定在右侧边栏，不抢占中间的代码主编辑区
-  // Keep Claude Code docked in the right sidebar so the center editor stays dedicated to code
+  // 在右侧打开 Claude，保留中央编辑器的当前文档。
   async _ensureSidebarLocation(vscodeApi) {
     const claudeCfg = vscodeApi.workspace.getConfiguration("claudeCode");
     if (claudeCfg.get("preferredLocation") !== "sidebar") {
@@ -623,42 +622,44 @@ class ClaudeProvider extends BaseProvider {
     }
   }
 
-  // 在 VS Code 右侧边栏打开 Claude Code 面板，并按需定位到指定历史会话或新建空白对话
+  // 新界面的历史面板由 Claude 管理。命令本身会聚焦侧聊，因此仅在用户打开 Claude 时调用。
+  async _showConversation(vscodeApi) {
+    if (vscodeApi.window?.state?.focused === false) return;
+    const config = vscodeApi.workspace?.getConfiguration("claudeCode");
+    // 原生插件会复用中央编辑器中已打开的会话，不能再把焦点切回另一条侧聊。
+    const activeView = vscodeApi.window?.tabGroups?.activeTabGroup?.activeTab?.input?.viewType;
+    if (activeView?.endsWith("claudeVSCodePanel") || config?.get("preferredLocation") === "panel") return;
+    if (config?.inspect?.("newLook")?.globalValue === true) {
+      if (await this._execCommand(vscodeApi, "claude-vscode.sideBar.hideHistory")) return;
+      if (vscodeApi.window?.state?.focused === false) return;
+    }
+    await this._execCommand(vscodeApi, "claudeVSCodeSidebarSecondary.focus");
+  }
+
+  // 继续对话和预填内容走同一原生命令，始终按选中的会话 ID 定向。
+  async _openConversation(vscodeApi, sessionId, prompt) {
+    const opened = await this._execCommand(
+      vscodeApi, "claude-vscode.editor.open", sessionId, prompt, undefined, undefined, undefined,
+      { programmatic: "honor-preferred-location" }
+    );
+    if (opened) await this._showConversation(vscodeApi);
+    return opened;
+  }
+
+  // 打开侧聊时直接显示对话，不使用“新建”清空已有输入或关闭历史。
   async launchInExtension(vscodeApi, { sessionId, isNew } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     await this._ensureSidebarLocation(vscodeApi);
-    // 封装针对当前 VS Code 实例的安全命令调用简写
-    const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
+    if (vscodeApi.window?.state?.focused === false) return false;
+    if (sessionId) return this._openConversation(vscodeApi, sessionId);
 
-    // 依次尝试新版与旧版命令唤醒并聚焦右侧 Claude Code 侧边栏视图
-    const focusClaudeSidebar = async () => {
-      let ok = false;
-      if (await exec("claude-vscode.sidebar.open")) ok = true;
-      if (await exec("claudeVSCodeSidebarSecondary.focus")) ok = true;
-      if (!ok && (await exec("claudeVSCodeSidebar.focus"))) ok = true;
-      return ok;
-    };
-
-    if (sessionId) {
-      const ok = await exec(
-        "claude-vscode.editor.open",
-        sessionId,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { programmatic: "honor-preferred-location" }
-      );
-      if (!ok) return false;
-      await exec("claudeVSCodeSidebarSecondary.focus");
-      return true;
-    }
-    if (isNew) {
-      await focusClaudeSidebar();
-      await exec("claude-vscode.newConversation");
-      return true;
-    }
-    return focusClaudeSidebar();
+    const exec = cmd => this._execCommand(vscodeApi, cmd);
+    const opened = await exec("claude-vscode.sidebar.open") ||
+      await exec("claudeVSCodeSidebarSecondary.focus") || await exec("claudeVSCodeSidebar.focus");
+    if (!opened || vscodeApi.window?.state?.focused === false) return false;
+    if (isNew && !await exec("claude-vscode.newConversation")) return false;
+    await this._showConversation(vscodeApi);
+    return true;
   }
 
   // 调用 `claude -p --output-format json` 执行单轮后台对话（支持 `--resume` 续聊已有会话）
@@ -736,8 +737,7 @@ class ClaudeProvider extends BaseProvider {
     });
   }
 
-  // 优先通过 claude -p --resume 在固定会话中自动执行精读并切到右侧边栏；CLI 占锁或未登录时直接把内容送入右侧同一个会话
-  // Prefer `claude -p --resume` in the single deep-read session, falling back to right-sidebar prefill in that exact same session
+  // 优先交给 CLI 续聊。前台可回退到同一会话的草稿，后台任务只接受真实执行结果。
   async sendPromptInExtension(
     vscodeApi,
     {
@@ -753,7 +753,6 @@ class ClaudeProvider extends BaseProvider {
   ) {
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
     if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return taskDispatch ? { ok: false, dispatched: false } : false;
-    await this._ensureSidebarLocation(vscodeApi);
 
     const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
     let resolvedCwd =
@@ -782,8 +781,6 @@ class ClaudeProvider extends BaseProvider {
     }
     const validCwd = resolvedCwd || ensureStandaloneWorkspaceDir(inferredHome);
 
-    // 1. 尝试官方 claude CLI 真实执行（复用已有 sessionId 或新建命名会话）
-    // Attempt real execution via official `claude -p` (reusing sessionId or creating a named session)
     const cli = this.resolveCliBinary(vscodeApi);
     if (cli) {
       let runRes = await this._runClaudePrintTurn(cli, {
@@ -795,10 +792,7 @@ class ClaudeProvider extends BaseProvider {
       });
       let reused = Boolean(sessionId && runRes.ok);
 
-      // 仅当旧 sessionId 对应的磁盘文件确实已被外部删除时，才用同一标题平滑重建；
-      // 若文件仍存在（例如正被右侧 Claude 面板占用），绝不清空 sessionId 建新框，直接走下方同一 sessionId 侧栏投递
-      // Only create a replacement session when the `.jsonl` file was genuinely deleted from disk;
-      // if the file still exists, fall through to `claude-vscode.editor.open(sessionId, ...)` to stay in the same session!
+      // 会话被占用时仍保留原 ID。仅在会话文件已消失时尝试同名新会话。
       if (
         !taskDispatch &&
         !runRes.ok &&
@@ -828,37 +822,30 @@ class ClaudeProvider extends BaseProvider {
             onSessionCreated(runRes.sessionId);
           } catch {}
         }
-        await this.launchInExtension(vscodeApi, { sessionId: runRes.sessionId });
+        // 后台任务和失焦后才返回的结果只更新数据，不切换用户正在看的会话。
+        if (!taskDispatch && vscodeApi.window?.state?.focused !== false) {
+          await this.launchInExtension(vscodeApi, { sessionId: runRes.sessionId });
+        }
         return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: runRes.sessionId, reused, via: "extension" };
       }
       if (taskDispatch) return { ok: false, error: runRes.error || "Claude CLI did not confirm task delivery." };
     }
 
-    // 2. CLI 未登录或不可用时，使用官方扩展命令把内容送入右侧边栏的对应会话
-    // Fallback when CLI is unauthenticated: target the sidebar session via official extension command
+    // 只有前台操作才可回退到预填。后台任务需要真实投递回执。
+    if (taskDispatch) return { ok: false, dispatched: false };
+    if (vscodeApi.window?.state?.focused === false) return false;
     try {
+      await this._ensureSidebarLocation(vscodeApi);
+      if (vscodeApi.window?.state?.focused === false) return false;
       if (sessionId) {
-        await vscodeApi.commands.executeCommand(
-          "claude-vscode.editor.open",
-          sessionId,
-          prompt,
-          undefined,
-          undefined,
-          undefined,
-          { programmatic: "honor-preferred-location" }
-        );
-        try {
-          await vscodeApi.commands.executeCommand("claudeVSCodeSidebarSecondary.focus");
-        } catch {}
+        if (!await this._openConversation(vscodeApi, sessionId, prompt)) return false;
         return { ok: true, sessionId, reused: true, via: "prefill" };
       }
 
       this.invalidateCache();
       const beforeIds = new Set(this.readStorage({ limit: 100 }).sessions.map((s) => s.id));
-      await vscodeApi.commands.executeCommand("claude-vscode.sidebar.open", { prompt });
-      try {
-        await vscodeApi.commands.executeCommand("claudeVSCodeSidebarSecondary.focus");
-      } catch {}
+      if (!await this._execCommand(vscodeApi, "claude-vscode.sidebar.open", { prompt })) return false;
+      await this._showConversation(vscodeApi);
       this._scheduleTerminalSessionAdoption(vscodeApi, beforeIds, targetTitle, onSessionCreated);
       return { ok: true, sessionId: "", reused: false, via: "prefill" };
     } catch {

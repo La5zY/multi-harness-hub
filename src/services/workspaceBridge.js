@@ -2125,8 +2125,8 @@ class WorkspaceBridge {
       };
       let stepRes;
       try {
-        // The view-focus command can finish before Electron forwards focus into the guest webview.
-        await new Promise(r => setTimeout(r, 65));
+        // macOS 由辅助功能按实际焦点等待，其他平台仍需给原生输入控件留出聚焦时间。
+        if (process.platform !== "darwin") await new Promise(r => setTimeout(r, 65));
         if (!isCurrentJump() || lostFocus()) return { ok: false, cancelled: true };
         const before = nativeFocus();
         if (before === "mismatch" || (!requireSessionMatch && before !== "match")) return unconfirmed;

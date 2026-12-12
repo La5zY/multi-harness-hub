@@ -138,6 +138,16 @@ body.is-revealed .turn-dir-rail {
   background: rgba(84, 100, 134, 0.44);
 }
 
+/* 只改变目标点的颜色，不移动空心环，也不改变指针命中范围。 */
+.tdr-node[aria-busy="true"] {
+  cursor: progress;
+}
+
+body .turn-dir-rail .tdr-node[aria-busy="true"] .tdr-dot {
+  background: var(--vscode-progressBar-background, #3894ec);
+  transition: none;
+}
+
 /* 无框悬浮节点摘要（零边框、零背景胶囊、纯文字光晕描边悬浮） */
 .turn-hover-caption {
   position: fixed;

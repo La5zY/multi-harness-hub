@@ -207,18 +207,9 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   background-color: rgba(24, 27, 34, 0.98) !important;
 }
 
-/* 允许直接向左侧 Agent Sessions 与右侧 Side Chat（Codex / Claude / Antigravity）拖拽添加文件、文件夹与图片附件（仅限侧栏 `purpose=webviewView`，绝不拦截中央编辑区面板拖入打开代码标签页） */
-/* Unlock direct file, folder & image drag-and-drop into Left Agent Sessions & Right Side Chat sidebar WebviewViews (`purpose=webviewView`) without blocking drops onto the Center Editor */
+/* 只恢复侧栏视图的拖放。按扩展名匹配也会命中同一插件的中央编辑器。 */
 .monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="purpose=webviewView" i]),
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="openai.chatgpt" i]),
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="claude-code" i]),
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content:has(iframe.webview[src*="google-antigravity" i]),
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i][src*="multi-harness-hub" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i][src*="extensionId=open-harness.multi-harness-hub" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="openai.chatgpt" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="claude-code" i],
-.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="google-antigravity" i] {
+.monaco-workbench:not(:has(.monaco-sash.active)) .webview-overlay-content iframe.webview[src*="purpose=webviewView" i] {
   pointer-events: auto !important;
 }
 
@@ -321,19 +312,28 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   outline: none !important;
 }
 
-.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]):not(:has(> .split-view-view:nth-child(3))) > .split-view-view > .pane > .pane-header,
-.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]):not(:has(> .split-view-view:nth-child(3))) > .split-view-view > .pane > .pane-header::before,
-.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]):not(:has(> .split-view-view:nth-child(3))) > .split-view-view > .pane > .pane-header::after {
+/* 轮次栏与原生侧聊共用一个面板。保留可操作的原生工具栏，收起空标题和轮次栏标题。 */
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]):not(:has(> .split-view-view:nth-child(3))) > .split-view-view > .pane > .pane-header {
+  &:is([aria-label*="Turn Rail" i], :not(:has(.actions .action-label:not(.codicon-history, .codicon-more)))) {
+    display: none !important;
+  }
+
+  &:not([aria-label*="Turn Rail" i]):has(.actions .action-label:not(.codicon-history, .codicon-more)) {
+    display: flex !important;
+    flex: 0 0 26px !important;
+    height: 26px !important;
+    min-height: 26px !important;
+    max-height: 26px !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+}
+
+/* Claude 新版把打开和关闭历史放在同一位置。仅隐藏打开按钮，保留关闭、新建和其他面板的历史操作。 */
+.monaco-workbench .part.auxiliarybar:has(.pane-header:is([aria-label^="Claude Code" i], [aria-label^="Codex" i], [aria-label^="Antigravity" i]))
+  :is(.pane-header .actions, .composite.title .title-actions)
+  .action-item:has(> .action-label.codicon-history:is([aria-label="Session History" i], [aria-label^="Session History (" i])) {
   display: none !important;
-  height: 0 !important;
-  min-height: 0 !important;
-  max-height: 0 !important;
-  padding: 0 !important;
-  margin: 0 !important;
-  border: 0 !important;
-  overflow: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
 }
 
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]):not(:has(> .split-view-view:nth-child(3))) > .split-view-view:not(:has(.pane-header[aria-label*="Turn Rail" i])) {

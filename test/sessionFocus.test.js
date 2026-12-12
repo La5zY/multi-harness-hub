@@ -256,6 +256,132 @@ test("ordinary native session requests use current-window Codex URIs and report 
   assert.equal(await agy.launchInExtension(host, { sessionId: "C" }), false);
 });
 
+// 只记录发给 Claude 扩展的命令。预填测试显式禁用本机 CLI。
+function claudeSideChat({ newLook = true, execute } = {}) {
+  const { ClaudeProvider } = require("../src/providers/claudeProvider");
+  const provider = new ClaudeProvider();
+  provider.resolveCliBinary = () => "";
+  const calls = [];
+  const host = {
+    window: { state: { focused: true } },
+    extensions: { getExtension: () => ({ isActive: true }) },
+    workspace: { getConfiguration: () => ({
+      get: key => key === "preferredLocation" ? "sidebar" : undefined,
+      inspect: key => key === "newLook" ? { globalValue: newLook } : undefined,
+    }) },
+    commands: { executeCommand: async (name, ...args) => {
+      calls.push([name, ...args]);
+      return execute?.(name, host);
+    } },
+  };
+  return { host, provider, calls, commands: () => calls.map(([name]) => name) };
+}
+
+test("Claude opens the requested conversation or draft before closing history, and creates only on explicit request", async () => {
+  const { host, provider, calls, commands } = claudeSideChat();
+  const open = "claude-vscode.editor.open", hide = "claude-vscode.sideBar.hideHistory";
+  assert.equal(await provider.launchInExtension(host, { sessionId: "target" }), true);
+  assert.deepEqual(commands(), [open, hide]);
+  assert.equal(calls[0][1], "target");
+  calls.length = 0;
+  const result = await provider.sendPromptInExtension(host, { sessionId: "draft", prompt: "review", projectPath: __dirname });
+  assert.deepEqual(result, { ok: true, sessionId: "draft", reused: true, via: "prefill" });
+  assert.deepEqual(commands(), [open, hide]);
+  assert.deepEqual(calls[0].slice(1, 3), ["draft", "review"]);
+  calls.length = 0;
+  assert.equal(await provider.launchInExtension(host, { isNew: true }), true);
+  assert.deepEqual(commands(), ["claude-vscode.sidebar.open", "claude-vscode.newConversation", hide]);
+});
+
+test("Claude falls back to focus on the old UI or missing history command, and stops after rejection or lost focus", async () => {
+  const open = "claude-vscode.editor.open", hide = "claude-vscode.sideBar.hideHistory";
+  const focus = "claudeVSCodeSidebarSecondary.focus";
+  for (const { options, expected, accepted } of [
+    { options: { newLook: false }, expected: [open, focus], accepted: true },
+    { options: { execute(name) { if (name === hide) throw new Error("unknown command"); } }, expected: [open, hide, focus], accepted: true },
+    { options: { execute: () => false }, expected: [open], accepted: false },
+    { options: { execute(name, host) { if (name === open) host.window.state.focused = false; } }, expected: [open], accepted: true },
+    { options: { execute(name, host) {
+      if (name !== open) return;
+      const input = { viewType: "workbench.webview.claudeVSCodePanel" };
+      host.window.tabGroups = { activeTabGroup: { activeTab: { input } } };
+    } }, expected: [open], accepted: true },
+  ]) {
+    const { host, provider, commands } = claudeSideChat(options);
+    assert.equal(await provider.launchInExtension(host, { sessionId: "target" }), accepted);
+    assert.deepEqual(commands(), expected);
+  }
+});
+
+test("Claude background tasks and late CLI responses leave the active Side Chat alone", async () => {
+  const options = { prompt: "review", sessionId: "target", projectPath: __dirname };
+  for (const taskDispatch of [true, false]) {
+    const { host, provider, calls } = claudeSideChat();
+    provider.resolveCliBinary = () => "mock-claude";
+    provider._runClaudePrintTurn = async () => {
+      if (!taskDispatch) host.window.state.focused = false;
+      return { ok: true, sessionId: "target" };
+    };
+    const result = await provider.sendPromptInExtension(host, { ...options, taskDispatch });
+    assert.equal(result.ok, true);
+    if (taskDispatch) assert.equal(result.accepted, true);
+    assert.equal(result.sessionId, "target");
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("Claude without a CLI never redirects unattended requests to a draft or the clipboard", async () => {
+  for (const { taskDispatch, focused } of [
+    { taskDispatch: true, focused: true },
+    { taskDispatch: false, focused: false },
+  ]) {
+    const { host, provider, calls } = claudeSideChat();
+    host.window.state.focused = focused;
+    host.env = { clipboard: { writeText: async text => calls.push(["clipboard", text]) } };
+    const options = { prompt: "review", sessionId: "target", projectPath: __dirname, taskDispatch };
+    const direct = await provider.sendPromptInExtension(host, options);
+    if (taskDispatch) assert.deepEqual(direct, { ok: false, dispatched: false });
+    else assert.equal(direct, false);
+    const result = await provider.sendPrompt(host, {}, options);
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("renaming a session refreshes the Hub without reloading open webviews", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const saved = { ...vscodeMock };
+  const changes = [], commands = [];
+  vscodeMock.window = { ...saved.window, setStatusBarMessage() {} };
+  vscodeMock.extensions = { getExtension: () => ({ isActive: true }) };
+  vscodeMock.commands = { executeCommand: async name => commands.push(name) };
+  t.after(() => {
+    delete vscodeMock.extensions;
+    delete vscodeMock.commands;
+    Object.assign(vscodeMock, saved);
+  });
+  const registry = {
+    resolveDefaultHarness: () => "codex",
+    getLabel: harness => harness,
+    renameSession: async (_host, msg) => {
+      changes.push([msg.harness, msg.sessionId, msg.newTitle]);
+      return { ok: true };
+    },
+    invalidateAll: () => changes.push("invalidate"),
+  };
+  const view = new AgentSessionsSidebarProvider("", registry, {});
+  t.after(() => view.dispose());
+  view.pushState = () => changes.push("sidebar");
+  view.scheduleRefresh = () => {};
+  view.setOnDataMutated(() => changes.push("listeners"));
+  for (const harness of ["codex", "claude"]) {
+    await view._handleMessage({ type: "renameSession", harness, sessionId: "target", newTitle: "renamed" });
+    t.mock.timers.tick(1000);
+    assert.deepEqual(changes.splice(0), [[harness, "target", "renamed"], "invalidate", "sidebar", "listeners"]);
+    assert.deepEqual(commands, []);
+  }
+});
+
 test("standalone mounting resumes only in the initiating window after its destination is mounted", async () => {
   const { createPostMountActions } = require("../src/core/postMountAction");
   const records = new Map();

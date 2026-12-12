@@ -51,6 +51,16 @@ async function launchFixture(chromium, { finder = false } = {}) {
     name: "attachment-workbench-fixture", publisher: "fixture", version: "1.0.0",
     engines: { vscode: "^1.90.0" }, main: "./extension.js", activationEvents: ["onStartupFinished"],
     contributes: {
+      commands: [
+        { command: "attachmentFixture.history", title: "Session History", icon: "$(history)" },
+        { command: "attachmentFixture.closeHistory", title: "Hide Session History", icon: "$(history)" },
+        { command: "attachmentFixture.newChat", title: "New Session", icon: "$(add)" },
+      ],
+      menus: { "view/title": [
+        { command: "attachmentFixture.history", when: "view == attachmentFixture.native && !attachmentFixture.historyOpen", group: "navigation@1" },
+        { command: "attachmentFixture.closeHistory", when: "view == attachmentFixture.native && attachmentFixture.historyOpen", group: "navigation@1" },
+        { command: "attachmentFixture.newChat", when: "view == attachmentFixture.native", group: "navigation@2" },
+      ] },
       viewsContainers: { secondarySidebar: [{ id: "codexSecondaryViewContainer", title: "Attachment Fixture", icon: "fixture.svg" }] },
       views: { explorer: [{ type: "webview", id: "attachmentFixture.sidebar", name: "Attachment sources" }], codexSecondaryViewContainer: [
         { type: "webview", id: "attachmentFixture.native", name: "Codex fixture", visibility: "visible" },
@@ -67,6 +77,15 @@ async function launchFixture(chromium, { finder = false } = {}) {
     const {buildAgentSessionsSidebarHtml}=require('./agentSessionsSidebarTemplate');
     let rail;
     exports.activate=async context=>{
+      // 模拟历史面板在别处被打开。用户仍须能关闭它。
+      context.subscriptions.push(
+        vscode.commands.registerCommand('attachmentFixture.newChat',()=>{
+          save({type:'newChat'});
+          return vscode.commands.executeCommand('setContext','attachmentFixture.historyOpen',true);
+        }),
+        vscode.commands.registerCommand('attachmentFixture.closeHistory',()=>
+          vscode.commands.executeCommand('setContext','attachmentFixture.historyOpen',false))
+      );
       context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.sidebar',{resolveWebviewView(view){
         view.webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
         view.webview.html=buildAgentSessionsSidebarHtml(view.webview,context.extensionUri,[{id:'codex',name:'Codex'}]);
@@ -197,6 +216,17 @@ async function run() {
     assert.ok(baseline.events.some(e => e.type === "drop" && e.trusted && e.files[0]?.name === "attachment-fixture.txt"), "native listener receives trusted drop through official wrapper");
     const css = await fixture.page.addStyleTag({ path: path.join(root, "themes/glass.css") });
     await delay(300);
+    const toolbar = fixture.page.locator(".part.auxiliarybar .pane-header .actions");
+    const history = toolbar.locator(".action-label.codicon-history");
+    const newChat = toolbar.locator(".action-label.codicon-add");
+    assert.equal(await history.count(), 1, "the fixture actually contributed its history button");
+    assert.equal(await history.isVisible(), false, "the duplicate Session History action is hidden");
+    await newChat.click({ timeout: 5000 });
+    await toolbar.locator('[aria-label="Hide Session History"]').click({ timeout: 5000 });
+    await toolbar.locator('[aria-label="Session History"]').waitFor({ state: "attached", timeout: 5000 });
+    assert.equal(await history.isVisible(), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8"))
+      .filter(m => m.type === "newChat").length, 1);
     const themed = await nativeDrop(fixture, "official-wrapper-with-hub-css");
     assert.ok(themed.events.some(e => e.type === "drop" && e.trusted), "Hub CSS preserves the native center attachment target");
     let rail;

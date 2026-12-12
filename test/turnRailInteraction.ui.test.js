@@ -53,6 +53,32 @@ async function run() {
       document.addEventListener("pointerdown", e => window.downs.push(e.target.closest(".tdr-node")?.dataset.turnIdx), true);
     });
     await page.goto("https://hub.test/");
+    // 同一个插件的编辑器和侧栏拥有相同的扩展 ID。拖放仅应恢复侧栏，调整分隔条时两处都让行。
+    const routing = await page.evaluate(() => {
+      const host = document.querySelector(".monaco-workbench");
+      const overlay = document.createElement("div");
+      overlay.className = "webview-overlay-content";
+      const guest = document.createElement("iframe");
+      guest.className = "webview";
+      guest.style.pointerEvents = overlay.style.pointerEvents = "none";
+      overlay.append(guest);
+      const sash = document.createElement("div");
+      host.append(overlay, sash);
+      const events = () => [overlay, guest].map(el => getComputedStyle(el).pointerEvents).join("/");
+      const results = ["open-harness.multi-harness-hub", "openai.chatgpt", "anthropic.claude-code", "google.google-antigravity"].map(id => {
+        sash.className = "monaco-sash";
+        guest.src = "about:blank?purpose=webviewPanel&extensionId=" + id;
+        const editor = events();
+        guest.src = "about:blank?purpose=webviewView&extensionId=" + id;
+        const sidebar = events();
+        sash.classList.add("active");
+        return [editor, sidebar, events()];
+      });
+      overlay.remove();
+      sash.remove();
+      return results;
+    });
+    assert.deepEqual(routing, Array(4).fill(["none/none", "auto/auto", "none/none"]));
     const frame = page.frames().find(f => f.url().endsWith("/rail"));
     const outline = { harness: "codex", sessionId: "fixture", totalTurns: 18,
       turns: Array.from({ length: 18 }, (_, index) => ({ index, turnNumber: index + 1, prompt: "Question " + (index + 1) })) };
@@ -198,15 +224,36 @@ async function run() {
         turnIndex: request.turnIndex, status, ...extra,
       });
     }
+    const busyIndices = () => frame.locator('.tdr-node[aria-busy="true"]').evaluateAll(
+      buttons => buttons.map(button => Number(button.dataset.turnIdx))
+    );
+    // 派发回执不代表已到达。新轮次出现后，同一会话的旧回执也不能阻止跟随末轮。
+    const dispatched = await request(6);
+    await reply(dispatched, "dispatched");
+    assert.equal(await activeIndex(), "17");
+    const appended = { ...outline, sessionId: "other", totalTurns: 19, turns: [
+      ...outline.turns, { index: 18, turnNumber: 19, prompt: "Next question" },
+    ] };
+    await send({ type: "turnOutlineState", outline: appended });
+    assert.equal(await activeIndex(), "18", "a dispatched request must release tail following");
+    await reply(dispatched, "confirmed");
+    assert.equal(await activeIndex(), "18", "late confirmation cannot override a new turn");
+    await send({ type: "turnOutlineState", outline: { ...outline, sessionId: "other" } });
     const first = await request(4);
+    assert.deepEqual(await busyIndices(), [4], "give immediate feedback on the requested dot");
+    assert.equal(await frame.locator('.tdr-node[aria-busy="true"]').evaluate(btn => getComputedStyle(btn).cursor), "progress");
+    await send({ type: "turnOutlineState", outline: { ...outline, sessionId: "other" } });
+    assert.deepEqual(await busyIndices(), [4], "refresh preserves the pending target");
     assert.equal(await activeIndex(), "17", "sending must retain the previous ring");
     await reply(first, "dispatched");
+    assert.deepEqual(await busyIndices(), []);
     assert.equal(await activeIndex(), "17");
     await frame.waitForFunction(() => document.querySelector("#turnHoverText").textContent.includes("Jump request sent"));
     await reply(first, "confirmed");
     assert.equal(await activeIndex(), "4");
     const failed = await request(8);
     await reply(failed, "failed");
+    assert.deepEqual(await busyIndices(), []);
     assert.equal(await activeIndex(), "4");
     await frame.waitForFunction(() => document.querySelector("#turnHoverText").textContent.includes("click to retry"));
     await reply(failed, "confirmed");
@@ -214,17 +261,31 @@ async function run() {
     const retry = await request(8);
     const newer = await request(9);
     await reply(retry, "confirmed");
+    assert.deepEqual(await busyIndices(), [9], "a stale reply must leave the retry busy");
     await reply(newer, "confirmed", { sessionId: "fixture" });
     await reply(newer, "confirmed", { turnIndex: 8 });
     assert.equal(await activeIndex(), "4", "ignore stale requests and mismatched acknowledgements");
     await reply(newer, "confirmed");
+    assert.deepEqual(await busyIndices(), []);
     assert.equal(await activeIndex(), "9");
     const delayed = await request(8);
     await send({ type: "turnOutlineState", outline });
+    assert.deepEqual(await busyIndices(), [], "switching sessions clears the indicator");
     await reply(delayed, "confirmed");
     assert.equal(await activeIndex(), "17");
     const finalRetry = await request(8);
     await reply(finalRetry, "confirmed");
+    assert.equal(await activeIndex(), "8");
+    // 拖入文件时，先前聚焦的按钮不再接收键盘跳转。旧回执可以清理等待状态，但不能关闭附件区。
+    const beforeDrag = await request(5);
+    const countBeforeDrag = (await jumps()).length;
+    await preview(true);
+    await frame.locator(".tdr-node").nth(5).press("Enter");
+    assert.equal((await jumps()).length, countBeforeDrag);
+    await reply(beforeDrag, "dispatched");
+    assert.deepEqual(await busyIndices(), []);
+    assert.ok(await frame.evaluate(() => document.body.classList.contains("is-dropzone")));
+    await preview(false);
     assert.equal(await activeIndex(), "8");
     // Same session, same index and same visible text can belong to a different native message after a refresh.
     const stale = await request(6);
@@ -239,7 +300,15 @@ async function run() {
     const afterReplacement = await activeIndex();
     await reply(stale, "confirmed");
     assert.equal(await activeIndex(), afterReplacement, "the replacement cannot inherit an outstanding confirmation");
-    console.log("Turn rail pointer, scrub, keyboard, acknowledgements and retries passed");
+    // 返回首页后，不留下旧会话的可点击按钮或等待状态。再次进入时也不能接收旧回执。
+    const leaving = await request(6);
+    await send({ type: "turnOutlineState", outline: null });
+    assert.equal(await dots.count(), 0);
+    await send({ type: "turnOutlineState", outline });
+    await reply(leaving, "confirmed");
+    assert.equal(await activeIndex(), "17");
+    assert.deepEqual(await busyIndices(), []);
+    console.log("Turn rail gestures, pending indicators, drag isolation, tail updates and retries passed");
   } finally { await browser.close(); }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -40,6 +40,65 @@ test("scrolls only an owned unique bubble and requires a viewport match after di
   assert.deepEqual(navigate(req, stale.ax), {ok:false,dispatched:true,reason:"ax_unverified_viewport",keyboardSafe:true,sessionVerified:false});
 });
 
+test("a mounted unique prompt reads one tree, skips leaf and directory work and rechecks the target", () => {
+  const f = fixture({ mounted:true });
+  for (let i = 0; i < 1000; i++) f.area.children.push({ role:"AXStaticText" });
+  let scans = 0, reads = 0;
+  f.ax.children = el => { assert.equal(el, f.area); scans++; return el.children; };
+  f.ax.promptText = el => { reads++; return el.text; };
+  f.ax.markerPosition = () => assert.fail("unneeded directory lookup");
+  f.ax.isAttachedBubble = (el, area) => el === f.target && area === f.area;
+  assert.equal(navigate(req, f.ax).ok, true);
+  assert.deepEqual([scans, reads, f.log.length], [1, 2, 1]);
+});
+
+test("smooth scrolling can finish without rereading the transcript on every frame", () => {
+  const f = fixture({ mounted:true, markerCount:0 });
+  let scans = 0, frames = 0;
+  f.ax.children = el => { scans++; return el.children; };
+  f.ax.isAttachedBubble = () => true;
+  f.ax.visible = () => frames === 3;
+  f.ax.wait = () => { frames++; };
+  assert.equal(navigate(req, f.ax).ok, true);
+  assert.deepEqual([scans, frames, f.log.length], [1, 3, 1]);
+});
+
+test("a recycled bubble, a changed route or lost focus cannot confirm an old jump", () => {
+  for (const mode of ["reused", "detached", "route", "focus", "focus-after-scan", "replaced"]) {
+    const f = fixture({ mounted:true, markerCount:0 });
+    f.ax.routeSession = () => mode === "route" && f.log.length ? "other" : "target";
+    f.ax.isAttachedBubble = () => {
+      if (mode === "reused") f.target.text = "not the target";
+      if (mode === "focus") f.blur();
+      if (mode === "replaced" || mode === "detached") {
+        f.area.children = mode === "replaced" ? [{ ...f.target }] : [];
+        return false;
+      }
+      return mode !== "focus-after-scan";
+    };
+    f.ax.promptText = el => {
+      if (mode === "focus-after-scan" && f.log.length) f.blur();
+      return el.text;
+    };
+    const res = navigate({ ...req, sessionId:"target" }, f.ax);
+    assert.equal(res.ok, mode === "replaced", mode);
+    assert.equal(f.log.length, 1);
+    if (mode === "route" || mode.startsWith("focus")) assert.equal(res.keyboardSafe, false);
+  }
+});
+
+test("a virtual page cannot inherit session evidence from the previous page", () => {
+  const f = fixture({markerCount:0});
+  const evidence = ["First distinctive question", "Second distinctive question"];
+  const referenceTurns = evidence.map((prompt, index) => ({ prompt, index }));
+  f.area.children = evidence.map(text => ({ role:"AXGroup", text, visible:false }));
+  f.ax.pageEdge = () => null;
+  f.ax.perform = () => { f.area.children = [{ ...f.target, visible:true }]; return true; };
+  const result = navigate({ ...req, requireSessionMatch:true, sessionEvidence:evidence, referenceTurns }, f.ax);
+  assert.equal(result.reason, "ax_session_unverified");
+  assert.equal(result.keyboardSafe, false);
+});
+
 test("stale focus, missing directory markers, duplicate prompts, foreign nested webviews and short prefixes cannot dispatch", () => {
   const f = fixture({ markerCount: 101 });
   f.area.children.push({ role:"AXWebArea", children:[f.target] });
@@ -177,6 +236,18 @@ function macFixture() {
   });
   return {ax,host};
 }
+
+test("a reused macOS accessibility element must belong to the original web area", () => {
+  const {ax} = macFixture();
+  const area = { AXRole:"AXWebArea", isEqual: el => el === area };
+  const bubble = { AXRole:"AXGroup", AXParent:area, AXDOMClassList: {
+    count:2, objectAtIndex:i => ["bg-user-message", "text-user-message"][i],
+  }};
+  assert.equal(ax.isAttachedBubble(bubble, area), true);
+  assert.equal(ax.isAttachedBubble(bubble, {}), false);
+  bubble.AXParent = null;
+  assert.equal(ax.isAttachedBubble(bubble, area), false);
+});
 
 test("localized Codex markers require the matching navigation landmark", () => {
   const {ax} = macFixture();

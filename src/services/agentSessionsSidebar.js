@@ -110,7 +110,6 @@ class AgentSessionsSidebarProvider {
     });
     this._lastSwitchAt = 0;
     this._refreshTimer = null;
-    this._sideChatReloadTimer = null;
     this._pollTimer = null;
     this._hasPushedOnce = false;
     this._hasLiveRunning = false;
@@ -639,13 +638,11 @@ class AgentSessionsSidebarProvider {
     if (!selected || selected.length === 0) return { cleaned: 0 };
 
     let cleaned = 0;
-    const touchedHarnesses = new Set();
     const failures = [];
     const ids = selected.filter((entry) => entry.kindType === "catalog").map((entry) => entry.item);
     if (ids.length) {
       const result = codex.reconcileOrphanedCatalogEntries(ids);
       cleaned += result.prunedIds?.length || 0;
-      if (cleaned) touchedHarnesses.add("codex");
       if (!result.ok) failures.push(result.error);
     }
     for (const entry of selected) {
@@ -667,15 +664,10 @@ class AgentSessionsSidebarProvider {
           sessions: Array.isArray(p.sessions) ? p.sessions : [],
         });
         for (const child of r.sessionResults || []) {
-          if (child.ok) {
-            this._clearRemovedSessionRefs(child.harness, child.id);
-            touchedHarnesses.add(child.harness);
-          }
+          if (child.ok) this._clearRemovedSessionRefs(child.harness, child.id);
         }
-        if (r.ok) {
-          cleaned++;
-          touchedHarnesses.add(p.harness);
-        } else failures.push(r.error);
+        if (r.ok) cleaned++;
+        else failures.push(r.error);
       } else if (entry.kindType === "session") {
         const s = scan().orphanedSessions.find((item) =>
           item.id === entry.item.id && item.harness === entry.item.harness && item.projectPath === entry.item.projectPath
@@ -693,17 +685,14 @@ class AgentSessionsSidebarProvider {
         }
         if (r?.ok) {
           cleaned++;
-          touchedHarnesses.add(s.harness);
           this._clearRemovedSessionRefs(s.harness, s.id);
         } else failures.push(s.id + ": " + r.error);
       }
     }
 
-    if (touchedHarnesses.size > 0) {
-      this._syncSideChatWebviewsAfterMutation(Array.from(touchedHarnesses));
-    }
     this._registry.invalidateAll();
     this.pushState(false, true);
+    this._onDataMutated?.();
     vscode.window.setStatusBarMessage(`Cleaned ${cleaned} orphaned record(s)`, 4000);
     if (failures.length) vscode.window.showWarningMessage(failures.join("\n"));
     return { cleaned, failures };
@@ -1543,8 +1532,7 @@ class AgentSessionsSidebarProvider {
         await this._runMutation(
           () => this._registry.renameSession(vscode, msg),
           `Renamed and synced to ${this._registry.getLabel(msg.harness)}`,
-          `Failed to rename ${this._registry.getLabel(msg.harness)} chat`,
-          { syncSideChatHarnesses: [msg.harness] }
+          `Failed to rename ${this._registry.getLabel(msg.harness)} chat`
         );
         break;
 
@@ -1564,8 +1552,7 @@ class AgentSessionsSidebarProvider {
             return r;
           },
           `Archived and synced to ${this._registry.getLabel(msg.harness)}`,
-          `Failed to archive ${this._registry.getLabel(msg.harness)} chat`,
-          { syncSideChatHarnesses: [msg.harness] }
+          `Failed to archive ${this._registry.getLabel(msg.harness)} chat`
         );
         break;
 
@@ -1597,30 +1584,8 @@ class AgentSessionsSidebarProvider {
     }
   }
 
-  // 当左侧删除、归档或重命名了 Codex / Claude 会话时：
-  // 由于 Codex (`openai.chatgpt`) Webview 对会话列表启用了 `staleTime: INFINITE` 内存强缓存，Claude (`Anthropic.claude-code`) 仅在 Webview 初始化时拉取 `readSessionList()`，
-  // 因此在底层 SQLite/JSONL 变更完成后触发一次轻量级 `workbench.action.webview.reloadWebviewAction`，让右侧 Side Chat 立即重新读取最新列表（左侧与中间看板已通过 `vscode.setState` 保持零跳变原地还原）。
-  // Force active Codex / Claude Side Chat webviews to drop stale in-memory conversation caches (`staleTime: INFINITE`) right after session delete/archive/rename
-  _syncSideChatWebviewsAfterMutation(harnesses = []) {
-    const set = new Set((harnesses || []).map((h) => String(h || "").trim()).filter(Boolean));
-    const needsWebviewReload =
-      (set.has("codex") &&
-        Boolean(vscode.extensions.getExtension("openai.chatgpt")?.isActive)) ||
-      (set.has("claude") &&
-        Boolean(vscode.extensions.getExtension("Anthropic.claude-code")?.isActive));
-    if (!needsWebviewReload) return;
-
-    if (this._sideChatReloadTimer) clearTimeout(this._sideChatReloadTimer);
-    this._sideChatReloadTimer = setTimeout(() => {
-      this._sideChatReloadTimer = null;
-      Promise.resolve(
-        vscode.commands.executeCommand("workbench.action.webview.reloadWebviewAction")
-      ).catch(() => {});
-    }, 180);
-  }
-
-  // 统一执行重命名/置顶/归档/删除等数据变更，并在完成后串联刷新左栏、中央看板、右栏缓存及轮次条
-  async _runMutation(fn, okMsg, errPrefix, opts = {}) {
+  // 模型适配器负责写入原生记录。只更新 Hub 的视图，避免全局重载中断其他面板的草稿和跳转。
+  async _runMutation(fn, okMsg, errPrefix) {
     let res;
     try {
       res = await fn();
@@ -1631,12 +1596,9 @@ class AgentSessionsSidebarProvider {
       vscode.window.setStatusBarMessage(okMsg, 3500);
     } else if (res.retryable) {
       const action = await vscode.window.showErrorMessage(`${errPrefix}: ${res.error}`, "Retry");
-      if (action === "Retry") return this._runMutation(fn, okMsg, errPrefix, opts);
+      if (action === "Retry") return this._runMutation(fn, okMsg, errPrefix);
     } else {
       vscode.window.showErrorMessage(`${errPrefix}: ${res.error || "Unknown error"}`);
-    }
-    if ((res.ok || res.mutatedSessions > 0) && opts.syncSideChatHarnesses?.length) {
-      this._syncSideChatWebviewsAfterMutation(opts.syncSideChatHarnesses);
     }
     this._registry.invalidateAll();
     this.pushState(false, true);
@@ -1670,7 +1632,7 @@ class AgentSessionsSidebarProvider {
     }
   }
 
-  // 弹出二次确认框并执行会话永久删除或仅归档隐藏，同时实时同步右侧 Side Chat 列表
+  // 用户确认后归档或删除原生记录，并清理 Hub 对该会话的引用。
   async _handleDeleteSession(msg) {
     const label = this._registry.getLabel(msg.harness);
     const title = String(msg.title || msg.sessionId || "this chat").slice(0, 60);
@@ -1693,8 +1655,7 @@ class AgentSessionsSidebarProvider {
         return r;
       },
       `${isArchive ? "Archived" : "Deleted"} and synced to ${label}`,
-      `Failed to ${isArchive ? "archive" : "delete"} ${label} chat`,
-      { syncSideChatHarnesses: [msg.harness] }
+      `Failed to ${isArchive ? "archive" : "delete"} ${label} chat`
     );
   }
 
@@ -1736,13 +1697,6 @@ class AgentSessionsSidebarProvider {
       if (choice !== "Remove Project") return;
     }
 
-    const syncHarnesses = Array.from(
-      new Set([
-        ...rawBacking.map((b) => b?.harness).filter(Boolean),
-        ...(matched?.sessions || []).map((s) => s?.harness).filter(Boolean),
-      ])
-    );
-
     await this._runMutation(
       async () => {
         const r = await this._registry.deleteProject(vscode, {
@@ -1762,10 +1716,7 @@ class AgentSessionsSidebarProvider {
       sessionAction === "archive"
         ? `Archived ${sessCnt} chat(s) and hid project "${name}"`
         : `Removed project "${name}" and synced to ${labels}`,
-      `Failed to remove ${labels} project`,
-      {
-        syncSideChatHarnesses: syncHarnesses,
-      }
+      `Failed to remove ${labels} project`
     );
   }
 
@@ -2173,7 +2124,6 @@ class AgentSessionsSidebarProvider {
   // 销毁侧边栏控制器，清理全部定时器、事件订阅与本地目录监听器
   dispose() {
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
-    if (this._sideChatReloadTimer) clearTimeout(this._sideChatReloadTimer);
     this._stopVisibilityPolling();
     this._diskCoalescer.dispose();
     for (const d of this._viewDisposables) {
