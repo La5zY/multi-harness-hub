@@ -159,10 +159,19 @@ async function run() {
     let rail;
     for (const frame of fixture.page.frames()) if (await frame.locator("#railStage").count().catch(() => 0)) rail = frame;
     assert.ok(rail, "real rail script is mounted in its own official webview");
-    const railDrop = await nativeDrop(fixture, "official-wrapper-rail-drop", { receiver: rail, selector: "body" });
+    await nativeDrop(fixture, "official-wrapper-rail-drop", { receiver: rail, selector: "body" });
     const railMessages = JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8")).filter(m => m.type === "attachDroppedFiles");
     console.log(JSON.stringify({ name: "rail-receipts", count: railMessages.length, entryNames: railMessages.flatMap(m => m.entries?.map(e => e.relPath) || []) }));
     assert.equal(railMessages.length, 1, "rail drop emits exactly one host attachment request");
+    const [drop] = railMessages;
+    assert.deepEqual(drop.failures || [], []);
+    assert.equal((drop.filePaths?.length || 0) + (drop.entries?.length || 0), 1);
+    if (drop.entries?.length) {
+      assert.equal(drop.entries[0].relPath, path.basename(fixture.file));
+      assert.deepEqual(Buffer.from(drop.entries[0].base64, "base64"), fs.readFileSync(fixture.file));
+    } else {
+      assert.deepEqual(drop.filePaths, [fixture.file]);
+    }
     const nativeMessages = () => JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8")).filter(m => m.type === "nativeDrop");
     const accepted = nativeMessages().length;
     await fixture.native.evaluate(() => { window.fixtureLocked = true; });

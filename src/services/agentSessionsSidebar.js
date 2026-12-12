@@ -82,8 +82,13 @@ class AgentSessionsSidebarProvider {
     this._view = null;
     this._activeHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
     this._focusStore = focusStore;
-    this._selectionStorageKey = "hubSelection." + windowKey;
-    this._manualSelection = focusStore?.get(this._selectionStorageKey) || { sessionKey: "", projectId: "", projectPath: "" };
+    // 手动选择在工作区内按窗口槽位恢复。原生焦点只对本次启动的这一窗口有效。
+    const slot = String(windowKey).match(/[\\/](window\d+)$/i)?.[1] || windowKey;
+    this._selectionStorageKey = "hubSelection." + slot;
+    this._windowKey = windowKey;
+    this._focusStoragePrefix = "sessionFocus." + slot + ".";
+    this._manualSelection = focusStore?.get(this._selectionStorageKey) || focusStore?.get("hubSelection." + windowKey)
+      || { sessionKey: "", projectId: "", projectPath: "" };
     this._focusByHarness = new Map();
     this._currentOpenSessionKey = this.getOpenSessionState(this._activeHarness).openSessionKey;
     this._launchInFlightCount = 0;
@@ -851,7 +856,8 @@ class AgentSessionsSidebarProvider {
               break;
             }
             const selectedKey = target ? group.targetKey : key;
-            this.selectHubRow(selectedKey);
+            // 最近列表中可见的来源行仍代表本次点击，续聊目标可以在列表外。
+            this.selectHubRow(this._visibleSessionKeys?.has(key) ? key : selectedKey);
             targetHarness = member.harness;
             msg = { ...msg, ...member, projectPath: member.projectPath || (selectedKey === key ? msg.projectPath : "") || "" };
             nativeSessionOnly = true;
@@ -1967,13 +1973,14 @@ class AgentSessionsSidebarProvider {
   _rememberFocus(harness, openSessionKey, selectedAt) {
     const previous = this._focusByHarness.get(harness);
     if (previous?.openSessionKey === openSessionKey && previous.selectedAt === selectedAt) return;
-    const value = { openSessionKey, selectedAt };
+    const value = { openSessionKey, selectedAt, windowKey: this._windowKey };
     this._focusByHarness.set(harness, value);
-    if (this._focusStore) Promise.resolve(this._focusStore.update("sessionFocus." + harness, value)).catch(() => {});
+    if (this._focusStore) Promise.resolve(this._focusStore.update(this._focusStoragePrefix + harness, value)).catch(() => {});
   }
 
   getOpenSessionState(harness = this._activeHarness) {
-    const saved = this._focusByHarness.get(harness) || this._focusStore?.get("sessionFocus." + harness);
+    const record = this._focusByHarness.get(harness) || this._focusStore?.get(this._focusStoragePrefix + harness);
+    const saved = record?.windowKey === this._windowKey ? record : null;
     return {
       openSessionKey: saved?.openSessionKey ?? (this._currentOpenSessionKey?.startsWith(harness + ":") ? this._currentOpenSessionKey : ""),
       selectedAt: saved?.selectedAt || 0,
@@ -2105,6 +2112,7 @@ class AgentSessionsSidebarProvider {
       }
     }
     const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._manualSelection.sessionKey);
+    this._visibleSessionKeys = groups.length ? new Set(data.sessions.map(s => s.harness + ":" + s.id)) : null;
     this._hasLiveRunning = Boolean(
       (data.activityCounts?.running || 0) + (data.activityCounts?.needsYou || 0) > 0
     );

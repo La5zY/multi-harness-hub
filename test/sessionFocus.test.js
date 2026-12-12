@@ -288,3 +288,57 @@ test("a delayed Nexus Deep Read acknowledgement keeps the newer native focus and
   assert.match(notices.at(-1), /Paste it into Codex/);
   assert.deepEqual(saved, [["codex", "deep-read"]]);
 });
+
+test("clicking a visible group source keeps its highlight when the native target is outside the recent list", async t => {
+  const fs = require("node:fs"), path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-offlist-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  require("../src/core/sessionGroups").mergeSessionGroups("codex:target", ["claude:source"], baseHome);
+  const target = { harness: "codex", id: "target", projectPath: "/target" };
+  const source = { harness: "claude", id: "source", projectPath: "/source" };
+  const sessions = [source], launches = [], posted = [];
+  const registry = {
+    _baseHome: baseHome, resolveDefaultHarness: () => "codex", detectFocusedSession: () => ({}),
+    loadAll: () => ({ sessions, standaloneSessions: sessions, projects: [], counts: { all: sessions.length } }),
+    get: () => ({ detectCapabilities: () => ({ hasExtension: true }), findHistoryThread: id => id === target.id ? target : source }),
+    launch: async (h, _v, _b, opts) => { launches.push([h, opts.sessionId]); return { ok: true }; },
+    computeFingerprint: () => "", detectAllCapabilities: () => ({}),
+  };
+  const view = new AgentSessionsSidebarProvider("", registry, { hasGitLens: () => false });
+  t.after(() => view.dispose());
+  view._resolveEffectiveStorageDbPath = () => "";
+  view._view = { webview: { postMessage: m => posted.push(m) } };
+  view.pushState(false, true);
+  await view._handleMessage({ type: "openSession", harness: "claude", sessionId: "source", clickSequence: 1 });
+  function check(key) {
+    view.pushState(false, true);
+    const payload = posted.at(-1);
+    assert.equal(payload.manualSelection.sessionKey, key);
+    assert.deepEqual(payload.sessions.map(row => row.harness + ":" + row.id), [key]);
+  }
+  check("claude:source");
+  sessions.push(target);
+  check("codex:target");
+  sessions.pop();
+  check("claude:source");
+  assert.deepEqual(launches, [["codex", "target"]]);
+});
+
+test("workspace selection survives a new log session but native focus never crosses windows or launches", () => {
+  const data = new Map();
+  const store = { get: k => data.get(k), update: (k, v) => data.set(k, v) };
+  const make = key => new AgentSessionsSidebarProvider("", { resolveDefaultHarness: () => "codex" }, {}, null, null, null, null, store, key);
+  const first = make("20261211T100000/window1");
+  first.scheduleRefresh = () => {};
+  first.selectHubRow("codex:clicked");
+  first._rememberFocus("codex", "codex:active", 150);
+  const other = make("20261211T100000/window2");
+  const reload = make("20261211T100000/window1");
+  const restarted = make("20261212T100000\\window1");
+  assert.equal(other.getManualSelection().sessionKey, "");
+  assert.equal(other.getOpenSessionState().openSessionKey, "");
+  assert.equal(reload.getOpenSessionState().openSessionKey, "codex:active");
+  assert.equal(restarted.getManualSelection().sessionKey, "codex:clicked");
+  assert.equal(restarted.getOpenSessionState().openSessionKey, "");
+  for (const view of [first, other, reload, restarted]) view.dispose();
+});

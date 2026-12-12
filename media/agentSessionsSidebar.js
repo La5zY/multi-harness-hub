@@ -4529,8 +4529,7 @@
         state.revealLabel = msg.revealLabel;
       }
 
-      // 右侧 Side Chat 切换会话后，左侧自动联动切换到对应 Project 并高亮 Project Header + Session 行
-      // Auto-sync Left Sidebar Project focus, active Project highlight & scroll when Right Side Chat switches session
+      // 高亮只跟随手动选择及其合并行映射，运行状态和原生焦点独立更新。
       let activeSessionChangedFromBackend = false;
       let activeSessionClearedFromBackend = false;
       const prevSessionKey = state.activeSessionKey;

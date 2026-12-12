@@ -48,7 +48,8 @@ function makeSessionStore(memento, namespace, directory) {
   };
 }
 
-// 已读时间只增不减，最多保留最近 400 条。一次界面刷新共享同一份时间快照。
+// 三个提供方各可显示 200 条，再保留一整批供切换窗口和列表滚动使用。
+const MAX_SEEN_SESSIONS = 1200;
 function makeSeenSessionStore(memento, directory) {
   const namespace = "harnessHub.seenSessions";
   const prefix = namespace + ".", initialized = namespace + "Initialized";
@@ -66,7 +67,7 @@ function makeSeenSessionStore(memento, directory) {
     for (const [key, value] of additions) add(key, value);
     const sorted = [...times].sort(([a, ta], [b, tb]) => tb - ta || (a < b ? -1 : a > b ? 1 : 0));
     sorted.forEach(([key, time], i) => {
-      if (i < 400) data[prefix + key] = time;
+      if (i < MAX_SEEN_SESSIONS) data[prefix + key] = time;
       else delete data[prefix + key];
     });
     delete data[namespace];
