@@ -272,13 +272,6 @@ class NexusDashboardController {
       board.focusedParallelFlow = visualSnap.parallelFlow;
       board.gitRadar = visualSnap.gitRadar;
       board.resumeCards = visualSnap.resumeCards;
-      const selectedProjectId = selection.projectId;
-      const selectedProjectPath = selection.projectPath;
-      board.projectDock = visualSnap.projectDock.map(project => ({
-        ...project,
-        isFocused: selectedProjectId ? project.id === selectedProjectId : Boolean(selectedProjectPath && project.path === selectedProjectPath),
-      }));
-      board.totalProjectCount = visualSnap.totalProjectCount;
       board.computePulse = visualSnap.computePulse;
 
       const dedup = JSON.stringify({
@@ -295,8 +288,6 @@ class NexusDashboardController {
         focusedProjectCards: board.focusedProjectCards,
         gitRadar: board.gitRadar,
         resumeCards: board.resumeCards,
-        projectDock: board.projectDock,
-        totalProjectCount: board.totalProjectCount,
         computePulse: board.computePulse,
         needsActionSessions,
         taskBoard,
@@ -319,7 +310,7 @@ class NexusDashboardController {
     const cfg = readHubConfig();
     const vp = this._getViewProvider ? this._getViewProvider() : null;
 
-    if (msg.type === "cycleDagTaskStatus" || msg.type === "dispatchDagTask") {
+    if (["cycleDagTaskStatus", "dispatchDagTask", "openProjectMemory", "openProjectTerminal"].includes(msg.type)) {
       const scope = this._taskScope;
       const selected = vp?.getManualSelection?.() || {};
       // 切换项目的通知可能先于下一次渲染。旧面板的操作必须同时匹配已发送的看板和当前选择。
@@ -327,7 +318,7 @@ class NexusDashboardController {
           (!scope.projectPath && scope.projectName !== msg.projectName) ||
           scope.workspacePath !== resolveActiveProjectWorkspaceFolder(vscode) ||
           ["projectId", "projectPath", "sessionKey"].some(key => (scope.selection[key] || "") !== (selected[key] || ""))) {
-        vscode.window.showWarningMessage("The selected project changed. Select the task again.");
+        vscode.window.showWarningMessage("The selected project changed. Try again in the current project.");
         return;
       }
     }
@@ -349,8 +340,8 @@ class NexusDashboardController {
         break;
 
       case "openProjectTerminal":
-        if (isOpenableFolder(msg.projectPath)) {
-          this._bridge.openIntegratedTerminalAt(msg.projectPath, msg.projectName || "");
+        if (isOpenableFolder(this._taskScope.projectPath)) {
+          this._bridge.openIntegratedTerminalAt(this._taskScope.projectPath, this._taskScope.projectName);
         }
         break;
 
@@ -385,8 +376,8 @@ class NexusDashboardController {
 
       case "openProjectMemory":
         await this._bridge.openProjectSharedMemory(this._registry, {
-          projectPath: msg.projectPath || "",
-          projectName: msg.projectName || "",
+          projectPath: this._taskScope.projectPath,
+          projectName: this._taskScope.projectName,
         });
         this.pushNexusState(true);
         break;

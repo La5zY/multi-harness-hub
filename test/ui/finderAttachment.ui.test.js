@@ -45,6 +45,48 @@ async function dragToComposer(f, files, fast, cancel = false) {
   if (virtualDisplay) await dropOnVirtualDisplay(f, box, files, fast, cancel);
 }
 
+// 用四张内容不同的真实 PNG 验证同一批文件只到达原生输入区，且逐张可以解码。
+async function checkNativeImageDrop(f, messages, fast) {
+  const originals = await f.native.evaluate(() => {
+    window.fixtureImages = [];
+    const canvas = document.createElement("canvas");
+    canvas.width = 13;
+    canvas.height = 9;
+    const context = canvas.getContext("2d");
+    return ["red", "green", "blue", "yellow"].map(color => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+  });
+  const files = originals.map((base64, i) => {
+    const file = path.join(f.dir, "截图 " + (i + 1) + ".png");
+    fs.writeFileSync(file, Buffer.from(base64, "base64"));
+    return file;
+  });
+  const start = messages().length;
+  await dragToComposer(f, files, fast);
+  await f.native.waitForFunction(() => window.fixtureImages.length === 4, undefined, { timeout: 4000 });
+  const received = await f.native.evaluate(() => Promise.all(window.fixtureImages.map(async file => {
+    const bitmap = await createImageBitmap(file);
+    const size = [bitmap.width, bitmap.height];
+    bitmap.close();
+    return { name: file.name, type: file.type, size, bytes: Array.from(new Uint8Array(await file.arrayBuffer())) };
+  })));
+  for (const [index, image] of received.entries()) {
+    assert.equal(image.name, path.basename(files[index]));
+    assert.equal(image.type, "image/png");
+    assert.deepEqual(image.size, [13, 9]);
+    assert.deepEqual(Buffer.from(image.bytes), fs.readFileSync(files[index]));
+  }
+  for (let n = 0; n < 30 && !messages().slice(start).some(m => m.type === "nativeDrop"); n++) await delay(100);
+  const events = messages().slice(start);
+  console.log(fast ? "fast images" : "regular images", events.map(m => m.event || m.type));
+  assert.ok(events.some(m => m.event === "images"), "AppKit classified the entire image batch");
+  assert.equal(events.filter(m => m.type === "nativeDrop").length, 1);
+  assert.ok(!events.some(m => m.type === "received" || m.event === "files"), "no duplicate file reference");
+}
+
 async function run() {
   if (process.platform !== "darwin") return;
   const f = await launchFixture(require("playwright-core").chromium, { finder: true });
@@ -115,6 +157,15 @@ async function run() {
       await collapsed();
       await f.native.locator("#composer").click({ timeout: 2000 });
       assert.equal(await f.native.locator("#composer").evaluate(el => document.activeElement === el), true);
+    }
+    await f.native.evaluate(() => {
+      window.addEventListener("drop", event => {
+        if (event.isTrusted) window.fixtureImages.push(...event.dataTransfer.files);
+      }, true);
+    });
+    for (const fast of [false, true]) {
+      await checkNativeImageDrop(f, messages, fast);
+      await collapsed();
     }
   } finally { await f.close(); }
 }

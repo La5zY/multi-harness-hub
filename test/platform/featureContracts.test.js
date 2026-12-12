@@ -204,9 +204,11 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
       return result;
     }
     const projects = await call("hub_list_projects");
-    assert.ok(projects.projects.some(p => fs.realpathSync(p.path) === fs.realpathSync(projectPath)));
+    const owner = projects.projects.find(p => fs.realpathSync(p.path) === fs.realpathSync(projectPath));
+    assert.equal(owner.parentProjectId, "");
     const sessions = (await call("hub_list_sessions",{harness:"claude"})).sessions;
     assert.deepEqual(sessions.map(s => s.id), ["fixture-session"]);
+    assert.equal(sessions[0].projectId, owner.id);
     assert.equal((await call("hub_read_peer_session",{harness:"claude",sessionId:"fixture-session"})).session.id, "fixture-session");
     assert.match((await call("hub_read_peer_session", {sessionId:"absent"}, false)).error, /not found/i);
     assert.match((await call("hub_ask_peer_agent", {question:"fixture"}, false)).error, /nested/i);

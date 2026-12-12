@@ -118,7 +118,6 @@
     filterHarness: "all",
     expandedProjects: new Set(),
     userExpandedProjects: new Set(),
-    shownProjectFiles: new Set(),
     expandedDirs: new Set(),
     expandedSessionFiles: new Set(),
     collapsedSessionSubdirs: new Set(),
@@ -911,7 +910,6 @@
       for (const key of [
         "expandedProjects",
         "userExpandedProjects",
-        "shownProjectFiles",
         "expandedDirs",
         "expandedSessionFiles",
         "collapsedSessionSubdirs",
@@ -935,7 +933,6 @@
         activeFilePath: state.activeFilePath,
         expandedProjects: Array.from(state.expandedProjects),
         userExpandedProjects: Array.from(state.userExpandedProjects),
-        shownProjectFiles: Array.from(state.shownProjectFiles),
         expandedDirs: Array.from(state.expandedDirs),
         expandedSessionFiles: Array.from(state.expandedSessionFiles).slice(-300),
         collapsedSessionSubdirs: Array.from(state.collapsedSessionSubdirs).slice(-300),
@@ -1609,7 +1606,6 @@
   // 展开同一棵项目树，根据选中的会话切换显示范围。
   function showProjectFiles(proj, selected = null) {
     setProjectFileFilter(proj, selected);
-    state.shownProjectFiles.add(proj.path);
     openDirectory(proj.path);
   }
 
@@ -1620,22 +1616,19 @@
     renderAll();
   }
 
-  // 项目菜单可以隐藏文件区，区内的开关只负责折叠文件。
-  function toggleProjectRootFiles(proj, hasSessions = true) {
+  // 文件夹始终可见，菜单与文件夹行使用同一个展开状态。折叠会一并解除筛选。
+  function toggleProjectRootFiles(proj) {
     if (!proj?.path) return;
     state.expandedProjects.add(proj.id);
-    if (!hasSessions) {
-      toggleDir(proj.path);
-      return;
-    }
-    if (state.shownProjectFiles.has(proj.path)) {
-      setProjectFileFilter(proj);
-      state.shownProjectFiles.delete(proj.path);
-      closeDirectory(proj.path);
-    } else {
-      showProjectFiles(proj);
-    }
-    renderAll();
+    setProjectFileFilter(proj);
+    toggleDir(proj.path);
+  }
+
+  function folderIcon(isOpen) {
+    const icon = document.createElement("span");
+    icon.className = "tree-icon dir";
+    icon.innerHTML = isOpen ? ICONS.folderOpen : ICONS.folder;
+    return icon;
   }
 
   // 在文件树行尾追加浅色一句话用途摘要（无摘要时插入弹性占位符把右侧按钮顶齐）
@@ -2445,12 +2438,7 @@
     chev.className = "chevron";
     chev.textContent = "▾";
 
-    const icon = document.createElement("span");
-    icon.className = "tree-icon dir";
-    icon.innerHTML = isOpen ? ICONS.folderOpen : ICONS.folder;
-
-    row.appendChild(chev);
-    row.appendChild(icon);
+    row.append(chev, folderIcon(isOpen));
 
     if (isEditing) {
       row.appendChild(
@@ -2557,7 +2545,13 @@
     btn.style.paddingLeft = 8 + depth * 12 + "px";
     const statusMap = { M: "Modified", A: "Added", U: "Untracked", D: "Deleted", R: "Renamed", C: "Conflict" };
     const statusHint = entry.gitStatus ? `Git: ${statusMap[entry.gitStatus] || entry.gitStatus} (click badge for diff)` : "";
+    const origin = !meta.sessionKey ? "disk" : entry.linked ? "linked" :
+      entry.kind === "edited" ? "edited" : entry.kind === "read" ? "read" : "disk";
+    btn.dataset.fileSource = origin;
+    const provenance = { edited: "Edited in this session", read: "Read in this session",
+      linked: "Linked to this session", disk: "File on disk" };
     btn.title = [
+      provenance[origin],
       entry.summary ? `${entry.name} — ${entry.summary}` : entry.name,
       entry.path,
       statusHint,
@@ -3538,17 +3532,12 @@
     return state.foldProjectPaths ? key.toLowerCase() : key;
   }
 
-  // 只有用户明确移动过的项目才作为子项目展示。
+  // 目录索引用于保护磁盘操作。项目嵌套只采纳宿主核验后的父 ID，不从文件夹名推算归属。
   function indexProjectParents(projects) {
-    projectsByPath = new Map(projects.filter((p) => !p.isVirtual && p.path).map((p) => [projectPathKey(p.path), p]));
+    projectsByPath = new Map(projects.filter(p => !p.isVirtual && p.path).map(p => [projectPathKey(p.path), p]));
     const parents = new Map();
     for (const p of projects) {
-      if (p.isVirtual || !p.parentProjectPath) continue;
-      const parentKey = projectPathKey(p.parentProjectPath);
-      const parent = projectsByPath.get(parentKey);
-      if (parent && projectPathKey(p.path).startsWith(parentKey + "/")) {
-        parents.set(p.id, parent.id);
-      }
+      if (p.parentProjectId) parents.set(p.id, p.parentProjectId);
     }
     return parents;
   }
@@ -3687,14 +3676,17 @@
     toggle.type = "button";
     toggle.className = "project-files-toggle";
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.title = filter ? "Files · " + filter.title : "Project files";
-    toggle.innerHTML = '<span class="chevron" aria-hidden="true">▾</span><span class="files-caption">Files</span>';
+    const caption = filter ? "Session files" : "Project files";
+    box.dataset.fileScope = filter ? "session" : "project";
+    if (filter) box.dataset.filterKey = filter.harness + ":" + filter.id;
+    toggle.title = [caption, filter?.title, proj.path].filter(Boolean).join("\n");
+    toggle.innerHTML = '<span class="chevron" aria-hidden="true">▾</span>';
+    const label = document.createElement("span");
+    label.className = "files-caption";
+    label.textContent = caption;
+    toggle.append(folderIcon(open), label);
     appendSummaryOrSpacer(toggle, filter?.title);
-    toggle.addEventListener("click", () => {
-      setProjectFileFilter(proj);
-      state.shownProjectFiles.add(proj.path);
-      toggleDir(proj.path);
-    });
+    toggle.addEventListener("click", () => toggleProjectRootFiles(proj));
     bar.appendChild(toggle);
     if (filter) {
       const clear = document.createElement("button");
@@ -3729,8 +3721,8 @@
     });
     box.appendChild(bar);
     if (open) {
-      if (filter) appendSessionFileList(box, filter, sessionFileMeta(filter), 0);
-      else appendDirChildren(box, proj.path, 0, {
+      if (filter) appendSessionFileList(box, filter, sessionFileMeta(filter), 1);
+      else appendDirChildren(box, proj.path, 1, {
         ...meta, childRoots: new Set(children.map(child => projectPathKey(child.path))),
       });
     }
@@ -3802,6 +3794,9 @@
       const renderProject = (proj, container) => {
         const groupEl = document.createElement("div");
         groupEl.dataset.projectId = proj.id;
+        const nested = projectParents.has(proj.id);
+        groupEl.dataset.nodeKind = nested ? "subproject" : "project";
+        if (nested) groupEl.dataset.parentProjectId = proj.parentProjectId;
         const isExpanded = state.expandedProjects.has(proj.id);
         const isActiveProj = Boolean(activeProjectId && proj.id === activeProjectId);
         groupEl.className =
@@ -3856,7 +3851,8 @@
               .filter(Boolean)
               .join(" · ")
           : "";
-        header.title = [displayProjName, proj.path && "Linked folder · " + proj.path, gitTip].filter(Boolean).join("\n");
+        header.title = [(nested ? "Subproject · " : "Project · ") + displayProjName,
+          proj.path && "Linked folder · " + proj.path, gitTip].filter(Boolean).join("\n");
 
         const chev = document.createElement("span");
         chev.className = "chevron";
@@ -3864,7 +3860,8 @@
 
         const badge = document.createElement("span");
         badge.className = "proj-badge unified";
-        badge.innerHTML = ICONS.project;
+        badge.innerHTML = nested ? ICONS.nestProject : ICONS.project;
+        badge.title = nested ? "Subproject" : "Project";
 
         const countEl = document.createElement("span");
         countEl.className = "proj-count";
@@ -3932,16 +3929,13 @@
               },
             ];
             if (proj.canOpenFolder && proj.path) {
-              const isProjFilesVisible =
-                sessions.length === 0
-                  ? state.expandedDirs.has(proj.path)
-                  : state.shownProjectFiles.has(proj.path);
+              const isProjFilesVisible = state.expandedDirs.has(proj.path);
               items.push(
                 { separator: true },
                 {
                   icon: isProjFilesVisible ? ICONS.folderOpen : ICONS.folder,
                   label: isProjFilesVisible ? "Hide Project Files" : "Show Project Files",
-                  onClick: () => toggleProjectRootFiles(proj, sessions.length > 0),
+                  onClick: () => toggleProjectRootFiles(proj),
                 },
                 {
                   icon: ICONS.nestProject,
@@ -4200,8 +4194,7 @@
         };
         if (isExpanded) appendSessions();
 
-        if (isExpanded && proj.canOpenFolder && proj.path &&
-            (!sessions.length || state.shownProjectFiles.has(proj.path) || state.expandedDirs.has(proj.path))) {
+        if (isExpanded && proj.canOpenFolder && proj.path) {
           appendProjectFiles(bodyWrap, proj, children.get(proj.id) || []);
         }
 
@@ -4211,11 +4204,10 @@
       };
       for (const root of children.get("") || []) renderProject(root, projSection);
     }
-    // 使用独立的静态提示行，避免绑定项目选择、删除和文件拖放入口。
+    // 离线项目只有移除登记入口，不允许打开、拖放或删除磁盘文件。
     for (const project of state.unavailableProjects) {
       const row = document.createElement("div");
       row.className = "unavailable-project";
-      row.style.cssText = "display:flex;align-items:center;gap:5px;padding:3px 6px;height:27px;user-select:none";
       row.title = `Project folder unavailable. Check the original path: ${project.path}`;
       const name = document.createElement("span");
       name.className = "proj-name";
@@ -4223,7 +4215,14 @@
       const status = document.createElement("span");
       status.className = "proj-count";
       status.textContent = "Offline";
-      row.append(name, status);
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.className = "offline-remove";
+      forget.title = "Remove offline project from list…";
+      forget.setAttribute("aria-label", forget.title);
+      forget.textContent = "×";
+      forget.addEventListener("click", () => vscode.postMessage({ type: "forgetOfflineProject", projectPath: project.path }));
+      row.append(name, status, forget);
       projSection.appendChild(row);
     }
     frag.appendChild(projSection);
@@ -4578,14 +4577,11 @@
         return val;
       };
       state.activeFilePath = remapPrefix(state.activeFilePath);
-      for (const setObj of [state.expandedDirs, state.shownProjectFiles]) {
-        for (const v of Array.from(setObj)) {
-          const nextV = remapPrefix(v);
-          if (nextV !== v) {
-            setObj.delete(v);
-            setObj.add(nextV);
-          }
-        }
+      for (const dir of Array.from(state.expandedDirs)) {
+        const next = remapPrefix(dir);
+        if (next === dir) continue;
+        state.expandedDirs.delete(dir);
+        state.expandedDirs.add(next);
       }
       const oldId = "proj:path:" + (msg.foldProjectPaths ? oldP.toLowerCase() : oldP);
       const newId = "proj:path:" + (msg.foldProjectPaths ? newP.toLowerCase() : newP);

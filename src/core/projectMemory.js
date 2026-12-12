@@ -28,7 +28,7 @@ const { DEEP_READ_SESSION_TITLE } = require("./dedicatedChatSessions");
 const { cleanTitle } = require("./sessionRecords");
 const { isPaperDocumentPath } = require("./sessionFiles");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, atomicMutateJsonSync } = require("./fileStore");
-const { recordPathRemap, applyPathRemaps, resolvePathRemapStorePath } = require("./fileTreeSync");
+const { recordPathRemap, applyPathRemaps, readPathRemapStore, resolvePathRemapStorePath } = require("./fileTreeSync");
 const {
   readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, locateMovedDataDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
@@ -1121,14 +1121,8 @@ async function moveProjectIntoFolder({ projectPath, targetProjectRoot, targetDir
   }
 }
 
-// 以持久磁盘身份在已知项目父目录中查找移动后的目录，窗口关闭期间的移动亦可恢复。
-function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
-  if (fs.existsSync(pendingProjectMoveFile(baseHome))) {
-    // 移动台账繁忙、离线或暂时不可读时，保留意图并继续刷新其他项目。
-    try { withProjectMoveLocks(baseHome, () => recoverPendingProjectMove(baseHome)); } catch {}
-  }
-  let topo = readProjectTopology(baseHome);
-  const records = Object.values(topo.customProjects);
+// 自动恢复和移除前的复核共用同一份目录身份索引，只有出现失联项目才扫描已知父目录。
+function projectFolderLookup(records, nativeProjects = []) {
   const parents = new Set(records.map(r => path.dirname(r.path)));
   for (const p of nativeProjects) if (!p.isVirtual && p.path && path.isAbsolute(p.path)) parents.add(path.dirname(p.path));
   let index;
@@ -1138,6 +1132,39 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     if (!identities.has(folder)) identities.set(folder, readDirectoryIdentity(folder));
     return identities.get(folder);
   };
+  // 先按文件编号与创建时间筛选，再核验卷身份。
+  const findMatches = rec => {
+    if (!index) {
+      index = new Map();
+      for (const parent of parents) {
+        let entries;
+        try { entries = fs.readdirSync(parent, { withFileTypes: true }); } catch { continue; }
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const candidate = path.join(parent, entry.name);
+          const id = identify(candidate);
+          if (!id) continue;
+          const key = id.slice(id.indexOf(":") + 1);
+          if (!index.has(key)) index.set(key, new Set());
+          index.get(key).add(candidate);
+        }
+      }
+    }
+    const key = rec.diskIdentity.slice(rec.diskIdentity.indexOf(":") + 1);
+    return [...(index.get(key) || [])].filter(p => matchesProjectDirectory(rec, p, identify(p)));
+  };
+  return { identify, findMatches };
+}
+
+// 以持久磁盘身份在已知项目父目录中查找移动后的目录，窗口关闭期间的移动亦可恢复。
+function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
+  if (fs.existsSync(pendingProjectMoveFile(baseHome))) {
+    // 移动台账繁忙、离线或暂时不可读时，保留意图并继续刷新其他项目。
+    try { withProjectMoveLocks(baseHome, () => recoverPendingProjectMove(baseHome)); } catch {}
+  }
+  let topo = readProjectTopology(baseHome);
+  const records = Object.values(topo.customProjects);
+  const { identify, findMatches } = projectFolderLookup(records, nativeProjects);
   const upgrades = new Map();
   const moves = [];
   for (const rec of records.sort((a, b) => a.path.length - b.path.length)) {
@@ -1171,24 +1198,7 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
       if (recordPathRemap(origin, mapped, baseHome, identify(mapped), rec.diskIdentity)) moves.push([origin, mapped]);
       continue;
     }
-    if (!index) {
-      index = new Map();
-      for (const parent of parents) {
-        let entries;
-        try { entries = fs.readdirSync(parent, { withFileTypes: true }); } catch { continue; }
-        for (const entry of entries) {
-          if (!entry.isDirectory()) continue;
-          const candidate = path.join(parent, entry.name);
-          const id = identify(candidate);
-          if (!id) continue;
-          const key = id.slice(id.indexOf(":") + 1);
-          if (!index.has(key)) index.set(key, new Set());
-          index.get(key).add(candidate);
-        }
-      }
-    }
-    const key = rec.diskIdentity.slice(rec.diskIdentity.indexOf(":") + 1);
-    const candidates = [...(index.get(key) || [])].filter(p => matchesProjectDirectory(rec, p, identify(p)));
+    const candidates = findMatches(rec);
     if (!identity && candidates.length === 0) {
       const moved = locateMovedDataDirectory({ ...rec, path: origin }, baseHome);
       if (moved && !isTooBroadDir(moved, baseHome) && !isStandaloneScratchDir(moved, baseHome, { explicitProject: true })) {
@@ -1242,6 +1252,49 @@ function syncProjectFoldersOnDisk(baseHome = HOME, nativeProjects = []) {
     }
   }
   return { ...topo, unavailableProjects, unavailableProjectPaths: unavailableProjects.map(p => p.path) };
+}
+
+// 只移除仍失联且没有依赖的那一条登记。和移动操作共用写锁，旧窗口不能删掉刚找回的项目。
+function forgetUnavailableProject({ projectPath, diskIdentity, baseHome = HOME } = {}) {
+  const folder = normalizePath(projectPath);
+  if (!path.isAbsolute(folder) || typeof diskIdentity !== "string" || !diskIdentity) {
+    return { ok: false, error: "Refresh the project list to confirm this folder's identity." };
+  }
+  const fold = process.platform === "darwin" || process.platform === "win32";
+  const key = fold ? folder.toLowerCase() : folder;
+  // 只匹配完整路径和后代，保留相似前缀的其他项目。
+  const inside = value => Boolean(value) && containsFolder(key, fold ? value.toLowerCase() : value);
+  try {
+    withProjectMoveLocks(baseHome, () => _mutateProjectTopology(baseHome, topo => {
+      const record = topo.customProjects[key];
+      if (record?.path !== folder || record.diskIdentity !== diskIdentity) {
+        throw Error("The project registration changed. Refresh the project list.");
+      }
+      if (fs.lstatSync(pendingProjectMoveFile(baseHome), { throwIfNoEntry: false })) {
+        throw Error("A project move is pending. Refresh the project list first.");
+      }
+      // 旧窗口写入的会话归属还可能使用搬家前的路径；映射损坏时一律保留登记。
+      readPathRemapStore(baseHome, { forUpdate: true });
+      const records = Object.values(topo.customProjects);
+      if (records.some(p => p !== record && (inside(p.path) || inside(p.parentProjectPath))) ||
+          Object.values(topo.sessionOverrides).some(s => inside(s.projectPath) || inside(applyPathRemaps(s.projectPath, baseHome)))) {
+        throw Error("This project still has linked projects or conversations. Relink the folder first.");
+      }
+      // 同名替换、符号链接或目录改名时保留原登记，交回刷新流程处理。
+      const mapped = applyPathRemaps(folder, baseHome);
+      if ((mapped !== folder && matchesProjectDirectory(record, mapped)) ||
+          projectFolderLookup(records).findMatches(record).length ||
+          locateMovedDataDirectory(record, baseHome) ||
+          fs.lstatSync(folder, { throwIfNoEntry: false })) {
+        throw Error("The folder was found or replaced. Refresh the project list.");
+      }
+      delete topo.customProjects[key];
+      return true;
+    }));
+    return { ok: true, projectPath: folder };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
 }
 
 // 归档隐藏项目（写入 hiddenProjects 并移除自定义置顶注册，支持空壳项目或选择「仅归档隐藏」时持久化生效）
@@ -1401,6 +1454,7 @@ module.exports = {
   moveProjectIntoFolder,
   isStandaloneProjectContext,
   unregisterCustomProject,
+  forgetUnavailableProject,
   remapCustomProjectOnDisk,
   syncProjectFoldersOnDisk,
   hideProjectInTopology,

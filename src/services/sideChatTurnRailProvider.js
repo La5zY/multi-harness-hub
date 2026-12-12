@@ -43,6 +43,7 @@ class SideChatTurnRailProvider {
     this._pollTimer = null;
     this._railUiMode = "sensor";
     this._previewTimer = null;
+    this._nativeImageUntil = 0;
     this._pendingDrops = new Map();
     this._dragRevision = 0;
     this._externalDragActive = false;
@@ -104,8 +105,11 @@ class SideChatTurnRailProvider {
   }
 
   // 宿主先扩大命中范围，省去等待前端回信的一次往返。实际拖入后由接收面板管理投递区。
-  async previewFileDrag(active) {
+  async previewFileDrag(active, nativeImages) {
     if (!this._view?.visible || this._externalDragActive) return;
+    // Finder 已识别的纯图片经过左栏或 Nexus 时，不能让途经面板的预热重新遮住原生输入框。
+    if (nativeImages !== undefined) this._nativeImageUntil = nativeImages ? Date.now() + 1400 : 0;
+    if (active && Date.now() < this._nativeImageUntil) return;
     this._clearPreview();
     if (active && this._railUiMode !== "dropzone") {
       this._previewTimer = setTimeout(() => {
@@ -135,6 +139,7 @@ class SideChatTurnRailProvider {
 
   // 当左侧树开始或结束拖拽本地文件时，同步展开或收起右侧 Side Chat 的附件拖放接力区（内置 12s 安全超时防卡死）
   setExternalDragActive(active = false) {
+    this._nativeImageUntil = 0;
     this._clearPreview();
     if (this._externalDragSafetyTimer) {
       clearTimeout(this._externalDragSafetyTimer);
@@ -405,6 +410,7 @@ class SideChatTurnRailProvider {
   // 隐藏、重挂、销毁都中止当前一轮交互。读取文件期间即使同一面板再次显示，也要重新拖入。
   _suspendView() {
     this._viewRevision++;
+    this._nativeImageUntil = 0;
     this._clearPreview();
     this._pendingDrops.clear();
     this._pendingTurn = null;

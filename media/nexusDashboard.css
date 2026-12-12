@@ -1,6 +1,6 @@
 /*
  * 中央工作台（Nexus 看板与 AI 资讯简报）全局样式表：
- * 1. Nexus 模式：实时展示活跃 Agent 卡片、最近文档/代码速回卡片、Git 改动列表与项目列表；
+ * 1. Nexus 模式：实时展示活跃 Agent 卡片、最近文档/代码速回卡片、Git 改动与模型用量；
  * 2. Briefing 模式：展示聚合的 AI 行业动态与技术文章；
  * 3. 自动适配明暗双套毛玻璃背景板，浮层与下拉框使用不透明纯色底防止透字。
  */
@@ -86,7 +86,7 @@ body[data-mode="nexus"] {
   display: none !important;
 }
 
-/* 顶部 38px 导航栏（模式切换、当前项目选择与快捷操作按钮） */
+/* 顶部 38px 导航栏（模式切换、当前项目名称与快捷操作按钮） */
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -238,12 +238,12 @@ body[data-mode="nexus"] .deck-shell {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
+  flex: 1;
   min-width: 0;
 }
 
 .mission-trigger-label {
-  max-width: min(240px, 100%);
+  margin-right: auto;
   padding: 0 2px;
   color: var(--ed-ink);
   font-size: 11.5px;
@@ -254,12 +254,48 @@ body[data-mode="nexus"] .deck-shell {
   user-select: none;
 }
 
+.project-action {
+  flex: none;
+  white-space: nowrap;
+  padding: 2px 7.5px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ed-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 520;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+.project-action:hover {
+  background: rgba(136, 166, 240, 0.14);
+  border-color: rgba(136, 166, 240, 0.28);
+  color: var(--ed-ink);
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .project-action {
+  background: rgba(84, 108, 162, 0.065);
+  border-color: rgba(84, 108, 162, 0.14);
+  color: #3f5278;
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .project-action:hover {
+  background: rgba(69, 104, 230, 0.1);
+  border-color: rgba(69, 104, 230, 0.26);
+  color: #3254c8;
+}
+
+.project-action svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+
 /* 模式一：Nexus 多智能体实时看板容器 */
 
 .bento-deck {
   flex: 1;
   width: 100%;
-  height: calc(100vh - 38px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -629,7 +665,7 @@ body[data-mode="nexus"] .deck-shell {
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .scr-relay-chip:hover { color: #b45309; }
 
-/* Nexus 主看板滚动内容区（按活跃任务、最近文档/代码、代码改动与项目列表分层展示） */
+/* Nexus 主看板滚动内容区（按活跃任务、最近文档/代码、代码改动与模型用量分层展示） */
 
 .mission-canvas {
   flex: 1;
@@ -643,6 +679,7 @@ body[data-mode="nexus"] .deck-shell {
 }
 
 .mission-canvas > * {
+  flex-shrink: 0;
   width: 100%;
   max-width: 1080px;
   margin-left: auto;
@@ -692,9 +729,6 @@ body[data-mode="nexus"] .deck-shell {
 .radar-panel .mc-sec-title::before {
   background: #6a87c8;
 }
-.dock-panel .mc-sec-title::before {
-  background: #7082a8;
-}
 :is(body.vscode-light, body.vscode-high-contrast-light) .mc-sec-title::before {
   background: #4568e6;
 }
@@ -703,9 +737,6 @@ body[data-mode="nexus"] .deck-shell {
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .radar-panel .mc-sec-title::before {
   background: #5272c8;
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .dock-panel .mc-sec-title::before {
-  background: #6479a8;
 }
 
 .mc-sec-count,
@@ -793,6 +824,8 @@ body[data-mode="nexus"] .deck-shell {
 }
 .pf-agents,
 .pf-files {
+  min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -811,6 +844,7 @@ body[data-mode="nexus"] .deck-shell {
 
 .pf-agent-pill,
 .pf-file-chip {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1168,9 +1202,8 @@ body[data-mode="nexus"] .deck-shell {
   letter-spacing: -0.018em;
   line-height: 1.34;
   color: var(--ed-ink-2);
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   overflow: hidden;
 }
 :is(.stage-card.is-primary-stage, .stage-card.is-running, .stage-card:hover) .sc-title {
@@ -1182,17 +1215,25 @@ body[data-mode="nexus"] .deck-shell {
   align-items: center;
   gap: 7px;
   min-height: 16px;
-  flex-wrap: wrap;
   font-family: var(--font-mono);
   font-size: 10.2px;
   color: var(--ed-faint);
   font-variant-numeric: tabular-nums;
 }
 .sc-meta-items {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 3px 10px;
+}
+.sc-meta-items > span,
+.radar-wt-pill,
+.sch-branch {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sc-meta-branch {
   color: rgba(146, 174, 226, 0.88);
@@ -1202,11 +1243,6 @@ body[data-mode="nexus"] .deck-shell {
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .sc-meta-branch { color: #3e629c; }
 :is(body.vscode-light, body.vscode-high-contrast-light) .sc-meta-speed { color: #3d60d6; }
-.sc-meta-items .sep,
-.cf-stats .sep {
-  font-style: normal;
-  opacity: 0.42;
-}
 
 /* 14x14 Linear SVG Progress Micro-Ring */
 .sc-micro-ring {
@@ -1533,15 +1569,9 @@ body[data-mode="nexus"] .deck-shell {
   white-space: nowrap;
 }
 
-/* 第三层：左列 Git 未提交改动列表 + 右列全局项目列表 */
-.radar-dock-grid {
-  display: grid;
-  grid-template-columns: minmax(220px, 1.08fr) minmax(210px, 1fr);
-  gap: 12px;
-  align-items: stretch;
-}
-
-.visual-panel {
+/* Git 改动按面板的实际可用宽度排版，窄窗时分支名独占下一行。 */
+.radar-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   padding: 12px 15px 13px;
@@ -1555,7 +1585,7 @@ body[data-mode="nexus"] .deck-shell {
   backdrop-filter: blur(20px) saturate(170%);
   min-width: 0;
 }
-:is(body.vscode-light, body.vscode-high-contrast-light) .visual-panel {
+:is(body.vscode-light, body.vscode-high-contrast-light) .radar-panel {
   background: rgba(255, 255, 255, 0.7);
   border-color: rgba(84, 108, 162, 0.13);
   box-shadow:
@@ -1563,25 +1593,25 @@ body[data-mode="nexus"] .deck-shell {
     0 6px 18px rgba(42, 62, 106, 0.042);
 }
 
-.swiss-col-hdr {
+.changes-header,
+.changes-totals {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+.changes-header {
   padding-bottom: 9px;
 }
-.sch-left,
-.sch-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
+.changes-totals {
+  margin-left: auto;
 }
 .sch-branch {
+  flex: 1 1 12ch;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 10.2px;
   color: rgba(146, 174, 226, 0.86);
-  white-space: nowrap;
 }
 :is(body.vscode-light, body.vscode-high-contrast-light) .sch-branch { color: #4364a0; }
 .sch-muted {
@@ -1608,34 +1638,6 @@ body[data-mode="nexus"] .deck-shell {
 :is(body.vscode-light, body.vscode-high-contrast-light) .vp-delta-add { color: #3d60d4; }
 :is(body.vscode-light, body.vscode-high-contrast-light) .vp-delta-del { color: #be5468; }
 
-.sch-link-btn {
-  padding: 2px 7.5px;
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--ed-muted);
-  font-family: var(--font-sans);
-  font-size: 10.5px;
-  font-weight: 520;
-  cursor: pointer;
-  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
-}
-.sch-link-btn:hover {
-  background: rgba(136, 166, 240, 0.14);
-  border-color: rgba(136, 166, 240, 0.28);
-  color: var(--ed-ink);
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .sch-link-btn {
-  background: rgba(84, 108, 162, 0.065);
-  border-color: rgba(84, 108, 162, 0.14);
-  color: #3f5278;
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .sch-link-btn:hover {
-  background: rgba(69, 104, 230, 0.1);
-  border-color: rgba(69, 104, 230, 0.26);
-  color: #3254c8;
-}
-
 /* 面板标题下方的 1px 分隔线（有代码增删时直接作为增删比例条显示） */
 .swiss-rule {
   width: 100%;
@@ -1659,15 +1661,11 @@ body[data-mode="nexus"] .deck-shell {
   background: #c45c70;
 }
 
-.swiss-col-body {
-  flex: 1;
+.changes-body {
   padding-top: 9px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-.dock-body {
-  justify-content: space-between;
 }
 
 /* Changes Rows */
@@ -1794,7 +1792,7 @@ body[data-mode="nexus"] .deck-shell {
 .radar-row:focus-within .rr-acts {
   display: inline-flex;
 }
-.radar-row:hover .rr-bar-track {
+.radar-row:is(:hover, :focus-within) .rr-bar-track {
   display: none;
 }
 .rr-btn {
@@ -1847,151 +1845,9 @@ body[data-mode="nexus"] .deck-shell {
   margin-right: 2px;
 }
 
-/* Projects List with Clear Tinted Active Focus Row + 3.5px Compute Spectrum */
-.dock-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.dock-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 30px;
-  padding: 0 8px;
-  margin: 0 -8px;
-  border-radius: 6px;
-  cursor: pointer;
-  outline: none;
-  transition: background 100ms ease;
-}
-.dock-row:hover {
-  background: var(--ed-hover);
-}
-.dock-row:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, #38bdf8);
-}
-.dock-row.is-focused {
-  background: rgba(136, 166, 240, 0.1);
-  box-shadow: inset 2px 0 0 #88a6f0;
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .dock-row.is-focused {
-  background: linear-gradient(90deg, rgba(69, 104, 230, 0.1), rgba(255, 255, 255, 0.65));
-  box-shadow: inset 2px 0 0 #4568e6;
-}
-
-.dr-ind {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  border: 1px solid var(--ed-faint);
-  background: transparent;
-  flex-shrink: 0;
-  transition: all 120ms ease;
-}
-.dock-row.is-focused .dr-ind {
-  border-color: var(--ed-dot-bg);
-  background: var(--ed-dot-bg);
-  box-shadow: var(--ed-dot-glow-soft);
-}
-.dock-row.has-running .dr-ind {
-  border-color: var(--ed-dot-bg);
-  background: var(--ed-dot-bg);
-  box-shadow: var(--ed-dot-glow-strong);
-  animation: nx-pulse 1.8s ease-in-out infinite;
-}
-
-.dr-name {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 470;
-  color: var(--ed-ink-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dock-row.is-focused .dr-name {
-  font-weight: 620;
-  color: var(--ed-ink);
-}
-.dr-dirty {
-  font-family: var(--font-mono);
-  font-size: 9.8px;
-  font-weight: 560;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: rgba(245, 158, 11, 0.12);
-  color: #fbbf24;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-:is(body.vscode-light, body.vscode-high-contrast-light) .dr-dirty {
-  color: #b45309;
-  background: rgba(217, 119, 6, 0.1);
-}
-.dr-branch {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--ed-faint);
-  max-width: 82px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.dr-vendors {
-  display: inline-flex;
-  align-items: center;
-  gap: 3.5px;
-  opacity: 1;
-  flex-shrink: 0;
-}
-.dock-row:hover .dr-vendors,
-.dock-row.is-focused .dr-vendors {
-  opacity: 1;
-}
-.dr-vendors .orch-ic { width: 11px; height: 11px; }
-.dr-vendors .orch-ic svg { width: 10.5px; height: 10.5px; }
-
-.dr-acts {
-  display: none;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-.dock-row:hover .dr-acts,
-.dock-row:focus-within .dr-acts {
-  display: inline-flex;
-}
-.dock-row:hover .dr-branch {
-  display: none;
-}
-.dr-act-btn {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ed-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.dr-act-btn svg { width: 11px; height: 11px; }
-.dr-act-btn:hover {
-  color: var(--ed-ink);
-  background: var(--ed-action-bg);
-  box-shadow: inset 0 0 0 1px var(--ed-rule-strong);
-}
-
 /* 近 7 天三家模型 Token 用量占比底栏 */
 .compute-footer {
-  margin-top: 8px;
-  padding-top: 11px;
-  border-top: 1px solid var(--ed-rule);
+  padding: 0 6px;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -2010,8 +1866,9 @@ body[data-mode="nexus"] .deck-shell {
 .cf-stats {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 4px 12px;
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .cf-stats strong {
   color: var(--ed-ink);
@@ -2019,6 +1876,7 @@ body[data-mode="nexus"] .deck-shell {
 }
 .cf-legend {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
   color: var(--ed-muted);
@@ -2090,6 +1948,30 @@ body[data-mode="nexus"] .deck-shell {
   transform: translateY(0);
 }
 
+@container (max-width: 320px) {
+  .sch-branch {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .rr-dir,
+  .rr-bar-track { display: none; }
+  .radar-row {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 29px;
+    gap: 3px 6px;
+  }
+  .rr-main { flex-basis: 80px; }
+}
+
+@media (max-width: 380px) {
+  .deck-topbar { height: auto; min-height: 38px; padding-block: 5px; }
+  .deck-topbar-left { flex-wrap: wrap; }
+  .mission-picker-wrap { flex-basis: 100%; }
+  .topbar-divider { display: none; }
+  .pf-track { flex-basis: 100%; }
+}
+
 @media (max-width: 920px) {
   .stage-cards-grid:not(.cols-1) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2112,11 +1994,9 @@ body[data-mode="nexus"] .deck-shell {
 
 @media (max-width: 520px) {
   .mission-canvas { padding: 12px 12px 22px; gap: 14px; }
-  .stage-cards-grid,
-  .stage-cards-grid.cols-2,
-  .radar-dock-grid,
+  .stage-cards-grid:not(.cols-1),
   .resume-cards-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .resume-card + .resume-card {
     border-left: none !important;
@@ -2125,7 +2005,7 @@ body[data-mode="nexus"] .deck-shell {
   .scr-proj,
   .scr-relay-lbl,
   .scr-kicker { display: none; }
-  .deck-topbar { padding: 0 10px; gap: 6px; }
+  .deck-topbar { padding-inline: 10px; gap: 6px; }
   .sidechat-ribbon { padding: 0 10px; gap: 6px; }
 }
 

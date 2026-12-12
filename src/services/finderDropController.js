@@ -24,7 +24,7 @@ function observeMacFileDrags(onEvent, onExit) {
   lines.on("line", event => {
     if (closed) return;
     if (event === "ready") clearTimeout(timeout);
-    if (event === "ready" || event === "files" || event === "end") onEvent(event);
+    if (event === "ready" || event === "files" || event === "images" || event === "end") onEvent(event);
   });
   child.once("error", finish);
   child.once("close", finish);
@@ -80,7 +80,9 @@ class FinderDropController {
     this.observer = this.observe(event => {
       if (generation !== this.generation || event === "ready") return;
       for (const view of this.targets()) {
-        view.previewFileDrag(event === "files");
+        // Codex 的文件引用命令不会生成图片卡片。纯图片直接由原生输入框接收真实 File。
+        const nativeImages = event === "images" && view === this.views.get("codex");
+        view.previewFileDrag(event === "files" || (event === "images" && !nativeImages), nativeImages);
       }
     }, () => {
       if (generation !== this.generation) return;

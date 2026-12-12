@@ -19,7 +19,7 @@ const { parseTimestampMs, cleanTitle } = require("./sessionRecords");
 const { summarizeTokenTelemetry } = require("./tokenTelemetry");
 const { StatCache, statToken, readFileTailUtf8, readFileHeadTailUtf8 } = require("./fileChangeCache");
 const { querySqliteRows } = require("./sqlite");
-const { getRepoGitSnapshot, getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
+const { getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
 
@@ -1416,11 +1416,7 @@ function _isScratchOrBackupFile(filePath) {
   return false;
 }
 
-// 组装中央看板所需的四块项目聚焦数据：
-// 1) `focusedProject` + `gitRadar`：当前项目的 Git 未提交改动与每文件增删行数；
-// 2) `resumeCards`：当前项目下最值得一键继续的文档（.md/.html/.pdf）与核心代码卡片；
-// 3) `projectDock`：全局真实项目列表（含分支、脏改动数与正在运行的会话数）；
-// 4) `computePulse`：近 7 天三家模型 Token 用量占比、峰值生成速度与缓存命中率。
+// 中央看板只计算当前项目的变更和继续工作卡片。用量汇总跨项目，项目目录由左侧栏维护。
 function buildVisualDashboardSnapshot({
   gitData = {},
   board = {},
@@ -1692,51 +1688,7 @@ function buildVisualDashboardSnapshot({
           .slice(0, 4)
       : [];
 
-  // 3. Global Mac Project Dock (strictly scoped dirty count per project tile, excluding nested child projects!)
-  const projectDock = realProjects.slice(0, 24).map((p) => {
-    const pNorm = p.path ? normalizePath(p.path) : "";
-    const pChildRoots = pNorm
-      ? realProjects
-          .map((other) => (other.path ? normalizePath(other.path) : ""))
-          .filter((oNorm) => oNorm && toCmp(oNorm) !== toCmp(pNorm) && isInside(oNorm, pNorm))
-      : [];
-    let scopedDirty = p.git?.dirtyCount || 0;
-    if (pNorm && p.git?.repoRoot && (toCmp(p.git.repoRoot) !== toCmp(pNorm) || pChildRoots.length > 0)) {
-      const snap = getRepoGitSnapshot(p.git.repoRoot);
-      if (snap?.files) {
-        const cmpRoot = toCmp(pNorm);
-        let cnt = 0;
-        for (const fp of snap.files.keys()) {
-          const cmpFp = toCmp(fp);
-          if (
-            cmpFp.startsWith(cmpRoot + path.sep) &&
-            !pChildRoots.some((cr) => isInside(fp, cr))
-          ) {
-            cnt++;
-          }
-        }
-        scopedDirty = cnt;
-      }
-    }
-    const pSessions = Array.isArray(p.sessions) ? p.sessions : [];
-    const runningCount = pSessions.filter(
-      (s) => s?.activityState === "running" || s?.activityState === "needs_you"
-    ).length;
-    return {
-      id: p.id,
-      name: p.name,
-      path: pNorm,
-      isFocused: pNorm ? toCmp(pNorm) === toCmp(activeProjPath) : p.id === focusedProjObj?.id,
-      branch: p.git?.branch || "",
-      dirtyCount: scopedDirty,
-      harnesses: Array.isArray(p.harnesses) ? p.harnesses : [],
-      sessionCount: pSessions.length,
-      runningCount,
-      updatedAt: p.updatedAt || 0,
-    };
-  });
-
-  // 4. 7-Day Multi-Vendor Compute & Velocity Pulse
+  // 3. 三家模型近七天用量、速度和缓存命中率。
   const tokSummary = summarizeTokenTelemetry(allSessions);
   const weekH = tokSummary.weekByHarness || { antigravity: 0, codex: 0, claude: 0 };
   const weekTokSum = (weekH.antigravity || 0) + (weekH.codex || 0) + (weekH.claude || 0);
@@ -1791,8 +1743,6 @@ function buildVisualDashboardSnapshot({
     parallelFlow: scopedParallelFlow,
     gitRadar,
     resumeCards,
-    projectDock,
-    totalProjectCount: realProjects.length,
     computePulse: {
       todayLabel: tokSummary.todayLabel,
       weekLabel: tokSummary.weekLabel,

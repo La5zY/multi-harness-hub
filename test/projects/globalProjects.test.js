@@ -7,9 +7,10 @@ const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { DatabaseSync } = require("node:sqlite");
 const { ProviderRegistry } = require("../../src/providers/harnessProviderRegistry");
 const { CodexProvider } = require("../../src/providers/codexProvider");
-const { assignSessionToProject, isStandaloneProjectContext, readProjectTopology, hideProjectInTopology } = require("../../src/core/projectMemory");
+const { assignSessionToProject, moveProjectIntoFolder, isStandaloneProjectContext, readProjectTopology, hideProjectInTopology } = require("../../src/core/projectMemory");
 
 // 在临时主目录模拟中文产物文件夹，不依赖本机账号和模型配置。
 function fixture(t) {
@@ -82,19 +83,9 @@ test("folder picker registers nested output globally and reports partial failure
   assert.equal(fs.existsSync(path.join(home, ".gemini")), false);
 });
 
-// 读取 Codex 的真实项目与分配表格式，保留未分配的聊天以及禁用模型后的全局项目。
-test("native project and manual add share one catalog without claiming independent chats", async (t) => {
-  const { home, folder } = fixture(t);
-  const provider = new CodexProvider({ baseHome: home });
-  fs.mkdirSync(path.dirname(provider._legacyDb), { recursive: true });
-  const { DatabaseSync } = require("node:sqlite");
-  // 旧日志在主库出现前可用，主库接管后不得把已删除的会话带回来。
-  const legacy = new DatabaseSync(provider._legacyDb);
-  try {
-    legacy.exec("CREATE TABLE thread_timeline_ledger(thread_id, sequence, payload_json)");
-    legacy.prepare("INSERT INTO thread_timeline_ledger VALUES ('obsolete', 1, ?)").run(JSON.stringify({ role: "user", text: "旧会话" }));
-  } finally { legacy.close(); }
-  assert.deepEqual(provider.readStorage({}).sessions.map(s => s.id), ["obsolete"]);
+// 两个用例共用原生项目、项目根和线程表结构，读取均通过正式 Codex 提供器。
+function seedCodexState(provider, seed) {
+  fs.mkdirSync(path.dirname(provider._stateDb), { recursive: true });
   const db = new DatabaseSync(provider._stateDb);
   try {
     db.exec(`CREATE TABLE projects (id TEXT, name TEXT, metadata TEXT, position INT, updated_at_ms INT);
@@ -102,6 +93,23 @@ test("native project and manual add share one catalog without claiming independe
       CREATE TABLE threads(id TEXT, name TEXT, title TEXT, first_user_message TEXT, preview TEXT, cwd TEXT,
       model TEXT, project_id TEXT, is_pinned INT, rollout_path TEXT, tokens_used INT, recency_at_ms INT,
       updated_at_ms INT, updated_at INT, archived INT, source TEXT);`);
+    seed(db);
+  } finally { db.close(); }
+}
+
+// 读取 Codex 的真实项目与分配表格式，保留未分配的聊天以及禁用模型后的全局项目。
+test("native project and manual add share one catalog without claiming independent chats", async (t) => {
+  const { home, folder } = fixture(t);
+  const provider = new CodexProvider({ baseHome: home });
+  fs.mkdirSync(path.dirname(provider._legacyDb), { recursive: true });
+  // 旧日志在主库出现前可用，主库接管后不得把已删除的会话带回来。
+  const legacy = new DatabaseSync(provider._legacyDb);
+  try {
+    legacy.exec("CREATE TABLE thread_timeline_ledger(thread_id, sequence, payload_json)");
+    legacy.prepare("INSERT INTO thread_timeline_ledger VALUES ('obsolete', 1, ?)").run(JSON.stringify({ role: "user", text: "旧会话" }));
+  } finally { legacy.close(); }
+  assert.deepEqual(provider.readStorage({}).sessions.map(s => s.id), ["obsolete"]);
+  seedCodexState(provider, db => {
     db.prepare("INSERT INTO projects (id, name) VALUES (?, ?)").run("p", "模型项目");
     db.prepare("INSERT INTO project_roots VALUES (?, ?, 0)").run("p", folder);
     const insert = db.prepare("INSERT INTO threads (id,title,cwd,project_id,archived) VALUES (?,?,?,?,0)");
@@ -112,7 +120,7 @@ test("native project and manual add share one catalog without claiming independe
     for (const [i, source] of ["subagent", '{"subagent":{}}', ' { "subagent": "review" }', '{"v":1,"subagent":null}'].entries()) {
       child.run("child-" + i, folder, source);
     }
-  } finally { db.close(); }
+  });
   const expected = ["assigned", "outside"];
   assert.deepEqual(provider.readStorage({ limit: 2 }).sessions.map(s => s.id).sort(), expected);
   assert.deepEqual(provider.listHandoffThreads(folder).map(s => s.id).sort(), expected);
@@ -144,6 +152,82 @@ test("native project and manual add share one catalog without claiming independe
   hideProjectInTopology({ projectId: movedProject.id, projectPath: moved, baseHome: home });
   assert.equal(registry.loadAll().projects.filter((p) => !p.isVirtual).length, 0);
   assert.deepEqual(readProjectTopology(home).customProjects, {});
+});
+
+// 模拟两个同名原生项目。拖入子项目后原生库仍保存旧路径，Hub 在重启后按目录身份恢复层级和文件关联。
+test("Codex SQLite threads keep their nested project and single-file filters after restart without native writes", async t => {
+  const baseHome = fs.realpathSync(fixture(t).home);
+  const parent = path.join(baseHome, "Research");
+  const source = path.join(baseHome, "Lab");
+  const nested = path.join(parent, "Lab");
+  const file = path.join("notes", "plan.md");
+  fs.mkdirSync(parent);
+  fs.mkdirSync(path.join(source, "notes"), { recursive: true });
+  fs.writeFileSync(path.join(source, file), "linked");
+  fs.writeFileSync(path.join(source, "notes", "other.md"), "unrelated");
+
+  const provider = new CodexProvider({ baseHome });
+  seedCodexState(provider, db => {
+    const project = db.prepare("INSERT INTO projects (id, name) VALUES (?, ?)");
+    const root = db.prepare("INSERT INTO project_roots VALUES (?, ?, 0)");
+    const thread = db.prepare("INSERT INTO threads (id,title,cwd,project_id,archived) VALUES (?,?,?,?,0)");
+    for (const [id, folder] of [["parent", parent], ["child", source]]) {
+      project.run(id, "研究");
+      root.run(id, folder);
+      thread.run(id, id, folder, id);
+    }
+    thread.run("reassigned", "移动", parent, "parent");
+    thread.run("outside", "独立", source, null);
+  });
+  const nativeBytes = fs.readFileSync(provider._stateDb);
+  const registry = new ProviderRegistry([provider], { baseHome });
+  assert.equal(registry.loadAll().projectCounts.all, 2);
+  assert.ok(assignSessionToProject({ baseHome, harness: "codex", sessionId: "reassigned", projectPath: source }).ok);
+  const { transferFileSystemEntries } = require("../../src/core/fileTreeSync");
+  for (const id of ["child", "reassigned", "outside"]) {
+    const linked = await transferFileSystemEntries(null, { baseHome, mode: "linkSessionOnly",
+      targetSessionKey: "codex:" + id, sourcePaths: [path.join(source, file)] });
+    assert.ok(linked.ok, linked.error);
+  }
+  const moved = await moveProjectIntoFolder({ baseHome, projectPath: source, targetProjectRoot: parent });
+  assert.ok(moved.ok, moved.error);
+  const topology = readProjectTopology(baseHome);
+  assert.equal(Object.values(topology.customProjects).find(p => p.path === nested).parentProjectPath, parent);
+  assert.equal(topology.sessionOverrides["codex:reassigned"].projectPath, nested);
+
+  const { enrichHubDataWithGit } = require("../../src/core/gitWorkspace");
+  const current = registry.loadAll();
+  // 新进程独立读取原生库和 Hub 登记并生成文件树，避免误用本窗口缓存。
+  const restarted = require("node:child_process").execFileSync(process.execPath, ["-e", `
+    const { ProviderRegistry } = require(process.argv[1]);
+    const { enrichHubDataWithGit } = require(process.argv[2]);
+    const registry = new ProviderRegistry(null, { baseHome: process.argv[3] });
+    const raw = registry.loadAll({ enabledHarnesses: ["codex"] });
+    process.stdout.write(JSON.stringify([raw, enrichHubDataWithGit(raw)]));
+  `, require.resolve("../../src/providers/harnessProviderRegistry"), require.resolve("../../src/core/gitWorkspace"), baseHome], {
+    encoding: "utf8", env: { ...process.env, HOME: baseHome, USERPROFILE: baseHome },
+  });
+  for (const [raw, data] of [[current, enrichHubDataWithGit(current)], JSON.parse(restarted)]) {
+    const owner = raw.projects.find(p => p.path === parent);
+    const child = raw.projects.find(p => p.path === nested);
+    assert.equal(raw.projectCounts.all, 2);
+    assert.equal(child.parentProjectId, owner.id);
+    assert.equal(child.parentProjectPath, owner.path);
+    assert.deepEqual(owner.sessions.map(s => [s.id, s.projectId]), [["parent", owner.id]]);
+    assert.deepEqual(child.sessions.map(s => s.id).sort(), ["child", "reassigned"]);
+    for (const row of child.sessions) {
+      const session = data.sessions.find(s => s.id === row.id);
+      assert.deepEqual([row.projectId, session.projectId, session.projectPath], [child.id, child.id, nested]);
+      assert.equal(raw.sessions.find(s => s.id === row.id).projectId, child.id);
+      assert.deepEqual(session.files.map(f => f.path), [path.join(nested, file)]);
+      const tree = session.fileTree;
+      assert.deepEqual([tree.isProjectRoot, tree.path, tree.fileCount], [true, nested, 1]);
+      assert.deepEqual(tree.dirs.flatMap(d => d.files.map(f => f.path)), [path.join(nested, file)]);
+    }
+    assert.deepEqual(data.standaloneSessions.map(s => [s.id, s.projectId, s.fileTree]), [["outside", "", null]]);
+    assert.deepEqual(data.standaloneSessions[0].files.map(f => f.path), [path.join(nested, file)]);
+  }
+  assert.deepEqual(fs.readFileSync(provider._stateDb), nativeBytes);
 });
 
 // 模拟在监听范围外移动目录后再次选择，确保引用和自定义显示名一起迁移。

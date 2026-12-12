@@ -510,10 +510,12 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     };
     const nextFiles = (Array.isArray(s.files) ? s.files : []).map(enrichFile);
 
-    // 侧栏直接展示单个文件，无需扫描它的同级目录。单个文件夹仍要展开子项。
+    // 项目内即使只关联了一个文件，也按项目相对路径筛选。独立会话的单文件不扫描同级目录。
     const linkedFiles = [];
-    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir
-      ? buildSessionFileHierarchy(nextFiles, s.filesRootPath, projectRoots.get(s.harness + ":" + s.id), file => {
+    const projectRoot = projectRoots.get(s.harness + ":" + s.id);
+    const inProject = projectRoot && nextFiles[0]?.path && hasProjectPrefix(nextFiles[0].path, projectRoot);
+    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir || inProject
+      ? buildSessionFileHierarchy(nextFiles, s.filesRootPath, projectRoot, file => {
           const child = enrichFile(file);
           linkedFiles.push(child);
           return child;

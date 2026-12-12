@@ -37,7 +37,7 @@ const {
   writeUploadedDropEntries,
 } = require("../core/fileTreeSync");
 const { sameHandoffProject } = require("../core/handoffRouting");
-const { assignSessionToProject, moveProjectIntoFolder } = require("../core/projectMemory");
+const { assignSessionToProject, moveProjectIntoFolder, readProjectTopology, forgetUnavailableProject } = require("../core/projectMemory");
 const { hasProjectPrefix, readDirectoryIdentity } = require("../core/projectFolderStore");
 const {
   readHubConfig,
@@ -1626,6 +1626,25 @@ class AgentSessionsSidebarProvider {
           `Project renamed to "${msg.newName}" and cascaded across ${labels || "Workspace"} & Shared Memory`,
           "Failed to rename project"
         );
+        break;
+      }
+
+      case "forgetOfflineProject": {
+        const baseHome = this._registry._baseHome;
+        const offline = this._lastWatchData?.unavailableProjects?.find(p => p.path === msg.projectPath);
+        if (!offline) break;
+        const record = Object.values(readProjectTopology(baseHome).customProjects).find(p => p.path === offline.path);
+        if (!record?.diskIdentity) break;
+        const remove = "Remove from List";
+        const choice = await vscode.window.showWarningMessage(
+          `Remove offline project “${offline.name}” from Agent Sessions?`,
+          { modal: true, detail: `${offline.path}\n\nFiles, conversations and project memory will be kept.` }, remove);
+        if (choice === remove) {
+          await this._runMutation(
+            () => forgetUnavailableProject({ baseHome, projectPath: record.path, diskIdentity: record.diskIdentity }),
+            "Removed offline project from the list", "Could not remove project"
+          );
+        }
         break;
       }
 

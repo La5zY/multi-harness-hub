@@ -54,7 +54,7 @@ jobs:
         run: node --test "test/attachments/*.test.js" test/platform/fileSnapshotRegression.test.js
       - name: Check project removal, recovery and metadata integrity
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test --test-name-pattern="project labels survive|session links follow|project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|macOS recovers a Finder move|moving into hidden storage|refresh commits latest pinned|pinned note read errors" test/projects/projectDeletionAndRecovery.test.js test/projects/projectFolderSync.test.js
+        run: node --test --test-name-pattern="offline removal|forgetting an offline|project labels survive|session links follow|project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|macOS recovers a Finder move|moving into hidden storage|refresh commits latest pinned|pinned note read errors" test/projects/projectDeletionAndRecovery.test.js test/projects/projectFolderSync.test.js
 
       - name: Check AppKit drag signals and center drops on the virtual display
         if: runner.os == 'macOS'

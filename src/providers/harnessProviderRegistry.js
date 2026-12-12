@@ -603,11 +603,16 @@ class ProviderRegistry {
         return true;
       }
     );
-    // 仅显示用户明确拖入项目后写入的父项目关系。
+    // 拓扑文件只保存明确的父目录关系。由宿主校验后投影为统一项目 ID，供侧栏和 MCP 共用。
+    const owners = new Map(allProjects.filter(p => !p.isVirtual && p.path).map(p => [pathKey(p.path), p]));
     for (const project of allProjects) {
-      const folder = normalizePath(project.path);
-      const record = topo.customProjects[isCI ? folder.toLowerCase() : folder];
-      if (record?.parentProjectPath) project.parentProjectPath = record.parentProjectPath;
+      if (project.isVirtual || !project.path) continue;
+      const key = pathKey(project.path);
+      const parentPath = topo.customProjects[key]?.parentProjectPath;
+      const parent = parentPath && owners.get(pathKey(parentPath));
+      if (!parent || parent.id === project.id || !key.startsWith(pathKey(parent.path) + path.sep)) continue;
+      project.parentProjectId = parent.id;
+      project.parentProjectPath = parent.path;
     }
     allProjects.sort((a, b) => {
       if (a.isVirtual !== b.isVirtual) return a.isVirtual ? 1 : -1;

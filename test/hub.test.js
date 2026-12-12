@@ -3588,7 +3588,7 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
     assert.equal(board.parallelFlow.active, true, "Two concurrent running sessions touching attention.py must activate parallelFlow");
     assert.equal(board.parallelFlow.hasConflict, true, "Shared touch on attention.py must flag conflict/shared overlap");
 
-    // 3) `buildVisualDashboardSnapshot`: Resume Cards & Project Dock strictly respect `focusedProjectPath` switching
+    // 继续工作卡片和 Git 变更跟随侧栏选中的项目，不再另外维护一份项目列表。
     const gitData = {
       projects: [
         {
@@ -3633,15 +3633,15 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
     assert.ok(snapAlpha.resumeCards.some((c) => c.name === "knowledge_atlas.html" && c.openMode === "html"));
     assert.ok(snapAlpha.resumeCards.some((c) => c.name === "OVERVIEW.md" && c.openMode === "markdown"));
     assert.ok(snapAlpha.resumeCards.some((c) => c.name === "attention.py" && c.openMode === "code"));
-    assert.equal(snapAlpha.projectDock.length, 2);
-    assert.equal(snapAlpha.projectDock.find((d) => d.name === "Project Alpha").isFocused, true);
-    const dockUsage = summarizeTokenTelemetry(sessions);
-    assert.equal(snapAlpha.computePulse.todayLabel, dockUsage.todayLabel);
-    assert.equal(snapAlpha.computePulse.weekLabel, dockUsage.weekLabel);
+    assert.equal(Object.hasOwn(snapAlpha, "projectDock"), false);
+    assert.equal(snapAlpha.focusedProject.id, "p-alpha");
+    const allUsage = summarizeTokenTelemetry(sessions);
+    assert.equal(snapAlpha.computePulse.todayLabel, allUsage.todayLabel);
+    assert.equal(snapAlpha.computePulse.weekLabel, allUsage.weekLabel);
     assert.equal(snapAlpha.computePulse.avgCacheHitPct, 91);
     assert.equal(snapAlpha.computePulse.peakTokPerSec, 96);
 
-    // Switch focus via Project Dock click to Project Beta -> switches `focusedProject`, `resumeCards`, and `isFocused`
+    // 切换到项目 Beta 后，当前项目和继续工作卡片同步变化。
     const snapBeta = buildVisualDashboardSnapshot({
       gitData,
       board,
@@ -3649,7 +3649,7 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
       workspacePath: projA,
     });
     assert.equal(snapBeta.focusedProject.name, "Project Beta");
-    assert.equal(snapBeta.projectDock.find((d) => d.name === "Project Beta").isFocused, true);
+    assert.equal(snapBeta.focusedProject.id, "p-beta");
     assert.ok(snapBeta.resumeCards.some((c) => c.name === "unrelated_other_project.py"));
 
     // 4) Template structural check: `#missionCanvas` & its 4 visual zones exist while Topbar/Ribbon/DAG/Briefing stay intact
@@ -3663,7 +3663,8 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
       "liveStageSection",
       "resumeSection",
       "gitRadarPanel",
-      "projectDockPanel",
+      "openFocusedMemoryBtn",
+      "computePulsePanel",
       "briefingView",
     ]) {
       assert.ok(tplSrc.includes(`id="${id}"`), `nexusDashboardTemplate.js must contain #${id}`);
@@ -5792,8 +5793,7 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
     });
     assert.equal(dashSnap.focusedProject.name, "Frontier Info");
     assert.equal(dashSnap.focusedProject.path, "", "Folderless project must not borrow unrelated workspacePath Git radar");
-    assert.equal(dashSnap.projectDock.length, 1);
-    assert.equal(dashSnap.projectDock[0].isFocused, true);
+    assert.equal(dashSnap.focusedProject.id, "proj:name:frontier info");
   } finally {
     Module._load = origLoad;
     delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];

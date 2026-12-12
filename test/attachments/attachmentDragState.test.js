@@ -361,6 +361,25 @@ test("transit previews do not replace an active source drag or open a hidden pan
   assert.equal(f.messages.length, 0);
 });
 
+test("pure Finder images crossing another panel keep the composer clear without suppressing later files", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const f = fixture(t);
+  await f.rail.previewFileDrag(false, true);
+  f.messages.length = 0;
+  await f.rail.previewFileDrag(true);
+  assert.equal(f.messages.length, 0);
+  assert.equal(f.view.title, "Side Turn Rail Empty");
+  await f.rail.previewFileDrag(true, false);
+  assertDropzone(f);
+  await f.rail.previewFileDrag(false, true);
+  t.mock.timers.tick(1500);
+  await f.rail.previewFileDrag(true);
+  assertDropzone(f);
+  await f.rail.previewFileDrag(false, true);
+  f.rail.setExternalDragActive(true);
+  assertDropzone(f);
+});
+
 test("a lost source receipt never auto-attaches, and late target drops win over the retry", async () => {
   const { deliverSideChatDrop } = require("../../src/services/sideChatAttachments");
   const deliveries = [], offers = [];

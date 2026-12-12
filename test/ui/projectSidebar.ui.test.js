@@ -44,7 +44,7 @@ async function checkOfflineProject(page, send) {
   assert.equal(await row.locator(".proj-count").textContent(), "Offline");
   assert.ok((await row.getAttribute("title")).includes(project.path));
   assert.equal(await page.locator(".project-header, .project-group, .setup-cta").count(), 0);
-  assert.equal(await row.locator("button, a, [draggable=true], [data-project-id]").count(), 0);
+  assert.equal(await row.locator("button:not(.offline-remove), a, [draggable=true], [data-project-id]").count(), 0);
   assert.equal(await page.getByText("No matching projects", { exact: true }).count(), 0);
   const previous = await page.evaluate(() => window.sent.length);
   await row.click();
@@ -67,6 +67,8 @@ async function checkOfflineProject(page, send) {
   assert.equal(await page.locator(".rename-input").count(), 0);
   assert.equal(await row.count(), 1);
   assert.deepEqual(await page.evaluate(start => window.sent.slice(start), previous), []);
+  await row.getByRole("button", { name: "Remove offline project from list…" }).click();
+  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), { type: "forgetOfflineProject", projectPath: project.path });
   await page.mouse.move(0, 0);
 }
 
@@ -161,7 +163,8 @@ async function checkSessionFiles(page, send) {
     const nested = { ...session, id: "nested", title: "Nested changes", harness: "antigravity",
       filesRootPath: path.join(root, "src"), filesLabel: "src", mergedSourceKeys: [],
       files: [files[1], makeFile(path.join(root, "src"), "third.js")] };
-    const sessions = [session, sibling, peer, nested];
+    const single = { ...session, id: "single", title: "One file", files: [{...files[1], kind: "edited"}], mergedSourceKeys: [] };
+    const sessions = [session, sibling, peer, nested, single];
     const project = { id: "tree", path: root, name: "Code Harness", canOpenFolder: true, sessions };
     const snapshot = require("../../src/core/gitWorkspace").enrichHubDataWithGit({ projects: [project], sessions });
     const state = { type: "state", ...snapshot, standaloneSessions: [], manualSelection: { sessionKey: "codex:files" } };
@@ -174,7 +177,7 @@ async function checkSessionFiles(page, send) {
     assert.equal(await body.locator(".files-box .files-root").count(), 0);
     assert.equal(await body.locator(".session-files-box .files-root").count(), 1);
     assert.equal(await row.locator(".session-memory").textContent(), "Memory · 2");
-    assert.deepEqual(await body.locator(".session-proj").allTextContents(), ["Codex", "Codex", "Claude Code", "Antigravity"]);
+    assert.deepEqual(await body.locator(".session-proj").allTextContents(), ["Codex", "Codex", "Claude Code", "Antigravity", "Codex"]);
     const toggle = row.getByRole("button", { name: "Files · 2", exact: true });
     const opens = () => page.evaluate(() => window.sent.filter(m => m.type === "openSession").length);
     const before = await opens();
@@ -185,7 +188,8 @@ async function checkSessionFiles(page, send) {
     const checkTree = async (names) => {
       assert.equal(await body.locator(".session-files-box").count(), 1, "only the unrelated folder stays independent");
       assert.equal(await filesToggle.count(), 1);
-      assert.equal(await tree.locator(".project-files-bar [draggable=true], .project-files-bar .tree-icon").count(), 0);
+      assert.equal(await tree.locator(".project-files-bar [draggable=true]").count(), 0);
+      assert.equal(await tree.locator(".project-files-toggle .tree-icon.dir svg").count(), 1);
       assert.deepEqual(await tree.locator(".tree-label").allTextContents(), names);
     };
     await toggle.click();
@@ -199,7 +203,13 @@ async function checkSessionFiles(page, send) {
     await checkTree(["first.js", "unrelated.js"]);
     await body.locator('[data-session-key="antigravity:nested"] .session-files-toggle').click();
     await checkTree(["src", "second.js", "third.js"]);
+    await body.locator('[data-session-key="codex:single"] .session-files-toggle').click();
+    await checkTree(["src", "second.js"]);
+    assert.equal(await tree.getAttribute("data-filter-key"), "codex:single");
+    assert.equal(await tree.locator(".files-caption").textContent(), "Session files");
+    assert.equal(await tree.locator('[data-file-source="edited"] .tree-label').textContent(), "second.js");
     await all.click();
+    assert.equal(await tree.locator('[data-file-source="disk"] .tree-label').textContent(), "unrelated.js");
     await checkTree(["unrelated.js"]);
     await toggle.press("Enter");
     await checkTree(["src", "second.js", "first.js"]);
@@ -261,7 +271,7 @@ async function checkSessionFiles(page, send) {
 async function checkUniqueProjectRoot(page, send) {
   const root = "/work/Archive";
   const parent = { id: "archive", name: "Archive", path: root, canOpenFolder: true, sessions: [] };
-  const child = { ...parent, id: "child", name: "Child Alias", path: root + "/child", parentProjectPath: root };
+  const child = { ...parent, id: "child", name: "Child Alias", path: root + "/child", parentProjectId: parent.id, parentProjectPath: root };
   const nested = { ...child, id: "nested", name: "Nested Alias", path: root + "/materials/nested" };
   const state = { type: "state", projects: [parent, child, nested], sessions: [], standaloneSessions: [] };
   const list = (dirPath, names) => send({ type: "dirEntries", dirPath,
@@ -273,13 +283,22 @@ async function checkUniqueProjectRoot(page, send) {
   const tree = group.locator(":scope > .project-body > .files-box");
   const labels = () => tree.locator(".tree-label").allTextContents();
   assert.deepEqual(await group.locator(".proj-name").allTextContents(), ["Archive", "Child Alias", "Nested Alias"]);
+  assert.equal(await group.getAttribute("data-node-kind"), "project");
+  const childGroup = group.locator('[data-project-id="child"]');
+  assert.equal(await childGroup.getAttribute("data-node-kind"), "subproject");
+  assert.equal(await childGroup.getAttribute("data-parent-project-id"), "archive");
+  const icon = node => node.locator(":scope > .project-header .proj-badge").innerHTML();
+  assert.notEqual(await icon(group), await icon(childGroup));
+  assert.equal(await tree.getAttribute("data-file-scope"), "project");
+  assert.equal(await tree.locator(".files-caption").textContent(), "Project files");
+  assert.ok((await tree.locator(".project-files-toggle").getAttribute("title")).includes(root));
   assert.deepEqual(await labels(), ["Archive", "materials"]);
   await tree.getByText("materials", { exact: true }).click();
   await page.mouse.move(0, 0);
   await list(root + "/materials", ["nested", "child"]);
   assert.deepEqual(await labels(), ["Archive", "materials", "child"]);
   // 已登记的项目改为独立展示后，目录仍真实存在，但父树中的副入口不能直接删除或移走项目。
-  await send({ ...state, initialLoad: true, projects: [parent, { ...child, parentProjectPath: "" }, nested] });
+  await send({ ...state, initialLoad: true, projects: [parent, { ...child, parentProjectPath: "", parentProjectId: "" }, nested] });
   await list(root, ["child"]);
   await tree.getByText("child", { exact: true }).click({ button: "right" });
   assert.equal(await page.getByRole("menuitem", { name: /Move Folder to Trash|Move Out to|Promote Folder/ }).count(), 0);
@@ -542,6 +561,7 @@ async function checkProjectDrop(page, send) {
     const fresh = new ProviderRegistry([], { baseHome: home }).loadAll();
     const child = fresh.projects.find(p => p.path === path.join(materials, "旧项目"));
     assert.equal(child.parentProjectPath, target);
+    assert.equal(child.parentProjectId, parent.id);
     const session = { id: "nested-session", harness: "codex", title: "子项目的运行会话", activityState: "running", belongsToRealProject: true };
     const peer = { ...session, id: "claude-peer", harness: "claude", title: "Claude peer" };
     const parentRow = page.locator(".project-header").filter({ has: page.getByText("新项目", { exact: true }) });
