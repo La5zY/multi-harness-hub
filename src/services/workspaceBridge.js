@@ -736,10 +736,10 @@ class WorkspaceBridge {
         .sort((a, b) => b.path.length - a.path.length);
       matchedProject = containing[0] || null;
     }
-    if (!matchedProject && projectName) {
-      const low = String(projectName).trim().toLowerCase();
+    if (!mainRoot && projectName) {
+      // 无目录项目按原名存储。即使本机另有同名文件夹，也不能借用它的会话或记忆。
       matchedProject = gitData.projects.find(
-        (p) => !p.isVirtual && String(p.name || "").trim().toLowerCase() === low
+        (p) => !p.isVirtual && !p.path && p.name === projectName
       );
     }
     return {
@@ -752,10 +752,12 @@ class WorkspaceBridge {
 
   // 一键同步并在编辑器中打开当前 Project 的跨端共享记忆文档 `SHARED_MEMORY.md`
   // Sync & open the project's unified `SHARED_MEMORY.md` in the center code editor
-  async openProjectSharedMemory(registry, { projectPath = "", projectName = "" } = {}) {
+  async openProjectSharedMemory(registry, selection) {
+    const { projectPath = "", projectName = "" } = selection || {};
     const activeDoc = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-    const wsRoot = resolveActiveProjectWorkspaceFolder(vscode);
-    const seedPath = projectPath || findGitRoot(activeDoc) || (activeDoc ? path.dirname(activeDoc) : "") || wsRoot;
+    // 仅没有提供目标的命令面板入口需要根据编辑器推断项目。
+    const seedPath = selection ? projectPath :
+      findGitRoot(activeDoc) || (activeDoc ? path.dirname(activeDoc) : "") || resolveActiveProjectWorkspaceFolder(vscode);
     const { canonicalRoot, resolvedName, projectSessions } = this._collectProjectSessions(
       registry,
       seedPath,
@@ -763,7 +765,7 @@ class WorkspaceBridge {
     );
     const synced = syncProjectSharedMemory({
       projectPath: canonicalRoot || seedPath,
-      projectName: resolvedName,
+      projectName: seedPath ? resolvedName : projectName,
       projectSessions,
     });
     await this.openCodeFile(synced.memoryFile);
@@ -822,6 +824,14 @@ class WorkspaceBridge {
     const isStandaloneSessionTarget = Boolean(
       effectiveKind === "session" && preloadedSession && !preloadedSession.belongsToRealProject
     );
+
+    if ((effectiveKind === "project" && projectName && !projectPath) ||
+        (effectiveKind === "session" && !isStandaloneSessionTarget &&
+          (preloadedSession ? !preloadedSession.projectPath : !projectPath))) {
+      const error = "Select a project folder before starting a collaborative action.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
 
     const seedPath = isStandaloneSessionTarget
       ? ""

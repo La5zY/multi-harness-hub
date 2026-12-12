@@ -120,6 +120,10 @@ function bucketSlug(name) {
   return name.replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "project";
 }
 
+// 2.0.21 的匿名工作区使用固定目录和展示名。2.1.1 的初版标记把它写成了同名项目 workspace。
+const anonymousLegacyDirectory = "project-c0c06434";
+const anonymousOwner = "anonymous";
+
 // 旧台账和 DAG 不记录项目路径。仅信任自动生成的记忆头或一致的制品元数据。
 function legacyBucketOwner(dir, hintOnly = false) {
   const owners = new Set();
@@ -142,9 +146,8 @@ function legacyBucketOwner(dir, hintOnly = false) {
         if (match && path.isAbsolute(match[1])) owners.add("path:" + projectPathSpelling(match[1]));
         else if (root?.startsWith("> Scope: ")) {
           const name = root.slice(9);
-          // 2.0.21 在匿名工作区写入固定展示名；同名用户项目在另一目录。
-          const anonymous = name === "Workspace Project" && path.basename(dir) === "project-c0c06434";
-          owners.add("virtual:" + (anonymous ? "workspace" : name));
+          const anonymous = name === "Workspace Project" && path.basename(dir) === anonymousLegacyDirectory;
+          owners.add(anonymous ? anonymousOwner : "virtual:" + name);
         }
       }
     } finally { fs.closeSync(fd); }
@@ -199,7 +202,10 @@ function legacyDirectoryIndex(base) {
 
 // 标记一经写入可在用户编辑共享记忆后继续验证；缺少标记时核对现存资料。
 function readLegacyOwner(dir, hintOnly = false) {
-  try { return JSON.parse(fs.readFileSync(path.join(dir, ".hub-project-owner-v2.json"), "utf8"))?.owner || ""; }
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(dir, ".hub-project-owner-v2.json"), "utf8"))?.owner || "";
+    return owner === "virtual:workspace" && path.basename(dir) === anonymousLegacyDirectory ? anonymousOwner : owner;
+  }
   catch (error) {
     if (error instanceof SyntaxError) return "";
     if (error.code !== "ENOENT") throw error;
@@ -210,11 +216,12 @@ function readLegacyOwner(dir, hintOnly = false) {
 
 // 确认旧桶归属后保留其原位置和外部引用；新项目或无法确认的旧数据使用完整独立地址。
 function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
-  const virtualName = String(projectName || "workspace").trim();
+  const virtualName = String(projectName || "").trim();
   const spelling = canonicalRoot ? projectPathSpelling(canonicalRoot) : "";
-  const owner = canonicalRoot ? "path:" + spelling : "virtual:" + virtualName;
+  const owner = canonicalRoot ? "path:" + spelling : virtualName ? "virtual:" + virtualName : anonymousOwner;
   const base = path.join(baseHome || HOME, ".multi-harness-hub", "project-memory");
-  const digest = crypto.createHash("sha256").update(owner).digest("hex");
+  // 保留已发布版本的完整目录名。匿名项目与具名 workspace 在这里已有不同的目录前缀。
+  const digest = crypto.createHash("sha256").update(owner === anonymousOwner ? "virtual:workspace" : owner).digest("hex");
   const slug = bucketSlug(projectNameFromPath(spelling) || projectName || "project");
   let dir = path.join(base, slug + "-" + digest);
   const matching = [];
@@ -264,7 +271,7 @@ function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
     const previous = JSON.parse(fs.readFileSync(movedRecord, "utf8")).previous;
     if (typeof previous === "string" && (previous === base || path.dirname(previous) === base) && fs.existsSync(previous)) recoveryDir = previous;
   }
-  if (recoveryDir) bucketEvents.emit("unclaimed", { previous: recoveryDir, current: dir, project: canonicalRoot || virtualName });
+  if (recoveryDir) bucketEvents.emit("unclaimed", { previous: recoveryDir, current: dir, project: canonicalRoot || virtualName || "workspace" });
   return {
     canonicalRoot,
     dir,

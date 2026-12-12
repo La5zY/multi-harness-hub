@@ -9,7 +9,7 @@ const { once } = require("node:events");
 const { CodexProvider } = require("../src/providers/codexProvider");
 
 // 只运行临时目录里的 Node 测试服务，按指定顺序在一次写入中发送回执和通知。
-async function dispatch(t, events, { taskDispatch = false, drop = false, missingId = false, rejectInit = false } = {}) {
+async function dispatch(t, events, { taskDispatch = false, drop = false, missingId = false, rejectInit = false, changeFocus = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-turn-"));
   const provider = new CodexProvider({ baseHome: dir });
   t.after(async () => {
@@ -51,7 +51,16 @@ async function dispatch(t, events, { taskDispatch = false, drop = false, missing
   let sends = 0;
   const bridge = { runInHarnessTerminal: async () => { sends++; return true; } };
   const api = { env: { openExternal: async uri => { routes.push(uri); return true; } }, Uri: { parse: uri => uri } };
-  const result = await provider.sendPrompt(api, bridge, { prompt: "test", projectPath: dir, taskDispatch });
+  let focus = { sessionId: "old", focusedAt: 1 };
+  provider.detectFocusedSession = () => focus;
+  const result = await provider.sendPrompt(api, bridge, {
+    prompt: "test", projectPath: dir, taskDispatch,
+    onSessionCreated() { if (changeFocus) focus = changeFocus; },
+  });
+  if (changeFocus) assert.deepEqual(routes, [{}], "a late result cannot take the user away from a newer selection");
+  else if (!taskDispatch && result.ok && result.via === "extension") {
+    assert.deepEqual(routes, [{}, { sessionId: "thread", refresh: true }]);
+  }
   assert.equal(sends, rejectInit ? 1 : 0);
   if (taskDispatch) assert.deepEqual(routes, [], "background tasks must not navigate the open chat");
   return result;
@@ -113,4 +122,11 @@ test("Codex does not retry when the service closes after the receipt", async t =
 test("Codex still allows terminal fallback when initialization fails before submission", async t => {
   const result = await dispatch(t, [], { rejectInit: true });
   assert.equal(result.via, "terminal");
+});
+
+test("late foreground completion leaves a newer native thread or Home selected", async t => {
+  for (const changeFocus of [{ sessionId: "next", focusedAt: 2 }, { isHomeScreen: true, focusedAt: 3 }]) {
+    const result = await dispatch(t, ["ack", "delay", completed("current", "completed")], { changeFocus });
+    assert.equal(result.ok, true);
+  }
 });

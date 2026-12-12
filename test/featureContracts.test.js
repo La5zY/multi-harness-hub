@@ -325,7 +325,9 @@ test("Nexus distinguishes native acceptance, a draft, clipboard and terminal del
       if (parent?.filename === file) {
         if (request === "vscode") return {window: {showWarningMessage: async () => choice}};
         if (request === "../ui/nexusDashboardTemplate") return {};
-        if (request === "./workspaceBridge") return {readHubConfig: () => ({launchMode: "auto"})};
+        if (request === "./workspaceBridge") return {
+          readHubConfig: () => ({launchMode: "auto"}), resolveActiveProjectWorkspaceFolder: () => scope.projectPath,
+        };
         if (request === "../core/projectMemory") return {syncProjectSharedMemory: () => ({memoryFile: "fixture"})};
         if (request === "../core/studioArtifacts") return {...store, ...registered};
       }
@@ -345,6 +347,9 @@ test("Nexus distinguishes native acceptance, a draft, clipboard and terminal del
     let calls = 0;
     const controller = Object.create(NexusDashboardController.prototype);
     controller.pushNexusState = () => {};
+    controller._taskScope = {
+      projectPath: scope.projectPath, projectName: "project", selection: {}, workspacePath: scope.projectPath,
+    };
     controller._registry = {
       loadAll: () => ({sessions: []}),
       sendPrompt: async (_h, _vs, _b, options) => { assert.equal(options.taskDispatch, true); calls++; return response; },

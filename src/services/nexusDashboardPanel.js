@@ -14,7 +14,6 @@ const {
 } = require("../core/sessionMonitor");
 const { syncProjectSharedMemory } = require("../core/projectMemory");
 const {
-  resolveCanonicalProjectRoot,
   listStudioArtifacts,
   getProjectTaskBoard,
   updateProjectTaskStatus,
@@ -24,7 +23,7 @@ const {
 const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
 const { readHubConfig, resolveActiveProjectWorkspaceFolder } = require("./workspaceBridge");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
-const { projectNameFromPath } = require("../core/workspacePaths");
+const { isOpenableFolder } = require("../core/workspacePaths");
 
 class NexusDashboardController {
   // 初始化中央工作台控制器：连接情报源服务、精读会话协调器与多模型实时看板状态
@@ -46,6 +45,7 @@ class NexusDashboardController {
     this._news = new NewsBriefingService();
 
     this._panel = null;
+    this._taskScope = null;
     this._lastPreSig = "";
     this._lastNexusJson = "";
     this._briefingTimer = null;
@@ -134,6 +134,7 @@ class NexusDashboardController {
 
     panel.onDidDispose(() => {
       this._panel = null;
+      this._taskScope = null;
       this._lastPreSig = "";
       this._lastNexusJson = "";
       this._stopTimers();
@@ -232,17 +233,9 @@ class NexusDashboardController {
         workspacePath,
       });
 
-      const sideRealProjPath =
-        board.sideChat && board.sideChat.belongsToRealProject !== false
-          ? board.sideChat.projectPath
-          : "";
-      const effectiveProj =
-        visualSnap.focusedProject.path ||
-        resolveCanonicalProjectRoot(sideRealProjPath || workspacePath) ||
-        sideRealProjPath ||
-        workspacePath ||
-        "";
-      const projName = visualSnap.focusedProject.name || projectNameFromPath(effectiveProj) || "Workspace";
+      // 快照已经完成项目选择。无目录的命名项目和匿名工作区均不能再借用窗口目录。
+      const { id, path: effectiveProj, name } = visualSnap.focusedProject;
+      const projName = id || effectiveProj ? name : "";
       const needsActionSessions = (gitData.sessions || [])
         .filter((s) => s.activityState === "needs_you")
         .slice(0, 6)
@@ -272,6 +265,7 @@ class NexusDashboardController {
         ? { roomId: activeRoom.roomId, mode: activeRoom.mode, url: activeRoom.lanUrl || activeRoom.localUrl }
         : null;
       board.effectiveProjectPath = effectiveProj;
+      board.effectiveProjectName = projName;
       board.isProjectPinned = Boolean(focusedProjectPath);
       board.focusedProject = visualSnap.focusedProject;
       board.focusedProjectCards = visualSnap.focusedProjectCards;
@@ -289,6 +283,8 @@ class NexusDashboardController {
 
       const dedup = JSON.stringify({
         activeHarness,
+        selection,
+        workspacePath,
         filterMode: board.filterMode,
         isProjectPinned: board.isProjectPinned,
         sideChat: board.sideChat,
@@ -310,6 +306,10 @@ class NexusDashboardController {
       if (!force && dedup === this._lastNexusJson) return;
       this._lastNexusJson = dedup;
       this._panel.webview.postMessage({ type: "nexusState", board });
+      this._taskScope = {
+        projectPath: effectiveProj, projectName: projName,
+        selection: { ...selection }, workspacePath,
+      };
     } catch {}
   }
 
@@ -318,6 +318,19 @@ class NexusDashboardController {
     if (!msg || typeof msg !== "object") return;
     const cfg = readHubConfig();
     const vp = this._getViewProvider ? this._getViewProvider() : null;
+
+    if (msg.type === "cycleDagTaskStatus" || msg.type === "dispatchDagTask") {
+      const scope = this._taskScope;
+      const selected = vp?.getManualSelection?.() || {};
+      // 切换项目的通知可能先于下一次渲染。旧面板的操作必须同时匹配已发送的看板和当前选择。
+      if (!scope || scope.projectPath !== msg.projectPath ||
+          (!scope.projectPath && scope.projectName !== msg.projectName) ||
+          scope.workspacePath !== resolveActiveProjectWorkspaceFolder(vscode) ||
+          ["projectId", "projectPath", "sessionKey"].some(key => (scope.selection[key] || "") !== (selected[key] || ""))) {
+        vscode.window.showWarningMessage("The selected project changed. Select the task again.");
+        return;
+      }
+    }
 
     switch (msg.type) {
       case "ready":
@@ -328,14 +341,15 @@ class NexusDashboardController {
       case "focusDashboardProject":
         {
           const projectPath = String(msg.projectPath || "");
-          const project = this._registry.loadAll(cfg).projects.find(p => p.path === projectPath || "id:" + p.id === projectPath);
-          vp?.selectHubRow?.("", project?.id || "", projectPath);
+          const project = projectPath && this._registry.loadAll(cfg).projects.find(p =>
+            p.path === projectPath || "id:" + p.id === projectPath);
+          vp?.selectHubRow?.("", project?.id || "", project?.path || (projectPath.startsWith("id:") ? "" : projectPath));
         }
         this.pushNexusState(true);
         break;
 
       case "openProjectTerminal":
-        if (msg.projectPath) {
+        if (isOpenableFolder(msg.projectPath)) {
           this._bridge.openIntegratedTerminalAt(msg.projectPath, msg.projectName || "");
         }
         break;
@@ -382,13 +396,12 @@ class NexusDashboardController {
         break;
 
       case "cycleDagTaskStatus": {
-        const projPath = msg.projectPath || resolveActiveProjectWorkspaceFolder(vscode) || "";
-        if (!projPath) break;
+        const { projectPath, projectName } = this._taskScope;
         const order = ["proposed", "approved", "in_progress", "review_gate", "done"];
         const curIdx = order.indexOf(String(msg.currentStatus || "proposed"));
         const nextStatus = order[(curIdx + 1) % order.length];
         const result = updateProjectTaskStatus({
-          projectPath: projPath, taskId: msg.taskId, expectedStatus: msg.currentStatus, status: nextStatus,
+          projectPath, projectName, taskId: msg.taskId, expectedStatus: msg.currentStatus, status: nextStatus,
         });
         if (!result.ok) vscode.window.showWarningMessage(result.error);
         this.pushNexusState(true);
@@ -396,9 +409,11 @@ class NexusDashboardController {
       }
 
       case "dispatchDagTask": {
-        const projPath = msg.projectPath || resolveActiveProjectWorkspaceFolder(vscode) || "";
-        if (!projPath) break;
-        const projName = projectNameFromPath(projPath) || "Workspace";
+        const { projectPath: projPath, projectName: projName } = this._taskScope;
+        if (!isOpenableFolder(projPath)) {
+          vscode.window.showWarningMessage("Select an available project folder before dispatching a task.");
+          break;
+        }
         const scope = { projectPath: projPath, projectName: projName, taskId: msg.taskId };
         const claim = claimProjectTaskDispatch(scope);
         if (!claim.ok) {
@@ -710,6 +725,7 @@ class NexusDashboardController {
   // 销毁中央面板并清理后台轮询定时器
   dispose() {
     this._stopTimers();
+    this._taskScope = null;
     if (this._panel) {
       try {
         this._panel.dispose();

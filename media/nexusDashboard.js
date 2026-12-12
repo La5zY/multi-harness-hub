@@ -653,10 +653,10 @@
     if (sc.totalPhases > 0) appendElement(mainBtn, "span", "scr-phase-pill", `${sc.donePhases}/${sc.totalPhases}`);
     if (sc.subagents?.length) appendElement(mainBtn, "span", "scr-swarm-pill", `${sc.subagents.length} subs`);
     mainBtn.addEventListener("click", () => {
-      if (sc.belongsToRealProject !== false && sc.projectPath) {
+      if (sc.belongsToRealProject !== false && (sc.projectPath || sc.projectId)) {
         vscode.postMessage({
           type: "focusDashboardProject",
-          projectPath: sc.projectPath,
+          projectPath: sc.projectPath || "id:" + sc.projectId,
         });
       } else {
         vscode.postMessage({
@@ -1404,8 +1404,8 @@
       openMemBtn.addEventListener("click", () =>
         vscode.postMessage({
           type: "openProjectMemory",
-          projectPath: focusedProj.path || board?.effectiveProjectPath || "",
-          projectName: focusedProj.name || "",
+          projectPath: board?.effectiveProjectPath ?? focusedProj.path ?? "",
+          projectName: board?.effectiveProjectName ?? focusedProj.name ?? "",
         })
       );
     }
@@ -1439,6 +1439,7 @@
           ["mem", `Open ${p.name} SHARED_MEMORY.md`, ICONS.memory],
         ]) {
           const button = appendElement(acts, "button", "dr-act-btn");
+          if (action === "term" && !p.path) button.disabled = true;
           button.dataset.act = action;
           button.dataset.tip = tip;
           button.dataset.tipAlways = "1";
@@ -1611,7 +1612,9 @@
     for (const t of tasks.slice(0, 4)) {
       const pill = document.createElement("div");
       pill.className = "dag-task-pill";
-      pill.title = `${t.title} (${t.status}) — click status to cycle, click Dispatch to launch in ${HARNESS_NAMES[t.assignee] || t.assignee}`;
+      pill.title = projPath
+        ? `${t.title} (${t.status}) — click status to cycle, click Dispatch to launch in ${HARNESS_NAMES[t.assignee] || t.assignee}`
+        : `${t.title} (${t.status}) — click status to cycle. Dispatch requires a project folder.`;
 
       const stSpan = document.createElement("span");
       stSpan.className = "dag-st";
@@ -1619,12 +1622,13 @@
       stSpan.addEventListener("click", (e) => {
         e.stopPropagation();
         if (t.dispatch) {
-          goSpan.click();
+          if (projPath) goSpan.click();
           return;
         }
         vscode.postMessage({
           type: "cycleDagTaskStatus",
           projectPath: projPath,
+          projectName: board.effectiveProjectName,
           taskId: t.id,
           currentStatus: t.status,
         });
@@ -1643,13 +1647,14 @@
         vscode.postMessage({
           type: "dispatchDagTask",
           projectPath: projPath,
+          projectName: board.effectiveProjectName,
           taskId: t.id,
         });
       });
 
       pill.appendChild(stSpan);
       pill.appendChild(titleSpan);
-      pill.appendChild(goSpan);
+      if (projPath) pill.appendChild(goSpan);
       right.appendChild(pill);
     }
 

@@ -96,7 +96,17 @@ function _resolveProject(args = {}) {
   return { projectPath: root, projectName: name };
 }
 
-// 统一封装当前项目所属活跃协同房间的鉴权 HTTP 请求，消除 5 个 Room 工具中的重复校验样板
+// 命名项目按原名独立存储。搜索允许模糊匹配，写入共享记忆必须精确匹配所属项目。
+function projectMemorySessions(projectPath, projectName) {
+  const { sessions = [] } = registry.loadAll({ maxSessionsPerHarness: 60 });
+  return sessions.filter(session => {
+    if (session.belongsToRealProject === false) return false;
+    const root = normalizePath(session.projectPath);
+    if (!projectPath) return !root && String(session.projectName || "").trim() === projectName;
+    return Boolean(root) && (resolveCanonicalProjectRoot(root, BASE_HOME) || root) === projectPath;
+  });
+}
+
 // 只从选定项目存储桶的普通文件构造待发送快照；任一文件超限或越界时整次共享中止。
 function roomShareSnapshot(projectPath, projectName, artifactId) {
   const bucket = resolveProjectBucketDir(projectPath, projectName, BASE_HOME);
@@ -684,14 +694,7 @@ async function executeMcpTool(name, rawArgs = {}) {
       });
 
     case "hub_read_project_memory": {
-      const data = registry.loadAll({ maxSessionsPerHarness: 60 });
-      const projSessions = (data.sessions || []).filter((s) => {
-        if (s.belongsToRealProject === false) return false;
-        if (projectPath) {
-          return (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath;
-        }
-        return String(s.projectName || "").trim().toLowerCase() === String(projectName || "").trim().toLowerCase();
-      });
+      const projSessions = projectMemorySessions(projectPath, projectName);
       const res = syncProjectSharedMemory({
         projectPath,
         projectName,
@@ -707,14 +710,7 @@ async function executeMcpTool(name, rawArgs = {}) {
     }
 
     case "hub_write_project_memory": {
-      const data = registry.loadAll({ maxSessionsPerHarness: 60 });
-      const projSessions = (data.sessions || []).filter((s) => {
-        if (s.belongsToRealProject === false) return false;
-        if (projectPath) {
-          return (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === projectPath;
-        }
-        return String(s.projectName || "").trim().toLowerCase() === String(projectName || "").trim().toLowerCase();
-      });
+      const projSessions = projectMemorySessions(projectPath, projectName);
       let ev = null;
       if (args.note || args.intent) {
         ev = recordProjectCoordinationEvent(

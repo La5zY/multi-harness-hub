@@ -725,6 +725,7 @@ class CodexProvider extends BaseProvider {
 
   // 在 VS Code 右侧边栏聚焦 Codex 视图，并通过官方 `vscode://openai.chatgpt` 协议打开指定线程或新建对话
   async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
+    this._navigationRequest = Symbol();
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
     // 封装针对当前 VS Code 实例的安全命令调用简写
     const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
@@ -789,7 +790,15 @@ class CodexProvider extends BaseProvider {
     // Focus Codex Side Chat directly onto the existing persistent session if known (never open a blank new chat)
     // 为接力准备步骤应用提交前的期限检查。
     const prepare = action => sideChatHandoff ? beforeHandoffStart(deadline, signal, action) : action();
-    let windowRoute;
+    let windowRoute, navigation, initialFocus;
+    // 启动期间有新点击，或原生面板已经切到别的会话时，迟到的结果只能更新记录。
+    const canRefreshThread = threadId => {
+      if (taskDispatch || sideChatHandoff || this._navigationRequest !== navigation) return false;
+      const current = this.detectFocusedSession();
+      return (threadId && current.sessionId === threadId) ||
+        (current.sessionId === initialFocus.sessionId && current.isHomeScreen === initialFocus.isHomeScreen &&
+          current.focusedAt === initialFocus.focusedAt);
+    };
     if (sideChatHandoff) {
       try {
         if (!(await prepare(() => this._ensureExtensionActive(vscodeApi)))) {
@@ -808,7 +817,10 @@ class CodexProvider extends BaseProvider {
         return { ok: false, accepted: false, error: error.message };
       }
     } else if (!taskDispatch) {
-      await this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
+      initialFocus = this.detectFocusedSession();
+      const opening = this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
+      navigation = this._navigationRequest;
+      await opening;
     }
 
     const hasProject = projectPath && fs.statSync(projectPath, { throwIfNoEntry: false })?.isDirectory();
@@ -978,9 +990,11 @@ class CodexProvider extends BaseProvider {
       } else if (sessionId) {
         let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
         if (!taskDispatch && (!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
-          try {
-            await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-          } catch {}
+          if (canRefreshThread(sessionId)) {
+            try {
+              await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
+            } catch {}
+          }
           await this._sleep(350);
           resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
         }
@@ -1009,6 +1023,7 @@ class CodexProvider extends BaseProvider {
 
       if (sideChatHandoff) {
         // 不传编辑器选项，让命令使用工作台协议处理器，并保留当前窗口编号。
+        this._navigationRequest = Symbol();
         await prepare(() => vscodeApi.commands.executeCommand("vscode.open", windowRoute.with({
           path: `/local/${activeThreadId}`,
         })));
@@ -1112,7 +1127,7 @@ class CodexProvider extends BaseProvider {
       }
 
       // 后台 DAG 完成时保留用户正在看的会话，只有前台请求需要打开目标。
-      if (!taskDispatch && turnRes.ok) {
+      if (turnRes.ok && canRefreshThread(activeThreadId)) {
         try {
           await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
         } catch {}
