@@ -56,7 +56,7 @@ function readCommunicationFile(root, file, { maxBytes, privateMode = false, rest
     const final = check();
     if (used !== bytes.length || final.size !== stat.size || final.mtimeNs !== stat.mtimeNs ||
         final.ctimeNs !== stat.ctimeNs || (privateMode && process.getuid && (final.mode & 0o077n))) {
-      throw new Error("Communication file changed during read");
+      throw Object.assign(new Error("Communication file changed during read"), { code: "MHH_COMMUNICATION_FILE_CHANGED" });
     }
     return {text:bytes.toString("utf8"), mtimeMs:Number(stat.mtimeNs / 1000000n) + Number(stat.mtimeNs % 1000000n) / 1000000};
   } finally { fs.closeSync(fd); }

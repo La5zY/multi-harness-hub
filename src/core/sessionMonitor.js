@@ -27,7 +27,7 @@ const monitorCache = new StatCache(96);
 
 const HARNESS_META = {
   antigravity: { name: "Antigravity", short: "AGY", defaultModel: "Gemini 4" },
-  codex: { name: "Codex", short: "Codex", defaultModel: "GPT-6.2 Astra" },
+  codex: { name: "Codex", short: "Codex", defaultModel: "Codex" },
   claude: { name: "Claude Code", short: "Claude", defaultModel: "Claude Fable 5.2" },
 };
 

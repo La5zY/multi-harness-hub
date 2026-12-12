@@ -108,7 +108,7 @@ for (const sessionId of ["existing", ""]) {
     }]]);
     const requests = f.requests().filter(req => req.method.startsWith("thread/") || req.method === "turn/start");
     assert.deepEqual(requests.map(r => r.method), [sessionId ? "thread/resume" : "thread/start", "turn/start"]);
-    for (const req of requests) assert.equal(req.params.model, "gpt-6.2-astra");
+    for (const req of requests) assert.equal(Object.hasOwn(req.params, "model"), false, "respect the active Codex profile");
     assert.equal(requests[1].params.threadId, threadId);
     assert.equal(requests[0].params.sandbox, undefined);
     assert.equal(requests[0].params.approvalPolicy, undefined);

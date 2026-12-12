@@ -164,3 +164,47 @@ test("communication files pin the opened revision, retain exact file IDs and lea
   assert.equal(read().text,"message");
   d.mock.restore();
 });
+
+test("a heartbeat during registration reads cannot redirect Side Chat to a background window", async t => {
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-ipc-renew-"));
+  const dir = path.join(baseHome, ".multi-harness-hub", "side-chat-windows");
+  const windows = [], calls = [];
+  t.after(() => {
+    for (const window of windows) window.dispose();
+    fs.rmSync(baseHome, { recursive: true, force: true });
+  });
+  for (const focused of [true, false]) {
+    const window = registerSideChatWindow({
+      baseHome, getProjects: () => [baseHome], isFocused: () => focused,
+      onDispatch: () => { calls.push(focused); return { ok: true, focused }; },
+    });
+    windows.push(window);
+    await window.ready;
+  }
+  const { port } = await windows[0].ready;
+  const file = fs.readdirSync(dir).map(name => path.join(dir, name))
+    .find(candidate => JSON.parse(fs.readFileSync(candidate, "utf8")).port === port);
+  const identity = fs.statSync(file, { bigint: true });
+  const read = fs.readSync;
+  let remaining = 1, renewals = 0;
+  // 恰好在读取和复查之间模拟另一个扩展宿主续租，不依赖计时器调度。
+  t.mock.method(fs, "readSync", function(fd, ...args) {
+    const count = read.call(this, fd, ...args);
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (remaining && stat.dev === identity.dev && stat.ino === identity.ino) {
+      remaining--;
+      const now = new Date(Date.now() + ++renewals * 1000);
+      fs.utimesSync(file, now, now);
+    }
+    return count;
+  });
+  const request = { baseHome, projectPath: baseHome, prompt: "fixture" };
+  assert.deepEqual(await dispatchToSideChatWindow(request), { ok: true, focused: true });
+  assert.equal(renewals, 1);
+  remaining = 2;
+  const result = await dispatchToSideChatWindow(request);
+  assert.equal(renewals, 3);
+  assert.equal(result.ok, false);
+  assert.equal(result.uncertain, false);
+  assert.deepEqual(calls, [true]);
+});

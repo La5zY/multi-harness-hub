@@ -277,6 +277,10 @@ class BaseProvider {
           reused: Boolean(extRes.reused),
         };
       }
+      // 原生请求已经发出或回执丢失时，不向终端或剪贴板重复投递。
+      if (extRes?.dispatched === true || extRes?.uncertain === true) {
+        return { ...extRes, harnessName: this.name };
+      }
       if (options.taskDispatch && extRes?.dispatched !== false) {
         return { ok: false, error: extRes?.error || "Native dispatch could not be confirmed. Check the conversation before retrying." };
       }

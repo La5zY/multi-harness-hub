@@ -2136,7 +2136,12 @@ class WorkspaceBridge {
       const requireSessionMatch = initial === "unknown";
       const cancel = () => { if (isCurrentJump()) this._bumpHarnessJumpGen("codex"); };
       const abort = new AbortController();
-      this._activeCodexStepKill = () => abort.abort();
+      // 步进器结束时只撤销本批按键的取消回调，保留后续视口复查的中止信号。
+      let killBatch = null;
+      this._activeCodexStepKill = () => {
+        abort.abort();
+        killBatch?.();
+      };
       // A different thread can take focus without changing the VS Code window or active text editor.
       const guard = setInterval(() => {
         const focus = nativeFocus();
@@ -2160,7 +2165,7 @@ class WorkspaceBridge {
             progress?.report({ message: `${i} / ${steps.length}` });
             const result = await runCodexTurnStepSequence(batch, {
               sessionId,
-              registerKill: fn => { if (isCurrentJump()) this._activeCodexStepKill = fn; },
+              registerKill: fn => { killBatch = fn; },
             });
             if (!result.ok) return result;
           }

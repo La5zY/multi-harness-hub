@@ -363,7 +363,7 @@ async function showOmniSearchPalette({
     { label: "Workbench Commands", kind: vscode.QuickPickItemKind.Separator },
     {
       label: "$(add) New Flagship AI Chat",
-      description: "Gemini 4 Neon · GPT-6.2 Astra · Claude Fable 5.2",
+      description: "Antigravity · Codex · Claude Code",
       entryType: "command",
       commandId: "harnessHub.quickSwitch",
     },

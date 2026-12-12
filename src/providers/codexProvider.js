@@ -96,8 +96,7 @@ class CodexProvider extends BaseProvider {
       name: "Codex",
       shortName: "Codex",
       extensionId: "openai.chatgpt",
-      flagshipModel: "GPT-6.2 Astra",
-      models: [{ id: "gpt-6.2-astra", label: "GPT-6.2 Astra" }],
+      flagshipModel: "Codex",
       desktopAppPaths: ["/Applications/Codex.app", "/Applications/ChatGPT.app"],
     });
     this._rootDir = path.join(baseHome, ".codex");
@@ -808,7 +807,7 @@ class CodexProvider extends BaseProvider {
       } catch (error) {
         return { ok: false, accepted: false, error: error.message };
       }
-    } else {
+    } else if (!taskDispatch) {
       await this.launchInExtension(vscodeApi, sessionId ? { sessionId } : {});
     }
 
@@ -828,7 +827,7 @@ class CodexProvider extends BaseProvider {
     let nextRpcId = 1;
     let buf = "";
     const pending = new Map();
-    const listeners = [];
+    let onTurnMessage;
     let closed = false;
 
     // 关闭 RPC 并请求停止。进程和标准流实际关闭后再解除所有权。
@@ -892,46 +891,6 @@ class CodexProvider extends BaseProvider {
         }
       });
 
-    // 监听 `codex app-server` 事件流直到目标线程本轮回复生成完毕（`turn/completed`）
-    const waitTurnDone = (targetThreadId, timeoutMs = 180000) =>
-      new Promise((resolve) => {
-        let done = false;
-        // 单次收口解绑消息监听器、清理超时定时器并返回本轮生成结果
-        const settle = (res) => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          child.off("close", onClose);
-          const idx = listeners.indexOf(onMsg);
-          if (idx !== -1) listeners.splice(idx, 1);
-          resolve(res);
-        };
-        const timer = setTimeout(() => settle({ ok: false, timedOut: true }), timeoutMs);
-        // 当 `codex app-server` 提前断开时立即按关闭状态收口等待 Promise
-        const onClose = () => settle({ ok: false, closed: true });
-        // 流式累加增量回答文本并在收到 `turn/completed` 或错误事件时完成收口
-        const onMsg = (msg) => {
-          if (msg.method === "turn/completed") {
-            const tid = msg.params?.threadId;
-            if (!tid || tid === targetThreadId) {
-              const status = msg.params?.turn?.status || "";
-              settle({ ok: status !== "failed", status });
-              return true;
-            }
-          }
-          if (msg.method === "turn/failed" || msg.method === "error") {
-            const tid = msg.params?.threadId;
-            if (!tid || tid === targetThreadId) {
-              settle({ ok: false, error: msg.params?.message || "turn failed" });
-              return true;
-            }
-          }
-          return false;
-        };
-        listeners.push(onMsg);
-        child.once("close", onClose);
-      });
-
     // 将当前线程的操作审批交给用户，其余不支持的服务端请求显式拒绝。
     const replyToServerRequest = async ({ id, method, params }) => {
       let response = { error: { code: -32601, message: "Unsupported Codex client request" } };
@@ -975,10 +934,8 @@ class CodexProvider extends BaseProvider {
           const waiter = pending.get(msg.id);
           pending.delete(msg.id);
           waiter.resolve(msg);
-        } else if (msg.method) {
-          for (let i = listeners.length - 1; i >= 0; i--) {
-            if (listeners[i](msg)) listeners.splice(i, 1);
-          }
+        } else if (msg.method && msg.id === undefined) {
+          onTurnMessage?.(msg);
         }
       }
     });
@@ -1010,9 +967,9 @@ class CodexProvider extends BaseProvider {
 
       // 优先复用固定的精读会话；若因右侧面板正打开同一线程而短暂占锁，先切回根路由释放句柄再重试一次，杜绝误调 thread/start 新开对话框
       // Resume the persistent deep-read thread; if momentarily locked by the open webview, release via root route `/` and retry before ever creating a new thread
-      const model = sideChatHandoff ? { model: "gpt-6.2-astra" } : {};
+      // 模型和推理强度由当前 Codex 配置决定，Hub 不覆盖用户的选择。
       if (sideChatHandoff && sessionId) {
-        const response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId, ...model }));
+        const response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId }));
         if (response.error || response.result?.thread?.id !== sessionId) {
           throw new Error(response.error?.message || "Codex did not resume the requested thread");
         }
@@ -1020,7 +977,7 @@ class CodexProvider extends BaseProvider {
         reused = true;
       } else if (sessionId) {
         let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
-        if ((!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
+        if (!taskDispatch && (!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
           try {
             await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
           } catch {}
@@ -1041,7 +998,6 @@ class CodexProvider extends BaseProvider {
             approvalPolicy: "never",
           }),
           ephemeral: false,
-          ...model,
         }));
         if (sideChatHandoff && startRes?.error) throw new Error(startRes.error.message);
         if (startRes?.error || !startRes?.result?.thread?.id) {
@@ -1058,25 +1014,22 @@ class CodexProvider extends BaseProvider {
         })));
       }
 
-      // 完成通知可能和启动回执位于同一批输出，先按轮次编号暂存。
-      let acceptedTurnId = "";
-      const earlyCompletions = new Set();
-      if (sideChatHandoff) {
-        listeners.push((message) => {
-          const params = message.params;
-          if (params?.threadId !== activeThreadId) return false;
-          const terminal = message.method === "turn/completed" || message.method === "turn/failed" ||
-            (message.method === "error" && params.willRetry === false);
-          if (!terminal) return false;
-          const completedId = params.turn?.id || params.turnId;
-          if (!completedId) return false;
-          if (!acceptedTurnId) earlyCompletions.add(completedId);
-          if (completedId !== acceptedTurnId) return false;
-          void closeGracefully();
-          return true;
-        });
-      }
-      const turnDonePromise = sideChatHandoff ? null : waitTurnDone(activeThreadId);
+      // 启动回执和终态可能在同一批输出里，先按轮次编号暂存首个终态。
+      const earlyCompletions = new Map();
+      let onCompletion = (id, result) => {
+        if (!earlyCompletions.has(id)) earlyCompletions.set(id, result);
+      };
+      onTurnMessage = ({ method, params }) => {
+        if (params?.threadId !== activeThreadId) return;
+        const id = params.turn?.id || params.turnId;
+        if (!id) return;
+        if (method === "turn/completed") {
+          const status = params.turn?.status;
+          onCompletion(id, { ok: status === "completed", status });
+        } else if (method === "turn/failed" || (method === "error" && params.willRetry === false)) {
+          onCompletion(id, { ok: false, status: "failed" });
+        }
+      };
       if (sideChatHandoff && (Date.now() >= deadline || signal?.aborted)) {
         throw new Error("Codex handoff expired before turn submission");
       }
@@ -1085,7 +1038,6 @@ class CodexProvider extends BaseProvider {
         "turn/start",
         {
           threadId: activeThreadId,
-          ...model,
           input: [{ type: "text", text: prompt }],
         },
         sideChatHandoff ? Math.max(1, Math.min(30000, deadline - Date.now())) : 30000
@@ -1099,10 +1051,28 @@ class CodexProvider extends BaseProvider {
         return false;
       }
 
+      const acceptedTurnId = turnStartRes?.result?.turn?.id;
+      if (!acceptedTurnId) throw new Error("Codex did not acknowledge the turn");
+      // 只有回执指定的轮次可以结束等待。侧聊立即返回回执，其他调用等待执行结果。
+      const turnDonePromise = new Promise(resolve => {
+        const finish = result => {
+          clearTimeout(timer);
+          child.off("close", onClose);
+          onTurnMessage = null;
+          resolve(result);
+        };
+        const onClose = () => finish({ ok: false, closed: true });
+        const timer = sideChatHandoff ? null : setTimeout(() => finish({ ok: false, timedOut: true }), 180000);
+        child.once("close", onClose);
+        onCompletion = (id, result) => {
+          if (id === acceptedTurnId) finish(result);
+        };
+        if (earlyCompletions.has(acceptedTurnId)) finish(earlyCompletions.get(acceptedTurnId));
+        else if (closed) onClose();
+        earlyCompletions.clear();
+      });
       if (sideChatHandoff) {
-        if (!turnStartRes?.result?.turn?.id) throw new Error("Codex did not acknowledge the turn");
-        acceptedTurnId = turnStartRes.result.turn.id;
-        if (earlyCompletions.has(acceptedTurnId)) void closeGracefully();
+        void turnDonePromise.then(closeGracefully);
         this.invalidateCache();
         return { ok: true, accepted: true, sessionId: activeThreadId, reused, via: "extension" };
       }
@@ -1141,15 +1111,12 @@ class CodexProvider extends BaseProvider {
         } catch {}
       }
 
-      // 释放后台连接后，严禁调用 `chatgpt.newChat`（`isNew: true` 会在异步延迟后把右侧面板切进空白新对话框！）
-      // 改为统一走同通道 `navigateToRoute`：先轻切根路由 `/` 卸掉旧缓存，再带时间戳重进同一个 `activeThreadId`
-      // Never call `chatgpt.newChat` (`isNew: true`), which asynchronously spawns an empty dialog!
-      // Instead route cleanly via `navigateToRoute`: `/` -> `/local/<activeThreadId>?ts=...` in strict FIFO order
-      try {
-        await vscodeApi.env.openExternal(vscodeApi.Uri.parse("vscode://openai.chatgpt/"));
-        await this._sleep(140);
-        await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
-      } catch {}
+      // 后台 DAG 完成时保留用户正在看的会话，只有前台请求需要打开目标。
+      if (!taskDispatch && turnRes.ok) {
+        try {
+          await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
+        } catch {}
+      }
 
       if (turnRes.timedOut) {
         return {
@@ -1161,11 +1128,15 @@ class CodexProvider extends BaseProvider {
           error: "Codex turn timed out before completion",
         };
       }
-      const succeeded = Boolean(turnRes.ok);
-      return { ok: succeeded, ...(taskDispatch ? { accepted: succeeded } : {}), sessionId: activeThreadId, reused, via: "extension" };
+      if (!turnRes.ok) {
+        const error = turnRes.closed ? "Codex closed before completion. Check the conversation before retrying."
+          : turnRes.status === "interrupted" ? "Codex turn was interrupted." : "Codex turn failed.";
+        return { ok: false, dispatched: true, sessionId: activeThreadId, reused, via: "extension", error };
+      }
+      return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: activeThreadId, reused, via: "extension" };
     } catch (error) {
       cleanupChild();
-      return sideChatHandoff ? {
+      return sideChatHandoff || turnStartPending ? {
         ok: false, accepted: turnStartPending ? null : false, uncertain: turnStartPending, sessionId: activeThreadId,
         reused, via: "extension", error: error.message,
       } : false;
@@ -2155,8 +2126,6 @@ class CodexProvider extends BaseProvider {
       "read-only",
       "-c",
       'approval_policy="never"',
-      "-c",
-      'model_reasoning_effort="high"',
       "-o",
       outPath,
     ];

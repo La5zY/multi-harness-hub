@@ -198,10 +198,20 @@ async function dispatchToSideChatWindow({ baseHome = os.homedir(), ...request })
     const names = fs.readdirSync(dir).filter((n) => /^[0-9a-f-]{36}\.json$/.test(n));
     const hook = cliHook();
     const entries = [];
+    const readRegistration = file => readCommunicationFile(dir, file, { maxBytes: 16384, privateMode: true });
     for (const name of names) {
       const file = path.join(dir, name);
+      let snapshot;
       try {
-        const {text, mtimeMs} = readCommunicationFile(dir, file, {maxBytes:16384, privateMode:true});
+        snapshot = readRegistration(file);
+      } catch (error) {
+        if (error.code !== "MHH_COMMUNICATION_FILE_CHANGED") continue;
+        // 心跳续租可能恰好改变时间戳。只重读登记一次，仍不稳定则中止整次路由，
+        // 防止漏掉前台窗口后把同项目的后台窗口当作唯一目标。
+        snapshot = readRegistration(file);
+      }
+      try {
+        const { text, mtimeMs } = snapshot;
         const entry = JSON.parse(text);
         if (!entry || !Number.isSafeInteger(entry.pid) || entry.pid < 1 || !Number.isInteger(entry.port) ||
             entry.port < 1 || entry.port > 65535 || typeof entry.key !== "string" || !/^[a-f0-9]{64}$/i.test(entry.key) ||

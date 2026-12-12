@@ -113,6 +113,7 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
       if (name === "vscode") return vscode;
       if (name === "../core/codexAccessibilityNavigation") return { async navigateCodexAxTurn(options) {
         axCalls.push(options);
+        if (options.probeOnly) onStateChange({ focused: false });
         return axResult;
       } };
       if (name === "../core/codexTurnStepper") return { ...stepper, resolveHostIdeAppPid: () => 4242, async runCodexTurnStepSequence(steps, opts) {
@@ -189,6 +190,20 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
   axResult = { ok: true, dispatched: true, sessionVerified: true };
   assert.equal((await jump()).navigationStatus, "confirmed");
   assert.equal(dispatches, before);
+
+  // 模拟 macOS 在最后一批按键发完、辅助功能正在复查视口时切换窗口。
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    nativeSessionId = "fixture";
+    axResult = { ok: false, dispatched: false, keyboardSafe: true };
+    assert.equal((await jump()).cancelled, true);
+    assert.equal(axCalls.at(-1).probeOnly, true);
+    assert.equal(axCalls.at(-1).signal.aborted, true);
+    assert.equal(onStateChange, null);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 });
 
 test("headless Chromium lays out unequal prompts and scrolls the requested one from a focused composer", {
