@@ -6,11 +6,11 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(require.resolve("../media/turnRail.js"), "utf8");
-const helpers = fs.readFileSync(require.resolve("../media/attachmentDrop.js"), "utf8");
+const helpers = fs.readFileSync(require.resolve("../media/fileDragAndDrop.js"), "utf8");
 const drop = source.slice(source.indexOf('  window.addEventListener("drop",'), source.indexOf('  window.addEventListener("resize"'));
 function fixture(files, items = [], uri = "") {
   let listener, result, stopped = false;
-  vm.runInNewContext(helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubAttachmentDrop;\n" + drop, {
+  vm.runInNewContext(helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubFileDragAndDrop;\n" + drop, {
     window: { addEventListener(_, fn, capture) { assert.equal(capture, true); listener = fn; } },
     dragRevision: 0, exitDropzoneMode() {}, vscode: { postMessage(m) { result = JSON.parse(JSON.stringify(m)); } }, btoa,
   });
@@ -57,4 +57,17 @@ test("successful directory children survive later enumeration failure and retain
   ]);
   assert.deepEqual(result.entries.map(e => [e.relPath, e.rootIndex]), [["folder/inside", 0], ["inside", 1]]);
   assert.deepEqual(result.failures, [{ path: "folder", error: "denied" }]);
+});
+
+test("the shared editor payload round-trips reserved characters and deduplicates Windows separators", () => {
+  const window = {};
+  vm.runInNewContext(helpers, { window, btoa });
+  const { captureDrop, toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
+  const original = "C:\\work\\素材 #50?.pdf";
+  const uri = toFileUri(original);
+  assert.match(uri, /%23.*%3F/);
+  const data = { CodeEditors: buildVscodeEditorDragData(original), "text/uri-list": uri };
+  const result = captureDrop({ getData: type => data[type] || "", files: [file("素材 #50?.pdf", { path: original })] });
+  assert.deepEqual(Array.from(result.filePaths), ["C:/work/素材 #50?.pdf"]);
+  assert.equal(result.unread.length, 0);
 });

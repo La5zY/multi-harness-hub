@@ -1176,11 +1176,10 @@ class AgentSessionsSidebarProvider {
           entries: Array.isArray(msg.entries) ? msg.entries : [],
           targetSessionKey: msg.targetSessionKey || "",
         });
+        const issues = [...failedList.slice(0, 3)];
+        if (up.error && msg.entries?.length) issues.push(up.error);
         if (!up.ok) {
-          const reason =
-            failedList.length > 0
-              ? `Unreadable file(s): ${failedList.slice(0, 3).join(", ")}`
-              : up.error || "Unable to write files";
+          const reason = issues.join("; ") || up.error || "Unable to write files";
           vscode.window.showErrorMessage(`Drop import failed: ${reason}`);
           break;
         }
@@ -1189,10 +1188,8 @@ class AgentSessionsSidebarProvider {
         }
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
-        if (failedList.length > 0) {
-          vscode.window.showWarningMessage(
-            `Imported ${up.written.length} item(s), but skipped ${failedList.length} unreadable path(s): ${failedList.slice(0, 3).join(", ")}`
-          );
+        if (issues.length) {
+          vscode.window.showWarningMessage(`Imported ${up.written.length} item(s). Skipped: ${issues.join("; ")}`);
         } else {
           vscode.window.setStatusBarMessage(
             `Imported ${up.written.length} dropped item(s) into "${path.basename(msg.targetDir || "")}"`,
@@ -1257,6 +1254,9 @@ class AgentSessionsSidebarProvider {
       case "addLocalFolderProject": {
         let folders;
         if (msg.type === "dropOpenProject") {
+          if (msg.missingPaths) {
+            vscode.window.showWarningMessage("Some items have no local path. Use the Projects + button to select their folders.");
+          }
           folders = (Array.isArray(msg.sourcePaths) ? msg.sourcePaths : []).filter(Boolean).map((p) => {
             const entry = fs.statSync(p, { throwIfNoEntry: false });
             return entry?.isFile() ? path.dirname(p) : p;

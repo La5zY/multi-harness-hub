@@ -48,6 +48,9 @@ jobs:
       - name: Check handoff selection, dispatch, cancellation and process ownership
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test test/handoffRouting.test.js test/handoffFlow.test.js test/codexHandoff.test.js test/codexDispatchLifecycle.test.js test/sideChatTransport.test.js test/processLifecycle.test.js
+      - name: Check file snapshots, mixed drops and duplicate imports
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: node --test test/fileSnapshotRegression.test.js test/dropImport.test.js test/attachmentDropPayload.test.js test/attachmentBridge.test.js test/attachmentDragState.test.js
       - name: Check project removal, recovery and metadata integrity
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test --test-name-pattern="project removal confirms|retry retains the native index|project and attachment mutations|renaming projects|independent processes retain|worktree discovery|refresh commits latest pinned|pinned note read errors" test/auditData.test.js test/projectFolderSync.test.js

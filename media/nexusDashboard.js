@@ -288,34 +288,7 @@
     true
   );
 
-  // 将本地绝对路径按分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含特殊符号时被截断）
-  function toFileUri(absPath) {
-    if (!absPath) return "";
-    const norm = String(absPath).replace(/\\/g, "/");
-    const encoded = norm
-      .split("/")
-      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
-      .join("/");
-    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
-  }
-
-  // 构造 VS Code 编辑器可识别的拖拽载荷，支持把中央看板里的文件胶囊直接拖进编辑区或右侧聊天栏
-  function buildVscodeEditorDragData(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
-    const uri = toFileUri(absPath);
-    return JSON.stringify([
-      {
-        resource: {
-          $mid: 1,
-          fsPath: absPath,
-          external: uri,
-          path: norm.startsWith("/") ? norm : "/" + norm,
-          scheme: "file",
-        },
-        isExternal: true,
-      },
-    ]);
-  }
+  const { toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
 
   // 为中央看板上的文件胶囊绑定原生拖拽能力（拖往窗口右侧松手时自动挂载到活跃 Side Chat）
   function bindFileDragSource(el, filePath) {

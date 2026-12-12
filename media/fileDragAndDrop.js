@@ -1,6 +1,35 @@
 /* Shared by Hub attachment drop targets. Capture protected drag data during the drop event. */
 (() => {
   "use strict";
+  // 将本地绝对路径按分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含特殊符号时被截断）
+  function toFileUri(absPath) {
+    if (!absPath) return "";
+    const norm = String(absPath).replace(/\\/g, "/");
+    const encoded = norm
+      .split("/")
+      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+      .join("/");
+    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
+  }
+
+  // 构造 VS Code 编辑器可识别的拖拽载荷，支持把文件条目直接拖进编辑区或右侧聊天栏
+  function buildVscodeEditorDragData(absPath) {
+    const norm = String(absPath || "").replace(/\\/g, "/");
+    const uri = toFileUri(absPath);
+    return JSON.stringify([
+      {
+        resource: {
+          $mid: 1,
+          fsPath: absPath,
+          external: uri,
+          path: norm.startsWith("/") ? norm : "/" + norm,
+          scheme: "file",
+        },
+        isExternal: true,
+      },
+    ]);
+  }
+
   // 检测拖入事件是否携带任何本地文件、文件夹或 VS Code 资源引用（兼容 Finder、微信、桌面与左侧文件树）
   function hasFileDragTypes(dt) {
     if (!dt || !dt.types) return false;
@@ -28,14 +57,16 @@
       if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
       return rest;
     }
-    if (t.startsWith("/") || /^[A-Za-z]:[\\/]/.test(t)) return t;
+    if (/^[A-Za-z]:[\\/]/.test(t)) return t.replace(/\\/g, "/");
+    if (t.startsWith("/")) return t;
     return "";
   }
 
   // 从拖拽 DataTransfer 中提取全部可用的本地文件与文件夹路径
   function extractDroppedFilePaths(dt) {
     const out = [];
-    if (!dt) return out;
+    let internal = null;
+    if (!dt) return { filePaths: out, internal };
     // 对解析出的本地路径去重后追加至待挂载列表
     const pushPath = (raw) => {
       const clean = decodeDroppedFileUri(raw);
@@ -45,8 +76,8 @@
     try {
       const hubRaw = dt.getData("application/x-harness-hub-entry");
       if (hubRaw) {
-        const parsed = JSON.parse(hubRaw);
-        if (parsed?.path) pushPath(parsed.path);
+        internal = JSON.parse(hubRaw);
+        if (internal?.path) pushPath(internal.path);
       }
     } catch {}
 
@@ -79,6 +110,7 @@
         const arr = JSON.parse(edRaw);
         if (Array.isArray(arr)) {
           for (const item of arr) {
+            if (item?.resource?.scheme && item.resource.scheme !== "file") continue;
             if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
             else if (item?.resource?.path) pushPath(item.resource.path);
           }
@@ -86,7 +118,7 @@
       }
     } catch {}
 
-    return out;
+    return { filePaths: out, internal };
   }
 
   // 将二进制 ArrayBuffer 编码为 Base64 字符串供后端暂存挂载
@@ -100,9 +132,9 @@
     return btoa(bin);
   }
 
-  // Drag data becomes protected once the drop listener yields.
-  function captureDrop(dt) {
-    const filePaths = extractDroppedFilePaths(dt);
+  // 浏览器在首次异步等待后会收回拖放数据，路径与文件句柄须一次性读取。
+  function captureDrop(dt = {}) {
+    const { filePaths, internal } = extractDroppedFilePaths(dt);
     const files = Array.from(dt.files || []);
     const items = Array.from(dt.items || []).filter(item => item.kind === "file");
     const roots = items.map(item => {
@@ -145,10 +177,10 @@
       alternate.splice(index, 1);
       return false;
     });
-    return { filePaths, unread };
+    return { filePaths, unread, internal };
   }
 
-  async function readDroppedPayload({ filePaths, unread }) {
+  async function readDroppedPayload({ filePaths, unread }, { includeDirectories = false } = {}) {
     const entries = [], failures = [];
     const limit = 120 * 1024 * 1024;
     let bytes = 0;
@@ -158,6 +190,7 @@
       try {
         if (entry?.isDirectory) {
           const reader = entry.createReader();
+          if (includeDirectories) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
           let hasChildren = false;
           while (true) {
             const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
@@ -165,7 +198,7 @@
             hasChildren = true;
             for (const child of batch) await readRoot({ entry: child }, rootIndex, relPath);
           }
-          if (!hasChildren) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
+          if (!hasChildren && !includeDirectories) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
           return;
         }
         if (!file && entry?.isFile) file = await new Promise((ok, fail) => entry.file(ok, fail));
@@ -183,5 +216,7 @@
     return { filePaths, entries, failures };
   }
 
-  window.hubAttachmentDrop = { hasFileDragTypes, captureDrop, readDroppedPayload };
+  window.hubFileDragAndDrop = {
+    toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload,
+  };
 })();

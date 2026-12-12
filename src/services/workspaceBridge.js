@@ -14,6 +14,7 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
+const { decodeDroppedFile } = require("../core/fileTreeSync");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
   normalizePath,
@@ -1806,15 +1807,11 @@ class WorkspaceBridge {
             if (entry.isDir) {
               await fs.promises.mkdir(dest, { recursive: true, mode: 0o700 });
             } else {
-              const data = entry.base64;
-              if (typeof data !== "string" || data.length % 4 !== 0 || /[^a-zA-Z0-9+/=]/.test(data) ||
-                  (data.includes("=") && !/^={1,2}$/.test(data.slice(data.indexOf("="))))) {
-                throw new Error("Incomplete file contents.");
-              }
+              const bytes = decodeDroppedFile(entry.base64);
               await fs.promises.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
               const handle = await fs.promises.open(dest, "wx", 0o600);
               try {
-                await handle.writeFile(Buffer.from(data, "base64"));
+                await handle.writeFile(bytes);
               } catch (error) {
                 // A sibling in this folder may still be delivered. Remove the incomplete file.
                 await fs.promises.unlink(dest).catch(() => {});

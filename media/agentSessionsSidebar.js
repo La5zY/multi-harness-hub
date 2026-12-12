@@ -1754,31 +1754,7 @@
     }
   });
 
-  // 将本地绝对路径按路径分段安全编码为标准 `file://` URI（转义 `#` 与 `?`，防止文件名含井号或问号时路径被截断）
-  function toFileUri(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
-    const encoded = norm
-      .split("/")
-      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
-      .join("/");
-    return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
-  }
-
-  // 将 `file://`（含 `file://localhost/...`）URI 或原始路径字符串还原为本地磁盘绝对路径
-  function fromFileUri(rawUri) {
-    const t = String(rawUri || "").trim();
-    if (!t || t.startsWith("#")) return "";
-    if (/^file:\/\//i.test(t)) {
-      let rest = t.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
-      try {
-        rest = decodeURIComponent(rest);
-      } catch {}
-      if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
-      return rest;
-    }
-    if (t.startsWith("/") || /^[A-Za-z]:[\\/]/.test(t)) return t;
-    return "";
-  }
+  const { toFileUri, buildVscodeEditorDragData, hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
 
   // 清除拖拽过程中的所有高亮样式、悬停自动展开定时器与底部拖拽投递坞
   function clearDragVisuals() {
@@ -1829,199 +1805,6 @@
     }
     dockDetachZone.style.display = payload.sessionKey ? "flex" : "none";
     dragOutDock.classList.add("visible");
-  }
-
-  // 从 DataTransfer 提取所有本地文件与文件夹路径（兼容内部拖拽、VS Code 资源管理器、编辑器标签页及系统 Finder）
-  // Extract local file & folder paths across internal Hub drags, VS Code Explorer, Editor tabs, and OS Finder
-  function extractDroppedPaths(dt) {
-    if (!dt) return { paths: [], internal: null };
-    let internal = null;
-    const out = [];
-    // 将拖拽解析出的文件 URI 规范化去重后收集到路径数组
-    const pushPath = (p) => {
-      const clean = fromFileUri(p);
-      if (clean && !out.includes(clean)) out.push(clean);
-    };
-
-    try {
-      const hubRaw = dt.getData("application/x-harness-hub-entry");
-      if (hubRaw) {
-        internal = JSON.parse(hubRaw);
-        if (internal && internal.path) pushPath(internal.path);
-      }
-    } catch {}
-
-    try {
-      const cfRaw = dt.getData("CodeFiles");
-      if (cfRaw) {
-        const arr = JSON.parse(cfRaw);
-        if (Array.isArray(arr)) arr.forEach(pushPath);
-      }
-    } catch {}
-
-    try {
-      const resRaw = dt.getData("ResourceURLs");
-      if (resRaw) {
-        const arr = JSON.parse(resRaw);
-        if (Array.isArray(arr)) arr.forEach(pushPath);
-      }
-    } catch {}
-
-    for (const mime of ["application/vnd.code.uri-list", "text/uri-list"]) {
-      try {
-        const listRaw = dt.getData(mime);
-        if (listRaw) {
-          listRaw
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter((l) => l && !l.startsWith("#"))
-            .forEach(pushPath);
-        }
-      } catch {}
-    }
-
-    try {
-      const edRaw = dt.getData("CodeEditors");
-      if (edRaw) {
-        const arr = JSON.parse(edRaw);
-        if (Array.isArray(arr)) {
-          for (const item of arr) {
-            if (item?.resource?.path) pushPath(item.resource.path);
-            else if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
-          }
-        }
-      }
-    } catch {}
-
-    if (dt.files && dt.files.length > 0) {
-      for (let i = 0; i < dt.files.length; i++) {
-        const fp = dt.files[i] && dt.files[i].path;
-        if (fp) pushPath(fp);
-      }
-    }
-
-    if (out.length === 0 && activeInternalDrag && activeInternalDrag.path) {
-      internal = activeInternalDrag;
-      pushPath(activeInternalDrag.path);
-    }
-
-    return { paths: out, internal };
-  }
-
-  // 当沙箱拦截了 Finder 拖入的本地绝对路径时，通过 webkitGetAsEntry 递归读取文件与多层子文件夹二进制流上传落盘
-  // Fallback recursive FileSystemEntry reader when sandboxed OS Finder drops omit `file://` path URIs
-  function arrayBufferToBase64(buf) {
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-    }
-    return btoa(bin);
-  }
-
-  // 递归读取沙箱拖拽事件中的 `webkitGetAsEntry` 文件与子目录二进制流，并汇总任何读取失败的路径防止静默漏文件
-  async function readWebkitEntriesFromDrop(dt) {
-    const results = [];
-    const failedPaths = [];
-    // 递归读取浏览器拖拽 DataTransfer 中的单个文件或文件夹条目
-    const readEntry = (entry, prefix) =>
-      new Promise((resolve) => {
-        if (!entry) return resolve();
-        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isFile) {
-          entry.file(
-            (file) => {
-              file
-                .arrayBuffer()
-                .then((buf) => {
-                  results.push({ relPath, isDir: false, base64: arrayBufferToBase64(buf) });
-                  resolve();
-                })
-                .catch(() => {
-                  failedPaths.push(relPath);
-                  resolve();
-                });
-            },
-            () => {
-              failedPaths.push(relPath);
-              resolve();
-            }
-          );
-        } else if (entry.isDirectory) {
-          results.push({ relPath, isDir: true, base64: "" });
-          const reader = entry.createReader();
-          const allChildren = [];
-          // 分批循环拉取 DirectoryReader 下的全部子目录项（规避浏览器单次 100 项上限）
-          const pump = () => {
-            reader.readEntries(
-              (batch) => {
-                if (!batch || batch.length === 0) {
-                  Promise.all(allChildren.map((c) => readEntry(c, relPath))).then(() => resolve());
-                } else {
-                  allChildren.push(...batch);
-                  pump();
-                }
-              },
-              () => {
-                failedPaths.push(relPath);
-                resolve();
-              }
-            );
-          };
-          pump();
-        } else {
-          resolve();
-        }
-      });
-
-    if (dt.items && dt.items.length > 0) {
-      const roots = [];
-      for (let i = 0; i < dt.items.length; i++) {
-        const it = dt.items[i];
-        if (it.kind === "file" && typeof it.webkitGetAsEntry === "function") {
-          const ent = it.webkitGetAsEntry();
-          if (ent) roots.push(ent);
-        }
-      }
-      if (roots.length > 0) {
-        await Promise.all(roots.map((r) => readEntry(r, "")));
-        results.failedPaths = failedPaths;
-        return results;
-      }
-    }
-
-    if (dt.files && dt.files.length > 0) {
-      for (let i = 0; i < dt.files.length; i++) {
-        const f = dt.files[i];
-        try {
-          const buf = await f.arrayBuffer();
-          results.push({ relPath: f.name, isDir: false, base64: arrayBufferToBase64(buf) });
-        } catch {
-          failedPaths.push(f.name);
-        }
-      }
-    }
-    results.failedPaths = failedPaths;
-    return results;
-  }
-
-  // 构造符合 VS Code 原生编辑区拖拽协议的 `CodeEditors` JSON 数据（支持从左栏直接拖进中间打开标签页）
-  function buildVscodeEditorDragData(absPath) {
-    const norm = String(absPath || "").replace(/\\/g, "/");
-    const uri = toFileUri(absPath);
-    return JSON.stringify([
-      {
-        resource: {
-          $mid: 1,
-          fsPath: absPath,
-          external: uri,
-          path: norm.startsWith("/") ? norm : "/" + norm,
-          scheme: "file",
-        },
-        isExternal: true,
-      },
-    ]);
   }
 
   // 判断用户从左栏拖出文件并在窗口右侧松手时，是否应自动桥接挂载为右侧 Side Chat 附件
@@ -2222,7 +2005,10 @@
       if (activeDragSession) activeDragSession.internalDropHandled = true;
       const dt = ev.dataTransfer;
       const altCopy = Boolean(ev.altKey);
-      const { paths, internal } = extractDroppedPaths(dt);
+      const captured = captureDrop(dt || {});
+      const paths = captured.filePaths;
+      const internal = captured.internal || (!paths.length && !captured.unread.length ? activeInternalDrag : null);
+      if (!paths.length && internal?.path) paths.push(internal.path);
       clearDragVisuals();
       activeInternalDrag = null;
 
@@ -2256,9 +2042,9 @@
           });
           return;
         }
-        if (paths.length > 0) {
+        if (paths.length || captured.unread.length) {
           state.forceNextStateRender = true;
-          vscode.postMessage({ type: "dropOpenProject", sourcePaths: paths });
+          vscode.postMessage({ type: "dropOpenProject", sourcePaths: paths, missingPaths: captured.unread.length });
         }
         return;
       }
@@ -2276,6 +2062,21 @@
         return;
       }
 
+      // 同批文件可能部分有绝对路径、部分只有内容。先导入内容，再按原有模式移动或复制路径。
+      const unread = captured.unread;
+      if (unread.length && !internal) {
+        const { entries, failures } = targetDir
+          ? await readDroppedPayload(captured, { includeDirectories: true })
+          : { entries: [], failures: [{ error: "Choose a destination folder for files without local paths." }] };
+        vscode.postMessage({
+          type: "uploadDroppedEntries", targetDir, targetSessionKey, entries,
+          failedPaths: failures.map(f => [f.path, f.error].filter(Boolean).join(": ")),
+        });
+        if (!entries.length && !paths.length) return;
+      }
+      if (!unread.length && !paths.length) return;
+      if (typeof onDropSuccess === "function") onDropSuccess();
+      state.forceNextStateRender = true;
       if (paths.length > 0) {
         let mode = defaultMode;
         if (altCopy) {
@@ -2286,8 +2087,6 @@
           mode = targetDir ? "auto" : "linkSessionOnly";
         }
 
-        if (typeof onDropSuccess === "function") onDropSuccess();
-        state.forceNextStateRender = true;
         vscode.postMessage({
           type: "dropFsEntries",
           sourcePaths: paths,
@@ -2297,24 +2096,6 @@
           mode,
           sourceOrigin: internal ? "internal" : "external",
         });
-        return;
-      }
-
-      // 回退：Finder 沙箱未暴露本地路径时读取二进制流写入 targetDir
-      // Fallback: stream files & folders via webkitGetAsEntry when OS Finder drops omit file:// URIs
-      if (targetDir && dt) {
-        const uploaded = await readWebkitEntriesFromDrop(dt);
-        if (uploaded.length > 0 || (uploaded.failedPaths && uploaded.failedPaths.length > 0)) {
-          if (uploaded.length > 0 && typeof onDropSuccess === "function") onDropSuccess();
-          state.forceNextStateRender = true;
-          vscode.postMessage({
-            type: "uploadDroppedEntries",
-            targetDir,
-            targetSessionKey,
-            entries: uploaded,
-            failedPaths: uploaded.failedPaths || [],
-          });
-        }
       }
     });
   }
@@ -2322,7 +2103,6 @@
   // 绑定底部「向上拖出子文件夹」与「从会话列表移出」双快捷放置槽
   // Wire bottom Quick Drop-Out zones ("Attach to Side Chat", "Move Out to Parent", "Promote", & "Remove from Session")
   function bindAttachmentDrop(target, harness) {
-    const { hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubAttachmentDrop;
     function accept(event) {
       if (!hasFileDragTypes(event.dataTransfer)) return false;
       event.preventDefault();
@@ -2368,7 +2148,7 @@
     ev.preventDefault();
     ev.stopPropagation();
     if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    const payload = activeInternalDrag || captureDrop(ev.dataTransfer).internal;
     clearDragVisuals();
     activeInternalDrag = null;
     if (!payload || !payload.path) return;
@@ -2407,7 +2187,7 @@
     ev.preventDefault();
     ev.stopPropagation();
     if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    const payload = activeInternalDrag || captureDrop(ev.dataTransfer).internal;
     clearDragVisuals();
     activeInternalDrag = null;
     if (!payload || !payload.path || !payload.sessionKey) return;
@@ -2435,7 +2215,7 @@
     ev.preventDefault();
     ev.stopPropagation();
     if (activeDragSession) activeDragSession.internalDropHandled = true;
-    const payload = activeInternalDrag || extractDroppedPaths(ev.dataTransfer).internal;
+    const payload = activeInternalDrag || captureDrop(ev.dataTransfer).internal;
     clearDragVisuals();
     activeInternalDrag = null;
     if (!payload) return;

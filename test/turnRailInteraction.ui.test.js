@@ -28,7 +28,7 @@ async function run() {
       "/rail": ["text/html", railHtml()],
       "/themes/glass.css": ["text/css", fs.readFileSync(path.join(root,"themes/glass.css"),"utf8")],
       "/media/turnRail.css": ["text/css", fs.readFileSync(path.join(root,"media/turnRail.css"),"utf8")],
-      "/media/attachmentDrop.js": ["application/javascript", fs.readFileSync(path.join(root,"media/attachmentDrop.js"),"utf8")],
+      "/media/fileDragAndDrop.js": ["application/javascript", fs.readFileSync(path.join(root,"media/fileDragAndDrop.js"),"utf8")],
       "/media/turnRail.js": ["application/javascript", fs.readFileSync(path.join(root,"media/turnRail.js"),"utf8")],
     };
     const hostHtml = `<!doctype html><link rel="stylesheet" href="/themes/glass.css">

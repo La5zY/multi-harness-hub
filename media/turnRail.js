@@ -681,7 +681,7 @@
     railNav.addEventListener("lostpointercapture", cancelScrub);
   }
 
-  const { hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubAttachmentDrop;
+  const { hasFileDragTypes, captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
 
   // 刷新拖拽保活看门狗：若拖拽在窗口外取消导致未收到 dragleave，超时后自动收起投递层绝不遮挡点击
   function refreshDropWatchdog(timeoutMs = 1200) {

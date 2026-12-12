@@ -261,7 +261,7 @@ async function run() {
     await page.route(origin + "/**", (route) => {
       const file = new URL(route.request().url()).pathname;
       if (file === "/") return route.fulfill({ contentType: "text/html", body: html });
-      if (file === "/media/attachmentDrop.js" || file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
+      if (file === "/media/fileDragAndDrop.js" || file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
         return route.fulfill({ path: path.join(root, file) });
       }
       return route.abort();
@@ -319,6 +319,19 @@ async function run() {
     assert.equal(await group.locator(".proj-h-ic").count(), 0);
     await send({ type: "dirEntries", dirPath: dir, entries: [{ name: "说明.md", path: dir + "/说明.md", isDir: false }] });
     await group.locator(".tree-label", { hasText: "说明.md" }).waitFor();
+
+    // 一个拖放事件同时提供一个磁盘路径和两份同名内存文件。每份只投递一次。
+    await group.locator(".project-header").first().evaluate(el => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.setData("text/uri-list", "file:///workspace/clip%23%3F.pdf");
+      for (const value of ["A", "B"]) dataTransfer.items.add(new File([value], "same.pdf"));
+      el.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    });
+    await waitForMessage({ type: "dropFsEntries", targetDir: dir });
+    const uploads = await page.evaluate(() => window.sent.filter(m => ["uploadDroppedEntries", "dropFsEntries"].includes(m.type)));
+    assert.equal(uploads.length, 2);
+    assert.deepEqual(uploads[0].entries.map(e => [e.rootIndex, e.relPath, e.base64]), [[0, "same.pdf", "QQ=="], [1, "same.pdf", "Qg=="]]);
+    assert.deepEqual(uploads[1].sourcePaths, ["/workspace/clip#?.pdf"]);
 
     const participant = { id: "task", title: "项目中的任务", harness: "codex", belongsToRealProject: true };
     const harnesses = ["codex", "claude", "antigravity"];

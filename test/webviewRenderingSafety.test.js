@@ -40,7 +40,7 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
   let content = "";
   const server = http.createServer((req, res) => {
     if (req.url === "/") return res.end(content);
-    if (/^\/media\/(?:nexusDashboard|agentSessionsSidebar|attachmentDrop)\.(js|css)$/.test(req.url)) {
+    if (/^\/media\/(?:nexusDashboard|agentSessionsSidebar|fileDragAndDrop)\.(js|css)$/.test(req.url)) {
       res.setHeader("Content-Type", req.url.endsWith("js") ? "text/javascript" : "text/css");
       return res.end(fs.readFileSync(path.join(__dirname, "..", req.url)));
     }
@@ -162,7 +162,7 @@ test("VS Code webview wrapper forwards queued and live updates while direct cros
         if (["/index.html", "/fake.html"].includes(url.pathname)) {
           return route.fulfill({ path: path.join(process.env.HUB_TEST_WEBVIEW_PRE, url.pathname) });
         }
-        if (/^\/media\/(?:agentSessionsSidebar|nexusDashboard|turnRail|attachmentDrop)\.(?:css|js)$/.test(url.pathname)) {
+        if (/^\/media\/(?:agentSessionsSidebar|nexusDashboard|turnRail|fileDragAndDrop)\.(?:css|js)$/.test(url.pathname)) {
           return route.fulfill({ path: path.join(__dirname, "..", url.pathname) });
         }
         return route.abort();

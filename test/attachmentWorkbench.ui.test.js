@@ -40,7 +40,7 @@ async function launchFixture(chromium) {
   const extension = path.join(dir, "fixture");
   const workspace = path.join(dir, "workspace");
   for (const p of [extension, workspace, path.join(extension, "media")]) fs.mkdirSync(p, { recursive: true });
-  for (const name of ["attachmentDrop.js", "turnRail.js", "turnRail.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
+  for (const name of ["fileDragAndDrop.js", "turnRail.js", "turnRail.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
   fs.copyFileSync(path.join(root, "src/ui/turnRailTemplate.js"), path.join(extension, "turnRailTemplate.js"));
   fs.writeFileSync(path.join(extension, "package.json"), JSON.stringify({
     name: "attachment-workbench-fixture", publisher: "fixture", version: "1.0.0",

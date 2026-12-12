@@ -6840,8 +6840,9 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     "agentSessionsSidebar.js must guard scrollActiveProjectAndSessionIntoView with lastUserScrollAt and lastAutoScrolledSessionKey"
   );
   assert.ok(
-    webviewJsSrc.includes("encodeURIComponent(seg)"),
-    "agentSessionsSidebar.js toFileUri must segment-encode # and ? safely"
+    webviewJsSrc.includes("window.hubFileDragAndDrop") &&
+      fs.readFileSync(path.join(rootDir, "media", "fileDragAndDrop.js"), "utf8").includes("encodeURIComponent(seg)"),
+    "shared toFileUri must segment-encode # and ? safely"
   );
 
   // 2. Neutral ~/.multi-harness-hub/Conversations mount for 0-folder Codex compatibility + collapse-safe Explorer header hiding
