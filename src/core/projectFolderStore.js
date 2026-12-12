@@ -121,34 +121,46 @@ function bucketSlug(name) {
 }
 
 // 旧台账和 DAG 不记录项目路径。仅信任自动生成的记忆头或一致的制品元数据。
-function legacyBucketOwner(dir) {
+function legacyBucketOwner(dir, hintOnly = false) {
   const owners = new Set();
   let hasUnscopedArtifact = false;
   const memory = path.join(dir, "SHARED_MEMORY.md");
   let fd;
   try {
-    fd = fs.openSync(memory, "r");
+    fd = fs.openSync(memory, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
   if (fd !== undefined) {
     try {
+      if (!fs.fstatSync(fd).isFile()) return "";
       const head = Buffer.alloc(16384);
       const bytes = fs.readSync(fd, head, 0, head.length, 0);
       const [title, root] = head.toString("utf8", 0, bytes).split(/\r?\n/);
       if (title.startsWith("# Project Shared Memory · ")) {
         const match = /^> Workspace Root: `(.+)`$/u.exec(root);
         if (match && path.isAbsolute(match[1])) owners.add("path:" + projectPathSpelling(match[1]));
-        else if (root?.startsWith("> Scope: ")) owners.add("virtual:" + root.slice(9));
+        else if (root?.startsWith("> Scope: ")) {
+          const name = root.slice(9);
+          // 2.0.21 在匿名工作区写入固定展示名；同名用户项目在另一目录。
+          const anonymous = name === "Workspace Project" && path.basename(dir) === "project-c0c06434";
+          owners.add("virtual:" + (anonymous ? "workspace" : name));
+        }
       }
     } finally { fs.closeSync(fd); }
   }
+  if (hintOnly && owners.size) return owners.values().next().value;
   const studio = path.join(dir, "studio");
   if (fs.existsSync(studio)) for (const file of fs.readdirSync(studio)) {
     if (!file.endsWith(".json")) continue;
     const record = JSON.parse(fs.readFileSync(path.join(studio, file), "utf8"));
-    if (record.projectPath && path.isAbsolute(record.projectPath)) owners.add("path:" + projectPathSpelling(record.projectPath));
+    if (record.projectPath && path.isAbsolute(record.projectPath)) {
+      const owner = "path:" + projectPathSpelling(record.projectPath);
+      if (hintOnly) return owner; // 一件制品足以定位候选，实际接管时再核验该桶全部制品。
+      owners.add(owner);
+    }
     else if (record.projectPath) return "";
+    else if (hintOnly) return "";
     else hasUnscopedArtifact = true;
   }
   if (owners.size !== 1) return "";
@@ -156,38 +168,43 @@ function legacyBucketOwner(dir) {
   return hasUnscopedArtifact && owner.startsWith("path:") ? "" : owner;
 }
 
-// 旧目录不含完整路径。仅把目录名作为候选索引，实际归属始终重新读取标记或记忆。
+// 名称只能找到未声明归属的候选。跨目录别名通过真实路径归属反查，索引从不代替最终核验。
 const legacyDirectoryIndexes = new Map();
-function legacyDirectories(base, slug) {
+function legacyDirectoryIndex(base) {
   let stat;
   try { stat = fs.statSync(base, { bigint: true }); }
-  catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  catch (error) { if (error.code === "ENOENT") return null; throw error; }
   const stamp = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs].join(":");
-  let index = legacyDirectoryIndexes.get(base);
-  if (!index || index.stamp !== stamp || Date.now() >= index.expires) {
-    const names = new Map();
-    for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
-      const parts = entry.isDirectory() && /^(.+)-[a-f0-9]{8}$/u.exec(entry.name);
-      if (!parts) continue;
-      const key = parts[1].toLowerCase();
-      if (!names.has(key)) names.set(key, []);
-      names.get(key).push(path.join(base, entry.name));
-    }
-    index = { stamp, names, expires: Date.now() + 1000 };
-    if (legacyDirectoryIndexes.size >= 8) legacyDirectoryIndexes.delete(legacyDirectoryIndexes.keys().next().value);
-    legacyDirectoryIndexes.set(base, index);
+  const cached = legacyDirectoryIndexes.get(base);
+  if (cached && cached.stamp === stamp && Date.now() < cached.expires) return cached;
+  const names = new Map(), owners = new Map();
+  for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+    const parts = entry.isDirectory() && /^(.+)-[a-f0-9]{8}$/u.exec(entry.name);
+    if (!parts) continue;
+    const slug = parts[1].toLowerCase(), dir = path.join(base, entry.name);
+    if (!names.has(slug)) names.set(slug, []);
+    names.get(slug).push(dir);
+    try {
+      const owner = readLegacyOwner(dir, true);
+      if (!owner) continue;
+      if (!owners.has(owner)) owners.set(owner, []);
+      owners.get(owner).push(dir);
+    } catch { /* 不相关目录可能不可读。与当前项目匹配的候选在下方逐一核验。 */ }
   }
-  return index.names.get(slug.toLowerCase()) || [];
+  const index = { stamp, names, owners, expires: Date.now() + 1000 };
+  if (!cached && legacyDirectoryIndexes.size >= 8) legacyDirectoryIndexes.delete(legacyDirectoryIndexes.keys().next().value);
+  legacyDirectoryIndexes.set(base, index);
+  return index;
 }
 
 // 标记一经写入可在用户编辑共享记忆后继续验证；缺少标记时核对现存资料。
-function readLegacyOwner(dir) {
+function readLegacyOwner(dir, hintOnly = false) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, ".hub-project-owner-v2.json"), "utf8"))?.owner || ""; }
   catch (error) {
     if (error instanceof SyntaxError) return "";
     if (error.code !== "ENOENT") throw error;
   }
-  try { return legacyBucketOwner(dir); }
+  try { return legacyBucketOwner(dir, hintOnly); }
   catch (error) { if (error instanceof SyntaxError) return ""; throw error; }
 }
 
@@ -203,16 +220,24 @@ function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
   const matching = [];
   const unclaimed = [];
   const oldSlug = bucketSlug(projectNameFromPath(canonicalRoot) || projectName || "project");
-  const candidates = new Set(legacyDirectories(base, oldSlug));
-  if (slug !== oldSlug) for (const candidate of legacyDirectories(base, slug)) candidates.add(candidate);
+  const index = legacyDirectoryIndex(base);
+  const sameName = new Set([...(index?.names.get(oldSlug.toLowerCase()) || []), ...(index?.names.get(slug.toLowerCase()) || [])]);
+  const candidates = new Set([...sameName, ...(index?.owners.get(owner) || [])]);
+  let unreadable;
   for (const legacy of candidates) {
-    const oldOwner = readLegacyOwner(legacy);
-    if (oldOwner === owner) matching.push(legacy);
-    else if (!oldOwner) {
-      try { if (fs.readdirSync(legacy).length) unclaimed.push(legacy); }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
+    try {
+      const oldOwner = readLegacyOwner(legacy);
+      if (oldOwner === owner) matching.push(legacy);
+      else if (!oldOwner && sameName.has(legacy) && fs.readdirSync(legacy).length) unclaimed.push(legacy);
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        unclaimed.push(legacy);
+        unreadable = error;
+      }
     }
   }
+  // 已确认的项目可继续读写。连一个候选都无法验证时保留原始错误，避免瞬时故障分裂数据。
+  if (unreadable && !matching.length && !fs.existsSync(dir)) throw unreadable;
   if (matching.length === 1 && !fs.existsSync(dir)) {
     const legacy = matching[0];
     const marker = path.join(legacy, ".hub-project-owner-v2.json");

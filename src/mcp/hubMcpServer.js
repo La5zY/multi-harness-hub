@@ -69,7 +69,7 @@ const {
   ensureLocalDaemonRunning,
   parseRoomJoinInput,
   MAX_ROOM_REQUEST_UNITS,
-  listLanIpv4Addresses,
+  createHostedRoom,
 } = require("../daemon/liveRoomDaemon");
 const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
 const { ProviderRegistry } = require("../providers/harnessProviderRegistry");
@@ -889,7 +889,10 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     /* ---- Live Collaboration Room & Daemon ---- */
     case "hub_room_status": {
-      if (args.autoStartDaemon) await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+      if (args.autoStartDaemon) {
+        const started = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+        if (!started.ok) return started;
+      }
       const st = await getDaemonStatus(BASE_HOME, projectPath);
       const roomState =
         st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId
@@ -903,7 +906,7 @@ async function executeMcpTool(name, rawArgs = {}) {
       const activeRoom = st.activeRoom && {
         mode: st.activeRoom.mode, roomId: st.activeRoom.roomId, projectPath: st.activeRoom.projectPath,
       };
-      return { ok: true, running: st.running, health: st.health, info, activeRoom, roomState: roomState?.ok ? roomState : null };
+      return { ok: true, running: st.running, health: st.health, daemonError: st.error, info, activeRoom, roomState: roomState?.ok ? roomState : null };
     }
 
     case "hub_room_create_or_join": {
@@ -941,39 +944,10 @@ async function executeMcpTool(name, rawArgs = {}) {
 
       const daemon = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
       if (!daemon.ok) return daemon;
-      const created = await httpJsonRequest(
-        "POST",
-        `${daemon.info.localApiUrl}/api/rooms/create`,
-        {
-          name: args.roomName || `${projectName} Live Room`,
-          projectPath,
-          peerName: args.peerName || os.userInfo().username || os.hostname(),
-        },
-        { "X-Daemon-Token": daemon.info.token }
-      );
-      if (created?.ok) {
-        const local = parseRoomJoinInput(created.localUrl);
-        const lan = parseRoomJoinInput(created.lanUrl);
-        if (!local || !lan || local.apiBaseUrl !== daemon.info.localApiUrl ||
-            ![daemon.info.localApiUrl, ...listLanIpv4Addresses().map(ip => `http://${ip}:${daemon.info.port}`)].includes(lan.apiBaseUrl) ||
-            [local, lan, created.room].some(binding => binding?.roomId !== created.roomId || binding?.inviteToken !== created.inviteToken)) {
-          return { ok: false, error: "Local daemon did not confirm the room and its invite addresses" };
-        }
-        writeActiveRoomConfig(
-          {
-            mode: "host",
-            apiBaseUrl: daemon.info.localApiUrl,
-            lanUrl: `${lan.apiBaseUrl}/room/${lan.roomId}?token=${encodeURIComponent(lan.inviteToken)}`,
-            localUrl: `${local.apiBaseUrl}/room/${local.roomId}?token=${encodeURIComponent(local.inviteToken)}`,
-            roomId: created.roomId,
-            inviteToken: created.inviteToken,
-            projectPath,
-          },
-          BASE_HOME,
-          projectPath
-        );
-      }
-      return created;
+      return createHostedRoom(daemon.info, {
+        projectPath, roomName: args.roomName || `${projectName} Live Room`,
+        peerName: args.peerName || os.userInfo().username || os.hostname(),
+      }, BASE_HOME);
     }
 
     case "hub_room_list_peers":

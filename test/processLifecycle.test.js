@@ -279,9 +279,9 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     const auth = {"X-Room-Token": room.inviteToken};
     const checkRoom = () => {
       const data = daemon.rooms.get("release");
-      for (const name of ["peers", "artifacts", "exposedPorts"]) assert.equal(Object.getPrototypeOf(data[name]), null);
-      assert.equal(data.peers.alice.peerId, "alice");
-      assert.equal(data.artifacts.notes.title, "Release notes");
+      for (const name of ["peers", "artifacts", "exposedPorts"]) assert.ok(data[name] instanceof Map);
+      assert.equal(data.peers.get("alice").peerId, "alice");
+      assert.equal(data.artifacts.get("notes").title, "Release notes");
     };
     const update = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {artifact: {id: "notes", title: "Release notes"}}, auth);
     assert.equal(update.ok, true);
@@ -289,16 +289,21 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     await daemon.close();
     daemon = await startLiveRoomServer(options);
     checkRoom();
+    const stateReply = await httpJsonRequest("GET", route("/api/rooms/release/state"), null, auth);
+    assert.equal(stateReply.room.peers.alice.role, "host");
+    assert.equal(stateReply.room.artifacts.notes.title, "Release notes");
+    assert.ok(stateReply.artifacts.some(artifact => artifact.id === "notes"));
+    assert.equal(stateReply.room.inviteToken, undefined);
     const savedStore = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");
     const savedBytes = fs.readFileSync(savedStore);
-    const savedState = JSON.stringify(daemon.rooms.get("release"));
+    const savedState = JSON.stringify(daemon.rooms.get("release"), (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
     for (const action of ["create","join"]) {
       for (const peerId of [7,null," ","p".repeat(257)]) {
         const result = await httpJsonRequest("POST", route("/api/rooms/" + action), {
           roomId:"release", inviteToken:room.inviteToken, peerId, name:"Should remain unchanged",
         });
         assert.equal(result.status,400);
-        assert.equal(JSON.stringify(daemon.rooms.get("release")),savedState);
+        assert.equal(JSON.stringify(daemon.rooms.get("release"), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),savedState);
         assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
       }
     }
@@ -306,7 +311,7 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
       roomId:"release", inviteToken:room.inviteToken, peerId:"alice",
     });
     assert.equal(hostCollision.status,409);
-    assert.equal(daemon.rooms.get("release").peers.alice.role,"host");
+    assert.equal(daemon.rooms.get("release").peers.get("alice").role,"host");
     assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
     for (const invalidPart of [
       {artifacts: [{id:"notes", title:"Changed"}, {id:7}]},
@@ -317,7 +322,7 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
         sharedSessions:["new"], message:"new event", ...invalidPart,
       }, auth);
       assert.equal(rejection.status,400);
-      assert.equal(JSON.stringify(daemon.rooms.get("release")),savedState);
+      assert.equal(JSON.stringify(daemon.rooms.get("release"), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),savedState);
       assert.deepEqual(fs.readFileSync(savedStore),savedBytes);
     }
     const validBatch = await httpJsonRequest("POST", route("/api/rooms/release/sync"), {
@@ -325,8 +330,8 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     }, auth);
     assert.equal(validBatch.ok,true);
     const revised = daemon.rooms.get("release").artifacts;
-    assert.equal(revised.notes.title,"Revised");
-    assert.equal(revised["Release 说明-2"].title,"Second");
+    assert.equal(revised.get("notes").title,"Revised");
+    assert.equal(revised.get("Release 说明-2").title,"Second");
     const defaultHost = await httpJsonRequest("POST", route("/api/rooms/create"), {roomId:"second"});
     assert.equal(defaultHost.ok,true);
     assert.ok(Object.keys(defaultHost.room.peers).some(id => id.startsWith("peer-")));
@@ -338,6 +343,13 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
       if (addition.peerId) assert.equal(joined.peerId,addition.peerId);
       else assert.match(joined.peerId,/^peer-[a-f0-9]+$/);
     }
+    const member = daemon.rooms.get("release").peers.get("协作者 2");
+    const again = await httpJsonRequest("POST", route("/api/rooms/join"), {
+      roomId:"release", inviteToken:room.inviteToken, peerId:"协作者 2", peerName:"Updated name",
+    });
+    assert.equal(again.room.peers["协作者 2"].joinedAt,member.joinedAt);
+    assert.equal(again.room.peers["协作者 2"].peerName,"Updated name");
+    assert.equal(JSON.parse(fs.readFileSync(savedStore,"utf8")).rooms.release.artifacts.notes.title, "Revised");
     const daemonInfoFile = path.join(baseHome, ".multi-harness-hub", "daemon.json");
     const info = JSON.parse(fs.readFileSync(daemonInfoFile, "utf8"));
     fs.writeFileSync(daemonInfoFile, JSON.stringify({...info, localApiUrl: "http://example.test"}));

@@ -2,6 +2,13 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.1.1] - 2026-12-11
+
+- Git review reads bounded snapshots of untracked files. Codex detects replaced window logs, including a replacement with the previous file size and modification time.
+- The sidebar, Nexus and conversation rail check the origin of incoming UI messages. Native turn navigation keeps request data separate from the operating system script and checks the foreground before sending each key.
+- Old project directories are discovered from ownership records. The Hub preserves ambiguous copies for review. Feed excerpts, project notes and file summaries handle incomplete markup and preserve literal code examples.
+- Local handoff and Live Room sharing validate the selected communication files and project records. Invalid registrations or share requests leave existing records intact.
+
 ## [2.1.0] - 2026-12-11
 
 - The Side Chat turn rail picks up new messages while a conversation is open. Codex reconciles native history with the live log, keeps the same turn selected when late replies arrive, and shows checkpoints for long conversations. The turn picker lists the full history.

@@ -69,8 +69,11 @@ test("routes exactly once to a private open Side Chat window", async (t) => {
     const raw = fs.readFileSync(file, "utf8");
     assert.ok(!raw.includes(request.prompt));
     if (process.getuid) assert.equal(fs.statSync(file).mode & 0o077, 0);
+  }
+  for (const window of windows) {
+    const {port} = await window.ready;
     const status = await new Promise((resolve, reject) => {
-      const req = http.request({ host: "127.0.0.1", port: JSON.parse(raw).port, method: "POST", path: "/side-chat" }, (res) => {
+      const req = http.request({ host: "127.0.0.1", port, method: "POST", path: "/side-chat" }, (res) => {
         res.resume();
         resolve(res.statusCode);
       });
@@ -125,4 +128,39 @@ test("an unrelated hook cannot block the caller and a stalled window lease expir
   const expired = new Date(Date.now() - 60_000);
   fs.utimesSync(file, expired, expired);
   assert.equal((await dispatchToSideChatWindow(request)).calls, 2);
+});
+
+test("communication files pin the opened revision, retain exact file IDs and leave sharing errors intact", t => {
+  const { readCommunicationFile } = require("../src/core/communicationFiles");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hub-room-file-"));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const file = path.join(root, "active room.json");
+  fs.writeFileSync(file, "message", {mode:0o600});
+  const read = () => readCommunicationFile(root, file, {maxBytes:7, privateMode:true});
+  assert.equal(read().text, "message");
+  assert.throws(() => readCommunicationFile(root,file,{maxBytes:3}), /transfer limit/);
+  assert.throws(() => readCommunicationFile(root,path.join(root,"..","other"),{maxBytes:7}), /outside/);
+
+  // 部分 NTFS 标识超过 JS Number 的精度，两个相邻的 64 位值也必须区分。
+  const fstat = fs.fstatSync, lstat = fs.lstatSync;
+  const first = 2n ** 54n;
+  const a = t.mock.method(fs, "fstatSync", function(...args) {
+    const st = fstat.apply(this,args); st.ino = first; return st;
+  });
+  const b = t.mock.method(fs, "lstatSync", function(...args) {
+    const st = lstat.apply(this,args); st.ino = first + 1n; return st;
+  });
+  assert.throws(read,/identity changed/);
+  a.mock.restore(); b.mock.restore();
+
+  const open = fs.openSync;
+  const c = t.mock.method(fs, "openSync", function(target, ...args) {
+    if (target === file) throw Object.assign(Error("file in use"), {code:"EBUSY"});
+    return open.call(this,target,...args);
+  });
+  assert.throws(read,{code:"EBUSY"});
+  c.mock.restore();
+  const d = t.mock.method(fs.realpathSync, "native", () => { throw Object.assign(Error("unavailable"),{code:"ENOSYS"}); });
+  assert.equal(read().text,"message");
+  d.mock.restore();
 });

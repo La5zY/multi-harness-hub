@@ -2608,15 +2608,11 @@ test("Stdio MCP server discovers the full tool catalog and completes Studio, roo
       assert.ok(listResp.result.tools.some((t) => t.name === "hub_ask_peer_agent"));
 
       // 对真实 stdio 状态响应做检查，隔离的回环守护进程和房间只使用临时测试账户。
-      const { startLiveRoomServer, httpJsonRequest, writeActiveRoomConfig } = require("../src/daemon/liveRoomDaemon");
+      const { startLiveRoomServer, createHostedRoom } = require("../src/daemon/liveRoomDaemon");
       const localDaemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: fakeHome });
       try {
-        const room = await httpJsonRequest("POST", localDaemon.info.localApiUrl + "/api/rooms/create",
-          { projectPath: projDir }, { "X-Daemon-Token": localDaemon.info.token });
+        const room = await createHostedRoom(localDaemon.info, { projectPath: projDir, roomName: "MCP test room" }, fakeHome);
         assert.ok(room.ok);
-        writeActiveRoomConfig({ mode: "host", roomId: room.roomId, projectPath: projDir,
-          apiBaseUrl: localDaemon.info.localApiUrl, localUrl: room.localUrl,
-          lanUrl: room.lanUrl, inviteToken: room.inviteToken }, fakeHome, projDir);
         const status = await callTool("hub_room_status");
         assert.equal(status.info.port, localDaemon.info.port);
         assert.equal(status.activeRoom.roomId, room.roomId);
@@ -2748,10 +2744,12 @@ test("Live Room credential files use owner-only permissions on creation, restart
   let daemon;
   try {
     daemon = await startLiveRoomServer({ host: "127.0.0.1", baseHome: temp });
+    const cfg = { roomId: "fixture", projectPath: temp, inviteToken: "test-invite-for-this-room" };
     const created = await httpJsonRequest("POST", daemon.info.localApiUrl + "/api/rooms/create",
-      { roomId: "fixture" }, { "X-Daemon-Token": daemon.info.token });
-    assert.ok(created.ok);
-    const cfg = { roomId: created.roomId, projectPath: temp, inviteToken: created.inviteToken };
+      cfg, { "X-Daemon-Token": daemon.info.token });
+    assert.equal(created.ok, true);
+    assert.equal(created.roomId, cfg.roomId);
+    assert.equal(created.inviteToken, cfg.inviteToken);
     writeActiveRoomConfig(cfg, temp, temp);
     check();
     await daemon.close();

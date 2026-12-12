@@ -253,3 +253,23 @@ test("generated macOS fallback stops before sending a second arrow when a differ
   assert.equal(result, "ERR_NOT_FRONTMOST:1");
   assert.deepEqual(posts.filter(e => e.down).map(e => e.code), [58, 126]);
 });
+
+test("cancelling a turn helper reaps an owned process that ignores graceful termination", { skip: process.platform === "win32", timeout: 10000 }, async t => {
+  const { spawn } = require("node:child_process");
+  const { once } = require("node:events");
+  let cancel;
+  let closed;
+  const result = stepper.runCodexTurnStepSequence(["up"], {
+    platform: "darwin", hostPid: 42,
+    registerKill(handler) { cancel = handler; },
+    spawnImpl() {
+      const child = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000);']);
+      t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
+      closed = once(child, "close");
+      child.stdout.once("data", () => cancel());
+      return child;
+    },
+  });
+  assert.deepEqual(await result, { ok: false, reason: "cancelled" });
+  assert.equal((await closed)[1], "SIGKILL");
+});

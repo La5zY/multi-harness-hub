@@ -151,7 +151,7 @@ function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocuse
         }, HEARTBEAT_MS);
         heartbeat.unref();
         server.unref();
-        resolve();
+        resolve({ port: entry.port });
       } catch (error) { server.close(); reject(error); }
     });
   });

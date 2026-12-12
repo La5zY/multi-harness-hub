@@ -11,7 +11,7 @@ const path = require("node:path");
 const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const executeFile = promisify(execFile);
-const { findBinary } = require("./cliProcesses");
+const { findBinary, terminateOwnedChild } = require("./cliProcesses");
 const { macAccessibility } = require("./codexAccessibilityNavigation.jxa");
 
 // Codex rechecks smooth-scroll alignment 350 ms after dispatch.
@@ -227,7 +227,7 @@ async function runLinuxTurnSteps(tool, steps, hostPid, interval, timeout, regist
   const controller = new AbortController();
   let reason = "cancelled";
   const timer = setTimeout(() => { reason = "timeout"; controller.abort(); }, timeout);
-  const opts = { encoding: "utf8", signal: controller.signal, maxBuffer: 4096 };
+  const opts = { encoding: "utf8", signal: controller.signal, killSignal: "SIGKILL", maxBuffer: 4096 };
   try {
     registerKill?.(() => controller.abort());
     for (let i = 0; i < steps.length; i++) {
@@ -325,9 +325,7 @@ function runCodexTurnStepSequence(
 
     // 在用户连点新节点或切换会话时立即终止当前正在执行的按键步进子进程
     const killNow = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
       finish({ ok: false, reason: "cancelled" });
     };
 
@@ -337,9 +335,7 @@ function runCodexTurnStepSequence(
     }
 
     timer = setTimeout(() => {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      terminateOwnedChild(child);
       finish({ ok: false, reason: "timeout" });
     }, maxDurationMs);
 

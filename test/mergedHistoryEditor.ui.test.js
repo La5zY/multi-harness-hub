@@ -141,6 +141,12 @@ async function run() {
     const context = cdp.contexts()[0];
     const target = '[data-session-key="codex:test-primary"]';
     const sidebar = await findFrame(context, frame => frame.locator(target).isVisible(), host);
+    // 可见行来自真实扩展宿主；其他来源发来的普通空列表不得替换该状态。
+    assert.ok(await sidebar.evaluate(() => window.origin && window.origin !== "null"));
+    await sidebar.evaluate(() => window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://other.invalid", source: window, data: { type: "state", sessions: [], projects: [] },
+    })));
+    assert.equal(await sidebar.locator(target).count(), 1);
     assert.equal(await sidebar.locator('[data-session-key="codex:test-source"]').count(), 0);
     await sidebar.locator(target + " .session-title").click();
     for (let i = 0; i < 100 && !readEvents().some(e => e.type === "native"); i++) {

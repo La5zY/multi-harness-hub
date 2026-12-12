@@ -14,7 +14,7 @@ function railHtml() {
   mod.filename = file;
   mod.require = id => id === "vscode" ? { Uri: { joinPath: (base, ...parts) => base + "/" + parts.join("/") } } : require(id);
   mod._compile(fs.readFileSync(file, "utf8"), file);
-  return mod.exports.buildTurnRailHtml({ asWebviewUri: value => value, cspSource: "'self'" }, "http://hub.test", "codex");
+  return mod.exports.buildTurnRailHtml({ asWebviewUri: value => value, cspSource: "'self'" }, "https://hub.test", "codex");
 }
 
 // 在真实 Chromium iframe 中发送受信任鼠标输入，核对按下的 DOM 节点和提交的宿主跳转消息。
@@ -51,7 +51,7 @@ async function run() {
       } });
       document.addEventListener("pointerdown", e => window.downs.push(e.target.closest(".tdr-node")?.dataset.turnIdx), true);
     });
-    await page.goto("http://hub.test/");
+    await page.goto("https://hub.test/");
     const frame = page.frames().find(f => f.url().endsWith("/rail"));
     const outline = { harness: "codex", sessionId: "fixture", totalTurns: 18,
       turns: Array.from({ length: 18 }, (_, index) => ({ index, turnNumber: index + 1, prompt: "Question " + (index + 1) })) };
@@ -63,20 +63,21 @@ async function run() {
     }), data);
     await send({ type: "turnOutlineState", outline });
     // 第三方来源用真实浏览器 postMessage 发出正常的清空消息；宿主的同源更新仍然生效。
-    await page.route("http://foreign.test/fixture", route => route.fulfill({ contentType: "text/html",
-      body: '<script>parent.frames[0].postMessage({type:"turnOutlineState",outline:null},"http://hub.test");<\/script>' }));
+    await page.route("https://foreign.test/fixture", route => route.fulfill({ contentType: "text/html",
+      body: '<script>parent.frames[0].postMessage({type:"turnOutlineState",outline:null},"https://hub.test");<\/script>' }));
     await page.evaluate(() => new Promise(resolve => {
       const railWindow = document.querySelector("iframe").contentWindow;
       railWindow.addEventListener("message", function received(event) {
-        if (event.origin !== "http://foreign.test") return;
+        if (event.origin !== "https://foreign.test") return;
         railWindow.removeEventListener("message", received);
         resolve();
       });
       const unrelated = document.createElement("iframe");
       unrelated.hidden = true;
-      unrelated.src = "http://foreign.test/fixture";
+      unrelated.src = "https://foreign.test/fixture";
       document.body.appendChild(unrelated);
     }));
+    assert.equal(await frame.locator("#turnRailNav").evaluate(el => el.hidden), false, "foreign messages must not hide the active rail");
     const dots = frame.locator(".tdr-dot");
     await dots.first().waitFor({ state: "attached" });
     async function center(index) {

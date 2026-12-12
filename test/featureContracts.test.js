@@ -119,14 +119,14 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     const legacyPath = path.join(bucket.studioDir, "release-notes.json");
     fs.writeFileSync(legacyPath, JSON.stringify({id:"release notes", kind:"doc", title:"Older document", updatedAt:1}));
     await call("hub_room_share_artifact",{artifactId:"release notes"});
-    assert.equal(daemon.rooms.get(room.roomId).artifacts["release notes"].title,"Older document");
+    assert.equal(daemon.rooms.get(room.roomId).artifacts.get("release notes").title,"Older document");
     fs.writeFileSync(legacyPath, JSON.stringify({id:"release notes", projectPath:baseHome, title:"Other project"}));
-    const previousRoom = JSON.stringify(daemon.rooms.get(room.roomId));
+    const previousRoom = JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
     await call("hub_room_share_artifact",{artifactId:"release notes"},false);
     await call("hub_room_share_artifact",{},false);
-    assert.equal(JSON.stringify(daemon.rooms.get(room.roomId)),previousRoom);
+    assert.equal(JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),previousRoom);
     fs.unlinkSync(legacyPath);
-    const beforeShare = JSON.stringify(daemon.rooms.get(room.roomId));
+    const beforeShare = JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value);
     const originalMemory = fs.readFileSync(bucket.memoryFile);
     fs.unlinkSync(bucket.memoryFile);
     const anotherNote = path.join(baseHome,"ordinary-note.md");
@@ -134,7 +134,7 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     fs.linkSync(anotherNote,bucket.memoryFile);
     try {
       await call("hub_room_share_artifact",{...docId},false);
-      assert.equal(JSON.stringify(daemon.rooms.get(room.roomId)),beforeShare);
+      assert.equal(JSON.stringify(daemon.rooms.get(room.roomId), (_, value) => value instanceof Map ? Object.fromEntries(value) : value),beforeShare);
     } finally {
       fs.unlinkSync(bucket.memoryFile);
       fs.writeFileSync(bucket.memoryFile,originalMemory);
@@ -182,7 +182,16 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
         status = 200;
         reply = {ok:true, roomId:"release", inviteToken:"fixture", room:{roomId:"release",inviteToken:"fixture"},
           localUrl:inviteUrl, lanUrl:"https://example.test/room/release?token=fixture"};
-        await call("hub_room_create_or_join", {mode:"host"}, false);
+        const mismatched = await call("hub_room_create_or_join", {mode:"host"}, false);
+        assert.match(mismatched.error, /Cannot confirm the running/);
+        assert.equal(JSON.parse(fs.readFileSync(infoFile,"utf8")).port, remote.address().port);
+        assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
+        // 单独覆盖通过身份检查后，建房回执给出了错误房间或外部地址的情况。
+        const { createHostedRoom } = require("../src/daemon/liveRoomDaemon");
+        const rejected = await createHostedRoom({localApiUrl:origin, port:remote.address().port, token:"fixture"},
+          {projectPath, roomName:"Local", peerName:"Tester"}, baseHome);
+        assert.equal(rejected.ok, false);
+        assert.match(rejected.error, /did not confirm/);
         assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
       } finally { fs.writeFileSync(infoFile,info); }
     } finally { await new Promise(resolve => remote.close(resolve)); }
