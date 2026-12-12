@@ -2,7 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
-## [2.1.1] - 2026-12-11
+## [2.1.1] - Unreleased
+
+- Drop files onto a provider icon in Agent Sessions. File imports preserve same-name documents, distinguish missing data from empty files and report partial failures. The native chat controls its own composer.
+- Named projects without folders keep their own tasks, artifacts and notes. Changes from an outdated dashboard are rejected. Pinned Markdown examples survive refreshes.
+- A manual row selection stays independent of background activity and the native conversation used for turn navigation. Marking all recent conversations read now covers all three providers at their maximum settings.
+- Codex uses its configured model. Dispatch waits for the matching thread and turn, leaves the current chat in place for background tasks and avoids resending after a lost receipt.
 
 - Git review reads bounded snapshots of untracked files. Codex detects replaced window logs, including a replacement with the previous file size and modification time.
 - The sidebar, Nexus and conversation rail check the origin of incoming UI messages. Native turn navigation keeps request data separate from the operating system script and checks the foreground before sending each key.
