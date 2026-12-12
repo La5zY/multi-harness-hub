@@ -1,3 +1,4 @@
+// 按窗口记录并恢复挂载工作区后要继续的操作
 "use strict";
 
 function createPostMountActions(globalState, windowIdentity, standalonePath) {

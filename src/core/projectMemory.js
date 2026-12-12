@@ -1402,7 +1402,6 @@ module.exports = {
   isStandaloneProjectContext,
   unregisterCustomProject,
   remapCustomProjectOnDisk,
-  readDirectoryIdentity,
   syncProjectFoldersOnDisk,
   hideProjectInTopology,
   assignSessionToProject,

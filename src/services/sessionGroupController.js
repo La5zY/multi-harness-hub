@@ -1,7 +1,9 @@
+// 处理拖放合并、打开历史、成员移除与笔记备份
 "use strict";
 
 const fs = require("node:fs");
-const { resolveSessionGroupsPath, readSessionGroups, mergeSessionGroups, ungroupSession } = require("../core/sessionGroups");
+const { showMergedMemory } = require("./mergedMemoryPanel");
+const { resolveSessionGroupsPath, readSessionGroups, sameGroupMembers, mergeSessionGroups, ungroupSession } = require("../core/sessionGroups");
 const { supportsSessionHistory } = require("../core/historyEligibility");
 const { showMergedSessionHistory, isReadablePublicHistory } = require("./mergedSessionHistory");
 const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
@@ -11,9 +13,10 @@ function sessionKey(session) {
 }
 
 class SessionGroupController {
-  constructor({ vscode, registry, getConfig, continueTarget, selectTarget, refresh, baseHome, showHistory = showMergedSessionHistory }) {
-    Object.assign(this, { vscode, registry, getConfig, continueTarget, selectTarget, refresh, baseHome, showHistory });
+  constructor({ vscode, registry, getConfig, getSessionScope, continueTarget, selectTarget, refresh, baseHome, showHistory = showMergedSessionHistory }) {
+    Object.assign(this, { vscode, registry, getConfig, getSessionScope, continueTarget, selectTarget, refresh, baseHome, showHistory });
     this.panels = new Map();
+    this.memories = new Map();
     this.groupFile = resolveSessionGroupsPath(baseHome);
     this.onGroupFileChanged = () => {
       try { this._closeChangedPanels(readSessionGroups(this.baseHome)); }
@@ -35,8 +38,8 @@ class SessionGroupController {
     if (colon < 1) return null;
     const harness = key.slice(0, colon);
     const entry = this.registry.get(harness)?.findHistoryThread?.(key.slice(colon + 1), { includeArchived });
-    if (!entry) return null;
-    return { ...entry, key, harness, filePath: this._historyPath(entry) };
+    if (!entry || entry.id !== key.slice(colon + 1) || entry.harness !== harness) return null;
+    return { ...entry, ...this.getSessionScope?.(key), key, harness, nativeProjectPath: entry.projectPath, filePath: this._historyPath(entry) };
   }
 
   _historyPath(session) {
@@ -44,8 +47,12 @@ class SessionGroupController {
     return file && fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? file : "";
   }
 
-  async merge(contextKey) {
+  async merge(contextKey, options) {
     const groups = readSessionGroups(this.baseHome);
+    if (options && Object.hasOwn(options, "sourceKey")) {
+      if (typeof contextKey !== "string" || typeof options.sourceKey !== "string" || contextKey === options.sourceKey) return;
+      return this._mergeInto(groups, contextKey, [options.sourceKey], true);
+    }
     const hidden = new Set(groups.flatMap(group => group.sourceKeys));
     const sessions = [...this.registry.loadAll(this.getConfig()).sessions];
     const known = new Set(sessions.map(sessionKey));
@@ -79,17 +86,50 @@ class SessionGroupController {
       canPickMany: true, matchOnDescription: true, matchOnDetail: true,
     });
     if (!sources?.length) return;
-    const sourceKeys = sources.map(item => sessionKey(item.session));
-    for (const key of [targetKey, ...sourceKeys]) {
-      const session = this._nativeSession(key);
-      if (!session?.filePath || !await isReadablePublicHistory(session)) {
-        await this.vscode.window.showWarningMessage("Native history is unavailable for " + key + ".");
-        return;
+    return this._mergeInto(groups, targetKey, sources.map(item => sessionKey(item.session)), false);
+  }
+
+  // 拖到哪一行就在哪个原生会话继续。跨项目时先展示范围，不移动原生会话和目录。
+  async _mergeInto(groups, targetKey, sourceKeys, dropped) {
+    const keys = [targetKey, ...sourceKeys];
+    const roots = new Set(keys);
+    if (groups.some(group => group.sourceKeys.some(key => roots.has(key)))) {
+      this.refresh();
+      return this.vscode.window.showWarningMessage("A selected conversation already belongs to another group. Refresh and choose its main row.");
+    }
+    const sessions = keys.map(key => this._nativeSession(key));
+    const target = sessions[0];
+    if (sessions.some(session => !session?.filePath || !supportsSessionHistory(session))) {
+      return this.vscode.window.showWarningMessage("Native history is unavailable for this selection.");
+    }
+    const nested = groups.filter(group => sourceKeys.includes(group.targetKey));
+    const extra = nested.reduce((n, group) => n + group.sourceKeys.length, 0);
+    const crossesProjects = sessions.some(session => !session.projectPath || session.projectPath !== target.projectPath ||
+      session.projectId !== target.projectId || session.belongsToRealProject !== target.belongsToRealProject);
+    if ((dropped && crossesProjects) || extra) {
+      const describe = s => s.title + " · " + s.harness + " · " + ([s.projectName, s.projectPath].filter(Boolean).join(" · ") || "No project");
+      const detail = [
+        "Continue in " + describe(target),
+        ...sessions.slice(1).map(s => "Add " + describe(s)),
+        extra ? "Includes " + extra + " more grouped conversation(s) and their saved memory edits." : "",
+        "Local group only. Original chats, files and project memories stay in place. No messages will be sent.",
+      ].filter(Boolean).join("\n\n");
+      const answer = await this.vscode.window.showInformationMessage("Merge these conversations?", { modal: true, detail }, "Merge");
+      if (answer !== "Merge") return;
+    }
+    for (const previous of sessions) {
+      const session = this._nativeSession(previous.key);
+      if (!session?.filePath || session.projectPath !== previous.projectPath || session.projectId !== previous.projectId ||
+          session.nativeProjectPath !== previous.nativeProjectPath || session.filePath !== previous.filePath || !await isReadablePublicHistory(session)) {
+        return this.vscode.window.showWarningMessage("Native history is unavailable or changed for " + previous.key + ".");
       }
     }
-    this._closeChangedPanels(mergeSessionGroups(targetKey, sourceKeys, this.baseHome, { requireTargetRoot: true }));
+    const updated = mergeSessionGroups(targetKey, sourceKeys, this.baseHome, {
+      requireTargetRoot: true, expectedGroups: groups,
+    });
+    this._closeChangedPanels(updated);
     this.refresh();
-    this.vscode.window.setStatusBarMessage?.("Histories merged into " + target.label, 3500);
+    this.vscode.window.setStatusBarMessage?.("Merged into " + target.title + " · Open Merged Memory from the group count.", 4500);
   }
 
   async _chooseGroup(targetKey, title) {
@@ -103,29 +143,82 @@ class SessionGroupController {
     const selected = await this.vscode.window.showQuickPick(groups.map(g => ({
       group: g, label: this._nativeSession(g.targetKey)?.title || g.targetKey, description: g.targetKey,
     })), { title, matchOnDescription: true });
-    return selected?.group;
+    // 选择框打开期间其他窗口可能移动或解散了所选组。
+    if (!selected) return null;
+    const current = readSessionGroups(this.baseHome).find(g => sameGroupMembers(g, selected.group));
+    if (!current) await this.vscode.window.showWarningMessage("Group membership changed. Please choose the group again.");
+    return current;
+  }
+
+  _sources(group) {
+    return [group.targetKey, ...group.sourceKeys].map(key => {
+      const colon = key.indexOf(":");
+      return this._nativeSession(key, true) || { key, harness: key.slice(0, colon), id: key.slice(colon + 1), title: key, filePath: "" };
+    });
+  }
+
+  // 历史与记忆共用成员快照和文件监听器，普通点击始终交给原生会话。
+  _track(collection, group, panel) {
+    if (!panel) return;
+    if (!this.panels.size && !this.memories.size) fs.watchFile(this.groupFile, { persistent: false, interval: 700 }, this.onGroupFileChanged);
+    collection.set(group.targetKey, { group, panel });
+    panel.onDidDispose(() => {
+      if (collection.get(group.targetKey)?.panel === panel) collection.delete(group.targetKey);
+      if (!this.panels.size && !this.memories.size) fs.unwatchFile(this.groupFile, this.onGroupFileChanged);
+    });
+  }
+
+  // 仅在成员一致时复用面板，换组后释放旧面板及其历史游标。
+  _reveal(collection, group) {
+    const existing = collection.get(group.targetKey);
+    if (!existing) return false;
+    if (sameGroupMembers(existing.group, group)) {
+      existing.panel.reveal(existing.panel.viewColumn);
+      return true;
+    }
+    existing.panel.dispose();
+    return false;
+  }
+
+  async openMemory(targetKey) {
+    const group = await this._chooseGroup(targetKey, "View Merged Memory");
+    if (!group || this._reveal(this.memories, group)) return;
+    const panel = showMergedMemory(this.vscode, {
+      group, baseHome: this.baseHome,
+      resolveSources: current => this._sources(current),
+      onHistory: () => this.open(group.targetKey, { userGesture: false }),
+      onRemove: (current, key) => this._remove(current, key),
+    });
+    this._track(this.memories, group, panel);
   }
 
   async open(targetKey, { userGesture = true } = {}) {
     const group = await this._chooseGroup(targetKey, "View Merged History");
     if (!group) return;
     if (userGesture) this.selectTarget?.(group.targetKey);
-    const existing = this.panels.get(group.targetKey);
-    const membership = JSON.stringify(group.sourceKeys);
-    if (existing?.membership === membership) {
-      existing.panel.reveal(existing.panel.viewColumn);
-      return;
-    }
-    existing?.panel.dispose();
-    const sources = [group.targetKey, ...group.sourceKeys].map(key => {
-      const colon = key.indexOf(":");
-      return this._nativeSession(key, true) || { key, harness: key.slice(0, colon), id: key.slice(colon + 1), title: key, filePath: "" };
-    });
+    if (this._reveal(this.panels, group)) return;
+    // 文件监听有延迟，刷新历史和继续聊天前需立即核验用户打开的那一组。
+    const stillCurrent = () => {
+      if (this.panels.get(group.targetKey)?.panel !== panel) return false;
+      if (readSessionGroups(this.baseHome).some(current => sameGroupMembers(current, group))) return true;
+      panel.dispose();
+      return false;
+    };
+    const sources = this._sources(group);
     const target = sources[0];
     const panel = this.showHistory(this.vscode, {
       title: target.title, targetId: target.id, targetKey: group.targetKey, sources,
+      // 归档和恢复会移动文件。刷新时按原组的稳定 ID 找回成员，不复用已失效的路径。
+      resolveSources: () => {
+        if (!stillCurrent()) throw Error("Group membership changed. Reopen Merged History.");
+        return this._sources(group);
+      },
       onContinue: async id => {
         if (id !== target.id && id !== group.targetKey) return;
+        if (!stillCurrent()) {
+          await this.vscode.window.showWarningMessage("Group membership changed. Reopen Merged History.");
+          return;
+        }
         const current = this._nativeSession(group.targetKey);
         if (!current) {
           await this.vscode.window.showWarningMessage("The target conversation is unavailable.");
@@ -134,13 +227,7 @@ class SessionGroupController {
         await this.continueTarget(current);
       },
     });
-    if (!panel) return;
-    if (!this.panels.size) fs.watchFile(this.groupFile, { persistent: false, interval: 700 }, this.onGroupFileChanged);
-    this.panels.set(group.targetKey, { membership, panel });
-    panel.onDidDispose(() => {
-      if (this.panels.get(group.targetKey)?.panel === panel) this.panels.delete(group.targetKey);
-      if (!this.panels.size) fs.unwatchFile(this.groupFile, this.onGroupFileChanged);
-    });
+    this._track(this.panels, group, panel);
   }
 
   captureVisibleReader(targetKey) {
@@ -152,22 +239,41 @@ class SessionGroupController {
   }
 
   _closeChangedPanels(groups) {
-    for (const [target, entry] of this.panels) {
-      const group = groups.find(g => g.targetKey === target);
-      if (!group || JSON.stringify(group.sourceKeys) !== entry.membership) entry.panel.dispose();
+    const byTarget = new Map(groups.map(group => [group.targetKey, group]));
+    for (const [target, entry] of [...this.panels, ...this.memories]) {
+      if (!sameGroupMembers(byTarget.get(target), entry.group)) entry.panel.dispose();
     }
   }
 
   dispose() {
     fs.unwatchFile(this.groupFile, this.onGroupFileChanged);
-    for (const { panel } of this.panels.values()) panel.dispose();
-    this.panels.clear();
+    for (const collection of [this.panels, this.memories]) {
+      for (const { panel } of collection.values()) panel.dispose();
+      collection.clear();
+    }
   }
 
   async ungroup(targetKey) {
     const group = await this._chooseGroup(targetKey, "Dissolve History Group");
-    if (!group) return;
-    this._closeChangedPanels(ungroupSession(group.targetKey, this.baseHome));
+    if (group) await this._remove(group, group.targetKey);
+  }
+
+  async _remove(group, key) {
+    const dissolve = key === group.targetKey || group.sourceKeys.length === 1;
+    const backup = dissolve && group.memory?.some(entry => entry.text);
+    if (key !== group.targetKey || group.memory?.length) {
+      const action = backup ? "Save notes and dissolve" : dissolve ? "Dissolve" : "Remove source";
+      const detail = backup ? "Your notes and edits will be saved locally in merged-memory-archive. No original chats will be deleted."
+        : dissolve ? "Original chats stay in place. Saved pins, filters and conflict choices will be cleared."
+          : "Original chats stay in place. Any manual edits stay with the remaining group.";
+      const answer = await this.vscode.window.showWarningMessage(dissolve ? "Dissolve this history group?" : "Remove " + key + " from this group?",
+        { modal: true, detail }, action);
+      if (answer !== action) return;
+    }
+    const updated = ungroupSession(key, this.baseHome, group, file => {
+      this.vscode.window.setStatusBarMessage?.("Saved merged notes to " + file, 10000);
+    });
+    this._closeChangedPanels(updated);
     this.refresh();
   }
 }

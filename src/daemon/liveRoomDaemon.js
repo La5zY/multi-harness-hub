@@ -267,7 +267,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   const rooms = new Map();
   for (const [rid, rObj] of Object.entries(persisted?.rooms || {})) {
     if (rObj && rObj.roomId) {
-      rooms.set(rid, { ...rObj, peers: new Map(Object.entries(rObj.peers || {})),
+      rooms.set(rid, { ...rObj, stateRevision: rObj.stateRevision || crypto.randomUUID(), peers: new Map(Object.entries(rObj.peers || {})),
         artifacts: new Map(Object.entries(rObj.artifacts || {})), exposedPorts: new Map(Object.entries(rObj.exposedPorts || {})) });
     }
   }
@@ -276,8 +276,12 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
   const sseClients = new Map();
 
   // 将内存中的全部局域网协同房间状态原子持久化写入本地 JSON 存储
-  const persistRooms = () => {
-    _writeJsonSafe(paths.roomsStoreFile, { version: 1, rooms: Object.fromEntries(Array.from(rooms, ([id, room]) => [id, serializeRoom(room)])) });
+  const persistRooms = (current, changes) => {
+    // 共享状态与任务派发先提交磁盘快照。写入失败不能在内存中留下未确认的新版本。
+    const snapshot = Array.from(rooms, ([id, room]) =>
+      [id, serializeRoom(room === current ? { ...room, ...changes } : room)]);
+    _writeJsonSafe(paths.roomsStoreFile, { version: 1, rooms: Object.fromEntries(snapshot) });
+    if (current) Object.assign(current, changes);
   };
 
   // 向指定协同房间内所有在线的 SSE 客户端实时广播房间事件（对消费缓慢积压超 2MB 的慢连接自动断流防内存膨胀）
@@ -574,6 +578,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           updatedAt: now,
           peers: new Map(),
           artifacts: new Map(),
+          stateRevision: crypto.randomUUID(),
           tasks: [],
           goal: "",
           sharedMemoryMd: "",
@@ -699,7 +704,8 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       }
 
       if (req.method === "GET" && action === "state") {
-        const { inviteToken: _omitInviteToken, ...publicRoom } = serializeRoom(room);
+        const publicRoom = serializeRoom(room);
+        delete publicRoom.inviteToken;
         return sendJson(res, 200, {
           ok: true,
           room: publicRoom,
@@ -740,14 +746,31 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
             !validRoomEntryId(artifact.id))) {
           return sendJson(res, 400, { ok: false, error: "Each artifact needs a non-empty string ID of at most 256 characters." });
         }
+        // 分享单件制品不替换共享状态。整板写入必须与读取时的版本一致，冲突时整个批次均不生效。
+        const writesState = ["tasks", "goal", "sharedMemoryMd", "sharedSessions"].some(key => Object.hasOwn(body, key));
+        if ((Object.hasOwn(body, "tasks") && !Array.isArray(body.tasks)) ||
+            (Object.hasOwn(body, "goal") && typeof body.goal !== "string") ||
+            (Object.hasOwn(body, "sharedMemoryMd") && typeof body.sharedMemoryMd !== "string") ||
+            (Object.hasOwn(body, "sharedSessions") && !Array.isArray(body.sharedSessions))) {
+          return sendJson(res, 400, { ok: false, error: "Invalid shared project state." });
+        }
+        // 整板快照也可能包含制品。只有新增和原样重试可以省略版本，替换已有制品须先读取当前版本。
+        const changed = artifacts.filter(item => !room.artifacts.has(item.id) ||
+          JSON.stringify(item) !== JSON.stringify(room.artifacts.get(item.id)));
+        const replacing = changed.some(item => room.artifacts.has(item.id));
+        if ((writesState || replacing || Object.hasOwn(body, "expectedRevision")) && body.expectedRevision !== room.stateRevision) {
+          return sendJson(res, 409, { ok: false, error: "Room state changed or revision missing. Review the latest room state before syncing." });
+        }
         const now = Date.now();
-        if (typeof body.sharedMemoryMd === "string") room.sharedMemoryMd = body.sharedMemoryMd;
-        if (typeof body.goal === "string") room.goal = body.goal;
-        if (Array.isArray(body.tasks)) room.tasks = body.tasks;
-        if (Array.isArray(body.sharedSessions)) room.sharedSessions = body.sharedSessions.slice(0, 30);
-        for (const artifact of artifacts) room.artifacts.set(artifact.id, artifact);
+        const changes = { updatedAt: now, artifacts: new Map(room.artifacts) };
+        if (writesState || changed.length) changes.stateRevision = crypto.randomUUID();
+        if (typeof body.sharedMemoryMd === "string") changes.sharedMemoryMd = body.sharedMemoryMd;
+        if (typeof body.goal === "string") changes.goal = body.goal;
+        if (Array.isArray(body.tasks)) changes.tasks = body.tasks;
+        if (Array.isArray(body.sharedSessions)) changes.sharedSessions = body.sharedSessions.slice(0, 30);
+        for (const artifact of changed) changes.artifacts.set(artifact.id, artifact);
         if (body.message) {
-          room.events = [
+          changes.events = [
             {
               id: `ev-${now.toString(36)}`,
               ts: now,
@@ -758,8 +781,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
             ...(room.events || []),
           ].slice(0, 60);
         }
-        room.updatedAt = now;
-        persistRooms();
+        persistRooms(room, changes);
         broadcastRoomEvent(roomId, "room_update", {
           type: "sync",
           updatedAt: now,
@@ -769,6 +791,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         return sendJson(res, 200, {
           ok: true,
           updatedAt: now,
+          stateRevision: room.stateRevision,
           artifactCount: room.artifacts.size,
           taskCount: (room.tasks || []).length,
         });
@@ -797,7 +820,7 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         const body = await readJsonBody(req);
         const now = Date.now();
         const tasks = Array.isArray(room.tasks) ? [...room.tasks] : [];
-        const taskId = String(body.taskId || `rtask-${now.toString(36)}`);
+        const taskId = String(body.taskId || `rtask-${crypto.randomUUID()}`);
         const idx = tasks.findIndex((t) => t.id === taskId);
         const item = {
           id: taskId,
@@ -811,7 +834,6 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
         };
         if (idx >= 0) tasks[idx] = { ...tasks[idx], ...item };
         else tasks.push(item);
-        room.tasks = tasks;
         const ev = {
           id: `ev-${now.toString(36)}`,
           ts: now,
@@ -819,9 +841,8 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
           author: String(body.author || "Coordinator"),
           message: `Assigned "${item.title}" to ${item.assignedPeer ? `${item.assignedPeer} / ` : ""}${item.assignee}`,
         };
-        room.events = [ev, ...(room.events || [])].slice(0, 60);
-        room.updatedAt = now;
-        persistRooms();
+        persistRooms(room, { tasks, stateRevision: crypto.randomUUID(), updatedAt: now,
+          events: [ev, ...(room.events || [])].slice(0, 60) });
         broadcastRoomEvent(roomId, "room_update", { type: "task_assigned", task: item });
         return sendJson(res, 200, { ok: true, task: item });
       }
@@ -1308,5 +1329,4 @@ module.exports = {
   ensureLocalDaemonRunning,
   MAX_ROOM_REQUEST_UNITS,
   parseRoomJoinInput,
-  listLanIpv4Addresses,
 };

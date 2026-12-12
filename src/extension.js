@@ -541,6 +541,7 @@ function activate(context) {
   const sessionGroups = new SessionGroupController({
     vscode, registry, getConfig: readHubConfig,
     selectTarget: key => viewProvider.selectHubRow(key),
+    getSessionScope: key => viewProvider.getSessionScope(key),
     refresh: () => refreshAllViews(true),
     continueTarget: session => viewProvider.openNativeSession(session.harness, session.id, session.projectPath),
   });
@@ -1305,27 +1306,18 @@ function activate(context) {
         label: activeFile ? path.basename(activeFile) : "Workspace",
       });
     }),
-    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", async (resourceUri) => {
-      const fsPath = resourceUri?.scheme === "file" ? resourceUri.fsPath : "";
-      if (fsPath) {
-        return bridge.attachFilesToSideChat({
-          filePaths: [fsPath],
-          targetHarness: resolveActiveHarness(),
-          registry,
-        });
-      }
-      return viewProvider.pickAndAttachFilesToSideChat({
-        targetHarness: resolveActiveHarness(),
-      });
-    }),
+    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", (resourceUri) =>
+      viewProvider.pickAndAttachFilesToSideChat({ resourceUri })
+    ),
     vscode.commands.registerCommand("harnessHub.switchAntigravity", () =>
       launchHarness("antigravity")
     ),
     vscode.commands.registerCommand("harnessHub.switchCodex", () => launchHarness("codex")),
     vscode.commands.registerCommand("harnessHub.switchClaude", () => launchHarness("claude")),
-    vscode.commands.registerCommand("harnessHub.mergeSessionHistories", key => sessionGroups.merge(key)),
+    vscode.commands.registerCommand("harnessHub.mergeSessionHistories", (key, options) => sessionGroups.merge(key, options)),
     vscode.commands.registerCommand("harnessHub.mergeCodexSessions", id => sessionGroups.merge(id ? "codex:" + id : undefined)),
     vscode.commands.registerCommand("harnessHub.viewMergedHistory", (id, options) => sessionGroups.open(id, options)),
+    vscode.commands.registerCommand("harnessHub.viewMergedMemory", key => sessionGroups.openMemory(key)),
     vscode.commands.registerCommand("harnessHub.dissolveHistoryGroup", id => sessionGroups.ungroup(id)),
     vscode.commands.registerCommand("harnessHub.refreshSessions", () => {
       invalidateGitCache();

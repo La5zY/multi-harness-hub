@@ -108,7 +108,10 @@ function projectMemorySessions(projectPath, projectName) {
 }
 
 // 只从选定项目存储桶的普通文件构造待发送快照；任一文件超限或越界时整次共享中止。
-function roomShareSnapshot(projectPath, projectName, artifactId) {
+function roomShareSnapshot(projectPath, projectName, { artifactId, syncProjectState, expectedRevision }) {
+  if (syncProjectState === true && (artifactId || typeof expectedRevision !== "string" || !expectedRevision.trim())) {
+    throw new Error("To sync project state, omit artifactId and supply expectedRevision from hub_room_status (roomState.room.stateRevision).");
+  }
   const bucket = resolveProjectBucketDir(projectPath, projectName, BASE_HOME);
   const storage = path.join(BASE_HOME, ".multi-harness-hub");
   let artifactUnits = 0;
@@ -152,11 +155,20 @@ function roomShareSnapshot(projectPath, projectName, artifactId) {
   }
   artifacts.sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   if (artifactId && !artifacts.length) throw new Error("Artifact not found in the active project");
+  // 交付物按 ID 增量分享。只有显式整板同步才读取任务和记忆，缺少本地文件表示保留远端内容。
+  const snapshot = { artifacts, expectedRevision };
+  if (syncProjectState !== true) return snapshot;
   const boardText = read(bucket.tasksFile);
-  const board = boardText === null ? {goal:"",tasks:[]} : JSON.parse(boardText);
-  if (!board || !Array.isArray(board.tasks) || !board.tasks.every(task => task && typeof task.id === "string" &&
-      (task.dependsOn === undefined || Array.isArray(task.dependsOn))) || (board.goal !== undefined && typeof board.goal !== "string")) throw new Error("Invalid project task board");
-  return { artifacts, tasks: board.tasks, goal: board.goal || "", sharedMemoryMd: read(bucket.memoryFile) || "" };
+  if (boardText !== null) {
+    const board = JSON.parse(boardText);
+    if (!board || !Array.isArray(board.tasks) || !board.tasks.every(task => task && typeof task.id === "string" &&
+        (task.dependsOn === undefined || Array.isArray(task.dependsOn))) || (board.goal !== undefined && typeof board.goal !== "string")) throw new Error("Invalid project task board");
+    snapshot.tasks = board.tasks;
+    if (board.goal !== undefined) snapshot.goal = board.goal;
+  }
+  const memory = read(bucket.memoryFile);
+  if (memory !== null) snapshot.sharedMemoryMd = memory;
+  return snapshot;
 }
 
 // Shared authenticated HTTP caller against the project-scoped active Live Collaboration Room
@@ -384,7 +396,8 @@ const MCP_TOOLS = [
   _tool(
     "hub_deck_update_slide",
     "Surgically update a slide (by slideId or slideIndex) or deck title/theme.",
-    { projectPath: S(), artifactId: S(), slideId: S(), slideIndex: N(), title: S(), theme: S(), patch: { type: "object" } },
+    { projectPath: S(), artifactId: S(), slideId: S(), slideIndex: N(), title: S(), theme: S(), patch: { type: "object" },
+      outputPath: S("Optional new workspace .html path to save a copy and redirect future updates") },
     ["artifactId"]
   ),
   _tool(
@@ -495,10 +508,12 @@ const MCP_TOOLS = [
   _tool("hub_room_list_peers", "List all connected human and AI agent peers in the active Live Collaboration Room."),
   _tool(
     "hub_room_share_artifact",
-    "Publish/sync project Studio deliverables (Deck / Canvas / Doc), Shared Memory, and Task DAG to the active Live Room.",
+    "Share one or all Studio deliverables. To also replace room tasks and memory, inspect hub_room_status first and explicitly request syncProjectState.",
     {
       projectPath: S(),
       artifactId: S("Optional single artifactId (omit to sync all project deliverables)"),
+      syncProjectState: B("Also replace the room board and memory from existing local files, including empty ones. Omit artifactId."),
+      expectedRevision: S("Required to replace an existing deliverable or syncProjectState. Use roomState.room.stateRevision from hub_room_status. On conflict review the new state before retrying."),
       message: S(),
       author: S(),
     }
@@ -534,6 +549,16 @@ const MCP_TOOLS = [
 /* ==========================================================================
  * 工具执行分发器（Tool Execution Dispatcher）
  * ========================================================================== */
+
+// 三类制品创建共用相同的失败回执。写入冲突时没有新制品，不能通知客户端打开已有文件。
+function createStudioResult(create, options) {
+  try {
+    const record = create(options);
+    return { ok: true, [record.kind]: record };
+  } catch (error) {
+    return { ok: false, code: error.code, error: error.message };
+  }
+}
 
 // 按工具名称分发并执行对应的 MCP 工具逻辑，返回结构化 JSON 结果
 async function executeMcpTool(name, rawArgs = {}) {
@@ -832,10 +857,7 @@ async function executeMcpTool(name, rawArgs = {}) {
     case "hub_studio_delete":
       return deleteStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
     case "hub_deck_create":
-      return {
-        ok: true,
-        deck: createDeck({ ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME }),
-      };
+      return createStudioResult(createDeck, { ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
     case "hub_deck_get": {
       const deck = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
       return deck && deck.kind === "deck" ? { ok: true, deck } : { ok: false, error: `Deck not found: ${args.artifactId}` };
@@ -853,10 +875,7 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     /* ---- Visual Canvas & Prototype ---- */
     case "hub_canvas_create":
-      return {
-        ok: true,
-        canvas: createCanvas({ ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME }),
-      };
+      return createStudioResult(createCanvas, { ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
     case "hub_canvas_get": {
       const cv = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
       return cv && cv.kind === "canvas" ? { ok: true, canvas: cv } : { ok: false, error: `Canvas not found: ${args.artifactId}` };
@@ -870,10 +889,7 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     /* ---- Rich Docs / PRD ---- */
     case "hub_doc_create":
-      return {
-        ok: true,
-        doc: createRichDoc({ ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME }),
-      };
+      return createStudioResult(createRichDoc, { ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
     case "hub_doc_get": {
       const doc = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
       return doc && doc.kind === "doc" ? { ok: true, doc } : { ok: false, error: `Document not found: ${args.artifactId}` };
@@ -951,7 +967,7 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     case "hub_room_share_artifact": {
       let snapshot;
-      try { snapshot = roomShareSnapshot(projectPath, projectName, args.artifactId); }
+      try { snapshot = roomShareSnapshot(projectPath, projectName, args); }
       catch (error) { return { ok:false, error:error.message }; }
       return _callActiveRoom(
         "POST",

@@ -1,3 +1,4 @@
+// 同步 Liquid Glass 样式并判断是否需要重新加载
 "use strict";
 
 const fs = require("node:fs");

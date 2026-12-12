@@ -1,3 +1,4 @@
+// 在 macOS 上识别新开始的文件拖动与松手
 "use strict";
 
 // 拖放板在松手后仍保留上次的文件类型。只处理新版本，长拖时每半秒延长投递区寿命。
@@ -5,10 +6,16 @@ function createDragSignal(initialRevision, emit) {
   let revision = initialRevision;
   let held = false;
   let lastPulse = 0;
+  let probeUntil = 0;
   return (current, containsFile, primaryPressed, now) => {
     if (revision !== current) {
       revision = current;
+      // AppKit 可能先清空拖放板再在同一版本发布文件类型。只在新版本的前六次采样内复查。
+      probeUntil = now + 240;
+    }
+    if (now < probeUntil) {
       if (containsFile()) {
+        probeUntil = 0;
         emit("files");
         lastPulse = now;
         // 辅助输入也可以发起拖放。没有实体按键时只预热一次，之后由接收面板自行超时。

@@ -1,0 +1,332 @@
+// 合并记忆面板的来源筛选、引文、冲突选择和笔记编辑
+"use strict";
+
+(() => {
+  const api = acquireVsCodeApi();
+  const app = document.getElementById("app");
+  const kinds = new Map([
+    ["requirement", "Requirements"], ["decision", "Decisions"], ["task", "Tasks"],
+    ["fact", "Facts"], ["proposal", "Proposals"], ["note", "Notes"],
+  ]);
+  const harnessNames = new Map([["codex", "Codex"], ["claude", "Claude"], ["antigravity", "Antigravity"]]);
+  let state;
+  let scope = "All";
+  // 来源会话和项目只影响阅读范围，不改变合并组成员或要复制的内容。
+  let filter;
+
+  function element(tag, className = "", text = "") {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
+  }
+
+  function button(label, action, className = "", title = "") {
+    const node = element("button", className, label);
+    node.type = "button";
+    if (title) node.title = title;
+    node.addEventListener("click", action);
+    return node;
+  }
+
+  function send(type, extra = {}) {
+    // 同一页面只发出一个进行中的操作，直到宿主确认或拒绝这一版的更改。
+    if (!state || state.busy || layout.inert) return;
+    heading.inert = layout.inert = true;
+    api.postMessage({ type, revision: state.revision, ...extra });
+  }
+
+  const heading = element("header");
+  const title = element("h1");
+  const intro = element("div");
+  intro.append(element("span", "eyebrow", "Merged memory"), title);
+  const tools = element("div", "actions");
+  tools.append(button("History", () => send("history")), button("Refresh", () => send("refresh")),
+    button("Copy group context", () => send("copy"), "primary", "Copy the group's curated context across all filters"));
+  heading.append(intro, tools);
+
+  const notice = element("div", "notice", "Reading local conversations…");
+  notice.setAttribute("role", "status");
+  const layout = element("div", "layout");
+  const side = element("aside");
+  const sources = element("details", "sources");
+  sources.open = !matchMedia("(max-width: 740px)").matches;
+  const sourceTitle = element("summary");
+  const sourceList = element("div");
+  sources.append(sourceTitle, sourceList);
+  side.append(sources, element("p", "muted", "Local to this group. Native chats and project memories stay separate."),
+    button("Dissolve group…", () => send("dissolve"), "quiet"));
+
+  const main = element("section", "memories");
+  const searchRow = element("div", "search-row");
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "Search memory";
+  search.setAttribute("aria-label", "Search memory and quotes");
+  search.addEventListener("input", renderEntries);
+  searchRow.append(search, button("+ Add memory", () => edit()));
+  const tabs = element("div", "tabs");
+  const entries = element("div");
+  const activeFilter = element("div");
+  main.append(searchRow, tabs, activeFilter, entries);
+  layout.append(side, main);
+  layout.hidden = heading.hidden = true;
+
+  // 编辑只在对话框中保留草稿，不把原文写入 Webview 状态或本机其他项目。
+  const dialog = element("dialog");
+  const form = element("form");
+  const editTitle = element("h2");
+  editTitle.id = "edit-title";
+  dialog.setAttribute("aria-labelledby", editTitle.id);
+  const kind = element("select");
+  kind.setAttribute("aria-label", "Category");
+  for (const [value, label] of kinds) kind.add(new Option(label, value));
+  const input = element("textarea");
+  input.required = true;
+  input.maxLength = 4000;
+  input.rows = 7;
+  input.setAttribute("aria-label", "Memory text");
+  const feedback = element("div", "notice");
+  feedback.setAttribute("role", "alert");
+  const save = element("button", "primary", "Save");
+  const controls = element("div", "actions");
+  controls.append(button("Cancel", () => dialog.close()), save);
+  form.append(editTitle, kind, input, feedback, controls);
+  dialog.append(form);
+  app.append(heading, notice, layout, dialog);
+
+  let draft;
+  function edit(item) {
+    draft = { id: item?.id, revision: state.revision };
+    editTitle.textContent = item ? "Edit memory" : "Add memory";
+    input.value = item?.text || "";
+    kind.value = item?.kind || "note";
+    input.readOnly = kind.disabled = save.disabled = false;
+    feedback.textContent = "";
+    dialog.showModal();
+    input.focus();
+  }
+
+  input.addEventListener("keydown", event => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (save.disabled || state.busy || draft.revision !== state.revision) return;
+    const text = input.value.trim();
+    if (!text || text.length > input.maxLength) {
+      feedback.textContent = "Enter 1 to 4,000 characters.";
+      return;
+    }
+    draft.saving = input.readOnly = kind.disabled = save.disabled = true;
+    const data = { text, kind: kind.value };
+    if (draft.id) send("edit", { ...data, id: draft.id });
+    else send("add", data);
+  });
+
+  // 每个来源用宿主提供的原生 key 区分，同名会话和同名项目不会相互覆盖。
+  function renderSources() {
+    const projects = new Map();
+    for (const source of state.sources) {
+      const key = source.projectKey;
+      if (!projects.has(key)) projects.set(key, []);
+      projects.get(key).push(source);
+    }
+    sourceTitle.textContent = "Sources · " + state.sources.length;
+    sourceList.replaceChildren();
+    function select(label, next, className) {
+      const control = button(label, () => {
+        filter = control.getAttribute("aria-pressed") === "true" ? undefined : next;
+        renderSources();
+        renderEntries();
+      }, className);
+      control.setAttribute("aria-pressed", String(next.key !== undefined ? filter?.key === next.key : filter?.project === next.project));
+      return control;
+    }
+    for (const [projectKey, group] of projects) {
+      const path = group[0].projectPath;
+      const label = group[0].projectName || path.split(/[/\\]/).filter(Boolean).pop() || "Standalone";
+      const project = select(label, { project: projectKey, label }, "project");
+      project.title = path || label;
+      sourceList.append(project);
+      for (const source of group) {
+        const row = element("div", "source");
+        const target = source === state.sources[0];
+        const label = source.title || source.key;
+        const control = select(label, { key: source.key, label }, "source-name");
+        control.title = label + "\n" + source.key;
+        const info = [harnessNames.get(source.harness), target && "Target", !source.available && "Unavailable"].filter(Boolean);
+        control.append(element("small", "", info.join(" · ")));
+        row.append(control);
+        if (!target) {
+          const remove = button("×", () => send("removeSource", { key: source.key }), "remove", "Remove from group");
+          remove.setAttribute("aria-label", "Remove " + label + " from group");
+          row.append(remove);
+        }
+        sourceList.append(row);
+      }
+    }
+  }
+
+  // 引文始终指向原始的宿主和会话，手工编辑后的文字与原文分开呈现。
+  function entry(item, conflict = false) {
+    const row = element("article", item.chosen ? "chosen" : "");
+    const meta = element("div", "meta");
+    if (item.chosen) meta.append(element("span", "badge", "Selected"));
+    if (item.pinned) meta.append(element("span", "badge", "Pinned"));
+    if (item.edited || item.custom) meta.append(element("span", "", item.custom ? "Manual" : "Edited"));
+    if (conflict || item.pinned || item.hidden) meta.append(element("span", "", kinds.get(item.kind)));
+    row.append(meta, element("p", "text", item.text));
+    const actions = element("div", "actions");
+    function action(name, type, style = "") {
+      actions.append(button(name, () => send(type, { id: item.id }), style));
+    }
+    if (item.hidden) action("Restore", "hide");
+    else {
+      if (conflict) action(item.chosen ? "Undo choice" : "Choose", "choose", "accent");
+      action(item.pinned ? "Unpin" : "Pin", "pin");
+      actions.append(button("Edit", () => edit(item)));
+      if (item.edited && !item.custom) action("Revert edit", "reset");
+      action("Hide", "hide");
+    }
+    if (item.custom) action("Delete…", "delete");
+    const footer = element("div", "footer");
+    if (item.refs.length) {
+      const refs = element("details", "quotes");
+      const models = [...new Set(item.refs.map(ref => harnessNames.get(ref.key.split(":")[0])))];
+      const summary = [...models, item.refs.length === 1 ? "1 quote" : item.refs.length + " quotes"].join(" · ");
+      refs.append(element("summary", "", summary));
+      refs.addEventListener("toggle", () => {
+        if (!refs.open || refs.childElementCount > 1) return;
+        for (const ref of item.refs) {
+          const src = state.sources.find(s => s.key === ref.key);
+          const caption = [src?.title || ref.key, harnessNames.get(src?.harness), ref.role, ref.timestamp].filter(Boolean).join(" · ");
+          refs.append(element("small", "", caption), element("blockquote", "", ref.quote));
+        }
+      });
+      footer.append(refs);
+    }
+    footer.append(actions);
+    row.append(footer);
+    return row;
+  }
+
+  function renderEntries() {
+    if (!state) return;
+    const query = search.value.trim().toLowerCase();
+    const allowed = new Set(state.sources.filter(source => !filter || source.key === filter.key ||
+      source.projectKey === filter.project).map(source => source.key));
+    const filtered = state.items.filter(item =>
+      (!filter || item.refs.some(ref => allowed.has(ref.key))) &&
+      (!query || [item.text, ...item.refs.map(ref => ref.quote)].some(text => text.toLowerCase().includes(query))));
+    const visible = filtered.filter(item => !item.hidden);
+    const views = new Map([
+      ["All", visible], ["Conflicts", visible.filter(item => item.conflictId)],
+      ["Pinned", visible.filter(item => item.pinned)], ["Hidden", filtered.filter(item => item.hidden)],
+    ]);
+    tabs.replaceChildren();
+    for (const [name, list] of views) {
+      const count = name === "Conflicts" ? new Set(list.map(item => item.conflictId)).size : list.length;
+      const tab = button(name + " " + count, () => {
+        scope = name;
+        renderEntries();
+        tabs.querySelector('[aria-pressed="true"]').focus();
+      });
+      tab.setAttribute("aria-pressed", String(scope === name));
+      tabs.append(tab);
+    }
+    activeFilter.replaceChildren();
+    if (filter) activeFilter.append(button(filter.label + " ×", () => {
+      filter = undefined;
+      renderSources();
+      renderEntries();
+    }, "badge", "Clear source filter"));
+
+    if (filter || query || scope !== "All") {
+      activeFilter.append(element("small", "", "Copy group context includes the entire group except hidden entries and unchosen alternatives."));
+    }
+    entries.replaceChildren();
+    const items = views.get(scope);
+    if (!items.length) {
+      if (!state.busy) entries.append(element("p", "empty", state.items.length ?
+        "No matching entries. Try another filter." : "No memory entries yet. Add a note or refresh the conversations."));
+      return;
+    }
+    // 筛选命中一条分歧时保留对照项，防止在看不到其他来源的情况下误选。
+    const conflicts = new Set(scope === "Hidden" ? [] : items.map(item => item.conflictId).filter(Boolean));
+    const groups = new Map([...conflicts].map(id => [id, []]));
+    for (const item of state.items) if (!item.hidden) groups.get(item.conflictId)?.push(item);
+    for (const group of groups.values()) {
+      const picked = group.find(item => item.chosen);
+      const panel = element("section", "conflict" + (picked ? " resolved" : ""));
+      panel.append(element("h2", "", picked ? "Choice recorded" : "Review together"));
+      if (picked) panel.append(entry(picked, true));
+      const alternatives = group.filter(item => item !== picked);
+      const list = picked ? element("details") : panel;
+      if (picked && alternatives.length) {
+        list.open = !!(filter || query || scope === "Pinned") && alternatives.some(item => items.includes(item));
+        list.append(element("summary", "", "Other options · " + alternatives.length));
+        panel.append(list);
+      }
+      for (const item of alternatives) list.append(entry(item, true));
+      entries.append(panel);
+    }
+    const regular = items.filter(item => !conflicts.has(item.conflictId));
+    function section(label, list) {
+      if (list.length) entries.append(element("h2", "", label), ...list.map(item => entry(item)));
+    }
+    if (scope === "All") section("Pinned", regular.filter(item => item.pinned));
+    for (const [kind, label] of kinds) {
+      section(label, regular.filter(item => item.kind === kind && (scope !== "All" || !item.pinned)));
+    }
+  }
+
+  window.addEventListener("message", event => {
+    // VS Code 通过同源包装页转发状态。引导脚本可能已重写 window.parent。
+    if (!event.origin || event.origin === "null" || event.origin !== window.origin || !event.source) return;
+    const msg = event.data;
+    if (msg?.type !== "state" || typeof msg.revision !== "string" || !Array.isArray(msg.sources) ||
+        !Array.isArray(msg.items) || !Array.isArray(msg.warnings)) return;
+    if (typeof msg.busy !== "boolean" ||
+        !msg.sources.every(src => typeof src?.key === "string" && typeof src.projectPath === "string" && typeof src.projectKey === "string") ||
+        !msg.items.every(item => typeof item?.text === "string" && typeof item.id === "string" &&
+          kinds.has(item.kind) && Array.isArray(item.refs) &&
+          item.refs.every(ref => typeof ref?.key === "string" && typeof ref.quote === "string"))) return;
+    const changedState = !state || state.revision !== msg.revision || state.busy !== msg.busy;
+    state = msg;
+    heading.inert = layout.inert = msg.busy;
+    if (dialog.open && !msg.busy) {
+      if (draft.saving && !msg.error && draft.revision !== msg.revision) {
+        if (!draft.id) {
+          scope = "All";
+          filter = undefined;
+          search.value = "";
+        }
+        dialog.close();
+      } else {
+        draft.saving = input.readOnly = kind.disabled = false;
+        const changed = draft.revision !== msg.revision;
+        feedback.textContent = changed ? "Memory changed. Copy this draft and reopen the editor." : msg.error || "";
+        save.disabled = changed;
+      }
+    }
+    notice.textContent = [msg.busy ? "Reading local conversations…" : "", msg.error].filter(Boolean).join("\n");
+    if (msg.warnings.length > 1) {
+      const warnings = element("details");
+      warnings.append(element("summary", "", "Source notices · " + msg.warnings.length),
+        element("p", "", msg.warnings.join("\n")));
+      notice.append(warnings);
+    } else if (msg.warnings.length) notice.append(element("p", "", msg.warnings[0]));
+    layout.hidden = heading.hidden = msg.sources.length === 0;
+    title.textContent = msg.sources[0]?.title || msg.sources[0]?.key || "";
+    app.setAttribute("aria-busy", String(msg.busy));
+    if (changedState) {
+      renderSources();
+      renderEntries();
+    }
+  });
+  api.postMessage({ type: "ready" });
+})();

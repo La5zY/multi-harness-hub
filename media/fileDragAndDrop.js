@@ -245,9 +245,9 @@
           return;
         }
         if (!file && entry?.isFile) file = await new Promise((ok, fail) => entry.file(ok, fail));
-        if (!file) throw new Error("无法读取拖入项");
-        if (file.size > limit) throw new Error("单个文件超过 120 MiB");
-        if (bytes + file.size > limit) throw new Error("本批次读取数据超过 120 MiB");
+        if (!file) throw new Error("Cannot read the dropped item");
+        if (file.size > limit) throw new Error("File exceeds the 120 MiB limit");
+        if (bytes + file.size > limit) throw new Error("Files in this drop exceed the 120 MiB limit");
         const buffer = await file.arrayBuffer();
         const base64 = encodeBufferBase64(buffer);
         if (path) pathCopies.push({ rootIndex, relPath, base64, path });
@@ -255,7 +255,7 @@
         bytes += buffer.byteLength;
       } catch (error) {
         if (path) unverified.add(path);
-        failures.push({ path: relPath, error: error?.message || "读取失败" });
+        failures.push({ path: relPath, error: error?.message || "File read failed" });
       }
     }
     for (const [index, root] of unread.entries()) await readRoot(root, index);

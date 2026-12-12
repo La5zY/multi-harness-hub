@@ -247,7 +247,7 @@ class NexusDashboardController {
           projectName: s.projectName,
           projectPath: s.projectPath,
         }));
-      const taskBoard = getProjectTaskBoard({ projectPath: effectiveProj, projectName: projName });
+      const taskBoard = getProjectTaskBoard({ projectPath: effectiveProj, projectName: projName, includeCardVersion: true });
       const studioArtifacts = listStudioArtifacts({ projectPath: effectiveProj, projectName: projName });
       const activeRoom = effectiveProj ? readActiveRoomConfig(undefined, effectiveProj) : null;
       const studioDeliverables = studioArtifacts.slice(0, 4).map((a) => ({
@@ -402,6 +402,7 @@ class NexusDashboardController {
         const nextStatus = order[(curIdx + 1) % order.length];
         const result = updateProjectTaskStatus({
           projectPath, projectName, taskId: msg.taskId, expectedStatus: msg.currentStatus, status: nextStatus,
+          expectedTaskVersion: msg.expectedTaskVersion || "",
         });
         if (!result.ok) vscode.window.showWarningMessage(result.error);
         this.pushNexusState(true);
@@ -415,7 +416,7 @@ class NexusDashboardController {
           break;
         }
         const scope = { projectPath: projPath, projectName: projName, taskId: msg.taskId };
-        const claim = claimProjectTaskDispatch(scope);
+        const claim = claimProjectTaskDispatch({ ...scope, expectedTaskVersion: msg.expectedTaskVersion });
         if (!claim.ok) {
           if (claim.unresolved) {
             const action = await vscode.window.showWarningMessage(
@@ -423,10 +424,13 @@ class NexusDashboardController {
               { modal: true }, "Mark as sent", "Allow retry"
             );
             if (action === "Mark as sent" || action === "Allow retry") {
-              finishProjectTaskDispatch({ ...scope, token: claim.unresolved.token, outcome: action === "Mark as sent" ? "sent" : "not_sent" });
-              this.pushNexusState(true);
+              const confirmed = finishProjectTaskDispatch({
+                ...scope, token: claim.unresolved.token, outcome: action === "Mark as sent" ? "sent" : "not_sent",
+              });
+              if (!confirmed) vscode.window.showWarningMessage("Delivery changed in another window. Check the refreshed task board.");
             }
           } else vscode.window.showWarningMessage(claim.error);
+          this.pushNexusState(true);
           break;
         }
         const task = claim.task;
@@ -505,11 +509,8 @@ class NexusDashboardController {
         break;
 
       case "attachToSideChat": {
-        const targetHarness =
-          msg.targetHarness ||
-          (this._getActiveHarness && this._getActiveHarness()) ||
-          "codex";
-        await deliverSideChatDrop(vscode, this._bridge, this._registry, targetHarness, msg);
+        const target = vp?.captureSideChatAttachment(msg.targetHarness);
+        await deliverSideChatDrop(vscode, this._bridge, this._registry, target?.harness, msg, () => target?.isCurrent());
         break;
       }
 

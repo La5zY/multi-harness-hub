@@ -1,3 +1,4 @@
+// 在 Windows 上解析命令行入口并保留参数边界
 "use strict";
 
 const fs = require("node:fs");

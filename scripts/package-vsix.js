@@ -99,7 +99,7 @@ try {
   fs.writeFileSync(path.join(stageDir, "[Content_Types].xml"), contentTypesXml, "utf8");
   fs.writeFileSync(path.join(stageDir, "extension.vsixmanifest"), vsixManifestXml, "utf8");
 
-  for (const topFile of ["package.json", "README.md", "README.en.md", "CHANGELOG.md", "LICENSE"]) {
+  for (const topFile of ["package.json", "README.md", "CHANGELOG.md", "LICENSE"]) {
     const src = path.join(ROOT, topFile);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(extDir, topFile));
   }

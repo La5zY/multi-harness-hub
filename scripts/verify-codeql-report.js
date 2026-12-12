@@ -1,3 +1,4 @@
+// 发布前核验 CodeQL 报告完整性及安全和质量告警
 "use strict";
 
 const fs = require("node:fs");

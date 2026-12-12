@@ -1,9 +1,13 @@
+// 保存会话组成员及人工编辑，处理合组和拆分
 "use strict";
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { HOME, isSafeSessionId } = require("./workspacePaths");
 const { withFileLockSync, atomicWriteTextSync } = require("./fileStore");
+
+const { combineMemory, validateMemory } = require("./mergedMemory");
 
 // 原生记录只通过 harness:id 引用，Hub 独立保存分组。
 function resolveSessionGroupsPath(baseHome = HOME) {
@@ -32,6 +36,7 @@ function readSessionGroups(baseHome = HOME) {
   const seen = new Set();
   for (const group of data.groups) {
     if (!Array.isArray(group?.sourceKeys) || !group.sourceKeys.length) throw new Error("Invalid session group members");
+    if (group.memory !== undefined) validateMemory(group.memory);
     for (const key of [group.targetKey, ...group.sourceKeys]) {
       validateKey(key);
       if (seen.has(key)) throw new Error("Duplicate or cyclic session group membership: " + key);
@@ -47,6 +52,12 @@ function readGroupsForNavigation(baseHome = HOME) {
   catch { return []; }
 }
 
+// 顺序决定历史分页和记忆来源，单改笔记不应让阅读器失效。
+function sameGroupMembers(left, right) {
+  return !!left && !!right && left.targetKey === right.targetKey && left.sourceKeys.length === right.sourceKeys.length &&
+    left.sourceKeys.every((key, i) => key === right.sourceKeys[i]);
+}
+
 // 锁内重新加载，只有实际变动才原子替换文件。
 function updateGroups(baseHome, edit) {
   const file = resolveSessionGroupsPath(baseHome);
@@ -54,18 +65,39 @@ function updateGroups(baseHome, edit) {
     const current = readSessionGroups(baseHome);
     const next = edit(current);
     if (next !== current) {
-      atomicWriteTextSync(file, JSON.stringify({ version: 1, groups: next }, null, 2) + "\n", { defaultMode: 0o600 });
+      atomicWriteTextSync(file, JSON.stringify({ version: 1, groups: next }, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false });
     }
     return next;
   });
 }
 
+// 从对话框确认到写入期间，其他窗口可能改了成员或笔记。只核对本次涉及的组。
+function assertGroupsUnchanged(groups, expected, keys) {
+  if (!expected) return;
+  const involved = new Set(keys);
+  const snapshot = list => JSON.stringify(list.filter(group =>
+    [group.targetKey, ...group.sourceKeys].some(key => involved.has(key))));
+  if (snapshot(groups) !== snapshot(expected)) throw Error("Group changed in another window. Refresh and try again.");
+}
+
+// 新版仍使用原来的分组文件，人工编辑与成员变更由同一把锁保护。
+function saveGroupMemory(group, entries, baseHome = HOME) {
+  validateMemory(entries);
+  return updateGroups(baseHome, groups => {
+    assertGroupsUnchanged(groups, [group], [group.targetKey]);
+    const edited = { ...group, memory: entries };
+    if (!entries.length) delete edited.memory;
+    return groups.map(current => current.targetKey === group.targetKey ? edited : current);
+  });
+}
+
 // 将已有组及其成员整体并入目标；请求目标已归组时使用原有代表会话。
-function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTargetRoot = false } = {}) {
+function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTargetRoot = false, expectedGroups } = {}) {
   validateKey(targetKey);
   if (!Array.isArray(sourceKeys)) throw new TypeError("sourceKeys must be an array");
   sourceKeys.forEach(validateKey);
   return updateGroups(baseHome, groups => {
+    assertGroupsUnchanged(groups, expectedGroups, [targetKey, ...sourceKeys]);
     const owners = new Map();
     for (const group of groups) {
       for (const key of [group.targetKey, ...group.sourceKeys]) owners.set(key, group);
@@ -86,6 +118,8 @@ function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTar
     if (members.size === 1 + (destination?.sourceKeys.length || 0)) return groups;
     members.delete(root);
     const merged = { targetKey: root, sourceKeys: [...members] };
+    const memory = combineMemory([destination, ...absorbed].filter(Boolean));
+    if (memory.length) merged.memory = memory;
     const remaining = groups.filter(group => !absorbed.has(group));
     if (destination) return remaining.map(group => group === destination ? merged : group);
     return [...remaining, merged];
@@ -93,15 +127,31 @@ function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTar
 }
 
 // 来源退组后恢复单独显示；解除代表会话则恢复组内所有原生入口。
-function ungroupSession(sessionKey, baseHome = HOME) {
+function ungroupSession(sessionKey, baseHome = HOME, expectedGroup, onArchived) {
   validateKey(sessionKey);
-  return updateGroups(baseHome, groups => {
+  let archive;
+  const result = updateGroups(baseHome, groups => {
+    if (expectedGroup) assertGroupsUnchanged(groups, [expectedGroup], [sessionKey]);
     const owner = groups.find(group => group.targetKey === sessionKey || group.sourceKeys.includes(sessionKey));
     if (!owner) return groups;
-    if (owner.targetKey === sessionKey || owner.sourceKeys.length === 1) return groups.filter(group => group !== owner);
+    if (owner.targetKey === sessionKey || owner.sourceKeys.length === 1) {
+      // 在同一把锁内先核对组再备份，写入失败保留原组，过期请求不另存旧笔记。
+      const notes = owner.memory?.filter(entry => entry.text);
+      if (notes?.length) {
+        archive = path.join(path.dirname(resolveSessionGroupsPath(baseHome)), "merged-memory-archive", randomUUID() + ".json");
+        const { targetKey, sourceKeys } = owner;
+        atomicWriteTextSync(archive, JSON.stringify({ targetKey, sourceKeys, notes }, null, 2),
+          { defaultMode: 0o600, expectedText: null });
+      }
+      return groups.filter(group => group !== owner);
+    }
     const sourceKeys = owner.sourceKeys.filter(key => key !== sessionKey);
-    return groups.map(group => group === owner ? { ...group, sourceKeys } : group);
+    const updated = { ...owner, sourceKeys };
+    if (owner.memory) updated.memory = combineMemory([owner]);
+    return groups.map(group => group === owner ? updated : group);
   });
+  if (archive) onArchived?.(archive);
+  return result;
 }
 
-module.exports = { resolveSessionGroupsPath, readSessionGroups, readGroupsForNavigation, mergeSessionGroups, ungroupSession };
+module.exports = { resolveSessionGroupsPath, readSessionGroups, readGroupsForNavigation, sameGroupMembers, mergeSessionGroups, ungroupSession, saveGroupMemory };

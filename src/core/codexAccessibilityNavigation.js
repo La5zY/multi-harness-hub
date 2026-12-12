@@ -1,3 +1,4 @@
+// 在 macOS 上调度 Codex 原生轮次定位并处理超时
 "use strict";
 
 const { spawn } = require("node:child_process");

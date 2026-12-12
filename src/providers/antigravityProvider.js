@@ -97,6 +97,7 @@ class AntigravityProvider extends BaseProvider {
   // 初始化 Antigravity 提供器，绑定本地摘要库、对话 brain 目录、注释文件目录与项目配置目录
   constructor({ baseHome = HOME } = {}) {
     super({
+      baseHome,
       id: "antigravity",
       name: "Antigravity",
       shortName: "AGY",
@@ -456,10 +457,10 @@ class AntigravityProvider extends BaseProvider {
   }
 
   // 提取指定 Antigravity 对话产出的制品与读写过的代码文件列表（对超长日志采用增量字节偏移扫描）
-  _extractSessionFiles(conversationId, projectPath) {
+  _extractSessionFiles(conversationId, projectPath, linkRevision = sessionFilesRemapSig(this._baseHome)) {
     const bDir = path.join(this._brainDir, conversationId);
     const tLog = path.join(bDir, ".system_generated", "logs", "transcript.jsonl");
-    const sig = `${statToken(bDir)}|${statToken(tLog)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
+    const sig = `${statToken(bDir)}|${statToken(tLog)}|${linkRevision}|${projectPath || ""}`;
     const hit = this._fileCache.get(`files:${conversationId}`, sig);
     if (hit !== undefined) return hit;
 
@@ -506,6 +507,7 @@ class AntigravityProvider extends BaseProvider {
     );
 
     const files = finalizeSessionFiles({
+      baseHome: this._baseHome,
       sessionKey: `antigravity:${conversationId}`,
       rawEdited: indexed.edited,
       rawRead: indexed.read,
@@ -639,7 +641,7 @@ class AntigravityProvider extends BaseProvider {
   }
 
   // 从 Antigravity 本地 SQLite 摘要库、项目配置与 brain 目录聚合读取项目及会话列表快照
-  readStorage({ limit = 50 }) {
+  readStorage({ linkRevision = sessionFilesRemapSig(this._baseHome), limit = 50 }) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
     const inferredHome = path.dirname(path.dirname(this._rootDir)) || HOME;
     const projectsMap = new Map();
@@ -787,7 +789,7 @@ class AntigravityProvider extends BaseProvider {
         canPin: true,
         canArchive: true,
         filePath: resolvePublicHistoryPath({ harness: this.id, id }, path.dirname(path.dirname(this._rootDir))),
-        files: this._extractSessionFiles(id, effectivePath),
+        files: this._extractSessionFiles(id, effectivePath, linkRevision),
       });
       sessions.push(session);
       proj.sessions.push(session);
@@ -860,7 +862,7 @@ class AntigravityProvider extends BaseProvider {
             canPin: true,
             canArchive: true,
             filePath: tLog,
-            files: this._extractSessionFiles(id, ""),
+            files: this._extractSessionFiles(id, "", linkRevision),
           });
           sessions.push(session);
           proj.sessions.push(session);

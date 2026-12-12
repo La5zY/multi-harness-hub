@@ -1578,6 +1578,7 @@
           projectName: board.effectiveProjectName,
           taskId: t.id,
           currentStatus: t.status,
+          expectedTaskVersion: t.cardVersion,
         });
       });
 
@@ -1596,6 +1597,7 @@
           projectPath: projPath,
           projectName: board.effectiveProjectName,
           taskId: t.id,
+          expectedTaskVersion: t.cardVersion,
         });
       });
 

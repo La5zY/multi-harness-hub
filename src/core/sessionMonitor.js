@@ -1492,21 +1492,8 @@ function buildVisualDashboardSnapshot({
   const isInsideChildProject = (targetPath) =>
     childProjectRoots.some((childRoot) => isInside(targetPath, childRoot));
 
-  // 1. Visual Git Change Radar (strictly scoped to `activeProjPath`, excluding nested independent child projects)
-  const gitRadar = activeProjPath
-    ? { ...getProjectGitRadar(activeProjPath, { excludedChildRoots: childProjectRoots }) }
-    : {
-        hasGit: false,
-        repoRoot: "",
-        branch: "",
-        ahead: 0,
-        behind: 0,
-        dirtyCount: 0,
-        totalAdded: 0,
-        totalDeleted: 0,
-        worktrees: [],
-        files: [],
-      };
+  // 当前看板会追加 recentCleanFiles，先复制一层，避免写进共享的 Git 快照。
+  const gitRadar = { ...getProjectGitRadar(activeProjPath, { excludedChildRoots: childProjectRoots }) };
 
   // 严格只收集真正归属于当前聚焦项目的会话（排除仅因启动 cwd 落在该目录下的独立散装对话）
   const projSessions = (

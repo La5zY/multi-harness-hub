@@ -1,3 +1,4 @@
+// 定位及校验原生历史，区分公开消息与内部记录
 "use strict";
 
 const fs = require("node:fs");

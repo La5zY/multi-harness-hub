@@ -42,6 +42,10 @@ const PKG_VERSION = (() => {
   }
 })();
 
+// 列表和接力共用主线程范围。先过滤再分页，避免子任务把可见会话挤出列表。
+const MAIN_THREAD_SQL = `COALESCE(source, '') != 'subagent'
+  AND CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NULL ELSE 1 END`;
+
 const CLIENT_INFO = {
   name: "multi-harness-hub",
   title: "Multi-Harness Hub",
@@ -106,6 +110,7 @@ class CodexProvider extends BaseProvider {
   // 初始化 Codex 提供器，关联 `~/.codex` 下的 SQLite 状态库、标题索引、全局状态与线程写锁目录
   constructor({ baseHome = HOME } = {}) {
     super({
+      baseHome,
       id: "codex",
       name: "Codex",
       shortName: "Codex",
@@ -260,14 +265,16 @@ class CodexProvider extends BaseProvider {
   }
 
   // 增量扫描 Codex rollout 日志，提取该会话新增或修改过的代码文件列表
-  _extractRolloutFiles(rolloutPath, sessionId, projectPath) {
-    if (!rolloutPath || !fs.existsSync(rolloutPath)) return [];
-    const sig = `${statToken(rolloutPath)}|${sessionFilesRemapSig()}|${projectPath || ""}`;
+  _extractRolloutFiles(rolloutPath, sessionId, projectPath, linkRevision = sessionFilesRemapSig(this._baseHome)) {
+    const log = statToken(rolloutPath);
+    if (log === "0") return finalizeSessionFiles({ sessionKey: "codex:" + sessionId, projectPath, baseHome: this._baseHome });
+    const sig = `${log}|${linkRevision}|${projectPath || ""}`;
     const hit = this._fileCache.get(`files:${sessionId}`, sig);
     if (hit !== undefined) return hit;
 
     const indexed = this._indexRollout(rolloutPath, projectPath);
     const files = finalizeSessionFiles({
+      baseHome: this._baseHome,
       sessionKey: `codex:${sessionId}`,
       rawEdited: indexed.edited,
       rawRead: indexed.read,
@@ -277,7 +284,7 @@ class CodexProvider extends BaseProvider {
   }
 
   // 异常退出可能遗漏结束事件，超时或重启前的日志不再标记为运行。
-  _inspectRolloutActivity(rolloutPath, sessionId, rolloutMtimeMs, projectPath = "") {
+  _inspectRolloutActivity(rolloutPath, rolloutMtimeMs, projectPath = "") {
     const maxAgeMs = Math.min(30 * 60 * 1000, os.uptime() * 1000);
     if (!rolloutPath || !rolloutMtimeMs || Date.now() - rolloutMtimeMs > maxAgeMs) return "";
     return this._indexRollout(rolloutPath, projectPath).activity;
@@ -286,7 +293,6 @@ class CodexProvider extends BaseProvider {
   // 从 rollout JSONL 尾部 32KB 提取纯本地遥测数据（Wk 剩余配额 · tok/s · Cache 命中率 · Context 占用率）
   // Extract pure-local telemetry (Wk %, tok/s, Cache %, Ctx %) from the last 32KB of rollout JSONL
   _extractRolloutTelemetry(rolloutPath, sessionId, model = "") {
-    if (!rolloutPath || !fs.existsSync(rolloutPath)) return model ? { model } : null;
     const sig = statToken(rolloutPath);
     if (sig === "0") return model ? { model } : null;
     const hit = this._fileCache.get(`tel:${sessionId}`, sig);
@@ -347,8 +353,7 @@ class CodexProvider extends BaseProvider {
     const [row] = querySqliteRows(this._stateDb,
       `SELECT id, cwd, title FROM threads
        WHERE id = ? AND archived = 0
-         AND COALESCE(source, '') != 'subagent'
-         AND CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NULL ELSE 1 END
+         AND ${MAIN_THREAD_SQL}
        LIMIT 1`, [id]);
     if (!row) return null;
     return { id: row.id, harness: this.id, projectPath: normalizePath(row.cwd), title: row.title || "" };
@@ -395,15 +400,14 @@ class CodexProvider extends BaseProvider {
     const rows = querySqliteRows(this._stateDb,
       `SELECT ${["id", ...fields].join(", ")}, ${sortMs} AS sort_ms FROM threads
        WHERE archived = 0 AND cwd IN (SELECT value FROM json_each(?))
-         AND COALESCE(source, '') != 'subagent'
-         AND CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NULL ELSE 1 END
+         AND ${MAIN_THREAD_SQL}
        ORDER BY sort_ms DESC, id`, [JSON.stringify(aliases)]);
     const index = this._readSessionIndexMap();
     return rows.map(row => ({ id: row.id, title: codexThreadTitle(row, index) }));
   }
 
   // 从 `state_5.sqlite`（及回退旧库）聚合读取 Codex 的真实项目与未归档主对话列表
-  readStorage({ limit = 50, hideAutomatedReviews = true }) {
+  readStorage({ linkRevision = sessionFilesRemapSig(this._baseHome), limit = 50, hideAutomatedReviews = true }) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
     const projectsMap = new Map();
     const aliasToKey = new Map();
@@ -518,7 +522,7 @@ class CodexProvider extends BaseProvider {
               COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000) AS sort_ms
        FROM threads
        WHERE archived = 0
-         AND COALESCE(source, '') NOT LIKE '{"subagent":%'
+         AND ${MAIN_THREAD_SQL}
          ${reviewFilter}
        ORDER BY sort_ms DESC
        LIMIT ${safeLimit}`
@@ -598,12 +602,12 @@ class CodexProvider extends BaseProvider {
         meta: model || "",
         tokensUsed,
         telemetry: this._extractRolloutTelemetry(rolloutPath, id, model),
-        activityState: this._inspectRolloutActivity(rolloutPath, id, rolloutMtimeMs, effectivePath),
+        activityState: this._inspectRolloutActivity(rolloutPath, rolloutMtimeMs, effectivePath),
         pinned: Boolean(pinned),
         canPin: fs.existsSync(this._stateDb),
         canArchive: true,
         filePath: rolloutPath || "",
-        files: this._extractRolloutFiles(rolloutPath, id, effectivePath),
+        files: this._extractRolloutFiles(rolloutPath, id, effectivePath, linkRevision),
       });
       sessions.push(session);
       proj.sessions.push(session);

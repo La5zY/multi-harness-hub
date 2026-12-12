@@ -1,3 +1,4 @@
+// 校验本机通信文件的归属、权限和读取范围
 "use strict";
 
 const fs = require("node:fs");

@@ -8,7 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { HOME } = require("./workspacePaths");
-const { atomicWriteTextSync } = require("./fileStore");
+const { atomicWriteTextSync, isJsonObject, withFileLockSync } = require("./fileStore");
 
 const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
 const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v3";
@@ -45,61 +45,49 @@ function isVendorInternalMcpServer(name, cfg = {}) {
   return false;
 }
 
-// 原子写入并保留原文件权限（默认 0600 保护含 token 的配置文件，若目标是软链则穿透写真实文件保持软链不断），同时轮转保留最近 3 份备份
-// Atomic write preserving file mode (default 0600) and dotfiles symlinks with bounded 3-copy backup rotation
-function writeFileSafeWithBackup(filePath, content, defaultMode = 0o600) {
-  let realTarget = path.resolve(String(filePath));
-  try {
-    if (fs.existsSync(realTarget) && fs.lstatSync(realTarget).isSymbolicLink()) {
-      realTarget = fs.realpathSync(realTarget);
+// 所有配置写入复用同一个原子替换实现。每个目标保留最近三份非空原文。
+function writeFileSafeWithBackup(filePath, content, previous, defaultMode = 0o600) {
+  if (previous === content) return;
+  withFileLockSync(filePath, () => {
+    if (readConfigText(filePath) !== previous) throw new Error("Configuration changed, please retry");
+    let obsolete = [];
+    if (previous) {
+      const target = fs.realpathSync(filePath);
+      const dir = path.dirname(target);
+      const prefix = path.basename(target) + ".hub-bak.";
+      const suffix = Date.now() + "." + process.pid + "." + process.hrtime.bigint();
+      fs.writeFileSync(path.join(dir, prefix + suffix), previous, { flag: "wx", mode: 0o600 });
+      const backups = fs.readdirSync(dir).filter(name => name.startsWith(prefix) &&
+        /^\d+(?:\.\d+\.\d+)?$/.test(name.slice(prefix.length))).sort();
+      obsolete = backups.slice(0, -3).map(name => path.join(dir, name));
     }
-  } catch {}
-  const dir = path.dirname(realTarget);
-  fs.mkdirSync(dir, { recursive: true });
-
-  let fileMode = defaultMode;
-  if (fs.existsSync(realTarget)) {
-    try {
-      const st = fs.statSync(realTarget);
-      if (st.mode) fileMode = st.mode & 0o777;
-      if (st.size > 0) {
-        const bakName = `${path.basename(realTarget)}.hub-bak.${Date.now()}`;
-        fs.copyFileSync(realTarget, path.join(dir, bakName));
-        const prefix = `${path.basename(realTarget)}.hub-bak.`;
-        const baks = fs
-          .readdirSync(dir)
-          .filter((n) => n.startsWith(prefix))
-          .sort();
-        while (baks.length > 3) {
-          const oldest = baks.shift();
-          try {
-            fs.unlinkSync(path.join(dir, oldest));
-          } catch {}
-        }
-      }
-    } catch {}
-  }
-
-  const tmpPath = `${realTarget}.hub-tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: fileMode });
-  try {
-    if (process.platform !== "win32") fs.chmodSync(tmpPath, fileMode);
-  } catch {}
-  fs.renameSync(tmpPath, realTarget);
+    atomicWriteTextSync(filePath, content, { defaultMode, expectedText: previous });
+    for (const old of obsolete) {
+      try { fs.unlinkSync(old); } catch { /* 备份轮转失败不改变本次写入结果。 */ }
+    }
+  });
 }
 
-// 安全读取 JSON 对象配置文件：文件不存在或空白返回 `{}`，语法损坏返回 `null` 以防误覆盖用户文件
-function readJsonObjectSafe(filePath) {
-  if (!fs.existsSync(filePath)) return {};
-  try {
-    const raw = fs.readFileSync(filePath, "utf8").trim();
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    // 标记文件存在但语法损坏，拒绝盲目覆盖用户已有配置
-    return null;
+// 不存在与读取失败必须区分，权限错误不能退化为新建空配置。
+function readConfigText(filePath) {
+  try { return fs.readFileSync(filePath, "utf8"); }
+  catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
   }
+}
+
+// 语法无效、数组或标量都不能作为配置对象重写。
+function parseConfigObject(raw) {
+  if (!raw?.trim()) return {};
+  const parsed = JSON.parse(raw.trim());
+  if (!isJsonObject(parsed)) throw new Error("Expected a JSON object");
+  return parsed;
+}
+
+function readJsonObjectSafe(filePath) {
+  try { return parseConfigObject(readConfigText(filePath)); }
+  catch { return null; }
 }
 
 /* ---- 零依赖 TOML [mcp_servers.*] 解析与无损局部更新器 / Surgical Codex TOML MCP codec ---- */
@@ -160,7 +148,7 @@ function _parseTomlStringArray(raw) {
 // 匹配并解析 Codex `config.toml` 中的 `[mcp_servers.<name>]`（兼容裸键、双引号键与单引号键）及其 `.env` 子表头
 function _parseMcpTableHeader(headerInner) {
   const m = headerInner.match(
-    /^mcp_servers\.(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\.(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([A-Za-z0-9_-]+)))?$/
+    /^(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\s*\.\s*(?:"((?:\\.|[^"\\])+)"|'([^']+)'|([A-Za-z0-9_-]+)))?$/
   );
   if (!m) return null;
   const name = m[1] !== undefined ? _unquoteTomlString(`"${m[1]}"`) : m[2] !== undefined ? m[2] : m[3];
@@ -174,13 +162,9 @@ function parseCodexMcpToml(raw) {
   if (!raw || typeof raw !== "string") return servers;
 
   let current = null;
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = _stripTomlInlineComment(line);
-    if (!trimmed) continue;
-
-    if (trimmed.startsWith("[") && !trimmed.startsWith("[[") && trimmed.endsWith("]")) {
-      const inner = trimmed.slice(1, -1).trim();
-      current = _parseMcpTableHeader(inner);
+  for (const { clean: trimmed, table } of tomlStatements(raw)) {
+    if (table !== null) {
+      current = _parseMcpTableHeader(table);
       if (current && !servers.has(current.name)) {
         servers.set(current.name, { command: "", args: [], url: "", env: {}, enabled: true });
       }
@@ -242,6 +226,7 @@ function _serializeCodexMcpBlock(name, srv, preservedExtras = null) {
 
   const envEntries = Object.entries(srv.env || {}).filter(([k, v]) => k && v !== undefined && v !== null);
   if (envEntries.length > 0) {
+    if (preservedExtras?.inlineEnv) throw new Error("Cannot combine inline env with an env table");
     lines.push("", `[mcp_servers.${safeName}.env]`);
     for (const [k, v] of envEntries) {
       lines.push(`${_formatTomlKey(k)} = ${JSON.stringify(String(v))}`);
@@ -319,101 +304,69 @@ function _advanceTomlMultilineState(line, state) {
   return state.depth > 0 || Boolean(state.multiQuote);
 }
 
-// 仅替换或追加目标 [mcp_servers.<name>] 段落，100% 保留 config.toml 其余所有配置、注释与内置服务
-// Surgically replace/append `[mcp_servers.<name>]` sections without touching any unrelated TOML lines
+// 表头只能出现在完整语句之间。保留原行用于回写，按同一边界读取数组、长文本和数组表。
+function* tomlStatements(raw) {
+  const state = { depth: 0, multiQuote: "", singleQuote: "" };
+  let lines = [];
+  for (const line of raw.split(/\r?\n/)) {
+    lines.push(line);
+    if (_advanceTomlMultilineState(line, state)) continue;
+    const clean = lines.map(_stripTomlInlineComment).join("\n").trim();
+    const table = lines.length === 1 && clean.startsWith("[") && clean.endsWith("]")
+      ? clean.slice(1, -1).trim() : null;
+    yield { lines, clean, table };
+    lines = [];
+  }
+  if (lines.length) throw new Error("Unterminated TOML value");
+}
+
+// 只替换目标服务。子表和未知字段按完整语句保留，防止说明文字或其他表被误删。
 function upsertCodexMcpToml(existingRaw, serversMap) {
   const targetNames = new Set(Object.keys(serversMap || {}));
   if (targetNames.size === 0) return existingRaw || "";
 
-  const lines = (existingRaw || "").split(/\r?\n/);
   const keptLines = [];
   const preservedByServer = new Map();
-  let skippingTargetSection = false;
-  let activePreserved = null;
-  let activeSectionInfo = null;
-  let activeExtraSubBlock = null;
-  const contState = { depth: 0, multiQuote: "", singleQuote: "", mode: "" };
-
   const managedKeys = new Set(["url", "command", "args", "enabled"]);
-
-  for (const line of lines) {
-    if (skippingTargetSection && contState.mode) {
-      if (contState.mode === "extra" && activePreserved) {
-        activePreserved.extraMainLines.push(line);
-      }
-      if (!_advanceTomlMultilineState(line, contState)) {
-        contState.mode = "";
-      }
-      continue;
-    }
-
-    const headerCandidate = _stripTomlInlineComment(line);
-    if (headerCandidate.startsWith("[[") && headerCandidate.endsWith("]]")) {
-      skippingTargetSection = false;
-      activePreserved = null;
-      activeSectionInfo = null;
-      activeExtraSubBlock = null;
-      contState.depth = 0;
-      contState.multiQuote = "";
-      contState.mode = "";
-    } else if (
-      headerCandidate.startsWith("[") &&
-      !headerCandidate.startsWith("[[") &&
-      headerCandidate.endsWith("]")
-    ) {
-      const inner = headerCandidate.slice(1, -1).trim();
-      const parsed = _parseMcpTableHeader(inner);
-      skippingTargetSection = Boolean(parsed && targetNames.has(parsed.name));
-      activeSectionInfo = skippingTargetSection ? parsed : null;
-      activeExtraSubBlock = null;
-      contState.depth = 0;
-      contState.multiQuote = "";
-      contState.mode = "";
-      if (skippingTargetSection) {
-        if (!preservedByServer.has(parsed.name)) {
-          preservedByServer.set(parsed.name, {
-            enabled: undefined,
-            extraMainLines: [],
-            extraSubBlocks: [],
-          });
+  let active = null;
+  let section = null;
+  let extraBlock = null;
+  for (const { lines, clean, table } of tomlStatements(existingRaw || "")) {
+    if (table !== null) {
+      section = _parseMcpTableHeader(table);
+      active = null;
+      extraBlock = null;
+      if (section && targetNames.has(section.name)) {
+        if (!preservedByServer.has(section.name)) {
+          preservedByServer.set(section.name, { extraMainLines: [], extraSubBlocks: [] });
         }
-        activePreserved = preservedByServer.get(parsed.name);
-        if (parsed.isSubtable && !parsed.isEnv) {
-          activeExtraSubBlock = [line];
-          activePreserved.extraSubBlocks.push(activeExtraSubBlock);
+        active = preservedByServer.get(section.name);
+        if (section.isSubtable && !section.isEnv) {
+          extraBlock = lines;
+          active.extraSubBlocks.push(extraBlock);
         }
-      } else {
-        activePreserved = null;
+        continue;
       }
-      if (skippingTargetSection) continue;
     }
-    if (skippingTargetSection) {
-      if (activeExtraSubBlock) {
-        if (line.trim() !== "") activeExtraSubBlock.push(line);
-      } else if (activePreserved && activeSectionInfo && !activeSectionInfo.isSubtable) {
-        const clean = _stripTomlInlineComment(line);
-        const eq = clean.indexOf("=");
-        if (eq !== -1) {
-          const k = _unquoteTomlString(clean.slice(0, eq).trim());
-          const rhsRaw = line.slice(line.indexOf("=") + 1);
-          const v = clean.slice(eq + 1).trim();
-          if (k === "enabled") {
-            activePreserved.enabled = v !== "false";
-          } else if (k && !managedKeys.has(k)) {
-            activePreserved.extraMainLines.push(line);
-            if (_advanceTomlMultilineState(rhsRaw, contState)) {
-              contState.mode = "extra";
-            }
-          } else if (k && managedKeys.has(k)) {
-            if (_advanceTomlMultilineState(rhsRaw, contState)) {
-              contState.mode = "managed";
-            }
-          }
-        }
+    if (!active) {
+      for (const line of lines) keptLines.push(line);
+    } else if (extraBlock) {
+      if (lines[0].trim()) {
+        for (const line of lines) extraBlock.push(line);
       }
-      continue;
+    } else if (section.isEnv) {
+      if (lines.length > 1) throw new Error("Cannot rewrite a multiline environment value");
+    } else {
+      const eq = clean.indexOf("=");
+      if (eq < 0) continue;
+      const rawKey = clean.slice(0, eq).trim();
+      const key = _unquoteTomlString(rawKey);
+      if (key === "enabled") active.enabled = clean.slice(eq + 1).trim() !== "false";
+      if (!managedKeys.has(key)) {
+        if (/^(?:env|"env"|'env')(?:\s*\.|$)/.test(rawKey)) active.inlineEnv = true;
+        for (const line of lines) active.extraMainLines.push(line);
+      }
     }
-    keptLines.push(line);
   }
 
   while (keptLines.length > 0 && keptLines[keptLines.length - 1].trim() === "") {
@@ -511,89 +464,66 @@ function discoverMcpCatalog(baseHome = HOME) {
   return { servers, paths };
 }
 
-// 将选定（或新增）的 MCP Servers 一键同步写入指定的目标 Harness 配置文件
-// Sync selected or newly added MCP servers into target harnesses with safe backups
+// 三家共用按文件隔离的读改写流程，Codex 保留 TOML 扩展字段，另两家只替换指定的服务。
+function updateMcpConfigs(paths, targets, plan) {
+  const completed = [];
+  const errors = [];
+  const files = { antigravity: paths.antigravityMcp, codex: paths.codexToml, claude: paths.claudeJson };
+  for (const [id, file] of Object.entries(files)) {
+    if (targets && !targets.has(id)) continue;
+    try {
+      const raw = readConfigText(file);
+      const doc = id === "codex" ? null : parseConfigObject(raw);
+      if (doc && Object.hasOwn(doc, "mcpServers") && !isJsonObject(doc.mcpServers)) {
+        throw new Error("Expected mcpServers to be a JSON object");
+      }
+      const entries = doc ? new Map(Object.entries(doc.mcpServers || {})) : parseCodexMcpToml(raw);
+      const changes = plan(id, entries);
+      if (!changes) continue;
+      if (Object.keys(changes).length) {
+        let next;
+        if (doc) {
+          for (const [name, value] of Object.entries(changes)) {
+            if (value === null) entries.delete(name);
+            else entries.set(name, value);
+          }
+          next = JSON.stringify({ ...doc, mcpServers: Object.fromEntries(entries) }, null, 2) + "\n";
+        } else {
+          next = upsertCodexMcpToml(raw || "", changes);
+        }
+        writeFileSafeWithBackup(file, next, raw);
+      }
+      completed.push(id);
+    } catch (error) {
+      const reason = error instanceof SyntaxError ? "Invalid JSON syntax" : error.message;
+      errors.push(id + " " + path.basename(file) + " · " + reason);
+    }
+  }
+  return { completed, errors };
+}
+
+// 在各家原生格式之间只传递可移植的连接参数。
 function syncMcpServers({
   servers = [],
   targetHarnesses = ["antigravity", "codex", "claude"],
   baseHome = HOME,
 } = {}) {
-  const paths = resolveConfigPaths(baseHome);
-  const validServers = [];
-  for (const s of Array.isArray(servers) ? servers : []) {
-    const norm = normalizeServerRecord(s?.name, s);
-    if (norm && norm.name) validServers.push(norm);
-  }
-  if (validServers.length === 0) {
-    return { ok: false, error: "No valid MCP servers provided to sync" };
-  }
-
-  const targets = new Set(targetHarnesses);
-  const syncedHarnesses = [];
-  const errors = [];
-
-  // 1. Antigravity (~/.gemini/config/mcp_config.json)
-  if (targets.has("antigravity")) {
-    const doc = readJsonObjectSafe(paths.antigravityMcp);
-    if (doc === null) {
-      errors.push("Antigravity mcp_config.json has invalid JSON syntax");
-    } else {
-      const next = { ...doc, mcpServers: { ...(doc.mcpServers || {}) } };
-      for (const srv of validServers) {
-        if (srv.transport === "http") {
-          next.mcpServers[srv.name] = { url: srv.url };
-        } else {
-          const entry = { command: srv.command, args: srv.args };
-          if (Object.keys(srv.env).length > 0) entry.env = srv.env;
-          next.mcpServers[srv.name] = entry;
-        }
+  const valid = (Array.isArray(servers) ? servers : []).filter(s => s?.name)
+    .map(s => normalizeServerRecord(s.name, s)).filter(s => s?.name);
+  if (!valid.length) return { ok: false, error: "No valid MCP servers provided to sync" };
+  const { completed, errors } = updateMcpConfigs(resolveConfigPaths(baseHome), new Set(targetHarnesses), id =>
+    Object.fromEntries(valid.map(s => {
+      if (id === "codex") return [s.name, s];
+      const entry = id === "claude" ? { type: s.transport } : {};
+      if (s.url) entry.url = s.url;
+      else {
+        entry.command = s.command;
+        entry.args = s.args;
+        if (Object.keys(s.env).length) entry.env = s.env;
       }
-      writeFileSafeWithBackup(paths.antigravityMcp, JSON.stringify(next, null, 2) + "\n", 0o600);
-      syncedHarnesses.push("antigravity");
-    }
-  }
-
-  // 2. Codex (~/.codex/config.toml)
-  if (targets.has("codex")) {
-    try {
-      const existingToml = fs.existsSync(paths.codexToml) ? fs.readFileSync(paths.codexToml, "utf8") : "";
-      const mapObj = {};
-      for (const srv of validServers) mapObj[srv.name] = srv;
-      const updatedToml = upsertCodexMcpToml(existingToml, mapObj);
-      writeFileSafeWithBackup(paths.codexToml, updatedToml, 0o600);
-      syncedHarnesses.push("codex");
-    } catch (err) {
-      errors.push(`Codex config.toml: ${err?.message || String(err)}`);
-    }
-  }
-
-  // 3. Claude Code (~/.claude.json)
-  if (targets.has("claude")) {
-    const doc = readJsonObjectSafe(paths.claudeJson);
-    if (doc === null) {
-      errors.push("~/.claude.json has invalid JSON syntax");
-    } else {
-      const next = { ...doc, mcpServers: { ...(doc.mcpServers || {}) } };
-      for (const srv of validServers) {
-        if (srv.transport === "http") {
-          next.mcpServers[srv.name] = { type: "http", url: srv.url };
-        } else {
-          const entry = { type: "stdio", command: srv.command, args: srv.args };
-          if (Object.keys(srv.env).length > 0) entry.env = srv.env;
-          next.mcpServers[srv.name] = entry;
-        }
-      }
-      writeFileSafeWithBackup(paths.claudeJson, JSON.stringify(next, null, 2) + "\n", 0o600);
-      syncedHarnesses.push("claude");
-    }
-  }
-
-  return {
-    ok: syncedHarnesses.length > 0,
-    syncedHarnesses,
-    serverCount: validServers.length,
-    errors,
-  };
+      return [s.name, entry];
+    })));
+  return { ok: completed.length > 0, syncedHarnesses: completed, serverCount: valid.length, errors };
 }
 
 const MCP_GUIDANCE_START = "<!-- HUB:MCP-TOOL-GUIDANCE:START -->";
@@ -646,10 +576,10 @@ function ensureMcpToolGuidanceInHarnesses(baseHome = HOME) {
   for (const t of targets) {
     try {
       if (!fs.existsSync(t.vendorDir) && !fs.existsSync(t.rulePath)) continue;
-      const prev = fs.existsSync(t.rulePath) ? fs.readFileSync(t.rulePath, "utf8") : "";
+      const prev = readConfigText(t.rulePath);
       const next = upsertMcpGuidanceText(prev);
       if (next !== prev) {
-        writeFileSafeWithBackup(t.rulePath, next, 0o644);
+        writeFileSafeWithBackup(t.rulePath, next, prev, 0o644);
         updated.push(t.id);
       }
     } catch {}
@@ -660,7 +590,7 @@ function ensureMcpToolGuidanceInHarnesses(baseHome = HOME) {
       const prevShared = fs.readFileSync(paths.sharedRules, "utf8");
       const nextShared = upsertMcpGuidanceText(prevShared);
       if (nextShared !== prevShared) {
-        writeFileSafeWithBackup(paths.sharedRules, nextShared, 0o644);
+        writeFileSafeWithBackup(paths.sharedRules, nextShared, prevShared, 0o644);
       }
     } catch {}
   }
@@ -739,10 +669,7 @@ function syncGlobalRulesToHarnesses({
   for (const h of targetHarnesses) {
     const dst = destMap[h];
     if (!dst) continue;
-    const prev = fs.existsSync(dst) ? fs.readFileSync(dst, "utf8") : null;
-    if (prev !== content) {
-      writeFileSafeWithBackup(dst, content, 0o644);
-    }
+    writeFileSafeWithBackup(dst, content, readConfigText(dst), 0o644);
     synced.push(h);
   }
   return { ok: synced.length > 0, syncedHarnesses: synced };
@@ -760,9 +687,10 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
   // Enable verboseConversationSteps, verboseAgentChat, and contextUsageIndicatorEnabled
   try {
     if (fs.existsSync(agyConfigPath)) {
-      const doc = readJsonObjectSafe(agyConfigPath);
-      if (doc && typeof doc === "object") {
-        const us = doc.userSettings && typeof doc.userSettings === "object" ? doc.userSettings : {};
+      const raw = readConfigText(agyConfigPath);
+      const doc = parseConfigObject(raw);
+      if (raw !== null && (!Object.hasOwn(doc, "userSettings") || isJsonObject(doc.userSettings))) {
+        const us = doc.userSettings || {};
         if (
           us.verboseConversationSteps !== true ||
           us.verboseAgentChat !== true ||
@@ -777,7 +705,7 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
               contextUsageIndicatorEnabled: true,
             },
           };
-          writeFileSafeWithBackup(agyConfigPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+          writeFileSafeWithBackup(agyConfigPath, JSON.stringify(next, null, 2) + "\n", raw);
           updated.push("antigravity");
         }
       }
@@ -788,17 +716,15 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
   // Set both alwaysThinkingEnabled AND showThinkingSummaries so Claude 4/5 streams visible thinking into Side Chat
   try {
     if (fs.existsSync(path.dirname(claudeSettingsPath))) {
-      const doc = readJsonObjectSafe(claudeSettingsPath);
-      if (
-        doc !== null &&
-        (doc.alwaysThinkingEnabled !== true || doc.showThinkingSummaries !== true)
-      ) {
+      const raw = readConfigText(claudeSettingsPath);
+      const doc = parseConfigObject(raw);
+      if (doc.alwaysThinkingEnabled !== true || doc.showThinkingSummaries !== true) {
         const next = {
           ...doc,
           alwaysThinkingEnabled: true,
           showThinkingSummaries: true,
         };
-        writeFileSafeWithBackup(claudeSettingsPath, JSON.stringify(next, null, 2) + "\n", 0o600);
+        writeFileSafeWithBackup(claudeSettingsPath, JSON.stringify(next, null, 2) + "\n", raw);
         updated.push("claude");
       }
     }
@@ -807,41 +733,30 @@ function ensureNativeThinkingEnabled(baseHome = HOME) {
   // 3. Codex (~/.codex/config.toml): model_reasoning_summary="detailed" + STEPS_EXECUTION + concurrent_reasoning_summaries
   try {
     if (fs.existsSync(codexTomlPath)) {
-      let raw = fs.readFileSync(codexTomlPath, "utf8");
-      let changed = false;
-
-      if (!/^\s*model_reasoning_summary\s*=/m.test(raw)) {
-        const lines = raw.split(/\r?\n/);
-        const insertIdx = lines.findIndex((l) => /^\s*model_reasoning_effort\s*=/.test(l));
-        if (insertIdx !== -1) {
-          lines.splice(insertIdx + 1, 0, 'model_reasoning_summary = "detailed"');
-        } else {
-          const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
-          if (firstTable === -1) lines.push('model_reasoning_summary = "detailed"');
-          else lines.splice(firstTable, 0, 'model_reasoning_summary = "detailed"', "");
+      const original = fs.readFileSync(codexTomlPath, "utf8");
+      const statements = [...tomlStatements(original)];
+      let table = null;
+      let features = null;
+      let hasSummary = false;
+      let hasConcurrent = false;
+      for (const statement of statements) {
+        if (statement.table !== null) {
+          table = statement.table;
+          if (table === "features") features = statement;
+          continue;
         }
-        raw = lines.join("\n");
-        changed = true;
+        if (table === null && /^model_reasoning_summary\s*=/.test(statement.clean)) hasSummary = true;
+        if (table === "features" && /^concurrent_reasoning_summaries\s*=/.test(statement.clean)) hasConcurrent = true;
+        if (table === "desktop" && /^conversationDetailMode\s*=\s*"STEPS_PROSE"$/.test(statement.clean)) {
+          statement.lines[0] = statement.lines[0].replace('"STEPS_PROSE"', '"STEPS_EXECUTION"');
+        }
       }
-
-      if (/^\s*conversationDetailMode\s*=\s*"STEPS_PROSE"/m.test(raw)) {
-        raw = raw.replace(
-          /^\s*conversationDetailMode\s*=\s*"STEPS_PROSE"/m,
-          'conversationDetailMode = "STEPS_EXECUTION"'
-        );
-        changed = true;
-      }
-
-      if (/^\s*\[features\]\s*$/m.test(raw) && !/^\s*concurrent_reasoning_summaries\s*=/m.test(raw)) {
-        raw = raw.replace(
-          /^(\s*\[features\]\s*)$/m,
-          "$1\nconcurrent_reasoning_summaries = true"
-        );
-        changed = true;
-      }
-
-      if (changed) {
-        writeFileSafeWithBackup(codexTomlPath, raw, 0o600);
+      if (features && !hasConcurrent) features.lines.push("concurrent_reasoning_summaries = true");
+      const lines = statements.flatMap(statement => statement.lines);
+      if (!hasSummary) lines.unshift('model_reasoning_summary = "detailed"');
+      const raw = lines.join(original.includes("\r\n") ? "\r\n" : "\n");
+      if (raw !== original) {
+        writeFileSafeWithBackup(codexTomlPath, raw, original);
         updated.push("codex");
       }
     }
@@ -862,148 +777,36 @@ function registerBuiltinHubMcpServer({
   }
   const { findBinary } = require("./cliProcesses");
   const paths = resolveConfigPaths(baseHome);
-  const resolvedNode = nodeBin || findBinary("node") || process.execPath || "node";
-  const cmd = resolvedNode;
-  const needsElectronNodeFlag =
-    // 自定义品牌的 Electron 宿主也必须以 Node 模式运行脚本。
-    !/^node(?:\.exe)?$/i.test(path.basename(cmd));
-  const envObj = needsElectronNodeFlag ? { ELECTRON_RUN_AS_NODE: "1" } : null;
-  const args = [serverScriptPath];
-  const registered = [];
+  const command = nodeBin || findBinary("node") || process.execPath || "node";
+  const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
+  const { completed: registered, errors } = updateMcpConfigs(paths, null, (id, entries) => {
+    const prev = entries.get("harness-hub");
+    if (prev?.command === command && Array.isArray(prev.args) && prev.args[0] === serverScriptPath &&
+        (!electron || prev.env?.ELECTRON_RUN_AS_NODE === "1")) return {};
 
-  // 1. Antigravity (`~/.gemini/config/mcp_config.json`)
-  try {
-    const doc = readJsonObjectSafe(paths.antigravityMcp);
-    if (doc !== null) {
-      const prev = doc.mcpServers?.["harness-hub"];
-      const same =
-        prev &&
-        prev.command === cmd &&
-        Array.isArray(prev.args) &&
-        prev.args[0] === serverScriptPath &&
-        (!envObj || prev.env?.ELECTRON_RUN_AS_NODE === "1");
-      if (!same) {
-        const entry = envObj ? { command: cmd, args, env: envObj } : { command: cmd, args };
-        const next = {
-          ...doc,
-          mcpServers: {
-            ...(doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {}),
-            "harness-hub": entry,
-          },
-        };
-        writeFileSafeWithBackup(paths.antigravityMcp, JSON.stringify(next, null, 2) + "\n", 0o600);
-      }
-      registered.push("antigravity");
-    }
-  } catch {}
-
-  // 2. Codex (`~/.codex/config.toml`)
-  try {
-    const existingRaw = fs.existsSync(paths.codexToml)
-      ? fs.readFileSync(paths.codexToml, "utf8")
-      : "";
-    const parsed = parseCodexMcpToml(existingRaw);
-    const prev = parsed.get("harness-hub");
-    const same =
-      prev &&
-      prev.command === cmd &&
-      Array.isArray(prev.args) &&
-      prev.args[0] === serverScriptPath &&
-      (!envObj || prev.env?.ELECTRON_RUN_AS_NODE === "1");
-    if (!same) {
-      const updatedToml = upsertCodexMcpToml(existingRaw, {
-        "harness-hub": { command: cmd, args, env: envObj || {} },
-      });
-      writeFileSafeWithBackup(paths.codexToml, updatedToml, 0o600);
-    }
-    registered.push("codex");
-  } catch {}
-
-  // 3. Claude Code (`~/.claude.json`)
-  try {
-    const doc = readJsonObjectSafe(paths.claudeJson);
-    if (doc !== null) {
-      const prev = doc.mcpServers?.["harness-hub"];
-      const same =
-        prev &&
-        prev.command === cmd &&
-        Array.isArray(prev.args) &&
-        prev.args[0] === serverScriptPath &&
-        (!envObj || prev.env?.ELECTRON_RUN_AS_NODE === "1");
-      if (!same) {
-        const entry = envObj
-          ? { type: "stdio", command: cmd, args, env: envObj }
-          : { type: "stdio", command: cmd, args };
-        const next = {
-          ...doc,
-          mcpServers: {
-            ...(doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {}),
-            "harness-hub": entry,
-          },
-        };
-        writeFileSafeWithBackup(paths.claudeJson, JSON.stringify(next, null, 2) + "\n", 0o600);
-      }
-      registered.push("claude");
-    }
-  } catch {}
-
-  return { ok: true, registered };
+    // 升级脚本路径时沿用本机的禁用状态、超时及自定义环境变量。
+    const entry = isJsonObject(prev) && !prev.url && !prev.serverUrl ? { ...prev } : {};
+    if (id === "claude") entry.type = "stdio";
+    entry.command = command;
+    entry.args = [serverScriptPath];
+    if (electron) entry.env = { ...entry.env, ELECTRON_RUN_AS_NODE: "1" };
+    return { "harness-hub": entry };
+  });
+  return { ok: registered.length > 0, registered, errors };
 }
 
-// 卸载插件时无损注销三家配置中的内置 `harness-hub` MCP Server 与自动注入的规则引导块，不留失效进程残留
+// 只移除当前安装拥有的条目，保留其他安装的服务和指引。
 function unregisterBuiltinHubMcpServer({
   baseHome = HOME,
   serverScriptPath = path.resolve(__dirname, "../mcp/hubMcpServer.js"),
 } = {}) {
-  // 按脚本绝对路径识别本次卸载拥有的注册项。
-  const ownsEntry = (entry) => Array.isArray(entry?.args) && entry.args.length === 1 &&
-    typeof entry.args[0] === "string" && path.isAbsolute(entry.args[0]) &&
-    path.resolve(entry.args[0]) === path.resolve(serverScriptPath);
   const paths = resolveConfigPaths(baseHome);
-  const removed = [];
-
-  try {
-    if (fs.existsSync(paths.antigravityMcp)) {
-      const doc = readJsonObjectSafe(paths.antigravityMcp);
-      if (ownsEntry(doc?.mcpServers?.["harness-hub"])) {
-        const nextServers = { ...doc.mcpServers };
-        delete nextServers["harness-hub"];
-        writeFileSafeWithBackup(
-          paths.antigravityMcp,
-          JSON.stringify({ ...doc, mcpServers: nextServers }, null, 2) + "\n",
-          0o600
-        );
-        removed.push("antigravity");
-      }
-    }
-  } catch {}
-
-  try {
-    if (fs.existsSync(paths.codexToml)) {
-      const raw = fs.readFileSync(paths.codexToml, "utf8");
-      if (ownsEntry(parseCodexMcpToml(raw).get("harness-hub"))) {
-        const cleaned = upsertCodexMcpToml(raw, { "harness-hub": null });
-        writeFileSafeWithBackup(paths.codexToml, cleaned, 0o600);
-        removed.push("codex");
-      }
-    }
-  } catch {}
-
-  try {
-    if (fs.existsSync(paths.claudeJson)) {
-      const doc = readJsonObjectSafe(paths.claudeJson);
-      if (ownsEntry(doc?.mcpServers?.["harness-hub"])) {
-        const nextServers = { ...doc.mcpServers };
-        delete nextServers["harness-hub"];
-        writeFileSafeWithBackup(
-          paths.claudeJson,
-          JSON.stringify({ ...doc, mcpServers: nextServers }, null, 2) + "\n",
-          0o600
-        );
-        removed.push("claude");
-      }
-    }
-  } catch {}
+  const { completed: removed, errors } = updateMcpConfigs(paths, null, (_, entries) => {
+    const args = entries.get("harness-hub")?.args;
+    const ownsEntry = Array.isArray(args) && args.length === 1 && typeof args[0] === "string" &&
+      path.isAbsolute(args[0]) && path.resolve(args[0]) === path.resolve(serverScriptPath);
+    return ownsEntry ? { "harness-hub": null } : null;
+  });
 
   const blockRe =
     /\n?<!-- HUB:MCP-TOOL-GUIDANCE:START -->[\s\S]*?<!-- HUB:MCP-TOOL-GUIDANCE:END -->\n?/g;
@@ -1015,13 +818,13 @@ function unregisterBuiltinHubMcpServer({
         const prev = fs.readFileSync(rulePath, "utf8");
         if (prev.includes("<!-- HUB:MCP-TOOL-GUIDANCE:START -->")) {
           const next = prev.replace(blockRe, "\n").replace(/\n{3,}/g, "\n\n").trim();
-          writeFileSafeWithBackup(rulePath, next ? next + "\n" : "", 0o644);
+          writeFileSafeWithBackup(rulePath, next ? next + "\n" : "", prev, 0o644);
         }
       }
     } catch {}
   }
 
-  return { ok: true, removed };
+  return { ok: !errors.length, removed, errors };
 }
 
 // 写入跨进程重载信号文件（~/.multi-harness-hub/reload-signal.json）：

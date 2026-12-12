@@ -1,3 +1,4 @@
+// 管理 Finder 拖放检测的启动、停止和侧聊接收范围
 "use strict";
 
 const { spawn } = require("node:child_process");

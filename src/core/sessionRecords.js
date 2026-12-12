@@ -1,3 +1,4 @@
+// 统一三家会话的标题、时间和项目记录格式
 "use strict";
 
 const { normalizePath, projectNameFromPath, isOpenableFolder } = require("./workspacePaths");

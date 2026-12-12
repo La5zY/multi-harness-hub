@@ -1,7 +1,8 @@
+// 筛除内部文件并生成会话的物料名称与目录分组
 "use strict";
 
 const path = require("node:path");
-const { normalizePath, isTooBroadDir } = require("./workspacePaths");
+const { normalizePath, isTooBroadDir, isStrictSubpath } = require("./workspacePaths");
 
 // 过滤掉运行日志、临时缓存、内置 skill 文档等噪音文件，保留真正的用户代码与产物
 // Exclude runtime logs, temp scratch, and built-in docs so only user code/artifacts surface
@@ -293,7 +294,7 @@ function deriveSessionFilesLabel(files, projectPath = "") {
   if (files.length === 1) {
     return {
       label: files[0].name,
-      rootPath: normalizePath(path.dirname(files[0].path)),
+      rootPath: normalizePath(files[0].isDir ? files[0].path : path.dirname(files[0].path)),
     };
   }
 
@@ -309,6 +310,11 @@ function deriveSessionFilesLabel(files, projectPath = "") {
 
   if (realFiles.length > 0) {
     const realPaths = realFiles.map((f) => f.path);
+    // 跨项目引用不授予共同上级的浏览权，也不能把它用作新文件的默认位置。
+    const inside = normProj && realPaths.filter(p => p === normProj || isStrictSubpath(normProj, p));
+    if (inside.length && inside.length < realPaths.length) {
+      return { label: path.basename(normProj), rootPath: normProj };
+    }
     const dominantRoot = findDominantDirectory(realPaths);
 
     if (dominantRoot) {
@@ -373,7 +379,7 @@ function computeFileGroup(fullPath, basePath) {
 
 // 优先展示本对话创建/修改过的文件；若只有阅读记录则退回展示读取过的文件
 // Prefer files created or modified by the session; fall back to read files for Q&A walkthroughs
-function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60) {
+function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, linked = null) {
   const source = editedSet.size > 0 ? editedSet : readSet;
   const kind = editedSet.size > 0 ? "edited" : "read";
   const allPaths = Array.from(source);
@@ -396,7 +402,8 @@ function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60) {
     const g = a.group.localeCompare(b.group, undefined, { numeric: true, sensitivity: "base" });
     return g !== 0 ? g : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   });
-  return entries.slice(0, limit);
+  // 上限只限制自动提取的日志，显式关联的文件不能被排序挤掉。
+  return entries.filter((entry, index) => index < limit || linked?.has(entry.path));
 }
 
 // 识别本地文件是否为学术论文 / 文献手稿（PDF / LaTeX / BibTeX / ArXiv 编号文档等），以便将其精读与分析统一定向至固定精读会话

@@ -1,3 +1,4 @@
+// 为 Codex 交接选择目标并处理派发与确认
 "use strict";
 
 const { randomUUID } = require("node:crypto");

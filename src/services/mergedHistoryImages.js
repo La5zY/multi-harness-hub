@@ -1,3 +1,4 @@
+// 按需预览合并历史中的图片并限制读取大小
 "use strict";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;

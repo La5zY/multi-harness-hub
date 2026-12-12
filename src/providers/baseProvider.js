@@ -12,12 +12,14 @@ const fs = require("node:fs");
 const { terminateOwnedChild } = require("../core/cliProcesses");
 const path = require("node:path");
 const { HOME } = require("../core/workspacePaths");
+const { sessionFilesRemapSig } = require("../core/fileTreeSync");
 const { StatCache, IncrementalJsonlIndex } = require("../core/fileChangeCache");
 
 class BaseProvider {
   // 初始化模型适配器基础元数据、快照缓存、文件指纹缓存及子进程托管集合
   constructor(meta) {
     this.id = meta.id;
+    this._baseHome = meta.baseHome || HOME;
     this.name = meta.name;
     this.shortName = meta.shortName || meta.name;
     this.extensionId = meta.extensionId || "";
@@ -65,7 +67,9 @@ class BaseProvider {
   getSnapshot(opts = {}) {
     const limit = Math.max(1, Math.min(200, Math.floor(Number(opts.maxSessionsPerHarness) || 50)));
     const hideReviews = opts.hideAutomatedReviews !== false;
-    const fp = this.computeFingerprint();
+    // 每批会话共用同一份关联记录指纹，其他窗口只改链接也会使快照失效。
+    const linkRevision = sessionFilesRemapSig(this._baseHome);
+    const fp = this.computeFingerprint() + "|" + linkRevision;
     // 结合磁盘指纹与运行态脉冲窗口生成快照缓存签名，兼顾零冗余 I/O 与实时状态刷新
     const makeSig = (sessions) => {
       const hasLive = Boolean(
@@ -77,7 +81,7 @@ class BaseProvider {
     if (this._snapshot && this._snapshotSig === makeSig(this._snapshot.sessions)) {
       return this._snapshot;
     }
-    const next = this.readStorage({ limit, hideAutomatedReviews: hideReviews });
+    const next = this.readStorage({ limit, hideAutomatedReviews: hideReviews, linkRevision });
     this._snapshotSig = makeSig(next?.sessions);
     this._snapshot = next;
     return next;

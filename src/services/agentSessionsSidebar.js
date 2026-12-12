@@ -5,7 +5,7 @@
 "use strict";
 
 const vscode = require("vscode");
-const { deliverSideChatDrop } = require("./sideChatAttachments");
+const { captureAttachmentTarget, deliverSideChatDrop } = require("./sideChatAttachments");
 const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -38,6 +38,7 @@ const {
 } = require("../core/fileTreeSync");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { assignSessionToProject, moveProjectIntoFolder } = require("../core/projectMemory");
+const { hasProjectPrefix, readDirectoryIdentity } = require("../core/projectFolderStore");
 const {
   readHubConfig,
   resolveActiveProjectWorkspaceFolder,
@@ -47,6 +48,7 @@ const {
 const { readSessionGroups, readGroupsForNavigation } = require("../core/sessionGroups");
 const { supportsSessionHistory } = require("../core/historyEligibility");
 const { projectSessionGroups } = require("../core/sessionGroupProjection");
+const foldProjectPaths = process.platform === "darwin" || process.platform === "win32";
 
 // 通过宿主的稳定 ID 查找可继续的原生会话，包括已经离开最近列表的会话。
 function availableGroupMember(registry, key) {
@@ -104,6 +106,7 @@ class AgentSessionsSidebarProvider {
     this._clientExpandedDirs = new Set();
     this._watchedDiskRoots = new Map();
     this._viewDisposables = [];
+    this._pendingAttachmentDrops = new Map();
     this._diskCoalescer = createBoundedCoalescer(() => this.onExternalFsMutated(), {
       debounceMs: 120,
       maxWaitMs: 320,
@@ -153,24 +156,22 @@ class AgentSessionsSidebarProvider {
 
   // 把客户端当前已展开的所有文件夹最新子项（含实时 Git 增删改状态）重新推送给前端树
   _pushExpandedDirsToClient() {
-    if (!this._view || this._clientExpandedDirs.size === 0) return;
-    for (const dirPath of Array.from(this._clientExpandedDirs)) {
-      if (!dirPath || !fs.existsSync(dirPath)) {
-        continue;
-      }
-      const res = listDirectoryEntries(dirPath);
-      const enrichedEntries = res.ok
-        ? enrichDirEntriesWithGit(res.dirPath || dirPath, res.entries, { force: true })
-        : res.entries;
-      this._view.webview.postMessage({
-        type: "dirEntries",
-        dirPath: res.dirPath || dirPath,
-        ok: res.ok,
-        entries: enrichedEntries,
-        truncated: res.truncated,
-        error: res.error || "",
-      });
+    if (!this._view) return;
+    for (const dir of this._clientExpandedDirs) this._sendDirectory(dir, true);
+  }
+
+  // 首次展开时订阅，刷新时也回传失联状态，防止文件树继续展示旧目录。
+  _sendDirectory(dirPath, refresh = false) {
+    const res = listDirectoryEntries(dirPath);
+    if (!refresh && res.ok && res.dirPath && !this._clientExpandedDirs.has(res.dirPath)) {
+      this._clientExpandedDirs.add(res.dirPath);
+      this._syncLiveRootWatchers(this._lastWatchData);
     }
+    this._view?.webview.postMessage({
+      type: "dirEntries", dirPath: res.dirPath || dirPath || "", ok: res.ok,
+      entries: res.ok ? enrichDirEntriesWithGit(res.dirPath, res.entries, { force: refresh }) : res.entries,
+      truncated: res.truncated, error: res.error || "",
+    });
   }
 
   // 动态为当前活跃项目与会话代码根目录挂载原生文件系统监听（macOS/Windows 原生递归 FSEvents，CPU 零开销）
@@ -197,7 +198,10 @@ class AgentSessionsSidebarProvider {
       while (!fs.existsSync(parent) && path.dirname(parent) !== parent) parent = path.dirname(parent);
       add(parent, false);
     }
-    for (const s of data?.sessions || []) add(s.filesRootPath, true);
+    for (const s of data?.sessions || []) {
+      add(s.filesRootPath, true);
+      for (const file of s.files || []) if (file.isDir) add(file.path, true);
+    }
     for (const dir of this._clientExpandedDirs) add(dir, false);
 
     // Recursive project watchers already cover nested expanded directories. Linux needs each expanded directory.
@@ -229,7 +233,7 @@ class AgentSessionsSidebarProvider {
       };
       try {
         const watcher = fs.watch(dir, { recursive: info.recurse }, (_event, filename) => {
-          const parts = String(filename || "").split(/[\/\\]/u);
+          const parts = String(filename || "").split(/[/\\]/u);
           if (!parts.some(part => [".git", "node_modules", ".DS_Store"].includes(part))) refresh();
         });
         watcher.once("error", () => {
@@ -269,8 +273,7 @@ class AgentSessionsSidebarProvider {
     const live = new Set((data.projects || []).map(p => p.path));
     for (const [oldPath, rec] of Object.entries(remaps)) {
       if (!rec?.to || this._lastExpandedRemaps?.[oldPath]?.to === rec.to || live.has(oldPath)) continue;
-      this._remapClientExpandedDirs(oldPath, rec.to);
-      this._view?.webview.postMessage({ type: "fsEntryRenamed", foldProjectPaths: process.platform === "darwin" || process.platform === "win32", oldPath, newPath: rec.to });
+      this._notifyPathChange(oldPath, rec.to);
     }
     this._lastExpandedRemaps = remaps;
   }
@@ -283,18 +286,23 @@ class AgentSessionsSidebarProvider {
     });
   }
 
-  // 当目录在磁盘上改名或移动后，同步更新客户端已展开目录集合中的旧路径前缀
-  _remapClientExpandedDirs(oldPath, newPath) {
-    if (!oldPath || !newPath || oldPath === newPath) return;
-    for (const d of Array.from(this._clientExpandedDirs)) {
-      if (d === oldPath) {
-        this._clientExpandedDirs.delete(d);
-        this._clientExpandedDirs.add(newPath);
-      } else if (d.startsWith(oldPath + path.sep)) {
-        this._clientExpandedDirs.delete(d);
-        this._clientExpandedDirs.add(newPath + d.slice(oldPath.length));
+  // 本窗改名、跨窗同步与拖动共用同一条路径变更，保持已选项目及其子目录的身份。
+  _notifyPathChange(oldPath, newPath, targetProjectRoot) {
+    if (!oldPath || !newPath) return;
+    if (oldPath !== newPath) {
+      for (const dir of [...this._clientExpandedDirs]) {
+        if (!hasProjectPrefix(dir, oldPath)) continue;
+        this._clientExpandedDirs.delete(dir);
+        this._clientExpandedDirs.add(newPath + dir.slice(oldPath.length));
+      }
+      const selected = this._manualSelection;
+      if (selected?.projectId?.startsWith("proj:path:") && selected.projectPath &&
+          hasProjectPrefix(selected.projectPath, oldPath)) {
+        const folder = newPath + selected.projectPath.slice(oldPath.length);
+        this.selectHubRow("", "proj:path:" + (foldProjectPaths ? folder.toLowerCase() : folder), folder);
       }
     }
+    this._view?.webview.postMessage({ type: "fsEntryRenamed", foldProjectPaths, oldPath, newPath, targetProjectRoot });
   }
 
   // 原生面板探测仅驱动 HUD 和 Turn Rail。Hub 高亮由显式点击单独持久化。
@@ -698,15 +706,22 @@ class AgentSessionsSidebarProvider {
     return { cleaned, failures };
   }
 
+  // 先解除当前视图的归属，再释放监听。排队中的旧回调不能操作下一次挂载。
+  _detachView() {
+    this._pendingAttachmentDrops.clear();
+    const listeners = this._viewDisposables;
+    this._viewDisposables = [];
+    this._view = null;
+    this._stopVisibilityPolling();
+    for (const listener of listeners) {
+      try { listener.dispose(); } catch {}
+    }
+  }
+
   // VS Code 挂载左侧 Agent Sessions Webview 面板时初始化 HTML、消息通道与可见性轮询
   resolveWebviewView(webviewView) {
-    for (const d of this._viewDisposables) {
-      try {
-        d.dispose();
-      } catch {}
-    }
-    this._viewDisposables = [];
-
+    this._detachView();
+    const listeners = this._viewDisposables;
     this._view = webviewView;
     this._hasPushedOnce = false;
     this._hasLiveRunning = false;
@@ -722,13 +737,15 @@ class AgentSessionsSidebarProvider {
     };
     webviewView.webview.html = buildAgentSessionsSidebarHtml(webviewView.webview, this._extensionUri, catalog);
 
-    this._viewDisposables.push(
+    listeners.push(
       webviewView.webview.onDidReceiveMessage((msg) => {
+        if (this._viewDisposables !== listeners) return;
         Promise.resolve(this._handleMessage(msg)).catch((error) => {
           vscode.window.showErrorMessage(`Hub action failed: ${error.message || String(error)}`);
         });
       }),
       webviewView.onDidChangeVisibility(() => {
+        if (this._viewDisposables !== listeners) return;
         if (webviewView.visible) {
           this.checkFingerprintAndRefresh(true);
           this._startVisibilityPolling();
@@ -737,18 +754,43 @@ class AgentSessionsSidebarProvider {
         }
       }),
       webviewView.onDidDispose(() => {
-        if (this._view === webviewView) {
-          this._view = null;
-          this._stopVisibilityPolling();
-        }
-        for (const d of this._viewDisposables) {
-          try {
-            d.dispose();
-          } catch {}
-        }
-        this._viewDisposables = [];
+        if (this._viewDisposables === listeners) this._detachView();
       })
     );
+  }
+
+  // 从文件区或其他树中的同一目录改名时，都先展示完整的新旧路径，再复核目录身份。
+  async _confirmProjectFolderRename(project, identity, proposedName) {
+    const folder = project.path;
+    const original = path.basename(folder);
+    const validateInput = value => {
+      const name = value.trim();
+      return !name || name === "." || name === ".." || /[\\/\0]/.test(name) || path.isAbsolute(name)
+        ? "Enter a single folder name" : undefined;
+    };
+    const input = proposedName ?? await vscode.window.showInputBox({
+      title: "Rename Linked Folder on Disk",
+      prompt: "This changes the folder path. To change the project name, press F2 on its heading.",
+      value: original,
+      validateInput,
+    });
+    if (typeof input !== "string" || validateInput(input) || input.trim() === original) return;
+    const name = input.trim();
+    const destination = path.join(path.dirname(folder), name);
+    const confirm = "Rename on Disk";
+    const choice = await vscode.window.showWarningMessage(
+      `Rename the folder linked to “${project.name}” on disk?`,
+      { modal: true, detail: `From\n${folder}\n\nTo\n${destination}` },
+      confirm
+    );
+    if (choice !== confirm) return;
+    const stillLinked = this._registry.loadAll(readHubConfig()).projects.some(p =>
+      !p.isVirtual && p.id === project.id && p.path === folder && p.canOpenFolder);
+    if (!stillLinked || readDirectoryIdentity(folder) !== identity) {
+      vscode.window.showErrorMessage("The folder changed during confirmation. Refresh the project list and try again.");
+      return;
+    }
+    return name;
   }
 
   // 统一分发处理来自左侧 Agent Sessions 前端 Webview 的所有用户交互消息
@@ -846,7 +888,7 @@ class AgentSessionsSidebarProvider {
             }
             const selectedKey = target ? group.targetKey : key;
             // 最近列表中可见的来源行仍代表本次点击，续聊目标可以在列表外。
-            this.selectHubRow(this._visibleSessionKeys?.has(key) ? key : selectedKey);
+            this.selectHubRow(this._visibleSessions?.has(key) ? key : selectedKey);
             targetHarness = member.harness;
             msg = { ...msg, ...member, projectPath: member.projectPath || (selectedKey === key ? msg.projectPath : "") || "" };
             nativeSessionOnly = true;
@@ -983,25 +1025,9 @@ class AgentSessionsSidebarProvider {
         await this._bridge.openProjectFolder(msg.path);
         break;
 
-      case "listFiles": {
-        const res = listDirectoryEntries(msg.dirPath);
-        if (res.ok && res.dirPath) {
-          this._clientExpandedDirs.add(res.dirPath);
-          this._syncLiveRootWatchers(this._lastWatchData);
-        }
-        const enrichedEntries = res.ok
-          ? enrichDirEntriesWithGit(res.dirPath || msg.dirPath, res.entries)
-          : res.entries;
-        this._view?.webview.postMessage({
-          type: "dirEntries",
-          dirPath: res.dirPath || msg.dirPath || "",
-          ok: res.ok,
-          entries: enrichedEntries,
-          truncated: res.truncated,
-          error: res.error || "",
-        });
+      case "listFiles":
+        this._sendDirectory(msg.dirPath);
         break;
-      }
 
       case "collapseDir":
         if (this._clientExpandedDirs.delete(msg.dirPath)) this._syncLiveRootWatchers(this._lastWatchData);
@@ -1017,21 +1043,24 @@ class AgentSessionsSidebarProvider {
 
       case "renameProjectFolder":
       case "renameFsEntry": {
+        const requestedRoot = msg.type === "renameProjectFolder";
+        const identity = readDirectoryIdentity(msg.oldPath);
+        const project = identity && this._registry.loadAll(cfg).projects.find(p =>
+          !p.isVirtual && p.path && (p.path === msg.oldPath ||
+            (p.path.toLowerCase() === msg.oldPath.toLowerCase() && sameHandoffProject(p.path, msg.oldPath))));
+        if (requestedRoot && (!project || project.id !== msg.projectId || !project.canOpenFolder)) {
+          vscode.window.showErrorMessage("This project folder is no longer available. Refresh the project list.");
+          break;
+        }
         let newName = msg.newName;
-        if (msg.type === "renameProjectFolder") {
-          newName = await vscode.window.showInputBox({
-            title: "Rename Folder on Disk",
-            prompt: msg.oldPath,
-            value: path.basename(msg.oldPath),
-            // 验证输入是单个有效的文件夹名称。
-            validateInput: (value) => !value.trim() || value === "." || value === ".." || /[\\/]/.test(value)
-              ? "Enter a single folder name" : undefined,
-          });
+        if (project) {
+          newName = await this._confirmProjectFolderRename(project, identity, requestedRoot ? undefined : newName);
           if (!newName) break;
         }
         const res = await renameFileSystemEntry(vscode, {
-          oldPath: msg.oldPath,
+          oldPath: project?.path || msg.oldPath,
           newName,
+          baseHome: this._registry._baseHome,
         });
         if (!res.ok) {
           vscode.window.showErrorMessage(`Rename failed: ${res.error || "Unknown error"}`);
@@ -1039,12 +1068,7 @@ class AgentSessionsSidebarProvider {
           break;
         }
         if (!res.unchanged) {
-          this._remapClientExpandedDirs(res.oldPath, res.newPath);
-          this._view?.webview.postMessage({
-            type: "fsEntryRenamed", foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
-            oldPath: res.oldPath,
-            newPath: res.newPath,
-          });
+          this._notifyPathChange(res.oldPath, res.newPath);
           this.onExternalFsMutated();
           if (this._onDataMutated) this._onDataMutated();
           vscode.window.setStatusBarMessage(`Renamed to "${res.newName}" and synced tree`, 3200);
@@ -1092,19 +1116,33 @@ class AgentSessionsSidebarProvider {
       }
 
       case "deleteFsEntry": {
-        const base = path.basename(msg.targetPath || "") || "item";
+        const targetPath = msg.targetPath;
+        const base = path.basename(targetPath || "") || "item";
+        const identity = readDirectoryIdentity(targetPath);
         const confirm = await vscode.window.showWarningMessage(
           `Move "${base}" to Trash?`,
-          { modal: true },
+          { modal: true, detail: targetPath },
           "Move to Trash"
         );
         if (confirm !== "Move to Trash") break;
-        const del = await deleteFileSystemEntry(vscode, { targetPath: msg.targetPath });
+        // 跨窗口移动、重新登记或替换过的目录都不能沿用旧菜单的删除请求。
+        if (identity !== readDirectoryIdentity(targetPath)) {
+          vscode.window.showErrorMessage("The folder changed during confirmation. Refresh the project list and try again.");
+          break;
+        }
+        if (identity && this._registry.loadAll(cfg).projects.some(p =>
+          !p.isVirtual && p.path && hasProjectPrefix(p.path, targetPath))) {
+          vscode.window.showErrorMessage("This folder contains a registered project. Manage it from the project heading.");
+          break;
+        }
+        const del = await deleteFileSystemEntry(vscode, { targetPath });
         if (!del.ok) {
           vscode.window.showErrorMessage(`Delete failed: ${del.error}`);
           break;
         }
-        this._clientExpandedDirs.delete(msg.targetPath);
+        for (const dir of this._clientExpandedDirs) {
+          if (hasProjectPrefix(dir, targetPath)) this._clientExpandedDirs.delete(dir);
+        }
         this.onExternalFsMutated();
         vscode.window.setStatusBarMessage(`Moved "${base}" to Trash`, 3000);
         break;
@@ -1125,12 +1163,7 @@ class AgentSessionsSidebarProvider {
         }
         for (const r of res.results || []) {
           if (r.action === "moved" && r.oldPath && r.newPath && r.oldPath !== r.newPath) {
-            this._remapClientExpandedDirs(r.oldPath, r.newPath);
-            this._view?.webview.postMessage({
-              type: "fsEntryRenamed", foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
-              oldPath: r.oldPath,
-              newPath: r.newPath,
-            });
+            this._notifyPathChange(r.oldPath, r.newPath);
           }
         }
         if (msg.targetDir) {
@@ -1147,7 +1180,7 @@ class AgentSessionsSidebarProvider {
               : res.results[0]?.action === "copied"
                 ? "Added"
                 : "Attached";
-          const destLabel = msg.targetDir
+          const destLabel = msg.targetDir && msg.mode !== "linkSessionOnly"
             ? `"${path.basename(msg.targetDir)}"`
             : "session";
           vscode.window.setStatusBarMessage(
@@ -1202,6 +1235,7 @@ class AgentSessionsSidebarProvider {
       }
 
       case "pickAndAddFsEntries": {
+        const attach = Boolean(msg.targetSessionKey && msg.mode !== "copy");
         const defaultUri =
           msg.targetDir && fs.existsSync(msg.targetDir)
             ? vscode.Uri.file(msg.targetDir)
@@ -1211,29 +1245,30 @@ class AgentSessionsSidebarProvider {
           canSelectFolders: true,
           canSelectMany: true,
           defaultUri,
-          openLabel: msg.targetDir ? "Add to Folder" : "Attach to Session",
+          openLabel: attach ? "Link to Session" : "Copy to Folder",
         });
         if (!uris || uris.length === 0) break;
         const pickedPaths = uris.map((u) => u.fsPath).filter(Boolean);
         const res = await transferFileSystemEntries(vscode, {
           sourcePaths: pickedPaths,
-          targetDir: msg.targetDir || "",
+          targetDir: attach ? "" : msg.targetDir || "",
           targetProjectRoot: msg.targetProjectRoot || "",
           targetSessionKey: msg.targetSessionKey || "",
-          mode: "auto",
+          mode: attach ? "linkSessionOnly" : "copy",
           sourceOrigin: "external",
         });
         if (!res.ok) {
           vscode.window.showErrorMessage(`Add failed: ${res.error || "Unable to add items"}`);
           break;
         }
-        if (msg.targetDir) {
+        if (res.error) vscode.window.showWarningMessage(res.error);
+        if (!attach && msg.targetDir) {
           this._clientExpandedDirs.add(msg.targetDir);
         }
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
         vscode.window.setStatusBarMessage(
-          `Added ${res.results.length} item(s)`,
+          `${attach ? "Linked" : "Copied"} ${res.results.length} item(s)`,
           3200
         );
         break;
@@ -1376,11 +1411,7 @@ class AgentSessionsSidebarProvider {
           vscode.window.showErrorMessage(`Move project failed: ${result.error}`);
           break;
         }
-        this._remapClientExpandedDirs(result.oldPath, result.newPath);
-        this._view?.webview.postMessage({
-          type: "fsEntryRenamed", oldPath: result.oldPath, newPath: result.newPath, targetProjectRoot,
-          foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
-        });
+        this._notifyPathChange(result.oldPath, result.newPath, targetProjectRoot);
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
         vscode.window.setStatusBarMessage(`Moved project folder to "${result.newPath}"`, 3200);
@@ -1459,13 +1490,21 @@ class AgentSessionsSidebarProvider {
         break;
       }
 
+      case "beginSideChatDrop": {
+        if (!msg.dropId || this._pendingAttachmentDrops.has(msg.dropId)) break;
+        const drops = this._pendingAttachmentDrops;
+        if (drops.size >= 32) drops.delete(drops.keys().next().value);
+        drops.set(msg.dropId, this.captureSideChatAttachment(msg.targetHarness, msg.explicitHarness));
+        break;
+      }
+
       case "attachToSideChat": {
-        const targetHarness =
-          msg.targetHarness ||
-          (this._getActiveHarness && this._getActiveHarness()) ||
-          this._activeHarness ||
-          "codex";
-        await deliverSideChatDrop(vscode, this._bridge, this._registry, targetHarness, msg);
+        const target = msg.dropId === undefined
+          ? this.captureSideChatAttachment(msg.targetHarness)
+          : this._pendingAttachmentDrops.get(msg.dropId);
+        this._pendingAttachmentDrops.delete(msg.dropId);
+        const isCurrent = () => target && (!msg.targetHarness || msg.targetHarness === target.harness) && target.isCurrent();
+        await deliverSideChatDrop(vscode, this._bridge, this._registry, target?.harness || msg.targetHarness, msg, isCurrent);
         break;
       }
 
@@ -1516,15 +1555,30 @@ class AgentSessionsSidebarProvider {
 
       case "mergeSessionHistories":
       case "viewMergedHistory":
+      case "viewMergedMemory":
       case "dissolveHistoryGroup":
         if (typeof msg.harness === "string" && typeof msg.sessionId === "string" && msg.sessionId) {
+          const targetKey = msg.harness + ":" + msg.sessionId;
+          let options;
+          if (msg.type === "mergeSessionHistories" && Object.hasOwn(msg, "sourceKey")) {
+            // 只接受当前侧栏展示且有原生历史的行。拖拽消息不能指定文件、项目或隐藏组员。
+            if (typeof msg.sourceKey !== "string" || msg.sourceKey === targetKey ||
+                !this._visibleSessions?.get(msg.sourceKey)?.historyMergeAvailable ||
+                !this._visibleSessions.get(targetKey)?.historyMergeAvailable) break;
+            options = { sourceKey: msg.sourceKey };
+          }
           if (msg.type === "viewMergedHistory") {
             this._clickSequence = msg.clickSequence || this._clickSequence;
-            this.selectHubRow(msg.harness + ":" + msg.sessionId);
+            this.selectHubRow(targetKey);
             this.pushState(false, true);
+            options = { userGesture: false };
           }
-          await vscode.commands.executeCommand("harnessHub." + msg.type, msg.harness + ":" + msg.sessionId,
-            msg.type === "viewMergedHistory" ? { userGesture: false } : undefined);
+          if (msg.type === "viewMergedMemory") {
+            // 记忆链接可位于来源项目。打开它不改变选中会话或筛选标签。
+            if (!this._visibleSessions?.get(targetKey)?.mergedSourceKeys?.length) break;
+            options = { userGesture: false };
+          }
+          await vscode.commands.executeCommand("harnessHub." + msg.type, targetKey, options);
         }
         break;
 
@@ -1680,8 +1734,14 @@ class AgentSessionsSidebarProvider {
     if (sessCnt > 0) {
       const deleteAllLabel = `Delete Project & Chats (${sessCnt})`;
       const archiveAllLabel = "Archive Chats & Hide Project";
+      const grouped = new Set(readGroupsForNavigation(this._registry._baseHome)
+        .flatMap(g => [g.targetKey, ...g.sourceKeys]));
+      const mergedCount = approvedSessions.filter(s => grouped.has(s.harness + ":" + s.id)).length;
+      const detail = mergedCount
+        ? `\n${mergedCount} of these native chats belong to merged histories. This includes chats folded into other rows. Chats in other projects will stay in place.`
+        : "";
       const choice = await vscode.window.showWarningMessage(
-        `Remove project "${name}" (${labels})?\nYour local source code folder on disk will NOT be touched.`,
+        `Remove project "${name}" (${labels})?${detail}\nYour local source code folder on disk will NOT be touched.`,
         { modal: true },
         deleteAllLabel,
         archiveAllLabel
@@ -1722,7 +1782,7 @@ class AgentSessionsSidebarProvider {
 
   // 侧边栏可见时开启轻量定时指纹检查（每 900ms），实时感知各家会话与右栏焦点变化
   _startVisibilityPolling() {
-    if (this._pollTimer) return;
+    if (this._pollTimer || !this._view?.visible) return;
     this._pollTimer = setInterval(() => {
       if (!this._view?.visible) return;
       this._pollExpandedDirChanges();
@@ -1803,15 +1863,31 @@ class AgentSessionsSidebarProvider {
     this._onInternalFileDragState = typeof fn === "function" ? fn : null;
   }
 
-  // 打开原生文件/文件夹多选对话框并将所选附件直接挂载到当前右侧活跃 Side Chat（兼容 Codex / Claude / Antigravity）
-  async pickAndAttachFilesToSideChat({ targetHarness = "" } = {}) {
-    const resolvedHarness =
-      targetHarness ||
-      (this._getActiveHarness && this._getActiveHarness()) ||
-      this._activeHarness ||
-      "codex";
-    const label = this._registry.getLabel(resolvedHarness);
-    const uris = await vscode.window.showOpenDialog({
+  // 模型图标允许明确投给未选中的模型，通用入口还必须核对当前活动模型。
+  captureSideChatAttachment(targetHarness, explicitHarness = false) {
+    const active = () => this._getActiveHarness?.() || this._activeHarness || "codex";
+    const harness = targetHarness || active();
+    const launch = this._launchReqSeq;
+    const isCurrent = captureAttachmentTarget(() => {
+      // 原生导航已发出但日志尚未反映切换时，旧会话 ID 还可能看起来匹配。
+      if (this._nativeLaunchInFlight || launch !== this._launchReqSeq) return null;
+      if (!explicitHarness && active() !== harness) return null;
+      const focus = this._registry.detectFocusedSession(harness, {
+        storageDbPath: this._resolveEffectiveStorageDbPath(),
+        globalStorageDbPath: this._globalStorageDbPath,
+      });
+      if (this.getOpenSessionState(harness).launchLocked &&
+          this._pendingLeftSelectedKey !== harness + ":" + focus?.sessionId) return null;
+      return focus;
+    });
+    return { harness, isCurrent };
+  }
+
+  // 资源管理器与选择器共用投递路径，切换对话后不得将剩余文件发给新的输入框。
+  async pickAndAttachFilesToSideChat({ targetHarness = "", resourceUri } = {}) {
+    const { harness, isCurrent } = this.captureSideChatAttachment(targetHarness);
+    const label = this._registry.getLabel(harness);
+    const uris = resourceUri?.scheme === "file" && resourceUri.fsPath ? [resourceUri] : await vscode.window.showOpenDialog({
       canSelectFiles: true,
       canSelectFolders: true,
       canSelectMany: true,
@@ -1819,12 +1895,9 @@ class AgentSessionsSidebarProvider {
       title: `Attach Files or Folders to ${label} Side Chat`,
     });
     if (!uris || uris.length === 0) return { ok: false, cancelled: true };
-    const pickedPaths = uris.map((u) => u.fsPath).filter(Boolean);
-    return this._bridge.attachFilesToSideChat({
-      filePaths: pickedPaths,
-      targetHarness: resolvedHarness,
-      registry: this._registry,
-    });
+    return deliverSideChatDrop(vscode, this._bridge, this._registry, harness, {
+      filePaths: uris.map((u) => u.fsPath).filter(Boolean),
+    }, isCurrent);
   }
 
   // 记录用户刚刚通过独立对话入口发起的新建会话基线，确保随后落盘的第一条新会话留在 CONVERSATIONS 而绝不误并入已打开的 Project
@@ -1931,6 +2004,14 @@ class AgentSessionsSidebarProvider {
     const value = { openSessionKey, selectedAt, windowKey: this._windowKey };
     this._focusByHarness.set(harness, value);
     if (this._focusStore) Promise.resolve(this._focusStore.update(this._focusStoragePrefix + harness, value)).catch(() => {});
+  }
+
+  getSessionScope(key) {
+    // 取分组投影前的归属，包含手动移入项目的会话，不触发全量磁盘扫描。
+    const session = this._lastWatchData?.sessions?.find(s => s.harness + ":" + s.id === key);
+    if (!session) return undefined;
+    const { projectId, projectPath, projectName, belongsToRealProject } = session;
+    return { projectId, projectPath, projectName, belongsToRealProject };
   }
 
   getOpenSessionState(harness = this._activeHarness) {
@@ -2067,7 +2148,7 @@ class AgentSessionsSidebarProvider {
       }
     }
     const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._manualSelection.sessionKey);
-    this._visibleSessionKeys = groups.length ? new Set(data.sessions.map(s => s.harness + ":" + s.id)) : null;
+    this._visibleSessions = new Map(data.sessions.map(s => [s.harness + ":" + s.id, s]));
     this._hasLiveRunning = Boolean(
       (data.activityCounts?.running || 0) + (data.activityCounts?.needsYou || 0) > 0
     );
@@ -2102,7 +2183,7 @@ class AgentSessionsSidebarProvider {
     this._hasPushedOnce = true;
     this._view.webview.postMessage({
       type: "state",
-      foldProjectPaths: process.platform === "darwin" || process.platform === "win32",
+      foldProjectPaths,
       projects: data.projects,
       unavailableProjects: data.unavailableProjects || [],
       sessions: data.sessions,
@@ -2124,14 +2205,8 @@ class AgentSessionsSidebarProvider {
   // 销毁侧边栏控制器，清理全部定时器、事件订阅与本地目录监听器
   dispose() {
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
-    this._stopVisibilityPolling();
+    this._detachView();
     this._diskCoalescer.dispose();
-    for (const d of this._viewDisposables) {
-      try {
-        d.dispose();
-      } catch {}
-    }
-    this._viewDisposables = [];
     for (const w of this._watchedDiskRoots.values()) {
       try {
         w.close();

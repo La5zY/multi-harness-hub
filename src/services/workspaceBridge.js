@@ -1777,13 +1777,14 @@ class WorkspaceBridge {
 
     // 暂存和原生命令都可能跨越一次会话切换。切换后不再向新会话发送剩余文件。
     const changed = "The chat changed while preparing files. Drop the remaining items again in the intended chat.";
-    if (isCurrentTarget && !isCurrentTarget()) {
-      return { ok: false, status: "failed", count: 0, dispatchedCount: 0, failures: [...failures, { path: "", error: changed }], error: changed };
-    }
+    const stillCurrent = () => !isCurrentTarget || isCurrentTarget();
+    const stopped = () => ({ ok: false, status: "failed", count: 0, dispatchedCount: 0,
+      failures: [...failures, { path: "", error: changed }], error: changed });
+    if (!stillCurrent()) return stopped();
     if (harness === "codex") {
       let dispatchedCount = 0;
       for (const [index, fp] of resolvedPaths.entries()) {
-        if (index && isCurrentTarget && !isCurrentTarget()) {
+        if (index && !stillCurrent()) {
           for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
           break;
         }
@@ -1822,7 +1823,7 @@ class WorkspaceBridge {
       const uris = resolvedPaths.map((fp) => vscode.Uri.file(fp));
       try {
         await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
-        if (resolvedPaths.some((fp) => fp.includes("#") || fp.includes('"'))) {
+        if (resolvedPaths.some((fp) => fp.includes("#") || fp.includes('"')) && stillCurrent()) {
           try {
             await vscode.env.clipboard.writeText(resolvedPaths.join("\n"));
           } catch {}
@@ -1855,9 +1856,7 @@ class WorkspaceBridge {
               })
               .map((fp) => vscode.Uri.file(fp));
             if (fileUris.length > 0) {
-              if (isCurrentTarget && !isCurrentTarget()) {
-                return { ok: false, status: "failed", count: 0, dispatchedCount: 0, failures: [...failures, { path: "", error: changed }], error: changed };
-              }
+              if (!stillCurrent()) return stopped();
               await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
               addedFileCount = fileUris.length;
             }
@@ -1868,19 +1867,25 @@ class WorkspaceBridge {
 
     let copiedOk = false;
     let clipErrorMsg = "";
-    try {
-      await vscode.env.clipboard.writeText(mentions);
-      copiedOk = true;
-    } catch (clipErr) {
-      clipErrorMsg = clipErr?.message || "Failed to copy @file mentions to clipboard";
+    if (!stillCurrent()) {
+      if (!addedFileCount) return stopped();
+      clipErrorMsg = changed;
+      if (addedFileCount < resolvedPaths.length) failures.push({ path: "", error: changed });
+    } else {
+      try {
+        await vscode.env.clipboard.writeText(mentions);
+        copiedOk = true;
+      } catch (clipErr) {
+        clipErrorMsg = clipErr?.message || "Failed to copy @file mentions to clipboard";
+      }
     }
 
-    if (harness === "antigravity") {
+    if (harness === "antigravity" && stillCurrent()) {
       try {
         await vscode.commands.executeCommand("antigravity.panel.focus");
       } catch {
         try {
-          await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
+          if (stillCurrent()) await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
         } catch {}
       }
     }
