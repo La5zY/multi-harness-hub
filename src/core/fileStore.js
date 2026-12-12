@@ -148,11 +148,21 @@ function atomicWriteTextSync(filePath, content, { defaultMode = 0o644, preserveE
       fs.linkSync(tmpPath, path.resolve(filePath));
       fs.unlinkSync(tmpPath);
     } else {
-      if (expectedText !== undefined && (fs.realpathSync(filePath) !== realTarget ||
-          fs.readFileSync(realTarget, "utf8") !== expectedText)) {
-        throw new Error(`File changed while preparing the update; retry with its latest contents: ${filePath}`);
+      // Windows 可能在其他进程短暂持有目标文件时拒绝替换。只重试最终改名，每次重新核验原文。
+      for (let attempt = 0; ; attempt++) {
+        if (expectedText !== undefined && (fs.realpathSync(filePath) !== realTarget ||
+            fs.readFileSync(realTarget, "utf8") !== expectedText)) {
+          throw new Error(`File changed while preparing the update; retry with its latest contents: ${filePath}`);
+        }
+        try {
+          fs.renameSync(tmpPath, realTarget);
+          break;
+        } catch (error) {
+          const busy = error.code === "EBUSY" || (process.platform === "win32" && lockSharingErrors.has(error.code));
+          if (!busy || attempt >= 5) throw error;
+          Atomics.wait(lockWait, 0, 0, 5 * 2 ** attempt);
+        }
       }
-      fs.renameSync(tmpPath, realTarget);
     }
   } catch (error) {
     try { fs.unlinkSync(tmpPath); } catch (cleanup) {

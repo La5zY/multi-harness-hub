@@ -77,14 +77,19 @@ test("Git radar builds summaries from the counted revision and never reopens a r
   execFileSync("git", ["init", "-q", root]);
   const file = path.join(root, "notes.md");
   const saved = path.join(dir, "saved.md");
+  const retired = path.join(dir, "retired.md");
   fs.writeFileSync(file, "# Original title\n");
   fs.writeFileSync(saved, "# Replacement title\nSecond line\n");
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ description: "A package summary" }));
+  const before = getProjectGitRadar(root, { force: true }).files;
+  assert.equal(before.find(f => f.name === "notes.md")?.summary, "Original title");
   const read = fs.readSync;
   let replaced = false;
   t.mock.method(fs, "readSync", (fd, buffer, ...args) => {
     const n = read(fd, buffer, ...args);
     if (!replaced && buffer.includes("Original title")) {
+      // Windows 不允许直接覆盖仍被读取的文件。按日志轮换的实际顺序移走旧名、放入新文件。
+      fs.renameSync(file, retired);
       fs.renameSync(saved, file);
       replaced = true;
     }
@@ -113,6 +118,7 @@ test("a replaced worktree pointer cannot persist ownership from the stale descri
   t.mock.method(fs, "readSync", (fd, buffer, ...args) => {
     const n = read(fd, buffer, ...args);
     if (!replaced && buffer.includes("gitdir: ../old")) {
+      fs.renameSync(pointer, path.join(dir, "retired-pointer"));
       fs.renameSync(next, pointer);
       replaced = true;
     }
@@ -173,4 +179,27 @@ test("Git radar rejects a saved replacement between listing and opening, includi
   assert.equal(radar.files.length, 2);
   assert.equal(radar.totalAdded, 0);
   assert.ok(radar.files.every(f => f.summary === ""));
+});
+
+test("temporary rename contention retries only the final replace and respects a concurrent edit", t => {
+  const { atomicWriteTextSync } = require("../src/core/fileStore");
+  const dir = fixture(t), file = path.join(dir, "memory.md");
+  fs.writeFileSync(file, "before");
+  const rename = fs.renameSync;
+  let calls = 0, change = false;
+  t.mock.method(fs, "renameSync", (src, dest) => {
+    if (++calls === 1 || change) {
+      if (change) fs.writeFileSync(file, "other editor");
+      throw Object.assign(new Error("sharing violation"), { code: process.platform === "win32" ? "EPERM" : "EBUSY" });
+    }
+    return rename(src, dest);
+  });
+  atomicWriteTextSync(file, "after", { expectedText: "before" });
+  assert.equal(calls, 2);
+  assert.equal(fs.readFileSync(file, "utf8"), "after");
+  change = true;
+  assert.throws(() => atomicWriteTextSync(file, "stale", { expectedText: "after" }), /File changed/);
+  assert.equal(calls, 3);
+  assert.equal(fs.readFileSync(file, "utf8"), "other editor");
+  assert.deepEqual(fs.readdirSync(dir), ["memory.md"]);
 });
