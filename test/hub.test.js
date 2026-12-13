@@ -3,6 +3,7 @@
  * Self-contained automated test suite covering core utils, providers, cache, registry, and webview JS.
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -1004,7 +1005,7 @@ test("Multi-Agent Collaboration Graph Engine, Native CoT Enablement, and Standal
     assert.deepEqual(cotRes.updated.sort(), ["antigravity", "claude", "codex"]);
     const tomlUpdated = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8");
     assert.ok(tomlUpdated.includes('model_reasoning_summary = "detailed"'));
-    assert.ok(tomlUpdated.includes('conversationDetailMode = "STEPS_EXECUTION"'));
+    assert.ok(tomlUpdated.includes('conversationDetailMode = "STEPS_PROSE"'));
     assert.ok(tomlUpdated.includes("concurrent_reasoning_summaries = true"));
     const claudeUpdated = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
     assert.equal(claudeUpdated.alwaysThinkingEnabled, true);
@@ -1208,9 +1209,9 @@ test("Orca-inspired IncrementalJsonlIndex, BoundedCoalescer, and Claude helper f
     const coal = createBoundedCoalescer(() => flushes++, { debounceMs: 50, maxWaitMs: 90 });
     for (let i = 0; i < 6; i++) {
       coal.trigger(i);
-      await new Promise((r) => setTimeout(r, 22));
+      await delay(22);
     }
-    await new Promise((r) => setTimeout(r, 70));
+    await delay(70);
     assert.ok(flushes >= 1, "Bounded coalescer must never starve under continuous streaming");
 
     // 5. ClaudeProvider skips internal auto-title helper transcripts & tracks queue-operation
@@ -1792,13 +1793,10 @@ test("Persistent Single-Session Paper Deep-Read: coordinator, legacy adoption, A
     const backingStore = {};
     const slowAsyncStore = {
       get: (k) => backingStore[k] || "",
-      set: (k, v) =>
-        new Promise((r) =>
-          setTimeout(() => {
-            backingStore[k] = v;
-            r();
-          }, 80)
-        ),
+      set: async (k, v) => {
+        await delay(80);
+        backingStore[k] = v;
+      },
     };
     const coord = createPersistentSessionCoordinator(slowAsyncStore, DEEP_READ_SESSION_TITLE);
 
@@ -2703,7 +2701,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
     res.end(`HELLO_FROM_LOCAL_DEV:${req.url}`);
   });
-  await new Promise((r) => demoApp.listen(0, "127.0.0.1", r));
+  await new Promise((r) => { demoApp.listen(0, "127.0.0.1", r); });
   const demoPort = demoApp.address().port;
 
   let daemon = null;
@@ -2727,7 +2725,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
       res.on("data", (chunk) => sseEvents.push(chunk.toString("utf8")));
     });
 
-    await new Promise((r) => setTimeout(r, 80));
+    await delay(80);
     const joined = await httpJsonRequest("POST", `${apiBase}/api/rooms/join`, {
       roomId,
       inviteToken,
@@ -2808,7 +2806,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
     assert.equal(proxiedBody.status, 200);
     assert.equal(proxiedBody.body, "HELLO_FROM_LOCAL_DEV:/dashboard?view=compact");
 
-    await new Promise((r) => setTimeout(r, 60));
+    await delay(60);
     sseReq.destroy();
     assert.ok(
       sseEvents.join("").includes("room_update"),
@@ -2816,7 +2814,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
     );
   } finally {
     if (daemon) await daemon.close();
-    await new Promise((r) => demoApp.close(r));
+    await new Promise((r) => { demoApp.close(r); });
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
@@ -3829,7 +3827,7 @@ test("Global Review Regressions (Core & Data Safety): Claude deleteProject guard
     coal.trigger();
     assert.equal(typeof coal.dispose, "function");
     coal.dispose();
-    await new Promise((r) => setTimeout(r, 80));
+    await delay(80);
     assert.equal(fired, 0, "Disposed coalescer must not fire");
 
     // 2) ClaudeProvider.deleteProject must reject empty / traversal rawId and preserve _projectsRoot
@@ -7204,10 +7202,15 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "agentSessionsSidebar.css must respect prefers-reduced-motion");
 
     const readmeTxt = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
-    assert.ok(readmeTxt.includes("## Design Philosophy"), "README.md must include Design Philosophy section");
-    for (const plate of ["workbench-overview.png", "design-language.png", "architecture-blueprint.png"]) {
+    const chinese = fs.readFileSync(path.join(rootDir, "docs", "README.zh-CN.md"), "utf8");
+    const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+    for (const page of [readmeTxt, chinese]) {
+      assert.ok(page.includes(`https://marketplace.visualstudio.com/items?itemName=${manifest.publisher}.${manifest.name}`));
+      assert.ok(page.includes(`https://open-vsx.org/extension/${manifest.publisher}/${manifest.name}`));
+    }
+    for (const plate of ["workbench-overview.png", "session-memory.png"]) {
       const plateFp = path.join(rootDir, "docs", "assets", plate);
-      assert.ok(fs.existsSync(plateFp), `Retina showcase plate docs/assets/${plate} must exist`);
+      assert.ok(chinese.includes(`assets/${plate}`), `Chinese guide must show ${plate}`);
       const sig = Array.from(fs.readFileSync(plateFp).subarray(0, 8));
       assert.deepEqual(sig, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${plate} must be a valid PNG`);
       assert.ok(

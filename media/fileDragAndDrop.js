@@ -236,7 +236,7 @@
           if (includeDirectories) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
           let hasChildren = false;
           while (true) {
-            const batch = await new Promise((ok, fail) => reader.readEntries(ok, fail));
+            const batch = await new Promise((ok, fail) => { reader.readEntries(ok, fail); });
             if (!batch.length) break;
             hasChildren = true;
             for (const child of batch) await readRoot({ entry: child }, rootIndex, relPath);
@@ -244,7 +244,7 @@
           if (!hasChildren && !includeDirectories) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
           return;
         }
-        if (!file && entry?.isFile) file = await new Promise((ok, fail) => entry.file(ok, fail));
+        if (!file && entry?.isFile) file = await new Promise((ok, fail) => { entry.file(ok, fail); });
         if (!file) throw new Error("Cannot read the dropped item");
         if (file.size > limit) throw new Error("File exceeds the 120 MiB limit");
         if (bytes + file.size > limit) throw new Error("Files in this drop exceed the 120 MiB limit");

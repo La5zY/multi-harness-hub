@@ -244,6 +244,14 @@ async function checkOutputFolders(page, send) {
     await send({ ...state, ...sidebarFileView(snapshot, unlinked), initialLoad: false });
     assert.equal(await row("codex:code").locator(".session-folder-links").count(), 0);
     assert.equal(await linked.count(), 1);
+    const sourceLinks = unlinked.map(s => s.id === previous.id
+      ? { ...s, files: [...s.files, { path: archive, isDir: true, kind: "linked" }] } : s);
+    await send({ ...state, ...sidebarFileView(snapshot, sourceLinks), initialLoad: false });
+    await row("codex:code").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Unlink File or Folder from Session…" }).click();
+    assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {
+      type: "detachSessionFile", sessionKey: "codex:code", chooseLinked: true,
+    });
     await send({ ...state, initialLoad: false });
     await checkCompact();
     assert.equal(await button.locator(".files-caption").textContent(), path.basename(root));
@@ -278,7 +286,7 @@ async function checkOutputFolders(page, send) {
     assert.equal(await page.getByRole("menuitem", { name: /Show Conversation Files|Close Conversation Files/ }).count(), 0);
     await page.getByRole("menuitem", { name: "Review Git Diff with AI", exact: true }).click();
     const review = await page.evaluate(() => window.sent.filter(msg => msg.type === "reviewGitDiff").at(-1));
-    assert.deepEqual(review.filePaths, edits.map(file => file.path));
+    assert.deepEqual(review, { type: "reviewGitDiff", sessionKey: "antigravity:files" });
     await row("claude:peer").click({ button: "right" });
     await page.getByRole("menuitem", { name: "Unlink File or Folder from Session…" }).click();
     assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {

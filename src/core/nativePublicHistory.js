@@ -197,7 +197,26 @@ function normalizeCodexPublicRecord(record) {
   return { label, body, timestamp: typeof record.timestamp === "string" ? record.timestamp : "", mirror, refs };
 }
 
-const SERVICE_ENVELOPE = /^\s*<(?:system-reminder|task-notification|local-command-caveat|command-message|command-name|local-command-stdout|local-command-stderr|teammate-message|tool-use-error)\b/i;
+const CLAUDE_NOTIFICATION = /^\s*<(?:task-notification|local-command-caveat|local-command-stdout|local-command-stderr|teammate-message|tool-use-error)\b/i;
+const COMMAND_ENVELOPE = /^\s*<(?:system-reminder|command-message|command-name)\b/i;
+
+// 通知可能直接存成字符串，也可能是消息中的一个文本块。
+function isClaudeNotification(block) {
+  return CLAUDE_NOTIFICATION.test(typeof block === "string" ? block : block?.text);
+}
+
+// 有的 Claude 版本将通知与问题写进同一消息，只移除通知块，保留图片和手动斜杠命令。
+function claudePromptText(content) {
+  if (typeof content === "string") return CLAUDE_NOTIFICATION.test(content) ? "" : content;
+  if (!Array.isArray(content)) return "";
+  return publicPromptText(content.filter(block => !isClaudeNotification(block)));
+}
+
+// 辅助任务可能只有一条普通格式的 user 消息。列表和轮次栏使用同一个判断。
+function isClaudeHelperPrompt(text) {
+  return text.startsWith("Name this chat from the user's first request.") ||
+    text.startsWith("Clean up text someone dictated by voice.");
+}
 
 // Claude 在 user 包装内也会保存工具结果；只取公开文本及附件引用。
 function blockText(block) {
@@ -210,7 +229,13 @@ function blockText(block) {
 
 // 自动任务通知和上下文压缩记录也可能使用 user 角色。
 function isClaudeServiceRecord(record) {
-  return Boolean(!isPublicHistoryPart(record) || !isPublicHistoryPart(record.message) || record.isMeta || record.isCompactSummary || record.isApiErrorMessage ||
+  const role = record?.message?.role;
+  const content = record?.message?.content;
+  if (record?.type === "user" && (Array.isArray(content)
+    ? content.length && content.every(isClaudeNotification)
+    : isClaudeNotification(content))) return true;
+  return Boolean(!record || record.isSidechain || (role && record.type && role !== record.type) ||
+    !isPublicHistoryPart(record) || !isPublicHistoryPart(record.message) || record.isMeta || record.isCompactSummary || record.isApiErrorMessage ||
     record.isVisibleInTranscriptOnly || record.promptSource === "system" ||
     (record.turnOrigin && record.turnOrigin !== "human") ||
     (record.origin?.kind && record.origin.kind !== "human"));
@@ -218,8 +243,7 @@ function isClaudeServiceRecord(record) {
 
 // 仅采纳人机消息及工具块，不序列化完整 message 或内部事件。
 function normalizeClaudePublicRecord(record) {
-  if (!["assistant", "user"].includes(record?.type) || record.message?.role !== record.type ||
-      record.isSidechain) return null;
+  if (!["assistant", "user"].includes(record?.type) || record.message?.role !== record.type) return null;
   const content = record.message.content;
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
   if (!Array.isArray(blocks)) return null;
@@ -233,7 +257,7 @@ function normalizeClaudePublicRecord(record) {
       pieces.push({ label: "Tool result", body: result });
     } else {
       const body = blockText(block);
-      if (body && !(record.type === "user" && SERVICE_ENVELOPE.test(body))) {
+      if (body && !(record.type === "user" && (CLAUDE_NOTIFICATION.test(body) || COMMAND_ENVELOPE.test(body)))) {
         pieces.push({ label: record.type === "user" ? "User" : "Assistant", body });
       }
     }
@@ -288,11 +312,17 @@ function normalizeAntigravityPublicRecord(record) {
   return { label, body: pieces.join("\n\n"), timestamp: typeof record.created_at === "string" ? record.created_at : "" };
 }
 
+// 旧导出可以不带会话 ID。若携带多个字段，所有明确的归属都要一致。
+function belongsToHistory(record, id) {
+  return (!record.sessionId || record.sessionId === id) &&
+    (!record.conversation_id || record.conversation_id === id) &&
+    (!record.conversationId || record.conversationId === id);
+}
+
 // 历史正文、图片索引和合并记忆共用归属校验和可见范围。记忆只取人机消息的文本。
 function publicRecord(source, record, messagesOnly) {
   if (!record || typeof record !== "object" || !isPublicHistoryPart(record)) return null;
-  const id = source.nativeId || source.id;
-  if ([record.sessionId, record.conversation_id, record.conversationId].some(owner => owner && owner !== id)) return null;
+  if (!belongsToHistory(record, source.nativeId || source.id)) return null;
   if (source.harness === "claude") {
     const message = record.message;
     if (!message || isClaudeServiceRecord(record)) return null;
@@ -352,6 +382,7 @@ function normalizeHistoryEntry(source, raw, { messagesOnly = false, collectImage
 module.exports = {
   isHistoryFile, supportsSessionHistory, resolvePublicHistoryPath,
   isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText,
-  isClaudeServiceRecord, antigravityReplyText, normalizeAntigravityPublicRecord,
+  claudePromptText, isClaudeHelperPrompt, isClaudeServiceRecord, belongsToHistory,
+  antigravityReplyText, normalizeAntigravityPublicRecord,
   normalizeHistoryEntry, redactHistoryText, historyAttachmentLabel,
 };

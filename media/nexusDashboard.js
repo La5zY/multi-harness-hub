@@ -1788,9 +1788,11 @@
 
     const ed = state.edition;
     if (!ed || !Array.isArray(ed.items) || ed.items.length === 0) {
-      if (!state.loading) {
-        editorialBody.innerHTML = `<div class="loading-state"><div class="loading-title">Unable to reach global AI feeds</div><div class="loading-sub">Check your network connection and click Refresh to retry</div></div>`;
-      }
+      freshnessText.textContent = state.loading ? "Syncing sources…" : "No stories available";
+      colophonMeta.textContent = "";
+      editorialBody.innerHTML = state.loading
+        ? '<div class="loading-state"><div class="loading-title">Fetching the selected feeds…</div></div>'
+        : '<div class="loading-state"><div class="loading-title">Unable to reach global AI feeds</div><div class="loading-sub">Check your network connection and click Refresh to retry</div></div>';
       return;
     }
 
@@ -1948,7 +1950,7 @@
     } else if (msg.type === "switchMode" && msg.mode) {
       setMode(msg.mode === "briefing" ? "briefing" : "nexus");
     } else if (msg.type === "briefingState") {
-      state.edition = msg.edition || state.edition;
+      state.edition = msg.edition || null;
       state.loading = Boolean(msg.loading);
       refreshBtn.classList.toggle("spinning", state.loading);
       if (state.mode === "briefing") {

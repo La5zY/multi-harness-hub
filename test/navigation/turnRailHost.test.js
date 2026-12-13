@@ -1,5 +1,6 @@
 // 验证侧聊轮次栏的目标会话、回执与切换保护
 "use strict";
+const { setImmediate: yieldToHost } = require("node:timers/promises");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -82,7 +83,7 @@ test("a late navigation result cannot confirm a different native session, pane o
   ]) {
     const f = fixture(async () => {
       const result = { ok: true, navigatedInPlace: true, sessionId: "current", turnIndex: 7 };
-      await new Promise(resolve => setImmediate(resolve));
+      await yieldToHost();
       change(f, result);
       return result;
     });
@@ -130,7 +131,7 @@ test("Claude and Antigravity stop at native session changes, lost window focus a
   const commands = { async executeCommand(command) {
     log.push(command);
     // 让切换事件在宿主异步命令落地时发生；新会话对下一次命令可见。
-    await new Promise(resolve => setImmediate(resolve));
+    await yieldToHost();
     afterStep?.();
   } };
   let WorkspaceBridge;

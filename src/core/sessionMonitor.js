@@ -10,8 +10,8 @@
 const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
 const {
-  antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord,
-  isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, resolvePublicHistoryPath,
+  antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord, belongsToHistory,
+  isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, claudePromptText, resolvePublicHistoryPath,
 } = require("./nativePublicHistory");
 const path = require("node:path");
 const { HOME, normalizePath, unwrapQuotedPath, projectNameFromPath } = require("./workspacePaths");
@@ -241,7 +241,7 @@ function resolveFocusedSession({
 
 // 统一解析三家（Antigravity / Codex / Claude Code）JSONL 日志行，供主会话与子代理共用，消除双份重复解析逻辑
 // Unified 3-harness JSONL event scanner shared by both parent session timeline and subagent trace parsers
-function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
+function _scanSessionJsonlLines(harness, lines, projectPath, cb, nativeId = "") {
   for (const line of lines) {
     const t = line.trim();
     if (!t.startsWith("{")) continue;
@@ -252,7 +252,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       continue;
     }
 
-    if (!isPublicHistoryPart(obj)) continue;
+    if (!isPublicHistoryPart(obj) || (nativeId && !belongsToHistory(obj, nativeId))) continue;
     if (harness === "antigravity") {
       const ts = parseTimestampMs(obj.created_at);
       if (ts) cb.onTime?.(ts);
@@ -351,7 +351,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       if (ts) cb.onTime?.(ts);
       if (obj?.message?.model) cb.onModel?.(String(obj.message.model));
       if (obj.type === "user") {
-        const txt = publicPromptText(obj.message?.content);
+        const txt = claudePromptText(obj.message?.content);
         const prompt = cleanUserPrompt(txt);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "assistant" && Array.isArray(obj?.message?.content)) {
@@ -645,7 +645,7 @@ function buildLiveSessionOrchestration({
   const subagents = _loadRealSubagentsForSession(session, baseHome);
   // 重新分配会话不会更新原生日志。同名项目也要按归属和根目录重新解析相对文件路径。
   const sig = JSON.stringify([
-    logPath, logPath ? statToken(logPath) : "0", session.activityState, session.updatedAt,
+    logPath, logPath ? statToken(logPath) : "0", session.nativeId, session.activityState, session.updatedAt,
     isRealProj, session.projectId, session.projectPath, session.projectName,
     session.title, session.summary, session.gitRepoRoot, session.gitBranch, session.isWorktree,
     (session.files || []).map(f => [f.path, f.kind, f.gitStatus, f.gitRepoRoot]),
@@ -723,7 +723,7 @@ function buildLiveSessionOrchestration({
       onReply(reply, ts) {
         timeline.push({ id: `r-${timeline.length}`, kind: "agent_reply", text: reply, ts: ts || session.updatedAt });
       },
-    });
+    }, session.nativeId || session.id);
   }
 
   // 将真实派生子代理的启动与完成回报按时间戳织入主时间流（与右侧子代理卡片一一对应）

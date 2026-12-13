@@ -103,6 +103,59 @@ test("open the actual output directory with the OS and reject stale paths or fil
   assert.equal(warnings.length, 5);
 });
 
+test("session review resolves current paths in the host and ignores stale rows", async t => {
+  const root = fixture(t), key = "codex:review", file = path.join(root, "local.md"), reviews = [];
+  const session = { gitRepoRoot: root, files: [{ path: file, gitRepoRoot: root }] };
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _visibleSessions: new Map([[key, session]]), reviewGitDiffWithActiveAi: scope => reviews.push(scope),
+  });
+  for (const sessionKey of [key, "codex:stale"]) {
+    await view._handleMessage({ type: "reviewGitDiff", sessionKey, repoRoot: "other", filePaths: ["outside"] });
+  }
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0].repoRoot, root);
+  assert.deepEqual(reviews[0].filePaths, [file]);
+});
+
+test("merged links can be removed at their source without hiding edits or touching regrouped sessions", async t => {
+  const home = fixture(t), dir = path.join(home, "reference");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "notes.md");
+  fs.writeFileSync(file, "preserve");
+  const { mergeSessionGroups, ungroupSession } = require("../../src/core/sessionGroups");
+  const { transferFileSystemEntries, getSessionExtraFiles, finalizeSessionFiles } = require("../../src/core/fileTreeSync");
+  const key = "codex:target", source = "claude:original";
+  const linked = () => getSessionExtraFiles(source, { baseHome: home });
+  assert.ok((await transferFileSystemEntries(null, { baseHome: home, targetSessionKey: source,
+    sourcePaths: [dir, file], mode: "linkSessionOnly" })).ok);
+  mergeSessionGroups(key, [source], home);
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _registry: { _baseHome: home }, _visibleSessions: new Map([[key, { title: "Target", mergedSourceKeys: [source] }]]),
+    onExternalFsMutated() {},
+  });
+  const old = vscode.window;
+  t.after(() => { vscode.window = old; });
+  const unlink = () => view._handleMessage({ type: "detachSessionFile", sessionKey: key, chooseLinked: true });
+  let stale = true;
+  vscode.window = { ...old, showQuickPick(items) {
+    assert.equal(items.length, 2);
+    if (stale) ungroupSession(key, home);
+    return items.find(i => i.description === dir);
+  } };
+  await unlink();
+  assert.deepEqual(linked(), [dir, file]);
+  stale = false;
+  mergeSessionGroups(key, [source], home);
+  await unlink();
+  assert.deepEqual(linked(), [file]);
+  vscode.window.showQuickPick = items => items[0];
+  await unlink();
+  assert.deepEqual(linked(), []);
+  const entries = finalizeSessionFiles({ baseHome: home, sessionKey: source, rawEdited: [file] });
+  assert.equal(entries[0].kind, "edited");
+  assert.equal(fs.readFileSync(file, "utf8"), "preserve");
+});
+
 test("unlinking a file shown in the project tree changes only its explicit conversation link", async t => {
   const home = fixture(t);
   const projectPath = path.join(home, "notes");

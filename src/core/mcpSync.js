@@ -675,98 +675,81 @@ function syncGlobalRulesToHarnesses({
   return { ok: synced.length > 0, syncedHarnesses: synced };
 }
 
-// 无损开启三家 Side Chat 的原生实时思维链（Claude thinking summaries + Codex STEPS_EXECUTION + Antigravity verbose steps）
-// Losslessly unlock native visible Chain-of-Thought & step details across Antigravity, Codex, and Claude Code
+// 只补齐缺失的原生步骤展示选项，保留用户已设置的值，单个配置损坏不影响其他客户端。
 function ensureNativeThinkingEnabled(baseHome = HOME) {
   const updated = [];
-  const agyConfigPath = path.join(baseHome, ".gemini", "config", "config.json");
-  const claudeSettingsPath = path.join(baseHome, ".claude", "settings.json");
-  const codexTomlPath = path.join(baseHome, ".codex", "config.toml");
 
-  // 1. Antigravity (~/.gemini/config/config.json): 开启详细步骤与上下文用量指示器
-  // Enable verboseConversationSteps, verboseAgentChat, and contextUsageIndicatorEnabled
-  try {
-    if (fs.existsSync(agyConfigPath)) {
-      const raw = readConfigText(agyConfigPath);
+  // Antigravity 使用已有的 userSettings，Claude 可在已安装的配置目录中新建 settings.json。
+  function addJsonDefaults(id, file, defaults, section) {
+    try {
+      const raw = readConfigText(file);
+      if (raw === null && (section || !fs.existsSync(path.dirname(file)))) return;
       const doc = parseConfigObject(raw);
-      if (raw !== null && (!Object.hasOwn(doc, "userSettings") || isJsonObject(doc.userSettings))) {
-        const us = doc.userSettings || {};
-        if (
-          us.verboseConversationSteps !== true ||
-          us.verboseAgentChat !== true ||
-          us.contextUsageIndicatorEnabled !== true
-        ) {
-          const next = {
-            ...doc,
-            userSettings: {
-              ...us,
-              verboseConversationSteps: true,
-              verboseAgentChat: true,
-              contextUsageIndicatorEnabled: true,
-            },
-          };
-          writeFileSafeWithBackup(agyConfigPath, JSON.stringify(next, null, 2) + "\n", raw);
-          updated.push("antigravity");
-        }
-      }
-    }
-  } catch {}
+      const current = section ? (Object.hasOwn(doc, section) ? doc[section] : {}) : doc;
+      if (!isJsonObject(current) || Object.keys(defaults).every(key => Object.hasOwn(current, key))) return;
+      const settings = { ...defaults, ...current };
+      const next = section ? { ...doc, [section]: settings } : settings;
+      writeFileSafeWithBackup(file, JSON.stringify(next, null, 2) + "\n", raw);
+      updated.push(id);
+    } catch { /* 保留无法安全更新的配置。 */ }
+  }
 
-  // 2. Claude Code (~/.claude/settings.json): 必须同时开启 alwaysThinkingEnabled 与 showThinkingSummaries 才会在对话框展示思维链
-  // Set both alwaysThinkingEnabled AND showThinkingSummaries so Claude 4/5 streams visible thinking into Side Chat
-  try {
-    if (fs.existsSync(path.dirname(claudeSettingsPath))) {
-      const raw = readConfigText(claudeSettingsPath);
-      const doc = parseConfigObject(raw);
-      if (doc.alwaysThinkingEnabled !== true || doc.showThinkingSummaries !== true) {
-        const next = {
-          ...doc,
-          alwaysThinkingEnabled: true,
-          showThinkingSummaries: true,
-        };
-        writeFileSafeWithBackup(claudeSettingsPath, JSON.stringify(next, null, 2) + "\n", raw);
-        updated.push("claude");
-      }
-    }
-  } catch {}
+  addJsonDefaults("antigravity", path.join(baseHome, ".gemini", "config", "config.json"), {
+    verboseConversationSteps: true, verboseAgentChat: true, contextUsageIndicatorEnabled: true,
+  }, "userSettings");
+  addJsonDefaults("claude", path.join(baseHome, ".claude", "settings.json"), {
+    alwaysThinkingEnabled: true, showThinkingSummaries: true,
+  });
 
-  // 3. Codex (~/.codex/config.toml): model_reasoning_summary="detailed" + STEPS_EXECUTION + concurrent_reasoning_summaries
+  // 不给旧版 Codex 创建未知表，也不把多行示例里的文字当成真实配置。
   try {
-    if (fs.existsSync(codexTomlPath)) {
-      const original = fs.readFileSync(codexTomlPath, "utf8");
+    const file = path.join(baseHome, ".codex", "config.toml");
+    const original = readConfigText(file);
+    if (original !== null) {
       const statements = [...tomlStatements(original)];
-      let table = null;
+      let table = "";
       let features = null;
+      let desktop = null;
       let hasSummary = false;
-      let hasConcurrent = false;
       for (const statement of statements) {
         if (statement.table !== null) {
-          table = statement.table;
+          table = _unquoteTomlString(statement.table);
           if (table === "features") features = statement;
+          if (table === "desktop") desktop = statement;
           continue;
         }
-        if (table === null && /^model_reasoning_summary\s*=/.test(statement.clean)) hasSummary = true;
-        if (table === "features" && /^concurrent_reasoning_summaries\s*=/.test(statement.clean)) hasConcurrent = true;
-        if (table === "desktop" && /^conversationDetailMode\s*=\s*"STEPS_PROSE"$/.test(statement.clean)) {
-          statement.lines[0] = statement.lines[0].replace('"STEPS_PROSE"', '"STEPS_EXECUTION"');
-        }
+        const key = _unquoteTomlString(statement.clean.split("=", 1)[0]);
+        if (!table && key === "model_reasoning_summary") hasSummary = true;
+        if (table === "features" && key === "concurrent_reasoning_summaries") features = null;
+        if (table === "desktop" && key === "conversationDetailMode") desktop = null;
       }
-      if (features && !hasConcurrent) features.lines.push("concurrent_reasoning_summaries = true");
-      const lines = statements.flatMap(statement => statement.lines);
-      if (!hasSummary) lines.unshift('model_reasoning_summary = "detailed"');
-      const raw = lines.join(original.includes("\r\n") ? "\r\n" : "\n");
-      if (raw !== original) {
-        writeFileSafeWithBackup(codexTomlPath, raw, original);
+      if (features) features.lines.push("concurrent_reasoning_summaries = true");
+      if (desktop) desktop.lines.push('conversationDetailMode = "STEPS_EXECUTION"');
+      if (!hasSummary || features || desktop) {
+        const lines = statements.flatMap(statement => statement.lines);
+        if (!hasSummary) lines.unshift('model_reasoning_summary = "detailed"');
+        writeFileSafeWithBackup(file, lines.join(original.includes("\r\n") ? "\r\n" : "\n"), original);
         updated.push("codex");
       }
     }
-  } catch {}
+  } catch { /* 保留无法安全更新的配置。 */ }
 
   return { updated };
 }
 
-// 自动将内置 `harness-hub` 全能力 MCP Server 无损注册到 Antigravity、Codex 与 Claude Code（若路径已一致则跳过写入避免多余备份）
-// Auto-register the built-in `harness-hub` 40-tool stdio MCP server across Antigravity, Codex, and Claude Code
+// 注册服务与检测更新共用 VS Code 本地安装记录，保留从源码启动和无索引安装的兼容性。
+function installedHubEntry(extensionPath, indexPath = "") {
+  try {
+    const file = indexPath || path.join(path.dirname(extensionPath), "extensions.json");
+    const records = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (Array.isArray(records)) {
+      return records.find(row => String(row?.identifier?.id || "").toLowerCase() === "open-harness.multi-harness-hub");
+    }
+  } catch { /* 便携安装可能没有登记文件。 */ }
+  return null;
+}
+
+// 注册当前安装的 MCP 服务，旧窗口的延迟启动不能覆盖已升级或回退的路径。
 function registerBuiltinHubMcpServer({
   serverScriptPath,
   nodeBin = "",
@@ -774,6 +757,12 @@ function registerBuiltinHubMcpServer({
 } = {}) {
   if (!serverScriptPath || !fs.existsSync(serverScriptPath)) {
     return { ok: false, registered: [], error: "hubMcpServer.js script path not found" };
+  }
+  const root = path.resolve(path.dirname(serverScriptPath), "../..");
+  const installed = /^open-harness\.multi-harness-hub-(\d+\.\d+\.\d+)(?:-[\w.-]+)?$/i.exec(path.basename(root));
+  const active = installed && installedHubEntry(root);
+  if (active?.version && active.version !== installed[1]) {
+    return { ok: false, registered: [], errors: [], error: "A different Hub version is active. Reload this window." };
   }
   const { findBinary } = require("./cliProcesses");
   const paths = resolveConfigPaths(baseHome);
@@ -888,23 +877,9 @@ function readInstalledExtensionStamp(extensionPath, extensionsJsonPath = "") {
     }
   } catch {}
 
-  try {
-    const extJson =
-      extensionsJsonPath || path.join(path.dirname(extensionPath), "extensions.json");
-    if (fs.existsSync(extJson)) {
-      const list = JSON.parse(fs.readFileSync(extJson, "utf8"));
-      if (Array.isArray(list)) {
-        const hit = list.find(
-          (e) =>
-            String(e?.identifier?.id || "").toLowerCase() === "open-harness.multi-harness-hub"
-        );
-        if (hit?.metadata?.installedTimestamp) {
-          parts.push(`inst:${hit.metadata.installedTimestamp}`);
-        }
-        if (hit?.version) parts.push(`ver:${hit.version}`);
-      }
-    }
-  } catch {}
+  const hit = installedHubEntry(extensionPath, extensionsJsonPath);
+  if (hit?.metadata?.installedTimestamp) parts.push(`inst:${hit.metadata.installedTimestamp}`);
+  if (hit?.version) parts.push(`ver:${hit.version}`);
 
   if (parts.length === 0) {
     try {

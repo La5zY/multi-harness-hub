@@ -12,7 +12,7 @@ const {
   syncProjectFoldersOnDisk, resolveProjectMemoryPaths,
 } = require("../../src/core/projectMemory");
 const { readDirectoryIdentity } = require("../../src/core/projectFolderStore");
-const { applyPathRemaps, renameFileSystemEntry, transferFileSystemEntries,
+const { applyPathRemaps, renameFileSystemEntry, transferFileSystemEntries, getSessionExtraFiles, withFileRemaps,
   finalizeSessionFiles, detachSessionFile } = require("../../src/core/fileTreeSync");
 const { resolveCanonicalProjectRoot, enrichHubDataWithGit } = require("../../src/core/gitWorkspace");
 const { createProject, createSession } = require("../../src/core/sessionRecords");
@@ -64,6 +64,40 @@ test("session links follow the provider home across unchanged snapshots and miss
     assert.deepEqual(extract(provider).map(f => f.path), [file], id);
     fs.writeFileSync(log, "{}\n");
   }
+});
+
+test("unlinking a reused file path follows the displayed session owner, not another session's move", async t => {
+  const { home, folder } = setup(t);
+  const from = path.join(folder("old"), "report.md"), to = path.join(folder("new"), "report.md");
+  const owner = "codex:one", other = "claude:two";
+  const link = (targetSessionKey, ...sourcePaths) => transferFileSystemEntries(null, {
+    baseHome: home, targetSessionKey, sourcePaths, mode: "linkSessionOnly",
+  });
+  const links = key => getSessionExtraFiles(key, { baseHome: home });
+  fs.writeFileSync(from, "original");
+  await link(owner, from);
+  fs.renameSync(from, to);
+  withFileRemaps([{ from, to, key: owner }], home, save => save());
+  fs.writeFileSync(from, "replacement");
+  await link(other, from, to);
+  assert.deepEqual(links(owner), [to]);
+  assert.deepEqual(links(other), [from, to]);
+  assert.equal(detachSessionFile(other, from, home, { linkOnly: true }).ok, true);
+  assert.deepEqual(links(other), [to]);
+  assert.deepEqual(links(owner), [to]);
+  assert.equal(detachSessionFile(owner, to, home, { linkOnly: true }).ok, true);
+  assert.deepEqual(links(owner), []);
+  assert.deepEqual(links(other), [to]);
+  await link(other, from);
+  detachSessionFile(other, from, home);
+  const edited = () => finalizeSessionFiles({ sessionKey: other, rawEdited: [from, to], baseHome: home })
+    .map(f => f.path);
+  assert.deepEqual(edited(), [to]);
+  await link(other, from);
+  detachSessionFile(other, from, home, { linkOnly: true });
+  assert.deepEqual(new Set(edited()), new Set([from, to]));
+  assert.equal(fs.readFileSync(from, "utf8"), "replacement");
+  assert.equal(fs.readFileSync(to, "utf8"), "original");
 });
 
 // 不手工注入目录对象。从实际导入、持久化、提供器收集一直走到Git 和搜索共用的关联文件索引。

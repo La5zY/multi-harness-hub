@@ -3,6 +3,7 @@
  * 负责在中间编辑区打开代码/阅读器/Git Diff、创建隔离 Worktree、同步 MCP 配置，以及把附件挂载到右侧聊天面板。
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const { shellQuote, findBinary } = require("../core/cliProcesses");
 const { windowsTerminalLaunch } = require("../core/windowsCliLaunch");
@@ -15,7 +16,7 @@ const vscode = require("vscode");
 const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
 const { SideChatSetup } = require("./sideChatSetup");
-const { resolveResourceProject } = require("./workspaceProjects");
+const { isTrustedLocalWorkspace, resolveResourceProject } = require("./workspaceProjects");
 const { prepareAttachmentFiles } = require("../core/attachmentFiles");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
@@ -653,11 +654,10 @@ class WorkspaceBridge {
   // 一键交互式创建隔离 Git Worktree + 自动软链依赖 + 直接拉起选定模型开工
   // Interactive isolated Git Worktree spawner with zero-reinstall shared symlinks and instant agent launch
   async promptAndCreateWorktree(registry, { repoRoot = "", defaultHarness = "" } = {}) {
-    if (vscode.workspace && vscode.workspace.isTrusted === false) {
-      vscode.window.showWarningMessage(
-        "Trust this workspace first before creating an isolated Git worktree."
-      );
-      return { ok: false, error: "Workspace is in Restricted Mode" };
+    if (!isTrustedLocalWorkspace(vscode)) {
+      const error = "Select a trusted local workspace before creating a Git worktree.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
     }
     const activeDocPath = localResourcePath(vscode.window.activeTextEditor?.document?.uri);
     const wsPath = resolveActiveProjectWorkspaceFolder(vscode);
@@ -786,7 +786,7 @@ class WorkspaceBridge {
   // 命令面板从文件所在目录开始查找。先取 Git 根会丢掉已登记的内层项目。
   async openProjectSharedMemory(registry, selection) {
     const { projectPath = "", projectName = "", projectId = "" } = selection || {};
-    const trusted = vscode.workspace.isTrusted !== false && !vscode.env?.remoteName;
+    const trusted = isTrustedLocalWorkspace(vscode);
     const seedPath = selection ? projectPath : trusted && activeMemoryRoot(registry._baseHome);
     if (!trusted || (!selection && !seedPath)) {
       vscode.window.showWarningMessage("Select a trusted local project to open shared memory.");
@@ -833,7 +833,7 @@ class WorkspaceBridge {
       onCompleted = null,
     } = {}
   ) {
-    if (!vscode.workspace.isTrusted || vscode.env?.remoteName) {
+    if (!isTrustedLocalWorkspace(vscode)) {
       const error = "Select a trusted local workspace before starting a collaborative action.";
       vscode.window.showWarningMessage(error);
       return { ok: false, error };
@@ -1265,6 +1265,11 @@ class WorkspaceBridge {
   // MCP Servers 与全局规则（AGENTS.md / CLAUDE.md）一处配置、三家同步中心
   // Interactive hub to add/sync MCP servers and global rules across Antigravity, Codex, and Claude Code
   async showMcpAndRulesSyncMenu() {
+    if (!isTrustedLocalWorkspace(vscode)) {
+      const error = "Select a trusted local workspace before syncing MCP servers or global rules.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
     const { servers } = discoverMcpCatalog();
     const partialCount = servers.filter((s) => s.presentIn.length < 3).length;
 
@@ -1872,13 +1877,8 @@ class WorkspaceBridge {
       const uris = resolvedPaths.map((fp) => vscode.Uri.file(fp));
       try {
         await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
-        if (resolvedPaths.some((fp) => fp.includes("#") || fp.includes('"')) && stillCurrent()) {
-          try {
-            await vscode.env.clipboard.writeText(resolvedPaths.join("\n"));
-          } catch {}
-        }
         vscode.window.setStatusBarMessage(
-          `Attached ${uris.length} item(s) to ${label} Side Chat`,
+          `Sent ${uris.length} file reference request(s) to ${label}; check the chat input`,
           3400
         );
         return { ok: true, count: uris.length, dispatchedCount: uris.length, status: failures.length ? "partial" : "dispatched", failures, harness, paths: resolvedPaths, via: "claude-vscode.addToChat" };
@@ -1889,37 +1889,32 @@ class WorkspaceBridge {
     const mentions = resolvedPaths
       .map((fp) => (/\s/.test(fp) ? `@"${fp}"` : `@${fp}`))
       .join(" ");
-    let addedFileCount = 0;
+    let nativeFiles = [];
     if (harness === "antigravity") {
       try {
         if (typeof vscode.commands.getCommands === "function") {
           const allCmds = await vscode.commands.getCommands(true);
           if (Array.isArray(allCmds) && allCmds.includes("antigravity.addFileToChat")) {
-            const fileUris = resolvedPaths
-              .filter((fp) => {
-                try {
-                  return fs.statSync(fp).isFile();
-                } catch {
-                  return false;
-                }
-              })
-              .map((fp) => vscode.Uri.file(fp));
-            if (fileUris.length > 0) {
+            const files = resolvedPaths.filter(fp => {
+              try { return fs.statSync(fp).isFile(); } catch { return false; }
+            });
+            if (files.length > 0) {
               if (!stillCurrent()) return stopped();
+              const fileUris = files.map(fp => vscode.Uri.file(fp));
               await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
-              addedFileCount = fileUris.length;
+              nativeFiles = files;
             }
           }
         }
       } catch {}
     }
 
+    const addedFileCount = nativeFiles.length;
     let copiedOk = false;
     let clipErrorMsg = "";
     if (!stillCurrent()) {
       if (!addedFileCount) return stopped();
       clipErrorMsg = changed;
-      if (addedFileCount < resolvedPaths.length) failures.push({ path: "", error: changed });
     } else {
       try {
         await vscode.env.clipboard.writeText(mentions);
@@ -1939,9 +1934,16 @@ class WorkspaceBridge {
       }
     }
 
+    // 目录只能通过备用路径投递。逐项列出未送达的路径，避免把一部分成功显示为全部成功。
+    if (!copiedOk && addedFileCount < resolvedPaths.length) {
+      const sent = new Set(nativeFiles);
+      for (const path of resolvedPaths) if (!sent.has(path)) failures.push({ path, error: clipErrorMsg });
+    }
     if (addedFileCount === 0 && !copiedOk) {
       return {
         ok: false,
+        status: "failed",
+        dispatchedCount: 0,
         count: 0,
         attachedCount: 0,
         copiedCount: 0,
@@ -2036,7 +2038,7 @@ class WorkspaceBridge {
     const cancelled = { ok: false, navigatedInPlace: false, cancelled: true, reason: "session_changed" };
     const runNativeSteps = async (command, count, delayMs = 0) => {
       for (let i = 0; i < count; i++) {
-        if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+        if (delayMs) await delay(delayMs);
         if (!stillOwnsNativePanel()) return false;
         await vscode.commands.executeCommand(command);
       }
@@ -2166,7 +2168,7 @@ class WorkspaceBridge {
         try {
           for (let i = 0; i < steps.length; i += 16) {
             if (token?.isCancellationRequested || !isCurrentJump()) return { reason: "cancelled" };
-            if (i > 0) await new Promise(r => setTimeout(r, CODEX_STEP_DELAY_MS));
+            if (i > 0) await delay(CODEX_STEP_DELAY_MS);
             if (!isCurrentJump()) return { reason: "cancelled" };
             if (lostFocus() || nativeFocus() !== "match") return focusFailure;
             const batch = steps.slice(i, i + 16);
@@ -2185,7 +2187,7 @@ class WorkspaceBridge {
       let stepRes;
       try {
         // macOS 由辅助功能按实际焦点等待，其他平台仍需给原生输入控件留出聚焦时间。
-        if (process.platform !== "darwin") await new Promise(r => setTimeout(r, 65));
+        if (process.platform !== "darwin") await delay(65);
         if (!isCurrentJump() || lostFocus()) return { ok: false, cancelled: true };
         const before = nativeFocus();
         if (before === "mismatch" || (!requireSessionMatch && before !== "match")) return unconfirmed;

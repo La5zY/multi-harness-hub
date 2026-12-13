@@ -1,5 +1,6 @@
 // 验证进程退出、并发读写与侧栏重挂时的资源释放
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -40,7 +41,71 @@ test("parallel preview opens share one server, and dispose during startup cannot
   assert.equal(response.status, 200);
   await response.text();
   second.dispose();
-  await assert.rejects(new Promise((resolve, reject) => http.get(a.url, { agent: false }, resolve).once("error", reject)));
+  await assert.rejects(new Promise((resolve, reject) => { http.get(a.url, { agent: false }, resolve).once("error", reject); }));
+});
+
+test("preview saves and disk notifications share one refresh and early dismissal leaves no watcher", async t => {
+  const dir = fixture(t), html = path.join(dir, "index.html");
+  const load = require("node:module")._load;
+  let HtmlBrowserEditorProvider, save, changed, watchers = 0;
+  const workspace = { onDidSaveTextDocument(fn) { save = fn; return { dispose() {} }; } };
+  try {
+    require("node:module")._load = function(name, ...args) {
+      return name === "vscode" ? { workspace } : load.call(this, name, ...args);
+    };
+    ({ HtmlBrowserEditorProvider } = require("../../src/services/htmlBrowserEditor"));
+  } finally { require("node:module")._load = load; }
+  const provider = new HtmlBrowserEditorProvider();
+  t.after(() => provider.dispose());
+  provider._server.buildPreviewUrl = async () => ({ url: "http://example.invalid/", rootDir: dir, port: 0 });
+  t.mock.method(fs, "watch", (_, fn) => {
+    watchers++;
+    changed = fn;
+    return { on() {}, close() { watchers--; } };
+  });
+  const doc = { uri: { fsPath: html } };
+  let reloads = 0;
+  function panel() {
+    return { onDidDispose(fn) { this.close = fn; }, webview: {
+      onDidReceiveMessage: () => ({ dispose() {} }),
+      postMessage: async msg => { if (msg.type === "reloadIframe") reloads++; },
+    } };
+  }
+  const early = panel();
+  const ready = provider.resolveCustomEditor(doc, early);
+  early.close?.();
+  await ready;
+  assert.equal(watchers, 0);
+  const live = panel();
+  await provider.resolveCustomEditor(doc, live);
+  save(doc);
+  changed("change", "index.html");
+  await delay(300);
+  assert.equal(reloads, 1);
+  changed("change", "index.html");
+  live.close();
+  assert.equal(watchers, 0);
+});
+
+test("one-shot CLI calls ignore repeated handshakes and unrelated requests with the same id", async () => {
+  const { callStdioJsonRpc } = require("../../src/core/cliProcesses");
+  const cli = `
+    let calls = 0, timer;
+    require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+      const m = JSON.parse(line);
+      if (m.method === "initialize") {
+        console.log(JSON.stringify({id:1,method:"unrelated"}));
+        console.log(JSON.stringify({id:1,result:{}}));
+        console.log(JSON.stringify({id:1,result:{}}));
+      }
+      if (m.method === "rename") {
+        calls++;
+        timer ||= setTimeout(() => console.log(JSON.stringify({id:2,result:{calls}})), 50);
+      }
+    });
+  `;
+  const reply = await callStdioJsonRpc({ bin: process.execPath, args: ["-e", cli], method: "rename" });
+  assert.deepEqual(reply, { ok: true, data: { calls: 1 } });
 });
 
 test("disposing the addressed window aborts pending handoff and never retries it on another window", async t => {
@@ -52,10 +117,12 @@ test("disposing the addressed window aborts pending handoff and never retries it
     onDispatch({signal}) {
       count++;
       started();
-      return new Promise(resolve => signal.addEventListener("abort", () => {
-        cancelled();
-        resolve({ok:false});
-      }, {once:true}));
+      return new Promise(resolve => {
+        signal.addEventListener("abort", () => {
+          cancelled();
+          resolve({ ok: false });
+        }, { once: true });
+      });
     },
   });
   t.after(() => owner.dispose());
@@ -296,7 +363,7 @@ test("a paused stale-lock reaper cannot unlink a newly acquired live lock", {tim
   const end = Date.now()+4000;
   try {
     while (!fs.existsSync(path.join(dir,"observed-new")) && !fs.existsSync(path.join(dir,"B-inside")) && Date.now()<end) {
-      await new Promise(r => setTimeout(r,8));
+      await delay(8);
     }
     assert.equal(fs.existsSync(path.join(dir,"observed-new")),true);
     assert.equal(fs.existsSync(path.join(dir,"B-inside")),false);
@@ -441,11 +508,11 @@ test("Live Room dictionaries survive restart, public errors are bounded, and adm
     assert.match(tooLong.error,/size limit/);
     assert.equal(daemon.rooms.get("release").sharedMemoryMd,note);
     const large = http.createServer((_request, response) => response.end("a".repeat(8 * 1024 * 1024 + 1)));
-    await new Promise(resolve => large.listen(0, "127.0.0.1", resolve));
+    await new Promise(resolve => { large.listen(0, "127.0.0.1", resolve); });
     try {
       const result = await httpJsonRequest("GET", "http://127.0.0.1:" + large.address().port);
       assert.deepEqual(result, {ok:false, error:"Room service response exceeds the size limit"});
-    } finally { await new Promise(resolve => large.close(resolve)); }
+    } finally { await new Promise(resolve => { large.close(resolve); }); }
     const creds = await httpJsonRequest("GET", "https://example.test", null, {"X-Daemon-Token": "fixture"});
     assert.deepEqual(creds, {ok: false, error: "Daemon administration requires a loopback address"});
     const roomsStoreFile = path.join(baseHome, ".multi-harness-hub", "live-rooms.json");

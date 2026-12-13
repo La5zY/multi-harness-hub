@@ -1,5 +1,6 @@
 // 在浏览器中验证圆点位置、点击反馈和连续跳转
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -148,7 +149,7 @@ async function run() {
     const initial = await center(8);
     await page.mouse.move(initial.x, initial.y);
     await frame.waitForFunction(() => document.body.classList.contains("is-revealed") && !document.getElementById("turnHoverCaption").hidden);
-    await frame.evaluate(() => new Promise(resolve => setTimeout(resolve, 350)));
+    await frame.evaluate(() => new Promise(resolve => { setTimeout(resolve, 350); }));
 
     // 放大后的首尾节点已偏离静止坐标。用户读到的编号、按下的节点和请求必须一致。
     const railBox = await page.locator("iframe").first().boundingBox();
@@ -182,7 +183,7 @@ async function run() {
       const p = await center(index);
       await page.mouse.move(p.x, p.y);
       await page.mouse.down();
-      await new Promise(r => setTimeout(r, 180));
+      await delay(180);
       const heldLabel = await frame.locator("#turnHoverIdx").textContent();
       await page.mouse.up();
       const { down, jumps } = await frame.evaluate(() => ({

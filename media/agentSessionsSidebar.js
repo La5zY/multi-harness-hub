@@ -2961,25 +2961,13 @@
         }),
       ];
       if (s.gitRepoRoot) {
-        const dirtyFiles = (s.files || []).filter((f) => f.gitStatus).map((f) => f.path);
-        const scopeFiles =
-          dirtyFiles.length > 0
-            ? dirtyFiles
-            : (s.files || []).filter((f) => !f.isDir && f.gitRepoRoot === s.gitRepoRoot).map((f) => f.path);
         items.push({
           icon: ICONS.sparkle,
           label:
             s.gitDirtyCount > 0
               ? `Review Diff with AI (${s.gitDirtyCount})`
               : "Review Git Diff with AI",
-          onClick: () =>
-            vscode.postMessage({
-              type: "reviewGitDiff",
-              repoRoot: s.gitRepoRoot,
-              filePaths: scopeFiles,
-              label: s.title,
-              sourceHarness: s.harness,
-            }),
+          onClick: () => vscode.postMessage({ type: "reviewGitDiff", sessionKey: key }),
         });
       }
       items.push(
@@ -2997,7 +2985,7 @@
           },
         }
       );
-      if (s.files?.some(f => f.linked && f.kind !== "disk")) {
+      if (s.hasLinkedFiles) {
         items.push({
           icon: ICONS.unlink,
           label: "Unlink File or Folder from Session…",
@@ -3681,7 +3669,7 @@
                       onClick: () =>
                         vscode.postMessage({
                           type: "reviewGitDiff",
-                          repoRoot: proj.git.repoRoot,
+                          repoRoot: proj.path || proj.git.repoRoot,
                           filePaths: [],
                           label: proj.name,
                           sourceHarness: proj.harness,

@@ -8,7 +8,7 @@ const { findGitRoot, verifiedWorktreeMain } = require("../core/gitWorkspace");
 const { hasProjectPrefix, matchesProjectDirectory, readDirectoryIdentity, readProjectTopology } = require("../core/projectFolderStore");
 const { registerCustomProject } = require("../core/projectMemory");
 
-function localWorkspace(vscode) {
+function isTrustedLocalWorkspace(vscode) {
   return vscode.workspace.isTrusted && !vscode.env?.remoteName;
 }
 
@@ -71,7 +71,7 @@ function resolveResourceProject(resource, home = HOME) {
 
 // 单文件仅在用户明确选择后登记所在仓库或目录。确认后重新核验，避免对话框期间目录被替换。
 async function useResourceProject(vscode, uri, home = HOME) {
-  if (!localWorkspace(vscode) || uri?.scheme !== "file") {
+  if (!isTrustedLocalWorkspace(vscode) || uri?.scheme !== "file") {
     return { ok: false, error: "Select a local file or folder in a trusted window." };
   }
   const target = resolveResourceProject(uri.fsPath, home);
@@ -91,7 +91,7 @@ async function useResourceProject(vscode, uri, home = HOME) {
       modal: true, detail: folder,
     }, "Add Project");
     if (choice !== "Add Project") return { ok: false, cancelled: true };
-    if (!localWorkspace(vscode) || !identity || identity !== readDirectoryIdentity(folder) ||
+    if (!isTrustedLocalWorkspace(vscode) || !identity || identity !== readDirectoryIdentity(folder) ||
         resolveResourceProject(uri.fsPath, home)?.folder !== folder) {
       return { ok: false, error: "The project changed. Select the file again." };
     }
@@ -99,4 +99,4 @@ async function useResourceProject(vscode, uri, home = HOME) {
   return registerCustomProject({ projectPath: folder, baseHome: home });
 }
 
-module.exports = { resolveResourceProject, useResourceProject };
+module.exports = { isTrustedLocalWorkspace, resolveResourceProject, useResourceProject };

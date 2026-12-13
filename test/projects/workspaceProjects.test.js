@@ -284,6 +284,85 @@ test("a late edit beyond the reading limit can introduce another output folder",
   assert.equal(buildSessionFileEntries(new Set(), edited, outer).length, 60);
 });
 
+test("session Git review stays inside its project even when only other repositories are dirty", t => {
+  const { execFileSync } = require("node:child_process");
+  const { gitReviewForSession, resolveGitBinary } = require("../../src/core/gitWorkspace");
+  const { outer, child, other, dir } = fixture(t);
+  const git = (...args) => execFileSync(resolveGitBinary(), args, { stdio: "pipe" });
+  for (const repo of [outer, other]) git("init", "-b", "main", repo);
+  const root = fs.realpathSync(outer), sibling = fs.realpathSync(other), nested = fs.realpathSync(child);
+  git("-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init");
+  const linked = fs.realpathSync(dir("linked"));
+  git("-C", root, "worktree", "add", "-b", "feature", linked);
+  const edit = (folder, name, linked = false) => {
+    const file = path.join(folder, name);
+    fs.writeFileSync(file, "content");
+    return { path: file, name, kind: "edited", linked };
+  };
+  const external = edit(sibling, "external.md", true);
+  const local = edit(root, "app.js"), work = edit(linked, "feature.js");
+  const review = (projectPath, files) => {
+    const project = createProject({ harness: "codex", rawId: "app", path: projectPath });
+    const session = createSession({ harness: "codex", id: "review", project, files });
+    const [result] = enrichHubDataWithGit({ sessions: [session] }).sessions;
+    return result;
+  };
+  const foreign = review(root, [external]);
+  assert.equal(foreign.gitRepoRoot, root);
+  assert.equal(foreign.gitDirtyCount, 0);
+  assert.equal(review(dir("plain"), [external]).gitRepoRoot, "");
+  const mixed = review(root, [external, local]);
+  assert.equal(mixed.gitDirtyCount, 1);
+  assert.deepEqual(gitReviewForSession(mixed).filePaths, [local.path]);
+  assert.equal(gitReviewForSession(review(nested, [local])).repoRoot, nested);
+  assert.deepEqual(gitReviewForSession(review(nested, [local])).filePaths, []);
+  assert.equal(gitReviewForSession(review(root, [work])).repoRoot, linked);
+  assert.equal(gitReviewForSession(review(linked, [external])).repoRoot, linked);
+  assert.equal(gitReviewForSession(review(nested, [work])).repoRoot, nested);
+  const branchChild = fs.realpathSync(dir("linked", path.basename(nested)));
+  const inside = edit(branchChild, "local.js");
+  const branch = gitReviewForSession(review(nested, [inside, work]));
+  assert.equal(branch.repoRoot, branchChild);
+  assert.deepEqual(branch.filePaths, [inside.path]);
+});
+
+test("Git review keeps literal subproject and file names without crossing their boundaries", async t => {
+  const { execFileSync } = require("node:child_process");
+  const { collectGitDiff, resolveGitBinary } = require("../../src/core/gitWorkspace");
+  const { outer, dir, home } = fixture(t);
+  execFileSync(resolveGitBinary(), ["init", "-b", "main", outer], { stdio: "pipe" });
+  const repoRoot = fs.realpathSync(dir("Parent A", "..nested"));
+  const sibling = path.join(outer, "sibling.md");
+  fs.writeFileSync(sibling, "sibling");
+  fs.writeFileSync(path.join(repoRoot, "doc.md"), "local");
+  const diff = await collectGitDiff({ repoRoot });
+  assert.deepEqual(diff.filesSummary, ["U ..nested/doc.md"]);
+  assert.doesNotMatch(diff.diffText, /sibling/);
+  const { buildCollaborativeActionPayload } = require("../../src/core/projectMemory");
+  const { prompt } = await buildCollaborativeActionPayload({
+    baseHome: home, projectPath: repoRoot, skipProjectMemoryWrite: true,
+  });
+  assert.match(prompt, /U \.\.nested\/doc\.md/);
+  assert.doesNotMatch(prompt, /sibling\.md/);
+  const mixed = await collectGitDiff({ repoRoot, filePaths: ["doc.md", "../sibling.md"] });
+  assert.deepEqual(mixed.filesSummary, diff.filesSummary);
+  for (const target of [fs.realpathSync(sibling), "../sibling.md", "..", ""]) {
+    assert.equal((await collectGitDiff({ repoRoot, filePaths: [target] })).ok, false);
+  }
+  if (process.platform !== "win32") {
+    const folder = fs.realpathSync(dir("Parent A", "子项目"));
+    fs.mkdirSync(path.join(folder, "a"));
+    fs.writeFileSync(path.join(folder, "a", "doc.md"), "other");
+    fs.writeFileSync(path.join(folder, "doc.md"), "other");
+    for (const name of ["doc.md ", "a\\doc.md"]) {
+      fs.writeFileSync(path.join(folder, name), "literal");
+      const literal = await collectGitDiff({ repoRoot: folder, filePaths: [name] });
+      assert.match(literal.diffText, /literal/);
+      assert.doesNotMatch(literal.diffText, /other/);
+    }
+  }
+});
+
 test("a project session with only external references never scans their neighbours", t => {
   const { outer, other } = fixture(t);
   const project = createProject({ harness: "codex", rawId: "work", path: outer });

@@ -11,11 +11,22 @@ Source code is maintained in the GitHub repository [`La5zY/multi-harness-hub`](h
 
 ## Cutting a Release
 
-1. Prepare the release commit from `main`: bump `"version"` in `package.json`, add a dated release section in `CHANGELOG.md`, and update versioned VSIX install examples in `README.md`.
-2. Run `npm test` and `npm run package:marketplace`, then smoke-test the generated `dist/multi-harness-hub-<version>.vsix` locally with `code --install-extension dist/multi-harness-hub-<version>.vsix --force`. Commit and push to `main`; pushes and PRs targeting `main` run the full test suite, package validation, and upload the `release-vsix` build artifact.
-3. Verify the full CodeQL run for the candidate. Both tag and manual publication reuse `codeql-review.yml` on the release commit. Each registry waits for tests, packaging and a clean `security-and-quality` report. A missing report, missing required rules, failed analysis or any finding (including quality notes) blocks publication. Open the analysis job for details and rerun a failed scan after fixing the cause.
-4. Tag the verified commit on `main` using a `v<version>` tag that matches `package.json` exactly (for example, `git tag v2.0.1 && git push origin v2.0.1`). Pushing the version tag triggers automated publishing to both Microsoft Marketplace and Open VSX via [`publish-marketplace.yml`](https://github.com/La5zY/multi-harness-hub/actions/workflows/publish-marketplace.yml). To retry a single registry manually, open the workflow page, click **Run workflow**, select the version tag, and choose `marketplace`, `open-vsx`, or `both`.
-5. Download the public VSIX from each registry and compare its contents with the workflow artifact. A skipped duplicate upload alone does not establish availability. Verify the published version, publisher badge, icon, and README rendering on [Microsoft Marketplace](https://marketplace.visualstudio.com/items?itemName=open-harness.multi-harness-hub) and [Open VSX](https://open-vsx.org/extension/open-harness/multi-harness-hub). Create the corresponding [GitHub Release](https://github.com/La5zY/multi-harness-hub/releases) with English release notes and attach the verified `.vsix` binary (e.g. `gh release create v2.0.1 dist/multi-harness-hub-2.0.1.vsix --verify-tag --title "v2.0.1" --notes ...`).
+1. Branch from current main. Update `package.json`, `CHANGELOG.md` and both guides. Capture screenshots with sample data and check the absolute HTTPS image URLs used by the Marketplace.
+2. Run `npm run package:marketplace` and test the package in a clean profile with `node test/ui/installedExtension.ui.test.js dist/*.vsix` in a checkout containing only the intended VSIX. To test an upgrade pass the previous public VSIX first and the new one second. The prepublish hook runs the full regression suite.
+3. Open a PR targeting `main`. Check the platform tests, packaged extension startup, UI runs and CodeQL before merging. Both tag and manual publication run the security-and-quality suite on the release commit. A missing report, missing required rules, failed analysis or any finding blocks publication.
+4. Fast-forward local `main` to the verified merge and tag the exact version. Pushing the tag starts [both store jobs](https://github.com/La5zY/multi-harness-hub/actions/workflows/publish-marketplace.yml). For a single-store retry choose **Run workflow**, select the same tag and choose the affected registry.
+
+```sh
+tag="v$(node -p 'require("./package.json").version')"
+git tag "$tag" && git push origin "$tag"
+```
+
+5. Download the tag run's `release-vsix` artifact and compare the published content on [Microsoft Marketplace](https://marketplace.visualstudio.com/items?itemName=open-harness.multi-harness-hub) and [Open VSX](https://open-vsx.org/extension/open-harness/multi-harness-hub). Verify the publisher, version, README images and package entries. A duplicate-upload message alone cannot verify availability. Attach the tag artifact to the [GitHub Release](https://github.com/La5zY/multi-harness-hub/releases) and include its SHA-256 in the notes.
+
+```sh
+gh run download "$RUN_ID" --name release-vsix --dir release
+gh release create "$tag" release/*.vsix --verify-tag --title "$tag" --notes-file release-notes.md
+```
 
 ## Troubleshooting and Rollbacks
 

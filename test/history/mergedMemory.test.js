@@ -566,6 +566,26 @@ test("a read hidden by another edit and an explicitly linked directory protect s
   assert.ok(fs.existsSync(read) && fs.existsSync(linked));
 });
 
+test("moving a merged row preserves its members' hidden reads and explicitly linked inputs", async t => {
+  const { home, add, source, native, move, window } = projectDrop(t);
+  const { finalizeSessionFiles } = require("../../src/core/fileTreeSync");
+  const shared = add("read-by-peer.txt"), folder = add("linked/input.txt");
+  const reference = add("reference.md"), own = add("own.txt");
+  native.get(b).files.at(-2).linked = true;
+  const other = native.get(c);
+  const another = path.join(other.projectPath, "other.txt");
+  fs.writeFileSync(another, "data");
+  other.files = finalizeSessionFiles({ rawEdited: [another], rawRead: [shared], baseHome: home });
+  other.files.push({ path: path.join(source, "linked"), isDir: true, kind: "linked" });
+  mergeSessionGroups(b, [c], home);
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(item => item.description).sort(), [own, another].sort());
+    return items;
+  };
+  assert.equal((await move()).movedFiles, 2);
+  for (const file of [shared, reference, folder]) assert.ok(fs.existsSync(file));
+});
+
 test("project drops move only selected outputs and commit the association without merging history", async t => {
   const { home, add, move, target, assignment, window } = projectDrop(t);
   const source = add("sub/out.txt"), keep = add("keep.txt");

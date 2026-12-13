@@ -11,7 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
-const { resolvePublicHistoryPath, isPublicHistoryPart } = require("../core/nativePublicHistory");
+const { resolvePublicHistoryPath, isPublicHistoryPart, belongsToHistory } = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -497,7 +497,7 @@ class AntigravityProvider extends BaseProvider {
           return;
         }
         if (obj.source && obj.source !== "MODEL") return;
-        if ([obj.conversation_id, obj.conversationId, obj.sessionId].some(id => id && id !== conversationId)) return;
+        if (!belongsToHistory(obj, conversationId)) return;
         // 并行工具的回执会交错，按原调用位置对应的步骤号认领，不能按行号推断。
         if (obj.type === "GENERIC") {
           const target = acc.pending.get(obj.step_index);
@@ -526,7 +526,7 @@ class AntigravityProvider extends BaseProvider {
           else if (step !== null) acc.pending.set(step, p);
           else acc.edited.add(p); // 旧版无步骤号，只有调用记录。
         }
-      }
+      }, conversationId
     );
 
     const files = finalizeSessionFiles({

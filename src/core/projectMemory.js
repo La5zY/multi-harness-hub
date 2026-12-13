@@ -605,7 +605,8 @@ async function buildCollaborativeActionPayload({
       sections.push(`- **Inspected Files**: ${readFiles.slice(0, 6).map((f) => `\`${f.path}\``).join(", ")}`);
     }
 
-    const repoRoot = sourceSession.gitRepoRoot || findGitRoot(effectiveProjectPath);
+    // 与侧栏一致，子项目接力只带上本目录或对应工作树内的差异。
+    const repoRoot = sourceSession.worktreeProjectPath || effectiveProjectPath || sourceSession.gitRepoRoot;
     if (repoRoot && editedFiles.length > 0) {
       const diffRes = await collectGitDiff({
         repoRoot,
@@ -662,17 +663,14 @@ async function buildCollaborativeActionPayload({
         sections.push("", "### Uncommitted Git Diff on Target File", diffRes.diffText);
       }
     }
-  } else {
-    const repoRoot = findGitRoot(effectiveProjectPath);
-    if (repoRoot) {
-      const diffRes = await collectGitDiff({ repoRoot, maxChars: 3200 });
-      if (diffRes.ok && diffRes.filesSummary?.length > 0) {
-        sections.push(
-          "",
-          `## Active Repository Changes (${diffRes.branch})`,
-          `- Changed files: ${diffRes.filesSummary.join(", ")}`
-        );
-      }
+  } else if (effectiveProjectPath) {
+    const diffRes = await collectGitDiff({ repoRoot: effectiveProjectPath, maxChars: 3200 });
+    if (diffRes.ok && diffRes.filesSummary?.length > 0) {
+      sections.push(
+        "",
+        `## Active Repository Changes (${diffRes.branch})`,
+        `- Changed files: ${diffRes.filesSummary.join(", ")}`
+      );
     }
   }
 

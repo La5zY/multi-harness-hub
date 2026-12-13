@@ -2,6 +2,7 @@
  * 全局搜索面板（Omni-Search `⌥⌘P`）与右下角实时用量状态栏（Telemetry HUD）
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const { readGroupsForNavigation } = require("../core/sessionGroups");
 const { projectSessionGroups } = require("../core/sessionGroupProjection");
@@ -9,7 +10,7 @@ const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const path = require("node:path");
 const vscode = require("vscode");
-const { enrichHubDataWithGit } = require("../core/gitWorkspace");
+const { enrichHubDataWithGit, gitReviewForSession } = require("../core/gitWorkspace");
 const { summarizeTokenTelemetry } = require("../core/tokenTelemetry");
 const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline } = require("../core/turnOutline");
 const {
@@ -530,13 +531,7 @@ async function showOmniSearchPalette({
             projectPath: s.projectPath || "",
           });
         } else if (btn === btnReview && viewProvider) {
-          const scopeFiles = (s.files || []).filter((f) => f.gitStatus).map((f) => f.path);
-          await viewProvider.reviewGitDiffWithActiveAi({
-            repoRoot: s.gitRepoRoot,
-            filePaths: scopeFiles,
-            label: s.title,
-            sourceHarness: s.harness,
-          });
+          await viewProvider.reviewGitDiffWithActiveAi(gitReviewForSession(s));
         }
       } else if (item.entryType === "file" && btn === btnDiff) {
         await bridge.openFileDiff(item.file.path, {
@@ -658,7 +653,7 @@ async function showTurnDirectoryPalette({
       if (!t) return;
       finish(t);
       // 等待 QuickPick 异步还原旧编辑器焦点的微任务排空，避免抢走随后 Codex Side Chat 的按键焦点
-      await new Promise((r) => setTimeout(r, 60));
+      await delay(60);
       const currentActiveHarness =
         (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
         (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||

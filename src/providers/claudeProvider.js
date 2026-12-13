@@ -7,7 +7,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { resolvePublicHistoryPath, isClaudeServiceRecord, isPublicHistoryPart } = require("../core/nativePublicHistory");
+const {
+  resolvePublicHistoryPath, isPublicHistoryPart, belongsToHistory,
+  claudePromptText, isClaudeHelperPrompt, isClaudeServiceRecord,
+} = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -43,12 +46,6 @@ function failedToolBlock(block) {
     /^(error|failed|cancelled|canceled|denied|rejected|aborted)$/i.test(block.status) ||
     (typeof block.content === "string" && /^\s*<tool_use_error>/i.test(block.content));
 }
-
-// 过滤 Claude 内部用于自动生成标题或语音整理的一次性辅助短记录，避免出现在用户会话列表里
-const INTERNAL_HELPER_PREFIXES = [
-  "Name this chat from the user's first request.",
-  "Clean up text someone dictated by voice.",
-];
 
 class ClaudeProvider extends BaseProvider {
   // 初始化 Claude Code 提供器，绑定 `~/.claude/projects` 会话目录、存活进程目录与本地置顶/归档注释表
@@ -244,6 +241,8 @@ class ClaudeProvider extends BaseProvider {
         } catch {
           continue;
         }
+        if (!obj || !belongsToHistory(obj, sessionId) || obj.isSidechain) continue;
+        if (obj.type === "user" && isClaudeServiceRecord(obj)) continue;
         if (!cwd && typeof obj.cwd === "string" && obj.cwd.trim()) cwd = normalizePath(obj.cwd);
         const curMs = parseTimestampMs(obj.timestamp);
         if (!turnFinished && obj.type === "control_request" && obj.request?.subtype === "can_use_tool") {
@@ -329,17 +328,7 @@ class ClaudeProvider extends BaseProvider {
         } else if (obj.type === "user") {
           userMsgCount++;
           if (!firstUserTitle) {
-            const content = obj.message?.content;
-            let txt = "";
-            if (typeof content === "string") {
-              txt = content;
-            } else if (Array.isArray(content)) {
-              txt = content
-                .filter((b) => b?.type === "text" && typeof b.text === "string")
-                .map((b) => b.text)
-                .join(" ");
-            }
-            const compact = txt.replace(/\s+/g, " ").trim();
+            const compact = claudePromptText(obj.message?.content).replace(/\s+/g, " ").trim();
             if (
               compact &&
               !compact.startsWith("<command-") &&
@@ -363,7 +352,7 @@ class ClaudeProvider extends BaseProvider {
       !customTitle &&
       !sidecarTitle &&
       firstUserTitle &&
-      INTERNAL_HELPER_PREFIXES.some((pfx) => firstUserTitle.startsWith(pfx))
+      isClaudeHelperPrompt(firstUserTitle)
     ) {
       return this._fileCache.set(`meta:${filePath}`, sig, null);
     }
@@ -458,8 +447,7 @@ class ClaudeProvider extends BaseProvider {
           return;
         }
         const blocks = Array.isArray(obj?.message?.content) ? obj.message.content : null;
-        if (!blocks || obj.isSidechain || isClaudeServiceRecord(obj)) return;
-        if ((obj.sessionId && obj.sessionId !== sessionId) || (obj.message.role && obj.type && obj.message.role !== obj.type)) return;
+        if (!blocks || !belongsToHistory(obj, sessionId) || isClaudeServiceRecord(obj)) return;
         const role = obj.type || obj.message.role;
         for (const b of blocks) {
           if (!b || !isPublicHistoryPart(b)) continue;
@@ -481,7 +469,7 @@ class ClaudeProvider extends BaseProvider {
           else if (b.id) acc.pending.set(b.id, p);
           else acc.edited.add(p); // 无工具 ID 的旧版日志只有调用记录。
         }
-      }
+      }, sessionId
     );
 
     const files = finalizeSessionFiles({

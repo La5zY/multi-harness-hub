@@ -1,5 +1,6 @@
 // 验证 Codex 在目标窗口继续旧会话或创建新会话
 "use strict";
+const { setImmediate: yieldToHost } = require("node:timers/promises");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -281,7 +282,7 @@ test("a cancelled editor open releases the reservation and cannot submit a late 
   cancel.abort();
   assert.equal((await pending).accepted, false);
   release();
-  await new Promise(resolve => setImmediate(resolve));
+  await yieldToHost();
   assert.equal(f.requests().some(r => r.method === "turn/start"), false);
   assert.equal((await send({ deadline: Date.now() - 1 })).accepted, false);
   assert.equal((await send({})).accepted, true);
@@ -296,7 +297,7 @@ test("an unresponsive extension activation expires before any RPC is launched", 
   const result = await f.send("existing", { deadline: Date.now() + 50 });
   assert.equal(result.accepted, false);
   finish(true);
-  await new Promise(resolve => setImmediate(resolve));
+  await yieldToHost();
   assert.deepEqual(f.requests(), []);
   assert.equal(f.provider._activeChildren.size, 0);
 });

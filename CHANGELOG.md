@@ -2,39 +2,21 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
-## [2.2.6] - 2026-12-13
+## [2.3.0] - 2026-12-13
 
-- Project conversations show Finder shortcuts only for files and folders explicitly linked to the conversation or a merged member. Editing another project's settings no longer creates a shortcut.
-- Editing linked material keeps the conversation in its original project. Folder shortcuts check the conversation and directory identity again before opening.
+### One shared folder per project
 
-## [2.2.5] - 2026-12-13
+- Expand the actual disk folder inside Agent Sessions. Opening a workspace or previewing a file leaves the project list unchanged. Use **Show or Add as Project…** to register a folder or find a file's project.
+- Click a linked folder on a conversation to open it in the system file manager. Only explicit links create these shortcuts inside projects. Edits inherited from other conversations stay in the history.
+- Preview selected outputs before moving conversations across projects. Confirm the destinations, skip shared or busy files and keep the originals if saving the new group fails.
 
-- Click the project’s disk folder to expand its live contents inside Agent Sessions. Each project has one tree shared by its conversations.
-- Open external folders from the conversation that references them. The first shortcut shows the folder name. Use the adjacent +N button for additional folders.
-- Release inactive directory subscriptions and share Git status across expanded folders during refresh.
+### More reliable handoffs
 
-## [2.2.4] - 2026-12-13
-
-- Open the actual folder in the system file manager from the project or standalone chat. Hover for output paths and source conversations. The project menu still offers in-editor file management.
-- Deduplicate recorded edits across merged histories and project sessions. Exclude input attachments, reads and unrelated neighbours. Stop scanning ordinary chat folders to build a second tree.
-- Review selected output moves when assigning a conversation to a project or merging histories. Recheck ownership and disk state before committing, and roll back failed transfers.
-
-## [2.2.3] - 2026-12-13
-
-- Keep the project list unchanged when opening a workspace or previewing a file. Register folders explicitly and keep existing project names and nesting.
-- Show one disk folder for merged or jointly edited files. Independent conversations retain a compact file filter.
-- Preview cross-project moves, select files and confirm the final paths. Protect busy files, prevent overwrites and restore originals if saving the group fails.
-- Save new Hub documents, decks and canvases in an explicitly selected registered project by default.
-- Count attachment-only Codex turns once and keep internal Antigravity events out of navigation and activity.
-
-## [2.2.2] - 2026-12-13
-
-- See the actual disk folder name beneath the project label. Select **Files** to see the current conversation’s references and **All files** to return to the folder.
-- See inherited files and their sources in a merged conversation. Shared files appear once. Merging and dissolving histories leave the originals in place.
-- Open trusted local workspace folders as projects. Use **Harness Hub: Show or Add as Project…** on a file or folder to locate its project or confirm adding a new one.
-- Keep nested projects and their memory separate when switching between workspace roots. Reading or linking files from another project no longer moves a conversation there.
-- Keep activity, file counts and merged memory controls legible in narrow sidebars.
-- Report the installed extension version when an MCP client connects.
+- Keep Git review inside the selected project and respect separate worktrees. Resolve relative Codex edits from the thread's actual working directory.
+- Keep turn navigation, activity and Nexus tied to the right conversation. Count attachment-only turns once and exclude background notifications.
+- Report partial attachment delivery when the clipboard fails. Preserve native handling of file paths containing a number sign.
+- Keep explicit assistant preferences, check local workspace trust for configuration changes and use the installed extension index when registering the MCP server.
+- Refresh chats without refetching news. Release inactive folder watchers, avoid duplicate preview reloads and ignore late replies after a panel closes.
 
 ## [2.2.1] - 2026-12-13
 

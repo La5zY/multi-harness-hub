@@ -6,7 +6,7 @@
 
 const vscode = require("vscode");
 const { captureAttachmentTarget, deliverSideChatDrop } = require("./sideChatAttachments");
-const { useResourceProject } = require("./workspaceProjects");
+const { isTrustedLocalWorkspace, useResourceProject } = require("./workspaceProjects");
 const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -21,6 +21,7 @@ const {
   findGitRoot,
   resolveProjectBucketDir,
   enrichHubDataWithGit,
+  gitReviewForSession,
   enrichDirEntriesWithGit,
   collectGitDiff,
   invalidateGitCache,
@@ -49,7 +50,8 @@ const {
   resolveEffectiveWorkspaceStateDb,
 } = require("./workspaceBridge");
 
-const { readSessionGroups, readGroupsForNavigation } = require("../core/sessionGroups");
+const { readSessionGroups, readGroupsForNavigation, resolveSessionGroupsPath, sameGroupMembers } = require("../core/sessionGroups");
+const { withFileLockSync } = require("../core/fileStore");
 const { supportsSessionHistory } = require("../core/nativePublicHistory");
 const { projectSessionGroups, sidebarFileView } = require("../core/sessionGroupProjection");
 const { listStudioArtifacts } = require("../core/studioArtifacts");
@@ -388,22 +390,18 @@ class AgentSessionsSidebarProvider {
     return this._handleMessage({ type: "openSession", harness, sessionId, projectPath, forceScroll: true });
   }
 
-  // 一键提取指定文件/对话/项目的真实 Git Diff，并发送给当前右侧活跃 AI 模型做交叉 Code Review（复用专属“AI 代码审查”会话）
-  // Extract live Git Diff (file, session, or repo scope) and send to the active right Side Chat for cross-model Code Review
+  // 保留调用方的文件或子项目范围，只在无选择时使用当前工作区。
   async reviewGitDiffWithActiveAi({ repoRoot = "", filePaths = [], label = "", sourceHarness = "" } = {}) {
+    if (!isTrustedLocalWorkspace(vscode)) {
+      const error = "Select a trusted local workspace before reviewing Git changes.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
     const targetHarness = (this._getActiveHarness && this._getActiveHarness()) || this._activeHarness || "antigravity";
     this.clearPendingStandaloneLaunch(targetHarness);
     const harnessName = this._registry.getLabel(targetHarness);
 
-    let effectiveRoot = repoRoot;
-    if (!effectiveRoot && Array.isArray(filePaths) && filePaths.length > 0) {
-      effectiveRoot = findGitRoot(filePaths[0]);
-    }
-    if (!effectiveRoot) {
-      const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-      const wsFolder = resolveActiveProjectWorkspaceFolder(vscode);
-      effectiveRoot = findGitRoot(activeFile) || findGitRoot(wsFolder);
-    }
+    const effectiveRoot = repoRoot || (filePaths.length ? "" : resolveActiveProjectWorkspaceFolder(vscode));
 
     const diffRes = await collectGitDiff({ repoRoot: effectiveRoot, filePaths });
     if (!diffRes.ok) {
@@ -450,7 +448,7 @@ class AgentSessionsSidebarProvider {
               deepReadTitle: CODE_REVIEW_SESSION_TITLE,
               mode: readHubConfig().launchMode,
               allowWorkspaceWrite: false,
-              projectPath: diffRes.repoRoot,
+              projectPath: effectiveRoot || diffRes.repoRoot,
               onSessionCreated: (createdId) => {
                 if (createdId) this._reviewCoord.saveSessionId(targetHarness, createdId);
                 this._registry.invalidateAll();
@@ -1260,28 +1258,35 @@ class AgentSessionsSidebarProvider {
 
       case "detachSessionFile": {
         const key = msg.sessionKey || "";
+        const session = this._visibleSessions?.get(key);
+        if (!session || !msg.chooseLinked) break;
         const home = this._registry._baseHome;
-        let targetPath = msg.targetPath;
-        if (msg.chooseLinked) {
-          // 项目内的手动关联不再单列。只列用户实际挂载的路径，不把目录内每个文件当成独立关联。
-          const session = this._visibleSessions?.get(key);
-          if (!session) break;
-          const links = () => getSessionExtraFiles(key, { baseHome: home, projectPath: session.projectPath });
-          const items = links().map(file => ({ label: path.basename(file), description: file }));
-          if (!items.length) break;
-          const picked = await vscode.window.showQuickPick(items, {
-            title: "Unlink from " + session.title, placeHolder: "Choose a link to remove. Files stay on disk.",
-            matchOnDescription: true,
-          });
-          if (!picked || !links().includes(picked.description)) break;
-          targetPath = picked.description;
-        }
-        const det = detachSessionFile(key, targetPath || "", home);
-        if (det.ok) {
+        const members = session.mergedSourceKeys || [];
+        // 来源折叠后仍可在合并行管理各自的关联。相同路径按原会话分别列出。
+        const items = [key, ...members].flatMap(owner => {
+          const row = owner === key ? session : this._lastWatchData?.sessions?.find(s => s.harness + ":" + s.id === owner);
+          return getSessionExtraFiles(owner, { baseHome: home, projectPath: row?.projectPath }).map(file => ({
+            owner, label: path.basename(file), description: file,
+            detail: members.length ? [row?.title, owner].filter(Boolean).join(" · ") : undefined,
+          }));
+        });
+        if (!items.length) break;
+        const picked = await vscode.window.showQuickPick(items, {
+          title: "Unlink from " + session.title, placeHolder: "Choose a link to remove. Files stay on disk.",
+          matchOnDescription: true, matchOnDetail: true,
+        });
+        if (!picked || !items.includes(picked)) break;
+        const { description: targetPath, owner } = picked;
+        const removed = withFileLockSync(resolveSessionGroupsPath(home), () => {
+          const group = readSessionGroups(home).find(g => g.targetKey === key || g.sourceKeys.includes(key));
+          if ((group || members.length) && !sameGroupMembers(group, { targetKey: key, sourceKeys: members })) return false;
+          return detachSessionFile(owner, targetPath, home, { linkOnly: true }).ok;
+        });
+        if (removed) {
           this.onExternalFsMutated();
           if (this._onDataMutated) this._onDataMutated();
           vscode.window.setStatusBarMessage(
-            `Removed "${path.basename(targetPath)}" from session list (kept on disk)`,
+            `Unlinked "${path.basename(targetPath)}" (kept on disk)`,
             3200
           );
         }
@@ -1598,6 +1603,11 @@ class AgentSessionsSidebarProvider {
         break;
 
       case "reviewGitDiff":
+        if ("sessionKey" in msg) {
+          const session = this._visibleSessions?.get(msg.sessionKey);
+          if (session?.gitRepoRoot) await this.reviewGitDiffWithActiveAi(gitReviewForSession(session));
+          break;
+        }
         await this.reviewGitDiffWithActiveAi({
           repoRoot: msg.repoRoot || "",
           filePaths: Array.isArray(msg.filePaths) ? msg.filePaths : [],
@@ -2270,11 +2280,14 @@ class AgentSessionsSidebarProvider {
     const revealLabel = getRevealInOsLabel();
     const initialLoad = isInitial || !this._hasPushedOnce;
 
-    const dedupKey = JSON.stringify({
-      projects,
+    // 文件明细只保留在宿主。侧栏只需要产出目录、解绑标志和会话元信息。
+    const withoutFiles = ({ files, ...session }) => session;
+    const payload = {
+      projects: projects.map(p => ({ ...p, sessions: (p.sessions || []).map(withoutFiles) })),
       unavailableProjects: data.unavailableProjects || [],
-      standaloneSessions,
+      standaloneSessions: standaloneSessions.map(withoutFiles),
       counts: data.counts,
+      projectCounts: data.projectCounts,
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
       manualSelection: { ...this._manualSelection, sessionKey: activeSessionKey },
@@ -2282,7 +2295,8 @@ class AgentSessionsSidebarProvider {
       capabilities,
       hasGitLens,
       enabledHarnesses: cfg.enabledHarnesses,
-    });
+    };
+    const dedupKey = JSON.stringify(payload);
     if (!initialLoad && !force && dedupKey === this._lastPayloadJson) {
       return;
     }
@@ -2292,21 +2306,9 @@ class AgentSessionsSidebarProvider {
     this._view.webview.postMessage({
       type: "state",
       foldProjectPaths,
-      projects,
-      unavailableProjects: data.unavailableProjects || [],
-      // 全局列表只用于定位会话和更新状态。文件已随项目行或独立会话发送。
-      sessions: data.sessions.map(({ files, ...session }) => session),
-      standaloneSessions,
-      counts: data.counts,
-      projectCounts: data.projectCounts,
-      activityCounts: data.activityCounts,
-      activeHarness: this._activeHarness,
-      manualSelection: { ...this._manualSelection, sessionKey: activeSessionKey },
-      clickSequence: this._clickSequence || 0,
+      ...payload,
+      sessions: data.sessions.map(withoutFiles),
       revealLabel,
-      capabilities,
-      hasGitLens,
-      enabledHarnesses: cfg.enabledHarnesses,
       initialLoad,
     });
     if (this._viewReady && this._pendingProjectReveal) {

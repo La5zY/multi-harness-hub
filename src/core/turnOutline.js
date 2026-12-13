@@ -9,7 +9,8 @@
 const fs = require("node:fs");
 const { createHash } = require("node:crypto");
 const {
-  antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord,
+  antigravityReplyText, normalizeAntigravityPublicRecord, belongsToHistory,
+  claudePromptText, isClaudeHelperPrompt, isClaudeServiceRecord,
   isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, resolvePublicHistoryPath,
 } = require("./nativePublicHistory");
 const path = require("node:path");
@@ -22,11 +23,6 @@ const turnCache = new StatCache(160);
 const codexLogs = new IncrementalJsonlIndex(32);
 const antigravityLogs = new IncrementalJsonlIndex(16);
 const claudeLogs = new IncrementalJsonlIndex(16);
-
-const CLAUDE_INTERNAL_PREFIXES = [
-  "Name this chat from the user's first request.",
-  "Clean up text someone dictated by voice.",
-];
 
 // 清洗各家模型在用户消息外包裹的系统标签或引用头，提取纯净的人类原始提问文本
 function cleanPromptText(raw, maxLen = 220) {
@@ -126,16 +122,16 @@ function pushFileName(setObj, rawPath) {
 }
 
 // Claude 和 Antigravity 共用按行增量读取，按各自原生格式识别用户轮次和关联文件。
-function readTranscriptTurns(file, harness, index, accept) {
-  const key = harness + ":" + file;
+function readTranscriptTurns(file, harness, sessionId, index, accept) {
+  const key = harness + ":" + sessionId + ":" + file;
   const sig = statToken(file, true);
   const hit = turnCache.get(key, sig);
   if (hit) return hit;
   const state = index.scan(file, () => ({ turns: [], lastPromptId: "" }), (line, state) => {
     let record;
     try { record = JSON.parse(line); } catch { return; }
-    if (record) accept(record, state);
-  });
+    if (record && belongsToHistory(record, sessionId)) accept(record, state);
+  }, sessionId);
   return turnCache.set(key, sig, state.turns.map((t, i) => ({
     index: i, turnNumber: i + 1, turnId: t.turnId, timestamp: t.timestamp,
     prompt: t.prompt, response: t.response, files: [...t.filesSet],
@@ -153,7 +149,7 @@ function parseAntigravityTurns(session, baseHome) {
     ? hint : resolvePublicHistoryPath(session, baseHome);
   if (!transcriptPath) return [];
 
-  return readTranscriptTurns(transcriptPath, "antigravity", antigravityLogs, (obj, state) => {
+  return readTranscriptTurns(transcriptPath, "antigravity", sid, antigravityLogs, (obj, state) => {
     if (!isPublicHistoryPart(obj)) return;
     const current = state.turns.at(-1);
     if (obj.type === "USER_INPUT") {
@@ -406,25 +402,13 @@ function parseClaudeTurns(session) {
   const fp = session?.filePath && fs.existsSync(session.filePath) ? session.filePath : "";
   if (!sid || !fp) return [];
 
-  return readTranscriptTurns(fp, "claude", claudeLogs, (obj, state) => {
+  return readTranscriptTurns(fp, "claude", sid, claudeLogs, (obj, state) => {
     const current = state.turns.at(-1);
-    if (obj.isSidechain || isClaudeServiceRecord(obj)) return;
+    if (isClaudeServiceRecord(obj)) return;
 
     if (obj.type === "user") {
-      const msgContent = obj.message?.content;
-      // 跳过纯 tool_result 回传消息（非人类输入轮次）
-      if (
-        Array.isArray(msgContent) &&
-        msgContent.length > 0 &&
-        msgContent.every((b) => b && b.type === "tool_result")
-      ) {
-        return;
-      }
-      const rawTxt = publicPromptText(msgContent);
-      if (!rawTxt) return;
-      if (CLAUDE_INTERNAL_PREFIXES.some((pre) => rawTxt.trim().startsWith(pre))) {
-        return;
-      }
+      const rawTxt = claudePromptText(obj.message?.content).trim();
+      if (!rawTxt || isClaudeHelperPrompt(rawTxt)) return;
       const prompt = cleanPromptText(rawTxt);
       if (!prompt) return;
 

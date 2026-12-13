@@ -4,6 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { withFileLockSync, matchesRegularFile } = require("./fileStore");
+const { isExplicitSessionLink } = require("./sessionFiles");
 const { HOME, isTooBroadDir, isStrictSubpath } = require("./workspacePaths");
 const { readProjectTopology, resolveProjectTopologyStorePath, matchesProjectDirectory, readDirectoryIdentity } = require("./projectFolderStore");
 const { recordedReads, withFileRemaps, allocateUniqueDestPath, readPathRemapStore, applyPathRemaps } = require("./fileTreeSync");
@@ -68,19 +69,18 @@ function planSessionFileMoves(sessions, { targetKey, projectPath }, sourceKeys, 
     if (s.filePath) otherEdits.add(physicalKey(s.filePath));
     const owner = sessionKey(s);
     const available = !busy(s) && sourceKeys.includes(owner);
-    if (!available) {
-      for (const file of recordedReads(s.files)) otherEdits.add(physicalKey(file));
-    }
-    for (const file of s.files || []) {
-      if (!file.path) continue;
-      if (file.isDir) {
-        if (!available && file.linked) linkedFolders.add(physicalKey(file.path));
-        continue;
-      }
-      const id = physicalKey(file.path);
-      // 原路径只能指向一个会话。两个来源共用同一文件时，保留原件供双方继续定位。
+    // 合并组内也保留各自的读取依赖。只有同一会话自己读写的文件仍可移动。
+    const claim = file => {
+      const id = physicalKey(file);
       if (!available || (owners.has(id) && owners.get(id) !== owner)) otherEdits.add(id);
       else owners.set(id, owner);
+    };
+    for (const file of recordedReads(s.files)) claim(file);
+    for (const file of s.files || []) {
+      if (!file.path) continue;
+      if (isExplicitSessionLink(file)) {
+        (file.isDir ? linkedFolders : otherEdits).add(physicalKey(file.path));
+      } else if (!file.isDir) claim(file.path);
     }
   }
   const shared = file => {

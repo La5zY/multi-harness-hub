@@ -256,10 +256,13 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
 }
 
 // 按精确路径或最长父目录前缀解析改名映射（最多串联 4 跳，防止手工修改映射文件时遗漏多跳路径）
-function applyPathRemaps(rawPath, baseHome = HOME) {
+function applyPathRemaps(rawPath, baseHome = HOME, sessionKey = "") {
   let cur = normalizePath(rawPath);
   if (!cur) return "";
   const { remaps } = readPathRemapStore(baseHome);
+  // 迁移后别的会话可能在原处新建同名文件。显示、解绑和排除都按同一份映射核对归属。
+  const owner = remaps[cur]?.sessionKey;
+  if (sessionKey && owner && owner !== sessionKey && isExistingFile(cur)) return cur;
   const keys = Object.keys(remaps);
   if (keys.length === 0) return cur;
 
@@ -368,12 +371,7 @@ function resolveTrackedFilePath(rawPath, { sessionKey, projectPath = "", baseHom
   const orig = normalizePath(rawPath);
   if (!orig) return "";
 
-  const mapped = applyPathRemaps(orig, baseHome);
-  // 迁移后其他会话可能再次在旧路径创建同名文件，只有原会话继续沿历史映射查找。
-  if (sessionKey && mapped !== orig && isExistingFile(orig)) {
-    const owner = readPathRemapStore(baseHome).remaps[orig]?.sessionKey;
-    if (owner && owner !== sessionKey) return orig;
-  }
+  const mapped = applyPathRemaps(orig, baseHome, sessionKey);
   if (isExistingFile(mapped)) {
     try {
       const st = fs.statSync(mapped);
@@ -447,7 +445,7 @@ function recordSessionExtraFiles(sessionKey, targetPaths, baseHome = HOME) {
 
     if (prevHidden.length > 0) {
       // 重新关联某个子项不能解除整个上级目录的排除。
-      hiddenMap[key] = prevHidden.filter(h => !paths.some(p => hasProjectPrefix(applyPathRemaps(h, baseHome), p)));
+      hiddenMap[key] = prevHidden.filter(h => !paths.some(p => hasProjectPrefix(applyPathRemaps(h, baseHome, key), p)));
       map.__hidden = hiddenMap;
     }
   });
@@ -455,16 +453,21 @@ function recordSessionExtraFiles(sessionKey, targetPaths, baseHome = HOME) {
 
 // 将文件或文件夹从指定会话列表中拖出脱离（不删除磁盘原文件，同时记录排除规则使历史 JSONL 引用也可干净移出）
 // Detach a file or folder from a session's file tree without deleting it on disk (works for both manually added and log-derived paths).
-function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
+function detachSessionFile(sessionKey, targetPath, baseHome = HOME, { linkOnly = false } = {}) {
   const key = String(sessionKey || "").trim();
   const norm = normalizePath(targetPath);
   if (!key || !norm) return { ok: false, error: "Missing sessionKey or targetPath" };
 
   const sep = path.sep;
-  _mutateSessionExtraFilesMap(baseHome, (map) => {
+  return _mutateSessionExtraFilesMap(baseHome, (map) => {
     const prev = Array.isArray(map[key]) ? map[key] : [];
+    // 解除手动关联只移除选中项，子项的独立关联和原生日志里的编辑记录仍然有效。
+    if (linkOnly) {
+      map[key] = prev.filter(p => applyPathRemaps(p, baseHome, key) !== norm);
+      return { ok: map[key].length !== prev.length, sessionKey: key, detachedPath: norm };
+    }
     map[key] = prev.filter((p) => {
-      const resolved = applyPathRemaps(p, baseHome);
+      const resolved = applyPathRemaps(p, baseHome, key);
       return (
         p !== norm &&
         !p.startsWith(norm + sep) &&
@@ -481,8 +484,8 @@ function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
     if (!prevHidden.includes(norm)) prevHidden.push(norm);
     hiddenMap[key] = prevHidden;
     map.__hidden = hiddenMap;
+    return { ok: true, sessionKey: key, detachedPath: norm };
   });
-  return { ok: true, sessionKey: key, detachedPath: norm };
 }
 
 // 获取指定会话手动附加的所有文件与目录当前在磁盘上的真实有效路径列表
@@ -493,12 +496,12 @@ function getSessionExtraFiles(sessionKey, { projectPath = "", baseHome = HOME } 
   const rawList = Array.isArray(map[key]) ? map[key] : [];
   const resolved = [];
   for (const p of rawList) {
-    const hitFile = resolveTrackedFilePath(p, { sessionKey, projectPath, baseHome });
+    const hitFile = resolveTrackedFilePath(p, { sessionKey: key, projectPath, baseHome });
     if (hitFile) {
       resolved.push(hitFile);
       continue;
     }
-    const mappedDir = applyPathRemaps(p, baseHome);
+    const mappedDir = applyPathRemaps(p, baseHome, key);
     try {
       if (mappedDir && fs.existsSync(mappedDir) && fs.statSync(mappedDir).isDirectory()) {
         resolved.push(mappedDir);
@@ -514,7 +517,7 @@ function _getSessionDetachedSet(sessionKey, baseHome = HOME) {
   if (!key) return [];
   const map = readSessionExtraFilesMap(baseHome);
   const raw = Array.isArray(map.__hidden?.[key]) ? map.__hidden[key] : [];
-  return raw.map((p) => applyPathRemaps(p, baseHome)).filter(Boolean);
+  return raw.map((p) => applyPathRemaps(p, baseHome, key)).filter(Boolean);
 }
 
 // 供三大适配器共用的重映射缓存签名与会话文件列表收口函数，消除三处重复遍历模板

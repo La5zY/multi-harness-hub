@@ -10,6 +10,7 @@ const path = require("node:path");
 const execute = require("node:util").promisify(execFile);
 
 async function probe() {
+  const { setTimeout: delay } = require("node:timers/promises");
   const assert = require("node:assert/strict");
   const fs = require("node:fs");
   const path = require("node:path");
@@ -24,7 +25,7 @@ async function probe() {
     assert.equal(vscode.extensions.getExtension(name), undefined);
   }
   // 不通过显式 activate 绕过用户首次启动路径。
-  for (let i = 0; i < 120 && !hub.isActive; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  for (let i = 0; i < 120 && !hub.isActive; i++) await delay(100);
   assert.ok(hub.isActive, "Hub failed to start automatically");
   const commands = new Set(await vscode.commands.getCommands(true));
   for (const {command} of hub.packageJSON.contributes.commands) assert.ok(commands.has(command), command);
@@ -47,7 +48,7 @@ async function probe() {
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await delay(100);
   }
   assert.equal(fs.readFileSync(css, "utf8") === expected, true, "profile stylesheet not synchronized");
   const marker = path.join(dir, "home", ".multi-harness-hub", "test-upgrade.txt");
@@ -55,7 +56,19 @@ async function probe() {
     assert.equal(fs.readFileSync(marker, "utf8"), "retain this user file");
   }
   if (process.env.HUB_TEST_CURRENT === "yes") {
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await delay(500);
+    // 会话刷新只更新本机数据，不能顺带强制请求新闻订阅。
+    const { NexusDashboardController } = require(path.join(hub.extensionPath, "src/services/nexusDashboardPanel"));
+    const panel = NexusDashboardController.prototype;
+    const original = panel.refresh;
+    let forced = 0;
+    panel.refresh = function (force) { if (force) forced++; };
+    try {
+      await vscode.commands.executeCommand("harnessHub.refreshSessions");
+      assert.equal(forced, 0);
+    } finally {
+      panel.refresh = original;
+    }
     assert.equal(vscode.workspace.getConfiguration("window").get("autoDetectColorScheme"), false,
       "a fresh install must respect an explicit appearance setting before Liquid Glass is enabled");
     // 工作区的根和打开的编辑器只决定当前环境。升级时保留旧版已登记的项目。
@@ -77,7 +90,7 @@ async function probe() {
       fs.mkdirSync(extra);
       assert.ok(vscode.workspace.updateWorkspaceFolders(roots.length, 0, { uri: vscode.Uri.file(extra) }));
       for (let i = 0; i < 50 && !vscode.workspace.workspaceFolders.some(f => f.uri.fsPath === extra); i++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await delay(100);
       }
       assert.ok(vscode.workspace.workspaceFolders.some(f => f.uri.fsPath === extra));
     }

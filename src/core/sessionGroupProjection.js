@@ -96,11 +96,13 @@ function sidebarFileView(data, nativeSessions = data.sessions, studioOutputs = (
   // 只记录显式关联和写入，过滤普通阅读记录及自动枚举的目录子项。
   function collect(row, root, projectFiles) {
     const entries = [];
+    let hasLinkedFiles = false;
     for (const key of [keyOf(row), ...(row.mergedSourceKeys || [])]) {
       const session = native.get(key) || (key === keyOf(row) ? row : null);
       for (const f of session?.files || []) {
         const edited = !f.isDir && f.kind === "edited";
         const linked = isExplicitSessionLink(f);
+        if (linked) hasLinkedFiles = true;
         if (!linked && !edited) continue;
         const info = inspect(f.path);
         if (!info || info.dir !== Boolean(f.isDir) || isInternalSessionArtifact(info.real) ||
@@ -112,7 +114,12 @@ function sidebarFileView(data, nativeSessions = data.sessions, studioOutputs = (
         }
       }
     }
-    return entries;
+    return { entries, hasLinkedFiles };
+  }
+
+  // 合并来源的关联也从主行管理，包括已归入项目目录、没有独立快捷入口的文件。
+  function withFolders(row, { entries, hasLinkedFiles }, projectFiles) {
+    return { ...row, hasLinkedFiles, outputFolders: sessionFolders(row, entries, projectFiles) };
   }
 
   function sessionFolders(row, entries, projectFiles) {
@@ -162,14 +169,10 @@ function sidebarFileView(data, nativeSessions = data.sessions, studioOutputs = (
     // 先收齐主目录下的实体，再去重跨目录硬链接。会话排序不影响文件归属。
     const rows = project.sessions || [];
     const external = rows.map(s => collect(s, root, files));
-    const sessions = rows.map((s, index) => ({
-      ...s, outputFolders: sessionFolders(s, external[index], files),
-    }));
+    const sessions = rows.map((s, index) => withFolders(s, external[index], files));
     return { ...project, sessions, outputs: [...files.values()] };
   });
-  const standaloneSessions = (data.standaloneSessions || []).map(s => ({
-    ...s, outputFolders: sessionFolders(s, collect(s)),
-  }));
+  const standaloneSessions = (data.standaloneSessions || []).map(s => withFolders(s, collect(s)));
   return { projects, standaloneSessions };
 }
 

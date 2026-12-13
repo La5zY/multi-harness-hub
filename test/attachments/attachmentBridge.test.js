@@ -155,6 +155,8 @@ test("Missing or empty attachment selection has no command or clipboard side eff
 
 test("Claude still receives its native URI collection without a Codex command or clipboard fallback", async t => {
   const fixture = createFixture(t);
+  fixture.filePaths[1] = path.join(fixture.dir, "report #2.pdf");
+  fs.writeFileSync(fixture.filePaths[1], "second report");
   const result = await fixture.bridge.attachFilesToSideChat({ filePaths: fixture.filePaths, targetHarness: "claude" });
   assert.equal(result.ok, true);
   assert.equal(result.count, 3);
@@ -190,6 +192,19 @@ test("Antigravity native delivery remains available when its independent clipboa
   assert.equal(result.via, "antigravity.addFileToChat");
   assert.equal(result.copiedCount, 0);
   assert.deepEqual(fixture.commands.map(item => item.command), ["antigravity.addFileToChat", "antigravity.panel.focus"]);
+});
+
+test("Antigravity reports each undelivered folder when clipboard fallback fails", async t => {
+  const f = createFixture(t, {
+    availableCommands: ["antigravity.addFileToChat"],
+    clipboardError: new Error("clipboard unavailable"),
+  });
+  const folders = ["one", "two"].map(name => path.join(f.dir, name));
+  for (const folder of folders) fs.mkdirSync(folder);
+  const result = await f.bridge.attachFilesToSideChat({ filePaths: [folders[0], f.filePaths[1], folders[1]], targetHarness: "antigravity" });
+  assert.equal(result.status, "partial");
+  assert.equal(result.dispatchedCount, 1);
+  assert.deepEqual(result.failures, folders.map(path => ({ path, error: "clipboard unavailable" })));
 });
 
 test("Antigravity sends only files natively and quotes folder references containing spaces", async t => {

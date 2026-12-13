@@ -45,6 +45,8 @@ class NexusDashboardController {
     this._news = new NewsBriefingService();
 
     this._panel = null;
+    this._pendingMode = null;
+    this._refreshSequence = 0;
     this._taskScope = null;
     this._lastPreSig = "";
     this._lastNexusJson = "";
@@ -92,20 +94,13 @@ class NexusDashboardController {
       this._hadRealCodeTabSinceManualClose = true;
       return;
     }
-    if (!this._hadRealCodeTabSinceManualClose) return;
+    if (this._panel || !this._hadRealCodeTabSinceManualClose) return;
     this.show(preserveFocus);
   }
 
   // 监听标签页开关变化：当用户关掉最后一个代码标签页时，自动重新唤起中央 Nexus 看板
   onTabsChanged() {
-    const realCount = this._countRealCodeTabs();
-    if (realCount > 0) {
-      this._hadRealCodeTabSinceManualClose = true;
-      return;
-    }
-    if (!this._panel && this._hadRealCodeTabSinceManualClose) {
-      this.show(true);
-    }
+    return this.showIfEmpty().catch(error => vscode.window.showErrorMessage(`Harness Hub: ${error.message}`));
   }
 
   // 创建或聚焦中央 Nexus Command 看板面板，并可按需切到 `nexus` 或 `briefing` 模式
@@ -113,6 +108,10 @@ class NexusDashboardController {
     this._hadRealCodeTabSinceManualClose = true;
     if (this._panel) {
       this._panel.reveal(vscode.ViewColumn.One, preserveFocus);
+      if (this._pendingMode !== null) {
+        if (mode) this._pendingMode = mode;
+        return;
+      }
       if (mode) this._panel.webview.postMessage({ type: "switchMode", mode });
       this.pushNexusState(true);
       this.refresh(false);
@@ -130,9 +129,8 @@ class NexusDashboardController {
       }
     );
     panel.iconPath = vscode.Uri.joinPath(this._extensionUri, "media", "hub-icon.svg");
-    panel.webview.html = buildNexusDashboardHtml(panel.webview, this._extensionUri);
-
     panel.onDidDispose(() => {
+      if (panel !== this._panel) return;
       this._panel = null;
       this._taskScope = null;
       this._lastPreSig = "";
@@ -145,23 +143,23 @@ class NexusDashboardController {
     });
 
     panel.onDidChangeViewState((e) => {
-      if (e.webviewPanel.visible) {
+      if (panel === this._panel && this._pendingMode === null && e.webviewPanel.visible) {
         this.pushNexusState(true);
         this.refresh(false);
       }
     });
 
-    panel.webview.onDidReceiveMessage((msg) =>
-      this._handleMessage(msg).catch((error) => {
+    panel.webview.onDidReceiveMessage((msg) => {
+      if (panel !== this._panel) return;
+      return this._handleMessage(msg).catch((error) => {
         vscode.window.showErrorMessage(`Harness Hub: ${error.message || error}`);
-      })
-    );
+      });
+    });
 
     this._panel = panel;
-    this._startTimers();
-    if (mode) {
-      setTimeout(() => this._panel?.webview.postMessage({ type: "switchMode", mode }), 120);
-    }
+    // 先绑定接收器再启动页面。加载期间连续打开多个模式时只送达最后一次选择。
+    this._pendingMode = mode;
+    panel.webview.html = buildNexusDashboardHtml(panel.webview, this._extensionUri);
   }
 
   // 启动中央面板的后台定时器：每 1 秒轻量同步一次 Nexus 看板，每 30 分钟自动刷新一次 AI 简报
@@ -327,6 +325,9 @@ class NexusDashboardController {
 
     switch (msg.type) {
       case "ready":
+        if (this._pendingMode) this._panel.webview.postMessage({ type: "switchMode", mode: this._pendingMode });
+        this._pendingMode = null;
+        this._startTimers();
         this.pushNexusState(true);
         this.refresh(false);
         break;
@@ -683,46 +684,20 @@ class NexusDashboardController {
 
   // 刷新每日全球 AI 简报数据（先秒回本地磁盘缓存，过期或强制刷新时后台拉取最新订阅源）
   refresh(force = false) {
-    if (!this._panel) return;
-    const cfg = readHubConfig();
-
-    const cached = this._news.getCachedEdition();
-    const needsFetch = force || !this._news.isFresh(cached, cfg.customFeeds);
-
-    if (cached) {
-      this._panel.webview.postMessage({
-        type: "briefingState",
-        edition: cached,
-        loading: needsFetch,
-      });
-    } else {
-      this._panel.webview.postMessage({
-        type: "briefingState",
-        edition: null,
-        loading: true,
-      });
-    }
-
-    if (!needsFetch) return;
-
-    this._news
-      .getEdition({ force, customFeeds: cfg.customFeeds })
-      .then((edition) => {
-        if (!this._panel) return;
-        this._panel.webview.postMessage({
-          type: "briefingState",
-          edition,
-          loading: false,
-        });
-      })
-      .catch(() => {
-        if (!this._panel) return;
-        this._panel.webview.postMessage({
-          type: "briefingState",
-          edition: cached || null,
-          loading: false,
-        });
-      });
+    const panel = this._panel;
+    if (!panel || this._pendingMode !== null) return;
+    const request = ++this._refreshSequence;
+    const { customFeeds } = readHubConfig();
+    const cached = this._news.getCachedEdition(customFeeds);
+    const loading = force || !this._news.isFresh(cached, customFeeds);
+    panel.webview.postMessage({ type: "briefingState", edition: cached, loading });
+    if (!loading) return;
+    // 已关闭的面板和被后续刷新取代的请求都不能回写当前画面。
+    this._news.getEdition({ force, customFeeds }).catch(() => cached).then(edition => {
+      if (this._panel === panel && request === this._refreshSequence) {
+        panel.webview.postMessage({ type: "briefingState", edition, loading: false });
+      }
+    });
   }
 
   // 销毁中央面板并清理后台轮询定时器

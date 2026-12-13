@@ -295,19 +295,19 @@ class CodexProvider extends BaseProvider {
             if (norm && !isNoiseFilePath(norm, false)) acc.read.add(norm);
           }
         }
-      }
+      }, projectPath
     );
   }
 
   // 增量扫描 Codex rollout 日志，提取该会话新增或修改过的代码文件列表
-  _extractRolloutFiles(rolloutPath, sessionId, projectPath, linkRevision = sessionFilesRemapSig(this._baseHome)) {
+  _extractRolloutFiles(rolloutPath, sessionId, projectPath, linkRevision = sessionFilesRemapSig(this._baseHome), workingDir = projectPath) {
     const log = statToken(rolloutPath);
     if (log === "0") return finalizeSessionFiles({ sessionKey: "codex:" + sessionId, projectPath, baseHome: this._baseHome });
-    const sig = `${log}|${linkRevision}|${projectPath || ""}`;
+    const sig = JSON.stringify([log, linkRevision, projectPath, workingDir]);
     const hit = this._fileCache.get(`files:${sessionId}`, sig);
     if (hit !== undefined) return hit;
 
-    const indexed = this._indexRollout(rolloutPath, projectPath);
+    const indexed = this._indexRollout(rolloutPath, workingDir);
     const files = finalizeSessionFiles({
       baseHome: this._baseHome,
       sessionKey: `codex:${sessionId}`,
@@ -617,7 +617,8 @@ class CodexProvider extends BaseProvider {
       }
 
       const proj = projectsMap.get(projKey);
-      const effectivePath = proj.path || folderPath;
+      // 项目决定侧栏归属，日志里的相对路径优先按该线程实际工作目录解析。
+      const workingDir = folderPath || proj.path;
       let liveUpdatedAt = updatedAt;
       let rolloutMtimeMs = 0;
       if (rolloutPath) {
@@ -632,17 +633,17 @@ class CodexProvider extends BaseProvider {
         harness: this.id,
         title,
         project: proj,
-        folderPath: effectivePath,
+        folderPath,
         updatedAt: liveUpdatedAt,
         meta: model || "",
         tokensUsed,
         telemetry: this._extractRolloutTelemetry(rolloutPath, id, model),
-        activityState: this._inspectRolloutActivity(rolloutPath, rolloutMtimeMs, effectivePath),
+        activityState: this._inspectRolloutActivity(rolloutPath, rolloutMtimeMs, workingDir),
         pinned: Boolean(pinned),
         canPin: fs.existsSync(this._stateDb),
         canArchive: true,
         filePath: rolloutPath || "",
-        files: this._extractRolloutFiles(rolloutPath, id, effectivePath, linkRevision),
+        files: this._extractRolloutFiles(rolloutPath, id, proj.path || folderPath, linkRevision, workingDir),
       });
       sessions.push(session);
       proj.sessions.push(session);
@@ -917,7 +918,7 @@ class CodexProvider extends BaseProvider {
     // 优雅关闭 `codex app-server` 标准输入并等待退出，超时则强制终止避免僵尸进程
     const closeGracefully = () =>
       new Promise((resolve) => {
-        if (closed) return resolve();
+        if (closed) { resolve(); return; }
         // 清理强制终止倒计时并标记 `codex app-server` 关闭流程完成
         const done = () => {
           clearTimeout(killTimer);
@@ -936,7 +937,7 @@ class CodexProvider extends BaseProvider {
     // 向 `codex app-server` 发送带超时保护的 JSON-RPC 请求并等待对应 ID 响应
     const sendRpc = (method, params, timeoutMs = 20000) =>
       new Promise((resolve, reject) => {
-        if (closed) return reject(new Error("codex app-server closed"));
+        if (closed) throw new Error("codex app-server closed");
         const id = nextRpcId++;
         const timer = setTimeout(() => {
           pending.delete(id);

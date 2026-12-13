@@ -170,6 +170,8 @@ test("turn rail and monitor share the public message boundary for all three harn
 
   const cl = { harness: "claude", id: "claude-visible-test", filePath: path.join(baseHome, "claude-visible-test.jsonl") };
   write(cl.filePath, [
+    claudeRow("user", "Excluded", { sessionId: "other" }),
+    claudeRow("user", "<task-notification>Excluded</task-notification>"),
     claudeRow("user", [{ type: "text", text: "Question" }, { type: "text", text: "Excluded", phase: "summary" }]),
     claudeRow("user", [{ type: "image", channel: "analysis" }]),
     claudeRow("assistant", [{ type: "text", text: "Reply" }, { type: "text", text: "Excluded", role: "developer" }]),
@@ -179,6 +181,7 @@ test("turn rail and monitor share the public message boundary for all three harn
 
   const session = { harness: "antigravity", id: "cli-visible-test" };
   write(path.join(baseHome, ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", conversation_id: "other", content: "Excluded" },
     { type: "USER_INPUT", source: "SYSTEM", content: "Excluded" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>Question</USER_REQUEST>" },
     { type: "GENERIC", tool_name: "write_file", args: { Path: "/Excluded.js" }, channel: "analysis" },
