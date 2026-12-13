@@ -16,8 +16,51 @@ function sourceFingerprint(native) {
   }));
 }
 
+// 同一组的交接摘要与复制内容来自同一份可见记忆。来源答复不能覆盖 Git 状态或人工决定。
+function mergeProgress(group, items, reports) {
+  const receipt = group.lastMerge;
+  const incoming = new Set(receipt ? group.sourceKeys.slice(-receipt.added) : group.sourceKeys);
+  const visible = new Map(items.filter(i => !i.hidden && (!i.conflictId || i.chosen)).map(i => [i.id, i]));
+  const sections = [];
+  const newest = reports.slice().sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0));
+  // 旧组没有合并时间，按答复时间展示，不能用组文件的修改时间代替。
+  for (const report of newest) {
+    // 接手后目标上出现的新答复也要保留，不能让旧会话的历史结论一直排在前面。
+    const followUp = report.key === group.targetKey && receipt && Date.parse(report.timestamp) > receipt.at;
+    if (!followUp && !incoming.has(report.key)) continue;
+    // 仅引用该来源本轮的原文。人工修改留在记忆区，避免将人写的结论署名给助手。
+    const lines = report.ids.map(id => {
+      const item = visible.get(id);
+      if (!item || item.edited) return;
+      return item.refs.find(ref => ref.key === report.key && ref.role === "assistant" &&
+        ref.timestamp === report.timestamp)?.quote.replace(/\*\*/g, "");
+    }).filter(Boolean);
+    if (!lines.length) continue;
+    // 保留“下一步”等原始标签，优先给待办留出空间，长段答复也能看到交接动作。
+    const next = lines.find(line => /^(?:[-*•]\s+|\d+[.)、]\s*)?(?:下一步|需要|仍需|请|待办|next steps?\b|todo\b)/i.test(line));
+    const body = lines.filter(line => line !== next).slice(0, 3).join(" ");
+    const limit = 620 - (next ? next.length + 1 : 0);
+    const brief = body.length > limit ? body.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/u, "") + "…" : body;
+    const text = [brief, next].filter(Boolean).join(" ");
+    sections.push({ key: report.key, timestamp: report.timestamp, text });
+    if (sections.length === 3 || !receipt) break;
+  }
+  const pinned = [...visible.values()].filter(i => i.pinned).slice(0, 3).map(i => i.text.slice(0, 280));
+  return { receipt, sections, pinned };
+}
+
+// 只复制用户看得到的来源报告与置顶内容，不另附工作区路径、Git 状态或完整日志。
+function progressContext(progress, sources) {
+  const lines = progress.sections.map(report => {
+    const source = sources.find(s => s.key === report.key);
+    return [source.harness, source.title, report.timestamp].filter(Boolean).join(" · ") + "\n" + report.text;
+  });
+  if (progress.pinned.length) lines.push("Pinned memory\n" + progress.pinned.join("\n"));
+  return lines.length ? "Handoff notes · assistant reports are unverified\n\n" + lines.join("\n\n") : "";
+}
+
 // Webview 只加载扩展自带的两个静态文件。正文仅经 postMessage 传递。
-function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, onRemove }) {
+function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, onRemove, onReviewed }) {
   const root = vscode.Uri.file(path.resolve(__dirname, "../../media"));
   const panel = vscode.window.createWebviewPanel("harnessHub.mergedMemory", "Merged Memory",
     vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [root] });
@@ -30,6 +73,7 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
   let sources = [];
   let fingerprint;
   let generated = [];
+  let reports = [];
   let warnings = [];
   let items = [];
 
@@ -40,7 +84,8 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
     if (items.some(item => item.edited && !item.refs.length)) {
       messages.push("Some edits have no current source excerpt. Check them against the original history.");
     }
-    void webview.postMessage({ type: "state", sources, items, warnings: messages, revision, busy, error });
+    const progress = mergeProgress(group, items, reports);
+    void webview.postMessage({ type: "state", sources, items, progress, warnings: messages, revision, busy, error });
   }
 
   // 任务切换或另一窗口改变成员后，旧页面不能读写新组。
@@ -57,15 +102,19 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
     const current = currentGroup();
     const native = resolveSources(current);
     fingerprint = sourceFingerprint(native);
-    sources = native.map(({ key, title, harness, projectPath, projectId, projectName, belongsToRealProject, filePath }) => {
+    sources = native.map(({ key, title, harness, projectPath, projectId, projectName, belongsToRealProject, filePath,
+                            gitBranch, gitRepoRoot, gitRepoDirtyCount }) => {
       const standalone = belongsToRealProject === false;
       const projectKey = standalone ? "standalone" :
         projectId ? "project:" + projectId : projectPath ? "path:" + projectPath : "standalone";
-      return { key, title, harness, projectKey, projectName: standalone ? "" : projectName,
+      const git = gitRepoRoot && gitBranch && Number.isInteger(gitRepoDirtyCount)
+        ? { branch: gitBranch, changes: gitRepoDirtyCount } : undefined;
+      return { key, title, harness, git, projectKey, projectName: standalone ? "" : projectName,
         projectPath: standalone ? "" : projectPath || "", available: !!filePath };
     });
     panel.title = "Memory · " + sources[0].title;
     generated = [];
+    reports = [];
     warnings = [];
     group = current;
     send();
@@ -73,7 +122,9 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
     if (abort.signal.aborted) return;
     group = currentGroup();
     generated = result.items;
+    reports = result.reports;
     warnings = result.warnings;
+    if (group.lastMerge) onReviewed?.(group.targetKey, group.lastMerge.at);
   }
 
   async function handle(message) {
@@ -86,14 +137,16 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
     }
     switch (message.type) {
       case "history": await onHistory(); return false;
+      case "copyProgress":
       case "copy": {
         if (sourceFingerprint(resolveSources(group)) !== fingerprint) {
           throw Error("Source conversations changed. Refresh before copying.");
         }
-        const text = memoryContext(items);
+        const brief = message.type === "copyProgress";
+        const text = brief ? progressContext(mergeProgress(group, items, reports), sources) : memoryContext(items);
         if (!text) throw Error("No visible entries to copy.");
         await vscode.env.clipboard.writeText(text);
-        vscode.window.setStatusBarMessage("Copied merged memory to the clipboard", 3000);
+        vscode.window.setStatusBarMessage(brief ? "Copied handoff notes" : "Copied merged memory to the clipboard", 3000);
         return false;
       }
       case "dissolve":

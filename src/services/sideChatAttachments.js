@@ -45,7 +45,12 @@ async function claimDrop(window, harness, msg) {
   return true;
 }
 
-async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCurrentTarget) {
+// 关联、修复引用和聊天附件共用本地 URI 边界，拒绝远端同名路径及带额外定位信息的资源。
+function localFilePath(uri) {
+  return uri?.scheme === "file" && !uri.authority && !uri.query && !uri.fragment && uri.fsPath ? uri.fsPath : "";
+}
+
+async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCurrentTarget, reviewedFiles) {
   if ((msg.dragId || msg.offerRetry) && !await claimDrop(vscode.window, harness, msg)) return;
   const invalidPaths = [];
   const filePaths = [];
@@ -54,9 +59,10 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
   }
   for (const raw of Array.isArray(msg.uris) ? msg.uris : []) {
     try {
-      const parsed = vscode.Uri.parse(String(raw));
-      if (parsed.scheme === "file" && parsed.fsPath) {
-        filePaths.push(parsed.fsPath);
+      const parsed = typeof raw === "string" ? vscode.Uri.parse(raw, true) : raw;
+      const file = localFilePath(parsed);
+      if (file) {
+        filePaths.push(file);
       } else {
         invalidPaths.push({ path: String(raw), error: "Expected a local file URI." });
       }
@@ -75,17 +81,21 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
   }));
   preparationFailures.push(...invalidPaths);
   if (filePaths.length === 0 && uploadedEntries.length === 0) {
-    showAttachmentResult(vscode.window, harness, {
+    const rejected = {
       ok: false, status: "failed", failures: preparationFailures,
-      error: "No attachable local files were received.",
-    });
-    return;
+      count: 0, dispatchedCount: 0, error: "No attachable local files were received.",
+    };
+    showAttachmentResult(vscode.window, harness, rejected);
+    return rejected;
   }
-  let result;
+  let result, prepared;
+  const previewOnly = msg.previewOnly === true;
   try {
-    if (isCurrentTarget && !isCurrentTarget()) throw new Error("The chat changed or could not be identified. Open the intended chat and retry.");
+    if (!previewOnly && isCurrentTarget && !isCurrentTarget()) throw new Error("The chat changed or could not be identified. Open the intended chat and retry.");
     result = await bridge.attachFilesToSideChat({
       isCurrentTarget,
+      previewOnly, reviewedFiles,
+      onPrepared: (files, label) => { prepared = { files, label }; },
       filePaths,
       uploadedEntries,
       pathCopies: msg.pathCopies,
@@ -94,6 +104,15 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
     });
   } catch (error) {
     result = { ok: false, status: "failed", error: error?.message || String(error) };
+  }
+  if (previewOnly && result?.ok && prepared) {
+    const { files, label } = prepared;
+    const failures = [...preparationFailures, ...result.failures];
+    // 只有宿主保存可操作的绝对路径与会话凭证，页面只能确认此批，不接受页面指定的新路径。
+    const confirm = () => deliverSideChatDrop(vscode, bridge, registry, harness,
+      { filePaths: [...files.keys()] }, isCurrentTarget, files);
+    bridge.attachmentPreviews.open({ files, label, failures, confirm });
+    return { ...result, failures };
   }
   if (preparationFailures.length > 0) {
     const bridgeFailures = Array.isArray(result?.failures) ? result.failures : [];
@@ -111,6 +130,9 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
     };
   }
   showAttachmentResult(vscode.window, harness, result);
+  if (prepared && result?.ok) {
+    bridge.attachmentPreviews.record({ ...prepared, failures: result.failures, copiedCount: result.copiedCount, isCurrentTarget });
+  }
   return result;
 }
 
@@ -134,4 +156,4 @@ function showAttachmentResult(window, harness, result) {
   }
 }
 
-module.exports = { captureAttachmentTarget, deliverSideChatDrop };
+module.exports = { captureAttachmentTarget, deliverSideChatDrop, localFilePath };

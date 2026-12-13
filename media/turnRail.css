@@ -1,3 +1,49 @@
+/* 仅在原生视口尚未确认时显示所选公开轮次。关闭后立刻恢复窄感应带。 */
+.turn-reader:not([hidden]) {
+  position: fixed;
+  inset: 5% 4px 5% 22px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--vscode-widget-border, #77839380);
+  border-radius: 9px;
+  color: var(--vscode-editor-foreground, #ebedf1);
+  background: var(--vscode-editorWidget-background, #20242c);
+  font: 13px/1.55 var(--vscode-font-family, system-ui);
+}
+.turn-reader :is(header,footer) {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #afbacd);
+}
+.turn-reader :is(button,input) {
+  border: 0;
+  font: inherit;
+  color: inherit;
+  padding: 4px 6px;
+  background: transparent;
+  border-radius: 4px;
+}
+.turn-reader button { cursor: pointer; font-size: 13px; }
+.turn-reader button:hover { background: var(--vscode-toolbar-hoverBackground, #8883); }
+.turn-reader button:disabled { opacity: .4; cursor: default; }
+.turn-reader input { width: 7ch; background: var(--vscode-input-background, #8882); }
+.turn-reader input::-webkit-inner-spin-button { appearance: none; }
+.turn-reader h3 { font-size: 12px; margin: 12px 0 5px; color: var(--vscode-textLink-foreground, #8ab9ff); }
+.turn-text {
+  flex: 1;
+  padding: 0 12px 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.turn-text div { white-space: pre-wrap; }
+
 /**
  * 右侧 Side Chat 左侧内边距微缩对话轮次追踪轨样式（Codex 极简裸点 × Apple Dock 波浪缩放 × 无框悬浮文字摘要）：
  * - 零背景框、零边框、零阴影卡片：节点右侧仅通过一条 9px 渐变细导引线衔接着纯粹悬浮于半空的单行文字摘要；

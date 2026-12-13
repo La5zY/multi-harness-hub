@@ -892,9 +892,11 @@
     });
   }
 
+  const reviewedMerges = new Map();
   try {
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
     if (saved && typeof saved === "object") {
+      for (const [key, at] of Object.entries(saved.reviewedMerges || {})) reviewedMerges.set(key, at);
       restoredFromVscodeState = true;
       if (typeof saved.filterHarness === "string" && saved.filterHarness) {
         state.filterHarness = saved.filterHarness;
@@ -927,6 +929,7 @@
     try {
       if (typeof vscode.setState !== "function") return;
       vscode.setState({
+        reviewedMerges: Object.fromEntries(reviewedMerges),
         filterHarness: state.filterHarness,
         activeHarness: state.activeHarness,
         activeFilePath: state.activeFilePath,
@@ -1036,6 +1039,8 @@
   }
 
   let ctxMenuAnchor = null;
+  let ctxMenuOrigin = null;
+  let returnToMenu = null;
 
   // 关闭当前打开的右键或 `⋯` 操作菜单并移除锚点行高亮
   function closeCtxMenu() {
@@ -1044,13 +1049,16 @@
       ctxMenuAnchor.closest?.(".project-header, .session-item, .tree-row")?.classList.remove("menu-active");
       ctxMenuAnchor = null;
     }
-    ctxMenu.classList.remove("open");
+    ctxMenu.classList.remove("open", "ctx-paged", "ctx-agents");
+    ctxMenuOrigin = returnToMenu = null;
     ctxMenu.innerHTML = "";
   }
 
-  // 按给定菜单项配置填充操作菜单 DOM（支持分割线、图标与危险红色项）
+  // 二级页复用原菜单的锚点，窄侧栏不向外再弹一列。只在最后选定助手时通知宿主。
   function populateContextMenuEntries(entries) {
     ctxMenu.innerHTML = "";
+    ctxMenu.classList.toggle("ctx-agents", Boolean(returnToMenu));
+    ctxMenu.scrollTop = 0;
     for (const entry of entries) {
       if (entry.separator) {
         const sep = document.createElement("div");
@@ -1064,14 +1072,60 @@
       btn.innerHTML = (entry.icon || "") + "<span></span>";
       btn.querySelector("span").textContent = entry.label;
       if (entry.title) btn.title = entry.title;
+      if (entry.detail) {
+        const detail = document.createElement("small");
+        detail.textContent = entry.detail;
+        btn.querySelector("span").appendChild(detail);
+      }
+      if (entry.children) {
+        btn.setAttribute("aria-haspopup", "menu");
+        btn.classList.add("ctx-next");
+      }
+      if (entry.back) {
+        btn.classList.add("ctx-back");
+        btn.setAttribute("aria-label", "Back · " + entry.label);
+      }
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (entry.back) return returnToMenu();
+        if (entry.children) {
+          const children = entry.children();
+          const index = [...ctxMenu.children].indexOf(btn);
+          const scroll = ctxMenu.scrollTop;
+          returnToMenu = () => {
+            returnToMenu = null;
+            populateContextMenuEntries(entries);
+            ctxMenu.scrollTop = scroll;
+            ctxMenu.children[index].focus();
+          };
+          populateContextMenuEntries([{ back: true, label: entry.label, detail: entry.hint }, { separator: true }, ...children]);
+          ctxMenu.querySelector(".ctx-item:not(.ctx-back)")?.focus();
+          return;
+        }
         closeCtxMenu();
         entry.onClick();
       });
       ctxMenu.appendChild(btn);
     }
+    positionContextMenu();
   }
+
+  // 鼠标与键盘使用同一条返回路径，避免方向键误触发会话操作。
+  ctxMenu.addEventListener("keydown", (event) => {
+    const buttons = [...ctxMenu.querySelectorAll("button")];
+    const index = buttons.indexOf(event.target);
+    if (index < 0) return;
+    const { key } = event;
+    if (key === "ArrowRight" && event.target.classList.contains("ctx-next")) event.target.click();
+    else if (key === "ArrowLeft" && returnToMenu) returnToMenu();
+    else if (key === "Home") buttons[0].focus();
+    else if (key === "End") buttons.at(-1).focus();
+    else if (key === "ArrowDown" || key === "ArrowUp") {
+      buttons[(index + (key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
 
   // 右键与行尾按钮共用开关和定位。打开菜单的点击不能再冒泡触发行操作。
   function openContextMenu(e, entries, anchorEl = null) {
@@ -1083,23 +1137,32 @@
     const togglingOff = anchorEl && ctxMenuAnchor === anchorEl;
     closeCtxMenu();
     if (togglingOff) return;
-    populateContextMenuEntries(entries);
     ctxMenuAnchor = anchorEl;
     anchorEl?.classList.add("menu-open");
     anchorEl?.closest(".project-header, .session-item, .tree-row")?.classList.add("menu-active");
 
     ctxMenu.classList.add("open");
-    const rect = anchorEl?.getBoundingClientRect();
-    const w = Math.max(ctxMenu.offsetWidth || 172, 172);
-    const h = Math.max(ctxMenu.offsetHeight || 110, 110);
-    const x = rect ? rect.right - w : e.clientX;
-    const y = !rect ? e.clientY : rect.bottom + 4 + h > window.innerHeight ? rect.top - h - 4 : rect.bottom + 4;
+    ctxMenu.classList.toggle("ctx-paged", entries.some(entry => entry.children));
+    ctxMenuOrigin = { rect: anchorEl?.getBoundingClientRect(), x: e.clientX, y: e.clientY, opener: anchorEl || e.currentTarget };
+    populateContextMenuEntries(entries);
+    ctxMenu.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  // 每次翻页重新测量，右键唤起的菜单始终靠近原来的点击位置。
+  function positionContextMenu() {
+    if (!ctxMenuOrigin) return;
+    const { rect, x: pointerX, y: pointerY } = ctxMenuOrigin;
+    const w = ctxMenu.offsetWidth;
+    const h = ctxMenu.offsetHeight;
+    const x = rect ? rect.right - w : pointerX;
+    const y = !rect ? pointerY : rect.bottom + 4 + h > window.innerHeight ? rect.top - h - 4 : rect.bottom + 4;
     const left = Math.max(6, Math.min(x, window.innerWidth - w - 6));
-    const top = Math.max(6, Math.min(y, window.innerHeight - h - 6));
+    const top = Math.max(6, Math.min(returnToMenu ? ctxMenuOrigin.top : y, window.innerHeight - h - 6));
+    if (!returnToMenu) ctxMenuOrigin.top = top;
     ctxMenu.style.left = `${Math.round(left)}px`;
     ctxMenu.style.top = `${Math.round(top)}px`;
-    if (anchorEl && e.detail === 0) ctxMenu.querySelector("button")?.focus();
   }
+  window.addEventListener("resize", positionContextMenu);
 
   // 使用按钮作为定位锚点，重复点击时收起。
   function openContextMenuFromButton(event, entries) {
@@ -1297,30 +1360,40 @@
     vscode.postMessage({ type: "collaborate", ...payload });
   }
 
-  // 构造统一的「继续工作 / 跨模型接力 / 新建隔离分支」协同菜单项数组
-  function buildCollabMenuEntries(base, { continueLabel, handoffLabel, branchLabel, hasGit = false }) {
-    const out = [
-      {
-        icon: ICONS.chatPlus,
-        label: continueLabel,
-        onClick: () => triggerCollaborate({ ...base, intent: "continue" }),
+  // 顶部标签只过滤可见对话。接力目标仍包含设置里启用的其他助手。
+  function enabledAgents() {
+    return CATALOG.filter(h => state.enabledHarnesses.includes(h.id));
+  }
+
+  // 续聊优先当前助手，交接优先其他助手。模型由接收方决定。
+  function buildCollabMenuEntries(base, hasGit) {
+    const session = base.targetKind === "session";
+    const item = (intent, icon, label, hint = "") => ({
+      icon, label, hint,
+      children: () => {
+        const agents = enabledAgents();
+        if (session && intent !== "branch") {
+          const current = agents.findIndex(h => h.id === base.sourceHarness);
+          if (current >= 0) {
+            const [source] = agents.splice(current, 1);
+            if (intent === "continue") agents.unshift(source);
+            else agents.push(source);
+          }
+        }
+        return agents.map(({ id, name }) => ({
+          icon: ICONS[id],
+          label: name,
+          detail: intent === "continue" && session
+            ? (id === base.sourceHarness ? "Resume here" : "Use summary")
+            : id === base.sourceHarness ? "Current" : "",
+          onClick: () => triggerCollaborate({ ...base, intent, targetHarness: id }),
+        }));
       },
-    ];
-    if (handoffLabel) {
-      out.push({
-        icon: ICONS.sync,
-        label: handoffLabel,
-        onClick: () => triggerCollaborate({ ...base, intent: "handoff" }),
-      });
-    }
-    if (hasGit) {
-      out.push({
-        icon: ICONS.branch,
-        label: branchLabel || "Branch in Isolated Worktree…",
-        onClick: () => triggerCollaborate({ ...base, intent: "branch" }),
-      });
-    }
-    return out;
+    });
+    const items = [item("continue", ICONS.chatPlus, session ? "Continue Work" : "Work on Project")];
+    if (session) items.push(item("handoff", ICONS.sync, "Hand Off Session", "Share session context"));
+    if (hasGit) items.push(item("branch", ICONS.branch, "Isolated Worktree", "Use a separate Git folder"));
+    return items;
   }
 
   // 向后端发起移除或归档隐藏整个项目的请求（保留本地磁盘源码不动）
@@ -1430,9 +1503,7 @@
   // 构建顶栏 `+` 新建旗舰聊天菜单（列出已启用的三家模型入口）
   function buildNewChatPopover() {
     newPopoverItems.innerHTML = "";
-    const enabledSet = new Set(state.enabledHarnesses);
-    for (const h of CATALOG) {
-      if (enabledSet.size > 0 && !enabledSet.has(h.id)) continue;
+    for (const h of enabledAgents()) {
       const flagship = h.flagshipModel || (h.models && h.models[0] ? h.models[0].label : h.name);
       newPopoverItems.appendChild(
         createPopoverButton({
@@ -1507,7 +1578,6 @@
   // 渲染顶栏模型筛选胶囊切换条（All / Antigravity / Codex / Claude）
   function renderFilterChips() {
     filterChips.innerHTML = "";
-    const enabledSet = new Set(state.enabledHarnesses);
 
     // 创建顶部单个模型工作空间筛选胶囊按钮并绑定切换点击事件
     const makeChip = (id, title) => {
@@ -1539,8 +1609,7 @@
       makeChip("all", "All harnesses")
     );
 
-    for (const h of CATALOG) {
-      if (enabledSet.size > 0 && !enabledSet.has(h.id)) continue;
+    for (const h of enabledAgents()) {
       filterChips.appendChild(
         makeChip(
           h.id,
@@ -1613,7 +1682,7 @@
   // 悬停时也要更新目录位置、来源和合并状态，避免点击过期的路径。
   let lastFolders = "";
   function outputFoldersChanged() {
-    const signatureOf = s => [s.harness, s.id, s.outputFolders, s.mergedSourceKeys];
+    const signatureOf = s => [s.harness, s.id, s.outputFolders, s.mergedSourceKeys, s.hasLinkedFiles, s.hasMissingLinks];
     const signature = JSON.stringify([
       state.projects.map(p => [p.id, p.path, p.outputs, p.sessions?.map(signatureOf)]),
       state.standaloneSessions.map(signatureOf),
@@ -2139,7 +2208,8 @@
       clearDragVisuals();
       activeInternalDrag = null;
       const payload = await readDroppedPayload(captured);
-      vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId, ...payload });
+      vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
+        ...(event.altKey ? { previewOnly: true } : {}), ...payload });
     });
   }
 
@@ -2953,13 +3023,7 @@
         projectPath: s.projectPath || "",
         projectName: s.projectName || "",
       };
-      const items = [
-        ...buildCollabMenuEntries(baseSessionCollab, {
-          continueLabel: "Continue Work with Any Agent…",
-          handoffLabel: "Handoff Session & Memory to Agent…",
-          hasGit: Boolean(s.gitRepoRoot),
-        }),
-      ];
+      const items = buildCollabMenuEntries(baseSessionCollab, Boolean(s.gitRepoRoot));
       if (s.gitRepoRoot) {
         items.push({
           icon: ICONS.sparkle,
@@ -2985,10 +3049,10 @@
           },
         }
       );
-      if (s.hasLinkedFiles) {
+      if (s.hasLinkedFiles || s.hasMissingLinks) {
         items.push({
           icon: ICONS.unlink,
-          label: "Unlink File or Folder from Session…",
+          label: s.hasMissingLinks ? "Manage Links · Missing File or Folder…" : "Unlink File or Folder from Session…",
           onClick: () => vscode.postMessage({ type: "detachSessionFile", sessionKey: key, chooseLinked: true }),
         });
       }
@@ -3182,7 +3246,15 @@
       memory.className = "session-memory";
       const count = s.mergedSourceKeys.length + 1;
       memory.textContent = "Memory · " + count;
-      memory.title = "Merged Memory · " + count + " conversations";
+      memory.title = "Latest progress and merged memory · " + count + " conversations";
+      if (s.lastMerge) {
+        const { at, added, moved } = s.lastMerge;
+        memory.title += `\n${new Date(at).toLocaleString()} · +${added} · ${moved} ${moved === 1 ? "file" : "files"} moved · No Git merge`;
+        if (reviewedMerges.get(key) !== at) {
+          memory.dataset.receipt = String(at);
+          memory.textContent = "Progress · " + count;
+        }
+      }
       memory.addEventListener("click", (event) => {
         event.stopPropagation();
         openMergedMemory(s);
@@ -3363,6 +3435,7 @@
     const prevProjId = findOwningProjectId(prevSessionKey);
     if (
       nextHarness &&
+      state.enabledHarnesses.includes(nextHarness) &&
       state.filterHarness !== "all" &&
       state.filterHarness !== nextHarness &&
       (!nextProjId || isSideChatSwitch)
@@ -3654,10 +3727,7 @@
                 label: "Rename Project Label (F2)",
                 onClick: () => startProjectRename(proj.id),
               }, { separator: true }] : []),
-              ...buildCollabMenuEntries(baseProjCollab, {
-                continueLabel: "New / Continue Session with Agent…",
-                hasGit: Boolean(proj.git),
-              }),
+              ...buildCollabMenuEntries(baseProjCollab, Boolean(proj.git)),
               ...(proj.git
                 ? [
                     {
@@ -4005,8 +4075,7 @@
         startStandaloneConversation(state.filterHarness);
         return;
       }
-      const enabledSet = new Set(state.enabledHarnesses);
-      const enabledCatalog = CATALOG.filter((h) => enabledSet.size === 0 || enabledSet.has(h.id));
+      const enabledCatalog = enabledAgents();
       if (enabledCatalog.length === 1) {
         startStandaloneConversation(enabledCatalog[0].id);
         return;
@@ -4066,6 +4135,11 @@
     });
   }
 
+  // 标题两次点击之间若操作了进度、菜单等其他入口，下一次单击仍应打开会话。
+  document.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !event.target.closest(".session-title, .proj-name")) state._lastTitleClickKey = "";
+  }, true);
+
   document.addEventListener("click", () => {
     closePopover();
     closeToolsPopover();
@@ -4112,9 +4186,15 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (returnToMenu) {
+        e.preventDefault();
+        return returnToMenu();
+      }
+      const opener = ctxMenuOrigin?.opener;
       closePopover();
       closeToolsPopover();
       closeCtxMenu();
+      opener?.focus?.({ preventScroll: true });
       return;
     }
     if (isEditingAny()) return;
@@ -4133,6 +4213,18 @@
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
 
+    if (msg.type === "mergeReviewed" && typeof msg.key === "string" && Number.isSafeInteger(msg.at)) {
+      if ((reviewedMerges.get(msg.key) || 0) >= msg.at) return;
+      reviewedMerges.set(msg.key, msg.at);
+      savePersistedUiState();
+      // 原地更新，不重建正在编辑或拖拽的侧栏，旧面板的迟到回执不能清掉下一次合并。
+      for (const button of listContainer.querySelectorAll(".session-memory[data-receipt]")) {
+        if (button.closest(".session-item").dataset.sessionKey !== msg.key || +button.dataset.receipt !== msg.at) continue;
+        button.textContent = button.textContent.replace(/^Progress/, "Memory");
+        delete button.dataset.receipt;
+      }
+      return;
+    }
     if (msg.type === "state") {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
       const unavailable = Array.isArray(msg.unavailableProjects) ? msg.unavailableProjects : [];
@@ -4173,8 +4265,15 @@
       if (msg.activityCounts) state.activityCounts = msg.activityCounts;
       if (msg.capabilities) state.capabilities = msg.capabilities;
       if (typeof msg.hasGitLens === "boolean") state.hasGitLens = msg.hasGitLens;
-      if (Array.isArray(msg.enabledHarnesses) && msg.enabledHarnesses.length > 0) {
-        state.enabledHarnesses = msg.enabledHarnesses;
+      if (Array.isArray(msg.enabledHarnesses)) {
+        const ids = msg.enabledHarnesses.length ? msg.enabledHarnesses : CATALOG.map(h => h.id);
+        if (ids.join() !== state.enabledHarnesses.join()) {
+          closeCtxMenu();
+          closePopover();
+          state.enabledHarnesses = ids;
+          if (!ids.includes(state.filterHarness)) state.filterHarness = "all";
+          renderFilterChips();
+        }
       }
       const manualClickLocked = !acceptsFocusMessage(msg.clickSequence);
       if (!manualClickLocked && msg.manualSelection) {

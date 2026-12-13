@@ -20,14 +20,7 @@ const {
   linkedDirectoryFiles,
 } = require("./fileTreeSync");
 
-const DEFAULT_SHARED_WORKTREE_PATHS = [
-  "node_modules",
-  ".venv",
-  "venv",
-  ".env",
-  ".env.local",
-  ".env.development.local",
-];
+const DEFAULT_SHARED_WORKTREE_PATHS = Object.freeze(["node_modules", ".venv", "venv"]);
 
 const REPO_CACHE_TTL_MS = 2500;
 const rootLookupCache = new Map();
@@ -868,27 +861,29 @@ function parseOrcaSharedPaths(repoRoot) {
   return [];
 }
 
-// 为新创建的隔离 Worktree 自动软链主仓的未追踪重型依赖（node_modules / .venv / .env），免去重新安装依赖
-// Symlink untracked heavy dependencies & local env files from main repo into a new isolated worktree
-function linkSharedWorktreeDeps(mainRepoRoot, worktreePath, extraSharedPaths = []) {
-  const candidates = Array.from(
-    new Set([
-      ...DEFAULT_SHARED_WORKTREE_PATHS,
-      ...parseOrcaSharedPaths(mainRepoRoot),
-      ...(Array.isArray(extraSharedPaths) ? extraSharedPaths : []),
-    ])
-  );
-
+// 空数组明确表示完全隔离。只有用户选择 @orca 时才读取仓库提供的路径。
+function linkSharedWorktreeDeps(mainRepoRoot, worktreePath, sharedPaths = DEFAULT_SHARED_WORKTREE_PATHS) {
+  if (!Array.isArray(sharedPaths)) return [];
+  const candidates = new Set(sharedPaths.flatMap(p => p === "@orca" ? parseOrcaSharedPaths(mainRepoRoot) : [p]));
   const linked = [];
   for (const rel of candidates) {
-    const cleanRel = String(rel || "").trim().replace(/^[/\\]+|[/\\]+$/g, "");
-    if (!cleanRel || cleanRel.includes("..")) continue;
-    const src = path.join(mainRepoRoot, cleanRel);
-    const dst = path.join(worktreePath, cleanRel);
+    if (typeof rel !== "string") continue;
+    const parts = rel.trim().replace(/[/\\]+$/, "").split(/[/\\]/);
+    if (parts.some(p => !p || p === "." || p === ".." || /^\.git$/i.test(p) || p.includes(":"))) continue;
+    const cleanRel = parts.join(path.sep);
     try {
-      if (!fs.existsSync(src) || fs.existsSync(dst)) continue;
-      const st = fs.statSync(src);
-      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      const src = path.join(fs.realpathSync(mainRepoRoot), cleanRel);
+      if (fs.realpathSync(src) !== src) continue;
+      const st = fs.lstatSync(src);
+      if (!st.isDirectory() && !st.isFile()) continue;
+      // 目标路径的任意上级都可能是工作树自带或本轮创建的软链。
+      let dst = fs.realpathSync(worktreePath);
+      for (const part of parts.slice(0, -1)) {
+        dst = path.join(dst, part);
+        if (!fs.existsSync(dst)) fs.mkdirSync(dst);
+        if (!fs.lstatSync(dst).isDirectory()) throw new Error("Unsafe shared directory");
+      }
+      dst = path.join(dst, parts.at(-1));
       const linkType = st.isDirectory() ? (process.platform === "win32" ? "junction" : "dir") : "file";
       fs.symlinkSync(src, dst, linkType);
       linked.push(cleanRel);
@@ -904,7 +899,7 @@ function createIsolatedWorktree({
   taskSlug = "",
   harnessId = "agent",
   baseWorktreesDir = "",
-  sharedPaths = [],
+  sharedPaths,
   baseHome = HOME,
 } = {}) {
   const gitBin = resolveGitBinary();
@@ -1310,6 +1305,7 @@ function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = 
 }
 
 module.exports = {
+  DEFAULT_SHARED_WORKTREE_PATHS,
   resolveGitBinary,
   verifiedWorktreeMain,
   findGitRoot,

@@ -614,7 +614,7 @@ test("gitWorkspace.js live repo + linked worktree inspection, enrichment, ref re
   }
 });
 
-test("Feature 1: createIsolatedWorktree spawns isolated branch and symlinks node_modules/.env/orca.yaml shared paths", () => {
+test("Worktrees link only the requested paths, including explicit opt-in to Orca and env files", () => {
   const gitBin = resolveGitBinary();
   const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-wt-spawn-"));
   const repoDir = path.join(baseTmp, "app-repo");
@@ -645,7 +645,7 @@ test("Feature 1: createIsolatedWorktree spawns isolated branch and symlinks node
       taskSlug: "Fix Auth Race!!",
       harnessId: "codex",
       baseWorktreesDir: wtBaseDir,
-      sharedPaths: ["../unsafe-traversal"],
+      sharedPaths: ["node_modules", ".env", "@orca", "../unsafe-traversal", ".", ".git"],
       baseHome: baseTmp,
     });
     assert.equal(res.ok, true);
@@ -659,6 +659,15 @@ test("Feature 1: createIsolatedWorktree spawns isolated branch and symlinks node
     assert.equal(fs.lstatSync(path.join(res.worktreePath, ".env")).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(path.join(res.worktreePath, ".cache-data")).isSymbolicLink(), true);
     assert.equal(fs.readFileSync(path.join(res.worktreePath, ".env"), "utf8"), "API_KEY=local-dev\n");
+    for (const [taskSlug, sharedPaths, expected] of [
+      ["isolated", [], []], ["default", undefined, ["node_modules"]], ["custom", [".cache-data"], [".cache-data"]]
+    ]) {
+      const wt = createIsolatedWorktree({repoRoot:repoDir, taskSlug, sharedPaths, baseWorktreesDir:wtBaseDir, baseHome:baseTmp});
+      assert.equal(wt.ok, true);
+      assert.deepEqual(wt.linkedDeps, expected);
+      fs.writeFileSync(path.join(wt.worktreePath, ".env"), "separate");
+      assert.equal(fs.readFileSync(path.join(repoDir, ".env"), "utf8"), "API_KEY=local-dev\n");
+    }
   } finally {
     fs.rmSync(baseTmp, { recursive: true, force: true });
   }
@@ -4938,7 +4947,6 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         jumpFnSlice.includes("antigravity.dynamic.conversationView.jumpToNextTurn") &&
         jumpFnSlice.includes("claude-vscode.focusLastMessage") &&
         jumpFnSlice.includes("claude-vscode.previousPrompt") &&
-        jumpFnSlice.includes("claude-vscode.nextPrompt") &&
         jumpFnSlice.includes("stillOwnsNativePanel") &&
         bridgeJs.includes("invalidateTurnCursor(") &&
         !jumpFnSlice.includes("antigravity.dynamic.paste") &&
@@ -4958,7 +4966,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         "antigravity.dynamic.conversationView.jumpToPreviousTurn",
         "antigravity.dynamic.conversationView.jumpToNextTurn",
       ];
-      let mockWsFolders = undefined;
+      let mockWsFolders;
       const mockAgyPkgJson = {
         contributes: {
           commands: [
@@ -5157,7 +5165,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           "antigravity.dynamic.conversationView.jumpToNextTurn",
         ];
 
-        // 3) Claude already open in Side Chat: jump to Turn #2 / 3 (idx 1) -> top-anchor (4x previousPrompt) + 1x nextPrompt
+        // 3) 原生焦点直达末轮，再向上一步，不从第一轮重新遍历。
         executedCmds.length = 0;
         await wb.jumpToSideChatTurn(mockReg, {
           harness: "claude",
@@ -5171,11 +5179,8 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         assert.deepEqual(
           executedCmds.map((c) => c[0]),
           [
+            "claude-vscode.focusLastMessage",
             "claude-vscode.previousPrompt",
-            "claude-vscode.previousPrompt",
-            "claude-vscode.previousPrompt",
-            "claude-vscode.previousPrompt",
-            "claude-vscode.nextPrompt",
           ]
         );
         assert.equal(clipboardWrites, 0);
@@ -5244,7 +5249,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           prompt: "Blocked by macOS Accessibility",
           alreadyOpenInSideChat: true,
         });
-        assert.equal(cxAxBlocked.ok, true);
+        assert.equal(cxAxBlocked.ok, false);
         assert.equal(cxAxBlocked.navigatedInPlace, false);
         assert.equal(cxAxBlocked.reason, "accessibility_permission");
         if (process.platform === "darwin") {
@@ -5307,12 +5312,12 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
       "turnRail.css must render compact 2.4px micro-dots at rest with zero pill background/border/shadow"
     );
     assert.ok(
-      turnRailJs.includes("sampleCompactTurns") &&
+      turnRailJs.includes("requestRange") &&
         turnRailJs.includes("applyDockWaveFrame") &&
         turnRailJs.includes("WAVE_RADIUS_PX") &&
         turnRailJs.includes("resolveTappedRecord") &&
         !turnRailJs.includes("dotRecords"),
-      "turnRail.js must implement compact milestone+recent sampling, 120fps Apple Dock cosine magnification wave, first-click pointerup jump delivery, and zero undefined dotRecords references"
+      "turnRail.js must handle requested ranges, Dock magnification and first-click pointerup jump delivery"
     );
     assert.ok(
       glassCss.includes(VIBRANCY_TURN_RAIL_MARKER) &&
@@ -6453,7 +6458,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
             showErrorMessage: text => assert.fail(text),
             showOpenDialog: async options => {
               assert.equal(options.openLabel, "Link to Session");
-              return [{fsPath:pickedFile}];
+              return [{scheme:"file",fsPath:pickedFile}];
             },
             showWarningMessage: async () => undefined,
             showInformationMessage: async () => undefined,
@@ -6526,7 +6531,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       targetDir:guessed,targetProjectRoot:realProjDir});
     assert.equal(fs.readFileSync(pickedFile,"utf8"),"{}");
     assert.equal(fs.existsSync(path.join(guessed,path.basename(pickedFile))),false);
-    const links = require("../src/core/fileTreeSync").finalizeSessionFiles({sessionKey:"codex:picker",projectPath:realProjDir});
+    const links = require("../src/core/fileTreeSync").finalizeSessionFiles({sessionKey:"codex:picker",projectPath:realProjDir,baseHome:tmp});
     assert.ok(links.some(file => file.path === pickedFile));
     svp.dispose();
 
@@ -6629,7 +6634,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
   assert.ok(
     extSrc.includes("ensureStandaloneWorkspaceMounted") &&
       extSrc.includes("VIBRANCY_EXPLORER_SCRATCH_MARKER"),
-    "extension.js must mount ~/.multi-harness-hub/Conversations on 0-folder windows and track hub-standalone-explorer-hide-v1"
+    "extension.js must mount ~/.multi-harness-hub/Conversations on 0-folder windows and track the Explorer stylesheet"
   );
 
   // 3. Fast-drag dropzone 360ms resize grace + Center Editor WebviewPanel pointer-events freedom
@@ -7603,7 +7608,7 @@ test("Glass imports sync before packaging and dragged brand icons retain their o
   } finally {
     fs.rmSync(glassDir, { recursive: true, force: true });
   }
-  assert.equal(mcpSyncMod.VIBRANCY_EXPLORER_SCRATCH_MARKER, "hub-standalone-explorer-hide-v3");
+  assert.equal(mcpSyncMod.VIBRANCY_EXPLORER_SCRATCH_MARKER, "hub-standalone-explorer-hide-v4");
 
   // 2. Dragging rows must never reduce OEM brand SVG opacity below 1
   const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");

@@ -183,6 +183,8 @@ test("Explorer, session handoff and the memory command agree on the active proje
   const projects = [project("Outer", parent), project("Inner", child)];
   const registry = {
     _baseHome: home, loadAll: () => ({ projects, sessions: projects.flatMap(p => p.sessions) }),
+    list: ids => ids.map(id => ({ id, name: id })),
+    getLabel: id => id,
   };
   const childMemory = projectBucketForRoot(child, "", home).memoryFile;
   const parentMemory = projectBucketForRoot(parent, "", home).memoryFile;
@@ -250,6 +252,70 @@ test("Explorer, session handoff and the memory command agree on the active proje
     assert.equal(fs.existsSync(parentMemory), false);
     active.document = folder(source);
     warnings.length = 0;
+  });
+
+  await t.test("sidebar chooses one agent, asks before dispatch and honors cancellation or a disabled target", async t => {
+    const scope = project("Menu", path.join(home, "review"));
+    fs.mkdirSync(scope.path);
+    const selection = { targetKind: "session", sourceHarness: "codex", sessionId: "Menu-session",
+      projectId: scope.id, intent: "handoff", targetHarness: "claude" };
+    const sent = [];
+    const sender = { ...registry, loadAll: () => ({ projects: [scope], sessions: scope.sessions }),
+      invalidateAll() {}, sendPrompt: (id, _api, _bridge, request) => {
+      sent.push({ id, request });
+      return { ok: true };
+    } };
+    let confirmation, note;
+    t.mock.method(vscode.window, "showQuickPick", () => assert.fail("duplicate agent picker"));
+    vscode.window.showInputBox = input => { confirmation = input; return note; };
+    const file = projectBucketForRoot(scope.path, "", home).memoryFile;
+    assert.equal((await bridge.runCollaborativeAction(sender, selection)).ok, false);
+    assert.match(confirmation.title, /claude.*Menu-thread/);
+    assert.match(confirmation.prompt, /Enter to send.*Esc to cancel/);
+    assert.equal(fs.existsSync(file), false);
+    note = "Check all three adapters";
+    const unknown = await bridge.runCollaborativeAction(sender, { ...selection, targetHarness: "unknown" });
+    assert.match(unknown.error, /no longer enabled/);
+    assert.equal(sent.length, 0);
+    assert.ok((await bridge.runCollaborativeAction(sender, selection)).ok);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].id, "claude");
+    assert.equal(sent[0].request.projectPath, scope.path);
+    assert.ok(fs.existsSync(file));
+    assert.match(sent[0].request.prompt, /Check all three adapters/);
+    vscode.window.showInputBox = () => { sender.list = () => []; return "send"; };
+    assert.equal((await bridge.runCollaborativeAction(sender, selection)).ok, false);
+    assert.equal(sent.length, 1);
+    delete vscode.window.showInputBox;
+    warnings.length = 0;
+  });
+
+  await t.test("an isolated worktree never falls back to an unrelated open project or a plain chat", async () => {
+    const scratch = path.join(home, "standalone");
+    fs.mkdirSync(scratch);
+    const session = { id: "solo", title: "Solo", harness: "codex", projectPath: scratch };
+    const sender = { ...registry, loadAll: () => ({ projects, sessions: [session] }),
+      sendPrompt: () => assert.fail("an isolated worktree is required") };
+    const request = { intent: "branch", targetKind: "session", sessionId: "solo", sourceHarness: "codex",
+      targetHarness: "claude", userNote: "experiment" };
+    const failed = await bridge.runCollaborativeAction(sender, request);
+    assert.match(failed.error, /No Git repository/);
+    warnings.length = 0;
+
+    // 同一条独立对话有了实际仓库后，派发目录必须是新建的工作树。
+    const git = (...args) => require("node:child_process").execFileSync("git", ["-C", scratch, ...args], { stdio: "pipe" });
+    git("init");
+    git("-c", "user.name=Hub", "-c", "user.email=test@example.com", "commit", "--allow-empty", "--no-gpg-sign", "-m", "test");
+    require("../../src/core/gitWorkspace").invalidateGitCache();
+    let launched;
+    sender.invalidateAll = () => {};
+    sender.sendPrompt = (_id, _api, _bridge, options) => {
+      launched = options.projectPath;
+      return { ok: true };
+    };
+    assert.ok((await bridge.runCollaborativeAction(sender, request)).ok);
+    assert.ok(launched.startsWith(path.join(home, ".multi-harness-hub", "worktrees") + path.sep));
+    assert.ok(fs.statSync(path.join(launched, ".git")).isFile());
   });
 
   await t.test("collaboration inherits a file's actual project and respects a newer manual move", async () => {

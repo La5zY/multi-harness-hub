@@ -24,6 +24,7 @@ const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
 const { readHubConfig, resolveActiveProjectWorkspaceFolder } = require("./workspaceBridge");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const { isOpenableFolder } = require("../core/workspacePaths");
+const { WorkflowActions, taskDetails, trustedRoot, confirmAction } = require("./workflowActions");
 
 class NexusDashboardController {
   // 初始化中央工作台控制器：连接情报源服务、精读会话协调器与多模型实时看板状态
@@ -38,6 +39,7 @@ class NexusDashboardController {
   ) {
     this._extensionUri = extensionUri;
     this._registry = registry;
+    this._workflows = new WorkflowActions(vscode, registry, readHubConfig, () => this.pushNexusState(true));
     this._bridge = bridge;
     this._getActiveHarness = getActiveHarness;
     this._onSessionsChanged = onSessionsChanged;
@@ -248,6 +250,13 @@ class NexusDashboardController {
           projectPath: s.projectPath,
         }));
       const taskBoard = getProjectTaskBoard({ projectPath: effectiveProj, projectName: projName, includeCardVersion: true });
+      // 交接原文和决策记录只在原生核对窗口读取。看板刷新只传卡片。
+      taskBoard.tasks = taskBoard.tasks.map(({id,title,assignee,status,permission,dependsOn,checkpointRequired,cardVersion,dispatch}) =>
+        ({id,title,assignee,status,permission,dependsOn,checkpointRequired,cardVersion,dispatch:dispatch && {phase:dispatch.phase}}));
+      if (taskBoard.workflow) {
+        const {phase,taskId,engine,error} = taskBoard.workflow;
+        taskBoard.workflow = {phase,taskId,engine,error};
+      }
       const studioArtifacts = listStudioArtifacts({ projectPath: effectiveProj, projectName: projName });
       const activeRoom = effectiveProj ? readActiveRoomConfig(undefined, effectiveProj) : null;
       const studioDeliverables = studioArtifacts.slice(0, 4).map((a) => ({
@@ -310,7 +319,7 @@ class NexusDashboardController {
     const cfg = readHubConfig();
     const vp = this._getViewProvider ? this._getViewProvider() : null;
 
-    if (["cycleDagTaskStatus", "dispatchDagTask", "openProjectMemory", "openProjectTerminal"].includes(msg.type)) {
+    if (["workflowAction", "cycleDagTaskStatus", "dispatchDagTask", "openProjectMemory", "openProjectTerminal"].includes(msg.type)) {
       const scope = this._taskScope;
       const selected = vp?.getManualSelection?.() || {};
       // 切换项目的通知可能先于下一次渲染。旧面板的操作必须同时匹配已发送的看板和当前选择。
@@ -358,9 +367,6 @@ class NexusDashboardController {
         break;
 
       case "collaborate":
-        if (vp && typeof vp.clearPendingStandaloneLaunch === "function") {
-          vp.clearPendingStandaloneLaunch(msg.targetHarness || "");
-        }
         await this._bridge.runCollaborativeAction(this._registry, {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
@@ -372,6 +378,7 @@ class NexusDashboardController {
           sourceHarness: msg.sourceHarness || msg.fromHarness || "",
           filePath: msg.filePath || (Array.isArray(msg.filePaths) && msg.filePaths.length === 1 ? msg.filePaths[0] : ""),
           setActiveHarness: (h) => {
+            vp?.clearPendingStandaloneLaunch?.(h);
             if (vp) vp.setActiveHarness(h);
           },
           onCompleted: () => {
@@ -394,12 +401,27 @@ class NexusDashboardController {
         await vscode.commands.executeCommand("harnessHub.omniSearch");
         break;
 
+      case "workflowAction": {
+        const {projectPath,projectName} = this._taskScope;
+        try { await this._workflows.handle({projectPath,projectName},msg); }
+        finally { this.pushNexusState(true); }
+        break;
+      }
       case "cycleDagTaskStatus": {
         const { projectPath, projectName } = this._taskScope;
         const order = ["proposed", "approved", "in_progress", "review_gate", "done"];
         const curIdx = order.indexOf(String(msg.currentStatus || "proposed"));
         const nextStatus = order[(curIdx + 1) % order.length];
+        const task = getProjectTaskBoard({projectPath,projectName,includeCardVersion:true}).tasks.find(t => t.id === msg.taskId);
+        let humanDecision = false;
+        if (task?.checkpointRequired) {
+          const decision = "Confirm " + nextStatus;
+          if (task.cardVersion !== msg.expectedTaskVersion || await confirmAction(vscode,decision,
+            "Change a protected checkpoint?",projectPath + "\n" + taskDetails(task)) !== decision) break;
+          humanDecision = true;
+        }
         const result = updateProjectTaskStatus({
+          humanDecision,
           projectPath, projectName, taskId: msg.taskId, expectedStatus: msg.currentStatus, status: nextStatus,
           expectedTaskVersion: msg.expectedTaskVersion || "",
         });
@@ -435,6 +457,15 @@ class NexusDashboardController {
         const task = claim.task;
         let outcome = "not_sent";
         try {
+          if (!trustedRoot(vscode,projPath) || !cfg.enabledHarnesses.includes(task.assignee)) {
+            vscode.window.showWarningMessage("Open this trusted project and enable the selected assistant first.");
+            break;
+          }
+          const permission = "Send to native chat";
+          const accepted = await confirmAction(vscode,permission,
+            "The native chat uses its own permissions and receives the shared memory path. Use Run plan for workflow restrictions.",
+            [projPath,claim.goal,taskDetails(task)].join("\n\n"));
+          if (accepted !== permission || !trustedRoot(vscode,projPath) || !readHubConfig().enabledHarnesses.includes(task.assignee)) break;
           const snap = this._registry.loadAll(cfg);
           const mem = syncProjectSharedMemory({
             projectPath: projPath,
@@ -702,6 +733,7 @@ class NexusDashboardController {
 
   // 销毁中央面板并清理后台轮询定时器
   dispose() {
+    this._workflows.runner.dispose();
     this._stopTimers();
     this._taskScope = null;
     if (this._panel) {

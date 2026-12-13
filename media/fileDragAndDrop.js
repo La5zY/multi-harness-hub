@@ -90,10 +90,11 @@
     const t = String(raw || "").trim();
     if (!t || t.startsWith("#")) return "";
     if (/^file:\/\//i.test(t)) {
+      if (!/^file:\/\/(?:localhost)?\/(?!\/)/i.test(t) || /[?#]/.test(t)) return "";
       let rest = t.replace(/^file:\/\/(?:localhost(?=\/))?/i, "");
       try {
         rest = decodeURIComponent(rest);
-      } catch {}
+      } catch { return ""; }
       if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
       return rest;
     }
@@ -105,12 +106,15 @@
   // 从拖拽 DataTransfer 中提取全部可用的本地文件与文件夹路径
   function extractDroppedFilePaths(dt) {
     const out = [];
+    const rejected = new Set();
+    const remoteAliases = new Set();
     let internal = null;
-    if (!dt) return { filePaths: out, internal };
+    if (!dt) return { filePaths: out, internal, rejected };
     // 对解析出的本地路径去重后追加至待挂载列表
     const pushPath = (raw) => {
       const clean = decodeDroppedFileUri(raw);
       if (clean && !out.includes(clean)) out.push(clean);
+      if (!clean && typeof raw === "string" && /^(file|vscode-remote):/i.test(raw)) rejected.add(raw);
     };
 
     try {
@@ -150,7 +154,14 @@
         const arr = JSON.parse(edRaw);
         if (Array.isArray(arr)) {
           for (const item of arr) {
-            if (item?.resource?.scheme && item.resource.scheme !== "file") continue;
+            if (item?.resource?.authority || item?.resource?.scheme && item.resource.scheme !== "file") {
+              rejected.add(item.resource.external || item.resource.path || item.resource.scheme);
+              // 同一个 VS Code 条目可能同时附带 CodeFiles 的无协议路径。拒绝回退到同名本地资源。
+              for (const alias of [item.resource.path, item.resource.fsPath]) {
+                if (alias) remoteAliases.add(decodeDroppedFileUri(alias));
+              }
+              continue;
+            }
             if (item?.resource?.fsPath) pushPath(item.resource.fsPath);
             else if (item?.resource?.path) pushPath(item.resource.path);
           }
@@ -158,7 +169,7 @@
       }
     } catch {}
 
-    return { filePaths: out, internal };
+    return { filePaths: out.filter(path => !remoteAliases.has(path)), internal, rejected };
   }
 
   // 将二进制 ArrayBuffer 编码为 Base64 字符串供后端暂存挂载
@@ -174,7 +185,7 @@
 
   // 浏览器在首次异步等待后会收回拖放数据，路径与文件句柄须一次性读取。
   function captureDrop(dt = {}) {
-    const { filePaths, internal } = extractDroppedFilePaths(dt);
+    const { filePaths, internal, rejected } = extractDroppedFilePaths(dt);
     const files = Array.from(dt.files || []);
     const items = Array.from(dt.items || []).filter(item => item.kind === "file");
     const roots = items.map(item => {
@@ -219,11 +230,12 @@
       if (!entry?.isDirectory) pairs.push({ file, entry, path });
       return false;
     });
-    return { filePaths, unread, internal, pairs };
+    return { filePaths, unread, internal, pairs, rejected };
   }
 
-  async function readDroppedPayload({ filePaths, unread, pairs = [] }, { includeDirectories = false } = {}) {
-    const entries = [], failures = [], pathCopies = [];
+  async function readDroppedPayload({ filePaths, unread, pairs = [], rejected = [] }, { includeDirectories = false } = {}) {
+    const entries = [], pathCopies = [];
+    const failures = Array.from(rejected, path => ({ path, error: "Expected a local file URI." }));
     const unverified = new Set();
     const limit = 120 * 1024 * 1024;
     let bytes = 0;

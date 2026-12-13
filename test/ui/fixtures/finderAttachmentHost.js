@@ -29,6 +29,7 @@ module.exports = function registerFinderFixture(context, save) {
     },
   });
   context.subscriptions.push(controller, bridge, provider,
+    vscode.commands.registerCommand("harnessHub.previewAttachments", () => bridge.attachmentPreviews.openLatest()),
     vscode.commands.registerCommand("chatgpt.addFileToThread", uri => save({ type: "received", file: uri.fsPath })),
     vscode.window.registerWebviewViewProvider("attachmentFixture.rail", provider)
   );

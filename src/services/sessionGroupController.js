@@ -13,8 +13,8 @@ function sessionKey(session) {
 }
 
 class SessionGroupController {
-  constructor({ vscode, registry, getConfig, getSessionScope, continueTarget, selectTarget, refresh, baseHome, showHistory = showMergedSessionHistory }) {
-    Object.assign(this, { vscode, registry, getConfig, getSessionScope, continueTarget, selectTarget, refresh, baseHome, showHistory });
+  constructor({ vscode, registry, getConfig, getSessionScope, continueTarget, selectTarget, refresh, onMerged, onReviewed, baseHome, showHistory = showMergedSessionHistory }) {
+    Object.assign(this, { vscode, registry, getConfig, getSessionScope, continueTarget, selectTarget, refresh, onMerged, onReviewed, baseHome, showHistory });
     this.panels = new Map();
     this.memories = new Map();
     this.groupFile = resolveSessionGroupsPath(baseHome);
@@ -138,12 +138,13 @@ class SessionGroupController {
       return this.vscode.window.showWarningMessage("The move list changed. Review the files again before merging.");
     }
     const updated = mergeSessionGroups(targetKey, sourceKeys, this.baseHome, {
-      requireTargetRoot: true, expectedGroups: groups, moves: selected,
+      requireTargetRoot: true, expectedGroups: groups, moves: selected, mergedAt: Date.now(),
     });
     if (selected.length) this.registry.invalidateAll();
     this._closeChangedPanels(updated);
     this.refresh();
-    this.vscode.window.setStatusBarMessage?.("Merged into " + target.title + " · Open Merged Memory from the group count.", 4500);
+    const current = updated.find(g => g.targetKey === targetKey);
+    if (current?.lastMerge) this.onMerged?.(target.title, current);
   }
 
   async _chooseGroup(targetKey, title) {
@@ -188,17 +189,23 @@ class SessionGroupController {
     if (!existing) return false;
     if (sameGroupMembers(existing.group, group)) {
       existing.panel.reveal(existing.panel.viewColumn);
+      if (collection === this.memories) void existing.panel.webview.postMessage({ type: "reopen" });
       return true;
     }
     existing.panel.dispose();
     return false;
   }
 
-  async openMemory(targetKey) {
+  async openMemory(targetKey, expected) {
     const group = await this._chooseGroup(targetKey, "View Merged Memory");
-    if (!group || this._reveal(this.memories, group)) return;
+    if (!group) return;
+    if (expected && (!sameGroupMembers(group, expected) || group.lastMerge?.at !== expected.lastMerge.at)) {
+      return this.vscode.window.showWarningMessage("This group changed. Open the latest progress from Agent Sessions.");
+    }
+    if (this._reveal(this.memories, group)) return;
     const panel = showMergedMemory(this.vscode, {
       group, baseHome: this.baseHome,
+      onReviewed: this.onReviewed,
       resolveSources: current => this._sources(current),
       onHistory: () => this.open(group.targetKey, { userGesture: false }),
       onRemove: (current, key) => this._remove(current, key),

@@ -120,7 +120,7 @@ test("concurrent native mounts expose candidates without selecting a background 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("Claude and Antigravity stop at native session changes, lost window focus and unsupported distances", async () => {
+test("Claude and Antigravity stop on focus loss and use the transcript for long jumps", async () => {
   const { turnNavigationContext } = require("../../src/core/turnOutline");
   const bridgePath = require.resolve("../../src/services/workspaceBridge");
   const previous = require.cache[bridgePath];
@@ -138,7 +138,7 @@ test("Claude and Antigravity stop at native session changes, lost window focus a
   try {
     delete require.cache[bridgePath];
     Module._load = function(name, ...args) {
-      return name === "vscode" ? { window, commands } : load.call(this, name, ...args);
+      return name === "vscode" ? { window, commands, ProgressLocation: { Notification: 15 } } : load.call(this, name, ...args);
     };
     ({ WorkspaceBridge } = require(bridgePath));
   } finally {
@@ -150,18 +150,37 @@ test("Claude and Antigravity stop at native session changes, lost window focus a
       _turnJumpGenByHarness: new Map(), _activeJumpSessionByHarness: new Map(), _agyTurnJumpCmdsReady: true,
     });
     const jump = (totalTurns, turnIndex = 0) => bridge.jumpToSideChatTurn(null, {
-      harness, sessionId: "A", totalTurns, turnIndex,
+      harness, sessionId: "A", totalTurns, turnIndex, instant: true,
       ...turnNavigationContext({ harness }, null, () => ({ sessionId, isHomeScreen: sessionId === "" })),
     });
     for (const action of [() => { sessionId = "B"; }, () => { sessionId = ""; }, () => { window.state.focused = false; }]) {
       sessionId = "A"; window.state.focused = true; log.length = 0; afterStep = action;
-      const result = await jump(6);
+      const result = await jump(6, 2);
       assert.equal(result.cancelled, true);
       assert.equal(log.length, 1, "only the command already dispatched before switching may run");
     }
     sessionId = "A"; window.state.focused = true; afterStep = null; log.length = 0;
-    assert.equal((await jump(5001)).reason, "step_limit");
+    assert.equal((await jump(5001)).reason, "use_transcript");
     assert.equal(log.length, 0);
+    const token = { isCancellationRequested:false };
+    window.withProgress = (options, run) => {
+      assert.equal(options.cancellable, true);
+      return run({ report() {} }, token);
+    };
+    afterStep = () => { token.isCancellationRequested = true; };
+    const manual = await bridge.jumpToSideChatTurn(null, {
+      harness, sessionId, turnIndex:0, totalTurns:5001, instant:false, readNativeSessionId: () => sessionId,
+    });
+    assert.equal(manual.cancelled, true);
+    assert.equal(log.length, 1);
+    afterStep = null;
+    if (harness === "claude") {
+      for (const size of [60, 61, 25000]) {
+        log.length = 0;
+        assert.equal((await jump(size, size - 2)).navigationStatus, "dispatched");
+        assert.deepEqual(log, ["claude-vscode.focusLastMessage", "claude-vscode.previousPrompt"]);
+      }
+    }
     const done = await jump(3, 2);
     assert.equal(done.navigationStatus, "dispatched");
     assert.equal(done.navigatedInPlace, false);

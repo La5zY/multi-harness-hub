@@ -790,10 +790,11 @@ class CodexProvider extends BaseProvider {
   }
 
   // 在当前窗口打开指定线程或新建对话。
-  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false } = {}) {
+  async launchInExtension(vscodeApi, { sessionId, isNew, refresh = false, canRestore } = {}) {
     const navigation = Symbol();
     this._navigationRequest = navigation;
-    const isCurrent = () => this._navigationRequest === navigation && vscodeApi.window?.state?.focused !== false;
+    const isCurrent = () => this._navigationRequest === navigation && vscodeApi.window?.state?.focused !== false &&
+      (!canRestore || canRestore());
     if (!(await this._ensureExtensionActive(vscodeApi)) || !isCurrent()) return false;
     const exec = cmd => isCurrent() && this._execCommand(vscodeApi, cmd);
 

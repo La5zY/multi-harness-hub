@@ -235,11 +235,30 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   border: 0 !important;
 }
 
-/* hub-standalone-explorer-hide-v3
+/* hub-standalone-explorer-hide-v4
  * 仅在 Hub 确认本地独立工作区后重排该 Explorer。按同级面板定位，避免嵌套 :has()。
  */
 .monaco-workbench .part.sidebar .pane-body:has(iframe.webview[src*="multi-harness-hub" i]) {
   padding: 0 !important;
+}
+
+/* 重载时宿主先画文件夹，随后才挂载扩展工具栏。在等待期间只暂缓绘制标题，
+ * 不改分栏尺寸。真实目录一旦读到文件或获得焦点就显示，扩展未启动也会自动恢复。
+ * 计时挂在原生面板上，避免折叠、移除文件时重新触发。 */
+@keyframes hub-explorer-startup {
+  from, to { --hub-pending-header: hidden; }
+}
+
+.monaco-workbench .part.sidebar[data-active-composite="workbench.view.explorer"]
+  .pane.preserve-workspace-name-case:has(> .pane-header > .icon[aria-label="Conversations"]) {
+  animation: hub-explorer-startup 2s;
+
+  &:not(:focus-within):not(:has(.explorer-item[aria-label]:not(
+    [aria-label*="/.multi-harness-hub/Conversations/" i],
+    [aria-label*="\\.multi-harness-hub\\Conversations\\" i]
+  ))) > .pane-header {
+    visibility: var(--hub-pending-header, visible);
+  }
 }
 
 .monaco-workbench .part.sidebar .monaco-split-view2:has(> .monaco-scrollable-element > .split-view-container > .split-view-view > .pane > .pane-header .codicon-hub-standalone-refresh) > .sash-container {
@@ -282,7 +301,8 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
     min-height: 160px !important;
   }
 
-  & > .split-view-view:has(> .pane > .pane-header:is([aria-label$=": Conversations" i], [aria-label$="：Conversations" i]),
+  & > .split-view-view:has(> .pane.preserve-workspace-name-case,
+      > .pane > .pane-header:is([aria-label$=": Conversations" i], [aria-label$="：Conversations" i]),
       > .pane > .pane-header > .title:is([aria-label$=": Conversations" i], [aria-label$="：Conversations" i]),
       > .pane > .pane-header > .icon[aria-label="Conversations" i]) {
     display: none !important;

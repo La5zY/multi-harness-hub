@@ -102,6 +102,8 @@ function navigate(request, ax) {
       target = before.markers.get(request.turnIndex + 1);
       action = "AXPress";
     } else {
+      // 圆点单击只走原生直达。不可见的虚拟页交给原文索引，按用户要求再翻页。
+      if (request.instant) return fail("ax_target_unavailable");
       const deadline = Date.now() + 12000;
       const seenPages = new Set();
       let waiting = 0;

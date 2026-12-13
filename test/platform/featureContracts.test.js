@@ -571,10 +571,12 @@ test("Nexus distinguishes native acceptance, a draft, clipboard and terminal del
   try {
     Module._load = function(request, parent, ...args) {
       if (parent?.filename === file) {
-        if (request === "vscode") return {window: {showWarningMessage: async () => choice}};
+        if (request === "vscode") return {
+          workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:"file",fsPath:scope.projectPath}}]},
+          window:{showWarningMessage: async (_message,_options,button)=> button==="Send to native chat" ? button : choice}};
         if (request === "../ui/nexusDashboardTemplate") return {};
         if (request === "./workspaceBridge") return {
-          readHubConfig: () => ({launchMode: "auto"}), resolveActiveProjectWorkspaceFolder: () => scope.projectPath,
+          readHubConfig: () => ({launchMode: "auto",enabledHarnesses:["codex","claude"]}), resolveActiveProjectWorkspaceFolder: () => scope.projectPath,
         };
         if (request === "../core/projectMemory") return {syncProjectSharedMemory: () => ({memoryFile: "fixture"})};
         if (request === "../core/studioArtifacts") return {...store, ...registered};

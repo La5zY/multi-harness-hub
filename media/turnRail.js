@@ -15,6 +15,9 @@
   const hoverIdxEl = document.getElementById("turnHoverIdx");
   const hoverTextEl = document.getElementById("turnHoverText");
   const dropOverlay = document.getElementById("turnDropOverlay");
+  const reader = document.getElementById("turnReader");
+  const numberInput = document.getElementById("turnNumber");
+  let reading = null;
 
   const MAX_VISIBLE_NODES = 22;
   const WAVE_RADIUS_PX = 52;
@@ -27,6 +30,7 @@
 
   let currentOutline = null;
   let activeTurnIdx = -1;
+  let confirmedTurn = null;
   let activeSessionKey = "";
   let activeSessionTotalTurns = 0;
   let focalTurnIdx = -1;
@@ -61,6 +65,7 @@
 
   // 通知宿主切换悬浮层宽度档位（隐形窄感应带 / 仅显圆点列 / 展开无框文字摘要宽度）
   function setHostUiMode(nextMode, dropReceived = false) {
+    if (reading && !reader.hidden && nextMode !== "dropzone") nextMode = "preview";
     if (hostMode === nextMode && !dropReceived) return;
     hostMode = nextMode;
     const message = { type: "setRailUiState", mode: nextMode };
@@ -79,53 +84,11 @@
       .replace(/`([^`]+)`/g, "$1")
       .replace(/!\[[^\]]*]\([^)]*\)/g, "")
       .replace(/\[([^\]]+)]\([^)]*\)/g, "$1")
-      .replace(/^[\s>#*\-+0-9.)]+/, "")
+      .replace(/^[\s>#*\-+]+/, "")
       .replace(/\s+/g, " ")
       .trim();
-    if (!s) return "Conversation turn";
-    return s.length > 34 ? s.slice(0, 34).trimEnd() + "…" : s;
-  }
-
-  // 将超长对话（如 100+ 轮）压缩为最多 22 枚节点：前 7 枚均匀保留早期里程碑，后 15 枚完整保留最近连续对话
-  function sampleCompactTurns(turns, activeIdx) {
-    if (!Array.isArray(turns) || turns.length <= MAX_VISIBLE_NODES) {
-      return turns || [];
-    }
-    const recentCount = 15;
-    const headBudget = MAX_VISIBLE_NODES - recentCount;
-    const earlyPool = turns.slice(0, turns.length - recentCount);
-    const tailTurns = turns.slice(turns.length - recentCount);
-    const picked = [];
-    const seen = new Set();
-
-    for (let k = 0; k < headBudget; k++) {
-      const idx =
-        headBudget === 1
-          ? 0
-          : Math.min(
-              earlyPool.length - 1,
-              Math.round((k * (earlyPool.length - 1)) / (headBudget - 1))
-            );
-      const t = earlyPool[idx];
-      if (t && !seen.has(t.index)) {
-        seen.add(t.index);
-        picked.push(t);
-      }
-    }
-    for (const t of tailTurns) {
-      if (t && !seen.has(t.index)) {
-        seen.add(t.index);
-        picked.push(t);
-      }
-    }
-    if (activeIdx >= 0 && !seen.has(activeIdx)) {
-      const actTurn = turns.find((t) => t.index === activeIdx);
-      if (actTurn) {
-        picked.push(actTurn);
-        picked.sort((a, b) => a.index - b.index);
-      }
-    }
-    return picked;
+    const label = s || String(raw || "").replace(/\s+/g, " ").trim() || "Conversation turn";
+    return label.length > 34 ? label.slice(0, 34).trimEnd() + "…" : label;
   }
 
   // 根据节点数量计算静止未放大时的基础间距与微缩圆点直径，确保整条轨道始终保持短巧精致
@@ -150,6 +113,7 @@
 
   // 将无框文字摘要精准对齐到当前放大的焦点圆点右侧，并实时更新轮次号与摘要文本
   function syncCaptionToRecord(rec) {
+    if (reading && !reader.hidden && reading.turn.index === rec?.turn.index) return hideCaption();
     if (!hoverCaption || !rec || !document.body.classList.contains("is-revealed")) {
       hideCaption();
       if (document.body.classList.contains("is-revealed")) {
@@ -451,8 +415,9 @@
   }
 
   // 发出请求时只标记目标，收到确认回执后才移动空心环。
-  function dispatchJump(outline, turn) {
+  function dispatchJump(outline, turn, nativeOnly = false) {
     if (dropzoneActive || !outline || !turn) return;
+    closeReader();
     lastJumpDispatchedAt = Date.now();
     const reqId = ++jumpSeq;
     latestJump = { reqId, sessionKey: activeSessionKey, index: turn.index, turn, dispatched: false };
@@ -469,11 +434,70 @@
       turnId: turn.turnId,
       timestamp: turn.timestamp,
       messageId: turn.messageId,
+      promptKey: turn.promptKey,
+      nativeOnly,
       turnNumber: turn.turnNumber,
       totalTurns: outline.totalTurns,
       prompt: turn.prompt || "",
     });
   }
+
+  // 只读定位与原生到达分开。过期回执、隐藏或切换面板都不能重新显示上一条原文。
+  function closeReader() {
+    if (!reading) return;
+    clearTimeout(reading.timer);
+    reading = null;
+    reader.hidden = true;
+    document.getElementById("turnQuestion").textContent = "";
+    document.getElementById("turnAnswer").textContent = "";
+    if (!dropzoneActive) collapseAllNow();
+  }
+
+  function prepareReader(content) {
+    if (!reader || dropzoneActive || !latestJump || !content) return;
+    const source = { turn: latestJump.turn, content };
+    const show = () => {
+      if (dropzoneActive || reading !== source || !reader.hidden) return;
+      const { turn, content } = source;
+      numberInput.max = String(activeSessionTotalTurns);
+      numberInput.value = String(turn.turnNumber);
+      document.getElementById("turnTotal").textContent = "/ " + activeSessionTotalTurns;
+      document.getElementById("turnEarlier").disabled = turn.index === 0;
+      document.getElementById("turnLater").disabled = turn.turnNumber === activeSessionTotalTurns;
+      document.getElementById("turnQuestion").textContent = content.question;
+      document.getElementById("turnAnswer").textContent = content.answer || "No public reply recorded yet.";
+      reader.hidden = false;
+      reader.querySelector(".turn-text").scrollTop = 0;
+      hideCaption();
+      setHostUiMode("preview");
+    };
+    // 一个短暂缓冲避免原生定位立即成功时出现闪烁。
+    source.show = show;
+    source.timer = setTimeout(show, 100);
+    reading = source;
+  }
+
+  // 连续区间最多 22 个节点，未在当前摘要中出现的轮次也能用滚轮或键盘直接选中。
+  function requestRange(center, jump = false, focus = false) {
+    if (!currentOutline || dropzoneActive || scrubPointerDown ||
+        (center != null && (!Number.isSafeInteger(center) || center < 0 || center >= activeSessionTotalTurns))) return;
+    vscode.postMessage({ type: "turnRange", sessionId: currentOutline.sessionId, harness: currentOutline.harness,
+      center, jump, focus, totalTurns: activeSessionTotalTurns });
+  }
+
+  document.getElementById("turnEarlier")?.addEventListener("click", () => requestRange(reading?.turn.index - 1, true));
+  document.getElementById("turnLater")?.addEventListener("click", () => requestRange(reading?.turn.index + 1, true));
+  document.getElementById("turnClose")?.addEventListener("click", () => {
+    closeReader();
+    requestRange(null);
+  });
+  document.getElementById("turnNative")?.addEventListener("click", () => dispatchJump(currentOutline, reading?.turn, true));
+  for (const type of ["pointerdown", "focusin", "wheel"]) {
+    reader?.addEventListener(type, () => { if (reading) reading.engaged = true; }, { passive: true });
+  }
+  numberInput?.addEventListener("keydown", ev => {
+    if (ev.key === "Enter") requestRange(numberInput.valueAsNumber - 1, true);
+  });
 
   // 优先采用实际按中的按钮，间隙按当前显示的节点位置判定。
   function resolveTappedRecord(ev) {
@@ -487,22 +511,35 @@
 
   // 来源记录被替换或重新排序后，旧手势和异步回执不能套用到相同序号的新提问。
   function sameTurn(a, b) {
-    return a && b && a.index === b.index && a.turnId === b.turnId &&
+    return a && b && a.index === b.index && a.turnId === b.turnId && a.promptKey === b.promptKey &&
       a.prompt === b.prompt && a.timestamp === b.timestamp && a.messageId === b.messageId;
   }
 
   // 接收后端发来的最新会话轮次列表并重建微缩点阵（新发送对话使总轮数增加时自动将靶环推进到最新一轮）
   function renderOutline(outline) {
-    const previousTurns = currentOutline?.turns;
-    const previousTail = previousTurns?.[previousTurns.length - 1]?.index;
-    const previousActive = previousTurns?.find(t => t.index === activeTurnIdx);
+    const previousActive = confirmedTurn || currentOutline?.turns.find(t => t.index === activeTurnIdx);
     currentOutline = outline || null;
     const allTurns = Array.isArray(outline?.turns) ? outline.turns : [];
+    if (reading) {
+      const current = allTurns.find(t => sameTurn(t, reading.turn));
+      if (!current || `${outline.harness}:${outline.sessionId}` !== activeSessionKey) closeReader();
+      else {
+        numberInput.max = String(outline.totalTurns);
+        document.getElementById("turnTotal").textContent = "/ " + outline.totalTurns;
+        document.getElementById("turnLater").disabled = current.turnNumber === outline.totalTurns;
+        if (current.answerKey !== reading.turn.answerKey) {
+          reading.turn = current;
+          vscode.postMessage({ type: "turnRange", sessionId: outline.sessionId, harness: outline.harness,
+            refreshTurn: current, totalTurns: outline.totalTurns });
+        }
+      }
+    }
     if (!railNav || !outline || !outline.sessionId || allTurns.length === 0) {
       latestJump = null;
       scrubPointerDown = null;
       isScrubbing = false;
       activeSessionKey = "";
+      confirmedTurn = null;
       activeTurnIdx = -1;
       activeSessionTotalTurns = 0;
       setJumpHint();
@@ -521,27 +558,27 @@
       isScrubbing = false;
     }
     // 宿主在总轮数改变或目标被替换时终止旧请求。派发后没有第二次回执也要继续跟随末轮。
-    const lastTurn = allTurns[allTurns.length - 1];
     const totalCount = Number(outline.totalTurns) || allTurns.length;
     if (sKey !== activeSessionKey || totalCount !== activeSessionTotalTurns ||
         (latestJump && !allTurns.some(t => sameTurn(t, latestJump.turn)))) {
       latestJump = null;
       setJumpHint();
     }
-    const followTail = totalCount > activeSessionTotalTurns && activeTurnIdx === previousTail;
-    if (sKey !== activeSessionKey || followTail || !allTurns.some(t => sameTurn(t, previousActive))) {
-      activeTurnIdx = lastTurn.index;
+    const followTail = totalCount > activeSessionTotalTurns && activeTurnIdx === activeSessionTotalTurns - 1;
+    const replacement = previousActive && allTurns.find(t => t.index === activeTurnIdx);
+    if (sKey !== activeSessionKey || followTail || activeTurnIdx >= totalCount || (replacement && !sameTurn(replacement, previousActive))) {
+      confirmedTurn = null;
+      activeTurnIdx = totalCount - 1;
     }
     activeSessionKey = sKey;
     activeSessionTotalTurns = totalCount;
 
-    const displayTurns = sampleCompactTurns(allTurns, activeTurnIdx);
     railNav.replaceChildren();
     railNav.hidden = false;
     focalTurnIdx = -1;
     nodeRecords = [];
 
-    displayTurns.forEach((turn, i) => {
+    allTurns.forEach((turn, i) => {
       const summary = summarizeTurnPrompt(turn.prompt);
       const btn = document.createElement("button");
       btn.type = "button";
@@ -565,7 +602,7 @@
 
       railNav.appendChild(btn);
       let tickAfter = null;
-      if (i < displayTurns.length - 1) {
+      if (i < allTurns.length - 1) {
         tickAfter = document.createElement("span");
         tickAfter.className = "tdr-tick";
         tickAfter.setAttribute("aria-hidden", "true");
@@ -633,6 +670,26 @@
   }
 
   if (railNav) {
+    railNav.addEventListener("wheel", ev => {
+      const delta = ev.deltaY || (ev.shiftKey && ev.deltaX);
+      if (dropzoneActive || !delta || activeSessionTotalTurns <= MAX_VISIBLE_NODES || scrubPointerDown) return;
+      const nearest = findClosestRecord(ev.clientY, Infinity);
+      if (!nearest) return;
+      ev.preventDefault();
+      const step = Math.sign(delta) * (ev.shiftKey ? MAX_VISIBLE_NODES : 1);
+      const anchor = nearest.turn.index - nodeRecords.indexOf(nearest) + 11;
+      requestRange(Math.max(0, Math.min(activeSessionTotalTurns - 1, anchor + step)));
+    }, { passive: false });
+    railNav.addEventListener("keydown", ev => {
+      const index = Number(ev.target?.dataset?.turnIdx);
+      if (!Number.isSafeInteger(index)) return;
+      const target = new Map([["ArrowUp", index - 1], ["ArrowDown", index + 1],
+        ["Home", 0], ["End", activeSessionTotalTurns - 1],
+        ["PageUp", index - MAX_VISIBLE_NODES], ["PageDown", index + MAX_VISIBLE_NODES]]).get(ev.key);
+      if (target == null) return;
+      ev.preventDefault();
+      requestRange(Math.max(0, Math.min(activeSessionTotalTurns - 1, target)), false, true);
+    });
     railNav.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0 || !ev.isPrimary || !currentOutline) return;
       navHandledPress = true;
@@ -718,6 +775,7 @@
       dropzoneEnteredAt = Date.now();
     }
     dropzoneActive = true;
+    closeReader();
     hideCaption();
     document.body.classList.remove("is-revealed");
     document.body.classList.add("is-dropzone");
@@ -775,7 +833,7 @@
     if (!hasFileDragTypes(dt)) return;
     const revision = dragRevision;
     const captured = captureDrop(dt);
-    if (!captured.filePaths.length && !captured.unread.length) {
+    if (!captured.filePaths.length && !captured.unread.length && !captured.rejected.size) {
       if (!Array.from(dt.types || []).some(type => String(type).toLowerCase() === "files")) {
         exitDropzoneMode();
         return;
@@ -787,15 +845,27 @@
     const dropId = ++nextDropId;
     exitDropzoneMode(dropId);
     const payload = await readDroppedPayload(captured);
-    vscode.postMessage({ type: "attachDroppedFiles", dropId, dragId: captured.internal?.dragId, dragRevision: revision, ...payload });
+    vscode.postMessage({ type: "attachDroppedFiles", dropId, dragId: captured.internal?.dragId, dragRevision: revision,
+      ...(ev.altKey ? { previewOnly: true } : {}), ...payload });
   }, true);
 
   window.addEventListener("resize", () => {
     scheduleDockFrame();
   });
 
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return;
+    latestJump = null;
+    closeReader();
+    syncJumpIndicators();
+  });
+
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
+      if (!dropzoneActive && (reading || currentOutline?.start != null)) {
+        closeReader();
+        requestRange(null);
+      }
       scrubPointerDown = null;
       isScrubbing = false;
       exitDropzoneMode();
@@ -832,6 +902,12 @@
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "turnOutlineState") {
       renderOutline(msg.outline || null);
+      if (!dropzoneActive && Number.isSafeInteger(msg.jumpIndex)) {
+        const target = currentOutline?.turns.find(t => t.index === msg.jumpIndex);
+        if (target) dispatchJump(currentOutline, target);
+      } else if (Number.isSafeInteger(msg.focusIndex)) {
+        nodeRecords.find(rec => rec.turn.index === msg.focusIndex)?.btn.focus({ preventScroll: true });
+      }
     } else if (msg.type === "previewFileDrag") {
       if (msg.revision !== dragRevision || hostExternalDragActive || (dropzoneActive && !previewingFileDrag)) return;
       if (msg.active) {
@@ -850,11 +926,27 @@
       } else {
         exitDropzoneMode();
       }
+    } else if (msg.type === "turnTextUpdate") {
+      if (!reading || dropzoneActive || msg.sessionId !== currentOutline?.sessionId ||
+          !sameTurn(reading.turn, msg.turn) || reading.turn.answerKey !== msg.turn.answerKey) return;
+      if (!msg.content) return closeReader();
+      reading.content = msg.content;
+      if (!reader.hidden) document.getElementById("turnAnswer").textContent = msg.content.answer || "No public reply recorded yet.";
     } else if (msg.type === "turnJumpResult") {
       if (!latestJump || latestJump.sessionKey !== activeSessionKey || msg.sessionId !== currentOutline?.sessionId ||
           msg.jumpReqId !== latestJump.reqId || msg.turnIndex !== latestJump.index) return;
 
-      if (msg.status === "confirmed") {
+      if (msg.status === "transcript") {
+        prepareReader(msg.content);
+      } else if (msg.status === "local") {
+        if (reading) {
+          clearTimeout(reading.timer);
+          reading.show();
+        }
+        latestJump = null;
+      } else if (msg.status === "confirmed") {
+        if (!reading?.engaged) closeReader();
+        confirmedTurn = latestJump.turn;
         activeTurnIdx = latestJump.index;
         latestJump = null;
         setJumpHint();
@@ -862,8 +954,9 @@
       } else if (msg.status === "dispatched") {
         // 派发结束等待，保留请求身份以接收同一轮次的后续确认。
         latestJump.dispatched = true;
-        setJumpHint(latestJump.index, "Jump request sent");
+        if (!reading) setJumpHint(latestJump.index, "Jump request sent");
       } else if (msg.status === "failed") {
+        if (["outline_changed", "session_changed", "cancelled", "session_unconfirmed", "ax_session_unverified"].includes(msg.reason)) closeReader();
         let hint = "Jump failed · click to retry";
         if (msg.reason === "accessibility_permission") hint = "Allow Accessibility in Settings";
         else if (msg.reason === "session_unconfirmed") hint = "Select this conversation in Codex and retry";
@@ -871,7 +964,7 @@
         else if (msg.reason === "ax_page_limit" || msg.reason === "ax_page_boundary") hint = "Turn not reached · click to continue";
         else if (msg.reason === "missing_tool") hint = "Install xdotool on X11 or use Alt+↑/↓ in chat";
         else if (msg.shortcutHint) hint = `Try ${msg.shortcutHint} in chat`;
-        setJumpHint(latestJump.index, hint);
+        if (!reading) setJumpHint(latestJump.index, hint);
         latestJump = null;
       }
       syncJumpIndicators();

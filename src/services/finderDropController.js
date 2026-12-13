@@ -48,7 +48,7 @@ class FinderDropController {
     this.retries = 0;
   }
 
-  // 可独立关闭 Finder 功能；其他模型默认保留各自的原生附件入口。
+  // 独立控制 Finder 功能，可只为 Codex 开启，或全部交还原生输入框。
   configure(mode) {
     this.mode = mode === "all" || mode === "codex" ? mode : "off";
     this.sync();

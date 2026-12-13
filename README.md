@@ -14,7 +14,7 @@ See which assistants are working, browse the files they share and take the next 
 
 1. Install the extension in desktop VS Code 1.96 or later. Install and sign in to the assistant you use. You can start with just one.
 2. Open a trusted local folder. Run **Harness Hub: Setup & Environment Check** in the Command Palette to check available integrations.
-3. Open **Explorer → Agent Sessions**. Select a conversation to resume it in its native chat. The highlight follows your selection. Pulsing dots show activity in other conversations too.
+3. Open **Explorer → Agent Sessions**. Select a conversation to resume it in its native chat. Reloading the window reopens the highlighted conversation in Side Chat. Pulsing dots show activity in other conversations too.
 4. Right-click a folder in Explorer and choose **Harness Hub: Show or Add as Project…**. Drag a conversation onto the project to group its work there.
 
 Prefer the terminal? Run `code --install-extension open-harness.multi-harness-hub`. To install a downloaded VSIX, choose **Extensions → … → Install from VSIX…**.
@@ -27,15 +27,29 @@ Claude also needs a set of test queries from another folder. Choose **Link Files
 
 ## Continue where another assistant left off
 
-Drag a conversation onto the one you want to continue. The target opens in its native chat. Use **View Merged History** to read both histories, or open **Memory** to check decisions, tasks and source quotes.
+Drag a conversation onto the one you want to continue. Click the title to resume the target in its native chat. Use **View Merged History** to read both histories.
+
+Choose **View progress** after a merge or open **Progress** on the conversation row. The same panel stays available under **Memory**. It shows how many chats joined and files moved, excerpts from recent assistant replies and pinned notes. Check the target Git snapshot separately. Grouping never merges branches or commits code. **Copy progress** puts the short handoff on your clipboard for you to review before sending.
 
 ![Merged memory for the ranking change with decisions and tasks attributed to Codex and Claude](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/session-memory.png)
 
-In Atlas, Claude spotted that hidden products should be excluded before ranking. Pin that decision and use **Copy group context** to bring it to the next chat. You can also choose **Handoff Session & Memory to Agent…** from the conversation menu.
+In Atlas, Claude spotted that hidden products should be excluded before ranking. Pin that decision and use **Copy group context** to bring it to the next chat.
+
+Open **…** on a conversation and choose **Continue Work**, **Hand Off Session** or **Isolated Worktree** (Git only). Pick an agent in the same menu. Use **←** or **Esc** to go back. Add optional instructions in the confirmation field, then press **Enter** to start or **Esc** to cancel. Each agent uses its own model settings.
 
 - **History stays intact.** Grouping keeps both original threads and their native message histories. Group notes stay separate from project memory.
 - **You choose what moves.** For a cross-project move, review eligible outputs, their destinations and any name changes before confirming. Files you skip stay in place. Dissolving a group leaves completed disk moves in place.
 - **Assistants keep their own accounts.** Their models, quotas, permissions and attachment support still come from each provider.
+
+## From a plan to a reviewed result
+
+Open the project folder as a trusted local VS Code workspace. In **Nexus → + Workflow**, enter a goal, choose a lead and a reviewer, then select **Run plan**. For a custom dependency graph, ask an assistant to propose one with `hub_task_propose_dag`. The proposal waits for you in Nexus.
+
+- **Review every step** asks before each run and before sharing each result. **Run the plan** passes accepted results to direct dependants automatically. Codex workspace edits always stop for approval and acceptance. Run on a clean branch if you need to undo edits.
+- **Run with quota handoff** allows one retry with another participating assistant after a verified quota failure on an eligible read-only step. A timeout or ambiguous response stops the workflow.
+- **Workflow** shows results and decisions. Pause, change the assistant, request changes or stop. Stopping leaves existing edits in place. The separate arrow on a task card uses native chat permissions after confirmation.
+
+Use current signed-in local CLIs for the selected providers. They can read project files and send context to their services using your account. Each project runs one workflow step at a time. Worktree links share writes with the original folder. Set `harnessHub.worktreeSharedPaths` to `[]` for no links.
 
 ## Everyday actions
 
@@ -47,7 +61,11 @@ In Atlas, Claude spotted that hidden products should be excluded before ranking.
 | Discuss selected code | ⌥⌘K | Ctrl+Alt+K |
 | Open Nexus for activity, changes and AI news | ⌥⌘H | Ctrl+Alt+H |
 
-Hover over the left edge of Side Chat for the turn rail. Native jumping depends on the assistant and platform. Codex can require Accessibility permission on macOS or `xdotool` on Linux. Use the attachment command if native drag and drop is unavailable. Some assistants receive a local path or a clipboard handoff that you finish by pasting.
+**Find a turn.** Hover over the left edge of Side Chat, scroll or enter a turn number. If the native chat cannot reach the right message quickly, Hub shows the matching local question and reply. Choose **Try in chat** to request another native jump. Codex can require Accessibility permission on macOS or `xdotool` on Linux.
+
+**Preview a drop.** On macOS with Liquid Glass active, drag from Finder to Side Chat. Hold Option or Alt over a Hub target to preview before attaching. Use **Harness Hub: Preview Attachments…** or the status bar to reopen the last batch. Explorer also supports multiselect. The local preview can show images, text, folders and document previews. Unsupported binaries show basic information. Native images, local path references and manual paste depend on the assistant.
+
+**Reconnect a renamed file.** Hub uses verified moves and exact Git renames in trusted local workspace roots. If the match is uncertain, use **Manage Links** on the conversation to locate the file or unlink it. Native transcripts keep the original text.
 
 ## What runs on your machine
 

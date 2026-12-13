@@ -9,7 +9,7 @@ const path = require("node:path");
 const Module = require("node:module");
 const { DatabaseSync } = require("node:sqlite");
 const { IncrementalJsonlIndex } = require("../../src/core/fileChangeCache");
-const { extractSessionTurnOutline, matchOutlineTurn } = require("../../src/core/turnOutline");
+const { extractSessionTurnOutline, matchOutlineTurn, readTurnContent, projectTurnOutline } = require("../../src/core/turnOutline");
 
 function fixture(t, harness) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-live-turns-"));
@@ -154,6 +154,15 @@ test("Codex counts attachment-only turns once across live events, mirrored recor
   assert.deepEqual(f.read().map(t => [t.turnId, t.prompt]), [["a", "[Attachment]"]]);
 });
 
+test("Codex transcript refuses foreign messages even without a session header", t => {
+  const f = fixture(t, "codex");
+  f.append({ type:"event_msg", payload:{ type:"user_message", conversationId:"other", message:"Wrong" } });
+  f.append({ type:"event_msg", payload:{ type:"user_message", sessionId:"fixture", message:"Local" } });
+  f.append({ type:"event_msg", conversation_id:"other", payload:{ type:"agent_message", message:"Wrong reply" } });
+  assert.equal(f.read().length, 1);
+  assert.deepEqual(readTurnContent(f.read()[0]), { question:"Local", answer:"" });
+});
+
 test("Claude and Antigravity rails follow public replies, attachments, source replacement and file-only changes", t => {
   const a = fixture(t,"antigravity");
   a.append({type:"USER_INPUT",source:"SYSTEM",content:"automated summary"});
@@ -282,6 +291,80 @@ test("long transcript retains historical markers, selected older prompt and full
   const hidden=menu.turns.find(t=>!markers.turns.some(m=>m.index===t.index));
   const kept=extractSessionTurnOutline(f.session,{maxTurns:240,spreadHistory:true,preserveTurn:hidden});
   assert.equal(matchOutlineTurn(kept,hidden),hidden);
+});
+
+test("three harnesses locate unsampled, repeated turns by byte range, retain full text and reject rotated offsets", t => {
+  const total = 10001;
+  const wanted = 3746;
+  const question = "重复问题 ".repeat(15000) + "question tail";
+  const answer = "回答 ".repeat(18000) + "reply tail";
+  for (const harness of ["claude", "codex", "antigravity"]) {
+    const f = fixture(t, harness);
+    const records = [];
+    for (let i = 0; i < total; i++) {
+      const prompt = i === wanted || i === wanted - 1 ? question : "Same prompt";
+      const reply = i === wanted ? answer : "Other turn";
+      if (harness === "codex") {
+        records.push({ type:"event_msg", payload:{ type:"user_message", message:prompt, turn_id:"t" + i } },
+          { type:"event_msg", payload:{ type:"agent_message", message:reply } });
+      } else if (harness === "claude") {
+        records.push({ type:"user", uuid:"u" + i, message:{content:prompt} },
+          { type:"assistant", message:{content:[{type:"text", text:reply}, {type:"thinking",text:"private"}]} });
+      } else {
+        records.push({type:"USER_INPUT", step_index:i, content:prompt}, {type:"PLANNER_RESPONSE", response:reply});
+      }
+    }
+    fs.writeFileSync(f.file,records.map(row => JSON.stringify(row)).join("\r\n") + "\r\n");
+    const full = extractSessionTurnOutline(f.session, { baseHome:f.home, maxTurns:Infinity });
+    assert.equal(full.totalTurns, total);
+    const overview = projectTurnOutline(full);
+    assert.deepEqual(overview.turns.slice(0,7).map(t => t.index),[0,1664,3328,4993,6657,8321,9985]);
+    assert.deepEqual(overview.turns.slice(7), full.turns.slice(-15));
+    assert.equal(matchOutlineTurn(overview, full.turns[wanted]), null);
+    for (const center of [0, wanted, total - 1]) {
+      const page = projectTurnOutline(full, { center });
+      assert.equal(page.turns.length, 22);
+      assert.ok(!JSON.stringify(page).includes("question tail"));
+      const selected = matchOutlineTurn(page,full.turns[center]);
+      assert.deepEqual(readTurnContent(selected), center === wanted ? { question, answer } : { question:"Same prompt", answer:"Other turn" });
+    }
+    assert.equal(readTurnContent({ ...full.turns[wanted] }), null, "a Webview cannot supply its own byte ranges");
+    const updated = fs.readFileSync(f.file,"utf8").replaceAll("question tail", "question edit");
+    fs.writeFileSync(f.file, updated);
+    assert.equal(readTurnContent(full.turns[wanted]), null);
+    const latest = extractSessionTurnOutline(f.session, { baseHome:f.home, maxTurns:Infinity });
+    assert.equal(matchOutlineTurn(latest, full.turns[wanted]), null, "same 220-character prefix cannot reuse an old selection");
+  }
+});
+
+test("a final public message larger than 512 KiB is readable even without a trailing newline", t => {
+  const f = fixture(t, "claude");
+  f.append({type:"user", message:{content:"Long answer"}});
+  const answer = "长".repeat(200000) + " tail";
+  const line = JSON.stringify({type:"assistant", message:{content:answer}});
+  fs.appendFileSync(f.file, line.slice(0,-1));
+  assert.equal(readTurnContent(f.read()[0]).answer, "");
+  fs.appendFileSync(f.file, line.slice(-1));
+  assert.equal(readTurnContent(f.read()[0]).answer, answer);
+});
+
+test("Codex transcript uses the exact WAL row and public live reply, including redaction and withdrawal", t => {
+  const { f, db, sql, user } = codexFixture(t);
+  const prompt = "question ".repeat(180);
+  user("t1",prompt,1,"user-1");
+  sql.run("t1", "a1", "agentMessage", JSON.stringify({text:"initial reply"}), 2, 2);
+  user("t2",prompt,3,"user-2");
+  sql.run("t2", "a2", "agentMessage", JSON.stringify({text:"password=private-value"}), 4, 4);
+  const rows = f.read();
+  assert.deepEqual(readTurnContent(rows[0]), {question:prompt.trim(),answer:"initial reply"});
+  assert.deepEqual(readTurnContent(rows[1]), {question:prompt.trim(),answer:"password=[redacted]"});
+  f.append({type:"event_msg",payload:{type:"user_message",turn_id:"t2",message:prompt}});
+  f.append({type:"event_msg",timestamp:"2026-12-12T00:00:00Z",payload:{type:"agent_message",message:"Newer reply"}});
+  f.append({type:"event_msg",payload:{type:"agent_message",message:"hidden",channel:"analysis"}});
+  assert.equal(readTurnContent(f.read()[1]).answer,"Newer reply");
+  db.exec("DELETE FROM thread_items WHERE item_id='user-2'");
+  user("t3","Replacement",3,"user-3");
+  assert.equal(readTurnContent(rows[1]),null);
 });
 
 // 同一目录兼容无可用文件 ID、粗粒度时间戳的 Windows 卷。用隔离文件冻结 stat 数值，保证每次都能复现。

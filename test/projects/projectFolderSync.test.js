@@ -100,6 +100,161 @@ test("unlinking a reused file path follows the displayed session owner, not anot
   assert.equal(fs.readFileSync(to, "utf8"), "original");
 });
 
+test("the original owner can link a new file at the old path without diverting historical edits", async t => {
+  const { home, folder } = setup(t);
+  const from = path.join(folder("old"), "report.md"), to = path.join(folder("new"), "report.md");
+  const sessionKey = "claude:owner";
+  const link = () => transferFileSystemEntries(null, {
+    baseHome: home, targetSessionKey: sessionKey, sourcePaths: [from], mode: "linkSessionOnly",
+  });
+  const links = () => getSessionExtraFiles(sessionKey, { baseHome: home });
+  const history = () => finalizeSessionFiles({ sessionKey, rawEdited: [from], baseHome: home });
+  fs.writeFileSync(from, "original");
+  await link();
+  fs.renameSync(from, to);
+  withFileRemaps([{ from, to, key: sessionKey }], home, save => save());
+  fs.writeFileSync(from, "replacement", { flag: "wx" });
+  await link();
+  await link();
+  assert.deepEqual(links(), [to, from]);
+  assert.equal(detachSessionFile(sessionKey, to, home, { linkOnly: true }).ok, true);
+  assert.deepEqual(links(), [from]);
+  assert.equal(history().find(f => f.kind === "edited").path, to);
+  assert.equal(history().find(f => f.linked).path, from);
+  const session = { id: "owner", harness: "claude", files: history() };
+  const project = { path: path.dirname(to), canOpenFolder: true, sessions: [session] };
+  const view = require("../../src/core/sessionGroupProjection").sidebarFileView({ projects: [project], sessions: [session] });
+  assert.deepEqual(view.projects[0].sessions[0].outputFolders.map(f => f.path), [fs.realpathSync.native(path.dirname(from))]);
+  assert.equal(view.projects[0].outputs[0].path, fs.realpathSync.native(to));
+  detachSessionFile(sessionKey, from, home);
+  assert.deepEqual(links(), []);
+  assert.deepEqual(history().map(f => f.path), [to]);
+  await link();
+  const renamed = await renameFileSystemEntry(null, { oldPath: from, newName: "second.md", baseHome: home });
+  assert.equal(renamed.ok, true);
+  assert.deepEqual(links(), [renamed.newPath]);
+  assert.equal(history().find(f => f.kind === "edited").path, to);
+  assert.equal(fs.readFileSync(renamed.newPath, "utf8"), "replacement");
+  assert.equal(detachSessionFile(sessionKey, renamed.newPath, home, { linkOnly: true }).ok, true);
+  assert.deepEqual(links(), []);
+});
+
+test("an external rename refreshes unchanged logs and survives restart without guessing from a basename", async t => {
+  const { home, folder } = setup(t);
+  const projectPath = folder("repo"), old = path.join(projectPath, "file.md"), next = path.join(folder("repo/nested"), "new.md");
+  const sessionKey = "codex:external";
+  fs.writeFileSync(old, "original");
+  await transferFileSystemEntries(null, { baseHome: home, targetSessionKey: sessionKey, sourcePaths: [old], mode: "linkSessionOnly" });
+  const raw = JSON.parse(fs.readFileSync(path.join(home, ".multi-harness-hub", "session-extra-files.json"), "utf8"));
+  assert.deepEqual(raw[sessionKey], [old]);
+  assert.ok(Object.values(raw).every(list => list.every(entry => typeof entry === "string")), "2.3.0 still accepts the link store");
+  fs.renameSync(old, next);
+  fs.writeFileSync(path.join(folder("repo/other"), "file.md"), "not the requested file");
+  const tree = require("../../src/core/fileTreeSync");
+  const before = tree.sessionFilesRemapSig(home);
+  const resolved = execFileSync(process.execPath, ["-e", [
+    'const [lib, home, sessionKey, projectPath] = process.argv.slice(1);',
+    'const files = require(lib).getSessionExtraFiles(sessionKey, {projectPath, baseHome: home});',
+    'process.stdout.write(JSON.stringify(files));',
+  ].join("\n"), require.resolve("../../src/core/fileTreeSync"), home, sessionKey, projectPath]);
+  assert.deepEqual(JSON.parse(resolved), [next]);
+  assert.notEqual(tree.sessionFilesRemapSig(home), before);
+  assert.deepEqual(getSessionExtraFiles(sessionKey, { baseHome: home }), [next]);
+  const last = path.join(projectPath, "final.md");
+  fs.renameSync(next, last);
+  tree.invalidateRelocationScanCache();
+  assert.deepEqual(getSessionExtraFiles(sessionKey, { baseHome: home, projectPath }), [last]);
+  assert.equal(applyPathRemaps(old, home), last);
+});
+
+test("Finder relocation rechecks source and target identities under the remap lock", t => {
+  const { home, folder } = setup(t);
+  const repo = folder("repo");
+  const tree = require("../../src/core/fileTreeSync");
+  const lock = tree.resolvePathRemapStorePath(home) + ".mhh.lock";
+  const lookup = file => tree.resolveTrackedFilePath(file, { baseHome: home, projectPath: repo });
+  for (const mode of ["restore", "replace"]) {
+    const old = path.join(repo, mode), next = old + ".moved";
+    fs.writeFileSync(old, "original");
+    assert.equal(lookup(old), old);
+    fs.renameSync(old, next);
+    tree.invalidateRelocationScanCache();
+    const open = fs.openSync;
+    let called = false;
+    const race = t.mock.method(fs, "openSync", (file, ...args) => {
+      if (file === lock && !called) {
+        called = true;
+        if (mode === "restore") fs.writeFileSync(old, "unrelated");
+        else {
+          fs.renameSync(next, next + ".safe");
+          fs.writeFileSync(next, "unrelated");
+        }
+      }
+      return open(file, ...args);
+    });
+    assert.equal(lookup(old), "");
+    race.mock.restore();
+    assert.equal(called, true);
+    assert.equal(applyPathRemaps(old, home), old);
+  }
+});
+
+test("Git recovers a verified rename across root moves and branch changes without writing raw history", async t => {
+  const { home, folder } = setup(t);
+  const repo = folder("workspace/repo"), previous = path.join(home, "previous");
+  const sessionKey = "antigravity:previous";
+  const old = "media/old name.js", next = "media/new 名称.js", final = "media/renamed.js";
+  const prevPath = path.join(previous, old), finalPath = path.join(repo, final);
+  const git = (...args) => execFileSync("git", ["-c", "user.name=Hub", "-c", "user.email=test@example.org", ...args], { cwd: repo });
+  const commit = () => { git("add", "-A"); git("commit", "-qm", "fixture"); };
+  git("init", "-q");
+  folder("workspace/repo/media");
+  fs.writeFileSync(path.join(repo, old), "one");
+  for (const name of ["left.js", "right.js"]) fs.writeFileSync(path.join(repo, name), "duplicate");
+  commit();
+  const first = git("rev-parse", "HEAD").toString().trim();
+  git("mv", old, next);
+  git("mv", "left.js", "a.js");
+  git("mv", "right.js", "b.js");
+  commit();
+  git("mv", next, final);
+  commit();
+  fs.appendFileSync(finalPath, " + edited after rename");
+  commit();
+  const tree = require("../../src/core/fileTreeSync");
+  tree.recordPathRemap(previous, repo, home);
+  const ledger = path.join(home, ".multi-harness-hub", "session-extra-files.json");
+  const raw = JSON.stringify({ [sessionKey]: [prevPath] });
+  fs.writeFileSync(ledger, raw);
+  const get = () => getSessionExtraFiles(sessionKey, { baseHome: home });
+  const history = () => finalizeSessionFiles({ sessionKey, rawEdited: [prevPath, path.join(repo, "left.js")], baseHome: home });
+  const workspace = { isTrusted: false, workspaceFolders: [{ uri: { scheme: "file", fsPath: repo } }],
+    onDidChangeWorkspaceFolders: () => ({ dispose() {} }) };
+  const { trackGitFileRenames } = require("../../src/services/gitFileRenames");
+  const tracker = trackGitFileRenames({ workspace }, () => {}, home);
+  t.after(() => tracker.dispose());
+  await tracker.ready;
+  assert.deepEqual(get(), []);
+  workspace.isTrusted = true;
+  await tracker.refresh();
+  assert.deepEqual(get(), [finalPath]);
+  assert.deepEqual(history().map(f => f.path), [finalPath]);
+  assert.equal(history()[0].linked, true);
+  assert.equal(fs.readFileSync(ledger, "utf8"), raw);
+  assert.equal(applyPathRemaps(prevPath, home), path.join(repo, old));
+  git("checkout", "-q", "--detach", first);
+  await tracker.refresh();
+  assert.deepEqual(get(), [path.join(repo, old)]);
+  git("checkout", "-q", "-");
+  await tracker.refresh();
+  assert.deepEqual(get(), [finalPath]);
+  assert.ok(detachSessionFile(sessionKey, finalPath, home, { linkOnly: true }).ok);
+  assert.deepEqual(get(), []);
+  assert.deepEqual(history().map(f => f.path), [finalPath]);
+  detachSessionFile(sessionKey, finalPath, home);
+  assert.deepEqual(history(), []);
+});
+
 // 不手工注入目录对象。从实际导入、持久化、提供器收集一直走到Git 和搜索共用的关联文件索引。
 test("session folders follow new files, exclude detached children and retain explicit links beyond the log limit", async t => {
   const { home, folder } = setup(t);
@@ -334,7 +489,7 @@ test("expanded directories share a fresh Git snapshot and imports respect collap
     const source = path.join(path.dirname(repo), "copy.md");
     const host = {
       Uri: { file: fsPath => ({ fsPath }) },
-      window: { setStatusBarMessage() {}, showOpenDialog: () => [{ fsPath: source }] },
+      window: { setStatusBarMessage() {}, showOpenDialog: () => [{ scheme: "file", fsPath: source }] },
       workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) },
     };
     let statuses = 0;

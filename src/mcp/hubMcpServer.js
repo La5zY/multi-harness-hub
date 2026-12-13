@@ -59,6 +59,7 @@ const {
   patchDocSection,
   appendDocSection,
   getProjectTaskBoard,
+  sharedBoard,
   proposeGoalTaskDag,
   upsertProjectTask,
   updateProjectTaskStatus,
@@ -166,7 +167,7 @@ function roomShareSnapshot(projectPath, projectName, { artifactId, syncProjectSt
     const board = JSON.parse(boardText);
     if (!board || !Array.isArray(board.tasks) || !board.tasks.every(task => task && typeof task.id === "string" &&
         (task.dependsOn === undefined || Array.isArray(task.dependsOn))) || (board.goal !== undefined && typeof board.goal !== "string")) throw new Error("Invalid project task board");
-    snapshot.tasks = board.tasks;
+    snapshot.tasks = sharedBoard(board).tasks;
     if (board.goal !== undefined) snapshot.goal = board.goal;
   }
   const memory = read(bucket.memoryFile);
@@ -332,6 +333,7 @@ const MCP_TOOLS = [
           status: S("proposed | approved | in_progress | review_gate | done"),
           dependsOn: ARR(),
           checkpointRequired: B(),
+          permission: S("review or workspace-write (Codex only, requires human approval)"),
         },
         required: ["title"],
       }),
@@ -350,6 +352,7 @@ const MCP_TOOLS = [
       status: S(),
       dependsOn: ARR(),
       checkpointRequired: B(),
+      permission: S("review or workspace-write (Codex only, requires human approval)"),
       artifactId: S(),
     },
     ["title"]
@@ -569,6 +572,7 @@ function createStudioResult(create, args, projectPath, projectName) {
 
 // 按工具名称分发并执行对应的 MCP 工具逻辑，返回结构化 JSON 结果
 async function executeMcpTool(name, rawArgs = {}) {
+  if (process.env.MHH_WORKFLOW === "1") return {ok:false,error:"Automated runs cannot use the Hub MCP server"};
   const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
   const { projectPath, projectName } = _resolveProject(args);
 
@@ -843,21 +847,27 @@ async function executeMcpTool(name, rawArgs = {}) {
     case "hub_task_propose_dag":
       return {
         ok: true,
-        ...proposeGoalTaskDag({
+        ...sharedBoard(proposeGoalTaskDag({
           projectPath,
           projectName,
           goal: args.goal,
           tasks: args.tasks,
           replaceExisting: Boolean(args.replaceExisting),
           baseHome: BASE_HOME,
-        }),
+        })),
       };
     case "hub_task_upsert":
-      return upsertProjectTask({ projectPath, projectName, task: args, baseHome: BASE_HOME });
     case "hub_task_update_status":
-      return updateProjectTaskStatus({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_task_delete":
-      return deleteProjectTask({ projectPath, projectName, taskId: args.taskId, baseHome: BASE_HOME });
+    case "hub_task_delete": {
+      const scope = {projectPath,projectName,baseHome:BASE_HOME,taskId:args.taskId};
+      const result = name === "hub_task_upsert" ? upsertProjectTask({...scope,task:args}) :
+        name === "hub_task_delete" ? deleteProjectTask(scope) : updateProjectTaskStatus({
+          ...scope,status:args.status,assignee:args.assignee,resultSummary:args.resultSummary,artifactId:args.artifactId,
+        });
+      if (result.board) result.board = sharedBoard(result.board);
+      if (result.task) result.task = result.board.tasks.find(t=>t.id === result.task.id);
+      return result;
+    }
 
     /* ---- Studio Common & Deck ---- */
     case "hub_studio_list":

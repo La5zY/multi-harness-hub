@@ -6,12 +6,15 @@
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
 
-## 2.3.0 联动检查
+## 联动检查
 
 | 联动路径 | 关键断言 | 可重复验证 |
 | --- | --- | --- |
+| 任务看板与多模型工作流 | 第五项仍可派发，可展开整张图。待验收结果不进入共享记忆。暂停、并发点击、换助手与迟到回执不能解锁未完成的下游 | `projectWorkflow.test.js`、`webviewRenderingSafety.test.js` |
+| 幻灯片创建、追加和重排 | 重复 ID、旧数据歧义和未知页不能覆盖 JSON 或两份 HTML | `studioOwnership.test.js` |
 | 侧栏、搜索、Git 审查 | 外部引用不会选中另一个仓库。子项目按真实目录限界，独立工作树保留实际分支 | `workspaceProjects.test.js` 使用多个临时仓库 |
-| 文件移动、重建同名文件、解除关联 | 合并成员仍在使用的文件不移动。新文件不继承另一会话的路径映射。解绑只影响指定来源 | `mergedMemory.test.js`、`projectFolderSync.test.js`、`projectDeletionAndRecovery.test.js` |
+| 连续合并、重建同名文件、解除关联 | 第二次合并继续预览已移动的产出，排除共享、被替换和未保存的文件。同一会话可关联旧位置的新文件，原编辑仍指向已迁移的文件 | `mergedMemory.test.js`、`projectFolderSync.test.js` |
+| 代码改名、历史引用与恢复 | 实测磁盘移动、多个 Git 改名、切换分支和同内容歧义。模拟用户重绑时打开了旧路径、在另一窗口拆组或选中远程资源，保留原记录。浏览器验证失效引用菜单可见 | `projectFolderSync.test.js`、`projectDeletionAndRecovery.test.js`、`projectSidebar.ui.test.js` |
 | 轮次、监控、呼吸灯 | 不同会话不共用增量读取进度。后台任务通知不点亮主对话，子目录下的同名文件按实际工作目录解析 | `liveTurnOutline.test.js`、`codexActivity.test.js`、`nativePublicHistory.test.js` 使用临时日志和数据库 |
 | 拖放、原生上传、剪贴板 | 原生已处理的路径不会重复写剪贴板，混合投递失败不能显示全部成功 | `attachmentBridge.test.js` 用模拟提供方，`finderAttachment.ui.test.js` 在 macOS 虚拟显示器上验证拖放 |
 | 受限窗口、远程窗口、本机助手 | 拦截跨窗口接力、本机规则同步和工作树创建。保留已有偏好，检查安装索引中的 MCP 脚本路径 | `handoffFlow.test.js`、`featureContracts.test.js` 使用模拟窗口和临时配置。已被旧版本覆盖的偏好不会自动恢复 |
@@ -62,7 +65,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | --- | --- |
 | 总 | `node test/hub.test.js`。主用例区分纯断言、文件/SQLite/Git 集成、真实 stdio、HTTP/SSE，以及源码字符串契约；不要把总用例数视为端到端场景数。 |
 | 契 | `node --test test/platform/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
-| 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js`。检查点击、并发活动、项目与原生焦点、重载、读标记。 |
+| 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js` 检查窗口隔离、并发活动、点击优先级、读标记和焦点。`test/ui/mergedHistoryEditor.ui.test.js` 重载隔离的 VS Code，检查左侧高亮及发给原生侧聊的目标 ID。 |
 | 项 | `test/projects/workspaceProjects.test.js`、`test/projects/globalProjects.test.js`、`test/projects/projectNesting.test.js`、`test/projects/projectFolderSync.test.js`、`test/projects/projectDeletionAndRecovery.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
 | 并 | `test/history/mergedMemory.test.js`、`test/history/sessionGroups.test.js`、`test/history/sessionGroupController.test.js`、`test/history/mergedSessionHistory.test.js`、`test/history/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
 | 轮 | `test/navigation/turnRailHost.test.js`、`test/navigation/codexRailJump.test.js`、`test/navigation/codexAccessibilityNavigation.test.js`、`node test/ui/turnRailInteraction.ui.test.js`。覆盖路由、原生接口适配、真实浏览器点击与拖动。 |
@@ -72,7 +75,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 
 当前仓库在面向 `main` 的 PR 上运行 CodeQL。本分支将托管审查更新到 Astra 6.3，合入默认分支后对后续 PR 生效。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
 
-## 命令面板的 26 项公开操作
+## 命令面板的 27 项公开操作
 
 以下 ID 前缀均为 `harnessHub.`。契逐项验证每个 ID 都有注册；表中另列操作本身的测试层级。
 
@@ -88,7 +91,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `switchCodex` | 直接切到 Codex | 导，当前窗口 URI 路由与拒绝回执通过 |
 | `switchClaude` | 直接切到 Claude Code | 总，模拟提供方路由通过 |
 | `mergeSessionHistories` | 指定保留入口和原生来源，跨项目时可预览并确认移动文件 | 并，模拟选择器，检查磁盘、映射与分组 |
-| `viewMergedMemory` | 查看合并记忆，按项目、会话、分类和关键词筛选，追溯引用、处理冲突、编辑和复制 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js` 覆盖三端公开记录、分组修改与 Chromium 交互 |
+| `viewMergedMemory` | 查看新增会话数、实际移动数、来源答复、置顶项和目标 Git 快照。支持复制交接摘录、筛选记忆、追溯引用、处理冲突和编辑 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js`、`test/ui/projectSidebar.ui.test.js` 覆盖旧组、三端公开记录、分组修改和 Chromium 交互 |
 | `viewMergedHistory` | 显式打开只读历史，支持分页、刷新和嵌入图预览 | 并、屏，分页、图片授权和阅读器路由通过 |
 | `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件当前位置 | 并，实测持久化 |
 | `refreshSessions` | 重新采集原生项目与会话；保留手动选择 | 总、导，模拟通过 |
@@ -101,6 +104,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `cleanOrphanedRecords` | 预览并复核孤儿项目/会话；保留仍有归属的工作树 | 项，实测文件、删除失败及恢复 |
 | `askSideQuestion` | 临时旁路问答；显式宿主失败不自动切换模型 | 契验证递归拒绝，总验证路由；命令面板入口使用模拟宿主，另以实际 Codex 独立旁路请求确认收到非空答复 |
 | `attachFilesToSideChat` | 导入一个/多个文件或目录并按宿主能力传递 | 总，原生命令、混合附件计数、降级都用模拟宿主验证 |
+| `previewAttachments` | Explorer 多选预览，或按住 Alt / Option 拖入 Hub 接收区，确认后附加。正常投递后点击状态栏回看，也可从命令面板打开 | 本机按需读取一项，确认时复核会话和文件身份。原生输入框独立接收的图片由原生预览 |
 | `useAsProject` | 选择目录可独立建项。文件优先定位最深层已登记项目，无匹配时确认登记仓库或所在目录 | 项检查边界、取消、嵌套和重启。安装包用例检查宿主命令 |
 | `enableLiquidGlass` | 部署透明主题、CSS 与原生面板装饰，涉及系统权限 | 总、屏，配置与最终绘制分开验证；本轮未改系统权限 |
 | `reloadWorkbench` | 调用 VS Code 的重载窗口命令 | 契，入口通过；未中断正在工作的 IDE |
@@ -128,8 +132,9 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
 | Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
 | Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
+| Nexus 自动工作流 | `workflowAction` | `projectWorkflow.test.js` 覆盖授权、按依赖交接、人工检查点、返工、暂停与并发窗口。CLI 测试使用隔离回执，真实账号的额度和服务可用性需在运行时确认 |
 | Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
-| 轮次栏 | `ready`；`setRailUiState`；`attachDroppedFiles`；`jumpToSessionTurn` | 轮、屏：侧聊首页、窄侧栏、点击/悬停/拖动、附件投递不触发轮次跳转，迟到/跨会话回执不会移动选中环 |
+| 轮次栏 | `ready`、`setRailUiState`、`attachDroppedFiles`、`jumpToSessionTurn`、`turnRange` | 滚轮、方向键及轮次号按需读取连续范围。圆点可定位公开提问和答复，原生视口单独核验。拖放不触发跳转，过期回执不移动选中环。 |
 
 **其他可见功能**　Agent Sessions 支持项目和会话折叠、运行呼吸灯、用户手动高亮、未读与置顶、Git 变更提示及文件摘要。Nexus 跟随左树选择，显示并行活动、待处理事项、恢复卡片、Git 雷达、按模型拆分的用量、简报、共享制品与房间入口。总、导、项验证快照及过滤；屏验证部分 DOM 状态。单机统计不等于厂商账单，所有卡片也未在每个主题和分辨率逐像素验证。
 
@@ -145,13 +150,13 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `enabledHarnesses` | 三个宿主 | 设置可见宿主；总验证原生聚合；切换不改变原生数据 |
 | `hideAutomatedReviews` | true | 过滤自动审查线程；总以临时 Codex 记录验证 |
 | `maxSessionsPerHarness` | 50 | 限制每一宿主加载的近期会话数；总验证采集，范围 5–200 |
-| `worktreeSharedPaths` | node_modules、.venv、venv、.env、.env.local | 工作树按配置共享未跟踪路径；总用真实仓库验证链接 |
+| `worktreeSharedPaths` | node_modules、.venv、venv | 明确的空数组关闭共享。敏感文件须主动添加，`@orca` 表示信任仓库的共享列表。使用临时 Git 仓库验证 |
 | `autoPromptReload` | true | 同版本重建、跨进程同步时提示选择重载；总验证构建标记与重载信号 |
 | `autoReaderMode` | true | Markdown、HTML、PDF、代码按类型选择阅读器；总测试分类与预览服务，PDF 最终依赖本机预览器 |
 | `takeOverPrimarySidebar` | true | 控制平台主侧栏快捷键和会话视图；契核对 when 与宿主命令，屏测 Explorer 布局 |
 | `autoMountStandaloneWorkspace` | true | 独立会话在目标窗口准备好后恢复；导验证原窗口与挂载顺序 |
 | `autoFollowSystemTheme` | true | 根据系统外观使用透明亮/暗主题；总验证主题与配置，未经历完整日出日落周期 |
-| `finderFileDrops` | codex | macOS 文件拖放可独立于轮次目录开启。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。纯 PNG、JPEG、WebP 拖入 Codex 由原生输入框接收，混合批次由 Hub 处理。可选 all 或 off。 |
+| `finderFileDrops` | all | macOS 文件拖放可独立于轮次目录开启。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。纯 PNG、JPEG、WebP 拖入 Codex 由原生输入框接收，混合批次由 Hub 处理。可选 codex 或 off。 |
 | `sideChatTurnRail` | true | 三端原生侧聊才挂载对应轮次栏；总、轮验证首页隐藏和设置门槛，用户当前会话不变 |
 
 四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideTurnRail.antigravity`、`.codex`、`.claude`。侧聊视图还依赖该宿主已安装、Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。
@@ -213,7 +218,8 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 三端发送、终端与桌面回退 | 总、接验证模拟 provider、CLI 参数、回执和会话采用。是否实际运行外部二进制、系统权限以及厂商登录分别依赖安装机器 |
 | 三端上下文与共享记忆 | 总、项、契使用临时 HOME 验证规则、交接、术语及制品关系；同名项目必须以目录身份隔离 |
 | Codex 原生轮次定位 | 轮验直达可见消息、虚拟长历史、手动滚动、取消、确认/仅派送的区别；真实用户账号的每次滚动位置无法用模拟断言替代 |
-| Claude、Antigravity 原生轮次定位 | 总以命令适配器检查正确调用和取消；第三方命令的成功返回不提供每次滚动的最终像素 |
+| Claude、Antigravity 原生轮次定位 | 命令适配器测试覆盖短路径及长距离手动取消。Claude 的 60、61 和 25,000 轮会话选倒数第二轮均只派发两个命令。第三方命令不提供滚动到达回执。 |
+| 任意轮次原文定位 | 三家各 10,001 轮合成日志，核对重名、同前缀、跨块正文、文件换代与撤回。Chromium 联接真实索引和界面，验证第 1、3,747、10,001 轮、前后翻轮及新答复刷新。原生不可确认时在侧聊内显示提问与最新公开答复，可用 Try in chat 继续原生导航。 |
 | 从源码本机部署 | `install.sh`、`install.ps1`、`Install-Workbench.command`、npm deploy/doctor。总验证只读模式、预检逻辑与部署脚本契约。开发者这次未在三套干净系统执行全部安装、权限变更和卸载 |
 | 主题/安装更新与卸载 | 总检查外观文件、主题注册、更新信号及卸载钩子；屏验证 Explorer 共存与绘制。系统级权限弹窗、每个 VS Code 派生发行版属于环境验收 |
 | 离线 VSIX / 官方发布 | npm build 离线打包；正式工作流用 vsce 检查版本标签、测试、打包和上传产物，发布 Marketplace 与 Open VSX。公开可下载性须另查对应商店。发布标签与本次本地测试是独立证据 |

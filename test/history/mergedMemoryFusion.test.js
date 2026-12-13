@@ -26,6 +26,26 @@ function simulatedGroup(t) {
   };
 }
 
+test("progress uses the final Codex reply and filters control data, tools and commentary", async t => {
+  const write = simulatedGroup(t);
+  const message = (text, phase) => ({ type: "response_item", timestamp: stamp,
+    payload: { type: "message", role: "assistant", phase, content: [{ type: "output_text", text }] } });
+  const { reports, items } = await buildMergedMemory([
+    write("codex", "target", [meta("target"), prompt("hello")]),
+    write("codex", "source", [
+      meta("source"), message("Too old", "final_answer"),
+      message("Fixed v2.4.2.\npassword: private\nNext step: restart\n<oai-mem-citation>private", "final_answer"),
+      message("In progress", "commentary"), message("Internal", "analysis"),
+      { ...message("Still working"), channel: "commentary" },
+      { ...message("Working"), payload: { ...message("Working").payload, channel: "commentary" } },
+    ]),
+  ]);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].key, "codex:source");
+  assert.equal(reports[0].timestamp, stamp);
+  assert.deepEqual(reports[0].ids.map(id => items.find(item => item.id === id).text), ["Fixed v2.4.2.", "restart"]);
+});
+
 test("three native formats share evidence without changing the source files", async t => {
   const write = simulatedGroup(t);
   const sources = [

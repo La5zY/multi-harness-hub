@@ -244,6 +244,14 @@ async function checkOutputFolders(page, send) {
     await send({ ...state, ...sidebarFileView(snapshot, unlinked), initialLoad: false });
     assert.equal(await row("codex:code").locator(".session-folder-links").count(), 0);
     assert.equal(await linked.count(), 1);
+    const missing = sidebarFileView(snapshot, unlinked);
+    missing.projects[0].sessions.find(s => s.id === shared.id).hasMissingLinks = true;
+    await send({ ...state, ...missing, initialLoad: false });
+    await row("codex:code").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Manage Links · Missing File or Folder…" }).click();
+    assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {
+      type: "detachSessionFile", sessionKey: "codex:code", chooseLinked: true,
+    });
     const sourceLinks = unlinked.map(s => s.id === previous.id
       ? { ...s, files: [...s.files, { path: archive, isDir: true, kind: "linked" }] } : s);
     await send({ ...state, ...sidebarFileView(snapshot, sourceLinks), initialLoad: false });
@@ -661,6 +669,29 @@ async function checkMergedHistoryMenu(page, send) {
   await menu.getByText("Dissolve History Group", { exact: true }).click();
   assert.equal(await page.evaluate(() => window.sent.at(-1).type), "dissolveHistoryGroup");
   await page.mouse.move(0, 0);
+  // 只提示新合并。查看进度不打开原生会话，普通单击仍打开用户所选的续聊目标。
+  const showReceipt = async at => {
+    const item = { ...grouped, lastMerge: { at, added: 1, moved: 2 } };
+    await send({ type: "state", initialLoad: true, sessions: [item], standaloneSessions: [item] });
+  };
+  await showReceipt(1100);
+  assert.equal(await memory.textContent(), "Progress · 2");
+  assert.match(await memory.getAttribute("title"), /2 files moved · No Git merge/);
+  await memory.click();
+  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), request);
+  assert.equal(await memory.textContent(), "Progress · 2");
+  const reviewed = at => send({ type: "mergeReviewed", key: "claude:group-target", at });
+  await reviewed(1100);
+  assert.equal(await memory.textContent(), "Memory · 2");
+  await page.mouse.move(0, 0);
+  await showReceipt(1100);
+  assert.equal(await memory.textContent(), "Memory · 2");
+  await showReceipt(2200);
+  await reviewed(1100);
+  assert.equal(await memory.textContent(), "Progress · 2");
+  await row.click();
+  assert.equal(await page.evaluate(() => window.sent.at(-1).type), "openSession");
+  await page.mouse.move(0, 0);
 }
 
 // 在 Chromium 中真实拖放会话，验证合并、迁移与物料投递互斥。两个项目和两个原生 ID 故意重名。
@@ -884,6 +915,94 @@ async function checkAttachmentDrop(page) {
   }
 }
 
+// 侧栏内完成动作和助手两次选择，返回、取消及变更设置都不能派发。
+async function checkCollaborationMenu(page, send) {
+  const session = { harness: "codex", id: "work", title: "Review the release", gitRepoRoot: "/work" };
+  const snapshot = { type: "state", initialLoad: true, projects: [], sessions: [session], standaloneSessions: [session] };
+  await page.mouse.move(0, 0);
+  await send(snapshot);
+  await page.locator('[data-filter="codex"]').click();
+  const row = page.locator('[data-session-key="codex:work"]');
+  const menu = page.locator(".ctx-menu.open");
+  const item = name => menu.getByRole("menuitem", { name });
+  const start = await page.evaluate(() => window.sent.length);
+  const requests = () => page.evaluate(start => window.sent.slice(start).filter(m =>
+    ["collaborate", "openSession", "openOmniSearch"].includes(m.type)), start);
+  await row.hover();
+  const button = row.locator(".session-actions button");
+  await button.click();
+  const first = await menu.boundingBox();
+  await item("Continue Work").click();
+  const second = await menu.boundingBox();
+  assert.deepEqual([second.x, second.y, second.width], [first.x, first.y, first.width]);
+  // 菜单展开时切换主题，颜色应即时更新，不能影响键盘选择。
+  for (const [theme, paper, ink] of [
+    ["vscode-light", "rgb(249, 251, 255)", "rgb(27, 37, 56)"],
+    ["vscode-dark", "rgb(32, 36, 45)", "rgb(236, 239, 245)"],
+    ["vscode-high-contrast", "rgb(0, 0, 0)", "rgb(255, 255, 255)"],
+    ["vscode-high-contrast-light", "rgb(255, 255, 255)", "rgb(0, 0, 0)"],
+  ]) {
+    const colors = await menu.evaluate((el, [theme, paper, ink]) => {
+      document.body.className = theme;
+      document.body.style.setProperty("--vscode-menu-background", paper);
+      document.body.style.setProperty("--vscode-menu-foreground", ink);
+      const agent = el.querySelector(".ctx-item:not(.ctx-back)");
+      return [getComputedStyle(el).backgroundColor, getComputedStyle(agent).color];
+    }, [theme, paper, ink]);
+    assert.deepEqual(colors, [paper, ink]);
+  }
+  assert.deepEqual(await menu.locator("small").allTextContents(), [
+    "Resume here", "Use summary", "Use summary",
+  ]);
+  assert.match(await menu.locator(":focus").innerText(), /Codex/);
+  await page.keyboard.press("Escape");
+  assert.equal(await menu.locator(":focus").textContent(), "Continue Work");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  assert.match(await menu.locator(":focus").innerText(), /Antigravity/);
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await menu.locator(":focus").textContent(), "Hand Off Session");
+  await page.keyboard.press("Escape");
+  assert.ok(await button.evaluate(el => el === document.activeElement));
+  assert.deepEqual(await requests(), []);
+
+  await row.click({ button: "right" });
+  await item("Hand Off Session").click();
+  await item(/Claude Code/).click();
+  assert.deepEqual(await requests(), [{ type: "collaborate", intent: "handoff", sourceHarness: "codex",
+    targetKind: "session", targetHarness: "claude", sessionId: "work", projectId: "", projectPath: "", projectName: "" }]);
+  assert.equal(await menu.count(), 0);
+  await row.click({ button: "right" });
+  await item("Continue Work").click();
+  // 重载时旧选择可能仍指向已关闭的助手，不能把侧栏切到不可见的过滤标签。
+  await send({ ...snapshot, enabledHarnesses: ["codex"], manualSelection: { sessionKey: "claude:old" } });
+  assert.equal(await menu.count(), 0);
+  await page.setViewportSize({ width: 185, height: 310 });
+  await row.click({ button: "right" });
+  await item("Isolated Worktree").click();
+  assert.equal(await menu.locator(".ctx-item:not(.ctx-back)").count(), 1);
+  const box = await menu.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 185 && box.y >= 0 && box.y + box.height <= 310);
+  assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(await menu.locator(".ctx-back").evaluate(el => getComputedStyle(el, "::after").display), "none");
+  await item(/Back/).click();
+  await item("Continue Work").click();
+  await page.keyboard.press("Enter");
+  assert.equal((await requests())[1].targetHarness, "codex");
+  assert.equal((await requests())[1].intent, "continue");
+  await page.setViewportSize({ width: 400, height: 900 });
+  const project = { id: "repo", path: "/repo", name: "Atlas", canOpenFolder: true, git: { branch: "main" }, sessions: [] };
+  await page.mouse.move(0, 0);
+  await send({ ...snapshot, enabledHarnesses: ["codex", "claude"], projects: [project] });
+  await page.locator(".project-header").click({ button: "right" });
+  assert.equal(await item("Hand Off Session").count(), 0);
+  await item("Isolated Worktree").click();
+  await item(/Claude Code/).click();
+  assert.deepEqual((await requests())[2], { type: "collaborate", intent: "branch", targetHarness: "claude",
+    targetKind: "project", projectId: "repo", projectName: "Atlas", projectPath: "/repo" });
+  assert.equal((await requests()).length, 3);
+}
+
 // 在无头浏览器中验证添加项目、模型筛选、活动灯和项目拖放。
 async function run() {
   const { chromium } = require("playwright-core");
@@ -1012,6 +1131,7 @@ async function run() {
     await checkUniqueProjectRoot(page, send);
     await checkSharedProjectFiles(page, send);
     await checkOutputFolderChanges(page, send);
+    await checkCollaborationMenu(page, send);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

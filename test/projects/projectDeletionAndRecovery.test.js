@@ -191,6 +191,49 @@ test("unlinking a file shown in the project tree changes only its explicit conve
   assert.equal(fs.readFileSync(file, "utf8"), "original");
 });
 
+test("repair a missing source link from the merged row without rewriting histories or accepting stale choices", async t => {
+  const home = fixture(t);
+  const { mergeSessionGroups, ungroupSession } = require("../../src/core/sessionGroups");
+  const { getSessionExtraFiles, missingSessionLinks } = require("../../src/core/fileTreeSync");
+  const key = "codex:target", source = "claude:origin", old = path.join(home, "lost.md"), next = path.join(home, "new.md");
+  fs.writeFileSync(next, "manual replacement");
+  mergeSessionGroups(key, [source], home);
+  const ledger = path.join(home, ".multi-harness-hub", "session-extra-files.json");
+  const original = JSON.stringify({ [source]: [old] });
+  fs.writeFileSync(ledger, original);
+  const row = { harness: "codex", id: "target", title: "Target", mergedSourceKeys: [source] };
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _registry: { _baseHome: home }, _visibleSessions: new Map([[key, row]]), onExternalFsMutated() {},
+  });
+  const sidebar = () => view._sidebarFiles({ projects: [], standaloneSessions: [row] }, [row]).standaloneSessions[0];
+  assert.equal(sidebar().hasMissingLinks, true);
+  assert.equal(JSON.stringify(sidebar()).includes(old), false);
+  const previous = { workspace: vscode.workspace, window: vscode.window };
+  t.after(() => Object.assign(vscode, previous));
+  vscode.workspace = { ...previous.workspace, isTrusted: true };
+  vscode.window = { ...previous.window, showQuickPick: items => items.find(i => i.description === old),
+    showWarningMessage: () => "Locate…", showOpenDialog: () => undefined };
+  const repair = () => view._handleMessage({ type: "detachSessionFile", sessionKey: key, chooseLinked: true });
+  await repair();
+  vscode.window.showOpenDialog = () => [{ scheme: "vscode-remote", fsPath: next }];
+  await repair();
+  vscode.window.showOpenDialog = () => { ungroupSession(key, home); return [{ scheme: "file", fsPath: next }]; };
+  await repair();
+  mergeSessionGroups(key, [source], home);
+  vscode.window.showOpenDialog = () => { fs.writeFileSync(old, "restored"); return [{ scheme: "file", fsPath: next }]; };
+  await repair();
+  assert.equal(fs.readFileSync(ledger, "utf8"), original);
+  assert.equal(fs.readFileSync(old, "utf8"), "restored");
+  fs.unlinkSync(old);
+  vscode.window.showOpenDialog = () => [{ scheme: "file", fsPath: next }];
+  await repair();
+  assert.equal(sidebar().hasMissingLinks, false);
+  assert.deepEqual(getSessionExtraFiles(source, { baseHome: home }), [next]);
+  assert.deepEqual(getSessionExtraFiles(key, { baseHome: home }), []);
+  assert.equal(missingSessionLinks(home).size, 0);
+  assert.equal(fs.readFileSync(next, "utf8"), "manual replacement");
+});
+
 test("project labels survive restart and only a confirmed folder rename changes the path", async t => {
   const home = fs.realpathSync(fixture(t));
   const dir = path.join(home, "Archive");

@@ -7,7 +7,7 @@ const { withFileLockSync, matchesRegularFile } = require("./fileStore");
 const { isExplicitSessionLink } = require("./sessionFiles");
 const { HOME, isTooBroadDir, isStrictSubpath } = require("./workspacePaths");
 const { readProjectTopology, resolveProjectTopologyStorePath, matchesProjectDirectory, readDirectoryIdentity } = require("./projectFolderStore");
-const { recordedReads, withFileRemaps, allocateUniqueDestPath, readPathRemapStore, applyPathRemaps } = require("./fileTreeSync");
+const { fileIdentity, recordedReads, withFileRemaps, allocateUniqueDestPath, readPathRemapStore, applyPathRemaps } = require("./fileTreeSync");
 
 const inspect = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const sessionKey = session => session.harness + ":" + session.id;
@@ -61,7 +61,21 @@ function planSessionFileMoves(sessions, { targetKey, projectPath }, sourceKeys, 
   const { records, sessionOverrides } = projectsAt(home);
   const destination = currentProject(records, target?.projectPath || projectPath, home);
   const seen = new Set();
-  const reserved = new Set(Object.keys(readPathRemapStore(home).remaps).map(pathKey));
+  const { remaps } = readPathRemapStore(home);
+  const reserved = new Set(Object.keys(remaps).map(pathKey));
+  // 历史合并不会重写原生项目归属。只有上次移动的所有者和当前登记目录都吻合才可再次预览。
+  const previousMoves = new Map();
+  for (const record of Object.values(remaps)) {
+    if (record.sessionKey && sourceKeys.includes(record.sessionKey)) previousMoves.set(record.to, record);
+  }
+  const projects = [...records.values()].sort((a, b) => b.path.length - a.path.length);
+  function previousOrigin(key, file) {
+    const moved = previousMoves.get(file);
+    if (moved?.sessionKey !== key) return null;
+    const containing = projects.find(p => isStrictSubpath(p.path, file));
+    if (!containing || (moved.projectIdentity && containing.diskIdentity !== moved.projectIdentity)) return null;
+    return currentProject(records, containing.path, home);
+  }
   const otherEdits = new Set([...dirtyPaths].filter(Boolean).map(physicalKey));
   const owners = new Map();
   const linkedFolders = new Set();
@@ -97,16 +111,15 @@ function planSessionFileMoves(sessions, { targetKey, projectPath }, sourceKeys, 
     const primary = currentProject(records, root, home, !session.belongsToRealProject);
     // 以前只改了归属的会话，产出可能仍在原登记目录。仅当原生文件根落在已核验的另一项目时才接受。
     const filesRoot = session.filesRootPath;
-    const previous = sessionOverrides[key]?.projectPath && filesRoot && [...records.values()]
-      .filter(r => r.path !== root && (r.path === filesRoot || isStrictSubpath(r.path, filesRoot)))
-      .sort((a, b) => b.path.length - a.path.length)[0];
+    const previous = sessionOverrides[key]?.projectPath && filesRoot && projects
+      .find(r => r.path !== root && (r.path === filesRoot || isStrictSubpath(r.path, filesRoot)));
     const alternate = previous && currentProject(records, previous.path, home);
     for (const file of session.files || []) {
       const from = file.path;
       if (!from || file.isDir || file.kind !== "edited" || seen.has(from)) continue;
       seen.add(from);
       if (destination && isStrictSubpath(destination.path, from)) continue;
-      const origin = alternate && isStrictSubpath(alternate.path, from) ? alternate : primary;
+      const origin = previousOrigin(key, from) || (alternate && isStrictSubpath(alternate.path, from) ? alternate : primary);
       if (!origin || !destination || origin.diskIdentity === destination.diskIdentity || shared(from) ||
           busy(session) || reserved.has(pathKey(from)) || applyPathRemaps(from, home) !== from || !checkPath(from, origin, records)) {
         skipped.push(from);
@@ -116,7 +129,9 @@ function planSessionFileMoves(sessions, { targetKey, projectPath }, sourceKeys, 
       const candidate = path.join(destination.path, relative);
       try {
         const stat = inspect(from);
-        if (!stat?.isFile() || stat.nlink !== 1n || !checkPath(candidate, destination, records)) {
+        const previousFile = previousMoves.get(from)?.fileIdentity;
+        if (!stat?.isFile() || stat.nlink !== 1n || (previousFile && previousFile !== fileIdentity(stat)) ||
+            !checkPath(candidate, destination, records)) {
           skipped.push(from);
           continue;
         }

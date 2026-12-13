@@ -2,6 +2,43 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.4] - 2026-12-13
+
+- Keep Windows path separators intact when copying Antigravity file and folder references containing spaces.
+- Reopen the highlighted Agent Sessions conversation in its native Side Chat after a window reload. Background windows wait for focus. A new selection takes priority over a pending restore.
+- Keep merged conversations on their continuation target. Skip unavailable chats and never launch a terminal or desktop app during automatic restoration.
+
+## [2.4.3] - 2026-12-13
+
+- After grouping chats, show how many conversations joined and how many files moved. Open **View progress** for recent assistant replies, pinned decisions and the target Git snapshot. Git branches stay unchanged.
+- Keep progress accessible in **Memory**. Copy the short handoff only on request. Older groups can show recent reports even when the original move count is unknown.
+- Keep a quick click on a title after using a menu or progress button from triggering rename.
+
+## [2.4.2] - 2026-12-13
+
+- Prevent the standalone Conversations folder heading from flashing while Explorer restores a window. Keep the folder available for projectless chats. A real folder with the same name shows its heading when its files load or after two seconds.
+
+## [2.4.1] - 2026-12-13
+
+- Choose an agent directly in the sidebar action menu. Go back with the left arrow or Escape. Review instructions before sending.
+- Show one entry per enabled agent. The receiving client controls the model. Keep the current agent first for continuation and offer other agents first for handoff.
+- Stop if the selected agent becomes unavailable or Git cannot create the requested worktree. Cancelling a collaboration preserves pending standalone conversations.
+
+## [2.4.0] - 2026-12-13
+
+### Workflows with human checkpoints
+
+- Choose a lead and reviewer in Nexus or propose a dependency graph over MCP. Review the plan before running it in an open, trusted local project. Each project runs one step at a time.
+- Review each start and result, or authorize the read-only plan. Codex workspace edits always require separate approval and acceptance. Pause, retry, switch reviewers or request revisions without approving unfinished work.
+- See all tasks, including tasks beyond the first four. Unfinished prerequisites block completion. Only a confirmed provider quota error can trigger optional handoff to another approved assistant.
+
+### Files, attachments and navigation
+
+- Follow unambiguous Git renames in trusted workspace roots. Reconnect missing links manually. Keep newly linked files separate from historical outputs after a path is reused. Preview a second cross-project move with its current source.
+- Drag a batch or use Explorer multiselect. Hold Option or Alt over the Hub drop target to preview before attaching. Reject remote paths in local attachment commands. Keep clipboard contents when Antigravity accepts the entire batch.
+- Browse earlier turns by number, keyboard or wheel. Open the matching local transcript when a native scroll cannot be verified quickly. Avoid long chains of automatic key presses.
+- Honor empty worktree link settings. Environment files and Orca sharing now require opt-in. Reject duplicate slide IDs before a presentation is updated.
+
 ## [2.3.0] - 2026-12-13
 
 ### One shared folder per project

@@ -29,7 +29,8 @@ function fixture(home) {
     ]),
     write("antigravity", "c", "Design", ""),
   ];
-  const [group] = mergeSessionGroups("codex:a", ["claude:b", "antigravity:c"], home);
+  Object.assign(sources[0], { gitRepoRoot: "/work/Hub", gitBranch: "feature/menu", gitRepoDirtyCount: 2 });
+  const [group] = mergeSessionGroups("codex:a", ["claude:b", "antigravity:c"], home, { mergedAt: Date.now() });
   return { group, sources };
 }
 
@@ -40,6 +41,7 @@ async function verify(browser, home) {
   page.setDefaultTimeout(4500);
   const errors = [];
   const events = [];
+  const reviewed = [];
   let receive, dispose, clipboard, snapshot;
   let queue = Promise.resolve();
   const send = msg => page.evaluate(payload => new Promise(resolve => {
@@ -62,6 +64,7 @@ async function verify(browser, home) {
     },
   };
   showMergedMemory(vscode, {
+    onReviewed: (key, at) => reviewed.push([key, at]),
     baseHome: home, group, resolveSources: () => sources,
     onHistory: () => events.push("history"), onRemove: (_, key) => events.push(key),
   });
@@ -97,6 +100,11 @@ async function verify(browser, home) {
   }
 
   await wait();
+  const progress = panel.locator(".progress");
+  assert.deepEqual(reviewed, [[group.targetKey, group.lastMerge.at]]);
+  assert.match(await progress.innerText(), /\+2 chats · 0 files moved/);
+  assert.match(await progress.innerText(), /feature\/menu · 2 uncommitted/);
+  assert.equal(await button("Copy progress").count(), 0);
   assert.equal(await panel.locator("article").count(), 4);
   assert.equal(await panel.getByText("Antigravity · Unavailable").count(), 1);
   assert.equal(await button("Remove Build from group").count(), 0);
@@ -167,6 +175,8 @@ async function verify(browser, home) {
   // 另一窗口修改了记忆时，不丢草稿，不覆盖外部写入。
   await click("+ Add memory");
   await input.fill("Unfinished");
+  await send({ type: "reopen" });
+  assert.equal(await input.inputValue(), "Unfinished");
   saveGroupMemory(readSessionGroups(home)[0], [], home);
   await click("Save");
   assert.equal(await input.inputValue(), "Unfinished");
@@ -176,6 +186,15 @@ async function verify(browser, home) {
   await click("Cancel");
   await send(snapshot);
   await click("Refresh");
+  fs.appendFileSync(sources[1].filePath, JSON.stringify({
+    type: "assistant", timestamp: new Date().toISOString(), message: {role: "assistant", content: "The menu is ready.\n" + suspicious},
+  }) + "\n");
+  await send({ type: "reopen" });
+  await progress.getByText(/The menu is ready/).waitFor();
+  assert.equal(await progress.locator("img").count(), 0);
+  await click("Copy progress");
+  assert.match(clipboard, /Research[\s\S]*The menu is ready/);
+  assert.doesNotMatch(clipboard, /feature\/menu|\/work\/Hub/);
   await click("History");
   await click("Remove Research from group");
   await click("Dissolve group…");

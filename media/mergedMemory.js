@@ -32,7 +32,7 @@
   function send(type, extra = {}) {
     // 同一页面只发出一个进行中的操作，直到宿主确认或拒绝这一版的更改。
     if (!state || state.busy || layout.inert) return;
-    heading.inert = layout.inert = true;
+    heading.inert = progress.inert = layout.inert = true;
     api.postMessage({ type, revision: state.revision, ...extra });
   }
 
@@ -46,6 +46,9 @@
   heading.append(intro, tools);
 
   const notice = element("div", "notice", "Reading local conversations…");
+  const progress = element("details", "progress");
+  progress.open = true;
+  progress.hidden = true;
   notice.setAttribute("role", "status");
   const layout = element("div", "layout");
   const side = element("aside");
@@ -93,7 +96,45 @@
   controls.append(button("Cancel", () => dialog.close()), save);
   form.append(editTitle, kind, input, feedback, controls);
   dialog.append(form);
-  app.append(heading, notice, layout, dialog);
+  app.append(heading, progress, notice, layout, dialog);
+
+  // 默认展示最近加入的来源。Git 只描述目标仓库当前快照，不拿助手的文字推断提交状态。
+  function renderProgress() {
+    const value = state.progress;
+    const target = state.sources[0];
+    progress.hidden = !target || !value || state.busy;
+    progress.replaceChildren();
+    if (progress.hidden) return;
+    const { receipt, sections, pinned } = value;
+    const when = stamp => new Date(stamp).toLocaleString();
+    const summary = element("summary", "", "Latest progress");
+    const counters = receipt
+      ? `+${receipt.added} ${receipt.added === 1 ? "chat" : "chats"} · ${receipt.moved} ${receipt.moved === 1 ? "file" : "files"} moved · ${when(receipt.at)}`
+      : `${state.sources.length} chats · No saved move count`;
+    summary.append(element("span", "", counters));
+    progress.append(summary);
+    const git = target.git;
+    const status = git ? `Target Git snapshot · ${git.branch} · ${git.changes} uncommitted` : "Target Git status unavailable";
+    progress.append(element("div", "progress-git", status + " · Grouping chats does not merge Git branches."));
+    for (const report of sections) {
+      const source = state.sources.find(s => s.key === report.key);
+      if (!source) continue;
+      const label = [source === target ? "Target reply" : "Assistant report", harnessNames.get(source.harness), source.title,
+        report.timestamp && when(report.timestamp)].filter(Boolean).join(" · ");
+      const line = element("small", "", label);
+      line.title = source.key;
+      progress.append(line, element("p", "", report.text));
+    }
+    if (!sections.some(report => report.key !== target.key)) {
+      progress.append(element("small", "", "No recent visible reply from the incoming chats."));
+    }
+    if (pinned.length) {
+      progress.append(element("small", "", "Pinned memory"), element("p", "", pinned.join("\n")));
+    }
+    if (sections.length || pinned.length) {
+      progress.append(button("Copy progress", () => send("copyProgress"), "", "Copy only these reports and pinned notes. Nothing is sent."));
+    }
+  }
 
   let draft;
   function edit(item) {
@@ -288,16 +329,27 @@
     // VS Code 通过同源包装页转发状态。引导脚本可能已重写 window.parent。
     if (!event.origin || event.origin === "null" || event.origin !== window.origin || !event.source) return;
     const msg = event.data;
+    if (msg?.type === "reopen") {
+      if (!dialog.open && state && !state.busy && !layout.inert) {
+        progress.open = true;
+        window.scrollTo(0, 0);
+        send("refresh");
+      }
+      return;
+    }
     if (msg?.type !== "state" || typeof msg.revision !== "string" || !Array.isArray(msg.sources) ||
         !Array.isArray(msg.items) || !Array.isArray(msg.warnings)) return;
     if (typeof msg.busy !== "boolean" ||
+        (msg.progress && (!Array.isArray(msg.progress.sections) || !Array.isArray(msg.progress.pinned) ||
+          !msg.progress.sections.every(r => typeof r?.key === "string" && typeof r.text === "string") ||
+          !msg.progress.pinned.every(text => typeof text === "string"))) ||
         !msg.sources.every(src => typeof src?.key === "string" && typeof src.projectPath === "string" && typeof src.projectKey === "string") ||
         !msg.items.every(item => typeof item?.text === "string" && typeof item.id === "string" &&
           kinds.has(item.kind) && Array.isArray(item.refs) &&
           item.refs.every(ref => typeof ref?.key === "string" && typeof ref.quote === "string"))) return;
     const changedState = !state || state.revision !== msg.revision || state.busy !== msg.busy;
     state = msg;
-    heading.inert = layout.inert = msg.busy;
+    heading.inert = progress.inert = layout.inert = msg.busy;
     if (dialog.open && !msg.busy) {
       if (draft.saving && !msg.error && draft.revision !== msg.revision) {
         if (!draft.id) {
@@ -324,6 +376,7 @@
     title.textContent = msg.sources[0]?.title || msg.sources[0]?.key || "";
     app.setAttribute("aria-busy", String(msg.busy));
     if (changedState) {
+      renderProgress();
       renderSources();
       renderEntries();
     }

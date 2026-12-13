@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.",
-  "version": "2.3.0",
+  "version": "2.4.4",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -249,6 +249,11 @@
         "title": "Harness Hub: Ask Ephemeral Side Question (/side)"
       },
       {
+        "command": "harnessHub.previewAttachments",
+        "title": "Harness Hub: Preview Attachments…",
+        "icon": "$(open-preview)"
+      },
+      {
         "command": "harnessHub.attachFilesToSideChat",
         "title": "Harness Hub: Attach Files or Folders to Active Side Chat…",
         "icon": "$(attach)"
@@ -279,7 +284,13 @@
           "group": "7_modification@97"
         },
         {
+          "command": "harnessHub.previewAttachments",
+          "when": "resourceScheme == file",
+          "group": "7_modification@97"
+        },
+        {
           "command": "harnessHub.attachFilesToSideChat",
+          "when": "resourceScheme == file",
           "group": "7_modification@98"
         },
         {
@@ -416,14 +427,13 @@
           "default": [
             "node_modules",
             ".venv",
-            "venv",
-            ".env",
-            ".env.local"
+            "venv"
           ],
           "items": {
             "type": "string"
           },
-          "description": "Untracked dependency folders and env files automatically symlinked into newly spawned isolated Git worktrees."
+          "scope": "machine",
+          "description": "Only these local paths are linked to the original repository. Changes affect both folders. Use [] for no links. Add @orca to trust the repository's Orca shared list. Environment files require explicit opt-in."
         },
         "harnessHub.autoPromptReload": {
           "type": "boolean",
@@ -454,7 +464,7 @@
           "type": "string",
           "scope": "application",
           "enum": ["codex", "all", "off"],
-          "default": "codex",
+          "default": "all",
           "enumDescriptions": ["Codex Side Chat only", "Codex, Claude Code and Antigravity Side Chat", "Disable automatic Finder detection"],
           "description": "With Liquid Glass on macOS, prepare the chat drop area for files dragged directly from Finder. A local helper checks the drag type while a supported panel is visible. Files are read only after you drop them on Hub."
         },

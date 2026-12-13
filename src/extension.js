@@ -12,6 +12,7 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
 const { isTrustedLocalWorkspace, useResourceProject } = require("./services/workspaceProjects");
+const { trackGitFileRenames } = require("./services/gitFileRenames");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
@@ -201,7 +202,7 @@ function activate(context) {
   // 独立目录的视图工具栏由宿主创建，折叠状态下也能为 CSS 提供稳定的身份标记。
   const syncStandaloneContext = () => {
     const folders = vscode.workspace.workspaceFolders || [];
-    const standalone = !vscode.env.remoteName && folders.length === 1 &&
+    const standalone = !vscode.env.remoteName && !vscode.workspace.workspaceFile && folders.length === 1 &&
       folders[0].uri.scheme === "file" && folders[0].uri.fsPath === resolveStandaloneWorkspaceDir();
     return vscode.commands.executeCommand("setContext", "harnessHub.isStandaloneWorkspace", standalone);
   };
@@ -215,6 +216,7 @@ function activate(context) {
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions", profileDirectory);
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions", profileDirectory);
   const bridge = new WorkspaceBridge(deepReadStore, context.globalState);
+  let viewProvider = null;
   // 本机接力和助手配置只在本地启动。受限窗口等待用户授予信任。
   const whenLocalWorkspaceTrusted = (start) => {
     if (isTrustedLocalWorkspace(vscode)) start();
@@ -226,7 +228,10 @@ function activate(context) {
       .map((folder) => folder.uri.fsPath);
   };
   // 在目标窗口接收接续请求，传输层每次都重新检查工作区归属。
-  const onHandoff = (request) => sendCodexHandoff({ registry, vscode, bridge }, request);
+  const onHandoff = (request) => {
+    viewProvider?.cancelSessionRestore();
+    return sendCodexHandoff({ registry, vscode, bridge }, request);
+  };
   whenLocalWorkspaceTrusted(() => {
     try {
       const handoffWindow = registerSideChatWindow({
@@ -243,7 +248,6 @@ function activate(context) {
   const seenStore = makeSeenSessionStore(context.globalState, profileDirectory);
   const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
 
-  let viewProvider = null;
   const initialDefaultHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
 
   // 综合左侧用户最近切换与右侧面板实际可见状态，解析当前活跃的 AI 模型标识
@@ -287,6 +291,9 @@ function activate(context) {
     storageDbPath,
     globalStorageDbPath,
   });
+  whenLocalWorkspaceTrusted(() => {
+    context.subscriptions.push(trackGitFileRenames(vscode, () => viewProvider.scheduleRefresh(30)));
+  });
 
   const finderDrops = new FinderDropController({
     unavailable: () => vscode.window.showWarningMessage(
@@ -296,7 +303,7 @@ function activate(context) {
   // 只在实际运行本地桌面扩展的 Mac 上接收拖拽信号，不向远程主机发送拖动信息。
   const configureFinderDrops = () => finderDrops.configure(
     process.platform === "darwin" && !vscode.env.remoteName
-      ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "codex") : "off"
+      ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "all") : "off"
   );
   configureFinderDrops();
   const turnRails = ["antigravity", "codex", "claude"].map(
@@ -544,6 +551,15 @@ function activate(context) {
     vscode, registry, getConfig: readHubConfig,
     selectTarget: key => viewProvider.selectHubRow(key),
     getSessionScope: key => viewProvider.getSessionScope(key),
+    onReviewed: (key, at) => viewProvider.markMergeReviewed(key, at),
+    // 合并提示只说明实际的文件操作。用户主动查看时才读取历史，保留当前聊天和输入焦点。
+    onMerged: (title, group) => {
+      const { added, moved } = group.lastMerge;
+      const message = `Merged into “${title}” · +${added} ${added === 1 ? "chat" : "chats"} · ${moved} ${moved === 1 ? "file" : "files"} moved · No Git merge`;
+      void vscode.window.showInformationMessage(message, "View progress").then(choice => {
+        if (choice) return sessionGroups.openMemory(group.targetKey, group);
+      }).catch(error => vscode.window.showWarningMessage(error.message));
+    },
     refresh: refreshSessions,
     continueTarget: session => viewProvider.openNativeSession(session.harness, session.id, session.projectPath),
   });
@@ -980,7 +996,7 @@ function activate(context) {
 
   // 当 VS Code 处于无文件夹空白窗口（`workspaceFolders` 为空）时，自动挂载中立独立对话目录 `~/.multi-harness-hub/Conversations`：
   // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
-  // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
+  // 2) 独立聊天与附件继续使用该目录。glass.css 根据独立工作区标记收起原生目录栏。
   // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
   const pendingMount = createPostMountActions(
     context.globalState, windowIdentity, resolveStandaloneWorkspaceDir()
@@ -1067,9 +1083,13 @@ function activate(context) {
     sideChatHud.refreshFromCache();
     welcomePanel.showIfEmpty(true).catch(() => {});
     const pendingAct = await pendingMount.consume(vscode.workspace.workspaceFolders).catch(() => null);
-    if (pendingAct?.type === "openSession" && pendingAct.sessionId) {
+    // 切换工作区前已明确指定的目标优先。普通重载只恢复本窗口上次选中的会话。
+    if (!pendingAct) {
+      await viewProvider.restoreSelectedSession();
+    } else if (pendingAct.type === "openSession" && pendingAct.sessionId) {
       await viewProvider.openNativeSession(pendingAct.harness, pendingAct.sessionId, pendingAct.projectPath);
-    } else if (pendingAct) {
+    } else {
+      viewProvider.cancelSessionRestore();
       registry
         .launch(pendingAct.harness, vscode, bridge, {
           mode: "extension",
@@ -1167,6 +1187,7 @@ function activate(context) {
       }
     }),
     vscode.workspace.onDidRenameFiles((ev) => {
+      if (!isTrustedLocalWorkspace(vscode)) return;
       for (const item of ev.files || []) {
         if (item.oldUri?.scheme === "file" && item.newUri?.scheme === "file") {
           recordPathRemap(item.oldUri.fsPath, item.newUri.fsPath);
@@ -1248,6 +1269,7 @@ function activate(context) {
         registry,
         bridge,
         viewProvider,
+        turnRails,
         resolveActiveHarness,
         storageDbPath,
         globalStorageDbPath,
@@ -1314,8 +1336,12 @@ function activate(context) {
         label: activeFile ? path.basename(activeFile) : "Workspace",
       });
     }),
-    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", (resourceUri) =>
-      viewProvider.pickAndAttachFilesToSideChat({ resourceUri })
+    vscode.commands.registerCommand("harnessHub.previewAttachments", (resourceUri, selectedUris) => {
+      if (!resourceUri && !selectedUris?.length && bridge.attachmentPreviews.openLatest()) return;
+      return viewProvider.pickAndAttachFilesToSideChat({ resourceUri, selectedUris, previewOnly: true });
+    }),
+    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", (resourceUri, selectedUris) =>
+      viewProvider.pickAndAttachFilesToSideChat({ resourceUri, selectedUris })
     ),
     vscode.commands.registerCommand("harnessHub.switchAntigravity", () =>
       launchHarness("antigravity")

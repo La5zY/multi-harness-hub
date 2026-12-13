@@ -10,7 +10,8 @@ const { resolveSessionFocus } = require("../core/sessionFocus");
 const vscode = require("vscode");
 const { captureAttachmentTarget, deliverSideChatDrop } = require("./sideChatAttachments");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
-const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
+const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline,
+  readTurnContent, projectTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveEffectiveWorkspaceStateDb,
@@ -51,9 +52,11 @@ class SideChatTurnRailProvider {
     this._lastTurnCount = 0;
     this._lastSig = "";
     this._lastTargetSessionId = "";
+    this._target = null;
     this._outline = null;
     this._pendingTurn = null;
     this._selectedTurn = null;
+    this._center = null;
   }
 
   // VS Code 首次渲染该悬浮 Webview 视图时绑定 HTML、消息监听与可见性轮询
@@ -241,6 +244,25 @@ class SideChatTurnRailProvider {
         await this._jumpToTurn(msg);
         break;
 
+      case "turnRange": {
+        if (!this._view?.visible || this._externalDragActive || this._railUiMode === "dropzone") break;
+        this.refresh(false, true);
+        if (!this._outline || msg.sessionId !== this._outline.sessionId ||
+            msg.totalTurns !== this._outline.totalTurns || msg.harness !== this._harness) break;
+        if (msg.refreshTurn) {
+          // 只更新正在阅读的公开答复，不因日志追加重新发起一次原生跳转。
+          const turn = matchOutlineTurn(this._outline, msg.refreshTurn);
+          if (turn) this._view.webview.postMessage({ type: "turnTextUpdate", sessionId: msg.sessionId,
+            turn, content: readTurnContent(turn) });
+        } else if (msg.center == null) {
+          this._center = null;
+          this.refresh(true, true);
+        } else if (Number.isSafeInteger(msg.center) && this._outline.turns[msg.center]) {
+          this._postRange(msg.center, msg.jump === true, msg.focus === true);
+        }
+        break;
+      }
+
       default:
         break;
     }
@@ -252,18 +274,34 @@ class SideChatTurnRailProvider {
       ?? captureAttachmentTarget(() => this._detectLiveFocusedSession());
   }
 
+  // 滚动、输入轮次号和命令面板共用一份完整索引。指定范围后仍要通过正常点击路径复查身份。
+  _postRange(center, jump, focus = false) {
+    this._center = center;
+    const outline = projectTurnOutline(this._outline, { center });
+    this._lastSig = JSON.stringify(outline);
+    return this._view.webview.postMessage({ type: "turnOutlineState", outline, jumpIndex: jump ? center : undefined, focusIndex: focus ? center : undefined });
+  }
+
+  async selectTurn(sessionId, turn) {
+    if (!this._view?.visible || this._externalDragActive || this._railUiMode === "dropzone") return false;
+    this.refresh(false, true);
+    if (this._outline?.sessionId !== sessionId || !matchOutlineTurn(this._outline, turn)) return false;
+    return this._postRange(turn.index, true);
+  }
+
   // 点击属于发来消息的侧聊面板；左侧工作区筛选和正在运行的其他模型不决定跳转目标。
   async _jumpToTurn(msg) {
     const view = this._view;
-    if (view?.visible) this.refresh();
+    const revision = this._viewRevision;
+    if (view?.visible) this.refresh(false, true);
     const outline = this._outline;
-    const reply = (status, reason = "", shortcutHint = "") => {
-      if (view && this._view === view) return view.webview.postMessage({
-        type: "turnJumpResult", status, reason, shortcutHint,
+    const reply = (status, reason = "", shortcutHint = "", content) => {
+      if (view && this._view === view && this._viewRevision === revision && (view.visible || !content)) return view.webview.postMessage({
+        type: "turnJumpResult", status, reason, shortcutHint, content,
         sessionId: msg.sessionId, jumpReqId: msg.jumpReqId, turnIndex: msg.turnIndex,
       });
     };
-    if (!view?.visible || !outline || msg.harness !== this._harness ||
+    if (!view?.visible || !outline || this._externalDragActive || this._railUiMode === "dropzone" || msg.harness !== this._harness ||
         msg.sessionId !== outline.sessionId) return reply("failed", "session_changed");
     const turn = matchOutlineTurn(outline, { ...msg, index: msg.turnIndex });
     if (!turn) {
@@ -286,22 +324,27 @@ class SideChatTurnRailProvider {
         return reply("failed", "session_changed");
       }
       this._pendingTurn = request;
-      const context = turnNavigationContext(outline, native, readFocus, storageDbPath);
+      const instant = msg.nativeOnly !== true;
+      const content = instant && readTurnContent(turn);
+      if (content) reply("transcript", "", "", content);
+      const context = turnNavigationContext(outline, native, readFocus, storageDbPath, instant);
       const result = await this._bridge.jumpToSideChatTurn(this._registry, {
         harness: this._harness, sessionId: outline.sessionId, sessionTitle: outline.sessionTitle,
         projectPath: outline.projectPath, turnIndex: turn.index, turnNumber: turn.turnNumber,
         totalTurns: outline.totalTurns, prompt: turn.prompt,
-        promptIsUnique: turn.uniquePrompt === true,
+        promptIsUnique: turn.uniquePrompt === true, instant,
         ...context,
       });
+      if (this._pendingTurn === request && this._view === view) this.refresh(false, true);
       if (this._pendingTurn !== request) return reply("failed", "outline_changed");
-      if (result?.ok && (!view.visible || this._view !== view || !matchesSession(context.readNativeSessionId()) ||
-          (result.harness != null && result.harness !== this._harness) ||
-          (result.sessionId != null && result.sessionId !== outline.sessionId))) {
+      if (!view.visible || this._view !== view || !matchesSession(context.readNativeSessionId()) ||
+          (result?.harness != null && result.harness !== this._harness) ||
+          (result?.sessionId != null && result.sessionId !== outline.sessionId)) {
         this.refresh(true);
         return reply("failed", "session_changed");
       }
       if (result?.turnIndex != null && result.turnIndex !== turn.index) return reply("failed", "outline_changed");
+      if (content && result?.reason === "use_transcript") return reply("local");
       const status = result?.navigationStatus === "dispatched" ? "dispatched" :
         result?.ok && result.navigatedInPlace === true ? "confirmed" : "failed";
       if (status === "confirmed") this._selectedTurn = turn;
@@ -344,7 +387,7 @@ class SideChatTurnRailProvider {
   }
 
   // 重新提取当前焦点会话的轮次大纲；仅当轮次数量或最新提问/回复内容发生变化时才向前端发消息
-  refresh(force = false) {
+  refresh(force = false, interactive = false) {
     if (!this._view?.visible) return;
     try {
       const cfg = readHubConfig();
@@ -353,7 +396,9 @@ class SideChatTurnRailProvider {
         this._lastSig = "disabled";
         if (this._lastTargetSessionId) this._bridge.invalidateTurnCursor?.(this._harness);
         this._lastTargetSessionId = "";
+        this._target = null;
         this._selectedTurn = null;
+        this._center = null;
         this._pendingTurn = null;
         this._lastTurnCount = 0;
         this._outline = null;
@@ -365,29 +410,35 @@ class SideChatTurnRailProvider {
         return;
       }
 
-      const snap = this._registry.loadAll(cfg);
-      const target = this._resolveTargetSession(snap.sessions);
+      // 滚轮与连续点击只复查前台线程及其原生记录。定时刷新、切换线程时才重建跨项目视图。
+      const focus = interactive && this._target && this._detectLiveFocusedSession();
+      const target = focus && !focus.isHomeScreen && focus.sessionId === this._target.id
+        ? this._target : this._resolveTargetSession(this._registry.loadAll(cfg).sessions);
+      this._target = target;
       const nextSid = target?.id || "";
       if (nextSid !== this._lastTargetSessionId) {
         this._lastTargetSessionId = nextSid;
+        this._center = null;
         this._selectedTurn = null;
         this._pendingTurn = null;
         this._bridge.invalidateTurnCursor?.(this._harness);
       }
 
-      const outline = target ? extractSessionTurnOutline(target, { maxTurns: 240, spreadHistory: true, preserveTurn: this._pendingTurn?.turn || this._selectedTurn }) : null;
+      const full = target ? extractSessionTurnOutline(target, { maxTurns: Infinity }) : null;
       const pending = this._pendingTurn;
-      if (pending && (!outline || outline.totalTurns !== pending.total || !matchOutlineTurn(outline, pending.turn))) {
+      if (pending && (!full || full.totalTurns !== pending.total || !matchOutlineTurn(full, pending.turn))) {
         this._pendingTurn = null;
         this._bridge.invalidateTurnCursor?.(this._harness);
       }
       const previous = this._outline;
-      this._outline = outline;
+      this._outline = full;
+      if (!force && previous && full && previous.sessionId === full.sessionId && previous.turns === full.turns &&
+          previous.sessionTitle === full.sessionTitle && previous.projectPath === full.projectPath) return;
+      const outline = full ? projectTurnOutline(full, {
+        center: this._center,
+        preserveTurn: this._pendingTurn?.turn || this._selectedTurn,
+      }) : null;
       const count = outline?.turns.length || 0;
-      if (!force && previous && outline && previous.sessionId === outline.sessionId &&
-          previous.sessionTitle === outline.sessionTitle && previous.projectPath === outline.projectPath &&
-          previous.totalTurns === outline.totalTurns && previous.turns.length === count &&
-          outline.turns.every((turn, index) => previous.turns[index] === turn)) return;
       // 比较实际送入 Webview 的完整公开摘要、附件和时间戳，源未改变时直接复用轮次对象。
       const sig = JSON.stringify(outline);
 
@@ -401,6 +452,7 @@ class SideChatTurnRailProvider {
       this._lastSig = sig;
       this._view.webview.postMessage({ type: "turnOutlineState", outline });
     } catch {
+      this._target = null;
       this._outline = null;
       this._lastSig = "";
       this._pendingTurn = null;
@@ -419,11 +471,13 @@ class SideChatTurnRailProvider {
 
   // 隐藏、重挂、销毁都中止当前一轮交互。读取文件期间即使同一面板再次显示，也要重新拖入。
   _suspendView() {
+    this._target = null;
     this._viewRevision++;
     this._nativeImageUntil = 0;
     this._clearPreview();
     this._pendingDrops.clear();
     this._pendingTurn = null;
+    this._center = null;
     this._railUiMode = "sensor";
     clearInterval(this._pollTimer);
     this._pollTimer = null;
