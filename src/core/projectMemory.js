@@ -1343,6 +1343,8 @@ function assignSessionToProject({
   projectPath = "",
   projectName = "",
   onlyIfUnassigned = false,
+  expectedTarget = null,
+  expectedAssignments,
   baseHome = HOME,
 } = {}) {
   const hid = String(harness || "").trim();
@@ -1363,7 +1365,7 @@ function assignSessionToProject({
     String(projectName || "").replace(/\s+/g, " ").trim() ||
     (normPath ? projectNameFromPath(normPath) : "");
 
-  if (normPath && !onlyIfUnassigned) {
+  if (normPath && !onlyIfUnassigned && !expectedTarget) {
     const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
     const isLinkedWorktree =
       Boolean(mainRoot && mainRoot !== normPath && findGitRoot(normPath) === normPath);
@@ -1377,6 +1379,17 @@ function assignSessionToProject({
   }
   let preserved;
   _mutateProjectTopology(baseHome, (topo) => {
+    // 即使用户没有勾选文件，也要在同一把锁内保护确认期间其他窗口做出的归属调整。
+    if (expectedAssignments?.some(([key, previous]) => JSON.stringify(topo.sessionOverrides[key]) !== previous)) {
+      throw Error("The project assignment changed. Review the move again.");
+    }
+    // 移动清单已核实登记目录，只提交一次归属。目标被替换时抛错，让外层撤销文件和路径映射。
+    if (expectedTarget) {
+      const key = process.platform === "linux" ? normPath : normPath.toLowerCase();
+      const current = topo.customProjects[key];
+      if (current?.diskIdentity !== expectedTarget.diskIdentity || current.path !== expectedTarget.path ||
+          !matchesProjectDirectory(current, normPath)) throw Error("Destination project changed. Review the move again.");
+    }
     // 自动接力和新对话检测可能晚于手动移动；在同一把锁内保留最新的明确归属。
     if (onlyIfUnassigned && topo.sessionOverrides[sKey]) {
       preserved = topo.sessionOverrides[sKey];

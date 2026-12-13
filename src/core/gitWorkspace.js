@@ -16,8 +16,7 @@ const {
   applyPathRemaps,
   extractEntrySummary,
   decorateEntriesWithSummaries,
-  sessionFileOwners,
-  buildSessionFileHierarchy,
+  linkedDirectoryFiles,
 } = require("./fileTreeSync");
 
 const DEFAULT_SHARED_WORKTREE_PATHS = [
@@ -497,9 +496,6 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     return snapByRoot.get(root);
   };
 
-  // 文件筛选锚定会话的所属项目，外部引用和工作树保留原路径。
-  const owners = sessionFileOwners(data.projects);
-
   // 为单条对话挂载其关联文件的实时 Git 增删改状态微标与分支 Worktree 信息
   const enrichSession = (s) => {
     let primarySnap =
@@ -520,27 +516,12 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
         gitRepoRoot: snap ? snap.repoRoot : "",
       };
     };
-    const nextFiles = (Array.isArray(s.files) ? s.files : []).map(enrichFile);
-
-    // 阅读或关联外部资料不能把它们的父目录变成可操作的工作目录。
-    // 会话在独立工作树里实际产出的文件仍保留原目录入口。
-    const linkedFiles = [];
-    const projectRoot = owners.get(s.harness + ":" + s.id)?.path;
-    const filterInProject = projectRoot && nextFiles.some(f =>
-      f.linked || f.kind === "read" || f.kind === "linked" || (f.path && hasProjectPrefix(f.path, projectRoot)));
-    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir || filterInProject
-      ? buildSessionFileHierarchy(nextFiles, filterInProject ? projectRoot : s.filesRootPath, projectRoot, file => {
-          const child = enrichFile(file);
-          linkedFiles.push(child);
-          return child;
-        })
-      : null;
-
+    const entries = Array.isArray(s.files) ? s.files : [];
+    const linked = linkedDirectoryFiles(entries);
     return {
       ...s,
-      files: nextFiles.concat(linkedFiles),
-      fileTree,
-      filesRootSummary: fileTree?.summary || "",
+      files: entries.concat(linked.files).map(enrichFile),
+      linkedFilesTruncated: linked.truncated,
       gitRepoRoot: primarySnap ? primarySnap.repoRoot : "",
       gitBranch: primarySnap ? primarySnap.branch : "",
       gitDirtyCount: dirtyCount,

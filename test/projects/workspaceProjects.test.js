@@ -12,6 +12,7 @@ const { ClaudeProvider } = require("../../src/providers/claudeProvider");
 const { ProviderRegistry } = require("../../src/providers/harnessProviderRegistry");
 const { createProject, createSession } = require("../../src/core/sessionRecords");
 const { enrichHubDataWithGit } = require("../../src/core/gitWorkspace");
+const { sidebarFileView } = require("../../src/core/sessionGroupProjection");
 
 const uri = fsPath => ({ scheme: "file", fsPath });
 
@@ -224,7 +225,53 @@ test("only distinct edits in a single other root can rehome a session, never ref
   assert.equal(Object.keys(readProjectTopology(home).sessionOverrides).length, 0);
 });
 
-test("a project session with only external references keeps its filter and never scans their neighbours", t => {
+test("the project owns one directory link and only real outputs include conversation attribution", t => {
+  const { outer, child, dir } = fixture(t);
+  const alias = path.join(dir("links"), "alias");
+  fs.symlinkSync(child, alias, "junction");
+  const sibling = dir("Parent A extra");
+  const note = path.join(child, "note.md"), external = path.join(sibling, "note.md");
+  const attachment = path.join(dir(".multi-harness-hub", "staged-attachments"), "photo.jpg");
+  for (const file of [note, external, attachment]) fs.writeFileSync(file, "content");
+  const edit = file => ({ path: file, kind: "edited" });
+  const project = createProject({ harness: "hub", rawId: "root", path: outer });
+  const records = [
+    [edit(note), edit(external), edit(path.join(child, "missing")), edit(attachment)],
+    [edit(path.join(alias, "note.md")), { ...edit(external), kind: "read" }],
+    [{ ...edit(note), kind: "linked", linked: true }, { ...edit(child), isDir: true }],
+  ];
+  project.sessions = ["antigravity", "codex", "claude"].map((harness, i) =>
+    createSession({ harness, id: "same-id", title: harness, project, files: records[i] }));
+  const snapshot = enrichHubDataWithGit({ projects: [project], sessions: project.sessions });
+  const original = JSON.stringify(snapshot);
+  const view = sidebarFileView(snapshot).projects[0];
+  assert.equal(JSON.stringify(snapshot), original);
+  assert.ok(view.sessions.every(s => !s.fileTree && !s.outputFolders));
+  assert.deepEqual(view.sessions.map(s => s.files), snapshot.sessions.map(s => s.files));
+  assert.deepEqual(view.outputFolders, [
+    { path: outer, outputs: [{ path: fs.realpathSync.native(note), sources: ["antigravity", "codex"] }] },
+    { path: fs.realpathSync.native(sibling), outputs: [{ path: fs.realpathSync.native(external), sources: ["antigravity"] }] },
+  ]);
+  fs.unlinkSync(note);
+  fs.unlinkSync(external);
+  assert.deepEqual(sidebarFileView(snapshot).projects[0].outputFolders, [{ path: outer, outputs: [] }]);
+  const linked = project.sessions[2];
+  assert.deepEqual(sidebarFileView({ standaloneSessions: [linked] }).standaloneSessions[0].outputFolders, []);
+});
+
+test("a late edit beyond the reading limit can introduce another output folder", t => {
+  const { outer, other } = fixture(t);
+  const { buildSessionFileEntries } = require("../../src/core/sessionFiles");
+  const edited = new Set();
+  for (let i = 0; i < 61; i++) edited.add(path.join(outer, i + ".md"));
+  edited.add(path.join(other, "z.md"));
+  const files = buildSessionFileEntries(edited, new Set(), outer);
+  assert.equal(files.length, edited.size);
+  assert.ok(files.some(f => f.path === path.join(other, "z.md")));
+  assert.equal(buildSessionFileEntries(new Set(), edited, outer).length, 60);
+});
+
+test("a project session with only external references never scans their neighbours", t => {
   const { outer, other } = fixture(t);
   const project = createProject({ harness: "codex", rawId: "work", path: outer });
   const files = ["readme.md", "chart.csv", "unrelated.txt"].map(name => {
@@ -235,19 +282,17 @@ test("a project session with only external references keeps its filter and never
   for (const count of [1, 2]) {
     const session = createSession({ harness: "codex", id: "reads", project, files: files.slice(0, count) });
     project.sessions = [session];
-    const tree = enrichHubDataWithGit({ projects: [project], sessions: [session] }).sessions[0].fileTree;
-    assert.equal(tree?.isProjectRoot, true);
-    assert.equal(tree.path, outer);
-    assert.equal(tree.fileCount, count);
-    assert.equal(tree.dirs[0].path, "");
-    assert.ok(!JSON.stringify(tree).includes("unrelated.txt"));
+    const data = enrichHubDataWithGit({ projects: [project], sessions: [session] });
+    assert.equal(data.sessions[0].files.length, count);
+    assert.deepEqual(sidebarFileView(data).projects[0].outputFolders, [{ path: outer, outputs: [] }]);
+    assert.ok(!JSON.stringify(data).includes("unrelated.txt"));
   }
   // 外部独立产物仍然有实际目录，同时不能把从未涉及的同级文件收入会话。
   const edits = files.slice(0, 2).map(f => ({ ...f, kind: "edited" }));
   const session = createSession({ harness: "codex", id: "writes", project, files: edits });
   project.sessions = [session];
-  const tree = enrichHubDataWithGit({ projects: [project], sessions: [session] }).sessions[0].fileTree;
-  assert.equal(tree.isProjectRoot, false);
-  assert.equal(tree.path, other);
-  assert.equal(tree.fileCount, 2);
+  const data = enrichHubDataWithGit({ projects: [project], sessions: [session] });
+  const folders = sidebarFileView(data).projects[0].outputFolders;
+  assert.deepEqual(folders.map(f => f.path), [outer, fs.realpathSync.native(other)]);
+  assert.equal(folders[1].outputs.length, 2);
 });

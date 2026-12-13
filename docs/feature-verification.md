@@ -6,7 +6,7 @@
 
 **如何读结果**　“实测”代表观察到表内注明的文件、数据库、HTTP、界面或状态结果。“模拟通过”代表真实 Hub 逻辑接入模拟的 VS Code 或原生提供方。“入口通过”代表清单、消息路由或代码契约成立。后两种结果都不能证明另一台已登录机器上的原生操作成功。表格中的工具或命令名可用于搜索源码及测试。
 
-## 2.2.3 工作区、项目与跨项目合并
+## 2.2.4 工作区、项目与跨项目合并
 
 下表列出当前版本的验收用例与边界。旧版本记录保留当时的测试范围。
 
@@ -14,7 +14,9 @@
 | --- | --- | --- |
 | 打开多根工作区、增加目录或预览文件 | 项目登记保持原样。选择 `Show or Add as Project…` 可单独登记子目录，随后选择目录内的文件定位到该项目 | `test/ui/installedExtension.ui.test.js` 在隔离 VS Code 中核对登记文件和项目 ID |
 | 在未登记的目录开始普通对话 | 首条会话出现在 Conversations。登记父目录不会吸收该对话。登记实际子目录后，重启仍能找到对应项目 | `test/projects/workspaceProjects.test.js` 使用临时 Claude 记录。契另检查 MCP 列表与项目筛选 |
-| 合并同项目会话或共同编辑文件 | 只展示一棵以磁盘目录命名的树。仅阅读同一文件时仍能从各自的 Files 查看。右键可单独查看合并组的文件 | `test/ui/projectSidebar.ui.test.js` 用合成会话检查按钮、目录、筛选和刷新 |
+| 打开产出文件夹 | 项目行统一显示磁盘目录，独立会话有产出才显示。点击和回车打开系统目录，悬停显示来源。旧版展开状态不恢复会话文件树 | Chromium 验证三种会话、窄栏、旧状态和拖拽。宿主测试核对目录身份、特殊字符、失效路径和替换文件。另在这台 Mac 的隔离 VS Code 中，从实际安装包调用打开目录操作。系统辅助功能接口核对项目和独立会话的 Finder 窗口，覆盖中文、空格和 #、?、% |
+| 识别和合并产出 | 按磁盘身份去重，保留来源和 Studio 导出路径。忽略读取、手动关联、已删除文件和明确失败的写入 | `sessionGroups.test.js`、`nativePublicHistory.test.js`、`sessionFocus.test.js` 和项目测试。无明确路径的脚本产出可能缺失，旧日志缺少回执时依据可见写入记录与文件存在性 |
+| 把独立会话或合并组拖到项目标题 | 在可信本地窗口中核对可移动的路径，确认后同时更新归属和所选文件。未勾选的文件保留原路径 | `mergedMemory.test.js` 覆盖取消、并发改归属、只读依赖和写入失败回滚。共享检查受启用的助手、原生日志和每个助手最多 200 个会话的限制 |
 | 将会话拖到另一项目的目标会话上 | 预览原路径和新路径，确认后只移动选中文件。同名文件分别保留。取消任一步保持原件、路径映射和分组不变 | `test/history/mergedMemory.test.js` 用模拟选择器和真实临时文件检查结果 |
 | 在确认期间保存文件、替换目标或让分组写入失败 | 放弃过期移动或回滚本批写入，保留他人的编辑。共享、忙碌和越过子项目边界的文件不进入清单 | 同一套件注入并发操作和写入失败。跨卷分支模拟 `EXDEV`，未覆盖物理磁盘断连或停电 |
 | 通过 MCP 在指定项目创建文档、画布或幻灯片 | 明确指定有效的已登记目录时默认按标题导出，保留同名原件。指定 `outputPath` 时按指定路径导出。仅有默认工作目录时不自动写入该目录 | `test/projects/studioOwnership.test.js` 逐项核对 Markdown、HTML、路径和原件内容 |
@@ -108,7 +110,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | Agent Sessions 启动/导航 | `ready`；`openWelcome`；`openOmniSearch`；`openSetup`；`syncMcp` | 契验证各自消息；屏检查初次树渲染；维护、搜索、同步按上表单测 |
 | 模型与会话 | `switchHarness`；`newSession`；`openSession`；`openInTerminal` | 导检查切换、快速点击和三端分流；总检查三端 CLI 参数；真实终端内运行未遍历 |
 | 左树项目导航 | `selectProjectRow`；`openProjectFolder`；`dropOpenProject`；`openTerminalAt` | 项、屏检查全局项目及文件夹；模拟打开窗口与终端 |
-| 目录展开与查找 | `listFiles`；`collapseDir`；`revealInFinder` | 总实测目录排序、Git 状态；契验证 Finder 请求，未逐平台操作文件管理器 |
+| 目录展开与查找 | `listFiles`；`collapseDir`、`openOutputFolder`、`revealInFinder` | 实测目录排序、Git 状态和 macOS Finder 打开目录。Windows 与 Linux 的系统文件管理器未实测 |
 | 目录内容修改 | `renameProjectFolder`；`renameFsEntry`；`createFsEntry`；`deleteFsEntry` | 项、总检查真实磁盘和映射，删除失败保持原件 |
 | 移动/导入物料 | `dropFsEntries`；`uploadDroppedEntries`；`pickAndAddFsEntries`；`detachSessionFile` | 选择文件或将文件拖到会话行仅建立关联。文件拖到目录时按操作移动或复制。会话间拖拽另见合并用例 |
 | 项目归属 | `addLocalFolderProject`；`promoteToProject`；`moveProjectIntoFolder`；`moveSessionToProject` | 项、屏，实测嵌套、移动后重开、重建登记、独立会话和原生归属 |

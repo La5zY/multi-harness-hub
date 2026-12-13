@@ -493,3 +493,41 @@ test("workspace selection survives a new log session but native focus never cros
   assert.equal(restarted.getOpenSessionState().openSessionKey, "");
   for (const view of [first, other, reload, restarted]) view.dispose();
 });
+
+test("Codex counts completed writes only, keeping separate call receipts across activity refreshes", t => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { CodexProvider } = require("../../src/providers/codexProvider");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-codex-writes-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const provider = new CodexProvider({ baseHome });
+  const log = path.join(baseHome, "rollout.jsonl");
+  const project = path.resolve("/project");
+  const event = payload => fs.appendFileSync(log, JSON.stringify({ type: "event_msg", payload }) + "\n");
+  const response = payload => fs.appendFileSync(log, JSON.stringify({ type: "response_item", payload }) + "\n");
+  const scan = () => provider._indexRollout(log, project);
+  const files = () => [...scan().edited].map(file => path.relative(project, file)).sort();
+  const input = "*** Begin Patch\n*** Add File: quoted.js\n+x\n*** End Patch";
+  const output = "Success. Updated the following files:\nA quoted.js\n";
+  event({ type: "task_started" });
+  response({ type: "message", role: "user", content: [{ type: "input_text", text: input }] });
+  response({ type: "function_call_output", output: input, call_id: "read" });
+  response({ type: "custom_tool_call", name: "apply_patch", call_id: "failed", input });
+  response({ type: "custom_tool_call_output", call_id: "failed", output: JSON.stringify({ output, metadata: { exit_code: 1 } }) });
+  response({ type: "function_call", name: "apply_patch", call_id: "valid", arguments: JSON.stringify({ patch: input }) });
+  response({ type: "function_call_output", call_id: "unrelated", output });
+  assert.equal(scan().activity, "running");
+  assert.deepEqual(files(), []);
+  response({ type: "function_call_output", call_id: "valid", output: JSON.stringify({ output, metadata: { exit_code: 0 } }) });
+  response({ type: "custom_tool_call", name: "apply_patch", call_id: "custom", input });
+  response({ type: "custom_tool_call_output", call_id: "custom", output: "Success. Updated the following files:\nM notes file.md\n" });
+  event({ type: "patch_apply_end", success: false, changes: { "failed.js": { type: "add" } } });
+  event({ type: "item_completed", item: { type: "FileChange", status: "failed", changes: { "ignored.js": { type: "update" } } } });
+  event({ type: "patch_apply_end", success: true, changes: { "old.js": { type: "add" }, "edit.js": { type: "update" } } });
+  assert.deepEqual(files(), ["edit.js", "notes file.md", "old.js", "quoted.js"]);
+  event({ type: "item_completed", item: { type: "FileChange", status: "completed",
+    changes: { "old.js": { type: "update", move_path: "new.js" }, "quoted.js": { type: "delete" } } } });
+  event({ type: "task_complete" });
+  assert.equal(scan().activity, "");
+  assert.deepEqual(files(), ["edit.js", "new.js", "notes file.md"]);
+});

@@ -38,7 +38,9 @@ const {
   assignSessionToProject,
 } = require("../core/projectMemory");
 const { hasProjectPrefix } = require("../core/projectFolderStore");
-const { resolveSessionGroupsPath } = require("../core/sessionGroups");
+const { resolveSessionGroupsPath, readSessionGroups, sameGroupMembers } = require("../core/sessionGroups");
+const { reviewSessionFileMoves, commitSessionFileMoves } = require("../core/sessionFileMoves");
+const { withFileLockSync } = require("../core/fileStore");
 const { AntigravityProvider } = require("./antigravityProvider");
 const { CodexProvider } = require("./codexProvider");
 const { ClaudeProvider } = require("./claudeProvider");
@@ -1141,14 +1143,46 @@ class ProviderRegistry {
 
   // 将某条会话移动到指定项目（或传 projectPath="" 脱离为独立会话）
   // Move/assign a session to another Project (or detach to standalone Conversations when `projectPath === ""`)
-  async moveSessionToProject(vscodeApi, { harness, sessionId, projectPath = "", projectName = "" } = {}) {
-    const res = assignSessionToProject({
-      harness,
-      sessionId,
-      projectPath,
-      projectName,
-      baseHome: this._baseHome,
-    });
+  async moveSessionToProject(vscodeApi, { harness, sessionId, projectPath = "", projectName = "", reviewOutputs, getConfig } = {}) {
+    const baseHome = this._baseHome;
+    const args = { harness, sessionId, projectPath, projectName, baseHome };
+    let res;
+    // 只在侧栏明确迁入项目时核对产出。登记、脱离项目和无界面的调用不能触发磁盘搬迁。
+    if (reviewOutputs && projectPath && vscodeApi?.workspace?.isTrusted && !vscodeApi.env?.remoteName) {
+      const key = harness + ":" + sessionId;
+      const groupForRow = () => readSessionGroups(baseHome).find(g => g.targetKey === key || g.sourceKeys.includes(key));
+      const group = groupForRow();
+      if (group && group.targetKey !== key) return { ok: false, error: "Select the main conversation of this group." };
+      const sourceKeys = [key, ...(group?.sourceKeys || [])];
+      const { sessionOverrides } = readProjectTopology(baseHome, { forUpdate: true });
+      const expectedAssignments = sourceKeys.map(k => [k, JSON.stringify(sessionOverrides[k])]);
+      const review = await reviewSessionFileMoves({
+        vscode: vscodeApi, registry: this, getConfig, home: baseHome, sourceKeys, projectPath,
+        title: projectName || path.basename(projectPath),
+      });
+      if (!review) return { ok: false, cancelled: true };
+      const { selected, destination } = review;
+      if (review.needsReview) {
+        const action = selected.length ? "Move Files and Session" : "Move Session Only";
+        const detail = [projectPath, review.detail, "Original chats and project memories stay in place."].join("\n\n");
+        const choice = await vscodeApi.window.showInformationMessage("Move this conversation to the project?", { modal: true, detail }, action);
+        if (choice !== action) return { ok: false, cancelled: true };
+      }
+      const stale = "The move list or project assignment changed. Review the move again.";
+      if (!review.unchanged()) return { ok: false, error: stale };
+      // 与合组保持相同的锁顺序。写入失败必须同步抛出，确保文件和映射一起回滚。
+      res = withFileLockSync(resolveSessionGroupsPath(baseHome), () => {
+        const current = groupForRow();
+        if ((group || current) && !sameGroupMembers(group, current)) return { ok: false, error: stale };
+        return commitSessionFileMoves(selected, baseHome, () => {
+          const assigned = assignSessionToProject({ ...args, expectedTarget: destination, expectedAssignments });
+          if (!assigned.ok) throw Error(assigned.error);
+          return { ...assigned, movedFiles: selected.length };
+        });
+      });
+    } else {
+      res = assignSessionToProject(args);
+    }
     if (!res.ok) return res;
 
     if (harness === "antigravity") {

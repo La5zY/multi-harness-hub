@@ -576,12 +576,12 @@ test("gitWorkspace.js live repo + linked worktree inspection, enrichment, ref re
     assert.equal(enriched.sessions[0].gitDirtyCount, 2);
     assert.equal(enriched.sessions[0].files[0].gitStatus, "M");
     assert.equal(enriched.sessions[0].files[1].gitStatus, "U");
-    assert.ok(enriched.sessions[0].fileTree.files.some(f => f.name === "extra.js"));
-    assert.equal(enriched.sessions[1].fileTree, null);
+    assert.ok(enriched.sessions[0].files.some(f => f.name === "extra.js"));
+    assert.deepEqual(enriched.sessions[1].files.map(f => f.name), ["app.js"]);
     assert.equal(enriched.sessions[1].files[0].gitStatus, "M");
-    assert.ok(enriched.sessions[2].fileTree.files.some(f => f.name === "clean.js"));
-    assert.equal(enriched.sessions[2].fileTree.files.find(f => f.name === "app.js").gitStatus, "M");
-    assert.equal(enriched.sessions[2].fileTree.dirtyCount, 2);
+    assert.ok(enriched.sessions[2].files.some(f => f.name === "clean.js"));
+    assert.equal(enriched.sessions[2].files.find(f => f.name === "app.js").gitStatus, "M");
+    assert.equal(enriched.sessions[2].linkedFilesTruncated, false);
     assert.equal(enriched.sessions[2].gitDirtyCount, 2);
     assert.equal(enriched.sessions[2].files.filter(f => f.gitStatus).length, 2);
 
@@ -2327,7 +2327,6 @@ test("Global activity cannot identify the current native Side Chat in any harnes
 test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder Relocation Sync & Persistent Worktree RailPlacement", async () => {
   const {
     extractEntrySummary,
-    buildSessionFileHierarchy,
     renameFileSystemEntry,
     createFileSystemEntry,
     resolveTrackedFilePath,
@@ -2361,15 +2360,14 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     assert.ok(extractEntrySummary(fExt, false).includes("Recommended VS Code extensions"));
     assert.ok(extractEntrySummary(subVsc, true).includes("VS Code"));
 
-    // 2. True nested collapsible hierarchy (`labs` -> `day01_transformer` -> files; `.vscode` defaultCollapsed)
-    const entries = buildSessionFileEntries(new Set([fAblation, fAttn, fExt]), new Set(), projDir);
-    const tree = buildSessionFileHierarchy(entries, projDir);
-    const vscNode = tree.dirs.find((d) => d.name === ".vscode");
-    const labsNode = tree.dirs.find((d) => d.name === "labs");
-    assert.ok(vscNode && vscNode.defaultCollapsed === true);
-    assert.ok(labsNode && labsNode.defaultCollapsed === false);
-    assert.equal(labsNode.dirs[0].name, "day01_transformer");
-    assert.equal(labsNode.dirs[0].files.length, 2);
+    // 项目下仅有一个根入口，嵌套文件的真实路径保留在来源提示中。
+    const files = buildSessionFileEntries(new Set([fAblation, fAttn, fExt]), new Set(), projDir);
+    const { sidebarFileView } = require("../src/core/sessionGroupProjection");
+    const session = { id: "nested", harness: "codex", title: "Labs", files };
+    const [project] = sidebarFileView({ projects: [{ canOpenFolder: true, path: projDir, sessions: [session] }] }).projects;
+    assert.equal(project.outputFolders.length, 1);
+    assert.deepEqual(project.outputFolders[0].outputs.map(f => f.path).sort(),
+      [fAblation, fAttn, fExt].map(f => fs.realpathSync.native(f)).sort());
 
     // 3. Seed tracked path & inode, then rename BOTH via sidebar `renameFileSystemEntry` AND external Finder `fs.renameSync` into a new subfolder!
     assert.equal(resolveTrackedFilePath(fAttn, { projectPath: projDir, baseHome: fakeHome }), normalizePath(fAttn));
@@ -3096,7 +3094,6 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
     writeUploadedDropEntries,
     detachSessionFile,
     finalizeSessionFiles,
-    buildSessionFileHierarchy,
   } = require("../src/core/fileTreeSync");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-dnd-test-"));
@@ -3186,7 +3183,7 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
     assert.ok(fs.existsSync(path.join(projDir, "empty_lab")));
     assert.ok(fs.existsSync(path.join(projDir, "dropped_pkg", "hello.py")));
 
-    // Session file tree reflects remapped `engine.py`, imported files/folders, and even empty directory `empty_lab`
+    // 会话索引保留显式挂载的文件和空目录。
     const sessFiles = finalizeSessionFiles({
       sessionKey: sessKey,
       rawEdited: [origNestedFile],
@@ -3194,26 +3191,21 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
       baseHome: fakeHome,
     });
     assert.ok(sessFiles.some((f) => f.path === movedEngine));
-    const tree = buildSessionFileHierarchy(sessFiles, projDir);
-    assert.ok(tree.dirs.some((d) => d.name === "empty_lab"));
-    assert.ok(tree.dirs.some((d) => d.name === "assets_pack"));
+    assert.ok(sessFiles.some(f => f.isDir && f.name === "empty_lab"));
+    assert.ok(sessFiles.some(f => f.isDir && f.name === "assets_pack"));
 
     // 同根会话只展开明确挂载的子树。相邻目录再大也不能挤掉会话物料。
     const linked = path.join(projDir, "shared", "files");
     fs.mkdirSync(linked, { recursive: true });
     fs.writeFileSync(path.join(linked, "keep.js"), "content");
     fs.writeFileSync(path.join(projDir, "shared", "skip.js"), "unrelated");
-    const attached = buildSessionFileHierarchy([{ path: linked, isDir: true }], projDir, projDir + path.sep);
-    assert.equal(attached.isProjectRoot, true);
-    assert.equal(attached.fileCount, 1);
-    assert.deepEqual(attached.dirs.map(d => d.name), ["shared"]);
-    assert.equal(attached.dirs[0].dirs[0].files[0].name, "keep.js");
-    const scoped = buildSessionFileHierarchy([{ path: path.join(linked, "keep.js") }], linked, projDir);
-    assert.equal(scoped.isProjectRoot, true);
-    assert.equal(scoped.path, projDir);
-    assert.equal(scoped.fileCount, 1);
-    assert.equal(scoped.dirs[0].dirs[0].files[0].name, "keep.js");
-    assert.equal(buildSessionFileHierarchy(sessFiles, projDir, projDir + "-other").isProjectRoot, false);
+    const { linkedDirectoryFiles } = require("../src/core/fileTreeSync");
+    const attached = linkedDirectoryFiles([{ path: linked, isDir: true }]);
+    assert.deepEqual(attached.files.map(f => f.path), [path.join(linked, "keep.js")]);
+    assert.ok(attached.files[0].linked);
+    assert.equal(attached.truncated, false);
+    const scoped = linkedDirectoryFiles([{ path: path.join(linked, "keep.js") }]);
+    assert.deepEqual(scoped.files, []);
 
     // 5) Drag-out from session (`detachSessionFile`) detaches both added and historical log files without deleting from disk
     const det = detachSessionFile(sessKey, movedEngine, fakeHome);
@@ -3236,7 +3228,7 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
 test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-Isomorphic Hierarchy", async () => {
   const { createProject, createSession } = require("../src/core/sessionRecords");
   const { resolveGitBinary } = require("../src/core/gitWorkspace");
-  const { buildSessionFileHierarchy } = require("../src/core/fileTreeSync");
+  const { listDirectoryEntries } = require("../src/core/fileChangeCache");
   const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-extract-"));
@@ -3258,19 +3250,17 @@ test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-I
       fs.mkdirSync(path.join(harnessRepo, ".git"), { recursive: true });
     }
 
-    // 1) 1:1 Disk-Isomorphic Tree: `Study Plan/courses` (empty dir on disk) & `unlogged_note.md` (created in Finder) both appear automatically
-    const studyTree = buildSessionFileHierarchy(
-      [{ name: "AGENTS.md", path: path.join(studyRepo, "Study Plan", "AGENTS.md"), ext: "md", kind: "edited", group: "" }],
-      path.join(studyRepo, "Study Plan")
-    );
-    assert.ok(
-      studyTree.dirs.some((d) => d.name === "courses"),
-      "Empty directory existing on local disk must appear 1:1 in session folder hierarchy"
-    );
-    assert.ok(
-      studyTree.files.some((f) => f.name === "unlogged_note.md"),
-      "Sibling file existing on local disk must appear 1:1 in session folder hierarchy"
-    );
+    // 只有显式目录浏览才枚举磁盘上的空目录和未记录文件。
+    const studyDir = path.join(studyRepo, "Study Plan");
+    const entries = listDirectoryEntries(studyDir).entries;
+    assert.ok(entries.some(d => d.isDir && d.name === "courses"));
+    assert.ok(entries.some(f => !f.isDir && f.name === "unlogged_note.md"));
+    const { sidebarFileView } = require("../src/core/sessionGroupProjection");
+    const loose = { id: "study", harness: "claude", filesRootPath: studyDir,
+      files: [{ path: path.join(studyDir, "AGENTS.md"), kind: "edited" }] };
+    const folders = sidebarFileView({ standaloneSessions: [loose] }).standaloneSessions[0].outputFolders;
+    assert.equal(folders[0].outputs.length, 1);
+    assert.ok(folders[0].outputs[0].path.endsWith("AGENTS.md"));
 
     // 2) Dominant-Repo Auto-Separation: Session nominally opened in `studyRepo` whose files live in disjoint Git repo `harnessRepo` auto-separates!
     const mockProv = {

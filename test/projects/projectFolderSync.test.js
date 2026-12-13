@@ -66,7 +66,7 @@ test("session links follow the provider home across unchanged snapshots and miss
   }
 });
 
-// 不手工注入目录对象。从实际导入、持久化、提供器收集一直走到侧栏的项目筛选树。
+// 不手工注入目录对象。从实际导入、持久化、提供器收集一直走到Git 和搜索共用的关联文件索引。
 test("session folders follow new files, exclude detached children and retain explicit links beyond the log limit", async t => {
   const { home, folder } = setup(t);
   const repo = folder("repo");
@@ -74,10 +74,11 @@ test("session folders follow new files, exclude detached children and retain exp
   const project = createProject({harness:"codex",rawId:"p",name:"Repo",path:repo});
   const sessionKey = "codex:files";
   const target = {baseHome:home,targetSessionKey:sessionKey,targetDir:repo,targetProjectRoot:repo};
-  const getTree = () => {
+  const getIndex = () => {
     const files = finalizeSessionFiles({baseHome:home,sessionKey,projectPath:repo});
     const s = createSession({harness:"codex",id:"files",project,files});
-    return enrichHubDataWithGit({projects:[{...project,sessions:[s]}],sessions:[s]}).sessions[0].fileTree;
+    const entry = enrichHubDataWithGit({projects:[{...project,sessions:[s]}],sessions:[s]}).sessions[0];
+    return { files: entry.files.filter(f => !f.isDir), dirs: entry.files.filter(f => f.isDir), truncated: entry.linkedFilesTruncated };
   };
   for (let i=0; i<70; i++) fs.writeFileSync(path.join(docs, i + ".md"), "test");
   const out = await transferFileSystemEntries(null,{...target,sourcePaths:[docs],mode:"copy"});
@@ -85,42 +86,42 @@ test("session folders follow new files, exclude detached children and retain exp
   const imported = out.results[0].newPath;
   const unrelated = path.join(repo,"unrelated.txt");
   fs.writeFileSync(unrelated, "other session");
-  assert.equal(getTree().fileCount,70);
+  assert.equal(getIndex().files.length,70);
   const later = path.join(imported,"zzz.md");
   fs.writeFileSync(later,"added later");
-  const refreshed = getTree();
-  assert.equal(refreshed.fileCount,71);
-  const newest = refreshed.dirs[0].files.at(-1);
+  const refreshed = getIndex();
+  assert.equal(refreshed.files.length,71);
+  const newest = refreshed.files.find(f => f.path === later);
   assert.equal(newest.path,later);
   assert.equal(newest.linked,true);
   assert.equal(newest.kind,"disk");
   detachSessionFile(sessionKey,later,home);
-  assert.equal(getTree().fileCount,70);
+  assert.equal(getIndex().files.length,70);
   assert.equal(fs.readFileSync(later,"utf8"),"added later");
   await transferFileSystemEntries(null,{...target,sourcePaths:[later],mode:"linkSessionOnly"});
-  assert.equal(getTree().fileCount,71);
+  assert.equal(getIndex().files.length,71);
   const empty = folder("repo/empty");
   await transferFileSystemEntries(null,{...target,sourcePaths:[empty],mode:"linkSessionOnly"});
-  assert.equal(getTree().dirs.length,2);
+  assert.equal(getIndex().dirs.length,2);
   fs.writeFileSync(path.join(empty,"first.txt"),"new");
-  assert.equal(getTree().fileCount,72);
+  assert.equal(getIndex().files.length,72);
   const hidden = folder("repo/docs/sub");
   const selected = path.join(hidden,"needed.md");
   const selectedFolder = folder("repo/docs/sub/selected");
   for (const f of [selected,path.join(hidden,"unrelated.md"),path.join(selectedFolder,"keep.md")]) fs.writeFileSync(f,"x");
   detachSessionFile(sessionKey,hidden,home);
-  assert.equal(getTree().fileCount,72);
+  assert.equal(getIndex().files.length,72);
   await transferFileSystemEntries(null,{...target,sourcePaths:[selected,selectedFolder],mode:"linkSessionOnly"});
-  assert.equal(getTree().fileCount,74);
-  assert.equal(JSON.stringify(getTree()).includes("unrelated.md"),false);
+  assert.equal(getIndex().files.length,74);
+  assert.equal(JSON.stringify(getIndex()).includes("unrelated.md"),false);
   detachSessionFile(sessionKey,hidden,home);
-  assert.equal(getTree().fileCount,72);
+  assert.equal(getIndex().files.length,72);
   for (let i=70; i<230; i++) fs.writeFileSync(path.join(imported,i+".md"),"more");
-  const partial = getTree();
+  const partial = getIndex();
   assert.equal(partial.truncated,true);
-  assert.ok(partial.fileCount >= 220);
-  assert.ok(partial.dirs.find(d => d.path === imported).files.some(f => f.path === later));
-  assert.equal(partial.files.length,0);
+  assert.ok(partial.files.length >= 220);
+  assert.ok(partial.files.some(f => f.path === later));
+  assert.ok(!partial.files.some(f => f.path === unrelated));
 });
 
 test("mixed project and external links never move the original or mirror an unrelated parent", async t => {
@@ -158,12 +159,12 @@ test("mixed project and external links never move the original or mirror an unre
   }
   const project = createProject({harness:"codex",rawId:"p",name:"Repo",path:projectPath});
   const s = createSession({harness:"codex",id:"mixed",files,project});
-  const tree = enrichHubDataWithGit({projects:[{...project,sessions:[s]}],sessions:[s]}).sessions[0].fileTree;
+  const data = enrichHubDataWithGit({projects:[{...project,sessions:[s]}],sessions:[s]});
   assert.equal(s.filesRootPath,projectPath);
-  assert.equal(tree.isProjectRoot,true);
-  assert.deepEqual(tree.dirs.flatMap(d => d.files.map(f => f.path)).sort(),[input,outside].sort());
-  assert.equal(tree.fileCount,2);
-  assert.equal(JSON.stringify(tree).includes("unrelated.txt"),false);
+  assert.deepEqual(data.sessions[0].files.map(f => f.path).sort(),[input,outside].sort());
+  const view = require("../../src/core/sessionGroupProjection").sidebarFileView(data);
+  assert.deepEqual(view.projects[0].outputFolders, [{ path: projectPath, outputs: [] }]);
+  assert.equal(JSON.stringify(view).includes("unrelated.txt"),false);
 });
 
 // 检查真实文件移动经新进程扫描后是否跨窗口持久化。

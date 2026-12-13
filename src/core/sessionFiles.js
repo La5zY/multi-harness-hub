@@ -403,8 +403,8 @@ function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, li
     const g = a.group.localeCompare(b.group, undefined, { numeric: true, sensitivity: "base" });
     return g !== 0 ? g : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   });
-  // 上限只限制自动提取的日志，显式关联的文件不能被排序挤掉。
-  return entries.filter((entry, index) => index < limit || linked?.has(entry.path));
+  // 只限制阅读记录，避免排序把产出目录或手动关联的文件挤掉。
+  return entries.filter((entry, index) => entry.kind === "edited" || index < limit || entry.linked);
 }
 
 // 识别本地文件是否为学术论文 / 文献手稿（PDF / LaTeX / BibTeX / ArXiv 编号文档等），以便将其精读与分析统一定向至固定精读会话
@@ -443,6 +443,7 @@ function isPaperDocumentPath(filePath = "") {
 }
 
 module.exports = {
+  isInternalSessionArtifact,
   isNoiseFilePath,
   deriveSessionFilesLabel,
   buildSessionFileEntries,

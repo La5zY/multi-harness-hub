@@ -1,17 +1,18 @@
-// 会话合并只迁移用户在清单上确认的产出。项目目录、聊天记录和只读参考资料留在原处。
+// 会话归类和合并共用一份可复核的移动清单。项目目录、聊天记录和只读参考资料留在原处。
 "use strict";
 
 const fs = require("node:fs");
 const path = require("node:path");
 const { withFileLockSync, matchesRegularFile } = require("./fileStore");
 const { HOME, isTooBroadDir, isStrictSubpath } = require("./workspacePaths");
-const { readProjectTopology, resolveProjectTopologyStorePath, matchesProjectDirectory } = require("./projectFolderStore");
-const { withFileRemaps, allocateUniqueDestPath, readPathRemapStore, applyPathRemaps } = require("./fileTreeSync");
+const { readProjectTopology, resolveProjectTopologyStorePath, matchesProjectDirectory, readDirectoryIdentity } = require("./projectFolderStore");
+const { recordedReads, withFileRemaps, allocateUniqueDestPath, readPathRemapStore, applyPathRemaps } = require("./fileTreeSync");
 
 const inspect = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const sessionKey = session => session.harness + ":" + session.id;
 const pathKey = file => process.platform === "linux" ? file : file.toLowerCase();
 const busy = session => session.activityState === "running" || session.activityState === "needs_you";
+const protectedPath = /(?:^|[\\/])(?:\.git|\.multi-harness-hub|\.codex|\.claude|\.gemini|\.ssh|\.gnupg|\.aws|\.config|\.kube|\.vscode|node_modules|\.env(?:\..*)?|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:[\\/]|$)|\.(?:pem|key|p12|pfx)$/i;
 // 同一文件经不同工作区别名引用时也属于共享或正在编辑。
 function physicalKey(file) {
   try { return pathKey(fs.realpathSync.native(file)); } catch { return pathKey(file); }
@@ -20,8 +21,7 @@ function physicalKey(file) {
 // 目录别名、嵌套子项目和符号链接不能改变用户看到的源、目标边界。
 function checkPath(file, project, records) {
   const relative = path.relative(project.path, file);
-  if (!isStrictSubpath(project.path, file) ||
-      /(?:^|[\\/])(?:\.git|\.multi-harness-hub|\.codex|\.claude|\.gemini|\.ssh|\.gnupg|\.aws|node_modules|\.env(?:\..*)?)(?:[\\/]|$)/i.test(relative)) return false;
+  if (!isStrictSubpath(project.path, file) || path.normalize(file) !== file || protectedPath.test(relative)) return false;
   let dir = path.dirname(file);
   while (dir !== project.path) {
     if (records.has(pathKey(dir)) || inspect(dir)?.isSymbolicLink()) return false;
@@ -33,46 +33,82 @@ function checkPath(file, project, records) {
 }
 
 function projectsAt(home) {
-  const catalog = readProjectTopology(home, { forUpdate: true });
-  return new Map(Object.values(catalog.customProjects).map(entry => [pathKey(entry.path), entry]));
+  const { customProjects, sessionOverrides } = readProjectTopology(home, { forUpdate: true });
+  const records = new Map(Object.values(customProjects).map(entry => [pathKey(entry.path), entry]));
+  return { records, sessionOverrides };
 }
 
-function currentProject(records, folder, home) {
-  const entry = folder && records.get(pathKey(folder));
-  return entry?.diskIdentity && !isTooBroadDir(folder, home) && !inspect(folder)?.isSymbolicLink() &&
-    matchesProjectDirectory(entry, folder) ? entry : null;
+// 来源可以是未登记的独立会话目录，不能是宽泛路径、别名或绕过已登记项目边界的子目录。
+function currentProject(records, folder, home, allowStandalone = false) {
+  if (!folder || !path.isAbsolute(folder) || path.normalize(folder) !== folder ||
+      isTooBroadDir(folder, home) || protectedPath.test(folder)) return null;
+  const canonical = isStrictSubpath(home, folder) ? path.join(physicalKey(home), path.relative(home, folder)) : folder;
+  if (physicalKey(folder) !== pathKey(canonical) || inspect(folder)?.isSymbolicLink()) return null;
+  const entry = records.get(pathKey(folder));
+  if (entry) return matchesProjectDirectory(entry, folder) ? entry : null;
+  if (!allowStandalone || [...records.values()].some(r => isStrictSubpath(r.path, folder))) return null;
+  const diskIdentity = readDirectoryIdentity(folder);
+  return diskIdentity ? { path: folder, diskIdentity, standalone: true } : null;
 }
 
 // 只信任刷新后的原生编辑记录，关联、查看或列在同一目录里的文件不算产出。
-function planSessionFileMoves(sessions, targetKey, sourceKeys, dirtyPaths, home = HOME) {
+function planSessionFileMoves(sessions, { targetKey, projectPath }, sourceKeys, dirtyPaths, home = HOME) {
   const byKey = new Map(sessions.map(s => [sessionKey(s), s]));
   const target = byKey.get(targetKey);
   const moves = [], skipped = [];
-  if (!target?.belongsToRealProject || !target.projectPath) return { moves, skipped };
-  const records = projectsAt(home);
-  const destination = currentProject(records, target.projectPath, home);
-  if (!destination) return { moves, skipped };
+  if (targetKey && !target?.belongsToRealProject) return { moves, skipped };
+  const { records, sessionOverrides } = projectsAt(home);
+  const destination = currentProject(records, target?.projectPath || projectPath, home);
   const seen = new Set();
   const reserved = new Set(Object.keys(readPathRemapStore(home).remaps).map(pathKey));
   const otherEdits = new Set([...dirtyPaths].filter(Boolean).map(physicalKey));
+  const owners = new Map();
+  const linkedFolders = new Set();
   for (const s of sessions) {
     if (s.filePath) otherEdits.add(physicalKey(s.filePath));
-    if (busy(s) || !sourceKeys.includes(sessionKey(s))) {
-      for (const file of s.files || []) if (file.kind === "edited" && file.path) otherEdits.add(physicalKey(file.path));
+    const owner = sessionKey(s);
+    const available = !busy(s) && sourceKeys.includes(owner);
+    if (!available) {
+      for (const file of recordedReads(s.files)) otherEdits.add(physicalKey(file));
+    }
+    for (const file of s.files || []) {
+      if (!file.path) continue;
+      if (file.isDir) {
+        if (!available && file.linked) linkedFolders.add(physicalKey(file.path));
+        continue;
+      }
+      const id = physicalKey(file.path);
+      // 原路径只能指向一个会话。两个来源共用同一文件时，保留原件供双方继续定位。
+      if (!available || (owners.has(id) && owners.get(id) !== owner)) otherEdits.add(id);
+      else owners.set(id, owner);
     }
   }
+  const shared = file => {
+    const id = physicalKey(file);
+    if (otherEdits.has(id)) return true;
+    for (const folder of linkedFolders) if (isStrictSubpath(folder, id)) return true;
+    return false;
+  };
   const unavailable = file => reserved.has(pathKey(file)) || otherEdits.has(pathKey(file));
   for (const key of sourceKeys) {
     const session = byKey.get(key);
-    if (!session?.belongsToRealProject || session.projectPath === destination.path) continue;
-    const origin = currentProject(records, session.projectPath, home);
+    if (!session) continue;
+    const root = session.projectPath || session.filesRootPath;
+    const primary = currentProject(records, root, home, !session.belongsToRealProject);
+    // 以前只改了归属的会话，产出可能仍在原登记目录。仅当原生文件根落在已核验的另一项目时才接受。
+    const filesRoot = session.filesRootPath;
+    const previous = sessionOverrides[key]?.projectPath && filesRoot && [...records.values()]
+      .filter(r => r.path !== root && (r.path === filesRoot || isStrictSubpath(r.path, filesRoot)))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    const alternate = previous && currentProject(records, previous.path, home);
     for (const file of session.files || []) {
       const from = file.path;
       if (!from || file.isDir || file.kind !== "edited" || seen.has(from)) continue;
       seen.add(from);
-      if (!origin || origin.diskIdentity === destination.diskIdentity || otherEdits.has(physicalKey(from)) ||
-          busy(session) ||
-          !checkPath(from, origin, records)) {
+      if (destination && isStrictSubpath(destination.path, from)) continue;
+      const origin = alternate && isStrictSubpath(alternate.path, from) ? alternate : primary;
+      if (!origin || !destination || origin.diskIdentity === destination.diskIdentity || shared(from) ||
+          busy(session) || reserved.has(pathKey(from)) || applyPathRemaps(from, home) !== from || !checkPath(from, origin, records)) {
         skipped.push(from);
         continue;
       }
@@ -94,7 +130,45 @@ function planSessionFileMoves(sessions, targetKey, sourceKeys, dirtyPaths, home 
       } catch { skipped.push(from); }
     }
   }
-  return { moves, skipped };
+  return { moves, skipped, destination };
+}
+
+// 两种拖放均只接受宿主查询的文件。清单不默认勾选，确认后再核查共享状态、脏文档和目标名称。
+async function reviewSessionFileMoves({ vscode, registry, getConfig, home, title, sourceKeys, targetKey, projectPath }) {
+  function plan() {
+    if (!vscode.workspace?.isTrusted || vscode.env?.remoteName) return { moves: [], skipped: [] };
+    const dirty = new Set((vscode.workspace.textDocuments || []).filter(d => d.isDirty).map(d => d.uri.fsPath));
+    const { sessions } = registry.loadAll({ ...getConfig?.(), maxSessionsPerHarness: 200, hideAutomatedReviews: false });
+    return planSessionFileMoves(sessions, { targetKey, projectPath }, sourceKeys, dirty, home);
+  }
+  const { moves, skipped, destination } = plan();
+  let selected = [];
+  if (moves.length) {
+    const choice = await vscode.window.showQuickPick(moves.map(move => ({
+      label: path.relative(move.origin.path, move.from),
+      description: move.from, detail: "→ " + move.to, move,
+    })), {
+      title: "Review files to move into " + title,
+      placeHolder: "Recorded edits can include existing files. Select only the outputs you want to move.",
+      canPickMany: true, matchOnDescription: true, matchOnDetail: true,
+    });
+    if (!choice) return null;
+    selected = moves.filter(move => choice.some(item => item.move === move));
+  }
+  const detail = [
+    selected.length ? "Move " + selected.length + " selected file(s) on disk." : "Files stay in their original locations.",
+    ...selected.slice(0, 4).map(m => m.from + "\n→ " + m.to),
+    selected.length > 4 ? "… and " + (selected.length - 4) + " more selected file(s)." : "",
+    skipped.length ? skipped.length + " shared, busy or unverified edit(s) will stay in place." : "",
+  ].filter(Boolean).join("\n\n");
+  function unchanged() {
+    if (!selected.length) return true;
+    registry.invalidateAll();
+    const current = plan();
+    return selected.every(old => current.moves.some(m => m.from === old.from && m.to === old.to && m.key === old.key &&
+      m.origin.diskIdentity === old.origin.diskIdentity && m.destination.diskIdentity === old.destination.diskIdentity));
+  }
+  return { selected, detail, destination, needsReview: Boolean(moves.length || skipped.length), unchanged };
 }
 
 // 优先建立同一文件的第二个目录项。跨卷时使用独占复制，任何已存在的目标都不能被替换。
@@ -177,14 +251,14 @@ function commitSessionFileMoves(moves, home, saveGroup) {
   if (!moves.length) return saveGroup();
   return withFileRemaps(moves, home, saveRemaps =>
     withFileLockSync(resolveProjectTopologyStorePath(home), () => {
-      const records = projectsAt(home);
+      const { records } = projectsAt(home);
       const created = [], staged = [];
       try {
         for (const move of moves) {
           const { from, to, origin, destination } = move;
-          if ([origin, destination].some(p => currentProject(records, p.path, home)?.diskIdentity !== p.diskIdentity) ||
+          if ([origin, destination].some(p => currentProject(records, p.path, home, p.standalone)?.diskIdentity !== p.diskIdentity) ||
               !checkPath(from, origin, records) || !checkPath(to, destination, records) ||
-              applyPathRemaps(to, home) !== to || inspect(to)) {
+              applyPathRemaps(from, home) !== from || applyPathRemaps(to, home) !== to || inspect(to)) {
             throw Error("Project or destination changed. Review the move again: " + to);
           }
           checkSource(move, false);
@@ -223,4 +297,4 @@ function commitSessionFileMoves(moves, home, saveGroup) {
     }));
 }
 
-module.exports = { planSessionFileMoves, commitSessionFileMoves };
+module.exports = { reviewSessionFileMoves, commitSessionFileMoves };

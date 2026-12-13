@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.2.4] - 2026-12-13
+
+- Open the actual folder in the system file manager from the project or standalone chat. Hover for output paths and source conversations. The project menu still offers in-editor file management.
+- Deduplicate recorded edits across merged histories and project sessions. Exclude input attachments, reads and unrelated neighbours. Stop scanning ordinary chat folders to build a second tree.
+- Review selected output moves when assigning a conversation to a project or merging histories. Recheck ownership and disk state before committing, and roll back failed transfers.
+
 ## [2.2.3] - 2026-12-13
 
 - Keep the project list unchanged when opening a workspace or previewing a file. Register folders explicitly and keep existing project names and nesting.

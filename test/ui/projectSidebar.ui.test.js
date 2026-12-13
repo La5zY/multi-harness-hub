@@ -140,110 +140,124 @@ async function checkSessionFocus(page, send) {
   }
 }
 
-// 同一项目只有一棵树。会话筛选、目录折叠和旧版保存的展开状态都不能生成第二棵。
-async function checkSessionFiles(page, send) {
+// 项目管理是显式菜单操作。主按钮只打开磁盘目录，两者不能相互触发。
+async function browseInHub(page, group, open = true) {
+  await group.locator(":scope > .project-header").click({ button: "right" });
+  await page.getByRole("menuitem", { name: open ? "Browse Folder in Hub" : "Close Folder Browser" }).click();
+}
+
+async function opensFolder(page, button, folderPath, keyboard = false) {
+  const offset = await page.evaluate(() => window.sent.length);
+  if (keyboard) await button.press("Enter");
+  else await button.click();
+  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), offset), [{ type: "openOutputFolder", folderPath }]);
+}
+
+// 使用真实目录和投影函数验证三个助手的项目与独立会话。只根据磁盘归属显示入口。
+async function checkOutputFolders(page, send) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sidebar-files-"));
   try {
-    const root = path.join(home, "hub");
-    const other = path.join(home, "another", "hub");
-    const makeFile = (dir, name) => {
+    const root = path.join(home, "Research Hub");
+    const other = path.join(home, "another", "Research Hub");
+    const makeFile = (dir, name, kind = "edited") => {
       fs.mkdirSync(dir, { recursive: true });
       const file = path.join(dir, name);
       fs.writeFileSync(file, name);
-      return { name, path: file };
+      return { name, path: file, kind };
     };
-    const files = [makeFile(root, "first.js"), makeFile(path.join(root, "src"), "second.js")];
-    const disk = makeFile(root, "unrelated.js");
-    const session = { id: "files", harness: "codex", title: "Merged session", filesLabel: "hub",
-      projectPath: root, filesRootPath: root, files, mergedSourceKeys: [] };
-    const sibling = { ...session, id: "other", title: "Other directory", filesRootPath: other,
-      files: [makeFile(other, "a.js"), makeFile(other, "b.js")], mergedSourceKeys: [] };
-    const peer = { ...session, id: "peer", title: "Another session", harness: "claude",
-      files: [{...files[0], linked:true}, {...disk, kind:"read"}, {...sibling.files[0], linked:true}], mergedSourceKeys: [] };
-    const nested = { ...session, id: "nested", title: "Nested changes", harness: "antigravity",
-      filesRootPath: path.join(root, "src"), filesLabel: "src", mergedSourceKeys: [],
-      files: [files[1], makeFile(path.join(root, "src"), "third.js")] };
-    const single = { ...session, id: "single", title: "One file", files: [{...files[1], kind: "edited"}], mergedSourceKeys: [] };
-    const sessions = [session, sibling, peer, nested, single];
-    const project = { id: "tree", path: root, name: "Code Harness", canOpenFolder: true, sessions };
-    const snapshot = require("../../src/core/gitWorkspace").enrichHubDataWithGit({ projects: [project], sessions });
-    const state = { type: "state", ...snapshot, standaloneSessions: [], manualSelection: { sessionKey: "codex:files" } };
-    await send({ ...state, initialLoad: true });
+    const src = path.join(root, "src");
+    const edits = ["first.js", "second.js", "third.js", "fourth.js", "fifth.js"]
+      .map((name, i) => makeFile(i ? src : root, name));
+    const projectSession = { id: "files", harness: "antigravity", title: "Organize", projectPath: root,
+      belongsToRealProject: true, files: edits, filesRootPath: root };
+    const shared = { ...projectSession, id: "code", harness: "codex", title: "Second pass", files: [edits[1]] };
+    const peer = { ...projectSession, id: "peer", harness: "claude", title: "Review",
+      files: [{ ...edits[0], linked: true, kind: "linked" }, makeFile(root, "readme.md", "read")] };
+    const project = { id: "tree", path: root, name: "Alias", canOpenFolder: true, sessions: [projectSession, shared, peer] };
+    const loose = { id: "draft", title: "Standalone notes", harness: "codex", filesRootPath: other,
+      files: [makeFile(other, "draft.md"), makeFile(path.join(other, "notes"), "extra.md")] };
+    const sessions = [...project.sessions, loose];
+    const { sidebarFileView } = require("../../src/core/sessionGroupProjection");
+    const snapshot = require("../../src/core/gitWorkspace").enrichHubDataWithGit({
+      projects: [project], sessions, standaloneSessions: [loose],
+    });
+    // 文件入口合并后，Git 审查仍需拿到全部编辑路径。
+    const organize = snapshot.sessions.find(s => s.id === projectSession.id);
+    organize.gitRepoRoot = root;
+    for (const file of organize.files) file.gitRepoRoot = root;
+    const state = { type: "state", ...snapshot, ...sidebarFileView(snapshot), initialLoad: true,
+      manualSelection: { sessionKey: "antigravity:files" } };
+    await send(state);
     await send({ type: "projectAdded", projectId: project.id });
-    await send({ type: "dirEntries", dirPath: root, entries: [disk] });
     const body = page.locator('[data-project-id="tree"]');
-    const row = body.locator(".session-wrap").filter({ has: page.getByText("Merged session", { exact: true }) });
-    assert.equal(await row.locator(".files-root").count(), 0);
-    assert.equal(await body.locator(".files-box .files-root").count(), 0);
-    assert.equal(await body.locator(".session-files-box .files-root").count(), 0);
-    const siblingToggle = body.locator('[data-session-key="codex:other"] .session-files-toggle');
-    assert.equal(await siblingToggle.textContent(), "Files · 2");
-    await siblingToggle.click();
-    assert.equal(await body.locator(".session-files-box .files-root").evaluate(row => row.draggable), true);
-    await siblingToggle.click();
-    assert.deepEqual(await body.locator(".session-proj").allTextContents(), ["Codex", "Codex", "Claude Code", "Antigravity", "Codex"]);
-    const toggle = row.getByRole("button", { name: "Files · 2", exact: true });
-    const opens = () => page.evaluate(() => window.sent.filter(m => m.type === "openSession").length);
-    const before = await opens();
-    const tree = body.locator(".files-box");
-    const filesToggle = tree.locator(".project-files-toggle");
-    const peerToggle = body.locator('[data-session-key="claude:peer"] .session-files-toggle');
-    const all = tree.getByRole("button", { name: "All files", exact: true });
-    const checkTree = async (names) => {
-      assert.equal(await body.locator(".session-files-box").count(), 0, "independent files stay collapsed until explicitly selected");
-      assert.equal(await filesToggle.count(), 1);
-      assert.equal(await tree.locator(".project-files-bar [draggable=true]").count(), 0);
-      assert.equal(await tree.locator(".project-files-toggle .tree-icon.dir svg").count(), 1);
-      assert.deepEqual(await tree.locator(".tree-label").allTextContents(), names);
+    const row = key => page.locator('[data-session-key="' + key + '"]').first();
+    const button = body.locator(".project-files-toggle");
+    const solo = row("codex:draft").locator(".session-output-folder");
+    const checkCompact = async () => {
+      assert.equal(await button.count(), 1);
+      assert.equal(await body.locator(".session-output-folder").count(), 0);
+      assert.equal(await page.locator(".session-files-toggle, .session-files-box, .tree-row, .session-file-filter").count(), 0);
+      assert.doesNotMatch(await body.innerText(), /Filtered ·|All files|Files ·/);
+      assert.equal(await page.evaluate(dir => window.sent.some(m => m.type === "listFiles" && m.dirPath === dir), root), false);
     };
-    await toggle.click();
-    await checkTree(["src", "second.js", "first.js"]);
-    await send({ type: "dirEntries", dirPath: root, entries: [disk] });
-    await send(state);
-    await checkTree(["src", "second.js", "first.js"]);
-    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
-    await peerToggle.click();
-    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
-    await checkTree(["Linked files", "a.js", "first.js", "unrelated.js"]);
-    const linked = tree.locator('[data-file-source="linked"]');
-    assert.deepEqual(await linked.locator(".tree-label").allTextContents(), ["a.js", "first.js"]);
-    assert.deepEqual(await linked.evaluateAll(rows => rows.map(row => row.draggable)), [false, true]);
-    assert.equal(await body.locator(".session-files-box").count(), 0);
-    await linked.first().click({ button: "right" });
-    assert.equal(await page.getByRole("menuitem", { name: /Trash|Rename|Move Out/ }).count(), 0);
-    assert.equal(await page.getByRole("menuitem", { name: "Unlink from Current Session Only" }).count(), 1);
-    await page.keyboard.press("Escape");
-    assert.equal(await tree.locator('[data-file-source="read"] .tree-label').textContent(), "unrelated.js");
-    await body.locator('[data-session-key="antigravity:nested"] .session-files-toggle').click();
-    await checkTree(["src", "second.js", "third.js"]);
-    await body.locator('[data-session-key="codex:single"] .session-files-toggle').click();
-    await checkTree(["src", "second.js"]);
-    assert.equal(await tree.getAttribute("data-filter-key"), "codex:single");
-    assert.equal(await tree.locator(".files-caption").textContent(), path.basename(root));
-    assert.equal(await tree.locator(".session-file-filter > span").textContent(), "Filtered · One file");
-    assert.match(await tree.locator(".session-file-filter").getAttribute("title"), /does not move or copy/);
-    assert.equal(await tree.locator('[data-file-source="edited"] .tree-label').textContent(), "second.js");
-    await all.click();
-    assert.equal(await tree.locator('[data-file-source="disk"] .tree-label').textContent(), "unrelated.js");
-    await checkTree(["unrelated.js"]);
-    await toggle.press("Enter");
-    await checkTree(["src", "second.js", "first.js"]);
-    await toggle.press("Enter");
-    await checkTree(["unrelated.js"]);
-    assert.equal(await opens(), before);
-    await toggle.click();
-    await filesToggle.click();
-    await send(state);
-    assert.equal(await filesToggle.getAttribute("aria-expanded"), "false");
-    await checkTree([]);
-    const reads = () => page.evaluate(p => window.sent.filter(m => m.type === "listFiles" && m.dirPath === p).length, root);
-    const prior = await reads();
-    await filesToggle.press("Enter");
-    assert.equal(await reads(), prior + 1);
-    await send({ type: "dirEntries", dirPath: root, entries: [disk] });
-    await checkTree(["unrelated.js"]);
+    await checkCompact();
+    assert.equal(await button.locator(".files-caption").textContent(), path.basename(root));
+    assert.equal(await button.locator(".tree-icon.dir svg").count(), 1);
+    const hint = await button.getAttribute("title");
+    for (const text of [root, ...edits.map(f => f.name), projectSession.title, shared.title]) {
+      assert.ok(hint.includes(text), "Missing project output detail " + text);
+    }
+    assert.equal(hint.split("second.js").length, 2, "one shared output appears once");
+    assert.equal(hint.includes("readme.md"), false);
+    assert.equal(await solo.count(), 1);
+    assert.equal((await solo.innerText()).trim(), path.basename(other));
+    const soloHint = await solo.getAttribute("title");
+    for (const text of [other, loose.title, "draft.md", "extra.md"]) assert.ok(soloHint.includes(text), text);
+    await opensFolder(page, button, root);
+    await opensFolder(page, solo, other);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ ...viewport, width: 220 });
+    for (const link of [button, solo]) {
+      const bounds = await link.boundingBox();
+      assert.ok(bounds.width > 30 && bounds.x + bounds.width <= 220);
+    }
+    await opensFolder(page, button, root, true);
+    await opensFolder(page, solo, other, true);
+    await page.setViewportSize(viewport);
+    await checkCompact();
 
-    // 拖进筛选出的子目录仍关联会话，拖进项目根则回到完整目录。
+    await row("antigravity:files").click({ button: "right" });
+    assert.equal(await page.getByRole("menuitem", { name: /Show Conversation Files|Close Conversation Files/ }).count(), 0);
+    await page.getByRole("menuitem", { name: "Review Git Diff with AI", exact: true }).click();
+    const review = await page.evaluate(() => window.sent.filter(msg => msg.type === "reviewGitDiff").at(-1));
+    assert.deepEqual(review.filePaths, edits.map(file => file.path));
+    await row("claude:peer").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Unlink File or Folder from Session…" }).click();
+    assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {
+      type: "detachSessionFile", sessionKey: "claude:peer", chooseLinked: true,
+    });
+    await checkCompact();
+
+    // 老版本保存过会话筛选，重载后也只允许打开磁盘。
+    await page.evaluate(root => sessionStorage.setItem("restore", JSON.stringify({
+      expandedProjects: ["tree"], expandedDirs: [[root, ["tree"]]], expandedSessionFiles: ["antigravity:files", "codex:draft"],
+    })), root);
+    await page.reload();
+    await page.evaluate(() => sessionStorage.removeItem("restore"));
+    await send(state);
+    await checkCompact();
+    await opensFolder(page, button, root);
+    await opensFolder(page, solo, other);
+    await checkCompact();
+
+    // 显式开启管理模式后，拖到项目目录只操作磁盘，拖到会话只增加关联。
+    await browseInHub(page, body);
+    const dir = { path: src, name: "src", isDir: true };
+    await send({ type: "dirEntries", dirPath: root, entries: [dir, edits[0]] });
+    const tree = body.locator(".files-box");
+    assert.deepEqual(await tree.locator(".tree-label").allTextContents(), ["src", "first.js"]);
+    await opensFolder(page, button, root);
+    assert.deepEqual(await tree.locator(".tree-label").allTextContents(), ["src", "first.js"]);
     const dropFile = async locator => {
       await locator.evaluate(el => {
         const dataTransfer = new DataTransfer();
@@ -252,31 +266,17 @@ async function checkSessionFiles(page, send) {
       });
       return page.evaluate(() => window.sent.filter(m => m.type === "dropFsEntries").at(-1));
     };
-    await toggle.click();
-    const sub = await dropFile(tree.locator(".session-subdir"));
-    assert.equal(sub.targetSessionKey, "codex:files");
-    assert.equal(sub.targetDir, path.join(root, "src"));
+    const sub = await dropFile(tree.locator(".tree-row", { hasText: "src" }));
+    assert.equal(sub.targetSessionKey, "");
+    assert.equal(sub.targetDir, src);
     const projectDrop = await dropFile(tree.locator(".project-files-bar"));
     assert.equal(projectDrop.targetSessionKey, "");
     assert.equal(projectDrop.targetDir, root);
-    await send(state);
-    await checkTree(["unrelated.js"]);
-    const link = await dropFile(body.locator('[data-session-key="codex:files"]').first());
-    assert.equal(link.targetSessionKey,"codex:files");
-    assert.equal(link.mode,"linkSessionOnly");
-
-    // 旧版允许同时展开多个同根会话，重载后只能留一个筛选项。
-    await page.evaluate(() => sessionStorage.setItem("restore", JSON.stringify({
-      expandedProjects: ["tree"], expandedSessionFiles: ["codex:files", "claude:peer"],
-    })));
-    await page.reload();
-    await send({ ...state, initialLoad: true });
-    await checkTree(["src", "second.js", "first.js"]);
-    assert.equal(await body.locator('.session-files-toggle[aria-pressed="true"]').count(), 1);
-    await send({ type: "dirEntries", dirPath: root, entries: [disk] });
-    await all.click();
-    await checkTree(["unrelated.js"]);
-    await page.evaluate(() => sessionStorage.removeItem("restore"));
+    const link = await dropFile(row("antigravity:files"));
+    assert.equal(link.targetSessionKey, "antigravity:files");
+    assert.equal(link.mode, "linkSessionOnly");
+    await browseInHub(page, body, false);
+    assert.equal(await tree.locator(".tree-row").count(), 0);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -293,8 +293,9 @@ async function checkUniqueProjectRoot(page, send) {
     entries: names.map(name => ({ name, path: dirPath + "/" + name, isDir: true })) });
   await send({ ...state, initialLoad: true });
   await send({ type: "projectAdded", projectId: parent.id });
-  await list(root, ["child", "Archive", "materials"]);
   const group = page.locator('[data-project-id="archive"]');
+  await browseInHub(page, group);
+  await list(root, ["child", "Archive", "materials"]);
   const tree = group.locator(":scope > .project-body > .files-box");
   const labels = () => tree.locator(".tree-label").allTextContents();
   assert.deepEqual(await group.locator(".proj-name").allTextContents(), ["Archive", "Child Alias", "Nested Alias"]);
@@ -304,7 +305,7 @@ async function checkUniqueProjectRoot(page, send) {
   assert.equal(await childGroup.getAttribute("data-parent-project-id"), "archive");
   const icon = node => node.locator(":scope > .project-header .proj-badge").innerHTML();
   assert.notEqual(await icon(group), await icon(childGroup));
-  assert.equal(await tree.getAttribute("data-file-scope"), "project");
+  assert.equal(await tree.count(), 1);
   assert.equal(await tree.locator(".files-caption").textContent(), "Archive");
   assert.ok((await tree.locator(".project-files-toggle").getAttribute("title")).includes(root));
   assert.deepEqual(await labels(), ["Archive", "materials"]);
@@ -389,8 +390,7 @@ async function checkUniqueProjectRoot(page, send) {
 async function checkSharedProjectFiles(page, send) {
   const root = "/work/Documents";
   const file = { name: "one.md", path: root + "/one.md", kind: "edited" };
-  const session = { harness: "codex", id: "only", title: "One", files: [file],
-    fileTree: { isProjectRoot: true, files: [file], dirs: [], fileCount: 1 } };
+  const session = { harness: "codex", id: "only", title: "One", files: [file] };
   const projects = ["codex", "claude"].map(name => ({
     id: "proj:broad:" + name, name, path: root, canOpenFolder: true, sessions: name === "codex" ? [session] : [],
   }));
@@ -398,16 +398,17 @@ async function checkSharedProjectFiles(page, send) {
   await page.evaluate(ids => sessionStorage.setItem("restore", JSON.stringify({ expandedProjects: ids })), projects.map(p => p.id));
   await page.reload();
   await send(state);
-  const buttons = page.locator(".project-files-toggle");
-  const expanded = () => buttons.evaluateAll(items => items.map(item => item.getAttribute("aria-expanded") === "true"));
+  const groups = page.locator(".project-group");
+  const expanded = () => groups.evaluateAll(items => items.map(group => Boolean(group.querySelector(".files-box .tree-hint, .files-box .tree-row"))));
   const count = (type, dirPath = root) => page.evaluate(([type, dir]) =>
     window.sent.filter(m => m.type === type && m.dirPath === dir).length, [type, dirPath]);
-  await page.locator(".session-files-toggle").click();
+  assert.equal(await page.locator(".session-files-toggle").count(), 0);
+  await browseInHub(page, groups.first());
   assert.deepEqual(await expanded(), [true, false]);
-  await buttons.last().click();
+  await browseInHub(page, groups.last());
   assert.deepEqual(await expanded(), [true, true]);
   assert.equal(await count("listFiles"), 1);
-  await buttons.last().click();
+  await browseInHub(page, groups.last(), false);
   await send(state);
   assert.deepEqual(await expanded(), [true, false]);
   assert.equal(await count("collapseDir"), 0);
@@ -417,15 +418,15 @@ async function checkSharedProjectFiles(page, send) {
   await send(state);
   assert.deepEqual(await expanded(), [true, false]);
   assert.equal(await count("listFiles"), 1);
-  await buttons.first().click();
+  await browseInHub(page, groups.first(), false);
   assert.equal(await count("collapseDir"), 1);
-  await buttons.first().click();
-  await buttons.last().click();
+  await browseInHub(page, groups.first());
+  await browseInHub(page, groups.last());
   await send({ type: "dirEntries", dirPath: root, entries: [{ name: "src", path: root + "/src", isDir: true }] });
   await page.locator(".tree-label").first().click();
   await send({ type: "dirEntries", dirPath: root + "/src", entries: [file] });
   assert.deepEqual(await page.locator(".tree-label").allTextContents(), ["src", "one.md", "src"]);
-  await buttons.last().click();
+  await browseInHub(page, groups.last(), false);
   const moved = root + "-renamed";
   await send({ type: "fsEntryRenamed", oldPath: root, newPath: moved });
   await send({ ...state, projects: projects.map(p => ({ ...p, path: moved })) });
@@ -434,15 +435,15 @@ async function checkSharedProjectFiles(page, send) {
   assert.equal(await count("listFiles", moved + "/src"), 1);
 
   // 移除其中一个项目后，另一项目折叠必须能释放最后一份订阅。
-  await buttons.last().click();
+  await browseInHub(page, groups.last());
   await send({ ...state, projects: [{ ...projects[0], path: moved }] });
-  await buttons.first().click();
+  await browseInHub(page, groups.first(), false);
   assert.equal(await count("collapseDir", moved), 1);
 
-  // 旧路径存档只归到最深的项目。新格式中失效的同路径项目 ID 不能继续保有订阅。
+  // 管理模式独立记录每个项目展开的目录，重载后失效的项目 ID 不得继续持有订阅。
   const child = { id: "proj:path:" + root + "/src", path: root + "/src", name: "Child", canOpenFolder: true, sessions: [] };
   await page.evaluate(saved => sessionStorage.setItem("restore", JSON.stringify(saved)), {
-    expandedProjects: [projects[0].id, child.id], expandedDirs: [[root, projects.map(p => p.id)], child.path],
+    expandedProjects: [projects[0].id, child.id], browsedDirs: [[root, projects.map(p => p.id)], [child.path, [child.id]]],
   });
   await page.reload();
   await page.evaluate(() => sessionStorage.removeItem("restore"));
@@ -450,132 +451,43 @@ async function checkSharedProjectFiles(page, send) {
   assert.deepEqual(await expanded(), [true, true]);
   await send({ type: "dirEntries", dirPath: root, entries: [{ name: "src", path: child.path, isDir: true }] });
   assert.equal(await page.locator(".tree-row.collapsed").count(), 1);
-  await buttons.first().click();
+  await browseInHub(page, groups.first(), false);
   assert.equal(await count("collapseDir"), 1);
-  await buttons.last().click();
+  await browseInHub(page, groups.last(), false);
   assert.equal(await count("collapseDir", child.path), 1);
 }
 
-// 合并后同路径只显示一次，继承项和混合目录都不能被当作当前会话的可写目录。
-async function checkInheritedSessionFiles(page, send) {
-  const dir = "C:\\work\\multi-harness-hub\\";
-  const source = { title: "Design review", projectName: "Archive", sessionKey: "claude:design" };
-  const shared = { name: "index.js", path: dir + "src\\index.js", ext: "js", kind: "edited", inheritedFrom: [source] };
-  const inherited = { name: "layout.css", path: dir + "src\\layout.css", ext: "css", inherited: true, inheritedFrom: [source] };
-  const other = { ...inherited, name: "notes.md", path: "D:\\docs\\notes.md", ext: "md" };
-  const external = { isExternalGroup: true, name: "Archive", inherited: true, relKey: "external",
-    dirs: [{ name: "docs", path: "D:\\docs", inherited: true, files: [other] }] };
-  const mixed = { name: "src", path: dir + "src", containsInherited: true, files: [shared, inherited] };
-  const session = { harness: "codex", id: "release", title: "Prepare Marketplace release", projectPath: dir,
-    mergedSourceKeys: [source.sessionKey], files: [shared], belongsToRealProject: true,
-    fileTree: { isProjectRoot: true, fileCount: 3, inheritedCount: 2, dirs: [mixed, external] } };
-  const project = { id: "repo", name: "Code Harness", path: dir, canOpenFolder: true, sessions: [session] };
-  await page.mouse.move(0, 0);
-  await send({ type: "state", projects: [project], sessions: [session], standaloneSessions: [], initialLoad: true });
-  await send({ type: "projectAdded", projectId: project.id });
-  const toggle = page.locator(".session-files-toggle");
-  assert.equal(await toggle.count(), 0);
-  assert.equal(await page.locator(".session-memory").textContent(), "Memory · 2");
-  assert.equal(await page.locator(".session-file-filter").count(), 0);
-  await page.locator('[data-session-key="codex:release"]').first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Show Conversation Files" }).click();
-  const tree = page.locator(".files-box");
-  assert.equal(await tree.locator(".files-caption").textContent(), "multi-harness-hub");
-  assert.deepEqual(await tree.locator(".tree-label").allTextContents(),
-    ["src", shared.name, inherited.name, external.name, "docs", other.name]);
-  assert.equal(await page.locator(".session-files-box").count(), 0);
-  const owned = tree.locator('[data-file-source="edited"]');
-  assert.match(await owned.getAttribute("title"), /Also in Design review/);
-  assert.equal(await owned.evaluate(el => el.draggable), false);
-  await owned.click({ button: "right" });
-  assert.equal(await page.getByRole("menuitem", { name: /Trash|Rename|Move Out/ }).count(), 0);
-  await page.getByRole("menuitem", { name: "Unlink from Current Session Only" }).click();
-  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {
-    type: "detachSessionFile", sessionKey: "codex:release", targetPath: shared.path,
-  });
-  const previous = await page.evaluate(() => window.sent.length);
-  for (const row of await tree.locator('.session-subdir, [data-file-source="inherited"]').all()) {
-    assert.equal(await row.locator('[title^="Attach"]').count(), 0);
-    assert.equal(await row.evaluate(el => el.draggable), false);
-    await row.press("F2");
-    assert.equal(await tree.locator(".rename-input").count(), 0);
-    await row.evaluate(el => {
-      const dataTransfer = new DataTransfer();
-      dataTransfer.setData("text/uri-list", "file:///workspace/new.txt");
-      el.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
-    });
-  }
-  await tree.locator(".session-subdir").first().click({ button: "right" });
-  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Reveal in Finder"]);
-  await page.keyboard.press("Escape");
-  const file = tree.locator('[data-file-source="inherited"]').last();
-  assert.match(await file.getAttribute("title"), /From Design review · Archive/);
-  await file.click({ button: "right" });
-  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Open in Markdown Reader", "Reveal in Finder"]);
-  assert.deepEqual(await page.evaluate(offset => window.sent.slice(offset), previous), []);
-  await page.getByRole("menuitem", { name: "Reveal in Finder" }).click();
-  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), { type: "revealInFinder", targetPath: other.path });
-  await file.click();
-  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), { type: "openFile", filePath: other.path });
-
-  // 狭窄的侧栏也要留出还原按钮和目录名，筛选不改变磁盘目录。
-  const viewport = page.viewportSize();
-  await page.setViewportSize({ ...viewport, width: 220 });
-  assert.equal(await page.locator(".session-meta").evaluate(el => el.scrollWidth <= el.clientWidth), true);
-  for (const element of await tree.locator(".files-caption, .session-file-filter > span, .clear-file-filter").all()) {
-    const bounds = await element.boundingBox();
-    assert.ok(bounds.width > 30 && bounds.x + bounds.width <= 220);
-  }
-  await tree.getByRole("button", { name: "All files" }).click();
-  assert.equal(await tree.locator(".session-file-filter").count(), 0);
-  assert.equal(await tree.locator(".files-caption").textContent(), "multi-harness-hub");
-  assert.equal(await toggle.count(), 0);
-  await page.setViewportSize(viewport);
-
-  // 独立会话只有继承文件、没有目标根目录时，也能浏览来源且不会虚构磁盘操作。
-  const standalone = { ...session, harness: "antigravity", id: "standalone", files: [], belongsToRealProject: false,
-    fileTree: { fileCount: 1, inheritedCount: 1, dirs: [external] } };
-  await page.mouse.move(0, 0);
-  await send({ type: "state", initialLoad: true, projects: [], sessions: [standalone], standaloneSessions: [standalone] });
-  const root = page.locator(".session-files-box .files-root");
-  assert.equal(await root.locator(".file-collab-act").count(), 0);
-  await toggle.click();
-  assert.equal(await page.locator('[data-file-source="inherited"] .tree-label').textContent(), other.name);
-}
-
-// 两个独立会话只有同时改写同一文件时才共享入口，跨工作区更新也不能残留旧筛选。
-async function checkSharedEdits(page, send) {
-  const path = "/work/prod", file = { name: "code.js", path: path + "/code.js", kind: "edited" };
-  const session = (harness, kind) => ({ harness, id: harness, title: harness + " edit", projectPath: path, belongsToRealProject: true,
-    files: [{ ...file, kind }], fileTree: { isProjectRoot: true, path, fileCount: 1, files: [file], dirs: [] } });
-  const push = async (kind, initialLoad = false) => {
-    const sessions = [session("codex", "edited"), session("claude", kind)];
-    const project = { id: "shared", name: "App", path, canOpenFolder: true, sessions };
-    await send({ type: "state", initialLoad, projects: [project], sessions, standaloneSessions: [] });
+// 同一项目只按输出目录展示一次，切换或合并会话时仍能从提示看出产出来源。
+async function checkOutputFolderChanges(page, send) {
+  const root = "/work/current", outside = "/archive/current";
+  const group = page.locator('[data-project-id="shared"]');
+  const buttons = group.locator(".project-files-toggle");
+  const push = async (extra = "", initialLoad = false) => {
+    const session = { harness: "codex", id: "release", title: "Release", projectPath: root,
+      belongsToRealProject: true, mergedSourceKeys: ["antigravity:editing"] };
+    const project = { id: "shared", name: "App", path: root, canOpenFolder: true, sessions: [session],
+      outputFolders: [{ path: root, outputs: [{ path: root + "/src/code.js", sources: ["Release", "Design"] }] }] };
+    if (extra) project.outputFolders.push({ path: outside, outputs: [{ path: outside + "/" + extra, sources: ["Design"] }] });
+    await send({ type: "state", initialLoad, projects: [project], sessions: [session], standaloneSessions: [] });
   };
-  await page.mouse.move(0, 0);
-  await push("read", true);
+  await push("notes.md", true);
   await send({ type: "projectAdded", projectId: "shared" });
-  await send({ type: "dirEntries", dirPath: path, entries: [file] });
-  const files = page.locator(".session-files-toggle");
-  assert.equal(await files.count(), 2);
-  await files.first().click();
-  assert.equal(await page.locator(".session-file-filter").count(), 1);
-  // 鼠标仍悬停在列表上，归属发生变化时不能延迟隐藏旧操作。
-  await push("edited");
-  assert.equal(await files.count(), 0);
-  assert.equal(await page.locator(".session-file-filter").count(), 0);
-  assert.deepEqual(await page.locator(".files-caption").allTextContents(), ["prod"]);
-  assert.deepEqual(await page.locator(".tree-label").allTextContents(), ["code.js"]);
-  await push("read");
-  assert.equal(await files.count(), 2);
-  const grouped = session("codex", "read");
-  grouped.mergedSourceKeys = ["antigravity:editing"];
-  grouped.fileTree.files = [{ ...file, kind: "read", inheritedFrom: [{ kind: "edited" }] }];
-  const sessions = [grouped, session("claude", "edited")];
-  await send({ type: "state", projects: [{ id: "shared", name: "App", path, canOpenFolder: true, sessions }], sessions });
-  assert.equal(await files.count(), 0);
-  await page.mouse.move(0, 0);
+  assert.equal(await group.locator(".session-memory").textContent(), "Memory · 2");
+  assert.equal(await group.locator(".session-output-folder, .session-files-toggle").count(), 0);
+  assert.deepEqual(await buttons.locator(".files-caption").allTextContents(), ["current", "current"]);
+  const title = await buttons.first().getAttribute("title");
+  for (const text of [root, "code.js", "Release", "Design"]) assert.ok(title.includes(text), text);
+  await opensFolder(page, buttons.last(), outside);
+  await opensFolder(page, buttons.first(), root);
+  assert.equal(await group.locator(".tree-row, .tree-hint").count(), 0);
+  // 产出数量不变也要更新文件名。迁回项目后不能再打开旧目录。
+  await page.getByRole("button", { name: "Tools", exact: true }).hover();
+  await push("revised.md");
+  assert.match(await buttons.last().getAttribute("title"), /revised\.md/);
+  assert.doesNotMatch(await buttons.last().getAttribute("title"), /notes\.md/);
+  await push();
+  assert.equal(await buttons.count(), 1);
+  await opensFolder(page, buttons, root);
 }
 
 async function checkMergedHistoryMenu(page, send) {
@@ -753,6 +665,7 @@ async function checkProjectDrop(page, send) {
     const parent = snapshot.projects.find(p => p.path === target);
     await send({ type: "state", initialLoad: true, ...snapshot });
     await send({ type: "projectAdded", projectId: parent.id });
+    await browseInHub(page, page.locator(".project-group").filter({ has: page.getByText("新项目", { exact: true }) }));
     await send({ type: "dirEntries", dirPath: target, entries: [{ name: "物料", path: materials, isDir: true }] });
     const oldRow = page.locator(".project-header").filter({ has: page.getByText("旧项目", { exact: true }) });
     const materialRow = page.locator(".tree-label").filter({ hasText: "物料" });
@@ -912,8 +825,14 @@ async function run() {
     const project = { id: "custom:zh", name, path: dir, canOpenFolder: true, harness: "hub", harnesses: [], sessions: [] };
     await send({ type: "state", projects: [project], sessions: [], standaloneSessions: [] });
     await send({ type: "projectAdded", projectId: project.id });
-    await waitForMessage({ type: "listFiles", dirPath: dir });
     const group = page.locator(".project-group:not(.collapsed)");
+    const folder = group.locator(".project-files-toggle");
+    assert.equal(await folder.count(), 1);
+    assert.equal(await folder.locator(".files-caption").textContent(), name);
+    await opensFolder(page, folder, dir);
+    assert.equal(await page.evaluate(dir => window.sent.some(m => m.type === "listFiles" && m.dirPath === dir), dir), false);
+    await browseInHub(page, group);
+    await waitForMessage({ type: "listFiles", dirPath: dir });
     await group.locator(".proj-name", { hasText: name }).waitFor();
     assert.equal(await group.locator(".proj-h-ic").count(), 0);
     await send({ type: "dirEntries", dirPath: dir, entries: [{ name: "说明.md", path: dir + "/说明.md", isDir: false }] });
@@ -957,14 +876,13 @@ async function run() {
     await checkOfflineProject(page, send);
     await checkActivity(page, send);
     await checkSessionFocus(page, send);
-    await checkSessionFiles(page, send);
+    await checkOutputFolders(page, send);
     await checkMergedHistoryMenu(page, send);
     await checkSessionMergeDrop(page, send);
     await checkProjectDrop(page, send);
     await checkUniqueProjectRoot(page, send);
     await checkSharedProjectFiles(page, send);
-    await checkInheritedSessionFiles(page, send);
-    await checkSharedEdits(page, send);
+    await checkOutputFolderChanges(page, send);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

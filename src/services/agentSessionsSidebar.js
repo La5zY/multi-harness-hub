@@ -10,6 +10,7 @@ const { useResourceProject } = require("./workspaceProjects");
 const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { listDirectoryEntries, statToken, createBoundedCoalescer } = require("../core/fileChangeCache");
 const { buildAgentSessionsSidebarHtml } = require("../ui/agentSessionsSidebarTemplate");
 const {
@@ -18,6 +19,7 @@ const {
 } = require("../core/dedicatedChatSessions");
 const {
   findGitRoot,
+  resolveProjectBucketDir,
   enrichHubDataWithGit,
   enrichDirEntriesWithGit,
   collectGitDiff,
@@ -29,6 +31,7 @@ const {
   readPathRemapStore,
   isBroadUserDirectory,
   detachSessionFile,
+  getSessionExtraFiles,
   getRevealInOsLabel,
   revealInFinder,
   renameFileSystemEntry,
@@ -48,7 +51,8 @@ const {
 
 const { readSessionGroups, readGroupsForNavigation } = require("../core/sessionGroups");
 const { supportsSessionHistory } = require("../core/nativePublicHistory");
-const { projectSessionGroups } = require("../core/sessionGroupProjection");
+const { projectSessionGroups, sidebarFileView } = require("../core/sessionGroupProjection");
+const { listStudioArtifacts } = require("../core/studioArtifacts");
 const foldProjectPaths = process.platform === "darwin" || process.platform === "win32";
 
 // 通过宿主的稳定 ID 查找可继续的原生会话，包括已经离开最近列表的会话。
@@ -1037,6 +1041,24 @@ class AgentSessionsSidebarProvider {
         await this._bridge.openProjectFolder(msg.path);
         break;
 
+      case "openOutputFolder": {
+        // 只允许打开本轮列出的真实目录，防止过期消息把同名替换文件当成程序启动。
+        const folder = msg.folderPath;
+        const identity = this._outputDirectories?.get(folder);
+        if (!identity || readDirectoryIdentity(folder) !== identity) {
+          vscode.window.showWarningMessage("This folder is no longer available. Refresh Agent Sessions.");
+          break;
+        }
+        try {
+          // VS Code 部分桌面版本会再次编码 URI 中的 # 和 ?，在这些路径上直接传递完整的文件 URL。
+          const uri = /[#?]/.test(folder) ? pathToFileURL(folder).href : vscode.Uri.file(folder);
+          if (!await vscode.env.openExternal(uri)) throw Error("The system file manager did not open.");
+        } catch (error) {
+          vscode.window.showWarningMessage("Could not open " + folder + " · " + error.message);
+        }
+        break;
+      }
+
       case "listFiles":
         this._sendDirectory(msg.dirPath);
         break;
@@ -1234,12 +1256,29 @@ class AgentSessionsSidebarProvider {
       }
 
       case "detachSessionFile": {
-        const det = detachSessionFile(msg.sessionKey || "", msg.targetPath || "");
+        const key = msg.sessionKey || "";
+        const home = this._registry._baseHome;
+        let targetPath = msg.targetPath;
+        if (msg.chooseLinked) {
+          // 项目内的手动关联不再单列。只列用户实际挂载的路径，不把目录内每个文件当成独立关联。
+          const session = this._visibleSessions?.get(key);
+          if (!session) break;
+          const links = () => getSessionExtraFiles(key, { baseHome: home, projectPath: session.projectPath });
+          const items = links().map(file => ({ label: path.basename(file), description: file }));
+          if (!items.length) break;
+          const picked = await vscode.window.showQuickPick(items, {
+            title: "Unlink from " + session.title, placeHolder: "Choose a link to remove. Files stay on disk.",
+            matchOnDescription: true,
+          });
+          if (!picked || !links().includes(picked.description)) break;
+          targetPath = picked.description;
+        }
+        const det = detachSessionFile(key, targetPath || "", home);
         if (det.ok) {
           this.onExternalFsMutated();
           if (this._onDataMutated) this._onDataMutated();
           vscode.window.setStatusBarMessage(
-            `Removed "${path.basename(msg.targetPath || "")}" from session list (kept on disk)`,
+            `Removed "${path.basename(targetPath)}" from session list (kept on disk)`,
             3200
           );
         }
@@ -1429,6 +1468,7 @@ class AgentSessionsSidebarProvider {
       }
 
       case "moveSessionToProject": {
+        if (!this._visibleSessions?.has(msg.harness + ":" + msg.sessionId)) break;
         let targetPath = msg.targetProjectPath;
         let targetName = msg.targetProjectName || "";
         if (targetPath === undefined) {
@@ -1479,7 +1519,10 @@ class AgentSessionsSidebarProvider {
           sessionId: msg.sessionId,
           projectPath: targetPath,
           projectName: targetName,
+          reviewOutputs: true,
+          getConfig: readHubConfig,
         });
+        if (mv.cancelled) break;
         if (!mv.ok) {
           vscode.window.showErrorMessage(`Move session failed: ${mv.error}`);
           break;
@@ -1488,7 +1531,7 @@ class AgentSessionsSidebarProvider {
         if (this._onDataMutated) this._onDataMutated();
         vscode.window.setStatusBarMessage(
           targetPath
-            ? `Moved session to project "${mv.projectName}"`
+            ? `Moved session to project "${mv.projectName}"` + (mv.movedFiles ? " · Files moved: " + mv.movedFiles : "")
             : "Moved session to Standalone Conversations",
           3200
         );
@@ -2137,6 +2180,34 @@ class AgentSessionsSidebarProvider {
     };
   }
 
+  // Studio 的原子保存会更新目录时间。刷新活动状态时仅复用导出路径，不缓存文档正文。
+  _sidebarFiles(data, nativeSessions) {
+    const baseHome = this._registry._baseHome;
+    const cache = new Map();
+    const view = sidebarFileView(data, nativeSessions, project => {
+      try {
+        const { studioDir } = resolveProjectBucketDir(project.path, project.name, baseHome);
+        const token = statToken(studioDir);
+        if (token === "0") return [];
+        const cached = this._studioOutputs?.get(studioDir);
+        const rows = cached?.token === token ? cached.rows :
+          listStudioArtifacts({ projectPath: project.path, projectName: project.name, baseHome })
+            .filter(a => a.workspaceOutputPath)
+            .map(({ workspaceOutputPath, title }) => ({ workspaceOutputPath, title }));
+        cache.set(studioDir, { token, rows });
+        return rows;
+      } catch { return []; } // 资料库临时不可用时，会话和工作目录仍可正常打开。
+    });
+    this._studioOutputs = cache;
+    this._outputDirectories = new Map();
+    for (const row of [...view.projects, ...view.standaloneSessions]) {
+      for (const folder of row.outputFolders) {
+        this._outputDirectories.set(folder.path, readDirectoryIdentity(folder.path));
+      }
+    }
+    return view;
+  }
+
   // 推送最新列表到 Webview；可见数据未变化时直接跳过，避免引起界面抖动
   // Push state snapshot to webview, skipping identical payloads to keep hover/scroll rock-steady
   pushState(isInitial = false, force = false) {
@@ -2177,6 +2248,7 @@ class AgentSessionsSidebarProvider {
       }
     }
     const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._manualSelection.sessionKey);
+    const { projects, standaloneSessions } = this._sidebarFiles(data, nativeData.sessions);
     this._visibleSessions = new Map(data.sessions.map(s => [s.harness + ":" + s.id, s]));
     this._hasLiveRunning = Boolean(
       (data.activityCounts?.running || 0) + (data.activityCounts?.needsYou || 0) > 0
@@ -2192,9 +2264,9 @@ class AgentSessionsSidebarProvider {
     const initialLoad = isInitial || !this._hasPushedOnce;
 
     const dedupKey = JSON.stringify({
-      projects: data.projects,
+      projects,
       unavailableProjects: data.unavailableProjects || [],
-      standaloneSessions: data.standaloneSessions,
+      standaloneSessions,
       counts: data.counts,
       activityCounts: data.activityCounts,
       activeHarness: this._activeHarness,
@@ -2213,10 +2285,11 @@ class AgentSessionsSidebarProvider {
     this._view.webview.postMessage({
       type: "state",
       foldProjectPaths,
-      projects: data.projects,
+      projects,
       unavailableProjects: data.unavailableProjects || [],
-      sessions: data.sessions,
-      standaloneSessions: data.standaloneSessions,
+      // 全局列表只用于定位会话和更新状态。文件已随项目行或独立会话发送。
+      sessions: data.sessions.map(({ files, ...session }) => session),
+      standaloneSessions,
       counts: data.counts,
       projectCounts: data.projectCounts,
       activityCounts: data.activityCounts,

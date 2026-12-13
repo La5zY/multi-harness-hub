@@ -104,7 +104,48 @@ const ROLLOUT_ACTIVITY = new Map([
   ["request_user_input", "needs_you"],
   ["task_complete", ""], ["turn_complete", ""], ["turn_aborted", ""],
 ]);
-const ACTIVITY_EVENT_PATTERN = new RegExp(`"(?:${Array.from(ROLLOUT_ACTIVITY.keys()).join("|")})"`);
+const ROLLOUT_EVENT_PATTERN = new RegExp(`"(?:${[...ROLLOUT_ACTIVITY.keys(), "FileChange", "patch_apply_end", "apply_patch"].join("|")})"`);
+
+// 新版 Codex 用 FileChange，旧版用 patch_apply_end。只登记已落盘的变更，移动时撤销旧路径。
+function indexCodexChanges(acc, projectPath, type, payload) {
+  // 相对路径必须有会话目录，避免错误落到扩展宿主的工作目录。
+  const record = (raw, remove = false) => {
+    if (typeof raw !== "string" || !raw || (!path.isAbsolute(raw) && !projectPath)) return;
+    const file = normalizePath(path.resolve(projectPath || "", raw));
+    if (remove) acc.edited.delete(file);
+    else if (!isNoiseFilePath(file, true)) acc.edited.add(file);
+  };
+  if (type === "event_msg") {
+    const change = payload.type === "patch_apply_end" ? payload :
+      payload.type === "item_completed" && payload.item?.type === "FileChange" ? payload.item : null;
+    if (!change) return;
+    acc.patchCalls.delete(change.call_id || change.id);
+    if (change.success === false || (change.status ? change.status !== "completed" : change.success !== true)) return;
+    for (const [file, edit] of Object.entries(change.changes || {})) {
+      if (edit?.type === "delete") record(file, true);
+      if (edit?.type === "add" || edit?.type === "update") {
+        if (edit.move_path) record(file, true);
+        record(edit.move_path || file);
+      }
+    }
+    return;
+  }
+  // 部分旧日志只有工具调用和回执。只读取同一调用的成功清单，不从对话、脚本或补丁正文猜文件。
+  if (type !== "response_item" || !payload?.call_id) return;
+  if (payload.name === "apply_patch" && ["function_call", "custom_tool_call"].includes(payload.type)) {
+    if (!payload.status || payload.status === "completed") acc.patchCalls.add(payload.call_id);
+    return;
+  }
+  if (!["function_call_output", "custom_tool_call_output"].includes(payload.type) ||
+      !acc.patchCalls.delete(payload.call_id)) return;
+  if (payload.success === false || (payload.status && payload.status !== "completed")) return;
+  let result = payload.output;
+  if (typeof result === "string" && result.trimStart().startsWith("{")) result = JSON.parse(result);
+  if (result?.success === false || (result?.metadata && result.metadata.exit_code !== 0)) return;
+  const text = result?.output ?? result;
+  if (typeof text !== "string" || !/^Success\. Updated the following files:\r?\n/.test(text)) return;
+  for (const [, op, file] of text.matchAll(/^([AMD]) (.+)$/gm)) record(file, op === "D");
+}
 
 class CodexProvider extends BaseProvider {
   // 初始化 Codex 提供器，关联 `~/.codex` 下的 SQLite 状态库、标题索引、全局状态与线程写锁目录
@@ -216,10 +257,10 @@ class CodexProvider extends BaseProvider {
   _indexRollout(rolloutPath, projectPath) {
     return this._jsonlIndex.scan(
       rolloutPath,
-      () => ({ edited: new Set(), read: new Set(), activity: "", inputCall: "", ended: false }),
+      () => ({ edited: new Set(), read: new Set(), patchCalls: new Set(), activity: "", inputCall: "", ended: false }),
       (line, acc) => {
         // 跟踪原生回合边界，较长工具输出不会覆盖运行或结束事件。
-        if (ACTIVITY_EVENT_PATTERN.test(line) || (acc.inputCall && line.includes("function_call_output"))) {
+        if (ROLLOUT_EVENT_PATTERN.test(line) || ((acc.inputCall || acc.patchCalls.size) && line.includes("_call_output"))) {
           try {
             const { type, payload } = JSON.parse(line);
             if (type === "event_msg" && ROLLOUT_ACTIVITY.has(payload?.type)) {
@@ -237,16 +278,10 @@ class CodexProvider extends BaseProvider {
                        acc.inputCall && payload.call_id === acc.inputCall) {
               acc.activity = "running";
               acc.inputCall = "";
+            } else {
+              indexCodexChanges(acc, projectPath, type, payload);
             }
           } catch {}
-        }
-        if (line.includes("*** Update File:") || line.includes("*** Add File:")) {
-          for (const m of line.matchAll(/\*\*\*\s+(?:Update|Add)\s+File:\s+([^\n\\"]+)/g)) {
-            let p = m[1].trim();
-            if (p && !path.isAbsolute(p) && projectPath) p = path.join(projectPath, p);
-            const norm = normalizePath(p);
-            if (norm && !isNoiseFilePath(norm, true)) acc.edited.add(norm);
-          }
         }
         if (line.includes("file_path") || line.includes("target_file") || line.includes('"path"')) {
           for (const m of line.matchAll(/"(?:file_path|target_file|path)"\s*:\s*"((?:\/|[A-Za-z]:\\\\?)(?:\\.|[^"\\])+)"/g)) {

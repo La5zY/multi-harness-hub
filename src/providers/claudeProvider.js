@@ -7,7 +7,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
+const { resolvePublicHistoryPath, isClaudeServiceRecord, isPublicHistoryPart } = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -36,6 +36,14 @@ const { querySqliteRows } = require("../core/sqlite");
 const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
 
 const CLAUDE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
+// 兼容调用块自身标错和由后续工具结果报告错误的两种记录。
+function failedToolBlock(block) {
+  return block.is_error || block.error || block.success === false || block.cancelled || block.canceled ||
+    /^(error|failed|cancelled|canceled|denied|rejected|aborted)$/i.test(block.status) ||
+    (typeof block.content === "string" && /^\s*<tool_use_error>/i.test(block.content));
+}
+
 // 过滤 Claude 内部用于自动生成标题或语音整理的一次性辅助短记录，避免出现在用户会话列表里
 const INTERNAL_HELPER_PREFIXES = [
   "Name this chat from the user's first request.",
@@ -440,7 +448,7 @@ class ClaudeProvider extends BaseProvider {
     // Incrementally index `tool_use` file touches from appended bytes only
     const indexed = this._jsonlIndex.scan(
       filePath,
-      () => ({ edited: new Set(), read: new Set() }),
+      () => ({ edited: new Set(), read: new Set(), pending: new Map() }),
       (line, acc) => {
         if (line[0] !== "{" || !line.includes("tool_use")) return;
         let obj;
@@ -450,16 +458,28 @@ class ClaudeProvider extends BaseProvider {
           return;
         }
         const blocks = Array.isArray(obj?.message?.content) ? obj.message.content : null;
-        if (!blocks) return;
+        if (!blocks || obj.isSidechain || isClaudeServiceRecord(obj)) return;
+        if ((obj.sessionId && obj.sessionId !== sessionId) || (obj.message.role && obj.type && obj.message.role !== obj.type)) return;
+        const role = obj.type || obj.message.role;
         for (const b of blocks) {
-          if (!b || b.type !== "tool_use" || !b.input) continue;
+          if (!b || !isPublicHistoryPart(b)) continue;
+          // 只提交成功的写入，后续失败重试不撤销同一文件先前的成功记录。
+          if (b.type === "tool_result" && role === "user") {
+            const target = acc.pending.get(b.tool_use_id);
+            if (!target) continue;
+            acc.pending.delete(b.tool_use_id);
+            if (!failedToolBlock(b) && !obj.toolUseResult?.error) acc.edited.add(target);
+            continue;
+          }
+          if ((role && role !== "assistant") || b.type !== "tool_use" || !b.input || failedToolBlock(b)) continue;
           const isWrite = CLAUDE_WRITE_TOOLS.has(b.name);
           const isRead = b.name === "Read";
           if (!isWrite && !isRead) continue;
           const p = normalizePath(b.input.file_path || b.input.notebook_path || b.input.path || "");
           if (!p || isNoiseFilePath(p, isWrite)) continue;
-          if (isWrite) acc.edited.add(p);
-          else acc.read.add(p);
+          if (isRead) acc.read.add(p);
+          else if (b.id) acc.pending.set(b.id, p);
+          else acc.edited.add(p); // 无工具 ID 的旧版日志只有调用记录。
         }
       }
     );

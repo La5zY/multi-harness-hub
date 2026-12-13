@@ -525,7 +525,13 @@ function sessionFilesRemapSig(baseHome = HOME) {
   )}`;
 }
 
-// 合并会话日志中的编辑/读取文件、手动拖入文件与脱离排除列表，生成最终展示在侧栏的会话文件清单
+// 读取记录即使没有展示，也可能被其他会话依赖。只随原生快照持有，不发送到 Webview。
+const sessionReads = new WeakMap();
+function recordedReads(files) {
+  return sessionReads.get(files) || [];
+}
+
+// 合并原生记录、显式关联和排除项，保留各自的用途。
 function finalizeSessionFiles({
   sessionKey,
   rawEdited = [],
@@ -572,6 +578,7 @@ function finalizeSessionFiles({
   }
 
   const entries = buildSessionFileEntries(edited, readSet, projectPath, 60, linked);
+  if (readSet.size) sessionReads.set(entries, readSet);
   for (const file of entries) if (relocated.has(file.path)) file.relocated = true;
   for (const dirPath of extraDirs) {
     const base = normalizePath(projectPath);
@@ -844,16 +851,15 @@ function decorateEntriesWithSummaries(entries = []) {
   }));
 }
 
-/* ---- 会话代码与材料的真实磁盘 1:1 同构嵌套目录树构建器 / 1:1 Disk-Isomorphic folder -> subfolder -> file tree builder ---- */
+/* ---- 仅索引用户显式关联的资料夹，供 Git 审查和检索使用 ---- */
 
 // 判断某目录是否为过于宽泛的系统/用户顶层目录（复用 `isTooBroadDir` 单一事实源），避免整盘扫描
 function isBroadUserDirectory(dirPath, baseHome = HOME) {
   return isTooBroadDir(dirPath, baseHome);
 }
 
-// 扫描具体工程根目录下的真实子目录与文件（限制深度<=5、数量<=220），让侧栏文件树与本地磁盘目录保持一致
-function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
-  const dirs = [];
+// 限制遍历深度和条目数。未关联的工作目录不触发遍历。
+function scanLinkedDirectories(roots, excluded, maxItems = 220, maxDepth = 5) {
   const files = [];
   let count = 0;
   let truncated = false;
@@ -878,7 +884,6 @@ function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
       if (excluded.has(full)) continue;
       if (ent.isDirectory() && !ent.isSymbolicLink()) {
         count++;
-        dirs.push(full);
         walk(full, depth + 1);
       } else if (ent.isFile()) {
         count++;
@@ -888,66 +893,16 @@ function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
   };
 
   for (const dir of roots) walk(dir, 0);
-  return { dirs, files, truncated };
+  return { files, truncated };
 }
 
-// 文件归属以当前可打开的真实项目为准，独立会话的启动路径不代表用户登记了该项目。
-function sessionFileOwners(projects) {
-  const owners = new Map();
-  for (const project of projects || []) {
-    if (project.isVirtual || !project.canOpenFolder || !project.path) continue;
-    for (const session of project.sessions || []) owners.set(session.harness + ":" + session.id, project);
-  }
-  return owners;
-}
-
-// 项目内的会话共用项目根，按相对路径筛选。项目外的独立目录保留自己的层级。
-function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot = "", enrichLinkedFile) {
-  const list = Array.isArray(files) ? files : [];
-  const sessionRoot = applyPathRemaps(filesRootPath) || normalizePath(filesRootPath);
-  const project = normalizePath(projectRoot);
-  const inProject = Boolean(project && (hasProjectPrefix(sessionRoot, project) ||
-    list.some(file => file?.path && hasProjectPrefix(file.path, project))));
-  const rootNorm = inProject ? project : sessionRoot;
-
-  // 创建统一结构的目录树节点对象（保存子目录映射、文件列表与相对路径键）
-  const makeNode = (name, dirPath, relKey) => ({
-    name,
-    path: dirPath,
-    relKey,
-    isDir: true,
-    isExternalGroup: !dirPath,
-    defaultCollapsed: name.startsWith(".") && name !== ".",
-    summary: dirPath
-      ? extractEntrySummary(dirPath, true)
-      : WELL_KNOWN_DIR_SUMMARIES.get(name.toLowerCase()) || "",
-    fileCount: 0,
-    dirtyCount: 0,
-    dirMap: new Map(),
-    dirs: [],
-    files: [],
-  });
-
-  const root = makeNode(rootNorm ? path.basename(rootNorm) : "", rootNorm, "");
-  root.isProjectRoot = inProject;
-
-  // 先建立会话已有文件的元数据索引（保留 Git M/A/U 状态与 edited/read 标记）
-  // Index session file metadata (Git status, repoRoot, edited/read kind) by normalized disk path
-  const byPath = new Map();
-  for (const rawFile of list) {
-    const fullPath = normalizePath(rawFile?.path);
-    if (!fullPath) continue;
-    if (!rawFile.isDir && !fs.existsSync(fullPath)) continue;
-    byPath.set(fullPath, rawFile);
-  }
-
-  // 仅从显式挂载的目录向下扫描。独立工作目录仍保留原有的磁盘镜像。
-  const folders = [...byPath.values()].filter(f => f.isDir && fs.existsSync(f.path));
+// 新增文件沿用目录的关联。显式引用、原生编辑和解除关联的路径优先于自动枚举。
+function linkedDirectoryFiles(entries) {
+  const folders = entries.filter(f => f.isDir && f.path);
+  if (!folders.length) return { files: [], truncated: false };
+  const known = new Set(entries.map(f => normalizePath(f.path)));
   const excluded = new Set(folders.flatMap(f => f.excludedPaths || []));
-  const mirror = !project && !list.some(f => f?.linked) && rootNorm && byPath.size &&
-    !isBroadUserDirectory(rootNorm) && fs.existsSync(rootNorm);
-  const candidates = folders.map(f => normalizePath(f.path));
-  if (mirror) candidates.push(rootNorm);
+  const candidates = folders.map(f => normalizePath(f.path)).filter(Boolean);
   const roots = [];
   for (const dir of candidates.sort((a,b) => a.length - b.length)) {
     if (isBroadUserDirectory(dir)) continue;
@@ -955,121 +910,15 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot =
       ![...excluded].some(skip => hasProjectPrefix(skip, parent) && hasProjectPrefix(dir, skip)));
     if (!covered) roots.push(dir);
   }
-  const disk = _scanConcreteDiskTree(roots, excluded);
-  root.truncated = disk.truncated;
+  const disk = scanLinkedDirectories(roots, excluded);
+  const files = [];
   for (const full of disk.files) {
-    if (!byPath.has(full)) {
-      const name = path.basename(full);
-      const file = { name, path: full, ext: path.extname(name).slice(1).toLowerCase(), kind: "disk" };
-      // 目录关联包含其子文件。独立目录中仅为浏览而显示的同级文件不纳入会话审查。
-      const folder = folders.find(entry => hasProjectPrefix(full, entry.path));
-      if (folder?.linked) file.linked = true;
-      byPath.set(full, folder && enrichLinkedFile ? enrichLinkedFile(file) : file);
-    }
+    if (known.has(full)) continue;
+    known.add(full);
+    const name = path.basename(full);
+    files.push({ name, path: full, ext: path.extname(name).slice(1).toLowerCase(), kind: "disk", linked: true });
   }
-
-  // 沿相对路径逐级补齐从项目根到目标文件夹之间的目录树父节点链
-  const ensureDirChainUnderRoot = (absDirPath, base = root) => {
-    const rel = path.relative(base.path, absDirPath);
-    if (!rel || rel === "." || rel.startsWith("..")) return base;
-    const segs = rel.split(/[\\/]/).filter(Boolean);
-    let cur = base;
-    let curDiskPath = base.path;
-    let relAcc = "";
-    for (const seg of segs) {
-      relAcc = relAcc ? `${relAcc}/${seg}` : seg;
-      curDiskPath = normalizePath(path.join(curDiskPath, seg));
-      if (!cur.dirMap.has(curDiskPath)) {
-        cur.dirMap.set(curDiskPath, makeNode(seg, curDiskPath, relAcc));
-      }
-      cur = cur.dirMap.get(curDiskPath);
-    }
-    return cur;
-  };
-
-  // 外部目录只展开明确关联的那一支，不能借共同上级引入其他项目。
-  const external = folders.filter(f => !rootNorm || !hasProjectPrefix(f.path, rootNorm))
-    .sort((a,b) => a.path.length - b.path.length);
-  const directoryNode = full => {
-    if (rootNorm && hasProjectPrefix(full, rootNorm)) return ensureDirChainUnderRoot(full);
-    const folder = external.find(f => hasProjectPrefix(full, f.path));
-    if (!folder) return null;
-    const name = path.basename(folder.path);
-    if (!root.dirMap.has(folder.path)) root.dirMap.set(folder.path, makeNode(name, folder.path, name));
-    return ensureDirChainUnderRoot(full, root.dirMap.get(folder.path));
-  };
-  for (const folder of folders) directoryNode(folder.path);
-  for (const full of disk.dirs) directoryNode(full);
-  for (const [fullPath, rawFile] of byPath.entries()) {
-    if (rawFile.isDir) continue;
-    const enrichedFile = {
-      ...rawFile,
-      name: path.basename(fullPath) || rawFile.name,
-      path: fullPath,
-      summary:
-        rawFile.summary !== undefined ? rawFile.summary : extractEntrySummary(fullPath, false),
-    };
-
-    const parent = directoryNode(path.dirname(fullPath));
-    if (parent) {
-      parent.files.push(enrichedFile);
-      continue;
-    }
-    if (mirror && !rawFile.linked) continue;
-    if (inProject) {
-      if (!root.dirMap.has("external")) root.dirMap.set("external", makeNode("Linked files", "", "external"));
-      root.dirMap.get("external").files.push(enrichedFile);
-      continue;
-    }
-    const fileDir = normalizePath(path.dirname(fullPath));
-    if (/\/\.gemini\/antigravity\/brain\/[^/]+$/.test(fileDir.replace(/\\/g, "/"))) {
-      const artKey = "grp:Artifacts";
-      if (!root.dirMap.has(artKey)) {
-        root.dirMap.set(artKey, makeNode("Artifacts", fileDir, "Artifacts"));
-      }
-      root.dirMap.get(artKey).files.push(enrichedFile);
-    } else {
-      const dirLabel = path.basename(fileDir) || fileDir;
-      const extKey = fileDir || `grp:${dirLabel}`;
-      if (!root.dirMap.has(extKey)) {
-        root.dirMap.set(extKey, makeNode(dirLabel, fileDir, dirLabel));
-      }
-      root.dirMap.get(extKey).files.push(enrichedFile);
-    }
-  }
-
-  return finalizeSessionFileTree(root);
-}
-
-// 多轮刷新共用自然排序器，避免在文件比较内反复创建语言环境对象。
-const treeOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const compareTreeEntries = (a, b) => treeOrder.compare(a.name, b.name);
-
-// 原生与合并视图共用排序和统计。来源资料可浏览，其 Git 改动不计入当前会话。
-function finalizeSessionFileTree(node) {
-  if (node.dirMap) {
-    node.dirs = Array.from(node.dirMap.values());
-    delete node.dirMap;
-  }
-  node.dirs.sort(compareTreeEntries);
-  node.files.sort(compareTreeEntries);
-  node.fileCount = node.files.length;
-  node.inheritedCount = 0;
-  node.dirtyCount = 0;
-  if (node.inherited || node.inheritedFrom) node.containsInherited = true;
-  for (const file of node.files) {
-    if (file.inheritedFrom) node.containsInherited = true;
-    if (file.inherited) node.inheritedCount++;
-    else if (file.gitStatus) node.dirtyCount++;
-  }
-  for (const child of node.dirs) {
-    finalizeSessionFileTree(child);
-    node.fileCount += child.fileCount;
-    node.inheritedCount += child.inheritedCount;
-    node.dirtyCount += child.dirtyCount;
-    if (child.containsInherited) node.containsInherited = true;
-  }
-  return node;
+  return { files, truncated: disk.truncated };
 }
 
 /* ---- 跨平台磁盘读写操作（重命名 / 新建文件或文件夹 / 移入废纸篓 / 在 Finder 中显示） ---- */
@@ -1538,14 +1387,14 @@ module.exports = {
   resolveTrackedFilePath,
   invalidateRelocationScanCache,
   detachSessionFile,
+  getSessionExtraFiles,
   sessionFilesRemapSig,
   finalizeSessionFiles,
+  recordedReads,
   extractEntrySummary,
   decorateEntriesWithSummaries,
   isBroadUserDirectory,
-  sessionFileOwners,
-  buildSessionFileHierarchy,
-  finalizeSessionFileTree,
+  linkedDirectoryFiles,
   getRevealInOsLabel,
   revealInFinder,
   renameFileSystemEntry,

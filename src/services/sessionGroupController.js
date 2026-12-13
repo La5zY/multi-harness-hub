@@ -2,8 +2,7 @@
 "use strict";
 
 const fs = require("node:fs");
-const path = require("node:path");
-const { planSessionFileMoves } = require("../core/sessionFileMoves");
+const { reviewSessionFileMoves } = require("../core/sessionFileMoves");
 const { showMergedMemory } = require("./mergedMemoryPanel");
 const { resolveSessionGroupsPath, readSessionGroups, sameGroupMembers, mergeSessionGroups, ungroupSession } = require("../core/sessionGroups");
 const { showMergedSessionHistory, isReadablePublicHistory } = require("./mergedSessionHistory");
@@ -90,15 +89,6 @@ class SessionGroupController {
     return this._mergeInto(groups, targetKey, sources.map(item => sessionKey(item.session)), false);
   }
 
-  // 计划只从宿主快照生成，前端仅能指定会话。确认后再读一次，避免把过期清单套到新归属上。
-  _movePlan(targetKey, keys) {
-    const { workspace, env } = this.vscode;
-    if (!workspace?.isTrusted || env?.remoteName) return { moves: [], skipped: [] };
-    const dirty = new Set((workspace.textDocuments || []).filter(d => d.isDirty).map(d => d.uri.fsPath));
-    const { sessions } = this.registry.loadAll(this.getConfig());
-    return planSessionFileMoves(sessions, targetKey, keys, dirty, this.baseHome);
-  }
-
   // 拖到哪一行就在哪个原生会话继续。真实文件的移动要求单独预览和明确确认。
   async _mergeInto(groups, targetKey, sourceKeys, dropped) {
     const keys = [targetKey, ...sourceKeys];
@@ -117,30 +107,20 @@ class SessionGroupController {
     const crossesProjects = sessions.some(session => !session.projectPath || session.projectPath !== target.projectPath ||
       session.projectId !== target.projectId || session.belongsToRealProject !== target.belongsToRealProject);
     const incoming = [...sourceKeys, ...nested.flatMap(g => g.sourceKeys)];
-    const { moves, skipped } = (crossesProjects || extra) ? this._movePlan(targetKey, incoming) : { moves: [], skipped: [] };
-    let selected = [];
-    if (moves.length) {
-      const choice = await this.vscode.window.showQuickPick(moves.map(move => ({
-        label: path.relative(move.origin.path, move.from),
-        description: move.from, detail: "→ " + move.to, move,
-      })), {
-        title: "Review files to move into " + target.title,
-        placeHolder: "Recorded edits can include existing files. Select only the outputs you want to move.",
-        canPickMany: true, matchOnDescription: true, matchOnDetail: true,
-      });
-      if (!choice) return;
-      selected = choice.map(item => item.move);
-    }
-    if ((dropped && crossesProjects) || extra || moves.length || skipped.length) {
+    const review = await reviewSessionFileMoves({
+      vscode: this.vscode, registry: this.registry, getConfig: this.getConfig, home: this.baseHome,
+      title: target.title, targetKey, sourceKeys: incoming,
+    });
+    if (!review) return;
+    const { selected } = review;
+    if ((dropped && crossesProjects) || extra || review.needsReview) {
       const describe = s => s.title + " · " + s.harness + " · " + ([s.projectName, s.projectPath].filter(Boolean).join(" · ") || "No project");
       const detail = [
         "Continue in " + describe(target),
         ...sessions.slice(1).map(s => "Add " + describe(s)),
         extra ? "Includes " + extra + " more grouped conversation(s) and their saved memory edits." : "",
-        selected.length ? "Move " + selected.length + " selected file(s) on disk. Splitting the group will not move them back." : "Files stay in their original locations.",
-        ...selected.slice(0, 4).map(m => m.from + "\n→ " + m.to),
-        selected.length > 4 ? "… and " + (selected.length - 4) + " more selected file(s)." : "",
-        skipped.length ? skipped.length + " shared, busy or unverified edit(s) will stay in place." : "",
+        review.detail,
+        selected.length ? "Splitting the group will not move files back." : "",
         "Original chats and project memories stay in place. No messages will be sent.",
       ].filter(Boolean).join("\n\n");
       const action = selected.length ? "Move Files and Merge" : "Merge";
@@ -154,11 +134,8 @@ class SessionGroupController {
         return this.vscode.window.showWarningMessage("Native history is unavailable or changed for " + previous.key + ".");
       }
     }
-    if (selected.length) {
-      const current = this._movePlan(targetKey, incoming);
-      if (selected.some(old => !current.moves.some(m => m.from === old.from && m.to === old.to && m.key === old.key))) {
-        return this.vscode.window.showWarningMessage("The move list changed. Review the files again before merging.");
-      }
+    if (!review.unchanged()) {
+      return this.vscode.window.showWarningMessage("The move list changed. Review the files again before merging.");
     }
     const updated = mergeSessionGroups(targetKey, sourceKeys, this.baseHome, {
       requireTargetRoot: true, expectedGroups: groups, moves: selected,

@@ -4,7 +4,7 @@
 
 ## 先看文件放在哪里
 
-2.2.3 的 124 个 JavaScript 文件中，72 个随扩展安装。其余 3 个属于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定，侧栏显示目录内容并不代表当前会话执行或修改了目录中的每个文件。
+2.2.4 的 124 个 JavaScript 文件中，72 个随扩展安装，3 个用于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定。
 
 | 位置 | JS 数量 | 归属和入口 |
 | --- | ---: | --- |
@@ -36,11 +36,11 @@
 
 1. **工作区**是当前窗口打开的目录集合。预览文件、添加工作区根目录或授予信任都不会登记项目。只有工作目录信息的普通会话先进入 Conversations。已有原生项目和手动归属继续生效。
 2. **项目**引用磁盘目录。用 `Show or Add as Project…` 选择文件时，优先定位包含它的最深层已登记项目。独立文件需确认登记仓库或所在目录。直接选择子目录可单独建项。项目显示名和磁盘目录名可以不同。
-3. **文件**在项目下按实际目录名展示。独立会话行右下角的 Files 可查看本会话涉及的文件。同一项目中已合并的会话或共同编辑同一文件的会话默认共用项目树，右键选 `Show Conversation Files` 仍可按会话查看。仅阅读、手动关联不会触发共同编辑。
-4. **合并**时，将 A 拖到 B 的会话行，后续聊天在 B 中继续。拖到项目头只调整归属。拖到会话行和命令面板共用 `sessionGroupController.js`，由宿主核实原生记录。同项目的文件按实体去重，原生聊天和项目记忆保留在原处。
-5. **跨项目移动**限可信本地窗口中已登记、身份有效的源和目标目录。`sessionFileMoves.js` 根据已有编辑记录生成候选清单，其中可能包含修改过的旧文件。清单列出原路径和目标路径，按相对位置分配同名文件的新名称。用户核对勾选项并确认后才执行移动。只读引用、当前窗口未保存的文件和组外会话也编辑过的文件留在原位。解散分组不会反向移动文件。
+3. **产出文件夹**显示磁盘上的名称。项目汇总所有会话的产出，独立对话各自显示。点击直接打开系统文件管理器。悬停可见路径、文件名和来源。只读、手动关联和同目录的其他文件不计入产出。仅用户选择项目菜单的 `Browse Folder in Hub` 后才浏览磁盘目录。
+4. **合并**时，将 A 拖到 B 的会话行，后续聊天在 B 中继续。拖到项目标题会改变归属。两条路径共用 `reviewSessionFileMoves` 核对文件。保留原生聊天和项目记忆，按磁盘实体去重。
+5. **移动文件**需要可信本地窗口、已登记的目标目录和可核实的来源目录。清单会列出编辑过的文件，包含修改过的旧文件。先勾选，再确认，未选择的产出留在原地。同名冲突另取新名。会话忙碌、当前窗口有未保存更改或其他会话也在使用的已知路径会保留。解散分组不会反向移动文件。
 
-`sessionGroups.js` 在文件锁内核对分组成员及编辑版本。`fileTreeSync.js` 保存路径映射，`sessionGroupProjection.js` 把已移动文件放回目标目录树，保留原始会话来源。取消预览或确认会终止合并。执行时发现文件已变更会中止，写入失败会尝试回滚，无法安全回滚的文件保留并报告位置。
+`sessionGroups.js` 在文件锁内核对分组成员及编辑版本。`fileTreeSync.js` 保存路径映射，`sessionGroupProjection.js` 按实际路径生成目录入口。取消预览或确认会终止操作。执行时发现文件已变更会中止，写入失败会尝试回滚，无法安全回滚的文件保留并报告位置。
 
 打开记忆时，`mergedMemoryFusion.js` 读取组内公开对话并提取带出处的要点。`mergedMemory.js` 应用用户编辑与冲突选择，`mergedMemoryPanel.js` 负责校验操作、复制与刷新。`media/mergedMemory.js` 仅渲染宿主提供的条目。原始文件路径、数据写入目标和会话归属由扩展宿主确定。
 
@@ -81,8 +81,8 @@ flowchart LR
 | --- | --- | --- |
 | 三家原生项目、会话、归档状态 | `src/providers/*Provider.js`、`harnessProviderRegistry.js` | 原生 ID 必须同时带宿主。删除项目按原生成员确认并复核。屏幕上一个分组行可能代表多条记录。 |
 | Explorer 与编辑器文件的归属 | `src/services/workspaceProjects.js` 判断工作区信任、真实路径和最深层项目。`projectMemory.js` 在显式登记时核对目录身份 | 打开或关闭工作区保留现有登记。查找已有项目不重写目录、别名和父子关系。 |
-| 项目目录、会话筛选和继承文件 | `sessionFiles.js` 识别编辑、读取和手动引用。`fileTreeSync.js` 组合目录。`sessionGroupProjection.js` 汇总组内可用文件 | Files 仅切换查看范围。跨项目移动另经 `sessionFileMoves.js` 复核，保留来源会话的编辑归属。 |
-| 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，文件筛选只改变视图。 |
+| 产出路径与来源 | 各适配器提取写入记录，`fileTreeSync.js` 解析移动和关联，`sessionGroupProjection.js` 汇总仍存在的产出 | 宿主核对目录身份后调用系统文件管理器。移动文件另经 `sessionFileMoves.js` 预览、确认与复核。 |
+| 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，打开目录不改写关联。 |
 | Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatTurnRailProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
 | 历史文件路径、Git worktree 归属 | `src/core/fileTreeSync.js`、`gitWorkspace.js` | 文件更名更新路径映射，已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |
 | 项目交接和置顶笔记 | `src/core/projectMemory.js` | 追加交接在锁内读改写，保留最近 20 条。同步共享记忆时在提交锁内读取置顶段，用户刚清空的内容也要保留。 |
