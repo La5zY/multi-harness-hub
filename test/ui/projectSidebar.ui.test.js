@@ -154,13 +154,14 @@ async function browseInHub(page, group, open = true, keyboard = false) {
 
 // 文件夹快捷方式不触发所在会话的点击操作，也不影响当前项目展开状态。
 async function opensFolder(page, button, folderPath, keyboard = false) {
+  const sessionKey = await button.evaluate(el => el.closest(".session-item").dataset.sessionKey);
   const offset = await page.evaluate(() => window.sent.length);
   if (keyboard) await button.press("Enter");
   else await button.click();
-  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), offset), [{ type: "openOutputFolder", folderPath }]);
+  assert.deepEqual(await page.evaluate(start => window.sent.slice(start), offset), [{ type: "openOutputFolder", sessionKey, folderPath }]);
 }
 
-// 使用真实目录和投影函数验证三个助手的项目与独立会话。只根据磁盘归属显示入口。
+// 项目会话只显示显式关联，独立会话保留产出入口。使用真实目录及合并投影验证三种助手。
 async function checkOutputFolders(page, send) {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hub-sidebar-files-")));
   try {
@@ -181,23 +182,30 @@ async function checkOutputFolders(page, send) {
     const archive = path.join(home, "外部成果");
     fs.mkdirSync(ref);
     const shared = { ...projectSession, id: "code", harness: "codex", title: "Second pass",
-      files: [edits[1], makeFile(archive, "design.md"), makeFile(archive, "tasks.md")] };
+      files: [edits[1], { ...makeFile(archive, "design.md"), linked: true }, makeFile(archive, "tasks.md")] };
+    // 合并前曾编辑过其他项目的设置和系统配置。这些路径不应变成主会话的引用。
+    const previous = { ...projectSession, id: "prior", title: "Setup",
+      files: [makeFile(path.join(other, "Study Plan", ".vscode"), "settings.json"),
+        makeFile(path.join(home, "Library", "LaunchAgents"), "service.plist")] };
     const peer = { ...projectSession, id: "peer", harness: "claude", title: "Review",
       files: [{ ...edits[0], linked: true, kind: "linked" }, makeFile(root, "readme.md", "read"),
         { path: ref, name: path.basename(ref), isDir: true, linked: true, kind: "linked" }] };
-    const project = { id: "tree", path: root, name: "Alias", canOpenFolder: true, sessions: [projectSession, shared, peer] };
+    const project = { id: "tree", path: root, name: "Alias", canOpenFolder: true, sessions: [projectSession, shared, peer, previous] };
     const loose = { id: "draft", title: "Standalone notes", harness: "codex", filesRootPath: other,
       files: [makeFile(other, "draft.md"), makeFile(path.join(other, "notes"), "extra.md")] };
     const sessions = [...project.sessions, loose];
-    const { sidebarFileView } = require("../../src/core/sessionGroupProjection");
-    const snapshot = require("../../src/core/gitWorkspace").enrichHubDataWithGit({
+    const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
+    const native = require("../../src/core/gitWorkspace").enrichHubDataWithGit({
       projects: [project], sessions, standaloneSessions: [loose],
     });
+    const { data: snapshot } = projectSessionGroups(native, [
+      { targetKey: "codex:code", sourceKeys: ["antigravity:prior"] },
+    ]);
     // 文件入口合并后，Git 审查仍需拿到全部编辑路径。
     const organize = snapshot.sessions.find(s => s.id === projectSession.id);
     organize.gitRepoRoot = root;
     for (const file of organize.files) if (file.kind === "edited") file.gitRepoRoot = root;
-    const state = { type: "state", ...snapshot, ...sidebarFileView(snapshot), initialLoad: true,
+    const state = { type: "state", ...snapshot, ...sidebarFileView(snapshot, native.sessions), initialLoad: true,
       manualSelection: { sessionKey: "antigravity:files" } };
     await send(state);
     await send({ type: "projectAdded", projectId: project.id });
@@ -224,6 +232,19 @@ async function checkOutputFolders(page, send) {
       assert.doesNotMatch(await body.innerText(), /Filtered ·|All files|Files ·/);
       assert.equal(await page.evaluate(dir => window.sent.some(m => m.type === "listFiles" && m.dirPath === dir), root), false);
     };
+    await checkCompact();
+    assert.equal(await row("antigravity:prior").count(), 0);
+    assert.equal(await row("codex:code").locator(".session-memory").textContent(), "Memory · 2");
+    const editedHint = await edited.getAttribute("title");
+    assert.match(editedHint, /design\.md/);
+    assert.doesNotMatch(editedHint, /tasks\.md|settings\.json|service\.plist/);
+    // 取消唯一的文件关联后，即使本会话和合并来源仍有项目外的编辑，也不显示目录或 +N。
+    const unlinked = native.sessions.map(s => s.id === shared.id
+      ? { ...s, files: s.files.map(file => ({ ...file, linked: false })) } : s);
+    await send({ ...state, ...sidebarFileView(snapshot, unlinked), initialLoad: false });
+    assert.equal(await row("codex:code").locator(".session-folder-links").count(), 0);
+    assert.equal(await linked.count(), 1);
+    await send({ ...state, initialLoad: false });
     await checkCompact();
     assert.equal(await button.locator(".files-caption").textContent(), path.basename(root));
     assert.equal(await button.locator(".tree-icon.dir svg").count(), 1);
@@ -574,7 +595,9 @@ async function checkOutputFolderChanges(page, send) {
     const chosen = sameName ? extras[0] : extras.at(-1);
     assert.equal(await page.getByRole("menuitem").count(), extras.length);
     await page.getByRole("menuitem", { name: sameName ? chosen.path : "目录 8", exact: true }).click();
-    assert.deepEqual(await page.evaluate(i => window.sent.slice(i), offset), [{ type: "openOutputFolder", folderPath: chosen.path }]);
+    assert.deepEqual(await page.evaluate(i => window.sent.slice(i), offset), [
+      { type: "openOutputFolder", sessionKey: "codex:release", folderPath: chosen.path },
+    ]);
     await opensFolder(page, shortcut, outside);
     await oneTree();
   }

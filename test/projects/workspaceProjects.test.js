@@ -203,6 +203,9 @@ test("only distinct edits in a single other root can rehome a session, never ref
   const a = path.join(other, "a.js");
   const b = path.join(other, "b.js");
   const c = path.join(child, "c.js");
+  const alias = path.join(home, "reference");
+  fs.symlinkSync(other, alias, "junction");
+  for (const file of [a, b, c]) fs.writeFileSync(file, "");
   const provider = { id: "codex", getSnapshot() {
     const project = createProject({ harness: "codex", rawId: "root", path: outer });
     const addSession = (id, ...items) => project.sessions.push(createSession({
@@ -210,6 +213,12 @@ test("only distinct edits in a single other root can rehome a session, never ref
       files: items.map(([file, kind = "edited"]) => ({ path: file, kind, name: path.basename(file) })),
     }));
     addSession("linked", [a, "linked"], [b, "linked"]);
+    addSession("edited-linked-files", [a], [b]);
+    for (const file of project.sessions.at(-1).files) file.linked = true;
+    addSession("edited-under-linked-folder", [a], [b]);
+    project.sessions.at(-1).files.push({ path: other, isDir: true, kind: "linked" });
+    addSession("edited-under-alias", [a], [b]);
+    project.sessions.at(-1).files.push({ path: alias, isDir: true, linked: true });
     addSession("read", [a, "read"], [b, "read"]);
     addSession("one-edit", [a], [b, "linked"]);
     addSession("mixed", [a], [b], [c]);
@@ -221,11 +230,11 @@ test("only distinct edits in a single other root can rehome a session, never ref
   } };
   const result = new ProviderRegistry([provider], { baseHome: home }).loadAll();
   assert.deepEqual(result.projects.find(p => p.path === other).sessions.map(s => s.id), ["edited"]);
-  assert.equal(result.projects.find(p => p.path === outer).sessions.length, 6);
+  assert.equal(result.projects.find(p => p.path === outer).sessions.length, 9);
   assert.equal(Object.keys(readProjectTopology(home).sessionOverrides).length, 0);
 });
 
-test("the project owns its root while only the conversation with external outputs gets a shortcut", t => {
+test("only the conversation explicitly linking an edited external file gets a shortcut", t => {
   const { outer, child, dir } = fixture(t);
   const alias = path.join(dir("links"), "alias");
   fs.symlinkSync(child, alias, "junction");
@@ -236,7 +245,7 @@ test("the project owns its root while only the conversation with external output
   const edit = file => ({ path: file, kind: "edited" });
   const project = createProject({ harness: "hub", rawId: "root", path: outer });
   const records = [
-    [edit(note), edit(external), edit(path.join(child, "missing")), edit(attachment)],
+    [edit(note), { ...edit(external), linked: true }, edit(path.join(child, "missing")), edit(attachment)],
     [edit(path.join(alias, "note.md")), { ...edit(external), kind: "read" }],
     [{ ...edit(note), kind: "linked", linked: true }, { ...edit(child), isDir: true }],
   ];
@@ -291,14 +300,17 @@ test("a project session with only external references never scans their neighbou
     assert.deepEqual(sidebarFileView(data).projects[0].sessions[0].outputFolders, []);
     assert.ok(!JSON.stringify(data).includes("unrelated.txt"));
   }
-  // 外部独立产物仍然有实际目录，同时不能把从未涉及的同级文件收入会话。
+  // 历史写入保留在原生记录中，不等于用户主动关联。只关联一个文件也不能顺带列出同级文件。
   const edits = files.slice(0, 2).map(f => ({ ...f, kind: "edited" }));
   const session = createSession({ harness: "codex", id: "writes", project, files: edits });
   project.sessions = [session];
   const data = enrichHubDataWithGit({ projects: [project], sessions: [session] });
+  assert.deepEqual(sidebarFileView(data).projects[0].sessions[0].outputFolders, []);
+  assert.equal(data.sessions[0].files.length, 2);
+  data.sessions[0].files[1].linked = true;
   const folders = sidebarFileView(data).projects[0].sessions[0].outputFolders;
   assert.deepEqual(folders.map(f => f.path), [fs.realpathSync.native(other)]);
-  assert.equal(folders[0].outputs.length, 2);
+  assert.deepEqual(folders[0].outputs.map(file => file.path), [fs.realpathSync.native(edits[1].path)]);
 });
 
 test("linked folders stay with the original session through edits, aliases, empty folders and refresh", t => {

@@ -179,6 +179,47 @@ test("merged outputs keep native authors, physical aliases, live paths and rever
   assert.equal(fs.readFileSync(alias, "utf8"), "src/index.js");
 });
 
+// 重现合并后另一项目的 .vscode 和系统配置挤入会话快捷入口的情况。
+test("remapped edits by a merged source cannot create project links, even when the next project owns the path", async t => {
+  const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
+  const { finalizeSessionFiles, recordPathRemap, transferFileSystemEntries } = require("../../src/core/fileTreeSync");
+  const home = temporaryHome(t);
+  const root = path.join(home, "App"), previous = path.join(home, "Previous");
+  const study = path.join(home, "Research", "Study Plan");
+  const config = path.join(study, ".vscode"), settings = path.join(config, "settings.json");
+  const own = path.join(root, "app.js"), system = path.join(home, "Library", "User", "settings.json");
+  for (const file of [own, settings, system]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "{}");
+  }
+  recordPathRemap(previous, study, home);
+  const target = { harness: "codex", id: "main", files: [] };
+  const source = { harness: "antigravity", id: "old", title: "Earlier" };
+  const sessionKey = "antigravity:old";
+  const projects = [{ path: root, canOpenFolder: true, sessions: [target, source] },
+    { path: study, canOpenFolder: true, sessions: [] }];
+  const render = () => {
+    source.files = finalizeSessionFiles({ sessionKey, projectPath: root, baseHome: home,
+      rawEdited: [own, path.join(previous, ".vscode", "settings.json"), system] });
+    const sessions = [target, source];
+    const group = [{ targetKey: "codex:main", sourceKeys: [sessionKey] }];
+    const { data } = projectSessionGroups({ projects, sessions }, group);
+    const [app, research] = sidebarFileView(data, sessions).projects;
+    assert.deepEqual(app.outputs, [{ path: fs.realpathSync.native(own), sources: ["Earlier"] }]);
+    assert.deepEqual(research.outputs, []);
+    assert.ok(source.files.some(f => f.relocated && f.kind === "edited" && f.path === settings));
+    return app.sessions[0].outputFolders;
+  };
+  assert.deepEqual(render(), []);
+  // 用户确实关联同名隐藏目录时照常展示，不能用目录名黑名单绕过问题。
+  const link = await transferFileSystemEntries(null, { baseHome: home, targetSessionKey: sessionKey,
+    sourcePaths: [config], mode: "linkSessionOnly" });
+  assert.ok(link.ok);
+  assert.deepEqual(render(), [{ path: fs.realpathSync.native(config),
+    outputs: [{ path: fs.realpathSync.native(settings), sources: ["Earlier"] }] }]);
+  assert.equal(fs.readFileSync(settings, "utf8"), "{}");
+});
+
 test("standalone groups distinguish linked folders from recorded edits and ignore disk mirrors", t => {
   const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
   const home = temporaryHome(t);

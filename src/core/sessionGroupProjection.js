@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { hasProjectPrefix } = require("./projectFolderStore");
-const { isInternalSessionArtifact } = require("./sessionFiles");
+const { isExplicitSessionLink, isInternalSessionArtifact } = require("./sessionFiles");
 const { isTooBroadDir } = require("./workspacePaths");
 
 const keyOf = s => s.harness + ":" + s.id;
@@ -100,15 +100,15 @@ function sidebarFileView(data, nativeSessions = data.sessions, studioOutputs = (
       const session = native.get(key) || (key === keyOf(row) ? row : null);
       for (const f of session?.files || []) {
         const edited = !f.isDir && f.kind === "edited";
-        const linked = f.linked || f.kind === "linked";
-        if (f.kind === "disk" || (!linked && !edited)) continue;
+        const linked = isExplicitSessionLink(f);
+        if (!linked && !edited) continue;
         const info = inspect(f.path);
         if (!info || info.dir !== Boolean(f.isDir) || isInternalSessionArtifact(info.real) ||
             /(?:^|[\\/])\.multi-harness-hub[\\/](?:project-memory|staged-attachments|cache|backups)(?:[\\/]|$)/.test(info.real)) continue;
         if (root && hasProjectPrefix(info.real, root)) {
           if (edited) addOutput(projectFiles, info, session.title || key);
         } else {
-          entries.push({ info, edited, source: session.title || key });
+          entries.push({ info, edited, linked, source: session.title || key });
         }
       }
     }
@@ -127,14 +127,18 @@ function sidebarFileView(data, nativeSessions = data.sessions, studioOutputs = (
 
     for (const { info } of entries) if (info.dir) link(info.real);
     // 关联一个目录后，对其中多个子目录的写入仍只需一个入口。
-    const linked = [...folders.keys()].sort((a, b) => b.length - a.length);
-    for (const { info, edited, source } of entries) {
+    const linkedDirs = [...folders.keys()].sort((a, b) => b.length - a.length);
+    for (const { info, edited, linked, source } of entries) {
       if (info.dir) continue;
       if (edited && projectFiles?.has(info.id)) {
         addOutput(projectFiles, info, source);
         continue;
       }
-      const dir = linked.find(folder => hasProjectPrefix(info.real, folder)) ||
+      const parent = linkedDirs.find(folder => hasProjectPrefix(info.real, folder));
+      // 项目内只让用户明确关联的文件或目录生成入口。合并和路径迁移只保留编辑来源。
+      // 单个关联文件的父目录仅用于 Finder 定位，不能连带收录同级文件。
+      if (projectFiles && !linked && !parent) continue;
+      const dir = parent ||
         (edited && standalone?.dir && hasProjectPrefix(info.real, standalone.real)
           ? row.filesRootPath : path.dirname(info.real));
       if (!edited) { link(dir); continue; }

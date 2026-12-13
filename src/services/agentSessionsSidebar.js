@@ -1054,8 +1054,8 @@ class AgentSessionsSidebarProvider {
       case "openOutputFolder": {
         // 仅会话快捷入口可以启动文件管理器。项目根展开走 listFiles。
         const folder = msg.folderPath;
-        const identity = this._outputDirectories?.get(folder);
-        if (!identity || readDirectoryIdentity(folder) !== identity) {
+        const link = this._outputDirectories?.get(folder);
+        if (!link?.identity || !link.sessions.has(msg.sessionKey) || readDirectoryIdentity(folder) !== link.identity) {
           vscode.window.showWarningMessage("This folder is no longer available. Refresh Agent Sessions.");
           break;
         }
@@ -2203,9 +2203,13 @@ class AgentSessionsSidebarProvider {
     const rows = view.projects.filter(p => !p.isVirtual).flatMap(p => p.sessions);
     for (const row of rows.concat(view.standaloneSessions)) {
       for (const folder of row.outputFolders) {
-        if (!this._outputDirectories.has(folder.path)) {
-          this._outputDirectories.set(folder.path, readDirectoryIdentity(folder.path));
+        // 多个会话可以引用同一目录。刷新后即使路径仍在，来自已解除关联会话的点击也要失效。
+        let link = this._outputDirectories.get(folder.path);
+        if (!link) {
+          link = { identity: readDirectoryIdentity(folder.path), sessions: new Set() };
+          this._outputDirectories.set(folder.path, link);
         }
+        link.sessions.add(row.harness + ":" + row.id);
       }
     }
     return view;

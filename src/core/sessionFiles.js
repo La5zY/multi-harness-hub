@@ -377,6 +377,11 @@ function computeFileGroup(fullPath, basePath) {
   return segs[0] || "";
 }
 
+// 手动关联在首次编辑后仍然有效。自动枚举的子项继承目录标记，但没有单独关联。
+function isExplicitSessionLink(entry) {
+  return entry?.kind !== "disk" && (entry?.linked === true || entry?.kind === "linked");
+}
+
 // 优先展示本对话创建/修改过的文件；若只有阅读记录则退回展示读取过的文件
 // Prefer files created or modified by the session; fall back to read files for Q&A walkthroughs
 function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, linked = null) {
@@ -443,6 +448,7 @@ function isPaperDocumentPath(filePath = "") {
 }
 
 module.exports = {
+  isExplicitSessionLink,
   isInternalSessionArtifact,
   isNoiseFilePath,
   deriveSessionFilesLabel,

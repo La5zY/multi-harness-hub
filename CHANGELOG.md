@@ -2,6 +2,11 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.2.6] - 2026-12-13
+
+- Project conversations show Finder shortcuts only for files and folders explicitly linked to the conversation or a merged member. Editing another project's settings no longer creates a shortcut.
+- Editing linked material keeps the conversation in its original project. Folder shortcuts check the conversation and directory identity again before opening.
+
 ## [2.2.5] - 2026-12-13
 
 - Click the project’s disk folder to expand its live contents inside Agent Sessions. Each project has one tree shared by its conversations.

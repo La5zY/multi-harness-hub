@@ -15,6 +15,7 @@ const {
   isTooBroadDir,
 } = require("../core/workspacePaths");
 const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecords");
+const { isExplicitSessionLink } = require("../core/sessionFiles");
 const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../core/fileChangeCache");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
@@ -469,9 +470,22 @@ class ProviderRegistry {
         if (item?.kind !== "edited" || item.relocated || item.isDir || !item.path || !path.isAbsolute(item.path)) continue;
         const file = path.normalize(item.path);
         if (hasProjectPrefix(file, session.projectPath)) return "";
-        paths.add(file);
+        if (!isExplicitSessionLink(item)) paths.add(file);
       }
       if (paths.size < 2) return "";
+      // 编辑引用目录下的文件不能改变会话归属。按实际位置核对通过别名关联的资料。
+      const links = session.files.filter(item => item?.path && isExplicitSessionLink(item));
+      if (links.length) {
+        const real = value => {
+          try { return fs.realpathSync.native(value); } catch { return path.normalize(value); }
+        };
+        const references = links.map(item => ({ path: real(item.path), isDir: item.isDir }));
+        for (const file of paths) {
+          const actual = real(file);
+          if (references.some(ref => ref.isDir ? hasProjectPrefix(actual, ref.path) : actual === ref.path)) paths.delete(file);
+        }
+        if (paths.size < 2) return "";
+      }
       let project = "";
       for (const file of paths) {
         const root = ownerOf(path.dirname(file));

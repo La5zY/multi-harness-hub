@@ -2858,10 +2858,10 @@
   }
 
   // 目录名直达文件管理器。再多外部路径也只占会话右下角一个位置。
-  function appendSessionFolders(meta, folders) {
+  function appendSessionFolders(meta, sessionKey, folders) {
     if (!folders?.length) return;
     const [first, ...others] = folders;
-    const open = folder => vscode.postMessage({ type: "openOutputFolder", folderPath: folder.path });
+    const open = folder => vscode.postMessage({ type: "openOutputFolder", sessionKey, folderPath: folder.path });
     const action = state.revealLabel.replace(/^Reveal /, "Open ");
     const name = folder => baseNameOfPath(folder.path) || folder.path;
     const slot = document.createElement("span");
@@ -3186,7 +3186,7 @@
 
     metaEl.appendChild(projEl);
 
-    if (!isEditing) appendSessionFolders(metaEl, s.outputFolders);
+    if (!isEditing) appendSessionFolders(metaEl, key, s.outputFolders);
 
     if (!isEditing && s.mergedSourceKeys?.length) {
       const memory = document.createElement("button");
