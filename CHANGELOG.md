@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.1] - 2026-12-13
+
+- Choose an agent directly in the sidebar action menu. Go back with the left arrow or Escape. Review instructions before sending.
+- Show one entry per enabled agent. The receiving client controls the model. Keep the current agent first for continuation and offer other agents first for handoff.
+- Stop if the selected agent becomes unavailable or Git cannot create the requested worktree. Cancelling a collaboration preserves pending standalone conversations.
+
 ## [2.4.0] - 2026-12-13
 
 ### Workflows with human checkpoints

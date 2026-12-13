@@ -367,9 +367,6 @@ class NexusDashboardController {
         break;
 
       case "collaborate":
-        if (vp && typeof vp.clearPendingStandaloneLaunch === "function") {
-          vp.clearPendingStandaloneLaunch(msg.targetHarness || "");
-        }
         await this._bridge.runCollaborativeAction(this._registry, {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
@@ -381,6 +378,7 @@ class NexusDashboardController {
           sourceHarness: msg.sourceHarness || msg.fromHarness || "",
           filePath: msg.filePath || (Array.isArray(msg.filePaths) && msg.filePaths.length === 1 ? msg.filePaths[0] : ""),
           setActiveHarness: (h) => {
+            vp?.clearPendingStandaloneLaunch?.(h);
             if (vp) vp.setActiveHarness(h);
           },
           onCompleted: () => {

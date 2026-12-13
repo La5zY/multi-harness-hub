@@ -751,8 +751,8 @@ class AgentSessionsSidebarProvider {
     this._lastFingerprint = "";
     this._lastPayloadJson = "";
 
-    const cfg = readHubConfig();
-    const catalog = this._registry.getCatalog(vscode, cfg.enabledHarnesses);
+    // 目录只注入一次。实时启用名单随 state 下发，重新启用的助手无需重载窗口。
+    const catalog = this._registry.getCatalog();
 
     webviewView.webview.options = {
       enableScripts: true,
@@ -851,7 +851,6 @@ class AgentSessionsSidebarProvider {
         break;
 
       case "collaborate":
-        this.clearPendingStandaloneLaunch(msg.targetHarness || "");
         await this._bridge.runCollaborativeAction(this._registry, {
           intent: msg.intent || "",
           targetHarness: msg.targetHarness || "",
@@ -862,7 +861,10 @@ class AgentSessionsSidebarProvider {
           sessionId: msg.sessionId || "",
           sourceHarness: msg.sourceHarness || "",
           filePath: msg.filePath || "",
-          setActiveHarness: (h) => this.setActiveHarness(h),
+          setActiveHarness: (h) => {
+            this.clearPendingStandaloneLaunch(h);
+            this.setActiveHarness(h);
+          },
           onCompleted: () => {
             invalidateGitCache();
             this._registry.invalidateAll();

@@ -942,7 +942,7 @@ class WorkspaceBridge {
           label: "$(play) Continue Work",
           description: "Pick up seamlessly with Shared Project Memory",
           detail: isMd
-            ? `Implement or expand "${targetSubjectLabel}" with any agent & model`
+            ? `Implement or expand "${targetSubjectLabel}" with an agent`
             : `Continue "${targetSubjectLabel}" using synced rules & peer session progress`,
           intent: "continue",
         },
@@ -954,7 +954,7 @@ class WorkspaceBridge {
         },
         {
           label: "$(git-branch) Branch in Isolated Worktree",
-          description: "Parallel exploration · zero file conflicts",
+          description: "Work on a separate Git branch",
           detail: `Spawn isolated Git branch + symlinked deps while sharing "${resolvedName}" project memory`,
           intent: "branch",
         },
@@ -996,78 +996,66 @@ class WorkspaceBridge {
       chosenIntent = intentPick.intent;
     }
 
-    // 2. 自由选择任意目标 Agent 与旗舰模型（彻底打破按厂商锁死项目的限制）
-    // 2. Pick ANY target harness & model regardless of which vendor created the project/session
+    // 侧栏已经选好助手。命令面板等其他入口只需要选一次，具体模型由接收方决定。
+    const agents = registry.list(cfg.enabledHarnesses);
     let chosenHarness = targetHarness;
     if (!chosenHarness) {
-      const catalog = registry.getCatalog(vscode, cfg.enabledHarnesses);
-      // Handoff / Analyze 默认把不同于源会话的另外两家排在最前，方便一键交叉协同
-      const ordered =
-        sourceSession && (chosenIntent === "handoff" || chosenIntent === "analyze")
-          ? [
-              ...catalog.filter((c) => c.id !== sourceSession.harness),
-              ...catalog.filter((c) => c.id === sourceSession.harness),
-            ]
-          : catalog;
-
-      const modelPicks = [];
-      for (const c of ordered) {
-        const caps = c.capabilities || {};
-        const surface = caps.hasExtension ? "Side Chat" : caps.hasCli ? "Terminal CLI" : "Desktop";
-        const models = Array.isArray(c.models) && c.models.length > 0
-          ? c.models
-          : [{ id: c.id, label: c.flagshipModel || c.name }];
-        for (const m of models) {
-          modelPicks.push({
-            label: `$(hubot) ${c.name} · ${m.label}`,
-            description:
-              sourceSession && c.id !== sourceSession.harness
-                ? `${surface} · Cross-Vendor Synergy`
-                : surface,
-            detail: `Launch "${INTENT_META[chosenIntent]?.label || chosenIntent}" in ${resolvedName} with Shared Memory`,
-            harnessId: c.id,
-            modelLabel: m.label,
-          });
-        }
+      const picks = agents.map(({ id, name }) => ({
+        label: name,
+        description: sourceSession?.harness === id ? "Current agent" : "",
+        id,
+      }));
+      if (sourceSession) {
+        const preferOther = chosenIntent === "handoff" || chosenIntent === "analyze";
+        const rank = p => (p.id === sourceSession.harness) === preferOther ? 1 : 0;
+        picks.sort((a, b) => rank(a) - rank(b));
       }
-      const pickedAgent = await vscode.window.showQuickPick(modelPicks, {
-        title: `${INTENT_META[chosenIntent]?.label || "Collaborate"} · Choose Agent & Model`,
-        placeHolder: `Select any AI agent & model to work in "${resolvedName}"`,
+      const pick = await vscode.window.showQuickPick(picks, {
+        title: `${INTENT_META[chosenIntent]?.label || "Collaborate"} · Choose Agent`,
+        placeHolder: `Choose an agent for "${targetSubjectLabel}"`,
       });
-      if (!pickedAgent) return { ok: false };
-      chosenHarness = pickedAgent.harnessId;
+      if (!pick) return { ok: false };
+      chosenHarness = pick.id;
     }
+    const fail = error => {
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    };
+    if (!agents.some(agent => agent.id === chosenHarness)) return fail("This agent is no longer enabled.");
 
     const harnessLabel = registry.getLabel(chosenHarness);
+    const routeToPersistentDeepRead =
+      chosenIntent === "deepRead" || (chosenIntent === "analyze" && isPaperFile);
     let directiveNote = userNote;
     if (directiveNote === undefined) {
-      const placeholders = {
-        continue: `e.g. Finish remaining checklist items and run unit tests (Enter for auto)`,
-        handoff: `e.g. Implement the edge-case fixes based on upstream analysis (Enter for auto)`,
-        branch: `e.g. Explore alternative caching architecture or branch slug (Enter for auto)`,
-        analyze: `e.g. Focus on concurrency risks, design trade-offs, and missing tests (Enter for auto)`,
-        deepRead: `e.g. Focus on mathematical derivation, ablation results, and how to reproduce (Enter for auto)`,
-      };
+      const action = chosenIntent === "branch" ? "create the worktree and start" : "send";
+      const context = routeToPersistentDeepRead ? "paper context" :
+        standalone ? "session or file context" : "project context and shared memory";
       directiveNote = await vscode.window.showInputBox({
-        title: `${INTENT_META[chosenIntent]?.label || "Collaborate"} → ${harnessLabel} (${resolvedName})`,
-        prompt: "Optional focus instruction (press Enter immediately to start with full Shared Project Memory)",
-        placeHolder: placeholders[chosenIntent] || placeholders.continue,
-        value: "",
+        title: `${INTENT_META[chosenIntent]?.label || "Collaborate"} → ${harnessLabel} · ${targetSubjectLabel}`,
+        prompt: `Includes ${context}. Enter to ${action} · Esc to cancel`,
+        placeHolder: "Add instructions (optional)",
       });
       if (directiveNote === undefined) return { ok: false };
+      // 输入期间可能切换信任或关闭了助手，必须在创建工作树和发送之前复核。
+      if (!isTrustedLocalWorkspace(vscode) ||
+          !registry.list(readHubConfig().enabledHarnesses).some(agent => agent.id === chosenHarness)) {
+        return fail("Workspace or agent settings changed. Reopen the menu to continue.");
+      }
     }
 
-    // 3. 若为 `branch` 模式且当前处于 Git 仓库，自动派生隔离 Worktree 并软链重型依赖
-    // 3. For `branch` intent inside a Git repo, automatically create an isolated worktree + symlinked deps
+    // 工作树只能从选中对象自己的仓库创建，找不到时不能回退到普通聊天。
     let worktreePath = "";
     let branchName = "";
-    const gitRoot = findGitRoot(effectiveProjRoot);
-    if (chosenIntent === "branch" && gitRoot) {
+    if (chosenIntent === "branch") {
+      const gitRoot = findGitRoot(effectiveProjRoot || (sourceSession ? sourceSession.projectPath : cleanFile));
+      if (!gitRoot) return fail("No Git repository for this target. No session was started.");
       const wtRes = createIsolatedWorktree({
         repoRoot: gitRoot,
         taskSlug: directiveNote.trim() || targetSubjectLabel || "branch",
         harnessId: chosenHarness,
         sharedPaths: cfg.worktreeSharedPaths,
+        baseHome: registry._baseHome,
       });
       if (wtRes.ok) {
         worktreePath = wtRes.worktreePath;
@@ -1084,9 +1072,6 @@ class WorkspaceBridge {
     if (typeof setActiveHarness === "function") {
       setActiveHarness(chosenHarness);
     }
-
-    const routeToPersistentDeepRead =
-      chosenIntent === "deepRead" || (chosenIntent === "analyze" && isPaperFile);
 
     // 在右下角进度提示下调用目标模型 Provider 发送提示词，并在新建项目会话后自动绑定工程归属
     const executeSend = () =>
@@ -1143,7 +1128,7 @@ class WorkspaceBridge {
 
           const launchProjectPath = routeToPersistentDeepRead
             ? ""
-            : isStandaloneSessionTarget
+            : isStandaloneSessionTarget && !worktreePath
               ? reuseSessionId && sourceSession?.projectPath
                 ? sourceSession.projectPath
                 : ""

@@ -163,9 +163,22 @@ body.vscode-high-contrast-light .app {
 }
 .new-popover { position: absolute; top: 29px; right: 0; width: 174px; }
 .tools-popover { width: 192px; }
-.ctx-menu { position: fixed; min-width: 158px; max-width: 228px; z-index: 240; }
+.ctx-menu {
+  position: fixed;
+  min-width: min(158px, 100vw - 12px);
+  max-width: min(228px, 100vw - 12px);
+  z-index: 240;
+  --menu-paper: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--hub-menu-bg)));
+  --menu-ink: var(--vscode-menu-foreground, var(--hub-fg));
+  --menu-tint: var(--vscode-menu-selectionBackground, var(--vscode-textLink-foreground, var(--hub-agy)));
+  --menu-muted: color-mix(in srgb, var(--menu-ink) 72%, var(--menu-paper));
+  background: var(--menu-paper);
+  border-color: var(--vscode-contrastBorder, var(--vscode-menu-border, var(--hub-menu-border)));
+  box-shadow: 0 6px 22px var(--vscode-widget-shadow, rgb(0 0 0 / 18%));
+}
 .new-popover.open,
 .ctx-menu.open { display: flex; }
+.ctx-menu.ctx-paged { width: 228px; }
 
 /* 光标悬停在截断的会话/项目标题上时展示极简全名浮签 / Compact full-name hover pill for truncated titles */
 .hover-fullname-tip {
@@ -230,7 +243,62 @@ body.vscode-high-contrast-light .hover-fullname-tip {
 .ctx-item.danger { color: var(--hub-danger); }
 .ctx-item.danger:hover { background: rgba(248, 113, 113, 0.14); }
 .ctx-item svg { width: 13px; height: 13px; flex-shrink: 0; }
-.ctx-sep { height: 1px; background: var(--hub-border); margin: 3px 4px; }
+.ctx-item { flex-shrink: 0; overflow-wrap: anywhere; color: var(--menu-ink); font-family: inherit; }
+.ctx-item:where(:not(.danger)):is(:hover, :focus-visible) { background: color-mix(in srgb, var(--menu-tint) 11%, var(--menu-paper)); }
+.ctx-item:focus-visible {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--vscode-menu-selectionBorder, var(--menu-tint)));
+  outline-offset: -1px;
+}
+.ctx-agents { padding: 5px; }
+.ctx-agents .ctx-item { gap: 9px; padding: 8px 9px; font-weight: 500; font-size: 12px; }
+.ctx-agents .ctx-item svg { width: 16px; height: 16px; }
+.ctx-agents .ctx-item:not(.ctx-back) span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.ctx-agents .ctx-back { font-weight: 600; }
+.ctx-back::after {
+  content: "Esc";
+  flex: none;
+  margin-left: auto;
+  padding: 1px 4px;
+  border: 1px solid var(--vscode-keybindingLabel-border, var(--hub-menu-border));
+  border-radius: 4px;
+  background: var(--vscode-keybindingLabel-background, var(--hub-hover));
+  color: var(--vscode-keybindingLabel-foreground, var(--menu-muted));
+  font-size: 10px;
+  font-weight: 400;
+}
+.ctx-item small { display: block; color: var(--menu-muted); font-size: 10.5px; font-weight: 400; }
+.ctx-back small { margin-top: 3px; }
+@media (max-width: 221px) {
+  .ctx-back::after { display: none; }
+  .ctx-agents .ctx-item:not(.ctx-back) span { flex-direction: column; }
+}
+body.vscode-reduce-motion .ctx-item { transition: none; }
+.ctx-next::after, .ctx-back::before {
+  content: "";
+  flex: 0 0 5px;
+  height: 5px;
+  border: solid var(--menu-muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+  margin: 0 3px 0 auto;
+}
+.ctx-back::before { transform: rotate(-135deg); margin: 0 1px 0 3px; }
+.ctx-sep { flex: 0 0 1px; background: var(--vscode-menu-separatorBackground, var(--hub-border)); margin: 3px 4px; }
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) .ctx-menu {
+  --menu-muted: var(--menu-ink);
+  box-shadow: none;
+}
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) .ctx-item:is(:hover, :focus-visible) {
+  outline: 2px solid var(--vscode-contrastActiveBorder, var(--menu-ink));
+  outline-offset: -2px;
+}
 
 .popover-icon {
   width: 16px;

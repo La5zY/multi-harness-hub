@@ -31,7 +31,9 @@ Drag a conversation onto the one you want to continue. The target opens in its n
 
 ![Merged memory for the ranking change with decisions and tasks attributed to Codex and Claude](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/session-memory.png)
 
-In Atlas, Claude spotted that hidden products should be excluded before ranking. Pin that decision and use **Copy group context** to bring it to the next chat. You can also choose **Handoff Session & Memory to Agent…** from the conversation menu.
+In Atlas, Claude spotted that hidden products should be excluded before ranking. Pin that decision and use **Copy group context** to bring it to the next chat.
+
+Open **…** on a conversation and choose **Continue Work**, **Hand Off Session** or **Isolated Worktree** (Git only). Pick an agent in the same menu. Use **←** or **Esc** to go back. Add optional instructions in the confirmation field, then press **Enter** to start or **Esc** to cancel. Each agent uses its own model settings.
 
 - **History stays intact.** Grouping keeps both original threads and their native message histories. Group notes stay separate from project memory.
 - **You choose what moves.** For a cross-project move, review eligible outputs, their destinations and any name changes before confirming. Files you skip stay in place. Dissolving a group leaves completed disk moves in place.
