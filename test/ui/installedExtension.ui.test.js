@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const execute = require("node:util").promisify(execFile);
+const { assertStandaloneCodeHost } = require("./fixtures/standaloneCodeHost");
 
 async function probe() {
   const { setTimeout: delay } = require("node:timers/promises");
@@ -122,6 +123,7 @@ async function runMacProbe() {
 
 // 参数可依次指定旧版和新版，使用同一个全新用户目录验收升级。
 async function run() {
+  assertStandaloneCodeHost();
   const binary = process.env.VSCODE_EXECUTABLE;
   assert.ok(binary, "set VSCODE_EXECUTABLE to the VS Code executable");
   const app = process.platform === "darwin" ? path.resolve(fs.realpathSync(binary), "../../..") : "";
@@ -175,7 +177,8 @@ async function run() {
       const hostArgs = [...args, "--disable-gpu", "--disable-workspace-trust", "--skip-welcome",
         "--extensionEnvironment=" + JSON.stringify(isolated), "--extensionDevelopmentPath=" + runner,
         "--extensionTestsPath=" + script, packages.length === 1 ? workspaceFile : workspace];
-      // 从编辑器里直接启动 GUI 会继承其进程归属。让 macOS 独立启动并等待本次测试实例。
+      // 安装期间也可能有用户打开工作窗口，再检查一次。
+      assertStandaloneCodeHost();
       const launchArgs = app ? ["-n", "-g", "-W", "-a", app, "--args", ...hostArgs] : hostArgs;
       await execute(app ? "/usr/bin/open" : binary, launchArgs, {
         timeout:60000, maxBuffer:2*1024*1024, env:app ? env : {...env,...isolated},
@@ -193,6 +196,6 @@ async function run() {
 }
 
 run().catch(error => {
-  console.error(error.message, error.stdout?.slice(-2000), error.stderr?.slice(-2000));
+  console.error([error.message, error.stdout?.slice(-2000), error.stderr?.slice(-2000)].filter(Boolean).join("\n"));
   process.exitCode = 1;
 });

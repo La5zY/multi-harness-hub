@@ -801,3 +801,27 @@ test("scoped review keeps the byte budget across editor saves and excludes a rep
   assert.match(refreshed.diffText,/replacement text/);
   assert.doesNotMatch(refreshed.diffText,/large marker|sibling content/);
 });
+
+// 模拟启动服务，不在开发者的工作窗口旁再启动一份 VS Code。
+test("macOS GUI tests require a confirmed idle Code host regardless of the test's parent process", () => {
+  const vm = require("node:vm");
+  const source = fs.readFileSync(path.join(__dirname, "../ui/fixtures/standaloneCodeHost.js"), "utf8");
+  for (const [platform, response, allowed] of [
+    ["darwin", "false\n", true], ["darwin", "true\n", false], ["darwin", "", false], ["linux", "", true],
+  ]) {
+    const sandbox = { process: { platform }, module: {}, require(name) {
+      assert.equal(name, "node:child_process");
+      return { execFileSync(bin, args) {
+        assert.equal(platform, "darwin");
+        assert.equal(bin, "/usr/bin/osascript");
+        assert.match(args.at(-1), /runningApplicationsWithBundleIdentifier/);
+        assert.doesNotMatch(args.at(-1), /terminate|quit/);
+        return response;
+      } };
+    } };
+    vm.runInNewContext(source, sandbox);
+    const check = sandbox.module.exports.assertStandaloneCodeHost;
+    if (allowed) assert.doesNotThrow(check);
+    else assert.throws(check, /already running/);
+  }
+});
