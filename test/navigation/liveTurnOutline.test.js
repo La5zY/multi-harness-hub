@@ -109,6 +109,51 @@ test("an identical prompt at a reused ordinal survives a legacy rollback with no
   }
 });
 
+test("the rail isolates session identities on the same log before and after appending", t => {
+  for (const harness of ["claude", "antigravity"]) {
+    const f = fixture(t, harness);
+    const prompt = (id, text) => f.append(harness === "claude"
+      ? { type: "user", sessionId: id, message: { role: "user", content: text } }
+      : { type: "USER_INPUT", source: "USER", conversation_id: id, content: text });
+    const readOther = () => extractSessionTurnOutline({ ...f.session, id: "other" }, { baseHome: f.home }).turns;
+    prompt("fixture", "Local");
+    prompt("other", "Foreign");
+    f.append(harness === "claude"
+      ? { type: "assistant", sessionId: "other", message: { role: "assistant", content: [{ type: "text", text: "Reply" }] } }
+      : { type: "PLANNER_RESPONSE", source: "MODEL", conversationId: "other", response: "Reply" });
+    assert.deepEqual(f.read().map(turn => [turn.prompt, turn.response]), [["Local", ""]]);
+    assert.deepEqual(readOther().map(turn => [turn.prompt, turn.response]), [["Foreign", "Reply"]]);
+    prompt("fixture", "Next");
+    assert.deepEqual(f.read().map(turn => turn.prompt), ["Local", "Next"]);
+    assert.deepEqual(readOther().map(turn => turn.prompt), ["Foreign"]);
+  }
+});
+
+test("Claude notifications and wrongly wrapped assistant records do not shift user turns", t => {
+  const f = fixture(t, "claude");
+  const user = (content, role = "user") => f.append({ type: "user", message: { role, content } });
+  user("First");
+  user("<task-notification>internal task</task-notification>");
+  user([{ type: "text", text: "<teammate-message>automatic message</teammate-message>" }]);
+  user("Not a user turn", "assistant");
+  user("<command-name>/check</command-name><command-args>files</command-args>");
+  user([{ type: "text", text: "<task-notification>automatic message</task-notification>" }, { type: "text", text: "Next" }]);
+  assert.deepEqual(f.read().map(turn => turn.prompt), ["First", "/check files", "Next"]);
+});
+
+test("Codex counts attachment-only turns once across live events, mirrored records and WAL", t => {
+  const { f, sql } = codexFixture(t);
+  const attachments = [{ filename: "report.pdf" }];
+  f.append({ type: "event_msg", payload: { type: "user_message", attachments: [{ channel: "analysis" }] } });
+  f.append({ type: "event_msg", payload: { type: "user_message", attachments } });
+  assert.deepEqual(f.read().map(t => t.prompt), ["[Attachment]"]);
+  f.append({ type: "response_item", payload: { type: "message", role: "user", id: "m1",
+    content: [{ type: "input_file", filename: "report.pdf" }] } });
+  assert.deepEqual(f.read().map(t => t.messageId), ["m1"]);
+  sql.run("a", "m1", "userMessage", JSON.stringify({ attachments }), 1, 1);
+  assert.deepEqual(f.read().map(t => [t.turnId, t.prompt]), [["a", "[Attachment]"]]);
+});
+
 test("Claude and Antigravity rails follow public replies, attachments, source replacement and file-only changes", t => {
   const a = fixture(t,"antigravity");
   a.append({type:"USER_INPUT",source:"SYSTEM",content:"automated summary"});

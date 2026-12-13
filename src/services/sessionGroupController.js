@@ -2,11 +2,11 @@
 "use strict";
 
 const fs = require("node:fs");
+const { reviewSessionFileMoves } = require("../core/sessionFileMoves");
 const { showMergedMemory } = require("./mergedMemoryPanel");
 const { resolveSessionGroupsPath, readSessionGroups, sameGroupMembers, mergeSessionGroups, ungroupSession } = require("../core/sessionGroups");
-const { supportsSessionHistory } = require("../core/historyEligibility");
 const { showMergedSessionHistory, isReadablePublicHistory } = require("./mergedSessionHistory");
-const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
+const { supportsSessionHistory, resolvePublicHistoryPath } = require("../core/nativePublicHistory");
 
 function sessionKey(session) {
   return session.harness + ":" + session.id;
@@ -89,7 +89,7 @@ class SessionGroupController {
     return this._mergeInto(groups, targetKey, sources.map(item => sessionKey(item.session)), false);
   }
 
-  // 拖到哪一行就在哪个原生会话继续。跨项目时先展示范围，不移动原生会话和目录。
+  // 拖到哪一行就在哪个原生会话继续。真实文件的移动要求单独预览和明确确认。
   async _mergeInto(groups, targetKey, sourceKeys, dropped) {
     const keys = [targetKey, ...sourceKeys];
     const roots = new Set(keys);
@@ -106,16 +106,26 @@ class SessionGroupController {
     const extra = nested.reduce((n, group) => n + group.sourceKeys.length, 0);
     const crossesProjects = sessions.some(session => !session.projectPath || session.projectPath !== target.projectPath ||
       session.projectId !== target.projectId || session.belongsToRealProject !== target.belongsToRealProject);
-    if ((dropped && crossesProjects) || extra) {
+    const incoming = [...sourceKeys, ...nested.flatMap(g => g.sourceKeys)];
+    const review = await reviewSessionFileMoves({
+      vscode: this.vscode, registry: this.registry, getConfig: this.getConfig, home: this.baseHome,
+      title: target.title, targetKey, sourceKeys: incoming,
+    });
+    if (!review) return;
+    const { selected } = review;
+    if ((dropped && crossesProjects) || extra || review.needsReview) {
       const describe = s => s.title + " · " + s.harness + " · " + ([s.projectName, s.projectPath].filter(Boolean).join(" · ") || "No project");
       const detail = [
         "Continue in " + describe(target),
         ...sessions.slice(1).map(s => "Add " + describe(s)),
         extra ? "Includes " + extra + " more grouped conversation(s) and their saved memory edits." : "",
-        "Local group only. Original chats, files and project memories stay in place. No messages will be sent.",
+        review.detail,
+        selected.length ? "Splitting the group will not move files back." : "",
+        "Original chats and project memories stay in place. No messages will be sent.",
       ].filter(Boolean).join("\n\n");
-      const answer = await this.vscode.window.showInformationMessage("Merge these conversations?", { modal: true, detail }, "Merge");
-      if (answer !== "Merge") return;
+      const action = selected.length ? "Move Files and Merge" : "Merge";
+      const answer = await this.vscode.window.showInformationMessage("Merge these conversations?", { modal: true, detail }, action);
+      if (answer !== action) return;
     }
     for (const previous of sessions) {
       const session = this._nativeSession(previous.key);
@@ -124,9 +134,13 @@ class SessionGroupController {
         return this.vscode.window.showWarningMessage("Native history is unavailable or changed for " + previous.key + ".");
       }
     }
+    if (!review.unchanged()) {
+      return this.vscode.window.showWarningMessage("The move list changed. Review the files again before merging.");
+    }
     const updated = mergeSessionGroups(targetKey, sourceKeys, this.baseHome, {
-      requireTargetRoot: true, expectedGroups: groups,
+      requireTargetRoot: true, expectedGroups: groups, moves: selected,
     });
+    if (selected.length) this.registry.invalidateAll();
     this._closeChangedPanels(updated);
     this.refresh();
     this.vscode.window.setStatusBarMessage?.("Merged into " + target.title + " · Open Merged Memory from the group count.", 4500);

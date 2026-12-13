@@ -121,6 +121,132 @@ test("project projection links each remote target once without transferring file
   assert.equal(standalone.data.standaloneSessions[0].id, "outside");
 });
 
+// 合并改变归类和来源提示，实际移动须单独经过用户确认。
+test("merged outputs keep native authors, physical aliases, live paths and reversible ownership", t => {
+  const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
+  const home = temporaryHome(t);
+  const create = (dir, name) => {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, name);
+    return { path: file, kind: "edited" };
+  };
+  const root = path.join(home, "Main"), other = path.join(home, "Other");
+  const own = create(root, "src/index.js"), incoming = create(other, "index.js");
+  const alias = path.join(other, "alias.js");
+  fs.linkSync(own.path, alias);
+  const target = { harness: "codex", id: "target", title: "Main", files: [own], gitDirtyCount: 1 };
+  const source = { harness: "claude", id: "a", title: "Earlier", files: [own] };
+  const remote = { harness: "antigravity", id: "b", title: "Other",
+    files: [incoming, { path: alias, kind: "edited" }, { path: other, isDir: true, linked: true }] };
+  const data = {
+    sessions: [target, source, remote],
+    projects: [
+      { id: "p", sessions: [target, source], canOpenFolder: true, path: root },
+      { id: "q", sessions: [remote], canOpenFolder: true, path: other },
+    ],
+  };
+  const snapshot = () => {
+    const original = JSON.stringify(data);
+    const projected = projectSessionGroups(data, readSessionGroups(home)).data;
+    const view = sidebarFileView(projected, data.sessions);
+    assert.equal(JSON.stringify(data), original);
+    return view.projects;
+  };
+  mergeSessionGroups("codex:target", ["claude:a", "antigravity:b"], home);
+  const [first, second] = snapshot();
+  assert.equal(first.sessions.length, 1);
+  assert.deepEqual(first.sessions[0].files, [own]);
+  assert.equal(first.sessions[0].gitDirtyCount, 1);
+  assert.equal(second.mergedLinks.length, 1);
+  assert.deepEqual(first.outputs, [{ path: fs.realpathSync.native(own.path), sources: ["Main", "Earlier", "Other"] }]);
+  assert.deepEqual(first.sessions[0].outputFolders.map(folder => folder.outputs), [
+    [{ path: fs.realpathSync.native(incoming.path), sources: ["Other"] }],
+  ]);
+  assert.deepEqual(second.outputs, []);
+  const later = create(root, "out/latest.js");
+  remote.files.push(later);
+  assert.equal(snapshot()[0].outputs.length, 2);
+  fs.unlinkSync(later.path);
+  assert.equal(snapshot()[0].outputs.length, 1);
+  ungroupSession("antigravity:b", home);
+  assert.deepEqual(snapshot()[0].sessions[0].outputFolders, []);
+  ungroupSession("codex:target", home);
+  const restored = snapshot();
+  assert.equal(restored[0].sessions.length, 2);
+  assert.equal(restored[1].sessions[0].id, "b");
+  assert.equal(fs.readFileSync(incoming.path, "utf8"), "index.js");
+  assert.equal(fs.readFileSync(alias, "utf8"), "src/index.js");
+});
+
+// 重现合并后另一项目的 .vscode 和系统配置挤入会话快捷入口的情况。
+test("remapped edits by a merged source cannot create project links, even when the next project owns the path", async t => {
+  const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
+  const { finalizeSessionFiles, recordPathRemap, transferFileSystemEntries } = require("../../src/core/fileTreeSync");
+  const home = temporaryHome(t);
+  const root = path.join(home, "App"), previous = path.join(home, "Previous");
+  const study = path.join(home, "Research", "Study Plan");
+  const config = path.join(study, ".vscode"), settings = path.join(config, "settings.json");
+  const own = path.join(root, "app.js"), system = path.join(home, "Library", "User", "settings.json");
+  for (const file of [own, settings, system]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "{}");
+  }
+  recordPathRemap(previous, study, home);
+  const target = { harness: "codex", id: "main", files: [] };
+  const source = { harness: "antigravity", id: "old", title: "Earlier" };
+  const sessionKey = "antigravity:old";
+  const projects = [{ path: root, canOpenFolder: true, sessions: [target, source] },
+    { path: study, canOpenFolder: true, sessions: [] }];
+  const render = () => {
+    source.files = finalizeSessionFiles({ sessionKey, projectPath: root, baseHome: home,
+      rawEdited: [own, path.join(previous, ".vscode", "settings.json"), system] });
+    const sessions = [target, source];
+    const group = [{ targetKey: "codex:main", sourceKeys: [sessionKey] }];
+    const { data } = projectSessionGroups({ projects, sessions }, group);
+    const [app, research] = sidebarFileView(data, sessions).projects;
+    assert.deepEqual(app.outputs, [{ path: fs.realpathSync.native(own), sources: ["Earlier"] }]);
+    assert.deepEqual(research.outputs, []);
+    assert.ok(source.files.some(f => f.relocated && f.kind === "edited" && f.path === settings));
+    return app.sessions[0].outputFolders;
+  };
+  assert.deepEqual(render(), []);
+  // 用户确实关联同名隐藏目录时照常展示，不能用目录名黑名单绕过问题。
+  const link = await transferFileSystemEntries(null, { baseHome: home, targetSessionKey: sessionKey,
+    sourcePaths: [config], mode: "linkSessionOnly" });
+  assert.ok(link.ok);
+  assert.deepEqual(render(), [{ path: fs.realpathSync.native(config),
+    outputs: [{ path: fs.realpathSync.native(settings), sources: ["Earlier"] }] }]);
+  assert.equal(fs.readFileSync(settings, "utf8"), "{}");
+});
+
+test("standalone groups distinguish linked folders from recorded edits and ignore disk mirrors", t => {
+  const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
+  const home = temporaryHome(t);
+  const folder = path.join(home, "Docs");
+  fs.mkdirSync(folder);
+  const first = path.join(folder, "draft.md"), later = path.join(folder, "other.md");
+  const sibling = path.join(folder, "private.md");
+  for (const file of [first, sibling, later]) fs.writeFileSync(file, "data");
+  const target = { harness: "codex", id: "target", files: [], filesRootPath: folder };
+  const source = { harness: "claude", id: "source", title: "Author", files: [
+    { path: first, kind: "edited" }, { path: later, kind: "disk", linked: true }, { path: sibling, kind: "read" },
+  ] };
+  const group = [{ targetKey: "codex:target", sourceKeys: ["claude:source"] }];
+  const sessions = [target, source];
+  const render = () => {
+    const projected = projectSessionGroups({ sessions, standaloneSessions: sessions }, group);
+    return sidebarFileView(projected.data, sessions).standaloneSessions;
+  };
+  assert.equal(render().length, 1);
+  assert.deepEqual(render()[0].outputFolders, [
+    { path: folder, outputs: [{ path: fs.realpathSync.native(first), sources: ["Author"] }] },
+  ]);
+  source.files = [{ path: folder, kind: "linked", linked: true, isDir: true }];
+  assert.deepEqual(render()[0].outputFolders, [{ path: fs.realpathSync.native(folder), outputs: [] }]);
+  assert.deepEqual(target.files, []);
+});
+
 test("native file lock retries Windows sharing errors and keeps permanent error details", t => {
   const home = temporaryHome(t);
   const { withFileLockSync } = require("../../src/core/fileStore");

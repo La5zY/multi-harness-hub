@@ -3,6 +3,7 @@
  * Self-contained automated test suite covering core utils, providers, cache, registry, and webview JS.
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -576,12 +577,12 @@ test("gitWorkspace.js live repo + linked worktree inspection, enrichment, ref re
     assert.equal(enriched.sessions[0].gitDirtyCount, 2);
     assert.equal(enriched.sessions[0].files[0].gitStatus, "M");
     assert.equal(enriched.sessions[0].files[1].gitStatus, "U");
-    assert.ok(enriched.sessions[0].fileTree.files.some(f => f.name === "extra.js"));
-    assert.equal(enriched.sessions[1].fileTree, null);
+    assert.ok(enriched.sessions[0].files.some(f => f.name === "extra.js"));
+    assert.deepEqual(enriched.sessions[1].files.map(f => f.name), ["app.js"]);
     assert.equal(enriched.sessions[1].files[0].gitStatus, "M");
-    assert.ok(enriched.sessions[2].fileTree.files.some(f => f.name === "clean.js"));
-    assert.equal(enriched.sessions[2].fileTree.files.find(f => f.name === "app.js").gitStatus, "M");
-    assert.equal(enriched.sessions[2].fileTree.dirtyCount, 2);
+    assert.ok(enriched.sessions[2].files.some(f => f.name === "clean.js"));
+    assert.equal(enriched.sessions[2].files.find(f => f.name === "app.js").gitStatus, "M");
+    assert.equal(enriched.sessions[2].linkedFilesTruncated, false);
     assert.equal(enriched.sessions[2].gitDirtyCount, 2);
     assert.equal(enriched.sessions[2].files.filter(f => f.gitStatus).length, 2);
 
@@ -1004,7 +1005,7 @@ test("Multi-Agent Collaboration Graph Engine, Native CoT Enablement, and Standal
     assert.deepEqual(cotRes.updated.sort(), ["antigravity", "claude", "codex"]);
     const tomlUpdated = fs.readFileSync(path.join(fakeHome, ".codex", "config.toml"), "utf8");
     assert.ok(tomlUpdated.includes('model_reasoning_summary = "detailed"'));
-    assert.ok(tomlUpdated.includes('conversationDetailMode = "STEPS_EXECUTION"'));
+    assert.ok(tomlUpdated.includes('conversationDetailMode = "STEPS_PROSE"'));
     assert.ok(tomlUpdated.includes("concurrent_reasoning_summaries = true"));
     const claudeUpdated = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
     assert.equal(claudeUpdated.alwaysThinkingEnabled, true);
@@ -1208,9 +1209,9 @@ test("Orca-inspired IncrementalJsonlIndex, BoundedCoalescer, and Claude helper f
     const coal = createBoundedCoalescer(() => flushes++, { debounceMs: 50, maxWaitMs: 90 });
     for (let i = 0; i < 6; i++) {
       coal.trigger(i);
-      await new Promise((r) => setTimeout(r, 22));
+      await delay(22);
     }
-    await new Promise((r) => setTimeout(r, 70));
+    await delay(70);
     assert.ok(flushes >= 1, "Bounded coalescer must never starve under continuous streaming");
 
     // 5. ClaudeProvider skips internal auto-title helper transcripts & tracks queue-operation
@@ -1667,6 +1668,8 @@ test("Universal Project Rename: ws:* Codex buckets, Claude projects & multi-vend
     };
 
     const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+    assert.deepEqual(reg.loadAll({}).standaloneSessions.map(s => s.id).sort(), ["agy-s1", "cdx-thread-99"]);
+    assert.ok((await reg.promoteIndependentProject(null, { projectPath: docsDir })).ok);
     const before = reg.loadAll({});
     assert.equal(before.projects.length, 2);
     assert.ok(before.projects.every((p) => p.canRename === true), "Every real project must be renameable");
@@ -1790,13 +1793,10 @@ test("Persistent Single-Session Paper Deep-Read: coordinator, legacy adoption, A
     const backingStore = {};
     const slowAsyncStore = {
       get: (k) => backingStore[k] || "",
-      set: (k, v) =>
-        new Promise((r) =>
-          setTimeout(() => {
-            backingStore[k] = v;
-            r();
-          }, 80)
-        ),
+      set: async (k, v) => {
+        await delay(80);
+        backingStore[k] = v;
+      },
     };
     const coord = createPersistentSessionCoordinator(slowAsyncStore, DEEP_READ_SESSION_TITLE);
 
@@ -2180,6 +2180,9 @@ test("End-to-End Real CRUD & Writer-Lock Verification across Codex, Antigravity,
 
     // Unified Registry `deleteProject` with `sessionAction: "delete"` removes remaining sessions & prevents `ws:*` resurrection!
     const reg = new ProviderRegistry([agy, cdx, cld], { baseHome: fakeHome });
+    assert.ok(reg.loadAll().standaloneSessions.some(s => s.id === "cld-s2"),
+      "A new Claude conversation does not register its working directory");
+    assert.ok((await reg.promoteIndependentProject(null, { projectPath: wsFolder })).ok);
     const loaded = reg.loadAll({});
     const targetProj = loaded.projects.find((p) => p.path === normalizePath(wsFolder));
     assert.ok(targetProj, "Expected Frontier-Workspace project before deletion");
@@ -2322,7 +2325,6 @@ test("Global activity cannot identify the current native Side Chat in any harnes
 test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder Relocation Sync & Persistent Worktree RailPlacement", async () => {
   const {
     extractEntrySummary,
-    buildSessionFileHierarchy,
     renameFileSystemEntry,
     createFileSystemEntry,
     resolveTrackedFilePath,
@@ -2356,15 +2358,14 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     assert.ok(extractEntrySummary(fExt, false).includes("Recommended VS Code extensions"));
     assert.ok(extractEntrySummary(subVsc, true).includes("VS Code"));
 
-    // 2. True nested collapsible hierarchy (`labs` -> `day01_transformer` -> files; `.vscode` defaultCollapsed)
-    const entries = buildSessionFileEntries(new Set([fAblation, fAttn, fExt]), new Set(), projDir);
-    const tree = buildSessionFileHierarchy(entries, projDir);
-    const vscNode = tree.dirs.find((d) => d.name === ".vscode");
-    const labsNode = tree.dirs.find((d) => d.name === "labs");
-    assert.ok(vscNode && vscNode.defaultCollapsed === true);
-    assert.ok(labsNode && labsNode.defaultCollapsed === false);
-    assert.equal(labsNode.dirs[0].name, "day01_transformer");
-    assert.equal(labsNode.dirs[0].files.length, 2);
+    // 项目下仅有一个根入口，嵌套文件的真实路径保留在来源提示中。
+    const files = buildSessionFileEntries(new Set([fAblation, fAttn, fExt]), new Set(), projDir);
+    const { sidebarFileView } = require("../src/core/sessionGroupProjection");
+    const session = { id: "nested", harness: "codex", title: "Labs", files };
+    const [project] = sidebarFileView({ projects: [{ canOpenFolder: true, path: projDir, sessions: [session] }] }).projects;
+    assert.deepEqual(project.sessions[0].outputFolders, []);
+    assert.deepEqual(project.outputs.map(f => f.path).sort(),
+      [fAblation, fAttn, fExt].map(f => fs.realpathSync.native(f)).sort());
 
     // 3. Seed tracked path & inode, then rename BOTH via sidebar `renameFileSystemEntry` AND external Finder `fs.renameSync` into a new subfolder!
     assert.equal(resolveTrackedFilePath(fAttn, { projectPath: projDir, baseHome: fakeHome }), normalizePath(fAttn));
@@ -2522,6 +2523,7 @@ test("Stdio MCP server discovers the full tool catalog and completes Studio, roo
     try {
       const init = await rpc("initialize", { protocolVersion: "2024-11-05" });
       assert.equal(init.result.serverInfo.name, "multi-harness-hub");
+      assert.equal(init.result.serverInfo.version, require("../package.json").version);
 
       const listResp = await rpc("tools/list");
       assert.equal(listResp.result.tools.length, 40);
@@ -2699,7 +2701,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
     res.end(`HELLO_FROM_LOCAL_DEV:${req.url}`);
   });
-  await new Promise((r) => demoApp.listen(0, "127.0.0.1", r));
+  await new Promise((r) => { demoApp.listen(0, "127.0.0.1", r); });
   const demoPort = demoApp.address().port;
 
   let daemon = null;
@@ -2723,7 +2725,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
       res.on("data", (chunk) => sseEvents.push(chunk.toString("utf8")));
     });
 
-    await new Promise((r) => setTimeout(r, 80));
+    await delay(80);
     const joined = await httpJsonRequest("POST", `${apiBase}/api/rooms/join`, {
       roomId,
       inviteToken,
@@ -2804,7 +2806,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
     assert.equal(proxiedBody.status, 200);
     assert.equal(proxiedBody.body, "HELLO_FROM_LOCAL_DEV:/dashboard?view=compact");
 
-    await new Promise((r) => setTimeout(r, 60));
+    await delay(60);
     sseReq.destroy();
     assert.ok(
       sseEvents.join("").includes("room_update"),
@@ -2812,7 +2814,7 @@ test("Pure-Node Live Collaboration Room Daemon: SSE Sync, Peer Task Assignment &
     );
   } finally {
     if (daemon) await daemon.close();
-    await new Promise((r) => demoApp.close(r));
+    await new Promise((r) => { demoApp.close(r); });
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
@@ -3090,7 +3092,6 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
     writeUploadedDropEntries,
     detachSessionFile,
     finalizeSessionFiles,
-    buildSessionFileHierarchy,
   } = require("../src/core/fileTreeSync");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-dnd-test-"));
@@ -3180,7 +3181,7 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
     assert.ok(fs.existsSync(path.join(projDir, "empty_lab")));
     assert.ok(fs.existsSync(path.join(projDir, "dropped_pkg", "hello.py")));
 
-    // Session file tree reflects remapped `engine.py`, imported files/folders, and even empty directory `empty_lab`
+    // 会话索引保留显式挂载的文件和空目录。
     const sessFiles = finalizeSessionFiles({
       sessionKey: sessKey,
       rawEdited: [origNestedFile],
@@ -3188,26 +3189,21 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
       baseHome: fakeHome,
     });
     assert.ok(sessFiles.some((f) => f.path === movedEngine));
-    const tree = buildSessionFileHierarchy(sessFiles, projDir);
-    assert.ok(tree.dirs.some((d) => d.name === "empty_lab"));
-    assert.ok(tree.dirs.some((d) => d.name === "assets_pack"));
+    assert.ok(sessFiles.some(f => f.isDir && f.name === "empty_lab"));
+    assert.ok(sessFiles.some(f => f.isDir && f.name === "assets_pack"));
 
     // 同根会话只展开明确挂载的子树。相邻目录再大也不能挤掉会话物料。
     const linked = path.join(projDir, "shared", "files");
     fs.mkdirSync(linked, { recursive: true });
     fs.writeFileSync(path.join(linked, "keep.js"), "content");
     fs.writeFileSync(path.join(projDir, "shared", "skip.js"), "unrelated");
-    const attached = buildSessionFileHierarchy([{ path: linked, isDir: true }], projDir, projDir + path.sep);
-    assert.equal(attached.isProjectRoot, true);
-    assert.equal(attached.fileCount, 1);
-    assert.deepEqual(attached.dirs.map(d => d.name), ["shared"]);
-    assert.equal(attached.dirs[0].dirs[0].files[0].name, "keep.js");
-    const scoped = buildSessionFileHierarchy([{ path: path.join(linked, "keep.js") }], linked, projDir);
-    assert.equal(scoped.isProjectRoot, true);
-    assert.equal(scoped.path, projDir);
-    assert.equal(scoped.fileCount, 1);
-    assert.equal(scoped.dirs[0].dirs[0].files[0].name, "keep.js");
-    assert.equal(buildSessionFileHierarchy(sessFiles, projDir, projDir + "-other").isProjectRoot, false);
+    const { linkedDirectoryFiles } = require("../src/core/fileTreeSync");
+    const attached = linkedDirectoryFiles([{ path: linked, isDir: true }]);
+    assert.deepEqual(attached.files.map(f => f.path), [path.join(linked, "keep.js")]);
+    assert.ok(attached.files[0].linked);
+    assert.equal(attached.truncated, false);
+    const scoped = linkedDirectoryFiles([{ path: path.join(linked, "keep.js") }]);
+    assert.deepEqual(scoped.files, []);
 
     // 5) Drag-out from session (`detachSessionFile`) detaches both added and historical log files without deleting from disk
     const det = detachSessionFile(sessKey, movedEngine, fakeHome);
@@ -3230,7 +3226,7 @@ test("Left Sidebar File & Folder Drag-In / Drag-Out: external import, subfolder 
 test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-Isomorphic Hierarchy", async () => {
   const { createProject, createSession } = require("../src/core/sessionRecords");
   const { resolveGitBinary } = require("../src/core/gitWorkspace");
-  const { buildSessionFileHierarchy } = require("../src/core/fileTreeSync");
+  const { listDirectoryEntries } = require("../src/core/fileChangeCache");
   const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-proj-extract-"));
@@ -3252,19 +3248,17 @@ test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-I
       fs.mkdirSync(path.join(harnessRepo, ".git"), { recursive: true });
     }
 
-    // 1) 1:1 Disk-Isomorphic Tree: `Study Plan/courses` (empty dir on disk) & `unlogged_note.md` (created in Finder) both appear automatically
-    const studyTree = buildSessionFileHierarchy(
-      [{ name: "AGENTS.md", path: path.join(studyRepo, "Study Plan", "AGENTS.md"), ext: "md", kind: "edited", group: "" }],
-      path.join(studyRepo, "Study Plan")
-    );
-    assert.ok(
-      studyTree.dirs.some((d) => d.name === "courses"),
-      "Empty directory existing on local disk must appear 1:1 in session folder hierarchy"
-    );
-    assert.ok(
-      studyTree.files.some((f) => f.name === "unlogged_note.md"),
-      "Sibling file existing on local disk must appear 1:1 in session folder hierarchy"
-    );
+    // 只有显式目录浏览才枚举磁盘上的空目录和未记录文件。
+    const studyDir = path.join(studyRepo, "Study Plan");
+    const entries = listDirectoryEntries(studyDir).entries;
+    assert.ok(entries.some(d => d.isDir && d.name === "courses"));
+    assert.ok(entries.some(f => !f.isDir && f.name === "unlogged_note.md"));
+    const { sidebarFileView } = require("../src/core/sessionGroupProjection");
+    const loose = { id: "study", harness: "claude", filesRootPath: studyDir,
+      files: [{ path: path.join(studyDir, "AGENTS.md"), kind: "edited" }] };
+    const folders = sidebarFileView({ standaloneSessions: [loose] }).standaloneSessions[0].outputFolders;
+    assert.equal(folders[0].outputs.length, 1);
+    assert.ok(folders[0].outputs[0].path.endsWith("AGENTS.md"));
 
     // 2) Dominant-Repo Auto-Separation: Session nominally opened in `studyRepo` whose files live in disjoint Git repo `harnessRepo` auto-separates!
     const mockProv = {
@@ -3299,8 +3293,8 @@ test("Independent Project Extraction, Dominant-Repo Auto-Separation & 1:1 Disk-I
           folderPath: studyRepo,
           updatedAt: 200,
           files: [
-            { name: "package.json", path: path.join(harnessRepo, "package.json"), ext: "json" },
-            { name: "extension.js", path: path.join(harnessRepo, "src", "extension.js"), ext: "js" },
+            { name: "package.json", kind: "edited", path: path.join(harnessRepo, "package.json"), ext: "json" },
+            { name: "extension.js", kind: "edited", path: path.join(harnessRepo, "src", "extension.js"), ext: "js" },
           ],
         });
         p.sessions.push(sStudy, sHarness);
@@ -3833,7 +3827,7 @@ test("Global Review Regressions (Core & Data Safety): Claude deleteProject guard
     coal.trigger();
     assert.equal(typeof coal.dispose, "function");
     coal.dispose();
-    await new Promise((r) => setTimeout(r, 80));
+    await delay(80);
     assert.equal(fired, 0, "Disposed coalescer must not fire");
 
     // 2) ClaudeProvider.deleteProject must reject empty / traversal rawId and preserve _projectsRoot
@@ -7208,10 +7202,15 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.ok(wvCss.includes("prefers-reduced-motion: reduce"), "agentSessionsSidebar.css must respect prefers-reduced-motion");
 
     const readmeTxt = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
-    assert.ok(readmeTxt.includes("## Design Philosophy"), "README.md must include Design Philosophy section");
-    for (const plate of ["workbench-overview.png", "design-language.png", "architecture-blueprint.png"]) {
+    const chinese = fs.readFileSync(path.join(rootDir, "docs", "README.zh-CN.md"), "utf8");
+    const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+    for (const page of [readmeTxt, chinese]) {
+      assert.ok(page.includes(`https://marketplace.visualstudio.com/items?itemName=${manifest.publisher}.${manifest.name}`));
+      assert.ok(page.includes(`https://open-vsx.org/extension/${manifest.publisher}/${manifest.name}`));
+    }
+    for (const plate of ["workbench-overview.png", "session-memory.png"]) {
       const plateFp = path.join(rootDir, "docs", "assets", plate);
-      assert.ok(fs.existsSync(plateFp), `Retina showcase plate docs/assets/${plate} must exist`);
+      assert.ok(chinese.includes(`assets/${plate}`), `Chinese guide must show ${plate}`);
       const sig = Array.from(fs.readFileSync(plateFp).subarray(0, 8));
       assert.deepEqual(sig, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${plate} must be a valid PNG`);
       assert.ok(

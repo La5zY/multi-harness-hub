@@ -605,7 +605,8 @@ async function buildCollaborativeActionPayload({
       sections.push(`- **Inspected Files**: ${readFiles.slice(0, 6).map((f) => `\`${f.path}\``).join(", ")}`);
     }
 
-    const repoRoot = sourceSession.gitRepoRoot || findGitRoot(effectiveProjectPath);
+    // 与侧栏一致，子项目接力只带上本目录或对应工作树内的差异。
+    const repoRoot = sourceSession.worktreeProjectPath || effectiveProjectPath || sourceSession.gitRepoRoot;
     if (repoRoot && editedFiles.length > 0) {
       const diffRes = await collectGitDiff({
         repoRoot,
@@ -662,17 +663,14 @@ async function buildCollaborativeActionPayload({
         sections.push("", "### Uncommitted Git Diff on Target File", diffRes.diffText);
       }
     }
-  } else {
-    const repoRoot = findGitRoot(effectiveProjectPath);
-    if (repoRoot) {
-      const diffRes = await collectGitDiff({ repoRoot, maxChars: 3200 });
-      if (diffRes.ok && diffRes.filesSummary?.length > 0) {
-        sections.push(
-          "",
-          `## Active Repository Changes (${diffRes.branch})`,
-          `- Changed files: ${diffRes.filesSummary.join(", ")}`
-        );
-      }
+  } else if (effectiveProjectPath) {
+    const diffRes = await collectGitDiff({ repoRoot: effectiveProjectPath, maxChars: 3200 });
+    if (diffRes.ok && diffRes.filesSummary?.length > 0) {
+      sections.push(
+        "",
+        `## Active Repository Changes (${diffRes.branch})`,
+        `- Changed files: ${diffRes.filesSummary.join(", ")}`
+      );
     }
   }
 
@@ -712,6 +710,8 @@ function buildProjectAliasKeys(
   }
   if (Array.isArray(backingProjects)) {
     for (const bp of backingProjects) {
+      // Claude 的日志目录会把斜杠和连字符编码成同一字符，不能跨路径共用别名。
+      if (bp?.harness === "claude" && mainRoot) continue;
       if (bp?.harness && bp?.rawId) keys.add(`raw:${bp.harness}:${bp.rawId}`);
     }
   }
@@ -820,13 +820,15 @@ function isStandaloneProjectContext(folder, baseHome = HOME) {
 
 // 把已启用模型明确建过的本地项目登记到全局；重新扫描不会撤销用户隐藏或覆盖手动编辑。
 function rememberModelProjects(projects, baseHome = HOME) {
+  if (!projects.length) return false;
   const snapshot = readProjectTopology(baseHome);
   const candidates = new Map();
   const renamed = new Map();
   const knownProjects = Object.values(snapshot.customProjects);
   const insensitive = process.platform === "darwin" || process.platform === "win32";
   for (const project of projects) {
-    if (project.isVirtual || !project.path || !project.rawId || String(project.rawId).startsWith("ws:")) continue;
+    if (project.isVirtual || project.isWorkspaceOnly || !project.path ||
+        !project.rawId || String(project.rawId).startsWith("ws:")) continue;
     const folder = applyPathRemaps(project.path, baseHome);
     const folderKey = insensitive ? folder.toLowerCase() : folder;
     const previous = snapshot.customProjects[folderKey];
@@ -852,14 +854,15 @@ function rememberModelProjects(projects, baseHome = HOME) {
     if (!diskIdentity || knownProjects.some(r => matchesProjectDirectory(r, root, diskIdentity))) continue;
     const diskVolumeId = readDataVolumeId(diskIdentity);
     candidates.set(key, {
-      path: root, name: project.name || projectNameFromPath(root), diskIdentity, modelSource: source,
+      path: root, name: project.name || projectNameFromPath(root), diskIdentity,
+      modelSource: source,
       ...(diskVolumeId ? { diskVolumeId } : {}),
       createdAt: Date.now(), updatedAt: Number(project.updatedAt) || 0,
     });
     knownProjects.push(candidates.get(key));
   }
-  if (!candidates.size && !renamed.size) return;
-  _mutateProjectTopology(baseHome, (latest) => {
+  if (!candidates.size && !renamed.size) return false;
+  return _mutateProjectTopology(baseHome, (latest) => {
     let changed = false;
     for (const [key, { previous, nativeName }] of renamed) {
       const current = latest.customProjects[key];
@@ -1338,6 +1341,8 @@ function assignSessionToProject({
   projectPath = "",
   projectName = "",
   onlyIfUnassigned = false,
+  expectedTarget = null,
+  expectedAssignments,
   baseHome = HOME,
 } = {}) {
   const hid = String(harness || "").trim();
@@ -1358,7 +1363,7 @@ function assignSessionToProject({
     String(projectName || "").replace(/\s+/g, " ").trim() ||
     (normPath ? projectNameFromPath(normPath) : "");
 
-  if (normPath && !onlyIfUnassigned) {
+  if (normPath && !onlyIfUnassigned && !expectedTarget) {
     const mainRoot = resolveMainGitRepoRoot(normPath, baseHome);
     const isLinkedWorktree =
       Boolean(mainRoot && mainRoot !== normPath && findGitRoot(normPath) === normPath);
@@ -1372,6 +1377,17 @@ function assignSessionToProject({
   }
   let preserved;
   _mutateProjectTopology(baseHome, (topo) => {
+    // 即使用户没有勾选文件，也要在同一把锁内保护确认期间其他窗口做出的归属调整。
+    if (expectedAssignments?.some(([key, previous]) => JSON.stringify(topo.sessionOverrides[key]) !== previous)) {
+      throw Error("The project assignment changed. Review the move again.");
+    }
+    // 移动清单已核实登记目录，只提交一次归属。目标被替换时抛错，让外层撤销文件和路径映射。
+    if (expectedTarget) {
+      const key = process.platform === "linux" ? normPath : normPath.toLowerCase();
+      const current = topo.customProjects[key];
+      if (current?.diskIdentity !== expectedTarget.diskIdentity || current.path !== expectedTarget.path ||
+          !matchesProjectDirectory(current, normPath)) throw Error("Destination project changed. Review the move again.");
+    }
     // 自动接力和新对话检测可能晚于手动移动；在同一把锁内保留最新的明确归属。
     if (onlyIfUnassigned && topo.sessionOverrides[sKey]) {
       preserved = topo.sessionOverrides[sKey];

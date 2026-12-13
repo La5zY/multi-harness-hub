@@ -22,8 +22,8 @@ class HtmlBrowserEditorProvider {
   // 初始化内置 HTML 预览编辑器：启动本地回环 HTTP 服务并监听保存事件自动热刷新页面
   constructor(bridge) {
     this._bridge = bridge;
+    this._disposed = false;
     this._server = new LoopbackHtmlServer();
-    // Set<{ panel, filePath, rootDir, saveTimer }>
     this._activePanels = new Set();
     this._saveSub = vscode.workspace.onDidSaveTextDocument((doc) => {
       const savedPath = doc?.uri?.fsPath || "";
@@ -33,14 +33,20 @@ class HtmlBrowserEditorProvider {
           savedPath === entry.filePath ||
           (entry.rootDir && savedPath.startsWith(entry.rootDir + path.sep))
         ) {
-          if (entry.saveTimer) clearTimeout(entry.saveTimer);
-          entry.saveTimer = setTimeout(() => {
-            entry.saveTimer = null;
-            entry.panel.webview.postMessage({ type: "reloadIframe" }).then(undefined, () => {});
-          }, 120);
+          this._scheduleReload(entry);
         }
       }
     });
+  }
+
+  // 编辑器保存也会触发磁盘事件。两个来源共用一个刷新计时器，关闭后忽略迟到通知。
+  _scheduleReload(entry) {
+    if (!this._activePanels.has(entry)) return;
+    clearTimeout(entry.saveTimer);
+    entry.saveTimer = setTimeout(() => {
+      entry.saveTimer = null;
+      entry.panel.webview.postMessage({ type: "reloadIframe" }).then(undefined, () => {});
+    }, 150);
   }
 
   // 生成指定本地 HTML 文件对应的本地回环 HTTP 地址，供系统外部浏览器直接打开
@@ -59,7 +65,15 @@ class HtmlBrowserEditorProvider {
   async resolveCustomEditor(document, webviewPanel) {
     const filePath = document.uri.fsPath;
     const wsRoots = (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
+    const record = { panel: webviewPanel, filePath };
+    let closed = false;
+    webviewPanel.onDidDispose(() => {
+      closed = true;
+      record.cleanup?.();
+    });
     const { url, port, rootDir, relPath } = await this._server.buildPreviewUrl(filePath, wsRoots);
+    if (closed || this._disposed) return;
+    record.rootDir = rootDir;
 
     webviewPanel.webview.options = {
       enableScripts: true,
@@ -76,23 +90,16 @@ class HtmlBrowserEditorProvider {
       fullPath: filePath,
     });
 
-    const record = { panel: webviewPanel, filePath, rootDir };
-    this._activePanels.add(record);
-
     // 监听磁盘外部修改（例如 AI Agent 在后台重写了该 HTML 文件），自动热刷新预览画面
     // Watch for external disk writes (e.g. an AI agent regenerating the HTML file) and auto-refresh
     let diskWatcher = null;
-    let watchTimer = null;
     try {
       const parentDir = path.dirname(filePath);
       const baseName = path.basename(filePath);
       if (fs.existsSync(parentDir)) {
         diskWatcher = fs.watch(parentDir, (_evt, changedName) => {
           if (!changedName || changedName === baseName || /\.(?:css|js|json|html|htm)$/i.test(String(changedName))) {
-            if (watchTimer) clearTimeout(watchTimer);
-            watchTimer = setTimeout(() => {
-              webviewPanel.webview.postMessage({ type: "reloadIframe" }).then(undefined, () => {});
-            }, 220);
+            this._scheduleReload(record);
           }
         });
         diskWatcher.on("error", () => {
@@ -141,16 +148,12 @@ class HtmlBrowserEditorProvider {
     });
 
     // 在自定义 HTML 预览标签页关闭时移除活动面板记录并释放消息订阅
-    const cleanupPanel = () => {
-      this._activePanels.delete(record);
+    record.cleanup = () => {
+      if (!this._activePanels.delete(record)) return;
       try {
         msgSub.dispose();
       } catch {}
-      if (record.saveTimer) {
-        clearTimeout(record.saveTimer);
-        record.saveTimer = null;
-      }
-      if (watchTimer) clearTimeout(watchTimer);
+      clearTimeout(record.saveTimer);
       if (diskWatcher) {
         try {
           diskWatcher.close();
@@ -158,9 +161,7 @@ class HtmlBrowserEditorProvider {
         diskWatcher = null;
       }
     };
-    record.cleanup = cleanupPanel;
-
-    webviewPanel.onDidDispose(cleanupPanel);
+    this._activePanels.add(record);
   }
 
   // 构建内置 HTML 浏览器的顶部导航工具栏（后退/前进/刷新/复制地址/源码编辑/外部浏览器）与沙箱 iframe 页面
@@ -345,11 +346,9 @@ class HtmlBrowserEditorProvider {
 
   // 关闭所有已打开的 HTML 预览面板并停止本地回环 HTTP 服务
   dispose() {
+    this._disposed = true;
     this._saveSub.dispose();
-    for (const rec of Array.from(this._activePanels)) {
-      if (typeof rec.cleanup === "function") rec.cleanup();
-    }
-    this._activePanels.clear();
+    for (const rec of this._activePanels) rec.cleanup();
     this._server.dispose();
   }
 }

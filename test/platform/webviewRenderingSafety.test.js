@@ -1,5 +1,6 @@
 // 验证界面渲染中的文本转义、消息来源和输入边界
 "use strict";
+const { setImmediate: yieldToHost } = require("node:timers/promises");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -26,6 +27,79 @@ try {
   ({ buildTurnRailHtml } = require("../../src/ui/turnRailTemplate"));
 } finally { Module._load = loader; }
 
+test("Nexus obeys the auto-open setting, waits for ready and ignores stale panel messages and feed results", async t => {
+  const panels = [], releases = [];
+  let enabled = false;
+  vscode.ViewColumn = { One: 1 };
+  vscode.window = {
+    tabGroups: { all: [] },
+    createWebviewPanel() {
+      const panel = {
+        sent: [], reveal() {}, onDidChangeViewState(fn) { this.viewChanged = fn; },
+        onDidDispose(fn) { this.dispose = fn; },
+        webview: {
+          asWebviewUri: uri => uri, onDidReceiveMessage(fn) { panel.receive = fn; },
+          postMessage(message) { panel.sent.push(message); },
+        },
+      };
+      panels.push(panel);
+      return panel;
+    },
+  };
+  t.mock.method(vscode.workspace, "getConfiguration", () => ({
+    get: (name, fallback) => name === "showWelcomeOnStartup" ? enabled : fallback,
+  }));
+  const dashboard = new NexusDashboardController("https://local.test/");
+  dashboard.pushNexusState = () => {};
+  dashboard._news = {
+    getCachedEdition: () => null, isFresh: () => false,
+    getEdition: () => new Promise(resolve => { releases.push(resolve); }),
+  };
+  t.after(() => { dashboard.dispose(); delete vscode.window; delete vscode.ViewColumn; });
+  await dashboard.onTabsChanged();
+  assert.equal(panels.length, 0);
+  dashboard.show(false, "briefing");
+  dashboard.show(false, "nexus");
+  const [old] = panels;
+  assert.deepEqual(old.sent, []);
+  await old.receive({ type: "ready" });
+  assert.deepEqual(old.sent.filter(m => m.type === "switchMode"), [{ type: "switchMode", mode: "nexus" }]);
+  old.dispose();
+  enabled = true;
+  await dashboard.onTabsChanged();
+  assert.equal(panels.length, 1, "manual dismissal is respected");
+  dashboard.show(false, "briefing");
+  const fresh = panels[1];
+  await old.receive({ type: "ready" });
+  old.dispose();
+  assert.deepEqual(fresh.sent, []);
+  await fresh.receive({ type: "ready" });
+  assert.deepEqual(fresh.sent.filter(m => m.type === "switchMode"), [{ type: "switchMode", mode: "briefing" }]);
+  dashboard.refresh(true);
+  assert.equal(releases.length, 3);
+  for (const index of [2, 1, 0]) releases[index]({ index });
+  await yieldToHost();
+  assert.deepEqual(fresh.sent.filter(m => m.edition).map(m => m.edition.index), [2]);
+});
+
+test("briefing coalesces identical refreshes but never reuses another feed's cache or pending fetch", async t => {
+  const { NewsBriefingService } = require("../../src/core/newsFeed");
+  const news = new NewsBriefingService();
+  const first = ["https://first.invalid/feed"], next = ["https://next.invalid/feed"];
+  news._memoryEdition = { items: [{ title: "First only" }], feedsKey: JSON.stringify(first) };
+  const observed = [];
+  // 离线验证切换订阅源和网络失败，避免写入真实缓存或请求网络。
+  t.mock.method(require("node:dns").promises, "lookup", async host => { observed.push(host); return []; });
+  const load = customFeeds => news.getEdition({ force: true, customFeeds });
+  const results = await Promise.all([load(first), load(first), load(next)]);
+  assert.equal(observed.filter(host => host === "first.invalid").length, 1);
+  assert.equal(observed.filter(host => host === "next.invalid").length, 1);
+  assert.equal(results[0], results[1]);
+  assert.equal(results[0].items[0].title, "First only");
+  assert.deepEqual(results[2].items, []);
+  assert.equal(news.getCachedEdition(next), null);
+});
+
 test("dashboard host accepts article and local live-room web links and rejects other URL schemes", async () => {
   const controller = Object.create(NexusDashboardController.prototype);
   for (const url of ["https://example.org/a?q=two%20words", "http://localhost:3000/", "about:blank", "/relative", ""]) {
@@ -47,7 +121,7 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
     }
     res.writeHead(404).end();
   });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  await new Promise(resolve => { server.listen(0, "127.0.0.1", resolve); });
   const base = "http://127.0.0.1:" + server.address().port + "/";
   const webview = { cspSource: "'self'", asWebviewUri: uri => uri };
   const label = 'Review <notes> & "quotes"';
@@ -115,7 +189,11 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       if (window.lastMessage.projectName !== "" || !at(".rcs-quiet").textContent.includes("Select a project")) return;
       send({ type: "switchMode", mode: "briefing" });
       send({ type: "briefingState", edition: { items: [{ id: "one", title: label, sourceName: "Example", image: "about:blank" }] } });
-      if (valid && at(".img-fallback") && !at(".lead-spread img")) document.body.appendChild(document.createElement("output")).textContent = "verified";
+      if (!valid || !at(".img-fallback") || at(".lead-spread img")) return;
+      send({ type: "briefingState", edition: null, loading: true });
+      if (!at("#editorialBody").textContent.includes(label) && at(".loading-state")) {
+        document.body.appendChild(document.createElement("output")).textContent = "verified";
+      }
     });
     await build(buildAgentSessionsSidebarHtml(webview, base, [{ id: "codex", name: label }]), function (label) {
       const project = {
@@ -143,7 +221,7 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       }
     });
   } finally {
-    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => { server.close(resolve); });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

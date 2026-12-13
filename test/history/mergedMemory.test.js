@@ -220,3 +220,515 @@ test("copy refuses stale sources, old revisions cannot edit, and refresh accepts
   assert.match(clipboard, /First draft/);
   assert.doesNotMatch(clipboard, /Second draft/);
 });
+
+// 原生聊天和项目目录分开存放，走真实的拖拽合并、项目登记、文件移动及组存储路径。
+function fileDrop(t) {
+  const env = fixture(t);
+  const { controller, native, home, window } = env;
+  const { registerCustomProject } = require("../../src/core/projectMemory");
+  for (const entry of native.values()) {
+    const projectPath = path.join(home, entry.projectPath);
+    fs.mkdirSync(projectPath);
+    const project = registerCustomProject({ projectPath, baseHome: home });
+    assert.ok(project.ok, project.error);
+    Object.assign(entry, { projectPath, projectId: project.projectId, belongsToRealProject: true, files: [] });
+  }
+  const target = native.get(a).projectPath, source = native.get(b).projectPath;
+  const add = (relative, kind = "edited") => {
+    const file = path.join(source, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, relative, { flag: "wx" });
+    native.get(b).files.push({ path: file, kind });
+    return file;
+  };
+  controller.getConfig = () => ({});
+  controller.registry.loadAll = () => ({ sessions: [...native.values()] });
+  controller.registry.invalidateAll = () => {};
+  controller.vscode.workspace = { isTrusted: true, textDocuments: [] };
+  window.showQuickPick = items => items;
+  return { ...env, target, source, add, drop: () => controller.merge(a, { sourceKey: b }) };
+}
+
+test("cross-project drops preview exact names, move only confirmed outputs and preserve original histories", async t => {
+  const { home, target, add, drop, original, window } = fileDrop(t);
+  const { resolveTrackedFilePath } = require("../../src/core/fileTreeSync");
+  const file = add("src/演示.js"), keep = add("skip.txt");
+  const old = path.join(target, "src", "演示.js"), dest = path.join(target, "src", "演示 (1).js");
+  fs.mkdirSync(path.dirname(old));
+  fs.writeFileSync(old, "existing");
+  const checkUntouched = () => {
+    assert.equal(fs.readFileSync(file, "utf8"), "src/演示.js");
+    assert.equal(fs.existsSync(dest), false);
+    assert.deepEqual(readSessionGroups(home), []);
+  };
+  const prompts = [];
+  window.showQuickPick = (items, options) => {
+    checkUntouched();
+    assert.ok(options.canPickMany);
+    assert.ok(items.every(item => !item.picked));
+    assert.deepEqual(items.map(i => i.description).sort(), [file, keep].sort());
+    const chosen = items.find(i => i.description === file);
+    assert.ok(chosen.detail.includes(dest));
+    prompts.push("preview");
+    return [chosen];
+  };
+  window.showInformationMessage = (_, options, action) => {
+    checkUntouched();
+    assert.equal(options.modal, true);
+    assert.match(action, /Move/);
+    prompts.push("confirmation");
+    return action;
+  };
+  await drop();
+  assert.deepEqual(prompts, ["preview", "confirmation"]);
+  assert.equal(fs.readFileSync(old, "utf8"), "existing");
+  assert.equal(fs.readFileSync(dest, "utf8"), "src/演示.js");
+  assert.equal(fs.readFileSync(keep, "utf8"), "skip.txt");
+  assert.equal(resolveTrackedFilePath(file, { baseHome: home }), dest);
+  // 排他创建同时检验原路径已腾空，若被占用则失败并保留文件。
+  fs.writeFileSync(file, "separate work", { flag: "wx" });
+  const { finalizeSessionFiles } = require("../../src/core/fileTreeSync");
+  const output = sessionKey => finalizeSessionFiles({ sessionKey, baseHome: home, rawEdited: [file] })[0];
+  assert.equal(output(b).path, dest);
+  assert.equal(output(b).relocated, true);
+  assert.equal(output(c).path, file);
+  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b] }]);
+  ungroupSession(a, home);
+  assert.equal(fs.readFileSync(dest, "utf8"), "src/演示.js");
+  for (const [name, data] of original) assert.equal(fs.readFileSync(name, "utf8"), data);
+});
+
+test("cancelling the preview or confirmation cannot change files, groups or remaps", async t => {
+  const { home, target, add, drop, window } = fileDrop(t);
+  const file = add("out.js");
+  window.showQuickPick = () => undefined;
+  window.showInformationMessage = () => assert.fail("cancelled before confirmation");
+  await drop();
+  window.showQuickPick = items => items;
+  window.showInformationMessage = () => undefined;
+  await drop();
+  assert.equal(fs.readFileSync(file, "utf8"), "out.js");
+  assert.deepEqual(fs.readdirSync(target), []);
+  assert.deepEqual(readSessionGroups(home), []);
+  assert.equal(fs.existsSync(path.join(home, ".multi-harness-hub", "path-remaps.json")), false);
+});
+
+test("confirmation rejects changed edits, destination races and newly dirty documents", async t => {
+  const { home, target, add, drop, window, controller } = fileDrop(t);
+  const file = add("work.js"), dest = path.join(target, "work.js");
+  window.showInformationMessage = (_, options, answer) => {
+    fs.appendFileSync(file, " changed");
+    return answer;
+  };
+  await assert.rejects(drop(), /changed/i);
+  assert.equal(fs.existsSync(dest), false);
+  assert.deepEqual(readSessionGroups(home), []);
+  window.showInformationMessage = (_, options, answer) => {
+    fs.writeFileSync(dest, "newer", { flag: "wx" });
+    return answer;
+  };
+  await drop();
+  assert.equal(fs.readFileSync(dest, "utf8"), "newer");
+  assert.deepEqual(readSessionGroups(home), []);
+  window.showInformationMessage = (_, options, answer) => {
+    controller.vscode.workspace.textDocuments.push({ isDirty: true, uri: { fsPath: file } });
+    return answer;
+  };
+  await drop();
+  assert.equal(fs.readFileSync(file, "utf8"), "work.js changed");
+  assert.deepEqual(fs.readdirSync(target), ["work.js"]);
+  assert.deepEqual(readSessionGroups(home), []);
+});
+
+test("reading, linking, sharing or actively writing a file cannot authorize a move", async t => {
+  const { home, target, source, native, add, drop, window } = fileDrop(t);
+  const shared = add("shared.js");
+  native.get(c).files.push({ path: shared, kind: "edited" });
+  const files = [shared, add("read.md", "read"), add("linked.md", "linked"), add("../outside.js"), add(".env")];
+  window.showQuickPick = () => assert.fail("no eligible output");
+  await drop();
+  assert.equal(readSessionGroups(home)[0].targetKey, a);
+  ungroupSession(a, home);
+  files.push(add("in-progress.js"));
+  native.get(b).activityState = "running";
+  await drop();
+  assert.equal(readSessionGroups(home)[0].targetKey, a);
+  ungroupSession(a, home);
+  native.get(b).activityState = "needs_you";
+  await drop();
+  ungroupSession(a, home);
+  Object.assign(native.get(a), { projectPath: source, projectId: native.get(b).projectId });
+  native.get(b).activityState = "";
+  await drop();
+  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b] }]);
+  assert.deepEqual(fs.readdirSync(target), []);
+  for (const file of files) assert.ok(fs.existsSync(file), file);
+});
+
+test("an unsaved destination reserves its name and an empty selection keeps files in place", async t => {
+  const { target, controller, add, drop, home, window } = fileDrop(t);
+  const from = add("result.txt");
+  controller.vscode.workspace.textDocuments = [{ isDirty: true, uri: { fsPath: path.join(target, "result.txt") } }];
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(i => i.detail), ["→ " + path.join(target, "result (1).txt")]);
+    return [];
+  };
+  await drop();
+  assert.equal(fs.readFileSync(from, "utf8"), "result.txt");
+  assert.deepEqual(fs.readdirSync(target), []);
+  assert.equal(readSessionGroups(home)[0].targetKey, a);
+});
+
+test("a concurrent save at the point of removing the source preserves both versions", async t => {
+  const { home, target, add, drop } = fileDrop(t);
+  const file = add("out.txt"), dest = path.join(target, "out.txt");
+  const rename = fs.renameSync;
+  for (const replaced of [dest, file]) {
+    const conflict = t.mock.method(fs, "renameSync", (from, to) => {
+      if (from === file) {
+        fs.unlinkSync(replaced);
+        fs.writeFileSync(replaced, "new", { flag: "wx" });
+      }
+      return rename(from, to);
+    });
+    await assert.rejects(drop(), /changed/i);
+    conflict.mock.restore();
+    assert.equal(fs.readFileSync(replaced, "utf8"), "new");
+    assert.equal(fs.readFileSync(replaced === file ? dest : file, "utf8"), "out.txt");
+    assert.deepEqual(readSessionGroups(home), []);
+    fs.unlinkSync(dest);
+  }
+});
+
+test("failed group commit rolls back all selected files, new directories and chained remaps", async t => {
+  const { home, target, add, drop } = fileDrop(t);
+  const { recordPathRemap, applyPathRemaps } = require("../../src/core/fileTreeSync");
+  const first = add("d/one.js"), second = add("d/e/two.js"), old = path.join(home, "previous.js");
+  recordPathRemap(old, first, home);
+  const groupFile = resolveSessionGroupsPath(home);
+  const rename = fs.renameSync;
+  const remap = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === groupFile) {
+      assert.equal(fs.existsSync(first) || fs.existsSync(second), false);
+      assert.equal(applyPathRemaps(old, home), path.join(target, "d", "one.js"));
+      throw Error("fixture group save failed");
+    }
+    return rename(from, to);
+  });
+  await assert.rejects(drop(), /fixture group save failed/);
+  remap.mock.restore();
+  assert.equal(fs.readFileSync(first, "utf8"), "d/one.js");
+  assert.equal(fs.readFileSync(second, "utf8"), "d/e/two.js");
+  assert.deepEqual(fs.readdirSync(target), []);
+  assert.deepEqual(readSessionGroups(home), []);
+  assert.equal(applyPathRemaps(old, home), first);
+  assert.equal(applyPathRemaps(second, home), second);
+});
+
+test("group drops protect a busy member's edits and allocate distinct destinations for same-name outputs", async t => {
+  const { native, home, target, add, window, drop } = fileDrop(t);
+  const busy = add("busy.js"), first = add("output.js");
+  const member = native.get(c);
+  const second = path.join(member.projectPath, "output.js");
+  fs.writeFileSync(second, "other");
+  member.files = [{ path: busy, kind: "edited" }, { path: second, kind: "edited" }];
+  member.activityState = "running";
+  mergeSessionGroups(b, [c], home);
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(item => item.description), [first]);
+    return undefined;
+  };
+  await drop();
+  assert.deepEqual(readSessionGroups(home), [{ targetKey: b, sourceKeys: [c] }]);
+  member.activityState = "";
+  window.showQuickPick = items => {
+    const selected = items.filter(item => [first, second].includes(item.description));
+    assert.equal(selected.length, 2);
+    assert.notEqual(selected[0].detail, selected[1].detail);
+    return selected;
+  };
+  await drop();
+  assert.equal(fs.readFileSync(busy, "utf8"), "busy.js");
+  assert.equal(fs.existsSync(first) || fs.existsSync(second), false);
+  assert.equal(fs.readFileSync(path.join(target, "output.js"), "utf8"), "output.js");
+  assert.equal(fs.readFileSync(path.join(target, "output (1).js"), "utf8"), "other");
+  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b, c] }]);
+});
+
+test("a vacant name with an existing remap cannot redirect the new output to an older file", async t => {
+  const { home, target, add, drop } = fileDrop(t);
+  const { recordPathRemap, applyPathRemaps } = require("../../src/core/fileTreeSync");
+  const vacant = path.join(target, "out.js"), previous = path.join(target, "archived.js");
+  fs.writeFileSync(previous, "old");
+  recordPathRemap(vacant, previous, home);
+  const file = add("out.js");
+  await drop();
+  assert.equal(applyPathRemaps(vacant, home), previous);
+  assert.equal(fs.readFileSync(previous, "utf8"), "old");
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.readFileSync(applyPathRemaps(file, home), "utf8"), "out.js");
+});
+
+test("project boundaries and busy files survive alternative path spellings", async t => {
+  const { home, source, native, controller, add, drop, window } = fileDrop(t);
+  const { registerCustomProject } = require("../../src/core/projectMemory");
+  const alias = path.join(home, "alternate");
+  fs.symlinkSync(source, alias, "junction");
+  add("shared.js");
+  add("unsaved.js");
+  native.get(c).files = [{ path: path.join(alias, "shared.js"), kind: "edited" }];
+  controller.vscode.workspace.textDocuments = [{ isDirty: true, uri: { fsPath: path.join(alias, "unsaved.js") } }];
+  const nested = add("Child/report.md");
+  assert.ok(registerCustomProject({ projectPath: path.dirname(nested), baseHome: home }).ok);
+  const alternate = path.join(source, "child", "report.md");
+  if (fs.existsSync(alternate)) native.get(b).files.at(-1).path = alternate;
+  window.showQuickPick = items => assert.fail("ineligible output: " + items.map(i => i.label));
+  await drop();
+  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b] }]);
+});
+
+test("moving files aborts safely if an editor saves while the destination is being prepared", async t => {
+  const { home, target, add, drop } = fileDrop(t);
+  const file = add("orig.js"), dest = path.join(target, "orig.js");
+  // 同卷建立链接时模拟两种真实保存方式，原地追加和等长替换目录项。
+  for (const replace of [false, true]) {
+    const link = fs.linkSync;
+    const during = t.mock.method(fs, "linkSync", (from, to) => {
+      link(from, to);
+      if (to !== dest) return;
+      if (replace) {
+        fs.unlinkSync(to);
+        fs.writeFileSync(to, "changed!", { flag: "wx" });
+      } else fs.appendFileSync(from, "!");
+    });
+    await assert.rejects(drop());
+    during.mock.restore();
+    assert.equal(fs.readFileSync(file, "utf8"), "orig.js!");
+    assert.deepEqual(readSessionGroups(home), []);
+    if (replace) assert.equal(fs.readFileSync(dest, "utf8"), "changed!");
+    else assert.equal(fs.existsSync(dest), false);
+  }
+});
+
+test("cross-volume moves publish a complete copy and preserve both files on destination replacement", async t => {
+  const { home, target, add, drop } = fileDrop(t);
+  const file = add("a.txt"), dest = path.join(target, "a.txt");
+  const link = fs.linkSync;
+  let race = true;
+  t.mock.method(fs, "linkSync", (from, to) => {
+    if (from === file) throw Object.assign(new Error("different volume"), { code: "EXDEV" });
+    link(from, to);
+    if (race && to === dest) {
+      fs.unlinkSync(to);
+      fs.writeFileSync(to, "other", { flag: "wx" });
+    }
+  });
+  await assert.rejects(drop());
+  assert.equal(fs.readFileSync(file, "utf8"), "a.txt");
+  assert.equal(fs.readFileSync(dest, "utf8"), "other");
+  assert.deepEqual(readSessionGroups(home), []);
+  race = false;
+  await drop();
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(fs.readdirSync(target).sort(), ["a (1).txt", "a.txt"]);
+  assert.equal(fs.readFileSync(path.join(target, "a (1).txt"), "utf8"), "a.txt");
+});
+
+// 和侧栏一样，只有用户明确拖到项目或选择移动时才请求预览。会话及目录均来自隔离夹具。
+function projectDrop(t) {
+  const scene = fileDrop(t);
+  const { home, native, controller, target } = scene;
+  const { ProviderRegistry } = require("../../src/providers/harnessProviderRegistry");
+  const { readProjectTopology } = require("../../src/core/projectMemory");
+  const registry = new ProviderRegistry([], { baseHome: home });
+  registry.loadAll = () => ({ sessions: [...native.values()] });
+  const move = (extra = {}) => registry.moveSessionToProject(controller.vscode, {
+    harness: "claude", sessionId: "same", projectPath: target, reviewOutputs: true, ...extra,
+  });
+  return { ...scene, move, assignment: () => readProjectTopology(home).sessionOverrides[b] };
+}
+
+test("a read hidden by another edit and an explicitly linked directory protect shared files during moves", async t => {
+  const { home, add, native, move, window } = projectDrop(t);
+  const { finalizeSessionFiles } = require("../../src/core/fileTreeSync");
+  const read = add("shared.txt"), linked = add("shared/docs.txt"), own = add("own.txt");
+  const another = path.join(home, "another.txt");
+  fs.writeFileSync(another, "other");
+  const other = native.get(c);
+  other.files = finalizeSessionFiles({ rawEdited: [another], rawRead: [read], baseHome: home });
+  assert.deepEqual(other.files.map(f => f.path), [another]);
+  other.files.push({ path: path.dirname(linked), isDir: true, linked: true });
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(item => item.description), [own]);
+    return items;
+  };
+  assert.equal((await move()).movedFiles, 1);
+  assert.ok(fs.existsSync(read) && fs.existsSync(linked));
+});
+
+test("moving a merged row preserves its members' hidden reads and explicitly linked inputs", async t => {
+  const { home, add, source, native, move, window } = projectDrop(t);
+  const { finalizeSessionFiles } = require("../../src/core/fileTreeSync");
+  const shared = add("read-by-peer.txt"), folder = add("linked/input.txt");
+  const reference = add("reference.md"), own = add("own.txt");
+  native.get(b).files.at(-2).linked = true;
+  const other = native.get(c);
+  const another = path.join(other.projectPath, "other.txt");
+  fs.writeFileSync(another, "data");
+  other.files = finalizeSessionFiles({ rawEdited: [another], rawRead: [shared], baseHome: home });
+  other.files.push({ path: path.join(source, "linked"), isDir: true, kind: "linked" });
+  mergeSessionGroups(b, [c], home);
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(item => item.description).sort(), [own, another].sort());
+    return items;
+  };
+  assert.equal((await move()).movedFiles, 2);
+  for (const file of [shared, reference, folder]) assert.ok(fs.existsSync(file));
+});
+
+test("project drops move only selected outputs and commit the association without merging history", async t => {
+  const { home, add, move, target, assignment, window } = projectDrop(t);
+  const source = add("sub/out.txt"), keep = add("keep.txt");
+  add("read.pdf", "read");
+  const old = path.join(target, "sub", "out.txt"), dest = path.join(target, "sub", "out (1).txt");
+  fs.mkdirSync(path.dirname(old));
+  fs.writeFileSync(old, "existing");
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(i => i.description), [source, keep]);
+    assert.equal(items[0].detail, "→ " + dest);
+    assert.equal(assignment(), undefined);
+    return [items[0]];
+  };
+  window.showInformationMessage = (_, options, action) => {
+    assert.ok(options.modal && options.detail.includes(dest));
+    assert.ok(fs.existsSync(source) && !fs.existsSync(dest));
+    assert.equal(assignment(), undefined);
+    return action;
+  };
+  assert.equal((await move()).movedFiles, 1);
+  assert.equal(assignment().projectPath, target);
+  assert.equal(fs.readFileSync(old, "utf8"), "existing");
+  assert.equal(fs.readFileSync(dest, "utf8"), "sub/out.txt");
+  assert.ok(!fs.existsSync(source) && fs.existsSync(keep));
+  assert.deepEqual(readSessionGroups(home), []);
+  assert.equal(require("../../src/core/fileTreeSync").applyPathRemaps(source, home), dest);
+});
+
+test("standalone output roots support project drops and group merges without registering the source", async t => {
+  const { unregisterCustomProject, readProjectTopology } = require("../../src/core/projectMemory");
+  for (const merge of [false, true]) {
+    const { home, add, move, drop, source, target, native, assignment } = projectDrop(t);
+    const file = add("ready.md");
+    unregisterCustomProject(source, home);
+    Object.assign(native.get(b), { belongsToRealProject: false, projectId: "", filesRootPath: source, projectPath: "" });
+    if (merge) await drop();
+    else assert.equal((await move()).movedFiles, 1);
+    assert.equal(readSessionGroups(home).length, Number(merge));
+    assert.equal(assignment()?.projectPath, merge ? undefined : target);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(path.join(target, "ready.md"), "utf8"), "ready.md");
+    assert.ok(!Object.values(readProjectTopology(home).customProjects).some(r => r.path === source));
+  }
+});
+
+test("a cancelled or stale project preview cannot move files or revise the association", async t => {
+  const { add, move, assignment, window, controller, target } = projectDrop(t);
+  const file = add("out.txt");
+  window.showQuickPick = () => undefined;
+  assert.equal((await move()).cancelled, true);
+  window.showQuickPick = items => items;
+  window.showInformationMessage = () => undefined;
+  assert.equal((await move()).cancelled, true);
+  window.showInformationMessage = (_, __, action) => {
+    controller.vscode.workspace.textDocuments = [{ isDirty: true, uri: { fsPath: file } }];
+    return action;
+  };
+  assert.equal((await move()).ok, false);
+  assert.equal(assignment(), undefined);
+  assert.ok(fs.existsSync(file));
+  assert.deepEqual(fs.readdirSync(target), []);
+});
+
+test("a failed project assignment rolls back the move, paths and directories", async t => {
+  const { add, home, move, target, assignment } = projectDrop(t);
+  const { resolveProjectTopologyStorePath } = require("../../src/core/projectMemory");
+  const { applyPathRemaps } = require("../../src/core/fileTreeSync");
+  const from = add("sub/file.txt");
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (a, b) => {
+    if (b === resolveProjectTopologyStorePath(home)) {
+      assert.equal(fs.existsSync(from), false);
+      throw Error("fixture topology failure");
+    }
+    return rename(a, b);
+  });
+  await assert.rejects(move(), /fixture topology failure/);
+  assert.equal(fs.readFileSync(from, "utf8"), "sub/file.txt");
+  assert.equal(applyPathRemaps(from, home), from);
+  assert.equal(assignment(), undefined);
+  assert.deepEqual(fs.readdirSync(target), []);
+});
+
+test("non-interactive assignment, untrusted windows and unsafe origins only change membership", async t => {
+  for (const mode of ["registration", "untrusted", "broad", "sensitive", "symlink", "busy", "shared"]) {
+    const { home, add, source, target, native, window, controller, assignment, move } = projectDrop(t);
+    const file = add(mode === "sensitive" ? ".ssh/private.txt" : "out.txt");
+    const session = native.get(b);
+    if (mode === "untrusted") controller.vscode.workspace.isTrusted = false;
+    if (mode === "broad") Object.assign(session, { belongsToRealProject: false, projectPath: home });
+    if (mode === "busy") session.activityState = "running";
+    if (mode === "shared") native.get(c).files.push({ path: file, kind: "read" });
+    if (mode === "symlink") {
+      const alias = path.join(home, "alias");
+      fs.symlinkSync(source, alias, "junction");
+      Object.assign(session, { belongsToRealProject: false, projectPath: alias, files: [{ path: path.join(alias, "out.txt"), kind: "edited" }] });
+    }
+    window.showQuickPick = () => assert.fail(mode);
+    assert.ok((await move({ reviewOutputs: mode !== "registration" })).ok, mode);
+    assert.equal(assignment().projectPath, target);
+    assert.deepEqual(fs.readdirSync(target), []);
+    assert.ok(fs.existsSync(file));
+  }
+});
+
+test("an older association alone cannot hide outputs still stored in the previous project", async t => {
+  const { native, add, source, target, move, drop, assignment } = projectDrop(t);
+  const file = add("left-behind.md");
+  assert.ok((await move({ reviewOutputs: false })).ok);
+  Object.assign(native.get(b), { projectPath: assignment().projectPath, projectId: native.get(a).projectId, filesRootPath: source });
+  await drop();
+  assert.ok(!fs.existsSync(file));
+  assert.equal(fs.readFileSync(path.join(target, "left-behind.md"), "utf8"), "left-behind.md");
+});
+
+test("a concurrent assignment takes precedence even when no files were selected", async t => {
+  const { native, add, home, target, assignment, window, move } = projectDrop(t);
+  const file = add("concurrent.txt");
+  const other = native.get(c).projectPath;
+  window.showQuickPick = () => [];
+  window.showInformationMessage = (_, options, action) => {
+    require("../../src/core/projectMemory").assignSessionToProject({
+      harness: "claude", sessionId: "same", projectPath: other, baseHome: home,
+    });
+    return action;
+  };
+  await assert.rejects(move(), /assignment changed/);
+  assert.equal(assignment().projectPath, other);
+  assert.ok(fs.existsSync(file));
+  assert.deepEqual(fs.readdirSync(target), []);
+});
+
+test("an existing path remap and edits shared within a group cannot be reassigned to one new owner", async t => {
+  const { home, native, add, target, move, window } = projectDrop(t);
+  const { recordPathRemap, applyPathRemaps } = require("../../src/core/fileTreeSync");
+  const shared = add("shared.txt"), reused = add("reused.txt"), original = path.join(home, "previous.txt");
+  fs.writeFileSync(original, "old");
+  recordPathRemap(reused, original, home);
+  native.get(c).files.push({ path: shared, kind: "edited" });
+  mergeSessionGroups(b, [c], home);
+  window.showQuickPick = () => assert.fail("no file has an exclusive owner");
+  assert.equal((await move()).movedFiles, 0);
+  assert.ok(fs.existsSync(shared) && fs.existsSync(reused));
+  assert.equal(applyPathRemaps(reused, home), original);
+  assert.deepEqual(fs.readdirSync(target), []);
+});

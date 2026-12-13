@@ -132,7 +132,7 @@ async function launchFixture(chromium, { finder = false } = {}) {
   async function close() {
     if (browser) await browser.close();
     if (host.exitCode === null && host.signalCode === null) {
-      const exited = new Promise(resolve => host.once("exit", resolve));
+      const exited = new Promise(resolve => { host.once("exit", resolve); });
       host.kill();
       await Promise.race([exited, delay(3000)]);
       if (host.exitCode === null && host.signalCode === null) host.kill("SIGKILL");
@@ -255,7 +255,7 @@ async function run() {
     });
     await rail.locator("body.is-dropzone").waitFor();
     await rail.waitForFunction(() => innerWidth > 100);
-    await fixture.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await fixture.page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
     await nativeDrop(fixture, "official-wrapper-hub-source-to-composer", {
       dragData: { items, dragOperationsMask: 1 },
     });
@@ -285,7 +285,7 @@ async function run() {
       await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...start, data });
       await rail.waitForFunction(() => innerWidth > 100 && document.body.classList.contains("is-dropzone"), null, { timeout: 2500 });
       // 内层已排版时，宿主的合成帧可能仍是窄边。等待实际绘制并模拟进入另一个 iframe。
-      await fixture.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await fixture.page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
       await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...start, data });
       await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...end, data });
       await delay(100);

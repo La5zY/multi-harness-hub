@@ -161,6 +161,59 @@ function _writePathRemapStore(remaps, baseHome = HOME) {
   cachedRemapStore = { filePath: fp, sig: statToken(fp), data: { remaps: cleanObj } };
 }
 
+// 单个改名和整批产出迁移共用相同的路径链折叠规则。
+function addRemap(next, from, to) {
+  const now = Date.now();
+  const sep = path.sep;
+
+  // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
+  // Fold transitive chains where an earlier target was equal to or nested inside `from`
+  for (const [origKey, rec] of Object.entries(next)) {
+    const prevTarget = normalizePath(rec?.to || "");
+    if (!prevTarget) continue;
+    if (prevTarget === from) {
+      if (origKey === to) delete next[origKey];
+      else next[origKey] = { ...rec, to, updatedAt: now };
+    } else if (prevTarget.startsWith(from + sep)) {
+      const cascaded = normalizePath(to + prevTarget.slice(from.length));
+      if (origKey === cascaded) delete next[origKey];
+      else next[origKey] = { ...rec, to: cascaded, updatedAt: now };
+    }
+  }
+
+  // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
+  // Remove reverse self-loops if renamed back, then write the direct mapping
+  if (next[to]?.to === from) {
+    delete next[to];
+  }
+  next[from] = { to, updatedAt: now };
+}
+
+// 同一批路径只落盘一次。分组保存失败时恢复原映射，其他窗口不能在中间改写台账。
+function withFileRemaps(moves, baseHome, commit) {
+  const fp = resolvePathRemapStorePath(baseHome);
+  return withFileLockSync(fp, () => {
+    const { remaps } = readPathRemapStore(baseHome, { forUpdate: true });
+    const next = { ...remaps };
+    for (const { from, to, key } of moves) {
+      addRemap(next, from, to);
+      next[from].sessionKey = key;
+    }
+    let saved = false;
+    try {
+      return commit(() => {
+        _writePathRemapStore(next, baseHome);
+        saved = true;
+      });
+    } catch (error) {
+      if (saved) _writePathRemapStore(remaps, baseHome);
+      throw error;
+    } finally {
+      invalidateRelocationScanCache();
+    }
+  });
+}
+
 // 记录文件或文件夹重命名/移动映射，自动合并传递链（A->B 且 B->C => A->C）及子目录前缀级联
 // Persist a file or folder rename/move rule, folding transitive chains and directory-prefix cascades
 // 记录路径变更及目录身份，供后续刷新识别迁移。
@@ -174,30 +227,7 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
     if (expectedIdentity && readDirectoryIdentity(to) !== expectedIdentity) return false;
     const store = readPathRemapStore(baseHome, { forUpdate: true });
     const next = { ...store.remaps };
-    const now = Date.now();
-    const sep = path.sep;
-
-    // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
-    // Fold transitive chains where an earlier target was equal to or nested inside `from`
-    for (const [origKey, rec] of Object.entries(next)) {
-      const prevTarget = normalizePath(rec?.to || "");
-      if (!prevTarget) continue;
-      if (prevTarget === from) {
-        if (origKey === to) delete next[origKey];
-        else next[origKey] = { to, updatedAt: now };
-      } else if (prevTarget.startsWith(from + sep)) {
-        const cascaded = normalizePath(to + prevTarget.slice(from.length));
-        if (origKey === cascaded) delete next[origKey];
-        else next[origKey] = { to: cascaded, updatedAt: now };
-      }
-    }
-
-    // 2. 若本次把新路径改回曾用旧名，清理反向环路；再写入本次映射
-    // Remove reverse self-loops if renamed back, then write the direct mapping
-    if (next[to]?.to === from) {
-      delete next[to];
-    }
-    next[from] = { to, updatedAt: now };
+    addRemap(next, from, to);
 
     // 3. 同步更新内存中的 Inode 索引锚点
     // Refresh in-memory inode tracking entries under the renamed prefix
@@ -226,10 +256,13 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
 }
 
 // 按精确路径或最长父目录前缀解析改名映射（最多串联 4 跳，防止手工修改映射文件时遗漏多跳路径）
-function applyPathRemaps(rawPath, baseHome = HOME) {
+function applyPathRemaps(rawPath, baseHome = HOME, sessionKey = "") {
   let cur = normalizePath(rawPath);
   if (!cur) return "";
   const { remaps } = readPathRemapStore(baseHome);
+  // 迁移后别的会话可能在原处新建同名文件。显示、解绑和排除都按同一份映射核对归属。
+  const owner = remaps[cur]?.sessionKey;
+  if (sessionKey && owner && owner !== sessionKey && isExistingFile(cur)) return cur;
   const keys = Object.keys(remaps);
   if (keys.length === 0) return cur;
 
@@ -334,11 +367,11 @@ function _scanRootInodes(searchRoot) {
 }
 
 // 解析会话引用的历史文件路径：先查改名映射表，若在 Finder 或终端里被直接移动则通过文件 Inode 找回新位置
-function resolveTrackedFilePath(rawPath, { projectPath = "", baseHome = HOME } = {}) {
+function resolveTrackedFilePath(rawPath, { sessionKey, projectPath = "", baseHome = HOME } = {}) {
   const orig = normalizePath(rawPath);
   if (!orig) return "";
 
-  const mapped = applyPathRemaps(orig, baseHome);
+  const mapped = applyPathRemaps(orig, baseHome, sessionKey);
   if (isExistingFile(mapped)) {
     try {
       const st = fs.statSync(mapped);
@@ -412,7 +445,7 @@ function recordSessionExtraFiles(sessionKey, targetPaths, baseHome = HOME) {
 
     if (prevHidden.length > 0) {
       // 重新关联某个子项不能解除整个上级目录的排除。
-      hiddenMap[key] = prevHidden.filter(h => !paths.some(p => hasProjectPrefix(applyPathRemaps(h, baseHome), p)));
+      hiddenMap[key] = prevHidden.filter(h => !paths.some(p => hasProjectPrefix(applyPathRemaps(h, baseHome, key), p)));
       map.__hidden = hiddenMap;
     }
   });
@@ -420,16 +453,21 @@ function recordSessionExtraFiles(sessionKey, targetPaths, baseHome = HOME) {
 
 // 将文件或文件夹从指定会话列表中拖出脱离（不删除磁盘原文件，同时记录排除规则使历史 JSONL 引用也可干净移出）
 // Detach a file or folder from a session's file tree without deleting it on disk (works for both manually added and log-derived paths).
-function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
+function detachSessionFile(sessionKey, targetPath, baseHome = HOME, { linkOnly = false } = {}) {
   const key = String(sessionKey || "").trim();
   const norm = normalizePath(targetPath);
   if (!key || !norm) return { ok: false, error: "Missing sessionKey or targetPath" };
 
   const sep = path.sep;
-  _mutateSessionExtraFilesMap(baseHome, (map) => {
+  return _mutateSessionExtraFilesMap(baseHome, (map) => {
     const prev = Array.isArray(map[key]) ? map[key] : [];
+    // 解除手动关联只移除选中项，子项的独立关联和原生日志里的编辑记录仍然有效。
+    if (linkOnly) {
+      map[key] = prev.filter(p => applyPathRemaps(p, baseHome, key) !== norm);
+      return { ok: map[key].length !== prev.length, sessionKey: key, detachedPath: norm };
+    }
     map[key] = prev.filter((p) => {
-      const resolved = applyPathRemaps(p, baseHome);
+      const resolved = applyPathRemaps(p, baseHome, key);
       return (
         p !== norm &&
         !p.startsWith(norm + sep) &&
@@ -446,8 +484,8 @@ function detachSessionFile(sessionKey, targetPath, baseHome = HOME) {
     if (!prevHidden.includes(norm)) prevHidden.push(norm);
     hiddenMap[key] = prevHidden;
     map.__hidden = hiddenMap;
+    return { ok: true, sessionKey: key, detachedPath: norm };
   });
-  return { ok: true, sessionKey: key, detachedPath: norm };
 }
 
 // 获取指定会话手动附加的所有文件与目录当前在磁盘上的真实有效路径列表
@@ -458,12 +496,12 @@ function getSessionExtraFiles(sessionKey, { projectPath = "", baseHome = HOME } 
   const rawList = Array.isArray(map[key]) ? map[key] : [];
   const resolved = [];
   for (const p of rawList) {
-    const hitFile = resolveTrackedFilePath(p, { projectPath, baseHome });
+    const hitFile = resolveTrackedFilePath(p, { sessionKey: key, projectPath, baseHome });
     if (hitFile) {
       resolved.push(hitFile);
       continue;
     }
-    const mappedDir = applyPathRemaps(p, baseHome);
+    const mappedDir = applyPathRemaps(p, baseHome, key);
     try {
       if (mappedDir && fs.existsSync(mappedDir) && fs.statSync(mappedDir).isDirectory()) {
         resolved.push(mappedDir);
@@ -479,7 +517,7 @@ function _getSessionDetachedSet(sessionKey, baseHome = HOME) {
   if (!key) return [];
   const map = readSessionExtraFilesMap(baseHome);
   const raw = Array.isArray(map.__hidden?.[key]) ? map.__hidden[key] : [];
-  return raw.map((p) => applyPathRemaps(p, baseHome)).filter(Boolean);
+  return raw.map((p) => applyPathRemaps(p, baseHome, key)).filter(Boolean);
 }
 
 // 供三大适配器共用的重映射缓存签名与会话文件列表收口函数，消除三处重复遍历模板
@@ -490,7 +528,13 @@ function sessionFilesRemapSig(baseHome = HOME) {
   )}`;
 }
 
-// 合并会话日志中的编辑/读取文件、手动拖入文件与脱离排除列表，生成最终展示在侧栏的会话文件清单
+// 读取记录即使没有展示，也可能被其他会话依赖。只随原生快照持有，不发送到 Webview。
+const sessionReads = new WeakMap();
+function recordedReads(files) {
+  return sessionReads.get(files) || [];
+}
+
+// 合并原生记录、显式关联和排除项，保留各自的用途。
 function finalizeSessionFiles({
   sessionKey,
   rawEdited = [],
@@ -501,12 +545,14 @@ function finalizeSessionFiles({
 } = {}) {
   const edited = new Set(fixedEdited);
   const readSet = new Set();
+  const relocated = new Set();
   for (const p of rawEdited) {
-    const hit = resolveTrackedFilePath(p, { projectPath, baseHome });
+    const hit = resolveTrackedFilePath(p, { sessionKey, projectPath, baseHome });
     if (hit) edited.add(hit);
+    if (hit && hit !== normalizePath(p)) relocated.add(hit);
   }
   for (const p of rawRead) {
-    const hit = resolveTrackedFilePath(p, { projectPath, baseHome });
+    const hit = resolveTrackedFilePath(p, { sessionKey, projectPath, baseHome });
     if (hit) readSet.add(hit);
   }
 
@@ -535,6 +581,8 @@ function finalizeSessionFiles({
   }
 
   const entries = buildSessionFileEntries(edited, readSet, projectPath, 60, linked);
+  if (readSet.size) sessionReads.set(entries, readSet);
+  for (const file of entries) if (relocated.has(file.path)) file.relocated = true;
   for (const dirPath of extraDirs) {
     const base = normalizePath(projectPath);
     const relGroup =
@@ -806,16 +854,15 @@ function decorateEntriesWithSummaries(entries = []) {
   }));
 }
 
-/* ---- 会话代码与材料的真实磁盘 1:1 同构嵌套目录树构建器 / 1:1 Disk-Isomorphic folder -> subfolder -> file tree builder ---- */
+/* ---- 仅索引用户显式关联的资料夹，供 Git 审查和检索使用 ---- */
 
 // 判断某目录是否为过于宽泛的系统/用户顶层目录（复用 `isTooBroadDir` 单一事实源），避免整盘扫描
 function isBroadUserDirectory(dirPath, baseHome = HOME) {
   return isTooBroadDir(dirPath, baseHome);
 }
 
-// 扫描具体工程根目录下的真实子目录与文件（限制深度<=5、数量<=220），让侧栏文件树与本地磁盘目录保持一致
-function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
-  const dirs = [];
+// 限制遍历深度和条目数。未关联的工作目录不触发遍历。
+function scanLinkedDirectories(roots, excluded, maxItems = 220, maxDepth = 5) {
   const files = [];
   let count = 0;
   let truncated = false;
@@ -840,7 +887,6 @@ function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
       if (excluded.has(full)) continue;
       if (ent.isDirectory() && !ent.isSymbolicLink()) {
         count++;
-        dirs.push(full);
         walk(full, depth + 1);
       } else if (ent.isFile()) {
         count++;
@@ -850,56 +896,16 @@ function _scanConcreteDiskTree(roots, excluded, maxItems = 220, maxDepth = 5) {
   };
 
   for (const dir of roots) walk(dir, 0);
-  return { dirs, files, truncated };
+  return { files, truncated };
 }
 
-// 项目内的会话共用项目根，按相对路径筛选。项目外的独立目录保留自己的层级。
-function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot = "", enrichLinkedFile) {
-  const list = Array.isArray(files) ? files : [];
-  const sessionRoot = applyPathRemaps(filesRootPath) || normalizePath(filesRootPath);
-  const project = normalizePath(projectRoot);
-  const inProject = Boolean(project && (hasProjectPrefix(sessionRoot, project) ||
-    list.some(file => file?.path && hasProjectPrefix(file.path, project))));
-  const rootNorm = inProject ? project : sessionRoot;
-
-  // 创建统一结构的目录树节点对象（保存子目录映射、文件列表与相对路径键）
-  const makeNode = (name, dirPath, relKey) => ({
-    name,
-    path: dirPath,
-    relKey,
-    isDir: true,
-    isExternalGroup: !dirPath,
-    defaultCollapsed: name.startsWith(".") && name !== ".",
-    summary: dirPath
-      ? extractEntrySummary(dirPath, true)
-      : WELL_KNOWN_DIR_SUMMARIES.get(name.toLowerCase()) || "",
-    fileCount: 0,
-    dirtyCount: 0,
-    dirMap: new Map(),
-    dirs: [],
-    files: [],
-  });
-
-  const root = makeNode(rootNorm ? path.basename(rootNorm) : "", rootNorm, "");
-  root.isProjectRoot = inProject;
-
-  // 先建立会话已有文件的元数据索引（保留 Git M/A/U 状态与 edited/read 标记）
-  // Index session file metadata (Git status, repoRoot, edited/read kind) by normalized disk path
-  const byPath = new Map();
-  for (const rawFile of list) {
-    const fullPath = normalizePath(rawFile?.path);
-    if (!fullPath) continue;
-    if (!rawFile.isDir && !fs.existsSync(fullPath)) continue;
-    byPath.set(fullPath, rawFile);
-  }
-
-  // 仅从显式挂载的目录向下扫描。独立工作目录仍保留原有的磁盘镜像。
-  const folders = [...byPath.values()].filter(f => f.isDir && fs.existsSync(f.path));
+// 新增文件沿用目录的关联。显式引用、原生编辑和解除关联的路径优先于自动枚举。
+function linkedDirectoryFiles(entries) {
+  const folders = entries.filter(f => f.isDir && f.path);
+  if (!folders.length) return { files: [], truncated: false };
+  const known = new Set(entries.map(f => normalizePath(f.path)));
   const excluded = new Set(folders.flatMap(f => f.excludedPaths || []));
-  const mirror = !inProject && !list.some(f => f?.linked) && rootNorm && byPath.size &&
-    !isBroadUserDirectory(rootNorm) && fs.existsSync(rootNorm);
-  const candidates = folders.map(f => normalizePath(f.path));
-  if (mirror) candidates.push(rootNorm);
+  const candidates = folders.map(f => normalizePath(f.path)).filter(Boolean);
   const roots = [];
   for (const dir of candidates.sort((a,b) => a.length - b.length)) {
     if (isBroadUserDirectory(dir)) continue;
@@ -907,110 +913,15 @@ function buildSessionFileHierarchy(files = [], filesRootPath = "", projectRoot =
       ![...excluded].some(skip => hasProjectPrefix(skip, parent) && hasProjectPrefix(dir, skip)));
     if (!covered) roots.push(dir);
   }
-  const disk = _scanConcreteDiskTree(roots, excluded);
-  root.truncated = disk.truncated;
+  const disk = scanLinkedDirectories(roots, excluded);
+  const files = [];
   for (const full of disk.files) {
-    if (!byPath.has(full)) {
-      const name = path.basename(full);
-      const file = { name, path: full, ext: path.extname(name).slice(1).toLowerCase(), kind: "disk" };
-      // 目录关联包含其子文件。独立目录中仅为浏览而显示的同级文件不纳入会话审查。
-      const folder = folders.find(entry => hasProjectPrefix(full, entry.path));
-      if (folder?.linked) file.linked = true;
-      byPath.set(full, folder && enrichLinkedFile ? enrichLinkedFile(file) : file);
-    }
+    if (known.has(full)) continue;
+    known.add(full);
+    const name = path.basename(full);
+    files.push({ name, path: full, ext: path.extname(name).slice(1).toLowerCase(), kind: "disk", linked: true });
   }
-
-  // 沿相对路径逐级补齐从项目根到目标文件夹之间的目录树父节点链
-  const ensureDirChainUnderRoot = (absDirPath, base = root) => {
-    const rel = path.relative(base.path, absDirPath);
-    if (!rel || rel === "." || rel.startsWith("..")) return base;
-    const segs = rel.split(/[\\/]/).filter(Boolean);
-    let cur = base;
-    let curDiskPath = base.path;
-    let relAcc = "";
-    for (const seg of segs) {
-      relAcc = relAcc ? `${relAcc}/${seg}` : seg;
-      curDiskPath = normalizePath(path.join(curDiskPath, seg));
-      if (!cur.dirMap.has(curDiskPath)) {
-        cur.dirMap.set(curDiskPath, makeNode(seg, curDiskPath, relAcc));
-      }
-      cur = cur.dirMap.get(curDiskPath);
-    }
-    return cur;
-  };
-
-  // 外部目录只展开明确关联的那一支，不能借共同上级引入其他项目。
-  const external = folders.filter(f => !rootNorm || !hasProjectPrefix(f.path, rootNorm))
-    .sort((a,b) => a.path.length - b.path.length);
-  const directoryNode = full => {
-    if (rootNorm && hasProjectPrefix(full, rootNorm)) return ensureDirChainUnderRoot(full);
-    const folder = external.find(f => hasProjectPrefix(full, f.path));
-    if (!folder) return null;
-    const name = path.basename(folder.path);
-    if (!root.dirMap.has(folder.path)) root.dirMap.set(folder.path, makeNode(name, folder.path, name));
-    return ensureDirChainUnderRoot(full, root.dirMap.get(folder.path));
-  };
-  for (const folder of folders) directoryNode(folder.path);
-  for (const full of disk.dirs) directoryNode(full);
-  for (const [fullPath, rawFile] of byPath.entries()) {
-    if (rawFile.isDir) continue;
-    const enrichedFile = {
-      ...rawFile,
-      name: path.basename(fullPath) || rawFile.name,
-      path: fullPath,
-      summary:
-        rawFile.summary !== undefined ? rawFile.summary : extractEntrySummary(fullPath, false),
-    };
-
-    const parent = directoryNode(path.dirname(fullPath));
-    if (parent) {
-      parent.files.push(enrichedFile);
-      continue;
-    }
-    if (mirror && !rawFile.linked) continue;
-    if (inProject) {
-      if (!root.dirMap.has("external")) root.dirMap.set("external", makeNode("Linked files", "", "external"));
-      root.dirMap.get("external").files.push(enrichedFile);
-      continue;
-    }
-    const fileDir = normalizePath(path.dirname(fullPath));
-    if (/\/\.gemini\/antigravity\/brain\/[^/]+$/.test(fileDir.replace(/\\/g, "/"))) {
-      const artKey = "grp:Artifacts";
-      if (!root.dirMap.has(artKey)) {
-        root.dirMap.set(artKey, makeNode("Artifacts", fileDir, "Artifacts"));
-      }
-      root.dirMap.get(artKey).files.push(enrichedFile);
-    } else {
-      const dirLabel = path.basename(fileDir) || fileDir;
-      const extKey = fileDir || `grp:${dirLabel}`;
-      if (!root.dirMap.has(extKey)) {
-        root.dirMap.set(extKey, makeNode(dirLabel, fileDir, dirLabel));
-      }
-      root.dirMap.get(extKey).files.push(enrichedFile);
-    }
-  }
-
-  // 按自然数字与字母顺序对同级子文件夹或文件做稳定排序
-  const cmp = (a, b) =>
-    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-  // 递归将目录节点的临时 Map 转为排好序的数组并统计子树文件总数
-  const finalize = (node) => {
-    node.dirs = Array.from(node.dirMap.values()).sort(cmp);
-    delete node.dirMap;
-    node.files.sort(cmp);
-    let totalFiles = node.files.length;
-    let totalDirty = node.files.filter((f) => Boolean(f.gitStatus)).length;
-    for (const child of node.dirs) {
-      finalize(child);
-      totalFiles += child.fileCount;
-      totalDirty += child.dirtyCount;
-    }
-    node.fileCount = totalFiles;
-    node.dirtyCount = totalDirty;
-    return node;
-  };
-
-  return finalize(root);
+  return { files, truncated: disk.truncated };
 }
 
 /* ---- 跨平台磁盘读写操作（重命名 / 新建文件或文件夹 / 移入废纸篓 / 在 Finder 中显示） ---- */
@@ -1205,15 +1116,16 @@ async function deleteFileSystemEntry(vscodeApi, { targetPath } = {}) {
 }
 
 // 在目标目录下分配不冲突的新路径（若同名文件/文件夹已存在，自动追加 ` (1)`、` (2)` 后缀防误覆盖）
-function _allocateUniqueDestPath(targetDir, baseName, isDir = false) {
+function allocateUniqueDestPath(targetDir, baseName, isDir = false, reserved = null) {
+  const available = file => !reserved?.(file) && !fs.lstatSync(file, { throwIfNoEntry: false });
   let candidate = path.join(targetDir, baseName);
-  if (!fs.existsSync(candidate)) return normalizePath(candidate);
+  if (available(candidate)) return normalizePath(candidate);
 
   const ext = isDir ? "" : path.extname(baseName);
   const stem = ext ? baseName.slice(0, -ext.length) : baseName;
   for (let i = 1; i <= 99; i++) {
     candidate = path.join(targetDir, `${stem} (${i})${ext}`);
-    if (!fs.existsSync(candidate)) return normalizePath(candidate);
+    if (available(candidate)) return normalizePath(candidate);
   }
   return normalizePath(path.join(targetDir, `${stem}-${Date.now()}${ext}`));
 }
@@ -1302,7 +1214,7 @@ async function transferFileSystemEntries(
     }
 
     if (effectiveMode === "copy") {
-      const dest = _allocateUniqueDestPath(destDir, baseName, isDir);
+      const dest = allocateUniqueDestPath(destDir, baseName, isDir);
       try {
         fs.cpSync(src, dest, { recursive: true });
         if (targetSessionKey) {
@@ -1473,21 +1385,25 @@ module.exports = {
   resolvePathRemapStorePath,
   readPathRemapStore,
   recordPathRemap,
+  withFileRemaps,
   applyPathRemaps,
   resolveTrackedFilePath,
   invalidateRelocationScanCache,
   detachSessionFile,
+  getSessionExtraFiles,
   sessionFilesRemapSig,
   finalizeSessionFiles,
+  recordedReads,
   extractEntrySummary,
   decorateEntriesWithSummaries,
   isBroadUserDirectory,
-  buildSessionFileHierarchy,
+  linkedDirectoryFiles,
   getRevealInOsLabel,
   revealInFinder,
   renameFileSystemEntry,
   createFileSystemEntry,
   deleteFileSystemEntry,
+  allocateUniqueDestPath,
   transferFileSystemEntries,
   writeUploadedDropEntries,
   decodeDroppedFile,

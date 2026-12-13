@@ -193,7 +193,7 @@ async function run() {
     fs.writeFileSync(done, "");
     if (cdp) await cdp.close().catch(() => {});
     if (host.exitCode === null && host.signalCode === null) {
-      const exited = new Promise(resolve => host.once("exit", resolve));
+      const exited = new Promise(resolve => { host.once("exit", resolve); });
       host.kill();
       const fallback = setTimeout(() => host.kill("SIGKILL"), 3000);
       fallback.unref();

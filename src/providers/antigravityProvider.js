@@ -11,7 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
-const { resolvePublicHistoryPath } = require("../core/nativePublicHistory");
+const { resolvePublicHistoryPath, isPublicHistoryPart, belongsToHistory } = require("../core/nativePublicHistory");
 const { BaseProvider } = require("./baseProvider");
 const {
   HOME,
@@ -92,6 +92,12 @@ const WRITE_TOOLS = new Set([
   "multi_replace_file_content",
 ]);
 const READ_TOOLS = new Set(["read_file", "view_file"]);
+
+// 旧版导出可能省略状态，新版只接受明确完成的步骤。
+function isCompletedStep(step) {
+  return isPublicHistoryPart(step) && !step.isMeta && !step.error && !step.is_error && !step.cancelled && step.success !== false &&
+    (!step.status || /^(done|completed|success|succeeded)$/i.test(step.status));
+}
 
 class AntigravityProvider extends BaseProvider {
   // 初始化 Antigravity 提供器，绑定本地摘要库、对话 brain 目录、注释文件目录与项目配置目录
@@ -481,18 +487,34 @@ class AntigravityProvider extends BaseProvider {
     // Scan `transcript.jsonl` incrementally from last byteOffset so huge logs cost near-zero I/O mid-turn
     const indexed = this._jsonlIndex.scan(
       tLog,
-      () => ({ edited: new Set(), read: new Set() }),
+      () => ({ edited: new Set(), read: new Set(), pending: new Map() }),
       (line, acc) => {
-        if (line[0] !== "{" || !line.includes("tool_calls")) return;
+        if (line[0] !== "{" || (!line.includes('"tool_calls"') && !(acc.pending.size && line.includes('"GENERIC"')))) return;
         let obj;
         try {
           obj = JSON.parse(line);
         } catch {
           return;
         }
-        if (!Array.isArray(obj.tool_calls)) return;
-        for (const tc of obj.tool_calls) {
-          if (!tc || !tc.name || !tc.args) continue;
+        if (obj.source && obj.source !== "MODEL") return;
+        if (!belongsToHistory(obj, conversationId)) return;
+        // 并行工具的回执会交错，按原调用位置对应的步骤号认领，不能按行号推断。
+        if (obj.type === "GENERIC") {
+          const target = acc.pending.get(obj.step_index);
+          acc.pending.delete(obj.step_index);
+          if (target && isCompletedStep(obj)) acc.edited.add(target);
+          return;
+        }
+        if ((obj.type && obj.type !== "PLANNER_RESPONSE") || !Array.isArray(obj.tool_calls) || !isCompletedStep(obj)) return;
+        for (const [index, tc] of obj.tool_calls.entries()) {
+          const step = Number.isSafeInteger(obj.step_index) ? obj.step_index + index + 1 : null;
+          // 并行分支可能复用步骤号。回执没有工具 ID，冲突时两次调用都不能据此确认写入。
+          if (step !== null) {
+            const duplicate = acc.pending.has(step);
+            acc.pending.set(step, null);
+            if (duplicate) continue;
+          }
+          if (!tc?.name || !tc.args || !isCompletedStep(tc)) continue;
           const isWrite = WRITE_TOOLS.has(tc.name);
           const isRead = !isWrite && READ_TOOLS.has(tc.name);
           if (!isWrite && !isRead) continue;
@@ -500,10 +522,11 @@ class AntigravityProvider extends BaseProvider {
             tc.args.Path || tc.args.path || tc.args.TargetFile || tc.args.AbsolutePath || tc.args.file_path
           );
           if (!p || isNoiseFilePath(p, isWrite)) continue;
-          if (isWrite) acc.edited.add(p);
-          else acc.read.add(p);
+          if (isRead) acc.read.add(p);
+          else if (step !== null) acc.pending.set(step, p);
+          else acc.edited.add(p); // 旧版无步骤号，只有调用记录。
         }
-      }
+      }, conversationId
     );
 
     const files = finalizeSessionFiles({

@@ -117,7 +117,7 @@ test("an unrelated hook cannot block the caller and a stalled window lease expir
     fs.rmSync(baseHome, { recursive: true, force: true });
   });
   await current.ready;
-  await new Promise((resolve) => stalled.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => { stalled.listen(0, "127.0.0.1", resolve); });
   const record = { port: stalled.address().port, key: "aa".repeat(32), hook: "other", pid: process.pid };
   const file = path.join(baseHome, ".multi-harness-hub", "side-chat-windows", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.json");
   fs.writeFileSync(file, JSON.stringify(record), { mode: 0o600 });

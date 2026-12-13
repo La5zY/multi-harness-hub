@@ -3,7 +3,7 @@
  *
  * 核心作用：
  * 1. 所有幻灯片（Deck）、画布/UI 原型（Canvas）、规格文档（Doc）统一以 JSON + 独立 HTML/Markdown 双格式保存在
- *    `~/.multi-harness-hub/project-memory/<slug>/studio/`（传 `outputPath` 时也可直接输出到项目目录），不污染业务 Git 仓库。
+ *    Hub 私有记忆目录，项目目录只放可直接打开的交付文件。
  * 2. Antigravity、Codex、Claude 都可以通过 MCP 工具增删改每一页幻灯片、画布节点或文档章节，并通过 `mention://hub-ref/...`
  *    轻量句柄跨模型共享上下文。
  */
@@ -12,7 +12,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
-const { HOME, normalizePath } = require("./workspacePaths");
+const { HOME, normalizePath, isTooBroadDir, isStandaloneScratchDir } = require("./workspacePaths");
 const { cleanTitle } = require("./sessionRecords");
 const { escapeHtml } = require("./htmlEscaping");
 const { atomicWriteTextSync, withFileLockSync, matchesRegularFile, readJsonStore } = require("./fileStore");
@@ -22,7 +22,7 @@ const {
   resolveProjectBucketDir,
   collectGitDiff,
 } = require("./gitWorkspace");
-const { applyPathRemaps, extractEntrySummary } = require("./fileTreeSync");
+const { allocateUniqueDestPath, applyPathRemaps, extractEntrySummary } = require("./fileTreeSync");
 const { matchesProjectDirectory, readProjectTopology } = require("./projectFolderStore");
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
@@ -493,6 +493,29 @@ function compileRichDocMarkdown(doc) {
   return lines.join("\n");
 }
 
+// 旧项目可能登记在模型私有目录中。这些目录继续保留内部制品，不能自动向其中另写交付文件。
+const protectedOutput = /\/(?:\.ssh|\.gnupg|\.aws|\.claude|\.codex|\.gemini\/config)(?:\/|$)/i;
+
+// 仅为明确选中的已登记目录命名新交付文件。相同标题另取文件名，最终创建仍以原子占位为准。
+function projectOutputPath(root, title, ext, baseHome = HOME) {
+  if (!root || !path.isAbsolute(root) || isTooBroadDir(root, baseHome) ||
+      isStandaloneScratchDir(root, baseHome, { explicitProject: true })) return "";
+  const key = process.platform === "darwin" || process.platform === "win32" ? root.toLowerCase() : root;
+  const { customProjects, hiddenProjects } = readProjectTopology(baseHome, { forUpdate: true });
+  const owner = customProjects[key];
+  if (!owner?.diskIdentity || hiddenProjects.includes(key) || hiddenProjects.includes("proj:path:" + key)) return "";
+  if (!matchesProjectDirectory(owner, root)) throw new Error("Studio project directory changed or is offline");
+  const actual = fs.realpathSync(root).replace(/\\/g, "/");
+  if (protectedOutput.test(actual) || protectedOutput.test(root.replace(/\\/g, "/")) ||
+      /\/(?:\.git|\.multi-harness-hub|\.vscode|node_modules)(?:\/|$)/i.test(actual)) return "";
+  // 一律只生成一个普通文件名，避免标题变成相对路径、设备名或代理的规则文件。
+  const clean = String(title || "").replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
+  const name = [...clean].slice(0, 48).join("").replace(/^\.+|\.(?:html?|md|markdown)$/gi, "").trim();
+  const reserved = /^(?:con|prn|aux|nul|com\d|lpt\d|agents|claude|gemini)(?:\.|$)/i;
+  const stem = !name ? "Untitled" : reserved.test(name) ? "Project " + name : name;
+  return allocateUniqueDestPath(root, stem + "." + ext);
+}
+
 // 校验并规范化 Studio 导出文件的目标路径（拦截隐藏配置文件、凭证目录与非法扩展名）
 function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
   const clean = String(rawOut || "").trim();
@@ -504,7 +527,7 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
     throw new Error("Studio outputPath cannot target hidden dotfiles");
   }
   const posix = resolved.replace(/\\/g, "/");
-  if (/\/(?:\.ssh|\.gnupg|\.aws|\.claude|\.codex|\.gemini\/config)(?:\/|$)/i.test(posix)) {
+  if (protectedOutput.test(posix)) {
     throw new Error("Studio outputPath cannot target protected credential or harness config directories");
   }
   const ext = path.extname(baseName).toLowerCase();
@@ -1550,6 +1573,7 @@ function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHom
 }
 
 module.exports = {
+  projectOutputPath,
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
   resolveHubMentionUri,

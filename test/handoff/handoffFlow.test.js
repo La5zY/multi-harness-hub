@@ -72,7 +72,7 @@ test("MCP resumes an explicitly selected older standalone Codex thread on the ne
   assert.deepEqual(sends, ["v2.0.12", "v2.0.12", ""]);
 });
 
-test("restricted workspaces reject collaborative intents before loading project state or writing files", async t => {
+test("restricted and remote workspaces reject local actions before accessing projects or assistant settings", async t => {
   const Module = require("node:module");
   const load = Module._load;
   const warnings = [];
@@ -91,9 +91,17 @@ test("restricted workspaces reject collaborative intents before loading project 
     Module._load = load;
     t.after(() => { delete require.cache[bridgePath]; });
   }
-  for (const intent of ["branch", "handoff", "continue", "analyze"]) {
-    const result = await WorkspaceBridge.prototype.runCollaborativeAction.call({}, {}, { intent });
-    assert.equal(result.ok, false);
+  const bridge = WorkspaceBridge.prototype;
+  for (const remoteName of ["", "ssh-remote"]) {
+    vscode.env = { remoteName };
+    vscode.workspace.isTrusted = Boolean(remoteName);
+    for (const intent of ["branch", "handoff", "continue", "analyze"]) {
+      const result = await bridge.runCollaborativeAction({}, { intent });
+      assert.equal(result.ok, false);
+    }
+    assert.equal((await bridge.showMcpAndRulesSyncMenu()).ok, false);
+    assert.equal((await bridge.promptAndCreateWorktree({}, { repoRoot: os.tmpdir() })).ok, false);
+    assert.equal((await bridge.openProjectSharedMemory({})).ok, false);
   }
-  assert.equal(warnings.length, 4);
+  assert.equal(warnings.length, 14);
 });

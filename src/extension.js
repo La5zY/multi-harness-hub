@@ -11,11 +11,12 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
+const { isTrustedLocalWorkspace, useResourceProject } = require("./services/workspaceProjects");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
-const { makeSessionStore, makeSeenSessionStore } = require("./core/windowSessionStores");
+const { makeSessionStore, makeSeenSessionStore, createPostMountActions } = require("./core/windowSessionStores");
 const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
 const { FinderDropController } = require("./services/finderDropController");
 const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
@@ -56,8 +57,7 @@ const {
   evaluateVibrancyTurnRailLiveState,
 } = require("./core/mcpSync");
 
-// 在 Antigravity 扩展执行 `registerStaticCommandsFromPackageJson()` 之前，向其内存态清单补齐原生轮次上下跳转命令：
-// 原因：Antigravity 启动早期调用 `ListCommands` 时前端 React 尚未完成挂载，导致未写入静态清单的 `jumpToPreviousTurn` / `jumpToNextTurn` 漏注册。
+// 在命令列表就绪前，尝试补齐 Antigravity 内存清单中缺失的轮次导航命令。
 function ensureAntigravityDynamicTurnCommandsSeeded(vscodeApi = vscode) {
   try {
     const getExt = vscodeApi?.extensions?.getExtension;
@@ -90,14 +90,9 @@ function ensureAntigravityDynamicTurnCommandsSeeded(vscodeApi = vscode) {
   }
 }
 
-// 模块加载阶段立即同步补齐，确保与 `onView:antigravity.panel` 同批加载时百分百早于 Antigravity 的 `activate()` 执行
 ensureAntigravityDynamicTurnCommandsSeeded();
 
-// 监听插件覆盖重装（同版本号 `--force` VSIX 安装）与 CLI 部署信号（~/.multi-harness-hub/reload-signal.json）：
-// 为什么监听父级 extensions 目录而不是 context.extensionPath 本身：
-// `code --install-extension --force` 会解压到临时目录后原子替换原目录 inode，直接 watch 旧目录句柄会在替换后失效；
-// 监听父目录 `extensions.json` / `multi-harness-hub` 事件配合 450ms 防抖合并，可在安装彻底落盘后精准弹出一次重启确认框。
-// Watch parent extensions dir & `~/.multi-harness-hub/reload-signal.json` so same-version VSIX reinstalls and CLI deploys auto-pop a Reload prompt.
+// 覆盖安装会替换扩展目录。监听父目录和部署信号，合并同一次安装产生的多个事件。
 function createReloadPromptWatcher(context, bridge) {
   const extensionPath = context.extensionPath || "";
   const { hubStateDir } = resolveConfigPaths();
@@ -210,6 +205,7 @@ function activate(context) {
       folders[0].uri.scheme === "file" && folders[0].uri.fsPath === resolveStandaloneWorkspaceDir();
     return vscode.commands.executeCommand("setContext", "harnessHub.isStandaloneWorkspace", standalone);
   };
+  // 工作区仅决定窗口状态。打开、切换和授权目录不代表要把它登记为项目。
   syncStandaloneContext();
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(syncStandaloneContext));
   ensureAntigravityDynamicTurnCommandsSeeded();
@@ -219,24 +215,29 @@ function activate(context) {
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions", profileDirectory);
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions", profileDirectory);
   const bridge = new WorkspaceBridge(deepReadStore, context.globalState);
-  // 仅向本机 MCP 暴露当前可信窗口中已打开的本地工作目录。
+  // 本机接力和助手配置只在本地启动。受限窗口等待用户授予信任。
+  const whenLocalWorkspaceTrusted = (start) => {
+    if (isTrustedLocalWorkspace(vscode)) start();
+    else if (!vscode.env.remoteName) context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
+  };
   const getHandoffProjects = () => {
-    if (!vscode.workspace.isTrusted || vscode.env.remoteName) return [];
+    if (!isTrustedLocalWorkspace(vscode)) return [];
     return (vscode.workspace.workspaceFolders || []).filter((folder) => folder.uri.scheme === "file")
       .map((folder) => folder.uri.fsPath);
   };
   // 在目标窗口接收接续请求，传输层每次都重新检查工作区归属。
   const onHandoff = (request) => sendCodexHandoff({ registry, vscode, bridge }, request);
-  try {
-    const handoffWindow = registerSideChatWindow({
-      // 读取窗口焦点，供跨窗口任务分派选择目标。
-      getProjects: getHandoffProjects, isFocused: () => vscode.window.state.focused, onDispatch: onHandoff,
-    });
-    context.subscriptions.push(handoffWindow);
-    handoffWindow.ready.catch((error) => console.warn("Side Chat handoff unavailable:", error.message));
-  } catch (error) {
-    console.warn("Side Chat handoff unavailable:", error.message);
-  }
+  whenLocalWorkspaceTrusted(() => {
+    try {
+      const handoffWindow = registerSideChatWindow({
+        getProjects: getHandoffProjects, isFocused: () => vscode.window.state.focused, onDispatch: onHandoff,
+      });
+      context.subscriptions.push(handoffWindow);
+      handoffWindow.ready.catch((error) => console.warn("Side Chat handoff unavailable:", error.message));
+    } catch (error) {
+      console.warn("Side Chat handoff unavailable:", error.message);
+    }
+  });
   const htmlBrowserProvider = new HtmlBrowserEditorProvider(bridge);
   bridge.setHtmlBrowserProvider(htmlBrowserProvider);
   const seenStore = makeSeenSessionStore(context.globalState, profileDirectory);
@@ -530,19 +531,20 @@ function activate(context) {
     }
   };
 
-  // 一站式刷新左侧会话树、中央 Nexus 看板、右侧轮次追踪条与底部状态栏遥测
-  const refreshAllViews = (force = false) => {
-    viewProvider.pushState(false, force);
-    welcomePanel.pushNexusState(force);
-    welcomePanel.refresh(force);
-    refreshTurnRails(force);
+  // 本地会话和文件变动只更新工作状态。订阅源由简报自己的刷新按钮和计时器管理。
+  const refreshSessions = () => {
+    invalidateGitCache();
+    registry.invalidateAll();
+    viewProvider.pushState(false, true);
+    welcomePanel.pushNexusState(true);
+    refreshTurnRails(true);
   };
 
   const sessionGroups = new SessionGroupController({
     vscode, registry, getConfig: readHubConfig,
     selectTarget: key => viewProvider.selectHubRow(key),
     getSessionScope: key => viewProvider.getSessionScope(key),
-    refresh: () => refreshAllViews(true),
+    refresh: refreshSessions,
     continueTarget: session => viewProvider.openNativeSession(session.harness, session.id, session.projectPath),
   });
 
@@ -814,11 +816,7 @@ function activate(context) {
 
   let lastAutoThemeCheckAt = 0;
 
-  // 自动跟随系统日出日落（macOS Auto Appearance / Windows System Theme）切换浅色与深色毛玻璃主题：
-  // 1) 开启 `window.autoDetectColorScheme: true` 并清除锁死的 `window.systemColorTheme`，让 Electron `nativeTheme` 实时跟随系统日出日落；
-  // 2) 自愈被意外覆写的 `workbench.preferredLightColorTheme`（`Liquid Glass Light`）与 `workbench.preferredDarkColorTheme`（`Liquid Glass Dark`）；
-  // 3) 当配置了 `glass.css` 时统一采用 `Custom theme (use imports)`，使日出日落切换在渲染层 0ms 无感完成，绝不触发 Vibrancy 重启弹窗。
-  // Ensure zero-restart automatic Sunrise/Sunset Light <-> Dark theme switching synced with OS appearance.
+  // 启用跟随系统外观后，检查浅色与深色主题及 Vibrancy 的导入设置。
   const ensureSunriseSunsetAutoTheme = () => {
     try {
       const hubCfg = vscode.workspace.getConfiguration("harnessHub");
@@ -984,7 +982,7 @@ function activate(context) {
   // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
   // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
   // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
-  const pendingMount = require("./core/postMountAction").createPostMountActions(
+  const pendingMount = createPostMountActions(
     context.globalState, windowIdentity, resolveStandaloneWorkspaceDir()
   );
   const mountTimeKey = "harnessHub.lastStandaloneAutoMountAt." + windowIdentity;
@@ -1056,13 +1054,15 @@ function activate(context) {
         ensureSunriseSunsetAutoTheme();
         maybeRefreshVibrancyBundle();
       });
-    ensureNativeThinkingEnabled();
-    if (context.extensionPath) {
-      registerBuiltinHubMcpServer({
-        serverScriptPath: path.join(context.extensionPath, "src", "mcp", "hubMcpServer.js"),
-      });
-    }
-    ensureMcpToolGuidanceInHarnesses();
+    whenLocalWorkspaceTrusted(() => {
+      ensureNativeThinkingEnabled();
+      if (context.extensionPath) {
+        registerBuiltinHubMcpServer({
+          serverScriptPath: path.join(context.extensionPath, "src", "mcp", "hubMcpServer.js"),
+        });
+      }
+      ensureMcpToolGuidanceInHarnesses();
+    });
     bridge.ensureGlobalReaderModeConfigured().catch(() => {});
     sideChatHud.refreshFromCache();
     welcomePanel.showIfEmpty(true).catch(() => {});
@@ -1114,8 +1114,7 @@ function activate(context) {
       // 插件可在 Hub 启动后才安装。重新发现命令、能力和视图，无需等到下次打开工作区。
       ensureAntigravityDynamicTurnCommandsSeeded();
       syncSideChatTurnRailContexts();
-      registry.invalidateAll();
-      refreshAllViews(true);
+      refreshSessions();
     }),
     vscode.window.registerCustomEditorProvider(HTML_BROWSER_VIEW_TYPE, htmlBrowserProvider, {
       webviewOptions: { retainContextWhenHidden: true },
@@ -1146,14 +1145,13 @@ function activate(context) {
         invalidateGitCache();
         viewProvider.pushState(false, false);
         welcomePanel.pushNexusState(false);
-        welcomePanel.refresh(false);
         refreshTurnRails(false);
       }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       invalidateGitCache();
       viewProvider.scheduleRefresh(120);
-      if (doc?.uri?.fsPath && normalizePath(doc.uri.fsPath) === sharedRulesPath) {
+      if (isTrustedLocalWorkspace(vscode) && doc?.uri?.scheme === "file" && normalizePath(doc.uri.fsPath) === sharedRulesPath) {
         const res = syncGlobalRulesToHarnesses({ sourceFile: sharedRulesPath });
         if (res.ok) {
           vscode.window.setStatusBarMessage(
@@ -1170,7 +1168,7 @@ function activate(context) {
     }),
     vscode.workspace.onDidRenameFiles((ev) => {
       for (const item of ev.files || []) {
-        if (item.oldUri?.fsPath && item.newUri?.fsPath) {
+        if (item.oldUri?.scheme === "file" && item.newUri?.scheme === "file") {
           recordPathRemap(item.oldUri.fsPath, item.newUri.fsPath);
         }
       }
@@ -1202,8 +1200,7 @@ function activate(context) {
       if (e.affectsConfiguration("workbench.colorTheme")) {
         syncVibrancyWithActiveTheme(vscode.window.activeColorTheme);
       }
-      // 当用户在设置页修改了需要重启窗口才彻底生效的宿主级配置时，防抖后自动弹出重启提示框（跳过启动前 2.5s 初始化与主题自动同步产生的 vibrancy 写入）
-      // Prompt to reload window (debounced) when workbench/harness-level settings change after initial boot
+      // 跳过启动初始化和主题同步产生的配置事件，合并用户修改后的重启提醒。
       const nonVibrancyHostChanged =
         e.affectsConfiguration("harnessHub.enabledHarnesses") ||
         e.affectsConfiguration("claudeCode.preferredLocation");
@@ -1257,9 +1254,10 @@ function activate(context) {
       })
     ),
     vscode.commands.registerCommand("harnessHub.reviewGitDiff", () => {
-      const activeFile = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
+      const uri = vscode.window.activeTextEditor?.document?.uri;
+      if (uri && uri.scheme !== "file") return vscode.window.showWarningMessage("Select a local file to review.");
       return viewProvider.reviewGitDiffWithActiveAi({
-        filePaths: activeFile ? [activeFile] : [],
+        filePaths: uri ? [uri.fsPath] : [],
       });
     }),
     vscode.commands.registerCommand("harnessHub.sendSelectionToAi", () =>
@@ -1267,6 +1265,10 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("harnessHub.collaborateOnResource", async (resourceUri) => {
       const targetUri = resourceUri || vscode.window.activeTextEditor?.document?.uri;
+      if (targetUri && (targetUri.scheme !== "file" || !targetUri.fsPath)) {
+        vscode.window.showWarningMessage("Select a local file or folder to collaborate.");
+        return;
+      }
       const fsPath = targetUri?.scheme === "file" ? targetUri.fsPath : "";
       let isDir = false;
       try {
@@ -1277,16 +1279,22 @@ function activate(context) {
         projectPath: isDir ? fsPath : "",
         filePath: !isDir && fsPath ? fsPath : "",
         setActiveHarness: (h) => viewProvider.setActiveHarness(h),
-        onCompleted: () => {
-          invalidateGitCache();
-          registry.invalidateAll();
-          refreshAllViews(true);
-        },
+        onCompleted: refreshSessions,
       });
     }),
     vscode.commands.registerCommand("harnessHub.openProjectMemory", () =>
       bridge.openProjectSharedMemory(registry)
     ),
+    vscode.commands.registerCommand("harnessHub.useAsProject", async resource => {
+      const result = await useResourceProject(vscode, resource || vscode.window.activeTextEditor?.document.uri);
+      if (result.ok) {
+        await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
+        viewProvider.revealProject(result.projectId, result.projectPath);
+      } else if (!result.cancelled) {
+        vscode.window.showWarningMessage(result.error);
+      }
+      return result;
+    }),
     vscode.commands.registerCommand("harnessHub.newIsolatedWorktree", () =>
       bridge.promptAndCreateWorktree(registry).then((res) => {
         if (res?.ok) viewProvider.pushState(false, true);
@@ -1319,11 +1327,7 @@ function activate(context) {
     vscode.commands.registerCommand("harnessHub.viewMergedHistory", (id, options) => sessionGroups.open(id, options)),
     vscode.commands.registerCommand("harnessHub.viewMergedMemory", key => sessionGroups.openMemory(key)),
     vscode.commands.registerCommand("harnessHub.dissolveHistoryGroup", id => sessionGroups.ungroup(id)),
-    vscode.commands.registerCommand("harnessHub.refreshSessions", () => {
-      invalidateGitCache();
-      registry.invalidateAll();
-      refreshAllViews(true);
-    }),
+    vscode.commands.registerCommand("harnessHub.refreshSessions", refreshSessions),
     vscode.commands.registerCommand("harnessHub.setupWorkbench", () => {
       const snap = registry.loadAll();
       return bridge.showSetupWizard(registry, {
@@ -1355,11 +1359,8 @@ function activate(context) {
   );
 }
 
-// VS Code 扩展卸载钩子（所有资源均已注册至 context.subscriptions 自动销毁）
-function deactivate() {}
-
+// VS Code 通过 context.subscriptions 统一释放窗口资源。
 module.exports = {
   activate,
-  deactivate,
   ensureAntigravityDynamicTurnCommandsSeeded,
 };

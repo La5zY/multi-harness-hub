@@ -45,7 +45,7 @@ jobs:
         run: node --test test/projects/studioOwnership.test.js test/projects/nexusProjectIsolation.test.js test/projects/projectMemoryIsolation.test.js
       - name: Check project visibility, storage and feature contracts
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: node --test test/projects/globalProjects.test.js test/projects/projectBucketOwnership.test.js test/platform/featureContracts.test.js
+        run: node --test test/projects/globalProjects.test.js test/projects/workspaceProjects.test.js test/projects/projectBucketOwnership.test.js test/platform/featureContracts.test.js
       - name: Check handoff selection, dispatch, cancellation and process ownership
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test "test/handoff/*.test.js" test/platform/processLifecycle.test.js

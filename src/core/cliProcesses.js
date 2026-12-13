@@ -188,6 +188,7 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
 
   return new Promise((resolve) => {
     let settled = false;
+    let expectedId = 1;
     let buf = "";
     let stderrBuf = "";
     const child = spawnCliProcess(bin, args, {
@@ -220,19 +221,16 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
       finish({ ok: false, error: err && err.message ? err.message : String(err) });
     });
 
-    if (child.stderr && typeof child.stderr.setEncoding === "function") {
-      child.stderr.setEncoding("utf8");
-    }
-    if (child.stdout && typeof child.stdout.setEncoding === "function") {
-      child.stdout.setEncoding("utf8");
-    }
+    child.stderr.setEncoding("utf8");
+    child.stdout.setEncoding("utf8");
 
     child.stderr.on("data", (chunk) => {
-      if (stderrBuf.length < 600) stderrBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (stderrBuf.length < 600) stderrBuf += chunk.slice(0, 600 - stderrBuf.length);
     });
 
     child.stdout.on("data", (chunk) => {
-      buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (settled) return;
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) !== -1) {
         const line = buf.slice(0, nl).trim();
@@ -246,24 +244,17 @@ function callStdioJsonRpc({ bin, args, clientInfo, method, params, timeoutMs = 8
           continue;
         }
 
-        if (msg.id === 1) {
-          if (msg.error) {
-            finish({ ok: false, error: msg.error.message || JSON.stringify(msg.error) });
-            return;
-          }
-          try {
-            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} }) + "\n");
-            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }) + "\n");
-          } catch (e) {
-            finish({ ok: false, error: String(e) });
-          }
-        } else if (msg.id === 2) {
-          if (msg.error) {
-            finish({ ok: false, error: msg.error.message || JSON.stringify(msg.error) });
-          } else {
-            finish({ ok: true, data: msg.result || {} });
-          }
-          return;
+        // 双向请求可以使用相同编号。只接收当前步骤的应答，重复握手不能重发重命名等操作。
+        if (msg?.id !== expectedId || msg.method !== undefined) continue;
+        if (msg.error) return finish({ ok: false, error: msg.error.message || JSON.stringify(msg.error) });
+        if (!Object.hasOwn(msg, "result")) continue;
+        if (expectedId === 2) return finish({ ok: true, data: msg.result || {} });
+        expectedId = 2;
+        try {
+          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} }) + "\n");
+          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }) + "\n");
+        } catch (e) {
+          return finish({ ok: false, error: String(e) });
         }
       }
     });

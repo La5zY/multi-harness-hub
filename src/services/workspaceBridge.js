@@ -3,6 +3,7 @@
  * 负责在中间编辑区打开代码/阅读器/Git Diff、创建隔离 Worktree、同步 MCP 配置，以及把附件挂载到右侧聊天面板。
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const { shellQuote, findBinary } = require("../core/cliProcesses");
 const { windowsTerminalLaunch } = require("../core/windowsCliLaunch");
@@ -15,6 +16,7 @@ const vscode = require("vscode");
 const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
 const { SideChatSetup } = require("./sideChatSetup");
+const { isTrustedLocalWorkspace, resolveResourceProject } = require("./workspaceProjects");
 const { prepareAttachmentFiles } = require("../core/attachmentFiles");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
@@ -22,7 +24,9 @@ const {
   projectNameFromPath,
   ensureStandaloneWorkspaceDir,
   isTooBroadDir,
+  isExistingFile,
 } = require("../core/workspacePaths");
+const { hasProjectPrefix, readProjectTopology } = require("../core/projectFolderStore");
 const { parseAuxiliaryPanelHarness } = require("../core/sessionRecords");
 const { isPaperDocumentPath } = require("../core/sessionFiles");
 const { summarizeTokenTelemetry } = require("../core/tokenTelemetry");
@@ -120,15 +124,40 @@ async function sendInteractiveCodexHandoff(services, request) {
   });
 }
 
-// 获取当前窗口打开的真实项目根目录（自动排除 `~/.multi-harness-hub/Conversations` 等独立对话中立挂载目录）
+// 远程、虚拟编辑器的 fsPath 可能和本地目录重名。旧版调用方仅传 fsPath。
+function localResourcePath(uri) {
+  if (!uri?.fsPath || (uri.scheme && uri.scheme !== "file")) return "";
+  return normalizePath(uri.fsPath);
+}
+
+// 多根工作区优先当前文件所在的目录。没有活动文件时沿用工作区顺序，跳过独立对话挂载。
 function resolveActiveProjectWorkspaceFolder(vscodeApi = vscode) {
-  const folders = vscodeApi?.workspace?.workspaceFolders;
-  if (!Array.isArray(folders) || folders.length === 0) return "";
-  for (const f of folders) {
-    const fp = f?.uri?.fsPath || "";
-    if (fp && !isStandaloneProjectContext(fp)) return fp;
+  const workspace = vscodeApi?.workspace;
+  if (workspace?.isTrusted === false || vscodeApi?.env?.remoteName || !Array.isArray(workspace?.workspaceFolders)) return "";
+  const uri = vscodeApi.window?.activeTextEditor?.document?.uri;
+  const file = localResourcePath(uri);
+  if (uri?.scheme === "vscode-remote" || (file && isStandaloneProjectContext(path.dirname(file)))) return "";
+  const selected = file && localResourcePath(workspace.getWorkspaceFolder?.(uri)?.uri);
+  let first = "", closest = "";
+  for (const folder of workspace.workspaceFolders) {
+    const root = localResourcePath(folder?.uri);
+    if (!root || isStandaloneProjectContext(root)) continue;
+    if (root === selected) return root;
+    if (!first) first = root;
+    if (file && root.length > closest.length && hasProjectPrefix(file, root)) closest = root;
   }
-  return "";
+  return closest || first;
+}
+
+// 命令面板和 Explorer 使用相同的磁盘身份校验。未保存的新文件只能沿用所属工作区。
+function activeMemoryRoot(baseHome) {
+  const uri = vscode.window.activeTextEditor?.document?.uri;
+  const file = localResourcePath(uri);
+  if (uri && (!file || isStandaloneProjectContext(path.dirname(file), baseHome))) return "";
+  if (file && fs.existsSync(file)) return resolveResourceProject(file, baseHome)?.folder || "";
+  const folder = resolveActiveProjectWorkspaceFolder(vscode);
+  if (!folder || (file && !hasProjectPrefix(file, folder))) return "";
+  return resolveResourceProject(folder, baseHome)?.folder || "";
 }
 
 let _cachedFallbackWsStorageDb = { wsUri: "", dbPath: "", checkedAt: 0 };
@@ -625,13 +654,12 @@ class WorkspaceBridge {
   // 一键交互式创建隔离 Git Worktree + 自动软链依赖 + 直接拉起选定模型开工
   // Interactive isolated Git Worktree spawner with zero-reinstall shared symlinks and instant agent launch
   async promptAndCreateWorktree(registry, { repoRoot = "", defaultHarness = "" } = {}) {
-    if (vscode.workspace && vscode.workspace.isTrusted === false) {
-      vscode.window.showWarningMessage(
-        "Trust this workspace first before creating an isolated Git worktree."
-      );
-      return { ok: false, error: "Workspace is in Restricted Mode" };
+    if (!isTrustedLocalWorkspace(vscode)) {
+      const error = "Select a trusted local workspace before creating a Git worktree.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
     }
-    const activeDocPath = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
+    const activeDocPath = localResourcePath(vscode.window.activeTextEditor?.document?.uri);
     const wsPath = resolveActiveProjectWorkspaceFolder(vscode);
     const effectiveRoot = findGitRoot(repoRoot) || findGitRoot(activeDocPath) || findGitRoot(wsPath);
 
@@ -715,61 +743,66 @@ class WorkspaceBridge {
     return created;
   }
 
-  // 查找指定路径所属 Project 的全部跨模型会话，供共享记忆同步使用（优先匹配路径最深的具体子项目，绝不反向抓无关子目录项目）
-  _collectProjectSessions(registry, projectPath, projectName = "", preloadedRawData = null) {
+  // 先按登记目录确定记忆范围，再按项目 ID 选会话。已登记的子项目即使暂时为空也不能借用父项目。
+  _collectProjectSessions(registry, projectPath, projectName = "", preloadedRawData = null, projectId = "") {
     const cfg = readHubConfig();
-    const rawData =
-      preloadedRawData ||
+    const rawData = preloadedRawData ||
       registry.loadAll({ ...cfg, maxSessionsPerHarness: Math.max(80, cfg.maxSessionsPerHarness) });
     const gitData = enrichHubDataWithGit(rawData, { force: false });
-    const mainRoot = resolveCanonicalProjectRoot(projectPath) || normalizePath(projectPath);
+    const baseHome = registry._baseHome;
+    const root = resolveCanonicalProjectRoot(projectPath, baseHome) || normalizePath(projectPath);
+    const real = gitData.projects.filter(p => !p.isVirtual);
+    const atRoot = folder => folder && root.length === folder.length && hasProjectPrefix(root, folder);
+    let matches = root
+      ? real.filter(p => atRoot(p.path))
+      : real.filter(p => !p.path && projectName && p.name === projectName);
 
-    let matchedProject = null;
-    if (mainRoot) {
-      const isCi = process.platform === "darwin" || process.platform === "win32";
-      // 将路径统一转为正斜杠与对应平台大小写格式以便安全比对前缀
-      const toCmp = (p) => (isCi ? p.toLowerCase() : p).replace(/\\/g, "/").replace(/\/+$/, "");
-      const lhs = toCmp(mainRoot);
-      const realProjects = gitData.projects.filter((p) => !p.isVirtual && p.path);
-      const containing = realProjects
-        .filter((p) => {
-          const rhs = toCmp(p.path);
-          return lhs === rhs || lhs.startsWith(`${rhs}/`);
-        })
-        .sort((a, b) => b.path.length - a.path.length);
-      matchedProject = containing[0] || null;
+    // 未登记且不在 Git 下的普通子目录才向上查找；已登记但被隐藏的目录仍是项目边界。
+    if (!matches.length && root && root === normalizePath(projectPath) && !findGitRoot(root) &&
+        !Object.values(readProjectTopology(baseHome).customProjects).some(entry => atRoot(entry?.path))) {
+      const parents = real.filter(p => p.path && hasProjectPrefix(root, p.path));
+      const longest = parents.reduce((length, p) => Math.max(length, p.path.length), 0);
+      matches = parents.filter(p => p.path.length === longest);
     }
-    if (!mainRoot && projectName) {
-      // 无目录项目按原名存储。即使本机另有同名文件夹，也不能借用它的会话或记忆。
-      matchedProject = gitData.projects.find(
-        (p) => !p.isVirtual && !p.path && p.name === projectName
-      );
+    if (projectId) matches = matches.filter(p => p.id === projectId);
+    else if (matches.length > 1 && projectName) {
+      const named = matches.filter(p => p.name === projectName);
+      if (named.length === 1) matches = named;
     }
+    if ((projectId && !matches.length) || matches.length > 1) {
+      return { error: "Select the intended project in Agent Sessions before sharing memory." };
+    }
+    const [project] = matches;
     return {
       gitData,
-      canonicalRoot: matchedProject?.path || mainRoot,
-      resolvedName: matchedProject?.name || projectName || projectNameFromPath(mainRoot) || "Project",
-      projectSessions: matchedProject?.sessions || [],
+      projectId: project?.id || "",
+      canonicalRoot: project?.path || root,
+      resolvedName: project?.name || projectName || projectNameFromPath(root) || "Project",
+      projectSessions: (project?.sessions || []).filter(s =>
+        s.belongsToRealProject !== false && (!s.projectId || s.projectId === project.id)),
     };
   }
 
-  // 一键同步并在编辑器中打开当前 Project 的跨端共享记忆文档 `SHARED_MEMORY.md`
-  // Sync & open the project's unified `SHARED_MEMORY.md` in the center code editor
+  // 命令面板从文件所在目录开始查找。先取 Git 根会丢掉已登记的内层项目。
   async openProjectSharedMemory(registry, selection) {
-    const { projectPath = "", projectName = "" } = selection || {};
-    const activeDoc = vscode.window.activeTextEditor?.document?.uri?.fsPath || "";
-    // 仅没有提供目标的命令面板入口需要根据编辑器推断项目。
-    const seedPath = selection ? projectPath :
-      findGitRoot(activeDoc) || (activeDoc ? path.dirname(activeDoc) : "") || resolveActiveProjectWorkspaceFolder(vscode);
-    const { canonicalRoot, resolvedName, projectSessions } = this._collectProjectSessions(
-      registry,
-      seedPath,
-      projectName
-    );
+    const { projectPath = "", projectName = "", projectId = "" } = selection || {};
+    const trusted = isTrustedLocalWorkspace(vscode);
+    const seedPath = selection ? projectPath : trusted && activeMemoryRoot(registry._baseHome);
+    if (!trusted || (!selection && !seedPath)) {
+      vscode.window.showWarningMessage("Select a trusted local project to open shared memory.");
+      return { ok: false };
+    }
+    const scope = this._collectProjectSessions(registry, seedPath, projectName, null, projectId);
+    if (scope.error) {
+      vscode.window.showWarningMessage(scope.error);
+      return { ok: false, error: scope.error };
+    }
+    const { canonicalRoot, resolvedName, projectSessions } = scope;
     const synced = syncProjectSharedMemory({
       projectPath: canonicalRoot || seedPath,
       projectName: seedPath ? resolvedName : projectName,
       projectSessions,
+      baseHome: registry._baseHome,
     });
     await this.openCodeFile(synced.memoryFile);
     vscode.window.setStatusBarMessage(
@@ -787,6 +820,7 @@ class WorkspaceBridge {
       intent = "",
       targetHarness = "",
       targetKind = "",
+      projectId = "",
       projectPath = "",
       projectName = "",
       sessionId = "",
@@ -799,19 +833,14 @@ class WorkspaceBridge {
       onCompleted = null,
     } = {}
   ) {
-    if (!vscode.workspace.isTrusted) {
-      const error = "Trust this workspace before starting a collaborative action.";
+    if (!isTrustedLocalWorkspace(vscode)) {
+      const error = "Select a trusted local workspace before starting a collaborative action.";
       vscode.window.showWarningMessage(error);
       return { ok: false, error };
     }
     const cfg = readHubConfig();
     const cleanFile = normalizePath(filePath);
-    let effectiveKind = targetKind;
-    if (!effectiveKind) {
-      if (sessionId) effectiveKind = "session";
-      else if (cleanFile && fs.existsSync(cleanFile) && fs.statSync(cleanFile).isFile()) effectiveKind = "file";
-      else effectiveKind = "project";
-    }
+    const effectiveKind = targetKind || (sessionId ? "session" : isExistingFile(cleanFile) ? "file" : "project");
 
     const rawSnap = registry.loadAll({
       ...cfg,
@@ -828,36 +857,55 @@ class WorkspaceBridge {
       effectiveKind === "session" && preloadedSession && !preloadedSession.belongsToRealProject
     );
 
+    if (projectId && preloadedSession && projectId !== preloadedSession.projectId) {
+      const error = "The session changed projects. Start again from the current project.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
     if ((effectiveKind === "project" && projectName && !projectPath) ||
-        (effectiveKind === "session" && !isStandaloneSessionTarget &&
-          (preloadedSession ? !preloadedSession.projectPath : !projectPath))) {
+        (effectiveKind === "session" && !isStandaloneSessionTarget && !preloadedSession?.projectPath)) {
       const error = "Select a project folder before starting a collaborative action.";
       vscode.window.showWarningMessage(error);
       return { ok: false, error };
     }
 
-    const seedPath = isStandaloneSessionTarget
-      ? ""
-      : normalizePath(projectPath) ||
-        (cleanFile
-          ? fs.existsSync(cleanFile) && fs.statSync(cleanFile).isDirectory()
-            ? cleanFile
-            : findGitRoot(cleanFile) || normalizePath(path.dirname(cleanFile))
-          : "") ||
-        normalizePath(preloadedSession?.projectPath || "") ||
-        resolveActiveProjectWorkspaceFolder(vscode) ||
-        "";
-
-    const collected = isStandaloneSessionTarget
+    // 先按磁盘位置定位文件，再用项目 ID 复核点击。过期侧栏和目录别名不能覆盖内层项目。
+    const fileTarget = effectiveKind === "file";
+    let seedPath = normalizePath(preloadedSession?.projectPath || projectPath);
+    if (isStandaloneSessionTarget) seedPath = "";
+    else if (fileTarget) {
+      if (!isExistingFile(cleanFile)) {
+        const error = "The file is unavailable. Select it again before collaborating.";
+        vscode.window.showWarningMessage(error);
+        return { ok: false, error };
+      }
+      seedPath = resolveResourceProject(cleanFile, registry._baseHome)?.folder || "";
+    } else if (effectiveKind === "project" && !projectId) {
+      const folder = seedPath || cleanFile || resolveActiveProjectWorkspaceFolder(vscode);
+      seedPath = resolveResourceProject(folder, registry._baseHome)?.folder || "";
+      if (!seedPath) {
+        const error = "Select an available local project folder before collaborating.";
+        vscode.window.showWarningMessage(error);
+        return { ok: false, error };
+      }
+    }
+    const collected = isStandaloneSessionTarget || (fileTarget && !seedPath && !projectId)
       ? {
           gitData: enrichHubDataWithGit(rawSnap, { force: false }),
           canonicalRoot: "",
-          resolvedName: preloadedSession.title || "Conversation",
-          projectSessions: [preloadedSession],
+          resolvedName: preloadedSession?.title || path.basename(cleanFile) || "Conversation",
+          projectSessions: preloadedSession ? [preloadedSession] : [],
         }
-      : this._collectProjectSessions(registry, seedPath, projectName, rawSnap);
+      : this._collectProjectSessions(registry, seedPath, preloadedSession?.projectName || projectName,
+          rawSnap, preloadedSession?.projectId || projectId);
+    if (collected.error) {
+      vscode.window.showWarningMessage(collected.error);
+      return { ok: false, error: collected.error };
+    }
 
     const { gitData, canonicalRoot, resolvedName, projectSessions } = collected;
+    // 独立文件仍可使用所在目录作为工作环境，只有明确匹配的项目才能继承会话、写入共享记忆。
+    const standalone = isStandaloneSessionTarget || !collected.projectId;
 
     const sourceSession =
       effectiveKind === "session" && sessionId
@@ -925,25 +973,28 @@ class WorkspaceBridge {
             : `Have any flagship model analyze "${targetSubjectLabel}" against project conventions`,
           intent: "analyze",
         },
+      ];
+      if (!standalone) quickItems.push(
         { label: "", kind: vscode.QuickPickItemKind.Separator },
         {
           label: "$(book) Open Project Shared Memory (SHARED_MEMORY.md)",
           description: resolvedName,
           detail: "View or pin permanent architecture notes shared across Antigravity, Codex & Claude Code",
           intent: "openMemory",
-        },
-      ];
+        }
+      );
       const intentPick = await vscode.window.showQuickPick(quickItems, {
         title: `Project: ${resolvedName} · ${targetSubjectLabel}`,
         placeHolder: "Choose how agents should collaborate on this target",
       });
       if (!intentPick) return { ok: false };
       if (intentPick.intent === "openMemory") {
-        await this.openProjectSharedMemory(registry, {
+        const opened = await this.openProjectSharedMemory(registry, {
+          projectId: collected.projectId,
           projectPath: effectiveProjRoot,
           projectName: resolvedName,
         });
-        return { ok: true, openedMemory: true };
+        return opened?.ok === false ? opened : { ok: true, openedMemory: true };
       }
       chosenIntent = intentPick.intent;
     }
@@ -1049,6 +1100,7 @@ class WorkspaceBridge {
         },
         async () => {
           const payload = await buildCollaborativeActionPayload({
+            baseHome: registry._baseHome,
             intent: chosenIntent,
             targetKind: effectiveKind,
             projectPath: routeToPersistentDeepRead ? "" : effectiveProjRoot,
@@ -1060,7 +1112,7 @@ class WorkspaceBridge {
             branchName,
             worktreePath,
             userNote: directiveNote,
-            skipProjectMemoryWrite: Boolean(isStandaloneSessionTarget || routeToPersistentDeepRead),
+            skipProjectMemoryWrite: standalone || routeToPersistentDeepRead,
           });
 
           // 论文精读统一定向至固定「AI 情报精读」持久会话；同厂商 Continue Work 直接续聊源会话，绝不重复新开对话框
@@ -1073,11 +1125,8 @@ class WorkspaceBridge {
           // 当用户在某个真实 Project（或项目内会话/文件）上显式发起跨模型接力（Handoff / Continue / 新建项目会话）时，
           // 自动把新建出的会话登记到该项目名下，让跨模型接力真正落在同一个 Project 里共享记忆，而普通聊天不受影响。
           const shouldBindToProject = Boolean(
-            !routeToPersistentDeepRead &&
-              !isStandaloneSessionTarget &&
-              effectiveProjRoot &&
-              !isTooBroadDir(effectiveProjRoot) &&
-              (effectiveKind === "project" || sourceSession?.belongsToRealProject)
+            !routeToPersistentDeepRead && !standalone && effectiveProjRoot &&
+              !isTooBroadDir(effectiveProjRoot, registry._baseHome)
           );
           // 将从项目入口新发起的对话 ID 自动登记绑定到该 Project 名下，防止落入独立聊天
           const bindProjectIfNeeded = (sid) => {
@@ -1216,6 +1265,11 @@ class WorkspaceBridge {
   // MCP Servers 与全局规则（AGENTS.md / CLAUDE.md）一处配置、三家同步中心
   // Interactive hub to add/sync MCP servers and global rules across Antigravity, Codex, and Claude Code
   async showMcpAndRulesSyncMenu() {
+    if (!isTrustedLocalWorkspace(vscode)) {
+      const error = "Select a trusted local workspace before syncing MCP servers or global rules.";
+      vscode.window.showWarningMessage(error);
+      return { ok: false, error };
+    }
     const { servers } = discoverMcpCatalog();
     const partialCount = servers.filter((s) => s.presentIn.length < 3).length;
 
@@ -1823,13 +1877,8 @@ class WorkspaceBridge {
       const uris = resolvedPaths.map((fp) => vscode.Uri.file(fp));
       try {
         await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
-        if (resolvedPaths.some((fp) => fp.includes("#") || fp.includes('"')) && stillCurrent()) {
-          try {
-            await vscode.env.clipboard.writeText(resolvedPaths.join("\n"));
-          } catch {}
-        }
         vscode.window.setStatusBarMessage(
-          `Attached ${uris.length} item(s) to ${label} Side Chat`,
+          `Sent ${uris.length} file reference request(s) to ${label}; check the chat input`,
           3400
         );
         return { ok: true, count: uris.length, dispatchedCount: uris.length, status: failures.length ? "partial" : "dispatched", failures, harness, paths: resolvedPaths, via: "claude-vscode.addToChat" };
@@ -1840,37 +1889,32 @@ class WorkspaceBridge {
     const mentions = resolvedPaths
       .map((fp) => (/\s/.test(fp) ? `@"${fp}"` : `@${fp}`))
       .join(" ");
-    let addedFileCount = 0;
+    let nativeFiles = [];
     if (harness === "antigravity") {
       try {
         if (typeof vscode.commands.getCommands === "function") {
           const allCmds = await vscode.commands.getCommands(true);
           if (Array.isArray(allCmds) && allCmds.includes("antigravity.addFileToChat")) {
-            const fileUris = resolvedPaths
-              .filter((fp) => {
-                try {
-                  return fs.statSync(fp).isFile();
-                } catch {
-                  return false;
-                }
-              })
-              .map((fp) => vscode.Uri.file(fp));
-            if (fileUris.length > 0) {
+            const files = resolvedPaths.filter(fp => {
+              try { return fs.statSync(fp).isFile(); } catch { return false; }
+            });
+            if (files.length > 0) {
               if (!stillCurrent()) return stopped();
+              const fileUris = files.map(fp => vscode.Uri.file(fp));
               await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
-              addedFileCount = fileUris.length;
+              nativeFiles = files;
             }
           }
         }
       } catch {}
     }
 
+    const addedFileCount = nativeFiles.length;
     let copiedOk = false;
     let clipErrorMsg = "";
     if (!stillCurrent()) {
       if (!addedFileCount) return stopped();
       clipErrorMsg = changed;
-      if (addedFileCount < resolvedPaths.length) failures.push({ path: "", error: changed });
     } else {
       try {
         await vscode.env.clipboard.writeText(mentions);
@@ -1890,9 +1934,16 @@ class WorkspaceBridge {
       }
     }
 
+    // 目录只能通过备用路径投递。逐项列出未送达的路径，避免把一部分成功显示为全部成功。
+    if (!copiedOk && addedFileCount < resolvedPaths.length) {
+      const sent = new Set(nativeFiles);
+      for (const path of resolvedPaths) if (!sent.has(path)) failures.push({ path, error: clipErrorMsg });
+    }
     if (addedFileCount === 0 && !copiedOk) {
       return {
         ok: false,
+        status: "failed",
+        dispatchedCount: 0,
         count: 0,
         attachedCount: 0,
         copiedCount: 0,
@@ -1987,7 +2038,7 @@ class WorkspaceBridge {
     const cancelled = { ok: false, navigatedInPlace: false, cancelled: true, reason: "session_changed" };
     const runNativeSteps = async (command, count, delayMs = 0) => {
       for (let i = 0; i < count; i++) {
-        if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
+        if (delayMs) await delay(delayMs);
         if (!stillOwnsNativePanel()) return false;
         await vscode.commands.executeCommand(command);
       }
@@ -2117,7 +2168,7 @@ class WorkspaceBridge {
         try {
           for (let i = 0; i < steps.length; i += 16) {
             if (token?.isCancellationRequested || !isCurrentJump()) return { reason: "cancelled" };
-            if (i > 0) await new Promise(r => setTimeout(r, CODEX_STEP_DELAY_MS));
+            if (i > 0) await delay(CODEX_STEP_DELAY_MS);
             if (!isCurrentJump()) return { reason: "cancelled" };
             if (lostFocus() || nativeFocus() !== "match") return focusFailure;
             const batch = steps.slice(i, i + 16);
@@ -2136,7 +2187,7 @@ class WorkspaceBridge {
       let stepRes;
       try {
         // macOS 由辅助功能按实际焦点等待，其他平台仍需给原生输入控件留出聚焦时间。
-        if (process.platform !== "darwin") await new Promise(r => setTimeout(r, 65));
+        if (process.platform !== "darwin") await delay(65);
         if (!isCurrentJump() || lostFocus()) return { ok: false, cancelled: true };
         const before = nativeFocus();
         if (before === "mismatch" || (!requireSessionMatch && before !== "match")) return unconfirmed;

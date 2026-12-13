@@ -48,6 +48,7 @@ test("folder picker registers nested output globally and reports partial failure
   const messages = [];
   const errors = [];
   const vscode = { workspace: {
+    isTrusted: true,
     // 返回侧栏默认配置。
     getConfiguration: () => ({
       // 使用调用方声明的默认值。
@@ -220,11 +221,11 @@ test("Codex SQLite threads keep their nested project and single-file filters aft
       assert.deepEqual([row.projectId, session.projectId, session.projectPath], [child.id, child.id, nested]);
       assert.equal(raw.sessions.find(s => s.id === row.id).projectId, child.id);
       assert.deepEqual(session.files.map(f => f.path), [path.join(nested, file)]);
-      const tree = session.fileTree;
-      assert.deepEqual([tree.isProjectRoot, tree.path, tree.fileCount], [true, nested, 1]);
-      assert.deepEqual(tree.dirs.flatMap(d => d.files.map(f => f.path)), [path.join(nested, file)]);
+      assert.ok(session.files.every(f => f.linked));
     }
-    assert.deepEqual(data.standaloneSessions.map(s => [s.id, s.projectId, s.fileTree]), [["outside", "", null]]);
+    const view = require("../../src/core/sessionGroupProjection").sidebarFileView(data);
+    assert.ok(view.projects.find(p => p.id === child.id).sessions.every(s => !s.outputFolders.length));
+    assert.deepEqual(view.standaloneSessions.map(s => [s.id, s.projectId, s.outputFolders]), [["outside", "", [{ path: fs.realpathSync.native(path.dirname(path.join(nested, file))), outputs: [] }]]]);
     assert.deepEqual(data.standaloneSessions[0].files.map(f => f.path), [path.join(nested, file)]);
   }
   assert.deepEqual(fs.readFileSync(provider._stateDb), nativeBytes);

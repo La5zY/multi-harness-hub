@@ -7,6 +7,7 @@
  * Extend this class to plug in a new AI harness without touching UI or sibling providers.
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const fs = require("node:fs");
 const { terminateOwnedChild } = require("../core/cliProcesses");
@@ -167,7 +168,7 @@ class BaseProvider {
 
   // 按指定毫秒数异步延时等待，供子类轮询 UI 就绪或重试命令时复用
   _sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
+    return delay(ms);
   }
 
   // 安全执行一条 VS Code 命令，成功返回 true，命令不存在或报错时静默返回 false

@@ -2,12 +2,11 @@
 "use strict";
 
 const fs = require("node:fs");
-const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { setImmediate: yieldToHost } = require("node:timers/promises");
 const { isSafeSessionId } = require("../core/workspacePaths");
 const { markConflicts } = require("../core/mergedMemory");
-const { normalizeHistoryEntry } = require("./mergedSessionHistory");
+const { normalizeHistoryEntry, isHistoryFile } = require("../core/nativePublicHistory");
 
 // 仅在打开合并记忆时按组读取。限制输入总量并公平分给各来源，避免早期长会话挤掉其他人的记录。
 const MAX_SOURCES = 64;
@@ -114,7 +113,7 @@ async function readRange(handle, start, length) {
 
 async function collectSource(source, { byteLimit, itemLimit, signal, warnings }) {
   const { key, filePath } = source;
-  if (!filePath || !path.isAbsolute(filePath) || path.extname(filePath) !== ".jsonl") throw Error("No native transcript");
+  if (!isHistoryFile(filePath)) throw Error("No native transcript");
   const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   const candidates = new Map();
   let partial = false;

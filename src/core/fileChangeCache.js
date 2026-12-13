@@ -284,8 +284,8 @@ class IncrementalJsonlIndex {
     this._entries = new Map();
   }
 
-  // 对指定 JSONL 文件执行增量扫描：只读取上次已消费换行符之后新追加的完整行
-  scan(filePath, createState, onLine) {
+  // 增量索引只在文件和解析上下文都相同时复用，例如同一会话 ID 或相对路径的基准目录。
+  scan(filePath, createState, onLine, context = "") {
     if (!filePath) return createState();
     let fd;
     let nextEntry;
@@ -301,7 +301,8 @@ class IncrementalJsonlIndex {
       const windows = process.platform === "win32";
       const revision = windows ? fileGeneration(filePath) : 0;
       const sample = windows ? windowsContentSample(fd, size) : "";
-      const entry = this._entries.get(filePath);
+      const cached = this._entries.get(filePath);
+      const entry = cached?.context === context ? cached : undefined;
       if (entry && entry.size === st.size && entry.ino === st.ino && entry.dev === st.dev &&
           entry.birthtimeNs === st.birthtimeNs && entry.mtimeNs === st.mtimeNs && entry.ctimeNs === st.ctimeNs &&
           entry.revision === revision && entry.sample === sample) {
@@ -359,7 +360,7 @@ class IncrementalJsonlIndex {
       }
       const boundary = Buffer.alloc(Math.min(size, 64));
       if (boundary.length) fs.readSync(fd, boundary, 0, boundary.length, size - boundary.length);
-      nextEntry = { state, byteOffset: consumedThrough, boundary, unterminated,
+      nextEntry = { state, context, byteOffset: consumedThrough, boundary, unterminated,
         size: st.size, ino: st.ino, dev: st.dev, birthtimeNs: st.birthtimeNs, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs,
         revision, sample };
     } catch {

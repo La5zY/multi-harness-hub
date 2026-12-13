@@ -8,6 +8,7 @@ const { HOME, isSafeSessionId } = require("./workspacePaths");
 const { withFileLockSync, atomicWriteTextSync } = require("./fileStore");
 
 const { combineMemory, validateMemory } = require("./mergedMemory");
+const { commitSessionFileMoves } = require("./sessionFileMoves");
 
 // 原生记录只通过 harness:id 引用，Hub 独立保存分组。
 function resolveSessionGroupsPath(baseHome = HOME) {
@@ -59,13 +60,15 @@ function sameGroupMembers(left, right) {
 }
 
 // 锁内重新加载，只有实际变动才原子替换文件。
-function updateGroups(baseHome, edit) {
+function updateGroups(baseHome, edit, moves = []) {
   const file = resolveSessionGroupsPath(baseHome);
   return withFileLockSync(file, () => {
     const current = readSessionGroups(baseHome);
     const next = edit(current);
     if (next !== current) {
-      atomicWriteTextSync(file, JSON.stringify({ version: 1, groups: next }, null, 2) + "\n", { defaultMode: 0o600, preserveExistingMode: false });
+      const json = JSON.stringify({ version: 1, groups: next }, null, 2) + "\n";
+      commitSessionFileMoves(moves, baseHome, () =>
+        atomicWriteTextSync(file, json, { defaultMode: 0o600, preserveExistingMode: false }));
     }
     return next;
   });
@@ -92,7 +95,7 @@ function saveGroupMemory(group, entries, baseHome = HOME) {
 }
 
 // 将已有组及其成员整体并入目标；请求目标已归组时使用原有代表会话。
-function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTargetRoot = false, expectedGroups } = {}) {
+function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTargetRoot = false, expectedGroups, moves } = {}) {
   validateKey(targetKey);
   if (!Array.isArray(sourceKeys)) throw new TypeError("sourceKeys must be an array");
   sourceKeys.forEach(validateKey);
@@ -123,7 +126,7 @@ function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTar
     const remaining = groups.filter(group => !absorbed.has(group));
     if (destination) return remaining.map(group => group === destination ? merged : group);
     return [...remaining, merged];
-  });
+  }, moves);
 }
 
 // 来源退组后恢复单独显示；解除代表会话则恢复组内所有原生入口。

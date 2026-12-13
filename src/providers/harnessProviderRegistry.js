@@ -15,6 +15,7 @@ const {
   isTooBroadDir,
 } = require("../core/workspacePaths");
 const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecords");
+const { isExplicitSessionLink } = require("../core/sessionFiles");
 const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../core/fileChangeCache");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
@@ -37,8 +38,10 @@ const {
   hideProjectInTopology,
   assignSessionToProject,
 } = require("../core/projectMemory");
-const { resolveCanonicalProjectRoot } = require("../core/studioArtifacts");
-const { resolveSessionGroupsPath } = require("../core/sessionGroups");
+const { hasProjectPrefix } = require("../core/projectFolderStore");
+const { resolveSessionGroupsPath, readSessionGroups, sameGroupMembers } = require("../core/sessionGroups");
+const { reviewSessionFileMoves, commitSessionFileMoves } = require("../core/sessionFileMoves");
+const { withFileLockSync } = require("../core/fileStore");
 const { AntigravityProvider } = require("./antigravityProvider");
 const { CodexProvider } = require("./codexProvider");
 const { ClaudeProvider } = require("./claudeProvider");
@@ -250,7 +253,7 @@ function unifyProjectsByWorkspace(
       const rawAlias = bp?.rawId ? aliases?.[`raw:${hid}:${bp.rawId}`] : null;
       if (bp) {
         if (hid === "claude") {
-          harnessNames[hid] = rawAlias?.name || chosenName || bp.name;
+          harnessNames[hid] = chosenName || bp.name;
         } else if (rawAlias?.name && (rawAlias.updatedAt || 0) > (bp.updatedAt || 0) + 1000) {
           harnessNames[hid] = rawAlias.name;
         } else if (bp.name && !String(bp.rawId || "").startsWith("ws:")) {
@@ -446,6 +449,55 @@ class ProviderRegistry {
       return hit;
     };
 
+    // 文件列表包含阅读和手工引用。只有不同的编辑路径一致指向另一项目，才有迁移依据。
+    // 每次构建快照只解析一次同目录的归属，避免逐文件重读台账。
+    const registered = Object.values(topo.customProjects).map(p => p.path).filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    const owners = new Map();
+    const ownerOf = dir => {
+      if (!owners.has(dir)) {
+        const local = registered.find(root => hasProjectPrefix(dir, root));
+        const root = local || (findGitRoot(dir) && resolveMainGitRepoRoot(dir, this._baseHome));
+        owners.set(dir, root || "");
+      }
+      return owners.get(dir);
+    };
+    const editedProject = session => {
+      if (!session.belongsToRealProject || !session.projectPath || !Array.isArray(session.files)) return "";
+      const paths = new Set();
+      for (const item of session.files) {
+        // 移动物料不是在目标目录里开发的证据，不能连同原生对话一起改绑。
+        if (item?.kind !== "edited" || item.relocated || item.isDir || !item.path || !path.isAbsolute(item.path)) continue;
+        const file = path.normalize(item.path);
+        if (hasProjectPrefix(file, session.projectPath)) return "";
+        if (!isExplicitSessionLink(item)) paths.add(file);
+      }
+      if (paths.size < 2) return "";
+      // 编辑引用目录下的文件不能改变会话归属。按实际位置核对通过别名关联的资料。
+      const links = session.files.filter(item => item?.path && isExplicitSessionLink(item));
+      if (links.length) {
+        const real = value => {
+          try { return fs.realpathSync.native(value); } catch { return path.normalize(value); }
+        };
+        const references = links.map(item => ({ path: real(item.path), isDir: item.isDir }));
+        for (const file of paths) {
+          const actual = real(file);
+          if (references.some(ref => ref.isDir ? hasProjectPrefix(actual, ref.path) : actual === ref.path)) paths.delete(file);
+        }
+        if (paths.size < 2) return "";
+      }
+      let project = "";
+      for (const file of paths) {
+        const root = ownerOf(path.dirname(file));
+        if (!root || (project && project !== root)) return "";
+        project = root;
+      }
+      if (this._isSameOrNestedPath(project, ownerOf(session.projectPath) || session.projectPath)) return "";
+      const key = isCI ? project.toLowerCase() : project;
+      if (topo.hiddenProjects.includes(key) || topo.hiddenProjects.includes("proj:path:" + key)) return "";
+      return project;
+    };
+
     // 2. 检查每条会话的显式归属覆盖（sessionOverrides）与主开发 Git 仓库自动抽离
     // 2. Re-home sessions based on explicit user overrides or disjoint dominant edited Git repository
     const rehomedByKey = new Map();
@@ -484,44 +536,14 @@ class ProviderRegistry {
           continue;
         }
 
-        // 智能仓库分家（仅限原本就在某个真实 Project 里的会话）：
-        // 若会话原本在项目 A 窗口发起，但实际改写的 >=2 个代码文件全都属于另一个独立 Git 仓库 B，则自动归入仓库 B；
-        // 用户普通发起的独立对话（!s.belongsToRealProject）就是纯对话，绝不自动套进任何 Project。
-        if (s.belongsToRealProject && s.filesRootPath && Array.isArray(s.files) && s.files.length >= 2) {
-          const gitRepo =
-            resolveMainGitRepoRoot(s.filesRootPath, this._baseHome) || findGitRoot(s.filesRootPath);
-          const customHit = Object.values(topo.customProjects || {}).some((cp) => {
-            const p = normalizePath(cp?.path || "");
-            return p && (s.filesRootPath === p || s.filesRootPath.startsWith(p + path.sep));
-          });
-          const domRepo =
-            gitRepo || customHit
-              ? resolveCanonicalProjectRoot(s.filesRootPath, this._baseHome) || gitRepo
-              : "";
-          if (
-            domRepo &&
-            !isTooBroadDir(domRepo, this._baseHome) &&
+        const domRepo = !proj.isVirtual && editedProject(s);
+        if (domRepo && !isTooBroadDir(domRepo, this._baseHome) &&
             !/\/(?:\.claude|\.codex|\.gemini|\.multi-harness-hub)(?:\/|$)/i.test(domRepo.replace(/\\/g, "/")) &&
-            fs.existsSync(domRepo)
-          ) {
-            const curRoot = s.projectPath
-              ? resolveCanonicalProjectRoot(s.projectPath, this._baseHome) ||
-                resolveMainGitRepoRoot(s.projectPath, this._baseHome) ||
-                findGitRoot(s.projectPath) ||
-                normalizePath(s.projectPath)
-              : "";
-            if (!curRoot || !this._isSameOrNestedPath(domRepo, curRoot)) {
-              const bucket = ensurePathBucket(domRepo, projectNameFromPath(domRepo), s.updatedAt, s.harness);
-              const nextSess = {
-                ...s,
-                projectPath: domRepo,
-                projectName: bucket.name,
-                belongsToRealProject: true,
-              };
-              rehomedByKey.set(sKey, { session: nextSess, targetBucket: bucket });
-              continue;
-            }
-          }
+            isOpenableFolder(domRepo)) {
+          const bucket = ensurePathBucket(domRepo, projectNameFromPath(domRepo), s.updatedAt, s.harness);
+          const nextSess = { ...s, projectPath: domRepo, projectName: bucket.name, belongsToRealProject: true };
+          rehomedByKey.set(sKey, { session: nextSess, targetBucket: bucket });
+          continue;
         }
         kept.push(s);
       }
@@ -559,7 +581,10 @@ class ProviderRegistry {
       counts[p.id] = snap.sessions.length;
       rawSessions.push(...snap.sessions);
       for (const proj of snap.projects) {
-        rawProjects.push(proj);
+        // 旧适配器用 ws: 表示工作目录。有对话时保留它们，仍要等用户登记才成为项目。
+        const workspaceOnly = proj.isWorkspaceOnly || String(proj.rawId).startsWith("ws:");
+        if (workspaceOnly && !proj.sessions?.length) continue;
+        rawProjects.push(workspaceOnly ? { ...proj, isWorkspaceOnly: true } : proj);
       }
     }
 
@@ -571,12 +596,18 @@ class ProviderRegistry {
     const isCI = process.platform === "darwin" || process.platform === "win32";
     const pathKey = folder => isCI ? normalizePath(folder).toLowerCase() : normalizePath(folder);
     const unavailable = new Set(topo.unavailableProjectPaths.map(pathKey));
-    const availableProjects = rawProjects.map((p) => unavailable.has(pathKey(applyPathRemaps(p.path, this._baseHome)))
-      ? { ...p, isVirtual: true, path: "" }
-      : p);
+    const explicitRoots = new Set(Object.values(topo.customProjects || {}).map(r => pathKey(r?.path)).filter(Boolean));
+    // 单独保留原生会话的 cwd 供续聊，目录本身不会创建项目，也不向上寻找同名项目。
+    const availableProjects = rawProjects.map(p => {
+      if (p.isVirtual) return p;
+      const key = pathKey(applyPathRemaps(p.path, this._baseHome));
+      if (unavailable.has(key) || (p.isWorkspaceOnly && !explicitRoots.has(key))) {
+        return { ...p, isVirtual: true, path: "" };
+      }
+      return p;
+    });
     const rehomed = this._applyTopologyAndDominantRepos(availableProjects, rawSessions, topo);
 
-    const explicitRoots = new Set(Object.values(topo.customProjects || {}).map(r => pathKey(r?.path)).filter(Boolean));
     const aliases = readProjectAliases(this._baseHome);
     // 失联目录仅供侧栏提示，不能参与项目合并、会话分配或目录操作。
     const unavailableProjects = [];
@@ -1030,7 +1061,7 @@ class ProviderRegistry {
       const p = this.get(t.harness);
       if (!p || typeof p.deleteProject !== "function") continue;
       if (!t.rawId && !t.path && !projectPath) continue;
-      // Claude 项目删除会直接把整个项目会话目录移入废纸篓，仅在非纯归档模式且存在合法 rawId 时执行
+      // Claude 的归档记录仍在原目录，不能连同项目一起清理。
       if (t.harness === "claude" && (sessionAction === "archive" || !t.rawId)) continue;
       let r;
       try {
@@ -1126,14 +1157,46 @@ class ProviderRegistry {
 
   // 将某条会话移动到指定项目（或传 projectPath="" 脱离为独立会话）
   // Move/assign a session to another Project (or detach to standalone Conversations when `projectPath === ""`)
-  async moveSessionToProject(vscodeApi, { harness, sessionId, projectPath = "", projectName = "" } = {}) {
-    const res = assignSessionToProject({
-      harness,
-      sessionId,
-      projectPath,
-      projectName,
-      baseHome: this._baseHome,
-    });
+  async moveSessionToProject(vscodeApi, { harness, sessionId, projectPath = "", projectName = "", reviewOutputs, getConfig } = {}) {
+    const baseHome = this._baseHome;
+    const args = { harness, sessionId, projectPath, projectName, baseHome };
+    let res;
+    // 只在侧栏明确迁入项目时核对产出。登记、脱离项目和无界面的调用不能触发磁盘搬迁。
+    if (reviewOutputs && projectPath && vscodeApi?.workspace?.isTrusted && !vscodeApi.env?.remoteName) {
+      const key = harness + ":" + sessionId;
+      const groupForRow = () => readSessionGroups(baseHome).find(g => g.targetKey === key || g.sourceKeys.includes(key));
+      const group = groupForRow();
+      if (group && group.targetKey !== key) return { ok: false, error: "Select the main conversation of this group." };
+      const sourceKeys = [key, ...(group?.sourceKeys || [])];
+      const { sessionOverrides } = readProjectTopology(baseHome, { forUpdate: true });
+      const expectedAssignments = sourceKeys.map(k => [k, JSON.stringify(sessionOverrides[k])]);
+      const review = await reviewSessionFileMoves({
+        vscode: vscodeApi, registry: this, getConfig, home: baseHome, sourceKeys, projectPath,
+        title: projectName || path.basename(projectPath),
+      });
+      if (!review) return { ok: false, cancelled: true };
+      const { selected, destination } = review;
+      if (review.needsReview) {
+        const action = selected.length ? "Move Files and Session" : "Move Session Only";
+        const detail = [projectPath, review.detail, "Original chats and project memories stay in place."].join("\n\n");
+        const choice = await vscodeApi.window.showInformationMessage("Move this conversation to the project?", { modal: true, detail }, action);
+        if (choice !== action) return { ok: false, cancelled: true };
+      }
+      const stale = "The move list or project assignment changed. Review the move again.";
+      if (!review.unchanged()) return { ok: false, error: stale };
+      // 与合组保持相同的锁顺序。写入失败必须同步抛出，确保文件和映射一起回滚。
+      res = withFileLockSync(resolveSessionGroupsPath(baseHome), () => {
+        const current = groupForRow();
+        if ((group || current) && !sameGroupMembers(group, current)) return { ok: false, error: stale };
+        return commitSessionFileMoves(selected, baseHome, () => {
+          const assigned = assignSessionToProject({ ...args, expectedTarget: destination, expectedAssignments });
+          if (!assigned.ok) throw Error(assigned.error);
+          return { ...assigned, movedFiles: selected.length };
+        });
+      });
+    } else {
+      res = assignSessionToProject(args);
+    }
     if (!res.ok) return res;
 
     if (harness === "antigravity") {

@@ -6,15 +6,74 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { normalizeClaudePublicRecord: claude } = require("../../src/core/claudePublicHistory");
-const { normalizeAntigravityPublicRecord: agy } = require("../../src/core/antigravityPublicHistory");
-const { resolvePublicHistoryPath: locate } = require("../../src/core/nativePublicHistory");
+const { normalizeHistoryEntry, resolvePublicHistoryPath: locate } = require("../../src/core/nativePublicHistory");
+const claude = record => normalizeHistoryEntry({ harness: "claude" }, record);
+const agy = record => normalizeHistoryEntry({ harness: "antigravity" }, record);
 const { ClaudeProvider } = require("../../src/providers/claudeProvider");
 const { AntigravityProvider } = require("../../src/providers/antigravityProvider");
+const { recordPathRemap } = require("../../src/core/fileTreeSync");
 
 function claudeRow(role, content, extra = {}) {
   return { type: role, message: { role, content }, timestamp: "2026-01-01T01:02:03Z", ...extra };
 }
+
+// 用迁移映射把日志里的普通项目路径指向测试临时目录，保留生产环境的临时文件过滤规则。
+function outputFixture(t) {
+  const baseHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mhh-output-")));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const project = path.join(baseHome, "project");
+  const original = path.join(path.parse(baseHome).root, path.basename(baseHome), "project");
+  fs.mkdirSync(project);
+  recordPathRemap(original, project, baseHome);
+  const file = name => {
+    fs.writeFileSync(path.join(project, name), "existing");
+    return path.join(original, name);
+  };
+  const append = (log, ...rows) => {
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.appendFileSync(log, rows.map(row => JSON.stringify(row) + "\n").join(""));
+  };
+  return { baseHome, project, file, append };
+}
+
+test("Antigravity pairs out-of-order tool steps and excludes failed or private writes", t => {
+  const { baseHome, project, file, append } = outputFixture(t);
+  const provider = new AntigravityProvider({ baseHome });
+  t.after(() => provider.dispose());
+  const log = path.join(provider._brainDir, "agy", ".system_generated", "logs", "transcript.jsonl");
+  const write = name => ({ name: "write_file", args: { Path: file(name) } });
+  const call = (...tool_calls) => ({ type: "PLANNER_RESPONSE", source: "MODEL", tool_calls });
+  const result = (step_index, status) => ({ type: "GENERIC", step_index, status, source: "MODEL" });
+  const outputs = () => provider._extractSessionFiles("agy", project).filter(f => f.kind === "edited").map(f => f.name).sort();
+  append(log, call(write("legacy.md")), { ...call(write("failed.md")), status: "ERROR" },
+    { ...call(write("internal.md")), source: "SYSTEM" }, call({ ...write("hidden.md"), channel: "analysis" }),
+    { ...call({ name: "run_command", args: {} }, write("bad.md"), write("good.md"), write("cancel.md")), step_index: 10, status: "DONE" });
+  assert.deepEqual(outputs(), ["legacy.md"]);
+  append(log, result(13, "DONE"), result(11, "DONE"), result(12, "ERROR"), result(14, "CANCELLED"));
+  assert.deepEqual(outputs(), ["good.md", "legacy.md"]);
+  append(log, { ...call(write("ambiguous.md")), step_index: 20 },
+    { ...call({ name: "read_file", args: { Path: file("reference.md") } }), step_index: 20 }, result(21, "DONE"),
+    { ...call({ name: "run_command", args: {} }), step_index: 25 },
+    { ...call(write("ambiguous2.md")), step_index: 25 }, result(26, "DONE"));
+  assert.deepEqual(outputs(), ["good.md", "legacy.md"]);
+});
+
+test("Claude commits only successful tool IDs, retaining a prior output after a failed retry", t => {
+  const { baseHome, project, file, append } = outputFixture(t);
+  const provider = new ClaudeProvider({ baseHome });
+  t.after(() => provider.dispose());
+  const log = path.join(baseHome, "cl.jsonl");
+  const write = (name, id) => ({ type: "tool_use", name: "Edit", id, input: { file_path: file(name) } });
+  const result = (tool_use_id, is_error) => ({ type: "tool_result", tool_use_id, is_error });
+  const outputs = () => provider._extractSessionFiles(log, "cl", project).filter(f => f.kind === "edited").map(f => f.name).sort();
+  append(log, claudeRow("assistant", [write("internal.md")], { isMeta: true }),
+    claudeRow("assistant", [write("unrelated.md")], { sessionId: "other" }),
+    claudeRow("assistant", [write("legacy.md"), write("good.md", "a"), write("bad.md", "b"), write("cancel.md", "c")]));
+  assert.deepEqual(outputs(), ["legacy.md"]);
+  append(log, claudeRow("user", [result("b", true), result("a", false), { ...result("c"), status: "cancelled" }]),
+    claudeRow("assistant", [write("good.md", "retry")]), claudeRow("user", [result("retry", true)]));
+  assert.deepEqual(outputs(), ["good.md", "legacy.md"]);
+});
 
 test("Claude renders ordered public blocks while omitting thinking, metadata and private attachment bytes", () => {
   const entry = claude(claudeRow("assistant", [
@@ -83,7 +142,7 @@ test("native lookup checks exact ID, original file, duplicate buckets, and symli
   assert.equal(locate({...ag,id:"../outside"},home),"");
 });
 
-test("turn rail and monitor follow public Codex channels and both Antigravity transcript roots", t => {
+test("turn rail and monitor share the public message boundary for all three harnesses", t => {
   const { extractSessionTurnOutline } = require("../../src/core/turnOutline");
   const { buildLiveSessionOrchestration } = require("../../src/core/sessionMonitor");
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-record-visibility-"));
@@ -95,21 +154,44 @@ test("turn rail and monitor follow public Codex channels and both Antigravity tr
   const conversation = { harness: "codex", id: "visible-test", filePath: path.join(baseHome, "rollout.jsonl") };
   const message = (role, content, extra) => ({ type: "response_item", payload: { type: "message", role, content, ...extra } });
   write(conversation.filePath, [
-    message("user", "Question"), message("assistant", [{ type: "output_text", text: "Visible answer" }]),
+    message("user", "Question"), message("assistant", [
+      { type: "output_text", text: "Visible answer" }, { type: "output_text", text: "Excluded", phase: "analysis" },
+    ]),
     message("assistant", [{ type: "output_text", text: "Excluded" }], { channel: "analysis" }),
+    { ...message("user", "Excluded"), channel: "summary" },
     { type: "event_msg", payload: { type: "agent_message", phase: "summary", message: "Excluded" } },
   ]);
   const outline = extractSessionTurnOutline(conversation, { baseHome });
   assert.equal(outline.turns[0].response, "Visible answer");
   const monitor = buildLiveSessionOrchestration({ session: conversation, baseHome });
+  assert.deepEqual(outline.turns.map(t => t.prompt), ["Question"]);
+  assert.doesNotMatch(JSON.stringify(monitor.timeline), /Excluded/);
   assert.deepEqual(monitor.timeline.filter(item => item.kind === "agent_reply").map(item => item.text), ["Visible answer"]);
+
+  const cl = { harness: "claude", id: "claude-visible-test", filePath: path.join(baseHome, "claude-visible-test.jsonl") };
+  write(cl.filePath, [
+    claudeRow("user", "Excluded", { sessionId: "other" }),
+    claudeRow("user", "<task-notification>Excluded</task-notification>"),
+    claudeRow("user", [{ type: "text", text: "Question" }, { type: "text", text: "Excluded", phase: "summary" }]),
+    claudeRow("user", [{ type: "image", channel: "analysis" }]),
+    claudeRow("assistant", [{ type: "text", text: "Reply" }, { type: "text", text: "Excluded", role: "developer" }]),
+  ]);
+  assert.deepEqual(extractSessionTurnOutline(cl, { baseHome }).turns.map(t => [t.prompt, t.response]), [["Question", "Reply"]]);
+  assert.doesNotMatch(JSON.stringify(buildLiveSessionOrchestration({ session: cl, baseHome }).timeline), /Excluded/);
+
   const session = { harness: "antigravity", id: "cli-visible-test" };
   write(path.join(baseHome, ".gemini", "antigravity-cli", "brain", session.id, ".system_generated", "logs", "transcript.jsonl"), [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", conversation_id: "other", content: "Excluded" },
+    { type: "USER_INPUT", source: "SYSTEM", content: "Excluded" },
     { type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>Question</USER_REQUEST>" },
-    { type: "PLANNER_RESPONSE", source: "MODEL", content: "CLI reply" },
+    { type: "GENERIC", tool_name: "write_file", args: { Path: "/Excluded.js" }, channel: "analysis" },
+    { type: "PLANNER_RESPONSE", source: "MODEL", content: "CLI reply", tool_calls: [
+      { name: "update_focus", args: { focus: "Excluded" }, phase: "summary" },
+    ] },
   ]);
-  assert.equal(extractSessionTurnOutline(session, { baseHome }).turns[0].response, "CLI reply");
-  assert.ok(buildLiveSessionOrchestration({ session, baseHome }).timeline.some(item => item.text === "CLI reply"));
+  const turns = extractSessionTurnOutline(session, { baseHome }).turns;
+  assert.deepEqual(turns.map(t => [t.prompt, t.response, t.files]), [["Question", "CLI reply", []]]);
+  assert.deepEqual(buildLiveSessionOrchestration({ session, baseHome }).timeline.map(t => t.text), ["Question", "CLI reply"]);
 });
 
 test("Codex monitor selects children by their structured native parent ID before limiting results", t => {

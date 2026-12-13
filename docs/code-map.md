@@ -4,18 +4,18 @@
 
 ## 先看文件放在哪里
 
-2.2.0 的 125 个 JavaScript 文件中，74 个会装到 VS Code。其余 3 个属于构建和审查，48 个用于测试。扩展加载入口由 `package.json` 决定，侧栏显示目录内容并不代表当前会话执行或修改了目录中的每个文件。
+2.3.0 的 124 个 JavaScript 文件中，72 个随扩展安装，3 个用于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定。
 
 | 位置 | JS 数量 | 归属和入口 |
 | --- | ---: | --- |
 | `src/` 顶层 | 2 | VS Code 启动时加载扩展入口，卸载时调用清理脚本 |
 | `src/providers/` | 5 | 三个原生插件适配器、公共基类及统一注册表 |
-| `src/core/` | 42 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
-| `src/services/` | 15 | 执行用户操作并管理各窗口的视图、投递和监听器 |
+| `src/core/` | 39 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
+| `src/services/` | 16 | 执行用户操作并管理各窗口的视图、投递和监听器 |
 | `src/ui/`、`media/` | 3 + 5 | 构建视图模板和运行浏览器端交互 |
 | `src/mcp/`、`src/daemon/` | 1 + 1 | 独立启动的 MCP 工具入口和 Live Room 服务 |
 | `scripts/` | 3 | 本地部署、离线打包和发布前的 `verify-codeql-report.js` |
-| `test/` | 48 | `hub.test.js` 是总入口。38 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
+| `test/` | 49 | `hub.test.js` 是总入口。39 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
 
 ### 测试目录索引
 
@@ -24,7 +24,7 @@
 | [attachments](../test/attachments/) | Finder 和编辑器拖放、同名文件、读取失败、取消与目标变化 | `sideChatAttachments.js`、`finderDropController.js`、`workspaceBridge.js` |
 | [projects](../test/projects/) | 项目归属、重启恢复、目录嵌套、删除重试与记忆隔离 | `projectFolderStore.js`、`projectMemory.js`、`fileTreeSync.js` |
 | [sessions](../test/sessions/) | 呼吸灯、手动高亮、跨窗口状态和侧聊设置 | `sessionFocus.js`、`windowSessionStores.js`、`sideChatSetup.js` |
-| [history](../test/history/) | 合并、原生记录读取、记忆融合、人工编辑与拆分 | `sessionGroupController.js`、`mergedMemoryFusion.js` |
+| [history](../test/history/) | 合并、跨项目文件移动、原生记录读取、记忆融合、人工编辑与拆分 | `sessionGroupController.js`、`sessionFileMoves.js`、`mergedMemoryFusion.js` |
 | [navigation](../test/navigation/) | 轮次目录更新、定位、跳转失败和重试 | `turnOutline.js`、`sideChatTurnRailProvider.js` |
 | [handoff](../test/handoff/) | 会话接力、窗口选择、派发、撤销和进程回收 | `handoffRouting.js`、`codexHandoff.js`、`sideChatTransport.js` |
 | [platform](../test/platform/) | 命令与发布检查、文件读取、渲染安全、资源释放 | `extension.js`、`communicationFiles.js`、`markupText.js` 和各服务 |
@@ -32,13 +32,19 @@
 
 本地执行 `npm test` 可跑主回归与所有普通套件。只查一个功能时可运行 `node --test "test/history/*.test.js"`。界面用例需要独立的图形环境，启动参数与测试边界见[复核记录](review-2.2.0.md)。各文件首行注释也可在 Hub 文件树中查看。
 
-## 2.2.0 会话合并与合并记忆
+## 从打开文件夹到合并会话
 
-拖拽和命令面板均经 `SessionGroupController` 核实原生会话。拖入会话行仅合并历史，拖入项目头仍然改变项目归属。`sessionGroups.js` 在同一文件锁下核对成员及编辑版本。旧版的纯成员分组可以直接读取。侧栏投影保留来源项目链接，单独计算项目灯与组行活动状态。
+1. **工作区**是当前窗口打开的目录集合。预览文件、添加工作区根目录或授予信任都不会登记项目。只有工作目录信息的普通会话先进入 Conversations。已有原生项目和手动归属继续生效。
+2. **项目**引用磁盘目录。用 `Show or Add as Project…` 选择文件时，优先定位包含它的最深层已登记项目。独立文件需确认登记仓库或所在目录。直接选择子目录可单独建项。项目显示名和磁盘目录名可以不同。
+3. **项目目录**由 `project.path` 确定，点击直接展开磁盘树。会话共用这一棵树。目录提示里的 `project.outputs` 汇总有记录的产出和来源，目录内容独立按磁盘读取。项目会话的 `outputFolders` 只收录本会话及合并成员明确关联的外部目录或文件所在目录。历史编辑、目录迁移和自动枚举都不产生关联。独立会话还可显示产出目录。单击目录名打开文件管理器，点 `+N` 可选其他目录。宿主按 `sessionKey` 核对目录归属和磁盘身份。
+4. **合并**时，将 A 拖到 B 的会话行，后续聊天在 B 中继续。拖到项目标题会改变归属。两条路径共用 `reviewSessionFileMoves` 核对文件。保留原生聊天和项目记忆，按磁盘实体去重。
+5. **移动文件**需要可信本地窗口、已登记的目标目录和可核实的来源目录。清单会列出编辑过的文件，包含修改过的旧文件。先勾选，再确认，未选择的产出留在原地。同名冲突另取新名。会话忙碌、当前窗口有未保存更改或其他会话也在使用的已知路径会保留。解散分组不会反向移动文件。
+
+`sessionGroups.js` 在文件锁内核对分组成员及编辑版本。`fileTreeSync.js` 保存路径映射，`sessionGroupProjection.js` 按实际路径生成目录入口。取消预览或确认会终止操作。执行时发现文件已变更会中止，写入失败会尝试回滚，无法安全回滚的文件保留并报告位置。
 
 打开记忆时，`mergedMemoryFusion.js` 读取组内公开对话并提取带出处的要点。`mergedMemory.js` 应用用户编辑与冲突选择，`mergedMemoryPanel.js` 负责校验操作、复制与刷新。`media/mergedMemory.js` 仅渲染宿主提供的条目。原始文件路径、数据写入目标和会话归属由扩展宿主确定。
 
-同一项目内的会话用 Files 筛选项目树。关联到其他实际目录的会话保留单独入口。额度切换、任务所有权与跨模型同步的后续方案见[跨模型接力与同步设计草案](process-lifecycle.md#跨模型接力与同步设计草案)。
+额度切换、任务所有权与跨模型同步的后续方案见[跨模型接力与同步设计草案](process-lifecycle.md#跨模型接力与同步设计草案)。
 
 ## 点一条会话，谁做什么
 
@@ -64,7 +70,7 @@ flowchart LR
 | 用户点了哪一行 | `src/services/agentSessionsSidebar.js` 的手动选择状态。Webview 立即反馈，随后接收宿主的选择快照 | Agent Sessions、Nexus、搜索 |
 | 哪些会话仍在运行 | `src/providers/` 读取各宿主的活动信号，侧栏按会话显示；`src/core/sessionGroupProjection.js` 汇总已合并条目 | 侧栏的呼吸灯、Nexus 的活动展示 |
 | 哪条会话正在右栏打开 | 各 provider 读取本窗口的原生状态，`src/core/sessionFocus.js` 处理检测时间、Home 和切换中的请求 | 轮次栏、焦点相关的聊天命令 |
-| 哪些消息能进入轮次或历史 | `src/core/nativePublicHistory.js` 及 Claude、Antigravity 的格式适配；`turnOutline.js` 取轮次，`sessionMonitor.js` 取活动摘要 | 原生轮次栏、Nexus、合并历史阅读器 |
+| 哪些消息能进入轮次或历史 | `src/core/nativePublicHistory.js` 统一筛选三家公开记录和附件。`turnOutline.js` 取轮次，`sessionMonitor.js` 取活动摘要 | 原生轮次栏、Nexus、合并历史阅读器 |
 | 已读时间和精读专用会话 ID 放在哪里 | `src/core/windowSessionStores.js` 按 VS Code 配置文件使用带锁的独立 JSON 文件；`createPersistentSessionCoordinator` 串行安排同一宿主的专用任务 | 未读提示、精读、代码审查 |
 
 用户选中、原生焦点、运行中和已读时间可以同时指向不同会话。修改其中一种状态时，先核对触发它的是用户点击、原生回执还是后台采样。尤其要检查较慢请求的回执是否晚于下一次点击。
@@ -74,11 +80,13 @@ flowchart LR
 | 数据 | 负责模块 | 需要守住的行为 |
 | --- | --- | --- |
 | 三家原生项目、会话、归档状态 | `src/providers/*Provider.js`、`harnessProviderRegistry.js` | 原生 ID 必须同时带宿主。删除项目按原生成员确认并复核。屏幕上一个分组行可能代表多条记录。 |
-| 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，文件筛选只改变视图。 |
+| Explorer 与编辑器文件的归属 | `src/services/workspaceProjects.js` 判断工作区信任、真实路径和最深层项目。`projectMemory.js` 在显式登记时核对目录身份 | 打开或关闭工作区保留现有登记。查找已有项目不重写目录、别名和父子关系。 |
+| 产出路径与来源 | 各适配器提取写入记录，`fileTreeSync.js` 解析移动和关联，`sessionGroupProjection.js` 汇总仍存在的产出 | 项目树展开时订阅目录，收起后释放最后一个订阅。会话快捷入口由宿主核对目录身份后调用系统文件管理器。移动文件另经 `sessionFileMoves.js` 预览、确认与复核。 |
+| 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，打开目录不改写关联。 |
 | Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatTurnRailProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
 | 历史文件路径、Git worktree 归属 | `src/core/fileTreeSync.js`、`gitWorkspace.js` | 文件更名更新路径映射，已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |
 | 项目交接和置顶笔记 | `src/core/projectMemory.js` | 追加交接在锁内读改写，保留最近 20 条。同步共享记忆时在提交锁内读取置顶段，用户刚清空的内容也要保留。 |
-| 文档、幻灯片、画布 | `src/core/studioArtifacts.js` | 指定项目的修改须匹配该项目。按制品 ID 全局查找是单独的入口。同一制品的读取、编辑和导出使用同一把锁。 |
+| 文档、幻灯片、画布 | `src/core/studioArtifacts.js` | MCP 创建时显式传入已登记且有效的项目目录，默认按标题在该目录导出 Markdown 或 HTML。同名时另取新名，指定的 `outputPath` 优先。仅凭进程当前目录或文件推断的路径不自动导出到项目。 |
 | 锁、JSON 读取、原子替换 | `src/core/fileStore.js` | 展示可以采用空视图。写入既有登记遇到解析或结构错误时应报告错误、保留原件；新建文件才从初始值开始。 |
 
 侧栏和 Nexus 读取同一份项目快照。项目 ID 确定会话归属，父项目 ID 确定嵌套位置。目录路径用于磁盘读写和共享监听，同一路径的展开状态按项目 ID 分开记录。项目改名只修改显示名，移动磁盘目录会更新路径关联。
@@ -111,9 +119,9 @@ flowchart LR
 | Nexus | `nexusDashboardTemplate.js`、`media/nexusDashboard.js` 及同名 CSS 显示项目、看板和简报。`nexusDashboardPanel.js` 处理命令并发送快照。`newsFeed.js` 拉取、筛选与缓存新闻；`tokenTelemetry.js` 统计用量；`sessionMonitor.js` 整理会话活动摘要。 |
 | 侧聊天轮次 | 三个宿主各有视图注册。`sideChatTurnRailProvider.js` 根据当前宿主及焦点拉取目录，`turnRailTemplate.js`、`media/turnRail.js` 与同名 CSS 渲染和反馈点击。`turnOutline.js` 从公开对话记录构造轮次。Codex 定位经过 `codexTurnStepper.js`；macOS 的 `codexAccessibilityNavigation.js` 与 `codexAccessibilityNavigation.jxa.js` 负责读回原生界面。更换会话后，旧目录和迟到的跳转请求都需再次核对目标。 |
 | 原生数据源 | `baseProvider.js` 定义公共操作；`antigravityProvider.js`、`codexProvider.js`、`claudeProvider.js` 实现本机各宿主的数据读取和导航。`harnessProviderRegistry.js` 建立实例、传递数据根目录并按宿主分派。`sessionRecords.js` 统一记录和时间格式；`sqlite.js` 封装原生数据库访问。 |
-| 原生历史与 Hub 分组 | `historyEligibility.js` 按来源路径初筛，`nativePublicHistory.js` 及 `antigravityPublicHistory.js`、`claudePublicHistory.js` 处理相应格式。`sessionGroups.js` 存成员，`sessionGroupProjection.js` 汇总展示，`sessionGroupController.js` 响应显式合并及查看历史。`mergedSessionHistory.js` 提供只读分页，`mergedHistoryImages.js` 处理内嵌图片，`htmlEscaping.js` 转义展示文本。`sessionTrash.js` 处理回收记录。 |
+| 原生历史与 Hub 分组 | `nativePublicHistory.js` 核对来源路径，解析三家公开记录和附件，排除内部消息。`sessionGroups.js` 存成员，`sessionGroupProjection.js` 汇总展示，`sessionGroupController.js` 响应显式合并及查看历史。`mergedSessionHistory.js` 提供只读分页，`mergedHistoryImages.js` 处理内嵌图片，`htmlEscaping.js` 转义展示文本。`sessionTrash.js` 处理回收记录。 |
 | 项目及物料 | `workspacePaths.js` 规范路径、辨别独立工作区并连接系统回收站。`sessionFiles.js` 从会话引用生成文件条目；`fileTreeSync.js` 处理文件树、重定位、移动及拖入。`projectFolderStore.js` 登记目录身份，`projectMemory.js` 协调跨窗口项目归属、物料和共享记忆。`fileStore.js` 提供文件锁和原子写；`fileChangeCache.js` 提供文件状态令牌、增量 JSONL 读取和事件合并。 |
-| 派任务与交接 | `studioArtifacts.js` 保存制品与任务图，验证依赖并在锁内认领派发资格。`nexusDashboardPanel.js` 锁外调用原生提供方，再用票据提交结果。`handoffRouting.js` 选择已有任务/会话并预留交接，`sideChatTransport.js` 识别负责该工作区的窗口，`codexHandoff.js` 连接 Codex app-server。`postMountAction.js` 暂存当前窗口重载后待执行的独立工作区动作。 |
+| 派任务与交接 | `studioArtifacts.js` 保存制品与任务图，验证依赖并在锁内认领派发资格。`nexusDashboardPanel.js` 锁外调用原生提供方，再用票据提交结果。`handoffRouting.js` 选择已有任务/会话并预留交接，`sideChatTransport.js` 识别负责该工作区的窗口，`codexHandoff.js` 连接 Codex app-server。`windowSessionStores.js` 暂存当前窗口重载后待执行的独立工作区动作。 |
 | 项目审查与外部命令 | `gitWorkspace.js` 读取项目和路径范围内的 Git 状态及变更；`cliProcesses.js` 封装进程执行和存活检查，`windowsCliLaunch.js` 处理 Windows 启动参数。CLI 回执、进程退出、用户取消和模型完成是不同事件；派发结果未知时保留待核实状态。 |
 | MCP、房间与预览 | `mcpSync.js` 协调宿主 MCP/规则配置，`hubMcpServer.js` 提供 stdio 工具。`liveRoomDaemon.js` 管理房间参与者、协作事件及共享预览。`htmlBrowserEditor.js` 借助 `htmlPreviewServer.js` 在本机预览 HTML；房间共享使用守护进程的预览端口。 |
 | 安装、主题与发布 | `Install-Workbench.command`、`install.sh`、`install.ps1` 为各平台入口；`scripts/deploy.js` 协调本地部署。`glassImports.js` 整理样式引用，`themes/` 提供宿主 CSS、明暗主题和预设。`scripts/package-vsix.js` 供本地打包，`.github/workflows/publish-marketplace.yml` 负责发布验证和商店投递。`src/uninstall.js` 是卸载钩子。 |
@@ -165,7 +173,7 @@ flowchart LR
 
 ### 旧项目存储的归属核验与恢复
 
-项目记忆、任务和 Studio 制品位于本机的 `~/.multi-harness-hub/project-memory/`。新目录使用实际路径拼写和完整 SHA-256。旧短哈希目录的记忆头或制品元数据能一致指向同一项目时，Hub 继续使用原目录。仓库登记、项目名和短哈希相同本身都不足以判定归属。
+项目记忆、任务和 Studio 制品的内部记录位于本机的 `~/.multi-harness-hub/project-memory/`。新目录使用实际路径拼写和完整 SHA-256。旧短哈希目录的记忆头或制品元数据能一致指向同一项目时，Hub 继续使用原目录。仓库登记、项目名和短哈希相同本身都不足以判定归属。
 
 出现 **Previous Hub files may belong to…** 提示时，可点 **Reveal Previous Folder** 查看旧目录。当前项目新生成的 `SHARED_MEMORY.md` 也会列出待核验位置。只有 `ledger.json` 或 `tasks.json` 的早期目录可能没有任何根路径。请先备份提示里列出的两个目录，再对照原始会话、任务 ID、制品的 `projectPath` 和原项目记录。确认归属后，关闭使用该项目的编辑器和 MCP 服务，把核实的资料复制到提示中的当前目录，保留旧副本。若目标已存在同名文件，记忆保留双方置顶段，台账和任务按 ID 对照合并，制品同时核对 JSON 元数据与导出的文档；一个旧桶含多个项目时按记录分别恢复。
 

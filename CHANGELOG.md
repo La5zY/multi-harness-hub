@@ -2,6 +2,22 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.3.0] - 2026-12-13
+
+### One shared folder per project
+
+- Expand the actual disk folder inside Agent Sessions. Opening a workspace or previewing a file leaves the project list unchanged. Use **Show or Add as Project…** to register a folder or find a file's project.
+- Click a linked folder on a conversation to open it in the system file manager. Only explicit links create these shortcuts inside projects. Edits inherited from other conversations stay in the history.
+- Preview selected outputs before moving conversations across projects. Confirm the destinations, skip shared or busy files and keep the originals if saving the new group fails.
+
+### More reliable handoffs
+
+- Keep Git review inside the selected project and respect separate worktrees. Resolve relative Codex edits from the thread's actual working directory.
+- Keep turn navigation, activity and Nexus tied to the right conversation. Count attachment-only turns once and exclude background notifications.
+- Report partial attachment delivery when the clipboard fails. Preserve native handling of file paths containing a number sign.
+- Keep explicit assistant preferences, check local workspace trust for configuration changes and use the installed extension index when registering the MCP server.
+- Refresh chats without refetching news. Release inactive folder watchers, avoid duplicate preview reloads and ignore late replies after a panel closes.
+
 ## [2.2.1] - 2026-12-13
 
 - Choose projects once in Agent Sessions. Nexus follows that selection, keeps Memory and Terminal available, and gives the Git branch and change totals separate space in narrow layouts.

@@ -256,6 +256,62 @@ test("an offline project's export cannot overwrite a replacement folder", t => {
   assert.doesNotMatch(fs.readFileSync(doc.exportPath, "utf8"), /Unexpected/);
 });
 
+test("only an explicitly chosen registered project receives named MCP deliverables", async t => {
+  const { owner, other } = setup(t);
+  const { registerCustomProject } = require("../../src/core/projectMemory");
+  const { baseHome, projectPath } = owner;
+  assert.ok(registerCustomProject(owner).ok);
+  fs.writeFileSync(path.join(projectPath, "说明.md"), "Keep original");
+  const cwdBefore = process.env.MHH_DEFAULT_PROJECT;
+  const homeBefore = process.env.MHH_HOME;
+  process.env.MHH_HOME = baseHome;
+  process.env.MHH_DEFAULT_PROJECT = projectPath;
+  t.after(() => {
+    if (homeBefore === undefined) delete process.env.MHH_HOME;
+    else process.env.MHH_HOME = homeBefore;
+    if (cwdBefore === undefined) delete process.env.MHH_DEFAULT_PROJECT;
+    else process.env.MHH_DEFAULT_PROJECT = cwdBefore;
+  });
+  const { executeMcpTool } = require("../../src/mcp/hubMcpServer");
+  const create = async (kind, title, args) => {
+    const result = await executeMcpTool("hub_" + kind + "_create", { title, ...args });
+    assert.ok(result.ok, result.error);
+    return result[kind];
+  };
+  const privateFolder = path.join(baseHome, ".claude", "projects", "old");
+  fs.mkdirSync(privateFolder, { recursive: true });
+  assert.ok(registerCustomProject({ baseHome, projectPath: privateFolder }).ok);
+  for (const options of [undefined, { projectPath: other.projectPath }, { projectPath: privateFolder },
+    { projectPath: path.join(projectPath, "说明.md") }]) {
+    const record = await create("doc", "No automatic file", options);
+    assert.equal(record.workspaceOutputPath, undefined);
+    assert.ok(fs.existsSync(record.exportPath));
+  }
+  assert.deepEqual(fs.readdirSync(projectPath), ["说明.md"]);
+  assert.deepEqual(fs.readdirSync(other.projectPath), []);
+  assert.deepEqual(fs.readdirSync(privateFolder), []);
+  for (const [kind, title, expected] of [
+    ["doc", "说明.md", "说明 (1).md"], ["doc", "说明", "说明 (2).md"],
+    ["canvas", "Overview", "Overview.html"], ["deck", "Overview", "Overview (1).html"],
+    ["doc", "AGENTS.md", "Project AGENTS.md"], ["doc", "../Outside", "Outside.md"],
+  ]) {
+    const record = await create(kind, title, { projectPath });
+    assert.equal(record.workspaceOutputPath, path.join(projectPath, expected));
+    assert.equal(fs.readFileSync(record.workspaceOutputPath, "utf8"), fs.readFileSync(record.exportPath, "utf8"));
+    assert.equal(path.dirname(record.exportPath), studio.resolveProjectBucketDir(projectPath, "", baseHome).studioDir);
+  }
+  assert.equal(fs.readFileSync(path.join(projectPath, "说明.md"), "utf8"), "Keep original");
+  const manual = await create("doc", "No automatic file", { projectPath, outputPath: "docs/selected.md" });
+  assert.equal(manual.workspaceOutputPath, path.join(projectPath, "docs", "selected.md"));
+  assert.equal(fs.existsSync(path.join(projectPath, "No automatic file.md")), false);
+  assert.equal(fs.existsSync(path.join(baseHome, "Outside.md")), false);
+  fs.renameSync(projectPath, projectPath + "-old");
+  fs.mkdirSync(projectPath);
+  const denied = await executeMcpTool("hub_doc_create", { projectPath, title: "Replacement" });
+  assert.equal(denied.ok, false);
+  assert.deepEqual(fs.readdirSync(projectPath), []);
+});
+
 test("two MCP workers exporting to the same path create one document and report the conflict", async t => {
   const { owner } = setup(t);
   const { execFile } = require("node:child_process");

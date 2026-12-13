@@ -1,5 +1,6 @@
 // 验证窗口间已读状态与专用会话绑定的并发保存
 "use strict";
+const { setImmediate: yieldToHost } = require("node:timers/promises");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -61,7 +62,7 @@ test("successive windows respect delivered harness IDs, clears and seen timestam
   const coordinator = createPersistentSessionCoordinator(first);
   const registry = { get: () => undefined };
   coordinator.saveSessionId("codex", "local");
-  await new Promise(resolve => setImmediate(resolve));
+  await yieldToHost();
   b.receive(a.snapshot());
   await second.set("codex", "remote");
   await second.set("claude", "other");
@@ -85,7 +86,7 @@ test("rejected queued task releases the harness and a later task still runs", as
   await assert.rejects(rejection, /intentional/);
   assert.equal(await next, "next");
   assert.equal(coordinator.isBusy("codex"), false);
-  await new Promise(resolve => setImmediate(resolve)); // Node test reports any orphaned rejection.
+  await yieldToHost(); // Node test reports any orphaned rejection.
 });
 
 test("an empty startup baseline survives reload and distinguishes prior activity from a genuinely new chat", async () => {
@@ -117,14 +118,14 @@ test("pending coordinator cache is isolated by harness and releases after its ow
   data.set("claude", "changed-in-other-window");
   assert.equal(read("claude"), "changed-in-other-window");
   finish();
-  await new Promise(resolve => setImmediate(resolve));
+  await yieldToHost();
   data.set("codex", "newer-remote");
   assert.equal(read("codex"), "newer-remote");
 });
 
 test("independent extension hosts keep read timestamps, dedicated IDs and conditional clears across restarts", async t => {
   const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
-  const { execFile } = require("node:child_process");
+  const execFile = require("node:util").promisify(require("node:child_process").execFile);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "hub-window-stores-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const script = `
@@ -134,9 +135,9 @@ test("independent extension hosts keep read timestamps, dedicated IDs and condit
     const seen=makeSeenSessionStore(old,dir), review=makeSessionStore(old,"review",dir);
     (async()=>{for(let i=0;i<12;i++) await seen.markSeen(id+":"+i,i+1);
       await seen.markSeen("shared",Number(id)+10); await review.set(id,"thread-"+id);})().catch(e=>{ console.error(e);process.exitCode=1; });`;
-  await Promise.all(["1","2","3"].map(id => new Promise((resolve,reject) =>
-    execFile(process.execPath, ["-e", script, require.resolve("../../src/core/windowSessionStores"), directory, id],
-      err => err ? reject(err) : resolve()))));
+  const storesPath = require.resolve("../../src/core/windowSessionStores");
+  await Promise.all(["1", "2", "3"].map(id =>
+    execFile(process.execPath, ["-e", script, storesPath, directory, id])));
   const seen = makeSeenSessionStore(memento(), directory);
   const review = makeSessionStore(memento(), "review", directory);
   const snapshot = seen.readTimes();

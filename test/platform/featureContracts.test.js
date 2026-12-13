@@ -57,6 +57,58 @@ test("MCP updates isolate invalid documents, preserve user settings and skip unc
   assert.equal(JSON.parse(fs.readFileSync(config.claudeJson, "utf8")).mcpServers.docs.url, servers[0].url);
 });
 
+test("an older extension window cannot undo the installed MCP registration after an upgrade or rollback", t => {
+  const { registerBuiltinHubMcpServer, resolveConfigPaths, parseCodexMcpToml } = require("../../src/core/mcpSync");
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-mcp-upgrade-"));
+  t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
+  const extensions = path.join(baseHome, "extensions");
+  const id = "open-harness.multi-harness-hub";
+  const script = version => path.join(extensions, id + "-" + version, "src", "mcp", "hubMcpServer.js");
+  const register = version => registerBuiltinHubMcpServer({ baseHome, nodeBin: process.execPath, serverScriptPath: script(version) });
+  const config = resolveConfigPaths(baseHome);
+  for (const version of ["2.0.0", "3.0.0"]) {
+    fs.mkdirSync(path.dirname(script(version)), { recursive: true });
+    fs.writeFileSync(script(version), "");
+  }
+  for (const active of ["3.0.0", "2.0.0"]) {
+    fs.writeFileSync(path.join(extensions, "extensions.json"), JSON.stringify([
+      { identifier: { id }, version: active, relativeLocation: id + "-" + active },
+    ]));
+    assert.equal(register(active).registered.length, 3);
+    assert.deepEqual(register(active === "3.0.0" ? "2.0.0" : "3.0.0").registered, []);
+    for (const file of [config.claudeJson, config.antigravityMcp, config.codexToml]) {
+      const raw = fs.readFileSync(file, "utf8");
+      const entry = file === config.codexToml ? parseCodexMcpToml(raw).get("harness-hub") : JSON.parse(raw).mcpServers["harness-hub"];
+      assert.deepEqual(entry.args, [script(active)]);
+    }
+  }
+});
+
+test("native step defaults preserve explicit choices, TOML quotes and repeated startup", t => {
+  const { ensureNativeThinkingEnabled } = require("../../src/core/mcpSync");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-step-defaults-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const agy = path.join(home, ".gemini/config/config.json");
+  const claude = path.join(home, ".claude/settings.json");
+  const codex = path.join(home, ".codex/config.toml");
+  for (const file of [agy, claude, codex]) fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(agy, '{"userSettings":{"verboseAgentChat":false}}');
+  const settings = '{"alwaysThinkingEnabled":false,"showThinkingSummaries":false}';
+  fs.writeFileSync(claude, settings);
+  const toml = '"model_reasoning_summary" = "none"\n[features]\nconcurrent_reasoning_summaries = false\n[desktop]\nconversationDetailMode = "STEPS_PROSE"\n';
+  fs.writeFileSync(codex, toml);
+  assert.deepEqual(ensureNativeThinkingEnabled(home).updated, ["antigravity"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(agy, "utf8")).userSettings, {
+    verboseAgentChat: false, verboseConversationSteps: true, contextUsageIndicatorEnabled: true,
+  });
+  assert.equal(fs.readFileSync(claude, "utf8"), settings);
+  assert.equal(fs.readFileSync(codex, "utf8"), toml);
+  fs.writeFileSync(codex, "[desktop]\r\n");
+  assert.deepEqual(ensureNativeThinkingEnabled(home).updated, ["codex"]);
+  assert.equal(fs.readFileSync(codex, "utf8"), 'model_reasoning_summary = "detailed"\r\n[desktop]\r\nconversationDetailMode = "STEPS_EXECUTION"\r\n');
+  assert.deepEqual(ensureNativeThinkingEnabled(home).updated, []);
+});
+
 test("Codex preserves TOML examples and array tables and refuses ambiguous environment merges", t => {
   const { registerBuiltinHubMcpServer, resolveConfigPaths, parseCodexMcpToml,
     ensureNativeThinkingEnabled } = require("../../src/core/mcpSync");
@@ -203,8 +255,18 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
       called.add(name);
       return result;
     }
+    // 首次使用工作目录只产生对话。MCP 的按项目查询不能把普通对话认作项目成员。
+    assert.deepEqual((await call("hub_list_projects")).projects, []);
+    const first = await call("hub_list_sessions", { harness: "claude", projectPath: "" });
+    assert.deepEqual(first.sessions.map(s => [s.id, s.projectId, s.belongsToRealProject]),
+      [["fixture-session", "", false]]);
+    assert.deepEqual((await call("hub_list_sessions", { harness: "claude" })).sessions, []);
+    const { registerCustomProject } = require("../../src/core/projectMemory");
+    const registered = registerCustomProject({ projectPath, baseHome });
+    assert.ok(registered.ok);
     const projects = await call("hub_list_projects");
     const owner = projects.projects.find(p => fs.realpathSync(p.path) === fs.realpathSync(projectPath));
+    assert.equal(owner.id, registered.projectId);
     assert.equal(owner.parentProjectId, "");
     const sessions = (await call("hub_list_sessions",{harness:"claude"})).sessions;
     assert.deepEqual(sessions.map(s => s.id), ["fixture-session"]);
@@ -332,7 +394,7 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
       response.writeHead(request.url === "/api/health" ? 200 : status, {"content-type":"application/json"});
       response.end(JSON.stringify(request.url === "/api/health" ? {ok:true} : reply));
     });
-    await new Promise(resolve => remote.listen(0, "127.0.0.1", resolve));
+    await new Promise(resolve => { remote.listen(0, "127.0.0.1", resolve); });
     try {
       const origin = "http://127.0.0.1:" + remote.address().port;
       const inviteUrl = origin + "/room/release?token=fixture";
@@ -361,7 +423,7 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
         assert.match(rejected.error, /did not confirm/);
         assert.equal(fs.readFileSync(activeFile,"utf8"), savedRoom);
       } finally { fs.writeFileSync(infoFile,info); }
-    } finally { await new Promise(resolve => remote.close(resolve)); }
+    } finally { await new Promise(resolve => { remote.close(resolve); }); }
     const linkedRegistry = path.join(baseHome, "saved-room-registry.json");
     fs.linkSync(activeFile, linkedRegistry);
     try {
@@ -380,7 +442,7 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     for (const name of called) assert.ok(inventory.includes("`" + name + "`"), "Undocumented MCP tool: " + name);
   } finally {
     if (daemon) await daemon.close();
-    if (previewServer) await new Promise(resolve => previewServer.close(resolve));
+    if (previewServer) await new Promise(resolve => { previewServer.close(resolve); });
     if (oldHome === undefined) delete process.env.MHH_HOME; else process.env.MHH_HOME=oldHome;
     if (oldSide === undefined) delete process.env.MHH_EPHEMERAL_SIDE; else process.env.MHH_EPHEMERAL_SIDE=oldSide;
     fs.rmSync(baseHome,{recursive:true,force:true});

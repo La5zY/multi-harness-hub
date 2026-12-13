@@ -8,6 +8,7 @@ const { markupToText } = require("./markupText");
 const fs = require("node:fs");
 const path = require("node:path");
 const { HOME } = require("./workspacePaths");
+const { atomicWriteTextSync } = require("./fileStore");
 
 const CACHE_DIR = path.join(HOME, ".multi-harness-hub");
 const CACHE_FILE = path.join(CACHE_DIR, "ai-briefing-cache.json");
@@ -692,7 +693,8 @@ function _requestPinnedOnce(targetUrl, pinned, remainingMs, maxBytes) {
     try {
       u = new URL(targetUrl);
     } catch {
-      return finish(null);
+      finish(null);
+      return;
     }
     const isHttps = u.protocol === "https:";
     const transport = isHttps ? https : http;
@@ -851,8 +853,7 @@ function readDiskCache() {
 // 将最新抓取编排好的每日 AI 简报快照持久化写入本地缓存文件
 function writeDiskCache(edition) {
   try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(edition, null, 2), "utf8");
+    atomicWriteTextSync(CACHE_FILE, JSON.stringify(edition), { defaultMode: 0o600 });
   } catch {}
 }
 
@@ -883,8 +884,7 @@ function buildSourceList(customFeeds = []) {
   return list;
 }
 
-// 抓取全网信源、补全头图、提炼趋势并写入磁盘缓存
-// Fetch all configured sources in parallel, enrich missing cover images, synthesize trends, and persist cache
+// 抓取信源、补全头图并提炼趋势，交给当前订阅对应的请求决定是否保存。
 async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } = {}) {
   const sources = buildSourceList(customFeeds);
   const ogCache = { ...previousImageCache };
@@ -949,7 +949,7 @@ async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } =
     curated.unshift(lead);
   }
 
-  const edition = {
+  return {
     schemaVersion: BRIEFING_SCHEMA_VERSION,
     updatedAt: Date.now(),
     feedsKey: JSON.stringify(customFeeds || []),
@@ -959,11 +959,6 @@ async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } =
     items: curated,
     ogCache: trimmedOg,
   };
-
-  if (curated.length > 0) {
-    writeDiskCache(edition);
-  }
-  return edition;
 }
 
 class NewsBriefingService {
@@ -973,46 +968,43 @@ class NewsBriefingService {
     this._inFlight = null;
   }
 
-  // 优先从内存、其次从磁盘读取已缓存的简报快照
-  getCachedEdition() {
-    if (this._memoryEdition) return this._memoryEdition;
-    const disk = readDiskCache();
-    if (disk) this._memoryEdition = disk;
-    return disk;
+  // 切换订阅后只复用同一组来源的缓存。无来源标记的历史缓存限默认订阅使用。
+  getCachedEdition(customFeeds = []) {
+    const key = JSON.stringify(customFeeds || []);
+    if (this._inFlight?.key !== key) this._inFlight = null;
+    this._memoryEdition ||= readDiskCache();
+    return (this._memoryEdition?.feedsKey ?? "[]") === key ? this._memoryEdition : null;
   }
 
   // 检查缓存简报是否仍在有效期内且自定义订阅源配置未发生变化
   isFresh(edition, customFeeds = []) {
     if (!edition || !edition.updatedAt) return false;
     if (edition.schemaVersion !== BRIEFING_SCHEMA_VERSION) return false;
-    if (edition.feedsKey !== undefined && edition.feedsKey !== JSON.stringify(customFeeds || [])) {
-      return false;
-    }
+    if ((edition.feedsKey ?? "[]") !== JSON.stringify(customFeeds || [])) return false;
     return Date.now() - edition.updatedAt < CACHE_TTL_MS;
   }
 
   // 获取最新一期 AI 简报（未过期直接复用缓存，过期或强制刷新时合并并发请求抓取全网信源）
   async getEdition({ force = false, customFeeds = [] } = {}) {
-    const cached = this.getCachedEdition();
+    const cached = this.getCachedEdition(customFeeds);
     if (!force && this.isFresh(cached, customFeeds)) return cached;
 
-    if (!this._inFlight) {
-      this._inFlight = fetchLiveBriefing({
-        customFeeds,
-        previousImageCache: cached?.ogCache || {},
+    if (this._inFlight) return this._inFlight.promise;
+    const request = { key: JSON.stringify(customFeeds || []) };
+    this._inFlight = request;
+    request.promise = fetchLiveBriefing({ customFeeds, previousImageCache: cached?.ogCache || {} })
+      .then(edition => {
+        if (!edition.items.length) return cached || edition;
+        if (this._inFlight === request) {
+          this._memoryEdition = edition;
+          writeDiskCache(edition);
+        }
+        return edition;
       })
-        .then((ed) => {
-          if (ed && ed.items.length > 0) {
-            this._memoryEdition = ed;
-            return ed;
-          }
-          return cached || ed;
-        })
-        .finally(() => {
-          this._inFlight = null;
-        });
-    }
-    return this._inFlight;
+      .finally(() => {
+        if (this._inFlight === request) this._inFlight = null;
+      });
+    return request.promise;
   }
 }
 

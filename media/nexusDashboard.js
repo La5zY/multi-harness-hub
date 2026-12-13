@@ -429,8 +429,9 @@
       sessionId: sourceCard.sessionId || "",
       sourceHarness: sourceCard.harness || "",
       targetHarness,
+      projectId: sourceCard.projectId || "",
       projectName: sourceCard.projectName || "",
-      projectPath: sourceCard.gitRepoRoot || sourceCard.projectPath || "",
+      projectPath: sourceCard.projectPath || sourceCard.gitRepoRoot || "",
       filePaths: files,
     });
   }
@@ -512,7 +513,8 @@
 
   // 固定按钮只绑定一次，点击时读取最近展示的看板，宿主再次核验左侧选择。
   function currentProject() {
-    return { projectPath: state.board.effectiveProjectPath, projectName: state.board.effectiveProjectName };
+    const board = state.board;
+    return { projectId: board.focusedProject?.id || "", projectPath: board.effectiveProjectPath, projectName: board.effectiveProjectName };
   }
   openMemory.addEventListener("click", () => {
     if (state.board) vscode.postMessage({ type: "openProjectMemory", ...currentProject() });
@@ -1403,6 +1405,7 @@
         }
         vscode.postMessage({
           type: "cycleDagTaskStatus",
+          projectId: board.focusedProject?.id || "",
           projectPath: projPath,
           projectName: board.effectiveProjectName,
           taskId: t.id,
@@ -1423,6 +1426,7 @@
         e.stopPropagation();
         vscode.postMessage({
           type: "dispatchDagTask",
+          projectId: board.focusedProject?.id || "",
           projectPath: projPath,
           projectName: board.effectiveProjectName,
           taskId: t.id,
@@ -1784,9 +1788,11 @@
 
     const ed = state.edition;
     if (!ed || !Array.isArray(ed.items) || ed.items.length === 0) {
-      if (!state.loading) {
-        editorialBody.innerHTML = `<div class="loading-state"><div class="loading-title">Unable to reach global AI feeds</div><div class="loading-sub">Check your network connection and click Refresh to retry</div></div>`;
-      }
+      freshnessText.textContent = state.loading ? "Syncing sources…" : "No stories available";
+      colophonMeta.textContent = "";
+      editorialBody.innerHTML = state.loading
+        ? '<div class="loading-state"><div class="loading-title">Fetching the selected feeds…</div></div>'
+        : '<div class="loading-state"><div class="loading-title">Unable to reach global AI feeds</div><div class="loading-sub">Check your network connection and click Refresh to retry</div></div>';
       return;
     }
 
@@ -1944,7 +1950,7 @@
     } else if (msg.type === "switchMode" && msg.mode) {
       setMode(msg.mode === "briefing" ? "briefing" : "nexus");
     } else if (msg.type === "briefingState") {
-      state.edition = msg.edition || state.edition;
+      state.edition = msg.edition || null;
       state.loading = Boolean(msg.loading);
       refreshBtn.classList.toggle("spinning", state.loading);
       if (state.mode === "briefing") {

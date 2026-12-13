@@ -56,7 +56,7 @@ async function captureExplorer(chromium) {
   } finally {
     if (cdp) await cdp.close();
     if (host.exitCode === null && host.signalCode === null) {
-      const exited = new Promise((resolve) => host.once("exit", resolve));
+      const exited = new Promise((resolve) => { host.once("exit", resolve); });
       host.kill();
       await exited;
     }

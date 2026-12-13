@@ -11,6 +11,7 @@
  * 在 0 外部依赖的前提下完整对齐跨设备协同房间、远程伙伴 Agent 派单与免部署本地预览的全部核心能力。
  */
 "use strict";
+const { setTimeout: delay } = require("node:timers/promises");
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -1106,20 +1107,20 @@ function startLiveRoomServer({ host = "0.0.0.0", port = 0, baseHome = DEFAULT_HO
  * ========================================================================== */
 
 // 发送带超时保护的 HTTP(S) JSON 请求并自动解析响应体
-function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs = 6000) {
-  return new Promise((resolve) => {
-    let u;
-    try {
-      u = new URL(fullUrl);
-      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password) return resolve({ ok: false, error: "Invalid room service URL" });
-      if (Object.keys(headers).some(key => key.toLowerCase() === "x-daemon-token") && !_isLoopbackAddress(u.hostname.replace(/^\[|\]$/g, ""))) {
-        return resolve({ ok: false, error: "Daemon administration requires a loopback address" });
-      }
-    } catch (err) {
-      return resolve({ ok: false, error: err?.message || "Invalid URL" });
+async function httpJsonRequest(method, fullUrl, body = null, headers = {}, timeoutMs = 6000) {
+  let u;
+  try {
+    u = new URL(fullUrl);
+    if (!["http:", "https:"].includes(u.protocol) || u.username || u.password) return { ok: false, error: "Invalid room service URL" };
+    if (Object.keys(headers).some(key => key.toLowerCase() === "x-daemon-token") && !_isLoopbackAddress(u.hostname.replace(/^\[|\]$/g, ""))) {
+      return { ok: false, error: "Daemon administration requires a loopback address" };
     }
-    const serialized = body == null ? "" : JSON.stringify(body);
-    if (serialized.length > MAX_ROOM_REQUEST_UNITS) return resolve({ok:false, error:"Room request exceeds the size limit"});
+  } catch (err) {
+    return { ok: false, error: err?.message || "Invalid URL" };
+  }
+  const serialized = body == null ? "" : JSON.stringify(body);
+  if (serialized.length > MAX_ROOM_REQUEST_UNITS) return {ok:false, error:"Room request exceeds the size limit"};
+  return new Promise((resolve) => {
     const payload = serialized ? Buffer.from(serialized, "utf8") : null;
     const transport = u.protocol === "https:" ? https : http;
     const req = transport.request(
@@ -1268,7 +1269,7 @@ async function ensureLocalDaemonRunning({ host = "0.0.0.0", port = 0, baseHome =
         child.once("exit", () => { spawnFailure ||= "Local Live Room daemon exited during startup"; });
         child.unref();
       }
-      await new Promise(resolve => setTimeout(resolve, 120));
+      await delay(120);
       const status = await getDaemonStatus(baseHome);
       if (status.running) return { ok: true, info: status.info, reused: !child };
       if (spawnFailure) return { ok: false, error: spawnFailure };

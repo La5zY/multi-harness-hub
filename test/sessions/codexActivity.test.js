@@ -8,6 +8,24 @@ const test = require("node:test");
 const path = require("node:path");
 const { CodexProvider } = require("../../src/providers/codexProvider");
 
+test("Codex re-resolves relative edits when the same rollout is indexed for another directory", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-rollout-cwd-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "rollout.jsonl");
+  const provider = new CodexProvider({ baseHome: home });
+  t.after(() => provider.dispose());
+  const project = path.resolve("/primary"), next = path.resolve("/second");
+  const write = name => fs.appendFileSync(file, JSON.stringify({ type: "event_msg", payload: {
+    type: "patch_apply_end", success: true, changes: { [name]: { type: "add" } },
+  } }) + "\n");
+  const edits = root => [...provider._indexRollout(file, root).edited];
+  write("one.js");
+  assert.deepEqual(edits(project), [path.join(project, "one.js")]);
+  assert.deepEqual(edits(next), [path.join(next, "one.js")]);
+  write("two.js");
+  assert.deepEqual(edits(project), ["one.js", "two.js"].map(name => path.join(project, name)));
+});
+
 // Exercise the same incremental scanner for cold snapshots and appended lifecycle records.
 test("Codex activity follows turn boundaries through long tool output and silent work", t => {
   t.mock.method(os, "uptime", () => 86400);
@@ -84,6 +102,10 @@ test("Claude completion wins over old queued work and progress, and running meta
   write({ type: "queue-operation", operation: "enqueue", content: "test" });
   write({ type: "assistant", message: { stop_reason: "end_turn" } });
   write({ type: "progress", data: {} });
+  assert.equal(p._extractSessionMeta(file).activityState, "");
+  write({ type: "user", sessionId: "foreign", message: { content: "foreign" } });
+  write({ type: "user", isSidechain: true, message: { content: "side task" } });
+  write({ type: "user", message: { content: [{ type: "text", text: "<task-notification>done</task-notification>" }] } });
   assert.equal(p._extractSessionMeta(file).activityState, "");
   write({ type: "user", message: { content: "next" } });
   assert.equal(p._extractSessionMeta(file).activityState, "running");

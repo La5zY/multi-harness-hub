@@ -9,9 +9,10 @@
 
 const { withoutMarkupComments } = require("./markupText");
 const fs = require("node:fs");
-const { antigravityReplyText } = require("./antigravityPublicHistory");
-const { isClaudeServiceRecord } = require("./claudePublicHistory");
-const { isPrivateCodexItem, extractTextFromContentBlocks, resolvePublicHistoryPath } = require("./nativePublicHistory");
+const {
+  antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord, belongsToHistory,
+  isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, claudePromptText, resolvePublicHistoryPath,
+} = require("./nativePublicHistory");
 const path = require("node:path");
 const { HOME, normalizePath, unwrapQuotedPath, projectNameFromPath } = require("./workspacePaths");
 const { isNoiseFilePath } = require("./sessionFiles");
@@ -240,7 +241,7 @@ function resolveFocusedSession({
 
 // 统一解析三家（Antigravity / Codex / Claude Code）JSONL 日志行，供主会话与子代理共用，消除双份重复解析逻辑
 // Unified 3-harness JSONL event scanner shared by both parent session timeline and subagent trace parsers
-function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
+function _scanSessionJsonlLines(harness, lines, projectPath, cb, nativeId = "") {
   for (const line of lines) {
     const t = line.trim();
     if (!t.startsWith("{")) continue;
@@ -251,15 +252,17 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       continue;
     }
 
+    if (!isPublicHistoryPart(obj) || (nativeId && !belongsToHistory(obj, nativeId))) continue;
     if (harness === "antigravity") {
       const ts = parseTimestampMs(obj.created_at);
       if (ts) cb.onTime?.(ts);
       if (obj.model) cb.onModel?.(String(obj.model));
       if (obj.type === "USER_INPUT") {
-        const prompt = cleanUserPrompt(obj.content);
+        const prompt = cleanUserPrompt(normalizeAntigravityPublicRecord(obj)?.body);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "PLANNER_RESPONSE") {
         for (const tc of Array.isArray(obj.tool_calls) ? obj.tool_calls : []) {
+          if (!isPublicHistoryPart(tc)) continue;
           const nm = tc?.name || "";
           const args = tc?.args || {};
           if (nm === "update_focus") {
@@ -302,7 +305,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       const ts = parseTimestampMs(obj.timestamp);
       if (ts) cb.onTime?.(ts);
       const p = obj.payload || {};
-      if (isPrivateCodexItem(p)) continue;
+      if (!isPublicHistoryPart(p)) continue;
       const evType = p.type || obj.type || "";
       if (evType === "thread_settings_applied" && p.thread_settings?.model) {
         cb.onModel?.(String(p.thread_settings.model));
@@ -315,7 +318,7 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
           if (cs) cb.onReply?.(cs, ts);
         }
       } else if (obj.type === "response_item" && p.type === "message" && p.role === "user") {
-        const txt = extractTextFromContentBlocks(p.content);
+        const txt = publicPromptText(p.content, p);
         const prompt = cleanUserPrompt(txt);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "response_item" && p.type === "message" && p.role === "assistant") {
@@ -348,18 +351,12 @@ function _scanSessionJsonlLines(harness, lines, projectPath, cb) {
       if (ts) cb.onTime?.(ts);
       if (obj?.message?.model) cb.onModel?.(String(obj.message.model));
       if (obj.type === "user") {
-        const rawC = obj?.message?.content;
-        const txt =
-          typeof rawC === "string"
-            ? rawC
-            : Array.isArray(rawC)
-              ? rawC.map((x) => x?.text || "").join("\n")
-              : "";
+        const txt = claudePromptText(obj.message?.content);
         const prompt = cleanUserPrompt(txt);
         if (prompt) cb.onUser?.(prompt, ts);
       } else if (obj.type === "assistant" && Array.isArray(obj?.message?.content)) {
         for (const b of obj.message.content) {
-          if (!b || typeof b !== "object") continue;
+          if (!b || typeof b !== "object" || !isPublicHistoryPart(b)) continue;
           if (b.type === "tool_use") {
             const nm = String(b.name || "");
             const inp = b.input || {};
@@ -648,7 +645,7 @@ function buildLiveSessionOrchestration({
   const subagents = _loadRealSubagentsForSession(session, baseHome);
   // 重新分配会话不会更新原生日志。同名项目也要按归属和根目录重新解析相对文件路径。
   const sig = JSON.stringify([
-    logPath, logPath ? statToken(logPath) : "0", session.activityState, session.updatedAt,
+    logPath, logPath ? statToken(logPath) : "0", session.nativeId, session.activityState, session.updatedAt,
     isRealProj, session.projectId, session.projectPath, session.projectName,
     session.title, session.summary, session.gitRepoRoot, session.gitBranch, session.isWorktree,
     (session.files || []).map(f => [f.path, f.kind, f.gitStatus, f.gitRepoRoot]),
@@ -726,7 +723,7 @@ function buildLiveSessionOrchestration({
       onReply(reply, ts) {
         timeline.push({ id: `r-${timeline.length}`, kind: "agent_reply", text: reply, ts: ts || session.updatedAt });
       },
-    });
+    }, session.nativeId || session.id);
   }
 
   // 将真实派生子代理的启动与完成回报按时间戳织入主时间流（与右侧子代理卡片一一对应）

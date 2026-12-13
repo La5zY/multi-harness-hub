@@ -693,8 +693,7 @@ body.vscode-high-contrast-light .project-header.active-project .proj-count {
   text-overflow: ellipsis;
 }
 
-.proj-count,
-.session-files-count {
+.proj-count {
   font-size: 10px;
   color: var(--hub-muted);
   padding: 0 5px;
@@ -1162,6 +1161,7 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 .session-body {
   position: relative;
   z-index: 1;
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1331,8 +1331,7 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
 .session-time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
 /* 轻量的组入口与时间同排，保持主标题、呼吸灯和更多菜单的位置不变。 */
-.clear-file-filter,
-.session-files-toggle,
+.session-folder-links,
 .session-memory {
   flex: none;
   padding: 0 4px;
@@ -1344,10 +1343,49 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
   background: var(--hub-hover);
   cursor: pointer;
 }
-.clear-file-filter:is(:hover, :focus-visible),
-.session-files-toggle[aria-pressed="true"],
-.session-files-toggle:is(:hover, :focus-visible),
+.session-folder-links {
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(46%, 155px);
+  flex-shrink: 1;
+  padding: 0;
+  overflow: hidden;
+}
+.session-folder-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.session-folder-links button:is(:hover, :focus-visible) { background: var(--hub-hover); }
+.session-folder-links .session-output-folder { min-width: 0; }
+.session-folder-links .session-folder-more { flex: none; border-left: 1px solid var(--hub-border); }
+.session-output-folder .tree-icon.dir { width: 12px; height: 12px; }
+.session-output-folder .files-caption { font: inherit; }
+.session-folder-links:is(:hover, :focus-within),
 .session-memory:is(:hover, :focus-visible) { border-color: currentColor; }
+.ctx-item[title] span { min-width: 0; overflow-wrap: anywhere; }
+/* 窄栏保留文件夹名和时间。多个目录共用一个固定宽度的入口。 */
+@container (max-width: 240px) {
+  .session-meta:has(.session-folder-links) { flex-wrap: wrap; row-gap: 2px; }
+  .session-meta:has(.session-folder-links)::after { content: ""; flex-basis: 100%; }
+  .session-folder-links { order: 1; max-width: 100%; margin-left: auto; }
+  .session-meta:has(.session-memory) .session-folder-links {
+    min-width: min(80px, 100%);
+    max-width: calc(100% - 78px);
+  }
+  .session-meta:has(.session-folder-links) .session-memory { order: 2; }
+}
+@container (max-width: 190px) {
+  .session-meta:has(.session-memory) { flex-wrap: wrap; row-gap: 1px; }
+  .session-meta:has(.session-memory)::after { content: ""; flex-basis: 100%; }
+  .session-memory { order: 1; }
+}
 .project-memory-link {
   display: block;
   max-width: 100%;
@@ -1373,7 +1411,7 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
   overflow: hidden;
 }
 
-/* 对话专属代码文件树与项目目录树 / Per-session & project file trees */
+/* 项目与独立会话的磁盘入口 */
 .files-box { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
 
 .project-files-bar {
@@ -1397,21 +1435,12 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
   text-align: left;
   cursor: pointer;
 }
+.folder-shortcut { display: flex; flex: none; opacity: .8; }
+.folder-shortcut svg { width: 11px; height: 11px; }
 .files-caption { font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.files-box[data-file-scope="session"] .files-caption { color: var(--hub-fg); }
 .project-files-toggle:is(:hover, :focus-visible) { color: var(--hub-fg); }
-.project-files-bar .file-collab-act { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.project-files-bar .file-collab-act { margin-left: auto; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .project-files-bar:is(:hover, :focus-within) .file-collab-act { opacity: 1; }
-.clear-file-filter { font-size: 10px; }
-
-.session-files-box {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  margin: 1px 0 3px 14px;
-  padding-left: 7px;
-  border-left: 1px solid var(--hub-border);
-}
 
 .tree-row {
   position: relative;
@@ -1440,15 +1469,6 @@ body.vscode-high-contrast-light .session-item.active .session-dirty-badge {
   border-color: var(--vscode-focusBorder, rgba(96, 165, 250, 0.7));
   cursor: default;
 }
-.tree-row.files-root,
-.tree-row.session-subdir {
-  color: var(--hub-muted);
-  font-size: 10.9px;
-  font-weight: 500;
-}
-.tree-row.files-root:hover,
-.tree-row.session-subdir:hover { color: var(--hub-fg); }
-
 .tree-icon {
   width: 13px;
   height: 13px;
@@ -1514,6 +1534,9 @@ body.vscode-high-contrast-light .tree-icon.ext-code { color: #2563eb; }
 .tree-summary::before {
   content: "· ";
   opacity: 0.65;
+}
+@media (max-width: 255px) {
+  .tree-row.disk-file .tree-summary { flex-basis: 0; }
 }
 .tree-spacer {
   flex: 1 1 0;

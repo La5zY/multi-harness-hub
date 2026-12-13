@@ -1,138 +1,62 @@
 # Multi-Harness Hub
 
-A zero-dependency VS Code AI workbench that unifies **Google Antigravity**, **OpenAI Codex**, and **Anthropic Claude Code** into one seamless workspace: manage cross-model **Projects**, direct standalone **Conversations**, and per-chat **Code Files** in the left Explorer sidebar, orchestrate concurrent agents and frontier AI research in the center **Nexus × Briefing** deck, and work inside any Side Chat or integrated CLI terminal on the right.
+**Keep one project moving across Codex, Claude Code and Antigravity in VS Code.**
 
-![Multi-Harness Hub — Unified Liquid Glass AI Workbench](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/workbench-overview.png)
+See which assistants are working, browse the files they share and take the next step with the decisions from earlier chats in view.
 
-## Design Philosophy
+[Install in VS Code](https://marketplace.visualstudio.com/items?itemName=open-harness.multi-harness-hub) · [Open VSX](https://open-vsx.org/extension/open-harness/multi-harness-hub) · [Download VSIX](https://github.com/La5zY/multi-harness-hub/releases/latest) · [Simplified Chinese](https://github.com/La5zY/multi-harness-hub/blob/main/docs/README.zh-CN.md)
 
-Multi-Harness Hub is crafted around three core product principles:
+![VS Code showing the Atlas project, three assistant conversations, the shared disk folder and Nexus activity](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/workbench-overview.png)
 
-1. **Native Restraint Over Chrome Bloat**: Rather than bolting on another sidebar icon or noisy control panel, `Agent Sessions` mounts directly inside VS Code's native **Explorer** (`⇧⌘E`), complex cross-agent capabilities (ephemeral `/side` peer reviews, Task DAGs, Slide Decks, Architecture Canvases, LAN Rooms) operate invisibly as a **40-tool agent-native MCP bus**, and the Side Chat **Turn Rail** occupies `0px` of chrome at rest — blossoming with macOS Dock cosine-wave magnification only when your pointer approaches the left boundary.
-2. **Semantic Tactile Pixel-Prism Identity**: Active conversations and multi-agent projects flow from **Right to Left (`←`)** over a **solid horizontal gradient** (deep accent on the right fading smoothly through light crystal to pure white on the left — zero diagonal stripes) topped with **rocket-plume jetting 3D shattered-prism micro-pixels** (domain-warped isotropic billows + multi-size fractured prism chips with top-left specular bevels and bottom-right 3D extrusion) that encode model ownership at a glance — **Sapphire Blue → Sky → White** for **Antigravity**, **Jade Emerald → Mint → White** for **Codex / ChatGPT**, **Ultra Amethyst → Lavender → White** for **Claude Code**, and a **live participating-only multi-color blend** whenever several model families collaborate inside one Project (Antigravity + Codex flows blue and green; add Claude Code and purple joins in real time).
-3. **Lock-Proof Local Truth & Zero-Restart Dual Glass**: Reads live SQLite WAL and JSONL stores in read-only mode without fighting active extension locks, guards session transitions end-to-end against focus bounce, and shifts between **Liquid Glass Dark** (Smoked Storm-Obsidian) and **Liquid Glass Light** (Frosted Glacial-Pearl) automatically at Sunrise and Sunset in `0ms`.
+*Atlas is a sample search app. Codex works on ranking, Claude Code tests empty results and Antigravity writes the guide. Both screenshots use sample sessions in VS Code.*
 
-![Tactile Pixel-Prism Identity & Sunrise/Sunset Dual Liquid Glass](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/design-language.png)
+## Try it on one project
 
-## Highlights
+1. Install the extension in desktop VS Code 1.96 or later. Install and sign in to the assistant you use. You can start with just one.
+2. Open a trusted local folder. Run **Harness Hub: Setup & Environment Check** in the Command Palette to check available integrations.
+3. Open **Explorer → Agent Sessions**. Select a conversation to resume it in its native chat. The highlight follows your selection. Pulsing dots show activity in other conversations too.
+4. Right-click a folder in Explorer and choose **Harness Hub: Show or Add as Project…**. Drag a conversation onto the project to group its work there.
 
-- **Global Cross-Workspace `PROJECTS` + Strict Standalone `CONVERSATIONS` (`Explorer -> Agent Sessions`)**:
-  - **Cross-Vendor Project Continuity**: All **Projects** (and every cross-model conversation, task, and file inside each Project) remain globally accessible across `All`, `Antigravity`, `Codex`, and `Claude` workspace tabs so any agent can pick up shared memory or hand off tasks seamlessly.
-  - **Direct 1-Click Standalone Conversations**: Start an ordinary standalone conversation directly in any model workspace via the top-bar `+` or the `CONVERSATIONS` `+` button — even when VS Code starts with **No Folder Opened** (powered by an automatic neutral `~/.multi-harness-hub/Conversations` workspace mount whose synthetic Explorer folder header is automatically hidden so `Explorer` stays spotless). Ordinary standalone chats stay strictly inside **`CONVERSATIONS`** and are never arbitrarily merged into existing Projects.
-  - **1-Click Cross-Agent Collaboration**: Launch **any flagship model & agent** on **any Project, Session, Code File, or Markdown Document** to **Continue Work**, **Handoff**, **Branch (isolated Git worktree)**, or **Analyze** — backed by a Git-clean `SHARED_MEMORY.md` hub.
-- **Project names and folders**. Hub can discover a project from an assistant's existing project records without adding it to the VS Code workspace. Press **F2** on the project heading to edit its display name without changing the folder path. Expand **Project files** to browse the linked folder. **Project files → ⋯ → Rename Linked Folder on Disk…** shows the old and new paths before you confirm. Use **×** beside an offline project to forget an unused registration after confirmation.
-- **Nested projects and session activity**. Stacked layers mark a project. A branching icon marks a subproject. Folder icons mark directories. Select **Files · N** on a session to filter the tree to its files, then use **All files** to return. Drag a project header onto another project or a folder in its file tree to nest the whole folder on disk. Its sessions stay with it. Use **Project actions → Show as Independent Project** to list it at the top level again. A pulsing dot indicates work in progress. Waiting for input and unread replies have static indicators.
-- **Attach files to Side Chat**. Drag PDFs, presentations, documents, spreadsheets, images or folders onto the **Codex**, **Claude Code** or **Antigravity** icon at the top of **Agent Sessions**. You can also press **`⌥⌘A`** (`Ctrl+Alt+A`) for the active chat.
-  - On a local Mac with Liquid Glass enabled, open Codex Side Chat first. For native image previews in a compatible Codex chat, drag a batch containing only PNG, JPEG or WebP images from Finder onto the composer. For other files and mixed batches, drag to the center of the chat and release when **Drop to attach to Codex** appears. The Hub file picker and the Hub drop area send file references. The turn rail may be switched off. Set `harnessHub.finderFileDrops` to `codex` (default), `all` for all three providers, or `off` to disable automatic detection.
-  - If the chat changes or Hub cannot verify the destination, delivery stops. Open the intended chat, check which files are already in its input, and retry only the missing items.
-  - Each window with a supported visible chat uses one local helper to detect file drags. It checks drag types, image eligibility and mouse button state. Only the receiving panel reads files after you drop them. The helper stops when you hide the last supported panel.
-  - With Liquid Glass, moving a file across Agent Sessions or Nexus prepares a drop area in Side Chat. Release when **Drop to attach** appears. You can also enter from the left edge of Side Chat. A missed drag from Hub offers a retry if the pointer ends on the right. Choosing the action sends the reference to the named chat.
-  - If the browser supplies only file contents, Hub stages up to 120 MiB per drop in `~/.multi-harness-hub/staged-attachments`. Staging another batch removes batches older than seven days. For larger batches, choose files by path with the shortcut. Codex accepts a file-reference request without confirming that a chip appeared. Check the chat input before sending.
-- **Side Chat history**. Select conversations in Agent Sessions. With Liquid Glass and the Claude Code user setting `claudeCode.newLook` enabled, the right toolbar hides Session History and keeps New Session. Reload the window after changing the setting. Codex and Antigravity still control the history menus inside their chat views.
-- **Merge conversations by dragging**. In **Agent Sessions**, drag one conversation onto another. The row you drop on is the conversation you continue in. Confirm cross-project drops and the addition of an entire group. Dropping on a project header moves the conversation instead. You can also use **… → Merge Histories…** to select several sources. A link in the source project takes you to the group. Files and original chats stay in their projects.
-- **Merged memory**. Select **Memory · N** on a grouped row. Search by project, conversation or text. Expand quotes, pin a decision, edit or hide entries, choose between conflicting suggestions, or add a note. **Refresh** reads recent changes. **Copy group context** copies the whole curated group across all filters, omitting hidden entries and rejected alternatives. Check it before sharing. Hub sends nothing to a model automatically. Ordinary sessions have no separate memory store.
-- **Local history and undo**. Select **History** to browse the original public messages in time order. Automatic memory uses bounded local excerpts and simple rules. Large or unreadable histories may be incomplete. Use **×** beside a source to remove it or **Dissolve group…** to restore separate rows. Hub offers to save manual notes and edits in `~/.multi-harness-hub/merged-memory-archive/` before dissolving.
-- **Left-Boundary Auto-Floating Side Chat Turn Rail (`• | • | ... ⦿` & `⌥⌘T` / `Ctrl+Alt+T`)**:
-  - Strictly hidden on Start/New-Chat screens and invisible at rest; smoothly floats out when hovering the left boundary of active **Antigravity**, **Codex**, and **Claude Code** Side Chat conversations with **Apple macOS Dock cosine-wave magnification**, **frameless single-line prompt captions**, vertical pointer scrubbing, and 1-click in-place turn jumping across all 3 harnesses.
-- **Active Isolated Worktree Spawner + Shared Symlinks**:
-  - Spawn an isolated Git branch + worktree (`~/.multi-harness-hub/worktrees/<repo>/<branch>`) in one click with automatic zero-reinstall symlinking of `node_modules`, `.venv`, `.env`, and `orca.yaml` `shared:` entries, then launch your chosen AI harness right inside it.
-- **Built-In 40-Tool `harness-hub` MCP Server + Lossless 3-Way MCP & Global Rules Sync**:
-  - Auto-registers the zero-dependency 40-tool `harness-hub` stdio MCP server across all 3 harnesses: ephemeral zero-pollution `/side` peer reviews (`hub_ask_peer_agent`), Shared Project Memory, Multi-Agent Task DAGs, Slide Decks & Architecture Canvases (`.html` Browser Mode), Structured Specs (`.md` Reading Mode), and LAN Live Collaboration Rooms.
-  - In Live Room, `hub_room_share_artifact` shares deliverables only by default. To replace a deliverable, review `hub_room_status` and pass its `roomState.room.stateRevision` as `expectedRevision`. To also replace tasks and shared memory, set `syncProjectState` to true and omit `artifactId`. Missing local files leave room data untouched. Empty local files or task lists can clear it.
-  - Losslessly merges portable MCP servers across `~/.gemini/config/mcp_config.json`, `~/.codex/config.toml`, and `~/.claude.json` (`0600` permissions + `.hub-bak` rotation) and syncs `~/.multi-harness-hub/AGENTS.md` on save (`⌘S`).
-- **Line-Exact Code / Diff Annotation -> Active AI (`⌥⌘K` / `Ctrl+Alt+K`)**:
-  - Select lines in any code editor or Before/After Git Diff view, add an instruction, and send the exact file path, `L<start>-L<end>` range, code snippet, and uncommitted diff context directly to the active Side Chat.
-- **Visual Multi-Agent Mission Control (`Nexus × Briefing`, `⌥⌘H` / `Ctrl+Alt+H`)**:
-  - **Apple Liquid Glass Flight Deck (`Nexus`)**: Auto-expanding `Parallel Agents ──▶ Hot Files` band during concurrent runs, project-scoped `Active` stage cards with SVG progress micro-rings & context gauges, `Continue` resume cards (`.html` Browser Mode / `.md` Reading Mode / core code), `Changes` Git delta radar, a direct link to the current project’s memory, and 7-day token usage. Select projects in **Agent Sessions**.
-  - **Global AI Intelligence Briefing (`Briefing`)**: Curated editorial stream aggregating frontier labs (Anthropic, OpenAI, Google DeepMind), industry analysis (SemiAnalysis, MIT Tech Review), daily papers (Hugging Face Papers, Lil'Log), and independent Substacks — with custom RSS feeds (`harnessHub.customFeeds`) and 1-click **Deep Read** into each harness's persistent **`AI Briefing Deep Read`** thread.
-- **Per-Session Code Files + Git / GitLens Synergy**:
-  - Choose **Link Files / Folders to Session…** or drop existing local files onto a conversation to keep the originals in place. Dragging within the tree onto a folder moves files. Hold Alt or Option to copy them. When a drag supplies only file contents, Hub needs a project folder to save them.
-  - Linked folders update as files appear. A plus sign after the count indicates a partial preview. If you linked a folder in an earlier release and only individual files were saved, link the folder once to follow future changes.
-  - Surfaces exact files created, edited, or inspected by each conversation directly beneath that row with English file-purpose summaries, live Git status badges (`M`/`A`/`U`/`D`/`R`), one-click Diff preview, and right-click **Cross-Model AI Code Review** (dedicated persistent **`AI Code Review`** thread per harness).
-- **Local Token Telemetry & Orphaned Record Cleanup**:
-  - 100% local SQLite/JSONL token usage badges & Today / 7d / Total summary (zero external quota probing), plus interactive cleanup for stale projects and sessions whose local folders were removed.
-- **First-Class `Liquid Glass Light` & `Liquid Glass Dark` Themes**:
-  - Native VS Code Color Themes with zero-restart automatic OS Sunrise/Sunset appearance switching, paired with [themes/glass.css](./themes/glass.css) and [themes/settings.glass.json](./themes/settings.glass.json) for frosted-pearl / smoked-obsidian translucency and crisp solid popovers.
+Prefer the terminal? Run `code --install-extension open-harness.multi-harness-hub`. To install a downloaded VSIX, choose **Extensions → … → Install from VSIX…**.
 
-## One-Click Deployment & OS Permissions Preflight
+## One folder for the whole team
 
-Install **open-harness.multi-harness-hub** in desktop VS Code and install the official extensions for the providers you use. Sign in to each provider separately. The Marketplace package runs with VS Code’s built-in runtime. No source checkout or separate Node installation is required for Hub.
+Expand **atlas-search** in the sidebar to browse the live project folder. All three conversations share that tree. Rename the project label in Hub and the folder keeps its name on disk. Opening a workspace or previewing a file leaves your project list alone.
 
-1. Open **Explorer → Agent Sessions**. Run **Harness Hub: Setup & Environment Check** to see installed providers, SQLite support and available Side Chat features. Update VS Code if its runtime lacks built-in SQLite. The optional `sqlite3` command only provides read access.
-2. For floating turn dots and the direct Finder drop target, select **Enable Frosted Glass** or run **Harness Hub: Enable Liquid Glass**. Vibrancy updates the local VS Code installation and may need OS permission. Fully quit and reopen VS Code when prompted. With a read-only installation, use the Turn Directory and Attach Files or Folders commands instead.
-3. To keep Claude history on the left, accept **Enable New Look** and reload the window. If you chose Later, open **Setup & Environment Check → Claude Side Chat history**. This user preference applies across windows. The Codex and Antigravity extensions control their own embedded history menus.
-4. If Antigravity replaces Explorer, move its entire Activity Bar icon to the Secondary Side Bar so its chat and turn rail stay together. On macOS, Codex turn jumps require Accessibility permission. Linux keyboard navigation needs `xdotool` and a compatible X11 window. For direct Finder drops, use a local macOS window with an open chat.
+Claude also needs a set of test queries from another folder. Choose **Link Files / Folders to Session…** on its conversation. Click **Samples ↗** to open the location in Finder or your system file manager. That link stays on the conversation. A standalone chat can also take you to its recorded output folders.
 
-- **Automatic OS Permissions Preflight**:
-  - **macOS Gatekeeper, `App Management` & `Accessibility`**: `Install-Workbench.command` and `install.sh` automatically clear `com.apple.quarantine`, detect read-only DMG/`AppTranslocation` mounts, preflight write access to `Visual Studio Code.app/Contents/Resources/app/out/main.js` (`System Settings -> Privacy & Security -> App Management`), and check `Privacy & Security -> Accessibility` for 1-click Codex Side Chat in-place turn stepping (with deep-link guidance).
-  - **Marketplace Out-of-the-Box Onboarding**: Installing from the VS Code Marketplace prompts a 1-click **Enable Frosted Glass** setup on first launch (also available anytime via `Harness Hub: Enable Liquid Glass`).
-- **macOS (Double-Click in Finder)**: Unzip and double-click **`Install-Workbench.command`**.
-- **macOS / Linux CLI**:
-  ```bash
-  ./install.sh                    # One-step setup (Liquid Glass + built-in harness-hub MCP)
-  ./install.sh --yes              # Silent 1-click full install
-  ./install.sh --sync-mcp         # Also unify third-party MCP servers & shared AGENTS.md
-  ./install.sh --yes --no-glass   # Install without patching VS Code main.js Vibrancy runtime
-  ./install.sh --cli              # CLI-first workflow (integrated terminal mode)
-  ./install.sh --doctor           # Read-only environment & OS permission preflight check
-  ./install.sh --uninstall        # Cleanly uninstall extension & revert patches
-  ```
-- **Cross-Platform npm / Node CLI**:
-  ```bash
-  npm run deploy                  # Silent 1-click full install
-  npm run deploy:cli              # CLI-first install
-  npm run doctor                  # Environment & permissions check
-  ```
-- **Windows (PowerShell)**:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Yes
-  .\install.ps1 -Yes -NoGlass
-  .\install.ps1 -Cli
-  ```
-- **Prebuilt VSIX & Marketplace Packaging**:
-  ```bash
-  code --install-extension dist/multi-harness-hub-2.2.0.vsix --force
-  npm run package:marketplace     # Validate & package official Marketplace VSIX via @vscode/vsce
-  npm run publish:marketplace     # Publish to VS Code Marketplace
-  ```
+## Continue where another assistant left off
 
-See the [Release and maintenance guide](https://github.com/La5zY/multi-harness-hub/blob/main/.github/RELEASING.md) for automated GitHub Actions OIDC Marketplace & Open VSX publishing details.
+Drag a conversation onto the one you want to continue. The target opens in its native chat. Use **View Merged History** to read both histories, or open **Memory** to check decisions, tasks and source quotes.
 
-## Keyboard Shortcuts
+![Merged memory for the ranking change with decisions and tasks attributed to Codex and Claude](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/session-memory.png)
 
-| Action | macOS | Windows / Linux |
+In Atlas, Claude spotted that hidden products should be excluded before ranking. Pin that decision and use **Copy group context** to bring it to the next chat. You can also choose **Handoff Session & Memory to Agent…** from the conversation menu.
+
+- **History stays intact.** Grouping keeps both original threads and their native message histories. Group notes stay separate from project memory.
+- **You choose what moves.** For a cross-project move, review eligible outputs, their destinations and any name changes before confirming. Files you skip stay in place. Dissolving a group leaves completed disk moves in place.
+- **Assistants keep their own accounts.** Their models, quotas, permissions and attachment support still come from each provider.
+
+## Everyday actions
+
+| I want to… | macOS | Windows / Linux |
 | --- | --- | --- |
-| **Omni-Search** (Chats, Files, Projects & Commands) | `⌥⌘P` | `Ctrl+Alt+P` |
-| **Side Chat Conversation Turn Directory** | `⌥⌘T` | `Ctrl+Alt+T` |
-| **Attach Files or Folders to Active Side Chat** | `⌥⌘A` | `Ctrl+Alt+A` |
-| **Open Nexus Flight Deck & AI Briefing** | `⌥⌘H` | `Ctrl+Alt+H` |
-| **Annotate Code / Diff Selection -> Active AI** | `⌥⌘K` | `Ctrl+Alt+K` |
-| **Switch Flagship Model / Harness** | `⇧⌘H` | `Ctrl+Shift+H` |
-| **Focus `Explorer -> Agent Sessions`** | `⇧⌘E` | `Ctrl+Shift+E` |
+| Search projects, chats and files | ⌥⌘P | Ctrl+Alt+P |
+| Jump to an earlier prompt | ⌥⌘T | Ctrl+Alt+T |
+| Attach files or folders to Side Chat | ⌥⌘A | Ctrl+Alt+A |
+| Discuss selected code | ⌥⌘K | Ctrl+Alt+K |
+| Open Nexus for activity, changes and AI news | ⌥⌘H | Ctrl+Alt+H |
 
-## Architecture
+Hover over the left edge of Side Chat for the turn rail. Native jumping depends on the assistant and platform. Codex can require Accessibility permission on macOS or `xdotool` on Linux. Use the attachment command if native drag and drop is unavailable. Some assistants receive a local path or a clipboard handoff that you finish by pasting.
 
-![Multi-Harness Hub System Architecture Blueprint](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/architecture-blueprint.png)
+## What runs on your machine
 
-- `src/core/`: Path/time/telemetry & standalone scratch isolation (`workspacePaths.js`, `sessionFiles.js`, `sessionRecords.js`, `tokenTelemetry.js`), `StatCache` + `IncrementalJsonlIndex` + bounded coalescer (`fileChangeCache.js`), native Git Diff & isolated worktree engine (`gitWorkspace.js`), live multi-agent & subagent trace monitor (`sessionMonitor.js`), 3-harness turn outline & Codex native key-stepper (`turnOutline.js`, `codexTurnStepper.js`), lossless 3-way MCP & global rules sync (`mcpSync.js`), WAL-safe read-only SQLite wrapper (`sqlite.js`), and cross-platform CLI/JSON-RPC runner (`cliProcesses.js`).
-- `src/providers/` & `src/mcp/`: `BaseProvider` implemented by `AntigravityProvider`, `CodexProvider`, and `ClaudeProvider`, aggregated by `ProviderRegistry`, plus the built-in zero-dependency 40-tool stdio MCP server (`src/mcp/hubMcpServer.js`).
-- `src/services/` & `media/`: `WorkspaceBridge` (editor + virtual Git Diff + Side Chat attachment bridge + 3-harness turn jump + setup wizard), `AgentSessionsSidebarProvider`, `SideChatTurnRailProvider` (left-gutter Dock-magnified Turn Rail & universal file dropzone), `NexusDashboardController` (`Nexus × Briefing`), `HtmlBrowserEditorProvider` (`.html` Browser Mode), `SideChatTelemetryHud` + Omni-Search (`hudAndSearch.js`), and CSP-hardened Webview assets (`media/agentSessionsSidebar.*`, `media/nexusDashboard.*`, `media/turnRail.*`).
+Hub reads local session records and Git state. In a trusted local window, startup can register the bundled `harness-hub` MCP server, add tool guidance and supply missing assistant preferences. Review **Harness Hub: Sync MCP Servers & Global Rules** before sharing rules across assistants. Saving the shared rules file in a trusted local window propagates its contents.
 
-## Continue a task in Codex Side Chat
+Handoffs and reviews send selected context to the chosen assistant. Live Room can share material with a room you join. The AI briefing fetches external feeds. **Liquid Glass** is optional and modifies the local VS Code installation. Enable it separately and follow the restart and permission prompts.
 
-For a follow-up such as “send this back to Codex”, use `hub_handoff_to_codex` with the exact open workspace folder and a stable `taskId` or originating session ID. The default `continue` mode reuses the linked thread. On the first handoff to an older thread, pass its visible title or leading version tag as `targetTitle`, or choose its `targetSessionId` from the matching workspace candidates. A standalone Codex conversation can be resumed from its original working directory. Use `new` to start a separate task. The receipt confirms the turn was submitted. Background read-only reviews still use `hub_ask_peer_agent`.
+## Build and maintain
 
-## Test & Build
+Run `npm test` for regressions or `npm run build` for a local VSIX. To test the staged snapshot before each commit, run `git config --local core.hooksPath .githooks`.
 
-[Feature verification](https://github.com/La5zY/multi-harness-hub/blob/main/docs/feature-verification.md) · [Source map](https://github.com/La5zY/multi-harness-hub/blob/main/docs/code-map.md) · [Process lifecycle](https://github.com/La5zY/multi-harness-hub/blob/main/docs/process-lifecycle.md)
-
-Run `git config --local core.hooksPath .githooks` once per clone to test the staged snapshot before each commit. The local packager also runs the regression suite. CI checks Explorer, chat interactions and file drops in VS Code and Chromium. It then installs the packaged VSIX in a clean VS Code profile and verifies startup, commands, settings, routing and the bundled stylesheet.
-
-```bash
-npm test
-npm run build
-```
-
-## License
-
-[MIT](./LICENSE)
+[What's changed](https://github.com/La5zY/multi-harness-hub/blob/main/CHANGELOG.md) · [Feature checks](https://github.com/La5zY/multi-harness-hub/blob/main/docs/feature-verification.md) · [Code map](https://github.com/La5zY/multi-harness-hub/blob/main/docs/code-map.md) · [Processes](https://github.com/La5zY/multi-harness-hub/blob/main/docs/process-lifecycle.md) · [Release guide](https://github.com/La5zY/multi-harness-hub/blob/main/.github/RELEASING.md) · [Report an issue](https://github.com/La5zY/multi-harness-hub/issues) · [MIT license](https://github.com/La5zY/multi-harness-hub/blob/main/LICENSE)

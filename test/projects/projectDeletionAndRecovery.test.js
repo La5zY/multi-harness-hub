@@ -38,6 +38,159 @@ function fixture(t) {
   return dir;
 }
 
+test("open the actual output directory with the OS and reject stale paths or file substitutions", async t => {
+  const home = fixture(t);
+  const { createRichDoc } = require("../../src/core/studioArtifacts");
+  const { fileURLToPath, pathToFileURL } = require("node:url");
+  const root = path.join(home, "项目 A %");
+  const special = path.join(home, process.platform === "win32" ? "工作 # 1" : "工作 # 1?");
+  fs.mkdirSync(root);
+  fs.mkdirSync(special);
+  const old = { Uri: vscode.Uri, env: vscode.env, window: vscode.window };
+  t.after(() => Object.assign(vscode, old));
+  const opened = [], warnings = [];
+  vscode.Uri = { file: pathToFileURL };
+  vscode.env = { openExternal: uri => { opened.push(fileURLToPath(uri)); return true; } };
+  vscode.window = { ...old.window, showWarningMessage: msg => warnings.push(msg) };
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), { _registry: { _baseHome: home } });
+  const ref = dir => ({ path: dir, kind: "linked", linked: true, isDir: true });
+  const row = { harness: "codex", id: "first", files: [ref(special)] };
+  const data = { projects: [{ path: root, canOpenFolder: true, sessions: [row] }] };
+  const outputs = () => view._sidebarFiles(data, []).projects[0].outputs;
+  assert.deepEqual(outputs(), []);
+  const output = path.join(root, "notes.md");
+  createRichDoc({ projectPath: root, baseHome: home, outputPath: output, title: "Notes", markdown: "Visible" });
+  assert.deepEqual(outputs(), [{ path: fs.realpathSync.native(output), sources: ["Notes"] }]);
+  assert.deepEqual(outputs(), outputs());
+  const open = (folderPath, sessionKey = "codex:first") => view._handleMessage({ type: "openOutputFolder", folderPath, sessionKey });
+  await open(root);
+  assert.deepEqual(opened, [], "the project root cannot be opened as a conversation shortcut");
+  assert.equal(warnings.length, 1);
+  warnings.length = 0;
+  data.standaloneSessions = [{ harness: "claude", id: "loose", files: [ref(root)] }];
+  outputs();
+  // 另一会话仍有入口也不能让过期请求绕过当前会话的归属检查。
+  await open(fs.realpathSync.native(root));
+  await open(fs.realpathSync.native(special), "claude:loose");
+  await open(fs.realpathSync.native(special), "");
+  assert.deepEqual(opened, []);
+  assert.equal(warnings.length, 3);
+  warnings.length = 0;
+  await open(fs.realpathSync.native(root), "claude:loose");
+  await open(fs.realpathSync.native(special));
+  data.standaloneSessions[0].files.push(ref(special));
+  outputs();
+  await open(fs.realpathSync.native(special), "claude:loose");
+  data.standaloneSessions[0].files.pop();
+  outputs();
+  await open(fs.realpathSync.native(special), "claude:loose");
+  assert.equal(warnings.length, 1);
+  warnings.length = 0;
+  await open(home);
+  await open(output);
+  const realRoot = fs.realpathSync.native(root), realSpecial = fs.realpathSync.native(special);
+  fs.renameSync(root, root + "-old");
+  fs.mkdirSync(root);
+  await open(realRoot, "claude:loose");
+  fs.rmdirSync(special);
+  fs.writeFileSync(special, "file replacing a directory");
+  await open(realSpecial);
+  assert.deepEqual(opened, [realRoot, realSpecial, realSpecial]);
+  assert.equal(warnings.length, 4);
+  assert.deepEqual(outputs(), []);
+  view._sidebarFiles({ projects: [] }, []);
+  await open(realRoot, "claude:loose");
+  assert.equal(warnings.length, 5);
+});
+
+test("session review resolves current paths in the host and ignores stale rows", async t => {
+  const root = fixture(t), key = "codex:review", file = path.join(root, "local.md"), reviews = [];
+  const session = { gitRepoRoot: root, files: [{ path: file, gitRepoRoot: root }] };
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _visibleSessions: new Map([[key, session]]), reviewGitDiffWithActiveAi: scope => reviews.push(scope),
+  });
+  for (const sessionKey of [key, "codex:stale"]) {
+    await view._handleMessage({ type: "reviewGitDiff", sessionKey, repoRoot: "other", filePaths: ["outside"] });
+  }
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0].repoRoot, root);
+  assert.deepEqual(reviews[0].filePaths, [file]);
+});
+
+test("merged links can be removed at their source without hiding edits or touching regrouped sessions", async t => {
+  const home = fixture(t), dir = path.join(home, "reference");
+  fs.mkdirSync(dir);
+  const file = path.join(dir, "notes.md");
+  fs.writeFileSync(file, "preserve");
+  const { mergeSessionGroups, ungroupSession } = require("../../src/core/sessionGroups");
+  const { transferFileSystemEntries, getSessionExtraFiles, finalizeSessionFiles } = require("../../src/core/fileTreeSync");
+  const key = "codex:target", source = "claude:original";
+  const linked = () => getSessionExtraFiles(source, { baseHome: home });
+  assert.ok((await transferFileSystemEntries(null, { baseHome: home, targetSessionKey: source,
+    sourcePaths: [dir, file], mode: "linkSessionOnly" })).ok);
+  mergeSessionGroups(key, [source], home);
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _registry: { _baseHome: home }, _visibleSessions: new Map([[key, { title: "Target", mergedSourceKeys: [source] }]]),
+    onExternalFsMutated() {},
+  });
+  const old = vscode.window;
+  t.after(() => { vscode.window = old; });
+  const unlink = () => view._handleMessage({ type: "detachSessionFile", sessionKey: key, chooseLinked: true });
+  let stale = true;
+  vscode.window = { ...old, showQuickPick(items) {
+    assert.equal(items.length, 2);
+    if (stale) ungroupSession(key, home);
+    return items.find(i => i.description === dir);
+  } };
+  await unlink();
+  assert.deepEqual(linked(), [dir, file]);
+  stale = false;
+  mergeSessionGroups(key, [source], home);
+  await unlink();
+  assert.deepEqual(linked(), [file]);
+  vscode.window.showQuickPick = items => items[0];
+  await unlink();
+  assert.deepEqual(linked(), []);
+  const entries = finalizeSessionFiles({ baseHome: home, sessionKey: source, rawEdited: [file] });
+  assert.equal(entries[0].kind, "edited");
+  assert.equal(fs.readFileSync(file, "utf8"), "preserve");
+});
+
+test("unlinking a file shown in the project tree changes only its explicit conversation link", async t => {
+  const home = fixture(t);
+  const projectPath = path.join(home, "notes");
+  const file = path.join(projectPath, "entry.md");
+  fs.mkdirSync(projectPath);
+  fs.writeFileSync(file, "original");
+  const { transferFileSystemEntries, getSessionExtraFiles } = require("../../src/core/fileTreeSync");
+  const key = "codex:selected";
+  for (const targetSessionKey of [key, "claude:other"]) {
+    const result = await transferFileSystemEntries(null, {
+      mode: "linkSessionOnly", sourcePaths: [file], targetSessionKey, baseHome: home,
+    });
+    assert.ok(result.ok);
+  }
+  const view = Object.assign(Object.create(AgentSessionsSidebarProvider.prototype), {
+    _registry: { _baseHome: home }, _visibleSessions: new Map([[key, { title: "Notes", projectPath }]]),
+    onExternalFsMutated() {},
+  });
+  const message = { type: "detachSessionFile", chooseLinked: true, sessionKey: key };
+  const oldWindow = vscode.window;
+  t.after(() => { vscode.window = oldWindow; });
+  let confirm = false;
+  vscode.window = { ...oldWindow, showQuickPick: items => {
+    assert.deepEqual(items.map(item => item.description), [file]);
+    return confirm ? items[0] : undefined;
+  } };
+  await view._handleMessage(message);
+  assert.deepEqual(getSessionExtraFiles(key, { baseHome: home }), [file]);
+  confirm = true;
+  await view._handleMessage(message);
+  assert.deepEqual(getSessionExtraFiles(key, { baseHome: home }), []);
+  assert.deepEqual(getSessionExtraFiles("claude:other", { baseHome: home }), [file]);
+  assert.equal(fs.readFileSync(file, "utf8"), "original");
+});
+
 test("project labels survive restart and only a confirmed folder rename changes the path", async t => {
   const home = fs.realpathSync(fixture(t));
   const dir = path.join(home, "Archive");

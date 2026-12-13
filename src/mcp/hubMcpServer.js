@@ -19,6 +19,8 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+// 直接读取启动此服务的安装包，避免升级后仍向客户端报告旧版本。
+const { name, version } = require("../../package.json");
 const { readCommunicationFile } = require("../core/communicationFiles");
 const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
@@ -40,6 +42,7 @@ const {
   resolveProjectBucketDir,
   resolveHubMentionUri,
   listStudioArtifacts,
+  projectOutputPath,
   getStudioArtifact,
   deleteStudioArtifact,
   createDeck,
@@ -381,7 +384,7 @@ const MCP_TOOLS = [
       subtitle: S(),
       theme: S("midnight-glass | academic-paper | executive-slate | cyber-ember"),
       authorHarness: S(),
-      outputPath: S("Optional workspace output `.html` path (e.g. `docs/architecture-deck.html`)"),
+      outputPath: S("Optional .html path. An explicit registered projectPath defaults to a new file named after the deck in that folder."),
       slides: ARR({ type: "object" }),
     },
     ["title"]
@@ -432,7 +435,7 @@ const MCP_TOOLS = [
       prototypeHtml: S(),
       prototypeCss: S(),
       viewport: S("desktop | tablet | mobile"),
-      outputPath: S("Optional workspace output `.html` path (e.g. `docs/ui-prototype.html`)"),
+      outputPath: S("Optional .html path. An explicit registered projectPath defaults to a new file named after the canvas in that folder."),
     },
     ["title"]
   ),
@@ -460,7 +463,7 @@ const MCP_TOOLS = [
   _tool(
     "hub_doc_create",
     "Create a structured collaborative Rich Document / PRD / Research Specification exported as clean `.md` for VS Code Markdown Reading Mode.",
-    { projectPath: S(), title: S(), summary: S(), authorHarness: S(), markdown: S(), outputPath: S("Optional workspace `.md` output path (e.g. `docs/PRD.md`)"), sections: ARR({ type: "object" }) },
+    { projectPath: S(), title: S(), summary: S(), authorHarness: S(), markdown: S(), outputPath: S("Optional .md path. An explicit registered projectPath defaults to a new file named after the document in that folder."), sections: ARR({ type: "object" }) },
     ["title"]
   ),
   _tool("hub_doc_get", "Read a Rich Document / PRD deliverable and its compiled Markdown.", { projectPath: S(), artifactId: S() }, ["artifactId"]),
@@ -551,9 +554,13 @@ const MCP_TOOLS = [
  * ========================================================================== */
 
 // 三类制品创建共用相同的失败回执。写入冲突时没有新制品，不能通知客户端打开已有文件。
-function createStudioResult(create, options) {
+function createStudioResult(create, args, projectPath, projectName) {
   try {
-    const record = create(options);
+    // 进程默认目录和从文件推断的上级目录只用于定位记忆，不能据此自动写出业务文件。
+    const explicit = projectPath && normalizePath(args.projectPath) === projectPath;
+    const outputPath = args.outputPath || (explicit
+      ? projectOutputPath(projectPath, args.title, create === createRichDoc ? "md" : "html", BASE_HOME) : "");
+    const record = create({ ...args, projectPath, projectName, outputPath, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
     return { ok: true, [record.kind]: record };
   } catch (error) {
     return { ok: false, code: error.code, error: error.message };
@@ -858,7 +865,7 @@ async function executeMcpTool(name, rawArgs = {}) {
     case "hub_studio_delete":
       return deleteStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
     case "hub_deck_create":
-      return createStudioResult(createDeck, { ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
+      return createStudioResult(createDeck, args, projectPath, projectName);
     case "hub_deck_get": {
       const deck = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
       return deck && deck.kind === "deck" ? { ok: true, deck } : { ok: false, error: `Deck not found: ${args.artifactId}` };
@@ -876,7 +883,7 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     /* ---- Visual Canvas & Prototype ---- */
     case "hub_canvas_create":
-      return createStudioResult(createCanvas, { ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
+      return createStudioResult(createCanvas, args, projectPath, projectName);
     case "hub_canvas_get": {
       const cv = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
       return cv && cv.kind === "canvas" ? { ok: true, canvas: cv } : { ok: false, error: `Canvas not found: ${args.artifactId}` };
@@ -890,7 +897,7 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     /* ---- Rich Docs / PRD ---- */
     case "hub_doc_create":
-      return createStudioResult(createRichDoc, { ...args, projectPath, projectName, authorHarness: args.authorHarness || "agent", baseHome: BASE_HOME });
+      return createStudioResult(createRichDoc, args, projectPath, projectName);
     case "hub_doc_get": {
       const doc = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
       return doc && doc.kind === "doc" ? { ok: true, doc } : { ok: false, error: `Document not found: ${args.artifactId}` };
@@ -1035,7 +1042,7 @@ async function handleMcpJsonRpcRequest(msg) {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
           },
-          serverInfo: { name: "multi-harness-hub", version: "2.0.0" },
+          serverInfo: { name, version },
         },
       };
     }

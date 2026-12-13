@@ -10,13 +10,14 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFile, execFileSync } = require("node:child_process");
 const { HOME, normalizePath } = require("./workspacePaths");
+const { isExplicitSessionLink } = require("./sessionFiles");
 const { withFileLockSync, atomicWriteTextSync, readJsonStore } = require("./fileStore");
 const { statToken, withRegularFile, readUtf8Range } = require("./fileChangeCache");
 const {
   applyPathRemaps,
   extractEntrySummary,
   decorateEntriesWithSummaries,
-  buildSessionFileHierarchy,
+  linkedDirectoryFiles,
 } = require("./fileTreeSync");
 
 const DEFAULT_SHARED_WORKTREE_PATHS = [
@@ -208,6 +209,28 @@ function readWorktreePointer(dotGit) {
   return snapshot && { raw: snapshot.text.trim(), token: snapshot.token };
 }
 
+// Git for Windows 可在指针中展开短文件名。仅在两个路径都能解析到同一磁盘位置时接受别名。
+function sameGitLocation(left, right) {
+  if (!left || !right) return false;
+  try { return fs.realpathSync.native(left) === fs.realpathSync.native(right); }
+  catch { return false; }
+}
+
+// 手动选择 Git 工作树时，主仓也必须反向指向该目录。
+function verifiedWorktreeMain(root) {
+  const dotGit = path.join(root, ".git");
+  const target = readWorktreePointer(dotGit)?.raw.match(/^gitdir:\s*(.+)$/i)?.[1];
+  if (!target) return "";
+  const admin = path.resolve(root, target.trim());
+  const worktrees = path.dirname(admin);
+  const git = path.dirname(worktrees);
+  if (path.basename(worktrees) !== "worktrees" || path.basename(git) !== ".git") return "";
+  const main = path.dirname(git);
+  const backlink = readWorkspaceSnapshot(main, path.join(admin, "gitdir"), 64 * 1024)?.text.trim();
+  if (!backlink) return "";
+  return sameGitLocation(path.resolve(admin, backlink), dotGit) ? main : "";
+}
+
 // 解析真实主 Git 仓库根目录（若目标处于隔离 Worktree，自动通过 `.git` 指针文件或持久化的 `RailPlacement` 台账溯源回主仓目录）
 // Resolve the main Git repository root via live `.git` worktree pointer OR persisted `RailPlacement` ledger after worktree cleanup
 function resolveMainGitRepoRoot(targetPath, baseHome = HOME) {
@@ -296,7 +319,7 @@ function parsePorcelainStatusZ(raw, repoRoot) {
     else if (x === "D" || y === "D") code = "D";
     else if (x === "R" || y === "R") code = "R";
 
-    const absPath = normalizePath(path.join(repoRoot, relPath));
+    const absPath = path.join(repoRoot, relPath);
     files.set(absPath, {
       code,
       xy: `${x}${y}`,
@@ -463,6 +486,20 @@ function getRepoGitSnapshot(repoRoot, { force = false } = {}) {
   return snapshot;
 }
 
+// 徽标、侧栏和搜索面板共用同一范围。项目是仓库子目录时，空清单也不能扩大到整个仓库。
+function gitReviewForSession(s) {
+  const root = s.gitRepoRoot;
+  const project = s.worktreeProjectPath || (s.belongsToRealProject && s.projectPath);
+  const repoRoot = root && project && hasProjectPrefix(project, root) ? project : root;
+  const local = (s.files || []).filter(f =>
+    repoRoot && !f.isDir && f.gitRepoRoot === root && hasProjectPrefix(f.path, repoRoot));
+  const dirty = local.filter(f => f.gitStatus);
+  return {
+    repoRoot, filePaths: (dirty.length ? dirty : local).map(f => f.path),
+    label: s.title, sourceHarness: s.harness, dirtyCount: dirty.length,
+  };
+}
+
 // 批量为聚合后的 projects 与 sessions 注入 Git 分支、脏文件徽标与 Worktree 拓扑（按唯一 repo 去重查询）
 // Enrich aggregated projects and sessions with Git branch, file status badges, and worktree metadata
 function enrichHubDataWithGit(data, { force = false } = {}) {
@@ -479,28 +516,31 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     return snapByRoot.get(root);
   };
 
-  // 以侧栏实际归属为准。独立会话、离线项目和不同工作树仍保留自己的目录入口。
-  const projectRoots = new Map();
-  for (const project of data.projects || []) {
-    if (project.isVirtual || !project.canOpenFolder || !project.path) continue;
-    for (const session of project.sessions || []) {
-      projectRoots.set(session.harness + ":" + session.id, project.path);
-    }
-  }
-
   // 为单条对话挂载其关联文件的实时 Git 增删改状态微标与分支 Worktree 信息
   const enrichSession = (s) => {
-    let primarySnap =
-      (s.filesRootPath ? resolveSnapForPath(s.filesRootPath) : null) ||
-      (s.projectPath ? resolveSnapForPath(s.projectPath) : null);
-    let dirtyCount = 0;
+    const entries = Array.isArray(s.files) ? s.files : [];
+    const project = s.belongsToRealProject && s.projectPath;
+    const projectSnap = s.projectPath && resolveSnapForPath(s.projectPath);
+    let primarySnap = project ? projectSnap : (s.filesRootPath && resolveSnapForPath(s.filesRootPath)) || projectSnap;
+    let worktreeProjectPath;
+    // 只允许实际写入、且双向指针验证通过的关联工作树接管项目审查。外部参考资料不参与选仓。
+    if (project && projectSnap && s.filesRootPath) {
+      const worktree = findGitRoot(s.filesRootPath);
+      if (worktree && worktree !== projectSnap.repoRoot && sameGitLocation(verifiedWorktreeMain(worktree), projectSnap.repoRoot)) {
+        // 子项目只能切换到工作树中相同的相对目录，不能扩大到同仓的其他项目。
+        const scope = path.join(worktree, path.relative(projectSnap.repoRoot, project));
+        if (entries.some(f => f.kind === "edited" && !isExplicitSessionLink(f) && hasProjectPrefix(f.path, scope))) {
+          primarySnap = resolveSnapForPath(worktree) || projectSnap;
+          if (primarySnap.repoRoot === worktree) worktreeProjectPath = scope;
+        }
+      }
+    }
 
     // 显式文件与用户挂载的目录子项共享同一份仓库快照和计数。
     const enrichFile = f => {
       const snap = resolveSnapForPath(f.path);
-      if (!primarySnap && snap) primarySnap = snap;
+      if (!primarySnap && snap && (!project || hasProjectPrefix(f.path, project))) primarySnap = snap;
       const st = snap?.files?.get(normalizePath(f.path));
-      if (st) dirtyCount++;
       return {
         ...f,
         summary: f.summary !== undefined ? f.summary : extractEntrySummary(f.path, Boolean(f.isDir)),
@@ -508,31 +548,19 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
         gitRepoRoot: snap ? snap.repoRoot : "",
       };
     };
-    const nextFiles = (Array.isArray(s.files) ? s.files : []).map(enrichFile);
-
-    // 项目内即使只关联了一个文件，也按项目相对路径筛选。独立会话的单文件不扫描同级目录。
-    const linkedFiles = [];
-    const projectRoot = projectRoots.get(s.harness + ":" + s.id);
-    const inProject = projectRoot && nextFiles[0]?.path && hasProjectPrefix(nextFiles[0].path, projectRoot);
-    const fileTree = nextFiles.length > 1 || nextFiles[0]?.isDir || inProject
-      ? buildSessionFileHierarchy(nextFiles, s.filesRootPath, projectRoot, file => {
-          const child = enrichFile(file);
-          linkedFiles.push(child);
-          return child;
-        })
-      : null;
-
-    return {
+    const linked = linkedDirectoryFiles(entries);
+    const session = {
       ...s,
-      files: nextFiles.concat(linkedFiles),
-      fileTree,
-      filesRootSummary: fileTree?.summary || "",
+      files: entries.concat(linked.files).map(enrichFile),
+      linkedFilesTruncated: linked.truncated,
+      worktreeProjectPath,
       gitRepoRoot: primarySnap ? primarySnap.repoRoot : "",
       gitBranch: primarySnap ? primarySnap.branch : "",
-      gitDirtyCount: dirtyCount,
       gitRepoDirtyCount: primarySnap ? primarySnap.dirtyCount : 0,
       isWorktree: Boolean(primarySnap?.isWorktree),
     };
+    session.gitDirtyCount = gitReviewForSession(session).dirtyCount;
+    return session;
   };
 
   const enrichedSessionsByKey = new Map();
@@ -657,48 +685,35 @@ function readWorkspaceSnapshot(root, file, byteLimit, observed) {
   } catch { return null; }
 }
 
+// 只把独立的 .. 路径段视为越界。Git 统一使用 /，POSIX 文件名中的反斜杠要原样保留。
+function gitRelativePath(root, file) {
+  const rel = path.relative(root, file);
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join("/");
+}
+
 // 采集 Git 变更，包括暂存、未暂存和请求范围内的新文件。
 async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 } = {}) {
-  let effectiveRoot = normalizePath(repoRoot);
-  const rawList = (Array.isArray(filePaths) ? filePaths : [])
-    .map((p) => String(p || "").trim())
-    .filter(Boolean);
-
-  if (!effectiveRoot && rawList.length > 0) {
-    effectiveRoot = findGitRoot(normalizePath(rawList[0]));
+  if (!Array.isArray(filePaths) || filePaths.some(file => typeof file !== "string" || !file || file.includes("\0"))) {
+    return { ok: false, error: "Invalid Git review paths" };
   }
+  const scopeDir = normalizePath(repoRoot) || findGitRoot(filePaths[0]);
+  const effectiveRoot = findGitRoot(scopeDir);
   if (!effectiveRoot) {
     return { ok: false, error: "Target is not inside a Git repository" };
   }
-
-  const scopeDir = effectiveRoot;
-  const gitRoot = findGitRoot(effectiveRoot);
-  if (!gitRoot) {
-    return { ok: false, error: "Target is not inside a Git repository" };
-  }
-  effectiveRoot = gitRoot;
-
-  const cleanFiles = rawList
-    .map((p) => (path.isAbsolute(p) ? normalizePath(p) : normalizePath(path.resolve(scopeDir, p))))
-    .filter(Boolean);
-
-  // 只允许采集位于当前 Git 仓库内部的文件；若传入的是升级为独立子项目的单仓子目录且未指定具体文件，自动将 Diff 限定在该子目录内
+  const scope = gitRelativePath(effectiveRoot, scopeDir);
+  if (scope === null) return { ok: false, error: "Project lies outside the Git repository" };
   const relTargets = [];
-  for (const fp of cleanFiles) {
-    const rel = path.relative(effectiveRoot, fp);
-    if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
-      relTargets.push(rel.replace(/\\/g, "/"));
-    }
+  for (const file of filePaths) {
+    const relative = gitRelativePath(scopeDir, path.resolve(scopeDir, file));
+    if (relative) relTargets.push(scope ? scope + "/" + relative : relative);
   }
-  if (cleanFiles.length > 0 && relTargets.length === 0) {
-    return { ok: false, error: "Requested filePaths are outside the Git repository" };
+  // 接力请求可能同时列出多个仓库的文件。保留本项目部分，全部越界时不能退回整仓审查。
+  if (filePaths.length && !relTargets.length) {
+    return { ok: false, error: "Requested filePaths are outside the Git project" };
   }
-  if (cleanFiles.length === 0 && scopeDir && scopeDir !== effectiveRoot) {
-    const subRel = path.relative(effectiveRoot, scopeDir);
-    if (subRel && !subRel.startsWith("..") && !path.isAbsolute(subRel)) {
-      relTargets.push(subRel.replace(/\\/g, "/"));
-    }
-  }
+  if (!filePaths.length && scope) relTargets.push(scope);
 
   const pathArgs = relTargets.length > 0 ? ["--", ...relTargets] : [];
   // Git 自己解析文字路径范围与忽略规则，包含新目录里的单个文件。全库徽标另用紧凑状态缓存。
@@ -748,7 +763,7 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
   };
 
   for (const [absPath, info] of snap.files.entries()) {
-    const posixRel = info.relPath.replace(/\\/g, "/");
+    const posixRel = info.relPath;
     changedSummaries.push(`${info.code} ${posixRel}`);
     if (info.code === "U" && untrackedSnippets.length < 4) {
       appendUntrackedPreview(absPath, posixRel);
@@ -1296,6 +1311,7 @@ function resolveProjectBucketDir(projectPath = "", projectName = "", baseHome = 
 
 module.exports = {
   resolveGitBinary,
+  verifiedWorktreeMain,
   findGitRoot,
   resolveMainGitRepoRoot,
   resolveCanonicalProjectRoot,
@@ -1305,6 +1321,7 @@ module.exports = {
   parseWorktreeListPorcelain,
   getRepoGitSnapshot,
   getProjectGitRadar,
+  gitReviewForSession,
   enrichHubDataWithGit,
   enrichDirEntriesWithGit,
   readGitFileAtRef,
