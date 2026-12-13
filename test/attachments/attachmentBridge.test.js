@@ -225,6 +225,14 @@ test("Antigravity reports each undelivered folder when clipboard fallback fails"
   assert.deepEqual(result.failures, folders.map(path => ({ path, error: "clipboard unavailable" })));
 });
 
+test("clipboard mentions preserve Windows separators and quote each spaced path independently", () => {
+  const { attachmentMention } = require("../../src/core/attachmentFiles");
+  const file = String.raw`C:\Users\Project Files\需求 1.pdf`;
+  const folder = String.raw`D:\Projects\my docs`;
+  assert.equal([file, folder, "/tmp/test"].map(attachmentMention).join(" "), `@"${file}" @"${folder}" @/tmp/test`);
+  assert.equal(attachmentMention('/tmp/a "draft"\nfile'), '@' + JSON.stringify('/tmp/a "draft"\nfile'));
+});
+
 test("Antigravity sends only files natively and quotes folder references containing spaces", async t => {
   const f = createFixture(t, { availableCommands: ["antigravity.addFileToChat"] });
   const folder = path.join(f.dir, "my docs");

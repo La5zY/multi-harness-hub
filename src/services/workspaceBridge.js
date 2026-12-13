@@ -17,7 +17,7 @@ const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
 const { SideChatSetup } = require("./sideChatSetup");
 const { isTrustedLocalWorkspace, resolveResourceProject } = require("./workspaceProjects");
-const { prepareAttachmentFiles, attachmentStamp } = require("../core/attachmentFiles");
+const { prepareAttachmentFiles, attachmentStamp, attachmentMention } = require("../core/attachmentFiles");
 const { AttachmentPreviews } = require("./attachmentPreviews");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
@@ -1913,7 +1913,7 @@ class WorkspaceBridge {
     if (remaining.length) {
       try {
         if (!stillCurrent()) throw new Error(changed);
-        const mentions = remaining.map(fp => /[\s"]/.test(fp) ? "@" + JSON.stringify(fp) : "@" + fp);
+        const mentions = remaining.map(attachmentMention);
         await vscode.env.clipboard.writeText(mentions.join(" "));
         copiedCount = remaining.length;
       } catch (error) {

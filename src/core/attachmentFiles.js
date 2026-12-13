@@ -5,6 +5,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { decodeDroppedFile } = require("./fileTreeSync");
 
+// 剪贴板里的 @ 引用是普通文本。空格只需外层引号，保留 Windows 路径的原始分隔符。
+function attachmentMention(filePath) {
+  if (/["\r\n\t]/.test(filePath)) return "@" + JSON.stringify(filePath);
+  return /\s/.test(filePath) ? `@"${filePath}"` : "@" + filePath;
+}
+
 // 直接打开文件验证读取权限。若浏览器还给了候选 URI，用同一描述符逐段核对拖入时的字节。
 async function readableAttachmentStat(filePath, bytes) {
   if (!path.isAbsolute(filePath) || /^[\\/]{2}/.test(filePath)) throw new Error("Expected an absolute local path.");
@@ -144,4 +150,4 @@ async function prepareAttachmentFiles({ filePaths, uploadedEntries, pathCopies, 
   return { resolvedPaths, failures, files };
 }
 
-module.exports = { prepareAttachmentFiles, attachmentStamp };
+module.exports = { prepareAttachmentFiles, attachmentStamp, attachmentMention };

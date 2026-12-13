@@ -4,6 +4,7 @@ All notable changes to **Multi-Harness Hub** are documented in this file.
 
 ## [2.4.4] - 2026-12-13
 
+- Keep Windows path separators intact when copying Antigravity file and folder references containing spaces.
 - Reopen the highlighted Agent Sessions conversation in its native Side Chat after a window reload. Background windows wait for focus. A new selection takes priority over a pending restore.
 - Keep merged conversations on their continuation target. Skip unavailable chats and never launch a terminal or desktop app during automatic restoration.
 
