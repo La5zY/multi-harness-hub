@@ -65,7 +65,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | --- | --- |
 | 总 | `node test/hub.test.js`。主用例区分纯断言、文件/SQLite/Git 集成、真实 stdio、HTTP/SSE，以及源码字符串契约；不要把总用例数视为端到端场景数。 |
 | 契 | `node --test test/platform/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
-| 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js`。检查点击、并发活动、项目与原生焦点、重载、读标记。 |
+| 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js` 检查窗口隔离、并发活动、点击优先级、读标记和焦点。`test/ui/mergedHistoryEditor.ui.test.js` 重载隔离的 VS Code，检查左侧高亮及发给原生侧聊的目标 ID。 |
 | 项 | `test/projects/workspaceProjects.test.js`、`test/projects/globalProjects.test.js`、`test/projects/projectNesting.test.js`、`test/projects/projectFolderSync.test.js`、`test/projects/projectDeletionAndRecovery.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
 | 并 | `test/history/mergedMemory.test.js`、`test/history/sessionGroups.test.js`、`test/history/sessionGroupController.test.js`、`test/history/mergedSessionHistory.test.js`、`test/history/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
 | 轮 | `test/navigation/turnRailHost.test.js`、`test/navigation/codexRailJump.test.js`、`test/navigation/codexAccessibilityNavigation.test.js`、`node test/ui/turnRailInteraction.ui.test.js`。覆盖路由、原生接口适配、真实浏览器点击与拖动。 |

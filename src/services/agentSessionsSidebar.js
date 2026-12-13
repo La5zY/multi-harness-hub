@@ -8,6 +8,7 @@ const vscode = require("vscode");
 const { captureAttachmentTarget, deliverSideChatDrop, localFilePath } = require("./sideChatAttachments");
 const { isTrustedLocalWorkspace, useResourceProject } = require("./workspaceProjects");
 const { resolveSessionFocus } = require("../core/sessionFocus");
+const { isSafeSessionId } = require("../core/workspacePaths");
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -60,14 +61,22 @@ const { listStudioArtifacts } = require("../core/studioArtifacts");
 const foldProjectPaths = process.platform === "darwin" || process.platform === "win32";
 
 // 通过宿主的稳定 ID 查找可继续的原生会话，包括已经离开最近列表的会话。
-function availableGroupMember(registry, key) {
+function availableNativeSession(registry, key) {
   const colon = key.indexOf(":");
   const harness = key.slice(0, colon);
   const sessionId = key.slice(colon + 1);
+  if (colon < 1 || !isSafeSessionId(sessionId) || sessionId !== sessionId.trim()) return null;
   const provider = registry.get(harness);
   const entry = provider?.findHistoryThread?.(sessionId);
+  if (entry && (entry.id !== sessionId || entry.harness !== harness)) return null;
   if (!entry && (harness === "codex" || !provider?.hasSessionOnDisk?.(sessionId))) return null;
   return { harness, sessionId, projectPath: entry?.projectPath || "" };
+}
+
+// 重载与点击遵守同一条归组规则。目标已归档时，仍可从重新出现的来源行继续。
+function resolveGroupTarget(registry, group, key) {
+  return availableNativeSession(registry, group.targetKey) ||
+    (key !== group.targetKey && availableNativeSession(registry, key));
 }
 
 class AgentSessionsSidebarProvider {
@@ -100,6 +109,9 @@ class AgentSessionsSidebarProvider {
     this._focusStoragePrefix = "sessionFocus." + slot + ".";
     this._manualSelection = focusStore?.get(this._selectionStorageKey) || focusStore?.get("hubSelection." + windowKey)
       || { sessionKey: "", projectId: "", projectPath: "" };
+    // 保存本次启动的选择。Webview 重建、日志更新和后台任务都不能重新安排恢复。
+    const key = this._manualSelection.sessionKey;
+    this._startupRestore = typeof key === "string" && key ? { key } : null;
     this._focusByHarness = new Map();
     this._currentOpenSessionKey = this.getOpenSessionState(this._activeHarness).openSessionKey;
     this._launchInFlightCount = 0;
@@ -376,6 +388,7 @@ class AgentSessionsSidebarProvider {
   }
 
   selectHubRow(sessionKey = "", projectId = "", projectPath = "") {
+    this.cancelSessionRestore();
     const current = this._manualSelection;
     if (current.sessionKey === sessionKey && current.projectId === projectId && current.projectPath === projectPath) return;
     this._manualSelection = { sessionKey, projectId, projectPath };
@@ -390,6 +403,44 @@ class AgentSessionsSidebarProvider {
 
   openNativeSession(harness, sessionId, projectPath = "") {
     return this._handleMessage({ type: "openSession", harness, sessionId, projectPath, forceScroll: true });
+  }
+
+  // 新操作即使再次点中原行，也要取消尚未完成的自动导航。
+  cancelSessionRestore() {
+    this._startupRestore?.focusListener?.dispose();
+    this._startupRestore = null;
+  }
+
+  // 每次启动最多恢复一次，只打开已存在的原生会话。后台窗口首次获得焦点时再执行。
+  async restoreSelectedSession() {
+    const pending = this._startupRestore;
+    if (!pending || pending.started) return;
+    if (vscode.window.state?.focused === false) {
+      pending.focusListener ??= vscode.window.onDidChangeWindowState(state => {
+        if (state.focused) void this.restoreSelectedSession();
+      });
+      return;
+    }
+    pending.started = true;
+    try {
+      const cfg = readHubConfig();
+      if (!isTrustedLocalWorkspace(vscode) || !["auto", "extension"].includes(cfg.launchMode)) return;
+      const { key } = pending;
+      const group = readSessionGroups(this._registry._baseHome)
+        .find(g => g.targetKey === key || g.sourceKeys.includes(key));
+      const member = group ? resolveGroupTarget(this._registry, group, key) : availableNativeSession(this._registry, key);
+      if (!member || !cfg.enabledHarnesses.includes(member.harness)) return;
+      const canRestore = () => this._startupRestore === pending && vscode.window.state?.focused !== false;
+      const result = await this._launchInOrder(member.harness, {
+        mode: "extension", nativeSessionOnly: true, sessionId: member.sessionId,
+        projectPath: member.projectPath, isNew: false, canRestore,
+      });
+      if (result?.ok) this.scheduleRefresh(0);
+    } catch (error) {
+      console.warn("Hub could not restore the selected conversation:", error.message);
+    } finally {
+      this.cancelSessionRestore();
+    }
   }
 
   // 保留调用方的文件或子项目范围，只在无选择时使用当前工作区。
@@ -894,6 +945,7 @@ class AgentSessionsSidebarProvider {
       case "newSession":
       case "openSession":
       case "openInTerminal": {
+        this.cancelSessionRestore();
         let targetHarness = msg.harness || "antigravity";
         const isExternalLaunch = msg.type === "openInTerminal";
         let nativeSessionOnly = false;
@@ -905,22 +957,20 @@ class AgentSessionsSidebarProvider {
           const group = readGroupsForNavigation(this._registry._baseHome)
             .find(g => g.targetKey === key || g.sourceKeys.includes(key));
           if (group) {
-            const target = availableGroupMember(this._registry, group.targetKey);
-            // 目标已归档或移除时，树中重新可见的来源仍能在原生对话里继续。
-            const member = target || (key !== group.targetKey && availableGroupMember(this._registry, key));
+            const member = resolveGroupTarget(this._registry, group, key);
             if (!member) {
               this.selectHubRow(key);
               this.pushState(false, true);
               await vscode.window.showWarningMessage("The target conversation is unavailable: " + group.targetKey);
               break;
             }
-            const selectedKey = target ? group.targetKey : key;
+            const selectedKey = member.harness + ":" + member.sessionId;
             // 最近列表中可见的来源行仍代表本次点击，续聊目标可以在列表外。
             this.selectHubRow(this._visibleSessions?.has(key) ? key : selectedKey);
             targetHarness = member.harness;
             msg = { ...msg, ...member, projectPath: member.projectPath || (selectedKey === key ? msg.projectPath : "") || "" };
             nativeSessionOnly = true;
-            if (target) closeReader = this._captureVisibleReader?.(group.targetKey);
+            if (selectedKey === group.targetKey) closeReader = this._captureVisibleReader?.(group.targetKey);
           } else this.selectHubRow(key);
         }
         if (msg.type === "newSession") this.selectHubRow();
@@ -980,41 +1030,12 @@ class AgentSessionsSidebarProvider {
             : nativeSessionOnly || (msg.type === "switchHarness" && hasExt)
               ? "extension"
               : cfg.launchMode;
-        const launchToken = !isExternalLaunch ? (this._launchReqSeq = (this._launchReqSeq || 0) + 1) : 0;
-        const trackLaunchLock = Boolean(!isExternalLaunch && msg.sessionId);
-        // 执行底层扩展或终端的会话唤醒与打开动作
         const launchOptions = {
           mode, sessionId: msg.sessionId || null, isNew: msg.type === "newSession",
           projectPath: msg.projectPath || "", modelLabel: msg.modelLabel || "", nativeSessionOnly,
         };
-        const doLaunch = () => this._registry.launch(targetHarness, vscode, this._bridge, launchOptions);
-        // Native UI navigation cannot be cancelled once dispatched. Keep dispatches in click order
-        // and skip superseded session opens that have not reached the native extension yet.
-        const dispatch = () => {
-          if (msg.type === "openSession" && launchToken !== this._launchReqSeq) return null;
-          return trackLaunchLock ? this.runWithSessionLaunchLock(targetHarness, msg.sessionId, doLaunch) : doLaunch();
-        };
-        const previous = !isExternalLaunch && this._nativeLaunchInFlight;
-        const launch = previous ? previous.then(dispatch, dispatch) : dispatch();
-        if (!isExternalLaunch) this._nativeLaunchInFlight = launch;
-        let res;
-        try {
-          res = await launch;
-        } catch (error) {
-          res = { ok: false, error: error.message };
-        } finally {
-          if (this._nativeLaunchInFlight === launch) this._nativeLaunchInFlight = null;
-        }
-        if (!isExternalLaunch && res?.ok && (!res.via || res.via === "extension")) {
-          this._activeHarness = targetHarness;
-          if (msg.type === "newSession" || msg.sessionId) {
-            const openedKey = msg.sessionId ? targetHarness + ":" + msg.sessionId : "";
-            this._currentOpenSessionKey = openedKey;
-            this._rememberFocus(targetHarness, openedKey, Date.now());
-            this._onSessionFocusChanged?.(targetHarness, msg.sessionId || "");
-          }
-        }
-        if (!isExternalLaunch && launchToken !== this._launchReqSeq) break;
+        const res = await this._launchInOrder(targetHarness, launchOptions, isExternalLaunch);
+        if (!res) break;
         if (!isExternalLaunch && (!res.ok || (res.via && res.via !== "extension"))) {
           this._pendingLeftSelectedKey = "";
           this._pendingLeftSelectedUntil = 0;
@@ -2090,6 +2111,45 @@ class AgentSessionsSidebarProvider {
     );
   }
 
+  // 恢复、点击和搜索共用一个原生导航队列。旧请求只等已发出的动作结束，不能回写新焦点。
+  async _launchInOrder(harness, options, external = false) {
+    const { sessionId, isNew, canRestore } = options;
+    const token = external ? 0 : (this._launchReqSeq = (this._launchReqSeq || 0) + 1);
+    const current = () => external || (token === this._launchReqSeq && (!canRestore || canRestore()));
+    const run = () => this._registry.launch(harness, vscode, this._bridge, options);
+    const dispatch = () => {
+      if (!external && sessionId && !current()) return null;
+      return !external && sessionId ? this.runWithSessionLaunchLock(harness, sessionId, run) : run();
+    };
+    const previous = !external && this._nativeLaunchInFlight;
+    let launch, result;
+    try {
+      launch = previous ? previous.then(dispatch, dispatch) : dispatch();
+      if (!external) this._nativeLaunchInFlight = launch;
+      result = await launch;
+    } catch (error) {
+      result = { ok: false, error: error.message };
+    } finally {
+      if (this._nativeLaunchInFlight === launch) this._nativeLaunchInFlight = null;
+    }
+    if (canRestore && token === this._launchReqSeq && (!current() || !result?.ok) &&
+        this._pendingLeftSelectedKey === harness + ":" + sessionId) {
+      this._pendingLeftSelectedKey = "";
+      this._pendingLeftSelectedUntil = 0;
+    }
+    if (!current()) return null;
+    if (!external && result?.ok && (!result.via || result.via === "extension")) {
+      this._activeHarness = harness;
+      if (isNew || sessionId) {
+        const openedKey = sessionId ? harness + ":" + sessionId : "";
+        this._currentOpenSessionKey = openedKey;
+        this._rememberFocus(harness, openedKey, Date.now());
+        this._onSessionFocusChanged?.(harness, sessionId || "");
+      }
+    }
+    return result;
+  }
+
   // 在从左栏、中央看板或全局速搜打开指定历史会话期间加锁保护目标高亮，彻底消除异步唤醒期的 B -> A -> B 回弹闪烁
   async runWithSessionLaunchLock(harness, sessionId, launchFn) {
     if (!harness || !sessionId || typeof launchFn !== "function") {
@@ -2161,6 +2221,7 @@ class AgentSessionsSidebarProvider {
 
   // 切换当前活跃模型筛选状态并刷新左侧树
   setActiveHarness(harnessId) {
+    this.cancelSessionRestore();
     this._activeHarness = harnessId;
     this._lastSwitchAt = Date.now();
     this.pushState(false, false);
@@ -2363,6 +2424,7 @@ class AgentSessionsSidebarProvider {
 
   // 销毁侧边栏控制器，清理全部定时器、事件订阅与本地目录监听器
   dispose() {
+    this.cancelSessionRestore();
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
     this._detachView();
     this._diskCoalescer.dispose();

@@ -919,15 +919,15 @@ class AntigravityProvider extends BaseProvider {
   }
 
   // 在 VS Code 右侧边栏唤醒 Antigravity 面板，并按需打开指定历史会话或新建空白对话
-  async launchInExtension(vscodeApi, { sessionId, isNew, projectPath } = {}) {
+  async launchInExtension(vscodeApi, { sessionId, isNew, projectPath, canRestore } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
-    // 封装针对当前 VS Code 实例的安全命令调用简写
-    const exec = (cmd, ...args) => this._execCommand(vscodeApi, cmd, ...args);
+    // 旧的恢复请求在激活或重试期间被用户取消后，不能再切回旧会话。
+    const exec = (cmd, ...args) => (!canRestore || canRestore()) && this._execCommand(vscodeApi, cmd, ...args);
 
     if (sessionId) {
       // 直接调用官方 `antigravity.openConversation`（内部一次性完成实例唤醒、面板聚焦与目标会话切换，避免先聚焦旧会话造成画面跳闪）
       let ok = await exec("antigravity.openConversation", sessionId, projectPath || undefined);
-      if (!ok) {
+      if (!ok && (!canRestore || canRestore())) {
         await exec("workbench.view.extension.antigravity-sidebar");
         await exec("antigravity.panel.focus");
         await this._sleep(220);

@@ -14,7 +14,7 @@ See which assistants are working, browse the files they share and take the next 
 
 1. Install the extension in desktop VS Code 1.96 or later. Install and sign in to the assistant you use. You can start with just one.
 2. Open a trusted local folder. Run **Harness Hub: Setup & Environment Check** in the Command Palette to check available integrations.
-3. Open **Explorer → Agent Sessions**. Select a conversation to resume it in its native chat. The highlight follows your selection. Pulsing dots show activity in other conversations too.
+3. Open **Explorer → Agent Sessions**. Select a conversation to resume it in its native chat. Reloading the window reopens the highlighted conversation in Side Chat. Pulsing dots show activity in other conversations too.
 4. Right-click a folder in Explorer and choose **Harness Hub: Show or Add as Project…**. Drag a conversation onto the project to group its work there.
 
 Prefer the terminal? Run `code --install-extension open-harness.multi-harness-hub`. To install a downloaded VSIX, choose **Extensions → … → Install from VSIX…**.

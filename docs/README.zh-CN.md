@@ -14,7 +14,7 @@
 
 1. 使用桌面版 VS Code 1.96 或更高版本。安装 Hub 和你想用的助手插件，登录相应账号。只装一家也能用。
 2. 打开可信的本地目录，在命令面板执行 **Harness Hub: Setup & Environment Check**。
-3. 展开 **Explorer → Agent Sessions**，点对话即可回到原生聊天。高亮跟随点击，呼吸灯标记正在工作的会话。
+3. 展开 **Explorer → Agent Sessions**，点对话即可回到原生聊天。重载窗口后，右侧会自动打开左侧高亮的对话。后台窗口等切回时再恢复。呼吸灯标记正在工作的会话。
 4. 在 Explorer 右击文件夹，选择 **Harness Hub: Show or Add as Project…**。把会话拖到项目名上即可归入项目。
 
 终端安装可用 `code --install-extension open-harness.multi-harness-hub`。离线安装请从扩展面板的更多菜单选择 **Install from VSIX…**。

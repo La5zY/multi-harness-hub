@@ -2,6 +2,11 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.4] - 2026-12-13
+
+- Reopen the highlighted Agent Sessions conversation in its native Side Chat after a window reload. Background windows wait for focus. A new selection takes priority over a pending restore.
+- Keep merged conversations on their continuation target. Skip unavailable chats and never launch a terminal or desktop app during automatic restoration.
+
 ## [2.4.3] - 2026-12-13
 
 - After grouping chats, show how many conversations joined and how many files moved. Open **View progress** for recent assistant replies, pinned decisions and the target Git snapshot. Git branches stay unchanged.

@@ -494,6 +494,171 @@ test("workspace selection survives a new log session but native focus never cros
   for (const view of [first, other, reload, restarted]) view.dispose();
 });
 
+// 只替换 VS Code 的窗口、配置和原生导航，恢复用真实的分组文件与工作区存储键。
+function reloadFixture(t) {
+  const fs = require("node:fs"), path = require("node:path");
+  const baseHome = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-reload-"));
+  const prior = { ...vscodeMock };
+  const listeners = new Set(), launches = [], missing = new Set(), config = {}, seen = [];
+  const state = { focused: true };
+  vscodeMock.window = { ...prior.window, state, onDidChangeWindowState(fn) {
+    listeners.add(fn);
+    return { dispose: () => listeners.delete(fn) };
+  } };
+  vscodeMock.workspace = { isTrusted: true, getConfiguration: () => ({ get: (key, fallback) => config[key] ?? fallback }) };
+  const registry = {
+    _baseHome: baseHome, resolveDefaultHarness: () => "codex",
+    get: harness => ({
+      detectCapabilities: () => ({ hasExtension: true }),
+      findHistoryThread: id => missing.has(id) ? null : { id, harness, projectPath: "/repo/" + id },
+    }),
+    launch: async (harness, _host, _bridge, opts) => {
+      launches.push({ harness, ...opts });
+      return { ok: true, via: "extension" };
+    },
+  };
+  t.after(() => { Object.assign(vscodeMock, prior); fs.rmSync(baseHome, { recursive: true, force: true }); });
+  const make = (sessionKey, slot = "window1") => {
+    const data = new Map([
+      ["hubSelection.window1", { sessionKey }],
+      ["sessionFocus.window1.codex", { openSessionKey: "codex:other", windowKey: "today/window1", selectedAt: 42 }],
+    ]);
+    const store = { get: k => data.get(k), update: (k, v) => data.set(k, v) };
+    const view = new AgentSessionsSidebarProvider("", registry, {}, null, null,
+      { markSeen: key => seen.push(key) }, null, store, "today/" + slot);
+    view.pushState = view.scheduleRefresh = () => {};
+    t.after(() => view.dispose());
+    return view;
+  };
+  return { make, registry, state, listeners, launches, missing, config, seen, baseHome };
+}
+
+test("reload opens the manually highlighted native thread exactly once, including merged and off-list targets", async t => {
+  const { make, launches, seen, baseHome } = reloadFixture(t);
+  require("../../src/core/sessionGroups").mergeSessionGroups("codex:target", ["claude:source"], baseHome);
+  let mounted = 0;
+  for (const [key, expected] of [["claude:source", "codex:target"], ["claude:doc", "claude:doc"], ["antigravity:plan", "antigravity:plan"]]) {
+    const view = make(key);
+    view.setActionHandlers({ onEnsureStandaloneWorkspace: () => ++mounted });
+    await Promise.all([view.restoreSelectedSession(), view.restoreSelectedSession()]);
+    await view.restoreSelectedSession();
+    const { harness, sessionId, projectPath, mode, nativeSessionOnly, isNew } = launches.at(-1);
+    assert.equal(harness + ":" + sessionId, expected);
+    assert.equal(view.getOpenSessionState(harness).openSessionKey, expected);
+    assert.equal(view.getManualSelection().sessionKey, key);
+    assert.deepEqual([projectPath, mode, nativeSessionOnly, isNew], ["/repo/" + sessionId, "extension", true, false]);
+  }
+  assert.equal(launches.length, 3);
+  assert.deepEqual(seen, []);
+  assert.equal(mounted, 0);
+});
+
+test("reload ignores unavailable, disabled, foreign and untrusted selections, and never falls back to an external app", async t => {
+  const { make, missing, config, launches } = reloadFixture(t);
+  missing.add("archived");
+  await make("codex:archived").restoreSelectedSession();
+  await make("codex:../bad").restoreSelectedSession();
+  await make("").restoreSelectedSession();
+  await make("codex:saved", "window2").restoreSelectedSession();
+  for (const launchMode of ["terminal", "desktop"]) {
+    config.launchMode = launchMode;
+    await make("codex:saved").restoreSelectedSession();
+  }
+  config.launchMode = "auto";
+  config.enabledHarnesses = ["claude"];
+  await make("codex:saved").restoreSelectedSession();
+  vscodeMock.workspace.isTrusted = false;
+  await make("claude:local").restoreSelectedSession();
+  assert.deepEqual(launches, []);
+});
+
+test("background restore waits for focus and is cancelled by a project click, a harness change or disposal", async t => {
+  const { make, state, listeners, launches } = reloadFixture(t);
+  state.focused = false;
+  for (const cancel of [v => v.selectHubRow("", "project"), v => v.setActiveHarness("claude"), v => v.dispose()]) {
+    const view = make("codex:skip");
+    await view.restoreSelectedSession();
+    await view.restoreSelectedSession();
+    assert.equal(listeners.size, 1);
+    cancel(view);
+    assert.equal(listeners.size, 0);
+  }
+  const view = make("codex:current");
+  await view.restoreSelectedSession();
+  assert.equal(launches.length, 0);
+  state.focused = true;
+  for (const listener of listeners) listener(state);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(launches.map(l => l.sessionId), ["current"]);
+});
+
+test("clicking the same row or starting a new chat before startup completes suppresses replay", async t => {
+  const { make, launches } = reloadFixture(t);
+  const same = make("codex:existing");
+  await same.openNativeSession("codex", "existing");
+  await same.restoreSelectedSession();
+  const fresh = make("codex:previous");
+  await fresh._handleMessage({ type: "newSession", harness: "claude", projectPath: "/new" });
+  await fresh.restoreSelectedSession();
+  assert.deepEqual(launches.map(l => [l.harness, l.sessionId, l.isNew]), [
+    ["codex", "existing", false], ["claude", null, true],
+  ]);
+});
+
+test("native restore stops on missing extension, delayed activation or interrupted Antigravity retry", async () => {
+  const { CodexProvider } = require("../../src/providers/codexProvider");
+  const { ClaudeProvider } = require("../../src/providers/claudeProvider");
+  const { AntigravityProvider } = require("../../src/providers/antigravityProvider");
+  const commands = [];
+  let current = true;
+  const host = {
+    window: { state: { focused: true } },
+    commands: { executeCommand: async name => { commands.push(name); return false; } },
+    extensions: { getExtension: () => ({ isActive: false, activate: async () => { current = false; } }) },
+    env: { openExternal: async () => { commands.push("external"); } },
+  };
+  const options = { mode: "extension", nativeSessionOnly: true, sessionId: "original", canRestore: () => current };
+  const codex = new CodexProvider(), claude = new ClaudeProvider(), agy = new AntigravityProvider();
+  for (const provider of [codex, claude, agy]) {
+    current = true;
+    assert.equal(await provider.launchInExtension(host, options), false);
+  }
+  assert.deepEqual(commands, []);
+  current = true;
+  host.extensions.getExtension = () => ({ isActive: true });
+  agy._sleep = async () => { current = false; };
+  assert.equal(await agy.launchInExtension(host, options), false);
+  assert.equal(commands.filter(name => name === "antigravity.openConversation").length, 1);
+  current = true;
+  codex.detectCapabilities = () => ({ hasExtension: false, hasCli: true, hasDesktopApp: true });
+  const fallback = () => assert.fail("Restore must stay in this VS Code window");
+  const result = await codex.launch(host, { runInHarnessTerminal: fallback, openDesktopApp: fallback }, options);
+  assert.equal(result.ok, false);
+});
+
+test("a newer click wins even while the previous selection is being restored", async t => {
+  const { make, registry, launches } = reloadFixture(t);
+  const view = make("codex:slow");
+  const events = [];
+  view.setOnSessionFocusChanged((h, id) => events.push(h + ":" + id));
+  const native = registry.launch;
+  let release;
+  registry.launch = async (...args) => {
+    if (args[3].canRestore) await new Promise(resolve => { release = resolve; });
+    return native(...args);
+  };
+  const starting = view.restoreSelectedSession();
+  const click = view.openNativeSession("claude", "winner");
+  release();
+  await Promise.all([starting, click]);
+  assert.equal(launches[0].canRestore(), false);
+  assert.deepEqual(events, ["claude:winner"]);
+  assert.equal(view.getManualSelection().sessionKey, "claude:winner");
+  assert.equal(view.getOpenSessionState("codex").openSessionKey, "codex:other");
+  assert.equal(view.getOpenSessionState("claude").openSessionKey, "claude:winner");
+});
+
 test("Codex counts completed writes only, keeping separate call receipts across activity refreshes", t => {
   const fs = require("node:fs");
   const path = require("node:path");

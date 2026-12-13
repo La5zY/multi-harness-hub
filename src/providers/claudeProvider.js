@@ -620,21 +620,22 @@ class ClaudeProvider extends BaseProvider {
   }
 
   // 继续对话和预填内容走同一原生命令，始终按选中的会话 ID 定向。
-  async _openConversation(vscodeApi, sessionId, prompt) {
+  async _openConversation(vscodeApi, sessionId, prompt, canRestore) {
     const opened = await this._execCommand(
       vscodeApi, "claude-vscode.editor.open", sessionId, prompt, undefined, undefined, undefined,
       { programmatic: "honor-preferred-location" }
     );
-    if (opened) await this._showConversation(vscodeApi);
+    if (opened && (!canRestore || canRestore())) await this._showConversation(vscodeApi);
     return opened;
   }
 
   // 打开侧聊时直接显示对话，不使用“新建”清空已有输入或关闭历史。
-  async launchInExtension(vscodeApi, { sessionId, isNew } = {}) {
+  async launchInExtension(vscodeApi, { sessionId, isNew, canRestore } = {}) {
     if (!(await this._ensureExtensionActive(vscodeApi))) return false;
-    await this._ensureSidebarLocation(vscodeApi);
-    if (vscodeApi.window?.state?.focused === false) return false;
-    if (sessionId) return this._openConversation(vscodeApi, sessionId);
+    // 自动恢复沿用用户的原生界面偏好，不改全局设置。
+    if (!canRestore) await this._ensureSidebarLocation(vscodeApi);
+    if (vscodeApi.window?.state?.focused === false || (canRestore && !canRestore())) return false;
+    if (sessionId) return this._openConversation(vscodeApi, sessionId, undefined, canRestore);
 
     const exec = cmd => this._execCommand(vscodeApi, cmd);
     const opened = await exec("claude-vscode.sidebar.open") ||

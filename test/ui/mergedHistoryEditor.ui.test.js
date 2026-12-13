@@ -11,12 +11,11 @@ const { setTimeout: delay } = require("node:timers/promises");
 
 // Runs inside the isolated extension host. Capture the native URI at the OS
 // boundary so neither a real Codex extension nor a protocol handler is needed.
-async function runInExtensionHost() {
+async function runInExtensionHost(context) {
   const vscode = require("vscode");
   const fs = require("node:fs");
   const path = require("node:path");
-  const { setTimeout: delay } = require("node:timers/promises");
-  const { HUB_FIXTURE_HOME: home, HUB_FIXTURE_DONE: done, HUB_FIXTURE_EVENTS: events } = process.env;
+  const { HUB_FIXTURE_HOME: home, HUB_FIXTURE_SIGNAL: signal, HUB_FIXTURE_EVENTS: events } = process.env;
   if (require("node:os").homedir() !== home) throw Error("Unexpected user profile");
   const hub = vscode.extensions.getExtension("open-harness.multi-harness-hub");
   const { CodexProvider } = require(path.join(hub.extensionPath, "src/providers/codexProvider"));
@@ -29,7 +28,7 @@ async function runInExtensionHost() {
       return true;
     };
     return launch.call(this, {
-      Uri: vscode.Uri,
+      Uri: vscode.Uri, window: vscode.window,
       extensions: { getExtension: id => id === "openai.chatgpt" ? { isActive: true } : undefined },
       env: {
         uriScheme: "vscode",
@@ -47,19 +46,31 @@ async function runInExtensionHost() {
       if (tab.input instanceof vscode.TabInputWebview) log({ type: "tab", viewType: tab.input.viewType });
     }
   });
-  try {
-    await hub.activate();
-    const registered = new Set(await vscode.commands.getCommands(true));
-    const missing = hub.packageJSON.contributes.commands.filter(entry => !registered.has(entry.command));
-    if (missing.length) throw Error("Missing public commands after activation: " + missing.map(entry => entry.command).join(", "));
-    for (const key of Object.keys(hub.packageJSON.contributes.configuration.properties)) {
-      if (vscode.workspace.getConfiguration().inspect(key) === undefined) throw Error("Missing registered setting: " + key);
-    }
-    await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
-    for (let i = 0; i < 280 && !fs.existsSync(done); i++) await delay(250);
-  } finally {
-    changes.dispose();
+  context.subscriptions.push(changes);
+  await hub.activate();
+  const registered = new Set(await vscode.commands.getCommands(true));
+  const missing = hub.packageJSON.contributes.commands.filter(entry => !registered.has(entry.command));
+  if (missing.length) throw Error("Missing public commands after activation: " + missing.map(entry => entry.command).join(", "));
+  for (const key of Object.keys(hub.packageJSON.contributes.configuration.properties)) {
+    if (vscode.workspace.getConfiguration().inspect(key) === undefined) throw Error("Missing registered setting: " + key);
   }
+  // 只在首次启动时展开侧栏，重载后由工作台自行恢复原布局。
+  if (!fs.statSync(events).size) await vscode.commands.executeCommand("harnessHub.sessionsView.focus");
+  const receive = async () => {
+    if (!fs.existsSync(signal)) return;
+    const action = fs.readFileSync(signal, "utf8");
+    fs.unlinkSync(signal);
+    if (action === "reload") {
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+      await vscode.commands.executeCommand("workbench.action.reloadWindow");
+    } else if (action === "refresh") {
+      await vscode.commands.executeCommand("harnessHub.refreshSessions");
+      log({ type: "refreshed" });
+    }
+  };
+  fs.watchFile(signal, { interval: 150 }, receive);
+  context.subscriptions.push({ dispose: () => fs.unwatchFile(signal, receive) });
+  log({ type: "ready" });
 }
 
 async function findFrame(context, predicate, host) {
@@ -105,16 +116,22 @@ async function run() {
       db.prepare("INSERT INTO threads (id,name,cwd,rollout_path,archived) VALUES (?,?,?,?,0)").run(id, "Native title " + i, workspace, file);
     }
   } finally { db.close(); }
-  const testRunner = path.join(temp, "open.cjs");
-  fs.writeFileSync(testRunner, "exports.run = " + runInExtensionHost.toString());
+  // --extensionTestsPath 会在重载时退出。独立探针扩展随真实窗口重启，保留工作区存储。
+  const probe = path.join(temp, "probe");
+  fs.mkdirSync(probe);
+  fs.writeFileSync(path.join(probe, "package.json"), JSON.stringify({
+    publisher: "fixture", name: "history-probe", version: "1.0.0", engines: { vscode: "^1.96.0" },
+    activationEvents: ["*"], main: "./open.cjs",
+  }));
+  fs.writeFileSync(path.join(probe, "open.cjs"), "exports.activate = " + runInExtensionHost.toString());
   const events = path.join(temp, "events.jsonl");
   fs.writeFileSync(events, "");
   const readEvents = () => fs.readFileSync(events, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
-  const done = path.join(temp, "verified");
+  const signal = path.join(temp, "signal");
   // 仅把原生对话数据隔离到扩展宿主；macOS 桌面进程不使用虚构的登录用户目录。
   const extensionEnv = { HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"),
     CLAUDE_CONFIG_DIR: path.join(home, ".claude"), XDG_CONFIG_HOME: path.join(home, ".config"),
-    XDG_DATA_HOME: path.join(home, ".local", "share"), HUB_FIXTURE_HOME: home, HUB_FIXTURE_DONE: done, HUB_FIXTURE_EVENTS: events };
+    XDG_DATA_HOME: path.join(home, ".local", "share"), HUB_FIXTURE_HOME: home, HUB_FIXTURE_SIGNAL: signal, HUB_FIXTURE_EVENTS: events };
   const env = process.platform === "darwin"
     ? { ...process.env }
     : { ...process.env, ...extensionEnv };
@@ -125,20 +142,27 @@ async function run() {
     "--use-inmemory-secretstorage", "--extensionEnvironment=" + JSON.stringify(extensionEnv),
     ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
     "--user-data-dir=" + profile, "--extensions-dir=" + path.join(temp, "extensions"),
-    "--extensionDevelopmentPath=" + path.resolve(__dirname, "../.."), "--extensionTestsPath=" + testRunner, workspace,
+    "--extensionDevelopmentPath=" + path.resolve(__dirname, "../.."), "--extensionDevelopmentPath=" + probe, workspace,
   ], { env, stdio: ["ignore", "pipe", "pipe"] });
-  // 宿主退出测试模式或渲染进程无法响应时，给独立实例设置总时限。
+  // 宿主或渲染进程无法响应时，给独立实例设置总时限。
   const watchdog = setTimeout(() => host.kill("SIGKILL"), 90000);
   watchdog.unref();
   let log = "", cdp;
   for (const stream of [host.stdout, host.stderr]) stream.on("data", chunk => { log = (log + chunk).slice(-8000); });
   try {
+    const waitForEvent = async (type, count = 1) => {
+      const total = () => readEvents().filter(event => event.type === type).length;
+      for (let i = 0; i < 180 && total() < count && host.exitCode === null; i++) await delay(100);
+      assert.equal(total(), count, "Unexpected " + type + " events. " + JSON.stringify(readEvents()));
+    };
     const portFile = path.join(profile, "DevToolsActivePort");
     for (let i=0; i<250 && !fs.existsSync(portFile) && host.exitCode === null; i++) await delay(100);
     if (!fs.existsSync(portFile)) throw Error("VS Code failed to start. " + log);
     cdp = await chromium.connectOverCDP("http://127.0.0.1:" + fs.readFileSync(portFile, "utf8").split(/\r?\n/)[0]);
     const context = cdp.contexts()[0];
     const target = '[data-session-key="codex:test-primary"]';
+    await context.pages()[0]?.bringToFront();
+    await waitForEvent("ready");
     const sidebar = await findFrame(context, frame => frame.locator(target).isVisible(), host);
     // 可见行来自真实扩展宿主；其他来源发来的普通空列表不得替换该状态。
     assert.ok(await sidebar.evaluate(() => window.origin && window.origin !== "null"));
@@ -160,18 +184,15 @@ async function run() {
     await sidebar.locator(target + " .session-memory").waitFor({ timeout: 10000 });
     assert.equal(await sidebar.locator('[data-session-key="codex:test-source"]').count(), 0);
     await sidebar.locator(target + " .session-title").click();
-    for (let i = 0; i < 100 && !readEvents().some(e => e.type === "native"); i++) {
-      assert.ok(!readEvents().some(e => e.type === "tab" && e.viewType.includes("mergedSessionHistory")),
-        "Clicking the grouped row opened the history reader");
-      await delay(100);
-    }
-    const actual = readEvents();
-    const routes = actual.filter(event => event.type === "route" || event.type === "native");
-    assert.deepEqual(routes, [
+    const expected = [
       { type: "route", path: "/local/test-primary" },
       { type: "native", scheme: "vscode", authority: "openai.chatgpt", path: "/local/test-primary", query: "windowId=42" },
-    ], "Expected exactly one window route and one native open. Captured " + JSON.stringify(routes));
-    assert.ok(!actual.some(e => e.type === "tab" && e.viewType.includes("mergedSessionHistory")));
+    ];
+    const routes = () => readEvents().filter(e => e.type === "route" || e.type === "native");
+    const readers = () => readEvents().filter(e => e.type === "tab" && /mergedSessionHistory|mergedMemory/.test(e.viewType));
+    await waitForEvent("native");
+    assert.deepEqual(routes(), expected, "Clicking the grouped row should open only the native target.");
+    assert.deepEqual(readers(), []);
     await sidebar.locator(target).click({ button: "right" });
     await sidebar.getByText("View Merged History", { exact: true }).click();
     const reader = await findFrame(context, frame => frame.locator("#items article pre").first().isVisible(), host);
@@ -187,10 +208,22 @@ async function run() {
     const persisted = fs.readFileSync(path.join(home, ".multi-harness-hub", "session-groups.json"), "utf8");
     assert.match(persisted, /Manual group decision/);
     assert.doesNotMatch(persisted, /Rendered message/);
-    assert.equal(readEvents().filter(e => e.type === "native").length, 1);
-    console.log("Native clicks, merged history and editable group memory rendered independently in VS Code.");
+    assert.deepEqual(routes(), expected, "A history action triggered another native open.");
+    const openedByUser = readers();
+    assert.equal(openedByUser.length, 2);
+    // 重载后只观察高亮和原生调用，不能通过点击行或手工写入选择来替代恢复。
+    fs.writeFileSync(signal, "reload");
+    await waitForEvent("ready", 2);
+    await findFrame(context, frame => frame.locator(target + ".active").isVisible(), host);
+    await waitForEvent("native", 2);
+    assert.deepEqual(routes(), [...expected, ...expected], "Expected one automatic native open for the highlighted row.");
+    fs.writeFileSync(signal, "refresh");
+    await waitForEvent("refreshed");
+    await delay(500);
+    assert.deepEqual(routes(), [...expected, ...expected], "Refreshing the sidebar triggered another native open.");
+    assert.deepEqual(readers(), openedByUser, "Restoring a session opened an extra history or memory reader.");
+    console.log("Native click and reload restore the same conversation once each. History and memory open independently.");
   } finally {
-    fs.writeFileSync(done, "");
     if (cdp) await cdp.close().catch(() => {});
     if (host.exitCode === null && host.signalCode === null) {
       const exited = new Promise(resolve => { host.once("exit", resolve); });

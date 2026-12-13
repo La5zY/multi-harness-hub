@@ -216,6 +216,7 @@ function activate(context) {
   const deepReadStore = makeSessionStore(context.globalState, "harnessHub.deepReadSessions", profileDirectory);
   const codeReviewStore = makeSessionStore(context.globalState, "harnessHub.codeReviewSessions", profileDirectory);
   const bridge = new WorkspaceBridge(deepReadStore, context.globalState);
+  let viewProvider = null;
   // 本机接力和助手配置只在本地启动。受限窗口等待用户授予信任。
   const whenLocalWorkspaceTrusted = (start) => {
     if (isTrustedLocalWorkspace(vscode)) start();
@@ -227,7 +228,10 @@ function activate(context) {
       .map((folder) => folder.uri.fsPath);
   };
   // 在目标窗口接收接续请求，传输层每次都重新检查工作区归属。
-  const onHandoff = (request) => sendCodexHandoff({ registry, vscode, bridge }, request);
+  const onHandoff = (request) => {
+    viewProvider?.cancelSessionRestore();
+    return sendCodexHandoff({ registry, vscode, bridge }, request);
+  };
   whenLocalWorkspaceTrusted(() => {
     try {
       const handoffWindow = registerSideChatWindow({
@@ -244,7 +248,6 @@ function activate(context) {
   const seenStore = makeSeenSessionStore(context.globalState, profileDirectory);
   const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
 
-  let viewProvider = null;
   const initialDefaultHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
 
   // 综合左侧用户最近切换与右侧面板实际可见状态，解析当前活跃的 AI 模型标识
@@ -1080,9 +1083,13 @@ function activate(context) {
     sideChatHud.refreshFromCache();
     welcomePanel.showIfEmpty(true).catch(() => {});
     const pendingAct = await pendingMount.consume(vscode.workspace.workspaceFolders).catch(() => null);
-    if (pendingAct?.type === "openSession" && pendingAct.sessionId) {
+    // 切换工作区前已明确指定的目标优先。普通重载只恢复本窗口上次选中的会话。
+    if (!pendingAct) {
+      await viewProvider.restoreSelectedSession();
+    } else if (pendingAct.type === "openSession" && pendingAct.sessionId) {
       await viewProvider.openNativeSession(pendingAct.harness, pendingAct.sessionId, pendingAct.projectPath);
-    } else if (pendingAct) {
+    } else {
+      viewProvider.cancelSessionRestore();
       registry
         .launch(pendingAct.harness, vscode, bridge, {
           mode: "extension",
