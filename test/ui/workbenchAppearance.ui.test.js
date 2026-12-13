@@ -74,15 +74,35 @@ async function run() {
   });
   try {
     const page = await browser.newPage();
-    await page.setContent('<div class="monaco-workbench"><div class="part sidebar">' + explorer + "</div></div>");
+    await page.setContent('<div class="monaco-workbench"><div class="part sidebar" data-active-composite="workbench.view.explorer">' + explorer + "</div></div>");
     await page.addStyleTag({ path: path.join(__dirname, "../../themes/glass.css") });
     const folders = page.locator(".pane-header").filter({ hasText: /^Conversations$/ });
     const sessions = page.locator(".pane-header").filter({ hasText: /^Agent Sessions$/ });
     // 读取整个分栏的布局，保证隐藏后不会留下空白行。
     const rowDisplay = (el) => getComputedStyle(el.closest(".split-view-view")).display;
     const marker = sessions.locator(".action-label");
-    // 同名真实项目没有独立工作区的命令图标。
+    // 重载时原生目录比扩展工具栏先出现。固定动画时间，不依赖机器启动速度。
     await marker.evaluate((el) => el.classList.remove("codicon-hub-standalone-refresh"));
+    const pending = await folders.evaluate(el => {
+      const pane = el.closest(".pane");
+      const animation = pane.getAnimations().find(a => a.animationName === "hub-explorer-startup");
+      animation.pause();
+      animation.currentTime = 200;
+      const visible = () => getComputedStyle(el).visibility === "visible";
+      const states = [visible()];
+      const item = document.createElement("div");
+      item.className = "explorer-item";
+      item.setAttribute("aria-label", "/home/user/.multi-harness-hub/Conversations/example.txt");
+      pane.appendChild(item);
+      states.push(visible());
+      item.setAttribute("aria-label", "/home/user/projects/Conversations/example.txt");
+      states.push(visible());
+      item.remove();
+      animation.finish();
+      states.push(visible());
+      return states;
+    });
+    assert.deepEqual(pending, [false, false, true, true], "Wait for Hub, release real folders and recover without Hub");
     assert.notEqual(await folders.evaluate(rowDisplay), "none", "Same-name project must stay visible");
     // 恢复从宿主采集的完整上下文标记。
     await marker.evaluate((el) => el.classList.add("codicon-hub-standalone-refresh"));
@@ -96,7 +116,16 @@ async function run() {
       assert.notEqual(await sessions.evaluate(rowDisplay), "none");
       assert.notEqual(await page.locator(".pane-header").filter({ hasText: /^Outline$/ }).evaluate(rowDisplay), "none");
     }
-    // 单独验证标题节点与旧图标回退，避免互相掩盖失效的选择器。
+    // 先单独验证本地化标题，再移除新版宿主的目录类，确保旧版回退仍能独立工作。
+    await folders.evaluate(el => {
+      el.setAttribute("aria-label", "Explorer");
+      el.querySelector(".title").removeAttribute("aria-label");
+    });
+    assert.equal(await folders.evaluate(rowDisplay), "none");
+    await folders.evaluate(el => {
+      el.closest(".pane").classList.remove("preserve-workspace-name-case");
+      el.querySelector(".title").setAttribute("aria-label", "Explorer Section: Conversations");
+    });
     await folders.evaluate((el) => el.removeAttribute("aria-label"));
     assert.equal(await folders.evaluate(rowDisplay), "none");
     // 旧版图标提供唯一可匹配名称。

@@ -202,7 +202,7 @@ function activate(context) {
   // 独立目录的视图工具栏由宿主创建，折叠状态下也能为 CSS 提供稳定的身份标记。
   const syncStandaloneContext = () => {
     const folders = vscode.workspace.workspaceFolders || [];
-    const standalone = !vscode.env.remoteName && folders.length === 1 &&
+    const standalone = !vscode.env.remoteName && !vscode.workspace.workspaceFile && folders.length === 1 &&
       folders[0].uri.scheme === "file" && folders[0].uri.fsPath === resolveStandaloneWorkspaceDir();
     return vscode.commands.executeCommand("setContext", "harnessHub.isStandaloneWorkspace", standalone);
   };
@@ -984,7 +984,7 @@ function activate(context) {
 
   // 当 VS Code 处于无文件夹空白窗口（`workspaceFolders` 为空）时，自动挂载中立独立对话目录 `~/.multi-harness-hub/Conversations`：
   // 1) OpenAI Codex 侧栏扩展在 VS Code 中硬编码 `canUseProjectlessThreads: false`，一旦 `workspaceFolders` 为空就会弹窗报错 "Unable to send message — Please open a folder or workspace to continue"；
-  // 2) 挂载 `~/.multi-harness-hub/Conversations` 单文件夹后，Codex / Antigravity / Claude Code 均可免选项目直接发起纯独立对话与上传附件，所有该目录下的对话严格归入 `CONVERSATIONS`（绝不混入 `PROJECTS`），且 Explorer 顶部的占位 `> Conversations` 折叠栏由 `glass.css`（`hub-standalone-explorer-hide-v1`）精准隐去；
+  // 2) 独立聊天与附件继续使用该目录。glass.css 根据独立工作区标记收起原生目录栏。
   // 3) 若多根工作区中同时存在真实项目目录与该中立草稿目录，则自动原地移除草稿目录保持多根工作区纯净。
   const pendingMount = createPostMountActions(
     context.globalState, windowIdentity, resolveStandaloneWorkspaceDir()

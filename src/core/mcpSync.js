@@ -11,7 +11,7 @@ const { HOME } = require("./workspacePaths");
 const { atomicWriteTextSync, isJsonObject, withFileLockSync } = require("./fileStore");
 
 const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
-const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v3";
+const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v4";
 
 // 返回三家模型在用户主目录下的 MCP 配置文件、全局规则文件及 Hub 状态目录标准路径
 function resolveConfigPaths(baseHome = HOME) {
@@ -893,7 +893,7 @@ function readInstalledExtensionStamp(extensionPath, extensionsJsonPath = "") {
   return parts.join("|");
 }
 
-// 记录指定毛玻璃 CSS 标记（如悬浮轮次轨 `hub-side-turn-rail-v2` 或独立草稿夹隐藏规则 `hub-standalone-explorer-hide-v1`）写入 `out/main.js` 的时间戳与当前进程 PID
+// 记录毛玻璃样式写入 out/main.js 时的标记、时间戳与进程 PID
 function recordVibrancyMarkerStamp({
   marker = VIBRANCY_TURN_RAIL_MARKER,
   hadMarkerBefore = false,

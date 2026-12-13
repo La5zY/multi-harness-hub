@@ -6634,7 +6634,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
   assert.ok(
     extSrc.includes("ensureStandaloneWorkspaceMounted") &&
       extSrc.includes("VIBRANCY_EXPLORER_SCRATCH_MARKER"),
-    "extension.js must mount ~/.multi-harness-hub/Conversations on 0-folder windows and track hub-standalone-explorer-hide-v1"
+    "extension.js must mount ~/.multi-harness-hub/Conversations on 0-folder windows and track the Explorer stylesheet"
   );
 
   // 3. Fast-drag dropzone 360ms resize grace + Center Editor WebviewPanel pointer-events freedom
@@ -7608,7 +7608,7 @@ test("Glass imports sync before packaging and dragged brand icons retain their o
   } finally {
     fs.rmSync(glassDir, { recursive: true, force: true });
   }
-  assert.equal(mcpSyncMod.VIBRANCY_EXPLORER_SCRATCH_MARKER, "hub-standalone-explorer-hide-v3");
+  assert.equal(mcpSyncMod.VIBRANCY_EXPLORER_SCRATCH_MARKER, "hub-standalone-explorer-hide-v4");
 
   // 2. Dragging rows must never reduce OEM brand SVG opacity below 1
   const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");

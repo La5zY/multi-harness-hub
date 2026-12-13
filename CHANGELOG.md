@@ -2,6 +2,10 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.2] - 2026-12-13
+
+- Prevent the standalone Conversations folder heading from flashing while Explorer restores a window. Keep the folder available for projectless chats. A real folder with the same name shows its heading when its files load or after two seconds.
+
 ## [2.4.1] - 2026-12-13
 
 - Choose an agent directly in the sidebar action menu. Go back with the left arrow or Escape. Review instructions before sending.
