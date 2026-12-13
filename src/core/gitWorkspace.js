@@ -209,6 +209,13 @@ function readWorktreePointer(dotGit) {
   return snapshot && { raw: snapshot.text.trim(), token: snapshot.token };
 }
 
+// Git for Windows 可在指针中展开短文件名。仅在两个路径都能解析到同一磁盘位置时接受别名。
+function sameGitLocation(left, right) {
+  if (!left || !right) return false;
+  try { return fs.realpathSync.native(left) === fs.realpathSync.native(right); }
+  catch { return false; }
+}
+
 // 手动选择 Git 工作树时，主仓也必须反向指向该目录。
 function verifiedWorktreeMain(root) {
   const dotGit = path.join(root, ".git");
@@ -221,9 +228,7 @@ function verifiedWorktreeMain(root) {
   const main = path.dirname(git);
   const backlink = readWorkspaceSnapshot(main, path.join(admin, "gitdir"), 64 * 1024)?.text.trim();
   if (!backlink) return "";
-  try {
-    return fs.realpathSync(path.resolve(admin, backlink)) === fs.realpathSync(dotGit) ? main : "";
-  } catch { return ""; }
+  return sameGitLocation(path.resolve(admin, backlink), dotGit) ? main : "";
 }
 
 // 解析真实主 Git 仓库根目录（若目标处于隔离 Worktree，自动通过 `.git` 指针文件或持久化的 `RailPlacement` 台账溯源回主仓目录）
@@ -521,7 +526,7 @@ function enrichHubDataWithGit(data, { force = false } = {}) {
     // 只允许实际写入、且双向指针验证通过的关联工作树接管项目审查。外部参考资料不参与选仓。
     if (project && projectSnap && s.filesRootPath) {
       const worktree = findGitRoot(s.filesRootPath);
-      if (worktree && worktree !== projectSnap.repoRoot && verifiedWorktreeMain(worktree) === projectSnap.repoRoot) {
+      if (worktree && worktree !== projectSnap.repoRoot && sameGitLocation(verifiedWorktreeMain(worktree), projectSnap.repoRoot)) {
         // 子项目只能切换到工作树中相同的相对目录，不能扩大到同仓的其他项目。
         const scope = path.join(worktree, path.relative(projectSnap.repoRoot, project));
         if (entries.some(f => f.kind === "edited" && !isExplicitSessionLink(f) && hasProjectPrefix(f.path, scope))) {

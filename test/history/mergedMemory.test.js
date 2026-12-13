@@ -284,9 +284,9 @@ test("cross-project drops preview exact names, move only confirmed outputs and p
   assert.equal(fs.readFileSync(old, "utf8"), "existing");
   assert.equal(fs.readFileSync(dest, "utf8"), "src/演示.js");
   assert.equal(fs.readFileSync(keep, "utf8"), "skip.txt");
-  assert.equal(fs.existsSync(file), false);
   assert.equal(resolveTrackedFilePath(file, { baseHome: home }), dest);
-  fs.writeFileSync(file, "separate work");
+  // 排他创建同时检验原路径已腾空，若被占用则失败并保留文件。
+  fs.writeFileSync(file, "separate work", { flag: "wx" });
   const { finalizeSessionFiles } = require("../../src/core/fileTreeSync");
   const output = sessionKey => finalizeSessionFiles({ sessionKey, baseHome: home, rawEdited: [file] })[0];
   assert.equal(output(b).path, dest);

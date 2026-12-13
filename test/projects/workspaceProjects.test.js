@@ -287,7 +287,7 @@ test("a late edit beyond the reading limit can introduce another output folder",
 test("session Git review stays inside its project even when only other repositories are dirty", t => {
   const { execFileSync } = require("node:child_process");
   const { gitReviewForSession, resolveGitBinary } = require("../../src/core/gitWorkspace");
-  const { outer, child, other, dir } = fixture(t);
+  const { outer, child, other, dir, home } = fixture(t);
   const git = (...args) => execFileSync(resolveGitBinary(), args, { stdio: "pipe" });
   for (const repo of [outer, other]) git("init", "-b", "main", repo);
   const root = fs.realpathSync(outer), sibling = fs.realpathSync(other), nested = fs.realpathSync(child);
@@ -316,7 +316,14 @@ test("session Git review stays inside its project even when only other repositor
   assert.deepEqual(gitReviewForSession(mixed).filePaths, [local.path]);
   assert.equal(gitReviewForSession(review(nested, [local])).repoRoot, nested);
   assert.deepEqual(gitReviewForSession(review(nested, [local])).filePaths, []);
+  const { verifiedWorktreeMain } = require("../../src/core/gitWorkspace");
+  const main = verifiedWorktreeMain(linked);
+  assert.ok(main, "Git worktree must have a verified backlink to its owner");
+  assert.equal(fs.realpathSync.native(main), fs.realpathSync.native(root));
   assert.equal(gitReviewForSession(review(root, [work])).repoRoot, linked);
+  const alias = path.join(home, "same-main");
+  fs.symlinkSync(root, alias, "junction");
+  assert.equal(gitReviewForSession(review(alias, [work])).repoRoot, linked);
   assert.equal(gitReviewForSession(review(linked, [external])).repoRoot, linked);
   assert.equal(gitReviewForSession(review(nested, [work])).repoRoot, nested);
   const branchChild = fs.realpathSync(dir("linked", path.basename(nested)));
