@@ -63,70 +63,108 @@ function projectSessionGroups(data, groups, selectedKey = "") {
   } };
 }
 
-// 侧栏只关心实际产出所在的目录。输入、链接和 Git 状态仍留在原生记录中供搜索与审查使用。
+// 项目目录由 project.path 唯一确定，目录内容仍由 listFiles 按需加载。
+// 会话只提供跳转到磁盘的快捷入口，不能改变项目树的范围或层级。
 function sidebarFileView(data, nativeSessions = data.sessions, studioOutputs = () => []) {
   const native = new Map((nativeSessions || []).map(s => [keyOf(s), s]));
   const paths = new Map();
-  // 单次刷新内复用 stat 和真实路径，下一次刷新重新判断删除、改名和符号链接。
+  // 每次刷新重新核对真实路径，折叠不同拼写和符号链接，剔除已删除的项。
   function inspect(file) {
-    if (!file || !path.isAbsolute(file)) return null;
+    if (typeof file !== "string" || !path.isAbsolute(file)) return null;
     if (!paths.has(file)) {
       let info = null;
       try {
         const real = fs.realpathSync.native(file);
         const stat = fs.statSync(real, { bigint: true });
-        info = { real, regular: stat.isFile(), id: stat.ino ? stat.dev + ":" + stat.ino : real };
-      } catch { /* 离线或已删除的产出没有可打开的目录。 */ }
+        if (stat.isFile() || stat.isDirectory()) {
+          info = { real, dir: stat.isDirectory(), id: stat.ino ? stat.dev + ":" + stat.ino : real };
+        }
+      } catch { /* 目录离线时保留原生记录。 */ }
       paths.set(file, info);
     }
     return paths.get(file);
   }
 
-  // 一个项目汇总所有成员。独立会话各自汇总，跨项目合并后仍按真实位置打开尚未迁移的产出。
-  function folders(rows, project) {
-    const root = project?.canOpenFolder ? project.path : "";
-    const primary = root || (!project && rows[0]?.filesRootPath) || "";
-    const base = primary && !isTooBroadDir(primary) && inspect(primary)?.real;
-    const dirs = new Map();
-    const files = new Map();
-    if (root) dirs.set(root, { path: root, outputs: [] });
+  // 同一文件只记一次，保留所有参与编辑的会话名。
+  function addOutput(files, info, source) {
+    if (!files.has(info.id)) files.set(info.id, { path: info.real, sources: [] });
+    const output = files.get(info.id);
+    if (!output.sources.includes(source)) output.sources.push(source);
+    return output;
+  }
 
-    function add(file, source) {
-      const info = inspect(file);
-      if (!info?.regular || isInternalSessionArtifact(info.real) ||
-          /(?:^|[\\/])\.multi-harness-hub[\\/](?:project-memory|staged-attachments|cache|backups)(?:[\\/]|$)/.test(info.real)) return;
-      let output = files.get(info.id);
-      if (!output) {
-        const dir = base && hasProjectPrefix(info.real, base) ? primary : path.dirname(info.real);
-        if (!dirs.has(dir)) dirs.set(dir, { path: dir, outputs: [] });
-        output = { path: info.real, sources: [] };
-        files.set(info.id, output);
-        dirs.get(dir).outputs.push(output);
-      }
-      if (!output.sources.includes(source)) output.sources.push(source);
-    }
-    for (const row of rows) {
-      for (const key of [keyOf(row), ...(row.mergedSourceKeys || [])]) {
-        const session = native.get(key) || (key === keyOf(row) ? row : null);
-        for (const f of session?.files || []) {
-          if (!f.isDir && f.kind === "edited") add(f.path, session.title || key);
+  // 只记录显式关联和写入，过滤普通阅读记录及自动枚举的目录子项。
+  function collect(row, root, projectFiles) {
+    const entries = [];
+    for (const key of [keyOf(row), ...(row.mergedSourceKeys || [])]) {
+      const session = native.get(key) || (key === keyOf(row) ? row : null);
+      for (const f of session?.files || []) {
+        const edited = !f.isDir && f.kind === "edited";
+        const linked = f.linked || f.kind === "linked";
+        if (f.kind === "disk" || (!linked && !edited)) continue;
+        const info = inspect(f.path);
+        if (!info || info.dir !== Boolean(f.isDir) || isInternalSessionArtifact(info.real) ||
+            /(?:^|[\\/])\.multi-harness-hub[\\/](?:project-memory|staged-attachments|cache|backups)(?:[\\/]|$)/.test(info.real)) continue;
+        if (root && hasProjectPrefix(info.real, root)) {
+          if (edited) addOutput(projectFiles, info, session.title || key);
+        } else {
+          entries.push({ info, edited, source: session.title || key });
         }
       }
     }
-    if (root) {
-      for (const artifact of studioOutputs(project)) {
-        if (artifact.workspaceOutputPath) add(artifact.workspaceOutputPath, artifact.title || "Studio");
+    return entries;
+  }
+
+  function sessionFolders(row, entries, projectFiles) {
+    const folders = new Map();
+    const files = new Map();
+    const standalone = !projectFiles && row.filesRootPath && !isTooBroadDir(row.filesRootPath)
+      ? inspect(row.filesRootPath) : null;
+    const link = dir => {
+      if (!folders.has(dir)) folders.set(dir, { path: dir, outputs: [] });
+      return folders.get(dir);
+    };
+
+    for (const { info } of entries) if (info.dir) link(info.real);
+    // 关联一个目录后，对其中多个子目录的写入仍只需一个入口。
+    const linked = [...folders.keys()].sort((a, b) => b.length - a.length);
+    for (const { info, edited, source } of entries) {
+      if (info.dir) continue;
+      if (edited && projectFiles?.has(info.id)) {
+        addOutput(projectFiles, info, source);
+        continue;
       }
+      const dir = linked.find(folder => hasProjectPrefix(info.real, folder)) ||
+        (edited && standalone?.dir && hasProjectPrefix(info.real, standalone.real)
+          ? row.filesRootPath : path.dirname(info.real));
+      if (!edited) { link(dir); continue; }
+      const seen = files.has(info.id);
+      const output = addOutput(files, info, source);
+      if (!seen) link(dir).outputs.push(output);
     }
-    return [...dirs.values()];
+    return [...folders.values()];
   }
 
   const projects = (data.projects || []).map(project => {
+    if (project.isVirtual) return project;
+    const root = project.canOpenFolder && project.path ? inspect(project.path)?.real || project.path : "";
+    const files = new Map();
+    if (root) {
+      for (const artifact of studioOutputs(project)) {
+        const info = inspect(artifact.workspaceOutputPath);
+        if (info && !info.dir && hasProjectPrefix(info.real, root)) addOutput(files, info, artifact.title || "Studio");
+      }
+    }
+    // 先收齐主目录下的实体，再去重跨目录硬链接。会话排序不影响文件归属。
     const rows = project.sessions || [];
-    return { ...project, outputFolders: project.isVirtual ? [] : folders(rows, project) };
+    const external = rows.map(s => collect(s, root, files));
+    const sessions = rows.map((s, index) => ({
+      ...s, outputFolders: sessionFolders(s, external[index], files),
+    }));
+    return { ...project, sessions, outputs: [...files.values()] };
   });
   const standaloneSessions = (data.standaloneSessions || []).map(s => ({
-    ...s, outputFolders: folders([s]),
+    ...s, outputFolders: sessionFolders(s, collect(s)),
   }));
   return { projects, standaloneSessions };
 }

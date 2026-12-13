@@ -155,6 +155,8 @@ class AgentSessionsSidebarProvider {
     invalidateRelocationScanCache();
     invalidateGitCache();
     this._registry.invalidateAll();
+    // 本轮会重读全部展开目录。重新采样时间戳时无需为同一次磁盘变化再排队。
+    this._expandedDirectoryStats?.clear();
     this.pushState(false, true);
     this._pushExpandedDirsToClient();
   }
@@ -165,7 +167,7 @@ class AgentSessionsSidebarProvider {
     for (const dir of this._clientExpandedDirs) this._sendDirectory(dir, true);
   }
 
-  // 首次展开时订阅，刷新时也回传失联状态，防止文件树继续展示旧目录。
+  // 只有侧栏主动展开才订阅。刷新复用本轮项目快照，避免每个子目录都运行一次 git status。
   _sendDirectory(dirPath, refresh = false) {
     const res = listDirectoryEntries(dirPath);
     if (!refresh && res.ok && res.dirPath && !this._clientExpandedDirs.has(res.dirPath)) {
@@ -174,7 +176,7 @@ class AgentSessionsSidebarProvider {
     }
     this._view?.webview.postMessage({
       type: "dirEntries", dirPath: res.dirPath || dirPath || "", ok: res.ok,
-      entries: res.ok ? enrichDirEntriesWithGit(res.dirPath, res.entries, { force: refresh }) : res.entries,
+      entries: res.ok ? enrichDirEntriesWithGit(res.dirPath, res.entries) : res.entries,
       truncated: res.truncated, error: res.error || "",
     });
   }
@@ -726,6 +728,14 @@ class AgentSessionsSidebarProvider {
     this._viewDisposables = [];
     this._view = null;
     this._stopVisibilityPolling();
+    // 新视图会按保存的展开状态重新请求，旧视图不能替它继续订阅目录。
+    this._diskCoalescer.cancel();
+    this._clientExpandedDirs.clear();
+    this._expandedDirectoryStats?.clear();
+    for (const watcher of this._watchedDiskRoots.values()) {
+      try { watcher.close(); } catch {}
+    }
+    this._watchedDiskRoots.clear();
     for (const listener of listeners) {
       try { listener.dispose(); } catch {}
     }
@@ -1042,7 +1052,7 @@ class AgentSessionsSidebarProvider {
         break;
 
       case "openOutputFolder": {
-        // 只允许打开本轮列出的真实目录，防止过期消息把同名替换文件当成程序启动。
+        // 仅会话快捷入口可以启动文件管理器。项目根展开走 listFiles。
         const folder = msg.folderPath;
         const identity = this._outputDirectories?.get(folder);
         if (!identity || readDirectoryIdentity(folder) !== identity) {
@@ -1131,7 +1141,6 @@ class AgentSessionsSidebarProvider {
           vscode.window.showErrorMessage(`Create ${kindWord.toLowerCase()} failed: ${created.error}`);
           break;
         }
-        if (msg.parentDir) this._clientExpandedDirs.add(msg.parentDir);
         this.onExternalFsMutated();
         if (!created.isDir) {
           // 新建的 0 字节空白文件直接打开源码编辑器方便立刻输入；已有内容文件按全局阅读/浏览器模式打开
@@ -1200,9 +1209,6 @@ class AgentSessionsSidebarProvider {
             this._notifyPathChange(r.oldPath, r.newPath);
           }
         }
-        if (msg.targetDir) {
-          this._clientExpandedDirs.add(msg.targetDir);
-        }
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
         if (res.error) {
@@ -1238,9 +1244,6 @@ class AgentSessionsSidebarProvider {
           const reason = issues.join("; ") || up.error || "Unable to write files";
           vscode.window.showErrorMessage(`Drop import failed: ${reason}`);
           break;
-        }
-        if (msg.targetDir) {
-          this._clientExpandedDirs.add(msg.targetDir);
         }
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
@@ -1313,9 +1316,6 @@ class AgentSessionsSidebarProvider {
           break;
         }
         if (res.error) vscode.window.showWarningMessage(res.error);
-        if (!attach && msg.targetDir) {
-          this._clientExpandedDirs.add(msg.targetDir);
-        }
         this.onExternalFsMutated();
         if (this._onDataMutated) this._onDataMutated();
         vscode.window.setStatusBarMessage(
@@ -2200,9 +2200,12 @@ class AgentSessionsSidebarProvider {
     });
     this._studioOutputs = cache;
     this._outputDirectories = new Map();
-    for (const row of [...view.projects, ...view.standaloneSessions]) {
+    const rows = view.projects.filter(p => !p.isVirtual).flatMap(p => p.sessions);
+    for (const row of rows.concat(view.standaloneSessions)) {
       for (const folder of row.outputFolders) {
-        this._outputDirectories.set(folder.path, readDirectoryIdentity(folder.path));
+        if (!this._outputDirectories.has(folder.path)) {
+          this._outputDirectories.set(folder.path, readDirectoryIdentity(folder.path));
+        }
       }
     }
     return view;
@@ -2314,12 +2317,6 @@ class AgentSessionsSidebarProvider {
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
     this._detachView();
     this._diskCoalescer.dispose();
-    for (const w of this._watchedDiskRoots.values()) {
-      try {
-        w.close();
-      } catch {}
-    }
-    this._watchedDiskRoots.clear();
   }
 }
 

@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.2.5] - 2026-12-13
+
+- Click the project’s disk folder to expand its live contents inside Agent Sessions. Each project has one tree shared by its conversations.
+- Open external folders from the conversation that references them. The first shortcut shows the folder name. Use the adjacent +N button for additional folders.
+- Release inactive directory subscriptions and share Git status across expanded folders during refresh.
+
 ## [2.2.4] - 2026-12-13
 
 - Open the actual folder in the system file manager from the project or standalone chat. Hover for output paths and source conversations. The project menu still offers in-editor file management.

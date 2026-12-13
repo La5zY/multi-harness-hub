@@ -4,7 +4,7 @@
 
 ## 先看文件放在哪里
 
-2.2.4 的 124 个 JavaScript 文件中，72 个随扩展安装，3 个用于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定。
+2.2.5 的 124 个 JavaScript 文件中，72 个随扩展安装，3 个用于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定。
 
 | 位置 | JS 数量 | 归属和入口 |
 | --- | ---: | --- |
@@ -36,7 +36,7 @@
 
 1. **工作区**是当前窗口打开的目录集合。预览文件、添加工作区根目录或授予信任都不会登记项目。只有工作目录信息的普通会话先进入 Conversations。已有原生项目和手动归属继续生效。
 2. **项目**引用磁盘目录。用 `Show or Add as Project…` 选择文件时，优先定位包含它的最深层已登记项目。独立文件需确认登记仓库或所在目录。直接选择子目录可单独建项。项目显示名和磁盘目录名可以不同。
-3. **产出文件夹**显示磁盘上的名称。项目汇总所有会话的产出，独立对话各自显示。点击直接打开系统文件管理器。悬停可见路径、文件名和来源。只读、手动关联和同目录的其他文件不计入产出。仅用户选择项目菜单的 `Browse Folder in Hub` 后才浏览磁盘目录。
+3. **项目目录**由 `project.path` 确定，点击直接展开磁盘树。会话共用这一棵树。目录提示里的 `project.outputs` 汇总有记录的产出和来源，目录内容独立按磁盘读取。会话的 `outputFolders` 只负责跳到外部资料和外部产出所在目录。独立会话也使用这个入口。单击目录名打开文件管理器，点 `+N` 可选其他目录。
 4. **合并**时，将 A 拖到 B 的会话行，后续聊天在 B 中继续。拖到项目标题会改变归属。两条路径共用 `reviewSessionFileMoves` 核对文件。保留原生聊天和项目记忆，按磁盘实体去重。
 5. **移动文件**需要可信本地窗口、已登记的目标目录和可核实的来源目录。清单会列出编辑过的文件，包含修改过的旧文件。先勾选，再确认，未选择的产出留在原地。同名冲突另取新名。会话忙碌、当前窗口有未保存更改或其他会话也在使用的已知路径会保留。解散分组不会反向移动文件。
 
@@ -81,7 +81,7 @@ flowchart LR
 | --- | --- | --- |
 | 三家原生项目、会话、归档状态 | `src/providers/*Provider.js`、`harnessProviderRegistry.js` | 原生 ID 必须同时带宿主。删除项目按原生成员确认并复核。屏幕上一个分组行可能代表多条记录。 |
 | Explorer 与编辑器文件的归属 | `src/services/workspaceProjects.js` 判断工作区信任、真实路径和最深层项目。`projectMemory.js` 在显式登记时核对目录身份 | 打开或关闭工作区保留现有登记。查找已有项目不重写目录、别名和父子关系。 |
-| 产出路径与来源 | 各适配器提取写入记录，`fileTreeSync.js` 解析移动和关联，`sessionGroupProjection.js` 汇总仍存在的产出 | 宿主核对目录身份后调用系统文件管理器。移动文件另经 `sessionFileMoves.js` 预览、确认与复核。 |
+| 产出路径与来源 | 各适配器提取写入记录，`fileTreeSync.js` 解析移动和关联，`sessionGroupProjection.js` 汇总仍存在的产出 | 项目树展开时订阅目录，收起后释放最后一个订阅。会话快捷入口由宿主核对目录身份后调用系统文件管理器。移动文件另经 `sessionFileMoves.js` 预览、确认与复核。 |
 | 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，打开目录不改写关联。 |
 | Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatTurnRailProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
 | 历史文件路径、Git worktree 归属 | `src/core/fileTreeSync.js`、`gitWorkspace.js` | 文件更名更新路径映射，已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |

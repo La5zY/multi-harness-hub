@@ -225,7 +225,7 @@ test("only distinct edits in a single other root can rehome a session, never ref
   assert.equal(Object.keys(readProjectTopology(home).sessionOverrides).length, 0);
 });
 
-test("the project owns one directory link and only real outputs include conversation attribution", t => {
+test("the project owns its root while only the conversation with external outputs gets a shortcut", t => {
   const { outer, child, dir } = fixture(t);
   const alias = path.join(dir("links"), "alias");
   fs.symlinkSync(child, alias, "junction");
@@ -246,15 +246,19 @@ test("the project owns one directory link and only real outputs include conversa
   const original = JSON.stringify(snapshot);
   const view = sidebarFileView(snapshot).projects[0];
   assert.equal(JSON.stringify(snapshot), original);
-  assert.ok(view.sessions.every(s => !s.fileTree && !s.outputFolders));
+  assert.ok(view.sessions.every(s => !s.fileTree));
+  assert.ok(!view.outputFolders);
   assert.deepEqual(view.sessions.map(s => s.files), snapshot.sessions.map(s => s.files));
-  assert.deepEqual(view.outputFolders, [
-    { path: outer, outputs: [{ path: fs.realpathSync.native(note), sources: ["antigravity", "codex"] }] },
+  assert.deepEqual(view.outputs, [{ path: fs.realpathSync.native(note), sources: ["antigravity", "codex"] }]);
+  assert.deepEqual(view.sessions.map(s => s.outputFolders.length), [1, 0, 0]);
+  assert.deepEqual(view.sessions[0].outputFolders, [
     { path: fs.realpathSync.native(sibling), outputs: [{ path: fs.realpathSync.native(external), sources: ["antigravity"] }] },
   ]);
   fs.unlinkSync(note);
   fs.unlinkSync(external);
-  assert.deepEqual(sidebarFileView(snapshot).projects[0].outputFolders, [{ path: outer, outputs: [] }]);
+  const refreshed = sidebarFileView(snapshot).projects[0];
+  assert.deepEqual(refreshed.outputs, []);
+  assert.deepEqual(refreshed.sessions[0].outputFolders, []);
   const linked = project.sessions[2];
   assert.deepEqual(sidebarFileView({ standaloneSessions: [linked] }).standaloneSessions[0].outputFolders, []);
 });
@@ -284,7 +288,7 @@ test("a project session with only external references never scans their neighbou
     project.sessions = [session];
     const data = enrichHubDataWithGit({ projects: [project], sessions: [session] });
     assert.equal(data.sessions[0].files.length, count);
-    assert.deepEqual(sidebarFileView(data).projects[0].outputFolders, [{ path: outer, outputs: [] }]);
+    assert.deepEqual(sidebarFileView(data).projects[0].sessions[0].outputFolders, []);
     assert.ok(!JSON.stringify(data).includes("unrelated.txt"));
   }
   // 外部独立产物仍然有实际目录，同时不能把从未涉及的同级文件收入会话。
@@ -292,7 +296,40 @@ test("a project session with only external references never scans their neighbou
   const session = createSession({ harness: "codex", id: "writes", project, files: edits });
   project.sessions = [session];
   const data = enrichHubDataWithGit({ projects: [project], sessions: [session] });
-  const folders = sidebarFileView(data).projects[0].outputFolders;
-  assert.deepEqual(folders.map(f => f.path), [outer, fs.realpathSync.native(other)]);
-  assert.equal(folders[1].outputs.length, 2);
+  const folders = sidebarFileView(data).projects[0].sessions[0].outputFolders;
+  assert.deepEqual(folders.map(f => f.path), [fs.realpathSync.native(other)]);
+  assert.equal(folders[0].outputs.length, 2);
+});
+
+test("linked folders stay with the original session through edits, aliases, empty folders and refresh", t => {
+  const { outer, child, other, dir } = fixture(t);
+  const viaAlias = path.join(outer, "shortcut"), nested = path.join(other, "sub");
+  fs.mkdirSync(nested);
+  fs.symlinkSync(other, viaAlias, "junction");
+  const empty = dir("other empty");
+  const file = path.join(nested, "new.md");
+  const link = path => ({ path, kind: "linked", linked: true, isDir: true });
+  const files = [link(child), link(viaAlias), link(other), link(empty), { path: file, kind: "edited" }];
+  const session = { harness: "codex", id: "1", title: "Research", files };
+  const sibling = { ...session, id: "2", files: [] };
+  const project = { path: outer, canOpenFolder: true, sessions: [session, sibling] };
+  const render = () => sidebarFileView({ projects: [project] }).projects[0];
+  assert.deepEqual(render().sessions[0].outputFolders.map(f => f.path),
+    [fs.realpathSync.native(other), fs.realpathSync.native(empty)]);
+  fs.writeFileSync(file, "draft");
+  assert.equal(render().sessions[0].outputFolders.length, 2);
+  assert.deepEqual(render().sessions[0].outputFolders[0].outputs[0].sources, ["Research"]);
+  assert.deepEqual(render().sessions[1].outputFolders, []);
+  const local = path.join(outer, "saved.md");
+  fs.linkSync(file, local);
+  sibling.files = [{ path: local, kind: "edited" }];
+  for (const ordered of [[session, sibling], [sibling, session]]) {
+    project.sessions = ordered;
+    const row = render();
+    assert.equal(row.outputs.length, 1);
+    const source = row.sessions.find(s => s.id === session.id);
+    assert.ok(source.outputFolders.every(f => !f.outputs.length));
+  }
+  session.files = [link(child), { path: local, kind: "edited" }];
+  assert.ok(render().sessions.every(s => !s.outputFolders.length));
 });

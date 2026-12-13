@@ -163,7 +163,8 @@ test("mixed project and external links never move the original or mirror an unre
   assert.equal(s.filesRootPath,projectPath);
   assert.deepEqual(data.sessions[0].files.map(f => f.path).sort(),[input,outside].sort());
   const view = require("../../src/core/sessionGroupProjection").sidebarFileView(data);
-  assert.deepEqual(view.projects[0].outputFolders, [{ path: projectPath, outputs: [] }]);
+  assert.deepEqual(view.projects[0].outputs, []);
+  assert.deepEqual(view.projects[0].sessions[0].outputFolders, [{ path: fs.realpathSync.native(path.dirname(outside)), outputs: [] }]);
   assert.equal(JSON.stringify(view).includes("unrelated.txt"),false);
 });
 
@@ -281,6 +282,82 @@ test("Hub rename updates project topology before returning", async t => {
   assert.equal(result.ok, true);
   assert.equal(Object.values(readProjectTopology(home).customProjects)[0].path, result.newPath);
   assert.equal(applyPathRemaps(project, home), result.newPath);
+});
+
+// 在独立进程拦截 Git 命令，验证一次刷新只读取一次仓库，关闭目录后写入不会恢复订阅。
+test("expanded directories share a fresh Git snapshot and imports respect collapsed roots", t => {
+  const { home, folder } = setup(t);
+  const repo = folder("repo");
+  folder("repo/.git");
+  for (const dir of ["a", "b", "c", "d"]) fs.writeFileSync(path.join(folder("repo/" + dir), "out.js"), "");
+  fs.writeFileSync(path.join(home, "copy.md"), "input");
+
+  async function simulate() {
+    const assert = require("node:assert/strict");
+    const path = require("node:path");
+    const Module = require("node:module");
+    const [, sidebar, git, repo] = process.argv;
+    const source = path.join(path.dirname(repo), "copy.md");
+    const host = {
+      Uri: { file: fsPath => ({ fsPath }) },
+      window: { setStatusBarMessage() {}, showOpenDialog: () => [{ fsPath: source }] },
+      workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) },
+    };
+    let statuses = 0;
+    const load = Module._load;
+    Module._load = function (name, ...args) {
+      if (name === "vscode") return host;
+      return load.call(this, name, ...args);
+    };
+    require("node:child_process").execFileSync = (_, args) => {
+      if (args.includes("--version")) return "git version 2.40.0";
+      assert.ok(args.includes("status"));
+      return ++statuses === 1 ? "" : " M a/out.js\0";
+    };
+    const { AgentSessionsSidebarProvider } = require(sidebar);
+    const { enrichHubDataWithGit } = require(git);
+    const sent = [];
+    const tree = new AgentSessionsSidebarProvider("", { resolveDefaultHarness: () => "codex", invalidateAll() {} });
+    tree._view = { webview: { postMessage: m => sent.push(m) } };
+    tree._syncLiveRootWatchers = () => tree._pollExpandedDirChanges();
+    tree.pushState = (_, force) => {
+      enrichHubDataWithGit({ projects: [{ path: repo }] }, { force });
+      tree._syncLiveRootWatchers();
+    };
+    const dirs = ["a", "b", "c", "d"].map(name => path.join(repo, name));
+    for (const dirPath of dirs) await tree._handleMessage({ type: "listFiles", dirPath });
+    assert.equal(sent.length, 4);
+    assert.equal(sent[0].entries[0].gitStatus, "");
+    assert.equal(statuses, 1);
+    sent.length = 0;
+    tree._expandedDirectoryStats.set(dirs[0], "previous revision");
+    tree._diskCoalescer.trigger = () => assert.fail("same change was queued twice");
+    tree.onExternalFsMutated();
+    assert.deepEqual(sent.map(m => m.dirPath), dirs);
+    assert.equal(sent[0].entries[0].gitStatus, "M");
+    assert.equal(statuses, 2);
+    for (const dirPath of dirs) await tree._handleMessage({ type: "collapseDir", dirPath });
+    sent.length = 0;
+    const targetDir = dirs[0];
+    await tree._handleMessage({ type: "createFsEntry", parentDir: targetDir, name: "sub", isDir: true });
+    await tree._handleMessage({ type: "dropFsEntries", targetDir, sourcePaths: [source], mode: "copy" });
+    await tree._handleMessage({ type: "uploadDroppedEntries", targetDir, entries: [{ relPath: "new.md", base64: "eA==" }] });
+    await tree._handleMessage({ type: "pickAndAddFsEntries", targetDir, mode: "copy" });
+    assert.equal(tree._clientExpandedDirs.size, 0);
+    assert.deepEqual(sent, []);
+    await tree._handleMessage({ type: "listFiles", dirPath: targetDir });
+    assert.deepEqual(sent[0].entries.map(e => e.name).sort(), ["copy (1).md", "copy.md", "new.md", "out.js", "sub"]);
+    let closed = 0;
+    tree._watchedDiskRoots.set(targetDir, { close: () => closed++ });
+    tree._detachView();
+    assert.equal(tree._clientExpandedDirs.size, 0);
+    assert.equal(tree._watchedDiskRoots.size, 0);
+    tree.dispose();
+    assert.equal(closed, 1);
+  }
+  execFileSync(process.execPath, ["-e", "(" + simulate.toString() + ")()",
+    require.resolve("../../src/services/agentSessionsSidebar"), require.resolve("../../src/core/gitWorkspace"), repo],
+    { env: { ...process.env, HOME: home, USERPROFILE: home } });
 });
 
 // 使用实际文件事件验证超过旧监听上限的展开目录，收起时释放监听。

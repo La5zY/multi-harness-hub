@@ -1063,6 +1063,7 @@
       btn.setAttribute("role", "menuitem");
       btn.innerHTML = (entry.icon || "") + "<span></span>";
       btn.querySelector("span").textContent = entry.label;
+      if (entry.title) btn.title = entry.title;
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         closeCtxMenu();
@@ -1559,7 +1560,7 @@
     }
   }
 
-  /* ---- 仅通过项目菜单启动的目录管理 ---- */
+  /* ---- 项目文件树的展开、折叠与目录订阅 ---- */
 
   // 按需向后端请求读取指定文件夹下的第一层子目录与文件列表
   function requestDirEntries(dirPath, force = false) {
@@ -1584,6 +1585,7 @@
   function releaseUnusedDirectory(dirPath, owners) {
     if (owners.size) return;
     state.expandedDirs.delete(dirPath);
+    state.dirCache.delete(dirPath);
     if (!restoredFromVscodeState) vscode.postMessage({ type: "collapseDir", dirPath });
   }
 
@@ -1611,28 +1613,28 @@
   // 悬停时也要更新目录位置、来源和合并状态，避免点击过期的路径。
   let lastFolders = "";
   function outputFoldersChanged() {
+    const signatureOf = s => [s.harness, s.id, s.outputFolders, s.mergedSourceKeys];
     const signature = JSON.stringify([
-      state.projects.map(p => [p.id, p.path, p.outputFolders, p.sessions?.map(s => s.mergedSourceKeys)]),
-      state.standaloneSessions.map(s => [s.harness, s.id, s.outputFolders, s.mergedSourceKeys]),
+      state.projects.map(p => [p.id, p.path, p.outputs, p.sessions?.map(signatureOf)]),
+      state.standaloneSessions.map(signatureOf),
     ]);
     if (lastFolders === signature) return false;
+    if (ctxMenuAnchor?.classList.contains("session-folder-more")) closeCtxMenu();
     lastFolders = signature;
     return true;
   }
 
   // 切换当前项目下的目录，其他项目保留各自的展开状态。
   function toggleDir(dirPath, projectId) {
-    const owners = state.expandedDirs.get(dirPath);
-    if (!owners?.delete(projectId)) openDirectory(dirPath, projectId);
-    else releaseUnusedDirectory(dirPath, owners);
+    if (!state.expandedDirs.get(dirPath)?.has(projectId)) {
+      openDirectory(dirPath, projectId);
+    } else {
+      // 折叠后不再刷新隐藏的子树。其他项目仍可能正在浏览同一个目录。
+      for (const [child, owners] of state.expandedDirs) {
+        if (isSameOrSubPath(child, dirPath) && owners.delete(projectId)) releaseUnusedDirectory(child, owners);
+      }
+    }
     renderAll();
-  }
-
-  // 项目菜单保留按需管理磁盘的入口，常规点击只打开系统文件管理器。
-  function toggleProjectRootFiles(proj) {
-    if (!proj?.path) return;
-    state.expandedProjects.add(proj.id);
-    toggleDir(proj.path, proj.id);
   }
 
   function folderIcon(isOpen) {
@@ -2845,34 +2847,68 @@
     vscode.postMessage({ type: "viewMergedMemory", harness: session.harness, sessionId: session.id });
   }
 
-  // 同一目录只显示一个入口。提示保留相对文件名和参与编辑的会话，不把原始文件清单再绘制成一棵树。
-  function outputFolderButton(folder, standalone) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = standalone ? "session-output-folder" : "project-files-toggle";
-    const label = document.createElement("span");
-    label.className = "files-caption";
-    label.textContent = baseNameOfPath(folder.path) || folder.path;
-    const action = state.revealLabel.replace(/^Reveal /, "Open ");
-    button.setAttribute("aria-label", action + " · " + folder.path);
-    const details = (folder.outputs || []).map(file => {
-      const name = file.path.startsWith(folder.path + "/") || file.path.startsWith(folder.path + "\\")
-        ? file.path.slice(folder.path.length + 1) : file.path;
+  // 产出来源只作为目录提示，实际展开内容始终取自磁盘。
+  function folderTooltip(action, dir, outputs = []) {
+    const details = outputs.map(file => {
+      const name = file.path.startsWith(dir + "/") || file.path.startsWith(dir + "\\")
+        ? file.path.slice(dir.length + 1) : file.path;
       return name + " · " + file.sources.join(", ");
     });
-    button.title = [action, folder.path, ...details].join("\n");
+    return [action, dir, ...details].join("\n");
+  }
+
+  // 目录名直达文件管理器。再多外部路径也只占会话右下角一个位置。
+  function appendSessionFolders(meta, folders) {
+    if (!folders?.length) return;
+    const [first, ...others] = folders;
+    const open = folder => vscode.postMessage({ type: "openOutputFolder", folderPath: folder.path });
+    const action = state.revealLabel.replace(/^Reveal /, "Open ");
+    const name = folder => baseNameOfPath(folder.path) || folder.path;
+    const slot = document.createElement("span");
+    slot.className = "session-folder-links";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "session-output-folder";
+    button.setAttribute("aria-label", action + " · " + first.path);
+    button.title = folderTooltip(action, first.path, first.outputs);
+    const label = document.createElement("span");
+    label.className = "files-caption";
+    label.textContent = name(first);
     const arrow = document.createElement("span");
     arrow.className = "folder-shortcut";
     arrow.innerHTML = ICONS.external;
     button.append(folderIcon(false), label, arrow);
     button.addEventListener("click", event => {
       event.stopPropagation();
-      vscode.postMessage({ type: "openOutputFolder", folderPath: folder.path });
+      open(first);
     });
-    return button;
+    slot.appendChild(button);
+    if (others.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "session-folder-more";
+      more.textContent = "+" + others.length;
+      more.setAttribute("aria-haspopup", "menu");
+      more.title = "Other folders · " + others.length;
+      more.addEventListener("click", event => {
+        const seen = new Set(), repeated = new Set();
+        for (const folder of folders) {
+          if (seen.has(name(folder))) repeated.add(name(folder));
+          seen.add(name(folder));
+        }
+        openContextMenuFromButton(event, others.map(folder => ({
+          icon: ICONS.folder,
+          label: repeated.has(name(folder)) ? folder.path : name(folder),
+          title: folderTooltip(action, folder.path, folder.outputs),
+          onClick: () => open(folder),
+        })));
+      });
+      slot.appendChild(more);
+    }
+    meta.appendChild(slot);
   }
 
-  // 项目内的会话由项目统一提供文件夹入口。
+  // 项目内和独立会话共用一行，外部入口由宿主按会话归属提供。
   function createSessionRow(s, showHarnessLabel, project = null) {
     const key = s.harness + ":" + s.id;
     const isEditing = state.editingSessionKey === key;
@@ -3150,9 +3186,7 @@
 
     metaEl.appendChild(projEl);
 
-    if (!isEditing && !project) {
-      for (const folder of s.outputFolders || []) metaEl.appendChild(outputFolderButton(folder, true));
-    }
+    if (!isEditing) appendSessionFolders(metaEl, s.outputFolders);
 
     if (!isEditing && s.mergedSourceKeys?.length) {
       const memory = document.createElement("button");
@@ -3423,17 +3457,27 @@
     });
   }
 
-  // 项目本身保留磁盘管理和拖放。尚在其他目录的产出仅可按真实路径打开。
+  // 每个项目只有一棵可展开的磁盘树，项目名与目录名可以不同。
   function appendProjectFiles(container, proj, children) {
     const box = document.createElement("div");
     box.className = "files-box";
     const bar = document.createElement("div");
     bar.className = "project-files-bar";
-    const folders = proj.outputFolders || [];
-    const root = folders.find(folder => folder.path === proj.path) || { path: proj.path };
-    bar.appendChild(outputFolderButton(root, false));
-    box.appendChild(bar);
+    const open = state.expandedDirs.get(proj.path)?.has(proj.id) || false;
     const caption = baseNameOfPath(proj.path) || proj.path;
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "project-files-toggle";
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.title = folderTooltip(open ? "Collapse folder" : "Expand folder", proj.path, proj.outputs);
+    toggle.innerHTML = '<span class="chevron" aria-hidden="true">▾</span>';
+    const label = document.createElement("span");
+    label.className = "files-caption";
+    label.textContent = caption;
+    toggle.append(folderIcon(open), label);
+    toggle.addEventListener("click", () => toggleDir(proj.path, proj.id));
+    bar.appendChild(toggle);
+    box.appendChild(bar);
     const meta = { projectPath: proj.path, projectName: proj.name };
     const menu = () => buildFolderContextMenuItems(proj.path, baseNameOfPath(proj.path), {
       ...meta, rootProjectId: proj.id,
@@ -3450,10 +3494,7 @@
     bindTreeDropTarget(bar, {
       acceptsProjectFolder: true, targetDir: proj.path, targetProjectRoot: proj.path,
     });
-    for (const folder of folders) {
-      if (folder.path !== proj.path) box.appendChild(outputFolderButton(folder, false));
-    }
-    if (state.expandedDirs.get(proj.path)?.has(proj.id)) appendDirChildren(box, proj.path, 1, {
+    if (open) appendDirChildren(box, proj.path, 1, {
       ...meta, projectId: proj.id, childRoots: new Set(children.map(child => projectPathKey(child.path))),
     });
     container.appendChild(box);
@@ -3661,14 +3702,8 @@
               },
             ];
             if (proj.canOpenFolder && proj.path) {
-              const isProjFilesVisible = state.expandedDirs.get(proj.path)?.has(proj.id);
               items.push(
                 { separator: true },
-                {
-                  icon: isProjFilesVisible ? ICONS.folderOpen : ICONS.folder,
-                  label: isProjFilesVisible ? "Close Folder Browser" : "Browse Folder in Hub",
-                  onClick: () => toggleProjectRootFiles(proj),
-                },
                 {
                   icon: ICONS.nestProject,
                   label: "Move Project Folder into Another Project…",
@@ -4268,7 +4303,7 @@
         renderAll();
         listContainer.querySelector(`[data-project-id="${CSS.escape(project.id)}"]`)?.scrollIntoView({ block: "nearest" });
       }
-    } else if (msg.type === "dirEntries" && msg.dirPath) {
+    } else if (msg.type === "dirEntries" && state.expandedDirs.has(msg.dirPath)) {
       state.dirCache.set(msg.dirPath, {
         loading: false,
         entries: Array.isArray(msg.entries) ? msg.entries : [],

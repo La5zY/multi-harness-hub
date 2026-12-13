@@ -159,18 +159,18 @@ test("merged outputs keep native authors, physical aliases, live paths and rever
   assert.deepEqual(first.sessions[0].files, [own]);
   assert.equal(first.sessions[0].gitDirtyCount, 1);
   assert.equal(second.mergedLinks.length, 1);
-  assert.deepEqual(first.outputFolders.map(folder => folder.outputs), [
-    [{ path: fs.realpathSync.native(own.path), sources: ["Main", "Earlier", "Other"] }],
+  assert.deepEqual(first.outputs, [{ path: fs.realpathSync.native(own.path), sources: ["Main", "Earlier", "Other"] }]);
+  assert.deepEqual(first.sessions[0].outputFolders.map(folder => folder.outputs), [
     [{ path: fs.realpathSync.native(incoming.path), sources: ["Other"] }],
   ]);
-  assert.deepEqual(second.outputFolders[0].outputs, []);
+  assert.deepEqual(second.outputs, []);
   const later = create(root, "out/latest.js");
   remote.files.push(later);
-  assert.equal(snapshot()[0].outputFolders[0].outputs.length, 2);
+  assert.equal(snapshot()[0].outputs.length, 2);
   fs.unlinkSync(later.path);
-  assert.equal(snapshot()[0].outputFolders[0].outputs.length, 1);
+  assert.equal(snapshot()[0].outputs.length, 1);
   ungroupSession("antigravity:b", home);
-  assert.equal(snapshot()[0].outputFolders.length, 1);
+  assert.deepEqual(snapshot()[0].sessions[0].outputFolders, []);
   ungroupSession("codex:target", home);
   const restored = snapshot();
   assert.equal(restored[0].sessions.length, 2);
@@ -179,7 +179,7 @@ test("merged outputs keep native authors, physical aliases, live paths and rever
   assert.equal(fs.readFileSync(alias, "utf8"), "src/index.js");
 });
 
-test("standalone grouped outputs exclude neighbours, linked inputs and disk mirrors", t => {
+test("standalone groups distinguish linked folders from recorded edits and ignore disk mirrors", t => {
   const { projectSessionGroups, sidebarFileView } = require("../../src/core/sessionGroupProjection");
   const home = temporaryHome(t);
   const folder = path.join(home, "Docs");
@@ -202,7 +202,7 @@ test("standalone grouped outputs exclude neighbours, linked inputs and disk mirr
     { path: folder, outputs: [{ path: fs.realpathSync.native(first), sources: ["Author"] }] },
   ]);
   source.files = [{ path: folder, kind: "linked", linked: true, isDir: true }];
-  assert.deepEqual(render()[0].outputFolders, []);
+  assert.deepEqual(render()[0].outputFolders, [{ path: fs.realpathSync.native(folder), outputs: [] }]);
   assert.deepEqual(target.files, []);
 });
 

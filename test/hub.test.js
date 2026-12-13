@@ -2365,8 +2365,8 @@ test("Nested Collapsible File Tree, One-Glance Semantic Summaries, Rename/Finder
     const { sidebarFileView } = require("../src/core/sessionGroupProjection");
     const session = { id: "nested", harness: "codex", title: "Labs", files };
     const [project] = sidebarFileView({ projects: [{ canOpenFolder: true, path: projDir, sessions: [session] }] }).projects;
-    assert.equal(project.outputFolders.length, 1);
-    assert.deepEqual(project.outputFolders[0].outputs.map(f => f.path).sort(),
+    assert.deepEqual(project.sessions[0].outputFolders, []);
+    assert.deepEqual(project.outputs.map(f => f.path).sort(),
       [fAblation, fAttn, fExt].map(f => fs.realpathSync.native(f)).sort());
 
     // 3. Seed tracked path & inode, then rename BOTH via sidebar `renameFileSystemEntry` AND external Finder `fs.renameSync` into a new subfolder!

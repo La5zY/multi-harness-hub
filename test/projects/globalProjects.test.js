@@ -224,8 +224,8 @@ test("Codex SQLite threads keep their nested project and single-file filters aft
       assert.ok(session.files.every(f => f.linked));
     }
     const view = require("../../src/core/sessionGroupProjection").sidebarFileView(data);
-    assert.deepEqual(view.projects.find(p => p.id === child.id).outputFolders, [{ path: nested, outputs: [] }]);
-    assert.deepEqual(view.standaloneSessions.map(s => [s.id, s.projectId, s.outputFolders]), [["outside", "", []]]);
+    assert.ok(view.projects.find(p => p.id === child.id).sessions.every(s => !s.outputFolders.length));
+    assert.deepEqual(view.standaloneSessions.map(s => [s.id, s.projectId, s.outputFolders]), [["outside", "", [{ path: fs.realpathSync.native(path.dirname(path.join(nested, file))), outputs: [] }]]]);
     assert.deepEqual(data.standaloneSessions[0].files.map(f => f.path), [path.join(nested, file)]);
   }
   assert.deepEqual(fs.readFileSync(provider._stateDb), nativeBytes);
