@@ -17,7 +17,8 @@ const { sendCodexHandoff } = require("./codexHandoff");
 const { querySqliteRows } = require("../core/sqlite");
 const { SideChatSetup } = require("./sideChatSetup");
 const { isTrustedLocalWorkspace, resolveResourceProject } = require("./workspaceProjects");
-const { prepareAttachmentFiles } = require("../core/attachmentFiles");
+const { prepareAttachmentFiles, attachmentStamp } = require("../core/attachmentFiles");
+const { AttachmentPreviews } = require("./attachmentPreviews");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
   normalizePath,
@@ -32,6 +33,7 @@ const { isPaperDocumentPath } = require("../core/sessionFiles");
 const { summarizeTokenTelemetry } = require("../core/tokenTelemetry");
 const {
   findGitRoot,
+  DEFAULT_SHARED_WORKTREE_PATHS,
   readGitFileAtRef,
   createIsolatedWorktree,
   enrichHubDataWithGit,
@@ -87,13 +89,7 @@ function readHubConfig() {
     maxSessionsPerHarness: cfg.get("maxSessionsPerHarness", 50),
     hideAutomatedReviews: cfg.get("hideAutomatedReviews", true),
     enabledHarnesses: cfg.get("enabledHarnesses", ["antigravity", "codex", "claude"]),
-    worktreeSharedPaths: cfg.get("worktreeSharedPaths", [
-      "node_modules",
-      ".venv",
-      "venv",
-      ".env",
-      ".env.local",
-    ]),
+    worktreeSharedPaths: cfg.get("worktreeSharedPaths", DEFAULT_SHARED_WORKTREE_PATHS),
     autoPromptReload: cfg.get("autoPromptReload", true),
     autoReaderMode: cfg.get("autoReaderMode", true),
     takeOverPrimarySidebar: cfg.get("takeOverPrimarySidebar", true),
@@ -274,7 +270,9 @@ class WorkspaceBridge {
     this._agyTurnJumpCmdsReady = false;
     this._agyTurnJumpReloadHinted = false;
     this._sideAnswers = new Map();
+    this.attachmentPreviews = new AttachmentPreviews(vscode);
     this._disposables = [
+      this.attachmentPreviews,
       vscode.workspace.registerTextDocumentContentProvider(SIDE_ANSWER_SCHEME, {
         provideTextDocumentContent: uri => this._sideAnswers.get(uri.toString()) || "",
       }),
@@ -683,14 +681,13 @@ class WorkspaceBridge {
       harnessId = chosen.harnessId;
     }
 
+    const sharedPaths = readHubConfig().worktreeSharedPaths;
     const slug = await vscode.window.showInputBox({
       title: `New Isolated Worktree (${registry.getLabel(harnessId)})`,
-      prompt: `Creates an isolated branch + worktree with shared dependencies (node_modules / .venv / .env)`,
+      prompt: sharedPaths.length ? `Changes to linked paths also affect the original folder · ${sharedPaths.join(", ")}` : "No linked dependencies",
       placeHolder: "Task or branch name, e.g. fix-auth-race or feat/caching",
     });
     if (slug === undefined) return { ok: false };
-
-    const sharedPaths = readHubConfig().worktreeSharedPaths;
 
     const created = createIsolatedWorktree({
       repoRoot: effectiveRoot,
@@ -1078,8 +1075,9 @@ class WorkspaceBridge {
         invalidateGitCache();
       } else {
         vscode.window.showWarningMessage(
-          `Could not create Git worktree (${wtRes.error}); starting parallel session in main folder instead.`
+          `Could not create Git worktree (${wtRes.error}). No session was started.`
         );
+        return wtRes;
       }
     }
 
@@ -1811,10 +1809,13 @@ class WorkspaceBridge {
     uploadedEntries = [],
     pathCopies = [],
     isCurrentTarget = null,
+    previewOnly = false,
+    onPrepared,
+    reviewedFiles,
     targetHarness = "",
     registry = null,
   } = {}) {
-    const { resolvedPaths, failures } = await prepareAttachmentFiles({
+    const { resolvedPaths, failures, files } = await prepareAttachmentFiles({
       filePaths, uploadedEntries, pathCopies, stateDir: resolveConfigPaths().hubStateDir,
     });
     if (resolvedPaths.length === 0) {
@@ -1829,21 +1830,36 @@ class WorkspaceBridge {
       (registry && typeof registry.getLabel === "function" && registry.getLabel(harness)) ||
       (harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : "Antigravity");
 
+    if (reviewedFiles && (reviewedFiles.size !== files.size ||
+        resolvedPaths.some(fp => reviewedFiles.get(fp)?.stamp !== files.get(fp).stamp))) {
+      throw new Error("The selected files changed after preview. Review the current files before attaching.");
+    }
+    onPrepared?.(files, label);
+    if (previewOnly) return { ok: true, status: "preview", paths: resolvedPaths, failures, dispatchedCount: 0 };
+
     // 暂存和原生命令都可能跨越一次会话切换。切换后不再向新会话发送剩余文件。
     const changed = "The chat changed while preparing files. Drop the remaining items again in the intended chat.";
     const stillCurrent = () => !isCurrentTarget || isCurrentTarget();
-    const stopped = () => ({ ok: false, status: "failed", count: 0, dispatchedCount: 0,
-      failures: [...failures, { path: "", error: changed }], error: changed });
+    const stopped = (error = changed) => ({ ok: false, status: "failed", count: 0, dispatchedCount: 0,
+      failures: [...failures, { path: "", error }], error });
+    const rejected = receipt => receipt === false || receipt?.ok === false;
+    if (!["codex", "claude", "antigravity"].includes(harness)) throw new Error("Unknown attachment target.");
     if (!stillCurrent()) return stopped();
     if (harness === "codex") {
       let dispatchedCount = 0;
       for (const [index, fp] of resolvedPaths.entries()) {
-        if (index && !stillCurrent()) {
-          for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
-          break;
-        }
         try {
-          await vscode.commands.executeCommand("chatgpt.addFileToThread", vscode.Uri.file(fp));
+          // 第一条原生命令可能耗时，后续文件在发出前重新核验，避免同路径内容被替换。
+          if (index) {
+            const stat = await fs.promises.stat(fp);
+            if (!stillCurrent()) {
+              for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
+              break;
+            }
+            if (files.get(fp).stamp !== attachmentStamp(stat)) throw Error("File changed before delivery.");
+          }
+          const receipt = await vscode.commands.executeCommand("chatgpt.addFileToThread", vscode.Uri.file(fp));
+          if (rejected(receipt)) throw Error("Codex rejected the file reference.");
           dispatchedCount++;
         } catch (err) {
           failures.push({ path: fp, error: String(err?.message || err || "Codex rejected the file reference") });
@@ -1876,7 +1892,8 @@ class WorkspaceBridge {
     } else if (harness === "claude") {
       const uris = resolvedPaths.map((fp) => vscode.Uri.file(fp));
       try {
-        await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
+        const receipt = await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
+        if (rejected(receipt)) return stopped("Claude Code rejected the file references.");
         vscode.window.setStatusBarMessage(
           `Sent ${uris.length} file reference request(s) to ${label}; check the chat input`,
           3400
@@ -1885,42 +1902,37 @@ class WorkspaceBridge {
       } catch {}
     }
 
-    // Antigravity 及通用兜底：原生 `antigravity.addFileToChat`、剪贴板 `@path` 复制与 `antigravity.panel.focus` 聚焦三步相互独立容错，避免剪贴板异常阻断原生挂载，并如实区分已注入文件数与已复制路径数
-    const mentions = resolvedPaths
-      .map((fp) => (/\s/.test(fp) ? `@"${fp}"` : `@${fp}`))
-      .join(" ");
+    // Antigravity 只能接收普通文件。剪贴板仅用于未投递的目录，或原生命令不可用时的备用路径。
     let nativeFiles = [];
     if (harness === "antigravity") {
       try {
         if (typeof vscode.commands.getCommands === "function") {
           const allCmds = await vscode.commands.getCommands(true);
           if (Array.isArray(allCmds) && allCmds.includes("antigravity.addFileToChat")) {
-            const files = resolvedPaths.filter(fp => {
-              try { return fs.statSync(fp).isFile(); } catch { return false; }
-            });
-            if (files.length > 0) {
+            const regular = resolvedPaths.filter(fp => !files.get(fp).folder);
+            if (regular.length > 0) {
               if (!stillCurrent()) return stopped();
-              const fileUris = files.map(fp => vscode.Uri.file(fp));
-              await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
-              nativeFiles = files;
+              const fileUris = regular.map(fp => vscode.Uri.file(fp));
+              const receipt = await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
+              if (rejected(receipt)) return stopped("Antigravity rejected the file references.");
+              nativeFiles = regular;
             }
           }
         }
       } catch {}
     }
 
-    const addedFileCount = nativeFiles.length;
-    let copiedOk = false;
-    let clipErrorMsg = "";
-    if (!stillCurrent()) {
-      if (!addedFileCount) return stopped();
-      clipErrorMsg = changed;
-    } else {
+    const sent = new Set(nativeFiles);
+    const remaining = resolvedPaths.filter(fp => !sent.has(fp));
+    let copiedCount = 0;
+    if (remaining.length) {
       try {
-        await vscode.env.clipboard.writeText(mentions);
-        copiedOk = true;
-      } catch (clipErr) {
-        clipErrorMsg = clipErr?.message || "Failed to copy @file mentions to clipboard";
+        if (!stillCurrent()) throw new Error(changed);
+        const mentions = remaining.map(fp => /[\s"]/.test(fp) ? "@" + JSON.stringify(fp) : "@" + fp);
+        await vscode.env.clipboard.writeText(mentions.join(" "));
+        copiedCount = remaining.length;
+      } catch (error) {
+        for (const path of remaining) failures.push({ path, error: error.message || "Failed to copy file references" });
       }
     }
 
@@ -1934,64 +1946,18 @@ class WorkspaceBridge {
       }
     }
 
-    // 目录只能通过备用路径投递。逐项列出未送达的路径，避免把一部分成功显示为全部成功。
-    if (!copiedOk && addedFileCount < resolvedPaths.length) {
-      const sent = new Set(nativeFiles);
-      for (const path of resolvedPaths) if (!sent.has(path)) failures.push({ path, error: clipErrorMsg });
-    }
-    if (addedFileCount === 0 && !copiedOk) {
-      return {
-        ok: false,
-        status: "failed",
-        dispatchedCount: 0,
-        count: 0,
-        attachedCount: 0,
-        copiedCount: 0,
-        failures,
-        harness,
-        error: clipErrorMsg || "Failed to attach or copy @file mentions",
-      };
-    }
-
-    if (addedFileCount > 0) {
-      const hasUnattachedFolders = addedFileCount < resolvedPaths.length;
-      const msg =
-        hasUnattachedFolders && copiedOk
-          ? `Attached ${addedFileCount} file(s) to ${label} & copied ${resolvedPaths.length} @path(s) (press ⌘V for folders)`
-          : copiedOk
-            ? `Attached ${addedFileCount} file(s) to ${label} & copied @paths`
-            : hasUnattachedFolders
-              ? `Attached ${addedFileCount} file(s) to ${label}. Could not copy remaining paths: ${clipErrorMsg}`
-              : `Attached ${addedFileCount} file(s) to ${label}`;
-      vscode.window.setStatusBarMessage(msg, 4200);
-      return {
-        ok: true,
-        count: addedFileCount,
-        dispatchedCount: addedFileCount,
-        status: failures.length ? "partial" : "dispatched",
-        failures,
-        attachedCount: addedFileCount,
-        copiedCount: copiedOk ? resolvedPaths.length : 0,
-        harness,
-        paths: resolvedPaths,
-        via: hasUnattachedFolders && copiedOk ? "antigravity.addFileToChat+clipboard" : "antigravity.addFileToChat",
-      };
-    }
-
-    vscode.window.setStatusBarMessage(
-      `Copied ${resolvedPaths.length} @file reference(s) for ${label} — press ⌘V in Side Chat`,
-      4200
-    );
+    const dispatchedCount = nativeFiles.length;
+    const ok = Boolean(dispatchedCount || copiedCount);
+    const via = dispatchedCount ? "antigravity.addFileToChat" + (copiedCount ? "+clipboard" : "") : "clipboard";
+    const status = dispatchedCount ? (failures.length ? "partial" : "dispatched") : copiedCount ? "copied" : "failed";
+    const message = [];
+    if (dispatchedCount) message.push(`Sent ${dispatchedCount} file reference request(s) to ${label}`);
+    if (copiedCount) message.push(`Copied ${copiedCount} @path(s) — paste into Side Chat`);
+    if (ok) vscode.window.setStatusBarMessage(message.join(" · "), 4200);
     return {
-      ok: true,
-      status: "copied",
-      failures,
-      count: resolvedPaths.length,
-      attachedCount: 0,
-      copiedCount: resolvedPaths.length,
-      harness,
-      paths: resolvedPaths,
-      via: "clipboard",
+      ok, status, via, harness, failures, paths: resolvedPaths, count: dispatchedCount || copiedCount,
+      dispatchedCount, attachedCount: dispatchedCount, copiedCount, confirmedCount: 0,
+      error: ok ? "" : failures[0]?.error || "Failed to attach or copy file references",
     };
   }
 
@@ -2008,19 +1974,21 @@ class WorkspaceBridge {
       sessionId = "",
       sessionTitle = "",
       turnIndex = 0,
-      turnNumber = 1,
       totalTurns = 1,
       prompt = "",
       readNativeSessionId,
       promptIsUnique = false,
       sessionEvidence = [],
       referenceTurns = [],
+      instant = false,
     } = {}
   ) {
-    if (!harness || !sessionId) return { ok: false, error: "Missing harness or sessionId" };
-    const safeTotal = Math.max(1, Number(totalTurns) || 1);
-    const safeIdx = Math.max(0, Math.min(safeTotal - 1, Number(turnIndex) || 0));
-    const safeNum = Number(turnNumber) || safeIdx + 1;
+    if (!["codex", "claude", "antigravity"].includes(harness) || !sessionId) return { ok: false, reason: "invalid_session" };
+    if (!Number.isSafeInteger(totalTurns) || !Number.isSafeInteger(turnIndex) ||
+        turnIndex < 0 || turnIndex >= totalTurns) return { ok: false, reason: "invalid_turn" };
+    const safeTotal = totalTurns;
+    const safeIdx = turnIndex;
+    const safeNum = safeIdx + 1;
     const stepsFromLatest = Math.max(0, safeTotal - 1 - safeIdx);
     const jumpGen = this._bumpHarnessJumpGen(harness);
     // 校验当前轮次跳转序号是否仍为该模型的最新请求（防止用户在步进中途点击了新节点）
@@ -2036,24 +2004,39 @@ class WorkspaceBridge {
       } catch { return false; }
     };
     const cancelled = { ok: false, navigatedInPlace: false, cancelled: true, reason: "session_changed" };
-    const runNativeSteps = async (command, count, delayMs = 0) => {
-      for (let i = 0; i < count; i++) {
-        if (delayMs) await delay(delayMs);
-        if (!stillOwnsNativePanel()) return false;
-        await vscode.commands.executeCommand(command);
-      }
-      return stillOwnsNativePanel();
+    const local = { ok: false, navigatedInPlace: false, reason: "use_transcript" };
+    // 默认只走短路径。用户显式要求在原生面板继续时才分批走长距离，始终允许取消。
+    const runNativeSteps = async (plan, budget) => {
+      const count = plan.reduce((n, [, steps]) => n + steps, 0);
+      if (instant && count > budget) return local;
+      const run = async (progress, token) => {
+        let done = 0;
+        for (const [command, steps, delayMs] of plan) {
+          for (let i = 0; i < steps; i++) {
+            if (delayMs || (done && done % 16 === 0)) await delay(delayMs || 0);
+            if (token?.isCancellationRequested || !stillOwnsNativePanel()) return cancelled;
+            if (done++ % 16 === 0) progress?.report({ message: `${done} / ${count}` });
+            await vscode.commands.executeCommand(command);
+          }
+        }
+        if (!stillOwnsNativePanel()) return cancelled;
+        // 原生命令只回报派发，不能当成目标已经可见。
+        return { ok: true, navigationStatus: "dispatched", navigatedInPlace: false,
+          reason: "unverified_viewport", harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
+      };
+      if (count <= 32) return run();
+      if (!vscode.window.withProgress) return local;
+      return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+        title: `Navigating to turn #${safeNum}`, cancellable: true }, run);
     };
     if (harness !== "codex" && !stillOwnsNativePanel()) return cancelled;
 
-    let navigatedInPlace = true;
     let shortcutHint = "";
-    let failureReason = "";
+    let failureReason = "navigation_unavailable";
 
     if (harness === "antigravity") {
       const PREV_CMD = "antigravity.dynamic.conversationView.jumpToPreviousTurn";
       const NEXT_CMD = "antigravity.dynamic.conversationView.jumpToNextTurn";
-      const AGY_STEP_CEIL = 2000;
 
       if (!this._agyTurnJumpCmdsReady && typeof vscode.commands.getCommands === "function") {
         try {
@@ -2063,7 +2046,6 @@ class WorkspaceBridge {
             this._agyTurnJumpCmdsReady =
               allCmds.includes(PREV_CMD) && allCmds.includes(NEXT_CMD);
             if (!this._agyTurnJumpCmdsReady) {
-              navigatedInPlace = false;
               if (!this._agyTurnJumpReloadHinted) {
                 this._agyTurnJumpReloadHinted = true;
                 Promise.resolve(
@@ -2079,43 +2061,27 @@ class WorkspaceBridge {
                   })
                   .catch(() => {});
               }
+              return { ok: false, navigatedInPlace: false, reason: failureReason };
             }
           }
         } catch {}
       }
 
-      if (navigatedInPlace) {
-        // 超长会话无法用有界步进从任意视口证明端点；避免移动到近似位置。
-        if (safeTotal + 2 > AGY_STEP_CEIL) {
-          return { ok: false, navigatedInPlace: false, reason: "step_limit" };
-        }
-        try {
-          const fromStart = safeIdx <= stepsFromLatest;
-          const anchor = fromStart ? PREV_CMD : NEXT_CMD;
-          if (!await runNativeSteps(anchor, safeTotal + 2)) return cancelled;
-          if (!fromStart && safeTotal > 1) {
-            if (!await runNativeSteps(PREV_CMD, 1) || !await runNativeSteps(NEXT_CMD, 1)) return cancelled;
-          }
-          if (!await runNativeSteps(fromStart ? NEXT_CMD : PREV_CMD, fromStart ? safeIdx : stepsFromLatest)) return cancelled;
-        } catch { navigatedInPlace = false; }
-      }
+      try {
+        const fromStart = safeIdx <= stepsFromLatest;
+        return await runNativeSteps(fromStart
+          ? [[PREV_CMD, safeTotal + 2], [NEXT_CMD, safeIdx]]
+          : [[NEXT_CMD, safeTotal + 2], [PREV_CMD, 1], [NEXT_CMD, 1], [PREV_CMD, stepsFromLatest]], 24);
+      } catch { failureReason = "navigation_error"; }
     } else if (harness === "claude") {
       const FOCUS_LAST = "claude-vscode.focusLastMessage";
       const PREV_PROMPT = "claude-vscode.previousPrompt";
-      const NEXT_PROMPT = "claude-vscode.nextPrompt";
-      const CLAUDE_STEP_CEIL = 240;
       try {
-        if (stepsFromLatest === 0) {
-          if (!await runNativeSteps(FOCUS_LAST, 1)) return cancelled;
-        } else if (safeTotal < CLAUDE_STEP_CEIL && (safeTotal <= 60 || safeIdx <= stepsFromLatest)) {
-          if (!await runNativeSteps(PREV_PROMPT, safeTotal + 1, 24) ||
-              !await runNativeSteps(NEXT_PROMPT, safeIdx, 24)) return cancelled;
-        } else {
-          if (stepsFromLatest > CLAUDE_STEP_CEIL) return { ok: false, navigatedInPlace: false, reason: "step_limit" };
-          if (!await runNativeSteps(FOCUS_LAST, 1) || !await runNativeSteps(PREV_PROMPT, stepsFromLatest, 24)) return cancelled;
-        }
-      } catch { navigatedInPlace = false; }
+        // 末端可用一个命令定位；从开头重置需要遍历整段历史。
+        return await runNativeSteps([[FOCUS_LAST, 1], [PREV_PROMPT, stepsFromLatest, 24]], 5);
+      } catch { failureReason = "navigation_error"; }
     } else if (harness === "codex") {
+      if (instant && process.platform !== "darwin") return local;
       const lostFocus = () => vscode.window.state?.focused === false;
       const focusFailure = { ok: false, navigatedInPlace: false, reason: "focus_failed" };
       if (lostFocus()) return focusFailure;
@@ -2194,7 +2160,7 @@ class WorkspaceBridge {
         const axRequest = {
           turnIndex: safeIdx, totalTurns: safeTotal, prompt, promptIsUnique, sessionId, sessionTitle, sessionEvidence, referenceTurns,
           requireSessionMatch, editorPid: process.platform === "darwin" ? resolveHostIdeAppPid() : undefined,
-          signal: abort.signal,
+          signal: abort.signal, instant,
         };
         const ax = await navigateCodexAxTurn(axRequest);
         const after = nativeFocus();
@@ -2215,6 +2181,7 @@ class WorkspaceBridge {
         if (!ax.keyboardSafe && ax.reason !== "unsupported_platform") {
           stepRes = { ok: false, reason: ax.reason || "focus_failed" };
         } else {
+          if (instant) return local;
           const plan = planCodexTurnKeySteps({ turnIndex: safeIdx, totalTurns: safeTotal });
           if (!plan.complete) return { ok: false, navigatedInPlace: false, reason: "invalid_turn" };
           stepRes = plan.steps.length > 16 && vscode.window.withProgress
@@ -2245,7 +2212,6 @@ class WorkspaceBridge {
         return { ok: true, navigationStatus: "dispatched", navigatedInPlace: false,
           reason: "unverified_viewport", harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
       } else {
-        navigatedInPlace = false;
         failureReason = stepRes.reason || "exec_failed";
         shortcutHint = process.platform === "darwin" ? "⌥↑/⌥↓" : "Alt+↑/↓";
         if (
@@ -2276,27 +2242,20 @@ class WorkspaceBridge {
       }
     }
 
-    // 这两家返回的是命令已送达，没有返回目标消息或视口身份，因此保留原有选中环。
-    if (harness !== "codex" && navigatedInPlace) {
-      if (!stillOwnsNativePanel()) return cancelled;
-      return { ok: true, navigationStatus: "dispatched", navigatedInPlace: false,
-        reason: "unverified_viewport", harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
-    }
-
     const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
     const codexHint =
-      harness === "codex" && !navigatedInPlace && shortcutHint
+      harness === "codex" && shortcutHint
         ? failureReason === "accessibility_permission"
           ? ` · Allow Accessibility in Settings (or press ${shortcutHint})`
-          : ` · Codex chat focused (press ${shortcutHint} to step turns)`
+          : ` · Try ${shortcutHint} in Codex`
         : "";
     vscode.window.setStatusBarMessage(
       `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}${codexHint}`,
       3000
     );
     return {
-      ok: true,
-      navigatedInPlace,
+      ok: false,
+      navigatedInPlace: false,
       shortcutHint,
       reason: failureReason,
       harness,

@@ -112,3 +112,22 @@ test("failed browser reads do not silently substitute an unverified same-name UR
   assert.deepEqual(result.failures, [{ path: "draft.pdf", error: "not available" }]);
   assert.equal(result.pathCopies, undefined);
 });
+
+test("remote URI references cannot alias a local file during mixed dragging", async () => {
+  const result = await fixture([], [], "vscode-remote://ssh-remote+example/tmp/a\nfile://host/tmp/b\nfile:///tmp/local");
+  assert.deepEqual(result.filePaths, ["/tmp/local"]);
+  assert.equal(result.failures.length, 2);
+});
+
+test("a CodeEditors remote resource cannot also attach its CodeFiles local path alias", async () => {
+  const window = {};
+  vm.runInNewContext(helpers, { window, btoa });
+  const { captureDrop, readDroppedPayload } = window.hubFileDragAndDrop;
+  const data = {
+    CodeFiles: JSON.stringify(["/tmp/alias", "/tmp/ok"]),
+    CodeEditors: JSON.stringify([{ resource: { scheme: "vscode-remote", authority: "host", fsPath: "/tmp/alias" } }]),
+  };
+  const result = await readDroppedPayload(captureDrop({ getData: mime => data[mime] }));
+  assert.deepEqual(Array.from(result.filePaths), ["/tmp/ok"]);
+  assert.equal(result.failures.length, 1);
+});

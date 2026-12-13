@@ -99,6 +99,24 @@ test("An undocumented truthy Codex return is still not a native delivery acknowl
   assert.equal(result.attachedCount, 0);
 });
 
+test("a negative receipt or a changed path between requests cannot be reported as a successful dispatch", async t => {
+  const f = createFixture(t, { execute() {
+    fs.writeFileSync(f.filePaths[1], "replacement content");
+    return false;
+  } });
+  const result = await f.bridge.attachFilesToSideChat({ filePaths: f.filePaths.slice(0, 2) });
+  assert.equal(result.status, "failed");
+  assert.match(result.failures[0].error, /rejected/);
+  assert.match(result.failures[1].error, /changed/);
+  assert.equal(f.commands.length, 1);
+  for (const targetHarness of ["claude", "antigravity"]) {
+    const refusal = createFixture(t, { availableCommands: ["antigravity.addFileToChat"], execute: () => ({ ok: false }) });
+    const declined = await refusal.bridge.attachFilesToSideChat({ targetHarness, filePaths: refusal.filePaths });
+    assert.equal(declined.status, "failed");
+    assert.equal(refusal.copies.length, 0);
+  }
+});
+
 test("Codex rejection preserves every file error and never silently replaces upload with clipboard", async t => {
   const fixture = createFixture(t, {
     execute: async (_command, uri) => { throw new Error(`webview rejected ${path.basename(uri.fsPath)}`); },
@@ -180,10 +198,9 @@ test("Antigravity clipboard-only fallback is explicitly copied and retains its e
   assert.deepEqual(fixture.commands.map(item => item.command), ["antigravity.panel.focus"]);
 });
 
-test("Antigravity native delivery remains available when its independent clipboard fallback fails", async t => {
+test("Antigravity native delivery leaves the existing clipboard untouched", async t => {
   const fixture = createFixture(t, {
     availableCommands: ["antigravity.addFileToChat"],
-    clipboardError: new Error("clipboard unavailable"),
   });
   const result = await fixture.bridge.attachFilesToSideChat({ filePaths: fixture.filePaths, targetHarness: "antigravity" });
   assert.equal(result.ok, true);
@@ -191,6 +208,7 @@ test("Antigravity native delivery remains available when its independent clipboa
   assert.equal(result.attachedCount, 3);
   assert.equal(result.via, "antigravity.addFileToChat");
   assert.equal(result.copiedCount, 0);
+  assert.deepEqual(fixture.copies, []);
   assert.deepEqual(fixture.commands.map(item => item.command), ["antigravity.addFileToChat", "antigravity.panel.focus"]);
 });
 
@@ -213,11 +231,11 @@ test("Antigravity sends only files natively and quotes folder references contain
   fs.mkdirSync(folder);
   const file = f.filePaths[1];
   const result = await f.bridge.attachFilesToSideChat({ filePaths: [file, folder], targetHarness: "antigravity" });
-  assert.deepEqual([result.ok, result.count, result.attachedCount, result.copiedCount], [true, 1, 1, 2]);
+  assert.deepEqual([result.ok, result.count, result.attachedCount, result.copiedCount], [true, 1, 1, 1]);
   assert.equal(result.via, "antigravity.addFileToChat+clipboard");
   assert.deepEqual(f.commands[0].args[1].map(uri => uri.fsPath), [file]);
-  assert.ok(f.copies[0].endsWith(`@"${folder}"`));
-  assert.match(f.messages[0], /Attached 1 file\(s\).*copied 2 @path\(s\)/);
+  assert.deepEqual(f.copies, [`@"${folder}"`]);
+  assert.match(f.messages[0], /Sent 1 file reference.*Copied 1 @path\(s\)/);
 });
 
 test("Antigravity retries focus on command failure and reports whether copying succeeded", async t => {
@@ -420,6 +438,22 @@ test("picker, Explorer, sidebar drops and Nexus retry pin the live native chat b
   active = "antigravity";
   assert.equal((await sidebar.pickAndAttachFilesToSideChat({ resourceUri: files[0] })).status, "dispatched");
   assert.equal(f.commands[2].command, "antigravity.addFileToChat");
+
+  active = "codex";
+  f.commands.length = 0;
+  const multi = await sidebar.pickAndAttachFilesToSideChat({ resourceUri: files[2], selectedUris: files });
+  assert.equal(multi.dispatchedCount, 3);
+  assert.deepEqual(f.commands.map(c => c.args[0].fsPath), f.filePaths);
+  f.commands.length = 0;
+  const remote = { scheme: "vscode-remote", authority: "ssh-remote+host", fsPath: f.filePaths[0] };
+  const nonlocal = { scheme: "file", authority: "server", fsPath: f.filePaths[1] };
+  const refused = await sidebar.pickAndAttachFilesToSideChat({ resourceUri: remote });
+  assert.equal(refused.status, "failed");
+  assert.equal(f.commands.length, 0);
+  f.vscode.window.showOpenDialog = async () => [remote, files[2], nonlocal];
+  const mixed = await sidebar.pickAndAttachFilesToSideChat();
+  assert.deepEqual([mixed.status, mixed.dispatchedCount, mixed.failures.length], ["partial", 1, 2]);
+  assert.deepEqual(f.commands.map(c => c.args[0].fsPath), [f.filePaths[2]]);
 });
 
 test("a switch during the native command does not copy stale paths or steal focus", async t => {
@@ -433,5 +467,152 @@ test("a switch during the native command does not copy stale paths or steal focu
     assert.equal(result.status, targetHarness === "claude" ? "failed" : "dispatched");
     assert.equal(f.commands.length, 1);
     assert.deepEqual(f.copies, []);
+  }
+});
+
+// 读取本地预览不应发消息。覆盖同名文件、重复确认、跨会话和切换后的回看。
+test("preview binds the selected bytes and target, confirms once and never trusts a path supplied by the page", async t => {
+  const { deliverSideChatDrop } = require("../../src/services/sideChatAttachments");
+  const f = createFixture(t);
+  const panelEvents = [];
+  const item = { show() {}, hide() {}, dispose() {} };
+  let onMessage;
+  f.vscode.StatusBarAlignment = { Right: 2 };
+  f.vscode.ViewColumn = { Active: -1 };
+  f.vscode.window.createStatusBarItem = () => item;
+  f.vscode.window.createWebviewPanel = (_type, _label, show, options) => {
+    assert.equal(show.preserveFocus, true);
+    assert.deepEqual(options.localResourceRoots, []);
+    let dispose;
+    return { onDidDispose(fn) { dispose = fn; }, dispose() { dispose(); },
+      webview: { onDidReceiveMessage(fn) { onMessage = fn; }, postMessage(m) { panelEvents.push(m); } } };
+  };
+  let active = true;
+  const fp = path.join(f.dir, "review.txt");
+  fs.writeFileSync(fp, "first");
+  const preview = () => deliverSideChatDrop(f.vscode, f.bridge, null, "codex",
+    { previewOnly: true, filePaths: [fp] }, () => active);
+  const confirm = () => onMessage({ action: "confirm", index: 0, path: f.filePaths[0] });
+  assert.equal((await preview()).status, "preview");
+  await onMessage({ action: "preview", index: -1 });
+  assert.equal(panelEvents.length, 0);
+  await onMessage({ action: "preview", index: 0, path: f.filePaths[0] });
+  assert.equal(panelEvents[0].text, "first");
+  assert.equal(f.commands.length, 0);
+  fs.renameSync(fp, fp + ".old");
+  fs.writeFileSync(fp, "again");
+  await onMessage({ action: "preview", index: 0 });
+  assert.match(panelEvents[1].text, /File changed/);
+  await confirm();
+  assert.match(f.messages.at(-1), /files changed after preview/);
+  await preview();
+  active = false;
+  await confirm();
+  assert.match(f.messages.at(-1), /chat changed/);
+  assert.equal(f.commands.length, 0);
+  active = true;
+  await preview();
+  await Promise.all([confirm(), confirm()]);
+  assert.deepEqual(f.commands.map(c => c.args[0].fsPath), [fp]);
+  assert.equal(item.command, "harnessHub.previewAttachments");
+  f.bridge.attachmentPreviews.openLatest();
+  await confirm();
+  active = false;
+  f.bridge.attachmentPreviews.openLatest();
+  assert.match(f.messages.at(-1), /chat changed/);
+  assert.equal(f.bridge.attachmentPreviews.openLatest(), false);
+  assert.equal(f.commands.length, 1);
+});
+
+test("preview reads bounded text, binary headers, images and directories without opening an application", async t => {
+  const { readAttachmentPreview } = require("../../src/services/attachmentPreviews");
+  const { prepareAttachmentFiles } = require("../../src/core/attachmentFiles");
+  const f = createFixture(t);
+  const text = path.join(f.dir, "large.txt"), bytes = path.join(f.dir, "bytes.bin");
+  fs.writeFileSync(text, "word".repeat(10000));
+  fs.writeFileSync(bytes, Buffer.alloc(8192));
+  fs.writeFileSync(f.filePaths[0], Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRocAAAAASUVORK5CYII=", "base64"));
+  const { files } = await prepareAttachmentFiles({ filePaths: [text, bytes, f.filePaths[0], f.dir] });
+  const read = name => readAttachmentPreview(files.get(name), new AbortController().signal);
+  assert.match((await read(text)).text, /first 32 KiB/);
+  assert.ok((await read(bytes)).text.length < 280);
+  assert.ok((await read(f.filePaths[0])).url.startsWith("data:image/png;base64,"));
+  assert.match((await read(f.dir)).text, /bytes.bin/);
+  assert.equal(f.commands.length, 0);
+});
+
+test("media playback requires a click and uses the installed VS Code editor for each format", async t => {
+  const f = createFixture(t);
+  const { prepareAttachmentFiles } = require("../../src/core/attachmentFiles");
+  const types = ["voice.wav", "talk.webm", "report.pdf", "track.flac", "notes.txt"];
+  const filePaths = types.map(name => path.join(f.dir, name));
+  filePaths.forEach(fp => fs.writeFileSync(fp, "stub"));
+  const { files } = await prepareAttachmentFiles({filePaths});
+  let act;
+  const opened = [];
+  f.vscode.ViewColumn = { Active: -1 };
+  f.vscode.env.openExternal = uri => { opened.push(uri.fsPath); return true; };
+  f.vscode.extensions = { getExtension: id => id === "vscode.pdf-preview" };
+  f.vscode.window.createWebviewPanel = () => ({
+    onDidDispose() {}, dispose() {}, webview: { onDidReceiveMessage(fn) { act = fn; }, postMessage() {} },
+  });
+  f.bridge.attachmentPreviews.open({ files, label:"Synthetic" });
+  await act({action:"preview",index:0});
+  assert.equal(f.commands.length, 0);
+  assert.equal(opened.length, 0);
+  for (let index=0; index<5; index++) await act({action:"editor",index});
+  assert.deepEqual(f.commands.map(c => [c.command, c.args[1]]), [
+    ["vscode.openWith","vscode.audioPreview"], ["vscode.openWith","vscode.videoPreview"],
+    ["vscode.openWith","vscode.pdfPreview"],
+  ]);
+  await act({action:"open",index:3});
+  await act({action:"open",index:4});
+  assert.deepEqual(opened, [filePaths[3]]);
+});
+
+// 仅生成内存 ZIP，混合普通存储与 deflate，适用于没有 Office 或 Quick Look 的 CI 主机。
+test("Office excerpts load only bounded document parts, ignore unreferenced strings and reject invalid archives", async () => {
+  const zlib = require("node:zlib");
+  const { officeExcerpt } = require("../../src/services/attachmentPreviews");
+  const signal = new AbortController().signal;
+  function archive(parts) {
+    const records = [], directory = [];
+    let offset=0;
+    for (const [filename, value, method=8] of parts) {
+      const name = Buffer.from(filename), xml = Buffer.from(value);
+      const raw = method ? zlib.deflateRawSync(xml) : xml;
+      const local = Buffer.alloc(30), central = Buffer.alloc(46);
+      local.writeUInt32LE(0x04034b50);
+      local.writeUInt16LE(method,8);
+      local.writeUInt32LE(zlib.crc32?.(xml) || 0,14);
+      local.writeUInt32LE(raw.length,18);
+      local.writeUInt32LE(xml.length,22);
+      local.writeUInt16LE(name.length,26);
+      central.writeUInt32LE(0x02014b50);
+      local.copy(central,6,4);
+      central.writeUInt32LE(offset,42);
+      records.push(local,name,raw);
+      directory.push(central,name);
+      offset+=local.length+name.length+raw.length;
+    }
+    const end=Buffer.alloc(22), list=Buffer.concat(directory);
+    end.writeUInt32LE(0x06054b50);
+    end.writeUInt16LE(parts.length,8);
+    end.writeUInt16LE(parts.length,10);
+    end.writeUInt32LE(list.length,12);
+    end.writeUInt32LE(offset,16);
+    return Buffer.concat([...records,list,end]);
+  }
+  const word = ["word/document.xml","<w:t>附件 &amp; names</w:t>"];
+  const slide = n => ["ppt/slides/slide"+n+".xml","<a:t>Slide "+n+"</a:t>",0];
+  assert.equal(await officeExcerpt(archive([word]),".docx",signal),"附件 & names");
+  assert.equal(await officeExcerpt(archive([slide(4),slide(2),slide(1)]),".pptx",signal),"Slide 1\nSlide 2");
+  const book = archive([["xl/sharedStrings.xml","<si><t>secret</t></si><si><t>visible</t></si>"],
+    ["xl/worksheets/sheet1.xml",'<c t="s"><v>1</v></c><c><v>19</v></c>']]);
+  assert.equal(await officeExcerpt(book,".xlsx",signal),"visible\n19");
+  for (const bytes of [archive([word,word]), archive([word]).subarray(0,-3),
+    archive([["word/document.xml","A".repeat(1024*1024+1)]])]) {
+    assert.equal(await officeExcerpt(bytes,".docx",signal),"");
   }
 });

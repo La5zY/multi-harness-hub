@@ -1613,7 +1613,7 @@
   // 悬停时也要更新目录位置、来源和合并状态，避免点击过期的路径。
   let lastFolders = "";
   function outputFoldersChanged() {
-    const signatureOf = s => [s.harness, s.id, s.outputFolders, s.mergedSourceKeys];
+    const signatureOf = s => [s.harness, s.id, s.outputFolders, s.mergedSourceKeys, s.hasLinkedFiles, s.hasMissingLinks];
     const signature = JSON.stringify([
       state.projects.map(p => [p.id, p.path, p.outputs, p.sessions?.map(signatureOf)]),
       state.standaloneSessions.map(signatureOf),
@@ -2139,7 +2139,8 @@
       clearDragVisuals();
       activeInternalDrag = null;
       const payload = await readDroppedPayload(captured);
-      vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId, ...payload });
+      vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
+        ...(event.altKey ? { previewOnly: true } : {}), ...payload });
     });
   }
 
@@ -2985,10 +2986,10 @@
           },
         }
       );
-      if (s.hasLinkedFiles) {
+      if (s.hasLinkedFiles || s.hasMissingLinks) {
         items.push({
           icon: ICONS.unlink,
-          label: "Unlink File or Folder from Session…",
+          label: s.hasMissingLinks ? "Manage Links · Missing File or Folder…" : "Unlink File or Folder from Session…",
           onClick: () => vscode.postMessage({ type: "detachSessionFile", sessionKey: key, chooseLinked: true }),
         });
       }

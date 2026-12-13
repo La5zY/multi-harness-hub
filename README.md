@@ -37,6 +37,16 @@ In Atlas, Claude spotted that hidden products should be excluded before ranking.
 - **You choose what moves.** For a cross-project move, review eligible outputs, their destinations and any name changes before confirming. Files you skip stay in place. Dissolving a group leaves completed disk moves in place.
 - **Assistants keep their own accounts.** Their models, quotas, permissions and attachment support still come from each provider.
 
+## From a plan to a reviewed result
+
+Open the project folder as a trusted local VS Code workspace. In **Nexus → + Workflow**, enter a goal, choose a lead and a reviewer, then select **Run plan**. For a custom dependency graph, ask an assistant to propose one with `hub_task_propose_dag`. The proposal waits for you in Nexus.
+
+- **Review every step** asks before each run and before sharing each result. **Run the plan** passes accepted results to direct dependants automatically. Codex workspace edits always stop for approval and acceptance. Run on a clean branch if you need to undo edits.
+- **Run with quota handoff** allows one retry with another participating assistant after a verified quota failure on an eligible read-only step. A timeout or ambiguous response stops the workflow.
+- **Workflow** shows results and decisions. Pause, change the assistant, request changes or stop. Stopping leaves existing edits in place. The separate arrow on a task card uses native chat permissions after confirmation.
+
+Use current signed-in local CLIs for the selected providers. They can read project files and send context to their services using your account. Each project runs one workflow step at a time. Worktree links share writes with the original folder. Set `harnessHub.worktreeSharedPaths` to `[]` for no links.
+
 ## Everyday actions
 
 | I want to… | macOS | Windows / Linux |
@@ -47,7 +57,11 @@ In Atlas, Claude spotted that hidden products should be excluded before ranking.
 | Discuss selected code | ⌥⌘K | Ctrl+Alt+K |
 | Open Nexus for activity, changes and AI news | ⌥⌘H | Ctrl+Alt+H |
 
-Hover over the left edge of Side Chat for the turn rail. Native jumping depends on the assistant and platform. Codex can require Accessibility permission on macOS or `xdotool` on Linux. Use the attachment command if native drag and drop is unavailable. Some assistants receive a local path or a clipboard handoff that you finish by pasting.
+**Find a turn.** Hover over the left edge of Side Chat, scroll or enter a turn number. If the native chat cannot reach the right message quickly, Hub shows the matching local question and reply. Choose **Try in chat** to request another native jump. Codex can require Accessibility permission on macOS or `xdotool` on Linux.
+
+**Preview a drop.** On macOS with Liquid Glass active, drag from Finder to Side Chat. Hold Option or Alt over a Hub target to preview before attaching. Use **Harness Hub: Preview Attachments…** or the status bar to reopen the last batch. Explorer also supports multiselect. The local preview can show images, text, folders and document previews. Unsupported binaries show basic information. Native images, local path references and manual paste depend on the assistant.
+
+**Reconnect a renamed file.** Hub uses verified moves and exact Git renames in trusted local workspace roots. If the match is uncertain, use **Manage Links** on the conversation to locate the file or unlink it. Native transcripts keep the original text.
 
 ## What runs on your machine
 

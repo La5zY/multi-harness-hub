@@ -176,6 +176,21 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       canvas.style.width = "";
       at("#openFocusedTerminalBtn").click();
       if (window.lastMessage.type !== "openProjectTerminal" || window.lastMessage.projectPath !== "/work") return;
+      const tasks = Array.from({length:8},(_,i) => ({id:"task"+i,title:"Step "+i,assignee:"codex",
+        status:i === 4 ? "approved" : "done",cardVersion:"v"+i}));
+      send({type:"nexusState",board:{focusedProject:{id:"a",name:"A"},effectiveProjectPath:"/work",
+        taskBoard:{tasks,version:"board"}}});
+      const strip = at("#studioDagStrip");
+      strip.style.width = "250px";
+      if (!at(".dag-task-pill").textContent.includes("Step 4") || strip.scrollWidth > strip.clientWidth + 1) return;
+      at("button.dag-go").click();
+      if (window.lastMessage.taskId !== "task4" || window.lastMessage.expectedTaskVersion !== "v4") return;
+      at("#studioDagStrip button[aria-expanded=false]").click();
+      if (strip.querySelectorAll(".dag-task-pill").length !== 8) return;
+      at("#studioDagStrip button[aria-expanded=true]").click();
+      if (strip.querySelectorAll(".dag-task-pill").length !== 4) return;
+      [...strip.querySelectorAll("button")].find(b => b.textContent === "Run plan").click();
+      if (window.lastMessage.type !== "workflowAction" || window.lastMessage.version !== "board") return;
       send({ type: "nexusState", board: { focusedProject: { id: "b", name: "B" },
         effectiveProjectPath: "", effectiveProjectName: "B", gitRadar: { hasGit: false } } });
       if (!at("#openFocusedTerminalBtn").hidden || at("#missionTriggerLabel").textContent !== "B" ||

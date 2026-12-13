@@ -87,6 +87,46 @@ async function checkNativeImageDrop(f, messages, fast) {
   assert.ok(!events.some(m => m.type === "received" || m.event === "files"), "no duplicate file reference");
 }
 
+// 通过实际 Webview 验证预览和确认的边界。输入框由隔离命令接收器替代，无须登录。
+async function checkPreview(f, rail, messages) {
+  const deliveries = () => messages().filter(m => m.type === "received").length;
+  const count = deliveries();
+  await rail.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 13;
+    canvas.height = 9;
+    const png = await new Promise(ok => canvas.toBlob(ok));
+    const dt = new DataTransfer();
+    dt.items.add(new File(["<b>safe text</b>"], "outline.txt", { type: "text/plain" }));
+    dt.items.add(new File([png], "figure.png", { type: "image/png" }));
+    window.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, altKey: true, bubbles: true, cancelable: true }));
+  });
+  async function panel() {
+    for (let n = 0; n < 50; n++) {
+      for (const frame of f.page.frames()) {
+        if (await frame.locator('select[aria-label="Preview file"]').count().catch(() => 0)) return frame;
+      }
+      await delay(100);
+    }
+    assert.fail("Attachment preview missing");
+  }
+  const preview = await panel();
+  await preview.waitForFunction(() => document.querySelector("#text").textContent === "<b>safe text</b>", undefined, { timeout: 5000 });
+  assert.equal(await preview.locator("#text b").count(), 0);
+  await preview.locator("#files").selectOption("1");
+  await preview.waitForFunction(() => document.querySelector("#image").naturalWidth === 13, undefined, { timeout: 5000 });
+  assert.equal(deliveries(), count);
+  await preview.locator("#confirm").click();
+  for (let n = 0; n < 30 && deliveries() < count + 2; n++) await delay(100);
+  assert.equal(deliveries(), count + 2);
+  await f.page.locator(".statusbar-item").filter({ hasText: /Preview \d+/ }).first().click({ timeout: 5000 });
+  const recent = await panel();
+  assert.equal(await recent.locator("#confirm").count(), 0);
+  assert.ok(await recent.locator("#files option").count() >= 2);
+  assert.equal(deliveries(), count + 2);
+  console.log("Attachment preview verified before dispatch and reopened from the status bar");
+}
+
 async function run() {
   if (process.platform !== "darwin") return;
   const f = await launchFixture(require("playwright-core").chromium, { finder: true });
@@ -167,6 +207,7 @@ async function run() {
       await checkNativeImageDrop(f, messages, fast);
       await collapsed();
     }
+    await checkPreview(f, rail, messages);
   } finally { await f.close(); }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

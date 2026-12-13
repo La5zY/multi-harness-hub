@@ -165,6 +165,20 @@ test("a virtualized transcript without a native rail loads successive pages and 
   assert.deepEqual(changed.visited,[9]);
 });
 
+test("instant mode uses the matching native bubble or directory but never walks virtual pages", () => {
+  const request = { ...req, instant:true, referenceTurns:[{index:0,prompt:"Known"}] };
+  for (const setup of [{ mounted:true, markerCount:0 }, { mounted:false, markerCount:105 }]) {
+    const f = fixture(setup);
+    assert.equal(navigate(request, f.ax).ok, true);
+    assert.equal(f.log.length, 1);
+  }
+  const f = fixture({ markerCount:0 });
+  f.area.children.push({role:"AXGroup", text:"Known", visible:false});
+  f.ax.pageEdge = () => assert.fail("an unmounted target must use indexed history");
+  assert.equal(navigate(request, f.ax).reason, "ax_target_unavailable");
+  assert.deepEqual(f.log, []);
+});
+
 test("a stationary page is not repeatedly acted on", () => {
   const f=fixture({markerCount:0});
   f.area.children.push({role:"AXGroup",text:"known prompt",visible:false});

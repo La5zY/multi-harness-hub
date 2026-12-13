@@ -3,12 +3,11 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { normalizePath } = require("./workspacePaths");
 const { decodeDroppedFile } = require("./fileTreeSync");
 
 // 直接打开文件验证读取权限。若浏览器还给了候选 URI，用同一描述符逐段核对拖入时的字节。
-async function matchesReadableAttachment(filePath, bytes) {
-  if (!path.isAbsolute(filePath)) throw new Error("Expected an absolute local path.");
+async function readableAttachmentStat(filePath, bytes) {
+  if (!path.isAbsolute(filePath) || /^[\\/]{2}/.test(filePath)) throw new Error("Expected an absolute local path.");
   let handle;
   try {
     handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
@@ -18,13 +17,13 @@ async function matchesReadableAttachment(filePath, bytes) {
     const directory = await fs.promises.opendir(filePath).catch(() => null);
     if (!directory) throw error;
     await directory.close();
-    return true;
+    return fs.promises.stat(filePath);
   }
   try {
     const stat = await handle.stat();
-    if (stat.isDirectory()) return !bytes;
+    if (stat.isDirectory()) return bytes ? null : stat;
     if (!stat.isFile()) throw new Error("Expected a regular file or folder.");
-    if (!bytes) return true;
+    if (!bytes) return stat;
     if (stat.size !== bytes.length) return false;
     const part = Buffer.alloc(Math.min(65536, bytes.length));
     for (let at = 0; at < bytes.length;) {
@@ -32,7 +31,7 @@ async function matchesReadableAttachment(filePath, bytes) {
       if (!bytesRead || !part.subarray(0, bytesRead).equals(bytes.subarray(at, at + bytesRead))) return false;
       at += bytesRead;
     }
-    return (await handle.stat()).size === bytes.length;
+    return attachmentStamp(await handle.stat()) === attachmentStamp(stat) ? stat : null;
   } finally {
     await handle.close();
   }
@@ -83,14 +82,19 @@ async function createAttachmentBatch(stateDir) {
   return batchDir;
 }
 
+// 同一位置出现新文件或内容发生变化时，旧预览不能再代表它。
+function attachmentStamp(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+}
+
 // 文件选择器、工作区拖拽和 Finder 拖拽共用同一套路径校验、暂存、去重与逐项错误报告。
 async function prepareAttachmentFiles({ filePaths, uploadedEntries, pathCopies, stateDir }) {
   const resolvedPaths = [];
   const failures = [];
-  const seen = new Set();
-  function recordPath(filePath) {
-    if (!seen.has(filePath)) {
-      seen.add(filePath);
+  const files = new Map();
+  function recordPath(filePath, stat) {
+    if (!files.has(filePath)) {
+      files.set(filePath, { path: filePath, size: stat.size, folder: stat.isDirectory(), stamp: attachmentStamp(stat) });
       resolvedPaths.push(filePath);
     }
   }
@@ -102,11 +106,12 @@ async function prepareAttachmentFiles({ filePaths, uploadedEntries, pathCopies, 
   }
   const toStage = Array.isArray(uploadedEntries) ? [...uploadedEntries] : [];
   for (const raw of Array.isArray(filePaths) ? filePaths : []) {
-    const filePath = typeof raw === "string" && path.isAbsolute(raw) ? raw : normalizePath(raw);
+    const filePath = typeof raw === "string" ? raw : "";
     const copy = copies.get(raw);
     try {
       const bytes = copy ? decodeDroppedFile(copy.base64) : null;
-      if (await matchesReadableAttachment(filePath, bytes)) recordPath(filePath);
+      const stat = await readableAttachmentStat(filePath, bytes);
+      if (stat) recordPath(filePath, stat);
       else toStage.push(copy);
     } catch (error) {
       if (copy) toStage.push(copy);
@@ -120,17 +125,23 @@ async function prepareAttachmentFiles({ filePaths, uploadedEntries, pathCopies, 
       batchDir = await createAttachmentBatch(stateDir);
     } catch (error) {
       for (const entry of toStage) failures.push({ path: entry?.relPath || "", error: error.message });
-      return { resolvedPaths, failures };
+      return { resolvedPaths, failures, files };
     }
+    const staged = new Set();
     for (const entry of toStage) {
       try {
-        recordPath(await stageAttachmentEntry(batchDir, entry));
+        staged.add(await stageAttachmentEntry(batchDir, entry));
       } catch (error) {
         failures.push({ path: entry?.relPath || "", error: error.message });
       }
     }
+    // 写完整个目录再读取目录时间戳，避免同一批的后续写入使预览失效。
+    for (const path of staged) {
+      try { recordPath(path, await fs.promises.stat(path)); }
+      catch (error) { failures.push({ path, error: error.message }); }
+    }
   }
-  return { resolvedPaths, failures };
+  return { resolvedPaths, failures, files };
 }
 
-module.exports = { prepareAttachmentFiles };
+module.exports = { prepareAttachmentFiles, attachmentStamp };

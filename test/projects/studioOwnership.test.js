@@ -21,6 +21,48 @@ function setup(t) {
   return { owner: project("owner"), other: project("other") };
 }
 
+test("file handles follow verified in-project moves but not cross-project remaps or reused names",async t=>{
+  const {recordPathRemap} = require("../../src/core/fileTreeSync");
+  const {owner,other} = setup(t);
+  const original = path.join(owner.projectPath,"old.md");
+  const dest = path.join(owner.projectPath,"new.md");
+  const outside = path.join(other.projectPath,"outside.md");
+  const read = () => studio.resolveHubMentionUri("@file:old.md",owner);
+  fs.writeFileSync(dest,"renamed");
+  recordPathRemap(original,dest,owner.baseHome);
+  assert.equal((await read()).content,"renamed");
+  fs.writeFileSync(original,"new file");
+  assert.equal((await read()).content,"new file");
+  fs.unlinkSync(original);
+  fs.renameSync(dest,outside);
+  recordPathRemap(dest,outside,owner.baseHome);
+  assert.equal((await read()).ok,false);
+});
+
+test("duplicate slide IDs cannot lose a page on create, append, reorder or legacy edits", t => {
+  const { owner } = setup(t);
+  const slides = [{id:"one",title:"A"}, {id:"two",title:"B"}];
+  assert.throws(() => studio.createDeck({...owner, slides:[...slides,slides[0]]}), /slide ID/i);
+  const deck = studio.createDeck({...owner, slides, outputPath:path.join(owner.projectPath,"talk.html")});
+  const scope = {...owner, artifactId:deck.id};
+  const json = deck.exportPath.replace(/\.html$/, ".json");
+  const snapshot = () => [json,deck.exportPath,deck.workspaceOutputPath].map(f => fs.readFileSync(f,"utf8"));
+  const original = snapshot();
+  assert.equal(studio.addDeckSlide({...scope,slide:slides[0]}).ok,false);
+  assert.equal(studio.updateDeckSlide({...scope,slideIndex:2,patch:slides[0]}).ok,false);
+  for (const orderedSlideIds of [["one","one"], ["unknown"]]) {
+    assert.equal(studio.reorderDeckSlides({...scope,orderedSlideIds}).ok,false);
+  }
+  assert.deepEqual(snapshot(),original);
+  const reordered = studio.reorderDeckSlides({...scope,orderedSlideIds:["two"]});
+  assert.deepEqual(reordered.deck.slides.map(s=>s.id),["two","one"]);
+  fs.writeFileSync(json, JSON.stringify({...deck,slides:[...slides,slides[0]]}));
+  const corrupt = snapshot();
+  assert.equal(studio.reorderDeckSlides({...scope,orderedSlideIds:["two","one"]}).ok,false);
+  assert.equal(studio.deleteDeckSlide({...scope,slideId:"one"}).ok,false);
+  assert.deepEqual(snapshot(),corrupt);
+});
+
 test("Studio edits, exports and LAN shares respect project ownership, while ID-only lookups still work", t => {
   const { owner, other } = setup(t);
   const deck = studio.createDeck({ ...owner, title: "Deck" });

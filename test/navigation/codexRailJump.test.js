@@ -157,6 +157,14 @@ test("bridge focuses Codex directly, distinguishes delivery from confirmation an
   assert.equal(onEditorChange, null);
   editorSwitchDuringDispatch = false;
   nativeSessionId = "long";
+  const beforeInstant = dispatches;
+  const instant = await bridge.jumpToSideChatTurn(null, {
+    harness: "codex", sessionId: "long", turnIndex: 3737, totalTurns: 10001,
+    readNativeSessionId: () => nativeSessionId, instant:true,
+  });
+  assert.equal(instant.reason, "use_transcript");
+  assert.equal(dispatches, beforeInstant, "an indexed jump must never launch a long keyboard sequence");
+  assert.equal(progressShown, false);
   const long = await bridge.jumpToSideChatTurn(null, {
     harness: "codex", sessionId: "long", turnIndex: 80, totalTurns: 240, alreadyOpenInSideChat: true, readNativeSessionId: () => nativeSessionId,
   });

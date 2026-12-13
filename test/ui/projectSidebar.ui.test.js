@@ -244,6 +244,14 @@ async function checkOutputFolders(page, send) {
     await send({ ...state, ...sidebarFileView(snapshot, unlinked), initialLoad: false });
     assert.equal(await row("codex:code").locator(".session-folder-links").count(), 0);
     assert.equal(await linked.count(), 1);
+    const missing = sidebarFileView(snapshot, unlinked);
+    missing.projects[0].sessions.find(s => s.id === shared.id).hasMissingLinks = true;
+    await send({ ...state, ...missing, initialLoad: false });
+    await row("codex:code").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Manage Links · Missing File or Folder…" }).click();
+    assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {
+      type: "detachSessionFile", sessionKey: "codex:code", chooseLinked: true,
+    });
     const sourceLinks = unlinked.map(s => s.id === previous.id
       ? { ...s, files: [...s.files, { path: archive, isDir: true, kind: "linked" }] } : s);
     await send({ ...state, ...sidebarFileView(snapshot, sourceLinks), initialLoad: false });

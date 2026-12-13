@@ -12,17 +12,18 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
-const { HOME, normalizePath, isTooBroadDir, isStandaloneScratchDir } = require("./workspacePaths");
+const taskBoard = require("./taskBoard");
+const { HOME, normalizePath, isTooBroadDir, isStandaloneScratchDir, isStrictSubpath } = require("./workspacePaths");
 const { cleanTitle } = require("./sessionRecords");
 const { escapeHtml } = require("./htmlEscaping");
-const { atomicWriteTextSync, withFileLockSync, matchesRegularFile, readJsonStore } = require("./fileStore");
+const { atomicWriteTextSync, withFileLockSync, matchesRegularFile } = require("./fileStore");
 const { readFileHeadTailUtf8, withRegularFile } = require("./fileChangeCache");
 const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
   collectGitDiff,
 } = require("./gitWorkspace");
-const { allocateUniqueDestPath, applyPathRemaps, extractEntrySummary } = require("./fileTreeSync");
+const { allocateUniqueDestPath, applyPathRemaps, extractEntrySummary, resolveTrackedFilePath } = require("./fileTreeSync");
 const { matchesProjectDirectory, readProjectTopology } = require("./projectFolderStore");
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
@@ -124,7 +125,7 @@ async function resolveHubMentionUri(
 
   // 2. Task DAG 节点
   if (kind === "task") {
-    const { tasks } = getProjectTaskBoard({ projectPath: resolvedProject, projectName, baseHome });
+    const { tasks } = taskBoard.getProjectTaskBoard({ projectPath: resolvedProject, projectName, baseHome });
     const hit = tasks.find((t) => t.id === targetId);
     if (!hit) return { ok: false, error: `Task not found: ${targetId}` };
     return { ok: true, kind: "task", task: hit };
@@ -132,10 +133,21 @@ async function resolveHubMentionUri(
 
   // 3. 本地文件或目录
   if (kind === "file" || kind === "folder") {
-    const full = path.isAbsolute(targetId)
+    const original = path.isAbsolute(targetId)
       ? normalizePath(targetId)
       : normalizePath(path.resolve(resolvedProject || process.cwd(), targetId));
-    if (!fs.existsSync(full)) return { ok: false, error: `File not found: ${full}` };
+    let full = original;
+    // 显式 @file 优先取当下的文件。仅在原路径缺失且有同一项目内的可靠记录时恢复。
+    if (!fs.existsSync(original)) {
+      const missing = { ok: false, error: `File not found: ${original}` };
+      if (!isStrictSubpath(resolvedProject,original)) return missing;
+      full = kind === "folder" ? applyPathRemaps(original,baseHome) :
+        resolveTrackedFilePath(original,{projectPath:resolvedProject,baseHome});
+      try {
+        if (!isStrictSubpath(resolvedProject,full) || fs.lstatSync(full).isSymbolicLink() ||
+            !isStrictSubpath(fs.realpathSync(resolvedProject),fs.realpathSync(full))) return missing;
+      } catch { return missing; }
+    }
     const st = fs.statSync(full);
     if (st.isDirectory()) {
       const names = fs.readdirSync(full).slice(0, 60);
@@ -625,6 +637,7 @@ function withStudioOutput(destination, text, previous, commit) {
 
 // 保存 Studio 制品元数据 JSON，并同步生成对应的 `.html` 或 `.md` 交付文件（含可选工作区输出副本）
 function _saveStudioArtifact(projectPath, projectName, artifact, baseHome = HOME, previous) {
+  if (artifact.kind === "deck") validateSlideIds(artifact.slides);
   const { studioDir, canonicalRoot } = previous
     ? { studioDir: path.dirname(previous.exportPath), canonicalRoot: projectPath }
     : resolveProjectBucketDir(projectPath, projectName, baseHome);
@@ -797,6 +810,7 @@ function withStudioArtifact(options, kind, edit) {
     const save = (updated) => _saveStudioArtifact(record.projectPath,
       options.projectName, updated, options.baseHome, record);
     try {
+      if (kind === "deck") validateSlideIds(record.slides);
       return edit(record, save, file);
     } catch (error) {
       return { ok: false, code: error.code, error: error.message };
@@ -820,6 +834,16 @@ function deleteStudioArtifact(options = {}) {
 }
 
 /* ---- 2A-1: Slides / PPT Deck Studio 操作集 ---- */
+
+// 旧数据可能含同名页。建立索引前先拒绝歧义，避免重排时静默覆盖。
+function validateSlideIds(slides) {
+  const seen = new Set();
+  for (const slide of slides) {
+    const id = slide?.id;
+    if (typeof id !== "string" || !id.trim() || seen.has(id)) throw new Error("Missing or duplicate slide ID");
+    seen.add(id);
+  }
+}
 
 // 将单页幻灯片输入规范化为统一的布局、标题、要点、指标卡、代码块与备注结构
 function _normalizeSlide(s, index = 0) {
@@ -961,11 +985,11 @@ function reorderDeckSlides({
   return withStudioArtifact({ projectPath, projectName, artifactId, baseHome }, "deck", (deck, save) => {
     const byId = new Map((deck.slides || []).map((s) => [s.id, s]));
     const reordered = [];
+    if (!Array.isArray(orderedSlideIds)) return { ok: false, error: "Expected an array of slide IDs" };
     for (const id of orderedSlideIds) {
-      if (byId.has(id)) {
-        reordered.push(byId.get(id));
-        byId.delete(id);
-      }
+      if (!byId.has(id)) return { ok: false, error: "Unknown or duplicate slide ID" };
+      reordered.push(byId.get(id));
+      byId.delete(id);
     }
     for (const rem of byId.values()) reordered.push(rem);
     const next = save({ ...deck, slides: reordered });
@@ -1310,268 +1334,6 @@ function appendDocSection({
   });
 }
 
-/* ==========================================================================
- * 三、项目目标 -> 子任务（Task DAG）多模型分工看板
- * ========================================================================== */
-
-// 从磁盘读取指定项目的多模型目标与子任务（Task DAG）状态文件
-function _readTaskState(projectPath = "", projectName = "", baseHome = HOME, forUpdate = false,
-  { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome)) {
-  return readJsonStore(tasksFile, { goal: "", updatedAt: 0, tasks: [] }, {
-    forUpdate,
-    validate: state => state && Array.isArray(state.tasks) && state.tasks.every(task =>
-      task && typeof task.id === "string" && (!("dependsOn" in task) || Array.isArray(task.dependsOn))),
-  });
-}
-
-// 用拓扑排序检验整批节点。先加入所有 ID，因此同一批中允许先引用后声明。
-function validateTaskGraph(tasks) {
-  const remaining = new Map();
-  const followers = new Map();
-  for (const task of tasks) {
-    if (remaining.has(task.id)) throw new Error(`Duplicate task ID: ${task.id}`);
-    remaining.set(task.id, (task.dependsOn || []).length);
-    followers.set(task.id, []);
-  }
-  const ready = [];
-  for (const task of tasks) {
-    if (!remaining.get(task.id)) ready.push(task.id);
-    for (const dependency of task.dependsOn || []) {
-      if (!followers.has(dependency)) throw new Error(`Unknown dependency ${dependency} for task ${task.id}`);
-      followers.get(dependency).push(task.id);
-    }
-  }
-  for (let i = 0; i < ready.length; i++) {
-    for (const id of followers.get(ready[i])) {
-      const count = remaining.get(id) - 1;
-      remaining.set(id, count);
-      if (count === 0) ready.push(id);
-    }
-  }
-  if (ready.length !== tasks.length) throw new Error("Task dependencies contain a cycle");
-}
-
-// 将项目的总目标与子任务 DAG 列表跨进程原子持久化写回 `tasks.json`
-function _writeTaskState(projectPath, projectName, state, baseHome = HOME) {
-  const { dir, tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  fs.mkdirSync(dir, { recursive: true });
-  validateTaskGraph(state.tasks);
-  const next = {
-    goal: String(state.goal || ""),
-    updatedAt: Date.now(),
-    tasks: Array.isArray(state.tasks) ? state.tasks : [],
-  };
-  atomicWriteTextSync(tasksFile, JSON.stringify(next, null, 2) + "\n");
-  return next;
-}
-
-// 目标、任务、指派和投递预留共同确定卡片版本。只在界面快照附加，避免写回磁盘或传入模型。
-function taskCardVersion(goal, task) {
-  return createHash("sha256").update(JSON.stringify([goal, task])).digest("hex");
-}
-
-// 获取项目完整的目标与多模型任务看板对象（含 goal、updatedAt 与 tasks）
-function getProjectTaskBoard({ projectPath = "", projectName = "", baseHome = HOME, includeCardVersion = false } = {}) {
-  const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  const state = _readTaskState(projectPath, projectName, baseHome, false, bucket);
-  if (includeCardVersion) {
-    state.tasks = state.tasks.map(task => ({ ...task, cardVersion: taskCardVersion(state.goal, task) }));
-  }
-  return bucket.recoveryDir ? { ...state, recoveryDir: bucket.recoveryDir } : state;
-}
-
-// 规范化单个 DAG 子任务的标题、指派模型、状态枚举、前置依赖与产出摘要
-function _normalizeTask(t, idx = 0) {
-  const validStatuses = new Set(["proposed", "approved", "in_progress", "review_gate", "done"]);
-  const st = String(t?.status || "proposed").toLowerCase();
-  return {
-    id: String(t?.id || `task-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`),
-    title: cleanTitle(t?.title || `Subtask ${idx + 1}`, `Subtask ${idx + 1}`, 120),
-    description: String(t?.description || ""),
-    assignee: String(t?.assignee || "codex"),
-    status: validStatuses.has(st) ? st : "proposed",
-    dependsOn: Array.isArray(t?.dependsOn) ? t.dependsOn.map((d) => String(d)) : [],
-    checkpointRequired: Boolean(t?.checkpointRequired),
-    artifactId: String(t?.artifactId || ""),
-    resultSummary: String(t?.resultSummary || ""),
-    updatedAt: Date.now(),
-  };
-}
-
-// 批量写入或替换项目的总目标与拆解出的多模型分工子任务 DAG（全程持有文件互斥锁，防止并发覆盖）
-function proposeGoalTaskDag({
-  projectPath = "",
-  projectName = "",
-  goal = "",
-  tasks = [],
-  replaceExisting = false,
-  baseHome = HOME,
-} = {}) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome, true);
-    const incoming = (Array.isArray(tasks) ? tasks : []).map((t, i) => _normalizeTask(t, i));
-    if (replaceExisting && prev.tasks.some(t => t.dispatch)) throw new Error("Resolve pending task dispatch before replacing the board");
-    const incomingIds = new Set(incoming.map(t => t.id));
-    if (incomingIds.size !== incoming.length) throw new Error("Duplicate task IDs in proposal");
-    const existingIds = new Set(prev.tasks.map(t => t.id));
-    // 相同显式 ID 的提案可安全重试，已完成的任务不能退回到起始状态。
-    const merged = replaceExisting ? incoming : [...prev.tasks, ...incoming.filter(t => !existingIds.has(t.id))];
-    return _writeTaskState(
-      projectPath,
-      projectName,
-      {
-        goal: goal || prev.goal,
-        tasks: merged,
-      },
-      baseHome
-    );
-  });
-}
-
-// 新增单条项目子任务或按 task.id 更新已有子任务详情（全程持有文件互斥锁，防止并发覆盖）
-function upsertProjectTask({
-  projectPath = "",
-  projectName = "",
-  task = {},
-  goal = "",
-  baseHome = HOME,
-} = {}) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome, true);
-    const list = [...prev.tasks];
-    const idx = task.id ? list.findIndex((x) => x.id === task.id) : -1;
-    let saved;
-    if (idx >= 0) {
-      if (list[idx].dispatch) return { ok: false, error: "Resolve pending task dispatch before editing this task" };
-      saved = _normalizeTask({ ...list[idx], ...task, id: list[idx].id }, idx);
-      list[idx] = saved;
-    } else {
-      saved = _normalizeTask(task, list.length);
-      list.push(saved);
-    }
-    const board = _writeTaskState(
-      projectPath,
-      projectName,
-      { goal: goal || prev.goal, tasks: list },
-      baseHome
-    );
-    return { ok: true, task: saved, board };
-  });
-}
-
-// 在磁盘锁中预留一次外部派单，跨窗口共享；不把锁持有到模型响应结束。
-function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, expectedTaskVersion, baseHome = HOME }) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  return withFileLockSync(tasksFile, () => {
-    const board = _readTaskState(projectPath, projectName, baseHome, true);
-    validateTaskGraph(board.tasks);
-    const task = board.tasks.find(t => t.id === taskId);
-    if (!task) return { ok: false, error: `Task not found: ${taskId}` };
-    // 旧窗口的「核对」按钮不能在另一窗口已解除预留后变成「发送」，也不能确认新一轮投递。
-    if (expectedTaskVersion !== taskCardVersion(board.goal, task)) {
-      return { ok: false, error: "This task or goal changed in another window. Check the refreshed task board." };
-    }
-    if (task.dispatch && !hasLiveDispatch(task)) return { ok: false, unresolved: task.dispatch };
-    if (task.dispatch || !["proposed", "approved"].includes(task.status)) {
-      return { ok: false, error: `Task "${task.title}" is already active, completed, or awaiting dispatch confirmation.` };
-    }
-    const finished = new Set(board.tasks.filter(t => t.status === "done").map(t => t.id));
-    const blocked = (task.dependsOn || []).filter(id => !finished.has(id));
-    if (blocked.length) return { ok: false, error: `Complete the prerequisites first: ${blocked.join(", ")}` };
-    const token = randomUUID();
-    task.dispatch = { token, phase: "pending", pid: process.pid, at: Date.now(), previousStatus: task.status };
-    _writeTaskState(projectPath, projectName, board, baseHome);
-    return { ok: true, goal: board.goal, task, token };
-  });
-}
-
-// 原生回执只更新自己的预留，迟到回执不能覆盖另一个窗口或模型已经推进的状态。
-function finishProjectTaskDispatch({ projectPath, projectName = "", taskId, token, outcome, baseHome = HOME }) {
-  const awaitingConfirmation = ["unknown", "prefill", "clipboard-fallback", "terminal"].includes(outcome);
-  if (!token || (!awaitingConfirmation && outcome !== "sent" && outcome !== "not_sent")) return false;
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  return withFileLockSync(tasksFile, () => {
-    const board = _readTaskState(projectPath, projectName, baseHome, true);
-    const task = board.tasks.find(t => t.id === taskId);
-    if (!task || task.dispatch?.token !== token) return false;
-    if (awaitingConfirmation && task.status === task.dispatch.previousStatus) {
-      task.dispatch.phase = outcome;
-    } else {
-      if (outcome === "sent" && task.status === task.dispatch.previousStatus) task.status = "in_progress";
-      delete task.dispatch;
-    }
-    _writeTaskState(projectPath, projectName, board, baseHome);
-    return true;
-  });
-}
-
-// 涉及已派发任务的重写需要等回执；仅在不确定或持有进程已退出时允许显式解除。
-function hasLiveDispatch(task) {
-  if (task.dispatch?.phase !== "pending") return false;
-  try { process.kill(task.dispatch.pid, 0); return true; }
-  catch (error) { return error.code !== "ESRCH"; }
-}
-
-// 更新指定子任务的执行状态（如 `in_progress` / `done`）、指派模型或阶段结论摘要
-function updateProjectTaskStatus({
-  projectPath = "",
-  projectName = "",
-  taskId,
-  status = "",
-  assignee = "",
-  expectedStatus,
-  expectedTaskVersion,
-  resultSummary,
-  artifactId,
-  baseHome = HOME,
-} = {}) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome, true);
-    const list = [...prev.tasks];
-    const idx = list.findIndex((t) => t.id === taskId);
-    if (idx < 0) return { ok: false, error: `Task not found: ${taskId}` };
-    if ((expectedStatus && list[idx].status !== expectedStatus) ||
-        (expectedTaskVersion !== undefined && expectedTaskVersion !== taskCardVersion(prev.goal, list[idx]))) {
-      return { ok: false, error: "This task or goal changed in another window. Check the refreshed task board." };
-    }
-    const dispatch = list[idx].dispatch;
-    // 旧窗口只能看到业务状态，无法证明上一次投递未送达。只允许模型补充结果或推进执行。
-    if (dispatch && (expectedStatus !== undefined || (assignee && assignee !== list[idx].assignee) ||
-        (status && !["in_progress", "review_gate", "done"].includes(status)))) {
-      return { ok: false, error: "Check delivery on the task board before changing or retrying this task." };
-    }
-    list[idx] = _normalizeTask(
-      {
-        ...list[idx],
-        status: status || list[idx].status,
-        assignee: assignee || list[idx].assignee,
-        resultSummary: resultSummary !== undefined ? resultSummary : list[idx].resultSummary,
-        artifactId: artifactId !== undefined ? artifactId : list[idx].artifactId,
-      },
-      idx
-    );
-    if (dispatch) list[idx].dispatch = dispatch;
-    const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: list }, baseHome);
-    return { ok: true, task: list[idx], board };
-  });
-}
-
-// 从项目任务看板中跨进程加锁原子删除指定 taskId 的子任务
-function deleteProjectTask({ projectPath = "", projectName = "", taskId, baseHome = HOME } = {}) {
-  const { tasksFile } = resolveProjectBucketDir(projectPath, projectName, baseHome);
-  return withFileLockSync(tasksFile, () => {
-    const prev = _readTaskState(projectPath, projectName, baseHome, true);
-    if (prev.tasks.find(t => t.id === taskId)?.dispatch) return { ok: false, error: "Resolve pending dispatch before removing this task" };
-    const nextTasks = prev.tasks.filter(t => t.id !== taskId).map(t =>
-      t.dependsOn?.includes(taskId) ? { ...t, dependsOn: t.dependsOn.filter(id => id !== taskId) } : t);
-    const board = _writeTaskState(projectPath, projectName, { goal: prev.goal, tasks: nextTasks }, baseHome);
-    return { ok: true, board };
-  });
-}
-
 module.exports = {
   projectOutputPath,
   resolveCanonicalProjectRoot,
@@ -1594,11 +1356,5 @@ module.exports = {
   createRichDoc,
   patchDocSection,
   appendDocSection,
-  getProjectTaskBoard,
-  proposeGoalTaskDag,
-  upsertProjectTask,
-  updateProjectTaskStatus,
-  claimProjectTaskDispatch,
-  finishProjectTaskDispatch,
-  deleteProjectTask,
+  ...taskBoard,
 };

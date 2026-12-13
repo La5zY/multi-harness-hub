@@ -2,6 +2,21 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.0] - 2026-12-13
+
+### Workflows with human checkpoints
+
+- Choose a lead and reviewer in Nexus or propose a dependency graph over MCP. Review the plan before running it in an open, trusted local project. Each project runs one step at a time.
+- Review each start and result, or authorize the read-only plan. Codex workspace edits always require separate approval and acceptance. Pause, retry, switch reviewers or request revisions without approving unfinished work.
+- See all tasks, including tasks beyond the first four. Unfinished prerequisites block completion. Only a confirmed provider quota error can trigger optional handoff to another approved assistant.
+
+### Files, attachments and navigation
+
+- Follow unambiguous Git renames in trusted workspace roots. Reconnect missing links manually. Keep newly linked files separate from historical outputs after a path is reused. Preview a second cross-project move with its current source.
+- Drag a batch or use Explorer multiselect. Hold Option or Alt over the Hub drop target to preview before attaching. Reject remote paths in local attachment commands. Keep clipboard contents when Antigravity accepts the entire batch.
+- Browse earlier turns by number, keyboard or wheel. Open the matching local transcript when a native scroll cannot be verified quickly. Avoid long chains of automatic key presses.
+- Honor empty worktree link settings. Environment files and Orca sharing now require opt-in. Reject duplicate slide IDs before a presentation is updated.
+
 ## [2.3.0] - 2026-12-13
 
 ### One shared folder per project

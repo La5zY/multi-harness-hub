@@ -375,6 +375,9 @@ body[data-mode="nexus"] .deck-shell {
   color: #3d60d6;
 }
 .studio-dag-strip {
+  flex-wrap: wrap;
+  max-height: 32vh;
+  overflow-y: auto;
   min-height: 31px;
   padding: 3px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -397,8 +400,17 @@ body[data-mode="nexus"] .deck-shell {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
 }
+.dag-task-pill { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.dag-task-pill > span { overflow: hidden; text-overflow: ellipsis; }
+.dag-task-pill button { border: 0; cursor: pointer; white-space: nowrap; }
+.dag-task-pill button:disabled { cursor: default; opacity: .65; }
+.dag-go { background: transparent; padding: 0; }
+.studio-dag-strip button:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.sds-chip.workflow-state { white-space: normal; height: auto; min-height: 22px; }
 .dag-st {
   font-family: var(--font-mono);
   font-size: 9.2px;

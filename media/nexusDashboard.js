@@ -1338,8 +1338,8 @@
     }
   }
 
-  // 多模型 Task DAG 与实时产物条：无活跃 DAG 任务、无 Live Room 且无产物时自动隐藏，彻底告别空横条占位
-  // Auto-hiding DAG & active MCP deliverable strip (only materializes when tasks, room, or deliverables exist)
+  // 折叠只改变显示，不截断任务图。发送的动作始终绑定当前项目和看板版本。
+  let expandedBoard = "";
   function renderStudioDagStrip(board) {
     if (!studioDagStrip) return;
     studioDagStrip.innerHTML = "";
@@ -1350,7 +1350,7 @@
     const room = board?.liveRoom && board.liveRoom.url ? board.liveRoom : null;
     const tasks = Array.isArray(board?.taskBoard?.tasks) ? board.taskBoard.tasks : [];
 
-    if (!room && deliverables.length === 0 && tasks.length === 0) {
+    if (!projPath && !room && deliverables.length === 0 && tasks.length === 0) {
       studioDagStrip.hidden = true;
       return;
     }
@@ -1358,6 +1358,52 @@
 
     const left = document.createElement("div");
     left.className = "sds-group";
+    const scope = {projectId:board.focusedProject?.id || "", projectPath:projPath, projectName:board.effectiveProjectName};
+    const key = JSON.stringify(scope);
+    const expanded = expandedBoard === key;
+    const run = board.taskBoard?.workflow;
+    const active = run && !["completed","stopped"].includes(run.phase);
+    function action(label, name, onClick) {
+      const btn = document.createElement("button");
+      btn.className = "sds-chip workflow-state";
+      btn.textContent = label;
+      btn.onclick = onClick || (() => vscode.postMessage({...scope, type:"workflowAction",action:name,version:board.taskBoard.version}));
+      left.appendChild(btn);
+      return btn;
+    }
+    if (projPath && board.taskBoard) {
+      if (tasks.length) {
+        const details = action(run ? "Workflow · " + run.phase : "View plan", "details");
+        details.title = run?.error || "Show tasks, dependencies, results and decisions";
+      }
+      if (!active) {
+        if (tasks.some(t => t.status !== "done")) {
+          action("Run plan","start");
+          if (expanded || tasks.length <= 4) action("Discard pending","discard");
+        }
+        else action("+ Workflow","draft");
+      } else {
+        if (run.phase === "approval") action("Review step","approve");
+        if (run.phase === "review") {
+          action("Accept result","accept");
+          action("Request changes","revise");
+        }
+        if (run.phase === "running") action("Pause","pause");
+        if (["paused","failed"].includes(run.phase)) {
+          action("Review & retry","retry");
+          if (tasks.some(t => t.id === run.taskId && t.permission === "review")) action("Change assistant","transfer");
+        }
+        action("Stop","stop");
+      }
+    }
+    if (tasks.length > 4) {
+      const toggle = action(expanded ? "Show fewer" : "All tasks · " + tasks.length, "", () => {
+        expandedBoard = expanded ? "" : key;
+        renderStudioDagStrip(board);
+        studioDagStrip.querySelector("[aria-expanded]")?.focus();
+      });
+      toggle.setAttribute("aria-expanded", String(expanded));
+    }
 
     if (room && room.url) {
       const roomBtn = document.createElement("button");
@@ -1387,15 +1433,23 @@
     const right = document.createElement("div");
     right.className = "sds-group";
 
-    for (const t of tasks.slice(0, 4)) {
+    const done = new Set(tasks.filter(t => t.status === "done" && !t.dispatch).map(t => t.id));
+    const blocked = t => t.dependsOn?.some(id => !done.has(id));
+    const priority = t => t.id === run?.taskId || t.dispatch || t.status === "review_gate" ? 0 :
+      done.has(t.id) ? 3 : blocked(t) ? 2 : 1;
+    const visible = expanded ? tasks : [...tasks].sort((a,b) => priority(a) - priority(b)).slice(0,4);
+    for (const t of visible) {
       const pill = document.createElement("div");
       pill.className = "dag-task-pill";
       pill.title = projPath
         ? `${t.title} (${t.status}) — click status to cycle, click Dispatch to launch in ${HARNESS_NAMES[t.assignee] || t.assignee}`
         : `${t.title} (${t.status}) — click status to cycle. Dispatch requires a project folder.`;
 
-      const stSpan = document.createElement("span");
+      if (active || blocked(t)) pill.title = t.title + " · " + (blocked(t) ? "After " + t.dependsOn.join(", ") : t.assignee);
+      const stSpan = document.createElement("button");
       stSpan.className = "dag-st";
+      stSpan.disabled = Boolean(active || blocked(t));
+      stSpan.setAttribute("aria-label", t.title + " · " + t.status);
       stSpan.textContent = String(t.status || "proposed").toUpperCase();
       stSpan.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1417,7 +1471,7 @@
       const titleSpan = document.createElement("span");
       titleSpan.textContent = `${t.title.slice(0, 22)}${t.title.length > 22 ? "…" : ""}`;
 
-      const goSpan = document.createElement("span");
+      const goSpan = document.createElement("button");
       goSpan.className = "dag-go";
       goSpan.textContent = t.dispatch ? ({ unknown: "Check delivery", prefill: "Press Enter", "clipboard-fallback": "Paste & send", terminal: "Check terminal" }[t.dispatch.phase] || "Pending")
         : `→ ${HARNESS_SHORT[t.assignee] || t.assignee}`;
@@ -1436,7 +1490,10 @@
 
       pill.appendChild(stSpan);
       pill.appendChild(titleSpan);
-      if (projPath) pill.appendChild(goSpan);
+      if (projPath && !active && !blocked(t) && (t.dispatch ||
+          (t.permission !== "workspace-write" && (t.status === "approved" || (t.status === "proposed" && !t.checkpointRequired))))) {
+        pill.appendChild(goSpan);
+      }
       right.appendChild(pill);
     }
 

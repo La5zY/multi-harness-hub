@@ -41,10 +41,25 @@ function buildTurnRailHtml(webview, extensionUri, harnessId) {
     <div class="turn-drop-overlay" id="turnDropOverlay" hidden aria-hidden="true">
       <div class="tdo-card">
         <span class="tdo-title">Drop to attach to ${harnessTitle}</span>
+        <span class="tdo-sub">Hold Alt / Option to preview first</span>
         <span class="tdo-sub">PPTX · PDF · Images · Code · Folders</span>
       </div>
     </div>
   </div>
+  <section class="turn-reader" id="turnReader" aria-label="Local transcript" hidden>
+    <header>
+      <button id="turnEarlier" aria-label="Previous turn">↑</button>
+      <label>#<input id="turnNumber" aria-label="Go to turn" type="number" min="1" step="1"></label>
+      <span id="turnTotal"></span>
+      <button id="turnLater" aria-label="Next turn">↓</button>
+      <button id="turnClose" aria-label="Close transcript" title="Close (Esc)">×</button>
+    </header>
+    <div class="turn-text" tabindex="0">
+      <h3>Question</h3><div id="turnQuestion"></div>
+      <h3>Latest public reply</h3><div id="turnAnswer"></div>
+    </div>
+    <footer><span>Local transcript</span><button id="turnNative" title="Try native navigation. Long jumps can be cancelled.">Try in chat</button></footer>
+  </section>
   <script nonce="${nonce}" src="${attachmentUri}"></script>
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>

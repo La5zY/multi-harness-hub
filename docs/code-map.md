@@ -4,24 +4,24 @@
 
 ## 先看文件放在哪里
 
-2.3.0 的 124 个 JavaScript 文件中，72 个随扩展安装，3 个用于构建和审查，49 个用于测试。扩展加载入口由 `package.json` 决定。
+2.4.0 的 131 个 JavaScript 文件中，78 个随扩展安装，3 个用于构建和审查，50 个用于测试。扩展加载入口由 `package.json` 决定。
 
 | 位置 | JS 数量 | 归属和入口 |
 | --- | ---: | --- |
 | `src/` 顶层 | 2 | VS Code 启动时加载扩展入口，卸载时调用清理脚本 |
 | `src/providers/` | 5 | 三个原生插件适配器、公共基类及统一注册表 |
-| `src/core/` | 39 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
-| `src/services/` | 16 | 执行用户操作并管理各窗口的视图、投递和监听器 |
+| `src/core/` | 42 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
+| `src/services/` | 19 | 执行用户操作并管理各窗口的视图、投递和监听器 |
 | `src/ui/`、`media/` | 3 + 5 | 构建视图模板和运行浏览器端交互 |
 | `src/mcp/`、`src/daemon/` | 1 + 1 | 独立启动的 MCP 工具入口和 Live Room 服务 |
 | `scripts/` | 3 | 本地部署、离线打包和发布前的 `verify-codeql-report.js` |
-| `test/` | 49 | `hub.test.js` 是总入口。39 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
+| `test/` | 50 | `hub.test.js` 是总入口。40 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
 
 ### 测试目录索引
 
 | 目录 | 主要验证内容 | 对应入口 |
 | --- | --- | --- |
-| [attachments](../test/attachments/) | Finder 和编辑器拖放、同名文件、读取失败、取消与目标变化 | `sideChatAttachments.js`、`finderDropController.js`、`workspaceBridge.js` |
+| [attachments](../test/attachments/) | Finder 和编辑器拖放、多选、预览与确认、同名文件、读取失败、取消与目标变化 | `sideChatAttachments.js`、`attachmentPreviews.js`、`finderDropController.js`、`workspaceBridge.js` |
 | [projects](../test/projects/) | 项目归属、重启恢复、目录嵌套、删除重试与记忆隔离 | `projectFolderStore.js`、`projectMemory.js`、`fileTreeSync.js` |
 | [sessions](../test/sessions/) | 呼吸灯、手动高亮、跨窗口状态和侧聊设置 | `sessionFocus.js`、`windowSessionStores.js`、`sideChatSetup.js` |
 | [history](../test/history/) | 合并、跨项目文件移动、原生记录读取、记忆融合、人工编辑与拆分 | `sessionGroupController.js`、`sessionFileMoves.js`、`mergedMemoryFusion.js` |
@@ -84,7 +84,9 @@ flowchart LR
 | 产出路径与来源 | 各适配器提取写入记录，`fileTreeSync.js` 解析移动和关联，`sessionGroupProjection.js` 汇总仍存在的产出 | 项目树展开时订阅目录，收起后释放最后一个订阅。会话快捷入口由宿主核对目录身份后调用系统文件管理器。移动文件另经 `sessionFileMoves.js` 预览、确认与复核。 |
 | 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，打开目录不改写关联。 |
 | Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatTurnRailProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
-| 历史文件路径、Git worktree 归属 | `src/core/fileTreeSync.js`、`gitWorkspace.js` | 文件更名更新路径映射，已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |
+| 附件预览 | `src/services/sideChatAttachments.js`、`src/services/attachmentPreviews.js`、`src/services/mergedHistoryImages.js` | 按住 Alt 或 Option 拖到 Hub 接收区可先预览，确认时复核原会话和每个路径的文件身份。普通投递后在状态栏回看。图片与合并历史共用格式和像素限制，文档支持通过系统应用打开。 |
+| 历史文件路径 | `src/core/fileTreeSync.js`、`src/services/gitFileRenames.js` | 用户手动关联和原生编辑分开追踪。同名路径复用后，历史编辑仍跟随已移动的产出。当前可信工作区的 Git 精确改名只在本窗口解析，原生日志与全局路径台账保持原样。失效的手动引用可从会话菜单 `Manage Links` 选择 `Locate…` 重新指定，或用 `Unlink` 解除。 |
+| Git worktree 归属 | `src/core/gitWorkspace.js` | 已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |
 | 项目交接和置顶笔记 | `src/core/projectMemory.js` | 追加交接在锁内读改写，保留最近 20 条。同步共享记忆时在提交锁内读取置顶段，用户刚清空的内容也要保留。 |
 | 文档、幻灯片、画布 | `src/core/studioArtifacts.js` | MCP 创建时显式传入已登记且有效的项目目录，默认按标题在该目录导出 Markdown 或 HTML。同名时另取新名，指定的 `outputPath` 优先。仅凭进程当前目录或文件推断的路径不自动导出到项目。 |
 | 锁、JSON 读取、原子替换 | `src/core/fileStore.js` | 展示可以采用空视图。写入既有登记遇到解析或结构错误时应报告错误、保留原件；新建文件才从初始值开始。 |
@@ -121,7 +123,8 @@ flowchart LR
 | 原生数据源 | `baseProvider.js` 定义公共操作；`antigravityProvider.js`、`codexProvider.js`、`claudeProvider.js` 实现本机各宿主的数据读取和导航。`harnessProviderRegistry.js` 建立实例、传递数据根目录并按宿主分派。`sessionRecords.js` 统一记录和时间格式；`sqlite.js` 封装原生数据库访问。 |
 | 原生历史与 Hub 分组 | `nativePublicHistory.js` 核对来源路径，解析三家公开记录和附件，排除内部消息。`sessionGroups.js` 存成员，`sessionGroupProjection.js` 汇总展示，`sessionGroupController.js` 响应显式合并及查看历史。`mergedSessionHistory.js` 提供只读分页，`mergedHistoryImages.js` 处理内嵌图片，`htmlEscaping.js` 转义展示文本。`sessionTrash.js` 处理回收记录。 |
 | 项目及物料 | `workspacePaths.js` 规范路径、辨别独立工作区并连接系统回收站。`sessionFiles.js` 从会话引用生成文件条目；`fileTreeSync.js` 处理文件树、重定位、移动及拖入。`projectFolderStore.js` 登记目录身份，`projectMemory.js` 协调跨窗口项目归属、物料和共享记忆。`fileStore.js` 提供文件锁和原子写；`fileChangeCache.js` 提供文件状态令牌、增量 JSONL 读取和事件合并。 |
-| 派任务与交接 | `studioArtifacts.js` 保存制品与任务图，验证依赖并在锁内认领派发资格。`nexusDashboardPanel.js` 锁外调用原生提供方，再用票据提交结果。`handoffRouting.js` 选择已有任务/会话并预留交接，`sideChatTransport.js` 识别负责该工作区的窗口，`codexHandoff.js` 连接 Codex app-server。`windowSessionStores.js` 暂存当前窗口重载后待执行的独立工作区动作。 |
+| 自动多模型工作流 | `workflowActions.js` 核对本地工作区和人工授权。`projectWorkflow.js` 控制执行顺序和检查点，`workflowCli.js` 只处理三个厂商的命令参数和终态回执。每次写入由 `taskBoard.js` 在锁内对比整张看板的版本。待验收的结果只在本机流程内可见。 |
+| 派任务与交接 | `taskBoard.js` 保存任务图，验证依赖并在锁内认领派发资格。`nexusDashboardPanel.js` 锁外调用原生提供方，再用票据提交结果。`handoffRouting.js` 选择已有任务/会话并预留交接，`sideChatTransport.js` 识别负责该工作区的窗口，`codexHandoff.js` 连接 Codex app-server。`windowSessionStores.js` 暂存当前窗口重载后待执行的独立工作区动作。 |
 | 项目审查与外部命令 | `gitWorkspace.js` 读取项目和路径范围内的 Git 状态及变更；`cliProcesses.js` 封装进程执行和存活检查，`windowsCliLaunch.js` 处理 Windows 启动参数。CLI 回执、进程退出、用户取消和模型完成是不同事件；派发结果未知时保留待核实状态。 |
 | MCP、房间与预览 | `mcpSync.js` 协调宿主 MCP/规则配置，`hubMcpServer.js` 提供 stdio 工具。`liveRoomDaemon.js` 管理房间参与者、协作事件及共享预览。`htmlBrowserEditor.js` 借助 `htmlPreviewServer.js` 在本机预览 HTML；房间共享使用守护进程的预览端口。 |
 | 安装、主题与发布 | `Install-Workbench.command`、`install.sh`、`install.ps1` 为各平台入口；`scripts/deploy.js` 协调本地部署。`glassImports.js` 整理样式引用，`themes/` 提供宿主 CSS、明暗主题和预设。`scripts/package-vsix.js` 供本地打包，`.github/workflows/publish-marketplace.yml` 负责发布验证和商店投递。`src/uninstall.js` 是卸载钩子。 |

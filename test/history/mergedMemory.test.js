@@ -298,6 +298,37 @@ test("cross-project drops preview exact names, move only confirmed outputs and p
   for (const [name, data] of original) assert.equal(fs.readFileSync(name, "utf8"), data);
 });
 
+test("a second group drop previews its first move again without changing the native project or stealing shared work", async t => {
+  const { home, target, source, add, drop, native, controller, window } = fileDrop(t);
+  const { finalizeSessionFiles, applyPathRemaps } = require("../../src/core/fileTreeSync");
+  const raw = ["folder/result.js", "shared.js", "dirty.js", "reused.js"].map(f => add(f));
+  await drop();
+  const inA = raw.map(file => applyPathRemaps(file, home));
+  fs.renameSync(inA[3], path.join(target, "archived.js"));
+  fs.writeFileSync(inA[3], "replacement", { flag: "wx" });
+  native.get(b).files = finalizeSessionFiles({ sessionKey: b, baseHome: home, projectPath: source, rawEdited: raw });
+  native.get(a).files = finalizeSessionFiles({ sessionKey: a, baseHome: home, projectPath: target, rawRead: [inA[1]] });
+  controller.vscode.workspace.textDocuments = [{ isDirty: true, uri: { fsPath: inA[2] } }];
+  const dest = path.join(native.get(c).projectPath, "folder", "result.js");
+  let shown = 0;
+  window.showQuickPick = items => {
+    assert.deepEqual(items.map(i => i.description), [inA[0]]);
+    assert.ok(items[0].detail.includes(dest));
+    shown++;
+    return items;
+  };
+  await controller.merge(c, { sourceKey: a });
+  assert.equal(shown, 1);
+  assert.equal(fs.existsSync(inA[0]), false);
+  assert.ok(inA.slice(1).every(file => fs.existsSync(file)));
+  assert.equal(fs.readFileSync(inA[3], "utf8"), "replacement");
+  assert.equal(fs.readFileSync(dest, "utf8"), "folder/result.js");
+  assert.equal(applyPathRemaps(raw[0], home), dest);
+  assert.equal(applyPathRemaps(inA[0], home), dest);
+  assert.equal(native.get(b).projectPath, source);
+  assert.deepEqual(readSessionGroups(home), [{ targetKey: c, sourceKeys: [a, b] }]);
+});
+
 test("cancelling the preview or confirmation cannot change files, groups or remaps", async t => {
   const { home, target, add, drop, window } = fileDrop(t);
   const file = add("out.js");

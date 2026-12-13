@@ -145,6 +145,7 @@ function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
       windowsHide: true,
     };
     if (options.env) execOpts.env = options.env;
+    if (options.signal?.aborted) return resolve({ok:false,killed:true});
     if (options.cwd) execOpts.cwd = options.cwd;
     const child = execFile(...cliProcessArgs(bin, args, execOpts), (err, stdout, stderr) => {
       if (err) {
@@ -153,6 +154,11 @@ function execFileAsync(bin, args, timeoutMs = 10000, options = {}) {
         resolve({ ok: true, stdout: stdout || "", stderr: stderr || "" });
       }
     });
+    if (options.signal) {
+      const abort = () => terminateOwnedChild(child);
+      options.signal.addEventListener("abort", abort, {once:true});
+      child.once("close", () => options.signal.removeEventListener("abort", abort));
+    }
     if (options.children) {
       options.children.add(child);
       child.once("close", () => options.children.delete(child));

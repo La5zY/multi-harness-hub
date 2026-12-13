@@ -5,7 +5,7 @@
 "use strict";
 
 const vscode = require("vscode");
-const { captureAttachmentTarget, deliverSideChatDrop } = require("./sideChatAttachments");
+const { captureAttachmentTarget, deliverSideChatDrop, localFilePath } = require("./sideChatAttachments");
 const { isTrustedLocalWorkspace, useResourceProject } = require("./workspaceProjects");
 const { resolveSessionFocus } = require("../core/sessionFocus");
 const fs = require("node:fs");
@@ -33,6 +33,8 @@ const {
   isBroadUserDirectory,
   detachSessionFile,
   getSessionExtraFiles,
+  missingSessionLinks,
+  recordSessionExtraFiles,
   getRevealInOsLabel,
   revealInFinder,
   renameFileSystemEntry,
@@ -1130,6 +1132,7 @@ class AgentSessionsSidebarProvider {
           }));
         if (!entered || !entered.trim()) break;
         const created = await createFileSystemEntry(vscode, {
+          baseHome: this._registry._baseHome,
           parentDir: msg.parentDir,
           name: entered.trim(),
           isDir: Boolean(msg.isDir),
@@ -1191,6 +1194,7 @@ class AgentSessionsSidebarProvider {
 
       case "dropFsEntries": {
         const res = await transferFileSystemEntries(vscode, {
+          baseHome: this._registry._baseHome,
           sourcePaths: Array.isArray(msg.sourcePaths) ? msg.sourcePaths : [],
           targetDir: msg.targetDir || "",
           targetProjectRoot: msg.targetProjectRoot || "",
@@ -1232,6 +1236,7 @@ class AgentSessionsSidebarProvider {
       case "uploadDroppedEntries": {
         const failedList = Array.isArray(msg.failedPaths) ? msg.failedPaths : [];
         const up = writeUploadedDropEntries({
+          baseHome: this._registry._baseHome,
           targetDir: msg.targetDir || "",
           entries: Array.isArray(msg.entries) ? msg.entries : [],
           targetSessionKey: msg.targetSessionKey || "",
@@ -1262,34 +1267,58 @@ class AgentSessionsSidebarProvider {
         if (!session || !msg.chooseLinked) break;
         const home = this._registry._baseHome;
         const members = session.mergedSourceKeys || [];
+        const missing = missingSessionLinks(home);
         // 来源折叠后仍可在合并行管理各自的关联。相同路径按原会话分别列出。
         const items = [key, ...members].flatMap(owner => {
           const row = owner === key ? session : this._lastWatchData?.sessions?.find(s => s.harness + ":" + s.id === owner);
-          return getSessionExtraFiles(owner, { baseHome: home, projectPath: row?.projectPath }).map(file => ({
-            owner, label: path.basename(file), description: file,
-            detail: members.length ? [row?.title, owner].filter(Boolean).join(" · ") : undefined,
-          }));
+          const detail = members.length ? [row?.title, owner].filter(Boolean).join(" · ") : undefined;
+          return [
+            ...(missing.get(owner) || []).map(ref => ({
+              owner, missing: ref, label: "Missing · " + path.basename(ref.path), description: ref.path, detail,
+            })),
+            ...getSessionExtraFiles(owner, { baseHome: home, projectPath: row?.projectPath }).map(file => ({
+              owner, label: path.basename(file), description: file, detail,
+            })),
+          ];
         });
         if (!items.length) break;
         const picked = await vscode.window.showQuickPick(items, {
-          title: "Unlink from " + session.title, placeHolder: "Choose a link to remove. Files stay on disk.",
+          title: "Links · " + session.title, placeHolder: "Locate missing links or unlink a file. Files stay on disk.",
           matchOnDescription: true, matchOnDetail: true,
         });
         if (!picked || !items.includes(picked)) break;
         const { description: targetPath, owner } = picked;
+        let replacement;
+        if (picked.missing) {
+          const action = await vscode.window.showWarningMessage("This link is unavailable.", {
+            modal: true, detail: targetPath + "\n\nOnly the selected conversation link will change.",
+          }, "Locate…", "Unlink");
+          if (action === "Locate…") {
+            const [uri] = await vscode.window.showOpenDialog({
+              canSelectFiles: true, canSelectFolders: true, canSelectMany: false, openLabel: "Relink",
+            }) || [];
+            if (!uri) break;
+            replacement = localFilePath(uri);
+            if (!isTrustedLocalWorkspace(vscode) || !replacement) {
+              vscode.window.showWarningMessage("Select a local file or folder in a trusted window.");
+              break;
+            }
+          } else if (action !== "Unlink") break;
+        }
         const removed = withFileLockSync(resolveSessionGroupsPath(home), () => {
           const group = readSessionGroups(home).find(g => g.targetKey === key || g.sourceKeys.includes(key));
           if ((group || members.length) && !sameGroupMembers(group, { targetKey: key, sourceKeys: members })) return false;
+          if (picked.missing) return recordSessionExtraFiles(owner, replacement ? [replacement] : [], home, picked.missing);
           return detachSessionFile(owner, targetPath, home, { linkOnly: true }).ok;
         });
         if (removed) {
           this.onExternalFsMutated();
           if (this._onDataMutated) this._onDataMutated();
           vscode.window.setStatusBarMessage(
-            `Unlinked "${path.basename(targetPath)}" (kept on disk)`,
+            replacement ? "Linked " + replacement : `Unlinked "${path.basename(targetPath)}" (kept on disk)`,
             3200
           );
-        }
+        } else if (picked.missing) vscode.window.showWarningMessage("The link changed or the selected location is unavailable. Check the link again.");
         break;
       }
 
@@ -1307,8 +1336,13 @@ class AgentSessionsSidebarProvider {
           openLabel: attach ? "Link to Session" : "Copy to Folder",
         });
         if (!uris || uris.length === 0) break;
-        const pickedPaths = uris.map((u) => u.fsPath).filter(Boolean);
+        const pickedPaths = uris.map(localFilePath).filter(Boolean);
+        if (pickedPaths.length !== uris.length) {
+          vscode.window.showWarningMessage("Skipped " + (uris.length - pickedPaths.length) + " non-local resource(s).");
+          if (!pickedPaths.length) break;
+        }
         const res = await transferFileSystemEntries(vscode, {
+          baseHome: this._registry._baseHome,
           sourcePaths: pickedPaths,
           targetDir: attach ? "" : msg.targetDir || "",
           targetProjectRoot: msg.targetProjectRoot || "",
@@ -1966,20 +2000,20 @@ class AgentSessionsSidebarProvider {
   }
 
   // 资源管理器与选择器共用投递路径，切换对话后不得将剩余文件发给新的输入框。
-  async pickAndAttachFilesToSideChat({ targetHarness = "", resourceUri } = {}) {
+  async pickAndAttachFilesToSideChat({ targetHarness = "", resourceUri, selectedUris, previewOnly = false } = {}) {
     const { harness, isCurrent } = this.captureSideChatAttachment(targetHarness);
     const label = this._registry.getLabel(harness);
-    const uris = resourceUri?.scheme === "file" && resourceUri.fsPath ? [resourceUri] : await vscode.window.showOpenDialog({
+    // Explorer 的第二个参数是整个选区，首参数只是触发右键菜单的资源。
+    const selection = Array.isArray(selectedUris) && selectedUris.length ? selectedUris : resourceUri ? [resourceUri] : null;
+    const uris = selection || await vscode.window.showOpenDialog({
       canSelectFiles: true,
       canSelectFolders: true,
       canSelectMany: true,
-      openLabel: `Attach to ${label}`,
-      title: `Attach Files or Folders to ${label} Side Chat`,
+      openLabel: previewOnly ? "Preview" : `Attach to ${label}`,
+      title: previewOnly ? "Preview Attachments" : `Attach Files or Folders to ${label} Side Chat`,
     });
     if (!uris || uris.length === 0) return { ok: false, cancelled: true };
-    return deliverSideChatDrop(vscode, this._bridge, this._registry, harness, {
-      filePaths: uris.map((u) => u.fsPath).filter(Boolean),
-    }, isCurrent);
+    return deliverSideChatDrop(vscode, this._bridge, this._registry, harness, { uris, previewOnly }, isCurrent);
   }
 
   // 记录用户刚刚通过独立对话入口发起的新建会话基线，确保随后落盘的第一条新会话留在 CONVERSATIONS 而绝不误并入已打开的 Project
@@ -2211,7 +2245,9 @@ class AgentSessionsSidebarProvider {
     this._studioOutputs = cache;
     this._outputDirectories = new Map();
     const rows = view.projects.filter(p => !p.isVirtual).flatMap(p => p.sessions);
+    const missing = missingSessionLinks(baseHome);
     for (const row of rows.concat(view.standaloneSessions)) {
+      row.hasMissingLinks = [row.harness + ":" + row.id, ...(row.mergedSourceKeys || [])].some(key => missing.has(key));
       for (const folder of row.outputFolders) {
         // 多个会话可以引用同一目录。刷新后即使路径仍在，来自已解除关联会话的点击也要失效。
         let link = this._outputDirectories.get(folder.path);

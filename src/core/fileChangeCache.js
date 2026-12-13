@@ -339,7 +339,8 @@ class IncrementalJsonlIndex {
         while ((end = chunk.indexOf(10, start)) !== -1) {
           const last = chunk.subarray(start, end);
           const line = (fragments.length ? Buffer.concat([...fragments, last]) : last).toString("utf8").replace(/\r$/, "");
-          if (line) onLine(line, state);
+          // 轮次索引只记字节范围。点击时再读取对应原文，避免常驻保留长回复和附件。
+          if (line) onLine(line, state, consumedThrough, offset + end - consumedThrough);
           fragments = [];
           start = end + 1;
           consumedThrough = offset + start;
@@ -347,13 +348,14 @@ class IncrementalJsonlIndex {
         if (start < read) fragments.push(Buffer.from(chunk.subarray(start)));
         offset += read;
       }
-      // 导入的 JSONL 可能没有末尾换行；只接纳已完整闭合的小记录，半行保留至下次追加。
-      if (fragments.length && size - consumedThrough <= 512 * 1024) {
+      // 大型原生记录也可能没有末尾换行。尚未闭合的长对象留到下一次追加，不反复解析。
+      if (fragments.length && (size - consumedThrough <= 512 * 1024 ||
+          fragments.at(-1).toString("utf8").trimEnd().endsWith("}"))) {
         const last = Buffer.concat(fragments).toString("utf8").trim();
         let valid = false;
         try { JSON.parse(last); valid = true; } catch {}
         if (valid) {
-          onLine(last, state);
+          onLine(last, state, consumedThrough, offset - consumedThrough);
           consumedThrough = offset;
           unterminated = true;
         }

@@ -584,6 +584,7 @@ async function showTurnDirectoryPalette({
   registry,
   bridge,
   viewProvider,
+  turnRails = [],
   resolveActiveHarness = null,
   storageDbPath = "",
   globalStorageDbPath = "",
@@ -675,6 +676,8 @@ async function showTurnDirectoryPalette({
         vscode.window.setStatusBarMessage?.("Turns changed. Open the turn directory again.", 3000);
         return;
       }
+      const rail = turnRails.find(r => r._harness === currentActiveHarness);
+      if (await rail?.selectTurn(targetSession.id, turn)) return;
       const result = await bridge.jumpToSideChatTurn(registry, {
         harness: targetSession.harness,
         sessionId: targetSession.id,
@@ -687,9 +690,7 @@ async function showTurnDirectoryPalette({
         promptIsUnique: turn.uniquePrompt === true,
         ...turnNavigationContext(latestOutline, liveDetected, readNativeSessionId, effStorageDb || storageDbPath),
       });
-      if (result?.reason === "step_limit") {
-        vscode.window.setStatusBarMessage("This turn exceeds the native chat navigation limit.", 3000);
-      }
+      if (result?.reason === "use_transcript") vscode.window.setStatusBarMessage("Enable Side Chat Turn Rail to read this turn.", 3000);
     });
 
     qp.onDidHide(() => finish(null));

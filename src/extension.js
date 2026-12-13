@@ -12,6 +12,7 @@ const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
 const { isTrustedLocalWorkspace, useResourceProject } = require("./services/workspaceProjects");
+const { trackGitFileRenames } = require("./services/gitFileRenames");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
 const { sendCodexHandoff } = require("./services/codexHandoff");
@@ -287,6 +288,9 @@ function activate(context) {
     storageDbPath,
     globalStorageDbPath,
   });
+  whenLocalWorkspaceTrusted(() => {
+    context.subscriptions.push(trackGitFileRenames(vscode, () => viewProvider.scheduleRefresh(30)));
+  });
 
   const finderDrops = new FinderDropController({
     unavailable: () => vscode.window.showWarningMessage(
@@ -296,7 +300,7 @@ function activate(context) {
   // 只在实际运行本地桌面扩展的 Mac 上接收拖拽信号，不向远程主机发送拖动信息。
   const configureFinderDrops = () => finderDrops.configure(
     process.platform === "darwin" && !vscode.env.remoteName
-      ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "codex") : "off"
+      ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "all") : "off"
   );
   configureFinderDrops();
   const turnRails = ["antigravity", "codex", "claude"].map(
@@ -1167,6 +1171,7 @@ function activate(context) {
       }
     }),
     vscode.workspace.onDidRenameFiles((ev) => {
+      if (!isTrustedLocalWorkspace(vscode)) return;
       for (const item of ev.files || []) {
         if (item.oldUri?.scheme === "file" && item.newUri?.scheme === "file") {
           recordPathRemap(item.oldUri.fsPath, item.newUri.fsPath);
@@ -1248,6 +1253,7 @@ function activate(context) {
         registry,
         bridge,
         viewProvider,
+        turnRails,
         resolveActiveHarness,
         storageDbPath,
         globalStorageDbPath,
@@ -1314,8 +1320,12 @@ function activate(context) {
         label: activeFile ? path.basename(activeFile) : "Workspace",
       });
     }),
-    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", (resourceUri) =>
-      viewProvider.pickAndAttachFilesToSideChat({ resourceUri })
+    vscode.commands.registerCommand("harnessHub.previewAttachments", (resourceUri, selectedUris) => {
+      if (!resourceUri && !selectedUris?.length && bridge.attachmentPreviews.openLatest()) return;
+      return viewProvider.pickAndAttachFilesToSideChat({ resourceUri, selectedUris, previewOnly: true });
+    }),
+    vscode.commands.registerCommand("harnessHub.attachFilesToSideChat", (resourceUri, selectedUris) =>
+      viewProvider.pickAndAttachFilesToSideChat({ resourceUri, selectedUris })
     ),
     vscode.commands.registerCommand("harnessHub.switchAntigravity", () =>
       launchHarness("antigravity")

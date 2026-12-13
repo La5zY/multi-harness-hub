@@ -19,6 +19,92 @@ function railHtml() {
   return mod.exports.buildTurnRailHtml({ asWebviewUri: value => value, cspSource: "'self'" }, "https://hub.test", "codex");
 }
 
+// 将实际宿主接到 Chromium 中的轮次栏，仅替换 VS Code 的活动窗口和会话注册表。
+async function checkLongTranscript(page, frame, send) {
+  const file = require.resolve("../../src/services/sideChatTurnRailProvider");
+  const host = new Module(file, module);
+  const localRequire = Module.createRequire(file);
+  host.filename = file;
+  host.require = name => name === "vscode" ? {}
+    : name === "./workspaceBridge" ? { readHubConfig: () => ({}), resolveEffectiveWorkspaceStateDb: () => "" }
+    : name === "../ui/turnRailTemplate" ? {} : localRequire(name);
+  host._compile(fs.readFileSync(file, "utf8"), file);
+  const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "hub-rail-reader-"));
+  const session = { harness: "claude", id: "long", filePath: path.join(tmp, "long.jsonl") };
+  const calls = [];
+  let scans = 0;
+  const registry = { loadAll: () => { scans++; return { sessions: [session] }; }, detectFocusedSession: () => ({sessionId:session.id}) };
+  const bridge = { invalidateTurnCursor() {}, async jumpToSideChatTurn(_, args) {
+    calls.push(args);
+    return args.instant ? { ok:false, reason:"use_transcript" } : { ok:true, navigatedInPlace:true };
+  } };
+  const rail = new host.exports.SideChatTurnRailProvider({ harnessId:session.harness, registry, bridge });
+  let messages = Promise.resolve();
+  rail._view = { visible: true, webview: { postMessage: msg => (messages = messages.then(() => send(msg))) } };
+  try {
+    fs.writeFileSync(session.filePath, Array.from({ length: 10001 }, (_, i) => [
+      { type:"user", uuid:"id-" + i, message:{content:"Repeat <img src=x> " + "题".repeat(500) + i} },
+      { type:"assistant", message:{ content:[{ type:"text", text:"答案".repeat(300) + i }] } },
+    ].map(item => JSON.stringify(item)).join("\n")).join("\n"));
+    await page.exposeFunction("routeToRail", msg => rail._handleMessage(msg));
+    await frame.evaluate(() => {
+      const add = window.messages.push.bind(window.messages);
+      window.messages.push = msg => { add(msg); window.routeToRail(msg); };
+    });
+    rail.refresh(true);
+    await messages;
+    const reader = frame.locator("#turnReader");
+    const number = frame.locator("#turnNumber");
+    const waitFor = async index => {
+      await frame.waitForFunction(n => !document.getElementById("turnReader").hidden &&
+        document.getElementById("turnNumber").value === String(n + 1) &&
+        document.getElementById("turnAnswer").textContent.endsWith("案" + n), index, { timeout: 4000 });
+      assert.equal(await frame.locator("#turnAnswer").textContent(), "答案".repeat(300) + index);
+      assert.equal(await frame.locator("#turnQuestion img").count(), 0);
+      assert.equal(calls.at(-1).turnIndex, index);
+      assert.equal(calls.at(-1).instant, true);
+    };
+    assert.equal(await frame.locator(".tdr-node").count(), 22);
+    await frame.locator(".tdr-node").first().press("Enter");
+    await waitFor(0);
+    assert.ok(await frame.locator("#turnEarlier").isDisabled());
+    await number.fill("3747");
+    await number.press("Enter");
+    await waitFor(3746);
+    assert.equal(await frame.locator(".tdr-node").count(), 22);
+    assert.equal(await frame.locator(".tdr-node.is-active").count(), 0, "local reading is not native confirmation");
+    await frame.locator("#turnLater").click();
+    await waitFor(3747);
+    await frame.locator("#turnEarlier").click();
+    await waitFor(3746);
+    await frame.locator("#turnNative").click();
+    await frame.waitForFunction(() => document.querySelector(".tdr-node.is-active")?.dataset.turnIdx === "3746");
+    assert.equal(calls.at(-1).instant, false);
+    assert.equal(await reader.isVisible(), false);
+    await frame.locator(".tdr-node.is-active").press("End");
+    await frame.waitForFunction(() => document.activeElement?.dataset.turnIdx === "10000");
+    await page.keyboard.press("Enter");
+    await waitFor(10000);
+    assert.equal(scans, 1, "navigating a known foreground session must not re-index other projects");
+    assert.ok(await frame.locator("#turnLater").isDisabled());
+    const beforeReply = calls.length;
+    fs.appendFileSync(session.filePath, "\n" + JSON.stringify({
+      type:"assistant", message:{ content:[{type:"text", text:"Streaming reply updated"}] },
+    }) + "\n");
+    rail.refresh();
+    await frame.waitForFunction(() => document.getElementById("turnAnswer").textContent === "Streaming reply updated");
+    assert.equal(calls.length, beforeReply, "appending the reply must not re-dispatch a native jump");
+    await frame.locator("#turnClose").click();
+    await reader.waitFor({ state:"hidden" });
+    assert.equal(await frame.locator("#turnQuestion").textContent(), "");
+    await frame.waitForFunction(() => document.querySelector(".tdr-node")?.dataset.turnIdx === "0");
+  } finally {
+    rail.dispose();
+    await messages;
+    fs.rmSync(tmp, {recursive:true,force:true});
+  }
+}
+
 // 在真实 Chromium iframe 中发送受信任鼠标输入，核对按下的 DOM 节点和提交的宿主跳转消息。
 async function run() {
   const { chromium } = require("playwright-core");
@@ -333,7 +419,8 @@ async function run() {
     await reply(leaving, "confirmed");
     assert.equal(await activeIndex(), "17");
     assert.deepEqual(await busyIndices(), []);
-    console.log("Turn rail gestures, pending indicators, drag isolation, tail updates and retries passed");
+    await checkLongTranscript(page, frame, send);
+    console.log("Turn rail gestures, pending indicators, drag isolation, tail updates and 10,001-turn navigation passed");
   } finally { await browser.close(); }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
