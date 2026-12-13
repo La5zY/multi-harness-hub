@@ -65,6 +65,53 @@ test("Codex activity follows turn boundaries through long tool output and silent
   assert.equal(new CodexProvider()._inspectRolloutActivity(file, Date.now()), "");
 });
 
+// 上一轮的迟到消息不能关闭、暂停或重新点亮当前轮。旧格式仍按顺序处理。
+test("Codex ignores late activity from a different turn", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-turn-activity-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "rollout.jsonl");
+  const provider = new CodexProvider({ baseHome: home });
+  t.after(() => provider.dispose());
+  const next = (type, turn_id) => {
+    fs.appendFileSync(file, JSON.stringify({ type: "event_msg", payload: { type, turn_id } }) + "\n");
+    return provider._inspectRolloutActivity(file, Date.now());
+  };
+  assert.equal(next("task_started", "a"), "running");
+  assert.equal(next("turn_started", "b"), "running");
+  assert.equal(next("turn_aborted", "a"), "running");
+  assert.equal(next("task_complete", "a"), "running");
+  assert.equal(next("exec_approval_request", "a"), "running");
+  assert.equal(next("exec_approval_request", "b"), "needs_you");
+  assert.equal(next("exec_approval_response", "a"), "needs_you");
+  assert.equal(next("exec_approval_response", "b"), "running");
+  assert.equal(next("turn_complete", "b"), "");
+  assert.equal(next("task_started"), "running");
+  assert.equal(next("task_complete", "legacy"), "");
+});
+
+// 旧会话继续写入时，数据库可能尚未更新。模拟文件监听漏报，复用真实快照缓存。
+test("Codex detects activity in a previous day's listed rollout without a database write", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-old-rollout-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".codex", "sessions", "2020", "01", "02");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "rollout.jsonl");
+  const provider = new CodexProvider({ baseHome: home });
+  t.after(() => provider.dispose());
+  provider.readStorage = () => ({ sessions: [{ filePath: file,
+    activityState: provider._inspectRolloutActivity(file, fs.statSync(file).mtimeMs) }] });
+  const append = type => fs.appendFileSync(file, JSON.stringify({ type: "event_msg", payload: { type } }) + "\n");
+  append("task_complete");
+  provider.getSnapshot(); // 首次列出会话，随后按列表中已知的文件检查变更。
+  const idle = provider.getSnapshot();
+  assert.equal(idle.sessions[0].activityState, "");
+  assert.equal(provider.getSnapshot(), idle);
+  append("task_started");
+  assert.equal(provider.getSnapshot().sessions[0].activityState, "running");
+  append("task_complete");
+  assert.equal(provider.getSnapshot().sessions[0].activityState, "");
+});
+
 // 两个 Antigravity 日志根在摘要写入前也能正确识别结束或待输入。
 test("Antigravity discovery reads actual desktop and CLI transcripts without inventing activity", t => {
   const { AntigravityProvider } = require("../../src/providers/antigravityProvider");

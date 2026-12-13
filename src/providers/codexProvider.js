@@ -168,7 +168,7 @@ class CodexProvider extends BaseProvider {
     this._locksDir = path.join(this._rootDir, "thread-writer-locks");
   }
 
-  // 计算 Codex 状态数据库、标题索引、归档目录、线程锁及当日 rollout 日志的复合指纹
+  // 旧会话续聊仍向原日期目录追加。只补查当前列表中的旧日志，无需遍历整个历史目录。
   computeFingerprint() {
     const now = new Date();
     const todayRolloutsDir = path.join(
@@ -178,6 +178,10 @@ class CodexProvider extends BaseProvider {
       String(now.getMonth() + 1).padStart(2, "0"),
       String(now.getDate()).padStart(2, "0")
     );
+    const olderRollouts = [];
+    for (const { filePath } of this._snapshot?.sessions || []) {
+      if (filePath && path.dirname(filePath) !== todayRolloutsDir) olderRollouts.push(statToken(filePath));
+    }
     return [
       statToken(this._stateDb),
       statToken(`${this._stateDb}-wal`),
@@ -186,6 +190,7 @@ class CodexProvider extends BaseProvider {
       statToken(path.join(this._rootDir, "archived_sessions")),
       statDirFilesToken(this._locksDir, (n) => n.endsWith(".lock")),
       statDirFilesToken(todayRolloutsDir, (n) => n.endsWith(".jsonl")),
+      olderRollouts.join(","),
       statToken(`${this._legacyDb}-wal`),
     ].join("|");
   }
@@ -257,7 +262,7 @@ class CodexProvider extends BaseProvider {
   _indexRollout(rolloutPath, projectPath) {
     return this._jsonlIndex.scan(
       rolloutPath,
-      () => ({ edited: new Set(), read: new Set(), patchCalls: new Set(), activity: "", inputCall: "", ended: false }),
+      () => ({ edited: new Set(), read: new Set(), patchCalls: new Set(), activity: "", turnId: "", inputCall: "", ended: false }),
       (line, acc) => {
         // 跟踪原生回合边界，较长工具输出不会覆盖运行或结束事件。
         if (ROLLOUT_EVENT_PATTERN.test(line) || ((acc.inputCall || acc.patchCalls.size) && line.includes("_call_output"))) {
@@ -265,7 +270,12 @@ class CodexProvider extends BaseProvider {
             const { type, payload } = JSON.parse(line);
             if (type === "event_msg" && ROLLOUT_ACTIVITY.has(payload?.type)) {
               const next = ROLLOUT_ACTIVITY.get(payload.type);
-              if (!next || acc.activity || payload.type.endsWith("_started") || next === "needs_you" && !acc.ended) {
+              // 只有新回合可以更换活动轮次。旧版本没有轮次 ID，仍按事件顺序处理。
+              const started = payload.type.endsWith("_started");
+              const turnId = payload.turn_id || payload.turnId || "";
+              if (started) acc.turnId = turnId;
+              const sameTurn = !turnId || !acc.turnId || turnId === acc.turnId;
+              if (sameTurn && (!next || acc.activity || started || next === "needs_you" && !acc.ended)) {
                 acc.activity = next;
                 acc.inputCall = "";
                 acc.ended = !next;

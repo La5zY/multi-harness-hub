@@ -2875,8 +2875,8 @@
 
   const statusLabels = { running: "Running", needs_you: "Needs input", unread: "Unread reply" };
 
-  function sessionTooltip(s) {
-    return [s.title, statusLabels[s.activityState],
+  function sessionTooltip(s, activity) {
+    return [s.title, activity,
       s.tokensUsed > 0 ? `${s.tokensUsed.toLocaleString()} tokens` : "",
       s.projectPath || s.projectName].filter(Boolean).join("\n");
   }
@@ -2897,19 +2897,29 @@
     dot.title = label;
   }
 
+  // 首次渲染和就地刷新共用同一入口。改名时输入框替代标题，状态灯仍然保留。
+  function updateSessionActivityDot(row, title, session) {
+    const status = session?.activityState;
+    const sources = session?.activitySources?.map(source => {
+      const name = CATALOG.find(h => h.id === source.harness)?.name || source.harness;
+      return [name, source.title].filter(Boolean).join(" · ");
+    });
+    const label = status && [statusLabels[status], ...(sources || [])].join("\n");
+    if (session) row.title = sessionTooltip(session, label);
+    updateActivityDot(title, "status-dot", status, label, title.querySelector(".session-actions"));
+  }
+
   function refreshVisibleActivity() {
     const sessions = new Map(state.sessions.map(s => [s.harness + ":" + s.id, s]));
     for (const row of listContainer.querySelectorAll(".session-item[data-session-key]")) {
       const s = sessions.get(row.dataset.sessionKey);
       const title = row.querySelector(".session-title-row");
-      if (!title || row.classList.contains("editing")) continue;
-      if (s) row.title = sessionTooltip(s);
-      updateActivityDot(title, "status-dot", s?.activityState, statusLabels[s?.activityState], title.querySelector(".session-actions"));
+      if (!title) continue;
+      updateSessionActivityDot(row, title, s);
     }
     for (const group of listContainer.querySelectorAll(".project-group")) {
       const header = group.querySelector(":scope > .project-header");
-      if (!header || header.classList.contains("editing")) continue;
-      updateProjectActivityDot(header, group.dataset.projectId, header.querySelector(".proj-count, .proj-actions"));
+      if (header) updateProjectActivityDot(header, group.dataset.projectId);
     }
   }
 
@@ -3001,7 +3011,6 @@
       row.appendChild(createPixelPrismOverlay(prismTheme, "session", "s:" + key));
     }
     row.dataset.sessionKey = key;
-    row.title = sessionTooltip(s);
 
     const iconWrap = document.createElement("span");
     iconWrap.className = "sess-icon " + s.harness;
@@ -3205,8 +3214,6 @@
       });
       titleRow.appendChild(titleEl);
 
-      updateActivityDot(titleRow, "status-dot", s.activityState, statusLabels[s.activityState]);
-
       // 彻底告别宽达 126px 的 6 图标白色悬浮窗：仅保留行尾 18px 极简 `⋯` 微按钮，完整露出标题并杜绝误点归档/删除
       // Single compact 18px `⋯` trigger replaces the wide 6-icon floating popup to prevent accidental clicks
       const actions = document.createElement("span");
@@ -3220,6 +3227,7 @@
       actions.appendChild(moreBtn);
       titleRow.appendChild(actions);
     }
+    updateSessionActivityDot(row, titleRow, s);
 
     const metaEl = document.createElement("div");
     metaEl.className = "session-meta";
@@ -3419,10 +3427,11 @@
   }
 
   // 项目头汇总直接会话与下级项目，运行优先于等待输入。
-  function updateProjectActivityDot(header, id, before = null) {
+  function updateProjectActivityDot(header, id) {
     const status = projectActivity.get(id);
     const inSubproject = status && directProjectActivity.get(id) !== status;
     const label = status === "running" ? "Active agent session" : "Session needs input";
+    const before = header.querySelector(".session-dirty-badge, .proj-count, .proj-actions");
     updateActivityDot(header, "proj-dirty-dot", status, label + (inSubproject ? " in a subproject" : ""), before);
   }
 
@@ -3889,7 +3898,6 @@
             wtPill.title = `Git Worktree: ${proj.git.branch}`;
             header.appendChild(wtPill);
           }
-          updateProjectActivityDot(header, proj.id);
           if (proj.git?.dirtyCount > 0) {
             const changes = document.createElement("span");
             changes.className = "session-dirty-badge";
@@ -3985,6 +3993,7 @@
             openContextMenu(e, buildProjMenuItems());
           });
         }
+        updateProjectActivityDot(header, proj.id);
 
         const bodyWrap = document.createElement("div");
         bodyWrap.className = "project-body";
@@ -4322,6 +4331,7 @@
       state.forceNextStateRender = false;
 
       if (isEditingAny()) {
+        refreshVisibleActivity();
         return;
       }
       if (activeDragSession || (state.isPointerOverList && !forceNow)) {

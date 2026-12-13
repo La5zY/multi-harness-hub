@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.5] - 2026-12-13
+
+- Keep running indicators pulsing during renames, selection changes and concurrent work. Reduced motion keeps them steady. Unread replies use a hollow circle and requests for input use a diamond.
+- Hover over a grouped conversation's indicator to see which members triggered it.
+- Detect new activity in older Codex threads when file notifications are missed. Ignore delayed completion or approval events from a different turn.
+
 ## [2.4.4] - 2026-12-13
 
 - Keep Windows path separators intact when copying Antigravity file and folder references containing spaces.

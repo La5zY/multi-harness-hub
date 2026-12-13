@@ -686,12 +686,6 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
     drop-shadow(0 0 1.5px #ffffff)
     drop-shadow(0 0 4.5px rgba(59, 130, 246, 0.82));
 }
-/* 协同项目右端深色喷口上的脏改动呼吸灯：浅色主题下同样切换为纯白发光灯珠，避免深灰圆点陷进深蓝/深绿背景 */
-body.vscode-light .project-header.active-project.is-collab-project .proj-dirty-dot,
-body.vscode-high-contrast-light .project-header.active-project.is-collab-project .proj-dirty-dot {
-  background: #ffffff;
-  box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
-}
 body.vscode-light .project-header.active-project .proj-count,
 body.vscode-high-contrast-light .project-header.active-project .proj-count {
   background: rgba(69, 104, 230, 0.11);
@@ -797,14 +791,11 @@ body.vscode-high-contrast-light .project-header.active-project.is-collab-project
   flex-shrink: 0;
 }
 
-/* 项目与会话单色黑白发光呼吸提示灯（深色主题白光，浅色主题曜石黑核+白环微光） */
+/* 项目头与会话共用状态样式，项目灯稍小。 */
 .proj-dirty-dot {
   width: 5.5px;
   height: 5.5px;
   border-radius: 50%;
-  background: var(--hub-dot-bg);
-  box-shadow: var(--hub-dot-glow-strong);
-  animation: hub-breathe 2.1s ease-in-out infinite;
   flex-shrink: 0;
 }
 
@@ -1258,7 +1249,7 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 }
 .pin-dot svg { width: 10px; height: 10px; display: block; }
 
-/* 会话运行中、待确认或有未读回复时的右侧黑白发光呼吸提示灯 */
+/* 只在运行时呼吸。未读用空心圆，等待输入用琥珀色菱形。 */
 .status-dot {
   width: 6px;
   height: 6px;
@@ -1267,28 +1258,32 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
   border-radius: 50%;
   flex-shrink: 0;
   display: inline-block;
+  transition: margin-right 90ms ease;
+}
+
+:is(.status-dot, .proj-dirty-dot).running {
   background: var(--hub-dot-bg);
   box-shadow: var(--hub-dot-glow-strong);
   animation: hub-breathe 2.1s ease-in-out infinite;
-  transition: opacity 90ms ease, margin-right 90ms ease;
 }
 
-/* 选中高亮会话右端处于深色喷口区，浅色主题下也将右侧呼吸状态灯切换为纯白高亮灯珠，避免深色小圆点陷进深蓝/深绿/深紫喷口 */
-body.vscode-light .session-item.active .status-dot,
-body.vscode-high-contrast-light .session-item.active .status-dot {
-  background: #ffffff;
-  box-shadow: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
+/* 浅色主题选中行的右端仍是深色，关键帧和静态灯使用相同的对比度。 */
+body:is(.vscode-light, .vscode-high-contrast-light) :is(.session-item.active, .project-header.active-project.is-collab-project):not(.editing) :is(.status-dot, .proj-dirty-dot) {
+  --hub-dot-bg: #ffffff;
+  --hub-dot-glow-strong: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
 }
 
-.proj-dirty-dot.needs_you,
-.status-dot.needs_you,
+:is(.status-dot, .proj-dirty-dot).needs_you {
+  background: var(--vscode-editorWarning-foreground, #e5a94b);
+  transform: rotate(45deg);
+  border-radius: 1px;
+}
+
 .status-dot.unread {
-  animation: none;
+  border: 1px solid var(--hub-dot-bg);
 }
 
-.session-item.editing .status-dot {
-  opacity: 0;
-  visibility: hidden;
+body.vscode-reduce-motion :is(.status-dot, .proj-dirty-dot).running {
   animation: none;
 }
 

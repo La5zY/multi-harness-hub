@@ -86,7 +86,7 @@ async function checkActivity(page, send) {
     await send({ type: "state", initialLoad, activeSessionKey: "codex:s", manualSelection: { sessionKey: "codex:s" },
       projects: [empty, { ...working, sessions: [row] }], sessions: [row], standaloneSessions: [] });
   };
-  const row = page.locator(".session-item").filter({ hasText: session.title });
+  const row = page.locator('.session-item[data-session-key="codex:s"]');
   const header = (id) => page.locator(`[data-project-id="${id}"] > .project-header`);
   // 用浏览器的动画时间线检查呼吸灯确实在播放。
   const breathing = (el) => el.getAnimations({ subtree: true }).some(a =>
@@ -96,6 +96,38 @@ async function checkActivity(page, send) {
   assert.equal(await row.evaluate(breathing), true);
   assert.equal(await header("working").evaluate(breathing), true);
   assert.equal(await header("empty").evaluate(breathing), false);
+  // 同时核对亮、暗两个关键帧，避免有动画名却没有明暗变化。
+  const dot = row.locator(".status-dot");
+  const pulse = await dot.evaluate(el => {
+    const animation = el.getAnimations().find(a => a.animationName === "hub-breathe");
+    const { duration, delay } = animation.effect.getTiming();
+    animation.pause();
+    animation.currentTime = delay + duration;
+    const bright = Number(getComputedStyle(el).opacity);
+    animation.currentTime = delay + duration * 1.5;
+    const dim = Number(getComputedStyle(el).opacity);
+    animation.play();
+    return bright - dim;
+  });
+  assert.ok(pulse > 0.45);
+  // 改名只冻结输入框和列表顺序，灯仍跟随会话启停。
+  for (const owner of [row, header("working"), header("empty")]) {
+    await owner.press("F2");
+    const input = page.locator(".rename-input");
+    await input.fill("draft");
+    assert.equal(await row.evaluate(breathing), true);
+    assert.equal(await header("working").evaluate(breathing), true);
+    await push("");
+    assert.equal(await dot.count(), 0);
+    assert.equal(await header("working").evaluate(breathing), false);
+    await push("running");
+    assert.equal(await dot.evaluate(breathing), true);
+    assert.equal(await header("working").evaluate(breathing), true);
+    assert.equal(await header("empty").evaluate(breathing), false);
+    assert.equal(await input.inputValue(), "draft");
+    assert.equal(await input.evaluate(el => el === document.activeElement), true);
+    await input.press("Escape");
+  }
   await row.hover();
   await push("");
   assert.equal(await row.evaluate(breathing), false);
@@ -106,9 +138,46 @@ async function checkActivity(page, send) {
   assert.equal(await row.evaluate(breathing), false);
   assert.equal(await row.getByTitle("Running", { exact: true }).isVisible(), true);
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(() => document.body.classList.add("vscode-reduce-motion"));
+  assert.equal(await dot.evaluate(breathing), false);
+  assert.equal(await dot.isVisible(), true);
+  await page.evaluate(() => document.body.classList.remove("vscode-reduce-motion"));
+  assert.equal(await dot.evaluate(breathing), true);
   await push("needs_you");
   assert.equal(await row.evaluate(breathing), false);
   assert.equal(await row.getByTitle("Needs input").isVisible(), true);
+  assert.equal(await dot.evaluate(el => getComputedStyle(el).boxShadow), "none");
+  assert.equal(await header("working").evaluate(breathing), false);
+  await push("unread");
+  assert.equal(await row.getByTitle("Unread reply").isVisible(), true);
+  assert.equal(await row.evaluate(breathing), false);
+  assert.equal(await dot.evaluate(el => getComputedStyle(el).boxShadow), "none");
+  assert.equal(await dot.evaluate(el => getComputedStyle(el).borderStyle), "solid");
+  await push("running");
+  assert.equal(await dot.evaluate(breathing), true);
+  await push("");
+  assert.equal(await dot.count(), 0);
+  // 按真实合并规则投影四条原生会话。来源开始工作时接管灯，结束后恢复未读标记。
+  const { projectSessionGroups } = require("../../src/core/sessionGroupProjection");
+  const group = { targetKey: "codex:s", sourceKeys: ["codex:b", "antigravity:c", "claude:d"] };
+  const merged = async (codex, agy) => {
+    const sessions = [session, { harness: "codex", id: "b", title: "Review", activityState: codex },
+      { harness: "antigravity", id: "c", title: "Research", activityState: agy },
+      { harness: "claude", id: "d", title: "Draft", activityState: "unread" }];
+    const { data } = projectSessionGroups({ sessions, projects: [{ ...working, sessions }] }, [group]);
+    await send({ type: "state", ...data, manualSelection: { sessionKey: "codex:s" } });
+  };
+  await page.mouse.move(0, 0);
+  await merged("running", "running");
+  await row.hover();
+  assert.equal(await dot.evaluate(breathing), true);
+  assert.match(await dot.getAttribute("title"), /^Running\nCodex · Review\nAntigravity · Research$/);
+  await merged("", "running");
+  assert.equal(await dot.evaluate(breathing), true);
+  assert.match(await dot.getAttribute("title"), /^Running\nAntigravity · Research$/);
+  await merged("", "");
+  assert.equal(await dot.evaluate(breathing), false);
+  assert.match(await dot.getAttribute("title"), /^Unread reply\n.* · Draft$/);
   assert.equal(await header("working").evaluate(breathing), false);
   await page.mouse.move(0, 0);
 }
@@ -136,6 +205,8 @@ async function checkSessionFocus(page, send) {
     await send({ ...chosen, activeSessionKey: "", activeHarness: "claude" });
     assert.deepEqual(await selection.allTextContents(), ["Focus " + id]);
     assert.deepEqual((await lights.allTextContents()).sort(), ["Focus A", "Focus B"]);
+    assert.deepEqual(await page.locator(".status-dot.running").evaluateAll(dots =>
+      dots.map(el => getComputedStyle(el).animationName)), ["hub-breathe", "hub-breathe"]);
     previousSequence = seq;
   }
 }
