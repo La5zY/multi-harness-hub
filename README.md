@@ -23,6 +23,8 @@ Prefer the terminal? Run `code --install-extension open-harness.multi-harness-hu
 
 Expand **atlas-search** in the sidebar to browse the live project folder. All three conversations share that tree. Rename the project label in Hub and the folder keeps its name on disk. Opening a workspace or previewing a file leaves your project list alone.
 
+When Hub recognizes a moved project folder, it checks the disk identity before updating local Codex sessions. If a conversation is still open for writing, close it and reopen it through Agent Sessions. Hub checks the native directory and local catalog before continuing. It leaves archived conversations, subagents and original chat history alone.
+
 Claude also needs a set of test queries from another folder. Choose **Link Files / Folders to Session…** on its conversation. Click **Samples ↗** to open the location in Finder or your system file manager. That link stays on the conversation. A standalone chat can also take you to its recorded output folders.
 
 ## Continue where another assistant left off

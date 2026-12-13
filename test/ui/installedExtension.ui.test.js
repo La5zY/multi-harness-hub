@@ -107,10 +107,27 @@ async function probe() {
   fs.writeFileSync(path.join(dir, "verified"), version);
 }
 
+// macOS 的外层超时只能结束 open。让测试宿主先收到探针失败，正常走自己的退出流程。
+async function runMacProbe() {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("VSIX activation probe timed out")), 45000);
+    });
+    await Promise.race([probe(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 参数可依次指定旧版和新版，使用同一个全新用户目录验收升级。
 async function run() {
   const binary = process.env.VSCODE_EXECUTABLE;
-  const cli = process.env.VSCODE_CLI || path.join(path.dirname(binary), "bin", "code");
+  assert.ok(binary, "set VSCODE_EXECUTABLE to the VS Code executable");
+  const app = process.platform === "darwin" ? path.resolve(fs.realpathSync(binary), "../../..") : "";
+  if (app) assert.equal(path.extname(app), ".app", "expected a VS Code .app/Contents/MacOS executable");
+  const cliRoot = app ? path.join(app, "Contents/Resources/app") : path.dirname(binary);
+  const cli = process.env.VSCODE_CLI || path.join(cliRoot, "bin", "code");
   const packages = process.argv.slice(2);
   assert.ok(packages.length, "provide a packaged VSIX");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hub-install-")));
@@ -135,7 +152,7 @@ async function run() {
       publisher:"fixture", name:"hub-install-probe", version:"1.0.0", engines:{ vscode:"^1.96.0" },
     }));
     const script = path.join(dir, "test.cjs");
-    fs.writeFileSync(script, "exports.run = " + probe.toString());
+    fs.writeFileSync(script, probe.toString() + "\nexports.run = " + (app ? runMacProbe.toString() : "probe"));
     fs.writeFileSync(path.join(profile, "User", "settings.json"), JSON.stringify({
       "telemetry.telemetryLevel":"off", "extensions.autoUpdate":false, "extensions.autoCheckUpdates":false,
       "workbench.startupEditor":"none", "update.mode":"none", "window.autoDetectColorScheme":false,
@@ -155,11 +172,16 @@ async function run() {
         CLAUDE_CONFIG_DIR:path.join(home,".claude"), XDG_CONFIG_HOME:path.join(home,".config"),
         XDG_DATA_HOME:path.join(home,".local","share"), HUB_TEST_ROOT:dir, HUB_TEST_VERSION:version,
         HUB_TEST_CURRENT:index === packages.length - 1 ? "yes" : "no", HUB_TEST_UPGRADE:index ? "yes" : "no" };
-      await execute(binary, [...args, "--disable-gpu", "--disable-workspace-trust", "--skip-welcome",
+      const hostArgs = [...args, "--disable-gpu", "--disable-workspace-trust", "--skip-welcome",
         "--extensionEnvironment=" + JSON.stringify(isolated), "--extensionDevelopmentPath=" + runner,
-        "--extensionTestsPath=" + script, packages.length === 1 ? workspaceFile : workspace], {
-        timeout:60000, maxBuffer:2*1024*1024, env:process.platform === "darwin" ? env : {...env,...isolated},
+        "--extensionTestsPath=" + script, packages.length === 1 ? workspaceFile : workspace];
+      // 从编辑器里直接启动 GUI 会继承其进程归属。让 macOS 独立启动并等待本次测试实例。
+      const launchArgs = app ? ["-n", "-g", "-W", "-a", app, "--args", ...hostArgs] : hostArgs;
+      await execute(app ? "/usr/bin/open" : binary, launchArgs, {
+        timeout:60000, maxBuffer:2*1024*1024, env:app ? env : {...env,...isolated},
       });
+      // open 只报告启动和等待结果，必须由本轮探针写入对应版本才算通过。
+      assert.ok(fs.existsSync(verified), "VS Code exited without verifying Hub " + version);
       assert.equal(fs.readFileSync(verified, "utf8"), version);
       fs.unlinkSync(verified);
       fs.writeFileSync(path.join(home, ".multi-harness-hub", "test-upgrade.txt"), "retain this user file");

@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const { setTimeout: delay } = require("node:timers/promises");
+const { assertStandaloneCodeHost } = require("./fixtures/standaloneCodeHost");
 
 // Runs inside the isolated extension host. Capture the native URI at the OS
 // boundary so neither a real Codex extension nor a protocol handler is needed.
@@ -85,6 +86,7 @@ async function findFrame(context, predicate, host) {
 
 // 在专用用户目录内使用真实扩展打开两份合成原生记录，再读取编辑器实际渲染的网页。
 async function run() {
+  assertStandaloneCodeHost();
   const { chromium } = require("playwright-core");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hub-history-editor-"));
   const home = path.join(temp, "home");

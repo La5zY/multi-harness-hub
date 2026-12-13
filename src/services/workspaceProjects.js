@@ -3,27 +3,13 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { HOME, normalizePath, isStandaloneScratchDir, isTooBroadDir } = require("../core/workspacePaths");
+const { HOME, normalizePath } = require("../core/workspacePaths");
 const { findGitRoot, verifiedWorktreeMain } = require("../core/gitWorkspace");
-const { hasProjectPrefix, matchesProjectDirectory, readDirectoryIdentity, readProjectTopology } = require("../core/projectFolderStore");
+const { eligibleDirectory, physicalPath, hasProjectPrefix, matchesProjectDirectory, readDirectoryIdentity, readProjectTopology } = require("../core/projectFolderStore");
 const { registerCustomProject } = require("../core/projectMemory");
 
 function isTrustedLocalWorkspace(vscode) {
   return vscode.workspace.isTrusted && !vscode.env?.remoteName;
-}
-
-// 路径别名不能绕过主目录、内部数据和独立会话目录的限制。
-function eligibleDirectory(folder, home) {
-  return path.isAbsolute(folder) && !isTooBroadDir(folder, home) &&
-    !isStandaloneScratchDir(folder, home, { explicitProject: true }) &&
-    !/(?:^|[\\/])(?:\.git|\.multi-harness-hub|\.codex|\.claude|\.gemini|\.vscode(?:-insiders)?|node_modules)(?:[\\/]|$)/i.test(folder);
-}
-
-// macOS 的 /var 和 /private/var 可能表示同一主目录，保留台账使用的主目录拼写。
-function physicalPath(resource, home) {
-  const real = fs.realpathSync(resource);
-  const base = fs.realpathSync(home);
-  return hasProjectPrefix(real, base) ? path.join(home, path.relative(base, real)) : real;
 }
 
 function localDirectory(folder, home) {

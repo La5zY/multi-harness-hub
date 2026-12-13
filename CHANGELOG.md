@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.6] - 2026-12-13
+
+- Only running conversations and their projects show activity dots in Agent Sessions. Unread replies and requests for input remain in tooltips.
+- Follow verified project folder moves in local Codex sessions, including native resume, handoff and the local catalog. Retry after the writer releases its lock. Stop on conflicting folder identities.
+- Isolate macOS installation tests from the active VS Code instance to avoid leaving a background registration in the Dock.
+
 ## [2.4.5] - 2026-12-13
 
 - Keep running indicators pulsing during renames, selection changes and concurrent work. Reduced motion keeps them steady. Unread replies use a hollow circle and requests for input use a diamond.

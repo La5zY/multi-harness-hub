@@ -539,10 +539,10 @@ function activate(context) {
   };
 
   // 本地会话和文件变动只更新工作状态。订阅源由简报自己的刷新按钮和计时器管理。
-  const refreshSessions = () => {
+  const refreshSessions = (retryFolders = false) => {
     invalidateGitCache();
     registry.invalidateAll();
-    viewProvider.pushState(false, true);
+    viewProvider.pushState(false, true, retryFolders);
     welcomePanel.pushNexusState(true);
     refreshTurnRails(true);
   };
@@ -1072,6 +1072,8 @@ function activate(context) {
       });
     whenLocalWorkspaceTrusted(() => {
       ensureNativeThinkingEnabled();
+      // 即使侧栏收起，也要在启动时发现上次关闭期间的目录移动。
+      viewProvider.pushState(false, false);
       if (context.extensionPath) {
         registerBuiltinHubMcpServer({
           serverScriptPath: path.join(context.extensionPath, "src", "mcp", "hubMcpServer.js"),
@@ -1353,7 +1355,7 @@ function activate(context) {
     vscode.commands.registerCommand("harnessHub.viewMergedHistory", (id, options) => sessionGroups.open(id, options)),
     vscode.commands.registerCommand("harnessHub.viewMergedMemory", key => sessionGroups.openMemory(key)),
     vscode.commands.registerCommand("harnessHub.dissolveHistoryGroup", id => sessionGroups.ungroup(id)),
-    vscode.commands.registerCommand("harnessHub.refreshSessions", refreshSessions),
+    vscode.commands.registerCommand("harnessHub.refreshSessions", () => refreshSessions(true)),
     vscode.commands.registerCommand("harnessHub.setupWorkbench", () => {
       const snap = registry.loadAll();
       return bridge.showSetupWizard(registry, {

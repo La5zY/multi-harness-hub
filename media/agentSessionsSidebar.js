@@ -1544,7 +1544,7 @@
       toolEntries.push({
         icon: ICONS.check,
         label: `Mark All Read (${state.activityCounts.unread})`,
-        sub: "Clear unread indicators",
+        sub: "Mark unread replies as read",
         onClick: () => {
           state.forceNextStateRender = true;
           vscode.postMessage({ type: "markAllRead" });
@@ -2881,19 +2881,19 @@
       s.projectPath || s.projectName].filter(Boolean).join("\n");
   }
 
-  // 原位更新状态灯，鼠标停留期间保留当前行和菜单。
+  // 项目和会话只给运行中的任务留灯位。未读、等待输入仍由行提示和菜单处理。
   function updateActivityDot(container, className, status, label, before = null) {
     let dot = container.querySelector("." + className);
-    if (!status) {
-      if (dot) dot.remove();
+    if (status !== "running") {
+      dot?.remove();
       return;
     }
     if (!dot) {
       dot = document.createElement("span");
+      dot.className = className + " running";
       container.insertBefore(dot, before);
       dot.style.animationDelay = `-${Date.now() % 2100}ms`;
     }
-    dot.className = className + " " + status;
     dot.title = label;
   }
 
@@ -3429,10 +3429,10 @@
   // 项目头汇总直接会话与下级项目，运行优先于等待输入。
   function updateProjectActivityDot(header, id) {
     const status = projectActivity.get(id);
-    const inSubproject = status && directProjectActivity.get(id) !== status;
-    const label = status === "running" ? "Active agent session" : "Session needs input";
+    const inSubproject = directProjectActivity.get(id) !== status;
+    const label = inSubproject ? "Active agent session in a subproject" : "Active agent session";
     const before = header.querySelector(".session-dirty-badge, .proj-count, .proj-actions");
-    updateActivityDot(header, "proj-dirty-dot", status, label + (inSubproject ? " in a subproject" : ""), before);
+    updateActivityDot(header, "proj-dirty-dot", status, label, before);
   }
 
   // 右侧 Side Chat 切换会话时联动更新左栏：展开目标项目；若为独立对话或从右侧主动切模型则同步顶栏工作空间胶囊

@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
 const { BaseProvider } = require("./baseProvider");
+const { CodexSessionFolders } = require("./codexSessionFolders");
 const {
   HOME,
   normalizePath,
@@ -32,7 +33,7 @@ const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
 const { findBinary, spawnCliProcess, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure } = require("../core/cliProcesses");
-const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
+const { sessionFilesRemapSig, finalizeSessionFiles, applyPathRemaps } = require("../core/fileTreeSync");
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
   try {
@@ -45,6 +46,11 @@ const PKG_VERSION = (() => {
 // 列表和接力共用主线程范围。先过滤再分页，避免子任务把可见会话挤出列表。
 const MAIN_THREAD_SQL = `COALESCE(source, '') != 'subagent'
   AND CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NULL ELSE 1 END`;
+
+// 新版原生库有毫秒级时间。旧库仅凭秒无法判定同一秒内的改名和新建谁先发生。
+function creationFields(columns) {
+  return ["created_at", "created_at_ms"].filter(name => columns.has(name));
+}
 
 const CLIENT_INFO = {
   name: "multi-harness-hub",
@@ -166,6 +172,12 @@ class CodexProvider extends BaseProvider {
     this._globalStatePath = path.join(this._rootDir, ".codex-global-state.json");
     this._globalStateSqlitePath = path.join(this._rootDir, ".codex-global-state.sqlite");
     this._locksDir = path.join(this._rootDir, "thread-writer-locks");
+    this.sessionFolders = new CodexSessionFolders(this);
+  }
+
+  dispose() {
+    this.sessionFolders.disposed = true;
+    super.dispose();
   }
 
   // 旧会话续聊仍向原日期目录追加。只补查当前列表中的旧日志，无需遍历整个历史目录。
@@ -392,16 +404,28 @@ class CodexProvider extends BaseProvider {
     return this._fileCache.set(`tel:${sessionId}`, sig, result);
   }
 
+  // 迁移只覆盖未归档的主会话，不能受侧栏分页、搜索或手动分组影响。
+  _mainThreadFolders(sessionId) {
+    if (sessionId !== undefined && !isSafeSessionId(sessionId)) return [];
+    const columns = new Set(querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map(c => c.name));
+    return querySqliteRows(this._stateDb,
+      `SELECT ${["id", "cwd", ...creationFields(columns)].join(", ")} FROM threads
+       WHERE archived = 0 AND ${MAIN_THREAD_SQL}
+         ${sessionId ? "AND id = ?" : ""}`, sessionId ? [sessionId] : []);
+  }
+
   // 按原生线程 ID 查询真实工作目录，不受最近会话数量或项目展示归属影响。
   findHandoffThread(id) {
     if (typeof id !== "string" || !id) return null;
+    const columns = new Set(querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map(c => c.name));
     const [row] = querySqliteRows(this._stateDb,
-      `SELECT id, cwd, title FROM threads
+      `SELECT ${["id", "cwd", "title", ...creationFields(columns)].join(", ")} FROM threads
        WHERE id = ? AND archived = 0
          AND ${MAIN_THREAD_SQL}
        LIMIT 1`, [id]);
     if (!row) return null;
-    return { id: row.id, harness: this.id, projectPath: normalizePath(row.cwd), title: row.title || "" };
+    const projectPath = this.sessionFolders.destination(row);
+    return projectPath ? { id: row.id, harness: this.id, projectPath, title: row.title || "" } : null;
   }
 
   // Resolve group members by their stable native thread IDs, including older threads outside Recents.
@@ -435,7 +459,8 @@ class CodexProvider extends BaseProvider {
   // 先匹配原生工作目录及其符号链接别名，再仅查询这些目录的活动主线程和标题。
   listHandoffThreads(projectPath) {
     const cwdRows = querySqliteRows(this._stateDb, "SELECT DISTINCT cwd FROM threads WHERE archived = 0");
-    const aliases = cwdRows.map(r => r.cwd).filter(cwd => sameHandoffProject(projectPath, cwd));
+    const aliases = cwdRows.map(r => r.cwd).filter(cwd => sameHandoffProject(projectPath, cwd) ||
+      sameHandoffProject(projectPath, applyPathRemaps(cwd, this._baseHome)));
     if (!aliases.length) return [];
     const columns = new Set(querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map(c => c.name));
     const fields = ["name", "title", "first_user_message", "preview"].filter(key => columns.has(key));
@@ -443,12 +468,13 @@ class CodexProvider extends BaseProvider {
       .map(key => key === "updated_at" ? "updated_at * 1000" : key);
     const sortMs = times.length ? `COALESCE(${times.join(", ")}, 0)` : "0";
     const rows = querySqliteRows(this._stateDb,
-      `SELECT ${["id", ...fields].join(", ")}, ${sortMs} AS sort_ms FROM threads
+      `SELECT ${["id", "cwd", ...creationFields(columns), ...fields].join(", ")}, ${sortMs} AS sort_ms FROM threads
        WHERE archived = 0 AND cwd IN (SELECT value FROM json_each(?))
          AND ${MAIN_THREAD_SQL}
        ORDER BY sort_ms DESC, id`, [JSON.stringify(aliases)]);
     const index = this._readSessionIndexMap();
-    return rows.map(row => ({ id: row.id, title: codexThreadTitle(row, index) }));
+    return rows.filter(row => sameHandoffProject(projectPath, this.sessionFolders.destination(row)))
+      .map(row => ({ id: row.id, title: codexThreadTitle(row, index) }));
   }
 
   // 从 `state_5.sqlite`（及回退旧库）聚合读取 Codex 的真实项目与未归档主对话列表
@@ -1226,15 +1252,47 @@ class CodexProvider extends BaseProvider {
   }
 
   // 通过 `codex app-server` 标准输入输出调用单次 JSON-RPC 接口
-  _rpc(vscodeApi, method, params) {
+  _rpc(vscodeApi, method, params, { bin = this.resolveCliBinary(vscodeApi), args = ["app-server"], timeoutMs } = {}) {
     return callStdioJsonRpc({
       children: this._activeChildren,
-      bin: this.resolveCliBinary(vscodeApi),
-      args: ["app-server"],
+      bin, args, timeoutMs,
       clientInfo: CLIENT_INFO,
       method,
       params,
     });
+  }
+
+  // 仅通过 Codex 原生恢复协议更新工作目录。不会提交新轮次、抢占写锁或直接修改原生线程。
+  async _resumeInFolder(vscodeApi, threadId, cwd, stillCurrent) {
+    if (!isSafeSessionId(threadId) || !path.isAbsolute(cwd)) throw new Error("Invalid Codex session or folder");
+    const bin = this.resolveCliBinary(vscodeApi);
+    if (!bin || !path.isAbsolute(bin)) throw new Error("Codex CLI unavailable");
+    const cliHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+    const dbHome = process.env.CODEX_SQLITE_HOME || cliHome;
+    if (path.resolve(cliHome) !== this._rootDir || path.resolve(dbHome) !== path.dirname(this._stateDb)) {
+      throw new Error("Codex CLI and thread catalog use different directories");
+    }
+    const transport = { bin, args: ["app-server", "--disable", "hooks", "--disable", "apps", "--disable", "plugins"] };
+    // 读取目标项目合并后的配置。清空 MCP 表会继承原值，必须逐项关闭且只传递服务名。
+    const read = await this._rpc(vscodeApi, "config/read", { cwd, includeLayers: false }, transport);
+    const config = read.ok && read.data?.config;
+    const servers = config?.mcp_servers === undefined ? {} : config.mcp_servers;
+    if (!config || typeof config !== "object" || Array.isArray(config) ||
+        !servers || typeof servers !== "object" || Array.isArray(servers) ||
+        (config.sqlite_home && path.resolve(config.sqlite_home) !== path.dirname(this._stateDb))) {
+      throw new Error("Cannot verify Codex configuration for this folder");
+    }
+    if (stillCurrent && stillCurrent() !== true) throw new Error("Codex folder changed during migration");
+    const resumed = await this._rpc(vscodeApi, "thread/resume", {
+      threadId, cwd, excludeTurns: true,
+      config: { mcp_servers: Object.fromEntries(Object.keys(servers).map(name => [name, { enabled: false }])) },
+    }, { ...transport, timeoutMs: 30000 });
+    const thread = resumed.ok && resumed.data?.thread;
+    if (!thread || thread.id !== threadId || normalizePath(thread.cwd) !== normalizePath(cwd)) {
+      if (/active writer/i.test(resumed.error || "")) throw new Error("Codex session has an active writer");
+      throw new Error("Codex did not confirm the new session folder");
+    }
+    return thread;
   }
 
   // 重命名 Codex 会话标题，同步更新 `session_index.jsonl`、`app-server` / SQLite 及附属缓存库

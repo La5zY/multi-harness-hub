@@ -2331,11 +2331,22 @@ class AgentSessionsSidebarProvider {
 
   // 推送最新列表到 Webview；可见数据未变化时直接跳过，避免引起界面抖动
   // Push state snapshot to webview, skipping identical payloads to keep hover/scroll rock-steady
-  pushState(isInitial = false, force = false) {
+  pushState(isInitial = false, force = false, retryFolders = false) {
     const cfg = readHubConfig();
     let loaded = this._registry.loadAll(cfg);
     if (this._adoptPendingStandaloneSessions(loaded)) {
       loaded = this._registry.loadAll(cfg);
+    }
+    // 复用项目移动和原生锁释放的刷新事件，普通重绘不启动进程。
+    if (cfg.enabledHarnesses?.includes("codex") && isTrustedLocalWorkspace(vscode)) {
+      const scan = this._registry.get?.("codex")?.sessionFolders?.sync(vscode, undefined, retryFolders);
+      scan?.then(result => {
+        if (result.moved.length) this.scheduleRefresh(0);
+        if (!result.ok) {
+          const count = result.pending.length ? `${result.pending.length} pending. ` : "";
+          void vscode.window.showWarningMessage(`Codex · ${count}${result.error}`);
+        }
+      }).catch(() => console.warn("Hub could not check moved Codex sessions."));
     }
     const gitEnriched = enrichHubDataWithGit(loaded, { force });
     if (this._isSessionLaunchLocked() && this._pendingLeftSelectedKey.includes(":")) {

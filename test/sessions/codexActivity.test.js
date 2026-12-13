@@ -8,6 +8,50 @@ const test = require("node:test");
 const path = require("node:path");
 const { CodexProvider } = require("../../src/providers/codexProvider");
 
+test("Codex folder repair resumes exactly one thread without forwarding secrets or starting a turn", async t => {
+  const cwd = path.resolve("moved folder"), threadId = "existing";
+  const provider = new CodexProvider();
+  t.after(() => provider.dispose());
+  const prior = { CODEX_HOME: process.env.CODEX_HOME, CODEX_SQLITE_HOME: process.env.CODEX_SQLITE_HOME };
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.CODEX_HOME = process.env.CODEX_SQLITE_HOME = provider._rootDir;
+  const requests = [];
+  let config = { mcp_servers: { local: { command: "private" }, project: { env: { TOKEN: "secret" } } } };
+  let resume = { ok: true, data: { thread: { id: threadId, cwd } } };
+  provider.resolveCliBinary = () => process.execPath;
+  // 截获所有 RPC，测试不读取真实配置也不拉起 Codex。
+  provider._rpc = async (_api, method, params, transport) => {
+    assert.equal(transport.bin, process.execPath);
+    assert.deepEqual(transport.args, ["app-server", "--disable", "hooks", "--disable", "apps", "--disable", "plugins"]);
+    requests.push({ method, params });
+    return method === "config/read" ? { ok: true, data: { config } } : resume;
+  };
+  const move = (current = true) => provider._resumeInFolder({}, threadId, cwd, () => current);
+  assert.equal(await move(), resume.data.thread);
+  assert.deepEqual(requests.splice(0), [
+    { method: "config/read", params: { cwd, includeLayers: false } },
+    { method: "thread/resume", params: {
+      threadId, cwd, excludeTurns: true, config: { mcp_servers: { local: { enabled: false }, project: { enabled: false } } },
+    } },
+  ]);
+  resume = { ok: false, error: "already has an active writer" };
+  await assert.rejects(move(), /active writer/);
+  resume = { ok: true, data: { thread: { id: "different", cwd } } };
+  await assert.rejects(move(), /did not confirm/);
+  assert.deepEqual(requests.splice(0).map(r => r.method), ["config/read", "thread/resume", "config/read", "thread/resume"]);
+  await assert.rejects(move(false), /changed/);
+  config = { mcp_servers: [] };
+  await assert.rejects(move(), /configuration/);
+  process.env.CODEX_HOME = path.resolve("unrelated profile");
+  await assert.rejects(move(), /different directories/);
+  assert.deepEqual(requests.map(r => r.method), ["config/read", "config/read"]);
+});
+
 test("Codex re-resolves relative edits when the same rollout is indexed for another directory", t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-rollout-cwd-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

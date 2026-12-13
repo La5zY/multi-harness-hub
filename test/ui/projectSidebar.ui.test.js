@@ -143,29 +143,25 @@ async function checkActivity(page, send) {
   assert.equal(await dot.isVisible(), true);
   await page.evaluate(() => document.body.classList.remove("vscode-reduce-motion"));
   assert.equal(await dot.evaluate(breathing), true);
-  await push("needs_you");
-  assert.equal(await row.evaluate(breathing), false);
-  assert.equal(await row.getByTitle("Needs input").isVisible(), true);
-  assert.equal(await dot.evaluate(el => getComputedStyle(el).boxShadow), "none");
-  assert.equal(await header("working").evaluate(breathing), false);
-  await push("unread");
-  assert.equal(await row.getByTitle("Unread reply").isVisible(), true);
-  assert.equal(await row.evaluate(breathing), false);
-  assert.equal(await dot.evaluate(el => getComputedStyle(el).boxShadow), "none");
-  assert.equal(await dot.evaluate(el => getComputedStyle(el).borderStyle), "solid");
-  await push("running");
-  assert.equal(await dot.evaluate(breathing), true);
-  await push("");
-  assert.equal(await dot.count(), 0);
-  // 按真实合并规则投影四条原生会话。来源开始工作时接管灯，结束后恢复未读标记。
+  // 未读和等待输入只保留文字提示。运行结束后连同灯的位置一起释放。
+  const indicators = page.locator(".status-dot, .proj-dirty-dot");
+  for (const [status, tip] of [["needs_you", "Needs input"], ["unread", "Unread reply"], ["", ""]]) {
+    await push(status);
+    assert.equal(await indicators.count(), 0);
+    assert.equal(await row.getAttribute("title"), [session.title, tip].filter(Boolean).join("\n"));
+    await push("running");
+    assert.equal(await dot.evaluate(breathing), true);
+    assert.equal(await header("working").evaluate(breathing), true);
+  }
+  // 四条原生会话合并，隐藏来源有未读回复时也只在有人运行时亮灯。
   const { projectSessionGroups } = require("../../src/core/sessionGroupProjection");
   const group = { targetKey: "codex:s", sourceKeys: ["codex:b", "antigravity:c", "claude:d"] };
-  const merged = async (codex, agy) => {
+  const merged = async (codex, agy, sessionKey = "codex:s") => {
     const sessions = [session, { harness: "codex", id: "b", title: "Review", activityState: codex },
       { harness: "antigravity", id: "c", title: "Research", activityState: agy },
       { harness: "claude", id: "d", title: "Draft", activityState: "unread" }];
     const { data } = projectSessionGroups({ sessions, projects: [{ ...working, sessions }] }, [group]);
-    await send({ type: "state", ...data, manualSelection: { sessionKey: "codex:s" } });
+    await send({ type: "state", ...data, manualSelection: { sessionKey } });
   };
   await page.mouse.move(0, 0);
   await merged("running", "running");
@@ -175,11 +171,14 @@ async function checkActivity(page, send) {
   await merged("", "running");
   assert.equal(await dot.evaluate(breathing), true);
   assert.match(await dot.getAttribute("title"), /^Running\nAntigravity · Research$/);
-  await merged("", "");
-  assert.equal(await dot.evaluate(breathing), false);
-  assert.match(await dot.getAttribute("title"), /^Unread reply\n.* · Draft$/);
-  assert.equal(await header("working").evaluate(breathing), false);
+  await merged("", "needs_you");
+  assert.equal(await indicators.count(), 0);
+  assert.match(await row.getAttribute("title"), /Needs input\nAntigravity · Research/);
   await page.mouse.move(0, 0);
+  await merged("", "", "");
+  assert.equal(await row.locator(".session-memory").textContent(), "Memory · 4");
+  assert.match(await row.getAttribute("title"), /Unread reply\n.* · Draft/);
+  assert.equal(await indicators.count(), 0);
 }
 
 async function checkSessionFocus(page, send) {

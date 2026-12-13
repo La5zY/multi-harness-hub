@@ -69,6 +69,7 @@ flowchart LR
 | --- | --- | --- |
 | 用户点了哪一行 | `src/services/agentSessionsSidebar.js` 的手动选择状态。Webview 立即反馈，随后接收宿主的选择快照 | Agent Sessions、Nexus、搜索 |
 | 哪些会话仍在运行 | `src/providers/` 读取各宿主的活动信号，侧栏按会话显示；`src/core/sessionGroupProjection.js` 汇总已合并条目 | 侧栏的呼吸灯、Nexus 的活动展示 |
+| 项目改名后 Codex 从哪里继续 | `fileTreeSync.js` 保存首次移动时间，`projectFolderStore.js` 核验目录身份，`codexSessionFolders.js` 通过原生恢复接口同步主会话和本机索引 | 左侧会话恢复、终端、跨模型交接。由 `test/sessions/codexSessionFolders.test.js` 验证 |
 | 哪条会话正在右栏打开 | 各 provider 读取本窗口的原生状态，`src/core/sessionFocus.js` 处理检测时间、Home 和切换中的请求 | 轮次栏、焦点相关的聊天命令 |
 | 哪些消息能进入轮次或历史 | `src/core/nativePublicHistory.js` 统一筛选三家公开记录和附件。`turnOutline.js` 取轮次，`sessionMonitor.js` 取活动摘要 | 原生轮次栏、Nexus、合并历史阅读器 |
 | 已读时间和精读专用会话 ID 放在哪里 | `src/core/windowSessionStores.js` 按 VS Code 配置文件使用带锁的独立 JSON 文件；`createPersistentSessionCoordinator` 串行安排同一宿主的专用任务 | 未读提示、精读、代码审查 |

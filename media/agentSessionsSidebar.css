@@ -1249,7 +1249,7 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 }
 .pin-dot svg { width: 10px; height: 10px; display: block; }
 
-/* 只在运行时呼吸。未读用空心圆，等待输入用琥珀色菱形。 */
+/* 只在任务运行时显示呼吸灯。 */
 .status-dot {
   width: 6px;
   height: 6px;
@@ -1271,16 +1271,6 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 body:is(.vscode-light, .vscode-high-contrast-light) :is(.session-item.active, .project-header.active-project.is-collab-project):not(.editing) :is(.status-dot, .proj-dirty-dot) {
   --hub-dot-bg: #ffffff;
   --hub-dot-glow-strong: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
-}
-
-:is(.status-dot, .proj-dirty-dot).needs_you {
-  background: var(--vscode-editorWarning-foreground, #e5a94b);
-  transform: rotate(45deg);
-  border-radius: 1px;
-}
-
-.status-dot.unread {
-  border: 1px solid var(--hub-dot-bg);
 }
 
 body.vscode-reduce-motion :is(.status-dot, .proj-dirty-dot).running {

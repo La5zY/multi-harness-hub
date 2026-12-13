@@ -8,8 +8,22 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const { execFileSync } = require("node:child_process");
-const { HOME, normalizePath, projectNameFromPath } = require("./workspacePaths");
+const { HOME, normalizePath, projectNameFromPath, isStandaloneScratchDir, isTooBroadDir } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, isJsonObject } = require("./fileStore");
+
+// 路径别名不能绕过主目录、内部数据和独立会话目录的限制。
+function eligibleDirectory(folder, home) {
+  return path.isAbsolute(folder) && !isTooBroadDir(folder, home) &&
+    !isStandaloneScratchDir(folder, home, { explicitProject: true }) &&
+    !/(?:^|[\\/])(?:\.git|\.multi-harness-hub|\.codex|\.claude|\.gemini|\.vscode(?:-insiders)?|node_modules)(?:[\\/]|$)/i.test(folder);
+}
+
+// macOS 的 /var 和 /private/var 可能表示同一主目录，保留台账使用的主目录拼写。
+function physicalPath(resource, home) {
+  const real = fs.realpathSync(resource);
+  const base = fs.realpathSync(home);
+  return hasProjectPrefix(real, base) ? path.join(home, path.relative(base, real)) : real;
+}
 
 const mountedVolumeIds = new Map();
 // 通过文件节点与创建时间区分路径复用；macOS 外置卷用卷 UUID 跨重新挂载识别。
@@ -526,6 +540,7 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
 }
 
 module.exports = {
+  eligibleDirectory, physicalPath,
   onLegacyProjectBucket, hasProjectPrefix, locateMovedDataDirectory, readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 };

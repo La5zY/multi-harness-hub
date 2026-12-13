@@ -208,6 +208,9 @@ function addRemap(next, from, to, ownership) {
   const now = Date.now();
   const sep = path.sep;
 
+  // 连续改名时保留第一次离开原路径的时间，不能把后来复用旧路径的新会话也带走。
+  const redirect = (rec, dest) => ({ ...rec, to: dest, firstMovedAt: rec.firstMovedAt || rec.updatedAt, updatedAt: now });
+
   // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
   // Fold transitive chains where an earlier target was equal to or nested inside `from`
   for (const [origKey, rec] of Object.entries(next)) {
@@ -215,12 +218,12 @@ function addRemap(next, from, to, ownership) {
     if (!prevTarget) continue;
     if (prevTarget === from) {
       if (origKey === to) delete next[origKey];
-      else next[origKey] = { ...rec, to, updatedAt: now,
+      else next[origKey] = { ...redirect(rec, to),
         ...(rec.sessionKey && rec.sessionKey === ownership?.sessionKey ? ownership : {}) };
     } else if (prevTarget.startsWith(from + sep)) {
       const cascaded = normalizePath(to + prevTarget.slice(from.length));
       if (origKey === cascaded) delete next[origKey];
-      else next[origKey] = { ...rec, to: cascaded, updatedAt: now };
+      else next[origKey] = redirect(rec, cascaded);
     }
   }
 
