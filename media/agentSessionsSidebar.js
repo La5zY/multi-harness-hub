@@ -892,9 +892,11 @@
     });
   }
 
+  const reviewedMerges = new Map();
   try {
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
     if (saved && typeof saved === "object") {
+      for (const [key, at] of Object.entries(saved.reviewedMerges || {})) reviewedMerges.set(key, at);
       restoredFromVscodeState = true;
       if (typeof saved.filterHarness === "string" && saved.filterHarness) {
         state.filterHarness = saved.filterHarness;
@@ -927,6 +929,7 @@
     try {
       if (typeof vscode.setState !== "function") return;
       vscode.setState({
+        reviewedMerges: Object.fromEntries(reviewedMerges),
         filterHarness: state.filterHarness,
         activeHarness: state.activeHarness,
         activeFilePath: state.activeFilePath,
@@ -3243,7 +3246,15 @@
       memory.className = "session-memory";
       const count = s.mergedSourceKeys.length + 1;
       memory.textContent = "Memory · " + count;
-      memory.title = "Merged Memory · " + count + " conversations";
+      memory.title = "Latest progress and merged memory · " + count + " conversations";
+      if (s.lastMerge) {
+        const { at, added, moved } = s.lastMerge;
+        memory.title += `\n${new Date(at).toLocaleString()} · +${added} · ${moved} ${moved === 1 ? "file" : "files"} moved · No Git merge`;
+        if (reviewedMerges.get(key) !== at) {
+          memory.dataset.receipt = String(at);
+          memory.textContent = "Progress · " + count;
+        }
+      }
       memory.addEventListener("click", (event) => {
         event.stopPropagation();
         openMergedMemory(s);
@@ -4124,6 +4135,11 @@
     });
   }
 
+  // 标题两次点击之间若操作了进度、菜单等其他入口，下一次单击仍应打开会话。
+  document.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !event.target.closest(".session-title, .proj-name")) state._lastTitleClickKey = "";
+  }, true);
+
   document.addEventListener("click", () => {
     closePopover();
     closeToolsPopover();
@@ -4197,6 +4213,18 @@
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
 
+    if (msg.type === "mergeReviewed" && typeof msg.key === "string" && Number.isSafeInteger(msg.at)) {
+      if ((reviewedMerges.get(msg.key) || 0) >= msg.at) return;
+      reviewedMerges.set(msg.key, msg.at);
+      savePersistedUiState();
+      // 原地更新，不重建正在编辑或拖拽的侧栏，旧面板的迟到回执不能清掉下一次合并。
+      for (const button of listContainer.querySelectorAll(".session-memory[data-receipt]")) {
+        if (button.closest(".session-item").dataset.sessionKey !== msg.key || +button.dataset.receipt !== msg.at) continue;
+        button.textContent = button.textContent.replace(/^Progress/, "Memory");
+        delete button.dataset.receipt;
+      }
+      return;
+    }
     if (msg.type === "state") {
       state.projects = Array.isArray(msg.projects) ? msg.projects : [];
       const unavailable = Array.isArray(msg.unavailableProjects) ? msg.unavailableProjects : [];

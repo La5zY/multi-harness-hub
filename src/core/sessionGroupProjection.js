@@ -28,6 +28,7 @@ function projectSessionGroups(data, groups, selectedKey = "") {
     }
     const activityState = ["running", "needs_you", "unread"].find(s => states.has(s)) || target.activityState;
     const merged = { ...target, activityState, mergedSourceKeys: group.sourceKeys };
+    if (group.lastMerge) merged.lastMerge = group.lastMerge;
     replacements.set(group.targetKey, merged);
   }
   const activeSessionKey = hidden.get(selectedKey) || selectedKey;

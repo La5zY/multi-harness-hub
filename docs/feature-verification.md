@@ -91,7 +91,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `switchCodex` | 直接切到 Codex | 导，当前窗口 URI 路由与拒绝回执通过 |
 | `switchClaude` | 直接切到 Claude Code | 总，模拟提供方路由通过 |
 | `mergeSessionHistories` | 指定保留入口和原生来源，跨项目时可预览并确认移动文件 | 并，模拟选择器，检查磁盘、映射与分组 |
-| `viewMergedMemory` | 查看合并记忆，按项目、会话、分类和关键词筛选，追溯引用、处理冲突、编辑和复制 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js` 覆盖三端公开记录、分组修改与 Chromium 交互 |
+| `viewMergedMemory` | 查看新增会话数、实际移动数、来源答复、置顶项和目标 Git 快照。支持复制交接摘录、筛选记忆、追溯引用、处理冲突和编辑 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js`、`test/ui/projectSidebar.ui.test.js` 覆盖旧组、三端公开记录、分组修改和 Chromium 交互 |
 | `viewMergedHistory` | 显式打开只读历史，支持分页、刷新和嵌入图预览 | 并、屏，分页、图片授权和阅读器路由通过 |
 | `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件当前位置 | 并，实测持久化 |
 | `refreshSessions` | 重新采集原生项目与会话；保留手动选择 | 总、导，模拟通过 |

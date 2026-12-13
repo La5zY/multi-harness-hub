@@ -27,7 +27,9 @@ Claude also needs a set of test queries from another folder. Choose **Link Files
 
 ## Continue where another assistant left off
 
-Drag a conversation onto the one you want to continue. The target opens in its native chat. Use **View Merged History** to read both histories, or open **Memory** to check decisions, tasks and source quotes.
+Drag a conversation onto the one you want to continue. Click the title to resume the target in its native chat. Use **View Merged History** to read both histories.
+
+Choose **View progress** after a merge or open **Progress** on the conversation row. The same panel stays available under **Memory**. It shows how many chats joined and files moved, excerpts from recent assistant replies and pinned notes. Check the target Git snapshot separately. Grouping never merges branches or commits code. **Copy progress** puts the short handoff on your clipboard for you to review before sending.
 
 ![Merged memory for the ranking change with decisions and tasks attributed to Codex and Claude](https://raw.githubusercontent.com/La5zY/multi-harness-hub/main/docs/assets/session-memory.png)
 

@@ -61,6 +61,13 @@ header, .actions, .source, .footer, .search-row, .tabs, .meta {
 }
 header { justify-content: space-between; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--rule); }
 header > div:first-child { flex: 1 1 220px; }
+.progress { padding: 12px 16px; margin-top: 16px; border-radius: 9px; background: var(--tint); border: 1px solid var(--rule); }
+.progress summary { cursor: pointer; font-weight: 600; }
+.progress summary span { margin-left: 10px; color: var(--dim); font-size: .92em; font-weight: 400; }
+.progress-git { margin-top: 6px; color: var(--dim); }
+.progress small { margin-top: 12px; color: var(--accent); }
+.progress p { margin: 2px 0 8px; white-space: pre-line; }
+.progress button { margin-top: 4px; }
 .notice { white-space: pre-wrap; border-left: 2px solid var(--warning); padding: 4px 12px; margin-top: 16px; }
 [aria-busy="true"] .notice { border-color: var(--accent); }
 .layout { display: grid; grid-template-columns: minmax(190px, 25%) 1fr; gap: clamp(22px, 4vw, 52px); margin-top: 22px; }

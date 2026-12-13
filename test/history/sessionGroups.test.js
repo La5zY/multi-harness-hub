@@ -16,6 +16,18 @@ function temporaryHome(t) {
   return home;
 }
 
+test("a receipt counts only additions, survives retries, and expires on member removal", t => {
+  const home = temporaryHome(t);
+  const target = "codex:target";
+  mergeSessionGroups(target, ["claude:first"], home);
+  mergeSessionGroups("codex:second", ["antigravity:third"], home);
+  const joined = mergeSessionGroups(target, ["codex:second"], home, { mergedAt: 1234 });
+  assert.deepEqual(joined[0].lastMerge, { at: 1234, added: 2, moved: 0 });
+  assert.deepEqual(mergeSessionGroups(target, ["codex:second"], home, { mergedAt: 4567 }), joined);
+  assert.deepEqual(readSessionGroups(home), joined);
+  assert.equal(ungroupSession("codex:second", home)[0].lastMerge, undefined);
+});
+
 test("merged groups flatten transitively and retries and reverse links preserve the representative", t => {
   const home = temporaryHome(t);
   const target = "codex:target";

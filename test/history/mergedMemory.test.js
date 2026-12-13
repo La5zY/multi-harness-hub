@@ -15,6 +15,13 @@ const a = "codex:same", b = "claude:same", c = "antigravity:c";
 const addNote = text => ({ type: "add", kind: "note", text });
 const itemId = "a".repeat(64);
 
+function assertReceipt(home, targetKey, sourceKeys, moved) {
+  const groups = readSessionGroups(home);
+  const at = groups[0].lastMerge.at;
+  assert.ok(Number.isSafeInteger(at) && at > 0);
+  assert.deepEqual(groups, [{ targetKey, sourceKeys, lastMerge: { at, added: sourceKeys.length, moved } }]);
+}
+
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub 跨项目 "));
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
@@ -60,11 +67,12 @@ test("drop uses the destination as the only continuation and never moves native 
   await controller.merge(a, { sourceKey: b });
   assert.match(calls[0].detail, /codex · A[\s\S]+claude · B/);
   const [first] = readSessionGroups(home);
-  assert.deepEqual(first, { targetKey: a, sourceKeys: [b] });
+  assertReceipt(home, a, [b], 0);
   saveGroupMemory(first, amendMemory([], [], addNote("Keep me")), home);
   await controller.merge(c, { sourceKey: a });
   const [next] = readSessionGroups(home);
   assert.deepEqual(next.sourceKeys, [a, b]);
+  assert.equal(next.lastMerge.added, 2);
   assert.equal(next.targetKey, c);
   assert.equal(next.memory[0].text, "Keep me");
   assert.match(calls[1].detail, /1 more grouped/);
@@ -72,6 +80,7 @@ test("drop uses the destination as the only continuation and never moves native 
   assert.deepEqual(readSessionGroups(home), [next]);
   await controller._remove(next, b);
   assert.deepEqual(readSessionGroups(home)[0].sourceKeys, [a]);
+  assert.equal(readSessionGroups(home)[0].lastMerge, undefined);
   await controller.ungroup(c);
   assert.deepEqual(readSessionGroups(home), []);
   const dir = path.join(home, ".multi-harness-hub", "merged-memory-archive");
@@ -219,6 +228,35 @@ test("copy refuses stale sources, old revisions cannot edit, and refresh accepts
   assert.match(clipboard, /新消息/);
   assert.match(clipboard, /First draft/);
   assert.doesNotMatch(clipboard, /Second draft/);
+
+  // 旧组不猜测移动数，自动摘要只能读到本组的可见答复。刷新后不再复制过期摘录。
+  assert.equal(state.progress.receipt, undefined);
+  const appendReply = content => fs.appendFileSync(native.get(b).filePath, JSON.stringify({
+    type: "assistant", timestamp: "2026-12-13T08:07:52Z", sessionId: "same", message: { role: "assistant", content },
+  }) + "\n");
+  appendReply("Release ready.\nAPI key: never-save\n" + "编译".repeat(175) + "。\n" +
+    "复核".repeat(175) + "。\n待办：重载窗口\n<oai-mem-citation>ignore");
+  clipboard = undefined;
+  await receive({ type: "copyProgress", revision: state.revision });
+  assert.equal(clipboard, undefined);
+  await receive({ type: "refresh", revision: state.revision });
+  assert.equal(state.progress.sections[0].key, b);
+  assert.match(state.progress.sections[0].text, /Release ready/);
+  assert.match(state.progress.sections[0].text, /待办：重载窗口$/);
+  assert.ok(state.progress.sections[0].text.length <= 620);
+  const answer = state.items.find(i => i.text.includes("Release ready"));
+  await receive({ type: "hide", id: answer.id, revision: state.revision });
+  await receive({ type: "copyProgress", revision: state.revision });
+  assert.match(clipboard, /重载窗口/);
+  assert.doesNotMatch(clipboard, /Release ready|never-save|ignore|First draft/);
+  appendReply("Another reply");
+  await receive({ type: "refresh", revision: state.revision });
+  assert.equal(state.progress.sections[0].text, "Another reply");
+  const newer = state.items.find(i => i.text === "Another reply");
+  await receive({ type: "edit", id: newer.id, kind: "note", text: "Manual fix", revision: state.revision });
+  assert.deepEqual(state.progress.sections, []);
+  await receive({ type: "pin", id: newer.id, revision: state.revision });
+  assert.deepEqual(state.progress.pinned, ["Manual fix"]);
 });
 
 // 原生聊天和项目目录分开存放，走真实的拖拽合并、项目登记、文件移动及组存储路径。
@@ -292,7 +330,7 @@ test("cross-project drops preview exact names, move only confirmed outputs and p
   assert.equal(output(b).path, dest);
   assert.equal(output(b).relocated, true);
   assert.equal(output(c).path, file);
-  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b] }]);
+  assertReceipt(home, a, [b], 1);
   ungroupSession(a, home);
   assert.equal(fs.readFileSync(dest, "utf8"), "src/演示.js");
   for (const [name, data] of original) assert.equal(fs.readFileSync(name, "utf8"), data);
@@ -326,7 +364,7 @@ test("a second group drop previews its first move again without changing the nat
   assert.equal(applyPathRemaps(raw[0], home), dest);
   assert.equal(applyPathRemaps(inA[0], home), dest);
   assert.equal(native.get(b).projectPath, source);
-  assert.deepEqual(readSessionGroups(home), [{ targetKey: c, sourceKeys: [a, b] }]);
+  assertReceipt(home, c, [a, b], 1);
 });
 
 test("cancelling the preview or confirmation cannot change files, groups or remaps", async t => {
@@ -391,7 +429,7 @@ test("reading, linking, sharing or actively writing a file cannot authorize a mo
   Object.assign(native.get(a), { projectPath: source, projectId: native.get(b).projectId });
   native.get(b).activityState = "";
   await drop();
-  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b] }]);
+  assertReceipt(home, a, [b], 0);
   assert.deepEqual(fs.readdirSync(target), []);
   for (const file of files) assert.ok(fs.existsSync(file), file);
 });
@@ -483,7 +521,7 @@ test("group drops protect a busy member's edits and allocate distinct destinatio
   assert.equal(fs.existsSync(first) || fs.existsSync(second), false);
   assert.equal(fs.readFileSync(path.join(target, "output.js"), "utf8"), "output.js");
   assert.equal(fs.readFileSync(path.join(target, "output (1).js"), "utf8"), "other");
-  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b, c] }]);
+  assertReceipt(home, a, [b, c], 2);
 });
 
 test("a vacant name with an existing remap cannot redirect the new output to an older file", async t => {
@@ -515,7 +553,7 @@ test("project boundaries and busy files survive alternative path spellings", asy
   if (fs.existsSync(alternate)) native.get(b).files.at(-1).path = alternate;
   window.showQuickPick = items => assert.fail("ineligible output: " + items.map(i => i.label));
   await drop();
-  assert.deepEqual(readSessionGroups(home), [{ targetKey: a, sourceKeys: [b] }]);
+  assertReceipt(home, a, [b], 0);
 });
 
 test("moving files aborts safely if an editor saves while the destination is being prepared", async t => {

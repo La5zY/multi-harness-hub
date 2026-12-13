@@ -2128,8 +2128,13 @@ class AgentSessionsSidebarProvider {
     // 取分组投影前的归属，包含手动移入项目的会话，不触发全量磁盘扫描。
     const session = this._lastWatchData?.sessions?.find(s => s.harness + ":" + s.id === key);
     if (!session) return undefined;
-    const { projectId, projectPath, projectName, belongsToRealProject } = session;
-    return { projectId, projectPath, projectName, belongsToRealProject };
+    const { projectId, projectPath, projectName, belongsToRealProject, gitBranch, gitRepoRoot, gitRepoDirtyCount } = session;
+    return { projectId, projectPath, projectName, belongsToRealProject, gitBranch, gitRepoRoot, gitRepoDirtyCount };
+  }
+
+  // 由记忆面板完成读取后统一回执，通知、菜单和侧栏按钮共用同一条路径。
+  markMergeReviewed(key, at) {
+    void this._view?.webview.postMessage({ type: "mergeReviewed", key, at });
   }
 
   getOpenSessionState(harness = this._activeHarness) {

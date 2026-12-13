@@ -116,6 +116,7 @@ async function collectSource(source, { byteLimit, itemLimit, signal, warnings })
   if (!isHistoryFile(filePath)) throw Error("No native transcript");
   const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   const candidates = new Map();
+  let report;
   let partial = false;
   try {
     const stat = await handle.stat();
@@ -160,9 +161,16 @@ async function collectSource(source, { byteLimit, itemLimit, signal, warnings })
         const role = entry.label.toLowerCase();
         const timestamp = /^\d{4}-\d\d-\d\dT/.test(entry.timestamp) && entry.timestamp.length <= 40 &&
           Number.isFinite(Date.parse(entry.timestamp)) ? entry.timestamp : "";
+        // 只取尾部最近一条公开答复。长日志尾部缺失时不把头部几个月前的答复当作近况。
+        const recent = !report && range === ranges[0] && (!sample || ranges.length === 2) &&
+          role === "assistant" && ![record, record.payload].some(r => r?.phase === "commentary" || r?.channel === "commentary");
+        if (recent) report = { key, timestamp, ids: [] };
         for (const quote of excerpts(entry)) {
           const item = classify(quote, role);
-          if (item) addItem(candidates, { ...item, refs: [{ key, role, timestamp, quote: shorten(quote) }] });
+          if (!item) continue;
+          if (recent && report.ids.length < Math.min(12, Math.ceil(itemLimit / 2)) &&
+              !report.ids.includes(item.id)) report.ids.push(item.id);
+          addItem(candidates, { ...item, refs: [{ key, role, timestamp, quote: shorten(quote) }] });
         }
       }
     }
@@ -171,7 +179,10 @@ async function collectSource(source, { byteLimit, itemLimit, signal, warnings })
   }
   if (partial || candidates.size > itemLimit) warnings.push(key + " · Showing selected excerpts. Some history was skipped or unreadable.");
   if (!candidates.size) warnings.push(key + " · No eligible public messages.");
-  return [...candidates.values()].sort((a, b) => Number(a.kind === "note") - Number(b.kind === "note")).slice(0, itemLimit);
+  // 回执只记录条目 ID，和记忆共用同一份去重、隐藏、编辑、冲突处理结果。
+  const priority = item => report?.ids.includes(item.id) ? -1 : Number(item.kind === "note");
+  const items = [...candidates.values()].sort((a, b) => priority(a) - priority(b)).slice(0, itemLimit);
+  return { items, report };
 }
 
 // 只接收宿主解析出的分组成员，不写入项目记忆或原生会话，不向模型发送消息。
@@ -185,19 +196,21 @@ async function buildMergedMemory(sources, { signal } = {}) {
     seen.add(source.key);
   }
   const warnings = [];
-  const selected = sources.slice(0, MAX_SOURCES);
-  if (selected.length < sources.length) warnings.push("Showing the first " + MAX_SOURCES + " conversations.");
+  const selected = [sources[0], ...sources.slice(1).slice(1 - MAX_SOURCES)];
+  if (selected.length < sources.length) warnings.push("Showing the target and the last " + (MAX_SOURCES - 1) + " added conversations.");
   const limits = {
     byteLimit: Math.min(4 * 1024 * 1024, Math.floor(MAX_BYTES / selected.length)),
     itemLimit: Math.floor(MAX_ITEMS / selected.length),
     signal, warnings,
   };
   const merged = new Map();
+  const reports = [];
   for (const source of selected) {
     signal?.throwIfAborted();
     try {
-      const items = await collectSource(source, limits);
+      const { items, report } = await collectSource(source, limits);
       for (const item of items) addItem(merged, item);
+      if (report?.ids.length) reports.push(report);
     } catch {
       signal?.throwIfAborted();
       warnings.push(source.key + " · Public history unavailable or ownership could not be verified.");
@@ -206,7 +219,7 @@ async function buildMergedMemory(sources, { signal } = {}) {
   signal?.throwIfAborted();
   const items = [...merged.values()];
   markConflicts(items);
-  return { items, warnings };
+  return { items, warnings, reports };
 }
 
 module.exports = { buildMergedMemory };

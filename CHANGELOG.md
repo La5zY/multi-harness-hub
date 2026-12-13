@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.4.3] - 2026-12-13
+
+- After grouping chats, show how many conversations joined and how many files moved. Open **View progress** for recent assistant replies, pinned decisions and the target Git snapshot. Git branches stay unchanged.
+- Keep progress accessible in **Memory**. Copy the short handoff only on request. Older groups can show recent reports even when the original move count is unknown.
+- Keep a quick click on a title after using a menu or progress button from triggering rename.
+
 ## [2.4.2] - 2026-12-13
 
 - Prevent the standalone Conversations folder heading from flashing while Explorer restores a window. Keep the folder available for projectless chats. A real folder with the same name shows its heading when its files load or after two seconds.

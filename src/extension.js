@@ -548,6 +548,15 @@ function activate(context) {
     vscode, registry, getConfig: readHubConfig,
     selectTarget: key => viewProvider.selectHubRow(key),
     getSessionScope: key => viewProvider.getSessionScope(key),
+    onReviewed: (key, at) => viewProvider.markMergeReviewed(key, at),
+    // 合并提示只说明实际的文件操作。用户主动查看时才读取历史，保留当前聊天和输入焦点。
+    onMerged: (title, group) => {
+      const { added, moved } = group.lastMerge;
+      const message = `Merged into “${title}” · +${added} ${added === 1 ? "chat" : "chats"} · ${moved} ${moved === 1 ? "file" : "files"} moved · No Git merge`;
+      void vscode.window.showInformationMessage(message, "View progress").then(choice => {
+        if (choice) return sessionGroups.openMemory(group.targetKey, group);
+      }).catch(error => vscode.window.showWarningMessage(error.message));
+    },
     refresh: refreshSessions,
     continueTarget: session => viewProvider.openNativeSession(session.harness, session.id, session.projectPath),
   });

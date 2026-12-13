@@ -39,10 +39,11 @@ test("picker groups native histories across harnesses, reopens by ID and continu
   claude._projectsRoot = claudeRoot;
   let sessions = [codex.findHistoryThread(id), claude.findHistoryThread(id)];
   let reader, cancel = false, created = 0, revealed = 0, closed = 0;
-  const launches = [], warnings = [];
+  const launches = [], warnings = [], receipts = [];
   const subject = new SessionGroupController({
     baseHome, registry: { get: h => ({ codex, claude })[h], loadAll: () => ({ sessions }) },
     getConfig: () => ({}), refresh() {}, continueTarget: session => launches.push(session),
+    onMerged: (_, group) => receipts.push(group),
     showHistory: (_, opts) => {
       reader = opts;
       created++;
@@ -64,10 +65,15 @@ test("picker groups native histories across harnesses, reopens by ID and continu
   cancel = true;
   await subject.merge(sourceKey);
   assert.deepEqual(readSessionGroups(baseHome), []);
+  assert.deepEqual(receipts, []);
   cancel = false;
   await subject.merge(sourceKey);
   assert.deepEqual(warnings, []);
-  assert.deepEqual(readSessionGroups(baseHome), [{ targetKey, sourceKeys: [sourceKey] }]);
+  assert.equal(receipts.length, 1);
+  const { at } = receipts[0].lastMerge;
+  assert.ok(at > 0);
+  assert.deepEqual(readSessionGroups(baseHome), [{ targetKey, sourceKeys: [sourceKey], lastMerge: { at, added: 1, moved: 0 } }]);
+  assert.deepEqual(receipts, readSessionGroups(baseHome));
   assert.deepEqual([created, revealed, launches.length], [0, 0, 0]);
   await subject.open(targetKey);
   assert.equal(reader.targetKey, targetKey);
@@ -79,6 +85,8 @@ test("picker groups native histories across harnesses, reopens by ID and continu
   const closeFormerReader = subject.captureVisibleReader(targetKey);
   assert.equal(subject.captureVisibleReader(sourceKey), null);
   mergeSessionGroups(targetKey, ["antigravity:missing"], baseHome);
+  await subject.openMemory(targetKey, receipts[0]);
+  assert.match(warnings.pop(), /group changed/);
   // 另一窗口已改组，文件监听通知抵达前也不能从旧阅读器继续。
   await reader.onContinue(id);
   assert.deepEqual(launches, []);

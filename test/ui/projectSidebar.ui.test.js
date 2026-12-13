@@ -669,6 +669,29 @@ async function checkMergedHistoryMenu(page, send) {
   await menu.getByText("Dissolve History Group", { exact: true }).click();
   assert.equal(await page.evaluate(() => window.sent.at(-1).type), "dissolveHistoryGroup");
   await page.mouse.move(0, 0);
+  // 只提示新合并。查看进度不打开原生会话，普通单击仍打开用户所选的续聊目标。
+  const showReceipt = async at => {
+    const item = { ...grouped, lastMerge: { at, added: 1, moved: 2 } };
+    await send({ type: "state", initialLoad: true, sessions: [item], standaloneSessions: [item] });
+  };
+  await showReceipt(1100);
+  assert.equal(await memory.textContent(), "Progress · 2");
+  assert.match(await memory.getAttribute("title"), /2 files moved · No Git merge/);
+  await memory.click();
+  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), request);
+  assert.equal(await memory.textContent(), "Progress · 2");
+  const reviewed = at => send({ type: "mergeReviewed", key: "claude:group-target", at });
+  await reviewed(1100);
+  assert.equal(await memory.textContent(), "Memory · 2");
+  await page.mouse.move(0, 0);
+  await showReceipt(1100);
+  assert.equal(await memory.textContent(), "Memory · 2");
+  await showReceipt(2200);
+  await reviewed(1100);
+  assert.equal(await memory.textContent(), "Progress · 2");
+  await row.click();
+  assert.equal(await page.evaluate(() => window.sent.at(-1).type), "openSession");
+  await page.mouse.move(0, 0);
 }
 
 // 在 Chromium 中真实拖放会话，验证合并、迁移与物料投递互斥。两个项目和两个原生 ID 故意重名。

@@ -38,6 +38,12 @@ function readSessionGroups(baseHome = HOME) {
   for (const group of data.groups) {
     if (!Array.isArray(group?.sourceKeys) || !group.sourceKeys.length) throw new Error("Invalid session group members");
     if (group.memory !== undefined) validateMemory(group.memory);
+    if (group.lastMerge !== undefined) {
+      const { at, added, moved } = group.lastMerge || {};
+      if (!Number.isSafeInteger(at) || at <= 0 || at > 8640000000000000 ||
+          !Number.isInteger(added) || added < 1 || added > group.sourceKeys.length ||
+          !Number.isSafeInteger(moved) || moved < 0) throw Error("Invalid merge receipt");
+    }
     for (const key of [group.targetKey, ...group.sourceKeys]) {
       validateKey(key);
       if (seen.has(key)) throw new Error("Duplicate or cyclic session group membership: " + key);
@@ -95,7 +101,7 @@ function saveGroupMemory(group, entries, baseHome = HOME) {
 }
 
 // 将已有组及其成员整体并入目标；请求目标已归组时使用原有代表会话。
-function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTargetRoot = false, expectedGroups, moves } = {}) {
+function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTargetRoot = false, expectedGroups, moves, mergedAt } = {}) {
   validateKey(targetKey);
   if (!Array.isArray(sourceKeys)) throw new TypeError("sourceKeys must be an array");
   sourceKeys.forEach(validateKey);
@@ -121,6 +127,10 @@ function mergeSessionGroups(targetKey, sourceKeys, baseHome = HOME, { requireTar
     if (members.size === 1 + (destination?.sourceKeys.length || 0)) return groups;
     members.delete(root);
     const merged = { targetKey: root, sourceKeys: [...members] };
+    // 新成员按顺序追加。回执随文件移动事务写入，只存计数和时间，不复制对话。
+    if (mergedAt) merged.lastMerge = {
+      at: mergedAt, added: members.size - (destination?.sourceKeys.length || 0), moved: moves?.length || 0,
+    };
     const memory = combineMemory([destination, ...absorbed].filter(Boolean));
     if (memory.length) merged.memory = memory;
     const remaining = groups.filter(group => !absorbed.has(group));
@@ -150,6 +160,7 @@ function ungroupSession(sessionKey, baseHome = HOME, expectedGroup, onArchived) 
     }
     const sourceKeys = owner.sourceKeys.filter(key => key !== sessionKey);
     const updated = { ...owner, sourceKeys };
+    delete updated.lastMerge;
     if (owner.memory) updated.memory = combineMemory([owner]);
     return groups.map(group => group === owner ? updated : group);
   });
