@@ -2108,7 +2108,7 @@
       };
 
       const patchSummonConflictSlot = () => {
-        const { presets, sessions, enabled, liveCharterRev } = getCtx();
+        const { liveCharterRev } = getCtx();
         conflictSlot.replaceChildren();
         const summonStale = squadUi.summonBaseRevision !== null && liveCharterRev > squadUi.summonBaseRevision;
         if (summonStale || squadUi.actionError) {
@@ -2143,7 +2143,7 @@
       };
 
       const refreshSummonPreview = () => {
-        const { presets, sessions, enabled, charter, liveCharterRev } = getCtx();
+        const { presets, enabled, charter } = getCtx();
         formRow.replaceChildren();
         const choices = [];
         if (charter) {

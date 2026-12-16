@@ -233,8 +233,10 @@ function holdSource(item, onBackupPlanned) {
   checkSource(move, true);
   const dir = fs.mkdtempSync(path.join(path.dirname(move.from), ".hub-move-"));
   const backup = path.join(dir, path.basename(move.from));
-  if (typeof onBackupPlanned === "function") onBackupPlanned(backup);
-  try { fs.renameSync(move.from, backup); }
+  try {
+    onBackupPlanned(backup);
+    fs.renameSync(move.from, backup);
+  }
   catch (error) { fs.rmdirSync(dir); throw error; }
   item.backup = backup;
   checkSource(move, true, backup);

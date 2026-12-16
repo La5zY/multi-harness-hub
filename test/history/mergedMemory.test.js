@@ -975,10 +975,33 @@ test("B2 P2/M1: detached moved project replaced by same-name imposter never clai
   assert.ok(mismatches.some(m => m.originalPath === srcFile && m.reason === "project_identity_mismatch"));
 });
 
+// 文件身份从打开的描述符读取。即使路径随后被重用，事务日志依然指向原文件。
+function withMoveFile(file, flags, use) {
+  const fd = fs.openSync(file, flags);
+  try { return use(fd); }
+  finally { fs.closeSync(fd); }
+}
+
+// 复现移动中断时的磁盘状态，分别覆盖同卷硬链接和跨卷独立副本。
+function stageInterruptedMove(from, to, key, contents, { copy = false } = {}) {
+  const { serializeMoveStat } = require("../../src/core/fileTreeSync");
+  const snapshot = fd => serializeMoveStat(fs.fstatSync(fd, { bigint: true }));
+  // 先关闭写入句柄，确保 Windows 上的修改时间已更新。
+  fs.writeFileSync(from, contents);
+  const stat = withMoveFile(from, "r", snapshot);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  if (copy) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+  else fs.linkSync(from, to);
+  const copyStat = withMoveFile(to, "r", snapshot);
+  assert.equal(stat.dev === copyStat.dev && stat.ino === copyStat.ino, !copy);
+  const holdDir = fs.mkdtempSync(path.join(path.dirname(from), ".hub-move-"));
+  const backup = path.join(holdDir, path.basename(from));
+  fs.renameSync(from, backup);
+  return { from, to, key, stat, copyStat, backup };
+}
 test("B2 M1/P2: crash after entering .hub-move-* recovers source atomically and preserves both files if source path was reused", async t => {
   const {
     resolvePendingSessionMoveTxPath,
-    serializeMoveStat,
     recoverPendingSessionFileMoves,
     finalizeSessionFiles,
   } = require("../../src/core/fileTreeSync");
@@ -986,16 +1009,9 @@ test("B2 M1/P2: crash after entering .hub-move-* recovers source atomically and 
 
   // Case 1: interrupted move before remaps/group commit recovers original file and removes uncommitted duplicate
   const origFile = add("work/crash-doc.md");
-  fs.writeFileSync(origFile, "precious-bytes-v1", "utf8");
-  const origStat = fs.lstatSync(origFile, { bigint: true });
   const dstDir = path.join(target, "work");
-  fs.mkdirSync(dstDir, { recursive: true });
   const dstFile = path.join(dstDir, "crash-doc.md");
-  fs.linkSync(origFile, dstFile);
-  const copyStat = fs.lstatSync(dstFile, { bigint: true });
-  const holdDir = fs.mkdtempSync(path.join(path.dirname(origFile), ".hub-move-"));
-  const backupFile = path.join(holdDir, path.basename(origFile));
-  fs.renameSync(origFile, backupFile);
+  const interrupted = stageInterruptedMove(origFile, dstFile, c, "precious-bytes-v1");
   const txPath = resolvePendingSessionMoveTxPath(home);
   fs.mkdirSync(path.dirname(txPath), { recursive: true });
   fs.writeFileSync(
@@ -1006,16 +1022,7 @@ test("B2 M1/P2: crash after entering .hub-move-* recovers source atomically and 
       pid: 999999,
       phase: "holding",
       createdDirs: [dstDir],
-      items: [
-        {
-          from: origFile,
-          to: dstFile,
-          key: c,
-          stat: serializeMoveStat(origStat),
-          copyStat: serializeMoveStat(copyStat),
-          backup: backupFile,
-        },
-      ],
+      items: [interrupted],
     }) + "\n",
     "utf8"
   );
@@ -1024,23 +1031,17 @@ test("B2 M1/P2: crash after entering .hub-move-* recovers source atomically and 
   const hits = finalizeSessionFiles({ sessionKey: c, rawEdited: [origFile], baseHome: home }).map(f => f.path);
   assert.deepEqual(hits, [origFile], "interrupted move must recover original file cleanly");
   assert.equal(fs.readFileSync(origFile, "utf8"), "precious-bytes-v1");
-  assert.equal(fs.existsSync(backupFile), false);
-  assert.equal(fs.existsSync(holdDir), false);
+  assert.equal(fs.existsSync(interrupted.backup), false);
+  assert.equal(fs.existsSync(path.dirname(interrupted.backup)), false);
   assert.equal(fs.existsSync(dstFile), false);
-  assert.equal(fs.existsSync(txPath), false);
+  assert.throws(() => fs.readFileSync(txPath), { code: "ENOENT" });
 
   // Case 2: source path reused before recovery -> BOTH new source file and preserved backup/target remain intact
   const orig2 = add("work/reused-crash.md");
-  fs.writeFileSync(orig2, "original-before-crash", "utf8");
-  const stat2 = fs.lstatSync(orig2, { bigint: true });
-  fs.mkdirSync(dstDir, { recursive: true });
   const dst2 = path.join(dstDir, "reused-crash.md");
-  fs.copyFileSync(orig2, dst2); // simulated cross-volume EXDEV copy
-  const copy2 = fs.lstatSync(dst2, { bigint: true });
-  const hold2 = fs.mkdtempSync(path.join(path.dirname(orig2), ".hub-move-"));
-  const backup2 = path.join(hold2, path.basename(orig2));
-  fs.renameSync(orig2, backup2);
-  fs.writeFileSync(orig2, "brand-new-file-reusing-path", "utf8");
+  const copied = stageInterruptedMove(orig2, dst2, c, "original-before-crash", { copy: true });
+  const backup2 = copied.backup;
+  fs.writeFileSync(orig2, "brand-new-file-reusing-path", { flag: "wx" });
   fs.writeFileSync(
     txPath,
     JSON.stringify({
@@ -1049,18 +1050,9 @@ test("B2 M1/P2: crash after entering .hub-move-* recovers source atomically and 
       pid: 999999,
       phase: "holding",
       createdDirs: [],
-      items: [
-        {
-          from: orig2,
-          to: dst2,
-          key: c,
-          stat: serializeMoveStat(stat2),
-          copyStat: serializeMoveStat(copy2),
-          backup: backup2,
-        },
-      ],
+      items: [copied],
     }) + "\n",
-    "utf8"
+    { flag: "wx" }
   );
   const rec2 = recoverPendingSessionFileMoves(home);
   assert.equal(rec2.recovered, true);
@@ -1074,7 +1066,6 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
   const {
     resolvePendingSessionMoveTxPath,
     resolvePathRemapStorePath,
-    serializeMoveStat,
     recoverPendingSessionFileMoves,
     readPathRemapStore,
     recordPathRemap,
@@ -1088,34 +1079,24 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
   {
     const { home, target, add } = projectDrop(t);
     const orig = add("work/editor-open.md");
-    fs.writeFileSync(orig, "12345678", "utf8");
-    const origStat = fs.lstatSync(orig, { bigint: true });
-    const dstDir = path.join(target, "work");
-    fs.mkdirSync(dstDir, { recursive: true });
-    const dst = path.join(dstDir, "editor-open.md");
-    fs.copyFileSync(orig, dst); // separate inode simulating EXDEV copy
-    const copyStat = fs.lstatSync(dst, { bigint: true });
-    const holdDir = fs.mkdtempSync(path.join(path.dirname(orig), ".hub-move-"));
-    const backup = path.join(holdDir, path.basename(orig));
-    fs.renameSync(orig, backup);
-    // Simulate open-fd append + fsync AFTER commit phase was written (same dev/ino, size 8->16, new mtimeNs)
-    const fd = fs.openSync(backup, "a");
-    fs.writeSync(fd, "ABCDEFGH");
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
+    const dst = path.join(target, "work", "editor-open.md");
     const txPath = resolvePendingSessionMoveTxPath(home);
     fs.mkdirSync(path.dirname(txPath), { recursive: true });
-    fs.writeFileSync(
-      txPath,
-      JSON.stringify({
+    // 编辑器先打开原文件，移动并提交后仍通过同一描述符写入备份。
+    const backup = withMoveFile(orig, "a", editor => {
+      const item = stageInterruptedMove(orig, dst, b, "12345678", { copy: true });
+      fs.writeFileSync(txPath, JSON.stringify({
         version: 2,
         id: "tx-editor-stop",
         pid: 999999,
         phase: "committed",
         createdDirs: [],
-        items: [{ from: orig, to: dst, key: b, stat: serializeMoveStat(origStat), copyStat: serializeMoveStat(copyStat), backup }],
-      }) + "\n"
-    );
+        items: [item],
+      }) + "\n");
+      fs.writeSync(editor, "ABCDEFGH");
+      fs.fsyncSync(editor);
+      return item.backup;
+    });
     const rec = recoverPendingSessionFileMoves(home);
     assert.equal(rec.recovered, true);
     assert.equal(rec.phase, "committed");
@@ -1128,16 +1109,9 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
   {
     const { home, target, add } = projectDrop(t);
     const orig = add("work/remap-boundary.md");
-    fs.writeFileSync(orig, "original-rb", "utf8");
-    const origStat = fs.lstatSync(orig, { bigint: true });
     const dstDir = path.join(target, "work");
-    fs.mkdirSync(dstDir, { recursive: true });
     const dst = path.join(dstDir, "remap-boundary.md");
-    fs.linkSync(orig, dst);
-    const copyStat = fs.lstatSync(dst, { bigint: true });
-    const holdDir = fs.mkdtempSync(path.join(path.dirname(orig), ".hub-move-"));
-    const backup = path.join(holdDir, path.basename(orig));
-    fs.renameSync(orig, backup);
+    const item = stageInterruptedMove(orig, dst, b, "original-rb");
     const txId = "tx-remap-boundary";
     const writtenRemap = { to: dst, sessionKey: b, updatedAt: Date.now(), txId };
     fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
@@ -1151,17 +1125,17 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
         phase: "holding",
         createdDirs: [dstDir],
         remapUndo: { [orig]: { prev: null, written: writtenRemap } },
-        items: [{ from: orig, to: dst, key: b, stat: serializeMoveStat(origStat), copyStat: serializeMoveStat(copyStat), backup }],
+        items: [item],
       }) + "\n"
     );
     const rec = recoverPendingSessionFileMoves(home);
     assert.equal(rec.recovered, true);
     assert.equal(fs.readFileSync(orig, "utf8"), "original-rb");
-    assert.equal(fs.existsSync(dst), false);
+    assert.throws(() => fs.readFileSync(dst), { code: "ENOENT" });
     assert.equal(readPathRemapStore(home).remaps[orig], undefined, "stale remap written at holding boundary must be undone");
     // Reusing dst later must NOT match original history
     fs.mkdirSync(dstDir, { recursive: true });
-    fs.writeFileSync(dst, "new-unrelated-file", "utf8");
+    fs.writeFileSync(dst, "new-unrelated-file", { flag: "wx" });
     const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [orig], baseHome: home }).map(f => f.path);
     assert.deepEqual(hits, [orig]);
   }
@@ -1170,16 +1144,9 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
   {
     const { home, target, add } = projectDrop(t);
     const orig = add("work/group-boundary.md");
-    fs.writeFileSync(orig, "original-gb", "utf8");
-    const origStat = fs.lstatSync(orig, { bigint: true });
     const dstDir = path.join(target, "work");
-    fs.mkdirSync(dstDir, { recursive: true });
     const dst = path.join(dstDir, "group-boundary.md");
-    fs.linkSync(orig, dst);
-    const copyStat = fs.lstatSync(dst, { bigint: true });
-    const holdDir = fs.mkdtempSync(path.join(path.dirname(orig), ".hub-move-"));
-    const backup = path.join(holdDir, path.basename(orig));
-    fs.renameSync(orig, backup);
+    const item = stageInterruptedMove(orig, dst, b, "original-gb");
     const txId = "tx-group-boundary";
     const writtenRemap = { to: dst, sessionKey: b, projectIdentity: readDirectoryIdentity(target), projectRoot: target, updatedAt: Date.now(), txId };
     fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
@@ -1208,14 +1175,14 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
           mergedAt: 1797369398000,
           movedCount: 1,
         },
-        items: [{ from: orig, to: dst, key: b, stat: serializeMoveStat(origStat), copyStat: serializeMoveStat(copyStat), backup }],
+        items: [item],
       }) + "\n"
     );
     const rec = recoverPendingSessionFileMoves(home);
     assert.equal(rec.recovered, true);
     assert.equal(rec.phase, "committed", "committed session-groups.json must forward-recover instead of rolling back to phantom group");
     assert.equal(fs.existsSync(orig), false);
-    assert.equal(fs.existsSync(backup), false);
+    assert.equal(fs.existsSync(item.backup), false);
     assert.equal(fs.readFileSync(dst, "utf8"), "original-gb");
     assert.equal(readPathRemapStore(home).remaps[orig]?.to, dst);
   }
@@ -1226,17 +1193,10 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
     const orig = add("work/uncommitted.md");
     const peerOld = add("work/peer.md");
     const peerNew = path.join(path.dirname(peerOld), "changed.md");
-    fs.writeFileSync(orig, "uncommitted-bytes", "utf8");
     fs.writeFileSync(peerOld, "peer-bytes", "utf8");
-    const origStat = fs.lstatSync(orig, { bigint: true });
     const dstDir = path.join(target, "work");
-    fs.mkdirSync(dstDir, { recursive: true });
     const dst = path.join(dstDir, "uncommitted.md");
-    fs.linkSync(orig, dst);
-    const copyStat = fs.lstatSync(dst, { bigint: true });
-    const holdDir = fs.mkdtempSync(path.join(path.dirname(orig), ".hub-move-"));
-    const backup = path.join(holdDir, path.basename(orig));
-    fs.renameSync(orig, backup);
+    const item = stageInterruptedMove(orig, dst, b, "uncommitted-bytes");
     const txId = "tx-peer-survive";
     const writtenRemap = { to: dst, sessionKey: b, updatedAt: Date.now(), txId };
     fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
@@ -1250,7 +1210,7 @@ test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd ed
         phase: "remaps_saved",
         createdDirs: [dstDir],
         remapUndo: { [orig]: { prev: null, written: writtenRemap } },
-        items: [{ from: orig, to: dst, key: b, stat: serializeMoveStat(origStat), copyStat: serializeMoveStat(copyStat), backup }],
+        items: [item],
       }) + "\n"
     );
     // Peer renames peer.md -> changed.md and records remap BEFORE explicit restart recovery
@@ -1285,7 +1245,6 @@ test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-
   const {
     resolvePendingSessionMoveTxPath,
     resolvePathRemapStorePath,
-    serializeMoveStat,
     recoverPendingSessionFileMoves,
     readPathRemapStore,
     finalizeSessionFiles,
@@ -1373,16 +1332,8 @@ test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-
   for (const kind of ["sessionGroups", "projectOverride"]) {
     const { home, target, add } = projectDrop(t);
     const orig = add(`work/read-err-${kind}.md`);
-    fs.writeFileSync(orig, `bytes-${kind}`, "utf8");
-    const origStat = fs.lstatSync(orig, { bigint: true });
-    const dstDir = path.join(target, "work");
-    fs.mkdirSync(dstDir, { recursive: true });
-    const dst = path.join(dstDir, `read-err-${kind}.md`);
-    fs.linkSync(orig, dst);
-    const copyStat = fs.lstatSync(dst, { bigint: true });
-    const holdDir = fs.mkdtempSync(path.join(path.dirname(orig), ".hub-move-"));
-    const backup = path.join(holdDir, path.basename(orig));
-    fs.renameSync(orig, backup);
+    const dst = path.join(target, "work", `read-err-${kind}.md`);
+    const item = stageInterruptedMove(orig, dst, b, `bytes-${kind}`);
     const txId = `tx-eio-${kind}`;
     const writtenRemap = { to: dst, sessionKey: b, projectIdentity: readDirectoryIdentity(target), projectRoot: target, updatedAt: Date.now(), txId };
     fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
@@ -1405,7 +1356,7 @@ test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-
     fs.writeFileSync(txPath, JSON.stringify({
       version: 2, id: txId, pid: 999999, startedAt: Date.now() - 10, phase: "remaps_saved", createdDirs: [],
       remapUndo: { [orig]: { prev: null, written: writtenRemap } }, commitTarget,
-      items: [{ from: orig, to: dst, key: b, stat: serializeMoveStat(origStat), copyStat: serializeMoveStat(copyStat), backup }],
+      items: [item],
     }) + "\n");
 
     const origReadFileSync = fs.readFileSync;
@@ -1425,13 +1376,13 @@ test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-
     assert.equal(firstRec.deferred, true, `${kind}: transient EIO must defer instead of rolling back`);
     assert.equal(fs.existsSync(txPath), true);
     assert.equal(fs.existsSync(dst), true);
-    assert.equal(fs.existsSync(backup), true);
+    assert.equal(fs.existsSync(item.backup), true);
 
     // Second call after EIO clears forward-recovers cleanly
     const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [orig], baseHome: home }).map(f => f.path);
     assert.deepEqual(hits, [dst]);
     assert.equal(fs.existsSync(txPath), false);
-    assert.equal(fs.existsSync(backup), false);
+    assert.equal(fs.existsSync(item.backup), false);
   }
 
   // 4) legacy-v1 chain rollback: A->B existed, B->C crashed at remaps_saved with v1 previousRemaps + peer concurrent rename
@@ -1441,16 +1392,9 @@ test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-
     const fileA = path.join(path.dirname(fileB), "A.md");
     const peerOld = add("work/peer-v1.md");
     const peerNew = path.join(path.dirname(peerOld), "peer-v1-renamed.md");
-    fs.writeFileSync(fileB, "legacy-v1-bytes", "utf8");
-    const origStat = fs.lstatSync(fileB, { bigint: true });
     const dstDir = path.join(target, "work");
-    fs.mkdirSync(dstDir, { recursive: true });
     const fileC = path.join(dstDir, "C.md");
-    fs.linkSync(fileB, fileC);
-    const copyStat = fs.lstatSync(fileC, { bigint: true });
-    const holdDir = fs.mkdtempSync(path.join(path.dirname(fileB), ".hub-move-"));
-    const backup = path.join(holdDir, path.basename(fileB));
-    fs.renameSync(fileB, backup);
+    const item = stageInterruptedMove(fileB, fileC, b, "legacy-v1-bytes");
     const t0 = 1797371378013;
     const t1 = 1797371378027;
     fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
@@ -1469,7 +1413,7 @@ test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-
       phase: "remaps_saved",
       createdDirs: [dstDir],
       previousRemaps: { [fileA]: { to: fileB, updatedAt: t0 } },
-      items: [{ from: fileB, to: fileC, key: b, stat: serializeMoveStat(origStat), copyStat: serializeMoveStat(copyStat), backup }],
+      items: [item],
     }) + "\n");
     const rec = recoverPendingSessionFileMoves(home);
     assert.equal(rec.recovered, true);

@@ -906,13 +906,13 @@ function normalizeReviewLoopPolicy(rawPolicy, roles = []) {
     const activePool = primaryPool.length ? primaryPool : secondaryPool;
     const terminals = terminalCandidates(activePool);
     if (terminals.length === 0) {
-      if (!rawPolicy || rawPolicy.enabled !== true) return null;
+      if (rawPolicy.enabled !== true) return null;
       throw new Error(
         "Auto review-fix loop requires a dedicated downstream Reviewer role (not docs or publisher); specify reviewerRoleId explicitly."
       );
     }
     if (terminals.length > 1) {
-      if (!rawPolicy || rawPolicy.enabled !== true) return null;
+      if (rawPolicy.enabled !== true) return null;
       throw new Error(
         `Multiple parallel Reviewer candidates found (${terminals.map((r) => r.id).join(", ")}); specify explicit reviewerRoleId.`
       );

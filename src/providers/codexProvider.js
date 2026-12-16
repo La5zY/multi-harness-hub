@@ -1037,20 +1037,15 @@ class CodexProvider extends BaseProvider {
 
   // 检查自动路由在途期间 `Codex.log` 是否记录了用户直接在原生面板切往另一会话或首页（保留最后一次原生用户意图）
   _detectInterveningNativeSwitch(logPath, startOffset, targetThreadId, expectedKind = "session") {
-    if (!logPath || startOffset < 0 || !fs.existsSync(logPath)) return null;
+    if (!logPath || startOffset < 0) return null;
     try {
-      const endSize = fs.statSync(logPath).size;
-      if (endSize <= startOffset) return null;
-      const readLen = Math.min(65536, endSize - startOffset);
-      const fd = fs.openSync(logPath, "r");
-      let slice = "";
-      try {
-        const buf = Buffer.alloc(readLen);
-        const bytesRead = fs.readSync(fd, buf, 0, readLen, endSize - readLen);
-        slice = buf.subarray(0, bytesRead).toString("utf8");
-      } finally {
-        fs.closeSync(fd);
-      }
+      // 从同一个文件句柄读取长度与新增行，避免轮换时拿旧长度定位新日志。
+      const slice = withRegularFile(logPath, (fd, { size }) => {
+        if (size <= startOffset) return "";
+        const start = Math.max(startOffset, size - 65536);
+        return readUtf8Range(fd, start, size - start);
+      });
+      if (!slice) return null;
       const events = [];
       for (const line of slice.split(/\r?\n/)) {
         if (!line) continue;

@@ -136,7 +136,7 @@ test("B2 M3: manual direct handoff deduplicates uncertain deliveries across all 
       }),
       sendPrompt: async (harness, _v, _b, opts) => {
         sends.push({ harness, sessionId: opts.sessionId, prompt: opts.prompt });
-        return nextReply(opts);
+        return nextReply();
       },
     };
     const baseReq = {
@@ -204,7 +204,7 @@ test("B2 M3: manual direct handoff deduplicates uncertain deliveries across all 
 
 test("B2-2 M3: pre-send receipt EIO, wrong-session receipt, >80 unresolved cap, corrupt ledger, no model bypass, and real interactive human resolution", async t => {
   const { sendSideChatHandoff, resolveUncertainHandoffInteractive } = require("../../src/services/codexHandoff");
-  const { resolveHandoff, resolveUncertainHandoff, listUncertainHandoffs } = require("../../src/core/handoffRouting");
+  const { resolveHandoff, listUncertainHandoffs } = require("../../src/core/handoffRouting");
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-b22-m3-"));
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-b22-m3-proj-"));
   t.after(() => {
@@ -225,7 +225,7 @@ test("B2-2 M3: pre-send receipt EIO, wrong-session receipt, >80 unresolved cap, 
     }),
     sendPrompt: async (harness, _v, _b, opts) => {
       sends.push({ harness, sessionId: opts.sessionId, prompt: opts.prompt });
-      return nextReply(opts);
+      return nextReply();
     },
   };
   const baseVscode = { workspace: { isTrusted: true } };

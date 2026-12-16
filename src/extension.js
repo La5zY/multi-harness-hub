@@ -33,7 +33,7 @@ const {
   showTurnDirectoryPalette,
 } = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/gitWorkspace");
-const { onLegacyProjectBucket, readProjectTopology } = require("./core/projectFolderStore");
+const { onLegacyProjectBucket } = require("./core/projectFolderStore");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const {
   normalizePath,

@@ -260,17 +260,23 @@ function _verifyVsixLocalJsGraph(entries, mainEntry) {
 function inspectVsixPackage(vsixPath, options = {}) {
   const resolved = path.resolve(String(vsixPath || ""));
   try {
-    if (!fs.existsSync(resolved)) {
-      return { valid: false, error: `output file missing (${resolved})` };
+    // 始终验证已打开的归档。Windows 不提供 O_NOFOLLOW，另核对路径的文件身份。
+    const fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    let buf;
+    try {
+      const st = fs.fstatSync(fd, { bigint: true });
+      const entry = fs.lstatSync(resolved, { bigint: true });
+      if (!st.isFile() || !entry.isFile() || st.dev !== entry.dev || st.ino !== entry.ino) {
+        return { valid: false, error: `target must be a regular file (${resolved})` };
+      }
+      if (st.size < 512n) {
+        return { valid: false, error: `archive size too small (${st.size} bytes)` };
+      }
+      buf = fs.readFileSync(fd);
+      if (BigInt(buf.length) !== st.size) return { valid: false, error: "archive size changed during verification" };
+    } finally {
+      fs.closeSync(fd);
     }
-    const st = fs.lstatSync(resolved);
-    if (!st.isFile() || st.isSymbolicLink()) {
-      return { valid: false, error: `target must be a regular file (${resolved})` };
-    }
-    if (st.size < 512) {
-      return { valid: false, error: `archive size too small (${st.size} bytes)` };
-    }
-    const buf = fs.readFileSync(resolved);
     const entries = readAndVerifyZipArchive(buf);
     for (const req of ["[Content_Types].xml", "extension.vsixmanifest", "extension/package.json"]) {
       if (!entries.has(req)) {
@@ -330,7 +336,7 @@ function inspectVsixPackage(vsixPath, options = {}) {
     }
     return {
       valid: true,
-      size: st.size,
+      size: buf.length,
       entryCount: entries.size,
       entries: [...entries.keys()],
       name,

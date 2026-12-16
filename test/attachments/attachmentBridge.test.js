@@ -878,12 +878,14 @@ test("B2-3 C3: cross-process preview/sent references survive owner preview cance
     process.execPath,
     [
       "-e",
-      `const orig = Date.now; Date.now = () => orig() + ${shiftMs};
-       const { prepareAttachmentFiles } = require(${JSON.stringify(attachModulePath)});
+      `const [modulePath, stateDir, offset] = process.argv.slice(1);
+       const orig = Date.now; Date.now = () => orig() + Number(offset);
+       const { prepareAttachmentFiles } = require(modulePath);
        prepareAttachmentFiles({
          uploadedEntries: [{ rootIndex: 0, relPath: "day8.txt", base64: Buffer.from("d8").toString("base64") }],
-         stateDir: ${JSON.stringify(tmp)},
+         stateDir,
        }).then(() => process.exit(0));`,
+      attachModulePath, tmp, String(shiftMs),
     ],
     { stdio: "pipe" }
   );
@@ -902,10 +904,11 @@ test("B2-3 C3: cross-process preview/sent references survive owner preview cance
     process.execPath,
     [
       "-e",
-      `const { pinStagedAttachmentPaths } = require(${JSON.stringify(attachModulePath)});
-       pinStagedAttachmentPaths([${JSON.stringify(sharedLive)}], "other-window-preview");
+      `const { pinStagedAttachmentPaths } = require(process.argv[1]);
+       pinStagedAttachmentPaths([process.argv[2]], "other-window-preview");
        console.log("PINNED");
        setInterval(() => {}, 1000);`,
+      attachModulePath, sharedLive,
     ],
     { stdio: ["ignore", "pipe", "pipe"] }
   );
@@ -928,8 +931,9 @@ test("B2-3 C3: cross-process preview/sent references survive owner preview cance
     process.execPath,
     [
       "-e",
-      `const { markStagedAttachmentReferenced } = require(${JSON.stringify(attachModulePath)});
-       markStagedAttachmentReferenced(${JSON.stringify(sentPath)});`,
+      `const { markStagedAttachmentReferenced } = require(process.argv[1]);
+       markStagedAttachmentReferenced(process.argv[2]);`,
+      attachModulePath, sentPath,
     ],
     { stdio: "pipe" }
   );

@@ -690,7 +690,8 @@ test("Data volume device renumbering preserves registered projects and explicit 
     const topology = readProjectTopology(home);
     const currentIds = new Map();
     for (const record of Object.values(topology.customProjects)) {
-      const label = path.relative(home, record.path);
+      // 固定用例标签的分隔符，磁盘路径仍使用宿主系统的格式。
+      const label = path.relative(home, record.path).replaceAll("\\", "/");
       const [dev, ino, birth] = record.diskIdentity.split(":").map(BigInt);
       currentIds.set(label, record.diskIdentity);
       record.diskIdentity = [dev + 1n, ino, label === "other-birth" ? birth + 1n : birth].join(":");

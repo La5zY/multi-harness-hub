@@ -83,7 +83,6 @@ const {
   saveCollaborationPreset,
   deleteCollaborationPreset,
   recommendProjectSquad,
-  readProjectCharterRevision,
   getProjectCollaborationCharter,
   readConsistentSquadSnapshot,
   saveProjectCollaborationCharter,
@@ -218,7 +217,7 @@ const N = (description) => (description ? { type: "number", description } : { ty
 // 生成 JSON Schema 布尔类型属性定义
 const B = (description) => (description ? { type: "boolean", description } : { type: "boolean" });
 // 生成 JSON Schema 数组类型属性定义
-const ARR = (items = { type: "string" }) => ({ type: "array", items });
+const ARR = (items = { type: "string" }, description) => ({ type: "array", items, ...(description ? { description } : {}) });
 // 组装单条标准 MCP 工具元数据与输入参数 Schema
 const _tool = (name, description, properties = {}, required = []) => ({
   name,
@@ -899,7 +898,7 @@ async function _executeSquadAdvanceLoopTool(args, projectPath, projectName, load
           error: "Skipped automated loop dispatch to excluded/source session.",
         };
       } else if (loopRes.dispatchToken) {
-        let outcome = "not_sent";
+        let outcome;
         let deliveredSid = "";
         try {
           const liveCharterNow = getProjectCollaborationCharter({ projectPath, projectName, baseHome: BASE_HOME });
@@ -923,7 +922,6 @@ async function _executeSquadAdvanceLoopTool(args, projectPath, projectName, load
               error: "Squad charter changed before automated loop dispatch; skipped stale delivery.",
             };
           } else {
-            outcome = "unknown";
             const targetSid = liveRoleNow.sessionId || "";
             const dispatchTaskId = `loop-${loopRes.nextTask.id}-r${loopRes.round}`;
             const rawReceipt = await dispatchToSideChatWindow({

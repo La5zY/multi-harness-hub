@@ -12,6 +12,41 @@ const { ProjectWorkflow } = require("../../src/core/projectWorkflow");
 const { ENGINES, runWorkflowCli } = require("../../src/core/workflowCli");
 const { WorkflowActions } = require("../../src/services/workflowActions");
 
+// 每个模拟 CLI 都使用独立入口，Windows 走与厂商 npm 包相同的 Node 启动路径。
+function nodeCliFixture(home, harness, source) {
+  const dir = fs.mkdtempSync(path.join(home, harness + "-cli-"));
+  const windows = process.platform === "win32";
+  const pkg = harness === "codex" ? "@openai/codex" : "@anthropic-ai/claude-code";
+  const root = windows ? path.join(dir, "node_modules", pkg) : dir;
+  fs.mkdirSync(root, { recursive: true });
+  const entry = path.join(root, "cli.cjs");
+  fs.writeFileSync(entry, "#!/usr/bin/env node\n" + source, { mode: 0o700 });
+  if (!windows) return entry;
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ bin: { [harness]: "cli.cjs" } }));
+  const shim = path.join(dir, harness + ".cmd");
+  fs.writeFileSync(shim, "@exit /b 9\r\n");
+  return shim;
+}
+
+// Windows 不允许删除仍被 SQLite 占用的文件。在同一清理回调中保证先关闭再删目录。
+function databaseFixture(t, prefix) {
+  const { DatabaseSync } = require("node:sqlite");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const connections = [];
+  t.after(() => {
+    for (const db of connections) db.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  return {
+    home,
+    openDb(file) {
+      const db = new DatabaseSync(file);
+      connections.push(db);
+      return db;
+    },
+  };
+}
+
 function setup(t, tasks, execute) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-flow-"));
   t.after(() => fs.rmSync(home, { force: true, recursive: true }));
@@ -1383,11 +1418,8 @@ test("R1-R12 Round-3 edge-case regressions: consistent snapshots, unreadable foc
     assert.equal(triggerSendCount, 0, "unreadable focus must stop before triggerSend");
 
     // 模拟 Claude CLI 已接收 prompt 但返回损坏/截断的非 JSON 回执 -> 必须返回 uncertain:true 且 dispatched:true（禁止释放预留重投）
-    const fakeCorruptClaude = path.join(home, "fake-corrupt-claude");
-    fs.writeFileSync(
-      fakeCorruptClaude,
-      `#!${process.execPath}\nprocess.stdin.resume(); process.stdin.on('end', () => { process.stdout.write('{truncated-json'); });\n`,
-      { mode: 0o700 }
+    const fakeCorruptClaude = nodeCliFixture(home, "claude",
+      "process.stdin.resume(); process.stdin.on('end', () => { process.stdout.write('{truncated-json'); });"
     );
     cld.resolveCliBinary = () => fakeCorruptClaude;
     cld.findHandoffThread = () => ({ id: "cld-1", projectPath, harness: "claude" });
@@ -1991,15 +2023,9 @@ test("Round-4 regression checks (R1, R2, R3, R4, R6, R7, R8, R9, R12)", async (t
     assert.ok(secondDispatch.unresolved, "second dispatch must surface unresolved reservation");
 
     // Claude CLI 仅返回 init 行或尾部截断行时不得判成功、也不得释放 dispatched:false
-    const mockCli = (scriptBody) => {
-      const binPath = path.join(home, `fake-claude-${Math.random().toString(36).slice(2, 7)}.js`);
-      fs.writeFileSync(
-        binPath,
-        `#!${process.execPath}\nprocess.stdin.resume(); process.stdin.on('end', () => { ${scriptBody} });\n`,
-        { mode: 0o700 }
-      );
-      return binPath;
-    };
+    const mockCli = (scriptBody) => nodeCliFixture(home, "claude",
+      `process.stdin.resume(); process.stdin.on('end', () => { ${scriptBody} });`
+    );
     const baseVscode = {
       workspace: { isTrusted: true },
       window: { state: { focused: true } },
@@ -2395,7 +2421,6 @@ test("Round-4 regression checks (R1, R2, R3, R4, R6, R7, R8, R9, R12)", async (t
 });
 
 test("Round-5 regressions: first-read & transient recovery consistency, >200 history Agy guard, artifact-bound approval, quota vs transport, Codex URI focus, empty enabledHarnesses & MCP ledger", async (t) => {
-  const { DatabaseSync } = require("node:sqlite");
   const { resolveProjectBucketDir } = require("../../src/core/gitWorkspace");
   const { readProjectCoordinationLedger } = require("../../src/core/projectMemory");
   const charterApi = require("../../src/core/collaborationCharter");
@@ -2455,20 +2480,17 @@ test("Round-5 regressions: first-read & transient recovery consistency, >200 his
 
   // 2) R3 & R4: >200 historical conversations in SQLite still block switching to conversation #1; post-send void cancel returns uncertain
   {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-r5-r3-"));
-    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const { home, openDb } = databaseFixture(t, "mhh-r5-r3-");
     const projectPath = path.join(home, "proj-agy");
     const registry = new ProviderRegistry(null, { baseHome: home });
     t.after(() => { for (const p of registry.list()) p.dispose(); });
     const agy = registry.get("antigravity");
     for (const d of [projectPath, agy._rootDir]) fs.mkdirSync(d, { recursive: true });
     const stateDbPath = path.join(home, "state.vscdb");
-    const stateDb = new DatabaseSync(stateDbPath);
-    t.after(() => stateDb.close());
+    const stateDb = openDb(stateDbPath);
     stateDb.exec("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT)");
     agy.setVscodeStoragePaths({ storageDbPath: stateDbPath });
-    const sumDb = new DatabaseSync(agy._dbPath);
-    t.after(() => sumDb.close());
+    const sumDb = openDb(agy._dbPath);
     sumDb.exec(
       "CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time INTEGER, workspace_uris TEXT, project_id TEXT, step_count INTEGER, status TEXT, not_fully_idle INTEGER, nesting_depth INTEGER, killed INTEGER)"
     );
@@ -2715,8 +2737,7 @@ test("Round-6 regressions: R1 empty read purity, R3 shared window composer queue
     updateProjectTaskStatus,
     claimProjectTaskDispatch,
   } = api;
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-r6-all-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { home, openDb } = databaseFixture(t, "mhh-r6-all-");
 
   // 1) R1: Empty project reads must have zero filesystem side effects and never create bucket directories
   {
@@ -2735,19 +2756,16 @@ test("Round-6 regressions: R1 empty read purity, R3 shared window composer queue
 
   // 2) R3: Shared VS Code window Antigravity composer serializes concurrent cross-project new-conversation dispatches
   {
-    const { DatabaseSync } = require("node:sqlite");
     const agyHome = fs.mkdtempSync(path.join(home, "agy-r3-"));
     const agy = new AntigravityProvider({ baseHome: agyHome });
     t.after(() => agy.dispose());
     fs.mkdirSync(agy._rootDir, { recursive: true });
     const dbp = path.join(agyHome, "state.vscdb");
-    const vscDb = new DatabaseSync(dbp);
-    t.after(() => vscDb.close());
+    const vscDb = openDb(dbp);
     vscDb.exec("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT)");
     agy.setVscodeStoragePaths({ storageDbPath: dbp });
 
-    const sumDb = new DatabaseSync(agy._dbPath);
-    t.after(() => sumDb.close());
+    const sumDb = openDb(agy._dbPath);
     sumDb.exec(
       "CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time INTEGER, workspace_uris TEXT, project_id TEXT, step_count INTEGER, status TEXT, not_fully_idle INTEGER, nesting_depth INTEGER, killed INTEGER)"
     );
@@ -2937,7 +2955,6 @@ test("Round-6 regressions: R1 empty read purity, R3 shared window composer queue
 });
 
 test("Round-7 regressions, universal peer Side Chat handoff & Builder-Reviewer automated closed-loop workflow", async (t) => {
-  const { DatabaseSync } = require("node:sqlite");
   const charterApi = require("../../src/core/collaborationCharter");
   const { AntigravityProvider } = require("../../src/providers/antigravityProvider");
   const { CodexProvider } = require("../../src/providers/codexProvider");
@@ -2952,8 +2969,7 @@ test("Round-7 regressions, universal peer Side Chat handoff & Builder-Reviewer a
     _readTaskState,
   } = api;
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-r7-loop-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { home, openDb } = databaseFixture(t, "mhh-r7-loop-");
 
   // 1) R3: UI "+" launchInExtension({ isNew: true }) waits behind in-flight sendPromptInExtension composer lock
   {
@@ -2962,13 +2978,11 @@ test("Round-7 regressions, universal peer Side Chat handoff & Builder-Reviewer a
     t.after(() => agy.dispose());
     fs.mkdirSync(agy._rootDir, { recursive: true });
     const dbp = path.join(agyHome, "state.vscdb");
-    const vscDb = new DatabaseSync(dbp);
-    t.after(() => vscDb.close());
+    const vscDb = openDb(dbp);
     vscDb.exec("CREATE TABLE ItemTable(key TEXT PRIMARY KEY, value TEXT)");
     agy.setVscodeStoragePaths({ storageDbPath: dbp });
 
-    const sumDb = new DatabaseSync(agy._dbPath);
-    t.after(() => sumDb.close());
+    const sumDb = openDb(agy._dbPath);
     sumDb.exec(
       "CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time INTEGER, workspace_uris TEXT, project_id TEXT, step_count INTEGER, status TEXT, not_fully_idle INTEGER, nesting_depth INTEGER, killed INTEGER)"
     );
@@ -3546,10 +3560,7 @@ test("Round-7 regressions, universal peer Side Chat handoff & Builder-Reviewer a
 
     const stateFlagFile = path.join(codexHome, "writer-lock-state.json");
     fs.writeFileSync(stateFlagFile, JSON.stringify({ locked: true }), "utf8");
-    const fakeCli = path.join(codexHome, "fake-codex.js");
-    fs.writeFileSync(
-      fakeCli,
-      `#!/usr/bin/env node
+    const fakeCli = nodeCliFixture(codexHome, "codex", `
 const fs = require("node:fs");
 const readline = require("node:readline");
 const stateFile = ${JSON.stringify(stateFlagFile)};
@@ -3576,9 +3587,7 @@ rl.on("line", (line) => {
     return;
   }
 });
-`,
-      { mode: 0o755 }
-    );
+`);
 
     const cp = new CodexProvider({ baseHome: codexHome });
     t.after(() => cp.dispose());
@@ -5096,7 +5105,7 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
   const { CodexProvider } = require("../../src/providers/codexProvider");
   const { packageVsix, verifyPackagedVsix } = require("../../scripts/package-vsix");
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-r11-b1-"));
+  const { home, openDb } = databaseFixture(t, "mhh-r11-b1-");
   const prevHomeEnv = { MHH_HOME: process.env.MHH_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   process.env.MHH_HOME = home;
   process.env.HOME = home;
@@ -5109,7 +5118,6 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
       else process.env[k] = v;
     }
     delete require.cache[require.resolve("../../src/mcp/hubMcpServer")];
-    fs.rmSync(home, { recursive: true, force: true });
   });
 
   const mkProj = (name) => {
@@ -5379,7 +5387,6 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
   // 5) R11-04, R11-05 & R11-06: CodexProvider post-2nd-resume busy check, intervening native switch & refusedReturn retry, and deadline cap
   {
     const { EventEmitter } = require("node:events");
-    const { DatabaseSync } = require("node:sqlite");
     const origSpawn = cliProcesses.spawnCliProcess;
     const origTerm = cliProcesses.terminateOwnedChild;
     const prevCodexHome = process.env.CODEX_HOME;
@@ -5444,10 +5451,9 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
     cp.resolveCliBinary = () => "/fixture-no-cli";
     cp._sleep = async () => {};
 
-    const db = new DatabaseSync(cp._stateDb);
+    const db = openDb(cp._stateDb);
     db.exec("CREATE TABLE active_chat_turns(thread_id TEXT, turn_id TEXT); CREATE TABLE threads(id TEXT, rollout_path TEXT); CREATE TABLE thread_spawn_edges(parent_thread_id TEXT, child_thread_id TEXT)");
     db.prepare("INSERT INTO threads VALUES (?, ?)").run(sidA, rpA);
-    t.after(() => db.close());
 
     const route = (p) => ({ path: p, scheme: "vscode", authority: "openai.chatgpt", query: "windowId=1", with: ({ path: np }) => route(np) });
     const appliedRoutes = [];
@@ -5568,13 +5574,17 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
     // Flip 1 bit inside the compressed payload of extension/src/extension.js in a real VSIX
     const corruptCompressedJs = (zipFile) => {
       const buf = Buffer.from(fs.readFileSync(zipFile));
+      // Windows tar 可把实际大小写在数据描述符中，本地头里的大小为零。以中央目录为准。
       const marker = Buffer.from("extension/src/extension.js");
-      const lfhNameIdx = buf.indexOf(marker);
-      assert.ok(lfhNameIdx > 30, "expected extension/src/extension.js local header");
-      const lfhStart = lfhNameIdx - 30;
+      const central = buf.lastIndexOf(marker) - 46;
+      assert.ok(central >= 0, "expected extension/src/extension.js central directory entry");
+      assert.equal(buf.readUInt32LE(central), 0x02014b50);
+      const lfhStart = buf.readUInt32LE(central + 42);
+      assert.equal(buf.readUInt32LE(lfhStart), 0x04034b50);
       const nameLen = buf.readUInt16LE(lfhStart + 26);
       const extraLen = buf.readUInt16LE(lfhStart + 28);
-      const compSize = buf.readUInt32LE(lfhStart + 18);
+      assert.deepEqual(buf.subarray(lfhStart + 30, lfhStart + 30 + nameLen), marker);
+      const compSize = buf.readUInt32LE(central + 20);
       assert.ok(compSize > 20);
       const flipPos = lfhStart + 30 + nameLen + extraLen + Math.floor(compSize / 2);
       buf[flipPos] ^= 0x01;
@@ -6903,10 +6913,7 @@ test("MH-CONVERGE-01 regressions: upstream replacement Tester guard, unbound fir
       appendLog(`thread_stream_view_activity_changed conversationId=${id} active=true`);
     }
     applyFocus(sidA);
-    const mockCodexBin = path.join(navHome, "mock-codex");
-    fs.writeFileSync(
-      mockCodexBin,
-      `#!${process.execPath}
+    const mockCodexBin = nodeCliFixture(navHome, "codex", `
 let tries = 0, buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -6926,9 +6933,7 @@ process.stdin.on("data", (chunk) => {
     process.stdout.write(JSON.stringify(body) + "\\n");
   }
 });
-`,
-      { mode: 0o755 }
-    );
+`);
     cp.resolveCliBinary = () => mockCodexBin;
     cp._sleep = async () => {};
     const mkRoute = (p) => ({ path: p, scheme: "vscode", authority: "openai.chatgpt", query: "windowId=1", with: ({ path: np }) => mkRoute(np) });
@@ -7043,10 +7048,7 @@ test("MH-CONVERGE-02: Codex sameThread/roundtrip navigation compensation, unifie
     apply(sidA);
     let turnStarts = 0;
     let turnTarget = "";
-    const mockCodexBin = path.join(home, "mock-codex");
-    fs.writeFileSync(
-      mockCodexBin,
-      `#!${process.execPath}
+    const mockCodexBin = nodeCliFixture(home, "codex", `
 const fs = require("node:fs");
 let tries = 0, buf = "";
 process.stdin.setEncoding("utf8");
@@ -7067,9 +7069,7 @@ process.stdin.on("data", (chunk) => {
     }
     process.stdout.write(JSON.stringify(body) + "\\n");
   }
-});`,
-      { mode: 0o755 }
-    );
+});`);
     cp.resolveCliBinary = () => mockCodexBin;
     cp._sleep = async () => {};
     const mkRoute = (p) => ({ path: p, scheme: "vscode", authority: "openai.chatgpt", query: "windowId=1", with: ({ path: np }) => mkRoute(np) });
