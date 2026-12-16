@@ -1771,23 +1771,22 @@ test("Round-4 regression checks (R1, R2, R3, R4, R6, R7, R8, R9, R12)", async (t
       protocolNote: "Partial-First",
       roles: [{ id: "lead", title: "Lead", harness: "antigravity" }],
     }, null, 2) + "\n";
-    fs.writeFileSync(
-      pendingFile,
-      JSON.stringify({
-        version: 1,
-        hadCharterFile: false,
-        previousCharterText: null,
-        targetCharterText: firstCharterText,
-        targetTasksText: '{"version":1,"goal":"Goal-First","tasks":[]}\n',
-      }) + "\n",
-      "utf8"
-    );
-    fs.writeFileSync(charterFile, firstCharterText, "utf8");
+    // 按实际提交顺序独占创建恢复日志，再原子替换契约。保留尚未完成的看板写入。
+    const { atomicWriteTextSync } = require("../../src/core/fileStore");
+    function interruptCommit(previousCharterText, targetCharterText, targetTasksText) {
+      const journal = {
+        version: 1, hadCharterFile: previousCharterText !== null,
+        previousCharterText, targetCharterText, targetTasksText,
+      };
+      fs.writeFileSync(pendingFile, JSON.stringify(journal) + "\n", { flag: "wx" });
+      atomicWriteTextSync(charterFile, targetCharterText, { expectedText: previousCharterText });
+    }
+    interruptCommit(null, firstCharterText, '{"version":1,"goal":"Goal-First","tasks":[]}\n');
 
     const afterFirstCrash = charterApi.readConsistentSquadSnapshot({ projectPath, projectName: "Repo", baseHome: home });
     assert.equal(afterFirstCrash.charter, null, "interrupted first-create commit must roll back orphan charter.json");
-    assert.equal(fs.existsSync(pendingFile), false);
-    assert.equal(fs.existsSync(charterFile), false);
+    assert.throws(() => fs.readFileSync(pendingFile), { code: "ENOENT" });
+    assert.throws(() => fs.readFileSync(charterFile), { code: "ENOENT" });
 
     // 2) 正常提交第一轮，再模拟第二轮写完 charter.json 后中断 -> 必须完整回滚到第一轮，绝不出现新角色配旧任务
     const c1 = charterApi.commitCharterWithTaskDag({
@@ -1809,43 +1808,21 @@ test("Round-4 regression checks (R1, R2, R3, R4, R6, R7, R8, R9, R12)", async (t
       revision: 2,
       protocolNote: "Protocol-Round-2",
     }, null, 2) + "\n";
-    fs.writeFileSync(
-      pendingFile,
-      JSON.stringify({
-        version: 1,
-        hadCharterFile: true,
-        previousCharterText: prevCharterText,
-        targetCharterText: c2CharterText,
-        targetTasksText: '{"version":1,"goal":"Goal-Round-2","tasks":[]}\n',
-      }) + "\n",
-      "utf8"
-    );
-    fs.writeFileSync(charterFile, c2CharterText, "utf8");
+    interruptCommit(prevCharterText, c2CharterText, '{"version":1,"goal":"Goal-Round-2","tasks":[]}\n');
 
     const afterUpdateCrash = charterApi.readConsistentSquadSnapshot({ projectPath, projectName: "Repo", baseHome: home });
     assert.equal(afterUpdateCrash.charter.revision, c1.charter.revision);
     assert.equal(afterUpdateCrash.charter.protocolNote, "Protocol-Round-1");
     assert.equal(afterUpdateCrash.board.goal, "Goal-Round-1");
-    assert.equal(fs.existsSync(pendingFile), false);
+    assert.throws(() => fs.readFileSync(pendingFile), { code: "ENOENT" });
 
     // 3) 两个目标文件均已完整落盘后进程在删 pendingFile 前中断 -> 必须前滚保留新状态
     const currentTasksText = fs.readFileSync(tasksFile, "utf8");
-    fs.writeFileSync(
-      pendingFile,
-      JSON.stringify({
-        version: 1,
-        hadCharterFile: true,
-        previousCharterText: prevCharterText,
-        targetCharterText: c2CharterText,
-        targetTasksText: currentTasksText,
-      }) + "\n",
-      "utf8"
-    );
-    fs.writeFileSync(charterFile, c2CharterText, "utf8");
+    interruptCommit(prevCharterText, c2CharterText, currentTasksText);
     const afterRollForward = charterApi.readConsistentSquadSnapshot({ projectPath, projectName: "Repo", baseHome: home });
     assert.equal(afterRollForward.charter.revision, 2);
     assert.equal(afterRollForward.charter.protocolNote, "Protocol-Round-2");
-    assert.equal(fs.existsSync(pendingFile), false);
+    assert.throws(() => fs.readFileSync(pendingFile), { code: "ENOENT" });
 
     // 4) 共享记忆在锁内通过一致性快照生成，字符内容严格对应同一轮提交
     const c3 = charterApi.commitCharterWithTaskDag({
@@ -3927,9 +3904,16 @@ test("Round-8 regressions (R8-01..R8-13): unified loop gates, single-delivery re
 
     // Corrupted ledger after confirmed delivery must preserve accepted receipt with bookkeepingWarning
     const ledgerFile = resolveProjectBucketDir(pRoute, "", home).ledgerFile;
-    const prevLedger = fs.existsSync(ledgerFile) ? fs.readFileSync(ledgerFile) : null;
+    const savedLedger = ledgerFile + ".before-test";
+    let ledgerSaved = false;
     replyOverride = (r) => {
-      fs.writeFileSync(ledgerFile, "[corrupted-json");
+      try {
+        fs.renameSync(ledgerFile, savedLedger);
+        ledgerSaved = true;
+      } catch (err) {
+        if (err.code !== "ENOENT") throw err;
+      }
+      fs.writeFileSync(ledgerFile, "[corrupted-json", { flag: "wx" });
       return r;
     };
     let resilientAck;
@@ -3943,7 +3927,7 @@ test("Round-8 regressions (R8-01..R8-13): unified loop gates, single-delivery re
       });
     } finally {
       replyOverride = null;
-      if (prevLedger) fs.writeFileSync(ledgerFile, prevLedger);
+      if (ledgerSaved) fs.renameSync(savedLedger, ledgerFile);
       else fs.rmSync(ledgerFile, { force: true });
     }
     assert.equal(resilientAck.accepted, true);
@@ -4131,7 +4115,7 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
             sessions.push({ projectPath: request.projectPath, harness: h, id: sessionId, title: "auto" });
           }
           const baseReceipt = { ok: true, accepted: true, dispatched: true, harness: h, sessionId, via: "extension" };
-          return replyOverride ? replyOverride(baseReceipt, request) : baseReceipt;
+          return replyOverride ? replyOverride() : baseReceipt;
         },
       };
       return sendSideChatHandoff({ registry, vscode: { workspace: { isTrusted: true } }, bridge: {}, baseHome: home }, request);
@@ -4673,7 +4657,6 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
 test("Round-10 regressions (R10-01..R10-14): topological reviewer inference, cross-process charter/approval sync, cascade dependent rollback, crash commit replay, retired-cycle isolation, deliverySeq subject guard, deterministic artifact reconcile, Mark-sent grant, workflow resume & Codex turn/route/SQLite bounds", async (t) => {
   const { DatabaseSync } = require("node:sqlite");
   const charterApi = require("../../src/core/collaborationCharter");
-  const { resolveProjectBucketDir } = require("../../src/core/gitWorkspace");
   const { CodexProvider } = require("../../src/providers/codexProvider");
   const { registerSideChatWindow } = require("../../src/core/sideChatTransport");
   const { sendSideChatHandoff } = require("../../src/services/codexHandoff");
@@ -4721,7 +4704,7 @@ test("Round-10 regressions (R10-01..R10-14): topological reviewer inference, cro
             sessions.push({ projectPath: request.projectPath, harness: h, id: sessionId, title: "auto" });
           }
           const baseReceipt = { ok: true, accepted: true, dispatched: true, harness: h, sessionId, via: "extension" };
-          return onBeforeReply ? await onBeforeReply(baseReceipt, request) : baseReceipt;
+          return onBeforeReply ? onBeforeReply(baseReceipt) : baseReceipt;
         },
       };
       return sendSideChatHandoff({ registry, vscode: { workspace: { isTrusted: true } }, bridge: {}, baseHome: home }, request);
@@ -5123,7 +5106,6 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
   const { createRichDoc, patchDocSection } = require("../../src/core/studioArtifacts");
   const { quotaFailure } = require("../../src/core/workflowCli");
   const cliProcesses = require("../../src/core/cliProcesses");
-  const { CodexProvider } = require("../../src/providers/codexProvider");
   const { packageVsix, verifyPackagedVsix } = require("../../scripts/package-vsix");
 
   const { home, openDb } = databaseFixture(t, "mhh-r11-b1-");
@@ -6722,9 +6704,7 @@ test("MH-CONVERGE-01 regressions: upstream replacement Tester guard, unbound fir
   const { ensureNoPendingSessionFileMoveTx, resolvePendingSessionMoveTxPath } = require("../../src/core/fileTreeSync");
   const { inspectVsixPackage, packageVsix } = require("../../scripts/package-vsix");
   const { CodexProvider } = require("../../src/providers/codexProvider");
-  const cliMod = require("../../src/core/cliProcesses");
   const { DatabaseSync } = require("node:sqlite");
-  const { EventEmitter } = require("node:events");
   const Module = require("node:module");
 
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mhh-converge-01-")));
