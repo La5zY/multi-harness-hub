@@ -4135,6 +4135,13 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
     else process.env.MHH_HOME = prevMhhHome;
   });
 
+  const parsePromptArgs = (prompt) =>
+    Object.fromEntries(
+      [...prompt.matchAll(/\b(fromRole|round|cycleId|taskId|expectedRevision|expectedBoardVersion): (?:"([^"]+)"|(\d+))/g)].map(
+        (m) => [m[1], m[2] || Number(m[3])]
+      )
+    );
+
   // 1) R9-01: tools/list schema parity + verbatim prompt parameter replay across bound & unbound squads + human reject & final release
   {
     const listRpc = await handleMcpJsonRpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
@@ -4142,13 +4149,6 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
     for (const key of ["cycleId", "round", "taskId", "expectedTaskVersion", "expectedRevision", "expectedBoardVersion"]) {
       assert.ok(squadProps.includes(key), `hub_squad_orchestrate schema must declare ${key}`);
     }
-
-    const parsePromptArgs = (prompt) =>
-      Object.fromEntries(
-        [...prompt.matchAll(/\b(fromRole|round|cycleId|taskId|expectedRevision|expectedBoardVersion): (?:"([^"]+)"|(\d+))/g)].map(
-          (m) => [m[1], m[2] || Number(m[3])]
-        )
-      );
 
     for (const unbound of [false, true]) {
       const pReplay = addProj(unbound ? "r9-01-unbound" : "r9-01-bound");
@@ -4435,7 +4435,15 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
       summary: "Deliver A",
       artifactId: docA,
     });
-    const revTaskId = getProjectTaskBoard({ projectPath: pArt, baseHome: home }).tasks.find((task) => task.role === "reviewer").id;
+    // 收件者只使用交接提示给出的任务编号。单独核对磁盘与提示一致，避免测试从看板补齐缺失字段。
+    const reviewRequest = parsePromptArgs(subA.nextPrompt);
+    const revTaskId = reviewRequest.taskId;
+    assert.equal(reviewRequest.fromRole, "reviewer");
+    assert.equal(reviewRequest.round, 1);
+    assert.equal(reviewRequest.cycleId, subA.cycleId);
+    assert.ok(revTaskId);
+    const persisted = getProjectTaskBoard({ projectPath: pArt, baseHome: home });
+    assert.equal(revTaskId, persisted.tasks.find(task => task.role === "reviewer").id);
     await executeMcpTool("hub_squad_orchestrate", {
       operation: "advance_loop",
       projectPath: pArt,
@@ -5570,7 +5578,9 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
     const fx242 = buildRealFixture("fx-2.4.2.vsix", { version: "2.4.2" });
     const fx243 = buildRealFixture("fx-2.4.3.vsix", { version: "2.4.3" });
     const fx244 = buildRealFixture("fx-2.4.4.vsix", { version: "2.4.4" });
-    const fx250 = buildRealFixture("fx-2.5.0.vsix", { version: "2.5.0" });
+    const currentStem = `${basePkg.name}-${basePkg.version}`;
+    const currentName = currentStem + ".vsix";
+    const currentFixture = buildRealFixture("fx-current.vsix");
     const fxTools = buildRealFixture("fx-tools.vsix", { name: "multi-harness-hub-tools", version: "1.0.0" });
     const fxOtherPub = buildRealFixture("fx-other-pub.vsix", { publisher: "other-publisher", version: "2.3.7" });
 
@@ -5615,8 +5625,8 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
     corruptCompressedJs(newerCorrupt);
     const olderCorrupt = place(d1, fx243, "multi-harness-hub-2.4.0.vsix", -800);
     corruptCompressedJs(olderCorrupt);
-    const existing250 = place(d1, fx250, "multi-harness-hub-2.5.0.vsix", -200);
-    const sha250Before = sha256Of(existing250);
+    const existingCurrent = place(d1, currentFixture, currentName, -200);
+    const currentShaBefore = sha256Of(existingCurrent);
     const subDir = path.join(d1, "nested");
     fs.mkdirSync(subDir);
     fs.copyFileSync(fx243, path.join(subDir, "multi-harness-hub-2.4.3.vsix"));
@@ -5633,7 +5643,7 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
         }),
       /VSIX verification failed/
     );
-    assert.equal(sha256Of(existing250), sha250Before, "PKG08: corrupt new build must not overwrite existing 2.5.0");
+    assert.equal(sha256Of(existingCurrent), currentShaBefore, "PKG08: corrupt new build must not overwrite the existing build");
     assert.equal(fs.existsSync(path.join(d1, "multi-harness-hub-2.4.3.vsix")), true, "PKG08: failed build must not prune 2.4.3");
 
     // Valid build prunes ONLY verified excess 2.4.3; keeps 2.4.4 rollback, .keep, evidence, same-prefix tools, other-publisher, and both corrupt files
@@ -5648,7 +5658,7 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
     assert.equal(verifyPackagedVsix(built1.outFile, basePkg).ok, true);
     assert.deepEqual(built1.retention.removed, ["multi-harness-hub-2.4.3.vsix"]);
     for (const mustRemain of [
-      "multi-harness-hub-2.5.0.vsix",
+      currentName,
       "multi-harness-hub-2.4.4.vsix",
       "multi-harness-hub-2.4.1.vsix",
       "multi-harness-hub-2.4.2-audit-evidence.vsix",
@@ -5663,30 +5673,30 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
 
     // PKG09: Same-version target protected by .keep must NOT be overwritten
     const d2 = fs.mkdtempSync(path.join(home, "vsix-dist-2-"));
-    const keep250 = place(d2, fx250, "multi-harness-hub-2.5.0.vsix", -100);
-    const keep250Sha = sha256Of(keep250);
-    fs.writeFileSync(`${keep250}.keep`, "pinned\n");
+    const keepCurrent = place(d2, currentFixture, currentName, -100);
+    const keepCurrentSha = sha256Of(keepCurrent);
+    fs.writeFileSync(`${keepCurrent}.keep`, "pinned\n");
     assert.throws(
       () => packageVsix({ rootDir: candidateRoot, distDir: d2, skipTests: true, quiet: true }),
       /Refusing to overwrite protected or unverified VSIX target/
     );
-    assert.equal(sha256Of(keep250), keep250Sha, "PKG09: protected 2.5.0 SHA-256 must stay intact");
+    assert.equal(sha256Of(keepCurrent), keepCurrentSha, "PKG09: protected build SHA-256 must stay intact");
 
     // PKG10: Rebuilding same version when it is the sole valid rollback build preserves prior build SHA-256
     const d3 = fs.mkdtempSync(path.join(home, "vsix-dist-3-"));
-    const solo250 = place(d3, fx250, "multi-harness-hub-2.5.0.vsix", -100);
-    const solo250Sha = sha256Of(solo250);
+    const soloCurrent = place(d3, currentFixture, currentName, -100);
+    const soloCurrentSha = sha256Of(soloCurrent);
     packageVsix({ rootDir: candidateRoot, distDir: d3, skipTests: true, quiet: true });
     const d3Files = fs.readdirSync(d3).filter((n) => n.endsWith(".vsix"));
     assert.equal(d3Files.length, 2, "PKG10: solo same-version rebuild should preserve prior rollback alongside new build");
     assert.ok(
-      d3Files.some((n) => n !== "multi-harness-hub-2.5.0.vsix" && sha256Of(path.join(d3, n)) === solo250Sha),
-      "PKG10: original 2.5.0 SHA-256 must be preserved as rollback"
+      d3Files.some((n) => n !== currentName && sha256Of(path.join(d3, n)) === soloCurrentSha),
+      "PKG10: original build SHA-256 must be preserved as rollback"
     );
 
     // PKG11 (B1-03): Corrupt or unverified file sitting at the exact same-version outFile path must NEVER be overwritten
     const d4 = fs.mkdtempSync(path.join(home, "vsix-dist-4-"));
-    const corruptTarget = place(d4, fx250, "multi-harness-hub-2.5.0.vsix", -100);
+    const corruptTarget = place(d4, currentFixture, currentName, -100);
     corruptCompressedJs(corruptTarget);
     const corruptTargetSha = sha256Of(corruptTarget);
     assert.throws(
@@ -5696,7 +5706,7 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
     assert.equal(sha256Of(corruptTarget), corruptTargetSha, "PKG11: corrupt same-version target must stay intact");
 
     const d5 = fs.mkdtempSync(path.join(home, "vsix-dist-5-"));
-    const garbageTarget = path.join(d5, "multi-harness-hub-2.5.0.vsix");
+    const garbageTarget = path.join(d5, currentName);
     fs.writeFileSync(garbageTarget, "NOT-A-VALID-VSIX-ARCHIVE-PAYLOAD", "utf8");
     const garbageSha = sha256Of(garbageTarget);
     assert.throws(
@@ -5707,16 +5717,16 @@ test("Round-11 & B1 (R11-01..R11-07, WF1..WF3, VSIX verify-before-prune retentio
 
     // PKG12 (B1-04): Sole valid same-version build when predicted -prev-<sha8>.vsix backup path is occupied by a corrupt file
     const d6 = fs.mkdtempSync(path.join(home, "vsix-dist-6-"));
-    const soloColl = place(d6, fx250, "multi-harness-hub-2.5.0.vsix", -100);
+    const soloColl = place(d6, currentFixture, currentName, -100);
     const soloCollSha = sha256Of(soloColl);
-    const occupiedPath = path.join(d6, `multi-harness-hub-2.5.0-prev-${soloCollSha.slice(0, 8)}.vsix`);
+    const occupiedPath = path.join(d6, `${currentStem}-prev-${soloCollSha.slice(0, 8)}.vsix`);
     fs.writeFileSync(occupiedPath, "CORRUPT-OCCUPYING-BACKUP-SLOT", "utf8");
     const occupiedSha = sha256Of(occupiedPath);
     packageVsix({ rootDir: candidateRoot, distDir: d6, skipTests: true, quiet: true });
     assert.equal(sha256Of(occupiedPath), occupiedSha, "PKG12: colliding corrupt file must NOT be overwritten or deleted");
-    const altBackup = path.join(d6, `multi-harness-hub-2.5.0-prev-${soloCollSha.slice(0, 8)}-2.vsix`);
+    const altBackup = path.join(d6, `${currentStem}-prev-${soloCollSha.slice(0, 8)}-2.vsix`);
     assert.equal(fs.existsSync(altBackup), true, "PKG12: sole valid rollback must be preserved at alternate free path");
-    assert.equal(sha256Of(altBackup), soloCollSha, "PKG12: alternate backup SHA-256 must match original valid 2.5.0");
+    assert.equal(sha256Of(altBackup), soloCollSha, "PKG12: alternate backup SHA-256 must match original valid build");
   }
 
   // 7) B1-02 overnight regressions: whole-word reviewer inference, appended cycle isolation, CLI maxRounds freeze, stale preset delete, and Codex nav edge cases
