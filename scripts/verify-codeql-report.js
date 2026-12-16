@@ -20,7 +20,14 @@ function verifyCodeQLReport(report) {
         run.invocations?.some(i => i.executionSuccessful === false)) {
       throw new Error("Incomplete CodeQL analysis");
     }
-    if (run.results.length) throw new Error("CodeQL reported " + run.results.length + " finding(s)");
+    if (run.results.length) {
+      // GitHub 会合并或过滤结果。保留原始报告的定位信息，不打印源码和消息正文。
+      const summary = new Set(run.results.map(result => {
+        const at = result?.locations?.[0]?.physicalLocation;
+        return JSON.stringify([result?.ruleId, at?.artifactLocation?.uri, at?.region?.startLine]);
+      }));
+      throw new Error(`CodeQL reported ${run.results.length} finding(s)\n${[...summary].join("\n")}`);
+    }
     for (const pack of [run.tool.driver, ...(run.tool.extensions || [])]) {
       for (const rule of pack.rules || []) rules.add(rule.id);
     }

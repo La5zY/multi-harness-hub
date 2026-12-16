@@ -154,6 +154,11 @@ test("release review requires security and quality rules plus an explicit empty 
   assert.throws(() => check(clean, { tool, results: [{ level: "note" }] }), /1 finding/);
   assert.throws(() => check({ tool: { driver: tool.driver }, results: [] }), /Missing expected/);
   assert.throws(() => check({ tool, results: Array(43).fill({}) }), /43 finding/);
+  const finding = { ruleId: "js/unused-local-variable", message: { text: "raw message" },
+    locations: [{ physicalLocation: { artifactLocation: { uri: "src/example.js" }, region: { startLine: 8 } } }] };
+  assert.throws(() => check({ tool, results: [finding, finding] }), {
+    message: 'CodeQL reported 2 finding(s)\n["js/unused-local-variable","src/example.js",8]',
+  });
 });
 
 test("公开命令、菜单、快捷键与三个 Webview 的消息都有实际接收入口", () => {
