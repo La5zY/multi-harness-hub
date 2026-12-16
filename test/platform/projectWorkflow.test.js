@@ -28,6 +28,25 @@ function nodeCliFixture(home, harness, source) {
   return shim;
 }
 
+// 侧聊在收到 turn/start 回执后即返回，模拟服务仍须发出匹配的终态才能正常关闭管道。
+function codexCliFixture(home, source) {
+  return nodeCliFixture(home, "codex", `
+function acknowledgeTurn(msg, id) {
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { turn: { id } } }));
+  console.log(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed",
+    params: { threadId: msg.params.threadId, turn: { id, status: "completed" } } }));
+}
+` + source);
+}
+
+// 测试失败或模拟进程仍在退出时，先等子进程释放工作目录，再由 t.after 清理目录。
+async function disposeCliFixture(provider) {
+  const { once } = require("node:events");
+  const exits = [...provider._activeChildren].map(child => once(child, "close", { signal: AbortSignal.timeout(5000) }));
+  provider.dispose();
+  await Promise.all(exits);
+}
+
 // Windows 不允许删除仍被 SQLite 占用的文件。在同一清理回调中保证先关闭再删目录。
 function databaseFixture(t, prefix) {
   const { DatabaseSync } = require("node:sqlite");
@@ -3560,7 +3579,7 @@ test("Round-7 regressions, universal peer Side Chat handoff & Builder-Reviewer a
 
     const stateFlagFile = path.join(codexHome, "writer-lock-state.json");
     fs.writeFileSync(stateFlagFile, JSON.stringify({ locked: true }), "utf8");
-    const fakeCli = nodeCliFixture(codexHome, "codex", `
+    const fakeCli = codexCliFixture(codexHome, `
 const fs = require("node:fs");
 const readline = require("node:readline");
 const stateFile = ${JSON.stringify(stateFlagFile)};
@@ -3583,14 +3602,12 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "turn/start") {
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-ok" } } }) + "\\n");
-    return;
+    acknowledgeTurn(msg, "turn-ok");
   }
 });
 `);
 
     const cp = new CodexProvider({ baseHome: codexHome });
-    t.after(() => cp.dispose());
     cp.resolveCliBinary = () => fakeCli;
     cp._sleep = async () => {};
 
@@ -3631,29 +3648,33 @@ rl.on("line", (line) => {
       },
     };
 
-    // Idle thread releases lock via "/" and resumes cleanly
-    const idleReceipt = await cp.sendPromptInExtension(vscodeStub, {
-      prompt: "Audit Round 8",
-      projectPath: projCodex,
-      sessionId: idleSid,
-      sideChatHandoff: true,
-    });
-    assert.equal(idleReceipt.accepted, true);
-    assert.equal(idleReceipt.sessionId, idleSid);
-    assert.deepEqual(openedPaths, ["/", `/local/${idleSid}`]);
+    try {
+      // Idle thread releases lock via "/" and resumes cleanly
+      const idleReceipt = await cp.sendPromptInExtension(vscodeStub, {
+        prompt: "Audit Round 8",
+        projectPath: projCodex,
+        sessionId: idleSid,
+        sideChatHandoff: true,
+      });
+      assert.equal(idleReceipt.accepted, true);
+      assert.equal(idleReceipt.sessionId, idleSid);
+      assert.deepEqual(openedPaths, ["/", `/local/${idleSid}`]);
 
-    // Actively running turn must NEVER navigate away to "/"
-    fs.writeFileSync(stateFlagFile, JSON.stringify({ locked: true }), "utf8");
-    focusedSid = busySid;
-    openedPaths.length = 0;
-    const busyReceipt = await cp.sendPromptInExtension(vscodeStub, {
-      prompt: "Do not interrupt active turn",
-      projectPath: projCodex,
-      sessionId: busySid,
-      sideChatHandoff: true,
-    });
-    assert.equal(busyReceipt.accepted, false);
-    assert.deepEqual(openedPaths, []);
+      // Actively running turn must NEVER navigate away to "/"
+      fs.writeFileSync(stateFlagFile, JSON.stringify({ locked: true }), "utf8");
+      focusedSid = busySid;
+      openedPaths.length = 0;
+      const busyReceipt = await cp.sendPromptInExtension(vscodeStub, {
+        prompt: "Do not interrupt active turn",
+        projectPath: projCodex,
+        sessionId: busySid,
+        sideChatHandoff: true,
+      });
+      assert.equal(busyReceipt.accepted, false);
+      assert.deepEqual(openedPaths, []);
+    } finally {
+      await disposeCliFixture(cp);
+    }
   }
 });
 
@@ -6891,7 +6912,6 @@ test("MH-CONVERGE-01 regressions: upstream replacement Tester guard, unbound fir
   {
     const navHome = fs.mkdtempSync(path.join(home, "conv-nav-"));
     const cp = new CodexProvider({ baseHome: navHome });
-    t.after(() => cp.dispose());
     const sidA = "01a25b4e-0000-4000-8000-000000000111";
     const sidB = "01a25b4e-0000-4000-8000-000000000222";
     const sidC = "01a25b4e-0000-4000-8000-000000000333";
@@ -6913,7 +6933,7 @@ test("MH-CONVERGE-01 regressions: upstream replacement Tester guard, unbound fir
       appendLog(`thread_stream_view_activity_changed conversationId=${id} active=true`);
     }
     applyFocus(sidA);
-    const mockCodexBin = nodeCliFixture(navHome, "codex", `
+    const mockCodexBin = codexCliFixture(navHome, `
 let tries = 0, buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -6928,7 +6948,8 @@ process.stdin.on("data", (chunk) => {
     if (msg.method === "thread/resume") {
       body = ++tries === 1 ? { id: msg.id, error: { message: "already has an active writer" } } : { id: msg.id, result: { thread: { id: ${JSON.stringify(sidA)} } } };
     } else if (msg.method === "turn/start") {
-      body = { id: msg.id, result: { turn: { id: "turn-new" } } };
+      acknowledgeTurn(msg, "turn-new");
+      continue;
     }
     process.stdout.write(JSON.stringify(body) + "\\n");
   }
@@ -6972,6 +6993,7 @@ process.stdin.on("data", (chunk) => {
       assert.equal(cp.detectFocusedSession().sessionId, sidC);
     } finally {
       db.close();
+      await disposeCliFixture(cp);
     }
 
     // VSIX static entrypoint & dependency check
@@ -7048,7 +7070,7 @@ test("MH-CONVERGE-02: Codex sameThread/roundtrip navigation compensation, unifie
     apply(sidA);
     let turnStarts = 0;
     let turnTarget = "";
-    const mockCodexBin = nodeCliFixture(home, "codex", `
+    const mockCodexBin = codexCliFixture(home, `
 const fs = require("node:fs");
 let tries = 0, buf = "";
 process.stdin.setEncoding("utf8");
@@ -7065,7 +7087,8 @@ process.stdin.on("data", (chunk) => {
       body = ++tries === 1 ? { id: msg.id, error: { message: "already has an active writer" } } : { id: msg.id, result: { thread: { id: msg.params.threadId } } };
     } else if (msg.method === "turn/start") {
       fs.appendFileSync(${JSON.stringify(path.join(home, "turns.log"))}, msg.params.threadId + "\\n");
-      body = { id: msg.id, result: { turn: { id: "t1" } } };
+      acknowledgeTurn(msg, "t1");
+      continue;
     }
     process.stdout.write(JSON.stringify(body) + "\\n");
   }
@@ -7127,8 +7150,8 @@ process.stdin.on("data", (chunk) => {
       assert.equal(sidTag(focus), expectedTarget, `${sc}: final focus should be ${expectedTarget}`);
       assert.equal(sidTag(cp.detectFocusedSession().sessionId), expectedTarget, `${sc}: detected focus should be ${expectedTarget}`);
     } finally {
-      cp.dispose();
       db.close();
+      await disposeCliFixture(cp);
     }
   }
 
