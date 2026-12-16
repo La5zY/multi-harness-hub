@@ -2,7 +2,13 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
-## [2.5.0] - 2026-12-16
+## [2.5.1] - 2026-12-16
+
+This update includes the 2.5.0 changes below. The 2.5.0 candidate was held before publication.
+
+- Live Room task assignments now send only task fields and an optional author. Local project paths and workflow metadata stay on the sender's machine when assigning a task.
+
+## [2.5.0] - 2026-12-16 (release candidate)
 
 - Open **Squad** in Nexus to assign project roles, bind conversations and save reusable presets. The workflow expands in place only when needed.
 - Hand work between Antigravity, Codex and Claude Code. Hub checks the destination and holds uncertain deliveries for review to prevent duplicate sends.

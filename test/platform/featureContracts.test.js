@@ -231,7 +231,7 @@ test("Liquid Glass verifies the complete bundled CSS on install and same-marker 
   assert.equal(evaluateVibrancyTurnRailLiveState({ ...state, electronPid:102, electronBootMs:11000 }).liveInMemory, true);
 });
 
-test("真实 MCP 路由在临时项目中分项验证 42 个工具的输出、隔离和失败语义", async () => {
+test("真实 MCP 路由在临时项目中分项验证 42 个工具的输出、隔离和失败语义", async (t) => {
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-feature-matrix-"));
   const projectPath = path.join(baseHome, "repo");
   const oldHome = process.env.MHH_HOME, oldSide = process.env.MHH_EPHEMERAL_SIDE;
@@ -351,7 +351,20 @@ test("真实 MCP 路由在临时项目中分项验证 42 个工具的输出、�
     assert.equal(live.goal,"ship");
     assert.match(live.sharedMemoryMd,/unique fixture note/);
     const beforeAssignment = live.stateRevision;
-    await call("hub_room_assign_task",{title:"keep",assignee:"claude"});
+    // 断言真实回环请求体，防止服务端忽略多余字段后掩盖客户端误传本机数据。
+    const task = { taskId: "assignment", title: "keep", description: "review",
+      assignee: "claude", assignedPeer: "Tester", status: "approved", artifactId: doc.id, author: "Lead" };
+    const writes = t.mock.method(require("node:http").ClientRequest.prototype, "write");
+    try {
+      await call("hub_room_assign_task", { title: "invalid", description: { path: projectPath } }, false);
+      assert.equal(live.stateRevision, beforeAssignment);
+      await call("hub_room_assign_task", { ...task, expectedBoardVersion: "local-only", extra: { path: projectPath } });
+      const chunks = writes.mock.calls.filter(c => c.this.path.endsWith("/tasks/assign"))
+        .map(c => Buffer.from(c.arguments[0]));
+      assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), task);
+    } finally {
+      writes.mock.restore();
+    }
     assert.notEqual(live.stateRevision,beforeAssignment);
     await call("hub_room_share_artifact",{...sync,expectedRevision:beforeAssignment},false);
     const bucket = require("../../src/core/studioArtifacts").resolveProjectBucketDir(projectPath, "", baseHome);

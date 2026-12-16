@@ -207,7 +207,7 @@ async function _callActiveRoom(method, subPath, body = null, projectPath = "") {
 }
 
 /* ==========================================================================
- * 完整 40 项 MCP 工具 Schema 定义（供 Antigravity、Codex、Claude Code 自动按需调用）
+ * MCP 工具 Schema 定义（供 Antigravity、Codex、Claude Code 自动按需调用）
  * ========================================================================== */
 
 // 生成 JSON Schema 字符串类型属性定义
@@ -636,6 +636,7 @@ const MCP_TOOLS = [
     "hub_room_assign_task",
     "Assign or update a Task DAG item for a peer device/agent in the active Live Collaboration Room.",
     {
+      author: S("Display name for the room activity log"),
       taskId: S(),
       title: S(),
       description: S(),
@@ -1599,8 +1600,15 @@ async function _executeStudioAndRoomTool(name, args, projectPath, projectName) {
         },
         projectPath
       );
-    case "hub_room_assign_task":
-      return _callActiveRoom("POST", "tasks/assign", args, projectPath);
+    case "hub_room_assign_task": {
+      // 本机项目路径只用于选择房间。接收方只需要任务字段与活动记录中的署名。
+      const { taskId, title, description, assignee, assignedPeer, status, artifactId, author } = args;
+      const task = { taskId, title, description, assignee, assignedPeer, status, artifactId, author };
+      if (Object.values(task).some(value => value !== undefined && typeof value !== "string")) {
+        return { ok: false, error: "Room task fields must be strings" };
+      }
+      return _callActiveRoom("POST", "tasks/assign", task, projectPath);
+    }
     case "hub_room_expose_port":
       return _callActiveRoom("POST", "ports/expose", { port: args.port, label: args.label || `Service :${args.port}` }, projectPath);
     default:
