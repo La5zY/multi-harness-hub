@@ -1206,6 +1206,11 @@ class ProviderRegistry {
           const assigned = assignSessionToProject({ ...args, expectedTarget: destination, expectedAssignments });
           if (!assigned.ok) throw Error(assigned.error);
           return { ...assigned, movedFiles: selected.length };
+        }, {
+          kind: "projectOverride",
+          sessionKey: key,
+          targetProjectPath: destination?.path || projectPath,
+          targetDiskIdentity: destination?.diskIdentity || "",
         });
       });
     } else {

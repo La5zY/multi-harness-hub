@@ -72,6 +72,11 @@ function recoverDeadOwner(lockPath) {
   }
 }
 
+function isFileLockHeldInProcess(targetPath) {
+  if (!targetPath) return false;
+  return _inProcessHeldLocks.has(`${path.resolve(String(targetPath))}.mhh.lock`);
+}
+
 // 在跨进程锁内写入。仅回收能证明 PID 已退出的主锁；不按修改时间猜测空锁的所有者。
 function withFileLockSync(targetPath, fn, { timeoutMs = 2500 } = {}) {
   const resolved = path.resolve(String(targetPath));
@@ -211,4 +216,12 @@ function atomicMutateJsonSync(filePath, fallbackValue, mutatorFn) {
   });
 }
 
-module.exports = { withFileLockSync, atomicWriteTextSync, matchesRegularFile, atomicMutateJsonSync, readJsonStore, isJsonObject };
+module.exports = {
+  withFileLockSync,
+  isFileLockHeldInProcess,
+  atomicWriteTextSync,
+  matchesRegularFile,
+  atomicMutateJsonSync,
+  readJsonStore,
+  isJsonObject,
+};

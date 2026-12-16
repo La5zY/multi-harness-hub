@@ -1127,9 +1127,9 @@ async function run() {
     await toolsButton.press("Enter");
     const toolsMenu = page.getByRole("menu", { name: "Tools" });
     await toolsMenu.waitFor();
-    assert.doesNotMatch(await toolsMenu.innerText(), /tokens?|12K|76K|195K/i);
-    const maintenance = toolsMenu.getByRole("menuitem", { name: /Environment & Maintenance/ });
-    assert.equal(await maintenance.locator(".popover-harness").textContent(), "Health, orphans & settings");
+    assert.doesNotMatch(await toolsMenu.innerText(), /tokens?|12K|76K|195K|Sync MCP/i);
+    const advancedSettings = toolsMenu.getByRole("menuitem", { name: /Advanced Settings/ });
+    assert.equal(await advancedSettings.locator(".popover-harness").textContent(), "Configuration, MCP & maintenance");
     await toolsButton.press("Tab");
     assert.equal(await toolsMenu.getByRole("menuitem").first().evaluate(el => el === document.activeElement), true);
     await page.keyboard.press("Escape");

@@ -844,9 +844,28 @@
     ev.stopImmediatePropagation();
     const dropId = ++nextDropId;
     exitDropzoneMode(dropId);
-    const payload = await readDroppedPayload(captured);
-    vscode.postMessage({ type: "attachDroppedFiles", dropId, dragId: captured.internal?.dragId, dragRevision: revision,
-      ...(ev.altKey ? { previewOnly: true } : {}), ...payload });
+    const previewOnly = Boolean(ev.altKey);
+    // 宿主已在 exitDropzoneMode(dropId) 的松手登记中按 (bridge, harness) 占位保序；网页并行读取并立即回传载荷，异常时回报失败以释放占位
+    try {
+      const payload = await readDroppedPayload(captured);
+      vscode.postMessage({
+        type: "attachDroppedFiles",
+        dropId,
+        dragId: captured.internal?.dragId,
+        dragRevision: revision,
+        ...(previewOnly ? { previewOnly: true } : {}),
+        ...payload,
+      });
+    } catch (err) {
+      vscode.postMessage({
+        type: "attachDroppedFiles",
+        dropId,
+        dragRevision: revision,
+        filePaths: [],
+        entries: [],
+        failures: [{ path: "", error: String(err?.message || err || "Failed to read dropped files") }],
+      });
+    }
   }, true);
 
   window.addEventListener("resize", () => {

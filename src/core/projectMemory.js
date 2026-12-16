@@ -32,6 +32,7 @@ const { recordPathRemap, applyPathRemaps, readPathRemapStore, resolvePathRemapSt
 const {
   readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, locateMovedDataDirectory, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
+  projectBucketLocation,
 } = require("./projectFolderStore");
 const { readFileHeadTailUtf8 } = require("./fileChangeCache");
 const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
@@ -40,8 +41,11 @@ const {
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
   listStudioArtifacts,
-  getProjectTaskBoard,
 } = require("./studioArtifacts");
+const {
+  readConsistentSquadSnapshot,
+  formatCharterMarkdownSection,
+} = require("./collaborationCharter");
 
 const AUTO_SYNC_START = "<!-- HUB:AUTO-SYNC:START -->";
 const AUTO_SYNC_END = "<!-- HUB:AUTO-SYNC:END -->";
@@ -157,6 +161,28 @@ function _extractPinnedSection(existingMd) {
   const heading = /## Pinned Project Context & Architecture Notes/i.exec(existingMd);
   if (!heading) return null;
   return pinnedMarkdown(existingMd.slice(heading.index + heading[0].length));
+}
+
+// 手动交接只取已保存的置顶段。预览不执行项目同步，也不采集其他助手的记忆和规则。
+function readProjectPinsForPreview(projectPath, baseHome = HOME) {
+  const canonicalRoot = resolveCanonicalProjectRoot(projectPath, baseHome);
+  if (!canonicalRoot || canonicalRoot !== normalizePath(projectPath)) {
+    throw Error("Target project changed. Reopen the project before adding pins.");
+  }
+  const { dir } = projectBucketLocation(canonicalRoot, "", baseHome);
+  const memoryFile = path.join(dir, "SHARED_MEMORY.md");
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+      !fs.lstatSync(memoryFile, { throwIfNoEntry: false })?.isFile()) {
+    throw Error("No current shared memory file found. For older projects, paste selected notes manually.");
+  }
+  const head = readFileHeadTailUtf8(memoryFile, 64 * 1024, 0)?.head?.replace(/\r\n/g, "\n") || "";
+  if (head.split("\n", 2)[1] !== "> Workspace Root: `" + canonicalRoot + "`") {
+    throw Error("Shared memory does not identify this target project. Review SHARED_MEMORY.md manually.");
+  }
+  if (!head.includes("\n" + AUTO_SYNC_START + "\n" + RULES_HEADING)) {
+    throw Error("Cannot identify the pinned section. Review SHARED_MEMORY.md manually.");
+  }
+  return pinnedMarkdown(_extractPinnedSection(head) || "", true);
 }
 
 // 保存时保留手写原文，注入时只隐藏完整注释。两种读取方式都跳过 Markdown 代码示例中的标记。
@@ -341,89 +367,104 @@ function syncProjectSharedMemory({
     "",
     "## Pinned Project Context & Architecture Notes",
   ];
-  const mdLines = [AUTO_SYNC_START, RULES_HEADING];
+  const buildAutoSyncLines = () => {
+    const mdLines = [AUTO_SYNC_START, RULES_HEADING];
 
-  if (rules.length === 0) {
-    mdLines.push("- No project-local `AGENTS.md` or `CLAUDE.md` detected yet.");
-  } else {
-    for (const r of rules) {
-      mdLines.push(`### From \`${r.source}\``, r.content, "");
-    }
-  }
-
-  if (domainGlossary) {
-    mdLines.push("## Domain Glossary & Naming Rules (`CONTEXT.md`)", domainGlossary, "");
-  }
-
-  const taskBoard = getProjectTaskBoard({
-    projectPath: paths.canonicalRoot || projectPath,
-    projectName,
-    baseHome,
-  });
-  if (taskBoard.goal || (taskBoard.tasks && taskBoard.tasks.length > 0)) {
-    mdLines.push("## Multi-Agent Goal & Task DAG");
-    if (taskBoard.goal) mdLines.push(`> **Active Goal**: ${taskBoard.goal}`);
-    for (const t of (taskBoard.tasks || []).slice(0, 16)) {
-      const deps = t.dependsOn && t.dependsOn.length ? ` (after: ${t.dependsOn.join(", ")})` : "";
-      mdLines.push(
-        `- \`[${String(t.status || "proposed").toUpperCase()}]\` **${t.title}** (\`${t.id}\` → ${
-          HARNESS_LABELS[t.assignee] || t.assignee
-        }${deps})${t.resultSummary ? ` — ${t.resultSummary}` : ""}`
-      );
-    }
-    mdLines.push("");
-  }
-
-  const studioItems = listStudioArtifacts({
-    projectPath: paths.canonicalRoot || projectPath,
-    projectName,
-    baseHome,
-  });
-  if (studioItems.length > 0) {
-    mdLines.push("## Shared Studio Deliverables (Slides · Canvas · Docs — `@` Referenceable)");
-    for (const art of studioItems.slice(0, 12)) {
-      mdLines.push(
-        `- **[${art.kind.toUpperCase()}]** ${art.title} — \`${art.mentionUri}\` (Export: \`${art.exportPath}\`)`
-      );
-    }
-    mdLines.push("");
-  }
-
-  mdLines.push("## Active & Recent Multi-Agent Sessions in This Project");
-  if (peerLines.length === 0) {
-    mdLines.push("- No prior agent sessions recorded in this project yet.");
-  } else {
-    mdLines.push(...peerLines);
-  }
-
-  if (memories.length > 0) {
-    mdLines.push("", "## Cross-Harness Memory & Spec Highlights");
-    for (const m of memories.slice(0, 6)) {
-      mdLines.push(`- **${m.label}** (\`${m.path}\`): ${m.snippet}`);
-    }
-  }
-
-  if (ledgerLines.length > 0) {
-    mdLines.push("", "## Cross-Agent Coordination & Handoff Ledger", ...ledgerLines);
-  }
-
-  mdLines.push(AUTO_SYNC_END, "");
-  // 在同一临界区读取最新笔记并更新主文件与镜像，避免较早的同步最后覆盖 Claude 副本。
-  const pinnedBody = dryRun ? readPinned() : withFileLockSync(paths.memoryFile, () => {
-    const existing = readPinned();
-    const note = String(appendPinnedNote || "").trim();
-    const pinned = note ? [existing.trimEnd(), "- " + note].filter(Boolean).join("\n") : existing;
-    const finalMd = [...header, pinned, "", ...mdLines].join("\n");
-    atomicWriteTextSync(paths.memoryFile, finalMd);
-    for (const cDir of claudeDirs) {
-      if (fs.existsSync(cDir)) {
-        try {
-          atomicWriteTextSync(path.join(cDir, "hub-shared-project-memory.md"), finalMd);
-        } catch { /* 可选镜像不可用时，主文件已保存。 */ }
+    if (rules.length === 0) {
+      mdLines.push("- No project-local `AGENTS.md` or `CLAUDE.md` detected yet.");
+    } else {
+      for (const r of rules) {
+        mdLines.push(`### From \`${r.source}\``, r.content, "");
       }
     }
-    return pinned;
-  });
+
+    if (domainGlossary) {
+      mdLines.push("## Domain Glossary & Naming Rules (`CONTEXT.md`)", domainGlossary, "");
+    }
+
+    // 通过单锁配对快照一次性读取角色契约与任务看板，确保共享记忆绝不混入不同提交轮次的数据
+    const { charter: activeCharter, board: taskBoard } = readConsistentSquadSnapshot({
+      projectPath: paths.canonicalRoot || projectPath,
+      projectName,
+      baseHome,
+    });
+    if (activeCharter) {
+      mdLines.push(...formatCharterMarkdownSection(activeCharter), "");
+    }
+
+    if (taskBoard.goal || (taskBoard.tasks && taskBoard.tasks.length > 0)) {
+      mdLines.push("## Multi-Agent Goal & Task DAG");
+      if (taskBoard.goal) mdLines.push(`> **Active Goal**: ${taskBoard.goal}`);
+      for (const t of (taskBoard.tasks || []).slice(0, 16)) {
+        const deps = t.dependsOn && t.dependsOn.length ? ` (after: ${t.dependsOn.join(", ")})` : "";
+        mdLines.push(
+          `- \`[${String(t.status || "proposed").toUpperCase()}]\` **${t.title}** (\`${t.id}\` → ${
+            HARNESS_LABELS[t.assignee] || t.assignee
+          }${deps})${t.resultSummary ? ` — ${t.resultSummary}` : ""}`
+        );
+      }
+      mdLines.push("");
+    }
+
+    const studioItems = listStudioArtifacts({
+      projectPath: paths.canonicalRoot || projectPath,
+      projectName,
+      baseHome,
+    });
+    if (studioItems.length > 0) {
+      mdLines.push("## Shared Studio Deliverables (Slides · Canvas · Docs — `@` Referenceable)");
+      for (const art of studioItems.slice(0, 12)) {
+        mdLines.push(
+          `- **[${art.kind.toUpperCase()}]** ${art.title} — \`${art.mentionUri}\` (Export: \`${art.exportPath}\`)`
+        );
+      }
+      mdLines.push("");
+    }
+
+    mdLines.push("## Active & Recent Multi-Agent Sessions in This Project");
+    if (peerLines.length === 0) {
+      mdLines.push("- No prior agent sessions recorded in this project yet.");
+    } else {
+      mdLines.push(...peerLines);
+    }
+
+    if (memories.length > 0) {
+      mdLines.push("", "## Cross-Harness Memory & Spec Highlights");
+      for (const m of memories.slice(0, 6)) {
+        mdLines.push(`- **${m.label}** (\`${m.path}\`): ${m.snippet}`);
+      }
+    }
+
+    if (ledgerLines.length > 0) {
+      mdLines.push("", "## Cross-Agent Coordination & Handoff Ledger", ...ledgerLines);
+    }
+
+    mdLines.push(AUTO_SYNC_END, "");
+    return mdLines;
+  };
+
+  // 在同一临界区获取一致的角色+看板快照、读取最新置顶笔记并更新主文件与镜像，避免跨进程竞态混入不同轮次数据。
+  const pinnedBody = dryRun
+    ? (() => {
+        buildAutoSyncLines();
+        return readPinned();
+      })()
+    : withFileLockSync(paths.memoryFile, () => {
+        const existing = readPinned();
+        const note = String(appendPinnedNote || "").trim();
+        const pinned = note ? [existing.trimEnd(), "- " + note].filter(Boolean).join("\n") : existing;
+        const mdLines = buildAutoSyncLines();
+        const finalMd = [...header, pinned, "", ...mdLines].join("\n");
+        atomicWriteTextSync(paths.memoryFile, finalMd);
+        for (const cDir of claudeDirs) {
+          if (fs.existsSync(cDir)) {
+            try {
+              atomicWriteTextSync(path.join(cDir, "hub-shared-project-memory.md"), finalMd);
+            } catch { /* 可选镜像不可用时，主文件已保存。 */ }
+          }
+        }
+        return pinned;
+      });
 
   return {
     memoryFile: paths.memoryFile,
@@ -1453,6 +1494,7 @@ function unregisterCustomProject(projectPath, baseHome = HOME) {
 module.exports = {
   INTENT_META,
   resolveProjectMemoryPaths,
+  readProjectPinsForPreview,
   readProjectCoordinationLedger,
   recordProjectCoordinationEvent,
   syncProjectSharedMemory,

@@ -3,7 +3,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { HOME, isSafeSessionId } = require("./workspacePaths");
 const { withFileLockSync, atomicWriteTextSync } = require("./fileStore");
 
@@ -73,8 +73,25 @@ function updateGroups(baseHome, edit, moves = []) {
     const next = edit(current);
     if (next !== current) {
       const json = JSON.stringify({ version: 1, groups: next }, null, 2) + "\n";
+      const movedKeys = new Set((moves || []).map((m) => m.key).filter(Boolean));
+      const committedGroup = next.find((g) => [...movedKeys].some((k) => g.targetKey === k || g.sourceKeys.includes(k)));
+      const commitMeta = moves?.length
+        ? {
+            kind: "sessionGroups",
+            file,
+            expectedHash: createHash("sha256").update(json).digest("hex"),
+            ...(committedGroup
+              ? {
+                  targetKey: committedGroup.targetKey,
+                  sourceKeys: committedGroup.sourceKeys,
+                  mergedAt: committedGroup.lastMerge?.at || 0,
+                  movedCount: committedGroup.lastMerge?.moved ?? moves.length,
+                }
+              : {}),
+          }
+        : null;
       commitSessionFileMoves(moves, baseHome, () =>
-        atomicWriteTextSync(file, json, { defaultMode: 0o600, preserveExistingMode: false }));
+        atomicWriteTextSync(file, json, { defaultMode: 0o600, preserveExistingMode: false }), commitMeta);
     }
     return next;
   });

@@ -1520,7 +1520,7 @@
     }
   }
 
-  // 构建精简纯粹的顶栏 `Tools` 全局菜单（仅保留真正跨项目全局的高频入口，砍掉与项目右键菜单、悬浮轮次条或系统维护二级页重复的冗余项）
+  // 构建精简纯粹的顶栏 `Tools` 全局菜单（U4 收敛为日常高频入口 + 唯一 Advanced Settings 入口，移除重复的 MCP 同步与管理散落项）
   function buildToolsPopover() {
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
@@ -1531,12 +1531,6 @@
         label: "Nexus Dashboard & AI Briefing",
         sub: "Open center command deck · ⌥⌘H",
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
-      },
-      {
-        icon: ICONS.sync,
-        label: "Sync MCP & Global Rules",
-        sub: "Antigravity · Codex · Claude",
-        onClick: () => vscode.postMessage({ type: "syncMcp" }),
       },
     ];
 
@@ -1554,8 +1548,8 @@
 
     toolEntries.push({
       icon: ICONS.sliders,
-      label: "Environment & Maintenance",
-      sub: "Health, orphans & settings",
+      label: "Advanced Settings",
+      sub: "Configuration, MCP & maintenance",
       onClick: () => vscode.postMessage({ type: "openSetup" }),
     });
 
@@ -2203,13 +2197,21 @@
       }
       const dropId = newDragId();
       const targetHarness = harness || state.activeHarness;
+      const previewOnly = Boolean(event.altKey);
       // 文件内容须异步读取，先让宿主按松手时的模型和原生会话登记这一批。
       vscode.postMessage({ type: "beginSideChatDrop", targetHarness, dropId, explicitHarness: Boolean(harness) });
       clearDragVisuals();
       activeInternalDrag = null;
-      const payload = await readDroppedPayload(captured);
-      vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
-        ...(event.altKey ? { previewOnly: true } : {}), ...payload });
+      // 宿主已在 beginSideChatDrop 的松手登记中按 (bridge, targetHarness) 占位保序；网页并行读取并立即回传载荷，异常时回报失败以释放占位
+      try {
+        const payload = await readDroppedPayload(captured);
+        vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
+          ...(previewOnly ? { previewOnly: true } : {}), ...payload });
+      } catch (err) {
+        vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
+          filePaths: [], entries: [],
+          failures: [{ path: "", error: String(err?.message || err || "Failed to read dropped files") }] });
+      }
     });
   }
 

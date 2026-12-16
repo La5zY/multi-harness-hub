@@ -65,6 +65,7 @@ const {
   updateProjectTaskStatus,
   deleteProjectTask,
 } = require("../core/studioArtifacts");
+const { classifyTaskDeliveryReceipt } = require("../core/taskBoard");
 const {
   readActiveRoomConfig,
   writeActiveRoomConfig,
@@ -77,6 +78,23 @@ const {
 } = require("../daemon/liveRoomDaemon");
 const { dispatchToSideChatWindow } = require("../core/sideChatTransport");
 const { ProviderRegistry } = require("../providers/harnessProviderRegistry");
+const {
+  listCollaborationPresets,
+  saveCollaborationPreset,
+  deleteCollaborationPreset,
+  recommendProjectSquad,
+  readProjectCharterRevision,
+  getProjectCollaborationCharter,
+  readConsistentSquadSnapshot,
+  saveProjectCollaborationCharter,
+  markCharterRolesNotified,
+  clearProjectCollaborationCharter,
+  commitCharterWithTaskDag,
+  advanceSquadReviewLoop,
+  finalizeSquadReviewLoopDelivery,
+  executeValidatedStepDispatch,
+  buildRoleSummonsPrompt,
+} = require("../core/collaborationCharter");
 
 const BASE_HOME = process.env.MHH_HOME || HOME;
 const registry = new ProviderRegistry(null, { baseHome: BASE_HOME });
@@ -241,6 +259,27 @@ const MCP_TOOLS = [
     },
     ["prompt", "projectPath"]
   ),
+  _tool(
+    "hub_handoff_to_session",
+    "Universal bi-directional Side Chat handoff across Antigravity, Codex, and Claude Code in an open workspace window. Supports targeting by targetHarness + targetSessionId/targetTitle OR by Squad Charter targetRoleId (e.g. 'builder' or 'reviewer').",
+    {
+      prompt: S("Message, review report, or rework brief to deliver to the peer Side Chat session"),
+      projectPath: S("Exact absolute path of the open workspace folder"),
+      targetHarness: S("Target vendor Side Chat (optional when targetRoleId resolves from active squad charter)", {
+        enum: ["antigravity", "codex", "claude"],
+      }),
+      targetRoleId: S("Optional active Squad Charter role ID (e.g. 'builder', 'reviewer') to automatically target its bound harness and conversation"),
+      mode: S("continue reuses a known thread; auto reuses a binding or starts one; new starts a separate thread", {
+        enum: ["continue", "auto", "new"],
+      }),
+      taskId: S("Stable task key from the previous handoff or current Task DAG"),
+      sourceHarness: S("Originating harness ID", { enum: ["antigravity", "claude", "codex"] }),
+      sourceSessionId: S("Originating conversation ID, when known"),
+      targetTitle: S("Explicit conversation title when targetSessionId is omitted"),
+      targetSessionId: S("Exact conversation/thread ID to deliver into"),
+    },
+    ["prompt", "projectPath"]
+  ),
   _tool("hub_list_sessions", "List active and recent AI sessions across Antigravity, Codex, and Claude Code.", {
     projectPath: S("Optional project root path filter"),
     harness: S("Optional filter: antigravity | codex | claude"),
@@ -367,10 +406,74 @@ const MCP_TOOLS = [
       assignee: S(),
       resultSummary: S(),
       artifactId: S(),
+      expectedStatus: S("Optional expected current task status before update"),
+      expectedTaskVersion: S("Optional optimistic-lock task cardVersion captured when claiming the task"),
     },
     ["taskId"]
   ),
   _tool("hub_task_delete", "Delete a task from the project Task DAG.", { projectPath: S(), taskId: S() }, ["taskId"]),
+  _tool(
+    "hub_squad_orchestrate",
+    "Recommend, configure, save/reuse presets, or summon a task-matched multi-agent squad across Antigravity, Codex, and Claude Code, auto-syncing SHARED_MEMORY.md and notifying bound sessions of role transitions.",
+    {
+      operation: S(
+        "recommend | get | configure | summon | notify_roles | advance_loop | list_presets | save_preset | delete_preset | clear",
+        {
+          enum: [
+            "recommend",
+            "get",
+            "configure",
+            "summon",
+            "notify_roles",
+            "advance_loop",
+            "list_presets",
+            "save_preset",
+            "delete_preset",
+            "clear",
+          ],
+        }
+      ),
+      projectPath: S("Target project workspace path"),
+      goal: S("Task objective used to match the ideal squad formation or materialize a Task DAG"),
+      formationId: S("Optional formation or saved preset ID (e.g. feature-build-ship, bug-hunt-verify, arch-build-review)"),
+      presetId: S("Preset ID when saving, applying, or deleting a reusable squad preset"),
+      presetSource: S("Explicit formation source when summoning (active | preset)", { enum: ["active", "preset"] }),
+      presetName: S("Display name for the squad formation or saved preset"),
+      protocolNote: S("Team collaboration protocol rule mirrored into SHARED_MEMORY.md"),
+      appendPinnedNote: S("Optional permanent note appended to SHARED_MEMORY.md Pinned section"),
+      roles: ARR({ type: "object" }, "Optional explicit role array ({ id, title, harness, sessionId, sessionTitle, dependsOn, responsibilities, boundaries })"),
+      reviewLoop: {
+        type: "object",
+        description: "Optional Builder ⇄ Reviewer closed-loop configuration ({ enabled: boolean, maxRounds?: 1..8, builderRoleId?: string, reviewerRoleId?: string })",
+      },
+      fromRole: S("When operation=advance_loop: submitting role ID (e.g. 'builder' or 'reviewer')"),
+      cycleId: S("When operation=advance_loop: active review-fix loop cycleId from the summons prompt"),
+      round: N("When operation=advance_loop: active 1-based review-fix loop round number from the summons prompt"),
+      taskId: S("When operation=advance_loop: active assigned task card ID from the summons prompt"),
+      expectedTaskVersion: S("When operation=advance_loop: optional optimistic lock version for the submitting task card"),
+      verdict: S("When operation=advance_loop from Reviewer: 'request_changes' (auto-returns to Builder until maxRounds circuit breaker) or 'approved' (parks at final release gate)", {
+        enum: ["approved", "request_changes"],
+      }),
+      summary: S("When operation=advance_loop: verified implementation summary or structured audit verdict"),
+      reportPath: S("When operation=advance_loop: optional path to full review report or evidence artifact"),
+      artifactId: S("When operation=advance_loop: optional Studio deliverable artifactId matching the active Builder deliverable"),
+      maxRounds: N("When operation=configure or summon: optional circuit-breaker max rounds cap (1..8, default 3; immutable mid-cycle during advance_loop)"),
+      roleIds: ARR(S(), "Optional subset of role IDs to notify or dispatch"),
+      enabledHarnesses: ARR(S(), "Optional enabled harness filter (antigravity, codex, claude)"),
+      replaceExisting: B("Replace existing Task DAG when operation=summon (default true)"),
+      dispatchToSideChat: B("Send role-change summons or assigned step prompts directly to open VS Code Side Chat sessions"),
+      dispatchStepRoleId: S("Optional role ID whose instantiated DAG step should be included in its summons dispatch"),
+      extraContext: S("Optional handoff summary, file list or verification notes appended to the summons"),
+      forceNotifyAll: B("Force role alignment notification even if charter revision was already acknowledged"),
+      expectedRevision: { type: "number", description: "Optimistic lock charter revision for configure, summon, notify_roles, clear, and advance_loop" },
+      expectedBoardVersion: S("Optimistic lock Task Board version when operation=summon or advance_loop"),
+      requestId: S("Idempotency key to prevent duplicate summon runs on retry"),
+      sourceHarness: S("Originating harness ID", { enum: ["antigravity", "codex", "claude"] }),
+      sourceSessionId: S("Originating conversation ID (automatically excluded from self-dispatch)"),
+      excludeSessionId: S("Conversation ID to skip during Side Chat broadcast"),
+    },
+    ["operation"]
+  ),
 
   /* ---- Group 3: Studio Common & Slides / PPT Deck Studio (9 tools) ---- */
   _tool("hub_studio_list", "List shared Studio deliverables (Slides Decks, Visual Canvases/Prototypes, Rich Docs) in the project.", {
@@ -570,6 +673,1001 @@ function createStudioResult(create, args, projectPath, projectName) {
   }
 }
 
+// 执行 hub_handoff_to_session / hub_handoff_to_codex 侧聊接力工具
+async function _executeHandoffTool(name, args, projectPath, projectName) {
+  if (process.env.MHH_EPHEMERAL_SIDE === "1") {
+    return { ok: false, error: "Persistent handoff is unavailable inside an ephemeral review" };
+  }
+  const cleanPrompt = String(args.prompt || "").trim();
+  if (!cleanPrompt) return { ok: false, error: "prompt is required for Side Chat handoff" };
+  const handoffProjectPath = args.projectPath || projectPath;
+  if (!handoffProjectPath) return { ok: false, error: "projectPath is required for Side Chat handoff" };
+
+  let resolvedHarness =
+    name === "hub_handoff_to_codex"
+      ? String(args.targetHarness || "codex").trim().toLowerCase()
+      : String(args.targetHarness || "").trim().toLowerCase();
+  let resolvedSessionId = args.targetSessionId ? String(args.targetSessionId).trim() : undefined;
+  let resolvedMode = args.mode;
+  let resolvedTaskId = args.taskId;
+  let targetRole = null;
+  const roleKey = String(args.targetRoleId || "").trim().toLowerCase();
+
+  if (name === "hub_handoff_to_session" && roleKey) {
+    const charter = getProjectCollaborationCharter({ projectPath: handoffProjectPath, projectName, baseHome: BASE_HOME });
+    if (!charter) {
+      return { ok: false, accepted: false, dispatched: false, code: "CHARTER_NOT_FOUND", error: "No active project squad charter found to resolve targetRoleId." };
+    }
+    targetRole = charter.roles.find((r) => r.id === roleKey) || null;
+    if (!targetRole) {
+      return { ok: false, accepted: false, dispatched: false, code: "ROLE_NOT_FOUND", error: `Role "${roleKey}" not found in active squad charter.` };
+    }
+    if (resolvedHarness && resolvedHarness !== targetRole.harness) {
+      return {
+        ok: false,
+        accepted: false,
+        dispatched: false,
+        code: "ROLE_HARNESS_MISMATCH",
+        error: `Role "${roleKey}" is bound to ${targetRole.harness}, not ${resolvedHarness}.`,
+      };
+    }
+    if (resolvedSessionId && targetRole.sessionId && resolvedSessionId !== targetRole.sessionId) {
+      return {
+        ok: false,
+        accepted: false,
+        dispatched: false,
+        code: "ROLE_SESSION_CONFLICT",
+        error: `Role "${roleKey}" is bound to session "${targetRole.sessionId}", not "${resolvedSessionId}".`,
+      };
+    }
+    if (!targetRole.sessionId && !resolvedSessionId && !args.targetTitle && resolvedMode !== "new") {
+      return {
+        ok: false,
+        accepted: false,
+        dispatched: false,
+        code: "ROLE_UNBOUND",
+        error: `Role "${roleKey}" has no bound Side Chat session in the active squad charter.`,
+      };
+    }
+    resolvedHarness = targetRole.harness;
+    if (!resolvedSessionId && targetRole.sessionId) resolvedSessionId = targetRole.sessionId;
+    if (!resolvedMode) resolvedMode = resolvedSessionId ? "continue" : "auto";
+    if (!resolvedTaskId) resolvedTaskId = `role-handoff-${targetRole.id}`;
+  }
+
+  if (!["antigravity", "codex", "claude"].includes(resolvedHarness)) {
+    return {
+      ok: false,
+      accepted: false,
+      dispatched: false,
+      error: "Specify targetHarness (antigravity | codex | claude) or a valid targetRoleId from the project squad charter.",
+    };
+  }
+  const skipSid = String(args.sourceSessionId || "").trim();
+  if (skipSid && resolvedSessionId && skipSid === resolvedSessionId) {
+    return { ok: false, accepted: false, dispatched: false, code: "SELF_HANDOFF_BLOCKED", error: "Refusing self-handoff to the same sourceSessionId." };
+  }
+
+  const receipt = await dispatchToSideChatWindow({
+    baseHome: BASE_HOME,
+    projectPath: handoffProjectPath,
+    prompt: args.prompt,
+    mode: resolvedMode,
+    taskId: resolvedTaskId,
+    sourceHarness: args.sourceHarness,
+    sourceSessionId: args.sourceSessionId,
+    ...(name === "hub_handoff_to_codex" && !args.targetHarness ? {} : { targetHarness: resolvedHarness }),
+    targetSessionId: resolvedSessionId,
+    targetTitle: args.targetTitle,
+  });
+
+  if (name === "hub_handoff_to_session" && receipt?.accepted === true && receipt?.sessionId) {
+    try {
+      const liveCharterAfter = targetRole
+        ? getProjectCollaborationCharter({ projectPath: handoffProjectPath, projectName, baseHome: BASE_HOME })
+        : null;
+      const liveRoleAfter = liveCharterAfter?.roles?.find((r) => r.id === targetRole.id) || null;
+      const roleStillMatches = Boolean(
+        liveRoleAfter &&
+          liveRoleAfter.harness === resolvedHarness &&
+          (!liveRoleAfter.sessionId || liveRoleAfter.sessionId === receipt.sessionId)
+      );
+      if (liveCharterAfter && liveRoleAfter && !liveRoleAfter.sessionId) {
+        markCharterRolesNotified({
+          projectPath: handoffProjectPath,
+          projectName,
+          revision: liveCharterAfter.revision,
+          deliveries: [{ roleId: liveRoleAfter.id, harness: resolvedHarness, sessionId: receipt.sessionId }],
+          baseHome: BASE_HOME,
+        });
+      }
+      recordProjectCoordinationEvent(
+        handoffProjectPath,
+        {
+          intent: "handoff",
+          targetKind: "session",
+          targetLabel: roleStillMatches
+            ? `${liveRoleAfter.title} (${receipt.sessionId.slice(0, 8)})`
+            : receipt.sessionId.slice(0, 12),
+          fromHarness: args.sourceHarness || "",
+          toHarness: resolvedHarness,
+          note: `Peer Side Chat handoff${roleStillMatches ? ` -> [${liveRoleAfter.id}]` : ""}: ${cleanPrompt.slice(0, 140)}`,
+        },
+        { projectName, baseHome: BASE_HOME }
+      );
+      syncProjectSharedMemory({
+        projectPath: handoffProjectPath,
+        projectName,
+        projectSessions: projectMemorySessions(handoffProjectPath, projectName),
+        baseHome: BASE_HOME,
+      });
+    } catch (bookkeepingErr) {
+      return { ...receipt, bookkeepingWarning: bookkeepingErr.message };
+    }
+  }
+  return receipt;
+}
+
+// 执行 hub_squad_orchestrate 的 advance_loop 闭环推进与自动侧聊派发结清
+async function _executeSquadAdvanceLoopTool(args, projectPath, projectName, loadProjSessions) {
+  if (!projectPath && !projectName) {
+    return { ok: false, error: "projectPath is required when operation=advance_loop" };
+  }
+  const excludeList = [args.excludeSessionId, args.sourceSessionId]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+  const loopRes = advanceSquadReviewLoop({
+    projectPath,
+    projectName,
+    fromRole: args.fromRole || "",
+    verdict: args.verdict || "",
+    summary: args.summary || args.extraContext || "",
+    reportPath: args.reportPath || "",
+    artifactId: args.artifactId,
+    cycleId: args.cycleId || "",
+    round: args.round,
+    taskId: args.taskId || "",
+    expectedTaskVersion: args.expectedTaskVersion,
+    sourceHarness: args.sourceHarness || "",
+    sourceSessionId: args.sourceSessionId || "",
+    excludeSessionIds: excludeList,
+    reserveDispatch: Boolean(args.dispatchToSideChat && projectPath),
+    expectedRevision: args.expectedRevision,
+    expectedBoardVersion: args.expectedBoardVersion,
+    baseHome: BASE_HOME,
+  });
+  if (!loopRes.ok) return loopRes;
+
+  let mem = { memoryFile: "" };
+  let bookkeepingWarning = "";
+  try {
+    mem = syncProjectSharedMemory({
+      projectPath,
+      projectName,
+      projectSessions: loadProjSessions(),
+      appendPinnedNote: args.appendPinnedNote || "",
+      baseHome: BASE_HOME,
+    });
+  } catch (err) {
+    bookkeepingWarning = err.message;
+  }
+
+  let delivery = null;
+  let prompt = "";
+  let finalized = null;
+  let deliveryFailedOutcome = "";
+  if (loopRes.nextRole && loopRes.nextTask) {
+    const fullBoardNow = getProjectTaskBoard({ projectPath, projectName, includeCardVersion: true, baseHome: BASE_HOME });
+    const upstreamResults = (loopRes.nextTask.dependsOn || [])
+      .map((depId) => fullBoardNow.tasks.find((t) => t.id === depId))
+      .filter((t) => t && t.status === "done" && t.resultSummary);
+    prompt = buildRoleSummonsPrompt({
+      projectName: projectName || path.basename(projectPath),
+      projectPath,
+      charter: loopRes.charter,
+      targetRole: loopRes.nextRole,
+      memoryFile: mem.memoryFile,
+      goal: loopRes.nextTask.goal || fullBoardNow.goal || "",
+      task: loopRes.requiresStepApproval ? null : loopRes.nextTask,
+      upstreamResults: loopRes.requiresStepApproval ? [] : upstreamResults,
+      includeRoleTransition: (loopRes.nextRole.notifiedRevision || 0) < loopRes.charter.revision,
+      extraContext: [loopRes.extraContext, args.extraContext || ""].filter(Boolean).join("\n\n"),
+    });
+
+    const skipSidSet = new Set(excludeList);
+    if (args.dispatchToSideChat && projectPath) {
+      if (loopRes.requiresStepApproval) {
+        delivery = {
+          roleId: loopRes.nextRole.id,
+          harness: loopRes.nextRole.harness,
+          targetSessionId: loopRes.nextRole.sessionId || "",
+          ok: false,
+          accepted: false,
+          dispatched: false,
+          code: "APPROVAL_REQUIRED",
+          error: "Approve this write or checkpoint task in Nexus before dispatching.",
+        };
+      } else if (loopRes.nextRole.sessionId && skipSidSet.has(loopRes.nextRole.sessionId)) {
+        delivery = {
+          roleId: loopRes.nextRole.id,
+          harness: loopRes.nextRole.harness,
+          targetSessionId: loopRes.nextRole.sessionId,
+          ok: false,
+          accepted: false,
+          dispatched: false,
+          code: "SELF_HANDOFF_BLOCKED",
+          error: "Skipped automated loop dispatch to excluded/source session.",
+        };
+      } else if (loopRes.dispatchToken) {
+        let outcome = "not_sent";
+        let deliveredSid = "";
+        try {
+          const liveCharterNow = getProjectCollaborationCharter({ projectPath, projectName, baseHome: BASE_HOME });
+          const liveRoleNow = liveCharterNow?.roles?.find((r) => r.id === loopRes.nextRole.id);
+          if (
+            !liveCharterNow ||
+            liveCharterNow.revision !== loopRes.charter.revision ||
+            !liveRoleNow ||
+            liveRoleNow.harness !== loopRes.nextRole.harness ||
+            (liveRoleNow.sessionId || "") !== (loopRes.nextRole.sessionId || "")
+          ) {
+            outcome = "not_sent";
+            delivery = {
+              roleId: loopRes.nextRole.id,
+              harness: loopRes.nextRole.harness,
+              targetSessionId: loopRes.nextRole.sessionId || "",
+              ok: false,
+              accepted: false,
+              dispatched: false,
+              code: "CHARTER_VERSION_CONFLICT",
+              error: "Squad charter changed before automated loop dispatch; skipped stale delivery.",
+            };
+          } else {
+            outcome = "unknown";
+            const targetSid = liveRoleNow.sessionId || "";
+            const dispatchTaskId = `loop-${loopRes.nextTask.id}-r${loopRes.round}`;
+            const rawReceipt = await dispatchToSideChatWindow({
+              baseHome: BASE_HOME,
+              projectPath,
+              targetHarness: liveRoleNow.harness,
+              targetSessionId: targetSid || undefined,
+              mode: targetSid ? "continue" : "auto",
+              taskId: dispatchTaskId,
+              sourceHarness: args.sourceHarness || undefined,
+              sourceSessionId: args.sourceSessionId || undefined,
+              prompt,
+            });
+            const classified = classifyTaskDeliveryReceipt(rawReceipt, targetSid, { requireSessionId: true });
+            outcome = classified.outcome === "sent" || classified.outcome === "not_sent" ? classified.outcome : "unknown";
+            deliveredSid = String(rawReceipt?.sessionId || "").trim();
+            delivery = {
+              roleId: liveRoleNow.id,
+              harness: liveRoleNow.harness,
+              targetSessionId: targetSid || deliveredSid,
+              taskId: dispatchTaskId,
+              ...rawReceipt,
+              accepted: outcome === "sent" ? true : outcome === "unknown" ? null : false,
+            };
+          }
+        } catch (dispatchErr) {
+          outcome = "unknown";
+          delivery = {
+            roleId: loopRes.nextRole.id,
+            harness: loopRes.nextRole.harness,
+            targetSessionId: loopRes.nextRole.sessionId || "",
+            ok: false,
+            accepted: null,
+            dispatched: null,
+            uncertain: true,
+            code: "DELIVERY_UNCERTAIN",
+            error: dispatchErr?.message || "Side Chat delivery status is uncertain; check the task board before retrying.",
+          };
+        } finally {
+          deliveryFailedOutcome = outcome === "sent" ? "" : outcome;
+          finalized = finalizeSquadReviewLoopDelivery({
+            projectPath,
+            projectName,
+            roleId: loopRes.nextRole.id,
+            taskId: loopRes.nextTask.id,
+            charterRevision: loopRes.charter.revision,
+            token: loopRes.dispatchToken,
+            outcome,
+            sessionId: deliveredSid,
+            baseHome: BASE_HOME,
+          });
+        }
+      }
+    }
+  }
+
+  if (!deliveryFailedOutcome) {
+    try {
+      recordProjectCoordinationEvent(
+        projectPath,
+        {
+          intent: loopRes.nextRole && !loopRes.requiresStepApproval ? "handoff" : "milestone",
+          targetKind: "project",
+          targetLabel: `${loopRes.charter.presetName || "Squad"} · Round ${loopRes.round}/${loopRes.maxRounds}`,
+          fromHarness: args.sourceHarness || "",
+          toHarness: loopRes.nextRole?.harness || "",
+          note: `Review-Fix Loop (${loopRes.transition}, R${loopRes.round}/${loopRes.maxRounds}): ${String(args.summary || "").slice(0, 140)}`,
+        },
+        { projectName, baseHome: BASE_HOME }
+      );
+      if (finalized?.charter) {
+        syncProjectSharedMemory({
+          projectPath,
+          projectName,
+          projectSessions: loadProjSessions(),
+          baseHome: BASE_HOME,
+        });
+      }
+    } catch (err) {
+      bookkeepingWarning = bookkeepingWarning || err.message;
+    }
+  }
+
+  const { nextTask: _nt, extraContext: _ec, dispatchToken: _dt, ...publicLoopRes } = loopRes;
+  if (deliveryFailedOutcome) {
+    return {
+      ...publicLoopRes,
+      ok: false,
+      code: delivery?.code || (deliveryFailedOutcome === "unknown" ? "DELIVERY_UNCERTAIN" : "DELIVERY_FAILED"),
+      error:
+        delivery?.error ||
+        (deliveryFailedOutcome === "unknown"
+          ? "Side Chat delivery status is uncertain; check the task board before retrying."
+          : "Side Chat delivery was not sent."),
+      ...(finalized?.board ? { board: finalized.board } : {}),
+      ...(finalized?.boardVersion ? { boardVersion: finalized.boardVersion } : {}),
+      memoryFile: mem.memoryFile,
+      ...(prompt ? { nextPrompt: prompt } : {}),
+      ...(delivery ? { delivery } : {}),
+      ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+    };
+  }
+  return {
+    ...publicLoopRes,
+    ...(finalized?.charter ? { charter: finalized.charter } : {}),
+    ...(finalized?.board ? { board: finalized.board } : {}),
+    ...(finalized?.boardVersion ? { boardVersion: finalized.boardVersion } : {}),
+    memoryFile: mem.memoryFile,
+    ...(prompt ? { nextPrompt: prompt } : {}),
+    ...(args.dispatchToSideChat ? { delivery } : {}),
+    ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+  };
+}
+
+// 构造并可选外发编队角色职责简报与首步任务派单
+async function _buildAndDeliverSquadRoleBriefings({
+  op,
+  args,
+  projectPath,
+  projectName,
+  charter,
+  board,
+  instantiatedTasks,
+  mem,
+}) {
+  const skipSid = String(args.excludeSessionId || args.sourceSessionId || "").trim();
+  const explicitRoleFilter =
+    Array.isArray(args.roleIds) && args.roleIds.length
+      ? new Set(args.roleIds.map((r) => String(r || "").trim().toLowerCase()))
+      : null;
+  const stepRoleId = op === "summon" ? String(args.dispatchStepRoleId || "").trim().toLowerCase() : "";
+  const fullBoardForSummon = getProjectTaskBoard({
+    projectPath,
+    projectName,
+    includeCardVersion: true,
+    baseHome: BASE_HOME,
+  });
+  const fullTasks = fullBoardForSummon.tasks;
+  const doneSet = new Set(fullTasks.filter((t) => t.status === "done" && !t.dispatch).map((t) => t.id));
+
+  const roleBriefings = [];
+  for (const role of charter.roles) {
+    if (explicitRoleFilter && !explicitRoleFilter.has(role.id)) continue;
+    const isStepTarget = Boolean(stepRoleId && role.id === stepRoleId);
+    const needsRoleSync = Boolean(args.forceNotifyAll) || Boolean(explicitRoleFilter) || (role.notifiedRevision || 0) < charter.revision;
+    if (!isStepTarget && !needsRoleSync) continue;
+    if (skipSid && role.sessionId === skipSid) continue;
+
+    const createdTask = isStepTarget ? instantiatedTasks.find((t) => t.role === role.id) || null : null;
+    const candidateTask = createdTask ? fullTasks.find((t) => t.id === createdTask.id) || createdTask : null;
+    const stepEligibleForPreview =
+      candidateTask &&
+      candidateTask.permission !== "workspace-write" &&
+      (!candidateTask.checkpointRequired || candidateTask.status === "approved") &&
+      (candidateTask.dependsOn || []).every((depId) => doneSet.has(depId));
+    const upstreamResults = stepEligibleForPreview
+      ? (candidateTask.dependsOn || [])
+          .map((depId) => fullTasks.find((t) => t.id === depId))
+          .filter((t) => t && t.status === "done" && t.resultSummary)
+      : [];
+    const prompt = buildRoleSummonsPrompt({
+      projectName: projectName || path.basename(projectPath),
+      projectPath,
+      charter,
+      targetRole: role,
+      memoryFile: mem.memoryFile,
+      goal: candidateTask?.goal || args.goal || board.goal || "",
+      task: stepEligibleForPreview ? candidateTask : null,
+      reviewLoop: fullBoardForSummon.reviewLoop || null,
+      promptBoardVersion: stepEligibleForPreview ? fullBoardForSummon.version || "" : "",
+      promptTaskVersion: stepEligibleForPreview ? candidateTask?.cardVersion || "" : "",
+      upstreamResults,
+      includeRoleTransition: true,
+      extraContext: args.extraContext || "",
+    });
+    roleBriefings.push({
+      roleId: role.id,
+      roleTitle: role.title,
+      harness: role.harness,
+      sessionId: role.sessionId || "",
+      sessionTitle: role.sessionTitle || "",
+      taskId: candidateTask?.id || "",
+      expectedTaskVersion: candidateTask?.cardVersion || "",
+      expectedAssignee: candidateTask?.assignee || role.harness,
+      isStepTarget,
+      needsRoleSync,
+      prompt,
+    });
+  }
+
+  let nextCharter = charter;
+  let nextBoard = board;
+  const deliveries = [];
+  const confirmedRoleDeliveries = [];
+  if (args.dispatchToSideChat && projectPath) {
+    for (const item of roleBriefings) {
+      const liveCharterNow = getProjectCollaborationCharter({ projectPath, projectName, baseHome: BASE_HOME });
+      const liveRoleNow = liveCharterNow?.roles?.find((r) => r.id === item.roleId);
+      if (
+        !liveCharterNow ||
+        liveCharterNow.revision !== nextCharter.revision ||
+        !liveRoleNow ||
+        liveRoleNow.harness !== item.harness ||
+        (liveRoleNow.sessionId || "") !== (item.sessionId || "")
+      ) {
+        deliveries.push({
+          roleId: item.roleId,
+          harness: item.harness,
+          targetSessionId: item.sessionId,
+          ok: false,
+          accepted: false,
+          dispatched: false,
+          code: "CHARTER_VERSION_CONFLICT",
+          error: "Squad charter or role binding changed during broadcast; skipped stale delivery.",
+        });
+        continue;
+      }
+
+      if (item.isStepTarget && item.taskId) {
+        const stepReceipt = await executeValidatedStepDispatch({
+          projectPath,
+          projectName,
+          taskId: item.taskId,
+          expectedTaskVersion: item.expectedTaskVersion || "",
+          requireTaskVersion: true,
+          expectedAssignee: item.expectedAssignee || item.harness,
+          expectedSessionId: item.sessionId,
+          charter: liveCharterNow,
+          memoryFile: mem.memoryFile,
+          extraContext: args.extraContext || "",
+          baseHome: BASE_HOME,
+          sendFn: ({ task, targetSessionId, prompt: stepPrompt }) =>
+            dispatchToSideChatWindow({
+              baseHome: BASE_HOME,
+              projectPath,
+              targetHarness: task.assignee,
+              targetSessionId: targetSessionId || undefined,
+              mode: targetSessionId ? "continue" : "auto",
+              taskId: task.id,
+              sourceHarness: args.sourceHarness || undefined,
+              sourceSessionId: args.sourceSessionId || undefined,
+              prompt: stepPrompt,
+            }),
+        });
+        deliveries.push({ roleId: item.roleId, harness: item.harness, targetSessionId: item.sessionId, ...stepReceipt });
+        if (stepReceipt?.accepted === true && stepReceipt?.sessionId) {
+          confirmedRoleDeliveries.push({ roleId: item.roleId, harness: item.harness, sessionId: stepReceipt.sessionId });
+        }
+        continue;
+      }
+
+      if (!item.sessionId && op === "notify_roles" && !explicitRoleFilter) continue;
+      const receipt = await dispatchToSideChatWindow({
+        baseHome: BASE_HOME,
+        projectPath,
+        targetHarness: item.harness,
+        targetSessionId: item.sessionId || undefined,
+        mode: item.sessionId ? "continue" : "auto",
+        taskId: `charter-${nextCharter.presetId}-rev-${nextCharter.revision}-${item.roleId}`,
+        sourceHarness: args.sourceHarness || undefined,
+        sourceSessionId: args.sourceSessionId || undefined,
+        prompt: item.prompt,
+      });
+      const exactSessionMatch = !item.sessionId || receipt?.sessionId === item.sessionId;
+      const roleAccepted = receipt?.accepted === true && Boolean(receipt?.sessionId) && exactSessionMatch;
+      deliveries.push({
+        roleId: item.roleId,
+        harness: item.harness,
+        targetSessionId: item.sessionId,
+        ...receipt,
+        accepted: roleAccepted ? true : receipt?.uncertain ? null : false,
+      });
+      if (roleAccepted) {
+        confirmedRoleDeliveries.push({ roleId: item.roleId, harness: item.harness, sessionId: receipt.sessionId });
+      }
+    }
+    if (confirmedRoleDeliveries.length > 0) {
+      nextCharter =
+        markCharterRolesNotified({
+          projectPath,
+          projectName,
+          revision: nextCharter.revision,
+          deliveries: confirmedRoleDeliveries,
+          baseHome: BASE_HOME,
+        }) || nextCharter;
+    }
+    nextBoard = getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME });
+  }
+
+  return {
+    ok: true,
+    charter: nextCharter,
+    memoryFile: mem.memoryFile,
+    board: nextBoard,
+    roleBriefings: roleBriefings.map(({ isStepTarget: _a, needsRoleSync: _b, ...rest }) => rest),
+    ...(args.dispatchToSideChat ? { deliveries, notifiedRoleIds: confirmedRoleDeliveries.map((d) => d.roleId) } : {}),
+  };
+}
+
+// 执行 hub_squad_orchestrate 的预设管理、智能匹配、契约配置与召唤操作
+async function _executeSquadOrchestrateTool(args, projectPath, projectName) {
+  const op = String(args.operation || "get").trim();
+  if (args.dispatchToSideChat && process.env.MHH_EPHEMERAL_SIDE === "1") {
+    return { ok: false, error: "Side Chat squad dispatch is unavailable inside an ephemeral review" };
+  }
+  const loadProjSessions = () => {
+    if (!projectPath) return [];
+    const all = registry.loadAll({ maxSessionsPerHarness: 100 }).sessions || [];
+    const targetRoot = resolveCanonicalProjectRoot(projectPath, BASE_HOME) || normalizePath(projectPath);
+    return all.filter(
+      (s) =>
+        s.belongsToRealProject !== false &&
+        (resolveCanonicalProjectRoot(s.projectPath, BASE_HOME) || normalizePath(s.projectPath)) === targetRoot
+    );
+  };
+  if (op === "advance_loop") {
+    return _executeSquadAdvanceLoopTool(args, projectPath, projectName, loadProjSessions);
+  }
+  if (op === "list_presets") {
+    return { ok: true, presets: listCollaborationPresets(BASE_HOME) };
+  }
+  if (op === "delete_preset") {
+    try {
+      return deleteCollaborationPreset({
+        presetId: args.presetId || args.formationId,
+        expectedPresetDigest: String(args.expectedPresetDigest || "").trim(),
+        baseHome: BASE_HOME,
+      });
+    } catch (err) {
+      return { ok: false, code: err.code || "PRESET_DELETE_FAILED", error: err.message };
+    }
+  }
+  const initialSnap = readConsistentSquadSnapshot({ projectPath, projectName, includeCardVersion: true, baseHome: BASE_HOME });
+  const currentCharter = initialSnap.charter;
+  if (op === "save_preset") {
+    const sourceRoles = Array.isArray(args.roles) && args.roles.length ? args.roles : currentCharter?.roles;
+    if (!sourceRoles?.length) return { ok: false, error: "Provide roles or configure a project charter before saving a preset" };
+    const preset = saveCollaborationPreset({
+      id: args.presetId || "",
+      name: args.presetName || currentCharter?.presetName || "Custom Squad",
+      summary: args.protocolNote || currentCharter?.protocolNote || "",
+      roles: sourceRoles,
+      baseHome: BASE_HOME,
+    });
+    return { ok: true, preset };
+  }
+  if (op === "clear") {
+    let cleared;
+    try {
+      cleared = clearProjectCollaborationCharter({
+        projectPath,
+        projectName,
+        expectedRevision: args.expectedRevision,
+        baseHome: BASE_HOME,
+      });
+    } catch (err) {
+      return { ok: false, code: err.code || "CHARTER_VERSION_CONFLICT", error: err.message };
+    }
+    const mem = syncProjectSharedMemory({ projectPath, projectName, projectSessions: loadProjSessions(), baseHome: BASE_HOME });
+    return { ok: true, ...cleared, memoryFile: mem.memoryFile };
+  }
+
+  const projectSessions = loadProjSessions();
+  const hasExplicitEnabled = Array.isArray(args.enabledHarnesses);
+  const enabledHarnesses = hasExplicitEnabled
+    ? args.enabledHarnesses.map((h) => String(h || "").trim().toLowerCase()).filter(Boolean)
+    : ["antigravity", "codex", "claude"];
+  const verifySession = (harnessId, sid) => {
+    const prov = registry.get(harnessId);
+    if (!prov) return false;
+    if (typeof prov.findHandoffThread === "function") return Boolean(prov.findHandoffThread(sid));
+    if (typeof prov.hasSessionOnDisk === "function") return Boolean(prov.hasSessionOnDisk(sid));
+    return true;
+  };
+  const rawFormationId = String(args.formationId || args.presetId || "").trim();
+  const isLibraryPreset = String(args.presetSource || "").trim() === "preset";
+  const expectedPresetDigest = String(args.expectedPresetDigest || "").trim();
+  const hasExplicitRoles = Array.isArray(args.roles) && args.roles.length > 0;
+  if (isLibraryPreset && rawFormationId && ["configure", "summon"].includes(op)) {
+    const livePreset = listCollaborationPresets(BASE_HOME).find((p) => p.id === rawFormationId);
+    if (!livePreset) return { ok: false, code: "PRESET_NOT_FOUND", error: `Squad preset not found: ${rawFormationId}` };
+    if (expectedPresetDigest && livePreset.presetDigest && expectedPresetDigest !== livePreset.presetDigest) {
+      return {
+        ok: false,
+        code: "PRESET_VERSION_CONFLICT",
+        error: `Squad template "${livePreset.name}" changed in another window. Reload the latest template first.`,
+      };
+    }
+  }
+  const resolvedReviewLoopArg =
+    args.reviewLoop !== undefined
+      ? typeof args.reviewLoop === "boolean"
+        ? args.reviewLoop
+          ? { enabled: true, ...(args.maxRounds !== undefined ? { maxRounds: args.maxRounds } : {}) }
+          : null
+        : args.reviewLoop && typeof args.reviewLoop === "object" && args.maxRounds !== undefined && args.reviewLoop.maxRounds === undefined
+          ? { ...args.reviewLoop, maxRounds: args.maxRounds }
+          : args.reviewLoop
+      : args.maxRounds !== undefined
+        ? { enabled: true, maxRounds: args.maxRounds }
+        : undefined;
+  const isDirectCustomRoles =
+    !isLibraryPreset && ["configure", "summon"].includes(op) && hasExplicitRoles && (!rawFormationId || rawFormationId === "custom");
+  const isDirectActiveCharter =
+    !isLibraryPreset && op === "summon" && !hasExplicitRoles && Boolean(currentCharter) && (!rawFormationId || (rawFormationId === "custom" && currentCharter.presetId === "custom"));
+  let recommendedSquad = null;
+  if (!isDirectCustomRoles && !isDirectActiveCharter) {
+    try {
+      recommendedSquad = recommendProjectSquad({
+        goal: args.goal || "",
+        formationId: rawFormationId,
+        enabledHarnesses,
+        projectSessions,
+        currentCharter: isLibraryPreset ? null : currentCharter,
+        verifySession,
+        baseHome: BASE_HOME,
+      });
+    } catch (err) {
+      return { ok: false, code: err.code || "PRESET_NOT_FOUND", error: err.message };
+    }
+  }
+
+  if (op === "recommend") return { ok: true, squad: recommendedSquad, activeCharter: currentCharter };
+  if (op === "get") {
+    const pubBoard = sharedBoard(initialSnap.board);
+    return {
+      ok: true,
+      charter: currentCharter,
+      charterRevision: initialSnap.charterRevision,
+      boardVersion: initialSnap.board.version,
+      board: { ...pubBoard, version: initialSnap.board.version },
+      recommendedSquad,
+      presets: listCollaborationPresets(BASE_HOME),
+    };
+  }
+  if (!["configure", "summon", "notify_roles"].includes(op)) return { ok: false, error: `Unsupported squad operation: ${op}` };
+  if (!projectPath && !projectName) return { ok: false, error: "projectPath is required to configure or summon a project squad" };
+  if (op === "notify_roles" && String(args.dispatchStepRoleId || "").trim()) {
+    return {
+      ok: false,
+      error: "notify_roles only delivers role alignment; task execution steps must be dispatched separately after prerequisites and approvals are met.",
+    };
+  }
+  if (op === "notify_roles" && args.expectedRevision !== undefined && args.expectedRevision !== null && Number(args.expectedRevision) !== initialSnap.charterRevision) {
+    return { ok: false, code: "CHARTER_VERSION_CONFLICT", error: "Squad charter changed in another window. Review the latest roles first." };
+  }
+
+  let charter = currentCharter;
+  let board = initialSnap.board;
+  let instantiatedTasks = [];
+  if (op === "configure") {
+    try {
+      charter = saveProjectCollaborationCharter({
+        projectPath,
+        projectName,
+        presetId: args.presetId || args.formationId || (hasExplicitRoles ? currentCharter?.presetId || "custom" : recommendedSquad.presetId),
+        presetName: args.presetName || (hasExplicitRoles ? currentCharter?.presetName || "Custom Squad" : recommendedSquad.presetName),
+        protocolNote: args.protocolNote,
+        roles: hasExplicitRoles ? args.roles : recommendedSquad.roles,
+        ...(resolvedReviewLoopArg !== undefined ? { reviewLoop: resolvedReviewLoopArg } : {}),
+        enabledHarnesses: hasExplicitEnabled ? enabledHarnesses : null,
+        expectedRevision: args.expectedRevision,
+        forceNotifyAll: Boolean(args.forceNotifyAll),
+        baseHome: BASE_HOME,
+      });
+    } catch (err) {
+      return { ok: false, code: err.code || undefined, error: err.message };
+    }
+  } else if (op === "summon") {
+    const cleanGoal = String(args.goal || "").trim();
+    if (!cleanGoal) return { ok: false, error: "goal is required when operation=summon" };
+    const rolesToSave = hasExplicitRoles ? args.roles : isDirectActiveCharter ? currentCharter.roles : recommendedSquad.roles;
+    try {
+      const committed = commitCharterWithTaskDag({
+        projectPath,
+        projectName,
+        goal: cleanGoal,
+        presetId:
+          args.presetId ||
+          args.formationId ||
+          (hasExplicitRoles ? currentCharter?.presetId || "custom" : isDirectActiveCharter ? currentCharter.presetId : recommendedSquad.presetId),
+        presetName:
+          args.presetName ||
+          (hasExplicitRoles ? currentCharter?.presetName || "Custom Squad" : isDirectActiveCharter ? currentCharter.presetName : recommendedSquad.presetName),
+        protocolNote: args.protocolNote,
+        roles: rolesToSave,
+        ...(resolvedReviewLoopArg !== undefined ? { reviewLoop: resolvedReviewLoopArg } : {}),
+        enabledHarnesses: hasExplicitEnabled ? enabledHarnesses : null,
+        expectedRevision: args.expectedRevision,
+        expectedBoardVersion: args.expectedBoardVersion,
+        replaceExisting: args.replaceExisting !== false,
+        forceNotifyAll: Boolean(args.forceNotifyAll),
+        requestId: args.requestId || "",
+        baseHome: BASE_HOME,
+      });
+      charter = committed.charter;
+      instantiatedTasks = committed.tasks;
+      board = committed.board;
+    } catch (err) {
+      return { ok: false, code: err.code || undefined, error: err.message };
+    }
+  }
+  if (!charter) return { ok: false, error: "No active project squad charter found. Run configure or summon first." };
+
+  const mem = syncProjectSharedMemory({
+    projectPath,
+    projectName,
+    projectSessions,
+    appendPinnedNote: args.appendPinnedNote || "",
+    baseHome: BASE_HOME,
+  });
+  recordProjectCoordinationEvent(
+    projectPath,
+    {
+      intent: op === "summon" ? "handoff" : "milestone",
+      targetKind: "project",
+      targetLabel: charter.presetName || "Squad Charter",
+      fromHarness: args.sourceHarness || charter.roles[0]?.harness || "antigravity",
+      toHarness: charter.roles[1]?.harness || charter.roles[0]?.harness || "codex",
+      note:
+        op === "summon"
+          ? `Squad summoned (${charter.chainLabel}): ${String(args.goal || "").slice(0, 140)}`
+          : `Squad roles synced (${charter.chainLabel} · rev ${charter.revision})`,
+    },
+    { projectName, baseHome: BASE_HOME }
+  );
+  return _buildAndDeliverSquadRoleBriefings({ op, args, projectPath, projectName, charter, board, instantiatedTasks, mem });
+}
+
+// 执行 Studio 交付物（Deck / Canvas / Doc）与 Live Room 协同守护进程工具
+async function _executeStudioAndRoomTool(name, args, projectPath, projectName) {
+  switch (name) {
+    case "hub_studio_list":
+      return { ok: true, artifacts: listStudioArtifacts({ projectPath, projectName, kind: args.kind || "", baseHome: BASE_HOME }) };
+    case "hub_studio_delete":
+      return deleteStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+    case "hub_deck_create":
+      return createStudioResult(createDeck, args, projectPath, projectName);
+    case "hub_deck_get": {
+      const deck = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+      return deck && deck.kind === "deck" ? { ok: true, deck } : { ok: false, error: `Deck not found: ${args.artifactId}` };
+    }
+    case "hub_deck_add_slide":
+      return addDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_update_slide":
+      return updateDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_reorder_slides":
+      return reorderDeckSlides({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_delete_slide":
+      return deleteDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_deck_export_html":
+      return exportDeckStandaloneHtml({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_canvas_create":
+      return createStudioResult(createCanvas, args, projectPath, projectName);
+    case "hub_canvas_get": {
+      const cv = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+      return cv && cv.kind === "canvas" ? { ok: true, canvas: cv } : { ok: false, error: `Canvas not found: ${args.artifactId}` };
+    }
+    case "hub_canvas_upsert_node":
+      return upsertCanvasNode({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_canvas_delete_node":
+      return deleteCanvasNode({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_canvas_render_prototype":
+      return renderCanvasPrototype({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_doc_create":
+      return createStudioResult(createRichDoc, args, projectPath, projectName);
+    case "hub_doc_get": {
+      const doc = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
+      return doc && doc.kind === "doc" ? { ok: true, doc } : { ok: false, error: `Document not found: ${args.artifactId}` };
+    }
+    case "hub_doc_patch_section":
+      return patchDocSection({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_doc_append_section":
+      return appendDocSection({ ...args, projectPath, projectName, baseHome: BASE_HOME });
+    case "hub_room_status": {
+      if (args.autoStartDaemon) {
+        const started = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+        if (!started.ok) return started;
+      }
+      const st = await getDaemonStatus(BASE_HOME, projectPath);
+      const roomState = st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId ? await _callActiveRoom("GET", "state", null, projectPath) : null;
+      const info = st.info && {
+        pid: st.info.pid,
+        host: st.info.host,
+        port: st.info.port,
+        previewPort: st.info.previewPort,
+        localApiUrl: st.info.localApiUrl,
+        lanIps: st.info.lanIps,
+        startedAt: st.info.startedAt,
+      };
+      const activeRoom = st.activeRoom && {
+        mode: st.activeRoom.mode,
+        roomId: st.activeRoom.roomId,
+        projectPath: st.activeRoom.projectPath,
+      };
+      return { ok: true, running: st.running, health: st.health, daemonError: st.error, info, activeRoom, roomState: roomState?.ok ? roomState : null };
+    }
+    case "hub_room_create_or_join": {
+      if (args.mode === "join") {
+        const parsed = parseRoomJoinInput(args.inviteUrl);
+        if (!parsed) return { ok: false, error: "Invalid room inviteUrl" };
+        const joined = await httpJsonRequest("POST", `${parsed.apiBaseUrl}/api/rooms/join`, {
+          roomId: parsed.roomId,
+          inviteToken: parsed.inviteToken,
+          peerName: args.peerName || os.userInfo().username || os.hostname(),
+          device: os.hostname(),
+        });
+        if (joined?.ok) {
+          if (
+            joined.room?.roomId !== parsed.roomId ||
+            joined.room?.inviteToken !== parsed.inviteToken ||
+            typeof joined.peerId !== "string" ||
+            !joined.peerId.trim()
+          ) {
+            return { ok: false, error: "Room service did not confirm the invited room and peer" };
+          }
+          const inviteUrl = `${parsed.apiBaseUrl}/room/${parsed.roomId}?token=${encodeURIComponent(parsed.inviteToken)}`;
+          writeActiveRoomConfig(
+            {
+              mode: "member",
+              apiBaseUrl: parsed.apiBaseUrl,
+              lanUrl: inviteUrl,
+              localUrl: inviteUrl,
+              roomId: parsed.roomId,
+              inviteToken: parsed.inviteToken,
+              projectPath,
+            },
+            BASE_HOME,
+            projectPath
+          );
+        }
+        return joined;
+      }
+      const daemon = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
+      if (!daemon.ok) return daemon;
+      return createHostedRoom(
+        daemon.info,
+        {
+          projectPath,
+          roomName: args.roomName || `${projectName} Live Room`,
+          peerName: args.peerName || os.userInfo().username || os.hostname(),
+        },
+        BASE_HOME
+      );
+    }
+    case "hub_room_list_peers":
+      return _callActiveRoom("GET", "peers", null, projectPath);
+    case "hub_room_share_artifact": {
+      let snapshot;
+      try {
+        snapshot = roomShareSnapshot(projectPath, projectName, args);
+      } catch (error) {
+        return { ok: false, error: error.message };
+      }
+      return _callActiveRoom(
+        "POST",
+        "sync",
+        {
+          author: args.author || "Agent MCP",
+          ...snapshot,
+          message: args.message || `Shared ${snapshot.artifacts.length} Studio deliverable(s)`,
+        },
+        projectPath
+      );
+    }
+    case "hub_room_post_event":
+      return _callActiveRoom(
+        "POST",
+        "events",
+        {
+          author: args.author || "Agent MCP",
+          targetPeer: args.targetPeer || "",
+          mentionUri: args.mentionUri || "",
+          message: args.message,
+        },
+        projectPath
+      );
+    case "hub_room_assign_task":
+      return _callActiveRoom("POST", "tasks/assign", args, projectPath);
+    case "hub_room_expose_port":
+      return _callActiveRoom("POST", "ports/expose", { port: args.port, label: args.label || `Service :${args.port}` }, projectPath);
+    default:
+      throw new Error(`Unknown MCP tool: ${name}`);
+  }
+}
+
+// 执行 hub_manage_files 文件系统与会话归属管理操作
+function _executeManageFilesTool(args, projectPath) {
+  if (args.operation === "list") {
+    const listed = listDirectoryEntries(args.dirPath || projectPath);
+    return listed.ok ? { ...listed, entries: enrichDirEntriesWithGit(listed.dirPath, listed.entries) } : listed;
+  }
+  if (args.operation === "rename") {
+    return renameFileSystemEntry(null, { oldPath: args.oldPath, newName: args.newName, baseHome: BASE_HOME });
+  }
+  if (args.operation === "move" || args.operation === "copy") {
+    const srcs = Array.isArray(args.sourcePaths) && args.sourcePaths.length > 0
+      ? args.sourcePaths
+      : args.oldPath
+        ? [args.oldPath]
+        : [];
+    return transferFileSystemEntries(null, {
+      sourcePaths: srcs,
+      targetDir: args.dirPath || projectPath,
+      mode: args.operation,
+      sourceOrigin: "internal",
+      baseHome: BASE_HOME,
+    });
+  }
+  if (args.operation === "delete_to_trash") {
+    const normDel = normalizePath(args.targetPath || args.oldPath || "");
+    if (!normDel) return { ok: false, error: "delete_to_trash requires an explicit oldPath or targetPath" };
+    if (projectPath && normDel === normalizePath(projectPath)) {
+      return { ok: false, error: "Refusing to delete the active project root directory via delete_to_trash" };
+    }
+    return deleteFileSystemEntry(null, { targetPath: normDel });
+  }
+  if (args.operation === "create_file" || args.operation === "create_folder") {
+    return createFileSystemEntry(null, {
+      parentDir: args.dirPath || projectPath,
+      name: args.newName,
+      isDir: args.operation === "create_folder",
+      initialContent: args.content || "",
+      baseHome: BASE_HOME,
+    });
+  }
+  if (args.operation === "promote_project") {
+    return registry.promoteIndependentProject(null, {
+      projectPath: args.dirPath || projectPath,
+      name: args.newName || "",
+      session: args.harness && args.sessionId ? { harness: args.harness, id: args.sessionId } : null,
+    });
+  }
+  if (args.operation === "assign_session_project") {
+    return registry.moveSessionToProject(null, {
+      harness: args.harness,
+      sessionId: args.sessionId,
+      projectPath: args.dirPath || "",
+      projectName: args.newName || "",
+    });
+  }
+  return { ok: false, error: `Unsupported file operation: ${args.operation}` };
+}
+
 // 按工具名称分发并执行对应的 MCP 工具逻辑，返回结构化 JSON 结果
 async function executeMcpTool(name, rawArgs = {}) {
   if (process.env.MHH_WORKFLOW === "1") return {ok:false,error:"Automated runs cannot use the Hub MCP server"};
@@ -595,13 +1693,9 @@ async function executeMcpTool(name, rawArgs = {}) {
       };
     }
 
-    case "hub_handoff_to_codex": {
-      if (process.env.MHH_EPHEMERAL_SIDE === "1") return { ok: false, error: "Persistent handoff is unavailable inside an ephemeral review" };
-      const { projectPath, prompt, mode, taskId, sourceHarness, sourceSessionId, targetSessionId, targetTitle } = args;
-      return dispatchToSideChatWindow({
-        baseHome: BASE_HOME, projectPath, prompt, mode, taskId, sourceHarness, sourceSessionId, targetSessionId, targetTitle,
-      });
-    }
+    case "hub_handoff_to_codex":
+    case "hub_handoff_to_session":
+      return _executeHandoffTool(name, args, projectPath, projectName);
 
     case "hub_ask_peer_agent": {
       if (process.env.MHH_EPHEMERAL_SIDE === "1") {
@@ -779,255 +1873,56 @@ async function executeMcpTool(name, rawArgs = {}) {
         maxChars: Number(args.maxChars) || 14000,
       });
 
-    case "hub_manage_files": {
-      if (args.operation === "list") {
-        const listed = listDirectoryEntries(args.dirPath || projectPath);
-        return listed.ok
-          ? { ...listed, entries: enrichDirEntriesWithGit(listed.dirPath, listed.entries) }
-          : listed;
-      }
-      if (args.operation === "rename") {
-        return renameFileSystemEntry(null, { oldPath: args.oldPath, newName: args.newName, baseHome: BASE_HOME });
-      }
-      if (args.operation === "move" || args.operation === "copy") {
-        const srcs = Array.isArray(args.sourcePaths) && args.sourcePaths.length > 0
-          ? args.sourcePaths
-          : args.oldPath
-            ? [args.oldPath]
-            : [];
-        return transferFileSystemEntries(null, {
-          sourcePaths: srcs,
-          targetDir: args.dirPath || projectPath,
-          mode: args.operation,
-          sourceOrigin: "internal",
-          baseHome: BASE_HOME,
-        });
-      }
-      if (args.operation === "delete_to_trash") {
-        const rawDel = args.targetPath || args.oldPath || "";
-        const normDel = normalizePath(rawDel);
-        if (!normDel) {
-          return { ok: false, error: "delete_to_trash requires an explicit oldPath or targetPath" };
-        }
-        if (projectPath && normDel === normalizePath(projectPath)) {
-          return { ok: false, error: "Refusing to delete the active project root directory via delete_to_trash" };
-        }
-        return deleteFileSystemEntry(null, { targetPath: normDel });
-      }
-      if (args.operation === "create_file" || args.operation === "create_folder") {
-        return createFileSystemEntry(null, {
-          parentDir: args.dirPath || projectPath,
-          name: args.newName,
-          isDir: args.operation === "create_folder",
-          initialContent: args.content || "",
-          baseHome: BASE_HOME,
-        });
-      }
-      if (args.operation === "promote_project") {
-        return registry.promoteIndependentProject(null, {
-          projectPath: args.dirPath || projectPath,
-          name: args.newName || "",
-          session: args.harness && args.sessionId ? { harness: args.harness, id: args.sessionId } : null,
-        });
-      }
-      if (args.operation === "assign_session_project") {
-        return registry.moveSessionToProject(null, {
-          harness: args.harness,
-          sessionId: args.sessionId,
-          projectPath: args.dirPath || "",
-          projectName: args.newName || "",
-        });
-      }
-      return { ok: false, error: `Unsupported file operation: ${args.operation}` };
-    }
+    case "hub_manage_files":
+      return _executeManageFilesTool(args, projectPath);
 
     /* ---- Task DAG ---- */
-    case "hub_task_list":
-      return { ok: true, ...getProjectTaskBoard({ projectPath, projectName, baseHome: BASE_HOME }) };
+    case "hub_task_list": {
+      const full = getProjectTaskBoard({ projectPath, projectName, includeCardVersion: true, baseHome: BASE_HOME });
+      const pub = sharedBoard(full);
+      return { ok: true, ...pub, version: full.version };
+    }
     case "hub_task_propose_dag":
-      return {
-        ok: true,
-        ...sharedBoard(proposeGoalTaskDag({
-          projectPath,
-          projectName,
-          goal: args.goal,
-          tasks: args.tasks,
-          replaceExisting: Boolean(args.replaceExisting),
-          baseHome: BASE_HOME,
-        })),
-      };
+      try {
+        return {
+          ok: true,
+          ...sharedBoard(proposeGoalTaskDag({
+            projectPath,
+            projectName,
+            goal: args.goal,
+            tasks: args.tasks,
+            replaceExisting: Boolean(args.replaceExisting),
+            baseHome: BASE_HOME,
+          })),
+        };
+      } catch (err) {
+        return { ok: false, code: err.code || undefined, error: err.message };
+      }
     case "hub_task_upsert":
     case "hub_task_update_status":
     case "hub_task_delete": {
       const scope = {projectPath,projectName,baseHome:BASE_HOME,taskId:args.taskId};
       const result = name === "hub_task_upsert" ? upsertProjectTask({...scope,task:args}) :
         name === "hub_task_delete" ? deleteProjectTask(scope) : updateProjectTaskStatus({
-          ...scope,status:args.status,assignee:args.assignee,resultSummary:args.resultSummary,artifactId:args.artifactId,
+          ...scope,
+          status: args.status,
+          assignee: args.assignee,
+          resultSummary: args.resultSummary,
+          artifactId: args.artifactId,
+          ...(args.expectedStatus !== undefined ? { expectedStatus: args.expectedStatus } : {}),
+          ...(args.expectedTaskVersion !== undefined ? { expectedTaskVersion: args.expectedTaskVersion } : {}),
+          source: "mcp",
         });
       if (result.board) result.board = sharedBoard(result.board);
       if (result.task) result.task = result.board.tasks.find(t=>t.id === result.task.id);
       return result;
     }
 
-    /* ---- Studio Common & Deck ---- */
-    case "hub_studio_list":
-      return { ok: true, artifacts: listStudioArtifacts({ projectPath, projectName, kind: args.kind || "", baseHome: BASE_HOME }) };
-    case "hub_studio_delete":
-      return deleteStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
-    case "hub_deck_create":
-      return createStudioResult(createDeck, args, projectPath, projectName);
-    case "hub_deck_get": {
-      const deck = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
-      return deck && deck.kind === "deck" ? { ok: true, deck } : { ok: false, error: `Deck not found: ${args.artifactId}` };
-    }
-    case "hub_deck_add_slide":
-      return addDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_deck_update_slide":
-      return updateDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_deck_reorder_slides":
-      return reorderDeckSlides({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_deck_delete_slide":
-      return deleteDeckSlide({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_deck_export_html":
-      return exportDeckStandaloneHtml({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-
-    /* ---- Visual Canvas & Prototype ---- */
-    case "hub_canvas_create":
-      return createStudioResult(createCanvas, args, projectPath, projectName);
-    case "hub_canvas_get": {
-      const cv = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
-      return cv && cv.kind === "canvas" ? { ok: true, canvas: cv } : { ok: false, error: `Canvas not found: ${args.artifactId}` };
-    }
-    case "hub_canvas_upsert_node":
-      return upsertCanvasNode({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_canvas_delete_node":
-      return deleteCanvasNode({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_canvas_render_prototype":
-      return renderCanvasPrototype({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-
-    /* ---- Rich Docs / PRD ---- */
-    case "hub_doc_create":
-      return createStudioResult(createRichDoc, args, projectPath, projectName);
-    case "hub_doc_get": {
-      const doc = getStudioArtifact({ projectPath, projectName, artifactId: args.artifactId, baseHome: BASE_HOME });
-      return doc && doc.kind === "doc" ? { ok: true, doc } : { ok: false, error: `Document not found: ${args.artifactId}` };
-    }
-    case "hub_doc_patch_section":
-      return patchDocSection({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-    case "hub_doc_append_section":
-      return appendDocSection({ ...args, projectPath, projectName, baseHome: BASE_HOME });
-
-    /* ---- Live Collaboration Room & Daemon ---- */
-    case "hub_room_status": {
-      if (args.autoStartDaemon) {
-        const started = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
-        if (!started.ok) return started;
-      }
-      const st = await getDaemonStatus(BASE_HOME, projectPath);
-      const roomState =
-        st.activeRoom?.apiBaseUrl && st.activeRoom?.roomId
-          ? await _callActiveRoom("GET", "state", null, projectPath)
-          : null;
-      // 仅读取运行状态不需要向模型会话公开守护进程密钥或含邀请令牌的链接。
-      const info = st.info && {
-        pid: st.info.pid, host: st.info.host, port: st.info.port, previewPort: st.info.previewPort,
-        localApiUrl: st.info.localApiUrl, lanIps: st.info.lanIps, startedAt: st.info.startedAt,
-      };
-      const activeRoom = st.activeRoom && {
-        mode: st.activeRoom.mode, roomId: st.activeRoom.roomId, projectPath: st.activeRoom.projectPath,
-      };
-      return { ok: true, running: st.running, health: st.health, daemonError: st.error, info, activeRoom, roomState: roomState?.ok ? roomState : null };
-    }
-
-    case "hub_room_create_or_join": {
-      if (args.mode === "join") {
-        const parsed = parseRoomJoinInput(args.inviteUrl);
-        if (!parsed) return { ok: false, error: "Invalid room inviteUrl" };
-        const joined = await httpJsonRequest("POST", `${parsed.apiBaseUrl}/api/rooms/join`, {
-          roomId: parsed.roomId,
-          inviteToken: parsed.inviteToken,
-          peerName: args.peerName || os.userInfo().username || os.hostname(),
-          device: os.hostname(),
-        });
-        if (joined?.ok) {
-          if (joined.room?.roomId !== parsed.roomId || joined.room?.inviteToken !== parsed.inviteToken ||
-              typeof joined.peerId !== "string" || !joined.peerId.trim()) {
-            return { ok: false, error: "Room service did not confirm the invited room and peer" };
-          }
-          const inviteUrl = `${parsed.apiBaseUrl}/room/${parsed.roomId}?token=${encodeURIComponent(parsed.inviteToken)}`;
-          writeActiveRoomConfig(
-            {
-              mode: "member",
-              apiBaseUrl: parsed.apiBaseUrl,
-              lanUrl: inviteUrl,
-              localUrl: inviteUrl,
-              roomId: parsed.roomId,
-              inviteToken: parsed.inviteToken,
-              projectPath,
-            },
-            BASE_HOME,
-            projectPath
-          );
-        }
-        return joined;
-      }
-
-      const daemon = await ensureLocalDaemonRunning({ baseHome: BASE_HOME });
-      if (!daemon.ok) return daemon;
-      return createHostedRoom(daemon.info, {
-        projectPath, roomName: args.roomName || `${projectName} Live Room`,
-        peerName: args.peerName || os.userInfo().username || os.hostname(),
-      }, BASE_HOME);
-    }
-
-    case "hub_room_list_peers":
-      return _callActiveRoom("GET", "peers", null, projectPath);
-
-    case "hub_room_share_artifact": {
-      let snapshot;
-      try { snapshot = roomShareSnapshot(projectPath, projectName, args); }
-      catch (error) { return { ok:false, error:error.message }; }
-      return _callActiveRoom(
-        "POST",
-        "sync",
-        {
-          author: args.author || "Agent MCP",
-          ...snapshot,
-          message: args.message || `Shared ${snapshot.artifacts.length} Studio deliverable(s)`,
-        },
-        projectPath
-      );
-    }
-
-    case "hub_room_post_event":
-      return _callActiveRoom(
-        "POST",
-        "events",
-        {
-          author: args.author || "Agent MCP",
-          targetPeer: args.targetPeer || "",
-          mentionUri: args.mentionUri || "",
-          message: args.message,
-        },
-        projectPath
-      );
-
-    case "hub_room_assign_task":
-      return _callActiveRoom("POST", "tasks/assign", args, projectPath);
-
-    case "hub_room_expose_port":
-      return _callActiveRoom(
-        "POST",
-        "ports/expose",
-        {
-          port: args.port,
-          label: args.label || `Service :${args.port}`,
-        },
-        projectPath
-      );
+    case "hub_squad_orchestrate":
+      return _executeSquadOrchestrateTool(args, projectPath, projectName);
 
     default:
-      throw new Error(`Unknown MCP tool: ${name}`);
+      return _executeStudioAndRoomTool(name, args, projectPath, projectName);
   }
 }
 

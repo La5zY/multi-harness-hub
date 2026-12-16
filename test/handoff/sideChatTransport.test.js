@@ -209,3 +209,158 @@ test("a heartbeat during registration reads cannot redirect Side Chat to a backg
   assert.equal(result.uncertain, false);
   assert.deepEqual(calls, [true]);
 });
+
+test("a standalone Hub window accepts registered projects while yielding to a direct project window", async (t) => {
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-ipc-standalone-"));
+  const standaloneDir = path.join(baseHome, "Conversations");
+  const projectDir = path.join(baseHome, "repo");
+  fs.mkdirSync(standaloneDir);
+  fs.mkdirSync(projectDir);
+  const hits = [];
+  const oldHook = process.env.VSCODE_IPC_HOOK_CLI;
+  process.env.VSCODE_IPC_HOOK_CLI = "standalone-hook";
+  const standalone = registerSideChatWindow({
+    baseHome,
+    getProjects: () => [standaloneDir],
+    getRegisteredProjects: () => [projectDir],
+    isFocused: () => true,
+    onDispatch: (req) => {
+      hits.push(["standalone", req.targetHarness || "codex"]);
+      return { ok: true, accepted: true, via: "standalone" };
+    },
+  });
+  let direct = null;
+  t.after(() => {
+    standalone.dispose();
+    direct?.dispose();
+    if (oldHook === undefined) delete process.env.VSCODE_IPC_HOOK_CLI;
+    else process.env.VSCODE_IPC_HOOK_CLI = oldHook;
+    fs.rmSync(baseHome, { recursive: true, force: true });
+  });
+  await standalone.ready;
+
+  const first = await dispatchToSideChatWindow({
+    baseHome,
+    projectPath: projectDir,
+    targetHarness: "antigravity",
+    prompt: "Summon squad in standalone window",
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.via, "standalone");
+
+  // 即使直接打开该项目的窗口属于另一个 IPC 管道，也必须优先于当前管道中的独立聚合窗口
+  process.env.VSCODE_IPC_HOOK_CLI = "direct-repo-hook";
+  direct = registerSideChatWindow({
+    baseHome,
+    getProjects: () => [projectDir],
+    isFocused: () => false,
+    onDispatch: (req) => {
+      hits.push(["direct", req.targetHarness || "codex"]);
+      return { ok: true, accepted: true, via: "direct" };
+    },
+  });
+  await direct.ready;
+  process.env.VSCODE_IPC_HOOK_CLI = "standalone-hook";
+
+  const second = await dispatchToSideChatWindow({
+    baseHome,
+    projectPath: projectDir,
+    targetHarness: "codex",
+    prompt: "Prefer direct workspace window",
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.via, "direct");
+  assert.deepEqual(hits, [
+    ["standalone", "antigravity"],
+    ["direct", "codex"],
+  ]);
+});
+
+test("extension.js standalone window registration resolves registered projects without undeclared references", async (t) => {
+  const Module = require("node:module");
+  const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-ext-standalone-"));
+  const standaloneDir = path.join(baseHome, "StandaloneHub");
+  const registeredProject = path.join(baseHome, "RegisteredRepo");
+  fs.mkdirSync(standaloneDir, { recursive: true });
+  fs.mkdirSync(registeredProject, { recursive: true });
+
+  const extPath = require.resolve("../../src/extension");
+  const prevCached = require.cache[extPath];
+  delete require.cache[extPath];
+  const origLoad = Module._load;
+  let capturedOpts = null;
+  const STOP = Symbol("CAPTURED_SIDE_CHAT_REGISTRATION");
+
+  const mockVscode = {
+    env: { remoteName: "" },
+    window: { state: { focused: true } },
+    workspace: {
+      isTrusted: true,
+      workspaceFile: undefined,
+      workspaceFolders: [{ uri: { scheme: "file", fsPath: standaloneDir } }],
+      onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+      onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
+      registerTextDocumentContentProvider: () => ({ dispose() {} }),
+      getConfiguration: () => ({ get: (_k, d) => d }),
+    },
+    commands: { executeCommand: async () => true },
+    extensions: { all: [], getExtension: () => null },
+  };
+
+  t.after(() => {
+    Module._load = origLoad;
+    if (prevCached) require.cache[extPath] = prevCached;
+    else delete require.cache[extPath];
+    fs.rmSync(baseHome, { recursive: true, force: true });
+  });
+
+  Module._load = function (req, parent, isMain) {
+    if (req === "vscode") return mockVscode;
+    if (req === "./core/workspacePaths" && parent?.filename === extPath) {
+      const real = origLoad.call(this, req, parent, isMain);
+      return { ...real, resolveStandaloneWorkspaceDir: () => standaloneDir };
+    }
+    if (req === "./services/workspaceProjects" && parent?.filename === extPath) {
+      const real = origLoad.call(this, req, parent, isMain);
+      return { ...real, listVerifiedRegisteredProjectRoots: () => [registeredProject] };
+    }
+    if (req === "./services/workspaceBridge" && parent?.filename === extPath) {
+      return {
+        WorkspaceBridge: class { setHtmlBrowserProvider() {} },
+        readHubConfig: () => ({ enabledHarnesses: ["antigravity", "codex", "claude"] }),
+        detectActiveSideChatHarness: () => "codex",
+      };
+    }
+    if (req === "./core/sideChatTransport" && parent?.filename === extPath) {
+      return {
+        registerSideChatWindow: (opts) => {
+          capturedOpts = opts;
+          return { ready: Promise.resolve(), dispose() {} };
+        },
+      };
+    }
+    if (req === "./services/htmlBrowserEditor" && parent?.filename === extPath) {
+      return {
+        HTML_BROWSER_VIEW_TYPE: "hub.html",
+        HtmlBrowserEditorProvider: function () { throw STOP; },
+      };
+    }
+    return origLoad.call(this, req, parent, isMain);
+  };
+
+  const ext = require(extPath);
+  try {
+    await ext.activate({
+      subscriptions: [],
+      globalState: { get: () => undefined, update: async () => {} },
+      logUri: { fsPath: path.join(baseHome, "logs") },
+      globalStorageUri: { fsPath: path.join(baseHome, "globalStorage") },
+    });
+  } catch (err) {
+    if (err !== STOP) throw err;
+  }
+
+  assert.ok(capturedOpts, "extension.activate must invoke registerSideChatWindow");
+  assert.deepEqual(await capturedOpts.getProjects(), [standaloneDir]);
+  assert.deepEqual(await capturedOpts.getRegisteredProjects(), [registeredProject]);
+});

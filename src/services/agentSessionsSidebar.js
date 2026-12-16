@@ -5,9 +5,17 @@
 "use strict";
 
 const vscode = require("vscode");
-const { captureAttachmentTarget, deliverSideChatDrop, localFilePath } = require("./sideChatAttachments");
+const {
+  captureAttachmentTarget,
+  claimDrop,
+  createPendingDropTracker,
+  getSerialQueueFor,
+  deliverSideChatDrop,
+  localFilePath,
+  showAttachmentTimeoutWarning,
+} = require("./sideChatAttachments");
 const { isTrustedLocalWorkspace, useResourceProject } = require("./workspaceProjects");
-const { resolveSessionFocus } = require("../core/sessionFocus");
+const { evaluateSessionFocus, resolveSessionFocus } = require("../core/sessionFocus");
 const { isSafeSessionId } = require("../core/workspacePaths");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -30,6 +38,7 @@ const {
 } = require("../core/gitWorkspace");
 const {
   invalidateRelocationScanCache,
+  getRelocationMismatches,
   readPathRemapStore,
   isBroadUserDirectory,
   detachSessionFile,
@@ -127,18 +136,23 @@ class AgentSessionsSidebarProvider {
     this._clientExpandedDirs = new Set();
     this._watchedDiskRoots = new Map();
     this._viewDisposables = [];
-    this._pendingAttachmentDrops = new Map();
+    this._dropTracker = createPendingDropTracker();
     this._diskCoalescer = createBoundedCoalescer(() => this.onExternalFsMutated(), {
       debounceMs: 120,
       maxWaitMs: 320,
     });
     this._lastSwitchAt = 0;
+    this._lastObservedSideChatHarness = "";
+    this._pendingVendorSwitchHarness = "";
+    this._provisionalSwitchSessionKey = "";
+    this._pendingSwitchProjectContext = null;
     this._refreshTimer = null;
     this._pollTimer = null;
     this._hasPushedOnce = false;
     this._hasLiveRunning = false;
     this._lastFingerprint = "";
     this._lastPayloadJson = "";
+    this._notifiedRelocationMismatches = new Set();
     this._reviewCoord = createPersistentSessionCoordinator(codeReviewStore, CODE_REVIEW_SESSION_TITLE);
   }
 
@@ -147,12 +161,14 @@ class AgentSessionsSidebarProvider {
     this._storageDbPath = storageDbPath || "";
     this._globalStorageDbPath = globalStorageDbPath || "";
     try {
-      const claudeProv = this._registry?.get?.("claude");
-      if (claudeProv && typeof claudeProv.setVscodeStoragePaths === "function") {
-        claudeProv.setVscodeStoragePaths({
-          storageDbPath: this._storageDbPath,
-          globalStorageDbPath: this._globalStorageDbPath,
-        });
+      for (const hid of ["claude", "antigravity"]) {
+        const prov = this._registry?.get?.(hid);
+        if (prov && typeof prov.setVscodeStoragePaths === "function") {
+          prov.setVscodeStoragePaths({
+            storageDbPath: this._storageDbPath,
+            globalStorageDbPath: this._globalStorageDbPath,
+          });
+        }
       }
     } catch {}
   }
@@ -328,7 +344,7 @@ class AgentSessionsSidebarProvider {
     this._view?.webview.postMessage({ type: "fsEntryRenamed", foldProjectPaths, oldPath, newPath, targetProjectRoot });
   }
 
-  // 原生面板探测仅驱动 HUD 和 Turn Rail。Hub 高亮由显式点击单独持久化。
+  // 原生面板探测仅驱动 HUD 和 Turn Rail；若刚发生厂商切换且焦点尚未确认，焦点就绪后（且用户未做新手选）再确认持久化或遇 Home 清除临时展示
   _syncActiveSessionFromSideChat(data, observation) {
     const activeH = this._activeHarness || "antigravity";
     const validIds = new Set(
@@ -339,8 +355,10 @@ class AgentSessionsSidebarProvider {
       globalStorageDbPath: this._globalStorageDbPath,
       validSessionIds: null,
     });
-    if (detected?.sessionId && !validIds.has(detected.sessionId)) {
-      const probeKey = activeH + ":" + detected.sessionId;
+    const rawDetectedId = detected?.sessionId || "";
+    const isConfirmedInList = Boolean(rawDetectedId && validIds.has(rawDetectedId));
+    if (rawDetectedId && !isConfirmedInList) {
+      const probeKey = activeH + ":" + rawDetectedId;
       if (this._lastUnmatchedFocusProbeKey !== probeKey) {
         this._lastUnmatchedFocusProbeKey = probeKey;
         this._registry.get(activeH)?.invalidateCache();
@@ -350,19 +368,61 @@ class AgentSessionsSidebarProvider {
     } else {
       this._lastUnmatchedFocusProbeKey = "";
     }
+
     const previous = this._currentOpenSessionKey;
     const state = this.getOpenSessionState(activeH);
-    const key = resolveSessionFocus(activeH, state, detected);
+    const focusEval = evaluateSessionFocus(activeH, state, detected);
+    const key = focusEval.key;
+
+    let selectionResolved = false;
+    if (this._pendingVendorSwitchHarness === activeH) {
+      if (focusEval.accepted && detected?.isHomeScreen && key === "") {
+        this._pendingVendorSwitchHarness = "";
+        this._provisionalSwitchSessionKey = "";
+        this._pendingSwitchProjectContext = null;
+        if (this._manualSelection.sessionKey) {
+          this._manualSelection = {
+            sessionKey: "",
+            projectId: this._manualSelection.projectId || "",
+            projectPath: this._manualSelection.projectPath || "",
+          };
+          if (this._focusStore) {
+            Promise.resolve(this._focusStore.update(this._selectionStorageKey, this._manualSelection)).catch(() => {});
+          }
+          this._onHubSelectionChanged?.();
+        }
+        selectionResolved = true;
+      } else if (focusEval.accepted && isConfirmedInList && key === `${activeH}:${rawDetectedId}`) {
+        const confirmedKey = `${activeH}:${rawDetectedId}`;
+        this._pendingVendorSwitchHarness = "";
+        this._provisionalSwitchSessionKey = "";
+        this._pendingSwitchProjectContext = null;
+        if (this._manualSelection.sessionKey !== confirmedKey) {
+          this._manualSelection = { sessionKey: confirmedKey, projectId: "", projectPath: "" };
+          if (this._focusStore) {
+            Promise.resolve(this._focusStore.update(this._selectionStorageKey, this._manualSelection)).catch(() => {});
+          }
+          this._onHubSelectionChanged?.();
+          selectionResolved = true;
+        }
+      } else {
+        const nextProvisional = this._computeProvisionalSwitchFallback(activeH, data, detected);
+        if (nextProvisional !== this._provisionalSwitchSessionKey) {
+          this._provisionalSwitchSessionKey = nextProvisional;
+          selectionResolved = true;
+        }
+      }
+    }
     const nativeKey = detected?.sessionId ? activeH + ":" + detected.sessionId : "";
     if (nativeKey && nativeKey === this._pendingLeftSelectedKey) {
       this._pendingLeftSelectedKey = "";
       this._pendingLeftSelectedUntil = 0;
     }
-    if ((detected?.isHomeScreen || nativeKey) && nativeKey === key) {
+    if (focusEval.accepted && (detected?.isHomeScreen || nativeKey) && nativeKey === key) {
       this._rememberFocus(activeH, key, Math.max(state.selectedAt, Number(detected.focusedAt || 0)));
     }
     this._currentOpenSessionKey = key;
-    if (previous === key) return false;
+    if (previous === key) return selectionResolved;
     this._onSessionFocusChanged?.(activeH, key.slice(activeH.length + 1));
     return true;
   }
@@ -389,6 +449,9 @@ class AgentSessionsSidebarProvider {
 
   selectHubRow(sessionKey = "", projectId = "", projectPath = "") {
     this.cancelSessionRestore();
+    this._pendingVendorSwitchHarness = "";
+    this._provisionalSwitchSessionKey = "";
+    this._pendingSwitchProjectContext = null;
     const current = this._manualSelection;
     if (current.sessionKey === sessionKey && current.projectId === projectId && current.projectPath === projectPath) return;
     this._manualSelection = { sessionKey, projectId, projectPath };
@@ -774,7 +837,7 @@ class AgentSessionsSidebarProvider {
   // 先解除当前视图的归属，再释放监听。排队中的旧回调不能操作下一次挂载。
   _detachView() {
     this._viewReady = false;
-    this._pendingAttachmentDrops.clear();
+    this._dropTracker.cancelAll();
     const listeners = this._viewDisposables;
     this._viewDisposables = [];
     this._view = null;
@@ -896,10 +959,6 @@ class AgentSessionsSidebarProvider {
         this.pushState(false, true);
         break;
       }
-
-      case "syncMcp":
-        await this._bridge.showMcpAndRulesSyncMenu();
-        break;
 
       case "collaborate":
         await this._bridge.runCollaborativeAction(this._registry, {
@@ -1606,20 +1665,56 @@ class AgentSessionsSidebarProvider {
       }
 
       case "beginSideChatDrop": {
-        if (!msg.dropId || this._pendingAttachmentDrops.has(msg.dropId)) break;
-        const drops = this._pendingAttachmentDrops;
-        if (drops.size >= 32) drops.delete(drops.keys().next().value);
-        drops.set(msg.dropId, this.captureSideChatAttachment(msg.targetHarness, msg.explicitHarness));
+        if (!msg.dropId || this._dropTracker.has(msg.dropId)) break;
+        const captured = this.captureSideChatAttachment(msg.targetHarness, msg.explicitHarness);
+        const enqueueDelivery = getSerialQueueFor(this._bridge, captured.harness);
+        this._dropTracker.register(msg.dropId, {
+          queue: enqueueDelivery,
+          value: { ...captured, enqueueDelivery },
+          isTargetValid: () => Boolean(captured.isCurrent?.()),
+          onTimeout: () => showAttachmentTimeoutWarning(vscode.window, captured.harness),
+        });
         break;
       }
 
       case "attachToSideChat": {
+        const consumed = msg.dropId === undefined ? null : this._dropTracker.consume(msg.dropId);
+        if (consumed?.status === "expired") {
+          break;
+        }
         const target = msg.dropId === undefined
           ? this.captureSideChatAttachment(msg.targetHarness)
-          : this._pendingAttachmentDrops.get(msg.dropId);
-        this._pendingAttachmentDrops.delete(msg.dropId);
+          : consumed.value;
+        const targetHarness = target?.harness || msg.targetHarness;
         const isCurrent = () => target && (!msg.targetHarness || msg.targetHarness === target.harness) && target.isCurrent();
-        await deliverSideChatDrop(vscode, this._bridge, this._registry, target?.harness || msg.targetHarness, msg, isCurrent);
+        let deliveryMsg = consumed?.status === "missing" && msg.previewOnly ? { ...msg, previewOnly: false } : msg;
+        // 重试确认弹窗必须先于串行队列完成，避免等待人工点击期间阻塞其他正常拖放批次
+        if (deliveryMsg.offerRetry) {
+          if (!await claimDrop(vscode.window, targetHarness, deliveryMsg)) {
+            consumed?.slot?.cancel?.();
+            break;
+          }
+          deliveryMsg = { ...deliveryMsg, offerRetry: false, dragId: undefined };
+        }
+        const enqueueDelivery = target?.enqueueDelivery || getSerialQueueFor(this._bridge, targetHarness);
+        const runDelivery = () =>
+          deliverSideChatDrop(
+            vscode,
+            this._bridge,
+            this._registry,
+            targetHarness,
+            deliveryMsg,
+            isCurrent,
+            undefined,
+            enqueueDelivery
+          );
+        if (consumed?.slot) {
+          await consumed.slot.fulfill(runDelivery);
+        } else if (msg.dropId === undefined) {
+          await enqueueDelivery(runDelivery);
+        } else {
+          await runDelivery();
+        }
         break;
       }
 
@@ -2036,7 +2131,10 @@ class AgentSessionsSidebarProvider {
       title: previewOnly ? "Preview Attachments" : `Attach Files or Folders to ${label} Side Chat`,
     });
     if (!uris || uris.length === 0) return { ok: false, cancelled: true };
-    return deliverSideChatDrop(vscode, this._bridge, this._registry, harness, { uris, previewOnly }, isCurrent);
+    const enqueueDelivery = getSerialQueueFor(this._bridge, harness);
+    return enqueueDelivery(() =>
+      deliverSideChatDrop(vscode, this._bridge, this._registry, harness, { uris, previewOnly }, isCurrent, undefined, enqueueDelivery)
+    );
   }
 
   // 记录用户刚刚通过独立对话入口发起的新建会话基线，确保随后落盘的第一条新会话留在 CONVERSATIONS 而绝不误并入已打开的 Project
@@ -2140,6 +2238,7 @@ class AgentSessionsSidebarProvider {
     if (!current()) return null;
     if (!external && result?.ok && (!result.via || result.via === "extension")) {
       this._activeHarness = harness;
+      this._lastObservedSideChatHarness = harness;
       if (isNew || sessionId) {
         const openedKey = sessionId ? harness + ":" + sessionId : "";
         this._currentOpenSessionKey = openedKey;
@@ -2203,6 +2302,7 @@ class AgentSessionsSidebarProvider {
     return {
       openSessionKey: saved?.openSessionKey ?? (this._currentOpenSessionKey?.startsWith(harness + ":") ? this._currentOpenSessionKey : ""),
       selectedAt: saved?.selectedAt || 0,
+      hasBaseline: Boolean(saved),
       launchLocked: Boolean(this._pendingLeftSelectedKey?.startsWith(harness + ":") && this._isSessionLaunchLocked()),
     };
   }
@@ -2222,8 +2322,167 @@ class AgentSessionsSidebarProvider {
   // 切换当前活跃模型筛选状态并刷新左侧树
   setActiveHarness(harnessId) {
     this.cancelSessionRestore();
+    this._pendingVendorSwitchHarness = "";
+    this._provisionalSwitchSessionKey = "";
+    this._pendingSwitchProjectContext = null;
+    this._activeHarness = harnessId;
+    this._lastObservedSideChatHarness = harnessId;
+    this._lastSwitchAt = Date.now();
+    this.pushState(false, false);
+  }
+
+  // 为尚未确认原生焦点的厂商切换计算仅用于界面临时高亮的候选会话（优先复用该厂商已确认的最新活跃线程，绝不写入持久化手选）
+  _computeProvisionalSwitchFallback(harnessId, data, detected) {
+    const harnessSessions = (data?.sessions || []).filter((s) => s && s.harness === harnessId && !s.archived);
+    if (!harnessSessions.length) return "";
+    const knownState = this.getOpenSessionState(harnessId);
+    if (detected?.isHomeScreen) {
+      const focusEval = evaluateSessionFocus(harnessId, knownState, detected);
+      if (focusEval.accepted && !focusEval.key) return "";
+    }
+    if ((knownState?.hasBaseline || knownState?.selectedAt > 0) && !knownState.openSessionKey) {
+      return "";
+    }
+    if (knownState?.openSessionKey && knownState.openSessionKey.startsWith(`${harnessId}:`)) {
+      const knownId = knownState.openSessionKey.slice(harnessId.length + 1);
+      if (harnessSessions.some((s) => s.id === knownId)) {
+        return knownState.openSessionKey;
+      }
+    }
+    const ctx = this._pendingSwitchProjectContext || {};
+    const targetProjId = ctx.projectId || this._manualSelection.projectId || "";
+    const targetProjPath = ctx.projectPath || this._manualSelection.projectPath || "";
+    const mountedSet =
+      Array.isArray(detected?.mountedSessionIds) && detected.mountedSessionIds.length > 0
+        ? new Set(detected.mountedSessionIds)
+        : null;
+    const mountedPool = mountedSet ? harnessSessions.filter((s) => mountedSet.has(s.id)) : [];
+    const inSameProject = (pool) =>
+      pool.find(
+        (s) =>
+          (targetProjId && s.projectId === targetProjId) ||
+          (targetProjPath && s.projectPath && sameHandoffProject(s.projectPath, targetProjPath))
+      );
+    const fallbackSession =
+      inSameProject(mountedPool) ||
+      mountedPool[0] ||
+      inSameProject(harnessSessions) ||
+      harnessSessions[0] ||
+      null;
+    return fallbackSession?.id ? `${harnessId}:${fallbackSession.id}` : "";
+  }
+
+  _applySideChatHarnessSwitchSelection(harnessId, preloadedData = null) {
+    if (!harnessId) return false;
+    const cfg = readHubConfig();
+    let data =
+      preloadedData ||
+      (typeof this._registry.loadAll === "function" ? this._registry.loadAll(cfg) : null) ||
+      { sessions: [] };
+    let harnessSessions = (data.sessions || []).filter((s) => s && s.harness === harnessId && !s.archived);
+    let validIds = new Set(harnessSessions.map((s) => s.id));
+    let detected = typeof this._registry.detectFocusedSession === "function"
+      ? this._registry.detectFocusedSession(harnessId, {
+          storageDbPath: this._resolveEffectiveStorageDbPath(),
+          globalStorageDbPath: this._globalStorageDbPath,
+          validSessionIds: null,
+        })
+      : null;
+    if (detected?.sessionId && !validIds.has(detected.sessionId)) {
+      this._registry.get?.(harnessId)?.invalidateCache?.();
+      data = (typeof this._registry.loadAll === "function" ? this._registry.loadAll(cfg) : null) || data;
+      harnessSessions = (data.sessions || []).filter((s) => s && s.harness === harnessId && !s.archived);
+      validIds = new Set(harnessSessions.map((s) => s.id));
+    }
+
+    const prevSel = this._manualSelection;
+    const prevSession = prevSel.sessionKey
+      ? (data.sessions || []).find((s) => `${s.harness}:${s.id}` === prevSel.sessionKey)
+      : null;
+    const projectCtx = {
+      projectId: prevSel.projectId || prevSession?.projectId || "",
+      projectPath: prevSel.projectPath || prevSession?.projectPath || "",
+    };
+
+    const focusState = this.getOpenSessionState(harnessId);
+    const focusEval = evaluateSessionFocus(harnessId, focusState, detected);
+    const resolvedFocusKey = focusEval.key;
+    const baselineTs = Number(focusState.selectedAt || 0);
+    const detectedTs = Number(detected?.focusedAt || 0);
+    const rawDetectedId = detected?.sessionId || "";
+    const candidateKey = rawDetectedId ? `${harnessId}:${rawDetectedId}` : "";
+    const isFreshConfirmedSession = Boolean(
+      focusEval.accepted && rawDetectedId && validIds.has(rawDetectedId) && resolvedFocusKey === candidateKey
+    );
+    const isFreshConfirmedHome = Boolean(focusEval.accepted && detected?.isHomeScreen && resolvedFocusKey === "");
+
+    if (isFreshConfirmedSession) {
+      this._pendingVendorSwitchHarness = "";
+      this._provisionalSwitchSessionKey = "";
+      this._pendingSwitchProjectContext = null;
+      this._rememberFocus(harnessId, candidateKey, Math.max(baselineTs, detectedTs));
+      const nextSel = { sessionKey: candidateKey, projectId: "", projectPath: "" };
+      if (
+        nextSel.sessionKey === prevSel.sessionKey &&
+        nextSel.projectId === prevSel.projectId &&
+        nextSel.projectPath === prevSel.projectPath
+      ) {
+        return false;
+      }
+      this._manualSelection = nextSel;
+      if (this._focusStore) {
+        Promise.resolve(this._focusStore.update(this._selectionStorageKey, this._manualSelection)).catch(() => {});
+      }
+      this._onHubSelectionChanged?.();
+      return true;
+    }
+
+    if (isFreshConfirmedHome) {
+      this._pendingVendorSwitchHarness = "";
+      this._provisionalSwitchSessionKey = "";
+      this._pendingSwitchProjectContext = null;
+      this._rememberFocus(harnessId, "", Math.max(baselineTs, detectedTs));
+      if (prevSel.sessionKey) {
+        this._manualSelection = {
+          sessionKey: "",
+          projectId: prevSel.projectId || "",
+          projectPath: prevSel.projectPath || "",
+        };
+        if (this._focusStore) {
+          Promise.resolve(this._focusStore.update(this._selectionStorageKey, this._manualSelection)).catch(() => {});
+        }
+        this._onHubSelectionChanged?.();
+        return true;
+      }
+      return false;
+    }
+
+    // 焦点或列表尚未就绪：清除异厂商持久化选中，仅保留内存级临时候选展示，待焦点或 Home 确认后再落盘
+    this._pendingVendorSwitchHarness = harnessId;
+    this._pendingSwitchProjectContext = projectCtx;
+    this._provisionalSwitchSessionKey = this._computeProvisionalSwitchFallback(harnessId, data, detected);
+    if (prevSel.sessionKey && !prevSel.sessionKey.startsWith(`${harnessId}:`)) {
+      this._manualSelection = {
+        sessionKey: "",
+        projectId: prevSel.projectId || "",
+        projectPath: prevSel.projectPath || "",
+      };
+      if (this._focusStore) {
+        Promise.resolve(this._focusStore.update(this._selectionStorageKey, this._manualSelection)).catch(() => {});
+      }
+      this._onHubSelectionChanged?.();
+    }
+    return true;
+  }
+
+  handleSideChatHarnessSwitched(harnessId) {
+    if (!harnessId || this._isSessionLaunchLocked()) return;
+    if (this._lastObservedSideChatHarness === harnessId && this._activeHarness === harnessId) return;
+    this.cancelSessionRestore();
+    this._lastObservedSideChatHarness = harnessId;
     this._activeHarness = harnessId;
     this._lastSwitchAt = Date.now();
+    this._applySideChatHarnessSwitchSelection(harnessId);
     this.pushState(false, false);
   }
 
@@ -2329,6 +2588,27 @@ class AgentSessionsSidebarProvider {
     return view;
   }
 
+  // 对已检测到的跨项目移动映射目标身份失配展示一次非阻塞提示，保留原映射记录且不猜测或扫描用户磁盘
+  _notifyRelocationMismatches() {
+    if (!vscode?.window?.showWarningMessage) return;
+    const mismatches = getRelocationMismatches(this._registry?._baseHome);
+    if (!mismatches.length) return;
+    const fresh = [];
+    for (const item of mismatches) {
+      const sig = `${item.expectedProjectRoot || item.mappedPath}\0${item.expectedProjectIdentity}\0${item.actualProjectIdentity}`;
+      if (this._notifiedRelocationMismatches.has(sig)) continue;
+      this._notifiedRelocationMismatches.add(sig);
+      fresh.push(item);
+    }
+    if (!fresh.length) return;
+    const sample = fresh[0];
+    const targetName = path.basename(sample.expectedProjectRoot || path.dirname(sample.mappedPath) || sample.mappedPath);
+    const suffix = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
+    void vscode.window.showWarningMessage(
+      `Mapped project folder "${targetName}" identity changed${suffix}. Original history mapping was preserved without binding the replacement path; relocate the original project folder to restore links.`
+    );
+  }
+
   // 推送最新列表到 Webview；可见数据未变化时直接跳过，避免引起界面抖动
   // Push state snapshot to webview, skipping identical payloads to keep hover/scroll rock-steady
   pushState(isInitial = false, force = false, retryFolders = false) {
@@ -2337,6 +2617,7 @@ class AgentSessionsSidebarProvider {
     if (this._adoptPendingStandaloneSessions(loaded)) {
       loaded = this._registry.loadAll(cfg);
     }
+    this._notifyRelocationMismatches();
     // 复用项目移动和原生锁释放的刷新事件，普通重绘不启动进程。
     if (cfg.enabledHarnesses?.includes("codex") && isTrustedLocalWorkspace(vscode)) {
       const scan = this._registry.get?.("codex")?.sessionFolders?.sync(vscode, undefined, retryFolders);
@@ -2351,10 +2632,22 @@ class AgentSessionsSidebarProvider {
     const gitEnriched = enrichHubDataWithGit(loaded, { force });
     if (this._isSessionLaunchLocked() && this._pendingLeftSelectedKey.includes(":")) {
       const lockedH = this._pendingLeftSelectedKey.split(":")[0];
-      if (lockedH) this._activeHarness = lockedH;
+      if (lockedH) {
+        this._activeHarness = lockedH;
+        this._lastObservedSideChatHarness = lockedH;
+      }
     } else if (this._getActiveHarness) {
       const detected = this._getActiveHarness();
-      if (detected) this._activeHarness = detected;
+      if (detected) {
+        const hadPrevObserved = Boolean(this._lastObservedSideChatHarness);
+        const switchedExternally = hadPrevObserved && detected !== this._lastObservedSideChatHarness;
+        this._lastObservedSideChatHarness = detected;
+        this._activeHarness = detected;
+        if (switchedExternally) {
+          this.cancelSessionRestore();
+          this._applySideChatHarnessSwitchSelection(detected, gitEnriched);
+        }
+      }
     }
     this._syncActiveSessionFromSideChat(gitEnriched);
     this._syncExpandedPathRemaps(gitEnriched);
@@ -2379,7 +2672,10 @@ class AgentSessionsSidebarProvider {
         vscode.window.showWarningMessage("Hub could not load merged histories: " + error.message);
       }
     }
-    const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, this._manualSelection.sessionKey);
+    const effectiveSelectedKey =
+      this._manualSelection.sessionKey ||
+      (this._pendingVendorSwitchHarness === this._activeHarness ? this._provisionalSwitchSessionKey || "" : "");
+    const { data, activeSessionKey } = projectSessionGroups(nativeData, groups, effectiveSelectedKey);
     const { projects, standaloneSessions } = this._sidebarFiles(data, nativeData.sessions);
     this._visibleSessions = new Map(data.sessions.map(s => [s.harness + ":" + s.id, s]));
     this._hasLiveRunning = Boolean(

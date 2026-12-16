@@ -2,6 +2,13 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.5.0] - 2026-12-16
+
+- Open **Squad** in Nexus to assign project roles, bind conversations and save reusable presets. The workflow expands in place only when needed.
+- Hand work between Antigravity, Codex and Claude Code. Hub checks the destination and holds uncertain deliveries for review to prevent duplicate sends.
+- Enable the optional builder and reviewer loop and set a limit of 1–8 rounds (default 3). Changes to an approved artifact trigger another review. Final release always requires your approval.
+- Keep session activity indicators tied to running turns and follow verified project folder moves. Improve recovery after interrupted workflows and attachment drops.
+
 ## [2.4.6] - 2026-12-13
 
 - Only running conversations and their projects show activity dots in Agent Sessions. Unread replies and requests for input remain in tooltips.

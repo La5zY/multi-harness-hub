@@ -696,3 +696,183 @@ test("Codex counts completed writes only, keeping separate call receipts across 
   assert.equal(scan().activity, "");
   assert.deepEqual(files(), ["edit.js", "new.js", "notes file.md"]);
 });
+
+test("switching Side Chat vendor tab jumps Left Sidebar highlight to the newly visible vendor's active conversation", () => {
+  const sessions = [
+    { harness: "antigravity", id: "agy-1", projectId: "proj-a", projectPath: "/repo/a", updatedAt: 100 },
+    { harness: "codex", id: "cdx-1", projectId: "proj-a", projectPath: "/repo/a", updatedAt: 200 },
+    { harness: "claude", id: "cld-1", projectId: "proj-a", projectPath: "/repo/a", updatedAt: 300 },
+  ];
+  const focusedByHarness = {
+    antigravity: { sessionId: "agy-1", focusedAt: 100 },
+    codex: { sessionId: "cdx-1", focusedAt: 200 },
+    claude: { sessionId: "", focusedAt: 0 },
+  };
+  const registry = {
+    resolveDefaultHarness: () => "antigravity",
+    loadAll: () => ({ sessions }),
+    detectFocusedSession: (h) => focusedByHarness[h] || { sessionId: "", focusedAt: 0 },
+  };
+  const view = new AgentSessionsSidebarProvider("", registry, {});
+  let pushed = 0;
+  view.pushState = () => { pushed++; };
+  view.scheduleRefresh = () => {};
+  view._resolveEffectiveStorageDbPath = () => "";
+
+  view.selectHubRow("antigravity:agy-1");
+  view._lastObservedSideChatHarness = "antigravity";
+
+  // Switch bottom-left Side Chat vendor tab to Codex -> highlights codex:cdx-1
+  view.handleSideChatHarnessSwitched("codex");
+  assert.equal(view.getActiveHarnessState().harness, "codex");
+  assert.equal(view.getManualSelection().sessionKey, "codex:cdx-1");
+  assert.ok(pushed >= 1);
+
+  // Switch bottom-left Side Chat vendor tab to Claude (no live DB focus yet -> provisional display only, never persisted as manual selection)
+  view.handleSideChatHarnessSwitched("claude");
+  assert.equal(view.getActiveHarnessState().harness, "claude");
+  assert.equal(view.getManualSelection().sessionKey, "");
+  assert.equal(view._provisionalSwitchSessionKey, "claude:cld-1");
+
+  // Once Claude live focus confirms claude:cld-1, persisted manual selection updates automatically
+  focusedByHarness.claude = { sessionId: "cld-1", focusedAt: 350 };
+  view._syncActiveSessionFromSideChat({ sessions });
+  assert.equal(view.getManualSelection().sessionKey, "claude:cld-1");
+  assert.equal(view._provisionalSwitchSessionKey, "");
+
+  // Switch to Codex when Codex focus is initially unreadable and later resolves to Home screen -> clears provisional highlight
+  focusedByHarness.codex = { sessionId: "", focusedAt: 0 };
+  view.handleSideChatHarnessSwitched("codex");
+  assert.equal(view.getManualSelection().sessionKey, "");
+  assert.equal(view._provisionalSwitchSessionKey, "codex:cdx-1");
+  focusedByHarness.codex = { sessionId: "", isHomeScreen: true, focusedAt: 500 };
+  view._syncActiveSessionFromSideChat({ sessions });
+  assert.equal(view.getManualSelection().sessionKey, "");
+  assert.equal(view._provisionalSwitchSessionKey, "");
+
+  // Stale focus observations (focusedAt <= baseline) never end pending vendor switch or overwrite persisted selection
+  const multiCodex = [
+    ...sessions,
+    { harness: "codex", id: "cdx-2", projectId: "proj-a", projectPath: "/repo/a", updatedAt: 220 },
+    { harness: "codex", id: "cdx-3", projectId: "proj-a", projectPath: "/repo/a", updatedAt: 240 },
+  ];
+  registry.loadAll = () => ({ sessions: multiCodex });
+  view.selectHubRow("codex:cdx-2");
+  focusedByHarness.codex = { sessionId: "cdx-2", focusedAt: 600 };
+  view.observeSideChatFocus("codex", multiCodex, focusedByHarness.codex);
+  view.handleSideChatHarnessSwitched("claude");
+  focusedByHarness.codex = { sessionId: "cdx-1", focusedAt: 550 };
+  view.handleSideChatHarnessSwitched("codex");
+  assert.equal(view.getManualSelection().sessionKey, "", "stale cdx-1@550 must not persist after cdx-2@600");
+  assert.equal(view._provisionalSwitchSessionKey, "codex:cdx-2");
+  focusedByHarness.codex = { sessionId: "", isHomeScreen: true, focusedAt: 580 };
+  view.observeSideChatFocus("codex", multiCodex, focusedByHarness.codex);
+  assert.equal(view._pendingVendorSwitchHarness, "codex", "stale Home@580 must not clear pending switch");
+  focusedByHarness.codex = { sessionId: "cdx-3", focusedAt: 650 };
+  view.observeSideChatFocus("codex", multiCodex, focusedByHarness.codex);
+  assert.equal(view.getManualSelection().sessionKey, "codex:cdx-3");
+  assert.equal(view.getOpenSessionState("codex").openSessionKey, "codex:cdx-3");
+
+  // R9-12: Same-ID stale observation (cdx-3@600 or cdx-3@650 <= baseline 650) and stale Home->Home must not prematurely close pending switch before cdx-2@700
+  view.handleSideChatHarnessSwitched("claude");
+  focusedByHarness.codex = { sessionId: "cdx-3", focusedAt: 600 };
+  view.handleSideChatHarnessSwitched("codex");
+  assert.equal(view._pendingVendorSwitchHarness, "codex", "same-ID stale cdx-3@600 must keep switch pending");
+  assert.equal(view._provisionalSwitchSessionKey, "codex:cdx-3");
+  focusedByHarness.codex = { sessionId: "cdx-2", focusedAt: 700 };
+  view.observeSideChatFocus("codex", multiCodex, focusedByHarness.codex);
+  assert.equal(view.getManualSelection().sessionKey, "codex:cdx-2");
+
+  // Same check for Home@750 -> switch away -> stale Home@700 -> fresh cdx-1@800
+  focusedByHarness.codex = { sessionId: "", isHomeScreen: true, focusedAt: 750 };
+  view.observeSideChatFocus("codex", multiCodex, focusedByHarness.codex);
+  view.handleSideChatHarnessSwitched("claude");
+  focusedByHarness.codex = { sessionId: "", isHomeScreen: true, focusedAt: 700 };
+  view.handleSideChatHarnessSwitched("codex");
+  assert.equal(view._pendingVendorSwitchHarness, "codex", "stale Home@700 after Home@750 must keep switch pending");
+  assert.equal(view._provisionalSwitchSessionKey, "");
+  focusedByHarness.codex = { sessionId: "cdx-1", focusedAt: 800 };
+  view.observeSideChatFocus("codex", multiCodex, focusedByHarness.codex);
+  assert.equal(view.getManualSelection().sessionKey, "codex:cdx-1");
+});
+
+test("R10-15: zero-timestamp baseline on Antigravity and Claude rejects cached 0-ts observations until fresh DB change and restores actual session on reload", async (t) => {
+  const prior = { ...vscodeMock, window: { ...vscodeMock.window }, workspace: { ...vscodeMock.workspace } };
+  vscodeMock.window = { ...prior.window, state: { focused: true } };
+  vscodeMock.workspace = { ...prior.workspace, isTrusted: true };
+  t.after(() => Object.assign(vscodeMock, prior));
+
+  for (const harness of ["antigravity", "claude"]) {
+    for (const atHome of [false, true]) {
+      const list = [
+        { harness: "codex", id: "a", updatedAt: 100 },
+        { harness, id: "background", activityState: "running", updatedAt: 1000 },
+        { harness, id: "actual", updatedAt: 200 },
+      ];
+      let observed = {
+        codex: { sessionId: "a", focusedAt: 1000, isHomeScreen: false },
+        [harness]: atHome
+          ? { sessionId: "", focusedAt: 0, isHomeScreen: true }
+          : { sessionId: "background", focusedAt: 0, isHomeScreen: false },
+      };
+      const saved = new Map();
+      const store = { get: (k) => saved.get(k), update: (k, v) => saved.set(k, v) };
+      const launches = [];
+      const registry = {
+        resolveDefaultHarness: () => "codex",
+        loadAll: () => ({ sessions: list }),
+        detectFocusedSession: (h) => observed[h],
+        get: (h) => ({
+          detectCapabilities: () => ({ hasExtension: true }),
+          invalidateCache() {},
+          findHistoryThread: (id) => list.find((s) => s.harness === h && s.id === id),
+        }),
+        launch: async (h, _vs, _br, opt) => {
+          launches.push(`${h}:${opt.sessionId}`);
+          return { ok: true, via: "extension" };
+        },
+      };
+      const makeView = (slot) => {
+        const v = new AgentSessionsSidebarProvider("", registry, {}, null, null, null, null, store, `${slot}/window1`);
+        v.pushState = () => {
+          v._syncActiveSessionFromSideChat({ sessions: list });
+        };
+        v.scheduleRefresh = () => {};
+        v._resolveEffectiveStorageDbPath = () => "";
+        return v;
+      };
+      const view = makeView("first");
+      view.selectHubRow("codex:a");
+      view._lastObservedSideChatHarness = "codex";
+
+      // First visit records zero-timestamp baseline (hasBaseline: true, selectedAt: 0)
+      view.handleSideChatHarnessSwitched(harness);
+      assert.equal(view.getOpenSessionState(harness).hasBaseline, true);
+      assert.equal(view.getOpenSessionState(harness).selectedAt, 0);
+
+      // Switch back to Codex, then return while target vendor DB still emits cached focusedAt: 0
+      view.handleSideChatHarnessSwitched("codex");
+      view.handleSideChatHarnessSwitched(harness);
+      assert.equal(view._pendingVendorSwitchHarness, harness, `${harness} (home=${atHome}) must keep switch pending on cached 0-ts observation`);
+      if (atHome) {
+        assert.equal(view._provisionalSwitchSessionKey, "");
+      } else {
+        assert.equal(view._provisionalSwitchSessionKey, `${harness}:background`);
+      }
+
+      // Live DB transitions to "actual" with positive timestamp -> resolves pending switch and persists selection
+      observed[harness] = { sessionId: "actual", focusedAt: 1500, isHomeScreen: false };
+      view.pushState();
+      assert.equal(view._pendingVendorSwitchHarness, "");
+      assert.equal(view.getManualSelection().sessionKey, `${harness}:actual`);
+      assert.equal(view._currentOpenSessionKey, `${harness}:actual`);
+
+      // Reloaded window slot restores the confirmed actual session
+      const reloaded = makeView("second");
+      await reloaded.restoreSelectedSession();
+      assert.deepEqual(launches, [`${harness}:actual`]);
+      view.dispose();
+      reloaded.dispose();
+    }
+  }
+});

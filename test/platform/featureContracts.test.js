@@ -226,7 +226,7 @@ test("Liquid Glass verifies the complete bundled CSS on install and same-marker 
   assert.equal(evaluateVibrancyTurnRailLiveState({ ...state, electronPid:102, electronBootMs:11000 }).liveInMemory, true);
 });
 
-test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、隔离和失败语义", async () => {
+test("真实 MCP 路由在临时项目中分项验证 42 个工具的输出、隔离和失败语义", async () => {
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-feature-matrix-"));
   const projectPath = path.join(baseHome, "repo");
   const oldHome = process.env.MHH_HOME, oldSide = process.env.MHH_EPHEMERAL_SIDE;
@@ -275,6 +275,7 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     assert.match((await call("hub_read_peer_session", {sessionId:"absent"}, false)).error, /not found/i);
     assert.match((await call("hub_ask_peer_agent", {question:"fixture"}, false)).error, /nested/i);
     assert.match((await call("hub_handoff_to_codex", {prompt:"fixture"}, false)).error, /unavailable/i);
+    assert.match((await call("hub_handoff_to_session", {targetHarness:"antigravity",prompt:"fixture"}, false)).error, /unavailable/i);
     await call("hub_manage_files", {operation:"create_file",dirPath:projectPath,newName:"sample.txt",content:"fixture"});
     assert.equal(fs.readFileSync(path.join(projectPath,"sample.txt"),"utf8"), "fixture");
     assert.ok((await call("hub_read_git_diff")).changedCount > 0);
@@ -286,6 +287,26 @@ test("真实 MCP 路由在临时项目中分项验证 40 个工具的输出、�
     assert.equal((await call("hub_task_list")).tasks.find(t => t.id==="seed").status,"done");
     await call("hub_task_delete",{taskId:"seed"});
     assert.deepEqual((await call("hub_task_list")).tasks[0].dependsOn,[]);
+    const rec = await call("hub_squad_orchestrate", { operation: "recommend", goal: "Fix deadlock bug in turn rail" });
+    assert.equal(rec.squad.presetId, "bug-hunt-verify");
+    await call("hub_squad_orchestrate", { operation: "summon", dispatchToSideChat: true, goal: "ship" }, false);
+    const summoned = await call("hub_squad_orchestrate", {
+      operation: "summon",
+      goal: "ship",
+      roles: [
+        { id: "builder", title: "Lead Architect & Builder", harness: "antigravity", sessionId: "agy-1", sessionTitle: "Agy Core" },
+        { id: "reviewer", title: "Reviewer & Release Gatekeeper", harness: "codex", sessionId: "cdx-1", sessionTitle: "Codex Review", dependsOn: ["builder"] },
+      ],
+    });
+    assert.equal(summoned.charter.chainLabel, "Agy -> Codex");
+    assert.equal(summoned.roleBriefings.length, 2);
+    assert.match((await call("hub_read_project_memory")).markdown, /Active Squad & Collaboration Charter/);
+    const savedPreset = await call("hub_squad_orchestrate", { operation: "save_preset", presetName: "Agy Build + Codex Gate" });
+    assert.equal(savedPreset.preset.roles[0].sessionId, undefined);
+    assert.ok((await call("hub_squad_orchestrate", { operation: "list_presets" })).presets.some((p) => p.id === savedPreset.preset.id));
+    await call("hub_squad_orchestrate", { operation: "delete_preset", presetId: savedPreset.preset.id });
+    await call("hub_squad_orchestrate", { operation: "clear" });
+    assert.equal((await call("hub_squad_orchestrate", { operation: "get" })).charter, null);
     const deck = (await call("hub_deck_create",{title:"Test deck",slides:[{id:"one",title:"One"}]})).deck;
     const deckId = {artifactId:deck.id};
     await call("hub_deck_add_slide",{...deckId,slide:{id:"two",title:"Two"}});

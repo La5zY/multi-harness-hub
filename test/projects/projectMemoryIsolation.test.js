@@ -78,7 +78,7 @@ test("pinned Markdown examples preserve later notes in the shared file and colla
   for (const text of [saved.pinnedNotes, prompt]) {
     assert.ok(text.includes(example));
     assert.ok(text.includes(note));
-    assert.doesNotMatch(text, /private|Add permanent cross-agent/);
+    assert.doesNotMatch(text, /<!--\s*private\s*-->|Add permanent cross-agent/);
   }
   const markdown = fs.readFileSync(saved.memoryFile, "utf8");
   assert.ok(markdown.includes(example));

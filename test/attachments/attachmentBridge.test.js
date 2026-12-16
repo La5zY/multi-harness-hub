@@ -624,3 +624,481 @@ test("Office excerpts load only bounded document parts, ignore unreferenced stri
     assert.equal(await officeExcerpt(bytes,".docx",signal),"");
   }
 });
+
+test("B2 C3/C4: mixed direct+staged ordering, multi-batch drop queue, cancel staging cleanup, and whitespace-only preview", async t => {
+  const { prepareAttachmentFiles, cleanupStagedAttachmentBatch } = require("../../src/core/attachmentFiles");
+  const { readAttachmentPreview, AttachmentPreviews } = require("../../src/services/attachmentPreviews");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-b2-attach-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1) Mixed staged (stale disk bytes) + direct path + uploadedEntry preserves exact original input order
+  const fileA = path.join(tmp, "first-modified.txt");
+  const fileB = path.join(tmp, "second-direct.txt");
+  fs.writeFileSync(fileA, "disk-replaced-A", "utf8");
+  fs.writeFileSync(fileB, "direct-B", "utf8");
+  const prep = await prepareAttachmentFiles({
+    filePaths: [fileA, fileB],
+    pathCopies: [{ path: fileA, relPath: "first-modified.txt", base64: Buffer.from("browser-bytes-A").toString("base64") }],
+    uploadedEntries: [{ relPath: "third-uploaded.txt", base64: Buffer.from("uploaded-C").toString("base64") }],
+    stateDir: tmp,
+  });
+  assert.equal(prep.resolvedPaths.length, 3);
+  assert.equal(path.basename(prep.resolvedPaths[0]), "first-modified.txt");
+  assert.equal(fs.readFileSync(prep.resolvedPaths[0], "utf8"), "browser-bytes-A");
+  assert.equal(prep.resolvedPaths[1], fileB);
+  assert.equal(path.basename(prep.resolvedPaths[2]), "third-uploaded.txt");
+  assert.ok(prep.stagedBatchDir);
+
+  // 2) cleanupStagedAttachmentBatch removes ONLY untouched files in this batch, keeping sent files & source originals intact
+  const keepOne = new Set([prep.resolvedPaths[0]]);
+  await cleanupStagedAttachmentBatch(prep.stagedBatchDir, keepOne);
+  assert.equal(fs.existsSync(prep.resolvedPaths[0]), true, "sent staged file must stay intact");
+  assert.equal(fs.existsSync(prep.resolvedPaths[2]), false, "untouched staged file must be removed");
+  assert.equal(fs.existsSync(fileA), true, "external source original must stay intact");
+  await cleanupStagedAttachmentBatch(prep.stagedBatchDir);
+  assert.equal(fs.existsSync(prep.stagedBatchDir), false, "full cancel removes entire newly staged batch dir");
+
+  // 3) Preview panel closed without confirm triggers onCancel cleanup; whitespace-only file shows clear blank indicator
+  const blankFile = path.join(tmp, "blank.txt");
+  const emptyFile = path.join(tmp, "empty.txt");
+  fs.writeFileSync(blankFile, "  \t\r\n  ", "utf8");
+  fs.writeFileSync(emptyFile, "", "utf8");
+  const blankStat = fs.statSync(blankFile);
+  const emptyStat = fs.statSync(emptyFile);
+  const blankPreview = await readAttachmentPreview(
+    { path: blankFile, size: blankStat.size, folder: false, stamp: [blankStat.dev, blankStat.ino, blankStat.size, blankStat.mtimeMs, blankStat.ctimeMs].join(":") },
+    new AbortController().signal
+  );
+  assert.match(blankPreview.text, /Blank file \(whitespace only/i);
+  assert.ok(blankPreview.text.includes("  \t\r\n  "));
+  const emptyPreview = await readAttachmentPreview(
+    { path: emptyFile, size: emptyStat.size, folder: false, stamp: [emptyStat.dev, emptyStat.ino, emptyStat.size, emptyStat.mtimeMs, emptyStat.ctimeMs].join(":") },
+    new AbortController().signal
+  );
+  assert.equal(emptyPreview.text, "Empty file");
+
+  let disposeCb;
+  let cancelCalled = false;
+  const mockVscode = {
+    ViewColumn: { Active: 1 },
+    window: {
+      createWebviewPanel: () => ({
+        webview: { html: "", onDidReceiveMessage: () => {}, postMessage: async () => true },
+        onDidDispose: (fn) => { disposeCb = fn; },
+        dispose: () => {},
+      }),
+    },
+  };
+  const previews = new AttachmentPreviews(mockVscode);
+  previews.open({
+    files: new Map([[blankFile, { path: blankFile, size: blankStat.size, folder: false }]]),
+    label: "Codex",
+    failures: [],
+    confirm: async () => {},
+    onCancel: () => { cancelCalled = true; },
+  });
+  disposeCb();
+  assert.equal(cancelCalled, true, "closing preview panel without confirming must invoke onCancel");
+
+  // 4) SideChatTurnRailProvider serializes overlapping deliveries strictly in arrival order (first slow batch finishes before second fast batch)
+  const Module = require("node:module");
+  const origLoad = Module._load;
+  const deliveredOrder = [];
+  const stubVscode = {
+    Uri: { joinPath: (...p) => p.join("/"), file: (f) => ({ scheme: "file", fsPath: f }) },
+    window: { showErrorMessage: () => {}, showWarningMessage: () => {}, setStatusBarMessage: () => {} },
+    commands: { executeCommand: async () => true },
+  };
+  const railPath = require.resolve("../../src/services/sideChatTurnRailProvider");
+  delete require.cache[railPath];
+  let SideChatTurnRailProvider;
+  try {
+    Module._load = function (name, ...args) {
+      return name === "vscode" ? stubVscode : origLoad.call(this, name, ...args);
+    };
+    ({ SideChatTurnRailProvider } = require(railPath));
+  } finally {
+    Module._load = origLoad;
+    t.after(() => { delete require.cache[railPath]; });
+  }
+  const provider = new SideChatTurnRailProvider({
+    harnessId: "codex",
+    extensionUri: "/ext",
+    registry: { get: () => null },
+    bridge: {
+      attachFilesToSideChat: async ({ uploadedEntries }) => {
+        const txt = Buffer.from(uploadedEntries[0].base64, "base64").toString("utf8");
+        if (txt === "batch-1-first") await new Promise((r) => setTimeout(r, 40));
+        deliveredOrder.push(txt);
+        return { ok: true, status: "dispatched", count: 1, dispatchedCount: 1, failures: [] };
+      },
+      attachmentPreviews: { record: () => {}, open: () => {} },
+    },
+  });
+  provider._view = { visible: true, title: "", webview: { postMessage: async () => true } };
+  provider._captureAttachmentTarget = () => () => true;
+  await provider._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 1 });
+  await provider._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 2 });
+  const p1 = provider._handleMessage({
+    type: "attachDroppedFiles",
+    dropId: 1,
+    entries: [{ relPath: "report.csv", base64: Buffer.from("batch-1-first").toString("base64") }],
+  });
+  const p2 = provider._handleMessage({
+    type: "attachDroppedFiles",
+    dropId: 2,
+    entries: [{ relPath: "report.csv", base64: Buffer.from("batch-2-second").toString("base64") }],
+  });
+  await Promise.all([p1, p2]);
+  assert.deepEqual(deliveredOrder, ["batch-1-first", "batch-2-second"], "overlapping batches must deliver strictly in drop order");
+});
+
+test("B2-2 C3/C4: preview cancel preserves user sibling files and cross-batch reused staged files across all 3 harnesses, and preview-confirm serializes with subsequent direct drops", async t => {
+  const { prepareAttachmentFiles, cleanupStagedAttachmentBatch, markStagedAttachmentReferenced } = require("../../src/core/attachmentFiles");
+  const { deliverSideChatDrop, getSerialQueueFor } = require("../../src/services/sideChatAttachments");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-b22-attach-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1) User saves a sibling file inside the revealed staged folder -> closing preview removes ONLY Hub's unmodified staged file and preserves sibling!
+  const prepSib = await prepareAttachmentFiles({
+    uploadedEntries: [{ rootIndex: 0, relPath: "first.txt", base64: Buffer.from("source-first").toString("base64") }],
+    stateDir: tmp,
+  });
+  const stagedFirst = prepSib.resolvedPaths[0];
+  const userCopy = path.join(path.dirname(stagedFirst), "user-copy.txt");
+  fs.writeFileSync(userCopy, "user-saved-sibling", "utf8");
+  await cleanupStagedAttachmentBatch(prepSib.stagedBatchDir);
+  assert.equal(fs.existsSync(stagedFirst), false, "unreferenced unmodified staged file should be cleaned up");
+  assert.equal(fs.readFileSync(userCopy, "utf8"), "user-saved-sibling", "user sibling file must NEVER be deleted");
+
+  // 2) Cross-batch staged file reused by Codex / Claude / Antigravity survives original preview cancellation
+  for (const harness of ["codex", "claude", "antigravity"]) {
+    const prepReused = await prepareAttachmentFiles({
+      uploadedEntries: [{ rootIndex: 0, relPath: "first.txt", base64: Buffer.from(`source-${harness}`).toString("base64") }],
+      stateDir: tmp,
+    });
+    const reusedPath = prepReused.resolvedPaths[0];
+    // Simulate Batch 2 dispatching reusedPath via touchPath -> markStagedAttachmentReferenced
+    markStagedAttachmentReferenced(reusedPath);
+    await cleanupStagedAttachmentBatch(prepReused.stagedBatchDir);
+    assert.equal(fs.existsSync(reusedPath), true, `${harness}: staged file referenced by another batch must survive preview cancel`);
+    assert.equal(fs.readFileSync(reusedPath, "utf8"), `source-${harness}`);
+  }
+
+  // 3) Preview-confirm with slow reread (60ms) + direct drop 15ms later stay strictly in [first, second] order,
+  //    while an open unconfirmed preview does NOT block a direct drop!
+  for (const harness of ["codex", "claude", "antigravity"]) {
+    const delivered = [];
+    const openedBatches = [];
+    const file1 = path.join(tmp, `${harness}-first.txt`);
+    const file2 = path.join(tmp, `${harness}-second.txt`);
+    const fileWhileOpen = path.join(tmp, `${harness}-while-open.txt`);
+    fs.writeFileSync(file1, "first-body", "utf8");
+    fs.writeFileSync(file2, "second-body", "utf8");
+    fs.writeFileSync(fileWhileOpen, "while-open-body", "utf8");
+
+    const mockVscode = {
+      Uri: { file: (f) => ({ scheme: "file", fsPath: f }) },
+      window: { showErrorMessage: () => {}, showWarningMessage: () => {}, setStatusBarMessage: () => {} },
+    };
+    const bridge = {
+      attachmentPreviews: {
+        open: (batch) => openedBatches.push(batch),
+        record: () => {},
+      },
+      attachFilesToSideChat: async ({ filePaths, previewOnly, onPrepared }) => {
+        const files = new Map(filePaths.map((p) => [p, { path: p, size: 10, folder: false, stamp: "s" }]));
+        onPrepared?.(files, harness, "");
+        if (previewOnly) return { ok: true, status: "preview", paths: filePaths, failures: [], dispatchedCount: 0 };
+        if (filePaths[0] === file1) await new Promise((r) => setTimeout(r, 60));
+        delivered.push(path.basename(filePaths[0]));
+        return { ok: true, status: "dispatched", count: 1, dispatchedCount: 1, failures: [] };
+      },
+    };
+    const enqueue = getSerialQueueFor(bridge, harness);
+    // Open preview for file1
+    await enqueue(() =>
+      deliverSideChatDrop(mockVscode, bridge, {}, harness, { filePaths: [file1], previewOnly: true }, () => true, undefined, enqueue)
+    );
+    assert.equal(openedBatches.length, 1);
+    // While preview is merely open (not yet confirmed), direct drop delivers immediately without blocking!
+    await enqueue(() =>
+      deliverSideChatDrop(mockVscode, bridge, {}, harness, { filePaths: [fileWhileOpen] }, () => true, undefined, enqueue)
+    );
+    assert.deepEqual(delivered, [path.basename(fileWhileOpen)]);
+
+    // Now click Confirm on preview (slow 60ms) and 15ms later directly drop file2 -> file1 MUST deliver before file2!
+    const confirmPromise = openedBatches[0].confirm();
+    await new Promise((r) => setTimeout(r, 15));
+    const directPromise = enqueue(() =>
+      deliverSideChatDrop(mockVscode, bridge, {}, harness, { filePaths: [file2] }, () => true, undefined, enqueue)
+    );
+    await Promise.all([confirmPromise, directPromise]);
+    assert.deepEqual(delivered, [
+      path.basename(fileWhileOpen),
+      path.basename(file1),
+      path.basename(file2),
+    ]);
+  }
+});
+
+test("B2-3 C3: cross-process preview/sent references survive owner preview cancel and Day-8 expiry preserves edited, sibling, and legacy directories", async t => {
+  const { execFileSync, spawn } = require("node:child_process");
+  const { prepareAttachmentFiles, cleanupStagedAttachmentBatch } = require("../../src/core/attachmentFiles");
+  const attachModulePath = require.resolve("../../src/core/attachmentFiles");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-b23-attach-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1) Day-8 expiry in a separate process preserves user-edited staged file, user sibling notes, and unknown legacy dirs,
+  //    while cleaning an abandoned unmodified unreferenced Day-8 batch!
+  const prepEdited = await prepareAttachmentFiles({
+    uploadedEntries: [{ rootIndex: 0, relPath: "first.txt", base64: Buffer.from("initial-v1").toString("base64") }],
+    stateDir: tmp,
+  });
+  const editedFile = prepEdited.resolvedPaths[0];
+  const siblingNotes = path.join(path.dirname(editedFile), "user-notes.txt");
+  fs.writeFileSync(editedFile, "user-edited-bytes-v2", "utf8");
+  fs.writeFileSync(siblingNotes, "user-saved-notes", "utf8");
+
+  const prepAbandoned = await prepareAttachmentFiles({
+    uploadedEntries: [{ rootIndex: 0, relPath: "abandoned.txt", base64: Buffer.from("abandoned").toString("base64") }],
+    stateDir: tmp,
+  });
+  const abandonedFile = prepAbandoned.resolvedPaths[0];
+
+  // Legacy unknown directory (no ledger entry) from an older Hub version
+  const legacyDir = path.join(tmp, "staged-attachments", `${Date.now() - 10 * 24 * 60 * 60 * 1000}-legacy1`);
+  fs.mkdirSync(path.join(legacyDir, "0"), { recursive: true });
+  const legacyFile = path.join(legacyDir, "0", "old-user-file.txt");
+  fs.writeFileSync(legacyFile, "keep-legacy", "utf8");
+
+  // Run Day-8 new batch creation in a brand-new Node process with Date.now shifted +8 days
+  const shiftMs = 8 * 24 * 60 * 60 * 1000;
+  execFileSync(
+    process.execPath,
+    [
+      "-e",
+      `const orig = Date.now; Date.now = () => orig() + ${shiftMs};
+       const { prepareAttachmentFiles } = require(${JSON.stringify(attachModulePath)});
+       prepareAttachmentFiles({
+         uploadedEntries: [{ rootIndex: 0, relPath: "day8.txt", base64: Buffer.from("d8").toString("base64") }],
+         stateDir: ${JSON.stringify(tmp)},
+       }).then(() => process.exit(0));`,
+    ],
+    { stdio: "pipe" }
+  );
+  assert.equal(fs.readFileSync(editedFile, "utf8"), "user-edited-bytes-v2", "Day-8 expiry in another process must preserve edited staged file");
+  assert.equal(fs.readFileSync(siblingNotes, "utf8"), "user-saved-notes", "Day-8 expiry in another process must preserve user sibling file");
+  assert.equal(fs.readFileSync(legacyFile, "utf8"), "keep-legacy", "Day-8 expiry must never recursively delete unknown legacy dirs");
+  assert.equal(fs.existsSync(abandonedFile), false, "Day-8 expiry should still clean verified unmodified unreferenced staged file");
+
+  // 2) Cross-process live preview pin: Process 2 keeps preview open -> Process 1 closes owner preview -> file survives!
+  const prepLive = await prepareAttachmentFiles({
+    uploadedEntries: [{ rootIndex: 0, relPath: "shared.txt", base64: Buffer.from("shared-live").toString("base64") }],
+    stateDir: tmp,
+  });
+  const sharedLive = prepLive.resolvedPaths[0];
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { pinStagedAttachmentPaths } = require(${JSON.stringify(attachModulePath)});
+       pinStagedAttachmentPaths([${JSON.stringify(sharedLive)}], "other-window-preview");
+       console.log("PINNED");
+       setInterval(() => {}, 1000);`,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] }
+  );
+  t.after(() => { try { child.kill("SIGKILL"); } catch {} });
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", (d) => (String(d).includes("PINNED") ? resolve() : reject(new Error(String(d)))));
+    child.once("error", reject);
+  });
+  await cleanupStagedAttachmentBatch(prepLive.stagedBatchDir);
+  assert.equal(fs.readFileSync(sharedLive, "utf8"), "shared-live", "file pinned by another live process preview must survive owner preview cancel");
+  child.kill("SIGKILL");
+
+  // 3) Cross-process permanent ref (sent / receipt-lost / pending receipt): Process 2 marks referenced and exits -> Process 1 closes preview -> file survives!
+  const prepSent = await prepareAttachmentFiles({
+    uploadedEntries: [{ rootIndex: 0, relPath: "sent-other-proc.txt", base64: Buffer.from("sent-proc-2").toString("base64") }],
+    stateDir: tmp,
+  });
+  const sentPath = prepSent.resolvedPaths[0];
+  execFileSync(
+    process.execPath,
+    [
+      "-e",
+      `const { markStagedAttachmentReferenced } = require(${JSON.stringify(attachModulePath)});
+       markStagedAttachmentReferenced(${JSON.stringify(sentPath)});`,
+    ],
+    { stdio: "pipe" }
+  );
+  await cleanupStagedAttachmentBatch(prepSent.stagedBatchDir);
+  assert.equal(fs.readFileSync(sentPath, "utf8"), "sent-proc-2", "file referenced by another process must survive owner preview cancel after Process 2 exits");
+
+  // 4) MH-CONVERGE-01: workspace folder named staged-attachments never creates foreign ledger; nested staged-attachments folder is tracked & explicit reject expires cleanly
+  const userProj = path.join(tmp, "user-project");
+  const fakeStageDir = path.join(userProj, "staged-attachments", "1797391279554-QZYrWK", "0");
+  fs.mkdirSync(fakeStageDir, { recursive: true });
+  const userFile = path.join(fakeStageDir, "notes.txt");
+  fs.writeFileSync(userFile, "user-owned", "utf8");
+  const { markStagedAttachmentReferenced, unmarkStagedAttachmentReferenced } = require(attachModulePath);
+  assert.equal(markStagedAttachmentReferenced(userFile, { stateDir: tmp, deliveryToken: "tok-user" }).staged, false);
+  assert.equal(fs.existsSync(path.join(userProj, "staged-attachments-ledger.json")), false);
+
+  const nestedPrep = await prepareAttachmentFiles({
+    uploadedEntries: [{ rootIndex: 0, relPath: "staged-attachments/inner.txt", base64: Buffer.from("inner").toString("base64") }],
+    stateDir: tmp,
+  });
+  const nestedRoot = nestedPrep.resolvedPaths[0];
+  assert.equal(markStagedAttachmentReferenced(nestedRoot, { stateDir: tmp, deliveryToken: "tok-1" }).persisted, true);
+  assert.equal(unmarkStagedAttachmentReferenced(nestedRoot, { stateDir: tmp, deliveryToken: "tok-1" }), true);
+});
+
+test("MH-CONVERGE-02 & 03: single-owner drop-time queue orders same-page & cross-entry drops, preserves fulfilled second drop across first timeout, and isolates vendors", async () => {
+  const { createPendingDropTracker, createSerialQueue, getSerialQueueFor } = require("../../src/services/sideChatAttachments");
+
+  // 1. 同页与跨入口混合（首件慢读 + 同页次件快读 + Explorer）统一按松手占位顺序严格 FIFO，绝不因同源跳过
+  const q = createSerialQueue();
+  const order = [];
+  const firstSlot = q.reserve({ isTargetValid: () => true });
+  const secondSlot = q.reserve({ isTargetValid: () => true });
+  const explorerDone = q(async () => {
+    order.push("explorer");
+    return "explorer";
+  });
+  const secondDone = secondSlot.fulfill(async () => {
+    order.push("second");
+    return "second";
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(order, [], "later payloads (including same-page) must wait for earlier reserved slot");
+  const firstDone = firstSlot.fulfill(async () => {
+    order.push("first");
+    return "first";
+  });
+  assert.deepEqual(await Promise.all([firstDone, secondDone, explorerDone]), ["first", "second", "explorer"]);
+  assert.deepEqual(order, ["first", "second", "explorer"]);
+
+  // 2. 视图替换/取消立即释放阻塞，迟到载荷返回 cancelled 且不投递
+  const qCancel = createSerialQueue();
+  const cOrder = [];
+  const s1 = qCancel.reserve({ isTargetValid: () => true });
+  const s2 = qCancel.reserve({ isTargetValid: () => true });
+  const p2 = s2.fulfill(async () => {
+    cOrder.push("second");
+    return "second";
+  });
+  assert.equal(s1.cancel(), true);
+  assert.equal(await p2, "second");
+  const late = await s1.fulfill(async () => {
+    cOrder.push("late-first");
+    return "late-first";
+  });
+  assert.equal(late.cancelled, true);
+  assert.deepEqual(cOrder, ["second"]);
+
+  // 3. 原生会话切换使前批目标失效时，不阻塞新会话上的后续投递
+  const qFocus = createSerialQueue();
+  const fOrder = [];
+  let onA = true;
+  const f1 = qFocus.reserve({ isTargetValid: () => onA });
+  onA = false;
+  const f2 = qFocus.reserve({ isTargetValid: () => true });
+  await f2.fulfill(async () => {
+    fOrder.push("session-B");
+  });
+  assert.deepEqual(fOrder, ["session-B"]);
+  f1.cancel();
+
+  // 4. 首件无载荷超时（held / lost）：已先收到载荷的次件即使等待超过 timeoutMs 也绝不随首件丢弃，且迟到首件被 tracker 拦截
+  const qTimeout = createSerialQueue();
+  const tracker = createPendingDropTracker();
+  let timedOutWarnings = 0;
+  tracker.register("d1", {
+    queue: qTimeout,
+    value: "A",
+    timeoutMs: 35,
+    onTimeout: () => {
+      timedOutWarnings++;
+    },
+  });
+  tracker.register("d2", {
+    queue: qTimeout,
+    value: "A",
+    timeoutMs: 35,
+    onTimeout: () => {
+      timedOutWarnings += 100;
+    },
+  });
+  const c2 = tracker.consume("d2");
+  assert.equal(c2.status, "ok");
+  const tOrder = [];
+  const d2Done = c2.slot.fulfill(async () => {
+    tOrder.push("second-survived-timeout");
+  });
+  await d2Done;
+  assert.equal(timedOutWarnings, 1, "only the missing first drop may time out; already-fulfilled second drop must not expire");
+  assert.deepEqual(tOrder, ["second-survived-timeout"]);
+  assert.equal(tracker.consume("d1").status, "expired", "late first frame after timeout must be marked expired");
+
+  // 5. 不同厂商队列严格独立，互不阻塞
+  const bridge = {};
+  const codexQ = getSerialQueueFor(bridge, "codex");
+  const claudeQ = getSerialQueueFor(bridge, "claude");
+  assert.notEqual(codexQ, claudeQ);
+  const codexHold = codexQ.reserve();
+  const claudeResult = await claudeQ(async () => "claude-fast");
+  assert.equal(claudeResult, "claude-fast");
+  codexHold.cancel();
+});
+
+test("MH-CONVERGE-03: AgentSessionsSidebarProvider orders same-page slow first drop and delivers second with retry warning when first expires", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = createFixture(t);
+  const load = Module._load;
+  let AgentSessionsSidebarProvider;
+  try {
+    Module._load = function (name, ...args) {
+      if (name === "vscode") return f.vscode;
+      return load.call(this, name, ...args);
+    };
+    delete require.cache[require.resolve("../../src/services/agentSessionsSidebar")];
+    ({ AgentSessionsSidebarProvider } = require("../../src/services/agentSessionsSidebar"));
+  } finally {
+    Module._load = load;
+  }
+  const registry = {
+    resolveDefaultHarness: () => "codex",
+    getLabel: (h) => h,
+    detectFocusedSession: () => ({ sessionId: "A", focusedAt: 10 }),
+  };
+  const sidebar = new AgentSessionsSidebarProvider("", registry, f.bridge, () => "codex");
+  sidebar._resolveEffectiveStorageDbPath = () => "";
+  t.after(() => sidebar._detachView());
+
+  // 1. 左栏同页：drop-1 先松手慢到达，drop-2 后松手先到达 -> 严格按 [file0, file1] 顺序投递
+  await sidebar._handleMessage({ type: "beginSideChatDrop", targetHarness: "codex", dropId: "drop-1", explicitHarness: true });
+  await sidebar._handleMessage({ type: "beginSideChatDrop", targetHarness: "codex", dropId: "drop-2", explicitHarness: true });
+  const p2 = sidebar._handleMessage({ type: "attachToSideChat", targetHarness: "codex", dropId: "drop-2", filePaths: [f.filePaths[1]] });
+  await Promise.resolve();
+  assert.equal(f.commands.length, 0);
+  await Promise.all([
+    sidebar._handleMessage({ type: "attachToSideChat", targetHarness: "codex", dropId: "drop-1", filePaths: [f.filePaths[0]] }),
+    p2,
+  ]);
+  assert.deepEqual(f.commands.map((c) => c.args[0].fsPath), [f.filePaths[0], f.filePaths[1]]);
+
+  // 2. 左栏同页：drop-lost 无载荷超时，已先送达宿主的 drop-ok 绝不随首件过期丢弃，过期告警且迟到首件不补发
+  f.commands.length = 0;
+  f.messages.length = 0;
+  await sidebar._handleMessage({ type: "beginSideChatDrop", targetHarness: "codex", dropId: "drop-lost", explicitHarness: true });
+  await sidebar._handleMessage({ type: "beginSideChatDrop", targetHarness: "codex", dropId: "drop-ok", explicitHarness: true });
+  const pOk = sidebar._handleMessage({ type: "attachToSideChat", targetHarness: "codex", dropId: "drop-ok", filePaths: [f.filePaths[2]] });
+  t.mock.timers.tick(15000);
+  await pOk;
+  assert.deepEqual(f.commands.map((c) => c.args[0].fsPath), [f.filePaths[2]]);
+  assert.ok(f.messages.some((m) => m.includes("timed out")));
+  await sidebar._handleMessage({ type: "attachToSideChat", targetHarness: "codex", dropId: "drop-lost", filePaths: [f.filePaths[0]] });
+  assert.deepEqual(f.commands.map((c) => c.args[0].fsPath), [f.filePaths[2]]);
+});

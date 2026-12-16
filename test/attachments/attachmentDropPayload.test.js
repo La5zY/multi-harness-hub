@@ -131,3 +131,174 @@ test("a CodeEditors remote resource cannot also attach its CodeFiles local path 
   assert.deepEqual(Array.from(result.filePaths), ["/tmp/ok"]);
   assert.equal(result.failures.length, 1);
 });
+
+test("B2 C3 / MH-CONVERGE-03: turnRail registers drops in release order [1, 2], posts fast second payload without waiting for slow first, and matches bytes 1-to-1", async () => {
+  let listener;
+  const registered = [];
+  const posted = [];
+  const win = { addEventListener(_, fn) { listener = fn; } };
+  vm.runInNewContext(helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubFileDragAndDrop;\n" + drop, {
+    window: win,
+    nextDropId: 0,
+    dragRevision: 0,
+    exitDropzoneMode(dropId) { if (dropId !== undefined) registered.push(dropId); },
+    vscode: { postMessage(m) { posted.push(JSON.parse(JSON.stringify(m))); } },
+    btoa,
+    setTimeout,
+  });
+  let releaseFirst;
+  const makeEv = (buf, gate) => ({
+    dataTransfer: {
+      types: ["Files"],
+      files: [{
+        name: "report.csv",
+        size: buf.length,
+        arrayBuffer: async () => {
+          if (gate) await gate;
+          return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        },
+      }],
+      items: [],
+      getData: () => "",
+    },
+    preventDefault() {},
+    stopImmediatePropagation() {},
+  });
+  const p1 = listener(makeEv(Buffer.from("first-dropped-slow"), new Promise(r => { releaseFirst = r; })));
+  const p2 = listener(makeEv(Buffer.from("second-dropped-fast"), null));
+  await p2;
+  assert.deepEqual(registered, [1, 2], "drop registration must follow release order [1, 2]");
+  assert.equal(posted.length, 1, "fast second payload must post immediately without waiting for slow first read");
+  assert.equal(posted[0].dropId, 2);
+  releaseFirst();
+  await p1;
+  assert.equal(posted.length, 2);
+  const byId = new Map(posted.map(m => [m.dropId, Buffer.from(m.entries[0].base64, "base64").toString("utf8")]));
+  assert.equal(byId.get(1), "first-dropped-slow");
+  assert.equal(byId.get(2), "second-dropped-fast");
+});
+
+test("B2-2 C3 / MH-CONVERGE-03: left sidebar bindAttachmentDrop registers [drop-1, drop-2] in release order, posts fast second without blocking on slow first, and matches bytes 1-to-1", async () => {
+  const sidebarSrc = fs.readFileSync(require.resolve("../../media/agentSessionsSidebar.js"), "utf8");
+  const startIdx = sidebarSrc.indexOf("  function bindAttachmentDrop(target, harness) {");
+  const endIdx = sidebarSrc.indexOf("  bindAttachmentDrop(dockSideChatZone);");
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const fnSource = sidebarSrc.slice(startIdx, endIdx);
+  const posted = [];
+  let seq = 0;
+  const listeners = {};
+  const win = {};
+  const ctx = {
+    window: win,
+    activeInternalDrag: null,
+    activeDragSession: null,
+    state: { activeHarness: "codex" },
+    newDragId: () => `drop-${++seq}`,
+    clearDragVisuals() {},
+    vscode: { postMessage(m) { posted.push(JSON.parse(JSON.stringify(m))); } },
+    btoa,
+    setTimeout,
+  };
+  vm.runInNewContext(
+    helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubFileDragAndDrop;\n" + fnSource + "\nthis.__bind = bindAttachmentDrop;",
+    ctx
+  );
+  const target = {
+    classList: { add() {}, remove() {} },
+    addEventListener(type, fn) { listeners[type] = fn; },
+  };
+  ctx.__bind(target, "codex");
+  let releaseFirst;
+  const makeEv = (buf, gate) => ({
+    dataTransfer: {
+      types: ["Files"],
+      files: [{
+        name: "note.txt",
+        size: buf.length,
+        arrayBuffer: async () => {
+          if (gate) await gate;
+          return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        },
+      }],
+      items: [],
+      getData: () => "",
+    },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const p1 = listeners.drop(makeEv(Buffer.from("sidebar-first-slow"), new Promise(r => { releaseFirst = r; })));
+  const p2 = listeners.drop(makeEv(Buffer.from("sidebar-second-fast"), null));
+  await p2;
+  const registrations = posted.filter(m => m.type === "beginSideChatDrop").map(m => m.dropId);
+  assert.deepEqual(registrations, ["drop-1", "drop-2"], "drop registration must follow release order");
+  const midAttaches = posted.filter(m => m.type === "attachToSideChat");
+  assert.equal(midAttaches.length, 1, "fast second payload must reach host before slow first read finishes");
+  assert.equal(midAttaches[0].dropId, "drop-2");
+  releaseFirst();
+  await p1;
+  const attaches = posted.filter(m => m.type === "attachToSideChat");
+  assert.equal(attaches.length, 2);
+  const byId = new Map(attaches.map(m => [m.dropId, Buffer.from(m.entries[0].base64, "base64").toString("utf8")]));
+  assert.equal(byId.get("drop-1"), "sidebar-first-slow");
+  assert.equal(byId.get("drop-2"), "sidebar-second-fast");
+});
+
+test("MH-CONVERGE-02: left sidebar bindAttachmentDrop keeps different vendors independent while slow drop is reading", async () => {
+  const sidebarSrc = fs.readFileSync(require.resolve("../../media/agentSessionsSidebar.js"), "utf8");
+  const startIdx = sidebarSrc.indexOf("  function bindAttachmentDrop(target, harness) {");
+  const endIdx = sidebarSrc.indexOf("  bindAttachmentDrop(dockSideChatZone);");
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const fnSource = sidebarSrc.slice(startIdx, endIdx);
+  const posted = [];
+  let seq = 0;
+  const listeners = {};
+  const ctx = {
+    window: {},
+    activeInternalDrag: null,
+    activeDragSession: null,
+    state: { activeHarness: "codex" },
+    newDragId: () => `drop-${++seq}`,
+    clearDragVisuals() {},
+    vscode: { postMessage(m) { posted.push(JSON.parse(JSON.stringify(m))); } },
+    btoa,
+    setTimeout,
+  };
+  vm.runInNewContext(
+    helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubFileDragAndDrop;\n" + fnSource + "\nthis.__bind = bindAttachmentDrop;",
+    ctx
+  );
+  const mkTarget = (h) => ({
+    classList: { add() {}, remove() {} },
+    addEventListener(type, fn) { listeners[h + ":" + type] = fn; },
+  });
+  ctx.__bind(mkTarget("codex"), "codex");
+  ctx.__bind(mkTarget("claude"), "claude");
+  let releaseCodex;
+  const makeEv = (buf, gate) => ({
+    dataTransfer: {
+      types: ["Files"],
+      files: [{
+        name: "note.txt",
+        size: buf.length,
+        arrayBuffer: async () => {
+          if (gate) await gate;
+          return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        },
+      }],
+      items: [],
+      getData: () => "",
+    },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const pCodex = listeners["codex:drop"](makeEv(Buffer.from("codex-slow"), new Promise(r => { releaseCodex = r; })));
+  const pClaude = listeners["claude:drop"](makeEv(Buffer.from("claude-fast"), null));
+  await pClaude;
+  const midAttaches = posted.filter(m => m.type === "attachToSideChat");
+  assert.equal(midAttaches.length, 1);
+  assert.equal(midAttaches[0].targetHarness, "claude");
+  releaseCodex();
+  await pCodex;
+  const finalAttaches = posted.filter(m => m.type === "attachToSideChat");
+  assert.deepEqual(finalAttaches.map(m => m.targetHarness), ["claude", "codex"]);
+});

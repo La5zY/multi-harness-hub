@@ -8,6 +8,7 @@ const path = require("node:path");
 const { chromium } = require("playwright-core");
 const { showMergedMemory } = require("../../src/services/mergedMemoryPanel");
 const { mergeSessionGroups, readSessionGroups, saveGroupMemory } = require("../../src/core/sessionGroups");
+const { syncProjectSharedMemory } = require("../../src/core/projectMemory");
 
 const suspicious = '<img src="https://external.test/x" onerror="throw Error(42)">';
 const task = "Check project ownership";
@@ -42,7 +43,7 @@ async function verify(browser, home) {
   const errors = [];
   const events = [];
   const reviewed = [];
-  let receive, dispose, clipboard, snapshot;
+  let receive, dispose, clipboard, snapshot, rejectCopy;
   let queue = Promise.resolve();
   const send = msg => page.evaluate(payload => new Promise(resolve => {
     frames[0].addEventListener("message", () => resolve(), { once: true });
@@ -56,7 +57,10 @@ async function verify(browser, home) {
   };
   const vscode = {
     Uri: { joinPath: path.join, file: file => file }, ViewColumn: { Active: 1 },
-    env: { clipboard: { async writeText(text) { clipboard = text; } } },
+    env: { clipboard: { async writeText(text) {
+      if (rejectCopy) throw Error("Clipboard unavailable.");
+      clipboard = text;
+    } } },
     window: {
       createWebviewPanel: () => ({ webview, onDidDispose(fn) { dispose = fn; } }),
       showWarningMessage: async () => "Delete",
@@ -105,6 +109,19 @@ async function verify(browser, home) {
   assert.match(await progress.innerText(), /\+2 chats · 0 files moved/);
   assert.match(await progress.innerText(), /feature\/menu · 2 uncommitted/);
   assert.equal(await button("Copy progress").count(), 0);
+  assert.match(await progress.innerText(), /OpenAI Skydive · Manual/);
+  // 没有可复制的进度也能带回结果。打开或取消都不应读写剪贴板或保存草稿。
+  const result = panel.getByLabel("Skydive result");
+  await click("Paste result…");
+  assert.equal(await result.inputValue(), "");
+  await result.fill("Unsubmitted result");
+  await click("Cancel");
+  assert.equal(clipboard, undefined);
+  assert.deepEqual(readSessionGroups(home), [group]);
+  await click("Review handoff…");
+  assert.equal(await panel.getByLabel("Handoff text").inputValue(), "");
+  assert.equal(await button("Add target project pins").count(), 0);
+  await click("Cancel");
   assert.equal(await panel.locator("article").count(), 4);
   assert.equal(await panel.getByText("Antigravity · Unavailable").count(), 1);
   assert.equal(await button("Remove Build from group").count(), 0);
@@ -189,12 +206,72 @@ async function verify(browser, home) {
   fs.appendFileSync(sources[1].filePath, JSON.stringify({
     type: "assistant", timestamp: new Date().toISOString(), message: {role: "assistant", content: "The menu is ready.\n" + suspicious},
   }) + "\n");
+  const projectPath = path.join(fs.realpathSync(home), "Hub");
+  fs.mkdirSync(projectPath);
+  sources[0].projectPath = projectPath;
+  vscode.workspace = { isTrusted: true, workspaceFolders: [{ uri: { scheme: "file", fsPath: projectPath } }] };
+  syncProjectSharedMemory({ baseHome: home, projectPath, appendPinnedNote: "Opt-in project pin" });
   await send({ type: "reopen" });
   await progress.getByText(/The menu is ready/).waitFor();
   assert.equal(await progress.locator("img").count(), 0);
   await click("Copy progress");
   assert.match(clipboard, /Research[\s\S]*The menu is ready/);
   assert.doesNotMatch(clipboard, /feature\/menu|\/work\/Hub/);
+
+  // 预览和取消不复制。只有明确确认时才复制用户审阅后的完整文本。
+  const original = clipboard;
+  const before = readSessionGroups(home);
+  const handoff = panel.getByLabel("Handoff text");
+  await click("Review handoff…");
+  const preview = await handoff.inputValue();
+  assert.ok(preview.includes(original));
+  assert.doesNotMatch(preview, /feature\/menu|\/work\/Hub|Mode: A|Opt-in project pin/);
+  assert.ok(!preview.includes(projectPath));
+  assert.equal(clipboard, original);
+  await click("Add target project pins");
+  assert.ok((await handoff.inputValue()).endsWith("- Opt-in project pin"));
+  assert.equal(await button("Add target project pins").isDisabled(), true);
+  await handoff.fill("Discard this edit");
+  await click("Cancel");
+  assert.equal(clipboard, original);
+  assert.deepEqual(readSessionGroups(home), before);
+  await click("Review handoff…");
+  assert.equal(await handoff.inputValue(), preview);
+  await click("Add target project pins");
+  const edited = "Check only this change.\n菜单状态待核实。";
+  await handoff.fill(edited);
+  await send({ type: "reopen" });
+  rejectCopy = true;
+  await click("Copy to clipboard");
+  assert.equal(clipboard, original);
+  assert.equal(await handoff.inputValue(), edited);
+  assert.match(await panel.getByRole("alert").textContent(), /Clipboard unavailable/);
+  rejectCopy = false;
+  await click("Copy to clipboard");
+  assert.equal(await panel.getByRole("dialog").count(), 0);
+  assert.equal(clipboard, edited);
+  assert.deepEqual(readSessionGroups(home), before);
+
+  await click("Paste result…");
+  assert.equal(await result.inputValue(), "");
+  const tooLong = "x".repeat(4001);
+  await result.fill(tooLong);
+  await click("Save group note");
+  assert.equal(await result.inputValue(), tooLong);
+  assert.equal(await panel.getByRole("alert").isVisible(), true);
+  assert.deepEqual(readSessionGroups(home), before);
+  const returned = "Check still pending\n" + suspicious;
+  await result.fill(returned);
+  await click("Save group note");
+  await click("Refresh");
+  const notes = readSessionGroups(home)[0].memory.filter(item => item.custom);
+  assert.equal(notes.length, 1);
+  assert.ok(!notes[0].pinned && notes[0].kind === "note");
+  assert.ok(notes[0].text.startsWith("OpenAI Skydive · manual · unverified"));
+  assert.ok(notes[0].text.endsWith(returned));
+  assert.equal(await row("Check still pending").count(), 1);
+  assert.equal(await panel.locator("img").count(), 0);
+  assert.equal(clipboard, edited);
   await click("History");
   await click("Remove Research from group");
   await click("Dissolve group…");

@@ -3,11 +3,25 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { withFileLockSync, matchesRegularFile } = require("./fileStore");
+const { randomUUID } = require("node:crypto");
+const { withFileLockSync, matchesRegularFile, atomicWriteTextSync } = require("./fileStore");
 const { isExplicitSessionLink } = require("./sessionFiles");
 const { HOME, isTooBroadDir, isStrictSubpath } = require("./workspacePaths");
 const { readProjectTopology, resolveProjectTopologyStorePath, matchesProjectDirectory, readDirectoryIdentity } = require("./projectFolderStore");
-const { fileIdentity, recordedReads, withFileRemaps, allocateUniqueDestPath, readPathRemapStore, applyPathRemaps } = require("./fileTreeSync");
+const {
+  fileIdentity,
+  recordedReads,
+  withFileRemaps,
+  allocateUniqueDestPath,
+  readPathRemapStore,
+  applyPathRemaps,
+  resolvePendingSessionMoveTxPath,
+  serializeMoveStat,
+  matchesUnchangedRegularFile,
+  markActiveMoveTx,
+  unmarkActiveMoveTx,
+  recoverPendingSessionFileMoves,
+} = require("./fileTreeSync");
 
 const inspect = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const sessionKey = session => session.harness + ":" + session.id;
@@ -208,21 +222,18 @@ function stageFile(from, to, original) {
 }
 
 function checkSource(move, staged, file = move.from) {
-  const current = inspect(file);
-  const expected = move.stat;
-  if (!current?.isFile() || current.dev !== expected.dev || current.ino !== expected.ino ||
-      current.mtimeNs !== expected.mtimeNs || current.size !== expected.size ||
-      (!staged && current.ctimeNs !== expected.ctimeNs)) {
+  if (!matchesUnchangedRegularFile(file, move.stat, { requireCtime: !staged })) {
     throw Error("File changed since preview. Review the move again: " + move.from);
   }
 }
 
-// 先把来源移入同目录的私有暂存区，核实实际移走的对象。不能按预览时的名字直接删除原件。
-function holdSource(item) {
+// 先把来源移入同目录的私有暂存区，核实实际移走的对象；在重命名前先落盘暂存路径，确保任意时刻崩溃都能恢复原件。
+function holdSource(item, onBackupPlanned) {
   const { move } = item;
   checkSource(move, true);
   const dir = fs.mkdtempSync(path.join(path.dirname(move.from), ".hub-move-"));
   const backup = path.join(dir, path.basename(move.from));
+  if (typeof onBackupPlanned === "function") onBackupPlanned(backup);
   try { fs.renameSync(move.from, backup); }
   catch (error) { fs.rmdirSync(dir); throw error; }
   item.backup = backup;
@@ -230,7 +241,7 @@ function holdSource(item) {
 }
 
 function checkDestination({ move, copy }) {
-  if (!matchesRegularFile(move.to, copy) || inspect(move.to).mtimeNs !== copy.mtimeNs) {
+  if (!matchesUnchangedRegularFile(move.to, copy)) {
     throw Error("Destination changed: " + move.to);
   }
 }
@@ -261,15 +272,55 @@ function releaseSource(item) {
   } catch { console.warn("Hub retained a move backup at", item.backup); }
 }
 
-// 目标、来源、映射、分组依次提交。失败时只回收本次创建且身份仍一致的目录项。
-function commitSessionFileMoves(moves, home, saveGroup) {
+// 目标、来源、映射、分组依次提交，并同步维护跨进程事务日志 `session-move-tx.pending.json`。
+// 任何阶段异常退出或失败时均按真实提交状态与事务单键增量安全前滚或回滚，绝不覆盖被复用路径、无关改名或外部修改。
+function commitSessionFileMoves(moves, home, saveGroup, commitMeta = null) {
   if (!moves.length) return saveGroup();
-  return withFileRemaps(moves, home, saveRemaps =>
+  const txId = randomUUID();
+  return withFileRemaps(moves, home, (saveRemaps, prepareRemaps, markCommitted) =>
     withFileLockSync(resolveProjectTopologyStorePath(home), () => {
       const { records } = projectsAt(home);
       const created = [], staged = [];
+      let groupCommitted = false;
+      const txPath = resolvePendingSessionMoveTxPath(home);
+      if (fs.lstatSync(txPath, { throwIfNoEntry: false })) {
+        throw Object.assign(
+          new Error(
+            `Cannot overwrite unresolved session file move recovery journal at ${txPath}. Retry recovery first.`
+          ),
+          { code: "PENDING_MOVE_RECOVERY_DEFERRED", journalPath: txPath }
+        );
+      }
+      const txState = {
+        version: 2,
+        id: txId,
+        pid: process.pid,
+        startedAt: Date.now(),
+        phase: "staging",
+        createdDirs: [],
+        remapUndo: null,
+        commitTarget: commitMeta || null,
+        items: moves.map((m) => ({
+          from: m.from,
+          to: m.to,
+          key: m.key,
+          originIdentity: m.origin?.diskIdentity || "",
+          destIdentity: m.destination?.diskIdentity || "",
+          destRoot: m.destination?.path || "",
+          stat: serializeMoveStat(m.stat),
+          copyStat: null,
+          backup: "",
+        })),
+      };
+      const flushTx = () => {
+        txState.createdDirs = [...created];
+        atomicWriteTextSync(txPath, JSON.stringify(txState, null, 2) + "\n", { defaultMode: 0o600 });
+      };
+      markActiveMoveTx(txId);
       try {
-        for (const move of moves) {
+        flushTx();
+        for (let idx = 0; idx < moves.length; idx++) {
+          const move = moves[idx];
           const { from, to, origin, destination } = move;
           if ([origin, destination].some(p => currentProject(records, p.path, home, p.standalone)?.diskIdentity !== p.diskIdentity) ||
               !checkPath(from, origin, records) || !checkPath(to, destination, records) ||
@@ -284,32 +335,58 @@ function commitSessionFileMoves(moves, home, saveGroup) {
             created.push(dir);
           }
           const copy = stageFile(from, to, move.stat);
-          staged.push({ move, copy });
+          staged.push({ move, copy, txIndex: idx });
+          txState.items[idx].copyStat = serializeMoveStat(copy);
+          flushTx();
           if (!copy?.isFile() || !matchesRegularFile(to, copy) || inspect(to).size !== move.stat.size) {
             throw Error("Could not verify " + to);
           }
         }
-        for (const item of staged) holdSource(item);
+        txState.phase = "holding";
+        for (const item of staged) {
+          holdSource(item, (plannedBackup) => {
+            txState.items[item.txIndex].backup = plannedBackup;
+            flushTx();
+          });
+        }
         for (const item of staged) checkDestination(item);
+        // 在写入 `path-remaps.json` 之前先记录精确单键撤销增量，确保映射原子替换后立即崩溃也能精准回滚且不误伤并发改名。
+        txState.remapUndo = prepareRemaps();
+        flushTx();
         saveRemaps();
+        txState.phase = "remaps_saved";
+        flushTx();
         for (const item of staged) {
           checkDestination(item);
           checkSource(item.move, true, item.backup);
           if (inspect(item.move.from)) throw Error("Source path reused: " + item.move.from);
         }
         const result = saveGroup();
+        groupCommitted = true;
+        markCommitted();
+        txState.phase = "committed";
+        flushTx();
         for (const item of staged) releaseSource(item);
+        fs.rmSync(txPath, { force: true });
         return result;
       } catch (error) {
+        if (groupCommitted) {
+          // 正式记录已原子发布：绝不执行提交前回滚，完整保留待恢复事务日志、路径映射与备份供后续前滚
+          console.warn("Hub preserved committed session move journal for recovery after post-commit error:", error.message);
+          throw error;
+        }
         const kept = [];
         for (const item of staged.reverse()) restoreFile(item, kept);
         for (const dir of created.reverse()) {
           try { fs.rmdirSync(dir); } catch { /* 已有其他写入时保留目录。 */ }
         }
+        fs.rmSync(txPath, { force: true });
         if (kept.length) throw Error(error.message + "\nReview the preserved files:\n" + kept.join("\n"));
         throw error;
+      } finally {
+        unmarkActiveMoveTx(txId);
       }
-    }));
+    }), txId);
 }
 
-module.exports = { reviewSessionFileMoves, commitSessionFileMoves };
+module.exports = { reviewSessionFileMoves, commitSessionFileMoves, recoverPendingSessionFileMoves };

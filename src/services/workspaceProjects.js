@@ -85,4 +85,48 @@ async function useResourceProject(vscode, uri, home = HOME) {
   return registerCustomProject({ projectPath: folder, baseHome: home });
 }
 
-module.exports = { isTrustedLocalWorkspace, resolveResourceProject, useResourceProject };
+// 返回已通过目录节点与卷身份核验的显式登记项目物理根目录列表（排除链接替换、同址重建与隐藏项目）
+function listVerifiedRegisteredProjectRoots(home = HOME) {
+  const { customProjects = {}, hiddenProjects = [] } = readProjectTopology(home);
+  const hiddenSet = new Set((hiddenProjects || []).map((h) => String(h || "")));
+  const roots = [];
+  for (const [key, record] of Object.entries(customProjects)) {
+    if (!record?.path || !record.diskIdentity) continue;
+    if (hiddenSet.has(key) || hiddenSet.has("proj:path:" + key)) continue;
+    try {
+      const lstat = fs.lstatSync(record.path);
+      if (!lstat.isDirectory() || lstat.isSymbolicLink()) continue;
+      if (!matchesProjectDirectory(record, record.path)) continue;
+      const regReal = physicalPath(record.path, home);
+      if (!eligibleDirectory(regReal, home)) continue;
+      if (!matchesProjectDirectory(record, regReal)) continue;
+      roots.push(fs.realpathSync(record.path));
+    } catch {
+      continue;
+    }
+  }
+  return roots;
+}
+
+// 核验目标目录是否属于已通过磁盘节点与卷身份校验的登记项目根或其真实子目录
+function isVerifiedRegisteredProjectPath(folder, home = HOME) {
+  if (!folder) return false;
+  let targetReal;
+  try {
+    targetReal = fs.realpathSync(folder);
+    if (!fs.statSync(targetReal).isDirectory() || !eligibleDirectory(targetReal, home)) return false;
+  } catch {
+    return false;
+  }
+  return listVerifiedRegisteredProjectRoots(home).some(
+    (regReal) => targetReal === regReal || hasProjectPrefix(targetReal, regReal)
+  );
+}
+
+module.exports = {
+  isTrustedLocalWorkspace,
+  resolveResourceProject,
+  useResourceProject,
+  listVerifiedRegisteredProjectRoots,
+  isVerifiedRegisteredProjectPath,
+};

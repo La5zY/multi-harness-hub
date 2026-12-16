@@ -4,18 +4,18 @@
 
 ## 先看文件放在哪里
 
-2.4.0 的 131 个 JavaScript 文件中，78 个随扩展安装，3 个用于构建和审查，50 个用于测试。扩展加载入口由 `package.json` 决定。
+2.5.0 的 135 个 JavaScript 文件中，80 个随扩展安装，3 个用于构建和审查，52 个用于测试。扩展加载入口由 `package.json` 决定。
 
 | 位置 | JS 数量 | 归属和入口 |
 | --- | ---: | --- |
 | `src/` 顶层 | 2 | VS Code 启动时加载扩展入口，卸载时调用清理脚本 |
-| `src/providers/` | 5 | 三个原生插件适配器、公共基类及统一注册表 |
-| `src/core/` | 42 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
+| `src/providers/` | 6 | 三个原生插件适配器、公共基类、统一注册表和 Codex 会话目录定位 |
+| `src/core/` | 43 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
 | `src/services/` | 19 | 执行用户操作并管理各窗口的视图、投递和监听器 |
 | `src/ui/`、`media/` | 3 + 5 | 构建视图模板和运行浏览器端交互 |
 | `src/mcp/`、`src/daemon/` | 1 + 1 | 独立启动的 MCP 工具入口和 Live Room 服务 |
 | `scripts/` | 3 | 本地部署、离线打包和发布前的 `verify-codeql-report.js` |
-| `test/` | 50 | `hub.test.js` 是总入口。40 个普通套件由它发现，8 个界面套件按所需平台运行。还有一个模拟附件宿主 |
+| `test/` | 52 | `hub.test.js` 是总入口。41 个普通套件由它发现，8 个界面套件按所需平台运行。另有 2 个界面测试辅助文件 |
 
 ### 测试目录索引
 
@@ -44,7 +44,7 @@
 
 打开记忆时，`mergedMemoryFusion.js` 读取组内公开对话并提取带出处的要点。`mergedMemory.js` 应用用户编辑与冲突选择，`mergedMemoryPanel.js` 负责校验操作、复制与刷新。`media/mergedMemory.js` 仅渲染宿主提供的条目。原始文件路径、数据写入目标和会话归属由扩展宿主确定。
 
-额度切换、任务所有权与跨模型同步的后续方案见[跨模型接力与同步设计草案](process-lifecycle.md#跨模型接力与同步设计草案)。
+额度切换、任务所有权与跨模型同步的后续方案见[跨模型接力与同步设计草案](process-lifecycle.md#后续跨模型接力与同步设计草案)。
 
 ## 点一条会话，谁做什么
 
@@ -124,7 +124,7 @@ flowchart LR
 | 原生数据源 | `baseProvider.js` 定义公共操作；`antigravityProvider.js`、`codexProvider.js`、`claudeProvider.js` 实现本机各宿主的数据读取和导航。`harnessProviderRegistry.js` 建立实例、传递数据根目录并按宿主分派。`sessionRecords.js` 统一记录和时间格式；`sqlite.js` 封装原生数据库访问。 |
 | 原生历史与 Hub 分组 | `nativePublicHistory.js` 核对来源路径，解析三家公开记录和附件，排除内部消息。`sessionGroups.js` 存成员，`sessionGroupProjection.js` 汇总展示，`sessionGroupController.js` 响应显式合并及查看历史。`mergedSessionHistory.js` 提供只读分页，`mergedHistoryImages.js` 处理内嵌图片，`htmlEscaping.js` 转义展示文本。`sessionTrash.js` 处理回收记录。 |
 | 项目及物料 | `workspacePaths.js` 规范路径、辨别独立工作区并连接系统回收站。`sessionFiles.js` 从会话引用生成文件条目；`fileTreeSync.js` 处理文件树、重定位、移动及拖入。`projectFolderStore.js` 登记目录身份，`projectMemory.js` 协调跨窗口项目归属、物料和共享记忆。`fileStore.js` 提供文件锁和原子写；`fileChangeCache.js` 提供文件状态令牌、增量 JSONL 读取和事件合并。 |
-| 自动多模型工作流 | `workflowActions.js` 核对本地工作区和人工授权。`projectWorkflow.js` 控制执行顺序和检查点，`workflowCli.js` 只处理三个厂商的命令参数和终态回执。每次写入由 `taskBoard.js` 在锁内对比整张看板的版本。待验收的结果只在本机流程内可见。 |
+| 自动多模型工作流与智能编队 | `collaborationCharter.js` 按任务类型匹配理想编队阵型、持久化项目角色契约与跨项目预设，并跟踪各绑定会话的职责变更版本。`workflowActions.js` 核对本地工作区、人工授权与角色召唤投递。`projectWorkflow.js` 控制沙箱执行顺序和检查点，`workflowCli.js` 处理三个厂商的命令参数和终态回执。每次写入由 `taskBoard.js` 在锁内对比整张看板的版本。待验收的结果只在本机流程内可见。 |
 | 派任务与交接 | `taskBoard.js` 保存任务图，验证依赖并在锁内认领派发资格。`nexusDashboardPanel.js` 锁外调用原生提供方，再用票据提交结果。`handoffRouting.js` 选择已有任务/会话并预留交接，`sideChatTransport.js` 识别负责该工作区的窗口，`codexHandoff.js` 连接 Codex app-server。`windowSessionStores.js` 暂存当前窗口重载后待执行的独立工作区动作。 |
 | 项目审查与外部命令 | `gitWorkspace.js` 读取项目和路径范围内的 Git 状态及变更；`cliProcesses.js` 封装进程执行和存活检查，`windowsCliLaunch.js` 处理 Windows 启动参数。CLI 回执、进程退出、用户取消和模型完成是不同事件；派发结果未知时保留待核实状态。 |
 | MCP、房间与预览 | `mcpSync.js` 协调宿主 MCP/规则配置，`hubMcpServer.js` 提供 stdio 工具。`liveRoomDaemon.js` 管理房间参与者、协作事件及共享预览。`htmlBrowserEditor.js` 借助 `htmlPreviewServer.js` 在本机预览 HTML；房间共享使用守护进程的预览端口。 |

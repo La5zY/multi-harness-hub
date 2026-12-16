@@ -167,6 +167,60 @@ async function run() {
       return results;
     });
     assert.deepEqual(routing, Array(4).fill(["none/none", "auto/auto", "none/none"]));
+    // 自带内嵌顶栏的侧聊（Antigravity / Codex）隐藏外层重复标题栏并自适应铺满至底栏；Claude 与测试桩保留可操作工具栏。
+    const headerLayout = await page.evaluate(() => {
+      const host = document.querySelector(".monaco-workbench");
+      const aux = document.createElement("div");
+      aux.className = "part auxiliarybar has-footer";
+      aux.style.cssText = "position:relative;width:400px;height:700px;";
+      aux.innerHTML = `
+        <div class="composite title" style="height:35px;"><h2>Antigravity</h2></div>
+        <div class="content" style="width:400px;height:630px;">
+          <div class="composite viewlet" style="height:630px;">
+            <div class="monaco-pane-view" style="height:630px;">
+              <div class="monaco-split-view2" style="width:400px;height:630px;">
+                <div class="monaco-scrollable-element" style="height:630px;">
+                  <div class="split-view-container" style="width:400px;height:630px;">
+                    <div class="split-view-view"><div class="pane">
+                      <div id="nativeHdr" class="pane-header"><div class="actions"><span class="action-label codicon-add"></span><span class="action-label codicon-comment"></span></div></div>
+                      <div id="nativeBody" class="pane-body"></div>
+                    </div></div>
+                    <div class="split-view-view"><div class="pane"><div class="pane-header" aria-label="Turn Rail"></div><div class="pane-body"></div></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="header-or-footer footer" style="height:35px;"></div>`;
+      host.appendChild(aux);
+      const out = ["Antigravity Section", "Antigravity 部分", "Codex Section", "Claude Code Section", "Codex fixture Section"].map(label => {
+        const hdr = aux.querySelector("#nativeHdr");
+        hdr.setAttribute("aria-label", label);
+        const titleEl = aux.querySelector(".composite.title");
+        const bodyRect = aux.querySelector("#nativeBody").getBoundingClientRect();
+        const footerRect = aux.querySelector(".header-or-footer.footer").getBoundingClientRect();
+        const auxRect = aux.getBoundingClientRect();
+        return {
+          label,
+          titleDisplay: getComputedStyle(titleEl).display,
+          paneHeaderDisplay: getComputedStyle(hdr).display,
+          paneHeaderHeight: Math.round(hdr.getBoundingClientRect().height),
+          bodyHeight: Math.round(bodyRect.height),
+          footerOffset: Math.round(footerRect.top - auxRect.top),
+          footerBottom: Math.round(footerRect.bottom - auxRect.top),
+        };
+      });
+      aux.remove();
+      return out;
+    });
+    assert.deepEqual(headerLayout, [
+      { label: "Antigravity Section", titleDisplay: "none", paneHeaderDisplay: "none", paneHeaderHeight: 0, bodyHeight: 665, footerOffset: 665, footerBottom: 700 },
+      { label: "Antigravity 部分", titleDisplay: "none", paneHeaderDisplay: "none", paneHeaderHeight: 0, bodyHeight: 665, footerOffset: 665, footerBottom: 700 },
+      { label: "Codex Section", titleDisplay: "none", paneHeaderDisplay: "none", paneHeaderHeight: 0, bodyHeight: 665, footerOffset: 665, footerBottom: 700 },
+      { label: "Claude Code Section", titleDisplay: "none", paneHeaderDisplay: "flex", paneHeaderHeight: 26, bodyHeight: 639, footerOffset: 665, footerBottom: 700 },
+      { label: "Codex fixture Section", titleDisplay: "none", paneHeaderDisplay: "flex", paneHeaderHeight: 26, bodyHeight: 639, footerOffset: 665, footerBottom: 700 },
+    ]);
     const frame = page.frames().find(f => f.url().endsWith("/rail"));
     const outline = { harness: "codex", sessionId: "fixture", totalTurns: 18,
       turns: Array.from({ length: 18 }, (_, index) => ({ index, turnNumber: index + 1, prompt: "Question " + (index + 1) })) };

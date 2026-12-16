@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.",
-  "version": "2.4.6",
+  "version": "2.5.0",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {

@@ -465,9 +465,7 @@ test("simultaneous reads retain the target at release, including home, without r
   live = { sessionId: "A" };
   await start(2);
   await start(3);
-  await finish(3);
-  await finish(2);
-  await finish(1);
+  await Promise.all([finish(3), finish(2), finish(1)]);
   await finish(3);
   await start(4);
   live = { sessionId: "B" };
@@ -475,7 +473,7 @@ test("simultaneous reads retain the target at release, including home, without r
   await start(5);
   f.view.visible = false;
   await finish(5);
-  assert.deepEqual(f.attachments.map(a => a.filePaths[0]), ["/fixture/3.pdf", "/fixture/2.pdf"]);
+  assert.deepEqual(f.attachments.map(a => a.filePaths[0]), ["/fixture/2.pdf", "/fixture/3.pdf"]);
   assert.equal(f.notifications.length, 4);
   assert.ok(f.notifications.every(item => item.message.includes("chat changed")));
 });
@@ -495,4 +493,41 @@ test("unknown native focus cannot borrow a cached thread or impersonate a new ch
   assert.equal(f.attachments.length, 0);
   assert.equal(f.notifications.length, 3);
   assert.ok(f.notifications.every(item => item.message.includes("chat changed")));
+});
+
+test("MH-CONVERGE-03: same-page slow first drop stays ordered, and stalled/missing first drop expires with warning while delivering second and ignoring late first", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.rail._detectLiveFocusedSession = () => ({ sessionId: "A" });
+  const start = dropId => f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId, dragRevision: 0 });
+  const finish = (dropId, extra = {}) =>
+    f.rail._handleMessage({ type: "attachDroppedFiles", dropId, dragRevision: 0, filePaths: ["/fixture/" + dropId + ".pdf"], ...extra });
+
+  // 1. 同页首件慢、次件先送达宿主：宿主按松手登记顺序投递 [1, 2]
+  await start(1);
+  await start(2);
+  const secondPending = finish(2);
+  await Promise.resolve();
+  assert.equal(f.attachments.length, 0, "second drop must wait while first drop slot is still active");
+  await Promise.all([finish(1), secondPending]);
+  assert.deepEqual(f.attachments.map(a => a.filePaths[0]), ["/fixture/1.pdf", "/fixture/2.pdf"]);
+
+  // 2. 同页首件无载荷超时（held / lost）：次件已提前送达宿主绝不随首件过期丢弃，过期发出重试警告，过时首件绝不补发
+  f.attachments.length = 0;
+  f.notifications.length = 0;
+  await start(10);
+  await start(11);
+  const heldSecond = finish(11);
+  t.mock.timers.tick(14999);
+  await Promise.resolve();
+  assert.equal(f.attachments.length, 0);
+  t.mock.timers.tick(1);
+  await heldSecond;
+  assert.deepEqual(f.attachments.map(a => a.filePaths[0]), ["/fixture/11.pdf"]);
+  assert.equal(f.notifications.filter(n => n.type === "warning" && n.message.includes("timed out")).length, 1);
+
+  // 迟到的首件（含 previewOnly）到达后被直接拦截，不补发也不打开过期预览
+  await finish(10);
+  await finish(10, { previewOnly: true });
+  assert.deepEqual(f.attachments.map(a => a.filePaths[0]), ["/fixture/11.pdf"]);
 });
