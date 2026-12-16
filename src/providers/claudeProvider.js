@@ -33,6 +33,7 @@ const {
 const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
+const { readProjectTopology } = require("../core/projectFolderStore");
 const { statToken, statDirFilesToken, readFileHeadTailUtf8 } = require("../core/fileChangeCache");
 const { findBinary, spawnCliProcess, execFileAsync, peerReviewFailure, terminateOwnedChild } = require("../core/cliProcesses");
 const { querySqliteRows } = require("../core/sqlite");
@@ -646,8 +647,42 @@ class ClaudeProvider extends BaseProvider {
     return true;
   }
 
-  // 调用 `claude -p --output-format json` 执行单轮后台对话（支持 `--resume` 续聊已有会话）
-  _runClaudePrintTurn(cli, { prompt, cwd, sessionId = "", deepReadTitle = "", allowWorkspaceWrite = false }) {
+  // 调用 `claude -p --output-format json` 执行单轮后台对话（支持 `--resume` 续聊已有会话，并严格遵守取消信号与截止时间）
+  _runClaudePrintTurn(
+    cli,
+    {
+      prompt,
+      cwd,
+      sessionId = "",
+      deepReadTitle = "",
+      allowWorkspaceWrite = false,
+      strictResultEnvelope = false,
+      deadline = 0,
+      signal = null,
+    }
+  ) {
+    if (signal?.aborted) {
+      return Promise.resolve({
+        ok: false,
+        accepted: false,
+        dispatched: false,
+        aborted: true,
+        error: "Claude send cancelled before spawn",
+      });
+    }
+    const hasDeadline = Number.isFinite(deadline) && deadline > 0;
+    const remainingMs = hasDeadline ? deadline - Date.now() : 150000;
+    if (hasDeadline && remainingMs <= 0) {
+      return Promise.resolve({
+        ok: false,
+        accepted: false,
+        dispatched: false,
+        timedOut: true,
+        error: "Claude send deadline expired before spawn",
+      });
+    }
+    const timeoutMs = hasDeadline ? Math.min(150000, Math.max(50, remainingMs)) : 150000;
+
     return new Promise((resolve) => {
       const permMode = allowWorkspaceWrite ? "acceptEdits" : "plan";
       const args = ["-p", "--output-format", "json", "--permission-mode", permMode];
@@ -669,54 +704,108 @@ class ClaudeProvider extends BaseProvider {
 
       let stdout = "";
       let settled = false;
-      // 单次收口结束新会话落盘监听，清理超时与轮询定时器并返回新会话 ID
+      let promptWritten = false;
+      const onAbort = () => {
+        terminateOwnedChild(child);
+        finish({
+          ok: false,
+          accepted: promptWritten ? null : false,
+          uncertain: promptWritten,
+          dispatched: promptWritten,
+          aborted: true,
+          error: "Claude turn cancelled while running",
+        });
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+      // 单次收口结束新会话落盘监听，清理超时与中止监听并返回结果
       const finish = (val) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (signal) signal.removeEventListener("abort", onAbort);
         resolve(val);
       };
 
       const timer = setTimeout(() => {
         terminateOwnedChild(child);
-        finish({ ok: false, timedOut: true });
-      }, 150000);
+        finish({
+          ok: false,
+          accepted: promptWritten ? null : false,
+          uncertain: promptWritten,
+          dispatched: promptWritten,
+          timedOut: true,
+          error: "Claude turn timed out",
+        });
+      }, timeoutMs);
 
       child.stdout.on("data", (chunk) => {
         stdout += chunk;
       });
-      child.stdin.on("error", () => { terminateOwnedChild(child); finish({ ok: false }); });
-      child.on("error", () => finish({ ok: false }));
+      child.stdin.on("error", () => { terminateOwnedChild(child); finish({ ok: false, dispatched: false }); });
+      child.on("error", () => finish({ ok: false, dispatched: false }));
       child.on("close", (code) => {
         const trimmed = stdout.trim();
         let parsed = null;
         if (trimmed) {
-          try {
-            parsed = JSON.parse(trimmed);
-          } catch {
-            const lines = trimmed.split(/\r?\n/).reverse();
-            for (const line of lines) {
-              if (!line.trim().startsWith("{")) continue;
-              try {
-                parsed = JSON.parse(line.trim());
-                break;
-              } catch {}
+          const nonEmptyLines = trimmed
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const lastLine = nonEmptyLines.at(-1) || "";
+          // 仅解析完整终态的最后一条非空 JSON 记录，绝不越过截断的尾行回退到前面的 init 行
+          if (lastLine.startsWith("{")) {
+            try {
+              parsed = JSON.parse(lastLine);
+            } catch {
+              parsed = null;
             }
           }
         }
         const sid = typeof parsed?.session_id === "string" ? parsed.session_id.trim() : "";
-        if (code === 0 && parsed && !parsed.is_error && sid) {
+        const subtype = String(parsed?.subtype || "").trim().toLowerCase();
+        const isTerminalResult =
+          Boolean(parsed) &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          (strictResultEnvelope ? parsed.type === "result" : parsed.type === undefined || parsed.type === "result") &&
+          subtype !== "init" &&
+          String(parsed.event || "").toLowerCase() !== "init";
+        const hasExplicitError =
+          parsed?.is_error === true ||
+          subtype.startsWith("error") ||
+          Boolean(parsed?.error) ||
+          (Array.isArray(parsed?.errors) && parsed.errors.length > 0);
+        if (code === 0 && isTerminalResult && !hasExplicitError && sid) {
           finish({ ok: true, sessionId: sid });
+        } else if (isTerminalResult && hasExplicitError) {
+          finish({
+            ok: false,
+            accepted: false,
+            dispatched: true,
+            error:
+              parsed?.result ||
+              (Array.isArray(parsed?.errors) && parsed.errors[0]) ||
+              "Claude CLI reported an error",
+          });
         } else {
-          finish({ ok: false, error: parsed?.result || "" });
+          // 进程已接收输入但终态回执缺失、缺 type=result、仅含 init 行或尾行截断，绝不按成功或未发出处理，防止重投
+          finish({
+            ok: false,
+            accepted: promptWritten ? null : false,
+            uncertain: promptWritten,
+            dispatched: promptWritten,
+            error: parsed?.result || "Claude final result envelope missing or corrupted; do not retry automatically",
+          });
         }
       });
 
       try {
         child.stdin.write(prompt + "\n");
+        promptWritten = true;
         child.stdin.end();
       } catch {
-        finish({ ok: false });
+        finish({ ok: false, dispatched: false });
       }
     });
   }
@@ -732,11 +821,33 @@ class ClaudeProvider extends BaseProvider {
       deepReadTitle = "",
       allowWorkspaceWrite = false,
       taskDispatch = false,
+      deadline = 0,
+      signal = null,
       onSessionCreated,
     } = {}
   ) {
+    if (signal?.aborted) {
+      return taskDispatch
+        ? { ok: false, accepted: false, dispatched: false, aborted: true, error: "Claude send cancelled before dispatch" }
+        : false;
+    }
+    if (Number.isFinite(deadline) && deadline > 0 && Date.now() >= deadline) {
+      return taskDispatch
+        ? { ok: false, accepted: false, dispatched: false, timedOut: true, error: "Claude send deadline expired before dispatch" }
+        : false;
+    }
     const targetTitle = sessionTitle !== undefined ? sessionTitle : deepReadTitle;
     if (!prompt || !(await this._ensureExtensionActive(vscodeApi))) return taskDispatch ? { ok: false, dispatched: false } : false;
+    if (signal?.aborted) {
+      return taskDispatch
+        ? { ok: false, accepted: false, dispatched: false, aborted: true, error: "Claude send cancelled after activation" }
+        : false;
+    }
+    if (Number.isFinite(deadline) && deadline > 0 && Date.now() >= deadline) {
+      return taskDispatch
+        ? { ok: false, accepted: false, dispatched: false, timedOut: true, error: "Claude send deadline expired after activation" }
+        : false;
+    }
 
     const inferredHome = path.dirname(path.dirname(this._projectsRoot)) || HOME;
     let resolvedCwd =
@@ -773,6 +884,9 @@ class ClaudeProvider extends BaseProvider {
         sessionId,
         deepReadTitle: targetTitle,
         allowWorkspaceWrite,
+        strictResultEnvelope: Boolean(taskDispatch),
+        deadline,
+        signal,
       });
       let reused = Boolean(sessionId && runRes.ok);
 
@@ -780,6 +894,8 @@ class ClaudeProvider extends BaseProvider {
       if (
         !taskDispatch &&
         !runRes.ok &&
+        !runRes.aborted &&
+        !runRes.timedOut &&
         sessionId &&
         !this.hasSessionOnDisk(sessionId) &&
         !String(runRes.error || "").toLowerCase().includes("not logged in")
@@ -790,11 +906,20 @@ class ClaudeProvider extends BaseProvider {
           sessionId: "",
           deepReadTitle: targetTitle,
           allowWorkspaceWrite,
+          deadline,
+          signal,
         });
         reused = false;
       }
 
       if (runRes.ok && runRes.sessionId) {
+        if (taskDispatch && sessionId && runRes.sessionId !== sessionId) {
+          return {
+            ok: false,
+            accepted: false,
+            error: `Claude CLI answered on unexpected session ${runRes.sessionId} instead of ${sessionId}`,
+          };
+        }
         if (targetTitle) {
           try {
             await this.renameSession(vscodeApi, { sessionId: runRes.sessionId, newTitle: targetTitle });
@@ -812,7 +937,17 @@ class ClaudeProvider extends BaseProvider {
         }
         return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: runRes.sessionId, reused, via: "extension" };
       }
-      if (taskDispatch) return { ok: false, error: runRes.error || "Claude CLI did not confirm task delivery." };
+      if (taskDispatch) {
+        return {
+          ok: false,
+          accepted: runRes.uncertain ? null : false,
+          ...(runRes.dispatched !== undefined ? { dispatched: runRes.dispatched } : {}),
+          ...(runRes.uncertain ? { uncertain: true } : {}),
+          ...(runRes.timedOut ? { timedOut: true } : {}),
+          ...(runRes.aborted ? { aborted: true } : {}),
+          error: runRes.error || "Claude CLI did not confirm task delivery.",
+        };
+      }
     }
 
     // 只有前台操作才可回退到预填。后台任务需要真实投递回执。
@@ -1040,6 +1175,16 @@ class ClaudeProvider extends BaseProvider {
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
     }
+  }
+
+  // 按原生 ID 查询可接续的 Claude 会话（绕过最近列表分页上限）
+  findHandoffThread(id) {
+    const found = this.findHistoryThread(id, { includeArchived: false });
+    if (!found) return null;
+    const baseHome = path.dirname(path.dirname(this._projectsRoot));
+    const override = readProjectTopology(baseHome).sessionOverrides?.[`${this.id}:${id}`];
+    const projectPath = normalizePath(override?.projectPath || found.projectPath || "");
+    return projectPath ? { id: found.id, harness: this.id, title: found.title || id, projectPath } : null;
   }
 
   // 按原生 ID 跨项目桶寻找可读的主会话日志，不受列表展示上限影响。

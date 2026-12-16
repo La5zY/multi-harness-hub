@@ -8,8 +8,22 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { EventEmitter } = require("node:events");
 const { execFileSync } = require("node:child_process");
-const { HOME, normalizePath, projectNameFromPath } = require("./workspacePaths");
+const { HOME, normalizePath, projectNameFromPath, isStandaloneScratchDir, isTooBroadDir } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync, readJsonStore, isJsonObject } = require("./fileStore");
+
+// 路径别名不能绕过主目录、内部数据和独立会话目录的限制。
+function eligibleDirectory(folder, home) {
+  return path.isAbsolute(folder) && !isTooBroadDir(folder, home) &&
+    !isStandaloneScratchDir(folder, home, { explicitProject: true }) &&
+    !/(?:^|[\\/])(?:\.git|\.multi-harness-hub|\.codex|\.claude|\.gemini|\.vscode(?:-insiders)?|node_modules)(?:[\\/]|$)/i.test(folder);
+}
+
+// macOS 的 /var 和 /private/var 可能表示同一主目录，保留台账使用的主目录拼写。
+function physicalPath(resource, home) {
+  const real = fs.realpathSync(resource);
+  const base = fs.realpathSync(home);
+  return hasProjectPrefix(real, base) ? path.join(home, path.relative(base, real)) : real;
+}
 
 const mountedVolumeIds = new Map();
 // 通过文件节点与创建时间区分路径复用；macOS 外置卷用卷 UUID 跨重新挂载识别。
@@ -238,8 +252,8 @@ function readLegacyOwner(dir, hintOnly = false) {
   catch (error) { if (error instanceof SyntaxError) return ""; throw error; }
 }
 
-// 确认旧桶归属后保留其原位置和外部引用；新项目或无法确认的旧数据使用完整独立地址。
-function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
+// 只计算当前项目的独立地址。预览不扫描其他项目，也不为旧目录写入归属标记。
+function projectBucketLocation(canonicalRoot, projectName, baseHome) {
   const virtualName = String(projectName || "").trim();
   const spelling = canonicalRoot ? projectPathSpelling(canonicalRoot) : "";
   const owner = canonicalRoot ? "path:" + spelling : virtualName ? "virtual:" + virtualName : anonymousOwner;
@@ -247,7 +261,13 @@ function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
   // 保留已发布版本的完整目录名。匿名项目与具名 workspace 在这里已有不同的目录前缀。
   const digest = crypto.createHash("sha256").update(owner === anonymousOwner ? "virtual:workspace" : owner).digest("hex");
   const slug = bucketSlug(projectNameFromPath(spelling) || projectName || "project");
-  let dir = path.join(base, slug + "-" + digest);
+  return { owner, base, slug, virtualName, dir: path.join(base, slug + "-" + digest) };
+}
+
+// 确认旧桶归属后保留其原位置和外部引用；新项目或无法确认的旧数据使用完整独立地址。
+function projectBucketForRoot(canonicalRoot, projectName, baseHome) {
+  const { owner, base, slug, virtualName, dir: initialDir } = projectBucketLocation(canonicalRoot, projectName, baseHome);
+  let dir = initialDir;
   const matching = [];
   const unclaimed = [];
   const oldSlug = bucketSlug(projectNameFromPath(canonicalRoot) || projectName || "project");
@@ -526,6 +546,7 @@ function remapCustomProjectOnDisk(oldPath, newPath, baseHome = HOME, destination
 }
 
 module.exports = {
+  eligibleDirectory, physicalPath, projectBucketLocation,
   onLegacyProjectBucket, hasProjectPrefix, locateMovedDataDirectory, readDirectoryIdentity, readDataVolumeId, matchesProjectDirectory, projectBucketForRoot, readProjectAliases, mutateProjectAliases, resolveProjectAliasStorePath,
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
 };

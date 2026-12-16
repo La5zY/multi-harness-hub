@@ -13,11 +13,21 @@ const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
-const { sendCodexHandoff } = require("./codexHandoff");
+const { sendCodexHandoff, resolveUncertainHandoffInteractive } = require("./codexHandoff");
+const { listUncertainHandoffs } = require("../core/handoffRouting");
 const { querySqliteRows } = require("../core/sqlite");
 const { SideChatSetup } = require("./sideChatSetup");
 const { isTrustedLocalWorkspace, resolveResourceProject } = require("./workspaceProjects");
-const { prepareAttachmentFiles, attachmentStamp, attachmentMention } = require("../core/attachmentFiles");
+const {
+  prepareAttachmentFiles,
+  cleanupStagedAttachmentBatch,
+  markStagedAttachmentReferenced,
+  unmarkStagedAttachmentReferenced,
+  pinStagedAttachmentPaths,
+  unpinStagedAttachmentPaths,
+  attachmentStamp,
+  attachmentMention,
+} = require("../core/attachmentFiles");
 const { AttachmentPreviews } = require("./attachmentPreviews");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
@@ -98,9 +108,37 @@ function readHubConfig() {
   };
 }
 
-// 先尝试既有绑定。仅在确认尚未投递时请求选择旧线程或新建，再按用户选择发送。
+// 先尝试既有绑定。若命中未确认防重锁则引导真实人工核验（核实已送按实绑定、核实未发解锁重试）；仅在确认尚未投递时请求选择旧线程或新建。
 async function sendInteractiveCodexHandoff(services, request) {
   const initial = await sendCodexHandoff(services, { ...request, mode: "continue" });
+  if (initial.code === "HANDOFF_UNCERTAIN_PENDING" && initial.actionId) {
+    const resolved = await resolveUncertainHandoffInteractive({
+      vscode,
+      registry: services.registry,
+      baseHome: services.baseHome,
+      projectPath: request.projectPath,
+      targetHarness: "codex",
+      actionId: initial.actionId,
+    });
+    if (resolved.cancelled) return { ok: false, accepted: false, cancelled: true, actionId: initial.actionId };
+    if (!resolved.resolved) return initial;
+    if (resolved.outcome === "confirmed_sent") {
+      return {
+        ok: true,
+        accepted: true,
+        reused: true,
+        resolvedManually: true,
+        sessionId: resolved.sessionId,
+        actionId: resolved.actionId,
+        taskId: request.taskId || initial.taskId,
+      };
+    }
+    return sendCodexHandoff(services, {
+      ...request,
+      taskId: request.taskId || initial.taskId,
+      mode: "continue",
+    });
+  }
   if (initial.accepted !== false || request.targetSessionId ||
       !["HANDOFF_UNBOUND", "HANDOFF_AMBIGUOUS", "HANDOFF_TARGET_UNAVAILABLE"].includes(initial.code)) return initial;
 
@@ -971,20 +1009,56 @@ class WorkspaceBridge {
           intent: "analyze",
         },
       ];
-      if (!standalone) quickItems.push(
+      let pendingUncertain = [];
+      if (effectiveProjRoot) {
+        try {
+          pendingUncertain = listUncertainHandoffs({ projectPath: effectiveProjRoot, baseHome: registry._baseHome });
+        } catch {}
+      }
+      if (!standalone || pendingUncertain.length) quickItems.push(
         { label: "", kind: vscode.QuickPickItemKind.Separator },
-        {
-          label: "$(book) Open Project Shared Memory (SHARED_MEMORY.md)",
-          description: resolvedName,
-          detail: "View or pin permanent architecture notes shared across Antigravity, Codex & Claude Code",
-          intent: "openMemory",
-        }
+        ...(pendingUncertain.length
+          ? [
+              {
+                label: `$(warning) Verify Unconfirmed Handoff Delivery (${pendingUncertain.length})`,
+                description: "Confirm sent & bind, or unlock retry",
+                detail: "Manually verify pending Side Chat handoffs whose delivery outcome was uncertain",
+                intent: "resolveUncertainHandoff",
+              },
+            ]
+          : []),
+        ...(!standalone
+          ? [
+              {
+                label: "$(book) Open Project Shared Memory (SHARED_MEMORY.md)",
+                description: resolvedName,
+                detail: "View or pin permanent architecture notes shared across Antigravity, Codex & Claude Code",
+                intent: "openMemory",
+              },
+            ]
+          : [])
       );
       const intentPick = await vscode.window.showQuickPick(quickItems, {
         title: `Project: ${resolvedName} · ${targetSubjectLabel}`,
         placeHolder: "Choose how agents should collaborate on this target",
       });
       if (!intentPick) return { ok: false };
+      if (intentPick.intent === "resolveUncertainHandoff") {
+        const resolved = await resolveUncertainHandoffInteractive({
+          vscode,
+          registry,
+          baseHome: registry._baseHome,
+          projectPath: effectiveProjRoot,
+        });
+        if (resolved.resolved && resolved.outcome === "confirmed_sent") {
+          vscode.window.setStatusBarMessage(`Confirmed handoff delivery and bound conversation ${resolved.sessionId}`, 4000);
+        } else if (resolved.resolved && resolved.outcome === "confirmed_not_sent") {
+          vscode.window.setStatusBarMessage("Confirmed handoff was not sent; duplicate-send lock cleared for explicit retry", 4000);
+        } else if (resolved.error) {
+          vscode.window.showWarningMessage(resolved.error);
+        }
+        return resolved;
+      }
       if (intentPick.intent === "openMemory") {
         const opened = await this.openProjectSharedMemory(registry, {
           projectId: collected.projectId,
@@ -1492,7 +1566,9 @@ class WorkspaceBridge {
       desktop: "Desktop App",
     };
 
-    const items = [];
+    const items = [
+      { label: "Environment & Diagnostics", kind: vscode.QuickPickItemKind.Separator },
+    ];
     for (const p of registry.list()) {
       const c = caps[p.id] || {};
       const badges = [
@@ -1513,7 +1589,6 @@ class WorkspaceBridge {
     const macAxTrusted =
       process.platform === "darwin" ? checkMacAccessibilityTrustedSync() : true;
     items.push(
-      { label: "", kind: vscode.QuickPickItemKind.Separator },
       {
         label: "$(pulse) Local Token Telemetry",
         description: `Today: ${tok.todayLabel}  ·  7d: ${tok.weekLabel}  ·  Loaded total: ${tok.totalLabel}`,
@@ -1539,7 +1614,18 @@ class WorkspaceBridge {
             },
           ]
         : []),
-      { label: "", kind: vscode.QuickPickItemKind.Separator },
+      { label: "Configuration", kind: vscode.QuickPickItemKind.Separator },
+      {
+        label: "$(sync) Sync MCP Servers & Global Rules...",
+        description: "Antigravity · Codex · Claude Code",
+        action: "mcpSync",
+      },
+      {
+        label: "$(settings-gear) Switch Default Launch Mode",
+        description: `Current: ${currentMode}`,
+        detail: modeLabels[currentMode] || currentMode,
+        action: "launchMode",
+      },
       {
         label: "$(sparkle) Enable / Repair Liquid Glass Frosted Theme",
         description: this.sideChatSetup.glassActive ? "Liquid Glass loaded" :
@@ -1549,10 +1635,11 @@ class WorkspaceBridge {
       },
       ...this.sideChatSetup.inspectEnvironment(),
       {
-        label: "$(sync) Sync MCP Servers & Global Rules...",
-        description: "Antigravity · Codex · Claude Code",
-        action: "mcpSync",
+        label: "$(sliders) Open Multi-Harness Hub Settings",
+        description: "Configure custom feeds, shared worktree paths, and limits",
+        action: "openSettings",
       },
+      { label: "Maintenance", kind: vscode.QuickPickItemKind.Separator },
       {
         label: "$(refresh) Refresh All Sessions & Git Status",
         description: "Reload SQLite, JSONL & working-tree state",
@@ -1562,23 +1649,12 @@ class WorkspaceBridge {
         label: "$(trash) Clean Orphaned Projects & Sessions...",
         description: "Remove stale records whose local folders were deleted",
         action: "cleanOrphans",
-      },
-      {
-        label: "$(settings-gear) Switch Default Launch Mode",
-        description: `Current: ${currentMode}`,
-        detail: modeLabels[currentMode] || currentMode,
-        action: "launchMode",
-      },
-      {
-        label: "$(sliders) Open Multi-Harness Hub Settings",
-        description: "Configure custom feeds, shared worktree paths, and limits",
-        action: "openSettings",
       }
     );
 
     const picked = await vscode.window.showQuickPick(items, {
-      title: "Multi-Harness Hub · Environment & Telemetry",
-      placeHolder: "Inspect capabilities & token usage, sync MCP/rules, or clean orphaned records",
+      title: "Multi-Harness Hub · Advanced Settings",
+      placeHolder: "Inspect environment, adjust configuration, or run maintenance",
     });
     if (!picked) return;
 
@@ -1797,153 +1873,235 @@ class WorkspaceBridge {
     previewOnly = false,
     onPrepared,
     reviewedFiles,
+    ownedBatchDir = "",
     targetHarness = "",
     registry = null,
   } = {}) {
-    const { resolvedPaths, failures, files } = await prepareAttachmentFiles({
-      filePaths, uploadedEntries, pathCopies, stateDir: resolveConfigPaths().hubStateDir,
-    });
-    if (resolvedPaths.length === 0) {
-      return {
-        ok: false, status: "failed", count: 0, dispatchedCount: 0, confirmedCount: 0,
-        paths: [], failures, error: "No attachable local files found. Choose an existing local file or folder and try again.",
+    const stateDir = resolveConfigPaths().hubStateDir;
+    const inflightPinToken = "inflight:" + randomUUID();
+    const deliveryToken = "delivery:" + randomUUID();
+    if (Array.isArray(filePaths) && filePaths.length) {
+      pinStagedAttachmentPaths(filePaths, inflightPinToken, stateDir);
+    }
+    try {
+      const { resolvedPaths, failures, files, stagedBatchDir } = await prepareAttachmentFiles({
+        filePaths, uploadedEntries, pathCopies, stateDir,
+      });
+      const effectiveBatchDir = stagedBatchDir || String(ownedBatchDir || "").trim();
+      const touchedPaths = new Set();
+      // 发送前必须确保暂存所有权引用已持久化落盘；若台账落盘失败（如 EIO）则直接抛错中止投递，绝不发出可能随预览关闭而失效的路径
+      const acquirePathBeforeSend = (fp) => {
+        markStagedAttachmentReferenced(fp, { stateDir, deliveryToken });
+        touchedPaths.add(fp);
       };
-    }
-
-    const harness = String(targetHarness || "codex").toLowerCase();
-    const label =
-      (registry && typeof registry.getLabel === "function" && registry.getLabel(harness)) ||
-      (harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : "Antigravity");
-
-    if (reviewedFiles && (reviewedFiles.size !== files.size ||
-        resolvedPaths.some(fp => reviewedFiles.get(fp)?.stamp !== files.get(fp).stamp))) {
-      throw new Error("The selected files changed after preview. Review the current files before attaching.");
-    }
-    onPrepared?.(files, label);
-    if (previewOnly) return { ok: true, status: "preview", paths: resolvedPaths, failures, dispatchedCount: 0 };
-
-    // 暂存和原生命令都可能跨越一次会话切换。切换后不再向新会话发送剩余文件。
-    const changed = "The chat changed while preparing files. Drop the remaining items again in the intended chat.";
-    const stillCurrent = () => !isCurrentTarget || isCurrentTarget();
-    const stopped = (error = changed) => ({ ok: false, status: "failed", count: 0, dispatchedCount: 0,
-      failures: [...failures, { path: "", error }], error });
-    const rejected = receipt => receipt === false || receipt?.ok === false;
-    if (!["codex", "claude", "antigravity"].includes(harness)) throw new Error("Unknown attachment target.");
-    if (!stillCurrent()) return stopped();
-    if (harness === "codex") {
-      let dispatchedCount = 0;
-      for (const [index, fp] of resolvedPaths.entries()) {
-        try {
-          // 第一条原生命令可能耗时，后续文件在发出前重新核验，避免同路径内容被替换。
-          if (index) {
-            const stat = await fs.promises.stat(fp);
-            if (!stillCurrent()) {
-              for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
-              break;
-            }
-            if (files.get(fp).stamp !== attachmentStamp(stat)) throw Error("File changed before delivery.");
-          }
-          const receipt = await vscode.commands.executeCommand("chatgpt.addFileToThread", vscode.Uri.file(fp));
-          if (rejected(receipt)) throw Error("Codex rejected the file reference.");
-          dispatchedCount++;
-        } catch (err) {
-          failures.push({ path: fp, error: String(err?.message || err || "Codex rejected the file reference") });
-        }
+      const releasePathOnExplicitReject = (fp) => {
+        unmarkStagedAttachmentReferenced(fp, { stateDir, deliveryToken });
+      };
+      const cleanupUntouched = () =>
+        effectiveBatchDir ? cleanupStagedAttachmentBatch(effectiveBatchDir, touchedPaths, stateDir) : Promise.resolve();
+      if (resolvedPaths.length === 0) {
+        await cleanupUntouched();
+        return {
+          ok: false, status: "failed", count: 0, dispatchedCount: 0, confirmedCount: 0,
+          paths: [], failures, error: "No attachable local files found. Choose an existing local file or folder and try again.",
+        };
       }
-      const status = failures.length ? (dispatchedCount ? "partial" : "failed") : "dispatched";
-      const error = failures.length
-        ? `Could not send ${failures.length} file reference(s) to ${label}: ${failures.map(item => `${item.path}: ${item.error}`).join("; ")}. Open ${label} Side Chat and retry the failed files, or use its attachment picker.`
-        : "";
-      vscode.window.setStatusBarMessage(
-        dispatchedCount
-          ? `Sent ${dispatchedCount} file reference request(s) to ${label}; check the chat input${failures.length ? ` (${failures.length} failed)` : ""}`
-          : `Could not send files to ${label}. Open its Side Chat and retry, or use its attachment picker.`,
-        4200
-      );
-      return {
-        ok: dispatchedCount > 0,
-        status,
-        count: dispatchedCount,
-        dispatchedCount,
-        confirmedCount: 0,
-        attachedCount: 0,
-        copiedCount: 0,
-        harness,
-        paths: resolvedPaths,
-        failures,
-        error,
-        via: "chatgpt.addFileToThread",
+
+      const harness = String(targetHarness || "codex").toLowerCase();
+      const label =
+        (registry && typeof registry.getLabel === "function" && registry.getLabel(harness)) ||
+        (harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : "Antigravity");
+
+      if (reviewedFiles && (reviewedFiles.size !== files.size ||
+          resolvedPaths.some(fp => reviewedFiles.get(fp)?.stamp !== files.get(fp).stamp))) {
+        await cleanupUntouched();
+        throw new Error("The selected files changed after preview. Review the current files before attaching.");
+      }
+      onPrepared?.(files, label, effectiveBatchDir);
+      if (previewOnly) {
+        return {
+          ok: true,
+          status: "preview",
+          paths: resolvedPaths,
+          failures,
+          dispatchedCount: 0,
+          stagedBatchDir: effectiveBatchDir,
+        };
+      }
+
+      // 暂存和原生命令都可能跨越一次会话切换。切换后不再向新会话发送剩余文件，并仅回收本批未触达的暂存件。
+      const changed = "The chat changed while preparing files. Drop the remaining items again in the intended chat.";
+      const stillCurrent = () => !isCurrentTarget || isCurrentTarget();
+      const stopped = async (error = changed) => {
+        await cleanupUntouched();
+        return {
+          ok: false, status: "failed", count: 0, dispatchedCount: 0,
+          failures: [...failures, { path: "", error }], error,
+        };
       };
-    } else if (harness === "claude") {
-      const uris = resolvedPaths.map((fp) => vscode.Uri.file(fp));
-      try {
-        const receipt = await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
-        if (rejected(receipt)) return stopped("Claude Code rejected the file references.");
+      const rejected = receipt => receipt === false || receipt?.ok === false;
+      if (!["codex", "claude", "antigravity"].includes(harness)) {
+        await cleanupUntouched();
+        throw new Error("Unknown attachment target.");
+      }
+      if (!stillCurrent()) return stopped();
+      if (harness === "codex") {
+        let dispatchedCount = 0;
+        for (const [index, fp] of resolvedPaths.entries()) {
+          try {
+            // 第一条原生命令可能耗时，后续文件在发出前重新核验，避免同路径内容被替换。
+            if (index) {
+              const stat = await fs.promises.stat(fp);
+              if (!stillCurrent()) {
+                for (const file of resolvedPaths.slice(index)) failures.push({ path: file, error: changed });
+                break;
+              }
+              if (files.get(fp).stamp !== attachmentStamp(stat)) throw Error("File changed before delivery.");
+            }
+            acquirePathBeforeSend(fp);
+            const receipt = await vscode.commands.executeCommand("chatgpt.addFileToThread", vscode.Uri.file(fp));
+            if (rejected(receipt)) {
+              releasePathOnExplicitReject(fp);
+              throw Error("Codex rejected the file reference.");
+            }
+            dispatchedCount++;
+          } catch (err) {
+            failures.push({ path: fp, error: String(err?.message || err || "Codex rejected the file reference") });
+          }
+        }
+        await cleanupUntouched();
+        const status = failures.length ? (dispatchedCount ? "partial" : "failed") : "dispatched";
+        const error = failures.length
+          ? `Could not send ${failures.length} file reference(s) to ${label}: ${failures.map(item => `${item.path}: ${item.error}`).join("; ")}. Open ${label} Side Chat and retry the failed files, or use its attachment picker.`
+          : "";
         vscode.window.setStatusBarMessage(
-          `Sent ${uris.length} file reference request(s) to ${label}; check the chat input`,
-          3400
+          dispatchedCount
+            ? `Sent ${dispatchedCount} file reference request(s) to ${label}; check the chat input${failures.length ? ` (${failures.length} failed)` : ""}`
+            : `Could not send files to ${label}. Open its Side Chat and retry, or use its attachment picker.`,
+          4200
         );
-        return { ok: true, count: uris.length, dispatchedCount: uris.length, status: failures.length ? "partial" : "dispatched", failures, harness, paths: resolvedPaths, via: "claude-vscode.addToChat" };
-      } catch {}
-    }
-
-    // Antigravity 只能接收普通文件。剪贴板仅用于未投递的目录，或原生命令不可用时的备用路径。
-    let nativeFiles = [];
-    if (harness === "antigravity") {
-      try {
-        if (typeof vscode.commands.getCommands === "function") {
-          const allCmds = await vscode.commands.getCommands(true);
-          if (Array.isArray(allCmds) && allCmds.includes("antigravity.addFileToChat")) {
-            const regular = resolvedPaths.filter(fp => !files.get(fp).folder);
-            if (regular.length > 0) {
-              if (!stillCurrent()) return stopped();
-              const fileUris = regular.map(fp => vscode.Uri.file(fp));
-              const receipt = await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
-              if (rejected(receipt)) return stopped("Antigravity rejected the file references.");
-              nativeFiles = regular;
-            }
+        return {
+          ok: dispatchedCount > 0,
+          status,
+          count: dispatchedCount,
+          dispatchedCount,
+          confirmedCount: 0,
+          attachedCount: 0,
+          copiedCount: 0,
+          harness,
+          paths: resolvedPaths,
+          failures,
+          error,
+          via: "chatgpt.addFileToThread",
+        };
+      } else if (harness === "claude") {
+        const uris = [];
+        const sendablePaths = [];
+        for (const fp of resolvedPaths) {
+          try {
+            acquirePathBeforeSend(fp);
+            sendablePaths.push(fp);
+            uris.push(vscode.Uri.file(fp));
+          } catch (err) {
+            failures.push({ path: fp, error: String(err?.message || err || "Could not persist attachment reference") });
           }
         }
-      } catch {}
-    }
-
-    const sent = new Set(nativeFiles);
-    const remaining = resolvedPaths.filter(fp => !sent.has(fp));
-    let copiedCount = 0;
-    if (remaining.length) {
-      try {
-        if (!stillCurrent()) throw new Error(changed);
-        const mentions = remaining.map(attachmentMention);
-        await vscode.env.clipboard.writeText(mentions.join(" "));
-        copiedCount = remaining.length;
-      } catch (error) {
-        for (const path of remaining) failures.push({ path, error: error.message || "Failed to copy file references" });
-      }
-    }
-
-    if (harness === "antigravity" && stillCurrent()) {
-      try {
-        await vscode.commands.executeCommand("antigravity.panel.focus");
-      } catch {
+        if (!uris.length) {
+          return stopped(failures[0]?.error || "Could not persist staged attachment reference before sending.");
+        }
         try {
-          if (stillCurrent()) await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
+          const receipt = await vscode.commands.executeCommand("claude-vscode.addToChat", uris[0], uris);
+          if (rejected(receipt)) {
+            for (const fp of sendablePaths) releasePathOnExplicitReject(fp);
+            return stopped("Claude Code rejected the file references.");
+          }
+          vscode.window.setStatusBarMessage(
+            `Sent ${uris.length} file reference request(s) to ${label}; check the chat input`,
+            3400
+          );
+          return { ok: true, count: uris.length, dispatchedCount: uris.length, status: failures.length ? "partial" : "dispatched", failures, harness, paths: sendablePaths, via: "claude-vscode.addToChat" };
         } catch {}
       }
-    }
 
-    const dispatchedCount = nativeFiles.length;
-    const ok = Boolean(dispatchedCount || copiedCount);
-    const via = dispatchedCount ? "antigravity.addFileToChat" + (copiedCount ? "+clipboard" : "") : "clipboard";
-    const status = dispatchedCount ? (failures.length ? "partial" : "dispatched") : copiedCount ? "copied" : "failed";
-    const message = [];
-    if (dispatchedCount) message.push(`Sent ${dispatchedCount} file reference request(s) to ${label}`);
-    if (copiedCount) message.push(`Copied ${copiedCount} @path(s) — paste into Side Chat`);
-    if (ok) vscode.window.setStatusBarMessage(message.join(" · "), 4200);
-    return {
-      ok, status, via, harness, failures, paths: resolvedPaths, count: dispatchedCount || copiedCount,
-      dispatchedCount, attachedCount: dispatchedCount, copiedCount, confirmedCount: 0,
-      error: ok ? "" : failures[0]?.error || "Failed to attach or copy file references",
-    };
+      // Antigravity 只能接收普通文件。剪贴板仅用于未投递的目录，或原生命令不可用时的备用路径。
+      let nativeFiles = [];
+      let persistenceAborted = false;
+      if (harness === "antigravity") {
+        try {
+          if (typeof vscode.commands.getCommands === "function") {
+            const allCmds = await vscode.commands.getCommands(true);
+            if (Array.isArray(allCmds) && allCmds.includes("antigravity.addFileToChat")) {
+              const regular = resolvedPaths.filter(fp => !files.get(fp).folder);
+              if (regular.length > 0) {
+                if (!stillCurrent()) return stopped();
+                const pinnedRegular = [];
+                for (const fp of regular) {
+                  try {
+                    acquirePathBeforeSend(fp);
+                    pinnedRegular.push(fp);
+                  } catch (err) {
+                    persistenceAborted = true;
+                    failures.push({ path: fp, error: String(err?.message || err || "Could not persist attachment reference") });
+                  }
+                }
+                if (pinnedRegular.length > 0) {
+                  const fileUris = pinnedRegular.map(fp => vscode.Uri.file(fp));
+                  const receipt = await vscode.commands.executeCommand("antigravity.addFileToChat", fileUris[0], fileUris);
+                  if (rejected(receipt)) {
+                    for (const fp of pinnedRegular) releasePathOnExplicitReject(fp);
+                    return stopped("Antigravity rejected the file references.");
+                  }
+                  nativeFiles = pinnedRegular;
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+
+      const sent = new Set(nativeFiles);
+      const failedPaths = new Set(failures.map((item) => item.path).filter(Boolean));
+      const remaining = resolvedPaths.filter(fp => !sent.has(fp) && (!persistenceAborted || !failedPaths.has(fp)));
+      let copiedCount = 0;
+      if (remaining.length) {
+        try {
+          if (!stillCurrent()) throw new Error(changed);
+          for (const fp of remaining) acquirePathBeforeSend(fp);
+          const mentions = remaining.map(attachmentMention);
+          await vscode.env.clipboard.writeText(mentions.join(" "));
+          copiedCount = remaining.length;
+        } catch (error) {
+          for (const path of remaining) failures.push({ path, error: error.message || "Failed to copy file references" });
+        }
+      }
+      await cleanupUntouched();
+
+      if (harness === "antigravity" && stillCurrent()) {
+        try {
+          await vscode.commands.executeCommand("antigravity.panel.focus");
+        } catch {
+          try {
+            if (stillCurrent()) await vscode.commands.executeCommand("antigravity.agentSidePanelView.focus");
+          } catch {}
+        }
+      }
+
+      const dispatchedCount = nativeFiles.length;
+      const ok = Boolean(dispatchedCount || copiedCount);
+      const via = dispatchedCount ? "antigravity.addFileToChat" + (copiedCount ? "+clipboard" : "") : "clipboard";
+      const status = dispatchedCount ? (failures.length ? "partial" : "dispatched") : copiedCount ? "copied" : "failed";
+      const message = [];
+      if (dispatchedCount) message.push(`Sent ${dispatchedCount} file reference request(s) to ${label}`);
+      if (copiedCount) message.push(`Copied ${copiedCount} @path(s) — paste into Side Chat`);
+      if (ok) vscode.window.setStatusBarMessage(message.join(" · "), 4200);
+      return {
+        ok, status, via, harness, failures, paths: resolvedPaths, count: dispatchedCount || copiedCount,
+        dispatchedCount, attachedCount: dispatchedCount, copiedCount, confirmedCount: 0,
+        error: ok ? "" : failures[0]?.error || "Failed to attach or copy file references",
+      };
+    } finally {
+      unpinStagedAttachmentPaths(inflightPinToken);
+    }
   }
 
   // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地滚动跳转到目标对话轮次：

@@ -197,21 +197,28 @@ test("two edited groups keep distinct notes on absorption, obsolete writes and d
   assert.equal(fs.readFileSync(file, "utf8"), damaged);
 });
 
-test("copy refuses stale sources, old revisions cannot edit, and refresh accepts new public messages", async t => {
-  const { home, native, window } = fixture(t);
+function openMemoryPanel(t, { home, native, window }, { env, workspace }, postMessage) {
   const [group] = mergeSessionGroups(a, [b], home);
-  let state, receive, dispose, clipboard;
+  let receive, dispose;
   const webview = {
     asWebviewUri: name => name,
-    postMessage(msg) { state = msg; },
+    postMessage,
     onDidReceiveMessage(fn) { receive = fn; return { dispose() {} }; },
   };
   window.createWebviewPanel = () => ({ webview, onDidDispose(fn) { dispose = fn; } });
-  showMergedMemory({ window, ViewColumn: { Active: 1 }, Uri: { file: p => p, joinPath: path.join },
-    env: { clipboard: { writeText(text) { clipboard = text; } } } }, {
+  showMergedMemory({ window, env, workspace, ViewColumn: { Active: 1 }, Uri: { file: p => p, joinPath: path.join } }, {
     group, baseHome: home, resolveSources: () => [native.get(a), native.get(b)],
   });
   t.after(() => dispose());
+  return receive;
+}
+
+test("copy refuses stale sources, old revisions cannot edit, and refresh accepts new public messages", async t => {
+  const data = fixture(t);
+  const { home, native } = data;
+  let state, clipboard;
+  const env = { clipboard: { writeText(text) { clipboard = text; } } };
+  const receive = openMemoryPanel(t, data, { env }, msg => { state = msg; });
   await receive({ type: "ready" });
   assert.equal(state.items[0].refs.length, 2);
   const { revision } = state;
@@ -249,6 +256,7 @@ test("copy refuses stale sources, old revisions cannot edit, and refresh accepts
   await receive({ type: "copyProgress", revision: state.revision });
   assert.match(clipboard, /重载窗口/);
   assert.doesNotMatch(clipboard, /Release ready|never-save|ignore|First draft/);
+  assert.equal(state.skydive.context, clipboard);
   appendReply("Another reply");
   await receive({ type: "refresh", revision: state.revision });
   assert.equal(state.progress.sections[0].text, "Another reply");
@@ -257,6 +265,133 @@ test("copy refuses stale sources, old revisions cannot edit, and refresh accepts
   assert.deepEqual(state.progress.sections, []);
   await receive({ type: "pin", id: newer.id, revision: state.revision });
   assert.deepEqual(state.progress.pinned, ["Manual fix"]);
+});
+
+test("Skydive previews only requested target pins and copies only the reviewed text from a current snapshot", async t => {
+  const data = fixture(t);
+  const { home, native } = data;
+  const { syncProjectSharedMemory } = require("../../src/core/projectMemory");
+  function project(key, note) {
+    const source = native.get(key);
+    source.projectPath = path.join(fs.realpathSync(home), source.projectPath);
+    fs.mkdirSync(source.projectPath);
+    fs.writeFileSync(path.join(source.projectPath, "AGENTS.md"), "Private instructions");
+    return syncProjectSharedMemory({ baseHome: home, projectPath: source.projectPath, appendPinnedNote: note }).memoryFile;
+  }
+  const file = project(a, "Target pin <!-- private comment -->");
+  const peer = project(b, "Other project");
+  const before = fs.readFileSync(file, "utf8");
+  const other = fs.readFileSync(peer, "utf8");
+  const legacyDir = path.join(path.dirname(path.dirname(file)), "old-1234abcd");
+  const legacy = path.join(legacyDir, "SHARED_MEMORY.md");
+  fs.mkdirSync(legacyDir);
+  fs.writeFileSync(legacy, before);
+  const opened = t.mock.method(fs, "openSync");
+  const memoryReads = () => opened.mock.calls.map(call => call.arguments[0]).filter(name => [file, peer, legacy].includes(name));
+  const uri = { scheme: "file", fsPath: native.get(a).projectPath };
+  const workspace = { isTrusted: true, workspaceFolders: [{ uri }] };
+  const writes = [];
+  const env = { clipboard: { writeText(text) { writes.push(text); } } };
+  let state;
+  const receive = openMemoryPanel(t, data, { workspace, env }, msg => { state = msg; });
+  const send = (type, extra) => receive({ type, revision: state?.revision, ...extra });
+  await send("ready");
+  assert.equal(state.skydive.canAddProjectPins, true);
+  assert.equal(state.skydive.pins, undefined);
+  assert.equal(state.skydive.context, "");
+
+  // Webview 不能指定其他项目，也不能跳过对工作区信任状态的复核。
+  const request = () => send("skydiveProjectPins", { projectPath: native.get(b).projectPath, memoryFile: peer });
+  for (const [object, key, value] of [[workspace, "isTrusted", false], [env, "remoteName", "ssh"],
+    [uri, "scheme", "untitled"], [uri, "fsPath", native.get(b).projectPath]]) {
+    const previous = object[key];
+    object[key] = value;
+    await request();
+    assert.match(state.error, /trusted local workspace/);
+    assert.equal(state.skydive.pins, undefined);
+    object[key] = previous;
+  }
+  assert.deepEqual(memoryReads(), []);
+  await request();
+  assert.deepEqual([...new Set(memoryReads())], [file]);
+  opened.mock.restore();
+  const { text, digest } = state.skydive.pins;
+  assert.equal(text, "- Target pin");
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(writes, []);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  const reviewed = "  Edited by user\nOnly this line and the previous one.\n";
+  const copy = { text: reviewed, pinsDigest: digest, revision: state.revision };
+  await send("copySkydive", copy);
+  assert.equal(state.error, "");
+  await send("copySkydive", copy);
+  assert.match(state.error, /view changed/);
+  fs.writeFileSync(file, before.replace("Target pin", "Changed pin"));
+  await send("copySkydive", { text, pinsDigest: digest });
+  assert.match(state.error, /pins changed/);
+  const example = ["~~~", "<!-- HUB:AUTO-SYNC:START -->", "## Consolidated Project Rules (`AGENTS.md` / `CLAUDE.md`)", "~~~"].join("\n");
+  fs.writeFileSync(file, before.replace("Target pin", "Example\n" + example + "\nKeep this pin"));
+  await request();
+  assert.match(state.skydive.pins.text, /Keep this pin$/);
+  assert.doesNotMatch(state.skydive.pins.text, /Private instructions/);
+  fs.writeFileSync(file, other);
+  await request();
+  assert.match(state.error, /does not identify this target/);
+  assert.equal(state.skydive.pins, undefined);
+  fs.writeFileSync(file, before.replace("HUB:AUTO-SYNC:START", "missing delimiter"));
+  await request();
+  assert.ok(state.error);
+  assert.equal(state.skydive.pins, undefined);
+  fs.unlinkSync(file);
+  await request();
+  assert.match(state.error, /paste selected notes manually/);
+  assert.deepEqual(fs.readdirSync(legacyDir), ["SHARED_MEMORY.md"]);
+  native.get(a).belongsToRealProject = false;
+  await request();
+  assert.match(state.error, /Source conversations changed/);
+  delete native.get(a).belongsToRealProject;
+  fs.appendFileSync(native.get(b).filePath, "\n");
+  await send("copySkydive", { text: "Stale progress" });
+  assert.match(state.error, /Source conversations changed/);
+  assert.deepEqual(writes, [reviewed]);
+  assert.equal(fs.readFileSync(peer, "utf8"), other);
+  assert.equal(readSessionGroups(home)[0].memory, undefined);
+});
+
+test("Skydive rejects invalid text and records a manual unverified note once in the current group", async t => {
+  const data = fixture(t);
+  const { home, original } = data;
+  const writes = [];
+  const env = { clipboard: { writeText(text) { writes.push(text); } } };
+  let state;
+  const receive = openMemoryPanel(t, data, { env }, msg => { state = msg; });
+  await receive({ type: "ready" });
+  const { revision, skydive } = state;
+  const prefix = "OpenAI Skydive · manual · unverified\n";
+  assert.equal(skydive.resultLimit, 4000 - prefix.length);
+  for (const [type, limit] of [["copySkydive", skydive.copyLimit], ["saveSkydiveResult", skydive.resultLimit]]) {
+    for (const text of [" \n", "a\0b", null, {}, "a".repeat(limit + 1)]) {
+      await receive({ type, revision, text });
+      assert.match(state.error, /characters/);
+      assert.equal(state.revision, revision);
+    }
+  }
+  assert.equal(readSessionGroups(home)[0].memory, undefined);
+  const result = { type: "saveSkydiveResult", revision, text: "  User pasted result  ",
+    targetKey: c, id: "injected", kind: "decision", pinned: true, chosen: true };
+  await receive(result);
+  assert.equal(state.error, "");
+  await receive(result);
+  assert.match(state.error, /view changed/);
+  const [group] = readSessionGroups(home);
+  assert.equal(group.targetKey, a);
+  const id = group.memory[0].id;
+  assert.match(id, /^note-/);
+  assert.deepEqual(group.memory, [{ id, custom: true, kind: "note", text: prefix + "User pasted result" }]);
+  assert.equal(state.skydive.context, "");
+  assert.deepEqual(writes, []);
+  for (const [file, body] of original) assert.equal(fs.readFileSync(file, "utf8"), body);
+  assert.equal(fs.existsSync(path.join(home, ".multi-harness-hub", "project-memory")), false);
 });
 
 // 原生聊天和项目目录分开存放，走真实的拖拽合并、项目登记、文件移动及组存储路径。
@@ -800,4 +935,493 @@ test("an existing path remap and edits shared within a group cannot be reassigne
   assert.ok(fs.existsSync(shared) && fs.existsSync(reused));
   assert.equal(applyPathRemaps(reused, home), original);
   assert.deepEqual(fs.readdirSync(target), []);
+});
+
+test("B2 P2/M1: detached moved project replaced by same-name imposter never claims original history while legitimate edits and reuse continue", async t => {
+  const { finalizeSessionFiles, getRelocationMismatches, readPathRemapStore } = require("../../src/core/fileTreeSync");
+  const { home, target, add, move, window } = projectDrop(t);
+  const srcFile = add("work/目录.md");
+  fs.writeFileSync(srcFile, "original-bytes-88d759ea", "utf8");
+  fs.mkdirSync(path.join(target, "work"), { recursive: true });
+  fs.writeFileSync(path.join(target, "work/目录.md"), "existing-target-file", "utf8");
+  window.showQuickPick = items => items;
+  window.showInformationMessage = (_, __, action) => action;
+  assert.equal((await move()).movedFiles, 1);
+
+  const movedDest = path.join(target, "work/目录 (1).md");
+  assert.equal(fs.readFileSync(movedDest, "utf8"), "original-bytes-88d759ea");
+
+  // Legitimate in-place edit inside the REAL target directory continues resolving for owning session `b` (claude:same)
+  fs.writeFileSync(movedDest, "legitimate-edit-in-real-target", "utf8");
+  const legitHits = finalizeSessionFiles({ sessionKey: b, rawEdited: [srcFile], baseHome: home }).map(f => f.path);
+  assert.deepEqual(legitHits, [movedDest]);
+
+  // Another session (`c`) reusing the original path continues resolving to its own new file
+  fs.writeFileSync(srcFile, "other-session-reused-path", "utf8");
+  const reuseHits = finalizeSessionFiles({ sessionKey: c, rawEdited: [srcFile], baseHome: home }).map(f => f.path);
+  assert.deepEqual(reuseHits, [srcFile]);
+  fs.unlinkSync(srcFile);
+
+  // Move real target directory outside discoverable scope and place imposter directory + same-name file at old path
+  const detached = path.join(home, "Detached-Target");
+  fs.renameSync(target, detached);
+  fs.mkdirSync(path.join(target, "work"), { recursive: true });
+  fs.writeFileSync(movedDest, "imposter-bytes-256adb63", "utf8");
+
+  const imposterHits = finalizeSessionFiles({ sessionKey: b, rawEdited: [srcFile], baseHome: home }).map(f => f.path);
+  assert.deepEqual(imposterHits, [], "imposter replacement file must NEVER be returned as original output");
+  assert.ok(readPathRemapStore(home).remaps[srcFile]?.to === movedDest, "original remap record must be preserved");
+  const mismatches = getRelocationMismatches(home);
+  assert.ok(mismatches.some(m => m.originalPath === srcFile && m.reason === "project_identity_mismatch"));
+});
+
+// 文件身份从打开的描述符读取。即使路径随后被重用，事务日志依然指向原文件。
+function withMoveFile(file, flags, use) {
+  const fd = fs.openSync(file, flags);
+  try { return use(fd); }
+  finally { fs.closeSync(fd); }
+}
+
+// 复现移动中断时的磁盘状态，分别覆盖同卷硬链接和跨卷独立副本。
+function stageInterruptedMove(from, to, key, contents, { copy = false } = {}) {
+  const { serializeMoveStat } = require("../../src/core/fileTreeSync");
+  const snapshot = fd => serializeMoveStat(fs.fstatSync(fd, { bigint: true }));
+  // 先关闭写入句柄，确保 Windows 上的修改时间已更新。
+  fs.writeFileSync(from, contents);
+  const stat = withMoveFile(from, "r", snapshot);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  if (copy) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+  else fs.linkSync(from, to);
+  const copyStat = withMoveFile(to, "r", snapshot);
+  assert.equal(stat.dev === copyStat.dev && stat.ino === copyStat.ino, !copy);
+  const holdDir = fs.mkdtempSync(path.join(path.dirname(from), ".hub-move-"));
+  const backup = path.join(holdDir, path.basename(from));
+  fs.renameSync(from, backup);
+  return { from, to, key, stat, copyStat, backup };
+}
+test("B2 M1/P2: crash after entering .hub-move-* recovers source atomically and preserves both files if source path was reused", async t => {
+  const {
+    resolvePendingSessionMoveTxPath,
+    recoverPendingSessionFileMoves,
+    finalizeSessionFiles,
+  } = require("../../src/core/fileTreeSync");
+  const { home, target, add } = projectDrop(t);
+
+  // Case 1: interrupted move before remaps/group commit recovers original file and removes uncommitted duplicate
+  const origFile = add("work/crash-doc.md");
+  const dstDir = path.join(target, "work");
+  const dstFile = path.join(dstDir, "crash-doc.md");
+  const interrupted = stageInterruptedMove(origFile, dstFile, c, "precious-bytes-v1");
+  const txPath = resolvePendingSessionMoveTxPath(home);
+  fs.mkdirSync(path.dirname(txPath), { recursive: true });
+  fs.writeFileSync(
+    txPath,
+    JSON.stringify({
+      version: 1,
+      id: "crashed-tx-1",
+      pid: 999999,
+      phase: "holding",
+      createdDirs: [dstDir],
+      items: [interrupted],
+    }) + "\n",
+    "utf8"
+  );
+
+  // Reading history automatically triggers unified transaction recovery
+  const hits = finalizeSessionFiles({ sessionKey: c, rawEdited: [origFile], baseHome: home }).map(f => f.path);
+  assert.deepEqual(hits, [origFile], "interrupted move must recover original file cleanly");
+  assert.equal(fs.readFileSync(origFile, "utf8"), "precious-bytes-v1");
+  assert.equal(fs.existsSync(interrupted.backup), false);
+  assert.equal(fs.existsSync(path.dirname(interrupted.backup)), false);
+  assert.equal(fs.existsSync(dstFile), false);
+  assert.throws(() => fs.readFileSync(txPath), { code: "ENOENT" });
+
+  // Case 2: source path reused before recovery -> BOTH new source file and preserved backup/target remain intact
+  const orig2 = add("work/reused-crash.md");
+  const dst2 = path.join(dstDir, "reused-crash.md");
+  const copied = stageInterruptedMove(orig2, dst2, c, "original-before-crash", { copy: true });
+  const backup2 = copied.backup;
+  fs.writeFileSync(orig2, "brand-new-file-reusing-path", { flag: "wx" });
+  fs.writeFileSync(
+    txPath,
+    JSON.stringify({
+      version: 1,
+      id: "crashed-tx-2",
+      pid: 999999,
+      phase: "holding",
+      createdDirs: [],
+      items: [copied],
+    }) + "\n",
+    { flag: "wx" }
+  );
+  const rec2 = recoverPendingSessionFileMoves(home);
+  assert.equal(rec2.recovered, true);
+  assert.ok(rec2.kept.includes(backup2) && rec2.kept.includes(dst2));
+  assert.equal(fs.readFileSync(orig2, "utf8"), "brand-new-file-reusing-path");
+  assert.equal(fs.readFileSync(backup2, "utf8"), "original-before-crash");
+  assert.equal(fs.readFileSync(dst2, "utf8"), "original-before-crash");
+});
+
+test("B2-2 P2/M1: committed recovery preserves EXDEV backup with late open-fd editor writes, boundary crashes recover cleanly, peer renames survive, and deep legacy remaps verify identity", async t => {
+  const {
+    resolvePendingSessionMoveTxPath,
+    resolvePathRemapStorePath,
+    recoverPendingSessionFileMoves,
+    readPathRemapStore,
+    recordPathRemap,
+    finalizeSessionFiles,
+  } = require("../../src/core/fileTreeSync");
+  const { resolveSessionGroupsPath } = require("../../src/core/sessionGroups");
+  const { readDirectoryIdentity } = require("../../src/core/projectFolderStore");
+  const { createHash } = require("node:crypto");
+
+  // 1) editor/stop: committed phase with EXDEV copy where an external editor appended bytes via open fd on backup -> backup MUST be preserved!
+  {
+    const { home, target, add } = projectDrop(t);
+    const orig = add("work/editor-open.md");
+    const dst = path.join(target, "work", "editor-open.md");
+    const txPath = resolvePendingSessionMoveTxPath(home);
+    fs.mkdirSync(path.dirname(txPath), { recursive: true });
+    // 编辑器先打开原文件，移动并提交后仍通过同一描述符写入备份。
+    const backup = withMoveFile(orig, "a", editor => {
+      const item = stageInterruptedMove(orig, dst, b, "12345678", { copy: true });
+      fs.writeFileSync(txPath, JSON.stringify({
+        version: 2,
+        id: "tx-editor-stop",
+        pid: 999999,
+        phase: "committed",
+        createdDirs: [],
+        items: [item],
+      }) + "\n");
+      fs.writeSync(editor, "ABCDEFGH");
+      fs.fsyncSync(editor);
+      return item.backup;
+    });
+    const rec = recoverPendingSessionFileMoves(home);
+    assert.equal(rec.recovered, true);
+    assert.equal(rec.phase, "committed");
+    assert.ok(rec.kept.includes(backup), "modified EXDEV backup holding the only copy of late editor writes must be preserved");
+    assert.equal(fs.readFileSync(backup, "utf8"), "12345678ABCDEFGH");
+    assert.equal(fs.readFileSync(dst, "utf8"), "12345678");
+  }
+
+  // 2) remap-boundary: path-remaps.json atomically updated, then process died BEFORE tx.phase became remaps_saved (still "holding")
+  {
+    const { home, target, add } = projectDrop(t);
+    const orig = add("work/remap-boundary.md");
+    const dstDir = path.join(target, "work");
+    const dst = path.join(dstDir, "remap-boundary.md");
+    const item = stageInterruptedMove(orig, dst, b, "original-rb");
+    const txId = "tx-remap-boundary";
+    const writtenRemap = { to: dst, sessionKey: b, updatedAt: Date.now(), txId };
+    fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
+    fs.writeFileSync(resolvePathRemapStorePath(home), JSON.stringify({ version: 1, remaps: { [orig]: writtenRemap } }, null, 2) + "\n");
+    fs.writeFileSync(
+      resolvePendingSessionMoveTxPath(home),
+      JSON.stringify({
+        version: 2,
+        id: txId,
+        pid: 999999,
+        phase: "holding",
+        createdDirs: [dstDir],
+        remapUndo: { [orig]: { prev: null, written: writtenRemap } },
+        items: [item],
+      }) + "\n"
+    );
+    const rec = recoverPendingSessionFileMoves(home);
+    assert.equal(rec.recovered, true);
+    assert.equal(fs.readFileSync(orig, "utf8"), "original-rb");
+    assert.throws(() => fs.readFileSync(dst), { code: "ENOENT" });
+    assert.equal(readPathRemapStore(home).remaps[orig], undefined, "stale remap written at holding boundary must be undone");
+    // Reusing dst later must NOT match original history
+    fs.mkdirSync(dstDir, { recursive: true });
+    fs.writeFileSync(dst, "new-unrelated-file", { flag: "wx" });
+    const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [orig], baseHome: home }).map(f => f.path);
+    assert.deepEqual(hits, [orig]);
+  }
+
+  // 3) group-boundary: session-groups.json atomically updated, then process died BEFORE tx.phase became committed (still "remaps_saved")
+  {
+    const { home, target, add } = projectDrop(t);
+    const orig = add("work/group-boundary.md");
+    const dstDir = path.join(target, "work");
+    const dst = path.join(dstDir, "group-boundary.md");
+    const item = stageInterruptedMove(orig, dst, b, "original-gb");
+    const txId = "tx-group-boundary";
+    const writtenRemap = { to: dst, sessionKey: b, projectIdentity: readDirectoryIdentity(target), projectRoot: target, updatedAt: Date.now(), txId };
+    fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
+    fs.writeFileSync(resolvePathRemapStorePath(home), JSON.stringify({ version: 1, remaps: { [orig]: writtenRemap } }, null, 2) + "\n");
+    const groupsFile = resolveSessionGroupsPath(home);
+    const groupsJson = JSON.stringify({
+      version: 1,
+      groups: [{ targetKey: a, sourceKeys: [b], lastMerge: { at: 1797369398000, added: 1, moved: 1 } }],
+    }, null, 2) + "\n";
+    fs.writeFileSync(groupsFile, groupsJson);
+    fs.writeFileSync(
+      resolvePendingSessionMoveTxPath(home),
+      JSON.stringify({
+        version: 2,
+        id: txId,
+        pid: 999999,
+        phase: "remaps_saved",
+        createdDirs: [dstDir],
+        remapUndo: { [orig]: { prev: null, written: writtenRemap } },
+        commitTarget: {
+          kind: "sessionGroups",
+          file: groupsFile,
+          expectedHash: createHash("sha256").update(groupsJson).digest("hex"),
+          targetKey: a,
+          sourceKeys: [b],
+          mergedAt: 1797369398000,
+          movedCount: 1,
+        },
+        items: [item],
+      }) + "\n"
+    );
+    const rec = recoverPendingSessionFileMoves(home);
+    assert.equal(rec.recovered, true);
+    assert.equal(rec.phase, "committed", "committed session-groups.json must forward-recover instead of rolling back to phantom group");
+    assert.equal(fs.existsSync(orig), false);
+    assert.equal(fs.existsSync(item.backup), false);
+    assert.equal(fs.readFileSync(dst, "utf8"), "original-gb");
+    assert.equal(readPathRemapStore(home).remaps[orig]?.to, dst);
+  }
+
+  // 4) peer/before-recovery: unrelated peer rename (peer.md -> changed.md) survives incremental rollback of uncommitted tx
+  {
+    const { home, target, add } = projectDrop(t);
+    const orig = add("work/uncommitted.md");
+    const peerOld = add("work/peer.md");
+    const peerNew = path.join(path.dirname(peerOld), "changed.md");
+    fs.writeFileSync(peerOld, "peer-bytes", "utf8");
+    const dstDir = path.join(target, "work");
+    const dst = path.join(dstDir, "uncommitted.md");
+    const item = stageInterruptedMove(orig, dst, b, "uncommitted-bytes");
+    const txId = "tx-peer-survive";
+    const writtenRemap = { to: dst, sessionKey: b, updatedAt: Date.now(), txId };
+    fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
+    fs.writeFileSync(resolvePathRemapStorePath(home), JSON.stringify({ version: 1, remaps: { [orig]: writtenRemap } }, null, 2) + "\n");
+    fs.writeFileSync(
+      resolvePendingSessionMoveTxPath(home),
+      JSON.stringify({
+        version: 2,
+        id: txId,
+        pid: 999999,
+        phase: "remaps_saved",
+        createdDirs: [dstDir],
+        remapUndo: { [orig]: { prev: null, written: writtenRemap } },
+        items: [item],
+      }) + "\n"
+    );
+    // Peer renames peer.md -> changed.md and records remap BEFORE explicit restart recovery
+    fs.renameSync(peerOld, peerNew);
+    assert.equal(recordPathRemap(peerOld, peerNew, home), true);
+    assert.equal(fs.readFileSync(orig, "utf8"), "uncommitted-bytes");
+    assert.equal(fs.existsSync(dst), false);
+    assert.equal(readPathRemapStore(home).remaps[orig], undefined);
+    assert.equal(readPathRemapStore(home).remaps[peerOld]?.to, peerNew, "peer concurrent rename must survive recovery");
+  }
+
+  // 5) Deep legacy remap (no projectRoot, 8 levels below project root) verifies projectIdentity accurately
+  {
+    const { home, target } = projectDrop(t);
+    const deepDir = path.join(target, "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8");
+    fs.mkdirSync(deepDir, { recursive: true });
+    const deepDest = path.join(deepDir, "deep.md");
+    const legacyFrom = path.join(home, "legacy-src", "deep.md");
+    fs.writeFileSync(deepDest, "deep-bytes", "utf8");
+    const targetIdentity = readDirectoryIdentity(target);
+    fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
+    fs.writeFileSync(
+      resolvePathRemapStorePath(home),
+      JSON.stringify({ version: 1, remaps: { [legacyFrom]: { to: deepDest, sessionKey: b, projectIdentity: targetIdentity, updatedAt: Date.now() } } }, null, 2) + "\n"
+    );
+    const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [legacyFrom], baseHome: home }).map(f => f.path);
+    assert.deepEqual(hits, [deepDest], "legacy remap >6 levels deep must still resolve when target project identity matches");
+  }
+});
+
+test("B2-3 P2/M1: post-commit ENOSPC preserves committed move, transient commit-proof EIO defers re-entrantly, and legacy v1 chain rollback restores A->B while keeping peer renames", async t => {
+  const {
+    resolvePendingSessionMoveTxPath,
+    resolvePathRemapStorePath,
+    recoverPendingSessionFileMoves,
+    readPathRemapStore,
+    finalizeSessionFiles,
+  } = require("../../src/core/fileTreeSync");
+  const { resolveSessionGroupsPath } = require("../../src/core/sessionGroups");
+  const { resolveProjectTopologyStorePath } = require("../../src/core/projectMemory");
+  const { readDirectoryIdentity } = require("../../src/core/projectFolderStore");
+  const { createHash } = require("node:crypto");
+
+  // 1) group/journal-full/restart: ENOSPC when publishing committed tx journal AFTER session-groups.json published -> NO rollback, restart forward-recovers!
+  {
+    const { home, target, add, drop } = projectDrop(t);
+    const orig = add("work/journal-full-group.md");
+    fs.writeFileSync(orig, "group-enospc-bytes", "utf8");
+    const dst = path.join(target, "work", "journal-full-group.md");
+    const txPath = resolvePendingSessionMoveTxPath(home);
+    const groupsPath = resolveSessionGroupsPath(home);
+    const origRename = fs.renameSync;
+    let groupPublished = false;
+    let injected = false;
+    t.mock.method(fs, "renameSync", (src, to) => {
+      if (to === groupsPath) {
+        const res = origRename(src, to);
+        groupPublished = true;
+        return res;
+      }
+      if (groupPublished && !injected && to === txPath) {
+        injected = true;
+        const err = new Error("ENOSPC simulated on committed journal");
+        err.code = "ENOSPC";
+        throw err;
+      }
+      return origRename(src, to);
+    });
+    await assert.rejects(drop(), /ENOSPC simulated/);
+    t.mock.restoreAll();
+    assert.equal(injected, true);
+    assert.equal(fs.existsSync(txPath), true, "pending tx journal must stay on disk for forward recovery");
+    assert.equal(fs.existsSync(orig), false, "source must NOT be rolled back after formal group commit");
+    assert.equal(fs.readFileSync(dst, "utf8"), "group-enospc-bytes");
+    assert.equal(readSessionGroups(home).length, 1);
+    const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [orig], baseHome: home }).map(f => f.path);
+    assert.deepEqual(hits, [dst]);
+    assert.equal(fs.existsSync(txPath), false, "restart forward recovery must finalize journal");
+  }
+
+  // 2) project/journal-full/restart: ENOSPC when publishing committed tx journal AFTER project-topology.json published -> NO rollback, restart forward-recovers!
+  {
+    const { home, target, add, move, assignment } = projectDrop(t);
+    const orig = add("work/journal-full-proj.md");
+    fs.writeFileSync(orig, "proj-enospc-bytes", "utf8");
+    const dst = path.join(target, "work", "journal-full-proj.md");
+    const txPath = resolvePendingSessionMoveTxPath(home);
+    const topoPath = resolveProjectTopologyStorePath(home);
+    const origRename = fs.renameSync;
+    let topoPublished = false;
+    let injected = false;
+    t.mock.method(fs, "renameSync", (src, to) => {
+      if (to === topoPath) {
+        const res = origRename(src, to);
+        topoPublished = true;
+        return res;
+      }
+      if (topoPublished && !injected && to === txPath) {
+        injected = true;
+        const err = new Error("ENOSPC simulated on project committed journal");
+        err.code = "ENOSPC";
+        throw err;
+      }
+      return origRename(src, to);
+    });
+    await assert.rejects(move(), /ENOSPC simulated/);
+    t.mock.restoreAll();
+    assert.equal(injected, true);
+    assert.equal(fs.existsSync(txPath), true);
+    assert.equal(fs.existsSync(orig), false);
+    assert.equal(fs.readFileSync(dst, "utf8"), "proj-enospc-bytes");
+    assert.equal(assignment()?.projectPath, target);
+    const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [orig], baseHome: home }).map(f => f.path);
+    assert.deepEqual(hits, [dst]);
+    assert.equal(fs.existsSync(txPath), false);
+  }
+
+  // 3) group/read-error/restart & project/read-error/restart: transient EIO reading commit proof defers recovery, second call forward-recovers!
+  for (const kind of ["sessionGroups", "projectOverride"]) {
+    const { home, target, add } = projectDrop(t);
+    const orig = add(`work/read-err-${kind}.md`);
+    const dst = path.join(target, "work", `read-err-${kind}.md`);
+    const item = stageInterruptedMove(orig, dst, b, `bytes-${kind}`);
+    const txId = `tx-eio-${kind}`;
+    const writtenRemap = { to: dst, sessionKey: b, projectIdentity: readDirectoryIdentity(target), projectRoot: target, updatedAt: Date.now(), txId };
+    fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
+    fs.writeFileSync(resolvePathRemapStorePath(home), JSON.stringify({ version: 1, remaps: { [orig]: writtenRemap } }, null, 2) + "\n");
+    let proofFile;
+    let commitTarget;
+    if (kind === "sessionGroups") {
+      proofFile = resolveSessionGroupsPath(home);
+      const groupsJson = JSON.stringify({ version: 1, groups: [{ targetKey: a, sourceKeys: [b], lastMerge: { at: Date.now(), added: 1, moved: 1 } }] }, null, 2) + "\n";
+      fs.writeFileSync(proofFile, groupsJson);
+      commitTarget = { kind: "sessionGroups", file: proofFile, expectedHash: createHash("sha256").update(groupsJson).digest("hex"), targetKey: a, sourceKeys: [b], mergedAt: 1 };
+    } else {
+      proofFile = resolveProjectTopologyStorePath(home);
+      const topo = JSON.parse(fs.readFileSync(proofFile, "utf8"));
+      topo.sessionOverrides = { ...(topo.sessionOverrides || {}), [b]: { projectPath: target, projectName: "Target", standalone: false, updatedAt: Date.now() + 10 } };
+      fs.writeFileSync(proofFile, JSON.stringify(topo, null, 2) + "\n");
+      commitTarget = { kind: "projectOverride", file: proofFile, sessionKey: b, targetProjectPath: target, targetDiskIdentity: readDirectoryIdentity(target) };
+    }
+    const txPath = resolvePendingSessionMoveTxPath(home);
+    fs.writeFileSync(txPath, JSON.stringify({
+      version: 2, id: txId, pid: 999999, startedAt: Date.now() - 10, phase: "remaps_saved", createdDirs: [],
+      remapUndo: { [orig]: { prev: null, written: writtenRemap } }, commitTarget,
+      items: [item],
+    }) + "\n");
+
+    const origReadFileSync = fs.readFileSync;
+    let failOnce = true;
+    t.mock.method(fs, "readFileSync", (p, ...args) => {
+      if (failOnce && path.resolve(String(p)) === path.resolve(proofFile)) {
+        failOnce = false;
+        const err = new Error("Simulated EIO on commit proof");
+        err.code = "EIO";
+        throw err;
+      }
+      return origReadFileSync(p, ...args);
+    });
+    const firstRec = recoverPendingSessionFileMoves(home);
+    t.mock.restoreAll();
+    assert.equal(firstRec.recovered, false);
+    assert.equal(firstRec.deferred, true, `${kind}: transient EIO must defer instead of rolling back`);
+    assert.equal(fs.existsSync(txPath), true);
+    assert.equal(fs.existsSync(dst), true);
+    assert.equal(fs.existsSync(item.backup), true);
+
+    // Second call after EIO clears forward-recovers cleanly
+    const hits = finalizeSessionFiles({ sessionKey: b, rawEdited: [orig], baseHome: home }).map(f => f.path);
+    assert.deepEqual(hits, [dst]);
+    assert.equal(fs.existsSync(txPath), false);
+    assert.equal(fs.existsSync(item.backup), false);
+  }
+
+  // 4) legacy-v1 chain rollback: A->B existed, B->C crashed at remaps_saved with v1 previousRemaps + peer concurrent rename
+  {
+    const { home, target, add } = projectDrop(t);
+    const fileB = add("work/B.md");
+    const fileA = path.join(path.dirname(fileB), "A.md");
+    const peerOld = add("work/peer-v1.md");
+    const peerNew = path.join(path.dirname(peerOld), "peer-v1-renamed.md");
+    const dstDir = path.join(target, "work");
+    const fileC = path.join(dstDir, "C.md");
+    const item = stageInterruptedMove(fileB, fileC, b, "legacy-v1-bytes");
+    const t0 = 1797371378013;
+    const t1 = 1797371378027;
+    fs.mkdirSync(path.dirname(resolvePathRemapStorePath(home)), { recursive: true });
+    fs.writeFileSync(resolvePathRemapStorePath(home), JSON.stringify({
+      version: 1,
+      remaps: {
+        [fileA]: { to: fileC, updatedAt: t1, firstMovedAt: t0 },
+        [fileB]: { to: fileC, updatedAt: t1, sessionKey: b },
+        [peerOld]: { to: peerNew, updatedAt: t1 + 5 },
+      },
+    }, null, 2) + "\n");
+    fs.writeFileSync(resolvePendingSessionMoveTxPath(home), JSON.stringify({
+      version: 1,
+      id: "legacy-v1-chain-tx",
+      pid: 999999,
+      phase: "remaps_saved",
+      createdDirs: [dstDir],
+      previousRemaps: { [fileA]: { to: fileB, updatedAt: t0 } },
+      items: [item],
+    }) + "\n");
+    const rec = recoverPendingSessionFileMoves(home);
+    assert.equal(rec.recovered, true);
+    assert.equal(fs.readFileSync(fileB, "utf8"), "legacy-v1-bytes");
+    assert.equal(fs.existsSync(fileC), false);
+    const remapsAfter = readPathRemapStore(home).remaps;
+    assert.equal(remapsAfter[fileB], undefined, "B->C must be removed");
+    assert.equal(remapsAfter[fileA]?.to, fileB, "A->C must be restored to A->B");
+    assert.equal(remapsAfter[peerOld]?.to, peerNew, "unrelated peer rename must be preserved");
+  }
 });

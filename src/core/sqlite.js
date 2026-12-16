@@ -29,22 +29,31 @@ function resolveSqliteCli() {
   return cachedSqliteBin;
 }
 
-// 只读查询 SQLite 数据行（加 1.5 秒锁等待；若瞬时锁冲突导致查询失败，在返回空数组上标记 `_hadTransientError` 防止上层误缓存空结果）
-function querySqliteRows(dbPath, sql, params = []) {
+// 只读查询 SQLite 数据行（默认加 1.5 秒锁等待，热点路径可传入短超时并跳过 CLI 回退；若瞬时锁冲突导致查询失败，在返回空数组上标记 `_hadTransientError` 防止上层误缓存空结果）
+function querySqliteRows(dbPath, sql, params = [], options = {}) {
   if (!dbPath || !fs.existsSync(dbPath)) return [];
+  const busyTimeoutMs = Math.max(0, Math.floor(Number(options?.busyTimeoutMs ?? 1500) || 0));
+  const skipCliFallbackOnBusy = Boolean(options?.skipCliFallbackOnBusy);
   let hadTransientError = false;
 
   if (DatabaseSync) {
     let db = null;
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
-      db.exec("PRAGMA busy_timeout = 1500;");
+      db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
       return db.prepare(sql).all(...params);
     } catch (err) {
       if (/no such table|no such column|syntax error/i.test(String(err?.message || ""))) {
-        return [];
+        const empty = [];
+        empty._hadSchemaError = true;
+        return empty;
       }
       hadTransientError = true;
+      if (skipCliFallbackOnBusy) {
+        const empty = [];
+        empty._hadTransientError = true;
+        return empty;
+      }
       // 内置驱动因锁竞争等瞬时原因失败时回退到 sqlite3 命令行
     } finally {
       try {
@@ -73,10 +82,10 @@ function querySqliteRows(dbPath, sql, params = []) {
     });
     const out = execFileSync(
       cli,
-      ["-batch", "-bail", "-cmd", ".timeout 1500", "-readonly", "-json", dbPath],
+      ["-batch", "-bail", "-cmd", `.timeout ${busyTimeoutMs}`, "-readonly", "-json", dbPath],
       {
         encoding: "utf8",
-        timeout: 3000,
+        timeout: Math.max(250, busyTimeoutMs + 1500),
         maxBuffer: 4 * 1024 * 1024,
         input: [...bindings, sql + ";"].join("\n"),
         windowsHide: true,

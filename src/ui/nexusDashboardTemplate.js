@@ -42,6 +42,7 @@ function buildNexusDashboardHtml(webview, extensionUri) {
         <div class="mission-picker-wrap" id="missionPickerWrap">
           <span class="topbar-divider" aria-hidden="true">/</span>
           <span class="mission-trigger-label" id="missionTriggerLabel">Workspace</span>
+          <button class="project-action collab-trigger" id="openWorkflowBtn" aria-label="On-call squad and multi-agent workflow" data-tip-always="1" hidden></button>
           <button class="project-action" id="openFocusedTerminalBtn" aria-label="Open project terminal" data-tip-always="1" hidden></button>
           <button class="project-action" id="openFocusedMemoryBtn" data-tip-always="1" disabled>Memory ↗</button>
         </div>
@@ -56,10 +57,8 @@ function buildNexusDashboardHtml(webview, extensionUri) {
       <!-- Compact Right Side-Chat Live Ribbon (only appears when focused Project differs from live Side Chat) -->
       <div class="sidechat-ribbon" id="sideChatRibbon" hidden></div>
 
-      <!-- Compact Goal-to-Tasks Multi-Agent DAG & Active MCP Deliverables Bar (auto-hides when empty) -->
-      <div class="studio-dag-strip" id="studioDagStrip" hidden></div>
-
       <main class="mission-canvas" id="missionCanvas">
+        <section class="squad-section studio-dag-strip" id="studioDagStrip" hidden aria-label="Project Squad and Multi-Agent Pipeline"></section>
         <section class="parallel-flow-band" id="parallelFlowBand" hidden aria-label="Parallel Multi-Agent Flow"></section>
         <section class="stage-section" id="liveStageSection" aria-label="Live Agent Stage"></section>
         <section class="resume-section" id="resumeSection" aria-label="Continue and Key Files"></section>

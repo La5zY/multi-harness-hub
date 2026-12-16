@@ -7,12 +7,26 @@ const path = require("node:path");
 const { buildMergedMemory } = require("./mergedMemoryFusion");
 const { amendMemory, materializeMemory, memoryContext } = require("../core/mergedMemory");
 const { saveGroupMemory, readSessionGroups, sameGroupMembers } = require("../core/sessionGroups");
+const { readProjectPinsForPreview } = require("../core/projectMemory");
+const { isTrustedLocalWorkspace } = require("./workspaceProjects");
+
+const SKYDIVE_RESULT = "OpenAI Skydive · manual · unverified\n";
+const RESULT_LIMIT = 4000 - SKYDIVE_RESULT.length;
+const HANDOFF_LIMIT = 12000;
+
+function reviewedText(text, limit) {
+  if (typeof text !== "string" || !text.trim() || text.length > limit || text.includes("\0")) {
+    throw Error(`Enter 1–${limit} characters without null bytes.`);
+  }
+  return text;
+}
 
 // 已关闭、移走或被重写的日志不能继续作为剪贴板内容的证据。
 function sourceFingerprint(native) {
-  return JSON.stringify(native.map(({ key, projectId, projectPath, nativeProjectPath, filePath }) => {
+  return JSON.stringify(native.map(({ key, title, projectId, projectPath, belongsToRealProject, nativeProjectPath, filePath }) => {
     const file = filePath && fs.statSync(filePath, { throwIfNoEntry: false });
-    return [key, projectId, projectPath, nativeProjectPath, filePath, file?.dev, file?.ino, file?.mtimeMs, file?.size];
+    return [key, title, projectId, projectPath, belongsToRealProject, nativeProjectPath, filePath,
+      file?.dev, file?.ino, file?.mtimeMs, file?.size];
   }));
 }
 
@@ -77,7 +91,23 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
   let warnings = [];
   let items = [];
 
-  function send(error = "") {
+  // 组可跨项目。只接受宿主解析的目标目录，不能通过 Webview 指定要读的文件或来源项目。
+  function canAddProjectPins() {
+    const target = sources[0];
+    return !!(target?.projectPath && path.isAbsolute(target.projectPath) && target.available &&
+      vscode.workspace && isTrustedLocalWorkspace(vscode) &&
+      vscode.workspace.workspaceFolders?.some(({ uri }) => uri.scheme === "file" && uri.fsPath === target.projectPath));
+  }
+
+  function projectPins() {
+    if (!canAddProjectPins()) throw Error("Open the target project in a trusted local workspace to add pins.");
+    const text = readProjectPinsForPreview(sources[0].projectPath, baseHome);
+    if (!text) throw Error("No saved pins in the target project's shared memory.");
+    if (text.length > HANDOFF_LIMIT) throw Error("Project pins are too long. Paste a shorter selection manually.");
+    return { text, digest: crypto.createHash("sha256").update(text).digest("hex") };
+  }
+
+  function send(error = "", pins) {
     if (abort.signal.aborted) return;
     items = materializeMemory(generated, group.memory);
     const messages = [...warnings];
@@ -85,7 +115,11 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
       messages.push("Some edits have no current source excerpt. Check them against the original history.");
     }
     const progress = mergeProgress(group, items, reports);
-    void webview.postMessage({ type: "state", sources, items, progress, warnings: messages, revision, busy, error });
+    const skydive = {
+      context: progressContext(progress, sources), canAddProjectPins: canAddProjectPins(), pins,
+      copyLimit: HANDOFF_LIMIT, resultLimit: RESULT_LIMIT,
+    };
+    void webview.postMessage({ type: "state", sources, items, progress, skydive, warnings: messages, revision, busy, error });
   }
 
   // 任务切换或另一窗口改变成员后，旧页面不能读写新组。
@@ -137,10 +171,22 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
     }
     switch (message.type) {
       case "history": await onHistory(); return false;
+      case "skydiveProjectPins":
+      case "copySkydive":
       case "copyProgress":
       case "copy": {
         if (sourceFingerprint(resolveSources(group)) !== fingerprint) {
           throw Error("Source conversations changed. Refresh before copying.");
+        }
+        if (message.type === "skydiveProjectPins") return { pins: projectPins() };
+        if (message.type === "copySkydive") {
+          if (message.pinsDigest !== undefined && message.pinsDigest !== projectPins().digest) {
+            throw Error("Project pins changed. Reopen the handoff and review them again.");
+          }
+          // 只复制用户审阅后的原文，不再拼接任何元数据或指令。
+          await vscode.env.clipboard.writeText(reviewedText(message.text, HANDOFF_LIMIT));
+          vscode.window.setStatusBarMessage("Copied only. Paste into OpenAI Skydive and send it yourself.", 5000);
+          return true;
         }
         const brief = message.type === "copyProgress";
         const text = brief ? progressContext(mergeProgress(group, items, reports), sources) : memoryContext(items);
@@ -163,9 +209,13 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
         break;
       }
     }
-    const entries = amendMemory(group.memory, items, message);
+    const returning = message.type === "saveSkydiveResult";
+    const entries = amendMemory(group.memory, items, returning ? {
+      type: "add", kind: "note", text: SKYDIVE_RESULT + reviewedText(message.text, RESULT_LIMIT).trim(),
+    } : message);
     const groups = saveGroupMemory(group, entries, baseHome);
     group = groups.find(entry => entry.targetKey === group.targetKey);
+    if (returning) vscode.window.setStatusBarMessage("Saved an unverified Skydive note in this group only.", 4000);
     return true;
   }
 
@@ -176,13 +226,15 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
     if (message.type !== "ready" && message.revision !== revision) { send("The view changed. Try again."); return; }
     busy = true;
     let error = "";
+    let result;
     try {
-      if (await handle(message)) revision = crypto.randomUUID();
+      result = await handle(message);
+      if (result === true) revision = crypto.randomUUID();
     } catch (err) {
       error = err.message || String(err);
     } finally {
       busy = false;
-      send(error);
+      send(error, result?.pins);
     }
   });
   panel.onDidDispose(() => { abort.abort(); subscription.dispose(); });

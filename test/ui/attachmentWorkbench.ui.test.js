@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
+const { assertStandaloneCodeHost } = require("./fixtures/standaloneCodeHost");
 
 const root = path.join(__dirname, "../..");
 
@@ -36,6 +37,7 @@ function nativeHtml() {
 
 // 启动无登录、无用户扩展、无真实工作区数据的原生 VS Code 宿主。
 async function launchFixture(chromium, { finder = false } = {}) {
+  assertStandaloneCodeHost();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-attachment-workbench-"));
   const profile = path.join(dir, "profile");
   const extension = path.join(dir, "fixture");

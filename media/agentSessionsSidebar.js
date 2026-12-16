@@ -1520,7 +1520,7 @@
     }
   }
 
-  // 构建精简纯粹的顶栏 `Tools` 全局菜单（仅保留真正跨项目全局的高频入口，砍掉与项目右键菜单、悬浮轮次条或系统维护二级页重复的冗余项）
+  // 构建精简纯粹的顶栏 `Tools` 全局菜单（U4 收敛为日常高频入口 + 唯一 Advanced Settings 入口，移除重复的 MCP 同步与管理散落项）
   function buildToolsPopover() {
     if (!toolsPopoverItems) return;
     toolsPopoverItems.innerHTML = "";
@@ -1532,19 +1532,13 @@
         sub: "Open center command deck · ⌥⌘H",
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
       },
-      {
-        icon: ICONS.sync,
-        label: "Sync MCP & Global Rules",
-        sub: "Antigravity · Codex · Claude",
-        onClick: () => vscode.postMessage({ type: "syncMcp" }),
-      },
     ];
 
     if ((state.activityCounts?.unread || 0) > 0) {
       toolEntries.push({
         icon: ICONS.check,
         label: `Mark All Read (${state.activityCounts.unread})`,
-        sub: "Clear unread indicators",
+        sub: "Mark unread replies as read",
         onClick: () => {
           state.forceNextStateRender = true;
           vscode.postMessage({ type: "markAllRead" });
@@ -1554,8 +1548,8 @@
 
     toolEntries.push({
       icon: ICONS.sliders,
-      label: "Environment & Maintenance",
-      sub: "Health, orphans & settings",
+      label: "Advanced Settings",
+      sub: "Configuration, MCP & maintenance",
       onClick: () => vscode.postMessage({ type: "openSetup" }),
     });
 
@@ -2203,13 +2197,21 @@
       }
       const dropId = newDragId();
       const targetHarness = harness || state.activeHarness;
+      const previewOnly = Boolean(event.altKey);
       // 文件内容须异步读取，先让宿主按松手时的模型和原生会话登记这一批。
       vscode.postMessage({ type: "beginSideChatDrop", targetHarness, dropId, explicitHarness: Boolean(harness) });
       clearDragVisuals();
       activeInternalDrag = null;
-      const payload = await readDroppedPayload(captured);
-      vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
-        ...(event.altKey ? { previewOnly: true } : {}), ...payload });
+      // 宿主已在 beginSideChatDrop 的松手登记中按 (bridge, targetHarness) 占位保序；网页并行读取并立即回传载荷，异常时回报失败以释放占位
+      try {
+        const payload = await readDroppedPayload(captured);
+        vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
+          ...(previewOnly ? { previewOnly: true } : {}), ...payload });
+      } catch (err) {
+        vscode.postMessage({ type: "attachToSideChat", targetHarness, dropId, dragId: captured.internal?.dragId,
+          filePaths: [], entries: [],
+          failures: [{ path: "", error: String(err?.message || err || "Failed to read dropped files") }] });
+      }
     });
   }
 
@@ -2875,26 +2877,38 @@
 
   const statusLabels = { running: "Running", needs_you: "Needs input", unread: "Unread reply" };
 
-  function sessionTooltip(s) {
-    return [s.title, statusLabels[s.activityState],
+  function sessionTooltip(s, activity) {
+    return [s.title, activity,
       s.tokensUsed > 0 ? `${s.tokensUsed.toLocaleString()} tokens` : "",
       s.projectPath || s.projectName].filter(Boolean).join("\n");
   }
 
-  // 原位更新状态灯，鼠标停留期间保留当前行和菜单。
+  // 项目和会话只给运行中的任务留灯位。未读、等待输入仍由行提示和菜单处理。
   function updateActivityDot(container, className, status, label, before = null) {
     let dot = container.querySelector("." + className);
-    if (!status) {
-      if (dot) dot.remove();
+    if (status !== "running") {
+      dot?.remove();
       return;
     }
     if (!dot) {
       dot = document.createElement("span");
+      dot.className = className + " running";
       container.insertBefore(dot, before);
       dot.style.animationDelay = `-${Date.now() % 2100}ms`;
     }
-    dot.className = className + " " + status;
     dot.title = label;
+  }
+
+  // 首次渲染和就地刷新共用同一入口。改名时输入框替代标题，状态灯仍然保留。
+  function updateSessionActivityDot(row, title, session) {
+    const status = session?.activityState;
+    const sources = session?.activitySources?.map(source => {
+      const name = CATALOG.find(h => h.id === source.harness)?.name || source.harness;
+      return [name, source.title].filter(Boolean).join(" · ");
+    });
+    const label = status && [statusLabels[status], ...(sources || [])].join("\n");
+    if (session) row.title = sessionTooltip(session, label);
+    updateActivityDot(title, "status-dot", status, label, title.querySelector(".session-actions"));
   }
 
   function refreshVisibleActivity() {
@@ -2902,14 +2916,12 @@
     for (const row of listContainer.querySelectorAll(".session-item[data-session-key]")) {
       const s = sessions.get(row.dataset.sessionKey);
       const title = row.querySelector(".session-title-row");
-      if (!title || row.classList.contains("editing")) continue;
-      if (s) row.title = sessionTooltip(s);
-      updateActivityDot(title, "status-dot", s?.activityState, statusLabels[s?.activityState], title.querySelector(".session-actions"));
+      if (!title) continue;
+      updateSessionActivityDot(row, title, s);
     }
     for (const group of listContainer.querySelectorAll(".project-group")) {
       const header = group.querySelector(":scope > .project-header");
-      if (!header || header.classList.contains("editing")) continue;
-      updateProjectActivityDot(header, group.dataset.projectId, header.querySelector(".proj-count, .proj-actions"));
+      if (header) updateProjectActivityDot(header, group.dataset.projectId);
     }
   }
 
@@ -3001,7 +3013,6 @@
       row.appendChild(createPixelPrismOverlay(prismTheme, "session", "s:" + key));
     }
     row.dataset.sessionKey = key;
-    row.title = sessionTooltip(s);
 
     const iconWrap = document.createElement("span");
     iconWrap.className = "sess-icon " + s.harness;
@@ -3205,8 +3216,6 @@
       });
       titleRow.appendChild(titleEl);
 
-      updateActivityDot(titleRow, "status-dot", s.activityState, statusLabels[s.activityState]);
-
       // 彻底告别宽达 126px 的 6 图标白色悬浮窗：仅保留行尾 18px 极简 `⋯` 微按钮，完整露出标题并杜绝误点归档/删除
       // Single compact 18px `⋯` trigger replaces the wide 6-icon floating popup to prevent accidental clicks
       const actions = document.createElement("span");
@@ -3220,6 +3229,7 @@
       actions.appendChild(moreBtn);
       titleRow.appendChild(actions);
     }
+    updateSessionActivityDot(row, titleRow, s);
 
     const metaEl = document.createElement("div");
     metaEl.className = "session-meta";
@@ -3419,11 +3429,12 @@
   }
 
   // 项目头汇总直接会话与下级项目，运行优先于等待输入。
-  function updateProjectActivityDot(header, id, before = null) {
+  function updateProjectActivityDot(header, id) {
     const status = projectActivity.get(id);
-    const inSubproject = status && directProjectActivity.get(id) !== status;
-    const label = status === "running" ? "Active agent session" : "Session needs input";
-    updateActivityDot(header, "proj-dirty-dot", status, label + (inSubproject ? " in a subproject" : ""), before);
+    const inSubproject = directProjectActivity.get(id) !== status;
+    const label = inSubproject ? "Active agent session in a subproject" : "Active agent session";
+    const before = header.querySelector(".session-dirty-badge, .proj-count, .proj-actions");
+    updateActivityDot(header, "proj-dirty-dot", status, label, before);
   }
 
   // 右侧 Side Chat 切换会话时联动更新左栏：展开目标项目；若为独立对话或从右侧主动切模型则同步顶栏工作空间胶囊
@@ -3889,7 +3900,6 @@
             wtPill.title = `Git Worktree: ${proj.git.branch}`;
             header.appendChild(wtPill);
           }
-          updateProjectActivityDot(header, proj.id);
           if (proj.git?.dirtyCount > 0) {
             const changes = document.createElement("span");
             changes.className = "session-dirty-badge";
@@ -3985,6 +3995,7 @@
             openContextMenu(e, buildProjMenuItems());
           });
         }
+        updateProjectActivityDot(header, proj.id);
 
         const bodyWrap = document.createElement("div");
         bodyWrap.className = "project-body";
@@ -4322,6 +4333,7 @@
       state.forceNextStateRender = false;
 
       if (isEditingAny()) {
+        refreshVisibleActivity();
         return;
       }
       if (activeDragSession || (state.isPointerOverList && !forceNow)) {

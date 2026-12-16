@@ -8,6 +8,50 @@ const test = require("node:test");
 const path = require("node:path");
 const { CodexProvider } = require("../../src/providers/codexProvider");
 
+test("Codex folder repair resumes exactly one thread without forwarding secrets or starting a turn", async t => {
+  const cwd = path.resolve("moved folder"), threadId = "existing";
+  const provider = new CodexProvider();
+  t.after(() => provider.dispose());
+  const prior = { CODEX_HOME: process.env.CODEX_HOME, CODEX_SQLITE_HOME: process.env.CODEX_SQLITE_HOME };
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.CODEX_HOME = process.env.CODEX_SQLITE_HOME = provider._rootDir;
+  const requests = [];
+  let config = { mcp_servers: { local: { command: "private" }, project: { env: { TOKEN: "secret" } } } };
+  let resume = { ok: true, data: { thread: { id: threadId, cwd } } };
+  provider.resolveCliBinary = () => process.execPath;
+  // 截获所有 RPC，测试不读取真实配置也不拉起 Codex。
+  provider._rpc = async (_api, method, params, transport) => {
+    assert.equal(transport.bin, process.execPath);
+    assert.deepEqual(transport.args, ["app-server", "--disable", "hooks", "--disable", "apps", "--disable", "plugins"]);
+    requests.push({ method, params });
+    return method === "config/read" ? { ok: true, data: { config } } : resume;
+  };
+  const move = (current = true) => provider._resumeInFolder({}, threadId, cwd, () => current);
+  assert.equal(await move(), resume.data.thread);
+  assert.deepEqual(requests.splice(0), [
+    { method: "config/read", params: { cwd, includeLayers: false } },
+    { method: "thread/resume", params: {
+      threadId, cwd, excludeTurns: true, config: { mcp_servers: { local: { enabled: false }, project: { enabled: false } } },
+    } },
+  ]);
+  resume = { ok: false, error: "already has an active writer" };
+  await assert.rejects(move(), /active writer/);
+  resume = { ok: true, data: { thread: { id: "different", cwd } } };
+  await assert.rejects(move(), /did not confirm/);
+  assert.deepEqual(requests.splice(0).map(r => r.method), ["config/read", "thread/resume", "config/read", "thread/resume"]);
+  await assert.rejects(move(false), /changed/);
+  config = { mcp_servers: [] };
+  await assert.rejects(move(), /configuration/);
+  process.env.CODEX_HOME = path.resolve("unrelated profile");
+  await assert.rejects(move(), /different directories/);
+  assert.deepEqual(requests.map(r => r.method), ["config/read", "config/read"]);
+});
+
 test("Codex re-resolves relative edits when the same rollout is indexed for another directory", t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-rollout-cwd-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -63,6 +107,53 @@ test("Codex activity follows turn boundaries through long tool output and silent
   event("turn_aborted");
   output();
   assert.equal(new CodexProvider()._inspectRolloutActivity(file, Date.now()), "");
+});
+
+// 上一轮的迟到消息不能关闭、暂停或重新点亮当前轮。旧格式仍按顺序处理。
+test("Codex ignores late activity from a different turn", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-turn-activity-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "rollout.jsonl");
+  const provider = new CodexProvider({ baseHome: home });
+  t.after(() => provider.dispose());
+  const next = (type, turn_id) => {
+    fs.appendFileSync(file, JSON.stringify({ type: "event_msg", payload: { type, turn_id } }) + "\n");
+    return provider._inspectRolloutActivity(file, Date.now());
+  };
+  assert.equal(next("task_started", "a"), "running");
+  assert.equal(next("turn_started", "b"), "running");
+  assert.equal(next("turn_aborted", "a"), "running");
+  assert.equal(next("task_complete", "a"), "running");
+  assert.equal(next("exec_approval_request", "a"), "running");
+  assert.equal(next("exec_approval_request", "b"), "needs_you");
+  assert.equal(next("exec_approval_response", "a"), "needs_you");
+  assert.equal(next("exec_approval_response", "b"), "running");
+  assert.equal(next("turn_complete", "b"), "");
+  assert.equal(next("task_started"), "running");
+  assert.equal(next("task_complete", "legacy"), "");
+});
+
+// 旧会话继续写入时，数据库可能尚未更新。模拟文件监听漏报，复用真实快照缓存。
+test("Codex detects activity in a previous day's listed rollout without a database write", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hub-old-rollout-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".codex", "sessions", "2020", "01", "02");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "rollout.jsonl");
+  const provider = new CodexProvider({ baseHome: home });
+  t.after(() => provider.dispose());
+  provider.readStorage = () => ({ sessions: [{ filePath: file,
+    activityState: provider._inspectRolloutActivity(file, fs.statSync(file).mtimeMs) }] });
+  const append = type => fs.appendFileSync(file, JSON.stringify({ type: "event_msg", payload: { type } }) + "\n");
+  append("task_complete");
+  provider.getSnapshot(); // 首次列出会话，随后按列表中已知的文件检查变更。
+  const idle = provider.getSnapshot();
+  assert.equal(idle.sessions[0].activityState, "");
+  assert.equal(provider.getSnapshot(), idle);
+  append("task_started");
+  assert.equal(provider.getSnapshot().sessions[0].activityState, "running");
+  append("task_complete");
+  assert.equal(provider.getSnapshot().sessions[0].activityState, "");
 });
 
 // 两个 Antigravity 日志根在摘要写入前也能正确识别结束或待输入。

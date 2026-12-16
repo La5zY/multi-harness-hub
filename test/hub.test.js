@@ -2254,6 +2254,17 @@ test("Codex retains ambiguity across overlapping mounts and accepts a foreground
     assert.deepEqual(sample(), unknown);
     emit("05.000", "app_server_restart_recovery_done currentConversationId=c");
     assert.equal(sample().sessionId, "c");
+    // 延迟 120s 上报的 app_start 超时跨度起始于会话恢复前，不得反向清空当前已挂载的会话 c
+    emit("05.500", "client.performance.span durationMs=120740.5 hostType=extension initialSurface=home name=app_start outcome=failure reason=timeout wallDurationMs=120001");
+    assert.equal(sample().sessionId, "c");
+    // 通过 URI 切回首页与切回已保留挂载的会话（不重发 active=true）均须准确更新前台焦点
+    emit("05.600", "Handling URI path=/");
+    assert.equal(sample().isHomeScreen, true);
+    emit("05.700", "Handling URI path=/local/a");
+    assert.equal(sample().sessionId, "a");
+    // 通过 URI 切向尚未挂载的会话 b 时先进入未知过渡态，直至 active=true 确认
+    emit("05.800", "Handling URI path=/local/b");
+    assert.deepEqual(sample(), { ...unknown, mountedSessionIds: ["a", "c"] });
     emit("06.000", "initialSurface=home");
     assert.equal(sample().isHomeScreen, true);
   } finally {
@@ -2466,7 +2477,7 @@ test("Stdio MCP server discovers the full tool catalog and completes Studio, roo
   const { MCP_TOOLS, handleMcpJsonRpcRequest } = require("../src/mcp/hubMcpServer");
   const { registerBuiltinHubMcpServer, parseCodexMcpToml } = require("../src/core/mcpSync");
 
-  assert.equal(MCP_TOOLS.length, 40, `Expected full 40 un-simplified MCP tools, got ${MCP_TOOLS.length}`);
+  assert.equal(MCP_TOOLS.length, 42, `Expected full 42 un-simplified MCP tools, got ${MCP_TOOLS.length}`);
 
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-mcp-"));
   const projDir = path.join(fakeHome, "studio-repo");
@@ -2535,8 +2546,13 @@ test("Stdio MCP server discovers the full tool catalog and completes Studio, roo
       assert.equal(init.result.serverInfo.version, require("../package.json").version);
 
       const listResp = await rpc("tools/list");
-      assert.equal(listResp.result.tools.length, 40);
+      assert.equal(listResp.result.tools.length, 42);
       assert.ok(listResp.result.tools.some((t) => t.name === "hub_ask_peer_agent"));
+      assert.ok(listResp.result.tools.some((t) => t.name === "hub_handoff_to_session"));
+      assert.ok(listResp.result.tools.some((t) => t.name === "hub_squad_orchestrate"));
+      const squadRec = await callTool("hub_squad_orchestrate", { operation: "recommend", goal: "Implement feature and review" });
+      assert.equal(squadRec.ok, true);
+      assert.equal(squadRec.squad.presetId, "feature-build-ship");
 
       // 对真实 stdio 状态响应做检查，隔离的回环守护进程和房间只使用临时测试账户。
       const { startLiveRoomServer, createHostedRoom } = require("../src/daemon/liveRoomDaemon");
@@ -7411,16 +7427,16 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
         vscode: { postMessage: (message) => messages.push(message.type) },
       });
       assert.deepEqual(buttons.map((button) => button.label), [
-        "Nexus Dashboard & AI Briefing", "Sync MCP & Global Rules",
-        ...(unread ? ["Mark All Read (2)"] : []), "Environment & Maintenance",
+        "Nexus Dashboard & AI Briefing",
+        ...(unread ? ["Mark All Read (2)"] : []), "Advanced Settings",
       ]);
       for (const button of buttons) button.onClick({ stopPropagation() {} });
-      assert.deepEqual(messages, ["openWelcome", "syncMcp", ...(unread ? ["markAllRead"] : []), "openSetup"]);
+      assert.deepEqual(messages, ["openWelcome", ...(unread ? ["markAllRead"] : []), "openSetup"]);
       assert.equal(closed, buttons.length);
     }
   }
-  assert.ok(toolsBlock.includes("Sync MCP & Global Rules"));
-  assert.ok(toolsBlock.includes("Environment & Maintenance"));
+  assert.equal(toolsBlock.includes("Sync MCP & Global Rules"), false, "Tools menu must not duplicate MCP sync outside Advanced Settings");
+  assert.ok(toolsBlock.includes("Advanced Settings"));
   for (const pruned of [
     "Side Chat Turn Directory",
     "Project Shared Memory",

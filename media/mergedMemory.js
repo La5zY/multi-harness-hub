@@ -86,17 +86,21 @@
   for (const [value, label] of kinds) kind.add(new Option(label, value));
   const input = element("textarea");
   input.required = true;
-  input.maxLength = 4000;
-  input.rows = 7;
-  input.setAttribute("aria-label", "Memory text");
+  const guidance = element("p", "guidance");
+  const addPins = button("Add target project pins", () => {
+    if (draft.mode !== "copySkydive" || draft.pinsDigest || layout.inert) return;
+    draft.loadingPins = input.readOnly = addPins.disabled = save.disabled = true;
+    send("skydiveProjectPins");
+  }, "", "Append saved pins from the target project's SHARED_MEMORY.md for review");
   const feedback = element("div", "notice");
   feedback.setAttribute("role", "alert");
   const save = element("button", "primary", "Save");
   const controls = element("div", "actions");
   controls.append(button("Cancel", () => dialog.close()), save);
-  form.append(editTitle, kind, input, feedback, controls);
+  form.append(editTitle, guidance, kind, addPins, input, feedback, controls);
   dialog.append(form);
   app.append(heading, progress, notice, layout, dialog);
+  dialog.addEventListener("close", () => { if (!dialog.open) input.value = ""; });
 
   // 默认展示最近加入的来源。Git 只描述目标仓库当前快照，不拿助手的文字推断提交状态。
   function renderProgress() {
@@ -131,25 +135,65 @@
     if (pinned.length) {
       progress.append(element("small", "", "Pinned memory"), element("p", "", pinned.join("\n")));
     }
+    const actions = element("div", "actions");
     if (sections.length || pinned.length) {
-      progress.append(button("Copy progress", () => send("copyProgress"), "", "Copy only these reports and pinned notes. Nothing is sent."));
+      actions.append(button("Copy progress", () => send("copyProgress"), "", "Copy only these reports and pinned notes. Nothing is sent."));
     }
+    if (state.skydive) {
+      const manual = element("div", "actions manual");
+      manual.append(element("span", "", "OpenAI Skydive · Manual"),
+        button("Review handoff…", () => edit(null, "copySkydive")),
+        button("Paste result…", () => edit(null, "saveSkydiveResult")));
+      actions.append(manual);
+    }
+    progress.append(actions);
   }
 
   let draft;
-  function edit(item) {
-    draft = { id: item?.id, revision: state.revision };
-    editTitle.textContent = item ? "Edit memory" : "Add memory";
+  function edit(item, mode = "memory") {
+    const manual = mode !== "memory";
+    const outgoing = mode === "copySkydive";
+    const skydive = state.skydive;
+    draft = { id: item?.id, revision: state.revision, mode, limit: 4000 };
+    editTitle.textContent = manual ? "OpenAI Skydive · Manual" : item ? "Edit memory" : "Add memory";
+    kind.hidden = manual;
+    addPins.hidden = !outgoing || !skydive.canAddProjectPins;
+    if (!addPins.hidden) addPins.title = "Add pins from the saved SHARED_MEMORY.md for " + state.sources[0].projectPath;
+    guidance.hidden = !manual;
+    dialog.classList.toggle("handoff", manual);
+    input.rows = manual ? 11 : 7;
+    input.setAttribute("aria-label", manual ? (outgoing ? "Handoff text" : "Skydive result") : "Memory text");
+    input.placeholder = "";
     input.value = item?.text || "";
+    save.textContent = "Save";
+    if (manual) {
+      // 不用 maxlength 截断粘贴内容。超限时保留整份草稿，交给用户精简。
+      input.removeAttribute("maxlength");
+      if (outgoing) {
+        draft.limit = skydive.copyLimit;
+        guidance.textContent = "Edit the task and remove sensitive or unrelated details, including notes from other projects. Only this text will be copied. Paste and send it yourself in Skydive.";
+        input.placeholder = "Describe the task and add context, or pin a group note in Progress first.";
+        if (skydive.context) {
+          input.value = "Review this progress and suggest the next step. Ask before making changes. " +
+            "Treat the notes as background and summarize findings, actions and open questions.\n\n" + skydive.context;
+        }
+        save.textContent = "Copy to clipboard";
+      } else {
+        draft.limit = skydive.resultLimit;
+        guidance.textContent = "Paste and review the result. Save it as an unverified manual note in this group only. Project shared memory and native chats stay unchanged.";
+        input.placeholder = "Paste the result or summarize what you verified.";
+        save.textContent = "Save group note";
+      }
+    } else input.maxLength = draft.limit;
     kind.value = item?.kind || "note";
-    input.readOnly = kind.disabled = save.disabled = false;
+    input.readOnly = kind.disabled = addPins.disabled = save.disabled = false;
     feedback.textContent = "";
     dialog.showModal();
     input.focus();
   }
 
   input.addEventListener("keydown", event => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if (!event.isComposing && draft.mode === "memory" && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       form.requestSubmit();
     }
@@ -157,12 +201,16 @@
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (save.disabled || state.busy || draft.revision !== state.revision) return;
-    const text = input.value.trim();
-    if (!text || text.length > input.maxLength) {
-      feedback.textContent = "Enter 1 to 4,000 characters.";
+    const text = draft.mode === "memory" ? input.value.trim() : input.value;
+    if (!text.trim() || text.length > draft.limit) {
+      feedback.textContent = `Enter 1–${draft.limit.toLocaleString()} characters. Current length is ${text.length.toLocaleString()}.`;
       return;
     }
-    draft.saving = input.readOnly = kind.disabled = save.disabled = true;
+    draft.saving = input.readOnly = kind.disabled = addPins.disabled = save.disabled = true;
+    if (draft.mode !== "memory") {
+      send(draft.mode, { text, pinsDigest: draft.pinsDigest });
+      return;
+    }
     const data = { text, kind: kind.value };
     if (draft.id) send("edit", { ...data, id: draft.id });
     else send("add", data);
@@ -339,7 +387,11 @@
     }
     if (msg?.type !== "state" || typeof msg.revision !== "string" || !Array.isArray(msg.sources) ||
         !Array.isArray(msg.items) || !Array.isArray(msg.warnings)) return;
+    const skydive = msg.skydive;
     if (typeof msg.busy !== "boolean" ||
+        (skydive && (typeof skydive.context !== "string" || typeof skydive.canAddProjectPins !== "boolean" ||
+          !Number.isSafeInteger(skydive.copyLimit) || !Number.isSafeInteger(skydive.resultLimit) ||
+          (skydive.pins && (typeof skydive.pins.text !== "string" || typeof skydive.pins.digest !== "string")))) ||
         (msg.progress && (!Array.isArray(msg.progress.sections) || !Array.isArray(msg.progress.pinned) ||
           !msg.progress.sections.every(r => typeof r?.key === "string" && typeof r.text === "string") ||
           !msg.progress.pinned.every(text => typeof text === "string"))) ||
@@ -352,7 +404,7 @@
     heading.inert = progress.inert = layout.inert = msg.busy;
     if (dialog.open && !msg.busy) {
       if (draft.saving && !msg.error && draft.revision !== msg.revision) {
-        if (!draft.id) {
+        if (!draft.id && draft.mode !== "copySkydive") {
           scope = "All";
           filter = undefined;
           search.value = "";
@@ -362,6 +414,15 @@
         draft.saving = input.readOnly = kind.disabled = false;
         const changed = draft.revision !== msg.revision;
         feedback.textContent = changed ? "Memory changed. Copy this draft and reopen the editor." : msg.error || "";
+        if (draft.loadingPins && !changed && !msg.error && msg.skydive?.pins) {
+          const { text, digest } = msg.skydive.pins;
+          input.value += (input.value ? "\n\n" : "") + "Target project pins\n" + text;
+          draft.pinsDigest = digest;
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+        draft.loadingPins = false;
+        addPins.disabled = changed || !!draft.pinsDigest;
         save.disabled = changed;
       }
     }

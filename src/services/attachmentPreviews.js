@@ -194,7 +194,11 @@ async function readAttachmentPreview(file, signal) {
   if (bytes.includes(0)) {
     return { text: "Binary · first bytes\n" + bytes.subarray(0, 64).toString("hex").match(/../g).join(" ") };
   }
-  return { text: bytes.toString("utf8") + (bytes.length < file.size ? "\n… (first 32 KiB)" : "") };
+  const text = bytes.toString("utf8");
+  if (!text.trim()) {
+    return { text: `Blank file (whitespace only · ${file.size.toLocaleString()} B)\n${text}` };
+  }
+  return { text: text + (bytes.length < file.size ? "\n… (first 32 KiB)" : "") };
 }
 
 // 文件名、目录、错误信息只进入经过转义的文本节点。页面只能发送当前批次内的数字序号。
@@ -320,6 +324,9 @@ class AttachmentPreviews {
     panel.onDidDispose(() => {
       reading?.abort();
       this.panels.delete(panel);
+      if (!confirmed && typeof batch.onCancel === "function") {
+        void Promise.resolve(batch.onCancel()).catch(() => {});
+      }
     });
     panel.webview.onDidReceiveMessage(async (message) => {
       if (!this.panels.has(panel) || !Number.isSafeInteger(message?.index)) return;

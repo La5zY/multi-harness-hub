@@ -32,10 +32,27 @@ try {
 }
 
 // 创建测试目录并登记结束后的清理操作。
-function fixture(t) {
+function fixture(t, beforeRemove) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-audit-data-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    beforeRemove?.();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   return dir;
+}
+
+// Windows 不能删除仍有 SQLite 连接的文件，统一在同一个清理钩子中先关闭再移除。
+function databaseFixture(t) {
+  const connections = [];
+  const dir = fixture(t, () => {
+    for (const db of connections) db.close();
+  });
+  function openDb(file) {
+    const db = new DatabaseSync(file);
+    connections.push(db);
+    return db;
+  }
+  return { dir, openDb };
 }
 
 test("open the actual output directory with the OS and reject stale paths or file substitutions", async t => {
@@ -427,15 +444,14 @@ test("failed or unavailable Trash leaves the original file in place", async (t) 
 });
 
 test("orphan cleanup previews, rechecks confirmed IDs and preserves other hosts", async (t) => {
-  const dir = fixture(t);
+  const { dir, openDb } = databaseFixture(t);
   const provider = Object.create(CodexProvider.prototype);
   provider._stateDb = path.join(dir, "state.sqlite");
   provider._legacyDb = path.join(dir, "catalog.sqlite");
   // 用空操作隔离提供器缓存刷新。
   provider.invalidateCache = () => {};
-  const state = new DatabaseSync(provider._stateDb);
-  const catalog = new DatabaseSync(provider._legacyDb);
-  t.after(() => { catalog.close(); state.close(); });
+  const state = openDb(provider._stateDb);
+  const catalog = openDb(provider._legacyDb);
   state.exec("CREATE TABLE threads (id TEXT)");
   catalog.exec("CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT)");
   const insert = catalog.prepare("INSERT INTO local_thread_catalog VALUES (?, ?)");
@@ -559,7 +575,7 @@ function controlledTrash(dir) {
 }
 
 test("Codex preserves all indexes on partial Trash and retries without deleting replacement payloads", async (t) => {
-  const root = fixture(t);
+  const { dir: root, openDb } = databaseFixture(t);
   const provider = Object.create(CodexProvider.prototype);
   provider._rootDir = root;
   provider._stateDb = path.join(root, "state.sqlite");
@@ -569,8 +585,7 @@ test("Codex preserves all indexes on partial Trash and retries without deleting 
   provider.invalidateCache = () => {};
   // 跳过没有桌面窗口的侧栏导航。
   provider._navigateSideChatAway = async () => {};
-  const db = new DatabaseSync(provider._stateDb);
-  t.after(() => db.close());
+  const db = openDb(provider._stateDb);
   db.exec("CREATE TABLE threads(id TEXT, rollout_path TEXT, attached_thread_parent_id TEXT)");
   for (const id of ["parent", "child"]) {
     const file = path.join(root, id + ".jsonl");
@@ -606,7 +621,7 @@ test("Codex preserves all indexes on partial Trash and retries without deleting 
 
 test("Antigravity retains both root indexes on Trash or second-database failure and retries once", async (t) => {
   const { AntigravityProvider } = require("../../src/providers/antigravityProvider");
-  const dir = fixture(t);
+  const { dir, openDb } = databaseFixture(t);
   const p = Object.create(AntigravityProvider.prototype);
   p._rootDir = path.join(dir, "antigravity");
   const cliRoot = path.join(dir, "antigravity-cli");
@@ -624,9 +639,8 @@ test("Antigravity retains both root indexes on Trash or second-database failure 
   const dbs = roots.map((root) => {
     fs.mkdirSync(path.join(root, "conversations"), { recursive: true });
     fs.writeFileSync(path.join(root, "conversations", "chat.pb"), "payload");
-    const db = new DatabaseSync(path.join(root, "conversation_summaries.db"));
+    const db = openDb(path.join(root, "conversation_summaries.db"));
     db.exec("CREATE TABLE conversation_summaries(conversation_id TEXT); INSERT INTO conversation_summaries VALUES('chat')");
-    t.after(() => db.close());
     return db;
   });
   p._dbPath = path.join(p._rootDir, "conversation_summaries.db");
@@ -709,13 +723,12 @@ test("resume after Trash moved a file before its success was recorded", async (t
 });
 
 test("Codex validates rollout metadata before starting a deletion", (t) => {
-  const root = fixture(t);
+  const { dir: root, openDb } = databaseFixture(t);
   const provider = Object.create(CodexProvider.prototype);
   provider._rootDir = root;
   provider._stateDb = path.join(root, "state.sqlite");
   provider._indexPath = path.join(root, "session_index.jsonl");
-  const db = new DatabaseSync(provider._stateDb);
-  t.after(() => db.close());
+  const db = openDb(provider._stateDb);
   db.exec("CREATE TABLE threads(id TEXT, rollout_path TEXT)");
   db.prepare("INSERT INTO threads VALUES(?, ?)").run("chat", provider._indexPath);
   assert.throws(() => provider._collectThreadFamily("chat", "", true), /Invalid Codex rollout path/);

@@ -2,6 +2,25 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.5.0] - 2026-12-16
+
+- Open **Squad** in Nexus to assign project roles, bind conversations and save reusable presets. The workflow expands in place only when needed.
+- Hand work between Antigravity, Codex and Claude Code. Hub checks the destination and holds uncertain deliveries for review to prevent duplicate sends.
+- Enable the optional builder and reviewer loop and set a limit of 1–8 rounds (default 3). Changes to an approved artifact trigger another review. Final release always requires your approval.
+- Keep session activity indicators tied to running turns and follow verified project folder moves. Improve recovery after interrupted workflows and attachment drops.
+
+## [2.4.6] - 2026-12-13
+
+- Only running conversations and their projects show activity dots in Agent Sessions. Unread replies and requests for input remain in tooltips.
+- Follow verified project folder moves in local Codex sessions, including native resume, handoff and the local catalog. Retry after the writer releases its lock. Stop on conflicting folder identities.
+- Run native macOS UI tests only when VS Code is closed, so a test instance cannot leave the working editor marked as running in the background.
+
+## [2.4.5] - 2026-12-13
+
+- Keep running indicators pulsing during renames, selection changes and concurrent work. Reduced motion keeps them steady. Unread replies use a hollow circle and requests for input use a diamond.
+- Hover over a grouped conversation's indicator to see which members triggered it.
+- Detect new activity in older Codex threads when file notifications are missed. Ignore delayed completion or approval events from a different turn.
+
 ## [2.4.4] - 2026-12-13
 
 - Keep Windows path separators intact when copying Antigravity file and folder references containing spaces.

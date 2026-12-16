@@ -8,7 +8,13 @@
 const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const vscode = require("vscode");
-const { captureAttachmentTarget, deliverSideChatDrop } = require("./sideChatAttachments");
+const {
+  captureAttachmentTarget,
+  createPendingDropTracker,
+  getSerialQueueFor,
+  deliverSideChatDrop,
+  showAttachmentTimeoutWarning,
+} = require("./sideChatAttachments");
 const { buildTurnRailHtml } = require("../ui/turnRailTemplate");
 const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline,
   readTurnContent, projectTurnOutline, resolveTurnRailTitle } = require("../core/turnOutline");
@@ -45,7 +51,8 @@ class SideChatTurnRailProvider {
     this._railUiMode = "sensor";
     this._previewTimer = null;
     this._nativeImageUntil = 0;
-    this._pendingDrops = new Map();
+    this._dropTracker = createPendingDropTracker();
+    this._enqueueDelivery = getSerialQueueFor(bridge, harnessId);
     this._dragRevision = 0;
     this._externalDragActive = false;
     this._externalDragSafetyTimer = null;
@@ -77,10 +84,17 @@ class SideChatTurnRailProvider {
     );
 
     // 旧面板的事件可能已排进队列。它们不能写入新面板或释放新订阅。
-    const syncVisibility = () => {
+    let wasVisible = Boolean(webviewView.visible);
+    const syncVisibility = (isTransition = false) => {
       if (this._view !== webviewView) return;
-      this._finderDrops?.setVisible(this._harness, this, webviewView.visible);
-      if (webviewView.visible) {
+      const nowVisible = Boolean(webviewView.visible);
+      const becameVisible = isTransition && !wasVisible && nowVisible;
+      wasVisible = nowVisible;
+      this._finderDrops?.setVisible(this._harness, this, nowVisible);
+      if (nowVisible) {
+        if (becameVisible) {
+          this._getViewProvider?.()?.handleSideChatHarnessSwitched?.(this._harness);
+        }
         this._syncVisibleView();
         this._startPolling();
       } else {
@@ -92,12 +106,12 @@ class SideChatTurnRailProvider {
       webviewView.webview.onDidReceiveMessage(msg => {
         if (this._view === webviewView && webviewView.visible) this._handleMessage(msg).catch(() => {});
       }),
-      webviewView.onDidChangeVisibility(syncVisibility),
+      webviewView.onDidChangeVisibility(() => syncVisibility(true)),
       webviewView.onDidDispose(() => {
         if (this._view === webviewView) this._detachView();
       })
     );
-    syncVisibility();
+    syncVisibility(false);
   }
 
   // 初次显示、恢复可见和脚本就绪时都需要当前目录和拖放状态。
@@ -205,9 +219,15 @@ class SideChatTurnRailProvider {
         if (m === "sensor" && msg.dropReceived) {
           if (msg.dragRevision === this._dragRevision) this.setExternalDragActive(false);
           if (Number.isSafeInteger(msg.dropId) && this._view?.visible) {
-            // 文件读取是异步的，每批独立绑定松手时的会话。读取失败时限制未完成记录数。
-            if (this._pendingDrops.size >= 32) this._pendingDrops.delete(this._pendingDrops.keys().next().value);
-            this._pendingDrops.set(msg.dropId, this._captureAttachmentTarget());
+            // 文件读取并行回传，松手登记时即在共享队列占位并绑定当下会话，超时未收到载荷时自动释放并提示重试。
+            const revision = this._viewRevision;
+            const target = this._captureAttachmentTarget();
+            this._dropTracker.register(msg.dropId, {
+              queue: this._enqueueDelivery,
+              value: target,
+              isTargetValid: () => this._viewRevision === revision && Boolean(this._view?.visible) && Boolean(target?.()),
+              onTimeout: () => showAttachmentTimeoutWarning(vscode.window, this._harness),
+            });
           }
           break;
         }
@@ -233,10 +253,28 @@ class SideChatTurnRailProvider {
           this.setExternalDragActive(false);
         }
         const revision = this._viewRevision;
-        const target = msg.dropId === undefined ? this._captureAttachmentTarget() : this._pendingDrops.get(msg.dropId);
-        this._pendingDrops.delete(msg.dropId);
+        if (msg.dropId === undefined) {
+          const target = this._captureAttachmentTarget();
+          const isCurrentTarget = () => this._viewRevision === revision && this._view?.visible && target?.();
+          await this._enqueueDelivery(() =>
+            deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, msg, isCurrentTarget, undefined, this._enqueueDelivery)
+          );
+          break;
+        }
+        const consumed = this._dropTracker.consume(msg.dropId);
+        if (consumed.status === "expired") {
+          break;
+        }
+        const target = consumed.value;
         const isCurrentTarget = () => this._viewRevision === revision && this._view?.visible && target?.();
-        await deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, msg, isCurrentTarget);
+        const effectiveMsg = consumed.status === "missing" && msg.previewOnly ? { ...msg, previewOnly: false } : msg;
+        const runDelivery = () =>
+          deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, effectiveMsg, isCurrentTarget, undefined, this._enqueueDelivery);
+        if (consumed.slot) {
+          await consumed.slot.fulfill(runDelivery);
+        } else {
+          await runDelivery();
+        }
         break;
       }
 
@@ -475,7 +513,7 @@ class SideChatTurnRailProvider {
     this._viewRevision++;
     this._nativeImageUntil = 0;
     this._clearPreview();
-    this._pendingDrops.clear();
+    this._dropTracker.cancelAll();
     this._pendingTurn = null;
     this._center = null;
     this._railUiMode = "sensor";

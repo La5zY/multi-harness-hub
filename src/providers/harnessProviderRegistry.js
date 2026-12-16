@@ -838,14 +838,28 @@ class ProviderRegistry {
   async launch(harnessId, vscodeApi, bridge, options = {}) {
     const p = this.get(harnessId);
     if (!p) return { ok: false, error: `Unknown harness: ${harnessId}` };
-    return p.launch(vscodeApi, bridge, options);
+    return this._routeSession(p, "launch", vscodeApi, bridge, options);
   }
 
   // 向指定模型发送提示词（支持复用持久会话 ID 或自动创建新对话）
   async sendPrompt(harnessId, vscodeApi, bridge, options = {}) {
     const p = this.get(harnessId);
     if (!p) return { ok: false, error: `Unknown harness: ${harnessId}` };
-    return p.sendPrompt(vscodeApi, bridge, options);
+    return this._routeSession(p, "sendPrompt", vscodeApi, bridge, options);
+  }
+
+  // 先检查既有会话的原生目录，再决定通过侧聊或终端恢复。失败不能回退到其他目录发送。
+  async _routeSession(provider, action, vscodeApi, bridge, options) {
+    if (provider.sessionFolders && options.sessionId && !options.isNew) {
+      const result = await provider.sessionFolders.sync(vscodeApi, options.sessionId);
+      if (result && !result.ok) return { ok: false, accepted: false, error: result.error };
+      if (options.canRestore && !options.canRestore()) return { ok: false, accepted: false, error: "Selection changed" };
+      if (options.projectPath && result?.folder) {
+        const moved = applyPathRemaps(options.projectPath, this._baseHome);
+        if (moved === result.folder && moved !== options.projectPath) options = { ...options, projectPath: moved };
+      }
+    }
+    return provider[action](vscodeApi, bridge, options);
   }
 
   // 清洗新标题并转发给对应模型提供器执行会话重命名
@@ -1192,6 +1206,11 @@ class ProviderRegistry {
           const assigned = assignSessionToProject({ ...args, expectedTarget: destination, expectedAssignments });
           if (!assigned.ok) throw Error(assigned.error);
           return { ...assigned, movedFiles: selected.length };
+        }, {
+          kind: "projectOverride",
+          sessionKey: key,
+          targetProjectPath: destination?.path || projectPath,
+          targetDiskIdentity: destination?.diskIdentity || "",
         });
       });
     } else {

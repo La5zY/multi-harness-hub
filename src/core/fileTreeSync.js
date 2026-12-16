@@ -14,6 +14,7 @@
 "use strict";
 
 const { withoutMarkupComments } = require("./markupText");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { hasProjectPrefix, readDirectoryIdentity, remapCustomProjectOnDisk } = require("./projectFolderStore");
@@ -27,12 +28,14 @@ const {
   isStrictSubpath,
 } = require("./workspacePaths");
 const { buildSessionFileEntries } = require("./sessionFiles");
-const { withFileLockSync, atomicWriteTextSync, readJsonStore, isJsonObject } = require("./fileStore");
+const { withFileLockSync, isFileLockHeldInProcess, matchesRegularFile, atomicWriteTextSync, readJsonStore, isJsonObject } = require("./fileStore");
 const { StatCache, statToken, readFileHeadTailUtf8 } = require("./fileChangeCache");
 
 const summaryCache = new StatCache(1024);
 const inodeMemory = new Map();
 const relocationScanCache = new Map();
+const relocationMismatches = new Map();
+const activeMoveTxIds = new Set();
 const RELOCATION_SCAN_TTL_MS = 1200;
 let diskRevision = 0;
 const gitRenames = new Map();
@@ -172,9 +175,379 @@ function resolveSessionExtraFilesStorePath(baseHome = HOME) {
 
 let cachedRemapStore = { filePath: "", sig: "", data: { remaps: {} } };
 
-// 带文件签名缓存读取全局路径改名/移动重映射表
+// 返回跨项目会话文件移动事务日志 `~/.multi-harness-hub/session-move-tx.pending.json` 的存储路径
+function resolvePendingSessionMoveTxPath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "session-move-tx.pending.json");
+}
+
+// 将 `BigInt` 磁盘 stat 元数据序列化为可安全落盘的 JSON 对象
+function serializeMoveStat(stat) {
+  if (!stat) return null;
+  return {
+    dev: String(stat.dev),
+    ino: String(stat.ino),
+    size: String(stat.size),
+    mtimeNs: String(stat.mtimeNs),
+    ...(stat.ctimeNs !== undefined ? { ctimeNs: String(stat.ctimeNs) } : {}),
+  };
+}
+
+// 从事务日志 JSON 反序列化 `BigInt` 磁盘 stat 元数据供精确身份比对
+function parseMoveStat(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  try {
+    return {
+      dev: BigInt(raw.dev),
+      ino: BigInt(raw.ino),
+      size: BigInt(raw.size),
+      mtimeNs: BigInt(raw.mtimeNs),
+      ...(raw.ctimeNs !== undefined ? { ctimeNs: BigInt(raw.ctimeNs) } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// 标记当前进程内正在执行的移动事务，防止同进程重入读取时提前回滚在途事务
+function markActiveMoveTx(txId) {
+  if (txId) activeMoveTxIds.add(String(txId));
+}
+
+// 解除当前进程内正在执行的移动事务标记
+function unmarkActiveMoveTx(txId) {
+  if (txId) activeMoveTxIds.delete(String(txId));
+}
+
+// 读取已记录的身份失配提示（供调用方/界面向用户展示重新定位提示，不扫描磁盘也不篡改原映射）
+function getRelocationMismatches(baseHome = HOME) {
+  const prefix = `${baseHome || HOME}\0`;
+  const out = [];
+  for (const [k, info] of relocationMismatches.entries()) {
+    if (k.startsWith(prefix)) out.push({ ...info });
+  }
+  return out;
+}
+
+// 严格比对普通文件的设备、节点、字节大小与修改时间（可选校验 ctime），防止误删被外部句柄追加写入的备份或副本
+function matchesUnchangedRegularFile(filePath, expectedStat, { requireCtime = false } = {}) {
+  if (!filePath || !expectedStat) return false;
+  const current = fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+  if (!current?.isFile()) return false;
+  if (current.dev !== expectedStat.dev || current.ino !== expectedStat.ino) return false;
+  if (current.size !== expectedStat.size || current.mtimeNs !== expectedStat.mtimeNs) return false;
+  if (requireCtime && expectedStat.ctimeNs !== undefined && current.ctimeNs !== expectedStat.ctimeNs) return false;
+  return true;
+}
+
+// 三态核验跨项目移动事务的目标提交文件是否已在崩溃前原子落盘：
+// 返回 "committed"（确认已提交）、"uncommitted"（确认未提交）或 "unknown"（瞬时读错/损坏，暂无法判定，须保留现场等待重入恢复）
+function getMoveTxCommitStatus(tx, baseHome = HOME) {
+  if (!tx || typeof tx !== "object") return "uncommitted";
+  if (tx.phase === "committed") return "committed";
+  // 只有 remaps_saved 落盘后才会调用 saveGroup()；staging/holding 阶段不可能已提交正式记录
+  if (tx.phase === "staging" || tx.phase === "holding") return "uncommitted";
+  const target = tx.commitTarget;
+  if (!target || typeof target !== "object") return "uncommitted";
+  if (target.kind === "sessionGroups") {
+    const file = target.file || path.join(baseHome || HOME, ".multi-harness-hub", "session-groups.json");
+    let raw;
+    try {
+      raw = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      return error?.code === "ENOENT" ? "uncommitted" : "unknown";
+    }
+    if (target.expectedHash && createHash("sha256").update(raw).digest("hex") === target.expectedHash) {
+      return "committed";
+    }
+    try {
+      const data = JSON.parse(raw);
+      if (!Array.isArray(data?.groups) || !target.targetKey || !Array.isArray(target.sourceKeys)) return "unknown";
+      const matched = data.groups.some(
+        (group) =>
+          group &&
+          group.targetKey === target.targetKey &&
+          Array.isArray(group.sourceKeys) &&
+          target.sourceKeys.every((k) => group.sourceKeys.includes(k)) &&
+          (!target.mergedAt || (Number.isSafeInteger(group.lastMerge?.at) && group.lastMerge.at >= target.mergedAt))
+      );
+      return matched ? "committed" : "uncommitted";
+    } catch {
+      return "unknown";
+    }
+  }
+  if (target.kind === "projectOverride") {
+    const file = target.file || path.join(baseHome || HOME, ".multi-harness-hub", "project-topology.json");
+    let raw;
+    try {
+      raw = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      return error?.code === "ENOENT" ? "uncommitted" : "unknown";
+    }
+    try {
+      const data = JSON.parse(raw);
+      if (!isJsonObject(data)) return "unknown";
+      const override = data?.sessionOverrides?.[target.sessionKey];
+      if (!override || normalizePath(override.projectPath) !== normalizePath(target.targetProjectPath)) {
+        return "uncommitted";
+      }
+      const matched = !tx.startedAt || !Number.isFinite(override.updatedAt) || override.updatedAt >= tx.startedAt;
+      return matched ? "committed" : "uncommitted";
+    } catch {
+      return "unknown";
+    }
+  }
+  return "unknown";
+}
+
+// 仅按事务标识与单键增量撤销本事务写入的路径映射（同时兼容旧版 v1 previousRemaps 链式级联增量还原），
+// 绝不以旧整表快照覆盖并发窗口写入的无关改名记录；无法判明历史链时标记 ambiguous 保留日志与原件
+function _applyRemapUndoDelta(baseHome, tx) {
+  const { remaps } = readPathRemapStore(baseHome, { forUpdate: true });
+  const next = { ...remaps };
+  let changed = false;
+  if (isJsonObject(tx?.remapUndo)) {
+    for (const [key, delta] of Object.entries(tx.remapUndo)) {
+      if (!delta || typeof delta !== "object") continue;
+      const cur = next[key];
+      if (delta.written === null) {
+        if (cur === undefined && isJsonObject(delta.prev)) {
+          next[key] = delta.prev;
+          changed = true;
+        }
+      } else if (isJsonObject(delta.written) && cur) {
+        const ownedByTx =
+          (tx.id && cur.txId && cur.txId === tx.id) ||
+          (cur.to === delta.written.to &&
+            cur.updatedAt === delta.written.updatedAt &&
+            cur.sessionKey === delta.written.sessionKey);
+        if (ownedByTx) {
+          if (isJsonObject(delta.prev)) next[key] = delta.prev;
+          else delete next[key];
+          changed = true;
+        }
+      }
+    }
+  } else if (Array.isArray(tx?.items)) {
+    const prevMap = isJsonObject(tx?.previousRemaps) ? tx.previousRemaps : null;
+    const sep = path.sep;
+    for (const item of tx.items) {
+      if (!item?.from || !item?.to) continue;
+      const from = normalizePath(item.from);
+      const to = normalizePath(item.to);
+      if (!prevMap) {
+        // 既无 v2 remapUndo 又无 v1 previousRemaps 时，若存在指向本次目标的链式映射，无法安全推断其先前目标，保留现场
+        const hasChained = Object.entries(next).some(([k, rec]) => {
+          if (k === from) return false;
+          const target = normalizePath(rec?.to || "");
+          return target === to || target.startsWith(to + sep);
+        });
+        if (hasChained) return { changed: false, ambiguous: true };
+      }
+      const cur = next[from];
+      if (cur && normalizePath(cur.to) === to && (!item.key || cur.sessionKey === item.key)) {
+        if (prevMap && isJsonObject(prevMap[from])) next[from] = prevMap[from];
+        else delete next[from];
+        changed = true;
+      }
+      if (prevMap) {
+        // 仅还原被本次移动折叠级联的旧链（如 A->B 经 B->C 折叠为 A->C），保留其他窗口新增的无关改名
+        for (const [origKey, prevRec] of Object.entries(prevMap)) {
+          if (origKey === from || !isJsonObject(prevRec) || typeof prevRec.to !== "string") continue;
+          const prevTarget = normalizePath(prevRec.to);
+          let expectedCascaded = "";
+          if (prevTarget === from) {
+            expectedCascaded = to;
+          } else if (prevTarget.startsWith(from + sep)) {
+            expectedCascaded = normalizePath(to + prevTarget.slice(from.length));
+          }
+          if (!expectedCascaded) continue;
+          const curChain = next[origKey];
+          if (
+            curChain &&
+            normalizePath(curChain.to) === expectedCascaded &&
+            (!prevRec.updatedAt ||
+              !curChain.firstMovedAt ||
+              curChain.firstMovedAt === prevRec.updatedAt ||
+              curChain.firstMovedAt === prevRec.firstMovedAt)
+          ) {
+            next[origKey] = prevRec;
+            changed = true;
+          }
+        }
+        // 还原被本次反向环路删除的旧条目
+        if (isJsonObject(prevMap[to]) && normalizePath(prevMap[to].to) === from && next[to] === undefined) {
+          next[to] = prevMap[to];
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) _writePathRemapStore(next, baseHome);
+  return { changed, ambiguous: false };
+}
+
+// 确认已提交事务所需的路径映射均已落盘（若崩在写入与恢复间被缺漏则按增量补齐）
+function _ensureCommittedRemapDelta(baseHome, tx) {
+  if (!isJsonObject(tx?.remapUndo)) return false;
+  const { remaps } = readPathRemapStore(baseHome, { forUpdate: true });
+  const next = { ...remaps };
+  let changed = false;
+  for (const [key, delta] of Object.entries(tx.remapUndo)) {
+    if (!delta || typeof delta !== "object") continue;
+    if (isJsonObject(delta.written) && !next[key]) {
+      next[key] = delta.written;
+      changed = true;
+    }
+  }
+  if (changed) _writePathRemapStore(next, baseHome);
+  return changed;
+}
+
+const VALID_MOVE_TX_PHASES = new Set(["staging", "holding", "remaps_saved", "committed"]);
+
+// 校验迁移事务日志必需结构，拒绝把 null、{} 或缺字段残缺对象当成可安全回滚或不存在的日志
+function _isValidMoveTxRecord(tx) {
+  if (!isJsonObject(tx)) return false;
+  if (typeof tx.phase !== "string" || !VALID_MOVE_TX_PHASES.has(tx.phase)) return false;
+  if (!Array.isArray(tx.items)) return false;
+  return true;
+}
+
+// 恢复上次跨项目移动因进程异常退出遗留在 `.hub-move-*` 或事务日志中的未决移动：
+// 仅以实际读取 ENOENT 作为无日志依据；任何读错、JSON 损坏、空对象或未知结构均保留现场（deferred: true）等待重试；
+// 三态核验目标提交文件：已提交则前滚并仅清理字节/时间未变的备份；暂时无法判断则保留日志、映射与文件等待可重入重试；
+// 确认未提交则按事务增量撤销本事务映射并按原路径与副本身份安全回滚，遇到路径复用或外部修改时同时保留两方
+function recoverPendingSessionFileMoves(baseHome = HOME) {
+  const txPath = resolvePendingSessionMoveTxPath(baseHome);
+  const remapPath = resolvePathRemapStorePath(baseHome);
+  if (!isFileLockHeldInProcess(remapPath)) {
+    let probeRaw;
+    try {
+      probeRaw = fs.readFileSync(txPath, "utf8");
+    } catch (probeErr) {
+      if (probeErr?.code === "ENOENT") return { recovered: false, kept: [] };
+      return withFileLockSync(remapPath, () => recoverPendingSessionFileMoves(baseHome));
+    }
+    if (probeRaw !== undefined) {
+      return withFileLockSync(remapPath, () => recoverPendingSessionFileMoves(baseHome));
+    }
+  }
+  let rawTxText;
+  try {
+    rawTxText = fs.readFileSync(txPath, "utf8");
+  } catch (readErr) {
+    if (readErr?.code === "ENOENT") return { recovered: false, kept: [] };
+    return { recovered: false, deferred: true, kept: [], error: "Unreadable pending session move journal" };
+  }
+  let tx;
+  try {
+    tx = JSON.parse(rawTxText);
+  } catch {
+    return { recovered: false, deferred: true, kept: [], error: "Corrupted pending session move journal" };
+  }
+  if (!_isValidMoveTxRecord(tx)) {
+    return { recovered: false, deferred: true, kept: [], error: "Invalid pending session move journal structure" };
+  }
+  if (tx.id && activeMoveTxIds.has(String(tx.id))) {
+    return { recovered: false, kept: [] };
+  }
+  const kept = [];
+  const items = Array.isArray(tx.items) ? tx.items : [];
+  const commitStatus = getMoveTxCommitStatus(tx, baseHome);
+  if (commitStatus === "unknown") {
+    console.warn("Hub deferred session move recovery because commit proof could not be verified:", txPath);
+    return { recovered: false, deferred: true, phase: tx.phase || "unknown", kept };
+  }
+  if (commitStatus === "committed") {
+    _ensureCommittedRemapDelta(baseHome, tx);
+    for (const item of items) {
+      if (!item?.backup) continue;
+      const origStat = parseMoveStat(item.stat);
+      const copyStat = parseMoveStat(item.copyStat);
+      try {
+        if (
+          origStat &&
+          copyStat &&
+          matchesUnchangedRegularFile(item.to, copyStat) &&
+          matchesUnchangedRegularFile(item.backup, origStat)
+        ) {
+          fs.unlinkSync(item.backup);
+          try {
+            fs.rmdirSync(path.dirname(item.backup));
+          } catch {}
+        } else if (fs.lstatSync(item.backup, { throwIfNoEntry: false })) {
+          kept.push(item.backup);
+          console.warn("Hub retained a modified move backup at", item.backup);
+        }
+      } catch {
+        if (fs.lstatSync(item.backup, { throwIfNoEntry: false })) {
+          kept.push(item.backup);
+          console.warn("Hub retained a move backup at", item.backup);
+        }
+      }
+    }
+    fs.rmSync(txPath, { force: true });
+    invalidateRelocationScanCache();
+    return { recovered: true, phase: "committed", kept };
+  }
+
+  // 确认未完成分组/拓扑提交的事务统一按事务增量撤销本事务映射，再安全回滚文件，绝不覆盖无关并发改名或独立修改
+  const undoResult = _applyRemapUndoDelta(baseHome, tx);
+  if (undoResult.ambiguous) {
+    console.warn("Hub deferred legacy session move rollback to preserve ambiguous path remap chain:", txPath);
+    return { recovered: false, deferred: true, phase: tx.phase || "unknown", kept };
+  }
+  for (const item of [...items].reverse()) {
+    const origStat = parseMoveStat(item?.stat);
+    const copyStat = parseMoveStat(item?.copyStat);
+    if (item?.backup && fs.lstatSync(item.backup, { throwIfNoEntry: false })) {
+      if (origStat && matchesRegularFile(item.backup, origStat)) {
+        try {
+          fs.linkSync(item.backup, item.from);
+          fs.unlinkSync(item.backup);
+          try {
+            fs.rmdirSync(path.dirname(item.backup));
+          } catch {}
+        } catch {
+          kept.push(item.backup);
+        }
+      } else {
+        kept.push(item.backup);
+      }
+    }
+    if (item?.to && fs.lstatSync(item.to, { throwIfNoEntry: false })) {
+      try {
+        const sameInode = Boolean(origStat && copyStat && copyStat.dev === origStat.dev && copyStat.ino === origStat.ino);
+        const destSafeToUnlink = sameInode
+          ? matchesRegularFile(item.to, copyStat)
+          : matchesUnchangedRegularFile(item.to, copyStat);
+        if (!origStat || !copyStat || !matchesRegularFile(item.from, origStat) || !destSafeToUnlink) {
+          throw new Error("preserve-destination");
+        }
+        fs.unlinkSync(item.to);
+      } catch {
+        kept.push(item.to);
+      }
+    }
+  }
+  for (const dir of [...(Array.isArray(tx.createdDirs) ? tx.createdDirs : [])].reverse()) {
+    try {
+      fs.rmdirSync(dir);
+    } catch {}
+  }
+  fs.rmSync(txPath, { force: true });
+  invalidateRelocationScanCache();
+  return { recovered: true, phase: tx.phase || "unknown", kept };
+}
+
+// 带文件签名缓存读取全局路径改名/移动重映射表（发现遗留崩溃移动日志时自动执行统一事务恢复）
 function readPathRemapStore(baseHome = HOME, { forUpdate = false } = {}) {
   const fp = resolvePathRemapStorePath(baseHome);
+  if (!isFileLockHeldInProcess(fp)) {
+    try {
+      recoverPendingSessionFileMoves(baseHome);
+    } catch {}
+  }
   const sig = statToken(fp);
   if (!forUpdate && sig === "0") return { remaps: {} };
   if (!forUpdate && cachedRemapStore.filePath === fp && cachedRemapStore.sig === sig) {
@@ -208,6 +581,21 @@ function addRemap(next, from, to, ownership) {
   const now = Date.now();
   const sep = path.sep;
 
+  // 连续改名时保留第一次离开原路径的时间，不能把后来复用旧路径的新会话也带走；同步级联目标项目根目录
+  const redirect = (rec, dest) => {
+    const prevRoot = normalizePath(rec?.projectRoot || "");
+    let nextRoot = prevRoot;
+    if (prevRoot === from) nextRoot = to;
+    else if (prevRoot && prevRoot.startsWith(from + sep)) nextRoot = normalizePath(to + prevRoot.slice(from.length));
+    return {
+      ...rec,
+      to: dest,
+      ...(nextRoot ? { projectRoot: nextRoot } : {}),
+      firstMovedAt: rec.firstMovedAt || rec.updatedAt,
+      updatedAt: now,
+    };
+  };
+
   // 1. 更新已有目标落在 oldPath（或其子路径）下的历史映射，保证多次重命名仍然一步到位
   // Fold transitive chains where an earlier target was equal to or nested inside `from`
   for (const [origKey, rec] of Object.entries(next)) {
@@ -215,12 +603,12 @@ function addRemap(next, from, to, ownership) {
     if (!prevTarget) continue;
     if (prevTarget === from) {
       if (origKey === to) delete next[origKey];
-      else next[origKey] = { ...rec, to, updatedAt: now,
+      else next[origKey] = { ...redirect(rec, to),
         ...(rec.sessionKey && rec.sessionKey === ownership?.sessionKey ? ownership : {}) };
     } else if (prevTarget.startsWith(from + sep)) {
       const cascaded = normalizePath(to + prevTarget.slice(from.length));
       if (origKey === cascaded) delete next[origKey];
-      else next[origKey] = { ...rec, to: cascaded, updatedAt: now };
+      else next[origKey] = redirect(rec, cascaded);
     }
   }
 
@@ -232,27 +620,81 @@ function addRemap(next, from, to, ownership) {
   next[from] = { to, updatedAt: now, ...ownership };
 }
 
-// 同一批路径只落盘一次。分组保存失败时恢复原映射，其他窗口不能在中间改写台账。
-function withFileRemaps(moves, baseHome, commit) {
+// 在持有 path-remaps 锁的前提下核验不存在未决或暂缓恢复的跨项目移动日志；若旧日志仍未恢复则阻断新移动以保护唯一恢复现场
+function ensureNoPendingSessionFileMoveTx(baseHome = HOME) {
+  const fp = resolvePathRemapStorePath(baseHome);
+  if (!isFileLockHeldInProcess(fp)) {
+    return withFileLockSync(fp, () => ensureNoPendingSessionFileMoveTx(baseHome));
+  }
+  const txPath = resolvePendingSessionMoveTxPath(baseHome);
+  const recovery = recoverPendingSessionFileMoves(baseHome);
+  let stillPresent = false;
+  try {
+    fs.readFileSync(txPath, "utf8");
+    stillPresent = true;
+  } catch (err) {
+    if (err?.code !== "ENOENT") stillPresent = true;
+  }
+  if (recovery?.deferred || stillPresent) {
+    throw Object.assign(
+      new Error(
+        `Cannot start a new session file move while an earlier recovery journal is still pending at ${txPath}. Retry after the journal becomes readable.`
+      ),
+      { code: "PENDING_MOVE_RECOVERY_DEFERRED", journalPath: txPath }
+    );
+  }
+}
+
+// 同一批路径只落盘一次。支持先计算事务单键增量再落盘，失败时按增量撤销本事务条目，不覆盖其他窗口改名。
+function withFileRemaps(moves, baseHome, commit, txId = "") {
   const fp = resolvePathRemapStorePath(baseHome);
   return withFileLockSync(fp, () => {
+    ensureNoPendingSessionFileMoveTx(baseHome);
     const { remaps } = readPathRemapStore(baseHome, { forUpdate: true });
     let saved = false;
-    try {
-      return commit(() => {
-        const next = { ...remaps };
-        for (const { from, to, key, destination } of moves) {
-          // 落盘时目标已就位，跨卷复制也按目标卷文件身份记录。
-          addRemap(next, from, to, {
-            sessionKey: key, projectIdentity: destination?.diskIdentity,
-            fileIdentity: fileIdentity(fs.lstatSync(to, { bigint: true }), true),
-          });
+    let committed = false;
+    let preparedNext = null;
+    let preparedUndo = null;
+    const markCommitted = () => {
+      committed = true;
+    };
+    const computePlan = () => {
+      if (preparedNext && preparedUndo) return { next: preparedNext, undo: preparedUndo };
+      const next = { ...remaps };
+      for (const { from, to, key, destination } of moves) {
+        // 落盘时目标已就位，跨卷复制也按目标卷文件身份记录，同时登记目标项目根路径、磁盘身份与事务 ID 供后续防冒用与增量回滚。
+        addRemap(next, from, to, {
+          sessionKey: key,
+          projectIdentity: destination?.diskIdentity,
+          ...(destination?.path ? { projectRoot: normalizePath(destination.path) } : {}),
+          fileIdentity: fileIdentity(fs.lstatSync(to, { bigint: true }), true),
+          ...(txId ? { txId } : {}),
+        });
+      }
+      const undo = {};
+      const keys = new Set([...Object.keys(remaps), ...Object.keys(next)]);
+      for (const key of keys) {
+        const prev = remaps[key] ?? null;
+        const written = next[key] ?? null;
+        if (JSON.stringify(prev) !== JSON.stringify(written)) {
+          if (written && txId && !written.txId) next[key] = { ...written, txId };
+          undo[key] = { prev, written: next[key] ?? null };
         }
-        _writePathRemapStore(next, baseHome);
-        saved = true;
-      });
+      }
+      preparedNext = next;
+      preparedUndo = undo;
+      return { next, undo };
+    };
+    const prepareRemaps = () => computePlan().undo;
+    const saveRemaps = () => {
+      const { next } = computePlan();
+      _writePathRemapStore(next, baseHome);
+      saved = true;
+    };
+    try {
+      return commit(saveRemaps, prepareRemaps, markCommitted);
     } catch (error) {
-      if (saved) _writePathRemapStore(remaps, baseHome);
+      if (saved && preparedUndo && !committed) _applyRemapUndoDelta(baseHome, { id: txId, remapUndo: preparedUndo });
       throw error;
     } finally {
       invalidateRelocationScanCache();
@@ -270,6 +712,9 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
 
   const fp = resolvePathRemapStorePath(baseHome);
   return withFileLockSync(fp, () => {
+    if (fs.existsSync(resolvePendingSessionMoveTxPath(baseHome))) {
+      recoverPendingSessionFileMoves(baseHome);
+    }
     if (expectedIdentity && readDirectoryIdentity(to) !== expectedIdentity) return false;
     const store = readPathRemapStore(baseHome, { forUpdate: true });
     // Finder 扫描与取得锁之间，源路径可能已被复用、目标也可能被替换。按节点重新核验文件和目录。
@@ -297,29 +742,58 @@ function recordPathRemap(oldPath, newPath, baseHome = HOME, expectedIdentity = "
   });
 }
 
-// 按精确路径或最长父目录前缀解析改名映射。每条规则只能用一次，避免循环及无限目录展开。
-function applyPathRemaps(rawPath, baseHome = HOME, sessionKey = "") {
+// 解析路径改名映射并返回命中记录及归属关系，供 `applyPathRemaps` 与 `resolveTrackedFilePath` 共享同一解析链路
+function resolvePathRemapInfo(rawPath, baseHome = HOME, sessionKey = "") {
   let cur = normalizePath(rawPath);
-  if (!cur) return "";
+  if (!cur) return { path: "", matchedRecord: null, differentOwner: false };
   const { remaps } = readPathRemapStore(baseHome);
   let applied;
+  let matchedRecord = null;
+  let matchedDifferentOwner = false;
   for (;;) {
     let prefix = cur;
     while (!remaps[prefix]?.to) {
       const parent = path.dirname(prefix);
-      if (parent === prefix) return cur;
+      if (parent === prefix) return { path: cur, matchedRecord, differentOwner: matchedDifferentOwner };
       prefix = parent;
     }
     if (applied?.has(prefix)) break;
     (applied ??= new Set()).add(prefix);
     const record = remaps[prefix];
     // 祖先目录先移动、文件后移动时，也要对第二跳做会话归属核验。
-    const differentOwner = sessionKey && record.sessionKey && record.sessionKey !== sessionKey;
+    const differentOwner = Boolean(sessionKey && record.sessionKey && record.sessionKey !== sessionKey);
     if (differentOwner && isExistingFile(cur)) break;
+    matchedRecord = record;
+    matchedDifferentOwner = differentOwner;
     const dest = (differentOwner && record.replacement) || record.to;
     cur = normalizePath(dest + cur.slice(prefix.length));
   }
-  return cur;
+  return { path: cur, matchedRecord, differentOwner: matchedDifferentOwner };
+}
+
+// 按精确路径或最长父目录前缀解析改名映射。每条规则只能用一次，避免循环及无限目录展开。
+function applyPathRemaps(rawPath, baseHome = HOME, sessionKey = "") {
+  return resolvePathRemapInfo(rawPath, baseHome, sessionKey).path;
+}
+
+// 核验跨项目移动映射目标所在目录的磁盘身份是否仍匹配落盘时的 `projectIdentity`，
+// 防止目标目录迁出发现范围后原址新建同名目录/同名异内容文件冒用历史归属
+function _matchesMappedProjectIdentity(mappedPath, record, baseHome = HOME) {
+  const expectedId = String(record?.projectIdentity || "").trim();
+  if (!expectedId) return true;
+  const recordedRoot = normalizePath(record?.projectRoot || "");
+  if (recordedRoot && (mappedPath === recordedRoot || isStrictSubpath(recordedRoot, mappedPath))) {
+    return readDirectoryIdentity(recordedRoot) === expectedId;
+  }
+  // 兼容不含 projectRoot 的旧版映射记录：沿祖先目录逐层向上核验至宽泛根目录边界，支持深层子目录且绝不扫描用户磁盘
+  let dir = normalizePath(path.dirname(mappedPath));
+  while (dir && !isTooBroadDir(dir, baseHome)) {
+    if (readDirectoryIdentity(dir) === expectedId) return true;
+    const parent = normalizePath(path.dirname(dir));
+    if (!parent || parent === dir) break;
+    dir = parent;
+  }
+  return false;
 }
 
 // 清空基于目录 Inode 的短期搬迁扫描缓存
@@ -395,10 +869,37 @@ function _scanRootInodes(searchRoot) {
   return byInode;
 }
 
-// 解析会话引用的历史文件路径：先查改名映射表，若在 Finder 或终端里被直接移动则通过文件 Inode 找回新位置
+// 解析会话引用的历史文件路径：先查改名映射表并核验跨项目目录身份，若在 Finder 或终端里被直接移动则通过文件 Inode 找回新位置
 function resolveTrackedFilePath(rawPath, { sessionKey, projectPath = "", baseHome = HOME, binding } = {}) {
   const orig = normalizePath(rawPath);
   if (!orig) return "";
+
+  const remapCheck = binding && binding.literal
+    ? { path: "", matchedRecord: null, differentOwner: false }
+    : resolvePathRemapInfo(binding ? binding.path : orig, baseHome, sessionKey);
+  const mismatchKey = `${baseHome || HOME}\0${sessionKey || ""}\0${orig}`;
+  if (remapCheck.matchedRecord?.projectIdentity && !remapCheck.differentOwner) {
+    if (!_matchesMappedProjectIdentity(remapCheck.path, remapCheck.matchedRecord, baseHome)) {
+      // 目标目录身份失配：保留原映射记录并登记提示，绝不把原址同名替身当成原件，也不猜测或扫描用户磁盘
+      relocationMismatches.set(mismatchKey, {
+        originalPath: orig,
+        mappedPath: remapCheck.path,
+        sessionKey: sessionKey || "",
+        expectedProjectIdentity: remapCheck.matchedRecord.projectIdentity,
+        expectedProjectRoot: remapCheck.matchedRecord.projectRoot || "",
+        actualProjectIdentity: remapCheck.matchedRecord.projectRoot
+          ? readDirectoryIdentity(remapCheck.matchedRecord.projectRoot)
+          : "",
+        reason: "project_identity_mismatch",
+        hint: "Mapped target folder identity changed; relocate the original project directory instead of using the replacement path.",
+        detectedAt: Date.now(),
+      });
+      return "";
+    }
+    relocationMismatches.delete(mismatchKey);
+  } else {
+    relocationMismatches.delete(mismatchKey);
+  }
 
   const mapped = binding ? boundPath(binding, sessionKey, baseHome) : historicalPath(orig, sessionKey, baseHome);
   let stat;
@@ -1486,6 +1987,15 @@ module.exports = {
   fileIdentity,
   setGitFileRenames,
   resolvePathRemapStorePath,
+  resolvePendingSessionMoveTxPath,
+  serializeMoveStat,
+  parseMoveStat,
+  matchesUnchangedRegularFile,
+  markActiveMoveTx,
+  unmarkActiveMoveTx,
+  recoverPendingSessionFileMoves,
+  ensureNoPendingSessionFileMoveTx,
+  getRelocationMismatches,
   readPathRemapStore,
   recordPathRemap,
   withFileRemaps,

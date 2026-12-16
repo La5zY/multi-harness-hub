@@ -258,9 +258,32 @@ class BaseProvider {
   // Unified prompt handoff: Side Chat extension first, falling back to integrated CLI terminal
   async sendPrompt(vscodeApi, bridge, options = {}) {
     if (options.sideChatHandoff) {
-      if (this.id !== "codex") return { ok: false, accepted: false, error: "Codex Side Chat is required" };
-      const result = await this.sendPromptInExtension(vscodeApi, options);
-      return result || { ok: false, accepted: false, error: "Codex Side Chat handoff failed" };
+      const result = await this.sendPromptInExtension(vscodeApi, { ...options, taskDispatch: true });
+      const confirmed =
+        result &&
+        typeof result === "object" &&
+        result.ok === true &&
+        result.accepted === true &&
+        Boolean(result.sessionId) &&
+        !["prefill", "clipboard-fallback", "terminal"].includes(result.via);
+      if (confirmed) {
+        return {
+          ...result,
+          ok: true,
+          accepted: true,
+          via: result.via || "extension",
+        };
+      }
+      if (result && typeof result === "object") {
+        return {
+          ...result,
+          ok: false,
+          accepted: result.uncertain ? null : false,
+          harnessName: this.name,
+          error: result.error || `${this.name} Side Chat handoff was not confirmed`,
+        };
+      }
+      return { ok: false, accepted: false, dispatched: false, harnessName: this.name, error: `${this.name} Side Chat handoff failed` };
     }
     const requestedMode = options.mode || "auto";
     const caps = this.detectCapabilities(vscodeApi);
@@ -300,6 +323,28 @@ class BaseProvider {
           error: extRes.error || `${this.name} turn timed out after dispatch`,
         };
       }
+      // 显式指定扩展侧聊通道时，扩展投递失败不得静默切换到集成终端或剪贴板，必须由用户明确决定
+      if (requestedMode === "extension") {
+        return {
+          ...(extRes && typeof extRes === "object" ? extRes : {}),
+          ok: false,
+          accepted: extRes?.uncertain ? null : false,
+          dispatched: extRes?.dispatched === false ? false : extRes?.dispatched,
+          via: extRes?.via || "extension",
+          harnessName: this.name,
+          error: extRes?.error || `${this.name} Side Chat extension could not deliver this request`,
+        };
+      }
+    }
+    if (requestedMode === "extension") {
+      return {
+        ok: false,
+        accepted: false,
+        dispatched: false,
+        via: "extension",
+        harnessName: this.name,
+        error: `${this.name} Side Chat extension is not available in this window`,
+      };
     }
 
     // 用户已离开当前窗口时，失败的投递不能再拉起终端或改写剪贴板。
@@ -424,17 +469,33 @@ class BaseProvider {
       if (await tryExtension()) return { ok: true, via: "extension" };
       if (options.nativeSessionOnly) return { ok: false, error: `Unable to open the target conversation in ${this.name} Side Chat` };
       if (await tryTerminal()) return { ok: true, via: "terminal" };
-      return { ok: false, error: `${this.name} VS Code extension or local CLI not installed` };
+      return {
+        ok: false,
+        error:
+          caps.hasExtension || caps.hasCli
+            ? `Detected ${this.name}, but failed to open it via VS Code extension or CLI`
+            : `${this.name} VS Code extension or local CLI not installed`,
+      };
     }
 
     if (requestedMode === "terminal") {
       if (await tryTerminal()) return { ok: true, via: "terminal" };
-      return { ok: false, error: `${this.name} CLI binary not found on PATH` };
+      return {
+        ok: false,
+        error: caps.hasCli
+          ? `Detected ${this.name} CLI, but failed to launch it in the terminal`
+          : `${this.name} CLI binary not found on PATH`,
+      };
     }
 
     if (requestedMode === "desktop") {
       if (await tryDesktop()) return { ok: true, via: "desktop" };
-      return { ok: false, error: `${this.name} Desktop application not found` };
+      return {
+        ok: false,
+        error: caps.hasDesktopApp
+          ? `Detected ${this.name} Desktop app, but failed to open it`
+          : `${this.name} Desktop application not found`,
+      };
     }
 
     // auto 策略：有扩展优先走右侧 Side Chat，否则自动降级到集成终端 CLI 或桌面端
@@ -443,6 +504,17 @@ class BaseProvider {
     if (await tryTerminal()) return { ok: true, via: "terminal" };
     if (await tryDesktop()) return { ok: true, via: "desktop" };
 
+    const detectedChannels = [
+      caps.hasExtension ? "VS Code extension" : "",
+      caps.hasCli ? "CLI" : "",
+      caps.hasDesktopApp ? "Desktop app" : "",
+    ].filter(Boolean);
+    if (detectedChannels.length > 0) {
+      return {
+        ok: false,
+        error: `Detected ${this.name} (${detectedChannels.join(", ")}), but could not open the conversation in this window`,
+      };
+    }
     return {
       ok: false,
       error: `No ${this.name} VS Code extension, CLI, or Desktop app detected`,

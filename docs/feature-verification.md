@@ -64,7 +64,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 代号 | 可执行用例与证据 |
 | --- | --- |
 | 总 | `node test/hub.test.js`。主用例区分纯断言、文件/SQLite/Git 集成、真实 stdio、HTTP/SSE，以及源码字符串契约；不要把总用例数视为端到端场景数。 |
-| 契 | `node --test test/platform/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 40 个工具，检查返回值、临时文件、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
+| 契 | `node --test test/platform/featureContracts.test.js`。检查所有公开命令和菜单/快捷键、三个 Webview 的消息和接收方完全对应；另外通过真实 JSON-RPC 处理器逐个调用 42 个工具，检查返回值、临时文件、编队契约、看板和房间状态。正常协作者授权与模拟场景分别标注。 |
 | 导 | `test/sessions/sessionFocus.test.js`、`test/sessions/codexActivity.test.js`、`test/sessions/windowSessionStores.test.js` 检查窗口隔离、并发活动、点击优先级、读标记和焦点。`test/ui/mergedHistoryEditor.ui.test.js` 重载隔离的 VS Code，检查左侧高亮及发给原生侧聊的目标 ID。 |
 | 项 | `test/projects/workspaceProjects.test.js`、`test/projects/globalProjects.test.js`、`test/projects/projectNesting.test.js`、`test/projects/projectFolderSync.test.js`、`test/projects/projectDeletionAndRecovery.test.js`。使用临时原生记录、磁盘项目、损坏元数据与并发进程。 |
 | 并 | `test/history/mergedMemory.test.js`、`test/history/sessionGroups.test.js`、`test/history/sessionGroupController.test.js`、`test/history/mergedSessionHistory.test.js`、`test/history/nativePublicHistory.test.js`。检查编辑分组、原生记录和公共历史、附件边界。 |
@@ -92,6 +92,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `switchClaude` | 直接切到 Claude Code | 总，模拟提供方路由通过 |
 | `mergeSessionHistories` | 指定保留入口和原生来源，跨项目时可预览并确认移动文件 | 并，模拟选择器，检查磁盘、映射与分组 |
 | `viewMergedMemory` | 查看新增会话数、实际移动数、来源答复、置顶项和目标 Git 快照。支持复制交接摘录、筛选记忆、追溯引用、处理冲突和编辑 | `test/history/mergedMemory.test.js`、`test/history/mergedMemoryFusion.test.js`、`test/ui/mergedMemory.ui.test.js`、`test/ui/projectSidebar.ui.test.js` 覆盖旧组、三端公开记录、分组修改和 Chromium 交互 |
+| `viewMergedMemory` 内的 OpenAI Skydive · Manual | 预览沿用可见进度，可主动加入受信任目标项目的置顶段。确认后仅复制编辑框内容，最多 12,000 个 UTF-16 码元。手动回传按本组笔记保存，含来源标记共 4,000 个码元，不自动置顶 | `test/history/mergedMemory.test.js` 检查项目隔离、来源变化、过期请求与回传边界。`test/ui/mergedMemory.ui.test.js` 使用 Chromium 和模拟剪贴板检查审阅、取消、复制与回传。未连接 Skydive 或验证外部接收 |
 | `viewMergedHistory` | 显式打开只读历史，支持分页、刷新和嵌入图预览 | 并、屏，分页、图片授权和阅读器路由通过 |
 | `dissolveHistoryGroup` | 解除 Hub 分组，保留原生会话和文件当前位置 | 并，实测持久化 |
 | `refreshSessions` | 重新采集原生项目与会话；保留手动选择 | 总、导，模拟通过 |
@@ -131,8 +132,8 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | 协作 | `collaborate`；`openProjectMemory`、`beginSideChatDrop`、`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、松手时记录目标，投递前逐件复核会话及回执 |
 | Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openSetup` | 导、总验证项目过滤、跨入口导航与状态；真实终端单列未验 |
 | Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
-| Nexus 任务 | `cycleDagTaskStatus`；`dispatchDagTask` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
-| Nexus 自动工作流 | `workflowAction` | `projectWorkflow.test.js` 覆盖授权、按依赖交接、人工检查点、返工、暂停与并发窗口。CLI 测试使用隔离回执，真实账号的额度和服务可用性需在运行时确认 |
+| Nexus 任务 | `cycleDagTaskStatus`；`setDagTaskStatus`；`dispatchDagTask`；`resolveTaskDispatch` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
+| Nexus 自动工作流与主界面编队工作台 | `workflowAction`；`summonSquadInline`；`saveCharterInline`；`clearCharterInline`；`savePresetInline`；`deletePresetInline` | 主画布原生内置 `Squad` 编队与流水线 Bento 区块（闲置时自动隐藏，顶栏 `Squad` 一键展开），支持主界面内联输入任务召唤编队、编辑项目专属角色与绑定会话、按需收藏/删除模板、拓扑排序步骤卡及同步 `SHARED_MEMORY.md` 通知职责变更。`projectWorkflow.test.js` 覆盖三端真实路由、授权、目录节点校验、原子提交回滚、人工检查点与并发窗口 |
 | Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`openFeedSettings` | 总用固定 RSS、Atom 和论文输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
 | 轮次栏 | `ready`、`setRailUiState`、`attachDroppedFiles`、`jumpToSessionTurn`、`turnRange` | 滚轮、方向键及轮次号按需读取连续范围。圆点可定位公开提问和答复，原生视口单独核验。拖放不触发跳转，过期回执不移动选中环。 |
 
@@ -161,7 +162,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 
 四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideTurnRail.antigravity`、`.codex`、`.claude`。侧聊视图还依赖该宿主已安装、Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。
 
-## MCP 的 40 个工具
+## MCP 的 42 个工具
 
 契的用例执行 `tools/call`，并比较已调用名称集合与实际注册表。下面给出各工具的主断言；总另外在真实子进程中跑 stdio 握手与部分调用。无有效外部模型账户、原生会话或跨机网络的项目单列验证边界。
 
@@ -170,6 +171,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `hub_list_projects` | 契检查首条 Claude 对话未建项目，手动登记后项目 ID 与目录匹配 |
 | `hub_ask_peer_agent` | 实测临时评审中的递归被拒；模型实际响应依赖用户的 CLI 和登录 |
 | `hub_handoff_to_codex` | 实测临时评审内禁止持久交接；接另验当前窗口、指定历史、派发去重与不确定回执 |
+| `hub_handoff_to_session` | 使用模拟接收端验证 Antigravity、Codex、Claude Code 三端双向持久侧聊回传与 `targetRoleId` 角色自动寻址，拦截自我回环及临时评审内投递，同步写入项目协同台账 |
 | `hub_list_sessions` | 契检查未登记的普通会话只在无项目筛选时可见，登记后按项目和 Claude 筛选可找到原会话 |
 | `hub_read_peer_session` | 实测读取合成 Claude 会话 ID；不存在的会话返回错误。并、导、总验证公共历史/活动组件 |
 | `hub_resolve_mention` | 实测新建文档的 mention URI 能还原原制品 ID |
@@ -182,6 +184,7 @@ Windows 托管测试曾复现同长度、同时间戳的轮次更改仍显示旧
 | `hub_task_upsert` | 实测新增依赖任务，环/不存在的依赖被拒，原文件保持一致 |
 | `hub_task_update_status` | 实测标记完成与读回，迟到的派单回执不能覆盖完成状态 |
 | `hub_task_delete` | 实测删除节点后其他任务的相应依赖边一起删除 |
+| `hub_squad_orchestrate` | 实测按任务目标智能推荐阵型、持久化角色契约与会话绑定、跨项目保存/删除可复用预设、同步写入 `SHARED_MEMORY.md` 角色表、生成职责变更召唤简报，并支持 `advance_loop` 推进 Builder ⇄ Reviewer 自动返工闭环（含最大轮次硬熔断与最终人工放行门禁，临时评审内禁止侧聊投递） |
 | `hub_studio_list` | 实测同一项目创建三种制品，再次列表计数为 3 |
 | `hub_studio_delete` | 实测删除目标文档后列表减少、按 ID 再读返回错误 |
 | `hub_deck_create` | 实测创建带演示页的幻灯片，返回制品 ID |

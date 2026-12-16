@@ -11,11 +11,12 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { ProviderRegistry } = require("./providers/harnessProviderRegistry");
-const { isTrustedLocalWorkspace, useResourceProject } = require("./services/workspaceProjects");
+const { isTrustedLocalWorkspace, useResourceProject, listVerifiedRegisteredProjectRoots } = require("./services/workspaceProjects");
 const { trackGitFileRenames } = require("./services/gitFileRenames");
 const { WorkspaceBridge, readHubConfig, detectActiveSideChatHarness } = require("./services/workspaceBridge");
 const { registerSideChatWindow } = require("./core/sideChatTransport");
-const { sendCodexHandoff } = require("./services/codexHandoff");
+const { sameHandoffProject } = require("./core/handoffRouting");
+const { sendSideChatHandoff, notifyUncertainHandoffForReview } = require("./services/codexHandoff");
 const { SessionGroupController } = require("./services/sessionGroupController");
 const { makeSessionStore, makeSeenSessionStore, createPostMountActions } = require("./core/windowSessionStores");
 const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
@@ -224,18 +225,38 @@ function activate(context) {
   };
   const getHandoffProjects = () => {
     if (!isTrustedLocalWorkspace(vscode)) return [];
-    return (vscode.workspace.workspaceFolders || []).filter((folder) => folder.uri.scheme === "file")
+    return (vscode.workspace.workspaceFolders || [])
+      .filter((folder) => folder.uri.scheme === "file")
       .map((folder) => folder.uri.fsPath);
   };
+  const getStandaloneRegisteredProjects = () => {
+    if (!isTrustedLocalWorkspace(vscode) || vscode.workspace.workspaceFile) return [];
+    const folders = getHandoffProjects();
+    if (folders.length !== 1 || !sameHandoffProject(folders[0], resolveStandaloneWorkspaceDir())) return [];
+    return listVerifiedRegisteredProjectRoots();
+  };
   // 在目标窗口接收接续请求，传输层每次都重新检查工作区归属。
-  const onHandoff = (request) => {
+  const onHandoff = async (request) => {
     viewProvider?.cancelSessionRestore();
-    return sendCodexHandoff({ registry, vscode, bridge }, request);
+    const res = await sendSideChatHandoff({ registry, vscode, bridge }, request);
+    if ((res?.uncertain === true || res?.code === "HANDOFF_UNCERTAIN_PENDING") && res?.actionId) {
+      notifyUncertainHandoffForReview({
+        vscode,
+        registry,
+        projectPath: request.projectPath,
+        targetHarness: String(request.targetHarness || "codex").trim().toLowerCase(),
+        actionId: res.actionId,
+      });
+    }
+    return res;
   };
   whenLocalWorkspaceTrusted(() => {
     try {
       const handoffWindow = registerSideChatWindow({
-        getProjects: getHandoffProjects, isFocused: () => vscode.window.state.focused, onDispatch: onHandoff,
+        getProjects: getHandoffProjects,
+        getRegisteredProjects: getStandaloneRegisteredProjects,
+        isFocused: () => vscode.window.state.focused,
+        onDispatch: onHandoff,
       });
       context.subscriptions.push(handoffWindow);
       handoffWindow.ready.catch((error) => console.warn("Side Chat handoff unavailable:", error.message));
@@ -249,12 +270,20 @@ function activate(context) {
   const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
 
   const initialDefaultHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
+  let turnRails = [];
 
-  // 综合左侧用户最近切换与右侧面板实际可见状态，解析当前活跃的 AI 模型标识
+  // 综合右侧实时可见面板、左侧用户最近切换与状态库记录，解析当前活跃的 AI 模型标识
   const resolveActiveHarness = () => {
     const { harness, lastSwitchAt } = viewProvider
       ? viewProvider.getActiveHarnessState()
       : { harness: initialDefaultHarness, lastSwitchAt: 0 };
+    if (viewProvider?._isSessionLaunchLocked?.()) {
+      return harness;
+    }
+    const visibleRail = turnRails.find((r) => r._view?.visible);
+    if (visibleRail && (!lastSwitchAt || Date.now() - lastSwitchAt >= 1200 || visibleRail._harness === harness)) {
+      return visibleRail._harness;
+    }
     return detectActiveSideChatHarness({
       storageFsPath: context.storageUri?.fsPath || "",
       globalStorageFsPath: context.globalStorageUri?.fsPath || "",
@@ -306,7 +335,7 @@ function activate(context) {
       ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "all") : "off"
   );
   configureFinderDrops();
-  const turnRails = ["antigravity", "codex", "claude"].map(
+  turnRails = ["antigravity", "codex", "claude"].map(
     (harnessId) =>
       new SideChatTurnRailProvider({
         finderDrops,
@@ -539,10 +568,10 @@ function activate(context) {
   };
 
   // 本地会话和文件变动只更新工作状态。订阅源由简报自己的刷新按钮和计时器管理。
-  const refreshSessions = () => {
+  const refreshSessions = (retryFolders = false) => {
     invalidateGitCache();
     registry.invalidateAll();
-    viewProvider.pushState(false, true);
+    viewProvider.pushState(false, true, retryFolders);
     welcomePanel.pushNexusState(true);
     refreshTurnRails(true);
   };
@@ -1072,6 +1101,8 @@ function activate(context) {
       });
     whenLocalWorkspaceTrusted(() => {
       ensureNativeThinkingEnabled();
+      // 即使侧栏收起，也要在启动时发现上次关闭期间的目录移动。
+      viewProvider.pushState(false, false);
       if (context.extensionPath) {
         registerBuiltinHubMcpServer({
           serverScriptPath: path.join(context.extensionPath, "src", "mcp", "hubMcpServer.js"),
@@ -1353,7 +1384,7 @@ function activate(context) {
     vscode.commands.registerCommand("harnessHub.viewMergedHistory", (id, options) => sessionGroups.open(id, options)),
     vscode.commands.registerCommand("harnessHub.viewMergedMemory", key => sessionGroups.openMemory(key)),
     vscode.commands.registerCommand("harnessHub.dissolveHistoryGroup", id => sessionGroups.ungroup(id)),
-    vscode.commands.registerCommand("harnessHub.refreshSessions", refreshSessions),
+    vscode.commands.registerCommand("harnessHub.refreshSessions", () => refreshSessions(true)),
     vscode.commands.registerCommand("harnessHub.setupWorkbench", () => {
       const snap = registry.loadAll();
       return bridge.showSetupWizard(registry, {

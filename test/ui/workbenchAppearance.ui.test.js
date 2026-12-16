@@ -7,9 +7,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { setTimeout: delay } = require("node:timers/promises");
+const { assertStandaloneCodeHost } = require("./fixtures/standaloneCodeHost");
 
 // 读取隔离版原生 Explorer 的分栏 DOM，避免手写结构长期滞后于宿主升级。
 async function captureExplorer(chromium) {
+  assertStandaloneCodeHost();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-render-"));
   const workspace = path.join(dir, "Conversations");
   const profile = path.join(dir, "profile");

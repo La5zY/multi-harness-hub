@@ -14,7 +14,7 @@ const DISPATCH_TIMEOUT_MS = 100_000;
 const PROBE_TIMEOUT_MS = 1_200;
 const HEARTBEAT_MS = 5_000;
 const LEASE_MS = 20_000;
-const REQUEST_KEYS = new Set(["projectPath", "prompt", "mode", "taskId", "sourceHarness", "sourceSessionId", "targetSessionId", "targetTitle"]);
+const REQUEST_KEYS = new Set(["projectPath", "prompt", "mode", "taskId", "sourceHarness", "sourceSessionId", "targetHarness", "targetSessionId", "targetTitle"]);
 
 // 仅在本用户的私有注册目录保存窗口的随机密钥和回环端口。
 function registry(baseHome) {
@@ -43,6 +43,7 @@ function valid(input) {
     && Buffer.byteLength(input.prompt) <= 96 * 1024
     && typeof input.projectPath === "string" && input.projectPath.length <= 8192
     && [undefined, "auto", "continue", "new"].includes(input.mode)
+    && [undefined, "antigravity", "codex", "claude"].includes(input.targetHarness)
     && ["taskId", "sourceHarness", "sourceSessionId", "targetSessionId", "targetTitle"].every((k) =>
       input[k] === undefined || (typeof input[k] === "string" && input[k].length <= 1024));
 }
@@ -82,12 +83,13 @@ function cliHook() {
   return process.env.VSCODE_IPC_HOOK_CLI || process.env.IPC_HOOK_CLI || "";
 }
 
-// 注册当前窗口，探测与实际投递时均重新检查窗口当前打开的工作区。
-function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocused, onDispatch }) {
+// 注册当前窗口，探测与实际投递时均重新检查窗口当前打开的工作区（支持独立 Hub 窗口承接已登记项目）。
+function registerSideChatWindow({ baseHome = os.homedir(), getProjects, getRegisteredProjects = () => [], isFocused, onDispatch }) {
   const key = crypto.randomBytes(32);
   const hook = cliHook();
   const file = path.join(registry(baseHome), crypto.randomUUID() + ".json");
   const seen = new Map();
+  const activeControllers = new Set();
   let disposed = false;
   let heartbeat;
   const server = http.createServer(async (req, res) => {
@@ -102,15 +104,18 @@ function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocuse
       for (const [id, expires] of seen) if (expires < now) seen.delete(id);
       seen.set(data.id, data.at + 15000);
       const project = canonical(data.projectPath);
-      const matches = !!project && (await getProjects()).some((p) => canonical(p) === project);
+      const direct = !!project && (await getProjects()).some((p) => canonical(p) === project);
+      const registered = !direct && !!project && (await getRegisteredProjects()).some((p) => canonical(p) === project);
+      const matches = direct || registered;
       let result;
       if (disposed || res.destroyed || Date.now() >= data.at + (data.op === "probe" ? PROBE_TIMEOUT_MS : DISPATCH_TIMEOUT_MS)) {
         throw new Error();
       }
       if (data.op === "probe") {
-        result = { ok: true, matches, focused: Boolean(await isFocused()), hook };
+        result = { ok: true, matches, direct, focused: Boolean(await isFocused()), hook };
       } else if (data.op === "dispatch" && matches && valid(data.request) && canonical(data.request.projectPath) === project) {
         const controller = new AbortController();
+        activeControllers.add(controller);
         // 连接断开时取消当前请求。
         const disconnect = () => controller.abort();
         res.once("close", disconnect);
@@ -119,6 +124,7 @@ function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocuse
             deadline: data.at + DISPATCH_TIMEOUT_MS, signal: controller.signal });
         } finally {
           res.off("close", disconnect);
+          activeControllers.delete(controller);
         }
       } else {
         result = { ok: false, error: "Side Chat request or workspace no longer matches" };
@@ -159,6 +165,10 @@ function registerSideChatWindow({ baseHome = os.homedir(), getProjects, isFocuse
   // 释放传输服务及其监听资源。
   return { ready, dispose() {
     disposed = true;
+    for (const controller of activeControllers) {
+      try { controller.abort(); } catch {}
+    }
+    activeControllers.clear();
     clearInterval(heartbeat);
     fs.rmSync(file, { force: true });
     if (server.listening) {
@@ -228,9 +238,9 @@ async function dispatchToSideChatWindow({ baseHome = os.homedir(), ...request })
         continue;
       }
     }
-    // 已继承 CLI 管道的窗口先探测；同一管道内仍需排除同项目歧义。
+    // 已继承 CLI 管道的直接项目窗口优先；若当前管道仅命中独立聚合窗口，继续探测其他管道中的直接项目窗口。
     const preferred = entries.filter((entry) => hook && entry.hook === hook);
-    const groups = [preferred, entries.filter((entry) => !preferred.includes(entry))];
+    const groups = [preferred, entries.filter((entry) => !preferred.includes(entry))].filter((g) => g.length > 0);
     let targets = [];
     for (const group of groups) {
       const probes = await Promise.all(group.map(async (entry) => {
@@ -242,8 +252,14 @@ async function dispatchToSideChatWindow({ baseHome = os.homedir(), ...request })
           throw error;
         }
       }));
-      targets = probes.filter(Boolean);
-      if (targets.length) break;
+      targets.push(...probes.filter(Boolean));
+      if (targets.some((item) => item.direct)) break;
+    }
+    if (targets.length > 1 && targets.some((item) => item.direct)) {
+      targets = targets.filter((item) => item.direct);
+    }
+    if (targets.length > 1 && hook && targets.some((item) => item.entry.hook === hook)) {
+      targets = targets.filter((item) => item.entry.hook === hook);
     }
     if (targets.length > 1) targets = targets.filter((item) => item.focused);
     if (targets.length !== 1) return { ok: false, error: "No unique open Side Chat window for this workspace" };

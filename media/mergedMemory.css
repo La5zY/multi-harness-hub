@@ -67,7 +67,8 @@ header > div:first-child { flex: 1 1 220px; }
 .progress-git { margin-top: 6px; color: var(--dim); }
 .progress small { margin-top: 12px; color: var(--accent); }
 .progress p { margin: 2px 0 8px; white-space: pre-line; }
-.progress button { margin-top: 4px; }
+.progress > .actions { margin-top: 10px; column-gap: 16px; }
+.manual span { color: var(--accent); font-weight: 600; }
 .notice { white-space: pre-wrap; border-left: 2px solid var(--warning); padding: 4px 12px; margin-top: 16px; }
 [aria-busy="true"] .notice { border-color: var(--accent); }
 .layout { display: grid; grid-template-columns: minmax(190px, 25%) 1fr; gap: clamp(22px, 4vw, 52px); margin-top: 22px; }
@@ -116,7 +117,11 @@ dialog {
   color: var(--ink);
 }
 dialog::backdrop { background: #0006; }
+dialog.handoff { width: min(660px, calc(100vw - 28px)); }
+.handoff textarea { max-height: 45vh; }
+.guidance { color: var(--dim); }
 form { display: grid; gap: 12px; }
+form > button { justify-self: start; }
 form h2, form .notice { margin: 0; }
 form .actions { justify-content: flex-end; }
 textarea { resize: vertical; }

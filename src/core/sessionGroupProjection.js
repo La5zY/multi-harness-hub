@@ -18,16 +18,22 @@ function projectSessionGroups(data, groups, selectedKey = "") {
   for (const group of groups) {
     const target = byKey.get(group.targetKey);
     if (!target) continue;
-    const states = new Set([target.activityState]);
+    const members = [target];
     for (const key of group.sourceKeys) {
       const source = byKey.get(key);
       if (source) {
         hidden.set(key, group.targetKey);
-        states.add(source.activityState);
+        members.push(source);
       }
     }
-    const activityState = ["running", "needs_you", "unread"].find(s => states.has(s)) || target.activityState;
+    // 同组只显示一盏灯。保留触发该状态的会话名，避免把来源会话的工作误认为主会话在执行。
+    const activityState = ["running", "needs_you", "unread"].find(state =>
+      members.some(member => member.activityState === state)) || target.activityState;
     const merged = { ...target, activityState, mergedSourceKeys: group.sourceKeys };
+    if (activityState) {
+      merged.activitySources = members.filter(member => member.activityState === activityState)
+        .map(({ harness, title }) => ({ harness, title }));
+    }
     if (group.lastMerge) merged.lastMerge = group.lastMerge;
     replacements.set(group.targetKey, merged);
   }

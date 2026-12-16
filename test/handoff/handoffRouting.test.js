@@ -216,3 +216,73 @@ test("legacy SQLite CLI finds a thread by exact ID and lists titles for its work
   assert.equal(thread.id, id);
   assert.deepEqual(list, [{ id, title: "older" }]);
 });
+
+test("MH-CONVERGE-02: explicit-target taskless uncertain confirmation settles cleanly with multiple prior task bindings without adding duplicate groups", t => {
+  const {
+    computeHandoffActionId,
+    recordUncertainHandoff,
+    resolveUncertainHandoff,
+    listUncertainHandoffs,
+  } = require("../../src/core/handoffRouting");
+  const ctx = fixture(t);
+  fs.mkdirSync(ctx.projectPath, { recursive: true });
+  const groupCount = () => {
+    const dir = path.join(ctx.baseHome, ".multi-harness-hub", "handoffs");
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".json") && !f.endsWith(".receipts.json"))
+      .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")))
+      .reduce((sum, arr) => sum + arr.length, 0);
+  };
+
+  for (const taskId of ["task-1", "task-2"]) {
+    const resolved = resolveHandoff({ ...ctx, taskId, targetSessionId: "b", mode: "continue" });
+    assert.equal(resolved.sessionId, "b");
+    recordHandoff({ ...ctx, taskId, targetSessionId: "b", sessionId: "b" });
+  }
+  const beforeGroups = groupCount();
+  assert.equal(beforeGroups, 2);
+
+  // 未指定目标且无 taskId 时仍必须触发 HANDOFF_AMBIGUOUS 防护
+  assert.throws(() => resolveHandoff({ ...ctx, mode: "auto" }), { code: "HANDOFF_AMBIGUOUS" });
+
+  // 第 3 次省略 taskId 但明确指定目标并落入 uncertain 时，人工确认送达须在同一锁下结清且不追加无任务号重复组
+  const resolved3 = resolveHandoff({ ...ctx, targetSessionId: "b", mode: "continue" });
+  assert.equal(resolved3.sessionId, "b");
+  const actionId = computeHandoffActionId({
+    ...ctx,
+    targetSessionId: "b",
+    mode: "continue",
+    prompt: "follow-up check",
+  });
+  const uncertain = recordUncertainHandoff({
+    ...ctx,
+    actionId,
+    targetSessionId: "b",
+    mode: "continue",
+    prompt: "follow-up check",
+    sessionId: "b",
+    error: "uncertain receipt",
+  });
+  assert.ok(uncertain.actionId);
+  assert.equal(
+    listUncertainHandoffs({ baseHome: ctx.baseHome, projectPath: ctx.projectPath, targetHarness: ctx.targetHarness }).length,
+    1
+  );
+
+  const settled = resolveUncertainHandoff({
+    ...ctx,
+    actionId: uncertain.actionId,
+    attemptId: uncertain.attemptId,
+    outcome: "confirmed_sent",
+    sessionId: "b",
+    humanConfirmed: true,
+  });
+  assert.equal(settled.ok, true);
+  assert.equal(settled.cleared, true);
+  assert.equal(
+    listUncertainHandoffs({ baseHome: ctx.baseHome, projectPath: ctx.projectPath, targetHarness: ctx.targetHarness }).length,
+    0
+  );
+  assert.equal(groupCount(), beforeGroups);
+});

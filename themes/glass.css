@@ -224,7 +224,7 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   pointer-events: none !important;
 }
 
-/* 精简冗余顶栏：统一由左侧 Agent Sessions 切换右侧 Side Chat / Hide redundant top switcher */
+/* 精简冗余顶栏：统一由左侧 Agent Sessions 或底栏切换右侧 Side Chat，隐藏外层重复标题栏并自适应铺满内容区 */
 .monaco-workbench .part.auxiliarybar > .header-or-footer.header,
 .monaco-workbench .part.auxiliarybar > .composite.title > .composite-bar-container {
   display: none !important;
@@ -233,6 +233,47 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   padding: 0 !important;
   margin: 0 !important;
   border: 0 !important;
+}
+
+.monaco-workbench .part.auxiliarybar:has(
+  .pane-header[aria-label*="Turn Rail" i],
+  .pane-header:is([aria-label^="Antigravity" i], [aria-label^="Codex" i], [aria-label^="Claude" i]),
+  [id*="antigravity" i],
+  [id*="codex" i],
+  [id*="chatgpt" i],
+  [id*="claude" i]
+) {
+  display: flex !important;
+  flex-direction: column !important;
+
+  & > .composite.title {
+    display: none !important;
+    flex: 0 0 0px !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    overflow: hidden !important;
+  }
+
+  & > .content {
+    flex: 1 1 0% !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  & > .content > .composite.viewlet,
+  & > .content > .composite.viewlet > .monaco-pane-view,
+  & > .content > .composite.viewlet > .monaco-pane-view > .monaco-split-view2,
+  & > .content > .composite.viewlet > .monaco-pane-view > .monaco-split-view2 > .monaco-scrollable-element {
+    height: 100% !important;
+  }
+
+  & > .header-or-footer.footer {
+    flex: 0 0 auto !important;
+  }
 }
 
 /* hub-standalone-explorer-hide-v4
@@ -332,13 +373,29 @@ body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   outline: none !important;
 }
 
-/* 轮次栏与原生侧聊共用一个面板。保留可操作的原生工具栏，收起空标题和轮次栏标题。 */
+/* 轮次栏与原生侧聊共用一个面板。自带完整内嵌顶栏的侧聊（Antigravity / Codex）始终隐藏外层重复标题栏，其余侧聊保留可操作工具栏。 */
+.monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i]) .pane > .pane-header:is(
+  [aria-label^="Antigravity" i],
+  [aria-label^="Codex" i]:not([aria-label^="Codex fixture" i])
+) {
+  display: none !important;
+}
+
 .monaco-workbench :is(.part.auxiliarybar, [id*="antigravity-sidebar" i], [id*="codex" i], [id*="claude-sidebar" i]) .split-view-container:has(> .split-view-view > .pane > .pane-header[aria-label*="Turn Rail" i]):not(:has(> .split-view-view:nth-child(3))) > .split-view-view > .pane > .pane-header {
-  &:is([aria-label*="Turn Rail" i], :not(:has(.actions .action-label:not(.codicon-history, .codicon-more)))) {
+  &:is(
+    [aria-label*="Turn Rail" i],
+    [aria-label^="Antigravity" i],
+    [aria-label^="Codex" i]:not([aria-label^="Codex fixture" i]),
+    :not(:has(.actions .action-label:not(.codicon-history, .codicon-more)))
+  ) {
     display: none !important;
   }
 
-  &:not([aria-label*="Turn Rail" i]):has(.actions .action-label:not(.codicon-history, .codicon-more)) {
+  &:not(
+    [aria-label*="Turn Rail" i],
+    [aria-label^="Antigravity" i],
+    [aria-label^="Codex" i]:not([aria-label^="Codex fixture" i])
+  ):has(.actions .action-label:not(.codicon-history, .codicon-more)) {
     display: flex !important;
     flex: 0 0 26px !important;
     height: 26px !important;

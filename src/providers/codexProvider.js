@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { trashSessionFiles, hasPendingSessionDeletion } = require("../core/sessionTrash");
 const { BaseProvider } = require("./baseProvider");
+const { CodexSessionFolders } = require("./codexSessionFolders");
 const {
   HOME,
   normalizePath,
@@ -32,7 +33,7 @@ const { DISPATCH_TIMEOUT_MS } = require("../core/sideChatTransport");
 const { sameHandoffProject } = require("../core/handoffRouting");
 const { querySqliteRows, mutateSqlite } = require("../core/sqlite");
 const { findBinary, spawnCliProcess, execFileAsync, callStdioJsonRpc, terminateOwnedChild, peerReviewFailure } = require("../core/cliProcesses");
-const { sessionFilesRemapSig, finalizeSessionFiles } = require("../core/fileTreeSync");
+const { sessionFilesRemapSig, finalizeSessionFiles, applyPathRemaps } = require("../core/fileTreeSync");
 // 动态读取当前扩展 `package.json` 版本号供 Codex `app-server` 握手使用，避免版本升级后出现硬编码漂移
 const PKG_VERSION = (() => {
   try {
@@ -45,6 +46,11 @@ const PKG_VERSION = (() => {
 // 列表和接力共用主线程范围。先过滤再分页，避免子任务把可见会话挤出列表。
 const MAIN_THREAD_SQL = `COALESCE(source, '') != 'subagent'
   AND CASE WHEN json_valid(source) THEN json_type(source, '$.subagent') IS NULL ELSE 1 END`;
+
+// 新版原生库有毫秒级时间。旧库仅凭秒无法判定同一秒内的改名和新建谁先发生。
+function creationFields(columns) {
+  return ["created_at", "created_at_ms"].filter(name => columns.has(name));
+}
 
 const CLIENT_INFO = {
   name: "multi-harness-hub",
@@ -166,9 +172,15 @@ class CodexProvider extends BaseProvider {
     this._globalStatePath = path.join(this._rootDir, ".codex-global-state.json");
     this._globalStateSqlitePath = path.join(this._rootDir, ".codex-global-state.sqlite");
     this._locksDir = path.join(this._rootDir, "thread-writer-locks");
+    this.sessionFolders = new CodexSessionFolders(this);
   }
 
-  // 计算 Codex 状态数据库、标题索引、归档目录、线程锁及当日 rollout 日志的复合指纹
+  dispose() {
+    this.sessionFolders.disposed = true;
+    super.dispose();
+  }
+
+  // 旧会话续聊仍向原日期目录追加。只补查当前列表中的旧日志，无需遍历整个历史目录。
   computeFingerprint() {
     const now = new Date();
     const todayRolloutsDir = path.join(
@@ -178,6 +190,10 @@ class CodexProvider extends BaseProvider {
       String(now.getMonth() + 1).padStart(2, "0"),
       String(now.getDate()).padStart(2, "0")
     );
+    const olderRollouts = [];
+    for (const { filePath } of this._snapshot?.sessions || []) {
+      if (filePath && path.dirname(filePath) !== todayRolloutsDir) olderRollouts.push(statToken(filePath));
+    }
     return [
       statToken(this._stateDb),
       statToken(`${this._stateDb}-wal`),
@@ -186,6 +202,7 @@ class CodexProvider extends BaseProvider {
       statToken(path.join(this._rootDir, "archived_sessions")),
       statDirFilesToken(this._locksDir, (n) => n.endsWith(".lock")),
       statDirFilesToken(todayRolloutsDir, (n) => n.endsWith(".jsonl")),
+      olderRollouts.join(","),
       statToken(`${this._legacyDb}-wal`),
     ].join("|");
   }
@@ -257,7 +274,7 @@ class CodexProvider extends BaseProvider {
   _indexRollout(rolloutPath, projectPath) {
     return this._jsonlIndex.scan(
       rolloutPath,
-      () => ({ edited: new Set(), read: new Set(), patchCalls: new Set(), activity: "", inputCall: "", ended: false }),
+      () => ({ edited: new Set(), read: new Set(), patchCalls: new Set(), activity: "", turnId: "", inputCall: "", ended: false }),
       (line, acc) => {
         // 跟踪原生回合边界，较长工具输出不会覆盖运行或结束事件。
         if (ROLLOUT_EVENT_PATTERN.test(line) || ((acc.inputCall || acc.patchCalls.size) && line.includes("_call_output"))) {
@@ -265,7 +282,12 @@ class CodexProvider extends BaseProvider {
             const { type, payload } = JSON.parse(line);
             if (type === "event_msg" && ROLLOUT_ACTIVITY.has(payload?.type)) {
               const next = ROLLOUT_ACTIVITY.get(payload.type);
-              if (!next || acc.activity || payload.type.endsWith("_started") || next === "needs_you" && !acc.ended) {
+              // 只有新回合可以更换活动轮次。旧版本没有轮次 ID，仍按事件顺序处理。
+              const started = payload.type.endsWith("_started");
+              const turnId = payload.turn_id || payload.turnId || "";
+              if (started) acc.turnId = turnId;
+              const sameTurn = !turnId || !acc.turnId || turnId === acc.turnId;
+              if (sameTurn && (!next || acc.activity || started || next === "needs_you" && !acc.ended)) {
                 acc.activity = next;
                 acc.inputCall = "";
                 acc.ended = !next;
@@ -382,16 +404,28 @@ class CodexProvider extends BaseProvider {
     return this._fileCache.set(`tel:${sessionId}`, sig, result);
   }
 
+  // 迁移只覆盖未归档的主会话，不能受侧栏分页、搜索或手动分组影响。
+  _mainThreadFolders(sessionId) {
+    if (sessionId !== undefined && !isSafeSessionId(sessionId)) return [];
+    const columns = new Set(querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map(c => c.name));
+    return querySqliteRows(this._stateDb,
+      `SELECT ${["id", "cwd", ...creationFields(columns)].join(", ")} FROM threads
+       WHERE archived = 0 AND ${MAIN_THREAD_SQL}
+         ${sessionId ? "AND id = ?" : ""}`, sessionId ? [sessionId] : []);
+  }
+
   // 按原生线程 ID 查询真实工作目录，不受最近会话数量或项目展示归属影响。
   findHandoffThread(id) {
     if (typeof id !== "string" || !id) return null;
+    const columns = new Set(querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map(c => c.name));
     const [row] = querySqliteRows(this._stateDb,
-      `SELECT id, cwd, title FROM threads
+      `SELECT ${["id", "cwd", "title", ...creationFields(columns)].join(", ")} FROM threads
        WHERE id = ? AND archived = 0
          AND ${MAIN_THREAD_SQL}
        LIMIT 1`, [id]);
     if (!row) return null;
-    return { id: row.id, harness: this.id, projectPath: normalizePath(row.cwd), title: row.title || "" };
+    const projectPath = this.sessionFolders.destination(row);
+    return projectPath ? { id: row.id, harness: this.id, projectPath, title: row.title || "" } : null;
   }
 
   // Resolve group members by their stable native thread IDs, including older threads outside Recents.
@@ -425,7 +459,8 @@ class CodexProvider extends BaseProvider {
   // 先匹配原生工作目录及其符号链接别名，再仅查询这些目录的活动主线程和标题。
   listHandoffThreads(projectPath) {
     const cwdRows = querySqliteRows(this._stateDb, "SELECT DISTINCT cwd FROM threads WHERE archived = 0");
-    const aliases = cwdRows.map(r => r.cwd).filter(cwd => sameHandoffProject(projectPath, cwd));
+    const aliases = cwdRows.map(r => r.cwd).filter(cwd => sameHandoffProject(projectPath, cwd) ||
+      sameHandoffProject(projectPath, applyPathRemaps(cwd, this._baseHome)));
     if (!aliases.length) return [];
     const columns = new Set(querySqliteRows(this._stateDb, "PRAGMA table_info(threads)").map(c => c.name));
     const fields = ["name", "title", "first_user_message", "preview"].filter(key => columns.has(key));
@@ -433,12 +468,13 @@ class CodexProvider extends BaseProvider {
       .map(key => key === "updated_at" ? "updated_at * 1000" : key);
     const sortMs = times.length ? `COALESCE(${times.join(", ")}, 0)` : "0";
     const rows = querySqliteRows(this._stateDb,
-      `SELECT ${["id", ...fields].join(", ")}, ${sortMs} AS sort_ms FROM threads
+      `SELECT ${["id", "cwd", ...creationFields(columns), ...fields].join(", ")}, ${sortMs} AS sort_ms FROM threads
        WHERE archived = 0 AND cwd IN (SELECT value FROM json_each(?))
          AND ${MAIN_THREAD_SQL}
        ORDER BY sort_ms DESC, id`, [JSON.stringify(aliases)]);
     const index = this._readSessionIndexMap();
-    return rows.map(row => ({ id: row.id, title: codexThreadTitle(row, index) }));
+    return rows.filter(row => sameHandoffProject(projectPath, this.sessionFolders.destination(row)))
+      .map(row => ({ id: row.id, title: codexThreadTitle(row, index) }));
   }
 
   // 从 `state_5.sqlite`（及回退旧库）聚合读取 Codex 的真实项目与未归档主对话列表
@@ -745,15 +781,207 @@ class CodexProvider extends BaseProvider {
     return parts;
   }
 
+  // 探测指定 Codex 线程的本地四态忙闲状态："active"（确认活跃写入/未终结）、"idle"（有完整终态证据）、"unreadable"（数据库锁竞争或磁盘读取失败）、"absent"（无本地历史且无冲突）
+  _probeThreadTurnActivity(sessionId) {
+    const cleanId = String(sessionId || "").trim().replace(/[^a-zA-Z0-9._:-]/g, "");
+    if (!cleanId) return "unreadable";
+    let rp = "";
+    if (fs.existsSync(this._stateDb)) {
+      let db = null;
+      try {
+        const { DatabaseSync } = require("node:sqlite");
+        db = new DatabaseSync(this._stateDb, { open: true, readOnly: true });
+        db.exec("PRAGMA busy_timeout = 35;");
+        const activeTbl = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND LOWER(name) = 'active_chat_turns' LIMIT 1")
+          .get();
+        if (activeTbl?.name) {
+          const quotedActiveTbl = `"${String(activeTbl.name).replace(/"/g, '""')}"`;
+          const rawCols = db
+            .prepare(`PRAGMA table_info(${quotedActiveTbl})`)
+            .all()
+            .map((c) => String(c?.name || "").trim())
+            .filter(Boolean);
+          const colByLower = new Map(rawCols.map((c) => [c.toLowerCase(), c]));
+          const matchedKey = ["thread_id", "session_id", "conversation_id"].find((col) => colByLower.has(col));
+          const idCol = matchedKey ? `"${colByLower.get(matchedKey).replace(/"/g, '""')}"` : "";
+          if (!idCol) {
+            const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM ${quotedActiveTbl}`).get();
+            if (Number(cntRow?.cnt || 0) > 0) return "active";
+          } else {
+            const hitRow = db.prepare(`SELECT 1 FROM ${quotedActiveTbl} WHERE ${idCol} = ? LIMIT 1`).get(cleanId);
+            if (hitRow) return "active";
+          }
+        }
+        const threadsTbl = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND LOWER(name) = 'threads' LIMIT 1")
+          .get();
+        if (threadsTbl?.name) {
+          const quotedThreadsTbl = `"${String(threadsTbl.name).replace(/"/g, '""')}"`;
+          const rawTCols = db
+            .prepare(`PRAGMA table_info(${quotedThreadsTbl})`)
+            .all()
+            .map((c) => String(c?.name || "").trim())
+            .filter(Boolean);
+          const tColByLower = new Map(rawTCols.map((c) => [c.toLowerCase(), c]));
+          const idKey = tColByLower.get("id");
+          const rpKey = tColByLower.get("rollout_path");
+          if (idKey && rpKey) {
+            const qId = `"${idKey.replace(/"/g, '""')}"`;
+            const qRp = `"${rpKey.replace(/"/g, '""')}"`;
+            const tRow = db
+              .prepare(`SELECT ${qRp} AS rollout_path FROM ${quotedThreadsTbl} WHERE ${qId} = ? LIMIT 1`)
+              .get(cleanId);
+            if (tRow?.rollout_path) {
+              rp = normalizePath(tRow.rollout_path);
+            }
+          }
+        }
+      } catch {
+        return "unreadable";
+      } finally {
+        try {
+          db?.close();
+        } catch {}
+      }
+    }
+    if (!rp || !fs.existsSync(rp)) {
+      const sessionsRoot = path.join(this._rootDir, "sessions");
+      if (fs.existsSync(sessionsRoot)) {
+        try {
+          const suffix = `-${cleanId}.jsonl`;
+          for (const yr of fs.readdirSync(sessionsRoot).sort().reverse()) {
+            const yrDir = path.join(sessionsRoot, yr);
+            if (!fs.statSync(yrDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+            for (const mo of fs.readdirSync(yrDir).sort().reverse()) {
+              const moDir = path.join(yrDir, mo);
+              if (!fs.statSync(moDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+              for (const dy of fs.readdirSync(moDir).sort().reverse()) {
+                const dyDir = path.join(moDir, dy);
+                if (!fs.statSync(dyDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+                const hit = fs.readdirSync(dyDir).find((f) => f.endsWith(suffix));
+                if (hit) {
+                  rp = path.join(dyDir, hit);
+                  break;
+                }
+              }
+              if (rp) break;
+            }
+            if (rp) break;
+          }
+        } catch {
+          return "unreadable";
+        }
+      }
+    }
+    if (!rp || !fs.existsSync(rp)) {
+      return "absent";
+    }
+    try {
+      const st = fs.statSync(rp);
+      if (!st.isFile() || st.size <= 0) return "active";
+      const tailText = readFileTailUtf8(rp, 65536);
+      if (!tailText || !tailText.endsWith("\n")) return "active";
+      const nonEmptyLines = tailText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      if (!nonEmptyLines.length) return "active";
+      JSON.parse(nonEmptyLines.at(-1));
+      const terminalTurnEvents = new Set(["task_complete", "turn_complete", "turn_aborted"]);
+      const nonIdleSubsequentEvents = new Set([
+        "task_started",
+        "turn_started",
+        "user_message",
+        "agent_message",
+        "agent_reasoning",
+        "exec_command_begin",
+        "mcp_tool_call_begin",
+        "patch_apply_begin",
+        "exec_approval_request",
+        "apply_patch_approval_request",
+        "request_user_input",
+        "request_permissions",
+      ]);
+      const truncatedHead = st.size > Buffer.byteLength(tailText, "utf8");
+      const openTurns = new Set();
+      const completedTurns = new Set();
+      let sawTerminal = false;
+      let unkeyedActive = false;
+      for (let i = 0; i < nonEmptyLines.length; i++) {
+        let rec;
+        try {
+          rec = JSON.parse(nonEmptyLines[i]);
+        } catch (parseErr) {
+          if (i === 0 && truncatedHead) continue;
+          throw parseErr;
+        }
+        if (rec?.type === "event_msg") {
+          const evType = String(rec.payload?.type || "").trim();
+          const turnId = String(rec.payload?.turn_id || rec.payload?.turnId || "").trim();
+          if (terminalTurnEvents.has(evType)) {
+            sawTerminal = true;
+            if (turnId) {
+              const wasDuplicateCompleted = completedTurns.has(turnId) && !openTurns.has(turnId);
+              openTurns.delete(turnId);
+              completedTurns.add(turnId);
+              if (!wasDuplicateCompleted && openTurns.size === 0) {
+                unkeyedActive = false;
+              }
+            } else {
+              openTurns.clear();
+              unkeyedActive = false;
+            }
+          } else if (
+            nonIdleSubsequentEvents.has(evType) ||
+            evType.endsWith("_request") ||
+            evType.endsWith("_begin") ||
+            evType.endsWith("_started")
+          ) {
+            if (turnId) {
+              openTurns.add(turnId);
+              completedTurns.delete(turnId);
+            } else {
+              unkeyedActive = true;
+            }
+          }
+        } else if (rec?.type === "response_item") {
+          const pType = String(rec.payload?.type || "").trim();
+          const role = String(rec.payload?.role || "").trim();
+          const itemStatus = String(rec.payload?.status || "").trim();
+          if (
+            role === "user" ||
+            pType === "function_call" ||
+            pType === "custom_tool_call" ||
+            pType.endsWith("_call") ||
+            itemStatus === "in_progress"
+          ) {
+            unkeyedActive = true;
+          }
+        }
+      }
+      if (!sawTerminal || openTurns.size > 0 || unkeyedActive) return "active";
+      const idx = this._indexRollout(rp, "");
+      if (!idx || idx.activity === "running" || idx.activity === "needs_you") return "active";
+      return "idle";
+    } catch {
+      return "active";
+    }
+  }
+
+  // 检查指定 Codex 线程是否正处于运行中的活跃轮次或缺乏空闲证据（用于释放写锁前保守拦截）
+  _isThreadActivelyRunningTurn(sessionId) {
+    return this._probeThreadTurnActivity(sessionId) !== "idle";
+  }
+
   // 校验指定 Codex 线程在本地数据库中是否仍然存活且未归档，防止有效精读线程被误丢弃导致另开新框
   // Check whether a Codex thread ID still exists on disk and is unarchived so persistent Deep-Read IDs are never dropped
-  hasSessionOnDisk(sessionId) {
+  hasSessionOnDisk(sessionId, queryOptions = {}) {
     const cleanId = String(sessionId || "").trim().replace(/[^a-zA-Z0-9._:-]/g, "");
     if (!cleanId) return false;
     if (fs.existsSync(this._stateDb)) {
       const rows = querySqliteRows(
         this._stateDb,
-        `SELECT id, archived FROM threads WHERE id = '${cleanId}' LIMIT 1`
+        `SELECT id, archived FROM threads WHERE id = '${cleanId}' LIMIT 1`,
+        [],
+        queryOptions
       );
       if (rows.length > 0) return Number(rows[0].archived || 0) === 0;
     }
@@ -778,15 +1006,150 @@ class CodexProvider extends BaseProvider {
   }
 
   // 路由解析期间可能切换窗口或点击另一条会话，交付前后都要检查导航是否仍有效。
-  async _openWindowRoute(vscodeApi, target, isCurrent, refresh = false) {
+  async _openWindowRoute(vscodeApi, target, isCurrent, refresh = false, onApplied = null) {
     try {
       if (!isCurrent()) return false;
       const route = await resolveCodexWindowRoute(vscodeApi, target, refresh);
       if (!isCurrent()) return false;
-      return await vscodeApi.env.openExternal(route) !== false && isCurrent();
+      const ok = (await vscodeApi.env.openExternal(route)) !== false && isCurrent();
+      if (ok && typeof onApplied === "function") onApplied();
+      return ok;
     } catch {
       return false;
     }
+  }
+
+  // 真实墙钟短等待（不经过可被测试覆盖的 `_sleep`，用于限制挂起路由队列的最大等待窗口）
+  _waitRealMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  }
+
+  // 带截止时间上限的窗口路由补偿调用，避免原生 openExternal 挂起突破总预算或引发看门狗超时
+  async _openWindowRouteBounded(vscodeApi, target, isCurrent, timeoutMs = 300) {
+    const cap = Math.max(0, Number(timeoutMs) || 0);
+    if (cap <= 0) return "timeout";
+    const routeCall = this._openWindowRoute(vscodeApi, target, isCurrent);
+    return Promise.race([
+      routeCall.then((ok) => (ok ? "ok" : "rejected")),
+      this._waitRealMs(cap).then(() => "timeout"),
+    ]);
+  }
+
+  // 检查自动路由在途期间 `Codex.log` 是否记录了用户直接在原生面板切往另一会话或首页（保留最后一次原生用户意图）
+  _detectInterveningNativeSwitch(logPath, startOffset, targetThreadId, expectedKind = "session") {
+    if (!logPath || startOffset < 0) return null;
+    try {
+      // 从同一个文件句柄读取长度与新增行，避免轮换时拿旧长度定位新日志。
+      const slice = withRegularFile(logPath, (fd, { size }) => {
+        if (size <= startOffset) return "";
+        const start = Math.max(startOffset, size - 65536);
+        return readUtf8Range(fd, start, size - start);
+      });
+      if (!slice) return null;
+      const events = [];
+      for (const line of slice.split(/\r?\n/)) {
+        if (!line) continue;
+        const uriMatch = line.match(/Handling URI.*?path=([^\s&?#]+)/);
+        if (uriMatch) {
+          const rawPath = uriMatch[1];
+          if (rawPath === "/") {
+            events.push({ source: "uri", kind: "home", path: "/", sessionId: "" });
+          } else {
+            const localMatch = rawPath.match(/^\/local\/([0-9a-zA-Z._:-]+)/);
+            if (localMatch) {
+              const sid = decodeURIComponent(localMatch[1]);
+              if (sid) {
+                events.push({ source: "uri", kind: "session", path: `/local/${encodeURIComponent(sid)}`, sessionId: sid });
+              }
+            }
+          }
+          continue;
+        }
+        const curMatch = line.match(/\bcurrentConversationId=([^\s]+)/);
+        if (curMatch && curMatch[1] !== "null" && curMatch[1] !== "undefined") {
+          const sid = curMatch[1];
+          events.push({ source: "state", kind: "session", path: `/local/${encodeURIComponent(sid)}`, sessionId: sid });
+        }
+      }
+      if (!events.length) return null;
+      if (expectedKind === "home") {
+        // 剥离本条临时首页路由自身产生的至多一次根路由落地，再剥离尾部来自旧会话的被动 state 回显，
+        // 但严格保留显式 `Handling URI path=/local/<id>`（含用户原生点回同一 A 的操作）与切往其它会话的事件。
+        if (
+          events.length &&
+          events[events.length - 1].source === "uri" &&
+          events[events.length - 1].kind === "home"
+        ) {
+          events.pop();
+        }
+        while (
+          events.length &&
+          events[events.length - 1].source === "state" &&
+          events[events.length - 1].sessionId === targetThreadId
+        ) {
+          events.pop();
+        }
+        if (!events.length) return null;
+        const finalDuringHome = events[events.length - 1];
+        if (finalDuringHome.kind === "home") return finalDuringHome;
+        if (
+          finalDuringHome.kind === "session" &&
+          finalDuringHome.sessionId &&
+          (finalDuringHome.source === "uri" || finalDuringHome.sessionId !== targetThreadId)
+        ) {
+          return finalDuringHome;
+        }
+        return null;
+      }
+      // 区分路由落地（source:"uri"）与紧随其后的面板状态回显（source:"state"）：
+      // 先剥离尾部属于本条重开命令产生的同 ID 状态回显，再最多剥离一次尾部同 ID 路由落地，
+      // 既能识别原生 B 后“路由 A + 状态回显 A”双观测，又不会误删用户主动先切 B 再切 A 的真实选择。
+      while (
+        events.length &&
+        events[events.length - 1].source === "state" &&
+        events[events.length - 1].sessionId === targetThreadId
+      ) {
+        events.pop();
+      }
+      if (
+        events.length &&
+        events[events.length - 1].source === "uri" &&
+        events[events.length - 1].kind === "session" &&
+        events[events.length - 1].sessionId === targetThreadId
+      ) {
+        events.pop();
+      }
+      if (!events.length) return null;
+      const finalNative = events[events.length - 1];
+      if (finalNative.kind === "home") return finalNative;
+      if (finalNative.kind === "session" && finalNative.sessionId && finalNative.sessionId !== targetThreadId) {
+        return finalNative;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 串行化窗口级 `vscode.open` 路由命令，确保后续用户手动点击能等待前一条未落地路由收尾后再覆盖到最终目标（同时设置真实超时上限防止挂起死锁）
+  _runTrackedVscodeOpen(vscodeApi, uri) {
+    const run = Promise.resolve().then(() => vscodeApi.commands.executeCommand("vscode.open", uri));
+    const settled = Promise.race([
+      run.then(
+        () => undefined,
+        () => undefined
+      ),
+      this._waitRealMs(180),
+    ]);
+    const prev = this._pendingRouteTransition;
+    let tracked = null;
+    tracked = (prev ? prev.then(() => settled) : settled).finally(() => {
+      if (this._pendingRouteTransition === tracked) {
+        this._pendingRouteTransition = null;
+      }
+    });
+    this._pendingRouteTransition = tracked;
+    return run;
   }
 
   // 在当前窗口打开指定线程或新建对话。
@@ -795,6 +1158,10 @@ class CodexProvider extends BaseProvider {
     this._navigationRequest = navigation;
     const isCurrent = () => this._navigationRequest === navigation && vscodeApi.window?.state?.focused !== false &&
       (!canRestore || canRestore());
+    if (this._pendingRouteTransition) {
+      await Promise.race([this._pendingRouteTransition, this._waitRealMs(180)]);
+      if (!isCurrent()) return false;
+    }
     if (!(await this._ensureExtensionActive(vscodeApi)) || !isCurrent()) return false;
     const exec = cmd => isCurrent() && this._execCommand(vscodeApi, cmd);
 
@@ -810,9 +1177,24 @@ class CodexProvider extends BaseProvider {
     };
 
     if (sessionId) {
-      // 先打开目标，再显示容器，避免短暂露出旧会话。
+      // 先打开目标，再显示容器，避免短暂露出旧会话；同时登记最近手选路由及落地时的日志偏移，防止在途慢路由反抢或忽略更新的原生手选
       const target = "/local/" + encodeURIComponent(sessionId);
-      if (!await this._openWindowRoute(vscodeApi, target, isCurrent, refresh)) return false;
+      const activeLogPath = String(this._windowCodexLogPath || this._cachedCodexLogState?.logPath || "").trim();
+      const manualEntry = { nav: navigation, path: target, sessionId, applied: false, logOffset: -1 };
+      this._lastManualNavigation = manualEntry;
+      if (
+        !(await this._openWindowRoute(vscodeApi, target, isCurrent, refresh, () => {
+          manualEntry.applied = true;
+          manualEntry.logOffset =
+            activeLogPath && fs.existsSync(activeLogPath) ? fs.statSync(activeLogPath).size : -1;
+        }))
+      ) {
+        return false;
+      }
+      manualEntry.applied = true;
+      if (manualEntry.logOffset < 0 && activeLogPath && fs.existsSync(activeLogPath)) {
+        manualEntry.logOffset = fs.statSync(activeLogPath).size;
+      }
       await exec("workbench.view.extension.codexSecondaryViewContainer");
       return true;
     }
@@ -821,6 +1203,602 @@ class CodexProvider extends BaseProvider {
       return exec("chatgpt.newChat");
     }
     return focusCodexSidebar();
+  }
+
+  // 统一执行侧聊自动路由跳转（临时首页 "/"、回切目标会话 "/local/<id>" 或失败恢复回切）及至多一次的焦点归还补偿：
+  // 无论正常返回、前台等待封顶还是超期后后台晚到，均复用同一单次补偿闭环，且比较手选记录与后续原生日志以保留最后一次用户意图
+  async _executeCompensatedHandoffOpen(
+    vscodeApi,
+    {
+      windowRoute,
+      routePath,
+      expectedKind = "session",
+      targetThreadId = "",
+      handoffNav,
+      prepare = null,
+      waitCapMs = 0,
+      deadline,
+      onIntervened = null,
+      onLateSettledWithoutIntervention = null,
+      onLateHandlerAttached = null,
+    }
+  ) {
+    const activeLogPath = String(this._windowCodexLogPath || this._cachedCodexLogState?.logPath || "").trim();
+    const startLogOffset =
+      activeLogPath && fs.existsSync(activeLogPath) ? fs.statSync(activeLogPath).size : -1;
+    let compensated = false;
+    let settled = false;
+    const applyCompensationOnce = async (budgetMs) => {
+      if (compensated) return { status: "skipped", intervened: false };
+      compensated = true;
+      if (this._navigationRequest !== handoffNav) {
+        onIntervened?.();
+        const winningManual = this._lastManualNavigation;
+        if (winningManual && winningManual.applied && winningManual.nav === this._navigationRequest) {
+          const postManualNative =
+            winningManual.logOffset >= 0
+              ? this._detectInterveningNativeSwitch(
+                  activeLogPath,
+                  winningManual.logOffset,
+                  targetThreadId,
+                  expectedKind
+                )
+              : null;
+          const targetPath = postManualNative ? postManualNative.path : winningManual.path;
+          if (targetPath && targetPath !== routePath) {
+            if (targetPath === "/" && expectedKind === "home" && this.detectFocusedSession()?.isHomeScreen) {
+              return { status: "ok", intervened: true };
+            }
+            const status = await this._openWindowRouteBounded(
+              vscodeApi,
+              targetPath,
+              () => this._navigationRequest === winningManual.nav && vscodeApi.window?.state?.focused !== false,
+              budgetMs
+            );
+            return { status, intervened: true };
+          }
+        }
+        return { status: "none", intervened: true };
+      }
+      const interveningNative = this._detectInterveningNativeSwitch(
+        activeLogPath,
+        startLogOffset,
+        targetThreadId,
+        expectedKind
+      );
+      if (interveningNative && this._navigationRequest === handoffNav) {
+        onIntervened?.();
+        if (interveningNative.path === "/" && expectedKind === "home" && this.detectFocusedSession()?.isHomeScreen) {
+          return { status: "ok", intervened: true };
+        }
+        const status = await this._openWindowRouteBounded(
+          vscodeApi,
+          interveningNative.path,
+          () => this._navigationRequest === handoffNav && vscodeApi.window?.state?.focused !== false,
+          budgetMs
+        );
+        return { status, intervened: true };
+      }
+      return { status: "none", intervened: false };
+    };
+    const attachLateSettlement = () => {
+      if (settled) return;
+      onLateHandlerAttached?.();
+      void rawOpen
+        .then(async (lateOk) => {
+          settled = true;
+          if (lateOk === false) return;
+          const comp = await applyCompensationOnce(300);
+          if (!comp.intervened && typeof onLateSettledWithoutIntervention === "function") {
+            await onLateSettledWithoutIntervention();
+          }
+        })
+        .catch(() => {});
+    };
+    const rawOpen = this._runTrackedVscodeOpen(vscodeApi, windowRoute.with({ path: routePath }));
+    const settledPromise = rawOpen
+      .catch(() => false)
+      .finally(() => {
+        settled = true;
+      });
+    let opened;
+    if (waitCapMs > 0) {
+      const WAIT_CAP_EXPIRED = Symbol("handoff-open-wait-cap");
+      const raced = await Promise.race([
+        rawOpen,
+        this._waitRealMs(waitCapMs).then(() => WAIT_CAP_EXPIRED),
+      ]);
+      if (raced === WAIT_CAP_EXPIRED) {
+        attachLateSettlement();
+        return { opened: null, timedOutWaiting: true, corrStatus: "deferred", intervened: false, settledPromise };
+      }
+      opened = raced;
+      settled = true;
+    } else {
+      try {
+        opened = await (prepare ? prepare(() => rawOpen) : rawOpen);
+        settled = true;
+      } catch (openErr) {
+        attachLateSettlement();
+        throw openErr;
+      }
+    }
+    if (opened === false) {
+      return { opened: false, corrStatus: "none", intervened: false, settledPromise };
+    }
+    const corrBudget = Number.isFinite(deadline)
+      ? expectedKind === "home"
+        ? Math.min(250, Math.max(0, deadline - Date.now()))
+        : Math.max(0, deadline - Date.now())
+      : 300;
+    const comp = await applyCompensationOnce(corrBudget);
+    return { opened, corrStatus: comp.status, intervened: comp.intervened, settledPromise };
+  }
+
+  // 启动带受管生命周期与权限审批转发的 `codex app-server` 子进程 JSON-RPC 会话
+  _spawnAppServerRpcClient(
+    vscodeApi,
+    { cli, cwd, sideChatHandoff = false, getActiveThreadId = () => "", getOnTurnMessage = () => null }
+  ) {
+    const child = spawnCliProcess(cli, ["app-server"], {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this._activeChildren.add(child);
+
+    let nextRpcId = 1;
+    let buf = "";
+    const pending = new Map();
+    let closed = false;
+
+    const cleanupChild = () => {
+      if (closed) return;
+      closed = true;
+      for (const { reject } of pending.values()) {
+        reject(new Error("codex app-server closed"));
+      }
+      pending.clear();
+      try {
+        child.stdin.end();
+      } catch {}
+      terminateOwnedChild(child);
+    };
+
+    const closeGracefully = () =>
+      new Promise((resolve) => {
+        if (closed) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          clearTimeout(killTimer);
+          cleanupChild();
+          resolve();
+        };
+        const killTimer = setTimeout(done, 800);
+        child.once("close", done);
+        try {
+          child.stdin.end();
+        } catch {
+          done();
+        }
+      });
+
+    const sendRpc = (method, params, timeoutMs = 20000) =>
+      new Promise((resolve, reject) => {
+        if (closed) throw new Error("codex app-server closed");
+        const id = nextRpcId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`RPC timeout: ${method}`));
+        }, timeoutMs);
+        pending.set(id, {
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+        try {
+          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        } catch (err) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(err);
+        }
+      });
+
+    const replyToServerRequest = async ({ id, method, params }) => {
+      let response = { error: { code: -32601, message: "Unsupported Codex client request" } };
+      const approval =
+        method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval";
+      if (approval && params?.threadId === getActiveThreadId()) {
+        const detail = [params.reason, params.command, params.cwd, params.grantRoot]
+          .filter((value) => typeof value === "string" && value)
+          .join("\n");
+        let decision = "decline";
+        if (detail && vscodeApi.window?.showWarningMessage) {
+          const selected = await vscodeApi.window.showWarningMessage(
+            method === "item/commandExecution/requestApproval"
+              ? "Codex requests permission to run a command"
+              : "Codex requests permission to change files",
+            { modal: true, detail },
+            "Allow once"
+          );
+          if (selected === "Allow once") decision = "accept";
+        }
+        response = { result: { decision } };
+      } else if (method === "item/permissions/requestApproval") {
+        response = { result: { permissions: {}, scope: "turn" } };
+      }
+      if (!closed) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n");
+    };
+
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed[0] !== "{") continue;
+        let msg;
+        try {
+          msg = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        if (sideChatHandoff && msg.method && msg.id !== undefined) {
+          void replyToServerRequest(msg).catch(cleanupChild);
+        } else if (msg.id !== undefined && pending.has(msg.id)) {
+          const waiter = pending.get(msg.id);
+          pending.delete(msg.id);
+          waiter.resolve(msg);
+        } else if (msg.method && msg.id === undefined) {
+          getOnTurnMessage()?.(msg);
+        }
+      }
+    });
+
+    child.stderr.resume();
+    child.stdin.on("error", cleanupChild);
+    child.once("close", () => {
+      this._activeChildren.delete(child);
+      cleanupChild();
+    });
+    child.on("error", cleanupChild);
+
+    return {
+      child,
+      cleanupChild,
+      closeGracefully,
+      sendRpc,
+      isClosed: () => closed,
+    };
+  }
+
+  // 在 `codex app-server` 会话内恢复指定线程（含面板占锁时的单次补偿根路由释放重试）或新建线程
+  async _acquireOrResumeExtensionThread(
+    vscodeApi,
+    {
+      sessionId,
+      validCwd,
+      allowWorkspaceWrite,
+      sideChatHandoff,
+      taskDispatch,
+      windowRoute,
+      handoffNav,
+      prepare,
+      deadline,
+      signal,
+      sendRpc,
+      cleanupChild,
+      hasUserNavigatedDuringHandoff,
+      canRefreshThread,
+      restoreTempHomeIfOwned,
+      tryRestoreTargetRoute,
+      setTempHomeState,
+    }
+  ) {
+    let activeThreadId = "";
+    let reused = false;
+    let usedHomeReleaseRetry = false;
+
+    if (sideChatHandoff && sessionId) {
+      let response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId }));
+      const focusBeforeHome = response?.error ? this.detectFocusedSession() : null;
+      if (
+        response?.error &&
+        /already has an active writer/i.test(String(response.error.message || "")) &&
+        windowRoute &&
+        this._navigationRequest === handoffNav &&
+        vscodeApi.window?.state?.focused !== false &&
+        focusBeforeHome?.sessionId === sessionId &&
+        !hasUserNavigatedDuringHandoff(sessionId, focusBeforeHome) &&
+        !this._isThreadActivelyRunningTurn(sessionId)
+      ) {
+        usedHomeReleaseRetry = true;
+        setTempHomeState({ tempHomeActive: true });
+        const homeOpenRes = await this._executeCompensatedHandoffOpen(vscodeApi, {
+          windowRoute,
+          routePath: "/",
+          expectedKind: "home",
+          targetThreadId: sessionId,
+          handoffNav,
+          prepare,
+          deadline,
+          onIntervened: () => setTempHomeState({ userIntervenedDuringHandoff: true, tempHomeActive: false }),
+          onLateHandlerAttached: () => setTempHomeState({ homeLateHandlerAttached: true }),
+          onLateSettledWithoutIntervention: () => tryRestoreTargetRoute(),
+        });
+        setTempHomeState({
+          homeOpenPromise: homeOpenRes.settledPromise,
+          homeOpenSettled: true,
+          ...(homeOpenRes.opened === false || homeOpenRes.intervened ? { tempHomeActive: false } : {}),
+        });
+        if (homeOpenRes.corrStatus === "timeout" && Number.isFinite(deadline) && Date.now() >= deadline) {
+          throw new Error(
+            this._navigationRequest !== handoffNav
+              ? "Codex handoff expired while restoring user navigation"
+              : "Codex handoff expired while restoring native user selection"
+          );
+        }
+        try {
+          const sleepBudget = Number.isFinite(deadline) ? Math.min(420, Math.max(0, deadline - Date.now())) : 420;
+          if (sleepBudget <= 0 || signal?.aborted) {
+            throw new Error("Codex handoff expired before retry resume");
+          }
+          await prepare(() => this._sleep(sleepBudget));
+          if ((Number.isFinite(deadline) && Date.now() >= deadline) || signal?.aborted) {
+            throw new Error("Codex handoff expired before retry resume");
+          }
+          if (this._isThreadActivelyRunningTurn(sessionId)) {
+            throw new Error(`Thread ${sessionId} already has an active writer`);
+          }
+          response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId }));
+          if (this._isThreadActivelyRunningTurn(sessionId)) {
+            throw new Error(`Thread ${sessionId} already has an active writer`);
+          }
+        } catch (retryErr) {
+          await restoreTempHomeIfOwned();
+          throw retryErr;
+        }
+      }
+      if (response.error || response.result?.thread?.id !== sessionId) {
+        await restoreTempHomeIfOwned();
+        throw new Error(response.error?.message || "Codex did not resume the requested thread");
+      }
+      activeThreadId = sessionId;
+      reused = true;
+    } else if (sessionId) {
+      let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
+      if (!taskDispatch && (!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
+        if (canRefreshThread(sessionId)) await this._navigateSideChatAway(vscodeApi, sessionId, 0);
+        await this._sleep(350);
+        resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
+      }
+      if (resumeRes && !resumeRes.error) {
+        const resumedId = String(resumeRes.result?.thread?.id || sessionId).trim();
+        if (taskDispatch && resumedId !== sessionId) {
+          cleanupChild();
+          return {
+            earlyReturn: {
+              ok: false,
+              accepted: false,
+              dispatched: false,
+              error: `Codex resumed unexpected conversation ${resumedId} instead of ${sessionId}`,
+            },
+          };
+        }
+        activeThreadId = resumedId;
+        reused = true;
+      } else if (taskDispatch) {
+        cleanupChild();
+        return {
+          earlyReturn: {
+            ok: false,
+            accepted: false,
+            dispatched: false,
+            error: resumeRes?.error?.message || "Codex could not resume the bound conversation",
+          },
+        };
+      }
+    }
+
+    if (!activeThreadId) {
+      const startRes = await prepare(() =>
+        sendRpc("thread/start", {
+          cwd: validCwd,
+          ...(sideChatHandoff
+            ? {}
+            : {
+                sandbox: allowWorkspaceWrite ? "workspace-write" : "read-only",
+                approvalPolicy: "never",
+              }),
+          ephemeral: false,
+        })
+      );
+      if (sideChatHandoff && startRes?.error) throw new Error(startRes.error.message);
+      if (startRes?.error || !startRes?.result?.thread?.id) {
+        cleanupChild();
+        return { earlyReturn: false };
+      }
+      activeThreadId = String(startRes.result.thread.id).trim();
+    }
+    return { activeThreadId, reused, usedHomeReleaseRetry };
+  }
+
+  // 提交 `turn/start` 请求并按侧聊即时回执或前台完成模式收尾
+  async _submitAndFinalizeExtensionTurn(
+    vscodeApi,
+    {
+      prompt,
+      activeThreadId,
+      reused,
+      usedHomeReleaseRetry,
+      sideChatHandoff,
+      taskDispatch,
+      targetTitle,
+      deadline,
+      signal,
+      onSessionCreated,
+      canRefreshThread,
+      child,
+      cleanupChild,
+      closeGracefully,
+      sendRpc,
+      isClosed,
+      setOnTurnMessage,
+      markTurnStartPending,
+    }
+  ) {
+    const earlyCompletions = new Map();
+    let onCompletion = (id, result) => {
+      if (!earlyCompletions.has(id)) earlyCompletions.set(id, result);
+    };
+    setOnTurnMessage(({ method, params }) => {
+      if (params?.threadId !== activeThreadId) return;
+      const id = params.turn?.id || params.turnId;
+      if (!id) return;
+      if (method === "turn/completed") {
+        const status = params.turn?.status;
+        onCompletion(id, { ok: status === "completed", status });
+      } else if (method === "turn/failed" || (method === "error" && params.willRetry === false)) {
+        onCompletion(id, { ok: false, status: "failed" });
+      }
+    });
+    const isHandoffExpired = () =>
+      ((sideChatHandoff || (Number.isFinite(deadline) && deadline > 0)) && Date.now() >= deadline) ||
+      Boolean(signal?.aborted);
+    if (isHandoffExpired()) {
+      throw new Error("Codex handoff expired before turn submission");
+    }
+    if (sideChatHandoff && reused) {
+      let activelyBusy = false;
+      if (usedHomeReleaseRetry) {
+        activelyBusy = this._isThreadActivelyRunningTurn(activeThreadId);
+      } else {
+        const turnState = this._probeThreadTurnActivity(activeThreadId);
+        if (turnState === "active" || turnState === "unreadable") {
+          activelyBusy = true;
+        } else if (turnState === "idle") {
+          activelyBusy = this._isThreadActivelyRunningTurn(activeThreadId);
+        }
+      }
+      if (activelyBusy) {
+        throw new Error(`Thread ${activeThreadId} already has an active writer`);
+      }
+    }
+    if (isHandoffExpired()) {
+      throw new Error("Codex handoff expired before turn submission");
+    }
+    markTurnStartPending(true);
+    const turnStartRes = await sendRpc(
+      "turn/start",
+      {
+        threadId: activeThreadId,
+        input: [{ type: "text", text: prompt }],
+      },
+      sideChatHandoff || (Number.isFinite(deadline) && deadline > 0)
+        ? Math.max(1, Math.min(30000, deadline - Date.now()))
+        : 30000
+    );
+    if (sideChatHandoff && turnStartRes?.error) {
+      markTurnStartPending(false);
+      throw new Error(turnStartRes.error.message);
+    }
+    if (turnStartRes?.error) {
+      cleanupChild();
+      return false;
+    }
+
+    const acceptedTurnId = turnStartRes?.result?.turn?.id;
+    if (!acceptedTurnId) throw new Error("Codex did not acknowledge the turn");
+    const turnDonePromise = new Promise((resolve) => {
+      const finish = (result) => {
+        clearTimeout(timer);
+        child.off("close", onClose);
+        setOnTurnMessage(null);
+        resolve(result);
+      };
+      const onClose = () => finish({ ok: false, closed: true });
+      const timer = sideChatHandoff ? null : setTimeout(() => finish({ ok: false, timedOut: true }), 180000);
+      child.once("close", onClose);
+      onCompletion = (id, result) => {
+        if (id === acceptedTurnId) finish(result);
+      };
+      if (earlyCompletions.has(acceptedTurnId)) finish(earlyCompletions.get(acceptedTurnId));
+      else if (isClosed()) onClose();
+      earlyCompletions.clear();
+    });
+    if (sideChatHandoff) {
+      void turnDonePromise.then(closeGracefully);
+      this.invalidateCache();
+      return { ok: true, accepted: true, sessionId: activeThreadId, reused, via: "extension" };
+    }
+
+    let namedOk = false;
+    if (targetTitle) {
+      this._appendSessionIndexTitle(activeThreadId, targetTitle);
+      const nameRes = await sendRpc("thread/name/set", {
+        threadId: activeThreadId,
+        name: targetTitle,
+      }).catch(() => null);
+      namedOk = Boolean(nameRes && !nameRes.error);
+    }
+
+    this.invalidateCache();
+    if (typeof onSessionCreated === "function") {
+      try {
+        onSessionCreated(activeThreadId);
+      } catch {}
+    }
+
+    const turnRes = await turnDonePromise;
+
+    if (targetTitle && !namedOk) {
+      await sendRpc("thread/name/set", {
+        threadId: activeThreadId,
+        name: targetTitle,
+      }).catch(() => null);
+    }
+
+    await closeGracefully();
+    this.invalidateCache();
+    if (typeof onSessionCreated === "function") {
+      try {
+        onSessionCreated(activeThreadId);
+      } catch {}
+    }
+
+    if (turnRes.ok && canRefreshThread(activeThreadId)) {
+      try {
+        await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
+      } catch {}
+    }
+
+    if (turnRes.timedOut) {
+      return {
+        ok: false,
+        timedOut: true,
+        sessionId: activeThreadId,
+        reused,
+        via: "extension",
+        error: "Codex turn timed out before completion",
+      };
+    }
+    if (!turnRes.ok) {
+      const error = turnRes.closed
+        ? "Codex closed before completion. Check the conversation before retrying."
+        : turnRes.status === "interrupted"
+          ? "Codex turn was interrupted."
+          : "Codex turn failed.";
+      return { ok: false, dispatched: true, sessionId: activeThreadId, reused, via: "extension", error };
+    }
+    return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: activeThreadId, reused, via: "extension" };
   }
 
   // 通过官方 codex app-server JSON-RPC 复用/创建原生交互会话（source='vscode'），
@@ -853,6 +1831,93 @@ class CodexProvider extends BaseProvider {
     // 为接力准备步骤应用提交前的期限检查。
     const prepare = action => sideChatHandoff ? beforeHandoffStart(deadline, signal, action) : action();
     let windowRoute, navigation, initialFocus;
+    let handoffNav = null;
+    let initialHandoffFocus = null;
+    let tempHomeActive = false;
+    let homeOpenPromise = null;
+    let homeOpenSettled = false;
+    let homeLateHandlerAttached = false;
+    let userIntervenedDuringHandoff = false;
+    const hasUserNavigatedDuringHandoff = (targetId = sessionId, curFocus = this.detectFocusedSession()) => {
+      if (userIntervenedDuringHandoff) return true;
+      if (handoffNav && this._navigationRequest !== handoffNav) return true;
+      const curSid = String(curFocus?.sessionId || "");
+      const curHome = Boolean(curFocus?.isHomeScreen);
+      if (tempHomeActive) {
+        return Boolean(curSid && curSid !== targetId);
+      }
+      const initSid = String(initialHandoffFocus?.sessionId || "");
+      const initHome = Boolean(initialHandoffFocus?.isHomeScreen);
+      if (curSid !== initSid || curHome !== initHome) {
+        return Boolean(curHome || (curSid && curSid !== targetId));
+      }
+      return false;
+    };
+    const tryRestoreTargetRoute = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!tempHomeActive || !windowRoute || !sessionId || this._navigationRequest !== handoffNav) {
+          tempHomeActive = false;
+          return;
+        }
+        if (hasUserNavigatedDuringHandoff(sessionId)) {
+          tempHomeActive = false;
+          return;
+        }
+        try {
+          const remainingMs = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 180;
+          const waitCapMs = Math.min(180, Math.max(40, remainingMs));
+          const restoreRes = await this._executeCompensatedHandoffOpen(vscodeApi, {
+            windowRoute,
+            routePath: `/local/${sessionId}`,
+            expectedKind: "session",
+            targetThreadId: sessionId,
+            handoffNav,
+            waitCapMs,
+            deadline: Date.now() + 250,
+            onIntervened: () => {
+              userIntervenedDuringHandoff = true;
+              tempHomeActive = false;
+            },
+          });
+          if (restoreRes.opened === false && attempt === 0) {
+            if (this._navigationRequest !== handoffNav || hasUserNavigatedDuringHandoff(sessionId)) {
+              tempHomeActive = false;
+              return;
+            }
+            continue;
+          }
+          tempHomeActive = false;
+          return;
+        } catch {
+          if (attempt === 0) {
+            if (this._navigationRequest !== handoffNav || hasUserNavigatedDuringHandoff(sessionId)) {
+              tempHomeActive = false;
+              return;
+            }
+            continue;
+          }
+          tempHomeActive = false;
+        }
+      }
+    };
+    const restoreTempHomeIfOwned = async () => {
+      if (homeLateHandlerAttached || userIntervenedDuringHandoff) return;
+      if (!tempHomeActive || !windowRoute || !sessionId || this._navigationRequest !== handoffNav) return;
+      if (homeOpenPromise && !homeOpenSettled) {
+        const remainingMs = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 200;
+        const waitCapMs = Math.min(remainingMs, 200);
+        if (waitCapMs > 0) {
+          try {
+            await Promise.race([homeOpenPromise, this._waitRealMs(waitCapMs)]);
+          } catch {}
+        }
+        if (!homeOpenSettled) {
+          void homeOpenPromise.then(() => tryRestoreTargetRoute()).catch(() => {});
+          return;
+        }
+      }
+      await tryRestoreTargetRoute();
+    };
     // 启动期间有新点击，或原生面板已经切到别的会话时，迟到的结果只能更新记录。
     const canRefreshThread = threadId => {
       if (taskDispatch || sideChatHandoff || this._navigationRequest !== navigation ||
@@ -863,6 +1928,9 @@ class CodexProvider extends BaseProvider {
           current.focusedAt === initialFocus.focusedAt);
     };
     if (sideChatHandoff) {
+      handoffNav = Symbol();
+      this._navigationRequest = handoffNav;
+      initialHandoffFocus = this.detectFocusedSession();
       try {
         if (!(await prepare(() => this._ensureExtensionActive(vscodeApi)))) {
           return { ok: false, accepted: false, error: "The Codex extension is unavailable in this window" };
@@ -889,140 +1957,18 @@ class CodexProvider extends BaseProvider {
     }
     const validCwd = hasProject ? projectPath : ensureStandaloneWorkspaceDir();
 
-    const child = spawnCliProcess(cli, ["app-server"], {
-      cwd: validCwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    this._activeChildren.add(child);
-
-    let nextRpcId = 1;
-    let buf = "";
-    const pending = new Map();
-    let onTurnMessage;
-    let closed = false;
-
-    // 关闭 RPC 并请求停止。进程和标准流实际关闭后再解除所有权。
-    const cleanupChild = () => {
-      if (closed) return;
-      closed = true;
-      for (const { reject } of pending.values()) {
-        reject(new Error("codex app-server closed"));
-      }
-      pending.clear();
-      try {
-        child.stdin.end();
-      } catch {}
-      terminateOwnedChild(child);
-    };
-
-    // 优雅关闭 `codex app-server` 标准输入并等待退出，超时则强制终止避免僵尸进程
-    const closeGracefully = () =>
-      new Promise((resolve) => {
-        if (closed) { resolve(); return; }
-        // 清理强制终止倒计时并标记 `codex app-server` 关闭流程完成
-        const done = () => {
-          clearTimeout(killTimer);
-          cleanupChild();
-          resolve();
-        };
-        const killTimer = setTimeout(done, 800);
-        child.once("close", done);
-        try {
-          child.stdin.end();
-        } catch {
-          done();
-        }
-      });
-
-    // 向 `codex app-server` 发送带超时保护的 JSON-RPC 请求并等待对应 ID 响应
-    const sendRpc = (method, params, timeoutMs = 20000) =>
-      new Promise((resolve, reject) => {
-        if (closed) throw new Error("codex app-server closed");
-        const id = nextRpcId++;
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`RPC timeout: ${method}`));
-        }, timeoutMs);
-        pending.set(id, {
-          resolve: (val) => {
-            clearTimeout(timer);
-            resolve(val);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
-        });
-        try {
-          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-        } catch (err) {
-          clearTimeout(timer);
-          pending.delete(id);
-          reject(err);
-        }
-      });
-
-    // 将当前线程的操作审批交给用户，其余不支持的服务端请求显式拒绝。
-    const replyToServerRequest = async ({ id, method, params }) => {
-      let response = { error: { code: -32601, message: "Unsupported Codex client request" } };
-      const approval = method === "item/commandExecution/requestApproval" ||
-        method === "item/fileChange/requestApproval";
-      if (approval && params?.threadId === activeThreadId) {
-        const detail = [params.reason, params.command, params.cwd, params.grantRoot]
-          .filter(value => typeof value === "string" && value).join("\n");
-        let decision = "decline";
-        if (detail && vscodeApi.window?.showWarningMessage) {
-          const selected = await vscodeApi.window.showWarningMessage(
-            method === "item/commandExecution/requestApproval" ?
-              "Codex requests permission to run a command" : "Codex requests permission to change files",
-            { modal: true, detail }, "Allow once"
-          );
-          if (selected === "Allow once") decision = "accept";
-        }
-        response = { result: { decision } };
-      } else if (method === "item/permissions/requestApproval") {
-        response = { result: { permissions: {}, scope: "turn" } };
-      }
-      if (!closed) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, ...response }) + "\n");
-    };
-
-    child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      const lines = buf.split(/\r?\n/);
-      buf = lines.pop() || "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed[0] !== "{") continue;
-        let msg;
-        try {
-          msg = JSON.parse(trimmed);
-        } catch {
-          continue;
-        }
-        if (sideChatHandoff && msg.method && msg.id !== undefined) {
-          void replyToServerRequest(msg).catch(cleanupChild);
-        } else if (msg.id !== undefined && pending.has(msg.id)) {
-          const waiter = pending.get(msg.id);
-          pending.delete(msg.id);
-          waiter.resolve(msg);
-        } else if (msg.method && msg.id === undefined) {
-          onTurnMessage?.(msg);
-        }
-      }
-    });
-
-    child.stderr.resume();
-    child.stdin.on("error", cleanupChild);
-    child.once("close", () => {
-      this._activeChildren.delete(child);
-      cleanupChild();
-    });
-    child.on("error", cleanupChild);
-
     let activeThreadId = "";
     let reused = false;
+    let usedHomeReleaseRetry = false;
     let turnStartPending = false;
+    let onTurnMessage = null;
+    const { child, cleanupChild, closeGracefully, sendRpc, isClosed } = this._spawnAppServerRpcClient(vscodeApi, {
+      cli,
+      cwd: validCwd,
+      sideChatHandoff,
+      getActiveThreadId: () => activeThreadId,
+      getOnTurnMessage: () => onTurnMessage,
+    });
 
     try {
       const initRes = await prepare(() => sendRpc("initialize", {
@@ -1037,194 +1983,153 @@ class CodexProvider extends BaseProvider {
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} }) + "\n");
       } catch {}
 
-      // 优先复用固定的精读会话；若因右侧面板正打开同一线程而短暂占锁，先切回根路由释放句柄再重试一次，杜绝误调 thread/start 新开对话框
-      // Resume the persistent deep-read thread; if momentarily locked by the open webview, release via root route `/` and retry before ever creating a new thread
-      // 模型和推理强度由当前 Codex 配置决定，Hub 不覆盖用户的选择。
-      if (sideChatHandoff && sessionId) {
-        const response = await prepare(() => sendRpc("thread/resume", { threadId: sessionId }));
-        if (response.error || response.result?.thread?.id !== sessionId) {
-          throw new Error(response.error?.message || "Codex did not resume the requested thread");
-        }
-        activeThreadId = sessionId;
-        reused = true;
-      } else if (sessionId) {
-        let resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
-        if (!taskDispatch && (!resumeRes || resumeRes.error) && this.hasSessionOnDisk(sessionId)) {
-          if (canRefreshThread(sessionId)) await this._navigateSideChatAway(vscodeApi, sessionId, 0);
-          await this._sleep(350);
-          resumeRes = await sendRpc("thread/resume", { threadId: sessionId }).catch(() => null);
-        }
-        if (resumeRes && !resumeRes.error) {
-          activeThreadId = String(resumeRes.result?.thread?.id || sessionId).trim();
-          reused = true;
-        }
-      }
-
-      if (!activeThreadId) {
-        const startRes = await prepare(() => sendRpc("thread/start", {
-          cwd: validCwd,
-          ...(sideChatHandoff ? {} : {
-            sandbox: allowWorkspaceWrite ? "workspace-write" : "read-only",
-            approvalPolicy: "never",
-          }),
-          ephemeral: false,
-        }));
-        if (sideChatHandoff && startRes?.error) throw new Error(startRes.error.message);
-        if (startRes?.error || !startRes?.result?.thread?.id) {
-          cleanupChild();
-          return false;
-        }
-        activeThreadId = String(startRes.result.thread.id).trim();
-      }
-
-      if (sideChatHandoff) {
-        // 不传编辑器选项，让命令使用工作台协议处理器，并保留当前窗口编号。
-        this._navigationRequest = Symbol();
-        const opened = await prepare(() => vscodeApi.commands.executeCommand("vscode.open", windowRoute.with({
-          path: `/local/${activeThreadId}`,
-        })));
-        if (opened === false) throw new Error("The current VS Code window rejected the Codex conversation");
-      }
-
-      // 启动回执和终态可能在同一批输出里，先按轮次编号暂存首个终态。
-      const earlyCompletions = new Map();
-      let onCompletion = (id, result) => {
-        if (!earlyCompletions.has(id)) earlyCompletions.set(id, result);
-      };
-      onTurnMessage = ({ method, params }) => {
-        if (params?.threadId !== activeThreadId) return;
-        const id = params.turn?.id || params.turnId;
-        if (!id) return;
-        if (method === "turn/completed") {
-          const status = params.turn?.status;
-          onCompletion(id, { ok: status === "completed", status });
-        } else if (method === "turn/failed" || (method === "error" && params.willRetry === false)) {
-          onCompletion(id, { ok: false, status: "failed" });
-        }
-      };
-      if (sideChatHandoff && (Date.now() >= deadline || signal?.aborted)) {
-        throw new Error("Codex handoff expired before turn submission");
-      }
-      turnStartPending = true;
-      const turnStartRes = await sendRpc(
-        "turn/start",
-        {
-          threadId: activeThreadId,
-          input: [{ type: "text", text: prompt }],
+      const acquired = await this._acquireOrResumeExtensionThread(vscodeApi, {
+        sessionId,
+        validCwd,
+        allowWorkspaceWrite,
+        sideChatHandoff,
+        taskDispatch,
+        windowRoute,
+        handoffNav,
+        prepare,
+        deadline,
+        signal,
+        sendRpc,
+        cleanupChild,
+        hasUserNavigatedDuringHandoff,
+        canRefreshThread,
+        restoreTempHomeIfOwned,
+        tryRestoreTargetRoute,
+        setTempHomeState: (patch) => {
+          if ("tempHomeActive" in patch) tempHomeActive = patch.tempHomeActive;
+          if ("homeOpenPromise" in patch) homeOpenPromise = patch.homeOpenPromise;
+          if ("homeOpenSettled" in patch) homeOpenSettled = patch.homeOpenSettled;
+          if ("homeLateHandlerAttached" in patch) homeLateHandlerAttached = patch.homeLateHandlerAttached;
+          if ("userIntervenedDuringHandoff" in patch) userIntervenedDuringHandoff = patch.userIntervenedDuringHandoff;
         },
-        sideChatHandoff ? Math.max(1, Math.min(30000, deadline - Date.now())) : 30000
-      );
-      if (sideChatHandoff && turnStartRes?.error) {
-        turnStartPending = false;
-        throw new Error(turnStartRes.error.message);
-      }
-      if (turnStartRes?.error) {
-        cleanupChild();
-        return false;
-      }
-
-      const acceptedTurnId = turnStartRes?.result?.turn?.id;
-      if (!acceptedTurnId) throw new Error("Codex did not acknowledge the turn");
-      // 只有回执指定的轮次可以结束等待。侧聊立即返回回执，其他调用等待执行结果。
-      const turnDonePromise = new Promise(resolve => {
-        const finish = result => {
-          clearTimeout(timer);
-          child.off("close", onClose);
-          onTurnMessage = null;
-          resolve(result);
-        };
-        const onClose = () => finish({ ok: false, closed: true });
-        const timer = sideChatHandoff ? null : setTimeout(() => finish({ ok: false, timedOut: true }), 180000);
-        child.once("close", onClose);
-        onCompletion = (id, result) => {
-          if (id === acceptedTurnId) finish(result);
-        };
-        if (earlyCompletions.has(acceptedTurnId)) finish(earlyCompletions.get(acceptedTurnId));
-        else if (closed) onClose();
-        earlyCompletions.clear();
       });
+      if ("earlyReturn" in acquired) return acquired.earlyReturn;
+      activeThreadId = acquired.activeThreadId;
+      reused = acquired.reused;
+      usedHomeReleaseRetry = acquired.usedHomeReleaseRetry;
+
       if (sideChatHandoff) {
-        void turnDonePromise.then(closeGracefully);
-        this.invalidateCache();
-        return { ok: true, accepted: true, sessionId: activeThreadId, reused, via: "extension" };
+        // 仅在重连期间用户未主动切往其它会话时打开目标线程，避免抢夺用户的新导航。
+        if (hasUserNavigatedDuringHandoff(activeThreadId)) {
+          tempHomeActive = false;
+        } else {
+          const reopenRes = await this._executeCompensatedHandoffOpen(vscodeApi, {
+            windowRoute,
+            routePath: `/local/${activeThreadId}`,
+            expectedKind: "session",
+            targetThreadId: activeThreadId,
+            handoffNav,
+            prepare,
+            deadline,
+            onIntervened: () => {
+              userIntervenedDuringHandoff = true;
+              tempHomeActive = false;
+            },
+          });
+          if (reopenRes.opened === false) {
+            throw new Error("The current VS Code window rejected the Codex conversation");
+          }
+          tempHomeActive = false;
+          if (reopenRes.corrStatus === "timeout") {
+            throw new Error(
+              this._navigationRequest !== handoffNav
+                ? "Codex handoff expired while restoring user navigation"
+                : "Codex handoff expired while restoring native user selection"
+            );
+          }
+          if (this._navigationRequest === handoffNav) {
+            this._navigationRequest = Symbol();
+          }
+        }
       }
 
-      let namedOk = false;
-      if (targetTitle) {
-        this._appendSessionIndexTitle(activeThreadId, targetTitle);
-        const nameRes = await sendRpc("thread/name/set", {
-          threadId: activeThreadId,
-          name: targetTitle,
-        }).catch(() => null);
-        namedOk = Boolean(nameRes && !nameRes.error);
-      }
-
-      this.invalidateCache();
-      if (typeof onSessionCreated === "function") {
-        try {
-          onSessionCreated(activeThreadId);
-        } catch {}
-      }
-
-      const turnRes = await turnDonePromise;
-
-      if (targetTitle && !namedOk) {
-        await sendRpc("thread/name/set", {
-          threadId: activeThreadId,
-          name: targetTitle,
-        }).catch(() => null);
-      }
-
-      await closeGracefully();
-      this.invalidateCache();
-      if (typeof onSessionCreated === "function") {
-        try {
-          onSessionCreated(activeThreadId);
-        } catch {}
-      }
-
-      // 后台 DAG 完成时保留用户正在看的会话，只有前台请求需要打开目标。
-      if (turnRes.ok && canRefreshThread(activeThreadId)) {
-        try {
-          await this.launchInExtension(vscodeApi, { sessionId: activeThreadId, refresh: true });
-        } catch {}
-      }
-
-      if (turnRes.timedOut) {
-        return {
-          ok: false,
-          timedOut: true,
-          sessionId: activeThreadId,
-          reused,
-          via: "extension",
-          error: "Codex turn timed out before completion",
-        };
-      }
-      if (!turnRes.ok) {
-        const error = turnRes.closed ? "Codex closed before completion. Check the conversation before retrying."
-          : turnRes.status === "interrupted" ? "Codex turn was interrupted." : "Codex turn failed.";
-        return { ok: false, dispatched: true, sessionId: activeThreadId, reused, via: "extension", error };
-      }
-      return { ok: true, ...(taskDispatch ? { accepted: true } : {}), sessionId: activeThreadId, reused, via: "extension" };
+      return await this._submitAndFinalizeExtensionTurn(vscodeApi, {
+        prompt,
+        activeThreadId,
+        reused,
+        usedHomeReleaseRetry,
+        sideChatHandoff,
+        taskDispatch,
+        targetTitle,
+        deadline,
+        signal,
+        onSessionCreated,
+        canRefreshThread,
+        child,
+        cleanupChild,
+        closeGracefully,
+        sendRpc,
+        isClosed,
+        setOnTurnMessage: (fn) => {
+          onTurnMessage = fn;
+        },
+        markTurnStartPending: (val) => {
+          turnStartPending = val;
+        },
+      });
     } catch (error) {
       cleanupChild();
+      await restoreTempHomeIfOwned();
       return sideChatHandoff || turnStartPending ? {
-        ok: false, accepted: turnStartPending ? null : false, uncertain: turnStartPending, sessionId: activeThreadId,
-        reused, via: "extension", error: error.message,
+        ok: false,
+        accepted: turnStartPending ? null : false,
+        uncertain: turnStartPending,
+        dispatched: turnStartPending,
+        sessionId: activeThreadId,
+        reused,
+        via: "extension",
+        error: error.message,
       } : false;
     }
   }
 
   // 通过 `codex app-server` 标准输入输出调用单次 JSON-RPC 接口
-  _rpc(vscodeApi, method, params) {
+  _rpc(vscodeApi, method, params, { bin = this.resolveCliBinary(vscodeApi), args = ["app-server"], timeoutMs } = {}) {
     return callStdioJsonRpc({
       children: this._activeChildren,
-      bin: this.resolveCliBinary(vscodeApi),
-      args: ["app-server"],
+      bin, args, timeoutMs,
       clientInfo: CLIENT_INFO,
       method,
       params,
     });
+  }
+
+  // 仅通过 Codex 原生恢复协议更新工作目录。不会提交新轮次、抢占写锁或直接修改原生线程。
+  async _resumeInFolder(vscodeApi, threadId, cwd, stillCurrent) {
+    if (!isSafeSessionId(threadId) || !path.isAbsolute(cwd)) throw new Error("Invalid Codex session or folder");
+    const bin = this.resolveCliBinary(vscodeApi);
+    if (!bin || !path.isAbsolute(bin)) throw new Error("Codex CLI unavailable");
+    const cliHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+    const dbHome = process.env.CODEX_SQLITE_HOME || cliHome;
+    if (path.resolve(cliHome) !== this._rootDir || path.resolve(dbHome) !== path.dirname(this._stateDb)) {
+      throw new Error("Codex CLI and thread catalog use different directories");
+    }
+    const transport = { bin, args: ["app-server", "--disable", "hooks", "--disable", "apps", "--disable", "plugins"] };
+    // 读取目标项目合并后的配置。清空 MCP 表会继承原值，必须逐项关闭且只传递服务名。
+    const read = await this._rpc(vscodeApi, "config/read", { cwd, includeLayers: false }, transport);
+    const config = read.ok && read.data?.config;
+    const servers = config?.mcp_servers === undefined ? {} : config.mcp_servers;
+    if (!config || typeof config !== "object" || Array.isArray(config) ||
+        !servers || typeof servers !== "object" || Array.isArray(servers) ||
+        (config.sqlite_home && path.resolve(config.sqlite_home) !== path.dirname(this._stateDb))) {
+      throw new Error("Cannot verify Codex configuration for this folder");
+    }
+    if (stillCurrent && stillCurrent() !== true) throw new Error("Codex folder changed during migration");
+    const resumed = await this._rpc(vscodeApi, "thread/resume", {
+      threadId, cwd, excludeTurns: true,
+      config: { mcp_servers: Object.fromEntries(Object.keys(servers).map(name => [name, { enabled: false }])) },
+    }, { ...transport, timeoutMs: 30000 });
+    const thread = resumed.ok && resumed.data?.thread;
+    if (!thread || thread.id !== threadId || normalizePath(thread.cwd) !== normalizePath(cwd)) {
+      if (/active writer/i.test(resumed.error || "")) throw new Error("Codex session has an active writer");
+      throw new Error("Codex did not confirm the new session folder");
+    }
+    return thread;
   }
 
   // 重命名 Codex 会话标题，同步更新 `session_index.jsonl`、`app-server` / SQLite 及附属缓存库
@@ -2090,19 +2995,57 @@ class CodexProvider extends BaseProvider {
     const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
     let result = unknown;
     let recentMounts = [];
+    let latestStateEventAt = 0;
+    let lastExplicitUri = { at: 0, seq: 0, sessionId: "", isHomeScreen: false };
+    let lineSeq = 0;
     let completeHistory = st.size <= 4 * 1024 * 1024 || lastBootIdx >= 0;
     for (const line of raw.split(/\r?\n/)) {
       const fields = line.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:?\d{2})?/);
       if (!fields) continue;
       const at = Date.parse(fields[1] + "T" + fields[2] + (fields[3] || ""));
       if (!Number.isFinite(at)) continue;
+      const seq = ++lineSeq;
       const id = line.match(/\b(?:conversationId|threadId)=([^\s]+)/)?.[1];
-      if (line.includes("app_server_restart_recovery_done") || line.includes("initialSurface=home")) {
+      const uriPath = line.match(/\bHandling URI path=(\/[^\s]*)/)?.[1];
+      if (uriPath) {
+        if (uriPath === "/" || uriPath === "/index.html") {
+          latestStateEventAt = Math.max(latestStateEventAt, at);
+          lastExplicitUri = { at, seq, sessionId: "", isHomeScreen: true };
+          result = { sessionId: "", focusedAt: at, isHomeScreen: true };
+        } else {
+          const uriId = uriPath.match(/^\/local\/([^\s/?#]+)/)?.[1];
+          if (uriId) {
+            latestStateEventAt = Math.max(latestStateEventAt, at);
+            lastExplicitUri = { at, seq, sessionId: uriId, isHomeScreen: false };
+            // 已保留在内存中的会话通过 URI 切回前台时不会重发 active=true；未挂载会话仍等待 active=true 确认。
+            if (mounted.has(uriId)) {
+              result = { sessionId: uriId, focusedAt: at, isHomeScreen: false };
+            } else if (result.sessionId && result.sessionId !== uriId) {
+              result = unknown;
+            }
+          }
+        }
+      } else if (line.includes("app_server_restart_recovery_done") || line.includes("initialSurface=home")) {
+        // 优先读取墙钟耗时 wallDurationMs 计算启动跨度起点，避免迟到的 app_start 超时跨度（即使带 currentConversationId）覆盖后续焦点切换。
+        const wallMs = Number(line.match(/\bwallDurationMs=([\d.]+)/)?.[1]);
+        const durMs = Number(line.match(/\bdurationMs=([\d.]+)/)?.[1]);
+        const spanMs = Number.isFinite(wallMs) && wallMs > 0 ? wallMs : durMs;
+        const spanStartedAt = Number.isFinite(spanMs) && spanMs > 0 ? at - spanMs - 250 : at;
+        const isStaleStartupSpan =
+          line.includes("client.performance.span") &&
+          (line.includes("initialSurface=home") || line.includes("name=app_start")) &&
+          latestStateEventAt > 0 &&
+          spanStartedAt <= latestStateEventAt;
+        if (isStaleStartupSpan) continue;
         const current = line.match(/\bcurrentConversationId=([^\s]+)/)?.[1];
         if (current && current !== "null" && current !== "undefined") {
+          latestStateEventAt = Math.max(latestStateEventAt, at);
+          lastExplicitUri = { at, seq, sessionId: current, isHomeScreen: false };
           result = { sessionId: current, focusedAt: at, isHomeScreen: false };
           mounted.add(current);
         } else if (line.includes("initialSurface=home") || current === "null") {
+          latestStateEventAt = Math.max(latestStateEventAt, at);
+          lastExplicitUri = { at, seq, sessionId: "", isHomeScreen: true };
           mounted.clear();
           recentMounts = [];
           completeHistory = true;
@@ -2110,9 +3053,10 @@ class CodexProvider extends BaseProvider {
         }
       } else if (line.includes("thread_stream_view_activity_changed") && id) {
         if (/\bactive=true\b/.test(line)) {
+          latestStateEventAt = Math.max(latestStateEventAt, at);
           if (!mounted.has(id)) {
-            recentMounts = recentMounts.filter(m => at - m.at <= 30000);
-            recentMounts.push({ id, at });
+            recentMounts = recentMounts.filter((m) => at - m.at <= 30000 && m.id !== id);
+            recentMounts.push({ id, at, seq });
             // Retained views can mount concurrently. Only a fresh, sole mount
             // identifies a destination without a foreground navigation span.
             if (!mounted.size && completeHistory) {
@@ -2128,12 +3072,24 @@ class CodexProvider extends BaseProvider {
         }
       } else if (line.includes("name=thread_navigation") && line.includes("outcome=success") &&
                  line.includes("timingQuality=foreground") && line.includes("destination_view_entered")) {
-        // Native spans omit the destination ID. Correlate only when the span
-        // contains exactly one mounted destination (allow log rounding).
+        // 无会话 ID 的导航跨度不得覆盖更晚（含同毫秒后序行）发生的显式 URI 切换（如切回已驻留会话或返回首页）。
         const duration = Number(line.match(/\bwallDurationMs=([\d.]+)/)?.[1]);
-        const candidates = recentMounts.filter(m => mounted.has(m.id) && m.at >= at - duration - 100 && m.at <= at);
-        if (candidates.length === 1) {
-          result = { sessionId: candidates[0].id, focusedAt: at, isHomeScreen: false };
+        const candidates = recentMounts.filter((m) => {
+          if (!mounted.has(m.id) || m.at < at - duration - 100 || m.at > at) return false;
+          const uriAfterMount =
+            lastExplicitUri.at > m.at || (lastExplicitUri.at === m.at && lastExplicitUri.seq > m.seq);
+          if (
+            uriAfterMount &&
+            (lastExplicitUri.isHomeScreen || (lastExplicitUri.sessionId && lastExplicitUri.sessionId !== m.id))
+          ) {
+            return false;
+          }
+          return true;
+        });
+        const uniqueIds = Array.from(new Set(candidates.map((m) => m.id)));
+        if (uniqueIds.length === 1) {
+          latestStateEventAt = Math.max(latestStateEventAt, at);
+          result = { sessionId: uniqueIds[0], focusedAt: at, isHomeScreen: false };
         }
       } else if (id && (line.includes("Failed to resume conversation") || line.includes("vmEvent=thread_resume_failed"))) {
         mounted.delete(id);
@@ -2161,6 +3117,7 @@ class CodexProvider extends BaseProvider {
     const unknown = { sessionId: "", focusedAt: 0, isHomeScreen: false };
     const liveLogState = this._resolveWindowCodexLogState(globalStorageDbPath, codexLogPath, extHostPid);
     if (!liveLogState?.sessionId) return liveLogState || unknown;
+    const fastQueryOpts = { busyTimeoutMs: 35, skipCliFallbackOnBusy: true };
     const ancestors = querySqliteRows(this._stateDb, `
       WITH RECURSIVE ancestors(id, depth) AS (
         SELECT ?, 0
@@ -2170,9 +3127,9 @@ class CodexProvider extends BaseProvider {
         WHERE a.depth < 6
       )
       SELECT id FROM ancestors ORDER BY depth DESC LIMIT 1
-    `, [liveLogState.sessionId]);
+    `, [liveLogState.sessionId], fastQueryOpts);
     const topId = ancestors[0]?.id || liveLogState.sessionId;
-    if (!topId || (allowSet && !allowSet.has(topId) && !this.hasSessionOnDisk(topId))) return unknown;
+    if (!topId || (allowSet && !allowSet.has(topId) && !this.hasSessionOnDisk(topId, fastQueryOpts))) return unknown;
     return { ...liveLogState, sessionId: topId };
   }
 

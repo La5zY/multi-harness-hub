@@ -84,6 +84,7 @@
   };
 
   let pendingRestoredScrollY = 0;
+  let scrollByMode = { nexus: 0, briefing: 0 };
   let welcomeScrollTimer = null;
   try {
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
@@ -95,24 +96,53 @@
         state.activeCategory = saved.activeCategory;
       }
       pendingRestoredScrollY = Number(saved.scrollY) || 0;
+      if (saved.scrollByMode && typeof saved.scrollByMode === "object") {
+        scrollByMode.nexus = Math.max(0, Number(saved.scrollByMode.nexus) || 0);
+        scrollByMode.briefing = Math.max(0, Number(saved.scrollByMode.briefing) || 0);
+      } else if (pendingRestoredScrollY > 0) {
+        scrollByMode[state.mode] = pendingRestoredScrollY;
+      }
     }
   } catch {}
 
-  // 获取当前活跃模式的真实滚动容器（Nexus 模式为 `.mission-canvas`，Briefing 模式为 `window`）
-  function getActiveWelcomeScrollTop() {
+  // 获取指定模式的真实滚动容器位置（Nexus 模式为 `.mission-canvas`，Briefing 模式为 `window`）
+  function getScrollTopForMode(mode = state.mode) {
     const canvas = document.querySelector(".mission-canvas");
-    if (state.mode === "nexus" && canvas) return canvas.scrollTop || 0;
+    if (mode === "nexus" && canvas) return canvas.scrollTop || 0;
     return window.scrollY || 0;
   }
 
-  // 持久化保存中央看板当前所处的模式（Nexus / Briefing）、分类标签与对应滚动容器位置
+  // 获取当前活跃模式的真实滚动容器位置
+  function getActiveWelcomeScrollTop() {
+    return getScrollTopForMode(state.mode);
+  }
+
+  // 将已保存的阅读位置精准恢复到对应模式的滚动容器
+  function applyScrollTopForMode(mode, y) {
+    const targetY = Math.max(0, Number(y) || 0);
+    const canvas = document.querySelector(".mission-canvas");
+    if (mode === "nexus" && canvas) {
+      canvas.scrollTop = targetY;
+      window.scrollTo(0, 0);
+    } else {
+      window.scrollTo(0, targetY);
+    }
+  }
+
+  // 持久化保存中央看板当前所处的模式（Nexus / Briefing）、分类标签与各模式独立的阅读滚动位置
   function saveWelcomeUiState() {
     try {
       if (typeof vscode.setState !== "function") return;
+      const currentY = getActiveWelcomeScrollTop();
+      scrollByMode[state.mode] = currentY;
       vscode.setState({
         mode: state.mode,
         activeCategory: state.activeCategory,
-        scrollY: getActiveWelcomeScrollTop(),
+        scrollY: currentY,
+        scrollByMode: {
+          nexus: Math.max(0, Number(scrollByMode.nexus) || 0),
+          briefing: Math.max(0, Number(scrollByMode.briefing) || 0),
+        },
       });
     } catch {}
   }
@@ -123,9 +153,154 @@
   const modeBriefingBtn = document.getElementById("modeBriefingBtn");
   const missionPickerWrap = document.getElementById("missionPickerWrap");
   const missionTriggerLabel = document.getElementById("missionTriggerLabel");
+  const openWorkflow = document.getElementById("openWorkflowBtn");
   const openMemory = document.getElementById("openFocusedMemoryBtn");
   const openTerminal = document.getElementById("openFocusedTerminalBtn");
   openTerminal.innerHTML = ICONS.terminal;
+
+  const COLLAB_COLORS = {
+    antigravity: "#3b82f6",
+    codex: "#10a37f",
+    claude: "#9b6bff",
+  };
+  let pendingDeferredRender = false;
+  let queuedBoardDuringDrag = null;
+  let renderedProjectScope = {
+    projectId: "",
+    projectPath: "",
+    projectName: "",
+    version: "",
+    charterRevision: 0,
+  };
+  const squadUi = {
+    projectKey: "",
+    workbenchOpen: false,
+    drawer: "",
+    summonGoal: "",
+    summonPresetSelection: "",
+    summonLockedPresetId: "",
+    summonLockedPresetName: "",
+    summonLockedPresetDigest: "",
+    summonLockedRoles: null,
+    summonBaseRevision: null,
+    summonBaseBoardVersion: "",
+    draftRoles: null,
+    draftPresetSource: "",
+    draftPresetId: "",
+    draftPresetName: "",
+    draftPresetDigest: "",
+    draftProtocolNote: "",
+    draftBaseRevision: null,
+    draftEditSeq: 0,
+    isComposingInput: false,
+    pendingDeferredDrawer: null,
+    reviewLoopEnabled: null,
+    reviewLoopMaxRounds: 3,
+    actionError: "",
+    pendingActions: new Map(),
+    actionSeq: 0,
+    templateSaveOpen: false,
+    templateSaveName: "",
+    templateEditSeq: 0,
+    drawerSig: "",
+  };
+  const squadDraftsByProject = new Map();
+
+  // 导出当前项目的编队草稿状态快照，用于在多项目来回切换时完整保留未保存草稿与原始契约基线
+  function snapshotSquadProjectDraft() {
+    return {
+      workbenchOpen: squadUi.workbenchOpen,
+      drawer: squadUi.drawer,
+      summonGoal: squadUi.summonGoal,
+      summonPresetSelection: squadUi.summonPresetSelection,
+      summonLockedPresetId: squadUi.summonLockedPresetId,
+      summonLockedPresetName: squadUi.summonLockedPresetName,
+      summonLockedPresetDigest: squadUi.summonLockedPresetDigest,
+      summonLockedRoles: Array.isArray(squadUi.summonLockedRoles)
+        ? squadUi.summonLockedRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
+        : null,
+      summonBaseRevision: squadUi.summonBaseRevision,
+      summonBaseBoardVersion: squadUi.summonBaseBoardVersion,
+      draftRoles: Array.isArray(squadUi.draftRoles)
+        ? squadUi.draftRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
+        : null,
+      draftPresetSource: squadUi.draftPresetSource,
+      draftPresetId: squadUi.draftPresetId,
+      draftPresetName: squadUi.draftPresetName,
+      draftPresetDigest: squadUi.draftPresetDigest,
+      draftProtocolNote: squadUi.draftProtocolNote,
+      draftBaseRevision: squadUi.draftBaseRevision,
+      draftEditSeq: squadUi.draftEditSeq,
+      reviewLoopEnabled: squadUi.reviewLoopEnabled,
+      reviewLoopMaxRounds: squadUi.reviewLoopMaxRounds,
+      actionError: squadUi.actionError,
+      templateSaveOpen: squadUi.templateSaveOpen,
+      templateSaveName: squadUi.templateSaveName,
+      templateEditSeq: squadUi.templateEditSeq,
+    };
+  }
+
+  // 恢复或重置指定项目键的编队草稿状态（不清空跨项目在途 pendingActions 映射，确保晚到回执按 projectKey + clientActionId 精确过滤）
+  function applySquadProjectDraft(saved) {
+    if (saved) {
+      squadUi.workbenchOpen = Boolean(saved.workbenchOpen);
+      squadUi.drawer = saved.drawer || "";
+      squadUi.summonGoal = saved.summonGoal || "";
+      squadUi.summonPresetSelection = saved.summonPresetSelection || "";
+      squadUi.summonLockedPresetId = saved.summonLockedPresetId || "";
+      squadUi.summonLockedPresetName = saved.summonLockedPresetName || "";
+      squadUi.summonLockedPresetDigest = saved.summonLockedPresetDigest || "";
+      squadUi.summonLockedRoles = Array.isArray(saved.summonLockedRoles)
+        ? saved.summonLockedRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
+        : null;
+      squadUi.summonBaseRevision = saved.summonBaseRevision;
+      squadUi.summonBaseBoardVersion = saved.summonBaseBoardVersion || "";
+      squadUi.draftRoles = Array.isArray(saved.draftRoles)
+        ? saved.draftRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
+        : null;
+      squadUi.draftPresetSource = saved.draftPresetSource || "";
+      squadUi.draftPresetId = saved.draftPresetId || "";
+      squadUi.draftPresetName = saved.draftPresetName || "";
+      squadUi.draftPresetDigest = saved.draftPresetDigest || "";
+      squadUi.draftProtocolNote = saved.draftProtocolNote || "";
+      squadUi.draftBaseRevision = saved.draftBaseRevision;
+      squadUi.draftEditSeq = Number(saved.draftEditSeq) || 0;
+      squadUi.reviewLoopEnabled = saved.reviewLoopEnabled;
+      squadUi.reviewLoopMaxRounds = Number(saved.reviewLoopMaxRounds) || 3;
+      squadUi.actionError = saved.actionError || "";
+      squadUi.templateSaveOpen = Boolean(saved.templateSaveOpen);
+      squadUi.templateSaveName = saved.templateSaveName || "";
+      squadUi.templateEditSeq = Number(saved.templateEditSeq) || 0;
+    } else {
+      squadUi.workbenchOpen = false;
+      squadUi.drawer = "";
+      squadUi.summonGoal = "";
+      squadUi.summonPresetSelection = "";
+      squadUi.summonLockedPresetId = "";
+      squadUi.summonLockedPresetName = "";
+      squadUi.summonLockedPresetDigest = "";
+      squadUi.summonLockedRoles = null;
+      squadUi.summonBaseRevision = null;
+      squadUi.summonBaseBoardVersion = "";
+      squadUi.draftRoles = null;
+      squadUi.draftPresetSource = "";
+      squadUi.draftPresetId = "";
+      squadUi.draftPresetName = "";
+      squadUi.draftPresetDigest = "";
+      squadUi.draftProtocolNote = "";
+      squadUi.draftBaseRevision = null;
+      squadUi.draftEditSeq = 0;
+      squadUi.reviewLoopEnabled = null;
+      squadUi.reviewLoopMaxRounds = 3;
+      squadUi.actionError = "";
+      squadUi.templateSaveOpen = false;
+      squadUi.templateSaveName = "";
+      squadUi.templateEditSeq = 0;
+    }
+    squadUi.isComposingInput = false;
+    squadUi.pendingDeferredDrawer = null;
+    squadUi.drawerSig = "";
+  }
 
   const needsActionStrip = document.getElementById("needsActionStrip");
   const sideChatRibbon = document.getElementById("sideChatRibbon");
@@ -280,12 +455,62 @@
   }, true);
 
   let activeNexusDrag = null;
+
+  // 统一收口并清理拖拽状态；一旦拖拽结束、被取消、失焦或鼠标松开，立即补绘被暂存的最新项目看板快照
+  function clearActiveNexusDrag(ev = null, allowRetryOffer = false) {
+    if (!activeNexusDrag) return;
+    const snap = activeNexusDrag;
+    activeNexusDrag = null;
+    vscode.postMessage({ type: "internalFileDragState", active: false });
+    if (allowRetryOffer && ev && mayNeedDropRetry(ev, snap)) {
+      vscode.postMessage({
+        type: "attachToSideChat",
+        dragId: snap.dragId,
+        offerRetry: true,
+        filePaths: [snap.filePath],
+      });
+    }
+    if (queuedBoardDuringDrag) {
+      state.board = queuedBoardDuringDrag;
+      queuedBoardDuringDrag = null;
+      pendingDeferredRender = true;
+    }
+    if (pendingDeferredRender && state.mode === "nexus" && state.board) {
+      pendingDeferredRender = false;
+      renderBentoDeck();
+    }
+  }
+
   window.addEventListener(
     "keydown",
     (ev) => {
       if (ev.key === "Escape" && activeNexusDrag) {
         activeNexusDrag.cancelledByEsc = true;
+        clearActiveNexusDrag(null, false);
       }
+    },
+    true
+  );
+  document.addEventListener("dragend", (ev) => clearActiveNexusDrag(ev, false), true);
+  document.addEventListener("drop", () => clearActiveNexusDrag(null, false), true);
+  window.addEventListener("blur", () => clearActiveNexusDrag(null, false));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearActiveNexusDrag(null, false);
+  });
+  window.addEventListener("pointerdown", () => clearActiveNexusDrag(null, false), true);
+  window.addEventListener("mousedown", () => clearActiveNexusDrag(null, false), true);
+  window.addEventListener("mouseup", () => clearActiveNexusDrag(null, false), true);
+  window.addEventListener(
+    "dragstart",
+    (ev) => {
+      if (ev.defaultPrevented && activeNexusDrag) clearActiveNexusDrag(null, false);
+    },
+    false
+  );
+  window.addEventListener(
+    "mousemove",
+    (ev) => {
+      if (activeNexusDrag && ev.buttons === 0) clearActiveNexusDrag(null, false);
     },
     true
   );
@@ -293,24 +518,32 @@
   const { newDragId, mayNeedDropRetry, toFileUri, buildVscodeEditorDragData } = window.hubFileDragAndDrop;
   window.hubFileDragAndDrop.prepareSideChatOnTransit(active => vscode.postMessage({ type: "previewFileDrag", active }));
 
-  // 为中央看板上的文件胶囊绑定原生拖拽能力，由接收面板决定附件归属
+  // 为中央看板上的文件胶囊绑定原生拖拽能力，若 dragstart 被外部拦截取消则微任务级自动恢复看板同步
   function bindFileDragSource(el, filePath) {
     if (!el || !filePath) return;
     el.draggable = true;
     el.addEventListener("dragstart", (ev) => {
+      if (ev.defaultPrevented) return;
+      const dragId = newDragId();
       activeNexusDrag = {
-        dragId: newDragId(), filePath,
+        dragId,
+        filePath,
         startScreenX: ev.screenX || 0,
         lastScreenX: ev.screenX || 0,
         lastScreenY: ev.screenY || 0,
         cancelledByEsc: false,
       };
+      queueMicrotask(() => {
+        if (ev.defaultPrevented && activeNexusDrag && activeNexusDrag.dragId === dragId) {
+          clearActiveNexusDrag(null, false);
+        }
+      });
       vscode.postMessage({ type: "internalFileDragState", active: true });
       if (!ev.dataTransfer) return;
       const uri = toFileUri(filePath);
       const uriList = `${uri}\r\n`;
       ev.dataTransfer.effectAllowed = "copyLink";
-      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath, dragId: activeNexusDrag.dragId }));
+      ev.dataTransfer.setData("application/x-harness-hub-entry", JSON.stringify({ path: filePath, dragId }));
       ev.dataTransfer.setData("text/uri-list", uriList);
       ev.dataTransfer.setData("application/vnd.code.uri-list", uriList);
       ev.dataTransfer.setData("ResourceURLs", JSON.stringify([uri]));
@@ -325,12 +558,7 @@
       }
     });
     el.addEventListener("dragend", (ev) => {
-      const snap = activeNexusDrag;
-      activeNexusDrag = null;
-      vscode.postMessage({ type: "internalFileDragState", active: false });
-      if (mayNeedDropRetry(ev, snap)) {
-        vscode.postMessage({ type: "attachToSideChat", dragId: snap.dragId, offerRetry: true, filePaths: [snap.filePath] });
-      }
+      clearActiveNexusDrag(ev, true);
     });
   }
 
@@ -394,12 +622,15 @@
     return s > 0 && m < 10 ? `${m}m ${s}s` : `${m}m`;
   }
 
-  // 在中央面板的「Nexus 任务看板」与「Briefing 每日 AI 简报」双模式之间切换
+  // 在中央面板的「Nexus 任务看板」与「Briefing 每日 AI 简报」双模式之间切换，各自保留独立的阅读滚动位置与分类
   function setMode(nextMode) {
-    const isBriefing = nextMode === "briefing";
-    state.mode = isBriefing ? "briefing" : "nexus";
+    const targetMode = nextMode === "briefing" ? "briefing" : "nexus";
+    if (targetMode !== state.mode) {
+      scrollByMode[state.mode] = getActiveWelcomeScrollTop();
+    }
+    const isBriefing = targetMode === "briefing";
+    state.mode = targetMode;
     document.body.dataset.mode = state.mode;
-    window.scrollTo(0, 0);
 
     nexusView.hidden = isBriefing;
     briefingView.hidden = !isBriefing;
@@ -412,6 +643,17 @@
 
     if (isBriefing) renderBriefing();
     else renderBentoDeck();
+
+    const restoreY = Math.max(0, Number(scrollByMode[targetMode]) || 0);
+    applyScrollTopForMode(targetMode, restoreY);
+    if (restoreY > 0 && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (state.mode === targetMode && getScrollTopForMode(targetMode) !== restoreY) {
+          applyScrollTopForMode(targetMode, restoreY);
+          saveWelcomeUiState();
+        }
+      });
+    }
     saveWelcomeUiState();
   }
 
@@ -499,28 +741,150 @@
     }));
   }
 
-  // 项目只从左侧选择。名称用于展示，操作使用宿主给出的精确范围，匿名工作区保留空名称。
+  // 组装顶栏多模型待命编队与协同工作流胶囊按钮的视觉状态与悬停角色说明
+  function renderTopbarSquadButton(board, folder, name) {
+    if (!openWorkflow) return;
+    openWorkflow.hidden = !folder;
+    if (!folder) {
+      openWorkflow.textContent = "";
+      openWorkflow.dataset.tip = "";
+      openWorkflow.classList.remove("has-squad");
+      return;
+    }
+    const charter = board.collaborationCharter || null;
+    const recommended = board.recommendedSquad || null;
+    const squad = charter || recommended;
+    const tasks = Array.isArray(board.taskBoard?.tasks) ? board.taskBoard.tasks : [];
+    const run = board.taskBoard?.workflow || null;
+    const activeRun = Boolean(run && !["completed", "stopped"].includes(run.phase));
+    const pendingTasks = tasks.filter((t) => t.status !== "done");
+    const doneCount = tasks.length - pendingTasks.length;
+
+    openWorkflow.innerHTML = "";
+    openWorkflow.setAttribute("aria-expanded", String(Boolean(squadUi.workbenchOpen)));
+    const harnesses = Array.isArray(squad?.harnesses) && squad.harnesses.length
+      ? squad.harnesses.map(safeHarnessToken)
+      : [];
+
+    if (harnesses.length > 0) {
+      openWorkflow.classList.add("has-squad");
+      const c1 = COLLAB_COLORS[harnesses[0]] || "#3b82f6";
+      const c2 = COLLAB_COLORS[harnesses[1] || harnesses[0]] || c1;
+      openWorkflow.style.setProperty("--collab-c1", c1);
+      openWorkflow.style.setProperty("--collab-c2", c2);
+      const dotsWrap = appendElement(openWorkflow, "span", "collab-dots");
+      dotsWrap.setAttribute("aria-hidden", "true");
+      for (const h of harnesses.slice(0, 3)) {
+        appendElement(dotsWrap, "span", `collab-dot ${h}`);
+      }
+    } else {
+      openWorkflow.classList.remove("has-squad");
+    }
+
+    let labelText = "Squad";
+    if (activeRun) {
+      labelText = `Squad \u00b7 ${run.phase}`;
+    } else if (tasks.length > 0 && pendingTasks.length > 0) {
+      labelText = `Squad \u00b7 ${doneCount}/${tasks.length}`;
+    }
+    appendElement(openWorkflow, "span", "collab-label", labelText);
+
+    if (activeRun || (charter && charter.pendingCount > 0)) {
+      const pip = appendElement(
+        openWorkflow,
+        "span",
+        activeRun && run.phase === "running" ? "collab-sync-pip running" : "collab-sync-pip"
+      );
+      pip.setAttribute("aria-hidden", "true");
+    }
+
+    const roleLines = (squad?.roles || []).map((r) => {
+      const hName = HARNESS_NAMES[r.harness] || r.harness;
+      const bound = r.sessionTitle ? ` [${r.sessionTitle}]` : r.sessionId ? ` [${r.sessionId.slice(0, 8)}]` : "";
+      const syncHint = charter && r.sessionId && r.notified === false ? " (role sync pending)" : "";
+      return `${r.title}: ${hName}${bound}${syncHint}`;
+    });
+    const headerLine = charter
+      ? `Active Squad (${charter.presetName}) in ${name}`
+      : recommended
+        ? `On-Call Squad Standing By (${recommended.presetName}) for ${name}`
+        : `Multi-Agent Squad & Workflow for ${name}`;
+    const statusLine = activeRun
+      ? `Workflow ${run.phase}`
+      : charter?.pendingCount
+        ? `${charter.pendingCount} bound session(s) awaiting role change notification`
+        : "Click to open Squad workbench in main view";
+    openWorkflow.dataset.tip = [headerLine, ...roleLines, statusLine].filter(Boolean).join(" \u00b7 ");
+  }
+
+  // 项目只从左侧选择。名称用于展示，操作统一读取当前画面已渲染的项目快照，杜绝拖动暂存期间张冠李戴。
   function renderProjectBreadcrumb(board) {
     const name = board.focusedProject?.name || "Workspace";
     const folder = board.effectiveProjectPath || "";
+    const effectiveCharterRev = Number.isInteger(board.collaborationCharter?.revision)
+      ? board.collaborationCharter.revision
+      : Number.isInteger(board.charterRevision)
+        ? board.charterRevision
+        : 0;
+    renderedProjectScope = {
+      projectId: board.focusedProject?.id || "",
+      projectPath: folder,
+      projectName: board.effectiveProjectName || "",
+      version: board.taskBoard?.version || "",
+      charterRevision: effectiveCharterRev,
+    };
+    const nextProjectKey = `${renderedProjectScope.projectId}|${renderedProjectScope.projectPath}|${renderedProjectScope.projectName}`;
+    if (squadUi.projectKey !== nextProjectKey) {
+      if (squadUi.projectKey) {
+        squadDraftsByProject.set(squadUi.projectKey, snapshotSquadProjectDraft());
+      }
+      squadUi.projectKey = nextProjectKey;
+      applySquadProjectDraft(squadDraftsByProject.get(nextProjectKey) || null);
+    }
     missionTriggerLabel.textContent = name;
     missionTriggerLabel.dataset.tip = folder ? `${name} · ${folder}` : name;
+    renderTopbarSquadButton(board, folder, name);
     openMemory.disabled = false;
     openMemory.dataset.tip = `Open SHARED_MEMORY.md for ${name}`;
     openTerminal.hidden = !folder;
     openTerminal.dataset.tip = folder ? `Open Terminal in ${name} · ${folder}` : "";
   }
 
-  // 固定按钮只绑定一次，点击时读取最近展示的看板，宿主再次核验左侧选择。
+  // 返回与当前页面已渲染内容严格一致的项目范围快照
   function currentProject() {
-    const board = state.board;
-    return { projectId: board.focusedProject?.id || "", projectPath: board.effectiveProjectPath, projectName: board.effectiveProjectName };
+    return {
+      projectId: renderedProjectScope.projectId,
+      projectPath: renderedProjectScope.projectPath,
+      projectName: renderedProjectScope.projectName,
+    };
+  }
+  if (openWorkflow) {
+    openWorkflow.addEventListener("click", () => {
+      if (!renderedProjectScope.projectPath || !state.board) return;
+      squadUi.workbenchOpen = !squadUi.workbenchOpen;
+      if (squadUi.workbenchOpen && !squadUi.drawer) {
+        const hasTasks = Array.isArray(state.board.taskBoard?.tasks) && state.board.taskBoard.tasks.length > 0;
+        squadUi.drawer = hasTasks ? "roles" : "summon";
+      } else if (!squadUi.workbenchOpen) {
+        squadUi.drawer = "";
+      }
+      squadUi.drawerSig = "";
+      renderTopbarSquadButton(
+        state.board,
+        renderedProjectScope.projectPath,
+        state.board.focusedProject?.name || "Workspace"
+      );
+      renderStudioDagStrip(state.board);
+      if (!studioDagStrip.hidden) {
+        studioDagStrip.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }
+    });
   }
   openMemory.addEventListener("click", () => {
     if (state.board) vscode.postMessage({ type: "openProjectMemory", ...currentProject() });
   });
   openTerminal.addEventListener("click", () => {
-    if (state.board?.effectiveProjectPath) vscode.postMessage({ type: "openProjectTerminal", ...currentProject() });
+    if (renderedProjectScope.projectPath) vscode.postMessage({ type: "openProjectTerminal", ...currentProject() });
   });
 
   // 仅当聚焦项目切换到其他项目且右侧 Side Chat 仍在不同项目活跃时才浮现单行锚定条；当主卡片本身就是 Side Chat 时自动隐藏，彻底消除上下重复
@@ -1338,169 +1702,2057 @@
     }
   }
 
-  // 折叠只改变显示，不截断任务图。发送的动作始终绑定当前项目和看板版本。
+  // 按前置依赖层级优先、同层级内按可执行优先级与声明顺序稳定排列，兼顾真实流水线从左到右展示与并行待办置顶
+  function sortTasksTopologically(tasks, priorityFn = null) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    const indexById = new Map(list.map((t, idx) => [t.id, idx]));
+    const byId = new Map(list.map((t) => [t.id, t]));
+    const memo = new Map();
+    const visiting = new Set();
+    const depthOf = (id) => {
+      if (memo.has(id)) return memo.get(id);
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const item = byId.get(id);
+      let d = 0;
+      for (const dep of item?.dependsOn || []) {
+        if (byId.has(dep)) d = Math.max(d, depthOf(dep) + 1);
+      }
+      visiting.delete(id);
+      memo.set(id, d);
+      return d;
+    };
+    return [...list].sort((a, b) => {
+      const diff = depthOf(a.id) - depthOf(b.id);
+      if (diff !== 0) return diff;
+      if (typeof priorityFn === "function") {
+        const pDiff = priorityFn(a) - priorityFn(b);
+        if (pDiff !== 0) return pDiff;
+      }
+      return (indexById.get(a.id) || 0) - (indexById.get(b.id) || 0);
+    });
+  }
+
+  // 在前端根据输入的任务目标关键词实时匹配推荐阵型 ID（与后端 classifyTaskFormation 规则一致）
+  function matchFormationInView(goal, presets) {
+    const text = String(goal || "").trim().toLowerCase();
+    const builtins = (presets || []).filter((p) => p.builtin);
+    if (!builtins.length) return "feature-build-ship";
+    if (!text) return builtins[0].id;
+    let bestId = builtins[0].id;
+    let bestScore = 0;
+    for (const f of builtins) {
+      let score = 0;
+      for (const kw of f.keywords || []) {
+        if (text.includes(String(kw).toLowerCase())) score += kw.length >= 4 ? 2 : 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = f.id;
+      }
+    }
+    return bestId;
+  }
+
+  // 根据模板角色列表、已启用模型与当前项目会话列表，在前端生成默认绑定的可编辑角色副本（与后端 workspace-write 规则一致）
+  function seedRolesFromTemplateInView(templateRoles, enabledHarnesses, projectSessions) {
+    const valid = ["antigravity", "codex", "claude"];
+    const pool = valid.filter((h) => (enabledHarnesses || valid).includes(h));
+    const activePool = pool.length ? pool : valid;
+    const usedHarnesses = new Set();
+    const usedSessions = new Set();
+    const byHarness = new Map(valid.map((h) => [h, []]));
+    for (const s of projectSessions || []) {
+      if (byHarness.has(s.harness)) byHarness.get(s.harness).push(s);
+    }
+    return (templateRoles || []).map((tmpl, idx) => {
+      const requiresWrite = tmpl.permission === "workspace-write";
+      let chosenHarness = "";
+      if (requiresWrite) {
+        chosenHarness = "codex";
+      } else {
+        const prefs = [
+          ...(tmpl.harness ? [tmpl.harness] : []),
+          ...(Array.isArray(tmpl.preferredHarnesses) ? tmpl.preferredHarnesses : []),
+          ...activePool,
+        ].filter((h) => activePool.includes(h));
+        chosenHarness = prefs.find((h) => !usedHarnesses.has(h)) || prefs[0] || activePool[idx % activePool.length];
+      }
+      usedHarnesses.add(chosenHarness);
+      const candidates = byHarness.get(chosenHarness) || [];
+      const preservedMatch = tmpl.sessionId && tmpl.harness === chosenHarness
+        ? candidates.find((c) => c.id === tmpl.sessionId)
+        : null;
+      const preserveOffPage = Boolean(!preservedMatch && tmpl.sessionId && tmpl.harness === chosenHarness);
+      const picked =
+        preservedMatch ||
+        (preserveOffPage
+          ? null
+          : candidates.find((c) => !usedSessions.has(`${chosenHarness}:${c.id}`)) ||
+            candidates[0] ||
+            null);
+      if (picked) usedSessions.add(`${chosenHarness}:${picked.id}`);
+      else if (preserveOffPage) usedSessions.add(`${chosenHarness}:${tmpl.sessionId}`);
+      const id = String(tmpl.id || `role-${idx + 1}`).trim().toLowerCase() || `role-${idx + 1}`;
+      return {
+        id,
+        title: tmpl.title || `Role ${idx + 1}`,
+        harness: chosenHarness,
+        sessionId: picked ? picked.id : (preserveOffPage ? tmpl.sessionId : ""),
+        sessionTitle: picked ? picked.title || "" : (preserveOffPage ? tmpl.sessionTitle || "" : ""),
+        permission: requiresWrite ? "workspace-write" : "review",
+        checkpointRequired: Boolean(tmpl.checkpointRequired || requiresWrite),
+        dependsOn: Array.isArray(tmpl.dependsOn) ? [...tmpl.dependsOn] : idx > 0 ? [String(templateRoles[idx - 1]?.id || `role-${idx}`)] : [],
+        responsibilities: tmpl.responsibilities || "",
+        boundaries: tmpl.boundaries || "",
+      };
+    });
+  }
+
+  // 解析当前看板携带的单调递增契约版本号（兼容已清空墓碑版本）
+  function resolveBoardCharterRevision(board) {
+    if (board?.collaborationCharter && Number.isInteger(board.collaborationCharter.revision)) {
+      return board.collaborationCharter.revision;
+    }
+    if (Number.isInteger(board?.charterRevision)) return board.charterRevision;
+    return 0;
+  }
+
+  // 初始化或重置角色编辑草稿为当前项目已配置契约或推荐待命编队，并锁定起草时的契约基线版本号
+  function ensureDraftRolesSeeded(board) {
+    if (Array.isArray(squadUi.draftRoles) && squadUi.draftRoles.length > 0) return;
+    const charter = board?.collaborationCharter || null;
+    const recommended = board?.recommendedSquad || null;
+    const source = charter || recommended;
+    const enabled = Array.isArray(board?.enabledHarnesses)
+      ? board.enabledHarnesses
+      : ["antigravity", "codex", "claude"];
+    const sessions = Array.isArray(board?.projectSessions) ? board.projectSessions : [];
+    squadUi.draftBaseRevision = resolveBoardCharterRevision(board);
+    squadUi.actionError = "";
+    if (source && Array.isArray(source.roles) && source.roles.length) {
+      squadUi.draftPresetSource = charter ? "active" : "recommended";
+      squadUi.draftPresetId = source.presetId || "custom";
+      squadUi.draftPresetName = source.presetName || "Project Squad";
+      squadUi.draftPresetDigest = "";
+      squadUi.draftProtocolNote = charter?.protocolNote || "";
+      squadUi.draftRoles = source.roles.map((r, idx) => ({
+        id: r.id || `role-${idx + 1}`,
+        title: r.title || `Role ${idx + 1}`,
+        harness: safeHarnessToken(r.harness),
+        sessionId: r.sessionId || "",
+        sessionTitle: r.sessionTitle || "",
+        permission: r.permission === "workspace-write" && r.harness === "codex" ? "workspace-write" : "review",
+        checkpointRequired: Boolean(r.checkpointRequired || r.permission === "workspace-write"),
+        dependsOn: Array.isArray(r.dependsOn) ? [...r.dependsOn] : [],
+        responsibilities: r.responsibilities || "",
+        boundaries: r.boundaries || "",
+      }));
+    } else {
+      const presets = Array.isArray(board?.squadPresets) ? board.squadPresets : [];
+      const first = presets[0] || {
+        id: "feature-build-ship",
+        name: "Build -> Review, QA & Release",
+        roles: [
+          { id: "builder", title: "Lead Architect & Builder", preferredHarnesses: ["antigravity", "claude", "codex"] },
+          { id: "reviewer", title: "Reviewer, QA & Release Gatekeeper", preferredHarnesses: ["codex", "claude", "antigravity"], dependsOn: ["builder"] },
+        ],
+      };
+      squadUi.draftPresetSource = presets[0] ? "preset" : "custom";
+      squadUi.draftPresetId = first.id;
+      squadUi.draftPresetName = first.name;
+      squadUi.draftPresetDigest = first.presetDigest || "";
+      squadUi.draftProtocolNote = "";
+      squadUi.draftRoles = seedRolesFromTemplateInView(first.roles, enabled, sessions);
+    }
+  }
+
+  // 在主界面内联渲染任务召唤工作台或项目专属编队/会话绑定配置面板（原地局部更新冲突条与模板栏，输入法组合或连续输入期间永不卸载活跃输入框）
+  function renderSquadInlineDrawer(drawerHost, board, scope, opts = {}) {
+    if (!squadUi.drawer || !scope.projectPath) {
+      drawerHost.hidden = true;
+      drawerHost.replaceChildren();
+      drawerHost._drawerController = null;
+      squadUi.drawerSig = "";
+      squadUi.pendingDeferredDrawer = null;
+      return;
+    }
+    drawerHost.hidden = false;
+
+    const charterInit = board?.collaborationCharter || null;
+    const liveCharterRevInit = resolveBoardCharterRevision(board);
+    if (squadUi.reviewLoopEnabled === null) {
+      squadUi.reviewLoopEnabled = Boolean(charterInit?.reviewLoop?.enabled);
+      squadUi.reviewLoopMaxRounds = Math.max(1, Math.min(8, Number(charterInit?.reviewLoop?.maxRounds) || 3));
+    }
+    if (squadUi.drawer === "summon") {
+      if (squadUi.summonBaseRevision === null) {
+        squadUi.summonBaseRevision = liveCharterRevInit;
+        squadUi.summonBaseBoardVersion = board.taskBoard?.version || "";
+      }
+      if (!squadUi.summonPresetSelection) {
+        squadUi.summonPresetSelection = charterInit ? "active" : "auto";
+      }
+    } else {
+      ensureDraftRolesSeeded(board);
+    }
+
+    const existingCtl = drawerHost._drawerController;
+    const canPatchInPlace = Boolean(
+      !opts.forceRebuild &&
+        existingCtl &&
+        existingCtl.mode === squadUi.drawer &&
+        existingCtl.projectKey === squadUi.projectKey
+    );
+
+    if (
+      canPatchInPlace &&
+      squadUi.isComposingInput &&
+      document.activeElement &&
+      drawerHost.contains(document.activeElement)
+    ) {
+      squadUi.pendingDeferredDrawer = { drawerHost, board, scope };
+      return;
+    }
+
+    if (canPatchInPlace) {
+      existingCtl.patch(board, scope);
+      return;
+    }
+
+    const presetsInit = Array.isArray(board?.squadPresets) ? board.squadPresets : [];
+    const sessionsInit = Array.isArray(board?.projectSessions) ? board.projectSessions : [];
+    const enabledInit = Array.isArray(board?.enabledHarnesses)
+      ? board.enabledHarnesses
+      : ["antigravity", "codex", "claude"];
+    const sig = JSON.stringify([
+      squadUi.drawer,
+      squadUi.projectKey,
+      presetsInit.map((p) => `${p.id}:${p.presetDigest || ""}`),
+      sessionsInit.map((s) => `${s.harness}:${s.id}:${s.title}`),
+      enabledInit,
+      liveCharterRevInit,
+      squadUi.draftBaseRevision,
+      squadUi.summonBaseRevision,
+      squadUi.reviewLoopEnabled,
+      squadUi.reviewLoopMaxRounds,
+      squadUi.actionError,
+      squadUi.templateSaveOpen,
+    ]);
+    squadUi.drawerSig = sig;
+    drawerHost.replaceChildren();
+    if (!drawerHost._compositionBound) {
+      drawerHost._compositionBound = true;
+      drawerHost.addEventListener("compositionstart", () => {
+        squadUi.isComposingInput = true;
+      });
+      drawerHost.addEventListener("compositionend", () => {
+        squadUi.isComposingInput = false;
+        const deferred = squadUi.pendingDeferredDrawer;
+        squadUi.pendingDeferredDrawer = null;
+        if (deferred && deferred.drawerHost === drawerHost && drawerHost.isConnected) {
+          queueMicrotask(() => {
+            if (squadUi.isComposingInput || !drawerHost.isConnected) return;
+            const curCtl = drawerHost._drawerController;
+            if (curCtl && curCtl.mode === squadUi.drawer && curCtl.projectKey === squadUi.projectKey) {
+              curCtl.patch(state.board || deferred.board, currentProject());
+            }
+          });
+        }
+      });
+    }
+
+    let latestBoard = board;
+    let latestScope = scope;
+    const getCtx = () => {
+      const b = latestBoard;
+      return {
+        board: b,
+        scope: latestScope,
+        presets: Array.isArray(b?.squadPresets) ? b.squadPresets : [],
+        sessions: Array.isArray(b?.projectSessions) ? b.projectSessions : [],
+        enabled: Array.isArray(b?.enabledHarnesses) ? b.enabledHarnesses : ["antigravity", "codex", "claude"],
+        charter: b?.collaborationCharter || null,
+        recommended: b?.recommendedSquad || null,
+        liveCharterRev: resolveBoardCharterRevision(b),
+      };
+    };
+
+    if (squadUi.drawer === "summon") {
+      const box = appendElement(drawerHost, "div", "squad-drawer summon-drawer");
+      const topHdr = appendElement(box, "div", "sqd-hdr");
+      const hdrLeft = appendElement(topHdr, "div", "sqd-hdr-left");
+      appendElement(hdrLeft, "span", "sqd-kicker", "SUMMON ON-CALL SQUAD");
+      appendElement(
+        hdrLeft,
+        "span",
+        "sqd-sub",
+        "Match an ideal team to this task, sync SHARED_MEMORY.md & notify bound sessions"
+      );
+      const closeBtn = appendElement(topHdr, "button", "sqd-close-btn", "Close");
+      closeBtn.type = "button";
+      closeBtn.addEventListener("click", () => {
+        squadUi.drawer = "";
+        squadUi.summonBaseRevision = null;
+        squadUi.summonBaseBoardVersion = "";
+        squadUi.actionError = "";
+        squadUi.drawerSig = "";
+        renderStudioDagStrip(latestBoard);
+      });
+
+      const conflictSlot = appendElement(box, "div", "sqd-conflict-slot");
+      const goalInput = appendElement(box, "input", "sqd-goal-input");
+      goalInput.type = "text";
+      goalInput.placeholder = "Describe the task to initiate (e.g. Implement feature, audit race conditions, fix UI bug)…";
+      goalInput.value = squadUi.summonGoal;
+      let isComposingGoal = false;
+      goalInput.addEventListener("compositionstart", () => {
+        isComposingGoal = true;
+        squadUi.isComposingInput = true;
+      });
+      goalInput.addEventListener("compositionend", () => {
+        isComposingGoal = false;
+        squadUi.isComposingInput = false;
+      });
+
+      const formRow = appendElement(box, "div", "sqd-formation-bar");
+      const previewRow = appendElement(box, "div", "sqd-preview-chain");
+
+      const resolveSelectedSummonSquad = () => {
+        const { presets, sessions, enabled, charter, recommended } = getCtx();
+        if (squadUi.summonPresetSelection === "active" && charter) {
+          return {
+            useActiveCharter: true,
+            presetSource: "active",
+            presetId: charter.presetId,
+            presetName: charter.presetName,
+            roles: charter.roles,
+          };
+        }
+        const isAuto = squadUi.summonPresetSelection === "auto" || !squadUi.summonPresetSelection;
+        const chosenPresetId = isAuto
+          ? matchFormationInView(squadUi.summonGoal, presets)
+          : squadUi.summonPresetSelection;
+        const found = presets.find((p) => p.id === chosenPresetId) || null;
+        if (!found) {
+          if (!isAuto) {
+            return {
+              useActiveCharter: false,
+              presetSource: "preset",
+              missingPresetId: chosenPresetId,
+              presetId: chosenPresetId,
+              presetName: squadUi.summonLockedPresetId === chosenPresetId && squadUi.summonLockedPresetName
+                ? squadUi.summonLockedPresetName
+                : chosenPresetId,
+              presetDigest: squadUi.summonLockedPresetId === chosenPresetId ? squadUi.summonLockedPresetDigest || "" : "",
+              roles: squadUi.summonLockedPresetId === chosenPresetId && Array.isArray(squadUi.summonLockedRoles)
+                ? squadUi.summonLockedRoles
+                : [],
+            };
+          }
+          const fallback = presets[0];
+          if (!fallback) {
+            return {
+              useActiveCharter: false,
+              presetSource: "preset",
+              presetId: recommended?.presetId || "feature-build-ship",
+              presetName: recommended?.presetName || "Build -> Review, QA & Release",
+              roles: recommended?.roles || [],
+            };
+          }
+          return {
+            useActiveCharter: false,
+            presetSource: "preset",
+            presetId: fallback.id,
+            presetName: fallback.name,
+            presetDigest: fallback.presetDigest || "",
+            roles: seedRolesFromTemplateInView(fallback.roles, enabled, sessions),
+          };
+        }
+        if (
+          !isAuto &&
+          squadUi.summonLockedPresetId === found.id &&
+          squadUi.summonLockedPresetDigest &&
+          found.presetDigest &&
+          found.presetDigest !== squadUi.summonLockedPresetDigest
+        ) {
+          return {
+            useActiveCharter: false,
+            presetSource: "preset",
+            changedPresetId: found.id,
+            presetId: found.id,
+            presetName: found.name,
+            presetDigest: squadUi.summonLockedPresetDigest,
+            roles: Array.isArray(squadUi.summonLockedRoles)
+              ? squadUi.summonLockedRoles
+              : seedRolesFromTemplateInView(found.roles, enabled, sessions),
+          };
+        }
+        const seededRoles = seedRolesFromTemplateInView(found.roles, enabled, sessions);
+        if (!isAuto && squadUi.summonLockedPresetId !== found.id) {
+          squadUi.summonLockedPresetId = found.id;
+          squadUi.summonLockedPresetName = found.name;
+          squadUi.summonLockedPresetDigest = found.presetDigest || "";
+          squadUi.summonLockedRoles = seededRoles;
+        }
+        return {
+          useActiveCharter: false,
+          presetSource: "preset",
+          presetId: found.id,
+          presetName: found.name,
+          presetDigest: (!isAuto && squadUi.summonLockedPresetId === found.id && squadUi.summonLockedPresetDigest)
+            ? squadUi.summonLockedPresetDigest
+            : (found.presetDigest || ""),
+          roles: seededRoles,
+        };
+      };
+
+      const patchSummonConflictSlot = () => {
+        const { liveCharterRev } = getCtx();
+        conflictSlot.replaceChildren();
+        const summonStale = squadUi.summonBaseRevision !== null && liveCharterRev > squadUi.summonBaseRevision;
+        if (summonStale || squadUi.actionError) {
+          const notice = appendElement(conflictSlot, "div", "sqd-conflict-bar");
+          appendElement(
+            notice,
+            "span",
+            "sqd-conflict-text",
+            squadUi.actionError ||
+              `Squad charter updated remotely (rev ${squadUi.summonBaseRevision} -> rev ${liveCharterRev}). Reload latest roles before summoning.`
+          );
+          const reloadBtn = appendElement(notice, "button", "sqd-btn ghost", "Reload Latest");
+          reloadBtn.type = "button";
+          reloadBtn.addEventListener("click", () => {
+            const cur = getCtx();
+            squadUi.summonBaseRevision = cur.liveCharterRev;
+            squadUi.summonBaseBoardVersion = cur.board.taskBoard?.version || "";
+            if (squadUi.summonPresetSelection && !["active", "auto"].includes(squadUi.summonPresetSelection)) {
+              const refreshedPreset = cur.presets.find((p) => p.id === squadUi.summonPresetSelection);
+              if (refreshedPreset) {
+                squadUi.summonLockedPresetId = refreshedPreset.id;
+                squadUi.summonLockedPresetName = refreshedPreset.name;
+                squadUi.summonLockedPresetDigest = refreshedPreset.presetDigest || "";
+                squadUi.summonLockedRoles = seedRolesFromTemplateInView(refreshedPreset.roles, cur.enabled, cur.sessions);
+              }
+            }
+            squadUi.actionError = "";
+            patchSummonConflictSlot();
+            refreshSummonPreview();
+          });
+        }
+      };
+
+      const refreshSummonPreview = () => {
+        const { presets, enabled, charter } = getCtx();
+        formRow.replaceChildren();
+        const choices = [];
+        if (charter) {
+          choices.push({ id: "active", label: `Project Squad \u00b7 ${String(charter.chainLabel || "").replace(/\s*->\s*/g, " \u2192 ")}` });
+        }
+        const autoMatchedId = matchFormationInView(squadUi.summonGoal, presets);
+        const autoMatchedPreset = presets.find((p) => p.id === autoMatchedId);
+        choices.push({
+          id: "auto",
+          label: `Auto-Match${autoMatchedPreset ? " \u00b7 " + autoMatchedPreset.name : ""}`,
+        });
+        for (const p of presets) {
+          choices.push({ id: p.id, label: p.builtin ? p.name : `\u2605 ${p.name}` });
+        }
+        for (const c of choices) {
+          const pill = appendElement(
+            formRow,
+            "button",
+            "sqd-preset-pill" + (squadUi.summonPresetSelection === c.id ? " active" : ""),
+            c.label
+          );
+          pill.type = "button";
+          pill.addEventListener("click", () => {
+            const cur = getCtx();
+            squadUi.draftEditSeq++;
+            squadUi.summonPresetSelection = c.id;
+            const pickedPreset = !["active", "auto"].includes(c.id) ? cur.presets.find((p) => p.id === c.id) : null;
+            if (pickedPreset) {
+              squadUi.summonLockedPresetId = pickedPreset.id;
+              squadUi.summonLockedPresetName = pickedPreset.name;
+              squadUi.summonLockedPresetDigest = pickedPreset.presetDigest || "";
+              squadUi.summonLockedRoles = seedRolesFromTemplateInView(pickedPreset.roles, cur.enabled, cur.sessions);
+            } else {
+              squadUi.summonLockedPresetId = "";
+              squadUi.summonLockedPresetName = "";
+              squadUi.summonLockedPresetDigest = "";
+              squadUi.summonLockedRoles = null;
+            }
+            squadUi.actionError = "";
+            patchSummonConflictSlot();
+            refreshSummonPreview();
+          });
+        }
+
+        previewRow.replaceChildren();
+        const resolved = resolveSelectedSummonSquad();
+        if (resolved.missingPresetId) {
+          appendElement(
+            previewRow,
+            "span",
+            "sqd-conflict-text",
+            `Selected template "${resolved.missingPresetId}" was deleted. Choose another formation before summoning.`
+          );
+        } else if (resolved.changedPresetId) {
+          appendElement(
+            previewRow,
+            "span",
+            "sqd-conflict-text",
+            `Selected template "${resolved.presetName}" changed or was recreated. Re-select the template or Reload Latest before summoning.`
+          );
+        }
+        const disabledWriteRoles = (resolved.roles || []).filter(
+          (r) => r.permission === "workspace-write" && !enabled.includes("codex")
+        );
+        if (disabledWriteRoles.length > 0) {
+          appendElement(
+            previewRow,
+            "span",
+            "sqd-conflict-text",
+            `Codex is disabled; enable Codex or switch "${disabledWriteRoles.map((r) => r.title).join(", ")}" from workspace-write to review before queueing.`
+          );
+        }
+        for (let i = 0; i < resolved.roles.length; i++) {
+          const r = resolved.roles[i];
+          if (i > 0) appendElement(previewRow, "span", "sqd-chain-sep", "\u2192");
+          const badge = appendElement(previewRow, "span", `sqd-role-chip harness-${safeHarnessToken(r.harness)}`);
+          appendHarnessIcon(badge, r.harness);
+          appendElement(badge, "strong", "", r.title);
+          appendElement(
+            badge,
+            "span",
+            "sqd-role-sess",
+            r.sessionTitle ? `\u00b7 ${r.sessionTitle}` : "\u00b7 auto-adopt"
+          );
+        }
+        const editLink = appendElement(previewRow, "button", "sqd-inline-link", "Customize roles & chats");
+        editLink.type = "button";
+        editLink.addEventListener("click", () => {
+          const curCtx = getCtx();
+          const cur = resolveSelectedSummonSquad();
+          squadUi.draftPresetSource = cur.presetSource || "custom";
+          squadUi.draftPresetId = cur.presetId;
+          squadUi.draftPresetName = cur.presetName;
+          squadUi.draftPresetDigest = cur.presetDigest || "";
+          squadUi.draftProtocolNote = curCtx.charter?.protocolNote || "";
+          squadUi.draftBaseRevision = squadUi.summonBaseRevision !== null ? squadUi.summonBaseRevision : curCtx.liveCharterRev;
+          squadUi.draftRoles = cur.roles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }));
+          squadUi.drawer = "roles";
+          squadUi.drawerSig = "";
+          renderStudioDagStrip(curCtx.board);
+        });
+      };
+
+      goalInput.addEventListener("input", () => {
+        squadUi.draftEditSeq++;
+        squadUi.summonGoal = goalInput.value;
+        if (squadUi.summonPresetSelection === "auto") {
+          refreshSummonPreview();
+        }
+      });
+      patchSummonConflictSlot();
+      refreshSummonPreview();
+
+      const loopRow = appendElement(box, "div", "sqd-proto-row sqd-loop-row");
+      const loopLabel = appendElement(loopRow, "label", "sqd-loop-toggle");
+      const loopCheck = appendElement(loopLabel, "input", "");
+      loopCheck.type = "checkbox";
+      loopCheck.checked = Boolean(squadUi.reviewLoopEnabled);
+      appendElement(loopLabel, "span", "", "Auto Review-Fix Closed Loop (Builder <-> Reviewer)");
+      const loopSelect = appendElement(loopRow, "select", "sqd-re-select sqd-loop-rounds");
+      const currentLoopRounds = Math.max(1, Math.min(8, Number(squadUi.reviewLoopMaxRounds) || 3));
+      squadUi.reviewLoopMaxRounds = currentLoopRounds;
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        const opt = appendElement(loopSelect, "option", "", `Max ${n} rounds · Final Gate`);
+        opt.value = String(n);
+        if (currentLoopRounds === n) opt.selected = true;
+      }
+      loopSelect.disabled = !loopCheck.checked;
+      loopCheck.addEventListener("change", () => {
+        squadUi.draftEditSeq++;
+        squadUi.reviewLoopEnabled = loopCheck.checked;
+        loopSelect.disabled = !loopCheck.checked;
+      });
+      loopSelect.addEventListener("change", () => {
+        squadUi.draftEditSeq++;
+        squadUi.reviewLoopMaxRounds = Number(loopSelect.value) || 3;
+      });
+
+      const actBar = appendElement(box, "div", "sqd-footer-acts");
+      const submitSummon = (launchMode) => {
+        const { board: curBoard, scope: curScope, enabled: curEnabled, liveCharterRev: curRev } = getCtx();
+        const cleanGoal = String(squadUi.summonGoal || "").trim();
+        if (!cleanGoal) {
+          goalInput.focus();
+          return;
+        }
+        const resolved = resolveSelectedSummonSquad();
+        if (resolved.missingPresetId) {
+          squadUi.actionError = `Selected template "${resolved.missingPresetId}" was deleted. Choose another formation first.`;
+          patchSummonConflictSlot();
+          refreshSummonPreview();
+          return;
+        }
+        if (resolved.changedPresetId) {
+          squadUi.actionError = `Selected template "${resolved.presetName}" changed in another window. Re-select the template or click Reload Latest first.`;
+          patchSummonConflictSlot();
+          refreshSummonPreview();
+          return;
+        }
+        const blockedWrite = (resolved.roles || []).find(
+          (r) => r.permission === "workspace-write" && !curEnabled.includes("codex")
+        );
+        if (blockedWrite) {
+          squadUi.actionError = `Role "${blockedWrite.title}" requires Codex workspace-write permission, but Codex is disabled.`;
+          patchSummonConflictSlot();
+          refreshSummonPreview();
+          return;
+        }
+        squadUi.actionError = "";
+        const clientActionId = `sq-${++squadUi.actionSeq}`;
+        const submittedRev = squadUi.summonBaseRevision !== null ? squadUi.summonBaseRevision : curRev;
+        const submittedBoardVer = squadUi.summonBaseBoardVersion || curBoard.taskBoard?.version || "";
+        squadUi.pendingActions.set(clientActionId, {
+          action: "summonSquadInline",
+          projectKey: squadUi.projectKey,
+          editSeq: squadUi.draftEditSeq,
+          baseRevision: submittedRev,
+          baseBoardVersion: submittedBoardVer,
+        });
+        vscode.postMessage({
+          type: "summonSquadInline",
+          ...curScope,
+          clientActionId,
+          version: submittedBoardVer,
+          expectedRevision: submittedRev,
+          goal: cleanGoal,
+          useActiveCharter: resolved.useActiveCharter,
+          presetSource: resolved.presetSource || "preset",
+          presetId: resolved.presetId,
+          presetName: resolved.presetName,
+          expectedPresetDigest: resolved.presetDigest || "",
+          roles: resolved.roles,
+          ...(squadUi.reviewLoopEnabled !== null
+            ? {
+                reviewLoop: squadUi.reviewLoopEnabled
+                  ? { enabled: true, maxRounds: Math.max(1, Math.min(8, Number(loopSelect.value || squadUi.reviewLoopMaxRounds) || 3)) }
+                  : null,
+              }
+            : {}),
+          launchMode,
+        });
+      };
+
+      goalInput.addEventListener("keydown", (ev) => {
+        if (ev.isComposing || isComposingGoal || squadUi.isComposingInput || ev.keyCode === 229 || ev.key === "Process") {
+          return;
+        }
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          submitSummon("summon_and_start");
+        }
+      });
+
+      const primaryBtn = appendElement(actBar, "button", "sqd-btn primary", "Summon & Send Step 1");
+      primaryBtn.type = "button";
+      primaryBtn.addEventListener("click", () => submitSummon("summon_and_start"));
+
+      const notifyOnlyBtn = appendElement(actBar, "button", "sqd-btn", "Summon & Notify Roles");
+      notifyOnlyBtn.type = "button";
+      notifyOnlyBtn.addEventListener("click", () => submitSummon("notify_only"));
+
+      const boardOnlyBtn = appendElement(actBar, "button", "sqd-btn ghost", "Queue Board Only");
+      boardOnlyBtn.type = "button";
+      boardOnlyBtn.addEventListener("click", () => submitSummon("board_only"));
+
+      drawerHost._drawerController = {
+        mode: "summon",
+        projectKey: squadUi.projectKey,
+        patch(nextBoard, nextScope) {
+          latestBoard = nextBoard;
+          latestScope = nextScope;
+          if (document.activeElement !== goalInput && goalInput.value !== squadUi.summonGoal) {
+            goalInput.value = squadUi.summonGoal;
+          }
+          patchSummonConflictSlot();
+          refreshSummonPreview();
+        },
+      };
+      return;
+    }
+
+    const box = appendElement(drawerHost, "div", "squad-drawer roles-drawer");
+    // 任意表单输入或下拉变更都递增草稿编辑代次，防止同项目迟到回执关闭或覆盖提交后的新编辑
+    box.addEventListener("input", () => {
+      squadUi.draftEditSeq++;
+    });
+    box.addEventListener("change", () => {
+      squadUi.draftEditSeq++;
+    });
+    const topHdr = appendElement(box, "div", "sqd-hdr");
+    const hdrLeft = appendElement(topHdr, "div", "sqd-hdr-left");
+    appendElement(hdrLeft, "span", "sqd-kicker", "PROJECT SQUAD & CONVERSATION BINDINGS");
+    appendElement(
+      hdrLeft,
+      "span",
+      "sqd-sub",
+      `Scoped strictly to ${board.focusedProject?.name || "this project"} — other projects stay independent`
+    );
+    const closeBtn = appendElement(topHdr, "button", "sqd-close-btn", "Close");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => {
+      squadUi.drawer = "";
+      squadUi.actionError = "";
+      squadUi.drawerSig = "";
+      renderStudioDagStrip(latestBoard);
+    });
+
+    const conflictSlot = appendElement(box, "div", "sqd-conflict-slot");
+    const presetBar = appendElement(box, "div", "sqd-formation-bar");
+    const rolesList = appendElement(box, "div", "sqd-roles-list");
+
+    const rebuildRolesEditor = () => {
+      const { sessions, enabled } = getCtx();
+      rolesList.replaceChildren();
+      const draftRoles = squadUi.draftRoles || [];
+      draftRoles.forEach((role, idx) => {
+        const row = appendElement(rolesList, "div", `sqd-role-editor harness-${safeHarnessToken(role.harness)}`);
+        const rTop = appendElement(row, "div", "sqd-re-top");
+        appendElement(rTop, "span", "sqd-step-idx", String(idx + 1));
+        appendHarnessIcon(rTop, role.harness);
+
+        const titleInput = appendElement(rTop, "input", "sqd-re-input sqd-re-title");
+        titleInput.type = "text";
+        titleInput.value = role.title;
+        titleInput.placeholder = "Role title";
+        titleInput.addEventListener("input", () => {
+          role.title = titleInput.value;
+        });
+
+        const modelSelect = appendElement(rTop, "select", "sqd-re-select sqd-re-model");
+        for (const h of ["antigravity", "codex", "claude"]) {
+          if (!enabled.includes(h) && h !== role.harness) continue;
+          const opt = appendElement(modelSelect, "option", "", HARNESS_NAMES[h] || h);
+          opt.value = h;
+          if (h === role.harness) opt.selected = true;
+        }
+        modelSelect.addEventListener("change", () => {
+          const curSessions = getCtx().sessions;
+          role.harness = modelSelect.value;
+          if (role.harness !== "codex" && role.permission === "workspace-write") {
+            role.permission = "review";
+          }
+          const matching = curSessions.filter((s) => s.harness === role.harness);
+          role.sessionId = matching[0]?.id || "";
+          role.sessionTitle = matching[0]?.title || "";
+          rebuildRolesEditor();
+        });
+
+        const sessSelect = appendElement(rTop, "select", "sqd-re-select sqd-re-session");
+        const candidates = sessions.filter((s) => s.harness === role.harness);
+        if (role.sessionId && !candidates.some((c) => c.id === role.sessionId)) {
+          const boundOpt = appendElement(
+            sessSelect,
+            "option",
+            "",
+            `Bound: ${role.sessionTitle || role.sessionId.slice(0, 10)}`
+          );
+          boundOpt.value = role.sessionId;
+          boundOpt.selected = true;
+        }
+        for (const c of candidates) {
+          const opt = appendElement(sessSelect, "option", "", c.title || c.id);
+          opt.value = c.id;
+          if (c.id === role.sessionId) opt.selected = true;
+        }
+        const unboundOpt = appendElement(sessSelect, "option", "", "Unbound (auto-adopt thread)");
+        unboundOpt.value = "";
+        if (!role.sessionId) unboundOpt.selected = true;
+        sessSelect.addEventListener("change", () => {
+          role.sessionId = sessSelect.value;
+          const hit = candidates.find((c) => c.id === role.sessionId);
+          role.sessionTitle = hit ? hit.title || "" : "";
+        });
+
+        const gateSelect = appendElement(rTop, "select", "sqd-re-select sqd-re-gate");
+        const gateModes = [
+          { value: "review", label: "Side Chat / Review" },
+          { value: "checkpoint", label: "Checkpoint Gate" },
+          ...(role.harness === "codex" ? [{ value: "write", label: "Codex CLI Write" }] : []),
+        ];
+        const currentGateVal =
+          role.permission === "workspace-write" ? "write" : role.checkpointRequired ? "checkpoint" : "review";
+        for (const gm of gateModes) {
+          const opt = appendElement(gateSelect, "option", "", gm.label);
+          opt.value = gm.value;
+          if (gm.value === currentGateVal) opt.selected = true;
+        }
+        gateSelect.addEventListener("change", () => {
+          if (gateSelect.value === "write" && role.harness === "codex") {
+            role.permission = "workspace-write";
+            role.checkpointRequired = true;
+          } else if (gateSelect.value === "checkpoint") {
+            role.permission = "review";
+            role.checkpointRequired = true;
+          } else {
+            role.permission = "review";
+            role.checkpointRequired = false;
+          }
+        });
+
+        if (idx > 0) {
+          const prevRole = draftRoles[idx - 1];
+          const isSeq = Array.isArray(role.dependsOn) && role.dependsOn.includes(prevRole.id);
+          const depBtn = appendElement(
+            rTop,
+            "button",
+            "sqd-dep-toggle" + (isSeq ? " active" : ""),
+            isSeq ? `After #${idx}` : "Parallel"
+          );
+          depBtn.type = "button";
+          depBtn.title = "Toggle sequential dependency on previous step vs parallel root";
+          depBtn.addEventListener("click", () => {
+            squadUi.draftEditSeq++;
+            role.dependsOn = isSeq ? [] : [prevRole.id];
+            rebuildRolesEditor();
+          });
+        }
+
+        if (draftRoles.length > 1) {
+          const rmBtn = appendElement(rTop, "button", "sqd-rm-role", "\u00d7");
+          rmBtn.type = "button";
+          rmBtn.title = "Remove role";
+          rmBtn.addEventListener("click", () => {
+            squadUi.draftEditSeq++;
+            const removedId = role.id;
+            squadUi.draftRoles = draftRoles
+              .filter((_, i) => i !== idx)
+              .map((r) => ({ ...r, dependsOn: (r.dependsOn || []).filter((d) => d !== removedId) }));
+            rebuildRolesEditor();
+          });
+        }
+
+        const rSub = appendElement(row, "div", "sqd-re-sub");
+        const respInput = appendElement(rSub, "input", "sqd-re-input");
+        respInput.type = "text";
+        respInput.value = role.responsibilities || "";
+        respInput.placeholder = "Responsibilities / mandate…";
+        respInput.addEventListener("input", () => {
+          role.responsibilities = respInput.value;
+        });
+
+        const boundInput = appendElement(rSub, "input", "sqd-re-input");
+        boundInput.type = "text";
+        boundInput.value = role.boundaries || "";
+        boundInput.placeholder = "Boundaries (e.g. do not push before QA sign-off)…";
+        boundInput.addEventListener("input", () => {
+          role.boundaries = boundInput.value;
+        });
+      });
+    };
+
+    const patchRolesConflictSlot = () => {
+      const { presets, liveCharterRev } = getCtx();
+      conflictSlot.replaceChildren();
+      const liveDraftPreset =
+        squadUi.draftPresetSource === "preset" && squadUi.draftPresetId
+          ? presets.find((p) => p.id === squadUi.draftPresetId) || null
+          : null;
+      const missingDraftPreset =
+        squadUi.draftPresetSource === "preset" &&
+        Boolean(squadUi.draftPresetId) &&
+        !liveDraftPreset;
+      const changedDraftPreset =
+        Boolean(liveDraftPreset) &&
+        Boolean(squadUi.draftPresetDigest) &&
+        Boolean(liveDraftPreset.presetDigest) &&
+        liveDraftPreset.presetDigest !== squadUi.draftPresetDigest;
+      const draftStale = squadUi.draftBaseRevision !== null && liveCharterRev > squadUi.draftBaseRevision;
+      if (draftStale || missingDraftPreset || changedDraftPreset || squadUi.actionError) {
+        const notice = appendElement(conflictSlot, "div", "sqd-conflict-bar");
+        appendElement(
+          notice,
+          "span",
+          "sqd-conflict-text",
+          squadUi.actionError ||
+            (missingDraftPreset
+              ? `Selected template "${squadUi.draftPresetName || squadUi.draftPresetId}" was deleted. Choose another template or reload latest roles.`
+              : changedDraftPreset
+                ? `Selected template "${squadUi.draftPresetName || squadUi.draftPresetId}" changed or was recreated. Re-select the template or reload latest roles.`
+                : `Squad charter changed in another window (rev ${squadUi.draftBaseRevision} -> rev ${liveCharterRev}). Local draft preserved.`)
+        );
+        const reloadBtn = appendElement(notice, "button", "sqd-btn ghost", "Reload Latest");
+        reloadBtn.type = "button";
+        reloadBtn.addEventListener("click", () => {
+          squadUi.draftRoles = null;
+          squadUi.draftPresetSource = "";
+          squadUi.draftPresetDigest = "";
+          squadUi.draftBaseRevision = null;
+          squadUi.actionError = "";
+          squadUi.drawerSig = "";
+          renderSquadInlineDrawer(drawerHost, latestBoard, latestScope, { forceRebuild: true });
+        });
+      }
+    };
+
+    const patchRolesPresetBar = () => {
+      const { presets } = getCtx();
+      presetBar.replaceChildren();
+      for (const p of presets) {
+        const wrap = appendElement(presetBar, "span", "sqd-preset-wrap");
+        const pill = appendElement(
+          wrap,
+          "button",
+          "sqd-preset-pill" + (squadUi.draftPresetId === p.id ? " active" : ""),
+          p.builtin ? p.name : `\u2605 ${p.name}`
+        );
+        pill.type = "button";
+        pill.title = p.summary || p.name;
+        pill.addEventListener("click", () => {
+          const cur = getCtx();
+          squadUi.draftEditSeq++;
+          squadUi.draftPresetSource = "preset";
+          squadUi.draftPresetId = p.id;
+          squadUi.draftPresetName = p.name;
+          squadUi.draftPresetDigest = p.presetDigest || "";
+          squadUi.draftRoles = seedRolesFromTemplateInView(p.roles, cur.enabled, cur.sessions);
+          squadUi.actionError = "";
+          patchRolesConflictSlot();
+          patchRolesPresetBar();
+          rebuildRolesEditor();
+        });
+        if (!p.builtin) {
+          const delBtn = appendElement(wrap, "button", "sqd-preset-del", "\u00d7");
+          delBtn.type = "button";
+          delBtn.title = `Delete saved template "${p.name}"`;
+          delBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const clientActionId = `sq-${++squadUi.actionSeq}`;
+            squadUi.pendingActions.set(clientActionId, {
+              action: "deletePresetInline",
+              projectKey: squadUi.projectKey,
+              editSeq: squadUi.draftEditSeq,
+              templateEditSeq: squadUi.templateEditSeq,
+            });
+            vscode.postMessage({
+              type: "deletePresetInline",
+              ...latestScope,
+              clientActionId,
+              presetId: p.id,
+              expectedPresetDigest: p.presetDigest || "",
+            });
+          });
+        }
+      }
+    };
+
+    patchRolesConflictSlot();
+    patchRolesPresetBar();
+    rebuildRolesEditor();
+
+    const midRow = appendElement(box, "div", "sqd-proto-row");
+    const addRoleBtn = appendElement(midRow, "button", "sqd-btn ghost", "+ Add Role");
+    addRoleBtn.type = "button";
+    addRoleBtn.addEventListener("click", () => {
+      const { enabled, sessions } = getCtx();
+      const list = squadUi.draftRoles || [];
+      if (list.length >= 8) return;
+      squadUi.draftEditSeq++;
+      const nextIdx = list.length + 1;
+      const h = enabled[list.length % enabled.length] || "codex";
+      const cand = sessions.find((s) => s.harness === h);
+      list.push({
+        id: `role-${nextIdx}-${Date.now().toString(36).slice(-3)}`,
+        title: `Role ${nextIdx}`,
+        harness: h,
+        sessionId: cand?.id || "",
+        sessionTitle: cand?.title || "",
+        permission: "review",
+        checkpointRequired: false,
+        dependsOn: list.length > 0 ? [list[list.length - 1].id] : [],
+        responsibilities: "",
+        boundaries: "",
+      });
+      rebuildRolesEditor();
+    });
+
+    const protoInput = appendElement(midRow, "input", "sqd-re-input sqd-proto-input");
+    protoInput.type = "text";
+    protoInput.value = squadUi.draftProtocolNote;
+    protoInput.placeholder = "Project collaboration protocol note (auto-synced into this project's SHARED_MEMORY.md)…";
+    protoInput.addEventListener("input", () => {
+      squadUi.draftProtocolNote = protoInput.value;
+    });
+
+    const rolesLoopLabel = appendElement(midRow, "label", "sqd-loop-toggle");
+    const rolesLoopCheck = appendElement(rolesLoopLabel, "input", "");
+    rolesLoopCheck.type = "checkbox";
+    rolesLoopCheck.checked = Boolean(squadUi.reviewLoopEnabled);
+    appendElement(rolesLoopLabel, "span", "", "Auto-Loop");
+    const rolesLoopSelect = appendElement(midRow, "select", "sqd-re-select sqd-loop-rounds");
+    const rolesMaxRounds = Math.max(1, Math.min(8, Number(squadUi.reviewLoopMaxRounds) || 3));
+    squadUi.reviewLoopMaxRounds = rolesMaxRounds;
+    for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const opt = appendElement(rolesLoopSelect, "option", "", `${n}x max`);
+      opt.value = String(n);
+      if (rolesMaxRounds === n) opt.selected = true;
+    }
+    rolesLoopSelect.disabled = !rolesLoopCheck.checked;
+    rolesLoopCheck.addEventListener("change", () => {
+      squadUi.draftEditSeq++;
+      squadUi.reviewLoopEnabled = rolesLoopCheck.checked;
+      rolesLoopSelect.disabled = !rolesLoopCheck.checked;
+    });
+    rolesLoopSelect.addEventListener("change", () => {
+      squadUi.draftEditSeq++;
+      squadUi.reviewLoopMaxRounds = Math.max(1, Math.min(8, Number(rolesLoopSelect.value) || 3));
+    });
+
+    const actBar = appendElement(box, "div", "sqd-footer-acts");
+    const sendSaveCharter = (notifyChanged) => {
+      const { enabled: curEnabled, liveCharterRev: curRev, scope: curScope } = getCtx();
+      const blockedWrite = (squadUi.draftRoles || []).find(
+        (r) => r.permission === "workspace-write" && !curEnabled.includes("codex")
+      );
+      if (blockedWrite) {
+        squadUi.actionError = `Role "${blockedWrite.title}" requires Codex workspace-write permission, but Codex is disabled.`;
+        patchRolesConflictSlot();
+        return;
+      }
+      squadUi.actionError = "";
+      const clientActionId = `sq-${++squadUi.actionSeq}`;
+      const submittedRev = squadUi.draftBaseRevision !== null ? squadUi.draftBaseRevision : curRev;
+      squadUi.pendingActions.set(clientActionId, {
+        action: "saveCharterInline",
+        projectKey: squadUi.projectKey,
+        editSeq: squadUi.draftEditSeq,
+        baseRevision: submittedRev,
+        baseBoardVersion: "",
+      });
+      vscode.postMessage({
+        type: "saveCharterInline",
+        ...curScope,
+        clientActionId,
+        expectedRevision: submittedRev,
+        presetSource: squadUi.draftPresetSource || "custom",
+        presetId: squadUi.draftPresetId || "custom",
+        presetName: squadUi.draftPresetName || "Project Squad",
+        expectedPresetDigest: squadUi.draftPresetSource === "preset" ? squadUi.draftPresetDigest || "" : "",
+        protocolNote: squadUi.draftProtocolNote,
+        roles: squadUi.draftRoles || [],
+        ...(squadUi.reviewLoopEnabled !== null
+          ? {
+              reviewLoop: squadUi.reviewLoopEnabled
+                ? { enabled: true, maxRounds: Math.max(1, Math.min(8, Number(rolesLoopSelect.value || squadUi.reviewLoopMaxRounds) || 3)) }
+                : null,
+            }
+          : {}),
+        notifyChanged,
+      });
+    };
+
+    const saveNotifyBtn = appendElement(actBar, "button", "sqd-btn primary", "Save & Notify Changed Sessions");
+    saveNotifyBtn.type = "button";
+    saveNotifyBtn.addEventListener("click", () => sendSaveCharter(true));
+
+    const saveOnlyBtn = appendElement(actBar, "button", "sqd-btn", "Save to This Project");
+    saveOnlyBtn.type = "button";
+    saveOnlyBtn.addEventListener("click", () => sendSaveCharter(false));
+
+    const tplSlot = appendElement(actBar, "span", "sqd-tpl-slot");
+    tplSlot.style.display = "inline-flex";
+    tplSlot.style.alignItems = "center";
+    tplSlot.style.gap = "6px";
+    const patchTemplateSlot = (force = false) => {
+      const wantOpen = Boolean(squadUi.templateSaveOpen);
+      if (!force && tplSlot.dataset.open === String(wantOpen)) {
+        const existingInput = tplSlot.querySelector(".sqd-tpl-name");
+        if (existingInput && document.activeElement !== existingInput && existingInput.value !== squadUi.templateSaveName) {
+          existingInput.value = squadUi.templateSaveName;
+        }
+        return;
+      }
+      tplSlot.dataset.open = String(wantOpen);
+      tplSlot.replaceChildren();
+      if (!wantOpen) {
+        const tplToggle = appendElement(tplSlot, "button", "sqd-btn ghost", "Save as Template…");
+        tplToggle.type = "button";
+        tplToggle.title = "Optional: save role formation without session IDs to reuse in other projects";
+        tplToggle.addEventListener("click", () => {
+          squadUi.templateEditSeq++;
+          squadUi.templateSaveOpen = true;
+          squadUi.templateSaveName = squadUi.draftPresetName || "";
+          patchTemplateSlot(true);
+        });
+      } else {
+        const tplInput = appendElement(tplSlot, "input", "sqd-re-input sqd-tpl-name");
+        tplInput.type = "text";
+        tplInput.placeholder = "Template name…";
+        tplInput.value = squadUi.templateSaveName;
+        let isComposingTpl = false;
+        tplInput.addEventListener("compositionstart", () => {
+          isComposingTpl = true;
+          squadUi.isComposingInput = true;
+        });
+        tplInput.addEventListener("compositionend", () => {
+          isComposingTpl = false;
+          squadUi.isComposingInput = false;
+        });
+        tplInput.addEventListener("input", () => {
+          squadUi.templateEditSeq++;
+          squadUi.templateSaveName = tplInput.value;
+        });
+        const submitTemplateSave = () => {
+          if (!String(squadUi.templateSaveName || "").trim()) {
+            tplInput.focus();
+            return;
+          }
+          const clientActionId = `sq-${++squadUi.actionSeq}`;
+          squadUi.pendingActions.set(clientActionId, {
+            action: "savePresetInline",
+            projectKey: squadUi.projectKey,
+            editSeq: squadUi.draftEditSeq,
+            templateEditSeq: squadUi.templateEditSeq,
+          });
+          vscode.postMessage({
+            type: "savePresetInline",
+            ...latestScope,
+            clientActionId,
+            name: squadUi.templateSaveName.trim(),
+            summary: squadUi.draftProtocolNote,
+            roles: squadUi.draftRoles || [],
+          });
+          squadUi.templateSaveOpen = false;
+          patchTemplateSlot(true);
+        };
+        tplInput.addEventListener("keydown", (ev) => {
+          if (ev.isComposing || isComposingTpl || squadUi.isComposingInput || ev.keyCode === 229 || ev.key === "Process") {
+            return;
+          }
+          if (ev.key === "Enter" && !ev.shiftKey) {
+            ev.preventDefault();
+            submitTemplateSave();
+          }
+        });
+        const tplConfirm = appendElement(tplSlot, "button", "sqd-btn", "Confirm Template");
+        tplConfirm.type = "button";
+        tplConfirm.addEventListener("click", submitTemplateSave);
+      }
+    };
+    patchTemplateSlot(true);
+
+    const resetSlot = appendElement(actBar, "span", "sqd-reset-slot");
+    const patchResetSlot = () => {
+      const { charter: curCharter, liveCharterRev: curRev, scope: curScope } = getCtx();
+      resetSlot.replaceChildren();
+      if (curCharter) {
+        const resetBtn = appendElement(resetSlot, "button", "sqd-btn danger-ghost", "Reset Project Squad");
+        resetBtn.type = "button";
+        resetBtn.addEventListener("click", () => {
+          squadUi.actionError = "";
+          const clientActionId = `sq-${++squadUi.actionSeq}`;
+          const submittedRev = squadUi.draftBaseRevision !== null ? squadUi.draftBaseRevision : curRev;
+          squadUi.pendingActions.set(clientActionId, {
+            action: "clearCharterInline",
+            projectKey: squadUi.projectKey,
+            editSeq: squadUi.draftEditSeq,
+            baseRevision: submittedRev,
+            baseBoardVersion: "",
+          });
+          vscode.postMessage({
+            type: "clearCharterInline",
+            ...curScope,
+            clientActionId,
+            expectedRevision: submittedRev,
+          });
+        });
+      }
+    };
+    patchResetSlot();
+
+    drawerHost._drawerController = {
+      mode: "roles",
+      projectKey: squadUi.projectKey,
+      patch(nextBoard, nextScope) {
+        latestBoard = nextBoard;
+        latestScope = nextScope;
+        patchRolesConflictSlot();
+        patchRolesPresetBar();
+        patchTemplateSlot(false);
+        patchResetSlot();
+      },
+    };
+  }
+
+  // 主画布第一层核心编队与任务流水线区块：把编队分工、会话绑定、任务召唤、首屏阻断与可访问详情原生融合进 Nexus 主界面
   let expandedBoard = "";
+  let lastSquadLiveSig = "";
+  let lastSquadScopeKey = "";
+  let lastSquadCycleKey = "";
+  const expandedTaskDetails = new Set();
+  const expandedDetailScrollTop = new Map();
+
+  // 提取多行文本首行摘要，仅用于缺少宿主投影的旧快照保守兼容
+  function firstNonEmptyLine(text) {
+    return (
+      String(text || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean) || ""
+    );
+  }
+
+  // 读取宿主权威投影的 primaryBlocker（显式 null 直接尊重）；仅在旧快照完全缺失该字段时做保守兼容，绝不拿过期意见冒充当前返工或放行
+  function resolveSquadPrimaryBlocker(board) {
+    const tb = board?.taskBoard;
+    if (!tb || typeof tb !== "object") return null;
+    if (Object.prototype.hasOwnProperty.call(tb, "primaryBlocker")) {
+      return tb.primaryBlocker && typeof tb.primaryBlocker === "object" ? tb.primaryBlocker : null;
+    }
+    const tasks = Array.isArray(tb.tasks) ? tb.tasks : [];
+    const run = tb.workflow && !["completed", "stopped"].includes(tb.workflow.phase) ? tb.workflow : null;
+    const unconfirmed = tasks.find((t) => t.dispatch && t.dispatch.canResolve !== false);
+    if (unconfirmed) {
+      return {
+        kind: "unconfirmed",
+        kicker: "UNCONFIRMED",
+        taskId: unconfirmed.id,
+        summary: firstNonEmptyLine(unconfirmed.dispatch?.error) || "Unconfirmed delivery — check target chat before retrying",
+        permission: unconfirmed.permission || "",
+      };
+    }
+    const curTask = run?.taskId ? tasks.find((t) => t.id === run.taskId) || null : null;
+    if (run && ["paused", "failed"].includes(run.phase)) {
+      return {
+        kind: run.phase,
+        kicker: run.phase === "paused" ? "PAUSED" : "BLOCKED",
+        taskId: run.taskId || "",
+        summary: firstNonEmptyLine(run.error) || (run.phase === "paused" ? "Workflow paused" : "Workflow interrupted"),
+        permission: curTask?.permission || "",
+      };
+    }
+    if (run?.phase === "approval") {
+      return {
+        kind: "approval",
+        kicker: curTask?.permission === "workspace-write" ? "WRITE GATE" : "APPROVAL",
+        taskId: run.taskId || "",
+        summary:
+          curTask?.permission === "workspace-write"
+            ? "Awaiting write permission approval before executing"
+            : "Awaiting checkpoint approval before continuing",
+        permission: curTask?.permission || "",
+        requiresApproval: true,
+      };
+    }
+    return null;
+  }
+
+  // 判断绑定会话标题是否与任务标题实质重复，避免在单张任务卡上连续两行铺陈相同文字
+  function isDuplicateSessionTitle(taskTitle, sessionTitle) {
+    const a = String(taskTitle || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const b = String(sessionTitle || "").trim().toLowerCase().replace(/\s+/g, " ");
+    return Boolean(a && b && a === b);
+  }
+
+  // 按自定义 focusId 在编队卡片区域内安全定位可聚焦元素，不依赖 CSS.escape
+  function findSquadFocusTarget(root, focusId) {
+    if (!root || !focusId) return null;
+    for (const el of root.querySelectorAll("[data-focus-id]")) {
+      if (el.dataset.focusId === focusId) return el;
+    }
+    return null;
+  }
+
   function renderStudioDagStrip(board) {
     if (!studioDagStrip) return;
-    studioDagStrip.innerHTML = "";
     const projPath = board?.effectiveProjectPath || "";
     const deliverables = (Array.isArray(board?.studioDeliverables) ? board.studioDeliverables : []).filter(
       (a) => Boolean(a?.openPath)
     );
     const room = board?.liveRoom && board.liveRoom.url ? board.liveRoom : null;
     const tasks = Array.isArray(board?.taskBoard?.tasks) ? board.taskBoard.tasks : [];
+    const run = board?.taskBoard?.workflow;
+    const active = Boolean(run && !["completed", "stopped"].includes(run.phase));
+    const charter = board?.collaborationCharter || null;
+    const recommended = board?.recommendedSquad || null;
+    const pendingRoleSync = Boolean(projPath && charter && charter.pendingCount > 0);
+    const showInlineWorkbench = Boolean(projPath && (squadUi.workbenchOpen || squadUi.drawer));
 
-    if (!projPath && !room && deliverables.length === 0 && tasks.length === 0) {
+    if (!active && !room && deliverables.length === 0 && tasks.length === 0 && !pendingRoleSync && !showInlineWorkbench) {
       studioDagStrip.hidden = true;
+      studioDagStrip.replaceChildren();
+      lastSquadLiveSig = "";
       return;
     }
     studioDagStrip.hidden = false;
 
-    const left = document.createElement("div");
-    left.className = "sds-group";
-    const scope = {projectId:board.focusedProject?.id || "", projectPath:projPath, projectName:board.effectiveProjectName};
+    const scope = {
+      projectId: board.focusedProject?.id || "",
+      projectPath: projPath,
+      projectName: board.effectiveProjectName || "",
+    };
     const key = JSON.stringify(scope);
+    const cycleId = String(
+      board?.taskBoard?.cycleId ||
+        board?.taskBoard?.reviewLoop?.cycleId ||
+        (tasks[0]?.id ? `cycle-${tasks[0].id}` : "c0")
+    );
+    const scopeCyclePrefix = `${key}|${cycleId}|`;
+    const validDetailKeys = new Set(
+      tasks.map((t) => {
+        const detailIdentity =
+          String(t.cardDisplay?.detailIdentity || "").trim() ||
+          `${t.cycleId || cycleId}|${t.cardVersion || ""}|${t.title || ""}|${t.assignee || ""}|${t.artifactId || ""}`;
+        return `${scopeCyclePrefix}${t.id}|${detailIdentity}`;
+      })
+    );
+    if ((lastSquadScopeKey && lastSquadScopeKey !== key) || (lastSquadCycleKey && lastSquadCycleKey !== scopeCyclePrefix)) {
+      // 切换项目或切换执行周期时清理旧周期的卡内展开态与滚动位置，绝不沿用历史反馈
+      for (const detailKey of [...expandedTaskDetails]) {
+        if (!detailKey.startsWith(scopeCyclePrefix)) {
+          expandedTaskDetails.delete(detailKey);
+          expandedDetailScrollTop.delete(detailKey);
+        }
+      }
+    }
+    // 对象被替换、换件或版本变化后立即失效旧展开态与旧内层滚动位置，避免新对象继承旧位置
+    for (const detailKey of [...expandedTaskDetails]) {
+      if (!validDetailKeys.has(detailKey)) {
+        expandedTaskDetails.delete(detailKey);
+        expandedDetailScrollTop.delete(detailKey);
+      }
+    }
+    for (const scrollKey of [...expandedDetailScrollTop.keys()]) {
+      if (!validDetailKeys.has(scrollKey)) expandedDetailScrollTop.delete(scrollKey);
+    }
+    lastSquadScopeKey = key;
+    lastSquadCycleKey = scopeCyclePrefix;
+
     const expanded = expandedBoard === key;
-    const run = board.taskBoard?.workflow;
-    const active = run && !["completed","stopped"].includes(run.phase);
-    function action(label, name, onClick) {
-      const btn = document.createElement("button");
-      btn.className = "sds-chip workflow-state";
-      btn.textContent = label;
-      btn.onclick = onClick || (() => vscode.postMessage({...scope, type:"workflowAction",action:name,version:board.taskBoard.version}));
-      left.appendChild(btn);
+    const scopedExpandedDetails = [...expandedTaskDetails].filter((k) => k.startsWith(scopeCyclePrefix)).sort();
+
+    let liveDeck = studioDagStrip.querySelector(".squad-live-deck");
+    let drawerHost = studioDagStrip.querySelector(".squad-drawer-host");
+    if (!liveDeck || !drawerHost) {
+      studioDagStrip.replaceChildren();
+      liveDeck = appendElement(studioDagStrip, "div", "squad-live-deck");
+      drawerHost = appendElement(studioDagStrip, "div", "squad-drawer-host");
+      lastSquadLiveSig = "";
+    }
+
+    // 仅当编队、任务、阻断或展开态真实变化时才重建任务栏，防止后台用量/新闻刷新夺走 Review step 等按钮焦点
+    const squadLiveSig = JSON.stringify({
+      key,
+      expanded,
+      scopedExpandedDetails,
+      drawer: squadUi.drawer,
+      workbenchOpen: squadUi.workbenchOpen,
+      taskBoard: board.taskBoard || null,
+      charter,
+      recommended,
+      deliverables,
+      room,
+    });
+    if (squadLiveSig === lastSquadLiveSig && liveDeck.childNodes.length > 0) {
+      renderSquadInlineDrawer(drawerHost, board, scope);
+      return;
+    }
+    lastSquadLiveSig = squadLiveSig;
+
+    const prevFocusEl = liveDeck.contains(document.activeElement) ? document.activeElement : null;
+    const prevFocusId = prevFocusEl?.dataset?.focusId || "";
+    for (const openPanel of liveDeck.querySelectorAll(".ssc-detail-panel[data-detail-key]")) {
+      const dk = openPanel.dataset.detailKey;
+      if (dk && validDetailKeys.has(dk)) {
+        expandedDetailScrollTop.set(dk, openPanel.scrollTop || 0);
+      }
+    }
+    liveDeck.replaceChildren();
+
+    const activeSquad = charter || recommended;
+    const squadHarnesses = Array.isArray(activeSquad?.harnesses) && activeSquad.harnesses.length
+      ? activeSquad.harnesses.map(safeHarnessToken)
+      : [...new Set(tasks.map((t) => safeHarnessToken(t.assignee)))];
+
+    if (squadHarnesses.length > 0) {
+      const c1 = COLLAB_COLORS[squadHarnesses[0]] || "#3b82f6";
+      const c2 = COLLAB_COLORS[squadHarnesses[1] || squadHarnesses[0]] || c1;
+      studioDagStrip.style.setProperty("--squad-c1", c1);
+      studioDagStrip.style.setProperty("--squad-c2", c2);
+    }
+
+    // 1) 主界面分区标题栏（窄屏 320/480 允许自然换行，轮次与上限徽标永不截断）
+    const secHdr = appendElement(liveDeck, "div", "mc-sec-hdr squad-sec-hdr");
+    const secLeft = appendElement(secHdr, "div", "mc-sec-left squad-sec-left");
+    appendElement(secLeft, "span", "mc-sec-title", "Squad");
+
+    if (activeSquad?.chainLabel) {
+      const chainBadge = appendElement(secLeft, "span", "squad-chain-badge");
+      for (const h of squadHarnesses.slice(0, 3)) {
+        appendElement(chainBadge, "i", `collab-dot ${h}`);
+      }
+      appendElement(chainBadge, "span", "squad-chain-text", String(activeSquad.chainLabel).replace(/\s*->\s*/g, " \u2192 "));
+    }
+    const doneTasksCount = tasks.filter((t) => t.status === "done" && !t.dispatch).length;
+    const phaseDisplay = active
+      ? {
+          approval: "Approval",
+          review: "Review",
+          running: "Running",
+          paused: "Paused",
+          failed: "Failed",
+          stopping: "Stopping",
+        }[run.phase] || run.phase
+      : "";
+    const countLabel = active
+      ? `Workflow \u00b7 ${phaseDisplay}`
+      : tasks.length > 0
+        ? `${doneTasksCount}/${tasks.length} done`
+        : charter
+          ? `rev ${charter.revision}`
+          : "On-Call";
+    appendElement(secLeft, "span", "mc-sec-count squad-phase-pill", countLabel);
+    const liveLoop = board?.taskBoard?.reviewLoop;
+    const charterLoop = charter?.reviewLoop;
+    if (liveLoop?.enabled) {
+      const rNum = Number(liveLoop.round) || Number(run?.loopRound) || 1;
+      const rMax = Number(liveLoop.maxRounds) || Number(run?.maxReviewRounds) || 3;
+      const loopPhaseLabel =
+        String(board?.taskBoard?.loopBadge || "").trim() ||
+        (liveLoop.phase === "stopped"
+          ? `Stopped R${rNum}/${rMax}`
+          : liveLoop.phase === "circuit_broken"
+            ? `Circuit Broken R${rNum}/${rMax}`
+            : liveLoop.phase === "awaiting_release_gate"
+              ? `Release Gate R${rNum}/${rMax}`
+              : liveLoop.phase === "released"
+                ? `Released R${rNum}/${rMax}`
+                : `R${rNum}/${rMax}`);
+      const roundEl = appendElement(secLeft, "span", "mc-sec-count squad-round-pill", loopPhaseLabel);
+      roundEl.title = `Review loop round ${rNum} of ${rMax}`;
+    } else if (charterLoop?.enabled) {
+      appendElement(secLeft, "span", "mc-sec-count squad-round-pill", `Max ${charterLoop.maxRounds}x`);
+    }
+
+    const hdrRight = appendElement(secHdr, "div", "sds-group squad-hdr-actions");
+    const addHdrAction = (label, actionName, onClick, extraClass = "", focusKey = "") => {
+      const btn = appendElement(
+        hdrRight,
+        "button",
+        "sds-chip workflow-state" + (extraClass ? " " + extraClass : ""),
+        label
+      );
+      btn.type = "button";
+      btn.dataset.focusId = focusKey || (actionName ? `hdr:${actionName}` : `hdr:${label}`);
+      btn.onclick =
+        onClick ||
+        (() =>
+          vscode.postMessage({
+            ...scope,
+            type: "workflowAction",
+            action: actionName,
+            version: board.taskBoard?.version || "",
+          }));
       return btn;
-    }
-    if (projPath && board.taskBoard) {
-      if (tasks.length) {
-        const details = action(run ? "Workflow · " + run.phase : "View plan", "details");
-        details.title = run?.error || "Show tasks, dependencies, results and decisions";
-      }
+    };
+
+    if (projPath) {
       if (!active) {
-        if (tasks.some(t => t.status !== "done")) {
-          action("Run plan","start");
-          if (expanded || tasks.length <= 4) action("Discard pending","discard");
-        }
-        else action("+ Workflow","draft");
-      } else {
-        if (run.phase === "approval") action("Review step","approve");
-        if (run.phase === "review") {
-          action("Accept result","accept");
-          action("Request changes","revise");
-        }
-        if (run.phase === "running") action("Pause","pause");
-        if (["paused","failed"].includes(run.phase)) {
-          action("Review & retry","retry");
-          if (tasks.some(t => t.id === run.taskId && t.permission === "review")) action("Change assistant","transfer");
-        }
-        action("Stop","stop");
+        const summonToggle = addHdrAction(
+          "+ Summon",
+          "",
+          () => {
+            squadUi.workbenchOpen = true;
+            if (squadUi.drawer === "summon") {
+              squadUi.drawer = "";
+            } else {
+              squadUi.summonBaseRevision = null;
+              squadUi.summonBaseBoardVersion = "";
+              squadUi.actionError = "";
+              squadUi.drawer = "summon";
+            }
+            squadUi.drawerSig = "";
+            renderStudioDagStrip(state.board || board);
+          },
+          squadUi.drawer === "summon" ? "is-open" : "",
+          "hdr:summon"
+        );
+        summonToggle.title = "Initiate a new task with an ideal or project-configured squad";
+      }
+
+      const rolesToggle = addHdrAction(
+        "Roles",
+        "",
+        () => {
+          squadUi.workbenchOpen = true;
+          if (squadUi.drawer === "roles") {
+            squadUi.drawer = "";
+          } else {
+            if (!Array.isArray(squadUi.draftRoles) || squadUi.draftRoles.length === 0) {
+              squadUi.draftBaseRevision = null;
+            }
+            squadUi.actionError = "";
+            squadUi.drawer = "roles";
+          }
+          squadUi.drawerSig = "";
+          renderStudioDagStrip(state.board || board);
+        },
+        squadUi.drawer === "roles" ? "is-open" : "",
+        "hdr:roles"
+      );
+      rolesToggle.title = "Configure project squad roles, model assignments and bound conversations";
+
+      if (pendingRoleSync) {
+        const syncBtn = addHdrAction(
+          `Notify roles (${charter.pendingCount})`,
+          "notifyRoles",
+          null,
+          "role-sync-alert",
+          "hdr:notifyRoles"
+        );
+        syncBtn.title = "Sync SHARED_MEMORY.md and notify bound conversations of their updated role";
       }
     }
+
+    if (projPath && board.taskBoard) {
+      if (!active) {
+        if (tasks.some((t) => t.status !== "done")) {
+          addHdrAction("Run plan", "start");
+          if (expanded || tasks.length <= 4) addHdrAction("Discard pending", "discard");
+        }
+      } else {
+        if (run.phase === "approval") addHdrAction("Review step", "approve", null, "live");
+        if (run.phase === "review") {
+          addHdrAction("Accept result", "accept", null, "live");
+          addHdrAction("Request changes", "revise");
+        }
+        if (run.phase === "running") addHdrAction("Pause", "pause");
+        if (["paused", "failed"].includes(run.phase)) {
+          addHdrAction("Review & retry", "retry", null, "role-sync-alert");
+          if (tasks.some((t) => t.id === run.taskId && t.permission === "review")) {
+            addHdrAction("Change assistant", "transfer");
+          }
+        }
+        addHdrAction("Stop", "stop");
+      }
+      if (tasks.length > 0) {
+        const logBtn = addHdrAction("View plan", "details");
+        logBtn.title = run?.error || "Open full read-only squad charter, task details and workflow log";
+      }
+    }
+
     if (tasks.length > 4) {
-      const toggle = action(expanded ? "Show fewer" : "All tasks · " + tasks.length, "", () => {
-        expandedBoard = expanded ? "" : key;
-        renderStudioDagStrip(board);
-        studioDagStrip.querySelector("[aria-expanded]")?.focus();
-      });
+      const toggle = addHdrAction(
+        expanded ? "Show fewer" : "All tasks · " + tasks.length,
+        "",
+        () => {
+          expandedBoard = expanded ? "" : key;
+          renderStudioDagStrip(state.board || board);
+          findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), "hdr:expand")?.focus();
+        },
+        "",
+        "hdr:expand"
+      );
       toggle.setAttribute("aria-expanded", String(expanded));
     }
 
-    if (room && room.url) {
-      const roomBtn = document.createElement("button");
-      roomBtn.className = "sds-chip live";
-      roomBtn.textContent = `Live Room · ${room.roomId}`;
-      roomBtn.title = `Open active Live Room (${room.url})`;
-      roomBtn.addEventListener("click", () =>
-        vscode.postMessage({ type: "openExternal", url: room.url })
-      );
-      left.appendChild(roomBtn);
-    }
+    // 2) 主界面毛玻璃编队与流水线主卡片容器
+    const deckCard = appendElement(liveDeck, "div", "squad-bento-card");
 
-    for (const art of deliverables) {
-      const chip = document.createElement("button");
-      chip.className = "sds-chip";
-      const badge =
-        art.kind === "deck" ? "Slides" : art.kind === "canvas" ? "Prototype" : "Spec";
-      const shortTitle = `${String(art.title || "").slice(0, 20)}${String(art.title || "").length > 20 ? "…" : ""}`;
-      chip.textContent = `${badge} · ${shortTitle}`;
-      chip.title = `Open ${art.title} directly in Browser / Reader Mode`;
-      chip.addEventListener("click", () =>
-        vscode.postMessage({ type: "openFile", filePath: art.openPath })
-      );
-      left.appendChild(chip);
-    }
-
-    const right = document.createElement("div");
-    right.className = "sds-group";
-
-    const done = new Set(tasks.filter(t => t.status === "done" && !t.dispatch).map(t => t.id));
-    const blocked = t => t.dependsOn?.some(id => !done.has(id));
-    const priority = t => t.id === run?.taskId || t.dispatch || t.status === "review_gate" ? 0 :
-      done.has(t.id) ? 3 : blocked(t) ? 2 : 1;
-    const visible = expanded ? tasks : [...tasks].sort((a,b) => priority(a) - priority(b)).slice(0,4);
-    for (const t of visible) {
-      const pill = document.createElement("div");
-      pill.className = "dag-task-pill";
-      pill.title = projPath
-        ? `${t.title} (${t.status}) — click status to cycle, click Dispatch to launch in ${HARNESS_NAMES[t.assignee] || t.assignee}`
-        : `${t.title} (${t.status}) — click status to cycle. Dispatch requires a project folder.`;
-
-      if (active || blocked(t)) pill.title = t.title + " · " + (blocked(t) ? "After " + t.dependsOn.join(", ") : t.assignee);
-      const stSpan = document.createElement("button");
-      stSpan.className = "dag-st";
-      stSpan.disabled = Boolean(active || blocked(t));
-      stSpan.setAttribute("aria-label", t.title + " · " + t.status);
-      stSpan.textContent = String(t.status || "proposed").toUpperCase();
-      stSpan.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (t.dispatch) {
-          if (projPath) goSpan.click();
-          return;
-        }
-        vscode.postMessage({
-          type: "cycleDagTaskStatus",
-          projectId: board.focusedProject?.id || "",
-          projectPath: projPath,
-          projectName: board.effectiveProjectName,
-          taskId: t.id,
-          currentStatus: t.status,
-          expectedTaskVersion: t.cardVersion,
-        });
-      });
-
-      const titleSpan = document.createElement("span");
-      titleSpan.textContent = `${t.title.slice(0, 22)}${t.title.length > 22 ? "…" : ""}`;
-
-      const goSpan = document.createElement("button");
-      goSpan.className = "dag-go";
-      goSpan.textContent = t.dispatch ? ({ unknown: "Check delivery", prefill: "Press Enter", "clipboard-fallback": "Paste & send", terminal: "Check terminal" }[t.dispatch.phase] || "Pending")
-        : `→ ${HARNESS_SHORT[t.assignee] || t.assignee}`;
-      if (t.dispatch) goSpan.title = "Check the native chat, then click here to confirm delivery or allow another attempt.";
-      goSpan.addEventListener("click", (e) => {
-        e.stopPropagation();
-        vscode.postMessage({
-          type: "dispatchDagTask",
-          projectId: board.focusedProject?.id || "",
-          projectPath: projPath,
-          projectName: board.effectiveProjectName,
-          taskId: t.id,
-          expectedTaskVersion: t.cardVersion,
-        });
-      });
-
-      pill.appendChild(stSpan);
-      pill.appendChild(titleSpan);
-      if (projPath && !active && !blocked(t) && (t.dispatch ||
-          (t.permission !== "workspace-write" && (t.status === "approved" || (t.status === "proposed" && !t.checkpointRequired))))) {
-        pill.appendChild(goSpan);
+    const goalText = String(board.taskBoard?.goal || "").trim();
+    const protocolText = String(charter?.protocolNote || activeSquad?.summary || "").trim();
+    const primaryBlocker = resolveSquadPrimaryBlocker(board);
+    if (goalText || protocolText || primaryBlocker) {
+      const missionBar = appendElement(deckCard, "div", "squad-mission-bar");
+      if (goalText) {
+        appendElement(missionBar, "span", "smb-kicker", "GOAL");
+        appendElement(missionBar, "span", "smb-text", goalText);
+      } else if (protocolText) {
+        appendElement(missionBar, "span", "smb-kicker", charter ? "PROTOCOL" : "FORMATION");
+        appendElement(missionBar, "span", "smb-text", protocolText);
       }
-      right.appendChild(pill);
+      if (primaryBlocker && primaryBlocker.summary) {
+        const blockerRow = appendElement(
+          missionBar,
+          "div",
+          `smb-blocker kind-${String(primaryBlocker.kind || "blocked").replace(/[^a-z0-9_-]/gi, "")}`
+        );
+        const blockerTask = primaryBlocker.taskId ? tasks.find((t) => t.id === primaryBlocker.taskId) || null : null;
+        const blockerKicker =
+          String(primaryBlocker.kicker || "").trim() ||
+          {
+            rework_approval: "REWORK",
+            rework: "REWORK",
+            approval: primaryBlocker.permission === "workspace-write" ? "WRITE GATE" : "APPROVAL",
+            unconfirmed: "UNCONFIRMED",
+            release_gate: "RELEASE GATE",
+            step_review: "STEP REVIEW",
+            reapproval: "RE-VERIFY",
+            re_review: "RE-REVIEW",
+            awaiting_review: "AWAITING REVIEW",
+            stopped: "STOPPED",
+            running: "RUNNING",
+            quota: "QUOTA",
+            paused: "PAUSED",
+            circuit_broken: "CIRCUIT BROKEN",
+            failed: "BLOCKED",
+          }[primaryBlocker.kind] ||
+          "BLOCKED";
+        appendElement(blockerRow, "span", "smb-blocker-kicker", blockerKicker);
+        appendElement(blockerRow, "span", "smb-blocker-text", primaryBlocker.summary);
+        if (primaryBlocker.artifactId) {
+          appendElement(blockerRow, "span", "smb-blocker-artifact", `Artifact \u00b7 ${primaryBlocker.artifactId}`);
+        }
+        const ownerBadge =
+          String(primaryBlocker.ownerLabel || "").trim() ||
+          (blockerTask
+            ? blockerTask.permission === "workspace-write" && blockerTask.status !== "done"
+              ? `${HARNESS_SHORT[safeHarnessToken(blockerTask.assignee)] || blockerTask.assignee} \u00b7 CLI Write Gate`
+              : `${HARNESS_SHORT[safeHarnessToken(blockerTask.assignee)] || blockerTask.assignee}`
+            : "");
+        if (ownerBadge) {
+          appendElement(blockerRow, "span", "smb-blocker-owner", ownerBadge);
+        }
+      }
     }
 
-    studioDagStrip.appendChild(left);
-    if (right.childNodes.length > 0) {
-      studioDagStrip.appendChild(right);
+    if (tasks.length > 0) {
+      const done = new Set(tasks.filter((t) => t.status === "done" && !t.dispatch).map((t) => t.id));
+      const blocked = (t) => t.dependsOn?.some((id) => !done.has(id));
+      const priority = (t) =>
+        t.id === run?.taskId || t.dispatch || t.status === "review_gate"
+          ? 0
+          : done.has(t.id)
+            ? 3
+            : blocked(t)
+              ? 2
+              : 1;
+      const topoNumberOrder = sortTasksTopologically(tasks);
+      const stepNumberById = new Map(topoNumberOrder.map((t, idx) => [t.id, idx + 1]));
+      const titleById = new Map(topoNumberOrder.map((t) => [t.id, t.title]));
+      const topoAll = sortTasksTopologically(tasks, priority);
+      let visible = topoAll;
+      if (!expanded && topoAll.length > 4) {
+        const pickedIds = new Set(
+          [...topoAll]
+            .sort((a, b) => priority(a) - priority(b))
+            .slice(0, 4)
+            .map((t) => t.id)
+        );
+        visible = topoAll.filter((t) => pickedIds.has(t.id));
+      }
+
+      const gridCols = Math.min(3, Math.max(1, visible.length));
+      const grid = appendElement(deckCard, "div", `squad-pipeline-grid cols-${gridCols}`);
+
+      for (const t of visible) {
+        const tHarness = safeHarnessToken(t.assignee);
+        const stLower = String(t.status || "proposed").toLowerCase();
+        const isCurrentRunStep = Boolean(active && run?.taskId === t.id);
+        const matchedCharterRole =
+          charter?.roles?.find((r) => (t.role && r.id === t.role) || (!t.role && r.harness === t.assignee)) || null;
+        const boundSid = t.targetSessionId || matchedCharterRole?.sessionId || "";
+        const boundTitle = t.targetSessionTitle || matchedCharterRole?.sessionTitle || "";
+
+        const pill = appendElement(
+          grid,
+          "article",
+          `dag-task-pill squad-step-card harness-${tHarness} st-${stLower}` + (isCurrentRunStep ? " is-active-step" : "")
+        );
+        pill.dataset.taskId = t.id;
+
+        const topRow = appendElement(pill, "div", "ssc-top");
+        const idLeft = appendElement(topRow, "div", "ssc-id-left");
+        appendElement(idLeft, "span", "ssc-step-num", String(stepNumberById.get(t.id) || 1));
+        const well = appendElement(idLeft, "span", `sc-vendor-well ${tHarness}`);
+        appendHarnessIcon(well, tHarness);
+        appendElement(idLeft, "span", "ssc-harness-lbl", HARNESS_SHORT[tHarness] || tHarness);
+
+        const stSpan = appendElement(topRow, "button", `dag-st st-${stLower}`, stLower.replace(/_/g, " ").toUpperCase());
+        stSpan.type = "button";
+        stSpan.dataset.focusId = `step:${t.id}:status`;
+        stSpan.disabled = Boolean(active || blocked(t));
+        stSpan.setAttribute("aria-label", t.title + " · " + t.status);
+        stSpan.title = blocked(t)
+          ? "Waiting on prerequisite step(s)"
+          : "Click to cycle step status";
+
+        const titleEl = appendElement(pill, "div", "ssc-title", t.title);
+        titleEl.dataset.tip = t.title;
+
+        const metaRow = appendElement(pill, "div", "ssc-meta-row");
+        if (boundSid) {
+          const sameAsTaskTitle = isDuplicateSessionTitle(t.title, boundTitle);
+          const sessionBtnLabel = sameAsTaskTitle
+            ? `\u2197 Open ${HARNESS_SHORT[tHarness] || tHarness} chat`
+            : `\u2197 ${boundTitle || boundSid.slice(0, 10)}`;
+          const sessBtn = appendElement(metaRow, "button", "ssc-session-btn", sessionBtnLabel);
+          sessBtn.type = "button";
+          sessBtn.dataset.focusId = `step:${t.id}:session`;
+          sessBtn.setAttribute(
+            "aria-label",
+            `Open bound ${HARNESS_NAMES[tHarness] || tHarness} conversation: ${boundTitle || boundSid}`
+          );
+          sessBtn.dataset.tip = `Open bound ${HARNESS_NAMES[tHarness] || tHarness} conversation: ${boundTitle || boundSid}`;
+          sessBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            vscode.postMessage({
+              type: "openSession",
+              harness: tHarness,
+              sessionId: boundSid,
+              projectPath: projPath,
+            });
+          });
+        } else if (projPath) {
+          const bindBtn = appendElement(metaRow, "button", "ssc-session-btn unbound", "Bind conversation…");
+          bindBtn.type = "button";
+          bindBtn.dataset.focusId = `step:${t.id}:bind`;
+          bindBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            squadUi.workbenchOpen = true;
+            squadUi.draftRoles = null;
+            squadUi.draftBaseRevision = null;
+            squadUi.actionError = "";
+            squadUi.drawer = "roles";
+            squadUi.drawerSig = "";
+            renderStudioDagStrip(state.board || board);
+          });
+        }
+        if (blocked(t) && Array.isArray(t.dependsOn) && t.dependsOn.length) {
+          const depLabels = t.dependsOn.map((id) => `#${stepNumberById.get(id) || id} ${titleById.get(id) || ""}`.trim());
+          appendElement(metaRow, "span", "ssc-dep-tag", `After ${depLabels.join(", ")}`);
+        } else if (t.checkpointRequired && stLower === "proposed") {
+          appendElement(metaRow, "span", "ssc-dep-tag gate", t.permission === "workspace-write" ? "CLI Write Gate" : "Checkpoint");
+        }
+
+        // 卡内摘要与详情完全服从宿主权威投影 cardDisplay；旧快照缺失该字段时仅做保守兼容，不推断返工或放行
+        const hasHostCardDisplay = Boolean(t.cardDisplay && typeof t.cardDisplay === "object");
+        const isReworkCard = Boolean(t.cardDisplay?.isReworkTarget);
+        const inlineSummary = hasHostCardDisplay
+          ? String(t.cardDisplay.inlineSummary || "")
+          : firstNonEmptyLine(t.dispatch?.error || (t.status === "done" ? t.resultSummary : "") || "");
+        if (inlineSummary) {
+          const sumEl = appendElement(pill, "div", "ssc-summary" + (isReworkCard ? " is-rework" : ""), inlineSummary);
+          sumEl.dataset.tip = inlineSummary;
+        }
+
+        const detailSections = hasHostCardDisplay && Array.isArray(t.cardDisplay.details)
+          ? t.cardDisplay.details
+          : [];
+        const detailIdentity =
+          String(t.cardDisplay?.detailIdentity || "").trim() ||
+          `${t.cycleId || cycleId}|${t.cardVersion || ""}|${t.title || ""}|${t.assignee || ""}|${t.artifactId || ""}`;
+        const detailKey = `${scopeCyclePrefix}${t.id}|${detailIdentity}`;
+        const detailExpanded = detailSections.length > 0 && expandedTaskDetails.has(detailKey);
+        const safePanelId = `ssc-detail-${String(t.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+        // 只读详情展开控件与投递/状态变更按钮分离，避免发送中状态被误判为暴露可执行动作
+        if (detailSections.length > 0) {
+          const detailWrap = appendElement(pill, "div", "ssc-detail-wrap");
+          const baseToggleLabel = String(t.cardDisplay?.toggleLabel || (isReworkCard ? "View feedback" : "Details"));
+          const detailBtnLabel = detailExpanded
+            ? baseToggleLabel === "View feedback"
+              ? "Hide feedback"
+              : "Hide details"
+            : baseToggleLabel;
+          const detailBtn = appendElement(
+            detailWrap,
+            "button",
+            "ssc-detail-toggle" + (isReworkCard ? " is-rework" : "") + (detailExpanded ? " is-open" : ""),
+            detailBtnLabel
+          );
+          detailBtn.type = "button";
+          detailBtn.dataset.focusId = `detail:${t.id}`;
+          detailBtn.dataset.detailKey = detailKey;
+          detailBtn.setAttribute("aria-expanded", String(detailExpanded));
+          detailBtn.setAttribute("aria-controls", safePanelId);
+          detailBtn.setAttribute("aria-label", `${detailBtnLabel} for ${t.title}`);
+          const collapseAndReturnFocus = () => {
+            if (!expandedTaskDetails.has(detailKey)) return;
+            expandedTaskDetails.delete(detailKey);
+            expandedDetailScrollTop.delete(detailKey);
+            renderStudioDagStrip(state.board || board);
+            findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), `detail:${t.id}`)?.focus({
+              preventScroll: true,
+            });
+          };
+          detailBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (expandedTaskDetails.has(detailKey)) {
+              expandedTaskDetails.delete(detailKey);
+              expandedDetailScrollTop.delete(detailKey);
+            } else {
+              expandedTaskDetails.add(detailKey);
+            }
+            renderStudioDagStrip(state.board || board);
+            findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), `detail:${t.id}`)?.focus({
+              preventScroll: true,
+            });
+          });
+          detailBtn.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && expandedTaskDetails.has(detailKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              collapseAndReturnFocus();
+            }
+          });
+          if (detailExpanded) {
+            const detailPanel = appendElement(detailWrap, "div", "ssc-detail-panel");
+            detailPanel.id = safePanelId;
+            detailPanel.setAttribute("role", "region");
+            detailPanel.setAttribute("aria-label", `Details for ${t.title}`);
+            detailPanel.tabIndex = 0;
+            detailPanel.dataset.focusId = `detail-panel:${t.id}`;
+            detailPanel.dataset.detailKey = detailKey;
+            for (const sec of detailSections) {
+              const secWrap = appendElement(detailPanel, "div", "ssc-detail-section");
+              appendElement(secWrap, "div", "ssc-detail-kicker", sec.label);
+              appendElement(secWrap, "div", "ssc-detail-body", sec.text);
+              if (sec.truncated) {
+                appendElement(
+                  secWrap,
+                  "div",
+                  "ssc-detail-trunc",
+                  `Truncated at card preview limit (${sec.totalChars} chars total). Use "View plan" for full text.`
+                );
+              }
+            }
+            detailPanel.addEventListener(
+              "scroll",
+              () => {
+                expandedDetailScrollTop.set(detailKey, detailPanel.scrollTop || 0);
+              },
+              { passive: true }
+            );
+            detailPanel.addEventListener("keydown", (e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                collapseAndReturnFocus();
+              }
+            });
+            pill.addEventListener("keydown", (e) => {
+              if (e.key === "Escape" && expandedTaskDetails.has(detailKey)) {
+                e.preventDefault();
+                e.stopPropagation();
+                collapseAndReturnFocus();
+              }
+            });
+          }
+        }
+
+        const actRow = appendElement(pill, "div", "ssc-actions");
+        const isLivePendingDispatch =
+          Boolean(t.dispatch) &&
+          (t.dispatch.canResolve === false ||
+            (t.dispatch.canResolve === undefined && t.dispatch.phase === "pending"));
+        const goSpan = document.createElement("button");
+        goSpan.type = "button";
+        goSpan.className = "dag-go";
+        goSpan.dataset.focusId = `step:${t.id}:go`;
+        goSpan.textContent = t.dispatch
+          ? isLivePendingDispatch
+            ? "Sending\u2026"
+            : {
+                pending: "Check delivery",
+                unknown: "Check delivery",
+                prefill: "Press Enter",
+                "clipboard-fallback": "Paste & send",
+                terminal: "Check terminal",
+              }[t.dispatch.phase] || "Check delivery"
+          : `Send \u2192 ${HARNESS_SHORT[tHarness] || tHarness}`;
+        if (t.dispatch) {
+          goSpan.disabled = isLivePendingDispatch;
+          goSpan.title = isLivePendingDispatch
+            ? "Side Chat delivery is currently in flight."
+            : "Check the native chat, then click to confirm delivery or retry.";
+        }
+        goSpan.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (isLivePendingDispatch) return;
+          vscode.postMessage({
+            type: "dispatchDagTask",
+            ...scope,
+            taskId: t.id,
+            expectedTaskVersion: t.cardVersion,
+          });
+        });
+
+        stSpan.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (t.dispatch) {
+            if (projPath && !isLivePendingDispatch) goSpan.click();
+            return;
+          }
+          vscode.postMessage({
+            type: "cycleDagTaskStatus",
+            ...scope,
+            taskId: t.id,
+            currentStatus: t.status,
+            expectedTaskVersion: t.cardVersion,
+          });
+        });
+
+        if (projPath && !active && !blocked(t)) {
+          if (t.dispatch) {
+            actRow.appendChild(goSpan);
+            if (!isLivePendingDispatch) {
+              const sentConfirmBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark sent");
+              sentConfirmBtn.type = "button";
+              sentConfirmBtn.dataset.focusId = `step:${t.id}:sent`;
+              sentConfirmBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                vscode.postMessage({
+                  type: "resolveTaskDispatch",
+                  ...scope,
+                  taskId: t.id,
+                  expectedTaskVersion: t.cardVersion,
+                  outcome: "sent",
+                });
+              });
+              const retryAllowBtn = appendElement(actRow, "button", "ssc-act-btn", "Allow retry");
+              retryAllowBtn.type = "button";
+              retryAllowBtn.dataset.focusId = `step:${t.id}:retry`;
+              retryAllowBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                vscode.postMessage({
+                  type: "resolveTaskDispatch",
+                  ...scope,
+                  taskId: t.id,
+                  expectedTaskVersion: t.cardVersion,
+                  outcome: "not_sent",
+                });
+              });
+            }
+          } else {
+            if (t.checkpointRequired && stLower === "proposed") {
+              const approveBtn = appendElement(actRow, "button", "ssc-act-btn primary", "Approve");
+              approveBtn.type = "button";
+              approveBtn.dataset.focusId = `step:${t.id}:approve`;
+              approveBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                vscode.postMessage({
+                  type: "setDagTaskStatus",
+                  ...scope,
+                  taskId: t.id,
+                  currentStatus: t.status,
+                  nextStatus: "approved",
+                  expectedTaskVersion: t.cardVersion,
+                });
+              });
+            }
+            if (
+              t.permission !== "workspace-write" &&
+              (stLower === "approved" || (stLower === "proposed" && !t.checkpointRequired))
+            ) {
+              actRow.appendChild(goSpan);
+            }
+            if (stLower === "in_progress" || stLower === "review_gate") {
+              const doneBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark done");
+              doneBtn.type = "button";
+              doneBtn.dataset.focusId = `step:${t.id}:done`;
+              doneBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                vscode.postMessage({
+                  type: "setDagTaskStatus",
+                  ...scope,
+                  taskId: t.id,
+                  currentStatus: t.status,
+                  nextStatus: "done",
+                  expectedTaskVersion: t.cardVersion,
+                });
+              });
+            }
+          }
+        }
+
+        if (!actRow.childNodes.length) {
+          actRow.remove();
+        }
+      }
+    } else if (activeSquad && Array.isArray(activeSquad.roles) && activeSquad.roles.length > 0) {
+      const rosterCols = Math.min(3, Math.max(1, activeSquad.roles.length));
+      const rosterGrid = appendElement(deckCard, "div", `squad-pipeline-grid cols-${rosterCols}`);
+      activeSquad.roles.forEach((r, idx) => {
+        const rHarness = safeHarnessToken(r.harness);
+        const card = appendElement(rosterGrid, "article", `squad-step-card is-standing-by harness-${rHarness}`);
+        const topRow = appendElement(card, "div", "ssc-top");
+        const idLeft = appendElement(topRow, "div", "ssc-id-left");
+        appendElement(idLeft, "span", "ssc-step-num", String(idx + 1));
+        const well = appendElement(idLeft, "span", `sc-vendor-well ${rHarness}`);
+        appendHarnessIcon(well, rHarness);
+        appendElement(idLeft, "span", "ssc-harness-lbl", HARNESS_SHORT[rHarness] || rHarness);
+        appendElement(
+          topRow,
+          "span",
+          "ssc-ready-tag" + (charter && r.sessionId && r.notified === false ? " pending" : ""),
+          charter && r.sessionId && r.notified === false ? "ROLE UPDATED" : "STANDING BY"
+        );
+        appendElement(card, "div", "ssc-title", r.title);
+        if (r.sessionId) {
+          const metaRow = appendElement(card, "div", "ssc-meta-row");
+          const sessBtn = appendElement(
+            metaRow,
+            "button",
+            "ssc-session-btn",
+            `\u2197 ${r.sessionTitle || r.sessionId.slice(0, 10)}`
+          );
+          sessBtn.type = "button";
+          sessBtn.addEventListener("click", () =>
+            vscode.postMessage({
+              type: "openSession",
+              harness: rHarness,
+              sessionId: r.sessionId,
+              projectPath: projPath,
+            })
+          );
+        }
+        if (r.responsibilities) {
+          appendElement(card, "div", "ssc-summary", r.responsibilities);
+        }
+      });
     }
+
+    if (room || deliverables.length > 0) {
+      const delivBar = appendElement(deckCard, "div", "squad-deliverables-bar");
+      if (room && room.url) {
+        const roomBtn = appendElement(delivBar, "button", "sds-chip live", `Live Room \u00b7 ${room.roomId}`);
+        roomBtn.type = "button";
+        roomBtn.title = `Open active Live Room (${room.url})`;
+        roomBtn.addEventListener("click", () => vscode.postMessage({ type: "openExternal", url: room.url }));
+      }
+      for (const art of deliverables) {
+        const badge = art.kind === "deck" ? "Slides" : art.kind === "canvas" ? "Prototype" : "Spec";
+        const shortTitle = `${String(art.title || "").slice(0, 24)}${String(art.title || "").length > 24 ? "\u2026" : ""}`;
+        const chip = appendElement(delivBar, "button", "sds-chip", `${badge} \u00b7 ${shortTitle}`);
+        chip.type = "button";
+        chip.title = `Open ${art.title} directly in Browser / Reader Mode`;
+        chip.addEventListener("click", () => vscode.postMessage({ type: "openFile", filePath: art.openPath }));
+      }
+    }
+
+    for (const openPanel of liveDeck.querySelectorAll(".ssc-detail-panel[data-detail-key]")) {
+      const savedScroll = expandedDetailScrollTop.get(openPanel.dataset.detailKey);
+      if (savedScroll > 0) openPanel.scrollTop = savedScroll;
+    }
+
+    if (prevFocusId) {
+      const restored = findSquadFocusTarget(liveDeck, prevFocusId);
+      if (restored && !restored.disabled) {
+        restored.focus({ preventScroll: true });
+      }
+    }
+
+    for (const openPanel of liveDeck.querySelectorAll(".ssc-detail-panel[data-detail-key]")) {
+      const savedScroll = expandedDetailScrollTop.get(openPanel.dataset.detailKey);
+      if (savedScroll > 0 && openPanel.scrollTop !== savedScroll) openPanel.scrollTop = savedScroll;
+    }
+
+    renderSquadInlineDrawer(drawerHost, board, scope);
   }
 
   // 串联渲染中央 Nexus 任务看板的全部区块（面包屑、待确认条、联动条、DAG、并行流、舞台卡、速回卡、Git 改动与模型用量）
@@ -1932,7 +4184,7 @@
       }
     }
 
-    const prevY = window.scrollY;
+    const prevY = window.scrollY > 0 ? window.scrollY : Math.max(0, Number(scrollByMode.briefing) || 0);
     editorialBody.innerHTML = "";
     editorialBody.appendChild(frag);
     if (prevY > 0) window.scrollTo(0, prevY);
@@ -1946,14 +4198,18 @@
   sectionNav.addEventListener("click", (e) => {
     const tab = e.target.closest(".nav-tab");
     if (!tab || !tab.dataset.cat) return;
+    if (tab.dataset.cat !== state.activeCategory) {
+      scrollByMode.briefing = 0;
+    }
     state.activeCategory = tab.dataset.cat;
     renderBriefing();
     window.scrollTo({ top: 0, behavior: "smooth" });
     saveWelcomeUiState();
   });
 
-  // 监听窗口与 Nexus 画布内部滚动事件，节流持久化当前阅读位置
+  // 监听窗口与 Nexus 画布内部滚动事件，同步记录当前模式位置并节流持久化
   const scheduleSaveWelcomeScroll = () => {
+    scrollByMode[state.mode] = getActiveWelcomeScrollTop();
     if (welcomeScrollTimer) clearTimeout(welcomeScrollTimer);
     welcomeScrollTimer = setTimeout(() => {
       welcomeScrollTimer = null;
@@ -1994,6 +4250,13 @@
     if (!msg || typeof msg !== "object") return;
 
     if (msg.type === "nexusState" && msg.board) {
+      if (state.mode === "nexus" && activeNexusDrag) {
+        queuedBoardDuringDrag = msg.board;
+        pendingDeferredRender = true;
+        return;
+      }
+      queuedBoardDuringDrag = null;
+      pendingDeferredRender = false;
       state.board = msg.board;
       if (state.mode === "nexus") {
         renderBentoDeck();
@@ -2004,6 +4267,130 @@
           pendingRestoredScrollY = 0;
         }
       }
+    } else if (msg.type === "squadActionResult") {
+      // 严格校验回执归属的项目键、操作类型与动作编号；若属于已切走的后台项目草稿，则按动作编号推进该后台项目基线而不影响当前活跃项目
+      const hasProjectScope =
+        msg.projectId !== undefined || msg.projectPath !== undefined || msg.projectName !== undefined;
+      const resultKey = hasProjectScope
+        ? `${msg.projectId || ""}|${msg.projectPath || ""}|${msg.projectName || ""}`
+        : "";
+      const actionId = String(msg.clientActionId || "");
+      const tracked = actionId ? squadUi.pendingActions.get(actionId) : null;
+      if (actionId && !tracked) {
+        return;
+      }
+      if (hasProjectScope && tracked && tracked.projectKey !== resultKey) {
+        squadUi.pendingActions.delete(actionId);
+        return;
+      }
+      const isCurrentProject = tracked
+        ? tracked.projectKey === squadUi.projectKey
+        : !hasProjectScope || resultKey === squadUi.projectKey;
+      if (!isCurrentProject && !tracked) {
+        return;
+      }
+      if (actionId) {
+        squadUi.pendingActions.delete(actionId);
+      }
+      const targetState = isCurrentProject ? squadUi : squadDraftsByProject.get(tracked.projectKey);
+      if (!targetState) {
+        return;
+      }
+      if (msg.action === "savePresetInline" || msg.action === "deletePresetInline") {
+        if (msg.ok) {
+          if (msg.action === "savePresetInline") {
+            const tplEditedSinceSubmit =
+              tracked &&
+              tracked.templateEditSeq !== undefined &&
+              targetState.templateEditSeq !== tracked.templateEditSeq;
+            if (!tplEditedSinceSubmit) {
+              targetState.templateSaveOpen = false;
+              targetState.templateSaveName = "";
+            }
+          }
+          targetState.actionError = "";
+        } else {
+          targetState.actionError = String(msg.error || "Template action could not be completed.");
+        }
+        if (isCurrentProject) {
+          squadUi.drawerSig = "";
+          if (state.mode === "nexus" && state.board) {
+            renderStudioDagStrip(state.board);
+          }
+        }
+        return;
+      }
+      const submittedEditSeq = tracked ? tracked.editSeq : null;
+      const submittedBaseRev = tracked ? tracked.baseRevision : null;
+      const submittedBaseBoardVer = tracked ? tracked.baseBoardVersion : "";
+      if (msg.ok) {
+        // 仅使用本次提交回执明确返回的 charterRevision 推进对应项目窗口基线版本；若另一窗口已继续推进更高版本，保留较低基线以触发冲突提示
+        const editedAfterSubmit =
+          (submittedEditSeq !== null && targetState.draftEditSeq !== submittedEditSeq) ||
+          (isCurrentProject && Boolean(squadUi.isComposingInput));
+        if (editedAfterSubmit) {
+          if (Number.isInteger(msg.charterRevision)) {
+            if (targetState.draftBaseRevision === null || targetState.draftBaseRevision === submittedBaseRev) {
+              targetState.draftBaseRevision = msg.charterRevision;
+            }
+            if (targetState.summonBaseRevision === null || targetState.summonBaseRevision === submittedBaseRev) {
+              targetState.summonBaseRevision = msg.charterRevision;
+            }
+          }
+          const nextBoardVer = typeof msg.boardVersion === "string" ? msg.boardVersion : "";
+          if (
+            nextBoardVer &&
+            (!targetState.summonBaseBoardVersion || targetState.summonBaseBoardVersion === submittedBaseBoardVer)
+          ) {
+            targetState.summonBaseBoardVersion = nextBoardVer;
+          }
+        } else if (msg.action === "summonSquadInline") {
+          targetState.summonGoal = "";
+          targetState.summonBaseRevision = null;
+          targetState.summonBaseBoardVersion = "";
+          targetState.draftRoles = null;
+          targetState.draftPresetSource = "";
+          targetState.draftPresetDigest = "";
+          targetState.draftBaseRevision = null;
+          targetState.drawer = "";
+          targetState.workbenchOpen = false;
+        } else if (msg.action === "saveCharterInline") {
+          // 仅保存项目编队角色时保留尚未召集的已输入任务目标，并将下次召集默认切到刚保存的项目现役编队
+          targetState.summonPresetSelection = "active";
+          targetState.summonBaseRevision = null;
+          targetState.summonBaseBoardVersion = "";
+          targetState.draftRoles = null;
+          targetState.draftPresetSource = "";
+          targetState.draftPresetDigest = "";
+          targetState.draftBaseRevision = null;
+          targetState.drawer = "";
+          targetState.workbenchOpen = false;
+        } else if (msg.action === "clearCharterInline") {
+          if (targetState.summonPresetSelection === "active") {
+            targetState.summonPresetSelection = "";
+          }
+          targetState.summonBaseRevision = null;
+          targetState.summonBaseBoardVersion = "";
+          targetState.draftRoles = null;
+          targetState.draftPresetSource = "";
+          targetState.draftPresetDigest = "";
+          targetState.draftBaseRevision = null;
+          targetState.drawer = "";
+          targetState.workbenchOpen = false;
+        }
+        targetState.actionError = "";
+        if (isCurrentProject) {
+          squadUi.drawerSig = "";
+        }
+      } else {
+        targetState.actionError = String(msg.error || "Squad action could not be completed. Review the latest state.");
+        if (isCurrentProject) {
+          squadUi.drawerSig = "";
+        }
+      }
+      if (isCurrentProject && state.mode === "nexus" && state.board) {
+        renderStudioDagStrip(state.board);
+      }
     } else if (msg.type === "switchMode" && msg.mode) {
       setMode(msg.mode === "briefing" ? "briefing" : "nexus");
     } else if (msg.type === "briefingState") {
@@ -2012,8 +4399,10 @@
       refreshBtn.classList.toggle("spinning", state.loading);
       if (state.mode === "briefing") {
         renderBriefing();
-        if (pendingRestoredScrollY > 0) {
-          window.scrollTo(0, pendingRestoredScrollY);
+        const restoreY = pendingRestoredScrollY > 0 ? pendingRestoredScrollY : scrollByMode.briefing;
+        if (restoreY > 0) {
+          window.scrollTo(0, restoreY);
+          scrollByMode.briefing = restoreY;
           pendingRestoredScrollY = 0;
         }
       }
