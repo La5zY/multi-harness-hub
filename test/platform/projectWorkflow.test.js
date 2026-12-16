@@ -4135,6 +4135,13 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
     else process.env.MHH_HOME = prevMhhHome;
   });
 
+  const parsePromptArgs = (prompt) =>
+    Object.fromEntries(
+      [...prompt.matchAll(/\b(fromRole|round|cycleId|taskId|expectedRevision|expectedBoardVersion): (?:"([^"]+)"|(\d+))/g)].map(
+        (m) => [m[1], m[2] || Number(m[3])]
+      )
+    );
+
   // 1) R9-01: tools/list schema parity + verbatim prompt parameter replay across bound & unbound squads + human reject & final release
   {
     const listRpc = await handleMcpJsonRpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
@@ -4142,13 +4149,6 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
     for (const key of ["cycleId", "round", "taskId", "expectedTaskVersion", "expectedRevision", "expectedBoardVersion"]) {
       assert.ok(squadProps.includes(key), `hub_squad_orchestrate schema must declare ${key}`);
     }
-
-    const parsePromptArgs = (prompt) =>
-      Object.fromEntries(
-        [...prompt.matchAll(/\b(fromRole|round|cycleId|taskId|expectedRevision|expectedBoardVersion): (?:"([^"]+)"|(\d+))/g)].map(
-          (m) => [m[1], m[2] || Number(m[3])]
-        )
-      );
 
     for (const unbound of [false, true]) {
       const pReplay = addProj(unbound ? "r9-01-unbound" : "r9-01-bound");
@@ -4435,7 +4435,15 @@ test("Round-9 regressions (R9-01..R9-11): verbatim prompt boardVersion replay, s
       summary: "Deliver A",
       artifactId: docA,
     });
-    const revTaskId = getProjectTaskBoard({ projectPath: pArt, baseHome: home }).tasks.find((task) => task.role === "reviewer").id;
+    // 收件者只使用交接提示给出的任务编号。单独核对磁盘与提示一致，避免测试从看板补齐缺失字段。
+    const reviewRequest = parsePromptArgs(subA.nextPrompt);
+    const revTaskId = reviewRequest.taskId;
+    assert.equal(reviewRequest.fromRole, "reviewer");
+    assert.equal(reviewRequest.round, 1);
+    assert.equal(reviewRequest.cycleId, subA.cycleId);
+    assert.ok(revTaskId);
+    const persisted = getProjectTaskBoard({ projectPath: pArt, baseHome: home });
+    assert.equal(revTaskId, persisted.tasks.find(task => task.role === "reviewer").id);
     await executeMcpTool("hub_squad_orchestrate", {
       operation: "advance_loop",
       projectPath: pArt,
