@@ -142,14 +142,20 @@ test("native lookup checks exact ID, original file, duplicate buckets, and symli
   assert.equal(locate({...ag,id:"../outside"},home),"");
 });
 
-test("turn rail and monitor share the public message boundary for all three harnesses", t => {
-  const { extractSessionTurnOutline } = require("../../src/core/turnOutline");
+test("public history normalization and monitor share the public message boundary for all three harnesses", t => {
+  const { normalizeHistoryEntry, resolvePublicHistoryPath } = require("../../src/core/nativePublicHistory");
   const { buildLiveSessionOrchestration } = require("../../src/core/sessionMonitor");
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-record-visibility-"));
   t.after(() => fs.rmSync(baseHome, { recursive: true, force: true }));
   const write = (file, records) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join("\n"));
+  };
+  const readPublicEntries = (src) => {
+    const fp = resolvePublicHistoryPath(src, baseHome) || src.filePath;
+    return fs.readFileSync(fp, "utf8").split("\n").filter(Boolean)
+      .map(line => normalizeHistoryEntry(src, JSON.parse(line), { messagesOnly: true }))
+      .filter(Boolean);
   };
   const conversation = { harness: "codex", id: "visible-test", filePath: path.join(baseHome, "rollout.jsonl") };
   const message = (role, content, extra) => ({ type: "response_item", payload: { type: "message", role, content, ...extra } });
@@ -161,10 +167,9 @@ test("turn rail and monitor share the public message boundary for all three harn
     { ...message("user", "Excluded"), channel: "summary" },
     { type: "event_msg", payload: { type: "agent_message", phase: "summary", message: "Excluded" } },
   ]);
-  const outline = extractSessionTurnOutline(conversation, { baseHome });
-  assert.equal(outline.turns[0].response, "Visible answer");
+  const codexEntries = readPublicEntries(conversation);
+  assert.deepEqual(codexEntries.map(e => [e.label, e.body]), [["User", "Question"], ["Assistant", "Visible answer"]]);
   const monitor = buildLiveSessionOrchestration({ session: conversation, baseHome });
-  assert.deepEqual(outline.turns.map(t => t.prompt), ["Question"]);
   assert.doesNotMatch(JSON.stringify(monitor.timeline), /Excluded/);
   assert.deepEqual(monitor.timeline.filter(item => item.kind === "agent_reply").map(item => item.text), ["Visible answer"]);
 
@@ -176,7 +181,7 @@ test("turn rail and monitor share the public message boundary for all three harn
     claudeRow("user", [{ type: "image", channel: "analysis" }]),
     claudeRow("assistant", [{ type: "text", text: "Reply" }, { type: "text", text: "Excluded", role: "developer" }]),
   ]);
-  assert.deepEqual(extractSessionTurnOutline(cl, { baseHome }).turns.map(t => [t.prompt, t.response]), [["Question", "Reply"]]);
+  assert.deepEqual(readPublicEntries(cl).map(e => [e.label, e.body]), [["User", "Question"], ["Assistant", "Reply"]]);
   assert.doesNotMatch(JSON.stringify(buildLiveSessionOrchestration({ session: cl, baseHome }).timeline), /Excluded/);
 
   const session = { harness: "antigravity", id: "cli-visible-test" };
@@ -189,8 +194,7 @@ test("turn rail and monitor share the public message boundary for all three harn
       { name: "update_focus", args: { focus: "Excluded" }, phase: "summary" },
     ] },
   ]);
-  const turns = extractSessionTurnOutline(session, { baseHome }).turns;
-  assert.deepEqual(turns.map(t => [t.prompt, t.response, t.files]), [["Question", "CLI reply", []]]);
+  assert.deepEqual(readPublicEntries(session).map(e => [e.label, e.body]), [["User", "Question"], ["Assistant", "CLI reply"]]);
   assert.deepEqual(buildLiveSessionOrchestration({ session, baseHome }).timeline.map(t => t.text), ["Question", "CLI reply"]);
 });
 

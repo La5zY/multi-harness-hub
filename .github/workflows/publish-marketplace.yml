@@ -38,8 +38,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Check session focus, merged history and turn navigation
-        run: node --test "test/sessions/*.test.js" "test/history/*.test.js" "test/navigation/*.test.js" test/projects/projectNesting.test.js
+      - name: Check session focus and merged history
+        run: node --test "test/sessions/*.test.js" "test/history/*.test.js" test/projects/projectNesting.test.js
       - name: Check project isolation and concurrent Studio edits
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         run: node --test test/projects/studioOwnership.test.js test/projects/nexusProjectIsolation.test.js test/projects/projectMemoryIsolation.test.js
@@ -119,10 +119,9 @@ jobs:
           export CHROME_EXECUTABLE="$(command -v google-chrome)"
           test -x "$CHROME_EXECUTABLE"
           test -x "$VSCODE_EXECUTABLE"
-          node test/ui/turnRailInteraction.ui.test.js
           export HUB_TEST_WEBVIEW_PRE="$RUNNER_TEMP/hub-code/resources/app/out/vs/workbench/contrib/webview/browser/pre"
           test -d "$HUB_TEST_WEBVIEW_PRE"
-          HUB_TEST_CHROMIUM="$CHROME_EXECUTABLE" node --test test/navigation/codexRailJump.test.js test/platform/webviewRenderingSafety.test.js
+          HUB_TEST_CHROMIUM="$CHROME_EXECUTABLE" node --test test/platform/webviewRenderingSafety.test.js
           node test/ui/projectSidebar.ui.test.js
           node test/ui/mergedMemory.ui.test.js
           xvfb-run -a node test/ui/workbenchAppearance.ui.test.js --capture-explorer

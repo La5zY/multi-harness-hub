@@ -2,21 +2,17 @@
  * 全局搜索面板（Omni-Search `⌥⌘P`）与右下角实时用量状态栏（Telemetry HUD）
  */
 "use strict";
-const { setTimeout: delay } = require("node:timers/promises");
 
 const { readGroupsForNavigation } = require("../core/sessionGroups");
 const { projectSessionGroups } = require("../core/sessionGroupProjection");
-const { resolveSessionFocus } = require("../core/sessionFocus");
 
 const path = require("node:path");
 const vscode = require("vscode");
 const { enrichHubDataWithGit, gitReviewForSession } = require("../core/gitWorkspace");
 const { summarizeTokenTelemetry } = require("../core/tokenTelemetry");
-const { turnNavigationContext, matchOutlineTurn, extractSessionTurnOutline } = require("../core/turnOutline");
 const {
   readHubConfig,
   resolveActiveProjectWorkspaceFolder,
-  resolveEffectiveWorkspaceStateDb,
 } = require("./workspaceBridge");
 
 // 根据上下文窗口占用百分比返回对应的环形进度字符图标
@@ -111,14 +107,6 @@ class SideChatTelemetryHud {
     this._item.name = "Multi-Harness Hub · Live AI Telemetry";
     this._item.command = "harnessHub.omniSearch";
 
-    this._turnItem = vscode.window.createStatusBarItem(
-      "harnessHub.sideChatTurnNav",
-      vscode.StatusBarAlignment.Right,
-      -499
-    );
-    this._turnItem.name = "Multi-Harness Hub · Side Chat Turn Directory";
-    this._turnItem.command = "harnessHub.openTurnDirectory";
-
     this._pollTimer = setInterval(() => this.refreshFromCache(), 1200);
   }
 
@@ -196,51 +184,18 @@ class SideChatTelemetryHud {
     ].filter(Boolean);
     md.appendMarkdown(detailRows.join("\n") + "\n\n---\n\n");
     md.appendMarkdown(
-      `[$(list-ordered) Turn Directory (⌥⌘T)](command:harnessHub.openTurnDirectory) &nbsp;·&nbsp; ` +
-        `[$(search) Omni-Search (⌥⌘P)](command:harnessHub.omniSearch) &nbsp;·&nbsp; ` +
+      `[$(search) Omni-Search (⌥⌘P)](command:harnessHub.omniSearch) &nbsp;·&nbsp; ` +
         `[$(arrow-swap) Switch Model](command:harnessHub.quickSwitch) &nbsp;·&nbsp; ` +
         `[$(sync) MCP Sync](command:harnessHub.syncMcpAndRules)`
     );
-    md.isTrusted.enabledCommands.push("harnessHub.openTurnDirectory");
     this._item.tooltip = md;
     this._item.show();
-
-    let openSess = null;
-    if (openSessionKey && openSessionKey.includes(":")) {
-      const idx = openSessionKey.indexOf(":");
-      const oh = openSessionKey.slice(0, idx);
-      const oid = openSessionKey.slice(idx + 1);
-      if (oh === activeHarness && oid) {
-        openSess = sessions.find((s) => s.harness === oh && s.id === oid) || null;
-      }
-    }
-    const outline = openSess ? extractSessionTurnOutline(openSess) : null;
-    if (outline && outline.totalTurns > 0) {
-      this._turnItem.text = `$(list-ordered) ${outline.totalTurns}`;
-      const tmd = new vscode.MarkdownString("", true);
-      tmd.isTrusted = { enabledCommands: ["harnessHub.openTurnDirectory"] };
-      tmd.appendMarkdown(
-        `**Side Chat Turn Directory · ${hud.harnessName}** (\`${outline.totalTurns}\` turns)\n\n`
-      );
-      for (const t of outline.turns.slice(-5)) {
-        const cleanP = String(t.prompt || "").replace(/[`\r\n|]+/g, " ").trim().slice(0, 56);
-        tmd.appendMarkdown(`- **#${t.turnNumber}** ${cleanP}\n`);
-      }
-      tmd.appendMarkdown(
-        `\n---\n[$(list-ordered) Jump to Any Turn (⌥⌘T)](command:harnessHub.openTurnDirectory)`
-      );
-      this._turnItem.tooltip = tmd;
-      this._turnItem.show();
-    } else {
-      this._turnItem.hide();
-    }
   }
 
   // 停止状态栏轮询定时器并销毁状态栏组件
   dispose() {
     clearInterval(this._pollTimer);
     this._item.dispose();
-    this._turnItem.dispose();
   }
 }
 
@@ -577,129 +532,7 @@ async function showOmniSearchPalette({
   });
 }
 
-/* ---- 右侧活跃 Side Chat 对话轮次目录速跳面板 (`⌥⌘T`) ---- */
-
-// 打开当前活跃右侧 Side Chat 的对话轮次速跳面板（`⌥⌘T`），选中任一轮次后在聊天窗内原地滚动定位
-async function showTurnDirectoryPalette({
-  registry,
-  bridge,
-  viewProvider,
-  turnRails = [],
-  resolveActiveHarness = null,
-  storageDbPath = "",
-  globalStorageDbPath = "",
-} = {}) {
-  const cfg = readHubConfig();
-  const data = registry.loadAll(cfg);
-  const activeHarness =
-    (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
-    (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
-    registry.resolveDefaultHarness(vscode, cfg.enabledHarnesses);
-
-  const sessions = data.sessions || [];
-  const effStorageDb = resolveEffectiveWorkspaceStateDb({ storageDbPath, globalStorageDbPath });
-  const detected = registry.detectFocusedSession?.(activeHarness, {
-    storageDbPath: effStorageDb || storageDbPath,
-    globalStorageDbPath,
-    validSessionIds: null,
-  });
-  const state = viewProvider?.getOpenSessionState(activeHarness);
-  const key = resolveSessionFocus(activeHarness, state, detected);
-  const targetSession = sessions.find((s) => s.harness + ":" + s.id === key);
-  if (!targetSession) {
-    vscode.window.showInformationMessage("Open a conversation in Side Chat first to jump between turns.");
-    return null;
-  }
-
-  const outline = extractSessionTurnOutline(targetSession, { maxTurns: Infinity });
-  if (!outline.turns.length) {
-    vscode.window.showInformationMessage("Active conversation has no recorded turns yet.");
-    return null;
-  }
-
-  const qp = vscode.window.createQuickPick();
-  qp.title = `Side Chat Turn Directory · ${registry.getLabel(targetSession.harness)} · ${targetSession.title} (${outline.totalTurns} turns)`;
-  qp.placeholder = "Select a turn to jump directly inside Side Chat…";
-  qp.matchOnDescription = true;
-  qp.matchOnDetail = true;
-
-  const items = outline.turns
-    .slice()
-    .reverse()
-    .map((t, revIdx) => ({
-      label: `${revIdx === 0 ? "⦿" : "•"}  #${t.turnNumber}  ${t.prompt}`,
-      description:
-        t.files && t.files.length > 0
-          ? `${t.files.map((fp) => path.basename(fp)).join(", ")}`
-          : revIdx === 0
-            ? "Latest turn"
-            : "",
-      detail: t.response || undefined,
-      turn: t,
-    }));
-  qp.items = items;
-
-  return new Promise((resolve) => {
-    let done = false;
-    // 单次收口关闭 QuickPick 并兑现选中结果，防止重复触发
-    const finish = (val) => {
-      if (done) return;
-      done = true;
-      qp.dispose();
-      resolve(val);
-    };
-
-    qp.onDidAccept(async () => {
-      const t = qp.selectedItems[0]?.turn;
-      if (!t) return;
-      finish(t);
-      // 等待 QuickPick 异步还原旧编辑器焦点的微任务排空，避免抢走随后 Codex Side Chat 的按键焦点
-      await delay(60);
-      const currentActiveHarness =
-        (typeof resolveActiveHarness === "function" && resolveActiveHarness()) ||
-        (viewProvider ? viewProvider.getActiveHarnessState().harness : "") ||
-        activeHarness;
-      if (currentActiveHarness !== targetSession.harness) return;
-      const readNativeSessionId = () => registry.detectFocusedSession?.(currentActiveHarness, {
-        storageDbPath: effStorageDb || storageDbPath,
-        globalStorageDbPath,
-        validSessionIds: null,
-      });
-      const liveDetected = readNativeSessionId();
-      const current = viewProvider?.getOpenSessionState(currentActiveHarness);
-      if (liveDetected?.isHomeScreen || (liveDetected?.sessionId && liveDetected.sessionId !== targetSession.id) ||
-          resolveSessionFocus(currentActiveHarness, current, liveDetected) !== key) return;
-      const latestSession = registry.loadAll(cfg).sessions.find(s => s.harness === currentActiveHarness && s.id === targetSession.id);
-      const latestOutline = extractSessionTurnOutline(latestSession, { maxTurns: Infinity });
-      const turn = matchOutlineTurn(latestOutline, t);
-      if (!turn) {
-        vscode.window.setStatusBarMessage?.("Turns changed. Open the turn directory again.", 3000);
-        return;
-      }
-      const rail = turnRails.find(r => r._harness === currentActiveHarness);
-      if (await rail?.selectTurn(targetSession.id, turn)) return;
-      const result = await bridge.jumpToSideChatTurn(registry, {
-        harness: targetSession.harness,
-        sessionId: targetSession.id,
-        sessionTitle: latestSession.title,
-        projectPath: latestSession.projectPath || "",
-        turnIndex: turn.index,
-        turnNumber: turn.turnNumber,
-        totalTurns: latestOutline.totalTurns,
-        prompt: turn.prompt,
-        promptIsUnique: turn.uniquePrompt === true,
-        ...turnNavigationContext(latestOutline, liveDetected, readNativeSessionId, effStorageDb || storageDbPath),
-      });
-      if (result?.reason === "use_transcript") vscode.window.setStatusBarMessage("Enable Side Chat Turn Rail to read this turn.", 3000);
-    });
-
-    qp.onDidHide(() => finish(null));
-    qp.show();
-  });
-}
-
 module.exports = {
   SideChatTelemetryHud,
   showOmniSearchPalette,
-  showTurnDirectoryPalette,
 };

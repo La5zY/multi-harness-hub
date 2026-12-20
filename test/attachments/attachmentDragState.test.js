@@ -7,11 +7,11 @@ const fs = require("node:fs");
 const Module = require("node:module");
 
 // 运行真实宿主状态机，只替换 VS Code、配置和无关 HTML 生成；测试不接触用户会话。
-function fixture(t, { enabled = true, attach = async () => ({ ok: true }) } = {}) {
-  const file = require.resolve("../../src/services/sideChatTurnRailProvider");
+function fixture(t, { attach = async () => ({ ok: true }) } = {}) {
+  const file = require.resolve("../../src/services/sideChatDropzoneProvider");
   const localRequire = Module.createRequire(file);
   const mod = new Module(file, module);
-  const config = { sideChatTurnRail: enabled };
+  const config = {};
   const messages = [], attachments = [], notifications = [];
   const vscode = {
     Uri: {
@@ -27,14 +27,13 @@ function fixture(t, { enabled = true, attach = async () => ({ ok: true }) } = {}
   mod.filename = file;
   mod.require = name => name === "vscode" ? vscode
     : name === "./workspaceBridge" ? { readHubConfig: () => config, resolveEffectiveWorkspaceStateDb: () => "" }
-    : name === "../ui/turnRailTemplate" ? { buildTurnRailHtml: () => "<!doctype html>" }
+    : name === "../ui/sideDropzoneTemplate" ? { buildSideDropzoneHtml: () => "<!doctype html>" }
     : localRequire(name);
   mod._compile(fs.readFileSync(file, "utf8"), file);
-  const rail = new mod.exports.SideChatTurnRailProvider({
+  const rail = new mod.exports.SideChatDropzoneProvider({
     harnessId: "codex", extensionUri: "/fixture",
     registry: { loadAll: () => ({ sessions: [] }), detectFocusedSession: () => ({ sessionId: "fixture" }) },
     bridge: {
-      invalidateTurnCursor() {},
       async attachFilesToSideChat(input) { attachments.push(input); return attach(input); },
     },
   });
@@ -53,7 +52,7 @@ function fixture(t, { enabled = true, attach = async () => ({ ok: true }) } = {}
 
 // 检查可见结果而非内部实现字符串，所有附件投递态都必须保留完整投递区。
 function assertDropzone(f) {
-  assert.equal(f.view.title, "Side Turn Rail Preview Dropzone");
+  assert.equal(f.view.title, "Side Chat Dropzone Active");
 }
 
 // 保留已经排进事件队列的回调，模拟 VS Code 窗口重挂和异步文件读取。
@@ -128,70 +127,64 @@ test("a drag begun before webview mount survives ready and replays its active st
   assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: true, revision: 1 });
 });
 
-test("disabling the turn directory keeps both Finder and internal attachment drops available", async t => {
-  for (const internal of [false, true]) {
-    const f = fixture(t, { enabled: false });
-    if (internal) f.rail.setExternalDragActive(true);
-    else await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone" });
-    f.rail.refresh(true);
-    f.rail.refresh(false);
-    assertDropzone(f);
-    assert.ok(f.messages.some(message => message.type === "turnOutlineState" && message.outline === null));
-    await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
-    assert.equal(f.attachments.length, 1);
-    assert.deepEqual(f.attachments[0].filePaths, ["/fixture/image.png"]);
-    assert.equal(f.view.title, "Side Turn Rail Empty");
-  }
-});
-
-test("ordinary empty-outline refreshes do not interrupt either kind of active file drop", async t => {
+test("Finder and internal attachment drops keep the dropzone active across refreshes and return to idle after drop", async t => {
   for (const internal of [false, true]) {
     const f = fixture(t);
     if (internal) f.rail.setExternalDragActive(true);
-    else await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone" });
+    else await f.rail._handleMessage({ type: "setDropzoneState", mode: "dropzone" });
+    f.rail.refresh(true);
+    f.rail.refresh(false);
+    assertDropzone(f);
+    await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
+    assert.equal(f.attachments.length, 1);
+    assert.deepEqual(f.attachments[0].filePaths, ["/fixture/image.png"]);
+    assert.equal(f.view.title, "Side Chat Dropzone Idle");
+  }
+});
+
+test("ordinary focus refreshes do not interrupt either kind of active file drop", async t => {
+  for (const internal of [false, true]) {
+    const f = fixture(t);
+    if (internal) f.rail.setExternalDragActive(true);
+    else await f.rail._handleMessage({ type: "setDropzoneState", mode: "dropzone" });
     f.rail.refresh(true);
     f.rail.refresh(false);
     assertDropzone(f);
   }
 });
 
-test("a Finder drag can still cancel its own overlay when the turn directory is disabled", async t => {
-  const f = fixture(t, { enabled: false });
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone" });
+test("a Finder drag can cancel its own overlay back to idle", async t => {
+  const f = fixture(t);
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "dropzone" });
   f.rail.refresh(true);
   assertDropzone(f);
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor" });
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "idle" });
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   assert.equal(f.attachments.length, 0);
 });
 
-test("late hover messages cannot cancel an active source drag and the source can still end it", async t => {
+test("late idle messages cannot cancel an active source drag and the source can still end it", async t => {
   const f = fixture(t);
   f.rail.setExternalDragActive(true);
-  for (const mode of ["sensor", "rail", "preview"]) {
-    f.messages.length = 0;
-    await f.rail._handleMessage({ type: "setRailUiState", mode });
-    assertDropzone(f);
-    assert.deepEqual(f.messages, [{ type: "externalDragState", active: true, revision: 1 }]);
-  }
+  f.messages.length = 0;
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "idle" });
+  assertDropzone(f);
+  assert.deepEqual(f.messages, [{ type: "externalDragState", active: true, revision: 1 }]);
   f.rail.setExternalDragActive(false);
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: false, revision: 2 });
-  f.rail._lastTurnCount = 1;
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "preview" });
-  assert.equal(f.view.title, "Side Turn Rail Preview", "normal navigation resumes after drag end");
 });
 
-test("replaying ready or stale hover never prolongs the source drag safety timeout", async t => {
+test("replaying ready or stale idle never prolongs the source drag safety timeout", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   f.rail.setExternalDragActive(true);
   t.mock.timers.tick(11999);
   await f.rail._handleMessage({ type: "ready" });
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor" });
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "idle" });
   assertDropzone(f);
   t.mock.timers.tick(1);
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: false, revision: 2 });
 });
 
@@ -200,10 +193,7 @@ test("a completed drop releases the overlay before waiting for the attachment co
   const f = fixture(t, { attach: () => new Promise(resolve => { finish = resolve; }) });
   f.rail.setExternalDragActive(true);
   const pending = f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
-  assert.equal(f.view.title, "Side Turn Rail Empty");
-  f.rail._lastTurnCount = 1;
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "rail" });
-  assert.equal(f.view.title, "Side Turn Rail Active");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   finish({ ok: true });
   await pending;
   assert.equal(f.attachments.length, 1);
@@ -217,7 +207,7 @@ test("a failed drop and an unexpected bridge exception both surface their error"
     const f = fixture(t, { attach });
     f.rail.setExternalDragActive(true);
     await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/image.png"] });
-    assert.equal(f.view.title, "Side Turn Rail Empty");
+    assert.equal(f.view.title, "Side Chat Dropzone Idle");
     assert.equal(f.notifications.length, 1);
     assert.equal(f.notifications[0].type, "error");
     assert.match(f.notifications[0].message, /native command unavailable|attachment staging failed/);
@@ -262,7 +252,7 @@ test("browser-only preparation failures release the overlay and do not invoke th
     failures: [{ path: "large.pdf", error: "File exceeds the 120 MiB limit" },
       { path: "photo.png", error: "The file could not be read" }] });
   assert.equal(f.attachments.length, 0);
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   assert.equal(f.notifications.length, 1);
   assert.equal(f.notifications[0].type, "error");
   assert.match(f.notifications[0].message, /large\.pdf: File exceeds the 120 MiB limit/);
@@ -328,17 +318,17 @@ test("a queued expansion cannot cover the composer after cancellation", async t 
   const f = fixture(t);
   f.rail.setExternalDragActive(true);
   f.rail.setExternalDragActive(false);
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone", dragRevision: 1 });
-  assert.equal(f.view.title, "Side Turn Rail Empty");
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone", dragRevision: 2 });
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "dropzone", dragRevision: 1 });
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "dropzone", dragRevision: 2 });
   assertDropzone(f);
 });
 
 test("finishing an earlier file read leaves the next drag active", async t => {
   const f = fixture(t);
   f.rail.setExternalDragActive(true);
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dragRevision: 1 });
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dragRevision: 1 });
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   f.rail.setExternalDragActive(true);
   await f.rail._handleMessage({ type: "attachDroppedFiles", filePaths: ["/fixture/previous.pdf"], dragRevision: 1 });
   assertDropzone(f);
@@ -368,7 +358,7 @@ test("pure Finder images crossing another panel keep the composer clear without 
   f.messages.length = 0;
   await f.rail.previewFileDrag(true);
   assert.equal(f.messages.length, 0);
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   await f.rail.previewFileDrag(true, false);
   assertDropzone(f);
   await f.rail.previewFileDrag(false, true);
@@ -393,16 +383,16 @@ test("a new Finder image batch retracts a cancelled mixed drop without waiting f
   controller.setVisible("codex", f.rail, true);
 
   notify("files");
-  const entered = { type: "setRailUiState", mode: "dropzone", dragRevision: 0 };
+  const entered = { type: "setDropzoneState", mode: "dropzone", dragRevision: 0 };
   await f.rail._handleMessage(entered);
   notify("end");
   assertDropzone(f); // 普通松手不抢先关闭，前端可能还没收到 drop。
   t.mock.timers.tick(120);
   notify("images");
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   assert.deepEqual(f.messages.at(-1), { type: "externalDragState", active: false, revision: 1 });
   await f.rail._handleMessage(entered); // 上一批延迟确认不能再遮住输入框。
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   assert.equal(f.messages.at(-1).revision, 1);
   const count = f.messages.length;
   t.mock.timers.tick(500);
@@ -443,23 +433,23 @@ test("the host expands immediately and restores the composer when the Webview mi
   const pending = f.rail.previewFileDrag(true);
   assertDropzone(f);
   await pending;
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   f.view.webview.postMessage = async () => true;
   await f.rail.previewFileDrag(true);
   assertDropzone(f);
   t.mock.timers.tick(1500);
-  assert.equal(f.view.title, "Side Turn Rail Empty");
+  assert.equal(f.view.title, "Side Chat Dropzone Idle");
   await f.rail.previewFileDrag(true);
-  await f.rail._handleMessage({ type: "setRailUiState", mode: "dropzone", dragRevision: 0 });
+  await f.rail._handleMessage({ type: "setDropzoneState", mode: "dropzone", dragRevision: 0 });
   t.mock.timers.tick(2000);
   assertDropzone(f);
 });
 
 test("simultaneous reads retain the target at release, including home, without replay", async t => {
-  const f = fixture(t, { enabled: false });
+  const f = fixture(t);
   let live = { isHomeScreen: true };
   f.rail._detectLiveFocusedSession = () => live;
-  const start = dropId => f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId, dragRevision: 0 });
+  const start = dropId => f.rail._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dropId, dragRevision: 0 });
   const finish = dropId => f.rail._handleMessage({ type: "attachDroppedFiles", dropId, dragRevision: 0, filePaths: ["/fixture/" + dropId + ".pdf"] });
   await start(1);
   live = { sessionId: "A" };
@@ -484,9 +474,8 @@ test("unknown native focus cannot borrow a cached thread or impersonate a new ch
   let live;
   f.rail._detectLiveFocusedSession = () => live;
   for (const initial of [{ sessionId: "A" }, { isHomeScreen: true }, unknown]) {
-    f.rail._lastTargetSessionId = initial.sessionId || "";
     live = initial;
-    await f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 1 });
+    await f.rail._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dropId: 1 });
     live = unknown;
     await f.rail._handleMessage({ type: "attachDroppedFiles", dropId: 1, filePaths: ["/fixture/report.pdf"] });
   }
@@ -499,7 +488,7 @@ test("MH-CONVERGE-03: same-page slow first drop stays ordered, and stalled/missi
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   f.rail._detectLiveFocusedSession = () => ({ sessionId: "A" });
-  const start = dropId => f.rail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId, dragRevision: 0 });
+  const start = dropId => f.rail._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dropId, dragRevision: 0 });
   const finish = (dropId, extra = {}) =>
     f.rail._handleMessage({ type: "attachDroppedFiles", dropId, dragRevision: 0, filePaths: ["/fixture/" + dropId + ".pdf"], ...extra });
 

@@ -43,8 +43,8 @@ async function launchFixture(chromium, { finder = false } = {}) {
   const extension = path.join(dir, "fixture");
   const workspace = path.join(dir, "workspace");
   for (const p of [extension, workspace, path.join(extension, "media")]) fs.mkdirSync(p, { recursive: true });
-  for (const name of ["fileDragAndDrop.js", "turnRail.js", "turnRail.css", "agentSessionsSidebar.js", "agentSessionsSidebar.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
-  fs.copyFileSync(path.join(root, "src/ui/turnRailTemplate.js"), path.join(extension, "turnRailTemplate.js"));
+  for (const name of ["fileDragAndDrop.js", "sideDropzone.js", "sideDropzone.css", "agentSessionsSidebar.js", "agentSessionsSidebar.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
+  fs.copyFileSync(path.join(root, "src/ui/sideDropzoneTemplate.js"), path.join(extension, "sideDropzoneTemplate.js"));
   fs.copyFileSync(path.join(root, "src/ui/agentSessionsSidebarTemplate.js"), path.join(extension, "agentSessionsSidebarTemplate.js"));
   if (finder) {
     fs.cpSync(path.join(root, "src"), path.join(extension, "src"), { recursive: true });
@@ -67,14 +67,14 @@ async function launchFixture(chromium, { finder = false } = {}) {
       viewsContainers: { secondarySidebar: [{ id: "codexSecondaryViewContainer", title: "Attachment Fixture", icon: "fixture.svg" }] },
       views: { explorer: [{ type: "webview", id: "attachmentFixture.sidebar", name: "Attachment sources" }], codexSecondaryViewContainer: [
         { type: "webview", id: "attachmentFixture.native", name: "Codex fixture", visibility: "visible" },
-        { type: "webview", id: "attachmentFixture.rail", name: "Side Turn Rail Empty", visibility: "visible" },
+        { type: "webview", id: "attachmentFixture.rail", name: "Side Chat Dropzone Idle", visibility: "visible" },
       ] },
     },
   }));
   fs.writeFileSync(path.join(extension, "fixture.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="white" d="M2 2h20v20H2z"/></svg>');
   fs.writeFileSync(path.join(extension, "extension.js"), `
     const vscode=require('vscode');const fs=require('node:fs');const path=require('node:path');
-    const {buildTurnRailHtml}=require('./turnRailTemplate');
+    const {buildSideDropzoneHtml}=require('./sideDropzoneTemplate');
     const events=[], messagesFile=${JSON.stringify(path.join(dir, "messages.json"))};
     const save=m=>{events.push(m);fs.writeFileSync(messagesFile+'.tmp',JSON.stringify(events));fs.renameSync(messagesFile+'.tmp',messagesFile);};
     const {buildAgentSessionsSidebarHtml}=require('./agentSessionsSidebarTemplate');
@@ -100,7 +100,7 @@ async function launchFixture(chromium, { finder = false } = {}) {
           }
           if(m.type==='previewFileDrag' && rail) rail.webview.postMessage({...m,revision:0});
           if(m.type==='internalFileDragState' && rail) {
-            rail.title=m.active?'Side Turn Rail Preview Dropzone':'Side Turn Rail Empty';
+            rail.title=m.active?'Side Chat Dropzone Active':'Side Chat Dropzone Idle';
             rail.webview.postMessage({type:'externalDragState',active:m.active});
           }
         });
@@ -112,8 +112,8 @@ async function launchFixture(chromium, { finder = false } = {}) {
       if (${finder}) require('./finderAttachmentHost')(context, save);
       else context.subscriptions.push(vscode.window.registerWebviewViewProvider('attachmentFixture.rail',{resolveWebviewView(view){
         view.webview.options={enableScripts:true,localResourceRoots:[vscode.Uri.joinPath(context.extensionUri,'media')]};
-        rail=view;view.webview.html=buildTurnRailHtml(view.webview,context.extensionUri,'codex');
-        view.webview.onDidReceiveMessage(m=>{save(m);if(m.type==='setRailUiState')view.title='Side Turn Rail '+({rail:'Active',preview:'Preview',dropzone:'Preview Dropzone'}[m.mode]||'Empty');});
+        rail=view;view.webview.html=buildSideDropzoneHtml(view.webview,context.extensionUri,'codex');
+        view.webview.onDidReceiveMessage(m=>{save(m);if(m.type==='setDropzoneState')view.title=m.mode==='dropzone'?'Side Chat Dropzone Active':'Side Chat Dropzone Idle';});
       }}));
       await vscode.commands.executeCommand('attachmentFixture.sidebar.focus');
       await vscode.commands.executeCommand('attachmentFixture.native.focus');
@@ -233,8 +233,8 @@ async function run() {
     const themed = await nativeDrop(fixture, "official-wrapper-with-hub-css");
     assert.ok(themed.events.some(e => e.type === "drop" && e.trusted), "Hub CSS preserves the native center attachment target");
     let rail;
-    for (const frame of fixture.page.frames()) if (await frame.locator("#railStage").count().catch(() => 0)) rail = frame;
-    assert.ok(rail, "real rail script is mounted in its own official webview");
+    for (const frame of fixture.page.frames()) if (await frame.locator("#sideDropOverlay").count().catch(() => 0)) rail = frame;
+    assert.ok(rail, "real dropzone script is mounted in its own official webview");
     await nativeDrop(fixture, "official-wrapper-rail-drop", { receiver: rail, selector: "body" });
     const railMessages = JSON.parse(fs.readFileSync(path.join(fixture.dir, "messages.json"), "utf8")).filter(m => m.type === "attachDroppedFiles");
     console.log(JSON.stringify({ name: "rail-receipts", count: railMessages.length, entryNames: railMessages.flatMap(m => m.entries?.map(e => e.relPath) || []) }));

@@ -75,15 +75,6 @@ const {
   GLOBAL_MARKDOWN_READER_SETTINGS,
   classifyFileOpenMode,
 } = require("../core/htmlPreviewServer");
-const {
-  CODEX_STEP_DELAY_MS,
-  resolveHostIdeAppPid,
-  planCodexTurnKeySteps,
-  checkMacAccessibilityTrustedSync,
-  runCodexTurnStepSequence,
-} = require("../core/codexTurnStepper");
-
-const { navigateCodexAxTurn } = require("../core/codexAccessibilityNavigation");
 
 const GIT_DIFF_SCHEME = "harness-hub-git";
 const SIDE_ANSWER_SCHEME = "harness-hub-side-answer";
@@ -104,7 +95,6 @@ function readHubConfig() {
     autoReaderMode: cfg.get("autoReaderMode", true),
     takeOverPrimarySidebar: cfg.get("takeOverPrimarySidebar", true),
     autoMountStandaloneWorkspace: cfg.get("autoMountStandaloneWorkspace", true),
-    sideChatTurnRail: cfg.get("sideChatTurnRail", true),
   };
 }
 
@@ -301,12 +291,6 @@ class WorkspaceBridge {
     this._reloadPromptInFlight = false;
     this._dismissedReloadKeys = new Set();
     this._htmlBrowserProvider = null;
-    this._turnJumpGenByHarness = new Map();
-    this._activeJumpSessionByHarness = new Map();
-    this._activeCodexStepKill = null;
-    this._codexAxHintAt = 0;
-    this._agyTurnJumpCmdsReady = false;
-    this._agyTurnJumpReloadHinted = false;
     this._sideAnswers = new Map();
     this.attachmentPreviews = new AttachmentPreviews(vscode);
     this._disposables = [
@@ -334,40 +318,6 @@ class WorkspaceBridge {
         if (doc.uri.scheme === SIDE_ANSWER_SCHEME) this._sideAnswers.delete(doc.uri.toString());
       }));
     }
-  }
-
-  // 递增指定模型的轮次跳转代数锁，用于安全中断同一模型上未完成的旧步进而不干扰其他模型
-  _bumpHarnessJumpGen(harness) {
-    if (harness === "codex" && typeof this._activeCodexStepKill === "function") {
-      const kill = this._activeCodexStepKill;
-      this._activeCodexStepKill = null;
-      try {
-        kill();
-      } catch {}
-    }
-    const next = (this._turnJumpGenByHarness.get(harness) || 0) + 1;
-    this._turnJumpGenByHarness.set(harness, next);
-    return next;
-  }
-
-  // 当右侧切换了活跃会话、新建了对话或删除了会话时，精准清空对应轮次游标并仅中断受影响的那条步进任务
-  invalidateTurnCursor(harness = "", sessionId = "") {
-    if (!harness) {
-      for (const h of ["antigravity", "codex", "claude", ...this._turnJumpGenByHarness.keys()]) {
-        this._bumpHarnessJumpGen(h);
-      }
-      this._activeJumpSessionByHarness.clear();
-      return;
-    }
-    if (sessionId) {
-      if (this._activeJumpSessionByHarness.get(harness) === sessionId) {
-        this._bumpHarnessJumpGen(harness);
-        this._activeJumpSessionByHarness.delete(harness);
-      }
-      return;
-    }
-    this._bumpHarnessJumpGen(harness);
-    this._activeJumpSessionByHarness.delete(harness);
   }
 
   // 获取全局共享的「AI 情报精读」持久会话协调器
@@ -1586,8 +1536,6 @@ class WorkspaceBridge {
 
     const hasGl = this.hasGitLens();
     const hasVib = Boolean(vscode.extensions.getExtension("illixion.vscode-vibrancy-continued"));
-    const macAxTrusted =
-      process.platform === "darwin" ? checkMacAccessibilityTrustedSync() : true;
     items.push(
       {
         label: "$(pulse) Local Token Telemetry",
@@ -1601,19 +1549,6 @@ class WorkspaceBridge {
         detail: "Supports M/A/U badges, cross-workspace Diff, isolated worktree spawner, and AI Review",
         action: "noop",
       },
-      ...(process.platform === "darwin"
-        ? [
-            {
-              label: "$(shield) macOS Accessibility Permission (Codex Turn Jump)",
-              description: macAxTrusted
-                ? "Trusted ✓ · 1-Click Codex Turn Rail Active"
-                : "Not Granted · Click to Open Privacy & Security -> Accessibility",
-              detail:
-                "Required by macOS for 1-click in-place turn stepping (⌥↑ / ⌥↓) inside Codex Side Chat",
-              action: "openAccessibility",
-            },
-          ]
-        : []),
       { label: "Configuration", kind: vscode.QuickPickItemKind.Separator },
       {
         label: "$(sync) Sync MCP Servers & Global Rules...",
@@ -1661,15 +1596,6 @@ class WorkspaceBridge {
     if (picked.action === "claudeLook") return this.sideChatSetup.offerClaudeLook(true);
     if (picked.action === "enableGlass") {
       await vscode.commands.executeCommand("harnessHub.enableLiquidGlass");
-      return;
-    }
-
-    if (picked.action === "openAccessibility") {
-      await vscode.env.openExternal(
-        vscode.Uri.parse(
-          "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        )
-      );
       return;
     }
 
@@ -2104,313 +2030,8 @@ class WorkspaceBridge {
     }
   }
 
-  // 从右侧 Side Chat 左边界微缩轮次点阵或 `⌥⌘T` 轮次速跳面板原地滚动跳转到目标对话轮次：
-  // - 严禁调用任何剪贴板写入或 `paste` 命令，严禁在会话已打开时重复调用 `openConversation`（否则会触发 `focusInput` 抢焦点甚至把文字误粘贴进底部输入框）；
-  // - Antigravity：使用原生上一轮／下一轮命令从边界步进，命令执行后报告已发送。
-  // - Claude Code：用原生提示词导航及末条消息命令定位，重查当前会话后再发送下一步。
-  // - Codex：聚焦右侧 Codex Webview 后，按 Codex 内部 `rn(e)` 状态机精确投递原生 `⌥↑` / `⌥↓`（`Alt+Up` / `Alt+Down`）轮次步进事件，支持 macOS 辅助功能一键授权引导；
-  // - 每个模型独立取消过期请求；Codex 优先用原生辅助功能核验视口，手动滚动后重新定位。
-  async jumpToSideChatTurn(
-    _registry,
-    {
-      harness = "",
-      sessionId = "",
-      sessionTitle = "",
-      turnIndex = 0,
-      totalTurns = 1,
-      prompt = "",
-      readNativeSessionId,
-      promptIsUnique = false,
-      sessionEvidence = [],
-      referenceTurns = [],
-      instant = false,
-    } = {}
-  ) {
-    if (!["codex", "claude", "antigravity"].includes(harness) || !sessionId) return { ok: false, reason: "invalid_session" };
-    if (!Number.isSafeInteger(totalTurns) || !Number.isSafeInteger(turnIndex) ||
-        turnIndex < 0 || turnIndex >= totalTurns) return { ok: false, reason: "invalid_turn" };
-    const safeTotal = totalTurns;
-    const safeIdx = turnIndex;
-    const safeNum = safeIdx + 1;
-    const stepsFromLatest = Math.max(0, safeTotal - 1 - safeIdx);
-    const jumpGen = this._bumpHarnessJumpGen(harness);
-    // 校验当前轮次跳转序号是否仍为该模型的最新请求（防止用户在步进中途点击了新节点）
-    const isCurrentJump = () => this._turnJumpGenByHarness.get(harness) === jumpGen;
-    this._activeJumpSessionByHarness.set(harness, sessionId);
-
-    // 原生命令作用于当前侧聊；每次发送前及最后一次返回后都核验会话和窗口。
-    const stillOwnsNativePanel = () => {
-      if (!isCurrentJump() || vscode.window.state?.focused === false) return false;
-      try {
-        const state = readNativeSessionId?.();
-        return !state?.isHomeScreen && (typeof state === "string" ? state : state?.sessionId) === sessionId;
-      } catch { return false; }
-    };
-    const cancelled = { ok: false, navigatedInPlace: false, cancelled: true, reason: "session_changed" };
-    const local = { ok: false, navigatedInPlace: false, reason: "use_transcript" };
-    // 默认只走短路径。用户显式要求在原生面板继续时才分批走长距离，始终允许取消。
-    const runNativeSteps = async (plan, budget) => {
-      const count = plan.reduce((n, [, steps]) => n + steps, 0);
-      if (instant && count > budget) return local;
-      const run = async (progress, token) => {
-        let done = 0;
-        for (const [command, steps, delayMs] of plan) {
-          for (let i = 0; i < steps; i++) {
-            if (delayMs || (done && done % 16 === 0)) await delay(delayMs || 0);
-            if (token?.isCancellationRequested || !stillOwnsNativePanel()) return cancelled;
-            if (done++ % 16 === 0) progress?.report({ message: `${done} / ${count}` });
-            await vscode.commands.executeCommand(command);
-          }
-        }
-        if (!stillOwnsNativePanel()) return cancelled;
-        // 原生命令只回报派发，不能当成目标已经可见。
-        return { ok: true, navigationStatus: "dispatched", navigatedInPlace: false,
-          reason: "unverified_viewport", harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
-      };
-      if (count <= 32) return run();
-      if (!vscode.window.withProgress) return local;
-      return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-        title: `Navigating to turn #${safeNum}`, cancellable: true }, run);
-    };
-    if (harness !== "codex" && !stillOwnsNativePanel()) return cancelled;
-
-    let shortcutHint = "";
-    let failureReason = "navigation_unavailable";
-
-    if (harness === "antigravity") {
-      const PREV_CMD = "antigravity.dynamic.conversationView.jumpToPreviousTurn";
-      const NEXT_CMD = "antigravity.dynamic.conversationView.jumpToNextTurn";
-
-      if (!this._agyTurnJumpCmdsReady && typeof vscode.commands.getCommands === "function") {
-        try {
-          const allCmds = await vscode.commands.getCommands(true);
-          if (!isCurrentJump()) return { ok: false, cancelled: true };
-          if (Array.isArray(allCmds)) {
-            this._agyTurnJumpCmdsReady =
-              allCmds.includes(PREV_CMD) && allCmds.includes(NEXT_CMD);
-            if (!this._agyTurnJumpCmdsReady) {
-              if (!this._agyTurnJumpReloadHinted) {
-                this._agyTurnJumpReloadHinted = true;
-                Promise.resolve(
-                  vscode.window.showInformationMessage(
-                    "Multi-Harness Hub: Reload Window once to activate Antigravity in-chat turn jumping.",
-                    "Reload Window"
-                  )
-                )
-                  .then((choice) => {
-                    if (choice === "Reload Window") {
-                      vscode.commands.executeCommand("workbench.action.reloadWindow");
-                    }
-                  })
-                  .catch(() => {});
-              }
-              return { ok: false, navigatedInPlace: false, reason: failureReason };
-            }
-          }
-        } catch {}
-      }
-
-      try {
-        const fromStart = safeIdx <= stepsFromLatest;
-        return await runNativeSteps(fromStart
-          ? [[PREV_CMD, safeTotal + 2], [NEXT_CMD, safeIdx]]
-          : [[NEXT_CMD, safeTotal + 2], [PREV_CMD, 1], [NEXT_CMD, 1], [PREV_CMD, stepsFromLatest]], 24);
-      } catch { failureReason = "navigation_error"; }
-    } else if (harness === "claude") {
-      const FOCUS_LAST = "claude-vscode.focusLastMessage";
-      const PREV_PROMPT = "claude-vscode.previousPrompt";
-      try {
-        // 末端可用一个命令定位；从开头重置需要遍历整段历史。
-        return await runNativeSteps([[FOCUS_LAST, 1], [PREV_PROMPT, stepsFromLatest, 24]], 5);
-      } catch { failureReason = "navigation_error"; }
-    } else if (harness === "codex") {
-      if (instant && process.platform !== "darwin") return local;
-      const lostFocus = () => vscode.window.state?.focused === false;
-      const focusFailure = { ok: false, navigatedInPlace: false, reason: "focus_failed" };
-      if (lostFocus()) return focusFailure;
-      const nativeFocus = () => {
-        try {
-          if (typeof readNativeSessionId !== "function") return "mismatch";
-          const observed = readNativeSessionId();
-          const id = typeof observed === "string" ? observed : observed?.sessionId;
-          if (observed?.navigationContextChanged || observed?.isHomeScreen || (id && id !== sessionId)) return "mismatch";
-          return id === sessionId ? "match" : "unknown";
-        } catch { return "mismatch"; }
-      };
-      const unconfirmed = { ok: false, navigatedInPlace: false, reason: "session_unconfirmed" };
-      if (nativeFocus() === "mismatch") return unconfirmed;
-      let focused = false;
-      // openSidebar swallows errors inside Codex. Use the contributed view focus commands directly.
-      for (const cmd of ["chatgpt.sidebarSecondaryView.focus", "chatgpt.sidebarView.focus"]) {
-        try {
-          await vscode.commands.executeCommand(cmd);
-          focused = true;
-          break;
-        } catch {}
-      }
-      if (!isCurrentJump()) return { ok: false, cancelled: true };
-      if (!focused || lostFocus()) return focusFailure;
-      const initial = nativeFocus();
-      if (initial === "mismatch") return unconfirmed;
-      const requireSessionMatch = initial === "unknown";
-      const cancel = () => { if (isCurrentJump()) this._bumpHarnessJumpGen("codex"); };
-      const abort = new AbortController();
-      // 步进器结束时只撤销本批按键的取消回调，保留后续视口复查的中止信号。
-      let killBatch = null;
-      this._activeCodexStepKill = () => {
-        abort.abort();
-        killBatch?.();
-      };
-      // A different thread can take focus without changing the VS Code window or active text editor.
-      const guard = setInterval(() => {
-        const focus = nativeFocus();
-        if (lostFocus() || focus === "mismatch" || (!requireSessionMatch && focus !== "match")) cancel();
-      }, 350);
-      const listener = vscode.window.onDidChangeWindowState?.(state => {
-        if (!state.focused) cancel();
-      });
-      const editorListener = vscode.window.onDidChangeActiveTextEditor?.(editor => {
-        if (editor) cancel();
-      });
-      const deliver = async (steps, progress, token) => {
-        const subscription = token?.onCancellationRequested(cancel);
-        try {
-          for (let i = 0; i < steps.length; i += 16) {
-            if (token?.isCancellationRequested || !isCurrentJump()) return { reason: "cancelled" };
-            if (i > 0) await delay(CODEX_STEP_DELAY_MS);
-            if (!isCurrentJump()) return { reason: "cancelled" };
-            if (lostFocus() || nativeFocus() !== "match") return focusFailure;
-            const batch = steps.slice(i, i + 16);
-            progress?.report({ message: `${i} / ${steps.length}` });
-            const result = await runCodexTurnStepSequence(batch, {
-              sessionId,
-              registerKill: fn => { killBatch = fn; },
-            });
-            if (!result.ok) return result;
-          }
-          return { ok: true };
-        } finally {
-          subscription?.dispose();
-        }
-      };
-      let stepRes;
-      try {
-        // macOS 由辅助功能按实际焦点等待，其他平台仍需给原生输入控件留出聚焦时间。
-        if (process.platform !== "darwin") await delay(65);
-        if (!isCurrentJump() || lostFocus()) return { ok: false, cancelled: true };
-        const before = nativeFocus();
-        if (before === "mismatch" || (!requireSessionMatch && before !== "match")) return unconfirmed;
-        const axRequest = {
-          turnIndex: safeIdx, totalTurns: safeTotal, prompt, promptIsUnique, sessionId, sessionTitle, sessionEvidence, referenceTurns,
-          requireSessionMatch, editorPid: process.platform === "darwin" ? resolveHostIdeAppPid() : undefined,
-          signal: abort.signal, instant,
-        };
-        const ax = await navigateCodexAxTurn(axRequest);
-        const after = nativeFocus();
-        if (!isCurrentJump() || lostFocus() || after === "mismatch" || (!requireSessionMatch && after !== "match")) {
-          return { ok: false, cancelled: true };
-        }
-        if (requireSessionMatch && !ax.sessionVerified && ax.reason !== "accessibility_permission") return unconfirmed;
-        if (ax.dispatched && !ax.ok && ax.reason && ax.reason !== "ax_unverified_viewport") {
-          return { ok: false, navigatedInPlace: false, reason: ax.reason };
-        }
-        if (ax.ok || ax.dispatched) {
-          return { ok: true, navigationStatus: ax.ok ? "confirmed" : "dispatched",
-            navigatedInPlace: Boolean(ax.ok), reason: ax.ok ? "" : "unverified_viewport",
-            harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
-        }
-        // Pane identity is evidence for the single AX action. Keyboard sequences require a live thread observation.
-        if (requireSessionMatch && ax.reason !== "accessibility_permission") return unconfirmed;
-        if (!ax.keyboardSafe && ax.reason !== "unsupported_platform") {
-          stepRes = { ok: false, reason: ax.reason || "focus_failed" };
-        } else {
-          if (instant) return local;
-          const plan = planCodexTurnKeySteps({ turnIndex: safeIdx, totalTurns: safeTotal });
-          if (!plan.complete) return { ok: false, navigatedInPlace: false, reason: "invalid_turn" };
-          stepRes = plan.steps.length > 16 && vscode.window.withProgress
-            ? await vscode.window.withProgress({
-              location: vscode.ProgressLocation.Notification,
-              title: `Navigating to Codex turn #${safeNum}`,
-              cancellable: true,
-            }, (progress, token) => deliver(plan.steps, progress, token))
-            : await deliver(plan.steps);
-          if (stepRes.ok && process.platform === "darwin" && ax.keyboardSafe &&
-              isCurrentJump() && !lostFocus() && nativeFocus() === "match") {
-            const reading = await navigateCodexAxTurn({ ...axRequest, probeOnly: true });
-            if (reading.targetVisible && isCurrentJump() && !lostFocus() && nativeFocus() === "match") {
-              return { ok: true, navigationStatus: "confirmed", navigatedInPlace: true,
-                harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
-            }
-          }
-        }
-      } finally {
-        clearInterval(guard);
-        if (isCurrentJump()) this._activeCodexStepKill = null;
-        editorListener?.dispose();
-        listener?.dispose();
-      }
-      if (!isCurrentJump() || stepRes.reason === "cancelled") return { ok: false, cancelled: true };
-      if (stepRes.ok) {
-        // OS delivery has no native viewport acknowledgement.
-        return { ok: true, navigationStatus: "dispatched", navigatedInPlace: false,
-          reason: "unverified_viewport", harness, sessionId, turnIndex: safeIdx, turnNumber: safeNum };
-      } else {
-        failureReason = stepRes.reason || "exec_failed";
-        shortcutHint = process.platform === "darwin" ? "⌥↑/⌥↓" : "Alt+↑/↓";
-        if (
-          stepRes.reason === "accessibility_permission" &&
-          process.platform === "darwin" &&
-          Date.now() - this._codexAxHintAt > 25000
-        ) {
-          this._codexAxHintAt = Date.now();
-          const ideName = vscode.env?.appName || "Visual Studio Code";
-          Promise.resolve(
-            vscode.window.showInformationMessage(
-              `Multi-Harness Hub: Allow "${ideName}" in macOS System Settings -> Privacy & Security -> Accessibility to enable 1-click Codex Turn Rail jumping.`,
-              "Open Accessibility Settings"
-            )
-          )
-            .then((choice) => {
-              if (choice === "Open Accessibility Settings") {
-                this._codexAxHintAt = 0;
-                vscode.env.openExternal(
-                  vscode.Uri.parse(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-                  )
-                );
-              }
-            })
-            .catch(() => {});
-        }
-      }
-    }
-
-    const shortPrompt = String(prompt || sessionTitle || "").replace(/\s+/g, " ").trim().slice(0, 46);
-    const codexHint =
-      harness === "codex" && shortcutHint
-        ? failureReason === "accessibility_permission"
-          ? ` · Allow Accessibility in Settings (or press ${shortcutHint})`
-          : ` · Try ${shortcutHint} in Codex`
-        : "";
-    vscode.window.setStatusBarMessage(
-      `⦿ Turn #${safeNum}/${safeTotal}${shortPrompt ? ` · ${shortPrompt}` : ""}${codexHint}`,
-      3000
-    );
-    return {
-      ok: false,
-      navigatedInPlace: false,
-      shortcutHint,
-      reason: failureReason,
-      harness,
-      sessionId,
-      turnIndex: safeIdx,
-      turnNumber: safeNum,
-    };
-  }
-
-  // 释放虚拟文档提供器、已打开的复用集成终端及轮次游标资源
+  // 释放虚拟文档提供器与已打开的复用集成终端资源
   dispose() {
-    this.invalidateTurnCursor();
     for (const d of this._disposables) {
       try {
         d.dispose();

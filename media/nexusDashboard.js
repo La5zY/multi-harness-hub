@@ -153,7 +153,6 @@
   const modeBriefingBtn = document.getElementById("modeBriefingBtn");
   const missionPickerWrap = document.getElementById("missionPickerWrap");
   const missionTriggerLabel = document.getElementById("missionTriggerLabel");
-  const openWorkflow = document.getElementById("openWorkflowBtn");
   const openMemory = document.getElementById("openFocusedMemoryBtn");
   const openTerminal = document.getElementById("openFocusedTerminalBtn");
   openTerminal.innerHTML = ICONS.terminal;
@@ -172,134 +171,63 @@
     version: "",
     charterRevision: 0,
   };
-  const squadUi = {
+  // 记录工作流看板内单个步骤的原地临时编辑状态（跨项目独立缓存，输入法组合与连续打字期间不丢焦点）
+  const wfEditUi = {
     projectKey: "",
-    workbenchOpen: false,
-    drawer: "",
-    summonGoal: "",
-    summonPresetSelection: "",
-    summonLockedPresetId: "",
-    summonLockedPresetName: "",
-    summonLockedPresetDigest: "",
-    summonLockedRoles: null,
-    summonBaseRevision: null,
-    summonBaseBoardVersion: "",
-    draftRoles: null,
-    draftPresetSource: "",
-    draftPresetId: "",
-    draftPresetName: "",
-    draftPresetDigest: "",
-    draftProtocolNote: "",
-    draftBaseRevision: null,
-    draftEditSeq: 0,
-    isComposingInput: false,
-    pendingDeferredDrawer: null,
-    reviewLoopEnabled: null,
-    reviewLoopMaxRounds: 3,
-    actionError: "",
+    openKey: "",
+    assignee: "",
+    title: "",
+    depMode: "keep",
+    targetSessionId: "",
+    targetSessionTitle: "",
+    expectedTaskVersion: "",
+    editSeq: 0,
+    isComposing: false,
+    error: "",
     pendingActions: new Map(),
     actionSeq: 0,
-    templateSaveOpen: false,
-    templateSaveName: "",
-    templateEditSeq: 0,
-    drawerSig: "",
   };
-  const squadDraftsByProject = new Map();
+  const wfEditDraftsByProject = new Map();
 
-  // 导出当前项目的编队草稿状态快照，用于在多项目来回切换时完整保留未保存草稿与原始契约基线
-  function snapshotSquadProjectDraft() {
+  // 保存当前项目的单步临时编辑草稿快照，切项目再切回时原样保留未提交修改
+  function snapshotWfEditDraft() {
     return {
-      workbenchOpen: squadUi.workbenchOpen,
-      drawer: squadUi.drawer,
-      summonGoal: squadUi.summonGoal,
-      summonPresetSelection: squadUi.summonPresetSelection,
-      summonLockedPresetId: squadUi.summonLockedPresetId,
-      summonLockedPresetName: squadUi.summonLockedPresetName,
-      summonLockedPresetDigest: squadUi.summonLockedPresetDigest,
-      summonLockedRoles: Array.isArray(squadUi.summonLockedRoles)
-        ? squadUi.summonLockedRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
-        : null,
-      summonBaseRevision: squadUi.summonBaseRevision,
-      summonBaseBoardVersion: squadUi.summonBaseBoardVersion,
-      draftRoles: Array.isArray(squadUi.draftRoles)
-        ? squadUi.draftRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
-        : null,
-      draftPresetSource: squadUi.draftPresetSource,
-      draftPresetId: squadUi.draftPresetId,
-      draftPresetName: squadUi.draftPresetName,
-      draftPresetDigest: squadUi.draftPresetDigest,
-      draftProtocolNote: squadUi.draftProtocolNote,
-      draftBaseRevision: squadUi.draftBaseRevision,
-      draftEditSeq: squadUi.draftEditSeq,
-      reviewLoopEnabled: squadUi.reviewLoopEnabled,
-      reviewLoopMaxRounds: squadUi.reviewLoopMaxRounds,
-      actionError: squadUi.actionError,
-      templateSaveOpen: squadUi.templateSaveOpen,
-      templateSaveName: squadUi.templateSaveName,
-      templateEditSeq: squadUi.templateEditSeq,
+      openKey: wfEditUi.openKey,
+      assignee: wfEditUi.assignee,
+      title: wfEditUi.title,
+      depMode: wfEditUi.depMode,
+      targetSessionId: wfEditUi.targetSessionId,
+      targetSessionTitle: wfEditUi.targetSessionTitle,
+      expectedTaskVersion: wfEditUi.expectedTaskVersion,
+      editSeq: wfEditUi.editSeq,
+      error: wfEditUi.error,
     };
   }
 
-  // 恢复或重置指定项目键的编队草稿状态（不清空跨项目在途 pendingActions 映射，确保晚到回执按 projectKey + clientActionId 精确过滤）
-  function applySquadProjectDraft(saved) {
-    if (saved) {
-      squadUi.workbenchOpen = Boolean(saved.workbenchOpen);
-      squadUi.drawer = saved.drawer || "";
-      squadUi.summonGoal = saved.summonGoal || "";
-      squadUi.summonPresetSelection = saved.summonPresetSelection || "";
-      squadUi.summonLockedPresetId = saved.summonLockedPresetId || "";
-      squadUi.summonLockedPresetName = saved.summonLockedPresetName || "";
-      squadUi.summonLockedPresetDigest = saved.summonLockedPresetDigest || "";
-      squadUi.summonLockedRoles = Array.isArray(saved.summonLockedRoles)
-        ? saved.summonLockedRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
-        : null;
-      squadUi.summonBaseRevision = saved.summonBaseRevision;
-      squadUi.summonBaseBoardVersion = saved.summonBaseBoardVersion || "";
-      squadUi.draftRoles = Array.isArray(saved.draftRoles)
-        ? saved.draftRoles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }))
-        : null;
-      squadUi.draftPresetSource = saved.draftPresetSource || "";
-      squadUi.draftPresetId = saved.draftPresetId || "";
-      squadUi.draftPresetName = saved.draftPresetName || "";
-      squadUi.draftPresetDigest = saved.draftPresetDigest || "";
-      squadUi.draftProtocolNote = saved.draftProtocolNote || "";
-      squadUi.draftBaseRevision = saved.draftBaseRevision;
-      squadUi.draftEditSeq = Number(saved.draftEditSeq) || 0;
-      squadUi.reviewLoopEnabled = saved.reviewLoopEnabled;
-      squadUi.reviewLoopMaxRounds = Number(saved.reviewLoopMaxRounds) || 3;
-      squadUi.actionError = saved.actionError || "";
-      squadUi.templateSaveOpen = Boolean(saved.templateSaveOpen);
-      squadUi.templateSaveName = saved.templateSaveName || "";
-      squadUi.templateEditSeq = Number(saved.templateEditSeq) || 0;
+  // 恢复或清空目标项目的单步临时编辑草稿（跨项目在途 pendingActions 保持按动作编号隔离）
+  function applyWfEditDraft(saved) {
+    if (saved && saved.openKey) {
+      wfEditUi.openKey = saved.openKey;
+      wfEditUi.assignee = saved.assignee || "";
+      wfEditUi.title = saved.title || "";
+      wfEditUi.depMode = saved.depMode || "keep";
+      wfEditUi.targetSessionId = saved.targetSessionId || "";
+      wfEditUi.targetSessionTitle = saved.targetSessionTitle || "";
+      wfEditUi.expectedTaskVersion = saved.expectedTaskVersion || "";
+      wfEditUi.editSeq = Number(saved.editSeq) || 0;
+      wfEditUi.error = saved.error || "";
     } else {
-      squadUi.workbenchOpen = false;
-      squadUi.drawer = "";
-      squadUi.summonGoal = "";
-      squadUi.summonPresetSelection = "";
-      squadUi.summonLockedPresetId = "";
-      squadUi.summonLockedPresetName = "";
-      squadUi.summonLockedPresetDigest = "";
-      squadUi.summonLockedRoles = null;
-      squadUi.summonBaseRevision = null;
-      squadUi.summonBaseBoardVersion = "";
-      squadUi.draftRoles = null;
-      squadUi.draftPresetSource = "";
-      squadUi.draftPresetId = "";
-      squadUi.draftPresetName = "";
-      squadUi.draftPresetDigest = "";
-      squadUi.draftProtocolNote = "";
-      squadUi.draftBaseRevision = null;
-      squadUi.draftEditSeq = 0;
-      squadUi.reviewLoopEnabled = null;
-      squadUi.reviewLoopMaxRounds = 3;
-      squadUi.actionError = "";
-      squadUi.templateSaveOpen = false;
-      squadUi.templateSaveName = "";
-      squadUi.templateEditSeq = 0;
+      wfEditUi.openKey = "";
+      wfEditUi.assignee = "";
+      wfEditUi.title = "";
+      wfEditUi.depMode = "keep";
+      wfEditUi.targetSessionId = "";
+      wfEditUi.targetSessionTitle = "";
+      wfEditUi.expectedTaskVersion = "";
+      wfEditUi.editSeq = 0;
+      wfEditUi.error = "";
     }
-    squadUi.isComposingInput = false;
-    squadUi.pendingDeferredDrawer = null;
-    squadUi.drawerSig = "";
+    wfEditUi.isComposing = false;
   }
 
   const needsActionStrip = document.getElementById("needsActionStrip");
@@ -741,82 +669,6 @@
     }));
   }
 
-  // 组装顶栏多模型待命编队与协同工作流胶囊按钮的视觉状态与悬停角色说明
-  function renderTopbarSquadButton(board, folder, name) {
-    if (!openWorkflow) return;
-    openWorkflow.hidden = !folder;
-    if (!folder) {
-      openWorkflow.textContent = "";
-      openWorkflow.dataset.tip = "";
-      openWorkflow.classList.remove("has-squad");
-      return;
-    }
-    const charter = board.collaborationCharter || null;
-    const recommended = board.recommendedSquad || null;
-    const squad = charter || recommended;
-    const tasks = Array.isArray(board.taskBoard?.tasks) ? board.taskBoard.tasks : [];
-    const run = board.taskBoard?.workflow || null;
-    const activeRun = Boolean(run && !["completed", "stopped"].includes(run.phase));
-    const pendingTasks = tasks.filter((t) => t.status !== "done");
-    const doneCount = tasks.length - pendingTasks.length;
-
-    openWorkflow.innerHTML = "";
-    openWorkflow.setAttribute("aria-expanded", String(Boolean(squadUi.workbenchOpen)));
-    const harnesses = Array.isArray(squad?.harnesses) && squad.harnesses.length
-      ? squad.harnesses.map(safeHarnessToken)
-      : [];
-
-    if (harnesses.length > 0) {
-      openWorkflow.classList.add("has-squad");
-      const c1 = COLLAB_COLORS[harnesses[0]] || "#3b82f6";
-      const c2 = COLLAB_COLORS[harnesses[1] || harnesses[0]] || c1;
-      openWorkflow.style.setProperty("--collab-c1", c1);
-      openWorkflow.style.setProperty("--collab-c2", c2);
-      const dotsWrap = appendElement(openWorkflow, "span", "collab-dots");
-      dotsWrap.setAttribute("aria-hidden", "true");
-      for (const h of harnesses.slice(0, 3)) {
-        appendElement(dotsWrap, "span", `collab-dot ${h}`);
-      }
-    } else {
-      openWorkflow.classList.remove("has-squad");
-    }
-
-    let labelText = "Squad";
-    if (activeRun) {
-      labelText = `Squad \u00b7 ${run.phase}`;
-    } else if (tasks.length > 0 && pendingTasks.length > 0) {
-      labelText = `Squad \u00b7 ${doneCount}/${tasks.length}`;
-    }
-    appendElement(openWorkflow, "span", "collab-label", labelText);
-
-    if (activeRun || (charter && charter.pendingCount > 0)) {
-      const pip = appendElement(
-        openWorkflow,
-        "span",
-        activeRun && run.phase === "running" ? "collab-sync-pip running" : "collab-sync-pip"
-      );
-      pip.setAttribute("aria-hidden", "true");
-    }
-
-    const roleLines = (squad?.roles || []).map((r) => {
-      const hName = HARNESS_NAMES[r.harness] || r.harness;
-      const bound = r.sessionTitle ? ` [${r.sessionTitle}]` : r.sessionId ? ` [${r.sessionId.slice(0, 8)}]` : "";
-      const syncHint = charter && r.sessionId && r.notified === false ? " (role sync pending)" : "";
-      return `${r.title}: ${hName}${bound}${syncHint}`;
-    });
-    const headerLine = charter
-      ? `Active Squad (${charter.presetName}) in ${name}`
-      : recommended
-        ? `On-Call Squad Standing By (${recommended.presetName}) for ${name}`
-        : `Multi-Agent Squad & Workflow for ${name}`;
-    const statusLine = activeRun
-      ? `Workflow ${run.phase}`
-      : charter?.pendingCount
-        ? `${charter.pendingCount} bound session(s) awaiting role change notification`
-        : "Click to open Squad workbench in main view";
-    openWorkflow.dataset.tip = [headerLine, ...roleLines, statusLine].filter(Boolean).join(" \u00b7 ");
-  }
-
   // 项目只从左侧选择。名称用于展示，操作统一读取当前画面已渲染的项目快照，杜绝拖动暂存期间张冠李戴。
   function renderProjectBreadcrumb(board) {
     const name = board.focusedProject?.name || "Workspace";
@@ -834,16 +686,15 @@
       charterRevision: effectiveCharterRev,
     };
     const nextProjectKey = `${renderedProjectScope.projectId}|${renderedProjectScope.projectPath}|${renderedProjectScope.projectName}`;
-    if (squadUi.projectKey !== nextProjectKey) {
-      if (squadUi.projectKey) {
-        squadDraftsByProject.set(squadUi.projectKey, snapshotSquadProjectDraft());
+    if (wfEditUi.projectKey !== nextProjectKey) {
+      if (wfEditUi.projectKey) {
+        wfEditDraftsByProject.set(wfEditUi.projectKey, snapshotWfEditDraft());
       }
-      squadUi.projectKey = nextProjectKey;
-      applySquadProjectDraft(squadDraftsByProject.get(nextProjectKey) || null);
+      wfEditUi.projectKey = nextProjectKey;
+      applyWfEditDraft(wfEditDraftsByProject.get(nextProjectKey) || null);
     }
     missionTriggerLabel.textContent = name;
     missionTriggerLabel.dataset.tip = folder ? `${name} · ${folder}` : name;
-    renderTopbarSquadButton(board, folder, name);
     openMemory.disabled = false;
     openMemory.dataset.tip = `Open SHARED_MEMORY.md for ${name}`;
     openTerminal.hidden = !folder;
@@ -857,28 +708,6 @@
       projectPath: renderedProjectScope.projectPath,
       projectName: renderedProjectScope.projectName,
     };
-  }
-  if (openWorkflow) {
-    openWorkflow.addEventListener("click", () => {
-      if (!renderedProjectScope.projectPath || !state.board) return;
-      squadUi.workbenchOpen = !squadUi.workbenchOpen;
-      if (squadUi.workbenchOpen && !squadUi.drawer) {
-        const hasTasks = Array.isArray(state.board.taskBoard?.tasks) && state.board.taskBoard.tasks.length > 0;
-        squadUi.drawer = hasTasks ? "roles" : "summon";
-      } else if (!squadUi.workbenchOpen) {
-        squadUi.drawer = "";
-      }
-      squadUi.drawerSig = "";
-      renderTopbarSquadButton(
-        state.board,
-        renderedProjectScope.projectPath,
-        state.board.focusedProject?.name || "Workspace"
-      );
-      renderStudioDagStrip(state.board);
-      if (!studioDagStrip.hidden) {
-        studioDagStrip.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-      }
-    });
   }
   openMemory.addEventListener("click", () => {
     if (state.board) vscode.postMessage({ type: "openProjectMemory", ...currentProject() });
@@ -1733,1162 +1562,51 @@
     });
   }
 
-  // 在前端根据输入的任务目标关键词实时匹配推荐阵型 ID（与后端 classifyTaskFormation 规则一致）
-  function matchFormationInView(goal, presets) {
-    const text = String(goal || "").trim().toLowerCase();
-    const builtins = (presets || []).filter((p) => p.builtin);
-    if (!builtins.length) return "feature-build-ship";
-    if (!text) return builtins[0].id;
-    let bestId = builtins[0].id;
-    let bestScore = 0;
-    for (const f of builtins) {
-      let score = 0;
-      for (const kw of f.keywords || []) {
-        if (text.includes(String(kw).toLowerCase())) score += kw.length >= 4 ? 2 : 1;
+  // 计算每个工作流节点的拓扑阶段深度，用于将顺序步骤用箭头串联、将并行步骤同列叠放
+  function computeTaskStageDepths(tasks) {
+    const byId = new Map((tasks || []).map((t) => [t.id, t]));
+    const memo = new Map();
+    const visiting = new Set();
+    const depthOf = (id) => {
+      if (memo.has(id)) return memo.get(id);
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const item = byId.get(id);
+      let d = 0;
+      for (const dep of item?.dependsOn || []) {
+        if (byId.has(dep)) d = Math.max(d, depthOf(dep) + 1);
       }
-      if (score > bestScore) {
-        bestScore = score;
-        bestId = f.id;
-      }
-    }
-    return bestId;
+      visiting.delete(id);
+      memo.set(id, d);
+      return d;
+    };
+    for (const t of tasks || []) depthOf(t.id);
+    return memo;
   }
 
-  // 根据模板角色列表、已启用模型与当前项目会话列表，在前端生成默认绑定的可编辑角色副本（与后端 workspace-write 规则一致）
-  function seedRolesFromTemplateInView(templateRoles, enabledHarnesses, projectSessions) {
-    const valid = ["antigravity", "codex", "claude"];
-    const pool = valid.filter((h) => (enabledHarnesses || valid).includes(h));
-    const activePool = pool.length ? pool : valid;
-    const usedHarnesses = new Set();
-    const usedSessions = new Set();
-    const byHarness = new Map(valid.map((h) => [h, []]));
-    for (const s of projectSessions || []) {
-      if (byHarness.has(s.harness)) byHarness.get(s.harness).push(s);
-    }
-    return (templateRoles || []).map((tmpl, idx) => {
-      const requiresWrite = tmpl.permission === "workspace-write";
-      let chosenHarness = "";
-      if (requiresWrite) {
-        chosenHarness = "codex";
-      } else {
-        const prefs = [
-          ...(tmpl.harness ? [tmpl.harness] : []),
-          ...(Array.isArray(tmpl.preferredHarnesses) ? tmpl.preferredHarnesses : []),
-          ...activePool,
-        ].filter((h) => activePool.includes(h));
-        chosenHarness = prefs.find((h) => !usedHarnesses.has(h)) || prefs[0] || activePool[idx % activePool.length];
+  // 计算指定任务的所有下游节点集合，保证原地调整依赖顺序时下拉框天然无环
+  function collectTaskDescendants(tasks, rootId) {
+    const childrenByParent = new Map();
+    for (const t of tasks || []) {
+      for (const dep of t.dependsOn || []) {
+        if (!childrenByParent.has(dep)) childrenByParent.set(dep, []);
+        childrenByParent.get(dep).push(t.id);
       }
-      usedHarnesses.add(chosenHarness);
-      const candidates = byHarness.get(chosenHarness) || [];
-      const preservedMatch = tmpl.sessionId && tmpl.harness === chosenHarness
-        ? candidates.find((c) => c.id === tmpl.sessionId)
-        : null;
-      const preserveOffPage = Boolean(!preservedMatch && tmpl.sessionId && tmpl.harness === chosenHarness);
-      const picked =
-        preservedMatch ||
-        (preserveOffPage
-          ? null
-          : candidates.find((c) => !usedSessions.has(`${chosenHarness}:${c.id}`)) ||
-            candidates[0] ||
-            null);
-      if (picked) usedSessions.add(`${chosenHarness}:${picked.id}`);
-      else if (preserveOffPage) usedSessions.add(`${chosenHarness}:${tmpl.sessionId}`);
-      const id = String(tmpl.id || `role-${idx + 1}`).trim().toLowerCase() || `role-${idx + 1}`;
-      return {
-        id,
-        title: tmpl.title || `Role ${idx + 1}`,
-        harness: chosenHarness,
-        sessionId: picked ? picked.id : (preserveOffPage ? tmpl.sessionId : ""),
-        sessionTitle: picked ? picked.title || "" : (preserveOffPage ? tmpl.sessionTitle || "" : ""),
-        permission: requiresWrite ? "workspace-write" : "review",
-        checkpointRequired: Boolean(tmpl.checkpointRequired || requiresWrite),
-        dependsOn: Array.isArray(tmpl.dependsOn) ? [...tmpl.dependsOn] : idx > 0 ? [String(templateRoles[idx - 1]?.id || `role-${idx}`)] : [],
-        responsibilities: tmpl.responsibilities || "",
-        boundaries: tmpl.boundaries || "",
-      };
-    });
+    }
+    const out = new Set();
+    const stack = [...(childrenByParent.get(rootId) || [])];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || out.has(cur)) continue;
+      out.add(cur);
+      for (const child of childrenByParent.get(cur) || []) {
+        if (!out.has(child)) stack.push(child);
+      }
+    }
+    return out;
   }
 
-  // 解析当前看板携带的单调递增契约版本号（兼容已清空墓碑版本）
-  function resolveBoardCharterRevision(board) {
-    if (board?.collaborationCharter && Number.isInteger(board.collaborationCharter.revision)) {
-      return board.collaborationCharter.revision;
-    }
-    if (Number.isInteger(board?.charterRevision)) return board.charterRevision;
-    return 0;
-  }
-
-  // 初始化或重置角色编辑草稿为当前项目已配置契约或推荐待命编队，并锁定起草时的契约基线版本号
-  function ensureDraftRolesSeeded(board) {
-    if (Array.isArray(squadUi.draftRoles) && squadUi.draftRoles.length > 0) return;
-    const charter = board?.collaborationCharter || null;
-    const recommended = board?.recommendedSquad || null;
-    const source = charter || recommended;
-    const enabled = Array.isArray(board?.enabledHarnesses)
-      ? board.enabledHarnesses
-      : ["antigravity", "codex", "claude"];
-    const sessions = Array.isArray(board?.projectSessions) ? board.projectSessions : [];
-    squadUi.draftBaseRevision = resolveBoardCharterRevision(board);
-    squadUi.actionError = "";
-    if (source && Array.isArray(source.roles) && source.roles.length) {
-      squadUi.draftPresetSource = charter ? "active" : "recommended";
-      squadUi.draftPresetId = source.presetId || "custom";
-      squadUi.draftPresetName = source.presetName || "Project Squad";
-      squadUi.draftPresetDigest = "";
-      squadUi.draftProtocolNote = charter?.protocolNote || "";
-      squadUi.draftRoles = source.roles.map((r, idx) => ({
-        id: r.id || `role-${idx + 1}`,
-        title: r.title || `Role ${idx + 1}`,
-        harness: safeHarnessToken(r.harness),
-        sessionId: r.sessionId || "",
-        sessionTitle: r.sessionTitle || "",
-        permission: r.permission === "workspace-write" && r.harness === "codex" ? "workspace-write" : "review",
-        checkpointRequired: Boolean(r.checkpointRequired || r.permission === "workspace-write"),
-        dependsOn: Array.isArray(r.dependsOn) ? [...r.dependsOn] : [],
-        responsibilities: r.responsibilities || "",
-        boundaries: r.boundaries || "",
-      }));
-    } else {
-      const presets = Array.isArray(board?.squadPresets) ? board.squadPresets : [];
-      const first = presets[0] || {
-        id: "feature-build-ship",
-        name: "Build -> Review, QA & Release",
-        roles: [
-          { id: "builder", title: "Lead Architect & Builder", preferredHarnesses: ["antigravity", "claude", "codex"] },
-          { id: "reviewer", title: "Reviewer, QA & Release Gatekeeper", preferredHarnesses: ["codex", "claude", "antigravity"], dependsOn: ["builder"] },
-        ],
-      };
-      squadUi.draftPresetSource = presets[0] ? "preset" : "custom";
-      squadUi.draftPresetId = first.id;
-      squadUi.draftPresetName = first.name;
-      squadUi.draftPresetDigest = first.presetDigest || "";
-      squadUi.draftProtocolNote = "";
-      squadUi.draftRoles = seedRolesFromTemplateInView(first.roles, enabled, sessions);
-    }
-  }
-
-  // 在主界面内联渲染任务召唤工作台或项目专属编队/会话绑定配置面板（原地局部更新冲突条与模板栏，输入法组合或连续输入期间永不卸载活跃输入框）
-  function renderSquadInlineDrawer(drawerHost, board, scope, opts = {}) {
-    if (!squadUi.drawer || !scope.projectPath) {
-      drawerHost.hidden = true;
-      drawerHost.replaceChildren();
-      drawerHost._drawerController = null;
-      squadUi.drawerSig = "";
-      squadUi.pendingDeferredDrawer = null;
-      return;
-    }
-    drawerHost.hidden = false;
-
-    const charterInit = board?.collaborationCharter || null;
-    const liveCharterRevInit = resolveBoardCharterRevision(board);
-    if (squadUi.reviewLoopEnabled === null) {
-      squadUi.reviewLoopEnabled = Boolean(charterInit?.reviewLoop?.enabled);
-      squadUi.reviewLoopMaxRounds = Math.max(1, Math.min(8, Number(charterInit?.reviewLoop?.maxRounds) || 3));
-    }
-    if (squadUi.drawer === "summon") {
-      if (squadUi.summonBaseRevision === null) {
-        squadUi.summonBaseRevision = liveCharterRevInit;
-        squadUi.summonBaseBoardVersion = board.taskBoard?.version || "";
-      }
-      if (!squadUi.summonPresetSelection) {
-        squadUi.summonPresetSelection = charterInit ? "active" : "auto";
-      }
-    } else {
-      ensureDraftRolesSeeded(board);
-    }
-
-    const existingCtl = drawerHost._drawerController;
-    const canPatchInPlace = Boolean(
-      !opts.forceRebuild &&
-        existingCtl &&
-        existingCtl.mode === squadUi.drawer &&
-        existingCtl.projectKey === squadUi.projectKey
-    );
-
-    if (
-      canPatchInPlace &&
-      squadUi.isComposingInput &&
-      document.activeElement &&
-      drawerHost.contains(document.activeElement)
-    ) {
-      squadUi.pendingDeferredDrawer = { drawerHost, board, scope };
-      return;
-    }
-
-    if (canPatchInPlace) {
-      existingCtl.patch(board, scope);
-      return;
-    }
-
-    const presetsInit = Array.isArray(board?.squadPresets) ? board.squadPresets : [];
-    const sessionsInit = Array.isArray(board?.projectSessions) ? board.projectSessions : [];
-    const enabledInit = Array.isArray(board?.enabledHarnesses)
-      ? board.enabledHarnesses
-      : ["antigravity", "codex", "claude"];
-    const sig = JSON.stringify([
-      squadUi.drawer,
-      squadUi.projectKey,
-      presetsInit.map((p) => `${p.id}:${p.presetDigest || ""}`),
-      sessionsInit.map((s) => `${s.harness}:${s.id}:${s.title}`),
-      enabledInit,
-      liveCharterRevInit,
-      squadUi.draftBaseRevision,
-      squadUi.summonBaseRevision,
-      squadUi.reviewLoopEnabled,
-      squadUi.reviewLoopMaxRounds,
-      squadUi.actionError,
-      squadUi.templateSaveOpen,
-    ]);
-    squadUi.drawerSig = sig;
-    drawerHost.replaceChildren();
-    if (!drawerHost._compositionBound) {
-      drawerHost._compositionBound = true;
-      drawerHost.addEventListener("compositionstart", () => {
-        squadUi.isComposingInput = true;
-      });
-      drawerHost.addEventListener("compositionend", () => {
-        squadUi.isComposingInput = false;
-        const deferred = squadUi.pendingDeferredDrawer;
-        squadUi.pendingDeferredDrawer = null;
-        if (deferred && deferred.drawerHost === drawerHost && drawerHost.isConnected) {
-          queueMicrotask(() => {
-            if (squadUi.isComposingInput || !drawerHost.isConnected) return;
-            const curCtl = drawerHost._drawerController;
-            if (curCtl && curCtl.mode === squadUi.drawer && curCtl.projectKey === squadUi.projectKey) {
-              curCtl.patch(state.board || deferred.board, currentProject());
-            }
-          });
-        }
-      });
-    }
-
-    let latestBoard = board;
-    let latestScope = scope;
-    const getCtx = () => {
-      const b = latestBoard;
-      return {
-        board: b,
-        scope: latestScope,
-        presets: Array.isArray(b?.squadPresets) ? b.squadPresets : [],
-        sessions: Array.isArray(b?.projectSessions) ? b.projectSessions : [],
-        enabled: Array.isArray(b?.enabledHarnesses) ? b.enabledHarnesses : ["antigravity", "codex", "claude"],
-        charter: b?.collaborationCharter || null,
-        recommended: b?.recommendedSquad || null,
-        liveCharterRev: resolveBoardCharterRevision(b),
-      };
-    };
-
-    if (squadUi.drawer === "summon") {
-      const box = appendElement(drawerHost, "div", "squad-drawer summon-drawer");
-      const topHdr = appendElement(box, "div", "sqd-hdr");
-      const hdrLeft = appendElement(topHdr, "div", "sqd-hdr-left");
-      appendElement(hdrLeft, "span", "sqd-kicker", "SUMMON ON-CALL SQUAD");
-      appendElement(
-        hdrLeft,
-        "span",
-        "sqd-sub",
-        "Match an ideal team to this task, sync SHARED_MEMORY.md & notify bound sessions"
-      );
-      const closeBtn = appendElement(topHdr, "button", "sqd-close-btn", "Close");
-      closeBtn.type = "button";
-      closeBtn.addEventListener("click", () => {
-        squadUi.drawer = "";
-        squadUi.summonBaseRevision = null;
-        squadUi.summonBaseBoardVersion = "";
-        squadUi.actionError = "";
-        squadUi.drawerSig = "";
-        renderStudioDagStrip(latestBoard);
-      });
-
-      const conflictSlot = appendElement(box, "div", "sqd-conflict-slot");
-      const goalInput = appendElement(box, "input", "sqd-goal-input");
-      goalInput.type = "text";
-      goalInput.placeholder = "Describe the task to initiate (e.g. Implement feature, audit race conditions, fix UI bug)…";
-      goalInput.value = squadUi.summonGoal;
-      let isComposingGoal = false;
-      goalInput.addEventListener("compositionstart", () => {
-        isComposingGoal = true;
-        squadUi.isComposingInput = true;
-      });
-      goalInput.addEventListener("compositionend", () => {
-        isComposingGoal = false;
-        squadUi.isComposingInput = false;
-      });
-
-      const formRow = appendElement(box, "div", "sqd-formation-bar");
-      const previewRow = appendElement(box, "div", "sqd-preview-chain");
-
-      const resolveSelectedSummonSquad = () => {
-        const { presets, sessions, enabled, charter, recommended } = getCtx();
-        if (squadUi.summonPresetSelection === "active" && charter) {
-          return {
-            useActiveCharter: true,
-            presetSource: "active",
-            presetId: charter.presetId,
-            presetName: charter.presetName,
-            roles: charter.roles,
-          };
-        }
-        const isAuto = squadUi.summonPresetSelection === "auto" || !squadUi.summonPresetSelection;
-        const chosenPresetId = isAuto
-          ? matchFormationInView(squadUi.summonGoal, presets)
-          : squadUi.summonPresetSelection;
-        const found = presets.find((p) => p.id === chosenPresetId) || null;
-        if (!found) {
-          if (!isAuto) {
-            return {
-              useActiveCharter: false,
-              presetSource: "preset",
-              missingPresetId: chosenPresetId,
-              presetId: chosenPresetId,
-              presetName: squadUi.summonLockedPresetId === chosenPresetId && squadUi.summonLockedPresetName
-                ? squadUi.summonLockedPresetName
-                : chosenPresetId,
-              presetDigest: squadUi.summonLockedPresetId === chosenPresetId ? squadUi.summonLockedPresetDigest || "" : "",
-              roles: squadUi.summonLockedPresetId === chosenPresetId && Array.isArray(squadUi.summonLockedRoles)
-                ? squadUi.summonLockedRoles
-                : [],
-            };
-          }
-          const fallback = presets[0];
-          if (!fallback) {
-            return {
-              useActiveCharter: false,
-              presetSource: "preset",
-              presetId: recommended?.presetId || "feature-build-ship",
-              presetName: recommended?.presetName || "Build -> Review, QA & Release",
-              roles: recommended?.roles || [],
-            };
-          }
-          return {
-            useActiveCharter: false,
-            presetSource: "preset",
-            presetId: fallback.id,
-            presetName: fallback.name,
-            presetDigest: fallback.presetDigest || "",
-            roles: seedRolesFromTemplateInView(fallback.roles, enabled, sessions),
-          };
-        }
-        if (
-          !isAuto &&
-          squadUi.summonLockedPresetId === found.id &&
-          squadUi.summonLockedPresetDigest &&
-          found.presetDigest &&
-          found.presetDigest !== squadUi.summonLockedPresetDigest
-        ) {
-          return {
-            useActiveCharter: false,
-            presetSource: "preset",
-            changedPresetId: found.id,
-            presetId: found.id,
-            presetName: found.name,
-            presetDigest: squadUi.summonLockedPresetDigest,
-            roles: Array.isArray(squadUi.summonLockedRoles)
-              ? squadUi.summonLockedRoles
-              : seedRolesFromTemplateInView(found.roles, enabled, sessions),
-          };
-        }
-        const seededRoles = seedRolesFromTemplateInView(found.roles, enabled, sessions);
-        if (!isAuto && squadUi.summonLockedPresetId !== found.id) {
-          squadUi.summonLockedPresetId = found.id;
-          squadUi.summonLockedPresetName = found.name;
-          squadUi.summonLockedPresetDigest = found.presetDigest || "";
-          squadUi.summonLockedRoles = seededRoles;
-        }
-        return {
-          useActiveCharter: false,
-          presetSource: "preset",
-          presetId: found.id,
-          presetName: found.name,
-          presetDigest: (!isAuto && squadUi.summonLockedPresetId === found.id && squadUi.summonLockedPresetDigest)
-            ? squadUi.summonLockedPresetDigest
-            : (found.presetDigest || ""),
-          roles: seededRoles,
-        };
-      };
-
-      const patchSummonConflictSlot = () => {
-        const { liveCharterRev } = getCtx();
-        conflictSlot.replaceChildren();
-        const summonStale = squadUi.summonBaseRevision !== null && liveCharterRev > squadUi.summonBaseRevision;
-        if (summonStale || squadUi.actionError) {
-          const notice = appendElement(conflictSlot, "div", "sqd-conflict-bar");
-          appendElement(
-            notice,
-            "span",
-            "sqd-conflict-text",
-            squadUi.actionError ||
-              `Squad charter updated remotely (rev ${squadUi.summonBaseRevision} -> rev ${liveCharterRev}). Reload latest roles before summoning.`
-          );
-          const reloadBtn = appendElement(notice, "button", "sqd-btn ghost", "Reload Latest");
-          reloadBtn.type = "button";
-          reloadBtn.addEventListener("click", () => {
-            const cur = getCtx();
-            squadUi.summonBaseRevision = cur.liveCharterRev;
-            squadUi.summonBaseBoardVersion = cur.board.taskBoard?.version || "";
-            if (squadUi.summonPresetSelection && !["active", "auto"].includes(squadUi.summonPresetSelection)) {
-              const refreshedPreset = cur.presets.find((p) => p.id === squadUi.summonPresetSelection);
-              if (refreshedPreset) {
-                squadUi.summonLockedPresetId = refreshedPreset.id;
-                squadUi.summonLockedPresetName = refreshedPreset.name;
-                squadUi.summonLockedPresetDigest = refreshedPreset.presetDigest || "";
-                squadUi.summonLockedRoles = seedRolesFromTemplateInView(refreshedPreset.roles, cur.enabled, cur.sessions);
-              }
-            }
-            squadUi.actionError = "";
-            patchSummonConflictSlot();
-            refreshSummonPreview();
-          });
-        }
-      };
-
-      const refreshSummonPreview = () => {
-        const { presets, enabled, charter } = getCtx();
-        formRow.replaceChildren();
-        const choices = [];
-        if (charter) {
-          choices.push({ id: "active", label: `Project Squad \u00b7 ${String(charter.chainLabel || "").replace(/\s*->\s*/g, " \u2192 ")}` });
-        }
-        const autoMatchedId = matchFormationInView(squadUi.summonGoal, presets);
-        const autoMatchedPreset = presets.find((p) => p.id === autoMatchedId);
-        choices.push({
-          id: "auto",
-          label: `Auto-Match${autoMatchedPreset ? " \u00b7 " + autoMatchedPreset.name : ""}`,
-        });
-        for (const p of presets) {
-          choices.push({ id: p.id, label: p.builtin ? p.name : `\u2605 ${p.name}` });
-        }
-        for (const c of choices) {
-          const pill = appendElement(
-            formRow,
-            "button",
-            "sqd-preset-pill" + (squadUi.summonPresetSelection === c.id ? " active" : ""),
-            c.label
-          );
-          pill.type = "button";
-          pill.addEventListener("click", () => {
-            const cur = getCtx();
-            squadUi.draftEditSeq++;
-            squadUi.summonPresetSelection = c.id;
-            const pickedPreset = !["active", "auto"].includes(c.id) ? cur.presets.find((p) => p.id === c.id) : null;
-            if (pickedPreset) {
-              squadUi.summonLockedPresetId = pickedPreset.id;
-              squadUi.summonLockedPresetName = pickedPreset.name;
-              squadUi.summonLockedPresetDigest = pickedPreset.presetDigest || "";
-              squadUi.summonLockedRoles = seedRolesFromTemplateInView(pickedPreset.roles, cur.enabled, cur.sessions);
-            } else {
-              squadUi.summonLockedPresetId = "";
-              squadUi.summonLockedPresetName = "";
-              squadUi.summonLockedPresetDigest = "";
-              squadUi.summonLockedRoles = null;
-            }
-            squadUi.actionError = "";
-            patchSummonConflictSlot();
-            refreshSummonPreview();
-          });
-        }
-
-        previewRow.replaceChildren();
-        const resolved = resolveSelectedSummonSquad();
-        if (resolved.missingPresetId) {
-          appendElement(
-            previewRow,
-            "span",
-            "sqd-conflict-text",
-            `Selected template "${resolved.missingPresetId}" was deleted. Choose another formation before summoning.`
-          );
-        } else if (resolved.changedPresetId) {
-          appendElement(
-            previewRow,
-            "span",
-            "sqd-conflict-text",
-            `Selected template "${resolved.presetName}" changed or was recreated. Re-select the template or Reload Latest before summoning.`
-          );
-        }
-        const disabledWriteRoles = (resolved.roles || []).filter(
-          (r) => r.permission === "workspace-write" && !enabled.includes("codex")
-        );
-        if (disabledWriteRoles.length > 0) {
-          appendElement(
-            previewRow,
-            "span",
-            "sqd-conflict-text",
-            `Codex is disabled; enable Codex or switch "${disabledWriteRoles.map((r) => r.title).join(", ")}" from workspace-write to review before queueing.`
-          );
-        }
-        for (let i = 0; i < resolved.roles.length; i++) {
-          const r = resolved.roles[i];
-          if (i > 0) appendElement(previewRow, "span", "sqd-chain-sep", "\u2192");
-          const badge = appendElement(previewRow, "span", `sqd-role-chip harness-${safeHarnessToken(r.harness)}`);
-          appendHarnessIcon(badge, r.harness);
-          appendElement(badge, "strong", "", r.title);
-          appendElement(
-            badge,
-            "span",
-            "sqd-role-sess",
-            r.sessionTitle ? `\u00b7 ${r.sessionTitle}` : "\u00b7 auto-adopt"
-          );
-        }
-        const editLink = appendElement(previewRow, "button", "sqd-inline-link", "Customize roles & chats");
-        editLink.type = "button";
-        editLink.addEventListener("click", () => {
-          const curCtx = getCtx();
-          const cur = resolveSelectedSummonSquad();
-          squadUi.draftPresetSource = cur.presetSource || "custom";
-          squadUi.draftPresetId = cur.presetId;
-          squadUi.draftPresetName = cur.presetName;
-          squadUi.draftPresetDigest = cur.presetDigest || "";
-          squadUi.draftProtocolNote = curCtx.charter?.protocolNote || "";
-          squadUi.draftBaseRevision = squadUi.summonBaseRevision !== null ? squadUi.summonBaseRevision : curCtx.liveCharterRev;
-          squadUi.draftRoles = cur.roles.map((r) => ({ ...r, dependsOn: [...(r.dependsOn || [])] }));
-          squadUi.drawer = "roles";
-          squadUi.drawerSig = "";
-          renderStudioDagStrip(curCtx.board);
-        });
-      };
-
-      goalInput.addEventListener("input", () => {
-        squadUi.draftEditSeq++;
-        squadUi.summonGoal = goalInput.value;
-        if (squadUi.summonPresetSelection === "auto") {
-          refreshSummonPreview();
-        }
-      });
-      patchSummonConflictSlot();
-      refreshSummonPreview();
-
-      const loopRow = appendElement(box, "div", "sqd-proto-row sqd-loop-row");
-      const loopLabel = appendElement(loopRow, "label", "sqd-loop-toggle");
-      const loopCheck = appendElement(loopLabel, "input", "");
-      loopCheck.type = "checkbox";
-      loopCheck.checked = Boolean(squadUi.reviewLoopEnabled);
-      appendElement(loopLabel, "span", "", "Auto Review-Fix Closed Loop (Builder <-> Reviewer)");
-      const loopSelect = appendElement(loopRow, "select", "sqd-re-select sqd-loop-rounds");
-      const currentLoopRounds = Math.max(1, Math.min(8, Number(squadUi.reviewLoopMaxRounds) || 3));
-      squadUi.reviewLoopMaxRounds = currentLoopRounds;
-      for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
-        const opt = appendElement(loopSelect, "option", "", `Max ${n} rounds · Final Gate`);
-        opt.value = String(n);
-        if (currentLoopRounds === n) opt.selected = true;
-      }
-      loopSelect.disabled = !loopCheck.checked;
-      loopCheck.addEventListener("change", () => {
-        squadUi.draftEditSeq++;
-        squadUi.reviewLoopEnabled = loopCheck.checked;
-        loopSelect.disabled = !loopCheck.checked;
-      });
-      loopSelect.addEventListener("change", () => {
-        squadUi.draftEditSeq++;
-        squadUi.reviewLoopMaxRounds = Number(loopSelect.value) || 3;
-      });
-
-      const actBar = appendElement(box, "div", "sqd-footer-acts");
-      const submitSummon = (launchMode) => {
-        const { board: curBoard, scope: curScope, enabled: curEnabled, liveCharterRev: curRev } = getCtx();
-        const cleanGoal = String(squadUi.summonGoal || "").trim();
-        if (!cleanGoal) {
-          goalInput.focus();
-          return;
-        }
-        const resolved = resolveSelectedSummonSquad();
-        if (resolved.missingPresetId) {
-          squadUi.actionError = `Selected template "${resolved.missingPresetId}" was deleted. Choose another formation first.`;
-          patchSummonConflictSlot();
-          refreshSummonPreview();
-          return;
-        }
-        if (resolved.changedPresetId) {
-          squadUi.actionError = `Selected template "${resolved.presetName}" changed in another window. Re-select the template or click Reload Latest first.`;
-          patchSummonConflictSlot();
-          refreshSummonPreview();
-          return;
-        }
-        const blockedWrite = (resolved.roles || []).find(
-          (r) => r.permission === "workspace-write" && !curEnabled.includes("codex")
-        );
-        if (blockedWrite) {
-          squadUi.actionError = `Role "${blockedWrite.title}" requires Codex workspace-write permission, but Codex is disabled.`;
-          patchSummonConflictSlot();
-          refreshSummonPreview();
-          return;
-        }
-        squadUi.actionError = "";
-        const clientActionId = `sq-${++squadUi.actionSeq}`;
-        const submittedRev = squadUi.summonBaseRevision !== null ? squadUi.summonBaseRevision : curRev;
-        const submittedBoardVer = squadUi.summonBaseBoardVersion || curBoard.taskBoard?.version || "";
-        squadUi.pendingActions.set(clientActionId, {
-          action: "summonSquadInline",
-          projectKey: squadUi.projectKey,
-          editSeq: squadUi.draftEditSeq,
-          baseRevision: submittedRev,
-          baseBoardVersion: submittedBoardVer,
-        });
-        vscode.postMessage({
-          type: "summonSquadInline",
-          ...curScope,
-          clientActionId,
-          version: submittedBoardVer,
-          expectedRevision: submittedRev,
-          goal: cleanGoal,
-          useActiveCharter: resolved.useActiveCharter,
-          presetSource: resolved.presetSource || "preset",
-          presetId: resolved.presetId,
-          presetName: resolved.presetName,
-          expectedPresetDigest: resolved.presetDigest || "",
-          roles: resolved.roles,
-          ...(squadUi.reviewLoopEnabled !== null
-            ? {
-                reviewLoop: squadUi.reviewLoopEnabled
-                  ? { enabled: true, maxRounds: Math.max(1, Math.min(8, Number(loopSelect.value || squadUi.reviewLoopMaxRounds) || 3)) }
-                  : null,
-              }
-            : {}),
-          launchMode,
-        });
-      };
-
-      goalInput.addEventListener("keydown", (ev) => {
-        if (ev.isComposing || isComposingGoal || squadUi.isComposingInput || ev.keyCode === 229 || ev.key === "Process") {
-          return;
-        }
-        if (ev.key === "Enter" && !ev.shiftKey) {
-          ev.preventDefault();
-          submitSummon("summon_and_start");
-        }
-      });
-
-      const primaryBtn = appendElement(actBar, "button", "sqd-btn primary", "Summon & Send Step 1");
-      primaryBtn.type = "button";
-      primaryBtn.addEventListener("click", () => submitSummon("summon_and_start"));
-
-      const notifyOnlyBtn = appendElement(actBar, "button", "sqd-btn", "Summon & Notify Roles");
-      notifyOnlyBtn.type = "button";
-      notifyOnlyBtn.addEventListener("click", () => submitSummon("notify_only"));
-
-      const boardOnlyBtn = appendElement(actBar, "button", "sqd-btn ghost", "Queue Board Only");
-      boardOnlyBtn.type = "button";
-      boardOnlyBtn.addEventListener("click", () => submitSummon("board_only"));
-
-      drawerHost._drawerController = {
-        mode: "summon",
-        projectKey: squadUi.projectKey,
-        patch(nextBoard, nextScope) {
-          latestBoard = nextBoard;
-          latestScope = nextScope;
-          if (document.activeElement !== goalInput && goalInput.value !== squadUi.summonGoal) {
-            goalInput.value = squadUi.summonGoal;
-          }
-          patchSummonConflictSlot();
-          refreshSummonPreview();
-        },
-      };
-      return;
-    }
-
-    const box = appendElement(drawerHost, "div", "squad-drawer roles-drawer");
-    // 任意表单输入或下拉变更都递增草稿编辑代次，防止同项目迟到回执关闭或覆盖提交后的新编辑
-    box.addEventListener("input", () => {
-      squadUi.draftEditSeq++;
-    });
-    box.addEventListener("change", () => {
-      squadUi.draftEditSeq++;
-    });
-    const topHdr = appendElement(box, "div", "sqd-hdr");
-    const hdrLeft = appendElement(topHdr, "div", "sqd-hdr-left");
-    appendElement(hdrLeft, "span", "sqd-kicker", "PROJECT SQUAD & CONVERSATION BINDINGS");
-    appendElement(
-      hdrLeft,
-      "span",
-      "sqd-sub",
-      `Scoped strictly to ${board.focusedProject?.name || "this project"} — other projects stay independent`
-    );
-    const closeBtn = appendElement(topHdr, "button", "sqd-close-btn", "Close");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => {
-      squadUi.drawer = "";
-      squadUi.actionError = "";
-      squadUi.drawerSig = "";
-      renderStudioDagStrip(latestBoard);
-    });
-
-    const conflictSlot = appendElement(box, "div", "sqd-conflict-slot");
-    const presetBar = appendElement(box, "div", "sqd-formation-bar");
-    const rolesList = appendElement(box, "div", "sqd-roles-list");
-
-    const rebuildRolesEditor = () => {
-      const { sessions, enabled } = getCtx();
-      rolesList.replaceChildren();
-      const draftRoles = squadUi.draftRoles || [];
-      draftRoles.forEach((role, idx) => {
-        const row = appendElement(rolesList, "div", `sqd-role-editor harness-${safeHarnessToken(role.harness)}`);
-        const rTop = appendElement(row, "div", "sqd-re-top");
-        appendElement(rTop, "span", "sqd-step-idx", String(idx + 1));
-        appendHarnessIcon(rTop, role.harness);
-
-        const titleInput = appendElement(rTop, "input", "sqd-re-input sqd-re-title");
-        titleInput.type = "text";
-        titleInput.value = role.title;
-        titleInput.placeholder = "Role title";
-        titleInput.addEventListener("input", () => {
-          role.title = titleInput.value;
-        });
-
-        const modelSelect = appendElement(rTop, "select", "sqd-re-select sqd-re-model");
-        for (const h of ["antigravity", "codex", "claude"]) {
-          if (!enabled.includes(h) && h !== role.harness) continue;
-          const opt = appendElement(modelSelect, "option", "", HARNESS_NAMES[h] || h);
-          opt.value = h;
-          if (h === role.harness) opt.selected = true;
-        }
-        modelSelect.addEventListener("change", () => {
-          const curSessions = getCtx().sessions;
-          role.harness = modelSelect.value;
-          if (role.harness !== "codex" && role.permission === "workspace-write") {
-            role.permission = "review";
-          }
-          const matching = curSessions.filter((s) => s.harness === role.harness);
-          role.sessionId = matching[0]?.id || "";
-          role.sessionTitle = matching[0]?.title || "";
-          rebuildRolesEditor();
-        });
-
-        const sessSelect = appendElement(rTop, "select", "sqd-re-select sqd-re-session");
-        const candidates = sessions.filter((s) => s.harness === role.harness);
-        if (role.sessionId && !candidates.some((c) => c.id === role.sessionId)) {
-          const boundOpt = appendElement(
-            sessSelect,
-            "option",
-            "",
-            `Bound: ${role.sessionTitle || role.sessionId.slice(0, 10)}`
-          );
-          boundOpt.value = role.sessionId;
-          boundOpt.selected = true;
-        }
-        for (const c of candidates) {
-          const opt = appendElement(sessSelect, "option", "", c.title || c.id);
-          opt.value = c.id;
-          if (c.id === role.sessionId) opt.selected = true;
-        }
-        const unboundOpt = appendElement(sessSelect, "option", "", "Unbound (auto-adopt thread)");
-        unboundOpt.value = "";
-        if (!role.sessionId) unboundOpt.selected = true;
-        sessSelect.addEventListener("change", () => {
-          role.sessionId = sessSelect.value;
-          const hit = candidates.find((c) => c.id === role.sessionId);
-          role.sessionTitle = hit ? hit.title || "" : "";
-        });
-
-        const gateSelect = appendElement(rTop, "select", "sqd-re-select sqd-re-gate");
-        const gateModes = [
-          { value: "review", label: "Side Chat / Review" },
-          { value: "checkpoint", label: "Checkpoint Gate" },
-          ...(role.harness === "codex" ? [{ value: "write", label: "Codex CLI Write" }] : []),
-        ];
-        const currentGateVal =
-          role.permission === "workspace-write" ? "write" : role.checkpointRequired ? "checkpoint" : "review";
-        for (const gm of gateModes) {
-          const opt = appendElement(gateSelect, "option", "", gm.label);
-          opt.value = gm.value;
-          if (gm.value === currentGateVal) opt.selected = true;
-        }
-        gateSelect.addEventListener("change", () => {
-          if (gateSelect.value === "write" && role.harness === "codex") {
-            role.permission = "workspace-write";
-            role.checkpointRequired = true;
-          } else if (gateSelect.value === "checkpoint") {
-            role.permission = "review";
-            role.checkpointRequired = true;
-          } else {
-            role.permission = "review";
-            role.checkpointRequired = false;
-          }
-        });
-
-        if (idx > 0) {
-          const prevRole = draftRoles[idx - 1];
-          const isSeq = Array.isArray(role.dependsOn) && role.dependsOn.includes(prevRole.id);
-          const depBtn = appendElement(
-            rTop,
-            "button",
-            "sqd-dep-toggle" + (isSeq ? " active" : ""),
-            isSeq ? `After #${idx}` : "Parallel"
-          );
-          depBtn.type = "button";
-          depBtn.title = "Toggle sequential dependency on previous step vs parallel root";
-          depBtn.addEventListener("click", () => {
-            squadUi.draftEditSeq++;
-            role.dependsOn = isSeq ? [] : [prevRole.id];
-            rebuildRolesEditor();
-          });
-        }
-
-        if (draftRoles.length > 1) {
-          const rmBtn = appendElement(rTop, "button", "sqd-rm-role", "\u00d7");
-          rmBtn.type = "button";
-          rmBtn.title = "Remove role";
-          rmBtn.addEventListener("click", () => {
-            squadUi.draftEditSeq++;
-            const removedId = role.id;
-            squadUi.draftRoles = draftRoles
-              .filter((_, i) => i !== idx)
-              .map((r) => ({ ...r, dependsOn: (r.dependsOn || []).filter((d) => d !== removedId) }));
-            rebuildRolesEditor();
-          });
-        }
-
-        const rSub = appendElement(row, "div", "sqd-re-sub");
-        const respInput = appendElement(rSub, "input", "sqd-re-input");
-        respInput.type = "text";
-        respInput.value = role.responsibilities || "";
-        respInput.placeholder = "Responsibilities / mandate…";
-        respInput.addEventListener("input", () => {
-          role.responsibilities = respInput.value;
-        });
-
-        const boundInput = appendElement(rSub, "input", "sqd-re-input");
-        boundInput.type = "text";
-        boundInput.value = role.boundaries || "";
-        boundInput.placeholder = "Boundaries (e.g. do not push before QA sign-off)…";
-        boundInput.addEventListener("input", () => {
-          role.boundaries = boundInput.value;
-        });
-      });
-    };
-
-    const patchRolesConflictSlot = () => {
-      const { presets, liveCharterRev } = getCtx();
-      conflictSlot.replaceChildren();
-      const liveDraftPreset =
-        squadUi.draftPresetSource === "preset" && squadUi.draftPresetId
-          ? presets.find((p) => p.id === squadUi.draftPresetId) || null
-          : null;
-      const missingDraftPreset =
-        squadUi.draftPresetSource === "preset" &&
-        Boolean(squadUi.draftPresetId) &&
-        !liveDraftPreset;
-      const changedDraftPreset =
-        Boolean(liveDraftPreset) &&
-        Boolean(squadUi.draftPresetDigest) &&
-        Boolean(liveDraftPreset.presetDigest) &&
-        liveDraftPreset.presetDigest !== squadUi.draftPresetDigest;
-      const draftStale = squadUi.draftBaseRevision !== null && liveCharterRev > squadUi.draftBaseRevision;
-      if (draftStale || missingDraftPreset || changedDraftPreset || squadUi.actionError) {
-        const notice = appendElement(conflictSlot, "div", "sqd-conflict-bar");
-        appendElement(
-          notice,
-          "span",
-          "sqd-conflict-text",
-          squadUi.actionError ||
-            (missingDraftPreset
-              ? `Selected template "${squadUi.draftPresetName || squadUi.draftPresetId}" was deleted. Choose another template or reload latest roles.`
-              : changedDraftPreset
-                ? `Selected template "${squadUi.draftPresetName || squadUi.draftPresetId}" changed or was recreated. Re-select the template or reload latest roles.`
-                : `Squad charter changed in another window (rev ${squadUi.draftBaseRevision} -> rev ${liveCharterRev}). Local draft preserved.`)
-        );
-        const reloadBtn = appendElement(notice, "button", "sqd-btn ghost", "Reload Latest");
-        reloadBtn.type = "button";
-        reloadBtn.addEventListener("click", () => {
-          squadUi.draftRoles = null;
-          squadUi.draftPresetSource = "";
-          squadUi.draftPresetDigest = "";
-          squadUi.draftBaseRevision = null;
-          squadUi.actionError = "";
-          squadUi.drawerSig = "";
-          renderSquadInlineDrawer(drawerHost, latestBoard, latestScope, { forceRebuild: true });
-        });
-      }
-    };
-
-    const patchRolesPresetBar = () => {
-      const { presets } = getCtx();
-      presetBar.replaceChildren();
-      for (const p of presets) {
-        const wrap = appendElement(presetBar, "span", "sqd-preset-wrap");
-        const pill = appendElement(
-          wrap,
-          "button",
-          "sqd-preset-pill" + (squadUi.draftPresetId === p.id ? " active" : ""),
-          p.builtin ? p.name : `\u2605 ${p.name}`
-        );
-        pill.type = "button";
-        pill.title = p.summary || p.name;
-        pill.addEventListener("click", () => {
-          const cur = getCtx();
-          squadUi.draftEditSeq++;
-          squadUi.draftPresetSource = "preset";
-          squadUi.draftPresetId = p.id;
-          squadUi.draftPresetName = p.name;
-          squadUi.draftPresetDigest = p.presetDigest || "";
-          squadUi.draftRoles = seedRolesFromTemplateInView(p.roles, cur.enabled, cur.sessions);
-          squadUi.actionError = "";
-          patchRolesConflictSlot();
-          patchRolesPresetBar();
-          rebuildRolesEditor();
-        });
-        if (!p.builtin) {
-          const delBtn = appendElement(wrap, "button", "sqd-preset-del", "\u00d7");
-          delBtn.type = "button";
-          delBtn.title = `Delete saved template "${p.name}"`;
-          delBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            const clientActionId = `sq-${++squadUi.actionSeq}`;
-            squadUi.pendingActions.set(clientActionId, {
-              action: "deletePresetInline",
-              projectKey: squadUi.projectKey,
-              editSeq: squadUi.draftEditSeq,
-              templateEditSeq: squadUi.templateEditSeq,
-            });
-            vscode.postMessage({
-              type: "deletePresetInline",
-              ...latestScope,
-              clientActionId,
-              presetId: p.id,
-              expectedPresetDigest: p.presetDigest || "",
-            });
-          });
-        }
-      }
-    };
-
-    patchRolesConflictSlot();
-    patchRolesPresetBar();
-    rebuildRolesEditor();
-
-    const midRow = appendElement(box, "div", "sqd-proto-row");
-    const addRoleBtn = appendElement(midRow, "button", "sqd-btn ghost", "+ Add Role");
-    addRoleBtn.type = "button";
-    addRoleBtn.addEventListener("click", () => {
-      const { enabled, sessions } = getCtx();
-      const list = squadUi.draftRoles || [];
-      if (list.length >= 8) return;
-      squadUi.draftEditSeq++;
-      const nextIdx = list.length + 1;
-      const h = enabled[list.length % enabled.length] || "codex";
-      const cand = sessions.find((s) => s.harness === h);
-      list.push({
-        id: `role-${nextIdx}-${Date.now().toString(36).slice(-3)}`,
-        title: `Role ${nextIdx}`,
-        harness: h,
-        sessionId: cand?.id || "",
-        sessionTitle: cand?.title || "",
-        permission: "review",
-        checkpointRequired: false,
-        dependsOn: list.length > 0 ? [list[list.length - 1].id] : [],
-        responsibilities: "",
-        boundaries: "",
-      });
-      rebuildRolesEditor();
-    });
-
-    const protoInput = appendElement(midRow, "input", "sqd-re-input sqd-proto-input");
-    protoInput.type = "text";
-    protoInput.value = squadUi.draftProtocolNote;
-    protoInput.placeholder = "Project collaboration protocol note (auto-synced into this project's SHARED_MEMORY.md)…";
-    protoInput.addEventListener("input", () => {
-      squadUi.draftProtocolNote = protoInput.value;
-    });
-
-    const rolesLoopLabel = appendElement(midRow, "label", "sqd-loop-toggle");
-    const rolesLoopCheck = appendElement(rolesLoopLabel, "input", "");
-    rolesLoopCheck.type = "checkbox";
-    rolesLoopCheck.checked = Boolean(squadUi.reviewLoopEnabled);
-    appendElement(rolesLoopLabel, "span", "", "Auto-Loop");
-    const rolesLoopSelect = appendElement(midRow, "select", "sqd-re-select sqd-loop-rounds");
-    const rolesMaxRounds = Math.max(1, Math.min(8, Number(squadUi.reviewLoopMaxRounds) || 3));
-    squadUi.reviewLoopMaxRounds = rolesMaxRounds;
-    for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
-      const opt = appendElement(rolesLoopSelect, "option", "", `${n}x max`);
-      opt.value = String(n);
-      if (rolesMaxRounds === n) opt.selected = true;
-    }
-    rolesLoopSelect.disabled = !rolesLoopCheck.checked;
-    rolesLoopCheck.addEventListener("change", () => {
-      squadUi.draftEditSeq++;
-      squadUi.reviewLoopEnabled = rolesLoopCheck.checked;
-      rolesLoopSelect.disabled = !rolesLoopCheck.checked;
-    });
-    rolesLoopSelect.addEventListener("change", () => {
-      squadUi.draftEditSeq++;
-      squadUi.reviewLoopMaxRounds = Math.max(1, Math.min(8, Number(rolesLoopSelect.value) || 3));
-    });
-
-    const actBar = appendElement(box, "div", "sqd-footer-acts");
-    const sendSaveCharter = (notifyChanged) => {
-      const { enabled: curEnabled, liveCharterRev: curRev, scope: curScope } = getCtx();
-      const blockedWrite = (squadUi.draftRoles || []).find(
-        (r) => r.permission === "workspace-write" && !curEnabled.includes("codex")
-      );
-      if (blockedWrite) {
-        squadUi.actionError = `Role "${blockedWrite.title}" requires Codex workspace-write permission, but Codex is disabled.`;
-        patchRolesConflictSlot();
-        return;
-      }
-      squadUi.actionError = "";
-      const clientActionId = `sq-${++squadUi.actionSeq}`;
-      const submittedRev = squadUi.draftBaseRevision !== null ? squadUi.draftBaseRevision : curRev;
-      squadUi.pendingActions.set(clientActionId, {
-        action: "saveCharterInline",
-        projectKey: squadUi.projectKey,
-        editSeq: squadUi.draftEditSeq,
-        baseRevision: submittedRev,
-        baseBoardVersion: "",
-      });
-      vscode.postMessage({
-        type: "saveCharterInline",
-        ...curScope,
-        clientActionId,
-        expectedRevision: submittedRev,
-        presetSource: squadUi.draftPresetSource || "custom",
-        presetId: squadUi.draftPresetId || "custom",
-        presetName: squadUi.draftPresetName || "Project Squad",
-        expectedPresetDigest: squadUi.draftPresetSource === "preset" ? squadUi.draftPresetDigest || "" : "",
-        protocolNote: squadUi.draftProtocolNote,
-        roles: squadUi.draftRoles || [],
-        ...(squadUi.reviewLoopEnabled !== null
-          ? {
-              reviewLoop: squadUi.reviewLoopEnabled
-                ? { enabled: true, maxRounds: Math.max(1, Math.min(8, Number(rolesLoopSelect.value || squadUi.reviewLoopMaxRounds) || 3)) }
-                : null,
-            }
-          : {}),
-        notifyChanged,
-      });
-    };
-
-    const saveNotifyBtn = appendElement(actBar, "button", "sqd-btn primary", "Save & Notify Changed Sessions");
-    saveNotifyBtn.type = "button";
-    saveNotifyBtn.addEventListener("click", () => sendSaveCharter(true));
-
-    const saveOnlyBtn = appendElement(actBar, "button", "sqd-btn", "Save to This Project");
-    saveOnlyBtn.type = "button";
-    saveOnlyBtn.addEventListener("click", () => sendSaveCharter(false));
-
-    const tplSlot = appendElement(actBar, "span", "sqd-tpl-slot");
-    tplSlot.style.display = "inline-flex";
-    tplSlot.style.alignItems = "center";
-    tplSlot.style.gap = "6px";
-    const patchTemplateSlot = (force = false) => {
-      const wantOpen = Boolean(squadUi.templateSaveOpen);
-      if (!force && tplSlot.dataset.open === String(wantOpen)) {
-        const existingInput = tplSlot.querySelector(".sqd-tpl-name");
-        if (existingInput && document.activeElement !== existingInput && existingInput.value !== squadUi.templateSaveName) {
-          existingInput.value = squadUi.templateSaveName;
-        }
-        return;
-      }
-      tplSlot.dataset.open = String(wantOpen);
-      tplSlot.replaceChildren();
-      if (!wantOpen) {
-        const tplToggle = appendElement(tplSlot, "button", "sqd-btn ghost", "Save as Template…");
-        tplToggle.type = "button";
-        tplToggle.title = "Optional: save role formation without session IDs to reuse in other projects";
-        tplToggle.addEventListener("click", () => {
-          squadUi.templateEditSeq++;
-          squadUi.templateSaveOpen = true;
-          squadUi.templateSaveName = squadUi.draftPresetName || "";
-          patchTemplateSlot(true);
-        });
-      } else {
-        const tplInput = appendElement(tplSlot, "input", "sqd-re-input sqd-tpl-name");
-        tplInput.type = "text";
-        tplInput.placeholder = "Template name…";
-        tplInput.value = squadUi.templateSaveName;
-        let isComposingTpl = false;
-        tplInput.addEventListener("compositionstart", () => {
-          isComposingTpl = true;
-          squadUi.isComposingInput = true;
-        });
-        tplInput.addEventListener("compositionend", () => {
-          isComposingTpl = false;
-          squadUi.isComposingInput = false;
-        });
-        tplInput.addEventListener("input", () => {
-          squadUi.templateEditSeq++;
-          squadUi.templateSaveName = tplInput.value;
-        });
-        const submitTemplateSave = () => {
-          if (!String(squadUi.templateSaveName || "").trim()) {
-            tplInput.focus();
-            return;
-          }
-          const clientActionId = `sq-${++squadUi.actionSeq}`;
-          squadUi.pendingActions.set(clientActionId, {
-            action: "savePresetInline",
-            projectKey: squadUi.projectKey,
-            editSeq: squadUi.draftEditSeq,
-            templateEditSeq: squadUi.templateEditSeq,
-          });
-          vscode.postMessage({
-            type: "savePresetInline",
-            ...latestScope,
-            clientActionId,
-            name: squadUi.templateSaveName.trim(),
-            summary: squadUi.draftProtocolNote,
-            roles: squadUi.draftRoles || [],
-          });
-          squadUi.templateSaveOpen = false;
-          patchTemplateSlot(true);
-        };
-        tplInput.addEventListener("keydown", (ev) => {
-          if (ev.isComposing || isComposingTpl || squadUi.isComposingInput || ev.keyCode === 229 || ev.key === "Process") {
-            return;
-          }
-          if (ev.key === "Enter" && !ev.shiftKey) {
-            ev.preventDefault();
-            submitTemplateSave();
-          }
-        });
-        const tplConfirm = appendElement(tplSlot, "button", "sqd-btn", "Confirm Template");
-        tplConfirm.type = "button";
-        tplConfirm.addEventListener("click", submitTemplateSave);
-      }
-    };
-    patchTemplateSlot(true);
-
-    const resetSlot = appendElement(actBar, "span", "sqd-reset-slot");
-    const patchResetSlot = () => {
-      const { charter: curCharter, liveCharterRev: curRev, scope: curScope } = getCtx();
-      resetSlot.replaceChildren();
-      if (curCharter) {
-        const resetBtn = appendElement(resetSlot, "button", "sqd-btn danger-ghost", "Reset Project Squad");
-        resetBtn.type = "button";
-        resetBtn.addEventListener("click", () => {
-          squadUi.actionError = "";
-          const clientActionId = `sq-${++squadUi.actionSeq}`;
-          const submittedRev = squadUi.draftBaseRevision !== null ? squadUi.draftBaseRevision : curRev;
-          squadUi.pendingActions.set(clientActionId, {
-            action: "clearCharterInline",
-            projectKey: squadUi.projectKey,
-            editSeq: squadUi.draftEditSeq,
-            baseRevision: submittedRev,
-            baseBoardVersion: "",
-          });
-          vscode.postMessage({
-            type: "clearCharterInline",
-            ...curScope,
-            clientActionId,
-            expectedRevision: submittedRev,
-          });
-        });
-      }
-    };
-    patchResetSlot();
-
-    drawerHost._drawerController = {
-      mode: "roles",
-      projectKey: squadUi.projectKey,
-      patch(nextBoard, nextScope) {
-        latestBoard = nextBoard;
-        latestScope = nextScope;
-        patchRolesConflictSlot();
-        patchRolesPresetBar();
-        patchTemplateSlot(false);
-        patchResetSlot();
-      },
-    };
-  }
-
-  // 主画布第一层核心编队与任务流水线区块：把编队分工、会话绑定、任务召唤、首屏阻断与可访问详情原生融合进 Nexus 主界面
+  // 单一矩形工作流看板：仅在实际存在任务/工作流/制品时展示，直观呈现「谁在干嘛、谁先谁后、从谁到谁」，并支持节点内原地临时改派模型或编辑任务
   let expandedBoard = "";
   let lastSquadLiveSig = "";
   let lastSquadScopeKey = "";
@@ -2958,7 +1676,7 @@
     return Boolean(a && b && a === b);
   }
 
-  // 按自定义 focusId 在编队卡片区域内安全定位可聚焦元素，不依赖 CSS.escape
+  // 按自定义 focusId 在工作流卡片区域内安全定位可聚焦元素，不依赖 CSS.escape
   function findSquadFocusTarget(root, focusId) {
     if (!root || !focusId) return null;
     for (const el of root.querySelectorAll("[data-focus-id]")) {
@@ -2967,7 +1685,269 @@
     return null;
   }
 
-  function renderStudioDagStrip(board) {
+  // 为指定节点打开原地临时编辑器（支持一键切换 Claude / Codex / Antigravity、修改任务描述与调整先后顺序）
+  function openInlineTaskEditor(task, board) {
+    const sessions = Array.isArray(board?.projectSessions) ? board.projectSessions : [];
+    const charter = board?.collaborationCharter || null;
+    if (!task) {
+      const tasks = sortTasksTopologically(Array.isArray(board?.taskBoard?.tasks) ? board.taskBoard.tasks : []);
+      const lastTask = tasks[tasks.length - 1] || null;
+      const enabled = Array.isArray(board?.enabledHarnesses) && board.enabledHarnesses.length
+        ? board.enabledHarnesses
+        : ["antigravity", "claude", "codex"];
+      const preferredNext =
+        enabled.find((h) => h !== lastTask?.assignee) || enabled[0] || "claude";
+      const cand = sessions.find((s) => s.harness === preferredNext);
+      wfEditUi.openKey = "__new__";
+      wfEditUi.assignee = preferredNext;
+      wfEditUi.title = "";
+      wfEditUi.depMode = lastTask ? lastTask.id : "root";
+      wfEditUi.targetSessionId = cand?.id || "";
+      wfEditUi.targetSessionTitle = cand?.title || "";
+      wfEditUi.expectedTaskVersion = "";
+      wfEditUi.error = "";
+      lastSquadLiveSig = "";
+      return;
+    }
+    const matchedRole =
+      charter?.roles?.find((r) => (task.role && r.id === task.role) || (!task.role && r.harness === task.assignee)) || null;
+    const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
+    wfEditUi.openKey = task.id;
+    wfEditUi.assignee = safeHarnessToken(task.assignee);
+    wfEditUi.title = task.title || "";
+    wfEditUi.depMode = deps.length === 0 ? "root" : deps.length === 1 ? deps[0] : "keep";
+    wfEditUi.targetSessionId = task.targetSessionId || matchedRole?.sessionId || "";
+    wfEditUi.targetSessionTitle = task.targetSessionTitle || matchedRole?.sessionTitle || "";
+    wfEditUi.expectedTaskVersion = task.cardVersion || "";
+    wfEditUi.error = "";
+    lastSquadLiveSig = "";
+  }
+
+  // 关闭节点内的临时编辑器并清理错误提示
+  function closeInlineTaskEditor() {
+    wfEditUi.openKey = "";
+    wfEditUi.error = "";
+    wfEditUi.isComposing = false;
+    lastSquadLiveSig = "";
+  }
+
+  // 在工作流节点内部渲染轻量原地编辑器（模型胶囊切换 + 任务说明输入框 + 先后顺序/目标对话选择）
+  function renderNodeInlineEditor(hostEl, task, { board, scope, topoAll, stepNumberById, doneSet, active }) {
+    const enabled = Array.isArray(board?.enabledHarnesses) && board.enabledHarnesses.length
+      ? board.enabledHarnesses
+      : ["antigravity", "codex", "claude"];
+    const sessions = Array.isArray(board?.projectSessions) ? board.projectSessions : [];
+    const isAdd = !task;
+
+    const editor = appendElement(hostEl, "div", "wf-inline-editor");
+    editor.dataset.editKey = isAdd ? "__new__" : task.id;
+    editor.dataset.scopeKey = JSON.stringify(scope);
+    editor.addEventListener("click", (e) => e.stopPropagation());
+
+    if (wfEditUi.error) {
+      appendElement(editor, "div", "wf-edit-error", wfEditUi.error);
+    }
+
+    // 1) 一键切换执行助手（Antigravity / Claude / Codex）
+    const agentRow = appendElement(editor, "div", "wf-edit-agents");
+    for (const h of ["antigravity", "claude", "codex"]) {
+      if (!enabled.includes(h) && h !== wfEditUi.assignee) continue;
+      const isSelected = wfEditUi.assignee === h;
+      const pill = appendElement(
+        agentRow,
+        "button",
+        `wf-agent-option harness-${h}` + (isSelected ? " active" : "")
+      );
+      pill.type = "button";
+      pill.dataset.harness = h;
+      appendHarnessIcon(pill, h);
+      appendElement(pill, "span", "", HARNESS_NAMES[h] || h);
+      pill.addEventListener("click", () => {
+        if (wfEditUi.assignee === h) return;
+        wfEditUi.editSeq++;
+        wfEditUi.assignee = h;
+        const cand = sessions.find((s) => s.harness === h);
+        wfEditUi.targetSessionId = cand?.id || "";
+        wfEditUi.targetSessionTitle = cand?.title || "";
+        wfEditUi.error = "";
+        lastSquadLiveSig = "";
+        renderStudioDagStrip(state.board || board, { force: true });
+        findSquadFocusTarget(studioDagStrip, `wf-input:${isAdd ? "__new__" : task.id}`)?.focus({ preventScroll: true });
+      });
+    }
+
+    // 2) 原地编辑该步骤要做什么
+    const titleInput = appendElement(editor, "input", "wf-edit-input");
+    titleInput.type = "text";
+    titleInput.value = wfEditUi.title;
+    titleInput.placeholder = isAdd
+      ? `What should ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee} do next?`
+      : "Edit what this step does…";
+    titleInput.dataset.focusId = `wf-input:${isAdd ? "__new__" : task.id}`;
+    let localComposing = false;
+    titleInput.addEventListener("compositionstart", () => {
+      localComposing = true;
+      wfEditUi.isComposing = true;
+    });
+    titleInput.addEventListener("compositionend", () => {
+      localComposing = false;
+      wfEditUi.isComposing = false;
+    });
+    titleInput.addEventListener("input", () => {
+      wfEditUi.editSeq++;
+      wfEditUi.title = titleInput.value;
+    });
+
+    // 3) 先后顺序（在谁之后执行）与可选会话绑定
+    const selectsRow = appendElement(editor, "div", "wf-edit-selects");
+    let depSelect = null;
+    const forbiddenIds = task ? collectTaskDescendants(topoAll, task.id) : new Set();
+    if (task) forbiddenIds.add(task.id);
+    const eligiblePreds = topoAll.filter((cand) => !forbiddenIds.has(cand.id));
+    if (eligiblePreds.length > 0 || (task?.dependsOn?.length || 0) > 0) {
+      depSelect = appendElement(selectsRow, "select", "wf-edit-select wf-dep-select");
+      depSelect.setAttribute("aria-label", "Step execution order");
+      if (task && Array.isArray(task.dependsOn) && task.dependsOn.length > 1) {
+        const curList = task.dependsOn.map((id) => `#${stepNumberById.get(id) || id}`).join(", ");
+        const keepOpt = appendElement(depSelect, "option", "", `After ${curList}`);
+        keepOpt.value = "keep";
+        if (wfEditUi.depMode === "keep") keepOpt.selected = true;
+      }
+      const rootOpt = appendElement(depSelect, "option", "", "First step (no prerequisite)");
+      rootOpt.value = "root";
+      if (wfEditUi.depMode === "root") rootOpt.selected = true;
+      for (const pred of eligiblePreds) {
+        const num = stepNumberById.get(pred.id) || 1;
+        const pShort = HARNESS_SHORT[safeHarnessToken(pred.assignee)] || pred.assignee;
+        const shortT = pred.title.length > 26 ? pred.title.slice(0, 25) + "\u2026" : pred.title;
+        const opt = appendElement(depSelect, "option", "", `After #${num} (${pShort}) \u00b7 ${shortT}`);
+        opt.value = pred.id;
+        if (wfEditUi.depMode === pred.id) opt.selected = true;
+      }
+      depSelect.addEventListener("change", () => {
+        wfEditUi.editSeq++;
+        wfEditUi.depMode = depSelect.value;
+        lastSquadLiveSig = "";
+        renderStudioDagStrip(state.board || board, { force: true });
+      });
+    }
+
+    const matchingSessions = sessions.filter((s) => s.harness === wfEditUi.assignee);
+    if (matchingSessions.length > 0 || wfEditUi.targetSessionId) {
+      const sessSelect = appendElement(selectsRow, "select", "wf-edit-select wf-sess-select");
+      sessSelect.setAttribute("aria-label", "Target conversation");
+      const autoOpt = appendElement(sessSelect, "option", "", "Auto / New chat");
+      autoOpt.value = "";
+      if (!wfEditUi.targetSessionId) autoOpt.selected = true;
+      if (wfEditUi.targetSessionId && !matchingSessions.some((s) => s.id === wfEditUi.targetSessionId)) {
+        const boundOpt = appendElement(
+          sessSelect,
+          "option",
+          "",
+          wfEditUi.targetSessionTitle || wfEditUi.targetSessionId.slice(0, 10)
+        );
+        boundOpt.value = wfEditUi.targetSessionId;
+        boundOpt.selected = true;
+      }
+      for (const s of matchingSessions) {
+        const opt = appendElement(sessSelect, "option", "", s.title || s.id);
+        opt.value = s.id;
+        if (s.id === wfEditUi.targetSessionId) opt.selected = true;
+      }
+      sessSelect.addEventListener("change", () => {
+        wfEditUi.editSeq++;
+        wfEditUi.targetSessionId = sessSelect.value;
+        const hit = matchingSessions.find((s) => s.id === sessSelect.value);
+        wfEditUi.targetSessionTitle = hit ? hit.title || "" : "";
+      });
+    }
+
+    const resolveEditedDeps = () => {
+      if (wfEditUi.depMode === "root") return [];
+      if (wfEditUi.depMode === "keep" && task) return Array.isArray(task.dependsOn) ? [...task.dependsOn] : [];
+      return wfEditUi.depMode ? [wfEditUi.depMode] : [];
+    };
+
+    const submitEdit = (dispatchNow = false) => {
+      const cleanT = String(wfEditUi.title || "").trim();
+      if (!cleanT) {
+        titleInput.focus();
+        return;
+      }
+      wfEditUi.error = "";
+      const clientActionId = `wfe-${++wfEditUi.actionSeq}`;
+      wfEditUi.pendingActions.set(clientActionId, {
+        projectKey: wfEditUi.projectKey,
+        openKey: wfEditUi.openKey,
+        editSeq: wfEditUi.editSeq,
+      });
+      vscode.postMessage({
+        type: "editWorkflowTaskInline",
+        ...scope,
+        clientActionId,
+        mode: isAdd ? "add" : "edit",
+        taskId: isAdd ? "" : task.id,
+        expectedTaskVersion: isAdd ? "" : wfEditUi.expectedTaskVersion || task.cardVersion || "",
+        assignee: wfEditUi.assignee,
+        title: cleanT,
+        dependsOn: resolveEditedDeps(),
+        targetSessionId: wfEditUi.targetSessionId || "",
+        targetSessionTitle: wfEditUi.targetSessionTitle || "",
+        ...(dispatchNow ? { dispatchNow: true } : {}),
+      });
+    };
+
+    titleInput.addEventListener("keydown", (ev) => {
+      if (ev.isComposing || localComposing || wfEditUi.isComposing || ev.keyCode === 229 || ev.key === "Process") {
+        return;
+      }
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        submitEdit(false);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const returnFocusId = isAdd ? "hdr:addStep" : `step:${task.id}:agent`;
+        closeInlineTaskEditor();
+        renderStudioDagStrip(state.board || board, { force: true });
+        findSquadFocusTarget(studioDagStrip, returnFocusId)?.focus({ preventScroll: true });
+      }
+    });
+
+    const editedDeps = resolveEditedDeps();
+    const canSendImmediately =
+      Boolean(scope.projectPath) &&
+      !active &&
+      !task?.checkpointRequired &&
+      editedDeps.every((depId) => doneSet.has(depId));
+
+    const actBar = appendElement(editor, "div", "wf-edit-actions");
+    const saveBtn = appendElement(actBar, "button", "ssc-act-btn primary wf-save-btn", isAdd ? "Add step" : "Save");
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", () => submitEdit(false));
+
+    if (canSendImmediately) {
+      const sendBtn = appendElement(
+        actBar,
+        "button",
+        "ssc-act-btn wf-save-send-btn",
+        `${isAdd ? "Add & Send" : "Save & Send"} \u2192 ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee}`
+      );
+      sendBtn.type = "button";
+      sendBtn.addEventListener("click", () => submitEdit(true));
+    }
+
+    const cancelBtn = appendElement(actBar, "button", "ssc-act-btn ghost wf-cancel-btn", "Cancel");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => {
+      const returnFocusId = isAdd ? "hdr:addStep" : `step:${task.id}:agent`;
+      closeInlineTaskEditor();
+      renderStudioDagStrip(state.board || board);
+      findSquadFocusTarget(studioDagStrip, returnFocusId)?.focus({ preventScroll: true });
+    });
+  }
+
+  function renderStudioDagStrip(board, { force = false } = {}) {
     if (!studioDagStrip) return;
     const projPath = board?.effectiveProjectPath || "";
     const deliverables = (Array.isArray(board?.studioDeliverables) ? board.studioDeliverables : []).filter(
@@ -2978,11 +1958,9 @@
     const run = board?.taskBoard?.workflow;
     const active = Boolean(run && !["completed", "stopped"].includes(run.phase));
     const charter = board?.collaborationCharter || null;
-    const recommended = board?.recommendedSquad || null;
-    const pendingRoleSync = Boolean(projPath && charter && charter.pendingCount > 0);
-    const showInlineWorkbench = Boolean(projPath && (squadUi.workbenchOpen || squadUi.drawer));
 
-    if (!active && !room && deliverables.length === 0 && tasks.length === 0 && !pendingRoleSync && !showInlineWorkbench) {
+    // 没有任何进行中的任务、协作房间或已导出制品时完全隐藏，零前置工程配置干扰
+    if (!active && !room && deliverables.length === 0 && tasks.length === 0) {
       studioDagStrip.hidden = true;
       studioDagStrip.replaceChildren();
       lastSquadLiveSig = "";
@@ -3010,8 +1988,8 @@
         return `${scopeCyclePrefix}${t.id}|${detailIdentity}`;
       })
     );
-    if ((lastSquadScopeKey && lastSquadScopeKey !== key) || (lastSquadCycleKey && lastSquadCycleKey !== scopeCyclePrefix)) {
-      // 切换项目或切换执行周期时清理旧周期的卡内展开态与滚动位置，绝不沿用历史反馈
+    const scopeChanged = Boolean(lastSquadScopeKey && lastSquadScopeKey !== key);
+    if (scopeChanged || (lastSquadCycleKey && lastSquadCycleKey !== scopeCyclePrefix)) {
       for (const detailKey of [...expandedTaskDetails]) {
         if (!detailKey.startsWith(scopeCyclePrefix)) {
           expandedTaskDetails.delete(detailKey);
@@ -3019,7 +1997,6 @@
         }
       }
     }
-    // 对象被替换、换件或版本变化后立即失效旧展开态与旧内层滚动位置，避免新对象继承旧位置
     for (const detailKey of [...expandedTaskDetails]) {
       if (!validDetailKeys.has(detailKey)) {
         expandedTaskDetails.delete(detailKey);
@@ -3029,36 +2006,52 @@
     for (const scrollKey of [...expandedDetailScrollTop.keys()]) {
       if (!validDetailKeys.has(scrollKey)) expandedDetailScrollTop.delete(scrollKey);
     }
+    if (wfEditUi.openKey && wfEditUi.openKey !== "__new__" && !tasks.some((t) => t.id === wfEditUi.openKey)) {
+      closeInlineTaskEditor();
+    }
     lastSquadScopeKey = key;
     lastSquadCycleKey = scopeCyclePrefix;
+
+    // 用户正在当前项目同一节点内输入或处于中文输入法组合选词期间，跳过后台轮询刷新以避免打断输入焦点；切换项目或显式交互则立即重绘
+    const activeEditEl = studioDagStrip.querySelector(".wf-inline-editor");
+    if (
+      !force &&
+      !scopeChanged &&
+      wfEditUi.openKey &&
+      activeEditEl &&
+      activeEditEl.dataset.scopeKey === key &&
+      activeEditEl.dataset.editKey === wfEditUi.openKey &&
+      (wfEditUi.isComposing || (document.activeElement && activeEditEl.contains(document.activeElement)))
+    ) {
+      return;
+    }
 
     const expanded = expandedBoard === key;
     const scopedExpandedDetails = [...expandedTaskDetails].filter((k) => k.startsWith(scopeCyclePrefix)).sort();
 
     let liveDeck = studioDagStrip.querySelector(".squad-live-deck");
-    let drawerHost = studioDagStrip.querySelector(".squad-drawer-host");
-    if (!liveDeck || !drawerHost) {
+    if (!liveDeck) {
       studioDagStrip.replaceChildren();
       liveDeck = appendElement(studioDagStrip, "div", "squad-live-deck");
-      drawerHost = appendElement(studioDagStrip, "div", "squad-drawer-host");
       lastSquadLiveSig = "";
     }
 
-    // 仅当编队、任务、阻断或展开态真实变化时才重建任务栏，防止后台用量/新闻刷新夺走 Review step 等按钮焦点
     const squadLiveSig = JSON.stringify({
       key,
       expanded,
       scopedExpandedDetails,
-      drawer: squadUi.drawer,
-      workbenchOpen: squadUi.workbenchOpen,
+      editOpenKey: wfEditUi.openKey,
+      editAssignee: wfEditUi.assignee,
+      editDepMode: wfEditUi.depMode,
+      editError: wfEditUi.error,
       taskBoard: board.taskBoard || null,
-      charter,
-      recommended,
+      charterRev: charter?.revision || 0,
+      enabledHarnesses: board.enabledHarnesses || null,
+      projectSessions: (board.projectSessions || []).map((s) => `${s.harness}:${s.id}:${s.title}`),
       deliverables,
       room,
     });
     if (squadLiveSig === lastSquadLiveSig && liveDeck.childNodes.length > 0) {
-      renderSquadInlineDrawer(drawerHost, board, scope);
       return;
     }
     lastSquadLiveSig = squadLiveSig;
@@ -3073,51 +2066,53 @@
     }
     liveDeck.replaceChildren();
 
-    const activeSquad = charter || recommended;
-    const squadHarnesses = Array.isArray(activeSquad?.harnesses) && activeSquad.harnesses.length
-      ? activeSquad.harnesses.map(safeHarnessToken)
-      : [...new Set(tasks.map((t) => safeHarnessToken(t.assignee)))];
-
-    if (squadHarnesses.length > 0) {
-      const c1 = COLLAB_COLORS[squadHarnesses[0]] || "#3b82f6";
-      const c2 = COLLAB_COLORS[squadHarnesses[1] || squadHarnesses[0]] || c1;
+    const topoOrderAll = sortTasksTopologically(tasks);
+    const orderedFlowHarnesses = [];
+    for (const t of topoOrderAll) {
+      const h = safeHarnessToken(t.assignee);
+      if (orderedFlowHarnesses.at(-1) !== h) orderedFlowHarnesses.push(h);
+    }
+    const distinctHarnesses = [...new Set(orderedFlowHarnesses)];
+    if (distinctHarnesses.length > 0) {
+      const c1 = COLLAB_COLORS[distinctHarnesses[0]] || "#3b82f6";
+      const c2 = COLLAB_COLORS[distinctHarnesses[1] || distinctHarnesses[0]] || c1;
       studioDagStrip.style.setProperty("--squad-c1", c1);
       studioDagStrip.style.setProperty("--squad-c2", c2);
     }
 
-    // 1) 主界面分区标题栏（窄屏 320/480 允许自然换行，轮次与上限徽标永不截断）
-    const secHdr = appendElement(liveDeck, "div", "mc-sec-hdr squad-sec-hdr");
-    const secLeft = appendElement(secHdr, "div", "mc-sec-left squad-sec-left");
-    appendElement(secLeft, "span", "mc-sec-title", "Squad");
+    // 单个统一的毛玻璃矩形工作流框：把标题、流向链、目标/阻塞提示与带箭头的节点流全部收纳在同一个矩形框内
+    const deckCard = appendElement(liveDeck, "div", "squad-bento-card wf-board-box");
 
-    if (activeSquad?.chainLabel) {
+    const secHdr = appendElement(deckCard, "div", "mc-sec-hdr squad-sec-hdr wf-box-hdr");
+    const secLeft = appendElement(secHdr, "div", "mc-sec-left squad-sec-left");
+    appendElement(secLeft, "span", "mc-sec-title", "Workflow");
+
+    if (orderedFlowHarnesses.length > 0) {
       const chainBadge = appendElement(secLeft, "span", "squad-chain-badge");
-      for (const h of squadHarnesses.slice(0, 3)) {
+      for (const h of distinctHarnesses.slice(0, 3)) {
         appendElement(chainBadge, "i", `collab-dot ${h}`);
       }
-      appendElement(chainBadge, "span", "squad-chain-text", String(activeSquad.chainLabel).replace(/\s*->\s*/g, " \u2192 "));
+      const flowText = orderedFlowHarnesses.map((h) => HARNESS_SHORT[h] || h).join(" \u2192 ");
+      appendElement(chainBadge, "span", "squad-chain-text", flowText);
     }
+
     const doneTasksCount = tasks.filter((t) => t.status === "done" && !t.dispatch).length;
     const phaseDisplay = active
       ? {
           approval: "Approval",
-          review: "Review",
+          review: "In Review",
           running: "Running",
           paused: "Paused",
-          failed: "Failed",
+          failed: "Blocked",
           stopping: "Stopping",
         }[run.phase] || run.phase
       : "";
-    const countLabel = active
-      ? `Workflow \u00b7 ${phaseDisplay}`
-      : tasks.length > 0
-        ? `${doneTasksCount}/${tasks.length} done`
-        : charter
-          ? `rev ${charter.revision}`
-          : "On-Call";
-    appendElement(secLeft, "span", "mc-sec-count squad-phase-pill", countLabel);
+    if (active || tasks.length > 0) {
+      const countLabel = active ? phaseDisplay : `${doneTasksCount}/${tasks.length} done`;
+      appendElement(secLeft, "span", "mc-sec-count squad-phase-pill", countLabel);
+    }
+
     const liveLoop = board?.taskBoard?.reviewLoop;
-    const charterLoop = charter?.reviewLoop;
     if (liveLoop?.enabled) {
       const rNum = Number(liveLoop.round) || Number(run?.loopRound) || 1;
       const rMax = Number(liveLoop.maxRounds) || Number(run?.maxReviewRounds) || 3;
@@ -3134,8 +2129,6 @@
                 : `R${rNum}/${rMax}`);
       const roundEl = appendElement(secLeft, "span", "mc-sec-count squad-round-pill", loopPhaseLabel);
       roundEl.title = `Review loop round ${rNum} of ${rMax}`;
-    } else if (charterLoop?.enabled) {
-      appendElement(secLeft, "span", "mc-sec-count squad-round-pill", `Max ${charterLoop.maxRounds}x`);
     }
 
     const hdrRight = appendElement(secHdr, "div", "sds-group squad-hdr-actions");
@@ -3160,65 +2153,26 @@
       return btn;
     };
 
-    if (projPath) {
-      if (!active) {
-        const summonToggle = addHdrAction(
-          "+ Summon",
+    if (projPath && board.taskBoard) {
+      if (!active && tasks.length > 0) {
+        const addStepBtn = addHdrAction(
+          "+ Step",
           "",
           () => {
-            squadUi.workbenchOpen = true;
-            if (squadUi.drawer === "summon") {
-              squadUi.drawer = "";
+            if (wfEditUi.openKey === "__new__") {
+              closeInlineTaskEditor();
+              renderStudioDagStrip(state.board || board, { force: true });
             } else {
-              squadUi.summonBaseRevision = null;
-              squadUi.summonBaseBoardVersion = "";
-              squadUi.actionError = "";
-              squadUi.drawer = "summon";
+              openInlineTaskEditor(null, state.board || board);
+              renderStudioDagStrip(state.board || board, { force: true });
+              findSquadFocusTarget(studioDagStrip, "wf-input:__new__")?.focus({ preventScroll: true });
             }
-            squadUi.drawerSig = "";
-            renderStudioDagStrip(state.board || board);
           },
-          squadUi.drawer === "summon" ? "is-open" : "",
-          "hdr:summon"
+          wfEditUi.openKey === "__new__" ? "is-open" : "",
+          "hdr:addStep"
         );
-        summonToggle.title = "Initiate a new task with an ideal or project-configured squad";
+        addStepBtn.title = "Temporarily insert or append a step into this workflow";
       }
-
-      const rolesToggle = addHdrAction(
-        "Roles",
-        "",
-        () => {
-          squadUi.workbenchOpen = true;
-          if (squadUi.drawer === "roles") {
-            squadUi.drawer = "";
-          } else {
-            if (!Array.isArray(squadUi.draftRoles) || squadUi.draftRoles.length === 0) {
-              squadUi.draftBaseRevision = null;
-            }
-            squadUi.actionError = "";
-            squadUi.drawer = "roles";
-          }
-          squadUi.drawerSig = "";
-          renderStudioDagStrip(state.board || board);
-        },
-        squadUi.drawer === "roles" ? "is-open" : "",
-        "hdr:roles"
-      );
-      rolesToggle.title = "Configure project squad roles, model assignments and bound conversations";
-
-      if (pendingRoleSync) {
-        const syncBtn = addHdrAction(
-          `Notify roles (${charter.pendingCount})`,
-          "notifyRoles",
-          null,
-          "role-sync-alert",
-          "hdr:notifyRoles"
-        );
-        syncBtn.title = "Sync SHARED_MEMORY.md and notify bound conversations of their updated role";
-      }
-    }
-
-    if (projPath && board.taskBoard) {
       if (!active) {
         if (tasks.some((t) => t.status !== "done")) {
           addHdrAction("Run plan", "start");
@@ -3239,15 +2193,11 @@
         }
         addHdrAction("Stop", "stop");
       }
-      if (tasks.length > 0) {
-        const logBtn = addHdrAction("View plan", "details");
-        logBtn.title = run?.error || "Open full read-only squad charter, task details and workflow log";
-      }
     }
 
     if (tasks.length > 4) {
       const toggle = addHdrAction(
-        expanded ? "Show fewer" : "All tasks · " + tasks.length,
+        expanded ? "Show fewer" : "All tasks \u00b7 " + tasks.length,
         "",
         () => {
           expandedBoard = expanded ? "" : key;
@@ -3260,20 +2210,13 @@
       toggle.setAttribute("aria-expanded", String(expanded));
     }
 
-    // 2) 主界面毛玻璃编队与流水线主卡片容器
-    const deckCard = appendElement(liveDeck, "div", "squad-bento-card");
-
     const goalText = String(board.taskBoard?.goal || "").trim();
-    const protocolText = String(charter?.protocolNote || activeSquad?.summary || "").trim();
     const primaryBlocker = resolveSquadPrimaryBlocker(board);
-    if (goalText || protocolText || primaryBlocker) {
+    if (goalText || primaryBlocker) {
       const missionBar = appendElement(deckCard, "div", "squad-mission-bar");
       if (goalText) {
         appendElement(missionBar, "span", "smb-kicker", "GOAL");
         appendElement(missionBar, "span", "smb-text", goalText);
-      } else if (protocolText) {
-        appendElement(missionBar, "span", "smb-kicker", charter ? "PROTOCOL" : "FORMATION");
-        appendElement(missionBar, "span", "smb-text", protocolText);
       }
       if (primaryBlocker && primaryBlocker.summary) {
         const blockerRow = appendElement(
@@ -3331,9 +2274,15 @@
             : blocked(t)
               ? 2
               : 1;
-      const topoNumberOrder = sortTasksTopologically(tasks);
-      const stepNumberById = new Map(topoNumberOrder.map((t, idx) => [t.id, idx + 1]));
-      const titleById = new Map(topoNumberOrder.map((t) => [t.id, t.title]));
+      const stepNumberById = new Map(topoOrderAll.map((t, idx) => [t.id, idx + 1]));
+      const taskById = new Map(topoOrderAll.map((t) => [t.id, t]));
+      const downstreamById = new Map(topoOrderAll.map((t) => [t.id, []]));
+      for (const t of topoOrderAll) {
+        for (const depId of t.dependsOn || []) {
+          if (downstreamById.has(depId)) downstreamById.get(depId).push(t);
+        }
+      }
+      const stageDepths = computeTaskStageDepths(topoOrderAll);
       const topoAll = sortTasksTopologically(tasks, priority);
       let visible = topoAll;
       if (!expanded && topoAll.length > 4) {
@@ -3346,375 +2295,471 @@
         visible = topoAll.filter((t) => pickedIds.has(t.id));
       }
 
-      const gridCols = Math.min(3, Math.max(1, visible.length));
-      const grid = appendElement(deckCard, "div", `squad-pipeline-grid cols-${gridCols}`);
-
+      // 按拓扑阶段分组并用流向箭头串联（Stage 1 ──▶ Stage 2 ──▶ Stage 3；同阶段并行任务上下叠放）
+      const stagesMap = new Map();
       for (const t of visible) {
-        const tHarness = safeHarnessToken(t.assignee);
-        const stLower = String(t.status || "proposed").toLowerCase();
-        const isCurrentRunStep = Boolean(active && run?.taskId === t.id);
-        const matchedCharterRole =
-          charter?.roles?.find((r) => (t.role && r.id === t.role) || (!t.role && r.harness === t.assignee)) || null;
-        const boundSid = t.targetSessionId || matchedCharterRole?.sessionId || "";
-        const boundTitle = t.targetSessionTitle || matchedCharterRole?.sessionTitle || "";
+        const d = stageDepths.get(t.id) || 0;
+        if (!stagesMap.has(d)) stagesMap.set(d, []);
+        stagesMap.get(d).push(t);
+      }
+      const orderedStages = [...stagesMap.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
 
-        const pill = appendElement(
-          grid,
-          "article",
-          `dag-task-pill squad-step-card harness-${tHarness} st-${stLower}` + (isCurrentRunStep ? " is-active-step" : "")
+      const flowTrack = appendElement(deckCard, "div", "wf-flow-track");
+
+      orderedStages.forEach((stageTasks, stageIdx) => {
+        if (stageIdx > 0) {
+          const arrowWrap = appendElement(flowTrack, "div", "wf-flow-connector");
+          arrowWrap.setAttribute("aria-hidden", "true");
+          arrowWrap.innerHTML =
+            '<svg viewBox="0 0 24 14" fill="none"><path d="M1 7h19M15.5 2.5L20.5 7l-5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        }
+        const stageCol = appendElement(
+          flowTrack,
+          "div",
+          "wf-stage-col" + (stageTasks.length > 1 ? " is-parallel" : "")
         );
-        pill.dataset.taskId = t.id;
+        if (stageTasks.length > 1) {
+          appendElement(stageCol, "div", "wf-parallel-tag", `Parallel \u00b7 ${stageTasks.length}`);
+        }
 
-        const topRow = appendElement(pill, "div", "ssc-top");
-        const idLeft = appendElement(topRow, "div", "ssc-id-left");
-        appendElement(idLeft, "span", "ssc-step-num", String(stepNumberById.get(t.id) || 1));
-        const well = appendElement(idLeft, "span", `sc-vendor-well ${tHarness}`);
-        appendHarnessIcon(well, tHarness);
-        appendElement(idLeft, "span", "ssc-harness-lbl", HARNESS_SHORT[tHarness] || tHarness);
+        for (const t of stageTasks) {
+          const isEditingThis = wfEditUi.openKey === t.id;
+          const displayHarness = isEditingThis ? safeHarnessToken(wfEditUi.assignee) : safeHarnessToken(t.assignee);
+          const tHarness = safeHarnessToken(t.assignee);
+          const stLower = String(t.status || "proposed").toLowerCase();
+          const isCurrentRunStep = Boolean(active && run?.taskId === t.id);
+          const isLivePendingDispatch =
+            Boolean(t.dispatch) &&
+            (t.dispatch.canResolve === false ||
+              (t.dispatch.canResolve === undefined && t.dispatch.phase === "pending"));
+          const canEditNode =
+            Boolean(projPath) &&
+            !isLivePendingDispatch &&
+            !t.dispatch &&
+            !(active && isCurrentRunStep && ["running", "stopping"].includes(run?.phase));
+          const matchedCharterRole =
+            charter?.roles?.find((r) => (t.role && r.id === t.role) || (!t.role && r.harness === t.assignee)) || null;
+          const boundSid = t.targetSessionId || matchedCharterRole?.sessionId || "";
+          const boundTitle = t.targetSessionTitle || matchedCharterRole?.sessionTitle || "";
 
-        const stSpan = appendElement(topRow, "button", `dag-st st-${stLower}`, stLower.replace(/_/g, " ").toUpperCase());
-        stSpan.type = "button";
-        stSpan.dataset.focusId = `step:${t.id}:status`;
-        stSpan.disabled = Boolean(active || blocked(t));
-        stSpan.setAttribute("aria-label", t.title + " · " + t.status);
-        stSpan.title = blocked(t)
-          ? "Waiting on prerequisite step(s)"
-          : "Click to cycle step status";
-
-        const titleEl = appendElement(pill, "div", "ssc-title", t.title);
-        titleEl.dataset.tip = t.title;
-
-        const metaRow = appendElement(pill, "div", "ssc-meta-row");
-        if (boundSid) {
-          const sameAsTaskTitle = isDuplicateSessionTitle(t.title, boundTitle);
-          const sessionBtnLabel = sameAsTaskTitle
-            ? `\u2197 Open ${HARNESS_SHORT[tHarness] || tHarness} chat`
-            : `\u2197 ${boundTitle || boundSid.slice(0, 10)}`;
-          const sessBtn = appendElement(metaRow, "button", "ssc-session-btn", sessionBtnLabel);
-          sessBtn.type = "button";
-          sessBtn.dataset.focusId = `step:${t.id}:session`;
-          sessBtn.setAttribute(
-            "aria-label",
-            `Open bound ${HARNESS_NAMES[tHarness] || tHarness} conversation: ${boundTitle || boundSid}`
+          const pill = appendElement(
+            stageCol,
+            "article",
+            `dag-task-pill squad-step-card wf-node-card harness-${displayHarness} st-${stLower}` +
+              (isCurrentRunStep ? " is-active-step" : "") +
+              (isEditingThis ? " is-editing" : "")
           );
-          sessBtn.dataset.tip = `Open bound ${HARNESS_NAMES[tHarness] || tHarness} conversation: ${boundTitle || boundSid}`;
-          sessBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            vscode.postMessage({
-              type: "openSession",
-              harness: tHarness,
-              sessionId: boundSid,
-              projectPath: projPath,
+          pill.dataset.taskId = t.id;
+
+          const topRow = appendElement(pill, "div", "ssc-top");
+          const idLeft = appendElement(topRow, "div", "ssc-id-left");
+          appendElement(idLeft, "span", "ssc-step-num", String(stepNumberById.get(t.id) || 1));
+
+          if (canEditNode) {
+            const agentTrigger = appendElement(
+              idLeft,
+              "button",
+              `wf-agent-trigger harness-${displayHarness}` + (isEditingThis ? " is-open" : "")
+            );
+            agentTrigger.type = "button";
+            agentTrigger.dataset.focusId = `step:${t.id}:agent`;
+            agentTrigger.title = "Click to reassign this step (e.g. switch to Claude, Codex, or Antigravity) or edit its task";
+            agentTrigger.setAttribute("aria-expanded", String(isEditingThis));
+            const well = appendElement(agentTrigger, "span", `sc-vendor-well ${displayHarness}`);
+            appendHarnessIcon(well, displayHarness);
+            appendElement(agentTrigger, "span", "ssc-harness-lbl", HARNESS_SHORT[displayHarness] || displayHarness);
+            appendElement(agentTrigger, "span", "wf-agent-caret", "\u25be");
+            agentTrigger.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (wfEditUi.openKey === t.id) {
+                closeInlineTaskEditor();
+                renderStudioDagStrip(state.board || board, { force: true });
+                findSquadFocusTarget(studioDagStrip, `step:${t.id}:agent`)?.focus({ preventScroll: true });
+              } else {
+                openInlineTaskEditor(t, state.board || board);
+                renderStudioDagStrip(state.board || board, { force: true });
+                findSquadFocusTarget(studioDagStrip, `wf-input:${t.id}`)?.focus({ preventScroll: true });
+              }
             });
-          });
-        } else if (projPath) {
-          const bindBtn = appendElement(metaRow, "button", "ssc-session-btn unbound", "Bind conversation…");
-          bindBtn.type = "button";
-          bindBtn.dataset.focusId = `step:${t.id}:bind`;
-          bindBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            squadUi.workbenchOpen = true;
-            squadUi.draftRoles = null;
-            squadUi.draftBaseRevision = null;
-            squadUi.actionError = "";
-            squadUi.drawer = "roles";
-            squadUi.drawerSig = "";
-            renderStudioDagStrip(state.board || board);
-          });
-        }
-        if (blocked(t) && Array.isArray(t.dependsOn) && t.dependsOn.length) {
-          const depLabels = t.dependsOn.map((id) => `#${stepNumberById.get(id) || id} ${titleById.get(id) || ""}`.trim());
-          appendElement(metaRow, "span", "ssc-dep-tag", `After ${depLabels.join(", ")}`);
-        } else if (t.checkpointRequired && stLower === "proposed") {
-          appendElement(metaRow, "span", "ssc-dep-tag gate", t.permission === "workspace-write" ? "CLI Write Gate" : "Checkpoint");
-        }
+          } else {
+            const well = appendElement(idLeft, "span", `sc-vendor-well ${tHarness}`);
+            appendHarnessIcon(well, tHarness);
+            appendElement(idLeft, "span", "ssc-harness-lbl", HARNESS_SHORT[tHarness] || tHarness);
+          }
 
-        // 卡内摘要与详情完全服从宿主权威投影 cardDisplay；旧快照缺失该字段时仅做保守兼容，不推断返工或放行
-        const hasHostCardDisplay = Boolean(t.cardDisplay && typeof t.cardDisplay === "object");
-        const isReworkCard = Boolean(t.cardDisplay?.isReworkTarget);
-        const inlineSummary = hasHostCardDisplay
-          ? String(t.cardDisplay.inlineSummary || "")
-          : firstNonEmptyLine(t.dispatch?.error || (t.status === "done" ? t.resultSummary : "") || "");
-        if (inlineSummary) {
-          const sumEl = appendElement(pill, "div", "ssc-summary" + (isReworkCard ? " is-rework" : ""), inlineSummary);
-          sumEl.dataset.tip = inlineSummary;
-        }
+          const statusDisplay =
+            stLower === "done"
+              ? "DONE"
+              : stLower === "in_progress" || isCurrentRunStep
+                ? "RUNNING"
+                : stLower === "review_gate"
+                  ? "IN REVIEW"
+                  : blocked(t)
+                    ? "WAITING"
+                    : stLower === "approved"
+                      ? "APPROVED"
+                      : "READY";
+          const stSpan = appendElement(topRow, "button", `dag-st st-${stLower}`, statusDisplay);
+          stSpan.type = "button";
+          stSpan.dataset.focusId = `step:${t.id}:status`;
+          stSpan.disabled = Boolean(active || blocked(t));
+          stSpan.setAttribute("aria-label", t.title + " \u00b7 " + t.status);
+          stSpan.title = blocked(t) ? "Waiting on prerequisite step(s)" : "Click to cycle step status";
 
-        const detailSections = hasHostCardDisplay && Array.isArray(t.cardDisplay.details)
-          ? t.cardDisplay.details
-          : [];
-        const detailIdentity =
-          String(t.cardDisplay?.detailIdentity || "").trim() ||
-          `${t.cycleId || cycleId}|${t.cardVersion || ""}|${t.title || ""}|${t.assignee || ""}|${t.artifactId || ""}`;
-        const detailKey = `${scopeCyclePrefix}${t.id}|${detailIdentity}`;
-        const detailExpanded = detailSections.length > 0 && expandedTaskDetails.has(detailKey);
-        const safePanelId = `ssc-detail-${String(t.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+          const titleEl = appendElement(pill, "div", "ssc-title", t.title);
+          titleEl.dataset.tip = t.title;
 
-        // 只读详情展开控件与投递/状态变更按钮分离，避免发送中状态被误判为暴露可执行动作
-        if (detailSections.length > 0) {
-          const detailWrap = appendElement(pill, "div", "ssc-detail-wrap");
-          const baseToggleLabel = String(t.cardDisplay?.toggleLabel || (isReworkCard ? "View feedback" : "Details"));
-          const detailBtnLabel = detailExpanded
-            ? baseToggleLabel === "View feedback"
-              ? "Hide feedback"
-              : "Hide details"
-            : baseToggleLabel;
-          const detailBtn = appendElement(
-            detailWrap,
-            "button",
-            "ssc-detail-toggle" + (isReworkCard ? " is-rework" : "") + (detailExpanded ? " is-open" : ""),
-            detailBtnLabel
-          );
-          detailBtn.type = "button";
-          detailBtn.dataset.focusId = `detail:${t.id}`;
-          detailBtn.dataset.detailKey = detailKey;
-          detailBtn.setAttribute("aria-expanded", String(detailExpanded));
-          detailBtn.setAttribute("aria-controls", safePanelId);
-          detailBtn.setAttribute("aria-label", `${detailBtnLabel} for ${t.title}`);
-          const collapseAndReturnFocus = () => {
-            if (!expandedTaskDetails.has(detailKey)) return;
-            expandedTaskDetails.delete(detailKey);
-            expandedDetailScrollTop.delete(detailKey);
-            renderStudioDagStrip(state.board || board);
-            findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), `detail:${t.id}`)?.focus({
-              preventScroll: true,
+          // 清晰标明「从谁到谁」的上下游流向关系 + 绑定的原生对话跳转入口
+          const metaRow = appendElement(pill, "div", "ssc-meta-row");
+          const upTasks = (t.dependsOn || []).map((id) => taskById.get(id)).filter(Boolean);
+          const downTasks = downstreamById.get(t.id) || [];
+          const flowParts = [];
+          if (upTasks.length > 0) {
+            const fromStr = upTasks
+              .map((u) => `#${stepNumberById.get(u.id) || u.id} ${HARNESS_SHORT[safeHarnessToken(u.assignee)] || u.assignee}`)
+              .join(", ");
+            flowParts.push(`From ${fromStr}`);
+          }
+          if (downTasks.length > 0) {
+            const toStr = downTasks
+              .map((d) => `#${stepNumberById.get(d.id) || d.id} ${HARNESS_SHORT[safeHarnessToken(d.assignee)] || d.assignee}`)
+              .join(", ");
+            flowParts.push(`\u2192 ${toStr}`);
+          }
+          if (flowParts.length > 0) {
+            appendElement(metaRow, "span", "ssc-dep-tag wf-flow-rel", flowParts.join("  "));
+          }
+          if (t.checkpointRequired && stLower === "proposed") {
+            appendElement(
+              metaRow,
+              "span",
+              "ssc-dep-tag gate",
+              t.permission === "workspace-write" ? "CLI Write Gate" : "Checkpoint"
+            );
+          }
+          if (boundSid) {
+            const sameAsTaskTitle = isDuplicateSessionTitle(t.title, boundTitle);
+            const sessionBtnLabel = sameAsTaskTitle
+              ? `\u2197 ${HARNESS_SHORT[tHarness] || tHarness} chat`
+              : `\u2197 ${boundTitle || boundSid.slice(0, 10)}`;
+            const sessBtn = appendElement(metaRow, "button", "ssc-session-btn", sessionBtnLabel);
+            sessBtn.type = "button";
+            sessBtn.dataset.focusId = `step:${t.id}:session`;
+            sessBtn.setAttribute(
+              "aria-label",
+              `Open bound ${HARNESS_NAMES[tHarness] || tHarness} conversation: ${boundTitle || boundSid}`
+            );
+            sessBtn.dataset.tip = `Open bound ${HARNESS_NAMES[tHarness] || tHarness} conversation: ${boundTitle || boundSid}`;
+            sessBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              vscode.postMessage({
+                type: "openSession",
+                harness: tHarness,
+                sessionId: boundSid,
+                projectPath: projPath,
+              });
             });
-          };
-          detailBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (expandedTaskDetails.has(detailKey)) {
+          }
+          if (!metaRow.childNodes.length) metaRow.remove();
+
+          if (isEditingThis) {
+            renderNodeInlineEditor(pill, t, {
+              board,
+              scope,
+              topoAll: topoOrderAll,
+              stepNumberById,
+              doneSet: done,
+              active,
+            });
+          }
+
+          const hasHostCardDisplay = Boolean(t.cardDisplay && typeof t.cardDisplay === "object");
+          const isReworkCard = Boolean(t.cardDisplay?.isReworkTarget);
+          const inlineSummary = hasHostCardDisplay
+            ? String(t.cardDisplay.inlineSummary || "")
+            : firstNonEmptyLine(t.dispatch?.error || (t.status === "done" ? t.resultSummary : "") || "");
+          if (inlineSummary) {
+            const sumEl = appendElement(pill, "div", "ssc-summary" + (isReworkCard ? " is-rework" : ""), inlineSummary);
+            sumEl.dataset.tip = inlineSummary;
+          }
+
+          const detailSections = hasHostCardDisplay && Array.isArray(t.cardDisplay.details)
+            ? t.cardDisplay.details
+            : [];
+          const detailIdentity =
+            String(t.cardDisplay?.detailIdentity || "").trim() ||
+            `${t.cycleId || cycleId}|${t.cardVersion || ""}|${t.title || ""}|${t.assignee || ""}|${t.artifactId || ""}`;
+          const detailKey = `${scopeCyclePrefix}${t.id}|${detailIdentity}`;
+          const detailExpanded = detailSections.length > 0 && expandedTaskDetails.has(detailKey);
+          const safePanelId = `ssc-detail-${String(t.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+          if (detailSections.length > 0) {
+            const detailWrap = appendElement(pill, "div", "ssc-detail-wrap");
+            const baseToggleLabel = String(t.cardDisplay?.toggleLabel || (isReworkCard ? "View feedback" : "Details"));
+            const detailBtnLabel = detailExpanded
+              ? baseToggleLabel === "View feedback"
+                ? "Hide feedback"
+                : "Hide details"
+              : baseToggleLabel;
+            const detailBtn = appendElement(
+              detailWrap,
+              "button",
+              "ssc-detail-toggle" + (isReworkCard ? " is-rework" : "") + (detailExpanded ? " is-open" : ""),
+              detailBtnLabel
+            );
+            detailBtn.type = "button";
+            detailBtn.dataset.focusId = `detail:${t.id}`;
+            detailBtn.dataset.detailKey = detailKey;
+            detailBtn.setAttribute("aria-expanded", String(detailExpanded));
+            detailBtn.setAttribute("aria-controls", safePanelId);
+            detailBtn.setAttribute("aria-label", `${detailBtnLabel} for ${t.title}`);
+            const collapseAndReturnFocus = () => {
+              if (!expandedTaskDetails.has(detailKey)) return;
               expandedTaskDetails.delete(detailKey);
               expandedDetailScrollTop.delete(detailKey);
-            } else {
-              expandedTaskDetails.add(detailKey);
-            }
-            renderStudioDagStrip(state.board || board);
-            findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), `detail:${t.id}`)?.focus({
-              preventScroll: true,
-            });
-          });
-          detailBtn.addEventListener("keydown", (e) => {
-            if (e.key === "Escape" && expandedTaskDetails.has(detailKey)) {
-              e.preventDefault();
+              renderStudioDagStrip(state.board || board);
+              findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), `detail:${t.id}`)?.focus({
+                preventScroll: true,
+              });
+            };
+            detailBtn.addEventListener("click", (e) => {
               e.stopPropagation();
-              collapseAndReturnFocus();
-            }
-          });
-          if (detailExpanded) {
-            const detailPanel = appendElement(detailWrap, "div", "ssc-detail-panel");
-            detailPanel.id = safePanelId;
-            detailPanel.setAttribute("role", "region");
-            detailPanel.setAttribute("aria-label", `Details for ${t.title}`);
-            detailPanel.tabIndex = 0;
-            detailPanel.dataset.focusId = `detail-panel:${t.id}`;
-            detailPanel.dataset.detailKey = detailKey;
-            for (const sec of detailSections) {
-              const secWrap = appendElement(detailPanel, "div", "ssc-detail-section");
-              appendElement(secWrap, "div", "ssc-detail-kicker", sec.label);
-              appendElement(secWrap, "div", "ssc-detail-body", sec.text);
-              if (sec.truncated) {
-                appendElement(
-                  secWrap,
-                  "div",
-                  "ssc-detail-trunc",
-                  `Truncated at card preview limit (${sec.totalChars} chars total). Use "View plan" for full text.`
-                );
+              if (expandedTaskDetails.has(detailKey)) {
+                expandedTaskDetails.delete(detailKey);
+                expandedDetailScrollTop.delete(detailKey);
+              } else {
+                expandedTaskDetails.add(detailKey);
               }
-            }
-            detailPanel.addEventListener(
-              "scroll",
-              () => {
-                expandedDetailScrollTop.set(detailKey, detailPanel.scrollTop || 0);
-              },
-              { passive: true }
-            );
-            detailPanel.addEventListener("keydown", (e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                collapseAndReturnFocus();
-              }
+              renderStudioDagStrip(state.board || board);
+              findSquadFocusTarget(studioDagStrip.querySelector(".squad-live-deck"), `detail:${t.id}`)?.focus({
+                preventScroll: true,
+              });
             });
-            pill.addEventListener("keydown", (e) => {
+            detailBtn.addEventListener("keydown", (e) => {
               if (e.key === "Escape" && expandedTaskDetails.has(detailKey)) {
                 e.preventDefault();
                 e.stopPropagation();
                 collapseAndReturnFocus();
               }
             });
+            if (detailExpanded) {
+              const detailPanel = appendElement(detailWrap, "div", "ssc-detail-panel");
+              detailPanel.id = safePanelId;
+              detailPanel.setAttribute("role", "region");
+              detailPanel.setAttribute("aria-label", `Details for ${t.title}`);
+              detailPanel.tabIndex = 0;
+              detailPanel.dataset.focusId = `detail-panel:${t.id}`;
+              detailPanel.dataset.detailKey = detailKey;
+              for (const sec of detailSections) {
+                const secWrap = appendElement(detailPanel, "div", "ssc-detail-section");
+                appendElement(secWrap, "div", "ssc-detail-kicker", sec.label);
+                appendElement(secWrap, "div", "ssc-detail-body", sec.text);
+                if (sec.truncated) {
+                  const truncRow = appendElement(secWrap, "div", "ssc-detail-trunc");
+                  appendElement(truncRow, "span", "", `Truncated at card preview limit (${sec.totalChars} chars). `);
+                  const fullLogBtn = appendElement(truncRow, "button", "wf-full-log-link", "Open full text \u2197");
+                  fullLogBtn.type = "button";
+                  fullLogBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    vscode.postMessage({
+                      ...scope,
+                      type: "workflowAction",
+                      action: "details",
+                      version: board.taskBoard?.version || "",
+                    });
+                  });
+                }
+              }
+              detailPanel.addEventListener(
+                "scroll",
+                () => {
+                  expandedDetailScrollTop.set(detailKey, detailPanel.scrollTop || 0);
+                },
+                { passive: true }
+              );
+              detailPanel.addEventListener("keydown", (e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  collapseAndReturnFocus();
+                }
+              });
+              pill.addEventListener("keydown", (e) => {
+                if (e.key === "Escape" && expandedTaskDetails.has(detailKey)) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  collapseAndReturnFocus();
+                }
+              });
+            }
           }
-        }
 
-        const actRow = appendElement(pill, "div", "ssc-actions");
-        const isLivePendingDispatch =
-          Boolean(t.dispatch) &&
-          (t.dispatch.canResolve === false ||
-            (t.dispatch.canResolve === undefined && t.dispatch.phase === "pending"));
-        const goSpan = document.createElement("button");
-        goSpan.type = "button";
-        goSpan.className = "dag-go";
-        goSpan.dataset.focusId = `step:${t.id}:go`;
-        goSpan.textContent = t.dispatch
-          ? isLivePendingDispatch
-            ? "Sending\u2026"
-            : {
-                pending: "Check delivery",
-                unknown: "Check delivery",
-                prefill: "Press Enter",
-                "clipboard-fallback": "Paste & send",
-                terminal: "Check terminal",
-              }[t.dispatch.phase] || "Check delivery"
-          : `Send \u2192 ${HARNESS_SHORT[tHarness] || tHarness}`;
-        if (t.dispatch) {
-          goSpan.disabled = isLivePendingDispatch;
-          goSpan.title = isLivePendingDispatch
-            ? "Side Chat delivery is currently in flight."
-            : "Check the native chat, then click to confirm delivery or retry.";
-        }
-        goSpan.addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (isLivePendingDispatch) return;
-          vscode.postMessage({
-            type: "dispatchDagTask",
-            ...scope,
-            taskId: t.id,
-            expectedTaskVersion: t.cardVersion,
-          });
-        });
-
-        stSpan.addEventListener("click", (e) => {
-          e.stopPropagation();
+          const actRow = appendElement(pill, "div", "ssc-actions");
+          const goSpan = document.createElement("button");
+          goSpan.type = "button";
+          goSpan.className = "dag-go";
+          goSpan.dataset.focusId = `step:${t.id}:go`;
+          goSpan.textContent = t.dispatch
+            ? isLivePendingDispatch
+              ? "Sending\u2026"
+              : {
+                  pending: "Check delivery",
+                  unknown: "Check delivery",
+                  prefill: "Press Enter",
+                  "clipboard-fallback": "Paste & send",
+                  terminal: "Check terminal",
+                }[t.dispatch.phase] || "Check delivery"
+            : `Send \u2192 ${HARNESS_SHORT[tHarness] || tHarness}`;
           if (t.dispatch) {
-            if (projPath && !isLivePendingDispatch) goSpan.click();
-            return;
+            goSpan.disabled = isLivePendingDispatch;
+            goSpan.title = isLivePendingDispatch
+              ? "Side Chat delivery is currently in flight."
+              : "Check the native chat, then click to confirm delivery or retry.";
           }
-          vscode.postMessage({
-            type: "cycleDagTaskStatus",
-            ...scope,
-            taskId: t.id,
-            currentStatus: t.status,
-            expectedTaskVersion: t.cardVersion,
-          });
-        });
-
-        if (projPath && !active && !blocked(t)) {
-          if (t.dispatch) {
-            actRow.appendChild(goSpan);
-            if (!isLivePendingDispatch) {
-              const sentConfirmBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark sent");
-              sentConfirmBtn.type = "button";
-              sentConfirmBtn.dataset.focusId = `step:${t.id}:sent`;
-              sentConfirmBtn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                vscode.postMessage({
-                  type: "resolveTaskDispatch",
-                  ...scope,
-                  taskId: t.id,
-                  expectedTaskVersion: t.cardVersion,
-                  outcome: "sent",
-                });
-              });
-              const retryAllowBtn = appendElement(actRow, "button", "ssc-act-btn", "Allow retry");
-              retryAllowBtn.type = "button";
-              retryAllowBtn.dataset.focusId = `step:${t.id}:retry`;
-              retryAllowBtn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                vscode.postMessage({
-                  type: "resolveTaskDispatch",
-                  ...scope,
-                  taskId: t.id,
-                  expectedTaskVersion: t.cardVersion,
-                  outcome: "not_sent",
-                });
-              });
-            }
-          } else {
-            if (t.checkpointRequired && stLower === "proposed") {
-              const approveBtn = appendElement(actRow, "button", "ssc-act-btn primary", "Approve");
-              approveBtn.type = "button";
-              approveBtn.dataset.focusId = `step:${t.id}:approve`;
-              approveBtn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                vscode.postMessage({
-                  type: "setDagTaskStatus",
-                  ...scope,
-                  taskId: t.id,
-                  currentStatus: t.status,
-                  nextStatus: "approved",
-                  expectedTaskVersion: t.cardVersion,
-                });
-              });
-            }
-            if (
-              t.permission !== "workspace-write" &&
-              (stLower === "approved" || (stLower === "proposed" && !t.checkpointRequired))
-            ) {
-              actRow.appendChild(goSpan);
-            }
-            if (stLower === "in_progress" || stLower === "review_gate") {
-              const doneBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark done");
-              doneBtn.type = "button";
-              doneBtn.dataset.focusId = `step:${t.id}:done`;
-              doneBtn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                vscode.postMessage({
-                  type: "setDagTaskStatus",
-                  ...scope,
-                  taskId: t.id,
-                  currentStatus: t.status,
-                  nextStatus: "done",
-                  expectedTaskVersion: t.cardVersion,
-                });
-              });
-            }
-          }
-        }
-
-        if (!actRow.childNodes.length) {
-          actRow.remove();
-        }
-      }
-    } else if (activeSquad && Array.isArray(activeSquad.roles) && activeSquad.roles.length > 0) {
-      const rosterCols = Math.min(3, Math.max(1, activeSquad.roles.length));
-      const rosterGrid = appendElement(deckCard, "div", `squad-pipeline-grid cols-${rosterCols}`);
-      activeSquad.roles.forEach((r, idx) => {
-        const rHarness = safeHarnessToken(r.harness);
-        const card = appendElement(rosterGrid, "article", `squad-step-card is-standing-by harness-${rHarness}`);
-        const topRow = appendElement(card, "div", "ssc-top");
-        const idLeft = appendElement(topRow, "div", "ssc-id-left");
-        appendElement(idLeft, "span", "ssc-step-num", String(idx + 1));
-        const well = appendElement(idLeft, "span", `sc-vendor-well ${rHarness}`);
-        appendHarnessIcon(well, rHarness);
-        appendElement(idLeft, "span", "ssc-harness-lbl", HARNESS_SHORT[rHarness] || rHarness);
-        appendElement(
-          topRow,
-          "span",
-          "ssc-ready-tag" + (charter && r.sessionId && r.notified === false ? " pending" : ""),
-          charter && r.sessionId && r.notified === false ? "ROLE UPDATED" : "STANDING BY"
-        );
-        appendElement(card, "div", "ssc-title", r.title);
-        if (r.sessionId) {
-          const metaRow = appendElement(card, "div", "ssc-meta-row");
-          const sessBtn = appendElement(
-            metaRow,
-            "button",
-            "ssc-session-btn",
-            `\u2197 ${r.sessionTitle || r.sessionId.slice(0, 10)}`
-          );
-          sessBtn.type = "button";
-          sessBtn.addEventListener("click", () =>
+          goSpan.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (isLivePendingDispatch) return;
             vscode.postMessage({
-              type: "openSession",
-              harness: rHarness,
-              sessionId: r.sessionId,
-              projectPath: projPath,
-            })
-          );
-        }
-        if (r.responsibilities) {
-          appendElement(card, "div", "ssc-summary", r.responsibilities);
+              type: "dispatchDagTask",
+              ...scope,
+              taskId: t.id,
+              expectedTaskVersion: t.cardVersion,
+            });
+          });
+
+          stSpan.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (t.dispatch) {
+              if (projPath && !isLivePendingDispatch) goSpan.click();
+              return;
+            }
+            vscode.postMessage({
+              type: "cycleDagTaskStatus",
+              ...scope,
+              taskId: t.id,
+              currentStatus: t.status,
+              expectedTaskVersion: t.cardVersion,
+            });
+          });
+
+          if (!isEditingThis && projPath && !active && !blocked(t)) {
+            if (t.dispatch) {
+              actRow.appendChild(goSpan);
+              if (!isLivePendingDispatch) {
+                const sentConfirmBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark sent");
+                sentConfirmBtn.type = "button";
+                sentConfirmBtn.dataset.focusId = `step:${t.id}:sent`;
+                sentConfirmBtn.addEventListener("click", (e) => {
+                  e.stopPropagation();
+                  vscode.postMessage({
+                    type: "resolveTaskDispatch",
+                    ...scope,
+                    taskId: t.id,
+                    expectedTaskVersion: t.cardVersion,
+                    outcome: "sent",
+                  });
+                });
+                const retryAllowBtn = appendElement(actRow, "button", "ssc-act-btn", "Allow retry");
+                retryAllowBtn.type = "button";
+                retryAllowBtn.dataset.focusId = `step:${t.id}:retry`;
+                retryAllowBtn.addEventListener("click", (e) => {
+                  e.stopPropagation();
+                  vscode.postMessage({
+                    type: "resolveTaskDispatch",
+                    ...scope,
+                    taskId: t.id,
+                    expectedTaskVersion: t.cardVersion,
+                    outcome: "not_sent",
+                  });
+                });
+              }
+            } else {
+              if (t.checkpointRequired && stLower === "proposed") {
+                const approveBtn = appendElement(actRow, "button", "ssc-act-btn primary", "Approve");
+                approveBtn.type = "button";
+                approveBtn.dataset.focusId = `step:${t.id}:approve`;
+                approveBtn.addEventListener("click", (e) => {
+                  e.stopPropagation();
+                  vscode.postMessage({
+                    type: "setDagTaskStatus",
+                    ...scope,
+                    taskId: t.id,
+                    currentStatus: t.status,
+                    nextStatus: "approved",
+                    expectedTaskVersion: t.cardVersion,
+                  });
+                });
+              }
+              if (
+                t.permission !== "workspace-write" &&
+                (stLower === "approved" || (stLower === "proposed" && !t.checkpointRequired))
+              ) {
+                actRow.appendChild(goSpan);
+              }
+              if (stLower === "in_progress" || stLower === "review_gate") {
+                const doneBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark done");
+                doneBtn.type = "button";
+                doneBtn.dataset.focusId = `step:${t.id}:done`;
+                doneBtn.addEventListener("click", (e) => {
+                  e.stopPropagation();
+                  vscode.postMessage({
+                    type: "setDagTaskStatus",
+                    ...scope,
+                    taskId: t.id,
+                    currentStatus: t.status,
+                    nextStatus: "done",
+                    expectedTaskVersion: t.cardVersion,
+                  });
+                });
+              }
+            }
+          }
+
+          if (!isEditingThis && canEditNode) {
+            const editBtn = appendElement(actRow, "button", "ssc-act-btn ghost wf-edit-btn", "Edit");
+            editBtn.type = "button";
+            editBtn.dataset.focusId = `step:${t.id}:edit`;
+            editBtn.title = "Temporarily reassign assistant or edit this step";
+            editBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openInlineTaskEditor(t, state.board || board);
+              renderStudioDagStrip(state.board || board, { force: true });
+              findSquadFocusTarget(studioDagStrip, `wf-input:${t.id}`)?.focus({ preventScroll: true });
+            });
+          }
+
+          if (!actRow.childNodes.length) {
+            actRow.remove();
+          }
         }
       });
+
+      if (wfEditUi.openKey === "__new__" && projPath) {
+        if (orderedStages.length > 0) {
+          const arrowWrap = appendElement(flowTrack, "div", "wf-flow-connector");
+          arrowWrap.setAttribute("aria-hidden", "true");
+          arrowWrap.innerHTML =
+            '<svg viewBox="0 0 24 14" fill="none"><path d="M1 7h19M15.5 2.5L20.5 7l-5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        }
+        const addCol = appendElement(flowTrack, "div", "wf-stage-col");
+        const addCard = appendElement(
+          addCol,
+          "article",
+          `squad-step-card wf-node-card is-editing harness-${safeHarnessToken(wfEditUi.assignee || "claude")}`
+        );
+        const topRow = appendElement(addCard, "div", "ssc-top");
+        const idLeft = appendElement(topRow, "div", "ssc-id-left");
+        appendElement(idLeft, "span", "ssc-step-num", "+");
+        appendElement(idLeft, "span", "ssc-harness-lbl", "NEW STEP");
+        renderNodeInlineEditor(addCard, null, {
+          board,
+          scope,
+          topoAll: topoOrderAll,
+          stepNumberById,
+          doneSet: done,
+          active,
+        });
+      }
     }
 
     if (room || deliverables.length > 0) {
@@ -3751,8 +2796,6 @@
       const savedScroll = expandedDetailScrollTop.get(openPanel.dataset.detailKey);
       if (savedScroll > 0 && openPanel.scrollTop !== savedScroll) openPanel.scrollTop = savedScroll;
     }
-
-    renderSquadInlineDrawer(drawerHost, board, scope);
   }
 
   // 串联渲染中央 Nexus 任务看板的全部区块（面包屑、待确认条、联动条、DAG、并行流、舞台卡、速回卡、Git 改动与模型用量）
@@ -3846,13 +2889,34 @@
     return box;
   }
 
-  // 将文章配图挂载到容器内（支持懒加载，加载报错时自动降级为排版占位图板）
+  // 将文章配图挂载到容器内（支持懒加载；在无外网权限的宿主沙盒帧内自动经受信任工作线程安全代理为栅格 data URL）
   function mountImage(container, item, eager = false) {
     container.innerHTML = "";
+    const mountSeq = (container.__mhhImgSeq = (container.__mhhImgSeq || 0) + 1);
     let source;
     try { source = new URL(item.image); } catch { /* 缺图或相对链接使用本地占位图。 */ }
     if (source?.protocol !== "https:" || source.username || source.password) {
       container.appendChild(createFallbackPlate(item));
+      return;
+    }
+    if (typeof window.__MHH_RESOLVE_EXTERNAL_IMAGE__ === "function") {
+      container.appendChild(createFallbackPlate(item));
+      Promise.resolve(window.__MHH_RESOLVE_EXTERNAL_IMAGE__(source.href))
+        .then((dataUrl) => {
+          if (container.__mhhImgSeq !== mountSeq) return;
+          if (typeof dataUrl !== "string" || !/^data:image\/(jpeg|png|webp|gif|avif);base64,/i.test(dataUrl)) return;
+          const img = document.createElement("img");
+          img.src = dataUrl;
+          img.alt = item.title;
+          img.addEventListener("error", () => {
+            if (container.__mhhImgSeq !== mountSeq) return;
+            container.innerHTML = "";
+            container.appendChild(createFallbackPlate(item));
+          });
+          container.innerHTML = "";
+          container.appendChild(img);
+        })
+        .catch(() => {});
       return;
     }
     const img = document.createElement("img");
@@ -4243,10 +3307,8 @@
     }
   });
 
-  window.addEventListener("message", (event) => {
-    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
-    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
-    const msg = event.data;
+  // 处理宿主下发的看板、工作流编辑回执、模式切换与资讯简报消息（VS Code 同源 postMessage 与 Orca 沙盒桥接共用）
+  function handleHostMessage(msg) {
     if (!msg || typeof msg !== "object") return;
 
     if (msg.type === "nexusState" && msg.board) {
@@ -4267,129 +3329,34 @@
           pendingRestoredScrollY = 0;
         }
       }
-    } else if (msg.type === "squadActionResult") {
-      // 严格校验回执归属的项目键、操作类型与动作编号；若属于已切走的后台项目草稿，则按动作编号推进该后台项目基线而不影响当前活跃项目
-      const hasProjectScope =
-        msg.projectId !== undefined || msg.projectPath !== undefined || msg.projectName !== undefined;
-      const resultKey = hasProjectScope
-        ? `${msg.projectId || ""}|${msg.projectPath || ""}|${msg.projectName || ""}`
-        : "";
+    } else if (msg.type === "workflowEditResult") {
+      // 按动作编号与项目键核对单步编辑回执：若提交后用户又继续打字，绝不关闭或清空新草稿
       const actionId = String(msg.clientActionId || "");
-      const tracked = actionId ? squadUi.pendingActions.get(actionId) : null;
-      if (actionId && !tracked) {
-        return;
-      }
-      if (hasProjectScope && tracked && tracked.projectKey !== resultKey) {
-        squadUi.pendingActions.delete(actionId);
-        return;
-      }
-      const isCurrentProject = tracked
-        ? tracked.projectKey === squadUi.projectKey
-        : !hasProjectScope || resultKey === squadUi.projectKey;
-      if (!isCurrentProject && !tracked) {
-        return;
-      }
-      if (actionId) {
-        squadUi.pendingActions.delete(actionId);
-      }
-      const targetState = isCurrentProject ? squadUi : squadDraftsByProject.get(tracked.projectKey);
-      if (!targetState) {
-        return;
-      }
-      if (msg.action === "savePresetInline" || msg.action === "deletePresetInline") {
-        if (msg.ok) {
-          if (msg.action === "savePresetInline") {
-            const tplEditedSinceSubmit =
-              tracked &&
-              tracked.templateEditSeq !== undefined &&
-              targetState.templateEditSeq !== tracked.templateEditSeq;
-            if (!tplEditedSinceSubmit) {
-              targetState.templateSaveOpen = false;
-              targetState.templateSaveName = "";
-            }
-          }
-          targetState.actionError = "";
-        } else {
-          targetState.actionError = String(msg.error || "Template action could not be completed.");
-        }
-        if (isCurrentProject) {
-          squadUi.drawerSig = "";
-          if (state.mode === "nexus" && state.board) {
-            renderStudioDagStrip(state.board);
-          }
-        }
-        return;
-      }
-      const submittedEditSeq = tracked ? tracked.editSeq : null;
-      const submittedBaseRev = tracked ? tracked.baseRevision : null;
-      const submittedBaseBoardVer = tracked ? tracked.baseBoardVersion : "";
+      const tracked = actionId ? wfEditUi.pendingActions.get(actionId) : null;
+      if (actionId) wfEditUi.pendingActions.delete(actionId);
+      if (actionId && !tracked) return;
+      const isCurrent = tracked ? tracked.projectKey === wfEditUi.projectKey : true;
+      const target = isCurrent ? wfEditUi : wfEditDraftsByProject.get(tracked.projectKey);
+      if (!target) return;
+      const editedSinceSubmit =
+        (tracked && tracked.editSeq !== undefined && target.editSeq !== tracked.editSeq) ||
+        (isCurrent && wfEditUi.isComposing);
       if (msg.ok) {
-        // 仅使用本次提交回执明确返回的 charterRevision 推进对应项目窗口基线版本；若另一窗口已继续推进更高版本，保留较低基线以触发冲突提示
-        const editedAfterSubmit =
-          (submittedEditSeq !== null && targetState.draftEditSeq !== submittedEditSeq) ||
-          (isCurrentProject && Boolean(squadUi.isComposingInput));
-        if (editedAfterSubmit) {
-          if (Number.isInteger(msg.charterRevision)) {
-            if (targetState.draftBaseRevision === null || targetState.draftBaseRevision === submittedBaseRev) {
-              targetState.draftBaseRevision = msg.charterRevision;
-            }
-            if (targetState.summonBaseRevision === null || targetState.summonBaseRevision === submittedBaseRev) {
-              targetState.summonBaseRevision = msg.charterRevision;
-            }
+        if (editedSinceSubmit) {
+          if (msg.cardVersion && target.openKey === (tracked?.openKey || msg.taskId)) {
+            target.expectedTaskVersion = msg.cardVersion;
           }
-          const nextBoardVer = typeof msg.boardVersion === "string" ? msg.boardVersion : "";
-          if (
-            nextBoardVer &&
-            (!targetState.summonBaseBoardVersion || targetState.summonBaseBoardVersion === submittedBaseBoardVer)
-          ) {
-            targetState.summonBaseBoardVersion = nextBoardVer;
-          }
-        } else if (msg.action === "summonSquadInline") {
-          targetState.summonGoal = "";
-          targetState.summonBaseRevision = null;
-          targetState.summonBaseBoardVersion = "";
-          targetState.draftRoles = null;
-          targetState.draftPresetSource = "";
-          targetState.draftPresetDigest = "";
-          targetState.draftBaseRevision = null;
-          targetState.drawer = "";
-          targetState.workbenchOpen = false;
-        } else if (msg.action === "saveCharterInline") {
-          // 仅保存项目编队角色时保留尚未召集的已输入任务目标，并将下次召集默认切到刚保存的项目现役编队
-          targetState.summonPresetSelection = "active";
-          targetState.summonBaseRevision = null;
-          targetState.summonBaseBoardVersion = "";
-          targetState.draftRoles = null;
-          targetState.draftPresetSource = "";
-          targetState.draftPresetDigest = "";
-          targetState.draftBaseRevision = null;
-          targetState.drawer = "";
-          targetState.workbenchOpen = false;
-        } else if (msg.action === "clearCharterInline") {
-          if (targetState.summonPresetSelection === "active") {
-            targetState.summonPresetSelection = "";
-          }
-          targetState.summonBaseRevision = null;
-          targetState.summonBaseBoardVersion = "";
-          targetState.draftRoles = null;
-          targetState.draftPresetSource = "";
-          targetState.draftPresetDigest = "";
-          targetState.draftBaseRevision = null;
-          targetState.drawer = "";
-          targetState.workbenchOpen = false;
-        }
-        targetState.actionError = "";
-        if (isCurrentProject) {
-          squadUi.drawerSig = "";
+          target.error = "";
+        } else {
+          target.openKey = "";
+          target.error = "";
         }
       } else {
-        targetState.actionError = String(msg.error || "Squad action could not be completed. Review the latest state.");
-        if (isCurrentProject) {
-          squadUi.drawerSig = "";
-        }
+        target.error = String(msg.error || "Unable to update workflow step.");
       }
-      if (isCurrentProject && state.mode === "nexus" && state.board) {
-        renderStudioDagStrip(state.board);
+      if (isCurrent && state.mode === "nexus" && state.board) {
+        lastSquadLiveSig = "";
+        renderStudioDagStrip(state.board, { force: true });
       }
     } else if (msg.type === "switchMode" && msg.mode) {
       setMode(msg.mode === "briefing" ? "briefing" : "nexus");
@@ -4433,7 +3400,17 @@
         }
       }
     }
+  }
+
+  window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
+    handleHostMessage(event.data);
   });
+
+  if (typeof vscode.onHostMessage === "function") {
+    vscode.onHostMessage(handleHostMessage);
+  }
 
   if (state.mode === "briefing") {
     setMode("briefing");

@@ -51,9 +51,9 @@ Open **…** on a conversation and choose **Continue Work**, **Hand Off Session*
 
 Hub does not send a task, discover Skydive sessions, read the clipboard or access Skydive storage. The result stays in group memory, separate from native chats and project shared memory. Drafts are temporary. If a source changes before copying, keep any edits you need and refresh the panel. If the project uses an older memory directory or Hub cannot verify the file’s project, paste selected notes manually.
 
-## On-call squad, role sync and workflows
+## Zero-config multi-agent allocation and visual workflow board
 
-Open the project folder as a trusted local VS Code workspace. The Nexus topbar keeps an on-call **Squad** pill inline next to Terminal and **Memory ↗** (without taking an extra row when idle). Click **Squad** to summon a task-matched multi-agent formation (for example **Build → Review, QA & Release** or **Diagnose → Fix → Regression Gate**), bind persistent project conversations, or save your role division as a reusable preset across projects. When an assistant's duty changes, Hub updates `SHARED_MEMORY.md` and can notify bound sessions directly in Side Chat—or an assistant can orchestrate this via `hub_squad_orchestrate` and `hub_task_propose_dag`.
+Open the project folder as a trusted local VS Code workspace. You do not need to configure roles or presets upfront: assign multi-agent work naturally in any active conversation (for example asking Antigravity to implement a module and Claude or Codex to review it), and the assistant coordinates `SHARED_MEMORY.md`, task dependencies and Side Chat handoffs automatically in the background via `hub_task_propose_dag`, `hub_squad_orchestrate` and `hub_handoff_to_session`. When a workflow is active, Nexus renders a single rectangular **Workflow** board showing who is doing what, who goes first and next, and directional handoffs (`From #1 AGY → #2 Claude`). Click any step's assistant pill or **Edit** button (or **+ Step**) to reassign work on the fly—such as switching a step to Claude for review or implementation—without leaving the board.
 
 - **Optional review loop** lets a reviewer return work to the builder. Set a limit of 1–8 rounds (default 3). If changes are still needed at the limit, the loop stops. A passing review waits for your final approval. Hub never commits or publishes from this loop.
 - **Review every step** asks before each run and before sharing each result. **Run the plan** passes accepted results to direct dependants automatically. Codex workspace edits always stop for approval and acceptance. Run on a clean branch if you need to undo edits.
@@ -67,12 +67,9 @@ Use current signed-in local CLIs for the selected providers. They can read proje
 | I want to… | macOS | Windows / Linux |
 | --- | --- | --- |
 | Search projects, chats and files | ⌥⌘P | Ctrl+Alt+P |
-| Jump to an earlier prompt | ⌥⌘T | Ctrl+Alt+T |
 | Attach files or folders to Side Chat | ⌥⌘A | Ctrl+Alt+A |
 | Discuss selected code | ⌥⌘K | Ctrl+Alt+K |
 | Open Nexus for activity, changes and AI news | ⌥⌘H | Ctrl+Alt+H |
-
-**Find a turn.** Hover over the left edge of Side Chat, scroll or enter a turn number. If the native chat cannot reach the right message quickly, Hub shows the matching local question and reply. Choose **Try in chat** to request another native jump. Codex can require Accessibility permission on macOS or `xdotool` on Linux.
 
 **Preview a drop.** On macOS with Liquid Glass active, drag from Finder to Side Chat. Hold Option or Alt over a Hub target to preview before attaching. Use **Harness Hub: Preview Attachments…** or the status bar to reopen the last batch. Explorer also supports multiselect. The local preview can show images, text, folders and document previews. Unsupported binaries show basic information. Native images, local path references and manual paste depend on the assistant.
 

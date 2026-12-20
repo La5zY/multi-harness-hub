@@ -695,26 +695,6 @@ test("a newly saved settings file, rules seed or annotation wins over an outdate
   assert.equal(fs.readFileSync(note,"utf8"),'title:"Saved externally"');
 });
 
-test("Linux turn navigation accepts an installed helper under a punctuated path and checks focus before every key", {skip:process.platform === "win32"}, async t => {
-  const {runLinuxTurnSteps} = require("../../src/core/codexTurnStepper");
-  const dir = path.join(fixture(t), "Design & editor's tools");
-  fs.mkdirSync(dir);
-  const tool = path.join(dir, "xdotool");
-  // 替身仅向自己的临时目录写记录，每发一次按键后模拟焦点换到另一个窗口。
-  fs.writeFileSync(tool, `#!/bin/sh
-dir=\${0%/*}
-if [ "$1" = getactivewindow ]; then cat "$dir/pid"; else echo "$3" >> "$dir/steps.txt"; echo 45 > "$dir/pid"; fi
-`, {mode:0o700});
-  fs.writeFileSync(path.join(dir, "pid"), "44");
-  const result = await runLinuxTurnSteps(tool, ["up", "down"], 44, 50, 3000);
-  assert.equal(result.reason, "not_frontmost");
-  assert.equal(fs.readFileSync(path.join(dir, "steps.txt"), "utf8"), "Alt+Up\n");
-  assert.deepEqual(await runLinuxTurnSteps(tool, ["down"], 45, 50, 3000), {ok:true, stepsExecuted:1});
-  const cancelled = await runLinuxTurnSteps(tool, ["up"], 45, 50, 3000, cancel => cancel?.());
-  assert.equal(cancelled.reason, "cancelled");
-  assert.equal(fs.readFileSync(path.join(dir, "steps.txt"), "utf8"), "Alt+Up\nAlt+Down\n");
-});
-
 test("Claude background turns and one-shot review retain argv and stdin through a Windows npm shim", async t => {
   const { ClaudeProvider } = require("../../src/providers/claudeProvider");
   const { execFileAsync } = require("../../src/core/cliProcesses");

@@ -700,7 +700,7 @@ test("B2 C3/C4: mixed direct+staged ordering, multi-batch drop queue, cancel sta
   disposeCb();
   assert.equal(cancelCalled, true, "closing preview panel without confirming must invoke onCancel");
 
-  // 4) SideChatTurnRailProvider serializes overlapping deliveries strictly in arrival order (first slow batch finishes before second fast batch)
+  // 4) SideChatDropzoneProvider serializes overlapping deliveries strictly in arrival order (first slow batch finishes before second fast batch)
   const Module = require("node:module");
   const origLoad = Module._load;
   const deliveredOrder = [];
@@ -709,19 +709,19 @@ test("B2 C3/C4: mixed direct+staged ordering, multi-batch drop queue, cancel sta
     window: { showErrorMessage: () => {}, showWarningMessage: () => {}, setStatusBarMessage: () => {} },
     commands: { executeCommand: async () => true },
   };
-  const railPath = require.resolve("../../src/services/sideChatTurnRailProvider");
-  delete require.cache[railPath];
-  let SideChatTurnRailProvider;
+  const dropzonePath = require.resolve("../../src/services/sideChatDropzoneProvider");
+  delete require.cache[dropzonePath];
+  let SideChatDropzoneProvider;
   try {
     Module._load = function (name, ...args) {
       return name === "vscode" ? stubVscode : origLoad.call(this, name, ...args);
     };
-    ({ SideChatTurnRailProvider } = require(railPath));
+    ({ SideChatDropzoneProvider } = require(dropzonePath));
   } finally {
     Module._load = origLoad;
-    t.after(() => { delete require.cache[railPath]; });
+    t.after(() => { delete require.cache[dropzonePath]; });
   }
-  const provider = new SideChatTurnRailProvider({
+  const provider = new SideChatDropzoneProvider({
     harnessId: "codex",
     extensionUri: "/ext",
     registry: { get: () => null },
@@ -737,8 +737,8 @@ test("B2 C3/C4: mixed direct+staged ordering, multi-batch drop queue, cancel sta
   });
   provider._view = { visible: true, title: "", webview: { postMessage: async () => true } };
   provider._captureAttachmentTarget = () => () => true;
-  await provider._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 1 });
-  await provider._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 2 });
+  await provider._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dropId: 1 });
+  await provider._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dropId: 2 });
   const p1 = provider._handleMessage({
     type: "attachDroppedFiles",
     dropId: 1,

@@ -7,7 +7,7 @@ const path = require("node:path");
 module.exports = function registerFinderFixture(context, save) {
   process.env.HOME = path.dirname(__dirname);
   const { FinderDropController, observeMacFileDrags } = require("./src/services/finderDropController");
-  const { SideChatTurnRailProvider } = require("./src/services/sideChatTurnRailProvider");
+  const { SideChatDropzoneProvider } = require("./src/services/sideChatDropzoneProvider");
   const { WorkspaceBridge } = require("./src/services/workspaceBridge");
   const { resolveConfigPaths } = require("./src/core/mcpSync");
   if (resolveConfigPaths().hubStateDir !== path.join(process.env.HOME, ".multi-harness-hub")) throw Error("Fixture home mismatch");
@@ -21,7 +21,7 @@ module.exports = function registerFinderFixture(context, save) {
     unavailable: () => save({ type: "unavailable" }),
   });
   const bridge = new WorkspaceBridge();
-  const provider = new SideChatTurnRailProvider({
+  const provider = new SideChatDropzoneProvider({
     harnessId: "codex", extensionUri: context.extensionUri, finderDrops: controller, bridge,
     registry: {
       loadAll: () => ({ sessions: [] }),

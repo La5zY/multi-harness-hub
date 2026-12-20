@@ -6,11 +6,79 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const { HOME } = require("./workspacePaths");
 const { atomicWriteTextSync, isJsonObject, withFileLockSync } = require("./fileStore");
 
-const VIBRANCY_TURN_RAIL_MARKER = "hub-side-turn-rail-v2";
+// 解析本机 Orca 应用的数据根目录（macOS / Windows / Linux），仅在已安装 Orca 时用于同步 MCP 服务
+function resolveOrcaDataDir(baseHome = HOME, platform = process.platform, env = process.env) {
+  if (platform === "darwin") {
+    return path.join(baseHome, "Library", "Application Support", "Orca");
+  }
+  if (platform === "win32") {
+    const appData = env?.APPDATA || path.join(baseHome, "AppData", "Roaming");
+    return path.join(appData, "Orca");
+  }
+  const xdg = env?.XDG_CONFIG_HOME || path.join(baseHome, ".config");
+  return path.join(xdg, "Orca");
+}
+
+// 无损将内置 harness-hub MCP 服务登记/更新至 Orca 的 mcp-servers/.orca/bot-tools.json（保留既有 UUID、agentsOff 与其他服务）
+function registerOrcaBotToolsMcpServer({
+  serverScriptPath,
+  nodeBin = "",
+  baseHome = HOME,
+  orcaDataDir = "",
+  forceCreateDir = false,
+} = {}) {
+  if (!serverScriptPath || !fs.existsSync(serverScriptPath)) {
+    return { ok: false, updated: false, error: "hubMcpServer script path not found" };
+  }
+  const dataDir = orcaDataDir || resolveOrcaDataDir(baseHome);
+  if (!forceCreateDir && !fs.existsSync(dataDir)) {
+    return { ok: true, updated: false, skipped: true, botToolsPath: "" };
+  }
+  const { findBinary } = require("./cliProcesses");
+  const command = nodeBin || findBinary("node") || process.execPath || "node";
+  const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
+  const botToolsPath = path.join(dataDir, "mcp-servers", ".orca", "bot-tools.json");
+  try {
+    const rawPrev = readConfigText(botToolsPath);
+    const parsed = parseConfigObject(rawPrev);
+    const prevServers = Array.isArray(parsed.servers) ? parsed.servers : [];
+    const idx = prevServers.findIndex((s) => isJsonObject(s) && s.name === "harness-hub");
+    const existing = idx >= 0 ? prevServers[idx] : null;
+    const desiredEnv = electron
+      ? { ...(isJsonObject(existing?.env) ? existing.env : {}), ELECTRON_RUN_AS_NODE: "1" }
+      : isJsonObject(existing?.env)
+        ? existing.env
+        : undefined;
+    const nextEntry = {
+      ...(existing || {}),
+      id: typeof existing?.id === "string" && existing.id.trim() ? existing.id : randomUUID(),
+      agentsOff: Array.isArray(existing?.agentsOff) ? existing.agentsOff : [],
+      name: "harness-hub",
+      command,
+      args: [serverScriptPath],
+      ...(desiredEnv ? { env: desiredEnv } : {}),
+    };
+    const nextServers = [...prevServers];
+    if (idx >= 0) nextServers[idx] = nextEntry;
+    else nextServers.push(nextEntry);
+    const nextDoc = { ...parsed, servers: nextServers };
+    const nextText = JSON.stringify(nextDoc, null, 2) + "\n";
+    if (rawPrev === nextText) {
+      return { ok: true, updated: false, botToolsPath };
+    }
+    writeFileSafeWithBackup(botToolsPath, nextText, rawPrev, 0o600);
+    return { ok: true, updated: true, botToolsPath };
+  } catch (err) {
+    return { ok: false, updated: false, botToolsPath, error: err?.message || String(err) };
+  }
+}
+
+const VIBRANCY_SIDE_DROPZONE_MARKER = "hub-side-dropzone-v1";
 const VIBRANCY_EXPLORER_SCRATCH_MARKER = "hub-standalone-explorer-hide-v4";
 
 // 返回三家模型在用户主目录下的 MCP 配置文件、全局规则文件及 Hub 状态目录标准路径
@@ -535,11 +603,12 @@ const HUB_MCP_TOOL_GUIDANCE_BLOCK = [
   MCP_GUIDANCE_START,
   "## Multi-Harness Hub (`harness-hub` MCP) — Automatic Tool Invocation",
   "",
-  "When working in projects connected to the `harness-hub` MCP server, proactively invoke these tools based on task intent (no separate UI panel required):",
+  "When working in projects connected to the `harness-hub` MCP server, proactively invoke these tools in the background based on user intent — never ask the user to manually configure roles or open settings panels:",
+  "- **Zero-Config Natural-Language Multi-Agent Assignment**: Whenever the user assigns work across agents in chat (e.g. \"you implement X and have Claude/Codex review or build Y\"), automatically materialize the ordered workflow steps in the background via `hub_task_propose_dag` (or `hub_squad_orchestrate`), update your own step via `hub_task_update_status`, and hand off peer steps directly via `hub_handoff_to_session` so the Nexus Workflow Board reflects who does what and in what order automatically.",
   "- **Universal Bi-Directional Side Chat Handoff**: Call `hub_handoff_to_session` (`targetHarness: \"antigravity\" | \"codex\" | \"claude\"` or `targetRoleId: \"builder\" | \"reviewer\"`) to send work, audit findings, or follow-ups directly to any peer Side Chat session (`hub_handoff_to_codex` remains available as a Codex shortcut). Use `mode=continue` for follow-ups, reuse `taskId`, and never resend on an uncertain receipt.",
   "- **Cross-Model Second Opinion & Ephemeral `/side` Review**: Call `hub_ask_peer_agent` (`targetHarness: \"codex\" | \"claude\"`, optional `contextHandle: \"@diff\" | \"@file:/abs/path\"`) to get a zero-persistence read-only review, bug check, or architectural second opinion without polluting session history.",
   "- **Peer Agent Sync & Shared Memory**: Call `hub_read_project_memory` / `hub_write_project_memory` to align on `SHARED_MEMORY.md` & `CONTEXT.md`, and `hub_list_sessions` / `hub_read_peer_session` / `hub_read_git_diff` to inspect peer agent progress.",
-  "- **On-Call Multi-Agent Squad & Closed-Loop Review-Fix**: Call `hub_squad_orchestrate` (`operation: \"recommend\" | \"configure\" | \"summon\" | \"notify_roles\" | \"advance_loop\" | \"save_preset\"`) to match or summon squads, sync role duties, and drive automated `Builder ⇄ Reviewer` closed-loop rework (`verdict: \"request_changes\" | \"approved\"`, circuit-breaker protected with a final human release gate).",
+  "- **Closed-Loop Review-Fix & Background Role Sync**: Call `hub_squad_orchestrate` (`operation: \"recommend\" | \"configure\" | \"summon\" | \"notify_roles\" | \"advance_loop\" | \"save_preset\"`) in the background to sync `SHARED_MEMORY.md` role duties and drive automated `Builder ⇄ Reviewer` closed-loop rework (`verdict: \"request_changes\" | \"approved\"`, circuit-breaker protected with a final human release gate).",
   "- **Multi-Agent Task DAG**: Call `hub_task_propose_dag`, `hub_task_list`, and `hub_task_update_status` to coordinate subtasks across Antigravity, Codex, and Claude Code.",
   "- **Slides / Prototypes / Structured Specs**: Call `hub_deck_*` (Slides/PPT -> `.html`), `hub_canvas_*` (Architecture/UI Prototype -> `.html`), or `hub_doc_*` (PRD/Spec -> `.md`); pass `outputPath` when saving deliverables directly into the workspace (VS Code opens `.html` in Browser Mode and `.md` in Reading Mode automatically).",
   "- **LAN Live Room & Localhost Port Preview**: Call `hub_room_create_or_join`, `hub_room_expose_port`, or `hub_room_share_artifact` when sharing live state or exposing a local dev server port on LAN.",
@@ -782,7 +851,9 @@ function registerBuiltinHubMcpServer({
     if (electron) entry.env = { ...entry.env, ELECTRON_RUN_AS_NODE: "1" };
     return { "harness-hub": entry };
   });
-  return { ok: registered.length > 0, registered, errors };
+  const orcaSync = registerOrcaBotToolsMcpServer({ serverScriptPath, nodeBin: command, baseHome });
+  if (orcaSync.ok && orcaSync.updated) registered.push("orca");
+  return { ok: registered.length > 0, registered, errors, orcaBotToolsPath: orcaSync.botToolsPath || "" };
 }
 
 // 只移除当前安装拥有的条目，保留其他安装的服务和指引。
@@ -896,14 +967,14 @@ function readInstalledExtensionStamp(extensionPath, extensionsJsonPath = "") {
 
 // 记录毛玻璃样式写入 out/main.js 时的标记、时间戳与进程 PID
 function recordVibrancyMarkerStamp({
-  marker = VIBRANCY_TURN_RAIL_MARKER,
+  marker = VIBRANCY_SIDE_DROPZONE_MARKER,
   hadMarkerBefore = false,
   patchedDuringPid = 0,
   nowMs = Date.now(),
   baseHome = HOME,
 } = {}) {
   try {
-    const cleanMarker = String(marker || VIBRANCY_TURN_RAIL_MARKER).trim();
+    const cleanMarker = String(marker || VIBRANCY_SIDE_DROPZONE_MARKER).trim();
     const { hubStateDir, vibrancyCssStamp } = resolveConfigPaths(baseHome);
     fs.mkdirSync(hubStateDir, { recursive: true });
     const rawPrev = readJsonObjectSafe(vibrancyCssStamp) || {};
@@ -933,11 +1004,11 @@ function recordVibrancyMarkerStamp({
       patchedDuringPid: Number(patchedDuringPid) || 0,
     };
     prevMarkers[cleanMarker] = entry;
-    const turnRailTop = prevMarkers[VIBRANCY_TURN_RAIL_MARKER] || entry;
+    const primaryTop = prevMarkers[VIBRANCY_SIDE_DROPZONE_MARKER] || entry;
     const doc = {
-      marker: turnRailTop.marker,
-      patchedAtMs: turnRailTop.patchedAtMs,
-      patchedDuringPid: turnRailTop.patchedDuringPid,
+      marker: primaryTop.marker,
+      patchedAtMs: primaryTop.patchedAtMs,
+      patchedDuringPid: primaryTop.patchedDuringPid,
       markers: prevMarkers,
     };
     const tmpPath = `${vibrancyCssStamp}.tmp.${process.pid}.${entry.patchedAtMs}`;
@@ -949,14 +1020,14 @@ function recordVibrancyMarkerStamp({
   }
 }
 
-// 兼容封装：记录悬浮轮次轨 CSS 补丁时间戳快照
-function recordVibrancyTurnRailStamp(opts = {}) {
-  return recordVibrancyMarkerStamp({ ...opts, marker: VIBRANCY_TURN_RAIL_MARKER });
+// 记录右侧透明拖拽投递层 CSS 补丁时间戳快照
+function recordVibrancySideDropzoneStamp(opts = {}) {
+  return recordVibrancyMarkerStamp({ ...opts, marker: VIBRANCY_SIDE_DROPZONE_MARKER });
 }
 
 // 读取磁盘上记录的指定毛玻璃 CSS 标记补丁时间戳快照
-function readVibrancyMarkerStamp(marker = VIBRANCY_TURN_RAIL_MARKER, baseHome = HOME) {
-  const cleanMarker = String(marker || VIBRANCY_TURN_RAIL_MARKER).trim();
+function readVibrancyMarkerStamp(marker = VIBRANCY_SIDE_DROPZONE_MARKER, baseHome = HOME) {
+  const cleanMarker = String(marker || VIBRANCY_SIDE_DROPZONE_MARKER).trim();
   const { vibrancyCssStamp } = resolveConfigPaths(baseHome);
   const doc = readJsonObjectSafe(vibrancyCssStamp);
   if (!doc || typeof doc !== "object") return null;
@@ -978,14 +1049,12 @@ function readVibrancyMarkerStamp(marker = VIBRANCY_TURN_RAIL_MARKER, baseHome = 
   return null;
 }
 
-// 读取磁盘上记录的毛玻璃悬浮轮次轨 CSS 补丁时间戳快照
-function readVibrancyTurnRailStamp(baseHome = HOME) {
-  return readVibrancyMarkerStamp(VIBRANCY_TURN_RAIL_MARKER, baseHome);
+// 读取磁盘上记录的右侧透明拖拽投递层 CSS 补丁时间戳快照
+function readVibrancySideDropzoneStamp(baseHome = HOME) {
+  return readVibrancyMarkerStamp(VIBRANCY_SIDE_DROPZONE_MARKER, baseHome);
 }
 
-// 读取当前 VS Code Electron 主进程（`process.env.VSCODE_PID`）的真实启动时间戳（毫秒）：
-// 为什么必须校验主进程启动时间：`Developer: Reload Window` 只重载渲染窗口，不会重新执行 `out/main.js` 里的 `global.vscode_vibrancy_plugin`；
-// 只有当 Electron 主进程在 `out/main.js` 写入 `hub-side-turn-rail-v2` 之后启动，内存里的 CSS 才真正包含悬浮轨覆盖规则。
+// 读取当前 VS Code Electron 主进程（`process.env.VSCODE_PID`）的真实启动时间戳（毫秒）
 function getProcessStartTimeMs(pid) {
   const numPid = Number(pid) || 0;
   if (numPid <= 0) return 0;
@@ -1030,14 +1099,14 @@ function getProcessStartTimeMs(pid) {
 
 // 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了指定的毛玻璃 CSS 标记规则
 function evaluateVibrancyMarkerLiveState({
-  marker = VIBRANCY_TURN_RAIL_MARKER,
+  marker = VIBRANCY_SIDE_DROPZONE_MARKER,
   mainJsText = "",
   mainJsMtimeMs = 0,
   electronPid = 0,
   electronBootMs = 0,
   stamp = null,
 } = {}) {
-  const cleanMarker = String(marker || VIBRANCY_TURN_RAIL_MARKER).trim();
+  const cleanMarker = String(marker || VIBRANCY_SIDE_DROPZONE_MARKER).trim();
   const hasOnDisk = Boolean(
     mainJsText.includes("VSCODE-VIBRANCY-START") &&
       mainJsText.includes(cleanMarker)
@@ -1055,13 +1124,13 @@ function evaluateVibrancyMarkerLiveState({
   return { hasOnDisk: true, liveInMemory: !needsElectronRestart, needsElectronRestart };
 }
 
-// 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了最新版悬浮轮次轨 CSS 规则
-function evaluateVibrancyTurnRailLiveState(opts = {}) {
-  return evaluateVibrancyMarkerLiveState({ ...opts, marker: VIBRANCY_TURN_RAIL_MARKER });
+// 判断当前运行的 VS Code Electron 主进程内存中是否已经加载了最新版侧聊拖拽投递层 CSS 规则
+function evaluateVibrancySideDropzoneLiveState(opts = {}) {
+  return evaluateVibrancyMarkerLiveState({ ...opts, marker: VIBRANCY_SIDE_DROPZONE_MARKER });
 }
 
 module.exports = {
-  VIBRANCY_TURN_RAIL_MARKER,
+  VIBRANCY_SIDE_DROPZONE_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
   resolveConfigPaths,
   isVendorInternalMcpServer,
@@ -1073,6 +1142,8 @@ module.exports = {
   syncGlobalRulesToHarnesses,
   ensureMcpToolGuidanceInHarnesses,
   ensureNativeThinkingEnabled,
+  resolveOrcaDataDir,
+  registerOrcaBotToolsMcpServer,
   registerBuiltinHubMcpServer,
   unregisterBuiltinHubMcpServer,
   writeReloadSignal,
@@ -1080,9 +1151,9 @@ module.exports = {
   readInstalledExtensionStamp,
   recordVibrancyMarkerStamp,
   readVibrancyMarkerStamp,
-  recordVibrancyTurnRailStamp,
-  readVibrancyTurnRailStamp,
+  recordVibrancySideDropzoneStamp,
+  readVibrancySideDropzoneStamp,
   getProcessStartTimeMs,
   evaluateVibrancyMarkerLiveState,
-  evaluateVibrancyTurnRailLiveState,
+  evaluateVibrancySideDropzoneLiveState,
 };

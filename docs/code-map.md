@@ -14,8 +14,9 @@
 | `src/services/` | 19 | 执行用户操作并管理各窗口的视图、投递和监听器 |
 | `src/ui/`、`media/` | 3 + 5 | 构建视图模板和运行浏览器端交互 |
 | `src/mcp/`、`src/daemon/` | 1 + 1 | 独立启动的 MCP 工具入口和 Live Room 服务 |
-| `scripts/` | 3 | 本地部署、离线打包和发布前的 `verify-codeql-report.js` |
-| `test/` | 52 | `hub.test.js` 是总入口。41 个普通套件由它发现，8 个界面套件按所需平台运行。另有 2 个界面测试辅助文件 |
+| `scripts/` | 4 | 本地部署、离线 VSIX 打包、Orca 单文件插件打包及发布前的 `verify-codeql-report.js` |
+| `orca-plugin/` | 3 (+ 2 打包产物) | Orca 原生插件宿主（`manifestVersion: 2` · `trusted-worker`）、双面板桥接与配套主题 |
+| `test/` | 53 | `hub.test.js` 是总入口。42 个普通套件由它发现，8 个界面套件按所需平台运行。另有 2 个界面测试辅助文件 |
 
 ### 测试目录索引
 
@@ -25,9 +26,9 @@
 | [projects](../test/projects/) | 项目归属、重启恢复、目录嵌套、删除重试与记忆隔离 | `projectFolderStore.js`、`projectMemory.js`、`fileTreeSync.js` |
 | [sessions](../test/sessions/) | 呼吸灯、手动高亮、跨窗口状态和侧聊设置 | `sessionFocus.js`、`windowSessionStores.js`、`sideChatSetup.js` |
 | [history](../test/history/) | 合并、跨项目文件移动、原生记录读取、记忆融合、人工编辑与拆分 | `sessionGroupController.js`、`sessionFileMoves.js`、`mergedMemoryFusion.js` |
-| [navigation](../test/navigation/) | 轮次目录更新、定位、跳转失败和重试 | `turnOutline.js`、`sideChatTurnRailProvider.js` |
 | [handoff](../test/handoff/) | 会话接力、窗口选择、派发、撤销和进程回收 | `handoffRouting.js`、`codexHandoff.js`、`sideChatTransport.js` |
 | [platform](../test/platform/) | 命令与发布检查、文件读取、渲染安全、资源释放 | `extension.js`、`communicationFiles.js`、`markupText.js` 和各服务 |
+| [orca](../test/orca/) | Orca 插件双清单契约、单文件 ESM Worker 激活、独立 42 工具 MCP 握手、`bot-tools.json` 修复与面板原地改派 | `build-orca-plugin.js`、`orca-plugin/main.mjs`、`orca-plugin/mcp/hubMcpServer.cjs`、`orcaNexusBridge.js` |
 | [ui](../test/ui/) | Chromium、VS Code、安装及升级验证 | [发布工作流](../.github/workflows/publish-marketplace.yml) 按平台调用。`fixtures/` 提供附件接收器和 macOS 拖动程序 |
 
 本地执行 `npm test` 可跑主回归与所有普通套件。只查一个功能时可运行 `node --test "test/history/*.test.js"`。界面用例需要独立的图形环境，启动参数与测试边界见[复核记录](review-2.2.0.md)。各文件首行注释也可在 Hub 文件树中查看。
@@ -59,7 +60,7 @@ flowchart LR
     Launch --> Registry["ProviderRegistry.launch"]
     Registry --> Native["Codex / Claude / Antigravity"]
     Native --> Focus["当前窗口的原生焦点"]
-    Focus --> Rail["Side Chat 轮次栏"]
+    Focus --> Dropzone["Side Chat 拖放与焦点同步层"]
     History["View Merged History"] --> Reader["只读读取各原生会话历史"]
 ```
 
@@ -70,8 +71,8 @@ flowchart LR
 | 用户点了哪一行 | `src/services/agentSessionsSidebar.js` 的手动选择状态。Webview 立即反馈，随后接收宿主的选择快照 | Agent Sessions、Nexus、搜索 |
 | 哪些会话仍在运行 | `src/providers/` 读取各宿主的活动信号，侧栏按会话显示；`src/core/sessionGroupProjection.js` 汇总已合并条目 | 侧栏的呼吸灯、Nexus 的活动展示 |
 | 项目改名后 Codex 从哪里继续 | `fileTreeSync.js` 保存首次移动时间，`projectFolderStore.js` 核验目录身份，`codexSessionFolders.js` 通过原生恢复接口同步主会话和本机索引 | 左侧会话恢复、终端、跨模型交接。由 `test/sessions/codexSessionFolders.test.js` 验证 |
-| 哪条会话正在右栏打开 | 各 provider 读取本窗口的原生状态，`src/core/sessionFocus.js` 处理检测时间、Home 和切换中的请求 | 轮次栏、焦点相关的聊天命令 |
-| 哪些消息能进入轮次或历史 | `src/core/nativePublicHistory.js` 统一筛选三家公开记录和附件。`turnOutline.js` 取轮次，`sessionMonitor.js` 取活动摘要 | 原生轮次栏、Nexus、合并历史阅读器 |
+| 哪条会话正在右栏打开 | 各 provider 读取本窗口的原生状态，`src/core/sessionFocus.js` 处理检测时间、Home 和切换中的请求 | 侧聊焦点联动、焦点相关的聊天命令 |
+| 哪些消息能进入公开历史 | `src/core/nativePublicHistory.js` 统一筛选三家公开记录和附件。`sessionMonitor.js` 取活动摘要 | Nexus、合并历史阅读器、合并记忆 |
 | 已读时间和精读专用会话 ID 放在哪里 | `src/core/windowSessionStores.js` 按 VS Code 配置文件使用带锁的独立 JSON 文件；`createPersistentSessionCoordinator` 串行安排同一宿主的专用任务 | 未读提示、精读、代码审查 |
 
 用户选中、原生焦点、运行中和已读时间可以同时指向不同会话。修改其中一种状态时，先核对触发它的是用户点击、原生回执还是后台采样。尤其要检查较慢请求的回执是否晚于下一次点击。
@@ -84,7 +85,7 @@ flowchart LR
 | Explorer 与编辑器文件的归属 | `src/services/workspaceProjects.js` 判断工作区信任、真实路径和最深层项目。`projectMemory.js` 在显式登记时核对目录身份 | 打开或关闭工作区保留现有登记。查找已有项目不重写目录、别名和父子关系。 |
 | 产出路径与来源 | 各适配器提取写入记录，`fileTreeSync.js` 解析移动和关联，`sessionGroupProjection.js` 汇总仍存在的产出 | 项目树展开时订阅目录，收起后释放最后一个订阅。会话快捷入口由宿主核对目录身份后调用系统文件管理器。移动文件另经 `sessionFileMoves.js` 预览、确认与复核。 |
 | 项目目录身份、手动归属、别名 | `src/core/projectFolderStore.js` 保存登记，`projectMemory.js` 协调目录移动和断点恢复 | 目录恢复依据磁盘身份。注册表把已登记的父目录映射到 parentProjectId，侧栏和 MCP 共用该关系。会话按 projectId 归属，打开目录不改写关联。 |
-| Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatTurnRailProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
+| Finder、工作区和文件选择器 | `src/core/macFileDragSignal.jxa.js`、`src/services/finderDropController.js`、`sideChatDropzoneProvider.js`、`media/fileDragAndDrop.js`、`src/core/attachmentFiles.js`、`src/services/workspaceBridge.js` | Finder 拖入 Codex 的纯 PNG、JPEG、WebP 批次交给原生输入框。其余由 Hub 接管的拖放和选取共用路径验证、内容比对、暂存和原生命令。 |
 | 附件预览 | `src/services/sideChatAttachments.js`、`src/services/attachmentPreviews.js`、`src/services/mergedHistoryImages.js` | 按住 Alt 或 Option 拖到 Hub 接收区可先预览，确认时复核原会话和每个路径的文件身份。普通投递后在状态栏回看。图片与合并历史共用格式和像素限制，文档支持通过系统应用打开。 |
 | 历史文件路径 | `src/core/fileTreeSync.js`、`src/services/gitFileRenames.js` | 用户手动关联和原生编辑分开追踪。同名路径复用后，历史编辑仍跟随已移动的产出。当前可信工作区的 Git 精确改名只在本窗口解析，原生日志与全局路径台账保持原样。失效的手动引用可从会话菜单 `Manage Links` 选择 `Locate…` 重新指定，或用 `Unlink` 解除。 |
 | Git worktree 归属 | `src/core/gitWorkspace.js` | 已消失的 worktree 可以反查主仓库。写操作重新读取持久化登记。 |
@@ -100,7 +101,7 @@ flowchart LR
 
 ## 宿主如何找到入口
 
-- VS Code 从 `package.json` 加载 `src/extension.js`。它注册命令、视图、编辑器、监听器和释放逻辑。侧栏、Nexus 与轮次栏的 HTML 模板位于 `src/ui/`。合并记忆由 `mergedMemoryPanel.js` 创建。对应的浏览器脚本位于 `media/`。界面消息需要同时检查发送端和服务端分支。
+- VS Code 从 `package.json` 加载 `src/extension.js`。它注册命令、视图、编辑器、监听器和释放逻辑。侧栏、Nexus 与侧聊投递层的 HTML 模板位于 `src/ui/`。合并记忆由 `mergedMemoryPanel.js` 创建。对应的浏览器脚本位于 `media/`。界面消息需要同时检查发送端和服务端分支。
 - `harnessHub.mergeCodexSessions` 是兼容旧调用方的已注册命令。`harnessHub.sessionsView.focus` 由 VS Code 为视图生成。`openCustomDocument` 和 `resolveCustomEditor` 是宿主调用的编辑器回调。判断这类入口时，还要查看清单和注册接口。
 - `src/mcp/hubMcpServer.js` 是独立的 stdio 进程。它将工具请求交给项目、Studio、原生 provider 或 Live Room。`src/daemon/liveRoomDaemon.js` 在另一进程处理房间通信。`src/core/sideChatTransport.js` 把定向聊天请求交给对应窗口。
 - `scripts/package-vsix.js` 供离线构建及本地部署使用；Marketplace 工作流使用 `@vscode/vsce` 打包和发布。卸载钩子由 `package.json` 指向 `src/uninstall.js`。这几个入口都可能没有来自扩展主进程的普通函数调用。
@@ -117,10 +118,10 @@ flowchart LR
 
 | 从哪里开始 | 下游模块及负责的数据 |
 | --- | --- |
-| `src/extension.js` | 组合各个服务，注册视图和命令。服务目录中的 `workspaceBridge.js` 连接 VS Code 工作区、原生侧栏、终端和配置；`hudAndSearch.js` 处理命令面板、搜索及轮次选择。需要复用同一专用聊天的精读/代码审查用 `dedicatedChatSessions.js` 与上述 profile 存储配合。 |
+| `src/extension.js` | 组合各个服务，注册视图和命令。服务目录中的 `workspaceBridge.js` 连接 VS Code 工作区、原生侧栏、终端和配置；`hudAndSearch.js` 处理命令面板与搜索。需要复用同一专用聊天的精读/代码审查用 `dedicatedChatSessions.js` 与上述 profile 存储配合。 |
 | Agent Sessions | `agentSessionsSidebarTemplate.js` 生成容器，`media/agentSessionsSidebar.js` 和同名 CSS 负责浏览器中的树、菜单、拖放和选中反馈。消息由 `src/services/agentSessionsSidebar.js` 处理。它从注册表获取已归一化的数据，根据当前工作区和全局项目归属生成快照。 |
 | Nexus | `nexusDashboardTemplate.js`、`media/nexusDashboard.js` 及同名 CSS 显示项目、看板和简报。`nexusDashboardPanel.js` 处理命令并发送快照。`newsFeed.js` 拉取、筛选与缓存新闻；`tokenTelemetry.js` 统计用量；`sessionMonitor.js` 整理会话活动摘要。 |
-| 侧聊天轮次 | 三个宿主各有视图注册。`sideChatTurnRailProvider.js` 根据当前宿主及焦点拉取目录，`turnRailTemplate.js`、`media/turnRail.js` 与同名 CSS 渲染和反馈点击。`turnOutline.js` 从公开对话记录构造轮次。Codex 定位经过 `codexTurnStepper.js`；macOS 的 `codexAccessibilityNavigation.js` 与 `codexAccessibilityNavigation.jxa.js` 负责读回原生界面。更换会话后，旧目录和迟到的跳转请求都需再次核对目标。 |
+| 侧聊拖放与焦点感知 | 三个宿主各有视图注册。`sideChatDropzoneProvider.js` 监听当前宿主显隐及原生焦点变化，`sideDropzoneTemplate.js`、`media/sideDropzone.js` 与同名 CSS 平时保持 0 透明度待命，拖入文件时展开投递层并按松手顺序转发附件。 |
 | 原生数据源 | `baseProvider.js` 定义公共操作；`antigravityProvider.js`、`codexProvider.js`、`claudeProvider.js` 实现本机各宿主的数据读取和导航。`harnessProviderRegistry.js` 建立实例、传递数据根目录并按宿主分派。`sessionRecords.js` 统一记录和时间格式；`sqlite.js` 封装原生数据库访问。 |
 | 原生历史与 Hub 分组 | `nativePublicHistory.js` 核对来源路径，解析三家公开记录和附件，排除内部消息。`sessionGroups.js` 存成员，`sessionGroupProjection.js` 汇总展示，`sessionGroupController.js` 响应显式合并及查看历史。`mergedSessionHistory.js` 提供只读分页，`mergedHistoryImages.js` 处理内嵌图片，`htmlEscaping.js` 转义展示文本。`sessionTrash.js` 处理回收记录。 |
 | 项目及物料 | `workspacePaths.js` 规范路径、辨别独立工作区并连接系统回收站。`sessionFiles.js` 从会话引用生成文件条目；`fileTreeSync.js` 处理文件树、重定位、移动及拖入。`projectFolderStore.js` 登记目录身份，`projectMemory.js` 协调跨窗口项目归属、物料和共享记忆。`fileStore.js` 提供文件锁和原子写；`fileChangeCache.js` 提供文件状态令牌、增量 JSONL 读取和事件合并。 |

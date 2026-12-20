@@ -1058,7 +1058,6 @@ class AgentSessionsSidebarProvider {
           if (msg.type === "newSession") {
             this._pendingLeftSelectedKey = "";
             this._pendingLeftSelectedUntil = 0;
-            this._bridge?.invalidateTurnCursor?.(targetHarness);
             if (!msg.projectPath) {
               this._recordPendingStandaloneLaunch(targetHarness, now);
             } else {
@@ -1907,7 +1906,6 @@ class AgentSessionsSidebarProvider {
     if (this.getOpenSessionState(harness).openSessionKey === removedKey) {
       this._rememberFocus(harness, "", Date.now());
     }
-    this._bridge?.invalidateTurnCursor?.(harness, sessionId);
     if (this._reviewCoord && typeof this._reviewCoord.clearIfMatch === "function") {
       this._reviewCoord.clearIfMatch(harness, sessionId);
     }

@@ -21,7 +21,7 @@ const { SessionGroupController } = require("./services/sessionGroupController");
 const { makeSessionStore, makeSeenSessionStore, createPostMountActions } = require("./core/windowSessionStores");
 const { AgentSessionsSidebarProvider } = require("./services/agentSessionsSidebar");
 const { FinderDropController } = require("./services/finderDropController");
-const { SideChatTurnRailProvider } = require("./services/sideChatTurnRailProvider");
+const { SideChatDropzoneProvider } = require("./services/sideChatDropzoneProvider");
 const { NexusDashboardController } = require("./services/nexusDashboardPanel");
 const {
   HTML_BROWSER_VIEW_TYPE,
@@ -30,7 +30,6 @@ const {
 const {
   SideChatTelemetryHud,
   showOmniSearchPalette,
-  showTurnDirectoryPalette,
 } = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/gitWorkspace");
 const { onLegacyProjectBucket } = require("./core/projectFolderStore");
@@ -41,7 +40,7 @@ const {
   ensureStandaloneWorkspaceDir,
 } = require("./core/workspacePaths");
 const {
-  VIBRANCY_TURN_RAIL_MARKER,
+  VIBRANCY_SIDE_DROPZONE_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
   resolveConfigPaths,
   syncGlobalRulesToHarnesses,
@@ -52,47 +51,12 @@ const {
   readInstalledExtensionStamp,
   recordVibrancyMarkerStamp,
   readVibrancyMarkerStamp,
-  recordVibrancyTurnRailStamp,
-  readVibrancyTurnRailStamp,
+  recordVibrancySideDropzoneStamp,
+  readVibrancySideDropzoneStamp,
   getProcessStartTimeMs,
   evaluateVibrancyMarkerLiveState,
-  evaluateVibrancyTurnRailLiveState,
+  evaluateVibrancySideDropzoneLiveState,
 } = require("./core/mcpSync");
-
-// 在命令列表就绪前，尝试补齐 Antigravity 内存清单中缺失的轮次导航命令。
-function ensureAntigravityDynamicTurnCommandsSeeded(vscodeApi = vscode) {
-  try {
-    const getExt = vscodeApi?.extensions?.getExtension;
-    if (typeof getExt !== "function") return false;
-    const agyExt =
-      getExt.call(vscodeApi.extensions, "Google.google-antigravity") ||
-      getExt.call(vscodeApi.extensions, "google.google-antigravity");
-    const pkgJson = agyExt?.packageJSON;
-    if (!pkgJson || typeof pkgJson !== "object") return false;
-    if (!pkgJson.contributes || typeof pkgJson.contributes !== "object") {
-      pkgJson.contributes = {};
-    }
-    if (!Array.isArray(pkgJson.contributes.commands)) {
-      pkgJson.contributes.commands = [];
-    }
-    const cmds = pkgJson.contributes.commands;
-    let seeded = false;
-    for (const [command, title] of [
-      ["antigravity.dynamic.conversationView.jumpToPreviousTurn", "Jump to Previous Prompt"],
-      ["antigravity.dynamic.conversationView.jumpToNextTurn", "Jump to Next Prompt"],
-    ]) {
-      if (!cmds.some((c) => c && c.command === command)) {
-        cmds.push({ command, title, category: "Antigravity" });
-        seeded = true;
-      }
-    }
-    return seeded;
-  } catch {
-    return false;
-  }
-}
-
-ensureAntigravityDynamicTurnCommandsSeeded();
 
 // 覆盖安装会替换扩展目录。监听父目录和部署信号，合并同一次安装产生的多个事件。
 function createReloadPromptWatcher(context, bridge) {
@@ -186,7 +150,7 @@ function createReloadPromptWatcher(context, bridge) {
   };
 }
 
-// VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧微缩轮次轨、中央 Nexus 看板、主题自愈与全局命令
+// VS Code 扩展激活主入口：装配三大模型注册表、左侧会话树、右侧无感拖放接收层、中央 Nexus 看板、主题自愈与全局命令
 function activate(context) {
   // 旧资料没有可验证的项目根时，显示原目录，允许用户检查并手动合并所需内容。
   const recoveryNotices = new Set();
@@ -210,7 +174,6 @@ function activate(context) {
   // 工作区仅决定窗口状态。打开、切换和授权目录不代表要把它登记为项目。
   syncStandaloneContext();
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(syncStandaloneContext));
-  ensureAntigravityDynamicTurnCommandsSeeded();
   const registry = new ProviderRegistry();
   registry.get("codex").setWindowLogDirectory(context.logUri?.fsPath);
   const profileDirectory = context.globalStorageUri?.fsPath;
@@ -270,7 +233,7 @@ function activate(context) {
   const sharedRulesPath = normalizePath(resolveConfigPaths().sharedRules);
 
   const initialDefaultHarness = registry.resolveDefaultHarness(vscode, readHubConfig().enabledHarnesses);
-  let turnRails = [];
+  let sideDropzones = [];
 
   // 综合右侧实时可见面板、左侧用户最近切换与状态库记录，解析当前活跃的 AI 模型标识
   const resolveActiveHarness = () => {
@@ -280,9 +243,9 @@ function activate(context) {
     if (viewProvider?._isSessionLaunchLocked?.()) {
       return harness;
     }
-    const visibleRail = turnRails.find((r) => r._view?.visible);
-    if (visibleRail && (!lastSwitchAt || Date.now() - lastSwitchAt >= 1200 || visibleRail._harness === harness)) {
-      return visibleRail._harness;
+    const visibleDropzone = sideDropzones.find((r) => r._view?.visible);
+    if (visibleDropzone && (!lastSwitchAt || Date.now() - lastSwitchAt >= 1200 || visibleDropzone._harness === harness)) {
+      return visibleDropzone._harness;
     }
     return detectActiveSideChatHarness({
       storageFsPath: context.storageUri?.fsPath || "",
@@ -335,9 +298,9 @@ function activate(context) {
       ? vscode.workspace.getConfiguration("harnessHub").get("finderFileDrops", "all") : "off"
   );
   configureFinderDrops();
-  turnRails = ["antigravity", "codex", "claude"].map(
+  sideDropzones = ["antigravity", "codex", "claude"].map(
     (harnessId) =>
-      new SideChatTurnRailProvider({
+      new SideChatDropzoneProvider({
         finderDrops,
         harnessId,
         extensionUri: context.extensionUri,
@@ -348,22 +311,22 @@ function activate(context) {
         globalStorageDbPath,
       })
   );
-  // 同步刷新三家 Side Chat 左侧边界挂载的对话轮次悬浮追踪条状态
-  const refreshTurnRails = (force = false) => {
-    for (const rail of turnRails) {
-      rail.refresh(force);
+  // 同步刷新三家 Side Chat 挂载的焦点与拖放感应状态
+  const refreshSideDropzones = (force = false) => {
+    for (const dropzone of sideDropzones) {
+      dropzone.refresh(force);
     }
   };
   // 当左侧栏或中央看板开始/结束拖拽本地文件时，同步展开或收起右侧可见及活跃 Side Chat 的全屏附件投递区
-  const syncTurnRailsExternalDrag = (active = false, preview = false) => {
+  const syncSideDropzonesExternalDrag = (active = false, preview = false) => {
     // 预热仅通知可见侧栏，避免拖拽时反复查询原生窗口的状态数据库。
     if (preview) {
-      for (const rail of turnRails) rail.previewFileDrag(active);
+      for (const dropzone of sideDropzones) dropzone.previewFileDrag(active);
       return;
     }
-    const activeH = active && !turnRails.some(rail => rail._view?.visible) ? resolveActiveHarness() : "";
-    for (const rail of turnRails) {
-      rail.setExternalDragActive(Boolean(active && (rail._view?.visible || rail._harness === activeH)));
+    const activeH = active && !sideDropzones.some(dropzone => dropzone._view?.visible) ? resolveActiveHarness() : "";
+    for (const dropzone of sideDropzones) {
+      dropzone.setExternalDragActive(Boolean(active && (dropzone._view?.visible || dropzone._harness === activeH)));
     }
   };
 
@@ -441,7 +404,7 @@ function activate(context) {
     }
     return cachedMainJsCheck;
   });
-  const syncSideChatTurnRailContexts = () => {
+  const syncSideChatDropzoneContexts = () => {
     const hasAgy = Boolean(vscode.extensions.getExtension("google.google-antigravity"));
     const hasCodex = Boolean(vscode.extensions.getExtension("openai.chatgpt"));
     const hasClaude = Boolean(vscode.extensions.getExtension("Anthropic.claude-code"));
@@ -453,8 +416,8 @@ function activate(context) {
       const installed = vibExt && mainJsPath && readInstalledMain(mainJsPath);
       if (installed && containsGlassStyle(installed.mainTxt, bundledGlassCss)) {
         const {mtimeMs} = installed;
-        const stamp = readVibrancyTurnRailStamp();
-        const liveState = evaluateVibrancyTurnRailLiveState({
+        const stamp = readVibrancySideDropzoneStamp();
+        const liveState = evaluateVibrancySideDropzoneLiveState({
           mainJsText: installed.mainTxt,
           mainJsMtimeMs: mtimeMs,
           electronPid: electronRootPid,
@@ -472,7 +435,7 @@ function activate(context) {
           stamp: explorerStamp,
         });
         if (liveState.needsElectronRestart) {
-          const patchKey = `${stamp?.marker || VIBRANCY_TURN_RAIL_MARKER}:${stamp?.patchedAtMs || mtimeMs}:${electronRootPid}`;
+          const patchKey = `${stamp?.marker || VIBRANCY_SIDE_DROPZONE_MARKER}:${stamp?.patchedAtMs || mtimeMs}:${electronRootPid}`;
           triggerNativeElectronRestartPromptOnce(patchKey).catch(() => {});
         } else if (explorerLiveState.needsElectronRestart) {
           const patchKey = `${VIBRANCY_EXPLORER_SCRATCH_MARKER}:${explorerStamp?.patchedAtMs || mtimeMs}:${electronRootPid}`;
@@ -495,7 +458,7 @@ function activate(context) {
     bridge.sideChatSetup.glassActive = vibrancyActive;
     if (hasClaude && vibrancyActive) void bridge.sideChatSetup.offerClaudeLook();
   };
-  syncSideChatTurnRailContexts();
+  syncSideChatDropzoneContexts();
 
   const welcomePanel = new NexusDashboardController(
     context.extensionUri,
@@ -506,7 +469,7 @@ function activate(context) {
       invalidateGitCache();
       registry.invalidateAll();
       viewProvider.pushState(false, true);
-      refreshTurnRails(true);
+      refreshSideDropzones(true);
     },
     bridge.getDeepReadCoordinator(),
     () => viewProvider
@@ -525,17 +488,16 @@ function activate(context) {
       ensureStandaloneWorkspaceMounted({ force: true, pendingAction }),
   });
 
-  viewProvider.setOnSessionFocusChanged(harness => {
-    bridge.invalidateTurnCursor(harness);
-    refreshTurnRails(false);
+  viewProvider.setOnSessionFocusChanged(() => {
+    refreshSideDropzones(false);
   });
   viewProvider.setOnHubSelectionChanged(() => welcomePanel.pushNexusState(true));
   viewProvider.setOnDataMutated(() => {
     welcomePanel.pushNexusState(true);
-    refreshTurnRails(true);
+    refreshSideDropzones(true);
   });
-  viewProvider.setOnInternalFileDragState(syncTurnRailsExternalDrag);
-  welcomePanel.setOnInternalFileDragState(syncTurnRailsExternalDrag);
+  viewProvider.setOnInternalFileDragState(syncSideDropzonesExternalDrag);
+  welcomePanel.setOnInternalFileDragState(syncSideDropzonesExternalDrag);
 
   // 切换活跃模型并按用户首选启动模式打开对应的右侧 Side Chat 或终端 CLI
   const launchHarness = async (harnessId, options = {}) => {
@@ -561,7 +523,7 @@ function activate(context) {
     viewProvider.setActiveHarness(harnessId);
     const res = await registry.launch(harnessId, vscode, bridge, { mode: launchMode, ...options });
     welcomePanel.pushNexusState(true);
-    refreshTurnRails(false);
+    refreshSideDropzones(false);
     if (!res.ok) {
       vscode.window.showWarningMessage(res.error || `Unable to launch ${registry.getLabel(harnessId)}`);
     }
@@ -573,7 +535,7 @@ function activate(context) {
     registry.invalidateAll();
     viewProvider.pushState(false, true, retryFolders);
     welcomePanel.pushNexusState(true);
-    refreshTurnRails(true);
+    refreshSideDropzones(true);
   };
 
   const sessionGroups = new SessionGroupController({
@@ -644,7 +606,7 @@ function activate(context) {
           await context.globalState.update("harnessHub.glassOnboardingPrompted", true);
           vscode.window
             .showInformationMessage(
-              "Enable Liquid Glass for Side Chat turn dots and automatic themes? Vibrancy updates VS Code application files and requires a restart.",
+              "Enable Liquid Glass for seamless Side Chat layout and automatic themes? Vibrancy updates VS Code application files and requires a restart.",
               "Enable Frosted Glass",
               "Later"
             )
@@ -806,10 +768,10 @@ function activate(context) {
     }
   };
 
-  // 拒绝授权或其他窗口正在更新时，保留不依赖悬浮层的跳转和附件入口。
+  // 拒绝授权或其他窗口正在更新时，保留不依赖悬浮层的附件入口。
   const showGlassUpdateWarning = () => vscode.window.showWarningMessage(
     "Hub could not verify the Liquid Glass update. Retry with Harness Hub: Enable Liquid Glass. " +
-    "The Turn Directory and Attach Files or Folders commands are still available."
+    "The Attach Files or Folders command is still available."
   );
 
   // 首次安装、升级和手动修复共用回读校验。相同进程内的失败只提示一次，手动重试始终可用。
@@ -842,7 +804,7 @@ function activate(context) {
         },
         recordChange: () => {
           // 标记名不变也可能更新了规则，旧时间戳无法证明当前 Electron 已加载新样式。
-          recordVibrancyTurnRailStamp({ patchedDuringPid: electronRootPid });
+          recordVibrancySideDropzoneStamp({ patchedDuringPid: electronRootPid });
           recordVibrancyMarkerStamp({
             marker: VIBRANCY_EXPLORER_SCRATCH_MARKER, patchedDuringPid: electronRootPid,
           });
@@ -855,7 +817,7 @@ function activate(context) {
       showGlassUpdateWarning();
     } finally {
       updatingGlass = false;
-      syncSideChatTurnRailContexts();
+      syncSideChatDropzoneContexts();
     }
   };
 
@@ -1140,7 +1102,7 @@ function activate(context) {
     sideChatHud,
     viewProvider,
     sessionGroups,
-    ...turnRails,
+    ...sideDropzones,
     finderDrops,
     welcomePanel,
     htmlBrowserProvider,
@@ -1156,15 +1118,14 @@ function activate(context) {
     vscode.window.registerWebviewViewProvider("harnessHub.sessionsView", viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    ...turnRails.map((rail) =>
-      vscode.window.registerWebviewViewProvider(`harnessHub.sideTurnRail.${rail._harness}`, rail, {
+    ...sideDropzones.map((dropzone) =>
+      vscode.window.registerWebviewViewProvider(`harnessHub.sideDropzone.${dropzone._harness}`, dropzone, {
         webviewOptions: { retainContextWhenHidden: true },
       })
     ),
     vscode.extensions.onDidChange(() => {
       // 插件可在 Hub 启动后才安装。重新发现命令、能力和视图，无需等到下次打开工作区。
-      ensureAntigravityDynamicTurnCommandsSeeded();
-      syncSideChatTurnRailContexts();
+      syncSideChatDropzoneContexts();
       refreshSessions();
     }),
     vscode.window.registerCustomEditorProvider(HTML_BROWSER_VIEW_TYPE, htmlBrowserProvider, {
@@ -1179,15 +1140,15 @@ function activate(context) {
       }, 240);
     }),
     registry.createWatchers(() => {
-      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏、右侧目录条和中央看板刷新
+      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏、右侧投递层和中央看板刷新
       viewProvider.scheduleRefresh(20);
       welcomePanel.pushNexusState(false);
-      refreshTurnRails(false);
+      refreshSideDropzones(false);
     }),
     vscode.window.onDidChangeWindowState((winState) => {
       if (!winState.focused) {
         // Finder 保持前台时也能把文件拖入。失焦只结束由本窗口发起的拖动。
-        for (const rail of turnRails) if (rail._externalDragActive) rail.setExternalDragActive(false);
+        for (const dropzone of sideDropzones) if (dropzone._externalDragActive) dropzone.setExternalDragActive(false);
       }
       if (winState.focused) {
         void bridge.sideChatSetup.offerClaudeLook();
@@ -1196,7 +1157,7 @@ function activate(context) {
         invalidateGitCache();
         viewProvider.pushState(false, false);
         welcomePanel.pushNexusState(false);
-        refreshTurnRails(false);
+        refreshSideDropzones(false);
       }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
@@ -1244,7 +1205,7 @@ function activate(context) {
         if (e.affectsConfiguration("harnessHub.finderFileDrops")) configureFinderDrops();
         if (e.affectsConfiguration("harnessHub.enabledHarnesses")) void bridge.sideChatSetup.offerClaudeLook();
         viewProvider.pushState(false, true);
-        refreshTurnRails(true);
+        refreshSideDropzones(true);
         if (e.affectsConfiguration("harnessHub.customFeeds")) {
           welcomePanel.refresh(true);
         }
@@ -1294,17 +1255,6 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("harnessHub.omniSearch", () =>
       showOmniSearchPalette({ registry, bridge, viewProvider })
-    ),
-    vscode.commands.registerCommand("harnessHub.openTurnDirectory", () =>
-      showTurnDirectoryPalette({
-        registry,
-        bridge,
-        viewProvider,
-        turnRails,
-        resolveActiveHarness,
-        storageDbPath,
-        globalStorageDbPath,
-      })
     ),
     vscode.commands.registerCommand("harnessHub.reviewGitDiff", () => {
       const uri = vscode.window.activeTextEditor?.document?.uri;
@@ -1419,5 +1369,4 @@ function activate(context) {
 // VS Code 通过 context.subscriptions 统一释放窗口资源。
 module.exports = {
   activate,
-  ensureAntigravityDynamicTurnCommandsSeeded,
 };

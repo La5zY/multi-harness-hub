@@ -2,7 +2,6 @@
 "use strict";
 
 const { sqliteSupport } = require("../core/sqlite");
-const { linuxTurnTool } = require("../core/codexTurnStepper");
 
 // 右侧的历史按钮只能在 Claude 官方新版界面中单独隐藏。用户设置作用于所有窗口。
 function claudeLook(host) {
@@ -62,14 +61,9 @@ class SideChatSetup {
       detail: sqlite === "native" ? "SQLite sessions can be read and updated." : "Update VS Code for built-in SQLite. Missing database access can hide conversations.",
       action: "noop",
     });
-    if (process.platform === "linux") {
-      const tool = linuxTurnTool();
-      items.push({ label: "$(symbol-event) Codex turn navigation", description: tool || "xdotool unavailable",
-        detail: "Automatic keyboard navigation needs xdotool and an X11 window. You can also use Alt+Up / Alt+Down in chat.", action: "noop" });
-    }
     if (this.host.extensions.getExtension("google.google-antigravity")) {
       items.push({ label: "$(layout-sidebar-right) Antigravity Side Chat", description: "View placement",
-        detail: "If Antigravity replaces Explorer, move the entire Antigravity activity icon to the Secondary Side Bar to keep the turn rail with the chat.",
+        detail: "If Antigravity replaces Explorer, move the entire Antigravity activity icon to the Secondary Side Bar to keep file drop relay with the chat.",
         action: "noop" });
     }
     const look = claudeLook(this.host);

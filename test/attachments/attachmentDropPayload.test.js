@@ -6,9 +6,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(require.resolve("../../media/turnRail.js"), "utf8");
+const source = fs.readFileSync(require.resolve("../../media/sideDropzone.js"), "utf8");
 const helpers = fs.readFileSync(require.resolve("../../media/fileDragAndDrop.js"), "utf8");
-const drop = source.slice(source.indexOf('  window.addEventListener("drop",'), source.indexOf('  window.addEventListener("resize"'));
+const drop = source.slice(source.indexOf('  window.addEventListener("drop",'), source.indexOf('  document.addEventListener("keydown"'));
 function fixture(files, items = [], uri = "") {
   let listener, result, stopped = false;
   vm.runInNewContext(helpers + "\nconst {hasFileDragTypes,captureDrop,readDroppedPayload}=window.hubFileDragAndDrop;\n" + drop, {
@@ -132,7 +132,7 @@ test("a CodeEditors remote resource cannot also attach its CodeFiles local path 
   assert.equal(result.failures.length, 1);
 });
 
-test("B2 C3 / MH-CONVERGE-03: turnRail registers drops in release order [1, 2], posts fast second payload without waiting for slow first, and matches bytes 1-to-1", async () => {
+test("B2 C3 / MH-CONVERGE-03: sideDropzone registers drops in release order [1, 2], posts fast second payload without waiting for slow first, and matches bytes 1-to-1", async () => {
   let listener;
   const registered = [];
   const posted = [];

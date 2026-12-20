@@ -9,7 +9,7 @@ const warnings = [];
 const vscodeMock = { window: { showWarningMessage: msg => warnings.push(msg) },
   workspace: { getConfiguration: () => ({ get: (_, value) => value }) } };
 const load = Module._load;
-let AgentSessionsSidebarProvider, SideChatTurnRailProvider, NexusDashboardController;
+let AgentSessionsSidebarProvider, SideChatDropzoneProvider, NexusDashboardController;
 try {
   Module._load = function (name, ...args) {
     if (name === "vscode") return vscodeMock;
@@ -17,12 +17,12 @@ try {
   };
   ({ NexusDashboardController } = require("../../src/services/nexusDashboardPanel"));
   ({ AgentSessionsSidebarProvider } = require("../../src/services/agentSessionsSidebar"));
-  ({ SideChatTurnRailProvider } = require("../../src/services/sideChatTurnRailProvider"));
+  ({ SideChatDropzoneProvider } = require("../../src/services/sideChatDropzoneProvider"));
 } finally {
   Module._load = load;
 }
 
-test("native focus drives rail while explicit Hub selection survives native switches, Home and reload", () => {
+test("native focus drives side dropzone target while explicit Hub selection survives native switches, Home and reload", () => {
   const sessions = [
     { harness: "codex", id: "a" },
     { harness: "codex", id: "b", activityState: "running", updatedAt: Date.now() + 60000 },
@@ -43,13 +43,13 @@ test("native focus drives rail while explicit Hub selection survives native swit
   view.observeSideChatFocus("codex", sessions, { sessionId: "a", focusedAt: Date.now() });
   const clickedAt = view.getOpenSessionState().selectedAt;
   view._pendingLeftSelectedUntil = 0;
-  const rail = new SideChatTurnRailProvider({ harnessId: "codex", getViewProvider: () => view });
-  rail._detectLiveFocusedSession = () => observed;
+  const dropzone = new SideChatDropzoneProvider({ harnessId: "codex", getViewProvider: () => view });
+  dropzone._detectLiveFocusedSession = () => observed;
   function check(id, clicked = "a") {
     view._syncActiveSessionFromSideChat({ sessions });
     const key = view.getOpenSessionState().openSessionKey;
     assert.equal(key, id ? "codex:" + id : "");
-    assert.equal(rail._resolveTargetSession(sessions)?.id || "", id);
+    assert.equal(dropzone._resolveTargetSession(sessions)?.id || "", id);
     assert.equal(view.getManualSelection().sessionKey, clicked ? "codex:" + clicked : "");
     assert.equal(resolveFocusedSession({ sessions, openSessionKey: view.getManualSelection().sessionKey, allowFocusFallback: false })?.id || "", clicked);
   }

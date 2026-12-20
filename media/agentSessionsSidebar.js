@@ -4218,10 +4218,8 @@
     }
   });
 
-  window.addEventListener("message", (event) => {
-    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
-    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
-    const msg = event.data;
+  // 处理宿主下发的项目/会话树快照、目录展开、重命名映射与合并记忆回执（VS Code 同源 postMessage 与 Orca 沙盒桥接共用）
+  function handleHostMessage(msg) {
     if (!msg || typeof msg !== "object") return;
 
     if (msg.type === "mergeReviewed" && typeof msg.key === "string" && Number.isSafeInteger(msg.at)) {
@@ -4463,7 +4461,17 @@
       }
       savePersistedUiState();
     }
+  }
+
+  window.addEventListener("message", (event) => {
+    // VS Code 包装页通过同源 postMessage 转发；API 引导会重写 window.parent，不能用它比对宿主。
+    if (event.origin !== window.origin || event.origin === "null" || !event.origin || !event.source) return;
+    handleHostMessage(event.data);
   });
+
+  if (typeof vscode.onHostMessage === "function") {
+    vscode.onHostMessage(handleHostMessage);
+  }
 
   buildNewChatPopover();
   renderFilterChips();

@@ -1,0 +1,77 @@
+/**
+ * 右侧 Side Chat 透明文件拖拽投递覆盖层样式：
+ * 平时完全透明无任何视觉元素；仅在拖入文件期间显现毛玻璃投递框，松手或取消立即隐形。
+ */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.side-drop-overlay[hidden] {
+  display: none !important;
+}
+
+.side-drop-overlay {
+  position: fixed;
+  inset: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1.5px dashed rgba(148, 184, 255, 0.54);
+  background: rgba(20, 25, 34, 0.78);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 28px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+  z-index: 60;
+}
+
+.sdo-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 14px 18px;
+  text-align: center;
+}
+
+.sdo-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #f3f6fd;
+}
+
+.sdo-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(186, 198, 222, 0.82);
+}
+
+:is(body.vscode-light, body.vscode-high-contrast-light) .side-drop-overlay {
+  border-color: rgba(58, 96, 208, 0.44);
+  background: rgba(244, 248, 255, 0.84);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 12px 28px rgba(28, 46, 86, 0.14);
+}
+
+:is(body.vscode-light, body.vscode-high-contrast-light) .sdo-title {
+  color: #162238;
+}
+
+:is(body.vscode-light, body.vscode-high-contrast-light) .sdo-sub {
+  color: rgba(66, 84, 124, 0.84);
+}

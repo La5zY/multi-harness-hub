@@ -1360,6 +1360,225 @@ function upsertProjectTask({ projectPath = "", projectName = "", task = {}, goal
   });
 }
 
+// 供用户在 Nexus 工作流看板内原地临时改派模型（如改由 Claude 审查或编写代码）、修改步骤内容、调整先后依赖或临时追加后续步骤
+function editWorkflowTaskFromNexus({
+  projectPath = "",
+  projectName = "",
+  mode = "edit",
+  taskId = "",
+  expectedTaskVersion = "",
+  assignee = "",
+  title,
+  dependsOn,
+  targetSessionId,
+  targetSessionTitle,
+  baseHome = HOME,
+} = {}) {
+  const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
+  const { tasksFile } = bucket;
+  return withFileLockSync(tasksFile, () => {
+    const prev = _readTaskState(projectPath, projectName, baseHome, "workflow", bucket);
+    if (prev.workflow && ["running", "stopping"].includes(prev.workflow.phase)) {
+      return { ok: false, error: "Pause the running workflow step before reassigning or editing steps." };
+    }
+    const list = [...prev.tasks];
+    const cleanAssignee = String(assignee || "").trim().toLowerCase();
+    if (cleanAssignee && !VALID_TASK_HARNESSES.has(cleanAssignee)) {
+      return { ok: false, error: `Unsupported assistant: ${cleanAssignee}` };
+    }
+    const activeCycleId = String(
+      prev.reviewLoop?.cycleId ||
+        list.filter((t) => t && t.status !== "done").at(-1)?.cycleId ||
+        list.at(-1)?.cycleId ||
+        ""
+    ).trim();
+
+    if (mode === "add") {
+      const nextAssignee = cleanAssignee || "claude";
+      const cleanStepTitle = cleanTitle(String(title ?? ""), "", 120);
+      if (!cleanStepTitle) {
+        return { ok: false, error: "Enter what this step should do." };
+      }
+      const fallbackDep = list.length > 0 ? [list[list.length - 1].id] : [];
+      const rawDeps = Array.isArray(dependsOn) ? dependsOn : fallbackDep;
+      const cleanSid = String(targetSessionId || "").trim();
+      const created = _normalizeTask(
+        {
+          id: `step-${list.length + 1}-${randomUUID().slice(0, 6)}`,
+          title: cleanStepTitle,
+          assignee: nextAssignee,
+          permission: "review",
+          checkpointRequired: false,
+          status: "proposed",
+          dependsOn: rawDeps,
+          targetSessionId: cleanSid,
+          targetSessionTitle: cleanSid ? String(targetSessionTitle || "").trim() : "",
+          ...(activeCycleId ? { cycleId: activeCycleId } : {}),
+        },
+        list.length,
+        bucket
+      );
+      list.push(created);
+      try {
+        validateTaskGraph(list);
+      } catch (err) {
+        const msg = String(err?.message || err);
+        return { ok: false, ...( /cycle/i.test(msg) ? { code: "TASK_CYCLE" } : {}), error: msg };
+      }
+      const board = _writeTaskState(
+        projectPath,
+        projectName,
+        {
+          workflow: prev.workflow,
+          goal: prev.goal,
+          tasks: list,
+          ...(prev.reviewLoop ? { reviewLoop: prev.reviewLoop } : {}),
+          ...(prev.recentRequestIds ? { recentRequestIds: prev.recentRequestIds } : {}),
+          ...(prev.priorCycleIds ? { priorCycleIds: prev.priorCycleIds } : {}),
+        },
+        baseHome
+      );
+      const cardVersion = taskCardVersion(board.goal, created, bucket);
+      return { ok: true, created: true, task: { ...created, cardVersion }, cardVersion, board };
+    }
+
+    const idx = taskId ? list.findIndex((x) => x.id === taskId) : -1;
+    if (idx < 0) return { ok: false, error: `Workflow step not found: ${taskId}` };
+    const existing = list[idx];
+    const currentCardVer = taskCardVersion(prev.goal, existing, bucket);
+    if (expectedTaskVersion && expectedTaskVersion !== currentCardVer) {
+      return { ok: false, error: "This step changed in another window. Review the refreshed workflow board." };
+    }
+    if (existing.dispatch) {
+      return { ok: false, error: "Confirm or clear the pending Side Chat delivery before editing this step." };
+    }
+
+    const nextAssignee = cleanAssignee || existing.assignee;
+    const assigneeChanged = nextAssignee !== existing.assignee;
+    const nextTitle = title !== undefined ? cleanTitle(String(title ?? ""), "", 120) : existing.title;
+    if (!nextTitle) {
+      return { ok: false, error: "Step description cannot be empty." };
+    }
+    const nextDependsOn = Array.isArray(dependsOn)
+      ? [...new Set(dependsOn.map((d) => String(d || "").trim()).filter((d) => d))]
+      : existing.dependsOn;
+    if (nextDependsOn.includes(existing.id)) {
+      return { ok: false, code: "TASK_CYCLE", error: "Task dependencies contain a cycle" };
+    }
+    const depsChanged = JSON.stringify(nextDependsOn) !== JSON.stringify(existing.dependsOn || []);
+    const titleChanged = nextTitle !== existing.title;
+
+    let nextSessionId = existing.targetSessionId || "";
+    let nextSessionTitle = existing.targetSessionTitle || "";
+    if (targetSessionId !== undefined) {
+      nextSessionId = String(targetSessionId || "").trim();
+      nextSessionTitle = nextSessionId ? String(targetSessionTitle || "").trim() : "";
+    } else if (assigneeChanged) {
+      nextSessionId = "";
+      nextSessionTitle = "";
+    }
+    const sessionChanged = nextSessionId !== (existing.targetSessionId || "");
+    const nextPermission =
+      existing.permission === "workspace-write" && nextAssignee !== "codex" ? "review" : existing.permission;
+
+    const subjectMutated = assigneeChanged || titleChanged || depsChanged || sessionChanged;
+    const wasExecutedOrApproved = ["approved", "in_progress", "review_gate", "done"].includes(existing.status);
+
+    const saved = _normalizeTask(
+      {
+        ...existing,
+        title: nextTitle,
+        assignee: nextAssignee,
+        permission: nextPermission,
+        dependsOn: nextDependsOn,
+        targetSessionId: nextSessionId,
+        targetSessionTitle: nextSessionTitle,
+        ...(subjectMutated && wasExecutedOrApproved
+          ? {
+              status: "proposed",
+              resultSummary: "",
+              completedBy: "",
+              approvedSubject: "",
+              upstreamSubject: "",
+              promptTaskGrant: null,
+              ...(existing.status === "done"
+                ? {
+                    reapprovalRequired: true,
+                    revocationReason: assigneeChanged ? "assignee_changed" : "subject_changed",
+                    revokedSummary: String(existing.resultSummary || "").trim(),
+                    revokedArtifactId: String(existing.artifactId || "").trim(),
+                  }
+                : {}),
+            }
+          : {}),
+      },
+      idx,
+      bucket
+    );
+    list[idx] = saved;
+
+    // 先校验有向无环拓扑结构（防止存在环时级联降级异常），再级联失效下游依赖，最后校验完整状态前置约束
+    const checkGraph = _buildTaskGraphIndex(list);
+    const { placedCount } = _computeTopologicalOrder(list, null, checkGraph);
+    if (placedCount !== list.length) {
+      return { ok: false, code: "TASK_CYCLE", error: "Task dependencies contain a cycle" };
+    }
+
+    if (subjectMutated && existing.status === "done") {
+      invalidateDependentsOnUpstreamChange(list, [saved.id], bucket, Date.now(), "upstream_changed");
+    }
+
+    try {
+      validateTaskGraph(list);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      return { ok: false, ...( /cycle/i.test(msg) ? { code: "TASK_CYCLE" } : {}), error: msg };
+    }
+
+    let nextLoop = prev.reviewLoop;
+    if (subjectMutated && nextLoop?.enabled) {
+      if (saved.id === nextLoop.reviewerTaskId && ["awaiting_release_gate", "released"].includes(nextLoop.phase)) {
+        nextLoop = applyReviewLoopTransition(nextLoop, "await_re_review", { now: Date.now() });
+      } else if (saved.id === nextLoop.builderTaskId && existing.status === "done") {
+        nextLoop = { ...nextLoop, phase: "awaiting_builder", updatedAt: Date.now() };
+      }
+    }
+
+    let nextWorkflow = prev.workflow;
+    if (
+      nextWorkflow &&
+      nextWorkflow.taskId === saved.id &&
+      ["approval", "paused", "failed"].includes(nextWorkflow.phase) &&
+      assigneeChanged
+    ) {
+      nextWorkflow = { ...nextWorkflow, engine: nextAssignee };
+    }
+
+    const board = _writeTaskState(
+      projectPath,
+      projectName,
+      {
+        workflow: nextWorkflow,
+        goal: prev.goal,
+        tasks: list,
+        ...(nextLoop ? { reviewLoop: nextLoop } : {}),
+        ...(prev.recentRequestIds ? { recentRequestIds: prev.recentRequestIds } : {}),
+        ...(prev.priorCycleIds ? { priorCycleIds: prev.priorCycleIds } : {}),
+      },
+      baseHome
+    );
+    const cardVersion = taskCardVersion(board.goal, saved, bucket);
+    return {
+      ok: true,
+      task: { ...saved, cardVersion },
+      cardVersion,
+      assigneeChanged,
+      sessionChanged,
+      board,
+    };
+  });
+}
+
 // 在磁盘锁中预留一次外部派单，跨窗口共享；同时快照当前看板版本、任务版本与上游交付指纹供结清与回传校验
 function claimProjectTaskDispatch({ projectPath, projectName = "", taskId, expectedTaskVersion, baseHome = HOME }) {
   const bucket = resolveProjectBucketDir(projectPath, projectName, baseHome);
@@ -2645,6 +2864,7 @@ module.exports = {
   _serializeTaskState,
   _writeTaskState,
   upsertProjectTask,
+  editWorkflowTaskFromNexus,
   updateProjectTaskStatus,
   claimProjectTaskDispatch,
   classifyTaskDeliveryReceipt,

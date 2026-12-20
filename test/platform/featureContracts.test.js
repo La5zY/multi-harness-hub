@@ -180,7 +180,7 @@ test("公开命令、菜单、快捷键与三个 Webview 的消息都有实际�
   const pairs = [
     ["media/agentSessionsSidebar.js", "src/services/agentSessionsSidebar.js"],
     ["media/nexusDashboard.js", "src/services/nexusDashboardPanel.js"],
-    ["media/turnRail.js", "src/services/sideChatTurnRailProvider.js"],
+    ["media/sideDropzone.js", "src/services/sideChatDropzoneProvider.js"],
   ];
   for (const [client, host] of pairs) {
     const messages = collect(read(client), /(?:\btype:\s*|post\()["']([a-zA-Z]+)["']/g);
@@ -188,12 +188,14 @@ test("公开命令、菜单、快捷键与三个 Webview 的消息都有实际�
     assert.deepEqual([...messages].sort(), [...routes].sort(), client);
     for (const name of messages) assert.ok(inventory.includes("`" + name + "`"), "Undocumented UI action: " + name);
   }
+  const deploySrc = read("scripts/deploy.js");
+  assert.match(deploySrc, /\bpackageVsix\s*\(/, "scripts/deploy.js must explicitly invoke packageVsix() so fresh code is packaged before install");
 });
 
 // 只在临时目录写入时间戳。模拟 Vibrancy 1.7.1 的序列化方式，其他导入可位于 Hub 样式两侧。
 test("Liquid Glass verifies the complete bundled CSS on install and same-marker upgrades", async t => {
   const { wrapGlassStyle, containsGlassStyle, ensureGlassBundle } = require("../../src/core/glassImports");
-  const { recordVibrancyTurnRailStamp, readVibrancyTurnRailStamp, evaluateVibrancyTurnRailLiveState } =
+  const { recordVibrancySideDropzoneStamp, readVibrancySideDropzoneStamp, evaluateVibrancySideDropzoneLiveState } =
     require("../../src/core/mcpSync");
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-glass-upgrade-"));
   t.after(() => fs.rmSync(baseHome, { recursive:true, force:true }));
@@ -207,28 +209,28 @@ test("Liquid Glass verifies the complete bundled CSS on install and same-marker 
   const apply = (next, force = false) => ensureGlassBundle({
     css, theme, force, readMain: () => main,
     update: async () => { updates++; main = next; },
-    recordChange: () => recordVibrancyTurnRailStamp({ baseHome, patchedDuringPid:101, nowMs:10000 + updates }),
+    recordChange: () => recordVibrancySideDropzoneStamp({ baseHome, patchedDuringPid:101, nowMs:10000 + updates }),
   });
   assert.equal(await apply(main), false);
-  assert.equal(readVibrancyTurnRailStamp(baseHome), null, "cancelled install records no stamp");
+  assert.equal(readVibrancySideDropzoneStamp(baseHome), null, "cancelled install records no stamp");
   assert.equal(await apply(bundle(css)), true);
-  const installed = readVibrancyTurnRailStamp(baseHome);
+  const installed = readVibrancySideDropzoneStamp(baseHome);
   assert.equal(installed.patchedAtMs, 10002);
   assert.equal(await apply("must never replace a current bundle"), true);
   assert.equal(updates, 2, "a reload of a verified bundle does not run another update");
   main = old;
   assert.equal(await apply(main), false, "a cancelled update cannot inherit the old marker");
   assert.equal(await apply(bundle(css, "Default Dark")), false, "the wrong theme is not a confirmed update");
-  assert.deepEqual(readVibrancyTurnRailStamp(baseHome), installed);
+  assert.deepEqual(readVibrancySideDropzoneStamp(baseHome), installed);
   assert.equal(await apply(bundle(css)), true);
-  const stamp = readVibrancyTurnRailStamp(baseHome);
+  const stamp = readVibrancySideDropzoneStamp(baseHome);
   assert.ok(stamp.patchedAtMs > installed.patchedAtMs);
   assert.equal(await apply(main, true), true);
-  assert.deepEqual(readVibrancyTurnRailStamp(baseHome), stamp, "manual refresh of unchanged CSS keeps its stamp");
+  assert.deepEqual(readVibrancySideDropzoneStamp(baseHome), stamp, "manual refresh of unchanged CSS keeps its stamp");
   const state = { mainJsText:main, stamp, electronPid:101, electronBootMs:10000 };
-  assert.equal(evaluateVibrancyTurnRailLiveState(state).needsElectronRestart, true,
+  assert.equal(evaluateVibrancySideDropzoneLiveState(state).needsElectronRestart, true,
     "a patch during Electron's first second still requires a process restart");
-  assert.equal(evaluateVibrancyTurnRailLiveState({ ...state, electronPid:102, electronBootMs:11000 }).liveInMemory, true);
+  assert.equal(evaluateVibrancySideDropzoneLiveState({ ...state, electronPid:102, electronBootMs:11000 }).liveInMemory, true);
 });
 
 test("真实 MCP 路由在临时项目中分项验证 42 个工具的输出、隔离和失败语义", async (t) => {

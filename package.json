@@ -58,13 +58,17 @@
     "onCommand:antigravity.openConversation",
     "onCommand:antigravity.startNewConversation",
     "onView:harnessHub.sessionsView",
-    "onView:harnessHub.sideTurnRail.antigravity",
-    "onView:harnessHub.sideTurnRail.codex",
-    "onView:harnessHub.sideTurnRail.claude"
+    "onView:harnessHub.sideDropzone.antigravity",
+    "onView:harnessHub.sideDropzone.codex",
+    "onView:harnessHub.sideDropzone.claude"
   ],
   "main": "./src/extension.js",
   "scripts": {
     "build": "node scripts/package-vsix.js",
+    "build:orca": "node scripts/build-orca-plugin.js",
+    "check:orca": "node scripts/build-orca-plugin.js --check",
+    "deploy:orca": "node orca-prism/installOrcaPrism.js",
+    "orca:prism": "node orca-prism/installOrcaPrism.js",
     "test": "node test/hub.test.js",
     "deploy": "node scripts/deploy.js --yes --with-glass --sync-mcp",
     "deploy:cli": "node scripts/deploy.js --cli",
@@ -109,27 +113,27 @@
       "antigravity-sidebar": [
         {
           "type": "webview",
-          "id": "harnessHub.sideTurnRail.antigravity",
-          "name": "Side Turn Rail Empty",
-          "when": "harnessHub.vibrancyCssActive && (config.harnessHub.sideChatTurnRail || (isMac && config.harnessHub.finderFileDrops == 'all')) && harnessHub.hasAntigravityExt",
+          "id": "harnessHub.sideDropzone.antigravity",
+          "name": "Side Chat Dropzone Idle",
+          "when": "harnessHub.vibrancyCssActive && harnessHub.hasAntigravityExt",
           "visibility": "visible"
         }
       ],
       "codexSecondaryViewContainer": [
         {
           "type": "webview",
-          "id": "harnessHub.sideTurnRail.codex",
-          "name": "Side Turn Rail Empty",
-          "when": "harnessHub.vibrancyCssActive && (config.harnessHub.sideChatTurnRail || (isMac && config.harnessHub.finderFileDrops != 'off')) && harnessHub.hasCodexExt",
+          "id": "harnessHub.sideDropzone.codex",
+          "name": "Side Chat Dropzone Idle",
+          "when": "harnessHub.vibrancyCssActive && harnessHub.hasCodexExt",
           "visibility": "visible"
         }
       ],
       "claude-sidebar-secondary": [
         {
           "type": "webview",
-          "id": "harnessHub.sideTurnRail.claude",
-          "name": "Side Turn Rail Empty",
-          "when": "harnessHub.vibrancyCssActive && (config.harnessHub.sideChatTurnRail || (isMac && config.harnessHub.finderFileDrops == 'all')) && harnessHub.hasClaudeExt",
+          "id": "harnessHub.sideDropzone.claude",
+          "name": "Side Chat Dropzone Idle",
+          "when": "harnessHub.vibrancyCssActive && harnessHub.hasClaudeExt",
           "visibility": "visible"
         }
       ]
@@ -154,11 +158,6 @@
         "command": "harnessHub.omniSearch",
         "title": "Harness Hub: Omni-Search (Chats, Files & Projects)",
         "icon": "$(search)"
-      },
-      {
-        "command": "harnessHub.openTurnDirectory",
-        "title": "Harness Hub: Side Chat Conversation Turn Directory (Jump to Prompt)",
-        "icon": "$(list-ordered)"
       },
       {
         "command": "harnessHub.openWelcome",
@@ -328,11 +327,6 @@
         "mac": "cmd+alt+p"
       },
       {
-        "command": "harnessHub.openTurnDirectory",
-        "key": "ctrl+alt+t",
-        "mac": "cmd+alt+t"
-      },
-      {
         "command": "harnessHub.quickSwitch",
         "key": "ctrl+shift+h",
         "mac": "cmd+shift+h"
@@ -463,15 +457,18 @@
         "harnessHub.finderFileDrops": {
           "type": "string",
           "scope": "application",
-          "enum": ["codex", "all", "off"],
+          "enum": [
+            "codex",
+            "all",
+            "off"
+          ],
           "default": "all",
-          "enumDescriptions": ["Codex Side Chat only", "Codex, Claude Code and Antigravity Side Chat", "Disable automatic Finder detection"],
+          "enumDescriptions": [
+            "Codex Side Chat only",
+            "Codex, Claude Code and Antigravity Side Chat",
+            "Disable automatic Finder detection"
+          ],
           "description": "With Liquid Glass on macOS, prepare the chat drop area for files dragged directly from Finder. A local helper checks the drag type while a supported panel is visible. Files are read only after you drop them on Hub."
-        },
-        "harnessHub.sideChatTurnRail": {
-          "type": "boolean",
-          "default": true,
-          "description": "Auto-float a compact conversation turn directory rail (• | • | ... ⦿) when hovering the left boundary of Antigravity, Codex, and Claude Code Side Chat panes."
         }
       }
     }

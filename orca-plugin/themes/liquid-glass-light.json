@@ -1,0 +1,207 @@
+{
+  "base": "light",
+  "tokens": {
+    "--background": "#f6f8fd",
+    "--editor-surface": "#f9fbff",
+    "--foreground": "#1b263b",
+    "--card": "#ffffff",
+    "--card-foreground": "#1b263b",
+    "--popover": "#ffffff",
+    "--popover-foreground": "#1b2538",
+    "--primary": "#4568e6",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#eef2fb",
+    "--secondary-foreground": "#1e2d4a",
+    "--muted": "#eff3fb",
+    "--muted-foreground": "#55647e",
+    "--accent": "#e6ecfa",
+    "--accent-foreground": "#1b263b",
+    "--border": "#d8e0f0",
+    "--input": "#dce4f4",
+    "--ring": "#4568e6",
+    "--sidebar": "#eff3fb",
+    "--sidebar-foreground": "#1b263b",
+    "--sidebar-primary": "#4568e6",
+    "--sidebar-primary-foreground": "#ffffff",
+    "--sidebar-accent": "#e4ebf9",
+    "--sidebar-accent-foreground": "#1b263b",
+    "--sidebar-border": "#d8e0f0",
+    "--sidebar-ring": "#4568e6",
+    "--worktree-sidebar": "#edf2fb",
+    "--worktree-sidebar-foreground": "#1b263b",
+    "--worktree-sidebar-accent": "#e4ebf9",
+    "--worktree-sidebar-accent-foreground": "#1b263b",
+    "--worktree-sidebar-border": "#d8e0f0",
+    "--worktree-sidebar-ring": "#4568e6"
+  },
+  "tokenColors": [
+    {
+      "scope": [
+        "comment",
+        "punctuation.definition.comment"
+      ],
+      "settings": {
+        "foreground": "#72829c",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": [
+        "keyword",
+        "storage",
+        "storage.type",
+        "keyword.control"
+      ],
+      "settings": {
+        "foreground": "#2f56c8",
+        "fontStyle": ""
+      }
+    },
+    {
+      "scope": [
+        "entity.name.function",
+        "support.function",
+        "meta.function-call"
+      ],
+      "settings": {
+        "foreground": "#1c2c52",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "scope": [
+        "string",
+        "string.quoted",
+        "markup.inline.raw",
+        "markup.fenced_code"
+      ],
+      "settings": {
+        "foreground": "#246b9e"
+      }
+    },
+    {
+      "scope": [
+        "constant.numeric",
+        "constant.language",
+        "constant.character"
+      ],
+      "settings": {
+        "foreground": "#4d5ed6"
+      }
+    },
+    {
+      "scope": [
+        "entity.name.type",
+        "entity.name.class",
+        "support.class",
+        "support.type"
+      ],
+      "settings": {
+        "foreground": "#1e325c"
+      }
+    },
+    {
+      "scope": [
+        "variable",
+        "variable.other",
+        "meta.definition.variable",
+        "text",
+        "source",
+        "meta.paragraph.markdown"
+      ],
+      "settings": {
+        "foreground": "#1b2538"
+      }
+    },
+    {
+      "scope": [
+        "variable.parameter"
+      ],
+      "settings": {
+        "foreground": "#3f4f6b",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": [
+        "keyword.operator",
+        "punctuation",
+        "meta.separator"
+      ],
+      "settings": {
+        "foreground": "#5b6d8a"
+      }
+    },
+    {
+      "scope": [
+        "markup.heading",
+        "heading.1.markdown",
+        "heading.2.markdown",
+        "heading.3.markdown",
+        "entity.name.section",
+        "punctuation.definition.heading.markdown"
+      ],
+      "settings": {
+        "foreground": "#1c2c52",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "scope": [
+        "string.other.link.title.markdown",
+        "string.other.link.description.markdown",
+        "meta.link.inline.markdown string.other.link",
+        "markup.link"
+      ],
+      "settings": {
+        "foreground": "#355fd9"
+      }
+    },
+    {
+      "scope": [
+        "markup.underline.link",
+        "markup.underline.link.markdown"
+      ],
+      "settings": {
+        "foreground": "#5d7fe0"
+      }
+    },
+    {
+      "scope": [
+        "markup.list",
+        "punctuation.definition.list.begin.markdown",
+        "beginning.punctuation.definition.list.markdown"
+      ],
+      "settings": {
+        "foreground": "#3b68e8"
+      }
+    },
+    {
+      "scope": [
+        "markup.bold"
+      ],
+      "settings": {
+        "foreground": "#1c2c52",
+        "fontStyle": "bold"
+      }
+    },
+    {
+      "scope": [
+        "markup.italic"
+      ],
+      "settings": {
+        "foreground": "#3f4f6b",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": [
+        "markup.quote"
+      ],
+      "settings": {
+        "foreground": "#4d6182",
+        "fontStyle": "italic"
+      }
+    }
+  ]
+}

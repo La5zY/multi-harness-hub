@@ -1,0 +1,135 @@
+{
+  "manifestVersion": 2,
+  "pluginApi": 1,
+  "execution": "trusted-worker",
+  "id": "multi-harness-hub",
+  "name": "Multi-Harness Hub",
+  "version": "2.5.1",
+  "description": "Visual multi-agent Workflow board with in-place step reassignment, cross-harness Agent Sessions, SHARED_MEMORY.md sync, 42-tool MCP server, AI Briefing, and Liquid Glass themes.",
+  "license": "MIT",
+  "repository": "https://github.com/La5zY/multi-harness-hub",
+  "icon": "media/hub-icon.png",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "main": "main.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "hub.toggleNexusDeck",
+        "title": "Multi-Harness Hub: Toggle Center Stage Nexus & Briefing",
+        "when": "global"
+      },
+      {
+        "id": "hub.omniSearch",
+        "title": "Multi-Harness Hub: Quick Switch Projects & Conversations",
+        "when": "global"
+      },
+      {
+        "id": "hub.toggleSidebarPeek",
+        "title": "Multi-Harness Hub: Toggle Left Sidebar Hub / Orca Bots",
+        "when": "global"
+      },
+      {
+        "id": "hub.refresh",
+        "title": "Multi-Harness Hub: Refresh Projects & Workflow",
+        "when": "global"
+      },
+      {
+        "id": "hub.syncMcp",
+        "title": "Multi-Harness Hub: Sync 42-Tool MCP Server & Global Rules",
+        "when": "global"
+      },
+      {
+        "id": "hub.status",
+        "title": "Multi-Harness Hub: Show Ecosystem & Orca Pane Status",
+        "when": "global"
+      },
+      {
+        "id": "hub.openMemory",
+        "title": "Multi-Harness Hub: Sync Active Project SHARED_MEMORY.md",
+        "when": "global"
+      }
+    ],
+    "panels": [
+      {
+        "id": "nexus",
+        "title": "Nexus & Workflow",
+        "icon": "activity",
+        "entry": "panel/nexus.html"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "hub-status",
+        "icon": "agent",
+        "text": "Harness Hub",
+        "tooltip": "Multi-Harness Hub: Visual workflow board, cross-model sessions & shared memory",
+        "command": "hub.status"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "hub.toggleNexusDeck",
+        "key": "Mod+Alt+H",
+        "when": "global"
+      },
+      {
+        "command": "hub.omniSearch",
+        "key": "Mod+Alt+P",
+        "when": "global"
+      },
+      {
+        "command": "hub.toggleSidebarPeek",
+        "key": "Mod+Alt+B",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "themes": [
+      {
+        "id": "liquid-glass-dark",
+        "title": "Liquid Glass Dark",
+        "path": "themes/liquid-glass-dark.json"
+      },
+      {
+        "id": "liquid-glass-light",
+        "title": "Liquid Glass Light",
+        "path": "themes/liquid-glass-light.json"
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "liquid-glass-dark",
+        "title": "Liquid Glass Dark",
+        "path": "terminal/liquid-glass-dark.json"
+      },
+      {
+        "id": "liquid-glass-light",
+        "title": "Liquid Glass Light",
+        "path": "terminal/liquid-glass-light.json"
+      }
+    ]
+  }
+}

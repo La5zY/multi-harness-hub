@@ -21,7 +21,7 @@ const { windowsBatchLaunch } = require("../src/core/windowsCliLaunch");
 const { findBinary } = require("../src/core/cliProcesses");
 const { ProviderRegistry } = require("../src/providers/harnessProviderRegistry");
 const {
-  VIBRANCY_TURN_RAIL_MARKER,
+  VIBRANCY_SIDE_DROPZONE_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
   discoverMcpCatalog,
   syncMcpServers,
@@ -32,14 +32,13 @@ const {
   unregisterBuiltinHubMcpServer,
   writeReloadSignal,
   recordVibrancyMarkerStamp,
-  recordVibrancyTurnRailStamp,
+  recordVibrancySideDropzoneStamp,
 } = require("../src/core/mcpSync");
 const {
   HTML_BROWSER_VIEW_TYPE,
   GLOBAL_READER_ASSOCIATIONS,
   GLOBAL_MARKDOWN_READER_SETTINGS,
 } = require("../src/core/htmlPreviewServer");
-const { checkMacAccessibilityTrustedSync } = require("../src/core/codexTurnStepper");
 
 const { normalizePath } = require("../src/core/workspacePaths");
 const { atomicWriteTextSync, withFileLockSync } = require("../src/core/fileStore");
@@ -324,12 +323,8 @@ function resolveIdeMainJsPath(cliBin) {
 // 部署前全量权限与运行前提预检：
 // 1) macOS 只读 DMG / AppTranslocation 检测（未拖入 /Applications 会导致插件与毛玻璃无法持久化）；
 // 2) macOS 13+「隐私与安全性 -> App 管理」权限（或 Linux /usr/share/code 目录归属）零写入探测；
-// 3) 用户配置目录（~/.multi-harness-hub 与 VS Code User/settings.json）可写性检测；
-// 4) macOS 辅助功能（Accessibility）权限状态检测（用于 Codex Side Chat 轮次节点点击原地跳转）。
-function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWrite = false, checkAccessibility = false, baseHome = HOME } = {}) {
-  const axStatus = checkAccessibility
-    ? checkMacAccessibilityTrustedSync()
-    : { applicable: process.platform === "darwin", trusted: true };
+// 3) 用户配置目录（~/.multi-harness-hub 与 VS Code User/settings.json）可写性检测。
+function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWrite = false, baseHome = HOME } = {}) {
   const report = {
     isTranslocatedOrReadOnlyDmg: false,
     hubDirWritable: true,
@@ -337,12 +332,6 @@ function inspectPermissionsAndPrerequisites(ide, { withGlass = true, probeAppWri
     mainJsPath: resolveIdeMainJsPath(ide?.cliBin || ""),
     appBundleWritable: true,
     appWriteHint: "",
-    accessibilityApplicable: axStatus.applicable,
-    accessibilityTrusted: axStatus.trusted,
-    accessibilityHint:
-      axStatus.applicable && !axStatus.trusted
-        ? `Allow "${ide?.name || "Visual Studio Code"}" in System Settings -> Privacy & Security -> Accessibility for 1-click Codex Turn Rail jumping.`
-        : "",
   };
 
   const rawBin = String(ide?.cliBin || "");
@@ -567,7 +556,6 @@ async function main() {
   const perm = inspectPermissionsAndPrerequisites(ide, {
     withGlass: opts.withGlass,
     probeAppWrite: !opts.doctor && !opts.dryRun && opts.withGlass,
-    checkAccessibility: process.platform === "darwin",
     baseHome: HOME,
   });
 
@@ -584,15 +572,6 @@ async function main() {
       perm.appBundleWritable ? "✓ Ready" : "⚠ Needs OS App Management / Write Permission"
     }`
   );
-  if (perm.accessibilityApplicable) {
-    console.log(
-      `  Codex Turn-Jump Access  : ${
-        perm.accessibilityTrusted
-          ? "✓ Ready (Ensure Visual Studio Code is also toggled ON in Accessibility)"
-          : "⚠ Enable Visual Studio Code in System Settings -> Privacy & Security -> Accessibility"
-      }`
-    );
-  }
   console.log("");
 
   if (perm.isTranslocatedOrReadOnlyDmg) {
@@ -629,7 +608,8 @@ async function main() {
 
   log("Build", `Packaging ${pkg.name} v${pkg.version}...`);
   if (!opts.dryRun) {
-    require("./package-vsix");
+    const { packageVsix } = require("./package-vsix");
+    packageVsix();
   }
 
   log("Install", `Installing ${ path.basename(vsixPath) } into ${ide.name}...`);
@@ -820,7 +800,7 @@ async function main() {
       const cssTargets = opts.withGlass ? cur["vscode_vibrancy.imports"] : [];
 
       // 若 VS Code `out/main.js` 已注入 Vibrancy 运行时且可写，通过同目录临时文件原子替换同步最新 `glass.css`（杜绝磁盘满原地截断损坏启动文件）
-      let newlyPatchedTurnRailCss = false;
+      let newlyPatchedGlassCss = false;
       if (
         opts.withGlass &&
         perm.appBundleWritable &&
@@ -846,15 +826,15 @@ async function main() {
                   JSON.stringify(pluginObj) +
                   mainRaw.slice(mEnd);
                 atomicWriteTextSync(perm.mainJsPath, updatedMain);
-                newlyPatchedTurnRailCss = true;
+                newlyPatchedGlassCss = true;
                 log("OK", `Refreshed Vibrancy CSS bundle in ${path.basename(perm.mainJsPath)}`);
               }
-              if (combinedCss.includes(VIBRANCY_TURN_RAIL_MARKER)) {
-                const stampRes = recordVibrancyTurnRailStamp({
+              if (combinedCss.includes(VIBRANCY_SIDE_DROPZONE_MARKER)) {
+                const stampRes = recordVibrancySideDropzoneStamp({
                   hadMarkerBefore: hadCurrentStyle,
                   baseHome: HOME,
                 });
-                newlyPatchedTurnRailCss ||= Boolean(stampRes.newlyPatched);
+                newlyPatchedGlassCss ||= Boolean(stampRes.newlyPatched);
               }
               if (combinedCss.includes(VIBRANCY_EXPLORER_SCRATCH_MARKER)) {
                 const expStampRes = recordVibrancyMarkerStamp({
@@ -863,7 +843,7 @@ async function main() {
                   baseHome: HOME,
                 });
                 if (expStampRes.newlyPatched) {
-                  newlyPatchedTurnRailCss = true;
+                  newlyPatchedGlassCss = true;
                 }
               }
             } else {
@@ -881,7 +861,7 @@ async function main() {
 
       saveIdeSettings(ide.settingsPath, cur, original);
       log("OK", `Updated ${ide.name} settings (launchMode="${opts.mode}")`);
-      if (newlyPatchedTurnRailCss) {
+      if (newlyPatchedGlassCss) {
         log("Notice", `Updated Hub CSS was written to Electron main.js — click VS Code's [Restart] button (or Cmd+Q & reopen once) to activate.`);
       }
     }
@@ -903,7 +883,7 @@ async function main() {
   if (opts.withGlass) {
     log("Tip", "If VS Code shows a one-time 'installation appears to be corrupt' toast after enabling frosted glass, click its gear icon -> 'Don't Show Again'.");
   }
-  log("Shortcuts", "Sidebar: Shift+Cmd+E  |  Turn Jump: Opt+Cmd+T  |  Omni-Search: Opt+Cmd+P  |  Switch Model: Shift+Cmd+H  |  Annotate Code: Opt+Cmd+K");
+  log("Shortcuts", "Sidebar: Shift+Cmd+E  |  Omni-Search: Opt+Cmd+P  |  Attach Files: Opt+Cmd+A  |  Switch Model: Shift+Cmd+H  |  Annotate Code: Opt+Cmd+K");
 }
 
 if (require.main === module) {

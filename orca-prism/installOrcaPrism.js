@@ -1,0 +1,502 @@
+#!/usr/bin/env node
+/**
+ * Multi-Harness Hub · Orca Prism 无损部署与守护管理器（100% 不改 `/Applications/Orca.app`）
+ *
+ * 执行职责：
+ * 1. 构建并安装 `orca-plugin`（单文件 trusted-worker、42 工具独立 MCP 服务、Liquid Glass 深浅色主题、精选项目同步）
+ * 2. 将 `orcaPrismDaemon.js` 作为后台守护进程拉起（记录 PID 与日志至 `~/.multi-harness-hub/orca-prism/`）
+ * 3. 在 macOS 上生成与 `Antigravity Prism.app` 同构的无损包装启动器 `Orca Prism.app`（位于 `~/Documents/Orca/Orca Prism.app`）：
+ *    - 若 Orca 未运行：直接以 `--remote-debugging-port=0` 启动 `/Applications/Orca.app`；
+ *    - 若 Orca 已运行但未开 CDP 端口：弹出温和重启确认框，优雅退出后开启深度耦合工作台；
+ *    - 若已开启：直接切到前台。
+ * 4. 支持 `--status` 状态诊断与 `--remove` 一键卸载。
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn, execFileSync } = require("node:child_process");
+const { installOrcaPluginLocally } = require("../scripts/build-orca-plugin");
+const { resolveOrcaUserDataDir, readOrcaDevToolsPortInfo } = require("./orcaPrismDaemon");
+const { HOME } = require("../src/core/workspacePaths");
+const { atomicWriteTextSync } = require("../src/core/fileStore");
+
+const DAEMON_SCRIPT = path.join(__dirname, "orcaPrismDaemon.js");
+const LAUNCH_AGENT_LABEL = "com.open-harness.orca-prism";
+
+function resolvePrismStateDir(baseHome = HOME) {
+  return path.join(baseHome, ".multi-harness-hub", "orca-prism");
+}
+
+function resolveLauncherBundlePath(baseHome = HOME, customDir = "") {
+  if (customDir) return path.join(path.resolve(customDir), "Orca Prism.app");
+  const orcaDocsDir = path.join(baseHome, "Documents", "Orca");
+  if (fs.existsSync(orcaDocsDir) && fs.statSync(orcaDocsDir).isDirectory()) {
+    return path.join(orcaDocsDir, "Orca Prism.app");
+  }
+  return path.join(baseHome, "Applications", "Orca Prism.app");
+}
+
+function readDaemonPidRecord(baseHome = HOME) {
+  const pidFile = path.join(resolvePrismStateDir(baseHome), "daemon.pid");
+  if (!fs.existsSync(pidFile)) return null;
+  try {
+    const rec = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+    if (!rec?.pid) return null;
+    process.kill(rec.pid, 0);
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+function stopRunningDaemon(baseHome = HOME) {
+  const stateDir = resolvePrismStateDir(baseHome);
+  const pidFile = path.join(stateDir, "daemon.pid");
+  if (!fs.existsSync(pidFile)) return false;
+  try {
+    const rec = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+    if (rec?.owner === "embedded-plugin") {
+      // 由 Orca 扩展宿主自身托管的嵌入式 Prism，不在此强杀插件宿主进程
+      return false;
+    }
+    if (rec?.pid) {
+      try {
+        process.kill(rec.pid, "SIGTERM");
+      } catch {}
+    }
+  } catch {}
+  try {
+    fs.unlinkSync(pidFile);
+  } catch {}
+  return true;
+}
+
+async function startBackgroundDaemon({ baseHome = HOME } = {}) {
+  stopRunningDaemon(baseHome);
+  const stateDir = resolvePrismStateDir(baseHome);
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const logFile = path.join(stateDir, "daemon.log");
+  const outFd = fs.openSync(logFile, "a");
+
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const child = spawn(process.execPath, [DAEMON_SCRIPT], {
+    detached: true,
+    stdio: ["ignore", outFd, outFd],
+    env,
+  });
+  child.unref();
+  try {
+    fs.closeSync(outFd);
+  } catch {}
+
+  const deadline = Date.now() + 3200;
+  while (Date.now() < deadline) {
+    const rec = readDaemonPidRecord(baseHome);
+    if (rec && rec.pid === child.pid) {
+      return { ok: true, ...rec, logFile };
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return { ok: false, pid: child.pid, logFile };
+}
+
+// 生成无损 macOS 包装启动器 `Orca Prism.app`（绝不修改 `/Applications/Orca.app` 签名或二进制）
+function buildMacLauncherAppBundle({ baseHome = HOME, customDir = "", nodeBin = process.execPath } = {}) {
+  if (process.platform !== "darwin") return "";
+  const appPath = resolveLauncherBundlePath(baseHome, customDir);
+  const contentsDir = path.join(appPath, "Contents");
+  const macosDir = path.join(contentsDir, "MacOS");
+  const resourcesDir = path.join(contentsDir, "Resources");
+  fs.mkdirSync(macosDir, { recursive: true });
+  fs.mkdirSync(resourcesDir, { recursive: true });
+
+  const orcaIconCandidates = [
+    "/Applications/Orca.app/Contents/Resources/icon.icns",
+    path.join(baseHome, "Applications", "Orca.app", "Contents", "Resources", "icon.icns"),
+  ];
+  const srcIcon = orcaIconCandidates.find((p) => fs.existsSync(p));
+  if (srcIcon) {
+    fs.copyFileSync(srcIcon, path.join(resourcesDir, "AppIcon.icns"));
+  }
+
+  const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Orca Prism</string>
+  <key>CFBundleExecutable</key>
+  <string>launch</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.open-harness.orca-prism.launcher</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Orca Prism</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>2.5.1</string>
+  <key>CFBundleVersion</key>
+  <string>2.5.1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+`;
+  atomicWriteTextSync(path.join(contentsDir, "Info.plist"), infoPlist, { defaultMode: 0o644 });
+
+  const launchScript = `#!/bin/sh
+set -eu
+
+# Multi-Harness Hub · Orca Prism lossless wrapper launcher (never modifies Orca.app)
+NODE_BIN=${JSON.stringify(nodeBin)}
+DAEMON_JS=${JSON.stringify(DAEMON_SCRIPT)}
+STATE_DIR="$HOME/.multi-harness-hub/orca-prism"
+PID_FILE="$STATE_DIR/daemon.pid"
+LOG_FILE="$STATE_DIR/daemon.log"
+
+mkdir -p "$STATE_DIR"
+unset ELECTRON_RUN_AS_NODE
+
+ensure_daemon_running() {
+  if [ -f "$PID_FILE" ] && [ -x "$NODE_BIN" ]; then
+    CUR_PID="$("$NODE_BIN" -e 'try{const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid;process.kill(p,0);process.stdout.write(String(p))}catch{}' "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$CUR_PID" ]; then
+      return 0
+    fi
+  fi
+  if [ -x "$NODE_BIN" ] && [ -f "$DAEMON_JS" ]; then
+    nohup "$NODE_BIN" "$DAEMON_JS" >>"$LOG_FILE" 2>&1 &
+  fi
+}
+
+ensure_daemon_running
+
+resolve_target_app() {
+  if [ -d "/Applications/Orca.app" ]; then
+    printf '%s\\n' "/Applications/Orca.app"
+    return 0
+  fi
+  if [ -d "$HOME/Applications/Orca.app" ]; then
+    printf '%s\\n' "$HOME/Applications/Orca.app"
+    return 0
+  fi
+  return 1
+}
+
+TARGET_APP="$(resolve_target_app || true)"
+if [ -z "$TARGET_APP" ]; then
+  /usr/bin/osascript - "Orca.app was not found in /Applications or ~/Applications." <<'APPLESCRIPT' >/dev/null 2>&1 || true
+on run argv
+  display dialog (item 1 of argv) with title "Orca Prism" buttons {"OK"} default button "OK"
+end run
+APPLESCRIPT
+  exit 1
+fi
+
+detect_host_state() {
+  /bin/ps -ax -o pid=,command= | /usr/bin/awk -v app="$TARGET_APP" '
+    BEGIN {
+      app_low = tolower(app)
+      main_pfx = app_low "/contents/macos/orca"
+      cdp_pid = 0
+      bare_pid = 0
+    }
+    {
+      pid = $1
+      cmd = $0
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
+      low = tolower(cmd)
+      if (index(low, "--type=") > 0 || index(low, "orca-prism") > 0) next
+      pos = index(low, main_pfx)
+      if (pos == 0) next
+      after = substr(low, pos + length(main_pfx), 1)
+      if (after != "" && after != " " && after != "\\t" && after != "\\"") next
+      if (index(low, "--remote-debugging-port") > 0) {
+        if (cdp_pid == 0) cdp_pid = pid
+      } else {
+        if (bare_pid == 0) bare_pid = pid
+      }
+    }
+    END {
+      if (cdp_pid > 0) printf "cdp %s\\n", cdp_pid
+      else if (bare_pid > 0) printf "bare %s\\n", bare_pid
+      else printf "none 0\\n"
+    }
+  '
+}
+
+list_family_pids() {
+  /bin/ps -ax -o pid=,command= | /usr/bin/awk -v app="$TARGET_APP" '
+    BEGIN {
+      app_low = tolower(app)
+      macos_pfx = app_low "/contents/macos/"
+      fw_pfx = app_low "/contents/frameworks/"
+    }
+    {
+      pid = $1
+      cmd = $0
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
+      low = tolower(cmd)
+      if (index(low, "orca-prism") > 0) next
+      if (index(low, macos_pfx) > 0 || index(low, fw_pfx) > 0) print pid
+    }
+  '
+}
+
+is_singleton_lock_held() {
+  for LOCK_PATH in "$HOME/Library/Application Support/orca/SingletonLock" "$HOME/Library/Application Support/Orca/SingletonLock"; do
+    if [ -L "$LOCK_PATH" ]; then
+      LINK_DEST="$(/usr/bin/readlink "$LOCK_PATH" 2>/dev/null || true)"
+      LOCK_PID="\${LINK_DEST##*-}"
+      case "$LOCK_PID" in
+        ''|*[!0-9]*) return 0 ;;
+        *) /bin/kill -0 "$LOCK_PID" 2>/dev/null && return 0 ;;
+      esac
+    elif [ -e "$LOCK_PATH" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+STATE_LINE="$(detect_host_state || printf 'none 0')"
+HOST_STATE="\${STATE_LINE%% *}"
+HOST_PID="\${STATE_LINE#* }"
+
+if [ "$HOST_STATE" = "cdp" ]; then
+  exec /usr/bin/open -a "$TARGET_APP"
+fi
+
+if [ "$HOST_STATE" = "bare" ]; then
+  LOCALE_HINT="\${LC_ALL:-\${LANG:-}}"
+  if [ -z "$LOCALE_HINT" ]; then
+    LOCALE_HINT="$(/usr/bin/defaults read -g AppleLanguages 2>/dev/null | /usr/bin/head -n 3 | /usr/bin/tr '\\n' ' ' || true)"
+  fi
+  case "$LOCALE_HINT" in
+    *zh*|*ZH*|*cn*|*CN*)
+      PROMPT_BTN="立即重启并开启"
+      KEEP_BTN="保持现状"
+      PROMPT_TITLE="Orca Prism"
+      PROMPT_MSG="$(printf '检测到 Orca 当前正在运行，但未开启深度耦合光学端口（--remote-debugging-port=0）。\\n\\n是否温和重启 Orca 以激活左栏项目树、中栏 Nexus 看板与 Liquid Glass 深度耦合工作台？')"
+      ;;
+    *)
+      PROMPT_BTN="Relaunch with Prism"
+      KEEP_BTN="Keep Running"
+      PROMPT_TITLE="Orca Prism"
+      PROMPT_MSG="$(printf 'Orca is currently running without --remote-debugging-port=0.\\n\\nGracefully relaunch Orca now to enable Multi-Harness Hub deep workbench coupling?')"
+      ;;
+  esac
+
+  USER_CHOICE="$(/usr/bin/osascript - "$PROMPT_MSG" "$PROMPT_TITLE" "$KEEP_BTN" "$PROMPT_BTN" <<'APPLESCRIPT' 2>/dev/null || true
+on run argv
+  set msgText to item 1 of argv
+  set titleText to item 2 of argv
+  set keepBtn to item 3 of argv
+  set relaunchBtn to item 4 of argv
+  set res to display dialog msgText with title titleText buttons {keepBtn, relaunchBtn} default button relaunchBtn
+  return button returned of res
+end run
+APPLESCRIPT
+)"
+  if [ "$USER_CHOICE" != "$PROMPT_BTN" ]; then
+    exec /usr/bin/open -a "$TARGET_APP"
+  fi
+
+  /usr/bin/osascript -e 'tell application "Orca" to quit' >/dev/null 2>&1 || /bin/kill -TERM "$HOST_PID" 2>/dev/null || true
+
+  WAIT_COUNT=0
+  while [ "$WAIT_COUNT" -lt 80 ]; do
+    ALIVE_PIDS="$(list_family_pids || true)"
+    if [ -z "$ALIVE_PIDS" ] && ! is_singleton_lock_held; then
+      break
+    fi
+    /bin/sleep 0.12
+    WAIT_COUNT=$((WAIT_COUNT + 1))
+  done
+
+  ALIVE_PIDS="$(list_family_pids || true)"
+  if [ -n "$ALIVE_PIDS" ]; then
+    for P in $ALIVE_PIDS; do
+      /bin/kill -TERM "$P" 2>/dev/null || true
+    done
+    /bin/sleep 0.4
+  fi
+fi
+
+exec /usr/bin/open -na "$TARGET_APP" --args --remote-debugging-port=0
+`;
+
+  const launchBin = path.join(macosDir, "launch");
+  atomicWriteTextSync(launchBin, launchScript, { defaultMode: 0o755 });
+  fs.chmodSync(launchBin, 0o755);
+  atomicWriteTextSync(
+    path.join(appPath, ".orca-prism-launcher"),
+    JSON.stringify({ version: "2.5.1", targetApp: "/Applications/Orca.app", createdAt: Date.now() }, null, 2) + "\n",
+    { defaultMode: 0o644 }
+  );
+  return appPath;
+}
+
+// 注册 macOS 用户级 LaunchAgent 以保证重启系统后守护进程自动就绪
+function installLaunchAgent({ baseHome = HOME, nodeBin = process.execPath } = {}) {
+  if (process.platform !== "darwin") return "";
+  const agentsDir = path.join(baseHome, "Library", "LaunchAgents");
+  fs.mkdirSync(agentsDir, { recursive: true });
+  const plistPath = path.join(agentsDir, `${LAUNCH_AGENT_LABEL}.plist`);
+  const logFile = path.join(resolvePrismStateDir(baseHome), "daemon.log");
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LAUNCH_AGENT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${nodeBin}</string>
+    <string>${DAEMON_SCRIPT}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${logFile}</string>
+  <key>StandardErrorPath</key>
+  <string>${logFile}</string>
+</dict>
+</plist>
+`;
+  atomicWriteTextSync(plistPath, xml, { defaultMode: 0o644 });
+  return plistPath;
+}
+
+async function deployOrcaPrism({ baseHome = HOME, customLauncherDir = "", installAgent = true } = {}) {
+  stopRunningDaemon(baseHome);
+  const pluginRes = installOrcaPluginLocally({ baseHome });
+  const launcherPath = buildMacLauncherAppBundle({ baseHome, customDir: customLauncherDir });
+  const plistPath = installAgent && baseHome === HOME ? installLaunchAgent({ baseHome }) : "";
+
+  // 若 Orca 正在运行且已正式启用扩展，等待扩展内置嵌入式 Prism 接管；否则启动独立后台守护进程待命
+  let daemonRes = null;
+  let existingRec = null;
+  const embedDeadline = Date.now() + 1800;
+  while (Date.now() < embedDeadline) {
+    existingRec = readDaemonPidRecord(baseHome);
+    if (existingRec && existingRec.owner === "embedded-plugin") break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  if (existingRec && existingRec.owner === "embedded-plugin") {
+    daemonRes = { ok: true, ...existingRec, logFile: path.join(resolvePrismStateDir(baseHome), "daemon.log") };
+  } else {
+    daemonRes = await startBackgroundDaemon({ baseHome });
+  }
+  const portInfo = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(baseHome), baseHome);
+
+  return {
+    pluginRes,
+    launcherPath,
+    plistPath,
+    daemonRes,
+    orcaCdpActive: Boolean(portInfo?.port),
+    orcaCdpPort: portInfo?.port || 0,
+  };
+}
+
+function removeOrcaPrism({ baseHome = HOME, customLauncherDir = "" } = {}) {
+  const plistPath = path.join(baseHome, "Library", "LaunchAgents", `${LAUNCH_AGENT_LABEL}.plist`);
+  if (process.platform === "darwin" && fs.existsSync(plistPath)) {
+    try {
+      execFileSync("/bin/launchctl", ["unload", plistPath], { stdio: "ignore" });
+    } catch {}
+    try {
+      fs.unlinkSync(plistPath);
+    } catch {}
+  }
+  stopRunningDaemon(baseHome);
+  const launcherPath = resolveLauncherBundlePath(baseHome, customLauncherDir);
+  const marker = path.join(launcherPath, ".orca-prism-launcher");
+  if (fs.existsSync(marker)) {
+    fs.rmSync(launcherPath, { recursive: true, force: true });
+  }
+  return { removedLauncher: launcherPath, removedPlist: plistPath };
+}
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  if (args.includes("--status")) {
+    const rec = readDaemonPidRecord(HOME);
+    const portInfo = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(HOME));
+    const launcher = resolveLauncherBundlePath(HOME);
+    console.log(
+      JSON.stringify(
+        {
+          daemonRunning: Boolean(rec),
+          daemonPid: rec?.pid || null,
+          gatewayOrigin: rec?.gatewayOrigin || null,
+          orcaDevToolsPort: portInfo?.port || null,
+          launcherInstalled: fs.existsSync(launcher),
+          launcherPath: launcher,
+        },
+        null,
+        2
+      )
+    );
+    process.exit(0);
+  }
+  if (args.includes("--remove")) {
+    const res = removeOrcaPrism({ baseHome: HOME });
+    console.log(`[OK] Removed Orca Prism daemon & launcher (${res.removedLauncher})`);
+    process.exit(0);
+  }
+
+  deployOrcaPrism({
+    baseHome: HOME,
+    installAgent: !args.includes("--no-launchagent"),
+  })
+    .then((res) => {
+      console.log(`[OK] Built & synced Orca plugin: ${res.pluginRes.pluginDir}`);
+      console.log(`[OK] Standalone 42-tool MCP server: ${res.pluginRes.permanentMcpPath}`);
+      if (res.launcherPath) {
+        console.log(`[OK] Installed lossless launcher: ${res.launcherPath}`);
+      }
+      if (res.daemonRes.ok) {
+        console.log(`[OK] Orca Prism daemon active (PID ${res.daemonRes.pid} · ${res.daemonRes.gatewayOrigin})`);
+      } else {
+        console.log(`[Warn] Orca Prism daemon spawned (PID ${res.daemonRes.pid}), check ${res.daemonRes.logFile}`);
+      }
+      if (res.orcaCdpActive) {
+        console.log(`[OK] Detected active Orca CDP port (${res.orcaCdpPort}) — deep coupling attached immediately.`);
+      } else {
+        console.log(
+          `[Action] Open "${res.launcherPath || "Orca Prism.app"}" to relaunch Orca with --remote-debugging-port=0 and activate Left Sidebar & Center Stage coupling.`
+        );
+      }
+    })
+    .catch((err) => {
+      console.error("[Err] Orca Prism deployment failed:", err);
+      process.exit(1);
+    });
+}
+
+module.exports = {
+  resolvePrismStateDir,
+  resolveLauncherBundlePath,
+  buildMacLauncherAppBundle,
+  startBackgroundDaemon,
+  stopRunningDaemon,
+  deployOrcaPrism,
+  removeOrcaPrism,
+};

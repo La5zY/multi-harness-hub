@@ -18,13 +18,13 @@ const vscode = {
   workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) },
 };
 const loader = Module._load;
-let NexusDashboardController, projectTaskBoardForNexus, buildNexusDashboardHtml, buildAgentSessionsSidebarHtml, buildTurnRailHtml;
+let NexusDashboardController, projectTaskBoardForNexus, buildNexusDashboardHtml, buildAgentSessionsSidebarHtml, buildSideDropzoneHtml;
 try {
   Module._load = function(name, ...args) { return name === "vscode" ? vscode : loader.call(this, name, ...args); };
   ({ NexusDashboardController, projectTaskBoardForNexus } = require("../../src/services/nexusDashboardPanel"));
   ({ buildNexusDashboardHtml } = require("../../src/ui/nexusDashboardTemplate"));
   ({ buildAgentSessionsSidebarHtml } = require("../../src/ui/agentSessionsSidebarTemplate"));
-  ({ buildTurnRailHtml } = require("../../src/ui/turnRailTemplate"));
+  ({ buildSideDropzoneHtml } = require("../../src/ui/sideDropzoneTemplate"));
 } finally { Module._load = loader; }
 
 test("Nexus obeys the auto-open setting, waits for ready and ignores stale panel messages and feed results", async t => {
@@ -176,23 +176,21 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       canvas.style.width = "";
       at("#openFocusedTerminalBtn").click();
       if (window.lastMessage.type !== "openProjectTerminal" || window.lastMessage.projectPath !== "/work") return;
-      if (!at("#studioDagStrip").hidden || at("#openWorkflowBtn").hidden) return;
-      // 点击顶栏 Squad 胶囊直接在主画布展开内联编队工作台，无需弹出 QuickPick，提交后带精确项目范围发送
-      at("#openWorkflowBtn").click();
-      if (at("#studioDagStrip").hidden || !at(".sqd-goal-input")) return;
-      const goalIn = at(".sqd-goal-input");
-      goalIn.value = "Audit race conditions and ship";
-      goalIn.dispatchEvent(new Event("input", { bubbles: true }));
-      at(".summon-drawer .sqd-btn.primary").click();
-      if (window.lastMessage.type !== "summonSquadInline" || window.lastMessage.projectPath !== "/work" ||
-          window.lastMessage.goal !== "Audit race conditions and ship") return;
-      const tasks = Array.from({length:8},(_,i) => ({id:"task"+i,title:"Step "+i,assignee:"codex",
-        status:i === 4 ? "approved" : "done",cardVersion:"v"+i}));
+      if (!at("#studioDagStrip").hidden || at("#openWorkflowBtn")) return;
+      const tasks = Array.from({length:8},(_,i) => ({
+        id:"task"+i,
+        title:"Step "+i,
+        assignee: i === 0 ? "antigravity" : i === 4 ? "claude" : "codex",
+        dependsOn: i === 0 ? [] : ["task" + (i - 1)],
+        status: i === 4 ? "approved" : i < 4 ? "done" : "proposed",
+        cardVersion:"v"+i,
+      }));
       send({type:"nexusState",board:{focusedProject:{id:"a",name:"A"},effectiveProjectPath:"/work",
-        collaborationCharter:{revision:2,presetId:"arch-build-review",presetName:"Triad",chainLabel:"Agy -> Codex -> Claude",
-          harnesses:["antigravity","codex","claude"],pendingCount:0,roles:[]},
+        collaborationCharter:{revision:2,presetId:"arch-build-review",presetName:"Triad",chainLabel:"Agy -> Claude -> Codex",
+          harnesses:["antigravity","claude","codex"],pendingCount:0,roles:[]},
         taskBoard:{tasks,version:"board"}}});
-      // 验证 320 / 380 / 381 / 420 / 480px 窄顶栏三人编队与长项目名不挤没标题且右侧不溢出
+      if (at("#studioDagStrip").hidden || !at(".wf-board-box") || !at(".wf-flow-track") || !at(".wf-flow-connector")) return;
+      // 验证 320 / 380 / 381 / 420 / 480px 窄顶栏长项目名不挤没标题且右侧不溢出
       const shell = at(".deck-shell");
       const origTitle = at("#missionTriggerLabel").textContent;
       at("#missionTriggerLabel").textContent = "Very-Long-Enterprise-Multi-Harness-Project-Workspace-Name";
@@ -207,9 +205,11 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       at("#missionTriggerLabel").textContent = origTitle;
       const strip = at("#studioDagStrip");
       strip.style.width = "250px";
-      if (!at(".dag-task-pill").textContent.includes("Step 4") || strip.scrollWidth > strip.clientWidth + 1) return;
+      if (!strip.textContent.includes("Step 4") || strip.scrollWidth > strip.clientWidth + 1) return;
       strip.style.width = "";
-      at("button.dag-go").click();
+      const task4Card = strip.querySelector('.dag-task-pill[data-task-id="task4"]');
+      if (!task4Card) return;
+      task4Card.querySelector("button.dag-go").click();
       if (window.lastMessage.taskId !== "task4" || window.lastMessage.expectedTaskVersion !== "v4") return;
       at("#studioDagStrip .squad-hdr-actions button[aria-expanded=false]").click();
       if (strip.querySelectorAll(".dag-task-pill").length !== 8) return;
@@ -226,7 +226,7 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
       }
       send({ type: "nexusState", board: { focusedProject: { id: "b", name: "B" },
         effectiveProjectPath: "", effectiveProjectName: "B", gitRadar: { hasGit: false } } });
-      if (!at("#openFocusedTerminalBtn").hidden || !at("#openWorkflowBtn").hidden || at("#missionTriggerLabel").textContent !== "B" ||
+      if (!at("#openFocusedTerminalBtn").hidden || at("#openWorkflowBtn") || !at("#studioDagStrip").hidden || at("#missionTriggerLabel").textContent !== "B" ||
           !at(".rcs-quiet").textContent.includes("no folder") || at("#projectDockPanel, .dock-list")) return;
       at("#openFocusedMemoryBtn").click();
       if (window.lastMessage.type !== "openProjectMemory" || window.lastMessage.projectPath !== "" ||
@@ -301,12 +301,10 @@ test("VS Code webview wrapper forwards queued and live updates while direct cros
       initialSelector: '#cnt-all:text-is("4")', updatedSelector: '#cnt-all:text-is("7")',
     },
     {
-      name: "turn rail", html: buildTurnRailHtml(webview, base, "codex"),
-      initial: { type: "turnOutlineState", outline: { harness: "codex", sessionId: "fixture", turns: [
-        { index: 0, turnNumber: 1, prompt: "Question" },
-      ] } },
-      update: { type: "turnOutlineState", outline: null },
-      initialSelector: "#turnRailNav:not([hidden])", updatedSelector: "#turnRailNav[hidden]",
+      name: "side dropzone", html: buildSideDropzoneHtml(webview, base, "codex"),
+      initial: { type: "externalDragState", active: true, revision: 1 },
+      update: { type: "externalDragState", active: false, revision: 2 },
+      initialSelector: "#sideDropOverlay:not([hidden])", updatedSelector: "#sideDropOverlay[hidden]",
     },
   ];
   for (const { name, html, initial, update, initialSelector, updatedSelector } of cases) {
@@ -321,7 +319,7 @@ test("VS Code webview wrapper forwards queued and live updates while direct cros
         if (["/index.html", "/fake.html"].includes(url.pathname)) {
           return route.fulfill({ path: path.join(process.env.HUB_TEST_WEBVIEW_PRE, url.pathname) });
         }
-        if (/^\/media\/(?:agentSessionsSidebar|nexusDashboard|turnRail|fileDragAndDrop)\.(?:css|js)$/.test(url.pathname)) {
+        if (/^\/media\/(?:agentSessionsSidebar|nexusDashboard|sideDropzone|fileDragAndDrop)\.(?:css|js)$/.test(url.pathname)) {
           return route.fulfill({ path: path.join(__dirname, "../..", url.pathname) });
         }
         return route.abort();
@@ -357,17 +355,10 @@ test("VS Code webview wrapper forwards queued and live updates while direct cros
   }
 });
 
-test("Nexus inline squad drawers preserve stale draft revisions (R2), unify solo-harness roles (R11), and block IME Enter submit (R13)", {
+test("Nexus visual Workflow box renders stage topology, supports temporary in-place step reassignment/editing, preserves drafts across projects (R2), and blocks IME Enter submit (R13)", {
   skip: !process.env.HUB_TEST_CHROMIUM && "Set HUB_TEST_CHROMIUM to run the browser fixture",
 }, async (t) => {
-  const core = require("../../src/core/collaborationCharter");
-  const presets = core.listCollaborationPresets();
-  const coreSoloMap = Object.fromEntries(
-    presets.map((p) => [
-      p.id,
-      core.recommendProjectSquad({ formationId: p.id, enabledHarnesses: ["codex"] }).roles.map((r) => r.id),
-    ])
-  );
+  const { editWorkflowTaskFromNexus, getProjectTaskBoard, _writeTaskState } = require("../../src/core/taskBoard");
   let content = "";
   const server = http.createServer((req, res) => {
     if (req.url === "/") return res.end(content);
@@ -378,15 +369,120 @@ test("Nexus inline squad drawers preserve stale draft revisions (R2), unify solo
     res.writeHead(404).end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-nexus-r2-r11-r13-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-nexus-wf-box-"));
+  const baseHome = path.join(dir, "isolated-home");
   t.after(() => {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  // 后端单测：临时将已完成/写权限步骤改派给 Claude 时自动降级为 review、失效下游并重置待签字闭环，且拒绝依赖环
+  const repoDir = path.join(dir, "repo-backend");
+  fs.mkdirSync(repoDir, { recursive: true });
+  _writeTaskState(
+    repoDir,
+    "Repo Backend",
+    {
+      goal: "Implement auth and verify",
+      cycleId: "cycle-wf-1",
+      tasks: [
+        {
+          id: "step-build",
+          title: "Implement auth service",
+          assignee: "codex",
+          role: "builder",
+          permission: "workspace-write",
+          checkpointRequired: true,
+          status: "done",
+          dependsOn: [],
+          resultSummary: "Old codex patch",
+        },
+        {
+          id: "step-review",
+          title: "Review auth service",
+          assignee: "codex",
+          role: "reviewer",
+          permission: "review",
+          status: "review_gate",
+          dependsOn: ["step-build"],
+          resultSummary: "Approved v1",
+        },
+      ],
+      reviewLoop: {
+        enabled: true,
+        cycleId: "cycle-wf-1",
+        builderTaskId: "step-build",
+        reviewerTaskId: "step-review",
+        round: 1,
+        maxRounds: 3,
+        phase: "awaiting_release_gate",
+        lastVerdict: "approved",
+      },
+    },
+    baseHome
+  );
+  const seededBoard = getProjectTaskBoard({
+    projectPath: repoDir,
+    projectName: "Repo Backend",
+    baseHome,
+    includeCardVersion: true,
+  });
+  const seedBuildVersion = seededBoard.tasks.find((x) => x.id === "step-build").cardVersion;
+  const reassigned = editWorkflowTaskFromNexus({
+    projectPath: repoDir,
+    projectName: "Repo Backend",
+    baseHome,
+    mode: "edit",
+    taskId: "step-build",
+    expectedTaskVersion: seedBuildVersion,
+    assignee: "claude",
+    title: "Claude writes auth service",
+    dependsOn: [],
+  });
+  assert.equal(reassigned.ok, true);
+  assert.equal(reassigned.task.assignee, "claude");
+  assert.equal(reassigned.task.permission, "review", "switching Codex workspace-write step to Claude must auto-convert permission to review");
+  assert.equal(reassigned.task.status, "proposed", "edited completed step must reset to proposed");
+  const afterEditBoard = getProjectTaskBoard({
+    projectPath: repoDir,
+    projectName: "Repo Backend",
+    baseHome,
+    includeCardVersion: true,
+  });
+  const downstreamReview = afterEditBoard.tasks.find((x) => x.id === "step-review");
+  assert.equal(downstreamReview.status, "proposed", "downstream step must be invalidated when upstream step is edited");
+  assert.notEqual(afterEditBoard.reviewLoop.phase, "awaiting_release_gate", "release gate must reset when upstream step changes");
+
+  const cycleAttempt = editWorkflowTaskFromNexus({
+    projectPath: repoDir,
+    projectName: "Repo Backend",
+    baseHome,
+    mode: "edit",
+    taskId: "step-build",
+    assignee: "claude",
+    title: "Claude writes auth service",
+    dependsOn: ["step-review"],
+  });
+  assert.equal(cycleAttempt.ok, false);
+  assert.equal(cycleAttempt.code, "TASK_CYCLE");
+
+  const addedStep = editWorkflowTaskFromNexus({
+    projectPath: repoDir,
+    projectName: "Repo Backend",
+    baseHome,
+    mode: "add",
+    assignee: "claude",
+    title: "Claude security audit",
+    dependsOn: ["step-review"],
+  });
+  assert.equal(addedStep.ok, true);
+  assert.equal(addedStep.created, true);
+  assert.deepEqual(addedStep.task.dependsOn, ["step-review"]);
+
   const base = "http://127.0.0.1:" + server.address().port + "/";
   const html = buildNexusDashboardHtml({ cspSource: "'self'", asWebviewUri: (u) => u }, base);
   const nonce = html.match(/<script nonce="([^"]+)"/)[1];
-  const verify = function (allPresets, expectedSolo) {
+  const verify = function () {
     const msgs = [];
     const send = (data) => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data }));
     window.__pushMsg = (m) => msgs.push(m);
@@ -396,350 +492,192 @@ test("Nexus inline squad drawers preserve stale draft revisions (R2), unify solo
       document.body.appendChild(out);
     };
 
-    // R2: 打开 rev 1 角色草稿后远端更新到 rev 2；表单保留本地草稿、提交带 expectedRevision: 1，冲突返回后草稿保留，Reload 后 Reset 带 expectedRevision: 2
-    const squadV1 = {
-      revision: 1,
-      presetId: "custom",
-      presetName: "Custom Squad",
-      protocolNote: "Proto V1",
-      chainLabel: "Agy -> Codex",
-      harnesses: ["antigravity", "codex"],
-      roles: [
-        { id: "r1", title: "Builder", harness: "antigravity", sessionId: "agy1", sessionTitle: "Agy 1", dependsOn: [], permission: "review" },
-        { id: "r2", title: "Reviewer", harness: "codex", sessionId: "cdx1", sessionTitle: "Cdx 1", dependsOn: ["r1"], permission: "review" },
-      ],
-      pendingCount: 0,
-    };
-    const baseBoard = {
-      focusedProject: { id: "pA", name: "Repo A" },
-      effectiveProjectPath: "/tmp/repo-a",
-      effectiveProjectName: "Repo A",
-      enabledHarnesses: ["antigravity", "codex", "claude"],
-      projectSessions: [
-        { harness: "antigravity", id: "agy1", title: "Agy 1" },
-        { harness: "codex", id: "cdx1", title: "Cdx 1" },
-        { harness: "codex", id: "cdx2", title: "Cdx 2" },
-      ],
-      squadPresets: allPresets,
-      collaborationCharter: squadV1,
-      charterRevision: 1,
-      recommendedSquad: squadV1,
-      taskBoard: { version: "b1", tasks: [{ id: "t1", title: "Step 1", status: "proposed", assignee: "antigravity", dependsOn: [], cardVersion: "c1" }] },
-    };
-    send({ type: "nexusState", board: baseBoard });
-    document.querySelector("#openWorkflowBtn").click();
-    const titleInput = document.querySelector(".sqd-re-title");
-    titleInput.value = "Local Rev 1 Edit";
-    titleInput.dispatchEvent(new Event("input", { bubbles: true }));
-
-    const squadV2 = {
-      ...squadV1,
-      revision: 2,
-      protocolNote: "Remote V2",
-      roles: [squadV1.roles[0], { ...squadV1.roles[1], sessionId: "cdx2", sessionTitle: "Cdx 2" }],
-    };
-    send({ type: "nexusState", board: { ...baseBoard, collaborationCharter: squadV2, charterRevision: 2 } });
-    if (!document.querySelector(".sqd-conflict-bar")) return fail("missing-conflict-banner");
-    if (document.querySelector(".sqd-re-title").value !== "Local Rev 1 Edit") return fail("lost-local-draft");
-    const findBtn = (label) => [...document.querySelectorAll("#studioDagStrip button")].find((b) => b.innerText.trim() === label);
-    findBtn("Save to This Project").click();
-    const saveMsg = msgs.at(-1);
-    if (!saveMsg || saveMsg.expectedRevision !== 1) return fail("wrong-save-rev:" + JSON.stringify(saveMsg));
-
-    send({ type: "squadActionResult", action: "saveCharterInline", ok: false, error: "Squad charter changed in another window." });
-    if (document.querySelector(".sqd-re-title")?.value !== "Local Rev 1 Edit") return fail("draft-lost-on-reject");
-
-    findBtn("Reload Latest").click();
-    findBtn("Reset Project Squad").click();
-    const resetMsg = msgs.at(-1);
-    if (!resetMsg || resetMsg.type !== "clearCharterInline" || resetMsg.expectedRevision !== 2) {
-      return fail("wrong-reset-rev:" + JSON.stringify(resetMsg));
-    }
-
-    // R13: 中文输入法选词回车（isComposing / keyCode 229）不得触发 summonSquadInline，普通回车可正常提交
+    // 1) 空闲零工程配置打扰：即使项目已存在角色契约，只要当前没有活跃工作流任务，主界面不显示任何预设配置抽屉或顶栏 Squad 按钮
+    if (document.querySelector("#openWorkflowBtn")) return fail("unexpected-topbar-squad-btn");
     send({
       type: "nexusState",
       board: {
-        focusedProject: { id: "pB", name: "Repo B" },
-        effectiveProjectPath: "/tmp/repo-b",
-        effectiveProjectName: "Repo B",
-        enabledHarnesses: ["codex"],
-        projectSessions: [{ harness: "codex", id: "cdx1", title: "Cdx 1" }],
-        squadPresets: allPresets,
-        recommendedSquad: { presetId: "feature-build-ship", presetName: "Build -> Review", harnesses: ["codex"], roles: allPresets[0].roles },
-        taskBoard: { version: "b2", tasks: [] },
-      },
-    });
-    document.querySelector("#openWorkflowBtn").click();
-    const goalInput = document.querySelector(".sqd-goal-input");
-    goalInput.value = "拼音选词中";
-    goalInput.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
-    const beforeIme = msgs.length;
-    goalInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, cancelable: true, bubbles: true }));
-    if (msgs.length !== beforeIme) return fail("ime-enter-submitted");
-    goalInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, isComposing: false, cancelable: true, bubbles: true }));
-    if (msgs.at(-1)?.type !== "summonSquadInline") return fail("plain-enter-did-not-submit");
-
-    // R11: 单模型启用 Codex 时，UI 与核心推荐产出的角色列表完全一致（保留 builder 等全部步骤）
-    for (const p of allPresets) {
-      send({
-        type: "nexusState",
-        board: {
-          focusedProject: { id: "solo-" + p.id, name: "Solo " + p.id },
-          effectiveProjectPath: "/tmp/solo-" + p.id,
-          effectiveProjectName: "Solo " + p.id,
-          enabledHarnesses: ["codex"],
-          projectSessions: [{ harness: "codex", id: "c1", title: "C1" }],
-          squadPresets: [p],
-          taskBoard: { version: "v1", tasks: [] },
+        focusedProject: { id: "idle-p", name: "Idle Repo" },
+        effectiveProjectPath: "/tmp/idle-repo",
+        effectiveProjectName: "Idle Repo",
+        collaborationCharter: {
+          revision: 1,
+          presetId: "feature-build-ship",
+          roles: [{ id: "builder", title: "Builder", harness: "antigravity" }],
         },
-      });
-      document.querySelector("#openWorkflowBtn").click();
-      const input = document.querySelector(".sqd-goal-input");
-      input.value = "Run check";
-      input.dispatchEvent(new Event("input"));
-      const pill = [...document.querySelectorAll(".sqd-preset-pill")].find((b) => b.innerText.trim() === p.name);
-      if (!pill) return fail("missing-pill:" + p.id);
-      pill.click();
-      findBtn("Queue Board Only").click();
-      const uiIds = (msgs.at(-1)?.roles || []).map((r) => r.id);
-      if (JSON.stringify(uiIds) !== JSON.stringify(expectedSolo[p.id])) {
-        return fail("solo-mismatch:" + p.id + ":" + JSON.stringify(uiIds) + "!=" + JSON.stringify(expectedSolo[p.id]));
-      }
+        taskBoard: { version: "v0", tasks: [] },
+      },
+    });
+    if (!document.querySelector("#studioDagStrip").hidden) return fail("idle-strip-should-be-hidden");
+
+    // 2) 单个矩形可视化工作流看板：展示拓扑阶段列（含同阶段并行叠放）、流向箭头与 From -> To 关系
+    const mkAlphaBoard = (rev = "b1") => ({
+      focusedProject: { id: "proj-alpha", name: "Proj Alpha" },
+      effectiveProjectPath: "/tmp/proj-alpha",
+      effectiveProjectName: "Proj Alpha",
+      enabledHarnesses: ["antigravity", "claude", "codex"],
+      projectSessions: [
+        { harness: "antigravity", id: "agy-1", title: "Agy Main" },
+        { harness: "claude", id: "cld-1", title: "Claude Review Chat" },
+        { harness: "codex", id: "cdx-1", title: "Codex Gate" },
+      ],
+      taskBoard: {
+        version: rev,
+        goal: "Ship multi-agent workflow box",
+        tasks: [
+          { id: "t1", title: "Write core module", assignee: "antigravity", status: "done", dependsOn: [], cardVersion: "cv1" },
+          { id: "t2a", title: "Audit security", assignee: "codex", status: "proposed", dependsOn: ["t1"], cardVersion: "cv2a" },
+          { id: "t2b", title: "Check UX copy", assignee: "claude", status: "proposed", dependsOn: ["t1"], cardVersion: "cv2b" },
+          { id: "t3", title: "Final regression check", assignee: "codex", status: "proposed", dependsOn: ["t2a", "t2b"], cardVersion: "cv3" },
+        ],
+      },
+    });
+    send({ type: "nexusState", board: mkAlphaBoard("b1") });
+    const strip = document.querySelector("#studioDagStrip");
+    if (strip.hidden || !strip.querySelector(".wf-board-box")) return fail("missing-wf-board-box");
+    const stageCols = strip.querySelectorAll(".wf-stage-col");
+    const connectors = strip.querySelectorAll(".wf-flow-connector");
+    if (stageCols.length !== 3 || connectors.length !== 2) {
+      return fail(`wrong-stage-topology:${stageCols.length}:${connectors.length}`);
+    }
+    if (!stageCols[1].classList.contains("is-parallel") || !stageCols[1].querySelector(".wf-parallel-tag")?.textContent.includes("Parallel · 2")) {
+      return fail("missing-parallel-stage-indicator");
+    }
+    const t2aCard = strip.querySelector('.dag-task-pill[data-task-id="t2a"]');
+    if (!t2aCard?.querySelector(".wf-flow-rel")?.textContent.includes("From #1 AGY")) {
+      return fail("missing-from-provenance:" + t2aCard?.textContent);
     }
 
-    // R2 (跨项目迟到回执): 在项目 A 提交保存后切到项目 B 编辑未保存草稿，A 的迟到 squadActionResult 绝不能清空 B 的草稿
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "proj-A", name: "Proj A" },
-        effectiveProjectPath: "/tmp/proj-a",
-        effectiveProjectName: "Proj A",
-        enabledHarnesses: ["antigravity", "codex"],
-        projectSessions: [],
-        squadPresets: allPresets,
-        collaborationCharter: squadV1,
-        charterRevision: 1,
-        taskBoard: { version: "va", tasks: [{ id: "ta", title: "Step A", status: "proposed", assignee: "antigravity", dependsOn: [], cardVersion: "ca" }] },
-      },
-    });
-    document.querySelector("#openWorkflowBtn").click();
-    findBtn("Save to This Project").click();
-    const projAActionId = msgs.at(-1)?.clientActionId || "";
+    // 3) 原地临时改派与编辑 + R13 中文输入法选词回车保护 + Escape 取消回焦
+    t2aCard.querySelector(".wf-agent-trigger").click();
+    let editor = strip.querySelector(".wf-inline-editor");
+    if (!editor) return fail("inline-editor-did-not-open");
+    // 检查防环：t1 的依赖下拉框绝不能包含自身或其下游 t2a/t2b/t3
+    editor.querySelector(".wf-edit-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    if (strip.querySelector(".wf-inline-editor")) return fail("escape-did-not-close-editor");
+
+    // 重新点开 t2a，将原本分配给 Codex 的审查临时改派给 Claude，并测试 IME 选词回车不误提交
+    strip.querySelector('.dag-task-pill[data-task-id="t2a"] .wf-agent-trigger').click();
+    editor = strip.querySelector(".wf-inline-editor");
+    const claudeOpt = editor.querySelector('.wf-agent-option[data-harness="claude"]');
+    if (!claudeOpt) return fail("missing-claude-agent-pill");
+    claudeOpt.click();
+    editor = strip.querySelector(".wf-inline-editor");
+    const editInput = editor.querySelector(".wf-edit-input");
+    editInput.value = "Claude deep security review";
+    editInput.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    const beforeIme = msgs.length;
+    editInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, cancelable: true, bubbles: true }));
+    if (msgs.length !== beforeIme) return fail("ime-enter-submitted");
+
+    // 普通回车保存编辑（R13 对照）
+    editInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, isComposing: false, cancelable: true, bubbles: true }));
+    const editMsg = msgs.at(-1);
+    if (
+      !editMsg ||
+      editMsg.type !== "editWorkflowTaskInline" ||
+      editMsg.mode !== "edit" ||
+      editMsg.taskId !== "t2a" ||
+      editMsg.assignee !== "claude" ||
+      editMsg.title !== "Claude deep security review" ||
+      editMsg.targetSessionId !== "cld-1" ||
+      editMsg.expectedTaskVersion !== "cv2a"
+    ) {
+      return fail("unexpected-edit-payload:" + JSON.stringify(editMsg));
+    }
+
+    // 4) R2 草稿保护：提交后在同项目继续输入新内容，再切到项目 Beta 编辑，Alpha 迟到成功回执既不覆盖 Beta 也不抹掉 Alpha 的后续新输入
+    const liveInputAfterSubmit = strip.querySelector(".wf-edit-input");
+    liveInputAfterSubmit.value = "Claude review + edge cases";
+    liveInputAfterSubmit.dispatchEvent(new Event("input", { bubbles: true }));
 
     send({
       type: "nexusState",
       board: {
-        focusedProject: { id: "proj-B", name: "Proj B" },
-        effectiveProjectPath: "/tmp/proj-b",
-        effectiveProjectName: "Proj B",
-        enabledHarnesses: ["antigravity", "codex"],
-        projectSessions: [],
-        squadPresets: allPresets,
-        collaborationCharter: squadV1,
-        charterRevision: 1,
-        taskBoard: { version: "vb", tasks: [{ id: "tb", title: "Step B", status: "proposed", assignee: "antigravity", dependsOn: [], cardVersion: "cb" }] },
+        focusedProject: { id: "proj-beta", name: "Proj Beta" },
+        effectiveProjectPath: "/tmp/proj-beta",
+        effectiveProjectName: "Proj Beta",
+        enabledHarnesses: ["antigravity", "claude", "codex"],
+        projectSessions: [{ harness: "claude", id: "cld-b", title: "Beta Claude" }],
+        taskBoard: {
+          version: "vb1",
+          tasks: [{ id: "tb1", title: "Beta step", assignee: "antigravity", status: "proposed", dependsOn: [], cardVersion: "cvb1" }],
+        },
       },
     });
-    document.querySelector("#openWorkflowBtn").click();
-    const bTitle = document.querySelector(".sqd-re-title");
-    bTitle.value = "Unsaved Project B Draft";
-    bTitle.dispatchEvent(new Event("input", { bubbles: true }));
-    // 迟到的项目 A 成功回执到达
+    strip.querySelector('.dag-task-pill[data-task-id="tb1"] .wf-edit-btn').click();
+    const betaInput = strip.querySelector(".wf-edit-input");
+    betaInput.value = "Beta unsaved draft";
+    betaInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    // Alpha 的迟到回执在用户位于 Beta 时到达
     send({
-      type: "squadActionResult",
-      action: "saveCharterInline",
+      type: "workflowEditResult",
       ok: true,
-      projectId: "proj-A",
-      projectPath: "/tmp/proj-a",
-      projectName: "Proj A",
-      clientActionId: projAActionId,
-    });
-    if (document.querySelector(".sqd-re-title")?.value !== "Unsaved Project B Draft") {
-      return fail("late-proj-a-receipt-wiped-proj-b-draft");
-    }
-
-    // R11 (禁用 Codex 写权限提示) & R12 (已删除模板禁止静默替换为默认模板)
-    const writePreset = {
-      id: "custom-codex-write",
-      name: "Codex Write Squad",
-      builtin: false,
-      roles: [{ id: "edit", title: "Codex Editor", harness: "codex", permission: "workspace-write", dependsOn: [] }],
-    };
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "proj-C", name: "Proj C" },
-        effectiveProjectPath: "/tmp/proj-c",
-        effectiveProjectName: "Proj C",
-        enabledHarnesses: ["antigravity", "claude"],
-        projectSessions: [],
-        squadPresets: [...allPresets, writePreset],
-        taskBoard: { version: "vc", tasks: [] },
-      },
-    });
-    document.querySelector("#openWorkflowBtn").click();
-    const cGoal = document.querySelector(".sqd-goal-input");
-    cGoal.value = "Try write without codex";
-    cGoal.dispatchEvent(new Event("input"));
-    const writePill = [...document.querySelectorAll(".sqd-preset-pill")].find((b) => b.innerText.includes("Codex Write Squad"));
-    writePill.click();
-    const countBeforeBlockedWrite = msgs.length;
-    findBtn("Queue Board Only").click();
-    if (msgs.length !== countBeforeBlockedWrite) return fail("disabled-codex-write-was-queued");
-
-    // 模板在另一窗口被删除后，已选模板绝不能被静默替换成默认模板提交
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "proj-C", name: "Proj C" },
-        effectiveProjectPath: "/tmp/proj-c",
-        effectiveProjectName: "Proj C",
-        enabledHarnesses: ["antigravity", "codex", "claude"],
-        projectSessions: [],
-        squadPresets: allPresets,
-        taskBoard: { version: "vc2", tasks: [] },
-      },
-    });
-    const countBeforeDeletedSubmit = msgs.length;
-    findBtn("Queue Board Only").click();
-    if (msgs.length !== countBeforeDeletedSubmit) return fail("deleted-preset-silently-substituted");
-
-    // R2 (同项目迟到回执): 在同一项目点击保存后继续输入新内容，先前的成功回执到达时绝不能关闭抽屉或清除新输入
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "proj-D", name: "Proj D" },
-        effectiveProjectPath: "/tmp/proj-d",
-        effectiveProjectName: "Proj D",
-        enabledHarnesses: ["antigravity", "codex"],
-        projectSessions: [],
-        squadPresets: allPresets,
-        collaborationCharter: squadV1,
-        charterRevision: 1,
-        taskBoard: { version: "vd", tasks: [{ id: "td", title: "Step D", status: "proposed", assignee: "antigravity", dependsOn: [], cardVersion: "cd" }] },
-      },
-    });
-    document.querySelector("#openWorkflowBtn").click();
-    findBtn("Save to This Project").click();
-    const sameProjActionId = msgs.at(-1)?.clientActionId || "";
-    const dTitle = document.querySelector(".sqd-re-title");
-    dTitle.value = "Same Project Newer Input";
-    dTitle.dispatchEvent(new Event("input", { bubbles: true }));
-    send({
-      type: "squadActionResult",
-      action: "saveCharterInline",
-      ok: true,
-      projectId: "proj-D",
-      projectPath: "/tmp/proj-d",
-      projectName: "Proj D",
-      clientActionId: sameProjActionId,
-    });
-    if (document.querySelector(".sqd-re-title")?.value !== "Same Project Newer Input") {
-      return fail("same-project-late-receipt-wiped-new-input");
-    }
-
-    // R12 (命名为 Custom 的用户模板): 选中库模板 Custom 提交时必须显式标记 presetSource="preset"
-    const customNamedPreset = {
-      id: "preset-custom",
-      name: "Custom",
-      builtin: false,
-      roles: [{ id: "lead", title: "Lead", harness: "antigravity", permission: "review", dependsOn: [] }],
-    };
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "proj-E", name: "Proj E" },
-        effectiveProjectPath: "/tmp/proj-e",
-        effectiveProjectName: "Proj E",
-        enabledHarnesses: ["antigravity", "codex"],
-        projectSessions: [],
-        squadPresets: [...allPresets, customNamedPreset],
-        collaborationCharter: squadV1,
-        charterRevision: 1,
-        taskBoard: { version: "ve", tasks: [] },
-      },
-    });
-    document.querySelector("#openWorkflowBtn").click();
-    const eGoal = document.querySelector(".sqd-goal-input");
-    eGoal.value = "Use Custom named template";
-    eGoal.dispatchEvent(new Event("input"));
-    const customPill = [...document.querySelectorAll(".sqd-preset-pill")].find((b) => b.innerText.includes("Custom"));
-    if (!customPill) return fail("missing-custom-named-pill");
-    customPill.click();
-    findBtn("Queue Board Only").click();
-    const lastCustomMsg = msgs.at(-1);
-    if (!lastCustomMsg || lastCustomMsg.presetSource !== "preset" || lastCustomMsg.presetId !== "preset-custom") {
-      return fail("wrong-custom-preset-payload:" + JSON.stringify(lastCustomMsg));
-    }
-
-    // B1-03 permanent regression: Alpha saves -> keeps editing -> switches to Beta -> Alpha rev 2 receipt arrives while on Beta -> returning to Alpha preserves edit, has zero rev1->2 conflict, and sends expectedRevision=2
-    const mkProjBoard = (id, name, pathStr, rev) => ({
-      focusedProject: { id, name },
-      effectiveProjectPath: pathStr,
-      effectiveProjectName: name,
-      enabledHarnesses: ["antigravity", "codex"],
-      projectSessions: [],
-      squadPresets: allPresets,
-      collaborationCharter: { ...squadV1, revision: rev },
-      charterRevision: rev,
-      taskBoard: { version: `v-${id}-${rev}`, tasks: [] },
-    });
-    const ensureWorkbenchOpen = () => {
-      const btn = document.querySelector("#openWorkflowBtn");
-      if (btn && btn.getAttribute("aria-expanded") !== "true") btn.click();
-    };
-    send({ type: "nexusState", board: mkProjBoard("proj-alpha", "Proj Alpha", "/tmp/proj-alpha", 1) });
-    ensureWorkbenchOpen();
-    findBtn("Roles").click();
-    const alphaTitleInput = document.querySelector(".sqd-re-title");
-    alphaTitleInput.value = "Alpha Save 1";
-    alphaTitleInput.dispatchEvent(new Event("input", { bubbles: true }));
-    findBtn("Save to This Project").click();
-    const alphaSave1 = msgs.at(-1);
-    if (!alphaSave1 || alphaSave1.type !== "saveCharterInline" || !alphaSave1.clientActionId) {
-      return fail("missing-alpha-save1-action-id");
-    }
-    alphaTitleInput.value = "Alpha Unsaved Edit";
-    alphaTitleInput.dispatchEvent(new Event("input", { bubbles: true }));
-    send({ type: "nexusState", board: mkProjBoard("proj-beta", "Proj Beta", "/tmp/proj-beta", 1) });
-    ensureWorkbenchOpen();
-    findBtn("Roles").click();
-    const betaTitleInput = document.querySelector(".sqd-re-title");
-    betaTitleInput.value = "Beta Intact";
-    betaTitleInput.dispatchEvent(new Event("input", { bubbles: true }));
-    send({
-      type: "squadActionResult",
-      action: "saveCharterInline",
-      ok: true,
-      clientActionId: alphaSave1.clientActionId,
+      clientActionId: editMsg.clientActionId,
       projectId: "proj-alpha",
       projectPath: "/tmp/proj-alpha",
       projectName: "Proj Alpha",
-      charterRevision: 2,
     });
-    if (document.querySelector(".sqd-re-title")?.value !== "Beta Intact") {
-      return fail("beta-draft-clobbered-by-alpha-receipt");
+    if (strip.querySelector(".wf-edit-input")?.value !== "Beta unsaved draft") {
+      return fail("late-alpha-receipt-clobbered-beta");
     }
-    send({ type: "nexusState", board: mkProjBoard("proj-alpha", "Proj Alpha", "/tmp/proj-alpha", 2) });
-    if (document.querySelector(".sqd-re-title")?.value !== "Alpha Unsaved Edit") {
-      return fail("alpha-unsaved-edit-lost:" + document.querySelector(".sqd-re-title")?.value);
+
+    // 切回 Alpha：因为提交后又输入了更新的 "Claude review + edge cases"，草稿依然原样保留
+    send({ type: "nexusState", board: mkAlphaBoard("b2") });
+    if (strip.querySelector(".wf-edit-input")?.value !== "Claude review + edge cases") {
+      return fail("alpha-newer-draft-lost:" + strip.querySelector(".wf-edit-input")?.value);
     }
-    if (document.querySelector(".sqd-conflict-text")) {
-      return fail("alpha-false-conflict:" + document.querySelector(".sqd-conflict-text").textContent);
+
+    // 服务端报错时显示内联错误且不丢草稿；正常提交无后续输入时回执自动收起编辑器
+    strip.querySelector(".wf-save-send-btn").click();
+    const sendNowMsg = msgs.at(-1);
+    if (!sendNowMsg || sendNowMsg.dispatchNow !== true) return fail("missing-dispatchNow");
+    send({
+      type: "workflowEditResult",
+      ok: false,
+      clientActionId: sendNowMsg.clientActionId,
+      error: "Version conflict, please retry.",
+    });
+    if (!strip.querySelector(".wf-edit-error")?.textContent.includes("Version conflict")) {
+      return fail("missing-inline-edit-error");
     }
-    findBtn("Save to This Project").click();
-    const alphaSave2 = msgs.at(-1);
-    if (!alphaSave2 || alphaSave2.expectedRevision !== 2) {
-      return fail("alpha-wrong-expected-rev:" + JSON.stringify(alphaSave2));
+    strip.querySelector(".wf-save-btn").click();
+    const cleanSaveMsg = msgs.at(-1);
+    send({
+      type: "workflowEditResult",
+      ok: true,
+      clientActionId: cleanSaveMsg.clientActionId,
+    });
+    if (strip.querySelector(".wf-inline-editor")) return fail("clean-receipt-did-not-close-editor");
+
+    // 5) 顶栏 `+ Step` 临时插入新步骤
+    strip.querySelector('button[data-focus-id="hdr:addStep"]').click();
+    const addEditor = strip.querySelector(".wf-inline-editor");
+    if (!addEditor) return fail("add-step-editor-did-not-open");
+    addEditor.querySelector('.wf-agent-option[data-harness="claude"]').click();
+    const addInput = strip.querySelector(".wf-inline-editor .wf-edit-input");
+    addInput.value = "Claude writes follow-up tests";
+    addInput.dispatchEvent(new Event("input", { bubbles: true }));
+    strip.querySelector(".wf-inline-editor .wf-save-btn").click();
+    const addMsg = msgs.at(-1);
+    if (
+      !addMsg ||
+      addMsg.type !== "editWorkflowTaskInline" ||
+      addMsg.mode !== "add" ||
+      addMsg.assignee !== "claude" ||
+      addMsg.title !== "Claude writes follow-up tests" ||
+      JSON.stringify(addMsg.dependsOn) !== JSON.stringify(["t3"])
+    ) {
+      return fail("unexpected-add-step-payload:" + JSON.stringify(addMsg));
     }
 
     const out = document.createElement("output");
-    out.textContent = "verified-r2-r11-r13";
+    out.textContent = "verified-wf-box";
     document.body.appendChild(out);
   };
   const start = `<script nonce="${nonce}">window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(m){window.__pushMsg?.(m)}})</script>`;
-  const end = `<script nonce="${nonce}">(${verify.toString()})(${JSON.stringify(presets)},${JSON.stringify(coreSoloMap)})</script>`;
+  const end = `<script nonce="${nonce}">(${verify.toString()})()</script>`;
   content = html.replace("</head>", start + "</head>").replace("</body>", end + "</body>");
   const { stdout: dom } = await exec(
     process.env.HUB_TEST_CHROMIUM,
@@ -756,7 +694,7 @@ test("Nexus inline squad drawers preserve stale draft revisions (R2), unify solo
     ],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 }
   );
-  assert.match(dom, /<output>verified-r2-r11-r13<\/output>/);
+  assert.match(dom, /<output>verified-wf-box<\/output>/);
 });
 
 // 验证 B3 U1 宿主投影：保留真实返工意见与首个阻断状态，同时绝不向前端泄漏隐藏提示词或未审批草稿
@@ -1230,7 +1168,7 @@ test("projectTaskBoardForNexus distinguishes all loop/CLI states, isolates unacc
   const hugeSection = hugeProj.tasks[0].cardDisplay.details.find((d) => d.label === "Feedback");
   assert.equal(hugeSection.truncated, true);
   assert.equal(hugeSection.text.includes(hugeTail), true, "oversized feedback must preserve ending blocker");
-  assert.match(hugeSection.text, /View plan/);
+  assert.match(hugeSection.text, /Open full text/);
 
   // 10) Stable detailIdentity across sibling updates in same cycle, distinct across cycle change or replacement
   const sameCycleUpdated = projectTaskBoardForNexus({

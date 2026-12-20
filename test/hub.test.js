@@ -370,18 +370,19 @@ test("BaseProvider.sendPrompt propagates structured sessionId and reused metadat
 // 一次遍历同时验证生产脚本语法、界面文案和发布文件中的个人路径。
 test("Release files are portable, JavaScript parses and UI strings are in English", () => {
   const root = path.join(__dirname, "..");
-  const files = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "README.md"];
-  for (const dir of ["src", "media", "scripts", "themes"]) {
+  const files = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "orca-plugin.json", "README.md"];
+  for (const dir of ["src", "media", "scripts", "themes", "orca-plugin"]) {
     for (const entry of fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) files.push(path.relative(root, path.join(entry.parentPath, entry.name)));
     }
   }
   for (const file of files) {
+    if (file.endsWith(".png")) continue;
     const content = fs.readFileSync(path.join(root, file), "utf8");
     assert.ok(!content.includes("/Users/lazy"), `Hardcoded personal path found in ${file}`);
     if (!file.endsWith(".js")) continue;
     new vm.Script(content, { filename: file });
-    if (["media", path.join("src", "ui")].includes(path.dirname(file))) {
+    if (["media", path.join("src", "ui"), path.join("orca-plugin", "panel")].includes(path.dirname(file))) {
       const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       assert.doesNotMatch(code, /[\u4e00-\u9fff]/, `Unexpected Chinese UI text in ${file}`);
     }
@@ -4642,8 +4643,7 @@ test("Center Dashboard Active Stage strictly isolates focused Project from stand
   }
 });
 
-test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/rename sync, Turn Directory Rail & Marketplace readiness", async () => {
-  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
+test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/rename sync, Side Chat Dropzone & Marketplace readiness", async () => {
   const {
     parseCliArgs,
     inspectPermissionsAndPrerequisites,
@@ -4809,195 +4809,26 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.ok(welcomeJs.includes("vscode.getState") && welcomeJs.includes("vscode.setState"));
     assert.ok(!svpJs.includes("workbench.action.webview.reloadWebviewAction"), "session changes must not reload unrelated chats");
 
-    // 4) Universal Side Chat Turn Directory Rail (`• | • | ... ⦿`) across Antigravity, Codex, and Claude Code
-    const fakeHome = path.join(tmp, "turn-home");
-
-    // 4a. Antigravity transcript.jsonl
-    const agyLogDir = path.join(
-      fakeHome,
-      ".gemini",
-      "antigravity",
-      "brain",
-      "agy-turn-1",
-      ".system_generated",
-      "logs"
-    );
-    fs.mkdirSync(agyLogDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(agyLogDir, "transcript.jsonl"),
-      [
-        JSON.stringify({
-          step_index: 0,
-          type: "USER_INPUT",
-          created_at: "2026-12-09T10:00:00Z",
-          content: "<USER_REQUEST>\nBuild unified turn rail\n</USER_REQUEST>\n<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>",
-        }),
-        JSON.stringify({
-          step_index: 1,
-          type: "GENERIC",
-          tool_name: "write_file",
-          args: { Path: "/repo/src/rail.js" },
-        }),
-        JSON.stringify({
-          step_index: 2,
-          type: "PLANNER_RESPONSE",
-          response: "Implemented `rail.js` with hover previews.",
-        }),
-        JSON.stringify({
-          step_index: 3,
-          type: "USER_INPUT",
-          created_at: "2026-12-09T10:05:00Z",
-          content: "<USER_REQUEST>\nAdapt light and dark glass themes\n</USER_REQUEST>",
-        }),
-        JSON.stringify({
-          step_index: 4,
-          type: "PLANNER_RESPONSE",
-          response: "Adapted both Liquid Glass themes.",
-        }),
-      ].join("\n") + "\n"
-    );
-    const agyOutline = extractSessionTurnOutline(
-      { harness: "antigravity", id: "agy-turn-1", title: "Turn Rail" },
-      { baseHome: fakeHome }
-    );
-    assert.equal(agyOutline.totalTurns, 2);
-    assert.equal(agyOutline.turns[0].prompt, "Build unified turn rail");
-    assert.equal(agyOutline.turns[0].files[0], "/repo/src/rail.js");
-    assert.equal(agyOutline.turns[1].prompt, "Adapt light and dark glass themes");
-
-    // 4b. Codex thread_history_1.sqlite
-    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
-    const chDb = new DatabaseSync(path.join(fakeHome, ".codex", "thread_history_1.sqlite"));
-    chDb.exec(
-      "CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, rollout_ordinal INTEGER, created_at_ms INTEGER, item_json TEXT, item_type TEXT);"
-    );
-    chDb
-      .prepare("INSERT INTO thread_items VALUES ('cdx-t1', 'turn-a', 'u1', 1, 1796800000000, ?, 'userMessage')")
-      .run(
-        JSON.stringify({
-          type: "userMessage",
-          content: [{ type: "text", text: "# Files mentioned by the user:\n## app.js: /repo/app.js\n\nAudit concurrency edge cases" }],
-        })
-      );
-    chDb
-      .prepare("INSERT INTO thread_items VALUES ('cdx-t1', 'turn-a', 'a1', 2, 1796800005000, ?, 'agentMessage')")
-      .run(JSON.stringify({ type: "agentMessage", text: "Verified mutex locks and WAL transactions." }));
-    chDb.close();
-    const cdxOutline = extractSessionTurnOutline(
-      { harness: "codex", id: "cdx-t1", title: "Audit" },
-      { baseHome: fakeHome }
-    );
-    assert.equal(cdxOutline.totalTurns, 1);
-    assert.equal(cdxOutline.turns[0].prompt, "Audit concurrency edge cases");
-    assert.ok(cdxOutline.turns[0].response.includes("Verified mutex locks"));
-
-    // 4c. Claude JSONL (deduplicating same promptId & skipping tool_result blocks)
-    const cldTurnFile = path.join(tmp, "cld-turns.jsonl");
-    fs.writeFileSync(
-      cldTurnFile,
-      [
-        JSON.stringify({
-          type: "user",
-          promptId: "p-1",
-          uuid: "u-1",
-          message: { role: "user", content: "Refactor auth middleware" },
-        }),
-        JSON.stringify({
-          type: "assistant",
-          message: {
-            role: "assistant",
-            content: [
-              { type: "tool_use", name: "Edit", input: { file_path: "/repo/auth.js" } },
-              { type: "text", text: "Refactored token refresh flow." },
-            ],
-          },
-        }),
-        JSON.stringify({
-          type: "user",
-          message: { role: "user", content: [{ type: "tool_result", content: "ok" }] },
-        }),
-        JSON.stringify({
-          type: "user",
-          promptId: "p-2",
-          uuid: "u-2",
-          message: { role: "user", content: "Add unit tests" },
-        }),
-      ].join("\n") + "\n"
-    );
-    const cldOutline = extractSessionTurnOutline(
-      { harness: "claude", id: "cld-t1", title: "Auth", filePath: cldTurnFile },
-      { baseHome: fakeHome }
-    );
-    assert.equal(cldOutline.totalTurns, 2);
-    assert.equal(cldOutline.turns[0].prompt, "Refactor auth middleware");
-    assert.equal(cldOutline.turns[0].files[0], "/repo/auth.js");
-    assert.equal(cldOutline.turns[1].prompt, "Add unit tests");
-
-    const { resolveTurnRailTitle } = require("../src/core/turnOutline");
+    // 4) Side Chat invisible Dropzone, Empty-window `state.vscdb` resolution & Electron Boot-Time CSS Guard
+    const fakeHome = path.join(tmp, "dropzone-home");
+    fs.mkdirSync(fakeHome, { recursive: true });
     const {
-      VIBRANCY_TURN_RAIL_MARKER,
+      VIBRANCY_SIDE_DROPZONE_MARKER,
       registerBuiltinHubMcpServer,
-      recordVibrancyTurnRailStamp,
-      readVibrancyTurnRailStamp,
+      recordVibrancySideDropzoneStamp,
+      readVibrancySideDropzoneStamp,
       getProcessStartTimeMs,
-      evaluateVibrancyTurnRailLiveState,
+      evaluateVibrancySideDropzoneLiveState,
     } = require("../src/core/mcpSync");
 
-    // 4d. Native Side Chat Turn Jumping (Zero Prompt Paste / Zero Clipboard Touch), Left-Gutter Turn Rail & Electron Boot-Time CSS Guard
-    assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
-    assert.equal(resolveTurnRailTitle(5, "sensor"), "Side Turn Rail Sensor");
-    assert.equal(resolveTurnRailTitle(5, "rail"), "Side Turn Rail Active");
-
-    const welcomeTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "nexusDashboardTemplate.js"), "utf8");
-    const webviewTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "agentSessionsSidebarTemplate.js"), "utf8");
-    const turnRailTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "turnRailTemplate.js"), "utf8");
-    const turnRailCss = fs.readFileSync(path.join(rootDir, "media", "turnRail.css"), "utf8");
-    const turnRailJs = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
-    const bridgeJs = fs.readFileSync(path.join(rootDir, "src", "services", "workspaceBridge.js"), "utf8");
-    const hudJs = fs.readFileSync(path.join(rootDir, "src", "services", "hudAndSearch.js"), "utf8");
-    const jumpFnStart = bridgeJs.indexOf("async jumpToSideChatTurn(");
-    const jumpFnSlice = jumpFnStart >= 0 ? bridgeJs.slice(jumpFnStart) : "";
-    assert.ok(
-      jumpFnStart >= 0 &&
-        jumpFnSlice.includes("antigravity.dynamic.conversationView.jumpToPreviousTurn") &&
-        jumpFnSlice.includes("antigravity.dynamic.conversationView.jumpToNextTurn") &&
-        jumpFnSlice.includes("claude-vscode.focusLastMessage") &&
-        jumpFnSlice.includes("claude-vscode.previousPrompt") &&
-        jumpFnSlice.includes("stillOwnsNativePanel") &&
-        bridgeJs.includes("invalidateTurnCursor(") &&
-        !jumpFnSlice.includes("antigravity.dynamic.paste") &&
-        !jumpFnSlice.includes("findInConversation") &&
-        !jumpFnSlice.includes("clipboard.writeText"),
-      "jumpToSideChatTurn must use 100% native turn navigation commands without ever pasting into prompt input or writing to clipboard"
-    );
-
-    // Runtime behavioral verification of WorkspaceBridge.jumpToSideChatTurn & invalidateTurnCursor
     {
       const origLoad = Module._load;
-      const executedCmds = [];
-      let clipboardWrites = 0;
-      let launches = 0;
-      let infoMessages = 0;
-      let registeredAgyTurnCmds = [
-        "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-        "antigravity.dynamic.conversationView.jumpToNextTurn",
-      ];
       let mockWsFolders;
-      const mockAgyPkgJson = {
-        contributes: {
-          commands: [
-            { command: "antigravity.dynamic.conversationView.findInConversation", title: "Find" },
-          ],
-        },
-      };
       const mockVscode = {
         window: {
           onDidCloseTerminal: () => ({ dispose() {} }),
           setStatusBarMessage: () => ({ dispose() {} }),
-          showInformationMessage: async () => {
-            infoMessages++;
-            return undefined;
-          },
+          showInformationMessage: async () => undefined,
         },
         workspace: {
           get workspaceFolders() {
@@ -5006,90 +4837,26 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
           registerTextDocumentContentProvider: () => ({ dispose() {} }),
           getConfiguration: () => ({ get: (_k, def) => def }),
         },
-        extensions: {
-          getExtension: (id) =>
-            String(id).toLowerCase() === "google.google-antigravity"
-              ? { id: "Google.google-antigravity", packageJSON: mockAgyPkgJson }
-              : undefined,
-        },
-        commands: {
-          getCommands: async () => [...registeredAgyTurnCmds],
-          executeCommand: async (cmd, ...args) => {
-            executedCmds.push([cmd, ...args]);
-            return true;
-          },
-        },
+        extensions: { getExtension: () => undefined },
+        commands: { getCommands: async () => [], executeCommand: async () => true },
         env: {
           appName: "Visual Studio Code",
           openExternal: async () => true,
-          clipboard: {
-            writeText: async () => {
-              clipboardWrites++;
-            },
-          },
+          clipboard: { writeText: async () => {} },
         },
         Uri: {
           parse: (s) => ({ toString: () => s }),
           file: (s) => ({ scheme: "file", fsPath: s }),
         },
       };
-      const realStepper = require("../src/core/codexTurnStepper");
-      const dispatchedCodexBatches = [];
-      let mockCodexStepResult = { ok: true };
       const bridgeModulePath = require.resolve("../src/services/workspaceBridge");
-      const extModulePath = require.resolve("../src/extension");
       delete require.cache[bridgeModulePath];
-      delete require.cache[extModulePath];
       Module._load = function (req, parent, isMain) {
         if (req === "vscode") return mockVscode;
-        if (req === "../core/codexAccessibilityNavigation") return { navigateCodexAxTurn: async () => ({ ok: false, reason: "unsupported_platform" }) };
-        if (req === "../core/codexTurnStepper") {
-          return {
-            ...realStepper,
-            // 测试期间拦截系统级按键子进程，防止向宿主机真实窗口发送物理按键
-            runCodexTurnStepSequence: async (steps, opts = {}) => {
-              dispatchedCodexBatches.push([...steps]);
-              if (typeof opts.registerKill === "function") opts.registerKill(null);
-              return mockCodexStepResult.ok
-                ? { ok: true, stepsExecuted: steps.length }
-                : { ...mockCodexStepResult };
-            },
-          };
-        }
         return origLoad.call(this, req, parent, isMain);
       };
       try {
-        // 0) Module-load seeding of Antigravity dynamic turn-jump commands + Antigravity's exact iterator loop
-        const { ensureAntigravityDynamicTurnCommandsSeeded } = require("../src/extension");
-        assert.equal(
-          ensureAntigravityDynamicTurnCommandsSeeded(mockVscode),
-          false,
-          "Top-level require(src/extension) must have already seeded Antigravity turn commands synchronously"
-        );
-        const registeredByAgyLoop = [];
-        {
-          const commands = mockAgyPkgJson.contributes?.commands;
-          if (Array.isArray(commands)) {
-            const prefix = "antigravity.dynamic.";
-            for (const {command} of commands) {
-              if (typeof command === "string" && command.startsWith(prefix)) {
-                registeredByAgyLoop.push([command, command.substring(prefix.length)]);
-              }
-            }
-          }
-        }
-        assert.deepEqual(registeredByAgyLoop, [
-          ["antigravity.dynamic.conversationView.findInConversation", "conversationView.findInConversation"],
-          ["antigravity.dynamic.conversationView.jumpToPreviousTurn", "conversationView.jumpToPreviousTurn"],
-          ["antigravity.dynamic.conversationView.jumpToNextTurn", "conversationView.jumpToNextTurn"],
-        ]);
-
-        const {
-          WorkspaceBridge,
-          resolveEffectiveWorkspaceStateDb,
-        } = require("../src/services/workspaceBridge");
-
-        // 0b) Empty-window (`No Folder Opened`) state.vscdb resolution
+        const { resolveEffectiveWorkspaceStateDb } = require("../src/services/workspaceBridge");
         const fakeUserDir = path.join(tmp, "FakeCodeUser");
         const emptyWinDir = path.join(fakeUserDir, "workspaceStorage", "1796808500509");
         const folderWinDir = path.join(fakeUserDir, "workspaceStorage", "folder-hash");
@@ -5113,170 +4880,9 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
         fs.utimesSync(otherEmptyDb, 100, 100);
         assert.equal(resolveEffectiveWorkspaceStateDb({ globalStorageFsPath: fakeGlobalStorageDir }), "",
           "Widely separated modification times still leave two folderless windows ambiguous");
-
-        const wb = new WorkspaceBridge();
-        const mockReg = {
-          launch: async () => {
-            launches++;
-            return { ok: true };
-          },
-        };
-
-        // 1) Antigravity already open in Side Chat: jump to Turn #8 / 10 -> skips launch, fixed-point bottom anchor + 2x PREV
-        const agyJump1 = await wb.jumpToSideChatTurn(mockReg, {
-          harness: "antigravity",
-          sessionId: "agy-s1",
-          turnIndex: 7,
-          turnNumber: 8,
-          totalTurns: 10,
-          prompt: "Check turn 8",
-          readNativeSessionId: () => "agy-s1",
-        });
-        assert.equal(agyJump1.navigationStatus, "dispatched");
-        assert.equal(agyJump1.navigatedInPlace, false);
-        assert.equal(launches, 0, "Must NOT re-launch conversation when alreadyOpenInSideChat is true");
-        assert.equal(clipboardWrites, 0, "Must NEVER touch user clipboard during turn jump");
-        assert.deepEqual(
-          executedCmds.slice(-4).map((c) => c[0]),
-          [
-            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-            "antigravity.dynamic.conversationView.jumpToNextTurn",
-            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-            "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-          ]
-        );
-
-        // 2) A second jump must anchor again because the user can scroll between requests.
-        executedCmds.length = 0;
-        await wb.jumpToSideChatTurn(mockReg, {
-          harness: "antigravity",
-          sessionId: "agy-s1",
-          turnIndex: 4,
-          turnNumber: 5,
-          totalTurns: 10,
-          prompt: "Check turn 5",
-          readNativeSessionId: () => "agy-s1",
-        });
-        assert.deepEqual(executedCmds.map(c => c[0]), [
-          ...Array(12).fill("antigravity.dynamic.conversationView.jumpToPreviousTurn"),
-          ...Array(4).fill("antigravity.dynamic.conversationView.jumpToNextTurn"),
-        ], "manual scrolling between clicks cannot invalidate a fresh boundary anchor");
-
-        // 2b) When Antigravity turn commands were not registered yet (mid-session install before Reload Window), returns navigatedInPlace=false and prompts once
-        const wbUnreg = new WorkspaceBridge();
-        registeredAgyTurnCmds = [];
-        const unregRes = await wbUnreg.jumpToSideChatTurn(mockReg, {
-          harness: "antigravity",
-          sessionId: "agy-s1",
-          turnIndex: 2,
-          turnNumber: 3,
-          totalTurns: 10,
-          readNativeSessionId: () => "agy-s1",
-        });
-        assert.equal(unregRes.navigatedInPlace, false);
-        assert.equal(infoMessages, 1);
-        wbUnreg.dispose();
-        registeredAgyTurnCmds = [
-          "antigravity.dynamic.conversationView.jumpToPreviousTurn",
-          "antigravity.dynamic.conversationView.jumpToNextTurn",
-        ];
-
-        // 3) 原生焦点直达末轮，再向上一步，不从第一轮重新遍历。
-        executedCmds.length = 0;
-        await wb.jumpToSideChatTurn(mockReg, {
-          harness: "claude",
-          sessionId: "cld-s1",
-          turnIndex: 1,
-          turnNumber: 2,
-          totalTurns: 3,
-          prompt: "Second claude prompt",
-          readNativeSessionId: () => "cld-s1",
-        });
-        assert.deepEqual(
-          executedCmds.map((c) => c[0]),
-          [
-            "claude-vscode.focusLastMessage",
-            "claude-vscode.previousPrompt",
-          ]
-        );
-        assert.equal(clipboardWrites, 0);
-
-        wb.invalidateTurnCursor("antigravity");
-        assert.equal(wb._activeJumpSessionByHarness.has("antigravity"), false);
-        assert.equal(wb._activeJumpSessionByHarness.has("claude"), true);
-
-        // 4) Per-harness cancellation isolation: invalidating Codex must NOT cancel an in-flight Claude jump
-        const cldInFlight = wb.jumpToSideChatTurn(mockReg, {
-          harness: "claude",
-          sessionId: "cld-s1",
-          turnIndex: 0,
-          turnNumber: 1,
-          totalTurns: 3,
-          prompt: "First claude prompt",
-          readNativeSessionId: () => "cld-s1",
-        });
-        wb.invalidateTurnCursor("codex", "cx-other");
-        const cldDone = await cldInFlight;
-        assert.equal(cldDone.ok, true);
-        assert.equal(cldDone.navigationStatus, "dispatched");
-        assert.equal(cldDone.navigatedInPlace, false);
-
-        // 5) Codex native turn stepping: plans exact Option+Up/Down steps, re-anchors after manual scrolling, and guides Accessibility permission if blocked
-        const cxRes = await wb.jumpToSideChatTurn(mockReg, {
-          harness: "codex",
-          sessionId: "cx-1",
-          readNativeSessionId: () => "cx-1",
-          turnIndex: 0,
-          turnNumber: 1,
-          totalTurns: 5,
-          prompt: "First codex turn",
-          alreadyOpenInSideChat: true,
-        });
-        assert.equal(cxRes.ok, true);
-        assert.equal(cxRes.navigatedInPlace, false);
-        assert.equal(cxRes.navigationStatus, "dispatched");
-        assert.deepEqual(dispatchedCodexBatches[0], ["up", "up", "up", "up", "up"]);
-        assert.equal(clipboardWrites, 0);
-
-        const cxInc = await wb.jumpToSideChatTurn(mockReg, {
-          harness: "codex",
-          sessionId: "cx-1",
-          readNativeSessionId: () => "cx-1",
-          turnIndex: 2,
-          turnNumber: 3,
-          totalTurns: 5,
-          prompt: "Third codex turn",
-          alreadyOpenInSideChat: true,
-        });
-        assert.equal(cxInc.ok, true);
-        assert.equal(cxInc.navigatedInPlace, false);
-        assert.equal(cxInc.navigationStatus, "dispatched");
-        assert.deepEqual(dispatchedCodexBatches[1], ["up", "up", "up", "up", "up", "down", "down"]);
-
-        mockCodexStepResult = { ok: false, reason: "accessibility_permission" };
-        const infoBeforeAx = infoMessages;
-        const cxAxBlocked = await wb.jumpToSideChatTurn(mockReg, {
-          harness: "codex",
-          sessionId: "cx-2",
-          readNativeSessionId: () => "cx-2",
-          turnIndex: 1,
-          turnNumber: 2,
-          totalTurns: 4,
-          prompt: "Blocked by macOS Accessibility",
-          alreadyOpenInSideChat: true,
-        });
-        assert.equal(cxAxBlocked.ok, false);
-        assert.equal(cxAxBlocked.navigatedInPlace, false);
-        assert.equal(cxAxBlocked.reason, "accessibility_permission");
-        if (process.platform === "darwin") {
-          assert.equal(infoMessages, infoBeforeAx + 1);
-        }
-        assert.equal(clipboardWrites, 0);
-        wb.dispose();
       } finally {
         Module._load = origLoad;
         delete require.cache[bridgeModulePath];
-        delete require.cache[extModulePath];
       }
     }
 
@@ -5300,54 +4906,28 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     );
     assert.equal(eofCheck.ok, true);
     assert.equal(eofCheck.stdout.trim(), "EOF:0");
+
+    const sideDropzoneTpl = fs.readFileSync(path.join(rootDir, "src", "ui", "sideDropzoneTemplate.js"), "utf8");
+    const sideDropzoneCss = fs.readFileSync(path.join(rootDir, "media", "sideDropzone.css"), "utf8");
+    const sideDropzoneJs = fs.readFileSync(path.join(rootDir, "media", "sideDropzone.js"), "utf8");
     assert.ok(
-      !welcomeTpl.includes('id="sideChatTurnRail"') && !webviewTpl.includes('id="turnDirectoryRail"'),
-      "Turn Rail must NOT mount inside Left Agent Sessions sidebar or Center Nexus template"
+      sideDropzoneTpl.includes('id="sideDropOverlay"') &&
+        sideDropzoneCss.includes(".side-drop-overlay") &&
+        sideDropzoneJs.includes("attachDroppedFiles"),
+      "Side Chat Dropzone must render a clean attachment overlay only when dragging files"
     );
     assert.ok(
-      turnRailTpl.includes('id="turnRailNav"') &&
-        turnRailTpl.includes('id="turnHoverCaption"') &&
-        !turnRailTpl.includes("turnRailPopover") &&
-        !turnRailCss.includes("turn-dir-popover") &&
-        turnRailCss.includes(".turn-hover-caption") &&
-        turnRailCss.includes("paint-order: stroke fill;") &&
-        turnRailCss.includes("pointer-events: none !important;") &&
-        !turnRailJs.includes("Peek ↗") &&
-        !turnRailJs.includes("peekSnapshot") &&
-        !bridgeJs.includes("sidechat-turn-snapshot.md") &&
-        !hudJs.includes("peekSnapshot"),
-      "Turn Rail must render a borderless/boxless floating hover summary caption (zero popover box, zero Peek button, zero center-pane snapshot)"
-    );
-    assert.ok(
-      turnRailCss.includes("background: transparent !important;") &&
-        turnRailCss.includes("border: none !important;") &&
-        turnRailCss.includes("box-shadow: none !important;") &&
-        turnRailCss.includes("width: 2.4px;") &&
-        turnRailCss.includes("opacity: 0;") &&
-        turnRailCss.includes("body.is-revealed .turn-dir-rail"),
-      "turnRail.css must render compact 2.4px micro-dots at rest with zero pill background/border/shadow"
-    );
-    assert.ok(
-      turnRailJs.includes("requestRange") &&
-        turnRailJs.includes("applyDockWaveFrame") &&
-        turnRailJs.includes("WAVE_RADIUS_PX") &&
-        turnRailJs.includes("resolveTappedRecord") &&
-        !turnRailJs.includes("dotRecords"),
-      "turnRail.js must handle requested ranges, Dock magnification and first-click pointerup jump delivery"
-    );
-    assert.ok(
-      glassCss.includes(VIBRANCY_TURN_RAIL_MARKER) &&
-        glassCss.includes("left: 2px !important;") &&
-        glassCss.includes("width: 18px !important;") &&
-        glassCss.includes("display: none !important;") &&
-        glassCss.includes('aria-label*="Turn Rail Active" i]') &&
+      glassCss.includes(VIBRANCY_SIDE_DROPZONE_MARKER) &&
+        glassCss.includes("width: 12px !important;") &&
+        glassCss.includes("opacity: 0 !important;") &&
+        glassCss.includes('aria-label*="Side Chat Dropzone Active" i]') &&
         glassCss.includes(".monaco-workbench:has(.monaco-sash.active) .webview-overlay-content"),
-      "themes/glass.css must stamp hub-side-turn-rail-v2, hide all Side Chat pane headers/dividers, float Turn Rail in Side Chat left gutter, and preserve sash resize"
+      "themes/glass.css must stamp hub-side-dropzone-v1, hide redundant Side Chat pane headers, keep idle sensor invisible, and preserve sash resize"
     );
 
     // Verify Electron Main Process boot-time guard prevents unstyled accordion mounting prior to Electron restart
     const stampHome = path.join(tmp, "vibrancy-stamp-home");
-    const s1 = recordVibrancyTurnRailStamp({
+    const s1 = recordVibrancySideDropzoneStamp({
       hadMarkerBefore: false,
       patchedDuringPid: 15070,
       nowMs: 1796832000000,
@@ -5355,50 +4935,44 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     });
     assert.equal(s1.ok, true);
     assert.equal(s1.newlyPatched, true);
-    const s2 = recordVibrancyTurnRailStamp({
+    const s2 = recordVibrancySideDropzoneStamp({
       hadMarkerBefore: true,
       patchedDuringPid: 15070,
       nowMs: 1796839000000,
       baseHome: stampHome,
     });
     assert.equal(s2.newlyPatched, false);
-    assert.equal(readVibrancyTurnRailStamp(stampHome).patchedAtMs, 1796832000000);
+    assert.equal(readVibrancySideDropzoneStamp(stampHome).patchedAtMs, 1796832000000);
 
-    const mockMainJs = `/* !! VSCODE-VIBRANCY-START !! */ /* ${VIBRANCY_TURN_RAIL_MARKER} */`;
-    const preRestartState = evaluateVibrancyTurnRailLiveState({
+    const mockMainJs = `/* !! VSCODE-VIBRANCY-START !! */ /* ${VIBRANCY_SIDE_DROPZONE_MARKER} */`;
+    const preRestartState = evaluateVibrancySideDropzoneLiveState({
       mainJsText: mockMainJs,
       mainJsMtimeMs: 1796832000000,
       electronPid: 15070,
       electronBootMs: 1796822549000,
-      stamp: readVibrancyTurnRailStamp(stampHome),
+      stamp: readVibrancySideDropzoneStamp(stampHome),
     });
     assert.equal(preRestartState.liveInMemory, false, "Must keep vibrancyCssActive=false before Electron PID restarts");
     assert.equal(preRestartState.needsElectronRestart, true);
 
-    const postRestartState = evaluateVibrancyTurnRailLiveState({
+    const postRestartState = evaluateVibrancySideDropzoneLiveState({
       mainJsText: mockMainJs,
       mainJsMtimeMs: 1796832000000,
       electronPid: 54321,
       electronBootMs: 1796832050000,
-      stamp: readVibrancyTurnRailStamp(stampHome),
+      stamp: readVibrancySideDropzoneStamp(stampHome),
     });
     assert.equal(postRestartState.liveInMemory, true, "Must set vibrancyCssActive=true once restarted Electron PID boots after patch");
     assert.equal(postRestartState.needsElectronRestart, false);
     assert.ok(getProcessStartTimeMs(process.pid) > 0, "getProcessStartTimeMs must resolve live Node/Electron PID boot timestamp");
 
-    const actEvents = new Set(pkg.activationEvents || []);
-    assert.ok(
-      actEvents.has("onView:antigravity.panel") &&
-        actEvents.has("onCustomEditor:antigravity.artifactEditor"),
-      "package.json activationEvents must include Antigravity view/editor events so dynamic turn commands are seeded before Antigravity activates"
-    );
     const viewsCfg = pkg.contributes?.views || {};
-    assert.equal(viewsCfg["antigravity-sidebar"]?.[0]?.id, "harnessHub.sideTurnRail.antigravity");
-    assert.equal(viewsCfg["codexSecondaryViewContainer"]?.[0]?.id, "harnessHub.sideTurnRail.codex");
-    assert.equal(viewsCfg["claude-sidebar-secondary"]?.[0]?.id, "harnessHub.sideTurnRail.claude");
+    assert.equal(viewsCfg["antigravity-sidebar"]?.[0]?.id, "harnessHub.sideDropzone.antigravity");
+    assert.equal(viewsCfg["codexSecondaryViewContainer"]?.[0]?.id, "harnessHub.sideDropzone.codex");
+    assert.equal(viewsCfg["claude-sidebar-secondary"]?.[0]?.id, "harnessHub.sideDropzone.claude");
     for (const containerKey of ["antigravity-sidebar", "codexSecondaryViewContainer", "claude-sidebar-secondary"]) {
       const w = String(viewsCfg[containerKey][0].when || "");
-      assert.ok(w.includes("harnessHub.vibrancyCssActive") && w.includes("config.harnessHub.sideChatTurnRail"));
+      assert.ok(w.includes("harnessHub.vibrancyCssActive"));
     }
 
     // 4e. Synergy invariants: Antigravity `killed=1` precedence, Claude workspace `hiddenSessionIds` precedence, Electron MCP `ELECTRON_RUN_AS_NODE`, and unique command icons
@@ -5464,7 +5038,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.ok(fs.existsSync(path.join(rootDir, "CHANGELOG.md")), "CHANGELOG.md must exist");
     const declaredCmds = new Set((pkg.contributes?.commands || []).map((c) => c.command));
     assert.ok(declaredCmds.has("harnessHub.enableLiquidGlass"));
-    assert.ok(declaredCmds.has("harnessHub.openTurnDirectory"));
+    assert.equal(declaredCmds.size, 26);
 
     // 6) Strict Module Architecture Guard: 0 circular dependencies & 0 upward layer violations across all JS modules
     const allJsModules = [];
@@ -5517,12 +5091,11 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
   }
 });
 
-test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cross-Workspace Project Access", async () => {
+test("Start-Screen Focus Detection across Codex/Antigravity/Claude & Global Cross-Workspace Project Access", async () => {
   const { AntigravityProvider } = require("../src/providers/antigravityProvider");
   const { CodexProvider } = require("../src/providers/codexProvider");
   const { ClaudeProvider } = require("../src/providers/claudeProvider");
   const { buildVisualDashboardSnapshot } = require("../src/core/sessionMonitor");
-  const { resolveTurnRailTitle } = require("../src/core/turnOutline");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-home-rail-proj-"));
   const origLoad = Module._load;
@@ -5712,7 +5285,7 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
     assert.equal(cldHome.isHomeScreen, true, "Claude Start/New-Chat screen must report isHomeScreen=true");
     wsDb.close();
 
-    // 4. `SideChatTurnRailProvider._resolveTargetSession` never falls back to historical sessions on Start screen
+    // 4. `SideChatDropzoneProvider._resolveTargetSession` never falls back to historical sessions on Start screen
     Module._load = function (req, parent, isMain) {
       if (req === "vscode") {
         return {
@@ -5725,15 +5298,15 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
       }
       return origLoad.call(this, req, parent, isMain);
     };
-    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
-    const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
+    delete require.cache[require.resolve("../src/services/sideChatDropzoneProvider")];
+    const { SideChatDropzoneProvider, resolveSideDropzoneTitle } = require("../src/services/sideChatDropzoneProvider");
 
     let mockDetected = { sessionId: "", focusedAt: Date.now(), isHomeScreen: true };
-    const rail = new SideChatTurnRailProvider({
+    const dropzone = new SideChatDropzoneProvider({
       harnessId: "codex",
       extensionUri: "/ext",
       registry: { detectFocusedSession: () => mockDetected },
-      bridge: { invalidateTurnCursor() {} },
+      bridge: {},
       getViewProvider: () => ({
         getOpenSessionState: () => ({
           openSessionKey: "codex:s1",
@@ -5746,26 +5319,26 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
       { id: "s2", harness: "codex", activityState: "" },
     ];
     assert.equal(
-      rail._resolveTargetSession(sampleSessions),
+      dropzone._resolveTargetSession(sampleSessions),
       null,
-      "Turn Rail must resolve to null on Start screen even if stale openSessionKey or running session exists"
+      "Side Chat Dropzone must resolve to null on Start screen even if stale openSessionKey or running session exists"
     );
-    assert.equal(resolveTurnRailTitle(0, "sensor"), "Side Turn Rail Empty");
+    assert.equal(resolveSideDropzoneTitle("idle"), "Side Chat Dropzone Idle");
 
     mockDetected = { sessionId: "", focusedAt: 0, isHomeScreen: false };
-    const railNoOpen = new SideChatTurnRailProvider({
+    const dropzoneNoOpen = new SideChatDropzoneProvider({
       harnessId: "codex",
       extensionUri: "/ext",
       registry: { detectFocusedSession: () => mockDetected },
-      bridge: { invalidateTurnCursor() {} },
+      bridge: {},
       getViewProvider: () => ({
         getOpenSessionState: () => ({ openSessionKey: "", selectedAt: 0 }),
       }),
     });
     assert.equal(
-      railNoOpen._resolveTargetSession(sampleSessions),
+      dropzoneNoOpen._resolveTargetSession(sampleSessions),
       null,
-      "Turn Rail must never invent harnessSessions[0] when no conversation is open"
+      "Side Chat Dropzone must never invent harnessSessions[0] when no conversation is open"
     );
 
     // 5. Global Cross-Workspace Projects & All Cross-Model Project Conversations/Tasks Accessible Everywhere
@@ -5811,168 +5384,13 @@ test("Start-Screen Turn Rail Hiding across Codex/Antigravity/Claude & Global Cro
     assert.equal(dashSnap.focusedProject.id, "proj:name:frontier info");
   } finally {
     Module._load = origLoad;
-    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatDropzoneProvider")];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("Codex Native Turn-Jump State Machine (rn viewport parity), Cross-Platform Scripts & Mid-Flight Cancellation", async () => {
-  const { EventEmitter } = require("node:events");
-  const {
-    planCodexTurnKeySteps,
-    buildDarwinJxaStepScript,
-    buildWin32PowerShellStepScript,
-    runCodexTurnStepSequence,
-  } = require("../src/core/codexTurnStepper");
-
-  // 1:1 复刻 Codex 前端 `537379.f2298b2812.js` 中 `rn(e)` 的视口碰撞与滚屏对齐逻辑（每轮高度 1200px，阈值 ±24px）
-  function simulateCodexViewportSteps(totalTurns, startTurnIdx, subTurnScrollPx, steps) {
-    const turnH = 1200;
-    let scrollTop = startTurnIdx * turnH + subTurnScrollPx;
-    for (const dir of steps) {
-      const isNext = dir === "down";
-      let targetIdx = isNext ? 0 : totalTurns - 1;
-      let matched = false;
-      for (let idx = totalTurns - 1; idx >= 0; idx--) {
-        const c = idx * turnH - scrollTop;
-        if (c <= 24) {
-          if (isNext) {
-            targetIdx = idx + 1 < totalTurns ? idx + 1 : -1;
-          } else {
-            targetIdx = c < -24 ? idx : idx - 1;
-          }
-          matched = true;
-          break;
-        }
-        targetIdx = idx;
-      }
-      if (!matched && totalTurns === 0) targetIdx = -1;
-      if (targetIdx >= 0 && targetIdx < totalTurns) {
-        scrollTop = targetIdx * turnH;
-      }
-    }
-    return scrollTop;
-  }
-
-  // 全覆盖穷举校验：无论起始停在哪一轮的标题顶部（0px）还是长回复深处（+780px），规划出的按键序列都必须 100% 精准停在目标轮次顶部
-  for (const total of [1, 2, 4, 7, 12]) {
-    for (let startIdx = 0; startIdx < total; startIdx++) {
-      for (const subOffset of [0, 780]) {
-        for (let targetIdx = 0; targetIdx < total; targetIdx++) {
-          const plan = planCodexTurnKeySteps({
-            turnIndex: targetIdx,
-            totalTurns: total,
-            prevCursor: null,
-            freshlyOpened: false,
-          });
-          assert.equal(plan.complete, true);
-          assert.equal(plan.reachedIdx, targetIdx);
-          const finalScroll = simulateCodexViewportSteps(total, startIdx, subOffset, plan.steps);
-          assert.equal(
-            finalScroll,
-            targetIdx * 1200,
-            `Unanchored jump failed for total=${total}, start=${startIdx}+${subOffset}, target=${targetIdx}`
-          );
-        }
-      }
-    }
-  }
-
-  // 校验新打开会话（默认停在末轮标题或末轮长回复底部）与增量游标（前进、后退、手动下滚后重点同一圆点吸回标题）
-  for (const total of [2, 6, 10]) {
-    for (const subOffset of [0, 920]) {
-      for (let targetIdx = 0; targetIdx < total; targetIdx++) {
-        const freshPlan = planCodexTurnKeySteps({
-          turnIndex: targetIdx,
-          totalTurns: total,
-          freshlyOpened: true,
-        });
-        assert.equal(
-          simulateCodexViewportSteps(total, total - 1, subOffset, freshPlan.steps),
-          targetIdx * 1200
-        );
-      }
-    }
-    for (let curIdx = 0; curIdx < total; curIdx++) {
-      for (let targetIdx = 0; targetIdx < total; targetIdx++) {
-        const subOffset = curIdx === targetIdx ? 640 : 0;
-        const incPlan = planCodexTurnKeySteps({
-          turnIndex: targetIdx,
-          totalTurns: total,
-          prevCursor: { idx: curIdx, totalTurns: total, at: 1000 },
-          nowMs: 5000,
-        });
-        assert.equal(
-          simulateCodexViewportSteps(total, curIdx, subOffset, incPlan.steps),
-          targetIdx * 1200,
-          `Incremental cursor jump failed for total=${total}, cur=${curIdx}, target=${targetIdx}`
-        );
-      }
-    }
-  }
-
-  // 校验 macOS JXA 与 Windows PowerShell 脚本均内置前台 PID 安全守卫并在每步末尾完整释放 Option/Alt 修饰键
-  const jxaScript = buildDarwinJxaStepScript();
-  assert.ok(jxaScript.includes("$.AXIsProcessTrusted()"));
-  assert.ok(jxaScript.includes("var targetPid = request.editorPid;"));
-  assert.ok(jxaScript.includes("? 126 : 125"));
-  assert.ok(jxaScript.includes("$.CGEventSetFlags(optUp, 0);"));
-
-  const psScript = buildWin32PowerShellStepScript();
-  assert.ok(psScript.includes("$targetPid = [uint32]$request.editorPid"));
-  assert.ok(psScript.includes("{ 0x26 } else { 0x28 }"));
-  assert.ok(psScript.includes("keybd_event(0x12, 0, 0x0002, UIntPtr.Zero)"));
-
-  // 校验子进程驱动器对 OK / ERR_AX_PERMISSION / 半途 kill 取消的精确解析
-  const makeFakeSpawn = (stdoutText, holdOpen = false) => (_cmd, _args) => {
-    const child = new EventEmitter();
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.killedWith = "";
-    child.kill = (sig) => {
-      child.killedWith = sig;
-      setImmediate(() => child.emit("close", 0));
-    };
-    if (!holdOpen) {
-      setImmediate(() => {
-        child.stdout.emit("data", Buffer.from(stdoutText));
-        child.emit("close", 0);
-      });
-    }
-    return child;
-  };
-
-  const okRun = await runCodexTurnStepSequence(["up", "up"], {
-    platform: "darwin",
-    hostPid: 71151,
-    spawnImpl: makeFakeSpawn("OK:2\n"),
-  });
-  assert.deepEqual(okRun, { ok: true, stepsExecuted: 2 });
-
-  const axDenied = await runCodexTurnStepSequence(["up"], {
-    platform: "darwin",
-    hostPid: 71151,
-    spawnImpl: makeFakeSpawn("ERR_AX_PERMISSION\n"),
-  });
-  assert.deepEqual(axDenied, { ok: false, reason: "accessibility_permission" });
-
-  let registeredKiller = null;
-  const pendingRun = runCodexTurnStepSequence(["up", "up", "up"], {
-    platform: "darwin",
-    hostPid: 71151,
-    registerKill: (fn) => {
-      registeredKiller = fn;
-    },
-    spawnImpl: makeFakeSpawn("", true),
-  });
-  assert.equal(typeof registeredKiller, "function");
-  registeredKiller();
-  const cancelledRun = await pendingRun;
-  assert.deepEqual(cancelledRun, { ok: false, reason: "cancelled" });
-});
-
-test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Screen HUD/⌥⌘T Guard, Generics Preservation, Standalone Safety & Clean Uninstall", async () => {
-  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
+test("Final Global Review: Codex Refocus vs thread/list Home Detection, Telemetry HUD, Generics Preservation, Standalone Safety & Clean Uninstall", async () => {
+  const { normalizeHistoryEntry } = require("../src/core/nativePublicHistory");
   const {
     registerBuiltinHubMcpServer,
     unregisterBuiltinHubMcpServer,
@@ -5984,26 +5402,19 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-final-review-"));
   const origLoad = Module._load;
   try {
-    // 1. `extractSessionTurnOutline` preserves code generics (`Promise<Result>`, `Vec<Item>`) while stripping system XML wrappers
-    const genericJsonl = path.join(tmp, "generics-turn.jsonl");
-    fs.writeFileSync(
-      genericJsonl,
-      JSON.stringify({
-        type: "event_msg",
-        payload: {
-          type: "user_message",
-          message: "<system-reminder>internal</system-reminder>Fix Promise<Result> and Map<string, Vec<Item>> handling",
-        },
-      }) + "\n"
-    );
-    const genericOutline = extractSessionTurnOutline({
-      id: "gen-1",
-      harness: "codex",
-      filePath: genericJsonl,
-    });
-    assert.equal(genericOutline.turns.length, 1);
+    // 1. `normalizeHistoryEntry` preserves code generics (`Promise<Result>`, `Vec<Item>`) while stripping system XML wrappers
     assert.equal(
-      genericOutline.turns[0].prompt,
+      normalizeHistoryEntry(
+        { harness: "claude", id: "c1" },
+        {
+          type: "user",
+          message: {
+            role: "user",
+            content: "<system-reminder>internal</system-reminder>Fix Promise<Result> and Map<string, Vec<Item>> handling",
+          },
+        },
+        { messagesOnly: true }
+      )?.body,
       "Fix Promise<Result> and Map<string, Vec<Item>> handling"
     );
     // 2. Codex `logs_2.sqlite`: 235ms window-refocus burst with `thread/attachment/list` stays in-thread, while Back-to-Home with `thread/list` flips `isHomeScreen=true`
@@ -6211,22 +5622,17 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
       return origLoad.apply(this, [req, parent, isMain]);
     };
     delete require.cache[require.resolve("../src/services/hudAndSearch")];
-    const { SideChatTelemetryHud, showTurnDirectoryPalette } = require("../src/services/hudAndSearch");
+    const { SideChatTelemetryHud } = require("../src/services/hudAndSearch");
 
-    const sampleJsonl = path.join(tmp, "hud-turn-test.jsonl");
-    fs.writeFileSync(
-      sampleJsonl,
-      JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Hello turn 1" } }) + "\n"
-    );
     const hud = new SideChatTelemetryHud({
       registry: { computeFingerprint: () => "fp", loadAll: () => ({ sessions: [] }), getCatalog: () => [] },
     });
     clearInterval(hud._pollTimer);
+    assert.equal(statusItems.length, 1, "SideChatTelemetryHud must register a single status bar item without turn counter");
     const sampleSess = {
       id: "s-hist",
       harness: "codex",
       title: "Historical Session",
-      filePath: sampleJsonl,
       model: "gpt-5.4",
       tokensUsed: 1200,
       updatedAt: Date.now(),
@@ -6237,34 +5643,8 @@ test("Final Global Review: Codex Refocus vs thread/list Home Detection, Start-Sc
       activeHarness: "codex",
       openSessionKey: "",
     });
-    assert.equal(
-      hud._turnItem.visible,
-      false,
-      "Turn-count status bar item must stay hidden on Start screen when openSessionKey is empty"
-    );
-    hud.update({
-      sessions: [sampleSess],
-      catalog: [{ id: "codex", name: "Codex", flagshipModel: "gpt-5.4" }],
-      activeHarness: "codex",
-      openSessionKey: "codex:s-hist",
-    });
-    assert.equal(hud._turnItem.visible, true);
+    assert.equal(hud._item.visible, true);
     hud.dispose();
-
-    const paletteOnHome = await showTurnDirectoryPalette({
-      registry: {
-        loadAll: () => ({ sessions: [sampleSess] }),
-        resolveDefaultHarness: () => "codex",
-        detectFocusedSession: () => ({ sessionId: "", focusedAt: Date.now(), isHomeScreen: true }),
-      },
-      bridge: {},
-      viewProvider: {
-        getOpenSessionState: () => ({ openSessionKey: "", selectedAt: 0 }),
-        getActiveHarnessState: () => ({ harness: "codex", lastSwitchAt: 0 }),
-      },
-    });
-    assert.equal(paletteOnHome, null);
-    assert.ok(infoMessages.some((m) => m.includes("Open a conversation in Side Chat first")));
 
     // 6. `unregisterBuiltinHubMcpServer` cleanly removes `harness-hub` MCP & guidance block while preserving user MCP servers & rules
     const mcpHome = path.join(tmp, "mcp-home");
@@ -6337,7 +5717,6 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     ensureStandaloneWorkspaceDir,
     isStandaloneScratchDir,
   } = require("../src/core/workspacePaths");
-  const { resolveTurnRailTitle } = require("../src/core/turnOutline");
   const { readProjectTopology } = require("../src/core/projectMemory");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v201-"));
@@ -6497,10 +5876,10 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     };
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
     delete require.cache[require.resolve("../src/services/agentSessionsSidebar")];
-    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatDropzoneProvider")];
     const { WorkspaceBridge, resolveActiveProjectWorkspaceFolder } = require("../src/services/workspaceBridge");
     const { AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar");
-    const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
+    const { SideChatDropzoneProvider, resolveSideDropzoneTitle } = require("../src/services/sideChatDropzoneProvider");
 
     assert.equal(
       resolveActiveProjectWorkspaceFolder({
@@ -6551,23 +5930,23 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     assert.ok(links.some(file => file.path === pickedFile));
     svp.dispose();
 
-    // 4. Side Chat Turn Rail Dropzone title & sandboxed `.pptx` attachment relay to `chatgpt.addFileToThread`
-    assert.equal(resolveTurnRailTitle(0, "dropzone"), "Side Turn Rail Preview Dropzone");
-    assert.equal(resolveTurnRailTitle(8, "dropzone"), "Side Turn Rail Preview Dropzone");
+    // 4. Side Chat Dropzone title & sandboxed `.pptx` attachment relay to `chatgpt.addFileToThread`
+    assert.equal(resolveSideDropzoneTitle("dropzone"), "Side Chat Dropzone Active");
+    assert.equal(resolveSideDropzoneTitle("idle"), "Side Chat Dropzone Idle");
 
-    const codexRail = new SideChatTurnRailProvider({
+    const codexDropzone = new SideChatDropzoneProvider({
       harnessId: "codex",
       extensionUri: "/ext",
       registry: reg,
       bridge,
     });
     reg.detectFocusedSession = () => ({sessionId:"codex-drop-target",focusedAt:launchTs});
-    codexRail._view = { visible: true, webview: { postMessage: async () => true } };
-    codexRail.setExternalDragActive(true);
-    assert.equal(codexRail._railUiMode, "dropzone");
+    codexDropzone._view = { visible: true, webview: { postMessage: async () => true } };
+    codexDropzone.setExternalDragActive(true);
+    assert.equal(codexDropzone._dropzoneMode, "dropzone");
 
-    await codexRail._handleMessage({ type: "setRailUiState", mode: "sensor", dropReceived: true, dropId: 1, dragRevision: 1 });
-    await codexRail._handleMessage({
+    await codexDropzone._handleMessage({ type: "setDropzoneState", mode: "idle", dropReceived: true, dropId: 1, dragRevision: 1 });
+    await codexDropzone._handleMessage({
       type: "attachDroppedFiles", dropId: 1, dragRevision: 1,
       filePaths: [],
       entries: [
@@ -6579,13 +5958,13 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
         },
       ],
     });
-    assert.equal(codexRail._railUiMode, "sensor", "Dropzone must collapse back to sensor immediately after drop");
+    assert.equal(codexDropzone._dropzoneMode, "idle", "Dropzone must collapse back to idle immediately after drop");
     const addFileCall = attachedCalls.find((c) => c.cmd === "chatgpt.addFileToThread");
     assert.ok(addFileCall, "Dropped .pptx must invoke chatgpt.addFileToThread");
     assert.ok(String(addFileCall.arg?.fsPath || "").endsWith("deck.pptx"));
     assert.equal(fs.existsSync(addFileCall.arg.fsPath), true);
     reg.detectFocusedSession = nativeFocus;
-    codexRail.dispose();
+    codexDropzone.dispose();
     bridge.dispose();
 
     // 5. Public docs, installers, package manifest, and UI summaries contain zero Chinese characters
@@ -6607,7 +5986,7 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     Module._load = origLoad;
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
     delete require.cache[require.resolve("../src/services/agentSessionsSidebar")];
-    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatDropzoneProvider")];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -6654,10 +6033,10 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
   );
 
   // 3. Fast-drag dropzone 360ms resize grace + Center Editor WebviewPanel pointer-events freedom
-  const turnRailJsSrc = fs.readFileSync(path.join(rootDir, "media", "turnRail.js"), "utf8");
+  const sideDropzoneJsSrc = fs.readFileSync(path.join(rootDir, "media", "sideDropzone.js"), "utf8");
   assert.ok(
-    turnRailJsSrc.includes("dropzoneEnteredAt") && turnRailJsSrc.includes("refreshDropWatchdog(520)"),
-    "turnRail.js must apply a resize grace window on dragleave so fast drags across the 12px/18px sensor never collapse prematurely"
+    sideDropzoneJsSrc.includes("dropzoneEnteredAt") && sideDropzoneJsSrc.includes("refreshDropWatchdog(520)"),
+    "sideDropzone.js must apply a resize grace window on dragleave so fast drags across the 12px sensor never collapse prematurely"
   );
   const glassCssSrc = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
   assert.ok(
@@ -6680,17 +6059,6 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     false,
     "glass.css must not force pointer-events:auto on Center Editor WebviewPanel overlays"
   );
-
-  // 4. Placeholder 0-turn blank session must not synthesize fake Turn #1
-  const { extractSessionTurnOutline } = require("../src/core/turnOutline");
-  const blankOutline = extractSessionTurnOutline({
-    id: "blank-0",
-    harness: "codex",
-    title: "New Conversation",
-    projectPath: "",
-    filePath: "",
-  });
-  assert.equal(blankOutline.totalTurns, 0, "0-turn placeholder session must stay at 0 turns");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v202-reg-"));
   try {
@@ -6754,17 +6122,17 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     assert.equal(cdxSnap.sessions[0].id, "thr-standalone-1");
     assert.equal(cdxSnap.sessions[0].belongsToRealProject, false);
 
-    // 5c. Per-marker Vibrancy CSS stamp tracking preserves Turn Rail backward compatibility while tracking Explorer scratch CSS marker
+    // 5c. Per-marker Vibrancy CSS stamp tracking tracks both Side Dropzone and Explorer scratch CSS markers
     const {
-      VIBRANCY_TURN_RAIL_MARKER,
+      VIBRANCY_SIDE_DROPZONE_MARKER,
       VIBRANCY_EXPLORER_SCRATCH_MARKER,
-      recordVibrancyTurnRailStamp,
+      recordVibrancySideDropzoneStamp,
       recordVibrancyMarkerStamp,
-      readVibrancyTurnRailStamp,
+      readVibrancySideDropzoneStamp,
       readVibrancyMarkerStamp,
       evaluateVibrancyMarkerLiveState,
     } = require("../src/core/mcpSync");
-    recordVibrancyTurnRailStamp({ hadMarkerBefore: false, patchedDuringPid: 100, nowMs: 10000, baseHome: tmp });
+    recordVibrancySideDropzoneStamp({ hadMarkerBefore: false, patchedDuringPid: 100, nowMs: 10000, baseHome: tmp });
     recordVibrancyMarkerStamp({
       marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
       hadMarkerBefore: false,
@@ -6772,11 +6140,11 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
       nowMs: 20000,
       baseHome: tmp,
     });
-    assert.equal(readVibrancyTurnRailStamp(tmp)?.patchedAtMs, 10000);
+    assert.equal(readVibrancySideDropzoneStamp(tmp)?.patchedAtMs, 10000);
     assert.equal(readVibrancyMarkerStamp(VIBRANCY_EXPLORER_SCRATCH_MARKER, tmp)?.patchedAtMs, 20000);
     const expLiveBeforeRestart = evaluateVibrancyMarkerLiveState({
       marker: VIBRANCY_EXPLORER_SCRATCH_MARKER,
-      mainJsText: `/* VSCODE-VIBRANCY-START */ ${VIBRANCY_TURN_RAIL_MARKER} ${VIBRANCY_EXPLORER_SCRATCH_MARKER}`,
+      mainJsText: `/* VSCODE-VIBRANCY-START */ ${VIBRANCY_SIDE_DROPZONE_MARKER} ${VIBRANCY_EXPLORER_SCRATCH_MARKER}`,
       mainJsMtimeMs: 20000,
       electronPid: 200,
       electronBootMs: 15000,
@@ -7025,10 +6393,10 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
 
     delete require.cache[require.resolve("../src/services/workspaceBridge")];
     delete require.cache[require.resolve("../src/services/agentSessionsSidebar")];
-    delete require.cache[require.resolve("../src/services/sideChatTurnRailProvider")];
+    delete require.cache[require.resolve("../src/services/sideChatDropzoneProvider")];
     const { WorkspaceBridge, detectActiveSideChatHarness } = require("../src/services/workspaceBridge");
     const { AgentSessionsSidebarProvider } = require("../src/services/agentSessionsSidebar");
-    const { SideChatTurnRailProvider } = require("../src/services/sideChatTurnRailProvider");
+    const { SideChatDropzoneProvider } = require("../src/services/sideChatDropzoneProvider");
 
     // Seed baseline panel observation as antigravity, then touch WAL after manual switch to claude
     assert.equal(
@@ -7100,7 +6468,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
       "Stale old session must never post selectSession while target session launch is locked"
     );
 
-    const agyRail = new SideChatTurnRailProvider({
+    const agyDropzone = new SideChatDropzoneProvider({
       harnessId: "antigravity",
       extensionUri: "/ext",
       registry: reg,
@@ -7108,7 +6476,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
       getViewProvider: () => svp,
       storageDbPath: vscDbPath,
     });
-    agyRail._resolveTargetSession([
+    agyDropzone._resolveTargetSession([
       { id: "agy-old", harness: "antigravity" },
       { id: "cld-new", harness: "claude" },
     ]);
@@ -7511,18 +6879,6 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
   // 3c. Hex IPv4-mapped IPv6 SSRF block in newsFeed
   const { fetchTextWithTimeout } = require("../src/core/newsFeed");
   assert.equal(await fetchTextWithTimeout("http://[::ffff:7f00:1]/secret", 500), "");
-
-  // 4. Unanchored long-conversation Codex turn planner must not report an unverified cursor
-  const { planCodexTurnKeySteps } = require("../src/core/codexTurnStepper");
-  const unanchored = planCodexTurnKeySteps({
-    turnIndex: 99,
-    totalTurns: 100,
-    maxSteps: 32,
-    prevCursor: null,
-    freshlyOpened: false,
-  });
-  assert.equal(unanchored.complete, false);
-  assert.equal(unanchored.reachedIdx, null, "Unanchored capped sweep must not claim reachedIdx=99");
 
   // 5. Codex orphan reconciliation must spare archived=1 threads & atomicMutateJsonSync works cleanly
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v2012-"));
