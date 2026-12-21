@@ -98,6 +98,7 @@
   // 在 Orca 无外网权限的插件面板帧内，通过 trusted-worker 安全拉取并缓存 Briefing 栅格封面图（彻底消除 img-src CSP 拦截）
   if (SURFACE === "nexus" && typeof orcaApi?.plugin?.request === "function") {
     const resolvedImgCache = new Map();
+    const MAX_RESOLVED_IMG_CACHE = 36;
     const inflightImgMap = new Map();
     let activeImgFetches = 0;
     const waitQueue = [];
@@ -143,7 +144,7 @@
             if (res.done) break;
           }
           const dataUrl = parts.join("");
-          if (resolvedImgCache.size >= 80) {
+          if (resolvedImgCache.size >= MAX_RESOLVED_IMG_CACHE) {
             const oldest = resolvedImgCache.keys().next().value;
             if (oldest) resolvedImgCache.delete(oldest);
           }

@@ -14,6 +14,7 @@ const zlib = require("node:zlib");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const { findBinary } = require("./cliProcesses");
+const rustBridge = require("./rustBridge");
 
 const MAX_ARCHIVE_BYTES = 24 * 1024 * 1024;
 const MAX_XML_ENTRY_BYTES = 4 * 1024 * 1024;
@@ -21,7 +22,7 @@ const MAX_TEXT_BYTES = 512 * 1024;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_DIFF_LINES_PER_SECTION = 1600;
 const RICH_SUMMARY_CACHE = new Map();
-const RICH_SUMMARY_CACHE_MAX = 128;
+const RICH_SUMMARY_CACHE_MAX = 32;
 
 const DOC_PROSE_EXTS = new Set([
   "md", "markdown", "mdx", "txt", "text", "rst", "adoc", "org", "tex", "rtf", "html", "htm",
@@ -1281,6 +1282,10 @@ function computeInlineTokenDiff(oldStr, newStr) {
 }
 
 function diffLineArrays(oldLines, newLines, startLineOld = 1, startLineNew = 1) {
+  const fastNative = rustBridge.diffLineArrays(oldLines, newLines, startLineOld, startLineNew);
+  if (fastNative && Array.isArray(fastNative.items)) {
+    return fastNative;
+  }
   const a = Array.isArray(oldLines) ? oldLines.slice(0, MAX_DIFF_LINES_PER_SECTION) : [];
   const b = Array.isArray(newLines) ? newLines.slice(0, MAX_DIFF_LINES_PER_SECTION) : [];
 

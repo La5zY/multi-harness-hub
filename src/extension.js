@@ -32,6 +32,7 @@ const {
   showOmniSearchPalette,
 } = require("./services/hudAndSearch");
 const { invalidateGitCache } = require("./core/gitWorkspace");
+const { ensureRustCoreDaemon } = require("./core/rustBridge");
 const { onLegacyProjectBucket } = require("./core/projectFolderStore");
 const { recordPathRemap } = require("./core/fileTreeSync");
 const {
@@ -183,8 +184,17 @@ function activate(context) {
   let viewProvider = null;
   // 本机接力和助手配置只在本地启动。受限窗口等待用户授予信任。
   const whenLocalWorkspaceTrusted = (start) => {
-    if (isTrustedLocalWorkspace(vscode)) start();
-    else if (!vscode.env.remoteName) context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(start));
+    if (isTrustedLocalWorkspace(vscode)) {
+      void ensureRustCoreDaemon({ searchRoot: context.extensionPath || "" }).catch(() => {});
+      start();
+    } else if (!vscode.env.remoteName) {
+      context.subscriptions.push(
+        vscode.workspace.onDidGrantWorkspaceTrust(() => {
+          void ensureRustCoreDaemon({ searchRoot: context.extensionPath || "" }).catch(() => {});
+          start();
+        })
+      );
+    }
   };
   const getHandoffProjects = () => {
     if (!isTrustedLocalWorkspace(vscode)) return [];

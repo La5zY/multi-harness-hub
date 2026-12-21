@@ -1,0 +1,9 @@
+[package]
+name = "mhh-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mhh_engine"
+path = "src/lib.rs"

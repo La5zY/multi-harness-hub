@@ -558,6 +558,13 @@ function generateOrcaArtifacts() {
       src: path.join(ROOT, "orca-prism", "orcaPrismClient.js"),
       dst: path.join(PLUGIN_DIR, "panel", "orcaPrismClient.js"),
     },
+    ...["mhh-core.bin", "mhh_napi.node"]
+      .filter((binName) => fs.existsSync(path.join(ROOT, "native", "darwin-universal", binName)))
+      .map((binName) => ({
+        src: path.join(ROOT, "native", "darwin-universal", binName),
+        dst: path.join(PLUGIN_DIR, "native", "darwin-universal", binName),
+        mode: binName.endsWith(".bin") ? 0o755 : 0o644,
+      })),
   ];
 
   return { textFiles, binaryCopies };
@@ -580,10 +587,10 @@ function writeOrcaPluginToDisk() {
     const mode = dst.endsWith(".cjs") ? 0o755 : 0o644;
     atomicWriteTextSync(dst, content, { defaultMode: mode });
   }
-  for (const { src, dst } of binaryCopies) {
+  for (const { src, dst, mode } of binaryCopies) {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     fs.copyFileSync(src, dst);
-    fs.chmodSync(dst, 0o644);
+    fs.chmodSync(dst, mode || 0o644);
   }
   return {
     pluginDir: PLUGIN_DIR,
@@ -642,8 +649,30 @@ function installOrcaPluginLocally({ baseHome = HOME } = {}) {
   fs.mkdirSync(permanentMcpDir, { recursive: true, mode: 0o700 });
   atomicWriteTextSync(permanentMcpPath, fs.readFileSync(built.mcpBundlePath, "utf8"), { defaultMode: 0o755 });
 
-  // 部署 100% 脱离 VS Code 工作区目录的独立 Orca Prism 常驻运行时（供 macOS LaunchAgent 与 Orca Prism.app 永久调用）
+  // 同步 Universal Rust Core 守护二进制 (`mhh-core`) 与 Node-API 加速器 (`mhh_napi.node`) 至独立常驻目录
   const permanentPrismRuntimeDir = path.join(baseHome, ".multi-harness-hub", "orca-prism", "runtime");
+  const runtimeNativeDir = path.join(permanentPrismRuntimeDir, "native", "darwin-universal");
+  fs.mkdirSync(runtimeNativeDir, { recursive: true, mode: 0o700 });
+  const srcDaemonBin = path.join(ROOT, "native", "darwin-universal", "mhh-core.bin");
+  const srcNapiBin = path.join(ROOT, "native", "darwin-universal", "mhh_napi.node");
+  if (fs.existsSync(srcDaemonBin)) {
+    const dstDaemonBin = path.join(permanentMcpDir, "mhh-core");
+    const dstRuntimeDaemon = path.join(runtimeNativeDir, "mhh-core.bin");
+    fs.copyFileSync(srcDaemonBin, dstDaemonBin);
+    fs.chmodSync(dstDaemonBin, 0o755);
+    fs.copyFileSync(srcDaemonBin, dstRuntimeDaemon);
+    fs.chmodSync(dstRuntimeDaemon, 0o755);
+  }
+  if (fs.existsSync(srcNapiBin)) {
+    const dstNapiBin = path.join(permanentMcpDir, "mhh_napi.node");
+    const dstRuntimeNapi = path.join(runtimeNativeDir, "mhh_napi.node");
+    fs.copyFileSync(srcNapiBin, dstNapiBin);
+    fs.chmodSync(dstNapiBin, 0o644);
+    fs.copyFileSync(srcNapiBin, dstRuntimeNapi);
+    fs.chmodSync(dstRuntimeNapi, 0o644);
+  }
+
+  // 部署 100% 脱离 VS Code 工作区目录的独立 Orca Prism 常驻运行时（供 macOS LaunchAgent 与 Orca Prism.app 永久调用）
   const permanentPrismDaemonPath = path.join(permanentPrismRuntimeDir, "orcaPrismDaemon.cjs");
   fs.mkdirSync(path.join(permanentPrismRuntimeDir, "panel"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(permanentPrismRuntimeDir, "media"), { recursive: true, mode: 0o700 });

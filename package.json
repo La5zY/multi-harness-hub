@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -65,6 +65,7 @@
   "main": "./src/extension.js",
   "scripts": {
     "build": "node scripts/package-vsix.js",
+    "build:rust": "node scripts/build-rust.js",
     "build:orca": "node scripts/build-orca-plugin.js",
     "check:orca": "node scripts/build-orca-plugin.js --check",
     "export:orca-repo": "node scripts/export-orca-standalone-repo.js",

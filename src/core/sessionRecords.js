@@ -57,6 +57,24 @@ function stripAttachedFilesPreamble(raw) {
 function parseContextEnvelopeMeta(raw) {
   if (typeof raw !== "string") return { prompt: "", continuedFrom: "", isContextEnvelope: false };
   const trimmed = raw.trim();
+  // 新版首行优先信封：首行即人类真实请求，下方为 `<prior_conversation_context origin="...">...</prior_conversation_context>`
+  const priorTagIdx = trimmed.indexOf("<prior_conversation_context");
+  if (priorTagIdx >= 0) {
+    const headPrompt = stripAttachedFilesPreamble(
+      trimmed
+        .slice(0, priorTagIdx)
+        .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, "")
+        .trim()
+    );
+    const tagSlice = trimmed.slice(priorTagIdx, priorTagIdx + 320);
+    const originM = /origin="([^"]*)"/i.exec(tagSlice);
+    const continuedFrom = originM ? String(originM[1] || "").trim() : "";
+    return {
+      prompt: headPrompt || (continuedFrom ? `${continuedFrom} · Continuation` : "Continued Session"),
+      continuedFrom,
+      isContextEnvelope: true,
+    };
+  }
   const ctxHdr = /^#\s*(?:Conversation Context|Parallel Demand Context)\s*\(([^)\n]*)\)?/i.exec(trimmed);
   const fourDHdr = /^#\s*\[4D Session Continuation\]/i.exec(trimmed);
   if (!ctxHdr && !fourDHdr) {
@@ -67,7 +85,7 @@ function parseContextEnvelopeMeta(raw) {
         .replace(/(?:\.\.\.|…)+$/g, "")
         .trim()
     : "";
-  const markerRe = /(?:^|\n)##\s*(?:Current User Message|User Request|New User Instruction|Parallel Task)\s*\r?\n([\s\S]*)$/i;
+  const markerRe = /(?:^|\n)##?\s*(?:Current User Message|Current User Instruction|User Request|New User Instruction|New Parallel Task Instruction|Parallel Task)\s*\r?\n([\s\S]*)$/i;
   const m = markerRe.exec(trimmed);
   if (m && String(m[1] || "").trim()) {
     const cleanPrompt = stripAttachedFilesPreamble(

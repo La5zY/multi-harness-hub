@@ -31,7 +31,7 @@ const { buildSessionFileEntries } = require("./sessionFiles");
 const { withFileLockSync, isFileLockHeldInProcess, matchesRegularFile, atomicWriteTextSync, readJsonStore, isJsonObject } = require("./fileStore");
 const { StatCache, statToken, readFileHeadTailUtf8 } = require("./fileChangeCache");
 
-const summaryCache = new StatCache(1024);
+const summaryCache = new StatCache(256);
 const inodeMemory = new Map();
 const relocationScanCache = new Map();
 const relocationMismatches = new Map();
@@ -85,7 +85,7 @@ function _rememberInode(baseHome, file, identity) {
   const key = baseHome + "\0" + file;
   if (inodeMemory.has(key)) inodeMemory.delete(key);
   inodeMemory.set(key, identity);
-  if (inodeMemory.size > 2048) {
+  if (inodeMemory.size > 512) {
     const oldest = inodeMemory.keys().next().value;
     if (oldest !== undefined) inodeMemory.delete(oldest);
   }
@@ -862,7 +862,7 @@ function _scanRootInodes(searchRoot) {
   walk(root, 0);
   if (relocationScanCache.has(root)) relocationScanCache.delete(root);
   relocationScanCache.set(root, { scannedAt: now, byInode });
-  if (relocationScanCache.size > 64) {
+  if (relocationScanCache.size > 16) {
     const oldest = relocationScanCache.keys().next().value;
     if (oldest !== undefined) relocationScanCache.delete(oldest);
   }

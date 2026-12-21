@@ -22,17 +22,33 @@
     return;
   }
 
+  if (Array.isArray(window.__MHH_ORCA_PRISM_TEARDOWNS__)) {
+    while (window.__MHH_ORCA_PRISM_TEARDOWNS__.length > 0) {
+      const fn = window.__MHH_ORCA_PRISM_TEARDOWNS__.pop();
+      try {
+        if (typeof fn === "function") fn();
+      } catch {}
+    }
+  }
   if (typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function") {
     try {
       window.__MHH_ORCA_PRISM_TEARDOWN__();
     } catch {}
   }
 
-  // 彻底清理可能由旧版本残留的同前缀耦合节点，确保新实例永远唯一且在最前层
-  for (const orphan of document.querySelectorAll('[id^="mhh-orca-"]')) {
+  // 立即抢占单例活跃锁，彻底阻断守护进程与插件 worker 并发注入导致的双份 DOM 栏位
+  window.__MHH_ORCA_PRISM_ACTIVE__ = ACTIVE_INSTANCE_KEY;
+  delete document.documentElement.dataset.mhhSidebarPassthrough;
+
+  // 彻底清理可能由旧版本残留的同前缀耦合节点与旧版胶囊，确保新实例永远唯一且零隐藏层残留
+  for (const orphan of document.querySelectorAll('[id^="mhh-orca-"], .mhh-wb-workflow-pill, .mhh-wb-hub-sessions')) {
     try {
       orphan.remove();
     } catch {}
+  }
+  const staleRp = document.querySelector("[data-right-sidebar-panel]");
+  if (staleRp) {
+    delete staleRp.dataset.mhhHideNativeVault;
   }
 
   let instanceBootCommitted = false;
@@ -361,25 +377,44 @@
       box-shadow: var(--mhh-dot-glow-strong) !important;
       animation: mhhHubBreathe 2.1s ease-in-out infinite !important;
     }
-    .mhh-wb-workflow-pill {
-      display: inline-flex;
-      align-items: center;
+    .mhh-wb-hub-sessions {
+      display: flex;
+      flex-direction: column;
       gap: 4px;
-      margin-top: 4px;
-      padding: 1.5px 6.5px;
-      border-radius: 999px;
-      font: 600 9.8px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-      color: #c8d8ff;
-      background: rgba(59, 130, 246, 0.15);
-      border: 1px solid rgba(136, 166, 240, 0.28);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      cursor: pointer;
+      margin-top: 6px;
+      padding-top: 5px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
     }
-    html[data-mhh-theme="light"] .mhh-wb-workflow-pill,
-    html.light .mhh-wb-workflow-pill {
-      color: #2c4fc9;
-      background: rgba(69, 104, 230, 0.1);
-      border-color: rgba(69, 104, 230, 0.24);
+    html[data-mhh-theme="light"] .mhh-wb-hub-sessions,
+    html.light .mhh-wb-hub-sessions {
+      border-top-color: rgba(84, 108, 162, 0.14);
+    }
+    .mhh-wb-session-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 5px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: var(--mhh-fg);
+      cursor: pointer;
+      transition: background 120ms ease;
+    }
+    .mhh-wb-session-row:hover {
+      background: rgba(136, 166, 240, 0.12);
+    }
+    .mhh-wb-session-title {
+      flex: 1 1 0%;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mhh-wb-session-age {
+      flex: 0 0 auto;
+      font-size: 10.5px;
+      color: var(--mhh-muted);
     }
 
     /* ---- 2. Crisp High-Contrast Native Right-Sidebar Explorer Typography & Saturated Icons (Scoped strictly to Explorer tree rows) ---- */
@@ -541,17 +576,24 @@
       background: rgba(37, 99, 235, 0.11);
       border-color: rgba(37, 99, 235, 0.34);
     }
-    [data-right-sidebar-panel] .truncate {
-      line-height: 1.45 !important;
+    [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child {
+      padding-top: 6px !important;
+    }
+    [data-right-sidebar-panel] .truncate,
+    [data-right-sidebar-panel] [class*="leading-none"],
+    [data-right-sidebar-panel] [class*="leading-tight"],
+    [data-right-sidebar-panel] h1,
+    [data-right-sidebar-panel] h2,
+    [data-right-sidebar-panel] h3 {
+      line-height: 1.48 !important;
       padding-top: 1.5px !important;
+      overflow-y: visible !important;
     }
     [data-right-sidebar-panel][data-mhh-vault-active="1"] > :not(#mhh-orca-vault-segbar):not(#mhh-orca-fused-workflow):not(#mhh-orca-fused-changes):not(#mhh-orca-vault-deck):not(#mhh-orca-explorer-session-drawer) {
       margin-top: 0 !important;
       margin-bottom: 0 !important;
       min-height: 0 !important;
-    }
-    [data-right-sidebar-panel][data-mhh-vault-active="1"][data-mhh-hide-native-vault="1"] > :not(#mhh-orca-vault-segbar):not(#mhh-orca-fused-workflow):not(#mhh-orca-fused-changes):not(#mhh-orca-vault-deck):not(#mhh-orca-explorer-session-drawer) {
-      display: none !important;
+      flex: 1 1 0% !important;
     }
     [data-right-sidebar-panel][data-mhh-vault-active="1"] > webview {
       margin-top: 0 !important;
@@ -577,15 +619,16 @@
     #mhh-orca-fused-workflow[hidden] {
       display: none !important;
     }
-    /* Full-Height Universal Workspace Changes Panel (Code + Docs + PPT + Sheets + Copywriting + Images) */
+    /* Compact Collapsible Universal Workspace Changes Strip (coexists above native Orca Agent Session History) */
     #mhh-orca-fused-changes {
-      flex: 1 1 0%;
+      flex: 0 0 auto;
+      max-height: 40%;
       min-height: 0;
       display: flex;
       flex-direction: column;
       gap: 6px;
-      padding: 8px 10px 10px;
-      border-bottom: none;
+      padding: 7px 10px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.075);
       background: transparent;
       box-sizing: border-box;
       overflow-y: auto;
@@ -3615,44 +3658,74 @@
       color: #ffffff;
     }
 
-    /* User Bubble Inline Sent Attachment Strip */
+    /* Screenshot 2 Native Rounded-Square Attachment Gallery Above User Message Bubble */
     .mhh-turn-att-strip {
       display: flex;
       flex-wrap: wrap;
-      gap: 7px;
-      margin-bottom: 7px;
+      justify-content: flex-end;
+      gap: 8px;
+      margin: 0 0 8px auto;
+      max-width: min(88%, 740px);
     }
     .mhh-turn-att-card {
       position: relative;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 5px 9px 5px 6px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(14, 20, 34, 0.46);
+      height: 68px;
+      padding: 6px 11px 6px 9px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      background: rgba(20, 24, 33, 0.78);
       color: inherit;
-      font: 550 11.5px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 520 11.4px/1.28 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       cursor: pointer;
-      max-width: 260px;
-      transition: border-color 120ms ease, background 120ms ease, transform 100ms ease;
+      max-width: 220px;
+      overflow: hidden;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+      transition: border-color 130ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 130ms ease;
+    }
+    .mhh-turn-att-card.is-image-tile {
+      width: 68px;
+      height: 68px;
+      padding: 0;
+      justify-content: center;
+      background: rgba(14, 17, 24, 0.88);
     }
     html[data-mhh-theme="light"] .mhh-turn-att-card,
     html.light .mhh-turn-att-card {
-      background: rgba(255, 255, 255, 0.85);
-      border-color: rgba(69, 104, 230, 0.24);
+      background: rgba(255, 255, 255, 0.94);
+      border-color: rgba(15, 23, 42, 0.12);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
     }
     .mhh-turn-att-card:hover {
-      border-color: rgba(147, 197, 253, 0.62);
-      transform: translateY(-0.5px);
+      border-color: rgba(147, 197, 253, 0.56);
+      transform: translateY(-1.5px);
+      box-shadow: 0 7px 18px rgba(0, 0, 0, 0.3);
     }
     .mhh-turn-att-thumb {
-      width: 38px;
-      height: 38px;
-      border-radius: 7px;
+      width: 100%;
+      height: 100%;
+      display: block;
       object-fit: cover;
       flex-shrink: 0;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .mhh-turn-att-card.is-image-tile .mhh-ti-att-act-btn {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border-radius: 6px;
+      background: rgba(15, 19, 28, 0.78);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      opacity: 0;
+      transition: opacity 110ms ease;
+    }
+    .mhh-turn-att-card.is-image-tile:hover .mhh-ti-att-act-btn {
+      opacity: 1;
     }
 
     /* Floating Jump-to-Latest Pill (PapersWithCode 1:1 Smooth Navigation) */
@@ -3702,7 +3775,6 @@
         opacity: 1;
         transform: scale(1) translateY(0);
       }
-    }
     }
     .mhh-md-table-wrap {
       overflow-x: auto;
@@ -3989,19 +4061,19 @@
       border-color: rgba(148, 163, 184, 0.18);
     }
     #mhh-orca-overview-popover {
-      position: fixed;
-      top: 44px;
-      right: 16px;
-      width: 296px;
-      max-width: calc(100vw - 24px);
-      max-height: calc(100vh - 64px);
+      position: absolute;
+      top: 42px;
+      right: 14px;
+      width: 292px;
+      max-width: calc(100% - 24px);
+      max-height: calc(100% - 56px);
       overflow-y: auto;
       scrollbar-width: thin;
-      z-index: 9800;
+      z-index: 88;
       padding: 10px 0 8px;
       border-radius: 14px;
       border: 1px solid rgba(255, 255, 255, 0.13);
-      background: rgba(24, 27, 34, 0.92);
+      background: rgba(24, 27, 34, 0.94);
       box-shadow: 0 20px 48px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       backdrop-filter: blur(28px) saturate(165%);
       -webkit-backdrop-filter: blur(28px) saturate(165%);
@@ -4318,6 +4390,39 @@
       border-color: rgba(99, 164, 255, 0.54);
       background: rgba(99, 164, 255, 0.14);
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+    }
+    .mhh-ti-att-chip.is-img {
+      width: 64px;
+      height: 64px;
+      min-height: 64px;
+      padding: 0;
+      border-radius: 12px;
+      overflow: hidden;
+      justify-content: center;
+      background: rgba(14, 17, 24, 0.88);
+    }
+    .mhh-ti-att-chip.is-img .mhh-ti-att-thumb {
+      width: 100%;
+      height: 100%;
+      border-radius: 0;
+      border: 0;
+    }
+    .mhh-ti-att-chip.is-img .mhh-ti-att-meta {
+      display: none;
+    }
+    .mhh-ti-att-chip.is-img .mhh-ti-att-acts {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      gap: 2px;
+      background: rgba(15, 19, 28, 0.8);
+      border-radius: 7px;
+      padding: 1px 2px;
+      opacity: 0;
+      transition: opacity 110ms ease;
+    }
+    .mhh-ti-att-chip.is-img:hover .mhh-ti-att-acts {
+      opacity: 1;
     }
     .mhh-ti-att-thumb {
       width: 36px;
@@ -6570,9 +6675,9 @@
   const expandedProjectSessionLists = new Set();
   const expandedSessionFileKeys = new Set();
   const expandedDirPaths = new Set();
-  const dirEntriesCache = createBoundedLru(48);
-  const sessionPayloadCache = createBoundedLru(24);
-  const fileMetaCache = createBoundedLru(96);
+  const dirEntriesCache = createBoundedLru(24);
+  const sessionPayloadCache = createBoundedLru(8);
+  const fileMetaCache = createBoundedLru(48);
   const dirLoadingPaths = new Set();
 
   const unifiedTree = document.createElement("section");
@@ -7606,6 +7711,7 @@
 
   function onWindowResizeForModelPopover() {
     if (!modelEffortPopover.hidden) positionModelEffortPopover();
+    if (!overviewPopoverEl.hidden) positionOverviewPopover();
   }
   window.addEventListener("resize", onWindowResizeForModelPopover);
 
@@ -8841,17 +8947,13 @@
     }
   }
 
-  function toggleNativeSidebarPassthrough(forceVal) {
-    peekNativeSidebar = typeof forceVal === "boolean" ? forceVal : !peekNativeSidebar;
-    if (peekNativeSidebar) {
-      document.documentElement.dataset.mhhSidebarPassthrough = "1";
-      unifiedTree.setAttribute("data-native-passthrough", "1");
-    } else {
-      delete document.documentElement.dataset.mhhSidebarPassthrough;
-      unifiedTree.removeAttribute("data-native-passthrough");
-      renderUnifiedSidebarTree();
-    }
-    return peekNativeSidebar;
+  function toggleNativeSidebarPassthrough() {
+    // 已彻底统一原生 Orca 会话与跨厂商会话至单一共生树，永久禁用双层透视隐藏层
+    peekNativeSidebar = false;
+    delete document.documentElement.dataset.mhhSidebarPassthrough;
+    unifiedTree.removeAttribute("data-native-passthrough");
+    renderUnifiedSidebarTree();
+    return false;
   }
 
   async function requestProjectDirectoryEntries(dirPath) {
@@ -10170,34 +10272,7 @@
     }
     const spacer = document.createElement("span");
     spacer.className = "mhh-ut-toolbar-spacer";
-    const peekNativeBtn = document.createElement("span");
-    peekNativeBtn.setAttribute("role", "button");
-    peekNativeBtn.tabIndex = 0;
-    peekNativeBtn.className = "mhh-ut-icon-btn";
-    peekNativeBtn.title = L(
-      "\u5207\u6362\u81f3 Orca \u539f\u751f\u5de5\u4f5c\u6811\u5217\u8868 (\u2325\u2318B)",
-      "Peek native Orca Worktree list (\u2325\u2318B)"
-    );
-    peekNativeBtn.setAttribute("aria-label", L("\u539f\u751f\u5217\u8868", "Native Worktrees"));
-    peekNativeBtn.innerHTML = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`;
-    const triggerPeekNative = (ev) => {
-      ev.stopPropagation();
-      toggleNativeSidebarPassthrough(true);
-      showTopToast(
-        L(
-          "\u5df2\u663e\u793a Orca \u539f\u751f\u5de5\u4f5c\u6811\u5217\u8868\uff0c\u6309 \u2325\u2318B \u968f\u65f6\u5207\u56de\u7edf\u4e00\u4f1a\u8bdd\u6811",
-          "Showing native Orca Worktree list. Press \u2325\u2318B anytime to return."
-        )
-      );
-    };
-    peekNativeBtn.addEventListener("click", triggerPeekNative);
-    peekNativeBtn.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        triggerPeekNative(ev);
-      }
-    });
-    filterBar.append(spacer, peekNativeBtn);
+    filterBar.append(spacer);
     unifiedTree.appendChild(filterBar);
 
     // [ZH] 全局去重项目层级：
@@ -10275,6 +10350,8 @@
       for (const ws of hubOrcaWorkspaces) {
         const normWs = canonicalOrcaPathKey(ws?.path || "");
         if (!normWs || coveredPaths.has(normWs)) continue;
+        if (/\/(?:\.orca-preparing|\.multi-harness-hub\/maintenance)(?:\/|$)/i.test(normWs)) continue;
+        if (/^detached@/i.test(String(ws?.branch || ws?.displayName || ws?.name || ""))) continue;
         const wsRepoMeta = findOrcaRepoMetaForPath(ws.path, ws.displayName || ws.name);
         if (wsRepoMeta?.hiddenFromSidebar) continue;
         coveredPaths.add(normWs);
@@ -10322,7 +10399,11 @@
       const memberExtraWorktrees =
         firstMember && Array.isArray(firstMember.worktrees)
           ? firstMember.worktrees.filter(
-              (wt) => wt?.path && canonicalOrcaPathKey(wt.path) !== canonicalOrcaPathKey(firstMember.path)
+              (wt) =>
+                wt?.path &&
+                canonicalOrcaPathKey(wt.path) !== canonicalOrcaPathKey(firstMember.path) &&
+                !/\/(?:\.orca-preparing|\.multi-harness-hub\/maintenance)(?:\/|$)/i.test(wt.path) &&
+                !/^detached@/i.test(String(wt?.branch || ""))
             )
           : [];
       const showOuterRepoHeader = Boolean(
@@ -12005,43 +12086,48 @@
       tabs.appendChild(btn);
     }
 
-    const right = document.createElement("div");
-    right.className = "mhh-vsb-right";
-    const searchBtn = document.createElement("button");
-    searchBtn.type = "button";
-    searchBtn.className = `mhh-vsb-search-btn${vaultNativeSearchOpen && unifiedVaultSubMode !== "briefing" ? " is-active" : ""}`;
-    searchBtn.dataset.toggleNativeVaultSearch = "1";
-    searchBtn.setAttribute("aria-pressed", String(Boolean(vaultNativeSearchOpen && unifiedVaultSubMode !== "briefing")));
-    searchBtn.title = L(
-      "\u5c55\u5f00/\u6536\u8d77\u5168\u5c40\u4f1a\u8bdd\u68c0\u7d22",
-      "Toggle full-text session search"
-    );
-    searchBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.4" y2="16.4"/></svg>`;
-    searchBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      if (unifiedVaultSubMode === "briefing") {
-        unifiedVaultSubMode = "workflow";
-        vaultNativeSearchOpen = true;
-        try {
-          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "workflow");
-        } catch {}
-        vaultSegBar.dataset.sig = "";
-        void syncOrcaRightSidebar("nexus");
-        return;
-      }
-      vaultNativeSearchOpen = !vaultNativeSearchOpen;
-      vaultSegBar.dataset.sig = "";
-      void syncVaultCommandDeckVisibility();
-    });
+    vaultSegBar.append(tabs);
+  }
 
-    right.append(searchBtn);
-    vaultSegBar.append(tabs, right);
+  function bindNativeVaultRowInterception(rightPanel) {
+    if (!rightPanel || rightPanel.__mhhBoundVaultRowSync) return;
+    rightPanel.__mhhBoundVaultRowSync = true;
+    rightPanel.addEventListener(
+      "click",
+      (ev) => {
+        const tgt = ev.target instanceof Element ? ev.target : null;
+        if (!tgt) return;
+        const row = tgt.closest('[class*="group/session-row"]');
+        if (!row) return;
+        if (tgt.closest('button[aria-haspopup], [role="menuitem"], svg.lucide-trash, [aria-label*="Delete"], [aria-label*="Archive"]')) {
+          return;
+        }
+        const rowText = String(row.textContent || "").trim();
+        if (!rowText) return;
+        const allCandidates = [
+          ...hubProjectsMeta.flatMap((p) => (p.sessions || []).map((s) => ({ s, projPath: p.path || "" }))),
+          ...hubStandaloneSessions.map((s) => ({ s, projPath: s.projectPath || "" })),
+        ];
+        const matched = allCandidates.find(
+          ({ s }) => s?.title && s.title.length >= 4 && rowText.includes(s.title.slice(0, Math.min(28, s.title.length)))
+        );
+        if (matched) {
+          ev.stopPropagation();
+          openSessionInStageByRecord(matched.s, matched.projPath);
+        }
+      },
+      true
+    );
   }
 
   let activeHeaderRightSbBtn = null;
   function syncHeaderRightSidebarToggleUi(isOpen) {
-    if (!activeHeaderRightSbBtn) return;
-    activeHeaderRightSbBtn.hidden = Boolean(isOpen);
+    if (activeHeaderRightSbBtn) {
+      activeHeaderRightSbBtn.hidden = Boolean(isOpen);
+    }
+    if (!overviewPopoverEl.hidden) {
+      requestAnimationFrame(() => positionOverviewPopover());
+    }
   }
 
   async function syncVaultCommandDeckVisibility() {
@@ -12054,6 +12140,18 @@
     if (!rightPanel) return;
     if (vaultDeck.parentElement !== rightPanel) {
       rightPanel.appendChild(vaultDeck);
+    }
+    for (const dup of rightPanel.querySelectorAll(
+      "#mhh-orca-vault-segbar, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-vault-deck"
+    )) {
+      if (
+        dup !== vaultSegBar &&
+        dup !== fusedWorkflowStrip &&
+        dup !== fusedChangesPanel &&
+        dup !== vaultDeck
+      ) {
+        dup.remove();
+      }
     }
     const isUnifiedAgentTab = Boolean(
       isOpen && (curTab === "vault" || curTab.includes("multi-harness-hub"))
@@ -12081,24 +12179,20 @@
         rightPanel.insertBefore(vaultSegBar, rightPanel.firstChild);
       }
       if (unifiedVaultSubMode !== "briefing") {
-        if (vaultNativeSearchOpen) {
-          fusedWorkflowStrip.hidden = true;
-          fusedChangesPanel.hidden = true;
-          delete rightPanel.dataset.mhhHideNativeVault;
-          filterInternalSubagentRows();
-        } else {
-          rightPanel.dataset.mhhHideNativeVault = "1";
-          if (fusedWorkflowStrip.parentElement !== rightPanel || vaultSegBar.nextElementSibling !== fusedWorkflowStrip) {
-            vaultSegBar.insertAdjacentElement("afterend", fusedWorkflowStrip);
-          }
-          fusedWorkflowStrip.hidden = false;
-          renderFusedWorkflowStrip();
-          if (fusedChangesPanel.parentElement !== rightPanel || fusedWorkflowStrip.nextElementSibling !== fusedChangesPanel) {
-            fusedWorkflowStrip.insertAdjacentElement("afterend", fusedChangesPanel);
-          }
-          fusedChangesPanel.hidden = false;
-          renderFusedChangesPanel();
+        // 协同模式下：上方呈现精简可折叠「工作流与并行队列」+「文件变更」，下方原位保留经 Rust 净化的 Orca 原生「智能体会话历史」
+        delete rightPanel.dataset.mhhHideNativeVault;
+        if (fusedWorkflowStrip.parentElement !== rightPanel || vaultSegBar.nextElementSibling !== fusedWorkflowStrip) {
+          vaultSegBar.insertAdjacentElement("afterend", fusedWorkflowStrip);
         }
+        fusedWorkflowStrip.hidden = false;
+        renderFusedWorkflowStrip();
+        if (fusedChangesPanel.parentElement !== rightPanel || fusedWorkflowStrip.nextElementSibling !== fusedChangesPanel) {
+          fusedWorkflowStrip.insertAdjacentElement("afterend", fusedChangesPanel);
+        }
+        fusedChangesPanel.hidden = false;
+        renderFusedChangesPanel();
+        filterInternalSubagentRows();
+        bindNativeVaultRowInterception(rightPanel);
       } else {
         delete rightPanel.dataset.mhhHideNativeVault;
         fusedWorkflowStrip.hidden = true;
@@ -12170,84 +12264,145 @@
       }
     }
 
-    const seenBoardPrimaryPaths = new Set();
-    for (const card of document.querySelectorAll('[data-worktree-card-surface="true"]')) {
+    const resolveBoardCardCanonicalPath = (card) => {
       const opt = card.closest("[data-worktree-id]");
       const wtId = opt?.getAttribute("data-worktree-id") || "";
-      const isSecondaryWorkspaceClone = wtId.includes("::workspace:");
       const sep = wtId.indexOf("::");
       const rawTail = sep > 0 ? wtId.slice(sep + 2).replace(/::workspace:[^:]+$/i, "") : "";
-      const wtPath = rawTail ? normalizePosix(rawTail).toLowerCase() : folderPathById.get(wtId) || "";
-      if (!isSecondaryWorkspaceClone && wtPath) {
-        seenBoardPrimaryPaths.add(wtPath);
+      return rawTail ? canonicalOrcaPathKey(rawTail) : folderPathById.get(wtId) || "";
+    };
+
+    // 仅处理真正位于中央「工作区板」的卡片（严格跳过左栏隐藏原生 DOM），按规范磁盘路径去重（彻底消除同一项目 `git-worktree` 与 `folder:` 双卡重复）
+    const boardCards = [...document.querySelectorAll('[data-worktree-card-surface="true"]')].filter(
+      (c) => !c.closest("[data-sidebar-projects-list]")
+    );
+    const winnerCardByPath = new Map();
+    for (const card of boardCards) {
+      const opt = card.closest("[data-worktree-id]");
+      const wtId = opt?.getAttribute("data-worktree-id") || "";
+      const wtPath = resolveBoardCardCanonicalPath(card);
+      if (!wtPath) continue;
+      const isClone = wtId.includes("::workspace:") || wtId.startsWith("folder:");
+      const prev = winnerCardByPath.get(wtPath);
+      if (!prev || (prev.isClone && !isClone)) {
+        winnerCardByPath.set(wtPath, { card, isClone });
       }
     }
 
-    for (const card of document.querySelectorAll('[data-worktree-card-surface="true"]')) {
+    for (const card of boardCards) {
       const opt = card.closest("[data-worktree-id]");
-      const wtId = opt?.getAttribute("data-worktree-id") || "";
-      const isSecondaryWorkspaceClone = wtId.includes("::workspace:");
-      const sep = wtId.indexOf("::");
-      const rawTail = sep > 0 ? wtId.slice(sep + 2).replace(/::workspace:[^:]+$/i, "") : "";
-      const wtPath = rawTail ? normalizePosix(rawTail).toLowerCase() : folderPathById.get(wtId) || "";
-      if (isSecondaryWorkspaceClone && wtPath && seenBoardPrimaryPaths.has(wtPath) && opt instanceof HTMLElement) {
+      const wtPath = resolveBoardCardCanonicalPath(card);
+      const winner = wtPath ? winnerCardByPath.get(wtPath) : null;
+      if (winner && winner.card !== card && opt instanceof HTMLElement) {
         opt.dataset.mhhSubagentHidden = "1";
         opt.style.display = "none";
         continue;
       }
-      const proj = wtPath
-        ? hubProjectsMeta.find((p) => normalizePosix(p.path).toLowerCase() === wtPath)
-        : null;
-      if (proj && !card.__mhhBoundBoardJump) {
-        card.__mhhBoundBoardJump = true;
-        card.addEventListener("click", () => {
-          if (!isOrcaWorkspaceBoardOpen()) return;
-          const curProj =
-            hubProjectsMeta.find((p) => normalizePosix(p.path).toLowerCase() === wtPath) || proj;
-          const lead = (curProj?.sessions || [])[0];
-          if (lead) {
-            window.setTimeout(() => {
-              openSessionInStageByRecord(lead, curProj.path || "");
-            }, 0);
-          }
-        });
+      if (opt instanceof HTMLElement && opt.dataset.mhhSubagentHidden === "1") {
+        delete opt.dataset.mhhSubagentHidden;
+        opt.style.display = "";
       }
-      const existing = card.querySelector(".mhh-wb-workflow-pill");
-      const gov = proj?.governance;
-      const govSummary =
-        gov && (gov.instructionLabels?.length || gov.skillCount)
-          ? [
-              ...(gov.instructionLabels || []).slice(0, 2),
-              gov.skillCount ? `${gov.skillCount} skill${gov.skillCount > 1 ? "s" : ""}` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : "";
-      const summaryText = proj?.workflowSummary || govSummary || "";
-      if (!proj || !summaryText) {
-        if (existing) existing.remove();
+
+      const proj = wtPath
+        ? hubProjectsMeta.find((p) => canonicalOrcaPathKey(p.path) === wtPath)
+        : null;
+
+      // 捕获阶段绑定工作区板卡片与会话行一键跳回（防止 Orca 内部子按钮 stopPropagation 吞掉点击事件导致无法跳回对话）
+      if (!card.__mhhBoundBoardJumpCapture) {
+        card.__mhhBoundBoardJumpCapture = true;
+        card.addEventListener(
+          "click",
+          (ev) => {
+            if (!isOrcaWorkspaceBoardOpen()) return;
+            const tgt = ev.target instanceof Element ? ev.target : null;
+            if (
+              tgt &&
+              tgt.closest(
+                '[role="menuitem"], [aria-haspopup="menu"], [data-radix-collection-item], [draggable="true"][data-drag-handle]'
+              )
+            ) {
+              return;
+            }
+            const clickedHubRow = tgt?.closest(".mhh-wb-session-row");
+            const curPath = resolveBoardCardCanonicalPath(card);
+            const curProj = curPath
+              ? hubProjectsMeta.find((p) => canonicalOrcaPathKey(p.path) === curPath)
+              : proj;
+            if (!curProj) return;
+            let chosen = null;
+            if (clickedHubRow?.dataset?.sessionKey) {
+              chosen = (curProj.sessions || []).find(
+                (s) => `${s.harness}:${s.id}` === clickedHubRow.dataset.sessionKey
+              );
+            }
+            if (!chosen && tgt) {
+              const rowTxt = (tgt.closest("button, [role='button'], div")?.textContent || "").trim();
+              if (rowTxt) {
+                chosen = (curProj.sessions || []).find(
+                  (s) => s.title && (rowTxt.includes(s.title.slice(0, 18)) || s.title.includes(rowTxt.slice(0, 18)))
+                );
+              }
+            }
+            if (!chosen) chosen = (curProj.sessions || [])[0] || null;
+            if (chosen) {
+              ev.stopPropagation();
+              window.setTimeout(() => {
+                openSessionInStageByRecord(chosen, curProj.path || "");
+              }, 0);
+            }
+          },
+          true
+        );
+      }
+
+      card.querySelector(".mhh-wb-workflow-pill")?.remove();
+      const existingBox = card.querySelector(".mhh-wb-hub-sessions");
+      const topSessions = (proj?.sessions || []).slice(0, 2);
+      const cardNativeText = String(card.textContent || "");
+      const missingSessions = topSessions.filter(
+        (s) => s?.title && !cardNativeText.includes(s.title.slice(0, 16))
+      );
+      if (!missingSessions.length) {
+        existingBox?.remove();
         continue;
       }
-      if (existing && existing.dataset.sig === summaryText) continue;
-      if (existing) existing.remove();
+      const sig = missingSessions.map((s) => `${s.harness}:${s.id}:${s.activityState}:${s.title}`).join("|");
+      if (existingBox && existingBox.dataset.sig === sig) continue;
+      existingBox?.remove();
 
-      const pill = document.createElement("span");
-      pill.className = "mhh-wb-workflow-pill";
-      pill.dataset.sig = summaryText;
-      pill.textContent = `✦ ${summaryText}`;
-      pill.title = `${proj.name}: ${summaryText} · Click to open workspace & Intelligent Workflow`;
-      pill.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const lead = (proj.sessions || [])[0];
-        setSingleActiveNav(lead ? "session" : "project", lead ? `${lead.harness}:${lead.id}` : proj.id);
-        void invokeGatewayRpc(
-          "hub.sidebarMessage",
-          { type: "selectProjectRow", projectId: proj.id, projectPath: proj.path },
-          "sidebar"
-        );
-      });
-      const hostBody = card.querySelector("[data-worktree-card-parent-content]") || card;
-      hostBody.appendChild(pill);
+      const box = document.createElement("div");
+      box.className = "mhh-wb-hub-sessions";
+      box.dataset.sig = sig;
+      for (const s of missingSessions) {
+        const sRow = document.createElement("div");
+        sRow.className = "mhh-wb-session-row";
+        sRow.dataset.sessionKey = `${s.harness}:${s.id}`;
+        if (s.activityState === "running") {
+          const dot = document.createElement("span");
+          dot.className = "mhh-breath-dot";
+          dot.style.width = "5.5px";
+          dot.style.height = "5.5px";
+          sRow.appendChild(dot);
+        } else {
+          const chk = document.createElement("span");
+          chk.style.fontSize = "10px";
+          chk.style.opacity = "0.65";
+          chk.textContent = "✓";
+          sRow.appendChild(chk);
+        }
+        const ic = document.createElement("span");
+        ic.className = "mhh-oem-wrap";
+        ic.innerHTML = buildOemBrandSvg(s.harness);
+        const ttl = document.createElement("span");
+        ttl.className = "mhh-wb-session-title";
+        ttl.textContent = s.title;
+        const age = document.createElement("span");
+        age.className = "mhh-wb-session-age";
+        age.textContent = formatOrcaRelativeAge(Number(s.updatedAt) || 0);
+        sRow.append(ic, ttl, age);
+        box.appendChild(sRow);
+      }
+      card.appendChild(box);
     }
   }
 
@@ -16263,10 +16418,12 @@
     if (!t) return "";
     const thoughts = Array.isArray(t.thoughts) ? t.thoughts : [];
     const tools = Array.isArray(t.tools) ? t.tools : [];
+    const atts = Array.isArray(t.attachments) ? t.attachments : [];
     const lastThought = thoughts.length ? String(thoughts[thoughts.length - 1] || "") : "";
     const bodyStr = String(t.body || "");
     const toolSig = tools.map((tl) => `${tl?.name || ""}:${tl?.detail || ""}`).join("|");
-    return `${t.role}::${t.timestamp || ""}::${t.harness || ""}::${t.modelLabel || ""}::${bodyStr.slice(0, 80)}:${bodyStr.length}::${thoughts.length}:${lastThought.length}:${lastThought.slice(-48)}::${tools.length}:${toolSig}::${t.isThinkingOnly ? 1 : 0}::${t.errorText || ""}`;
+    const attSig = atts.map((a) => a?.path || a?.name || "img").join("|");
+    return `${t.role}::${t.timestamp || ""}::${t.harness || ""}::${t.modelLabel || ""}::${bodyStr.slice(0, 80)}:${bodyStr.length}::${thoughts.length}:${lastThought.length}:${lastThought.slice(-48)}::${tools.length}:${toolSig}::${atts.length}:${attSig}::${t.isThinkingOnly ? 1 : 0}::${t.errorText || ""}`;
   }
 
   function createTurnDomElement(t, act, resolvedWorkspaceId, opts = {}) {
@@ -16405,12 +16562,29 @@
     }
 
     const cleanBody = String(t.body || "").trim();
-    if (t.role === "user" || cleanBody) {
-      const bubble = document.createElement("div");
-      bubble.className = "mhh-ti-bubble";
+    const nativeAtts = t.role === "user" && Array.isArray(t.attachments) ? t.attachments : [];
+    if (t.role === "user" || cleanBody || nativeAtts.length > 0) {
       let displayBody = String(t.body || "");
+      const extractedAtts = [];
+      const seenAttKeys = new Set();
+      const pushTurnAtt = (attObj) => {
+        if (!attObj) return;
+        const k = attObj.path ? `p:${normalizePosix(attObj.path)}` : `d:${(attObj.dataUrl || "").slice(0, 96)}`;
+        if (seenAttKeys.has(k)) return;
+        seenAttKeys.add(k);
+        extractedAtts.push(attObj);
+      };
+      for (const na of nativeAtts) {
+        pushTurnAtt({
+          path: na.path || "",
+          dataUrl: na.dataUrl || "",
+          name: na.name || (na.path ? na.path.split("/").pop() : "image"),
+          isImage: Boolean(na.isImage),
+          isDirectory: Boolean(na.isDirectory),
+          isFile: !na.isDirectory,
+        });
+      }
       if (t.role === "user" && displayBody.includes("## Attached Files & Folders")) {
-        const extractedAtts = [];
         const bodyLines = displayBody.split(/\r?\n/);
         const keptLines = [];
         let inAttSec = false;
@@ -16425,7 +16599,7 @@
             if (am) {
               const ap = am[1].trim();
               const isDir = am[2].toLowerCase() === "folder";
-              extractedAtts.push({
+              pushTurnAtt({
                 path: ap,
                 name: ap.split("/").pop() || ap,
                 isDirectory: isDir,
@@ -16438,53 +16612,68 @@
           }
           keptLines.push(ln);
         }
-        if (extractedAtts.length > 0) {
-          displayBody = keptLines.join("\n").trim();
-          const strip = document.createElement("div");
-          strip.className = "mhh-turn-att-strip";
-          for (const att of extractedAtts) {
-            const tMeta = inferClientFileTypeMeta(att.path, att);
-            const cardEl = document.createElement("div");
-            cardEl.className = "mhh-turn-att-card";
-            cardEl.title = `${att.path}\n${L("\u70b9\u51fb\u5728\u5f53\u524d\u9875\u9884\u89c8 · \u53f3\u952e\u590d\u5236", "Click for in-page preview · Right-click to copy")}`;
-            if (tMeta.isImage && !att.isDirectory) {
-              const th = document.createElement("img");
-              th.className = "mhh-turn-att-thumb";
-              th.src = `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(att.path)}`;
-              th.alt = att.name;
-              cardEl.appendChild(th);
-            } else {
-              const icBox = document.createElement("span");
-              icBox.style.display = "inline-flex";
-              if (att.isDirectory) icBox.innerHTML = buildFolderSvg();
-              else icBox.appendChild(buildFileTypeBadgeNode(att.path));
-              cardEl.appendChild(icBox);
-            }
+        displayBody = keptLines.join("\n").trim();
+      }
+
+      // Screenshot 2 Effect: Render crisp 68x68 rounded-12px square thumbnail gallery DIRECTLY ABOVE the user message bubble
+      if (t.role === "user" && extractedAtts.length > 0) {
+        const strip = document.createElement("div");
+        strip.className = "mhh-turn-att-strip";
+        for (const att of extractedAtts) {
+          const tMeta = inferClientFileTypeMeta(att.path || att.name || "", att);
+          const isImg = Boolean((att.isImage || tMeta.isImage || att.dataUrl) && !att.isDirectory);
+          const cardEl = document.createElement("div");
+          cardEl.className = `mhh-turn-att-card${isImg ? " is-image-tile" : ""}`;
+          cardEl.title = `${att.path || att.name}\n${L("\u70b9\u51fb\u5728\u5f53\u524d\u9875\u9884\u89c8 \u00b7 \u53f3\u952e\u590d\u5236", "Click for in-page preview \u00b7 Right-click to copy")}`;
+          if (isImg) {
+            const th = document.createElement("img");
+            th.className = "mhh-turn-att-thumb";
+            th.loading = "lazy";
+            th.src =
+              att.dataUrl ||
+              `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(att.path)}`;
+            th.alt = att.name || "attachment";
+            cardEl.appendChild(th);
+          } else {
+            const icBox = document.createElement("span");
+            icBox.style.display = "inline-flex";
+            if (att.isDirectory) icBox.innerHTML = buildFolderSvg();
+            else icBox.appendChild(buildFileTypeBadgeNode(att.path || att.name));
             const nm = document.createElement("span");
             nm.style.overflow = "hidden";
             nm.style.textOverflow = "ellipsis";
             nm.style.whiteSpace = "nowrap";
             nm.textContent = att.name;
+            cardEl.append(icBox, nm);
+          }
+          if (att.path) {
             const cpBtn = document.createElement("button");
             cpBtn.type = "button";
             cpBtn.className = "mhh-ti-att-act-btn";
             cpBtn.title = L("\u590d\u5236\u9644\u4ef6", "Copy attachment");
-            cpBtn.innerHTML = `<svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+            cpBtn.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
             cpBtn.addEventListener("click", (ev) => {
               ev.stopPropagation();
               void copyAttachmentItemToClipboard(att);
             });
-            cardEl.append(nm, cpBtn);
-            cardEl.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              void previewAttachedItemInPlace(att, act.projectPath || "", extractedAtts);
-            });
-            strip.appendChild(cardEl);
+            cardEl.appendChild(cpBtn);
           }
-          bubble.appendChild(strip);
+          cardEl.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const previewEntry = att.dataUrl && !att.path ? { name: att.name, imageUrl: att.dataUrl } : att;
+            const galleryEntries = extractedAtts.map((x) =>
+              x.dataUrl && !x.path ? { name: x.name, imageUrl: x.dataUrl } : x
+            );
+            void previewAttachedItemInPlace(previewEntry, act.projectPath || "", galleryEntries);
+          });
+          strip.appendChild(cardEl);
         }
+        wrap.appendChild(strip);
       }
-      if (displayBody || t.role !== "user") {
+
+      if (displayBody || (t.role !== "user" && cleanBody)) {
+        const bubble = document.createElement("div");
+        bubble.className = "mhh-ti-bubble";
         bubble.appendChild(
           buildFormattedTurnFragment(
             displayBody,
@@ -16493,8 +16682,8 @@
             act.files || []
           )
         );
+        wrap.appendChild(bubble);
       }
-      wrap.appendChild(bubble);
     }
     if (t.errorText) {
       const errBox = document.createElement("div");
@@ -16657,9 +16846,28 @@
     return true;
   }
 
+  function positionOverviewPopover() {
+    if (overviewPopoverEl.hidden || threadInspector.hidden) return;
+    if (overviewPopoverEl.parentElement !== threadInspector) {
+      threadInspector.appendChild(overviewPopoverEl);
+    }
+    const tiRect = threadInspector.getBoundingClientRect();
+    const btnRect = activeOverviewAnchorBtn?.isConnected ? activeOverviewAnchorBtn.getBoundingClientRect() : null;
+    if (tiRect.width > 0 && btnRect && btnRect.width > 0) {
+      const maxRight = Math.max(12, tiRect.width - 304);
+      const rightOffset = Math.max(12, Math.min(maxRight, Math.round(tiRect.right - btnRect.right)));
+      const topOffset = Math.max(40, Math.round(btnRect.bottom - tiRect.top + 6));
+      overviewPopoverEl.style.right = `${rightOffset}px`;
+      overviewPopoverEl.style.top = `${topOffset}px`;
+    } else {
+      overviewPopoverEl.style.right = "14px";
+      overviewPopoverEl.style.top = "42px";
+    }
+  }
+
   function renderOverviewPopover(act) {
-    if (!overviewPopoverEl.isConnected) {
-      document.body.appendChild(overviewPopoverEl);
+    if (overviewPopoverEl.parentElement !== threadInspector) {
+      threadInspector.appendChild(overviewPopoverEl);
     }
     overviewPopoverEl.replaceChildren();
     const curAct = act || activeInspectedConversation || {};
@@ -17036,6 +17244,7 @@
     const userTurnObj = {
       role: "user",
       body: fullPrompt,
+      ...(Array.isArray(attachedItems) && attachedItems.length > 0 ? { attachments: attachedItems } : {}),
       timestamp: new Date().toISOString(),
     };
     const assistantTurnObj = {
@@ -17376,6 +17585,7 @@
         activeOverviewAnchorBtn = overviewBtn;
         renderOverviewPopover(activeInspectedConversation || act);
         overviewPopoverEl.hidden = false;
+        positionOverviewPopover();
         overviewBtn.classList.add("is-open");
         overviewBtn.setAttribute("aria-expanded", "true");
       } else {
@@ -18381,11 +18591,19 @@
             (p) => p.path && normalizePosix(p.path).toLowerCase() === normalizePosix(act.projectPath).toLowerCase()
           )
         : null;
-      const parallelSiblings = (curProj?.sessions || []).filter(
-        (s) =>
-          `${s.harness}:${s.id}` !== sessKey &&
-          (s.livePaneState === "working" || (s.activityState === "running" && !s.allStepsCompleted))
-      );
+      const nowMs = Date.now();
+      const parallelSiblings = (curProj?.sessions || []).filter((s) => {
+        const sKey = `${s.harness}:${s.id}`;
+        if (sKey === sessKey) return false;
+        const isLiveRunning =
+          s.livePaneState === "working" || (s.activityState === "running" && !s.allStepsCompleted);
+        const hasPendingQueue = (hubPromptQueuesBySessionKey[sKey] || []).some(
+          (q) => q.status === "queued" || q.status === "dispatching"
+        );
+        const isRecentParallelFork =
+          Boolean(s.continuedFrom) && nowMs - (Number(s.updatedAt) || 0) < 25 * 60 * 1000;
+        return isLiveRunning || hasPendingQueue || isRecentParallelFork;
+      });
       const liveRec = findLiveSessionRecordByKey(sessKey);
       const subagents =
         Array.isArray(liveRec?.session?.subagents) && liveRec.session.subagents.length > 0
@@ -18403,22 +18621,49 @@
       demandDeck.hidden = false;
       demandDeck.replaceChildren();
 
-      // 1) 同项目并行执行雷达（Screenshot 9：直观看到另一个会话正在并行执行测试/开发，一键秒切）
-      for (const sib of parallelSiblings.slice(0, 3)) {
+      // 1) 同项目并行需求运筹矩阵（直观呈现同项目正在并行运行或刚分叉完成的兄弟通道 + 一键无损秒切）
+      if (parallelSiblings.length > 0) {
+        const pHdr = document.createElement("div");
+        pHdr.className = "mhh-tdo-queue-hdr";
+        const pTitle = document.createElement("span");
+        pTitle.className = "mhh-tdo-text";
+        pTitle.style.fontWeight = "600";
+        pTitle.textContent = `\u26a1 ${L("\u5e76\u884c\u9700\u6c42\u8fd0\u7b79", "Parallel Demand Lanes")} · ${L("\u5f53\u524d\u4f1a\u8bdd", "Current")} + ${parallelSiblings.length} ${L("\u6761\u5e76\u884c\u901a\u9053", "parallel lane(s)")}`;
+        pHdr.appendChild(pTitle);
+        demandDeck.appendChild(pHdr);
+      }
+      for (const sib of parallelSiblings.slice(0, 4)) {
+        const sibRunning =
+          sib.livePaneState === "working" || (sib.activityState === "running" && !sib.allStepsCompleted);
         const pRow = document.createElement("div");
         pRow.className = "mhh-tdo-parallel-row";
         pRow.dataset.parallelSiblingKey = `${sib.harness}:${sib.id}`;
-        const dot = document.createElement("span");
-        dot.className = "mhh-breath-dot";
-        dot.style.width = "5.5px";
-        dot.style.height = "5.5px";
+        if (sibRunning) {
+          const dot = document.createElement("span");
+          dot.className = "mhh-breath-dot";
+          dot.style.width = "5.5px";
+          dot.style.height = "5.5px";
+          pRow.appendChild(dot);
+        } else {
+          const chk = document.createElement("span");
+          chk.className = "mhh-tdo-pill";
+          chk.textContent = L("\u5e76\u884c\u5c31\u7eea", "Ready");
+          pRow.appendChild(chk);
+        }
         const ic = document.createElement("span");
         ic.className = "mhh-oem-wrap";
         ic.innerHTML = buildOemBrandSvg(sib.harness);
         const txt = document.createElement("span");
         txt.className = "mhh-tdo-text";
-        const stepInfo = sib.phaseSummary ? ` · ${sib.phaseSummary}` : "";
-        txt.textContent = `${L("\u540c\u9879\u76ee\u5e76\u884c\u8fd0\u884c\u4e2d", "Parallel in project")}: ${sib.title}${stepInfo}`;
+        const stepInfo = sib.phaseSummary
+          ? ` · ${sib.phaseSummary}`
+          : sib.meta
+            ? ` · ${sib.meta}`
+            : "";
+        const statePrefix = sibRunning
+          ? L("\u5e76\u884c\u6267\u884c\u4e2d", "Running in parallel")
+          : L("\u5e76\u884c\u901a\u9053", "Parallel lane");
+        txt.textContent = `${statePrefix}: ${sib.title}${stepInfo}`;
         const jumpBtn = document.createElement("button");
         jumpBtn.type = "button";
         jumpBtn.className = "mhh-tdo-btn is-accent";
@@ -18427,7 +18672,7 @@
           ev.stopPropagation();
           openSessionInStageByRecord(sib, curProj?.path || act.projectPath || "");
         });
-        pRow.append(dot, ic, txt, jumpBtn);
+        pRow.append(ic, txt, jumpBtn);
         demandDeck.appendChild(pRow);
       }
 
@@ -18961,6 +19206,11 @@
     workbench.append(chatCol, splitResizer, splitPane);
     threadInspector.appendChild(workbench);
 
+    if (!overviewPopoverEl.hidden) {
+      activeOverviewAnchorBtn = overviewBtn;
+      threadInspector.appendChild(overviewPopoverEl);
+      positionOverviewPopover();
+    }
     // 若重绘会话舞台时模型弹出框正处于打开状态，无缝迁移锚点与回调至新胶囊，杜绝旧锚点悬空跳向左上角
     if (!modelEffortPopover.hidden && activeModelPopoverContext?.mode === "inspector") {
       chosenHarness = modelEffortState.vendor;
@@ -21828,6 +22078,9 @@
     delete window.__MHH_ORCA_PRISM_API__;
   };
 
-  window.__MHH_ORCA_PRISM_ACTIVE__ = ACTIVE_INSTANCE_KEY;
+  if (!Array.isArray(window.__MHH_ORCA_PRISM_TEARDOWNS__)) {
+    window.__MHH_ORCA_PRISM_TEARDOWNS__ = [];
+  }
+  window.__MHH_ORCA_PRISM_TEARDOWNS__.push(window.__MHH_ORCA_PRISM_TEARDOWN__);
   instanceBootCommitted = true;
 })();

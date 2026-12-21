@@ -504,6 +504,8 @@ function packageVsix(options = {}) {
   <Default Extension="png" ContentType="image/png"/>
   <Default Extension="md" ContentType="text/markdown"/>
   <Default Extension="txt" ContentType="text/plain"/>
+  <Default Extension="node" ContentType="application/octet-stream"/>
+  <Default Extension="bin" ContentType="application/octet-stream"/>
   <Default Extension="vsixmanifest" ContentType="text/xml"/>
 </Types>
 `;
@@ -559,6 +561,9 @@ function packageVsix(options = {}) {
     copyTree(path.join(ROOT, "src"), path.join(extDir, "src"), (n) => n.endsWith(".js"));
     copyTree(path.join(ROOT, "media"), path.join(extDir, "media"));
     copyTree(path.join(ROOT, "themes"), path.join(extDir, "themes"));
+    if (fs.existsSync(path.join(ROOT, "native"))) {
+      copyTree(path.join(ROOT, "native"), path.join(extDir, "native"));
+    }
 
     // 在打包临时目录里生成唯一构建号 build-meta.json（不改动源码目录）：
     // 就算插件版本号没变，重新打包覆盖安装后，正在运行的 VS Code 也能识别到新包并提醒重载窗口。

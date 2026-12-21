@@ -19,7 +19,7 @@
 | **3. 多智能体串并联靠人工盯屏传话**<br/>“谁先写、谁后审、审查不通过怎么打回返工”缺乏直观状态与防重发保护。 | **零配置自然语言分工 + 可视化 Workflow 看板**<br/>在当前对话框直接用自然语言安排分工，后台自动通过 `hub_task_propose_dag` 与 `hub_handoff_to_session` 生成单矩形 **Workflow** 流向看板（`01 AGY → 02 Codex → 03 Claude`），支持随时点击节点临时改派、`1–8` 轮熔断返工与人工终审放行门禁。 |
 | **4. GPT / Codex 账号模型失配无回复、档位开关流于表面**<br/>硬编码模型名在 ChatGPT 登录账号下直接报错，前端思考强度按钮往往未真正作用于底层进程。 | **本机授权模型动态发现 + 三厂 CLI 1:1 实绑**<br/>自动读取 `~/.codex/models_cache.json` 与 `config.toml` 获取当前账号真实授权模型（如 `GPT-6-Luna` / `GPT-5.6-Luna` / `GPT-6.3 Astra`）并自动修复失效配置；思考强度（`低 / 中 / 高 / 超高`）与极速模式 100% 映射为各厂真实 CLI 参数。 |
 | **5. 合并项目怕丢字节、非代码文档看不懂改动**<br/>跨目录移动或工作树合并极易误删新文件；PPT、Word、Excel、PDF 改动在 Git 中无法直观对比。 | **七维连续性并购引擎（7D M&A）+ 全格式语义 Diff**<br/>并购前预演路径冲突、规则与 Skills 差异并签发 SHA-256 溯源回执（零覆盖保护用户字节）；内置纯 Node **全格式语义对比引擎**，原生支持 `.pptx`、`.docx`、`.xlsx`、`.pdf`、图片及中英文文案的字词级结构化对比。 |
-| **6. VS Code 与 Orca 双端切换冲突或路径失效**<br/>关闭 VS Code 后绑定在扩展目录的 MCP 随即断联，双端同开又会反复互写配置文件。 | **VS Code ⇄ Orca 双端无损共生**<br/>统一收敛至独立常驻的 `~/.multi-harness-hub/bin/hubMcpServer.cjs` 与原子文件锁存储，关掉任意一端另一端照常满血运行，双端同开毫秒级实时同步且零配置互踩。 |
+| **6. VS Code 与 Orca 双端内存翻倍、跨库会话错位或路径失效**<br/>双开 IDE 导致 V8 重复扫描吃内存，关闭 VS Code 后扩展目录 MCP 断联，跨库衍生 `Unknown location` 与 `# Conversation Context` 孤儿条目。 | **单机共享 ~1.7MB Rust `mhh-core` 引擎 + 跨库本体实时对账**<br/>VS Code、Orca 与 42 工具独立 MCP 通过 Unix Domain Socket 共享唯一 Universal Binary **Rust 核心守护引擎**（零拷贝 `mmap`、SQLite/Protobuf 解码、Myers/CJK 语义 Diff、WAL 队列），自动对账 `agent-session-domain.db`、`ai-vault` 与 `conversation_summaries.db`，并支持会话内**并行需求运筹泳道**与**气泡顶部附件缩略图画廊**。 |
 
 ---
 

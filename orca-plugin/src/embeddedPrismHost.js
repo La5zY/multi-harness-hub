@@ -17,6 +17,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { querySqliteRows } = require("../../src/core/sqlite");
+const rustBridge = require("../../src/core/rustBridge");
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 const { atomicWriteTextSync } = require("../../src/core/fileStore");
 const { getProjectTaskBoard } = require("../../src/core/taskBoard");
@@ -154,10 +155,13 @@ function readOrcaDevToolsPortInfo(userDataDir, baseHome = HOME) {
   return null;
 }
 
-const _brainSubagentCache = new Map();
-
-// 读取本地 Antigravity `nesting_depth > 0` / `killed = 1` 及 `brain/*` `SYSTEM_MESSAGE` 子代理前缀，供 Orca 主页无损隐藏 Unknown location 噪音
+// 读取本地 Antigravity `nesting_depth > 0` / `killed = 1` 及 `brain/*` `SYSTEM_MESSAGE` 子代理前缀（优先走 Rust 零堆缓冲 <0.3ms 引擎，不保留 JS 内存缓存）
 function collectInternalSubagentPrefixes(baseHome = HOME) {
+  const fastNative = rustBridge.collectSubagentPrefixes(baseHome);
+  if (Array.isArray(fastNative)) {
+    return fastNative;
+  }
+
   const prefixes = new Set();
   const dbCandidates = [
     path.join(baseHome, ".gemini", "antigravity", "conversation_summaries.db"),
@@ -178,12 +182,12 @@ function collectInternalSubagentPrefixes(baseHome = HOME) {
     } catch {}
   }
 
-  // 扫描未写入 conversation_summaries.db 的 brain/* 子代理目录（首行 step_index:0 为带 sender=<parentUuid> 的 SYSTEM_MESSAGE）
   const brainRoots = [
     path.join(baseHome, ".gemini", "antigravity", "brain"),
     path.join(baseHome, ".gemini", "antigravity-ide", "brain"),
     path.join(baseHome, ".gemini", "antigravity-cli", "brain"),
   ];
+  const scratchBuf = Buffer.alloc(640);
   for (const bRoot of brainRoots) {
     if (!fs.existsSync(bRoot)) continue;
     try {
@@ -193,33 +197,28 @@ function collectInternalSubagentPrefixes(baseHome = HOME) {
         const pref = idLower.slice(0, 8);
         if (prefixes.has(pref)) continue;
         const tLog = path.join(bRoot, ent.name, ".system_generated", "logs", "transcript.jsonl");
-        let cached = _brainSubagentCache.get(tLog);
-        if (cached === undefined) {
-          cached = false;
-          if (fs.existsSync(tLog)) {
-            let fd = -1;
-            try {
-              fd = fs.openSync(tLog, "r");
-              const buf = Buffer.alloc(640);
-              const n = fs.readSync(fd, buf, 0, buf.length, 0);
-              if (n > 0) {
-                const headStr = buf.subarray(0, n).toString("utf8");
-                cached =
-                  headStr.includes('"SYSTEM_MESSAGE"') &&
-                  /\[Message\]\s+timestamp=.*\bsender=[0-9a-f-]{16,}/i.test(headStr);
-              }
-            } catch {} finally {
-              if (fd >= 0) {
-                try {
-                  fs.closeSync(fd);
-                } catch {}
+        if (fs.existsSync(tLog)) {
+          let fd = -1;
+          try {
+            fd = fs.openSync(tLog, "r");
+            const n = fs.readSync(fd, scratchBuf, 0, scratchBuf.length, 0);
+            if (n > 0) {
+              const headStr = scratchBuf.subarray(0, n).toString("utf8");
+              if (
+                headStr.includes('"SYSTEM_MESSAGE"') &&
+                /\[Message\]\s+timestamp=.*\bsender=[0-9a-f-]{16,}/i.test(headStr)
+              ) {
+                prefixes.add(pref);
               }
             }
+          } catch {} finally {
+            if (fd >= 0) {
+              try {
+                fs.closeSync(fd);
+              } catch {}
+            }
           }
-          if (_brainSubagentCache.size > 2048) _brainSubagentCache.clear();
-          _brainSubagentCache.set(tLog, cached);
         }
-        if (cached) prefixes.add(pref);
       }
     } catch {}
   }
@@ -1493,6 +1492,98 @@ async function startEmbeddedOrcaPrism({
           };
         });
 
+      // 融入 Orca 原生 `agent-session-domain.db` 专属会话（在 Apple Team-ID 签名 Electron 宿主内自动通过共享 `mhh-core.sock` Unix Socket <0.35ms 调用 Rust 引擎）
+      const [orcaDomainSessions, asyncSubPrefixes, curFsPulse] = await Promise.all([
+        rustBridge.readOrcaDomainSessionsAsync(baseHome),
+        rustBridge.collectSubagentPrefixesAsync(baseHome),
+        rustBridge.ecosystemFsPulseAsync(baseHome),
+      ]);
+      if (orcaDomainSessions.length > 0) {
+        const seenId8 = new Set(
+          [...projectSessionKeys].map((k) => {
+            const idx = k.indexOf(":");
+            return idx >= 0 ? `${k.slice(0, idx)}:${k.slice(idx + 1, idx + 9).toLowerCase()}` : k.toLowerCase();
+          })
+        );
+        const projByNormPath = new Map(
+          realProjects
+            .filter((p) => p.path)
+            .map((p) => [normalizePath(p.path).toLowerCase(), p])
+        );
+        const orcaWsList = controller.state.orcaWorkspaceMap?.workspaces || [];
+        for (const ds of orcaDomainSessions) {
+          if (!ds?.id || !ds?.harness) continue;
+          const exactKey = `${ds.harness}:${ds.id}`;
+          const id8Key = `${ds.harness}:${String(ds.id).slice(0, 8).toLowerCase()}`;
+          if (projectSessionKeys.has(exactKey) || seenId8.has(id8Key)) continue;
+          const normDsPath = ds.projectPath ? normalizePath(ds.projectPath).toLowerCase() : "";
+          if (!normDsPath || !fs.existsSync(ds.projectPath)) continue;
+
+          let targetProj = projByNormPath.get(normDsPath) || null;
+          if (!targetProj) {
+            const wsHit = orcaWsList.find(
+              (w) => w?.path && normalizePath(w.path).toLowerCase() === normDsPath
+            );
+            const fam = resolveGitRepoFamily(ds.projectPath);
+            const folderBase = path.basename(ds.projectPath) || ds.projectPath;
+            targetProj = {
+              id: `proj:path:${normDsPath}`,
+              parentProjectId: "",
+              name: wsHit?.displayName || wsHit?.name || folderBase,
+              folderBase,
+              path: ds.projectPath,
+              isGitRepo: Boolean(fam.isGitRepo || wsHit?.repoId),
+              isGitWorktree: Boolean(fam.isGitWorktree),
+              repoFamilyRoot: fam.repoFamilyRoot || "",
+              repoFamilyName: fam.repoFamilyName || "",
+              harnesses: [ds.harness],
+              dirtyCount: 0,
+              branch: wsHit?.branch || "",
+              worktrees: [],
+              activityState: ds.activityState || "idle",
+              hasSharedMemory: false,
+              governance: null,
+              workflowStage: "",
+              workflowSummary: "",
+              workflowRevision: "",
+              sessionCount: 0,
+              updatedAt: Number(ds.updatedAt) || 0,
+              sessions: [],
+            };
+            realProjects.push(targetProj);
+            projByNormPath.set(normDsPath, targetProj);
+          }
+
+          projectSessionKeys.add(exactKey);
+          seenId8.add(id8Key);
+          const slim = mapSlimSession(
+            {
+              id: ds.id,
+              orcaSessionId: ds.orcaSessionId || "",
+              orcaTabId: ds.orcaTabId || "",
+              harness: ds.harness,
+              title: ds.title,
+              projectPath: ds.projectPath,
+              projectName: targetProj.name,
+              summary: ds.summary || "",
+              updatedAt: Number(ds.updatedAt) || 0,
+              activityState: ds.activityState || "idle",
+              meta: ds.turnCount > 0 ? `${ds.turnCount} turns` : "",
+              belongsToRealProject: true,
+            },
+            targetProj.name,
+            targetProj.path
+          );
+          if (ds.orcaSessionId) slim.orcaSessionId = ds.orcaSessionId;
+          if (ds.orcaTabId) slim.orcaTabId = ds.orcaTabId;
+          targetProj.sessions.push(slim);
+          targetProj.sessions.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+          targetProj.sessionCount = targetProj.sessions.length;
+          targetProj.updatedAt = Math.max(Number(targetProj.updatedAt) || 0, Number(ds.updatedAt) || 0);
+          if (!targetProj.harnesses.includes(ds.harness)) targetProj.harnesses.push(ds.harness);
+        }
+      }
+
       // 计算父子项目嵌套关系（如 `Still waters run Deep` -> `AI_Decade_Mastery_Lab`，与 VS Code 项目树 100% 同构）
       for (const child of realProjects) {
         const childNorm = normalizePath(child.path);
@@ -1515,6 +1606,29 @@ async function startEmbeddedOrcaPrism({
         .slice(0, 24)
         .map((s) => mapSlimSession(s));
 
+      const subagentPrefixes = Array.isArray(asyncSubPrefixes)
+        ? asyncSubPrefixes
+        : collectInternalSubagentPrefixes(baseHome);
+      if (curFsPulse && server.__mhhLastReconciledPulse !== curFsPulse) {
+        server.__mhhLastReconciledPulse = curFsPulse;
+        void rustBridge
+          .reconcileEcosystemDatabasesAsync({
+            baseHome,
+            healAgySummaries: baseHome === HOME && !process.env.NODE_TEST_CONTEXT,
+            subagentPrefixes,
+            projects: realProjects.map((p) => ({ path: p.path, name: p.name })),
+            sessions: realProjects.flatMap((p) =>
+              (p.sessions || []).map((s) => ({
+                id: s.id,
+                harness: s.harness,
+                title: s.title,
+                projectPath: p.path || s.projectPath || "",
+              }))
+            ),
+          })
+          .catch(() => {});
+      }
+
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
       res.end(
         JSON.stringify({
@@ -1531,7 +1645,7 @@ async function startEmbeddedOrcaPrism({
           liveCount:
             (board.focusedProjectCards || []).filter((c) => c.activityState === "running").length +
             realProjects.filter((p) => p.activityState === "running").length,
-          subagentPrefixes: collectInternalSubagentPrefixes(baseHome),
+          subagentPrefixes,
           orcaWorkspaces: controller.state.orcaWorkspaceMap?.workspaces || [],
           orcaPanes: controller.state.orcaPanes || [],
           homeDir: baseHome,
@@ -1549,6 +1663,16 @@ async function startEmbeddedOrcaPrism({
           paperSignal: readPaperDeepReadSignal(baseHome),
           projects: realProjects,
           standaloneSessions,
+          rustEngine: {
+            active: Boolean(rustBridge.isNativeRustLoaded() || curFsPulse),
+            backend: rustBridge.isNativeRustLoaded()
+              ? "rust-napi"
+              : curFsPulse
+                ? "rust-daemon-uds"
+                : "js-fallback",
+            napiLoaded: rustBridge.isNativeRustLoaded(),
+            fsPulse: curFsPulse,
+          },
         })
       );
       return;

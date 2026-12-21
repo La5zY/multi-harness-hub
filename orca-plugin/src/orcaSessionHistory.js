@@ -21,6 +21,7 @@ const { stripVendorInternalMarkup } = require("../../src/core/markupText");
 const { cleanUserPrompt } = require("../../src/core/sessionMonitor");
 const { readFileTailUtf8 } = require("../../src/core/fileChangeCache");
 const { querySqliteRows } = require("../../src/core/sqlite");
+const rustBridge = require("../../src/core/rustBridge");
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
@@ -29,11 +30,171 @@ const MAX_THOUGHT_CHARS = 3600;
 const MAX_THOUGHTS_PER_TURN = 12;
 const MAX_TOOLS_PER_TURN = 16;
 const MAX_HISTORY_TURNS = 80;
-const PAYLOAD_MEMO_LIMIT = 20;
-const VERIFIED_FILES_MEMO_LIMIT = 512;
+const PAYLOAD_MEMO_LIMIT = 8;
+const VERIFIED_FILES_MEMO_LIMIT = 128;
 const VERIFIED_FILES_TTL_MS = 5000;
 const payloadMemoByStatKey = new Map();
 const verifiedFilesMemo = new Map();
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
+
+// 归一化单条历史用户消息携带的本地/内联附件记录（兼容 Antigravity `media` + `<ADDITIONAL_METADATA>`、Codex `images`/`local_images`/`input_image`、Claude `image`/`document`）
+function normalizeTurnAttachmentEntry(rawItem) {
+  if (!rawItem) return null;
+  if (typeof rawItem === "string") {
+    const trimmed = rawItem.trim();
+    if (!trimmed) return null;
+    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed)) {
+      return {
+        path: "",
+        dataUrl: trimmed,
+        name: "image",
+        mimeType: trimmed.slice(5, trimmed.indexOf(";")) || "image/png",
+        isImage: true,
+        isDirectory: false,
+      };
+    }
+    const localP = normalizePath(trimmed);
+    if (!localP || !path.isAbsolute(localP)) return null;
+    let isDir = false;
+    try {
+      isDir = fs.existsSync(localP) && fs.statSync(localP).isDirectory();
+    } catch {}
+    return {
+      path: localP,
+      name: path.basename(localP) || localP,
+      mimeType: "",
+      isImage: !isDir && IMAGE_EXT_RE.test(localP),
+      isDirectory: isDir,
+    };
+  }
+  if (typeof rawItem !== "object") return null;
+
+  // Claude base64 image block: `{ type: "image", source: { type: "base64", media_type, data } }`
+  if (
+    rawItem.source &&
+    rawItem.source.type === "base64" &&
+    typeof rawItem.source.data === "string" &&
+    rawItem.source.data.length > 0 &&
+    rawItem.source.data.length <= 16 * 1024 * 1024
+  ) {
+    const mime = String(rawItem.source.media_type || "image/png").trim();
+    if (/^image\//i.test(mime)) {
+      return {
+        path: "",
+        dataUrl: `data:${mime};base64,${rawItem.source.data}`,
+        name: String(rawItem.name || rawItem.filename || "image"),
+        mimeType: mime,
+        isImage: true,
+        isDirectory: false,
+      };
+    }
+  }
+
+  const rawUri = String(
+    rawItem.uri ||
+      rawItem.path ||
+      rawItem.file_path ||
+      rawItem.source?.path ||
+      (typeof rawItem.image_url === "string" ? rawItem.image_url : rawItem.image_url?.url) ||
+      rawItem.file_url ||
+      rawItem.url ||
+      ""
+  ).trim();
+  const mime = String(rawItem.mime_type || rawItem.mimeType || rawItem.source?.media_type || "").trim();
+
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(rawUri)) {
+    return {
+      path: "",
+      dataUrl: rawUri,
+      name: String(rawItem.name || rawItem.filename || "image"),
+      mimeType: mime || rawUri.slice(5, rawUri.indexOf(";")) || "image/png",
+      isImage: true,
+      isDirectory: false,
+    };
+  }
+
+  const norm = normalizePath(rawUri);
+  if (!norm || !path.isAbsolute(norm)) return null;
+  let isDir = Boolean(rawItem.isDirectory);
+  try {
+    if (!isDir && fs.existsSync(norm)) isDir = fs.statSync(norm).isDirectory();
+  } catch {}
+  const isImage = !isDir && (/^image\//i.test(mime) || IMAGE_EXT_RE.test(norm));
+  return {
+    path: norm,
+    name: String(rawItem.name || rawItem.filename || path.basename(norm) || norm),
+    mimeType: mime,
+    isImage,
+    isDirectory: isDir,
+  };
+}
+
+function extractAdditionalMetadataUploadedPaths(rawContent = "") {
+  const txt = String(rawContent || "");
+  if (!txt.includes("<ADDITIONAL_METADATA>") && !txt.includes("user has uploaded")) return [];
+  const metaMatch = txt.match(/<ADDITIONAL_METADATA>([\s\S]*?)<\/ADDITIONAL_METADATA>/i);
+  const scope = metaMatch ? metaMatch[1] : txt;
+  const out = [];
+  const lineRe = /^\s*-\s+(\/[^\r\n]+?)\s*$/gm;
+  let m;
+  while ((m = lineRe.exec(scope)) !== null) {
+    const candidate = m[1].trim();
+    if (candidate && (candidate.includes("/.user_uploaded/") || IMAGE_EXT_RE.test(candidate) || fs.existsSync(candidate))) {
+      out.push(candidate);
+    }
+  }
+  return out;
+}
+
+function extractTurnAttachmentsFromRecord(harness, record, rawContent = "") {
+  const collected = [];
+  const seen = new Set();
+  const pushItem = (candidate) => {
+    const norm = normalizeTurnAttachmentEntry(candidate);
+    if (!norm) return;
+    const dedupKey = norm.path ? `p:${norm.path}` : `d:${(norm.dataUrl || "").slice(0, 128)}:${(norm.dataUrl || "").length}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    collected.push(norm);
+  };
+
+  if (harness === "antigravity") {
+    if (Array.isArray(record?.media)) {
+      for (const m of record.media) pushItem(m);
+    }
+    for (const p of extractAdditionalMetadataUploadedPaths(rawContent || record?.content || "")) {
+      pushItem(p);
+    }
+  } else if (harness === "codex" && record && typeof record === "object") {
+    const p = record.payload;
+    if (p && typeof p === "object") {
+      for (const k of ["images", "local_images", "attachments"]) {
+        if (Array.isArray(p[k])) {
+          for (const it of p[k]) pushItem(it);
+        }
+      }
+      if (Array.isArray(p.content)) {
+        for (const blk of p.content) {
+          if (blk && ["input_image", "image", "image_url", "localImage", "input_file", "file"].includes(blk.type)) {
+            pushItem(blk);
+          }
+        }
+      }
+    }
+  } else if (harness === "claude" && record && typeof record === "object") {
+    const content = record.message?.content ?? record.content;
+    if (Array.isArray(content)) {
+      for (const blk of content) {
+        if (blk && (blk.type === "image" || blk.type === "document")) {
+          pushItem(blk);
+        }
+      }
+    }
+  }
+
+  return collected;
+}
 
 function parseTurnTimestampMs(val) {
   if (val == null || val === "") return 0;
@@ -235,7 +396,17 @@ function cleanConversationUserTurn(raw = "") {
   } else if (/The following is a <SYSTEM_MESSAGE> not actually sent by the user/i.test(txt)) {
     return "";
   }
-  const ctxHdr = /^#\s*(?:Conversation Context|Parallel Demand Context)\s*\(([^)\n]*)\)[\s\S]*?\n##\s*(?:Current User Message|User Request|New User Instruction|Parallel Task)\s*\r?\n([\s\S]*)$/i.exec(
+  const priorTagIdx = txt.indexOf("<prior_conversation_context");
+  if (priorTagIdx >= 0) {
+    const headUserMsg = stripVendorInternalMarkup(txt.slice(0, priorTagIdx)).trim();
+    const tagSlice = txt.slice(priorTagIdx, priorTagIdx + 320);
+    const originM = /origin="([^"]*)"/i.exec(tagSlice);
+    const origin = originM ? String(originM[1] || "").trim() : "";
+    if (headUserMsg) {
+      return origin ? `> ↳ Continued from **${origin}**\n\n${headUserMsg}` : headUserMsg;
+    }
+  }
+  const ctxHdr = /^#\s*(?:Conversation Context|Parallel Demand Context)\s*\(([^)\n]*)\)[\s\S]*?\n##?\s*(?:Current User Message|Current User Instruction|User Request|New User Instruction|New Parallel Task Instruction|Parallel Task)\s*\r?\n([\s\S]*)$/i.exec(
     txt.trim()
   );
   if (ctxHdr) {
@@ -308,10 +479,15 @@ function hydrateTruncatedAntigravitySteps(compactFilePath, turns) {
     }
     const bodyTarget = neededBodySteps.get(rec?.step_index);
     if (bodyTarget && typeof rec.content === "string" && rec.content.trim()) {
-      bodyTarget.body =
-        bodyTarget.role === "user"
-          ? cleanConversationUserTurn(rec.content)
-          : rec.content.trim();
+      if (bodyTarget.role === "user") {
+        bodyTarget.body = cleanConversationUserTurn(rec.content);
+        const fullAtts = extractTurnAttachmentsFromRecord("antigravity", rec, rec.content);
+        if (fullAtts.length > (bodyTarget.attachments?.length || 0)) {
+          bodyTarget.attachments = fullAtts;
+        }
+      } else {
+        bodyTarget.body = rec.content.trim();
+      }
       neededBodySteps.delete(rec.step_index);
     }
     const thoughtTarget = neededThoughtSteps.get(rec?.step_index);
@@ -454,13 +630,16 @@ function decodeAntigravityProtoTimestampIso(metaBytes) {
 
 function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = "") {
   if (!dbPath || !fs.existsSync(dbPath)) return { turns: [], totalExtracted: 0, truncated: false };
-  const rows = querySqliteRows(
-    dbPath,
-    "SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE step_type IN (14, 15) ORDER BY idx ASC",
-    [],
-    { busyTimeoutMs: 1200 }
-  );
-  if (!Array.isArray(rows) || rows.length === 0) {
+  const nativeSteps = rustBridge.decodeAntigravityDbSteps(dbPath);
+  const rows = Array.isArray(nativeSteps)
+    ? null
+    : querySqliteRows(
+        dbPath,
+        "SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE step_type IN (14, 15) ORDER BY idx ASC",
+        [],
+        { busyTimeoutMs: 1200 }
+      );
+  if (Array.isArray(nativeSteps) ? nativeSteps.length === 0 : !Array.isArray(rows) || rows.length === 0) {
     return { turns: [], totalExtracted: 0, truncated: false };
   }
 
@@ -518,93 +697,128 @@ function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = ""
     });
   };
 
-  for (const row of rows) {
-    const hex = typeof row?.payload_hex === "string" ? row.payload_hex.trim() : "";
-    if (!hex) continue;
-    const buf = Buffer.from(hex, "hex");
-    const topFields = parseProtoWireFields(buf);
-    let stepTs = "";
-    for (const f of topFields) {
-      if (f.fieldNo === 5 && f.wireType === 2 && !stepTs) {
-        stepTs = decodeAntigravityProtoTimestampIso(f.bytes);
+  const commitDecodedUserStep = (rawUser, stepTs) => {
+    const cleaned = cleanConversationUserTurn(rawUser);
+    const dbAtts = extractTurnAttachmentsFromRecord("antigravity", null, rawUser);
+    if (cleaned || dbAtts.length > 0) {
+      flushThinkingOnly();
+      const prev = turns.at(-1);
+      if (!prev || prev.role !== "user" || prev.body !== cleaned) {
+        turns.push({
+          role: "user",
+          body: cleaned,
+          timestamp: stepTs,
+          ...(dbAtts.length > 0 ? { attachments: dbAtts } : {}),
+        });
+      } else if (dbAtts.length > 0 && (!prev.attachments || prev.attachments.length === 0)) {
+        prev.attachments = dbAtts;
       }
     }
-    const stepType = Number(row.step_type);
-    if (stepType === 14) {
-      let rawUser = "";
+  };
+
+  const commitDecodedAssistantReply = (rawReplyText, stepTs) => {
+    const replyBody = stripVendorInternalMarkup(rawReplyText || "").trim();
+    if (!replyBody) return;
+    const prev = turns.at(-1);
+    if (prev && prev.role === "assistant" && prev.body === replyBody) {
+      if (pendingThoughts.length || pendingTools.length) {
+        const extra = consumeCot();
+        prev.thoughts = [...(prev.thoughts || []), ...extra.thoughts].slice(-MAX_THOUGHTS_PER_TURN);
+        prev.tools = [...(prev.tools || []), ...extra.tools].slice(-MAX_TOOLS_PER_TURN);
+      }
+      return;
+    }
+    const cot = consumeCot();
+    const turnObj = {
+      role: "assistant",
+      body: replyBody,
+      timestamp: stepTs || cot.ts,
+    };
+    if (cot.thoughts.length > 0) turnObj.thoughts = cot.thoughts;
+    if (cot.tools.length > 0) turnObj.tools = cot.tools;
+    turns.push(turnObj);
+  };
+
+  if (Array.isArray(nativeSteps)) {
+    // Rust 原生零子进程路径：libsqlite3 WAL 只读直解 + Wire Protobuf 高速解码
+    for (const st of nativeSteps) {
+      const stepType = Number(st?.stepType);
+      const stepTs = String(st?.timestamp || "");
+      if (stepType === 14) {
+        commitDecodedUserStep(String(st?.rawUser || ""), stepTs);
+      } else if (stepType === 15) {
+        if (stepTs) pendingTimestamp = stepTs;
+        if (Array.isArray(st?.thoughts)) {
+          for (const th of st.thoughts) appendThought(th);
+        }
+        if (Array.isArray(st?.tools)) {
+          for (const tc of st.tools) appendTool(tc);
+        }
+        commitDecodedAssistantReply(String(st?.rawReply || ""), stepTs);
+      }
+    }
+  } else {
+    for (const row of rows) {
+      const hex = typeof row?.payload_hex === "string" ? row.payload_hex.trim() : "";
+      if (!hex) continue;
+      const buf = Buffer.from(hex, "hex");
+      const topFields = parseProtoWireFields(buf);
+      let stepTs = "";
       for (const f of topFields) {
-        if (f.fieldNo === 19 && f.wireType === 2 && f.bytes) {
-          let fallbackChunk = "";
-          for (const uf of parseProtoWireFields(f.bytes)) {
-            if (uf.fieldNo === 2 && uf.wireType === 2 && uf.bytes) {
-              rawUser = uf.bytes.toString("utf8");
-              break;
-            }
-            if (uf.fieldNo === 1 && uf.wireType === 2 && uf.bytes && !fallbackChunk) {
-              for (const cf of parseProtoWireFields(uf.bytes)) {
-                if (cf.fieldNo === 1 && cf.wireType === 2 && cf.bytes) {
-                  fallbackChunk = cf.bytes.toString("utf8");
-                  break;
+        if (f.fieldNo === 5 && f.wireType === 2 && !stepTs) {
+          stepTs = decodeAntigravityProtoTimestampIso(f.bytes);
+        }
+      }
+      const stepType = Number(row.step_type);
+      if (stepType === 14) {
+        let rawUser = "";
+        for (const f of topFields) {
+          if (f.fieldNo === 19 && f.wireType === 2 && f.bytes) {
+            let fallbackChunk = "";
+            for (const uf of parseProtoWireFields(f.bytes)) {
+              if (uf.fieldNo === 2 && uf.wireType === 2 && uf.bytes) {
+                rawUser = uf.bytes.toString("utf8");
+                break;
+              }
+              if (uf.fieldNo === 1 && uf.wireType === 2 && uf.bytes && !fallbackChunk) {
+                for (const cf of parseProtoWireFields(uf.bytes)) {
+                  if (cf.fieldNo === 1 && cf.wireType === 2 && cf.bytes) {
+                    fallbackChunk = cf.bytes.toString("utf8");
+                    break;
+                  }
                 }
               }
             }
+            if (!rawUser && fallbackChunk) rawUser = fallbackChunk;
           }
-          if (!rawUser && fallbackChunk) rawUser = fallbackChunk;
         }
-      }
-      const cleaned = cleanConversationUserTurn(rawUser);
-      if (cleaned) {
-        flushThinkingOnly();
-        const prev = turns.at(-1);
-        if (!prev || prev.role !== "user" || prev.body !== cleaned) {
-          turns.push({ role: "user", body: cleaned, timestamp: stepTs });
-        }
-      }
-    } else if (stepType === 15) {
-      if (stepTs) pendingTimestamp = stepTs;
-      let rawReply = "";
-      let fallbackReply = "";
-      for (const f of topFields) {
-        if (f.fieldNo === 20 && f.wireType === 2 && f.bytes) {
-          for (const pf of parseProtoWireFields(f.bytes)) {
-            if (pf.fieldNo === 3 && pf.wireType === 2 && pf.bytes) {
-              appendThought(pf.bytes.toString("utf8"));
-            } else if (pf.fieldNo === 7 && pf.wireType === 2 && pf.bytes) {
-              let toolName = "";
-              let toolArgs = "";
-              for (const tf of parseProtoWireFields(pf.bytes)) {
-                if (tf.fieldNo === 2 && tf.wireType === 2 && tf.bytes) toolName = tf.bytes.toString("utf8");
-                else if (tf.fieldNo === 3 && tf.wireType === 2 && tf.bytes) toolArgs = tf.bytes.toString("utf8");
+        commitDecodedUserStep(rawUser, stepTs);
+      } else if (stepType === 15) {
+        if (stepTs) pendingTimestamp = stepTs;
+        let rawReply = "";
+        let fallbackReply = "";
+        for (const f of topFields) {
+          if (f.fieldNo === 20 && f.wireType === 2 && f.bytes) {
+            for (const pf of parseProtoWireFields(f.bytes)) {
+              if (pf.fieldNo === 3 && pf.wireType === 2 && pf.bytes) {
+                appendThought(pf.bytes.toString("utf8"));
+              } else if (pf.fieldNo === 7 && pf.wireType === 2 && pf.bytes) {
+                let toolName = "";
+                let toolArgs = "";
+                for (const tf of parseProtoWireFields(pf.bytes)) {
+                  if (tf.fieldNo === 2 && tf.wireType === 2 && tf.bytes) toolName = tf.bytes.toString("utf8");
+                  else if (tf.fieldNo === 3 && tf.wireType === 2 && tf.bytes) toolArgs = tf.bytes.toString("utf8");
+                }
+                if (toolName) appendTool({ name: toolName, arguments: toolArgs });
+              } else if (pf.fieldNo === 8 && pf.wireType === 2 && pf.bytes) {
+                rawReply = pf.bytes.toString("utf8");
+              } else if (pf.fieldNo === 1 && pf.wireType === 2 && pf.bytes && !fallbackReply) {
+                fallbackReply = pf.bytes.toString("utf8");
               }
-              if (toolName) appendTool({ name: toolName, arguments: toolArgs });
-            } else if (pf.fieldNo === 8 && pf.wireType === 2 && pf.bytes) {
-              rawReply = pf.bytes.toString("utf8");
-            } else if (pf.fieldNo === 1 && pf.wireType === 2 && pf.bytes && !fallbackReply) {
-              fallbackReply = pf.bytes.toString("utf8");
             }
           }
         }
-      }
-      const replyBody = stripVendorInternalMarkup(rawReply || fallbackReply || "").trim();
-      if (replyBody) {
-        const prev = turns.at(-1);
-        if (prev && prev.role === "assistant" && prev.body === replyBody) {
-          if (pendingThoughts.length || pendingTools.length) {
-            const extra = consumeCot();
-            prev.thoughts = [...(prev.thoughts || []), ...extra.thoughts].slice(-MAX_THOUGHTS_PER_TURN);
-            prev.tools = [...(prev.tools || []), ...extra.tools].slice(-MAX_TOOLS_PER_TURN);
-          }
-          continue;
-        }
-        const cot = consumeCot();
-        const turnObj = {
-          role: "assistant",
-          body: replyBody,
-          timestamp: stepTs || cot.ts,
-        };
-        if (cot.thoughts.length > 0) turnObj.thoughts = cot.thoughts;
-        if (cot.tools.length > 0) turnObj.tools = cot.tools;
-        turns.push(turnObj);
+        commitDecodedAssistantReply(rawReply || fallbackReply || "", stepTs);
       }
     }
   }
@@ -741,27 +955,30 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
     let timestamp = "";
     let stepIndex = null;
     let wasTruncated = false;
+    let turnAttachments = [];
 
-    // Antigravity Cortex transcript.jsonl 专用精准分流：同时提取真实用户输入、助手完整思维链（thinking / tool_calls）与面向用户的助手正文，彻底过滤 GENERIC 工具标准输出
+    // Antigravity Cortex transcript.jsonl 专用精准分流：同时提取真实用户输入（含上传图片/文件 media）、助手完整思维链（thinking / tool_calls）与面向用户的助手正文，彻底过滤 GENERIC 工具标准输出
     if (
       session.harness === "antigravity" &&
       typeof record.type === "string" &&
-      typeof record.source === "string"
+      (typeof record.source === "string" ||
+        /^(?:USER_INPUT|PLANNER_RESPONSE|SYSTEM_MESSAGE|GENERIC|CHECKPOINT)$/i.test(record.type))
     ) {
       const stepType = record.type.toUpperCase();
-      const stepSrc = record.source.toUpperCase();
+      const stepSrc = typeof record.source === "string" ? record.source.toUpperCase() : "";
       stepIndex = Number.isInteger(record.step_index) ? record.step_index : null;
       const truncList = Array.isArray(record.truncated_fields) ? record.truncated_fields : [];
       wasTruncated = truncList.includes("content");
       const thoughtTruncated = truncList.includes("thinking") || truncList.includes("thought");
       if (stepType === "USER_INPUT" || stepSrc.startsWith("USER")) {
-        if (typeof record.content === "string" && record.content.trim()) {
-          const cleaned = cleanConversationUserTurn(record.content);
-          if (cleaned) {
-            role = "user";
-            body = cleaned;
-            timestamp = record.created_at || record.timestamp || "";
-          }
+        turnAttachments = extractTurnAttachmentsFromRecord("antigravity", record, record.content || "");
+        const cleaned = typeof record.content === "string" && record.content.trim()
+          ? cleanConversationUserTurn(record.content)
+          : "";
+        if (cleaned || turnAttachments.length > 0) {
+          role = "user";
+          body = cleaned;
+          timestamp = record.created_at || record.timestamp || "";
         }
       } else if (stepType === "PLANNER_RESPONSE") {
         const ts = record.created_at || record.timestamp || "";
@@ -874,24 +1091,48 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
       }
 
       const norm = normalizeHistoryEntry(sourceMeta, record, { messagesOnly: true });
-      if (norm && norm.body) {
-        if (/tool|system/i.test(norm.label || "")) continue;
+      if (norm && (norm.body || session.harness === "codex" || session.harness === "claude")) {
+        if (/tool|system/i.test(norm?.label || "")) continue;
         role = /user/i.test(norm.label) ? "user" : /attachment/i.test(norm.label) ? "attachment" : "assistant";
-        body = role === "user" ? cleanConversationUserTurn(norm.body) : stripVendorInternalMarkup(norm.body).trim();
+        if (role === "user") {
+          turnAttachments = extractTurnAttachmentsFromRecord(
+            session.harness,
+            record,
+            (typeof record?.content === "string" ? record.content : "") || norm.body || ""
+          );
+          let rawUserBody = cleanConversationUserTurn(norm.body);
+          if (turnAttachments.length > 0 && rawUserBody) {
+            rawUserBody = rawUserBody
+              .split(/\r?\n/)
+              .filter((ln) => !/^\[Native attachment\]\s+/i.test(ln.trim()))
+              .join("\n")
+              .trim();
+            if (rawUserBody === "[Attachment]") rawUserBody = "";
+          }
+          body = rawUserBody;
+        } else {
+          body = stripVendorInternalMarkup(norm.body).trim();
+        }
         timestamp = norm.timestamp || "";
       }
     }
 
-    if (!role || !body || role === "attachment") continue;
+    if (!role || role === "attachment" || (!body && turnAttachments.length === 0)) continue;
 
     if (role === "user") {
       flushThinkingOnlyTurnIfNeeded();
       const prev = turns.at(-1);
-      if (prev && prev.role === "user" && prev.body === body) continue;
+      if (prev && prev.role === "user" && prev.body === body) {
+        if (turnAttachments.length > 0 && (!prev.attachments || prev.attachments.length === 0)) {
+          prev.attachments = turnAttachments;
+        }
+        continue;
+      }
       turns.push({
         role: "user",
         body,
         timestamp,
+        ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
         _stepIndex: stepIndex,
         _wasTruncated: wasTruncated,
       });
@@ -1126,8 +1367,14 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
   let cachedCore = payloadMemoByStatKey.get(memoKey);
   if (!cachedCore) {
     const history = extractRecentConversationTurns(session, resolvedFilePath, MAX_HISTORY_TURNS);
+    let baseTurns = history.turns;
+    if (baseTurns.length === 0 && Array.isArray(session._preloadedOrcaTurns) && session._preloadedOrcaTurns.length > 0) {
+      baseTurns = session._preloadedOrcaTurns;
+    } else if (baseTurns.length === 0 && (session.orcaSessionId || String(session.id || "").startsWith("orca-"))) {
+      baseTurns = rustBridge.readOrcaDomainSessionTurns(baseHome, session.orcaSessionId || session.id);
+    }
     const companionTurns = readInspectorCompanionTurns(session.harness, session.id, baseHome);
-    const mergedTurns = mergeNativeAndCompanionTurns(history.turns, companionTurns, MAX_HISTORY_TURNS);
+    const mergedTurns = mergeNativeAndCompanionTurns(baseTurns, companionTurns, MAX_HISTORY_TURNS);
     const files = collectVerifiedSessionFiles(session, effectiveProjectPath);
     cachedCore = {
       mergedTurns,

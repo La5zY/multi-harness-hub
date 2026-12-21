@@ -8,12 +8,20 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { HOME, normalizePath } = require("./workspacePaths");
+const rustBridge = require("./rustBridge");
+const _origOpenSync = fs.openSync;
+const _origReadSync = fs.readSync;
+const _origFstatSync = fs.fstatSync;
+const _hasUnmockedNativeFs = () =>
+  fs.openSync === _origOpenSync &&
+  fs.readSync === _origReadSync &&
+  fs.fstatSync === _origFstatSync;
 
 // 按 (key, signature) 缓存解析结果，带上限防止长驻进程内存缓慢膨胀
 // Bounded memoization cache keyed by stat signatures to cap memory in long-lived extension hosts
 class StatCache {
   // 初始化带容量上限的按文件状态签名 LRU 缓存池
-  constructor(maxEntries = 512) {
+  constructor(maxEntries = 192) {
     this._max = maxEntries;
     this._map = new Map();
   }
@@ -255,17 +263,25 @@ function readUtf8Range(fd, offset, length) {
   return buffer.subarray(0, used).toString("utf8");
 }
 
-// 只读取实际打开的文件末尾，大小和偏移均从同一代文件取得。
+// 只读取实际打开的文件末尾，大小和偏移均从同一代文件取得（生产环境优先走 Rust 零拷贝 `mmap` 热路径）。
 function readFileTailUtf8(filePath, maxBytes = 32 * 1024) {
+  if (filePath && _hasUnmockedNativeFs()) {
+    const fast = rustBridge.readTailUtf8(filePath, maxBytes);
+    if (typeof fast === "string") return fast;
+  }
   return withRegularFile(filePath, (fd, st) => {
     const len = Math.min(st.size, maxBytes);
     return readUtf8Range(fd, st.size - len, len);
   }) || "";
 }
 
-// 小文件完整读取，大文件分开读取首尾；阈值可独立于首尾截取的大小。
+// 小文件完整读取，大文件分开读取首尾；阈值可独立于首尾截取的大小（生产环境优先走 Rust 零拷贝 `mmap` 热路径）。
 function readFileHeadTailUtf8(filePath, headBytes = 36 * 1024, tailBytes = 64 * 1024,
   wholeFileLimit = headBytes + Math.max(0, tailBytes)) {
+  if (filePath && _hasUnmockedNativeFs()) {
+    const fast = rustBridge.readHeadTailUtf8(filePath, headBytes, tailBytes, wholeFileLimit);
+    if (fast !== undefined) return fast;
+  }
   return withRegularFile(filePath, (fd, st) => {
     if (!st.size) return null;
     const whole = st.size <= wholeFileLimit;
@@ -279,7 +295,7 @@ function readFileHeadTailUtf8(filePath, headBytes = 36 * 1024, tailBytes = 64 * 
 // 增量按行扫描 JSONL 日志：每次只读上次位置之后新追加的字节；未写完的半截末尾行留到下次再读
 class IncrementalJsonlIndex {
   // 初始化增量 JSONL 字节偏移索引器
-  constructor(maxEntries = 256) {
+  constructor(maxEntries = 96) {
     this._max = maxEntries;
     this._entries = new Map();
   }

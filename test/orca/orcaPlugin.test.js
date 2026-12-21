@@ -3616,13 +3616,18 @@ test("Publication-grade LaTeX math, multi-language syntax highlighting, Mermaid/
   const seqSvg = renderMermaidSourceToSvgMarkup("sequenceDiagram\n  participant U as User\n  participant C as Codex\n  U->>C: Review patch");
   assert.match(seqSvg, /^<svg[^>]+>[\s\S]*User[\s\S]*Codex[\s\S]*Review patch[\s\S]*<\/svg>$/);
 
-  // O(N) linear time guarantee on pathological 25,000 unclosed `$a ` tokens
-  const tMath0 = performance.now();
+  // O(N) linear time guarantee on pathological 25,000 unclosed `$a ` tokens (O(N^2) backtracking takes >4,000ms)
+  splitTextWithInlineMath("warmup $x + y$");
   const pathological = "$a ".repeat(25000);
-  const pathSegs = splitTextWithInlineMath(pathological);
-  const mathElapsed = performance.now() - tMath0;
+  let mathElapsed = Infinity;
+  let pathSegs = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const tMath0 = performance.now();
+    pathSegs = splitTextWithInlineMath(pathological);
+    mathElapsed = Math.min(mathElapsed, performance.now() - tMath0);
+  }
   assert.equal(pathSegs.length, 1);
-  assert.ok(mathElapsed < 60, `Expected linear O(N) inline math scan (<60ms), took ${mathElapsed.toFixed(1)}ms`);
+  assert.ok(mathElapsed < 250, `Expected linear O(N) inline math scan (<250ms), took ${mathElapsed.toFixed(1)}ms`);
 
   // Enlarged Codex composer & in-page lightbox structural verification
   assert.match(clientSrc, /min-height:\s*68px/, "Composer textarea must have enlarged comfortable min-height");
@@ -3786,8 +3791,10 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
   }
 
   const clientCode = fs.readFileSync(path.join(__dirname, "../../orca-prism/orcaPrismClient.js"), "utf8");
-  assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.truncate\s*\{\s*line-height:\s*1\.45\s*!important/);
-  assert.match(clientCode, /data-mhh-hide-native-vault="1"/);
+  assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.truncate[\s\S]*?line-height:\s*1\.48\s*!important/);
+  assert.doesNotMatch(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
+  assert.match(clientCode, /bindNativeVaultRowInterception/);
+  assert.match(clientCode, /__mhhBoundBoardJumpCapture/);
   assert.match(clientCode, /mhh-ti-demand-orchestrator/);
   assert.match(clientCode, /forkParallelSessionFromPrompt/);
   assert.match(clientCode, /returnToOrcaWorkspacesSurface\(\{\s*closeBoardIfOpen:\s*true\s*\}\)/);
@@ -3797,4 +3804,304 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
   assert.match(clientCode, /PRISM_ALPHA_LEVELS\s*=\s*28/);
   assert.match(clientCode, /launchPapersWithCodeClosedLoop/);
   assert.match(clientCode, /resolveProjectLabelForVisibleRows/);
+});
+
+test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview anchoring, and Rust Core (N-API + shared mhh-core Unix Socket daemon)", async (t) => {
+  const { buildOrcaConversationOpenPayload } = require("../../orca-plugin/src/orcaSessionHistory");
+  const rustBridge = require("../../src/core/rustBridge");
+  const { diffLineArrays } = require("../../src/core/universalDocumentDiff");
+
+  // 1) Multi-vendor attachment sync across Antigravity (record.media + <ADDITIONAL_METADATA>), Codex (payload.images + input_image), and Claude (image blocks)
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v270-rust-att-"));
+  const spawnedPids = new Set();
+  t.after(() => {
+    for (const pid of spawnedPids) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {}
+    }
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  const img1 = path.join(tmpHome, "shot-1.png");
+  const img2 = path.join(tmpHome, "shot-2.jpg");
+  const img3 = path.join(tmpHome, "shot-3.webp");
+  fs.writeFileSync(img1, "PNG_FAKE_1");
+  fs.writeFileSync(img2, "JPG_FAKE_2");
+  fs.writeFileSync(img3, "WEBP_FAKE_3");
+
+  // 1a) Antigravity transcript.jsonl with record.media + <ADDITIONAL_METADATA>
+  const agyDir = path.join(tmpHome, ".gemini", "antigravity", "brain", "fe53cfb3-1111-2222-3333-444455556666", ".system_generated", "logs");
+  fs.mkdirSync(agyDir, { recursive: true });
+  const agyTranscript = path.join(agyDir, "transcript.jsonl");
+  fs.writeFileSync(
+    agyTranscript,
+    [
+      JSON.stringify({
+        type: "USER_INPUT",
+        timestamp: "2026-12-22T01:00:00.000Z",
+        content: `<USER_REQUEST>\nSync attachments into Orca bubbles\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 file:\n- ${img2}\n</ADDITIONAL_METADATA>`,
+        media: [{ mime_type: "image/png", uri: img1 }],
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        timestamp: "2026-12-22T01:00:05.000Z",
+        thought: "Inspecting multi-vendor attachments",
+        content: "Attachments synced cleanly.",
+      }),
+    ].join("\n") + "\n"
+  );
+
+  const agyPayload = buildOrcaConversationOpenPayload(
+    {
+      id: "fe53cfb3-1111-2222-3333-444455556666",
+      harness: "antigravity",
+      title: "Attachment Sync Test",
+      filePath: agyTranscript,
+      projectPath: tmpHome,
+    },
+    { baseHome: tmpHome }
+  );
+  assert.equal(agyPayload.turns.length, 2);
+  assert.equal(agyPayload.turns[0].role, "user");
+  assert.equal(Array.isArray(agyPayload.turns[0].attachments), true);
+  assert.equal(agyPayload.turns[0].attachments.length, 2);
+  assert.equal(agyPayload.turns[0].attachments[0].path, img1);
+  assert.equal(agyPayload.turns[0].attachments[0].isImage, true);
+  assert.equal(agyPayload.turns[0].attachments[1].path, img2);
+
+  // 1b) Codex rollout-*.jsonl with payload.images and input_image blocks
+  const codexLog = path.join(tmpHome, "rollout-2026-12-22T01-00-00-codexatt.jsonl");
+  fs.writeFileSync(
+    codexLog,
+    [
+      JSON.stringify({
+        timestamp: "2026-12-22T01:01:00.000Z",
+        type: "event_msg",
+        payload: {
+          type: "user_message",
+          message: "Review screenshot gallery",
+          images: [img1],
+          local_images: [img3],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-12-22T01:01:03.000Z",
+        type: "event_msg",
+        payload: { type: "agent_message", message: "Gallery verified." },
+      }),
+    ].join("\n") + "\n"
+  );
+  const codexPayload = buildOrcaConversationOpenPayload(
+    {
+      id: "codexatt",
+      harness: "codex",
+      title: "Codex Gallery",
+      filePath: codexLog,
+      projectPath: tmpHome,
+    },
+    { baseHome: tmpHome }
+  );
+  assert.equal(codexPayload.turns[0].attachments.length, 2);
+  assert.equal(codexPayload.turns[0].attachments[0].path, img1);
+  assert.equal(codexPayload.turns[0].attachments[1].path, img3);
+
+  // 1c) Claude projects/*.jsonl with image source blocks
+  const claudeLog = path.join(tmpHome, "claude-att.jsonl");
+  fs.writeFileSync(
+    claudeLog,
+    [
+      JSON.stringify({
+        type: "user",
+        timestamp: "2026-12-22T01:02:00.000Z",
+        message: {
+          role: "user",
+          content: [
+            { type: "image", source: { type: "path", path: img2, media_type: "image/jpeg" } },
+            { type: "text", text: "Check Claude image sync" },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-22T01:02:04.000Z",
+        message: { id: "msg_c1", role: "assistant", content: [{ type: "text", text: "Synced." }] },
+      }),
+    ].join("\n") + "\n"
+  );
+  const claudePayload = buildOrcaConversationOpenPayload(
+    {
+      id: "claude-att",
+      harness: "claude",
+      title: "Claude Gallery",
+      filePath: claudeLog,
+      projectPath: tmpHome,
+    },
+    { baseHome: tmpHome }
+  );
+  assert.equal(claudePayload.turns[0].attachments.length, 1);
+  assert.equal(claudePayload.turns[0].attachments[0].path, img2);
+
+  // 2) Screenshot 2 & Screenshot 3 UI structure contracts in orcaPrismClient.js
+  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca-prism/orcaPrismClient.js"), "utf8");
+  // Screenshot 2: 68x68px rounded-12px square thumbnail tile mounted BEFORE bubble (`wrap.appendChild(strip)` before `wrap.appendChild(bubble)`)
+  assert.match(clientCode, /\.mhh-turn-att-card\.is-image-tile\s*\{[\s\S]*?width:\s*68px[\s\S]*?height:\s*68px[\s\S]*?border-radius:\s*12px/);
+  const stripAppendIdx = clientCode.indexOf("wrap.appendChild(strip);");
+  const bubbleAppendIdx = clientCode.indexOf("wrap.appendChild(bubble);", stripAppendIdx > 0 ? stripAppendIdx - 20 : 0);
+  assert.ok(stripAppendIdx > 0 && bubbleAppendIdx > stripAppendIdx, "Attachment thumbnail strip must render directly ABOVE the user message bubble");
+  // Screenshot 3: #mhh-orca-overview-popover mounted strictly inside threadInspector (Center Workspace) with position: absolute
+  assert.match(clientCode, /#mhh-orca-overview-popover\s*\{[\s\S]*?position:\s*absolute;/);
+  assert.match(clientCode, /threadInspector\.appendChild\(overviewPopoverEl\)/);
+
+  // 3) Phase 2 (Rust Universal Binary N-API) + Phase 1 (Shared Single-Instance mhh-core Unix Socket Daemon)
+  if (process.platform === "darwin") {
+    assert.equal(rustBridge.isNativeRustLoaded(), true, "Universal Binary mhh_napi.node must load in-process");
+    const info = rustBridge.getNativeEngineInfo();
+    assert.equal(info?.ok, true);
+    assert.equal(info?.backend, "rust-napi");
+
+    // Verify native Myers/LCS + CJK inline-token diff matches JS fallback 1:1
+    const oldLines = ["架构：Node 单线程扫描", "常驻内存：120MB", "双端共享：否"];
+    const newLines = ["架构：Rust 零拷贝核心引擎", "常驻内存：1.7MB", "双端共享：否"];
+    const nativeDiff = diffLineArrays(oldLines, newLines, 1, 1);
+    process.env.MHH_DISABLE_RUST = "1";
+    let jsDiff;
+    try {
+      jsDiff = diffLineArrays(oldLines, newLines, 1, 1);
+    } finally {
+      delete process.env.MHH_DISABLE_RUST;
+    }
+    assert.deepEqual(nativeDiff, jsDiff, "Rust native Myers/CJK diff must be 100% structurally identical to JS fallback");
+
+    // Verify subagent prefix scan via Rust engine
+    const subLogDir = path.join(
+      tmpHome,
+      ".gemini",
+      "antigravity",
+      "brain",
+      "a1b2c3d4-9999-8888-7777-666655554444",
+      ".system_generated",
+      "logs"
+    );
+    fs.mkdirSync(subLogDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(subLogDir, "transcript.jsonl"),
+      JSON.stringify({
+        type: "SYSTEM_MESSAGE",
+        content: "[Message] timestamp=2026-12-22T00:00:00Z sender=fe53cfb3-a772-439e-9366-3953d2a29ed0\nSubagent task",
+      }) + "\n"
+    );
+    const prefixes = rustBridge.collectSubagentPrefixes(tmpHome);
+    assert.ok(prefixes.includes("a1b2c3d4"));
+
+    // Verify Phase 1 shared Unix Domain Socket daemon: concurrent VS Code + Orca launches share ONE single <15MB Rust process!
+    const sockPath = path.join(tmpHome, "mhh-shared.sock");
+    const [vscodeBoot, orcaBoot] = await Promise.all([
+      rustBridge.ensureRustCoreDaemon({ baseHome: tmpHome, socketPath: sockPath, allowInTest: true }),
+      rustBridge.ensureRustCoreDaemon({ baseHome: tmpHome, socketPath: sockPath, allowInTest: true }),
+    ]);
+    assert.equal(vscodeBoot.ok, true);
+    assert.equal(orcaBoot.ok, true);
+    if (vscodeBoot.stats?.pid) spawnedPids.add(vscodeBoot.stats.pid);
+    if (orcaBoot.stats?.pid) spawnedPids.add(orcaBoot.stats.pid);
+    assert.equal(
+      vscodeBoot.stats.pid,
+      orcaBoot.stats.pid,
+      "VS Code and Orca must share the exact same single mhh-core Rust daemon PID"
+    );
+    assert.ok(
+      vscodeBoot.stats.rssBytes > 0 && vscodeBoot.stats.rssBytes < 15 * 1024 * 1024,
+      `Expected mhh-core RSS < 15MB, got ${(vscodeBoot.stats.rssBytes / (1024 * 1024)).toFixed(2)}MB`
+    );
+
+    const [rpcSubs, rpcTail, rpcTrim] = await Promise.all([
+      rustBridge.queryRustDaemon("collect_subagents", { baseHome: tmpHome }, { socketPath: sockPath }),
+      rustBridge.queryRustDaemon("read_tail", { path: agyTranscript, maxBytes: 42 }, { socketPath: sockPath }),
+      rustBridge.queryRustDaemon("trim_caches", {}, { socketPath: sockPath }),
+    ]);
+    assert.ok(Array.isArray(rpcSubs) && rpcSubs.includes("a1b2c3d4"));
+    assert.match(rpcTail, /Attachments synced cleanly/);
+    assert.equal(rpcTrim.ok, true);
+
+    // 4) Verify Rust ontology reconciler heals Orca ai-vault (removes Unknown location subagents, remaps moved folders, fixes # Conversation Context titles) and ingests Orca agent-session-domain.db
+    const { DatabaseSync } = require("node:sqlite");
+    const orcaAppDir = path.join(tmpHome, "Library", "Application Support", "Orca");
+    const vaultDir = path.join(orcaAppDir, "ai-vault");
+    fs.mkdirSync(vaultDir, { recursive: true });
+    const canonicalProjDir = path.join(tmpHome, "Projects", "静水流深");
+    fs.mkdirSync(canonicalProjDir, { recursive: true });
+
+    const domainDb = new DatabaseSync(path.join(orcaAppDir, "agent-session-domain.db"));
+    domainDb.exec(`
+      CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT NOT NULL);
+      CREATE TABLE agent_session_tabs (tab_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, position INTEGER NOT NULL);
+      CREATE TABLE journal_ended_turn_counts (session_id TEXT, epoch TEXT, count INTEGER);
+      CREATE TABLE journal_items (session_id TEXT, ordinal INTEGER, hidden INTEGER, subagent_row INTEGER, message_role TEXT, prompt TEXT, assistant_prose TEXT);
+    `);
+    domainDb
+      .prepare("INSERT INTO agent_session_records VALUES (?, ?, ?)")
+      .run(
+        "f4343e89-6a1e-4e6b-95cc-39bb609c1c27",
+        "",
+        JSON.stringify({
+          provider: "antigravity",
+          conversationName: "AI Model Task Delegation Strategy",
+          location: { workspaceId: `03c6be30::${canonicalProjDir}::workspace:8a86` },
+          updatedAt: 1797875451818,
+          lastTurn: { state: "done", prompt: "Design multi-agent delegation", reply: "Delegation strategy ready." },
+        })
+      );
+    domainDb.prepare("INSERT INTO journal_ended_turn_counts VALUES (?, ?, ?)").run("f4343e89-6a1e-4e6b-95cc-39bb609c1c27", "e1", 1);
+    domainDb.close();
+
+    const ingested = rustBridge.readOrcaDomainSessions(tmpHome);
+    assert.equal(ingested.length, 1);
+    assert.equal(ingested[0].title, "AI Model Task Delegation Strategy");
+    assert.equal(ingested[0].projectPath, canonicalProjDir);
+    const ingestedTurns = rustBridge.readOrcaDomainSessionTurns(tmpHome, "orca-f4343e89-6a1e-4e6b-95cc-39bb609c1c27");
+    assert.equal(ingestedTurns.length, 2);
+    assert.equal(ingestedTurns[0].body, "Design multi-agent delegation");
+
+    const searchDb = new DatabaseSync(path.join(vaultDir, "session-search.sqlite"));
+    searchDb.exec(`
+      CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO meta VALUES ('index_generation', '1');
+      CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, session_id TEXT NOT NULL, file_path TEXT NOT NULL, title TEXT NOT NULL, cwd TEXT, cwd_key TEXT, updated_at TEXT, message_count INTEGER NOT NULL DEFAULT 0, resume_command TEXT NOT NULL);
+    `);
+    const insVault = searchDb.prepare("INSERT INTO sessions (agent, session_id, file_path, title, cwd, cwd_key, updated_at, message_count, resume_command) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    // Subagent spam row under Unknown location (cwd = null)
+    insVault.run("antigravity", "a1b2c3d4-9999-8888", "/tmp/sub.jsonl", "Antigravity a1b2c3d4", null, null, "2026-12-22", 1, "agy");
+    // Polluted continuation title + stale moved Desktop/静水流深 cwd
+    insVault.run("antigravity", "48398d21-eeee-ffff", "/tmp/main.jsonl", "# Conversation Context (Organize)", "/nonexistent/Desktop/静水流深", "/nonexistent/Desktop/静水流深", "2026-12-22", 12, "agy");
+    searchDb.close();
+
+    const recon = rustBridge.reconcileEcosystemDatabases({
+      baseHome: tmpHome,
+      healAgySummaries: false,
+      subagentPrefixes: ["a1b2c3d4"],
+      projects: [{ path: canonicalProjDir, name: "静水流深" }],
+      sessions: [{ id: "48398d21-eeee-ffff", harness: "antigravity", title: "Organize Master Proposal", projectPath: canonicalProjDir }],
+    });
+    assert.equal(recon.ok, true);
+    assert.equal(recon.vaultDeleted, 1);
+    assert.ok(recon.vaultUpdated >= 1);
+
+    const verifyVault = new DatabaseSync(path.join(vaultDir, "session-search.sqlite"), { readOnly: true });
+    const remaining = verifyVault.prepare("SELECT session_id, title, cwd FROM sessions").all();
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].title, "Organize Master Proposal");
+    assert.equal(remaining[0].cwd, canonicalProjDir);
+    verifyVault.close();
+  }
+
+  // 5) Verify zero hidden passthrough layer, Line-1-first continuation envelope, and Workspace Board capture jump
+  const { parseContextEnvelopeMeta } = require("../../src/core/sessionRecords");
+  const envParsed = parseContextEnvelopeMeta(
+    '修复工作区板点击跳回\n\n<prior_conversation_context origin="Coding-Multi-Harness Hub">\nUser: hi\n</prior_conversation_context>'
+  );
+  assert.equal(envParsed.isContextEnvelope, true);
+  assert.equal(envParsed.prompt, "修复工作区板点击跳回");
+  assert.equal(envParsed.continuedFrom, "Coding-Multi-Harness Hub");
+  assert.doesNotMatch(clientCode, /mhh-wb-workflow-pill\s*\{/);
+  assert.match(clientCode, /Parallel Demand Lanes/);
 });

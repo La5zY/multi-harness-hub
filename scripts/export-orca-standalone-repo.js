@@ -23,7 +23,10 @@ function copyDirRecursive(srcDir, dstDir) {
     } else if (ent.isFile()) {
       if (ent.name === "hub-icon.svg") continue;
       fs.copyFileSync(srcPath, dstPath);
-      fs.chmodSync(dstPath, ent.name.endsWith(".cjs") ? 0o755 : 0o644);
+      fs.chmodSync(
+        dstPath,
+        ent.name.endsWith(".cjs") || ent.name.endsWith(".bin") ? 0o755 : 0o644
+      );
     }
   }
 }
@@ -52,7 +55,7 @@ Modern AI-native engineers rarely rely on a single model: you might architect wi
 | **3. Blind Multi-Agent Handoffs & Duplicate Work**<br/>No clear view of who owns what step, in what order, or whether a reviewer rejected a change. | **Zero-Config Visual Workflow DAG (\`Agent Hub\`)**<br/>Assign tasks in plain natural language; the 42-tool \`harness-hub\` MCP materializes a live \`01 → 02 → 03\` DAG in the Right Sidebar with 1-click reassignment and closed-loop \`Builder ⇄ Reviewer\` gates. |
 | **4. Broken CLI Flags & Account Model Mismatches**<br/>Hardcoded GPT/Codex model slugs fail on ChatGPT-authenticated accounts, and UI effort sliders rarely change real CLI flags. | **Dynamic Entitlement Discovery & Real CLI Binding**<br/>Auto-discovers live entitled models from \`~/.codex/models_cache.json\` & \`config.toml\`, binds Claude-style segmented Thinking Effort (\`low\`..\`xhigh\`) & Fast Mode 1:1 to real CLI flags, and self-heals invalid model configs. |
 | **5. Missing Chain-of-Thought & Diff Blindness on Non-Code Files**<br/>Historical turns lose reasoning traces, and standard Git views cannot diff \`.pptx\`, \`.docx\`, \`.xlsx\`, or \`.pdf\` deliverables. | **Real-Time CoT Frontier & Universal Semantic Diff**<br/>Streams live auto-expanding Chain-of-Thought (\`.mhh-ti-cot\`) above the composer, opens touched files in an in-session split reader, and diffs Office decks, docs, sheets, PDFs, images, and CJK prose alongside code. |
-| **6. Heavy Overlay Plugins That Fight Native Orca**<br/>Overlays break native menus, themes, or require restarting the IDE to disable. | **Lossless Optical Coupling & 0ms Zero-Restart Teardown**<br/>Preserves **0 bytes modified** in \`/Applications/Orca.app\`, inherits native Orca menus/shortcuts, syncs Dark/Light themes in 0ms, and restores stock Orca instantaneously when disabled. |
+| **6. Heavy Overlay Plugins & JS Memory Bloat**<br/>Overlays break native menus, eat 120MB+ V8 heap per IDE, or require restarting to disable. | **Shared ~1.7MB Rust Core Engine & 0ms Zero-Restart Teardown**<br/>Native Universal Binary Rust daemon (\`mhh-core\`) + Node-API \`mmap\`/Protobuf/Myers-Diff accelerator shared over Unix Socket by VS Code & Orca, **0 bytes modified** in \`/Applications/Orca.app\`, and 0ms teardown when disabled. |
 
 ---
 
@@ -242,6 +245,7 @@ function exportStandaloneOrcaRepo({
     "docs",
     "mcp",
     "media",
+    "native",
     "panel",
     "src",
     "terminal",
@@ -256,8 +260,11 @@ function exportStandaloneOrcaRepo({
     fs.rmSync(path.join(outDir, rel), { recursive: true, force: true });
   }
 
-  for (const dirName of ["assets", "mcp", "media", "panel", "terminal", "themes"]) {
-    copyDirRecursive(path.join(PLUGIN_DIR, dirName), path.join(outDir, dirName));
+  for (const dirName of ["assets", "mcp", "media", "native", "panel", "terminal", "themes"]) {
+    const srcDir = path.join(PLUGIN_DIR, dirName);
+    if (fs.existsSync(srcDir)) {
+      copyDirRecursive(srcDir, path.join(outDir, dirName));
+    }
   }
   fs.copyFileSync(path.join(PLUGIN_DIR, "main.mjs"), path.join(outDir, "main.mjs"));
   fs.copyFileSync(path.join(ROOT, "LICENSE"), path.join(outDir, "LICENSE"));

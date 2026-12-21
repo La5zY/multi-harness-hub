@@ -1,0 +1,151 @@
+//! [ZH] Multi-Harness Hub 原生 Rust 核心引擎（`mhh-engine`）
+//! [EN] Multi-Harness Hub native Rust core engine (`mhh-engine`): zero-GC `mmap` I/O, direct `libsqlite3` + wire Protobuf decoding, Myers/CJK diff + `libz` ZIP XML extraction, `flock` WAL queue, and bounded byte-budget LRU cache.
+
+pub mod cache;
+pub mod diff;
+pub mod json;
+pub mod mmap_scan;
+pub mod ontology;
+pub mod prompt_queue;
+pub mod sqlite_proto;
+
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn json_roundtrip_handles_cjk_and_surrogates() {
+        let input = r#"{"title":"多智能体协同 🚀","count":42,"ok":true,"items":["a","b\nc"]}"#;
+        let parsed = json::parse_json(input).expect("parse json");
+        assert_eq!(
+            parsed.get("title").and_then(|v| v.as_str()),
+            Some("多智能体协同 🚀")
+        );
+        assert_eq!(parsed.get("count").and_then(|v| v.as_i64()), Some(42));
+        let dumped = parsed.to_json_string();
+        let reparsed = json::parse_json(&dumped).expect("reparse json");
+        assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn bounded_cache_enforces_byte_and_entry_budget() {
+        let mut cache = cache::BoundedByteCache::new(3, 100);
+        cache.insert("k1".to_string(), "v1".to_string(), 30);
+        cache.insert("k2".to_string(), "v2".to_string(), 30);
+        cache.insert("k3".to_string(), "v3".to_string(), 30);
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.used_bytes(), 90);
+        // Oversized (> 50% budget) item must be rejected without evicting existing entries
+        cache.insert("huge".to_string(), "x".repeat(80), 80);
+        assert_eq!(cache.len(), 3);
+        // Inserting k4 within budget evicts oldest k1
+        let _ = cache.get(&"k1".to_string()); // refresh k1 so k2 becomes oldest
+        cache.insert("k4".to_string(), "v4".to_string(), 35);
+        assert!(cache.get(&"k2".to_string()).is_none());
+        assert_eq!(cache.get(&"k1".to_string()), Some("v1".to_string()));
+        assert!(cache.used_bytes() <= 100);
+    }
+
+    #[test]
+    fn mmap_head_tail_and_subagent_scanner_work_zero_copy() {
+        let tmp = std::env::temp_dir().join(format!("mhh-rust-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let log_dir = tmp
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("f73f3c53-1111-2222-3333-444455556666")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let tlog = log_dir.join("transcript.jsonl");
+        fs::write(
+            &tlog,
+            r#"{"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-21T00:00:00Z sender=fe53cfb3-a772-439e-9366-3953d2a29ed0\nHello"}"#,
+        )
+        .unwrap();
+
+        let subs = mmap_scan::collect_subagent_prefixes(&tmp);
+        assert_eq!(subs, vec!["f73f3c53".to_string()]);
+
+        let sample = tmp.join("sample.jsonl");
+        fs::write(&sample, "HEAD_LINE_1\nMIDDLE_BODY_2\nTAIL_END_3\n").unwrap();
+        let tail = mmap_scan::mmap_read_tail_utf8(&sample, 11);
+        assert_eq!(tail, "TAIL_END_3\n");
+        let ht = mmap_scan::mmap_read_head_tail_utf8(&sample, 12, 11, 16).unwrap();
+        assert_eq!(ht.head, "HEAD_LINE_1\n");
+        assert_eq!(ht.tail, "TAIL_END_3\n");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn myers_cjk_diff_and_inline_tokens_match_universal_diff_contract() {
+        let old_lines = vec![
+            "标题：旧架构".to_string(),
+            "常驻内存 120MB".to_string(),
+            "保留尾部".to_string(),
+        ];
+        let new_lines = vec![
+            "标题：Rust 新架构".to_string(),
+            "常驻内存 8MB".to_string(),
+            "保留尾部".to_string(),
+        ];
+        let res = diff::diff_line_arrays_to_json(&old_lines, &new_lines, 1, 1);
+        assert_eq!(res.get("added").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(res.get("deleted").and_then(|v| v.as_usize()), Some(2));
+        let items = res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].get("type").and_then(|v| v.as_str()), Some("mod"));
+        assert_eq!(items[2].get("type").and_then(|v| v.as_str()), Some("eq"));
+    }
+
+    #[test]
+    fn prompt_queue_flock_atomic_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("mhh-rust-q-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let initial = prompt_queue::read_prompt_queue_snapshot(&tmp).unwrap();
+        assert_eq!(initial.get("version").and_then(|v| v.as_i64()), Some(1));
+
+        let next = json::parse_json(
+            r#"{"version":1,"sessions":{"agy:123":{"items":[{"id":"pq_1","text":"ship rust","status":"queued"}]}}}"#,
+        )
+        .unwrap();
+        prompt_queue::atomic_write_prompt_queue_snapshot(&tmp, &next).unwrap();
+        let loaded = prompt_queue::read_prompt_queue_snapshot(&tmp).unwrap();
+        assert_eq!(loaded, next);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn proto_step_decoder_and_rss_telemetry_work() {
+        assert!(cache::query_process_rss_bytes() > 0);
+        // Build a synthetic step_type=14 protobuf payload: field 19 (tag 0x9a, 0x01) -> field 2 (tag 0x12) -> "Hello Rust"
+        let msg = b"Hello Rust";
+        let mut inner = vec![0x12, msg.len() as u8];
+        inner.extend_from_slice(msg);
+        let mut outer = vec![0x9a, 0x01, inner.len() as u8];
+        outer.extend_from_slice(&inner);
+        let step = sqlite_proto::decode_single_agy_step_blob(14, &outer).unwrap();
+        assert_eq!(
+            step.get("rawUser").and_then(|v| v.as_str()),
+            Some("Hello Rust")
+        );
+
+        let (t1, o1) = ontology::extract_clean_human_title(
+            "修复工作区板点击跳转\n\n<prior_conversation_context origin=\"Coding-Multi-Harness Hub\">\nhistory\n</prior_conversation_context>",
+        );
+        assert_eq!(t1, "修复工作区板点击跳转");
+        assert_eq!(o1, "Coding-Multi-Harness Hub");
+
+        let (t2, o2) = ontology::extract_clean_human_title(
+            "# Conversation Context (Organize)\nAssistant: old\n\n# Current User Instruction\n再次整理静水流深目录",
+        );
+        assert_eq!(t2, "再次整理静水流深目录");
+        assert_eq!(o2, "Organize");
+    }
+}

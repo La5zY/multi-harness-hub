@@ -1,0 +1,1292 @@
+//! [ZH] 跨端权威本体与数据库实时对齐引擎（Rust `libsqlite3` 原生实现）
+//! - 直接读取 Orca `agent-session-domain.db`（`agent_session_records` / `agent_session_tabs` / `journal_items`），将 Orca 原生新建会话与外部三厂日志 1:1 因果去重融合；
+//! - 极速抽取 Antigravity 2.0 `conversations/<uuid>.db` 首条 `step_type=14` 用户指令，彻底解决无 `transcript.jsonl` 时标题退化为 `# Conversation Context (...)` 的问题；
+//! - 事务级双向对齐 Orca `ai-vault/session-search.sqlite`、`session-parse-cache.v10.sqlite` 与 Antigravity `conversation_summaries.db`：清除内部子代理导致的 `Unknown location` 刷屏、收敛历史搬迁目录重复分组、修复续接信封标题，并递增 `index_generation` 触发 Orca 原生「智能体会话历史」实时热更新。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use crate::json::{parse_json, JsonValue};
+use crate::sqlite_proto::decode_single_agy_step_blob;
+
+#[repr(C)]
+struct Sqlite3 {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct Sqlite3Stmt {
+    _private: [u8; 0],
+}
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
+const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
+const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
+const SQLITE_TRANSIENT_DESTRUCTOR: isize = -1;
+
+extern "C" {
+    fn sqlite3_open_v2(
+        filename: *const c_char,
+        ppDb: *mut *mut Sqlite3,
+        flags: c_int,
+        zVfs: *const c_char,
+    ) -> c_int;
+    fn sqlite3_exec(
+        db: *mut Sqlite3,
+        sql: *const c_char,
+        callback: *const c_void,
+        arg: *mut c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_busy_timeout(db: *mut Sqlite3, ms: c_int) -> c_int;
+    fn sqlite3_changes(db: *mut Sqlite3) -> c_int;
+    fn sqlite3_prepare_v2(
+        db: *mut Sqlite3,
+        zSql: *const c_char,
+        nByte: c_int,
+        ppStmt: *mut *mut Sqlite3Stmt,
+        pzTail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_bind_text(
+        stmt: *mut Sqlite3Stmt,
+        idx: c_int,
+        val: *const c_char,
+        nByte: c_int,
+        destructor: isize,
+    ) -> c_int;
+    fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, idx: c_int, val: i64) -> c_int;
+    fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_reset(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_clear_bindings(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, iCol: c_int) -> i64;
+    fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, iCol: c_int) -> *const c_void;
+    fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, iCol: c_int) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, iCol: c_int) -> c_int;
+    fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_close_v2(db: *mut Sqlite3) -> c_int;
+}
+
+struct SqliteConn {
+    ptr: *mut Sqlite3,
+}
+
+impl SqliteConn {
+    fn open_query_only(path: &Path, busy_ms: c_int) -> Option<Self> {
+        if !path.is_file() {
+            return None;
+        }
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        unsafe {
+            let mut db: *mut Sqlite3 = std::ptr::null_mut();
+            let mut rc = sqlite3_open_v2(
+                c_path.as_ptr(),
+                &mut db,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX,
+                std::ptr::null(),
+            );
+            if rc != SQLITE_OK || db.is_null() {
+                if !db.is_null() {
+                    let _ = sqlite3_close_v2(db);
+                    db = std::ptr::null_mut();
+                }
+                rc = sqlite3_open_v2(
+                    c_path.as_ptr(),
+                    &mut db,
+                    SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX,
+                    std::ptr::null(),
+                );
+            }
+            if rc != SQLITE_OK || db.is_null() {
+                if !db.is_null() {
+                    let _ = sqlite3_close_v2(db);
+                }
+                return None;
+            }
+            let _ = sqlite3_busy_timeout(db, busy_ms);
+            let _ = sqlite3_exec(
+                db,
+                b"PRAGMA query_only = ON;\0".as_ptr() as *const c_char,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            Some(Self { ptr: db })
+        }
+    }
+
+    fn open_read_write(path: &Path, busy_ms: c_int) -> Option<Self> {
+        if !path.is_file() {
+            return None;
+        }
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        unsafe {
+            let mut db: *mut Sqlite3 = std::ptr::null_mut();
+            let rc = sqlite3_open_v2(
+                c_path.as_ptr(),
+                &mut db,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX,
+                std::ptr::null(),
+            );
+            if rc != SQLITE_OK || db.is_null() {
+                if !db.is_null() {
+                    let _ = sqlite3_close_v2(db);
+                }
+                return None;
+            }
+            let _ = sqlite3_busy_timeout(db, busy_ms);
+            Some(Self { ptr: db })
+        }
+    }
+
+    fn exec(&self, sql: &str) -> bool {
+        let Ok(c_sql) = CString::new(sql) else {
+            return false;
+        };
+        unsafe {
+            sqlite3_exec(
+                self.ptr,
+                c_sql.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == SQLITE_OK
+        }
+    }
+
+    fn changes(&self) -> usize {
+        unsafe { sqlite3_changes(self.ptr).max(0) as usize }
+    }
+}
+
+impl Drop for SqliteConn {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                let _ = sqlite3_close_v2(self.ptr);
+            }
+        }
+    }
+}
+
+struct Stmt {
+    ptr: *mut Sqlite3Stmt,
+}
+
+impl Stmt {
+    fn prepare(conn: &SqliteConn, sql: &str) -> Option<Self> {
+        let c_sql = CString::new(sql).ok()?;
+        unsafe {
+            let mut stmt: *mut Sqlite3Stmt = std::ptr::null_mut();
+            let rc = sqlite3_prepare_v2(
+                conn.ptr,
+                c_sql.as_ptr(),
+                -1,
+                &mut stmt,
+                std::ptr::null_mut(),
+            );
+            if rc != SQLITE_OK || stmt.is_null() {
+                if !stmt.is_null() {
+                    let _ = sqlite3_finalize(stmt);
+                }
+                return None;
+            }
+            Some(Self { ptr: stmt })
+        }
+    }
+
+    fn bind_str(&self, idx: c_int, s: &str) -> bool {
+        unsafe {
+            sqlite3_bind_text(
+                self.ptr,
+                idx,
+                s.as_ptr() as *const c_char,
+                s.len() as c_int,
+                SQLITE_TRANSIENT_DESTRUCTOR,
+            ) == SQLITE_OK
+        }
+    }
+
+    fn bind_i64(&self, idx: c_int, val: i64) -> bool {
+        unsafe { sqlite3_bind_int64(self.ptr, idx, val) == SQLITE_OK }
+    }
+
+    fn step_done(&self) -> bool {
+        unsafe {
+            let rc = sqlite3_step(self.ptr);
+            let _ = sqlite3_reset(self.ptr);
+            let _ = sqlite3_clear_bindings(self.ptr);
+            rc == SQLITE_DONE || rc == SQLITE_ROW
+        }
+    }
+
+    fn col_str(&self, col: c_int) -> String {
+        unsafe {
+            let ptr = sqlite3_column_text(self.ptr, col);
+            let len = sqlite3_column_bytes(self.ptr, col);
+            if ptr.is_null() || len <= 0 {
+                return String::new();
+            }
+            let slice = std::slice::from_raw_parts(ptr, len as usize);
+            String::from_utf8_lossy(slice).into_owned()
+        }
+    }
+
+    fn col_i64(&self, col: c_int) -> i64 {
+        unsafe { sqlite3_column_int64(self.ptr, col) }
+    }
+}
+
+impl Drop for Stmt {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                let _ = sqlite3_finalize(self.ptr);
+            }
+        }
+    }
+}
+
+pub fn resolve_orca_app_data_dir(base_home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        base_home
+            .join("Library")
+            .join("Application Support")
+            .join("Orca")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        base_home.join(".config").join("Orca")
+    }
+}
+
+/// [ZH] 极速读取 Antigravity 2.0 `conversations/<uuid>.db` 首条 `step_type = 14` 用户原始指令（`< 0.25ms`）
+pub fn inspect_agy_db_first_user_turn(db_path: &Path) -> Option<String> {
+    let conn = SqliteConn::open_query_only(db_path, 500)?;
+    let stmt = Stmt::prepare(
+        &conn,
+        "SELECT step_payload FROM steps WHERE step_type = 14 ORDER BY idx ASC LIMIT 1",
+    )?;
+    unsafe {
+        if sqlite3_step(stmt.ptr) == SQLITE_ROW {
+            let blob_ptr = sqlite3_column_blob(stmt.ptr, 0);
+            let blob_len = sqlite3_column_bytes(stmt.ptr, 0);
+            if !blob_ptr.is_null() && blob_len > 0 {
+                let slice = std::slice::from_raw_parts(blob_ptr as *const u8, blob_len as usize);
+                if let Some(decoded) = decode_single_agy_step_blob(14, slice) {
+                    if let Some(s) = decoded.get("rawUser").and_then(|v| v.as_str()) {
+                        if !s.trim().is_empty() {
+                            return Some(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// [ZH] 从续接/并行信封文本中无损还原真实人类首条指令（兼容顶部 `# Conversation Context (...)` 与底部 `<prior_conversation_context>` 两种格式）
+pub fn extract_clean_human_title(raw_text: &str) -> (String, String) {
+    let mut text = raw_text.trim();
+    if text.is_empty() {
+        return (String::new(), String::new());
+    }
+    if let Some(start) = text.find("<USER_REQUEST>") {
+        let rest = &text[start + "<USER_REQUEST>".len()..];
+        if let Some(end) = rest.find("</USER_REQUEST>") {
+            text = rest[..end].trim();
+        } else {
+            text = rest.trim();
+        }
+    }
+    // 新格式：首行即人类指令，下方为 `<prior_conversation_context origin="...">`
+    if let Some(ctx_pos) = text.find("<prior_conversation_context") {
+        let head = text[..ctx_pos].trim();
+        let tag_tail = &text[ctx_pos..];
+        let mut origin = String::new();
+        if let Some(o_idx) = tag_tail.find("origin=\"") {
+            let after = &tag_tail[o_idx + 8..];
+            if let Some(end_q) = after.find('"') {
+                origin = after[..end_q].trim().to_string();
+            }
+        }
+        if !head.is_empty() {
+            let first_line = head
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or(head);
+            return (truncate_chars(first_line, 96), origin);
+        }
+    }
+
+    // 历史格式：`# Conversation Context (Origin)` / `# Parallel Demand Context (Origin)` ... `# Current User Instruction` / `# New Parallel Task Instruction`
+    let mut origin = String::new();
+    let first_line = text.lines().next().unwrap_or("").trim();
+    if first_line.starts_with("# Conversation Context")
+        || first_line.starts_with("# Parallel Demand Context")
+        || first_line.starts_with("# [4D Session Continuation]")
+    {
+        if let (Some(lp), Some(rp)) = (first_line.find('('), first_line.rfind(')')) {
+            if rp > lp + 1 {
+                origin = first_line[lp + 1..rp].trim().to_string();
+            }
+        }
+        for marker in [
+            "# Current User Instruction",
+            "# New Parallel Task Instruction",
+            "## Current User Instruction",
+            "# User Request",
+        ] {
+            if let Some(m_idx) = text.rfind(marker) {
+                let after = text[m_idx + marker.len()..].trim();
+                if let Some(clean_ln) = after
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.starts_with("[Attached:"))
+                {
+                    return (truncate_chars(clean_ln, 96), origin);
+                }
+            }
+        }
+    }
+
+    let fallback = text
+        .lines()
+        .map(str::trim)
+        .find(|l| {
+            !l.is_empty()
+                && !l.starts_with("# Conversation Context")
+                && !l.starts_with("# Parallel Demand Context")
+                && !l.starts_with("[Attached:")
+        })
+        .unwrap_or("");
+    (truncate_chars(fallback, 96), origin)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn parse_orca_workspace_id_path(ws_id: &str) -> String {
+    let trimmed = ws_id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some(sep) = trimmed.find("::") else {
+        return if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            String::new()
+        };
+    };
+    let rest = &trimmed[sep + 2..];
+    if let Some(ws_tail) = rest.find("::workspace:") {
+        rest[..ws_tail].trim().to_string()
+    } else {
+        rest.trim().to_string()
+    }
+}
+
+/// [ZH] 直接从 Orca `agent-session-domain.db` 读取全部原生结构化会话（含 `Orca` / `feat/per-workspace-env` / `静水流深` 等仅存在于 Orca 内部的会话）
+pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
+    let db_path = resolve_orca_app_data_dir(base_home).join("agent-session-domain.db");
+    let Some(conn) = SqliteConn::open_query_only(&db_path, 600) else {
+        return Vec::new();
+    };
+
+    // 直接读取轻量级 `journal_ended_turn_counts` 汇总表（零 BLOB 扫描，< 0.3ms）
+    let mut turn_counts: BTreeMap<String, i64> = BTreeMap::new();
+    if let Some(c_stmt) = Stmt::prepare(
+        &conn,
+        "SELECT session_id, COALESCE(SUM(count), 0) FROM journal_ended_turn_counts GROUP BY session_id",
+    ) {
+        unsafe {
+            while sqlite3_step(c_stmt.ptr) == SQLITE_ROW {
+                let sid = c_stmt.col_str(0);
+                let cnt = c_stmt.col_i64(1);
+                if !sid.is_empty() {
+                    turn_counts.insert(sid, cnt);
+                }
+            }
+        }
+    }
+
+    let Some(stmt) = Stmt::prepare(
+        &conn,
+        "SELECT r.session_id, COALESCE(r.adopted_native_id, ''), r.record_json, COALESCE(t.tab_id, '') FROM agent_session_records r LEFT JOIN agent_session_tabs t ON t.session_id = r.session_id",
+    ) else {
+        return Vec::new();
+    };
+
+    let home_norm = base_home.to_string_lossy().trim_end_matches('/').to_string();
+    let mut out = Vec::new();
+    unsafe {
+        while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+            let orca_sid = stmt.col_str(0);
+            let native_sid = stmt.col_str(1);
+            let rec_raw = stmt.col_str(2);
+            let tab_id = stmt.col_str(3);
+            let Ok(rec) = parse_json(&rec_raw) else {
+                continue;
+            };
+
+            let raw_provider = rec
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("antigravity")
+                .to_ascii_lowercase();
+            let harness = if raw_provider.contains("codex") {
+                "codex"
+            } else if raw_provider.contains("claude") {
+                "claude"
+            } else if raw_provider.contains("antigravity") || raw_provider.contains("agy") {
+                "antigravity"
+            } else {
+                continue;
+            };
+
+            let ws_id = rec
+                .get("location")
+                .and_then(|l| l.get("workspaceId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let project_path = parse_orca_workspace_id_path(ws_id);
+            if project_path.contains("/.orca-preparing/") {
+                continue;
+            }
+
+            let conv_name = rec
+                .get("conversationName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let prov_title = rec
+                .get("providerConversationTitle")
+                .and_then(|p| p.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let last_turn = rec.get("lastTurn");
+            let last_prompt = last_turn
+                .and_then(|lt| lt.get("prompt"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let last_reply = last_turn
+                .and_then(|lt| lt.get("reply"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let last_state = last_turn
+                .and_then(|lt| lt.get("state"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            let j_count = turn_counts.get(&orca_sid).copied().unwrap_or(0);
+
+            let raw_title_src = if !conv_name.is_empty() {
+                conv_name
+            } else if !prov_title.is_empty() {
+                prov_title
+            } else {
+                last_prompt
+            };
+
+            let (clean_t, continued_from) = extract_clean_human_title(raw_title_src);
+            let is_real_project_tab = !tab_id.is_empty()
+                && !project_path.is_empty()
+                && project_path.trim_end_matches('/') != home_norm;
+            // 过滤尚未发送任何消息且未挂载在具体工作区 Tab 上的空白记录
+            if clean_t.is_empty()
+                && native_sid.is_empty()
+                && j_count == 0
+                && last_prompt.is_empty()
+                && !is_real_project_tab
+            {
+                continue;
+            }
+            if !project_path.is_empty()
+                && project_path.trim_end_matches('/') == home_norm
+                && clean_t.is_empty()
+            {
+                continue;
+            }
+
+            let effective_id = if !native_sid.is_empty() {
+                native_sid.clone()
+            } else {
+                format!("orca-{}", orca_sid)
+            };
+            let title = if !clean_t.is_empty() {
+                clean_t
+            } else {
+                format!(
+                    "{} Chat",
+                    match harness {
+                        "codex" => "Codex",
+                        "claude" => "Claude",
+                        _ => "Antigravity",
+                    }
+                )
+            };
+            let updated_at = rec
+                .get("updatedAt")
+                .and_then(|v| v.as_f64())
+                .or_else(|| {
+                    last_turn
+                        .and_then(|lt| lt.get("at"))
+                        .and_then(|v| v.as_f64())
+                })
+                .unwrap_or(0.0);
+            let activity = if last_state.contains("run") || last_state.contains("work") {
+                "running"
+            } else {
+                "idle"
+            };
+            let summary = if !last_reply.is_empty() {
+                truncate_chars(last_reply, 180)
+            } else {
+                String::new()
+            };
+
+            let mut m = BTreeMap::new();
+            m.insert("id".to_string(), JsonValue::Str(effective_id));
+            m.insert("orcaSessionId".to_string(), JsonValue::Str(orca_sid));
+            m.insert("nativeSessionId".to_string(), JsonValue::Str(native_sid));
+            m.insert("orcaTabId".to_string(), JsonValue::Str(tab_id));
+            m.insert("orcaWorkspaceId".to_string(), JsonValue::Str(ws_id.to_string()));
+            m.insert("harness".to_string(), JsonValue::Str(harness.to_string()));
+            m.insert("title".to_string(), JsonValue::Str(title));
+            m.insert("projectPath".to_string(), JsonValue::Str(project_path));
+            m.insert("summary".to_string(), JsonValue::Str(summary));
+            m.insert("updatedAt".to_string(), JsonValue::Number(updated_at));
+            m.insert(
+                "activityState".to_string(),
+                JsonValue::Str(activity.to_string()),
+            );
+            m.insert("turnCount".to_string(), JsonValue::Number(j_count as f64));
+            if !continued_from.is_empty() {
+                m.insert("continuedFrom".to_string(), JsonValue::Str(continued_from));
+            }
+            out.push(JsonValue::Object(m));
+        }
+    }
+    out
+}
+
+/// [ZH] 直接从 `agent-session-domain.db` 提取纯 Orca 原生会话的完整历史轮次（供中栏舞台回放仅存于 Orca 库中的对话）
+pub fn read_orca_domain_session_turns(base_home: &Path, session_lookup_id: &str) -> Vec<JsonValue> {
+    let clean_lookup = session_lookup_id
+        .strip_prefix("orca-")
+        .unwrap_or(session_lookup_id)
+        .trim();
+    if clean_lookup.is_empty() {
+        return Vec::new();
+    }
+    let db_path = resolve_orca_app_data_dir(base_home).join("agent-session-domain.db");
+    let Some(conn) = SqliteConn::open_query_only(&db_path, 600) else {
+        return Vec::new();
+    };
+
+    // 支持按 orca session_id 或 adopted_native_id 反查
+    let mut resolved_orca_sid = String::new();
+    let mut fallback_last_turn: Option<(String, String)> = None;
+    if let Some(r_stmt) = Stmt::prepare(
+        &conn,
+        "SELECT session_id, record_json FROM agent_session_records WHERE session_id = ?1 OR adopted_native_id = ?1 LIMIT 1",
+    ) {
+        if r_stmt.bind_str(1, clean_lookup) {
+            unsafe {
+                if sqlite3_step(r_stmt.ptr) == SQLITE_ROW {
+                    resolved_orca_sid = r_stmt.col_str(0);
+                    if let Ok(rec) = parse_json(&r_stmt.col_str(1)) {
+                        if let Some(lt) = rec.get("lastTurn") {
+                            let p = lt
+                                .get("prompt")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            let r = lt
+                                .get("reply")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if !p.is_empty() || !r.is_empty() {
+                                fallback_last_turn = Some((p, r));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if resolved_orca_sid.is_empty() {
+        resolved_orca_sid = clean_lookup.to_string();
+    }
+
+    let mut turns = Vec::new();
+    if let Some(j_stmt) = Stmt::prepare(
+        &conn,
+        "SELECT COALESCE(message_role, ''), COALESCE(prompt, ''), COALESCE(assistant_prose, '') FROM journal_items WHERE session_id = ?1 AND COALESCE(hidden, 0) = 0 AND COALESCE(subagent_row, 0) = 0 ORDER BY ordinal ASC",
+    ) {
+        if j_stmt.bind_str(1, &resolved_orca_sid) {
+            unsafe {
+                while sqlite3_step(j_stmt.ptr) == SQLITE_ROW {
+                    let role = j_stmt.col_str(0);
+                    let prompt = j_stmt.col_str(1);
+                    let prose = j_stmt.col_str(2);
+                    if !prompt.trim().is_empty() {
+                        let mut u = BTreeMap::new();
+                        u.insert("role".to_string(), JsonValue::Str("user".to_string()));
+                        u.insert(
+                            "body".to_string(),
+                            JsonValue::Str(prompt.trim().to_string()),
+                        );
+                        turns.push(JsonValue::Object(u));
+                    }
+                    if !prose.trim().is_empty() && role != "user" {
+                        let mut a = BTreeMap::new();
+                        a.insert("role".to_string(), JsonValue::Str("assistant".to_string()));
+                        a.insert("body".to_string(), JsonValue::Str(prose.trim().to_string()));
+                        turns.push(JsonValue::Object(a));
+                    }
+                }
+            }
+        }
+    }
+
+    if turns.is_empty() {
+        if let Some((p, r)) = fallback_last_turn {
+            if !p.is_empty() {
+                let mut u = BTreeMap::new();
+                u.insert("role".to_string(), JsonValue::Str("user".to_string()));
+                u.insert("body".to_string(), JsonValue::Str(p));
+                turns.push(JsonValue::Object(u));
+            }
+            if !r.is_empty() {
+                let mut a = BTreeMap::new();
+                a.insert("role".to_string(), JsonValue::Str("assistant".to_string()));
+                a.insert("body".to_string(), JsonValue::Str(r));
+                turns.push(JsonValue::Object(a));
+            }
+        }
+    }
+
+    turns
+}
+
+fn is_raw_subagent_placeholder_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    let Some(hex_part) = trimmed.strip_prefix("Antigravity ") else {
+        return false;
+    };
+    hex_part.len() == 8 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// [ZH] 事务级对齐 Orca `ai-vault`（`session-search.sqlite` + `session-parse-cache.v10.sqlite`）与 Antigravity `conversation_summaries.db`
+pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
+    let mut stats = BTreeMap::new();
+    let Ok(payload) = parse_json(payload_json) else {
+        stats.insert("ok".to_string(), JsonValue::Bool(false));
+        return JsonValue::Object(stats);
+    };
+
+    let Some(base_home_str) = payload.get("baseHome").and_then(|v| v.as_str()) else {
+        stats.insert("ok".to_string(), JsonValue::Bool(false));
+        return JsonValue::Object(stats);
+    };
+    let base_home = Path::new(base_home_str);
+    let heal_agy = payload
+        .get("healAgySummaries")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut subagent_prefixes = BTreeSet::new();
+    if let Some(arr) = payload.get("subagentPrefixes").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if s.len() >= 8 {
+                    subagent_prefixes.insert(s[..8].to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
+    // 构建规范项目目录表：按精确路径与末级目录名（用于自动收敛历史搬迁前的旧路径，如 `Desktop/静水流深` -> `Documents/Orca/静水流深`）
+    let mut canonical_paths: Vec<String> = Vec::new();
+    let mut canonical_by_basename: BTreeMap<String, String> = BTreeMap::new();
+    let mut basename_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut agy_project_id_by_path: BTreeMap<String, String> = BTreeMap::new();
+
+    if let Some(projs) = payload.get("projects").and_then(|v| v.as_array()) {
+        for p in projs {
+            let p_path = p
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .to_string();
+            if p_path.is_empty() || !Path::new(&p_path).is_dir() {
+                continue;
+            }
+            canonical_paths.push(p_path.clone());
+            if let Some(agy_pid) = p.get("agyProjectId").and_then(|v| v.as_str()) {
+                if !agy_pid.is_empty()
+                    && agy_pid != "outside-of-project"
+                    && agy_pid != "default-cli-project"
+                {
+                    agy_project_id_by_path.insert(p_path.to_ascii_lowercase(), agy_pid.to_string());
+                }
+            }
+            if let Some(base) = Path::new(&p_path).file_name().and_then(|n| n.to_str()) {
+                let key = base.to_ascii_lowercase();
+                *basename_counts.entry(key.clone()).or_insert(0) += 1;
+                canonical_by_basename.insert(key, p_path);
+            }
+        }
+    }
+
+    // 构建权威主会话映射：`id8 -> (canonicalProjectPath, cleanTitle)`
+    let mut session_map_by_id8: BTreeMap<String, (String, String)> = BTreeMap::new();
+    if let Some(sess_arr) = payload.get("sessions").and_then(|v| v.as_array()) {
+        for s in sess_arr {
+            let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if sid.len() < 8 {
+                continue;
+            }
+            let pref8 = sid[..8].to_ascii_lowercase();
+            if subagent_prefixes.contains(&pref8) {
+                continue;
+            }
+            let p_path = s
+                .get("projectPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .to_string();
+            let s_title = s
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            session_map_by_id8.insert(pref8, (p_path, s_title));
+        }
+    }
+
+    let remap_legacy_cwd = |old_cwd: &str| -> Option<String> {
+        let trimmed = old_cwd.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        // `.multi-harness-hub/Conversations` 只是独立草稿暂存夹，已有权威项目归属时用权威项目，否则不伪装成独立项目文件夹
+        if trimmed.ends_with("/.multi-harness-hub/Conversations") {
+            return None;
+        }
+        if Path::new(trimmed).is_dir() {
+            return None;
+        }
+        if let Some(base) = Path::new(trimmed).file_name().and_then(|n| n.to_str()) {
+            let bkey = base.to_ascii_lowercase();
+            if basename_counts.get(&bkey).copied() == Some(1) {
+                return canonical_by_basename.get(&bkey).cloned();
+            }
+        }
+        None
+    };
+
+    let mut vault_deleted = 0usize;
+    let mut vault_updated = 0usize;
+    let mut parse_cache_updated = 0usize;
+    let mut agy_healed = 0usize;
+
+    // 1) 对齐 Orca `ai-vault/session-search.sqlite`
+    let vault_dir = resolve_orca_app_data_dir(base_home).join("ai-vault");
+    let search_db_path = vault_dir.join("session-search.sqlite");
+    if let Some(conn) = SqliteConn::open_read_write(&search_db_path, 600) {
+        let mut to_delete_ids: Vec<i64> = Vec::new();
+        let mut to_update: Vec<(i64, Option<String>, Option<String>)> = Vec::new();
+        let mut seen_agent_sid: BTreeSet<(String, String)> = BTreeSet::new();
+
+        if let Some(sel) = Stmt::prepare(
+            &conn,
+            "SELECT id, agent, session_id, title, COALESCE(cwd, ''), message_count FROM sessions ORDER BY updated_at DESC, id DESC",
+        ) {
+            unsafe {
+                while sqlite3_step(sel.ptr) == SQLITE_ROW {
+                    let row_id = sel.col_i64(0);
+                    let agent = sel.col_str(1);
+                    let sid = sel.col_str(2);
+                    let cur_title = sel.col_str(3);
+                    let cur_cwd = sel.col_str(4);
+                    let msg_cnt = sel.col_i64(5);
+
+                    let pref8 = if sid.len() >= 8 {
+                        sid[..8].to_ascii_lowercase()
+                    } else {
+                        sid.to_ascii_lowercase()
+                    };
+
+                    // (a) 删除重复索引行、内部子代理行、以及 0/1 消息无目录的空白占位子代理行
+                    let dedup_key = (agent.clone(), sid.clone());
+                    let is_subagent = subagent_prefixes.contains(&pref8)
+                        || (cur_cwd.is_empty()
+                            && msg_cnt <= 2
+                            && is_raw_subagent_placeholder_title(&cur_title))
+                        || (msg_cnt == 0 && cur_title.trim().is_empty());
+                    if !seen_agent_sid.insert(dedup_key) || is_subagent {
+                        to_delete_ids.push(row_id);
+                        continue;
+                    }
+
+                    // (b) 修正缺失或已搬迁的 cwd 以及 `# Conversation Context` 污染标题
+                    let auth = session_map_by_id8.get(&pref8);
+                    let mut next_cwd: Option<String> = None;
+                    if let Some((auth_path, _)) = auth {
+                        if !auth_path.is_empty()
+                            && !auth_path.ends_with("/.multi-harness-hub/Conversations")
+                            && Path::new(auth_path).is_dir()
+                            && cur_cwd.trim_end_matches('/') != auth_path
+                        {
+                            next_cwd = Some(auth_path.clone());
+                        }
+                    }
+                    if next_cwd.is_none() && !cur_cwd.is_empty() {
+                        next_cwd = remap_legacy_cwd(&cur_cwd);
+                    }
+
+                    let mut next_title: Option<String> = None;
+                    let looks_polluted = cur_title.trim().is_empty()
+                        || cur_title.starts_with("# Conversation Context")
+                        || cur_title.starts_with("# Parallel Demand Context")
+                        || cur_title.starts_with("# [4D Session Continuation]")
+                        || cur_title.starts_with("<USER_REQUEST>");
+                    if looks_polluted {
+                        if let Some((_, auth_title)) = auth {
+                            if !auth_title.is_empty() && auth_title != &cur_title {
+                                next_title = Some(auth_title.clone());
+                            }
+                        }
+                        if next_title.is_none() {
+                            let (cleaned, _) = extract_clean_human_title(&cur_title);
+                            if !cleaned.is_empty() && cleaned != cur_title {
+                                next_title = Some(cleaned);
+                            }
+                        }
+                    }
+
+                    if next_cwd.is_some() || next_title.is_some() {
+                        to_update.push((row_id, next_cwd, next_title));
+                    }
+                }
+            }
+        }
+
+        if (!to_delete_ids.is_empty() || !to_update.is_empty()) && conn.exec("BEGIN IMMEDIATE;") {
+            if let Some(del_stmt) = Stmt::prepare(&conn, "DELETE FROM sessions WHERE id = ?1") {
+                for rid in &to_delete_ids {
+                    if del_stmt.bind_i64(1, *rid) && del_stmt.step_done() {
+                        vault_deleted += conn.changes();
+                    }
+                }
+            }
+            if let Some(upd_cwd_stmt) =
+                Stmt::prepare(&conn, "UPDATE sessions SET cwd = ?1, cwd_key = ?1 WHERE id = ?2")
+            {
+                for (rid, n_cwd, _) in &to_update {
+                    if let Some(c) = n_cwd {
+                        if upd_cwd_stmt.bind_str(1, c)
+                            && upd_cwd_stmt.bind_i64(2, *rid)
+                            && upd_cwd_stmt.step_done()
+                        {
+                            vault_updated += conn.changes();
+                        }
+                    }
+                }
+            }
+            if let Some(upd_ttl_stmt) =
+                Stmt::prepare(&conn, "UPDATE sessions SET title = ?1 WHERE id = ?2")
+            {
+                for (rid, _, n_ttl) in &to_update {
+                    if let Some(t) = n_ttl {
+                        if upd_ttl_stmt.bind_str(1, t)
+                            && upd_ttl_stmt.bind_i64(2, *rid)
+                            && upd_ttl_stmt.step_done()
+                        {
+                            vault_updated += conn.changes();
+                        }
+                    }
+                }
+            }
+            if vault_deleted > 0 || vault_updated > 0 {
+                let _ = conn.exec(
+                    "INSERT INTO meta(key, value) VALUES ('index_generation', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);",
+                );
+            }
+            let _ = conn.exec("COMMIT;");
+        }
+    }
+
+    // 2) 同步修正 `ai-vault/session-parse-cache.v10.sqlite`，防止 Orca 后台重扫时将旧路径/信封标题覆盖回来
+    let parse_cache_path = vault_dir.join("session-parse-cache.v10.sqlite");
+    if let Some(pconn) = SqliteConn::open_read_write(&parse_cache_path, 500) {
+        let mut row_patches: Vec<(String, String)> = Vec::new();
+        let mut scope_patches: Vec<(String, String)> = Vec::new();
+        let mut cache_deletes: Vec<String> = Vec::new();
+
+        if let Some(rsel) = Stmt::prepare(&pconn, "SELECT path, session FROM rows") {
+            unsafe {
+                while sqlite3_step(rsel.ptr) == SQLITE_ROW {
+                    let r_path = rsel.col_str(0);
+                    let r_json = rsel.col_str(1);
+                    let Ok(mut parsed) = parse_json(&r_json) else {
+                        continue;
+                    };
+                    let sid = parsed
+                        .get("sessionId")
+                        .or_else(|| parsed.get("session_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let pref8 = if sid.len() >= 8 {
+                        sid[..8].to_ascii_lowercase()
+                    } else {
+                        String::new()
+                    };
+                    if !pref8.is_empty() && subagent_prefixes.contains(&pref8) {
+                        cache_deletes.push(r_path);
+                        continue;
+                    }
+                    let cur_cwd = parsed
+                        .get("cwd")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let cur_title = parsed
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let auth = if !pref8.is_empty() {
+                        session_map_by_id8.get(&pref8)
+                    } else {
+                        None
+                    };
+
+                    let mut mutated = false;
+                    if let JsonValue::Object(ref mut obj) = parsed {
+                        let target_cwd = auth
+                            .and_then(|(ap, _)| {
+                                if !ap.is_empty()
+                                    && !ap.ends_with("/.multi-harness-hub/Conversations")
+                                    && Path::new(ap).is_dir()
+                                {
+                                    Some(ap.clone())
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| remap_legacy_cwd(&cur_cwd));
+                        if let Some(nc) = target_cwd {
+                            if nc != cur_cwd.trim_end_matches('/') {
+                                obj.insert("cwd".to_string(), JsonValue::Str(nc.clone()));
+                                if obj.contains_key("cwdKey") {
+                                    obj.insert("cwdKey".to_string(), JsonValue::Str(nc));
+                                }
+                                mutated = true;
+                            }
+                        }
+                        let polluted = cur_title.trim().is_empty()
+                            || cur_title.starts_with("# Conversation Context")
+                            || cur_title.starts_with("# Parallel Demand Context")
+                            || cur_title.starts_with("# [4D Session Continuation]");
+                        if polluted {
+                            if let Some((_, at)) = auth {
+                                if !at.is_empty() && at != &cur_title {
+                                    obj.insert("title".to_string(), JsonValue::Str(at.clone()));
+                                    mutated = true;
+                                }
+                            }
+                        }
+                    }
+                    if mutated {
+                        row_patches.push((r_path, parsed.to_json_string()));
+                    }
+                }
+            }
+        }
+
+        if let Some(ssel) = Stmt::prepare(&pconn, "SELECT path, COALESCE(cwd, '') FROM scope_cwds")
+        {
+            unsafe {
+                while sqlite3_step(ssel.ptr) == SQLITE_ROW {
+                    let s_path = ssel.col_str(0);
+                    let s_cwd = ssel.col_str(1);
+                    if let Some(nc) = remap_legacy_cwd(&s_cwd) {
+                        scope_patches.push((s_path, nc));
+                    }
+                }
+            }
+        }
+
+        if (!cache_deletes.is_empty() || !row_patches.is_empty() || !scope_patches.is_empty())
+            && pconn.exec("BEGIN IMMEDIATE;")
+        {
+            if let Some(cdel) = Stmt::prepare(&pconn, "DELETE FROM rows WHERE path = ?1") {
+                for p in &cache_deletes {
+                    if cdel.bind_str(1, p) && cdel.step_done() {
+                        parse_cache_updated += pconn.changes();
+                    }
+                }
+            }
+            if let Some(rupd) = Stmt::prepare(&pconn, "UPDATE rows SET session = ?1 WHERE path = ?2")
+            {
+                for (p, j) in &row_patches {
+                    if rupd.bind_str(1, j) && rupd.bind_str(2, p) && rupd.step_done() {
+                        parse_cache_updated += pconn.changes();
+                    }
+                }
+            }
+            if let Some(supd) =
+                Stmt::prepare(&pconn, "UPDATE scope_cwds SET cwd = ?1 WHERE path = ?2")
+            {
+                for (p, nc) in &scope_patches {
+                    if supd.bind_str(1, nc) && supd.bind_str(2, p) && supd.step_done() {
+                        parse_cache_updated += pconn.changes();
+                    }
+                }
+            }
+            let _ = pconn.exec("COMMIT;");
+        }
+    }
+
+    // 3) 可选同步净化 Antigravity `conversation_summaries.db`（使 VS Code 原生 Antigravity 面板与 Orca 双端彻底消灭 `# Conversation Context...` 独立散落卡片）
+    if heal_agy {
+        let agy_db_path = base_home
+            .join(".gemini")
+            .join("antigravity")
+            .join("conversation_summaries.db");
+        if let Some(aconn) = SqliteConn::open_read_write(&agy_db_path, 500) {
+            // 先扫描已有真实 project_id -> workspace_uris 对应表
+            if let Some(psel) = Stmt::prepare(
+                &aconn,
+                "SELECT project_id, workspace_uris FROM conversation_summaries WHERE nesting_depth = 0 AND project_id != '' AND project_id != 'outside-of-project' AND project_id != 'default-cli-project'",
+            ) {
+                unsafe {
+                    while sqlite3_step(psel.ptr) == SQLITE_ROW {
+                        let pid = psel.col_str(0);
+                        let ws_raw = psel.col_str(1);
+                        if let Ok(JsonValue::Array(uris)) = parse_json(&ws_raw) {
+                            if let Some(first_u) = uris.first().and_then(|v| v.as_str()) {
+                                let fs_p = first_u
+                                    .strip_prefix("file://")
+                                    .unwrap_or(first_u)
+                                    .trim_end_matches('/')
+                                    .to_ascii_lowercase();
+                                if !fs_p.is_empty() && !fs_p.contains("/.multi-harness-hub/") {
+                                    agy_project_id_by_path.entry(fs_p).or_insert(pid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut agy_deletes: Vec<String> = Vec::new();
+            let mut agy_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+
+            if let Some(asel) = Stmt::prepare(
+                &aconn,
+                "SELECT conversation_id, title, preview, project_id, workspace_uris, step_count FROM conversation_summaries WHERE nesting_depth = 0",
+            ) {
+                unsafe {
+                    while sqlite3_step(asel.ptr) == SQLITE_ROW {
+                        let cid = asel.col_str(0);
+                        let title = asel.col_str(1);
+                        let preview = asel.col_str(2);
+                        let pid = asel.col_str(3);
+                        let ws_raw = asel.col_str(4);
+                        let steps = asel.col_i64(5);
+
+                        if steps == 0
+                            && title.trim().is_empty()
+                            && preview.trim().is_empty()
+                            && pid == "default-cli-project"
+                        {
+                            agy_deletes.push(cid);
+                            continue;
+                        }
+
+                        let pref8 = if cid.len() >= 8 {
+                            cid[..8].to_ascii_lowercase()
+                        } else {
+                            continue;
+                        };
+                        let auth = session_map_by_id8.get(&pref8);
+
+                        let mut next_title: Option<String> = None;
+                        let candidate = if !title.trim().is_empty() {
+                            title.trim()
+                        } else {
+                            preview.trim()
+                        };
+                        if candidate.is_empty()
+                            || candidate.starts_with("# Conversation Context")
+                            || candidate.starts_with("# Parallel Demand Context")
+                            || candidate.starts_with("# [4D Session Continuation]")
+                        {
+                            if let Some((_, at)) = auth {
+                                if !at.is_empty()
+                                    && !at.starts_with("# Conversation Context")
+                                    && at != title.trim()
+                                {
+                                    next_title = Some(at.clone());
+                                }
+                            }
+                        }
+
+                        let mut next_pid: Option<String> = None;
+                        if pid == "default-cli-project" || pid.is_empty() {
+                            let mut ws_path_lower = String::new();
+                            if let Ok(JsonValue::Array(uris)) = parse_json(&ws_raw) {
+                                if let Some(u) = uris.first().and_then(|v| v.as_str()) {
+                                    ws_path_lower = decode_percent_uri_path(
+                                        u.strip_prefix("file://").unwrap_or(u),
+                                    )
+                                    .trim_end_matches('/')
+                                    .to_ascii_lowercase();
+                                }
+                            }
+                            if ws_path_lower.is_empty() {
+                                if let Some((ap, _)) = auth {
+                                    ws_path_lower = ap.to_ascii_lowercase();
+                                }
+                            }
+                            if !ws_path_lower.is_empty() {
+                                if let Some(real_pid) = agy_project_id_by_path.get(&ws_path_lower) {
+                                    next_pid = Some(real_pid.clone());
+                                }
+                            }
+                        }
+
+                        if next_title.is_some() || next_pid.is_some() {
+                            agy_updates.push((cid, next_title, next_pid));
+                        }
+                    }
+                }
+            }
+
+            if (!agy_deletes.is_empty() || !agy_updates.is_empty()) && aconn.exec("BEGIN IMMEDIATE;")
+            {
+                if let Some(adel) = Stmt::prepare(
+                    &aconn,
+                    "DELETE FROM conversation_summaries WHERE conversation_id = ?1",
+                ) {
+                    for cid in &agy_deletes {
+                        if adel.bind_str(1, cid) && adel.step_done() {
+                            agy_healed += aconn.changes();
+                        }
+                    }
+                }
+                if let Some(at_upd) = Stmt::prepare(
+                    &aconn,
+                    "UPDATE conversation_summaries SET title = ?1, preview = ?1 WHERE conversation_id = ?2",
+                ) {
+                    for (cid, n_ttl, _) in &agy_updates {
+                        if let Some(t) = n_ttl {
+                            if at_upd.bind_str(1, t)
+                                && at_upd.bind_str(2, cid)
+                                && at_upd.step_done()
+                            {
+                                agy_healed += aconn.changes();
+                            }
+                        }
+                    }
+                }
+                if let Some(ap_upd) = Stmt::prepare(
+                    &aconn,
+                    "UPDATE conversation_summaries SET project_id = ?1 WHERE conversation_id = ?2",
+                ) {
+                    for (cid, _, n_pid) in &agy_updates {
+                        if let Some(p) = n_pid {
+                            if ap_upd.bind_str(1, p)
+                                && ap_upd.bind_str(2, cid)
+                                && ap_upd.step_done()
+                            {
+                                agy_healed += aconn.changes();
+                            }
+                        }
+                    }
+                }
+                let _ = aconn.exec("COMMIT;");
+            }
+        }
+    }
+
+    stats.insert("ok".to_string(), JsonValue::Bool(true));
+    stats.insert(
+        "vaultDeleted".to_string(),
+        JsonValue::Number(vault_deleted as f64),
+    );
+    stats.insert(
+        "vaultUpdated".to_string(),
+        JsonValue::Number(vault_updated as f64),
+    );
+    stats.insert(
+        "parseCacheUpdated".to_string(),
+        JsonValue::Number(parse_cache_updated as f64),
+    );
+    stats.insert(
+        "agyHealed".to_string(),
+        JsonValue::Number(agy_healed as f64),
+    );
+    JsonValue::Object(stats)
+}
+
+fn decode_percent_uri_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = hex_val(bytes[i + 1]);
+            let h2 = hex_val(bytes[i + 2]);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push((a << 4) | b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}

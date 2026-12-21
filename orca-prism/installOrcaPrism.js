@@ -27,6 +27,7 @@ const {
 const { HOME } = require("../src/core/workspacePaths");
 const { findBinary } = require("../src/core/cliProcesses");
 const { atomicWriteTextSync } = require("../src/core/fileStore");
+const { ensureRustCoreDaemon } = require("../src/core/rustBridge");
 
 const REPO_DAEMON_SCRIPT = path.join(__dirname, "orcaPrismDaemon.js");
 const LAUNCH_AGENT_LABEL = "com.open-harness.orca-prism";
@@ -482,6 +483,8 @@ async function deployOrcaPrism({
 } = {}) {
   stopRunningDaemon(baseHome);
   const pluginRes = installOrcaPluginLocally({ baseHome });
+  const rustCoreRes =
+    baseHome === HOME ? await ensureRustCoreDaemon({ baseHome }).catch(() => ({ ok: false })) : { ok: false };
   const launcherPath = buildMacLauncherAppBundle({ baseHome, customDir: customLauncherDir });
   const relauncherAppPath = process.platform === "darwin" ? ensureDetachedOrcaRelauncherApp(baseHome) : "";
   const plistPath = installAgent && baseHome === HOME ? installLaunchAgent({ baseHome }) : "";
@@ -546,6 +549,7 @@ async function deployOrcaPrism({
 
   return {
     pluginRes,
+    rustCoreRes,
     launcherPath,
     relauncherAppPath,
     plistPath,

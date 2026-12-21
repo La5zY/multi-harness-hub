@@ -22,6 +22,7 @@ const {
 } = require("../../src/core/gitWorkspace");
 const { buildUniversalFileDiff } = require("../../src/core/universalDocumentDiff");
 const { listDirectoryEntries, statToken } = require("../../src/core/fileChangeCache");
+const { ensureRustCoreDaemon, readOrcaDomainSessionTurnsAsync } = require("../../src/core/rustBridge");
 const {
   buildCrossHarnessBoard,
   buildVisualDashboardSnapshot,
@@ -964,7 +965,7 @@ function createOrcaHubController(orca, options = {}) {
   const briefingImageCache = new Map();
   const briefingImageInflight = new Map();
   const MAX_BRIEFING_IMG_BYTES = 3800000;
-  const MAX_BRIEFING_CACHE_ENTRIES = 28;
+  const MAX_BRIEFING_CACHE_ENTRIES = 12;
 
   function isSafePublicHttpsImageUrl(rawUrl) {
     let u;
@@ -3441,12 +3442,14 @@ function createOrcaHubController(orca, options = {}) {
               };
             }
           } else if (state.embeddedPrismActive && !rawSid.startsWith("orca:")) {
+            const preloadedOrcaTurns = await readOrcaDomainSessionTurnsAsync(baseHome, rawSid);
             const fallbackPayload = buildOrcaConversationOpenPayload(
               {
                 id: rawSid,
                 harness: targetHarness,
                 title: String(msg.title || rawSid),
                 projectPath: targetProjectPath,
+                _preloadedOrcaTurns: preloadedOrcaTurns,
               },
               {
                 projectPath: targetProjectPath,
@@ -4980,16 +4983,19 @@ function createOrcaHubController(orca, options = {}) {
         };
       const payload = buildOrcaConversationOpenPayload(found, { projectPath, baseHome });
       const recentTurns = Array.isArray(payload?.turns) ? payload.turns.slice(-8) : [];
-      const ctxLines = [
-        `# Conversation Context (${title || sessionId})`,
-        ...recentTurns
-          .filter((t) => t && t.body && t.body !== userBody)
-          .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${String(t.body).slice(0, 600)}`),
-        "",
-        "## Current User Message",
+      // 首行直接放置用户真实请求，使所有模型 CLI、VS Code 原生会话库与 Orca ai-vault 天然以真实人类指令作为会话标题，永不产生 `# Conversation Context (...)` 污染
+      const safeOrigin = String(title || sessionId || "").replace(/"/g, "'");
+      const historyLines = recentTurns
+        .filter((t) => t && t.body && t.body !== userBody)
+        .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${String(t.body).slice(0, 600)}`);
+      if (!historyLines.length) return prompt;
+      return [
         prompt,
-      ];
-      return ctxLines.join("\n");
+        "",
+        `<prior_conversation_context origin="${safeOrigin}">`,
+        ...historyLines,
+        "</prior_conversation_context>",
+      ].join("\n");
     };
 
     const attachmentHints = extractPromptAttachmentHints(prompt, projectPath);
@@ -5397,14 +5403,15 @@ function createOrcaHubController(orca, options = {}) {
         );
         const recent = Array.isArray(payload?.turns) ? payload.turns.slice(-4) : [];
         if (recent.length > 0) {
+          const safeOrigin = String(parentTitle || parentSessionId || "").replace(/"/g, "'");
           contextualPrompt = [
-            `# Parallel Demand Context (${parentTitle || parentSessionId})`,
+            prompt,
+            "",
+            `<prior_conversation_context origin="${safeOrigin}" mode="parallel">`,
             ...recent
               .filter((t) => t && t.body)
               .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${String(t.body).slice(0, 420)}`),
-            "",
-            "## Parallel Task",
-            prompt,
+            "</prior_conversation_context>",
           ].join("\n");
         }
       } catch {}
@@ -5607,6 +5614,10 @@ async function activate(orca, options = {}) {
   const effectiveHome = options.baseHome || HOME;
   const pluginRoot = options.pluginRoot || path.resolve(__dirname, "..");
   const isRealOrcaRuntime = options.allowOrcaCli !== false && effectiveHome === HOME;
+
+  if (isRealOrcaRuntime) {
+    void ensureRustCoreDaemon({ baseHome: effectiveHome, searchRoot: pluginRoot }).catch(() => {});
+  }
 
   // 在真实 Orca 插件宿主内自动启动嵌入式跨平台 Orca Prism 深度耦合网关（写入 ownerKind: "embedded-plugin" 后独立守护进程自动静默让出，无需 SIGTERM 触发 launchd 重启）
   if (isRealOrcaRuntime && options.enableEmbeddedPrism !== false) {

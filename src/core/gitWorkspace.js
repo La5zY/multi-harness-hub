@@ -189,7 +189,7 @@ function findGitRoot(targetPath) {
     cur = parent;
   }
 
-  if (rootLookupCache.size > 512) {
+  if (rootLookupCache.size > 128) {
     const oldest = rootLookupCache.keys().next().value;
     rootLookupCache.delete(oldest);
   }
@@ -486,7 +486,7 @@ function getRepoGitSnapshot(repoRoot, { force = false } = {}) {
     worktrees,
   };
 
-  if (repoSnapshotCache.size > 64) {
+  if (repoSnapshotCache.size > 24) {
     const oldest = repoSnapshotCache.keys().next().value;
     repoSnapshotCache.delete(oldest);
   }
@@ -1205,7 +1205,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     files: detailedFiles.slice(0, 60),
   };
 
-  if (projectRadarCache.size > 64) {
+  if (projectRadarCache.size > 24) {
     const oldest = projectRadarCache.keys().next().value;
     projectRadarCache.delete(oldest);
   }

@@ -33,6 +33,7 @@ const {
   toIdAllowSet,
 } = require("../core/sessionRecords");
 const { computeStepTokensPerSec } = require("../core/tokenTelemetry");
+const rustBridge = require("../core/rustBridge");
 const { isNoiseFilePath } = require("../core/sessionFiles");
 const { readProjectTopology } = require("../core/projectFolderStore");
 const { withFileLockSync, atomicWriteTextSync } = require("../core/fileStore");
@@ -506,13 +507,41 @@ class AntigravityProvider extends BaseProvider {
     ];
   }
 
-  // 从主会话 transcript.jsonl 增量提取：(1) 被 SQLite 截断的跨会话续接真实指令标题；(2) 该主会话派生的结构化子代理树（`invoke_subagent`）
+  // 从主会话 transcript.jsonl 或 Antigravity 2.0 `conversations/<uuid>.db` 增量提取：(1) 跨会话续接真实指令标题；(2) 该主会话派生的结构化子代理树（`invoke_subagent`）
   _inspectTranscriptEnvelopeAndSubagents(conversationId, childSubagentMetaById = new Map()) {
+    const extractUserEnvelope = (rawContent) => {
+      const reqM = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+      let body = (reqM ? reqM[1] : rawContent).trim();
+      if (!reqM && /^<USER_REQUEST>/i.test(body)) {
+        body = body.replace(/^<USER_REQUEST>\s*/i, "").replace(/<USER_SETTINGS_CHANGE>[\s\S]*$/i, "").trim();
+      }
+      return parseContextEnvelopeMeta(body);
+    };
     const candidates = [this._brainDir, this._cliBrainDir]
       .filter(Boolean)
       .map((root) => path.join(root, conversationId, ".system_generated", "logs", "transcript.jsonl"));
     const tLog = candidates.find((p) => fs.existsSync(p)) || "";
-    if (!tLog) return { recoveredPrompt: "", continuedFrom: "", subagents: [] };
+    if (!tLog) {
+      const dbDir = this._dbPath ? path.join(path.dirname(this._dbPath), "conversations") : "";
+      const convDb = dbDir ? path.join(dbDir, `${conversationId}.db`) : "";
+      if (convDb && fs.existsSync(convDb)) {
+        const dbSig = statToken(convDb);
+        const cachedDb = this._fileCache.get(`envdb:${conversationId}`, dbSig);
+        if (cachedDb) return cachedDb;
+        const firstUserRaw = rustBridge.inspectAgyDbFirstUserTurn(convDb);
+        let recoveredPrompt = "";
+        let continuedFrom = "";
+        if (firstUserRaw) {
+          const envMeta = extractUserEnvelope(firstUserRaw);
+          recoveredPrompt = envMeta.prompt || "";
+          continuedFrom = envMeta.continuedFrom || "";
+        }
+        const out = { recoveredPrompt, continuedFrom, subagents: [] };
+        this._fileCache.set(`envdb:${conversationId}`, dbSig, out);
+        return out;
+      }
+      return { recoveredPrompt: "", continuedFrom: "", subagents: [] };
+    }
     const sig = statToken(tLog);
     if (sig === "0") return { recoveredPrompt: "", continuedFrom: "", subagents: [] };
     const cachedCore = this._fileCache.get(`envsub:${conversationId}`, sig);
@@ -524,14 +553,6 @@ class AntigravityProvider extends BaseProvider {
       try {
         const slices = readFileHeadTailUtf8(tLog, 48 * 1024, 96 * 1024);
         const headLines = (slices?.head || "").split(/\r?\n/);
-        const extractUserEnvelope = (rawContent) => {
-          const reqM = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-          let body = (reqM ? reqM[1] : rawContent).trim();
-          if (!reqM && /^<USER_REQUEST>/i.test(body)) {
-            body = body.replace(/^<USER_REQUEST>\s*/i, "").replace(/<USER_SETTINGS_CHANGE>[\s\S]*$/i, "").trim();
-          }
-          return parseContextEnvelopeMeta(body);
-        };
         for (const line of headLines) {
           if (!line.startsWith("{")) continue;
           try {
@@ -957,27 +978,35 @@ class AntigravityProvider extends BaseProvider {
       }
 
       const rawProjectId = String(row.project_id || "").trim();
-      const updatedAt = parseTimestampMs(row.last_modified_time);
+      const rawStepCount = Number(row.step_count) || 0;
       const rawCandidateTitle = String(ann.title || row.title || row.preview || "").trim();
+      if (rawStepCount === 0 && !rawCandidateTitle && (rawProjectId === "default-cli-project" || !rawProjectId)) {
+        continue;
+      }
+      const updatedAt = parseTimestampMs(row.last_modified_time);
       const transcriptMeta = this._inspectTranscriptEnvelopeAndSubagents(id, childSubagentMetaById);
       const effectiveRawTitle =
         !ann.title &&
-        /^#\s*(?:Conversation Context|Parallel Demand Context|\[4D Session Continuation\])/i.test(rawCandidateTitle) &&
-        transcriptMeta.recoveredPrompt
+        ((!rawCandidateTitle ||
+          /^#\s*(?:Conversation Context|Parallel Demand Context|\[4D Session Continuation\])/i.test(rawCandidateTitle) ||
+          rawCandidateTitle.includes("<prior_conversation_context")) &&
+          transcriptMeta.recoveredPrompt)
           ? transcriptMeta.recoveredPrompt
           : rawCandidateTitle;
       const title = cleanTitle(effectiveRawTitle, `Antigravity (${id.slice(0, 8)})`);
+      const isCliWorkspaceScoped =
+        Boolean(folderPath) &&
+        !isStandaloneScratchDir(folderPath, inferredHome, { explicitProject: true }) &&
+        (rawProjectId === "default-cli-project" ||
+          (!rawProjectId && /CLI/i.test(String(row.source || ""))));
       const isExplicitStandalone =
         rawProjectId === "outside-of-project" ||
-        rawProjectId === "default-cli-project" ||
+        (rawProjectId === "default-cli-project" && !isCliWorkspaceScoped) ||
         (folderPath && isStandaloneScratchDir(folderPath, inferredHome, { explicitProject: true }));
 
-      // 只有明确带有真实 `project_id` 的对话才归入对应 Project；
-      // 普通对话（无 `project_id`、`outside-of-project`、`default-cli-project` 或独立对话中立目录）一律留在独立对话（CONVERSATIONS），
-      // 绝不因为带有打开窗口路径 `workspace_uris` 就随意塞进既有项目或伪造 `ws:*` 套壳项目。
       let projKey = "";
-      if (!isExplicitStandalone && rawProjectId) {
-        if (projectsMap.has(rawProjectId)) {
+      if (!isExplicitStandalone && (rawProjectId || isCliWorkspaceScoped)) {
+        if (rawProjectId && rawProjectId !== "default-cli-project" && projectsMap.has(rawProjectId)) {
           projKey = rawProjectId;
         } else if (folderPath) {
           for (const [k, p] of projectsMap.entries()) {
@@ -1035,6 +1064,7 @@ class AntigravityProvider extends BaseProvider {
         subagents: transcriptMeta.subagents,
         continuedFrom: transcriptMeta.continuedFrom,
       });
+      if (isCliWorkspaceScoped) session._isCliWorkspaceScoped = true;
       sessions.push(session);
       proj.sessions.push(session);
       if (finalUpdatedAt > proj.updatedAt) proj.updatedAt = finalUpdatedAt;

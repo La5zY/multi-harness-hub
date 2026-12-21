@@ -1,0 +1,487 @@
+//! [ZH] 原生只读 `libsqlite3` C FFI 与 Antigravity 2.0 `steps.step_payload` Wire-Level Protobuf 零子进程解码器
+//! [EN] Direct read-only `libsqlite3` C FFI & Antigravity 2.0 `steps.step_payload` wire-level Protobuf decoder (zero child processes).
+
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int, c_void};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use crate::json::JsonValue;
+
+#[repr(C)]
+struct Sqlite3 {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct Sqlite3Stmt {
+    _private: [u8; 0],
+}
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_ROW: c_int = 100;
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
+const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
+const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
+
+extern "C" {
+    fn sqlite3_open_v2(
+        filename: *const c_char,
+        ppDb: *mut *mut Sqlite3,
+        flags: c_int,
+        zVfs: *const c_char,
+    ) -> c_int;
+    fn sqlite3_exec(
+        db: *mut Sqlite3,
+        sql: *const c_char,
+        callback: *const c_void,
+        arg: *mut c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_busy_timeout(db: *mut Sqlite3, ms: c_int) -> c_int;
+    fn sqlite3_prepare_v2(
+        db: *mut Sqlite3,
+        zSql: *const c_char,
+        nByte: c_int,
+        ppStmt: *mut *mut Sqlite3Stmt,
+        pzTail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, iCol: c_int) -> i64;
+    fn sqlite3_column_blob(stmt: *mut Sqlite3Stmt, iCol: c_int) -> *const c_void;
+    fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, iCol: c_int) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, iCol: c_int) -> c_int;
+    fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_close_v2(db: *mut Sqlite3) -> c_int;
+}
+
+struct ReadOnlyDb {
+    ptr: *mut Sqlite3,
+}
+
+impl ReadOnlyDb {
+    fn open(path: &Path, busy_ms: c_int) -> Option<Self> {
+        if !path.is_file() {
+            return None;
+        }
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        unsafe {
+            let mut db: *mut Sqlite3 = std::ptr::null_mut();
+            // WAL 模式数据库在 `-shm` 尚未落盘时，SQLITE_OPEN_READONLY 会因无法映射共享内存索引返回 SQLITE_CANTOPEN；
+            // 优先以 READWRITE 打开并立即执行 `PRAGMA query_only = ON` 锁死只读，无写权限目录自动回退 READONLY。
+            let mut rc = sqlite3_open_v2(
+                c_path.as_ptr(),
+                &mut db,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX,
+                std::ptr::null(),
+            );
+            if rc != SQLITE_OK || db.is_null() {
+                if !db.is_null() {
+                    let _ = sqlite3_close_v2(db);
+                    db = std::ptr::null_mut();
+                }
+                rc = sqlite3_open_v2(
+                    c_path.as_ptr(),
+                    &mut db,
+                    SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX,
+                    std::ptr::null(),
+                );
+            }
+            if rc != SQLITE_OK || db.is_null() {
+                if !db.is_null() {
+                    let _ = sqlite3_close_v2(db);
+                }
+                return None;
+            }
+            let _ = sqlite3_busy_timeout(db, busy_ms);
+            let _ = sqlite3_exec(
+                db,
+                b"PRAGMA query_only = ON;\0".as_ptr() as *const c_char,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            Some(Self { ptr: db })
+        }
+    }
+}
+
+impl Drop for ReadOnlyDb {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                let _ = sqlite3_close_v2(self.ptr);
+            }
+        }
+    }
+}
+
+struct StmtGuard {
+    ptr: *mut Sqlite3Stmt,
+}
+
+impl StmtGuard {
+    fn prepare(db: &ReadOnlyDb, sql: &str) -> Option<Self> {
+        let c_sql = CString::new(sql).ok()?;
+        unsafe {
+            let mut stmt: *mut Sqlite3Stmt = std::ptr::null_mut();
+            let rc = sqlite3_prepare_v2(
+                db.ptr,
+                c_sql.as_ptr(),
+                -1,
+                &mut stmt,
+                std::ptr::null_mut(),
+            );
+            if rc != SQLITE_OK || stmt.is_null() {
+                if !stmt.is_null() {
+                    let _ = sqlite3_finalize(stmt);
+                }
+                return None;
+            }
+            Some(Self { ptr: stmt })
+        }
+    }
+}
+
+impl Drop for StmtGuard {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                let _ = sqlite3_finalize(self.ptr);
+            }
+        }
+    }
+}
+
+/// [ZH] 直接从 `conversation_summaries.db` 提取 `nesting_depth > 0 OR killed = 1` 的子代理 8 位前缀（零 `sqlite3` 子进程）
+pub fn collect_subagent_prefixes_from_summaries_db(db_path: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(db) = ReadOnlyDb::open(db_path, 400) else {
+        return out;
+    };
+    let Some(stmt) = StmtGuard::prepare(
+        &db,
+        "SELECT conversation_id FROM conversation_summaries WHERE nesting_depth > 0 OR killed = 1",
+    ) else {
+        return out;
+    };
+    unsafe {
+        while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+            let txt_ptr = sqlite3_column_text(stmt.ptr, 0);
+            let len = sqlite3_column_bytes(stmt.ptr, 0);
+            if !txt_ptr.is_null() && len >= 8 {
+                let slice = std::slice::from_raw_parts(txt_ptr, len as usize);
+                if let Ok(s) = std::str::from_utf8(slice) {
+                    let trimmed = s.trim();
+                    if trimmed.len() >= 8 {
+                        out.push(trimmed[..8].to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+enum ProtoField<'a> {
+    Varint { field_no: u32, val: u64 },
+    Bytes { field_no: u32, data: &'a [u8] },
+}
+
+fn read_varint(buf: &[u8], mut offset: usize) -> Option<(u64, usize)> {
+    let mut val: u64 = 0;
+    let mut shift: u32 = 0;
+    while offset < buf.len() && shift <= 63 {
+        let byte = buf[offset];
+        offset += 1;
+        val |= ((byte & 0x7f) as u64) << shift;
+        if (byte & 0x80) == 0 {
+            return Some((val, offset));
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn parse_proto_fields(buf: &[u8]) -> Vec<ProtoField<'_>> {
+    let mut fields = Vec::new();
+    let mut offset = 0usize;
+    while offset < buf.len() {
+        let Some((tag, next_off)) = read_varint(buf, offset) else {
+            break;
+        };
+        if tag == 0 {
+            break;
+        }
+        offset = next_off;
+        let field_no = (tag >> 3) as u32;
+        let wire_type = (tag & 0x07) as u32;
+        if field_no == 0 {
+            break;
+        }
+        match wire_type {
+            0 => {
+                let Some((v, nx)) = read_varint(buf, offset) else {
+                    break;
+                };
+                offset = nx;
+                fields.push(ProtoField::Varint { field_no, val: v });
+            }
+            1 => {
+                if offset + 8 > buf.len() {
+                    break;
+                }
+                offset += 8;
+            }
+            2 => {
+                let Some((len_u64, nx)) = read_varint(buf, offset) else {
+                    break;
+                };
+                let len = len_u64 as usize;
+                if nx.saturating_add(len) > buf.len() {
+                    break;
+                }
+                fields.push(ProtoField::Bytes {
+                    field_no,
+                    data: &buf[nx..nx + len],
+                });
+                offset = nx + len;
+            }
+            5 => {
+                if offset + 4 > buf.len() {
+                    break;
+                }
+                offset += 4;
+            }
+            _ => break,
+        }
+    }
+    fields
+}
+
+/// [ZH] Howard Hinnant 无损公历算法：将 Unix 毫秒时间戳格式化为标准 ISO-8601 `YYYY-MM-DDTHH:MM:SS.mmmZ`
+pub fn format_unix_ms_iso8601(ms: i64) -> String {
+    let sec_total = ms.div_euclid(1000);
+    let millis = ms.rem_euclid(1000);
+    let days = sec_total.div_euclid(86_400);
+    let sod = sec_total.rem_euclid(86_400);
+    let hour = sod / 3600;
+    let minute = (sod % 3600) / 60;
+    let second = sod % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        year, m, d, hour, minute, second, millis
+    )
+}
+
+pub fn decode_proto_timestamp_iso(meta_bytes: &[u8]) -> String {
+    for mf in parse_proto_fields(meta_bytes) {
+        if let ProtoField::Bytes { field_no: 1, data } = mf {
+            let mut sec: u64 = 0;
+            let mut nanos: u64 = 0;
+            for tf in parse_proto_fields(data) {
+                if let ProtoField::Varint { field_no, val } = tf {
+                    if field_no == 1 {
+                        sec = val;
+                    } else if field_no == 2 {
+                        nanos = val;
+                    }
+                }
+            }
+            if sec > 946_684_800 && sec < 4_102_444_800 {
+                let ms = (sec as i64) * 1000 + ((nanos / 1_000_000) as i64);
+                return format_unix_ms_iso8601(ms);
+            }
+        }
+    }
+    String::new()
+}
+
+/// [ZH] 原生零子进程解码单帧 Antigravity Protobuf Step BLOB（精确匹配 `step_type` 14 用户帧与 15 助手思维链/工具/回复帧）
+pub fn decode_single_agy_step_blob(step_type: i64, blob: &[u8]) -> Option<JsonValue> {
+    if blob.is_empty() {
+        return None;
+    }
+    let top_fields = parse_proto_fields(blob);
+    let mut step_ts = String::new();
+    for f in &top_fields {
+        if let ProtoField::Bytes { field_no: 5, data } = f {
+            if step_ts.is_empty() {
+                step_ts = decode_proto_timestamp_iso(data);
+            }
+        }
+    }
+
+    if step_type == 14 {
+        let mut raw_user = String::new();
+        for f in &top_fields {
+            if let ProtoField::Bytes { field_no: 19, data } = f {
+                let mut fallback_chunk = String::new();
+                for uf in parse_proto_fields(data) {
+                    match uf {
+                        ProtoField::Bytes {
+                            field_no: 2,
+                            data: ubytes,
+                        } if !ubytes.is_empty() => {
+                            raw_user = String::from_utf8_lossy(ubytes).into_owned();
+                            break;
+                        }
+                        ProtoField::Bytes {
+                            field_no: 1,
+                            data: cbytes,
+                        } if fallback_chunk.is_empty() && !cbytes.is_empty() => {
+                            for cf in parse_proto_fields(cbytes) {
+                                if let ProtoField::Bytes {
+                                    field_no: 1,
+                                    data: inner,
+                                } = cf
+                                {
+                                    if !inner.is_empty() {
+                                        fallback_chunk = String::from_utf8_lossy(inner).into_owned();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if raw_user.is_empty() && !fallback_chunk.is_empty() {
+                    raw_user = fallback_chunk;
+                }
+            }
+        }
+        if raw_user.is_empty() {
+            return None;
+        }
+        let mut obj = BTreeMap::new();
+        obj.insert("stepType".to_string(), JsonValue::Number(14.0));
+        obj.insert("timestamp".to_string(), JsonValue::Str(step_ts));
+        obj.insert("rawUser".to_string(), JsonValue::Str(raw_user));
+        return Some(JsonValue::Object(obj));
+    }
+
+    if step_type == 15 {
+        let mut thoughts = Vec::new();
+        let mut tools = Vec::new();
+        let mut raw_reply = String::new();
+        let mut fallback_reply = String::new();
+
+        for f in &top_fields {
+            if let ProtoField::Bytes { field_no: 20, data } = f {
+                for pf in parse_proto_fields(data) {
+                    match pf {
+                        ProtoField::Bytes {
+                            field_no: 3,
+                            data: tbytes,
+                        } if !tbytes.is_empty() => {
+                            thoughts.push(JsonValue::Str(
+                                String::from_utf8_lossy(tbytes).into_owned(),
+                            ));
+                        }
+                        ProtoField::Bytes {
+                            field_no: 7,
+                            data: cbytes,
+                        } if !cbytes.is_empty() => {
+                            let mut tool_name = String::new();
+                            let mut tool_args = String::new();
+                            for tf in parse_proto_fields(cbytes) {
+                                if let ProtoField::Bytes {
+                                    field_no: 2,
+                                    data: nb,
+                                } = tf
+                                {
+                                    tool_name = String::from_utf8_lossy(nb).into_owned();
+                                } else if let ProtoField::Bytes {
+                                    field_no: 3,
+                                    data: ab,
+                                } = tf
+                                {
+                                    tool_args = String::from_utf8_lossy(ab).into_owned();
+                                }
+                            }
+                            if !tool_name.is_empty() {
+                                let mut tm = BTreeMap::new();
+                                tm.insert("name".to_string(), JsonValue::Str(tool_name));
+                                tm.insert("arguments".to_string(), JsonValue::Str(tool_args));
+                                tools.push(JsonValue::Object(tm));
+                            }
+                        }
+                        ProtoField::Bytes {
+                            field_no: 8,
+                            data: rbytes,
+                        } if !rbytes.is_empty() => {
+                            raw_reply = String::from_utf8_lossy(rbytes).into_owned();
+                        }
+                        ProtoField::Bytes {
+                            field_no: 1,
+                            data: fbytes,
+                        } if fallback_reply.is_empty() && !fbytes.is_empty() => {
+                            fallback_reply = String::from_utf8_lossy(fbytes).into_owned();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let chosen_reply = if !raw_reply.is_empty() {
+            raw_reply
+        } else {
+            fallback_reply
+        };
+        if chosen_reply.is_empty() && thoughts.is_empty() && tools.is_empty() {
+            return None;
+        }
+        let mut obj = BTreeMap::new();
+        obj.insert("stepType".to_string(), JsonValue::Number(15.0));
+        obj.insert("timestamp".to_string(), JsonValue::Str(step_ts));
+        obj.insert("rawReply".to_string(), JsonValue::Str(chosen_reply));
+        if !thoughts.is_empty() {
+            obj.insert("thoughts".to_string(), JsonValue::Array(thoughts));
+        }
+        if !tools.is_empty() {
+            obj.insert("tools".to_string(), JsonValue::Array(tools));
+        }
+        return Some(JsonValue::Object(obj));
+    }
+
+    None
+}
+
+/// [ZH] 直接在内存通过 `libsqlite3` 读取 `conversations/<uuid>.db` 全部用户/助手 Step 并完成 Protobuf 解码（彻底消除 `sqlite3` 子进程与 hex 字符串双倍膨胀）
+pub fn decode_antigravity_sqlite_steps(db_path: &Path) -> Option<Vec<JsonValue>> {
+    let db = ReadOnlyDb::open(db_path, 1200)?;
+    let stmt = StmtGuard::prepare(
+        &db,
+        "SELECT step_type, step_payload FROM steps WHERE step_type IN (14, 15) ORDER BY idx ASC",
+    )?;
+    let mut steps = Vec::new();
+    unsafe {
+        while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+            let step_type = sqlite3_column_int64(stmt.ptr, 0);
+            let blob_ptr = sqlite3_column_blob(stmt.ptr, 1);
+            let blob_len = sqlite3_column_bytes(stmt.ptr, 1);
+            if !blob_ptr.is_null() && blob_len > 0 {
+                let slice = std::slice::from_raw_parts(blob_ptr as *const u8, blob_len as usize);
+                if let Some(decoded) = decode_single_agy_step_blob(step_type, slice) {
+                    steps.push(decoded);
+                }
+            }
+        }
+    }
+    Some(steps)
+}

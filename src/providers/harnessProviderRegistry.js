@@ -17,6 +17,7 @@ const {
 const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecords");
 const { isExplicitSessionLink } = require("../core/sessionFiles");
 const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../core/fileChangeCache");
+const rustBridge = require("../core/rustBridge");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
@@ -505,7 +506,12 @@ class ProviderRegistry {
     );
     const adoptVirtualIntoExistingProject = (session) => {
       if (!existingRealProjects.length) return null;
-      // (a) 带有明确跨会话续接/并行信封（`# Conversation Context (...)` / `# Parallel Demand Context (...)`）的会话优先按目录或母会话标题归入既有项目
+      // (a0) 在具体已注册项目目录内启动的 CLI 会话（`default-cli-project` 且 `workspace_uris` 指向该已注册项目目录）自动归入该项目
+      if (session._isCliWorkspaceScoped && session.projectPath) {
+        const byCliWs = existingRealProjects.find((p) => this._isSameOrNestedPath(session.projectPath, p.path));
+        if (byCliWs) return byCliWs;
+      }
+      // (a) 带有明确跨会话续接/并行信封（`<prior_conversation_context>` / `# Conversation Context (...)`）的会话优先按目录或母会话标题归入既有项目
       if (session.continuedFrom) {
         if (session.projectPath) {
           const byPath = existingRealProjects.find((p) => this._isSameOrNestedPath(session.projectPath, p.path));
@@ -741,6 +747,46 @@ class ProviderRegistry {
     counts.all = allSessions.length;
     projectCounts.all = allProjects.filter((p) => !p.isVirtual).length;
     for (const p of activeProviders) projectCounts[p.id] = projectCounts.all;
+
+    // 真实用户主目录下按文件系统脉冲触发一次 Rust 权威跨库对齐（N-API 可用时进程内同步完成；Apple 签名 Electron 宿主内自动走共享 `mhh-core.sock` Unix Socket）
+    if (this._baseHome === HOME && !process.env.NODE_TEST_CONTEXT) {
+      const realProjs = allProjects.filter((p) => !p.isVirtual && p.path);
+      const buildReconPayload = (subPrefixes) => ({
+        baseHome: this._baseHome,
+        healAgySummaries: true,
+        subagentPrefixes: subPrefixes,
+        projects: realProjs.map((p) => ({ path: p.path, name: p.name })),
+        sessions: realProjs.flatMap((p) =>
+          (p.sessions || []).map((s) => ({
+            id: s.id,
+            harness: s.harness,
+            title: s.title,
+            projectPath: p.path || s.projectPath || "",
+          }))
+        ),
+      });
+      if (rustBridge.isNativeRustLoaded()) {
+        try {
+          const pulse = rustBridge.ecosystemFsPulse(this._baseHome);
+          if (pulse && this._lastReconciledPulse !== pulse) {
+            this._lastReconciledPulse = pulse;
+            const subPrefixes = rustBridge.collectSubagentPrefixes(this._baseHome) || [];
+            rustBridge.reconcileEcosystemDatabases(buildReconPayload(subPrefixes));
+          }
+        } catch {}
+      } else {
+        void (async () => {
+          try {
+            const pulse = await rustBridge.ecosystemFsPulseAsync(this._baseHome);
+            if (pulse && this._lastReconciledPulse !== pulse) {
+              this._lastReconciledPulse = pulse;
+              const subPrefixes = (await rustBridge.collectSubagentPrefixesAsync(this._baseHome)) || [];
+              await rustBridge.reconcileEcosystemDatabasesAsync(buildReconPayload(subPrefixes));
+            }
+          } catch {}
+        })();
+      }
+    }
 
     return {
       projects: allProjects,

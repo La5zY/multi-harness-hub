@@ -1,0 +1,12 @@
+[package]
+name = "mhh-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mhh-core"
+path = "src/main.rs"
+
+[dependencies]
+mhh-engine = { path = "../mhh-engine" }
