@@ -17,7 +17,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
 const { installOrcaPluginLocally } = require("../scripts/build-orca-plugin");
-const { resolveOrcaUserDataDir, readOrcaDevToolsPortInfo } = require("./orcaPrismDaemon");
+const {
+  resolveOrcaUserDataDir,
+  readOrcaDevToolsPortInfo,
+  detectBareOrcaMainProcessAsync,
+  ensureDetachedOrcaRelauncherApp,
+  triggerDetachedOrcaRelaunch,
+} = require("./orcaPrismDaemon");
 const { HOME } = require("../src/core/workspacePaths");
 const { findBinary } = require("../src/core/cliProcesses");
 const { atomicWriteTextSync } = require("../src/core/fileStore");
@@ -361,9 +367,10 @@ APPLESCRIPT
     done
     /bin/sleep 0.4
   fi
+  /bin/rm -f "$HOME/Library/Application Support/orca/DevToolsActivePort" "$HOME/Library/Application Support/Orca/DevToolsActivePort" 2>/dev/null || true
 fi
 
-exec /usr/bin/open -na "$TARGET_APP" --args --remote-debugging-port=0
+exec /usr/bin/open -a "$TARGET_APP" --args --remote-debugging-port=0
 `;
 
   const launchBin = path.join(macosDir, "launch");
@@ -440,19 +447,78 @@ function installLaunchAgent({ baseHome = HOME, nodeBin = "" } = {}) {
   return plistPath;
 }
 
-async function deployOrcaPrism({ baseHome = HOME, customLauncherDir = "", installAgent = true } = {}) {
+async function isCdpPortAlive(port) {
+  if (!Number.isInteger(port) || port <= 0) return false;
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: AbortSignal.timeout(900),
+    });
+    return Boolean(resp.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function deployOrcaPrism({
+  baseHome = HOME,
+  customLauncherDir = "",
+  installAgent = true,
+  relaunchBareOrca = true,
+} = {}) {
   stopRunningDaemon(baseHome);
   const pluginRes = installOrcaPluginLocally({ baseHome });
   const launcherPath = buildMacLauncherAppBundle({ baseHome, customDir: customLauncherDir });
+  const relauncherAppPath = process.platform === "darwin" ? ensureDetachedOrcaRelauncherApp(baseHome) : "";
   const plistPath = installAgent && baseHome === HOME ? installLaunchAgent({ baseHome }) : "";
+
+  // 预写入自动挂载授权，使得用户从 Dock / Spotlight 或 Orca 自动升级裸启动后均可自动无损挂载三栏工作台
+  const promptStateFile = path.join(resolvePrismStateDir(baseHome), "relaunch-prompt.json");
+  let prevState = {};
+  try {
+    if (fs.existsSync(promptStateFile)) prevState = JSON.parse(fs.readFileSync(promptStateFile, "utf8")) || {};
+  } catch {}
+  atomicWriteTextSync(
+    promptStateFile,
+    JSON.stringify({ ...prevState, autoRelaunch: true, updatedAt: Date.now() }, null, 2) + "\n",
+    { defaultMode: 0o600 }
+  );
+
+  // 若检测到当前正在运行未开启 CDP 的裸 Orca，直接通过独立 launchd 重开器在 1 秒内无损重开并挂载
+  let relaunchedBare = false;
+  if (process.platform === "darwin" && baseHome === HOME && relaunchBareOrca) {
+    const bare = await detectBareOrcaMainProcessAsync();
+    if (bare?.pid) {
+      const rel = await triggerDetachedOrcaRelaunch({
+        baseHome,
+        barePid: bare.pid,
+        appPath: bare.appPath,
+      });
+      relaunchedBare = Boolean(rel?.launched);
+      if (relaunchedBare) {
+        const waitCdpDeadline = Date.now() + 9000;
+        while (Date.now() < waitCdpDeadline) {
+          const cand = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(baseHome), baseHome);
+          if (cand?.port && (await isCdpPortAlive(cand.port))) break;
+          await new Promise((r) => setTimeout(r, 220));
+        }
+      }
+    }
+  }
 
   // 若 Orca 正在运行且已正式启用扩展，等待扩展内置嵌入式 Prism 接管；否则启动独立后台守护进程待命
   let daemonRes = null;
   let existingRec = null;
-  const embedDeadline = Date.now() + 1800;
+  const embedDeadline = Date.now() + 2400;
   while (Date.now() < embedDeadline) {
     existingRec = readDaemonPidRecord(baseHome);
-    if (existingRec && existingRec.owner === "embedded-plugin") break;
+    if (existingRec && existingRec.owner === "embedded-plugin") {
+      try {
+        process.kill(existingRec.pid, 0);
+        break;
+      } catch {
+        existingRec = null;
+      }
+    }
     await new Promise((r) => setTimeout(r, 120));
   }
   if (existingRec && existingRec.owner === "embedded-plugin") {
@@ -461,14 +527,17 @@ async function deployOrcaPrism({ baseHome = HOME, customLauncherDir = "", instal
     daemonRes = await startBackgroundDaemon({ baseHome });
   }
   const portInfo = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(baseHome), baseHome);
+  const cdpAlive = portInfo?.port ? await isCdpPortAlive(portInfo.port) : false;
 
   return {
     pluginRes,
     launcherPath,
+    relauncherAppPath,
     plistPath,
     daemonRes,
-    orcaCdpActive: Boolean(portInfo?.port),
-    orcaCdpPort: portInfo?.port || 0,
+    relaunchedBare,
+    orcaCdpActive: cdpAlive,
+    orcaCdpPort: cdpAlive ? portInfo.port : 0,
   };
 }
 

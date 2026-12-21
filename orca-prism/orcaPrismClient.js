@@ -5860,8 +5860,12 @@
     rightTerminalDock.classList.toggle("is-collapsed", !rightTermExpanded);
     const hPx = rightTermExpanded ? `${rightTermHeightPx}px` : "0px";
     rightTerminalDock.style.height = hPx;
-    document.documentElement.style.setProperty("--mhh-ctd-height", hPx);
-    document.documentElement.style.removeProperty("--mhh-rtd-height");
+    if (document.documentElement.style.getPropertyValue("--mhh-ctd-height") !== hPx) {
+      document.documentElement.style.setProperty("--mhh-ctd-height", hPx);
+    }
+    if (document.documentElement.style.getPropertyValue("--mhh-rtd-height")) {
+      document.documentElement.style.removeProperty("--mhh-rtd-height");
+    }
     syncComposerTerminalButtonsUi();
   }
   syncRightTerminalDockHeader();
@@ -12860,7 +12864,23 @@
     const lines = String(textBlock || "").split(/\r?\n/);
     let i = 0;
 
-    const isTableSep = (ln) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*)?\|?\s*$/.test(ln || "");
+    const isTableSep = (ln) => {
+      const s = String(ln || "").trim();
+      if (!s || !s.includes("|") || !s.includes("---")) return false;
+      const inner = s.replace(/^\|/, "").replace(/\|$/, "");
+      const cells = inner.split("|");
+      if (cells.length === 0) return false;
+      for (let ci = 0; ci < cells.length; ci += 1) {
+        const cell = cells[ci].trim();
+        if (!cell) return false;
+        const stripped = cell.replace(/^:/, "").replace(/:$/, "");
+        if (stripped.length < 3) return false;
+        for (let ch = 0; ch < stripped.length; ch += 1) {
+          if (stripped.charCodeAt(ch) !== 45) return false;
+        }
+      }
+      return true;
+    };
     const splitTableCells = (ln) =>
       String(ln || "")
         .trim()
@@ -12870,6 +12890,7 @@
         .map((c) => c.trim());
 
     while (i < lines.length) {
+      const loopStartIdx = i;
       const line = lines[i];
       const trimmed = line.trim();
       if (!trimmed) {
@@ -12991,6 +13012,9 @@
           appendInlineMarkdown(p, pl, ctx);
         });
         rootEl.appendChild(p);
+      }
+      if (i === loopStartIdx) {
+        i += 1;
       }
     }
   }

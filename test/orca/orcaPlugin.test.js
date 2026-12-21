@@ -3158,4 +3158,43 @@ test("Full-stack code review regressions: dynamic Codex models_cache entitlement
     projectPath: projDir,
   });
   assert.ok(JSON.stringify(readProjectTopology(baseHome)).includes("alpha-proj"));
+
+  // 4) Out-of-coalition detached Orca Relauncher.app generation, locale detection & autoRelaunch persistence
+  const {
+    detectPreferredUiChinese,
+    ensureDetachedOrcaRelauncherApp,
+    triggerDetachedOrcaRelaunch,
+  } = require("../../orca-plugin/src/embeddedPrismHost");
+  const prismDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
+  fs.mkdirSync(prismDir, { recursive: true });
+  fs.writeFileSync(path.join(prismDir, "host-ui-state.json"), JSON.stringify({ lang: "zh", at: Date.now() }), "utf8");
+  assert.equal(detectPreferredUiChinese(baseHome), true);
+  fs.writeFileSync(path.join(prismDir, "host-ui-state.json"), JSON.stringify({ lang: "en", at: Date.now() }), "utf8");
+  assert.equal(detectPreferredUiChinese(baseHome), false);
+
+  const relaunchApp = ensureDetachedOrcaRelauncherApp(baseHome);
+  const plistTxt = fs.readFileSync(path.join(relaunchApp, "Contents", "Info.plist"), "utf8");
+  const relaunchShTxt = fs.readFileSync(path.join(relaunchApp, "Contents", "MacOS", "relaunch"), "utf8");
+  assert.ok(plistTxt.includes("<key>LSBackgroundOnly</key>"), "Relauncher must be LSBackgroundOnly so zero Dock icon appears");
+  assert.ok(relaunchShTxt.includes("DevToolsActivePort"), "Relauncher must purge stale DevToolsActivePort before open");
+  assert.ok(relaunchShTxt.includes("--remote-debugging-port=0"), "Relauncher must pass --remote-debugging-port=0");
+
+  const dryRel = await triggerDetachedOrcaRelaunch({
+    baseHome,
+    barePid: 42424,
+    appPath: "/Applications/Orca.app",
+    executeOpen: false,
+  });
+  assert.equal(dryRel.ok, true);
+  const savedPromptState = JSON.parse(fs.readFileSync(path.join(prismDir, "relaunch-prompt.json"), "utf8"));
+  assert.equal(savedPromptState.autoRelaunch, true);
+  assert.equal(savedPromptState.lastRelaunchedPid, 42424);
+
+  // 5) Linear O(N) Markdown table separator parser (zero catastrophic regex backtracking on long ASCII box/pipe lines)
+  const clientSrc = fs.readFileSync(path.join(ROOT, "orca-prism", "orcaPrismClient.js"), "utf8");
+  assert.equal(
+    clientSrc.includes("(?::?-{3,}:?\\s*\\|)+"),
+    false,
+    "orcaPrismClient.js must never use nested-quantifier table separator regexes that cause ReDoS freezes"
+  );
 });

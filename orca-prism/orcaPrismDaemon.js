@@ -19,6 +19,10 @@ const {
   collectInternalSubagentPrefixes,
   isOrcaMainWorkbenchTarget,
   detectBareOrcaMainProcessAsync,
+  detectPreferredUiChinese,
+  ensureDetachedOrcaRelauncherApp,
+  triggerDetachedOrcaRelaunch,
+  maybePromptAndRelaunchBareOrca,
   startEmbeddedOrcaPrism,
 } = require("../orca-plugin/src/embeddedPrismHost");
 const { HOME } = require("../src/core/workspacePaths");
@@ -253,5 +257,9 @@ module.exports = {
   collectInternalSubagentPrefixes,
   isOrcaMainWorkbenchTarget,
   detectBareOrcaMainProcessAsync,
+  detectPreferredUiChinese,
+  ensureDetachedOrcaRelauncherApp,
+  triggerDetachedOrcaRelaunch,
+  maybePromptAndRelaunchBareOrca,
   startOrcaPrismServer,
 };

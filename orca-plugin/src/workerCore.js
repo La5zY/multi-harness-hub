@@ -125,7 +125,11 @@ const {
   extractRecentConversationTurns,
   appendInspectorCompanionTurn,
 } = require("./orcaSessionHistory");
-const { startEmbeddedOrcaPrism } = require("./embeddedPrismHost");
+const {
+  startEmbeddedOrcaPrism,
+  maybePromptAndRelaunchBareOrca,
+  detectPreferredUiChinese,
+} = require("./embeddedPrismHost");
 
 const HARNESS_NAMES = {
   antigravity: "Antigravity",
@@ -5011,8 +5015,16 @@ async function activate(orca, options = {}) {
         }
       }
     } catch {}
+    const deepCouplingAttached = !isRealOrcaRuntime || options.enableEmbeddedPrism === false
+      ? true
+      : Boolean(activeEmbeddedPrism && activeEmbeddedPrism.getAttachedCount() > 0);
     if (sinceSeq === controller.state.seq && !input?.force) {
-      return toStrictJsonValue({ changed: false, seq: controller.state.seq, hostUiContext });
+      return toStrictJsonValue({
+        changed: false,
+        seq: controller.state.seq,
+        hostUiContext,
+        deepCouplingAttached,
+      });
     }
     const { hubData, board } = controller.buildFullSnapshot();
     if (surface === "sidebar") {
@@ -5021,6 +5033,7 @@ async function activate(orca, options = {}) {
         seq: controller.state.seq,
         sidebarState: controller.buildSidebarStateMessage({ hubData, initialLoad: false }),
         hostUiContext,
+        deepCouplingAttached,
       });
     }
     return toStrictJsonValue({
@@ -5028,6 +5041,7 @@ async function activate(orca, options = {}) {
       seq: controller.state.seq,
       board,
       hostUiContext,
+      deepCouplingAttached,
       briefing: controller.state.briefingEdition
         ? {
             type: "briefingState",
@@ -5036,6 +5050,13 @@ async function activate(orca, options = {}) {
           }
         : null,
     });
+  });
+  orca?.panels?.handle?.("hub.activateDeepCoupling", async () => {
+    const res = await maybePromptAndRelaunchBareOrca({
+      baseHome: effectiveHome,
+      immediateRelaunch: true,
+    });
+    return toStrictJsonValue({ ok: true, ...res });
   });
   orca?.panels?.handle?.("hub.sessionsRequest", async (req) =>
     toStrictJsonValue(await controller.handleSessionsRequest(req || {}))
@@ -5075,7 +5096,10 @@ async function activate(orca, options = {}) {
     if (activeEmbeddedPrism) {
       activeEmbeddedPrism.broadcastSse("orca.uiCommand", { action });
       if (activeEmbeddedPrism.getAttachedCount() === 0) {
-        return "Orca is running without --remote-debugging-port=0. Confirm the relaunch prompt to enable deep coupling.";
+        void maybePromptAndRelaunchBareOrca({ baseHome: effectiveHome, forcePrompt: true });
+        return detectPreferredUiChinese(effectiveHome)
+          ? "请在弹出的确认框点击「立即激活」，1 秒无损挂载左栏与中栏完整工作台。"
+          : "Click \"Activate Now\" in the prompt to attach the 3-column workbench in ~1s.";
       }
       return "";
     }
@@ -5144,11 +5168,18 @@ async function activate(orca, options = {}) {
 
   orca?.commands?.register?.("hub.status", async () => {
     await controller.refreshOrcaPanes();
+    if (activeEmbeddedPrism && activeEmbeddedPrism.getAttachedCount() === 0) {
+      void maybePromptAndRelaunchBareOrca({ baseHome: effectiveHome, forcePrompt: true });
+    }
     const { hubData, board } = controller.buildFullSnapshot();
     const projCount = (hubData.projects || []).filter((p) => !p.isVirtual).length;
     const sessCount = (hubData.sessions || []).length;
     const wfTasks = board.taskBoard?.tasks?.length || 0;
-    return `Hub active · ${projCount} projects · ${sessCount} native chats · ${controller.state.orcaPanes.length} Orca panes · ${wfTasks} workflow steps.`.slice(
+    const coupledTag =
+      !activeEmbeddedPrism || activeEmbeddedPrism.getAttachedCount() > 0
+        ? "3-column coupled"
+        : "unattached (confirm prompt to activate)";
+    return `Hub active (${coupledTag}) · ${projCount} projects · ${sessCount} native chats · ${controller.state.orcaPanes.length} Orca panes · ${wfTasks} workflow steps.`.slice(
       0,
       200
     );

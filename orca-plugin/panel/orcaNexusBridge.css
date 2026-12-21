@@ -582,3 +582,31 @@ body.vscode-light .orca-toast {
   flex: 1 1 auto;
   min-width: 0;
 }
+
+.orca-deep-couple-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 10px 4px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(86, 142, 246, 0.38);
+  background: linear-gradient(135deg, rgba(37, 68, 132, 0.28), rgba(22, 32, 56, 0.42));
+  font-size: 11.3px;
+  line-height: 1.35;
+}
+body.vscode-light .orca-deep-couple-banner {
+  border-color: rgba(59, 112, 232, 0.32);
+  background: linear-gradient(135deg, rgba(226, 238, 255, 0.85), rgba(241, 247, 255, 0.94));
+  color: #1c2c4c;
+}
+.orca-dcb-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.orca-dcb-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}

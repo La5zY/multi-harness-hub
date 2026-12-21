@@ -2,6 +2,10 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.5.3] - 2026-12-21
+
+- **Seamless Out-of-Coalition Orca Auto-Coupling**: Replaces the in-tree `nohup` relaunch shell (which macOS `launchd` terminated along with `Orca.app`'s application coalition before `open` ran) with a detached `LSBackgroundOnly` `Orca Relauncher.app` managed directly by `launchd`, clears stale `DevToolsActivePort` files, auto-attaches silently on subsequent Dock or auto-update launches with a 60-second circuit breaker, localizes first-time onboarding with the official Orca icon, and adds a 1-click activation button in the right-sidebar panel and status bar.
+
 ## [2.5.2] - 2026-12-21
 
 This release delivers the symbiotic **Orca Spatial Workbench** companion plugin (`La5zY/orca-multi-harness-hub`), full-stack cross-IDE synchronization (`VS Code ⇄ Orca`), dynamic Codex account entitlement discovery, and bilingual Marketplace documentation:

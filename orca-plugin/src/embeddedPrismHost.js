@@ -342,86 +342,296 @@ function detectBareOrcaMainProcessAsync() {
   });
 }
 
-// 按裸 PID 去重弹出一次温和重开确认框，确认后由脱离父进程树的独立脚本优雅重开 Orca 并自动附着
-function maybePromptAndRelaunchBareOrca({ baseHome = HOME } = {}) {
-  if (process.platform !== "darwin") return;
+// 检测宿主首选界面语言是否为中文（优先读取 Orca 实时持久化的 host-ui-state.json，避免 Electron 子进程默认 en-US 误判）
+function detectPreferredUiChinese(baseHome = HOME) {
+  try {
+    const uiStateFile = path.join(baseHome, ".multi-harness-hub", "orca-prism", "host-ui-state.json");
+    if (fs.existsSync(uiStateFile)) {
+      const ctx = JSON.parse(fs.readFileSync(uiStateFile, "utf8"));
+      if (typeof ctx?.lang === "string" && ctx.lang.trim()) {
+        return /^zh/i.test(ctx.lang.trim());
+      }
+    }
+  } catch {}
+  const envLang = String(process.env.LC_ALL || process.env.LANG || "").trim();
+  if (envLang && !/^c(\.|$)/i.test(envLang)) {
+    if (/^zh/i.test(envLang)) return true;
+  }
+  const intlLoc = String(Intl.DateTimeFormat().resolvedOptions().locale || "").trim();
+  return /^zh/i.test(intlLoc);
+}
+
+// 生成完全脱离 Orca `application.com.stablyai.orca.*` 进程组的独立后台重开器 `.app`（由 macOS launchd 直接托管，PPID=1，无 Dock 图标）
+function ensureDetachedOrcaRelauncherApp(baseHome = HOME) {
+  const stateDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
+  const appPath = path.join(stateDir, "Orca Relauncher.app");
+  const contentsDir = path.join(appPath, "Contents");
+  const macosDir = path.join(contentsDir, "MacOS");
+  fs.mkdirSync(macosDir, { recursive: true, mode: 0o700 });
+
+  const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>relaunch</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.open-harness.orca-relauncher</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Orca Relauncher</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${require("../../package.json").version}</string>
+  <key>CFBundleVersion</key>
+  <string>${require("../../package.json").version}</string>
+  <key>LSBackgroundOnly</key>
+  <true/>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+`;
+  atomicWriteTextSync(path.join(contentsDir, "Info.plist"), infoPlist, { defaultMode: 0o644 });
+
+  const relaunchScript = `#!/bin/sh
+set -eu
+unset ELECTRON_RUN_AS_NODE
+
+TARGET_PID="\${1:-0}"
+TARGET_APP="\${2:-/Applications/Orca.app}"
+if [ ! -d "$TARGET_APP" ] && [ -d "/Applications/Orca.app" ]; then
+  TARGET_APP="/Applications/Orca.app"
+fi
+if [ ! -d "$TARGET_APP" ]; then
+  exit 1
+fi
+
+list_family_pids() {
+  /bin/ps -ax -o pid=,command= | /usr/bin/awk -v app="$TARGET_APP" '
+    BEGIN {
+      app_low = tolower(app)
+      macos_pfx = app_low "/contents/macos/"
+      fw_pfx = app_low "/contents/frameworks/"
+    }
+    {
+      pid = $1
+      cmd = $0
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
+      low = tolower(cmd)
+      if (index(low, "orca relauncher") > 0 || index(low, "orca-prism") > 0) next
+      if (index(low, macos_pfx) > 0 || index(low, fw_pfx) > 0) print pid
+    }
+  '
+}
+
+is_singleton_lock_held() {
+  for LOCK_PATH in "$HOME/Library/Application Support/orca/SingletonLock" "$HOME/Library/Application Support/Orca/SingletonLock"; do
+    if [ -L "$LOCK_PATH" ]; then
+      LINK_DEST="$(/usr/bin/readlink "$LOCK_PATH" 2>/dev/null || true)"
+      LOCK_PID="\${LINK_DEST##*-}"
+      case "$LOCK_PID" in
+        ''|*[!0-9]*) return 0 ;;
+        *) /bin/kill -0 "$LOCK_PID" 2>/dev/null && return 0 ;;
+      esac
+    elif [ -e "$LOCK_PATH" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+/usr/bin/osascript -e 'tell application "Orca" to quit' >/dev/null 2>&1 || true
+
+i=0
+while [ "$i" -lt 80 ]; do
+  ALIVE="$(list_family_pids || true)"
+  if [ -z "$ALIVE" ] && ! is_singleton_lock_held; then
+    break
+  fi
+  if [ "$i" -eq 6 ] && [ "$TARGET_PID" -gt 0 ] 2>/dev/null; then
+    /bin/kill -TERM "$TARGET_PID" 2>/dev/null || true
+  fi
+  if [ "$i" -eq 28 ] && [ -n "$ALIVE" ]; then
+    for P in $ALIVE; do
+      /bin/kill -TERM "$P" 2>/dev/null || true
+    done
+  fi
+  /bin/sleep 0.12
+  i=$((i + 1))
+done
+
+/bin/rm -f "$HOME/Library/Application Support/orca/DevToolsActivePort" "$HOME/Library/Application Support/Orca/DevToolsActivePort" 2>/dev/null || true
+/bin/sleep 0.25
+exec /usr/bin/open -a "$TARGET_APP" --args --remote-debugging-port=0
+`;
+  const binPath = path.join(macosDir, "relaunch");
+  atomicWriteTextSync(binPath, relaunchScript, { defaultMode: 0o755 });
+  fs.chmodSync(binPath, 0o755);
+  return appPath;
+}
+
+function readRelaunchState(stateFile) {
+  try {
+    if (fs.existsSync(stateFile)) {
+      const parsed = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function writeRelaunchState(stateFile, patch) {
+  const prev = readRelaunchState(stateFile);
+  const next = {
+    ...prev,
+    ...patch,
+    updatedAt: Date.now(),
+  };
+  if (Array.isArray(next.dismissedPids)) {
+    next.dismissedPids = [...new Set(next.dismissedPids.filter((n) => Number.isInteger(n) && n > 0))].slice(-20);
+  }
+  atomicWriteTextSync(stateFile, JSON.stringify(next, null, 2) + "\n", { defaultMode: 0o600 });
+  return next;
+}
+
+// 通过 `/usr/bin/open -n` 委托 launchservicesd/launchd 启动独立重开器，避免 Orca 退出时连带杀死子进程树
+function triggerDetachedOrcaRelaunch({
+  baseHome = HOME,
+  barePid = 0,
+  appPath = "/Applications/Orca.app",
+  executeOpen = true,
+} = {}) {
+  const stateDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const stateFile = path.join(stateDir, "relaunch-prompt.json");
+  const relauncherApp = ensureDetachedOrcaRelauncherApp(baseHome);
+  writeRelaunchState(stateFile, {
+    autoRelaunch: true,
+    lastRelaunchAttemptAt: Date.now(),
+    lastRelaunchedPid: Number(barePid) || 0,
+  });
+  if (!executeOpen || process.platform !== "darwin") {
+    return Promise.resolve({ ok: true, relauncherApp, launched: false });
+  }
+  return new Promise((resolve) => {
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.ELECTRON_RUN_AS_NODE;
+    execFile(
+      "/usr/bin/open",
+      ["-n", relauncherApp, "--args", String(Number(barePid) || 0), appPath || "/Applications/Orca.app"],
+      { env: cleanEnv, timeout: 8000 },
+      (err) => {
+        resolve({ ok: !err, relauncherApp, launched: !err, error: err ? String(err.message || err) : "" });
+      }
+    );
+  });
+}
+
+let relaunchPromptInFlight = false;
+
+// 探测裸 Orca 并执行无缝自动重开（已授权时，带 60s 熔断防抖）或首次中英自适应官方图标引导弹窗
+async function maybePromptAndRelaunchBareOrca({
+  baseHome = HOME,
+  forcePrompt = false,
+  immediateRelaunch = false,
+} = {}) {
+  if (process.platform !== "darwin" || baseHome !== HOME) {
+    return { action: "skipped" };
+  }
   const stateDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const stateFile = path.join(stateDir, "relaunch-prompt.json");
 
-  void (async () => {
-    const bare = await detectBareOrcaMainProcessAsync();
-    if (!bare || !bare.pid) return;
+  const bare = await detectBareOrcaMainProcessAsync();
+  if (!bare || !bare.pid) {
+    return { action: "already_attached_or_not_running" };
+  }
 
-    try {
-      if (fs.existsSync(stateFile)) {
-        const prev = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-        if (Array.isArray(prev?.promptedPids) && prev.promptedPids.includes(bare.pid)) {
-          return;
-        }
-      }
-    } catch {}
+  if (immediateRelaunch) {
+    const res = await triggerDetachedOrcaRelaunch({
+      baseHome,
+      barePid: bare.pid,
+      appPath: bare.appPath,
+    });
+    return { action: "relaunched", ...res };
+  }
 
-    let prevPids = [];
-    try {
-      if (fs.existsSync(stateFile)) {
-        const prev = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-        if (Array.isArray(prev?.promptedPids)) prevPids = prev.promptedPids.slice(-20);
-      }
-    } catch {}
-    atomicWriteTextSync(
-      stateFile,
-      JSON.stringify({ promptedPids: [...prevPids, bare.pid], updatedAt: Date.now() }, null, 2) + "\n",
-      { defaultMode: 0o600 }
-    );
+  const prev = readRelaunchState(stateFile);
+  const dismissedPids = Array.isArray(prev.dismissedPids) ? prev.dismissedPids : [];
+  const sinceLastAttemptMs = Date.now() - Number(prev.lastRelaunchAttemptAt || 0);
 
-    const isZh = /^zh/i.test(Intl.DateTimeFormat().resolvedOptions().locale || process.env.LANG || "");
-    const title = "Multi-Harness Hub · Orca";
-    const msg = isZh
-      ? "检测到当前 Orca 未开启深度耦合端口（--remote-debugging-port=0），左栏项目会话树、3D 像素棱镜高亮条、呼吸灯与中栏历史对话联动尚未挂载。\n\n是否立即温和重开 Orca 以一键激活完整工作台？"
-      : "Orca is currently running without --remote-debugging-port=0, so Multi-Harness Hub cannot attach to the Left Sidebar & Center Stage.\n\nGracefully relaunch Orca now to enable full deep workbench coupling?";
-    const btnLater = isZh ? "稍后" : "Later";
-    const btnNow = isZh ? "立即重开并激活" : "Relaunch Now";
+  // 已授权自动挂载时：从 Dock / Spotlight 或 Orca 自动升级裸启动后 1 秒内静默无损重开（15s 熔断 + PID 去重杜绝循环）
+  if (!forcePrompt && prev.autoRelaunch === true) {
+    if (prev.lastRelaunchedPid !== bare.pid && sinceLastAttemptMs >= 15000) {
+      const res = await triggerDetachedOrcaRelaunch({
+        baseHome,
+        barePid: bare.pid,
+        appPath: bare.appPath,
+      });
+      return { action: "auto_relaunched", ...res };
+    }
+    return { action: "cooldown_skip", barePid: bare.pid };
+  }
 
-    const appleScript = [
-      "on run argv",
-      "  set dlg to display dialog (item 1 of argv) with title (item 2 of argv) buttons {(item 3 of argv), (item 4 of argv)} default button (item 4 of argv) with icon note",
-      "  return button returned of dlg",
-      "end run",
-    ].join("\n");
+  if (!forcePrompt && dismissedPids.includes(bare.pid)) {
+    return { action: "dismissed_for_pid", barePid: bare.pid };
+  }
+  if (relaunchPromptInFlight) {
+    return { action: "prompt_in_flight", barePid: bare.pid };
+  }
 
-    execFile(
-      "/usr/bin/osascript",
-      ["-e", appleScript, msg, title, btnLater, btnNow],
-      { encoding: "utf8", timeout: 120000 },
-      (err, stdout) => {
-        if (err || String(stdout || "").trim() !== btnNow) return;
-        const relaunchSh = [
-          'target_pid="$1"',
-          'app_path="$2"',
-          "unset ELECTRON_RUN_AS_NODE",
-          '/usr/bin/osascript -e \'tell application "Orca" to quit\' >/dev/null 2>&1 || /bin/kill -TERM "$target_pid" >/dev/null 2>&1 || true',
-          "i=0",
-          'while [ "$i" -lt 80 ]; do',
-          '  if ! /bin/kill -0 "$target_pid" 2>/dev/null; then break; fi',
-          '  if [ "$i" -eq 8 ]; then /bin/kill -TERM "$target_pid" 2>/dev/null || true; fi',
-          "  /bin/sleep 0.15",
-          "  i=$((i + 1))",
-          "done",
-          "/bin/sleep 0.45",
-          'exec /usr/bin/open -na "$app_path" --args --remote-debugging-port=0',
-        ].join("\n");
-        const cleanEnv = { ...process.env };
-        delete cleanEnv.ELECTRON_RUN_AS_NODE;
-        const child = spawn("/usr/bin/nohup", ["/bin/sh", "-c", relaunchSh, "sh", String(bare.pid), bare.appPath], {
-          detached: true,
-          stdio: "ignore",
-          env: cleanEnv,
+  relaunchPromptInFlight = true;
+  const isZh = detectPreferredUiChinese(baseHome);
+  const title = "Multi-Harness Hub · Orca";
+  const msg = isZh
+    ? "检测到 Orca 本次从原生图标启动，左栏 3D 像素棱镜项目树、中栏实时思维链对话台与 Liquid Glass 光影层尚未挂载。\n\n点击「立即激活」将在 1 秒内无损重开并自动恢复当前工作区（保留所有运行中终端，后续启动自动生效，不再弹窗）。"
+    : "Orca started without the deep-coupling bridge, so the Left 3D Pixel Prism tree, Center Chain-of-Thought stage, and Liquid Glass optics are not attached yet.\n\nClick \"Activate Now\" to losslessly relaunch in ~1s (preserving running terminals, and auto-attaching silently on future launches).";
+  const btnLater = isZh ? "稍后" : "Later";
+  const btnNow = isZh ? "立即激活（以后自动生效）" : "Activate Now (Auto)";
+
+  const iconCandidate = path.join(bare.appPath, "Contents", "Resources", "icon.icns");
+  const hasAppIcon = fs.existsSync(iconCandidate);
+  const appleScript = hasAppIcon
+    ? [
+        "on run argv",
+        "  set dlg to display dialog (item 1 of argv) with title (item 2 of argv) buttons {(item 3 of argv), (item 4 of argv)} default button (item 4 of argv) with icon (POSIX file (item 5 of argv))",
+        "  return button returned of dlg",
+        "end run",
+      ].join("\n")
+    : [
+        "on run argv",
+        "  set dlg to display dialog (item 1 of argv) with title (item 2 of argv) buttons {(item 3 of argv), (item 4 of argv)} default button (item 4 of argv)",
+        "  return button returned of dlg",
+        "end run",
+      ].join("\n");
+
+  const osaArgs = ["-e", appleScript, msg, title, btnLater, btnNow, ...(hasAppIcon ? [iconCandidate] : [])];
+  return new Promise((resolve) => {
+    execFile("/usr/bin/osascript", osaArgs, { encoding: "utf8", timeout: 600000 }, async (err, stdout) => {
+      relaunchPromptInFlight = false;
+      const picked = String(stdout || "").trim();
+      if (!err && picked === btnNow) {
+        const res = await triggerDetachedOrcaRelaunch({
+          baseHome,
+          barePid: bare.pid,
+          appPath: bare.appPath,
         });
-        child.unref();
+        resolve({ action: "relaunched", ...res });
+        return;
       }
-    );
-  })();
+      if (!err && picked === btnLater) {
+        writeRelaunchState(stateFile, {
+          dismissedPids: [...dismissedPids, bare.pid],
+        });
+        resolve({ action: "dismissed", barePid: bare.pid });
+        return;
+      }
+      resolve({ action: "cancelled_or_timeout", barePid: bare.pid });
+    });
+  });
 }
 
 // 定位客户端注入脚本 `orcaPrismClient.js`（同时支持打包在 `orca-plugin/panel/` 内与源码 `orca-prism/` 目录）
@@ -1533,7 +1743,9 @@ async function startEmbeddedOrcaPrism({
     if (!info) {
       if (autoPromptBareOrca && !bareOrcaChecked) {
         bareOrcaChecked = true;
-        maybePromptAndRelaunchBareOrca({ baseHome });
+        void maybePromptAndRelaunchBareOrca({ baseHome }).then((r) => {
+          if (r?.action === "cooldown_skip") bareOrcaChecked = false;
+        });
       }
       return { attachedCount: 0, reason: "no_devtools_port_file" };
     }
@@ -1638,7 +1850,9 @@ async function startEmbeddedOrcaPrism({
       bareOrcaChecked = false;
     } else if (autoPromptBareOrca && !bareOrcaChecked) {
       bareOrcaChecked = true;
-      maybePromptAndRelaunchBareOrca({ baseHome });
+      void maybePromptAndRelaunchBareOrca({ baseHome }).then((r) => {
+        if (r?.action === "cooldown_skip") bareOrcaChecked = false;
+      });
     }
 
     return { attachedCount: attachedTargets.size, port: info.port };
@@ -1693,6 +1907,8 @@ async function startEmbeddedOrcaPrism({
     reconcileCdpConnection,
     buildClientBootstrapExpression,
     getAttachedCount: () => attachedTargets.size,
+    triggerBareOrcaRelaunch: (opts = {}) =>
+      maybePromptAndRelaunchBareOrca({ baseHome, ...opts }),
     async close() {
       stopped = true;
       if (watchTimer) clearInterval(watchTimer);
@@ -1731,5 +1947,9 @@ module.exports = {
   collectInternalSubagentPrefixes,
   isOrcaMainWorkbenchTarget,
   detectBareOrcaMainProcessAsync,
+  detectPreferredUiChinese,
+  ensureDetachedOrcaRelauncherApp,
+  triggerDetachedOrcaRelaunch,
+  maybePromptAndRelaunchBareOrca,
   startEmbeddedOrcaPrism,
 };

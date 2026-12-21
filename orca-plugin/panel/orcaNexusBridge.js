@@ -1127,6 +1127,51 @@
     }
   }
 
+  async function syncDeepCouplingBanner(attached) {
+    if (SURFACE !== "nexus") return;
+    let bar = document.getElementById("orcaDeepCoupleBanner");
+    if (attached !== false) {
+      if (bar) bar.remove();
+      return;
+    }
+    const zh = isHostChinese();
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "orcaDeepCoupleBanner";
+      bar.className = "orca-deep-couple-banner";
+      const label = document.createElement("span");
+      label.className = "orca-dcb-text";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "orca-mbtn primary orca-dcb-btn";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = zh
+          ? "\u6b63\u5728\u65e0\u635f\u91cd\u5f00\u5e76\u6302\u8f7d..."
+          : "Activating...";
+        try {
+          await orcaApi?.plugin?.request?.("hub.activateDeepCoupling", {}, { timeoutMs: 8000 });
+        } catch {
+          btn.disabled = false;
+        }
+      });
+      bar.append(label, btn);
+      document.body.prepend(bar);
+    }
+    const lblEl = bar.querySelector(".orca-dcb-text");
+    const btnEl = bar.querySelector(".orca-dcb-btn");
+    if (lblEl) {
+      lblEl.textContent = zh
+        ? "\u5de6\u680f 3D \u9879\u76ee\u6811\u4e0e\u4e2d\u680f\u5bf9\u8bdd\u5149\u5f71\u5c42\u5c1a\u672a\u6302\u8f7d"
+        : "Left 3D project tree & center stage not attached yet";
+    }
+    if (btnEl && !btnEl.disabled) {
+      btnEl.textContent = zh
+        ? "\u26a1 \u4e00\u952e\u6fc0\u6d3b\u4e09\u680f\u878d\u5408"
+        : "\u26a1 Activate 3-Column Hub";
+    }
+  }
+
   async function pollChanges(force = false) {
     if (pollBusy || document.hidden || !orcaApi?.plugin?.request) return;
     pollBusy = true;
@@ -1138,6 +1183,9 @@
       );
       if (res?.hostUiContext) {
         applyHostUiContext(res.hostUiContext);
+      }
+      if (typeof res?.deepCouplingAttached === "boolean") {
+        void syncDeepCouplingBanner(res.deepCouplingAttached);
       }
       if (res?.changed) {
         lastSeq = Number(res.seq) || lastSeq;
