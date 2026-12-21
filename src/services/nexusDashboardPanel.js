@@ -36,6 +36,10 @@ const { projectTaskBoardForNexus } = require("../core/taskBoardProjection");
 const { readActiveRoomConfig } = require("../daemon/liveRoomDaemon");
 const { readHubConfig, resolveActiveProjectWorkspaceFolder } = require("./workspaceBridge");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
+const {
+  buildPapersWithCodeUrl,
+  buildPaperGuidedStudyPrompt,
+} = require("../core/papersWithCodeLoop");
 const { isOpenableFolder } = require("../core/workspacePaths");
 const {
   WorkflowActions,
@@ -644,6 +648,9 @@ class NexusDashboardController {
     const harnessName = this._registry.getLabel(targetHarness);
     const isQueued = this._deepReadCoord.isBusy(targetHarness);
 
+    const pwcUrl = buildPapersWithCodeUrl({ query: title, title, sourceUrl: url });
+    void Promise.resolve(this._bridge?.openPapersWithCodeInCenter?.(pwcUrl, { preserveFocus: true })).catch(() => {});
+
     this._panel?.webview.postMessage({
       type: "aiReadStarted",
       itemId,
@@ -680,22 +687,15 @@ class NexusDashboardController {
               : "";
 
             const excerpt = await fetchArticleExcerpt(url, 3800);
-            const promptLines = [
-              `Provide a high-signal, no-fluff deep read of this AI article/paper covering the following three points:`,
-              `1. Core technical breakthrough or key thesis (specific mechanisms, data, or architecture);`,
-              `2. Evolution and trend signals compared with prior approaches;`,
-              `3. Most actionable takeaways for engineering adoption or follow-up research.`,
-              ``,
-              `Title: ${title}`,
-              `Source: ${source}`,
-              `URL: ${url}`,
-            ];
-            if (excerpt && excerpt.length > Math.max(120, summary.length)) {
-              promptLines.push(``, `Article Excerpt:`, excerpt);
-            } else if (summary) {
-              promptLines.push(`Summary: ${summary}`);
-            }
-            const prompt = promptLines.join("\n");
+            const prompt = buildPaperGuidedStudyPrompt({
+              title,
+              query: title,
+              sourceUrl: url,
+              sourceName: source,
+              summary,
+              excerpt: excerpt && excerpt.length > Math.max(120, summary.length) ? excerpt : "",
+              papersWithCodeUrl: pwcUrl,
+            });
 
             return this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
               prompt,
@@ -1201,6 +1201,22 @@ class NexusDashboardController {
 
       case "askAiRead":
         await this._handleAskAiReadMessage(msg, cfg);
+        break;
+
+      case "openPapersWithCode": {
+        const targetUrl = buildPapersWithCodeUrl({
+          query: String(msg.query || "").trim(),
+          title: String(msg.title || "").trim(),
+          sourceUrl: String(msg.url || "").trim(),
+        });
+        await this._bridge?.openPapersWithCodeInCenter?.(targetUrl, { preserveFocus: false });
+        break;
+      }
+
+      case "revealExplorer":
+        try {
+          await vscode.commands.executeCommand("workbench.view.explorer");
+        } catch {}
         break;
 
       case "openFeedSettings":

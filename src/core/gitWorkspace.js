@@ -341,6 +341,7 @@ function parseWorktreeListPorcelain(raw, currentRepoRoot = "") {
     let branch = "";
     let detached = false;
     let bare = false;
+    let prunable = false;
 
     for (const line of block.split(/\r?\n/)) {
       if (line.startsWith("worktree ")) wtPath = normalizePath(line.slice(9).trim());
@@ -349,17 +350,30 @@ function parseWorktreeListPorcelain(raw, currentRepoRoot = "") {
         branch = line.slice(7).trim().replace(/^refs\/heads\//, "");
       } else if (line === "detached") detached = true;
       else if (line === "bare") bare = true;
+      else if (line.startsWith("prunable")) prunable = true;
     }
 
     if (!wtPath || bare) continue;
+    const isMain = idx === 0;
+    const isCurrent = Boolean(normCur && wtPath === normCur);
+    if (!isMain && !isCurrent) {
+      if (
+        /[\\/](?:\.orca-preparing|\.multi-harness-hub[\\/](?:maintenance|staged-attachments))(?:[\\/]|$)/i.test(
+          wtPath
+        )
+      ) {
+        continue;
+      }
+      if (prunable && !fs.existsSync(wtPath)) continue;
+    }
     list.push({
       path: wtPath,
       name: path.basename(wtPath) || wtPath,
       head,
       branch: branch || (detached ? `detached@${head || "HEAD"}` : "HEAD"),
       detached,
-      isMain: idx === 0,
-      isCurrent: Boolean(normCur && wtPath === normCur),
+      isMain,
+      isCurrent,
     });
   }
   return list;

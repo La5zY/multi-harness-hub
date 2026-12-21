@@ -34,6 +34,8 @@ const {
 } = require("../../src/core/modelEffortCatalog");
 const { collectVerifiedSessionFiles, isVsCodeAntigravityIdeTranscript } = require("./orcaSessionHistory");
 const { buildUniversalFileDiff } = require("../../src/core/universalDocumentDiff");
+const { listAllPromptQueues } = require("../../src/core/promptQueueStore");
+const { readPaperDeepReadSignal } = require("../../src/core/papersWithCodeLoop");
 
 const SHORT_HARNESS = { antigravity: "AGY", codex: "Codex", claude: "Claude" };
 
@@ -44,7 +46,7 @@ function projectWorkflowToOrcaWorkspaceStage(tb, projActivityState = "") {
     return {
       stage: projActivityState === "running" ? "in-progress" : "",
       summary: "",
-      revision: "",
+      revision: projActivityState === "running" ? "live:running" : "",
       total: 0,
       done: 0,
     };
@@ -89,7 +91,7 @@ function projectWorkflowToOrcaWorkspaceStage(tb, projActivityState = "") {
   return {
     stage,
     summary,
-    revision: String(tb?.version || `${doneCount}/${tasks.length}:${loopStatus}`),
+    revision: `${tb?.version || `${doneCount}/${tasks.length}:${loopStatus}`}:${projActivityState || "idle"}`,
     total: tasks.length,
     done: doneCount,
   };
@@ -152,7 +154,9 @@ function readOrcaDevToolsPortInfo(userDataDir, baseHome = HOME) {
   return null;
 }
 
-// 读取本地 Antigravity `nesting_depth > 0` 或 `killed = 1` 的内部子代理前缀，供 Orca 主页无损隐藏 Unknown location 噪音
+const _brainSubagentCache = new Map();
+
+// 读取本地 Antigravity `nesting_depth > 0` / `killed = 1` 及 `brain/*` `SYSTEM_MESSAGE` 子代理前缀，供 Orca 主页无损隐藏 Unknown location 噪音
 function collectInternalSubagentPrefixes(baseHome = HOME) {
   const prefixes = new Set();
   const dbCandidates = [
@@ -173,6 +177,53 @@ function collectInternalSubagentPrefixes(baseHome = HOME) {
       }
     } catch {}
   }
+
+  // 扫描未写入 conversation_summaries.db 的 brain/* 子代理目录（首行 step_index:0 为带 sender=<parentUuid> 的 SYSTEM_MESSAGE）
+  const brainRoots = [
+    path.join(baseHome, ".gemini", "antigravity", "brain"),
+    path.join(baseHome, ".gemini", "antigravity-ide", "brain"),
+    path.join(baseHome, ".gemini", "antigravity-cli", "brain"),
+  ];
+  for (const bRoot of brainRoots) {
+    if (!fs.existsSync(bRoot)) continue;
+    try {
+      for (const ent of fs.readdirSync(bRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory() || ent.name.length < 8 || ent.name.startsWith(".")) continue;
+        const idLower = ent.name.trim().toLowerCase();
+        const pref = idLower.slice(0, 8);
+        if (prefixes.has(pref)) continue;
+        const tLog = path.join(bRoot, ent.name, ".system_generated", "logs", "transcript.jsonl");
+        let cached = _brainSubagentCache.get(tLog);
+        if (cached === undefined) {
+          cached = false;
+          if (fs.existsSync(tLog)) {
+            let fd = -1;
+            try {
+              fd = fs.openSync(tLog, "r");
+              const buf = Buffer.alloc(640);
+              const n = fs.readSync(fd, buf, 0, buf.length, 0);
+              if (n > 0) {
+                const headStr = buf.subarray(0, n).toString("utf8");
+                cached =
+                  headStr.includes('"SYSTEM_MESSAGE"') &&
+                  /\[Message\]\s+timestamp=.*\bsender=[0-9a-f-]{16,}/i.test(headStr);
+              }
+            } catch {} finally {
+              if (fd >= 0) {
+                try {
+                  fs.closeSync(fd);
+                } catch {}
+              }
+            }
+          }
+          if (_brainSubagentCache.size > 2048) _brainSubagentCache.clear();
+          _brainSubagentCache.set(tLog, cached);
+        }
+        if (cached) prefixes.add(pref);
+      }
+    } catch {}
+  }
+
   return [...prefixes];
 }
 
@@ -1162,6 +1213,19 @@ async function startEmbeddedOrcaPrism({
         const ext = path.extname(realPath).replace(/^\./, "").toLowerCase();
         const isImg = ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp"].includes(ext);
 
+        if (payload.dryRun === true) {
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              dryRun: true,
+              copiedKind: st.isFile() && isImg && (mode === "auto" || mode === "image") ? "image" : mode === "path" || st.isDirectory() ? "path" : "text",
+              realPath,
+            })
+          );
+          return;
+        }
+
         if (process.platform === "darwin" && st.isFile() && isImg && (mode === "auto" || mode === "image")) {
           const osaClass = ext === "jpg" || ext === "jpeg" ? "JPEG picture" : ext === "gif" ? "GIF picture" : ext === "tiff" || ext === "tif" ? "TIFF picture" : "«class PNGf»";
           const copiedImg = await new Promise((resolve) => {
@@ -1285,6 +1349,7 @@ async function startEmbeddedOrcaPrism({
       const projectSessionKeys = new Set();
 
       const orcaPanes = controller.state.orcaPanes || [];
+      const promptQueuesBySessionKey = listAllPromptQueues({ baseHome });
       const mapSlimSession = (s, fallbackProjName = "", fallbackProjPath = "") => {
         const key = `${s.harness}:${s.id}`;
         const rawSess = rawSessionByKey.get(key) || s;
@@ -1297,7 +1362,12 @@ async function startEmbeddedOrcaPrism({
           (p) => p.nativeSessionId === s.id || (p.harness === s.harness && p.title && p.title === s.title)
         );
         const checklist = Array.isArray(liveCard?.checklist) ? liveCard.checklist : [];
-        const subs = Array.isArray(liveCard?.subagents) ? liveCard.subagents : [];
+        const subs =
+          Array.isArray(liveCard?.subagents) && liveCard.subagents.length > 0
+            ? liveCard.subagents
+            : Array.isArray(rawSess?.subagents)
+              ? rawSess.subagents
+              : [];
         const runningSubs = subs.filter((x) => x.status === "running");
         const useChecklist = checklist.length > 0;
         const ringDone = useChecklist
@@ -1314,6 +1384,7 @@ async function startEmbeddedOrcaPrism({
         const activeStep =
           checklist.find((x) => x.status === "in_progress")?.title ||
           runningSubs[0]?.name ||
+          runningSubs[0]?.role ||
           "";
         const stepBadge = !allStepsCompleted && ringTotal > 0 ? `${ringDone}/${ringTotal}` : "";
         const liveStepLine =
@@ -1326,11 +1397,15 @@ async function startEmbeddedOrcaPrism({
               rawSess.phasesLabel ||
               (matchedPane?.state ? `Orca · ${matchedPane.state}` : "") ||
               (typeof rawSess.latestFocus === "string" ? rawSess.latestFocus.slice(0, 64) : "");
+        const sessQueue = Array.isArray(promptQueuesBySessionKey[key]) ? promptQueuesBySessionKey[key] : [];
         return {
           id: s.id,
           harness: s.harness,
           title: s.title || s.id,
           meta: s.meta || "",
+          continuedFrom: String(rawSess.continuedFrom || s.continuedFrom || ""),
+          subagents: subs.slice(0, 8),
+          queuedPromptCount: sessQueue.length,
           filePath: rawSess.filePath || s.filePath || "",
           projectName: s.projectName || fallbackProjName || "",
           projectPath: effectiveProjPath,
@@ -1470,6 +1545,8 @@ async function startEmbeddedOrcaPrism({
             typeof controller.getRuntimeModelEffortState === "function"
               ? controller.getRuntimeModelEffortState()
               : null,
+          promptQueues: promptQueuesBySessionKey,
+          paperSignal: readPaperDeepReadSignal(baseHome),
           projects: realProjects,
           standaloneSessions,
         })
@@ -1935,9 +2012,13 @@ async function startEmbeddedOrcaPrism({
     const mergedWatchPaths = [...new Set([...pinnedInspectorLogPaths, ...trackedLiveLogPaths])].slice(0, 10);
     const liveLogSigs = mergedWatchPaths.map((fp) => `${fp}=${statSig(fp)}`);
     return [
+      typeof controller?.registry?.computeFingerprint === "function"
+        ? controller.registry.computeFingerprint(controller.state?.enabledHarnesses)
+        : "0",
       statSig(path.join(hubRoot, "project-topology.json")),
       statSig(path.join(hubRoot, "project-aliases.json")),
       statSig(path.join(hubRoot, "model-effort-runtime.json")),
+      statSig(path.join(hubRoot, "prompt-queues.json")),
       statSig(path.join(hubRoot, "deleted-antigravity-sessions.json")),
       statSig(path.join(hubRoot, "session-groups.json")),
       statSig(path.join(hubRoot, "single-session-memory.json")),
@@ -2133,6 +2214,7 @@ async function startEmbeddedOrcaPrism({
   }
 
   let watchTimer = null;
+  let fsWatcherDisposable = null;
   let lastDiskPulseSig = computeCrossHarnessDiskPulse();
   let lastOrcaPanesSig = "";
   let lastOrcaPanesPollAt = 0;
@@ -2142,7 +2224,7 @@ async function startEmbeddedOrcaPrism({
     try {
       const nextPulse = computeCrossHarnessDiskPulse();
       const now = Date.now();
-      if (now - lastOrcaPanesPollAt >= 2400) {
+      if (now - lastOrcaPanesPollAt >= 2200) {
         lastOrcaPanesPollAt = now;
         await controller.refreshOrcaPanes();
       }
@@ -2158,6 +2240,22 @@ async function startEmbeddedOrcaPrism({
     } catch {}
   }
 
+  // [ZH] 内核级 FSEvents 亚秒级实时同步（<200ms）：外部 VS Code 或任一终端新建/步进对话时无需轮询即可立即推送 SSE 更新
+  // [EN] Sub-second (<200ms) kernel FSEvents watch across all 3 harnesses + Hub config stores for real-time cross-terminal sync
+  if (typeof controller?.registry?.watch === "function") {
+    try {
+      fsWatcherDisposable = controller.registry.watch(
+        (changedId) => {
+          if (stopped) return;
+          lastDiskPulseSig = computeCrossHarnessDiskPulse();
+          controller.invalidateAllCaches?.();
+          controller.bumpState({ source: `fsWatch:${changedId || "disk"}` });
+        },
+        { debounceMs: 110, maxWaitMs: 260 }
+      );
+    } catch {}
+  }
+
   if (autoAttach) {
     await reconcileCdpConnection();
     lastCdpReconcileAt = Date.now();
@@ -2168,7 +2266,7 @@ async function startEmbeddedOrcaPrism({
         void reconcileCdpConnection();
       }
       void checkExternalSyncPulse();
-    }, 950);
+    }, 1400);
     if (typeof watchTimer.unref === "function") watchTimer.unref();
   }
 
@@ -2186,6 +2284,12 @@ async function startEmbeddedOrcaPrism({
     async close() {
       stopped = true;
       if (watchTimer) clearInterval(watchTimer);
+      if (fsWatcherDisposable && typeof fsWatcherDisposable.dispose === "function") {
+        try {
+          fsWatcherDisposable.dispose();
+        } catch {}
+      }
+      fsWatcherDisposable = null;
       if (typeof unsubscribeController === "function") unsubscribeController();
       if (browserClient && !browserClient.closed) {
         const onlyIfOwned = ownerKind !== "embedded-plugin";

@@ -57,6 +57,7 @@ test("Orca plugin manifests, bundles, themes, and assets are fresh and structura
     }
     for (const th of mf.contributes.themes) {
       const parsed = JSON.parse(fs.readFileSync(path.join(baseDir, th.path), "utf8"));
+      assert.equal(parsed.schemaVersion, 1);
       assert.ok(["dark", "light"].includes(parsed.base));
       assert.ok(parsed.tokens["--background"]);
       assert.ok(Array.isArray(parsed.tokenColors) && parsed.tokenColors.length > 0);
@@ -3447,4 +3448,353 @@ test("v2.5.4 full-stack audit: Antigravity 2.0 SQLite .db CoT, multiline TOML sa
     false,
     "isFilesystemDragEvent must not treat plain text selection drags as filesystem drops"
   );
+});
+
+test("Publication-grade LaTeX math, multi-language syntax highlighting, Mermaid/SVG diagrams, clipboard paste/copy endpoints, and VS Code node isolation", async (t) => {
+  const vm = require("node:vm");
+  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const { startEmbeddedOrcaPrism } = require("../../orca-plugin/src/embeddedPrismHost");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-ux-polish-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(tmpDir, "proj");
+  fs.mkdirSync(projDir, { recursive: true });
+
+  const controller = createOrcaHubController(
+    {
+      api: { major: 1, minor: 10 },
+      log: () => {},
+      panels: { handle: () => ({ dispose() {} }), post: () => {} },
+      commands: { register: () => ({ dispose() {} }) },
+      events: { on: () => ({ dispose() {} }) },
+      host: { has: () => true, call: async () => ({ workspaces: [], agents: [] }) },
+    },
+    {
+      baseHome,
+      allowOrcaCli: false,
+      enableEmbeddedPrism: false,
+      pluginRoot: PLUGIN_DIR,
+      news: {
+        getCachedEdition: () => ({ items: [] }),
+        isFresh: () => true,
+        getEdition: async () => ({ items: [] }),
+      },
+    }
+  );
+
+  const prism = await startEmbeddedOrcaPrism({
+    controller,
+    pluginDir: PLUGIN_DIR,
+    baseHome,
+    enableSse: false,
+    autoAttach: false,
+    autoPromptBareOrca: false,
+    writePidRecord: false,
+  });
+
+  t.after(async () => {
+    await prism.close();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1) Cmd+V Clipboard Paste endpoint persists base64 PNG cleanly into isolated `<baseHome>/.multi-harness-hub/attachments/`
+  const tinyPngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const pasteResp = await fetch(`${prism.gatewayOrigin}/clipboard-attachment`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Mhh-Token": prism.token,
+    },
+    body: JSON.stringify({
+      dataUrl: `data:image/png;base64,${tinyPngBase64}`,
+      fileName: "codex-screenshot.png",
+      mimeType: "image/png",
+    }),
+  });
+  assert.equal(pasteResp.status, 200);
+  const pasted = await pasteResp.json();
+  assert.equal(pasted.ok, true);
+  assert.equal(pasted.ext, "png");
+  assert.equal(fs.existsSync(pasted.path), true);
+  assert.ok(pasted.path.startsWith(fs.realpathSync(path.join(baseHome, ".multi-harness-hub", "attachments"))));
+
+  // 2) Copy attachment endpoint validates path & handles text/path copy cleanly
+  const samplePy = path.join(projDir, "rope_pe.py");
+  fs.writeFileSync(
+    samplePy,
+    [
+      '"""Positional Encoding intuition',
+      'PE(pos, 2i) = sin(pos / 10000^(2i / d_model))',
+      '"""',
+      "def __init__(self, d_model: int, max_seq_len: int = 4096):",
+      "    super().__init__()",
+      "    # Even dims store sin and odd dims store cos",
+      '    assert d_model % 2 == 0, "d_model must be even"',
+      "    position = torch.arange(max_seq_len, dtype=torch.float32)",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+  const copyResp = await fetch(`${prism.gatewayOrigin}/copy-attachment`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Mhh-Token": prism.token,
+    },
+    body: JSON.stringify({ path: samplePy, mode: "path", dryRun: true }),
+  });
+  assert.equal(copyResp.status, 200);
+  const copyJson = await copyResp.json();
+  assert.equal(copyJson.ok, true);
+  assert.equal(copyJson.copiedKind, "path");
+  assert.equal(typeof copyJson.realPath, "string");
+
+  // 3) Evaluate pure renderer helpers directly from `orca-prism/orcaPrismClient.js` to verify Screenshot 1 & Screenshot 2 fixes + O(N) bounds
+  const clientSrc = fs.readFileSync(path.join(ROOT, "orca-prism", "orcaPrismClient.js"), "utf8");
+  const extractFn = (startSig, endSig) => {
+    const s = clientSrc.indexOf(startSig);
+    const e = clientSrc.indexOf(endSig, s);
+    assert.ok(s > 0 && e > s, `Failed to locate ${startSig}`);
+    return clientSrc.slice(s, e);
+  };
+  const helperCode = [
+    "const cfg = {}; const document = { head: { appendChild(){} }, getElementById(){ return null; }, querySelectorAll(){ return []; } };",
+    "function createBoundedLru(max = 32) { const m = new Map(); return { get(k){ return m.get(k); }, set(k,v){ m.set(k,v); } }; }",
+    "function detectColorScheme() { return 'dark'; }",
+    extractFn("const syntaxHighlightLru =", "function resolveMarkdownImageUrl("),
+    extractFn("function splitTextWithInlineMath(", "function appendPlainTextOrInlineMath("),
+    "module.exports = { renderTexToMathMlHtml, tokenizeCodeBlockByLines, renderMermaidSourceToSvgMarkup, splitTextWithInlineMath };",
+  ].join("\n");
+  const sandbox = { module: { exports: {} }, exports: {}, Set, Map, Array, Object, Math, Number, String, RegExp, Promise };
+  vm.runInNewContext(helperCode, sandbox);
+  const {
+    renderTexToMathMlHtml,
+    tokenizeCodeBlockByLines,
+    renderMermaidSourceToSvgMarkup,
+    splitTextWithInlineMath,
+  } = sandbox.module.exports;
+
+  // Screenshot 1 exact formulas
+  const inlineSegs = splitTextWithInlineMath(
+    "点积 $Q_m \\cdot K_n = \\|Q\\| \\|K\\| \\cos(\\text{两根指针之间的夹角})$，价格 $100 与 $200 不变，夹角差 $(1005 - 1002)\\theta = 3\\theta$！"
+  );
+  const mathSegs = inlineSegs.filter((s) => s.kind === "math");
+  assert.equal(mathSegs.length, 2, "Must extract both inline LaTeX formulas while ignoring $100 / $200 currency");
+  const ml1 = renderTexToMathMlHtml(mathSegs[0].value, false);
+  assert.match(ml1, /<math[^>]*>.*两根指针之间的夹角.*<\/math>/);
+  assert.match(ml1, /<msub>/);
+
+  const mlInvFreq = renderTexToMathMlHtml(
+    "\\text{inv\\_freq}_i = \\frac{1}{\\text{rope\\_theta}^{\\,2i / d_{\\text{head}}}}",
+    true
+  );
+  assert.match(mlInvFreq, /display="block"/);
+  assert.match(mlInvFreq, /<mfrac>/);
+  assert.match(mlInvFreq, /inv_freq/);
+  assert.match(mlInvFreq, /rope_theta/);
+
+  // Screenshot 2 multi-line Python docstring + keywords + comments + types + functions + strings + numbers
+  const pyTokens = tokenizeCodeBlockByLines(fs.readFileSync(samplePy, "utf8"), "python");
+  assert.equal(pyTokens[0][0].c, "mhh-syn-doc", "Opening triple-quote line must highlight as docstring");
+  assert.equal(pyTokens[1][0].c, "mhh-syn-doc", "Middle line inside multi-line Python docstring must stay highlighted");
+  assert.equal(pyTokens[2][0].c, "mhh-syn-doc", "Closing triple-quote line must highlight as docstring");
+  const defLineClasses = new Set(pyTokens[3].map((tk) => tk.c).filter(Boolean));
+  assert.ok(defLineClasses.has("mhh-syn-kw"), "def must highlight as keyword");
+  assert.ok(defLineClasses.has("mhh-syn-fn"), "__init__ must highlight as function");
+  assert.ok(defLineClasses.has("mhh-syn-self"), "self must highlight as self receiver");
+  assert.ok(defLineClasses.has("mhh-syn-type"), "int must highlight as type");
+  assert.ok(defLineClasses.has("mhh-syn-num"), "4096 must highlight as number");
+  assert.equal(pyTokens[5].some((tk) => tk.c === "mhh-syn-cmt"), true, "# comment must highlight");
+  assert.equal(pyTokens[6].some((tk) => tk.c === "mhh-syn-str"), true, "string literal must highlight");
+
+  // Mermaid flowchart & sequence diagram SVG rendering ("图就是图")
+  const flowSvg = renderMermaidSourceToSvgMarkup("flowchart LR\n  Q[Query Token] -->|RoPE Rotate| Attn(Attention Dot)");
+  assert.match(flowSvg, /^<svg[^>]+>[\s\S]*<\/svg>$/);
+  assert.ok(flowSvg.includes("Query Token") && flowSvg.includes("RoPE Rotate") && flowSvg.includes("Attention Dot"));
+  const seqSvg = renderMermaidSourceToSvgMarkup("sequenceDiagram\n  participant U as User\n  participant C as Codex\n  U->>C: Review patch");
+  assert.match(seqSvg, /^<svg[^>]+>[\s\S]*User[\s\S]*Codex[\s\S]*Review patch[\s\S]*<\/svg>$/);
+
+  // O(N) linear time guarantee on pathological 25,000 unclosed `$a ` tokens
+  const tMath0 = performance.now();
+  const pathological = "$a ".repeat(25000);
+  const pathSegs = splitTextWithInlineMath(pathological);
+  const mathElapsed = performance.now() - tMath0;
+  assert.equal(pathSegs.length, 1);
+  assert.ok(mathElapsed < 60, `Expected linear O(N) inline math scan (<60ms), took ${mathElapsed.toFixed(1)}ms`);
+
+  // Enlarged Codex composer & in-page lightbox structural verification
+  assert.match(clientSrc, /min-height:\s*68px/, "Composer textarea must have enlarged comfortable min-height");
+  assert.match(clientSrc, /max-height:\s*240px/, "Composer textarea must have generous auto-grow max-height");
+  assert.match(clientSrc, /inPageAttachmentLightbox/, "Attachment clicks must open in-page lightbox without spawning external windows");
+});
+
+test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Worktree Hygiene & CJK/Right-Rail Subtraction", async () => {
+  const { parseWorktreeListPorcelain } = require("../../src/core/gitWorkspace");
+  const { parseContextEnvelopeMeta, cleanTitle } = require("../../src/core/sessionRecords");
+  const { cleanConversationUserTurn } = require("../../orca-plugin/src/orcaSessionHistory");
+  const {
+    enqueueSessionPrompt,
+    listSessionPromptQueue,
+    coalesceQueuedPrompts,
+    claimNextQueuedPrompt,
+    completeQueuedPrompt,
+    removeQueuedPrompt,
+    reconcileInFlightPromptQueues,
+  } = require("../../src/core/promptQueueStore");
+
+  // 1) Transient internal `.orca-preparing` worktrees are filtered out while real worktrees survive
+  const rawPorcelain = [
+    "worktree /repo/multi-harness-hub\nHEAD 750f2250\nbranch refs/heads/main",
+    "worktree /Users/demo/Documents/Orca/.orca-preparing/2770-7af45c28\nHEAD aaf5ef4b\ndetached\nlocked",
+    "worktree /repo/multi-harness-hub-feat\nHEAD dd4eaf81\nbranch refs/heads/feat/per-workspace-env",
+  ].join("\n\n");
+  const parsedWts = parseWorktreeListPorcelain(rawPorcelain, "/repo/multi-harness-hub");
+  assert.deepEqual(
+    parsedWts.map((w) => w.branch),
+    ["main", "feat/per-workspace-env"],
+    "Transient .orca-preparing detached worktree must never leak into project trees"
+  );
+
+  // 2) `# Conversation Context (...)` & `# Parallel Demand Context (...)` envelopes extract clean human prompts & user bubbles
+  const rawCtxPrompt = [
+    "# Conversation Context (Organize)",
+    "Assistant: Previous summary...",
+    "",
+    "## Current User Message",
+    "再次整理一下静水流深文件夹，要求层级少、命名直观清晰。",
+  ].join("\n");
+  const envMeta = parseContextEnvelopeMeta(rawCtxPrompt);
+  assert.equal(envMeta.isContextEnvelope, true);
+  assert.equal(envMeta.continuedFrom, "Organize");
+  assert.equal(cleanTitle(rawCtxPrompt, "Fallback"), "再次整理一下静水流深文件夹，要求层级少、命名直观清晰。");
+  const cleanBubble = cleanConversationUserTurn(rawCtxPrompt);
+  assert.ok(!cleanBubble.includes("Assistant: Previous summary"), "Synthetic context history must not leak into user bubble");
+  assert.ok(cleanBubble.includes("Continued from **Organize**"));
+  assert.ok(cleanBubble.includes("再次整理一下静水流深文件夹"));
+
+  // 3) Durable Disk-Backed Prompt Queue: write-ahead enqueue, coalesce, claim, failure retention, crash recovery & withdraw
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-pq-v260-"));
+  try {
+    const sessKey = "antigravity:sess-parallel-1";
+    const e1 = enqueueSessionPrompt({
+      sessionKey: sessKey,
+      harness: "antigravity",
+      sessionId: "sess-parallel-1",
+      projectPath: "/repo/multi-harness-hub",
+      projectName: "Code Harness",
+      prompt: "First follow-up: optimize memory footprint",
+      attachments: [{ path: "/repo/multi-harness-hub/README.md", name: "README.md" }],
+      baseHome: tmpHome,
+    });
+    const e2 = enqueueSessionPrompt({
+      sessionKey: sessKey,
+      harness: "antigravity",
+      sessionId: "sess-parallel-1",
+      projectPath: "/repo/multi-harness-hub",
+      projectName: "Code Harness",
+      prompt: "Second follow-up: verify Kanban jump-back",
+      attachments: [{ path: "/repo/multi-harness-hub/package.json", name: "package.json" }],
+      baseHome: tmpHome,
+    });
+    const e3 = enqueueSessionPrompt({
+      sessionKey: sessKey,
+      harness: "antigravity",
+      sessionId: "sess-parallel-1",
+      prompt: "Third follow-up: withdraw back to composer",
+      baseHome: tmpHome,
+    });
+    assert.equal(e1.ok && e2.ok && e3.ok, true);
+    assert.equal(listSessionPromptQueue(sessKey, { baseHome: tmpHome }).length, 3);
+
+    // Withdraw #3 back to draft losslessly
+    const wd = removeQueuedPrompt({ sessionKey: sessKey, itemId: e3.item.id, baseHome: tmpHome });
+    assert.equal(wd.ok, true);
+    assert.equal(wd.removed.prompt, "Third follow-up: withdraw back to composer");
+    assert.equal(listSessionPromptQueue(sessKey, { baseHome: tmpHome }).length, 2);
+
+    // Coalesce #1 + #2 into a single structured multi-demand prompt preserving all attachments
+    const coal = coalesceQueuedPrompts({ sessionKey: sessKey, baseHome: tmpHome });
+    assert.equal(coal.ok, true);
+    assert.equal(coal.queue.length, 1);
+    assert.equal(coal.item.mergedCount, 2);
+    assert.equal(coal.item.attachments.length, 2);
+    assert.match(coal.item.prompt, /1\. First follow-up: optimize memory footprint/);
+    assert.match(coal.item.prompt, /2\. Second follow-up: verify Kanban jump-back/);
+
+    // Claim -> simulate window reload/crash -> reconcile recovers `dispatching` back to `queued` with 0% loss
+    const claimed = claimNextQueuedPrompt({ sessionKey: sessKey, requestId: "req-crash-1", baseHome: tmpHome });
+    assert.equal(claimed.ok, true);
+    assert.equal(claimed.item.status, "dispatching");
+    const recov = reconcileInFlightPromptQueues({ activeRequestIds: new Set(), baseHome: tmpHome });
+    assert.equal(recov.recovered, 1);
+    assert.equal(listSessionPromptQueue(sessKey, { baseHome: tmpHome })[0].status, "queued");
+
+    // Failed completion retains prompt with error status instead of dropping user input; successful completion drains cleanly
+    const claimed2 = claimNextQueuedPrompt({ sessionKey: sessKey, requestId: "req-fail-2", baseHome: tmpHome });
+    completeQueuedPrompt({ sessionKey: sessKey, requestId: "req-fail-2", ok: false, error: "Transient CLI error", baseHome: tmpHome });
+    assert.equal(listSessionPromptQueue(sessKey, { baseHome: tmpHome })[0].status, "failed");
+    completeQueuedPrompt({ sessionKey: sessKey, itemId: claimed2.item.id, ok: true, baseHome: tmpHome });
+    assert.equal(listSessionPromptQueue(sessKey, { baseHome: tmpHome }).length, 0);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+
+  // 4) Client & Batch B verification: Overview popover, calm CoT Markdown, VSync 120fps Prism, non-disruptive typing, Zero Unknown location & Papers with Code closed loop
+  const {
+    detectPaperDeepReadIntent,
+    buildPapersWithCodeUrl,
+    buildPaperGuidedStudyPrompt,
+    writePaperDeepReadSignal,
+    readPaperDeepReadSignal,
+  } = require("../../src/core/papersWithCodeLoop");
+  const { resolveHubMentionUri } = require("../../src/core/studioArtifacts");
+
+  const pwcIntent = detectPaperDeepReadIntent({
+    text: "带我学习一下这篇论文 Cache-To-Cache",
+    attachments: [{ path: "/tmp/2510.03215v2.pdf", name: "2510.03215v2.pdf" }],
+  });
+  assert.equal(pwcIntent.matched, true);
+  assert.equal(pwcIntent.strongIntent, true);
+  assert.equal(pwcIntent.arxivId, "2510.03215");
+  const pwcUrl = buildPapersWithCodeUrl({ query: pwcIntent.query });
+  assert.match(pwcUrl, /^https:\/\/paperswithcode\.co\/search\?/);
+  assert.match(pwcUrl, /2510\.03215/);
+  const pwcPrompt = buildPaperGuidedStudyPrompt({
+    title: "Cache-To-Cache",
+    query: pwcIntent.query,
+    userPrompt: "带我学习一下这篇论文",
+    attachmentPaths: ["/tmp/2510.03215v2.pdf"],
+    papersWithCodeUrl: pwcUrl,
+  });
+  assert.match(pwcPrompt, /https:\/\/paperswithcode\.co/);
+  assert.match(pwcPrompt, /@\/tmp\/2510\.03215v2\.pdf/);
+
+  const tmpPwcHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-pwc-sig-"));
+  try {
+    const resolvedPaper = await resolveHubMentionUri("@paper:2510.03215", { baseHome: tmpPwcHome });
+    assert.equal(resolvedPaper.ok, true);
+    assert.equal(resolvedPaper.kind, "paper");
+    assert.match(resolvedPaper.papersWithCodeUrl, /^https:\/\/paperswithcode\.co\/search\?.*2510\.03215/);
+    const sig = readPaperDeepReadSignal(tmpPwcHome);
+    assert.equal(sig?.papersWithCodeUrl, resolvedPaper.papersWithCodeUrl);
+    writePaperDeepReadSignal(tmpPwcHome, { query: "Attention Is All You Need" });
+    assert.match(readPaperDeepReadSignal(tmpPwcHome)?.papersWithCodeUrl || "", /Attention/);
+  } finally {
+    fs.rmSync(tmpPwcHome, { recursive: true, force: true });
+  }
+
+  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca-prism/orcaPrismClient.js"), "utf8");
+  assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.truncate\s*\{\s*line-height:\s*1\.45\s*!important/);
+  assert.match(clientCode, /data-mhh-hide-native-vault="1"/);
+  assert.match(clientCode, /mhh-ti-demand-orchestrator/);
+  assert.match(clientCode, /forkParallelSessionFromPrompt/);
+  assert.match(clientCode, /returnToOrcaWorkspacesSurface\(\{\s*closeBoardIfOpen:\s*true\s*\}\)/);
+  assert.match(clientCode, /mhh-orca-overview-popover/);
+  assert.match(clientCode, /restoreTextareaFocusNonDisruptive/);
+  assert.match(clientCode, /activeInspectorPatchSameSessionFn/);
+  assert.match(clientCode, /PRISM_ALPHA_LEVELS\s*=\s*28/);
+  assert.match(clientCode, /launchPapersWithCodeClosedLoop/);
+  assert.match(clientCode, /resolveProjectLabelForVisibleRows/);
 });

@@ -338,14 +338,15 @@
     },
   };
 
-  // 渐变色阶数与透明度分档：实心水平渐变铺底 + 14 档柔顺淡入淡出透明度查找表，彻底消除像素突现闪烁
-  const PRISM_ALPHA_LEVELS = 14;
-  const PRISM_TONE_STEPS = 12;
+  // 渐变色阶数与透明度分档：实心水平渐变铺底 + 28 档柔顺淡入淡出高解析度查找表，配合原生 VSync (60/120fps ProMotion) 满帧丝滑渲染
+  const PRISM_ALPHA_LEVELS = 28;
+  const PRISM_TONE_STEPS = 24;
   const prismLutCache = new Map();
   const prismOverlayCache = new Map();
   const prismBuckets = { tiles: [], extrude: [], spec: [] };
   let pixelPrismRafId = 0;
-  let pixelPrismLastDrawAt = 0;
+  let pixelPrismLastFrameAt = 0;
+  let pixelPrismPhaseMs = 0;
 
   // 预生成 256 项 Murmur3 雪崩乱序哈希表与二维各向同性平滑噪声函数：100% 消除线性同余伪随机造成的斜向条纹，生成圆润自然的从右向左 3D 像素涌浪
   const PRISM_NOISE_VAL = (() => {
@@ -847,15 +848,27 @@
     return { painted, inViewport };
   }
 
-  // 驱动像素流动的共享 60fps 帧循环：在视口内保持满帧 60fps 丝滑渲染，当所有棱镜画布滚出视口外时自动休眠零开销，滚动回来瞬间唤醒
+  // 驱动像素流动的原生 VSync 满帧循环（自动锁定 60fps / 120fps ProMotion，零跳帧节流；滚出视口自动休眠零开销）
   function stepPixelPrismLoop(nowMs) {
     pixelPrismRafId = 0;
-    if (document.hidden || isPrismMotionReduced()) return;
-    if (!document.querySelector("canvas.pixel-prism-canvas")) return;
-    if (nowMs - pixelPrismLastDrawAt >= 15) {
-      pixelPrismLastDrawAt = nowMs;
-      const res = paintVisiblePrisms(nowMs, false);
-      if (res.inViewport === 0) return;
+    if (document.hidden || isPrismMotionReduced()) {
+      pixelPrismLastFrameAt = 0;
+      return;
+    }
+    if (!document.querySelector("canvas.pixel-prism-canvas")) {
+      pixelPrismLastFrameAt = 0;
+      return;
+    }
+    // 7.5ms 阈值：在 60Hz (16.67ms) 与 120Hz ProMotion (8.33ms) 屏幕均 100% 满帧逐 VSync 渲染不丢帧，同时避免无头虚拟时钟空转
+    if (pixelPrismLastFrameAt === 0 || nowMs - pixelPrismLastFrameAt >= 7.5) {
+      const dt = pixelPrismLastFrameAt > 0 ? Math.min(48, Math.max(0, nowMs - pixelPrismLastFrameAt)) : 8.33;
+      pixelPrismLastFrameAt = nowMs;
+      pixelPrismPhaseMs += dt;
+      const res = paintVisiblePrisms(pixelPrismPhaseMs || nowMs, false);
+      if (res.inViewport === 0) {
+        pixelPrismLastFrameAt = 0;
+        return;
+      }
     }
     pixelPrismRafId = window.requestAnimationFrame(stepPixelPrismLoop);
   }
@@ -2906,9 +2919,26 @@
       const name = CATALOG.find(h => h.id === source.harness)?.name || source.harness;
       return [name, source.title].filter(Boolean).join(" · ");
     });
-    const label = status && [statusLabels[status], ...(sources || [])].join("\n");
+    const qCnt = Number(session?.queuedPromptCount) || 0;
+    const qLine = qCnt > 0 ? `${qCnt} queued follow-up prompt(s)` : "";
+    const label = [status ? statusLabels[status] : "", ...(sources || []), qLine].filter(Boolean).join("\n");
     if (session) row.title = sessionTooltip(session, label);
-    updateActivityDot(title, "status-dot", status, label, title.querySelector(".session-actions"));
+    const actionsAnchor = title.querySelector(".session-actions");
+    updateActivityDot(title, "status-dot", status, label, actionsAnchor);
+    let qBadge = title.querySelector(".queued-prompt-pill");
+    if (qCnt > 0) {
+      if (!qBadge) {
+        qBadge = document.createElement("span");
+        qBadge.className = "queued-prompt-pill";
+        qBadge.style.cssText =
+          "font-size:10px;font-weight:600;padding:0 5px;margin-right:4px;border-radius:999px;background:rgba(59,130,246,0.16);color:#93c5fd;border:1px solid rgba(96,165,250,0.3);flex-shrink:0;";
+        title.insertBefore(qBadge, actionsAnchor);
+      }
+      qBadge.textContent = `⏳${qCnt}`;
+      qBadge.title = qLine;
+    } else if (qBadge) {
+      qBadge.remove();
+    }
   }
 
   function refreshVisibleActivity() {

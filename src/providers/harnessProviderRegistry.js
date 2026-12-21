@@ -498,6 +498,55 @@ class ProviderRegistry {
       return project;
     };
 
+    // 1b. 为已存在的真实非虚拟项目建立目录与会话标题索引，使续接/并行信封会话或实际修改了该项目源码的 CLI/虚拟桶会话自动归入对应项目
+    // 1b. Index existing real projects so continuation/parallel envelope sessions or virtual-bucket sessions with real repo edits auto-adopt into their owning project
+    const existingRealProjects = clonedProjects.filter(
+      (p) => !p.isVirtual && p.path && !isTooBroadDir(p.path, this._baseHome) && isOpenableFolder(p.path)
+    );
+    const adoptVirtualIntoExistingProject = (session) => {
+      if (!existingRealProjects.length) return null;
+      // (a) 带有明确跨会话续接/并行信封（`# Conversation Context (...)` / `# Parallel Demand Context (...)`）的会话优先按目录或母会话标题归入既有项目
+      if (session.continuedFrom) {
+        if (session.projectPath) {
+          const byPath = existingRealProjects.find((p) => this._isSameOrNestedPath(session.projectPath, p.path));
+          if (byPath) return byPath;
+        }
+        const originLower = String(session.continuedFrom).toLowerCase();
+        const byOriginTitle = existingRealProjects.find((p) =>
+          (p.sessions || []).some((ps) => {
+            const t = String(ps?.title || "").trim().toLowerCase();
+            return t && (t === originLower || t.startsWith(originLower));
+          })
+        );
+        if (byOriginTitle) return byOriginTitle;
+      }
+      // (b) 虚拟桶会话虽无 project_id（如 CLI `default-cli-project`），但真实编辑过某个已注册项目的非外链源码文件（>= 1 个 edited 文件）时，自动归入该项目
+      if (Array.isArray(session.files) && session.files.length > 0) {
+        const editedFiles = session.files.filter(
+          (it) =>
+            it?.kind === "edited" &&
+            !it.relocated &&
+            !it.isDir &&
+            it.path &&
+            path.isAbsolute(it.path) &&
+            !isExplicitSessionLink(it)
+        );
+        if (editedFiles.length > 0) {
+          let matchedProj = null;
+          for (const ef of editedFiles) {
+            const hit = existingRealProjects.find((p) => hasProjectPrefix(path.normalize(ef.path), p.path));
+            if (!hit || (matchedProj && matchedProj.path !== hit.path)) {
+              matchedProj = null;
+              break;
+            }
+            matchedProj = hit;
+          }
+          if (matchedProj) return matchedProj;
+        }
+      }
+      return null;
+    };
+
     // 2. 检查每条会话的显式归属覆盖（sessionOverrides）与主开发 Git 仓库自动抽离
     // 2. Re-home sessions based on explicit user overrides or disjoint dominant edited Git repository
     const rehomedByKey = new Map();
@@ -534,6 +583,20 @@ class ProviderRegistry {
           // 用户明确绑定了某个路径但该磁盘/外置盘当前未挂载时，保持原样，不自动改绑到其他仓库
           kept.push(s);
           continue;
+        }
+
+        if (proj.isVirtual) {
+          const adoptedBucket = adoptVirtualIntoExistingProject(s);
+          if (adoptedBucket) {
+            const nextSess = {
+              ...s,
+              projectPath: adoptedBucket.path,
+              projectName: adoptedBucket.name,
+              belongsToRealProject: true,
+            };
+            rehomedByKey.set(sKey, { session: nextSess, targetBucket: adoptedBucket });
+            continue;
+          }
         }
 
         const domRepo = !proj.isVirtual && editedProject(s);

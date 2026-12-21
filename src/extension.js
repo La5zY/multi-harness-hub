@@ -560,6 +560,18 @@ function activate(context) {
   let autoSyncingVibrancyAt = 0;
   const activatedAt = Date.now();
   const reloadWatcher = createReloadPromptWatcher(context, bridge);
+  const { readPaperDeepReadSignal } = require("./core/papersWithCodeLoop");
+  let lastHandledPaperSignalId = readPaperDeepReadSignal()?.id || "";
+  const checkPaperDeepReadSignal = () => {
+    const sig = readPaperDeepReadSignal();
+    if (!sig || !sig.id || sig.id === lastHandledPaperSignalId) return;
+    if (sig.timestamp && sig.timestamp < activatedAt - 2000) {
+      lastHandledPaperSignalId = sig.id;
+      return;
+    }
+    lastHandledPaperSignalId = sig.id;
+    void bridge.openPapersWithCodeInCenter?.(sig.papersWithCodeUrl, { preserveFocus: true });
+  };
 
   // 启动时自动聚焦挂载在原生 Explorer 栏内的 Agent Sessions 视图，使无文件夹窗口与常规项目窗口都直接在 Explorer 中呈现完整多模型会话树
   const revealPrimarySidebarHub = () => {
@@ -1141,6 +1153,7 @@ function activate(context) {
     }),
     registry.createWatchers(() => {
       // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏、右侧投递层和中央看板刷新
+      checkPaperDeepReadSignal();
       viewProvider.scheduleRefresh(20);
       welcomePanel.pushNexusState(false);
       refreshSideDropzones(false);

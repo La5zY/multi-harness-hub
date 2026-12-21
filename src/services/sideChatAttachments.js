@@ -327,7 +327,10 @@ async function deliverSideChatDrop(vscode, bridge, registry, harness, msg, isCur
     }
     result = await bridge.attachFilesToSideChat({
       isCurrentTarget,
-      previewOnly, reviewedFiles, ownedBatchDir,
+      previewOnly,
+      reviewedFiles,
+      ownedBatchDir,
+      preserveTypingFocus: Boolean(msg.preserveTypingFocus),
       onPrepared: (files, label, stagedBatchDir = "") => {
         prepared = { files, label, stagedBatchDir };
         // 在 attachFilesToSideChat 释放 inflight 锁前即完成跨进程预览固定，消除跨窗口竞态窗口

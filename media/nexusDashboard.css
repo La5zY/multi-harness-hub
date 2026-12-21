@@ -3563,3 +3563,175 @@ body[data-mode="nexus"] .deck-shell {
   min-width: 0;
   line-height: 1.4;
 }
+
+/* ======== FLOATING GLASS OVERVIEW POPOVER (Screenshot B2 + B3 Progressive Disclosure) ======== */
+.nx-overview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+}
+.nx-overview-btn[aria-expanded="true"] {
+  color: var(--ed-ink);
+  background: var(--ed-sel);
+  border-color: var(--ed-rule-strong);
+}
+@container deck (max-width: 360px) {
+  .nx-overview-btn {
+    display: none !important;
+  }
+}
+
+.nx-overview-popover {
+  position: fixed;
+  top: 44px;
+  right: 14px;
+  width: min(296px, calc(100vw - 24px));
+  max-height: calc(100vh - 58px);
+  overflow-y: auto;
+  z-index: 260;
+  padding: 10px 0 8px;
+  border-radius: 14px;
+  border: 1px solid var(--ed-rule-strong);
+  background: color-mix(in srgb, var(--ed-popover-bg) 92%, transparent);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  backdrop-filter: blur(26px) saturate(165%);
+  color: var(--ed-ink);
+  font-size: 12.2px;
+}
+.nx-overview-popover[hidden] {
+  display: none !important;
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .nx-overview-popover {
+  background: rgba(252, 253, 255, 0.96);
+  box-shadow: 0 16px 38px rgba(24, 39, 75, 0.14), 0 1px 3px rgba(24, 39, 75, 0.06);
+}
+.nx-ov-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 14px 8px;
+  font-size: 11.4px;
+  font-weight: 500;
+  color: var(--ed-muted);
+}
+.nx-ov-sep {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--ed-rule);
+}
+.nx-ov-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6.5px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ed-ink-2);
+  font: 450 12.3px/1.35 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+.nx-ov-item:hover {
+  background: var(--ed-hover);
+  color: var(--ed-ink);
+}
+.nx-ov-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.nx-ov-item-left svg {
+  width: 14px;
+  height: 14px;
+  color: var(--ed-muted);
+  flex-shrink: 0;
+}
+.nx-ov-stat-add {
+  color: #82a0ea;
+  font-family: var(--font-mono);
+  font-size: 11.2px;
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .nx-ov-stat-add {
+  color: #4568e6;
+}
+.nx-ov-stat-del {
+  color: #f87171;
+  font-family: var(--font-mono);
+  font-size: 11.2px;
+}
+:is(body.vscode-light, body.vscode-high-contrast-light) .nx-ov-stat-del {
+  color: #dc2626;
+}
+.nx-ov-sec-hdr {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ed-muted);
+  font: 500 11.4px/1.3 var(--font-sans);
+  cursor: pointer;
+}
+.nx-ov-sec-hdr:hover {
+  color: var(--ed-ink);
+}
+.nx-ov-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 6px 4px;
+}
+.nx-ov-subrow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ed-ink-2);
+  font: 430 11.7px/1.35 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.nx-ov-subrow:hover {
+  background: var(--ed-hover);
+}
+.nx-ov-ext-tag {
+  font: 600 9.8px/1 var(--font-mono);
+  color: #eab308;
+  width: 24px;
+  flex-shrink: 0;
+  text-transform: uppercase;
+}
+.nx-ov-subname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.nx-ov-subdir {
+  color: var(--ed-faint);
+  font-size: 10.8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Calm, non-shouting step & CoT summary typography */
+.sc-summary-txt,
+.ssc-summary {
+  font-weight: 420;
+}

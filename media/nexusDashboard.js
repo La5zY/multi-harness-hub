@@ -170,7 +170,10 @@
   const missionTriggerLabel = document.getElementById("missionTriggerLabel");
   const openMemory = document.getElementById("openFocusedMemoryBtn");
   const openTerminal = document.getElementById("openFocusedTerminalBtn");
+  const overviewBtn = document.getElementById("nexusOverviewBtn");
+  const overviewPopover = document.getElementById("nexusOverviewPopover");
   openTerminal.innerHTML = ICONS.terminal;
+  const overviewSectionsOpen = { workflow: false, files: true, skills: true };
 
   const COLLAB_COLORS = {
     antigravity: "#3b82f6",
@@ -3141,7 +3144,264 @@
     renderContinuityGovernanceSection(board);
     renderGitRadarPanel(board);
     renderComputePulse(board.computePulse);
+    if (overviewPopover && !overviewPopover.hidden) {
+      renderNexusOverviewPopover(board);
+    }
   }
+
+  function closeNexusOverviewPopover(returnFocus = false) {
+    if (!overviewPopover || overviewPopover.hidden) return;
+    overviewPopover.hidden = true;
+    overviewBtn?.setAttribute("aria-expanded", "false");
+    if (returnFocus) overviewBtn?.focus({ preventScroll: true });
+  }
+
+  function renderNexusOverviewPopover(board) {
+    if (!overviewPopover) return;
+    overviewPopover.replaceChildren();
+    const b = board || state.board || {};
+    const projPath = b.effectiveProjectPath || "";
+    const projName = b.effectiveProjectName || b.focusedProject?.name || "Workspace";
+    const projId = b.focusedProject?.id || "";
+    const git = b.gitRadar || {};
+    const files = Array.isArray(git.files) ? git.files : [];
+    let totalAdd = 0;
+    let totalDel = 0;
+    for (const f of files) {
+      totalAdd += Number(f.added) || 0;
+      totalDel += Number(f.deleted) || 0;
+    }
+    const tasks = Array.isArray(b.taskBoard?.tasks) ? b.taskBoard.tasks : [];
+    const doneTasks = tasks.filter((t) => t.status === "done" || t.status === "approved").length;
+
+    const hdr = document.createElement("div");
+    hdr.className = "nx-ov-hdr";
+    const hdrLbl = document.createElement("span");
+    hdrLbl.textContent = uiText("Overview", "\u6982\u89c8");
+    const hdrProj = document.createElement("span");
+    hdrProj.textContent = projName;
+    hdr.append(hdrLbl, hdrProj);
+    overviewPopover.appendChild(hdr);
+
+    const addAction = (iconHtml, labelText, rightNode, onClick) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nx-ov-item";
+      const left = document.createElement("span");
+      left.className = "nx-ov-item-left";
+      left.innerHTML = iconHtml;
+      const lbl = document.createElement("span");
+      lbl.textContent = labelText;
+      left.appendChild(lbl);
+      btn.appendChild(left);
+      if (rightNode) btn.appendChild(rightNode);
+      btn.addEventListener("click", () => {
+        closeNexusOverviewPopover(false);
+        onClick();
+      });
+      overviewPopover.appendChild(btn);
+    };
+
+    const diffStat = document.createElement("span");
+    if (totalAdd > 0 || totalDel > 0) {
+      diffStat.innerHTML = `<span class="nx-ov-stat-add">+${totalAdd}</span> <span class="nx-ov-stat-del">-${totalDel}</span>`;
+    }
+    addAction(
+      `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.5" y="2" width="11" height="12" rx="2"/><path d="M6 6h4M8 4v4M6 11h4"/></svg>`,
+      uiText("Review", "\u53d8\u66f4\u5ba1\u9605"),
+      diffStat,
+      () => {
+        if (files[0]?.path) {
+          vscode.postMessage({
+            type: "openFileDiff",
+            filePath: files[0].path,
+            repoRoot: git.repoRoot || projPath,
+            gitStatus: files[0].status || "M",
+          });
+        } else {
+          document.getElementById("gitRadarPanel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      }
+    );
+    addAction(ICONS.doc, uiText("Files", "\u9879\u76ee\u6587\u4ef6"), null, () => {
+      vscode.postMessage({ type: "revealExplorer" });
+    });
+    addAction(ICONS.terminal, uiText("Terminal", "\u7ec8\u7aef"), null, () => {
+      if (projPath) {
+        vscode.postMessage({
+          type: "openProjectTerminal",
+          projectId: projId,
+          projectPath: projPath,
+          projectName: projName,
+        });
+      }
+    });
+    addAction(ICONS.browser, uiText("Papers with Code", "\u8bba\u6587\u5bfc\u8bfb \u00b7 Papers with Code"), null, () => {
+      vscode.postMessage({ type: "openPapersWithCode", query: "" });
+    });
+
+    if (tasks.length > 0) {
+      const sep1 = document.createElement("div");
+      sep1.className = "nx-ov-sep";
+      overviewPopover.appendChild(sep1);
+      const wfHdr = document.createElement("button");
+      wfHdr.type = "button";
+      wfHdr.className = "nx-ov-sec-hdr";
+      wfHdr.innerHTML = `<span>${uiText("Workflow & Tasks", "\u5de5\u4f5c\u6d41\u4e0e\u4efb\u52a1")}</span><span>${doneTasks}/${tasks.length} ${overviewSectionsOpen.workflow ? "\u2304" : "\u203a"}</span>`;
+      wfHdr.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        overviewSectionsOpen.workflow = !overviewSectionsOpen.workflow;
+        renderNexusOverviewPopover(b);
+      });
+      overviewPopover.appendChild(wfHdr);
+      if (overviewSectionsOpen.workflow) {
+        const list = document.createElement("div");
+        list.className = "nx-ov-sublist";
+        for (const t of tasks.slice(0, 6)) {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.className = "nx-ov-subrow";
+          const mark = document.createElement("span");
+          mark.textContent = t.status === "done" || t.status === "approved" ? "\u2713" : t.status === "in_progress" ? "\u25cf" : "\u25cb";
+          const nm = document.createElement("span");
+          nm.className = "nx-ov-subname";
+          nm.textContent = t.title || t.id;
+          row.append(mark, nm);
+          row.addEventListener("click", () => {
+            closeNexusOverviewPopover(false);
+            document.getElementById("studioDagStrip")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          });
+          list.appendChild(row);
+        }
+        overviewPopover.appendChild(list);
+      }
+    }
+
+    if (files.length > 0) {
+      const sep2 = document.createElement("div");
+      sep2.className = "nx-ov-sep";
+      overviewPopover.appendChild(sep2);
+      const mfHdr = document.createElement("button");
+      mfHdr.type = "button";
+      mfHdr.className = "nx-ov-sec-hdr";
+      mfHdr.innerHTML = `<span>${uiText("Modified Files", "\u53d8\u66f4\u6587\u4ef6")}</span><span>${files.length} ${overviewSectionsOpen.files ? "\u2304" : "\u203a"}</span>`;
+      mfHdr.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        overviewSectionsOpen.files = !overviewSectionsOpen.files;
+        renderNexusOverviewPopover(b);
+      });
+      overviewPopover.appendChild(mfHdr);
+      if (overviewSectionsOpen.files) {
+        const list = document.createElement("div");
+        list.className = "nx-ov-sublist";
+        for (const f of files.slice(0, 5)) {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.className = "nx-ov-subrow";
+          const base = (f.path || "").split(/[\\/]/).pop() || f.name || "file";
+          const ext = (base.includes(".") ? base.split(".").pop() : "FILE").slice(0, 4);
+          const tag = document.createElement("span");
+          tag.className = "nx-ov-ext-tag";
+          tag.textContent = ext;
+          const nm = document.createElement("span");
+          nm.className = "nx-ov-subname";
+          nm.textContent = base;
+          const dir = document.createElement("span");
+          dir.className = "nx-ov-subdir";
+          dir.textContent = f.relDir && f.relDir !== "." ? f.relDir : "";
+          row.append(tag, nm, dir);
+          row.addEventListener("click", () => {
+            closeNexusOverviewPopover(false);
+            vscode.postMessage({
+              type: "openFileDiff",
+              filePath: f.path,
+              repoRoot: git.repoRoot || projPath,
+              gitStatus: f.status || "M",
+            });
+          });
+          list.appendChild(row);
+        }
+        overviewPopover.appendChild(list);
+      }
+    }
+
+    const gov = b.continuityGovernance || {};
+    const skillsAndDocs = [...(gov.instructionFiles || []), ...(gov.skills || [])];
+    const sep3 = document.createElement("div");
+    sep3.className = "nx-ov-sep";
+    overviewPopover.appendChild(sep3);
+    const skHdr = document.createElement("button");
+    skHdr.type = "button";
+    skHdr.className = "nx-ov-sec-hdr";
+    skHdr.innerHTML = `<span>${uiText("Skills & Memory", "\u6280\u80fd\u4e0e\u5171\u4eab\u8bb0\u5fc6")}</span><span>${skillsAndDocs.length || 1} ${overviewSectionsOpen.skills ? "\u2304" : "\u203a"}</span>`;
+    skHdr.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      overviewSectionsOpen.skills = !overviewSectionsOpen.skills;
+      renderNexusOverviewPopover(b);
+    });
+    overviewPopover.appendChild(skHdr);
+    if (overviewSectionsOpen.skills) {
+      const list = document.createElement("div");
+      list.className = "nx-ov-sublist";
+      const memRow = document.createElement("button");
+      memRow.type = "button";
+      memRow.className = "nx-ov-subrow";
+      memRow.innerHTML = `<span class="nx-ov-ext-tag">MD</span><span class="nx-ov-subname">SHARED_MEMORY.md</span>`;
+      memRow.addEventListener("click", () => {
+        closeNexusOverviewPopover(false);
+        vscode.postMessage({
+          type: "openProjectMemory",
+          projectId: projId,
+          projectPath: projPath,
+          projectName: projName,
+        });
+      });
+      list.appendChild(memRow);
+      for (const item of skillsAndDocs.slice(0, 4)) {
+        if (!item?.path) continue;
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "nx-ov-subrow";
+        const tag = document.createElement("span");
+        tag.className = "nx-ov-ext-tag";
+        tag.textContent = "SK";
+        const nm = document.createElement("span");
+        nm.className = "nx-ov-subname";
+        nm.textContent = item.name || item.path.split(/[\\/]/).pop();
+        row.append(tag, nm);
+        row.addEventListener("click", () => {
+          closeNexusOverviewPopover(false);
+          vscode.postMessage({ type: "openFile", filePath: item.path });
+        });
+        list.appendChild(row);
+      }
+      overviewPopover.appendChild(list);
+    }
+  }
+
+  overviewBtn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!overviewPopover) return;
+    if (overviewPopover.hidden) {
+      renderNexusOverviewPopover(state.board);
+      overviewPopover.hidden = false;
+      overviewBtn.setAttribute("aria-expanded", "true");
+    } else {
+      closeNexusOverviewPopover(false);
+    }
+  });
+  document.addEventListener("click", (ev) => {
+    if (overviewPopover && !overviewPopover.hidden && !overviewPopover.contains(ev.target) && ev.target !== overviewBtn) {
+      closeNexusOverviewPopover(false);
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && overviewPopover && !overviewPopover.hidden) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeNexusOverviewPopover(true);
+    }
+  });
 
   // 仅在面板可见且处于 Nexus 模式时刷新活跃子代理秒表，隐藏标签页期间零 CPU 开销
   // Refresh live subagent elapsed timers once per second only when Nexus tab is visible

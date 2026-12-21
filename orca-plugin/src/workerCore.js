@@ -39,6 +39,12 @@ const {
   finishProjectTaskDispatch,
 } = require("../../src/core/studioArtifacts");
 const {
+  buildPapersWithCodeUrl,
+  buildPaperGuidedStudyPrompt,
+  writePaperDeepReadSignal,
+  readPaperDeepReadSignal,
+} = require("../../src/core/papersWithCodeLoop");
+const {
   isBlockingVerdictSummary,
   isDeliveryGatedTask,
   classifyTaskDeliveryReceipt,
@@ -127,6 +133,17 @@ const {
   extractRecentConversationTurns,
   appendInspectorCompanionTurn,
 } = require("./orcaSessionHistory");
+const {
+  listSessionPromptQueue,
+  listAllPromptQueues,
+  enqueueSessionPrompt,
+  updateQueuedPrompt,
+  removeQueuedPrompt,
+  coalesceQueuedPrompts,
+  claimNextQueuedPrompt,
+  completeQueuedPrompt,
+  reconcileInFlightPromptQueues,
+} = require("../../src/core/promptQueueStore");
 const {
   startEmbeddedOrcaPrism,
   maybePromptAndRelaunchBareOrca,
@@ -668,20 +685,71 @@ function createOrcaHubController(orca, options = {}) {
         hideAutomatedReviews: true,
       };
       const rawData = registry.loadAll(hubConfig);
-      const isHiddenEphemeralInspectorSession = (s) =>
-        Boolean(
-          s &&
-            (ephemeralInspectorSessionIds.has(s.id) ||
-              String(s.title || "").trim().startsWith("# Conversation Context ("))
-        );
+      const isHiddenEphemeralInspectorSession = (s) => {
+        if (!s) return true;
+        if (ephemeralInspectorSessionIds.has(s.id)) return true;
+        const rawT = String(s.title || "").trim();
+        const isUnresolvedCtxStub =
+          rawT.startsWith("# Conversation Context (") || rawT.endsWith("· Continuation");
+        if (isUnresolvedCtxStub && s.activityState !== "running") {
+          const stepMatch = /^(\d+)\s+step/i.exec(String(s.meta || "").trim());
+          const stepCount = stepMatch ? Number(stepMatch[1]) : 0;
+          if (stepCount <= 1 && (!Array.isArray(s.files) || s.files.length === 0)) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const normProjKey = (p) => {
+        const clean = normalizePath(p || "");
+        return FOLD_PROJECT_PATHS ? clean.toLowerCase() : clean;
+      };
+      const filteredProjects = (rawData.projects || []).map((p) => ({
+        ...p,
+        sessions: [...(p.sessions || []).filter((s) => !isHiddenEphemeralInspectorSession(s))],
+      }));
+      const realProjectByPath = new Map();
+      for (const p of filteredProjects) {
+        if (!p.isVirtual && p.path) {
+          realProjectByPath.set(normProjKey(p.path), p);
+        }
+      }
+      const remainingStandalone = [];
+      const adoptedById = new Map();
+      for (const s of (rawData.standaloneSessions || []).filter((x) => !isHiddenEphemeralInspectorSession(x))) {
+        const sPathKey = s.projectPath ? normProjKey(s.projectPath) : "";
+        const ownerProj =
+          sPathKey &&
+          !/\/(?:\.multi-harness-hub|\.codex|\.claude|\.gemini)(?:\/|$)/i.test(s.projectPath.replace(/\\/g, "/"))
+            ? realProjectByPath.get(sPathKey) || null
+            : null;
+        if (ownerProj) {
+          const adopted = {
+            ...s,
+            projectId: ownerProj.id,
+            projectName: ownerProj.name,
+            projectPath: ownerProj.path,
+            belongsToRealProject: true,
+          };
+          adoptedById.set(`${s.harness}:${s.id}`, adopted);
+          if (!ownerProj.sessions.some((es) => es.harness === s.harness && es.id === s.id)) {
+            ownerProj.sessions.push(adopted);
+            ownerProj.sessions.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
+            if ((adopted.updatedAt || 0) > (ownerProj.updatedAt || 0)) {
+              ownerProj.updatedAt = adopted.updatedAt;
+            }
+          }
+        } else {
+          remainingStandalone.push(s);
+        }
+      }
       const filteredRaw = {
         ...rawData,
-        sessions: (rawData.sessions || []).filter((s) => !isHiddenEphemeralInspectorSession(s)),
-        standaloneSessions: (rawData.standaloneSessions || []).filter((s) => !isHiddenEphemeralInspectorSession(s)),
-        projects: (rawData.projects || []).map((p) => ({
-          ...p,
-          sessions: (p.sessions || []).filter((s) => !isHiddenEphemeralInspectorSession(s)),
-        })),
+        sessions: (rawData.sessions || [])
+          .filter((s) => !isHiddenEphemeralInspectorSession(s))
+          .map((s) => adoptedById.get(`${s.harness}:${s.id}`) || s),
+        standaloneSessions: remainingStandalone,
+        projects: filteredProjects,
       };
       hubData = enrichHubDataWithGit(filteredRaw);
       cachedHubSnapshot = hubData;
@@ -2641,30 +2709,114 @@ function createOrcaHubController(orca, options = {}) {
             excerpt = await fetchArticleExcerpt(itemLink);
           } catch {}
         }
-        const deepReadPrompt = [
-          `# Deep Read: ${itemTitle}`,
-          itemSource ? `Publication: ${itemSource}` : "",
-          itemLink ? `Source: ${itemLink}` : "",
-          itemSummary ? `\nSummary: ${itemSummary}` : "",
-          excerpt ? `\nExcerpt:\n${excerpt.slice(0, 12000)}` : "",
-          "\nExplain the core technical mechanism, key trade-offs, and practical takeaways concisely.",
-        ]
-          .filter(Boolean)
-          .join("\n");
+        const pwcUrl = buildPapersWithCodeUrl({
+          query: itemTitle,
+          title: itemTitle,
+          sourceUrl: itemLink,
+        });
+        const deepReadPrompt = buildPaperGuidedStudyPrompt({
+          title: itemTitle,
+          query: itemTitle,
+          sourceUrl: itemLink,
+          sourceName: itemSource,
+          summary: itemSummary,
+          excerpt: excerpt ? excerpt.slice(0, 8000) : "",
+          papersWithCodeUrl: pwcUrl,
+        });
+        if (allowOrcaCli !== false) {
+          try {
+            const tabArgs = ["tab", "create", "--url", pwcUrl, "--focus", "--json"];
+            execFile("orca", tabArgs, { timeout: 4500 }, () => {});
+          } catch {}
+        }
+        writePaperDeepReadSignal(baseHome, {
+          title: itemTitle,
+          query: itemTitle,
+          sourceUrl: itemLink,
+          papersWithCodeUrl: pwcUrl,
+          prompt: deepReadPrompt,
+          autoSend: true,
+        });
         const sent = await deliverPromptToOrcaPane({ prompt: deepReadPrompt });
         if (sent.ok) {
-          outgoing.push({ type: "aiReadResult", itemId, ok: true, harnessName: sent.title });
-          toast = `Sent Deep Read to Orca pane: ${sent.title}`;
+          outgoing.push({ type: "aiReadResult", itemId, ok: true, harnessName: sent.title, papersWithCodeUrl: pwcUrl });
+          toast = `Opened Papers with Code & sent Deep Read to ${sent.title}`;
         } else {
-          outgoing.push({ type: "aiReadResult", itemId, ok: true, copied: true });
+          outgoing.push({ type: "aiReadResult", itemId, ok: true, copied: true, papersWithCodeUrl: pwcUrl });
           modal = {
             kind: "sendPromptToPane",
             title: `Deep Read · ${itemTitle}`,
-            subtitle: itemLink || itemSource,
+            subtitle: pwcUrl,
             panes: state.orcaPanes,
             prompt: deepReadPrompt,
           };
         }
+        domAction = {
+          kind: "openPapersWithCodeInOrca",
+          url: pwcUrl,
+          title: itemTitle,
+          query: itemTitle,
+          prompt: deepReadPrompt,
+          autoSend: !sent.ok,
+        };
+        break;
+      }
+
+      case "launchPaperDeepRead": {
+        const paperTitle = String(msg.title || msg.query || "Paper Deep Read").trim();
+        const paperQuery = String(msg.query || paperTitle).trim();
+        const paperUrl = String(msg.sourceUrl || msg.url || "").trim();
+        const userPrompt = String(msg.userPrompt || "").trim();
+        const attachmentPaths = Array.isArray(msg.attachmentPaths)
+          ? msg.attachmentPaths.map((p) => String(p || "").trim()).filter(Boolean)
+          : [];
+        const pwcUrl = buildPapersWithCodeUrl({
+          query: paperQuery,
+          title: paperTitle,
+          sourceUrl: paperUrl,
+        });
+        const guidedPrompt = buildPaperGuidedStudyPrompt({
+          title: paperTitle,
+          query: paperQuery,
+          userPrompt,
+          sourceUrl: paperUrl,
+          attachmentPaths,
+          papersWithCodeUrl: pwcUrl,
+          preferZh: Boolean(msg.preferZh),
+        });
+        if (allowOrcaCli !== false) {
+          try {
+            const tabArgs = ["tab", "create", "--url", pwcUrl, "--focus", "--json"];
+            execFile("orca", tabArgs, { timeout: 4500 }, () => {});
+          } catch {}
+        }
+        const sig = writePaperDeepReadSignal(baseHome, {
+          title: paperTitle,
+          query: paperQuery,
+          sourceUrl: paperUrl,
+          attachmentPaths,
+          papersWithCodeUrl: pwcUrl,
+          prompt: guidedPrompt,
+          autoSend: msg.autoSend !== false,
+          targetHarness: String(msg.targetHarness || ""),
+          sessionId: String(msg.sessionId || ""),
+        });
+        outgoing.push({
+          type: "paperDeepReadLaunched",
+          ok: true,
+          signalId: sig.id,
+          papersWithCodeUrl: pwcUrl,
+          prompt: guidedPrompt,
+        });
+        domAction = {
+          kind: "openPapersWithCodeInOrca",
+          url: pwcUrl,
+          title: paperTitle,
+          query: paperQuery,
+          attachmentPaths,
+          prompt: guidedPrompt,
+          autoSend: msg.autoSend !== false,
+        };
         break;
       }
 
@@ -3385,6 +3537,133 @@ function createOrcaHubController(orca, options = {}) {
             }
           }
         }
+        break;
+      }
+
+      case "enqueueSessionPrompt": {
+        const enq = enqueueSessionPrompt({
+          sessionKey: String(msg.sessionKey || ""),
+          harness: String(msg.harness || ""),
+          sessionId: String(msg.sessionId || ""),
+          projectPath: String(msg.projectPath || state.focusedProjectPath || ""),
+          projectName: String(msg.projectName || ""),
+          prompt: String(msg.prompt || ""),
+          displayPrompt: String(msg.displayPrompt || msg.prompt || ""),
+          attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+          targetHarness: String(msg.targetHarness || msg.harness || "antigravity"),
+          modelId: String(msg.modelId || ""),
+          thinkingEffort: String(msg.thinkingEffort || "high"),
+          fastMode: Boolean(msg.fastMode),
+          baseHome,
+        });
+        outgoing.push({ type: "promptQueueUpdated", sessionKey: String(msg.sessionKey || ""), ...enq });
+        bumpState({ source: "promptQueueEnqueue" });
+        break;
+      }
+
+      case "updateQueuedPrompt": {
+        const upd = updateQueuedPrompt({
+          sessionKey: String(msg.sessionKey || ""),
+          itemId: String(msg.itemId || ""),
+          prompt: typeof msg.prompt === "string" ? msg.prompt : undefined,
+          displayPrompt: typeof msg.displayPrompt === "string" ? msg.displayPrompt : undefined,
+          targetHarness: typeof msg.targetHarness === "string" ? msg.targetHarness : undefined,
+          modelId: typeof msg.modelId === "string" ? msg.modelId : undefined,
+          thinkingEffort: typeof msg.thinkingEffort === "string" ? msg.thinkingEffort : undefined,
+          fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
+          moveDelta: Number(msg.moveDelta) || 0,
+          retryFailed: Boolean(msg.retryFailed),
+          baseHome,
+        });
+        outgoing.push({ type: "promptQueueUpdated", sessionKey: String(msg.sessionKey || ""), ...upd });
+        bumpState({ source: "promptQueueUpdate" });
+        break;
+      }
+
+      case "removeQueuedPrompt": {
+        const rem = removeQueuedPrompt({
+          sessionKey: String(msg.sessionKey || ""),
+          itemId: String(msg.itemId || ""),
+          baseHome,
+        });
+        outgoing.push({ type: "promptQueueUpdated", sessionKey: String(msg.sessionKey || ""), ...rem });
+        bumpState({ source: "promptQueueRemove" });
+        break;
+      }
+
+      case "coalesceQueuedPrompts": {
+        const coal = coalesceQueuedPrompts({
+          sessionKey: String(msg.sessionKey || ""),
+          baseHome,
+        });
+        outgoing.push({ type: "promptQueueUpdated", sessionKey: String(msg.sessionKey || ""), ...coal });
+        bumpState({ source: "promptQueueCoalesce" });
+        break;
+      }
+
+      case "claimNextQueuedPrompt": {
+        const claimed = claimNextQueuedPrompt({
+          sessionKey: String(msg.sessionKey || ""),
+          itemId: String(msg.itemId || ""),
+          requestId: String(msg.requestId || ""),
+          baseHome,
+        });
+        outgoing.push({ type: "promptQueueClaimed", sessionKey: String(msg.sessionKey || ""), ...claimed });
+        bumpState({ source: "promptQueueClaim" });
+        break;
+      }
+
+      case "completeQueuedPrompt": {
+        const doneRes = completeQueuedPrompt({
+          sessionKey: String(msg.sessionKey || ""),
+          itemId: String(msg.itemId || ""),
+          requestId: String(msg.requestId || ""),
+          ok: msg.ok !== false,
+          error: String(msg.error || ""),
+          baseHome,
+        });
+        outgoing.push({ type: "promptQueueUpdated", sessionKey: String(msg.sessionKey || ""), ...doneRes });
+        bumpState({ source: "promptQueueComplete" });
+        break;
+      }
+
+      case "forkParallelSessionFromPrompt": {
+        const sourceHarness = String(msg.sourceHarness || "antigravity");
+        const parentSessionId = String(msg.parentSessionId || "");
+        const parentKey = String(msg.sessionKey || (parentSessionId ? `${sourceHarness}:${parentSessionId}` : ""));
+        const targetHarness = String(msg.targetHarness || sourceHarness || "antigravity");
+        const rawPrompt = String(msg.prompt || "").trim();
+        const projectPath = String(msg.projectPath || state.focusedProjectPath || "");
+        const projectName = String(msg.projectName || (projectPath ? path.basename(projectPath) : "Workspace"));
+        const parentTitle = String(msg.parentTitle || projectName || "Parallel Session");
+        if (!rawPrompt) break;
+        if (msg.queueItemId && parentKey) {
+          removeQueuedPrompt({ sessionKey: parentKey, itemId: String(msg.queueItemId), baseHome });
+        }
+        const forkReqId = String(msg.requestId || `fork-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+        const startedFork = startParallelForkedSession({
+          requestId: forkReqId,
+          sourceHarness,
+          parentSessionId,
+          parentTitle,
+          targetHarness,
+          projectPath,
+          projectName,
+          prompt: rawPrompt,
+          modelId: String(msg.modelId || ""),
+          thinkingEffort: String(msg.thinkingEffort || ""),
+          fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
+        });
+        outgoing.push({
+          type: "parallelSessionForked",
+          parentSessionKey: parentKey,
+          queue: parentKey ? listSessionPromptQueue(parentKey, { baseHome }) : [],
+          ...startedFork,
+        });
+        toast = startedFork.ok
+          ? `Launched parallel ${HARNESS_NAMES[targetHarness] || targetHarness} session in ${projectName}.`
+          : startedFork.error || "Failed to launch parallel session.";
+        bumpState({ source: "parallelSessionFork" });
         break;
       }
 
@@ -5077,7 +5356,199 @@ function createOrcaHubController(orca, options = {}) {
     runAttempt(sameVendorUnlocked, {});
     return { ok: true, requestId, spec };
   }
+
+  // [ZH] 在同项目下并行分叉启动一条独立智能体会话（绝不抢占当前正在运行的主会话写锁，亦不加入 ephemeral 隐藏表，使其作为真实并行兄弟会话实时出现在左栏与并行雷达中）
+  // [EN] Spawn a real parallel sibling conversation under the same project without interrupting the currently running session
+  function startParallelForkedSession({
+    requestId,
+    sourceHarness,
+    parentSessionId = "",
+    parentTitle = "",
+    targetHarness,
+    projectPath = "",
+    projectName = "",
+    prompt = "",
+    modelId = "",
+    thinkingEffort = "",
+    fastMode,
+  }) {
+    const spec = resolveEffectiveVendorRuntimeSpec(baseHome, targetHarness, {
+      modelId,
+      thinkingEffort,
+      fastMode,
+    });
+    const bin = findHarnessCliBin(targetHarness);
+    if (!bin) {
+      return {
+        ok: false,
+        requestId,
+        error: `${HARNESS_NAMES[targetHarness] || targetHarness} CLI is not installed on PATH.`,
+      };
+    }
+
+    let contextualPrompt = prompt;
+    if (parentSessionId) {
+      try {
+        const { hubData } = buildFullSnapshot();
+        const found = (hubData.sessions || []).find((s) => s.id === parentSessionId && s.harness === sourceHarness);
+        const payload = buildOrcaConversationOpenPayload(
+          found || { id: parentSessionId, harness: sourceHarness, title: parentTitle, projectPath, projectName },
+          { projectPath, baseHome }
+        );
+        const recent = Array.isArray(payload?.turns) ? payload.turns.slice(-4) : [];
+        if (recent.length > 0) {
+          contextualPrompt = [
+            `# Parallel Demand Context (${parentTitle || parentSessionId})`,
+            ...recent
+              .filter((t) => t && t.body)
+              .map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${String(t.body).slice(0, 420)}`),
+            "",
+            "## Parallel Task",
+            prompt,
+          ].join("\n");
+        }
+      } catch {}
+    }
+
+    const attachmentHints = extractPromptAttachmentHints(prompt, projectPath);
+    const cliArgs = buildNonInteractiveCliArgs({
+      targetHarness,
+      spec,
+      sessionId: "",
+      allowDirectResume: false,
+      projectPath,
+      prompt: contextualPrompt,
+      imagePaths: attachmentHints.imagePaths,
+      extraDirs: attachmentHints.extraDirs,
+    });
+    const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : baseHome || HOME;
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    if (process.platform !== "win32") {
+      const extraBins = [
+        path.join(baseHome || HOME, ".local", "bin"),
+        path.join(baseHome || HOME, ".bun", "bin"),
+        path.join(baseHome || HOME, ".cargo", "bin"),
+        path.join(baseHome || HOME, ".npm-global", "bin"),
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/Applications/Orca.app/Contents/Resources/bin",
+      ];
+      env.PATH = [...new Set([...extraBins, ...String(env.PATH || "").split(path.delimiter).filter(Boolean)])].join(
+        path.delimiter
+      );
+    }
+
+    let child = null;
+    const usePosixProcessGroup = process.platform !== "win32";
+    try {
+      child = spawn(bin, cliArgs, {
+        cwd,
+        env,
+        detached: usePosixProcessGroup,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      return { ok: false, requestId, error: err?.message || String(err) };
+    }
+
+    const acc = {
+      thoughts: [],
+      thoughtSet: new Set(),
+      tools: [],
+      toolSet: new Set(),
+      finalText: "",
+      streamedText: "",
+      errorMessages: [],
+      plainLines: [],
+      stderrText: "",
+      spawnedConversationId: "",
+      turnFailed: false,
+    };
+    let lineBuf = "";
+    let settled = false;
+    const watchdog = setTimeout(() => {
+      if (settled) return;
+      try {
+        if (usePosixProcessGroup && Number.isInteger(child?.pid) && child.pid > 1) {
+          process.kill(-child.pid, "SIGTERM");
+        } else {
+          child.kill("SIGTERM");
+        }
+      } catch {}
+    }, 240000);
+    if (typeof watchdog.unref === "function") watchdog.unref();
+
+    const forkEntry = {
+      requestId,
+      sessionKey: `fork:${requestId}`,
+      child,
+      abort() {
+        clearTimeout(watchdog);
+        try {
+          if (usePosixProcessGroup && Number.isInteger(child?.pid) && child.pid > 1) {
+            process.kill(-child.pid, "SIGTERM");
+          } else {
+            child.kill("SIGTERM");
+          }
+        } catch {}
+      },
+    };
+    activeInspectorRuns.set(requestId, forkEntry);
+
+    child.stdout?.on("data", (chunk) => {
+      if (settled) return;
+      lineBuf += chunk.toString("utf8");
+      const parts = lineBuf.split(/\r?\n/);
+      lineBuf = parts.pop() || "";
+      let sawId = false;
+      for (const ln of parts) {
+        const prevId = acc.spawnedConversationId;
+        parseCliStreamNdjsonLine(ln, acc);
+        if (!prevId && acc.spawnedConversationId) sawId = true;
+      }
+      if (sawId) {
+        invalidateAllCaches();
+        bumpState({ source: "parallelForkSpawnedId" });
+      }
+    });
+    child.on("close", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      if (activeInspectorRuns.get(requestId) === forkEntry) {
+        activeInspectorRuns.delete(requestId);
+      }
+      invalidateAllCaches();
+      bumpState({ source: "parallelForkCompleted" });
+    });
+    child.on("error", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      if (activeInspectorRuns.get(requestId) === forkEntry) {
+        activeInspectorRuns.delete(requestId);
+      }
+      invalidateAllCaches();
+      bumpState({ source: "parallelForkError" });
+    });
+
+    return {
+      ok: true,
+      requestId,
+      targetHarness,
+      projectPath,
+      modelLabel: spec.modelLabel,
+    };
+  }
+
+  try {
+    reconcileInFlightPromptQueues({ baseHome });
+  } catch {}
+
   return {
+    registry,
     state,
     subscribeBroadcast,
     emitBroadcast,

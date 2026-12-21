@@ -238,12 +238,13 @@ class SideChatDropzoneProvider {
         if (msg.dragRevision === undefined) {
           this.setExternalDragActive(false);
         }
+        const dropMsg = { ...msg, preserveTypingFocus: true };
         const revision = this._viewRevision;
         if (msg.dropId === undefined) {
           const target = this._captureAttachmentTarget();
           const isCurrentTarget = () => this._viewRevision === revision && this._view?.visible && target?.();
           await this._enqueueDelivery(() =>
-            deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, msg, isCurrentTarget, undefined, this._enqueueDelivery)
+            deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, dropMsg, isCurrentTarget, undefined, this._enqueueDelivery)
           );
           break;
         }
@@ -253,7 +254,7 @@ class SideChatDropzoneProvider {
         }
         const target = consumed.value;
         const isCurrentTarget = () => this._viewRevision === revision && this._view?.visible && target?.();
-        const effectiveMsg = consumed.status === "missing" && msg.previewOnly ? { ...msg, previewOnly: false } : msg;
+        const effectiveMsg = consumed.status === "missing" && dropMsg.previewOnly ? { ...dropMsg, previewOnly: false } : dropMsg;
         const runDelivery = () =>
           deliverSideChatDrop(vscode, this._bridge, this._registry, this._harness, effectiveMsg, isCurrentTarget, undefined, this._enqueueDelivery);
         if (consumed.slot) {

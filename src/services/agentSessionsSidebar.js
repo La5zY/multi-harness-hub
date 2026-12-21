@@ -2502,6 +2502,8 @@ class AgentSessionsSidebarProvider {
     if (this._seenStore) {
       this._seenStore.seedIfUninitialized(data.sessions || []);
     }
+    const { listAllPromptQueues } = require("../core/promptQueueStore");
+    const promptQueuesByKey = listAllPromptQueues({ baseHome: this._registry?._baseHome });
 
     const seenAtFor = this._seenStore?.readTimes?.() || (key => this._seenStore?.get(key));
     const activityCounts = { running: 0, needsYou: 0, unread: 0, total: 0 };
@@ -2522,7 +2524,12 @@ class AgentSessionsSidebarProvider {
     const sessions = (data.sessions || []).map((s) => {
       const key = `${s.harness}:${s.id}`;
       const st = resolveState(s);
-      const details = { activityState: st, historyMergeAvailable: supportsSessionHistory(s) };
+      const qArr = Array.isArray(promptQueuesByKey[key]) ? promptQueuesByKey[key] : [];
+      const details = {
+        activityState: st,
+        historyMergeAvailable: supportsSessionHistory(s),
+        queuedPromptCount: qArr.length,
+      };
       detailsByKey.set(key, details);
       if (st === "running") activityCounts.running++;
       else if (st === "needs_you") activityCounts.needsYou++;

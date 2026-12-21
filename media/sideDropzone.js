@@ -125,6 +125,11 @@
     ev.stopImmediatePropagation();
     const dropId = ++nextDropId;
     exitDropzoneMode(dropId);
+    // 立即释放透明投递层焦点，避免拖入附件后打断用户正在右侧聊天输入框中的打字或中文输入法组合
+    try {
+      document.activeElement?.blur?.();
+      window.blur?.();
+    } catch {}
     const previewOnly = Boolean(ev.altKey);
     // 宿主已在 exitDropzoneMode(dropId) 松手登记中按 (bridge, harness) 占位保序；网页并行读取并立即回传载荷
     try {

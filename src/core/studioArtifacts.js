@@ -133,6 +133,55 @@ async function resolveHubMentionUri(
     }
   }
 
+  // 1a. Papers with Code 论文导读句柄（`@paper:<标题 / arXiv ID / 本地 PDF 路径>`），同步唤醒 VS Code 与 Orca 中央工作区打开 `https://paperswithcode.co`
+  if (["paper", "pwc", "paperswithcode"].includes(kind)) {
+    const {
+      cleanPaperStemFromPath,
+      buildPapersWithCodeUrl,
+      buildPaperGuidedStudyPrompt,
+      writePaperDeepReadSignal,
+    } = require("./papersWithCodeLoop");
+    const rawTarget = String(targetId || "").trim();
+    let attachmentPaths = [];
+    let query = rawTarget;
+    let title = rawTarget || "Paper Deep Read";
+    const maybePath = rawTarget
+      ? path.isAbsolute(rawTarget)
+        ? normalizePath(rawTarget)
+        : normalizePath(path.resolve(resolvedProject || process.cwd(), rawTarget))
+      : "";
+    if (maybePath && fs.existsSync(maybePath) && !isProtectedCredentialOrHarnessPath(maybePath)) {
+      attachmentPaths = [maybePath];
+      title = path.basename(maybePath);
+      query = cleanPaperStemFromPath(maybePath);
+    }
+    const papersWithCodeUrl = buildPapersWithCodeUrl({ query, title });
+    const guidedPrompt = buildPaperGuidedStudyPrompt({
+      title,
+      query,
+      attachmentPaths,
+      papersWithCodeUrl,
+    });
+    const signal = writePaperDeepReadSignal(baseHome, {
+      title,
+      query,
+      attachmentPaths,
+      papersWithCodeUrl,
+      prompt: guidedPrompt,
+      autoSend: false,
+    });
+    return {
+      ok: true,
+      kind: "paper",
+      title,
+      query,
+      papersWithCodeUrl,
+      attachmentPaths,
+      guidedPrompt,
+      signalId: signal.id,
+    };
+  }
+
   // 1. Studio 交付物（Deck / Canvas / Doc）
   if (["deck", "canvas", "doc", "artifact", "studio"].includes(kind)) {
     const art = getStudioArtifact({

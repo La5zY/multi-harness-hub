@@ -225,21 +225,30 @@ function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   return entry;
 }
 
-// 净化用户输入正文：保留完整多行正文（不截断 360 字），剥离 <USER_REQUEST> / <voice_instructions> / <oai-mem-citation> 等系统信封，绝不将纯系统消息回退泄漏为用户气泡
+// 净化用户输入正文：保留完整多行正文（不截断 360 字），剥离 <USER_REQUEST> / <voice_instructions> / <oai-mem-citation> 与跨会话续接上下文头部，绝不将纯系统消息或 2500 字上下文信封直接泄漏为用户气泡
 function cleanConversationUserTurn(raw = "") {
-  const txt = String(raw || "");
+  let txt = String(raw || "");
   if (!txt.trim()) return "";
   const reqMatch = txt.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
   if (reqMatch) {
-    return stripVendorInternalMarkup(reqMatch[1] || "").trim();
-  }
-  if (/The following is a <SYSTEM_MESSAGE> not actually sent by the user/i.test(txt)) {
+    txt = reqMatch[1] || "";
+  } else if (/The following is a <SYSTEM_MESSAGE> not actually sent by the user/i.test(txt)) {
     return "";
+  }
+  const ctxHdr = /^#\s*(?:Conversation Context|Parallel Demand Context)\s*\(([^)\n]*)\)[\s\S]*?\n##\s*(?:Current User Message|User Request|New User Instruction|Parallel Task)\s*\r?\n([\s\S]*)$/i.exec(
+    txt.trim()
+  );
+  if (ctxHdr) {
+    const origin = String(ctxHdr[1] || "").trim();
+    const userMsg = stripVendorInternalMarkup(ctxHdr[2] || "").trim();
+    if (userMsg) {
+      return origin ? `> ↳ Continued from **${origin}**\n\n${userMsg}` : userMsg;
+    }
   }
   const stripped = stripVendorInternalMarkup(txt).trim();
   if (stripped) return stripped;
   // 若原文包含系统信封标签且剥离后为空，说明整条记录均为系统信封，必须返回空串予以丢弃
-  if (/<[a-z_][a-z0-9_:-]*\b/i.test(txt)) return "";
+  if (/<[a-z_][a-z0-9_:-]*\b/i.test(raw)) return "";
   return cleanUserPrompt(txt);
 }
 
@@ -1145,6 +1154,8 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
     workspaceId: workspaceId || "",
     isIdeAntigravity,
     canDirectOrcaChatResume,
+    continuedFrom: String(session.continuedFrom || ""),
+    subagents: Array.isArray(session.subagents) ? session.subagents : [],
     turns: cachedCore.mergedTurns.map((t) => ({ ...t })),
     turnsTruncated: cachedCore.turnsTruncated,
     files: cachedCore.files,
@@ -1154,6 +1165,7 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
 module.exports = {
   resolveBestTranscriptPath,
   isVsCodeAntigravityIdeTranscript,
+  cleanConversationUserTurn,
   extractTurnsFromAntigravitySqliteDb,
   extractRecentConversationTurns,
   mergeNativeAndCompanionTurns,

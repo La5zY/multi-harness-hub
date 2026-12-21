@@ -26,6 +26,7 @@ const {
 } = require("../core/workspacePaths");
 const {
   parseTimestampMs,
+  parseContextEnvelopeMeta,
   cleanTitle,
   createProject,
   createSession,
@@ -505,6 +506,134 @@ class AntigravityProvider extends BaseProvider {
     ];
   }
 
+  // 从主会话 transcript.jsonl 增量提取：(1) 被 SQLite 截断的跨会话续接真实指令标题；(2) 该主会话派生的结构化子代理树（`invoke_subagent`）
+  _inspectTranscriptEnvelopeAndSubagents(conversationId, childSubagentMetaById = new Map()) {
+    const candidates = [this._brainDir, this._cliBrainDir]
+      .filter(Boolean)
+      .map((root) => path.join(root, conversationId, ".system_generated", "logs", "transcript.jsonl"));
+    const tLog = candidates.find((p) => fs.existsSync(p)) || "";
+    if (!tLog) return { recoveredPrompt: "", continuedFrom: "", subagents: [] };
+    const sig = statToken(tLog);
+    if (sig === "0") return { recoveredPrompt: "", continuedFrom: "", subagents: [] };
+    const cachedCore = this._fileCache.get(`envsub:${conversationId}`, sig);
+    let parsed = cachedCore;
+    if (!parsed) {
+      let recoveredPrompt = "";
+      let continuedFrom = "";
+      const subMap = new Map();
+      try {
+        const slices = readFileHeadTailUtf8(tLog, 48 * 1024, 96 * 1024);
+        const headLines = (slices?.head || "").split(/\r?\n/);
+        const extractUserEnvelope = (rawContent) => {
+          const reqM = rawContent.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+          let body = (reqM ? reqM[1] : rawContent).trim();
+          if (!reqM && /^<USER_REQUEST>/i.test(body)) {
+            body = body.replace(/^<USER_REQUEST>\s*/i, "").replace(/<USER_SETTINGS_CHANGE>[\s\S]*$/i, "").trim();
+          }
+          return parseContextEnvelopeMeta(body);
+        };
+        for (const line of headLines) {
+          if (!line.startsWith("{")) continue;
+          try {
+            const obj = JSON.parse(line);
+            const isUserStep =
+              String(obj.source || "").toUpperCase().startsWith("USER") || obj.type === "USER_INPUT";
+            if (isUserStep && typeof obj.content === "string") {
+              let envMeta = extractUserEnvelope(obj.content);
+              const contentTruncated =
+                Array.isArray(obj.truncated_fields) && obj.truncated_fields.includes("content");
+              if (
+                contentTruncated &&
+                (envMeta.isContextEnvelope || /^<USER_REQUEST>\s*#\s*(?:Conversation Context|Parallel Demand Context|\[4D)/i.test(obj.content))
+              ) {
+                const fullLog = path.join(path.dirname(tLog), "transcript_full.jsonl");
+                if (fs.existsSync(fullLog)) {
+                  const fullSlices = readFileHeadTailUtf8(fullLog, 128 * 1024, 0);
+                  const firstFullLine = (fullSlices?.head || "").split(/\r?\n/).find((l) => l.startsWith("{"));
+                  if (firstFullLine) {
+                    try {
+                      const fullObj = JSON.parse(firstFullLine);
+                      if (typeof fullObj.content === "string") {
+                        const fullMeta = extractUserEnvelope(fullObj.content);
+                        if (fullMeta.isContextEnvelope) envMeta = fullMeta;
+                      }
+                    } catch {}
+                  }
+                }
+              }
+              if (envMeta.isContextEnvelope) {
+                recoveredPrompt = envMeta.prompt || "";
+                continuedFrom = envMeta.continuedFrom || "";
+              }
+              break;
+            }
+          } catch {}
+        }
+        const scanText = `${slices?.head || ""}\n${slices?.tail || ""}`;
+        if (scanText.includes("invoke_subagent") || scanText.includes("conversationId")) {
+          const pendingCallsById = new Map();
+          for (const line of scanText.split(/\r?\n/)) {
+            if (!line.startsWith("{")) continue;
+            if (!line.includes("invoke_subagent") && !line.includes("conversationId")) continue;
+            try {
+              const obj = JSON.parse(line);
+              const calls = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
+              const results = Array.isArray(obj.tool_results) ? obj.tool_results : [];
+              for (let i = 0; i < calls.length; i += 1) {
+                const c = calls[i];
+                if (!c || !String(c.name || "").includes("invoke_subagent")) continue;
+                const args = typeof c.args === "object" && c.args ? c.args : {};
+                const role = String(args.Role || args.role || args.TypeName || "Subagent").trim();
+                const typeName = String(args.TypeName || args.typeName || "research").trim();
+                let subId = "";
+                const r = results[i] || results.find((x) => x && x.call_id && x.call_id === c.id);
+                if (r) {
+                  const outStr = typeof r.output === "string" ? r.output : JSON.stringify(r.output || "");
+                  const idM = outStr.match(/"conversationId"\s*:\s*"([0-9a-f-]{16,})"/i);
+                  if (idM) subId = idM[1];
+                }
+                if (c.id && !subId) pendingCallsById.set(c.id, { role, typeName });
+                const key = subId || (c.id ? `call:${c.id}` : `${role}:${typeName}`);
+                subMap.set(key, { id: subId, role, typeName });
+              }
+              for (const r of results) {
+                const outStr = typeof r?.output === "string" ? r.output : JSON.stringify(r?.output || "");
+                const idM = outStr.match(/"conversationId"\s*:\s*"([0-9a-f-]{16,})"/i);
+                if (!idM) continue;
+                const subId = idM[1];
+                const pend = r?.call_id ? pendingCallsById.get(r.call_id) : null;
+                if (pend) {
+                  subMap.delete(`call:${r.call_id}`);
+                  subMap.set(subId, { id: subId, role: pend.role, typeName: pend.typeName });
+                } else if (!subMap.has(subId)) {
+                  subMap.set(subId, { id: subId, role: "Subagent", typeName: "research" });
+                }
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+      parsed = { recoveredPrompt, continuedFrom, rawSubs: [...subMap.values()].slice(-12) };
+      this._fileCache.set(`envsub:${conversationId}`, sig, parsed);
+    }
+
+    const subagents = parsed.rawSubs.map((s) => {
+      const liveMeta = s.id ? childSubagentMetaById.get(s.id) : null;
+      return {
+        id: s.id || "",
+        role: s.role,
+        typeName: s.typeName,
+        status: liveMeta?.status || "done",
+        stepCount: liveMeta?.stepCount || 0,
+      };
+    });
+    return {
+      recoveredPrompt: parsed.recoveredPrompt,
+      continuedFrom: parsed.continuedFrom,
+      subagents,
+    };
+  }
+
   // 带缓存解析指定对话的 `.pbtxt` 注释文件（标题、置顶、收藏、归档标记及最后查看时间）
   _readAnnotation(conversationId) {
     const fp = path.join(this._annotationsDir, `${conversationId}.pbtxt`);
@@ -788,14 +917,24 @@ class AntigravityProvider extends BaseProvider {
        LIMIT ${safeLimit}`
     );
 
-    // 采集子代理 ID，防止尚未落入汇总表的新生子代理误当成主会话展示
-    // Track child subagent IDs so live brain-dir discovery skips subagents cleanly
-    const childSubagentIds = new Set(
-      querySqliteRows(
-        this._dbPath,
-        "SELECT conversation_id FROM conversation_summaries WHERE nesting_depth > 0 OR killed = 1"
-      ).map((r) => String(r.conversation_id || "").trim())
-    );
+    // 采集子代理元数据（ID、状态、步数），既防止新生子代理误当成主会话展示，又可精确挂载回所属父主会话
+    // Track child subagent metadata so subagents stay hidden at top-level and attach cleanly under their parent Main Session
+    const childSubagentMetaById = new Map();
+    for (const r of querySqliteRows(
+      this._dbPath,
+      "SELECT conversation_id, title, step_count, status, not_fully_idle FROM conversation_summaries WHERE nesting_depth > 0 OR killed = 1"
+    )) {
+      const cid = String(r.conversation_id || "").trim();
+      if (!cid) continue;
+      const isRunning = Boolean(r.not_fully_idle) || /RUNNING/i.test(String(r.status || ""));
+      childSubagentMetaById.set(cid, {
+        id: cid,
+        title: String(r.title || "").trim(),
+        stepCount: Number(r.step_count) || 0,
+        status: isRunning ? "running" : "done",
+      });
+    }
+    const childSubagentIds = new Set(childSubagentMetaById.keys());
     const deletedTombstones = this._readDeletedTombstones();
     const seenIds = new Set();
     const sessions = [];
@@ -819,7 +958,15 @@ class AntigravityProvider extends BaseProvider {
 
       const rawProjectId = String(row.project_id || "").trim();
       const updatedAt = parseTimestampMs(row.last_modified_time);
-      const title = cleanTitle(ann.title || row.title || row.preview, `Antigravity (${id.slice(0, 8)})`);
+      const rawCandidateTitle = String(ann.title || row.title || row.preview || "").trim();
+      const transcriptMeta = this._inspectTranscriptEnvelopeAndSubagents(id, childSubagentMetaById);
+      const effectiveRawTitle =
+        !ann.title &&
+        /^#\s*(?:Conversation Context|Parallel Demand Context|\[4D Session Continuation\])/i.test(rawCandidateTitle) &&
+        transcriptMeta.recoveredPrompt
+          ? transcriptMeta.recoveredPrompt
+          : rawCandidateTitle;
+      const title = cleanTitle(effectiveRawTitle, `Antigravity (${id.slice(0, 8)})`);
       const isExplicitStandalone =
         rawProjectId === "outside-of-project" ||
         rawProjectId === "default-cli-project" ||
@@ -885,6 +1032,8 @@ class AntigravityProvider extends BaseProvider {
         canArchive: true,
         filePath: resolvePublicHistoryPath({ harness: this.id, id }, path.dirname(path.dirname(this._rootDir))),
         files: this._extractSessionFiles(id, effectivePath, linkRevision),
+        subagents: transcriptMeta.subagents,
+        continuedFrom: transcriptMeta.continuedFrom,
       });
       sessions.push(session);
       proj.sessions.push(session);
@@ -913,18 +1062,34 @@ class AntigravityProvider extends BaseProvider {
 
           const slices = readFileHeadTailUtf8(tLog, 16 * 1024, 0);
           let firstPrompt = "";
+          let isSubagentTranscript = false;
           if (slices?.head) {
             for (const line of slices.head.split(/\r?\n/)) {
               if (!line.startsWith("{")) continue;
               try {
                 const obj = JSON.parse(line);
-                if (obj.source === "USER" && typeof obj.content === "string") {
+                if (
+                  obj.step_index === 0 &&
+                  obj.type === "SYSTEM_MESSAGE" &&
+                  typeof obj.content === "string" &&
+                  /\[Message\]\s+timestamp=.*\bsender=[0-9a-f-]{16,}/i.test(obj.content)
+                ) {
+                  isSubagentTranscript = true;
+                  break;
+                }
+                const isUserStep =
+                  String(obj.source || "").toUpperCase().startsWith("USER") || obj.type === "USER_INPUT";
+                if (isUserStep && typeof obj.content === "string") {
                   const m = obj.content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
                   firstPrompt = (m ? m[1] : obj.content).replace(/\s+/g, " ").trim();
                   if (firstPrompt) break;
                 }
               } catch {}
             }
+          }
+          if (isSubagentTranscript) {
+            childSubagentIds.add(id);
+            continue;
           }
           seenIds.add(id);
           const projKey = "outside-of-project";

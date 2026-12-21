@@ -1815,12 +1815,33 @@ class WorkspaceBridge {
   //    返回的 count/dispatchedCount 仅表示命令已接受，confirmedCount 保持 0；逐文件报告失败，不把剪贴板复制当作成功附件。
   // 2) Claude Code (`Anthropic.claude-code`)：通过官方 `claude-vscode.addToChat(uri, uris)` 直投当前对话输入框；
   // 3) 若拖拽源自 Electron 43 剥离了 `File.path` 的外部 Finder / 浏览器二进制流，先落盘至 `~/.multi-harness-hub/staged-attachments/` 再挂载。
+  // 在 VS Code 中央主工作区（ViewColumn.One）无抢焦打开 `https://paperswithcode.co` 内嵌浏览页，形成「中央看论文代码 + 侧栏实时精读」闭环
+  async openPapersWithCodeInCenter(targetUrl, { preserveFocus = true } = {}) {
+    const cleanUrl = String(targetUrl || "https://paperswithcode.co").trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) return false;
+    try {
+      await vscode.commands.executeCommand("simpleBrowser.api.open", vscode.Uri.parse(cleanUrl), {
+        viewColumn: vscode.ViewColumn.One,
+        preserveFocus,
+      });
+      return true;
+    } catch {
+      try {
+        await vscode.commands.executeCommand("simpleBrowser.show", cleanUrl);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
   async attachFilesToSideChat({
     filePaths = [],
     uploadedEntries = [],
     pathCopies = [],
     isCurrentTarget = null,
     previewOnly = false,
+    preserveTypingFocus = false,
     onPrepared,
     reviewedFiles,
     ownedBatchDir = "",
@@ -2026,7 +2047,10 @@ class WorkspaceBridge {
       }
       await cleanupUntouched();
 
-      if (harness === "antigravity" && stillCurrent()) {
+      // 若用户正在右侧聊天输入框内打字期间通过透明投递层拖入附件，且已通过原生接口挂载成功（无需手动粘贴剪贴板路径），
+      // 严禁再调用 `antigravity.panel.focus` 夺走 `<textarea>` 焦点或打断中文输入法组合。
+      const skipDisruptiveRefocus = Boolean(preserveTypingFocus && nativeFiles.length > 0 && copiedCount === 0);
+      if (harness === "antigravity" && stillCurrent() && !skipDisruptiveRefocus) {
         try {
           await vscode.commands.executeCommand("antigravity.panel.focus");
         } catch {
