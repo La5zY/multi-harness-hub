@@ -222,6 +222,7 @@ function buildOrcaThemes() {
   const lightVs = JSON.parse(fs.readFileSync(path.join(ROOT, "themes", "liquid-glass-light.json"), "utf8"));
 
   const uiDark = {
+    schemaVersion: 1,
     base: "dark",
     tokens: {
       "--background": "#14171d",
@@ -261,6 +262,7 @@ function buildOrcaThemes() {
   };
 
   const uiLight = {
+    schemaVersion: 1,
     base: "light",
     tokens: {
       "--background": "#f5f8fe",

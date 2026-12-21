@@ -219,12 +219,22 @@ orca plugin install https://github.com/${repoSlug}
 }
 
 function exportStandaloneOrcaRepo({
-  outDir = process.argv[2] ? path.resolve(process.argv[2]) : process.env.ORCA_STANDALONE_REPO_DIR || DEFAULT_OUT_DIR,
+  outDir = process.env.ORCA_STANDALONE_REPO_DIR || DEFAULT_OUT_DIR,
   repoSlug = "La5zY/orca-multi-harness-hub",
 } = {}) {
+  const resolvedOut = path.resolve(outDir);
+  if (
+    resolvedOut === ROOT ||
+    resolvedOut === PLUGIN_DIR ||
+    resolvedOut.startsWith(PLUGIN_DIR + path.sep) ||
+    ROOT.startsWith(resolvedOut + path.sep)
+  ) {
+    throw new Error(`Refusing to export standalone Orca repository into overlapping workspace path: ${resolvedOut}`);
+  }
   writeOrcaPluginToDisk();
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(resolvedOut, { recursive: true });
+  outDir = resolvedOut;
 
   // Clean managed directories while preserving `.git`
   for (const rel of [

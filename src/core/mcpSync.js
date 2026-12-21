@@ -14,14 +14,38 @@ const { atomicWriteTextSync, isJsonObject, withFileLockSync } = require("./fileS
 // 解析本机 Orca 应用的数据根目录（macOS / Windows / Linux），仅在已安装 Orca 时用于同步 MCP 服务
 function resolveOrcaDataDir(baseHome = HOME, platform = process.platform, env = process.env) {
   if (platform === "darwin") {
-    return path.join(baseHome, "Library", "Application Support", "Orca");
+    const appSup = path.join(baseHome, "Library", "Application Support");
+    const lower = path.join(appSup, "orca");
+    const upper = path.join(appSup, "Orca");
+    if (fs.existsSync(lower)) return lower;
+    return upper;
   }
   if (platform === "win32") {
     const appData = env?.APPDATA || path.join(baseHome, "AppData", "Roaming");
-    return path.join(appData, "Orca");
+    const lower = path.join(appData, "orca");
+    const upper = path.join(appData, "Orca");
+    return fs.existsSync(lower) ? lower : upper;
   }
   const xdg = env?.XDG_CONFIG_HOME || path.join(baseHome, ".config");
-  return path.join(xdg, "Orca");
+  const lower = path.join(xdg, "orca");
+  const upper = path.join(xdg, "Orca");
+  return fs.existsSync(lower) ? lower : upper;
+}
+
+// 优先解析独立于任何 IDE App Bundle 的系统级 Node 可执行文件，确保关闭/卸载 VS Code 后 MCP 服务依然 100% 可用
+function resolveStandaloneNodeCommand(nodeBin = "") {
+  if (nodeBin) return nodeBin;
+  const isIdeHelperBin = (p) =>
+    /Visual Studio Code|Code Helper|Cursor\.app|Windsurf\.app/i.test(String(p || ""));
+  const { findBinary } = require("./cliProcesses");
+  const found = findBinary("node");
+  if (found && fs.existsSync(found) && !isIdeHelperBin(found)) return found;
+  if (process.platform !== "win32") {
+    for (const sysCand of ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]) {
+      if (fs.existsSync(sysCand)) return sysCand;
+    }
+  }
+  return found || process.execPath || "node";
 }
 
 // 无损将内置 harness-hub MCP 服务登记/更新至 Orca 的 mcp-servers/.orca/bot-tools.json（保留既有 UUID、agentsOff 与其他服务）
@@ -39,40 +63,41 @@ function registerOrcaBotToolsMcpServer({
   if (!forceCreateDir && !fs.existsSync(dataDir)) {
     return { ok: true, updated: false, skipped: true, botToolsPath: "" };
   }
-  const { findBinary } = require("./cliProcesses");
-  const command = nodeBin || findBinary("node") || process.execPath || "node";
+  const command = resolveStandaloneNodeCommand(nodeBin);
   const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
   const botToolsPath = path.join(dataDir, "mcp-servers", ".orca", "bot-tools.json");
   try {
-    const rawPrev = readConfigText(botToolsPath);
-    const parsed = parseConfigObject(rawPrev);
-    const prevServers = Array.isArray(parsed.servers) ? parsed.servers : [];
-    const idx = prevServers.findIndex((s) => isJsonObject(s) && s.name === "harness-hub");
-    const existing = idx >= 0 ? prevServers[idx] : null;
-    const desiredEnv = electron
-      ? { ...(isJsonObject(existing?.env) ? existing.env : {}), ELECTRON_RUN_AS_NODE: "1" }
-      : isJsonObject(existing?.env)
-        ? existing.env
-        : undefined;
-    const nextEntry = {
-      ...(existing || {}),
-      id: typeof existing?.id === "string" && existing.id.trim() ? existing.id : randomUUID(),
-      agentsOff: Array.isArray(existing?.agentsOff) ? existing.agentsOff : [],
-      name: "harness-hub",
-      command,
-      args: [serverScriptPath],
-      ...(desiredEnv ? { env: desiredEnv } : {}),
-    };
-    const nextServers = [...prevServers];
-    if (idx >= 0) nextServers[idx] = nextEntry;
-    else nextServers.push(nextEntry);
-    const nextDoc = { ...parsed, servers: nextServers };
-    const nextText = JSON.stringify(nextDoc, null, 2) + "\n";
-    if (rawPrev === nextText) {
-      return { ok: true, updated: false, botToolsPath };
-    }
-    writeFileSafeWithBackup(botToolsPath, nextText, rawPrev, 0o600);
-    return { ok: true, updated: true, botToolsPath };
+    return withFileLockSync(botToolsPath, () => {
+      const rawPrev = readConfigText(botToolsPath);
+      const parsed = parseConfigObject(rawPrev);
+      const prevServers = Array.isArray(parsed.servers) ? parsed.servers : [];
+      const idx = prevServers.findIndex((s) => isJsonObject(s) && s.name === "harness-hub");
+      const existing = idx >= 0 ? prevServers[idx] : null;
+      const desiredEnv = electron
+        ? { ...(isJsonObject(existing?.env) ? existing.env : {}), ELECTRON_RUN_AS_NODE: "1" }
+        : isJsonObject(existing?.env)
+          ? existing.env
+          : undefined;
+      const nextEntry = {
+        ...(existing || {}),
+        id: typeof existing?.id === "string" && existing.id.trim() ? existing.id : randomUUID(),
+        agentsOff: Array.isArray(existing?.agentsOff) ? existing.agentsOff : [],
+        name: "harness-hub",
+        command,
+        args: [serverScriptPath],
+        ...(desiredEnv ? { env: desiredEnv } : {}),
+      };
+      const nextServers = [...prevServers];
+      if (idx >= 0) nextServers[idx] = nextEntry;
+      else nextServers.push(nextEntry);
+      const nextDoc = { ...parsed, servers: nextServers };
+      const nextText = JSON.stringify(nextDoc, null, 2) + "\n";
+      if (rawPrev === nextText) {
+        return { ok: true, updated: false, botToolsPath };
+      }
+      writeFileSafeWithBackup(botToolsPath, nextText, rawPrev, 0o600);
+      return { ok: true, updated: true, botToolsPath };
+    });
   } catch (err) {
     return { ok: false, updated: false, botToolsPath, error: err?.message || String(err) };
   }
@@ -834,7 +859,6 @@ function registerBuiltinHubMcpServer({
   if (active?.version && active.version !== installed[1]) {
     return { ok: false, registered: [], errors: [], error: "A different Hub version is active. Reload this window." };
   }
-  const { findBinary } = require("./cliProcesses");
   const paths = resolveConfigPaths(baseHome);
   const canonicalStandaloneMcp = path.join(baseHome, ".multi-harness-hub", "bin", "hubMcpServer.cjs");
   const isDefaultExtensionMcp =
@@ -844,7 +868,7 @@ function registerBuiltinHubMcpServer({
     isDefaultExtensionMcp && fs.existsSync(canonicalStandaloneMcp)
       ? canonicalStandaloneMcp
       : serverScriptPath;
-  const command = nodeBin || findBinary("node") || process.execPath || "node";
+  const command = resolveStandaloneNodeCommand(nodeBin);
   const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
   const { completed: registered, errors } = updateMcpConfigs(paths, null, (id, entries) => {
     const prev = entries.get("harness-hub");
@@ -1140,6 +1164,8 @@ function evaluateVibrancySideDropzoneLiveState(opts = {}) {
 module.exports = {
   VIBRANCY_SIDE_DROPZONE_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
+  tomlStatements,
+  _unquoteTomlString,
   resolveConfigPaths,
   isVendorInternalMcpServer,
   parseCodexMcpToml,

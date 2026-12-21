@@ -261,8 +261,10 @@ function readZipEntriesFromBuffer(buf, filterFn = null) {
 
     if (name.endsWith("/")) continue;
     if (filterFn && !filterFn(name)) continue;
-    if (uncompSize > MAX_XML_ENTRY_BYTES || compSize > MAX_ARCHIVE_BYTES) continue;
-    if (totalInflated + uncompSize > MAX_ARCHIVE_BYTES) continue;
+    const remainingBudget = MAX_ARCHIVE_BYTES - totalInflated;
+    if (remainingBudget <= 0) break;
+    const entryCap = Math.min(MAX_XML_ENTRY_BYTES, remainingBudget);
+    if (uncompSize > entryCap || compSize > MAX_ARCHIVE_BYTES) continue;
     if (localHeaderOffset + 30 > buf.length) continue;
     if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
 
@@ -276,16 +278,17 @@ function readZipEntriesFromBuffer(buf, filterFn = null) {
     try {
       let inflated = null;
       if (method === 0) {
+        if (rawSlice.length > entryCap) continue;
         inflated = rawSlice;
       } else if (method === 8) {
-        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_XML_ENTRY_BYTES });
+        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: entryCap });
       }
       if (inflated) {
         totalInflated += inflated.length;
         out.set(name, inflated);
       }
     } catch {
-      // 跳过损坏或加密条目
+      // 跳过损坏、超出剩余解压配额或加密条目
     }
   }
   return out;
@@ -1222,6 +1225,13 @@ function computeInlineTokenDiff(oldStr, newStr) {
   const midB = b.slice(pre, b.length - suf);
   const m = midA.length;
   const n = midB.length;
+  if (m === 0 && n === 0) {
+    const eqText = a.join("");
+    return {
+      oldTokens: eqText ? [{ t: "eq", v: eqText }] : [],
+      newTokens: eqText ? [{ t: "eq", v: eqText }] : [],
+    };
+  }
 
   const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
   for (let i = m - 1; i >= 0; i--) {
@@ -1295,7 +1305,7 @@ function diffLineArrays(oldLines, newLines, startLineOld = 1, startLineNew = 1) 
   const m = midA.length;
   const n = midB.length;
 
-  if (m * n <= 180000) {
+  if (m > 0 && n > 0 && m * n <= 180000) {
     const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
     for (let i = m - 1; i >= 0; i--) {
       for (let j = n - 1; j >= 0; j--) {
@@ -1554,10 +1564,14 @@ function resolveGitBinaryPath() {
 
 function readGitBlobBuffer(repoRoot, relPath, ref = "HEAD") {
   if (!repoRoot || !relPath || !ref || ref === "EMPTY") return null;
+  const cleanRef = String(ref).trim();
+  if (!cleanRef || cleanRef.startsWith("-") || cleanRef.includes("..") || !/^[A-Za-z0-9._/~^@{}]+$/.test(cleanRef)) {
+    return null;
+  }
   const gitBin = resolveGitBinaryPath();
   if (!gitBin) return null;
   try {
-    return execFileSync(gitBin, ["-C", repoRoot, "show", `${ref}:${relPath}`], {
+    return execFileSync(gitBin, ["-C", repoRoot, "show", `${cleanRef}:${relPath}`], {
       timeout: 2500,
       maxBuffer: MAX_ARCHIVE_BYTES,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1794,8 +1808,20 @@ function buildUniversalFileDiff({
 function summarizeRichFileDelta(filePath, repoRoot, gitStatus = "M") {
   const cls = classifyChangeFile(filePath);
   if (!cls.isRichBinary && cls.ext !== "ipynb") return null;
-  if (cls.ext === "pdf" || cls.ext === "doc" || cls.ext === "pages" || cls.ext === "key" || cls.ext === "numbers") {
-    // 外部进程提取的格式在列表扫描期不阻塞同步轮询，仅点击查看时按需提取
+  if (
+    cls.ext === "pdf" ||
+    cls.ext === "doc" ||
+    cls.ext === "pages" ||
+    cls.ext === "key" ||
+    cls.ext === "numbers" ||
+    cls.ext === "sqlite" ||
+    cls.ext === "db" ||
+    cls.ext === "vscdb" ||
+    cls.ext === "zip" ||
+    cls.ext === "vsix" ||
+    cls.ext === "jar"
+  ) {
+    // 外部进程提取与大型通用压缩包/数据库在后台轮询期不阻塞主线程，仅用户点击查看时按需提取
     return null;
   }
   let statSig = "deleted";

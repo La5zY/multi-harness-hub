@@ -6,12 +6,15 @@
 (function () {
   "use strict";
 
+  if (typeof window === "undefined" || window !== window.top) return;
+
   const cfg = window.__MHH_ORCA_PRISM_CONFIG__;
   if (!cfg || !cfg.gatewayOrigin || !cfg.token) return;
   const ACTIVE_INSTANCE_KEY = cfg.buildHash ? `${cfg.token}:${cfg.buildHash}` : String(cfg.token);
 
   if (
     window.__MHH_ORCA_PRISM_ACTIVE__ === ACTIVE_INSTANCE_KEY &&
+    typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function" &&
     document.getElementById("mhh-orca-prism-style") &&
     (document.getElementById("mhh-orca-unified-tree")?.isConnected ||
       !document.querySelector("[data-sidebar-content-shell]"))
@@ -32,7 +35,7 @@
     } catch {}
   }
 
-  window.__MHH_ORCA_PRISM_ACTIVE__ = ACTIVE_INSTANCE_KEY;
+  let instanceBootCommitted = false;
 
   const ORIGIN = String(cfg.gatewayOrigin).replace(/\/+$/, "");
   const TOKEN = String(cfg.token);
@@ -3102,18 +3105,70 @@
       box-shadow: inset 2px 0 0 #2563eb;
     }
     .mhh-ti-split-ln {
-      width: 44px;
-      flex: 0 0 44px;
-      padding-right: 10px;
+      width: 48px;
+      flex: 0 0 48px;
+      padding-right: 12px;
       text-align: right;
       color: var(--mhh-muted);
-      opacity: 0.46;
+      opacity: 0.48;
       user-select: none;
       font-variant-numeric: tabular-nums;
     }
     .mhh-ti-split-code-txt {
       flex: 1 1 auto;
+      min-width: 0;
     }
+    .mhh-ti-split-code-line:hover {
+      background: rgba(136, 166, 240, 0.065);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-split-code-line:hover,
+    html.light .mhh-ti-split-code-line:hover {
+      background: rgba(37, 99, 235, 0.045);
+    }
+
+    /* ---- Multi-Language IDE Syntax Highlighting Palette (Dark Obsidian Prism & Light Glacier Clear) ---- */
+    .mhh-syn-kw { color: #ff7b72; font-weight: 530; }
+    .mhh-syn-ctl { color: #d2a8ff; font-weight: 520; }
+    .mhh-syn-fn { color: #82b4ff; }
+    .mhh-syn-type { color: #67d8e6; }
+    .mhh-syn-self { color: #ffa657; font-style: italic; }
+    .mhh-syn-dec { color: #f2c55c; }
+    .mhh-syn-str { color: #91dc96; }
+    .mhh-syn-doc { color: #7ac998; }
+    .mhh-syn-cmt { color: #7d8b9f; font-style: italic; }
+    .mhh-syn-num { color: #f4a868; }
+    .mhh-syn-prop { color: #9ecbff; }
+    .mhh-syn-op { color: #9db0cc; }
+    .mhh-syn-tag { color: #7ee787; }
+    .mhh-syn-attr { color: #79c0ff; }
+    html[data-mhh-theme="light"] .mhh-syn-kw,
+    html.light .mhh-syn-kw { color: #cf222e; }
+    html[data-mhh-theme="light"] .mhh-syn-ctl,
+    html.light .mhh-syn-ctl { color: #8250df; }
+    html[data-mhh-theme="light"] .mhh-syn-fn,
+    html.light .mhh-syn-fn { color: #6639ba; }
+    html[data-mhh-theme="light"] .mhh-syn-type,
+    html.light .mhh-syn-type { color: #0550ae; }
+    html[data-mhh-theme="light"] .mhh-syn-self,
+    html.light .mhh-syn-self { color: #953800; font-style: italic; }
+    html[data-mhh-theme="light"] .mhh-syn-dec,
+    html.light .mhh-syn-dec { color: #9a6700; }
+    html[data-mhh-theme="light"] .mhh-syn-str,
+    html.light .mhh-syn-str { color: #116329; }
+    html[data-mhh-theme="light"] .mhh-syn-doc,
+    html.light .mhh-syn-doc { color: #1a7f37; }
+    html[data-mhh-theme="light"] .mhh-syn-cmt,
+    html.light .mhh-syn-cmt { color: #5f6c80; font-style: italic; }
+    html[data-mhh-theme="light"] .mhh-syn-num,
+    html.light .mhh-syn-num { color: #953800; }
+    html[data-mhh-theme="light"] .mhh-syn-prop,
+    html.light .mhh-syn-prop { color: #0550ae; }
+    html[data-mhh-theme="light"] .mhh-syn-op,
+    html.light .mhh-syn-op { color: #475569; }
+    html[data-mhh-theme="light"] .mhh-syn-tag,
+    html.light .mhh-syn-tag { color: #116329; }
+    html[data-mhh-theme="light"] .mhh-syn-attr,
+    html.light .mhh-syn-attr { color: #0550ae; }
     .mhh-ti-files-bar {
       display: flex;
       align-items: center;
@@ -3154,18 +3209,20 @@
     .mhh-ti-stream {
       flex: 1 1 auto;
       overflow-y: auto;
-      padding: 12px 26px 22px;
+      padding: 14px 28px 26px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 18px;
+      contain: content;
+      overscroll-behavior: contain;
     }
     .mhh-ti-turn {
-      max-width: 820px;
+      max-width: 860px;
       width: 100%;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 6px;
     }
     .mhh-ti-turn.is-user {
       align-items: flex-end;
@@ -3306,45 +3363,338 @@
       text-underline-offset: 2.5px;
     }
     .mhh-md-code-wrap {
-      margin: 4px 0;
-      border-radius: 9px;
+      margin: 6px 0;
+      border-radius: 11px;
       overflow: hidden;
-      border: 1px solid rgba(128, 146, 180, 0.2);
-      background: rgba(15, 23, 42, 0.055);
+      border: 1px solid rgba(128, 146, 180, 0.22);
+      background: rgba(15, 23, 42, 0.048);
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
     }
-    html.dark .mhh-md-code-wrap {
-      background: rgba(10, 13, 20, 0.62);
-      border-color: rgba(136, 166, 240, 0.16);
+    html.dark .mhh-md-code-wrap,
+    html[data-mhh-theme="dark"] .mhh-md-code-wrap {
+      background: rgba(11, 14, 21, 0.76);
+      border-color: rgba(136, 166, 240, 0.17);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.045);
     }
     .mhh-md-code-hdr {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 5px 11px;
+      gap: 8px;
+      padding: 6px 12px;
       border-bottom: 1px solid rgba(128, 146, 180, 0.14);
-      font: 600 10.5px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 600 10.8px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
       color: var(--mhh-muted);
-      background: rgba(128, 146, 180, 0.06);
+      background: rgba(128, 146, 180, 0.065);
+    }
+    .mhh-md-code-hdr-acts {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
     }
     .mhh-md-code-copy {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       border: 1px solid var(--mhh-border);
-      background: transparent;
+      background: rgba(255, 255, 255, 0.03);
       color: inherit;
-      border-radius: 4.5px;
-      padding: 2px 7px;
-      font: 560 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      border-radius: 5.5px;
+      padding: 3px 8px;
+      font: 560 10.5px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       cursor: pointer;
+      transition: background 110ms ease, color 110ms ease, border-color 110ms ease, transform 80ms ease;
     }
     .mhh-md-code-copy:hover {
       color: var(--mhh-fg);
       background: var(--mhh-hover);
+      border-color: rgba(136, 166, 240, 0.38);
+    }
+    .mhh-md-code-copy:active {
+      transform: scale(0.96);
     }
     .mhh-ti-code {
       margin: 0;
-      padding: 10px 13px;
-      font: 11.8px/1.54 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      padding: 12px 15px;
+      font: 12.2px/1.62 "SF Mono", "JetBrains Mono", Menlo, monospace;
       overflow-x: auto;
       white-space: pre;
+      tab-size: 2;
+    }
+    .mhh-ti-code.is-wrapped {
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* ---- Publication-Grade LaTeX Math, GFM Callouts, Inline Figures & Diagrams (PapersWithCode Aesthetic) ---- */
+    .mhh-md-math-inline {
+      display: inline-block;
+      vertical-align: middle;
+      margin: 0 1.5px;
+      font-size: 1.03em;
+      line-height: 1.35;
+      color: var(--mhh-fg);
+    }
+    .mhh-md-math-inline math,
+    .mhh-md-math-block math {
+      font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math", "Apple Symbols", "Times New Roman", serif;
+      font-size: 1.05em;
+    }
+    .mhh-md-math-block {
+      position: relative;
+      margin: 8px 0;
+      padding: 13px 18px;
+      border-radius: 11px;
+      border: 1px solid rgba(136, 166, 240, 0.16);
+      background: rgba(136, 166, 240, 0.045);
+      overflow-x: auto;
+      overflow-y: hidden;
+      text-align: center;
+      color: var(--mhh-fg);
+    }
+    html[data-mhh-theme="light"] .mhh-md-math-block,
+    html.light .mhh-md-math-block {
+      background: rgba(69, 104, 230, 0.038);
+      border-color: rgba(74, 96, 148, 0.14);
+    }
+    .mhh-md-math-block .katex-display {
+      margin: 0.15em 0 !important;
+    }
+    .mhh-md-math-copy {
+      position: absolute;
+      top: 6px;
+      right: 7px;
+      opacity: 0;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--mhh-border);
+      background: rgba(20, 24, 34, 0.86);
+      color: var(--mhh-muted);
+      font: 550 9.8px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      cursor: pointer;
+      transition: opacity 120ms ease, color 110ms ease;
+    }
+    html[data-mhh-theme="light"] .mhh-md-math-copy,
+    html.light .mhh-md-math-copy {
+      background: rgba(255, 255, 255, 0.92);
+    }
+    .mhh-md-math-block:hover .mhh-md-math-copy {
+      opacity: 1;
+    }
+    .mhh-md-math-copy:hover {
+      color: var(--mhh-fg);
+    }
+    .mhh-md-callout {
+      margin: 6px 0;
+      padding: 9px 13px;
+      border-radius: 9px;
+      border: 1px solid rgba(136, 166, 240, 0.22);
+      border-left: 3px solid #60a5fa;
+      background: rgba(59, 130, 246, 0.075);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mhh-md-callout.kind-tip { border-left-color: #34d399; background: rgba(16, 185, 129, 0.075); border-color: rgba(52, 211, 153, 0.22); }
+    .mhh-md-callout.kind-important { border-left-color: #a78bfa; background: rgba(167, 139, 250, 0.08); border-color: rgba(167, 139, 250, 0.24); }
+    .mhh-md-callout.kind-warning { border-left-color: #fbbf24; background: rgba(245, 158, 11, 0.08); border-color: rgba(251, 191, 36, 0.24); }
+    .mhh-md-callout.kind-caution { border-left-color: #f87171; background: rgba(239, 68, 68, 0.08); border-color: rgba(248, 113, 113, 0.24); }
+    .mhh-md-callout-title {
+      font: 660 11.6px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      letter-spacing: 0.01em;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .mhh-md-figure {
+      position: relative;
+      margin: 8px 0;
+      display: inline-flex;
+      flex-direction: column;
+      max-width: 100%;
+      border-radius: 11px;
+      overflow: hidden;
+      border: 1px solid var(--mhh-border);
+      background: rgba(12, 16, 24, 0.44);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+    }
+    html[data-mhh-theme="light"] .mhh-md-figure,
+    html.light .mhh-md-figure {
+      background: rgba(248, 250, 255, 0.92);
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.07);
+    }
+    .mhh-md-figure img {
+      display: block;
+      max-width: 100%;
+      max-height: 440px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      cursor: zoom-in;
+      transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mhh-md-figure-bar {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      opacity: 0;
+      transform: translateY(-2px);
+      transition: opacity 130ms ease, transform 130ms ease;
+    }
+    .mhh-md-figure:hover .mhh-md-figure-bar {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .mhh-md-fig-btn {
+      height: 24px;
+      padding: 0 8.5px;
+      border-radius: 6.5px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(15, 19, 28, 0.84);
+      color: #f4f7ff;
+      font: 570 10.8px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      backdrop-filter: blur(8px);
+      cursor: pointer;
+    }
+    .mhh-md-fig-btn:hover {
+      background: rgba(37, 99, 235, 0.88);
+      border-color: rgba(147, 197, 253, 0.55);
+    }
+    .mhh-md-figcaption {
+      padding: 6px 11px;
+      font-size: 11.4px;
+      color: var(--mhh-muted);
+      border-top: 1px solid var(--mhh-border);
+      text-align: center;
+    }
+    .mhh-md-diagram-stage {
+      padding: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow-x: auto;
+      background: rgba(13, 17, 25, 0.36);
+      cursor: zoom-in;
+    }
+    html[data-mhh-theme="light"] .mhh-md-diagram-stage,
+    html.light .mhh-md-diagram-stage {
+      background: rgba(255, 255, 255, 0.82);
+    }
+    .mhh-md-diagram-stage svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+    .mhh-md-task-chk {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      margin-right: 6px;
+      border-radius: 4px;
+      border: 1.4px solid rgba(148, 163, 184, 0.45);
+      vertical-align: -2px;
+      font-size: 10px;
+      color: transparent;
+    }
+    .mhh-md-task-chk.is-checked {
+      background: rgba(59, 130, 246, 0.88);
+      border-color: rgba(96, 165, 250, 0.95);
+      color: #ffffff;
+    }
+
+    /* User Bubble Inline Sent Attachment Strip */
+    .mhh-turn-att-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 7px;
+    }
+    .mhh-turn-att-card {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 9px 5px 6px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(14, 20, 34, 0.46);
+      color: inherit;
+      font: 550 11.5px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      cursor: pointer;
+      max-width: 260px;
+      transition: border-color 120ms ease, background 120ms ease, transform 100ms ease;
+    }
+    html[data-mhh-theme="light"] .mhh-turn-att-card,
+    html.light .mhh-turn-att-card {
+      background: rgba(255, 255, 255, 0.85);
+      border-color: rgba(69, 104, 230, 0.24);
+    }
+    .mhh-turn-att-card:hover {
+      border-color: rgba(147, 197, 253, 0.62);
+      transform: translateY(-0.5px);
+    }
+    .mhh-turn-att-thumb {
+      width: 38px;
+      height: 38px;
+      border-radius: 7px;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    /* Floating Jump-to-Latest Pill (PapersWithCode 1:1 Smooth Navigation) */
+    .mhh-ti-jump-latest {
+      position: absolute;
+      left: 50%;
+      top: -36px;
+      transform: translateX(-50%);
+      z-index: 52;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 27px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(136, 166, 240, 0.34);
+      background: rgba(22, 27, 38, 0.92);
+      color: #e6efff;
+      font: 590 11.4px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+      backdrop-filter: blur(12px);
+      cursor: pointer;
+      animation: mhhCrispPopIn 130ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: background 110ms ease, border-color 110ms ease, transform 100ms ease;
+    }
+    html[data-mhh-theme="light"] .mhh-ti-jump-latest,
+    html.light .mhh-ti-jump-latest {
+      background: rgba(255, 255, 255, 0.96);
+      color: #1e3a8a;
+      border-color: rgba(59, 130, 246, 0.32);
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+    }
+    .mhh-ti-jump-latest:hover {
+      border-color: rgba(96, 165, 250, 0.68);
+      transform: translateX(-50%) translateY(-1px);
+    }
+    .mhh-ti-jump-latest[hidden] {
+      display: none !important;
+    }
+
+    @keyframes mhhCrispPopIn {
+      from {
+        opacity: 0;
+        transform: scale(0.968) translateY(3px);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+      }
+    }
     }
     .mhh-md-table-wrap {
       overflow-x: auto;
@@ -3659,10 +4009,10 @@
       box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
     }
 
-    /* Minimalist Native-Fused Composer (single + attachment trigger + previewable attachment cards + clean send pill) */
+    /* Codex-Parity Enlarged Composer (Spacious Input Canvas + Rich Thumbnail Attachment Cards + Instant Copy & In-Page Lightbox Preview) */
     .mhh-ti-composer {
       position: relative;
-      padding: 6px 18px 12px;
+      padding: 8px 22px 15px;
       background: transparent;
       flex-shrink: 0;
       display: flex;
@@ -3670,115 +4020,154 @@
     }
     .mhh-ti-card {
       position: relative;
-      max-width: 820px;
+      max-width: 860px;
       width: 100%;
       margin: 0 auto;
-      border-radius: 13px;
+      border-radius: 16px;
       border: 1px solid var(--mhh-border);
-      background: rgba(255, 255, 255, 0.9);
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+      background: rgba(255, 255, 255, 0.92);
+      box-shadow: 0 6px 22px rgba(15, 23, 42, 0.06);
       display: flex;
       flex-direction: column;
-      transition: border-color 130ms ease, box-shadow 130ms ease, background 130ms ease;
+      transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), background 130ms ease;
     }
     html[data-mhh-theme="dark"] .mhh-ti-card,
     html.dark .mhh-ti-card {
-      background: rgba(24, 28, 36, 0.92);
-      border-color: rgba(255, 255, 255, 0.1);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+      background: rgba(23, 27, 36, 0.94);
+      border-color: rgba(255, 255, 255, 0.115);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.065);
     }
     html[data-mhh-theme="light"] .mhh-ti-card,
     html.light .mhh-ti-card {
-      background: rgba(255, 255, 255, 0.95);
-      border-color: rgba(74, 96, 148, 0.16);
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+      background: rgba(255, 255, 255, 0.97);
+      border-color: rgba(74, 96, 148, 0.18);
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
     }
     .mhh-ti-card:focus-within {
-      border-color: rgba(88, 144, 248, 0.5);
+      border-color: rgba(96, 152, 250, 0.56);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.26), 0 0 0 3px rgba(88, 144, 248, 0.13);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-card:focus-within,
+    html.light .mhh-ti-card:focus-within {
+      border-color: rgba(59, 130, 246, 0.52);
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 0 0 3px rgba(59, 130, 246, 0.12);
     }
     .mhh-ti-card.is-file-drop-over {
-      border-color: rgba(99, 164, 255, 0.92) !important;
-      background: rgba(59, 130, 246, 0.1) !important;
+      border-color: rgba(99, 164, 255, 0.94) !important;
+      background: rgba(59, 130, 246, 0.11) !important;
     }
     .mhh-ti-attachments {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 7px;
-      padding: 9px 12px 2px;
+      gap: 8px;
+      padding: 11px 14px 3px;
     }
     .mhh-ti-attachments[hidden] {
       display: none !important;
     }
     .mhh-ti-att-chip {
+      position: relative;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      height: 34px;
-      padding: 0 8px 0 6px;
-      border-radius: 8px;
+      gap: 9px;
+      min-height: 44px;
+      padding: 4px 10px 4px 6px;
+      border-radius: 11px;
       border: 1px solid var(--mhh-border);
-      background: rgba(128, 146, 180, 0.1);
-      font: 550 11.3px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-      max-width: 250px;
+      background: rgba(128, 146, 180, 0.105);
+      font: 560 11.8px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      max-width: 280px;
       cursor: pointer;
-      transition: border-color 110ms ease, background 110ms ease;
+      transition: border-color 120ms ease, background 120ms ease, transform 100ms ease, box-shadow 120ms ease;
     }
     .mhh-ti-att-chip:hover {
-      border-color: rgba(99, 164, 255, 0.48);
-      background: rgba(99, 164, 255, 0.13);
+      border-color: rgba(99, 164, 255, 0.54);
+      background: rgba(99, 164, 255, 0.14);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
     }
     .mhh-ti-att-thumb {
-      width: 24px;
-      height: 24px;
-      border-radius: 5px;
+      width: 36px;
+      height: 36px;
+      border-radius: 7.5px;
       object-fit: cover;
       flex-shrink: 0;
-      border: 1px solid rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(0, 0, 0, 0.18);
+    }
+    .mhh-ti-att-icon-box {
+      width: 32px;
+      height: 32px;
+      border-radius: 7.5px;
+      background: rgba(136, 166, 240, 0.12);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
     }
     .mhh-ti-att-meta {
       display: flex;
       flex-direction: column;
-      gap: 1px;
+      gap: 2px;
       min-width: 0;
+      flex: 1 1 auto;
     }
     .mhh-ti-att-name {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      font-weight: 590;
     }
     .mhh-ti-att-sub {
-      font-size: 9.5px;
+      font-size: 10px;
       color: var(--mhh-muted);
-      opacity: 0.82;
+      opacity: 0.85;
+      white-space: nowrap;
     }
+    .mhh-ti-att-acts {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .mhh-ti-att-act-btn,
     .mhh-ti-att-rm {
+      width: 22px;
+      height: 22px;
       border: 0;
+      border-radius: 6px;
       background: transparent;
       color: var(--mhh-muted);
       font-size: 13px;
       line-height: 1;
-      padding: 2px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       flex-shrink: 0;
+      transition: background 100ms ease, color 100ms ease;
     }
+    .mhh-ti-att-act-btn:hover,
     .mhh-ti-att-rm:hover {
       color: var(--mhh-fg);
+      background: rgba(148, 163, 184, 0.18);
     }
     .mhh-ti-plus-menu {
       position: absolute;
-      left: 10px;
-      bottom: 40px;
+      left: 12px;
+      bottom: 46px;
       z-index: 65;
-      min-width: 168px;
-      padding: 4px;
-      border-radius: 9px;
+      min-width: 192px;
+      padding: 5px;
+      border-radius: 11px;
       border: 1px solid var(--mhh-border);
-      background: rgba(24, 28, 37, 0.97);
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+      background: rgba(24, 28, 37, 0.98);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
       display: flex;
       flex-direction: column;
       gap: 2px;
+      animation: mhhCrispPopIn 125ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     html.light .mhh-ti-plus-menu {
       background: rgba(255, 255, 255, 0.98);
@@ -3892,10 +4281,10 @@
     #mhh-orca-model-effort-popover {
       position: fixed;
       z-index: 10006;
-      width: 252px;
+      width: 256px;
       padding: 8px 9px;
       border-radius: 13px;
-      border: 1px solid rgba(255, 255, 255, 0.11);
+      border: 1px solid rgba(255, 255, 255, 0.115);
       background: rgba(24, 27, 34, 0.97);
       box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.088);
       backdrop-filter: blur(22px) saturate(165%);
@@ -3906,6 +4295,7 @@
       flex-direction: column;
       gap: 7px;
       box-sizing: border-box;
+      animation: mhhCrispPopIn 125ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     html[data-mhh-theme="light"] #mhh-orca-model-effort-popover,
     html.light #mhh-orca-model-effort-popover {
@@ -4286,27 +4676,27 @@
     }
     .mhh-ti-textarea {
       width: 100%;
-      min-height: 38px;
-      max-height: 136px;
-      padding: 10px 14px 4px;
+      min-height: 68px;
+      max-height: 240px;
+      padding: 13px 16px 7px;
       border: 0;
       background: transparent;
       color: inherit;
-      font: 440 13px/1.48 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font: 440 13.8px/1.56 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
       resize: none;
       outline: none;
       box-sizing: border-box;
     }
     .mhh-ti-textarea::placeholder {
       color: var(--mhh-muted);
-      opacity: 0.78;
+      opacity: 0.76;
     }
     .mhh-ti-card-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 4px 10px 8px;
+      gap: 10px;
+      padding: 5px 12px 10px;
     }
     .mhh-ti-tools-left {
       display: inline-flex;
@@ -4453,8 +4843,8 @@
       height: 11.5px;
     }
     .mhh-ti-send-btn {
-      width: 27px;
-      height: 27px;
+      width: 30px;
+      height: 30px;
       padding: 0;
       border-radius: 50%;
       border: 1px solid rgba(69, 104, 230, 0.55);
@@ -4465,7 +4855,10 @@
       justify-content: center;
       flex-shrink: 0;
       cursor: pointer;
-      transition: filter 110ms ease, transform 90ms ease, box-shadow 120ms ease;
+      transition: filter 110ms ease, transform 90ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms ease;
+    }
+    .mhh-ti-send-btn:active {
+      transform: scale(0.93);
     }
     .mhh-ti-send-btn[data-vendor="codex"] {
       border-color: rgba(16, 163, 127, 0.6);
@@ -4551,18 +4944,47 @@
     }
     .mhh-ti-mention-pop {
       position: absolute;
-      left: 12px;
-      bottom: calc(100% + 6px);
+      left: 14px;
+      bottom: calc(100% + 7px);
       z-index: 60;
-      width: min(360px, calc(100% - 24px));
-      max-height: 210px;
+      width: min(400px, calc(100% - 28px));
+      max-height: 230px;
       overflow-y: auto;
       padding: 5px;
-      border-radius: 10px;
+      border-radius: 11px;
       border: 1px solid var(--mhh-border);
-      background: rgba(24, 28, 37, 0.96);
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
-      backdrop-filter: blur(16px);
+      background: rgba(24, 28, 37, 0.97);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(18px);
+      animation: mhhCrispPopIn 125ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mhh-ti-mention-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 100%;
+      padding: 6px 9px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--mhh-fg);
+      font: 520 11.8px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      text-align: left;
+      cursor: pointer;
+    }
+    .mhh-ti-mention-item:hover,
+    .mhh-ti-mention-item.is-active {
+      background: rgba(99, 164, 255, 0.16);
+    }
+    .mhh-ti-mention-path {
+      margin-left: auto;
+      font: 460 10px/1.2 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      color: var(--mhh-muted);
+      opacity: 0.72;
+      max-width: 170px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     html.light .mhh-ti-mention-pop {
       background: rgba(252, 253, 255, 0.97);
@@ -4595,11 +5017,68 @@
       flex-direction: column;
       border-radius: 16px;
       overflow: hidden;
-      background: rgba(255, 255, 255, 0.94);
+      background: rgba(255, 255, 255, 0.96);
       color: #1b263b;
       border: 1px solid rgba(69, 104, 230, 0.24);
       box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      animation: mhhCrispPopIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .mhh-top-sheet.is-att-lightbox {
+      width: min(960px, 93vw);
+      max-height: min(88vh, 840px);
+    }
+    .mhh-lb-code-box {
+      max-height: 62vh;
+      overflow: auto;
+      padding: 10px 0;
+      border-radius: 10px;
+      border: 1px solid var(--mhh-border);
+      background: rgba(11, 14, 22, 0.68);
+    }
+    html[data-mhh-theme="light"] .mhh-lb-code-box,
+    html.light .mhh-lb-code-box {
+      background: rgba(248, 250, 255, 0.96);
+    }
+    .mhh-lb-filmstrip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 2px 0 4px;
+    }
+    .mhh-lb-film-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--mhh-border);
+      background: rgba(148, 163, 184, 0.08);
+      color: inherit;
+      font: 540 11.2px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .mhh-lb-film-item.is-active {
+      border-color: rgba(96, 165, 250, 0.68);
+      background: rgba(59, 130, 246, 0.18);
+      font-weight: 630;
+    }
+    .mhh-top-img-stage.is-zoomed {
+      align-items: flex-start;
+      justify-content: flex-start;
+    }
+    .mhh-top-img-stage.is-zoomed img {
+      max-width: none;
+      max-height: none;
+      transform-origin: top left;
+      cursor: zoom-out;
+    }
+    .mhh-top-img-stage:not(.is-zoomed) img {
+      cursor: zoom-in;
     }
     html.dark .mhh-top-sheet {
       background: rgba(24, 28, 37, 0.95);
@@ -5706,7 +6185,15 @@
 
   // [ZH] 右侧单一「智能体」融合工作台：34px 灵动分段顶栏（工作流 | 会话索引 | 简报）+ 右上看板 + 右下内嵌终端 + 资源管理器关联文件折叠抽屉
   // [EN] Single-Surface Right-Sidebar Agent Hub: 34px Segmented Bar (Workflow | History | Briefing) + Dashboard + Docked Terminal + Explorer Session Files Drawer
-  let unifiedVaultSubMode = "workflow";
+  const VAULT_SUBMODE_STORAGE_KEY = "mhh.orca.vaultSubMode.v1";
+  let unifiedVaultSubMode = (() => {
+    try {
+      return window.localStorage?.getItem(VAULT_SUBMODE_STORAGE_KEY) === "briefing" ? "briefing" : "workflow";
+    } catch {
+      return "workflow";
+    }
+  })();
+  let vaultSubModeHydrated = false;
   let fallbackRightSidebarTab = "";
   let explorerSessionTarget = null;
   const collapsedExplorerDirs = new Set();
@@ -5878,9 +6365,11 @@
     if (projectPath) {
       rightTermProjectPath = projectPath;
       rightTermScope = scope || "project";
+      rightTermCwd = projectPath;
     } else if (scope === "system") {
       rightTermProjectPath = "";
       rightTermScope = "system";
+      rightTermCwd = hubHomeDir || "~";
     }
     syncRightTerminalDockHeader();
     mountSurfacesIntoOrcaDom();
@@ -6667,11 +7156,17 @@
     );
   }
 
+  function onWindowResizeForModelPopover() {
+    if (!modelEffortPopover.hidden) positionModelEffortPopover();
+  }
+  window.addEventListener("resize", onWindowResizeForModelPopover);
+
   // ============================================================================
   // [ZH] 全模型灵动双工语音对话引擎（同时覆盖 Antigravity / Codex / Claude 以及中栏对话舞台与 Orca 原生聊天页）
   // [EN] Universal Creative Duplex Voice Conversation Engine (Antigravity / Codex / Claude across Inspector & Native Chat)
   // ============================================================================
   const voiceRuntime = {
+    startSeq: 0,
     listening: false,
     duplex: false,
     speaking: false,
@@ -6696,9 +7191,10 @@
 
   function stripMarkdownForNaturalSpeech(rawText) {
     return String(rawText || "")
-      .replace(/```[\s\S]*?```/g, " ")
+      .slice(0, 8192)
+      .replace(/```[\s\S]*?(?:```|$)/g, " ")
       .replace(/`[^`\n]+`/g, " ")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\[\]\n]+)\]\([^)\n]+\)/g, "$1")
       .replace(/https?:\/\/\S+/g, " ")
       .replace(/(?:\/[\w.-]+){2,}/g, " ")
       .replace(/[#>*_~|-]+/g, " ")
@@ -6878,13 +7374,14 @@
   }
 
   async function startVoiceCapture(binding, duplexMode = false) {
-    if (!binding) return;
+    if (!binding || disposed) return;
     try {
       window.speechSynthesis?.cancel?.();
     } catch {}
     voiceRuntime.speaking = false;
 
     stopVoiceCapture({ keepDuplex: false });
+    const mySeq = ++voiceRuntime.startSeq;
     voiceRuntime.activeBinding = binding;
     voiceRuntime.duplex = Boolean(duplexMode);
     voiceRuntime.listening = true;
@@ -6892,6 +7389,7 @@
     voiceRuntime.latestTranscript = "";
 
     const applySpokenDelta = (spokenText, isFinal = false) => {
+      if (disposed || voiceRuntime.startSeq !== mySeq) return;
       const clean = String(spokenText || "").trim();
       if (!clean) return;
       try {
@@ -6916,6 +7414,9 @@
     try {
       if (typeof window.api?.speech?.getModelStates === "function") {
         const states = await window.api.speech.getModelStates();
+        if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening || voiceRuntime.activeBinding !== binding) {
+          return;
+        }
         const list = Array.isArray(states) ? states : Object.values(states || {});
         useOrcaNeuralSpeech = list.some((m) => m && (m.status === "ready" || m.installed === true || m.active === true));
       }
@@ -6924,7 +7425,7 @@
     if (navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (!voiceRuntime.listening || voiceRuntime.activeBinding !== binding) {
+        if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening || voiceRuntime.activeBinding !== binding) {
           for (const t of stream.getTracks()) t.stop();
           return;
         }
@@ -6950,6 +7451,12 @@
               if (unsubPartial) voiceRuntime.orcaSpeechUnsubs.push(unsubPartial);
               if (unsubFinal) voiceRuntime.orcaSpeechUnsubs.push(unsubFinal);
               await window.api.speech.startDictation({ language: isOrcaZh() ? "zh" : "en" });
+              if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening) {
+                try {
+                  void window.api?.speech?.stopDictation?.();
+                } catch {}
+                return;
+              }
               const proc = actx.createScriptProcessor(2048, 1, 1);
               proc.onaudioprocess = (e) => {
                 if (!voiceRuntime.orcaSpeechActive) return;
@@ -7277,7 +7784,6 @@
         "ResourceURLs",
         "application/vnd.code.uri-list",
         "text/uri-list",
-        "text/plain",
       ].includes(t)
     );
   }
@@ -7294,6 +7800,7 @@
       seen.add(normKey);
       const hintDir = Boolean(typeof entry === "object" && entry?.isDirectory);
       const meta = await queryLocalFileMeta(decoded);
+      if (typeof entry === "string" && meta && meta.exists === false) continue;
       const finalPath = meta?.realPath || decoded;
       const isDir = meta ? Boolean(meta.isDirectory) : hintDir;
       const baseName =
@@ -8778,6 +9285,10 @@
   function renderProjectBranch(proj, childProjectsMap, depth = 0, opts = {}) {
     const branchWrap = document.createElement("div");
     branchWrap.className = "mhh-ut-branch-wrap";
+    const visited = opts.visited instanceof Set ? opts.visited : new Set();
+    if (!proj || visited.has(proj.id) || depth > 8) return branchWrap;
+    const nextVisited = new Set(visited);
+    nextVisited.add(proj.id);
     const isCollapsed = collapsedProjectIds.has(proj.id);
     const active = isNavActive("project", proj.id);
     const ownsActiveChild =
@@ -9020,7 +9531,8 @@
 
     pRow.addEventListener("click", () => {
       collapsedProjectIds.delete(proj.id);
-      const leadSess = visibleSessions[0] || (proj.sessions || [])[0] || null;
+      const leadSess =
+        visibleSessions[0] || (convFilterHarness === "all" ? (proj.sessions || [])[0] : null) || null;
       if (leadSess) {
         setSingleActiveNav("session", `${leadSess.harness}:${leadSess.id}`);
       } else {
@@ -9078,7 +9590,7 @@
 
       // 2) 嵌套子项目
       for (const childProj of nestedChildren) {
-        children.appendChild(renderProjectBranch(childProj, childProjectsMap, depth + 1));
+        children.appendChild(renderProjectBranch(childProj, childProjectsMap, depth + 1, { visited: nextVisited }));
       }
 
       // 3) Screenshot 5 原生会话展示与 `+N ›` 折叠胶囊（非焦点项目超过 2 条闲置会话时自动折叠为 `[✓ [A][🟢] +N ›]`）
@@ -9188,6 +9700,28 @@
       });
       filterBar.appendChild(chip);
     }
+    const spacer = document.createElement("span");
+    spacer.className = "mhh-ut-toolbar-spacer";
+    const peekNativeBtn = document.createElement("button");
+    peekNativeBtn.type = "button";
+    peekNativeBtn.className = "mhh-ut-icon-btn";
+    peekNativeBtn.title = L(
+      "\u5207\u6362\u81f3 Orca \u539f\u751f\u5de5\u4f5c\u6811\u5217\u8868 (\u2325\u2318B)",
+      "Peek native Orca Worktree list (\u2325\u2318B)"
+    );
+    peekNativeBtn.setAttribute("aria-label", L("\u539f\u751f\u5217\u8868", "Native Worktrees"));
+    peekNativeBtn.innerHTML = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>`;
+    peekNativeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleNativeSidebarPassthrough(true);
+      showTopToast(
+        L(
+          "\u5df2\u663e\u793a Orca \u539f\u751f\u5de5\u4f5c\u6811\u5217\u8868\uff0c\u6309 \u2325\u2318B \u968f\u65f6\u5207\u56de\u7edf\u4e00\u4f1a\u8bdd\u6811",
+          "Showing native Orca Worktree list. Press \u2325\u2318B anytime to return."
+        )
+      );
+    });
+    filterBar.append(spacer, peekNativeBtn);
     unifiedTree.appendChild(filterBar);
 
     // [ZH] 全局去重项目层级：
@@ -9201,9 +9735,11 @@
       const pRepoMeta = p.path ? findOrcaRepoMetaForPath(p.path) : null;
       if (pRepoMeta?.hiddenFromSidebar) continue;
       const parentProj = p.parentProjectId ? byId.get(p.parentProjectId) : null;
+      const parentRepoMeta = parentProj?.path ? findOrcaRepoMetaForPath(parentProj.path) : null;
+      const parentHidden = Boolean(parentRepoMeta?.hiddenFromSidebar);
       const sameCanonicalAsParent =
         parentProj && p.path && parentProj.path && canonicalOrcaPathKey(p.path) === canonicalOrcaPathKey(parentProj.path);
-      if (parentProj && !pRepoMeta && !sameCanonicalAsParent) {
+      if (parentProj && !parentHidden && !pRepoMeta && !sameCanonicalAsParent) {
         const arr = childProjectsMap.get(p.parentProjectId) || [];
         arr.push(p);
         childProjectsMap.set(p.parentProjectId, arr);
@@ -9445,13 +9981,16 @@
       unifiedTree.appendChild(groupBox);
     }
 
-    // 底部独立会话（严格仅包含不属于任何项目的会话，绝不与上方项目树重复）
-    if (cleanStandalone.length > 0) {
+    // 底部独立会话（严格仅包含不属于任何项目的会话，且同步遵循顶栏模型筛选器）
+    const visibleStandalone = cleanStandalone.filter(
+      (s) => convFilterHarness === "all" || s.harness === convFilterHarness
+    );
+    if (visibleStandalone.length > 0) {
       const sep = document.createElement("div");
       sep.className = "mhh-ut-section-sep";
       sep.style.cursor = "pointer";
       const sepTitle = document.createElement("span");
-      sepTitle.textContent = `${standaloneCollapsed ? "▸" : "▾"} ${L("\u72ec\u7acb\u4f1a\u8bdd", "Standalone")} (${cleanStandalone.length})`;
+      sepTitle.textContent = `${standaloneCollapsed ? "▸" : "▾"} ${L("\u72ec\u7acb\u4f1a\u8bdd", "Standalone")} (${visibleStandalone.length})`;
       const sepHint = document.createElement("span");
       sepHint.style.opacity = "0.68";
       sepHint.style.fontWeight = "500";
@@ -9464,7 +10003,7 @@
       unifiedTree.appendChild(sep);
 
       if (!standaloneCollapsed) {
-        for (const s of cleanStandalone) {
+        for (const s of visibleStandalone) {
           unifiedTree.appendChild(renderConversationEntry(s, ""));
         }
       }
@@ -10482,8 +11021,13 @@
         sign.className = "mhh-ud-sign";
         sign.textContent = it.type === "add" ? "+" : it.type === "del" ? "-" : it.type === "mod" ? "~" : " ";
         const txt = document.createElement("div");
+        const diffLang = inferEditorLanguage(diffData.filePath || filePath);
         if (it.type === "eq") {
-          txt.textContent = it.text || " ";
+          if (isCodeStyle) {
+            appendSyntaxHighlightedLine(txt, it.text || " ", diffLang);
+          } else {
+            txt.textContent = it.text || " ";
+          }
         } else if (it.type === "del") {
           const del = document.createElement("del");
           del.className = "mhh-ud-del";
@@ -10974,6 +11518,10 @@
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         unifiedVaultSubMode = modeId;
+        vaultSubModeHydrated = true;
+        try {
+          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, modeId);
+        } catch {}
         vaultSegBar.dataset.sig = "";
         void syncOrcaRightSidebar(modeId === "briefing" ? "briefing" : "nexus");
       });
@@ -11052,6 +11600,13 @@
     }
 
     if (isUnifiedAgentTab) {
+      if (!vaultSubModeHydrated && curTab) {
+        vaultSubModeHydrated = true;
+        unifiedVaultSubMode = curTab.includes("multi-harness-hub") ? "briefing" : "workflow";
+        try {
+          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, unifiedVaultSubMode);
+        } catch {}
+      }
       if (vaultSegBar.parentElement !== rightPanel || rightPanel.firstElementChild !== vaultSegBar) {
         rightPanel.insertBefore(vaultSegBar, rightPanel.firstChild);
       }
@@ -11188,7 +11743,7 @@
   // 将统一左栏树、右侧原生智能体融合看板与中栏历史会话阅读器挂载到 Orca 原生锚点
   let lastSeenNativeRepoHdrSig = "";
   function mountSurfacesIntoOrcaDom() {
-    if (disposed || window.__MHH_ORCA_PRISM_ACTIVE__ !== ACTIVE_INSTANCE_KEY) return;
+    if (disposed || (instanceBootCommitted && window.__MHH_ORCA_PRISM_ACTIVE__ !== ACTIVE_INSTANCE_KEY)) return;
     // 严格仅在「工作区」视图的 [data-sidebar-projects-list] 存在时挂载左栏树；切换到「活动」等其他左轨页时立即退让，彻底杜绝双层叠影
     const projectsSlot = document.querySelector("[data-sidebar-projects-list]");
     const projectsSlotVisible = Boolean(
@@ -11600,7 +12155,8 @@
       activeTab &&
         (activeTab.contentType === "editor" ||
           activeTab.contentType === "diff" ||
-          activeTab.contentType === "browser")
+          activeTab.contentType === "browser" ||
+          activeTab.contentType === "agent-session")
     );
   }
 
@@ -12121,6 +12677,9 @@
       lastOpenSplitSpec = null;
       writePersistedStageState({ centerMode: "native", splitFilePath: "" });
     }
+    if (activeInspectedConversation && (voiceRuntime.listening || voiceRuntime.duplex || voiceRuntime.speaking)) {
+      stopVoiceCapture();
+    }
     stopLiveInspectorTailTimer();
     closeModelEffortPopover();
     threadInspector.hidden = true;
@@ -12167,9 +12726,17 @@
       }
       if (target === "briefing") {
         unifiedVaultSubMode = "briefing";
+        vaultSubModeHydrated = true;
+        try {
+          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "briefing");
+        } catch {}
         vaultSegBar.dataset.sig = "";
       } else {
         unifiedVaultSubMode = "workflow";
+        vaultSubModeHydrated = true;
+        try {
+          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "workflow");
+        } catch {}
         vaultSegBar.dataset.sig = "";
       }
       const hubTabId = resolveHubRightSidebarTabId();
@@ -12745,7 +13312,7 @@
       return;
     }
     const tokenRe =
-      /<agent-embed\s+[^>]*src=["']file:\/\/([^"']+)["'][^>]*>\s*(?:<\/agent-embed>)?|`([^`\n]+)`|\[([^\]]+)\]\(file:\/\/([^)\s]+)\)|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'`\]])/gi;
+      /<agent-embed\s+[^>]{0,1024}?\bsrc=["']file:\/\/([^"']+)["'][^>]{0,512}?>\s*(?:<\/agent-embed>)?|`([^`\n]+)`|\[([^\[\]\n]+)\]\(((?:file|https?):\/\/[^)\s]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'`\]])/gi;
     let lastIdx = 0;
     let m;
     while ((m = tokenRe.exec(src)) !== null) {
@@ -12798,59 +13365,61 @@
         }
         container.appendChild(codeEl);
       } else if (m[3] !== undefined && m[4] !== undefined) {
-        const rawTarget = m[4];
-        const hashIdx = rawTarget.indexOf("#");
-        const encodedPath = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
-        const hashFrag = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1) : "";
-        let decodedPath = encodedPath;
-        try {
-          decodedPath = decodeURIComponent(encodedPath);
-        } catch {}
-        const lineMatch = /^L(\d+)(?:-L?(\d+))?/i.exec(hashFrag);
-        const lineHint = lineMatch ? Number.parseInt(lineMatch[1], 10) : 0;
-        const lineEndHint = lineMatch?.[2] ? Number.parseInt(lineMatch[2], 10) : lineHint;
+        if (/^file:\/\//i.test(m[4])) {
+          const rawTarget = m[4].replace(/^file:\/\//i, "");
+          const hashIdx = rawTarget.indexOf("#");
+          const encodedPath = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
+          const hashFrag = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1) : "";
+          let decodedPath = encodedPath;
+          try {
+            decodedPath = decodeURIComponent(encodedPath);
+          } catch {}
+          const lineMatch = /^L(\d+)(?:-L?(\d+))?/i.exec(hashFrag);
+          const lineHint = lineMatch ? Number.parseInt(lineMatch[1], 10) : 0;
+          const lineEndHint = lineMatch?.[2] ? Number.parseInt(lineMatch[2], 10) : lineHint;
 
-        const linkLabel = m[3];
-        const linkBtn = document.createElement("button");
-        linkBtn.type = "button";
-        linkBtn.className = "mhh-md-file-link";
-        linkBtn.dataset.fileHref = decodedPath;
-        linkBtn.title = lineHint > 0 ? `${decodedPath} (L${lineHint}${lineEndHint > lineHint ? `-${lineEndHint}` : ""})` : decodedPath;
-        linkBtn.appendChild(buildFileTypeBadgeNode(decodedPath));
-        const lblSpan = document.createElement("span");
-        lblSpan.textContent = linkLabel;
-        linkBtn.appendChild(lblSpan);
-        linkBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void openSmartFileOrArtifactInOrca({
-            filePath: decodedPath,
-            lineHint,
-            lineEndHint,
-            label: linkLabel,
-            repoRoot: ctx.projectPath,
-            workspaceId: ctx.workspaceId,
+          const linkLabel = m[3];
+          const linkBtn = document.createElement("button");
+          linkBtn.type = "button";
+          linkBtn.className = "mhh-md-file-link";
+          linkBtn.dataset.fileHref = decodedPath;
+          linkBtn.title = lineHint > 0 ? `${decodedPath} (L${lineHint}${lineEndHint > lineHint ? `-${lineEndHint}` : ""})` : decodedPath;
+          linkBtn.appendChild(buildFileTypeBadgeNode(decodedPath));
+          const lblSpan = document.createElement("span");
+          lblSpan.textContent = linkLabel;
+          linkBtn.appendChild(lblSpan);
+          linkBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            void openSmartFileOrArtifactInOrca({
+              filePath: decodedPath,
+              lineHint,
+              lineEndHint,
+              label: linkLabel,
+              repoRoot: ctx.projectPath,
+              workspaceId: ctx.workspaceId,
+            });
           });
-        });
-        container.appendChild(linkBtn);
-      } else if (m[5] !== undefined && m[6] !== undefined) {
+          container.appendChild(linkBtn);
+        } else {
+          const a = document.createElement("a");
+          a.className = "mhh-md-ext-link";
+          a.href = m[4];
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = `${m[3]} ↗`;
+          container.appendChild(a);
+        }
+      } else if (m[5] !== undefined) {
+        const strong = document.createElement("strong");
+        appendInlineMarkdown(strong, m[5], ctx, depth + 1);
+        container.appendChild(strong);
+      } else if (m[6] !== undefined) {
         const a = document.createElement("a");
         a.className = "mhh-md-ext-link";
         a.href = m[6];
         a.target = "_blank";
         a.rel = "noopener noreferrer";
-        a.textContent = `${m[5]} ↗`;
-        container.appendChild(a);
-      } else if (m[7] !== undefined) {
-        const strong = document.createElement("strong");
-        appendInlineMarkdown(strong, m[7], ctx, depth + 1);
-        container.appendChild(strong);
-      } else if (m[8] !== undefined) {
-        const a = document.createElement("a");
-        a.className = "mhh-md-ext-link";
-        a.href = m[8];
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.textContent = `${m[8]} ↗`;
+        a.textContent = `${m[6]} ↗`;
         container.appendChild(a);
       }
       lastIdx = m.index + m[0].length;
@@ -13660,11 +14229,14 @@
     const userEl = createTurnDomElement(userTurnObj, act, resolvedWorkspaceId, {
       isLatestTurn: false,
       isLiveRunning: false,
+      turnIndex: act.turns.length - 2,
     });
+    userEl.dataset.streamUserReqId = requestId;
     let assistantEl = createTurnDomElement(assistantTurnObj, act, resolvedWorkspaceId, {
       isLatestTurn: true,
       isLiveRunning: true,
       forceExpanded: true,
+      turnIndex: act.turns.length - 1,
     });
     assistantEl.dataset.streamReqId = requestId;
     stream.insertBefore(userEl, liveHud);
@@ -13672,7 +14244,7 @@
     onTurnCountDelta?.(2);
     stream.scrollTop = stream.scrollHeight;
 
-    let liveRefs = { stream, liveHud, sendBtn, act, resolvedWorkspaceId, assistantEl };
+    let liveRefs = { stream, liveHud, sendBtn, ta, act, resolvedWorkspaceId, userEl, assistantEl };
     setInspectorSendBtnState(sendBtn, true);
 
     const streamRecord = {
@@ -13734,6 +14306,9 @@
           nextEl.dataset.streamReqId = requestId;
           if (phase === "error") {
             nextEl.dataset.turnTransientError = "1";
+            const curUserEl =
+              curStream.querySelector(`.mhh-ti-turn[data-stream-user-req-id="${requestId}"]`) || liveRefs.userEl;
+            if (curUserEl) curUserEl.dataset.turnTransientError = "1";
           }
           if (userToggled) {
             const repCot = nextEl.querySelector(".mhh-ti-cot");
@@ -13755,6 +14330,9 @@
           sessionPayloadCache.set(sessKey, liveRefs.act || act);
           if (phase === "done" && assistantTurnObj.body) {
             speakAssistantReplyNaturally(assistantTurnObj.body);
+          } else if (phase === "error" && cleanText && liveRefs.ta && !liveRefs.ta.value.trim()) {
+            liveRefs.ta.value = cleanText;
+            draftTextBySessionKey.set(sessKey, cleanText);
           }
           if (phase !== "error") {
             window.setTimeout(() => requestActiveInspectorLiveSync({ immediate: true }), 180);
@@ -13836,10 +14414,16 @@
   // [ZH] 在中栏渲染与原生 Orca 无缝融合的对话舞台（极简 38px 顶栏、会话内实时思维链 + 底部前沿进度 HUD、模型胶囊右侧素雅高级文件/记忆微触发器）
   // [EN] Render native-fused Center Conversation Stage (clean 38px header, in-session Chain-of-Thought + bottom frontier Live HUD, quiet-luxury composer actions)
   function renderConversationThreadInspector(act, resolvedWorkspaceId = "") {
+    const prevKey = activeInspectedConversation
+      ? `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`
+      : "";
+    const sessKey = `${act.harness}:${act.sessionId}`;
+    if (prevKey && prevKey !== sessKey && (voiceRuntime.listening || voiceRuntime.duplex || voiceRuntime.speaking)) {
+      stopVoiceCapture();
+    }
     stopLiveInspectorTailTimer();
     mountSurfacesIntoOrcaDom();
     activeInspectedConversation = act;
-    const sessKey = `${act.harness}:${act.sessionId}`;
     if (lastOpenSplitSpec && lastOpenSplitSpec.sessKey !== sessKey) {
       lastOpenSplitSpec = null;
     }
@@ -14195,6 +14779,7 @@
           createTurnDomElement(t, act, resolvedWorkspaceId, {
             isLatestTurn: idx === turns.length - 1,
             isLiveRunning: isLiveRunningNow,
+            turnIndex: idx,
           })
         );
       });
@@ -14547,17 +15132,20 @@
     sendBtn.setAttribute("aria-label", L("\u53d1\u9001", "Send"));
     sendBtn.innerHTML = `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`;
 
-    const inspectorVoiceCluster = createVoiceClusterForComposer({
-      getText: () => ta.value,
-      setText: (val) => {
-        ta.value = val;
-        draftTextBySessionKey.set(sessKey, val);
-        autoResizeTextarea();
+    const inspectorVoiceCluster = createVoiceClusterForComposer(
+      {
+        getText: () => ta.value,
+        setText: (val) => {
+          ta.value = val;
+          draftTextBySessionKey.set(sessKey, val);
+          autoResizeTextarea();
+        },
+        submit: () => {
+          submitComposer(ta.value.trim() || (pendingAttachmentsBySessionKey.get(sessKey) || []).length ? "send" : "draft");
+        },
       },
-      submit: () => {
-        submitComposer(ta.value.trim() || (pendingAttachmentsBySessionKey.get(sessKey) || []).length ? "send" : "draft");
-      },
-    });
+      { autoPrune: true }
+    );
 
     toolsRight.append(inspectorVoiceCluster, sendBtn);
     cardBar.append(toolsLeft, toolsRight);
@@ -14943,7 +15531,14 @@
           stream.insertBefore(nextEl, liveHud);
         }
 
-        if (isLatest && !prevSeenKeys.has(turnKey) && turnData?.role !== "user" && turnData?.body) {
+        if (
+          isLatest &&
+          !freshLiveRunning &&
+          !turnData.isThinkingOnly &&
+          !prevSeenKeys.has(turnKey) &&
+          turnData?.role !== "user" &&
+          turnData?.body
+        ) {
           speakAssistantReplyNaturally(turnData.body);
         }
       }
@@ -15150,10 +15745,11 @@
     const touchedContainers = new Set();
 
     for (const row of rows) {
-      if (row.dataset.mhhCheckedSubagent === "1") continue;
       const text = String(row.textContent || "").trim();
       if (!text) continue;
-      row.dataset.mhhCheckedSubagent = "1";
+      const rowSig = `${text.slice(0, 160)}::${subagentPrefixes.size}`;
+      if (row.dataset.mhhCheckedSubagent === rowSig) continue;
+      row.dataset.mhhCheckedSubagent = rowSig;
 
       let isInternalSubagent = false;
       const m = text.match(/Antigravity\s+([0-9a-f]{8})\b/i);
@@ -15172,6 +15768,10 @@
       if (isInternalSubagent) {
         row.dataset.mhhSubagentHidden = "1";
         row.style.display = "none";
+        if (row.parentElement) touchedContainers.add(row.parentElement);
+      } else if (row.dataset.mhhSubagentHidden === "1") {
+        delete row.dataset.mhhSubagentHidden;
+        row.style.display = "";
         if (row.parentElement) touchedContainers.add(row.parentElement);
       }
     }
@@ -16110,6 +16710,7 @@
               spawnNewPane: true,
               targetHarness: spec.targetHarness,
               projectPath: spec.projectPath || "",
+              prompt: ta.value,
             },
             surface
           );
@@ -16323,6 +16924,7 @@
 
   // 刷新左栏统一项目→对话→文件层级树（带结构指纹去重与帧合并，无变化轮询 0 DOM 开销）
   let initialMetaHydrated = false;
+  let lastSyncedBackendRuntimeSig = "";
   async function refreshTopbarMeta(forceRender = false) {
     try {
       const resp = await fetch(`${ORIGIN}/meta?token=${encodeURIComponent(TOKEN)}`);
@@ -16390,22 +16992,33 @@
           });
         }
       }
-      if (!initialMetaHydrated && meta.runtimeModelEffort && typeof meta.runtimeModelEffort === "object") {
+      if (meta.runtimeModelEffort && typeof meta.runtimeModelEffort === "object") {
         const rt = meta.runtimeModelEffort;
-        if (rt.modelByVendor && typeof rt.modelByVendor === "object") {
-          Object.assign(modelEffortState.modelByVendor, rt.modelByVendor);
-        }
-        if (rt.effortByVendor && typeof rt.effortByVendor === "object") {
-          Object.assign(modelEffortState.effortByVendor, rt.effortByVendor);
-        }
-        if (rt.fastByVendor && typeof rt.fastByVendor === "object") {
-          for (const vk of ["antigravity", "codex", "claude"]) {
-            if (typeof rt.fastByVendor[vk] === "boolean") {
-              modelEffortState.fastByVendor[vk] = rt.fastByVendor[vk];
+        const rtSig = JSON.stringify({
+          m: rt.modelByVendor || null,
+          e: rt.effortByVendor || null,
+          f: rt.fastByVendor || null,
+        });
+        if (!initialMetaHydrated || rtSig !== lastSyncedBackendRuntimeSig) {
+          lastSyncedBackendRuntimeSig = rtSig;
+          if (rt.modelByVendor && typeof rt.modelByVendor === "object") {
+            Object.assign(modelEffortState.modelByVendor, rt.modelByVendor);
+          }
+          if (rt.effortByVendor && typeof rt.effortByVendor === "object") {
+            Object.assign(modelEffortState.effortByVendor, rt.effortByVendor);
+          }
+          if (rt.fastByVendor && typeof rt.fastByVendor === "object") {
+            for (const vk of ["antigravity", "codex", "claude"]) {
+              if (typeof rt.fastByVendor[vk] === "boolean") {
+                modelEffortState.fastByVendor[vk] = rt.fastByVendor[vk];
+              }
             }
           }
+          persistModelEffortState();
+          if (typeof activeComposerSetHarness === "function") {
+            activeComposerSetHarness(modelEffortState.vendor);
+          }
         }
-        persistModelEffortState();
       }
       if (meta.focusedTaskBoard && typeof meta.focusedTaskBoard === "object") {
         hubFocusedTaskBoard = meta.focusedTaskBoard;
@@ -16548,7 +17161,7 @@
       lastMetaRenderSig = "";
       void refreshTopbarMeta(true);
     } else if (act.kind === "openRightDockedTerminal") {
-      setRightDockedTerminalOpen(true);
+      setRightDockedTerminalOpen(true, act.projectPath || "", act.projectName || "", act.scope || "");
     } else if (act.kind === "activateWorkspace" || act.kind === "focusTerminal" || act.kind === "revealLiveStage") {
       void activateWorktreeInCenterStage(act.projectPath || "", act.workspaceId || "");
     }
@@ -16807,8 +17420,18 @@
       }
     }
   }
+  function onWindowDragEndOrBlur() {
+    activeDragPayload = null;
+    stageDropHalo.hidden = true;
+    threadInspector.querySelector(".mhh-ti-card")?.classList.remove("is-file-drop-over");
+    for (const el of document.querySelectorAll(".is-drop-target")) {
+      el.classList.remove("is-drop-target");
+    }
+  }
   window.addEventListener("dragover", onNativeStageDragOver, true);
   window.addEventListener("drop", onNativeStageDrop, true);
+  window.addEventListener("dragend", onWindowDragEndOrBlur, true);
+  window.addEventListener("blur", onWindowDragEndOrBlur);
 
   // 当用户点击原生 Bots 区域或原生顶栏切换按钮时，自动收起中栏历史对话检视器并刷新右侧智能体融合看板状态
   function onWindowClickCapture(ev) {
@@ -16958,7 +17581,7 @@
   if (document.documentElement) {
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "data-theme", "style", "lang"],
+      attributeFilter: ["class", "data-theme", "lang"],
     });
   }
 
@@ -17007,7 +17630,7 @@
       es.onmessage = (ev) => {
         try {
           const pkt = JSON.parse(ev.data);
-          if (pkt.event === "hub.changed") {
+          if (pkt.event === "hub.changed" || pkt.event === "connected") {
             if (!sseRefreshTimer) {
               sseRefreshTimer = window.setTimeout(() => {
                 sseRefreshTimer = 0;
@@ -17083,6 +17706,22 @@
     disposed = true;
     stopLiveInspectorTailTimer();
     stopVoiceCapture();
+    for (const [sKey, rec] of Array.from(activeInspectorStreamsBySessionKey.entries())) {
+      if (rec && !rec.finished && rec.requestId) {
+        rec.finished = true;
+        try {
+          void fetch(`${ORIGIN}/rpc`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+            body: JSON.stringify({
+              name: "hub.sidebarMessage",
+              input: { type: "abortInspectorTurn", requestId: rec.requestId, sessionKey: sKey },
+            }),
+          }).catch(() => {});
+        } catch {}
+      }
+    }
+    activeInspectorStreamsBySessionKey.clear();
     workspaceBoardBtnObserver?.disconnect();
     workspaceBoardBtnObserver = null;
     observedNativeBoardBtn = null;
@@ -17091,6 +17730,10 @@
     activeOpenSplitFileFn = null;
     activeCloseSplitFileFn = null;
     activeIsSplitOpenFn = null;
+    if (scheduledTreeRaf) {
+      window.cancelAnimationFrame(scheduledTreeRaf);
+      scheduledTreeRaf = 0;
+    }
     if (voiceRuntime.waveRaf) {
       window.cancelAnimationFrame(voiceRuntime.waveRaf);
       voiceRuntime.waveRaf = 0;
@@ -17137,6 +17780,9 @@
     window.removeEventListener("pointercancel", onSidebarPointerRelease, true);
     window.removeEventListener("dragover", onNativeStageDragOver, true);
     window.removeEventListener("drop", onNativeStageDrop, true);
+    window.removeEventListener("dragend", onWindowDragEndOrBlur, true);
+    window.removeEventListener("blur", onWindowDragEndOrBlur);
+    window.removeEventListener("resize", onWindowResizeForModelPopover);
     const rp = document.querySelector("[data-right-sidebar-panel]");
     if (rp) delete rp.dataset.mhhVaultActive;
     delete document.documentElement.dataset.mhhTheme;
@@ -17165,7 +17811,7 @@
         st.setRightSidebarTab?.("vault");
       }
     });
-    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip")) {
+    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip")) {
       p.remove();
     }
     unifiedTree.remove();
@@ -17182,7 +17828,12 @@
     toastHost.remove();
     contextMenuEl.remove();
     styleEl.remove();
-    delete window.__MHH_ORCA_PRISM_ACTIVE__;
+    if (window.__MHH_ORCA_PRISM_ACTIVE__ === ACTIVE_INSTANCE_KEY) {
+      delete window.__MHH_ORCA_PRISM_ACTIVE__;
+    }
     delete window.__MHH_ORCA_PRISM_API__;
   };
+
+  window.__MHH_ORCA_PRISM_ACTIVE__ = ACTIVE_INSTANCE_KEY;
+  instanceBootCommitted = true;
 })();

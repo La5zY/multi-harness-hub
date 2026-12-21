@@ -133,8 +133,8 @@ function redactHistoryText(text) {
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "[redacted]")
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.~-]+/gi, "[redacted]")
     .replace(/\b(?:sk-[A-Za-z\d_-]{10,}|gh[pousr]_[A-Za-z\d_]{10,}|github_pat_[A-Za-z\d_]+|AKIA[A-Z0-9]{16}|eyJ[A-Za-z\d_-]+\.eyJ[A-Za-z\d_-]+\.[A-Za-z\d_-]+)\b/g, "[redacted]")
-    .replace(/((?:\b[\w-]{1,64}[_-])?(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
-    .replace(/(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, "$1[redacted]@")
+    .replace(/((?:\b[A-Za-z\d]{1,64}[_-])?(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
+    .replace(/(https?:\/\/)[^/:?\s@#]+:[^/@?\s#]+@/gi, "$1[redacted]@")
     .replace(/data:[\w.+/-]+(?:;[\w=.+/-]+)*;base64,[A-Za-z\d+/=\r\n]+/gi, "[embedded native attachment]");
 }
 

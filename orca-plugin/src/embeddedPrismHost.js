@@ -305,12 +305,13 @@ class MinimalCdpClient {
   }
 }
 
-// 探测当前正在运行但未开启 `--remote-debugging-port` 的裸 Orca 主进程（macOS / Linux）
+// 探测当前正在运行但未开启 `--remote-debugging-port` 的裸 Orca 主进程（扫描全部进程，若已有任一 Orca 主进程开启 CDP 则绝不误判为裸进程）
 function detectBareOrcaMainProcessAsync() {
   if (process.platform === "win32") return Promise.resolve(null);
   return new Promise((resolve) => {
     execFile("/bin/ps", ["-ax", "-o", "pid=,command="], { encoding: "utf8", timeout: 2500 }, (err, stdout) => {
       if (err || !stdout) return resolve(null);
+      let firstBare = null;
       for (const rawLine of stdout.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line) continue;
@@ -334,10 +335,12 @@ function detectBareOrcaMainProcessAsync() {
         const macMatch = /^(.+?\/Orca\.app)\/Contents\/MacOS\/Orca(?:\s|$)/i.exec(cmd);
         if (macMatch) {
           if (low.includes("--remote-debugging-port")) return resolve(null);
-          return resolve({ pid, appPath: macMatch[1], exePath: cmd.split(/\s+/)[0] });
+          if (!firstBare) {
+            firstBare = { pid, appPath: macMatch[1], exePath: cmd.split(/\s+/)[0] };
+          }
         }
       }
-      resolve(null);
+      resolve(firstBare);
     });
   });
 }
@@ -462,6 +465,11 @@ while [ "$i" -lt 80 ]; do
   /bin/sleep 0.12
   i=$((i + 1))
 done
+
+STILL_ALIVE="$(list_family_pids || true)"
+if [ -n "$STILL_ALIVE" ] || is_singleton_lock_held; then
+  exit 1
+fi
 
 /bin/rm -f "$HOME/Library/Application Support/orca/DevToolsActivePort" "$HOME/Library/Application Support/Orca/DevToolsActivePort" 2>/dev/null || true
 /bin/sleep 0.25
@@ -622,7 +630,7 @@ async function maybePromptAndRelaunchBareOrca({
         resolve({ action: "relaunched", ...res });
         return;
       }
-      if (!err && picked === btnLater) {
+      if ((!err && picked === btnLater) || (err && /User canceled|\(-128\)/i.test(String(err.message || err)))) {
         writeRelaunchState(stateFile, {
           dismissedPids: [...dismissedPids, bare.pid],
         });
@@ -648,6 +656,36 @@ function resolveMediaDir(pluginDir) {
   const inPlugin = path.join(pluginDir, "media");
   if (fs.existsSync(inPlugin)) return inPlugin;
   return path.resolve(pluginDir, "..", "media");
+}
+
+// 自动探测本机 Orca 渲染层内置的 KaTeX 排版模块与矢量字体样式表（零硬编码 hash，跨版本自动适配）
+function discoverOrcaRendererMathAssets(baseHome = HOME) {
+  const dirs = [
+    "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/out/renderer/assets",
+    path.join(baseHome, "Applications", "Orca.app", "Contents", "Resources", "app.asar.unpacked", "out", "renderer", "assets"),
+    "/opt/Orca/resources/app.asar.unpacked/out/renderer/assets",
+    "/usr/lib/orca/resources/app.asar.unpacked/out/renderer/assets",
+  ];
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+    dirs.push(path.join(process.env.LOCALAPPDATA, "Programs", "Orca", "resources", "app.asar.unpacked", "out", "renderer", "assets"));
+  }
+  for (const dir of dirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const names = fs.readdirSync(dir);
+      const katexCss = names.find((n) => /^katex-[A-Za-z0-9_-]+\.css$/i.test(n)) || "";
+      const katexJs =
+        names.find((n) => /^katex-[A-Za-z0-9_-]+\.js$/i.test(n) && !/^katex\.min-/i.test(n)) || "";
+      if (katexJs || katexCss) {
+        return {
+          assetsDir: dir,
+          katexJs: katexJs ? `./assets/${katexJs}` : "",
+          katexCss: katexCss ? `./assets/${katexCss}` : "",
+        };
+      }
+    } catch {}
+  }
+  return { assetsDir: "", katexJs: "", katexCss: "" };
 }
 
 // 启动嵌入式 127.0.0.1 回环网关与 CDP 深度耦合服务
@@ -803,9 +841,37 @@ async function startEmbeddedOrcaPrism({
   const panelBaseDir = path.join(pluginDir, "panel");
   const attachedTargets = new Map();
   const scriptIdsByTarget = new Map();
+  const pageClientsByTarget = new Map();
   let browserClient = null;
   let activeDevToolsSig = "";
   let stopped = false;
+
+  function applySafeCorsOrigin(req, res) {
+    const reqOrigin = String(req.headers.origin || "");
+    if (/^http:\/\/127\.0\.0\.1:\d+$/.test(reqOrigin) || reqOrigin === "file://" || reqOrigin === "null") {
+      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      return true;
+    }
+    return false;
+  }
+
+  async function readUtf8BodyWithLimit(req, res, maxBytes) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        res.writeHead(413).end("Payload too large");
+        try {
+          req.destroy();
+        } catch {}
+        return null;
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -819,9 +885,7 @@ async function startEmbeddedOrcaPrism({
     const pathname = parsedUrl.pathname;
 
     if (req.method === "OPTIONS") {
-      const reqOrigin = String(req.headers.origin || "");
-      if (/^http:\/\/127\.0\.0\.1:\d+$/.test(reqOrigin) || reqOrigin === "file://" || reqOrigin === "null") {
-        res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      if (applySafeCorsOrigin(req, res)) {
         res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Mhh-Token, X-Mhh-Ui-Token");
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       }
@@ -847,8 +911,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -865,14 +928,8 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += chunk.toString("utf8");
-        if (rawBody.length > 8192) {
-          res.writeHead(413).end("Payload too large");
-          return;
-        }
-      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 8192);
+      if (rawBody === null) return;
       try {
         const { action } = JSON.parse(rawBody || "{}");
         broadcastSse("orca.uiCommand", { action: String(action || "") });
@@ -889,8 +946,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       const rawPath = String(parsedUrl.searchParams.get("path") || "").trim();
       const wantMeta = parsedUrl.searchParams.get("meta") === "1";
       const kind = String(parsedUrl.searchParams.get("kind") || "meta").toLowerCase();
@@ -989,6 +1045,175 @@ async function startEmbeddedOrcaPrism({
       return;
     }
 
+    // [ZH] 剪贴板粘贴附件落盘端点（支持 Cmd+V 直接粘贴截图/复制的图片或大段片段至当前会话输入框）
+    // [EN] Clipboard paste attachment endpoint (persists Cmd+V pasted images/snippets into `~/.multi-harness-hub/attachments/`)
+    if (pathname === "/clipboard-attachment" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 28 * 1024 * 1024);
+      if (rawBody === null) return;
+      try {
+        const payload = JSON.parse(rawBody || "{}");
+        const dataUrl = String(payload.dataUrl || "");
+        const m = /^data:([a-z0-9.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+        if (!m) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Invalid base64 dataUrl" }));
+          return;
+        }
+        const mime = m[1].toLowerCase();
+        const extByMime = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/jpg": "jpg",
+          "image/webp": "webp",
+          "image/gif": "gif",
+          "image/bmp": "bmp",
+          "image/svg+xml": "svg",
+          "application/pdf": "pdf",
+          "text/plain": "txt",
+        };
+        const ext = extByMime[mime] || String(payload.ext || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+        const buf = Buffer.from(m[2], "base64");
+        if (!buf.length || buf.length > 20 * 1024 * 1024) {
+          res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Attachment size out of bounds" }));
+          return;
+        }
+        const attDir = path.join(baseHome, ".multi-harness-hub", "attachments");
+        fs.mkdirSync(attDir, { recursive: true, mode: 0o700 });
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        const digest = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
+        const rawBase = String(payload.fileName || "")
+          .replace(/\.[^.]+$/, "")
+          .replace(/[^A-Za-z0-9._\u4e00-\u9fa5-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 36);
+        const fileName = `${rawBase || "pasted-image"}-${stamp}-${digest}.${ext}`;
+        const outPath = path.join(attDir, fileName);
+        fs.writeFileSync(outPath, buf, { mode: 0o600 });
+        try {
+          const entries = fs
+            .readdirSync(attDir)
+            .map((name) => {
+              const fp = path.join(attDir, name);
+              try {
+                const st = fs.statSync(fp);
+                return st.isFile() ? { fp, mtimeMs: st.mtimeMs } : null;
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean)
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+          for (const old of entries.slice(180)) {
+            try {
+              fs.unlinkSync(old.fp);
+            } catch {}
+          }
+        } catch {}
+        const realPath = fs.realpathSync.native ? fs.realpathSync.native(outPath) : outPath;
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            path: realPath,
+            realPath,
+            name: fileName,
+            ext,
+            size: buf.length,
+            isFile: true,
+            isDirectory: false,
+          })
+        );
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
+    // [ZH] 原生系统级附件复制端点（支持将本地图片像素直接写入系统剪贴板，或复制文本/路径，确保跨应用 Cmd+V 即粘即用）
+    // [EN] Native system-clipboard attachment copy endpoint (copies image pixels or file text/path directly to OS clipboard)
+    if (pathname === "/copy-attachment" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 64 * 1024);
+      if (rawBody === null) return;
+      try {
+        const payload = JSON.parse(rawBody || "{}");
+        const targetPath = String(payload.path || "").trim();
+        const mode = String(payload.mode || "auto").toLowerCase();
+        if (!targetPath || !path.isAbsolute(targetPath) || !fs.existsSync(targetPath)) {
+          res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "File not found" }));
+          return;
+        }
+        const realPath = fs.realpathSync.native ? fs.realpathSync.native(targetPath) : fs.realpathSync(targetPath);
+        const st = fs.statSync(realPath);
+        const ext = path.extname(realPath).replace(/^\./, "").toLowerCase();
+        const isImg = ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp"].includes(ext);
+
+        if (process.platform === "darwin" && st.isFile() && isImg && (mode === "auto" || mode === "image")) {
+          const osaClass = ext === "jpg" || ext === "jpeg" ? "JPEG picture" : ext === "gif" ? "GIF picture" : ext === "tiff" || ext === "tif" ? "TIFF picture" : "«class PNGf»";
+          const copiedImg = await new Promise((resolve) => {
+            execFile(
+              "/usr/bin/osascript",
+              [
+                "-e",
+                "on run argv",
+                "-e",
+                `set the clipboard to (read (POSIX file (item 1 of argv)) as ${osaClass})`,
+                "-e",
+                "end run",
+                realPath,
+              ],
+              { timeout: 4000 },
+              (err) => resolve(!err)
+            );
+          });
+          if (copiedImg) {
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ ok: true, copiedKind: "image", realPath }));
+            return;
+          }
+        }
+
+        const textToCopy =
+          mode === "path" || st.isDirectory()
+            ? realPath
+            : st.isFile() && st.size <= 512 * 1024 && !isImg
+              ? fs.readFileSync(realPath, "utf8")
+              : realPath;
+
+        if (process.platform === "darwin") {
+          const copiedTxt = await new Promise((resolve) => {
+            const child = spawn("/usr/bin/pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
+            child.on("error", () => resolve(false));
+            child.on("close", (code) => resolve(code === 0));
+            child.end(Buffer.from(textToCopy, "utf8"));
+          });
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: copiedTxt, copiedKind: mode === "path" || st.isDirectory() ? "path" : "text", realPath }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, fallbackText: textToCopy, realPath }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
     // [ZH] 通用文档/PPT/表格/文案/图片/代码语义差异端点（支持任意格式前后字词级对比，不限于代码）
     // [EN] Universal Document / PPT / Sheet / Copywriting / Image / Code Semantic Diff endpoint
     if (pathname === "/universal-diff" && req.method === "GET") {
@@ -996,8 +1221,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       const filePath = String(parsedUrl.searchParams.get("path") || "").trim();
       const repoRoot = String(parsedUrl.searchParams.get("repoRoot") || "").trim();
       const gitStatus = String(parsedUrl.searchParams.get("gitStatus") || "").trim();
@@ -1030,8 +1254,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       const { hubData, board } = controller.buildFullSnapshot();
       const sb = controller.buildSidebarStateMessage({ hubData, initialLoad: false });
       const tasks = board.taskBoard?.tasks || [];
@@ -1254,24 +1477,17 @@ async function startEmbeddedOrcaPrism({
       return;
     }
 
-    // [ZH] 右栏右下角内嵌项目终端执行端点（持久化各项目 cwd，绝不污染中栏原生会话舞台）
-    // [EN] Bottom-Right Docked Project Terminal execution endpoint (persists per-project cwd, zero Center-Stage PTY pollution)
+    // [ZH] 底部/右侧内嵌 CLI 终端执行端点（持久化各项目 cwd，绝不污染中栏原生会话舞台）
+    // [EN] Docked CLI Terminal execution endpoint (persists per-project cwd, zero Center-Stage PTY pollution)
     if (pathname === "/terminal-exec" && req.method === "POST") {
       if (req.headers["x-mhh-token"] !== sessionToken) {
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
 
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += chunk.toString("utf8");
-        if (rawBody.length > 64 * 1024) {
-          res.writeHead(413).end("Payload too large");
-          return;
-        }
-      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 64 * 1024);
+      if (rawBody === null) return;
 
       if (!server.__mhhTermCwdMap) server.__mhhTermCwdMap = new Map();
       const cwdMap = server.__mhhTermCwdMap;
@@ -1286,7 +1502,13 @@ async function startEmbeddedOrcaPrism({
           !isSystemScope && fs.existsSync(sessionKey) && fs.statSync(sessionKey).isDirectory()
             ? sessionKey
             : baseHome;
-        const initialCwd = cwdMap.get(sessionKey) || fallbackDir;
+        const storedState = cwdMap.get(sessionKey);
+        const storedCwd = typeof storedState === "string" ? storedState : storedState?.cwd || "";
+        const storedPrev = typeof storedState === "object" && storedState ? storedState.prev || "" : "";
+        const initialCwd =
+          storedCwd && fs.existsSync(storedCwd) && fs.statSync(storedCwd).isDirectory()
+            ? storedCwd
+            : fallbackDir;
         const cmd = String(body.command || "").trim();
 
         if (!cmd) {
@@ -1305,9 +1527,9 @@ async function startEmbeddedOrcaPrism({
           return;
         }
 
-        // [ZH] 内置处理 `cd` 目录切换并跨命令持久化（系统级 CLI 默认从 `~` 起步并记忆全盘任意目录跳转）
-        // [EN] Handle `cd` directory changes persistently (System CLI starts at `~` and remembers directory hops system-wide)
-        const cdMatch = cmd.match(/^cd(?:\s+(.+))?$/);
+        // [ZH] 内置处理单纯的 `cd` 目录切换并跨命令持久化（含复合分隔符 `;` / `&&` / `|` 的命令交由真实 shell 执行）
+        // [EN] Handle standalone `cd` directory changes persistently (compound commands with `;` / `&&` / `|` run in the shell)
+        const cdMatch = !/[;&|<>`\r\n$]/.test(cmd) ? cmd.match(/^cd(?:\s+(.+))?$/) : null;
         if (cdMatch) {
           const rawTarget = String(cdMatch[1] || "~").trim().replace(/^['"]|['"]$/g, "");
           const expanded =
@@ -1316,7 +1538,7 @@ async function startEmbeddedOrcaPrism({
               : rawTarget.startsWith("~/")
                 ? path.join(baseHome, rawTarget.slice(2))
                 : rawTarget === "-"
-                  ? cwdMap.get(`${sessionKey}:prev`) || initialCwd
+                  ? (storedPrev && fs.existsSync(storedPrev) ? storedPrev : initialCwd)
                   : rawTarget;
           const resolved = path.resolve(initialCwd, expanded);
           if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -1339,8 +1561,7 @@ async function startEmbeddedOrcaPrism({
             const oldestKey = cwdMap.keys().next().value;
             if (oldestKey) cwdMap.delete(oldestKey);
           }
-          cwdMap.set(`${sessionKey}:prev`, initialCwd);
-          cwdMap.set(sessionKey, realNext);
+          cwdMap.set(sessionKey, { cwd: realNext, prev: initialCwd });
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           res.end(
             JSON.stringify({
@@ -1423,17 +1644,10 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
 
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += chunk.toString("utf8");
-        if (rawBody.length > 512 * 1024) {
-          res.writeHead(413).end("Payload too large");
-          return;
-        }
-      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 512 * 1024);
+      if (rawBody === null) return;
       try {
         const { name, input } = JSON.parse(rawBody || "{}");
         let out;
@@ -1445,6 +1659,17 @@ async function startEmbeddedOrcaPrism({
           }
         } else if (name === "hub.nexusMessage") {
           out = await controller.handleNexusMessage(input || {});
+        } else if (name === "hub.sidebarCatalog") {
+          out = {
+            catalog: controller.getSidebarCatalog(),
+            seq: controller.state.seq,
+          };
+        } else if (name === "hub.activateDeepCoupling") {
+          const rel = await maybePromptAndRelaunchBareOrca({
+            baseHome,
+            immediateRelaunch: true,
+          });
+          out = { ok: true, ...rel };
         } else if (name === "hub.sessionsRequest") {
           out = await controller.handleSessionsRequest(input || {});
         } else if (name === "hub.fetchBriefingImage") {
@@ -1453,8 +1678,10 @@ async function startEmbeddedOrcaPrism({
           const sinceSeq = Number(input?.sinceSeq) || 0;
           const surface = String(input?.surface || "nexus");
           await controller.refreshOrcaPanes();
+          const hostUiContext = controller.state.hostUiContext || null;
+          const deepCouplingAttached = attachedTargets.size > 0;
           if (sinceSeq === controller.state.seq && !input?.force) {
-            out = { changed: false, seq: controller.state.seq };
+            out = { changed: false, seq: controller.state.seq, hostUiContext, deepCouplingAttached };
           } else {
             const { hubData, board } = controller.buildFullSnapshot();
             out =
@@ -1463,11 +1690,15 @@ async function startEmbeddedOrcaPrism({
                     changed: true,
                     seq: controller.state.seq,
                     sidebarState: controller.buildSidebarStateMessage({ hubData, initialLoad: false }),
+                    hostUiContext,
+                    deepCouplingAttached,
                   }
                 : {
                     changed: true,
                     seq: controller.state.seq,
                     board,
+                    hostUiContext,
+                    deepCouplingAttached,
                     briefing: controller.state.briefingEdition
                       ? {
                           type: "briefingState",
@@ -1574,6 +1805,8 @@ async function startEmbeddedOrcaPrism({
     return { clientSource, buildHash, activeKey: `${sessionToken}:${buildHash}` };
   }
 
+  const discoveredMathAssets = discoverOrcaRendererMathAssets(baseHome);
+
   function buildClientBootstrapExpression() {
     const { clientSource, buildHash } = readClientSourceAndHash();
     const configPayload = {
@@ -1583,27 +1816,34 @@ async function startEmbeddedOrcaPrism({
       ownerKind,
       enableSse: Boolean(enableSse),
       subagentPrefixes: collectInternalSubagentPrefixes(baseHome),
+      hostAssets: {
+        katexJs: discoveredMathAssets.katexJs,
+        katexCss: discoveredMathAssets.katexCss,
+      },
     };
-    return `(() => {\nwindow.__MHH_ORCA_PRISM_CONFIG__ = ${JSON.stringify(configPayload)};\n${clientSource}\n})();`;
+    return `(() => {\nif (typeof window === "undefined" || window !== window.top) return;\nwindow.__MHH_ORCA_PRISM_CONFIG__ = ${JSON.stringify(configPayload)};\nconst __mhhRunBoot = () => {\n${clientSource}\n};\nif (document.head && document.body) __mhhRunBoot();\nelse document.addEventListener("DOMContentLoaded", __mhhRunBoot, { once: true });\n})();`;
   }
 
-  // [ZH] 检测 Orca 渲染层中 Multi-Harness Hub 插件是否处于启用态（若用户在 Orca 插件面板禁用或卸载，无需重启立刻一步到位恢复原生界面）
-  // [EN] Probe whether Multi-Harness Hub is enabled inside Orca's renderer plugin manager (enables 0-restart theme-like toggle)
+  // [ZH] 检测 Orca 渲染层中 Multi-Harness Hub 插件是否处于启用态（同时校验 DOM 光学挂载健康度，若半初始化中断则自动重注恢复）
+  // [EN] Probe whether Multi-Harness Hub is enabled inside Orca's renderer plugin manager and verify healthy DOM mount
   const CHECK_PLUGIN_ENABLED_EXPR = `(async () => {
     try {
       const activeOwner = window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "";
-      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      const domHealthy = Boolean(document.getElementById("mhh-orca-prism-style") && typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function");
+      const activeVal = domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "";
+      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: activeVal, activeOwner };
       const list = await window.api.plugins.list();
-      if (!Array.isArray(list)) return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      if (!Array.isArray(list)) return { enabled: true, active: activeVal, activeOwner };
       const hit = list.find((p) => p && (String(p.pluginKey || "").endsWith(".multi-harness-hub") || p.name === "Multi-Harness Hub"));
-      if (!hit) return { enabled: false, reason: "uninstalled", active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      if (!hit) return { enabled: false, reason: "uninstalled", active: activeVal, activeOwner };
       const st = String(hit.status || "").toLowerCase();
       // 仅当用户在 Orca 插件面板显式禁用（enabled === false 或 status === "disabled"）或卸载时才触发卸载还原；
       // 绝不将 worker 空闲/重启过渡态（"stopped" / "idle" / "starting" / "inactive"）误判为用户关闭插件！
       const disabled = hit.enabled === false || st === "disabled";
-      return { enabled: !disabled, status: st, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      return { enabled: !disabled, status: st, active: activeVal, activeOwner };
     } catch {
-      return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "" };
+      const domHealthy = Boolean(document.getElementById("mhh-orca-prism-style") && typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function");
+      return { enabled: true, active: domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "", activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "" };
     }
   })()`;
 
@@ -1709,6 +1949,8 @@ async function startEmbeddedOrcaPrism({
       projBucketSig,
       statSig(path.join(hubRoot, "memory")),
       statSig(agyBrain),
+      statSig(path.join(agyRoot, "conversations")),
+      statSig(path.join(agyCliRoot, "conversations")),
       statSig(path.join(agyRoot, "conversation_summaries.db")),
       statSig(path.join(agyRoot, "conversation_summaries.db-wal")),
       statSig(path.join(agyCliRoot, "conversation_summaries.db")),
@@ -1744,7 +1986,13 @@ async function startEmbeddedOrcaPrism({
       if (autoPromptBareOrca && !bareOrcaChecked) {
         bareOrcaChecked = true;
         void maybePromptAndRelaunchBareOrca({ baseHome }).then((r) => {
-          if (r?.action === "cooldown_skip") bareOrcaChecked = false;
+          if (
+            r?.action === "cooldown_skip" ||
+            r?.action === "already_attached_or_not_running" ||
+            r?.action === "prompt_in_flight"
+          ) {
+            bareOrcaChecked = false;
+          }
         });
       }
       return { attachedCount: 0, reason: "no_devtools_port_file" };
@@ -1776,6 +2024,18 @@ async function startEmbeddedOrcaPrism({
     if (browserClient && activeDevToolsSig === sig) {
       try {
         const { targetInfos } = await browserClient.send("Target.getTargets", {});
+        const liveMainIds = new Set(
+          (targetInfos || []).filter(isOrcaMainWorkbenchTarget).map((t) => t.targetId)
+        );
+        for (const [tid, sid] of Array.from(attachedTargets.entries())) {
+          if (!liveMainIds.has(tid)) {
+            attachedTargets.delete(tid);
+            scriptIdsByTarget.delete(tid);
+            if (sid) {
+              await browserClient.send("Target.detachFromTarget", { sessionId: sid }).catch(() => {});
+            }
+          }
+        }
         for (const t of targetInfos || []) {
           if (!isOrcaMainWorkbenchTarget(t)) continue;
           if (attachedTargets.has(t.targetId)) {
@@ -1824,8 +2084,12 @@ async function startEmbeddedOrcaPrism({
         if (attachedTargets.size > 0) bareOrcaChecked = false;
         return { attachedCount: attachedTargets.size, port: info.port };
       } catch {
-        browserClient.close();
-        browserClient = null;
+        if (browserClient) {
+          try {
+            browserClient.close();
+          } catch {}
+          browserClient = null;
+        }
         attachedTargets.clear();
       }
     }
@@ -1840,7 +2104,11 @@ async function startEmbeddedOrcaPrism({
           if (!isOrcaMainWorkbenchTarget(t) || !t.webSocketDebuggerUrl) continue;
           if (attachedTargets.has(t.id)) continue;
           const pageClient = await MinimalCdpClient.connect(t.webSocketDebuggerUrl, 2000);
-          pageClient.onClose = () => attachedTargets.delete(t.id);
+          pageClientsByTarget.set(t.id, pageClient);
+          pageClient.onClose = () => {
+            attachedTargets.delete(t.id);
+            pageClientsByTarget.delete(t.id);
+          };
           await injectIntoPageSession(pageClient, "", t.id);
         }
       }
@@ -1851,7 +2119,13 @@ async function startEmbeddedOrcaPrism({
     } else if (autoPromptBareOrca && !bareOrcaChecked) {
       bareOrcaChecked = true;
       void maybePromptAndRelaunchBareOrca({ baseHome }).then((r) => {
-        if (r?.action === "cooldown_skip") bareOrcaChecked = false;
+        if (
+          r?.action === "cooldown_skip" ||
+          r?.action === "already_attached_or_not_running" ||
+          r?.action === "prompt_in_flight"
+        ) {
+          bareOrcaChecked = false;
+        }
       });
     }
 
@@ -1920,6 +2194,14 @@ async function startEmbeddedOrcaPrism({
         }
         browserClient.close();
       }
+      for (const [tid, pageClient] of Array.from(pageClientsByTarget.entries())) {
+        if (!pageClient.closed) {
+          const onlyIfOwned = ownerKind !== "embedded-plugin";
+          await detachAndTeardownTarget(pageClient, "", tid, { onlyIfOwned }).catch(() => {});
+          pageClient.close();
+        }
+      }
+      pageClientsByTarget.clear();
       for (const c of sseClients) {
         try {
           c.end();
@@ -1936,6 +2218,9 @@ async function startEmbeddedOrcaPrism({
           }
         } catch {}
       }
+      try {
+        server.closeAllConnections?.();
+      } catch {}
       await new Promise((resolve) => server.close(resolve));
     },
   };

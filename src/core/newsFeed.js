@@ -803,22 +803,25 @@ async function fetchTextWithTimeout(url, timeoutMs = 6500, maxBytes = 512 * 1024
 async function fetchOgImage(articleUrl) {
   const headHtml = await fetchTextWithTimeout(articleUrl, 4000, 48 * 1024);
   if (!headHtml) return "";
+  const metaTags = headHtml.match(/<meta\b[^>]{1,1024}>/gi) || [];
   const patterns = [
-    /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
-    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
-    /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
-    /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i,
+    /\bproperty=["']og:image(?::secure_url)?["'][^>]*\bcontent=["']([^"']+)["']/i,
+    /\bcontent=["']([^"']+)["'][^>]*\bproperty=["']og:image(?::secure_url)?["']/i,
+    /\bname=["']twitter:image(?::src)?["'][^>]*\bcontent=["']([^"']+)["']/i,
+    /\bcontent=["']([^"']+)["'][^>]*\bname=["']twitter:image(?::src)?["']/i,
   ];
-  for (const re of patterns) {
-    const m = headHtml.match(re);
-    if (m && m[1]) {
-      let imgUrl = decodeEntities(m[1]).trim();
-      if (imgUrl.startsWith("/")) {
-        try {
-          imgUrl = new URL(imgUrl, articleUrl).toString();
-        } catch {}
+  for (const tag of metaTags) {
+    for (const re of patterns) {
+      const m = tag.match(re);
+      if (m && m[1]) {
+        let imgUrl = decodeEntities(m[1]).trim();
+        if (imgUrl.startsWith("/")) {
+          try {
+            imgUrl = new URL(imgUrl, articleUrl).toString();
+          } catch {}
+        }
+        if (isUsableImageUrl(imgUrl)) return imgUrl;
       }
-      if (isUsableImageUrl(imgUrl)) return imgUrl;
     }
   }
   return "";

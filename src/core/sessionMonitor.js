@@ -621,7 +621,7 @@ function sanitizeHumanSessionTitle(rawTitle = "", fallback = "Untitled Task") {
     .replace(/\s+/g, " ")
     .trim();
   if (!t) return fallback;
-  const sysMatch = t.match(/^You are working in (?:a |an )?(.+?)\s+conversation\b/i);
+  const sysMatch = t.match(/^You are working in (?:a |an )?(.{1,240}?)\s+conversation\b/i);
   if (sysMatch && sysMatch[1]) {
     t = `${sysMatch[1].trim()} Task`;
   }

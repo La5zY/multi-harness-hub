@@ -3198,3 +3198,253 @@ test("Full-stack code review regressions: dynamic Codex models_cache entitlement
     "orcaPrismClient.js must never use nested-quantifier table separator regexes that cause ReDoS freezes"
   );
 });
+
+test("v2.5.4 full-stack audit: Antigravity 2.0 SQLite .db CoT, multiline TOML safety, non-destructive boot, RPC parity & ReDoS/security boundaries", async (t) => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const {
+    buildOrcaConversationOpenPayload,
+    extractTurnsFromAntigravitySqliteDb,
+  } = require("../../orca-plugin/src/orcaSessionHistory");
+  const { applyVendorRuntimeConfig } = require("../../src/core/modelEffortCatalog");
+  const { isProtectedCredentialOrHarnessPath } = require("../../src/core/studioArtifacts");
+  const { redactHistoryText } = require("../../src/core/nativePublicHistory");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-v254-audit-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(tmpDir, "proj-audit");
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, "index.js"), "module.exports = 42;\n", "utf8");
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // Helper to encode protobuf varints & length-delimited fields for synthetic Antigravity 2.0 .db fixtures
+  const pbVarint = (n) => {
+    let v = BigInt(n);
+    const out = [];
+    while (v >= 0x80n) {
+      out.push(Number((v & 0x7fn) | 0x80n));
+      v >>= 7n;
+    }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const pbBytes = (fieldNo, buf) => {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), "utf8");
+    return Buffer.concat([pbVarint((BigInt(fieldNo) << 3n) | 2n), pbVarint(b.length), b]);
+  };
+  const pbInt = (fieldNo, val) => Buffer.concat([pbVarint((BigInt(fieldNo) << 3n) | 0n), pbVarint(val)]);
+
+  // 1) Antigravity 2.0 SQLite conversations/<uuid>.db decoding + <SYSTEM_MESSAGE> rejection + relative tool filePath resolution
+  const agyConvDir = path.join(baseHome, ".gemini", "antigravity", "conversations");
+  fs.mkdirSync(agyConvDir, { recursive: true });
+  const convId = "9c391641-a9aa-4f32-aff3-410e95823588";
+  const dbFile = path.join(agyConvDir, `${convId}.db`);
+  const db = new DatabaseSync(dbFile);
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type TEXT, step_payload BLOB);");
+  const insertStep = db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)");
+
+  const meta1 = pbBytes(5, pbBytes(1, pbInt(1, 1766000100)));
+  const sysUserPayload = Buffer.concat([
+    meta1,
+    pbBytes(19, pbBytes(2, "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>internal</SYSTEM_MESSAGE>")),
+  ]);
+  const realUserPayload = Buffer.concat([
+    pbBytes(5, pbBytes(1, pbInt(1, 1766000110))),
+    pbBytes(19, pbBytes(2, "<CONTEXT_SUMMARY>old</CONTEXT_SUMMARY>\n<USER_REQUEST>\nAudit index.js in SQLite trajectory\n</USER_REQUEST>")),
+  ]);
+  const toolCallMsg = Buffer.concat([
+    pbBytes(1, "call-1"),
+    pbBytes(2, "read_file"),
+    pbBytes(3, JSON.stringify({ path: "index.js" })),
+  ]);
+  const plannerPayload = Buffer.concat([
+    pbBytes(5, pbBytes(1, pbInt(1, 1766000120))),
+    pbBytes(
+      20,
+      Buffer.concat([
+        pbBytes(3, "Inspecting index.js from Antigravity 2.0 SQLite steps table"),
+        pbBytes(7, toolCallMsg),
+        pbBytes(8, "SQLite trajectory decoded with full Chain-of-Thought!"),
+      ])
+    ),
+  ]);
+  insertStep.run(0, "14", sysUserPayload);
+  insertStep.run(1, "14", realUserPayload);
+  insertStep.run(2, "15", plannerPayload);
+  db.close();
+
+  const dbExtracted = extractTurnsFromAntigravitySqliteDb(dbFile, 20, projDir);
+  assert.equal(dbExtracted.turns.length, 2, "Must skip synthetic <SYSTEM_MESSAGE> turn and extract real user + assistant turns");
+  assert.equal(dbExtracted.turns[0].role, "user");
+  assert.equal(dbExtracted.turns[0].body, "Audit index.js in SQLite trajectory");
+  assert.equal(dbExtracted.turns[1].role, "assistant");
+  assert.deepEqual(dbExtracted.turns[1].thoughts, ["Inspecting index.js from Antigravity 2.0 SQLite steps table"]);
+  assert.equal(dbExtracted.turns[1].tools[0].filePath, path.join(projDir, "index.js"));
+  assert.equal(dbExtracted.turns[1].body, "SQLite trajectory decoded with full Chain-of-Thought!");
+
+  const openPayload = buildOrcaConversationOpenPayload(
+    { id: convId, harness: "antigravity", title: "AGY 2.0 SQLite Session", projectPath: projDir },
+    { projectPath: projDir, baseHome }
+  );
+  assert.equal(openPayload.filePath, dbFile);
+  assert.equal(openPayload.turns.length, 2);
+
+  // 2) Multiline ~/.codex/config.toml array with `[...]` inside strings must NOT be truncated or corrupted
+  const codexDir = path.join(baseHome, ".codex");
+  fs.mkdirSync(codexDir, { recursive: true });
+  const codexToml = path.join(codexDir, "config.toml");
+  fs.writeFileSync(
+    codexToml,
+    [
+      'model = "gpt-6.3-astra"',
+      'model_reasoning_effort = "high"',
+      "notify = [",
+      '  "terminal-notifier",',
+      '  "[Codex] Build Finished"',
+      "]",
+      "",
+      '[mcp_servers."demo"]',
+      'command = "node"',
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+  applyVendorRuntimeConfig({
+    vendor: "codex",
+    modelId: "gpt-6.3-astra",
+    thinkingEffort: "xhigh",
+    fastMode: true,
+    changedField: "effort",
+    baseHome,
+  });
+  const savedToml = fs.readFileSync(codexToml, "utf8");
+  assert.match(savedToml, /model_reasoning_effort = "xhigh"/);
+  assert.match(savedToml, /"\[Codex\] Build Finished"/, "Multiline notify array with bracketed string must stay intact");
+  assert.match(savedToml, /\[mcp_servers\."demo"\]/);
+
+  // Non-dedicated Claude Sonnet fastMode clamps effort to "low", and raising effort turns fastMode off
+  const sonnetFast = applyVendorRuntimeConfig({
+    vendor: "claude",
+    modelId: "claude-sonnet-4-6",
+    thinkingEffort: "high",
+    fastMode: true,
+    changedField: "fastMode",
+    baseHome,
+  });
+  assert.equal(sonnetFast.spec.thinkingEffort, "low");
+  assert.equal(sonnetFast.spec.fastMode, true);
+  const sonnetHigh = applyVendorRuntimeConfig({
+    vendor: "claude",
+    modelId: "claude-sonnet-4-6",
+    thinkingEffort: "high",
+    fastMode: true,
+    changedField: "effort",
+    baseHome,
+  });
+  assert.equal(sonnetHigh.spec.thinkingEffort, "high");
+  assert.equal(sonnetHigh.spec.fastMode, false);
+
+  // 3) Non-destructive boot sync preserves custom CLAUDE.md user rules unless explicitUserAction: true
+  const claudeDir = path.join(baseHome, ".claude");
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const customClaudeMd = path.join(claudeDir, "CLAUDE.md");
+  fs.writeFileSync(customClaudeMd, "# My Custom Private Claude Rules\nKeep intact on boot!\n", "utf8");
+
+  const controller = createOrcaHubController(
+    {
+      api: { major: 1, minor: 10 },
+      log: () => {},
+      panels: { handle() {}, post() {} },
+      commands: { register: () => ({ dispose() {} }) },
+      events: { on: () => ({ dispose() {} }) },
+      host: { has: () => true, call: async () => ({ accepted: true, terminalId: "t-1" }) },
+    },
+    {
+      baseHome,
+      allowOrcaCli: false,
+      enableEmbeddedPrism: false,
+      pluginRoot: PLUGIN_DIR,
+    }
+  );
+  t.after(() => controller.dispose());
+
+  controller.syncAllMcpAndRules({ explicitUserAction: false });
+  assert.match(
+    fs.readFileSync(customClaudeMd, "utf8"),
+    /My Custom Private Claude Rules/,
+    "Boot sync must NOT clobber user's custom ~/.claude/CLAUDE.md"
+  );
+
+  // 4) RPC parity: askAiRead flat fields, collaborate targetHarness, openSession silentTail focus preservation & workflow identity
+  const readRes = await controller.handleNexusMessage({
+    type: "askAiRead",
+    itemId: "story-42",
+    title: "Linear Attention Paper",
+    sourceName: "arXiv",
+    summary: "Fast O(N) attention",
+  });
+  assert.equal(readRes.messages.find((m) => m.type === "aiReadStarted")?.itemId, "story-42");
+  assert.equal(readRes.messages.find((m) => m.type === "aiReadResult")?.itemId, "story-42");
+
+  const collabRes = await controller.handleNexusMessage({
+    type: "collaborate",
+    targetHarness: "codex",
+    intent: "review",
+    projectPath: projDir,
+    projectName: "AuditProj",
+  });
+  assert.equal(collabRes.modal?.targetHarness, "codex");
+
+  controller.state.focusedProjectPath = projDir;
+  controller.state.manualSelection = { sessionKey: "codex:pinned-focus", projectId: "p-focus", projectPath: projDir };
+  const otherDir = path.join(tmpDir, "other-proj");
+  fs.mkdirSync(otherDir, { recursive: true });
+  await controller.handleSidebarMessage({
+    type: "openSession",
+    harness: "antigravity",
+    sessionId: convId,
+    projectPath: otherDir,
+    silentTail: true,
+  });
+  assert.equal(controller.state.focusedProjectPath, projDir, "silentTail poll must not hijack focusedProjectPath");
+  assert.equal(controller.state.manualSelection.sessionKey, "codex:pinned-focus");
+
+  const wfStartModal = await controller.handleNexusMessage({
+    type: "workflowAction",
+    action: "start",
+    projectPath: projDir,
+    projectName: "AuditProj",
+  });
+  assert.equal(wfStartModal.modal?.kind, "startWorkflow");
+  assert.ok(wfStartModal.modal?.identity, "startWorkflow modal must carry directory identity token");
+
+  // 5) Symlink escape protection & linear O(N) regex performance checks
+  const sshDir = path.join(baseHome, ".ssh");
+  fs.mkdirSync(sshDir, { recursive: true });
+  const symlinkToSsh = path.join(projDir, "linked-ssh");
+  fs.symlinkSync(sshDir, symlinkToSsh);
+  assert.equal(
+    isProtectedCredentialOrHarnessPath(path.join(symlinkToSsh, "authorized_keys"), baseHome),
+    true,
+    "Must detect symlink escape into ~/.ssh"
+  );
+
+  const t0 = performance.now();
+  redactHistoryText("http://" + "a".repeat(25000));
+  const inlineTokenRe =
+    /<agent-embed\s+[^>]{0,1024}?\bsrc=["']file:\/\/([^"']+)["'][^>]{0,512}?>\s*(?:<\/agent-embed>)?|`([^`\n]+)`|\[([^\[\]\n]+)\]\(((?:file|https?):\/\/[^)\s]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'`\]])/gi;
+  assert.equal(inlineTokenRe.exec("[a](" + "[".repeat(25000)), null);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 80, `Expected linear O(N) redaction & inline Markdown scan (<80ms), took ${elapsedMs.toFixed(1)}ms`);
+
+  const freshClientSrc = fs.readFileSync(path.join(ROOT, "orca-prism", "orcaPrismClient.js"), "utf8");
+  const dragFnBlock = freshClientSrc.slice(
+    freshClientSrc.indexOf("function isFilesystemDragEvent"),
+    freshClientSrc.indexOf("async function normalizeAttachmentPaths")
+  );
+  assert.equal(
+    dragFnBlock.includes('"text/plain"'),
+    false,
+    "isFilesystemDragEvent must not treat plain text selection drags as filesystem drops"
+  );
+});

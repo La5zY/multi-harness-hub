@@ -79,6 +79,20 @@ function readDaemonPidRecord(baseHome = HOME) {
   }
 }
 
+function isOwnedPrismDaemonProcess(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  if (process.platform === "win32") return true;
+  try {
+    const out = execFileSync("/bin/ps", ["-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+      timeout: 1500,
+    }).trim();
+    return /orcaPrismDaemon|orca-prism/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
 function stopRunningDaemon(baseHome = HOME) {
   const stateDir = resolvePrismStateDir(baseHome);
   const pidFile = path.join(stateDir, "daemon.pid");
@@ -89,7 +103,7 @@ function stopRunningDaemon(baseHome = HOME) {
       // 由 Orca 扩展宿主自身托管的嵌入式 Prism，不在此强杀插件宿主进程
       return false;
     }
-    if (rec?.pid) {
+    if (rec?.pid && isOwnedPrismDaemonProcess(Number(rec.pid))) {
       try {
         process.kill(rec.pid, "SIGTERM");
       } catch {}
@@ -113,7 +127,7 @@ async function startBackgroundDaemon({ baseHome = HOME } = {}) {
   const daemonEntry = resolvePermanentDaemonScript(baseHome);
   const nodeExec = resolveStableSystemNodeBin();
 
-  const child = spawn(nodeExec, [daemonEntry], {
+  const child = spawn(nodeExec, ["--no-warnings", daemonEntry], {
     detached: true,
     stdio: ["ignore", outFd, outFd],
     env,
@@ -211,7 +225,7 @@ ensure_daemon_running() {
     fi
   fi
   if [ -x "$NODE_BIN" ] && [ -f "$DAEMON_JS" ]; then
-    nohup "$NODE_BIN" "$DAEMON_JS" >>"$LOG_FILE" 2>&1 &
+    nohup "$NODE_BIN" --no-warnings "$DAEMON_JS" >>"$LOG_FILE" 2>&1 &
   fi
 }
 
@@ -409,6 +423,7 @@ function installLaunchAgent({ baseHome = HOME, nodeBin = "" } = {}) {
   <key>ProgramArguments</key>
   <array>
     <string>${escapeXml(effectiveNodeBin)}</string>
+    <string>--no-warnings</string>
     <string>${escapeXml(effectiveDaemonScript)}</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -557,6 +572,24 @@ function removeOrcaPrism({ baseHome = HOME, customLauncherDir = "" } = {}) {
     } catch {}
   }
   stopRunningDaemon(baseHome);
+  const stateDir = resolvePrismStateDir(baseHome);
+  const relauncherApp = path.join(stateDir, "Orca Relauncher.app");
+  if (fs.existsSync(relauncherApp)) {
+    try {
+      fs.rmSync(relauncherApp, { recursive: true, force: true });
+    } catch {}
+  }
+  const promptStateFile = path.join(stateDir, "relaunch-prompt.json");
+  if (fs.existsSync(promptStateFile)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(promptStateFile, "utf8")) || {};
+      atomicWriteTextSync(
+        promptStateFile,
+        JSON.stringify({ ...prev, autoRelaunch: false, updatedAt: Date.now() }, null, 2) + "\n",
+        { defaultMode: 0o600 }
+      );
+    } catch {}
+  }
   const launcherPath = resolveLauncherBundlePath(baseHome, customLauncherDir);
   const marker = path.join(launcherPath, ".orca-prism-launcher");
   if (fs.existsSync(marker)) {

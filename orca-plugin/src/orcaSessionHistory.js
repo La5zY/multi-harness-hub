@@ -15,10 +15,12 @@ const path = require("node:path");
 const {
   normalizeHistoryEntry,
   resolvePublicHistoryPath,
+  redactHistoryText,
 } = require("../../src/core/nativePublicHistory");
 const { stripVendorInternalMarkup } = require("../../src/core/markupText");
 const { cleanUserPrompt } = require("../../src/core/sessionMonitor");
 const { readFileTailUtf8 } = require("../../src/core/fileChangeCache");
+const { querySqliteRows } = require("../../src/core/sqlite");
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
@@ -28,7 +30,10 @@ const MAX_THOUGHTS_PER_TURN = 12;
 const MAX_TOOLS_PER_TURN = 16;
 const MAX_HISTORY_TURNS = 80;
 const PAYLOAD_MEMO_LIMIT = 20;
+const VERIFIED_FILES_MEMO_LIMIT = 512;
+const VERIFIED_FILES_TTL_MS = 5000;
 const payloadMemoByStatKey = new Map();
+const verifiedFilesMemo = new Map();
 
 function parseTurnTimestampMs(val) {
   if (val == null || val === "") return 0;
@@ -56,7 +61,7 @@ function statFingerprint(filePath) {
 }
 
 function normalizeTurnDedupSignature(role, body) {
-  const cleanBody = String(body || "")
+  const cleanBody = redactHistoryText(stripVendorInternalMarkup(String(body || "")))
     .replace(/`/g, "")
     .replace(/\s+/g, " ")
     .trim()
@@ -75,7 +80,7 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     return companions.length > maxTurns ? companions.slice(-maxTurns) : [...companions];
   }
 
-  // 仅在同一因果时间窗（±180s）或无时间戳的紧邻尾部去重，保留用户跨时段重复输入的合法短提示（如「继续」「ok」「1」）
+  // 仅在同一因果时间窗（默认 ±180s；原地 CLI resume 为 ±15min）或无时间戳的紧邻尾部去重，保留用户跨时段重复输入的合法短提示（如「继续」「ok」「1」）
   const nativeEntriesForDedup = natives.map((t) => ({
     sig: normalizeTurnDedupSignature(t.role, t.body),
     ts: parseTurnTimestampMs(t.timestamp),
@@ -92,10 +97,11 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     if (!ct || (ct.role !== "user" && ct.role !== "assistant")) continue;
     const sig = normalizeTurnDedupSignature(ct.role, ct.body);
     const compTs = parseTurnTimestampMs(ct.timestamp);
+    const maxDriftMs = ct.directResumed ? 900000 : 180000;
     const isNativeDuplicate =
       compTs > 0
         ? nativeEntriesForDedup.some(
-            (ne) => ne.sig === sig && (ne.ts === 0 ? tailUntimedNativeSigs.has(sig) : Math.abs(ne.ts - compTs) <= 180000)
+            (ne) => ne.sig === sig && (ne.ts === 0 ? tailUntimedNativeSigs.has(sig) : Math.abs(ne.ts - compTs) <= maxDriftMs)
           )
         : nativeEntriesForDedup.some((ne) => ne.sig === sig);
     if (isNativeDuplicate) continue;
@@ -115,9 +121,8 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     return combined.length > maxTurns ? combined.slice(-maxTurns) : combined;
   }
 
-  // 为缺失局部时间戳的轮次补齐单调因果下界时间戳，确保同一流内 [user -> assistant] 相对顺序 100% 不反转
-  const firstKnownNativeTs = parsedNativeTs.find((ms) => ms > 0) || 0;
-  let runningNativeTs = firstKnownNativeTs;
+  // 为缺失局部时间戳的轮次补齐单调因果下界时间戳（绝不将前导无时间戳消息错误推向未来时间点），确保同一流内 [user -> assistant] 相对顺序 100% 不反转
+  let runningNativeTs = 0;
   const tagged = [];
   for (let i = 0; i < natives.length; i += 1) {
     const rawMs = parsedNativeTs[i];
@@ -126,12 +131,23 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     tagged.push({ turn: natives[i], ts: effectiveTs, streamRank: 0, seq: i });
   }
 
+  const parsedCompTs = uniqueCompanions.map((ct) => parseTurnTimestampMs(ct.timestamp));
   let runningCompTs = 0;
   for (let j = 0; j < uniqueCompanions.length; j += 1) {
     const ct = uniqueCompanions[j];
-    const rawMs = parseTurnTimestampMs(ct.timestamp);
+    const rawMs = parsedCompTs[j];
     if (rawMs > runningCompTs) runningCompTs = rawMs;
-    const effectiveTs = rawMs > 0 ? Math.max(rawMs, runningCompTs) : runningCompTs || runningNativeTs;
+    let effectiveTs = rawMs > 0 ? Math.max(rawMs, runningCompTs) : runningCompTs;
+    if (effectiveTs === 0) {
+      let nextKnown = 0;
+      for (let k = j + 1; k < parsedCompTs.length; k += 1) {
+        if (parsedCompTs[k] > 0) {
+          nextKnown = parsedCompTs[k];
+          break;
+        }
+      }
+      effectiveTs = nextKnown > 0 ? nextKnown : runningNativeTs;
+    }
     tagged.push({ turn: ct, ts: effectiveTs, streamRank: 1, seq: j });
   }
 
@@ -146,7 +162,7 @@ function clipThoughtText(raw = "") {
   return txt.length > MAX_THOUGHT_CHARS ? `${txt.slice(0, MAX_THOUGHT_CHARS)}…` : txt;
 }
 
-function summarizeTranscriptToolCall(rawCall) {
+function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   if (!rawCall || typeof rawCall !== "object") return null;
   const rawName = String(
     rawCall.name || rawCall.tool_name || (rawCall.function && rawCall.function.name) || ""
@@ -173,7 +189,19 @@ function summarizeTranscriptToolCall(rawCall) {
   const candidatePath = String(
     obj.Path || obj.file_path || obj.filePath || obj.path || obj.TargetFile || ""
   ).trim();
-  const absFilePath = candidatePath && path.isAbsolute(candidatePath) ? candidatePath : "";
+  let absFilePath = "";
+  if (candidatePath) {
+    if (path.isAbsolute(candidatePath)) {
+      absFilePath = candidatePath;
+    } else if (baseDir && path.isAbsolute(baseDir)) {
+      const joined = path.resolve(baseDir, candidatePath);
+      try {
+        if (fs.existsSync(joined) && fs.statSync(joined).isFile()) {
+          absFilePath = joined;
+        }
+      } catch {}
+    }
+  }
   let detail = "";
   if (candidatePath) {
     detail = path.basename(candidatePath);
@@ -197,17 +225,22 @@ function summarizeTranscriptToolCall(rawCall) {
   return entry;
 }
 
-// 净化用户输入正文：保留完整多行正文（不截断 360 字），同时剥离 <USER_REQUEST> / <voice_instructions> / <oai-mem-citation> 等系统噪音
+// 净化用户输入正文：保留完整多行正文（不截断 360 字），剥离 <USER_REQUEST> / <voice_instructions> / <oai-mem-citation> 等系统信封，绝不将纯系统消息回退泄漏为用户气泡
 function cleanConversationUserTurn(raw = "") {
-  let txt = String(raw || "");
+  const txt = String(raw || "");
+  if (!txt.trim()) return "";
   const reqMatch = txt.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-  if (reqMatch && reqMatch[1]) {
-    txt = reqMatch[1];
+  if (reqMatch) {
+    return stripVendorInternalMarkup(reqMatch[1] || "").trim();
   }
-  const stripped = stripVendorInternalMarkup(txt);
+  if (/The following is a <SYSTEM_MESSAGE> not actually sent by the user/i.test(txt)) {
+    return "";
+  }
+  const stripped = stripVendorInternalMarkup(txt).trim();
   if (stripped) return stripped;
-  const cleaned = cleanUserPrompt(txt);
-  return cleaned || txt.trim();
+  // 若原文包含系统信封标签且剥离后为空，说明整条记录均为系统信封，必须返回空串予以丢弃
+  if (/<[a-z_][a-z0-9_:-]*\b/i.test(txt)) return "";
+  return cleanUserPrompt(txt);
 }
 
 // 对 Antigravity 紧凑日志中被 `<truncated N bytes>` 截断的对话轮次与思维链，按 step_index 从同目录 transcript_full.jsonl 精准补全完整文本
@@ -304,12 +337,13 @@ function classifyFileBadgeAndKind(ext = "") {
   return { fileKind: "code", badge: e ? e.slice(0, 4).toUpperCase() : "FILE" };
 }
 
-// 解析某条会话最适合快速提取人类可读对话的本地 JSONL 路径（Antigravity 优先使用紧凑的 transcript.jsonl，避免被数十 MB 工具标准输出淹没）
+// 解析某条会话最适合快速提取人类可读对话的本地轨迹路径（兼容 Antigravity IDE transcript.jsonl 与 Antigravity 2.0 CLI conversations/<uuid>.db SQLite 存储）
 function resolveBestTranscriptPath(session, baseHome = HOME) {
   if (!session) return "";
   const direct = typeof session.filePath === "string" ? session.filePath.trim() : "";
   if (session.harness === "antigravity") {
     if (direct && fs.existsSync(direct)) {
+      if (direct.endsWith(".db")) return direct;
       const dir = path.dirname(direct);
       const compactCandidate = path.join(dir, "transcript.jsonl");
       if (fs.existsSync(compactCandidate)) return compactCandidate;
@@ -317,14 +351,267 @@ function resolveBestTranscriptPath(session, baseHome = HOME) {
     }
     const pub = resolvePublicHistoryPath(session, baseHome);
     if (pub && fs.existsSync(pub)) {
+      if (pub.endsWith(".db")) return pub;
       const compactCandidate = path.join(path.dirname(pub), "transcript.jsonl");
       return fs.existsSync(compactCandidate) ? compactCandidate : pub;
+    }
+    const rawId = typeof session.id === "string" ? session.id.trim() : "";
+    if (rawId && /^[a-z0-9._-]+$/i.test(rawId)) {
+      const dbCandidates = [
+        path.join(baseHome || HOME, ".gemini", "antigravity", "conversations", `${rawId}.db`),
+        path.join(baseHome || HOME, ".gemini", "antigravity-cli", "conversations", `${rawId}.db`),
+        path.join(baseHome || HOME, ".gemini", "antigravity-ide", "conversations", `${rawId}.db`),
+      ];
+      for (const cand of dbCandidates) {
+        if (fs.existsSync(cand)) return cand;
+      }
     }
     return "";
   }
   if (direct && fs.existsSync(direct)) return direct;
   const pub = resolvePublicHistoryPath(session, baseHome);
   return pub && fs.existsSync(pub) ? pub : "";
+}
+
+// 零依赖解析 Antigravity 2.0 CLI SQLite `conversations/<uuid>.db` 中的 Protobuf 轨迹步骤（提取 USER_INPUT、PLANNER_RESPONSE 完整正文、思维链与工具调用）
+function readProtoVarint(buf, offset) {
+  let val = 0n;
+  let shift = 0n;
+  let pos = offset;
+  while (pos < buf.length && shift < 70n) {
+    const byte = buf[pos];
+    pos += 1;
+    val |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return { val, next: pos };
+    shift += 7n;
+  }
+  return null;
+}
+
+function parseProtoWireFields(buf) {
+  const fields = [];
+  if (!buf || !buf.length) return fields;
+  let offset = 0;
+  while (offset < buf.length) {
+    const tag = readProtoVarint(buf, offset);
+    if (!tag || tag.val <= 0n) break;
+    offset = tag.next;
+    const fieldNo = Number(tag.val >> 3n);
+    const wireType = Number(tag.val & 7n);
+    if (fieldNo <= 0) break;
+    if (wireType === 0) {
+      const v = readProtoVarint(buf, offset);
+      if (!v) break;
+      offset = v.next;
+      fields.push({ fieldNo, wireType, intVal: v.val });
+    } else if (wireType === 1) {
+      if (offset + 8 > buf.length) break;
+      offset += 8;
+    } else if (wireType === 2) {
+      const lv = readProtoVarint(buf, offset);
+      if (!lv) break;
+      const len = Number(lv.val);
+      if (!Number.isFinite(len) || len < 0 || lv.next + len > buf.length) break;
+      fields.push({ fieldNo, wireType, bytes: buf.subarray(lv.next, lv.next + len) });
+      offset = lv.next + len;
+    } else if (wireType === 5) {
+      if (offset + 4 > buf.length) break;
+      offset += 4;
+    } else {
+      break;
+    }
+  }
+  return fields;
+}
+
+function decodeAntigravityProtoTimestampIso(metaBytes) {
+  if (!metaBytes || !metaBytes.length) return "";
+  for (const mf of parseProtoWireFields(metaBytes)) {
+    if (mf.fieldNo === 1 && mf.wireType === 2 && mf.bytes) {
+      let sec = 0n;
+      let nanos = 0n;
+      for (const tf of parseProtoWireFields(mf.bytes)) {
+        if (tf.fieldNo === 1 && tf.wireType === 0) sec = tf.intVal;
+        else if (tf.fieldNo === 2 && tf.wireType === 0) nanos = tf.intVal;
+      }
+      if (sec > 946684800n && sec < 4102444800n) {
+        const ms = Number(sec) * 1000 + Math.floor(Number(nanos) / 1e6);
+        return new Date(ms).toISOString();
+      }
+    }
+  }
+  return "";
+}
+
+function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = "") {
+  if (!dbPath || !fs.existsSync(dbPath)) return { turns: [], totalExtracted: 0, truncated: false };
+  const rows = querySqliteRows(
+    dbPath,
+    "SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE step_type IN (14, 15) ORDER BY idx ASC",
+    [],
+    { busyTimeoutMs: 1200 }
+  );
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { turns: [], totalExtracted: 0, truncated: false };
+  }
+
+  const turns = [];
+  let pendingThoughts = [];
+  let pendingThoughtSet = new Set();
+  let pendingTools = [];
+  let pendingToolSet = new Set();
+  let pendingTimestamp = "";
+
+  const appendThought = (rawThought) => {
+    const clean = clipThoughtText(rawThought);
+    if (!clean || pendingThoughtSet.has(clean)) return;
+    pendingThoughtSet.add(clean);
+    pendingThoughts.push(clean);
+    if (pendingThoughts.length > MAX_THOUGHTS_PER_TURN) {
+      pendingThoughts = pendingThoughts.slice(-MAX_THOUGHTS_PER_TURN);
+    }
+  };
+
+  const appendTool = (rawCall) => {
+    const summary = summarizeTranscriptToolCall(rawCall, baseDir);
+    if (!summary) return;
+    const key = `${summary.name}::${summary.detail || ""}::${summary.filePath || ""}`;
+    if (pendingToolSet.has(key)) return;
+    pendingToolSet.add(key);
+    pendingTools.push(summary);
+    if (pendingTools.length > MAX_TOOLS_PER_TURN) {
+      pendingTools = pendingTools.slice(-MAX_TOOLS_PER_TURN);
+    }
+  };
+
+  const consumeCot = () => {
+    const thoughts = pendingThoughts;
+    const tools = pendingTools;
+    const ts = pendingTimestamp;
+    pendingThoughts = [];
+    pendingThoughtSet = new Set();
+    pendingTools = [];
+    pendingToolSet = new Set();
+    pendingTimestamp = "";
+    return { thoughts, tools, ts };
+  };
+
+  const flushThinkingOnly = () => {
+    if (pendingThoughts.length === 0 && pendingTools.length === 0) return;
+    const { thoughts, tools, ts } = consumeCot();
+    turns.push({
+      role: "assistant",
+      body: "",
+      timestamp: ts,
+      thoughts,
+      tools,
+      isThinkingOnly: true,
+    });
+  };
+
+  for (const row of rows) {
+    const hex = typeof row?.payload_hex === "string" ? row.payload_hex.trim() : "";
+    if (!hex) continue;
+    const buf = Buffer.from(hex, "hex");
+    const topFields = parseProtoWireFields(buf);
+    let stepTs = "";
+    for (const f of topFields) {
+      if (f.fieldNo === 5 && f.wireType === 2 && !stepTs) {
+        stepTs = decodeAntigravityProtoTimestampIso(f.bytes);
+      }
+    }
+    const stepType = Number(row.step_type);
+    if (stepType === 14) {
+      let rawUser = "";
+      for (const f of topFields) {
+        if (f.fieldNo === 19 && f.wireType === 2 && f.bytes) {
+          let fallbackChunk = "";
+          for (const uf of parseProtoWireFields(f.bytes)) {
+            if (uf.fieldNo === 2 && uf.wireType === 2 && uf.bytes) {
+              rawUser = uf.bytes.toString("utf8");
+              break;
+            }
+            if (uf.fieldNo === 1 && uf.wireType === 2 && uf.bytes && !fallbackChunk) {
+              for (const cf of parseProtoWireFields(uf.bytes)) {
+                if (cf.fieldNo === 1 && cf.wireType === 2 && cf.bytes) {
+                  fallbackChunk = cf.bytes.toString("utf8");
+                  break;
+                }
+              }
+            }
+          }
+          if (!rawUser && fallbackChunk) rawUser = fallbackChunk;
+        }
+      }
+      const cleaned = cleanConversationUserTurn(rawUser);
+      if (cleaned) {
+        flushThinkingOnly();
+        const prev = turns.at(-1);
+        if (!prev || prev.role !== "user" || prev.body !== cleaned) {
+          turns.push({ role: "user", body: cleaned, timestamp: stepTs });
+        }
+      }
+    } else if (stepType === 15) {
+      if (stepTs) pendingTimestamp = stepTs;
+      let rawReply = "";
+      let fallbackReply = "";
+      for (const f of topFields) {
+        if (f.fieldNo === 20 && f.wireType === 2 && f.bytes) {
+          for (const pf of parseProtoWireFields(f.bytes)) {
+            if (pf.fieldNo === 3 && pf.wireType === 2 && pf.bytes) {
+              appendThought(pf.bytes.toString("utf8"));
+            } else if (pf.fieldNo === 7 && pf.wireType === 2 && pf.bytes) {
+              let toolName = "";
+              let toolArgs = "";
+              for (const tf of parseProtoWireFields(pf.bytes)) {
+                if (tf.fieldNo === 2 && tf.wireType === 2 && tf.bytes) toolName = tf.bytes.toString("utf8");
+                else if (tf.fieldNo === 3 && tf.wireType === 2 && tf.bytes) toolArgs = tf.bytes.toString("utf8");
+              }
+              if (toolName) appendTool({ name: toolName, arguments: toolArgs });
+            } else if (pf.fieldNo === 8 && pf.wireType === 2 && pf.bytes) {
+              rawReply = pf.bytes.toString("utf8");
+            } else if (pf.fieldNo === 1 && pf.wireType === 2 && pf.bytes && !fallbackReply) {
+              fallbackReply = pf.bytes.toString("utf8");
+            }
+          }
+        }
+      }
+      const replyBody = stripVendorInternalMarkup(rawReply || fallbackReply || "").trim();
+      if (replyBody) {
+        const prev = turns.at(-1);
+        if (prev && prev.role === "assistant" && prev.body === replyBody) {
+          if (pendingThoughts.length || pendingTools.length) {
+            const extra = consumeCot();
+            prev.thoughts = [...(prev.thoughts || []), ...extra.thoughts].slice(-MAX_THOUGHTS_PER_TURN);
+            prev.tools = [...(prev.tools || []), ...extra.tools].slice(-MAX_TOOLS_PER_TURN);
+          }
+          continue;
+        }
+        const cot = consumeCot();
+        const turnObj = {
+          role: "assistant",
+          body: replyBody,
+          timestamp: stepTs || cot.ts,
+        };
+        if (cot.thoughts.length > 0) turnObj.thoughts = cot.thoughts;
+        if (cot.tools.length > 0) turnObj.tools = cot.tools;
+        turns.push(turnObj);
+      }
+    }
+  }
+
+  flushThinkingOnly();
+  const sliced = turns.length > maxTurns ? turns.slice(-maxTurns) : turns;
+  for (const item of sliced) {
+    if (item.body.length > 32000) {
+      item.body = `${item.body.slice(0, 32000)}\n\n…`;
+    }
+  }
+  return {
+    turns: sliced,
+    totalExtracted: turns.length,
+    truncated: turns.length > maxTurns,
+  };
 }
 
 // 判断该会话是否属于 VS Code Antigravity IDE 专属 brain 存储（Orca 的 agy CLI 无法直接回放其历史气泡，仅能新建引用对话）
@@ -336,10 +623,14 @@ function isVsCodeAntigravityIdeTranscript(session, resolvedFilePath = "", baseHo
   return fp === ideBrainRoot || isStrictSubpath(ideBrainRoot, fp);
 }
 
-// 从本地 JSONL 尾部快速提取干净的 User ⇄ Assistant 真实人类对话轮次（严格剔除内部工具 JSON、GENERIC 工具回显与 SYSTEM_MESSAGE 噪音）
+// 从本地 JSONL 或 SQLite 轨迹尾部快速提取干净的 User ⇄ Assistant 真实人类对话轮次（严格剔除内部工具 JSON、GENERIC 工具回显与 SYSTEM_MESSAGE 噪音）
 function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns = 80) {
   const fp = resolvedFilePath || (session?.filePath ? String(session.filePath) : "");
   if (!fp || !fs.existsSync(fp)) return { turns: [], truncated: false };
+  const baseDir = String(session?.folderPath || session?.projectPath || "");
+  if (session?.harness === "antigravity" && fp.endsWith(".db")) {
+    return extractTurnsFromAntigravitySqliteDb(fp, maxTurns, baseDir);
+  }
 
   let rawText = "";
   let truncated = false;
@@ -367,14 +658,17 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
 
   const turns = [];
   let pendingThoughts = [];
+  let pendingThoughtSet = new Set();
   let pendingThoughtMeta = [];
   let pendingTools = [];
+  let pendingToolSet = new Set();
   let pendingTimestamp = "";
 
   const appendPendingThought = (rawThought, stepIdx = null, thoughtTruncated = false) => {
     const clean = clipThoughtText(rawThought);
     if (!clean) return;
-    if (pendingThoughts.at(-1) === clean) return;
+    if (pendingThoughtSet.has(clean)) return;
+    pendingThoughtSet.add(clean);
     pendingThoughts.push(clean);
     pendingThoughtMeta.push({ stepIndex: stepIdx, wasTruncated: Boolean(thoughtTruncated) });
     if (pendingThoughts.length > MAX_THOUGHTS_PER_TURN) {
@@ -384,12 +678,11 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
   };
 
   const appendPendingTool = (rawCall) => {
-    const summary = summarizeTranscriptToolCall(rawCall);
+    const summary = summarizeTranscriptToolCall(rawCall, baseDir);
     if (!summary) return;
-    const prevTool = pendingTools.at(-1);
-    if (prevTool && prevTool.name === summary.name && (prevTool.detail || "") === (summary.detail || "")) {
-      return;
-    }
+    const dedupKey = `${summary.name}::${summary.detail || ""}::${summary.filePath || ""}`;
+    if (pendingToolSet.has(dedupKey)) return;
+    pendingToolSet.add(dedupKey);
     pendingTools.push(summary);
     if (pendingTools.length > MAX_TOOLS_PER_TURN) {
       pendingTools = pendingTools.slice(-MAX_TOOLS_PER_TURN);
@@ -402,8 +695,10 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
     const tools = pendingTools;
     const ts = pendingTimestamp;
     pendingThoughts = [];
+    pendingThoughtSet = new Set();
     pendingThoughtMeta = [];
     pendingTools = [];
+    pendingToolSet = new Set();
     pendingTimestamp = "";
     return { thoughts, thoughtMeta, tools, ts };
   };
@@ -594,9 +889,20 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
       continue;
     }
 
-    // 合并紧邻且正文完全一致的镜像记录（保留可能刚累积的思维链）
+    // 合并紧邻且正文完全一致或属于同一 Claude message.id 的多行流式记录（保留累积的思维链与工具徽标）
+    const claudeMsgId =
+      session.harness === "claude" && typeof record?.message?.id === "string" && record.message.id.trim()
+        ? record.message.id.trim()
+        : "";
     const prev = turns.at(-1);
-    if (prev && prev.role === "assistant" && prev.body === body) {
+    if (
+      prev &&
+      prev.role === "assistant" &&
+      (prev.body === body || (claudeMsgId && prev._claudeMsgId === claudeMsgId))
+    ) {
+      if (claudeMsgId && prev._claudeMsgId === claudeMsgId && body && body !== prev.body) {
+        prev.body = body.startsWith(prev.body) ? body : `${prev.body}\n\n${body}`;
+      }
       if (pendingThoughts.length || pendingTools.length) {
         const extra = consumePendingCot();
         prev.thoughts = [...(prev.thoughts || []), ...extra.thoughts].slice(-MAX_THOUGHTS_PER_TURN);
@@ -612,6 +918,7 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
       timestamp: timestamp || cot.ts,
       _stepIndex: stepIndex,
       _wasTruncated: wasTruncated,
+      ...(claudeMsgId ? { _claudeMsgId: claudeMsgId } : {}),
     };
     if (cot.thoughts.length > 0) {
       assistantTurn.thoughts = cot.thoughts;
@@ -637,6 +944,7 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
     delete item._stepIndex;
     delete item._wasTruncated;
     delete item._thoughtMeta;
+    delete item._claudeMsgId;
   }
   return {
     turns: sliced,
@@ -645,9 +953,21 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
   };
 }
 
-// 整理会话关联的真实存在磁盘文件清单（通过 realpathSync 折叠软链与大小写差异，严格校验常规文件并附带精准文件类型徽标与相对目录层级）
+// 整理会话关联的真实存在磁盘文件清单（通过 realpathSync 折叠软链与大小写差异，5s TTL 内存记忆化防止高频重复 statSync）
 function collectVerifiedSessionFiles(session, projectPath = "") {
   const rawFiles = Array.isArray(session?.files) ? session.files : [];
+  if (rawFiles.length === 0) return [];
+  const now = Date.now();
+  const firstSample = typeof rawFiles[0] === "string" ? rawFiles[0] : rawFiles[0]?.path || "";
+  const lastSample =
+    typeof rawFiles[rawFiles.length - 1] === "string"
+      ? rawFiles[rawFiles.length - 1]
+      : rawFiles[rawFiles.length - 1]?.path || "";
+  const memoKey = `${session?.harness || ""}:${session?.id || ""}::${rawFiles.length}::${session?.updatedAt || 0}::${projectPath || ""}::${firstSample}::${lastSample}`;
+  const cached = verifiedFilesMemo.get(memoKey);
+  if (cached && now - cached.at < VERIFIED_FILES_TTL_MS) {
+    return cached.files;
+  }
   const seen = new Set();
   const candidates = [];
   let canonicalProj = "";
@@ -718,6 +1038,11 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
     }
     delete item.baseName;
   }
+  if (verifiedFilesMemo.size >= VERIFIED_FILES_MEMO_LIMIT) {
+    const oldestKey = verifiedFilesMemo.keys().next().value;
+    if (oldestKey) verifiedFilesMemo.delete(oldestKey);
+  }
+  verifiedFilesMemo.set(memoKey, { at: now, files: out });
   return out;
 }
 
@@ -744,7 +1069,12 @@ function readInspectorCompanionTurns(harness, sessionId, baseHome = HOME) {
   const fp = resolveInspectorCompanionTurnsPath(harness, sessionId, baseHome);
   if (!fs.existsSync(fp)) return [];
   try {
-    const lines = fs.readFileSync(fp, "utf8").split(/\r?\n/);
+    const st = fs.statSync(fp);
+    if (!st.isFile() || st.size <= 0) return [];
+    const clipped = st.size > MAX_TAIL_BYTES;
+    const raw = readFileTailUtf8(fp, MAX_TAIL_BYTES) || "";
+    const lines = raw.split(/\r?\n/);
+    if (clipped && lines.length > 1) lines.shift();
     const out = [];
     for (const line of lines) {
       const t = line.trim();
@@ -824,6 +1154,7 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
 module.exports = {
   resolveBestTranscriptPath,
   isVsCodeAntigravityIdeTranscript,
+  extractTurnsFromAntigravitySqliteDb,
   extractRecentConversationTurns,
   mergeNativeAndCompanionTurns,
   collectVerifiedSessionFiles,

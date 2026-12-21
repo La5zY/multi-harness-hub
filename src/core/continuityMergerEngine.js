@@ -28,9 +28,12 @@ const {
   resolveProjectMemoryPaths,
   syncProjectSharedMemory,
   assignSessionToProject,
+  registerCustomProject,
+  remapCustomProjectOnDisk,
   moveProjectIntoFolder,
   recordProjectCoordinationEvent,
 } = require("./projectMemory");
+const { recordPathRemap } = require("./fileTreeSync");
 
 const INSTRUCTION_CANDIDATES = [
   { rel: "AGENTS.md", kind: "agents_md", label: "AGENTS.md" },
@@ -57,6 +60,46 @@ const SKIP_SCAN_DIRS = new Set([
   ".multi-harness-hub",
   ".DS_Store",
 ]);
+
+function sha256FileFull(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const hash = crypto.createHash("sha256");
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    try {
+      let bytes = 0;
+      while ((bytes = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+        hash.update(chunk.subarray(0, bytes));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return hash.digest("hex").slice(0, 16);
+  } catch {
+    return "";
+  }
+}
+
+function areRegularFilesIdentical(srcPath, tgtPath) {
+  try {
+    const stA = fs.statSync(srcPath);
+    const stB = fs.statSync(tgtPath);
+    if (!stA.isFile() || !stB.isFile()) return { identical: false, srcHash: "", tgtHash: "" };
+    const pfxA = sha256FilePrefix(srcPath);
+    const pfxB = sha256FilePrefix(tgtPath);
+    if (stA.size !== stB.size || pfxA !== pfxB) {
+      return { identical: false, srcHash: pfxA, tgtHash: pfxB };
+    }
+    if (stA.size <= 64 * 1024) {
+      return { identical: true, srcHash: pfxA, tgtHash: pfxB };
+    }
+    const fullA = sha256FileFull(srcPath);
+    const fullB = sha256FileFull(tgtPath);
+    return { identical: Boolean(fullA && fullA === fullB), srcHash: fullA || pfxA, tgtHash: fullB || pfxB };
+  } catch {
+    return { identical: false, srcHash: "", tgtHash: "" };
+  }
+}
 
 function resolveMergerLedgerPath(baseHome = HOME) {
   return path.join(baseHome, ".multi-harness-hub", "mergers-ledger.json");
@@ -374,13 +417,12 @@ function scanTopLevelDiskOverlap(sourceRoot, targetRoot, maxEntries = 80) {
         if (!fs.existsSync(tgtFull)) {
           safeAdditions.push({ relPath, kind: "file", sourceHash: sha256FilePrefix(srcFull) });
         } else {
-          const srcHash = sha256FilePrefix(srcFull);
-          const tgtHash = sha256FilePrefix(tgtFull);
-          if (srcHash && tgtHash && srcHash !== tgtHash) {
+          const cmp = areRegularFilesIdentical(srcFull, tgtFull);
+          if (!cmp.identical && cmp.srcHash && cmp.tgtHash) {
             collisions.push({
               relPath,
-              sourceHash: srcHash,
-              targetHash: tgtHash,
+              sourceHash: cmp.srcHash,
+              targetHash: cmp.tgtHash,
               resolution: "Keep target & preserve source with provenance suffix (never overwrite)",
             });
           }
@@ -796,13 +838,16 @@ function executeContinuityMerger({
     const combined = combineMemory(
       [existingTgt, existingSrc, { memory: tgtNotes }, { memory: srcNotes }].filter(Boolean)
     );
+    const incomingKeys = Array.from(
+      new Set([sourceSessionKey, ...(existingSrc ? [existingSrc.targetKey, ...existingSrc.sourceKeys] : [])])
+    ).filter((k) => k && k !== targetSessionKey);
     let moves = [];
     if (strategy === "merge_with_exclusive_deliverables" && tgtSess.projectPath) {
       try {
         const planned = planSessionFileMoves(
           sessions,
           { targetKey: existingTgt ? existingTgt.targetKey : targetSessionKey, projectPath: tgtSess.projectPath },
-          [sourceSessionKey],
+          incomingKeys.length > 0 ? incomingKeys : [sourceSessionKey],
           new Set(),
           baseHome
         );
@@ -810,11 +855,16 @@ function executeContinuityMerger({
       } catch {}
     }
 
-    const updatedGroups = mergeSessionGroups(targetSessionKey, [sourceSessionKey], baseHome, {
-      expectedGroups: groups,
-      moves,
-      mergedAt: Date.now(),
-    });
+    const updatedGroups = mergeSessionGroups(
+      targetSessionKey,
+      incomingKeys.length > 0 ? incomingKeys : [sourceSessionKey],
+      baseHome,
+      {
+        expectedGroups: groups,
+        moves,
+        mergedAt: Date.now(),
+      }
+    );
     const mergedGroup = updatedGroups.find(
       (g) => g.targetKey === targetSessionKey || g.sourceKeys.includes(sourceSessionKey)
     );
@@ -938,22 +988,27 @@ function executeContinuityMerger({
     const tgtName = targetProjectName || path.basename(tgtReal);
 
     let finalNestedPath = srcReal;
-    if (strategy === "move_as_subproject_folder" && !isStrictSubpath(tgtReal, srcReal)) {
+    if (strategy === "move_as_subproject_folder") {
+      if (srcReal === tgtReal || isStrictSubpath(srcReal, tgtReal) || isStrictSubpath(tgtReal, srcReal)) {
+        return { ok: false, error: "Cannot nest overlapping parent/child project directories." };
+      }
       const candidateNested = path.join(tgtReal, path.basename(srcReal));
-      if (!fs.existsSync(candidateNested) && fs.existsSync(srcReal)) {
+      if (fs.existsSync(candidateNested)) {
+        return { ok: false, error: `Destination folder already exists: ${candidateNested}` };
+      }
+      if (!fs.existsSync(srcReal)) {
+        return { ok: false, error: `Source project folder not found: ${srcReal}` };
+      }
+      try {
+        fs.renameSync(srcReal, candidateNested);
+        finalNestedPath = candidateNested;
         try {
-          fs.renameSync(srcReal, candidateNested);
-          finalNestedPath = candidateNested;
-          registerCustomProject({ projectPath: candidateNested, name: srcName, baseHome });
-        } catch {
-          void moveProjectIntoFolder({
-            projectPath: srcReal,
-            targetProjectRoot: tgtReal,
-            projectName: srcName,
-            targetProjectName: tgtName,
-            baseHome,
-          }).catch(() => {});
-        }
+          remapCustomProjectOnDisk(srcReal, candidateNested, baseHome);
+          recordPathRemap(srcReal, candidateNested, baseHome);
+        } catch {}
+        registerCustomProject({ projectPath: candidateNested, name: srcName, baseHome });
+      } catch (err) {
+        return { ok: false, error: err?.message || "Failed to nest project folder safely." };
       }
     } else {
       // 记忆与会话联邦合并：将源项目下的会话统一建立跨项目归属索引并把源项目 SHARED_MEMORY 摘要带溯源写入目标项目

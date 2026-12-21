@@ -22,7 +22,7 @@ const path = require("node:path");
 // 直接读取启动此服务的安装包，避免升级后仍向客户端报告旧版本。
 const { name, version } = require("../../package.json");
 const { readCommunicationFile } = require("../core/communicationFiles");
-const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
+const { HOME, normalizePath, projectNameFromPath, isTooBroadDir } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
 const { createOsSystemTrashVscodeAdapter } = require("../core/osSystemTrash");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/gitWorkspace");
@@ -99,7 +99,7 @@ const {
 const BASE_HOME = process.env.MHH_HOME || HOME;
 const registry = new ProviderRegistry(null, { baseHome: BASE_HOME });
 
-// 解析 MCP 调用传入的目标工程规范根目录与显示项目名（支持无本地路径的纯命名虚拟项目，未传时默认取当前工作目录）
+// 解析 MCP 调用传入的目标工程规范根目录与显示项目名（支持无本地路径的纯命名虚拟项目，未传时默认取当前工作目录，自动过滤宽泛系统目录与内部配置目录）
 function _resolveProject(args = {}) {
   const explicitPath = typeof args.projectPath === "string" ? args.projectPath.trim() : "";
   const explicitName = typeof args.projectName === "string" ? args.projectName.trim() : "";
@@ -107,11 +107,15 @@ function _resolveProject(args = {}) {
     return { projectPath: "", projectName: explicitName };
   }
   const raw = explicitPath || process.env.MHH_DEFAULT_PROJECT || process.cwd();
-  if (!explicitPath && isStandaloneProjectContext(raw, BASE_HOME)) {
+  const isInternalHarnessDir = (p) =>
+    /(?:^|[\\/])(?:\.codex|\.claude|\.gemini|\.multi-harness-hub|\.ssh|\.gnupg|\.aws)(?:[\\/]|$)/i.test(
+      String(p || "")
+    );
+  if (!explicitPath && (isStandaloneProjectContext(raw, BASE_HOME) || isTooBroadDir(raw, BASE_HOME) || isInternalHarnessDir(raw))) {
     return { projectPath: "", projectName: explicitName || "Conversations" };
   }
   const root = resolveCanonicalProjectRoot(raw, BASE_HOME) || normalizePath(raw);
-  if (isStandaloneProjectContext(root, BASE_HOME)) {
+  if (isStandaloneProjectContext(root, BASE_HOME) || (!explicitPath && (isTooBroadDir(root, BASE_HOME) || isInternalHarnessDir(root)))) {
     return { projectPath: "", projectName: explicitName || "Conversations" };
   }
   const name = explicitName || projectNameFromPath(root) || "Workspace";
@@ -1619,6 +1623,35 @@ async function _executeStudioAndRoomTool(name, args, projectPath, projectName) {
 
 // 执行 hub_manage_files 文件系统与会话归属管理操作
 function _executeManageFilesTool(args, projectPath) {
+  const isProtectedManageTarget = (p) => {
+    if (!p) return false;
+    let resolved = String(p);
+    try {
+      let probe = resolved;
+      while (probe && !fs.existsSync(probe)) {
+        const par = path.dirname(probe);
+        if (par === probe) break;
+        probe = par;
+      }
+      const realProbe = fs.realpathSync(probe);
+      resolved = probe === resolved ? realProbe : path.join(realProbe, path.relative(probe, resolved));
+    } catch {}
+    return /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library[\\/]Application Support[\\/][Oo]rca|\.config[\\/][Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:[\\/]|$)/i.test(
+      resolved
+    );
+  };
+  const checkPaths = [
+    args.dirPath,
+    args.oldPath,
+    args.targetPath,
+    ...(Array.isArray(args.sourcePaths) ? args.sourcePaths : []),
+    args.newName && path.isAbsolute(String(args.newName)) ? args.newName : "",
+  ].filter(Boolean);
+  for (const cp of checkPaths) {
+    if (isProtectedManageTarget(cp)) {
+      return { ok: false, error: "Refusing to modify protected credential or harness configuration directory" };
+    }
+  }
   if (args.operation === "list") {
     const listed = listDirectoryEntries(args.dirPath || projectPath);
     return listed.ok ? { ...listed, entries: enrichDirEntriesWithGit(listed.dirPath, listed.entries) } : listed;

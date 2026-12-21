@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "base": "dark",
   "tokens": {
     "--background": "#14171d",

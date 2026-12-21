@@ -771,6 +771,7 @@
             spawnNewPane: true,
             targetHarness: spec.targetHarness,
             projectPath: spec.projectPath || "",
+            prompt: promptArea.value,
           });
         });
       }
@@ -812,6 +813,7 @@
           projectPath: spec.projectPath,
           projectName: spec.projectName,
           version: spec.version,
+          ...(spec.identity ? { identity: spec.identity } : {}),
           checkpoints,
           fallback,
           maxReviewRounds: loopChk.checked ? Number(roundSel.value) || 3 : 0,
@@ -848,6 +850,7 @@
           projectPath: spec.projectPath,
           projectName: spec.projectName,
           version: spec.version,
+          ...(spec.identity ? { identity: spec.identity } : {}),
           feedback: fb,
         });
       });
@@ -862,6 +865,7 @@
             projectPath: spec.projectPath,
             projectName: spec.projectName,
             version: spec.version,
+            ...(spec.identity ? { identity: spec.identity } : {}),
             engine: eng,
           });
         });
@@ -1227,7 +1231,9 @@
       if (document.documentElement.dataset.mhhLang !== norm) document.documentElement.dataset.mhhLang = norm;
       applyStaticSurfaceLocale();
     } else if (d.type === "mhh:switchNexusTab") {
-      const btnId = d.tab === "briefing" ? "modeBriefingBtn" : "modeNexusBtn";
+      const nextTab = d.tab === "briefing" ? "briefing" : "nexus";
+      lastSyncedTab = nextTab;
+      const btnId = nextTab === "briefing" ? "modeBriefingBtn" : "modeNexusBtn";
       document.getElementById(btnId)?.click();
     } else if (d.type === "mhh:setUnifiedVaultEmbed") {
       document.body.classList.toggle("is-unified-vault-embed", Boolean(d.enabled));
@@ -1256,7 +1262,7 @@
     });
     obs.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "style", "data-theme", "lang", "data-mhh-lang"],
+      attributeFilter: ["class", "data-theme", "data-mhh-theme", "lang", "data-mhh-lang"],
     });
   }
   document.addEventListener("visibilitychange", () => {

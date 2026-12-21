@@ -2,6 +2,13 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.5.4] - 2026-12-21
+
+- **Antigravity 2.0 SQLite Trajectory & CoT Support**: Decodes native Antigravity 2.0 `conversations/<uuid>.db` protobuf steps (`USER_INPUT`, `PLANNER_RESPONSE`, reasoning thoughts, and tool calls) with zero external dependencies, deduplicates Codex multi-event reasoning/tool items, coalesces streaming Claude `message.id` turns, and filters internal `<SYSTEM_MESSAGE>` envelopes from user bubbles.
+- **Full-Stack Linear Performance & ReDoS Hardening**: Replaces remaining backtracking Markdown table/inline link scanners and URL credential redactors with linear `O(N)` parsers, enforces streaming inflation budgets in Universal Document Diff archives, bounds directory drag traversal (`MAX_FILES`, `MAX_DEPTH`), and adds 5s TTL memoization for verified session file stats.
+- **Multiline-Safe Config Sync, Non-Destructive Boot & Security Boundaries**: Preserves multiline TOML arrays and strings when updating `~/.codex/config.toml`, keeps plugin activation non-destructive toward user global rule files unless explicitly triggered, blocks symlink escapes into credential or harness dot-directories across Studio and file tools, and preserves upstream `Set-Cookie` headers in Live Room previews.
+- **Orca Lifecycle, RPC Parity & Duplex Voice Polish**: Eliminates `launchd` daemon restart races on plugin activation, forwards project directory identity across workflow actions, unwraps Claude `--include-partial-messages` stream deltas, cleans POSIX CLI process groups on abort/timeout, prevents text-selection drags from triggering file-drop halos, and hardens duplex voice teardown across session switches.
+
 ## [2.5.3] - 2026-12-21
 
 - **Seamless Out-of-Coalition Orca Auto-Coupling**: Replaces the in-tree `nohup` relaunch shell (which macOS `launchd` terminated along with `Orca.app`'s application coalition before `open` ran) with a detached `LSBackgroundOnly` `Orca Relauncher.app` managed directly by `launchd`, clears stale `DevToolsActivePort` files, auto-attaches silently on subsequent Dock or auto-update launches with a 60-second circuit breaker, localizes first-time onboarding with the official Orca icon, and adds a 1-click activation button in the right-sidebar panel and status bar.

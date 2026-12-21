@@ -316,12 +316,13 @@ class MinimalCdpClient {
   }
 }
 
-// 探测当前正在运行但未开启 `--remote-debugging-port` 的裸 Orca 主进程（macOS / Linux）
+// 探测当前正在运行但未开启 `--remote-debugging-port` 的裸 Orca 主进程（扫描全部进程，若已有任一 Orca 主进程开启 CDP 则绝不误判为裸进程）
 function detectBareOrcaMainProcessAsync() {
   if (process.platform === "win32") return Promise.resolve(null);
   return new Promise((resolve) => {
     execFile("/bin/ps", ["-ax", "-o", "pid=,command="], { encoding: "utf8", timeout: 2500 }, (err, stdout) => {
       if (err || !stdout) return resolve(null);
+      let firstBare = null;
       for (const rawLine of stdout.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line) continue;
@@ -345,10 +346,12 @@ function detectBareOrcaMainProcessAsync() {
         const macMatch = /^(.+?\/Orca\.app)\/Contents\/MacOS\/Orca(?:\s|$)/i.exec(cmd);
         if (macMatch) {
           if (low.includes("--remote-debugging-port")) return resolve(null);
-          return resolve({ pid, appPath: macMatch[1], exePath: cmd.split(/\s+/)[0] });
+          if (!firstBare) {
+            firstBare = { pid, appPath: macMatch[1], exePath: cmd.split(/\s+/)[0] };
+          }
         }
       }
-      resolve(null);
+      resolve(firstBare);
     });
   });
 }
@@ -473,6 +476,11 @@ while [ "$i" -lt 80 ]; do
   /bin/sleep 0.12
   i=$((i + 1))
 done
+
+STILL_ALIVE="$(list_family_pids || true)"
+if [ -n "$STILL_ALIVE" ] || is_singleton_lock_held; then
+  exit 1
+fi
 
 /bin/rm -f "$HOME/Library/Application Support/orca/DevToolsActivePort" "$HOME/Library/Application Support/Orca/DevToolsActivePort" 2>/dev/null || true
 /bin/sleep 0.25
@@ -633,7 +641,7 @@ async function maybePromptAndRelaunchBareOrca({
         resolve({ action: "relaunched", ...res });
         return;
       }
-      if (!err && picked === btnLater) {
+      if ((!err && picked === btnLater) || (err && /User canceled|\(-128\)/i.test(String(err.message || err)))) {
         writeRelaunchState(stateFile, {
           dismissedPids: [...dismissedPids, bare.pid],
         });
@@ -659,6 +667,36 @@ function resolveMediaDir(pluginDir) {
   const inPlugin = path.join(pluginDir, "media");
   if (fs.existsSync(inPlugin)) return inPlugin;
   return path.resolve(pluginDir, "..", "media");
+}
+
+// 自动探测本机 Orca 渲染层内置的 KaTeX 排版模块与矢量字体样式表（零硬编码 hash，跨版本自动适配）
+function discoverOrcaRendererMathAssets(baseHome = HOME) {
+  const dirs = [
+    "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/out/renderer/assets",
+    path.join(baseHome, "Applications", "Orca.app", "Contents", "Resources", "app.asar.unpacked", "out", "renderer", "assets"),
+    "/opt/Orca/resources/app.asar.unpacked/out/renderer/assets",
+    "/usr/lib/orca/resources/app.asar.unpacked/out/renderer/assets",
+  ];
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+    dirs.push(path.join(process.env.LOCALAPPDATA, "Programs", "Orca", "resources", "app.asar.unpacked", "out", "renderer", "assets"));
+  }
+  for (const dir of dirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const names = fs.readdirSync(dir);
+      const katexCss = names.find((n) => /^katex-[A-Za-z0-9_-]+\.css$/i.test(n)) || "";
+      const katexJs =
+        names.find((n) => /^katex-[A-Za-z0-9_-]+\.js$/i.test(n) && !/^katex\.min-/i.test(n)) || "";
+      if (katexJs || katexCss) {
+        return {
+          assetsDir: dir,
+          katexJs: katexJs ? `./assets/${katexJs}` : "",
+          katexCss: katexCss ? `./assets/${katexCss}` : "",
+        };
+      }
+    } catch {}
+  }
+  return { assetsDir: "", katexJs: "", katexCss: "" };
 }
 
 // 启动嵌入式 127.0.0.1 回环网关与 CDP 深度耦合服务
@@ -814,9 +852,37 @@ async function startEmbeddedOrcaPrism({
   const panelBaseDir = path.join(pluginDir, "panel");
   const attachedTargets = new Map();
   const scriptIdsByTarget = new Map();
+  const pageClientsByTarget = new Map();
   let browserClient = null;
   let activeDevToolsSig = "";
   let stopped = false;
+
+  function applySafeCorsOrigin(req, res) {
+    const reqOrigin = String(req.headers.origin || "");
+    if (/^http:\/\/127\.0\.0\.1:\d+$/.test(reqOrigin) || reqOrigin === "file://" || reqOrigin === "null") {
+      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      return true;
+    }
+    return false;
+  }
+
+  async function readUtf8BodyWithLimit(req, res, maxBytes) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        res.writeHead(413).end("Payload too large");
+        try {
+          req.destroy();
+        } catch {}
+        return null;
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -830,9 +896,7 @@ async function startEmbeddedOrcaPrism({
     const pathname = parsedUrl.pathname;
 
     if (req.method === "OPTIONS") {
-      const reqOrigin = String(req.headers.origin || "");
-      if (/^http:\/\/127\.0\.0\.1:\d+$/.test(reqOrigin) || reqOrigin === "file://" || reqOrigin === "null") {
-        res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      if (applySafeCorsOrigin(req, res)) {
         res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Mhh-Token, X-Mhh-Ui-Token");
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       }
@@ -858,8 +922,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -876,14 +939,8 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += chunk.toString("utf8");
-        if (rawBody.length > 8192) {
-          res.writeHead(413).end("Payload too large");
-          return;
-        }
-      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 8192);
+      if (rawBody === null) return;
       try {
         const { action } = JSON.parse(rawBody || "{}");
         broadcastSse("orca.uiCommand", { action: String(action || "") });
@@ -900,8 +957,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       const rawPath = String(parsedUrl.searchParams.get("path") || "").trim();
       const wantMeta = parsedUrl.searchParams.get("meta") === "1";
       const kind = String(parsedUrl.searchParams.get("kind") || "meta").toLowerCase();
@@ -1000,6 +1056,175 @@ async function startEmbeddedOrcaPrism({
       return;
     }
 
+    // [ZH] 剪贴板粘贴附件落盘端点（支持 Cmd+V 直接粘贴截图/复制的图片或大段片段至当前会话输入框）
+    // [EN] Clipboard paste attachment endpoint (persists Cmd+V pasted images/snippets into `~/.multi-harness-hub/attachments/`)
+    if (pathname === "/clipboard-attachment" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 28 * 1024 * 1024);
+      if (rawBody === null) return;
+      try {
+        const payload = JSON.parse(rawBody || "{}");
+        const dataUrl = String(payload.dataUrl || "");
+        const m = /^data:([a-z0-9.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+        if (!m) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Invalid base64 dataUrl" }));
+          return;
+        }
+        const mime = m[1].toLowerCase();
+        const extByMime = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/jpg": "jpg",
+          "image/webp": "webp",
+          "image/gif": "gif",
+          "image/bmp": "bmp",
+          "image/svg+xml": "svg",
+          "application/pdf": "pdf",
+          "text/plain": "txt",
+        };
+        const ext = extByMime[mime] || String(payload.ext || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+        const buf = Buffer.from(m[2], "base64");
+        if (!buf.length || buf.length > 20 * 1024 * 1024) {
+          res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Attachment size out of bounds" }));
+          return;
+        }
+        const attDir = path.join(baseHome, ".multi-harness-hub", "attachments");
+        fs.mkdirSync(attDir, { recursive: true, mode: 0o700 });
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        const digest = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 8);
+        const rawBase = String(payload.fileName || "")
+          .replace(/\.[^.]+$/, "")
+          .replace(/[^A-Za-z0-9._\u4e00-\u9fa5-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 36);
+        const fileName = `${rawBase || "pasted-image"}-${stamp}-${digest}.${ext}`;
+        const outPath = path.join(attDir, fileName);
+        fs.writeFileSync(outPath, buf, { mode: 0o600 });
+        try {
+          const entries = fs
+            .readdirSync(attDir)
+            .map((name) => {
+              const fp = path.join(attDir, name);
+              try {
+                const st = fs.statSync(fp);
+                return st.isFile() ? { fp, mtimeMs: st.mtimeMs } : null;
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean)
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+          for (const old of entries.slice(180)) {
+            try {
+              fs.unlinkSync(old.fp);
+            } catch {}
+          }
+        } catch {}
+        const realPath = fs.realpathSync.native ? fs.realpathSync.native(outPath) : outPath;
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            path: realPath,
+            realPath,
+            name: fileName,
+            ext,
+            size: buf.length,
+            isFile: true,
+            isDirectory: false,
+          })
+        );
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
+    // [ZH] 原生系统级附件复制端点（支持将本地图片像素直接写入系统剪贴板，或复制文本/路径，确保跨应用 Cmd+V 即粘即用）
+    // [EN] Native system-clipboard attachment copy endpoint (copies image pixels or file text/path directly to OS clipboard)
+    if (pathname === "/copy-attachment" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 64 * 1024);
+      if (rawBody === null) return;
+      try {
+        const payload = JSON.parse(rawBody || "{}");
+        const targetPath = String(payload.path || "").trim();
+        const mode = String(payload.mode || "auto").toLowerCase();
+        if (!targetPath || !path.isAbsolute(targetPath) || !fs.existsSync(targetPath)) {
+          res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "File not found" }));
+          return;
+        }
+        const realPath = fs.realpathSync.native ? fs.realpathSync.native(targetPath) : fs.realpathSync(targetPath);
+        const st = fs.statSync(realPath);
+        const ext = path.extname(realPath).replace(/^\./, "").toLowerCase();
+        const isImg = ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp"].includes(ext);
+
+        if (process.platform === "darwin" && st.isFile() && isImg && (mode === "auto" || mode === "image")) {
+          const osaClass = ext === "jpg" || ext === "jpeg" ? "JPEG picture" : ext === "gif" ? "GIF picture" : ext === "tiff" || ext === "tif" ? "TIFF picture" : "«class PNGf»";
+          const copiedImg = await new Promise((resolve) => {
+            execFile(
+              "/usr/bin/osascript",
+              [
+                "-e",
+                "on run argv",
+                "-e",
+                `set the clipboard to (read (POSIX file (item 1 of argv)) as ${osaClass})`,
+                "-e",
+                "end run",
+                realPath,
+              ],
+              { timeout: 4000 },
+              (err) => resolve(!err)
+            );
+          });
+          if (copiedImg) {
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ ok: true, copiedKind: "image", realPath }));
+            return;
+          }
+        }
+
+        const textToCopy =
+          mode === "path" || st.isDirectory()
+            ? realPath
+            : st.isFile() && st.size <= 512 * 1024 && !isImg
+              ? fs.readFileSync(realPath, "utf8")
+              : realPath;
+
+        if (process.platform === "darwin") {
+          const copiedTxt = await new Promise((resolve) => {
+            const child = spawn("/usr/bin/pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
+            child.on("error", () => resolve(false));
+            child.on("close", (code) => resolve(code === 0));
+            child.end(Buffer.from(textToCopy, "utf8"));
+          });
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: copiedTxt, copiedKind: mode === "path" || st.isDirectory() ? "path" : "text", realPath }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, fallbackText: textToCopy, realPath }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
     // [ZH] 通用文档/PPT/表格/文案/图片/代码语义差异端点（支持任意格式前后字词级对比，不限于代码）
     // [EN] Universal Document / PPT / Sheet / Copywriting / Image / Code Semantic Diff endpoint
     if (pathname === "/universal-diff" && req.method === "GET") {
@@ -1007,8 +1232,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       const filePath = String(parsedUrl.searchParams.get("path") || "").trim();
       const repoRoot = String(parsedUrl.searchParams.get("repoRoot") || "").trim();
       const gitStatus = String(parsedUrl.searchParams.get("gitStatus") || "").trim();
@@ -1041,8 +1265,7 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
       const { hubData, board } = controller.buildFullSnapshot();
       const sb = controller.buildSidebarStateMessage({ hubData, initialLoad: false });
       const tasks = board.taskBoard?.tasks || [];
@@ -1265,24 +1488,17 @@ async function startEmbeddedOrcaPrism({
       return;
     }
 
-    // [ZH] 右栏右下角内嵌项目终端执行端点（持久化各项目 cwd，绝不污染中栏原生会话舞台）
-    // [EN] Bottom-Right Docked Project Terminal execution endpoint (persists per-project cwd, zero Center-Stage PTY pollution)
+    // [ZH] 底部/右侧内嵌 CLI 终端执行端点（持久化各项目 cwd，绝不污染中栏原生会话舞台）
+    // [EN] Docked CLI Terminal execution endpoint (persists per-project cwd, zero Center-Stage PTY pollution)
     if (pathname === "/terminal-exec" && req.method === "POST") {
       if (req.headers["x-mhh-token"] !== sessionToken) {
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
 
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += chunk.toString("utf8");
-        if (rawBody.length > 64 * 1024) {
-          res.writeHead(413).end("Payload too large");
-          return;
-        }
-      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 64 * 1024);
+      if (rawBody === null) return;
 
       if (!server.__mhhTermCwdMap) server.__mhhTermCwdMap = new Map();
       const cwdMap = server.__mhhTermCwdMap;
@@ -1297,7 +1513,13 @@ async function startEmbeddedOrcaPrism({
           !isSystemScope && fs.existsSync(sessionKey) && fs.statSync(sessionKey).isDirectory()
             ? sessionKey
             : baseHome;
-        const initialCwd = cwdMap.get(sessionKey) || fallbackDir;
+        const storedState = cwdMap.get(sessionKey);
+        const storedCwd = typeof storedState === "string" ? storedState : storedState?.cwd || "";
+        const storedPrev = typeof storedState === "object" && storedState ? storedState.prev || "" : "";
+        const initialCwd =
+          storedCwd && fs.existsSync(storedCwd) && fs.statSync(storedCwd).isDirectory()
+            ? storedCwd
+            : fallbackDir;
         const cmd = String(body.command || "").trim();
 
         if (!cmd) {
@@ -1316,9 +1538,9 @@ async function startEmbeddedOrcaPrism({
           return;
         }
 
-        // [ZH] 内置处理 `cd` 目录切换并跨命令持久化（系统级 CLI 默认从 `~` 起步并记忆全盘任意目录跳转）
-        // [EN] Handle `cd` directory changes persistently (System CLI starts at `~` and remembers directory hops system-wide)
-        const cdMatch = cmd.match(/^cd(?:\s+(.+))?$/);
+        // [ZH] 内置处理单纯的 `cd` 目录切换并跨命令持久化（含复合分隔符 `;` / `&&` / `|` 的命令交由真实 shell 执行）
+        // [EN] Handle standalone `cd` directory changes persistently (compound commands with `;` / `&&` / `|` run in the shell)
+        const cdMatch = !/[;&|<>`\r\n$]/.test(cmd) ? cmd.match(/^cd(?:\s+(.+))?$/) : null;
         if (cdMatch) {
           const rawTarget = String(cdMatch[1] || "~").trim().replace(/^['"]|['"]$/g, "");
           const expanded =
@@ -1327,7 +1549,7 @@ async function startEmbeddedOrcaPrism({
               : rawTarget.startsWith("~/")
                 ? path.join(baseHome, rawTarget.slice(2))
                 : rawTarget === "-"
-                  ? cwdMap.get(`${sessionKey}:prev`) || initialCwd
+                  ? (storedPrev && fs.existsSync(storedPrev) ? storedPrev : initialCwd)
                   : rawTarget;
           const resolved = path.resolve(initialCwd, expanded);
           if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
@@ -1350,8 +1572,7 @@ async function startEmbeddedOrcaPrism({
             const oldestKey = cwdMap.keys().next().value;
             if (oldestKey) cwdMap.delete(oldestKey);
           }
-          cwdMap.set(`${sessionKey}:prev`, initialCwd);
-          cwdMap.set(sessionKey, realNext);
+          cwdMap.set(sessionKey, { cwd: realNext, prev: initialCwd });
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
           res.end(
             JSON.stringify({
@@ -1434,17 +1655,10 @@ async function startEmbeddedOrcaPrism({
         res.writeHead(403).end("Forbidden");
         return;
       }
-      const reqOrigin = String(req.headers.origin || "");
-      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      applySafeCorsOrigin(req, res);
 
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += chunk.toString("utf8");
-        if (rawBody.length > 512 * 1024) {
-          res.writeHead(413).end("Payload too large");
-          return;
-        }
-      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 512 * 1024);
+      if (rawBody === null) return;
       try {
         const { name, input } = JSON.parse(rawBody || "{}");
         let out;
@@ -1456,6 +1670,17 @@ async function startEmbeddedOrcaPrism({
           }
         } else if (name === "hub.nexusMessage") {
           out = await controller.handleNexusMessage(input || {});
+        } else if (name === "hub.sidebarCatalog") {
+          out = {
+            catalog: controller.getSidebarCatalog(),
+            seq: controller.state.seq,
+          };
+        } else if (name === "hub.activateDeepCoupling") {
+          const rel = await maybePromptAndRelaunchBareOrca({
+            baseHome,
+            immediateRelaunch: true,
+          });
+          out = { ok: true, ...rel };
         } else if (name === "hub.sessionsRequest") {
           out = await controller.handleSessionsRequest(input || {});
         } else if (name === "hub.fetchBriefingImage") {
@@ -1464,8 +1689,10 @@ async function startEmbeddedOrcaPrism({
           const sinceSeq = Number(input?.sinceSeq) || 0;
           const surface = String(input?.surface || "nexus");
           await controller.refreshOrcaPanes();
+          const hostUiContext = controller.state.hostUiContext || null;
+          const deepCouplingAttached = attachedTargets.size > 0;
           if (sinceSeq === controller.state.seq && !input?.force) {
-            out = { changed: false, seq: controller.state.seq };
+            out = { changed: false, seq: controller.state.seq, hostUiContext, deepCouplingAttached };
           } else {
             const { hubData, board } = controller.buildFullSnapshot();
             out =
@@ -1474,11 +1701,15 @@ async function startEmbeddedOrcaPrism({
                     changed: true,
                     seq: controller.state.seq,
                     sidebarState: controller.buildSidebarStateMessage({ hubData, initialLoad: false }),
+                    hostUiContext,
+                    deepCouplingAttached,
                   }
                 : {
                     changed: true,
                     seq: controller.state.seq,
                     board,
+                    hostUiContext,
+                    deepCouplingAttached,
                     briefing: controller.state.briefingEdition
                       ? {
                           type: "briefingState",
@@ -1585,6 +1816,8 @@ async function startEmbeddedOrcaPrism({
     return { clientSource, buildHash, activeKey: `${sessionToken}:${buildHash}` };
   }
 
+  const discoveredMathAssets = discoverOrcaRendererMathAssets(baseHome);
+
   function buildClientBootstrapExpression() {
     const { clientSource, buildHash } = readClientSourceAndHash();
     const configPayload = {
@@ -1594,27 +1827,34 @@ async function startEmbeddedOrcaPrism({
       ownerKind,
       enableSse: Boolean(enableSse),
       subagentPrefixes: collectInternalSubagentPrefixes(baseHome),
+      hostAssets: {
+        katexJs: discoveredMathAssets.katexJs,
+        katexCss: discoveredMathAssets.katexCss,
+      },
     };
-    return `(() => {\nwindow.__MHH_ORCA_PRISM_CONFIG__ = ${JSON.stringify(configPayload)};\n${clientSource}\n})();`;
+    return `(() => {\nif (typeof window === "undefined" || window !== window.top) return;\nwindow.__MHH_ORCA_PRISM_CONFIG__ = ${JSON.stringify(configPayload)};\nconst __mhhRunBoot = () => {\n${clientSource}\n};\nif (document.head && document.body) __mhhRunBoot();\nelse document.addEventListener("DOMContentLoaded", __mhhRunBoot, { once: true });\n})();`;
   }
 
-  // [ZH] 检测 Orca 渲染层中 Multi-Harness Hub 插件是否处于启用态（若用户在 Orca 插件面板禁用或卸载，无需重启立刻一步到位恢复原生界面）
-  // [EN] Probe whether Multi-Harness Hub is enabled inside Orca's renderer plugin manager (enables 0-restart theme-like toggle)
+  // [ZH] 检测 Orca 渲染层中 Multi-Harness Hub 插件是否处于启用态（同时校验 DOM 光学挂载健康度，若半初始化中断则自动重注恢复）
+  // [EN] Probe whether Multi-Harness Hub is enabled inside Orca's renderer plugin manager and verify healthy DOM mount
   const CHECK_PLUGIN_ENABLED_EXPR = `(async () => {
     try {
       const activeOwner = window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "";
-      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      const domHealthy = Boolean(document.getElementById("mhh-orca-prism-style") && typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function");
+      const activeVal = domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "";
+      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: activeVal, activeOwner };
       const list = await window.api.plugins.list();
-      if (!Array.isArray(list)) return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      if (!Array.isArray(list)) return { enabled: true, active: activeVal, activeOwner };
       const hit = list.find((p) => p && (String(p.pluginKey || "").endsWith(".multi-harness-hub") || p.name === "Multi-Harness Hub"));
-      if (!hit) return { enabled: false, reason: "uninstalled", active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      if (!hit) return { enabled: false, reason: "uninstalled", active: activeVal, activeOwner };
       const st = String(hit.status || "").toLowerCase();
       // 仅当用户在 Orca 插件面板显式禁用（enabled === false 或 status === "disabled"）或卸载时才触发卸载还原；
       // 绝不将 worker 空闲/重启过渡态（"stopped" / "idle" / "starting" / "inactive"）误判为用户关闭插件！
       const disabled = hit.enabled === false || st === "disabled";
-      return { enabled: !disabled, status: st, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      return { enabled: !disabled, status: st, active: activeVal, activeOwner };
     } catch {
-      return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "" };
+      const domHealthy = Boolean(document.getElementById("mhh-orca-prism-style") && typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function");
+      return { enabled: true, active: domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "", activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "" };
     }
   })()`;
 
@@ -1720,6 +1960,8 @@ async function startEmbeddedOrcaPrism({
       projBucketSig,
       statSig(path.join(hubRoot, "memory")),
       statSig(agyBrain),
+      statSig(path.join(agyRoot, "conversations")),
+      statSig(path.join(agyCliRoot, "conversations")),
       statSig(path.join(agyRoot, "conversation_summaries.db")),
       statSig(path.join(agyRoot, "conversation_summaries.db-wal")),
       statSig(path.join(agyCliRoot, "conversation_summaries.db")),
@@ -1755,7 +1997,13 @@ async function startEmbeddedOrcaPrism({
       if (autoPromptBareOrca && !bareOrcaChecked) {
         bareOrcaChecked = true;
         void maybePromptAndRelaunchBareOrca({ baseHome }).then((r) => {
-          if (r?.action === "cooldown_skip") bareOrcaChecked = false;
+          if (
+            r?.action === "cooldown_skip" ||
+            r?.action === "already_attached_or_not_running" ||
+            r?.action === "prompt_in_flight"
+          ) {
+            bareOrcaChecked = false;
+          }
         });
       }
       return { attachedCount: 0, reason: "no_devtools_port_file" };
@@ -1787,6 +2035,18 @@ async function startEmbeddedOrcaPrism({
     if (browserClient && activeDevToolsSig === sig) {
       try {
         const { targetInfos } = await browserClient.send("Target.getTargets", {});
+        const liveMainIds = new Set(
+          (targetInfos || []).filter(isOrcaMainWorkbenchTarget).map((t) => t.targetId)
+        );
+        for (const [tid, sid] of Array.from(attachedTargets.entries())) {
+          if (!liveMainIds.has(tid)) {
+            attachedTargets.delete(tid);
+            scriptIdsByTarget.delete(tid);
+            if (sid) {
+              await browserClient.send("Target.detachFromTarget", { sessionId: sid }).catch(() => {});
+            }
+          }
+        }
         for (const t of targetInfos || []) {
           if (!isOrcaMainWorkbenchTarget(t)) continue;
           if (attachedTargets.has(t.targetId)) {
@@ -1835,8 +2095,12 @@ async function startEmbeddedOrcaPrism({
         if (attachedTargets.size > 0) bareOrcaChecked = false;
         return { attachedCount: attachedTargets.size, port: info.port };
       } catch {
-        browserClient.close();
-        browserClient = null;
+        if (browserClient) {
+          try {
+            browserClient.close();
+          } catch {}
+          browserClient = null;
+        }
         attachedTargets.clear();
       }
     }
@@ -1851,7 +2115,11 @@ async function startEmbeddedOrcaPrism({
           if (!isOrcaMainWorkbenchTarget(t) || !t.webSocketDebuggerUrl) continue;
           if (attachedTargets.has(t.id)) continue;
           const pageClient = await MinimalCdpClient.connect(t.webSocketDebuggerUrl, 2000);
-          pageClient.onClose = () => attachedTargets.delete(t.id);
+          pageClientsByTarget.set(t.id, pageClient);
+          pageClient.onClose = () => {
+            attachedTargets.delete(t.id);
+            pageClientsByTarget.delete(t.id);
+          };
           await injectIntoPageSession(pageClient, "", t.id);
         }
       }
@@ -1862,7 +2130,13 @@ async function startEmbeddedOrcaPrism({
     } else if (autoPromptBareOrca && !bareOrcaChecked) {
       bareOrcaChecked = true;
       void maybePromptAndRelaunchBareOrca({ baseHome }).then((r) => {
-        if (r?.action === "cooldown_skip") bareOrcaChecked = false;
+        if (
+          r?.action === "cooldown_skip" ||
+          r?.action === "already_attached_or_not_running" ||
+          r?.action === "prompt_in_flight"
+        ) {
+          bareOrcaChecked = false;
+        }
       });
     }
 
@@ -1931,6 +2205,14 @@ async function startEmbeddedOrcaPrism({
         }
         browserClient.close();
       }
+      for (const [tid, pageClient] of Array.from(pageClientsByTarget.entries())) {
+        if (!pageClient.closed) {
+          const onlyIfOwned = ownerKind !== "embedded-plugin";
+          await detachAndTeardownTarget(pageClient, "", tid, { onlyIfOwned }).catch(() => {});
+          pageClient.close();
+        }
+      }
+      pageClientsByTarget.clear();
       for (const c of sseClients) {
         try {
           c.end();
@@ -1947,6 +2229,9 @@ async function startEmbeddedOrcaPrism({
           }
         } catch {}
       }
+      try {
+        server.closeAllConnections?.();
+      } catch {}
       await new Promise((resolve) => server.close(resolve));
     },
   };
@@ -1969,7 +2254,7 @@ module.exports = {
     }
   },
   "orca-plugin/src/orcaSessionHistory.js": {
-    deps: {"../../src/core/nativePublicHistory":"src/core/nativePublicHistory.js","../../src/core/markupText":"src/core/markupText.js","../../src/core/sessionMonitor":"src/core/sessionMonitor.js","../../src/core/fileChangeCache":"src/core/fileChangeCache.js","../../src/core/workspacePaths":"src/core/workspacePaths.js"},
+    deps: {"../../src/core/nativePublicHistory":"src/core/nativePublicHistory.js","../../src/core/markupText":"src/core/markupText.js","../../src/core/sessionMonitor":"src/core/sessionMonitor.js","../../src/core/fileChangeCache":"src/core/fileChangeCache.js","../../src/core/sqlite":"src/core/sqlite.js","../../src/core/workspacePaths":"src/core/workspacePaths.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
  * Orca 会话真实历史消息与关联文件提取引擎（纯 Node · 零外部依赖）
@@ -1988,10 +2273,12 @@ const path = require("node:path");
 const {
   normalizeHistoryEntry,
   resolvePublicHistoryPath,
+  redactHistoryText,
 } = require("../../src/core/nativePublicHistory");
 const { stripVendorInternalMarkup } = require("../../src/core/markupText");
 const { cleanUserPrompt } = require("../../src/core/sessionMonitor");
 const { readFileTailUtf8 } = require("../../src/core/fileChangeCache");
+const { querySqliteRows } = require("../../src/core/sqlite");
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
@@ -2001,7 +2288,10 @@ const MAX_THOUGHTS_PER_TURN = 12;
 const MAX_TOOLS_PER_TURN = 16;
 const MAX_HISTORY_TURNS = 80;
 const PAYLOAD_MEMO_LIMIT = 20;
+const VERIFIED_FILES_MEMO_LIMIT = 512;
+const VERIFIED_FILES_TTL_MS = 5000;
 const payloadMemoByStatKey = new Map();
+const verifiedFilesMemo = new Map();
 
 function parseTurnTimestampMs(val) {
   if (val == null || val === "") return 0;
@@ -2029,7 +2319,7 @@ function statFingerprint(filePath) {
 }
 
 function normalizeTurnDedupSignature(role, body) {
-  const cleanBody = String(body || "")
+  const cleanBody = redactHistoryText(stripVendorInternalMarkup(String(body || "")))
     .replace(/`/g, "")
     .replace(/\s+/g, " ")
     .trim()
@@ -2048,7 +2338,7 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     return companions.length > maxTurns ? companions.slice(-maxTurns) : [...companions];
   }
 
-  // 仅在同一因果时间窗（±180s）或无时间戳的紧邻尾部去重，保留用户跨时段重复输入的合法短提示（如「继续」「ok」「1」）
+  // 仅在同一因果时间窗（默认 ±180s；原地 CLI resume 为 ±15min）或无时间戳的紧邻尾部去重，保留用户跨时段重复输入的合法短提示（如「继续」「ok」「1」）
   const nativeEntriesForDedup = natives.map((t) => ({
     sig: normalizeTurnDedupSignature(t.role, t.body),
     ts: parseTurnTimestampMs(t.timestamp),
@@ -2065,10 +2355,11 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     if (!ct || (ct.role !== "user" && ct.role !== "assistant")) continue;
     const sig = normalizeTurnDedupSignature(ct.role, ct.body);
     const compTs = parseTurnTimestampMs(ct.timestamp);
+    const maxDriftMs = ct.directResumed ? 900000 : 180000;
     const isNativeDuplicate =
       compTs > 0
         ? nativeEntriesForDedup.some(
-            (ne) => ne.sig === sig && (ne.ts === 0 ? tailUntimedNativeSigs.has(sig) : Math.abs(ne.ts - compTs) <= 180000)
+            (ne) => ne.sig === sig && (ne.ts === 0 ? tailUntimedNativeSigs.has(sig) : Math.abs(ne.ts - compTs) <= maxDriftMs)
           )
         : nativeEntriesForDedup.some((ne) => ne.sig === sig);
     if (isNativeDuplicate) continue;
@@ -2088,9 +2379,8 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     return combined.length > maxTurns ? combined.slice(-maxTurns) : combined;
   }
 
-  // 为缺失局部时间戳的轮次补齐单调因果下界时间戳，确保同一流内 [user -> assistant] 相对顺序 100% 不反转
-  const firstKnownNativeTs = parsedNativeTs.find((ms) => ms > 0) || 0;
-  let runningNativeTs = firstKnownNativeTs;
+  // 为缺失局部时间戳的轮次补齐单调因果下界时间戳（绝不将前导无时间戳消息错误推向未来时间点），确保同一流内 [user -> assistant] 相对顺序 100% 不反转
+  let runningNativeTs = 0;
   const tagged = [];
   for (let i = 0; i < natives.length; i += 1) {
     const rawMs = parsedNativeTs[i];
@@ -2099,12 +2389,23 @@ function mergeNativeAndCompanionTurns(nativeTurns = [], companionTurns = [], max
     tagged.push({ turn: natives[i], ts: effectiveTs, streamRank: 0, seq: i });
   }
 
+  const parsedCompTs = uniqueCompanions.map((ct) => parseTurnTimestampMs(ct.timestamp));
   let runningCompTs = 0;
   for (let j = 0; j < uniqueCompanions.length; j += 1) {
     const ct = uniqueCompanions[j];
-    const rawMs = parseTurnTimestampMs(ct.timestamp);
+    const rawMs = parsedCompTs[j];
     if (rawMs > runningCompTs) runningCompTs = rawMs;
-    const effectiveTs = rawMs > 0 ? Math.max(rawMs, runningCompTs) : runningCompTs || runningNativeTs;
+    let effectiveTs = rawMs > 0 ? Math.max(rawMs, runningCompTs) : runningCompTs;
+    if (effectiveTs === 0) {
+      let nextKnown = 0;
+      for (let k = j + 1; k < parsedCompTs.length; k += 1) {
+        if (parsedCompTs[k] > 0) {
+          nextKnown = parsedCompTs[k];
+          break;
+        }
+      }
+      effectiveTs = nextKnown > 0 ? nextKnown : runningNativeTs;
+    }
     tagged.push({ turn: ct, ts: effectiveTs, streamRank: 1, seq: j });
   }
 
@@ -2119,7 +2420,7 @@ function clipThoughtText(raw = "") {
   return txt.length > MAX_THOUGHT_CHARS ? `${txt.slice(0, MAX_THOUGHT_CHARS)}…` : txt;
 }
 
-function summarizeTranscriptToolCall(rawCall) {
+function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   if (!rawCall || typeof rawCall !== "object") return null;
   const rawName = String(
     rawCall.name || rawCall.tool_name || (rawCall.function && rawCall.function.name) || ""
@@ -2146,7 +2447,19 @@ function summarizeTranscriptToolCall(rawCall) {
   const candidatePath = String(
     obj.Path || obj.file_path || obj.filePath || obj.path || obj.TargetFile || ""
   ).trim();
-  const absFilePath = candidatePath && path.isAbsolute(candidatePath) ? candidatePath : "";
+  let absFilePath = "";
+  if (candidatePath) {
+    if (path.isAbsolute(candidatePath)) {
+      absFilePath = candidatePath;
+    } else if (baseDir && path.isAbsolute(baseDir)) {
+      const joined = path.resolve(baseDir, candidatePath);
+      try {
+        if (fs.existsSync(joined) && fs.statSync(joined).isFile()) {
+          absFilePath = joined;
+        }
+      } catch {}
+    }
+  }
   let detail = "";
   if (candidatePath) {
     detail = path.basename(candidatePath);
@@ -2170,17 +2483,22 @@ function summarizeTranscriptToolCall(rawCall) {
   return entry;
 }
 
-// 净化用户输入正文：保留完整多行正文（不截断 360 字），同时剥离 <USER_REQUEST> / <voice_instructions> / <oai-mem-citation> 等系统噪音
+// 净化用户输入正文：保留完整多行正文（不截断 360 字），剥离 <USER_REQUEST> / <voice_instructions> / <oai-mem-citation> 等系统信封，绝不将纯系统消息回退泄漏为用户气泡
 function cleanConversationUserTurn(raw = "") {
-  let txt = String(raw || "");
+  const txt = String(raw || "");
+  if (!txt.trim()) return "";
   const reqMatch = txt.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-  if (reqMatch && reqMatch[1]) {
-    txt = reqMatch[1];
+  if (reqMatch) {
+    return stripVendorInternalMarkup(reqMatch[1] || "").trim();
   }
-  const stripped = stripVendorInternalMarkup(txt);
+  if (/The following is a <SYSTEM_MESSAGE> not actually sent by the user/i.test(txt)) {
+    return "";
+  }
+  const stripped = stripVendorInternalMarkup(txt).trim();
   if (stripped) return stripped;
-  const cleaned = cleanUserPrompt(txt);
-  return cleaned || txt.trim();
+  // 若原文包含系统信封标签且剥离后为空，说明整条记录均为系统信封，必须返回空串予以丢弃
+  if (/<[a-z_][a-z0-9_:-]*\b/i.test(txt)) return "";
+  return cleanUserPrompt(txt);
 }
 
 // 对 Antigravity 紧凑日志中被 `<truncated N bytes>` 截断的对话轮次与思维链，按 step_index 从同目录 transcript_full.jsonl 精准补全完整文本
@@ -2277,12 +2595,13 @@ function classifyFileBadgeAndKind(ext = "") {
   return { fileKind: "code", badge: e ? e.slice(0, 4).toUpperCase() : "FILE" };
 }
 
-// 解析某条会话最适合快速提取人类可读对话的本地 JSONL 路径（Antigravity 优先使用紧凑的 transcript.jsonl，避免被数十 MB 工具标准输出淹没）
+// 解析某条会话最适合快速提取人类可读对话的本地轨迹路径（兼容 Antigravity IDE transcript.jsonl 与 Antigravity 2.0 CLI conversations/<uuid>.db SQLite 存储）
 function resolveBestTranscriptPath(session, baseHome = HOME) {
   if (!session) return "";
   const direct = typeof session.filePath === "string" ? session.filePath.trim() : "";
   if (session.harness === "antigravity") {
     if (direct && fs.existsSync(direct)) {
+      if (direct.endsWith(".db")) return direct;
       const dir = path.dirname(direct);
       const compactCandidate = path.join(dir, "transcript.jsonl");
       if (fs.existsSync(compactCandidate)) return compactCandidate;
@@ -2290,14 +2609,267 @@ function resolveBestTranscriptPath(session, baseHome = HOME) {
     }
     const pub = resolvePublicHistoryPath(session, baseHome);
     if (pub && fs.existsSync(pub)) {
+      if (pub.endsWith(".db")) return pub;
       const compactCandidate = path.join(path.dirname(pub), "transcript.jsonl");
       return fs.existsSync(compactCandidate) ? compactCandidate : pub;
+    }
+    const rawId = typeof session.id === "string" ? session.id.trim() : "";
+    if (rawId && /^[a-z0-9._-]+$/i.test(rawId)) {
+      const dbCandidates = [
+        path.join(baseHome || HOME, ".gemini", "antigravity", "conversations", `${rawId}.db`),
+        path.join(baseHome || HOME, ".gemini", "antigravity-cli", "conversations", `${rawId}.db`),
+        path.join(baseHome || HOME, ".gemini", "antigravity-ide", "conversations", `${rawId}.db`),
+      ];
+      for (const cand of dbCandidates) {
+        if (fs.existsSync(cand)) return cand;
+      }
     }
     return "";
   }
   if (direct && fs.existsSync(direct)) return direct;
   const pub = resolvePublicHistoryPath(session, baseHome);
   return pub && fs.existsSync(pub) ? pub : "";
+}
+
+// 零依赖解析 Antigravity 2.0 CLI SQLite `conversations/<uuid>.db` 中的 Protobuf 轨迹步骤（提取 USER_INPUT、PLANNER_RESPONSE 完整正文、思维链与工具调用）
+function readProtoVarint(buf, offset) {
+  let val = 0n;
+  let shift = 0n;
+  let pos = offset;
+  while (pos < buf.length && shift < 70n) {
+    const byte = buf[pos];
+    pos += 1;
+    val |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return { val, next: pos };
+    shift += 7n;
+  }
+  return null;
+}
+
+function parseProtoWireFields(buf) {
+  const fields = [];
+  if (!buf || !buf.length) return fields;
+  let offset = 0;
+  while (offset < buf.length) {
+    const tag = readProtoVarint(buf, offset);
+    if (!tag || tag.val <= 0n) break;
+    offset = tag.next;
+    const fieldNo = Number(tag.val >> 3n);
+    const wireType = Number(tag.val & 7n);
+    if (fieldNo <= 0) break;
+    if (wireType === 0) {
+      const v = readProtoVarint(buf, offset);
+      if (!v) break;
+      offset = v.next;
+      fields.push({ fieldNo, wireType, intVal: v.val });
+    } else if (wireType === 1) {
+      if (offset + 8 > buf.length) break;
+      offset += 8;
+    } else if (wireType === 2) {
+      const lv = readProtoVarint(buf, offset);
+      if (!lv) break;
+      const len = Number(lv.val);
+      if (!Number.isFinite(len) || len < 0 || lv.next + len > buf.length) break;
+      fields.push({ fieldNo, wireType, bytes: buf.subarray(lv.next, lv.next + len) });
+      offset = lv.next + len;
+    } else if (wireType === 5) {
+      if (offset + 4 > buf.length) break;
+      offset += 4;
+    } else {
+      break;
+    }
+  }
+  return fields;
+}
+
+function decodeAntigravityProtoTimestampIso(metaBytes) {
+  if (!metaBytes || !metaBytes.length) return "";
+  for (const mf of parseProtoWireFields(metaBytes)) {
+    if (mf.fieldNo === 1 && mf.wireType === 2 && mf.bytes) {
+      let sec = 0n;
+      let nanos = 0n;
+      for (const tf of parseProtoWireFields(mf.bytes)) {
+        if (tf.fieldNo === 1 && tf.wireType === 0) sec = tf.intVal;
+        else if (tf.fieldNo === 2 && tf.wireType === 0) nanos = tf.intVal;
+      }
+      if (sec > 946684800n && sec < 4102444800n) {
+        const ms = Number(sec) * 1000 + Math.floor(Number(nanos) / 1e6);
+        return new Date(ms).toISOString();
+      }
+    }
+  }
+  return "";
+}
+
+function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = "") {
+  if (!dbPath || !fs.existsSync(dbPath)) return { turns: [], totalExtracted: 0, truncated: false };
+  const rows = querySqliteRows(
+    dbPath,
+    "SELECT idx, step_type, hex(step_payload) AS payload_hex FROM steps WHERE step_type IN (14, 15) ORDER BY idx ASC",
+    [],
+    { busyTimeoutMs: 1200 }
+  );
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { turns: [], totalExtracted: 0, truncated: false };
+  }
+
+  const turns = [];
+  let pendingThoughts = [];
+  let pendingThoughtSet = new Set();
+  let pendingTools = [];
+  let pendingToolSet = new Set();
+  let pendingTimestamp = "";
+
+  const appendThought = (rawThought) => {
+    const clean = clipThoughtText(rawThought);
+    if (!clean || pendingThoughtSet.has(clean)) return;
+    pendingThoughtSet.add(clean);
+    pendingThoughts.push(clean);
+    if (pendingThoughts.length > MAX_THOUGHTS_PER_TURN) {
+      pendingThoughts = pendingThoughts.slice(-MAX_THOUGHTS_PER_TURN);
+    }
+  };
+
+  const appendTool = (rawCall) => {
+    const summary = summarizeTranscriptToolCall(rawCall, baseDir);
+    if (!summary) return;
+    const key = `${summary.name}::${summary.detail || ""}::${summary.filePath || ""}`;
+    if (pendingToolSet.has(key)) return;
+    pendingToolSet.add(key);
+    pendingTools.push(summary);
+    if (pendingTools.length > MAX_TOOLS_PER_TURN) {
+      pendingTools = pendingTools.slice(-MAX_TOOLS_PER_TURN);
+    }
+  };
+
+  const consumeCot = () => {
+    const thoughts = pendingThoughts;
+    const tools = pendingTools;
+    const ts = pendingTimestamp;
+    pendingThoughts = [];
+    pendingThoughtSet = new Set();
+    pendingTools = [];
+    pendingToolSet = new Set();
+    pendingTimestamp = "";
+    return { thoughts, tools, ts };
+  };
+
+  const flushThinkingOnly = () => {
+    if (pendingThoughts.length === 0 && pendingTools.length === 0) return;
+    const { thoughts, tools, ts } = consumeCot();
+    turns.push({
+      role: "assistant",
+      body: "",
+      timestamp: ts,
+      thoughts,
+      tools,
+      isThinkingOnly: true,
+    });
+  };
+
+  for (const row of rows) {
+    const hex = typeof row?.payload_hex === "string" ? row.payload_hex.trim() : "";
+    if (!hex) continue;
+    const buf = Buffer.from(hex, "hex");
+    const topFields = parseProtoWireFields(buf);
+    let stepTs = "";
+    for (const f of topFields) {
+      if (f.fieldNo === 5 && f.wireType === 2 && !stepTs) {
+        stepTs = decodeAntigravityProtoTimestampIso(f.bytes);
+      }
+    }
+    const stepType = Number(row.step_type);
+    if (stepType === 14) {
+      let rawUser = "";
+      for (const f of topFields) {
+        if (f.fieldNo === 19 && f.wireType === 2 && f.bytes) {
+          let fallbackChunk = "";
+          for (const uf of parseProtoWireFields(f.bytes)) {
+            if (uf.fieldNo === 2 && uf.wireType === 2 && uf.bytes) {
+              rawUser = uf.bytes.toString("utf8");
+              break;
+            }
+            if (uf.fieldNo === 1 && uf.wireType === 2 && uf.bytes && !fallbackChunk) {
+              for (const cf of parseProtoWireFields(uf.bytes)) {
+                if (cf.fieldNo === 1 && cf.wireType === 2 && cf.bytes) {
+                  fallbackChunk = cf.bytes.toString("utf8");
+                  break;
+                }
+              }
+            }
+          }
+          if (!rawUser && fallbackChunk) rawUser = fallbackChunk;
+        }
+      }
+      const cleaned = cleanConversationUserTurn(rawUser);
+      if (cleaned) {
+        flushThinkingOnly();
+        const prev = turns.at(-1);
+        if (!prev || prev.role !== "user" || prev.body !== cleaned) {
+          turns.push({ role: "user", body: cleaned, timestamp: stepTs });
+        }
+      }
+    } else if (stepType === 15) {
+      if (stepTs) pendingTimestamp = stepTs;
+      let rawReply = "";
+      let fallbackReply = "";
+      for (const f of topFields) {
+        if (f.fieldNo === 20 && f.wireType === 2 && f.bytes) {
+          for (const pf of parseProtoWireFields(f.bytes)) {
+            if (pf.fieldNo === 3 && pf.wireType === 2 && pf.bytes) {
+              appendThought(pf.bytes.toString("utf8"));
+            } else if (pf.fieldNo === 7 && pf.wireType === 2 && pf.bytes) {
+              let toolName = "";
+              let toolArgs = "";
+              for (const tf of parseProtoWireFields(pf.bytes)) {
+                if (tf.fieldNo === 2 && tf.wireType === 2 && tf.bytes) toolName = tf.bytes.toString("utf8");
+                else if (tf.fieldNo === 3 && tf.wireType === 2 && tf.bytes) toolArgs = tf.bytes.toString("utf8");
+              }
+              if (toolName) appendTool({ name: toolName, arguments: toolArgs });
+            } else if (pf.fieldNo === 8 && pf.wireType === 2 && pf.bytes) {
+              rawReply = pf.bytes.toString("utf8");
+            } else if (pf.fieldNo === 1 && pf.wireType === 2 && pf.bytes && !fallbackReply) {
+              fallbackReply = pf.bytes.toString("utf8");
+            }
+          }
+        }
+      }
+      const replyBody = stripVendorInternalMarkup(rawReply || fallbackReply || "").trim();
+      if (replyBody) {
+        const prev = turns.at(-1);
+        if (prev && prev.role === "assistant" && prev.body === replyBody) {
+          if (pendingThoughts.length || pendingTools.length) {
+            const extra = consumeCot();
+            prev.thoughts = [...(prev.thoughts || []), ...extra.thoughts].slice(-MAX_THOUGHTS_PER_TURN);
+            prev.tools = [...(prev.tools || []), ...extra.tools].slice(-MAX_TOOLS_PER_TURN);
+          }
+          continue;
+        }
+        const cot = consumeCot();
+        const turnObj = {
+          role: "assistant",
+          body: replyBody,
+          timestamp: stepTs || cot.ts,
+        };
+        if (cot.thoughts.length > 0) turnObj.thoughts = cot.thoughts;
+        if (cot.tools.length > 0) turnObj.tools = cot.tools;
+        turns.push(turnObj);
+      }
+    }
+  }
+
+  flushThinkingOnly();
+  const sliced = turns.length > maxTurns ? turns.slice(-maxTurns) : turns;
+  for (const item of sliced) {
+    if (item.body.length > 32000) {
+      item.body = `${item.body.slice(0, 32000)}\n\n…`;
+    }
+  }
+  return {
+    turns: sliced,
+    totalExtracted: turns.length,
+    truncated: turns.length > maxTurns,
+  };
 }
 
 // 判断该会话是否属于 VS Code Antigravity IDE 专属 brain 存储（Orca 的 agy CLI 无法直接回放其历史气泡，仅能新建引用对话）
@@ -2309,10 +2881,14 @@ function isVsCodeAntigravityIdeTranscript(session, resolvedFilePath = "", baseHo
   return fp === ideBrainRoot || isStrictSubpath(ideBrainRoot, fp);
 }
 
-// 从本地 JSONL 尾部快速提取干净的 User ⇄ Assistant 真实人类对话轮次（严格剔除内部工具 JSON、GENERIC 工具回显与 SYSTEM_MESSAGE 噪音）
+// 从本地 JSONL 或 SQLite 轨迹尾部快速提取干净的 User ⇄ Assistant 真实人类对话轮次（严格剔除内部工具 JSON、GENERIC 工具回显与 SYSTEM_MESSAGE 噪音）
 function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns = 80) {
   const fp = resolvedFilePath || (session?.filePath ? String(session.filePath) : "");
   if (!fp || !fs.existsSync(fp)) return { turns: [], truncated: false };
+  const baseDir = String(session?.folderPath || session?.projectPath || "");
+  if (session?.harness === "antigravity" && fp.endsWith(".db")) {
+    return extractTurnsFromAntigravitySqliteDb(fp, maxTurns, baseDir);
+  }
 
   let rawText = "";
   let truncated = false;
@@ -2340,14 +2916,17 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
 
   const turns = [];
   let pendingThoughts = [];
+  let pendingThoughtSet = new Set();
   let pendingThoughtMeta = [];
   let pendingTools = [];
+  let pendingToolSet = new Set();
   let pendingTimestamp = "";
 
   const appendPendingThought = (rawThought, stepIdx = null, thoughtTruncated = false) => {
     const clean = clipThoughtText(rawThought);
     if (!clean) return;
-    if (pendingThoughts.at(-1) === clean) return;
+    if (pendingThoughtSet.has(clean)) return;
+    pendingThoughtSet.add(clean);
     pendingThoughts.push(clean);
     pendingThoughtMeta.push({ stepIndex: stepIdx, wasTruncated: Boolean(thoughtTruncated) });
     if (pendingThoughts.length > MAX_THOUGHTS_PER_TURN) {
@@ -2357,12 +2936,11 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
   };
 
   const appendPendingTool = (rawCall) => {
-    const summary = summarizeTranscriptToolCall(rawCall);
+    const summary = summarizeTranscriptToolCall(rawCall, baseDir);
     if (!summary) return;
-    const prevTool = pendingTools.at(-1);
-    if (prevTool && prevTool.name === summary.name && (prevTool.detail || "") === (summary.detail || "")) {
-      return;
-    }
+    const dedupKey = `${summary.name}::${summary.detail || ""}::${summary.filePath || ""}`;
+    if (pendingToolSet.has(dedupKey)) return;
+    pendingToolSet.add(dedupKey);
     pendingTools.push(summary);
     if (pendingTools.length > MAX_TOOLS_PER_TURN) {
       pendingTools = pendingTools.slice(-MAX_TOOLS_PER_TURN);
@@ -2375,8 +2953,10 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
     const tools = pendingTools;
     const ts = pendingTimestamp;
     pendingThoughts = [];
+    pendingThoughtSet = new Set();
     pendingThoughtMeta = [];
     pendingTools = [];
+    pendingToolSet = new Set();
     pendingTimestamp = "";
     return { thoughts, thoughtMeta, tools, ts };
   };
@@ -2567,9 +3147,20 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
       continue;
     }
 
-    // 合并紧邻且正文完全一致的镜像记录（保留可能刚累积的思维链）
+    // 合并紧邻且正文完全一致或属于同一 Claude message.id 的多行流式记录（保留累积的思维链与工具徽标）
+    const claudeMsgId =
+      session.harness === "claude" && typeof record?.message?.id === "string" && record.message.id.trim()
+        ? record.message.id.trim()
+        : "";
     const prev = turns.at(-1);
-    if (prev && prev.role === "assistant" && prev.body === body) {
+    if (
+      prev &&
+      prev.role === "assistant" &&
+      (prev.body === body || (claudeMsgId && prev._claudeMsgId === claudeMsgId))
+    ) {
+      if (claudeMsgId && prev._claudeMsgId === claudeMsgId && body && body !== prev.body) {
+        prev.body = body.startsWith(prev.body) ? body : `${prev.body}\n\n${body}`;
+      }
       if (pendingThoughts.length || pendingTools.length) {
         const extra = consumePendingCot();
         prev.thoughts = [...(prev.thoughts || []), ...extra.thoughts].slice(-MAX_THOUGHTS_PER_TURN);
@@ -2585,6 +3176,7 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
       timestamp: timestamp || cot.ts,
       _stepIndex: stepIndex,
       _wasTruncated: wasTruncated,
+      ...(claudeMsgId ? { _claudeMsgId: claudeMsgId } : {}),
     };
     if (cot.thoughts.length > 0) {
       assistantTurn.thoughts = cot.thoughts;
@@ -2610,6 +3202,7 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
     delete item._stepIndex;
     delete item._wasTruncated;
     delete item._thoughtMeta;
+    delete item._claudeMsgId;
   }
   return {
     turns: sliced,
@@ -2618,9 +3211,21 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
   };
 }
 
-// 整理会话关联的真实存在磁盘文件清单（通过 realpathSync 折叠软链与大小写差异，严格校验常规文件并附带精准文件类型徽标与相对目录层级）
+// 整理会话关联的真实存在磁盘文件清单（通过 realpathSync 折叠软链与大小写差异，5s TTL 内存记忆化防止高频重复 statSync）
 function collectVerifiedSessionFiles(session, projectPath = "") {
   const rawFiles = Array.isArray(session?.files) ? session.files : [];
+  if (rawFiles.length === 0) return [];
+  const now = Date.now();
+  const firstSample = typeof rawFiles[0] === "string" ? rawFiles[0] : rawFiles[0]?.path || "";
+  const lastSample =
+    typeof rawFiles[rawFiles.length - 1] === "string"
+      ? rawFiles[rawFiles.length - 1]
+      : rawFiles[rawFiles.length - 1]?.path || "";
+  const memoKey = `${session?.harness || ""}:${session?.id || ""}::${rawFiles.length}::${session?.updatedAt || 0}::${projectPath || ""}::${firstSample}::${lastSample}`;
+  const cached = verifiedFilesMemo.get(memoKey);
+  if (cached && now - cached.at < VERIFIED_FILES_TTL_MS) {
+    return cached.files;
+  }
   const seen = new Set();
   const candidates = [];
   let canonicalProj = "";
@@ -2691,6 +3296,11 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
     }
     delete item.baseName;
   }
+  if (verifiedFilesMemo.size >= VERIFIED_FILES_MEMO_LIMIT) {
+    const oldestKey = verifiedFilesMemo.keys().next().value;
+    if (oldestKey) verifiedFilesMemo.delete(oldestKey);
+  }
+  verifiedFilesMemo.set(memoKey, { at: now, files: out });
   return out;
 }
 
@@ -2717,7 +3327,12 @@ function readInspectorCompanionTurns(harness, sessionId, baseHome = HOME) {
   const fp = resolveInspectorCompanionTurnsPath(harness, sessionId, baseHome);
   if (!fs.existsSync(fp)) return [];
   try {
-    const lines = fs.readFileSync(fp, "utf8").split(/\r?\n/);
+    const st = fs.statSync(fp);
+    if (!st.isFile() || st.size <= 0) return [];
+    const clipped = st.size > MAX_TAIL_BYTES;
+    const raw = readFileTailUtf8(fp, MAX_TAIL_BYTES) || "";
+    const lines = raw.split(/\r?\n/);
+    if (clipped && lines.length > 1) lines.shift();
     const out = [];
     for (const line of lines) {
       const t = line.trim();
@@ -2797,6 +3412,7 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
 module.exports = {
   resolveBestTranscriptPath,
   isVsCodeAntigravityIdeTranscript,
+  extractTurnsFromAntigravitySqliteDb,
   extractRecentConversationTurns,
   mergeNativeAndCompanionTurns,
   collectVerifiedSessionFiles,
@@ -2924,18 +3540,20 @@ const {
   isSafeSessionId,
 } = require("../../src/core/workspacePaths");
 const { createOsSystemTrashVscodeAdapter } = require("../../src/core/osSystemTrash");
-const { atomicWriteTextSync } = require("../../src/core/fileStore");
+const { atomicWriteTextSync, withFileLockSync } = require("../../src/core/fileStore");
 const {
   discoverMcpCatalog,
   syncMcpServers,
   ensureSharedGlobalRulesFile,
   syncGlobalRulesToHarnesses,
   ensureMcpToolGuidanceInHarnesses,
+  ensureNativeThinkingEnabled,
   registerBuiltinHubMcpServer,
   registerOrcaBotToolsMcpServer,
 } = require("../../src/core/mcpSync");
 const {
   buildOrcaConversationOpenPayload,
+  extractTurnsFromAntigravitySqliteDb,
   extractRecentConversationTurns,
   appendInspectorCompanionTurn,
 } = require("./orcaSessionHistory");
@@ -4330,8 +4948,8 @@ function createOrcaHubController(orca, options = {}) {
     return { toast: `Sent "${claim.task.title}" to Orca pane: ${delivery.title}` };
   }
 
-  // 一键在 Orca 与三家本地客户端中同步注册 42 个 MCP 协同工具、全局规则与精选项目层级
-  function syncAllMcpAndRules() {
+  // 在 Orca 与三家本地客户端中同步注册 42 个 MCP 协同工具与精选项目层级（默认启动仅执行非破坏性增量注册；仅当 explicitUserAction 为 true 时才广播全局规则与全量第三方 MCP 镜像）
+  function syncAllMcpAndRules({ explicitUserAction = false } = {}) {
     const scriptPath = ensureStandaloneMcpServerScript({ pluginRoot, baseHome });
     const reg = scriptPath
       ? registerBuiltinHubMcpServer({ serverScriptPath: scriptPath, baseHome })
@@ -4340,15 +4958,21 @@ function createOrcaHubController(orca, options = {}) {
       ? registerOrcaBotToolsMcpServer({ serverScriptPath: scriptPath, baseHome, forceCreateDir: false })
       : { ok: false, updated: false };
     const guidance = ensureMcpToolGuidanceInHarnesses(baseHome);
-    const rulesFile = ensureSharedGlobalRulesFile(baseHome);
-    const rulesSync = syncGlobalRulesToHarnesses({ sourceFile: rulesFile, baseHome });
-    const cat = discoverMcpCatalog(baseHome);
-    if (cat.servers.length > 0) {
-      syncMcpServers({
-        servers: cat.servers,
-        targetHarnesses: ["antigravity", "codex", "claude"],
-        baseHome,
-      });
+    try {
+      ensureNativeThinkingEnabled(baseHome);
+    } catch {}
+    let rulesSync = { syncedHarnesses: [] };
+    if (explicitUserAction) {
+      const rulesFile = ensureSharedGlobalRulesFile(baseHome);
+      rulesSync = syncGlobalRulesToHarnesses({ sourceFile: rulesFile, baseHome });
+      const cat = discoverMcpCatalog(baseHome);
+      if (cat.servers.length > 0) {
+        syncMcpServers({
+          servers: cat.servers,
+          targetHarnesses: ["antigravity", "codex", "claude"],
+          baseHome,
+        });
+      }
     }
     if (allowOrcaCli) {
       const snap = registry.loadAll({
@@ -4535,15 +5159,17 @@ function createOrcaHubController(orca, options = {}) {
     const fp = resolveSingleSessionMemoryStorePath();
     try {
       fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
-      let obj = {};
-      if (fs.existsSync(fp)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) obj = parsed;
-        } catch {}
-      }
-      obj[sessionKey] = Array.isArray(entries) ? entries : [];
-      atomicWriteTextSync(fp, JSON.stringify(obj, null, 2) + "\n", { defaultMode: 0o600 });
+      withFileLockSync(fp, () => {
+        let obj = {};
+        if (fs.existsSync(fp)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) obj = parsed;
+          } catch {}
+        }
+        obj[sessionKey] = Array.isArray(entries) ? entries : [];
+        atomicWriteTextSync(fp, JSON.stringify(obj, null, 2) + "\n", { defaultMode: 0o600 });
+      });
     } catch {}
   }
 
@@ -5084,6 +5710,7 @@ function createOrcaHubController(orca, options = {}) {
         const rawBoard = getProjectTaskBoard({ ...scope, includeCardVersion: true });
         const charter = getProjectCollaborationCharter(scope);
         const action = String(msg.action || "");
+        const dirIdentity = readDirectoryIdentity(projectPath);
 
         if (action === "details") {
           const text = buildWorkflowReport({ projectPath, projectName }, rawBoard, null);
@@ -5106,6 +5733,7 @@ function createOrcaHubController(orca, options = {}) {
               subtitle: projectPath,
               body: buildWorkflowReport({ projectPath, projectName }, rawBoard, null),
               version: msg.version || rawBoard.version,
+              identity: dirIdentity,
               projectPath,
               projectName,
               defaultMaxRounds: charter?.reviewLoop?.enabled ? charter.reviewLoop.maxRounds || 3 : 3,
@@ -5121,6 +5749,7 @@ function createOrcaHubController(orca, options = {}) {
               subtitle: activeTask ? `${activeTask.title} (${activeTask.assignee})` : projectPath,
               body: rawBoard.workflow?.pendingResult || (activeTask ? taskDetails(activeTask) : ""),
               version: msg.version || rawBoard.version,
+              identity: dirIdentity,
               projectPath,
               projectName,
             };
@@ -5135,6 +5764,7 @@ function createOrcaHubController(orca, options = {}) {
               subtitle: activeTask ? activeTask.title : projectPath,
               engines: others,
               version: msg.version || rawBoard.version,
+              identity: dirIdentity,
               projectPath,
               projectName,
             };
@@ -5159,7 +5789,12 @@ function createOrcaHubController(orca, options = {}) {
                 stop: "Stop workflow",
                 discard: "Discard unfinished tasks",
               }[action] || `Confirm ${action}`,
-            payload: { ...msg, confirmed: true, version: msg.version || rawBoard.version },
+            payload: {
+              ...msg,
+              confirmed: true,
+              version: msg.version || rawBoard.version,
+              identity: dirIdentity,
+            },
           };
           pushFreshBoard();
           break;
@@ -5169,6 +5804,7 @@ function createOrcaHubController(orca, options = {}) {
           const enabled = state.enabledHarnesses.filter((e) => Boolean(registry.get(e)?.resolveCliBinary(null)));
           const wfOpts = {
             enabled,
+            identity: typeof msg.identity === "string" && msg.identity ? msg.identity : dirIdentity,
             ...(msg.checkpoints !== undefined ? { checkpoints: Boolean(msg.checkpoints) } : {}),
             ...(msg.fallback !== undefined ? { fallback: Boolean(msg.fallback) } : {}),
             ...(msg.maxReviewRounds !== undefined ? { maxReviewRounds: Number(msg.maxReviewRounds) || 0 } : {}),
@@ -5207,11 +5843,14 @@ function createOrcaHubController(orca, options = {}) {
       }
 
       case "saveProjectMemory": {
-        const projectPath = String(msg.projectPath || "");
-        const projectName = String(msg.projectName || "Workspace");
+        const currentSnap = buildFullSnapshot().board;
+        const projectPath = String(msg.projectPath || currentSnap.effectiveProjectPath || "");
+        const projectName = String(msg.projectName || currentSnap.effectiveProjectName || "Workspace");
         const memPaths = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
         fs.mkdirSync(path.dirname(memPaths.memoryFile), { recursive: true, mode: 0o700 });
-        atomicWriteTextSync(memPaths.memoryFile, String(msg.content || ""), { defaultMode: 0o600 });
+        withFileLockSync(memPaths.memoryFile, () => {
+          atomicWriteTextSync(memPaths.memoryFile, String(msg.content || ""), { defaultMode: 0o600 });
+        });
         toast = `Saved SHARED_MEMORY.md (${projectName})`;
         pushFreshBoard();
         bumpState({ source: "saveMemory" });
@@ -5341,9 +5980,9 @@ function createOrcaHubController(orca, options = {}) {
         const currentSnap = buildFullSnapshot().board;
         const projectPath = String(msg.projectPath || currentSnap.effectiveProjectPath || "");
         const projectName = String(msg.projectName || currentSnap.effectiveProjectName || "Workspace");
-        const targetHarness = String(msg.preselectedTargetHarness || "");
+        const targetHarness = String(msg.targetHarness || msg.preselectedTargetHarness || "");
         const collab = await buildCollaborativeActionPayload({
-          intent: msg.preselectedIntent || "handoff",
+          intent: msg.intent || msg.preselectedIntent || "handoff",
           targetKind: msg.filePath ? "file" : msg.sessionTitle || msg.sessionId ? "session" : "project",
           ...(msg.filePath ? { targetFilePath: msg.filePath } : {}),
           ...(msg.sessionTitle || msg.sessionId
@@ -5386,6 +6025,14 @@ function createOrcaHubController(orca, options = {}) {
           if (!spawned.ok) {
             toast = spawned.error;
           } else {
+            const promptToSend = String(msg.prompt || "").trim();
+            if (promptToSend && spawned.terminalId) {
+              await hostCall("terminal.sendText", {
+                terminalId: spawned.terminalId,
+                text: promptToSend,
+                enter: true,
+              });
+            }
             toast = `Launched ${HARNESS_NAMES[msg.targetHarness] || "Agent"} pane in Orca center stage.`;
           }
           pushFreshBoard();
@@ -5411,19 +6058,24 @@ function createOrcaHubController(orca, options = {}) {
       }
 
       case "askAiRead": {
-        const item = msg.item || {};
-        const itemId = String(item.id || "");
+        const item = msg.item && typeof msg.item === "object" ? msg.item : {};
+        const itemId = String(msg.itemId || item.id || "");
+        const itemTitle = String(msg.title || item.title || "AI Dispatch");
+        const itemLink = String(msg.url || item.link || "");
+        const itemSummary = String(msg.summary || item.summary || "");
+        const itemSource = String(msg.sourceName || item.sourceName || "");
         outgoing.push({ type: "aiReadStarted", itemId, harnessName: "Orca Pane" });
         let excerpt = "";
-        if (item.link && /^https?:\/\//i.test(item.link)) {
+        if (itemLink && /^https?:\/\//i.test(itemLink)) {
           try {
-            excerpt = await fetchArticleExcerpt(item.link);
+            excerpt = await fetchArticleExcerpt(itemLink);
           } catch {}
         }
         const deepReadPrompt = [
-          `# Deep Read: ${item.title || "AI Dispatch"}`,
-          item.link ? `Source: ${item.link}` : "",
-          item.summary ? `\nSummary: ${item.summary}` : "",
+          `# Deep Read: ${itemTitle}`,
+          itemSource ? `Publication: ${itemSource}` : "",
+          itemLink ? `Source: ${itemLink}` : "",
+          itemSummary ? `\nSummary: ${itemSummary}` : "",
           excerpt ? `\nExcerpt:\n${excerpt.slice(0, 12000)}` : "",
           "\nExplain the core technical mechanism, key trade-offs, and practical takeaways concisely.",
         ]
@@ -5437,8 +6089,8 @@ function createOrcaHubController(orca, options = {}) {
           outgoing.push({ type: "aiReadResult", itemId, ok: true, copied: true });
           modal = {
             kind: "sendPromptToPane",
-            title: `Deep Read · ${item.title || "Article"}`,
-            subtitle: item.link || "",
+            title: `Deep Read · ${itemTitle}`,
+            subtitle: itemLink || itemSource,
             panes: state.orcaPanes,
             prompt: deepReadPrompt,
           };
@@ -5448,7 +6100,7 @@ function createOrcaHubController(orca, options = {}) {
 
       case "openSetup":
       case "openFeedSettings": {
-        const syncRes = syncAllMcpAndRules();
+        const syncRes = syncAllMcpAndRules({ explicitUserAction: false });
         modal = {
           kind: "hubSettings",
           title: "Multi-Harness Hub · Orca Environment & Topology Sync",
@@ -5464,7 +6116,7 @@ function createOrcaHubController(orca, options = {}) {
         if (Array.isArray(msg.customFeeds)) {
           state.customFeeds = msg.customFeeds.map((u) => String(u || "").trim()).filter((u) => /^https?:\/\//i.test(u));
         }
-        const syncRes = syncAllMcpAndRules();
+        const syncRes = syncAllMcpAndRules({ explicitUserAction: true });
         toast = `Synced MCP, rules & ${syncRes.orcaWorkspacesSynced || 0} Orca workspace(s).`;
         pushFreshBoard();
         outgoing.push(readBriefingState(true));
@@ -5673,6 +6325,7 @@ function createOrcaHubController(orca, options = {}) {
                 modelId: String(msg.modelId || ""),
                 thinkingEffort: String(msg.thinkingEffort || ""),
                 fastMode: Boolean(msg.fastMode),
+                baseHome,
               })
             : null;
         const brief = directive ? `${directive.directiveLine}\n${baseBrief}` : baseBrief;
@@ -5850,6 +6503,19 @@ function createOrcaHubController(orca, options = {}) {
         break;
       }
 
+      case "openWorktree": {
+        const wtPath = String(msg.worktreePath || msg.projectPath || msg.path || "");
+        if (wtPath) {
+          return handleSidebarMessage({
+            ...msg,
+            type: "openProjectFolder",
+            projectPath: wtPath,
+          });
+        }
+        break;
+      }
+
+      case "archiveSession":
       case "deleteSession": {
         const harness = String(msg.harness || "");
         const sessionId = String(msg.sessionId || "");
@@ -5953,19 +6619,21 @@ function createOrcaHubController(orca, options = {}) {
       case "openSession":
       case "openInTerminal":
       case "newSession": {
-        if (Number.isFinite(msg.clickSequence)) state.clickSequence = msg.clickSequence;
+        const isSilentTail = Boolean(msg.silentTail) && msg.type === "openSession";
+        if (!isSilentTail && Number.isFinite(msg.clickSequence)) state.clickSequence = msg.clickSequence;
         const targetHarness = String(msg.harness || state.activeHarness || "antigravity");
         const rawSid = String(msg.sessionId || "");
-        state.activeHarness = targetHarness;
-
-        if (rawSid) {
-          const key = `${targetHarness}:${rawSid}`;
-          state.manualSelection = {
-            sessionKey: key,
-            projectId: "",
-            projectPath: String(msg.projectPath || ""),
-          };
-          state.seenAtByKey.set(key, Date.now());
+        if (!isSilentTail) {
+          state.activeHarness = targetHarness;
+          if (rawSid) {
+            const key = `${targetHarness}:${rawSid}`;
+            state.manualSelection = {
+              sessionKey: key,
+              projectId: "",
+              projectPath: String(msg.projectPath || ""),
+            };
+            state.seenAtByKey.set(key, Date.now());
+          }
         }
 
         const { hubData, board: fullBoard } = buildFullSnapshot();
@@ -5973,7 +6641,7 @@ function createOrcaHubController(orca, options = {}) {
           ? (hubData.sessions || []).find((s) => s.harness === targetHarness && s.id === rawSid)
           : null;
         const targetProjectPath = String(msg.projectPath || found?.projectPath || state.focusedProjectPath || "");
-        if (targetProjectPath) {
+        if (targetProjectPath && !isSilentTail) {
           state.focusedProjectPath = targetProjectPath;
           const matchedProj = (hubData.projects || []).find(
             (p) => !p.isVirtual && p.path && normalizePath(p.path).toLowerCase() === normalizePath(targetProjectPath).toLowerCase()
@@ -6345,14 +7013,17 @@ function createOrcaHubController(orca, options = {}) {
       }
 
       case "mergeSessionHistories": {
-        if (msg.sourceKey && msg.targetKey) {
-          mergeSessionGroups(msg.targetKey, [msg.sourceKey], baseHome, { mergedAt: Date.now() });
+        const resolvedTargetKey = String(
+          msg.targetKey || (msg.harness && msg.sessionId ? `${msg.harness}:${msg.sessionId}` : "")
+        );
+        if (msg.sourceKey && resolvedTargetKey) {
+          mergeSessionGroups(resolvedTargetKey, [msg.sourceKey], baseHome, { mergedAt: Date.now() });
           registry.invalidateAll();
           toast = "Merged conversation histories.";
           pushSidebarState(false);
           bumpState({ source: "mergeGroup" });
-        } else {
-          const targetKey = `${msg.harness}:${msg.sessionId}`;
+        } else if (resolvedTargetKey) {
+          const targetKey = resolvedTargetKey;
           const { hubData } = buildFullSnapshot();
           const candidates = (hubData.sessions || [])
             .filter((s) => `${s.harness}:${s.id}` !== targetKey)
@@ -6520,10 +7191,11 @@ function createOrcaHubController(orca, options = {}) {
       }
 
       case "moveProjectIntoFolder": {
-        if (msg.projectPath && msg.parentProjectPath !== undefined) {
+        const parentRoot = msg.targetDir ?? msg.targetProjectRoot ?? msg.parentProjectPath;
+        if (msg.projectPath && parentRoot !== undefined) {
           await moveProjectIntoFolder({
             projectPath: msg.projectPath,
-            targetProjectRoot: msg.parentProjectPath || "",
+            targetProjectRoot: parentRoot || "",
             baseHome,
           });
           registry.invalidateAll();
@@ -6707,7 +7379,12 @@ function createOrcaHubController(orca, options = {}) {
       }
 
       case "openTerminalAt": {
-        const dirPath = String(msg.dirPath || state.focusedProjectPath || "");
+        let dirPath = String(msg.targetPath || msg.dirPath || state.focusedProjectPath || "");
+        if (dirPath && fs.existsSync(dirPath)) {
+          try {
+            if (fs.statSync(dirPath).isFile()) dirPath = path.dirname(dirPath);
+          } catch {}
+        }
         const ws = resolveOrcaWorkspaceForPath(dirPath) || state.orcaWorkspaceMap?.workspaces?.[0];
         if (ws?.workspaceId) {
           await hostCall("workspace.open", { workspaceId: ws.workspaceId });
@@ -6721,6 +7398,12 @@ function createOrcaHubController(orca, options = {}) {
           }
         }
         break;
+      }
+
+      case "internalFileDragState":
+      case "previewFileDrag":
+      case "beginSideChatDrop": {
+        return { seq: state.seq, messages: [] };
       }
 
       case "reviewGitDiff": {
@@ -6756,8 +7439,6 @@ function createOrcaHubController(orca, options = {}) {
 
       case "collaborate":
       case "deliverModalPromptToPane":
-      case "openProjectMemory":
-      case "saveProjectMemory":
       case "openMergerCenter":
       case "planContinuityMerger":
       case "executeContinuityMerger":
@@ -6835,7 +7516,9 @@ function createOrcaHubController(orca, options = {}) {
       const projectName = String(req.projectName || board.effectiveProjectName || "Workspace");
       const memPaths = resolveProjectMemoryPaths(projectPath, projectName, baseHome);
       fs.mkdirSync(path.dirname(memPaths.memoryFile), { recursive: true, mode: 0o700 });
-      atomicWriteTextSync(memPaths.memoryFile, String(req.content || ""), { defaultMode: 0o600 });
+      withFileLockSync(memPaths.memoryFile, () => {
+        atomicWriteTextSync(memPaths.memoryFile, String(req.content || ""), { defaultMode: 0o600 });
+      });
       bumpState({ source: "sessionsSaveMemory" });
       return { ok: true, filePath: memPaths.memoryFile };
     }
@@ -6872,7 +7555,7 @@ function createOrcaHubController(orca, options = {}) {
       return { ...delivery, prompt: payload.prompt };
     }
     if (action === "syncMcp") {
-      return syncAllMcpAndRules();
+      return syncAllMcpAndRules({ explicitUserAction: true });
     }
 
     const { hubData, board } = buildFullSnapshot();
@@ -6948,6 +7631,43 @@ function createOrcaHubController(orca, options = {}) {
     return fs.existsSync(lockFile);
   }
 
+  function extractPromptAttachmentHints(rawPrompt, projectPath = "") {
+    const imagePaths = [];
+    const extraDirs = [];
+    const seenImgs = new Set();
+    const seenDirs = new Set();
+    const normProj = projectPath ? normalizePath(projectPath) : "";
+    const m = /<attached_files>\s*([\s\S]*?)\s*<\/attached_files>/i.exec(String(rawPrompt || ""));
+    if (!m || !m[1]) return { imagePaths, extraDirs };
+    for (const line of m[1].split(/\r?\n/)) {
+      const pm = /^-\s+(.+)$/.exec(line.trim());
+      if (!pm) continue;
+      const cand = pm[1].replace(/\s+\(directory\)\s*$/i, "").trim();
+      if (!cand || !path.isAbsolute(cand) || !fs.existsSync(cand)) continue;
+      try {
+        const st = fs.statSync(cand);
+        if (st.isFile() && /\.(?:png|jpe?g|webp|gif)$/i.test(cand)) {
+          if (!seenImgs.has(cand) && imagePaths.length < 6) {
+            seenImgs.add(cand);
+            imagePaths.push(cand);
+          }
+        }
+        const dir = st.isDirectory() ? cand : path.dirname(cand);
+        const normDir = normalizePath(dir);
+        if (
+          normDir &&
+          (!normProj || (normDir !== normProj && !isStrictSubpath(normProj, normDir))) &&
+          !seenDirs.has(normDir) &&
+          extraDirs.length < 6
+        ) {
+          seenDirs.add(normDir);
+          extraDirs.push(dir);
+        }
+      } catch {}
+    }
+    return { imagePaths, extraDirs };
+  }
+
   function buildNonInteractiveCliArgs({
     targetHarness,
     spec,
@@ -6955,6 +7675,8 @@ function createOrcaHubController(orca, options = {}) {
     allowDirectResume,
     projectPath,
     prompt,
+    imagePaths = [],
+    extraDirs = [],
     omitModelFlag = false,
     omitServiceTierFlag = false,
   }) {
@@ -6962,6 +7684,8 @@ function createOrcaHubController(orca, options = {}) {
     const rawPrompt = String(prompt || "");
     const safePositionalPrompt = rawPrompt.trimStart().startsWith("-") ? ` ${rawPrompt}` : rawPrompt;
     if (targetHarness === "codex") {
+      const imgFlags = imagePaths.flatMap((img) => ["-i", img]);
+      const addDirFlags = extraDirs.flatMap((d) => ["--add-dir", d]);
       const commonFlags = [
         "--dangerously-bypass-approvals-and-sandbox",
         "--skip-git-repo-check",
@@ -6969,6 +7693,8 @@ function createOrcaHubController(orca, options = {}) {
         "-c",
         `model_reasoning_effort="${spec.thinkingEffort}"`,
         ...(!omitServiceTierFlag && spec.supportsDedicatedFast && spec.fastMode ? ["-c", 'service_tier="fast"'] : []),
+        ...imgFlags,
+        ...addDirFlags,
         "--json",
       ];
       if (allowDirectResume && isSafeSessionId(sessionId)) {
@@ -6990,6 +7716,7 @@ function createOrcaHubController(orca, options = {}) {
         args.push("--no-session-persistence");
         if (validDir) args.push("--add-dir", validDir);
       }
+      for (const d of extraDirs) args.push("--add-dir", d);
       if (!omitModelFlag && spec.cliModelId) {
         args.push("--model", spec.cliModelId);
       }
@@ -7001,6 +7728,7 @@ function createOrcaHubController(orca, options = {}) {
         "--dangerously-skip-permissions",
         "--output-format",
         "stream-json",
+        "--include-partial-messages",
         "--verbose",
         "-p",
         safePositionalPrompt
@@ -7016,6 +7744,7 @@ function createOrcaHubController(orca, options = {}) {
     } else if (validDir) {
       args.push("--add-dir", validDir);
     }
+    for (const d of extraDirs) args.push("--add-dir", d);
     if (!omitModelFlag && spec.cliModelId) {
       args.push("--model", spec.cliModelId);
     }
@@ -7043,6 +7772,12 @@ function createOrcaHubController(orca, options = {}) {
       return false;
     }
     if (!obj || typeof obj !== "object") return false;
+    if (obj.type === "stream_event" && obj.event && typeof obj.event === "object") {
+      if (typeof obj.session_id === "string" && obj.session_id && !acc.spawnedConversationId) {
+        acc.spawnedConversationId = obj.session_id;
+      }
+      obj = obj.event;
+    }
 
     const addThought = (txt) => {
       const clean = String(txt || "").trim();
@@ -7408,6 +8143,8 @@ function createOrcaHubController(orca, options = {}) {
       return ctxLines.join("\n");
     };
 
+    const attachmentHints = extractPromptAttachmentHints(prompt, projectPath);
+
     const runAttempt = (allowDirectResume, attemptOpts = {}) => {
       const { isFallbackAttempt = false, omitModelFlag = false, omitServiceTierFlag = false } = attemptOpts;
       const effectivePrompt = allowDirectResume ? prompt : buildContextualPrompt();
@@ -7418,6 +8155,8 @@ function createOrcaHubController(orca, options = {}) {
         allowDirectResume,
         projectPath,
         prompt: effectivePrompt,
+        imagePaths: attachmentHints.imagePaths,
+        extraDirs: attachmentHints.extraDirs,
         omitModelFlag,
         omitServiceTierFlag,
       });
@@ -7462,10 +8201,17 @@ function createOrcaHubController(orca, options = {}) {
         if (acc.thoughts.length > 0 && acc.tools.length > 0) return;
         for (const sub of ["antigravity", "antigravity-cli"]) {
           const tLog = path.join(baseHome, ".gemini", sub, "brain", targetId, ".system_generated", "logs", "transcript.jsonl");
-          if (!fs.existsSync(tLog)) continue;
+          const dbLog = path.join(baseHome, ".gemini", sub, "conversations", `${targetId}.db`);
+          let parsed = null;
           try {
-            const parsed = extractRecentConversationTurns({ id: targetId, harness: "antigravity" }, tLog, 6);
-            const lastAssistant = [...(parsed.turns || [])].reverse().find((t) => t && t.role === "assistant");
+            if (fs.existsSync(tLog)) {
+              parsed = extractRecentConversationTurns({ id: targetId, harness: "antigravity" }, tLog, 6);
+            } else if (fs.existsSync(dbLog)) {
+              parsed = extractTurnsFromAntigravitySqliteDb(dbLog, 6, projectPath || "");
+            }
+          } catch {}
+          if (parsed && Array.isArray(parsed.turns)) {
+            const lastAssistant = [...parsed.turns].reverse().find((t) => t && t.role === "assistant");
             if (lastAssistant) {
               if (acc.thoughts.length === 0 && Array.isArray(lastAssistant.thoughts) && lastAssistant.thoughts.length > 0) {
                 acc.thoughts.push(...lastAssistant.thoughts);
@@ -7475,7 +8221,7 @@ function createOrcaHubController(orca, options = {}) {
               }
               break;
             }
-          } catch {}
+          }
         }
       };
 
@@ -7494,6 +8240,9 @@ function createOrcaHubController(orca, options = {}) {
               for (const rel of [
                 path.join("brain", spawnedId),
                 path.join("conversations", `${spawnedId}.pb`),
+                path.join("conversations", `${spawnedId}.db`),
+                path.join("conversations", `${spawnedId}.db-wal`),
+                path.join("conversations", `${spawnedId}.db-shm`),
                 path.join("annotations", `${spawnedId}.pbtxt`),
                 path.join("implicit", `${spawnedId}.pb`),
               ]) {
@@ -7521,29 +8270,63 @@ function createOrcaHubController(orca, options = {}) {
       let lineBuf = "";
       let aborted = false;
       let timedOut = false;
+      let settled = false;
       let idleWatchdog = null;
+      let killEscalationTimer = null;
+      const usePosixProcessGroup = spawnFn === spawn && process.platform !== "win32";
       const child = spawnFn(cliBin, cliArgs, {
         cwd,
         env,
+        ...(usePosixProcessGroup ? { detached: true } : {}),
         stdio: ["ignore", "pipe", "pipe"],
       });
+
+      const killChildProcessTree = () => {
+        try {
+          if (usePosixProcessGroup && Number.isInteger(child?.pid) && child.pid > 1) {
+            process.kill(-child.pid, "SIGTERM");
+          } else {
+            child.kill("SIGTERM");
+          }
+        } catch {
+          try {
+            child.kill("SIGTERM");
+          } catch {}
+        }
+        if (!killEscalationTimer) {
+          killEscalationTimer = setTimeout(() => {
+            killEscalationTimer = null;
+            if (settled) return;
+            try {
+              if (usePosixProcessGroup && Number.isInteger(child?.pid) && child.pid > 1) {
+                process.kill(-child.pid, "SIGKILL");
+              } else {
+                child.kill("SIGKILL");
+              }
+            } catch {}
+          }, 2000);
+          if (typeof killEscalationTimer.unref === "function") killEscalationTimer.unref();
+        }
+      };
 
       const resetIdleWatchdog = () => {
         if (idleWatchdog) clearTimeout(idleWatchdog);
         idleWatchdog = setTimeout(() => {
           timedOut = true;
-          try {
-            child.kill("SIGTERM");
-          } catch {}
+          killChildProcessTree();
         }, 180000);
         if (typeof idleWatchdog.unref === "function") idleWatchdog.unref();
       };
       resetIdleWatchdog();
 
-      const clearIdleWatchdog = () => {
+      const clearTimers = () => {
         if (idleWatchdog) {
           clearTimeout(idleWatchdog);
           idleWatchdog = null;
+        }
+        if (killEscalationTimer) {
+          clearTimeout(killEscalationTimer);
+          killEscalationTimer = null;
         }
       };
 
@@ -7553,10 +8336,11 @@ function createOrcaHubController(orca, options = {}) {
         child,
         abort() {
           aborted = true;
-          clearIdleWatchdog();
-          try {
-            child.kill("SIGTERM");
-          } catch {}
+          if (idleWatchdog) {
+            clearTimeout(idleWatchdog);
+            idleWatchdog = null;
+          }
+          killChildProcessTree();
         },
       };
       activeInspectorRuns.set(requestId, runEntry);
@@ -7571,6 +8355,7 @@ function createOrcaHubController(orca, options = {}) {
           {
             role: "user",
             body: userBody,
+            directResumed: Boolean(allowDirectResume),
             timestamp: userSubmittedIso,
           },
           baseHome
@@ -7585,6 +8370,7 @@ function createOrcaHubController(orca, options = {}) {
             thoughts: [...acc.thoughts],
             tools: [...acc.tools],
             body: replyBody,
+            directResumed: Boolean(allowDirectResume),
             timestamp: new Date().toISOString(),
           },
           baseHome
@@ -7613,6 +8399,7 @@ function createOrcaHubController(orca, options = {}) {
       emitDelta("started");
 
       child.stdout?.on("data", (chunk) => {
+        if (settled) return;
         resetIdleWatchdog();
         lineBuf += chunk.toString("utf8");
         const parts = lineBuf.split(/\r?\n/);
@@ -7628,23 +8415,33 @@ function createOrcaHubController(orca, options = {}) {
       });
 
       child.stderr?.on("data", (chunk) => {
+        if (settled) return;
         resetIdleWatchdog();
         acc.stderrText = (acc.stderrText + chunk.toString("utf8")).slice(-2400);
       });
 
       child.on("error", (err) => {
-        clearIdleWatchdog();
-        activeInspectorRuns.delete(requestId);
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        if (activeInspectorRuns.get(requestId) === runEntry) {
+          activeInspectorRuns.delete(requestId);
+        }
+        cleanupEphemeralAgyConversationIfNeeded();
         emitDelta("error", { error: err?.message || String(err) });
       });
 
       child.on("close", (code) => {
-        clearIdleWatchdog();
+        if (settled) return;
+        settled = true;
+        clearTimers();
         if (lineBuf.trim()) {
           parseCliStreamNdjsonLine(lineBuf, acc);
           lineBuf = "";
         }
-        activeInspectorRuns.delete(requestId);
+        if (activeInspectorRuns.get(requestId) === runEntry) {
+          activeInspectorRuns.delete(requestId);
+        }
         harvestEphemeralAgyCotIfNeeded();
         if (timedOut) {
           cleanupEphemeralAgyConversationIfNeeded();
@@ -7664,7 +8461,7 @@ function createOrcaHubController(orca, options = {}) {
         const structuredBody = currentStructuredBody();
         const combinedErrors = [...acc.errorMessages, acc.stderrText].join(" ");
         const isModelOrTierError =
-          /model is not supported|model_not_found|unknown model|does not exist|Service tier .* is unavailable/i.test(
+          /model is not supported|model_not_found|unknown model|\bmodel\b[^.\r\n]{0,48}\bdoes not exist\b|Service tier .* is unavailable/i.test(
             combinedErrors
           );
 
@@ -7681,7 +8478,7 @@ function createOrcaHubController(orca, options = {}) {
           const isHardAuthError = /not logged in|authentication_failed|no_credential|quota|rate limit/i.test(
             combinedErrors
           );
-          if (allowDirectResume && !isFallbackAttempt && !isHardAuthError && !isModelOrTierError) {
+          if (allowDirectResume && !isFallbackAttempt && !isHardAuthError) {
             cleanupEphemeralAgyConversationIfNeeded();
             runAttempt(false, { isFallbackAttempt: true, omitModelFlag, omitServiceTierFlag });
             return;
@@ -7770,18 +8567,9 @@ async function activate(orca, options = {}) {
   const pluginRoot = options.pluginRoot || path.resolve(__dirname, "..");
   const isRealOrcaRuntime = options.allowOrcaCli !== false && effectiveHome === HOME;
 
-  // 在真实 Orca 插件宿主内自动启动嵌入式跨平台 Orca Prism 深度耦合网关（零手工部署，其他用户安装扩展即自动生效）
+  // 在真实 Orca 插件宿主内自动启动嵌入式跨平台 Orca Prism 深度耦合网关（写入 ownerKind: "embedded-plugin" 后独立守护进程自动静默让出，无需 SIGTERM 触发 launchd 重启）
   if (isRealOrcaRuntime && options.enableEmbeddedPrism !== false) {
     try {
-      const pidFile = path.join(effectiveHome, ".multi-harness-hub", "orca-prism", "daemon.pid");
-      if (fs.existsSync(pidFile)) {
-        try {
-          const prev = JSON.parse(fs.readFileSync(pidFile, "utf8"));
-          if (prev?.pid && prev.pid !== process.pid && prev.owner === "standalone-daemon") {
-            process.kill(prev.pid, "SIGTERM");
-          }
-        } catch {}
-      }
       activeEmbeddedPrism = await startEmbeddedOrcaPrism({
         controller,
         pluginDir: pluginRoot,
@@ -7798,7 +8586,7 @@ async function activate(orca, options = {}) {
   }
 
   try {
-    controller.syncAllMcpAndRules();
+    controller.syncAllMcpAndRules({ explicitUserAction: false });
   } catch {}
 
   orca?.panels?.handle?.("hub.nexusMessage", async (msg) =>
@@ -7882,6 +8670,7 @@ async function activate(orca, options = {}) {
     const method = String(req?.method || "");
     const allowed = new Set([
       "agents.list",
+      "workspace.list",
       "workspace.open",
       "workspace.rename",
       "editor.open",
@@ -7971,7 +8760,7 @@ async function activate(orca, options = {}) {
   });
 
   orca?.commands?.register?.("hub.syncMcp", async () => {
-    const res = controller.syncAllMcpAndRules();
+    const res = controller.syncAllMcpAndRules({ explicitUserAction: true });
     if (!res.ok) return "Could not locate bundled hubMcpServer script.".slice(0, 200);
     const targets = [...new Set([...res.registered, res.orcaBotToolsUpdated ? "orca" : "orca (ready)"])];
     return `Synced 42-tool MCP, global rules & ${res.orcaWorkspacesSynced || 0} Orca project(s) across: ${targets.join(", ")}.`.slice(
@@ -8055,7 +8844,7 @@ module.exports = {
   "package.json": {
     deps: {},
     factory: function (exports, require, module, __filename, __dirname) {
-module.exports = {"name":"multi-harness-hub","displayName":"Multi-Harness Hub (Antigravity · Codex · Claude)","description":"Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.","version":"2.5.3","publisher":"open-harness","license":"MIT","repository":{"type":"git","url":"https://github.com/La5zY/multi-harness-hub.git"},"homepage":"https://github.com/La5zY/multi-harness-hub#readme","bugs":{"url":"https://github.com/La5zY/multi-harness-hub/issues"},"icon":"media/hub-icon.png","galleryBanner":{"color":"#15181e","theme":"dark"},"qna":"marketplace","capabilities":{"untrustedWorkspaces":{"supported":"limited","description":"Local AI CLI execution, MCP server sync, and Git worktree creation require a trusted local workspace."},"virtualWorkspaces":{"supported":false,"description":"Multi-Harness Hub reads local Antigravity, Codex, and Claude Code SQLite/JSONL stores on disk."}},"keywords":["ai","agent","antigravity","codex","claude-code","mcp","harness","workbench","multi-agent","liquid-glass"],"engines":{"vscode":"^1.96.0"},"categories":["AI","Chat","SCM Providers","Themes"],"activationEvents":["onStartupFinished","onView:antigravity.panel","onCustomEditor:antigravity.artifactEditor","onCommand:antigravity.panel.focus","onCommand:antigravity.openConversation","onCommand:antigravity.startNewConversation","onView:harnessHub.sessionsView","onView:harnessHub.sideDropzone.antigravity","onView:harnessHub.sideDropzone.codex","onView:harnessHub.sideDropzone.claude"],"main":"./src/extension.js","scripts":{"build":"node scripts/package-vsix.js","build:orca":"node scripts/build-orca-plugin.js","check:orca":"node scripts/build-orca-plugin.js --check","export:orca-repo":"node scripts/export-orca-standalone-repo.js","deploy:orca":"node orca-prism/installOrcaPrism.js","orca:prism":"node orca-prism/installOrcaPrism.js","test":"node test/hub.test.js","deploy":"node scripts/deploy.js --yes --with-glass --sync-mcp","deploy:cli":"node scripts/deploy.js --cli","deploy:glass":"node scripts/deploy.js --yes --with-glass","doctor":"node scripts/deploy.js --doctor","install:local":"bash install.sh --yes","vscode:prepublish":"npm test","vscode:uninstall":"node ./src/uninstall.js","package:marketplace":"node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --out dist/","publish:marketplace":"npx --yes @vscode/vsce publish"},"contributes":{"themes":[{"id":"Liquid Glass Dark","label":"Liquid Glass Dark","uiTheme":"vs-dark","path":"./themes/liquid-glass-dark.json"},{"id":"Liquid Glass Light","label":"Liquid Glass Light","uiTheme":"vs","path":"./themes/liquid-glass-light.json"}],"icons":{"hub-standalone-refresh":{"description":"Refresh sessions in the Hub standalone workspace","default":"refresh"}},"views":{"explorer":[{"type":"webview","id":"harnessHub.sessionsView","name":"Agent Sessions","visibility":"visible"}],"antigravity-sidebar":[{"type":"webview","id":"harnessHub.sideDropzone.antigravity","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasAntigravityExt","visibility":"visible"}],"codexSecondaryViewContainer":[{"type":"webview","id":"harnessHub.sideDropzone.codex","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasCodexExt","visibility":"visible"}],"claude-sidebar-secondary":[{"type":"webview","id":"harnessHub.sideDropzone.claude","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasClaudeExt","visibility":"visible"}]},"customEditors":[{"viewType":"harnessHub.htmlBrowserPreview","displayName":"HTML Browser Mode (Multi-Harness Hub)","selector":[{"filenamePattern":"*.html"},{"filenamePattern":"*.htm"}],"priority":"default"}],"commands":[{"command":"harnessHub.omniSearch","title":"Harness Hub: Omni-Search (Chats, Files & Projects)","icon":"$(search)"},{"command":"harnessHub.openWelcome","title":"Harness Hub: Open Nexus Flight Deck & AI Briefing","icon":"$(pulse)"},{"command":"harnessHub.orchestrateAgents","title":"Harness Hub: Focus Nexus Multi-Agent Flight Deck","icon":"$(sparkle)"},{"command":"harnessHub.quickSwitch","title":"Harness Hub: Switch Flagship Model / Harness"},{"command":"harnessHub.setupWorkbench","title":"Harness Hub: Setup & Environment Check"},{"command":"harnessHub.switchAntigravity","title":"Harness Hub: Switch to Antigravity"},{"command":"harnessHub.switchCodex","title":"Harness Hub: Switch to Codex"},{"command":"harnessHub.switchClaude","title":"Harness Hub: Switch to Claude Code"},{"command":"harnessHub.mergeSessionHistories","title":"Harness Hub: Merge Histories…"},{"command":"harnessHub.viewMergedHistory","title":"Harness Hub: View Merged History"},{"command":"harnessHub.viewMergedMemory","title":"Harness Hub: View Merged Memory"},{"command":"harnessHub.dissolveHistoryGroup","title":"Harness Hub: Dissolve History Group"},{"command":"harnessHub.refreshSessions","title":"Harness Hub: Refresh Projects & Conversations","icon":"$(hub-standalone-refresh)"},{"command":"harnessHub.reviewGitDiff","title":"Harness Hub: Review Current Git Diff with Active AI"},{"command":"harnessHub.sendSelectionToAi","title":"Harness Hub: Annotate Selection & Send to Active AI"},{"command":"harnessHub.collaborateOnResource","title":"Harness Hub: Continue / Handoff / Branch / Analyze with Any Agent…"},{"command":"harnessHub.openProjectMemory","title":"Harness Hub: Open Project Shared Memory (AGENTS · CLAUDE · Sessions)"},{"command":"harnessHub.useAsProject","title":"Harness Hub: Show or Add as Project…","enablement":"isWorkspaceTrusted"},{"command":"harnessHub.newIsolatedWorktree","title":"Harness Hub: New Isolated Agent Worktree"},{"command":"harnessHub.syncMcpAndRules","title":"Harness Hub: Sync MCP Servers & Global Rules"},{"command":"harnessHub.cleanOrphanedRecords","title":"Harness Hub: Clean Orphaned Projects & Sessions"},{"command":"harnessHub.askSideQuestion","title":"Harness Hub: Ask Ephemeral Side Question (/side)"},{"command":"harnessHub.previewAttachments","title":"Harness Hub: Preview Attachments…","icon":"$(open-preview)"},{"command":"harnessHub.attachFilesToSideChat","title":"Harness Hub: Attach Files or Folders to Active Side Chat…","icon":"$(attach)"},{"command":"harnessHub.enableLiquidGlass","title":"Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes","icon":"$(color-mode)"},{"command":"harnessHub.reloadWorkbench","title":"Harness Hub: Reload Window to Apply Updates","icon":"$(debug-restart)"}],"menus":{"view/title":[{"command":"harnessHub.refreshSessions","when":"view == harnessHub.sessionsView && harnessHub.isStandaloneWorkspace","group":"navigation"}],"explorer/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"7_modification@97"},{"command":"harnessHub.previewAttachments","when":"resourceScheme == file","group":"7_modification@97"},{"command":"harnessHub.attachFilesToSideChat","when":"resourceScheme == file","group":"7_modification@98"},{"command":"harnessHub.collaborateOnResource","group":"7_modification@99"}],"editor/context":[{"command":"harnessHub.sendSelectionToAi","when":"editorHasSelection","group":"9_cutcopypaste@98"},{"command":"harnessHub.collaborateOnResource","group":"9_cutcopypaste@99"}],"editor/title/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"1_open@98"},{"command":"harnessHub.collaborateOnResource","group":"1_open@99"}]},"keybindings":[{"command":"harnessHub.omniSearch","key":"ctrl+alt+p","mac":"cmd+alt+p"},{"command":"harnessHub.quickSwitch","key":"ctrl+shift+h","mac":"cmd+shift+h"},{"command":"harnessHub.openWelcome","key":"ctrl+alt+h","mac":"cmd+alt+h"},{"command":"harnessHub.sendSelectionToAi","key":"ctrl+alt+k","mac":"cmd+alt+k","when":"editorTextFocus"},{"command":"harnessHub.attachFilesToSideChat","key":"ctrl+alt+a","mac":"cmd+alt+a"},{"command":"harnessHub.sessionsView.focus","key":"ctrl+shift+e","mac":"cmd+shift+e","when":"config.harnessHub.takeOverPrimarySidebar"}],"configuration":{"title":"Multi-Harness Hub","properties":{"harnessHub.showWelcomeOnStartup":{"type":"boolean","default":true,"description":"Automatically show the Nexus Multi-Agent Flight Deck & Global AI Briefing in the center pane when VS Code has zero open code editors."},"harnessHub.customFeeds":{"type":"array","default":[],"items":{"type":"string"},"description":"Optional extra RSS/Atom feed URLs appended to the Global AI Briefing."},"harnessHub.launchMode":{"type":"string","default":"auto","enum":["auto","extension","terminal","desktop"],"enumDescriptions":["Auto: prefer VS Code Side Chat extension, fall back to integrated CLI terminal or Desktop app.","Extension: open inside VS Code Side Chat extension (fall back to CLI if missing).","Terminal CLI: always launch/resume via agy / codex / claude inside VS Code integrated terminal.","Desktop App: open the vendor's standalone Desktop application."],"description":"Default launch target when switching harnesses or opening a conversation."},"harnessHub.enabledHarnesses":{"type":"array","default":["antigravity","codex","claude"],"items":{"type":"string","enum":["antigravity","codex","claude"]},"description":"Enabled AI harnesses shown in Agent Sessions."},"harnessHub.hideAutomatedReviews":{"type":"boolean","default":true,"description":"Hide automated background Codex review threads (e.g. codex-auto-review / Guardian review) from the conversation list."},"harnessHub.maxSessionsPerHarness":{"type":"number","default":50,"minimum":5,"maximum":200,"description":"Maximum number of recent conversations loaded per harness."},"harnessHub.worktreeSharedPaths":{"type":"array","default":["node_modules",".venv","venv"],"items":{"type":"string"},"scope":"machine","description":"Only these local paths are linked to the original repository. Changes affect both folders. Use [] for no links. Add @orca to trust the repository's Orca shared list. Environment files require explicit opt-in."},"harnessHub.autoPromptReload":{"type":"boolean","default":true,"description":"Automatically pop up a 'Reload Window' confirmation dialog whenever Multi-Harness Hub is updated, deployed via CLI, or MCP / global harness configs are modified."},"harnessHub.autoReaderMode":{"type":"boolean","default":true,"description":"Globally open Markdown (.md) in rendered Reading Mode, HTML (.html/.htm) in Browser Mode, PDF (.pdf) in PDF Preview, and code files in the standard Code Editor across all workspaces and sessions."},"harnessHub.takeOverPrimarySidebar":{"type":"boolean","default":true,"description":"Automatically focus Agent Sessions inside VS Code's primary Explorer sidebar on startup and bind Cmd+Shift+E / Ctrl+Shift+E directly to Agent Sessions."},"harnessHub.autoMountStandaloneWorkspace":{"type":"boolean","default":true,"description":"Automatically mount a neutral standalone scratch workspace (~/.multi-harness-hub/Conversations) when VS Code starts with no folder open so Codex, Antigravity, and Claude Code can send standalone messages and attach files without requiring a project folder."},"harnessHub.autoFollowSystemTheme":{"type":"boolean","default":true,"description":"Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."},"harnessHub.finderFileDrops":{"type":"string","scope":"application","enum":["codex","all","off"],"default":"all","enumDescriptions":["Codex Side Chat only","Codex, Claude Code and Antigravity Side Chat","Disable automatic Finder detection"],"description":"With Liquid Glass on macOS, prepare the chat drop area for files dragged directly from Finder. A local helper checks the drag type while a supported panel is visible. Files are read only after you drop them on Hub."}}}}};
+module.exports = {"name":"multi-harness-hub","displayName":"Multi-Harness Hub (Antigravity · Codex · Claude)","description":"Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.","version":"2.5.4","publisher":"open-harness","license":"MIT","repository":{"type":"git","url":"https://github.com/La5zY/multi-harness-hub.git"},"homepage":"https://github.com/La5zY/multi-harness-hub#readme","bugs":{"url":"https://github.com/La5zY/multi-harness-hub/issues"},"icon":"media/hub-icon.png","galleryBanner":{"color":"#15181e","theme":"dark"},"qna":"marketplace","capabilities":{"untrustedWorkspaces":{"supported":"limited","description":"Local AI CLI execution, MCP server sync, and Git worktree creation require a trusted local workspace."},"virtualWorkspaces":{"supported":false,"description":"Multi-Harness Hub reads local Antigravity, Codex, and Claude Code SQLite/JSONL stores on disk."}},"keywords":["ai","agent","antigravity","codex","claude-code","mcp","harness","workbench","multi-agent","liquid-glass"],"engines":{"vscode":"^1.96.0"},"categories":["AI","Chat","SCM Providers","Themes"],"activationEvents":["onStartupFinished","onView:antigravity.panel","onCustomEditor:antigravity.artifactEditor","onCommand:antigravity.panel.focus","onCommand:antigravity.openConversation","onCommand:antigravity.startNewConversation","onView:harnessHub.sessionsView","onView:harnessHub.sideDropzone.antigravity","onView:harnessHub.sideDropzone.codex","onView:harnessHub.sideDropzone.claude"],"main":"./src/extension.js","scripts":{"build":"node scripts/package-vsix.js","build:orca":"node scripts/build-orca-plugin.js","check:orca":"node scripts/build-orca-plugin.js --check","export:orca-repo":"node scripts/export-orca-standalone-repo.js","deploy:orca":"node orca-prism/installOrcaPrism.js","orca:prism":"node orca-prism/installOrcaPrism.js","test":"node test/hub.test.js","deploy":"node scripts/deploy.js --yes --with-glass --sync-mcp","deploy:cli":"node scripts/deploy.js --cli","deploy:glass":"node scripts/deploy.js --yes --with-glass","doctor":"node scripts/deploy.js --doctor","install:local":"bash install.sh --yes","vscode:prepublish":"npm test","vscode:uninstall":"node ./src/uninstall.js","package:marketplace":"node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --out dist/","publish:marketplace":"npx --yes @vscode/vsce publish"},"contributes":{"themes":[{"id":"Liquid Glass Dark","label":"Liquid Glass Dark","uiTheme":"vs-dark","path":"./themes/liquid-glass-dark.json"},{"id":"Liquid Glass Light","label":"Liquid Glass Light","uiTheme":"vs","path":"./themes/liquid-glass-light.json"}],"icons":{"hub-standalone-refresh":{"description":"Refresh sessions in the Hub standalone workspace","default":"refresh"}},"views":{"explorer":[{"type":"webview","id":"harnessHub.sessionsView","name":"Agent Sessions","visibility":"visible"}],"antigravity-sidebar":[{"type":"webview","id":"harnessHub.sideDropzone.antigravity","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasAntigravityExt","visibility":"visible"}],"codexSecondaryViewContainer":[{"type":"webview","id":"harnessHub.sideDropzone.codex","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasCodexExt","visibility":"visible"}],"claude-sidebar-secondary":[{"type":"webview","id":"harnessHub.sideDropzone.claude","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasClaudeExt","visibility":"visible"}]},"customEditors":[{"viewType":"harnessHub.htmlBrowserPreview","displayName":"HTML Browser Mode (Multi-Harness Hub)","selector":[{"filenamePattern":"*.html"},{"filenamePattern":"*.htm"}],"priority":"default"}],"commands":[{"command":"harnessHub.omniSearch","title":"Harness Hub: Omni-Search (Chats, Files & Projects)","icon":"$(search)"},{"command":"harnessHub.openWelcome","title":"Harness Hub: Open Nexus Flight Deck & AI Briefing","icon":"$(pulse)"},{"command":"harnessHub.orchestrateAgents","title":"Harness Hub: Focus Nexus Multi-Agent Flight Deck","icon":"$(sparkle)"},{"command":"harnessHub.quickSwitch","title":"Harness Hub: Switch Flagship Model / Harness"},{"command":"harnessHub.setupWorkbench","title":"Harness Hub: Setup & Environment Check"},{"command":"harnessHub.switchAntigravity","title":"Harness Hub: Switch to Antigravity"},{"command":"harnessHub.switchCodex","title":"Harness Hub: Switch to Codex"},{"command":"harnessHub.switchClaude","title":"Harness Hub: Switch to Claude Code"},{"command":"harnessHub.mergeSessionHistories","title":"Harness Hub: Merge Histories…"},{"command":"harnessHub.viewMergedHistory","title":"Harness Hub: View Merged History"},{"command":"harnessHub.viewMergedMemory","title":"Harness Hub: View Merged Memory"},{"command":"harnessHub.dissolveHistoryGroup","title":"Harness Hub: Dissolve History Group"},{"command":"harnessHub.refreshSessions","title":"Harness Hub: Refresh Projects & Conversations","icon":"$(hub-standalone-refresh)"},{"command":"harnessHub.reviewGitDiff","title":"Harness Hub: Review Current Git Diff with Active AI"},{"command":"harnessHub.sendSelectionToAi","title":"Harness Hub: Annotate Selection & Send to Active AI"},{"command":"harnessHub.collaborateOnResource","title":"Harness Hub: Continue / Handoff / Branch / Analyze with Any Agent…"},{"command":"harnessHub.openProjectMemory","title":"Harness Hub: Open Project Shared Memory (AGENTS · CLAUDE · Sessions)"},{"command":"harnessHub.useAsProject","title":"Harness Hub: Show or Add as Project…","enablement":"isWorkspaceTrusted"},{"command":"harnessHub.newIsolatedWorktree","title":"Harness Hub: New Isolated Agent Worktree"},{"command":"harnessHub.syncMcpAndRules","title":"Harness Hub: Sync MCP Servers & Global Rules"},{"command":"harnessHub.cleanOrphanedRecords","title":"Harness Hub: Clean Orphaned Projects & Sessions"},{"command":"harnessHub.askSideQuestion","title":"Harness Hub: Ask Ephemeral Side Question (/side)"},{"command":"harnessHub.previewAttachments","title":"Harness Hub: Preview Attachments…","icon":"$(open-preview)"},{"command":"harnessHub.attachFilesToSideChat","title":"Harness Hub: Attach Files or Folders to Active Side Chat…","icon":"$(attach)"},{"command":"harnessHub.enableLiquidGlass","title":"Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes","icon":"$(color-mode)"},{"command":"harnessHub.reloadWorkbench","title":"Harness Hub: Reload Window to Apply Updates","icon":"$(debug-restart)"}],"menus":{"view/title":[{"command":"harnessHub.refreshSessions","when":"view == harnessHub.sessionsView && harnessHub.isStandaloneWorkspace","group":"navigation"}],"explorer/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"7_modification@97"},{"command":"harnessHub.previewAttachments","when":"resourceScheme == file","group":"7_modification@97"},{"command":"harnessHub.attachFilesToSideChat","when":"resourceScheme == file","group":"7_modification@98"},{"command":"harnessHub.collaborateOnResource","group":"7_modification@99"}],"editor/context":[{"command":"harnessHub.sendSelectionToAi","when":"editorHasSelection","group":"9_cutcopypaste@98"},{"command":"harnessHub.collaborateOnResource","group":"9_cutcopypaste@99"}],"editor/title/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"1_open@98"},{"command":"harnessHub.collaborateOnResource","group":"1_open@99"}]},"keybindings":[{"command":"harnessHub.omniSearch","key":"ctrl+alt+p","mac":"cmd+alt+p"},{"command":"harnessHub.quickSwitch","key":"ctrl+shift+h","mac":"cmd+shift+h"},{"command":"harnessHub.openWelcome","key":"ctrl+alt+h","mac":"cmd+alt+h"},{"command":"harnessHub.sendSelectionToAi","key":"ctrl+alt+k","mac":"cmd+alt+k","when":"editorTextFocus"},{"command":"harnessHub.attachFilesToSideChat","key":"ctrl+alt+a","mac":"cmd+alt+a"},{"command":"harnessHub.sessionsView.focus","key":"ctrl+shift+e","mac":"cmd+shift+e","when":"config.harnessHub.takeOverPrimarySidebar"}],"configuration":{"title":"Multi-Harness Hub","properties":{"harnessHub.showWelcomeOnStartup":{"type":"boolean","default":true,"description":"Automatically show the Nexus Multi-Agent Flight Deck & Global AI Briefing in the center pane when VS Code has zero open code editors."},"harnessHub.customFeeds":{"type":"array","default":[],"items":{"type":"string"},"description":"Optional extra RSS/Atom feed URLs appended to the Global AI Briefing."},"harnessHub.launchMode":{"type":"string","default":"auto","enum":["auto","extension","terminal","desktop"],"enumDescriptions":["Auto: prefer VS Code Side Chat extension, fall back to integrated CLI terminal or Desktop app.","Extension: open inside VS Code Side Chat extension (fall back to CLI if missing).","Terminal CLI: always launch/resume via agy / codex / claude inside VS Code integrated terminal.","Desktop App: open the vendor's standalone Desktop application."],"description":"Default launch target when switching harnesses or opening a conversation."},"harnessHub.enabledHarnesses":{"type":"array","default":["antigravity","codex","claude"],"items":{"type":"string","enum":["antigravity","codex","claude"]},"description":"Enabled AI harnesses shown in Agent Sessions."},"harnessHub.hideAutomatedReviews":{"type":"boolean","default":true,"description":"Hide automated background Codex review threads (e.g. codex-auto-review / Guardian review) from the conversation list."},"harnessHub.maxSessionsPerHarness":{"type":"number","default":50,"minimum":5,"maximum":200,"description":"Maximum number of recent conversations loaded per harness."},"harnessHub.worktreeSharedPaths":{"type":"array","default":["node_modules",".venv","venv"],"items":{"type":"string"},"scope":"machine","description":"Only these local paths are linked to the original repository. Changes affect both folders. Use [] for no links. Add @orca to trust the repository's Orca shared list. Environment files require explicit opt-in."},"harnessHub.autoPromptReload":{"type":"boolean","default":true,"description":"Automatically pop up a 'Reload Window' confirmation dialog whenever Multi-Harness Hub is updated, deployed via CLI, or MCP / global harness configs are modified."},"harnessHub.autoReaderMode":{"type":"boolean","default":true,"description":"Globally open Markdown (.md) in rendered Reading Mode, HTML (.html/.htm) in Browser Mode, PDF (.pdf) in PDF Preview, and code files in the standard Code Editor across all workspaces and sessions."},"harnessHub.takeOverPrimarySidebar":{"type":"boolean","default":true,"description":"Automatically focus Agent Sessions inside VS Code's primary Explorer sidebar on startup and bind Cmd+Shift+E / Ctrl+Shift+E directly to Agent Sessions."},"harnessHub.autoMountStandaloneWorkspace":{"type":"boolean","default":true,"description":"Automatically mount a neutral standalone scratch workspace (~/.multi-harness-hub/Conversations) when VS Code starts with no folder open so Codex, Antigravity, and Claude Code can send standalone messages and attach files without requiring a project folder."},"harnessHub.autoFollowSystemTheme":{"type":"boolean","default":true,"description":"Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."},"harnessHub.finderFileDrops":{"type":"string","scope":"application","enum":["codex","all","off"],"default":"all","enumDescriptions":["Codex Side Chat only","Codex, Claude Code and Antigravity Side Chat","Disable automatic Finder detection"],"description":"With Liquid Glass on macOS, prepare the chat drop area for files dragged directly from Finder. A local helper checks the drag type while a supported panel is visible. Files are read only after you drop them on Hub."}}}}};
 
     }
   },
@@ -11518,7 +12307,7 @@ module.exports = { readCommunicationFile };
     }
   },
   "src/core/continuityMergerEngine.js": {
-    deps: {"./workspacePaths":"src/core/workspacePaths.js","./fileStore":"src/core/fileStore.js","./sessionGroups":"src/core/sessionGroups.js","./mergedMemory":"src/core/mergedMemory.js","./sessionFileMoves":"src/core/sessionFileMoves.js","./taskBoard":"src/core/taskBoard.js","./collaborationCharter":"src/core/collaborationCharter.js","./projectMemory":"src/core/projectMemory.js"},
+    deps: {"./workspacePaths":"src/core/workspacePaths.js","./fileStore":"src/core/fileStore.js","./sessionGroups":"src/core/sessionGroups.js","./mergedMemory":"src/core/mergedMemory.js","./sessionFileMoves":"src/core/sessionFileMoves.js","./taskBoard":"src/core/taskBoard.js","./collaborationCharter":"src/core/collaborationCharter.js","./projectMemory":"src/core/projectMemory.js","./fileTreeSync":"src/core/fileTreeSync.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
  * Multi-Harness Hub · 四维接续与「部门级合并（M&A Continuity & Merger）」治理引擎
@@ -11550,9 +12339,12 @@ const {
   resolveProjectMemoryPaths,
   syncProjectSharedMemory,
   assignSessionToProject,
+  registerCustomProject,
+  remapCustomProjectOnDisk,
   moveProjectIntoFolder,
   recordProjectCoordinationEvent,
 } = require("./projectMemory");
+const { recordPathRemap } = require("./fileTreeSync");
 
 const INSTRUCTION_CANDIDATES = [
   { rel: "AGENTS.md", kind: "agents_md", label: "AGENTS.md" },
@@ -11579,6 +12371,46 @@ const SKIP_SCAN_DIRS = new Set([
   ".multi-harness-hub",
   ".DS_Store",
 ]);
+
+function sha256FileFull(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const hash = crypto.createHash("sha256");
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    try {
+      let bytes = 0;
+      while ((bytes = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+        hash.update(chunk.subarray(0, bytes));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return hash.digest("hex").slice(0, 16);
+  } catch {
+    return "";
+  }
+}
+
+function areRegularFilesIdentical(srcPath, tgtPath) {
+  try {
+    const stA = fs.statSync(srcPath);
+    const stB = fs.statSync(tgtPath);
+    if (!stA.isFile() || !stB.isFile()) return { identical: false, srcHash: "", tgtHash: "" };
+    const pfxA = sha256FilePrefix(srcPath);
+    const pfxB = sha256FilePrefix(tgtPath);
+    if (stA.size !== stB.size || pfxA !== pfxB) {
+      return { identical: false, srcHash: pfxA, tgtHash: pfxB };
+    }
+    if (stA.size <= 64 * 1024) {
+      return { identical: true, srcHash: pfxA, tgtHash: pfxB };
+    }
+    const fullA = sha256FileFull(srcPath);
+    const fullB = sha256FileFull(tgtPath);
+    return { identical: Boolean(fullA && fullA === fullB), srcHash: fullA || pfxA, tgtHash: fullB || pfxB };
+  } catch {
+    return { identical: false, srcHash: "", tgtHash: "" };
+  }
+}
 
 function resolveMergerLedgerPath(baseHome = HOME) {
   return path.join(baseHome, ".multi-harness-hub", "mergers-ledger.json");
@@ -11896,13 +12728,12 @@ function scanTopLevelDiskOverlap(sourceRoot, targetRoot, maxEntries = 80) {
         if (!fs.existsSync(tgtFull)) {
           safeAdditions.push({ relPath, kind: "file", sourceHash: sha256FilePrefix(srcFull) });
         } else {
-          const srcHash = sha256FilePrefix(srcFull);
-          const tgtHash = sha256FilePrefix(tgtFull);
-          if (srcHash && tgtHash && srcHash !== tgtHash) {
+          const cmp = areRegularFilesIdentical(srcFull, tgtFull);
+          if (!cmp.identical && cmp.srcHash && cmp.tgtHash) {
             collisions.push({
               relPath,
-              sourceHash: srcHash,
-              targetHash: tgtHash,
+              sourceHash: cmp.srcHash,
+              targetHash: cmp.tgtHash,
               resolution: "Keep target & preserve source with provenance suffix (never overwrite)",
             });
           }
@@ -12318,13 +13149,16 @@ function executeContinuityMerger({
     const combined = combineMemory(
       [existingTgt, existingSrc, { memory: tgtNotes }, { memory: srcNotes }].filter(Boolean)
     );
+    const incomingKeys = Array.from(
+      new Set([sourceSessionKey, ...(existingSrc ? [existingSrc.targetKey, ...existingSrc.sourceKeys] : [])])
+    ).filter((k) => k && k !== targetSessionKey);
     let moves = [];
     if (strategy === "merge_with_exclusive_deliverables" && tgtSess.projectPath) {
       try {
         const planned = planSessionFileMoves(
           sessions,
           { targetKey: existingTgt ? existingTgt.targetKey : targetSessionKey, projectPath: tgtSess.projectPath },
-          [sourceSessionKey],
+          incomingKeys.length > 0 ? incomingKeys : [sourceSessionKey],
           new Set(),
           baseHome
         );
@@ -12332,11 +13166,16 @@ function executeContinuityMerger({
       } catch {}
     }
 
-    const updatedGroups = mergeSessionGroups(targetSessionKey, [sourceSessionKey], baseHome, {
-      expectedGroups: groups,
-      moves,
-      mergedAt: Date.now(),
-    });
+    const updatedGroups = mergeSessionGroups(
+      targetSessionKey,
+      incomingKeys.length > 0 ? incomingKeys : [sourceSessionKey],
+      baseHome,
+      {
+        expectedGroups: groups,
+        moves,
+        mergedAt: Date.now(),
+      }
+    );
     const mergedGroup = updatedGroups.find(
       (g) => g.targetKey === targetSessionKey || g.sourceKeys.includes(sourceSessionKey)
     );
@@ -12460,22 +13299,27 @@ function executeContinuityMerger({
     const tgtName = targetProjectName || path.basename(tgtReal);
 
     let finalNestedPath = srcReal;
-    if (strategy === "move_as_subproject_folder" && !isStrictSubpath(tgtReal, srcReal)) {
+    if (strategy === "move_as_subproject_folder") {
+      if (srcReal === tgtReal || isStrictSubpath(srcReal, tgtReal) || isStrictSubpath(tgtReal, srcReal)) {
+        return { ok: false, error: "Cannot nest overlapping parent/child project directories." };
+      }
       const candidateNested = path.join(tgtReal, path.basename(srcReal));
-      if (!fs.existsSync(candidateNested) && fs.existsSync(srcReal)) {
+      if (fs.existsSync(candidateNested)) {
+        return { ok: false, error: `Destination folder already exists: ${candidateNested}` };
+      }
+      if (!fs.existsSync(srcReal)) {
+        return { ok: false, error: `Source project folder not found: ${srcReal}` };
+      }
+      try {
+        fs.renameSync(srcReal, candidateNested);
+        finalNestedPath = candidateNested;
         try {
-          fs.renameSync(srcReal, candidateNested);
-          finalNestedPath = candidateNested;
-          registerCustomProject({ projectPath: candidateNested, name: srcName, baseHome });
-        } catch {
-          void moveProjectIntoFolder({
-            projectPath: srcReal,
-            targetProjectRoot: tgtReal,
-            projectName: srcName,
-            targetProjectName: tgtName,
-            baseHome,
-          }).catch(() => {});
-        }
+          remapCustomProjectOnDisk(srcReal, candidateNested, baseHome);
+          recordPathRemap(srcReal, candidateNested, baseHome);
+        } catch {}
+        registerCustomProject({ projectPath: candidateNested, name: srcName, baseHome });
+      } catch (err) {
+        return { ok: false, error: err?.message || "Failed to nest project folder safely." };
       }
     } else {
       // 记忆与会话联邦合并：将源项目下的会话统一建立跨项目归属索引并把源项目 SHARED_MEMORY 摘要带溯源写入目标项目
@@ -13182,10 +14026,19 @@ function scanConsentedWorkspaceRoots({ baseHome = HOME, extraRoots = [], maxDirs
   for (const rel of CANDIDATE_WORKSPACE_ROOTS) pushRoot(path.join(baseHome, rel));
 
   const discovered = new Map();
+  const visitedInodes = new Set();
   let visited = 0;
 
   const walk = (dir, depth) => {
     if (visited >= maxDirs || depth > MAX_SCAN_DEPTH) return;
+    try {
+      const st = fs.statSync(dir);
+      const inodeKey = `${st.dev}:${st.ino}`;
+      if (st.ino && visitedInodes.has(inodeKey)) return;
+      if (st.ino) visitedInodes.add(inodeKey);
+    } catch {
+      return;
+    }
     visited += 1;
 
     const sig = detectAiWorkspaceMarkers(dir);
@@ -18660,14 +19513,38 @@ const { atomicWriteTextSync, isJsonObject, withFileLockSync } = require("./fileS
 // 解析本机 Orca 应用的数据根目录（macOS / Windows / Linux），仅在已安装 Orca 时用于同步 MCP 服务
 function resolveOrcaDataDir(baseHome = HOME, platform = process.platform, env = process.env) {
   if (platform === "darwin") {
-    return path.join(baseHome, "Library", "Application Support", "Orca");
+    const appSup = path.join(baseHome, "Library", "Application Support");
+    const lower = path.join(appSup, "orca");
+    const upper = path.join(appSup, "Orca");
+    if (fs.existsSync(lower)) return lower;
+    return upper;
   }
   if (platform === "win32") {
     const appData = env?.APPDATA || path.join(baseHome, "AppData", "Roaming");
-    return path.join(appData, "Orca");
+    const lower = path.join(appData, "orca");
+    const upper = path.join(appData, "Orca");
+    return fs.existsSync(lower) ? lower : upper;
   }
   const xdg = env?.XDG_CONFIG_HOME || path.join(baseHome, ".config");
-  return path.join(xdg, "Orca");
+  const lower = path.join(xdg, "orca");
+  const upper = path.join(xdg, "Orca");
+  return fs.existsSync(lower) ? lower : upper;
+}
+
+// 优先解析独立于任何 IDE App Bundle 的系统级 Node 可执行文件，确保关闭/卸载 VS Code 后 MCP 服务依然 100% 可用
+function resolveStandaloneNodeCommand(nodeBin = "") {
+  if (nodeBin) return nodeBin;
+  const isIdeHelperBin = (p) =>
+    /Visual Studio Code|Code Helper|Cursor\.app|Windsurf\.app/i.test(String(p || ""));
+  const { findBinary } = require("./cliProcesses");
+  const found = findBinary("node");
+  if (found && fs.existsSync(found) && !isIdeHelperBin(found)) return found;
+  if (process.platform !== "win32") {
+    for (const sysCand of ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]) {
+      if (fs.existsSync(sysCand)) return sysCand;
+    }
+  }
+  return found || process.execPath || "node";
 }
 
 // 无损将内置 harness-hub MCP 服务登记/更新至 Orca 的 mcp-servers/.orca/bot-tools.json（保留既有 UUID、agentsOff 与其他服务）
@@ -18685,40 +19562,41 @@ function registerOrcaBotToolsMcpServer({
   if (!forceCreateDir && !fs.existsSync(dataDir)) {
     return { ok: true, updated: false, skipped: true, botToolsPath: "" };
   }
-  const { findBinary } = require("./cliProcesses");
-  const command = nodeBin || findBinary("node") || process.execPath || "node";
+  const command = resolveStandaloneNodeCommand(nodeBin);
   const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
   const botToolsPath = path.join(dataDir, "mcp-servers", ".orca", "bot-tools.json");
   try {
-    const rawPrev = readConfigText(botToolsPath);
-    const parsed = parseConfigObject(rawPrev);
-    const prevServers = Array.isArray(parsed.servers) ? parsed.servers : [];
-    const idx = prevServers.findIndex((s) => isJsonObject(s) && s.name === "harness-hub");
-    const existing = idx >= 0 ? prevServers[idx] : null;
-    const desiredEnv = electron
-      ? { ...(isJsonObject(existing?.env) ? existing.env : {}), ELECTRON_RUN_AS_NODE: "1" }
-      : isJsonObject(existing?.env)
-        ? existing.env
-        : undefined;
-    const nextEntry = {
-      ...(existing || {}),
-      id: typeof existing?.id === "string" && existing.id.trim() ? existing.id : randomUUID(),
-      agentsOff: Array.isArray(existing?.agentsOff) ? existing.agentsOff : [],
-      name: "harness-hub",
-      command,
-      args: [serverScriptPath],
-      ...(desiredEnv ? { env: desiredEnv } : {}),
-    };
-    const nextServers = [...prevServers];
-    if (idx >= 0) nextServers[idx] = nextEntry;
-    else nextServers.push(nextEntry);
-    const nextDoc = { ...parsed, servers: nextServers };
-    const nextText = JSON.stringify(nextDoc, null, 2) + "\n";
-    if (rawPrev === nextText) {
-      return { ok: true, updated: false, botToolsPath };
-    }
-    writeFileSafeWithBackup(botToolsPath, nextText, rawPrev, 0o600);
-    return { ok: true, updated: true, botToolsPath };
+    return withFileLockSync(botToolsPath, () => {
+      const rawPrev = readConfigText(botToolsPath);
+      const parsed = parseConfigObject(rawPrev);
+      const prevServers = Array.isArray(parsed.servers) ? parsed.servers : [];
+      const idx = prevServers.findIndex((s) => isJsonObject(s) && s.name === "harness-hub");
+      const existing = idx >= 0 ? prevServers[idx] : null;
+      const desiredEnv = electron
+        ? { ...(isJsonObject(existing?.env) ? existing.env : {}), ELECTRON_RUN_AS_NODE: "1" }
+        : isJsonObject(existing?.env)
+          ? existing.env
+          : undefined;
+      const nextEntry = {
+        ...(existing || {}),
+        id: typeof existing?.id === "string" && existing.id.trim() ? existing.id : randomUUID(),
+        agentsOff: Array.isArray(existing?.agentsOff) ? existing.agentsOff : [],
+        name: "harness-hub",
+        command,
+        args: [serverScriptPath],
+        ...(desiredEnv ? { env: desiredEnv } : {}),
+      };
+      const nextServers = [...prevServers];
+      if (idx >= 0) nextServers[idx] = nextEntry;
+      else nextServers.push(nextEntry);
+      const nextDoc = { ...parsed, servers: nextServers };
+      const nextText = JSON.stringify(nextDoc, null, 2) + "\n";
+      if (rawPrev === nextText) {
+        return { ok: true, updated: false, botToolsPath };
+      }
+      writeFileSafeWithBackup(botToolsPath, nextText, rawPrev, 0o600);
+      return { ok: true, updated: true, botToolsPath };
+    });
   } catch (err) {
     return { ok: false, updated: false, botToolsPath, error: err?.message || String(err) };
   }
@@ -19480,7 +20358,6 @@ function registerBuiltinHubMcpServer({
   if (active?.version && active.version !== installed[1]) {
     return { ok: false, registered: [], errors: [], error: "A different Hub version is active. Reload this window." };
   }
-  const { findBinary } = require("./cliProcesses");
   const paths = resolveConfigPaths(baseHome);
   const canonicalStandaloneMcp = path.join(baseHome, ".multi-harness-hub", "bin", "hubMcpServer.cjs");
   const isDefaultExtensionMcp =
@@ -19490,7 +20367,7 @@ function registerBuiltinHubMcpServer({
     isDefaultExtensionMcp && fs.existsSync(canonicalStandaloneMcp)
       ? canonicalStandaloneMcp
       : serverScriptPath;
-  const command = nodeBin || findBinary("node") || process.execPath || "node";
+  const command = resolveStandaloneNodeCommand(nodeBin);
   const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
   const { completed: registered, errors } = updateMcpConfigs(paths, null, (id, entries) => {
     const prev = entries.get("harness-hub");
@@ -19786,6 +20663,8 @@ function evaluateVibrancySideDropzoneLiveState(opts = {}) {
 module.exports = {
   VIBRANCY_SIDE_DROPZONE_MARKER,
   VIBRANCY_EXPLORER_SCRATCH_MARKER,
+  tomlStatements,
+  _unquoteTomlString,
   resolveConfigPaths,
   isVendorInternalMcpServer,
   parseCodexMcpToml,
@@ -19996,7 +20875,7 @@ module.exports = { validateMemory, combineMemory, markConflicts, materializeMemo
     }
   },
   "src/core/modelEffortCatalog.js": {
-    deps: {"./workspacePaths":"src/core/workspacePaths.js","./fileStore":"src/core/fileStore.js"},
+    deps: {"./workspacePaths":"src/core/workspacePaths.js","./fileStore":"src/core/fileStore.js","./mcpSync":"src/core/mcpSync.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
  * [ZH] 全局统一模型目录、思考强度（Thinking Effort）档位、极速模式（Fast Mode）与三厂商真实后台运行参数引擎
@@ -20013,6 +20892,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { HOME } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync } = require("./fileStore");
+const { tomlStatements, _unquoteTomlString } = require("./mcpSync");
+
+function extractTopLevelTomlHead(rawToml) {
+  const src = String(rawToml || "");
+  if (!src) return "";
+  try {
+    const out = [];
+    for (const stmt of tomlStatements(src)) {
+      if (stmt.table !== null) break;
+      out.push(...stmt.lines);
+    }
+    return out.join("\n");
+  } catch {
+    return src.split(/^\s*\[/m, 1)[0] || src;
+  }
+}
 
 const VENDOR_ORDER = ["antigravity", "codex", "claude"];
 
@@ -20167,12 +21062,15 @@ function discoverLiveCodexModelsFromDisk(baseHome = HOME) {
     if (allEntitledSlugs.size === 0) return null;
 
     let configModel = "";
+    let customModelProvider = "";
     const tomlPath = path.join(baseHome, ".codex", "config.toml");
     if (fs.existsSync(tomlPath)) {
       try {
-        const head = fs.readFileSync(tomlPath, "utf8").split(/^\s*\[/m, 1)[0] || "";
+        const head = extractTopLevelTomlHead(fs.readFileSync(tomlPath, "utf8"));
         const m = /^\s*model\s*=\s*"([^"]+)"/im.exec(head);
         if (m && m[1].trim()) configModel = m[1].trim();
+        const pm = /^\s*model_provider\s*=\s*"([^"]+)"/im.exec(head);
+        if (pm && pm[1].trim()) customModelProvider = pm[1].trim();
       } catch {}
     }
 
@@ -20201,6 +21099,7 @@ function discoverLiveCodexModelsFromDisk(baseHome = HOME) {
         ? r.service_tiers.map((t) => String(t || "").toLowerCase())
         : [];
       const supportsDedicatedFast = serviceTiers.includes("fast");
+      const supportsPriorityTier = serviceTiers.includes("priority");
       return {
         id: slug,
         label: String(r.display_name || slug).trim(),
@@ -20208,23 +21107,29 @@ function discoverLiveCodexModelsFromDisk(baseHome = HOME) {
         badgeZh: idx === 0 ? "\u9996\u9009\u6700\u5f3a" : /fast|mini|spark|reserve/i.test(slug) ? "\u6781\u901f" : "\u5df2\u6388\u6743",
         supportedEfforts,
         supportsDedicatedFast,
+        supportsPriorityTier,
       };
     });
 
     if (models.length === 0) return null;
+    const isCustomProvider = Boolean(customModelProvider && customModelProvider.toLowerCase() !== "openai");
     const validConfigModel =
-      configModel && allEntitledSlugs.has(configModel.toLowerCase())
+      configModel && (allEntitledSlugs.has(configModel.toLowerCase()) || isCustomProvider)
         ? bySlug.get(configModel.toLowerCase())?.slug || configModel
         : "";
     const preferredAstra = models.find((m) => m.id.toLowerCase() === "gpt-6.3-astra");
-    const defaultModelId = preferredAstra?.id || validConfigModel || models[0].id;
+    const defaultModelId = validConfigModel || preferredAstra?.id || models[0].id;
 
     return {
       models,
       defaultModelId,
       allEntitledSlugs,
       configModel,
-      hasInvalidConfigModel: Boolean(configModel && !allEntitledSlugs.has(configModel.toLowerCase())),
+      customModelProvider,
+      isCustomProvider,
+      hasInvalidConfigModel: Boolean(
+        configModel && !isCustomProvider && !allEntitledSlugs.has(configModel.toLowerCase())
+      ),
     };
   } catch {
     return null;
@@ -20263,7 +21168,7 @@ function resolveVendorModelEntry(vendor, modelId = "", baseHome = null) {
   if (hit) return hit;
   if (normV === "codex") {
     const liveCodex = baseHome ? discoverLiveCodexModelsFromDisk(baseHome) : null;
-    if (liveCodex) {
+    if (liveCodex && !liveCodex.isCustomProvider) {
       return list.find((m) => m.id === liveCodex.defaultModelId) || list[0];
     }
     if (cleanWanted && /^[a-z0-9][a-z0-9._-]{1,63}$/i.test(cleanWanted)) {
@@ -20451,7 +21356,7 @@ function readInitialNativeDiskHints(baseHome = HOME) {
     const codexTomlPath = path.join(baseHome || HOME, ".codex", "config.toml");
     if (fs.existsSync(codexTomlPath)) {
       const txt = fs.readFileSync(codexTomlPath, "utf8");
-      const head = txt.split(/^\s*\[/m, 1)[0] || txt;
+      const head = extractTopLevelTomlHead(txt);
       const modM = /^\s*model\s*=\s*"([^"]+)"/im.exec(head);
       if (modM && modM[1].trim()) {
         hints.codexModel = modM[1].trim();
@@ -20594,25 +21499,51 @@ function readRuntimeModelEffortState(baseHome = HOME) {
 
 function upsertTopLevelTomlKey(rawToml, key, valueLiteral) {
   const src = String(rawToml || "");
-  const lines = src.length ? src.split(/\r?\n/) : [];
-  const keyRe = new RegExp(`^\\s*${key}\\s*=`);
-  let firstTableIdx = lines.findIndex((l) => /^\s*\[/.test(l));
-  if (firstTableIdx < 0) firstTableIdx = lines.length;
+  const eol = src.includes("\r\n") ? "\r\n" : "\n";
+  try {
+    const stmts = [...tomlStatements(src)];
+    let firstTableStmtIdx = stmts.findIndex((s) => s.table !== null);
+    if (firstTableStmtIdx < 0) firstTableStmtIdx = stmts.length;
 
-  for (let i = 0; i < firstTableIdx; i += 1) {
-    if (keyRe.test(lines[i])) {
-      if (valueLiteral === null) {
-        lines.splice(i, 1);
-      } else {
-        lines[i] = `${key} = ${valueLiteral}`;
+    for (let i = 0; i < firstTableStmtIdx; i += 1) {
+      const stmt = stmts[i];
+      const eqIdx = stmt.clean.indexOf("=");
+      if (eqIdx < 0) continue;
+      const stmtKey = _unquoteTomlString(stmt.clean.slice(0, eqIdx).trim());
+      if (stmtKey === key) {
+        if (valueLiteral === null) {
+          stmts.splice(i, 1);
+        } else {
+          stmt.lines = [`${key} = ${valueLiteral}`];
+        }
+        const joined = stmts.flatMap((s) => s.lines).join(eol);
+        return joined ? joined.replace(/(?:\r?\n)*$/, eol) : "";
       }
-      return lines.join("\n").replace(/\n*$/, "\n");
     }
+    if (valueLiteral === null) return src;
+    stmts.splice(firstTableStmtIdx, 0, {
+      table: null,
+      clean: `${key} = ${valueLiteral}`,
+      lines: [`${key} = ${valueLiteral}`],
+    });
+    return stmts.flatMap((s) => s.lines).join(eol).replace(/(?:\r?\n)*$/, eol);
+  } catch {
+    const lines = src.length ? src.split(/\r?\n/) : [];
+    const escapedKey = String(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const keyRe = new RegExp(`^\\s*${escapedKey}\\s*=`);
+    let firstTableIdx = lines.findIndex((l) => /^\s*\[/.test(l));
+    if (firstTableIdx < 0) firstTableIdx = lines.length;
+    for (let i = 0; i < firstTableIdx; i += 1) {
+      if (keyRe.test(lines[i])) {
+        if (valueLiteral === null) lines.splice(i, 1);
+        else lines[i] = `${key} = ${valueLiteral}`;
+        return lines.join(eol).replace(/(?:\r?\n)*$/, eol);
+      }
+    }
+    if (valueLiteral === null) return src;
+    lines.splice(firstTableIdx, 0, `${key} = ${valueLiteral}`);
+    return lines.join(eol).replace(/(?:\r?\n)*$/, eol);
   }
-  if (valueLiteral === null) return src;
-  const insertAt = firstTableIdx;
-  lines.splice(insertAt, 0, `${key} = ${valueLiteral}`);
-  return lines.join("\n").replace(/\n*$/, "\n");
 }
 
 /**
@@ -20639,10 +21570,19 @@ function applyVendorRuntimeConfig({
     const targetModel = modelId
       ? resolveVendorModelEntry(normVendor, modelId, baseHome)
       : resolveVendorModelEntry(normVendor, prevModelId, baseHome);
-    const nextFast = typeof fastMode === "boolean" ? fastMode : Boolean(cur.fastByVendor[normVendor]);
-    const nextEffort = thinkingEffort
+    let nextFast = typeof fastMode === "boolean" ? fastMode : Boolean(cur.fastByVendor[normVendor]);
+    let nextEffort = thinkingEffort
       ? clampEffortForModel(targetModel, thinkingEffort, cur.effortByVendor[normVendor])
       : clampEffortForModel(targetModel, cur.effortByVendor[normVendor]);
+
+    // Codex OAuth / Claude Sonnet·Haiku 等无独立 fast 通道的模型：开启极速真实切至 low 推理档位，调高推理档位自动关闭极速
+    if (normVendor !== "antigravity" && !targetModel.supportsDedicatedFast) {
+      if (changedField === "fastMode" && nextFast) {
+        nextEffort = clampEffortForModel(targetModel, "low", nextEffort);
+      } else if ((changedField === "effort" || changedField === "thinkingEffort") && nextFast && nextEffort !== "low") {
+        nextFast = false;
+      }
+    }
 
     activeSpec = resolveVendorRuntimeExecutionSpec({
       vendor: normVendor,
@@ -20713,12 +21653,17 @@ function applyVendorRuntimeConfig({
         if (changedField === "model" && modelEntitled) {
           raw = upsertTopLevelTomlKey(raw, "model", JSON.stringify(activeSpec.cliModelId));
         }
+        const topHead = extractTopLevelTomlHead(raw);
+        const liveModelEntry = liveCodex?.models?.find(
+          (m) => m.id.toLowerCase() === String(activeSpec.cliModelId || "").toLowerCase()
+        );
+        const allowPriorityTier = !liveCodex || Boolean(liveModelEntry?.supportsPriorityTier);
         if (activeSpec.fastMode && activeSpec.supportsDedicatedFast) {
           raw = upsertTopLevelTomlKey(raw, "service_tier", '"fast"');
         } else if (liveCodex && !activeSpec.supportsDedicatedFast) {
           raw = upsertTopLevelTomlKey(raw, "service_tier", null);
-        } else if (!activeSpec.fastMode && /^\s*service_tier\s*=\s*"fast"/im.test(raw)) {
-          raw = upsertTopLevelTomlKey(raw, "service_tier", '"priority"');
+        } else if (!activeSpec.fastMode && /^\s*service_tier\s*=\s*"fast"/im.test(topHead)) {
+          raw = upsertTopLevelTomlKey(raw, "service_tier", allowPriorityTier ? '"priority"' : null);
         }
         atomicWriteTextSync(codexTomlPath, raw, { defaultMode: 0o600 });
         syncedFiles.push(codexTomlPath);
@@ -20926,8 +21871,8 @@ function redactHistoryText(text) {
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "[redacted]")
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.~-]+/gi, "[redacted]")
     .replace(/\b(?:sk-[A-Za-z\d_-]{10,}|gh[pousr]_[A-Za-z\d_]{10,}|github_pat_[A-Za-z\d_]+|AKIA[A-Z0-9]{16}|eyJ[A-Za-z\d_-]+\.eyJ[A-Za-z\d_-]+\.[A-Za-z\d_-]+)\b/g, "[redacted]")
-    .replace(/((?:\b[\w-]{1,64}[_-])?(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
-    .replace(/(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, "$1[redacted]@")
+    .replace(/((?:\b[A-Za-z\d]{1,64}[_-])?(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}]+)/gi, "$1[redacted]")
+    .replace(/(https?:\/\/)[^/:?\s@#]+:[^/@?\s#]+@/gi, "$1[redacted]@")
     .replace(/data:[\w.+/-]+(?:;[\w=.+/-]+)*;base64,[A-Za-z\d+/=\r\n]+/gi, "[embedded native attachment]");
 }
 
@@ -22022,22 +22967,25 @@ async function fetchTextWithTimeout(url, timeoutMs = 6500, maxBytes = 512 * 1024
 async function fetchOgImage(articleUrl) {
   const headHtml = await fetchTextWithTimeout(articleUrl, 4000, 48 * 1024);
   if (!headHtml) return "";
+  const metaTags = headHtml.match(/<meta\b[^>]{1,1024}>/gi) || [];
   const patterns = [
-    /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
-    /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
-    /<meta[^>]+name=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
-    /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image(?::src)?["']/i,
+    /\bproperty=["']og:image(?::secure_url)?["'][^>]*\bcontent=["']([^"']+)["']/i,
+    /\bcontent=["']([^"']+)["'][^>]*\bproperty=["']og:image(?::secure_url)?["']/i,
+    /\bname=["']twitter:image(?::src)?["'][^>]*\bcontent=["']([^"']+)["']/i,
+    /\bcontent=["']([^"']+)["'][^>]*\bname=["']twitter:image(?::src)?["']/i,
   ];
-  for (const re of patterns) {
-    const m = headHtml.match(re);
-    if (m && m[1]) {
-      let imgUrl = decodeEntities(m[1]).trim();
-      if (imgUrl.startsWith("/")) {
-        try {
-          imgUrl = new URL(imgUrl, articleUrl).toString();
-        } catch {}
+  for (const tag of metaTags) {
+    for (const re of patterns) {
+      const m = tag.match(re);
+      if (m && m[1]) {
+        let imgUrl = decodeEntities(m[1]).trim();
+        if (imgUrl.startsWith("/")) {
+          try {
+            imgUrl = new URL(imgUrl, articleUrl).toString();
+          } catch {}
+        }
+        if (isUsableImageUrl(imgUrl)) return imgUrl;
       }
-      if (isUsableImageUrl(imgUrl)) return imgUrl;
     }
   }
   return "";
@@ -22551,7 +23499,7 @@ function readDirectoryIdentity(folder) {
         let uuid;
         try {
           const plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", volume], {
-            encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
+            encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "ignore"],
           });
           uuid = plist.match(/<key>VolumeUUID<\/key>\s*<string>([0-9a-f-]+)<\/string>/iu)?.[1];
         } catch {}
@@ -22578,9 +23526,20 @@ function readDataVolumeId(identity) {
     const key = [device, mount.ino, mount.birthtimeNs].join(":");
     if (dataVolume?.key === key) return dataVolume.uuid;
     if (Date.now() < retryVolumeAt) return "";
-    const plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
-      encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
-    });
+    let plist = "";
+    try {
+      plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
+        encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch (firstErr) {
+      if (firstErr?.code === "ETIMEDOUT" || firstErr?.signal === "SIGTERM") {
+        plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
+          encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "ignore"],
+        });
+      } else {
+        throw firstErr;
+      }
+    }
     const uuid = plist.match(/<key>VolumeUUID<\/key>\s*<string>([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})<\/string>/iu)?.[1];
     if (!uuid || !/<key>Internal<\/key>\s*<true\s*\/>/u.test(plist)) {
       retryVolumeAt = Date.now() + 30000;
@@ -27152,7 +28111,7 @@ function sanitizeHumanSessionTitle(rawTitle = "", fallback = "Untitled Task") {
     .replace(/\s+/g, " ")
     .trim();
   if (!t) return fallback;
-  const sysMatch = t.match(/^You are working in (?:a |an )?(.+?)\s+conversation\b/i);
+  const sysMatch = t.match(/^You are working in (?:a |an )?(.{1,240}?)\s+conversation\b/i);
   if (sysMatch && sysMatch[1]) {
     t = `${sysMatch[1].trim()} Task`;
   }
@@ -29090,7 +30049,7 @@ module.exports = {
     }
   },
   "src/core/studioArtifacts.js": {
-    deps: {"./taskBoard":"src/core/taskBoard.js","./workspacePaths":"src/core/workspacePaths.js","./sessionRecords":"src/core/sessionRecords.js","./htmlEscaping":"src/core/htmlEscaping.js","./fileStore":"src/core/fileStore.js","./fileChangeCache":"src/core/fileChangeCache.js","./gitWorkspace":"src/core/gitWorkspace.js","./fileTreeSync":"src/core/fileTreeSync.js","./projectFolderStore":"src/core/projectFolderStore.js","./sessionMonitor":"src/core/sessionMonitor.js"},
+    deps: {"./taskBoard":"src/core/taskBoard.js","./workspacePaths":"src/core/workspacePaths.js","./sessionRecords":"src/core/sessionRecords.js","./htmlEscaping":"src/core/htmlEscaping.js","./fileStore":"src/core/fileStore.js","./fileChangeCache":"src/core/fileChangeCache.js","./gitWorkspace":"src/core/gitWorkspace.js","./fileTreeSync":"src/core/fileTreeSync.js","./projectFolderStore":"src/core/projectFolderStore.js","./nativePublicHistory":"src/core/nativePublicHistory.js","./sessionMonitor":"src/core/sessionMonitor.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
  * 跨模型共享交付物（PPT 幻灯片 / 架构画布与 UI 原型 / 结构化文档）、多模型任务看板（Task DAG）与 `@` 引用句柄解析器
@@ -29119,6 +30078,36 @@ const {
 } = require("./gitWorkspace");
 const { allocateUniqueDestPath, applyPathRemaps, extractEntrySummary, resolveTrackedFilePath } = require("./fileTreeSync");
 const { matchesProjectDirectory, readProjectTopology } = require("./projectFolderStore");
+const { redactHistoryText } = require("./nativePublicHistory");
+
+const PROTECTED_CREDENTIAL_FS_RE =
+  /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library\/Application Support\/[Oo]rca|\.config\/[Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|$)/i;
+const RESERVED_INSTRUCTION_FILE_RE = /^(?:agents|claude|gemini|skill|copilot-instructions)\.(?:md|markdown)$/i;
+
+function resolveRealNearestAncestor(targetPath) {
+  let probe = targetPath;
+  while (probe && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    const realProbe = fs.realpathSync(probe);
+    return probe === targetPath ? realProbe : path.join(realProbe, path.relative(probe, targetPath));
+  } catch {
+    return targetPath;
+  }
+}
+
+function isProtectedCredentialOrHarnessPath(targetPath) {
+  if (!targetPath) return false;
+  const rawPosix = String(targetPath).replace(/\\/g, "/");
+  if (PROTECTED_CREDENTIAL_FS_RE.test(rawPosix) || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(rawPosix)) {
+    return true;
+  }
+  const realPosix = String(resolveRealNearestAncestor(targetPath)).replace(/\\/g, "/");
+  return PROTECTED_CREDENTIAL_FS_RE.test(realPosix) || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(realPosix);
+}
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
 function _makeId(prefix) {
@@ -29242,6 +30231,9 @@ async function resolveHubMentionUri(
             !isStrictSubpath(fs.realpathSync(resolvedProject),fs.realpathSync(full))) return missing;
       } catch { return missing; }
     }
+    if (isProtectedCredentialOrHarnessPath(full)) {
+      return { ok: false, error: `Refusing to read protected credential or harness configuration path: ${path.basename(full)}` };
+    }
     const st = fs.statSync(full);
     if (st.isDirectory()) {
       const names = fs.readdirSync(full).slice(0, 60);
@@ -29256,7 +30248,7 @@ async function resolveHubMentionUri(
     const sample = readFileHeadTailUtf8(full, 48 * 1024, 0)?.head || "";
     const content = sample.includes("\0")
       ? `[Binary file omitted: ${path.basename(full)} (${st.size} bytes)]`
-      : sample.slice(0, 16000);
+      : redactHistoryText(sample.slice(0, 16000));
     return {
       ok: true,
       kind: "file",
@@ -29632,8 +30624,11 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
   if (!baseName || baseName.startsWith(".")) {
     throw new Error("Studio outputPath cannot target hidden dotfiles");
   }
+  if (RESERVED_INSTRUCTION_FILE_RE.test(baseName)) {
+    throw new Error(`Studio outputPath cannot overwrite agent instruction file: ${baseName}`);
+  }
   const posix = resolved.replace(/\\/g, "/");
-  if (protectedOutput.test(posix)) {
+  if (protectedOutput.test(posix) || isProtectedCredentialOrHarnessPath(resolved)) {
     throw new Error("Studio outputPath cannot target protected credential or harness config directories");
   }
   const ext = path.extname(baseName).toLowerCase();
@@ -30429,6 +31424,7 @@ function appendDocSection({
 }
 
 module.exports = {
+  isProtectedCredentialOrHarnessPath,
   projectOutputPath,
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,
@@ -34312,8 +35308,10 @@ function readZipEntriesFromBuffer(buf, filterFn = null) {
 
     if (name.endsWith("/")) continue;
     if (filterFn && !filterFn(name)) continue;
-    if (uncompSize > MAX_XML_ENTRY_BYTES || compSize > MAX_ARCHIVE_BYTES) continue;
-    if (totalInflated + uncompSize > MAX_ARCHIVE_BYTES) continue;
+    const remainingBudget = MAX_ARCHIVE_BYTES - totalInflated;
+    if (remainingBudget <= 0) break;
+    const entryCap = Math.min(MAX_XML_ENTRY_BYTES, remainingBudget);
+    if (uncompSize > entryCap || compSize > MAX_ARCHIVE_BYTES) continue;
     if (localHeaderOffset + 30 > buf.length) continue;
     if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
 
@@ -34327,16 +35325,17 @@ function readZipEntriesFromBuffer(buf, filterFn = null) {
     try {
       let inflated = null;
       if (method === 0) {
+        if (rawSlice.length > entryCap) continue;
         inflated = rawSlice;
       } else if (method === 8) {
-        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_XML_ENTRY_BYTES });
+        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: entryCap });
       }
       if (inflated) {
         totalInflated += inflated.length;
         out.set(name, inflated);
       }
     } catch {
-      // 跳过损坏或加密条目
+      // 跳过损坏、超出剩余解压配额或加密条目
     }
   }
   return out;
@@ -35273,6 +36272,13 @@ function computeInlineTokenDiff(oldStr, newStr) {
   const midB = b.slice(pre, b.length - suf);
   const m = midA.length;
   const n = midB.length;
+  if (m === 0 && n === 0) {
+    const eqText = a.join("");
+    return {
+      oldTokens: eqText ? [{ t: "eq", v: eqText }] : [],
+      newTokens: eqText ? [{ t: "eq", v: eqText }] : [],
+    };
+  }
 
   const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
   for (let i = m - 1; i >= 0; i--) {
@@ -35346,7 +36352,7 @@ function diffLineArrays(oldLines, newLines, startLineOld = 1, startLineNew = 1) 
   const m = midA.length;
   const n = midB.length;
 
-  if (m * n <= 180000) {
+  if (m > 0 && n > 0 && m * n <= 180000) {
     const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
     for (let i = m - 1; i >= 0; i--) {
       for (let j = n - 1; j >= 0; j--) {
@@ -35605,10 +36611,14 @@ function resolveGitBinaryPath() {
 
 function readGitBlobBuffer(repoRoot, relPath, ref = "HEAD") {
   if (!repoRoot || !relPath || !ref || ref === "EMPTY") return null;
+  const cleanRef = String(ref).trim();
+  if (!cleanRef || cleanRef.startsWith("-") || cleanRef.includes("..") || !/^[A-Za-z0-9._/~^@{}]+$/.test(cleanRef)) {
+    return null;
+  }
   const gitBin = resolveGitBinaryPath();
   if (!gitBin) return null;
   try {
-    return execFileSync(gitBin, ["-C", repoRoot, "show", `${ref}:${relPath}`], {
+    return execFileSync(gitBin, ["-C", repoRoot, "show", `${cleanRef}:${relPath}`], {
       timeout: 2500,
       maxBuffer: MAX_ARCHIVE_BYTES,
       stdio: ["ignore", "pipe", "pipe"],
@@ -35845,8 +36855,20 @@ function buildUniversalFileDiff({
 function summarizeRichFileDelta(filePath, repoRoot, gitStatus = "M") {
   const cls = classifyChangeFile(filePath);
   if (!cls.isRichBinary && cls.ext !== "ipynb") return null;
-  if (cls.ext === "pdf" || cls.ext === "doc" || cls.ext === "pages" || cls.ext === "key" || cls.ext === "numbers") {
-    // 外部进程提取的格式在列表扫描期不阻塞同步轮询，仅点击查看时按需提取
+  if (
+    cls.ext === "pdf" ||
+    cls.ext === "doc" ||
+    cls.ext === "pages" ||
+    cls.ext === "key" ||
+    cls.ext === "numbers" ||
+    cls.ext === "sqlite" ||
+    cls.ext === "db" ||
+    cls.ext === "vscdb" ||
+    cls.ext === "zip" ||
+    cls.ext === "vsix" ||
+    cls.ext === "jar"
+  ) {
+    // 外部进程提取与大型通用压缩包/数据库在后台轮询期不阻塞主线程，仅用户点击查看时按需提取
     return null;
   }
   let statSig = "deleted";
@@ -37648,9 +38670,15 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       (proxyRes) => {
         const outHeaders = { ...proxyRes.headers };
         if (urlObj.searchParams.get("token")) {
-          outHeaders["set-cookie"] = `mhh_prev_${room.roomId}=${_derivePreviewToken(
+          const authCookie = `mhh_prev_${room.roomId}=${_derivePreviewToken(
             room
           )}; Path=/preview/${room.roomId}/; HttpOnly; SameSite=Lax`;
+          const prevCookie = outHeaders["set-cookie"];
+          outHeaders["set-cookie"] = Array.isArray(prevCookie)
+            ? [authCookie, ...prevCookie]
+            : prevCookie
+              ? [authCookie, prevCookie]
+              : authCookie;
         }
         res.writeHead(proxyRes.statusCode || 200, outHeaders);
         proxyRes.pipe(res);

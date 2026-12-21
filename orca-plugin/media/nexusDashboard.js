@@ -3601,8 +3601,12 @@
     saveWelcomeUiState();
   });
 
-  // 监听窗口与 Nexus 画布内部滚动事件，同步记录当前模式位置并节流持久化
+  // 监听窗口与 Nexus 画布内部滚动事件，同步记录当前模式位置并节流持久化（隐藏帧或 Briefing 尚未渲染文章时不误覆写已保存的阅读位置）
   const scheduleSaveWelcomeScroll = () => {
+    if (document.documentElement && document.documentElement.clientHeight <= 0) return;
+    if (state.mode === "briefing" && (!Array.isArray(state.edition?.items) || state.edition.items.length === 0)) {
+      return;
+    }
     scrollByMode[state.mode] = getActiveWelcomeScrollTop();
     if (welcomeScrollTimer) clearTimeout(welcomeScrollTimer);
     welcomeScrollTimer = setTimeout(() => {
@@ -3696,8 +3700,9 @@
       refreshBtn.classList.toggle("spinning", state.loading);
       if (state.mode === "briefing") {
         renderBriefing();
+        const hasRenderedItems = Array.isArray(state.edition?.items) && state.edition.items.length > 0;
         const restoreY = pendingRestoredScrollY > 0 ? pendingRestoredScrollY : scrollByMode.briefing;
-        if (restoreY > 0) {
+        if (restoreY > 0 && hasRenderedItems) {
           window.scrollTo(0, restoreY);
           scrollByMode.briefing = restoreY;
           pendingRestoredScrollY = 0;

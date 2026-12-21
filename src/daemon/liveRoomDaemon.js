@@ -967,9 +967,15 @@ function createLiveRoomServer({ baseHome = DEFAULT_HOME, adminToken = "" } = {})
       (proxyRes) => {
         const outHeaders = { ...proxyRes.headers };
         if (urlObj.searchParams.get("token")) {
-          outHeaders["set-cookie"] = `mhh_prev_${room.roomId}=${_derivePreviewToken(
+          const authCookie = `mhh_prev_${room.roomId}=${_derivePreviewToken(
             room
           )}; Path=/preview/${room.roomId}/; HttpOnly; SameSite=Lax`;
+          const prevCookie = outHeaders["set-cookie"];
+          outHeaders["set-cookie"] = Array.isArray(prevCookie)
+            ? [authCookie, ...prevCookie]
+            : prevCookie
+              ? [authCookie, prevCookie]
+              : authCookie;
         }
         res.writeHead(proxyRes.statusCode || 200, outHeaders);
         proxyRes.pipe(res);

@@ -238,33 +238,55 @@
     const failures = Array.from(rejected, path => ({ path, error: "Expected a local file URI." }));
     const unverified = new Set();
     const limit = 120 * 1024 * 1024;
+    const MAX_FILES = 256;
+    const MAX_DEPTH = 12;
+    const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", ".turbo"]);
     let bytes = 0;
-    async function readRoot({ file, entry, path }, rootIndex, parent = "") {
+    let fileCount = 0;
+    let limitExceeded = false;
+    async function readRoot({ file, entry, path }, rootIndex, parent = "", depth = 0) {
+      if (limitExceeded) return;
       const name = entry?.name || file?.name || "attachment";
       const relPath = parent ? parent + "/" + name : name;
       try {
         if (entry?.isDirectory) {
+          if (depth > 0 && SKIP_DIRS.has(name)) return;
+          if (depth >= MAX_DEPTH) {
+            failures.push({ path: relPath, error: `Directory exceeds maximum nesting depth (${MAX_DEPTH})` });
+            return;
+          }
           const reader = entry.createReader();
           if (includeDirectories) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
           let hasChildren = false;
-          while (true) {
+          while (!limitExceeded) {
             const batch = await new Promise((ok, fail) => { reader.readEntries(ok, fail); });
             if (!batch.length) break;
             hasChildren = true;
-            for (const child of batch) await readRoot({ entry: child }, rootIndex, relPath);
+            for (const child of batch) {
+              if (limitExceeded) break;
+              await readRoot({ entry: child }, rootIndex, relPath, depth + 1);
+            }
           }
           if (!hasChildren && !includeDirectories) entries.push({ rootIndex, relPath, isDir: true, base64: "" });
           return;
         }
+        if (fileCount >= MAX_FILES) {
+          limitExceeded = true;
+          throw new Error(`Drop exceeds the ${MAX_FILES}-file safety limit`);
+        }
         if (!file && entry?.isFile) file = await new Promise((ok, fail) => { entry.file(ok, fail); });
         if (!file) throw new Error("Cannot read the dropped item");
         if (file.size > limit) throw new Error("File exceeds the 120 MiB limit");
-        if (bytes + file.size > limit) throw new Error("Files in this drop exceed the 120 MiB limit");
+        if (bytes + file.size > limit) {
+          limitExceeded = true;
+          throw new Error("Files in this drop exceed the 120 MiB limit");
+        }
         const buffer = await file.arrayBuffer();
         const base64 = encodeBufferBase64(buffer);
         if (path) pathCopies.push({ rootIndex, relPath, base64, path });
         else entries.push({ rootIndex, relPath, isDir: false, base64 });
         bytes += buffer.byteLength;
+        fileCount += 1;
       } catch (error) {
         if (path) unverified.add(path);
         failures.push({ path: relPath, error: error?.message || "File read failed" });

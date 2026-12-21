@@ -13,6 +13,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { HOME } = require("./workspacePaths");
 const { atomicWriteTextSync, withFileLockSync } = require("./fileStore");
+const { tomlStatements, _unquoteTomlString } = require("./mcpSync");
+
+function extractTopLevelTomlHead(rawToml) {
+  const src = String(rawToml || "");
+  if (!src) return "";
+  try {
+    const out = [];
+    for (const stmt of tomlStatements(src)) {
+      if (stmt.table !== null) break;
+      out.push(...stmt.lines);
+    }
+    return out.join("\n");
+  } catch {
+    return src.split(/^\s*\[/m, 1)[0] || src;
+  }
+}
 
 const VENDOR_ORDER = ["antigravity", "codex", "claude"];
 
@@ -167,12 +183,15 @@ function discoverLiveCodexModelsFromDisk(baseHome = HOME) {
     if (allEntitledSlugs.size === 0) return null;
 
     let configModel = "";
+    let customModelProvider = "";
     const tomlPath = path.join(baseHome, ".codex", "config.toml");
     if (fs.existsSync(tomlPath)) {
       try {
-        const head = fs.readFileSync(tomlPath, "utf8").split(/^\s*\[/m, 1)[0] || "";
+        const head = extractTopLevelTomlHead(fs.readFileSync(tomlPath, "utf8"));
         const m = /^\s*model\s*=\s*"([^"]+)"/im.exec(head);
         if (m && m[1].trim()) configModel = m[1].trim();
+        const pm = /^\s*model_provider\s*=\s*"([^"]+)"/im.exec(head);
+        if (pm && pm[1].trim()) customModelProvider = pm[1].trim();
       } catch {}
     }
 
@@ -201,6 +220,7 @@ function discoverLiveCodexModelsFromDisk(baseHome = HOME) {
         ? r.service_tiers.map((t) => String(t || "").toLowerCase())
         : [];
       const supportsDedicatedFast = serviceTiers.includes("fast");
+      const supportsPriorityTier = serviceTiers.includes("priority");
       return {
         id: slug,
         label: String(r.display_name || slug).trim(),
@@ -208,23 +228,29 @@ function discoverLiveCodexModelsFromDisk(baseHome = HOME) {
         badgeZh: idx === 0 ? "\u9996\u9009\u6700\u5f3a" : /fast|mini|spark|reserve/i.test(slug) ? "\u6781\u901f" : "\u5df2\u6388\u6743",
         supportedEfforts,
         supportsDedicatedFast,
+        supportsPriorityTier,
       };
     });
 
     if (models.length === 0) return null;
+    const isCustomProvider = Boolean(customModelProvider && customModelProvider.toLowerCase() !== "openai");
     const validConfigModel =
-      configModel && allEntitledSlugs.has(configModel.toLowerCase())
+      configModel && (allEntitledSlugs.has(configModel.toLowerCase()) || isCustomProvider)
         ? bySlug.get(configModel.toLowerCase())?.slug || configModel
         : "";
     const preferredAstra = models.find((m) => m.id.toLowerCase() === "gpt-6.3-astra");
-    const defaultModelId = preferredAstra?.id || validConfigModel || models[0].id;
+    const defaultModelId = validConfigModel || preferredAstra?.id || models[0].id;
 
     return {
       models,
       defaultModelId,
       allEntitledSlugs,
       configModel,
-      hasInvalidConfigModel: Boolean(configModel && !allEntitledSlugs.has(configModel.toLowerCase())),
+      customModelProvider,
+      isCustomProvider,
+      hasInvalidConfigModel: Boolean(
+        configModel && !isCustomProvider && !allEntitledSlugs.has(configModel.toLowerCase())
+      ),
     };
   } catch {
     return null;
@@ -263,7 +289,7 @@ function resolveVendorModelEntry(vendor, modelId = "", baseHome = null) {
   if (hit) return hit;
   if (normV === "codex") {
     const liveCodex = baseHome ? discoverLiveCodexModelsFromDisk(baseHome) : null;
-    if (liveCodex) {
+    if (liveCodex && !liveCodex.isCustomProvider) {
       return list.find((m) => m.id === liveCodex.defaultModelId) || list[0];
     }
     if (cleanWanted && /^[a-z0-9][a-z0-9._-]{1,63}$/i.test(cleanWanted)) {
@@ -451,7 +477,7 @@ function readInitialNativeDiskHints(baseHome = HOME) {
     const codexTomlPath = path.join(baseHome || HOME, ".codex", "config.toml");
     if (fs.existsSync(codexTomlPath)) {
       const txt = fs.readFileSync(codexTomlPath, "utf8");
-      const head = txt.split(/^\s*\[/m, 1)[0] || txt;
+      const head = extractTopLevelTomlHead(txt);
       const modM = /^\s*model\s*=\s*"([^"]+)"/im.exec(head);
       if (modM && modM[1].trim()) {
         hints.codexModel = modM[1].trim();
@@ -594,25 +620,51 @@ function readRuntimeModelEffortState(baseHome = HOME) {
 
 function upsertTopLevelTomlKey(rawToml, key, valueLiteral) {
   const src = String(rawToml || "");
-  const lines = src.length ? src.split(/\r?\n/) : [];
-  const keyRe = new RegExp(`^\\s*${key}\\s*=`);
-  let firstTableIdx = lines.findIndex((l) => /^\s*\[/.test(l));
-  if (firstTableIdx < 0) firstTableIdx = lines.length;
+  const eol = src.includes("\r\n") ? "\r\n" : "\n";
+  try {
+    const stmts = [...tomlStatements(src)];
+    let firstTableStmtIdx = stmts.findIndex((s) => s.table !== null);
+    if (firstTableStmtIdx < 0) firstTableStmtIdx = stmts.length;
 
-  for (let i = 0; i < firstTableIdx; i += 1) {
-    if (keyRe.test(lines[i])) {
-      if (valueLiteral === null) {
-        lines.splice(i, 1);
-      } else {
-        lines[i] = `${key} = ${valueLiteral}`;
+    for (let i = 0; i < firstTableStmtIdx; i += 1) {
+      const stmt = stmts[i];
+      const eqIdx = stmt.clean.indexOf("=");
+      if (eqIdx < 0) continue;
+      const stmtKey = _unquoteTomlString(stmt.clean.slice(0, eqIdx).trim());
+      if (stmtKey === key) {
+        if (valueLiteral === null) {
+          stmts.splice(i, 1);
+        } else {
+          stmt.lines = [`${key} = ${valueLiteral}`];
+        }
+        const joined = stmts.flatMap((s) => s.lines).join(eol);
+        return joined ? joined.replace(/(?:\r?\n)*$/, eol) : "";
       }
-      return lines.join("\n").replace(/\n*$/, "\n");
     }
+    if (valueLiteral === null) return src;
+    stmts.splice(firstTableStmtIdx, 0, {
+      table: null,
+      clean: `${key} = ${valueLiteral}`,
+      lines: [`${key} = ${valueLiteral}`],
+    });
+    return stmts.flatMap((s) => s.lines).join(eol).replace(/(?:\r?\n)*$/, eol);
+  } catch {
+    const lines = src.length ? src.split(/\r?\n/) : [];
+    const escapedKey = String(key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const keyRe = new RegExp(`^\\s*${escapedKey}\\s*=`);
+    let firstTableIdx = lines.findIndex((l) => /^\s*\[/.test(l));
+    if (firstTableIdx < 0) firstTableIdx = lines.length;
+    for (let i = 0; i < firstTableIdx; i += 1) {
+      if (keyRe.test(lines[i])) {
+        if (valueLiteral === null) lines.splice(i, 1);
+        else lines[i] = `${key} = ${valueLiteral}`;
+        return lines.join(eol).replace(/(?:\r?\n)*$/, eol);
+      }
+    }
+    if (valueLiteral === null) return src;
+    lines.splice(firstTableIdx, 0, `${key} = ${valueLiteral}`);
+    return lines.join(eol).replace(/(?:\r?\n)*$/, eol);
   }
-  if (valueLiteral === null) return src;
-  const insertAt = firstTableIdx;
-  lines.splice(insertAt, 0, `${key} = ${valueLiteral}`);
-  return lines.join("\n").replace(/\n*$/, "\n");
 }
 
 /**
@@ -639,10 +691,19 @@ function applyVendorRuntimeConfig({
     const targetModel = modelId
       ? resolveVendorModelEntry(normVendor, modelId, baseHome)
       : resolveVendorModelEntry(normVendor, prevModelId, baseHome);
-    const nextFast = typeof fastMode === "boolean" ? fastMode : Boolean(cur.fastByVendor[normVendor]);
-    const nextEffort = thinkingEffort
+    let nextFast = typeof fastMode === "boolean" ? fastMode : Boolean(cur.fastByVendor[normVendor]);
+    let nextEffort = thinkingEffort
       ? clampEffortForModel(targetModel, thinkingEffort, cur.effortByVendor[normVendor])
       : clampEffortForModel(targetModel, cur.effortByVendor[normVendor]);
+
+    // Codex OAuth / Claude Sonnet·Haiku 等无独立 fast 通道的模型：开启极速真实切至 low 推理档位，调高推理档位自动关闭极速
+    if (normVendor !== "antigravity" && !targetModel.supportsDedicatedFast) {
+      if (changedField === "fastMode" && nextFast) {
+        nextEffort = clampEffortForModel(targetModel, "low", nextEffort);
+      } else if ((changedField === "effort" || changedField === "thinkingEffort") && nextFast && nextEffort !== "low") {
+        nextFast = false;
+      }
+    }
 
     activeSpec = resolveVendorRuntimeExecutionSpec({
       vendor: normVendor,
@@ -713,12 +774,17 @@ function applyVendorRuntimeConfig({
         if (changedField === "model" && modelEntitled) {
           raw = upsertTopLevelTomlKey(raw, "model", JSON.stringify(activeSpec.cliModelId));
         }
+        const topHead = extractTopLevelTomlHead(raw);
+        const liveModelEntry = liveCodex?.models?.find(
+          (m) => m.id.toLowerCase() === String(activeSpec.cliModelId || "").toLowerCase()
+        );
+        const allowPriorityTier = !liveCodex || Boolean(liveModelEntry?.supportsPriorityTier);
         if (activeSpec.fastMode && activeSpec.supportsDedicatedFast) {
           raw = upsertTopLevelTomlKey(raw, "service_tier", '"fast"');
         } else if (liveCodex && !activeSpec.supportsDedicatedFast) {
           raw = upsertTopLevelTomlKey(raw, "service_tier", null);
-        } else if (!activeSpec.fastMode && /^\s*service_tier\s*=\s*"fast"/im.test(raw)) {
-          raw = upsertTopLevelTomlKey(raw, "service_tier", '"priority"');
+        } else if (!activeSpec.fastMode && /^\s*service_tier\s*=\s*"fast"/im.test(topHead)) {
+          raw = upsertTopLevelTomlKey(raw, "service_tier", allowPriorityTier ? '"priority"' : null);
         }
         atomicWriteTextSync(codexTomlPath, raw, { defaultMode: 0o600 });
         syncedFiles.push(codexTomlPath);

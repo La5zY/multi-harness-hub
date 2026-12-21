@@ -40,7 +40,7 @@ function readDirectoryIdentity(folder) {
         let uuid;
         try {
           const plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", volume], {
-            encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
+            encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "ignore"],
           });
           uuid = plist.match(/<key>VolumeUUID<\/key>\s*<string>([0-9a-f-]+)<\/string>/iu)?.[1];
         } catch {}
@@ -67,9 +67,20 @@ function readDataVolumeId(identity) {
     const key = [device, mount.ino, mount.birthtimeNs].join(":");
     if (dataVolume?.key === key) return dataVolume.uuid;
     if (Date.now() < retryVolumeAt) return "";
-    const plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
-      encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
-    });
+    let plist = "";
+    try {
+      plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
+        encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch (firstErr) {
+      if (firstErr?.code === "ETIMEDOUT" || firstErr?.signal === "SIGTERM") {
+        plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", dataMount], {
+          encoding: "utf8", timeout: 6000, stdio: ["ignore", "pipe", "ignore"],
+        });
+      } else {
+        throw firstErr;
+      }
+    }
     const uuid = plist.match(/<key>VolumeUUID<\/key>\s*<string>([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})<\/string>/iu)?.[1];
     if (!uuid || !/<key>Internal<\/key>\s*<true\s*\/>/u.test(plist)) {
       retryVolumeAt = Date.now() + 30000;

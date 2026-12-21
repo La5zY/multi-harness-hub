@@ -25,6 +25,36 @@ const {
 } = require("./gitWorkspace");
 const { allocateUniqueDestPath, applyPathRemaps, extractEntrySummary, resolveTrackedFilePath } = require("./fileTreeSync");
 const { matchesProjectDirectory, readProjectTopology } = require("./projectFolderStore");
+const { redactHistoryText } = require("./nativePublicHistory");
+
+const PROTECTED_CREDENTIAL_FS_RE =
+  /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library\/Application Support\/[Oo]rca|\.config\/[Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|$)/i;
+const RESERVED_INSTRUCTION_FILE_RE = /^(?:agents|claude|gemini|skill|copilot-instructions)\.(?:md|markdown)$/i;
+
+function resolveRealNearestAncestor(targetPath) {
+  let probe = targetPath;
+  while (probe && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  try {
+    const realProbe = fs.realpathSync(probe);
+    return probe === targetPath ? realProbe : path.join(realProbe, path.relative(probe, targetPath));
+  } catch {
+    return targetPath;
+  }
+}
+
+function isProtectedCredentialOrHarnessPath(targetPath) {
+  if (!targetPath) return false;
+  const rawPosix = String(targetPath).replace(/\\/g, "/");
+  if (PROTECTED_CREDENTIAL_FS_RE.test(rawPosix) || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(rawPosix)) {
+    return true;
+  }
+  const realPosix = String(resolveRealNearestAncestor(targetPath)).replace(/\\/g, "/");
+  return PROTECTED_CREDENTIAL_FS_RE.test(realPosix) || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(realPosix);
+}
 
 // 生成带业务前缀与时间戳短串的唯一制品或节点 ID
 function _makeId(prefix) {
@@ -148,6 +178,9 @@ async function resolveHubMentionUri(
             !isStrictSubpath(fs.realpathSync(resolvedProject),fs.realpathSync(full))) return missing;
       } catch { return missing; }
     }
+    if (isProtectedCredentialOrHarnessPath(full)) {
+      return { ok: false, error: `Refusing to read protected credential or harness configuration path: ${path.basename(full)}` };
+    }
     const st = fs.statSync(full);
     if (st.isDirectory()) {
       const names = fs.readdirSync(full).slice(0, 60);
@@ -162,7 +195,7 @@ async function resolveHubMentionUri(
     const sample = readFileHeadTailUtf8(full, 48 * 1024, 0)?.head || "";
     const content = sample.includes("\0")
       ? `[Binary file omitted: ${path.basename(full)} (${st.size} bytes)]`
-      : sample.slice(0, 16000);
+      : redactHistoryText(sample.slice(0, 16000));
     return {
       ok: true,
       kind: "file",
@@ -538,8 +571,11 @@ function _sanitizeStudioOutputPath(rawOut, baseRoot, expectedKind = "html") {
   if (!baseName || baseName.startsWith(".")) {
     throw new Error("Studio outputPath cannot target hidden dotfiles");
   }
+  if (RESERVED_INSTRUCTION_FILE_RE.test(baseName)) {
+    throw new Error(`Studio outputPath cannot overwrite agent instruction file: ${baseName}`);
+  }
   const posix = resolved.replace(/\\/g, "/");
-  if (protectedOutput.test(posix)) {
+  if (protectedOutput.test(posix) || isProtectedCredentialOrHarnessPath(resolved)) {
     throw new Error("Studio outputPath cannot target protected credential or harness config directories");
   }
   const ext = path.extname(baseName).toLowerCase();
@@ -1335,6 +1371,7 @@ function appendDocSection({
 }
 
 module.exports = {
+  isProtectedCredentialOrHarnessPath,
   projectOutputPath,
   resolveCanonicalProjectRoot,
   resolveProjectBucketDir,

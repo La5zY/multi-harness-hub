@@ -386,10 +386,19 @@ function scanConsentedWorkspaceRoots({ baseHome = HOME, extraRoots = [], maxDirs
   for (const rel of CANDIDATE_WORKSPACE_ROOTS) pushRoot(path.join(baseHome, rel));
 
   const discovered = new Map();
+  const visitedInodes = new Set();
   let visited = 0;
 
   const walk = (dir, depth) => {
     if (visited >= maxDirs || depth > MAX_SCAN_DEPTH) return;
+    try {
+      const st = fs.statSync(dir);
+      const inodeKey = `${st.dev}:${st.ino}`;
+      if (st.ino && visitedInodes.has(inodeKey)) return;
+      if (st.ino) visitedInodes.add(inodeKey);
+    } catch {
+      return;
+    }
     visited += 1;
 
     const sig = detectAiWorkspaceMarkers(dir);
