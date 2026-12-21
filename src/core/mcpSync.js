@@ -836,22 +836,30 @@ function registerBuiltinHubMcpServer({
   }
   const { findBinary } = require("./cliProcesses");
   const paths = resolveConfigPaths(baseHome);
+  const canonicalStandaloneMcp = path.join(baseHome, ".multi-harness-hub", "bin", "hubMcpServer.cjs");
+  const isDefaultExtensionMcp =
+    path.basename(serverScriptPath) === "hubMcpServer.js" &&
+    path.basename(path.dirname(serverScriptPath)) === "mcp";
+  const effectiveScriptPath =
+    isDefaultExtensionMcp && fs.existsSync(canonicalStandaloneMcp)
+      ? canonicalStandaloneMcp
+      : serverScriptPath;
   const command = nodeBin || findBinary("node") || process.execPath || "node";
   const electron = !/^node(?:\.exe)?$/i.test(path.basename(command));
   const { completed: registered, errors } = updateMcpConfigs(paths, null, (id, entries) => {
     const prev = entries.get("harness-hub");
-    if (prev?.command === command && Array.isArray(prev.args) && prev.args[0] === serverScriptPath &&
+    if (prev?.command === command && Array.isArray(prev.args) && prev.args[0] === effectiveScriptPath &&
         (!electron || prev.env?.ELECTRON_RUN_AS_NODE === "1")) return {};
 
     // 升级脚本路径时沿用本机的禁用状态、超时及自定义环境变量。
     const entry = isJsonObject(prev) && !prev.url && !prev.serverUrl ? { ...prev } : {};
     if (id === "claude") entry.type = "stdio";
     entry.command = command;
-    entry.args = [serverScriptPath];
+    entry.args = [effectiveScriptPath];
     if (electron) entry.env = { ...entry.env, ELECTRON_RUN_AS_NODE: "1" };
     return { "harness-hub": entry };
   });
-  const orcaSync = registerOrcaBotToolsMcpServer({ serverScriptPath, nodeBin: command, baseHome });
+  const orcaSync = registerOrcaBotToolsMcpServer({ serverScriptPath: effectiveScriptPath, nodeBin: command, baseHome });
   if (orcaSync.ok && orcaSync.updated) registered.push("orca");
   return { ok: registered.length > 0, registered, errors, orcaBotToolsPath: orcaSync.botToolsPath || "" };
 }

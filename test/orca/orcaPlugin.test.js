@@ -27,9 +27,14 @@ test("Orca plugin manifests, bundles, themes, and assets are fresh and structura
   assert.equal(localManifest.manifestVersion, 2);
   assert.equal(localManifest.pluginApi, 1);
   assert.equal(localManifest.execution, "trusted-worker");
+  assert.equal(localManifest.contributes.panels.length, 1);
+  assert.equal(localManifest.contributes.panels[0].id, "nexus");
+  assert.equal(localManifest.contributes.panels[0].icon, "layers");
   assert.equal(rootManifest.manifestVersion, 2);
   assert.equal(rootManifest.id, localManifest.id);
   assert.equal(rootManifest.version, localManifest.version);
+  assert.equal(rootManifest.contributes.panels.length, 1);
+  assert.equal(rootManifest.contributes.panels[0].icon, "layers");
 
   const commandMap = new Map(localManifest.contributes.commands.map((c) => [c.id, c]));
   for (const kb of localManifest.contributes.keybindings) {
@@ -745,7 +750,7 @@ test(
 );
 
 test(
-  "Orca Prism deeply couples Agent Sessions into [data-sidebar-content-shell], Nexus into Center Stage, Full-Window Modals, and hides internal subagent clutter",
+  "Orca Prism mounts unified Project -> Conversation -> File hierarchy in [data-sidebar-projects-list] with single 3D Pixel Prism, right-only Nexus, and zero duplicate panels",
   {
     skip: !process.env.HUB_TEST_CHROMIUM && "Set HUB_TEST_CHROMIUM to run the Orca Prism deep host coupling fixture",
   },
@@ -760,8 +765,12 @@ test(
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-prism-"));
     const baseHome = path.join(tmpDir, "home");
     const projDir = path.join(tmpDir, "code-harness");
-    fs.mkdirSync(projDir, { recursive: true });
-    fs.writeFileSync(path.join(projDir, "README.md"), "# Code Harness\n", "utf8");
+    const childProjDir = path.join(projDir, "sub-lab");
+    fs.mkdirSync(childProjDir, { recursive: true });
+    const readmePath = path.join(projDir, "README.md");
+    const childDocPath = path.join(childProjDir, "notes.md");
+    fs.writeFileSync(readmePath, "# Code Harness\n", "utf8");
+    fs.writeFileSync(childDocPath, "# Sub Lab\n", "utf8");
 
     if (process.platform === "darwin") {
       const appBundle = buildMacLauncherAppBundle({
@@ -776,15 +785,80 @@ test(
       projDir,
       "Code Harness",
       {
-        goal: "Couple Hub deeply into Orca host shell",
+        goal: "Couple Hub deeply into Orca 3-column spatial shell",
         cycleId: "prism-cycle-1",
         tasks: [
-          { id: "t1", title: "Left sidebar mount", assignee: "antigravity", status: "done", dependsOn: [] },
-          { id: "t2", title: "Center Nexus stage", assignee: "codex", status: "done", dependsOn: ["t1"] },
+          { id: "t1", title: "Unified left tree", assignee: "antigravity", status: "done", dependsOn: [] },
+          { id: "t2", title: "Right-only Nexus", assignee: "codex", status: "done", dependsOn: ["t1"] },
         ],
       },
       baseHome
     );
+
+    const liveAgyLogDir = path.join(baseHome, ".gemini", "antigravity", "brain", "sess-live-agy", ".system_generated", "logs");
+    fs.mkdirSync(liveAgyLogDir, { recursive: true });
+    const liveAgyTranscriptPath = path.join(liveAgyLogDir, "transcript.jsonl");
+    fs.writeFileSync(
+      liveAgyTranscriptPath,
+      JSON.stringify({
+        step_index: 1,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: "2026-12-21T07:00:00Z",
+        content: "<USER_REQUEST>\nInitial workspace sync check\n</USER_REQUEST>",
+      }) +
+        "\n" +
+        JSON.stringify({
+          step_index: 2,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-12-21T07:00:05Z",
+          thinking: "Initial historical reasoning step",
+          tool_calls: [{ name: "read_file", args: { Path: readmePath } }],
+          content: "Initial workspace sync verified.",
+        }) +
+        "\n",
+      "utf8"
+    );
+
+    const projSession = {
+      id: "sess-live-agy",
+      harness: "antigravity",
+      title: "Coding-Multi-Harness Hub",
+      summary: "Unified 3-column Orca coupling",
+      filePath: liveAgyTranscriptPath,
+      projectId: "proj-harness",
+      projectName: "Code Harness",
+      projectPath: projDir,
+      belongsToRealProject: true,
+      activityState: "running",
+      phaseSummary: "1/3 · Coupling Orca",
+      updatedAt: Date.now(),
+      files: [{ name: "README.md", path: readmePath }],
+      filesLabel: "README.md",
+    };
+    const childSession = {
+      id: "sess-child-codex",
+      harness: "codex",
+      title: "Sub Lab Audit",
+      summary: "Nested child project conversation",
+      projectId: "proj-sub-lab",
+      projectName: "Sub Lab",
+      projectPath: childProjDir,
+      belongsToRealProject: true,
+      updatedAt: Date.now() - 1000,
+      files: [{ name: "notes.md", path: childDocPath }],
+      filesLabel: "notes.md",
+    };
+    const standaloneSession = {
+      id: "sess-standalone-1",
+      harness: "codex",
+      title: "Standalone Strategy Chat",
+      summary: "Non-project conversation",
+      belongsToRealProject: false,
+      updatedAt: Date.now() - 2000,
+      files: [],
+    };
 
     const fakeRegistry = {
       getCatalog: () => [
@@ -803,44 +877,27 @@ test(
             isVirtual: false,
             harnesses: ["antigravity", "codex"],
             updatedAt: Date.now(),
-            sessions: [
-              {
-                id: "sess-live-agy",
-                harness: "antigravity",
-                title: "Coding-Multi-Harness Hub",
-                summary: "Deep Orca host coupling",
-                projectId: "proj-harness",
-                projectName: "Code Harness",
-                projectPath: projDir,
-                belongsToRealProject: true,
-                updatedAt: Date.now(),
-                files: [{ name: "README.md", path: path.join(projDir, "README.md") }],
-                filesLabel: "README.md",
-              },
-            ],
+            sessions: [projSession],
           },
-        ],
-        sessions: [
           {
-            id: "sess-live-agy",
-            harness: "antigravity",
-            title: "Coding-Multi-Harness Hub",
-            summary: "Deep Orca host coupling",
-            projectId: "proj-harness",
-            projectName: "Code Harness",
-            projectPath: projDir,
-            belongsToRealProject: true,
+            id: "proj-sub-lab",
+            name: "Sub Lab",
+            path: childProjDir,
+            isVirtual: false,
+            harnesses: ["codex"],
             updatedAt: Date.now(),
-            files: [{ name: "README.md", path: path.join(projDir, "README.md") }],
-            filesLabel: "README.md",
+            sessions: [childSession],
           },
         ],
-        standaloneSessions: [],
-        counts: { all: 1, antigravity: 1, codex: 0, claude: 0 },
+        sessions: [projSession, childSession, standaloneSession],
+        // 故意在原始 standaloneSessions 中混入一条已归属项目的会话，校验 /meta 与前端统一树严格去重
+        standaloneSessions: [standaloneSession, projSession],
+        counts: { all: 3, antigravity: 1, codex: 2, claude: 0 },
       }),
       get: () => ({ resolveCliBinary: () => "" }),
     };
 
+    const { EventEmitter } = require("node:events");
     const prism = await startOrcaPrismServer({
       baseHome,
       userDataDir: path.join(tmpDir, "orca-userdata"),
@@ -848,6 +905,30 @@ test(
       autoAttach: false,
       enableSse: false,
       registry: fakeRegistry,
+      spawnInspectorProcess: (_bin, cliArgs) => {
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {};
+        process.nextTick(() => {
+          proc.stdout.emit(
+            "data",
+            Buffer.from(
+              JSON.stringify({ type: "thinking_delta", thinking: "Inspecting workspace state in-place" }) +
+                "\n" +
+                JSON.stringify({ type: "tool_use", name: "read_file", input: { Path: readmePath } }) +
+                "\n" +
+                JSON.stringify({
+                  type: "result",
+                  result: `In-place reply delivered cleanly (${cliArgs.includes("fast") || cliArgs.includes("auto") ? "fast-active" : "std"}).`,
+                }) +
+                "\n"
+            )
+          );
+          proc.emit("close", 0);
+        });
+        return proc;
+      },
       news: {
         getCachedEdition: () => ({ schemaVersion: 3, updatedAt: Date.now(), feedsKey: "[]", items: [] }),
         isFresh: () => true,
@@ -855,85 +936,713 @@ test(
       },
     });
 
-    // 构造模拟真实 Orca 主渲染窗口 DOM（含 [data-sidebar-content-shell]、[data-app-page-column] 与 Unknown location 子代理噪音行）
+    // 构造模拟真实 Orca 主渲染窗口 DOM（含原生 Bots、项目列表槽位 [data-sidebar-projects-list]、中栏舞台与 Unknown location 子代理噪音行）
     const hostServer = http.createServer((req, res) => {
+      if (req.url === "/sim-external-cot") {
+        const laterIso = new Date(Date.now() + 2000).toISOString();
+        const laterIso2 = new Date(Date.now() + 3000).toISOString();
+        fs.appendFileSync(
+          liveAgyTranscriptPath,
+          JSON.stringify({
+            step_index: 3,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            created_at: laterIso,
+            content: "<USER_REQUEST>\nExternal IDE live prompt\n</USER_REQUEST>",
+          }) +
+            "\n" +
+            JSON.stringify({
+              step_index: 4,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              created_at: laterIso2,
+              thinking: "External IDE live reasoning step",
+              tool_calls: [{ name: "read_file", args: { Path: readmePath } }],
+            }) +
+            "\n",
+          "utf8"
+        );
+        projSession.updatedAt = Date.now() + 3000;
+        res.writeHead(200, { "Content-Type": "application/json" }).end('{"ok":true}');
+        return;
+      }
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(`<!DOCTYPE html><html class="light"><head><meta charset="UTF-8" /></head><body>
         <div class="app-shell-frame" style="display:flex;width:1280px;height:800px;">
-          <div data-app-left-column="" style="width:280px;height:800px;display:flex;flex-direction:column;">
+          <div data-app-left-column="" style="width:320px;height:800px;display:flex;flex-direction:row;">
+            <nav aria-label="应用导航" class="group/rail" style="width:40px;height:800px;display:flex;flex-direction:column;">
+              <div role="toolbar" aria-label="应用工具" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;align-items:center;">
+                <div id="top-rail-tools" style="display:flex;flex-direction:column;gap:8px;">
+                  <button type="button" data-app-rail-item="workspaces" aria-label="工作区">W</button>
+                  <button type="button" data-app-rail-item="activity" aria-label="活动">A</button>
+                  <button type="button" data-app-rail-item="tasks" aria-label="任务">T</button>
+                </div>
+                <div id="bottom-rail-tools" style="display:flex;flex-direction:column;gap:8px;">
+                  <button type="button" id="native-reveal-btn" data-app-rail-item="revealCurrent" aria-disabled="true" aria-label="显示当前项. 没有打开任何内容" class="cursor-default hover:bg-transparent [&>svg]:opacity-40 hover:[&>svg]:opacity-40"><svg width="15" height="15"></svg></button>
+                  <button type="button" id="native-board-btn" data-app-rail-item="workspaceBoard" aria-pressed="false" aria-label="工作区板"><svg width="15" height="15"></svg></button>
+                  <button type="button" id="native-account-btn" data-app-rail-item="account" aria-label="账户">L</button>
+                </div>
+              </div>
+            </nav>
             <div data-sidebar-content-shell="" style="position:relative;flex:1;display:flex;flex-direction:column;overflow:hidden;">
-              <div data-sidebar-content-viewport="" style="flex:1;overflow-y:auto;">
-                <div id="native-bots-list">Bots + New bot</div>
-                <div data-repo-header-id="repo-1"><div data-repo-header-drag-handle=""><div class="truncate">Code Harness</div></div></div>
+              <div id="native-titlebar-left" style="display:flex;gap:4px;">
+                <button type="button" class="sidebar-toggle" aria-label="切换侧边栏">SB</button>
+                <button type="button" class="sidebar-toggle sidebar-toggle-compact" aria-label="返回" disabled>←</button>
+                <button type="button" class="sidebar-toggle sidebar-toggle-compact" aria-label="前进" disabled>→</button>
+              </div>
+              <div id="native-bots-list">Bots + New bot</div>
+              <div id="native-projects-hdr">项目 <button type="button" data-projects-collapse-toggle="" aria-label="折叠所有项目">Fold</button> +</div>
+              <div data-sidebar-projects-list="" style="position:relative;flex:1;overflow-y:auto;">
                 <div role="option" aria-current="page" data-worktree-id="repo-1::${projDir}">
-                  <div data-worktree-card-surface="true" data-worktree-card-active="primary" style="width:260px;height:52px;border-radius:8px;overflow:hidden;">
-                    <span data-worktree-title-inline-rename="">Code Harness</span>
-                  </div>
+                  <div data-worktree-card-surface="true" data-worktree-card-active="primary">Code Harness</div>
+                </div>
+                <div role="option" aria-selected="true" data-worktree-id="repo-1::${childProjDir}">
+                  <div data-worktree-card-surface="true" data-worktree-card-selected="true">Sub Lab</div>
                 </div>
               </div>
             </div>
           </div>
           <div data-workspace-shell-content="" style="flex:1;display:flex;flex-direction:column;position:relative;">
-            <div data-window-controls-inset="" style="position:absolute;top:0;right:12px;width:72px;height:36px;"></div>
             <div data-app-page-column="" style="position:relative;flex:1;">
               <div data-state="open" id="unknown-group">
-                <div>Unknown location 2</div>
+                <div>Unknown location <span>2</span></div>
                 <div class="group/session-row">Agent: Dossier written to /Users/demo/.gemini/antigravity/brain/1d68a0fc/scratch/openai.md · 1 msgs</div>
                 <div class="group/session-row">Agent: Survey complete /.gemini/antigravity/brain/1d68a0fc/scratch/a.md and summary sent to parent agent.</div>
               </div>
               <div class="group/session-row" id="real-session-row">Coding-Multi-Harness Hub · 6088 steps</div>
             </div>
           </div>
+          <div data-right-sidebar-panel-card="" style="width:320px;height:776px;display:flex;flex-direction:column;">
+            <div data-right-sidebar-panel="" style="flex:1;position:relative;"></div>
+          </div>
+        </div>
+        <div data-orca-status-bar="" style="display:flex;align-items:center;justify-content:space-between;width:1280px;height:24px;">
+          <div>Quota 23%</div>
+          <div>Harness Hub</div>
         </div>
         <output id="prism-out"></output>
-        <script>${prism.buildClientBootstrapExpression()}</script>
         <script>
-          setTimeout(async () => {
-            const shell = document.querySelector("[data-sidebar-content-shell]");
-            const noCoveringIframe = !document.getElementById("mhh-orca-left-dock") && !document.getElementById("mhh-orca-left-mode-btn");
-            const activeWtCard = document.querySelector('[data-worktree-card-surface="true"]');
-            const prismCanvas = activeWtCard?.querySelector("canvas.pixel-prism-canvas");
-            const nativeConvs = document.getElementById("mhh-orca-native-convs");
-            const pill = document.getElementById("mhh-orca-topbar-pill");
-            const pillBadge = pill?.querySelector(".mhh-pill-badge");
+          window.__TEST_PLUGINS_LIST__ = [{ pluginKey: "local.multi-harness-hub", name: "Multi-Harness Hub", enabled: true, status: "running" }];
+          window.__TEST_PLUGINS_LISTENERS__ = [];
+          window.__TEST_REPOS_LIST__ = [];
+          window.__TEST_REPOS_LISTENERS__ = [];
+          window.api = {
+            plugins: {
+              list: async () => window.__TEST_PLUGINS_LIST__,
+              onChanged: (fn) => {
+                window.__TEST_PLUGINS_LISTENERS__.push(fn);
+                return () => {};
+              },
+            },
+            repos: {
+              list: async () => window.__TEST_REPOS_LIST__,
+              onChanged: (fn) => {
+                window.__TEST_REPOS_LISTENERS__.push(fn);
+                return () => {};
+              },
+            },
+          };
+        </script>
+        <script id="mhh-bootstrap-src">${prism.buildClientBootstrapExpression()}</script>
+        <script>
+          (async () => {
+            const waitUntil = async (fn, maxSteps = 45) => {
+              for (let i = 0; i < maxSteps; i++) {
+                if (fn()) return true;
+                await new Promise((r) => setTimeout(r, 20));
+              }
+              return Boolean(fn());
+            };
+
+            await waitUntil(() => document.querySelectorAll("#mhh-orca-unified-tree .mhh-ut-conv-row").length >= 3);
+            const initialTi = document.getElementById("mhh-orca-thread-inspector");
+            const initialStageAutoLoaded = await waitUntil(
+              () => Boolean(initialTi && !initialTi.hidden && initialTi.textContent.includes("Coding-Multi-Harness Hub")),
+              45
+            );
+            const nativeRevealBtn = document.getElementById("native-reveal-btn");
+            const nativeRevealAutoEnabled = Boolean(
+              nativeRevealBtn &&
+                !nativeRevealBtn.hasAttribute("aria-disabled") &&
+                !nativeRevealBtn.className.includes("opacity-40")
+            );
+
+            const projectsSlot = document.querySelector("[data-sidebar-projects-list]");
+            const unifiedTree = document.getElementById("mhh-orca-unified-tree");
+            const noDuplicateCenterDeck = !document.getElementById("mhh-orca-center-deck");
+            const noTopbarPill = !document.getElementById("mhh-orca-topbar-pill");
+            const noVaultModeToggleChip = !document.getElementById("mhh-orca-vault-mode-chip");
+            const vaultDeckMounted = Boolean(
+              document.getElementById("mhh-orca-vault-deck")?.parentElement?.hasAttribute("data-right-sidebar-panel") &&
+                document.getElementById("mhh-orca-right-terminal-dock")?.parentElement?.hasAttribute("data-workspace-shell-content") &&
+                !document.getElementById("mhh-orca-right-terminal-dock")?.textContent.includes("Tab ↗") &&
+                !document.querySelector("#mhh-orca-vault-segbar .mhh-nvs-btn")
+            );
+            const statusBarUntouchedAndFilterRestored = Boolean(
+              !document.getElementById("mhh-orca-statusbar-harnesses") &&
+                document.querySelector("#mhh-orca-unified-tree .mhh-ut-filterbar") &&
+                document.querySelectorAll("#mhh-orca-unified-tree .mhh-ut-filterbar .mhh-nc-chip").length === 4 &&
+                document.querySelectorAll("#mhh-orca-unified-tree .mhh-ut-filterbar button").length === 4 &&
+                !document.querySelector('#mhh-orca-unified-tree .mhh-ut-filterbar .mhh-nc-chip[data-filter-harness="all"] svg') &&
+                document.querySelector("#mhh-orca-unified-tree .mhh-orca-repo-badge") &&
+                !document.querySelector(".mhh-orca-folder-dot") &&
+                !document.querySelector("#mhh-orca-unified-tree .mhh-ut-wt-home") &&
+                !document.querySelector("#mhh-orca-unified-tree .mhh-orca-sess-check svg") &&
+                !document.querySelector("#mhh-orca-unified-tree .mhh-ut-pin-icon")
+            );
+            const hasFusedWorkStrip =
+              document.querySelectorAll("#mhh-orca-unified-tree .mhh-session-work-strip").length === 1 &&
+              !document.getElementById("mhh-orca-unified-tree")?.textContent.includes("Continue in Composer");
             const unknownGroupHidden = document.getElementById("unknown-group")?.style.display === "none";
             const realRowVisible = document.getElementById("real-session-row")?.style.display !== "none";
 
-            // 1) 打开中栏 Nexus 看板并校验挂载在 [data-app-page-column] 内
-            document.getElementById("mhh-orca-pill-nexus")?.click();
-            const deck = document.getElementById("mhh-orca-center-deck");
-            const deckVisibleAfterClick = Boolean(deck && !deck.hidden && deck.parentElement?.hasAttribute("data-app-page-column"));
+            // 1) 初始态：统一树挂载于 [data-sidebar-projects-list]，且全栏严格只有 1 个 3D 像素棱镜 canvas
+            const initialSinglePrism =
+              document.querySelectorAll("canvas.pixel-prism-canvas").length === 1 &&
+              document.querySelectorAll("#mhh-orca-unified-tree .is-prism-active").length === 1;
 
-            // 2) 触发 ⌥⌘P 全局速切，校验宽幅模态框在顶层主窗口打开
+            // 2) 父子项目嵌套与独立会话严格不重复（Coding-Multi-Harness Hub 在整棵树仅出现 1 次）
+            const convRows = [...document.querySelectorAll("#mhh-orca-unified-tree .mhh-ut-conv-row")];
+            const hubConvOccurrences = convRows.filter((r) => r.textContent.includes("Coding-Multi-Harness Hub")).length;
+            const hasNestedSubLab = Boolean(
+              unifiedTree?.textContent.includes("Sub Lab") && unifiedTree?.textContent.includes("Standalone (1)")
+            );
+
+            // 3) 点击项目行：依然严格只有 1 个 3D 像素棱镜高亮，且中栏自动展示该项目的主对话（单一底部接续坞，无顶部重复按钮）
+            document.querySelector('#mhh-orca-unified-tree .mhh-ut-proj-row[data-project-id="proj-harness"]')?.click();
+            const ti = document.getElementById("mhh-orca-thread-inspector");
+            await waitUntil(() => Boolean(ti && !ti.hidden && ti.textContent.includes("Coding-Multi-Harness Hub")));
+            const liveProjRow = document.querySelector('#mhh-orca-unified-tree .mhh-ut-proj-row[data-project-id="proj-harness"]');
+            const subProjSvg = document.querySelector('#mhh-orca-unified-tree .mhh-ut-proj-row[data-project-id="proj-sub-lab"] .mhh-ut-proj-glyph svg');
+            const subProjUsesTopologyIcon = Boolean(subProjSvg?.querySelector('rect[width="6"]'));
+            const singlePrismAfterProjClick =
+              document.querySelectorAll("canvas.pixel-prism-canvas").length === 1 &&
+              Boolean(liveProjRow?.classList.contains("is-project-selected")) &&
+              !liveProjRow?.querySelector("canvas.pixel-prism-canvas");
+            const projectOpenedLeadConv = Boolean(
+              ti &&
+                !ti.hidden &&
+                ti.textContent.includes("Coding-Multi-Harness Hub") &&
+                !ti.querySelector(".mhh-ti-files-bar") &&
+                !ti.querySelector(".mhh-ti-frame-rail") &&
+                !ti.querySelector(".mhh-ti-header .mhh-ti-ctx-chip") &&
+                ti.querySelector(".mhh-ti-stream")?.lastElementChild?.classList.contains("mhh-ti-live-hud") &&
+                ti.querySelector(".mhh-ti-card") &&
+                ti.querySelector(".mhh-ti-textarea") &&
+                ti.querySelector(".mhh-ti-attach-plus") &&
+                ti.querySelector(".mhh-composer-model-pill") &&
+                ti.querySelector(".mhh-ti-tools-left .mhh-ti-quiet-btn[data-open-session-explorer]") &&
+                ti.querySelector(".mhh-ti-tools-left .mhh-ti-quiet-btn[data-open-session-memory]") &&
+                ti.querySelector(".mhh-ti-tools-left .mhh-ti-quiet-btn[data-toggle-center-terminal]") &&
+                ti.querySelector('.mhh-voice-cluster [data-voice-action="dictate"]') &&
+                ti.querySelector('.mhh-voice-cluster [data-voice-action="duplex"]') &&
+                document.querySelector(".mhh-ut-wt-card.is-active-wt-card[data-harness]") &&
+                ti.querySelectorAll(".mhh-ti-card-bar .mhh-ti-tool-btn").length === 1
+            );
+
+            // 3a) 校验统一圆角模型 + 思考强度 + 每家厂商独立 Fast Mode 极速开关 + 跨厂商同会话接续看板 + 会话文件夹真实磁盘名
+            const quietExplorerLbl =
+              ti.querySelector(".mhh-ti-tools-left .mhh-ti-quiet-btn[data-open-session-explorer]")?.textContent?.trim() || "";
+            const semanticDiskFolderNameOk = quietExplorerLbl === "${path.basename(projDir)}";
+            const systemCliDefaultHomeOk = Boolean(
+              document.getElementById("mhh-orca-right-terminal-dock")?.textContent.includes("· ~")
+            );
+            const modelPill = ti.querySelector(".mhh-composer-model-pill");
+            modelPill?.click();
+            const mep = document.getElementById("mhh-orca-model-effort-popover");
+            const roundedModelEffortPopoverWorks = await (async () => {
+              if (!mep || mep.hidden) return false;
+              const initialLeft = parseFloat(mep.style.left || "0");
+              const initialTop = parseFloat(mep.style.top || "0");
+              // Simulate background inspector DOM replacement while popover is open (exact Screenshot 1 detached-anchor repro without outside click)
+              document.documentElement.setAttribute("lang", document.documentElement.lang === "zh-CN" ? "zh" : "zh-CN");
+              await new Promise((r) => setTimeout(r, 40));
+
+              const vBtns = [...mep.querySelectorAll(".mhh-mep-vendor-btn")];
+              const railEl = mep.querySelector(".mhh-mep-effort-rail");
+              const firstSegBtn = mep.querySelector(".mhh-mep-effort-btn");
+              const railStyle = railEl ? window.getComputedStyle(railEl) : null;
+              const segStyle = firstSegBtn ? window.getComputedStyle(firstSegBtn) : null;
+              const thickerGlowingRailOk = Boolean(
+                railEl &&
+                  firstSegBtn &&
+                  railStyle &&
+                  segStyle &&
+                  railStyle.borderTopWidth === "0px" &&
+                  railStyle.backgroundColor === "rgba(0, 0, 0, 0)" &&
+                  parseFloat(segStyle.height || "0") >= 7 &&
+                  !mep.querySelector(".mhh-mep-effort-node") &&
+                  !mep.querySelector(".mhh-mep-effort-spark")
+              );
+
+              // Switch to Claude after anchor replacement -> popover must NOT jump to top-left (10, 8)
+              mep.querySelector('.mhh-mep-vendor-btn[data-vendor="claude"]')?.click();
+              const claudeLeft = parseFloat(mep.style.left || "0");
+              const claudeTop = parseFloat(mep.style.top || "0");
+              const stayedAnchoredOnVendorSwitch =
+                claudeLeft > 40 &&
+                claudeTop > 40 &&
+                Math.abs(claudeLeft - initialLeft) < 40;
+
+              // Switch back to Antigravity -> Gemini Carbon must render ONLY 3 effort dots (zero disabled 4th dot) AND allow Fast + High simultaneously!
+              mep.querySelector('.mhh-mep-vendor-btn[data-vendor="antigravity"]')?.click();
+              mep.querySelector('.mhh-mep-model-row[data-model-id="gemini-carbon"]')?.click();
+              const carbonEffortBtns = [...mep.querySelectorAll(".mhh-mep-effort-btn")];
+              const carbonShowsExactThreeDots =
+                carbonEffortBtns.length === 3 &&
+                !mep.querySelector('.mhh-mep-effort-btn[data-effort="xhigh"]');
+              mep.querySelector('.mhh-mep-effort-btn[data-effort="high"]')?.click();
+              mep.querySelector('[data-fast-toggle="antigravity"]')?.click();
+              const liveCarbonPill = ti.querySelector(".mhh-composer-model-pill");
+              const carbonFastAndHighSimultaneous = Boolean(
+                mep.querySelector('[data-fast-toggle="antigravity"].is-active') &&
+                  mep.querySelector('.mhh-mep-effort-btn[data-effort="high"].is-active') &&
+                  liveCarbonPill?.querySelectorAll(".mhh-cmp-dot").length === 3 &&
+                  liveCarbonPill?.querySelectorAll(".mhh-cmp-dot.is-lit").length === 3 &&
+                  liveCarbonPill?.querySelector(".mhh-cmp-fast-bolt")
+              );
+
+              // Switching to Orchestrator renders 2 dots; switching to Codex (GPT-6.3 Astra) renders 4 dots
+              mep.querySelector('.mhh-mep-model-row[data-model-id="orchestrator-carbon"]')?.click();
+              const orchShowsTwoDots = mep.querySelectorAll(".mhh-mep-effort-btn").length === 2;
+
+              const codexBtn = mep.querySelector('.mhh-mep-vendor-btn[data-vendor="codex"]');
+              codexBtn?.click();
+              const codexShowsFourDots = mep.querySelectorAll(".mhh-mep-effort-btn").length === 4;
+              const fastBtn = mep.querySelector('[data-fast-toggle="codex"]');
+              fastBtn?.click();
+              const livePill = ti.querySelector(".mhh-composer-model-pill");
+              const fastToggledOn =
+                Boolean(mep.querySelector('[data-fast-toggle="codex"].is-active')) &&
+                Boolean(mep.querySelector(".mhh-mep-model-tag")) &&
+                Boolean(mep.querySelector(".mhh-mep-effort-lbl")) &&
+                Boolean(livePill?.querySelector(".mhh-cmp-fast-bolt"));
+              const switchedToCodex =
+                Boolean(mep.textContent.includes("GPT-6.3 Astra")) &&
+                Boolean(mep.querySelector(".mhh-mep-continue-btn.is-cross-vendor")) &&
+                Boolean(livePill?.querySelector(".mhh-cmp-handoff-tag"));
+              // Close popover cleanly via the live re-bound pill
+              livePill?.click();
+              return (
+                vBtns.length === 3 &&
+                thickerGlowingRailOk &&
+                stayedAnchoredOnVendorSwitch &&
+                carbonShowsExactThreeDots &&
+                carbonFastAndHighSimultaneous &&
+                orchShowsTwoDots &&
+                codexShowsFourDots &&
+                fastToggledOn &&
+                switchedToCodex &&
+                semanticDiskFolderNameOk &&
+                systemCliDefaultHomeOk &&
+                mep.hidden
+              );
+            })();
+
+            // 3b) 校验中央工作区任意位置模糊拖入文件夹与文件均可挂载，且原地按 Enter 发送绝不跳转回空白页，直接在会话流内流式渲染用户与助手气泡
+            const streamArea = ti.querySelector(".mhh-ti-stream") || ti;
+            const dropDt = new DataTransfer();
+            dropDt.setData(
+              "text/uri-list",
+              ["file://${childProjDir}", "file://${readmePath}"].join("\\r\\n")
+            );
+            streamArea.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+            streamArea.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dropDt }));
+            await waitUntil(() => ti.querySelectorAll(".mhh-ti-att-chip").length === 2);
+            const dropAttachedFolderAndFile =
+              ti.querySelectorAll(".mhh-ti-att-chip").length === 2 &&
+              Boolean(ti.querySelector(".mhh-ti-att-chip.is-dir"));
+
+            const composerTa = ti.querySelector(".mhh-ti-textarea");
+            if (composerTa) {
+              composerTa.value = "Verify in-place reply without jumping away";
+              composerTa.dispatchEvent(new Event("input", { bubbles: true }));
+              composerTa.dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+              );
+            }
+            await waitUntil(() =>
+              Boolean(
+                !ti.hidden &&
+                  ti.textContent.includes("Verify in-place reply without jumping away") &&
+                  ti.textContent.includes("In-place reply delivered cleanly")
+              )
+            );
+            const inPlaceSendStayedInConversation =
+              !ti.hidden &&
+              Boolean(ti.querySelector(".mhh-ti-turn.is-user")) &&
+              Boolean(ti.querySelector(".mhh-ti-turn.is-assistant .mhh-ti-cot")) &&
+              !ti.querySelector(".mhh-ti-send-btn")?.classList.contains("is-streaming-stop") &&
+              dropAttachedFolderAndFile;
+
+            // 3b) 跨端实时同步与无重复气泡：当外部 VS Code / CLI 写入新消息与实时思维链时，当前打开的对话舞台自动增量对账并展开尾随思维链，且伴随消息绝不重复
+            await fetch("/sim-external-cot");
+            await window.__MHH_ORCA_PRISM_API__.refreshTopbarMeta(true);
+            await waitUntil(() =>
+              Boolean(
+                ti.textContent.includes("External IDE live prompt") &&
+                  ti.textContent.includes("External IDE live reasoning step")
+              )
+            );
+            const inPlaceReplyCount = (ti.textContent.match(/In-place reply delivered cleanly/g) || []).length;
+            const latestTurnEl = [...ti.querySelectorAll(".mhh-ti-stream > .mhh-ti-turn")].at(-1);
+            const externalLiveCotSynced = Boolean(
+              inPlaceReplyCount === 1 &&
+                latestTurnEl &&
+                latestTurnEl.querySelector(".mhh-ti-cot.is-live.is-expanded") &&
+                !latestTurnEl.querySelector(".mhh-ti-cot-body")?.hidden
+            );
+
+            // 4) 点击左栏会话行文件夹图标直达右侧统一「资源管理器」可折叠抽屉 (#mhh-orca-explorer-session-drawer)，且高亮行上的文件夹按钮为紧凑 10.5px 纯白发光图标、无背景框/无阴影、无冗余三个点按钮、z-index=3 无遮挡命中与防拖拽劫持
+            const fileToggle = document.querySelector('#mhh-orca-unified-tree [data-toggle-session-files="antigravity:sess-live-agy"]');
+            const activePrismFileBtnVisibleAndClickable = (() => {
+              if (!fileToggle) return false;
+              fileToggle.scrollIntoView({ block: "center" });
+              const ftCs = window.getComputedStyle(fileToggle);
+              const svgEl = fileToggle.querySelector("svg");
+              const svgCs = svgEl ? window.getComputedStyle(svgEl) : null;
+              const ftRect = fileToggle.getBoundingClientRect();
+              const hitEl =
+                ftRect.width > 0 && ftRect.height > 0
+                  ? document.elementFromPoint(ftRect.left + ftRect.width / 2, ftRect.top + ftRect.height / 2)
+                  : null;
+              const dragEv = new DragEvent("dragstart", { bubbles: true, cancelable: true });
+              fileToggle.dispatchEvent(dragEv);
+              return Boolean(
+                ftCs.display === "flex" &&
+                  ftCs.zIndex === "3" &&
+                  ftCs.backgroundColor === "rgba(0, 0, 0, 0)" &&
+                  ftCs.boxShadow === "none" &&
+                  !fileToggle.parentElement?.querySelector(".mhh-ut-more-btn:not(.mhh-ut-files-toggle)") &&
+                  svgCs &&
+                  svgCs.color === "rgb(255, 255, 255)" &&
+                  svgCs.filter.includes("drop-shadow") &&
+                  svgEl.getBoundingClientRect().width > 0 &&
+                  svgEl.getBoundingClientRect().width <= 11 &&
+                  hitEl &&
+                  fileToggle.contains(hitEl) &&
+                  dragEv.defaultPrevented
+              );
+            })();
+            fileToggle?.click();
+            await waitUntil(() => {
+              const dr = document.getElementById("mhh-orca-explorer-session-drawer");
+              return Boolean(dr && !dr.hidden && dr.querySelector("[data-session-file-path]"));
+            });
+            const explorerDrawer = document.getElementById("mhh-orca-explorer-session-drawer");
+            explorerDrawer?.querySelector("[data-session-file-path]")?.click();
+            await waitUntil(() => Boolean(ti.querySelector(".mhh-ti-split-pane") && !ti.querySelector(".mhh-ti-split-pane").hidden));
+            const splitPaneEl = ti.querySelector(".mhh-ti-split-pane");
+            const inSessionSplitViewerWorks = Boolean(
+              activePrismFileBtnVisibleAndClickable &&
+                !ti.hidden &&
+                splitPaneEl &&
+                !splitPaneEl.hidden &&
+                splitPaneEl.textContent.includes("README.md")
+            );
+            const liveSessionFileRow = explorerDrawer?.querySelector("[data-session-file-path]");
+            const singlePrismAfterFileClick =
+              Boolean(liveSessionFileRow) &&
+              document.querySelectorAll("canvas.pixel-prism-canvas").length === 1 &&
+              liveSessionFileRow.classList.contains("is-prism-active");
+            const hasCleanProjectExplorerRow =
+              document.querySelectorAll("#mhh-orca-unified-tree [data-project-explorer-path]").length >= 2 &&
+              !document.querySelector("#mhh-orca-unified-tree [data-dir-path]") &&
+              !document.querySelector("#mhh-orca-unified-tree [data-session-file-path]");
+
+            // 4b) 校验右栏工作流 + 原生会话索引同屏融合（2 分段 [ 协同 | 简报 ] + 无框 #mhh-orca-fused-workflow）、关闭右栏时右上角展开按钮显隐，以及浅色 0ms 同步
+            await window.__MHH_ORCA_PRISM_API__?.syncOrcaRightSidebar("nexus");
+            const segBar = document.getElementById("mhh-orca-vault-segbar");
+            const fusedWf = document.getElementById("mhh-orca-fused-workflow");
+            const rightSbToggleBtn = ti.querySelector(".mhh-ti-right-sb-btn");
+            const hiddenWhenRightOpen = Boolean(rightSbToggleBtn && rightSbToggleBtn.hidden);
+            await window.__MHH_ORCA_PRISM_API__?.syncOrcaRightSidebar("nexus", { toggle: true });
+            const visibleWhenRightClosed = Boolean(rightSbToggleBtn && !rightSbToggleBtn.hidden);
+            await window.__MHH_ORCA_PRISM_API__?.syncOrcaRightSidebar("nexus");
+            const unifiedAgentSegBarWorks = Boolean(
+              segBar &&
+                !segBar.hidden &&
+                !segBar.textContent.includes("✦") &&
+                segBar.querySelectorAll(".mhh-vsb-tab").length === 2 &&
+                fusedWf &&
+                !fusedWf.hidden &&
+                fusedWf.textContent.includes("2/2") &&
+                fusedWf.querySelectorAll(".mhh-fwf-node.is-mini-pill").length === 2 &&
+                !document.querySelector("#mhh-orca-unified-tree .mhh-eco-consent-bar") &&
+                hiddenWhenRightOpen &&
+                visibleWhenRightClosed &&
+                inSessionSplitViewerWorks
+            );
+
+            // 4b-2) 校验：1) worker status === "stopped" / "idle" 绝不误触发卸载（关闭 VS Code 后 Orca 依然独立常驻）；2) 原生更改项目图标 (repos.onChanged) 0ms 实时刷新左栏图标
+            window.__TEST_PLUGINS_LIST__ = [{ pluginKey: "local.multi-harness-hub", name: "Multi-Harness Hub", enabled: true, status: "stopped" }];
+            for (const fn of window.__TEST_PLUGINS_LISTENERS__) fn();
+            await new Promise((r) => setTimeout(r, 35));
+            const survivedWorkerStoppedTransition = Boolean(
+              document.getElementById("mhh-orca-unified-tree") &&
+                document.getElementById("mhh-orca-prism-style")
+            );
+            window.__TEST_REPOS_LIST__ = [
+              {
+                id: "repo-custom-icon-1",
+                path: "${projDir}",
+                displayName: "Code Harness",
+                badgeColor: "#5ca3f6",
+                repoIcon: { type: "lucide", name: "Sparkles" },
+              },
+              {
+                id: "repo-custom-icon-2",
+                path: "${childProjDir}",
+                displayName: "Sub Lab",
+                badgeColor: "#7c5cff",
+                repoIcon: { type: "lucide", name: "Database" },
+              },
+            ];
+            for (const fn of window.__TEST_REPOS_LISTENERS__) fn();
+            await waitUntil(() =>
+              Boolean(
+                document.querySelector(
+                  '#mhh-orca-unified-tree .mhh-orca-repo-badge[data-repo-icon-name="Sparkles"] svg'
+                ) &&
+                  document.querySelector(
+                    '#mhh-orca-unified-tree .mhh-orca-repo-badge[data-repo-icon-name="Database"] svg'
+                  )
+              )
+            );
+            const promotedSubLabCard = document.querySelector(
+              '#mhh-orca-unified-tree .mhh-ut-proj-row[data-project-id="proj-sub-lab"]'
+            )?.closest(".mhh-ut-wt-card");
+            const liveCustomRepoIconSynced = Boolean(
+              survivedWorkerStoppedTransition &&
+                document.querySelector(
+                  '#mhh-orca-unified-tree .mhh-orca-repo-badge[data-repo-icon-name="Sparkles"][data-repo-badge-color="#5ca3f6"] svg'
+                ) &&
+                document.querySelector(
+                  '#mhh-orca-unified-tree .mhh-orca-repo-badge[data-repo-icon-name="Database"][data-repo-badge-color="#7c5cff"] svg'
+                ) &&
+                promotedSubLabCard &&
+                !promotedSubLabCard.classList.contains("is-nested-project") &&
+                !document.querySelector("#mhh-orca-unified-tree .mhh-ut-repo-hdr")
+            );
+            document.documentElement.classList.remove("light", "dark");
+            document.documentElement.style.setProperty("--background", "#f5f8fe");
+            await waitUntil(() => document.documentElement.dataset.mhhTheme === "light");
+            const manualLightCssVarSynced = document.documentElement.dataset.mhhTheme === "light";
+
+            // 4c) 校验左中两栏 1:1 VS Code Obsidian Prism 光影层无遮挡直通，且会话内实时进度流完整显示全部 N 个步骤（0/4 显示 4 行而非截断为 1 行）
+            const leftColStyle = getComputedStyle(document.querySelector("[data-app-left-column]"));
+            const shellStyle = getComputedStyle(document.querySelector("[data-sidebar-content-shell]"));
+            const tiStyle = getComputedStyle(ti);
+            const tiHdrStyle = getComputedStyle(ti.querySelector(".mhh-ti-header"));
+            const opticalMistParityOk =
+              leftColStyle.backgroundImage.includes("radial-gradient") &&
+              tiStyle.backgroundImage.includes("radial-gradient") &&
+              shellStyle.backgroundColor === "rgba(0, 0, 0, 0)" &&
+              shellStyle.boxShadow === "none" &&
+              tiHdrStyle.backgroundImage.includes("linear-gradient");
+
+            const liveHudEl = ti.querySelector(".mhh-ti-live-hud");
+            window.__MHH_ORCA_PRISM_API__?.populateLiveExecutionHud(liveHudEl, {
+              activityState: "running",
+              modelLabel: "Carbon High",
+              gitBranch: "main",
+              ctxPct: 42,
+              tokPerSec: 867,
+              checklist: [
+                { title: "Step 1", status: "in_progress" },
+                { title: "Step 2", status: "pending" },
+                { title: "Step 3", status: "pending" },
+                { title: "Step 4", status: "pending" },
+              ],
+            });
+            const renderedLiveSteps = [...liveHudEl.querySelectorAll(".mhh-ti-live-step")];
+            const fullChecklistStepsRendered =
+              !liveHudEl.hidden &&
+              liveHudEl.textContent.includes("0/4") &&
+              renderedLiveSteps.length === 4 &&
+              renderedLiveSteps[0].classList.contains("is-running") &&
+              renderedLiveSteps[1].classList.contains("is-pending") &&
+              renderedLiveSteps[2].classList.contains("is-pending") &&
+              renderedLiveSteps[3].classList.contains("is-pending");
+
+            // 全部 N/N (5/5) 步骤完成后，即使会话 activityState 仍在 running 新鲜窗口内，也必须自动隐藏 HUD 不残留 5/5
+            window.__MHH_ORCA_PRISM_API__?.populateLiveExecutionHud(liveHudEl, {
+              activityState: "running",
+              modelLabel: "Carbon High",
+              gitBranch: "main",
+              ctxPct: 45,
+              tokPerSec: 910,
+              checklist: [
+                { title: "Step 1", status: "done" },
+                { title: "Step 2", status: "done" },
+                { title: "Step 3", status: "done" },
+                { title: "Step 4", status: "done" },
+                { title: "Step 5", status: "done" },
+              ],
+            });
+            const completedChecklistAutoHidden = Boolean(liveHudEl.hidden);
+
+            // 5) 触发 ⌥⌘P 全局速切与 ⌥⌘B 原生透视切换，原生 Bots 完整保留
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", altKey: true, metaKey: true, bubbles: true }));
-            await new Promise((r) => setTimeout(r, 260));
             const modalRoot = document.getElementById("mhh-orca-top-modal-root");
+            await waitUntil(() => Boolean(modalRoot && !modalRoot.hidden && modalRoot.textContent.includes("Code Harness")));
             const topModalOpen = Boolean(modalRoot && !modalRoot.hidden && modalRoot.textContent.includes("Code Harness"));
 
-            // 3) 测试原生历史会话折叠切换且不移除原生 Bots 节点
-            const collapsed = window.__MHH_ORCA_PRISM_API__?.toggleSidebarPeek();
+            const passthroughOn = window.__MHH_ORCA_PRISM_API__?.toggleSidebarPeek() === true;
             const nativeUntouched = Boolean(document.getElementById("native-bots-list"));
-            const restored = window.__MHH_ORCA_PRISM_API__?.toggleSidebarPeek() === false;
+            const passthroughOff = window.__MHH_ORCA_PRISM_API__?.toggleSidebarPeek() === false;
 
-            const ok = Boolean(
-              noCoveringIframe &&
-              activeWtCard?.classList.contains("mhh-has-prism-wave") &&
-              prismCanvas &&
-              prismCanvas.width > 0 &&
-              nativeConvs &&
-              nativeConvs.parentElement === shell &&
-              pill &&
-              pillBadge?.textContent === "2/2" &&
-              unknownGroupHidden &&
-              realRowVisible &&
-              deckVisibleAfterClick &&
-              topModalOpen &&
-              collapsed === true &&
-              nativeUntouched &&
-              restored
+            const unifiedTreeMounted = Boolean(unifiedTree && unifiedTree.parentElement === projectsSlot);
+
+            // 5b) 全表面联动回归：
+            // (i) 点击「切换侧边栏」「活动」「账户」绝不误关当前对话；
+            // (ii) 切换到「任务」卸载原生左下按钮时，1:1 常驻代理按钮（revealCurrent + workspaceBoard）绝不消失，且中栏自动退让、切回「工作区」后自动恢复对话与分屏；
+            // (iii) 开关「工作区板」自动退让并在关闭工作区板后恢复对话。
+            document.querySelector(".sidebar-toggle")?.click();
+            document.querySelector('[data-app-rail-item="activity"]')?.click();
+            document.getElementById("native-account-btn")?.click();
+            const benignLeftControlsKeepStageOpen = Boolean(!ti.hidden);
+
+            const bottomRailGroup = document.getElementById("bottom-rail-tools");
+            const savedReveal = document.getElementById("native-reveal-btn");
+            const savedBoard = document.getElementById("native-board-btn");
+            const shellContainer = document.querySelector("[data-sidebar-content-shell]");
+            // Simulate Orca switching to "tasks": unmounts [data-sidebar-projects-list], nativeReveal & nativeBoard
+            document.querySelector('[data-app-rail-item="tasks"]')?.click();
+            savedReveal?.remove();
+            savedBoard?.remove();
+            projectsSlot.remove();
+            const detachedDuringActivity = await waitUntil(
+              () =>
+                !document.getElementById("mhh-orca-unified-tree") &&
+                Boolean(bottomRailGroup?.querySelector('[data-mhh-rail-proxy="revealCurrent"]')) &&
+                Boolean(bottomRailGroup?.querySelector('[data-mhh-rail-proxy="workspaceBoard"]')) &&
+                ti.hidden,
+              40
             );
-            document.getElementById("prism-out").textContent = ok ? "orca-prism-coupled-ok" : "orca-prism-fail";
-          }, 650);
+            // Switch back to "workspaces": native buttons & projectsSlot remount, proxies clean up, and conversation + split file auto-restore!
+            if (bottomRailGroup && savedReveal && savedBoard) {
+              bottomRailGroup.insertBefore(savedBoard, document.getElementById("native-account-btn"));
+              bottomRailGroup.insertBefore(savedReveal, savedBoard);
+            }
+            shellContainer.appendChild(projectsSlot);
+            document.querySelector('[data-app-rail-item="workspaces"]')?.click();
+            const remountedOnWorkspaces = await waitUntil(
+              () =>
+                document.getElementById("mhh-orca-unified-tree")?.parentElement === projectsSlot &&
+                !bottomRailGroup?.querySelector("[data-mhh-rail-proxy]") &&
+                !ti.hidden &&
+                Boolean(ti.querySelector(".mhh-ti-split-pane") && !ti.querySelector(".mhh-ti-split-pane").hidden),
+              45
+            );
+
+            // Toggle Workspace Board open -> inspector yields; toggle Workspace Board closed -> inspector restores!
+            savedBoard?.setAttribute("aria-pressed", "true");
+            const yieldedDuringBoard = await waitUntil(() => Boolean(ti.hidden), 35);
+            savedBoard?.setAttribute("aria-pressed", "false");
+            const restoredAfterBoard = await waitUntil(() => Boolean(!ti.hidden), 45);
+
+            const activityRailSwitchYieldsCleanly = Boolean(
+              initialStageAutoLoaded &&
+                nativeRevealAutoEnabled &&
+                benignLeftControlsKeepStageOpen &&
+                detachedDuringActivity &&
+                remountedOnWorkspaces &&
+                yieldedDuringBoard &&
+                restoredAfterBoard
+            );
+
+            // 5c) 模拟窗口重载（选定另一条独立会话后卸载并重新加载客户端脚本）：重载后必须自动加载上次选中的独立会话，绝不出现左栏高亮、中栏空白初始页！
+            const standaloneConvRow = [...document.querySelectorAll("#mhh-orca-unified-tree .mhh-ut-conv-row")].find((r) =>
+              r.textContent.includes("Standalone") || r.dataset.sessionKey?.includes("standalone")
+            );
+            const targetReloadSessKey = standaloneConvRow?.dataset?.sessionKey || "";
+            standaloneConvRow?.click();
+            await waitUntil(
+              () =>
+                Boolean(
+                  targetReloadSessKey &&
+                    !ti.hidden &&
+                    document.querySelector("#mhh-orca-unified-tree .mhh-ut-conv-row.is-prism-active")?.dataset?.sessionKey ===
+                      targetReloadSessKey
+                ),
+              40
+            );
+            window.__MHH_ORCA_PRISM_TEARDOWN__?.();
+            const zeroRestartTeardownOk = Boolean(
+              !document.getElementById("mhh-orca-prism-style") &&
+                !document.getElementById("mhh-orca-unified-tree") &&
+                !document.getElementById("mhh-orca-thread-inspector") &&
+                !document.getElementById("mhh-orca-fused-workflow") &&
+                !document.querySelector("[data-mhh-rail-proxy]") &&
+                document.getElementById("unknown-group")?.style.display === ""
+            );
+
+            // Re-run bootstrap to simulate full window reload with persisted localStorage selection
+            const reloadScript = document.createElement("script");
+            reloadScript.textContent = document.getElementById("mhh-bootstrap-src")?.textContent || "";
+            document.body.appendChild(reloadScript);
+            reloadScript.remove();
+            const reloadAutoRestoredExactSession = await waitUntil(() => {
+              const rTi = document.getElementById("mhh-orca-thread-inspector");
+              const rActive = document.querySelector("#mhh-orca-unified-tree .mhh-ut-conv-row.is-prism-active");
+              return Boolean(
+                rTi &&
+                  !rTi.hidden &&
+                  rActive &&
+                  rActive.dataset.sessionKey === targetReloadSessKey
+              );
+            }, 50);
+            window.__MHH_ORCA_PRISM_TEARDOWN__?.();
+
+            const flags = {
+              unifiedTreeMounted,
+              noDuplicateCenterDeck,
+              noTopbarPill,
+              noVaultModeToggleChip,
+              vaultDeckMounted,
+              statusBarUntouchedAndFilterRestored,
+              roundedModelEffortPopoverWorks,
+              unifiedAgentSegBarWorks,
+              liveCustomRepoIconSynced,
+              manualLightCssVarSynced,
+              opticalMistParityOk,
+              fullChecklistStepsRendered,
+              completedChecklistAutoHidden,
+              initialStageAutoLoaded,
+              nativeRevealAutoEnabled,
+              benignLeftControlsKeepStageOpen,
+              detachedDuringActivity,
+              remountedOnWorkspaces,
+              yieldedDuringBoard,
+              restoredAfterBoard,
+              activityRailSwitchYieldsCleanly,
+              reloadAutoRestoredExactSession,
+              zeroRestartTeardownOk,
+              hasFusedWorkStrip,
+              hasCleanProjectExplorerRow,
+              unknownGroupHidden,
+              realRowVisible,
+              initialSinglePrism,
+              hubConvSingle: hubConvOccurrences === 1,
+              hasNestedSubLab,
+              subProjUsesTopologyIcon,
+              singlePrismAfterProjClick,
+              projectOpenedLeadConv,
+              dropAttachedFolderAndFile,
+              inPlaceSendStayedInConversation,
+              externalLiveCotSynced,
+              singlePrismAfterFileClick,
+              topModalOpen,
+              passthroughOn,
+              nativeUntouched,
+              passthroughOff
+            };
+            const ok = Object.values(flags).every(Boolean);
+            document.getElementById("prism-out").textContent = ok
+              ? "orca-prism-coupled-ok"
+              : "orca-prism-fail:" + JSON.stringify(flags);
+          })();
         </script>
       </body></html>`);
     });
@@ -956,11 +1665,11 @@ test(
         "--use-mock-keychain",
         "--password-store=basic",
         "--user-data-dir=" + path.join(tmpDir, "profile"),
-        "--virtual-time-budget=2200",
+        "--virtual-time-budget=12000",
         "--dump-dom",
         url,
       ],
-      { encoding: "utf8", timeout: 25000 }
+      { encoding: "utf8", timeout: 25000, maxBuffer: 16 * 1024 * 1024 }
     );
     assert.match(dom, /<output id="prism-out">orca-prism-coupled-ok<\/output>/);
   }
@@ -970,6 +1679,7 @@ test("orcaSessionHistory extracts clean User vs Assistant turns, filters GENERIC
   const {
     buildOrcaConversationOpenPayload,
     isVsCodeAntigravityIdeTranscript,
+    mergeNativeAndCompanionTurns,
   } = require("../../orca-plugin/src/orcaSessionHistory");
   const { resolveOrcaUserDataDir, readOrcaDevToolsPortInfo } = require("../../orca-plugin/src/embeddedPrismHost");
 
@@ -1014,6 +1724,7 @@ test("orcaSessionHistory extracts clean User vs Assistant turns, filters GENERIC
         step_index: 2,
         source: "MODEL",
         type: "PLANNER_RESPONSE",
+        thinking: "Inspecting workspace structure before linking historical transcripts.",
         tool_calls: [{ name: "run_command", args: { CommandLine: "ls -la" } }],
       },
       {
@@ -1033,10 +1744,40 @@ test("orcaSessionHistory extracts clean User vs Assistant turns, filters GENERIC
         step_index: 5,
         source: "MODEL",
         type: "PLANNER_RESPONSE",
-        content: "Connected both historical conversations and clickable [README.md](file://" + fileReadme + ") tabs.",
+        truncated_fields: ["content", "thinking"],
+        thinking: "Verifying clickable file badges\n<truncated 64 bytes>\ndone.",
+        content: "Connected both historical conversations\n<truncated 128 bytes>\ntail.",
+      },
+      {
+        step_index: 6,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\nNow check live trailing Chain-of-Thought.\n</USER_REQUEST>",
+      },
+      {
+        step_index: 7,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        thinking: "Streaming live reasoning at the bottom frontier right above composer.",
+        tool_calls: [{ name: "read_file", args: { Path: fileReadme } }],
       },
     ];
     fs.writeFileSync(transcriptPath, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+    const fullTranscriptPath = path.join(brainLogDir, "transcript_full.jsonl");
+    fs.writeFileSync(
+      fullTranscriptPath,
+      JSON.stringify({
+        step_index: 5,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        thinking: "Verifying clickable file badges and cross-model parity across all tabs.",
+        content:
+          "Connected both historical conversations with `64/64` parity and clickable [README.md](file://" +
+          fileReadme +
+          ") tabs.",
+      }) + "\n",
+      "utf8"
+    );
 
     const session = {
       id: "conv-123",
@@ -1046,7 +1787,7 @@ test("orcaSessionHistory extracts clean User vs Assistant turns, filters GENERIC
       filePath: transcriptPath,
       projectPath: projRoot,
       projectName: "AI_Decade_Mastery_Lab",
-      files: [fileReadme, fileA, fileB, path.join(projRoot, "nonexistent.js")],
+      files: [fileReadme, fileA, fileB, path.join(projRoot, "src"), path.join(projRoot, "nonexistent.js")],
     };
 
     assert.equal(isVsCodeAntigravityIdeTranscript(session, transcriptPath, tmpHome), true);
@@ -1057,16 +1798,1364 @@ test("orcaSessionHistory extracts clean User vs Assistant turns, filters GENERIC
     });
     assert.equal(payload.kind, "openConversationInOrca");
     assert.equal(payload.canDirectOrcaChatResume, false);
-    assert.equal(payload.turns.length, 2);
+    assert.equal(payload.turns.length, 4);
     assert.equal(payload.turns[0].role, "user");
     assert.equal(payload.turns[0].body, "Connect historical chats and files in Orca.");
     assert.equal(payload.turns[1].role, "assistant");
+    assert.ok(!payload.turns[1].body.includes("<truncated"));
+    assert.match(payload.turns[1].body, /`64\/64` parity/);
+    assert.equal(payload.turns[1].thoughts.length, 2);
+    assert.match(payload.turns[1].thoughts[1], /cross-model parity across all tabs/);
+    assert.equal(payload.turns[1].tools[0].name, "run_command");
+    assert.equal(payload.turns[2].role, "user");
+    assert.equal(payload.turns[2].body, "Now check live trailing Chain-of-Thought.");
+    assert.equal(payload.turns[3].role, "assistant");
+    assert.equal(payload.turns[3].isThinkingOnly, true);
+    assert.equal(payload.turns[3].body, "");
+    assert.match(payload.turns[3].thoughts[0], /bottom frontier right above composer/);
+    assert.equal(payload.turns[3].tools[0].detail, "README.md");
+    assert.equal(payload.turns[3].tools[0].filePath, fileReadme);
     assert.ok(!payload.turns.some((t) => t.body.includes("RAW_TOOL_STDOUT_SHOULD_BE_FILTERED")));
     assert.deepEqual(
       payload.files.map((f) => f.name),
       ["README.md", "src/index.js", "test/index.js"]
     );
+    assert.deepEqual(
+      payload.files.map((f) => f.badge),
+      ["MD", "JS", "JS"]
+    );
+
+    // 2) 时间戳因果归并：旧的 Orca 伴随消息绝不能钉死在今日更新的原生消息与实时思维链之后，新的伴随消息则保持在最底部
+    const interleaved = mergeNativeAndCompanionTurns(
+      [
+        { role: "user", body: "Morning prompt", timestamp: "2026-12-21T07:40:00Z" },
+        {
+          role: "assistant",
+          body: "Morning answer",
+          thoughts: ["Checked files"],
+          timestamp: "2026-12-21T07:41:00Z",
+        },
+        { role: "user", body: "Why out of sync?", timestamp: "2026-12-21T07:58:00Z" },
+        {
+          role: "assistant",
+          body: "",
+          thoughts: ["Live frontier reasoning"],
+          isThinkingOnly: true,
+          timestamp: "2026-12-21T07:58:05Z",
+        },
+      ],
+      [
+        { role: "user", body: "Yesterday companion 1", timestamp: "2026-12-20T22:24:30Z" },
+        { role: "assistant", body: "Yesterday companion reply", timestamp: "2026-12-20T22:25:13Z" },
+        { role: "user", body: "New companion follow-up", timestamp: "2026-12-21T08:05:00Z" },
+      ],
+      80
+    );
+    assert.deepEqual(
+      interleaved.map((t) => t.body || (t.isThinkingOnly ? "[LIVE_COT]" : "")),
+      [
+        "Yesterday companion 1",
+        "Yesterday companion reply",
+        "Morning prompt",
+        "Morning answer",
+        "Why out of sync?",
+        "[LIVE_COT]",
+        "New companion follow-up",
+      ]
+    );
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+test("continuityMergerEngine audits 7-dimension Department Mergers, skill/AGENTS.md alignment, provenance receipts, and 4D continuation briefs", () => {
+  const {
+    inspectProjectGovernance,
+    planContinuityMerger,
+    executeContinuityMerger,
+    readMergerLedger,
+    buildFourDimContinuationBrief,
+  } = require("../../src/core/continuityMergerEngine");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-mna-"));
+  try {
+    const deptA = path.join(tmpHome, "dept-alpha");
+    const deptB = path.join(tmpHome, "dept-beta");
+    fs.mkdirSync(path.join(deptA, ".agents", "skills", "deploy-check"), { recursive: true });
+    fs.mkdirSync(path.join(deptB, ".agents", "skills", "deploy-check"), { recursive: true });
+    fs.mkdirSync(path.join(deptB, ".agents", "skills", "perf-trace"), { recursive: true });
+
+    fs.writeFileSync(path.join(deptA, "AGENTS.md"), "# Alpha Rules\nRun npm test.\n", "utf8");
+    fs.writeFileSync(path.join(deptA, "README.md"), "# Alpha Dept\n", "utf8");
+    fs.writeFileSync(path.join(deptA, ".agents", "skills", "deploy-check", "SKILL.md"), "Alpha deploy skill v1\n", "utf8");
+
+    fs.writeFileSync(path.join(deptB, "AGENTS.md"), "# Beta Rules\nUse strict gates.\n", "utf8");
+    fs.writeFileSync(path.join(deptB, "CLAUDE.md"), "Import @AGENTS.md for shared conventions.\n", "utf8");
+    fs.writeFileSync(path.join(deptB, "README.md"), "# Beta Dept\n", "utf8");
+    fs.writeFileSync(path.join(deptB, ".agents", "skills", "deploy-check", "SKILL.md"), "Beta deploy skill v2\n", "utf8");
+    fs.writeFileSync(path.join(deptB, ".agents", "skills", "perf-trace", "SKILL.md"), "Perf trace skill\n", "utf8");
+
+    // 1) Governance inspection detects @AGENTS.md bridge and installed skills
+    const govB = inspectProjectGovernance({ projectPath: deptB, projectName: "Dept Beta", baseHome: tmpHome });
+    assert.equal(govB.instructionAlignment, "bridged");
+    assert.equal(govB.skills.length, 2);
+
+    // 2) Project-into-Project Department Merger dry-run flags disk collisions & skill divergence without touching disk
+    const sessions = [
+      {
+        id: "sess-a1",
+        harness: "antigravity",
+        title: "Alpha Architecture Design",
+        summary: "Decided on immutable provenance ledger.",
+        projectPath: deptA,
+        projectName: "Dept Alpha",
+        belongsToRealProject: true,
+        files: [{ name: "README.md", path: path.join(deptA, "README.md"), relativePath: "README.md", badge: "MD" }],
+      },
+      {
+        id: "sess-b1",
+        harness: "codex",
+        title: "Beta Release Audit",
+        summary: "Verified zero-duplication right sidebar.",
+        projectPath: deptB,
+        projectName: "Dept Beta",
+        belongsToRealProject: true,
+        files: [{ name: "AGENTS.md", path: path.join(deptB, "AGENTS.md"), relativePath: "AGENTS.md", badge: "MD" }],
+      },
+    ];
+
+    const projPlan = planContinuityMerger({
+      mode: "project_into_project",
+      sourceProjectPath: deptA,
+      sourceProjectName: "Dept Alpha",
+      targetProjectPath: deptB,
+      targetProjectName: "Dept Beta",
+      hubData: { projects: [], sessions },
+      baseHome: tmpHome,
+    });
+    assert.equal(projPlan.ok, true);
+    assert.ok(projPlan.collisions.some((c) => c.relPath === "README.md"));
+    assert.ok(projPlan.advisories.some((a) => a.includes("deploy-check")));
+    assert.equal(fs.readFileSync(path.join(deptB, "README.md"), "utf8"), "# Beta Dept\n");
+
+    // 3) Session-into-Session cross-model merger writes immutable provenance receipt & merged memory
+    const sessExec = executeContinuityMerger({
+      mode: "session_into_session",
+      strategy: "memory_and_lineage_only",
+      sourceSessionKey: "antigravity:sess-a1",
+      targetSessionKey: "codex:sess-b1",
+      hubData: { projects: [], sessions },
+      baseHome: tmpHome,
+    });
+    assert.equal(sessExec.ok, true);
+    const ledger = readMergerLedger(tmpHome, deptB);
+    assert.equal(ledger.length, 1);
+    assert.equal(ledger[0].sourceSessionKey, "antigravity:sess-a1");
+    assert.equal(ledger[0].targetSessionKey, "codex:sess-b1");
+
+    // 4) 4D Continuation Brief carries instruction SHA-256 pointers, skills, provenance memory, and deliverables
+    const brief = buildFourDimContinuationBrief({
+      session: sessions[1],
+      targetHarness: "claude",
+      followUpText: "Proceed with final verification.",
+      baseHome: tmpHome,
+    });
+    assert.match(brief, /AGENTS\.md/);
+    assert.match(brief, /deploy-check/);
+    assert.match(brief, /Proceed with final verification/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("importDroppedPathsIntoProject copies dropped files and directories without overwriting existing user bytes", async () => {
+  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-drop-import-"));
+  try {
+    const baseHome = path.join(tmpDir, "home");
+    const targetProj = path.join(tmpDir, "target-proj");
+    const externalDir = path.join(tmpDir, "ext-assets");
+    fs.mkdirSync(targetProj, { recursive: true });
+    fs.mkdirSync(path.join(externalDir, "diagrams"), { recursive: true });
+
+    fs.writeFileSync(path.join(targetProj, "README.md"), "# Original Target Readme\n", "utf8");
+    const droppedReadme = path.join(tmpDir, "README.md");
+    fs.writeFileSync(droppedReadme, "# Dropped External Readme\n", "utf8");
+    fs.writeFileSync(path.join(externalDir, "diagrams", "arch.svg"), "<svg/>\n", "utf8");
+
+    const controller = createOrcaHubController({
+      orca: { host: { call: async () => ({ ok: true }) }, events: { emit: () => {} } },
+      baseHome,
+      allowOrcaCli: false,
+      registry: {
+        getCatalog: () => [],
+        getLabel: (h) => h,
+        invalidateAll: () => {},
+        loadAll: () => ({ projects: [], sessions: [], standaloneSessions: [], counts: {} }),
+        get: () => ({ resolveCliBinary: () => "" }),
+      },
+      news: {
+        getCachedEdition: () => ({ items: [] }),
+        isFresh: () => true,
+        getEdition: async () => ({ items: [] }),
+      },
+    });
+
+    try {
+      const res = await controller.handleSidebarMessage({
+        type: "importDroppedPathsIntoProject",
+        targetDir: targetProj,
+        sourcePaths: [droppedReadme, externalDir, tmpDir],
+      });
+
+      assert.match(String(res.toast || ""), /Imported 2 item\(s\)/);
+      assert.equal(fs.readFileSync(path.join(targetProj, "README.md"), "utf8"), "# Original Target Readme\n");
+      assert.equal(fs.readFileSync(path.join(targetProj, "README-imported.md"), "utf8"), "# Dropped External Readme\n");
+      assert.equal(fs.readFileSync(path.join(targetProj, "ext-assets", "diagrams", "arch.svg"), "utf8"), "<svg/>\n");
+    } finally {
+      controller.dispose();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("ecosystemDiskAligner enforces explicit user consent before disk discovery and unifies canonical project hierarchy", () => {
+  const {
+    readEcosystemConsent,
+    writeEcosystemConsent,
+    readEcosystemIndex,
+    runConsentedEcosystemAlignment,
+  } = require("../../src/core/ecosystemDiskAligner");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-eco-align-"));
+  try {
+    const parentWs = path.join(tmpHome, "Projects", "parent-suite");
+    const childWs = path.join(parentWs, "nested-agent-lab");
+    fs.mkdirSync(path.join(childWs, ".agents", "skills", "audit"), { recursive: true });
+    fs.writeFileSync(path.join(parentWs, "AGENTS.md"), "# Parent Rules\n", "utf8");
+    fs.writeFileSync(path.join(childWs, "CLAUDE.md"), "See @AGENTS.md\n", "utf8");
+    fs.writeFileSync(path.join(childWs, ".agents", "skills", "audit", "SKILL.md"), "# Audit\n", "utf8");
+    fs.writeFileSync(path.join(childWs, ".git"), "gitdir: /tmp/fake-worktree\n", "utf8");
+
+    // 1) 未授权前必须严格拦截，不扫描用户磁盘目录
+    assert.equal(readEcosystemConsent(tmpHome).status, "pending");
+    const blocked = runConsentedEcosystemAlignment({ baseHome: tmpHome });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.requiresConsent, true);
+    assert.equal(readEcosystemIndex(tmpHome), null);
+
+    // 2) 用户显式授权后，有界发现父子嵌套工作区、Git Worktree、治理文件与技能并对齐到 Orca
+    writeEcosystemConsent(tmpHome, { status: "granted" });
+    let syncedToOrca = [];
+    const aligned = runConsentedEcosystemAlignment({
+      baseHome: tmpHome,
+      syncOrcaProjectsFn: ({ projects }) => {
+        syncedToOrca = projects;
+        return { workspaces: projects.map((p, i) => ({ workspaceId: `ws-${i}`, path: p.path })) };
+      },
+    });
+    assert.equal(aligned.ok, true);
+    assert.equal(aligned.manifest.summary.projectsAligned, 2);
+    assert.equal(aligned.manifest.summary.nestedSubprojects, 1);
+    assert.equal(aligned.manifest.summary.gitWorktrees, 1);
+    assert.equal(aligned.manifest.summary.skillsDiscovered, 1);
+    assert.equal(syncedToOrca.length, 2);
+    const childEntry = aligned.manifest.projects.find((p) => p.folderBase === "nested-agent-lab");
+    const parentEntry = aligned.manifest.projects.find((p) => p.folderBase === "parent-suite");
+    assert.ok(childEntry && parentEntry);
+    assert.equal(childEntry.parentPath, parentEntry.path);
+
+    // 3) Linked Git worktree (.git file pointing to mainRepo/.git/worktrees/<wt>) groups under the main repo family
+    const { resolveGitRepoFamily } = require("../../src/core/ecosystemDiskAligner");
+    const mainRepo = path.join(tmpHome, "Repos", "multi-harness-hub");
+    const wtDir = path.join(tmpHome, "Worktrees", "feat-per-workspace-env");
+    fs.mkdirSync(path.join(mainRepo, ".git", "worktrees", "feat-wt"), { recursive: true });
+    fs.mkdirSync(wtDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wtDir, ".git"),
+      `gitdir: ${path.join(mainRepo, ".git", "worktrees", "feat-wt")}\n`,
+      "utf8"
+    );
+    const mainFam = resolveGitRepoFamily(mainRepo);
+    const wtFam = resolveGitRepoFamily(wtDir);
+    assert.equal(mainFam.isGitRepo, true);
+    assert.equal(mainFam.isGitWorktree, false);
+    assert.equal(wtFam.isGitWorktree, true);
+    assert.equal(wtFam.repoFamilyRoot, mainFam.repoFamilyRoot);
+    assert.equal(wtFam.repoFamilyName, "multi-harness-hub");
+
+    // 4) Unified model & thinking-effort catalog defaults Codex to GPT-6.3 Astra (xhigh) and builds cross-vendor continuation directives
+    const {
+      resolveVendorModelEntry,
+      normalizeThinkingEffort,
+      buildModelEffortContinuationDirective,
+    } = require("../../src/core/modelEffortCatalog");
+    assert.equal(resolveVendorModelEntry("codex").id, "gpt-6.3-astra");
+    assert.equal(normalizeThinkingEffort("", "codex"), "xhigh");
+    const dir = buildModelEffortContinuationDirective({
+      sourceVendor: "antigravity",
+      targetVendor: "codex",
+      modelId: "gpt-6.3-astra",
+      thinkingEffort: "xhigh",
+    });
+    assert.equal(dir.crossVendor, true);
+    assert.match(dir.directiveLine, /GPT-6\.3 Astra/);
+    assert.match(dir.directiveLine, /In-Session Continuation from Antigravity/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("universalDocumentDiff extracts structured diffs across PPTX, SQLite, ZIP/VSIX archives, CSV, JSON, and WAV audio without binary garbage", () => {
+  const {
+    extractDocumentSectionsFromBuffer,
+    buildUniversalFileDiff,
+  } = require("../../src/core/universalDocumentDiff");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-univ-diff-"));
+  try {
+    // 1) Minimal uncompressed ZIP / PPTX slide parser + generic VSIX/ZIP manifest parser
+    const buildStoredZip = (entries) => {
+      const locals = [];
+      const centrals = [];
+      let offset = 0;
+      for (const [nameStr, contentStr] of entries) {
+        const nameBuf = Buffer.from(nameStr, "utf8");
+        const dataBuf = Buffer.isBuffer(contentStr) ? contentStr : Buffer.from(contentStr, "utf8");
+        const local = Buffer.alloc(30 + nameBuf.length + dataBuf.length);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0, 8); // store method 0
+        local.writeUInt32LE(0x12345678, 14);
+        local.writeUInt32LE(dataBuf.length, 18);
+        local.writeUInt32LE(dataBuf.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        nameBuf.copy(local, 30);
+        dataBuf.copy(local, 30 + nameBuf.length);
+        locals.push(local);
+
+        const central = Buffer.alloc(46 + nameBuf.length);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0, 10);
+        central.writeUInt32LE(0x12345678, 16);
+        central.writeUInt32LE(dataBuf.length, 20);
+        central.writeUInt32LE(dataBuf.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt32LE(offset, 42);
+        nameBuf.copy(central, 46);
+        centrals.push(central);
+        offset += local.length;
+      }
+      const cdBuf = Buffer.concat(centrals);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...locals, cdBuf, eocd]);
+    };
+
+    const pptxBuf = buildStoredZip([
+      ["ppt/slides/slide1.xml", "<p:sld><a:p><a:t>Q4 Product Architecture</a:t></a:p><a:p><a:t>Zero-Restart Theme Switch</a:t></a:p></p:sld>"],
+      ["ppt/notesSlides/notesSlide1.xml", "<p:notes><a:p><a:t>Emphasize sub-15ms split view latency</a:t></a:p></p:notes>"],
+    ]);
+    const pptxSecs = extractDocumentSectionsFromBuffer(pptxBuf, "/deck/roadmap.pptx");
+    assert.equal(pptxSecs.length, 1);
+    assert.match(pptxSecs[0].title, /Slide 1 · Q4 Product Architecture/);
+    assert.ok(pptxSecs[0].lines.some((l) => l.includes("Zero-Restart Theme Switch")));
+    assert.ok(pptxSecs[0].lines.some((l) => l.includes("Emphasize sub-15ms")));
+
+    const vsixBuf = buildStoredZip([
+      ["package.json", JSON.stringify({ name: "multi-harness-hub", version: "2.5.1" })],
+      ["extension/main.js", "module.exports = {};"],
+    ]);
+    const zipSecs = extractDocumentSectionsFromBuffer(vsixBuf, "/pkg/bundle.vsix");
+    assert.ok(zipSecs.length >= 2);
+    assert.ok(zipSecs[0].lines.some((l) => l.includes("extension/main.js")));
+
+    // 2) SQLite database table, row count, and sample row extraction
+    const { DatabaseSync } = require("node:sqlite");
+    const dbPath = path.join(tmpDir, "state.sqlite");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE metrics (id TEXT PRIMARY KEY, value INTEGER); INSERT INTO metrics VALUES ('latency_ms', 12);");
+    db.close();
+    const dbDiff = buildUniversalFileDiff({ filePath: dbPath });
+    assert.equal(dbDiff.ok, true);
+    assert.ok(dbDiff.sections.some((s) => s.title.includes("metrics (1 rows)")));
+
+    // 3) WAV PCM binary audio header metadata (zero NUL/replacement garbage)
+    const wavBuf = Buffer.alloc(64);
+    wavBuf.write("RIFF", 0, "ascii");
+    wavBuf.writeUInt32LE(56, 4);
+    wavBuf.write("WAVEfmt ", 8, "ascii");
+    wavBuf.writeUInt32LE(16, 16);
+    wavBuf.writeUInt16LE(1, 20);
+    wavBuf.writeUInt16LE(2, 22); // 2 channels
+    wavBuf.writeUInt32LE(48000, 24); // 48000 Hz
+    wavBuf.writeUInt32LE(192000, 28);
+    wavBuf.writeUInt16LE(4, 32);
+    wavBuf.writeUInt16LE(16, 34); // 16-bit
+    const wavPath = path.join(tmpDir, "sample.wav");
+    fs.writeFileSync(wavPath, wavBuf);
+    const wavDiff = buildUniversalFileDiff({ filePath: wavPath });
+    assert.equal(wavDiff.ok, true);
+    assert.match(wavDiff.rawDiffText, /WAV PCM Audio/);
+    assert.match(wavDiff.rawDiffText, /48000 Hz · 2 ch · 16-bit/);
+
+    // 4) CSV header-aligned row extraction & minified JSON auto-prettification
+    const csvSecs = extractDocumentSectionsFromBuffer(Buffer.from("Model,Score\nAstra 6.3,99\n", "utf8"), "/data/bench.csv");
+    assert.ok(csvSecs[0].lines.some((l) => l.includes("Model: Astra 6.3 | Score: 99")));
+    const jsonSecs = extractDocumentSectionsFromBuffer(Buffer.from('{"alpha":1,"beta":2}', "utf8"), "/cfg/app.json");
+    assert.ok(jsonSecs[0].lines.length >= 4);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Orca global session/file deletion moves items to isolated System Trash, resumes 0-processed receipts, and auto-hides 5/5 completed steps", async (t) => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const { startEmbeddedOrcaPrism } = require("../../orca-plugin/src/embeddedPrismHost");
+  const { trashSessionFiles, hasPendingSessionDeletion } = require("../../src/core/sessionTrash");
+  const { mergeSessionGroups, readSessionGroups } = require("../../src/core/sessionGroups");
+  const { assignSessionToProject, readProjectTopology } = require("../../src/core/projectMemory");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-del-autohide-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(tmpDir, "workspace");
+  fs.mkdirSync(projDir, { recursive: true });
+  const throwawayFile = path.join(projDir, "obsolete.txt");
+  fs.writeFileSync(throwawayFile, "delete me safely to trash\n", "utf8");
+
+  // 1) Antigravity session + pre-existing 0-processed pending deletion receipt (exact Screenshot 2 & 3 repro)
+  const agyId = "3d1b83b9-f725-41b2-947e-0072da50e754";
+  const agyRoot = path.join(baseHome, ".gemini", "antigravity");
+  const agyCliRoot = path.join(baseHome, ".gemini", "antigravity-cli");
+  fs.mkdirSync(path.join(agyRoot), { recursive: true });
+  fs.mkdirSync(path.join(agyCliRoot, "brain", agyId, ".system_generated", "logs"), { recursive: true });
+  fs.mkdirSync(path.join(agyCliRoot, "conversations"), { recursive: true });
+  const agyTranscript = path.join(agyCliRoot, "brain", agyId, ".system_generated", "logs", "transcript.jsonl");
+  const agyConvDb = path.join(agyCliRoot, "conversations", `${agyId}.db`);
+  fs.writeFileSync(
+    agyTranscript,
+    JSON.stringify({
+      step_index: 1,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: new Date().toISOString(),
+      content: "<USER_REQUEST>\nResume CLI Conversation From Transcript\n</USER_REQUEST>",
+    }) + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(agyConvDb, "sqlite-placeholder", "utf8");
+  const agySumDb = new DatabaseSync(path.join(agyRoot, "conversation_summaries.db"));
+  agySumDb.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT,
+      preview TEXT,
+      last_modified_time TEXT,
+      workspace_uris TEXT,
+      project_id TEXT,
+      step_count INTEGER,
+      status TEXT,
+      not_fully_idle INTEGER,
+      nesting_depth INTEGER DEFAULT 0,
+      killed INTEGER DEFAULT 0
+    );
+  `);
+  agySumDb
+    .prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, preview, last_modified_time, workspace_uris, project_id, step_count, status, not_fully_idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    .run(
+      agyId,
+      "Resume CLI Conversation From Transcript",
+      "Resume CLI",
+      new Date().toISOString(),
+      "[]",
+      "outside-of-project",
+      4,
+      "IDLE",
+      0
+    );
+  agySumDb.close();
+
+  // Simulate the exact prior failed click (`removePathWithTrash(null, ...)` -> 0 file(s) processed receipt)
+  const failedAttempt = await trashSessionFiles(null, agyRoot, agyId, [path.join(agyCliRoot, "brain", agyId), agyConvDb], () => ({
+    ok: true,
+  }));
+  assert.equal(failedAttempt.ok, false);
+  assert.match(failedAttempt.error, /0 file\(s\) processed.*System Trash is unavailable/);
+  assert.equal(hasPendingSessionDeletion(agyRoot, agyId), true);
+
+  // 2) Active Antigravity session with 5/5 completed steps while SQLite still reports not_fully_idle=1
+  const agyRunningId = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb";
+  const agyRunLogDir = path.join(agyRoot, "brain", agyRunningId, ".system_generated", "logs");
+  fs.mkdirSync(agyRunLogDir, { recursive: true });
+  const agyRunLog = path.join(agyRunLogDir, "transcript.jsonl");
+  const writeChecklistLog = (statuses) => {
+    const steps = statuses.map((st, idx) => ({ title: `Step ${idx + 1}`, status: st }));
+    const lines = [
+      {
+        step_index: 1,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        created_at: new Date().toISOString(),
+        content: "<USER_REQUEST>\nBuild universal diff\n</USER_REQUEST>",
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        created_at: new Date().toISOString(),
+        tool_calls: [{ name: "update_steps", args: { steps: JSON.stringify(steps) } }],
+      },
+    ];
+    fs.writeFileSync(agyRunLog, lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+  };
+  writeChecklistLog(["done", "done", "in_progress", "pending", "pending"]);
+  const agySumDb2 = new DatabaseSync(path.join(agyRoot, "conversation_summaries.db"));
+  agySumDb2
+    .prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, preview, last_modified_time, workspace_uris, project_id, step_count, status, not_fully_idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    .run(
+      agyRunningId,
+      "Active 5-Step Session",
+      "Build universal diff",
+      new Date().toISOString(),
+      JSON.stringify([`file://${projDir}`]),
+      "",
+      8,
+      "RUNNING",
+      1
+    );
+  agySumDb2.close();
+
+  // 3) Codex session fixture
+  const codexId = "019b1234-5678-7abc-8def-112233445566";
+  const codexRoot = path.join(baseHome, ".codex");
+  const codexSessDir = path.join(codexRoot, "sessions", "2026", "12", "20");
+  fs.mkdirSync(codexSessDir, { recursive: true });
+  const codexRollout = path.join(codexSessDir, `rollout-2026-12-20T12-00-00-${codexId}.jsonl`);
+  fs.writeFileSync(codexRollout, JSON.stringify({ type: "session_meta", payload: { id: codexId, cwd: projDir } }) + "\n", "utf8");
+  const codexDb = new DatabaseSync(path.join(codexRoot, "state_5.sqlite"));
+  codexDb.exec(`
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      rollout_path TEXT,
+      created_at INTEGER,
+      updated_at INTEGER,
+      source TEXT,
+      model_provider TEXT,
+      cwd TEXT,
+      title TEXT,
+      sandbox_policy TEXT,
+      approval_mode TEXT,
+      tokens_used INTEGER DEFAULT 0,
+      has_user_event INTEGER DEFAULT 1,
+      archived INTEGER DEFAULT 0
+    );
+  `);
+  codexDb
+    .prepare("INSERT INTO threads (id, rollout_path, created_at, updated_at, cwd, title) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(codexId, codexRollout, 1797790000, 1797795000, projDir, "Codex Cleanup Target");
+  codexDb.close();
+
+  // 4) Claude session fixture
+  const claudeId = "cccccccc-4444-4555-8666-dddddddddddd";
+  const claudeProjDir = path.join(baseHome, ".claude", "projects", "-workspace");
+  fs.mkdirSync(claudeProjDir, { recursive: true });
+  const claudeFile = path.join(claudeProjDir, `${claudeId}.jsonl`);
+  fs.writeFileSync(
+    claudeFile,
+    JSON.stringify({ type: "user", sessionId: claudeId, cwd: projDir, timestamp: new Date().toISOString(), message: { role: "user", content: "Claude cleanup target" } }) + "\n",
+    "utf8"
+  );
+
+  // Attach group + manual project override to verify full reference cleanup on delete
+  mergeSessionGroups(`antigravity:${agyId}`, [`claude:${claudeId}`], baseHome);
+  assignSessionToProject({ harness: "antigravity", sessionId: agyId, projectPath: projDir, baseHome });
+  assignSessionToProject({ harness: "antigravity", sessionId: agyRunningId, projectPath: projDir, baseHome });
+
+  assert.notEqual(baseHome, os.homedir());
+  const mockOrca = {
+    invoke: async (method) => {
+      if (method === "workspace.list") return { workspaces: [{ workspaceId: "ws-1", path: projDir, label: "workspace" }] };
+      if (method === "terminal.list") return { terminals: [] };
+      return {};
+    },
+    events: { on: () => () => {} },
+  };
+  const controller = createOrcaHubController(mockOrca, {
+    baseHome,
+    allowOrcaCli: false,
+  });
+  const prism = await startEmbeddedOrcaPrism({
+    controller,
+    pluginDir: PLUGIN_DIR,
+    baseHome,
+    autoAttach: false,
+    autoPromptBareOrca: false,
+    writePidRecord: false,
+  });
+
+  t.after(async () => {
+    await prism.close();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const fetchMeta = async () => {
+    const res = await fetch(`${prism.gatewayOrigin}/meta?token=${encodeURIComponent(prism.token)}`);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+
+  // Check in-progress 2/5 step strip is visible
+  const metaBefore = await fetchMeta();
+  const allBefore = [
+    ...metaBefore.projects.flatMap((p) => p.sessions || []),
+    ...(metaBefore.standaloneSessions || []),
+  ];
+  const runningBefore = allBefore.find((s) => s.id === agyRunningId);
+  assert.ok(runningBefore, "Active 5-step session should appear in /meta");
+  assert.equal(runningBefore.allStepsCompleted, false);
+  assert.match(runningBefore.phaseSummary, /^2\/5 · Step 3$/);
+
+  // Transition all 5 steps to done -> phaseSummary must clear and allStepsCompleted must be true
+  writeChecklistLog(["done", "done", "done", "done", "done"]);
+  controller.invalidateAllCaches();
+  const metaAfterDone = await fetchMeta();
+  const runningAfterDone = [
+    ...metaAfterDone.projects.flatMap((p) => p.sessions || []),
+    ...(metaAfterDone.standaloneSessions || []),
+  ].find((s) => s.id === agyRunningId);
+  assert.ok(runningAfterDone);
+  assert.equal(runningAfterDone.allStepsCompleted, true);
+  assert.equal(runningAfterDone.phaseSummary, "");
+
+  // Confirm deleteSession modal localization + confirmDeleteSession across all 3 harnesses
+  const promptModal = await controller.handleSidebarMessage({
+    type: "deleteSession",
+    harness: "antigravity",
+    sessionId: agyId,
+    title: "Resume CLI Conversation From Transcript",
+    lang: "zh",
+  });
+  assert.equal(promptModal.modal?.kind, "confirmWorkflowAction");
+  assert.match(promptModal.modal?.title || "", /删除对话记录/);
+
+  const delAgy = await controller.handleSidebarMessage(promptModal.modal.payload);
+  assert.equal(delAgy.domAction?.kind, "sessionDeletedInOrca");
+  assert.equal(hasPendingSessionDeletion(agyRoot, agyId), false);
+  assert.equal(fs.existsSync(agyConvDb), false);
+  assert.equal(readSessionGroups(baseHome).length, 0, "Deleted session must be ungrouped");
+  assert.equal(
+    Boolean(readProjectTopology(baseHome).sessionOverrides[`antigravity:${agyId}`]),
+    false,
+    "Deleted session manual project override must be cleared"
+  );
+
+  const delCodex = await controller.handleSidebarMessage({
+    type: "confirmDeleteSession",
+    harness: "codex",
+    sessionId: codexId,
+    title: "Codex Cleanup Target",
+    filePath: codexRollout,
+    lang: "zh",
+  });
+  assert.equal(delCodex.domAction?.kind, "sessionDeletedInOrca");
+  assert.equal(fs.existsSync(codexRollout), false);
+
+  const delClaude = await controller.handleSidebarMessage({
+    type: "confirmDeleteSession",
+    harness: "claude",
+    sessionId: claudeId,
+    title: "Claude Cleanup Target",
+    filePath: claudeFile,
+    lang: "zh",
+  });
+  assert.equal(delClaude.domAction?.kind, "sessionDeletedInOrca");
+  assert.equal(fs.existsSync(claudeFile), false);
+
+  // Verify deleteFsEntry moves workspace file into isolated <baseHome>/.Trash
+  await controller.handleSidebarMessage({
+    type: "deleteFsEntry",
+    targetPath: throwawayFile,
+    confirmed: true,
+    lang: "zh",
+  });
+  assert.equal(fs.existsSync(throwawayFile), false);
+  const isolatedTrashEntries = fs.readdirSync(path.join(baseHome, ".Trash"));
+  assert.ok(isolatedTrashEntries.length >= 4, "Deleted conversations and files must reside in isolated Trash");
+});
+
+test("3-vendor Thinking Effort & Fast Mode apply real CLI flags, Orca string-valued launchChoices, and native disk configs", async (t) => {
+  const { createOrcaHubController, buildCliResumeCommand } = require("../../orca-plugin/src/workerCore");
+  const { resolveVendorRuntimeExecutionSpec } = require("../../src/core/modelEffortCatalog");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-effort-fast-"));
+  const baseHome = path.join(tmpDir, "home");
+  fs.mkdirSync(path.join(baseHome, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(baseHome, ".codex"), { recursive: true });
+
+  // Seed realistic ~/.claude/settings.json (with hooks) and ~/.codex/config.toml (with custom model & plugin tables)
+  const claudeSettingsFile = path.join(baseHome, ".claude", "settings.json");
+  fs.writeFileSync(
+    claudeSettingsFile,
+    JSON.stringify(
+      {
+        alwaysThinkingEnabled: true,
+        hooks: { SessionStart: [{ hooks: [{ type: "command", command: "echo keep-hook" }] }] },
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+  const codexTomlFile = path.join(baseHome, ".codex", "config.toml");
+  fs.writeFileSync(
+    codexTomlFile,
+    [
+      'approval_policy = "on-request"',
+      'service_tier = "priority"',
+      'model = "gpt-6-luna"',
+      'model_reasoning_effort = "medium"',
+      "",
+      '[plugins."browser@openai-bundled"]',
+      "enabled = true",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const controller = createOrcaHubController(
+    {
+      invoke: async () => ({}),
+      events: { on: () => () => {} },
+    },
+    { baseHome, allowOrcaCli: false }
+  );
+
+  t.after(() => {
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1) Antigravity: Gemini Carbon clamps unsupported xhigh -> high (`gemini-4-carbon-high`), while Neon supports `gemini-4-neon-xhigh`
+  const carbonClamped = resolveVendorRuntimeExecutionSpec({
+    vendor: "antigravity",
+    modelId: "gemini-carbon",
+    thinkingEffort: "xhigh",
+    fastMode: false,
+  });
+  assert.equal(carbonClamped.thinkingEffort, "high");
+  assert.equal(carbonClamped.cliModelId, "gemini-4-carbon-high");
+  assert.deepEqual(carbonClamped.orcaLaunchChoice, {
+    model: "gemini-4-carbon-high",
+    options: { effort: "high" },
+  });
+
+  const neonXhigh = resolveVendorRuntimeExecutionSpec({
+    vendor: "antigravity",
+    modelId: "gemini-neon",
+    thinkingEffort: "xhigh",
+    fastMode: false,
+  });
+  assert.equal(neonXhigh.cliModelId, "gemini-4-neon-xhigh");
+  assert.equal(neonXhigh.thinkingEffort, "xhigh");
+
+  // Enabling Fast Mode on Antigravity Gemini Carbon keeps High effort active simultaneously (`--model gemini-4-carbon-high --effort high --mode auto`)
+  const agyFastRes = await controller.handleSidebarMessage({
+    type: "applyVendorRuntimeConfig",
+    vendor: "antigravity",
+    modelId: "gemini-carbon",
+    thinkingEffort: "high",
+    fastMode: true,
+    changedField: "fastMode",
+  });
+  const agyFastApplied = agyFastRes.messages.find((m) => m.type === "runtimeModelEffortApplied");
+  assert.equal(agyFastApplied.spec.fastMode, true);
+  assert.equal(agyFastApplied.spec.thinkingEffort, "high");
+  assert.equal(agyFastApplied.spec.cliModelId, "gemini-4-carbon-high");
+  assert.deepEqual(agyFastApplied.spec.orcaLaunchChoice, {
+    model: "gemini-4-carbon-high",
+    options: { effort: "high", fastMode: "true" },
+  });
+  assert.equal(
+    buildCliResumeCommand({ harness: "antigravity", sessionId: "conv-1", baseHome }),
+    "agy --app_data_dir=antigravity --resume conv-1 --model gemini-4-carbon-high --effort high --mode auto"
+  );
+
+  // Switching effort between medium and high while Fast Mode is ON preserves Fast Mode independently
+  const agyEffortRes = await controller.handleSidebarMessage({
+    type: "applyVendorRuntimeConfig",
+    vendor: "antigravity",
+    modelId: "gemini-carbon",
+    thinkingEffort: "medium",
+    fastMode: true,
+    changedField: "effort",
+  });
+  const agyEffortApplied = agyEffortRes.messages.find((m) => m.type === "runtimeModelEffortApplied");
+  assert.equal(agyEffortApplied.spec.fastMode, true);
+  assert.equal(agyEffortApplied.spec.thinkingEffort, "medium");
+  assert.equal(agyEffortApplied.spec.cliModelId, "gemini-4-carbon-medium");
+
+  // 2) Claude: Opus 4.6 writes real `effortLevel` & `fastMode` into ~/.claude/settings.json while preserving hooks, and emits strict string `fastMode: "true"` for Orca
+  const claudeRes = await controller.handleSidebarMessage({
+    type: "applyVendorRuntimeConfig",
+    vendor: "claude",
+    modelId: "claude-opus-4-6",
+    thinkingEffort: "xhigh",
+    fastMode: true,
+    changedField: "fastMode",
+  });
+  const claudeApplied = claudeRes.messages.find((m) => m.type === "runtimeModelEffortApplied");
+  assert.equal(claudeApplied.spec.orcaLaunchChoice.options.effort, "xhigh");
+  assert.equal(claudeApplied.spec.orcaLaunchChoice.options.fastMode, "true");
+  const savedClaudeJson = JSON.parse(fs.readFileSync(claudeSettingsFile, "utf8"));
+  assert.equal(savedClaudeJson.effortLevel, "xhigh");
+  assert.equal(savedClaudeJson.fastMode, true);
+  assert.equal(savedClaudeJson.hooks.SessionStart[0].hooks[0].command, "echo keep-hook");
+  assert.equal(
+    buildCliResumeCommand({ harness: "claude", sessionId: "cld-1", baseHome }),
+    `claude --resume cld-1 --model claude-opus-4-6 --effort xhigh --settings '{"fastMode":true}'`
+  );
+
+  // 3) Codex: Changing effort + fastMode updates ~/.codex/config.toml without clobbering custom `model = "gpt-6-luna"`; changing model updates `model`
+  await controller.handleSidebarMessage({
+    type: "applyVendorRuntimeConfig",
+    vendor: "codex",
+    modelId: "gpt-6.3-astra",
+    thinkingEffort: "xhigh",
+    fastMode: true,
+    changedField: "fastMode",
+  });
+  const tomlAfterEffort = fs.readFileSync(codexTomlFile, "utf8");
+  assert.match(tomlAfterEffort, /model_reasoning_effort = "xhigh"/);
+  assert.match(tomlAfterEffort, /service_tier = "fast"/);
+  assert.match(tomlAfterEffort, /model = "gpt-6-luna"/, "Must preserve custom user model when only effort/fastMode changed");
+  assert.match(tomlAfterEffort, /\[plugins\."browser@openai-bundled"\]/);
+  assert.equal(
+    buildCliResumeCommand({ harness: "codex", sessionId: "cdx-1", baseHome }),
+    `codex resume cdx-1 -m gpt-6.3-astra -c model_reasoning_effort="xhigh" -c service_tier="fast"`
+  );
+
+  await controller.handleSidebarMessage({
+    type: "applyVendorRuntimeConfig",
+    vendor: "codex",
+    modelId: "gpt-6.3-astra",
+    thinkingEffort: "high",
+    fastMode: false,
+    changedField: "model",
+  });
+  const tomlAfterModel = fs.readFileSync(codexTomlFile, "utf8");
+  assert.match(tomlAfterModel, /model = "gpt-6\.3-astra"/);
+  assert.match(tomlAfterModel, /model_reasoning_effort = "high"/);
+  assert.match(tomlAfterModel, /service_tier = "priority"/);
+});
+
+test("In-place sendInspectorTurn streams NDJSON thoughts, tools & reply via orca.inspectorStream and persists companion turns across re-opens", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const { buildOrcaConversationOpenPayload } = require("../../orca-plugin/src/orcaSessionHistory");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-inplace-stream-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(tmpDir, "proj");
+  fs.mkdirSync(projDir, { recursive: true });
+
+  const spawnedCalls = [];
+  const broadcasts = [];
+  const controller = createOrcaHubController(
+    {
+      api: { major: 1, minor: 10 },
+      log: () => {},
+      panels: { handle() {}, post() {} },
+      commands: { register: () => ({ dispose() {} }) },
+      events: { on: () => ({ dispose() {} }) },
+      host: { has: () => true, call: async () => null },
+    },
+    {
+      baseHome,
+      allowOrcaCli: false,
+      enableEmbeddedPrism: false,
+      spawnInspectorProcess: (bin, args) => {
+        spawnedCalls.push({ bin, args });
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {
+          proc.killed = true;
+          proc.emit("close", null);
+        };
+        setTimeout(() => {
+          proc.stdout.emit(
+            "data",
+            Buffer.from(
+              JSON.stringify({ event: "init", conversation_id: "ephem-agy-uuid-1", init: { model: "gemini-4-carbon-high" } }) +
+                "\n" +
+                JSON.stringify({
+                  event: "step_update",
+                  step_update: { step_index: 1, state: "ACTIVE", step_type: "thinking", thinking: "Checking Carbon Fast + High flags" },
+                }) +
+                "\n" +
+                JSON.stringify({
+                  event: "step_update",
+                  step_update: {
+                    step_index: 2,
+                    state: "DONE",
+                    step_type: "tool",
+                    tool_name: "read_file",
+                    tool_info: {
+                      name: "read_file",
+                      parameters: { Path: path.join(projDir, "app.js"), StartLine: 1, EndLine: 50 },
+                    },
+                  },
+                }) +
+                "\n" +
+                JSON.stringify({
+                  event: "step_update",
+                  step_update: { step_index: 3, state: "ACTIVE", step_type: "agent_response", text_delta: "Carbon Fast + High " },
+                }) +
+                "\n" +
+                JSON.stringify({
+                  event: "result",
+                  result: {
+                    conversation_id: "ephem-agy-uuid-1",
+                    status: "SUCCESS",
+                    response: "Carbon Fast + High in-place reply complete.",
+                  },
+                }) +
+                "\n"
+            )
+          );
+          proc.emit("close", 0);
+        }, 15);
+        return proc;
+      },
+    }
+  );
+  const unsub = controller.subscribeBroadcast((event, payload) => {
+    broadcasts.push({ event, payload });
+  });
+
+  t.after(() => {
+    unsub();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const startRes = await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-carbon-fast-high-1",
+    sourceHarness: "antigravity",
+    sessionId: "conv-carbon-1",
+    targetHarness: "antigravity",
+    projectPath: projDir,
+    projectName: "proj",
+    title: "Carbon Session",
+    prompt: "Run in-place check",
+    displayPrompt: "Run in-place check",
+    modelId: "gemini-carbon",
+    thinkingEffort: "high",
+    fastMode: true,
+  });
+  const startedMsg = startRes.messages.find((m) => m.type === "inspectorTurnStarted");
+  assert.equal(startedMsg.ok, true);
+  assert.equal(startedMsg.spec.cliModelId, "gemini-4-carbon-high");
+  assert.equal(startedMsg.spec.thinkingEffort, "high");
+  assert.equal(startedMsg.spec.fastMode, true);
+
+  await new Promise((r) => setTimeout(r, 70));
+
+  assert.equal(spawnedCalls.length, 1);
+  assert.ok(spawnedCalls[0].args.includes("--dangerously-skip-permissions"), "agy headless chat must pass --dangerously-skip-permissions so read_file/workspace tools never auto-deny");
+  assert.ok(spawnedCalls[0].args.includes("gemini-4-carbon-high"));
+  assert.ok(spawnedCalls[0].args.includes("high"));
+  assert.ok(spawnedCalls[0].args.includes("auto"), "Fast mode must pass --mode auto alongside --effort high");
+
+  // Cross-vendor turns must pass --no-session-persistence on Claude & --ephemeral on Codex & omit --effort on Orchestrator
+  await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-cross-claude-1",
+    sourceHarness: "antigravity",
+    sessionId: "conv-carbon-1",
+    targetHarness: "claude",
+    projectPath: projDir,
+    prompt: "Cross-vendor Claude turn",
+    modelId: "claude-opus-4-6",
+    thinkingEffort: "high",
+  });
+  await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-cross-codex-1",
+    sourceHarness: "antigravity",
+    sessionId: "conv-carbon-1",
+    targetHarness: "codex",
+    projectPath: projDir,
+    prompt: "Cross-vendor Codex turn",
+    modelId: "gpt-6.3-astra",
+    thinkingEffort: "xhigh",
+  });
+  await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-orch-1",
+    sourceHarness: "antigravity",
+    sessionId: "conv-carbon-1",
+    targetHarness: "antigravity",
+    projectPath: projDir,
+    prompt: "Orchestrator turn",
+    modelId: "orchestrator-carbon",
+    thinkingEffort: "high",
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(spawnedCalls[1].args.includes("--no-session-persistence"));
+  assert.ok(spawnedCalls[1].args.includes("bypassPermissions"));
+  assert.ok(spawnedCalls[1].args.includes("--dangerously-skip-permissions"));
+  assert.ok(spawnedCalls[2].args.includes("--ephemeral"));
+  assert.ok(spawnedCalls[2].args.includes("--dangerously-bypass-approvals-and-sandbox"));
+  assert.ok(spawnedCalls[2].args.includes("--skip-git-repo-check"));
+  assert.ok(!spawnedCalls[2].args.includes("--full-auto"), "Codex args must remain compatible with both exec and exec resume");
+  assert.ok(spawnedCalls[3].args.includes("gemini-pro-orchestrator"));
+  assert.ok(!spawnedCalls[3].args.includes("--effort"), "Orchestrator must omit --effort flag");
+
+  const streamPkts = broadcasts
+    .filter((b) => b.event === "orca.inspectorStream" && b.payload?.requestId === "req-carbon-fast-high-1")
+    .map((b) => b.payload);
+  assert.ok(streamPkts.some((p) => p.phase === "started"));
+  const donePkt = streamPkts.find((p) => p.phase === "done");
+  assert.ok(donePkt, "Expected done packet over orca.inspectorStream");
+  assert.equal(donePkt.body, "Carbon Fast + High in-place reply complete.");
+  assert.deepEqual(donePkt.thoughts, ["Checking Carbon Fast + High flags"]);
+  assert.equal(donePkt.tools[0].name, "read_file");
+  assert.equal(donePkt.tools[0].detail, "app.js");
+  assert.equal(donePkt.tools[0].filePath, path.join(projDir, "app.js"));
+
+  const reopened = buildOrcaConversationOpenPayload(
+    {
+      id: "conv-carbon-1",
+      harness: "antigravity",
+      title: "Carbon Session",
+      projectPath: projDir,
+      projectName: "proj",
+    },
+    { projectPath: projDir, baseHome }
+  );
+  assert.ok(reopened.turns.length >= 2);
+  assert.equal(reopened.turns[0].role, "user");
+  assert.equal(reopened.turns[0].body, "Run in-place check");
+  assert.equal(reopened.turns[1].role, "assistant");
+  assert.equal(reopened.turns[1].body, "Carbon Fast + High in-place reply complete.");
+});
+
+test("Full-stack code review regressions: dynamic Codex models_cache entitlement healing, model_not_found retry, zero orphaned turns, single-session memory & project topology signatures, and Claude multi-tool filtering", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const {
+    extractRecentConversationTurns,
+    readInspectorCompanionTurns,
+  } = require("../../orca-plugin/src/orcaSessionHistory");
+  const {
+    getDynamicVendorModelCatalog,
+    readRuntimeModelEffortState,
+  } = require("../../src/core/modelEffortCatalog");
+  const { readProjectAliases, readProjectTopology } = require("../../src/core/projectMemory");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-fullstack-review-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(tmpDir, "alpha-proj");
+  const promotedDir = path.join(tmpDir, "promoted-sub");
+  fs.mkdirSync(path.join(baseHome, ".codex"), { recursive: true });
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.mkdirSync(promotedDir, { recursive: true });
+
+  // 1) Dynamic ~/.codex/models_cache.json entitlement discovery & automatic healing of stale unsupported config.toml model (`gpt-5.4` -> `gpt-6-luna`)
+  fs.writeFileSync(
+    path.join(baseHome, ".codex", "models_cache.json"),
+    JSON.stringify({
+      models: [
+        {
+          slug: "gpt-6-luna",
+          display_name: "GPT-6-Luna",
+          visibility: "list",
+          priority: 2,
+          supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }],
+          service_tiers: [],
+        },
+        {
+          slug: "gpt-5.6-luna",
+          display_name: "GPT-5.6-Luna",
+          visibility: "list",
+          priority: 4,
+          supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }],
+          service_tiers: [],
+        },
+      ],
+    }),
+    "utf8"
+  );
+  const codexToml = path.join(baseHome, ".codex", "config.toml");
+  fs.writeFileSync(
+    codexToml,
+    ['service_tier = "priority"', 'model = "gpt-5.4"', 'model_reasoning_effort = "xhigh"', ""].join("\n"),
+    "utf8"
+  );
+
+  const dynCat = getDynamicVendorModelCatalog(baseHome);
+  assert.deepEqual(
+    dynCat.codex.models.map((m) => m.id),
+    ["gpt-6-luna", "gpt-5.6-luna"]
+  );
+  assert.equal(dynCat.codex.models[0].supportsDedicatedFast, false);
+
+  const healedState = readRuntimeModelEffortState(baseHome);
+  assert.equal(healedState.modelByVendor.codex, "gpt-6-luna");
+  const healedTomlText = fs.readFileSync(codexToml, "utf8");
+  assert.match(healedTomlText, /model = "gpt-6-luna"/);
+  assert.doesNotMatch(healedTomlText, /service_tier/);
+
+  // 2) Claude multi-tool turn filtering: parallel tool_use / tool_result blocks must NOT leak raw tool JSON into chat bubbles
+  const claudeLog = path.join(tmpDir, "claude-multi.jsonl");
+  fs.writeFileSync(
+    claudeLog,
+    [
+      JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "Check two files" }] } }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Reading both files in parallel" },
+            { type: "tool_use", name: "Read", input: { file_path: "/tmp/a.js" } },
+            { type: "tool_use", name: "Read", input: { file_path: "/tmp/b.js" } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "t1", content: "SECRET_TOOL_RESULT_ALPHA" },
+            { type: "tool_result", tool_use_id: "t2", content: "SECRET_TOOL_RESULT_BETA" },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: "Both files look clean." }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const claudeExtracted = extractRecentConversationTurns({ id: "cld-multi", harness: "claude" }, claudeLog, 20);
+  assert.equal(claudeExtracted.turns.length, 2);
+  assert.equal(claudeExtracted.turns[0].body, "Check two files");
+  assert.equal(claudeExtracted.turns[1].body, "Both files look clean.");
+  assert.equal(claudeExtracted.turns[1].tools.length, 2);
+  assert.ok(!JSON.stringify(claudeExtracted.turns).includes("SECRET_TOOL_RESULT_ALPHA"));
+
+  // 3) Codex model_not_found automatic retry without `-m`, zero orphaned user turns on permanent error, and single-session memory + project topology call signatures
+  const codexInvocations = [];
+  const broadcasts = [];
+  const fakeSession = {
+    id: "01a25b4e-7f06-7b81-8a49-365acd2a5b42",
+    harness: "codex",
+    title: "GPT Session",
+    projectId: "proj-alpha",
+    projectName: "Alpha",
+    projectPath: projDir,
+    belongsToRealProject: true,
+    updatedAt: Date.now(),
+    files: [],
+  };
+  const fakeProject = {
+    id: "proj-alpha",
+    name: "Alpha",
+    path: projDir,
+    harnesses: ["codex"],
+    sessions: [fakeSession],
+  };
+
+  const controller = createOrcaHubController(
+    {
+      api: { major: 1, minor: 10 },
+      log: () => {},
+      panels: { handle() {}, post() {} },
+      commands: { register: () => ({ dispose() {} }) },
+      events: { on: () => ({ dispose() {} }) },
+      host: { has: () => true, call: async () => null },
+    },
+    {
+      baseHome,
+      allowOrcaCli: false,
+      enableEmbeddedPrism: false,
+      registry: {
+        loadAll: () => ({
+          projects: [fakeProject],
+          standaloneSessions: [],
+          sessions: [fakeSession],
+          counts: { all: 1, antigravity: 0, codex: 1, claude: 0 },
+          projectCounts: { all: 1 },
+          activityCounts: { running: 0, needsYou: 0 },
+        }),
+        invalidateAll() {},
+        get: () => ({ resolveCliBinary: () => "" }),
+      },
+      spawnInspectorProcess: (bin, args) => {
+        codexInvocations.push({ bin, args });
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {};
+        setTimeout(() => {
+          if (args.includes("hard-auth-fail")) {
+            proc.stdout.emit(
+              "data",
+              Buffer.from(
+                JSON.stringify({ type: "error", message: "Not logged in · authentication_failed" }) +
+                  "\n" +
+                  JSON.stringify({ type: "turn.failed", error: { message: "Not logged in · authentication_failed" } }) +
+                  "\n"
+              )
+            );
+            proc.emit("close", 1);
+            return;
+          }
+          if (args.includes("-m")) {
+            proc.stdout.emit(
+              "data",
+              Buffer.from(
+                JSON.stringify({
+                  type: "error",
+                  message: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.",
+                }) +
+                  "\n" +
+                  JSON.stringify({
+                    type: "turn.failed",
+                    error: {
+                      message: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.",
+                    },
+                  }) +
+                  "\n"
+              )
+            );
+            proc.emit("close", 1);
+            return;
+          }
+          proc.stdout.emit(
+            "data",
+            Buffer.from(
+              JSON.stringify({
+                type: "item.completed",
+                item: { type: "reasoning", summary_text: [{ text: "Recovered cleanly without rejected -m flag" }] },
+              }) +
+                "\n" +
+                JSON.stringify({
+                  type: "item.completed",
+                  item: { type: "agent_message", content: [{ type: "output_text", text: "GPT replied cleanly!" }] },
+                }) +
+                "\n"
+            )
+          );
+          proc.emit("close", 0);
+        }, 10);
+        return proc;
+      },
+    }
+  );
+  const unsub = controller.subscribeBroadcast((event, payload) => broadcasts.push({ event, payload }));
+  t.after(() => {
+    unsub();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 3a) Permanent failure leaves ZERO orphaned user turns in companion jsonl
+  await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-fail-no-orphan",
+    sourceHarness: "codex",
+    sessionId: fakeSession.id,
+    targetHarness: "codex",
+    projectPath: projDir,
+    prompt: "hard-auth-fail",
+    displayPrompt: "hard-auth-fail",
+  });
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(readInspectorCompanionTurns("codex", fakeSession.id, baseHome).length, 0);
+  assert.ok(
+    broadcasts.some(
+      (b) => b.event === "orca.inspectorStream" && b.payload?.requestId === "req-fail-no-orphan" && b.payload?.phase === "error"
+    )
+  );
+
+  // 3b) Model rejection retries automatically without `-m` and delivers reply + CoT
+  codexInvocations.length = 0;
+  await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-codex-recover",
+    sourceHarness: "codex",
+    sessionId: fakeSession.id,
+    targetHarness: "codex",
+    projectPath: projDir,
+    prompt: "- list items starting with dash",
+    displayPrompt: "- list items starting with dash",
+  });
+  await new Promise((r) => setTimeout(r, 65));
+  assert.equal(codexInvocations.length, 2, "Must retry once omitting -m when model is rejected");
+  assert.ok(codexInvocations[0].args.includes("-m"));
+  assert.ok(!codexInvocations[1].args.includes("-m"));
+  const codexDone = broadcasts.find(
+    (b) => b.event === "orca.inspectorStream" && b.payload?.requestId === "req-codex-recover" && b.payload?.phase === "done"
+  );
+  assert.ok(codexDone);
+  assert.equal(codexDone.payload.body, "GPT replied cleanly!");
+  assert.deepEqual(codexDone.payload.thoughts, ["Recovered cleanly without rejected -m flag"]);
+
+  // 3c) Single-session memory note + pin/hide (without throwing HTTP 500) & project rename/promote/hide signatures
+  const noteRes = await controller.handleSidebarMessage({
+    type: "addGroupMemoryNote",
+    targetKey: `codex:${fakeSession.id}`,
+    text: "Always prefer live models_cache.json entitlements",
+    projectPath: projDir,
+    projectName: "Alpha",
+  });
+  assert.equal(noteRes.modal?.kind, "mergedMemory");
+  const addedItem = noteRes.modal.items.find((it) => it.text.includes("models_cache.json"));
+  assert.ok(addedItem);
+
+  const amendRes = await controller.handleSidebarMessage({
+    type: "amendGroupMemoryItem",
+    targetKey: `codex:${fakeSession.id}`,
+    itemId: addedItem.id,
+    op: "pin",
+  });
+  assert.equal(amendRes.modal?.kind, "mergedMemory");
+
+  await controller.handleSidebarMessage({
+    type: "renameProject",
+    projectId: "proj-alpha",
+    projectPath: projDir,
+    newName: "Alpha Prime",
+  });
+  assert.ok(JSON.stringify(readProjectAliases(baseHome)).includes("Alpha Prime"));
+
+  await controller.handleSidebarMessage({
+    type: "promoteToProject",
+    folderPath: promotedDir,
+  });
+  assert.ok(JSON.stringify(readProjectTopology(baseHome).customProjects).includes("promoted-sub"));
+
+  await controller.handleSidebarMessage({
+    type: "deleteProject",
+    projectId: "proj-alpha",
+    projectPath: projDir,
+  });
+  assert.ok(JSON.stringify(readProjectTopology(baseHome)).includes("alpha-proj"));
 });

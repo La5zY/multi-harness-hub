@@ -14,7 +14,24 @@ function codexModelArgs() {
     const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
     const root = fs.readFileSync(path.join(home, "config.toml"), "utf8").split(/^\s*\[/m, 1)[0];
     const model = root.match(/^\s*model\s*=\s*["']([\w.-]+)["']/m)?.[1];
-    if (model) return ["--model", model];
+    if (model) {
+      const cacheFile = path.join(home, "models_cache.json");
+      if (fs.existsSync(cacheFile)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+          const slugs = new Set(
+            (Array.isArray(parsed?.models) ? parsed.models : [])
+              .map((m) => String(m?.slug || "").trim().toLowerCase())
+              .filter(Boolean)
+          );
+          if (slugs.size > 0 && !slugs.has(model.toLowerCase())) {
+            const firstVisible = (parsed.models || []).find((m) => m?.slug && m.visibility === "list");
+            return firstVisible?.slug ? ["--model", String(firstVisible.slug)] : [];
+          }
+        } catch {}
+      }
+      return ["--model", model];
+    }
   } catch {
     /* 未指定时采用本机 CLI 默认模型 */
   }

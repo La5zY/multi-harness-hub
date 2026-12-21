@@ -4,6 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { HOME, isSafeSessionId } = require("./workspacePaths");
+const { stripVendorInternalMarkup } = require("./markupText");
 
 // 列表刷新只检查文件名，真正读取时再核验原生目录、文件身份和会话 ID。
 function isHistoryFile(file) {
@@ -55,6 +56,35 @@ function resolvePublicHistoryPath(session, baseHome = HOME) {
         .map(d => verifiedTranscript(root, path.join(root, d.name, id + ".jsonl"))).filter(Boolean);
       if (hits.length === 1) return hits[0];
     } catch {}
+  } else if (session.harness === "codex") {
+    const root = path.join(baseHome, ".codex", "sessions");
+    const hint = session.filePath;
+    if (typeof hint === "string" && hint.endsWith(".jsonl") && fs.existsSync(hint)) {
+      const file = verifiedTranscript(root, hint);
+      if (file) return file;
+    }
+    try {
+      if (fs.existsSync(root)) {
+        const years = fs.readdirSync(root).filter(x => /^\d{4}$/.test(x)).sort().reverse();
+        const suffix = `-${id}.jsonl`;
+        for (const y of years) {
+          const yDir = path.join(root, y);
+          const months = fs.readdirSync(yDir).filter(x => /^\d{2}$/.test(x)).sort().reverse();
+          for (const m of months) {
+            const mDir = path.join(yDir, m);
+            const days = fs.readdirSync(mDir).filter(x => /^\d{2}$/.test(x)).sort().reverse();
+            for (const d of days) {
+              const dDir = path.join(mDir, d);
+              const match = fs.readdirSync(dDir).find(f => f === `${id}.jsonl` || f.endsWith(suffix));
+              if (match) {
+                const file = verifiedTranscript(root, path.join(dDir, match));
+                if (file) return file;
+              }
+            }
+          }
+        }
+      }
+    } catch {}
   }
   return "";
 }
@@ -96,9 +126,9 @@ const ATTACHMENT_TYPES = new Set(["input_image", "output_image", "input_audio", 
 const SECRET_KEY = /authorization|cookie|password|passwd|secret|private[_-]?key|api[_-]?key|access[_-]?(?:key|token)|(?:^|[_-])token$/i;
 const INTERNAL_KEY = /^(?:encrypted(?:_.*)?|reasoning(?:_.*)?|internal_chat_message_metadata_passthrough|system|developer|system_prompt|developer_instructions|thinking|redacted_thinking|signature|wireToolInputs)$/i;
 
-// 遮盖公开文本中的常见凭证和内嵌二进制数据。
+// 遮盖公开文本中的常见凭证和内嵌二进制数据，并剥离模型内部引用/系统信封噪音。
 function redactHistoryText(text) {
-  return String(text ?? "")
+  return stripVendorInternalMarkup(String(text ?? ""))
     .replace(/(^|\n)([ \t]*(?:set-cookie|cookie)\s*:\s*)[^\r\n]*/gi, "$1$2[redacted]")
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "[redacted]")
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.~-]+/gi, "[redacted]")
@@ -221,7 +251,7 @@ function isClaudeHelperPrompt(text) {
 // Claude 在 user 包装内也会保存工具结果；只取公开文本及附件引用。
 function blockText(block) {
   if (block?.type === "text" && typeof block.text === "string") {
-    return block.text.replace(/<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/gi, "");
+    return stripVendorInternalMarkup(block.text);
   }
   if (["image", "document"].includes(block?.type)) return publicAttachment(block);
   return "";
@@ -285,11 +315,12 @@ function normalizeAntigravityPublicRecord(record) {
     const request = content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
     if (!request && /<(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA|USER_REQUEST)>/i.test(content)) return null;
     label = "User";
-    if (request || content) pieces.push(request ? request[1] : content);
+    const cleanedReq = stripVendorInternalMarkup(request ? request[1] : content);
+    if (cleanedReq) pieces.push(cleanedReq);
     if (Array.isArray(record.media)) pieces.push(...record.media.filter(isPublicHistoryPart).map(publicAttachment));
   } else if (record.type === "PLANNER_RESPONSE" && (!record.source || record.source === "MODEL")) {
     label = "Assistant";
-    const text = antigravityReplyText(record);
+    const text = stripVendorInternalMarkup(antigravityReplyText(record));
     if (text) pieces.push(text);
     for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
       if (typeof call?.name !== "string") continue;

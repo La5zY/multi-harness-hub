@@ -8,7 +8,7 @@ const __MODULES = {
   "package.json": {
     deps: {},
     factory: function (exports, require, module, __filename, __dirname) {
-module.exports = {"name":"multi-harness-hub","displayName":"Multi-Harness Hub (Antigravity · Codex · Claude)","description":"Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.","version":"2.5.1","publisher":"open-harness","license":"MIT","repository":{"type":"git","url":"https://github.com/La5zY/multi-harness-hub.git"},"homepage":"https://github.com/La5zY/multi-harness-hub#readme","bugs":{"url":"https://github.com/La5zY/multi-harness-hub/issues"},"icon":"media/hub-icon.png","galleryBanner":{"color":"#15181e","theme":"dark"},"qna":"marketplace","capabilities":{"untrustedWorkspaces":{"supported":"limited","description":"Local AI CLI execution, MCP server sync, and Git worktree creation require a trusted local workspace."},"virtualWorkspaces":{"supported":false,"description":"Multi-Harness Hub reads local Antigravity, Codex, and Claude Code SQLite/JSONL stores on disk."}},"keywords":["ai","agent","antigravity","codex","claude-code","mcp","harness","workbench","multi-agent","liquid-glass"],"engines":{"vscode":"^1.96.0"},"categories":["AI","Chat","SCM Providers","Themes"],"activationEvents":["onStartupFinished","onView:antigravity.panel","onCustomEditor:antigravity.artifactEditor","onCommand:antigravity.panel.focus","onCommand:antigravity.openConversation","onCommand:antigravity.startNewConversation","onView:harnessHub.sessionsView","onView:harnessHub.sideDropzone.antigravity","onView:harnessHub.sideDropzone.codex","onView:harnessHub.sideDropzone.claude"],"main":"./src/extension.js","scripts":{"build":"node scripts/package-vsix.js","build:orca":"node scripts/build-orca-plugin.js","check:orca":"node scripts/build-orca-plugin.js --check","deploy:orca":"node orca-prism/installOrcaPrism.js","orca:prism":"node orca-prism/installOrcaPrism.js","test":"node test/hub.test.js","deploy":"node scripts/deploy.js --yes --with-glass --sync-mcp","deploy:cli":"node scripts/deploy.js --cli","deploy:glass":"node scripts/deploy.js --yes --with-glass","doctor":"node scripts/deploy.js --doctor","install:local":"bash install.sh --yes","vscode:prepublish":"npm test","vscode:uninstall":"node ./src/uninstall.js","package:marketplace":"node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --out dist/","publish:marketplace":"npx --yes @vscode/vsce publish"},"contributes":{"themes":[{"id":"Liquid Glass Dark","label":"Liquid Glass Dark","uiTheme":"vs-dark","path":"./themes/liquid-glass-dark.json"},{"id":"Liquid Glass Light","label":"Liquid Glass Light","uiTheme":"vs","path":"./themes/liquid-glass-light.json"}],"icons":{"hub-standalone-refresh":{"description":"Refresh sessions in the Hub standalone workspace","default":"refresh"}},"views":{"explorer":[{"type":"webview","id":"harnessHub.sessionsView","name":"Agent Sessions","visibility":"visible"}],"antigravity-sidebar":[{"type":"webview","id":"harnessHub.sideDropzone.antigravity","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasAntigravityExt","visibility":"visible"}],"codexSecondaryViewContainer":[{"type":"webview","id":"harnessHub.sideDropzone.codex","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasCodexExt","visibility":"visible"}],"claude-sidebar-secondary":[{"type":"webview","id":"harnessHub.sideDropzone.claude","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasClaudeExt","visibility":"visible"}]},"customEditors":[{"viewType":"harnessHub.htmlBrowserPreview","displayName":"HTML Browser Mode (Multi-Harness Hub)","selector":[{"filenamePattern":"*.html"},{"filenamePattern":"*.htm"}],"priority":"default"}],"commands":[{"command":"harnessHub.omniSearch","title":"Harness Hub: Omni-Search (Chats, Files & Projects)","icon":"$(search)"},{"command":"harnessHub.openWelcome","title":"Harness Hub: Open Nexus Flight Deck & AI Briefing","icon":"$(pulse)"},{"command":"harnessHub.orchestrateAgents","title":"Harness Hub: Focus Nexus Multi-Agent Flight Deck","icon":"$(sparkle)"},{"command":"harnessHub.quickSwitch","title":"Harness Hub: Switch Flagship Model / Harness"},{"command":"harnessHub.setupWorkbench","title":"Harness Hub: Setup & Environment Check"},{"command":"harnessHub.switchAntigravity","title":"Harness Hub: Switch to Antigravity"},{"command":"harnessHub.switchCodex","title":"Harness Hub: Switch to Codex"},{"command":"harnessHub.switchClaude","title":"Harness Hub: Switch to Claude Code"},{"command":"harnessHub.mergeSessionHistories","title":"Harness Hub: Merge Histories…"},{"command":"harnessHub.viewMergedHistory","title":"Harness Hub: View Merged History"},{"command":"harnessHub.viewMergedMemory","title":"Harness Hub: View Merged Memory"},{"command":"harnessHub.dissolveHistoryGroup","title":"Harness Hub: Dissolve History Group"},{"command":"harnessHub.refreshSessions","title":"Harness Hub: Refresh Projects & Conversations","icon":"$(hub-standalone-refresh)"},{"command":"harnessHub.reviewGitDiff","title":"Harness Hub: Review Current Git Diff with Active AI"},{"command":"harnessHub.sendSelectionToAi","title":"Harness Hub: Annotate Selection & Send to Active AI"},{"command":"harnessHub.collaborateOnResource","title":"Harness Hub: Continue / Handoff / Branch / Analyze with Any Agent…"},{"command":"harnessHub.openProjectMemory","title":"Harness Hub: Open Project Shared Memory (AGENTS · CLAUDE · Sessions)"},{"command":"harnessHub.useAsProject","title":"Harness Hub: Show or Add as Project…","enablement":"isWorkspaceTrusted"},{"command":"harnessHub.newIsolatedWorktree","title":"Harness Hub: New Isolated Agent Worktree"},{"command":"harnessHub.syncMcpAndRules","title":"Harness Hub: Sync MCP Servers & Global Rules"},{"command":"harnessHub.cleanOrphanedRecords","title":"Harness Hub: Clean Orphaned Projects & Sessions"},{"command":"harnessHub.askSideQuestion","title":"Harness Hub: Ask Ephemeral Side Question (/side)"},{"command":"harnessHub.previewAttachments","title":"Harness Hub: Preview Attachments…","icon":"$(open-preview)"},{"command":"harnessHub.attachFilesToSideChat","title":"Harness Hub: Attach Files or Folders to Active Side Chat…","icon":"$(attach)"},{"command":"harnessHub.enableLiquidGlass","title":"Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes","icon":"$(color-mode)"},{"command":"harnessHub.reloadWorkbench","title":"Harness Hub: Reload Window to Apply Updates","icon":"$(debug-restart)"}],"menus":{"view/title":[{"command":"harnessHub.refreshSessions","when":"view == harnessHub.sessionsView && harnessHub.isStandaloneWorkspace","group":"navigation"}],"explorer/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"7_modification@97"},{"command":"harnessHub.previewAttachments","when":"resourceScheme == file","group":"7_modification@97"},{"command":"harnessHub.attachFilesToSideChat","when":"resourceScheme == file","group":"7_modification@98"},{"command":"harnessHub.collaborateOnResource","group":"7_modification@99"}],"editor/context":[{"command":"harnessHub.sendSelectionToAi","when":"editorHasSelection","group":"9_cutcopypaste@98"},{"command":"harnessHub.collaborateOnResource","group":"9_cutcopypaste@99"}],"editor/title/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"1_open@98"},{"command":"harnessHub.collaborateOnResource","group":"1_open@99"}]},"keybindings":[{"command":"harnessHub.omniSearch","key":"ctrl+alt+p","mac":"cmd+alt+p"},{"command":"harnessHub.quickSwitch","key":"ctrl+shift+h","mac":"cmd+shift+h"},{"command":"harnessHub.openWelcome","key":"ctrl+alt+h","mac":"cmd+alt+h"},{"command":"harnessHub.sendSelectionToAi","key":"ctrl+alt+k","mac":"cmd+alt+k","when":"editorTextFocus"},{"command":"harnessHub.attachFilesToSideChat","key":"ctrl+alt+a","mac":"cmd+alt+a"},{"command":"harnessHub.sessionsView.focus","key":"ctrl+shift+e","mac":"cmd+shift+e","when":"config.harnessHub.takeOverPrimarySidebar"}],"configuration":{"title":"Multi-Harness Hub","properties":{"harnessHub.showWelcomeOnStartup":{"type":"boolean","default":true,"description":"Automatically show the Nexus Multi-Agent Flight Deck & Global AI Briefing in the center pane when VS Code has zero open code editors."},"harnessHub.customFeeds":{"type":"array","default":[],"items":{"type":"string"},"description":"Optional extra RSS/Atom feed URLs appended to the Global AI Briefing."},"harnessHub.launchMode":{"type":"string","default":"auto","enum":["auto","extension","terminal","desktop"],"enumDescriptions":["Auto: prefer VS Code Side Chat extension, fall back to integrated CLI terminal or Desktop app.","Extension: open inside VS Code Side Chat extension (fall back to CLI if missing).","Terminal CLI: always launch/resume via agy / codex / claude inside VS Code integrated terminal.","Desktop App: open the vendor's standalone Desktop application."],"description":"Default launch target when switching harnesses or opening a conversation."},"harnessHub.enabledHarnesses":{"type":"array","default":["antigravity","codex","claude"],"items":{"type":"string","enum":["antigravity","codex","claude"]},"description":"Enabled AI harnesses shown in Agent Sessions."},"harnessHub.hideAutomatedReviews":{"type":"boolean","default":true,"description":"Hide automated background Codex review threads (e.g. codex-auto-review / Guardian review) from the conversation list."},"harnessHub.maxSessionsPerHarness":{"type":"number","default":50,"minimum":5,"maximum":200,"description":"Maximum number of recent conversations loaded per harness."},"harnessHub.worktreeSharedPaths":{"type":"array","default":["node_modules",".venv","venv"],"items":{"type":"string"},"scope":"machine","description":"Only these local paths are linked to the original repository. Changes affect both folders. Use [] for no links. Add @orca to trust the repository's Orca shared list. Environment files require explicit opt-in."},"harnessHub.autoPromptReload":{"type":"boolean","default":true,"description":"Automatically pop up a 'Reload Window' confirmation dialog whenever Multi-Harness Hub is updated, deployed via CLI, or MCP / global harness configs are modified."},"harnessHub.autoReaderMode":{"type":"boolean","default":true,"description":"Globally open Markdown (.md) in rendered Reading Mode, HTML (.html/.htm) in Browser Mode, PDF (.pdf) in PDF Preview, and code files in the standard Code Editor across all workspaces and sessions."},"harnessHub.takeOverPrimarySidebar":{"type":"boolean","default":true,"description":"Automatically focus Agent Sessions inside VS Code's primary Explorer sidebar on startup and bind Cmd+Shift+E / Ctrl+Shift+E directly to Agent Sessions."},"harnessHub.autoMountStandaloneWorkspace":{"type":"boolean","default":true,"description":"Automatically mount a neutral standalone scratch workspace (~/.multi-harness-hub/Conversations) when VS Code starts with no folder open so Codex, Antigravity, and Claude Code can send standalone messages and attach files without requiring a project folder."},"harnessHub.autoFollowSystemTheme":{"type":"boolean","default":true,"description":"Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."},"harnessHub.finderFileDrops":{"type":"string","scope":"application","enum":["codex","all","off"],"default":"all","enumDescriptions":["Codex Side Chat only","Codex, Claude Code and Antigravity Side Chat","Disable automatic Finder detection"],"description":"With Liquid Glass on macOS, prepare the chat drop area for files dragged directly from Finder. A local helper checks the drag type while a supported panel is visible. Files are read only after you drop them on Hub."}}}}};
+module.exports = {"name":"multi-harness-hub","displayName":"Multi-Harness Hub (Antigravity · Codex · Claude)","description":"Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.","version":"2.5.2","publisher":"open-harness","license":"MIT","repository":{"type":"git","url":"https://github.com/La5zY/multi-harness-hub.git"},"homepage":"https://github.com/La5zY/multi-harness-hub#readme","bugs":{"url":"https://github.com/La5zY/multi-harness-hub/issues"},"icon":"media/hub-icon.png","galleryBanner":{"color":"#15181e","theme":"dark"},"qna":"marketplace","capabilities":{"untrustedWorkspaces":{"supported":"limited","description":"Local AI CLI execution, MCP server sync, and Git worktree creation require a trusted local workspace."},"virtualWorkspaces":{"supported":false,"description":"Multi-Harness Hub reads local Antigravity, Codex, and Claude Code SQLite/JSONL stores on disk."}},"keywords":["ai","agent","antigravity","codex","claude-code","mcp","harness","workbench","multi-agent","liquid-glass"],"engines":{"vscode":"^1.96.0"},"categories":["AI","Chat","SCM Providers","Themes"],"activationEvents":["onStartupFinished","onView:antigravity.panel","onCustomEditor:antigravity.artifactEditor","onCommand:antigravity.panel.focus","onCommand:antigravity.openConversation","onCommand:antigravity.startNewConversation","onView:harnessHub.sessionsView","onView:harnessHub.sideDropzone.antigravity","onView:harnessHub.sideDropzone.codex","onView:harnessHub.sideDropzone.claude"],"main":"./src/extension.js","scripts":{"build":"node scripts/package-vsix.js","build:orca":"node scripts/build-orca-plugin.js","check:orca":"node scripts/build-orca-plugin.js --check","export:orca-repo":"node scripts/export-orca-standalone-repo.js","deploy:orca":"node orca-prism/installOrcaPrism.js","orca:prism":"node orca-prism/installOrcaPrism.js","test":"node test/hub.test.js","deploy":"node scripts/deploy.js --yes --with-glass --sync-mcp","deploy:cli":"node scripts/deploy.js --cli","deploy:glass":"node scripts/deploy.js --yes --with-glass","doctor":"node scripts/deploy.js --doctor","install:local":"bash install.sh --yes","vscode:prepublish":"npm test","vscode:uninstall":"node ./src/uninstall.js","package:marketplace":"node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx --yes @vscode/vsce package --out dist/","publish:marketplace":"npx --yes @vscode/vsce publish"},"contributes":{"themes":[{"id":"Liquid Glass Dark","label":"Liquid Glass Dark","uiTheme":"vs-dark","path":"./themes/liquid-glass-dark.json"},{"id":"Liquid Glass Light","label":"Liquid Glass Light","uiTheme":"vs","path":"./themes/liquid-glass-light.json"}],"icons":{"hub-standalone-refresh":{"description":"Refresh sessions in the Hub standalone workspace","default":"refresh"}},"views":{"explorer":[{"type":"webview","id":"harnessHub.sessionsView","name":"Agent Sessions","visibility":"visible"}],"antigravity-sidebar":[{"type":"webview","id":"harnessHub.sideDropzone.antigravity","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasAntigravityExt","visibility":"visible"}],"codexSecondaryViewContainer":[{"type":"webview","id":"harnessHub.sideDropzone.codex","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasCodexExt","visibility":"visible"}],"claude-sidebar-secondary":[{"type":"webview","id":"harnessHub.sideDropzone.claude","name":"Side Chat Dropzone Idle","when":"harnessHub.vibrancyCssActive && harnessHub.hasClaudeExt","visibility":"visible"}]},"customEditors":[{"viewType":"harnessHub.htmlBrowserPreview","displayName":"HTML Browser Mode (Multi-Harness Hub)","selector":[{"filenamePattern":"*.html"},{"filenamePattern":"*.htm"}],"priority":"default"}],"commands":[{"command":"harnessHub.omniSearch","title":"Harness Hub: Omni-Search (Chats, Files & Projects)","icon":"$(search)"},{"command":"harnessHub.openWelcome","title":"Harness Hub: Open Nexus Flight Deck & AI Briefing","icon":"$(pulse)"},{"command":"harnessHub.orchestrateAgents","title":"Harness Hub: Focus Nexus Multi-Agent Flight Deck","icon":"$(sparkle)"},{"command":"harnessHub.quickSwitch","title":"Harness Hub: Switch Flagship Model / Harness"},{"command":"harnessHub.setupWorkbench","title":"Harness Hub: Setup & Environment Check"},{"command":"harnessHub.switchAntigravity","title":"Harness Hub: Switch to Antigravity"},{"command":"harnessHub.switchCodex","title":"Harness Hub: Switch to Codex"},{"command":"harnessHub.switchClaude","title":"Harness Hub: Switch to Claude Code"},{"command":"harnessHub.mergeSessionHistories","title":"Harness Hub: Merge Histories…"},{"command":"harnessHub.viewMergedHistory","title":"Harness Hub: View Merged History"},{"command":"harnessHub.viewMergedMemory","title":"Harness Hub: View Merged Memory"},{"command":"harnessHub.dissolveHistoryGroup","title":"Harness Hub: Dissolve History Group"},{"command":"harnessHub.refreshSessions","title":"Harness Hub: Refresh Projects & Conversations","icon":"$(hub-standalone-refresh)"},{"command":"harnessHub.reviewGitDiff","title":"Harness Hub: Review Current Git Diff with Active AI"},{"command":"harnessHub.sendSelectionToAi","title":"Harness Hub: Annotate Selection & Send to Active AI"},{"command":"harnessHub.collaborateOnResource","title":"Harness Hub: Continue / Handoff / Branch / Analyze with Any Agent…"},{"command":"harnessHub.openProjectMemory","title":"Harness Hub: Open Project Shared Memory (AGENTS · CLAUDE · Sessions)"},{"command":"harnessHub.useAsProject","title":"Harness Hub: Show or Add as Project…","enablement":"isWorkspaceTrusted"},{"command":"harnessHub.newIsolatedWorktree","title":"Harness Hub: New Isolated Agent Worktree"},{"command":"harnessHub.syncMcpAndRules","title":"Harness Hub: Sync MCP Servers & Global Rules"},{"command":"harnessHub.cleanOrphanedRecords","title":"Harness Hub: Clean Orphaned Projects & Sessions"},{"command":"harnessHub.askSideQuestion","title":"Harness Hub: Ask Ephemeral Side Question (/side)"},{"command":"harnessHub.previewAttachments","title":"Harness Hub: Preview Attachments…","icon":"$(open-preview)"},{"command":"harnessHub.attachFilesToSideChat","title":"Harness Hub: Attach Files or Folders to Active Side Chat…","icon":"$(attach)"},{"command":"harnessHub.enableLiquidGlass","title":"Harness Hub: Enable Liquid Glass Frosted Translucency & Auto Sunrise/Sunset Themes","icon":"$(color-mode)"},{"command":"harnessHub.reloadWorkbench","title":"Harness Hub: Reload Window to Apply Updates","icon":"$(debug-restart)"}],"menus":{"view/title":[{"command":"harnessHub.refreshSessions","when":"view == harnessHub.sessionsView && harnessHub.isStandaloneWorkspace","group":"navigation"}],"explorer/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"7_modification@97"},{"command":"harnessHub.previewAttachments","when":"resourceScheme == file","group":"7_modification@97"},{"command":"harnessHub.attachFilesToSideChat","when":"resourceScheme == file","group":"7_modification@98"},{"command":"harnessHub.collaborateOnResource","group":"7_modification@99"}],"editor/context":[{"command":"harnessHub.sendSelectionToAi","when":"editorHasSelection","group":"9_cutcopypaste@98"},{"command":"harnessHub.collaborateOnResource","group":"9_cutcopypaste@99"}],"editor/title/context":[{"command":"harnessHub.useAsProject","when":"resourceScheme == file && isWorkspaceTrusted","group":"1_open@98"},{"command":"harnessHub.collaborateOnResource","group":"1_open@99"}]},"keybindings":[{"command":"harnessHub.omniSearch","key":"ctrl+alt+p","mac":"cmd+alt+p"},{"command":"harnessHub.quickSwitch","key":"ctrl+shift+h","mac":"cmd+shift+h"},{"command":"harnessHub.openWelcome","key":"ctrl+alt+h","mac":"cmd+alt+h"},{"command":"harnessHub.sendSelectionToAi","key":"ctrl+alt+k","mac":"cmd+alt+k","when":"editorTextFocus"},{"command":"harnessHub.attachFilesToSideChat","key":"ctrl+alt+a","mac":"cmd+alt+a"},{"command":"harnessHub.sessionsView.focus","key":"ctrl+shift+e","mac":"cmd+shift+e","when":"config.harnessHub.takeOverPrimarySidebar"}],"configuration":{"title":"Multi-Harness Hub","properties":{"harnessHub.showWelcomeOnStartup":{"type":"boolean","default":true,"description":"Automatically show the Nexus Multi-Agent Flight Deck & Global AI Briefing in the center pane when VS Code has zero open code editors."},"harnessHub.customFeeds":{"type":"array","default":[],"items":{"type":"string"},"description":"Optional extra RSS/Atom feed URLs appended to the Global AI Briefing."},"harnessHub.launchMode":{"type":"string","default":"auto","enum":["auto","extension","terminal","desktop"],"enumDescriptions":["Auto: prefer VS Code Side Chat extension, fall back to integrated CLI terminal or Desktop app.","Extension: open inside VS Code Side Chat extension (fall back to CLI if missing).","Terminal CLI: always launch/resume via agy / codex / claude inside VS Code integrated terminal.","Desktop App: open the vendor's standalone Desktop application."],"description":"Default launch target when switching harnesses or opening a conversation."},"harnessHub.enabledHarnesses":{"type":"array","default":["antigravity","codex","claude"],"items":{"type":"string","enum":["antigravity","codex","claude"]},"description":"Enabled AI harnesses shown in Agent Sessions."},"harnessHub.hideAutomatedReviews":{"type":"boolean","default":true,"description":"Hide automated background Codex review threads (e.g. codex-auto-review / Guardian review) from the conversation list."},"harnessHub.maxSessionsPerHarness":{"type":"number","default":50,"minimum":5,"maximum":200,"description":"Maximum number of recent conversations loaded per harness."},"harnessHub.worktreeSharedPaths":{"type":"array","default":["node_modules",".venv","venv"],"items":{"type":"string"},"scope":"machine","description":"Only these local paths are linked to the original repository. Changes affect both folders. Use [] for no links. Add @orca to trust the repository's Orca shared list. Environment files require explicit opt-in."},"harnessHub.autoPromptReload":{"type":"boolean","default":true,"description":"Automatically pop up a 'Reload Window' confirmation dialog whenever Multi-Harness Hub is updated, deployed via CLI, or MCP / global harness configs are modified."},"harnessHub.autoReaderMode":{"type":"boolean","default":true,"description":"Globally open Markdown (.md) in rendered Reading Mode, HTML (.html/.htm) in Browser Mode, PDF (.pdf) in PDF Preview, and code files in the standard Code Editor across all workspaces and sessions."},"harnessHub.takeOverPrimarySidebar":{"type":"boolean","default":true,"description":"Automatically focus Agent Sessions inside VS Code's primary Explorer sidebar on startup and bind Cmd+Shift+E / Ctrl+Shift+E directly to Agent Sessions."},"harnessHub.autoMountStandaloneWorkspace":{"type":"boolean","default":true,"description":"Automatically mount a neutral standalone scratch workspace (~/.multi-harness-hub/Conversations) when VS Code starts with no folder open so Codex, Antigravity, and Claude Code can send standalone messages and attach files without requiring a project folder."},"harnessHub.autoFollowSystemTheme":{"type":"boolean","default":true,"description":"Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."},"harnessHub.finderFileDrops":{"type":"string","scope":"application","enum":["codex","all","off"],"default":"all","enumDescriptions":["Codex Side Chat only","Codex, Claude Code and Antigravity Side Chat","Disable automatic Finder detection"],"description":"With Liquid Glass on macOS, prepare the chat drop area for files dragged directly from Finder. A local helper checks the drag type while a supported panel is visible. Files are read only after you drop them on Hub."}}}}};
 
     }
   },
@@ -6331,7 +6331,7 @@ module.exports = {
     }
   },
   "src/core/gitWorkspace.js": {
-    deps: {"./projectFolderStore":"src/core/projectFolderStore.js","./workspacePaths":"src/core/workspacePaths.js","./sessionFiles":"src/core/sessionFiles.js","./fileStore":"src/core/fileStore.js","./fileChangeCache":"src/core/fileChangeCache.js","./fileTreeSync":"src/core/fileTreeSync.js"},
+    deps: {"./projectFolderStore":"src/core/projectFolderStore.js","./workspacePaths":"src/core/workspacePaths.js","./sessionFiles":"src/core/sessionFiles.js","./fileStore":"src/core/fileStore.js","./fileChangeCache":"src/core/fileChangeCache.js","./fileTreeSync":"src/core/fileTreeSync.js","./universalDocumentDiff":"src/core/universalDocumentDiff.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
  * 零外部依赖原生 Git 状态、Diff 提取与 Worktree 拓扑引擎
@@ -6354,6 +6354,7 @@ const {
   decorateEntriesWithSummaries,
   linkedDirectoryFiles,
 } = require("./fileTreeSync");
+const { classifyChangeFile, summarizeRichFileDelta } = require("./universalDocumentDiff");
 
 const DEFAULT_SHARED_WORKTREE_PATHS = Object.freeze(["node_modules", ".venv", "venv"]);
 
@@ -7458,18 +7459,30 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
 
   let totalAdded = 0;
   let totalDeleted = 0;
+  let richSummaryCount = 0;
   const detailedFiles = [];
 
   for (const item of dirtyEntries) {
+    const fileCls = classifyChangeFile(item.absPath);
     let counts = numstatByPath.get(item.absPath) || { added: 0, deleted: 0 };
+    let changedSections = 0;
     // 对新增未追踪文本文件快速统计行数，使其也能呈现真实的绿色新增比例条
     // Count lines for untracked text files (<=128KB) so new files display accurate `+N` bars
     const untracked = item.code === "U";
-    const sample = untracked && item.observed?.isFile() && detailedFiles.length < 18
+    const sample = untracked && !fileCls.isRichBinary && !fileCls.isImage && item.observed?.isFile() && detailedFiles.length < 18
       ? readWorkspaceSnapshot(normProj, item.absPath, 128 * 1024, item.observed) : null;
     if (sample && counts.added === 0) {
       const trimmedEof = sample.text.replace(/\r?\n$/, "");
       counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
+    }
+    // 对二进制富文档（PPTX / DOCX / XLSX / ODF / IPYNB）计算真实段落/幻灯片/单元格增删数
+    if (counts.added === 0 && counts.deleted === 0 && (fileCls.isRichBinary || fileCls.ext === "ipynb") && richSummaryCount < 6) {
+      const richDelta = summarizeRichFileDelta(item.absPath, repoRoot, item.code);
+      if (richDelta) {
+        counts = { added: richDelta.added, deleted: richDelta.deleted };
+        changedSections = richDelta.changedSections || 0;
+        richSummaryCount++;
+      }
     }
     totalAdded += counts.added;
     totalDeleted += counts.deleted;
@@ -7484,6 +7497,12 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
       code: item.code,
       added: counts.added,
       deleted: counts.deleted,
+      category: fileCls.category,
+      formatBadge: fileCls.formatBadge,
+      subKind: fileCls.subKind,
+      unit: fileCls.unit,
+      isRichDoc: Boolean(fileCls.isRichBinary || fileCls.isProseText),
+      changedSections,
       // 新文件只使用已核验的那份内容，样本被拒绝时也不能按路径重读。
       summary: untracked
         ? (sample ? extractEntrySummary(item.absPath, false, sample.text) : "")
@@ -7504,7 +7523,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     totalAdded,
     totalDeleted,
     worktrees: (snap.worktrees || []).slice(0, 5),
-    files: detailedFiles.slice(0, 10),
+    files: detailedFiles.slice(0, 60),
   };
 
   if (projectRadarCache.size > 64) {
@@ -8701,7 +8720,68 @@ function markupToText(source, article = false) {
   return parts.join("");
 }
 
-module.exports = { markupToText, withoutMarkupComments };
+// 统一剥离三家模型运行期混入正文或思维链的内部引用与系统信封标签（严格避开围栏代码块与代码泛型如 Promise<Result>）
+function stripVendorInternalMarkup(raw, { convertCodexFileCitations = true, unwrapVoiceTranscript = true } = {}) {
+  if (typeof raw !== "string" || !raw) return "";
+
+  // 将围栏代码块暂存，防止误删技术文档或代码片段中讨论标签的原文
+  const codeBlocks = [];
+  let text = raw.replace(/```[\s\S]*?(?:```|$)/g, (block) => {
+    const idx = codeBlocks.push(block) - 1;
+    return `\u0000MHH_CODE_BLOCK_${idx}\u0000`;
+  });
+
+  if (unwrapVoiceTranscript && text.includes("<voice_instructions>")) {
+    text = text.replace(/<voice_instructions\b[^>]*>[\s\S]*?(?:<\/voice_instructions>|$)/gi, "");
+  }
+  if (unwrapVoiceTranscript && text.includes("<talker_agent_context>")) {
+    text = text.replace(/<talker_agent_context\b[^>]*>([\s\S]*?)(?:<\/talker_agent_context>|$)/gi, (_all, inner) => {
+      const spoken = [];
+      for (const line of String(inner || "").split(/\r?\n/)) {
+        const um = /\buser:\s*"([^"]+)"/i.exec(line.trim());
+        if (um && um[1].trim()) spoken.push(um[1].trim());
+      }
+      return spoken.join("\n");
+    });
+  }
+
+  // 1) OpenAI / Codex 记忆溯源引用块（含流式未闭合尾块与孤立闭合标签）与私有区引用控制符
+  text = text
+    .replace(/<oai-mem-citation\b[^>]*>[\s\S]*?(?:<\/oai-mem-citation>|$)/gi, "")
+    .replace(/<\/?oai-mem-citation\b[^>]*>/gi, "")
+    .replace(/\ue200[\s\S]*?\ue201/g, "");
+
+  // 2) Codex 内联文件引用指令 `:codex-file-citation{path="/abs/file" ...}` -> 标准可点击 Markdown 文件链接
+  if (convertCodexFileCitations && text.includes(":codex-file-citation{")) {
+    text = text.replace(/:codex-file-citation\{([^}]*)\}/g, (full, attrs) => {
+      const pm = /\bpath="([^"]+)"/i.exec(attrs || "");
+      if (!pm || !pm[1]) return "";
+      const fp = pm[1].trim();
+      const base = fp.split(/[\\/]/).filter(Boolean).pop() || fp;
+      const uri = fp.startsWith("file://") ? fp : `file://${fp.startsWith("/") ? "" : "/"}${fp}`;
+      return `[${base}](${uri})`;
+    });
+  }
+
+  // 3) 各家已知内部系统信封标签（仅精确匹配已知系统标签名，绝不触碰 Promise<Result> / Vec<T> 等代码泛型）
+  text = text
+    .replace(/<system-reminder\b[^>]*>[\s\S]*?(?:<\/system-reminder>|$)/gi, "")
+    .replace(/<antml:[a-z0-9_:-]+\b[^>]*>[\s\S]*?(?:<\/antml:[a-z0-9_:-]+>|$)/gi, "")
+    .replace(/<local-command-(?:caveat|stdout|stderr)\b[^>]*>[\s\S]*?(?:<\/local-command-(?:caveat|stdout|stderr)>|$)/gi, "")
+    .replace(
+      /<(?:USER_SETTINGS_CHANGE|ADDITIONAL_METADATA|EPHEMERAL_MESSAGE|CONTEXT_SUMMARY|SYSTEM_MESSAGE|environment_context|permissions\s+instructions|collaboration_mode|skills_instructions|app-context|multi_agent_role|multi_agent_mode|model_catalog_change|guardian_[a-z_]+|subagent_notification|turn_aborted)\b[^>]*>[\s\S]*?(?:<\/(?:USER_SETTINGS_CHANGE|ADDITIONAL_METADATA|EPHEMERAL_MESSAGE|CONTEXT_SUMMARY|SYSTEM_MESSAGE|environment_context|permissions\s+instructions|collaboration_mode|skills_instructions|app-context|multi_agent_role|multi_agent_mode|model_catalog_change|guardian_[a-z_]+|subagent_notification|turn_aborted)>|$)/gi,
+      ""
+    );
+
+  // 还原围栏代码块
+  if (codeBlocks.length > 0) {
+    text = text.replace(/\u0000MHH_CODE_BLOCK_(\d+)\u0000/g, (_m, idx) => codeBlocks[Number(idx)] ?? "");
+  }
+
+  return text.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+module.exports = { markupToText, withoutMarkupComments, stripVendorInternalMarkup };
 
 
     }
@@ -8887,7 +8967,7 @@ module.exports = { validateMemory, combineMemory, markConflicts, materializeMemo
     }
   },
   "src/core/nativePublicHistory.js": {
-    deps: {"./workspacePaths":"src/core/workspacePaths.js"},
+    deps: {"./workspacePaths":"src/core/workspacePaths.js","./markupText":"src/core/markupText.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 // 统一三家原生历史的路径、公开消息和内容过滤。分页、图片预览和记忆提取均从这里读取。
 "use strict";
@@ -8895,6 +8975,7 @@ module.exports = { validateMemory, combineMemory, markConflicts, materializeMemo
 const fs = require("node:fs");
 const path = require("node:path");
 const { HOME, isSafeSessionId } = require("./workspacePaths");
+const { stripVendorInternalMarkup } = require("./markupText");
 
 // 列表刷新只检查文件名，真正读取时再核验原生目录、文件身份和会话 ID。
 function isHistoryFile(file) {
@@ -8946,6 +9027,35 @@ function resolvePublicHistoryPath(session, baseHome = HOME) {
         .map(d => verifiedTranscript(root, path.join(root, d.name, id + ".jsonl"))).filter(Boolean);
       if (hits.length === 1) return hits[0];
     } catch {}
+  } else if (session.harness === "codex") {
+    const root = path.join(baseHome, ".codex", "sessions");
+    const hint = session.filePath;
+    if (typeof hint === "string" && hint.endsWith(".jsonl") && fs.existsSync(hint)) {
+      const file = verifiedTranscript(root, hint);
+      if (file) return file;
+    }
+    try {
+      if (fs.existsSync(root)) {
+        const years = fs.readdirSync(root).filter(x => /^\d{4}$/.test(x)).sort().reverse();
+        const suffix = `-${id}.jsonl`;
+        for (const y of years) {
+          const yDir = path.join(root, y);
+          const months = fs.readdirSync(yDir).filter(x => /^\d{2}$/.test(x)).sort().reverse();
+          for (const m of months) {
+            const mDir = path.join(yDir, m);
+            const days = fs.readdirSync(mDir).filter(x => /^\d{2}$/.test(x)).sort().reverse();
+            for (const d of days) {
+              const dDir = path.join(mDir, d);
+              const match = fs.readdirSync(dDir).find(f => f === `${id}.jsonl` || f.endsWith(suffix));
+              if (match) {
+                const file = verifiedTranscript(root, path.join(dDir, match));
+                if (file) return file;
+              }
+            }
+          }
+        }
+      }
+    } catch {}
   }
   return "";
 }
@@ -8987,9 +9097,9 @@ const ATTACHMENT_TYPES = new Set(["input_image", "output_image", "input_audio", 
 const SECRET_KEY = /authorization|cookie|password|passwd|secret|private[_-]?key|api[_-]?key|access[_-]?(?:key|token)|(?:^|[_-])token$/i;
 const INTERNAL_KEY = /^(?:encrypted(?:_.*)?|reasoning(?:_.*)?|internal_chat_message_metadata_passthrough|system|developer|system_prompt|developer_instructions|thinking|redacted_thinking|signature|wireToolInputs)$/i;
 
-// 遮盖公开文本中的常见凭证和内嵌二进制数据。
+// 遮盖公开文本中的常见凭证和内嵌二进制数据，并剥离模型内部引用/系统信封噪音。
 function redactHistoryText(text) {
-  return String(text ?? "")
+  return stripVendorInternalMarkup(String(text ?? ""))
     .replace(/(^|\n)([ \t]*(?:set-cookie|cookie)\s*:\s*)[^\r\n]*/gi, "$1$2[redacted]")
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g, "[redacted]")
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.~-]+/gi, "[redacted]")
@@ -9112,7 +9222,7 @@ function isClaudeHelperPrompt(text) {
 // Claude 在 user 包装内也会保存工具结果；只取公开文本及附件引用。
 function blockText(block) {
   if (block?.type === "text" && typeof block.text === "string") {
-    return block.text.replace(/<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/gi, "");
+    return stripVendorInternalMarkup(block.text);
   }
   if (["image", "document"].includes(block?.type)) return publicAttachment(block);
   return "";
@@ -9176,11 +9286,12 @@ function normalizeAntigravityPublicRecord(record) {
     const request = content.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/);
     if (!request && /<(?:CONTEXT_SUMMARY|SYSTEM_MESSAGE|ADDITIONAL_METADATA|USER_REQUEST)>/i.test(content)) return null;
     label = "User";
-    if (request || content) pieces.push(request ? request[1] : content);
+    const cleanedReq = stripVendorInternalMarkup(request ? request[1] : content);
+    if (cleanedReq) pieces.push(cleanedReq);
     if (Array.isArray(record.media)) pieces.push(...record.media.filter(isPublicHistoryPart).map(publicAttachment));
   } else if (record.type === "PLANNER_RESPONSE" && (!record.source || record.source === "MODEL")) {
     label = "Assistant";
-    const text = antigravityReplyText(record);
+    const text = stripVendorInternalMarkup(antigravityReplyText(record));
     if (text) pieces.push(text);
     for (const call of Array.isArray(record.tool_calls) ? record.tool_calls : []) {
       if (typeof call?.name !== "string") continue;
@@ -9276,6 +9387,269 @@ module.exports = {
   claudePromptText, isClaudeHelperPrompt, isClaudeServiceRecord, belongsToHistory,
   antigravityReplyText, normalizeAntigravityPublicRecord,
   normalizeHistoryEntry, redactHistoryText, historyAttachmentLabel,
+};
+
+
+    }
+  },
+  "src/core/osSystemTrash.js": {
+    deps: {"./workspacePaths":"src/core/workspacePaths.js"},
+    factory: function (exports, require, module, __filename, __dirname) {
+/**
+ * Cross-platform OS System Trash adapter for non-VS-Code hosts (Orca trusted worker & standalone MCP).
+ * 跨平台系统废纸篓适配器（供 Orca 独立宿主进程与独立 MCP 服务安全调用，兼容 removePathWithTrash 契约）。
+ *
+ * Design invariants / 设计约束：
+ * 1. Never modifies `removePathWithTrash(null, ...)` semantics (null still throws `System Trash is unavailable`).
+ * 2. In isolated test/sandbox environments (`baseHome !== HOME`), moves items atomically into `<baseHome>/.Trash/`
+ *    so automated tests never touch the user's real OS Trash.
+ * 3. On macOS (`darwin`), invokes native `/usr/bin/trash` (`NSFileManager.trashItemAtURL`, zero Finder AppleScript TCC popups,
+ *    supports Finder "Put Back" and external volumes), with atomic `~/.Trash` rename fallback.
+ * 4. On Linux, tries `gio trash` / `trash-put`, falling back to Freedesktop XDG `~/.local/share/Trash/{files,info}`.
+ * 5. On Windows (`win32`), uses `Microsoft.VisualBasic.FileIO.FileSystem` `SendToRecycleBin` via env-passed target path.
+ * 6. Always verifies the original path is `ENOENT` on disk before resolving; otherwise throws so `trashSessionFiles`
+ *    keeps its pending receipt intact for safe retry.
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFile } = require("node:child_process");
+const { HOME, normalizePath } = require("./workspacePaths");
+
+function runExecFile(bin, args, opts = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      bin,
+      args,
+      {
+        timeout: opts.timeoutMs || 12000,
+        windowsHide: true,
+        env: opts.env || process.env,
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          error: err ? stderr?.toString().trim() || err.message : "",
+          stdout: stdout?.toString() || "",
+        });
+      }
+    );
+  });
+}
+
+function buildUniqueTrashDest(trashFilesDir, sourcePath) {
+  const ext = path.extname(sourcePath);
+  const stem = path.basename(sourcePath, ext) || "item";
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const suffix =
+      attempt === 0
+        ? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        : `${Date.now()}-${attempt}-${Math.random().toString(36).slice(2, 9)}`;
+    const candidateName = `${stem}-${suffix}${ext}`;
+    const candidatePath = path.join(trashFilesDir, candidateName);
+    if (!fs.existsSync(candidatePath)) {
+      return { candidateName, candidatePath };
+    }
+  }
+  const fallbackName = `${stem}-${process.pid}-${Date.now()}${ext}`;
+  return {
+    candidateName: fallbackName,
+    candidatePath: path.join(trashFilesDir, fallbackName),
+  };
+}
+
+function moveIntoTrashDirectorySync(normTarget, trashFilesDir) {
+  fs.mkdirSync(trashFilesDir, { recursive: true, mode: 0o700 });
+  const { candidateName, candidatePath } = buildUniqueTrashDest(trashFilesDir, normTarget);
+  try {
+    fs.renameSync(normTarget, candidatePath);
+  } catch (err) {
+    if (err && err.code === "EXDEV") {
+      fs.cpSync(normTarget, candidatePath, {
+        recursive: true,
+        dereference: false,
+        errorOnExist: true,
+        force: false,
+      });
+      fs.lstatSync(candidatePath);
+      fs.rmSync(normTarget, { recursive: true, force: false });
+    } else {
+      throw err;
+    }
+  }
+  return { candidateName, candidatePath };
+}
+
+function assertRemovedFromSource(normTarget) {
+  try {
+    fs.lstatSync(normTarget);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return;
+    throw err;
+  }
+  throw new Error(`System Trash did not remove target path: ${normTarget}`);
+}
+
+/**
+ * Move a file or directory to OS System Trash (or `<baseHome>/.Trash` when `baseHome` is an isolated test root).
+ * 将指定文件或目录安全移入系统废纸篓（隔离测试环境移入 `<baseHome>/.Trash`）。
+ */
+async function movePathToOsSystemTrash(targetPath, { baseHome = HOME } = {}) {
+  const norm = normalizePath(targetPath);
+  if (!norm) return false;
+
+  let stat;
+  try {
+    stat = fs.lstatSync(norm);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return false;
+    throw err;
+  }
+
+  const homeNorm = normalizePath(HOME);
+  const baseNorm = normalizePath(baseHome || HOME);
+  if (
+    norm === "/" ||
+    /^[A-Za-z]:[\\/]?$/.test(norm) ||
+    norm === homeNorm ||
+    (baseNorm && norm === baseNorm)
+  ) {
+    throw new Error("Refusing to delete system root or user home directory");
+  }
+
+  // [ZH] 隔离沙盒 / 单元测试模式：绝不触碰真实系统废纸篓，统一原子移入 <baseHome>/.Trash
+  // [EN] Isolated test/sandbox mode: never touch real user OS Trash; move atomically into <baseHome>/.Trash
+  if (baseNorm && homeNorm && baseNorm !== homeNorm) {
+    moveIntoTrashDirectorySync(norm, path.join(baseNorm, ".Trash"));
+    assertRemovedFromSource(norm);
+    return true;
+  }
+
+  if (process.platform === "darwin") {
+    if (fs.existsSync("/usr/bin/trash")) {
+      const res = await runExecFile("/usr/bin/trash", [norm]);
+      if (res.ok) {
+        try {
+          assertRemovedFromSource(norm);
+          return true;
+        } catch {}
+      }
+    }
+    moveIntoTrashDirectorySync(norm, path.join(homeNorm, ".Trash"));
+    assertRemovedFromSource(norm);
+    return true;
+  }
+
+  if (process.platform === "win32") {
+    const isDir = stat.isDirectory() && !stat.isSymbolicLink();
+    const psScript = isDir
+      ? "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:MHH_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+      : "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:MHH_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+    const res = await runExecFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      {
+        timeoutMs: 15000,
+        env: { ...process.env, MHH_TRASH_TARGET: path.resolve(norm) },
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Windows Recycle Bin failed: ${res.error || "unknown error"}`);
+    }
+    assertRemovedFromSource(norm);
+    return true;
+  }
+
+  // Linux / Freedesktop XDG Trash
+  for (const [bin, args] of [
+    ["gio", ["trash", "--", norm]],
+    ["trash-put", ["--", norm]],
+  ]) {
+    const res = await runExecFile(bin, args);
+    if (res.ok) {
+      try {
+        assertRemovedFromSource(norm);
+        return true;
+      } catch {}
+    }
+  }
+
+  const xdgDataHome = normalizePath(process.env.XDG_DATA_HOME || "") || path.join(homeNorm, ".local", "share");
+  const xdgTrashRoot = path.join(xdgDataHome, "Trash");
+  const xdgFilesDir = path.join(xdgTrashRoot, "files");
+  const xdgInfoDir = path.join(xdgTrashRoot, "info");
+  fs.mkdirSync(xdgFilesDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(xdgInfoDir, { recursive: true, mode: 0o700 });
+  const { candidateName, candidatePath } = buildUniqueTrashDest(xdgFilesDir, norm);
+  const deletionDate = new Date().toISOString().slice(0, 19);
+  const encodedPath = norm
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  const infoFile = path.join(xdgInfoDir, `${candidateName}.trashinfo`);
+  fs.writeFileSync(
+    infoFile,
+    `[Trash Info]\nPath=${encodedPath}\nDeletionDate=${deletionDate}\n`,
+    { mode: 0o600 }
+  );
+  try {
+    fs.renameSync(norm, candidatePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(infoFile);
+    } catch {}
+    if (err && err.code === "EXDEV") {
+      fs.cpSync(norm, candidatePath, {
+        recursive: true,
+        dereference: false,
+        errorOnExist: true,
+        force: false,
+      });
+      fs.writeFileSync(
+        infoFile,
+        `[Trash Info]\nPath=${encodedPath}\nDeletionDate=${deletionDate}\n`,
+        { mode: 0o600 }
+      );
+      fs.lstatSync(candidatePath);
+      fs.rmSync(norm, { recursive: true, force: false });
+    } else {
+      throw err;
+    }
+  }
+  assertRemovedFromSource(norm);
+  return true;
+}
+
+/**
+ * Create a minimal `vscodeApi`-compatible System Trash adapter for `removePathWithTrash`.
+ * 创建兼容 `removePathWithTrash` 契约的纯 Node 系统废纸篓宿主适配器。
+ */
+function createOsSystemTrashVscodeAdapter({ baseHome = HOME } = {}) {
+  return {
+    isStandaloneOsTrashAdapter: true,
+    Uri: {
+      file(fsPath) {
+        return { scheme: "file", fsPath: String(fsPath || "") };
+      },
+    },
+    workspace: {
+      fs: {
+        async delete(uri, options = {}) {
+          if (options && options.useTrash === false) {
+            throw new Error("Direct non-Trash deletion is prohibited by System Trash adapter");
+          }
+          const rawTarget = typeof uri === "string" ? uri : uri?.fsPath || "";
+          await movePathToOsSystemTrash(rawTarget, { baseHome });
+        },
+      },
+    },
+  };
+}
+
+module.exports = {
+  movePathToOsSystemTrash,
+  createOsSystemTrashVscodeAdapter,
 };
 
 
@@ -11336,6 +11710,24 @@ function unregisterCustomProject(projectPath, baseHome = HOME) {
   );
 }
 
+// 清理已被永久删除或归档的会话在项目拓扑中的手工归属覆盖记录
+// Clear manual project-assignment override when a session is permanently deleted
+function clearSessionOverride({ harness, sessionId, baseHome = HOME } = {}) {
+  const hid = String(harness || "").trim();
+  const sid = String(sessionId || "").trim();
+  if (!hid || !sid) return false;
+  const sKey = `${hid}:${sid}`;
+  return Boolean(
+    _mutateProjectTopology(baseHome, (topo) => {
+      if (topo.sessionOverrides && Object.prototype.hasOwnProperty.call(topo.sessionOverrides, sKey)) {
+        delete topo.sessionOverrides[sKey];
+        return true;
+      }
+      return false;
+    })
+  );
+}
+
 module.exports = {
   INTENT_META,
   resolveProjectMemoryPaths,
@@ -11362,6 +11754,7 @@ module.exports = {
   syncProjectFoldersOnDisk,
   hideProjectInTopology,
   assignSessionToProject,
+  clearSessionOverride,
 };
 
 
@@ -12428,7 +12821,7 @@ module.exports = { resolveSessionGroupsPath, readSessionGroups, readGroupsForNav
     }
   },
   "src/core/sessionMonitor.js": {
-    deps: {"./markupText":"src/core/markupText.js","./nativePublicHistory":"src/core/nativePublicHistory.js","./workspacePaths":"src/core/workspacePaths.js","./sessionFiles":"src/core/sessionFiles.js","./sessionRecords":"src/core/sessionRecords.js","./tokenTelemetry":"src/core/tokenTelemetry.js","./fileChangeCache":"src/core/fileChangeCache.js","./sqlite":"src/core/sqlite.js","./gitWorkspace":"src/core/gitWorkspace.js","./fileTreeSync":"src/core/fileTreeSync.js","./htmlPreviewServer":"src/core/htmlPreviewServer.js"},
+    deps: {"./markupText":"src/core/markupText.js","./nativePublicHistory":"src/core/nativePublicHistory.js","./workspacePaths":"src/core/workspacePaths.js","./sessionFiles":"src/core/sessionFiles.js","./sessionRecords":"src/core/sessionRecords.js","./tokenTelemetry":"src/core/tokenTelemetry.js","./fileChangeCache":"src/core/fileChangeCache.js","./sqlite":"src/core/sqlite.js","./gitWorkspace":"src/core/gitWorkspace.js","./fileTreeSync":"src/core/fileTreeSync.js","./htmlPreviewServer":"src/core/htmlPreviewServer.js","./universalDocumentDiff":"src/core/universalDocumentDiff.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
  * 实时会话智能体协同监听器（零配置 · 只读观测 · 与左侧 Workspace 及右侧 Side Chat 实时联动）
@@ -12439,7 +12832,7 @@ module.exports = { resolveSessionGroupsPath, readSessionGroups, readGroupsForNav
  */
 "use strict";
 
-const { withoutMarkupComments } = require("./markupText");
+const { withoutMarkupComments, stripVendorInternalMarkup } = require("./markupText");
 const fs = require("node:fs");
 const {
   antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord, belongsToHistory,
@@ -12455,6 +12848,7 @@ const { querySqliteRows } = require("./sqlite");
 const { getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
+const { classifyChangeFile } = require("./universalDocumentDiff");
 
 const monitorCache = new StatCache(96);
 
@@ -12497,17 +12891,19 @@ function cleanUserPrompt(raw) {
 
   const reqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
   if (reqMatch && reqMatch[1]) {
-    text = reqMatch[1];
+    text = stripVendorInternalMarkup(reqMatch[1]);
   } else {
-    text = text
-      .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
-      .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
-      .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, "")
-      .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, "")
-      .replace(/<permissions[\s\S]*?<\/permissions[^>]*>/gi, "")
-      .replace(/<collaboration_mode>[\s\S]*?<\/collaboration_mode>/gi, "")
-      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
-      .replace(/<command-message>[\s\S]*?<\/command-message>/gi, "");
+    text = stripVendorInternalMarkup(
+      text
+        .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
+        .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+        .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, "")
+        .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, "")
+        .replace(/<permissions[\s\S]*?<\/permissions[^>]*>/gi, "")
+        .replace(/<collaboration_mode>[\s\S]*?<\/collaboration_mode>/gi, "")
+        .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
+        .replace(/<command-message>[\s\S]*?<\/command-message>/gi, "")
+    );
   }
 
   if (text.includes("# Files mentioned by the user:")) {
@@ -12524,9 +12920,9 @@ function cleanUserPrompt(raw) {
   return cleaned.length > 360 ? `${cleaned.slice(0, 359)}…` : cleaned;
 }
 
-// 清洗模型回复文本中的代码块与 HTML 标签，提取可读的一句话结论摘要
+// 清洗模型回复文本中的内部引用标签、代码块与 HTML 标签，提取可读的一句话结论摘要
 function cleanAssistantSummary(raw, maxLen = 360) {
-  const cleaned = String(raw || "")
+  const cleaned = stripVendorInternalMarkup(String(raw || ""))
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
@@ -13120,8 +13516,15 @@ function buildLiveSessionOrchestration({
   const tail = logPath && fs.existsSync(logPath) ? readFileTailUtf8(logPath, 128 * 1024) : "";
   if (tail) {
     _scanSessionJsonlLines(session.harness, tail.split(/\r?\n/), session.projectPath, {
-      // 记录用户在当前会话中发出的一条真实提问事件
+      // 记录用户在当前会话中发出的一条真实提问事件（若上一轮步骤清单已全部完成，则在新提问到来时清空旧轮步骤残留）
       onUser(prompt, ts) {
+        if (
+          checklist.length > 0 &&
+          checklist.every((c) => c.status === "done" || c.status === "skipped")
+        ) {
+          checklist = [];
+          focusGoal = "";
+        }
         timeline.push({ id: `u-${timeline.length}`, kind: "user_prompt", text: prompt, ts: ts || session.updatedAt });
       },
       // 更新当前执行焦点目标并推入时间轴焦点卡片
@@ -14112,9 +14515,86 @@ function buildVisualDashboardSnapshot({
   gitRadar.recentCleanFiles =
     gitRadar.dirtyCount === 0
       ? sortedCandidates
-          .filter((c) => c.touchMode === "edited" || c.openMode === "code")
-          .slice(0, 4)
+          .filter((c) => c.touchMode === "edited" || c.openMode === "code" || c.openMode === "markdown" || c.openMode === "html" || c.openMode === "pdf")
+          .slice(0, 6)
+          .map((c) => {
+            const fc = classifyChangeFile(c.path);
+            return { ...c, category: fc.category, formatBadge: fc.formatBadge, unit: fc.unit, isRichDoc: Boolean(fc.isRichBinary || fc.isProseText) };
+          })
       : [];
+
+  // 非 Git 文件夹（例如纯文案、Word、PPT、PDF、策划案目录）：收集近期改动过的文档/演示/表格/代码文件供变更面板直接检视
+  if (gitRadar.hasGit === false && activeProjPath && fs.existsSync(activeProjPath) && !isBroadUserDirectory(activeProjPath)) {
+    const localMap = new Map();
+    const recordLocalFile = (absPath, stOverride = null, fromSessionEdit = false) => {
+      const np = normalizePath(absPath);
+      if (!np || !isInside(np, activeProjPath) || isInsideChildProject(np)) return;
+      const rel = path.relative(activeProjPath, np).replace(/\\/g, "/");
+      if (!rel || rel.startsWith("..") || isNoiseFilePath(`/project/${rel}`) || _isScratchOrBackupFile(np)) return;
+      if (localMap.has(np)) {
+        if (fromSessionEdit) localMap.get(np).fromSessionEdit = true;
+        return;
+      }
+      let st = stOverride;
+      if (!st) {
+        try {
+          st = fs.statSync(np);
+        } catch {
+          return;
+        }
+      }
+      if (!st?.isFile()) return;
+      const fc = classifyChangeFile(np);
+      const relDir = path.dirname(rel);
+      localMap.set(np, {
+        path: np,
+        name: path.basename(np),
+        relPath: rel,
+        relDir: relDir === "." ? "" : relDir,
+        code: fromSessionEdit ? "M" : "E",
+        added: 0,
+        deleted: 0,
+        category: fc.category,
+        formatBadge: fc.formatBadge,
+        subKind: fc.subKind,
+        unit: fc.unit,
+        isRichDoc: Boolean(fc.isRichBinary || fc.isProseText),
+        updatedAt: Math.round(st.mtimeMs || 0),
+        size: Number(st.size) || 0,
+        fromSessionEdit,
+        repoRoot: "",
+        summary: "",
+      });
+    };
+
+    for (const c of sortedCandidates) {
+      if (c.touchMode === "edited") recordLocalFile(c.path, null, true);
+    }
+    const scanLocalRecent = (dir, depth = 0) => {
+      if (depth > 2 || localMap.size >= 48) return;
+      let ents;
+      try {
+        ents = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of ents.slice(0, 60)) {
+        if (localMap.size >= 48) break;
+        if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "dist" || ent.name === "build") continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isFile()) {
+          recordLocalFile(full, null, false);
+        } else if (ent.isDirectory() && depth < 2 && !isInsideChildProject(full)) {
+          scanLocalRecent(full, depth + 1);
+        }
+      }
+    };
+    scanLocalRecent(activeProjPath, 0);
+
+    gitRadar.localFiles = Array.from(localMap.values())
+      .sort((a, b) => (b.fromSessionEdit ? 1 : 0) - (a.fromSessionEdit ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 24);
+  }
 
   // 3. 三家模型近七天用量、速度和缓存命中率。
   const tokSummary = summarizeTokenTelemetry(allSessions);
@@ -19297,6 +19777,1870 @@ module.exports = {
 
     }
   },
+  "src/core/universalDocumentDiff.js": {
+    deps: {"./cliProcesses":"src/core/cliProcesses.js"},
+    factory: function (exports, require, module, __filename, __dirname) {
+/**
+ * 通用文档、演示文稿（PPT）、表格、文案与代码语义级差异引擎（零外部依赖，纯 Node 实现）
+ * - 支持纯 Node 内存级 ZIP/OOXML/ODF 解析（.pptx / .docx / .xlsx / .odp / .odt / .ods / .epub）
+ * - 支持 PDF（pdftotext / macOS Quartz PDFKit / 原生流回退）、RTF/DOC（macOS textutil + 纯 Node 回退）、Jupyter Notebook、Markdown、HTML 文案与源码、CSV/TSV、纯文本及各类代码
+ * - 支持图片前后可视化双栏对比（PNG / JPG / WEBP / GIF / SVG）
+ * - 内置中英文混合（CJK + 英文词粒度）行内高亮差异算法，让文档与文案修改精确到字词而非整段标红
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const zlib = require("node:zlib");
+const crypto = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { findBinary } = require("./cliProcesses");
+
+const MAX_ARCHIVE_BYTES = 24 * 1024 * 1024;
+const MAX_XML_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_TEXT_BYTES = 512 * 1024;
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+const MAX_DIFF_LINES_PER_SECTION = 1600;
+const RICH_SUMMARY_CACHE = new Map();
+const RICH_SUMMARY_CACHE_MAX = 128;
+
+const DOC_PROSE_EXTS = new Set([
+  "md", "markdown", "mdx", "txt", "text", "rst", "adoc", "org", "tex", "rtf", "html", "htm",
+]);
+const RICH_DOC_BINARY_EXTS = new Set([
+  "docx", "doc", "odt", "pages", "pdf", "epub", "rtf",
+]);
+const DECK_EXTS = new Set(["pptx", "ppt", "odp", "key"]);
+const SHEET_EXTS = new Set(["xlsx", "xls", "ods", "numbers", "csv", "tsv"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "svg"]);
+const ARCHIVE_EXTS = new Set(["zip", "vsix", "jar", "war", "whl", "apk", "ipa", "sketch", "fig", "tar", "gz", "tgz"]);
+const DB_EXTS = new Set(["sqlite", "sqlite3", "db", "vscdb"]);
+const MEDIA_AV_EXTS = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "webm", "mkv", "avi"]);
+
+const FORMAT_BADGE_MAP = {
+  pptx: "PPTX",
+  ppt: "PPT",
+  odp: "ODP",
+  key: "KEY",
+  docx: "DOCX",
+  doc: "DOC",
+  odt: "ODT",
+  pages: "PAGES",
+  rtf: "RTF",
+  pdf: "PDF",
+  epub: "EPUB",
+  xlsx: "XLSX",
+  xls: "XLS",
+  ods: "ODS",
+  numbers: "NUM",
+  csv: "CSV",
+  tsv: "TSV",
+  md: "MD",
+  markdown: "MD",
+  mdx: "MDX",
+  txt: "TXT",
+  html: "HTML",
+  htm: "HTML",
+  ipynb: "IPYNB",
+  png: "PNG",
+  jpg: "JPG",
+  jpeg: "JPG",
+  webp: "WEBP",
+  gif: "GIF",
+  svg: "SVG",
+  bmp: "BMP",
+  zip: "ZIP",
+  vsix: "VSIX",
+  jar: "JAR",
+  whl: "WHL",
+  sqlite: "SQLITE",
+  sqlite3: "SQLITE",
+  db: "DB",
+  vscdb: "DB",
+  json: "JSON",
+  mp3: "AUDIO",
+  wav: "WAV",
+  m4a: "AUDIO",
+  flac: "FLAC",
+  mp4: "VIDEO",
+  mov: "VIDEO",
+  webm: "VIDEO",
+  wasm: "WASM",
+  woff2: "FONT",
+  ttf: "FONT",
+};
+
+const IMAGE_MIME_MAP = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+};
+
+// 按扩展名统一归类工作区文件：文档·文案（doc）、PPT·表格（deck）、图像（media）、代码（code）
+function classifyChangeFile(filePath) {
+  const ext = path.extname(String(filePath || "")).replace(/^\./, "").toLowerCase();
+  const formatBadge = FORMAT_BADGE_MAP[ext] || "";
+  if (DECK_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "deck",
+      subKind: "presentation",
+      formatBadge,
+      isRichBinary: ext === "pptx" || ext === "odp" || ext === "ppt" || ext === "key",
+      isProseText: false,
+      isImage: false,
+      unit: "slides",
+    };
+  }
+  if (SHEET_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "deck",
+      subKind: "spreadsheet",
+      formatBadge,
+      isRichBinary: ext === "xlsx" || ext === "xls" || ext === "ods" || ext === "numbers",
+      isProseText: ext === "csv" || ext === "tsv",
+      isImage: false,
+      unit: "rows",
+    };
+  }
+  if (RICH_DOC_BINARY_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "doc",
+      subKind: ext === "pdf" ? "pdf" : "word",
+      formatBadge,
+      isRichBinary: true,
+      isProseText: false,
+      isImage: false,
+      unit: ext === "pdf" ? "pages" : "blocks",
+    };
+  }
+  if (DOC_PROSE_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "doc",
+      subKind: ext === "html" || ext === "htm" ? "html" : ext === "md" || ext === "markdown" || ext === "mdx" ? "markdown" : "prose",
+      formatBadge,
+      isRichBinary: false,
+      isProseText: true,
+      isImage: false,
+      unit: "lines",
+    };
+  }
+  if (IMAGE_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "media",
+      subKind: ext === "svg" ? "svg" : "image",
+      formatBadge,
+      isRichBinary: ext !== "svg",
+      isProseText: ext === "svg",
+      isImage: true,
+      unit: "binary",
+    };
+  }
+  if (DB_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "deck",
+      subKind: "database",
+      formatBadge: formatBadge || "DB",
+      isRichBinary: true,
+      isProseText: false,
+      isImage: false,
+      unit: "rows",
+    };
+  }
+  if (ARCHIVE_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "doc",
+      subKind: "archive",
+      formatBadge: formatBadge || ext.toUpperCase(),
+      isRichBinary: true,
+      isProseText: false,
+      isImage: false,
+      unit: "entries",
+    };
+  }
+  if (MEDIA_AV_EXTS.has(ext)) {
+    return {
+      ext,
+      category: "media",
+      subKind: "av",
+      formatBadge: formatBadge || ext.toUpperCase(),
+      isRichBinary: true,
+      isProseText: false,
+      isImage: false,
+      unit: "meta",
+    };
+  }
+  return {
+    ext,
+    category: "code",
+    subKind: ext === "ipynb" ? "notebook" : "code",
+    formatBadge: ext === "ipynb" ? "IPYNB" : "",
+    isRichBinary: false,
+    isProseText: false,
+    isImage: false,
+    unit: ext === "ipynb" ? "blocks" : "lines",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. 纯 Node 内存级 ZIP 解析器（无需 unzip / 外部包，带防 Zip Bomb 限额）
+// ---------------------------------------------------------------------------
+function readZipEntriesFromBuffer(buf, filterFn = null) {
+  const out = new Map();
+  if (!Buffer.isBuffer(buf) || buf.length < 22 || buf.length > MAX_ARCHIVE_BYTES) return out;
+
+  // 从尾部向前寻找 End of Central Directory (0x06054b50)
+  const minEocd = Math.max(0, buf.length - 65557);
+  let eocdPos = -1;
+  for (let i = buf.length - 22; i >= minEocd; i--) {
+    if (
+      buf[i] === 0x50 &&
+      buf[i + 1] === 0x4b &&
+      buf[i + 2] === 0x05 &&
+      buf[i + 3] === 0x06
+    ) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) return out;
+
+  const entryCount = buf.readUInt16LE(eocdPos + 10);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+  if (cdOffset >= buf.length) return out;
+
+  let pos = cdOffset;
+  let totalInflated = 0;
+  const maxEntries = Math.min(entryCount, 600);
+
+  for (let i = 0; i < maxEntries && pos + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localHeaderOffset = buf.readUInt32LE(pos + 42);
+    const nameStart = pos + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) break;
+
+    const name = buf.subarray(nameStart, nameEnd).toString("utf8");
+    pos = nameEnd + extraLen + commentLen;
+
+    if (name.endsWith("/")) continue;
+    if (filterFn && !filterFn(name)) continue;
+    if (uncompSize > MAX_XML_ENTRY_BYTES || compSize > MAX_ARCHIVE_BYTES) continue;
+    if (totalInflated + uncompSize > MAX_ARCHIVE_BYTES) continue;
+    if (localHeaderOffset + 30 > buf.length) continue;
+    if (buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
+
+    const lNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > buf.length) continue;
+
+    const rawSlice = buf.subarray(dataStart, dataEnd);
+    try {
+      let inflated = null;
+      if (method === 0) {
+        inflated = rawSlice;
+      } else if (method === 8) {
+        inflated = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_XML_ENTRY_BYTES });
+      }
+      if (inflated) {
+        totalInflated += inflated.length;
+        out.set(name, inflated);
+      }
+    } catch {
+      // 跳过损坏或加密条目
+    }
+  }
+  return out;
+}
+
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+    });
+}
+
+function normalizeExtractedLine(str) {
+  return String(str || "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[\t ]+/g, " ")
+    .trim();
+}
+
+// ---------------------------------------------------------------------------
+// 2. 各文档格式结构化段落提取器（PPTX / DOCX / XLSX / ODF / PDF / RTF / HTML / MD / IPYNB）
+// ---------------------------------------------------------------------------
+function extractPptxParagraphsFromXml(xmlText) {
+  const lines = [];
+  const pMatches = String(xmlText || "").match(/<a:p\b[\s\S]*?<\/a:p>/g) || [];
+  for (const pXml of pMatches) {
+    const withBreaks = pXml.replace(/<a:br\b[^>]*\/>/g, "\n");
+    const runs = [];
+    const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g;
+    let m;
+    while ((m = tRe.exec(withBreaks)) !== null) {
+      runs.push(decodeXmlEntities(m[1]));
+    }
+    const joined = normalizeExtractedLine(runs.join(""));
+    if (joined) lines.push(joined);
+  }
+  return lines;
+}
+
+function extractPptxSections(buf) {
+  const entries = readZipEntriesFromBuffer(
+    buf,
+    (name) => /^ppt\/(slides\/slide|notesSlides\/notesSlide)\d+\.xml$/i.test(name)
+  );
+  const slideKeys = [...entries.keys()]
+    .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+    .sort((a, b) => {
+      const na = parseInt(a.match(/(\d+)\.xml$/i)?.[1] || "0", 10);
+      const nb = parseInt(b.match(/(\d+)\.xml$/i)?.[1] || "0", 10);
+      return na - nb;
+    });
+
+  const sections = [];
+  for (const key of slideKeys) {
+    const num = parseInt(key.match(/(\d+)\.xml$/i)?.[1] || "0", 10);
+    const xml = entries.get(key)?.toString("utf8") || "";
+    const lines = extractPptxParagraphsFromXml(xml);
+
+    const noteKey = `ppt/notesSlides/notesSlide${num}.xml`;
+    if (entries.has(noteKey)) {
+      const noteLines = extractPptxParagraphsFromXml(entries.get(noteKey).toString("utf8")).filter(
+        (l) => !/^\d+$/.test(l)
+      );
+      for (const nl of noteLines) {
+        lines.push(`[备注] ${nl}`);
+      }
+    }
+
+    const firstHeading = lines[0] ? lines[0].slice(0, 42) : "";
+    const title = firstHeading ? `Slide ${num} · ${firstHeading}` : `Slide ${num}`;
+    sections.push({
+      id: `slide-${num}`,
+      title,
+      lines: lines.length ? lines : ["(空幻灯片)"],
+    });
+  }
+  return sections;
+}
+
+function extractDocxParagraphText(pXml) {
+  const replaced = String(pXml || "")
+    .replace(/<w:tab\b[^>]*\/>/g, "  ")
+    .replace(/<w:br\b[^>]*\/>/g, "\n");
+  const runs = [];
+  const tRe = /<w:(?:t|delText)\b[^>]*>([\s\S]*?)<\/w:(?:t|delText)>/g;
+  let m;
+  while ((m = tRe.exec(replaced)) !== null) {
+    runs.push(decodeXmlEntities(m[1]));
+  }
+  return normalizeExtractedLine(runs.join(""));
+}
+
+function extractDocxSections(buf) {
+  const entries = readZipEntriesFromBuffer(
+    buf,
+    (name) => name === "word/document.xml" || name === "word/comments.xml" || name === "word/footnotes.xml"
+  );
+  const docXml = entries.get("word/document.xml")?.toString("utf8") || "";
+  if (!docXml) return [];
+
+  const bodyMatch = docXml.match(/<w:body\b[^>]*>([\s\S]*?)<\/w:body>/);
+  const bodyXml = bodyMatch ? bodyMatch[1] : docXml;
+
+  // 将表格替换为紧凑占位行，同时保留段落与标题层级
+  const tokens = [];
+  const blockRe = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p\b[\s\S]*?<\/w:p>/g;
+  let m;
+  while ((m = blockRe.exec(bodyXml)) !== null) {
+    const chunk = m[0];
+    if (chunk.startsWith("<w:tbl")) {
+      const rows = chunk.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+      for (const tr of rows) {
+        const cells = tr.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
+        const cellTexts = cells.map((tc) => {
+          const ps = tc.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+          return ps.map(extractDocxParagraphText).filter(Boolean).join(" / ");
+        });
+        if (cellTexts.some(Boolean)) {
+          tokens.push({ kind: "table", text: `| ${cellTexts.join(" | ")} |` });
+        }
+      }
+    } else {
+      const styleM = chunk.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/i);
+      const style = String(styleM?.[1] || "");
+      const text = extractDocxParagraphText(chunk);
+      if (!text) continue;
+      const isHeading = /^(?:Heading|Title|Subtitle|\u6807\u9898)/i.test(style);
+      tokens.push({ kind: isHeading ? "heading" : "para", style, text });
+    }
+  }
+
+  const sections = [];
+  let cur = { id: "doc-0", title: "正文", lines: [] };
+  for (const tk of tokens) {
+    if (tk.kind === "heading") {
+      if (cur.lines.length > 0) sections.push(cur);
+      cur = {
+        id: `sec-${sections.length + 1}`,
+        title: tk.text.slice(0, 64),
+        lines: [tk.text],
+      };
+    } else {
+      cur.lines.push(tk.text);
+    }
+  }
+  if (cur.lines.length > 0) sections.push(cur);
+
+  // 如果存在批注，追加到末尾独立分区
+  const commentsXml = entries.get("word/comments.xml")?.toString("utf8") || "";
+  if (commentsXml) {
+    const commentLines = [];
+    const cRe = /<w:comment\b[^>]*>([\s\S]*?)<\/w:comment>/g;
+    let cm;
+    while ((cm = cRe.exec(commentsXml)) !== null) {
+      const author = cm[0].match(/w:author="([^"]+)"/)?.[1] || "";
+      const txt = (cm[1].match(/<w:p\b[\s\S]*?<\/w:p>/g) || [])
+        .map(extractDocxParagraphText)
+        .filter(Boolean)
+        .join(" ");
+      if (txt) commentLines.push(author ? `[批注 · ${decodeXmlEntities(author)}] ${txt}` : `[批注] ${txt}`);
+    }
+    if (commentLines.length > 0) {
+      sections.push({ id: "comments", title: "批注", lines: commentLines });
+    }
+  }
+
+  return sections;
+}
+
+function extractXlsxSections(buf) {
+  const entries = readZipEntriesFromBuffer(
+    buf,
+    (name) =>
+      name === "xl/workbook.xml" ||
+      name === "xl/sharedStrings.xml" ||
+      /^xl\/worksheets\/sheet\d+\.xml$/i.test(name)
+  );
+
+  // 解析共享字符串表
+  const sharedStrings = [];
+  const ssXml = entries.get("xl/sharedStrings.xml")?.toString("utf8") || "";
+  if (ssXml) {
+    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    let sm;
+    while ((sm = siRe.exec(ssXml)) !== null) {
+      const ts = [];
+      const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+      let tm;
+      while ((tm = tRe.exec(sm[1])) !== null) ts.push(decodeXmlEntities(tm[1]));
+      sharedStrings.push(normalizeExtractedLine(ts.join("")));
+    }
+  }
+
+  // 解析工作表名称
+  const sheetNames = [];
+  const wbXml = entries.get("xl/workbook.xml")?.toString("utf8") || "";
+  if (wbXml) {
+    const shRe = /<sheet\b[^>]*name="([^"]+)"/g;
+    let shm;
+    while ((shm = shRe.exec(wbXml)) !== null) {
+      sheetNames.push(decodeXmlEntities(shm[1]));
+    }
+  }
+
+  const sheetKeys = [...entries.keys()]
+    .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+    .sort((a, b) => {
+      const na = parseInt(a.match(/(\d+)\.xml$/i)?.[1] || "0", 10);
+      const nb = parseInt(b.match(/(\d+)\.xml$/i)?.[1] || "0", 10);
+      return na - nb;
+    });
+
+  const sections = [];
+  sheetKeys.forEach((key, idx) => {
+    const xml = entries.get(key)?.toString("utf8") || "";
+    const rows = [];
+    const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+    let rm;
+    while ((rm = rowRe.exec(xml)) !== null) {
+      if (rows.length >= 600) break;
+      const rAttr = rm[0].match(/\br="(\d+)"/)?.[1] || String(rows.length + 1);
+      const cells = [];
+      const cRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+      let cm;
+      while ((cm = cRe.exec(rm[1])) !== null) {
+        const attrs = cm[1] || "";
+        const inner = cm[2] || "";
+        const type = attrs.match(/\bt="([^"]+)"/)?.[1] || "";
+        let val = "";
+        if (type === "s") {
+          const idxStr = inner.match(/<v>([^<]*)<\/v>/)?.[1];
+          const si = parseInt(idxStr || "", 10);
+          val = Number.isFinite(si) && sharedStrings[si] !== undefined ? sharedStrings[si] : "";
+        } else if (type === "inlineStr") {
+          const ts = [];
+          const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+          let tm;
+          while ((tm = tRe.exec(inner)) !== null) ts.push(decodeXmlEntities(tm[1]));
+          val = normalizeExtractedLine(ts.join(""));
+        } else {
+          val = normalizeExtractedLine(decodeXmlEntities(inner.match(/<v>([^<]*)<\/v>/)?.[1] || ""));
+        }
+        if (val) {
+          const ref = attrs.match(/\br="([A-Z]+\d+)"/)?.[1] || "";
+          cells.push(ref ? `${ref}: ${val}` : val);
+        }
+      }
+      if (cells.length > 0) {
+        rows.push(`Row ${rAttr} | ${cells.join(" | ")}`);
+      }
+    }
+    const sName = sheetNames[idx] || `Sheet ${idx + 1}`;
+    sections.push({
+      id: `sheet-${idx + 1}`,
+      title: `Sheet · ${sName}`,
+      lines: rows.length ? rows : ["(空工作表)"],
+    });
+  });
+
+  return sections;
+}
+
+function extractOdfSections(buf, ext) {
+  const entries = readZipEntriesFromBuffer(buf, (name) => name === "content.xml");
+  const xml = entries.get("content.xml")?.toString("utf8") || "";
+  if (!xml) return [];
+
+  const stripXml = (chunk) =>
+    normalizeExtractedLine(decodeXmlEntities(String(chunk || "").replace(/<[^>]+>/g, " ")));
+
+  if (ext === "odp") {
+    const pages = xml.match(/<draw:page\b[\s\S]*?<\/draw:page>/g) || [];
+    return pages.map((pg, idx) => {
+      const ps = pg.match(/<text:p\b[\s\S]*?<\/text:p>/g) || [];
+      const lines = ps.map(stripXml).filter(Boolean);
+      return {
+        id: `slide-${idx + 1}`,
+        title: lines[0] ? `Slide ${idx + 1} · ${lines[0].slice(0, 42)}` : `Slide ${idx + 1}`,
+        lines: lines.length ? lines : ["(空幻灯片)"],
+      };
+    });
+  }
+
+  if (ext === "ods") {
+    const tables = xml.match(/<table:table\b[\s\S]*?<\/table:table>/g) || [];
+    return tables.map((tbl, idx) => {
+      const name = decodeXmlEntities(tbl.match(/table:name="([^"]+)"/)?.[1] || `Sheet ${idx + 1}`);
+      const trs = tbl.match(/<table:table-row\b[\s\S]*?<\/table:table-row>/g) || [];
+      const lines = [];
+      for (const tr of trs.slice(0, 500)) {
+        const tcs = tr.match(/<table:table-cell\b[\s\S]*?<\/table:table-cell>/g) || [];
+        const vals = tcs.map(stripXml).filter(Boolean);
+        if (vals.length) lines.push(vals.join(" | "));
+      }
+      return { id: `sheet-${idx + 1}`, title: `Sheet · ${name}`, lines: lines.length ? lines : ["(空工作表)"] };
+    });
+  }
+
+  // .odt
+  const blocks = xml.match(/<text:(?:h|p)\b[\s\S]*?<\/text:(?:h|p)>/g) || [];
+  const sections = [];
+  let cur = { id: "doc-0", title: "正文", lines: [] };
+  for (const b of blocks) {
+    const txt = stripXml(b);
+    if (!txt) continue;
+    if (b.startsWith("<text:h")) {
+      if (cur.lines.length) sections.push(cur);
+      cur = { id: `sec-${sections.length + 1}`, title: txt.slice(0, 64), lines: [txt] };
+    } else {
+      cur.lines.push(txt);
+    }
+  }
+  if (cur.lines.length) sections.push(cur);
+  return sections;
+}
+
+function extractIpynbSections(text) {
+  try {
+    const nb = JSON.parse(String(text || "{}"));
+    const cells = Array.isArray(nb.cells) ? nb.cells : [];
+    return cells.map((cell, idx) => {
+      const kind = cell.cell_type === "markdown" ? "Markdown" : cell.cell_type === "code" ? "Code" : "Raw";
+      const src = Array.isArray(cell.source) ? cell.source.join("") : String(cell.source || "");
+      const lines = src.replace(/\r\n/g, "\n").split("\n");
+      const firstNonEmpty = lines.find((l) => l.trim()) || "";
+      const head = firstNonEmpty.replace(/^#+\s*/, "").slice(0, 42);
+      return {
+        id: `cell-${idx + 1}`,
+        title: head ? `Cell ${idx + 1} [${kind}] · ${head}` : `Cell ${idx + 1} [${kind}]`,
+        lines,
+      };
+    });
+  } catch {
+    return [{ id: "file", title: "Notebook", lines: String(text || "").split(/\r?\n/) }];
+  }
+}
+
+function extractMarkdownSections(text) {
+  const rawLines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+  const sections = [];
+  let cur = { id: "md-0", title: "正文 / 导语", lines: [], startLine: 1 };
+  let inFence = false;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    const hMatch = !inFence ? line.match(/^(#{1,4})\s+(.+?)\s*#*$/) : null;
+    if (hMatch) {
+      if (cur.lines.length > 0) sections.push(cur);
+      cur = {
+        id: `md-${sections.length + 1}`,
+        title: hMatch[2].trim().slice(0, 64),
+        lines: [line],
+        startLine: i + 1,
+      };
+    } else {
+      cur.lines.push(line);
+    }
+  }
+  if (cur.lines.length > 0) sections.push(cur);
+  if (sections.length === 1 && sections[0].title === "正文 / 导语") {
+    sections[0].title = "文档正文";
+  }
+  return sections;
+}
+
+function extractHtmlProseSections(htmlText) {
+  const cleaned = String(htmlText || "")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+
+  // 识别 HTML 幻灯片（<section class="slide">）或常规标题块
+  const slideBlocks = cleaned.match(/<section\b[^>]*>[\s\S]*?<\/section>/gi);
+  const extractBlocks = (fragment) => {
+    const out = [];
+    const blockRe = /<(h[1-6]|p|li|th|td|blockquote|figcaption|dt|dd|title)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+    let m;
+    while ((m = blockRe.exec(fragment)) !== null) {
+      const tag = m[1].toLowerCase();
+      const txt = normalizeExtractedLine(decodeXmlEntities(m[2].replace(/<[^>]+>/g, " ")));
+      if (!txt) continue;
+      out.push({ isHeading: /^h[1-6]$|^title$/.test(tag), text: txt });
+    }
+    if (out.length === 0) {
+      const fallback = decodeXmlEntities(fragment.replace(/<[^>]+>/g, "\n"))
+        .split(/\r?\n/)
+        .map(normalizeExtractedLine)
+        .filter(Boolean);
+      for (const l of fallback) out.push({ isHeading: false, text: l });
+    }
+    return out;
+  };
+
+  if (slideBlocks && slideBlocks.length >= 2) {
+    return slideBlocks
+      .map((blk, idx) => {
+        const items = extractBlocks(blk);
+        const lines = items.map((x) => x.text);
+        if (!lines.length) return null;
+        return {
+          id: `html-sec-${idx + 1}`,
+          title: `Section ${idx + 1} · ${lines[0].slice(0, 44)}`,
+          lines,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  const items = extractBlocks(cleaned);
+  const sections = [];
+  let cur = { id: "html-0", title: "页面文案", lines: [] };
+  for (const it of items) {
+    if (it.isHeading) {
+      if (cur.lines.length) sections.push(cur);
+      cur = { id: `html-${sections.length + 1}`, title: it.text.slice(0, 64), lines: [it.text] };
+    } else {
+      cur.lines.push(it.text);
+    }
+  }
+  if (cur.lines.length) sections.push(cur);
+  return sections;
+}
+
+function stripRtfBasic(rtfText) {
+  const s = String(rtfText || "")
+    .replace(/\{\\\*[^{}]*\}/g, "")
+    .replace(/\\par[d]?/g, "\n")
+    .replace(/\\line\b/g, "\n")
+    .replace(/\\tab\b/g, "  ")
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\u(-?\d+)\??/g, (_, d) => {
+      let code = parseInt(d, 10);
+      if (code < 0) code += 65536;
+      return String.fromCharCode(code);
+    })
+    .replace(/\\[a-zA-Z]+-?\d*\s?/g, "")
+    .replace(/[{}]/g, "");
+  return s
+    .split(/\r?\n/)
+    .map(normalizeExtractedLine)
+    .filter(Boolean);
+}
+
+function extractViaTempFileHelper(buf, ext, runner) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-docdiff-"));
+  const tmpFile = path.join(tmpDir, `sample.${ext}`);
+  try {
+    fs.writeFileSync(tmpFile, buf);
+    return runner(tmpFile);
+  } catch {
+    return null;
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+function extractPdfSectionsFromBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0 || buf.length > MAX_ARCHIVE_BYTES) return [];
+
+  // 1) 优先使用 pdftotext（极速且自动分页 \f）
+  const pdftotext = findBinary("pdftotext");
+  if (pdftotext) {
+    const text = extractViaTempFileHelper(buf, "pdf", (tmpFile) =>
+      execFileSync(pdftotext, ["-layout", tmpFile, "-"], {
+        encoding: "utf8",
+        timeout: 4000,
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    );
+    if (typeof text === "string" && text.trim()) {
+      const pages = text.split("\f").filter((p) => p.trim());
+      return pages.map((pg, idx) => ({
+        id: `page-${idx + 1}`,
+        title: `Page ${idx + 1}`,
+        lines: pg
+          .replace(/\r\n/g, "\n")
+          .split("\n")
+          .map((l) => l.replace(/\s+$/g, ""))
+          .filter((l) => l.trim().length > 0),
+      }));
+    }
+  }
+
+  // 2) macOS 原生 Quartz PDFKit（零额外安装，中文 PDF 准确提取）
+  if (process.platform === "darwin") {
+    const py = findBinary("python3");
+    if (py) {
+      const rawJson = extractViaTempFileHelper(buf, "pdf", (tmpFile) =>
+        execFileSync(
+          py,
+          [
+            "-c",
+            "import sys, json, Quartz; url = Quartz.NSURL.fileURLWithPath_(sys.argv[1]); doc = Quartz.PDFDocument.alloc().initWithURL_(url); out = [str(doc.pageAtIndex_(i).string() or '') for i in range(min(doc.pageCount(), 120))] if doc else []; print(json.dumps(out))",
+            tmpFile,
+          ],
+          {
+            encoding: "utf8",
+            timeout: 5000,
+            maxBuffer: 4 * 1024 * 1024,
+            stdio: ["ignore", "pipe", "pipe"],
+          }
+        )
+      );
+      if (rawJson) {
+        try {
+          const pages = JSON.parse(rawJson);
+          if (Array.isArray(pages) && pages.some((p) => String(p || "").trim())) {
+            return pages.map((pg, idx) => ({
+              id: `page-${idx + 1}`,
+              title: `Page ${idx + 1}`,
+              lines: String(pg || "")
+                .replace(/\r\n/g, "\n")
+                .split("\n")
+                .map(normalizeExtractedLine)
+                .filter(Boolean),
+            }));
+          }
+        } catch {}
+      }
+    }
+  }
+
+  // 3) 纯 Node 回退：扫描简单 PDF 文本流
+  const latin = buf.toString("latin1");
+  const lines = [];
+  const tjRe = /\(([^()\\]{2,200})\)\s*Tj/g;
+  let m;
+  while ((m = tjRe.exec(latin)) !== null && lines.length < 400) {
+    const clean = normalizeExtractedLine(m[1]);
+    if (clean) lines.push(clean);
+  }
+  return lines.length ? [{ id: "page-1", title: "PDF 内容", lines }] : [];
+}
+
+function extractTextutilSectionsFromBuffer(buf, ext) {
+  if (process.platform === "darwin" && fs.existsSync("/usr/bin/textutil")) {
+    const txt = extractViaTempFileHelper(buf, ext, (tmpFile) =>
+      execFileSync("/usr/bin/textutil", ["-convert", "txt", "-stdout", tmpFile], {
+        encoding: "utf8",
+        timeout: 4000,
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    );
+    if (typeof txt === "string" && txt.trim()) {
+      const lines = txt
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .map(normalizeExtractedLine)
+        .filter(Boolean);
+      return [{ id: "doc-0", title: "文档正文", lines }];
+    }
+  }
+  if (ext === "rtf") {
+    return [{ id: "doc-0", title: "文档正文", lines: stripRtfBasic(buf.toString("utf8")) }];
+  }
+  return [];
+}
+
+function extractEpubSections(buf) {
+  const entries = readZipEntriesFromBuffer(
+    buf,
+    (name) => /\.(?:xhtml|html|htm|opf)$/i.test(name)
+  );
+  const sections = [];
+  for (const [name, contentBuf] of entries.entries()) {
+    if (/\.opf$/i.test(name)) {
+      const xml = contentBuf.toString("utf8");
+      const metaLines = [];
+      for (const tag of ["title", "creator", "language", "publisher", "date"]) {
+        const m = new RegExp(`<dc:${tag}[^>]*>([\\s\\S]*?)<\\/dc:${tag}>`, "i").exec(xml);
+        if (m && m[1]) metaLines.push(`${tag}: ${normalizeExtractedLine(decodeXmlEntities(m[1]))}`);
+      }
+      if (metaLines.length) {
+        sections.unshift({ id: "epub-meta", title: "EPUB 元数据", lines: metaLines });
+      }
+      continue;
+    }
+    const html = contentBuf.toString("utf8");
+    const stripped = decodeXmlEntities(
+      html
+        .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+        .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+        .replace(/<\/(?:p|div|h[1-6]|li|tr|section|article)>/gi, "\n")
+        .replace(/<br\b[^>]*\/?>/gi, "\n")
+        .replace(/<[^>]+>/g, " ")
+    );
+    const lines = stripped
+      .split(/\r?\n/)
+      .map(normalizeExtractedLine)
+      .filter(Boolean);
+    if (lines.length) {
+      sections.push({
+        id: `epub-${sections.length + 1}`,
+        title: `${path.basename(name)} · ${lines[0].slice(0, 36)}`,
+        lines,
+      });
+    }
+  }
+  return sections;
+}
+
+function isZipMagicBuffer(buf) {
+  return (
+    Buffer.isBuffer(buf) &&
+    buf.length >= 4 &&
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    (buf[2] === 0x03 || buf[2] === 0x05) &&
+    (buf[3] === 0x04 || buf[3] === 0x06)
+  );
+}
+
+function extractZipManifestSections(buf, filePath) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) return [];
+  const minEocd = Math.max(0, buf.length - 65557);
+  let eocdPos = -1;
+  for (let i = buf.length - 22; i >= minEocd; i--) {
+    if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x05 && buf[i + 3] === 0x06) {
+      eocdPos = i;
+      break;
+    }
+  }
+  if (eocdPos < 0) return [];
+  const entryCount = buf.readUInt16LE(eocdPos + 10);
+  const cdOffset = buf.readUInt32LE(eocdPos + 16);
+  if (cdOffset >= buf.length) return [];
+
+  let pos = cdOffset;
+  const manifestLines = [];
+  const maxEntries = Math.min(entryCount, 800);
+  for (let i = 0; i < maxEntries && pos + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const crc32 = buf.readUInt32LE(pos + 16).toString(16).padStart(8, "0");
+    const uncompSize = buf.readUInt32LE(pos + 24);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const nameStart = pos + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > buf.length) break;
+    const name = buf.subarray(nameStart, nameEnd).toString("utf8");
+    pos = nameEnd + extraLen + commentLen;
+    if (!name.endsWith("/")) {
+      manifestLines.push(`${name}  (${uncompSize} B · crc:${crc32})`);
+    }
+  }
+  manifestLines.sort((a, b) => a.localeCompare(b));
+
+  const sections = [
+    {
+      id: "zip-manifest",
+      title: `${path.basename(filePath || "Archive")} · 内部文件清单 (${manifestLines.length})`,
+      lines: manifestLines.length ? manifestLines : ["(空归档包)"],
+    },
+  ];
+
+  // 提取包内核心元数据文件（如 package.json / orca-plugin.json / extension.vsixmanifest）
+  const metaEntries = readZipEntriesFromBuffer(buf, (name) =>
+    /(?:^|\/)(?:package\.json|orca-plugin\.json|manifest\.json|extension\.vsixmanifest|Document\.iwa|Metadata\/Properties\.plist)$/i.test(
+      name
+    )
+  );
+  for (const [mName, mBuf] of metaEntries.entries()) {
+    if (!mBuf.subarray(0, 512).includes(0)) {
+      const lines = mBuf
+        .toString("utf8")
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .slice(0, 160);
+      sections.push({
+        id: `zip-meta-${mName}`,
+        title: `清单配置 · ${mName}`,
+        lines,
+      });
+    }
+  }
+  return sections;
+}
+
+function isSqliteMagicBuffer(buf) {
+  return Buffer.isBuffer(buf) && buf.length >= 16 && buf.subarray(0, 15).toString("ascii") === "SQLite format 3";
+}
+
+function extractSqliteSectionsFromBuffer(buf, ext = "sqlite") {
+  const sections = extractViaTempFileHelper(buf, ext, (tmpFile) => {
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(tmpFile, { readOnly: true });
+    try {
+      const tables = db
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .all();
+      const out = [];
+      for (const tbl of tables.slice(0, 40)) {
+        const safeName = String(tbl.name || "").replace(/"/g, '""');
+        let count = 0;
+        try {
+          const row = db.prepare(`SELECT COUNT(*) AS c FROM "${safeName}"`).get();
+          count = Number(row?.c) || 0;
+        } catch {}
+        const lines = [
+          `记录总数: ${count}`,
+          ...(tbl.sql ? [`表结构: ${String(tbl.sql).replace(/\s+/g, " ").trim()}`] : []),
+        ];
+        try {
+          const sampleRows = db.prepare(`SELECT * FROM "${safeName}" LIMIT 8`).all();
+          sampleRows.forEach((r, idx) => {
+            lines.push(`Row ${idx + 1}: ${JSON.stringify(r).slice(0, 260)}`);
+          });
+        } catch {}
+        out.push({
+          id: `table-${tbl.name}`,
+          title: `数据表 · ${tbl.name} (${count} rows)`,
+          lines,
+        });
+      }
+      return out;
+    } finally {
+      db.close();
+    }
+  });
+  return Array.isArray(sections) && sections.length ? sections : [];
+}
+
+function detectBinaryMagicLabel(buf, ext = "") {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return ext ? ext.toUpperCase() : "Binary";
+  if (buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.length >= 12 && buf.subarray(8, 12).toString("ascii") === "WAVE") {
+    return "WAV PCM Audio";
+  }
+  if (buf.subarray(0, 3).toString("ascii") === "ID3" || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) {
+    return "MP3 Audio";
+  }
+  if (buf.subarray(0, 4).toString("ascii") === "fLaC") return "FLAC Lossless Audio";
+  if (buf.subarray(0, 4).toString("ascii") === "OggS") return "OGG Media Container";
+  if (buf.length >= 12 && buf.subarray(4, 8).toString("ascii") === "ftyp") {
+    return `ISO Media / MP4 (${buf.subarray(8, 12).toString("ascii").trim()})`;
+  }
+  if (buf[0] === 0x00 && buf.subarray(1, 4).toString("ascii") === "asm") return "WebAssembly Binary (.wasm)";
+  if (buf[0] === 0x1f && buf[1] === 0x8b) return "GZIP Compressed Stream";
+  if (buf.subarray(0, 4).toString("ascii") === "wOF2") return "WOFF2 Web Font";
+  if (buf.subarray(0, 4).toString("ascii") === "OTTO" || (buf[0] === 0x00 && buf[1] === 0x01 && buf[2] === 0x00 && buf[3] === 0x00)) {
+    return "OpenType / TrueType Font";
+  }
+  if (buf.subarray(0, 4).toString("ascii") === "PAR1") return "Apache Parquet Columnar Data";
+  return ext ? `${ext.toUpperCase()} Binary` : "Binary Artifact";
+}
+
+function extractBinaryFingerprintSections(buf, filePath) {
+  const ext = path.extname(String(filePath || "")).replace(/^\./, "").toLowerCase();
+  const sig = detectBinaryMagicLabel(buf, ext);
+  const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  const lines = [
+    `文件类型签名: ${sig}`,
+    `字节大小: ${buf.length.toLocaleString("en-US")} B (${(buf.length / 1024).toFixed(2)} KB)`,
+    `SHA-256 指纹: ${sha256}`,
+  ];
+  // WAV 音频头采样率/声道/时长精确解析
+  if (sig === "WAV PCM Audio" && buf.length >= 44) {
+    try {
+      const channels = buf.readUInt16LE(22);
+      const sampleRate = buf.readUInt32LE(24);
+      const byteRate = buf.readUInt32LE(28);
+      const bitsPerSample = buf.readUInt16LE(34);
+      const durationSec = byteRate > 0 ? ((buf.length - 44) / byteRate).toFixed(2) : "0";
+      lines.push(`音频规格: ${sampleRate} Hz · ${channels} ch · ${bitsPerSample}-bit · 约 ${durationSec}s`);
+    } catch {}
+  }
+  // 提取可打印元数据字符串片段（过滤短噪点）
+  const sampleSlice = buf.subarray(0, Math.min(buf.length, 65536)).toString("latin1");
+  const strings = [];
+  const strRe = /[A-Za-z0-9_./:@-]{6,96}/g;
+  let m;
+  while ((m = strRe.exec(sampleSlice)) !== null && strings.length < 28) {
+    const val = m[0].trim();
+    if (val && !strings.includes(val)) strings.push(val);
+  }
+  if (strings.length) {
+    lines.push("--- 内嵌可读标识 / 元数据片段 ---");
+    for (const st of strings) lines.push(st);
+  }
+  return [{ id: "binary-fingerprint", title: `${path.basename(filePath || "Binary")} · ${sig}`, lines }];
+}
+
+function extractCsvSections(text, ext, filePath) {
+  const sep = ext === "tsv" ? "\t" : ",";
+  const rawLines = String(text || "").replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim().length > 0);
+  if (!rawLines.length) return [{ id: "csv-0", title: path.basename(filePath || "Sheet"), lines: ["(空表格)"] }];
+  const splitRow = (rowStr) => {
+    const cells = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < rowStr.length; i++) {
+      const ch = rowStr[i];
+      if (ch === '"') {
+        if (inQuotes && rowStr[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === sep && !inQuotes) {
+        cells.push(cur.trim());
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  };
+  const headers = splitRow(rawLines[0]);
+  const formatted = [`表头 (${headers.length} 列): ${headers.join(" | ")}`];
+  for (let r = 1; r < Math.min(rawLines.length, MAX_DIFF_LINES_PER_SECTION); r++) {
+    const vals = splitRow(rawLines[r]);
+    const pairs = vals.map((v, idx) => `${headers[idx] || `Col${idx + 1}`}: ${v}`);
+    formatted.push(`Row ${r} · ${pairs.join(" | ")}`);
+  }
+  return [{ id: "csv-sheet", title: `${path.basename(filePath || "Table")} (${Math.max(0, rawLines.length - 1)} rows)`, lines: formatted }];
+}
+
+function extractDocumentSectionsFromBuffer(buf, filePath, { preferRawSource = false } = {}) {
+  const cls = classifyChangeFile(filePath);
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return [];
+
+  if (cls.ext === "pptx") return extractPptxSections(buf);
+  if (cls.ext === "docx") return extractDocxSections(buf);
+  if (cls.ext === "xlsx") return extractXlsxSections(buf);
+  if (cls.ext === "odp" || cls.ext === "odt" || cls.ext === "ods") return extractOdfSections(buf, cls.ext);
+  if (cls.ext === "epub") return extractEpubSections(buf);
+  if (cls.ext === "pdf") {
+    const pdfSecs = extractPdfSectionsFromBuffer(buf);
+    return pdfSecs.length ? pdfSecs : extractBinaryFingerprintSections(buf, filePath);
+  }
+  if (cls.ext === "doc" || cls.ext === "rtf" || cls.ext === "pages") {
+    const docSecs = extractTextutilSectionsFromBuffer(buf, cls.ext);
+    if (docSecs.length) return docSecs;
+  }
+  if (isSqliteMagicBuffer(buf) || DB_EXTS.has(cls.ext)) {
+    const dbSecs = extractSqliteSectionsFromBuffer(buf, cls.ext || "sqlite");
+    if (dbSecs.length) return dbSecs;
+  }
+  if (isZipMagicBuffer(buf)) {
+    return extractZipManifestSections(buf, filePath);
+  }
+  // 任意含 NUL 字节的未知二进制 / 音视频 / 字体 / 编译产物统一提取指纹与元数据对比，绝不输出乱码
+  if (buf.subarray(0, Math.min(buf.length, 4096)).includes(0)) {
+    return extractBinaryFingerprintSections(buf, filePath);
+  }
+
+  const sliced = buf.length > MAX_TEXT_BYTES ? buf.subarray(0, MAX_TEXT_BYTES) : buf;
+  const text = sliced.toString("utf8");
+
+  if (cls.ext === "ipynb" && !preferRawSource) return extractIpynbSections(text);
+  if ((cls.ext === "csv" || cls.ext === "tsv") && !preferRawSource) {
+    return extractCsvSections(text, cls.ext, filePath);
+  }
+  if (cls.ext === "json" && !preferRawSource) {
+    try {
+      const parsed = JSON.parse(text);
+      const pretty = JSON.stringify(parsed, null, 2).split("\n");
+      return [{ id: "json-doc", title: path.basename(filePath || "JSON"), lines: pretty, startLine: 1 }];
+    } catch {}
+  }
+  if ((cls.ext === "md" || cls.ext === "markdown" || cls.ext === "mdx") && !preferRawSource) {
+    return extractMarkdownSections(text);
+  }
+  if ((cls.ext === "html" || cls.ext === "htm") && !preferRawSource) {
+    return extractHtmlProseSections(text);
+  }
+
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  return [{ id: "file", title: path.basename(filePath || "File"), lines, startLine: 1 }];
+}
+
+// ---------------------------------------------------------------------------
+// 3. 中英文混合字词级行内 Diff + 分区 LCS 差异引擎
+// ---------------------------------------------------------------------------
+function tokenizeForInlineDiff(text) {
+  const s = String(text || "");
+  if (!s) return [];
+  // 英文单词/数字为整词，中文/日韩表意字符逐字切分，空白与标点保留，实现最自然的文案级高亮
+  const re = /[A-Za-z0-9_]+|[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]|\s+|[^\sA-Za-z0-9_\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]+/g;
+  return s.match(re) || [s];
+}
+
+function mergeDiffTokens(rawTokens) {
+  const merged = [];
+  for (const tk of rawTokens) {
+    if (!tk.v) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.t === tk.t) prev.v += tk.v;
+    else merged.push({ t: tk.t, v: tk.v });
+  }
+  return merged;
+}
+
+function computeInlineTokenDiff(oldStr, newStr) {
+  const a = tokenizeForInlineDiff(oldStr);
+  const b = tokenizeForInlineDiff(newStr);
+  if (a.length * b.length > 60000) {
+    return {
+      oldTokens: oldStr ? [{ t: "del", v: oldStr }] : [],
+      newTokens: newStr ? [{ t: "ins", v: newStr }] : [],
+    };
+  }
+
+  // 先剥离公共前后缀以加速 LCS
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < a.length - pre &&
+    suf < b.length - pre &&
+    a[a.length - 1 - suf] === b[b.length - 1 - suf]
+  ) {
+    suf++;
+  }
+
+  const midA = a.slice(pre, a.length - suf);
+  const midB = b.slice(pre, b.length - suf);
+  const m = midA.length;
+  const n = midB.length;
+
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (midA[i] === midB[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+      else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+    }
+  }
+
+  const oldRaw = [];
+  const newRaw = [];
+  const prefixText = a.slice(0, pre).join("");
+  if (prefixText) {
+    oldRaw.push({ t: "eq", v: prefixText });
+    newRaw.push({ t: "eq", v: prefixText });
+  }
+
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (midA[i] === midB[j]) {
+      oldRaw.push({ t: "eq", v: midA[i] });
+      newRaw.push({ t: "eq", v: midB[j] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      oldRaw.push({ t: "del", v: midA[i] });
+      i++;
+    } else {
+      newRaw.push({ t: "ins", v: midB[j] });
+      j++;
+    }
+  }
+  while (i < m) oldRaw.push({ t: "del", v: midA[i++] });
+  while (j < n) newRaw.push({ t: "ins", v: midB[j++] });
+
+  const suffixText = suf > 0 ? a.slice(a.length - suf).join("") : "";
+  if (suffixText) {
+    oldRaw.push({ t: "eq", v: suffixText });
+    newRaw.push({ t: "eq", v: suffixText });
+  }
+
+  return {
+    oldTokens: mergeDiffTokens(oldRaw),
+    newTokens: mergeDiffTokens(newRaw),
+  };
+}
+
+function diffLineArrays(oldLines, newLines, startLineOld = 1, startLineNew = 1) {
+  const a = Array.isArray(oldLines) ? oldLines.slice(0, MAX_DIFF_LINES_PER_SECTION) : [];
+  const b = Array.isArray(newLines) ? newLines.slice(0, MAX_DIFF_LINES_PER_SECTION) : [];
+
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < a.length - pre &&
+    suf < b.length - pre &&
+    a[a.length - 1 - suf] === b[b.length - 1 - suf]
+  ) {
+    suf++;
+  }
+
+  const rawOps = [];
+  for (let k = 0; k < pre; k++) {
+    rawOps.push({ type: "eq", oldLine: startLineOld + k, newLine: startLineNew + k, text: a[k] });
+  }
+
+  const midA = a.slice(pre, a.length - suf);
+  const midB = b.slice(pre, b.length - suf);
+  const m = midA.length;
+  const n = midB.length;
+
+  if (m * n <= 180000) {
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (midA[i] === midB[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
+        else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        rawOps.push({
+          type: "eq",
+          oldLine: startLineOld + pre + i,
+          newLine: startLineNew + pre + j,
+          text: midA[i],
+        });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rawOps.push({ type: "del", oldLine: startLineOld + pre + i, text: midA[i] });
+        i++;
+      } else {
+        rawOps.push({ type: "add", newLine: startLineNew + pre + j, text: midB[j] });
+        j++;
+      }
+    }
+    while (i < m) {
+      rawOps.push({ type: "del", oldLine: startLineOld + pre + i, text: midA[i] });
+      i++;
+    }
+    while (j < n) {
+      rawOps.push({ type: "add", newLine: startLineNew + pre + j, text: midB[j] });
+      j++;
+    }
+  } else {
+    // 超大段落快速回退：按精确行集合做顺序对齐
+    for (let i = 0; i < m; i++) {
+      rawOps.push({ type: "del", oldLine: startLineOld + pre + i, text: midA[i] });
+    }
+    for (let j = 0; j < n; j++) {
+      rawOps.push({ type: "add", newLine: startLineNew + pre + j, text: midB[j] });
+    }
+  }
+
+  for (let k = 0; k < suf; k++) {
+    rawOps.push({
+      type: "eq",
+      oldLine: startLineOld + a.length - suf + k,
+      newLine: startLineNew + b.length - suf + k,
+      text: a[a.length - suf + k],
+    });
+  }
+
+  // 将相邻的 del + add 块配对为 `mod`（修改行），计算字词级行内高亮
+  const items = [];
+  let added = 0;
+  let deleted = 0;
+  for (let idx = 0; idx < rawOps.length; ) {
+    if (rawOps[idx].type === "eq") {
+      items.push({
+        type: "eq",
+        oldLine: rawOps[idx].oldLine,
+        newLine: rawOps[idx].newLine,
+        text: rawOps[idx].text,
+      });
+      idx++;
+      continue;
+    }
+    const dels = [];
+    const adds = [];
+    while (idx < rawOps.length && rawOps[idx].type === "del") dels.push(rawOps[idx++]);
+    while (idx < rawOps.length && rawOps[idx].type === "add") adds.push(rawOps[idx++]);
+
+    const pairCount = Math.min(dels.length, adds.length);
+    for (let p = 0; p < pairCount; p++) {
+      const inline = computeInlineTokenDiff(dels[p].text, adds[p].text);
+      items.push({
+        type: "mod",
+        oldLine: dels[p].oldLine,
+        newLine: adds[p].newLine,
+        oldText: dels[p].text,
+        newText: adds[p].text,
+        inlineOld: inline.oldTokens,
+        inlineNew: inline.newTokens,
+      });
+      added++;
+      deleted++;
+    }
+    for (let p = pairCount; p < dels.length; p++) {
+      items.push({ type: "del", oldLine: dels[p].oldLine, oldText: dels[p].text });
+      deleted++;
+    }
+    for (let p = pairCount; p < adds.length; p++) {
+      items.push({ type: "add", newLine: adds[p].newLine, newText: adds[p].text });
+      added++;
+    }
+  }
+
+  return { items, added, deleted };
+}
+
+function diffSectionLists(beforeSections, afterSections) {
+  const bList = Array.isArray(beforeSections) ? beforeSections : [];
+  const aList = Array.isArray(afterSections) ? afterSections : [];
+
+  // 幻灯片/页码按序号直接对齐；标题文档按标题或顺序匹配
+  const isPositional =
+    (bList[0]?.id?.startsWith("slide-") || aList[0]?.id?.startsWith("slide-")) ||
+    (bList[0]?.id?.startsWith("page-") || aList[0]?.id?.startsWith("page-")) ||
+    (bList[0]?.id?.startsWith("cell-") || aList[0]?.id?.startsWith("cell-"));
+
+  const resultSections = [];
+  let totalAdded = 0;
+  let totalDeleted = 0;
+  let changedSections = 0;
+
+  if (isPositional) {
+    const maxLen = Math.max(bList.length, aList.length);
+    for (let i = 0; i < maxLen; i++) {
+      const oldSec = bList[i] || null;
+      const newSec = aList[i] || null;
+      const d = diffLineArrays(
+        oldSec ? oldSec.lines : [],
+        newSec ? newSec.lines : [],
+        oldSec?.startLine || 1,
+        newSec?.startLine || 1
+      );
+      const status = !oldSec
+        ? "added"
+        : !newSec
+          ? "deleted"
+          : d.added > 0 || d.deleted > 0
+            ? "modified"
+            : "unchanged";
+      if (status !== "unchanged") changedSections++;
+      totalAdded += d.added;
+      totalDeleted += d.deleted;
+      resultSections.push({
+        id: newSec?.id || oldSec?.id || `sec-${i + 1}`,
+        title: newSec?.title || oldSec?.title || `Section ${i + 1}`,
+        oldTitle: oldSec?.title || "",
+        status,
+        added: d.added,
+        deleted: d.deleted,
+        items: d.items,
+      });
+    }
+    return { sections: resultSections, totalAdded, totalDeleted, changedSections };
+  }
+
+  // 按标题匹配（允许标题重命名时回退同位置对齐）
+  const usedOld = new Set();
+  const oldByTitle = new Map();
+  bList.forEach((sec, idx) => {
+    const k = String(sec.title || "").trim().toLowerCase();
+    if (!oldByTitle.has(k)) oldByTitle.set(k, []);
+    oldByTitle.get(k).push(idx);
+  });
+
+  const matchedOldForNew = new Array(aList.length).fill(-1);
+  aList.forEach((sec, nIdx) => {
+    const k = String(sec.title || "").trim().toLowerCase();
+    const bucket = oldByTitle.get(k);
+    if (bucket && bucket.length > 0) {
+      const oIdx = bucket.shift();
+      matchedOldForNew[nIdx] = oIdx;
+      usedOld.add(oIdx);
+    }
+  });
+
+  // 对未命中标题的单个/同序号分区，尝试按位置配对（适配标题改文案的情况）
+  for (let nIdx = 0; nIdx < aList.length; nIdx++) {
+    if (matchedOldForNew[nIdx] >= 0) continue;
+    if (nIdx < bList.length && !usedOld.has(nIdx)) {
+      matchedOldForNew[nIdx] = nIdx;
+      usedOld.add(nIdx);
+    }
+  }
+
+  // 先输出被完全删除的旧分区（按原序），或穿插输出
+  const emittedOld = new Set();
+  for (let nIdx = 0; nIdx < aList.length; nIdx++) {
+    const oIdx = matchedOldForNew[nIdx];
+    const oldSec = oIdx >= 0 ? bList[oIdx] : null;
+    if (oIdx >= 0) emittedOld.add(oIdx);
+    const newSec = aList[nIdx];
+    const d = diffLineArrays(
+      oldSec ? oldSec.lines : [],
+      newSec.lines,
+      oldSec?.startLine || 1,
+      newSec?.startLine || 1
+    );
+    const status = !oldSec ? "added" : d.added > 0 || d.deleted > 0 ? "modified" : "unchanged";
+    if (status !== "unchanged") changedSections++;
+    totalAdded += d.added;
+    totalDeleted += d.deleted;
+    resultSections.push({
+      id: newSec.id || `sec-${nIdx + 1}`,
+      title: newSec.title,
+      oldTitle: oldSec && oldSec.title !== newSec.title ? oldSec.title : "",
+      status,
+      added: d.added,
+      deleted: d.deleted,
+      items: d.items,
+    });
+  }
+
+  bList.forEach((oldSec, oIdx) => {
+    if (emittedOld.has(oIdx)) return;
+    const d = diffLineArrays(oldSec.lines, [], oldSec?.startLine || 1, 1);
+    changedSections++;
+    totalDeleted += d.deleted;
+    resultSections.push({
+      id: oldSec.id || `del-${oIdx + 1}`,
+      title: oldSec.title,
+      oldTitle: oldSec.title,
+      status: "deleted",
+      added: 0,
+      deleted: d.deleted,
+      items: d.items,
+    });
+  });
+
+  return { sections: resultSections, totalAdded, totalDeleted, changedSections };
+}
+
+function renderUnifiedTextFromSections(sections, fileLabel = "") {
+  const out = [];
+  if (fileLabel) {
+    out.push(`--- a/${fileLabel}`);
+    out.push(`+++ b/${fileLabel}`);
+  }
+  for (const sec of sections || []) {
+    if (sec.status === "unchanged") continue;
+    out.push(`@@ ${sec.title} (${sec.status}) @@`);
+    for (const it of sec.items || []) {
+      if (it.type === "eq") out.push(`  ${it.text}`);
+      else if (it.type === "del") out.push(`- ${it.oldText}`);
+      else if (it.type === "add") out.push(`+ ${it.newText}`);
+      else if (it.type === "mod") {
+        out.push(`- ${it.oldText}`);
+        out.push(`+ ${it.newText}`);
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// 4. Git 基线二进制读取 & 统一入口 buildUniversalFileDiff
+// ---------------------------------------------------------------------------
+function resolveGitBinaryPath() {
+  return findBinary("git") || (fs.existsSync("/usr/bin/git") ? "/usr/bin/git" : "");
+}
+
+function readGitBlobBuffer(repoRoot, relPath, ref = "HEAD") {
+  if (!repoRoot || !relPath || !ref || ref === "EMPTY") return null;
+  const gitBin = resolveGitBinaryPath();
+  if (!gitBin) return null;
+  try {
+    return execFileSync(gitBin, ["-C", repoRoot, "show", `${ref}:${relPath}`], {
+      timeout: 2500,
+      maxBuffer: MAX_ARCHIVE_BYTES,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function resolveGitRootForFile(filePath, fallbackRoot = "") {
+  if (fallbackRoot && fs.existsSync(path.join(fallbackRoot, ".git"))) return fallbackRoot;
+  let dir = filePath;
+  try {
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) dir = path.dirname(filePath);
+  } catch {
+    dir = path.dirname(filePath);
+  }
+  let cur = path.resolve(dir || ".");
+  for (let i = 0; i < 16; i++) {
+    if (fs.existsSync(path.join(cur, ".git"))) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return "";
+}
+
+function buildUniversalFileDiff({
+  filePath = "",
+  repoRoot = "",
+  gitStatus = "",
+  baseRef = "",
+  preferRawSource = false,
+} = {}) {
+  const absPath = String(filePath || "").trim();
+  const cls = classifyChangeFile(absPath);
+  const baseName = path.basename(absPath || "File");
+  const rawRepoRoot = resolveGitRootForFile(absPath, repoRoot);
+  const canonicalizeExistingOrParent = (p) => {
+    if (!p) return "";
+    try {
+      if (fs.existsSync(p)) return fs.realpathSync.native(p);
+      const parent = path.dirname(p);
+      if (fs.existsSync(parent)) return path.join(fs.realpathSync.native(parent), path.basename(p));
+    } catch {}
+    return path.resolve(p);
+  };
+  const effectiveRepoRoot = canonicalizeExistingOrParent(rawRepoRoot);
+  const canonicalAbsPath = canonicalizeExistingOrParent(absPath);
+  const relPath =
+    effectiveRepoRoot && canonicalAbsPath
+      ? path.relative(effectiveRepoRoot, canonicalAbsPath).replace(/\\/g, "/")
+      : baseName;
+  const inGitRepo = Boolean(effectiveRepoRoot && relPath && !relPath.startsWith(".."));
+
+  const existsOnDisk = (() => {
+    try {
+      return Boolean(absPath && fs.existsSync(absPath) && fs.statSync(absPath).isFile());
+    } catch {
+      return false;
+    }
+  })();
+
+  const statusCode = String(gitStatus || (existsOnDisk ? (inGitRepo ? "M" : "E") : "D")).toUpperCase();
+  const effectiveRef =
+    baseRef ||
+    (!inGitRepo
+      ? ""
+      : statusCode === "U" || statusCode === "A"
+        ? "EMPTY"
+        : "HEAD");
+
+  let beforeBuf = null;
+  if (inGitRepo && effectiveRef && effectiveRef !== "EMPTY") {
+    beforeBuf = readGitBlobBuffer(effectiveRepoRoot, relPath, effectiveRef);
+    if (!beforeBuf && existsOnDisk && statusCode === "M" && effectiveRef === "HEAD") {
+      // 无 HEAD 时（新仓库未首次提交或尚未入库的新文件）以空字节作为新增基线
+      beforeBuf = Buffer.alloc(0);
+    }
+  }
+
+  let afterBuf = null;
+  if (existsOnDisk) {
+    try {
+      const st = fs.statSync(absPath);
+      if (st.size <= MAX_ARCHIVE_BYTES) {
+        afterBuf = fs.readFileSync(absPath);
+      }
+    } catch {}
+  }
+
+  const hasBaseline = Boolean(beforeBuf !== null || (inGitRepo && (statusCode === "U" || statusCode === "A")));
+
+  // 图像对比分支：前后图片直接以 Data URL 返回双栏对比
+  if (cls.isImage && cls.ext !== "svg") {
+    const mime = IMAGE_MIME_MAP[cls.ext] || "image/png";
+    const beforeDataUrl =
+      beforeBuf && beforeBuf.length <= MAX_IMAGE_BYTES
+        ? `data:${mime};base64,${beforeBuf.toString("base64")}`
+        : "";
+    const afterDataUrl =
+      afterBuf && afterBuf.length <= MAX_IMAGE_BYTES
+        ? `data:${mime};base64,${afterBuf.toString("base64")}`
+        : "";
+    return {
+      ok: true,
+      kind: "image",
+      filePath: absPath,
+      fileName: baseName,
+      relPath,
+      repoRoot: effectiveRepoRoot,
+      inGitRepo,
+      hasBaseline,
+      baseRef: effectiveRef,
+      status: statusCode,
+      ...cls,
+      beforeBytes: beforeBuf ? beforeBuf.length : 0,
+      afterBytes: afterBuf ? afterBuf.length : 0,
+      beforeDataUrl,
+      afterDataUrl,
+      stats: {
+        added: afterBuf ? 1 : 0,
+        deleted: beforeBuf ? 1 : 0,
+        changedSections: 1,
+        totalSections: 1,
+      },
+      sections: [],
+      rawDiffText: `[Image ${statusCode}] ${relPath} (${beforeBuf ? beforeBuf.length : 0}B -> ${afterBuf ? afterBuf.length : 0}B)`,
+    };
+  }
+
+  // 文档 / PPT / Word / Excel / PDF / Markdown / HTML / 代码 统一结构化提取
+  const beforeSections = beforeBuf
+    ? extractDocumentSectionsFromBuffer(beforeBuf, absPath, { preferRawSource })
+    : [];
+  const afterSections = afterBuf
+    ? extractDocumentSectionsFromBuffer(afterBuf, absPath, { preferRawSource })
+    : [];
+
+  // 若非 Git 目录（无基线），直接以“当前文档阅读 + 分区结构”展示（标明无 Git 基线）
+  if (!hasBaseline) {
+    const viewSections = afterSections.map((sec, idx) => ({
+      id: sec.id || `sec-${idx + 1}`,
+      title: sec.title,
+      oldTitle: "",
+      status: "unchanged",
+      added: 0,
+      deleted: 0,
+      items: (sec.lines || []).slice(0, MAX_DIFF_LINES_PER_SECTION).map((line, lIdx) => ({
+        type: "eq",
+        oldLine: (sec.startLine || 1) + lIdx,
+        newLine: (sec.startLine || 1) + lIdx,
+        text: line,
+      })),
+    }));
+    const lineCount = viewSections.reduce((acc, s) => acc + s.items.length, 0);
+    return {
+      ok: true,
+      kind: cls.isRichBinary ? "rich-doc" : cls.isProseText ? "prose" : "code",
+      filePath: absPath,
+      fileName: baseName,
+      relPath,
+      repoRoot: effectiveRepoRoot,
+      inGitRepo: false,
+      hasBaseline: false,
+      baseRef: "",
+      status: statusCode,
+      ...cls,
+      supportsSourceToggle:
+        cls.ext === "html" ||
+        cls.ext === "htm" ||
+        cls.ext === "md" ||
+        cls.ext === "markdown" ||
+        cls.ext === "mdx" ||
+        cls.ext === "ipynb" ||
+        cls.ext === "csv" ||
+        cls.ext === "tsv" ||
+        cls.ext === "json",
+      preferRawSource: Boolean(preferRawSource),
+      beforeBytes: 0,
+      afterBytes: afterBuf ? afterBuf.length : 0,
+      stats: {
+        added: 0,
+        deleted: 0,
+        changedSections: 0,
+        totalSections: viewSections.length,
+        totalLines: lineCount,
+      },
+      sections: viewSections,
+      rawDiffText: viewSections.map((s) => `## ${s.title}\n${s.items.map((x) => x.text).join("\n")}`).join("\n\n"),
+    };
+  }
+
+  const diffRes = diffSectionLists(beforeSections, afterSections);
+  const rawDiffText = renderUnifiedTextFromSections(diffRes.sections, relPath);
+
+  return {
+    ok: true,
+    kind: cls.isRichBinary ? "rich-doc" : cls.isProseText ? "prose" : "code",
+    filePath: absPath,
+    fileName: baseName,
+    relPath,
+    repoRoot: effectiveRepoRoot,
+    inGitRepo,
+    hasBaseline: true,
+    baseRef: effectiveRef,
+    status: statusCode,
+    ...cls,
+    supportsSourceToggle:
+      cls.ext === "html" ||
+      cls.ext === "htm" ||
+      cls.ext === "md" ||
+      cls.ext === "markdown" ||
+      cls.ext === "mdx" ||
+      cls.ext === "ipynb" ||
+      cls.ext === "csv" ||
+      cls.ext === "tsv" ||
+      cls.ext === "json",
+    preferRawSource: Boolean(preferRawSource),
+    beforeBytes: beforeBuf ? beforeBuf.length : 0,
+    afterBytes: afterBuf ? afterBuf.length : 0,
+    stats: {
+      added: diffRes.totalAdded,
+      deleted: diffRes.totalDeleted,
+      changedSections: diffRes.changedSections,
+      totalSections: diffRes.sections.length,
+    },
+    sections: diffRes.sections,
+    rawDiffText,
+  };
+}
+
+// 为 Git 变更列表快速计算富文本文档（PPTX / DOCX / XLSX / ODF / IPYNB）的真实增删计数（带 mtime+size 缓存，热路径 <0.2ms）
+function summarizeRichFileDelta(filePath, repoRoot, gitStatus = "M") {
+  const cls = classifyChangeFile(filePath);
+  if (!cls.isRichBinary && cls.ext !== "ipynb") return null;
+  if (cls.ext === "pdf" || cls.ext === "doc" || cls.ext === "pages" || cls.ext === "key" || cls.ext === "numbers") {
+    // 外部进程提取的格式在列表扫描期不阻塞同步轮询，仅点击查看时按需提取
+    return null;
+  }
+  let statSig = "deleted";
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size > 12 * 1024 * 1024) return null;
+    statSig = `${st.size}:${Math.round(st.mtimeMs)}`;
+  } catch {
+    if (gitStatus !== "D") return null;
+  }
+
+  const key = `${filePath}|${repoRoot}|${gitStatus}|${statSig}`;
+  if (RICH_SUMMARY_CACHE.has(key)) return RICH_SUMMARY_CACHE.get(key);
+
+  let out = null;
+  try {
+    const res = buildUniversalFileDiff({ filePath, repoRoot, gitStatus });
+    if (res?.ok) {
+      out = {
+        added: Number(res.stats?.added) || 0,
+        deleted: Number(res.stats?.deleted) || 0,
+        changedSections: Number(res.stats?.changedSections) || 0,
+        totalSections: Number(res.stats?.totalSections) || 0,
+        unit: cls.unit,
+      };
+    }
+  } catch {
+    out = null;
+  }
+
+  if (RICH_SUMMARY_CACHE.size >= RICH_SUMMARY_CACHE_MAX) {
+    const firstKey = RICH_SUMMARY_CACHE.keys().next().value;
+    if (firstKey) RICH_SUMMARY_CACHE.delete(firstKey);
+  }
+  RICH_SUMMARY_CACHE.set(key, out);
+  return out;
+}
+
+// 将文档提取为纯文本（供 VS Code 原生 `vscode.diff` 对比二进制 PPTX/DOCX/XLSX/PDF 时使用）
+function extractReadableTextForDiff(buf, filePath) {
+  const sections = extractDocumentSectionsFromBuffer(buf, filePath);
+  if (!sections.length) return "";
+  return sections
+    .map((sec) => `=== ${sec.title} ===\n${(sec.lines || []).join("\n")}`)
+    .join("\n\n");
+}
+
+module.exports = {
+  classifyChangeFile,
+  readZipEntriesFromBuffer,
+  extractDocumentSectionsFromBuffer,
+  extractReadableTextForDiff,
+  computeInlineTokenDiff,
+  diffLineArrays,
+  diffSectionLists,
+  buildUniversalFileDiff,
+  summarizeRichFileDelta,
+  readGitBlobBuffer,
+};
+
+
+    }
+  },
   "src/core/windowsCliLaunch.js": {
     deps: {},
     factory: function (exports, require, module, __filename, __dirname) {
@@ -21012,15 +23356,15 @@ module.exports = {
     }
   },
   "src/mcp/hubMcpServer.js": {
-    deps: {"../../package.json":"package.json","../core/communicationFiles":"src/core/communicationFiles.js","../core/workspacePaths":"src/core/workspacePaths.js","../core/fileChangeCache":"src/core/fileChangeCache.js","../core/gitWorkspace":"src/core/gitWorkspace.js","../core/fileTreeSync":"src/core/fileTreeSync.js","../core/projectMemory":"src/core/projectMemory.js","../core/sessionMonitor":"src/core/sessionMonitor.js","../core/studioArtifacts":"src/core/studioArtifacts.js","../core/taskBoard":"src/core/taskBoard.js","../daemon/liveRoomDaemon":"src/daemon/liveRoomDaemon.js","../core/sideChatTransport":"src/core/sideChatTransport.js","../providers/harnessProviderRegistry":"src/providers/harnessProviderRegistry.js","../core/collaborationCharter":"src/core/collaborationCharter.js"},
+    deps: {"../../package.json":"package.json","../core/communicationFiles":"src/core/communicationFiles.js","../core/workspacePaths":"src/core/workspacePaths.js","../core/fileChangeCache":"src/core/fileChangeCache.js","../core/osSystemTrash":"src/core/osSystemTrash.js","../core/gitWorkspace":"src/core/gitWorkspace.js","../core/fileTreeSync":"src/core/fileTreeSync.js","../core/projectMemory":"src/core/projectMemory.js","../core/sessionMonitor":"src/core/sessionMonitor.js","../core/studioArtifacts":"src/core/studioArtifacts.js","../core/taskBoard":"src/core/taskBoard.js","../daemon/liveRoomDaemon":"src/daemon/liveRoomDaemon.js","../core/sideChatTransport":"src/core/sideChatTransport.js","../providers/harnessProviderRegistry":"src/providers/harnessProviderRegistry.js","../core/collaborationCharter":"src/core/collaborationCharter.js"},
     factory: function (exports, require, module, __filename, __dirname) {
 /**
- * 内置零依赖全能力 MCP Server（40 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
+ * 内置零依赖全能力 MCP Server（42 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
  * Built-in zero-dependency stdio MCP Server (`harness-hub`) shared across Antigravity, Codex, and Claude Code.
  *
  * 设计动机（Why）：
  * 过去跨模型交接要把几千字日志静态塞进首条 Prompt，或被迫打开厚重的独立面板 UI；现在三大 AI 工具均自动挂载本 MCP Server，
- * 任何模型在对话中途都可随时按需调用 40 个完整 Tool Calls：
+ * 任何模型在对话中途都可随时按需调用 42 个完整 Tool Calls：
  * - 按需拉取伙伴会话进度、文件语义树、Git Diff、统一共享记忆与 `CONTEXT.md` 术语表、解析 Big `@` 句柄；
  * - 零污染跨模型即时请教与交叉评审（`hub_ask_peer_agent`：无痕调用另一家模型的 `/side` 只读通道获取第二意见，不污染侧栏会话列表）；
  * - 读写项目 Goal -> Tasks 多模型协同 DAG 看板；
@@ -21039,6 +23383,7 @@ const { name, version } = require("../../package.json");
 const { readCommunicationFile } = require("../core/communicationFiles");
 const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
+const { createOsSystemTrashVscodeAdapter } = require("../core/osSystemTrash");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/gitWorkspace");
 const {
   renameFileSystemEntry,
@@ -22660,7 +25005,8 @@ function _executeManageFilesTool(args, projectPath) {
     if (projectPath && normDel === normalizePath(projectPath)) {
       return { ok: false, error: "Refusing to delete the active project root directory via delete_to_trash" };
     }
-    return deleteFileSystemEntry(null, { targetPath: normDel });
+    const osTrashVscode = createOsSystemTrashVscodeAdapter({ baseHome: BASE_HOME });
+    return deleteFileSystemEntry(osTrashVscode, { targetPath: normDel });
   }
   if (args.operation === "create_file" || args.operation === "create_folder") {
     return createFileSystemEntry(null, {
@@ -24989,12 +27335,33 @@ class AntigravityProvider extends BaseProvider {
     }
     const cli = this.resolveCliBinary();
     if (cli) {
-      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000, { children: this._activeChildren });
-      if (cleanup.ok) {
+      for (const appDataDir of ["antigravity", "antigravity-cli"]) {
+        const cleanup = await execFileAsync(
+          cli,
+          [`--app_data_dir=${appDataDir}`, "conversations", "clean", "--yes", cleanId],
+          10000,
+          { children: this._activeChildren }
+        );
+        if (cleanup.ok) {
+          this._recordDeletedTombstones([cleanId]);
+          this.invalidateCache();
+          return { ok: true, via: "agy-cli" };
+        }
+      }
+    }
+    // 独立宿主（如 Orca）离线删除仅残留在缓存索引而本地文件已清空的幽灵会话时，直接写入删除墓碑隐藏
+    if (vscodeApi?.isStandaloneOsTrashAdapter) {
+      let knownGhost = false;
+      try {
+        const snap = this.readStorage({ limit: 200 });
+        knownGhost = Array.isArray(snap?.sessions) && snap.sessions.some((s) => s && s.id === cleanId);
+      } catch {}
+      if (knownGhost) {
         this._recordDeletedTombstones([cleanId]);
         this.invalidateCache();
-        return { ok: true, via: "agy-cli" };
+        return { ok: true, via: "tombstone" };
       }
+      return { ok: false, error: local.error || "Antigravity conversation not found on disk" };
     }
     return result;
   }
@@ -27931,6 +30298,7 @@ class CodexProvider extends BaseProvider {
       return "absent";
     }
     try {
+      if (rp.toLowerCase().endsWith(".zst")) return "idle";
       const st = fs.statSync(rp);
       if (!st.isFile() || st.size <= 0) return "active";
       const tailText = readFileTailUtf8(rp, 65536);

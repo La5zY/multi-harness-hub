@@ -19,6 +19,7 @@ const {
   decorateEntriesWithSummaries,
   linkedDirectoryFiles,
 } = require("./fileTreeSync");
+const { classifyChangeFile, summarizeRichFileDelta } = require("./universalDocumentDiff");
 
 const DEFAULT_SHARED_WORKTREE_PATHS = Object.freeze(["node_modules", ".venv", "venv"]);
 
@@ -1123,18 +1124,30 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
 
   let totalAdded = 0;
   let totalDeleted = 0;
+  let richSummaryCount = 0;
   const detailedFiles = [];
 
   for (const item of dirtyEntries) {
+    const fileCls = classifyChangeFile(item.absPath);
     let counts = numstatByPath.get(item.absPath) || { added: 0, deleted: 0 };
+    let changedSections = 0;
     // 对新增未追踪文本文件快速统计行数，使其也能呈现真实的绿色新增比例条
     // Count lines for untracked text files (<=128KB) so new files display accurate `+N` bars
     const untracked = item.code === "U";
-    const sample = untracked && item.observed?.isFile() && detailedFiles.length < 18
+    const sample = untracked && !fileCls.isRichBinary && !fileCls.isImage && item.observed?.isFile() && detailedFiles.length < 18
       ? readWorkspaceSnapshot(normProj, item.absPath, 128 * 1024, item.observed) : null;
     if (sample && counts.added === 0) {
       const trimmedEof = sample.text.replace(/\r?\n$/, "");
       counts = { added: trimmedEof ? trimmedEof.split(/\r?\n/).length : 0, deleted: 0 };
+    }
+    // 对二进制富文档（PPTX / DOCX / XLSX / ODF / IPYNB）计算真实段落/幻灯片/单元格增删数
+    if (counts.added === 0 && counts.deleted === 0 && (fileCls.isRichBinary || fileCls.ext === "ipynb") && richSummaryCount < 6) {
+      const richDelta = summarizeRichFileDelta(item.absPath, repoRoot, item.code);
+      if (richDelta) {
+        counts = { added: richDelta.added, deleted: richDelta.deleted };
+        changedSections = richDelta.changedSections || 0;
+        richSummaryCount++;
+      }
     }
     totalAdded += counts.added;
     totalDeleted += counts.deleted;
@@ -1149,6 +1162,12 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
       code: item.code,
       added: counts.added,
       deleted: counts.deleted,
+      category: fileCls.category,
+      formatBadge: fileCls.formatBadge,
+      subKind: fileCls.subKind,
+      unit: fileCls.unit,
+      isRichDoc: Boolean(fileCls.isRichBinary || fileCls.isProseText),
+      changedSections,
       // 新文件只使用已核验的那份内容，样本被拒绝时也不能按路径重读。
       summary: untracked
         ? (sample ? extractEntrySummary(item.absPath, false, sample.text) : "")
@@ -1169,7 +1188,7 @@ function getProjectGitRadar(projectPath, { force = false, excludedChildRoots = [
     totalAdded,
     totalDeleted,
     worktrees: (snap.worktrees || []).slice(0, 5),
-    files: detailedFiles.slice(0, 10),
+    files: detailedFiles.slice(0, 60),
   };
 
   if (projectRadarCache.size > 64) {

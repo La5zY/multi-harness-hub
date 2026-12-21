@@ -12,6 +12,21 @@
 
   const vscode = acquireVsCodeApi();
 
+  // [ZH] 动态界面语言适配：默认保持英文（兼容 VS Code 与既有英文回归测试），当宿主为中文（如 Orca `<html lang="zh">`）时实时切换全中文界面
+  // [EN] Dynamic UI localization: defaults to English in VS Code/tests; switches seamlessly to Chinese when host `<html lang="zh">`
+  function isZhUi() {
+    const attr = String(
+      document.documentElement?.dataset?.mhhLang || document.documentElement?.lang || ""
+    )
+      .trim()
+      .toLowerCase();
+    return attr.startsWith("zh");
+  }
+
+  function uiText(enText, zhText) {
+    return isZhUi() ? zhText : enText;
+  }
+
   let welcomeOemUidSeq = 0;
 
   // 生成中央看板使用的 Google Antigravity 原厂四色光谱渐变图标（独立渐变 ID，深浅主题永不变色）
@@ -868,7 +883,11 @@
     hdr.className = "pf-kicker-wrap";
     hdr.innerHTML =
       `<span class="pf-live-dot"></span>` +
-      `<span class="pf-kicker">${pf?.hasConflict ? "Shared overlap" : "Parallel"}</span>`;
+      `<span class="pf-kicker">${
+        pf?.hasConflict
+          ? uiText("Shared overlap", "\u5171\u4eab\u6587\u4ef6\u4ea4\u53e0")
+          : uiText("Parallel", "\u5e76\u884c")
+      }</span>`;
     parallelFlowBand.appendChild(hdr);
 
     const track = document.createElement("div");
@@ -937,6 +956,34 @@
     parallelFlowBand.appendChild(track);
   }
 
+  // [ZH] 构建复刻截图 3 的动态步骤状态矢量图标（完成=圆环对勾、进行中=2×2 四点呼吸矩阵动效、待执行=空心细圆环）
+  // [EN] Build animated vector checklist step icon (done = circle-check, in_progress = animated 2x2 4-dot matrix, pending = hollow ring)
+  function buildAnimatedChecklistGlyphHtml(stClass) {
+    if (stClass === "done") {
+      return (
+        `<svg class="chk-svg-ring is-done" viewBox="0 0 16 16" aria-hidden="true">` +
+        `<circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" stroke-width="1.35" opacity="0.58"/>` +
+        `<path d="M5.1 8.2l1.95 1.95 3.85-4.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg>`
+      );
+    }
+    if (stClass === "in_progress" || stClass === "live") {
+      return (
+        `<svg class="chk-svg-ring is-in-progress" viewBox="0 0 16 16" aria-hidden="true">` +
+        `<circle class="c-dot d1" cx="5.1" cy="5.1" r="1.65" fill="currentColor"/>` +
+        `<circle class="c-dot d2" cx="10.9" cy="5.1" r="1.65" fill="currentColor"/>` +
+        `<circle class="c-dot d3" cx="10.9" cy="10.9" r="1.65" fill="currentColor"/>` +
+        `<circle class="c-dot d4" cx="5.1" cy="10.9" r="1.65" fill="currentColor"/>` +
+        `</svg>`
+      );
+    }
+    return (
+      `<svg class="chk-svg-ring is-pending" viewBox="0 0 16 16" aria-hidden="true">` +
+      `<circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" stroke-width="1.35" opacity="0.48"/>` +
+      `</svg>`
+    );
+  }
+
   // 渲染上方活跃任务卡片：平时单任务时只展示当前项目的 1 张主卡片，多个 AI 同时运行时自动并排展开最多 3 张
   function renderLiveStageSection(board) {
     if (!liveStageSection) return;
@@ -951,9 +998,11 @@
     secHdr.className = "mc-sec-hdr";
     secHdr.innerHTML =
       `<div class="mc-sec-left">` +
-      `<span class="mc-sec-title">Active</span>` +
+      `<span class="mc-sec-title">${uiText("Active", "\u6d3b\u8dc3\u4f1a\u8bdd")}</span>` +
       `<span class="mc-sec-count">${
-        liveRunningTotal > 0 ? `${liveRunningTotal} live` : `${stageCards.length}`
+        liveRunningTotal > 0
+          ? `${liveRunningTotal} ${uiText("live", "\u8fd0\u884c\u4e2d")}`
+          : `${stageCards.length}`
       }</span>` +
       `</div>`;
     liveStageSection.appendChild(secHdr);
@@ -961,7 +1010,7 @@
     if (stageCards.length === 0) {
       const calm = document.createElement("div");
       calm.className = "stage-calm-card";
-      calm.textContent = "No active tasks right now.";
+      calm.textContent = uiText("No active tasks right now.", "\u5f53\u524d\u6682\u65e0\u8fd0\u884c\u4e2d\u7684\u4efb\u52a1\u3002");
       liveStageSection.appendChild(calm);
       return;
     }
@@ -990,11 +1039,13 @@
         (isNeedsYou ? " is-needs-you" : "") +
         (card.isSideChat ? " is-primary-stage" : " is-clickable-stage");
 
-      if (!card.isSideChat) {
+      const isOrcaHost = document.body.classList.contains("orca-host-body");
+      if (!card.isSideChat || isOrcaHost) {
         cardEl.tabIndex = 0;
         cardEl.setAttribute("role", "button");
-        // 点击活跃任务主卡片时在右侧 Side Chat 打开并聚焦该对话
-        const openThisStageCard = () => {
+        // 点击活跃任务主卡片时打开并聚焦该对话（Orca 模式下直达中栏实时工作流对话舞台）
+        const openThisStageCard = (ev) => {
+          if (ev && ev.target instanceof Element && ev.target.closest("button")) return;
           vscode.postMessage({
             type: "openSession",
             harness: cardHarness,
@@ -1007,7 +1058,7 @@
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            openThisStageCard();
+            openThisStageCard(e);
           }
         });
       }
@@ -1017,11 +1068,11 @@
       topBar.className = "sc-top";
 
       const statusText = isNeedsYou
-        ? "Needs input"
+        ? uiText("Needs input", "\u7b49\u5f85\u786e\u8ba4")
         : isRunning
-          ? "Working"
+          ? uiText("Working", "\u6267\u884c\u4e2d")
           : card.isSideChat
-            ? "Focused"
+            ? uiText("Focused", "\u5f53\u524d\u805a\u7126")
             : formatRelShort(card.updatedAt);
 
       const isVirtualCardProj = /^(?:Global|Codex|Claude)\s+Sessions$/i.test(String(card.projectName || ""));
@@ -1037,7 +1088,7 @@
         (isRunning || isNeedsYou
           ? `<span class="sc-live-state ${isNeedsYou ? "amber" : "live"}"><i class="dot"></i>${esc(statusText)}</span>`
           : card.isSideChat
-            ? `<span class="sc-focus-badge">Focused</span>`
+            ? `<span class="sc-focus-badge">${uiText("Focused", "\u5f53\u524d\u805a\u7126")}</span>`
             : statusText
               ? `<span class="sc-quiet-state">${esc(statusText)}</span>`
               : "");
@@ -1080,7 +1131,7 @@
       const primaryAct = document.createElement("button");
       primaryAct.className = "sc-ghost-act";
       if (card.isSideChat) {
-        primaryAct.textContent = "Collaborate";
+        primaryAct.textContent = uiText("Collaborate", "\u534f\u540c");
         primaryAct.dataset.tip = "Branch, review, or coordinate with peer models";
         primaryAct.dataset.tipAlways = "1";
         primaryAct.addEventListener("click", (e) => {
@@ -1088,7 +1139,7 @@
           triggerRelayHandoff(card, "", "");
         });
       } else {
-        primaryAct.innerHTML = `<span>Open</span>${ICONS.external}`;
+        primaryAct.innerHTML = `<span>${uiText("Open", "\u6253\u5f00")}</span>${ICONS.external}`;
         primaryAct.dataset.tip = `Open in ${HARNESS_NAMES[card.harness] || card.harness}`;
         primaryAct.dataset.tipAlways = "1";
         primaryAct.addEventListener("click", (e) => {
@@ -1174,7 +1225,8 @@
           const wRow = document.createElement("div");
           wRow.className = "sc-worker-row" + (sbRun ? " is-live" : "");
           const stateClass = sbRun ? "live" : "done";
-          appendElement(wRow, "span", "sc-glyph " + stateClass, sbRun ? "●" : "✓");
+          const gSpan = appendElement(wRow, "span", "sc-glyph " + stateClass);
+          gSpan.innerHTML = buildAnimatedChecklistGlyphHtml(stateClass);
           const worker = appendElement(wRow, "span", "sc-w-name", sb.name);
           worker.dataset.tip = sb.report || sb.prompt || sb.name || "";
           const bar = appendElement(wRow, "span", "sc-w-bar");
@@ -1196,9 +1248,8 @@
           const stClass = safeChecklistStatus(item.status);
           const cRow = document.createElement("div");
           cRow.className = `sc-chk-row st-${stClass}`;
-          const glyph = stClass === "done" ? "✓" : stClass === "in_progress" ? "●" : "·";
           cRow.innerHTML =
-            `<span class="sc-glyph ${stClass}">${glyph}</span>` +
+            `<span class="sc-glyph ${stClass}">${buildAnimatedChecklistGlyphHtml(stClass)}</span>` +
             `<span class="sc-chk-txt">${esc(item.title)}</span>`;
           bodyEl.appendChild(cRow);
         }
@@ -1270,7 +1321,7 @@
     hdr.className = "mc-sec-hdr";
     hdr.innerHTML =
       `<div class="mc-sec-left">` +
-      `<span class="mc-sec-title">Continue</span>` +
+      `<span class="mc-sec-title">${uiText("Continue", "\u63a5\u7eed\u4ea7\u51fa")}</span>` +
       `<span class="mc-sec-sub">${esc(projName)}</span>` +
       `</div>`;
     resumeSection.appendChild(hdr);
@@ -1306,27 +1357,143 @@
     resumeSection.appendChild(grid);
   }
 
-  // 渲染当前项目的 Git 未提交改动：分割线直接反映增删行数比例，悬停文件行可一键查看 Diff 或让 AI 审查
+  // 渲染当前项目的指令契约（AGENTS.md / CLAUDE.md）、本地 Skills、角色门禁与不可变并购溯源回执
+  let continuityGovPanel = null;
+  function ensureContinuityGovPanel() {
+    if (continuityGovPanel) return continuityGovPanel;
+    if (!gitRadarPanel || !gitRadarPanel.parentElement) return null;
+    continuityGovPanel = document.createElement("section");
+    continuityGovPanel.id = "continuityGovernancePanel";
+    continuityGovPanel.className = "changes-panel";
+    continuityGovPanel.hidden = true;
+    gitRadarPanel.parentElement.insertBefore(continuityGovPanel, gitRadarPanel);
+    return continuityGovPanel;
+  }
+
+  function renderContinuityGovernanceSection(board) {
+    const panel = ensureContinuityGovPanel();
+    if (!panel) return;
+    panel.replaceChildren();
+    const gov = board?.continuityGovernance;
+    if (!gov || !gov.projectPath) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+
+    const hdr = appendElement(panel, "div", "changes-header");
+    appendElement(hdr, "span", "mc-sec-title", uiText("Alignment & Continuity", "\u5bf9\u9f50\u4e0e\u63a5\u7eed"));
+    const badgeParts = [];
+    if (gov.instructions?.length) badgeParts.push(isZhUi() ? `${gov.instructions.length} \u9879\u89c4\u5219` : `${gov.instructions.length} rule${gov.instructions.length > 1 ? "s" : ""}`);
+    if (gov.skills?.length) badgeParts.push(isZhUi() ? `${gov.skills.length} \u9879\u6280\u80fd` : `${gov.skills.length} skill${gov.skills.length > 1 ? "s" : ""}`);
+    if (gov.hasProtectedGate) badgeParts.push(uiText("Gate", "\u95e8\u7981"));
+    if (badgeParts.length) appendElement(hdr, "span", "sch-branch", badgeParts.join(" \u00b7 "));
+
+    const totals = appendElement(hdr, "div", "changes-totals");
+    const mergeBtn = appendElement(
+      totals,
+      "button",
+      "ssc-act-btn ghost",
+      uiText("\u21c4 Merge & Align", "\u21c4 \u5408\u5e76\u4e0e\u5bf9\u9f50")
+    );
+    mergeBtn.type = "button";
+    mergeBtn.dataset.tip = "Run 7-dimension Department Merger & Continuity preview across sessions or projects";
+    mergeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      vscode.postMessage({
+        type: "openMergerCenter",
+        projectPath: gov.projectPath,
+        projectName: gov.projectName || "",
+      });
+    });
+
+    appendElement(panel, "div", "swiss-rule");
+    const body = appendElement(panel, "div", "changes-body");
+    const box = appendElement(body, "div", "radar-clean-state");
+
+    const statusLine =
+      gov.skillConflicts?.length > 0
+        ? `Skill conflict detected (${gov.skillConflicts.map((c) => c.slug).join(", ")}) \u2014 review SKILL.md definitions.`
+        : gov.instructionNote || "Workspace memory, permissions, and session lineage are synchronized.";
+    appendElement(box, "div", "rcs-quiet", statusLine);
+
+    const instructions = Array.isArray(gov.instructions) ? gov.instructions : [];
+    const skills = Array.isArray(gov.skills) ? gov.skills : [];
+    if (instructions.length > 0 || skills.length > 0) {
+      const strip = appendElement(box, "div", "rcs-recent-list");
+      appendElement(strip, "span", "rcs-recent-lbl", uiText("Assets", "\u6cbb\u7406\u8d44\u4ea7"));
+      for (const inst of instructions) {
+        const chip = appendElement(strip, "button", "sc-file-chip", inst.label);
+        chip.type = "button";
+        chip.dataset.tip = `${inst.relPath} (sha256:${inst.hash || "live"})`;
+        chip.addEventListener("click", () => vscode.postMessage({ type: "openFile", filePath: inst.path }));
+      }
+      for (const sk of skills.slice(0, 6)) {
+        const chip = appendElement(strip, "button", "sc-file-chip", `skill:${sk.slug}`);
+        chip.type = "button";
+        chip.dataset.tip = sk.relPath;
+        chip.addEventListener("click", () => vscode.postMessage({ type: "openFile", filePath: sk.path }));
+      }
+    }
+
+    const receipts = Array.isArray(gov.provenanceReceipts) ? gov.provenanceReceipts : [];
+    if (receipts.length > 0) {
+      const recStrip = appendElement(box, "div", "rcs-recent-list");
+      appendElement(recStrip, "span", "rcs-recent-lbl", uiText("Provenance", "\u5408\u5e76\u6eaf\u6e90"));
+      for (const r of receipts.slice(0, 3)) {
+        const tag = appendElement(
+          recStrip,
+          "span",
+          "sc-file-chip",
+          `${r.sourceLabel || "Source"} \u2192 ${r.targetLabel || "Target"}`
+        );
+        tag.dataset.tip = `[${r.id}] ${r.mode} (${r.strategy || "aligned"}) \u00b7 ${r.iso || ""}`;
+      }
+    }
+  }
+
+  // 渲染当前项目的文件变更（覆盖代码、文档、PPT、表格、PDF、文案与图像；非 Git 目录也能展示近期本地编辑）
+  let gitRadarExpanded = false;
+  let gitRadarCategory = "all";
+  let lastGitRadarBoard = null;
+
   function renderGitRadarPanel(board) {
     if (!gitRadarPanel) return;
+    lastGitRadarBoard = board;
     gitRadarPanel.innerHTML = "";
 
     const radar = board?.gitRadar || {};
+    const hasLocalFiles = Array.isArray(radar.localFiles) && radar.localFiles.length > 0;
+    const hasResumeCards = Array.isArray(board?.resumeCards) && board.resumeCards.length > 0;
+    if (radar.hasGit === false && !hasLocalFiles && hasResumeCards) {
+      gitRadarPanel.hidden = true;
+      return;
+    }
+    gitRadarPanel.hidden = false;
     const proj = board?.focusedProject || {};
-    const files = Array.isArray(radar.files) ? radar.files : [];
+    const isGit = radar.hasGit !== false;
+    const files = isGit
+      ? (Array.isArray(radar.files) ? radar.files : [])
+      : (hasLocalFiles ? radar.localFiles : []);
     const worktrees = Array.isArray(radar.worktrees) ? radar.worktrees : [];
     const totalAdd = Number(radar.totalAdded) || 0;
     const totalDel = Number(radar.totalDeleted) || 0;
-    const dirtyCount = Number(radar.dirtyCount) || 0;
+    const dirtyCount = isGit ? (Number(radar.dirtyCount) || 0) : files.length;
 
     const hdr = appendElement(gitRadarPanel, "div", "changes-header");
-    appendElement(hdr, "span", "mc-sec-title", "Changes");
+    appendElement(
+      hdr,
+      "span",
+      "mc-sec-title",
+      isGit ? uiText("Changes", "\u6587\u4ef6\u53d8\u66f4") : uiText("Recent Edits", "\u8fd1\u671f\u7f16\u8f91")
+    );
     if (radar.branch) appendElement(hdr, "span", "sch-branch", "⎇ " + radar.branch);
-    if (radar.hasGit !== false) {
+    else if (!isGit && hasLocalFiles) appendElement(hdr, "span", "sch-branch", uiText("Local Folder", "\u672c\u5730\u76ee\u5f55"));
+    if (isGit || hasLocalFiles) {
       const totals = appendElement(hdr, "div", "changes-totals");
       if (totalAdd > 0) appendElement(totals, "span", "vp-delta-add", "+" + totalAdd);
       if (totalDel > 0) appendElement(totals, "span", "vp-delta-del", "-" + totalDel);
-      appendElement(totals, "span", "sch-muted", dirtyCount || "Clean");
+      appendElement(totals, "span", "sch-muted", dirtyCount || uiText("Clean", "\u5e72\u51c0"));
     }
 
     // Hairline rule itself carries the proportional green/red delta ratio when dirty
@@ -1358,12 +1525,54 @@
       body.appendChild(wtBar);
     }
 
-    if (dirtyCount > 0 && files.length > 0) {
-      const maxFileDelta = Math.max(1, ...files.map((f) => (f.added || 0) + (f.deleted || 0)));
+    // 多文件类别筛选条（仅当同时包含文档/PPT/代码等 2 种以上类别时展示）
+    const catCounts = { all: files.length, doc: 0, deck: 0, code: 0, media: 0 };
+    for (const f of files) {
+      const c = f.category || "code";
+      if (catCounts[c] !== undefined) catCounts[c]++;
+    }
+    const activeCats = ["doc", "deck", "code", "media"].filter((k) => catCounts[k] > 0);
+    if (gitRadarCategory !== "all" && !catCounts[gitRadarCategory]) {
+      gitRadarCategory = "all";
+    }
+    if (activeCats.length > 1) {
+      const catBar = document.createElement("div");
+      catBar.className = "radar-cat-bar";
+      const catLabels = {
+        all: uiText("All", "\u5168\u90e8"),
+        doc: uiText("Docs", "\u6587\u6863\u00b7\u6587\u6848"),
+        deck: uiText("Decks", "PPT\u00b7\u8868\u683c"),
+        code: uiText("Code", "\u4ee3\u7801"),
+        media: uiText("Media", "\u56fe\u50cf"),
+      };
+      for (const k of ["all", ...activeCats]) {
+        const btn = appendElement(
+          catBar,
+          "button",
+          `radar-cat-btn${gitRadarCategory === k ? " is-active" : ""}`,
+          `${catLabels[k]} ${catCounts[k]}`
+        );
+        btn.type = "button";
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          gitRadarCategory = k;
+          renderGitRadarPanel(lastGitRadarBoard);
+        });
+      }
+      body.appendChild(catBar);
+    }
+
+    const filteredFiles = gitRadarCategory === "all"
+      ? files
+      : files.filter((f) => (f.category || "code") === gitRadarCategory);
+
+    if (dirtyCount > 0 && filteredFiles.length > 0) {
+      const maxFileDelta = Math.max(1, ...filteredFiles.map((f) => (f.added || 0) + (f.deleted || 0)));
       const list = document.createElement("div");
       list.className = "radar-rows";
+      const showLimit = gitRadarExpanded ? filteredFiles.length : 7;
 
-      for (const f of files.slice(0, 7)) {
+      for (const f of filteredFiles.slice(0, showLimit)) {
         const fAdd = f.added || 0;
         const fDel = f.deleted || 0;
         const addW = Math.round((fAdd / maxFileDelta) * 100);
@@ -1375,8 +1584,11 @@
           .filter(Boolean)
           .join(" ");
 
-        const code = String(f.code || "M");
+        const code = String(f.code || (isGit ? "M" : "E"));
         appendElement(row, "span", "rr-code code-" + code.replace(/[^A-Z]/gi, "U"), code);
+        if (f.formatBadge) {
+          appendElement(row, "span", `rr-fmt cat-${f.category || "code"}`, f.formatBadge);
+        }
         const mainBtn = appendElement(row, "button", "rr-main");
         mainBtn.dataset.tip = tipText;
         mainBtn.dataset.tipAlways = "1";
@@ -1387,57 +1599,78 @@
         const nums = appendElement(meter, "span", "rr-nums");
         if (fAdd > 0) appendElement(nums, "em", "add", "+" + fAdd);
         if (fDel > 0) appendElement(nums, "em", "del", "-" + fDel);
-        const track = appendElement(meter, "span", "rr-bar-track");
-        appendElement(track, "span", "rr-bar-add").style.width = `${Math.max(fAdd > 0 ? 10 : 0, addW)}%`;
-        appendElement(track, "span", "rr-bar-del").style.width = `${Math.max(fDel > 0 ? 10 : 0, delW)}%`;
+        if (fAdd > 0 || fDel > 0) {
+          const track = appendElement(meter, "span", "rr-bar-track");
+          appendElement(track, "span", "rr-bar-add").style.width = `${Math.max(fAdd > 0 ? 10 : 0, addW)}%`;
+          appendElement(track, "span", "rr-bar-del").style.width = `${Math.max(fDel > 0 ? 10 : 0, delW)}%`;
+        }
         const actions = appendElement(row, "div", "rr-acts");
-        actions.innerHTML = '<button class="rr-btn" data-act="diff" data-tip="Git Diff" data-tip-always="1">Diff</button>' +
-          '<button class="rr-btn ai" data-act="review" data-tip="AI Diff Review" data-tip-always="1">' + ICONS.sparkle + '</button>';
+        actions.innerHTML =
+          `<button class="rr-btn" data-act="diff" data-tip="${uiText("View Changes", "\u67e5\u770b\u6539\u4e86\u54ea\u513f")}" data-tip-always="1">Diff</button>` +
+          `<button class="rr-btn" data-act="open" data-tip="${uiText("Open File", "\u6253\u5f00\u539f\u6587\u4ef6")}" data-tip-always="1">\u2197</button>` +
+          '<button class="rr-btn ai" data-act="review" data-tip="AI Diff Review" data-tip-always="1">' + ICONS.sparkle + "</button>";
         bindFileDragSource(mainBtn, f.path);
         mainBtn.addEventListener("click", () => {
-          if (isDirectReaderDocument(f.path)) {
-            vscode.postMessage({ type: "openFile", filePath: f.path });
-          } else {
-            vscode.postMessage({
-              type: "openFileDiff",
-              filePath: f.path,
-              gitStatus: f.code || "M",
-              repoRoot: f.repoRoot || radar.repoRoot || proj.path || "",
-            });
-          }
+          vscode.postMessage({
+            type: "openFileDiff",
+            filePath: f.path,
+            gitStatus: code,
+            repoRoot: f.repoRoot || radar.repoRoot || proj.path || "",
+          });
         });
         row.querySelector('[data-act="diff"]').addEventListener("click", (e) => {
           e.stopPropagation();
           vscode.postMessage({
             type: "openFileDiff",
             filePath: f.path,
-            gitStatus: f.code || "M",
+            gitStatus: code,
             repoRoot: f.repoRoot || radar.repoRoot || proj.path || "",
           });
+        });
+        row.querySelector('[data-act="open"]').addEventListener("click", (e) => {
+          e.stopPropagation();
+          vscode.postMessage({ type: "openFile", filePath: f.path });
         });
         row.querySelector('[data-act="review"]').addEventListener("click", (e) => {
           e.stopPropagation();
           vscode.postMessage({
             type: "reviewFileDiff",
             filePath: f.path,
+            gitStatus: code,
           });
         });
         list.appendChild(row);
       }
 
       body.appendChild(list);
-      if (dirtyCount > 7) {
-        const more = document.createElement("div");
-        more.className = "radar-more-note";
-        more.textContent = `+${dirtyCount - 7} more`;
+      const hiddenRemain = filteredFiles.length - showLimit;
+      const totalMore = isGit && gitRadarCategory === "all" && !gitRadarExpanded
+        ? Math.max(hiddenRemain, dirtyCount - showLimit)
+        : hiddenRemain;
+      if (totalMore > 0 || (gitRadarExpanded && filteredFiles.length > 7)) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "radar-more-btn";
+        more.textContent = gitRadarExpanded
+          ? uiText("Show less", "\u6536\u8d77\u5217\u8868")
+          : `+${totalMore} more`;
+        more.addEventListener("click", (e) => {
+          e.stopPropagation();
+          gitRadarExpanded = !gitRadarExpanded;
+          renderGitRadarPanel(lastGitRadarBoard);
+        });
         body.appendChild(more);
       }
     } else {
       const cleanBox = document.createElement("div");
       cleanBox.className = "radar-clean-state";
-      const empty = radar.hasGit !== false ? "No uncommitted changes."
-        : proj.path ? "Git changes are unavailable for this folder."
-        : proj.id ? "This project has no folder." : "Select a project in Agent Sessions.";
+      const empty = radar.hasGit !== false
+        ? uiText("No uncommitted changes.", "\u6682\u65e0\u672a\u63d0\u4ea4\u7684\u6587\u4ef6\u53d8\u66f4\u3002")
+        : proj.path
+          ? uiText("Git changes are unavailable for this folder.", "\u8be5\u76ee\u5f55\u6682\u65e0 Git \u53d8\u66f4\u4fe1\u606f\u3002")
+          : proj.id
+            ? uiText("This project has no folder.", "\u8be5\u9879\u76ee\u672a\u5173\u8054\u672c\u5730\u76ee\u5f55\u3002")
+            : uiText("Select a project in Agent Sessions.", "\u8bf7\u5728\u5de6\u4fa7\u9009\u62e9\u4e00\u4e2a\u9879\u76ee\u3002");
       appendElement(cleanBox, "div", "rcs-quiet", empty);
 
       const recentClean = Array.isArray(radar.recentCleanFiles) ? radar.recentCleanFiles : [];
@@ -1446,16 +1679,21 @@
         strip.className = "rcs-recent-list";
         const lbl = document.createElement("span");
         lbl.className = "rcs-recent-lbl";
-        lbl.textContent = "Recent";
+        lbl.textContent = uiText("Recent", "\u6700\u8fd1\u8bbf\u95ee");
         strip.appendChild(lbl);
         for (const rf of recentClean) {
           const rb = document.createElement("button");
           rb.className = "sc-file-chip";
-          rb.textContent = rf.name;
+          rb.textContent = rf.formatBadge ? `[${rf.formatBadge}] ${rf.name}` : rf.name;
           rb.dataset.tip = rf.path;
           bindFileDragSource(rb, rf.path);
           rb.addEventListener("click", () =>
-            vscode.postMessage({ type: "openFile", filePath: rf.path })
+            vscode.postMessage({
+              type: "openFileDiff",
+              filePath: rf.path,
+              gitStatus: "",
+              repoRoot: radar.repoRoot || proj.path || "",
+            })
           );
           strip.appendChild(rb);
         }
@@ -1508,7 +1746,7 @@
       return;
     }
     needsActionStrip.hidden = false;
-    needsActionStrip.innerHTML = `<span class="nas-badge">NEEDS YOUR ACTION (${items.length})</span>`;
+    needsActionStrip.innerHTML = `<span class="nas-badge">${uiText("NEEDS YOUR ACTION", "\u5f85\u60a8\u786e\u8ba4")} (${items.length})</span>`;
     for (const item of items) {
       const btn = document.createElement("button");
       btn.className = "nas-pill";
@@ -1781,8 +2019,10 @@
     titleInput.type = "text";
     titleInput.value = wfEditUi.title;
     titleInput.placeholder = isAdd
-      ? `What should ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee} do next?`
-      : "Edit what this step does…";
+      ? isZhUi()
+        ? `\u8ba9 ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee} \u63a5\u4e0b\u6765\u505a\u4ec0\u4e48\uff1f`
+        : `What should ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee} do next?`
+      : uiText("Edit what this step does\u2026", "\u7f16\u8f91\u8be5\u6b65\u9aa4\u7684\u4efb\u52a1\u5185\u5bb9\u2026");
     titleInput.dataset.focusId = `wf-input:${isAdd ? "__new__" : task.id}`;
     let localComposing = false;
     titleInput.addEventListener("compositionstart", () => {
@@ -1813,14 +2053,24 @@
         keepOpt.value = "keep";
         if (wfEditUi.depMode === "keep") keepOpt.selected = true;
       }
-      const rootOpt = appendElement(depSelect, "option", "", "First step (no prerequisite)");
+      const rootOpt = appendElement(
+        depSelect,
+        "option",
+        "",
+        uiText("First step (no prerequisite)", "\u9996\u6b65\uff08\u65e0\u524d\u7f6e\u4f9d\u8d56\uff09")
+      );
       rootOpt.value = "root";
       if (wfEditUi.depMode === "root") rootOpt.selected = true;
       for (const pred of eligiblePreds) {
         const num = stepNumberById.get(pred.id) || 1;
         const pShort = HARNESS_SHORT[safeHarnessToken(pred.assignee)] || pred.assignee;
         const shortT = pred.title.length > 26 ? pred.title.slice(0, 25) + "\u2026" : pred.title;
-        const opt = appendElement(depSelect, "option", "", `After #${num} (${pShort}) \u00b7 ${shortT}`);
+        const opt = appendElement(
+          depSelect,
+          "option",
+          "",
+          isZhUi() ? `\u5728 #${num} (${pShort}) \u4e4b\u540e \u00b7 ${shortT}` : `After #${num} (${pShort}) \u00b7 ${shortT}`
+        );
         opt.value = pred.id;
         if (wfEditUi.depMode === pred.id) opt.selected = true;
       }
@@ -1836,7 +2086,12 @@
     if (matchingSessions.length > 0 || wfEditUi.targetSessionId) {
       const sessSelect = appendElement(selectsRow, "select", "wf-edit-select wf-sess-select");
       sessSelect.setAttribute("aria-label", "Target conversation");
-      const autoOpt = appendElement(sessSelect, "option", "", "Auto / New chat");
+      const autoOpt = appendElement(
+        sessSelect,
+        "option",
+        "",
+        uiText("Auto / New chat", "\u81ea\u52a8 / \u65b0\u5efa\u4f1a\u8bdd")
+      );
       autoOpt.value = "";
       if (!wfEditUi.targetSessionId) autoOpt.selected = true;
       if (wfEditUi.targetSessionId && !matchingSessions.some((s) => s.id === wfEditUi.targetSessionId)) {
@@ -1922,7 +2177,12 @@
       editedDeps.every((depId) => doneSet.has(depId));
 
     const actBar = appendElement(editor, "div", "wf-edit-actions");
-    const saveBtn = appendElement(actBar, "button", "ssc-act-btn primary wf-save-btn", isAdd ? "Add step" : "Save");
+    const saveBtn = appendElement(
+      actBar,
+      "button",
+      "ssc-act-btn primary wf-save-btn",
+      isAdd ? uiText("Add step", "\u6dfb\u52a0\u6b65\u9aa4") : uiText("Save", "\u4fdd\u5b58")
+    );
     saveBtn.type = "button";
     saveBtn.addEventListener("click", () => submitEdit(false));
 
@@ -1931,13 +2191,15 @@
         actBar,
         "button",
         "ssc-act-btn wf-save-send-btn",
-        `${isAdd ? "Add & Send" : "Save & Send"} \u2192 ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee}`
+        `${
+          isAdd ? uiText("Add & Send", "\u6dfb\u52a0\u5e76\u6d3e\u53d1") : uiText("Save & Send", "\u4fdd\u5b58\u5e76\u6d3e\u53d1")
+        } \u2192 ${HARNESS_SHORT[wfEditUi.assignee] || wfEditUi.assignee}`
       );
       sendBtn.type = "button";
       sendBtn.addEventListener("click", () => submitEdit(true));
     }
 
-    const cancelBtn = appendElement(actBar, "button", "ssc-act-btn ghost wf-cancel-btn", "Cancel");
+    const cancelBtn = appendElement(actBar, "button", "ssc-act-btn ghost wf-cancel-btn", uiText("Cancel", "\u53d6\u6d88"));
     cancelBtn.type = "button";
     cancelBtn.addEventListener("click", () => {
       const returnFocusId = isAdd ? "hdr:addStep" : `step:${task.id}:agent`;
@@ -2037,6 +2299,7 @@
     }
 
     const squadLiveSig = JSON.stringify({
+      lang: isZhUi() ? "zh" : "en",
       key,
       expanded,
       scopedExpandedDetails,
@@ -2085,7 +2348,7 @@
 
     const secHdr = appendElement(deckCard, "div", "mc-sec-hdr squad-sec-hdr wf-box-hdr");
     const secLeft = appendElement(secHdr, "div", "mc-sec-left squad-sec-left");
-    appendElement(secLeft, "span", "mc-sec-title", "Workflow");
+    appendElement(secLeft, "span", "mc-sec-title", uiText("Workflow", "\u5de5\u4f5c\u6d41"));
 
     if (orderedFlowHarnesses.length > 0) {
       const chainBadge = appendElement(secLeft, "span", "squad-chain-badge");
@@ -2099,16 +2362,18 @@
     const doneTasksCount = tasks.filter((t) => t.status === "done" && !t.dispatch).length;
     const phaseDisplay = active
       ? {
-          approval: "Approval",
-          review: "In Review",
-          running: "Running",
-          paused: "Paused",
-          failed: "Blocked",
-          stopping: "Stopping",
+          approval: uiText("Approval", "\u5f85\u5ba1\u6279"),
+          review: uiText("In Review", "\u5ba1\u6838\u4e2d"),
+          running: uiText("Running", "\u8fd0\u884c\u4e2d"),
+          paused: uiText("Paused", "\u5df2\u6682\u505c"),
+          failed: uiText("Blocked", "\u5df2\u963b\u585e"),
+          stopping: uiText("Stopping", "\u505c\u6b62\u4e2d"),
         }[run.phase] || run.phase
       : "";
     if (active || tasks.length > 0) {
-      const countLabel = active ? phaseDisplay : `${doneTasksCount}/${tasks.length} done`;
+      const countLabel = active
+        ? phaseDisplay
+        : `${doneTasksCount}/${tasks.length} ${uiText("done", "\u5df2\u5b8c\u6210")}`;
       appendElement(secLeft, "span", "mc-sec-count squad-phase-pill", countLabel);
     }
 
@@ -2156,7 +2421,7 @@
     if (projPath && board.taskBoard) {
       if (!active && tasks.length > 0) {
         const addStepBtn = addHdrAction(
-          "+ Step",
+          uiText("+ Step", "+ \u6b65\u9aa4"),
           "",
           () => {
             if (wfEditUi.openKey === "__new__") {
@@ -2171,33 +2436,38 @@
           wfEditUi.openKey === "__new__" ? "is-open" : "",
           "hdr:addStep"
         );
-        addStepBtn.title = "Temporarily insert or append a step into this workflow";
+        addStepBtn.title = uiText(
+          "Temporarily insert or append a step into this workflow",
+          "\u5728\u5f53\u524d\u5de5\u4f5c\u6d41\u4e2d\u4e34\u65f6\u63d2\u5165\u6216\u8ffd\u52a0\u6b65\u9aa4"
+        );
       }
       if (!active) {
         if (tasks.some((t) => t.status !== "done")) {
-          addHdrAction("Run plan", "start");
-          if (expanded || tasks.length <= 4) addHdrAction("Discard pending", "discard");
+          addHdrAction(uiText("Run plan", "\u6267\u884c\u6d41\u7a0b"), "start");
+          if (expanded || tasks.length <= 4) addHdrAction(uiText("Discard pending", "\u6e05\u7a7a\u5f85\u529e"), "discard");
         }
       } else {
-        if (run.phase === "approval") addHdrAction("Review step", "approve", null, "live");
+        if (run.phase === "approval") addHdrAction(uiText("Review step", "\u5ba1\u6838\u6b65\u9aa4"), "approve", null, "live");
         if (run.phase === "review") {
-          addHdrAction("Accept result", "accept", null, "live");
-          addHdrAction("Request changes", "revise");
+          addHdrAction(uiText("Accept result", "\u901a\u8fc7\u9a8c\u6536"), "accept", null, "live");
+          addHdrAction(uiText("Request changes", "\u6253\u56de\u4fee\u6539"), "revise");
         }
-        if (run.phase === "running") addHdrAction("Pause", "pause");
+        if (run.phase === "running") addHdrAction(uiText("Pause", "\u6682\u505c"), "pause");
         if (["paused", "failed"].includes(run.phase)) {
-          addHdrAction("Review & retry", "retry", null, "role-sync-alert");
+          addHdrAction(uiText("Review & retry", "\u6838\u5bf9\u5e76\u91cd\u8bd5"), "retry", null, "role-sync-alert");
           if (tasks.some((t) => t.id === run.taskId && t.permission === "review")) {
-            addHdrAction("Change assistant", "transfer");
+            addHdrAction(uiText("Change assistant", "\u5207\u6362\u6a21\u578b"), "transfer");
           }
         }
-        addHdrAction("Stop", "stop");
+        addHdrAction(uiText("Stop", "\u505c\u6b62"), "stop");
       }
     }
 
     if (tasks.length > 4) {
       const toggle = addHdrAction(
-        expanded ? "Show fewer" : "All tasks \u00b7 " + tasks.length,
+        expanded
+          ? uiText("Show fewer", "\u6536\u8d77")
+          : uiText("All tasks \u00b7 " + tasks.length, "\u5168\u90e8\u6b65\u9aa4 \u00b7 " + tasks.length),
         "",
         () => {
           expandedBoard = expanded ? "" : key;
@@ -2215,8 +2485,12 @@
     if (goalText || primaryBlocker) {
       const missionBar = appendElement(deckCard, "div", "squad-mission-bar");
       if (goalText) {
-        appendElement(missionBar, "span", "smb-kicker", "GOAL");
-        appendElement(missionBar, "span", "smb-text", goalText);
+        appendElement(missionBar, "span", "smb-kicker", uiText("GOAL", "\u76ee\u6807"));
+        const goalEl = appendElement(missionBar, "span", "smb-text", goalText);
+        goalEl.title = "Click to expand or collapse full workflow goal";
+        goalEl.addEventListener("click", () => {
+          goalEl.classList.toggle("is-expanded");
+        });
       }
       if (primaryBlocker && primaryBlocker.summary) {
         const blockerRow = appendElement(
@@ -2225,7 +2499,7 @@
           `smb-blocker kind-${String(primaryBlocker.kind || "blocked").replace(/[^a-z0-9_-]/gi, "")}`
         );
         const blockerTask = primaryBlocker.taskId ? tasks.find((t) => t.id === primaryBlocker.taskId) || null : null;
-        const blockerKicker =
+        const rawBlockerKicker =
           String(primaryBlocker.kicker || "").trim() ||
           {
             rework_approval: "REWORK",
@@ -2245,6 +2519,24 @@
             failed: "BLOCKED",
           }[primaryBlocker.kind] ||
           "BLOCKED";
+        const zhBlockerMap = {
+          REWORK: "\u6253\u56de\u8fd4\u5de5",
+          "WRITE GATE": "\u5199\u5165\u5ba1\u6279",
+          APPROVAL: "\u5f85\u5ba1\u6279",
+          UNCONFIRMED: "\u5f85\u786e\u8ba4\u6295\u9012",
+          "RELEASE GATE": "\u5f85\u6700\u7ec8\u653e\u884c",
+          "STEP REVIEW": "\u6b65\u9aa4\u9a8c\u6536",
+          "RE-VERIFY": "\u91cd\u65b0\u6838\u9a8c",
+          "RE-REVIEW": "\u91cd\u65b0\u590d\u5ba1",
+          "AWAITING REVIEW": "\u7b49\u5f85\u590d\u5ba1",
+          STOPPED: "\u5df2\u505c\u6b62",
+          RUNNING: "\u8fd0\u884c\u4e2d",
+          QUOTA: "\u989d\u5ea6\u63a5\u529b",
+          PAUSED: "\u5df2\u6682\u505c",
+          "CIRCUIT BROKEN": "\u8fbe\u8f6e\u6b21\u4e0a\u9650",
+          BLOCKED: "\u5df2\u963b\u585e",
+        };
+        const blockerKicker = isZhUi() ? zhBlockerMap[rawBlockerKicker] || rawBlockerKicker : rawBlockerKicker;
         appendElement(blockerRow, "span", "smb-blocker-kicker", blockerKicker);
         appendElement(blockerRow, "span", "smb-blocker-text", primaryBlocker.summary);
         if (primaryBlocker.artifactId) {
@@ -2303,15 +2595,25 @@
         stagesMap.get(d).push(t);
       }
       const orderedStages = [...stagesMap.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
+      const hasParallelBranching = orderedStages.some((st) => st.length > 1);
+      const hasRunningFlow = Boolean(active || tasks.some((x) => x.status === "in_progress" || x.status === "review_gate"));
 
-      const flowTrack = appendElement(deckCard, "div", "wf-flow-track");
+      const flowTrack = appendElement(
+        deckCard,
+        "div",
+        "wf-flow-track" + (hasRunningFlow ? " is-flowing" : "")
+      );
 
       orderedStages.forEach((stageTasks, stageIdx) => {
         if (stageIdx > 0) {
-          const arrowWrap = appendElement(flowTrack, "div", "wf-flow-connector");
+          const arrowWrap = appendElement(
+            flowTrack,
+            "div",
+            "wf-flow-connector" + (hasRunningFlow ? " is-live-arrow" : "")
+          );
           arrowWrap.setAttribute("aria-hidden", "true");
           arrowWrap.innerHTML =
-            '<svg viewBox="0 0 24 14" fill="none"><path d="M1 7h19M15.5 2.5L20.5 7l-5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+            '<svg viewBox="0 0 24 14" fill="none"><path d="M1 7h19M15.5 2.5L20.5 7l-5 4.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>';
         }
         const stageCol = appendElement(
           flowTrack,
@@ -2319,7 +2621,7 @@
           "wf-stage-col" + (stageTasks.length > 1 ? " is-parallel" : "")
         );
         if (stageTasks.length > 1) {
-          appendElement(stageCol, "div", "wf-parallel-tag", `Parallel \u00b7 ${stageTasks.length}`);
+          appendElement(stageCol, "div", "wf-parallel-tag", `${uiText("Parallel", "\u5e76\u884c")} \u00b7 ${stageTasks.length}`);
         }
 
         for (const t of stageTasks) {
@@ -2389,16 +2691,16 @@
 
           const statusDisplay =
             stLower === "done"
-              ? "DONE"
+              ? uiText("DONE", "\u5df2\u5b8c\u6210")
               : stLower === "in_progress" || isCurrentRunStep
-                ? "RUNNING"
+                ? uiText("RUNNING", "\u8fd0\u884c\u4e2d")
                 : stLower === "review_gate"
-                  ? "IN REVIEW"
+                  ? uiText("IN REVIEW", "\u5ba1\u6838\u4e2d")
                   : blocked(t)
-                    ? "WAITING"
+                    ? uiText("WAITING", "\u7b49\u5f85\u524d\u7f6e")
                     : stLower === "approved"
-                      ? "APPROVED"
-                      : "READY";
+                      ? uiText("APPROVED", "\u5df2\u6279\u51c6")
+                      : uiText("READY", "\u5c31\u7eea");
           const stSpan = appendElement(topRow, "button", `dag-st st-${stLower}`, statusDisplay);
           stSpan.type = "button";
           stSpan.dataset.focusId = `step:${t.id}:status`;
@@ -2409,7 +2711,8 @@
           const titleEl = appendElement(pill, "div", "ssc-title", t.title);
           titleEl.dataset.tip = t.title;
 
-          // 清晰标明「从谁到谁」的上下游流向关系 + 绑定的原生对话跳转入口
+          // [ZH] 仅在并行分叉图或需人工门禁时显示依赖胶囊（纯线性 `1 → 2` 链由卡片间的视觉箭头直观表达，隐藏重复文字噪音）
+          // [EN] Show dependency provenance chip only on parallel/branching DAGs; pure linear `1 → 2` chains rely on the visual connector arrow
           const metaRow = appendElement(pill, "div", "ssc-meta-row");
           const upTasks = (t.dependsOn || []).map((id) => taskById.get(id)).filter(Boolean);
           const downTasks = downstreamById.get(t.id) || [];
@@ -2426,7 +2729,7 @@
               .join(", ");
             flowParts.push(`\u2192 ${toStr}`);
           }
-          if (flowParts.length > 0) {
+          if (flowParts.length > 0 && hasParallelBranching) {
             appendElement(metaRow, "span", "ssc-dep-tag wf-flow-rel", flowParts.join("  "));
           }
           if (t.checkpointRequired && stLower === "proposed") {
@@ -2437,12 +2740,15 @@
               t.permission === "workspace-write" ? "CLI Write Gate" : "Checkpoint"
             );
           }
+          let deferredSessBtn = null;
           if (boundSid) {
             const sameAsTaskTitle = isDuplicateSessionTitle(t.title, boundTitle);
             const sessionBtnLabel = sameAsTaskTitle
               ? `\u2197 ${HARNESS_SHORT[tHarness] || tHarness} chat`
               : `\u2197 ${boundTitle || boundSid.slice(0, 10)}`;
-            const sessBtn = appendElement(metaRow, "button", "ssc-session-btn", sessionBtnLabel);
+            const sessBtn = document.createElement("button");
+            sessBtn.className = "ssc-session-btn";
+            sessBtn.textContent = sessionBtnLabel;
             sessBtn.type = "button";
             sessBtn.dataset.focusId = `step:${t.id}:session`;
             sessBtn.setAttribute(
@@ -2459,6 +2765,7 @@
                 projectPath: projPath,
               });
             });
+            deferredSessBtn = sessBtn;
           }
           if (!metaRow.childNodes.length) metaRow.remove();
 
@@ -2478,14 +2785,15 @@
           const inlineSummary = hasHostCardDisplay
             ? String(t.cardDisplay.inlineSummary || "")
             : firstNonEmptyLine(t.dispatch?.error || (t.status === "done" ? t.resultSummary : "") || "");
-          if (inlineSummary) {
-            const sumEl = appendElement(pill, "div", "ssc-summary" + (isReworkCard ? " is-rework" : ""), inlineSummary);
-            sumEl.dataset.tip = inlineSummary;
-          }
-
           const detailSections = hasHostCardDisplay && Array.isArray(t.cardDisplay.details)
             ? t.cardDisplay.details
             : [];
+          if (inlineSummary) {
+            const sumEl = appendElement(pill, "div", "ssc-summary" + (isReworkCard ? " is-rework" : ""), inlineSummary);
+            if (detailSections.length === 0) {
+              sumEl.dataset.tip = inlineSummary;
+            }
+          }
           const detailIdentity =
             String(t.cardDisplay?.detailIdentity || "").trim() ||
             `${t.cycleId || cycleId}|${t.cardVersion || ""}|${t.title || ""}|${t.assignee || ""}|${t.artifactId || ""}`;
@@ -2493,20 +2801,24 @@
           const detailExpanded = detailSections.length > 0 && expandedTaskDetails.has(detailKey);
           const safePanelId = `ssc-detail-${String(t.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
+          let deferredDetailBtn = null;
+          let deferredDetailPanel = null;
           if (detailSections.length > 0) {
-            const detailWrap = appendElement(pill, "div", "ssc-detail-wrap");
-            const baseToggleLabel = String(t.cardDisplay?.toggleLabel || (isReworkCard ? "View feedback" : "Details"));
+            const rawBaseToggle = String(t.cardDisplay?.toggleLabel || (isReworkCard ? "View feedback" : "Details"));
+            const baseToggleLabel =
+              rawBaseToggle === "View feedback"
+                ? uiText("View feedback", "\u67e5\u770b\u610f\u89c1")
+                : rawBaseToggle === "Details"
+                  ? uiText("Details", "\u8be6\u60c5")
+                  : rawBaseToggle;
             const detailBtnLabel = detailExpanded
-              ? baseToggleLabel === "View feedback"
-                ? "Hide feedback"
-                : "Hide details"
+              ? rawBaseToggle === "View feedback"
+                ? uiText("Hide feedback", "\u6536\u8d77\u610f\u89c1")
+                : uiText("Hide details", "\u6536\u8d77")
               : baseToggleLabel;
-            const detailBtn = appendElement(
-              detailWrap,
-              "button",
-              "ssc-detail-toggle" + (isReworkCard ? " is-rework" : "") + (detailExpanded ? " is-open" : ""),
-              detailBtnLabel
-            );
+            const detailBtn = document.createElement("button");
+            detailBtn.className = "ssc-detail-toggle" + (isReworkCard ? " is-rework" : "") + (detailExpanded ? " is-open" : "");
+            detailBtn.textContent = detailBtnLabel;
             detailBtn.type = "button";
             detailBtn.dataset.focusId = `detail:${t.id}`;
             detailBtn.dataset.detailKey = detailKey;
@@ -2542,8 +2854,11 @@
                 collapseAndReturnFocus();
               }
             });
+            deferredDetailBtn = detailBtn;
+
             if (detailExpanded) {
-              const detailPanel = appendElement(detailWrap, "div", "ssc-detail-panel");
+              const detailPanel = document.createElement("div");
+              detailPanel.className = "ssc-detail-panel";
               detailPanel.id = safePanelId;
               detailPanel.setAttribute("role", "region");
               detailPanel.setAttribute("aria-label", `Details for ${t.title}`);
@@ -2591,25 +2906,32 @@
                   collapseAndReturnFocus();
                 }
               });
+              deferredDetailPanel = detailPanel;
             }
           }
 
+          // [ZH] 统一单行紧凑底栏：左端为关联对话直跳胶囊，右端并排收纳操作按钮、Details 与 Edit，消除三层纵向堆叠
+          // [EN] Single-row compact card footer: bound session chip on the left, primary actions + Details + Edit inline on the right
           const actRow = appendElement(pill, "div", "ssc-actions");
+          if (deferredSessBtn) {
+            actRow.appendChild(deferredSessBtn);
+          }
+          const actSpacer = appendElement(actRow, "span", "ssc-actions-spacer");
           const goSpan = document.createElement("button");
           goSpan.type = "button";
           goSpan.className = "dag-go";
           goSpan.dataset.focusId = `step:${t.id}:go`;
           goSpan.textContent = t.dispatch
             ? isLivePendingDispatch
-              ? "Sending\u2026"
+              ? uiText("Sending\u2026", "\u53d1\u9001\u4e2d\u2026")
               : {
-                  pending: "Check delivery",
-                  unknown: "Check delivery",
-                  prefill: "Press Enter",
-                  "clipboard-fallback": "Paste & send",
-                  terminal: "Check terminal",
-                }[t.dispatch.phase] || "Check delivery"
-            : `Send \u2192 ${HARNESS_SHORT[tHarness] || tHarness}`;
+                  pending: uiText("Check delivery", "\u6838\u5bf9\u6295\u9012"),
+                  unknown: uiText("Check delivery", "\u6838\u5bf9\u6295\u9012"),
+                  prefill: uiText("Press Enter", "\u8bf7\u6309\u56de\u8f66"),
+                  "clipboard-fallback": uiText("Paste & send", "\u7c98\u8d34\u5e76\u53d1\u9001"),
+                  terminal: uiText("Check terminal", "\u6838\u5bf9\u7ec8\u7aef"),
+                }[t.dispatch.phase] || uiText("Check delivery", "\u6838\u5bf9\u6295\u9012")
+            : `${uiText("Send", "\u6d3e\u53d1")} \u2192 ${HARNESS_SHORT[tHarness] || tHarness}`;
           if (t.dispatch) {
             goSpan.disabled = isLivePendingDispatch;
             goSpan.title = isLivePendingDispatch
@@ -2646,7 +2968,7 @@
             if (t.dispatch) {
               actRow.appendChild(goSpan);
               if (!isLivePendingDispatch) {
-                const sentConfirmBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark sent");
+                const sentConfirmBtn = appendElement(actRow, "button", "ssc-act-btn", uiText("Mark sent", "\u786e\u8ba4\u5df2\u53d1"));
                 sentConfirmBtn.type = "button";
                 sentConfirmBtn.dataset.focusId = `step:${t.id}:sent`;
                 sentConfirmBtn.addEventListener("click", (e) => {
@@ -2659,7 +2981,7 @@
                     outcome: "sent",
                   });
                 });
-                const retryAllowBtn = appendElement(actRow, "button", "ssc-act-btn", "Allow retry");
+                const retryAllowBtn = appendElement(actRow, "button", "ssc-act-btn", uiText("Allow retry", "\u5141\u8bb8\u91cd\u8bd5"));
                 retryAllowBtn.type = "button";
                 retryAllowBtn.dataset.focusId = `step:${t.id}:retry`;
                 retryAllowBtn.addEventListener("click", (e) => {
@@ -2675,7 +2997,7 @@
               }
             } else {
               if (t.checkpointRequired && stLower === "proposed") {
-                const approveBtn = appendElement(actRow, "button", "ssc-act-btn primary", "Approve");
+                const approveBtn = appendElement(actRow, "button", "ssc-act-btn primary", uiText("Approve", "\u6279\u51c6"));
                 approveBtn.type = "button";
                 approveBtn.dataset.focusId = `step:${t.id}:approve`;
                 approveBtn.addEventListener("click", (e) => {
@@ -2697,7 +3019,7 @@
                 actRow.appendChild(goSpan);
               }
               if (stLower === "in_progress" || stLower === "review_gate") {
-                const doneBtn = appendElement(actRow, "button", "ssc-act-btn", "Mark done");
+                const doneBtn = appendElement(actRow, "button", "ssc-act-btn", uiText("Mark done", "\u6807\u8bb0\u5b8c\u6210"));
                 doneBtn.type = "button";
                 doneBtn.dataset.focusId = `step:${t.id}:done`;
                 doneBtn.addEventListener("click", (e) => {
@@ -2715,8 +3037,12 @@
             }
           }
 
+          if (deferredDetailBtn) {
+            actRow.appendChild(deferredDetailBtn);
+          }
+
           if (!isEditingThis && canEditNode) {
-            const editBtn = appendElement(actRow, "button", "ssc-act-btn ghost wf-edit-btn", "Edit");
+            const editBtn = appendElement(actRow, "button", "ssc-act-btn ghost wf-edit-btn", uiText("Edit", "\u7f16\u8f91"));
             editBtn.type = "button";
             editBtn.dataset.focusId = `step:${t.id}:edit`;
             editBtn.title = "Temporarily reassign assistant or edit this step";
@@ -2728,8 +3054,11 @@
             });
           }
 
-          if (!actRow.childNodes.length) {
+          if (actRow.childNodes.length <= 1 && actSpacer.parentElement === actRow) {
             actRow.remove();
+          }
+          if (deferredDetailPanel) {
+            pill.appendChild(deferredDetailPanel);
           }
         }
       });
@@ -2750,7 +3079,7 @@
         const topRow = appendElement(addCard, "div", "ssc-top");
         const idLeft = appendElement(topRow, "div", "ssc-id-left");
         appendElement(idLeft, "span", "ssc-step-num", "+");
-        appendElement(idLeft, "span", "ssc-harness-lbl", "NEW STEP");
+        appendElement(idLeft, "span", "ssc-harness-lbl", uiText("NEW STEP", "\u65b0\u589e\u6b65\u9aa4"));
         renderNodeInlineEditor(addCard, null, {
           board,
           scope,
@@ -2809,6 +3138,7 @@
     renderParallelFlowBand(board);
     renderLiveStageSection(board);
     renderResumeSection(board);
+    renderContinuityGovernanceSection(board);
     renderGitRadarPanel(board);
     renderComputePulse(board.computePulse);
   }
@@ -3411,6 +3741,17 @@
   if (typeof vscode.onHostMessage === "function") {
     vscode.onHostMessage(handleHostMessage);
   }
+
+  window.__MHH_SET_UI_LANG__ = function (nextLang) {
+    const norm = String(nextLang || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+    if (document.documentElement.dataset.mhhLang !== norm) {
+      document.documentElement.dataset.mhhLang = norm;
+    }
+    lastSquadLiveSig = "";
+    if (state.mode === "nexus" && state.board) {
+      renderBentoDeck();
+    }
+  };
 
   if (state.mode === "briefing") {
     setMode("briefing");

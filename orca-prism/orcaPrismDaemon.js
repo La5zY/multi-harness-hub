@@ -23,8 +23,13 @@ const {
 } = require("../orca-plugin/src/embeddedPrismHost");
 const { HOME } = require("../src/core/workspacePaths");
 
-const ROOT = path.resolve(__dirname, "..");
-const PLUGIN_DIR = path.join(ROOT, "orca-plugin");
+function resolveStandalonePluginDir() {
+  if (fs.existsSync(path.join(__dirname, "panel", "orcaPrismClient.js"))) {
+    return __dirname;
+  }
+  return path.join(path.resolve(__dirname, ".."), "orca-plugin");
+}
+const PLUGIN_DIR = resolveStandalonePluginDir();
 
 // 独立进程模式下的 Orca 宿主适配器（优先经由已安装的 Orca 插件桥接，回退官方 `orca` CLI）
 function createCliBackedOrcaHostAdapter({ baseHome = HOME, allowOrcaCli = true, onBroadcast = null } = {}) {
@@ -72,6 +77,7 @@ function createCliBackedOrcaHostAdapter({ baseHome = HOME, allowOrcaCli = true, 
           return {
             workspaces: rows.map((w) => ({
               id: w.id,
+              projectId: w.repoId || w.projectId || "",
               kind: w.branch || w.head ? "worktree" : "folder",
               name: w.displayName || path.basename(w.path || ""),
               path: w.path || "",
@@ -113,11 +119,14 @@ function createCliBackedOrcaHostAdapter({ baseHome = HOME, allowOrcaCli = true, 
           return { name: params.name };
         }
         if (method === "terminal.create" && params.workspaceId) {
+          const wsSel = String(params.workspaceId).includes("::")
+            ? `id:${params.workspaceId}`
+            : String(params.workspaceId);
           const created = await runOrcaCliAsync([
             "terminal",
             "open",
             "--worktree",
-            `id:${params.workspaceId}`,
+            wsSel,
             ...(params.command ? ["--command", params.command] : []),
           ]);
           const tid = created?.result?.terminalHandle || created?.result?.terminalId || "";
@@ -170,6 +179,7 @@ async function startOrcaPrismServer(options = {}) {
       pluginRoot: PLUGIN_DIR,
       ...(options.registry ? { registry: options.registry } : {}),
       ...(options.news ? { news: options.news } : {}),
+      ...(options.spawnInspectorProcess ? { spawnInspectorProcess: options.spawnInspectorProcess } : {}),
     });
 
   const embedded = await startEmbeddedOrcaPrism({
@@ -184,6 +194,7 @@ async function startOrcaPrismServer(options = {}) {
     writePidRecord: Boolean(options.writePidRecord),
     ownerKind: options.ownerKind || "standalone-daemon",
   });
+  controller.state.embeddedPrismActive = true;
   broadcastRef = embedded.broadcastSse;
 
   return {

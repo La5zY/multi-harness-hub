@@ -50,6 +50,11 @@ const {
   invalidateGitCache,
 } = require("../core/gitWorkspace");
 const {
+  classifyChangeFile,
+  extractReadableTextForDiff,
+  readGitBlobBuffer,
+} = require("../core/universalDocumentDiff");
+const {
   INTENT_META,
   syncProjectSharedMemory,
   buildCollaborativeActionPayload,
@@ -302,13 +307,27 @@ class WorkspaceBridge {
       // 注册轻量只读 Git 虚拟文档提供器，支持跨工作区/Worktree 在中栏一步对比 HEAD 改动
       // Virtual read-only Git ref provider enabling native cross-workspace Diff in the center pane
       vscode.workspace.registerTextDocumentContentProvider(GIT_DIFF_SCHEME, {
-        // 按虚拟 URI 参数实时从指定 Git 引用（如 `HEAD`）读取历史文件内容供 Diff 编辑器对比
+        // 按虚拟 URI 参数实时从指定 Git 引用（如 `HEAD`）读取历史文件内容供 Diff 编辑器对比；对 PPTX/DOCX/XLSX/PDF 自动提取可读结构化文本
         provideTextDocumentContent(uri) {
           const params = new URLSearchParams(uri.query || "");
           const repoRoot = params.get("repo") || "";
           const relPath = params.get("rel") || "";
           const ref = params.get("ref") || "HEAD";
-          if (!repoRoot || !relPath || ref === "EMPTY") return "";
+          const extract = params.get("extract") === "1";
+          const filePath = params.get("file") || "";
+          if (ref === "EMPTY") return "";
+          if (extract) {
+            let buf = null;
+            if (ref === "WORKING") {
+              try {
+                if (filePath && fs.existsSync(filePath)) buf = fs.readFileSync(filePath);
+              } catch {}
+            } else if (repoRoot && relPath) {
+              buf = readGitBlobBuffer(repoRoot, relPath, ref);
+            }
+            return buf ? extractReadableTextForDiff(buf, filePath || relPath) : "";
+          }
+          if (!repoRoot || !relPath) return "";
           return readGitFileAtRef(repoRoot, relPath, ref);
         },
       }),
@@ -527,17 +546,20 @@ class WorkspaceBridge {
     if (!relPath || relPath.startsWith("..")) return this.openCodeFile(filePath);
 
     const baseName = path.basename(filePath);
-    // 构造指向指定仓库文件与 Git 版本引用的只读虚拟文档 URI
+    const fileCls = classifyChangeFile(filePath);
+    const useRichExtract = Boolean(fileCls.isRichBinary || fileCls.ext === "ipynb");
+    // 构造指向指定仓库文件与 Git 版本引用的只读虚拟文档 URI（二进制文档/PPT/表格自动切换结构化文本抽取）
     const makeGitUri = (ref) => {
       const q = new URLSearchParams({
         repo: effectiveRoot,
         rel: relPath,
         ref,
+        ...(useRichExtract ? { extract: "1", file: filePath } : {}),
         t: String(Date.now()),
       }).toString();
       return vscode.Uri.from({
         scheme: GIT_DIFF_SCHEME,
-        path: `/${baseName}`,
+        path: useRichExtract ? `/${baseName}.txt` : `/${baseName}`,
         query: q,
       });
     };
@@ -558,7 +580,7 @@ class WorkspaceBridge {
         const wsPath = f.uri.fsPath;
         return filePath === wsPath || filePath.startsWith(wsPath + path.sep);
       });
-      if (inCurrentWs && this.hasGitLens()) {
+      if (!useRichExtract && inCurrentWs && this.hasGitLens()) {
         await this.openCodeFile(filePath);
         try {
           await vscode.commands.executeCommand("gitlens.diffWithPrevious");
@@ -566,7 +588,7 @@ class WorkspaceBridge {
         } catch {}
       }
       const leftUri = makeGitUri("HEAD~1");
-      const rightUri = vscode.Uri.file(filePath);
+      const rightUri = useRichExtract ? makeGitUri("WORKING") : vscode.Uri.file(filePath);
       try {
         await vscode.commands.executeCommand(
           "vscode.diff",
@@ -583,7 +605,9 @@ class WorkspaceBridge {
 
     const leftRef = gitStatus === "U" || gitStatus === "A" ? "EMPTY" : "HEAD";
     const leftUri = makeGitUri(leftRef);
-    const rightUri = existsOnDisk ? vscode.Uri.file(filePath) : makeGitUri("EMPTY");
+    const rightUri = existsOnDisk
+      ? (useRichExtract ? makeGitUri("WORKING") : vscode.Uri.file(filePath))
+      : makeGitUri("EMPTY");
     const diffTitle =
       gitStatus === "U" || gitStatus === "A"
         ? `${baseName} (Added)`

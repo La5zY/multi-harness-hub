@@ -2,6 +2,15 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.5.2] - 2026-12-21
+
+This release delivers the symbiotic **Orca Spatial Workbench** companion plugin (`La5zY/orca-multi-harness-hub`), full-stack cross-IDE synchronization (`VS Code ⇄ Orca`), dynamic Codex account entitlement discovery, and bilingual Marketplace documentation:
+
+- **Symbiotic Orca 3-Column Workbench & Marketplace Package (`manifestVersion: 2`)**: Couples unified Project -> Worktree -> Conversation trees (with 1:1 native Orca icons, 3D Pixel Prism wave, and pure luminous white folder toggle), in-session real-time Chain-of-Thought streaming, split-pane file/diff reader, right-sidebar `Workflow | Briefing` Agent Hub, collapsible Session Files Explorer drawer, duplex voice mode, and 0ms zero-restart teardown without modifying `Orca.app`.
+- **Dynamic Codex Entitlement Discovery & In-Place Multi-Vendor Relay**: Automatically discovers entitled models and service tiers from `~/.codex/models_cache.json` and `config.toml`, self-heals unsupported model slugs, retries rejected `-m` flags cleanly without leaving orphaned turns, and streams real-time Chain-of-Thought across Antigravity, Codex, and Claude Code.
+- **Chronological Companion Merge & Sub-Second Live CoT Reconciliation**: Interleaves native transcripts and in-place companion turns by monotonic causal timestamps with `O(1)` stat memoization and full signature-reconciled DOM updates.
+- **7D Continuity Mergers, Universal Semantic Diff & Zero-Conflict 42-Tool MCP**: Adds SHA-256 provenance-locked conversation/project mergers, pure-Node semantic diffing across `.pptx`/`.docx`/`.xlsx`/`.pdf`/code/CJK prose, consented disk AI ecosystem alignment, and unified standalone `~/.multi-harness-hub/bin/hubMcpServer.cjs` registration across VS Code and Orca.
+
 ## [2.5.1] - 2026-12-16
 
 This update includes the 2.5.0 changes below. The 2.5.0 candidate was held before publication.

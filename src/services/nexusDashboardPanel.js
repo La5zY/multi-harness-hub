@@ -14,6 +14,11 @@ const {
 } = require("../core/sessionMonitor");
 const { syncProjectSharedMemory } = require("../core/projectMemory");
 const {
+  inspectProjectGovernance,
+  planContinuityMerger,
+  executeContinuityMerger,
+} = require("../core/continuityMergerEngine");
+const {
   listStudioArtifacts,
   getProjectTaskBoard,
   editWorkflowTaskFromNexus,
@@ -392,6 +397,9 @@ class NexusDashboardController {
       board.collaborationCharter = collaborationCharter;
       board.recommendedSquad = recommendedSquad;
       board.studioDeliverables = studioDeliverables;
+      board.continuityGovernance = effectiveProj
+        ? inspectProjectGovernance({ projectPath: effectiveProj, projectName: projName })
+        : null;
       board.liveRoom = activeRoom
         ? { roomId: activeRoom.roomId, mode: activeRoom.mode, url: activeRoom.lanUrl || activeRoom.localUrl }
         : null;
@@ -837,6 +845,80 @@ class NexusDashboardController {
         });
         this.pushNexusState(true);
         break;
+
+      case "openMergerCenter": {
+        const tgtPath = String(msg.projectPath || this._taskScope.projectPath || "");
+        const tgtName = String(msg.projectName || this._taskScope.projectName || "Workspace");
+        if (!tgtPath) break;
+        const hubData = this._registry.loadAll(cfg);
+        const picks = [];
+        for (const p of hubData.projects || []) {
+          if (!p.isVirtual && p.path && p.path !== tgtPath) {
+            picks.push({
+              label: `Project Merger: ${p.name}`,
+              description: `${(p.sessions || []).length} sessions · ${p.path}`,
+              mode: "project_into_project",
+              sourceProjectPath: p.path,
+              sourceProjectName: p.name,
+            });
+          }
+        }
+        for (const s of (hubData.sessions || []).slice(0, 20)) {
+          if (s.projectPath === tgtPath) continue;
+          picks.push({
+            label: `Session Transfer: [${s.harness}] ${s.title}`,
+            description: s.projectName || "Standalone",
+            mode: "session_into_project",
+            sourceSessionKey: `${s.harness}:${s.id}`,
+          });
+        }
+        const chosen = await vscode.window.showQuickPick(picks, {
+          title: `4D Continuity & Department Merger · ${tgtName}`,
+          placeHolder: "Select a project or conversation to preview 7-dimension merger impact",
+        });
+        if (!chosen) break;
+        const plan = planContinuityMerger({
+          mode: chosen.mode,
+          sourceSessionKey: chosen.sourceSessionKey || "",
+          sourceProjectPath: chosen.sourceProjectPath || "",
+          sourceProjectName: chosen.sourceProjectName || "",
+          targetProjectPath: tgtPath,
+          targetProjectName: tgtName,
+          hubData,
+        });
+        if (!plan.ok) {
+          vscode.window.showWarningMessage(plan.error || "Unable to plan merger.");
+          break;
+        }
+        const summaryDetail = (plan.dimensions || []).map((d) => `${d.label}: ${d.summary}`).join(" | ");
+        const stratPick = await vscode.window.showQuickPick(
+          (plan.options || []).map((o) => ({ label: o.label, detail: summaryDetail, id: o.id })),
+          {
+            title: plan.title,
+            placeHolder: plan.subtitle,
+          }
+        );
+        if (!stratPick) break;
+        const execRes = executeContinuityMerger({
+          mode: chosen.mode,
+          strategy: stratPick.id,
+          sourceSessionKey: chosen.sourceSessionKey || "",
+          sourceProjectPath: chosen.sourceProjectPath || "",
+          sourceProjectName: chosen.sourceProjectName || "",
+          targetProjectPath: tgtPath,
+          targetProjectName: tgtName,
+          hubData,
+        });
+        if (execRes.ok) {
+          this._registry.invalidateAll();
+          if (this._onSessionsChanged) this._onSessionsChanged();
+          this.pushNexusState(true);
+          vscode.window.showInformationMessage(execRes.toast || "Merger completed with provenance receipt.");
+        } else {
+          vscode.window.showWarningMessage(execRes.error || "Merger failed.");
+        }
+        break;
+      }
 
       case "openOmniSearch":
         await vscode.commands.executeCommand("harnessHub.omniSearch");

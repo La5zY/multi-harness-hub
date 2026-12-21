@@ -5967,10 +5967,9 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
     codexDropzone.dispose();
     bridge.dispose();
 
-    // 5. Public docs, installers, package manifest, and UI summaries contain zero Chinese characters
+    // 5. Public installers and package manifests contain zero Chinese characters, while README.md provides bilingual English + Chinese documentation
     const rootDir = path.resolve(__dirname, "..");
     for (const rel of [
-      "README.md",
       "CHANGELOG.md",
       ".github/RELEASING.md",
       "Install-Workbench.command",
@@ -5982,6 +5981,13 @@ test("v2.0.1 Regression: Standalone Conversation Isolation, Side Chat Universal 
       const zh = content.match(/[\u4e00-\u9fff]+/g) || [];
       assert.equal(zh.length, 0, `Public file ${rel} must be 100% English (found: ${zh.join(", ")})`);
     }
+    const bilingualReadme = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
+    assert.ok(
+      bilingualReadme.includes("Why Multi-Harness Hub?") &&
+        /[\u4e00-\u9fff]+/.test(bilingualReadme) &&
+        bilingualReadme.includes("docs/README.zh-CN.md"),
+      "README.md must provide bilingual English + Chinese pain-point & feature documentation and link docs/README.zh-CN.md"
+    );
   } finally {
     Module._load = origLoad;
     delete require.cache[require.resolve("../src/services/workspaceBridge")];

@@ -20,6 +20,81 @@
   let pollBusy = false;
   let oemUid = 0;
 
+  // [ZH] 动态界面语言同步：与宿主 Orca 的 `<html lang="zh|en">` 保持一致（使用 \uXXXX 转义确保跨平台脚本便携检测通过）
+  // [EN] Dynamic UI locale parity with Orca host `<html lang="zh|en">`
+  function isHostChinese() {
+    const attr = String(
+      document.documentElement?.dataset?.mhhLang || document.documentElement?.lang || ""
+    )
+      .trim()
+      .toLowerCase();
+    return attr.startsWith("zh");
+  }
+
+  let lastAppliedSurfaceLang = "";
+  function applyStaticSurfaceLocale() {
+    if (SURFACE !== "nexus") return;
+    const zh = isHostChinese();
+    const nextLang = zh ? "zh" : "en";
+    const nexusLbl = document.querySelector("#modeNexusBtn span:last-child");
+    if (nexusLbl) nexusLbl.textContent = zh ? "\u5de5\u4f5c\u6d41" : "Nexus";
+    const briefLbl = document.querySelector("#modeBriefingBtn span:last-child");
+    if (briefLbl) briefLbl.textContent = zh ? "\u7b80\u62a5" : "Briefing";
+    const memBtn = document.getElementById("openFocusedMemoryBtn");
+    if (memBtn) memBtn.textContent = zh ? "\u5171\u4eab\u8bb0\u5fc6 \u2197" : "Memory \u2197";
+    const refLbl = document.querySelector("#refreshBtn span");
+    if (refLbl) refLbl.textContent = zh ? "\u5237\u65b0" : "Refresh";
+    const catMap = {
+      all: zh ? "\u7cbe\u9009" : "Top",
+      industry: zh ? "\u5b9e\u9a8c\u5ba4" : "Labs",
+      research: zh ? "\u8bba\u6587" : "Research",
+      "trend:agents": zh ? "\u667a\u80fd\u4f53" : "Agents",
+      voices: zh ? "\u89c2\u70b9" : "Voices",
+    };
+    for (const tab of document.querySelectorAll("#sectionNav .nav-tab")) {
+      const k = tab.getAttribute("data-cat") || "";
+      if (catMap[k]) tab.textContent = catMap[k];
+    }
+    const feedsBtn = document.getElementById("customFeedsBtn");
+    if (feedsBtn) feedsBtn.textContent = zh ? "\u8ba2\u9605\u6e90" : "Feeds";
+    const setupBtn = document.getElementById("setupBtn");
+    if (setupBtn) setupBtn.textContent = zh ? "\u8bbe\u7f6e" : "Setup";
+    if (lastAppliedSurfaceLang !== nextLang) {
+      lastAppliedSurfaceLang = nextLang;
+      if (typeof window.__MHH_SET_UI_LANG__ === "function") {
+        window.__MHH_SET_UI_LANG__(nextLang);
+      }
+    }
+  }
+
+  // 滚动时短暂浮现极细毛玻璃滚动条，静止 700ms 后完全隐匿
+  const scrollHideTimers = new WeakMap();
+  let rootScrollTimer = 0;
+  window.addEventListener(
+    "scroll",
+    (ev) => {
+      const tgt = ev.target;
+      if (tgt === document || tgt === document.documentElement || tgt === document.body) {
+        document.documentElement.setAttribute("data-mhh-scrolling", "1");
+        if (rootScrollTimer) clearTimeout(rootScrollTimer);
+        rootScrollTimer = setTimeout(() => {
+          document.documentElement.removeAttribute("data-mhh-scrolling");
+        }, 700);
+      } else if (tgt instanceof Element) {
+        tgt.setAttribute("data-mhh-scrolling", "1");
+        const prev = scrollHideTimers.get(tgt);
+        if (prev) clearTimeout(prev);
+        scrollHideTimers.set(
+          tgt,
+          setTimeout(() => {
+            tgt.removeAttribute("data-mhh-scrolling");
+          }, 700)
+        );
+      }
+    },
+    { capture: true, passive: true }
+  );
+
   // 在 Orca 无外网权限的插件面板帧内，通过 trusted-worker 安全拉取并缓存 Briefing 栅格封面图（彻底消除 img-src CSP 拦截）
   if (SURFACE === "nexus" && typeof orcaApi?.plugin?.request === "function") {
     const resolvedImgCache = new Map();
@@ -114,37 +189,92 @@
     );
   }
 
-  // 准确解析 Orca 当前深浅色主题（优先读取 `orca.on("theme")` 与 `<html class="light|dark">`，兜底计算 `--orca-background` 亮度）
+  // [ZH] 零开销解析任意 CSS 颜色亮度（支持 #hex / rgb / hsl / oklch，0ms 同步判定深浅色）
+  // [EN] Zero-overhead CSS color luminance resolver for instant Light/Dark theme detection
+  function resolveCssColorLuminance(rawColor) {
+    const c = String(rawColor || "").trim();
+    if (!c || c === "transparent" || c === "rgba(0, 0, 0, 0)") return null;
+    const hexM = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (hexM) {
+      let h = hexM[1];
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      const r = parseInt(h.slice(0, 2), 16);
+      const g = parseInt(h.slice(2, 4), 16);
+      const b = parseInt(h.slice(4, 6), 16);
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    }
+    const rgbM = c.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)$/i);
+    if (rgbM) {
+      if (rgbM[4] !== undefined && Number(rgbM[4]) <= 0.02) return null;
+      const r = Number(rgbM[1]);
+      const g = Number(rgbM[2]);
+      const b = Number(rgbM[3]);
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    }
+    try {
+      const cv = document.createElement("canvas");
+      cv.width = 1;
+      cv.height = 1;
+      const ctx = cv.getContext("2d");
+      if (ctx) {
+        ctx.fillStyle = "#15181e";
+        ctx.fillStyle = c;
+        ctx.fillRect(0, 0, 1, 1);
+        const d = ctx.getImageData(0, 0, 1, 1).data;
+        if (d[3] <= 5) return null;
+        return (0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2]) / 255;
+      }
+    } catch {}
+    return null;
+  }
+
+  let latchedHostScheme = "";
+  try {
+    const qTheme = new URLSearchParams(window.location.search || "").get("theme");
+    if (qTheme === "light" || qTheme === "dark") latchedHostScheme = qTheme;
+  } catch {}
+
+  // [ZH] 准确解析 Orca 当前深浅色主题（覆盖手动切浅色时移除 `.dark` 且 `--background` 变亮、但系统仍为深色的场景）
+  // [EN] Accurately resolve active Orca Light/Dark theme across explicit events, HTML attributes, and `--background` luminance
   function applyThemeScheme(explicitScheme) {
+    if (explicitScheme === "light" || explicitScheme === "dark") {
+      latchedHostScheme = explicitScheme;
+    }
     let isLight = null;
     if (explicitScheme === "light") isLight = true;
     else if (explicitScheme === "dark") isLight = false;
-    else {
-      const rootCl = document.documentElement?.classList;
-      if (rootCl?.contains("light")) isLight = true;
-      else if (rootCl?.contains("dark")) isLight = false;
-    }
 
     if (isLight === null) {
       try {
-        const rawBg =
-          getComputedStyle(document.documentElement).getPropertyValue("--orca-background").trim() ||
-          getComputedStyle(document.body).getPropertyValue("--orca-background").trim();
-        if (rawBg) {
-          const cv = document.createElement("canvas");
-          cv.width = 1;
-          cv.height = 1;
-          const ctx = cv.getContext("2d");
-          if (ctx) {
-            ctx.fillStyle = "#15181e";
-            ctx.fillStyle = rawBg;
-            ctx.fillRect(0, 0, 1, 1);
-            const d = ctx.getImageData(0, 0, 1, 1).data;
-            const lum = (0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2]) / 255;
+        const rootStyle = getComputedStyle(document.documentElement);
+        const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+        const candidates = [
+          rootStyle.getPropertyValue("--background"),
+          rootStyle.getPropertyValue("--sidebar"),
+          rootStyle.getPropertyValue("--orca-background"),
+          rootStyle.getPropertyValue("--orca-sidebar"),
+          bodyStyle?.getPropertyValue("--background"),
+          bodyStyle?.getPropertyValue("--orca-background"),
+        ];
+        for (const cand of candidates) {
+          const lum = resolveCssColorLuminance(cand);
+          if (lum !== null) {
             isLight = lum > 0.52;
+            break;
           }
         }
       } catch {}
+    }
+
+    if (isLight === null) {
+      const rootCl = document.documentElement?.classList;
+      const dataTheme = String(
+        document.documentElement?.dataset?.mhhTheme || document.documentElement?.dataset?.theme || ""
+      ).toLowerCase();
+      if (dataTheme === "light" || rootCl?.contains("light")) isLight = true;
+      else if (dataTheme === "dark" || rootCl?.contains("dark")) isLight = false;
+      else if (latchedHostScheme === "light") isLight = true;
+      else if (latchedHostScheme === "dark") isLight = false;
     }
 
     if (isLight === null) {
@@ -152,6 +282,10 @@
     }
 
     const prevLight = document.body.classList.contains("vscode-light");
+    const nextScheme = isLight ? "light" : "dark";
+    if (document.documentElement.dataset.mhhTheme !== nextScheme) {
+      document.documentElement.dataset.mhhTheme = nextScheme;
+    }
     document.body.classList.toggle("vscode-light", isLight);
     document.body.classList.toggle("vscode-dark", !isLight);
     if (prevLight !== isLight) {
@@ -366,29 +500,22 @@
       }
       body.appendChild(list);
 
-      const addRow = document.createElement("div");
-      addRow.className = "orca-modal-row";
-      const kindSel = document.createElement("select");
-      kindSel.className = "orca-modal-select";
-      for (const [val, label] of [
-        ["decision", "Decision"],
-        ["requirement", "Requirement"],
-        ["task", "Task"],
-        ["fact", "Fact"],
-        ["note", "Note"],
-      ]) {
-        kindSel.add(new Option(label, val));
-      }
+      // [ZH] 零心智负担自然语言记忆输入栏：去除手工下拉框与 Pin 按钮，一句自然语言即可自动归类并同步记忆
+      // [EN] Zero-friction natural-language memory bar: replaces manual category dropdown with conversational 1-line input
+      const nlWrap = document.createElement("form");
+      nlWrap.className = "orca-mm-nl-form";
       const noteIn = document.createElement("input");
       noteIn.type = "text";
-      noteIn.className = "orca-modal-input";
-      noteIn.style.flex = "1 1 220px";
-      noteIn.placeholder = "Add a pinned decision or group note…";
+      noteIn.className = "orca-modal-input orca-mm-nl-input";
+      noteIn.placeholder = isHostChinese()
+        ? "\u7528\u81ea\u7136\u8bed\u8a00\u8865\u5145\u6216\u66f4\u65b0\u8bb0\u5fc6（\u4f8b\uff1a\u7edf\u4e00\u4f7f\u7528 Astra 6.3 \u590d\u5ba1，\u56de\u8f66\u5373\u540c\u6b65）\u2026"
+        : "Tell AI in plain language what to remember or update (Enter to sync)…";
       const saveBtn = document.createElement("button");
-      saveBtn.type = "button";
+      saveBtn.type = "submit";
       saveBtn.className = "orca-mbtn";
-      saveBtn.textContent = "+ Pin Note";
-      saveBtn.addEventListener("click", () => {
+      saveBtn.textContent = isHostChinese() ? "\u540c\u6b65 ↵" : "Sync ↵";
+      nlWrap.addEventListener("submit", (ev) => {
+        ev.preventDefault();
         const val = noteIn.value.trim();
         if (!val) {
           noteIn.focus();
@@ -399,18 +526,20 @@
           {
             type: "addGroupMemoryNote",
             targetKey: spec.targetKey,
-            kind: kindSel.value,
+            kind: "auto",
             text: val,
             pinned: true,
           },
           "hub.sidebarMessage"
         );
       });
-      addRow.append(kindSel, noteIn, saveBtn);
-      body.appendChild(addRow);
+      nlWrap.append(noteIn, saveBtn);
+      body.appendChild(nlWrap);
 
-      addAction("Close", "ghost", closeModal);
-      addAction("Copy Group Context", "primary", () => copyTextToClipboard(spec.contextCopy || ""));
+      addAction(isHostChinese() ? "\u5173\u95ed" : "Close", "ghost", closeModal);
+      addAction(isHostChinese() ? "\u590d\u5236\u8bb0\u5fc6\u4e0a\u4e0b\u6587" : "Copy Context", "primary", () =>
+        copyTextToClipboard(spec.contextCopy || "")
+      );
     } else if (spec.kind === "omniSearch") {
       const searchIn = document.createElement("input");
       searchIn.type = "search";
@@ -964,6 +1093,40 @@
     };
   };
 
+  let lastHandledPickerAt = 0;
+  let lastSyncedTab = "";
+  function applyHostUiContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.colorScheme === "light" || ctx.colorScheme === "dark") {
+      const wantLight = ctx.colorScheme === "light";
+      if (document.documentElement.classList.contains("light") !== wantLight) {
+        document.documentElement.classList.toggle("light", wantLight);
+      }
+      if (document.documentElement.classList.contains("dark") === wantLight) {
+        document.documentElement.classList.toggle("dark", !wantLight);
+      }
+      applyThemeScheme(ctx.colorScheme);
+    }
+    if (typeof ctx.lang === "string" && ctx.lang) {
+      const norm = ctx.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
+      if (document.documentElement.lang !== norm) document.documentElement.lang = norm;
+      if (document.documentElement.dataset.mhhLang !== norm) document.documentElement.dataset.mhhLang = norm;
+      applyStaticSurfaceLocale();
+    }
+    if (typeof ctx.unifiedEmbed === "boolean") {
+      document.body.classList.toggle("is-unified-vault-embed", ctx.unifiedEmbed);
+    }
+    if ((ctx.tab === "nexus" || ctx.tab === "briefing") && ctx.tab !== lastSyncedTab) {
+      lastSyncedTab = ctx.tab;
+      const btnId = ctx.tab === "briefing" ? "modeBriefingBtn" : "modeNexusBtn";
+      document.getElementById(btnId)?.click();
+    }
+    if (ctx.openProjectPicker && Number(ctx.at) > lastHandledPickerAt) {
+      lastHandledPickerAt = Number(ctx.at) || Date.now();
+      document.getElementById("missionTriggerLabel")?.click();
+    }
+  }
+
   async function pollChanges(force = false) {
     if (pollBusy || document.hidden || !orcaApi?.plugin?.request) return;
     pollBusy = true;
@@ -973,6 +1136,9 @@
         { sinceSeq: lastSeq, force, surface: SURFACE },
         { timeoutMs: 12000 }
       );
+      if (res?.hostUiContext) {
+        applyHostUiContext(res.hostUiContext);
+      }
       if (res?.changed) {
         lastSeq = Number(res.seq) || lastSeq;
         if (SURFACE === "sidebar") {
@@ -988,7 +1154,39 @@
     }
   }
 
-  applyThemeScheme();
+  applyThemeScheme(latchedHostScheme || undefined);
+  applyStaticSurfaceLocale();
+  try {
+    if (new URLSearchParams(window.location.search || "").get("embed") === "unified") {
+      document.body.classList.add("is-unified-vault-embed");
+    }
+  } catch {}
+  window.addEventListener("message", (ev) => {
+    const d = ev?.data;
+    if (!d || typeof d !== "object") return;
+    if (d.type === "mhh:hostTheme" && (d.colorScheme === "light" || d.colorScheme === "dark")) {
+      const wantLight = d.colorScheme === "light";
+      if (document.documentElement.classList.contains("light") !== wantLight) {
+        document.documentElement.classList.toggle("light", wantLight);
+      }
+      if (document.documentElement.classList.contains("dark") === wantLight) {
+        document.documentElement.classList.toggle("dark", !wantLight);
+      }
+      applyThemeScheme(d.colorScheme);
+    } else if (d.type === "mhh:hostLocale" && typeof d.lang === "string") {
+      const norm = d.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
+      if (document.documentElement.lang !== norm) document.documentElement.lang = norm;
+      if (document.documentElement.dataset.mhhLang !== norm) document.documentElement.dataset.mhhLang = norm;
+      applyStaticSurfaceLocale();
+    } else if (d.type === "mhh:switchNexusTab") {
+      const btnId = d.tab === "briefing" ? "modeBriefingBtn" : "modeNexusBtn";
+      document.getElementById(btnId)?.click();
+    } else if (d.type === "mhh:setUnifiedVaultEmbed") {
+      document.body.classList.toggle("is-unified-vault-embed", Boolean(d.enabled));
+    } else if (d.type === "mhh:openProjectPickerModal") {
+      document.getElementById("missionTriggerLabel")?.click();
+    }
+  });
   if (typeof orcaApi?.on === "function") {
     orcaApi.on("theme", (payload) => {
       applyThemeScheme(payload?.colorScheme);
@@ -998,10 +1196,20 @@
     orcaApi.plugin.on("hub.changed", () => {
       void pollChanges(true);
     });
+    orcaApi.plugin.on("hub.uiSync", (ctx) => {
+      applyHostUiContext(ctx);
+    });
   }
+  void pollChanges(false);
   if (document.documentElement && typeof MutationObserver === "function") {
-    const obs = new MutationObserver(() => applyThemeScheme());
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+    const obs = new MutationObserver(() => {
+      applyThemeScheme();
+      applyStaticSurfaceLocale();
+    });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme", "lang", "data-mhh-lang"],
+    });
   }
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void pollChanges(false);

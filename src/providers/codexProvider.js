@@ -878,6 +878,7 @@ class CodexProvider extends BaseProvider {
       return "absent";
     }
     try {
+      if (rp.toLowerCase().endsWith(".zst")) return "idle";
       const st = fs.statSync(rp);
       if (!st.isFile() || st.size <= 0) return "active";
       const tailText = readFileTailUtf8(rp, 65536);

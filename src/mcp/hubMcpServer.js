@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 内置零依赖全能力 MCP Server（40 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
+ * 内置零依赖全能力 MCP Server（42 个完整不精简 Tool Calls + `mention://hub-ref/...` 资源按需读取）
  * Built-in zero-dependency stdio MCP Server (`harness-hub`) shared across Antigravity, Codex, and Claude Code.
  *
  * 设计动机（Why）：
  * 过去跨模型交接要把几千字日志静态塞进首条 Prompt，或被迫打开厚重的独立面板 UI；现在三大 AI 工具均自动挂载本 MCP Server，
- * 任何模型在对话中途都可随时按需调用 40 个完整 Tool Calls：
+ * 任何模型在对话中途都可随时按需调用 42 个完整 Tool Calls：
  * - 按需拉取伙伴会话进度、文件语义树、Git Diff、统一共享记忆与 `CONTEXT.md` 术语表、解析 Big `@` 句柄；
  * - 零污染跨模型即时请教与交叉评审（`hub_ask_peer_agent`：无痕调用另一家模型的 `/side` 只读通道获取第二意见，不污染侧栏会话列表）；
  * - 读写项目 Goal -> Tasks 多模型协同 DAG 看板；
@@ -24,6 +24,7 @@ const { name, version } = require("../../package.json");
 const { readCommunicationFile } = require("../core/communicationFiles");
 const { HOME, normalizePath, projectNameFromPath } = require("../core/workspacePaths");
 const { listDirectoryEntries } = require("../core/fileChangeCache");
+const { createOsSystemTrashVscodeAdapter } = require("../core/osSystemTrash");
 const { collectGitDiff, enrichDirEntriesWithGit } = require("../core/gitWorkspace");
 const {
   renameFileSystemEntry,
@@ -1645,7 +1646,8 @@ function _executeManageFilesTool(args, projectPath) {
     if (projectPath && normDel === normalizePath(projectPath)) {
       return { ok: false, error: "Refusing to delete the active project root directory via delete_to_trash" };
     }
-    return deleteFileSystemEntry(null, { targetPath: normDel });
+    const osTrashVscode = createOsSystemTrashVscodeAdapter({ baseHome: BASE_HOME });
+    return deleteFileSystemEntry(osTrashVscode, { targetPath: normDel });
   }
   if (args.operation === "create_file" || args.operation === "create_folder") {
     return createFileSystemEntry(null, {

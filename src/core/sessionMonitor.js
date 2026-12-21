@@ -7,7 +7,7 @@
  */
 "use strict";
 
-const { withoutMarkupComments } = require("./markupText");
+const { withoutMarkupComments, stripVendorInternalMarkup } = require("./markupText");
 const fs = require("node:fs");
 const {
   antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord, belongsToHistory,
@@ -23,6 +23,7 @@ const { querySqliteRows } = require("./sqlite");
 const { getProjectGitRadar, resolveProjectBucketDir } = require("./gitWorkspace");
 const { extractEntrySummary, isBroadUserDirectory } = require("./fileTreeSync");
 const { classifyFileOpenMode } = require("./htmlPreviewServer");
+const { classifyChangeFile } = require("./universalDocumentDiff");
 
 const monitorCache = new StatCache(96);
 
@@ -65,17 +66,19 @@ function cleanUserPrompt(raw) {
 
   const reqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
   if (reqMatch && reqMatch[1]) {
-    text = reqMatch[1];
+    text = stripVendorInternalMarkup(reqMatch[1]);
   } else {
-    text = text
-      .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
-      .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
-      .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, "")
-      .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, "")
-      .replace(/<permissions[\s\S]*?<\/permissions[^>]*>/gi, "")
-      .replace(/<collaboration_mode>[\s\S]*?<\/collaboration_mode>/gi, "")
-      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
-      .replace(/<command-message>[\s\S]*?<\/command-message>/gi, "");
+    text = stripVendorInternalMarkup(
+      text
+        .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
+        .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+        .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, "")
+        .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, "")
+        .replace(/<permissions[\s\S]*?<\/permissions[^>]*>/gi, "")
+        .replace(/<collaboration_mode>[\s\S]*?<\/collaboration_mode>/gi, "")
+        .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
+        .replace(/<command-message>[\s\S]*?<\/command-message>/gi, "")
+    );
   }
 
   if (text.includes("# Files mentioned by the user:")) {
@@ -92,9 +95,9 @@ function cleanUserPrompt(raw) {
   return cleaned.length > 360 ? `${cleaned.slice(0, 359)}…` : cleaned;
 }
 
-// 清洗模型回复文本中的代码块与 HTML 标签，提取可读的一句话结论摘要
+// 清洗模型回复文本中的内部引用标签、代码块与 HTML 标签，提取可读的一句话结论摘要
 function cleanAssistantSummary(raw, maxLen = 360) {
-  const cleaned = String(raw || "")
+  const cleaned = stripVendorInternalMarkup(String(raw || ""))
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
@@ -688,8 +691,15 @@ function buildLiveSessionOrchestration({
   const tail = logPath && fs.existsSync(logPath) ? readFileTailUtf8(logPath, 128 * 1024) : "";
   if (tail) {
     _scanSessionJsonlLines(session.harness, tail.split(/\r?\n/), session.projectPath, {
-      // 记录用户在当前会话中发出的一条真实提问事件
+      // 记录用户在当前会话中发出的一条真实提问事件（若上一轮步骤清单已全部完成，则在新提问到来时清空旧轮步骤残留）
       onUser(prompt, ts) {
+        if (
+          checklist.length > 0 &&
+          checklist.every((c) => c.status === "done" || c.status === "skipped")
+        ) {
+          checklist = [];
+          focusGoal = "";
+        }
         timeline.push({ id: `u-${timeline.length}`, kind: "user_prompt", text: prompt, ts: ts || session.updatedAt });
       },
       // 更新当前执行焦点目标并推入时间轴焦点卡片
@@ -1680,9 +1690,86 @@ function buildVisualDashboardSnapshot({
   gitRadar.recentCleanFiles =
     gitRadar.dirtyCount === 0
       ? sortedCandidates
-          .filter((c) => c.touchMode === "edited" || c.openMode === "code")
-          .slice(0, 4)
+          .filter((c) => c.touchMode === "edited" || c.openMode === "code" || c.openMode === "markdown" || c.openMode === "html" || c.openMode === "pdf")
+          .slice(0, 6)
+          .map((c) => {
+            const fc = classifyChangeFile(c.path);
+            return { ...c, category: fc.category, formatBadge: fc.formatBadge, unit: fc.unit, isRichDoc: Boolean(fc.isRichBinary || fc.isProseText) };
+          })
       : [];
+
+  // 非 Git 文件夹（例如纯文案、Word、PPT、PDF、策划案目录）：收集近期改动过的文档/演示/表格/代码文件供变更面板直接检视
+  if (gitRadar.hasGit === false && activeProjPath && fs.existsSync(activeProjPath) && !isBroadUserDirectory(activeProjPath)) {
+    const localMap = new Map();
+    const recordLocalFile = (absPath, stOverride = null, fromSessionEdit = false) => {
+      const np = normalizePath(absPath);
+      if (!np || !isInside(np, activeProjPath) || isInsideChildProject(np)) return;
+      const rel = path.relative(activeProjPath, np).replace(/\\/g, "/");
+      if (!rel || rel.startsWith("..") || isNoiseFilePath(`/project/${rel}`) || _isScratchOrBackupFile(np)) return;
+      if (localMap.has(np)) {
+        if (fromSessionEdit) localMap.get(np).fromSessionEdit = true;
+        return;
+      }
+      let st = stOverride;
+      if (!st) {
+        try {
+          st = fs.statSync(np);
+        } catch {
+          return;
+        }
+      }
+      if (!st?.isFile()) return;
+      const fc = classifyChangeFile(np);
+      const relDir = path.dirname(rel);
+      localMap.set(np, {
+        path: np,
+        name: path.basename(np),
+        relPath: rel,
+        relDir: relDir === "." ? "" : relDir,
+        code: fromSessionEdit ? "M" : "E",
+        added: 0,
+        deleted: 0,
+        category: fc.category,
+        formatBadge: fc.formatBadge,
+        subKind: fc.subKind,
+        unit: fc.unit,
+        isRichDoc: Boolean(fc.isRichBinary || fc.isProseText),
+        updatedAt: Math.round(st.mtimeMs || 0),
+        size: Number(st.size) || 0,
+        fromSessionEdit,
+        repoRoot: "",
+        summary: "",
+      });
+    };
+
+    for (const c of sortedCandidates) {
+      if (c.touchMode === "edited") recordLocalFile(c.path, null, true);
+    }
+    const scanLocalRecent = (dir, depth = 0) => {
+      if (depth > 2 || localMap.size >= 48) return;
+      let ents;
+      try {
+        ents = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of ents.slice(0, 60)) {
+        if (localMap.size >= 48) break;
+        if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "dist" || ent.name === "build") continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isFile()) {
+          recordLocalFile(full, null, false);
+        } else if (ent.isDirectory() && depth < 2 && !isInsideChildProject(full)) {
+          scanLocalRecent(full, depth + 1);
+        }
+      }
+    };
+    scanLocalRecent(activeProjPath, 0);
+
+    gitRadar.localFiles = Array.from(localMap.values())
+      .sort((a, b) => (b.fromSessionEdit ? 1 : 0) - (a.fromSessionEdit ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 24);
+  }
 
   // 3. 三家模型近七天用量、速度和缓存命中率。
   const tokSummary = summarizeTokenTelemetry(allSessions);

@@ -19,13 +19,36 @@ const { spawn, execFileSync } = require("node:child_process");
 const { installOrcaPluginLocally } = require("../scripts/build-orca-plugin");
 const { resolveOrcaUserDataDir, readOrcaDevToolsPortInfo } = require("./orcaPrismDaemon");
 const { HOME } = require("../src/core/workspacePaths");
+const { findBinary } = require("../src/core/cliProcesses");
 const { atomicWriteTextSync } = require("../src/core/fileStore");
 
-const DAEMON_SCRIPT = path.join(__dirname, "orcaPrismDaemon.js");
+const REPO_DAEMON_SCRIPT = path.join(__dirname, "orcaPrismDaemon.js");
 const LAUNCH_AGENT_LABEL = "com.open-harness.orca-prism";
 
 function resolvePrismStateDir(baseHome = HOME) {
   return path.join(baseHome, ".multi-harness-hub", "orca-prism");
+}
+
+function resolvePermanentDaemonScript(baseHome = HOME) {
+  const permanentPath = path.join(resolvePrismStateDir(baseHome), "runtime", "orcaPrismDaemon.cjs");
+  return fs.existsSync(permanentPath) ? permanentPath : REPO_DAEMON_SCRIPT;
+}
+
+function resolveStableSystemNodeBin(preferredNode = "") {
+  if (preferredNode && fs.existsSync(preferredNode) && !preferredNode.includes(".app/Contents/")) {
+    return preferredNode;
+  }
+  for (const cand of [
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+    findBinary("node"),
+    process.execPath,
+  ]) {
+    if (cand && fs.existsSync(cand) && !cand.includes("Visual Studio Code")) {
+      return cand;
+    }
+  }
+  return process.execPath;
 }
 
 function resolveLauncherBundlePath(baseHome = HOME, customDir = "") {
@@ -81,8 +104,10 @@ async function startBackgroundDaemon({ baseHome = HOME } = {}) {
 
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  const daemonEntry = resolvePermanentDaemonScript(baseHome);
+  const nodeExec = resolveStableSystemNodeBin();
 
-  const child = spawn(process.execPath, [DAEMON_SCRIPT], {
+  const child = spawn(nodeExec, [daemonEntry], {
     detached: true,
     stdio: ["ignore", outFd, outFd],
     env,
@@ -143,9 +168,9 @@ function buildMacLauncherAppBundle({ baseHome = HOME, customDir = "", nodeBin = 
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>2.5.1</string>
+  <string>${require("../package.json").version}</string>
   <key>CFBundleVersion</key>
-  <string>2.5.1</string>
+  <string>${require("../package.json").version}</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>LSUIElement</key>
@@ -157,12 +182,14 @@ function buildMacLauncherAppBundle({ baseHome = HOME, customDir = "", nodeBin = 
 `;
   atomicWriteTextSync(path.join(contentsDir, "Info.plist"), infoPlist, { defaultMode: 0o644 });
 
+  const effectiveNodeBin = resolveStableSystemNodeBin(nodeBin);
+  const effectiveDaemonScript = resolvePermanentDaemonScript(baseHome);
   const launchScript = `#!/bin/sh
 set -eu
 
 # Multi-Harness Hub · Orca Prism lossless wrapper launcher (never modifies Orca.app)
-NODE_BIN=${JSON.stringify(nodeBin)}
-DAEMON_JS=${JSON.stringify(DAEMON_SCRIPT)}
+NODE_BIN=${JSON.stringify(effectiveNodeBin)}
+DAEMON_JS=${JSON.stringify(effectiveDaemonScript)}
 STATE_DIR="$HOME/.multi-harness-hub/orca-prism"
 PID_FILE="$STATE_DIR/daemon.pid"
 LOG_FILE="$STATE_DIR/daemon.log"
@@ -344,42 +371,72 @@ exec /usr/bin/open -na "$TARGET_APP" --args --remote-debugging-port=0
   fs.chmodSync(launchBin, 0o755);
   atomicWriteTextSync(
     path.join(appPath, ".orca-prism-launcher"),
-    JSON.stringify({ version: "2.5.1", targetApp: "/Applications/Orca.app", createdAt: Date.now() }, null, 2) + "\n",
+    JSON.stringify({ version: require("../package.json").version, targetApp: "/Applications/Orca.app", createdAt: Date.now() }, null, 2) + "\n",
     { defaultMode: 0o644 }
   );
   return appPath;
 }
 
-// 注册 macOS 用户级 LaunchAgent 以保证重启系统后守护进程自动就绪
-function installLaunchAgent({ baseHome = HOME, nodeBin = process.execPath } = {}) {
+// 注册并立即通过 launchctl bootstrap 激活 macOS 用户级 LaunchAgent，确保关闭 VS Code 或重启系统后 100% 独立守护
+function installLaunchAgent({ baseHome = HOME, nodeBin = "" } = {}) {
   if (process.platform !== "darwin") return "";
+  const effectiveNodeBin = resolveStableSystemNodeBin(nodeBin);
+  const effectiveDaemonScript = resolvePermanentDaemonScript(baseHome);
   const agentsDir = path.join(baseHome, "Library", "LaunchAgents");
   fs.mkdirSync(agentsDir, { recursive: true });
   const plistPath = path.join(agentsDir, `${LAUNCH_AGENT_LABEL}.plist`);
   const logFile = path.join(resolvePrismStateDir(baseHome), "daemon.log");
+  const escapeXml = (str) =>
+    String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${LAUNCH_AGENT_LABEL}</string>
+  <string>${escapeXml(LAUNCH_AGENT_LABEL)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${nodeBin}</string>
-    <string>${DAEMON_SCRIPT}</string>
+    <string>${escapeXml(effectiveNodeBin)}</string>
+    <string>${escapeXml(effectiveDaemonScript)}</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
-  <string>${logFile}</string>
+  <string>${escapeXml(logFile)}</string>
   <key>StandardErrorPath</key>
-  <string>${logFile}</string>
+  <string>${escapeXml(logFile)}</string>
 </dict>
 </plist>
 `;
   atomicWriteTextSync(plistPath, xml, { defaultMode: 0o644 });
+  if (baseHome === HOME && typeof process.getuid === "function") {
+    const domain = `gui/${process.getuid()}`;
+    try {
+      execFileSync("/bin/launchctl", ["bootout", `${domain}/${LAUNCH_AGENT_LABEL}`], { stdio: "ignore" });
+    } catch {}
+    try {
+      execFileSync("/bin/launchctl", ["bootstrap", domain, plistPath], { stdio: "ignore" });
+    } catch {
+      try {
+        execFileSync("/bin/launchctl", ["load", "-w", plistPath], { stdio: "ignore" });
+      } catch {}
+    }
+  }
   return plistPath;
 }
 
@@ -418,6 +475,11 @@ async function deployOrcaPrism({ baseHome = HOME, customLauncherDir = "", instal
 function removeOrcaPrism({ baseHome = HOME, customLauncherDir = "" } = {}) {
   const plistPath = path.join(baseHome, "Library", "LaunchAgents", `${LAUNCH_AGENT_LABEL}.plist`);
   if (process.platform === "darwin" && fs.existsSync(plistPath)) {
+    if (baseHome === HOME && typeof process.getuid === "function") {
+      try {
+        execFileSync("/bin/launchctl", ["bootout", `gui/${process.getuid()}/${LAUNCH_AGENT_LABEL}`], { stdio: "ignore" });
+      } catch {}
+    }
     try {
       execFileSync("/bin/launchctl", ["unload", plistPath], { stdio: "ignore" });
     } catch {}

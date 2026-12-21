@@ -1,86 +1,98 @@
-# Multi-Harness Hub
+# Multi-Harness Hub · 多智能体协同中枢（简体中文指南）
 
-**在 VS Code 里，让 Codex、Claude Code 和 Antigravity 围绕同一个项目接力。**
+**围绕同一个工程项目，在 VS Code 与 Orca 中无缝统御 Antigravity、OpenAI Codex 与 Claude Code。**
 
-在左侧找到上一轮对话，展开项目目录查看文件，换助手时带走已经确认的决定和待办。
+[**安装到 VS Code**](https://marketplace.visualstudio.com/items?itemName=open-harness.multi-harness-hub) · [**Open VSX**](https://open-vsx.org/extension/open-harness/multi-harness-hub) · [**Orca 独立插件仓库 (`La5zY/orca-multi-harness-hub`)**](https://github.com/La5zY/orca-multi-harness-hub) · [**下载 VSIX**](https://github.com/La5zY/multi-harness-hub/releases/latest) · [**English (`README.md`)**](../README.md)
 
-[安装到 VS Code](https://marketplace.visualstudio.com/items?itemName=open-harness.multi-harness-hub) · [Open VSX](https://open-vsx.org/extension/open-harness/multi-harness-hub) · [下载 VSIX](https://github.com/La5zY/multi-harness-hub/releases/latest) · [English](../README.md)
+![Multi-Harness Hub 双端空间工作台封面](assets/orca-cover.png)
 
+---
+
+## 一、为什么需要 Multi-Harness Hub？（解决了哪些核心痛点）
+
+在真实生产工程中，单一模型很难通吃所有环节：开发者常常在 **Antigravity** 中推进全栈实现、用 **OpenAI Codex** 做深水区 Bug 排查与代码复审、再让 **Claude Code** 打磨架构重构与技术文档。但三家智能体的会话库、记忆文件、模型参数与工作区彼此割裂，带来了六大高频痛点：
+
+| 开发者真实痛点 | Multi-Harness Hub 的工程级解决路径 |
+| :--- | :--- |
+| **1. 换模型即“失忆”，反复复制粘贴上下文**<br/>前序对话确认过的架构边界、已改文件和踩坑结论，切到另一家模型时全部丢失。 | **三层统一记忆中枢 + 惰性 `@` 引用句柄**<br/>自动提炼会话关键决策写入 `SHARED_MEMORY.md`，保存即双向同步 `AGENTS.md ⇄ CLAUDE.md`；任何模型可通过内置 **42 工具 `harness-hub` MCP** 按需拉取 `@diff`、`@file`、`@session`，无需往首条提示词硬塞数千行日志。 |
+| **2. 三家历史分散、内部子代理刷屏**<br/>对话散落在 `brain`、`~/.codex/sessions`、`~/.claude/projects` 三套异构存储中，且被大量后台子代理淹没。 | **项目 → Git 工作树 → 对话三级共生拓扑**<br/>热缓存 `<15ms` 聚合三家真实会话，按磁盘真实项目与工作树归档，以 **3D 像素棱镜（3D Pixel Prism）** 标记当前焦点、晶白呼吸灯精准绑定运行中回合，自动过滤子代理噪音。 |
+| **3. 多智能体串并联靠人工盯屏传话**<br/>“谁先写、谁后审、审查不通过怎么打回返工”缺乏直观状态与防重发保护。 | **零配置自然语言分工 + 可视化 Workflow 看板**<br/>在当前对话框直接用自然语言安排分工，后台自动通过 `hub_task_propose_dag` 与 `hub_handoff_to_session` 生成单矩形 **Workflow** 流向看板（`01 AGY → 02 Codex → 03 Claude`），支持随时点击节点临时改派、`1–8` 轮熔断返工与人工终审放行门禁。 |
+| **4. GPT / Codex 账号模型失配无回复、档位开关流于表面**<br/>硬编码模型名在 ChatGPT 登录账号下直接报错，前端思考强度按钮往往未真正作用于底层进程。 | **本机授权模型动态发现 + 三厂 CLI 1:1 实绑**<br/>自动读取 `~/.codex/models_cache.json` 与 `config.toml` 获取当前账号真实授权模型（如 `GPT-6-Luna` / `GPT-5.6-Luna` / `GPT-6.3 Astra`）并自动修复失效配置；思考强度（`低 / 中 / 高 / 超高`）与极速模式 100% 映射为各厂真实 CLI 参数。 |
+| **5. 合并项目怕丢字节、非代码文档看不懂改动**<br/>跨目录移动或工作树合并极易误删新文件；PPT、Word、Excel、PDF 改动在 Git 中无法直观对比。 | **七维连续性并购引擎（7D M&A）+ 全格式语义 Diff**<br/>并购前预演路径冲突、规则与 Skills 差异并签发 SHA-256 溯源回执（零覆盖保护用户字节）；内置纯 Node **全格式语义对比引擎**，原生支持 `.pptx`、`.docx`、`.xlsx`、`.pdf`、图片及中英文文案的字词级结构化对比。 |
+| **6. VS Code 与 Orca 双端切换冲突或路径失效**<br/>关闭 VS Code 后绑定在扩展目录的 MCP 随即断联，双端同开又会反复互写配置文件。 | **VS Code ⇄ Orca 双端无损共生**<br/>统一收敛至独立常驻的 `~/.multi-harness-hub/bin/hubMcpServer.cjs` 与原子文件锁存储，关掉任意一端另一端照常满血运行，双端同开毫秒级实时同步且零配置互踩。 |
+
+---
+
+## 二、双端核心界面与工作流实览
+
+### 1. VS Code 工作台：统一会话树、侧聊接力与 Nexus 协同看板
 ![深色主题下的 Atlas 示例项目、三家助手、共享目录与 Nexus 工作台](assets/workbench-overview.png)
 
-两张截图都来自使用示例会话的 VS Code。以搜索应用 Atlas 为例，Codex 改排序，Claude Code 测空结果，Antigravity 写使用指南。
-
-## 第一次使用
-
-1. 使用桌面版 VS Code 1.96 或更高版本。安装 Hub 和你想用的助手插件，登录相应账号。只装一家也能用。
-2. 打开可信的本地目录，在命令面板执行 **Harness Hub: Setup & Environment Check**。
-3. 展开 **Explorer → Agent Sessions**，点对话即可回到原生聊天。重载窗口后，右侧会自动打开左侧高亮的对话。后台窗口等切回时再恢复。呼吸灯标记正在工作的会话。
-4. 在 Explorer 右击文件夹，选择 **Harness Hub: Show or Add as Project…**。把会话拖到项目名上即可归入项目。
-
-终端安装可用 `code --install-extension open-harness.multi-harness-hub`。离线安装请从扩展面板的更多菜单选择 **Install from VSIX…**。
-
-## 看懂左侧的文件夹
-
-- **项目**是你给工作取的名字。把 Atlas 改名不会重命名磁盘目录。打开工作区或预览文件也不会自动建项目。
-- **项目目录**用磁盘原名 `atlas-search` 展示。点击就能在 Hub 展开，三个会话共用这一棵目录树。助手写到该目录的文件会在这里出现。
-- **项目搬家**后，Hub 在受信任的本地工作区核对目录身份，同步 Codex 主会话的原生工作目录和本机索引。正在写入的会话会等待，关闭原会话后从左侧重新打开即可复核。原目录被其他项目占用时暂停迁移。历史聊天内容、子任务和归档会话保留原样。
-- **外部资料**用会话菜单里的 **Link Files / Folders to Session…** 关联。点右下角的 **Samples ↗** 在 Finder 或系统文件管理器中打开。仅仅读过另一个项目的配置文件不会生成快捷入口。独立对话也可以从这里定位有记录的输出目录。
-
-## 换助手继续工作
-
-把来源会话拖到想继续的会话上。点击合并后的标题会回到目标聊天。选 **View Merged History** 查两边的历史。
-
-合并后点通知中的 **View progress** 或会话行的 **Progress**，可以查看本次新增会话数、实际移动文件数、近期答复摘录和置顶记忆。以后从 **Memory** 重新打开。旧组没有记录的移动数会标为未知。请对照面板中的目标 Git 状态核实助手的说法。合并会话不会自动提交代码或合并分支。点 **Copy progress** 可复制简短的交接内容，由你决定是否发送。
+- **Explorer → Agent Sessions**：在一个项目下同时展开三家模型的对话与共享磁盘目录树。重载窗口自动恢复上次高亮会话；跨盘或目录搬家时自动核验磁盘 inode 身份后安全重映射，身份失配时保全原件并明确提示。
+- **拖拽合并历史与可追溯共享记忆**：把来源会话拖到目标会话上即可合并上下文，两条原生聊天记录均完好保留。点击 **Memory / Progress** 查看三家各自贡献的决策、文件变更并置顶核心约束（同时支持 **OpenAI Skydive** 手动审阅交接草稿与结果归档）。
 
 ![浅色主题下的合并记忆，包括两条会话的来源和可追溯的决定与任务](assets/session-memory.png)
 
-例如，Claude 提醒先排除隐藏商品再排序。把这条决定置顶，点击 **Copy group context**，就能带到下一段对话。
+### 2. Orca 空间工作台（`La5zY/orca-multi-harness-hub`）：原生三栏深度耦合
+![Orca 深色模式三栏共生工作台](assets/orca-workbench-dark.png)
 
-点会话的 **…**，选 **Continue Work** 继续工作、**Hand Off Session** 交接任务，或在 Git 仓库选 **Isolated Worktree** 用单独目录工作。助手列表会在原位打开，按 **←** 或 **Esc** 可返回。续聊时优先列原助手，交接时优先列其他助手。模型沿用各助手自己的设置。选好后可在顶部确认框补充指令，按 **Enter** 执行，按 **Esc** 取消。
+- **零侵入光学融合（不改 `/Applications/Orca.app` 任何一字节）**：
+  - **左栏**：1:1 继承 Orca 原生项目图标与右键菜单（保留置顶、未读、静音、改图标、项目设置，共生增强 AI 生态对齐与七维并购），左下角定位当前项 `⌖` 与工作区板 `|||` 跨栏常驻；选中会话行仅以精致无框纯白微光文件夹图标一键联动右栏**可折叠会话文件抽屉**。
+  - **中栏**：无气泡框沉浸式输出，历史回合默认折叠**思考过程**、尾随活跃回合亚秒级流式展开实时思维链（CoT）与可点击文件徽标；支持同会话原地换厂续聊、会话内分屏阅读/全格式 Diff、全域模糊拖入文件/目录预览、底部可调高系统级/项目级 CLI 终端（`Ctrl+\``）以及**全双工语音对话**（实时频谱、停顿自动发送、自然语音播报与随时打断）。
+  - **右栏（`协同 | 简报` 合一中枢）**：将可视化 **Workflow DAG**、**Git 文件变更雷达**与 Orca 原生**智能体会话历史**无缝集成在同一面板，切往 **简报（Briefing）** 阅读全球 AI 动态与论文时自动记忆分类与滚动位置。禁用插件时 **0ms 免重启**一步恢复原生界面。
 
-两条原生记录都会保留。组内笔记和项目记忆分开保存。跨项目操作时先预览可移动的产出和目标路径，确认后再移动勾选项。未选文件留在原处。解散分组不会撤销已完成的磁盘移动。各助手仍使用自己的账号、配额和权限。
+---
 
-### 手动交接给 OpenAI Skydive
+## 三、核心能力详解
 
-1. 打开合并会话的 **Progress** 或 **Memory**，在 **Latest progress → OpenAI Skydive · Manual** 点 **Review handoff…**。草稿沿用 **Copy progress** 的可见答复摘录和组内置顶笔记。先改写任务目标，再删掉敏感信息和其他项目无关的内容。
-2. 如需项目约束，可点 **Add target project pins** 加入目标项目 `SHARED_MEMORY.md` 中已保存的置顶笔记。仅当目标根目录在受信任的本地工作区打开时才提供此选项。审阅全文后点 **Copy to clipboard**，自行粘贴到 [Mac 上的 Skydive](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) 并发送。
-3. 回到同一组，点 **Paste result…**，粘贴结果或写下摘要，核对后点 **Save group note**。结果标为手动录入、未经核验。需要在以后交接时引用，可自行置顶。
+### 1. 内置 42 工具零依赖 `harness-hub` MCP 服务
+一次启动自动注册至 Antigravity、Codex、Claude Code 与 Orca，所有智能体均可随时调用：
+- **无痕跨模型第二意见（`/side`）**：`hub_ask_peer_agent` 携带 `@diff` 或 `@file:/abs/path` 向另一家模型发起只读交叉审查，不污染会话历史。
+- **双向侧聊派单与编排**：`hub_handoff_to_session`、`hub_handoff_to_codex`、`hub_squad_orchestrate`（含未确认投递人工核验锁，严防重复发件）。
+- **多智能体任务 DAG 与共享记忆**：`hub_task_propose_dag`、`hub_task_list`、`hub_task_update_status`、`hub_task_upsert`、`hub_task_delete`、`hub_read_project_memory`、`hub_write_project_memory`。
+- **Studio 原生交付物引擎**：`hub_deck_*`（HTML5 演示文稿 PPT）、`hub_canvas_*`（架构图与交互式 UI 原型）、`hub_doc_*`（PRD 与技术规格文档），落盘即自动在浏览器模式或 Markdown 阅读模式打开。
+- **局域网免部署实时协同房间**：`hub_room_create_or_join`、`hub_room_expose_port`（带独立只读令牌的本地开发端口隧道）、`hub_room_share_artifact`。
 
-Hub 不自动派单、不发现 Skydive 会话、不读取剪贴板或 Skydive 私有存储。结果只存入本组记忆，不写入原生聊天或项目共享记忆。草稿仅在对话框中保留。复制前如果来源已变化，请先保留需要的修改，再刷新并重新审阅。对于旧格式记忆目录或无法核实项目归属的文件，可手动粘贴选段。
+### 2. 三种工作流执行与安全护栏模式
 
-## 后台自动分工与可视化工作流看板
+| 执行模式 | 行为与安全边界 |
+| :--- | :--- |
+| **Review every step** | 每一步启动前及结果流转下游前均由你审阅确认，可随时点 **Request changes** 退回返工。 |
+| **Run the plan** | 按 DAG 依赖自动推进已就绪节点；仅直接上游验收结论进入下游提示词，遇写入检查点自动暂停待批。 |
+| **Run with quota handoff** | 在自动推进基础上，只读步骤若遇明确配额耗尽（Quota）事件，自动在已授权伙伴助手间无损接力一次。 |
 
-在可信的本地工作区打开项目根目录。无需预先配置角色表单或工程抽屉：直接在当前任意对话里自然安排分工（例如让你当前对话写代码、让 Claude 或 Codex 去审查），助手会在后台通过 `hub_task_propose_dag`、`hub_squad_orchestrate` 与 `hub_handoff_to_session` 自动同步 `SHARED_MEMORY.md`、建立依赖任务并完成侧聊派发。有工作流进行时，按 **⌥⌘H** 打开 Nexus，主界面会以单个矩形 **Workflow** 看板串联展示「谁在干嘛、谁先谁后、从谁到谁」（带阶段流向箭头与上下游标记）。在看板内点击任意节点的模型胶囊、**Edit** 或 **+ Step**，即可随时临时改派（如中途改由 Claude 接手审查或编写某段代码）、调整顺序或立刻发送给对应侧聊。
+### 3. 授权式本机 AI 生态自动识别与规整
+在获得用户显式授权后，`ecosystemDiskAligner` 可对本机工作区目录执行有界扫描，自动识别并规整散落的 Git Worktrees、`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `orca.yaml` 治理规则、Skills 技能包与 MCP 服务，与左栏项目层级和命名保持 100% 统一。
 
-启用**自动返工与复审**后，审查者可以把问题交回开发者。上限可设为 1 到 8 轮，默认 3 轮。达到上限仍未通过时，流程停止。通过后由你最终放行，Hub 不会在这个流程中自动提交代码或发布版本。
+---
 
-| 选择 | 会发生什么 |
-| --- | --- |
-| Review every step | 开始每一步前都问你，结果验收后才交给下游。可点 Request changes 要求返工 |
-| Run the plan | 自动依次运行就绪任务。只有直接依赖的结果进入下一步提示词。遇到检查点暂停 |
-| Run with quota handoff | 在上一个模式基础上，普通只读任务遇到服务明确返回额度耗尽时，可转给本轮已授权的另一家助手一次 |
+## 四、快速安装与常用快捷键
 
-三家助手需要安装并登录相应 CLI。运行会消耗账号额度，助手能读取项目并把上下文传给对应服务。默认只读。当前仅 Codex 可申请工作区写入，须单独授权和验收，可能修改磁盘并运行命令。建议先提交或备份当前改动。手动点击任务箭头会另行确认，随后遵循原生聊天权限。
+### 安装到 VS Code（`1.96+`）
+- 市场安装：[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=open-harness.multi-harness-hub) 或 [Open VSX](https://open-vsx.org/extension/open-harness/multi-harness-hub)
+- 命令行安装：`code --install-extension open-harness.multi-harness-hub`
 
-点 **Workflow** 可核对结果和决策。**Pause** 中止当前执行，核对后可重试。只读任务暂停或失败时可用 **Change assistant** 选择接手方并重新授权。**Stop** 停止后续任务，保留已写入的文件。遇到异常退出，先核对磁盘，不能确定是否完成的任务不会在启动时自动重发。
+### 安装到 Orca（`1.4.248+`）
+- 在 **Orca → 设置 → 插件 → 从 Git 安装** 输入：`https://github.com/La5zY/orca-multi-harness-hub`
+- 或命令行执行：`orca plugin install https://github.com/La5zY/orca-multi-harness-hub`
 
-## 常用操作
+### 常用快捷键
 
-| 功能 | macOS | Windows / Linux |
-| --- | --- | --- |
-| 搜索项目、会话和文件 | ⌥⌘P | Ctrl+Alt+P |
-| 给侧聊添加文件或文件夹 | ⌥⌘A | Ctrl+Alt+A |
-| 发送选中的代码 | ⌥⌘K | Ctrl+Alt+K |
-| 查看 Nexus 任务进展、改动和 AI 简报 | ⌥⌘H | Ctrl+Alt+H |
+| 功能操作 | macOS | Windows / Linux |
+| :--- | :--- | :--- |
+| 打开 / 切换 Nexus 协同工作流与 AI 简报 | `⌥⌘H` | `Ctrl+Alt+H` |
+| 全局搜索项目、跨厂对话与关联文件 | `⌥⌘P` | `Ctrl+Alt+P` |
+| 给侧聊挂载文件或文件夹附件（按住 `⌥` 可先预览） | `⌥⌘A` | `Ctrl+Alt+A` |
+| 将编辑器选中代码发送给当前助手探讨 | `⌥⌘K` | `Ctrl+Alt+K` |
+| 快速切换主力模型 / 智能体厂商 | `⇧⌘H` | `Ctrl+Shift+H` |
+| 聚焦左侧 Agent Sessions 会话树 | `⇧⌘E` | `Ctrl+Shift+E` |
+| 0ms 透视切换统一项目树 / 原生 Orca Bots（Orca 端） | `⌥⌘B` | `Ctrl+Alt+B` |
 
-**看附件**　macOS 启用 Liquid Glass 后可从 Finder 拖入侧聊。拖到 Hub 接收区时按住 Option 或 Alt 可先看后附加。Explorer 可多选。也可用 **Harness Hub: Preview Attachments…** 或状态栏回看最近一批。支持图片、文本、目录、常见文档缩略或节选，部分音视频可用 VS Code 播放。未识别的二进制只显示基本信息。附件在原生输入框中的呈现方式由助手决定，路径引用可能需要手动粘贴。
+---
 
-**找改名后的文件**　原会话仍保留原文。Hub 根据已确认的移动和可信工作区根目录中的精确 Git 改名恢复链接。无法确认时，在会话的 **Manage Links** 里用 **Locate…** 重新绑定或 **Unlink** 解除引用。工作树共享路径的写入会影响主仓库，可把 `harnessHub.worktreeSharedPaths` 设成 `[]` 关闭共享。
+## 五、本地数据主权与工程验证
 
-## 本机设置与数据流向
+- **纯本地优先架构**：所有会话解析、语义对比、记忆归并与 MCP 通信均在你的本机完成；跨模型调用直接复用你本机已登录的各厂官方 CLI（`agy` / `codex` / `claude`），零遥测上报、零第三方中转服务器。
+- **回归测试与打包**：运行 `npm test` 执行全套 64 组主套件与 491 项隔离子进程回归测试；运行 `npm run check:orca` 校验 Orca 插件产物一致性；运行 `npm run build` 构建本地 VSIX。
 
-Hub 读取本机会话记录和 Git 状态。在可信本地窗口启动时，可能登记内置 `harness-hub` MCP 服务、加入工具说明、补充缺失的助手偏好。请在 **Harness Hub: Sync MCP Servers & Global Rules** 查看同步选项。在可信本地窗口保存共享规则文件会同步到各助手。
-
-接力与审查会把选定上下文发给相应助手。Live Room 可以把资料分享给所加入的房间。AI 简报需要访问外部订阅源。可选的 **Liquid Glass** 会修改本机 VS Code 安装文件，请按提示授权并重启。
-
-[版本记录](../CHANGELOG.md) · [功能验收](feature-verification.md) · [代码关系](code-map.md) · [进程管理](process-lifecycle.md) · [发布维护](../.github/RELEASING.md) · [反馈问题](https://github.com/La5zY/multi-harness-hub/issues)
+[English README](../README.md) · [Orca 独立插件仓库](https://github.com/La5zY/orca-multi-harness-hub) · [版本记录](../CHANGELOG.md) · [功能验收](feature-verification.md) · [代码地图](code-map.md) · [进程生命周期](process-lifecycle.md) · [发布指南](../.github/RELEASING.md) · [问题反馈](https://github.com/La5zY/multi-harness-hub/issues)

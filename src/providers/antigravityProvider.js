@@ -1855,12 +1855,33 @@ class AntigravityProvider extends BaseProvider {
     }
     const cli = this.resolveCliBinary();
     if (cli) {
-      const cleanup = await execFileAsync(cli, ["--app_data_dir=antigravity", "conversations", "clean", "--yes", cleanId], 10000, { children: this._activeChildren });
-      if (cleanup.ok) {
+      for (const appDataDir of ["antigravity", "antigravity-cli"]) {
+        const cleanup = await execFileAsync(
+          cli,
+          [`--app_data_dir=${appDataDir}`, "conversations", "clean", "--yes", cleanId],
+          10000,
+          { children: this._activeChildren }
+        );
+        if (cleanup.ok) {
+          this._recordDeletedTombstones([cleanId]);
+          this.invalidateCache();
+          return { ok: true, via: "agy-cli" };
+        }
+      }
+    }
+    // 独立宿主（如 Orca）离线删除仅残留在缓存索引而本地文件已清空的幽灵会话时，直接写入删除墓碑隐藏
+    if (vscodeApi?.isStandaloneOsTrashAdapter) {
+      let knownGhost = false;
+      try {
+        const snap = this.readStorage({ limit: 200 });
+        knownGhost = Array.isArray(snap?.sessions) && snap.sessions.some((s) => s && s.id === cleanId);
+      } catch {}
+      if (knownGhost) {
         this._recordDeletedTombstones([cleanId]);
         this.invalidateCache();
-        return { ok: true, via: "agy-cli" };
+        return { ok: true, via: "tombstone" };
       }
+      return { ok: false, error: local.error || "Antigravity conversation not found on disk" };
     }
     return result;
   }

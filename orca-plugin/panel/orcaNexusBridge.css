@@ -5,39 +5,209 @@
 }
 
 body.orca-host-body {
-  --vscode-foreground: #e8edf6;
-  --vscode-descriptionForeground: rgba(176, 189, 210, 0.86);
-  --vscode-sideBar-background: #15181e;
-  --vscode-editor-background: #181b21;
-  --vscode-panel-border: rgba(255, 255, 255, 0.1);
-  --vscode-input-background: rgba(16, 19, 26, 0.72);
+  --vscode-foreground: #e6ebf3;
+  --vscode-descriptionForeground: rgba(164, 177, 198, 0.86);
+  --vscode-sideBar-background: #14171d;
+  --vscode-editor-background: #14171d;
+  --vscode-panel-border: rgba(255, 255, 255, 0.075);
+  --vscode-input-background: rgba(15, 18, 24, 0.76);
   --vscode-input-foreground: #eef2f8;
-  --vscode-input-border: rgba(148, 163, 184, 0.24);
+  --vscode-input-border: rgba(148, 163, 184, 0.22);
   --vscode-focusBorder: #88a6f0;
-  --vscode-list-hoverBackground: rgba(255, 255, 255, 0.058);
-  --vscode-list-activeSelectionBackground: rgba(132, 162, 238, 0.18);
+  --vscode-list-hoverBackground: rgba(255, 255, 255, 0.052);
+  --vscode-list-activeSelectionBackground: rgba(132, 162, 238, 0.16);
   --vscode-scrollbarSlider-background: rgba(164, 176, 196, 0.22);
   --vscode-scrollbarSlider-hoverBackground: rgba(164, 176, 196, 0.38);
-  background: var(--orca-background, #15181e);
+  background-color: #14171d;
   color: var(--vscode-foreground);
 }
 
 body.vscode-light.orca-host-body {
-  --vscode-foreground: #1b263b;
-  --vscode-descriptionForeground: #55647e;
-  --vscode-sideBar-background: #f3f6fc;
-  --vscode-editor-background: #f9fbff;
-  --vscode-panel-border: rgba(74, 96, 148, 0.14);
-  --vscode-input-background: rgba(255, 255, 255, 0.88);
-  --vscode-input-foreground: #1b263b;
+  --vscode-foreground: #141e30;
+  --vscode-descriptionForeground: #4a5974;
+  --vscode-sideBar-background: #f5f8fe;
+  --vscode-editor-background: #f5f8fe;
+  --vscode-panel-border: rgba(74, 96, 148, 0.13);
+  --vscode-input-background: rgba(255, 255, 255, 0.94);
+  --vscode-input-foreground: #141e30;
   --vscode-input-border: rgba(74, 96, 148, 0.22);
   --vscode-focusBorder: #4568e6;
   --vscode-list-hoverBackground: rgba(69, 94, 148, 0.068);
   --vscode-list-activeSelectionBackground: rgba(69, 104, 230, 0.12);
   --vscode-scrollbarSlider-background: rgba(74, 96, 144, 0.18);
   --vscode-scrollbarSlider-hoverBackground: rgba(74, 96, 144, 0.3);
-  background: var(--orca-background, #f6f8fd);
+  background-color: #f5f8fe !important;
   color: var(--vscode-foreground);
+}
+
+/* [EN] Obsidian Prism 1:1 Optical Layer: Smoked Storm-Slate & Pewter upper mist + 180deg twilight depth + 44px architectural micro-grid (Dark) & Glacier Periwinkle mist (Light) */
+body.orca-host-body .deck-shell,
+body.orca-host-body[data-mode="briefing"] .deck-shell {
+  background-color: #14171e !important;
+  background-image:
+    radial-gradient(84% 52% at 22% -6%, rgba(92, 112, 146, 0.38) 0%, transparent 74%),
+    radial-gradient(66% 48% at 82% 6%, rgba(108, 114, 132, 0.24) 0%, transparent 70%),
+    linear-gradient(180deg, rgba(44, 52, 66, 0.46) 0%, rgba(24, 28, 36, 0.56) 52%, rgba(15, 17, 22, 0.78) 100%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px) !important;
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+}
+body.vscode-light.orca-host-body .deck-shell,
+body.vscode-light.orca-host-body[data-mode="briefing"] .deck-shell {
+  background-color: #f4f7fd !important;
+  background-image:
+    radial-gradient(76% 54% at 86% 12%, rgba(140, 166, 220, 0.34) 0%, transparent 72%),
+    radial-gradient(64% 54% at 14% 80%, rgba(142, 165, 214, 0.28) 0%, transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(236, 242, 253, 0.64) 100%),
+    linear-gradient(to right, rgba(78, 106, 166, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(78, 106, 166, 0.04) 1px, transparent 1px) !important;
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+/* [EN] Unified Right-Sidebar Agent Hub embed: eliminate duplicate inner topbar in Nexus mode (keep Briefing category tabs in Briefing mode) */
+body.is-unified-vault-embed:not([data-mode="briefing"]) .deck-topbar {
+  display: none !important;
+}
+body.is-unified-vault-embed[data-mode="briefing"] .deck-topbar .mode-switch,
+body.is-unified-vault-embed[data-mode="briefing"] .deck-topbar .topbar-sep,
+body.is-unified-vault-embed #openFocusedTerminalBtn {
+  display: none !important;
+}
+body.orca-host-body .deck-topbar {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.072);
+}
+body.orca-host-body .deck-topbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap !important;
+  width: 100%;
+  gap: 5px !important;
+  min-width: 0;
+}
+body.orca-host-body .mode-switch {
+  flex-shrink: 0;
+}
+body.orca-host-body .mode-btn {
+  padding: 3px 7px !important;
+  font-size: 11px !important;
+  white-space: nowrap;
+}
+body.orca-host-body .mission-picker-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap !important;
+  gap: 4px !important;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+body.orca-host-body .mission-trigger-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.4px !important;
+}
+body.orca-host-body #openFocusedMemoryBtn,
+body.orca-host-body #openFocusedTerminalBtn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0 6px !important;
+  height: 22px !important;
+  font-size: 10.6px !important;
+}
+body.vscode-light.orca-host-body .deck-topbar {
+  border-bottom-color: rgba(74, 96, 148, 0.11);
+}
+/* [EN] Deduplicate Live Active Session card in Orca Right-Sidebar Workflow panel (Screenshot 4 duplicates in-session frontier Live HUD Screenshot 3) */
+body.orca-host-body #liveStageSection,
+body.orca-host-body .stage-section {
+  display: none !important;
+}
+body.orca-host-body .mission-canvas {
+  padding: 8px 10px 16px !important;
+  gap: 8px !important;
+}
+/* [EN] Frameless High-Tech De-Boxed Orca Layout: eliminate heavy nested card borders and duplicate Git/File blocks */
+body.orca-host-body .wf-board-box {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075) !important;
+  box-shadow: none !important;
+  padding: 4px 2px 10px !important;
+}
+body.vscode-light.orca-host-body .wf-board-box {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid rgba(74, 96, 148, 0.13) !important;
+  box-shadow: none !important;
+}
+body.orca-host-body #gitRadarPanel,
+body.orca-host-body .radar-panel {
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.022);
+  border-color: rgba(255, 255, 255, 0.068);
+  box-shadow: none;
+}
+body.vscode-light.orca-host-body #gitRadarPanel,
+body.vscode-light.orca-host-body .radar-panel {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(74, 96, 148, 0.12);
+  box-shadow: none;
+}
+body.orca-host-body .stage-card,
+body.orca-host-body .resume-card,
+body.orca-host-body .changes-panel {
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.022);
+  border-color: rgba(255, 255, 255, 0.068);
+  box-shadow: none;
+}
+body.vscode-light.orca-host-body .stage-card,
+body.vscode-light.orca-host-body .resume-card,
+body.vscode-light.orca-host-body .changes-panel {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(74, 96, 148, 0.12);
+  box-shadow: none;
+}
+
+/* Auto-hiding macOS overlay scrollbars: zero gutter track, completely invisible at rest, subtle 5px glass pill only while scrolling */
+::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  width: 5px !important;
+  height: 5px !important;
+  background: transparent !important;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner,
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent !important;
+  border: 0 !important;
+}
+::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb {
+  background: transparent !important;
+  border-radius: 999px !important;
+}
+html[data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
+html[data-mhh-scrolling="1"] ::-webkit-scrollbar-thumb,
+[data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb:active {
+  background: rgba(148, 168, 206, 0.34) !important;
+}
+body.vscode-light [data-mhh-scrolling="1"]::-webkit-scrollbar-thumb,
+html[data-mhh-scrolling="1"] body.vscode-light::-webkit-scrollbar-thumb,
+html[data-mhh-scrolling="1"] body.vscode-light ::-webkit-scrollbar-thumb,
+body.vscode-light *::-webkit-scrollbar-thumb:active {
+  background: rgba(76, 98, 148, 0.28) !important;
 }
 
 .orca-proj-trigger {
@@ -400,4 +570,15 @@ body.vscode-light .orca-toast {
   color: #1b263b;
   border-color: rgba(74, 96, 148, 0.26);
   box-shadow: 0 10px 24px rgba(36, 56, 98, 0.14);
+}
+
+.orca-mm-nl-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+.orca-mm-nl-input {
+  flex: 1 1 auto;
+  min-width: 0;
 }

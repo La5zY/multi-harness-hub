@@ -17,8 +17,83 @@ const http = require("node:http");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { querySqliteRows } = require("../../src/core/sqlite");
-const { HOME } = require("../../src/core/workspacePaths");
+const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 const { atomicWriteTextSync } = require("../../src/core/fileStore");
+const { getProjectTaskBoard } = require("../../src/core/taskBoard");
+const { resolveProjectMemoryPaths } = require("../../src/core/projectMemory");
+const { inspectProjectGovernance } = require("../../src/core/continuityMergerEngine");
+const {
+  readEcosystemConsent,
+  readEcosystemIndex,
+  resolveGitRepoFamily,
+} = require("../../src/core/ecosystemDiskAligner");
+const {
+  VENDOR_MODEL_CATALOG,
+  THINKING_EFFORT_TIERS,
+  getDynamicVendorModelCatalog,
+} = require("../../src/core/modelEffortCatalog");
+const { collectVerifiedSessionFiles, isVsCodeAntigravityIdeTranscript } = require("./orcaSessionHistory");
+const { buildUniversalFileDiff } = require("../../src/core/universalDocumentDiff");
+
+const SHORT_HARNESS = { antigravity: "AGY", codex: "Codex", claude: "Claude" };
+
+// 将项目微观多智能体 Workflow DAG 状态精准映射为 Orca 原生宏观「工作区板」四列生命周期（todo / in-progress / in-review / completed）
+function projectWorkflowToOrcaWorkspaceStage(tb, projActivityState = "") {
+  const tasks = Array.isArray(tb?.tasks) ? tb.tasks : [];
+  if (tasks.length === 0) {
+    return {
+      stage: projActivityState === "running" ? "in-progress" : "",
+      summary: "",
+      revision: "",
+      total: 0,
+      done: 0,
+    };
+  }
+  const doneCount = tasks.filter((t) => t.status === "done").length;
+  const loopStatus = String(tb?.reviewLoop?.status || "").toLowerCase();
+  const chain = [];
+  for (const t of tasks) {
+    const lbl = SHORT_HARNESS[t.assignee] || t.assignee;
+    if (lbl && chain.at(-1) !== lbl) chain.push(lbl);
+  }
+  const flowLabel = chain.slice(0, 3).join(" → ");
+  const summary = `${flowLabel ? `${flowLabel} · ` : ""}${doneCount}/${tasks.length}`;
+
+  let stage = "in-progress";
+  const hasReviewGate =
+    loopStatus === "awaiting_review" ||
+    loopStatus === "awaiting_release_gate" ||
+    tasks.some(
+      (t) =>
+        t.status === "review_gate" ||
+        ((t.status === "in_progress" || t.status === "proposed") &&
+          /\b(review|audit|qa|gate|verify)\b|复审|验收|审查/i.test(`${t.title || ""} ${t.roleId || ""}`)) &&
+          doneCount > 0 &&
+          t.status === "in_progress"
+    );
+
+  if (hasReviewGate) {
+    stage = "in-review";
+  } else if (doneCount === tasks.length && projActivityState !== "running") {
+    stage = "completed";
+  } else if (
+    doneCount === 0 &&
+    projActivityState !== "running" &&
+    tasks.every((t) => t.status === "proposed")
+  ) {
+    stage = "todo";
+  } else {
+    stage = "in-progress";
+  }
+
+  return {
+    stage,
+    summary,
+    revision: String(tb?.version || `${doneCount}/${tasks.length}:${loopStatus}`),
+    total: tasks.length,
+    done: doneCount,
+  };
+}
 
 // 自动探测当前系统上真实生效的 Orca 用户数据目录（兼容大小写 `orca` / `Orca` 与自定义 `--user-data-dir`）
 function resolveOrcaUserDataDir(baseHome = HOME, env = process.env) {
@@ -400,7 +475,7 @@ async function startEmbeddedOrcaPrism({
       ? controller.subscribeBroadcast((event, payload) => broadcastSse(event, payload))
       : null;
 
-  const catalogJson = JSON.stringify(controller.getSidebarCatalog());
+  const catalogJson = JSON.stringify(controller.getSidebarCatalog()).replace(/</g, "\\u003c");
 
   function buildLoopbackWindowOrcaShim({ delegateModalToParent = false } = {}) {
     return `<script>
@@ -494,15 +569,16 @@ async function startEmbeddedOrcaPrism({
     ".svg": "image/svg+xml",
   };
 
-  function renderSurfaceHtml(kind, initialScheme = "light") {
+  function renderSurfaceHtml(kind, initialScheme = "light", initialLang = "en") {
     const htmlFile =
       kind === "sidebar"
         ? path.join(pluginDir, "panel", "sessions.html")
         : path.join(pluginDir, "panel", "nexus.html");
     let raw = fs.readFileSync(htmlFile, "utf8");
     const schemeCls = initialScheme === "dark" ? "dark" : "light";
+    const safeLang = String(initialLang || "").toLowerCase().startsWith("zh") ? "zh" : "en";
     raw = raw
-      .replace('<html lang="en">', `<html lang="en" class="${schemeCls}">`)
+      .replace('<html lang="en">', `<html lang="${safeLang}" data-mhh-lang="${safeLang}" class="${schemeCls}">`)
       .replace('<script src="./orcaCatalog.js"></script>', "")
       .replace(/\.\.\/media\//g, "/media/")
       .replace(/\.\/orcaNexusBridge\./g, "/panel/orcaNexusBridge.")
@@ -516,11 +592,13 @@ async function startEmbeddedOrcaPrism({
   const mediaBaseDir = resolveMediaDir(pluginDir);
   const panelBaseDir = path.join(pluginDir, "panel");
   const attachedTargets = new Map();
+  const scriptIdsByTarget = new Map();
   let browserClient = null;
   let activeDevToolsSig = "";
   let stopped = false;
 
   const server = http.createServer(async (req, res) => {
+    try {
     const hostHdr = String(req.headers.host || "");
     if (!/^127\.0\.0\.1:\d+$/.test(hostHdr)) {
       res.writeHead(403).end("Forbidden host");
@@ -547,9 +625,10 @@ async function startEmbeddedOrcaPrism({
         return;
       }
       const scheme = parsedUrl.searchParams.get("theme") === "dark" ? "dark" : "light";
+      const lang = parsedUrl.searchParams.get("lang") || "en";
       const kind = pathname === "/surface/sidebar" ? "sidebar" : "nexus";
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(renderSurfaceHtml(kind, scheme));
+      res.end(renderSurfaceHtml(kind, scheme, lang));
       return;
     }
 
@@ -595,6 +674,147 @@ async function startEmbeddedOrcaPrism({
       return;
     }
 
+    if (pathname === "/local-file" && req.method === "GET") {
+      if (parsedUrl.searchParams.get("token") !== sessionToken && req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      const reqOrigin = String(req.headers.origin || "");
+      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      const rawPath = String(parsedUrl.searchParams.get("path") || "").trim();
+      const wantMeta = parsedUrl.searchParams.get("meta") === "1";
+      const kind = String(parsedUrl.searchParams.get("kind") || "meta").toLowerCase();
+      if (!rawPath || !path.isAbsolute(rawPath)) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, exists: false }));
+        return;
+      }
+      let realPath = rawPath;
+      let st = null;
+      try {
+        realPath = fs.realpathSync.native(rawPath);
+        st = fs.statSync(realPath);
+      } catch {
+        res.writeHead(wantMeta ? 200 : 404, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: true, exists: false, isFile: false, isDirectory: false, realPath }));
+        return;
+      }
+      const isFile = Boolean(st?.isFile() && !st?.isDirectory());
+      const isDirectory = Boolean(st?.isDirectory());
+      const ext = path.extname(realPath).replace(/^\./, "").toLowerCase();
+      if (wantMeta || kind === "meta") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            exists: true,
+            isFile,
+            isDirectory,
+            realPath,
+            ext,
+            size: Number(st?.size) || 0,
+          })
+        );
+        return;
+      }
+      if (!isFile) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, isDirectory, error: "Not a regular file" }));
+        return;
+      }
+      const imageMimeMap = {
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        webp: "image/webp",
+        gif: "image/gif",
+        svg: "image/svg+xml",
+        ico: "image/x-icon",
+        bmp: "image/bmp",
+      };
+      if (kind === "image" && imageMimeMap[ext] && (Number(st.size) || 0) <= 25 * 1024 * 1024) {
+        try {
+          const bytes = fs.readFileSync(realPath);
+          res.writeHead(200, {
+            "Content-Type": imageMimeMap[ext],
+            "Content-Length": bytes.length,
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+          });
+          res.end(bytes);
+        } catch {
+          res.writeHead(500).end("Read failed");
+        }
+        return;
+      }
+      if (kind === "text") {
+        try {
+          const fd = fs.openSync(realPath, "r");
+          let readBytes = 0;
+          const cap = Math.min(Number(st.size) || 0, 96 * 1024);
+          const buf = Buffer.alloc(cap);
+          try {
+            readBytes = cap > 0 ? fs.readSync(fd, buf, 0, cap, 0) : 0;
+          } finally {
+            try { fs.closeSync(fd); } catch {}
+          }
+          const body = buf.subarray(0, readBytes).toString("utf8");
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              realPath,
+              ext,
+              truncated: (Number(st.size) || 0) > cap,
+              body,
+            })
+          );
+        } catch (err) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+        }
+        return;
+      }
+      res.writeHead(400).end("Unsupported kind");
+      return;
+    }
+
+    // [ZH] 通用文档/PPT/表格/文案/图片/代码语义差异端点（支持任意格式前后字词级对比，不限于代码）
+    // [EN] Universal Document / PPT / Sheet / Copywriting / Image / Code Semantic Diff endpoint
+    if (pathname === "/universal-diff" && req.method === "GET") {
+      if (parsedUrl.searchParams.get("token") !== sessionToken && req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      const reqOrigin = String(req.headers.origin || "");
+      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      const filePath = String(parsedUrl.searchParams.get("path") || "").trim();
+      const repoRoot = String(parsedUrl.searchParams.get("repoRoot") || "").trim();
+      const gitStatus = String(parsedUrl.searchParams.get("gitStatus") || "").trim();
+      const baseRef = String(parsedUrl.searchParams.get("baseRef") || "").trim();
+      const preferRawSource = parsedUrl.searchParams.get("rawSource") === "1";
+      if (!filePath || !path.isAbsolute(filePath)) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Invalid file path" }));
+        return;
+      }
+      try {
+        const diffRes = buildUniversalFileDiff({
+          filePath,
+          repoRoot,
+          gitStatus,
+          baseRef,
+          preferRawSource,
+        });
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(diffRes));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+      }
+      return;
+    }
+
     if (pathname === "/meta" && req.method === "GET") {
       if (parsedUrl.searchParams.get("token") !== sessionToken && req.headers["x-mhh-token"] !== sessionToken) {
         res.writeHead(403).end("Forbidden");
@@ -607,59 +827,384 @@ async function startEmbeddedOrcaPrism({
       const tasks = board.taskBoard?.tasks || [];
       const done = tasks.filter((t) => t.status === "done").length;
 
-      const mapSlimSession = (s, fallbackProjName = "", fallbackProjPath = "") => ({
-        id: s.id,
-        harness: s.harness,
-        title: s.title || s.id,
-        meta: s.meta || "",
-        projectName: s.projectName || fallbackProjName || "",
-        projectPath: s.projectPath || fallbackProjPath || "",
-        activityState: s.activityState || "",
-        gitDirtyCount: Number(s.gitDirtyCount) || 0,
-        memoryCount: Array.isArray(s.mergedSourceKeys) && s.mergedSourceKeys.length > 0 ? s.mergedSourceKeys.length + 1 : 0,
-        pinned: Boolean(s.pinned),
-        updatedAt: Number(s.updatedAt) || 0,
-      });
+      const rawSessionByKey = new Map(
+        (hubData.sessions || []).map((s) => [`${s.harness}:${s.id}`, s])
+      );
+      trackedLiveLogPaths.clear();
+      for (const fp of pinnedInspectorLogPaths) {
+        if (fp) trackedLiveLogPaths.add(fp);
+      }
+      for (const s of (hubData.sessions || []).slice(0, 12)) {
+        if (s?.filePath && (s.activityState === "running" || s.activityState === "needs_you" || trackedLiveLogPaths.size < 6)) {
+          trackedLiveLogPaths.add(s.filePath);
+        }
+      }
+      const liveCardByKey = new Map();
+      for (const c of [
+        ...(board.focusedProjectCards || []),
+        ...(board.liveCards || []),
+        ...(board.cards || []),
+      ]) {
+        if (c && c.harness && c.sessionId && !liveCardByKey.has(`${c.harness}:${c.sessionId}`)) {
+          liveCardByKey.set(`${c.harness}:${c.sessionId}`, c);
+        }
+      }
+      const projectSessionKeys = new Set();
+
+      const orcaPanes = controller.state.orcaPanes || [];
+      const mapSlimSession = (s, fallbackProjName = "", fallbackProjPath = "") => {
+        const key = `${s.harness}:${s.id}`;
+        const rawSess = rawSessionByKey.get(key) || s;
+        const liveCard = liveCardByKey.get(key) || null;
+        const effectiveProjPath = s.projectPath || fallbackProjPath || "";
+        const allVerifiedFiles = collectVerifiedSessionFiles(rawSess, effectiveProjPath);
+        const verifiedFiles = allVerifiedFiles.slice(0, 48);
+        const isMergedGroup = Array.isArray(s.mergedSourceKeys) && s.mergedSourceKeys.length > 0;
+        const matchedPane = orcaPanes.find(
+          (p) => p.nativeSessionId === s.id || (p.harness === s.harness && p.title && p.title === s.title)
+        );
+        const checklist = Array.isArray(liveCard?.checklist) ? liveCard.checklist : [];
+        const subs = Array.isArray(liveCard?.subagents) ? liveCard.subagents : [];
+        const runningSubs = subs.filter((x) => x.status === "running");
+        const useChecklist = checklist.length > 0;
+        const ringDone = useChecklist
+          ? checklist.filter((x) => x.status === "done" || x.status === "skipped").length
+          : runningSubs.length > 0
+            ? subs.filter((x) => x.status !== "running").length
+            : 0;
+        const ringTotal = useChecklist ? checklist.length : runningSubs.length > 0 ? subs.length : 0;
+        const allStepsCompleted =
+          useChecklist &&
+          ringDone >= ringTotal &&
+          !checklist.some((x) => x.status === "in_progress") &&
+          runningSubs.length === 0;
+        const activeStep =
+          checklist.find((x) => x.status === "in_progress")?.title ||
+          runningSubs[0]?.name ||
+          "";
+        const stepBadge = !allStepsCompleted && ringTotal > 0 ? `${ringDone}/${ringTotal}` : "";
+        const liveStepLine =
+          [stepBadge, activeStep].filter(Boolean).join(" · ") ||
+          (matchedPane?.state === "working" ? `Orca Live · ${matchedPane.title}` : "");
+        const phaseSummary =
+          allStepsCompleted && matchedPane?.state !== "working"
+            ? ""
+            : liveStepLine ||
+              rawSess.phasesLabel ||
+              (matchedPane?.state ? `Orca · ${matchedPane.state}` : "") ||
+              (typeof rawSess.latestFocus === "string" ? rawSess.latestFocus.slice(0, 64) : "");
+        return {
+          id: s.id,
+          harness: s.harness,
+          title: s.title || s.id,
+          meta: s.meta || "",
+          filePath: rawSess.filePath || s.filePath || "",
+          projectName: s.projectName || fallbackProjName || "",
+          projectPath: effectiveProjPath,
+          activityState: s.activityState || "",
+          livePaneState: matchedPane?.state || "",
+          hasLiveOrcaPane: Boolean(matchedPane),
+          allStepsCompleted,
+          phaseSummary,
+          isIdeAntigravity: isVsCodeAntigravityIdeTranscript(rawSess, rawSess.filePath || "", baseHome),
+          gitDirtyCount: Number(s.gitDirtyCount) || 0,
+          isMergedGroup,
+          memoryCount: isMergedGroup ? s.mergedSourceKeys.length + 1 : 0,
+          pinned: Boolean(s.pinned),
+          updatedAt: Number(s.updatedAt) || 0,
+          totalFileCount: allVerifiedFiles.length,
+          files: verifiedFiles,
+        };
+      };
 
       const realProjects = (sb.projects || [])
         .filter((p) => p && p.path)
         .map((p) => {
-          const sessions = (p.sessions || []).slice(0, 16).map((s) => mapSlimSession(s, p.name, p.path));
+          const sessions = (p.sessions || []).slice(0, 20).map((s) => {
+            projectSessionKeys.add(`${s.harness}:${s.id}`);
+            return mapSlimSession(s, p.name, p.path);
+          });
           let projAct = "";
           if (sessions.some((s) => s.activityState === "running")) projAct = "running";
           else if (sessions.some((s) => s.activityState === "needs_you")) projAct = "needs_you";
           else if (sessions.some((s) => s.activityState === "unread")) projAct = "unread";
+
+          let wfProjection = { stage: "", summary: "", revision: "", total: 0, done: 0 };
+          try {
+            const tb = getProjectTaskBoard({ projectPath: p.path, projectName: p.name, baseHome });
+            wfProjection = projectWorkflowToOrcaWorkspaceStage(tb, projAct);
+          } catch {}
+
+          let hasSharedMemory = false;
+          let govSummary = {
+            instructionLabels: [],
+            instructionAlignment: "none",
+            skillCount: 0,
+            skillConflictCount: 0,
+            provenanceCount: 0,
+            hasProtectedGate: false,
+          };
+          try {
+            const mp = resolveProjectMemoryPaths(p.path, p.name, baseHome);
+            hasSharedMemory = Boolean(mp?.memoryFile && fs.existsSync(mp.memoryFile));
+            const gov = inspectProjectGovernance({ projectPath: p.path, projectName: p.name, baseHome });
+            govSummary = {
+              instructionLabels: gov.instructions.map((i) => i.label),
+              instructionAlignment: gov.instructionAlignment,
+              skillCount: gov.skills.length,
+              skillConflictCount: gov.skillConflicts.length,
+              provenanceCount: gov.provenanceReceipts.length,
+              hasProtectedGate: gov.hasProtectedGate,
+            };
+          } catch {}
+
+          const gitFamily = resolveGitRepoFamily(p.path);
           return {
             id: p.id,
             name: p.name,
             path: p.path,
             folderBase: path.basename(p.path),
+            parentProjectId: "",
+            isGitRepo: gitFamily.isGitRepo,
+            isGitWorktree: gitFamily.isGitWorktree,
+            repoFamilyRoot: gitFamily.repoFamilyRoot || "",
+            repoFamilyName: gitFamily.repoFamilyName || "",
             harnesses: Array.isArray(p.harnesses) ? p.harnesses : [p.harness].filter(Boolean),
             dirtyCount: Number(p.git?.dirtyCount) || 0,
+            branch: p.git?.branch || "",
+            worktrees: Array.isArray(p.git?.worktrees) ? p.git.worktrees : [],
             activityState: projAct,
+            hasSharedMemory,
+            governance: govSummary,
+            workflowStage: wfProjection.stage,
+            workflowSummary: wfProjection.summary,
+            workflowRevision: wfProjection.revision,
             sessionCount: (p.sessions || []).length,
+            updatedAt: Math.max(0, ...sessions.map((s) => Number(s.updatedAt) || 0)),
             sessions,
           };
         });
 
-      const standaloneSessions = (sb.standaloneSessions || []).slice(0, 20).map((s) => mapSlimSession(s));
+      // 计算父子项目嵌套关系（如 `Still waters run Deep` -> `AI_Decade_Mastery_Lab`，与 VS Code 项目树 100% 同构）
+      for (const child of realProjects) {
+        const childNorm = normalizePath(child.path);
+        let bestParent = null;
+        for (const cand of realProjects) {
+          if (cand.id === child.id) continue;
+          const candNorm = normalizePath(cand.path);
+          if (candNorm && childNorm && isStrictSubpath(candNorm, childNorm)) {
+            if (!bestParent || candNorm.length > normalizePath(bestParent.path).length) {
+              bestParent = cand;
+            }
+          }
+        }
+        if (bestParent) child.parentProjectId = bestParent.id;
+      }
+
+      // 独立会话严格排除已归属任意项目的会话，杜绝与上方项目树重复
+      const standaloneSessions = (sb.standaloneSessions || [])
+        .filter((s) => s && !projectSessionKeys.has(`${s.harness}:${s.id}`) && !s.belongsToRealProject)
+        .slice(0, 24)
+        .map((s) => mapSlimSession(s));
 
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
       res.end(
         JSON.stringify({
           ok: true,
           seq: controller.state.seq,
+          focusedProjectId: board.focusedProject?.id || "",
+          focusedProjectPath: board.effectiveProjectPath || "",
           focusedProjectName: board.focusedProject?.name || "Workspace",
           workflowTotal: tasks.length,
           workflowDone: done,
+          focusedTaskBoard: board.taskBoard || { goal: "", version: "", tasks: [] },
+          focusedDeliverables: Array.isArray(board.studioDeliverables) ? board.studioDeliverables.slice(0, 8) : [],
+          focusedGitRadar: board.gitRadar || null,
           liveCount:
             (board.focusedProjectCards || []).filter((c) => c.activityState === "running").length +
             realProjects.filter((p) => p.activityState === "running").length,
           subagentPrefixes: collectInternalSubagentPrefixes(baseHome),
+          orcaWorkspaces: controller.state.orcaWorkspaceMap?.workspaces || [],
+          orcaPanes: controller.state.orcaPanes || [],
+          homeDir: baseHome,
+          ecosystemConsent: readEcosystemConsent(baseHome),
+          ecosystemSummary: readEcosystemIndex(baseHome)?.summary || null,
+          modelEffortCatalog: {
+            vendors: getDynamicVendorModelCatalog(baseHome),
+            efforts: THINKING_EFFORT_TIERS,
+          },
+          runtimeModelEffort:
+            typeof controller.getRuntimeModelEffortState === "function"
+              ? controller.getRuntimeModelEffortState()
+              : null,
           projects: realProjects,
           standaloneSessions,
         })
       );
+      return;
+    }
+
+    // [ZH] 右栏右下角内嵌项目终端执行端点（持久化各项目 cwd，绝不污染中栏原生会话舞台）
+    // [EN] Bottom-Right Docked Project Terminal execution endpoint (persists per-project cwd, zero Center-Stage PTY pollution)
+    if (pathname === "/terminal-exec" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      const reqOrigin = String(req.headers.origin || "");
+      if (reqOrigin) res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+
+      let rawBody = "";
+      for await (const chunk of req) {
+        rawBody += chunk.toString("utf8");
+        if (rawBody.length > 64 * 1024) {
+          res.writeHead(413).end("Payload too large");
+          return;
+        }
+      }
+
+      if (!server.__mhhTermCwdMap) server.__mhhTermCwdMap = new Map();
+      const cwdMap = server.__mhhTermCwdMap;
+
+      try {
+        const body = JSON.parse(rawBody || "{}");
+        const isSystemScope = body.scope === "system" || !body.projectPath;
+        const sessionKey = isSystemScope
+          ? "__system__"
+          : normalizePath(String(body.projectPath || baseHome)) || baseHome;
+        const fallbackDir =
+          !isSystemScope && fs.existsSync(sessionKey) && fs.statSync(sessionKey).isDirectory()
+            ? sessionKey
+            : baseHome;
+        const initialCwd = cwdMap.get(sessionKey) || fallbackDir;
+        const cmd = String(body.command || "").trim();
+
+        if (!cmd) {
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              cwd: initialCwd,
+              homeDir: baseHome,
+              stdout: "",
+              stderr: "",
+              exitCode: 0,
+              durationMs: 0,
+            })
+          );
+          return;
+        }
+
+        // [ZH] 内置处理 `cd` 目录切换并跨命令持久化（系统级 CLI 默认从 `~` 起步并记忆全盘任意目录跳转）
+        // [EN] Handle `cd` directory changes persistently (System CLI starts at `~` and remembers directory hops system-wide)
+        const cdMatch = cmd.match(/^cd(?:\s+(.+))?$/);
+        if (cdMatch) {
+          const rawTarget = String(cdMatch[1] || "~").trim().replace(/^['"]|['"]$/g, "");
+          const expanded =
+            rawTarget === "~"
+              ? baseHome
+              : rawTarget.startsWith("~/")
+                ? path.join(baseHome, rawTarget.slice(2))
+                : rawTarget === "-"
+                  ? cwdMap.get(`${sessionKey}:prev`) || initialCwd
+                  : rawTarget;
+          const resolved = path.resolve(initialCwd, expanded);
+          if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                cwd: initialCwd,
+                homeDir: baseHome,
+                stdout: "",
+                stderr: `cd: no such directory: ${rawTarget}\n`,
+                exitCode: 1,
+                durationMs: 1,
+              })
+            );
+            return;
+          }
+          const realNext = fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
+          if (cwdMap.size >= 32 && !cwdMap.has(sessionKey)) {
+            const oldestKey = cwdMap.keys().next().value;
+            if (oldestKey) cwdMap.delete(oldestKey);
+          }
+          cwdMap.set(`${sessionKey}:prev`, initialCwd);
+          cwdMap.set(sessionKey, realNext);
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              cwd: realNext,
+              homeDir: baseHome,
+              stdout: "",
+              stderr: "",
+              exitCode: 0,
+              durationMs: 1,
+            })
+          );
+          return;
+        }
+
+        const t0 = Date.now();
+        const userShell =
+          process.platform === "win32"
+            ? process.env.ComSpec || "cmd.exe"
+            : (process.env.SHELL && fs.existsSync(process.env.SHELL) && process.env.SHELL) ||
+              (fs.existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/sh");
+        const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", cmd] : ["-lc", cmd];
+        const extraSystemBins =
+          process.platform === "win32"
+            ? []
+            : [
+                path.join(baseHome, ".local", "bin"),
+                path.join(baseHome, ".bun", "bin"),
+                path.join(baseHome, ".cargo", "bin"),
+                "/opt/homebrew/bin",
+                "/opt/homebrew/sbin",
+                "/usr/local/bin",
+                "/Applications/Orca.app/Contents/Resources/bin",
+              ];
+        const mergedPath = [...extraSystemBins, String(process.env.PATH || "")]
+          .filter(Boolean)
+          .join(path.delimiter);
+
+        execFile(
+          userShell,
+          shellArgs,
+          {
+            cwd: initialCwd,
+            timeout: 25000,
+            maxBuffer: 256 * 1024,
+            env: {
+              ...process.env,
+              HOME: baseHome,
+              PATH: mergedPath,
+              TERM: "dumb",
+              CLICOLOR: "0",
+              FORCE_COLOR: "0",
+            },
+          },
+          (err, stdout, stderr) => {
+            const exitCode = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+            res.end(
+              JSON.stringify({
+                ok: !err,
+                cwd: initialCwd,
+                homeDir: baseHome,
+                stdout: String(stdout || "").slice(0, 96000),
+                stderr: String(stderr || (err && !stderr ? err.message : "") || "").slice(0, 48000),
+                exitCode,
+                durationMs: Date.now() - t0,
+              })
+            );
+          }
+        );
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+      }
       return;
     }
 
@@ -684,6 +1229,10 @@ async function startEmbeddedOrcaPrism({
         let out;
         if (name === "hub.sidebarMessage") {
           out = await controller.handleSidebarMessage(input || {});
+          if (input?.type === "openSession" && out?.domAction?.filePath) {
+            pinnedInspectorLogPaths.clear();
+            pinnedInspectorLogPaths.add(out.domAction.filePath);
+          }
         } else if (name === "hub.nexusMessage") {
           out = await controller.handleNexusMessage(input || {});
         } else if (name === "hub.sessionsRequest") {
@@ -746,6 +1295,14 @@ async function startEmbeddedOrcaPrism({
     }
 
     res.writeHead(404).end("Not found");
+    } catch (err) {
+      try {
+        if (!res.headersSent) {
+          res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        }
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      } catch {}
+    }
   });
 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -754,27 +1311,29 @@ async function startEmbeddedOrcaPrism({
 
   const stateDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
   const pidFile = path.join(stateDir, "daemon.pid");
-  if (writePidRecord) {
+
+  function isLiveEmbeddedOwnerInPidFile() {
+    if (!fs.existsSync(pidFile)) return false;
     try {
-      // 当内嵌插件接管时，温和退役旧版独立后台 orcaPrismDaemon 进程，杜绝双进程争抢同一 CDP 窗口
-      if (ownerKind === "embedded-plugin" && fs.existsSync(pidFile)) {
-        const prev = JSON.parse(fs.readFileSync(pidFile, "utf8"));
-        const prevPid = Number(prev?.pid);
-        if (
-          Number.isInteger(prevPid) &&
-          prevPid > 1 &&
-          prevPid !== process.pid &&
-          (!prev?.owner || prev.owner === "standalone-daemon")
-        ) {
-          if (process.platform !== "win32") {
-            execFile("/bin/ps", ["-o", "args=", "-p", String(prevPid)], { timeout: 1500 }, (err, stdout) => {
-              if (!err && /orcaPrismDaemon/i.test(String(stdout || ""))) {
-                try {
-                  process.kill(prevPid, "SIGTERM");
-                } catch {}
-              }
-            });
-          }
+      const cur = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+      if (cur?.owner === "embedded-plugin" && Number.isInteger(cur.pid) && cur.pid > 1 && cur.pid !== process.pid) {
+        process.kill(cur.pid, 0);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function ensurePidRecordClaimed() {
+    if (!writePidRecord) return;
+    if (ownerKind === "standalone-daemon" && isLiveEmbeddedOwnerInPidFile()) {
+      return;
+    }
+    try {
+      if (fs.existsSync(pidFile)) {
+        const cur = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+        if (cur?.pid === process.pid && cur?.owner === ownerKind && cur?.gatewayOrigin === gatewayOrigin) {
+          return;
         }
       }
       fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -796,45 +1355,180 @@ async function startEmbeddedOrcaPrism({
     } catch {}
   }
 
-  function buildClientBootstrapExpression() {
+  ensurePidRecordClaimed();
+
+  function readClientSourceAndHash() {
     const clientPath = resolveClientScriptPath(pluginDir);
     const clientSource = fs.readFileSync(clientPath, "utf8");
+    const buildHash = crypto.createHash("sha256").update(clientSource).digest("hex").slice(0, 16);
+    return { clientSource, buildHash, activeKey: `${sessionToken}:${buildHash}` };
+  }
+
+  function buildClientBootstrapExpression() {
+    const { clientSource, buildHash } = readClientSourceAndHash();
     const configPayload = {
       gatewayOrigin,
       token: sessionToken,
+      buildHash,
+      ownerKind,
       enableSse: Boolean(enableSse),
       subagentPrefixes: collectInternalSubagentPrefixes(baseHome),
     };
     return `(() => {\nwindow.__MHH_ORCA_PRISM_CONFIG__ = ${JSON.stringify(configPayload)};\n${clientSource}\n})();`;
   }
 
+  // [ZH] 检测 Orca 渲染层中 Multi-Harness Hub 插件是否处于启用态（若用户在 Orca 插件面板禁用或卸载，无需重启立刻一步到位恢复原生界面）
+  // [EN] Probe whether Multi-Harness Hub is enabled inside Orca's renderer plugin manager (enables 0-restart theme-like toggle)
+  const CHECK_PLUGIN_ENABLED_EXPR = `(async () => {
+    try {
+      const activeOwner = window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "";
+      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      const list = await window.api.plugins.list();
+      if (!Array.isArray(list)) return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      const hit = list.find((p) => p && (String(p.pluginKey || "").endsWith(".multi-harness-hub") || p.name === "Multi-Harness Hub"));
+      if (!hit) return { enabled: false, reason: "uninstalled", active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+      const st = String(hit.status || "").toLowerCase();
+      // 仅当用户在 Orca 插件面板显式禁用（enabled === false 或 status === "disabled"）或卸载时才触发卸载还原；
+      // 绝不将 worker 空闲/重启过渡态（"stopped" / "idle" / "starting" / "inactive"）误判为用户关闭插件！
+      const disabled = hit.enabled === false || st === "disabled";
+      return { enabled: !disabled, status: st, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner };
+    } catch {
+      return { enabled: true, active: window.__MHH_ORCA_PRISM_ACTIVE__ || "", activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "" };
+    }
+  })()`;
+
+  async function detachAndTeardownTarget(cdp, sessionId, targetId, { onlyIfOwned = false } = {}) {
+    const prevScriptId = scriptIdsByTarget.get(targetId);
+    if (prevScriptId) {
+      scriptIdsByTarget.delete(targetId);
+      await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: prevScriptId }, sessionId).catch(() => {});
+    }
+    const teardownExpr = onlyIfOwned
+      ? `if (typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function" && (!window.__MHH_ORCA_PRISM_CONFIG__ || window.__MHH_ORCA_PRISM_CONFIG__.gatewayOrigin === ${JSON.stringify(gatewayOrigin)})) { window.__MHH_ORCA_PRISM_TEARDOWN__(); }`
+      : `if (typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function") { window.__MHH_ORCA_PRISM_TEARDOWN__(); }`;
+    await cdp
+      .send(
+        "Runtime.evaluate",
+        {
+          expression: teardownExpr,
+          awaitPromise: false,
+        },
+        sessionId
+      )
+      .catch(() => {});
+    attachedTargets.delete(targetId);
+  }
+
   async function injectIntoPageSession(cdp, sessionId, targetId) {
     if (attachedTargets.has(targetId)) return;
-    attachedTargets.set(targetId, sessionId);
     try {
       await cdp.send("Page.enable", {}, sessionId);
       await cdp.send("Runtime.enable", {}, sessionId);
+      const statusProbe = await cdp
+        .send("Runtime.evaluate", { expression: CHECK_PLUGIN_ENABLED_EXPR, awaitPromise: true, returnByValue: true }, sessionId)
+        .catch(() => null);
+      if (statusProbe?.result?.value && statusProbe.result.value.enabled === false) {
+        await detachAndTeardownTarget(cdp, sessionId, targetId);
+        return;
+      }
+      if (
+        ownerKind === "standalone-daemon" &&
+        statusProbe?.result?.value?.active &&
+        statusProbe.result.value.activeOwner === "embedded-plugin"
+      ) {
+        return;
+      }
+      attachedTargets.set(targetId, sessionId);
       const expr = buildClientBootstrapExpression();
-      await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: expr }, sessionId).catch(() => {});
+      const added = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: expr }, sessionId).catch(() => null);
+      if (added?.identifier) {
+        scriptIdsByTarget.set(targetId, added.identifier);
+      }
       await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: false }, sessionId);
     } catch {
       attachedTargets.delete(targetId);
     }
   }
 
+  const trackedLiveLogPaths = new Set();
+  const pinnedInspectorLogPaths = new Set();
+
+  // [ZH] 跨端磁盘与终端同步脉冲指纹：同时追踪 VS Code Hub 配置、三家会话库增删改及当前活跃会话的实时 transcript/rollout 步进（<0.1ms O(1) stat）
+  // [EN] Cross-harness disk & live transcript sync pulse: tracks session create/delete/rename AND live step transitions (0/5 -> 5/5 auto-hide)
+  function computeCrossHarnessDiskPulse() {
+    const statSig = (p) => {
+      try {
+        const s = fs.statSync(p);
+        return `${Math.round(s.mtimeMs)}:${s.size}`;
+      } catch {
+        return "0";
+      }
+    };
+    const hubRoot = path.join(baseHome, ".multi-harness-hub");
+    const codexRoot = path.join(baseHome, ".codex");
+    const claudeProjects = path.join(baseHome, ".claude", "projects");
+    const agyRoot = path.join(baseHome, ".gemini", "antigravity");
+    const agyCliRoot = path.join(baseHome, ".gemini", "antigravity-cli");
+    const agyBrain = path.join(agyRoot, "brain");
+    const agyDb =
+      process.platform === "darwin"
+        ? path.join(baseHome, "Library", "Application Support", "Antigravity", "User", "globalStorage", "state.vscdb")
+        : path.join(baseHome, ".config", "Antigravity", "User", "globalStorage", "state.vscdb");
+    const projMemDir = path.join(hubRoot, "project-memory");
+    let projBucketSig = "0";
+    try {
+      if (fs.existsSync(projMemDir)) {
+        const buckets = fs.readdirSync(projMemDir).slice(0, 24);
+        projBucketSig = buckets.map((b) => `${b}:${statSig(path.join(projMemDir, b))}`).join(",");
+      }
+    } catch {}
+    const mergedWatchPaths = [...new Set([...pinnedInspectorLogPaths, ...trackedLiveLogPaths])].slice(0, 10);
+    const liveLogSigs = mergedWatchPaths.map((fp) => `${fp}=${statSig(fp)}`);
+    return [
+      statSig(path.join(hubRoot, "project-topology.json")),
+      statSig(path.join(hubRoot, "project-aliases.json")),
+      statSig(path.join(hubRoot, "model-effort-runtime.json")),
+      statSig(path.join(hubRoot, "deleted-antigravity-sessions.json")),
+      statSig(path.join(hubRoot, "session-groups.json")),
+      statSig(path.join(hubRoot, "single-session-memory.json")),
+      statSig(path.join(hubRoot, "path-remaps.json")),
+      statSig(path.join(hubRoot, "session-extra-files.json")),
+      statSig(path.join(hubRoot, "mergers-ledger.json")),
+      statSig(path.join(hubRoot, "orca-ecosystem-consent.json")),
+      statSig(path.join(hubRoot, "orca-inspector-turns")),
+      projBucketSig,
+      statSig(path.join(hubRoot, "memory")),
+      statSig(agyBrain),
+      statSig(path.join(agyRoot, "conversation_summaries.db")),
+      statSig(path.join(agyRoot, "conversation_summaries.db-wal")),
+      statSig(path.join(agyCliRoot, "conversation_summaries.db")),
+      statSig(path.join(agyCliRoot, "conversation_summaries.db-wal")),
+      statSig(agyDb),
+      statSig(`${agyDb}-wal`),
+      statSig(path.join(codexRoot, "state_5.sqlite")),
+      statSig(path.join(codexRoot, "state_5.sqlite-wal")),
+      statSig(path.join(codexRoot, "sessions")),
+      statSig(claudeProjects),
+      ...liveLogSigs,
+    ].join("|");
+  }
+
   let bareOrcaChecked = false;
   async function reconcileCdpConnection() {
     if (stopped) return { attachedCount: 0 };
-    // 若独立守护进程发现内嵌插件已正式接管 daemon.pid，则自动让出 CDP 控制权，避免重复注入
-    if (writePidRecord && ownerKind === "standalone-daemon" && fs.existsSync(pidFile)) {
-      try {
-        const cur = JSON.parse(fs.readFileSync(pidFile, "utf8"));
-        if (cur?.owner === "embedded-plugin" && Number.isInteger(cur.pid) && cur.pid !== process.pid) {
-          process.kill(cur.pid, 0);
-          return { attachedCount: 0, reason: "yielded_to_embedded_plugin" };
-        }
-      } catch {}
+    // 若独立守护进程发现内嵌插件已正式接管 daemon.pid，则立即静默让出 CDP 控制权（不触发页面 teardown，也不触发 launchd 重启风暴）
+    if (writePidRecord && ownerKind === "standalone-daemon" && isLiveEmbeddedOwnerInPidFile()) {
+      if (browserClient) {
+        try {
+          browserClient.close();
+        } catch {}
+        browserClient = null;
+      }
+      attachedTargets.clear();
+      scriptIdsByTarget.clear();
+      return { attachedCount: 0, reason: "yielded_to_embedded_plugin" };
     }
+    ensurePidRecordClaimed();
     const info = readOrcaDevToolsPortInfo(effectiveUserDataDir, baseHome);
     if (!info) {
       if (autoPromptBareOrca && !bareOrcaChecked) {
@@ -878,13 +1572,31 @@ async function startEmbeddedOrcaPrism({
               .send(
                 "Runtime.evaluate",
                 {
-                  expression: `window.__MHH_ORCA_PRISM_ACTIVE__ === ${JSON.stringify(sessionToken)}`,
+                  expression: CHECK_PLUGIN_ENABLED_EXPR,
+                  awaitPromise: true,
                   returnByValue: true,
                 },
                 sid
               )
               .catch(() => null);
-            if (!probe?.result?.value) {
+            const val = probe?.result?.value;
+            if (val && val.enabled === false) {
+              await detachAndTeardownTarget(browserClient, sid, t.targetId);
+              continue;
+            }
+            if (ownerKind === "standalone-daemon" && val?.active && val.activeOwner === "embedded-plugin") {
+              attachedTargets.delete(t.targetId);
+              continue;
+            }
+            const { activeKey: expectedActiveKey } = readClientSourceAndHash();
+            if (!val || val.active !== expectedActiveKey) {
+              const prevScriptId = scriptIdsByTarget.get(t.targetId);
+              if (prevScriptId) {
+                scriptIdsByTarget.delete(t.targetId);
+                await browserClient
+                  .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: prevScriptId }, sid)
+                  .catch(() => {});
+              }
               attachedTargets.delete(t.targetId);
             } else {
               continue;
@@ -897,6 +1609,7 @@ async function startEmbeddedOrcaPrism({
             await injectIntoPageSession(browserClient, attached.sessionId, t.targetId);
           }
         }
+        if (attachedTargets.size > 0) bareOrcaChecked = false;
         return { attachedCount: attachedTargets.size, port: info.port };
       } catch {
         browserClient.close();
@@ -921,7 +1634,9 @@ async function startEmbeddedOrcaPrism({
       }
     } catch {}
 
-    if (attachedTargets.size === 0 && autoPromptBareOrca && !bareOrcaChecked) {
+    if (attachedTargets.size > 0) {
+      bareOrcaChecked = false;
+    } else if (autoPromptBareOrca && !bareOrcaChecked) {
       bareOrcaChecked = true;
       maybePromptAndRelaunchBareOrca({ baseHome });
     }
@@ -930,11 +1645,42 @@ async function startEmbeddedOrcaPrism({
   }
 
   let watchTimer = null;
+  let lastDiskPulseSig = computeCrossHarnessDiskPulse();
+  let lastOrcaPanesSig = "";
+  let lastOrcaPanesPollAt = 0;
+  let lastCdpReconcileAt = 0;
+  async function checkExternalSyncPulse() {
+    if (stopped || sseClients.size === 0) return;
+    try {
+      const nextPulse = computeCrossHarnessDiskPulse();
+      const now = Date.now();
+      if (now - lastOrcaPanesPollAt >= 2400) {
+        lastOrcaPanesPollAt = now;
+        await controller.refreshOrcaPanes();
+      }
+      const panesSig = (controller.state.orcaPanes || [])
+        .map((p) => `${p.terminalId}:${p.harness}:${p.state}:${p.title}`)
+        .join("|");
+      if (nextPulse !== lastDiskPulseSig || panesSig !== lastOrcaPanesSig) {
+        lastDiskPulseSig = nextPulse;
+        lastOrcaPanesSig = panesSig;
+        controller.invalidateAllCaches?.();
+        controller.bumpState({ source: "crossHarnessSync" });
+      }
+    } catch {}
+  }
+
   if (autoAttach) {
     await reconcileCdpConnection();
+    lastCdpReconcileAt = Date.now();
     watchTimer = setInterval(() => {
-      void reconcileCdpConnection();
-    }, 1800);
+      const now = Date.now();
+      if (now - lastCdpReconcileAt >= 1800) {
+        lastCdpReconcileAt = now;
+        void reconcileCdpConnection();
+      }
+      void checkExternalSyncPulse();
+    }, 950);
     if (typeof watchTimer.unref === "function") watchTimer.unref();
   }
 
@@ -951,7 +1697,13 @@ async function startEmbeddedOrcaPrism({
       stopped = true;
       if (watchTimer) clearInterval(watchTimer);
       if (typeof unsubscribeController === "function") unsubscribeController();
-      if (browserClient) browserClient.close();
+      if (browserClient && !browserClient.closed) {
+        const onlyIfOwned = ownerKind !== "embedded-plugin";
+        for (const [tid, sid] of Array.from(attachedTargets.entries())) {
+          await detachAndTeardownTarget(browserClient, sid, tid, { onlyIfOwned });
+        }
+        browserClient.close();
+      }
       for (const c of sseClients) {
         try {
           c.end();

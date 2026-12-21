@@ -1491,6 +1491,24 @@ function unregisterCustomProject(projectPath, baseHome = HOME) {
   );
 }
 
+// 清理已被永久删除或归档的会话在项目拓扑中的手工归属覆盖记录
+// Clear manual project-assignment override when a session is permanently deleted
+function clearSessionOverride({ harness, sessionId, baseHome = HOME } = {}) {
+  const hid = String(harness || "").trim();
+  const sid = String(sessionId || "").trim();
+  if (!hid || !sid) return false;
+  const sKey = `${hid}:${sid}`;
+  return Boolean(
+    _mutateProjectTopology(baseHome, (topo) => {
+      if (topo.sessionOverrides && Object.prototype.hasOwnProperty.call(topo.sessionOverrides, sKey)) {
+        delete topo.sessionOverrides[sKey];
+        return true;
+      }
+      return false;
+    })
+  );
+}
+
 module.exports = {
   INTENT_META,
   resolveProjectMemoryPaths,
@@ -1517,4 +1535,5 @@ module.exports = {
   syncProjectFoldersOnDisk,
   hideProjectInTopology,
   assignSessionToProject,
+  clearSessionOverride,
 };

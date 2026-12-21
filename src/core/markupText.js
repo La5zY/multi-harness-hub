@@ -65,4 +65,65 @@ function markupToText(source, article = false) {
   return parts.join("");
 }
 
-module.exports = { markupToText, withoutMarkupComments };
+// 统一剥离三家模型运行期混入正文或思维链的内部引用与系统信封标签（严格避开围栏代码块与代码泛型如 Promise<Result>）
+function stripVendorInternalMarkup(raw, { convertCodexFileCitations = true, unwrapVoiceTranscript = true } = {}) {
+  if (typeof raw !== "string" || !raw) return "";
+
+  // 将围栏代码块暂存，防止误删技术文档或代码片段中讨论标签的原文
+  const codeBlocks = [];
+  let text = raw.replace(/```[\s\S]*?(?:```|$)/g, (block) => {
+    const idx = codeBlocks.push(block) - 1;
+    return `\u0000MHH_CODE_BLOCK_${idx}\u0000`;
+  });
+
+  if (unwrapVoiceTranscript && text.includes("<voice_instructions>")) {
+    text = text.replace(/<voice_instructions\b[^>]*>[\s\S]*?(?:<\/voice_instructions>|$)/gi, "");
+  }
+  if (unwrapVoiceTranscript && text.includes("<talker_agent_context>")) {
+    text = text.replace(/<talker_agent_context\b[^>]*>([\s\S]*?)(?:<\/talker_agent_context>|$)/gi, (_all, inner) => {
+      const spoken = [];
+      for (const line of String(inner || "").split(/\r?\n/)) {
+        const um = /\buser:\s*"([^"]+)"/i.exec(line.trim());
+        if (um && um[1].trim()) spoken.push(um[1].trim());
+      }
+      return spoken.join("\n");
+    });
+  }
+
+  // 1) OpenAI / Codex 记忆溯源引用块（含流式未闭合尾块与孤立闭合标签）与私有区引用控制符
+  text = text
+    .replace(/<oai-mem-citation\b[^>]*>[\s\S]*?(?:<\/oai-mem-citation>|$)/gi, "")
+    .replace(/<\/?oai-mem-citation\b[^>]*>/gi, "")
+    .replace(/\ue200[\s\S]*?\ue201/g, "");
+
+  // 2) Codex 内联文件引用指令 `:codex-file-citation{path="/abs/file" ...}` -> 标准可点击 Markdown 文件链接
+  if (convertCodexFileCitations && text.includes(":codex-file-citation{")) {
+    text = text.replace(/:codex-file-citation\{([^}]*)\}/g, (full, attrs) => {
+      const pm = /\bpath="([^"]+)"/i.exec(attrs || "");
+      if (!pm || !pm[1]) return "";
+      const fp = pm[1].trim();
+      const base = fp.split(/[\\/]/).filter(Boolean).pop() || fp;
+      const uri = fp.startsWith("file://") ? fp : `file://${fp.startsWith("/") ? "" : "/"}${fp}`;
+      return `[${base}](${uri})`;
+    });
+  }
+
+  // 3) 各家已知内部系统信封标签（仅精确匹配已知系统标签名，绝不触碰 Promise<Result> / Vec<T> 等代码泛型）
+  text = text
+    .replace(/<system-reminder\b[^>]*>[\s\S]*?(?:<\/system-reminder>|$)/gi, "")
+    .replace(/<antml:[a-z0-9_:-]+\b[^>]*>[\s\S]*?(?:<\/antml:[a-z0-9_:-]+>|$)/gi, "")
+    .replace(/<local-command-(?:caveat|stdout|stderr)\b[^>]*>[\s\S]*?(?:<\/local-command-(?:caveat|stdout|stderr)>|$)/gi, "")
+    .replace(
+      /<(?:USER_SETTINGS_CHANGE|ADDITIONAL_METADATA|EPHEMERAL_MESSAGE|CONTEXT_SUMMARY|SYSTEM_MESSAGE|environment_context|permissions\s+instructions|collaboration_mode|skills_instructions|app-context|multi_agent_role|multi_agent_mode|model_catalog_change|guardian_[a-z_]+|subagent_notification|turn_aborted)\b[^>]*>[\s\S]*?(?:<\/(?:USER_SETTINGS_CHANGE|ADDITIONAL_METADATA|EPHEMERAL_MESSAGE|CONTEXT_SUMMARY|SYSTEM_MESSAGE|environment_context|permissions\s+instructions|collaboration_mode|skills_instructions|app-context|multi_agent_role|multi_agent_mode|model_catalog_change|guardian_[a-z_]+|subagent_notification|turn_aborted)>|$)/gi,
+      ""
+    );
+
+  // 还原围栏代码块
+  if (codeBlocks.length > 0) {
+    text = text.replace(/\u0000MHH_CODE_BLOCK_(\d+)\u0000/g, (_m, idx) => codeBlocks[Number(idx)] ?? "");
+  }
+
+  return text.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+module.exports = { markupToText, withoutMarkupComments, stripVendorInternalMarkup };

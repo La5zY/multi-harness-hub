@@ -4,11 +4,34 @@
   "execution": "trusted-worker",
   "id": "multi-harness-hub",
   "name": "Multi-Harness Hub",
-  "version": "2.5.1",
-  "description": "Visual multi-agent Workflow board with in-place step reassignment, cross-harness Agent Sessions, SHARED_MEMORY.md sync, 42-tool MCP server, AI Briefing, and Liquid Glass themes.",
+  "version": "2.5.2",
+  "description": "Unify Antigravity, OpenAI Codex & Claude Code in one spatial workbench: 3D Pixel Prism project/session tree, real-time Chain-of-Thought, in-session cross-vendor relay, visual Workflow DAG, 7D memory mergers, semantic Office/PDF/Code diff, duplex voice, 42-tool MCP & Liquid Glass themes. | 在同一工作台无缝统御三家旗舰 AI 智能体：统一项目与会话树、实时思维链、同会话跨厂续接、可视化工作流、七维记忆并购、全格式语义对比、双工语音与 42 工具 MCP。",
+  "author": {
+    "name": "La5zY",
+    "url": "https://github.com/La5zY"
+  },
   "license": "MIT",
   "repository": "https://github.com/La5zY/multi-harness-hub",
+  "homepage": "https://github.com/La5zY/orca-multi-harness-hub",
   "icon": "orca-plugin/media/hub-icon.png",
+  "cover": {
+    "path": "orca-plugin/assets/cover.png",
+    "alt": "Multi-Harness Hub — Unified 3-Vendor Spatial Workbench for Antigravity, OpenAI Codex, and Claude Code"
+  },
+  "screenshots": [
+    {
+      "path": "orca-plugin/assets/orca-workbench-dark.png",
+      "alt": "Liquid Glass Dark 3-column workbench with 3D Pixel Prism tree, live Chain-of-Thought, and Visual Workflow DAG",
+      "caption": "Liquid Glass Dark · Unified tree, live Chain-of-Thought & Visual Workflow DAG",
+      "theme": "dark"
+    },
+    {
+      "path": "orca-plugin/assets/orca-workbench-light.png",
+      "alt": "Liquid Glass Light workbench with in-session split Markdown/Code reader and collapsible Session Files Explorer",
+      "caption": "Liquid Glass Light · Split-pane reader & collapsible Session Files Explorer",
+      "theme": "light"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -34,7 +57,7 @@
     "commands": [
       {
         "id": "hub.toggleNexusDeck",
-        "title": "Multi-Harness Hub: Toggle Center Stage Nexus & Briefing",
+        "title": "Multi-Harness Hub: Toggle Right-Sidebar Nexus & Workflow",
         "when": "global"
       },
       {
@@ -72,7 +95,7 @@
       {
         "id": "nexus",
         "title": "Nexus & Workflow",
-        "icon": "activity",
+        "icon": "layers",
         "entry": "orca-plugin/panel/nexus.html"
       }
     ],
