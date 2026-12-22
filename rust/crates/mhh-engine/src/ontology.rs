@@ -255,14 +255,28 @@ impl Drop for Stmt {
 pub fn resolve_orca_app_data_dir(base_home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
-        base_home
-            .join("Library")
-            .join("Application Support")
-            .join("Orca")
+        let app_sup = base_home.join("Library").join("Application Support");
+        let lower = app_sup.join("orca");
+        let upper = app_sup.join("Orca");
+        if lower.join("ai-vault").is_dir() || lower.join("agent-session-domain.db").is_file() {
+            return lower;
+        }
+        if upper.is_dir() {
+            return upper;
+        }
+        lower
     }
     #[cfg(not(target_os = "macos"))]
     {
-        base_home.join(".config").join("Orca")
+        let lower = base_home.join(".config").join("orca");
+        let upper = base_home.join(".config").join("Orca");
+        if lower.join("ai-vault").is_dir() || lower.join("agent-session-domain.db").is_file() {
+            return lower;
+        }
+        if upper.is_dir() {
+            return upper;
+        }
+        lower
     }
 }
 
@@ -696,10 +710,33 @@ pub fn read_orca_domain_session_turns(base_home: &Path, session_lookup_id: &str)
 
 fn is_raw_subagent_placeholder_title(title: &str) -> bool {
     let trimmed = title.trim();
-    let Some(hex_part) = trimmed.strip_prefix("Antigravity ") else {
-        return false;
-    };
-    hex_part.len() == 8 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+    for prefix in ["Antigravity ", "Claude ", "Codex "] {
+        if let Some(hex_part) = trimmed.strip_prefix(prefix) {
+            if hex_part.len() == 8 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return true;
+            }
+        }
+    }
+    matches!(
+        trimmed,
+        "Reply with PONG only."
+            | "Reply with the single word PONG."
+            | "Reply PONG"
+            | "PONG"
+    )
+}
+
+fn extract_brain_uuid_prefix8_from_path(file_path: &str) -> Option<String> {
+    for marker in ["/brain/", "/conversations/"] {
+        if let Some(idx) = file_path.find(marker) {
+            let after = &file_path[idx + marker.len()..];
+            let seg = after.split(['/', '.']).next().unwrap_or("");
+            if seg.len() >= 8 && seg.as_bytes()[..8].iter().all(|b| b.is_ascii_hexdigit()) {
+                return Some(seg[..8].to_ascii_lowercase());
+            }
+        }
+    }
+    None
 }
 
 /// [ZH] 事务级对齐 Orca `ai-vault`（`session-search.sqlite` + `session-parse-cache.v10.sqlite`）与 Antigravity `conversation_summaries.db`
@@ -946,21 +983,34 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
         }
     }
 
-    // 2) 同步修正 `ai-vault/session-parse-cache.v10.sqlite`，防止 Orca 后台重扫时将旧路径/信封标题覆盖回来
+    // 2) 同步修正 `ai-vault/session-parse-cache.v10.sqlite`：
+    //    关键架构约束：对内部子代理行绝不能 `DELETE FROM rows`（删除会导致 Orca 下次轮询发生缓存未命中而重新解析回 `Unknown location`），
+    //    必须保留文件 `(path, mtime_ms, size_bytes)` 并将 `session` 设为 `'null'` 墓碑值，使 Orca 原生解析缓存永久命中空结果！
     let parse_cache_path = vault_dir.join("session-parse-cache.v10.sqlite");
     if let Some(pconn) = SqliteConn::open_read_write(&parse_cache_path, 500) {
         let mut row_patches: Vec<(String, String)> = Vec::new();
         let mut scope_patches: Vec<(String, String)> = Vec::new();
-        let mut cache_deletes: Vec<String> = Vec::new();
+        let mut cache_null_tombstones: Vec<String> = Vec::new();
 
         if let Some(rsel) = Stmt::prepare(&pconn, "SELECT path, session FROM rows") {
             unsafe {
                 while sqlite3_step(rsel.ptr) == SQLITE_ROW {
                     let r_path = rsel.col_str(0);
                     let r_json = rsel.col_str(1);
+                    if r_json.trim() == "null" {
+                        continue;
+                    }
+                    let path_pref8 = extract_brain_uuid_prefix8_from_path(&r_path).unwrap_or_default();
+                    if !path_pref8.is_empty() && subagent_prefixes.contains(&path_pref8) {
+                        cache_null_tombstones.push(r_path);
+                        continue;
+                    }
                     let Ok(mut parsed) = parse_json(&r_json) else {
                         continue;
                     };
+                    if matches!(parsed, JsonValue::Null) {
+                        continue;
+                    }
                     let sid = parsed
                         .get("sessionId")
                         .or_else(|| parsed.get("session_id"))
@@ -970,12 +1020,8 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     let pref8 = if sid.len() >= 8 {
                         sid[..8].to_ascii_lowercase()
                     } else {
-                        String::new()
+                        path_pref8
                     };
-                    if !pref8.is_empty() && subagent_prefixes.contains(&pref8) {
-                        cache_deletes.push(r_path);
-                        continue;
-                    }
                     let cur_cwd = parsed
                         .get("cwd")
                         .and_then(|v| v.as_str())
@@ -986,6 +1032,12 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
+                    if (!pref8.is_empty() && subagent_prefixes.contains(&pref8))
+                        || is_raw_subagent_placeholder_title(&cur_title)
+                    {
+                        cache_null_tombstones.push(r_path);
+                        continue;
+                    }
                     let auth = if !pref8.is_empty() {
                         session_map_by_id8.get(&pref8)
                     } else {
@@ -1007,6 +1059,7 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                             })
                             .or_else(|| remap_legacy_cwd(&cur_cwd));
                         if let Some(nc) = target_cwd {
+                            scope_patches.push((r_path.clone(), nc.clone()));
                             if nc != cur_cwd.trim_end_matches('/') {
                                 obj.insert("cwd".to_string(), JsonValue::Str(nc.clone()));
                                 if obj.contains_key("cwdKey") {
@@ -1025,6 +1078,12 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                                     obj.insert("title".to_string(), JsonValue::Str(at.clone()));
                                     mutated = true;
                                 }
+                            } else {
+                                let (cleaned, _) = extract_clean_human_title(&cur_title);
+                                if !cleaned.is_empty() && cleaned != cur_title {
+                                    obj.insert("title".to_string(), JsonValue::Str(cleaned));
+                                    mutated = true;
+                                }
                             }
                         }
                     }
@@ -1041,19 +1100,36 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                 while sqlite3_step(ssel.ptr) == SQLITE_ROW {
                     let s_path = ssel.col_str(0);
                     let s_cwd = ssel.col_str(1);
-                    if let Some(nc) = remap_legacy_cwd(&s_cwd) {
-                        scope_patches.push((s_path, nc));
+                    let auth_cwd = extract_brain_uuid_prefix8_from_path(&s_path)
+                        .and_then(|p8| session_map_by_id8.get(&p8))
+                        .and_then(|(ap, _)| {
+                            if !ap.is_empty()
+                                && !ap.ends_with("/.multi-harness-hub/Conversations")
+                                && Path::new(ap).is_dir()
+                            {
+                                Some(ap.clone())
+                            } else {
+                                None
+                            }
+                        });
+                    let target = auth_cwd.or_else(|| remap_legacy_cwd(&s_cwd));
+                    if let Some(nc) = target {
+                        if nc != s_cwd.trim_end_matches('/') {
+                            scope_patches.push((s_path, nc));
+                        }
                     }
                 }
             }
         }
 
-        if (!cache_deletes.is_empty() || !row_patches.is_empty() || !scope_patches.is_empty())
+        if (!cache_null_tombstones.is_empty() || !row_patches.is_empty() || !scope_patches.is_empty())
             && pconn.exec("BEGIN IMMEDIATE;")
         {
-            if let Some(cdel) = Stmt::prepare(&pconn, "DELETE FROM rows WHERE path = ?1") {
-                for p in &cache_deletes {
-                    if cdel.bind_str(1, p) && cdel.step_done() {
+            if let Some(ctomb) =
+                Stmt::prepare(&pconn, "UPDATE rows SET session = 'null' WHERE path = ?1")
+            {
+                for p in &cache_null_tombstones {
+                    if ctomb.bind_str(1, p) && ctomb.step_done() {
                         parse_cache_updated += pconn.changes();
                     }
                 }
@@ -1066,11 +1142,12 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     }
                 }
             }
-            if let Some(supd) =
-                Stmt::prepare(&pconn, "UPDATE scope_cwds SET cwd = ?1 WHERE path = ?2")
-            {
+            if let Some(supd) = Stmt::prepare(
+                &pconn,
+                "INSERT INTO scope_cwds(path, cwd) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET cwd = excluded.cwd",
+            ) {
                 for (p, nc) in &scope_patches {
-                    if supd.bind_str(1, nc) && supd.bind_str(2, p) && supd.step_done() {
+                    if supd.bind_str(1, p) && supd.bind_str(2, nc) && supd.step_done() {
                         parse_cache_updated += pconn.changes();
                     }
                 }

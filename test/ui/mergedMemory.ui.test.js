@@ -82,8 +82,8 @@ async function verify(browser, home) {
     if (pathname === "/") return route.fulfill({ contentType: "text/html",
       body: '<body style="margin:0"><iframe style="width:100%; height:100vh; border:0" src="/panel"></iframe>' });
     if (pathname === "/panel") return route.fulfill({ contentType: "text/html", body: webview.html });
-    if (pathname === "/mergedMemory.js" || pathname === "/mergedMemory.css") {
-      const filename = pathname === "/mergedMemory.js" ? "mergedMemory.js" : "mergedMemory.css";
+    if (pathname === "/mergedMemoryWebview.js" || pathname === "/mergedMemory.css") {
+      const filename = pathname === "/mergedMemoryWebview.js" ? "mergedMemoryWebview.js" : "mergedMemory.css";
       return route.fulfill({ path: path.join(__dirname, "../..", "media", filename) });
     }
     return route.abort();

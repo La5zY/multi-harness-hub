@@ -12,7 +12,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
-const { createOrcaHubController } = require("../orca-plugin/src/workerCore");
+const { createOrcaHubController } = require("../host/workerCore");
 const {
   resolveOrcaUserDataDir,
   readOrcaDevToolsPortInfo,
@@ -24,14 +24,14 @@ const {
   triggerDetachedOrcaRelaunch,
   maybePromptAndRelaunchBareOrca,
   startEmbeddedOrcaPrism,
-} = require("../orca-plugin/src/embeddedPrismHost");
-const { HOME } = require("../src/core/workspacePaths");
+} = require("../host/embeddedPrismHost");
+const { HOME } = require("../../src/core/workspacePaths");
 
 function resolveStandalonePluginDir() {
   if (fs.existsSync(path.join(__dirname, "panel", "orcaPrismClient.js"))) {
     return __dirname;
   }
-  return path.join(path.resolve(__dirname, ".."), "orca-plugin");
+  return path.resolve(__dirname, "..");
 }
 const PLUGIN_DIR = resolveStandalonePluginDir();
 

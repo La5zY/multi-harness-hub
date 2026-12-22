@@ -692,19 +692,26 @@ async function maybePromptAndRelaunchBareOrca({
   });
 }
 
-// 定位客户端注入脚本 `orcaPrismClient.js`（同时支持打包在 `orca-plugin/panel/` 内与源码 `orca-prism/` 目录）
+// 定位客户端注入脚本 `orcaPrismClient.js`（同时支持独立打包包内 `panel/` 与源码 `orca/prism/` 目录）
 function resolveClientScriptPath(pluginDir) {
   const candidates = [
     path.join(pluginDir, "panel", "orcaPrismClient.js"),
+    path.resolve(pluginDir, "..", "prism", "orcaPrismClient.js"),
+    path.resolve(pluginDir, "prism", "orcaPrismClient.js"),
     path.resolve(pluginDir, "..", "orca-prism", "orcaPrismClient.js"),
   ];
   return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 }
 
-// 定位静态媒体资源目录（同时支持独立发行的 `orca-plugin/media` 与开发仓 `media/`）
+// 定位静态媒体资源目录（同时支持独立发行包 `media/` 与源码仓 `media/`）
 function resolveMediaDir(pluginDir) {
-  const inPlugin = path.join(pluginDir, "media");
-  if (fs.existsSync(inPlugin)) return inPlugin;
+  for (const cand of [
+    path.join(pluginDir, "media"),
+    path.resolve(pluginDir, "..", "media"),
+    path.resolve(pluginDir, "..", "..", "media"),
+  ]) {
+    if (fs.existsSync(cand)) return cand;
+  }
   return path.resolve(pluginDir, "..", "media");
 }
 
@@ -1492,6 +1499,25 @@ async function startEmbeddedOrcaPrism({
           };
         });
 
+      const orcaWsList = controller.state.orcaWorkspaceMap?.workspaces || [];
+      const orcaWsById = new Map(
+        orcaWsList.filter((w) => w?.workspaceId).map((w) => [String(w.workspaceId), w])
+      );
+      const orcaRepoIdByNormPath = new Map();
+      for (const w of orcaWsList) {
+        if (w?.path && w?.repoId) {
+          orcaRepoIdByNormPath.set(normalizePath(w.path).toLowerCase(), String(w.repoId));
+        }
+      }
+      for (const p of realProjects) {
+        const normP = p.path ? normalizePath(p.path).toLowerCase() : "";
+        const normFam = p.repoFamilyRoot ? normalizePath(p.repoFamilyRoot).toLowerCase() : "";
+        p.orcaRepoId =
+          orcaRepoIdByNormPath.get(normP) ||
+          (normFam ? orcaRepoIdByNormPath.get(normFam) : "") ||
+          "";
+      }
+
       // 融入 Orca 原生 `agent-session-domain.db` 专属会话（在 Apple Team-ID 签名 Electron 宿主内自动通过共享 `mhh-core.sock` Unix Socket <0.35ms 调用 Rust 引擎）
       const [orcaDomainSessions, asyncSubPrefixes, curFsPulse] = await Promise.all([
         rustBridge.readOrcaDomainSessionsAsync(baseHome),
@@ -1510,29 +1536,38 @@ async function startEmbeddedOrcaPrism({
             .filter((p) => p.path)
             .map((p) => [normalizePath(p.path).toLowerCase(), p])
         );
-        const orcaWsList = controller.state.orcaWorkspaceMap?.workspaces || [];
         for (const ds of orcaDomainSessions) {
           if (!ds?.id || !ds?.harness) continue;
           const exactKey = `${ds.harness}:${ds.id}`;
           const id8Key = `${ds.harness}:${String(ds.id).slice(0, 8).toLowerCase()}`;
           if (projectSessionKeys.has(exactKey) || seenId8.has(id8Key)) continue;
-          const normDsPath = ds.projectPath ? normalizePath(ds.projectPath).toLowerCase() : "";
-          if (!normDsPath || !fs.existsSync(ds.projectPath)) continue;
+
+          // 优先通过精确 `orcaWorkspaceId`（如 `repoId::/path::workspace:uuid` -> `基本问题`）映射真实子工作区目录与 repoId
+          const exactWsHit = ds.orcaWorkspaceId ? orcaWsById.get(String(ds.orcaWorkspaceId)) || null : null;
+          const effectiveDsPath = exactWsHit?.path || ds.projectPath || "";
+          const normDsPath = effectiveDsPath ? normalizePath(effectiveDsPath).toLowerCase() : "";
+          if (!normDsPath || !fs.existsSync(effectiveDsPath)) continue;
 
           let targetProj = projByNormPath.get(normDsPath) || null;
           if (!targetProj) {
-            const wsHit = orcaWsList.find(
-              (w) => w?.path && normalizePath(w.path).toLowerCase() === normDsPath
-            );
-            const fam = resolveGitRepoFamily(ds.projectPath);
-            const folderBase = path.basename(ds.projectPath) || ds.projectPath;
+            const wsHit =
+              exactWsHit ||
+              orcaWsList.find((w) => w?.path && normalizePath(w.path).toLowerCase() === normDsPath) ||
+              null;
+            const fam = resolveGitRepoFamily(effectiveDsPath);
+            const normFam = fam.repoFamilyRoot ? normalizePath(fam.repoFamilyRoot).toLowerCase() : "";
+            const folderBase = path.basename(effectiveDsPath) || effectiveDsPath;
             targetProj = {
               id: `proj:path:${normDsPath}`,
               parentProjectId: "",
+              orcaRepoId:
+                String(wsHit?.repoId || "") ||
+                orcaRepoIdByNormPath.get(normDsPath) ||
+                (normFam ? orcaRepoIdByNormPath.get(normFam) || "" : ""),
               name: wsHit?.displayName || wsHit?.name || folderBase,
               folderBase,
-              path: ds.projectPath,
-              isGitRepo: Boolean(fam.isGitRepo || wsHit?.repoId),
+              path: effectiveDsPath,
+              isGitRepo: Boolean(fam.isGitRepo || (!wsHit?.isFolder && wsHit?.repoId)),
               isGitWorktree: Boolean(fam.isGitWorktree),
               repoFamilyRoot: fam.repoFamilyRoot || "",
               repoFamilyName: fam.repoFamilyName || "",
@@ -1563,7 +1598,7 @@ async function startEmbeddedOrcaPrism({
               orcaTabId: ds.orcaTabId || "",
               harness: ds.harness,
               title: ds.title,
-              projectPath: ds.projectPath,
+              projectPath: effectiveDsPath,
               projectName: targetProj.name,
               summary: ds.summary || "",
               updatedAt: Number(ds.updatedAt) || 0,
@@ -1584,12 +1619,19 @@ async function startEmbeddedOrcaPrism({
         }
       }
 
-      // 计算父子项目嵌套关系（如 `Still waters run Deep` -> `AI_Decade_Mastery_Lab`，与 VS Code 项目树 100% 同构）
+      // 计算父子项目嵌套关系：
+      // 严禁将独立 Git 仓库/工作树（如 `feat/per-workspace-env`）或不同 Orca `repoId` 的顶层项目误塞入外层普通文件夹（如 `~/Documents/Orca`）
       for (const child of realProjects) {
         const childNorm = normalizePath(child.path);
+        const childFam = child.repoFamilyRoot ? normalizePath(child.repoFamilyRoot).toLowerCase() : "";
         let bestParent = null;
         for (const cand of realProjects) {
           if (cand.id === child.id) continue;
+          if (child.orcaRepoId && cand.orcaRepoId && child.orcaRepoId !== cand.orcaRepoId) continue;
+          if (child.isGitRepo || child.isGitWorktree || childFam) {
+            const candFam = cand.repoFamilyRoot ? normalizePath(cand.repoFamilyRoot).toLowerCase() : "";
+            if (!candFam || candFam !== childFam) continue;
+          }
           const candNorm = normalizePath(cand.path);
           if (candNorm && childNorm && isStrictSubpath(candNorm, childNorm)) {
             if (!bestParent || candNorm.length > normalizePath(bestParent.path).length) {
@@ -1609,8 +1651,13 @@ async function startEmbeddedOrcaPrism({
       const subagentPrefixes = Array.isArray(asyncSubPrefixes)
         ? asyncSubPrefixes
         : collectInternalSubagentPrefixes(baseHome);
-      if (curFsPulse && server.__mhhLastReconciledPulse !== curFsPulse) {
-        server.__mhhLastReconciledPulse = curFsPulse;
+      const nowReconcileMs = Date.now();
+      const shouldReconcileDb =
+        (curFsPulse && server.__mhhLastReconciledPulse !== curFsPulse) ||
+        nowReconcileMs - (server.__mhhLastReconciledAt || 0) >= 4000;
+      if (shouldReconcileDb) {
+        if (curFsPulse) server.__mhhLastReconciledPulse = curFsPulse;
+        server.__mhhLastReconciledAt = nowReconcileMs;
         void rustBridge
           .reconcileEcosystemDatabasesAsync({
             baseHome,
@@ -1625,6 +1672,16 @@ async function startEmbeddedOrcaPrism({
                 projectPath: p.path || s.projectPath || "",
               }))
             ),
+          })
+          .then((recRes) => {
+            if (
+              recRes &&
+              (Number(recRes.vaultDeleted) > 0 ||
+                Number(recRes.vaultUpdated) > 0 ||
+                Number(recRes.parseCacheUpdated) > 0)
+            ) {
+              broadcastSse("hub.vaultReconciled", recRes);
+            }
           })
           .catch(() => {});
       }

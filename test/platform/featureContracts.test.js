@@ -178,7 +178,7 @@ test("公开命令、菜单、快捷键与三个 Webview 的消息都有实际�
     assert.ok(manifestCommands.has(command) || focus.includes(command), command);
   }
   const pairs = [
-    ["media/agentSessionsSidebar.js", "src/services/agentSessionsSidebar.js"],
+    ["media/agentSessionsWebview.js", "src/services/agentSessionsSidebar.js"],
     ["media/nexusDashboard.js", "src/services/nexusDashboardPanel.js"],
     ["media/sideDropzone.js", "src/services/sideChatDropzoneProvider.js"],
   ];

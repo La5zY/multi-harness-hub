@@ -162,19 +162,19 @@
     return isOrcaZh() ? `${months}\u4e2a\u6708` : `${months}mo`;
   }
 
-  // 原厂矢量品牌图标（与 VS Code 及面板内联保持 100% 一致）
+  // 原厂矢量品牌图标（与 VS Code 及面板内联保持 100% 一致；显式固化 width/height 防止任何未限宽 flex 容器撑大 SVG）
   function buildOemBrandSvg(harness) {
     if (harness === "codex") {
-      return `<svg class="mhh-oem-svg" viewBox="0 0 24 24" fill="#10A37F" aria-hidden="true"><path fill="#10A37F" d="M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z"/></svg>`;
+      return `<svg class="mhh-oem-svg" width="14" height="14" viewBox="0 0 24 24" fill="#10A37F" aria-hidden="true"><path fill="#10A37F" d="M13.798 23.976a5.7 5.7 0 0 1-2.26-.456 6.1 6.1 0 0 1-1.903-1.27 5.7 5.7 0 0 1-1.88.311 5.75 5.75 0 0 1-2.95-.79 6.2 6.2 0 0 1-2.188-2.159q-.81-1.366-.809-3.045 0-.695.19-1.51a6.4 6.4 0 0 1-1.475-2.038A5.95 5.95 0 0 1 0 10.573Q0 9.278.547 8.08q.547-1.2 1.523-2.062a5.5 5.5 0 0 1 2.307-1.223A5.7 5.7 0 0 1 5.472 2.35 6.1 6.1 0 0 1 7.565.623 5.8 5.8 0 0 1 10.206 0q1.19 0 2.26.456a6.1 6.1 0 0 1 1.903 1.27 5.7 5.7 0 0 1 1.88-.311q1.594 0 2.95.79a6 6 0 0 1 2.165 2.159q.832 1.366.832 3.045 0 .695-.19 1.51a6.3 6.3 0 0 1 1.475 2.062q.523 1.15.523 2.422a5.9 5.9 0 0 1-.547 2.493q-.547 1.2-1.546 2.086a5.4 5.4 0 0 1-2.284 1.199 5.56 5.56 0 0 1-1.118 2.445 5.9 5.9 0 0 1-2.07 1.727 5.8 5.8 0 0 1-2.64.623m-5.876-2.997q1.19 0 2.07-.504l4.472-2.589a.53.53 0 0 0 .238-.455v-2.062L8.945 18.7a.96.96 0 0 1-1.047 0l-4.496-2.613a.7.7 0 0 1-.024.168v.287q0 1.224.571 2.254a4.24 4.24 0 0 0 1.642 1.583q1.047.6 2.331.599m.238-3.908a.6.6 0 0 0 .262.072q.118 0 .238-.072l1.784-1.031-5.734-3.357q-.522-.312-.523-.935V6.545a4.3 4.3 0 0 0-1.903 1.63 4.25 4.25 0 0 0-.714 2.398q0 1.176.595 2.254.594 1.08 1.546 1.63zm5.638 5.323q1.26 0 2.284-.576a4.3 4.3 0 0 0 1.618-1.582q.595-1.008.595-2.254v-5.179a.47.47 0 0 0-.238-.431l-1.808-1.055v6.689q0 .624-.524.935l-4.496 2.613a4.3 4.3 0 0 0 2.57.84m.904-8.776v-3.26l-2.688-1.535-2.712 1.535v3.26l2.712 1.535zM7.756 5.97q0-.623.523-.935l4.496-2.613a4.3 4.3 0 0 0-2.569-.84q-1.26 0-2.284.576A4.3 4.3 0 0 0 6.304 3.74q-.57 1.008-.57 2.254v5.155q0 .287.237.455l1.785 1.055zM19.84 17.43a4.16 4.16 0 0 0 1.88-1.63 4.33 4.33 0 0 0 .713-2.397q0-1.176-.595-2.254-.594-1.08-1.546-1.63l-4.449-2.59q-.143-.096-.261-.072a.46.46 0 0 0-.238.072L13.56 7.936l5.758 3.38a.9.9 0 0 1 .38.384q.143.216.143.528zM15.059 5.25q.524-.335 1.047 0l4.52 2.662V7.48q0-1.15-.57-2.181A4.14 4.14 0 0 0 18.46 3.62q-1.023-.623-2.379-.623-1.19 0-2.07.503L9.54 6.09a.53.53 0 0 0-.238.455v2.062z"/></svg>`;
     }
     if (harness === "claude") {
-      return `<svg class="mhh-oem-svg" viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>`;
+      return `<svg class="mhh-oem-svg" width="14" height="14" viewBox="0 0 24 24" fill="#D97757" aria-hidden="true"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>`;
     }
     const uid = ++oemUid;
     const d =
       "M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z";
     return (
-      `<svg class="mhh-oem-svg" viewBox="0 0 113 113" fill="none" aria-hidden="true">` +
+      `<svg class="mhh-oem-svg" width="14" height="14" viewBox="0 0 113 113" fill="none" aria-hidden="true">` +
       `<defs>` +
       `<linearGradient id="pAgyB_${uid}" x1="56" y1="18" x2="56" y2="96" gradientUnits="userSpaceOnUse">` +
       `<stop offset="0%" stop-color="#F6A828"/><stop offset="36%" stop-color="#4AA3F8"/><stop offset="100%" stop-color="#2B88FF"/>` +
@@ -464,7 +464,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      padding: 0 8px;
+      padding: 0 12px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.082);
       background: linear-gradient(180deg, rgba(255, 255, 255, 0.038) 0%, rgba(255, 255, 255, 0.01) 100%);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075);
@@ -576,18 +576,37 @@
       background: rgba(37, 99, 235, 0.11);
       border-color: rgba(37, 99, 235, 0.34);
     }
+    /* Preserve @tanstack/react-virtual fixed row heights & fix Orca Tailwind v4 flow-root line-clamp overflow inside ai-vault! */
     [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child {
-      padding-top: 6px !important;
+      padding-top: 5px !important;
     }
-    [data-right-sidebar-panel] .truncate,
-    [data-right-sidebar-panel] [class*="leading-none"],
-    [data-right-sidebar-panel] [class*="leading-tight"],
-    [data-right-sidebar-panel] h1,
-    [data-right-sidebar-panel] h2,
-    [data-right-sidebar-panel] h3 {
-      line-height: 1.48 !important;
-      padding-top: 1.5px !important;
-      overflow-y: visible !important;
+    [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child h1,
+    [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child h2 {
+      line-height: 1.38 !important;
+    }
+    [data-right-sidebar-panel] .line-clamp-1 {
+      display: -webkit-box !important;
+      -webkit-box-orient: vertical !important;
+      -webkit-line-clamp: 1 !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      max-height: 21px !important;
+    }
+    [data-right-sidebar-panel] .line-clamp-2 {
+      display: -webkit-box !important;
+      -webkit-box-orient: vertical !important;
+      -webkit-line-clamp: 2 !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
+      max-height: 35px !important;
+    }
+    [data-right-sidebar-panel] [class*="ai-vault"] .sticky.top-0 {
+      background-color: var(--sidebar, #15181e) !important;
+      z-index: 12 !important;
+    }
+    html.light [data-right-sidebar-panel] [class*="ai-vault"] .sticky.top-0,
+    html[data-mhh-theme="light"] [data-right-sidebar-panel] [class*="ai-vault"] .sticky.top-0 {
+      background-color: #eef3fc !important;
     }
     [data-right-sidebar-panel][data-mhh-vault-active="1"] > :not(#mhh-orca-vault-segbar):not(#mhh-orca-fused-workflow):not(#mhh-orca-fused-changes):not(#mhh-orca-vault-deck):not(#mhh-orca-explorer-session-drawer) {
       margin-top: 0 !important;
@@ -601,13 +620,13 @@
       height: auto !important;
       flex: 1 1 0% !important;
     }
-    /* Frameless High-Tech Fused Workflow Topology Strip */
+    /* Frameless High-Tech Fused Workflow Topology Strip (12px horizontal grid aligned 1:1 with native Agent Session History) */
     #mhh-orca-fused-workflow {
       flex: 0 0 auto;
       display: flex;
       flex-direction: column;
       gap: 7px;
-      padding: 7px 10px 8px;
+      padding: 7px 12px 8px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.075);
       background: transparent;
       box-sizing: border-box;
@@ -627,7 +646,7 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
-      padding: 7px 10px 8px;
+      padding: 7px 12px 8px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.075);
       background: transparent;
       box-sizing: border-box;
@@ -1800,6 +1819,12 @@
       border-color: rgba(207, 135, 108, 0.44);
       background: rgba(207, 135, 108, 0.14);
     }
+    .mhh-oem-svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      display: block;
+    }
     .mhh-nc-chip .mhh-oem-svg {
       width: 11.5px;
       height: 11.5px;
@@ -1813,6 +1838,9 @@
       align-items: center;
       gap: 6px;
       flex-shrink: 0;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       border-radius: 7.5px;
       border: 1px solid transparent;
       cursor: pointer;
@@ -1912,6 +1940,9 @@
       gap: 2px;
       margin-top: 6px;
       flex-shrink: 0;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
     .mhh-orca-repo-group:first-child {
       margin-top: 2px;
@@ -1970,6 +2001,9 @@
       flex-direction: column;
       gap: 1.5px;
       padding: 3.5px 5.5px 4.5px;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       border-radius: 10.5px;
       border: 1px solid transparent;
       background: transparent;
@@ -2151,29 +2185,41 @@
       opacity: 0.95;
     }
     .mhh-ut-fold-pill {
-      display: flex;
+      display: inline-flex;
+      width: fit-content;
+      max-width: calc(100% - 24px);
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      height: 27px;
-      margin: 2px 2px 1px 18px;
-      padding: 0 9px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.072);
-      background: rgba(255, 255, 255, 0.022);
+      justify-content: flex-start;
+      gap: 6px;
+      height: 22px;
+      margin: 2px 0 2px 20px;
+      padding: 0 8.5px;
+      border-radius: 7px;
+      border: 1px solid rgba(154, 180, 236, 0.14);
+      background: rgba(128, 154, 214, 0.068);
+      backdrop-filter: blur(10px) saturate(135%);
+      -webkit-backdrop-filter: blur(10px) saturate(135%);
       color: var(--mhh-muted);
-      font: 540 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 540 10.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
       cursor: pointer;
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
     }
+    html[data-mhh-theme="light"] .mhh-ut-fold-pill,
     html.light .mhh-ut-fold-pill {
-      border-color: rgba(74, 96, 148, 0.14);
-      background: rgba(255, 255, 255, 0.72);
+      border-color: rgba(74, 102, 162, 0.17);
+      background: rgba(92, 120, 182, 0.075);
+      color: rgba(51, 65, 85, 0.84);
     }
     .mhh-ut-fold-pill:hover {
-      background: var(--mhh-hover);
+      background: rgba(128, 154, 214, 0.14);
       color: var(--mhh-fg);
-      border-color: rgba(136, 166, 240, 0.28);
+      border-color: rgba(136, 166, 240, 0.3);
+    }
+    html[data-mhh-theme="light"] .mhh-ut-fold-pill:hover,
+    html.light .mhh-ut-fold-pill:hover {
+      background: rgba(92, 120, 182, 0.135);
+      border-color: rgba(64, 94, 164, 0.28);
+      color: #0f172a;
     }
     .mhh-ut-fold-left {
       display: inline-flex;
@@ -2184,6 +2230,20 @@
       display: inline-flex;
       align-items: center;
       gap: 3px;
+    }
+    .mhh-ut-fold-icons > span {
+      width: 12px;
+      height: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .mhh-ut-fold-icons .mhh-oem-svg,
+    .mhh-ut-fold-icons svg {
+      width: 12px !important;
+      height: 12px !important;
+      display: block;
     }
     .mhh-ut-conv-row .mhh-ut-files-toggle {
       display: none;
@@ -2330,6 +2390,9 @@
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       contain: layout style;
     }
     .mhh-ut-children {
@@ -2337,8 +2400,11 @@
       display: flex;
       flex-direction: column;
       gap: 2px;
-      margin-left: 12px;
-      padding-left: 11px;
+      margin-left: 11px;
+      padding-left: 10px;
+      min-width: 0;
+      max-width: calc(100% - 11px);
+      box-sizing: border-box;
       flex-shrink: 0;
       border-left: 1px solid rgba(138, 166, 226, 0.23);
       transition: border-color 140ms ease;
@@ -2423,13 +2489,16 @@
       box-shadow: none !important;
     }
     .mhh-ut-item.is-prism-active .mhh-ut-files-toggle svg,
-    .mhh-ut-item.is-prism-active .mhh-ut-more-btn svg,
+    .mhh-ut-item.is-prism-active .mhh-ut-more-btn svg {
+      color: #ffffff !important;
+      filter: drop-shadow(0 0 4.5px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 1.4px rgba(255, 255, 255, 1));
+    }
     html.light .mhh-ut-item.is-prism-active .mhh-ut-files-toggle svg,
     html.light .mhh-ut-item.is-prism-active .mhh-ut-more-btn svg,
     html[data-mhh-theme="light"] .mhh-ut-item.is-prism-active .mhh-ut-files-toggle svg,
     html[data-mhh-theme="light"] .mhh-ut-item.is-prism-active .mhh-ut-more-btn svg {
       color: #ffffff !important;
-      filter: drop-shadow(0 0 4.5px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 1.4px rgba(255, 255, 255, 1));
+      filter: drop-shadow(0 1px 2px rgba(15, 30, 72, 0.68)) drop-shadow(0 0 3.5px rgba(255, 255, 255, 0.92));
     }
     .mhh-ut-item.is-prism-active .mhh-ut-files-toggle svg path {
       fill: rgba(255, 255, 255, 0.24);
@@ -2468,9 +2537,9 @@
       opacity: 1;
     }
     .mhh-ut-conv-row {
-      padding: 5.5px 8px;
-      align-items: flex-start;
-      gap: 7px;
+      padding: 5px 7px;
+      align-items: center;
+      gap: 6.5px;
     }
     .mhh-ut-conv-row.is-prism-active .mhh-nc-icon {
       transform: scale(1.08);
@@ -3327,6 +3396,7 @@
     }
     .mhh-md-p {
       margin: 0;
+      line-height: 1.74;
     }
     .mhh-md-h1, .mhh-md-h2, .mhh-md-h3, .mhh-md-h4 {
       margin: 8px 0 2px;
@@ -3352,7 +3422,7 @@
       gap: 5.5px;
     }
     .mhh-md-list li {
-      line-height: 1.65;
+      line-height: 1.74;
     }
     .mhh-md-quote {
       margin: 2px 0;
@@ -3829,15 +3899,17 @@
     [data-app-page-column] [class*="group/reasoning"]:hover {
       color: var(--mhh-fg);
     }
-    /* Anti-clipping CJK typography guard in Right Sidebar headers (prevents top-stroke clipping on 智能体会话历史) */
+    /* Anti-clipping CJK typography guard in Right Sidebar top headers (vertical headroom without breaking .truncate or .line-clamp-*) */
+    [data-right-sidebar-panel] .truncate {
+      line-height: 1.48 !important;
+      padding-top: 1px !important;
+    }
     [data-right-sidebar-panel] h1,
     [data-right-sidebar-panel] h2,
     [data-right-sidebar-panel] h3,
-    [data-right-sidebar-panel] [class*="font-semibold"],
-    [data-right-sidebar-panel] [class*="font-medium"] {
-      line-height: 1.42 !important;
+    [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child .font-semibold {
+      line-height: 1.48 !important;
       padding-top: 1.5px !important;
-      overflow: visible !important;
     }
 
     .mhh-ti-cot {
@@ -4003,7 +4075,17 @@
       font-size: 11.4px;
       font-weight: 460;
       white-space: nowrap;
-      flex-shrink: 0;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 1;
+    }
+    .mhh-ti-live-pill > span:last-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .mhh-ti-live-meta {
       font: 430 10.8px/1.25 "SF Mono", "JetBrains Mono", Menlo, monospace;
@@ -9321,7 +9403,77 @@
     ]);
   }
 
-  function renderSessionFileRow(f, sessKey, harness, repoRoot) {
+  function normalizeClientSessionFiles(rawFiles, repoRoot = "") {
+    if (!Array.isArray(rawFiles) || !rawFiles.length) return [];
+    const normRoot = normalizePosix(repoRoot || "").toLowerCase();
+    const seenPath = new Set();
+    const deduped = [];
+    for (const f of rawFiles) {
+      if (!f || !f.path) continue;
+      const np = normalizePosix(f.path);
+      if (
+        /\/(?:node_modules|dist|\.vscode-test|\.git|orca-plugin-bundle)\//.test(np) ||
+        /\/rust\/target\//.test(np) ||
+        /\/orca-plugin\/(?:main\.mjs|orca-plugin\.json|mcp\/|media\/|native\/|themes\/|terminal\/|assets\/|panel\/orcaPrismClient\.js|panel\/orcaCatalog\.js)/.test(
+          np
+        )
+      ) {
+        continue;
+      }
+      const pKey = np.toLowerCase();
+      if (seenPath.has(pKey)) continue;
+      seenPath.add(pKey);
+      deduped.push({ ...f, _normP: np, _base: np.split("/").pop() || f.name || np });
+    }
+    if (normRoot) {
+      const inRootBases = new Set(
+        deduped
+          .filter((it) => it._normP.toLowerCase().startsWith(normRoot + "/"))
+          .map((it) => it._base.toLowerCase())
+      );
+      if (inRootBases.size > 0) {
+        for (let i = deduped.length - 1; i >= 0; i--) {
+          const it = deduped[i];
+          if (!it.linked && !it._normP.toLowerCase().startsWith(normRoot + "/") && inRootBases.has(it._base.toLowerCase())) {
+            deduped.splice(i, 1);
+          }
+        }
+      }
+    }
+    const GENERIC_SEG = new Set(["src", "lib", "app", "crates", "packages", "panel", "host", "prism"]);
+    const byBase = new Map();
+    for (const it of deduped) {
+      const k = it._base.toLowerCase();
+      if (!byBase.has(k)) byBase.set(k, []);
+      byBase.get(k).push(it);
+    }
+    for (const grp of byBase.values()) {
+      if (grp.length <= 1) {
+        grp[0].displayName = grp[0].name || grp[0]._base;
+        continue;
+      }
+      for (const it of grp) {
+        if (it.name && it.name.includes("/")) {
+          it.displayName = it.name;
+          continue;
+        }
+        const segs = it._normP.split("/").filter(Boolean);
+        segs.pop();
+        let chosen = "";
+        for (let idx = segs.length - 1; idx >= 0; idx--) {
+          if (!GENERIC_SEG.has(segs[idx].toLowerCase())) {
+            chosen = segs[idx];
+            break;
+          }
+        }
+        if (!chosen && segs.length) chosen = segs[segs.length - 1];
+        it.displayName = chosen ? `${chosen}/${it._base}` : it._base;
+      }
+    }
+    return deduped;
+  }
+
+  function renderSessionFileRow(f, sessKey, harness, repoRoot, { insideFolderGroup = false } = {}) {
     const fileNavKey = `${sessKey}::${f.path}`;
     const fActive = isNavActive("file", fileNavKey);
     const fRow = document.createElement("div");
@@ -9333,7 +9485,10 @@
     const badgeNode = buildFileTypeBadgeNode(f.path, f);
     const fname = document.createElement("span");
     fname.className = "mhh-ut-file-name mhh-ut-primary";
-    fname.textContent = f.path.split("/").pop() || f.name;
+    const bareBase = f.path.split("/").pop() || f.name;
+    fname.textContent = insideFolderGroup
+      ? bareBase
+      : f.displayName || f.name || bareBase;
 
     fRow.append(badgeNode, fname);
     if (fActive) {
@@ -9400,30 +9555,39 @@
   };
   const cachedNativeRepoIconHtmlById = new Map();
 
-  function buildOrcaRepoMonogramNode(label = "", repoPath = "") {
+  function buildOrcaRepoMonogramNode(label = "", repoPath = "", explicitRepoId = "") {
     const badge = document.createElement("span");
     badge.className = "mhh-orca-repo-badge";
-    const repoMeta = findOrcaRepoMetaForPath(repoPath, label);
+    const repoMeta = findOrcaRepoMetaForPath(repoPath, label, explicitRepoId);
     if (repoMeta?.repoIcon?.name) badge.dataset.repoIconName = String(repoMeta.repoIcon.name);
     if (repoMeta?.badgeColor) badge.dataset.repoBadgeColor = String(repoMeta.badgeColor);
     const iconCacheSig = `${repoMeta?.badgeColor || ""}::${JSON.stringify(repoMeta?.repoIcon || null)}`;
 
-    // 1) 优先直接克隆底层 Orca 原生 `[data-repo-header-id]` 实时渲染的图标节点，并按签名缓存以穿越虚拟滚动卸载
-    const nativeRepoDom = findNativeOrcaRepoHeaderDom(label, repoPath, repoMeta?.id || "");
+    const labelCacheKey = `label:${String(label || repoPath.split("/").pop() || "").trim().toLowerCase()}`;
+    // 1) Prefer live native `[data-repo-header-id]` icon clone, cached by both repoId and canonical label across virtual scroll unmounts
+    const nativeRepoDom = findNativeOrcaRepoHeaderDom(label, repoPath, repoMeta?.id || explicitRepoId || "");
     if (nativeRepoDom?.iconEl) {
       const innerSpan = nativeRepoDom.iconEl.firstElementChild || nativeRepoDom.iconEl;
       if (innerSpan) {
-        const effId = repoMeta?.id || nativeRepoDom.repoId || "";
+        const effId = repoMeta?.id || explicitRepoId || nativeRepoDom.repoId || "";
         if (effId) {
           cachedNativeRepoIconHtmlById.set(effId, { sig: iconCacheSig, html: innerSpan.outerHTML });
+        }
+        if (labelCacheKey !== "label:") {
+          cachedNativeRepoIconHtmlById.set(labelCacheKey, { sig: iconCacheSig, html: innerSpan.outerHTML });
         }
         badge.classList.add("is-native-clone");
         badge.appendChild(innerSpan.cloneNode(true));
         return badge;
       }
     }
-    if (repoMeta?.id && cachedNativeRepoIconHtmlById.has(repoMeta.id)) {
-      const cached = cachedNativeRepoIconHtmlById.get(repoMeta.id);
+    const cachedKey =
+      (repoMeta?.id && cachedNativeRepoIconHtmlById.has(repoMeta.id) && repoMeta.id) ||
+      (explicitRepoId && cachedNativeRepoIconHtmlById.has(explicitRepoId) && explicitRepoId) ||
+      (cachedNativeRepoIconHtmlById.has(labelCacheKey) && labelCacheKey) ||
+      "";
+    if (cachedKey) {
+      const cached = cachedNativeRepoIconHtmlById.get(cachedKey);
       if (cached && cached.sig === iconCacheSig && cached.html) {
         badge.classList.add("is-native-clone");
         badge.innerHTML = cached.html;
@@ -9467,6 +9631,17 @@
 
     const clean = String(repoMeta?.displayName || label || repoPath.split("/").pop() || "P").trim();
     const low = clean.toLowerCase();
+    // Built-in Orca personal workspace uses native purple Sparkles emblem (#8b5cf6)
+    if (!repoMeta && low === "orca") {
+      const accent = "#8b5cf6";
+      badge.dataset.repoIconName = "Sparkles";
+      badge.dataset.repoBadgeColor = accent;
+      badge.style.background = `color-mix(in srgb, ${accent} 16%, transparent)`;
+      badge.style.boxShadow = `inset 0 0 0 0.5px color-mix(in srgb, ${accent} 28%, transparent)`;
+      badge.style.color = accent;
+      badge.innerHTML = `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LUCIDE_FALLBACK_PATHS.sparkles}</svg>`;
+      return badge;
+    }
     // Pixel-checkerboard emblem fallback when no custom GitHub/Lucide repoIcon is configured
     if (!repoMeta && (low.includes("harness-hub") || low === "code harness")) {
       badge.style.background = "#e8f0f2";
@@ -9892,13 +10067,14 @@
     const glyph = document.createElement("span");
     glyph.className = "mhh-ut-proj-glyph";
     const isGitEntry = Boolean(proj.isGitRepo || proj.isGitWorktree || proj.branch);
-    const projRepoMeta = proj.path ? findOrcaRepoMetaForPath(proj.path, proj.name) : null;
+    const projRepoMeta = findOrcaRepoMetaForPath(proj.path || "", proj.name || "", proj.orcaRepoId || "");
     if (depth > 0) {
       glyph.innerHTML = buildLayersProjectSvg(true);
     } else if (opts.isTopSingleProject) {
       const repoBadgeEl = buildOrcaRepoMonogramNode(
         projRepoMeta?.displayName || opts.groupHeaderLabel || effectiveProjName,
-        proj.path
+        proj.path,
+        proj.orcaRepoId || ""
       );
       if (projRepoMeta) {
         repoBadgeEl.title = L("\u70b9\u51fb\u66f4\u6539\u9879\u76ee\u56fe\u6807", "Click to change project icon");
@@ -10163,15 +10339,22 @@
         children.appendChild(renderProjectBranch(childProj, childProjectsMap, depth + 1, { visited: nextVisited }));
       }
 
-      // 3) Screenshot 5 原生会话展示与 `+N ›` 折叠胶囊（非焦点项目超过 2 条闲置会话时自动折叠为 `[✓ [A][🟢] +N ›]`）
+      // 3) Native conversation rows + compact translucent `+N ›` fold capsule (always preview top 2 recent chats; fold only when >= 2 older idle chats remain)
       const isExpandedSessions = isSelectedCapsule || expandedProjectSessionLists.has(proj.id);
-      const shouldFoldIdle = !isExpandedSessions && visibleSessions.length >= 3;
-      const directSessions = shouldFoldIdle
-        ? visibleSessions.filter((s) => s.activityState === "running" || s.pinned).slice(0, 1)
-        : visibleSessions;
-      const foldedSessions = shouldFoldIdle
-        ? visibleSessions.filter((s) => !directSessions.includes(s))
-        : [];
+      const DIRECT_RECENT_CAP = 2;
+      let directSessions = visibleSessions;
+      let foldedSessions = [];
+      if (!isExpandedSessions && visibleSessions.length >= DIRECT_RECENT_CAP + 2) {
+        const priority = visibleSessions.filter((s) => s.activityState === "running" || s.pinned);
+        const picked = priority.slice(0, DIRECT_RECENT_CAP);
+        for (const s of visibleSessions) {
+          if (picked.length >= DIRECT_RECENT_CAP) break;
+          if (!picked.includes(s)) picked.push(s);
+        }
+        const pickedSet = new Set(picked);
+        directSessions = visibleSessions.filter((s) => pickedSet.has(s));
+        foldedSessions = visibleSessions.filter((s) => !pickedSet.has(s));
+      }
 
       for (const s of directSessions) {
         children.appendChild(renderConversationEntry(s, proj.path));
@@ -10208,6 +10391,17 @@
           renderUnifiedSidebarTree();
         });
         children.appendChild(foldBtn);
+      } else if (!isSelectedCapsule && expandedProjectSessionLists.has(proj.id) && visibleSessions.length >= DIRECT_RECENT_CAP + 2) {
+        const collapseBtn = document.createElement("button");
+        collapseBtn.type = "button";
+        collapseBtn.className = "mhh-ut-fold-pill";
+        collapseBtn.textContent = L("\u2039 \u6536\u8d77", "\u2039 Less");
+        collapseBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          expandedProjectSessionLists.delete(proj.id);
+          renderUnifiedSidebarTree();
+        });
+        children.appendChild(collapseBtn);
       }
 
       if (children.childElementCount > 0) {
@@ -10283,14 +10477,22 @@
     const childProjectsMap = new Map();
     const rootProjects = [];
     for (const p of hubProjectsMeta) {
-      const pRepoMeta = p.path ? findOrcaRepoMetaForPath(p.path) : null;
+      const pRepoMeta = findOrcaRepoMetaForPath(p.path || "", p.name || "", p.orcaRepoId || "");
       if (pRepoMeta?.hiddenFromSidebar) continue;
       const parentProj = p.parentProjectId ? byId.get(p.parentProjectId) : null;
-      const parentRepoMeta = parentProj?.path ? findOrcaRepoMetaForPath(parentProj.path) : null;
+      const parentRepoMeta = parentProj
+        ? findOrcaRepoMetaForPath(parentProj.path || "", parentProj.name || "", parentProj.orcaRepoId || "")
+        : null;
       const parentHidden = Boolean(parentRepoMeta?.hiddenFromSidebar);
       const sameCanonicalAsParent =
         parentProj && p.path && parentProj.path && canonicalOrcaPathKey(p.path) === canonicalOrcaPathKey(parentProj.path);
-      if (parentProj && !parentHidden && !pRepoMeta && !sameCanonicalAsParent) {
+      const diffOrcaRepo =
+        parentProj && p.orcaRepoId && parentProj.orcaRepoId && p.orcaRepoId !== parentProj.orcaRepoId;
+      const isIndependentGitFamily =
+        Boolean(p.isGitRepo || p.isGitWorktree || p.repoFamilyRoot) &&
+        (!parentProj?.repoFamilyRoot ||
+          canonicalOrcaPathKey(parentProj.repoFamilyRoot) !== canonicalOrcaPathKey(p.repoFamilyRoot || p.path));
+      if (parentProj && !parentHidden && !pRepoMeta && !sameCanonicalAsParent && !diffOrcaRepo && !isIndependentGitFamily) {
         const arr = childProjectsMap.get(p.parentProjectId) || [];
         arr.push(p);
         childProjectsMap.set(p.parentProjectId, arr);
@@ -10304,9 +10506,16 @@
     for (const rp of rootProjects) {
       const famRoot = canonicalOrcaPathKey(rp.repoFamilyRoot || "");
       const nestedKids = childProjectsMap.get(rp.id) || [];
-      const rpRepoMeta = rp.path ? findOrcaRepoMetaForPath(rp.path, rp.name) : null;
-      if (!famRoot && (rp.sessions || []).length === 0 && nestedKids.length > 0 && !rpRepoMeta) {
+      const rpRepoMeta = findOrcaRepoMetaForPath(rp.path || "", rp.name || "", rp.orcaRepoId || "");
+      const effectiveRepoId = String(rp.orcaRepoId || rpRepoMeta?.id || "");
+      const groupKey = effectiveRepoId
+        ? `repo:${effectiveRepoId}`
+        : famRoot
+          ? `fam:${famRoot}`
+          : "";
+      if (!groupKey && (rp.sessions || []).length === 0 && nestedKids.length > 0 && !rpRepoMeta) {
         repoGroups.push({
+          repoId: "",
           headerLabel: rp.name,
           headerPath: rp.path,
           ownerProj: rp,
@@ -10315,23 +10524,34 @@
         });
         continue;
       }
-      if (famRoot) {
-        let grp = repoGroupByKey.get(famRoot);
+      if (groupKey) {
+        let grp = repoGroupByKey.get(groupKey);
         if (!grp) {
-          const famRepoMeta = findOrcaRepoMetaForPath(rp.repoFamilyRoot || rp.path, rp.repoFamilyName || rp.name);
+          const famRepoMeta = findOrcaRepoMetaForPath(
+            rpRepoMeta?.path || rp.repoFamilyRoot || rp.path,
+            rpRepoMeta?.displayName || rp.repoFamilyName || rp.name,
+            effectiveRepoId
+          );
           grp = {
-            headerLabel: famRepoMeta?.displayName || rp.repoFamilyName || rp.folderBase || rp.name,
-            headerPath: rp.repoFamilyRoot || rp.path,
+            repoId: effectiveRepoId,
+            headerLabel:
+              famRepoMeta?.displayName ||
+              (famRepoMeta?.path ? famRepoMeta.path.split("/").pop() : "") ||
+              rp.repoFamilyName ||
+              rp.folderBase ||
+              rp.name,
+            headerPath: famRepoMeta?.path || rp.repoFamilyRoot || rp.path,
             ownerProj: rp,
             members: [],
             repoOrderIdx: famRepoMeta?.orderIdx ?? 999,
           };
-          repoGroupByKey.set(famRoot, grp);
+          repoGroupByKey.set(groupKey, grp);
           repoGroups.push(grp);
         }
         grp.members.push(rp);
       } else {
         repoGroups.push({
+          repoId: "",
           headerLabel: rpRepoMeta?.displayName || rp.folderBase || rp.name,
           headerPath: rp.path,
           ownerProj: rp,
@@ -10341,7 +10561,7 @@
       }
     }
 
-    // 补充仅在 Orca 注册但尚无 AI 会话的原生工作区（如顶层 `Orca` 或兄弟 Git Worktree `⑂ feat/per-workspace-env`）
+    // 补充仅在 Orca 注册但尚无 AI 会话的原生工作区（按 `ws.repoId` 优先汇入所属仓库家族，如 `Orca` + `基本问题`、`multi-harness-hub` + `feat/per-workspace-env`）
     if (hubOrcaWorkspaces.length > 0) {
       const coveredPaths = new Set();
       for (const p of hubProjectsMeta) {
@@ -10352,11 +10572,13 @@
         if (!normWs || coveredPaths.has(normWs)) continue;
         if (/\/(?:\.orca-preparing|\.multi-harness-hub\/maintenance)(?:\/|$)/i.test(normWs)) continue;
         if (/^detached@/i.test(String(ws?.branch || ws?.displayName || ws?.name || ""))) continue;
-        const wsRepoMeta = findOrcaRepoMetaForPath(ws.path, ws.displayName || ws.name);
+        const wsRepoId = String(ws?.repoId || "");
+        const wsRepoMeta = findOrcaRepoMetaForPath(ws.path, ws.displayName || ws.name, wsRepoId);
         if (wsRepoMeta?.hiddenFromSidebar) continue;
         coveredPaths.add(normWs);
         const synthetic = {
           id: `orcaws:${ws.workspaceId || normWs}`,
+          orcaRepoId: wsRepoId,
           name: ws.displayName || ws.name || ws.path.split("/").pop(),
           path: ws.path,
           folderBase: ws.path.split("/").pop(),
@@ -10367,21 +10589,34 @@
           dirtyCount: 0,
           sessions: [],
         };
-        const matchedGrp = repoGroups.find((g) =>
-          g.members.some((m) =>
-            (m.worktrees || []).some((wt) => canonicalOrcaPathKey(wt?.path || "") === normWs)
-          )
-        );
+        const matchedGrp =
+          (wsRepoId && repoGroupByKey.get(`repo:${wsRepoId}`)) ||
+          repoGroups.find((g) =>
+            g.members.some((m) =>
+              (m.worktrees || []).some((wt) => canonicalOrcaPathKey(wt?.path || "") === normWs)
+            )
+          ) ||
+          null;
         if (matchedGrp) {
-          matchedGrp.members.push(synthetic);
+          // 若同一家族已有带真实会话的子工作区（如 `Orca` 下的 `基本问题`），不额外塞入与外层同名的 0 会话空根目录占位行
+          const isRedundantRootPlaceholder =
+            canonicalOrcaPathKey(ws.path) === canonicalOrcaPathKey(matchedGrp.headerPath) &&
+            String(synthetic.name).trim().toLowerCase() === String(matchedGrp.headerLabel).trim().toLowerCase() &&
+            matchedGrp.members.length >= 1;
+          if (!isRedundantRootPlaceholder) {
+            matchedGrp.members.push(synthetic);
+          }
         } else {
-          repoGroups.push({
+          const grpObj = {
+            repoId: wsRepoId,
             headerLabel: wsRepoMeta?.displayName || synthetic.name,
-            headerPath: ws.path,
+            headerPath: wsRepoMeta?.path || ws.path,
             ownerProj: synthetic,
             members: [synthetic],
             repoOrderIdx: wsRepoMeta?.orderIdx ?? 998,
-          });
+          };
+          if (wsRepoId) repoGroupByKey.set(`repo:${wsRepoId}`, grpObj);
+          repoGroups.push(grpObj);
         }
       }
     }
@@ -10407,14 +10642,20 @@
             )
           : [];
       const showOuterRepoHeader = Boolean(
-        grp.headerLabel && (grp.members.length > 1 || memberExtraWorktrees.length > 0)
+        grp.headerLabel &&
+          (grp.members.length > 1 ||
+            memberExtraWorktrees.length > 0 ||
+            (firstMember &&
+              grp.repoId &&
+              canonicalOrcaPathKey(firstMember.path) !== canonicalOrcaPathKey(grp.headerPath) &&
+              String(firstMember.name || "").trim().toLowerCase() !== String(grp.headerLabel).trim().toLowerCase()))
       );
 
       if (showOuterRepoHeader) {
         const hdr = document.createElement("div");
         hdr.className = "mhh-ut-repo-hdr";
-        const repoBadgeEl = buildOrcaRepoMonogramNode(grp.headerLabel, grp.headerPath);
-        if (findOrcaRepoMetaForPath(grp.headerPath, grp.headerLabel)) {
+        const repoBadgeEl = buildOrcaRepoMonogramNode(grp.headerLabel, grp.headerPath, grp.repoId || "");
+        if (findOrcaRepoMetaForPath(grp.headerPath, grp.headerLabel, grp.repoId || "")) {
           repoBadgeEl.title = L("\u70b9\u51fb\u66f4\u6539\u9879\u76ee\u56fe\u6807", "Click to change project icon");
           repoBadgeEl.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -10475,7 +10716,11 @@
             const ic = document.createElement("span");
             ic.className = "mhh-ut-proj-glyph";
             if (isTopSingleProject) {
-              const repoBadgeEl = buildOrcaRepoMonogramNode(grp.headerLabel || member.name, member.path);
+              const repoBadgeEl = buildOrcaRepoMonogramNode(
+                grp.headerLabel || member.name,
+                member.path,
+                grp.repoId || member.orcaRepoId || ""
+              );
               if (findOrcaRepoMetaForPath(member.path, member.name)) {
                 repoBadgeEl.title = L("\u70b9\u51fb\u66f4\u6539\u9879\u76ee\u56fe\u6807", "Click to change project icon");
                 repoBadgeEl.addEventListener("click", (ev) => {
@@ -10608,7 +10853,8 @@
       explorerSessionDrawer.replaceChildren();
       return;
     }
-    const { sessKey, harness, title, repoRoot, files } = explorerSessionTarget;
+    const { sessKey, harness, title, repoRoot, files: rawDrawerFiles } = explorerSessionTarget;
+    const files = normalizeClientSessionFiles(rawDrawerFiles, repoRoot);
     explorerSessionDrawer.hidden = false;
     explorerSessionDrawer.replaceChildren();
 
@@ -10745,8 +10991,18 @@
       filesContainer.className = "mhh-esd-files";
       filesContainer.hidden = isCollapsed;
       if (!isCollapsed) {
+        const dirBaseCounts = new Map();
         for (const f of dirFiles) {
-          filesContainer.appendChild(renderSessionFileRow(f, sessKey, harness, repoRoot));
+          const b = (f.path.split("/").pop() || f.name || "").toLowerCase();
+          dirBaseCounts.set(b, (dirBaseCounts.get(b) || 0) + 1);
+        }
+        for (const f of dirFiles) {
+          const b = (f.path.split("/").pop() || f.name || "").toLowerCase();
+          filesContainer.appendChild(
+            renderSessionFileRow(f, sessKey, harness, repoRoot, {
+              insideFolderGroup: (dirBaseCounts.get(b) || 0) <= 1,
+            })
+          );
         }
       }
       tree.appendChild(filesContainer);
@@ -11762,8 +12018,9 @@
 
     const hdr = document.createElement("div");
     hdr.className = "mhh-fc-hdr";
-    const accent = document.createElement("span");
-    accent.className = "mhh-fc-bar-accent";
+    const chev = document.createElement("span");
+    chev.className = "mhh-fwf-chev";
+    chev.textContent = fusedChangesCollapsed ? "▸" : "▾";
     const title = document.createElement("span");
     title.className = "mhh-fc-title";
     title.textContent = isGit
@@ -11792,12 +12049,9 @@
     const cnt = document.createElement("span");
     cnt.className = "mhh-fc-cnt";
     cnt.textContent = dirtyCount > 0 ? String(dirtyCount) : L("\u5e72\u51c0", "Clean");
-    const chev = document.createElement("span");
-    chev.className = "mhh-fwf-chev";
-    chev.textContent = fusedChangesCollapsed ? "▸" : "▾";
-    totals.append(cnt, chev);
+    totals.append(cnt);
 
-    hdr.append(accent, title, branch, totals);
+    hdr.append(chev, title, branch, totals);
     hdr.addEventListener("click", () => {
       fusedChangesCollapsed = !fusedChangesCollapsed;
       fusedChangesPanel.dataset.sig = "";
@@ -12264,22 +12518,42 @@
       }
     }
 
+    const wsPathById = new Map();
+    for (const ws of hubOrcaWorkspaces) {
+      if (ws?.workspaceId && ws?.path) {
+        wsPathById.set(String(ws.workspaceId), canonicalOrcaPathKey(ws.path));
+      }
+    }
+
+    const resolveBoardCardOwner = (card) => {
+      return card.closest("[data-workspace-board-worktree-id], [data-worktree-id]");
+    };
+
     const resolveBoardCardCanonicalPath = (card) => {
-      const opt = card.closest("[data-worktree-id]");
-      const wtId = opt?.getAttribute("data-worktree-id") || "";
+      const opt = resolveBoardCardOwner(card);
+      const wtId =
+        opt?.getAttribute("data-workspace-board-worktree-id") ||
+        opt?.getAttribute("data-worktree-id") ||
+        "";
+      if (wtId && wsPathById.has(wtId)) {
+        return wsPathById.get(wtId) || "";
+      }
       const sep = wtId.indexOf("::");
       const rawTail = sep > 0 ? wtId.slice(sep + 2).replace(/::workspace:[^:]+$/i, "") : "";
       return rawTail ? canonicalOrcaPathKey(rawTail) : folderPathById.get(wtId) || "";
     };
 
-    // 仅处理真正位于中央「工作区板」的卡片（严格跳过左栏隐藏原生 DOM），按规范磁盘路径去重（彻底消除同一项目 `git-worktree` 与 `folder:` 双卡重复）
+    // 仅处理真正位于中央「工作区板」的卡片（严格跳过左栏隐藏原生 DOM），按规范磁盘路径去重（彻底消除同一项目 `git-worktree` 与 `folder:` / `::workspace:` 双卡重复）
     const boardCards = [...document.querySelectorAll('[data-worktree-card-surface="true"]')].filter(
       (c) => !c.closest("[data-sidebar-projects-list]")
     );
     const winnerCardByPath = new Map();
     for (const card of boardCards) {
-      const opt = card.closest("[data-worktree-id]");
-      const wtId = opt?.getAttribute("data-worktree-id") || "";
+      const opt = resolveBoardCardOwner(card);
+      const wtId =
+        opt?.getAttribute("data-workspace-board-worktree-id") ||
+        opt?.getAttribute("data-worktree-id") ||
+        "";
       const wtPath = resolveBoardCardCanonicalPath(card);
       if (!wtPath) continue;
       const isClone = wtId.includes("::workspace:") || wtId.startsWith("folder:");
@@ -12290,7 +12564,7 @@
     }
 
     for (const card of boardCards) {
-      const opt = card.closest("[data-worktree-id]");
+      const opt = resolveBoardCardOwner(card);
       const wtPath = resolveBoardCardCanonicalPath(card);
       const winner = wtPath ? winnerCardByPath.get(wtPath) : null;
       if (winner && winner.card !== card && opt instanceof HTMLElement) {
@@ -12356,53 +12630,7 @@
       }
 
       card.querySelector(".mhh-wb-workflow-pill")?.remove();
-      const existingBox = card.querySelector(".mhh-wb-hub-sessions");
-      const topSessions = (proj?.sessions || []).slice(0, 2);
-      const cardNativeText = String(card.textContent || "");
-      const missingSessions = topSessions.filter(
-        (s) => s?.title && !cardNativeText.includes(s.title.slice(0, 16))
-      );
-      if (!missingSessions.length) {
-        existingBox?.remove();
-        continue;
-      }
-      const sig = missingSessions.map((s) => `${s.harness}:${s.id}:${s.activityState}:${s.title}`).join("|");
-      if (existingBox && existingBox.dataset.sig === sig) continue;
-      existingBox?.remove();
-
-      const box = document.createElement("div");
-      box.className = "mhh-wb-hub-sessions";
-      box.dataset.sig = sig;
-      for (const s of missingSessions) {
-        const sRow = document.createElement("div");
-        sRow.className = "mhh-wb-session-row";
-        sRow.dataset.sessionKey = `${s.harness}:${s.id}`;
-        if (s.activityState === "running") {
-          const dot = document.createElement("span");
-          dot.className = "mhh-breath-dot";
-          dot.style.width = "5.5px";
-          dot.style.height = "5.5px";
-          sRow.appendChild(dot);
-        } else {
-          const chk = document.createElement("span");
-          chk.style.fontSize = "10px";
-          chk.style.opacity = "0.65";
-          chk.textContent = "✓";
-          sRow.appendChild(chk);
-        }
-        const ic = document.createElement("span");
-        ic.className = "mhh-oem-wrap";
-        ic.innerHTML = buildOemBrandSvg(s.harness);
-        const ttl = document.createElement("span");
-        ttl.className = "mhh-wb-session-title";
-        ttl.textContent = s.title;
-        const age = document.createElement("span");
-        age.className = "mhh-wb-session-age";
-        age.textContent = formatOrcaRelativeAge(Number(s.updatedAt) || 0);
-        sRow.append(ic, ttl, age);
-        box.appendChild(sRow);
-      }
-      card.appendChild(box);
+      card.querySelector(".mhh-wb-hub-sessions")?.remove();
     }
   }
 
@@ -12661,6 +12889,9 @@
           if (openNow) {
             if (!threadInspector.hidden) closeThreadInspector({ reason: "surface-yield" });
             if (rightTermExpanded) setRightDockedTerminalOpen(false);
+            window.requestAnimationFrame(() => void syncWorkspaceBoardWithWorkflow());
+            window.setTimeout(() => void syncWorkspaceBoardWithWorkflow(), 140);
+            window.setTimeout(() => void syncWorkspaceBoardWithWorkflow(), 360);
           } else {
             void restoreSuspendedInspectorIfEligible();
           }
@@ -12975,13 +13206,17 @@
     });
   }
 
-  function findOrcaRepoMetaForPath(targetPath = "", fallbackLabel = "") {
+  function findOrcaRepoMetaForPath(targetPath = "", fallbackLabel = "", explicitRepoId = "") {
+    if (explicitRepoId && orcaRepoById.has(String(explicitRepoId))) {
+      return orcaRepoById.get(String(explicitRepoId));
+    }
     const norm = canonicalOrcaPathKey(targetPath);
     if (norm && orcaRepoByPath.has(norm)) return orcaRepoByPath.get(norm);
     const cleanLbl = String(fallbackLabel || "").trim().toLowerCase();
     if (cleanLbl) {
       for (const rec of orcaRepoById.values()) {
         if (rec.displayName && rec.displayName.toLowerCase() === cleanLbl) return rec;
+        if (rec.path && rec.path.split("/").pop()?.toLowerCase() === cleanLbl) return rec;
       }
     }
     return null;
@@ -16358,9 +16593,10 @@
     dot.style.width = "5px";
     dot.style.height = "5px";
     const pillTxt = document.createElement("span");
+    const rawFocus = typeof live?.focus === "string" ? live.focus.replace(/[`*_~]+/g, "").replace(/\s+/g, " ").trim() : "";
     pillTxt.textContent =
-      checklist.length === 0 && live.latestSummary
-        ? live.latestSummary
+      checklist.length === 0 && rawFocus && rawFocus.length <= 72
+        ? rawFocus
         : L("\u6b63\u5728\u6267\u884c", "Working");
     pill.append(dot, pillTxt);
     top.appendChild(pill);
@@ -19544,31 +19780,52 @@
 
     const rows = document.querySelectorAll('[class*="group/session-row"]');
     const touchedContainers = new Set();
+    const virtualContainers = new Set();
 
     for (const row of rows) {
       const text = String(row.textContent || "").trim();
       if (!text) continue;
-      const rowSig = `${text.slice(0, 160)}::${subagentPrefixes.size}::${hubProjectsMeta.length}`;
+      const titleEl = row.querySelector(".line-clamp-1");
+      const rowTitle = String(titleEl?.textContent || "").trim();
+      const previewEl = row.querySelector(".line-clamp-2");
+      const vRow = row.closest(".ai-vault-session-row");
+      if (vRow?.parentElement) virtualContainers.add(vRow.parentElement);
+
+      const rowSig = `${rowTitle.slice(0, 96)}::${text.slice(0, 120)}::${subagentPrefixes.size}::${hubProjectsMeta.length}`;
       if (row.dataset.mhhCheckedSubagent === rowSig) continue;
       row.dataset.mhhCheckedSubagent = rowSig;
 
       let isInternalSubagent = false;
-      const m = text.match(/\b(?:Antigravity|Claude|Codex)\s+([0-9a-f]{8})\b/i);
-      if (m && (subagentPrefixes.has(m[1].toLowerCase()) || /\b1\s*(?:\u6761\u6d88\u606f|msgs?)\b/i.test(text))) {
+      const m =
+        rowTitle.match(/^(?:Antigravity|Claude|Codex)\s+([0-9a-f]{8})$/i) ||
+        text.match(/\b(?:Antigravity|Claude|Codex)\s+([0-9a-f]{8})(?=$|[^0-9a-f])/i);
+      const hasSingleMsgHint = /(?:^|\D)1\s*(?:\u6761\u6d88\u606f|msgs?)\b/i.test(text);
+      if (m && (subagentPrefixes.has(m[1].toLowerCase()) || hasSingleMsgHint)) {
         isInternalSubagent = true;
       } else if (
-        (text.startsWith("# Conversation Context (") && /\b1\s*(?:\u6761\u6d88\u606f|msgs?)\b/i.test(text)) ||
+        rowTitle === "Reply with PONG only." ||
+        rowTitle === "Reply with the single word PONG." ||
+        (rowTitle.startsWith("# Conversation Context (") && hasSingleMsgHint) ||
         (text.includes("/.gemini/antigravity/brain/") &&
-          (text.includes("1 msgs") ||
+          (hasSingleMsgHint ||
             text.includes("summary sent to parent agent") ||
             text.includes("summary sent to the caller agent")))
       ) {
         isInternalSubagent = true;
-      } else if (text.startsWith("# Conversation Context (")) {
-        for (const el of row.querySelectorAll("div, span")) {
-          if (el.childElementCount === 0 && String(el.textContent || "").trim().startsWith("# Conversation Context (")) {
-            const cm = /^#\s*Conversation Context\s*\(([^)]*)\)?/i.exec(String(el.textContent || "").trim());
-            if (cm?.[1]) el.textContent = `${cm[1].trim()} \u00b7 ${L("\u7eed\u63a5", "Continued")}`;
+      } else {
+        if (titleEl && rowTitle.startsWith("# Conversation Context (")) {
+          const cm = /^#\s*Conversation Context\s*\(([^)]*)\)?/i.exec(rowTitle);
+          if (cm?.[1]) titleEl.textContent = `${cm[1].trim()} \u00b7 ${L("\u7eed\u63a5", "Continued")}`;
+        }
+        if (previewEl && /#\s*(?:Conversation|Parallel Demand)\s*Context\s*\(/i.test(previewEl.textContent || "")) {
+          for (const sp of previewEl.querySelectorAll("span")) {
+            const stxt = String(sp.textContent || "");
+            if (/#\s*(?:Conversation|Parallel Demand)\s*Context\s*\(/i.test(stxt)) {
+              sp.textContent = stxt
+                .replace(/#\s*(?:Conversation|Parallel Demand)\s*Context\s*\([^)]*\)\s*/gi, "")
+                .replace(/\bAssistant:\s*/i, "")
+                .trim();
+            }
           }
         }
       }
@@ -19585,20 +19842,14 @@
       if (row.parentElement) touchedContainers.add(row.parentElement);
     }
 
-    // 同步消除全部 Unknown location 分组头：若组内全为子代理则整组隐藏；若有真实会话则按 Hub 权威项目映射重命名为真实项目名或「独立会话」
-    for (const cand of document.querySelectorAll('[data-state], #unknown-group')) {
-      if (/Unknown location/i.test(cand.textContent || "") || cand.dataset.mhhOrigUnknownLabel) {
-        touchedContainers.add(cand);
-      }
-    }
     const resolveProjectLabelForVisibleRows = (visRows) => {
       const matchedNames = new Set();
       for (const vr of visRows) {
-        const vrTxt = String(vr.textContent || "");
+        const vrTitle = String(vr.querySelector?.(".line-clamp-1")?.textContent || vr.textContent || "").trim();
         for (const p of hubProjectsMeta) {
           for (const s of p.sessions || []) {
-            if (s.title && s.title.length >= 4 && vrTxt.includes(s.title.slice(0, 28))) {
-              matchedNames.add(p.name);
+            if (s.title && s.title.length >= 4 && (vrTitle.includes(s.title.slice(0, 24)) || s.title.includes(vrTitle.slice(0, 24)))) {
+              matchedNames.add(p.folderBase || p.name);
             }
           }
         }
@@ -19606,6 +19857,135 @@
       if (matchedNames.size === 1) return [...matchedNames][0];
       return L("\u72ec\u7acb\u4f1a\u8bdd", "Standalone");
     };
+
+    // 1) Virtualized `ai-vault` flat sibling segments (`div[data-index]` group headers + `div[data-index].ai-vault-session-row`)
+    const allVaultVirtRoots = new Set(virtualContainers);
+    for (const vRoot of document.querySelectorAll('[data-right-sidebar-panel] [class*="ai-vault"]')) {
+      for (const idxNode of vRoot.querySelectorAll("[data-index]")) {
+        if (idxNode.parentElement) allVaultVirtRoots.add(idxNode.parentElement);
+      }
+    }
+    for (const vc of allVaultVirtRoots) {
+      const indexed = [...vc.querySelectorAll(":scope > [data-index]")].sort(
+        (a, b) => Number(a.getAttribute("data-index") || 0) - Number(b.getAttribute("data-index") || 0)
+      );
+      let curHeader = null;
+      let curRows = [];
+      let hiddenCountDelta = 0;
+      const setVirtualHeaderCollapsedHidden = (hdrEl, shouldHide) => {
+        const inner = hdrEl.firstElementChild instanceof HTMLElement ? hdrEl.firstElementChild : hdrEl;
+        if (shouldHide) {
+          hdrEl.dataset.mhhSubagentHidden = "1";
+          inner.style.display = "none";
+        } else if (hdrEl.dataset.mhhSubagentHidden === "1") {
+          delete hdrEl.dataset.mhhSubagentHidden;
+          inner.style.display = "";
+          hdrEl.style.display = "";
+        }
+      };
+      const flushVirtualSegment = () => {
+        if (!curHeader) return;
+        const hdrText = String(curHeader.textContent || "");
+        const isInternalBucket = /\.multi-harness-hub\/Conversations|\.orca-preparing/i.test(hdrText);
+        const isUnknownBucket =
+          /Unknown location/i.test(hdrText) || Boolean(curHeader.dataset.mhhOrigUnknownLabel);
+        let origBadgeCount = null;
+        let badgeEl = null;
+        for (const sp of curHeader.querySelectorAll("span")) {
+          const rawB = (sp.textContent || "").trim();
+          if (sp.childElementCount === 0 && /^\d+$/.test(rawB)) {
+            badgeEl = sp;
+            if (!sp.dataset.mhhOrigCount) sp.dataset.mhhOrigCount = rawB;
+            origBadgeCount = Number(sp.dataset.mhhOrigCount);
+            break;
+          }
+        }
+        const visRows = curRows.filter((r) => r.dataset.mhhSubagentHidden !== "1");
+        const standaloneCount = Array.isArray(hubStandaloneSessions) ? hubStandaloneSessions.length : 0;
+        const shouldHideHeader =
+          isInternalBucket ||
+          origBadgeCount === 0 ||
+          (isUnknownBucket &&
+            ((curRows.length > 0 && visRows.length === 0) ||
+              (curRows.length === 0 && standaloneCount === 0)));
+        if (shouldHideHeader) {
+          if (Number.isFinite(origBadgeCount) && origBadgeCount > 0) {
+            hiddenCountDelta += origBadgeCount;
+          }
+          setVirtualHeaderCollapsedHidden(curHeader, true);
+        } else {
+          setVirtualHeaderCollapsedHidden(curHeader, false);
+          if (isUnknownBucket) {
+            const replacement =
+              visRows.length > 0
+                ? resolveProjectLabelForVisibleRows(visRows)
+                : L("\u72ec\u7acb\u4f1a\u8bdd", "Standalone");
+            const titleSpan = curHeader.querySelector("span.truncate");
+            if (titleSpan) {
+              if (!curHeader.dataset.mhhOrigUnknownLabel) {
+                curHeader.dataset.mhhOrigUnknownLabel = titleSpan.textContent || "Unknown location";
+              }
+              if (titleSpan.textContent !== replacement) {
+                titleSpan.textContent = replacement;
+                titleSpan.dataset.mhhRewrittenUnknown = "1";
+              }
+            }
+            if (curRows.length === 0 && badgeEl && Number.isFinite(origBadgeCount) && origBadgeCount > standaloneCount) {
+              hiddenCountDelta += origBadgeCount - standaloneCount;
+              if (badgeEl.textContent !== String(standaloneCount)) {
+                badgeEl.textContent = String(standaloneCount);
+              }
+            }
+          }
+          if (curRows.length > 0 && badgeEl && Number.isFinite(origBadgeCount)) {
+            const hiddenInSeg = curRows.length - visRows.length;
+            hiddenCountDelta += Math.max(0, hiddenInSeg);
+            const adjusted = Math.max(visRows.length, origBadgeCount - hiddenInSeg);
+            if ((badgeEl.textContent || "").trim() !== String(adjusted)) {
+              badgeEl.textContent = String(adjusted);
+            }
+          }
+        }
+      };
+      for (const item of indexed) {
+        if (!item.classList.contains("ai-vault-session-row")) {
+          flushVirtualSegment();
+          curHeader = item;
+          curRows = [];
+        } else {
+          const innerRow = item.querySelector('[class*="group/session-row"]');
+          if (innerRow) curRows.push(innerRow);
+        }
+      }
+      flushVirtualSegment();
+
+      const vaultRoot = vc.closest('[class*="ai-vault"]');
+      const searchInput = vaultRoot?.querySelector('input[type="search"], input[placeholder]');
+      const isSearching = Boolean(searchInput && String(searchInput.value || "").trim());
+      if (vaultRoot && !isSearching) {
+        for (const bar of vaultRoot.children) {
+          if (bar.contains(vc)) continue;
+          for (const node of bar.querySelectorAll("span, div")) {
+            if (node.childElementCount !== 0) continue;
+            const raw = (node.textContent || "").trim();
+            const m = raw.match(/^(\d+)\s+(sessions?|\u4e2a\u4f1a\u8bdd)$/i);
+            if (!m && !node.dataset.mhhOrigTotalText) continue;
+            if (!node.dataset.mhhOrigTotalText) {
+              node.dataset.mhhOrigTotalText = raw;
+            }
+            const origM = node.dataset.mhhOrigTotalText.match(/^(\d+)\s+(sessions?|\u4e2a\u4f1a\u8bdd)$/i);
+            if (!origM) continue;
+            const origTotal = Number(origM[1]);
+            const suffix = origM[2];
+            const nextTotal = Math.max(0, origTotal - hiddenCountDelta);
+            const nextLabel = `${nextTotal} ${suffix}`;
+            if (node.textContent !== nextLabel) {
+              node.textContent = nextLabel;
+            }
+          }
+        }
+      }
+    }
 
     const seenGroups = new Set();
     for (const parent of touchedContainers) {
@@ -21213,10 +21593,12 @@
               scheduledTreeRaf = 0;
             }
             renderUnifiedSidebarTree();
+            filterInternalSubagentRows();
           } else if (!scheduledTreeRaf) {
             scheduledTreeRaf = window.requestAnimationFrame(() => {
               scheduledTreeRaf = 0;
               renderUnifiedSidebarTree();
+              filterInternalSubagentRows();
             });
           }
         }
@@ -21843,6 +22225,32 @@
   }
   document.addEventListener("visibilitychange", onVisibilityChange);
 
+  let lastAiVaultRefreshTriggeredAt = 0;
+  function triggerNativeAiVaultRefreshOnce({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && now - lastAiVaultRefreshTriggeredAt < 18000) return false;
+    const vaultRoot = document.querySelector('[data-right-sidebar-panel] [class*="@container/ai-vault"]');
+    if (!vaultRoot) return false;
+    if (!force) {
+      const txt = vaultRoot.textContent || "";
+      const hasStaleSubagentNoise =
+        txt.includes("Unknown location") || /\bAntigravity\s+[0-9a-f]{8}\b/i.test(txt);
+      if (!hasStaleSubagentNoise) return false;
+    }
+    const hdrRow = vaultRoot.firstElementChild;
+    const refreshBtn =
+      vaultRoot.querySelector(
+        'button[aria-label*="Refresh" i], button[title*="Refresh" i], button[aria-label*="\u5237\u65b0"], button[title*="\u5237\u65b0"], button:has(svg.lucide-refresh-cw)'
+      ) ||
+      (hdrRow ? [...hdrRow.querySelectorAll("button")].pop() : null);
+    if (refreshBtn instanceof HTMLElement) {
+      lastAiVaultRefreshTriggeredAt = now;
+      refreshBtn.click();
+      return true;
+    }
+    return false;
+  }
+
   // [ZH] 订阅守护进程 SSE 事件流（带 110ms 突发事件合并去抖，避免高频消息引发连续重排）
   // [EN] Subscribe to daemon SSE stream with 110ms burst coalescing to prevent redundant layout thrashing
   let es = null;
@@ -21857,9 +22265,13 @@
             if (!sseRefreshTimer) {
               sseRefreshTimer = window.setTimeout(() => {
                 sseRefreshTimer = 0;
-                void refreshTopbarMeta();
+                void refreshTopbarMeta().then(() => {
+                  window.setTimeout(() => triggerNativeAiVaultRefreshOnce(), 260);
+                });
               }, 110);
             }
+          } else if (pkt.event === "hub.vaultReconciled") {
+            window.setTimeout(() => triggerNativeAiVaultRefreshOnce({ force: true }), 120);
           } else if (pkt.event === "orca.domAction" && pkt.payload) {
             executeHostDomAction(pkt.payload);
           } else if (pkt.event === "orca.inspectorStream" && pkt.payload) {

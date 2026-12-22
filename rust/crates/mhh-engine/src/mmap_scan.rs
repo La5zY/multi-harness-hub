@@ -261,11 +261,30 @@ pub fn collect_subagent_prefixes(base_home: &Path) -> Vec<String> {
         }
     }
 
-    // 2) 640B 栈内存切片高速扫描 brain/<uuid>/.system_generated/logs/transcript.jsonl 首帧
+    // 2) 640B 栈内存切片高速扫描 ~/.gemini/*/brain 与 Orca 隔离沙箱 agy-sessions/*/brain 首帧
     let mut stack_buf = [0u8; 640];
-    for flavor in &flavors {
-        let brain_dir = gemini_dir.join(flavor).join("brain");
-        let Ok(entries) = fs::read_dir(&brain_dir) else {
+    let mut brain_dirs: Vec<std::path::PathBuf> = flavors
+        .iter()
+        .map(|flavor| gemini_dir.join(flavor).join("brain"))
+        .collect();
+    for orca_root in [
+        base_home.join("Library").join("Application Support").join("Orca").join("agy-sessions"),
+        base_home.join("Library").join("Application Support").join("orca").join("agy-sessions"),
+        base_home.join(".config").join("Orca").join("agy-sessions"),
+        base_home.join(".config").join("orca").join("agy-sessions"),
+    ] {
+        if let Ok(sandboxes) = fs::read_dir(&orca_root) {
+            for sb in sandboxes.flatten() {
+                let b = sb.path().join("brain");
+                if b.is_dir() {
+                    brain_dirs.push(b);
+                }
+            }
+        }
+    }
+
+    for brain_dir in &brain_dirs {
+        let Ok(entries) = fs::read_dir(brain_dir) else {
             continue;
         };
         for ent in entries.flatten() {
@@ -283,17 +302,20 @@ pub fn collect_subagent_prefixes(base_home: &Path) -> Vec<String> {
             if prefixes.contains(&lower_pref) {
                 continue;
             }
-            let tlog = ent
-                .path()
-                .join(".system_generated")
-                .join("logs")
-                .join("transcript.jsonl");
-            if let Ok(mut f) = File::open(&tlog) {
-                if let Ok(n) = f.read(&mut stack_buf) {
-                    if n > 0 {
-                        let head = String::from_utf8_lossy(&stack_buf[..n]);
-                        if is_subagent_system_message_head(&head) {
-                            prefixes.insert(lower_pref);
+            for log_name in ["transcript.jsonl", "transcript_full.jsonl"] {
+                let tlog = ent
+                    .path()
+                    .join(".system_generated")
+                    .join("logs")
+                    .join(log_name);
+                if let Ok(mut f) = File::open(&tlog) {
+                    if let Ok(n) = f.read(&mut stack_buf) {
+                        if n > 0 {
+                            let head = String::from_utf8_lossy(&stack_buf[..n]);
+                            if is_subagent_system_message_head(&head) {
+                                prefixes.insert(lower_pref);
+                                break;
+                            }
                         }
                     }
                 }

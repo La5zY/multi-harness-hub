@@ -1,22 +1,21 @@
-# Multi-Harness Hub 代码关系
+# Multi-Harness Hub 代码关系与架构地图（v2.7 Rust Core + 双宿主架构）
 
-[2.1.1 复核记录](review-2.1.1.md)覆盖 2.1.0 的 43 条扫描告警、后续复现的功能冲突、复测范围和限制。下文中注明历史提交的扫描统计仅供追溯。
+早期历史审计归档见 [2.1.1 复核记录](archive/review-2.1.1.md) 与 [2.2.0 复核记录](archive/review-2.2.0.md)。
 
-## 先看文件放在哪里
+## 先看文件放在哪里（零同名重复 · Rust 核心 + VS Code / Orca 双端分离）
 
-2.5.0 的 135 个 JavaScript 文件中，80 个随扩展安装，3 个用于构建和审查，52 个用于测试。扩展加载入口由 `package.json` 决定。
+`v2.7+` 采用 **共享原生 Rust 核心引擎（`rust/` + `native/`）+ 极薄双宿主胶水层（VS Code `src/` 与 Orca `orca/`）** 架构。所有非 Cargo 标准模块在全仓保持 100% 唯一文件名，Orca 打包产物输出至仓外 `~/.multi-harness-hub/orca-plugin-bundle` 并导出到独立仓库 `La5zY/orca-multi-harness-hub`，绝不在主仓堆放构建副本。
 
-| 位置 | JS 数量 | 归属和入口 |
-| --- | ---: | --- |
-| `src/` 顶层 | 2 | VS Code 启动时加载扩展入口，卸载时调用清理脚本 |
-| `src/providers/` | 6 | 三个原生插件适配器、公共基类、统一注册表和 Codex 会话目录定位 |
-| `src/core/` | 43 | 项目、磁盘、会话、记忆、Git 与通信的共用逻辑 |
-| `src/services/` | 19 | 执行用户操作并管理各窗口的视图、投递和监听器 |
-| `src/ui/`、`media/` | 3 + 5 | 构建视图模板和运行浏览器端交互 |
-| `src/mcp/`、`src/daemon/` | 1 + 1 | 独立启动的 MCP 工具入口和 Live Room 服务 |
-| `scripts/` | 4 | 本地部署、离线 VSIX 打包、Orca 单文件插件打包及发布前的 `verify-codeql-report.js` |
-| `orca-plugin/` | 3 (+ 2 打包产物) | Orca 原生插件宿主（`manifestVersion: 2` · `trusted-worker`）、双面板桥接与配套主题 |
-| `test/` | 53 | `hub.test.js` 是总入口。42 个普通套件由它发现，8 个界面套件按所需平台运行。另有 2 个界面测试辅助文件 |
+| 位置 | 职责与核心入口 |
+| --- | --- |
+| `rust/crates/mhh-engine` | 零 GC 原生核心引擎：`mmap` 头尾扫描、零子进程 `libsqlite3` + Protobuf 解码、Myers/CJK 语义 Diff、ZIP/OOXML 文档对比、事务级跨库对齐（`ontology.rs`）与 `flock` 原子队列 |
+| `rust/crates/mhh-daemon` | 单机共享常驻守护进程 `mhh-core`（Unix Domain Socket `~/.multi-harness-hub/run/mhh-core.sock`，常驻内存 `~1.8 MB`，供 VS Code、Orca 与 42 工具 MCP 零双倍内存共享） |
+| `rust/crates/mhh-napi` & `native/` | Node-API 进程内同步热路径加速器（预编译 macOS Universal Binary `arm64 + x86_64`，自动 JS 兜底） |
+| `src/`（`core` / `providers` / `services` / `ui` / `mcp` / `daemon`） | VS Code 扩展主进程、`rustBridge.js` 桥接层、三厂商适配器、42 工具独立 MCP 服务与 Live Room 服务 |
+| `media/` & `themes/` | VS Code Webview 前端脚本（`agentSessionsWebview.js`、`mergedMemoryWebview.js`、`nexusDashboard.js` 等）与 Liquid Glass 深浅色主题 |
+| `orca/`（`host` / `prism` / `panel`） | Orca 原生插件宿主源码（`workerCore.js`、`embeddedPrismHost.js`、`orcaSessionHistory.js`）与三栏共生渲染层（`orcaPrismClient.js`），零构建副本残留 |
+| `scripts/` | Rust Universal 构建（`build-rust.js`）、离线 VSIX 打包（`package-vsix.js`）、仓外 Orca 插件构建（`build-orca-plugin.js`）与独立 Orca 仓库导出（`export-orca-standalone-repo.js`） |
+| `test/` | `hub.test.js` 总入口 + 42 个隔离回归套件（含 `test/orca/orcaPlugin.test.js` 全栈与空间几何契约）+ 8 个 UI 套件 |
 
 ### 测试目录索引
 
@@ -28,10 +27,10 @@
 | [history](../test/history/) | 合并、跨项目文件移动、原生记录读取、记忆融合、人工编辑与拆分 | `sessionGroupController.js`、`sessionFileMoves.js`、`mergedMemoryFusion.js` |
 | [handoff](../test/handoff/) | 会话接力、窗口选择、派发、撤销和进程回收 | `handoffRouting.js`、`codexHandoff.js`、`sideChatTransport.js` |
 | [platform](../test/platform/) | 命令与发布检查、文件读取、渲染安全、资源释放 | `extension.js`、`communicationFiles.js`、`markupText.js` 和各服务 |
-| [orca](../test/orca/) | Orca 插件双清单契约、单文件 ESM Worker 激活、独立 42 工具 MCP 握手、`bot-tools.json` 修复与面板原地改派 | `build-orca-plugin.js`、`orca-plugin/main.mjs`、`orca-plugin/mcp/hubMcpServer.cjs`、`orcaNexusBridge.js` |
+| [orca](../test/orca/) | Orca 插件清单契约、单文件 ESM Worker 激活、独立 42 工具 MCP 握手、Rust Core UDS/N-API 协同与三栏空间几何契约 | `build-orca-plugin.js`、`orca/host/*`、`orca/prism/*`、`orca/panel/*` |
 | [ui](../test/ui/) | Chromium、VS Code、安装及升级验证 | [发布工作流](../.github/workflows/publish-marketplace.yml) 按平台调用。`fixtures/` 提供附件接收器和 macOS 拖动程序 |
 
-本地执行 `npm test` 可跑主回归与所有普通套件。只查一个功能时可运行 `node --test "test/history/*.test.js"`。界面用例需要独立的图形环境，启动参数与测试边界见[复核记录](review-2.2.0.md)。各文件首行注释也可在 Hub 文件树中查看。
+本地执行 `npm test` 可跑主回归与所有普通套件；执行 `cargo test --manifest-path rust/Cargo.toml` 可跑 Rust 核心引擎单测。只查一个功能时可运行 `node --test "test/history/*.test.js"`。界面用例需要独立的图形环境，启动参数与测试边界见[历史复核记录](archive/review-2.2.0.md)。各文件首行注释也可在 Hub 文件树中查看。
 
 ## 从打开文件夹到合并会话
 
@@ -43,7 +42,7 @@
 
 `sessionGroups.js` 在文件锁内核对分组成员及编辑版本。`fileTreeSync.js` 保存路径映射，`sessionGroupProjection.js` 按实际路径生成目录入口。取消预览或确认会终止操作。执行时发现文件已变更会中止，写入失败会尝试回滚，无法安全回滚的文件保留并报告位置。
 
-打开记忆时，`mergedMemoryFusion.js` 读取组内公开对话并提取带出处的要点。`mergedMemory.js` 应用用户编辑与冲突选择，`mergedMemoryPanel.js` 负责校验操作、复制与刷新。`media/mergedMemory.js` 仅渲染宿主提供的条目。原始文件路径、数据写入目标和会话归属由扩展宿主确定。
+打开记忆时，`mergedMemoryFusion.js` 读取组内公开对话并提取带出处的要点。`mergedMemory.js` 应用用户编辑与冲突选择，`mergedMemoryPanel.js` 负责校验操作、复制与刷新。`media/mergedMemoryWebview.js` 仅渲染宿主提供的条目。原始文件路径、数据写入目标和会话归属由扩展宿主确定。
 
 额度切换、任务所有权与跨模型同步的后续方案见[跨模型接力与同步设计草案](process-lifecycle.md#后续跨模型接力与同步设计草案)。
 
@@ -119,7 +118,7 @@ flowchart LR
 | 从哪里开始 | 下游模块及负责的数据 |
 | --- | --- |
 | `src/extension.js` | 组合各个服务，注册视图和命令。服务目录中的 `workspaceBridge.js` 连接 VS Code 工作区、原生侧栏、终端和配置；`hudAndSearch.js` 处理命令面板与搜索。需要复用同一专用聊天的精读/代码审查用 `dedicatedChatSessions.js` 与上述 profile 存储配合。 |
-| Agent Sessions | `agentSessionsSidebarTemplate.js` 生成容器，`media/agentSessionsSidebar.js` 和同名 CSS 负责浏览器中的树、菜单、拖放和选中反馈。消息由 `src/services/agentSessionsSidebar.js` 处理。它从注册表获取已归一化的数据，根据当前工作区和全局项目归属生成快照。 |
+| Agent Sessions | `agentSessionsSidebarTemplate.js` 生成容器，`media/agentSessionsWebview.js` 和 `agentSessionsSidebar.css` 负责浏览器中的树、菜单、拖放和选中反馈。消息由 `src/services/agentSessionsSidebar.js` 处理。它从注册表获取已归一化的数据，根据当前工作区和全局项目归属生成快照。 |
 | Nexus | `nexusDashboardTemplate.js`、`media/nexusDashboard.js` 及同名 CSS 显示项目、看板和简报。`nexusDashboardPanel.js` 处理命令并发送快照。`newsFeed.js` 拉取、筛选与缓存新闻；`tokenTelemetry.js` 统计用量；`sessionMonitor.js` 整理会话活动摘要。 |
 | 侧聊拖放与焦点感知 | 三个宿主各有视图注册。`sideChatDropzoneProvider.js` 监听当前宿主显隐及原生焦点变化，`sideDropzoneTemplate.js`、`media/sideDropzone.js` 与同名 CSS 平时保持 0 透明度待命，拖入文件时展开投递层并按松手顺序转发附件。 |
 | 原生数据源 | `baseProvider.js` 定义公共操作；`antigravityProvider.js`、`codexProvider.js`、`claudeProvider.js` 实现本机各宿主的数据读取和导航。`harnessProviderRegistry.js` 建立实例、传递数据根目录并按宿主分派。`sessionRecords.js` 统一记录和时间格式；`sqlite.js` 封装原生数据库访问。 |

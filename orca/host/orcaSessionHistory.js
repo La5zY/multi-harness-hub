@@ -22,6 +22,7 @@ const { cleanUserPrompt } = require("../../src/core/sessionMonitor");
 const { readFileTailUtf8 } = require("../../src/core/fileChangeCache");
 const { querySqliteRows } = require("../../src/core/sqlite");
 const rustBridge = require("../../src/core/rustBridge");
+const { isNoiseFilePath, disambiguateSessionFileEntries } = require("../../src/core/sessionFiles");
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
@@ -1245,15 +1246,22 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
     const norm = normalizePath(realAbs);
     const dedupKey = st.ino ? `${st.dev}:${st.ino}` : norm.toLowerCase();
     if (seen.has(dedupKey)) continue;
+    const inProject = Boolean(canonicalProj && isStrictSubpath(canonicalProj, norm));
     if (
       norm.includes("/.system_generated/") ||
       norm.includes("/.user_uploaded/") ||
-      (norm.includes("/.gemini/antigravity/brain/") && norm.includes("/scratch/"))
+      (norm.includes("/.gemini/antigravity/brain/") && norm.includes("/scratch/")) ||
+      /\/(?:node_modules|dist|\.vscode-test|\.git|orca-plugin-bundle)\//.test(norm) ||
+      /\/rust\/target\//.test(norm) ||
+      /\/target\/(?:debug|release|aarch64-[^/]+|x86_64-[^/]+)\//.test(norm) ||
+      /\/orca-plugin\/(?:main\.mjs|orca-plugin\.json|mcp\/|media\/|native\/|themes\/|terminal\/|assets\/|panel\/orcaPrismClient\.js|panel\/orcaCatalog\.js)/.test(
+        norm
+      ) ||
+      (!inProject && isNoiseFilePath(norm, true))
     ) {
       continue;
     }
     seen.add(dedupKey);
-    const inProject = Boolean(canonicalProj && isStrictSubpath(canonicalProj, norm));
     const rel = inProject
       ? path.relative(canonicalProj, realAbs).split(path.sep).join("/")
       : path.basename(realAbs);
@@ -1262,7 +1270,8 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
     const { fileKind, badge } = classifyFileBadgeAndKind(ext);
     candidates.push({
       inProject,
-      baseName: path.basename(realAbs),
+      kind: f?.kind || "edited",
+      ...(f?.linked ? { linked: true } : {}),
       name: path.basename(realAbs),
       path: realAbs,
       relativePath: rel,
@@ -1274,20 +1283,10 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
   }
 
   candidates.sort((a, b) => Number(b.inProject) - Number(a.inProject));
-  const out = candidates.slice(0, 80);
-  for (const item of out) delete item.inProject;
-
-  const nameCounts = new Map();
-  for (const item of out) {
-    nameCounts.set(item.baseName, (nameCounts.get(item.baseName) || 0) + 1);
-  }
-  for (const item of out) {
-    if ((nameCounts.get(item.baseName) || 0) > 1) {
-      const parentName = path.basename(path.dirname(item.path));
-      if (parentName) item.name = `${parentName}/${item.baseName}`;
-    }
-    delete item.baseName;
-  }
+  const sliced = candidates.slice(0, 80);
+  for (const item of sliced) delete item.inProject;
+  const out = disambiguateSessionFileEntries(sliced, canonicalProj || projectPath);
+  for (const item of out) delete item.kind;
   if (verifiedFilesMemo.size >= VERIFIED_FILES_MEMO_LIMIT) {
     const oldestKey = verifiedFilesMemo.keys().next().value;
     if (oldestKey) verifiedFilesMemo.delete(oldestKey);

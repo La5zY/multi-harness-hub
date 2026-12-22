@@ -28,6 +28,19 @@ function isNoiseFilePath(filePath, isWrite = false) {
   if (/\/\.gemini\/antigravity\/brain\/[^/]+\/scratch\//.test(p)) return true;
   if (/\/\.claude\/projects\/[^/]+\/memory\//.test(p)) return true;
 
+  // 过滤构建产物目录、第三方依赖与旧版镜像导出副本，杜绝在 Session Files 中与权威源码重复出现
+  if (
+    /\/(?:node_modules|dist|\.vscode-test|\.git)\//.test(p) ||
+    /\/rust\/target\//.test(p) ||
+    /\/target\/(?:debug|release|aarch64-[^/]+|x86_64-[^/]+)\//.test(p) ||
+    /\/orca-plugin-bundle\//.test(p) ||
+    /\/orca-plugin\/(?:main\.mjs|orca-plugin\.json|mcp\/|media\/|native\/|themes\/|terminal\/|assets\/|panel\/orcaPrismClient\.js|panel\/orcaCatalog\.js)/.test(
+      p
+    )
+  ) {
+    return true;
+  }
+
   const base = path.basename(p);
   if (
     !base ||
@@ -382,6 +395,121 @@ function isExplicitSessionLink(entry) {
   return entry?.kind !== "disk" && (entry?.linked === true || entry?.kind === "linked");
 }
 
+// 对一组会话文件执行：1) 规范路径归一化去重；2) 同项目内权威源码优先吸收外部镜像副本；3) 多级父目录智能消歧，确保任意两条文件绝不出现相同显示名
+function disambiguateSessionFileEntries(rawEntries, projectPath = "") {
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) return [];
+  const normProj = normalizePath(projectPath);
+  const projKey = normProj ? normProj.toLowerCase() : "";
+
+  // 1) 按规范路径去重（保留 edited > linked > read 优先级）
+  const rankKind = (k) => (k === "edited" ? 3 : k === "linked" ? 2 : 1);
+  const byPathKey = new Map();
+  for (const item of rawEntries) {
+    if (!item || !item.path) continue;
+    const normP = normalizePath(item.path);
+    if (!normP) continue;
+    const pKey = process.platform === "linux" ? normP : normP.toLowerCase();
+    const prev = byPathKey.get(pKey);
+    if (!prev || rankKind(item.kind) > rankKind(prev.kind) || (item.linked && !prev.linked)) {
+      byPathKey.set(pKey, {
+        ...item,
+        path: normP,
+        baseName: path.basename(normP),
+      });
+    }
+  }
+
+  let deduped = [...byPathKey.values()];
+
+  // 2) 当会话已有项目内的权威文件（如 `multi-harness-hub/README.md` 或 `orca/prism/orcaPrismClient.js`）时，
+  //    自动折叠项目外同名导出镜像副本（保留显式 linked 项），消除跨仓发布时 `README.md` / `package.json` 重复刷屏
+  if (projKey) {
+    const inProjBaseNames = new Set();
+    for (const it of deduped) {
+      const low = it.path.toLowerCase();
+      if (low === projKey || low.startsWith(projKey + path.sep)) {
+        inProjBaseNames.add(it.baseName.toLowerCase());
+      }
+    }
+    if (inProjBaseNames.size > 0) {
+      deduped = deduped.filter((it) => {
+        if (it.linked) return true;
+        const low = it.path.toLowerCase();
+        const inProj = low === projKey || low.startsWith(projKey + path.sep);
+        if (inProj) return true;
+        if (isInternalSessionArtifact(it.path)) return true;
+        return !inProjBaseNames.has(it.baseName.toLowerCase());
+      });
+    }
+  }
+
+  // 3) 多级路径智能消歧（如 `mhh-engine/src/lib.rs` vs `mhh-napi/src/lib.rs`、`rust/Cargo.toml` vs `mhh-daemon/Cargo.toml`）
+  const GENERIC_MID_SEGMENTS = new Set(["src", "lib", "app", "crates", "packages", "panel", "host", "prism"]);
+  const byBase = new Map();
+  for (const it of deduped) {
+    const k = it.baseName.toLowerCase();
+    if (!byBase.has(k)) byBase.set(k, []);
+    byBase.get(k).push(it);
+  }
+
+  for (const group of byBase.values()) {
+    if (group.length <= 1) {
+      group[0].name = group[0].baseName;
+      delete group[0].baseName;
+      continue;
+    }
+    // 提取每个文件的祖先目录段数组
+    const segsByItem = group.map((it) => {
+      const relSource =
+        normProj && isStrictSubpath(normProj, it.path)
+          ? path.relative(normProj, path.dirname(it.path))
+          : path.dirname(it.path);
+      return relSource.split(/[\\/]/).filter((s) => s && s !== ".");
+    });
+
+    // 先选最具区分度的首个非通用父目录段（例如跳过共有的 `src` 直接取 `mhh-engine/lib.rs` vs `mhh-napi/lib.rs`）
+    const buildCandidateAtDepth = (segs, depth) => {
+      if (!segs.length) return "";
+      if (depth === 1) {
+        for (let idx = segs.length - 1; idx >= 0; idx--) {
+          if (!GENERIC_MID_SEGMENTS.has(segs[idx].toLowerCase())) {
+            return segs[idx];
+          }
+        }
+        return segs[segs.length - 1];
+      }
+      const slice = segs.slice(Math.max(0, segs.length - depth));
+      return slice.join("/");
+    };
+
+    const maxSegLen = Math.max(1, ...segsByItem.map((s) => s.length));
+    let chosenLabels = group.map((it, i) => {
+      const p = buildCandidateAtDepth(segsByItem[i], 1);
+      return p ? `${p}/${it.baseName}` : it.baseName;
+    });
+
+    for (let depth = 2; depth <= maxSegLen + 1; depth++) {
+      const counts = new Map();
+      for (const lbl of chosenLabels) counts.set(lbl.toLowerCase(), (counts.get(lbl.toLowerCase()) || 0) + 1);
+      const hasCollision = [...counts.values()].some((c) => c > 1);
+      if (!hasCollision) break;
+      chosenLabels = group.map((it, i) => {
+        const cur = chosenLabels[i];
+        if ((counts.get(cur.toLowerCase()) || 0) <= 1) return cur;
+        const p = buildCandidateAtDepth(segsByItem[i], depth);
+        return p ? `${p}/${it.baseName}` : it.baseName;
+      });
+    }
+
+    for (let i = 0; i < group.length; i++) {
+      group[i].name = chosenLabels[i];
+      delete group[i].baseName;
+    }
+  }
+
+  return deduped;
+}
+
 // 优先展示本对话创建/修改过的文件；若只有阅读记录则退回展示读取过的文件
 // Prefer files created or modified by the session; fall back to read files for Q&A walkthroughs
 function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, linked = null) {
@@ -391,11 +519,11 @@ function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, li
   const realPaths = allPaths.filter((p) => !isInternalSessionArtifact(p));
   const groupBase = findDominantDirectory(realPaths) || normalizePath(projectPath);
 
-  const entries = [];
+  const rawEntries = [];
   for (const fullPath of allPaths) {
     const name = path.basename(fullPath);
     const ext = path.extname(name).replace(/^\./, "").toLowerCase();
-    entries.push({
+    rawEntries.push({
       name,
       path: fullPath,
       ext,
@@ -404,6 +532,7 @@ function buildSessionFileEntries(editedSet, readSet, projectPath, limit = 60, li
       group: computeFileGroup(fullPath, groupBase),
     });
   }
+  const entries = disambiguateSessionFileEntries(rawEntries, groupBase || projectPath);
   entries.sort((a, b) => {
     const g = a.group.localeCompare(b.group, undefined, { numeric: true, sensitivity: "base" });
     return g !== 0 ? g : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
@@ -452,6 +581,7 @@ module.exports = {
   isInternalSessionArtifact,
   isNoiseFilePath,
   deriveSessionFilesLabel,
+  disambiguateSessionFileEntries,
   buildSessionFileEntries,
   isPaperDocumentPath,
 };

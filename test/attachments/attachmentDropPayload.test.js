@@ -179,7 +179,7 @@ test("B2 C3 / MH-CONVERGE-03: sideDropzone registers drops in release order [1, 
 });
 
 test("B2-2 C3 / MH-CONVERGE-03: left sidebar bindAttachmentDrop registers [drop-1, drop-2] in release order, posts fast second without blocking on slow first, and matches bytes 1-to-1", async () => {
-  const sidebarSrc = fs.readFileSync(require.resolve("../../media/agentSessionsSidebar.js"), "utf8");
+  const sidebarSrc = fs.readFileSync(require.resolve("../../media/agentSessionsWebview.js"), "utf8");
   const startIdx = sidebarSrc.indexOf("  function bindAttachmentDrop(target, harness) {");
   const endIdx = sidebarSrc.indexOf("  bindAttachmentDrop(dockSideChatZone);");
   assert.ok(startIdx > 0 && endIdx > startIdx);
@@ -244,7 +244,7 @@ test("B2-2 C3 / MH-CONVERGE-03: left sidebar bindAttachmentDrop registers [drop-
 });
 
 test("MH-CONVERGE-02: left sidebar bindAttachmentDrop keeps different vendors independent while slow drop is reading", async () => {
-  const sidebarSrc = fs.readFileSync(require.resolve("../../media/agentSessionsSidebar.js"), "utf8");
+  const sidebarSrc = fs.readFileSync(require.resolve("../../media/agentSessionsWebview.js"), "utf8");
   const startIdx = sidebarSrc.indexOf("  function bindAttachmentDrop(target, harness) {");
   const endIdx = sidebarSrc.indexOf("  bindAttachmentDrop(dockSideChatZone);");
   assert.ok(startIdx > 0 && endIdx > startIdx);

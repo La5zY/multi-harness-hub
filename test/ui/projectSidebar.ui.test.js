@@ -1092,7 +1092,7 @@ async function run() {
     await page.route(origin + "/**", (route) => {
       const file = new URL(route.request().url()).pathname;
       if (file === "/") return route.fulfill({ contentType: "text/html", body: html });
-      if (file === "/media/fileDragAndDrop.js" || file === "/media/agentSessionsSidebar.js" || file === "/media/agentSessionsSidebar.css") {
+      if (file === "/media/fileDragAndDrop.js" || file === "/media/agentSessionsWebview.js" || file === "/media/agentSessionsSidebar.css") {
         return route.fulfill({ path: path.join(root, file) });
       }
       return route.abort();

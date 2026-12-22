@@ -12,7 +12,7 @@ function buildAgentSessionsSidebarHtml(webview, extensionUri, catalog) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "agentSessionsSidebar.css"));
   const attachmentUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "fileDragAndDrop.js"));
-  const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "agentSessionsSidebar.js"));
+  const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "agentSessionsWebview.js"));
   const catalogJson = JSON.stringify(catalog || []).replace(/</g, "\\u003c");
 
   return `<!DOCTYPE html>

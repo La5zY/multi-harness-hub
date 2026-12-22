@@ -16,7 +16,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
-const { installOrcaPluginLocally } = require("../scripts/build-orca-plugin");
+const { installOrcaPluginLocally } = require("../../scripts/build-orca-plugin");
 const {
   resolveOrcaUserDataDir,
   readOrcaDevToolsPortInfo,
@@ -24,10 +24,10 @@ const {
   ensureDetachedOrcaRelauncherApp,
   triggerDetachedOrcaRelaunch,
 } = require("./orcaPrismDaemon");
-const { HOME } = require("../src/core/workspacePaths");
-const { findBinary } = require("../src/core/cliProcesses");
-const { atomicWriteTextSync } = require("../src/core/fileStore");
-const { ensureRustCoreDaemon } = require("../src/core/rustBridge");
+const { HOME } = require("../../src/core/workspacePaths");
+const { findBinary } = require("../../src/core/cliProcesses");
+const { atomicWriteTextSync } = require("../../src/core/fileStore");
+const { ensureRustCoreDaemon } = require("../../src/core/rustBridge");
 
 const REPO_DAEMON_SCRIPT = path.join(__dirname, "orcaPrismDaemon.js");
 const LAUNCH_AGENT_LABEL = "com.open-harness.orca-prism";
@@ -189,9 +189,9 @@ function buildMacLauncherAppBundle({ baseHome = HOME, customDir = "", nodeBin = 
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>${require("../package.json").version}</string>
+  <string>${require("../../package.json").version}</string>
   <key>CFBundleVersion</key>
-  <string>${require("../package.json").version}</string>
+  <string>${require("../../package.json").version}</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>LSUIElement</key>
@@ -393,7 +393,7 @@ exec /usr/bin/open -a "$TARGET_APP" --args --remote-debugging-port=0
   fs.chmodSync(launchBin, 0o755);
   atomicWriteTextSync(
     path.join(appPath, ".orca-prism-launcher"),
-    JSON.stringify({ version: require("../package.json").version, targetApp: "/Applications/Orca.app", createdAt: Date.now() }, null, 2) + "\n",
+    JSON.stringify({ version: require("../../package.json").version, targetApp: "/Applications/Orca.app", createdAt: Date.now() }, null, 2) + "\n",
     { defaultMode: 0o644 }
   );
   return appPath;

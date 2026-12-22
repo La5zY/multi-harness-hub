@@ -43,7 +43,7 @@ async function launchFixture(chromium, { finder = false } = {}) {
   const extension = path.join(dir, "fixture");
   const workspace = path.join(dir, "workspace");
   for (const p of [extension, workspace, path.join(extension, "media")]) fs.mkdirSync(p, { recursive: true });
-  for (const name of ["fileDragAndDrop.js", "sideDropzone.js", "sideDropzone.css", "agentSessionsSidebar.js", "agentSessionsSidebar.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
+  for (const name of ["fileDragAndDrop.js", "sideDropzone.js", "sideDropzone.css", "agentSessionsWebview.js", "agentSessionsSidebar.css"]) fs.copyFileSync(path.join(root, "media", name), path.join(extension, "media", name));
   fs.copyFileSync(path.join(root, "src/ui/sideDropzoneTemplate.js"), path.join(extension, "sideDropzoneTemplate.js"));
   fs.copyFileSync(path.join(root, "src/ui/agentSessionsSidebarTemplate.js"), path.join(extension, "agentSessionsSidebarTemplate.js"));
   if (finder) {

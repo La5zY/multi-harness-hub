@@ -17,6 +17,5 @@ install.sh
 install.ps1
 Install-Workbench.command
 scripts/**
-orca-plugin/**
-orca-prism/**
-orca-plugin.json
+orca/**
+rust/**

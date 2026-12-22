@@ -242,7 +242,7 @@ function showMergedMemory(vscode, { group, resolveSources, baseHome, onHistory, 
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${resource("mergedMemory.css")}"></head>
-<body><main id="app"></main><script nonce="${nonce}" src="${resource("mergedMemory.js")}"></script></body></html>`;
+<body><main id="app"></main><script nonce="${nonce}" src="${resource("mergedMemoryWebview.js")}"></script></body></html>`;
   return panel;
 }
 

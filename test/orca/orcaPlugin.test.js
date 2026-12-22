@@ -10,19 +10,29 @@ const test = require("node:test");
 const { promisify } = require("node:util");
 const { pathToFileURL } = require("node:url");
 
-const { verifyOrcaPluginFreshness, PLUGIN_DIR } = require("../../scripts/build-orca-plugin");
+const { writeOrcaPluginToDisk, verifyOrcaPluginFreshness } = require("../../scripts/build-orca-plugin");
 const { registerOrcaBotToolsMcpServer } = require("../../src/core/mcpSync");
 const { _writeTaskState, getProjectTaskBoard } = require("../../src/core/taskBoard");
 
 const exec = promisify(execFile);
 const ROOT = path.resolve(__dirname, "../..");
+const PLUGIN_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-bundle-suite-"));
+writeOrcaPluginToDisk({ outDir: PLUGIN_DIR });
+process.on("exit", () => {
+  try {
+    fs.rmSync(PLUGIN_DIR, { recursive: true, force: true });
+  } catch {}
+});
 
 test("Orca plugin manifests, bundles, themes, and assets are fresh and structurally valid", () => {
-  const freshness = verifyOrcaPluginFreshness();
+  const freshness = verifyOrcaPluginFreshness({ outDir: PLUGIN_DIR });
   assert.equal(freshness.ok, true, `Stale Orca artifacts: ${freshness.stale.join(", ")}`);
+  // VS Code 主仓根目录与源码树保持彻底纯净，绝不残留重复的 `orca-plugin.json` 或 `orca-plugin/` 构建副本
+  assert.equal(fs.existsSync(path.join(ROOT, "orca-plugin.json")), false);
+  assert.equal(fs.existsSync(path.join(ROOT, "orca-plugin")), false);
+  assert.equal(fs.existsSync(path.join(ROOT, "orca-prism")), false);
 
   const localManifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, "orca-plugin.json"), "utf8"));
-  const rootManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "orca-plugin.json"), "utf8"));
 
   assert.equal(localManifest.manifestVersion, 2);
   assert.equal(localManifest.pluginApi, 1);
@@ -30,11 +40,6 @@ test("Orca plugin manifests, bundles, themes, and assets are fresh and structura
   assert.equal(localManifest.contributes.panels.length, 1);
   assert.equal(localManifest.contributes.panels[0].id, "nexus");
   assert.equal(localManifest.contributes.panels[0].icon, "layers");
-  assert.equal(rootManifest.manifestVersion, 2);
-  assert.equal(rootManifest.id, localManifest.id);
-  assert.equal(rootManifest.version, localManifest.version);
-  assert.equal(rootManifest.contributes.panels.length, 1);
-  assert.equal(rootManifest.contributes.panels[0].icon, "layers");
 
   const commandMap = new Map(localManifest.contributes.commands.map((c) => [c.id, c]));
   for (const kb of localManifest.contributes.keybindings) {
@@ -45,11 +50,7 @@ test("Orca plugin manifests, bundles, themes, and assets are fresh and structura
     if (sb.command) assert.ok(commandMap.has(sb.command), `Unknown status bar command ${sb.command}`);
   }
 
-  // 校验子目录清单与根目录清单指向的所有真实文件均存在且格式合法
-  for (const [baseDir, mf] of [
-    [PLUGIN_DIR, localManifest],
-    [ROOT, rootManifest],
-  ]) {
+  for (const [baseDir, mf] of [[PLUGIN_DIR, localManifest]]) {
     assert.equal(fs.existsSync(path.join(baseDir, mf.main)), true, mf.main);
     assert.equal(fs.existsSync(path.join(baseDir, mf.icon)), true, mf.icon);
     for (const p of mf.contributes.panels) {
@@ -756,8 +757,8 @@ test(
     skip: !process.env.HUB_TEST_CHROMIUM && "Set HUB_TEST_CHROMIUM to run the Orca Prism deep host coupling fixture",
   },
   async (t) => {
-    const { startOrcaPrismServer, isOrcaMainWorkbenchTarget } = require("../../orca-prism/orcaPrismDaemon");
-    const { buildMacLauncherAppBundle } = require("../../orca-prism/installOrcaPrism");
+    const { startOrcaPrismServer, isOrcaMainWorkbenchTarget } = require("../../orca/prism/orcaPrismDaemon");
+    const { buildMacLauncherAppBundle } = require("../../orca/prism/installOrcaPrism");
 
     assert.equal(isOrcaMainWorkbenchTarget({ type: "page", url: "file:///Applications/Orca.app/Contents/Resources/app.asar/out/renderer/index.html" }), true);
     assert.equal(isOrcaMainWorkbenchTarget({ type: "page", url: "devtools://devtools/bundled/inspector.html" }), false);
@@ -1681,8 +1682,8 @@ test("orcaSessionHistory extracts clean User vs Assistant turns, filters GENERIC
     buildOrcaConversationOpenPayload,
     isVsCodeAntigravityIdeTranscript,
     mergeNativeAndCompanionTurns,
-  } = require("../../orca-plugin/src/orcaSessionHistory");
-  const { resolveOrcaUserDataDir, readOrcaDevToolsPortInfo } = require("../../orca-plugin/src/embeddedPrismHost");
+  } = require("../../orca/host/orcaSessionHistory");
+  const { resolveOrcaUserDataDir, readOrcaDevToolsPortInfo } = require("../../orca/host/embeddedPrismHost");
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-hist-"));
   try {
@@ -1970,7 +1971,7 @@ test("continuityMergerEngine audits 7-dimension Department Mergers, skill/AGENTS
 });
 
 test("importDroppedPathsIntoProject copies dropped files and directories without overwriting existing user bytes", async () => {
-  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-drop-import-"));
   try {
     const baseHome = path.join(tmpDir, "home");
@@ -2218,8 +2219,8 @@ test("universalDocumentDiff extracts structured diffs across PPTX, SQLite, ZIP/V
 
 test("Orca global session/file deletion moves items to isolated System Trash, resumes 0-processed receipts, and auto-hides 5/5 completed steps", async (t) => {
   const { DatabaseSync } = require("node:sqlite");
-  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
-  const { startEmbeddedOrcaPrism } = require("../../orca-plugin/src/embeddedPrismHost");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const { startEmbeddedOrcaPrism } = require("../../orca/host/embeddedPrismHost");
   const { trashSessionFiles, hasPendingSessionDeletion } = require("../../src/core/sessionTrash");
   const { mergeSessionGroups, readSessionGroups } = require("../../src/core/sessionGroups");
   const { assignSessionToProject, readProjectTopology } = require("../../src/core/projectMemory");
@@ -2497,7 +2498,7 @@ test("Orca global session/file deletion moves items to isolated System Trash, re
 });
 
 test("3-vendor Thinking Effort & Fast Mode apply real CLI flags, Orca string-valued launchChoices, and native disk configs", async (t) => {
-  const { createOrcaHubController, buildCliResumeCommand } = require("../../orca-plugin/src/workerCore");
+  const { createOrcaHubController, buildCliResumeCommand } = require("../../orca/host/workerCore");
   const { resolveVendorRuntimeExecutionSpec } = require("../../src/core/modelEffortCatalog");
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-effort-fast-"));
@@ -2663,8 +2664,8 @@ test("3-vendor Thinking Effort & Fast Mode apply real CLI flags, Orca string-val
 
 test("In-place sendInspectorTurn streams NDJSON thoughts, tools & reply via orca.inspectorStream and persists companion turns across re-opens", async (t) => {
   const { EventEmitter } = require("node:events");
-  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
-  const { buildOrcaConversationOpenPayload } = require("../../orca-plugin/src/orcaSessionHistory");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const { buildOrcaConversationOpenPayload } = require("../../orca/host/orcaSessionHistory");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-inplace-stream-"));
   const baseHome = path.join(tmpDir, "home");
   const projDir = path.join(tmpDir, "proj");
@@ -2856,11 +2857,11 @@ test("In-place sendInspectorTurn streams NDJSON thoughts, tools & reply via orca
 
 test("Full-stack code review regressions: dynamic Codex models_cache entitlement healing, model_not_found retry, zero orphaned turns, single-session memory & project topology signatures, and Claude multi-tool filtering", async (t) => {
   const { EventEmitter } = require("node:events");
-  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
   const {
     extractRecentConversationTurns,
     readInspectorCompanionTurns,
-  } = require("../../orca-plugin/src/orcaSessionHistory");
+  } = require("../../orca/host/orcaSessionHistory");
   const {
     getDynamicVendorModelCatalog,
     readRuntimeModelEffortState,
@@ -3165,7 +3166,7 @@ test("Full-stack code review regressions: dynamic Codex models_cache entitlement
     detectPreferredUiChinese,
     ensureDetachedOrcaRelauncherApp,
     triggerDetachedOrcaRelaunch,
-  } = require("../../orca-plugin/src/embeddedPrismHost");
+  } = require("../../orca/host/embeddedPrismHost");
   const prismDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
   fs.mkdirSync(prismDir, { recursive: true });
   fs.writeFileSync(path.join(prismDir, "host-ui-state.json"), JSON.stringify({ lang: "zh", at: Date.now() }), "utf8");
@@ -3192,7 +3193,7 @@ test("Full-stack code review regressions: dynamic Codex models_cache entitlement
   assert.equal(savedPromptState.lastRelaunchedPid, 42424);
 
   // 5) Linear O(N) Markdown table separator parser (zero catastrophic regex backtracking on long ASCII box/pipe lines)
-  const clientSrc = fs.readFileSync(path.join(ROOT, "orca-prism", "orcaPrismClient.js"), "utf8");
+  const clientSrc = fs.readFileSync(path.join(ROOT, "orca", "prism", "orcaPrismClient.js"), "utf8");
   assert.equal(
     clientSrc.includes("(?::?-{3,}:?\\s*\\|)+"),
     false,
@@ -3202,11 +3203,11 @@ test("Full-stack code review regressions: dynamic Codex models_cache entitlement
 
 test("v2.5.4 full-stack audit: Antigravity 2.0 SQLite .db CoT, multiline TOML safety, non-destructive boot, RPC parity & ReDoS/security boundaries", async (t) => {
   const { DatabaseSync } = require("node:sqlite");
-  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
   const {
     buildOrcaConversationOpenPayload,
     extractTurnsFromAntigravitySqliteDb,
-  } = require("../../orca-plugin/src/orcaSessionHistory");
+  } = require("../../orca/host/orcaSessionHistory");
   const { applyVendorRuntimeConfig } = require("../../src/core/modelEffortCatalog");
   const { isProtectedCredentialOrHarnessPath } = require("../../src/core/studioArtifacts");
   const { redactHistoryText } = require("../../src/core/nativePublicHistory");
@@ -3438,7 +3439,7 @@ test("v2.5.4 full-stack audit: Antigravity 2.0 SQLite .db CoT, multiline TOML sa
   const elapsedMs = performance.now() - t0;
   assert.ok(elapsedMs < 80, `Expected linear O(N) redaction & inline Markdown scan (<80ms), took ${elapsedMs.toFixed(1)}ms`);
 
-  const freshClientSrc = fs.readFileSync(path.join(ROOT, "orca-prism", "orcaPrismClient.js"), "utf8");
+  const freshClientSrc = fs.readFileSync(path.join(ROOT, "orca", "prism", "orcaPrismClient.js"), "utf8");
   const dragFnBlock = freshClientSrc.slice(
     freshClientSrc.indexOf("function isFilesystemDragEvent"),
     freshClientSrc.indexOf("async function normalizeAttachmentPaths")
@@ -3452,8 +3453,8 @@ test("v2.5.4 full-stack audit: Antigravity 2.0 SQLite .db CoT, multiline TOML sa
 
 test("Publication-grade LaTeX math, multi-language syntax highlighting, Mermaid/SVG diagrams, clipboard paste/copy endpoints, and VS Code node isolation", async (t) => {
   const vm = require("node:vm");
-  const { createOrcaHubController } = require("../../orca-plugin/src/workerCore");
-  const { startEmbeddedOrcaPrism } = require("../../orca-plugin/src/embeddedPrismHost");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const { startEmbeddedOrcaPrism } = require("../../orca/host/embeddedPrismHost");
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-ux-polish-"));
   const baseHome = path.join(tmpDir, "home");
@@ -3552,7 +3553,7 @@ test("Publication-grade LaTeX math, multi-language syntax highlighting, Mermaid/
   assert.equal(typeof copyJson.realPath, "string");
 
   // 3) Evaluate pure renderer helpers directly from `orca-prism/orcaPrismClient.js` to verify Screenshot 1 & Screenshot 2 fixes + O(N) bounds
-  const clientSrc = fs.readFileSync(path.join(ROOT, "orca-prism", "orcaPrismClient.js"), "utf8");
+  const clientSrc = fs.readFileSync(path.join(ROOT, "orca", "prism", "orcaPrismClient.js"), "utf8");
   const extractFn = (startSig, endSig) => {
     const s = clientSrc.indexOf(startSig);
     const e = clientSrc.indexOf(endSig, s);
@@ -3638,7 +3639,7 @@ test("Publication-grade LaTeX math, multi-language syntax highlighting, Mermaid/
 test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Worktree Hygiene & CJK/Right-Rail Subtraction", async () => {
   const { parseWorktreeListPorcelain } = require("../../src/core/gitWorkspace");
   const { parseContextEnvelopeMeta, cleanTitle } = require("../../src/core/sessionRecords");
-  const { cleanConversationUserTurn } = require("../../orca-plugin/src/orcaSessionHistory");
+  const { cleanConversationUserTurn } = require("../../orca/host/orcaSessionHistory");
   const {
     enqueueSessionPrompt,
     listSessionPromptQueue,
@@ -3790,7 +3791,7 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
     fs.rmSync(tmpPwcHome, { recursive: true, force: true });
   }
 
-  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca-prism/orcaPrismClient.js"), "utf8");
+  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
   assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.truncate[\s\S]*?line-height:\s*1\.48\s*!important/);
   assert.doesNotMatch(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
   assert.match(clientCode, /bindNativeVaultRowInterception/);
@@ -3807,7 +3808,7 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
 });
 
 test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview anchoring, and Rust Core (N-API + shared mhh-core Unix Socket daemon)", async (t) => {
-  const { buildOrcaConversationOpenPayload } = require("../../orca-plugin/src/orcaSessionHistory");
+  const { buildOrcaConversationOpenPayload } = require("../../orca/host/orcaSessionHistory");
   const rustBridge = require("../../src/core/rustBridge");
   const { diffLineArrays } = require("../../src/core/universalDocumentDiff");
 
@@ -3943,7 +3944,7 @@ test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview 
   assert.equal(claudePayload.turns[0].attachments[0].path, img2);
 
   // 2) Screenshot 2 & Screenshot 3 UI structure contracts in orcaPrismClient.js
-  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca-prism/orcaPrismClient.js"), "utf8");
+  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
   // Screenshot 2: 68x68px rounded-12px square thumbnail tile mounted BEFORE bubble (`wrap.appendChild(strip)` before `wrap.appendChild(bubble)`)
   assert.match(clientCode, /\.mhh-turn-att-card\.is-image-tile\s*\{[\s\S]*?width:\s*68px[\s\S]*?height:\s*68px[\s\S]*?border-radius:\s*12px/);
   const stripAppendIdx = clientCode.indexOf("wrap.appendChild(strip);");
@@ -4104,4 +4105,69 @@ test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview 
   assert.equal(envParsed.continuedFrom, "Coding-Multi-Harness Hub");
   assert.doesNotMatch(clientCode, /mhh-wb-workflow-pill\s*\{/);
   assert.match(clientCode, /Parallel Demand Lanes/);
+});
+
+test("v2.7.1 3-column spatial alignment, SVG bounds, line-clamp containment, orcaRepoId hierarchy, and fixed-slot Workspace Board safety", () => {
+  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
+  const hostCode = fs.readFileSync(path.join(__dirname, "../../orca/host/embeddedPrismHost.js"), "utf8");
+
+  // 1) Intrinsic 14x14 SVG dimensions + .mhh-ut-fold-icons CSS bounds + translucent fit-content frosted-glass fold capsule
+  assert.match(clientCode, /<svg class="mhh-oem-svg" width="14" height="14"/);
+  assert.match(clientCode, /\.mhh-ut-fold-icons\s+svg\s*\{[^}]*width:\s*12px\s*!important/);
+  assert.match(clientCode, /\.mhh-ut-fold-pill\s*\{[^}]*display:\s*inline-flex[^}]*width:\s*fit-content/);
+  assert.doesNotMatch(clientCode, /html\.light\s+\.mhh-ut-fold-pill\s*\{[^}]*rgba\(255,\s*255,\s*255,\s*0\.72\)/);
+
+  // 2) Active 3D Pixel Prism pill containment inside .mhh-ut-wt-card & built-in Orca purple Sparkles fallback
+  assert.match(clientCode, /\.mhh-ut-children\s*\{[\s\S]*?max-width:\s*calc\(100%\s*-\s*11px\)/);
+  assert.match(clientCode, /low\s*===\s*"orca"[\s\S]*?LUCIDE_FALLBACK_PATHS\.sparkles/);
+
+  // 3) Right-Sidebar line-clamp-1 / line-clamp-2 must enforce overflow: hidden without any overflow: visible override on font-medium
+  assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.line-clamp-1\s*\{[\s\S]*?overflow:\s*hidden\s*!important[\s\S]*?max-height:\s*21px\s*!important/);
+  assert.doesNotMatch(clientCode, /\[data-right-sidebar-panel\]\s+\[class\*="font-medium"\]\s*\{[\s\S]*?overflow:\s*visible\s*!important/);
+
+  // 4) Virtualized ai-vault detects all non-row group headers (not only .sticky) and Workspace Board preserves fixed virtual slot height
+  assert.match(clientCode, /!item\.classList\.contains\("ai-vault-session-row"\)/);
+  assert.match(clientCode, /data-workspace-board-worktree-id/);
+  assert.doesNotMatch(clientCode, /card\.appendChild\(box\);\s*\}\s*\}/);
+
+  // 5) Canonical orcaWorkspaceId & orcaRepoId boundaries in embeddedPrismHost prevent worktree mis-nesting
+  assert.match(hostCode, /orcaWsById\.get\(String\(ds\.orcaWorkspaceId\)\)/);
+  assert.match(hostCode, /child\.orcaRepoId\s*&&\s*cand\.orcaRepoId\s*&&\s*child\.orcaRepoId\s*!==\s*cand\.orcaRepoId/);
+
+  // 6) Universal Session Files deduplication & multi-level disambiguation (zero duplicate display names)
+  const { disambiguateSessionFileEntries, isNoiseFilePath } = require("../../src/core/sessionFiles");
+  assert.equal(isNoiseFilePath("/repo/rust/target/release/mhh-core", true), true);
+  assert.equal(isNoiseFilePath("/repo/orca-plugin/panel/orcaPrismClient.js", true), true);
+  const disambiguated = disambiguateSessionFileEntries(
+    [
+      { name: "lib.rs", path: "/repo/rust/crates/mhh-engine/src/lib.rs", kind: "edited" },
+      { name: "lib.rs", path: "/repo/rust/crates/mhh-napi/src/lib.rs", kind: "edited" },
+      { name: "Cargo.toml", path: "/repo/rust/Cargo.toml", kind: "edited" },
+      { name: "Cargo.toml", path: "/repo/rust/crates/mhh-engine/Cargo.toml", kind: "edited" },
+      { name: "Cargo.toml", path: "/repo/rust/crates/mhh-daemon/Cargo.toml", kind: "edited" },
+      { name: "README.md", path: "/repo/README.md", kind: "edited" },
+      { name: "README.md", path: "/external-orca-export/README.md", kind: "edited" },
+    ],
+    "/repo"
+  );
+  assert.equal(disambiguated.filter((e) => e.path.endsWith("README.md")).length, 1);
+  const uniqueDisplayNames = new Set(disambiguated.map((e) => e.name));
+  assert.equal(uniqueDisplayNames.size, disambiguated.length);
+  assert.equal(uniqueDisplayNames.has("mhh-engine/lib.rs"), true);
+  assert.equal(uniqueDisplayNames.has("mhh-napi/lib.rs"), true);
+
+  // 7) Repository hygiene: zero duplicate JS/CSS/JSON/MD/PNG/SVG/Binary filenames across non-Cargo directories
+  const seenNonCargoBasenames = new Map();
+  for (const dir of ["src", "media", "scripts", "themes", "orca", "native", "docs"]) {
+    for (const ent of fs.readdirSync(path.join(ROOT, dir), { recursive: true, withFileTypes: true })) {
+      if (!ent.isFile() || ent.name === ".DS_Store") continue;
+      const rel = path.relative(ROOT, path.join(ent.parentPath, ent.name));
+      assert.equal(
+        seenNonCargoBasenames.has(ent.name),
+        false,
+        `Duplicate filename "${ent.name}" at ${rel} and ${seenNonCargoBasenames.get(ent.name)}`
+      );
+      seenNonCargoBasenames.set(ent.name, rel);
+    }
+  }
 });

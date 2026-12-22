@@ -370,8 +370,8 @@ test("BaseProvider.sendPrompt propagates structured sessionId and reused metadat
 // 一次遍历同时验证生产脚本语法、界面文案和发布文件中的个人路径。
 test("Release files are portable, JavaScript parses and UI strings are in English", () => {
   const root = path.join(__dirname, "..");
-  const files = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "orca-plugin.json", "README.md"];
-  for (const dir of ["src", "media", "scripts", "themes", "orca-plugin"]) {
+  const files = ["install.sh", "install.ps1", "Install-Workbench.command", "package.json", "README.md"];
+  for (const dir of ["src", "media", "scripts", "themes", "orca"]) {
     for (const entry of fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) files.push(path.relative(root, path.join(entry.parentPath, entry.name)));
     }
@@ -382,7 +382,7 @@ test("Release files are portable, JavaScript parses and UI strings are in Englis
     assert.ok(!content.includes("/Users/lazy"), `Hardcoded personal path found in ${file}`);
     if (!file.endsWith(".js")) continue;
     new vm.Script(content, { filename: file });
-    if (["media", path.join("src", "ui"), path.join("orca-plugin", "panel")].includes(path.dirname(file))) {
+    if (["media", path.join("src", "ui"), path.join("orca", "panel")].includes(path.dirname(file))) {
       const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       assert.doesNotMatch(code, /[\u4e00-\u9fff]/, `Unexpected Chinese UI text in ${file}`);
     }
@@ -3778,7 +3778,7 @@ test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid G
 
     // 4) Left Sidebar Project highlight & Apple Liquid Glass CSS contracts
     const rootDir = path.join(__dirname, "..");
-    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
     const webviewCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
     const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.css"), "utf8");
     const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
@@ -4077,7 +4077,7 @@ test("Side Chat drag targets suppress the workbench overlay and relay CodeEditor
   );
 
   // 2) media/agentSessionsSidebar.js & media/nexusDashboard.js must populate VS Code native CodeEditors payload, omit broken cross-origin file:// DownloadURL, and relay attachToSideChat
-  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
   const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
   assert.ok(
     !webviewJs.includes('setData("DownloadURL"'),
@@ -4104,7 +4104,7 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
   const extJs = fs.readFileSync(path.join(rootDir, "src", "extension.js"), "utf8");
   const deployJs = fs.readFileSync(path.join(rootDir, "scripts", "deploy.js"), "utf8");
-  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
   const webviewCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
   const welcomeCss = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.css"), "utf8");
   const glassCss = fs.readFileSync(path.join(rootDir, "themes", "glass.css"), "utf8");
@@ -4481,7 +4481,7 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
     );
 
     // Every context/popover menu in `agentSessionsSidebar.js` must assign unique icons per distinct action (zero duplicate icons inside the same menu)
-    const webviewJsTxt = fs.readFileSync(path.join(__dirname, "..", "media", "agentSessionsSidebar.js"), "utf8");
+    const webviewJsTxt = fs.readFileSync(path.join(__dirname, "..", "media", "agentSessionsWebview.js"), "utf8");
     const assertUniqueMenuIcons = (menuName, startMarker, endMarker) => {
       const sIdx = webviewJsTxt.indexOf(startMarker);
       const eIdx = webviewJsTxt.indexOf(endMarker, sIdx + startMarker.length);
@@ -4802,7 +4802,7 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(fs.existsSync(path.join(slugB, "cld-visible.jsonl")), false);
 
     // 保留面板状态，左侧会话变更不能重载整个窗口的 Webview。
-    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
     const welcomeJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
     const svpJs = fs.readFileSync(path.join(rootDir, "src", "services", "agentSessionsSidebar.js"), "utf8");
     assert.ok(webviewJs.includes("vscode.getState") && webviewJs.includes("vscode.setState"));
@@ -5343,7 +5343,7 @@ test("Start-Screen Focus Detection across Codex/Antigravity/Claude & Global Cros
 
     // 5. Global Cross-Workspace Projects & All Cross-Model Project Conversations/Tasks Accessible Everywhere
     const rootDir = path.join(__dirname, "..");
-    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const webviewJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
     assert.ok(
       webviewJs.includes("const realProjects = state.projects.filter((p) => !p.isVirtual);"),
       "PROJECTS section must be globally accessible across all workspace tabs without hiding other models' projects"
@@ -6012,7 +6012,7 @@ test("v2.0.2 Regressions: Left Sidebar scroll sovereignty, clean Explorer withou
     "NexusDashboardController.pushNexusState must never emit synthetic selectSession messages that yank left-sidebar scroll"
   );
 
-  const webviewJsSrc = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const webviewJsSrc = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
   assert.ok(
     webviewJsSrc.includes("lastUserScrollAt") &&
       webviewJsSrc.includes("lastAutoScrolledSessionKey") &&
@@ -6508,7 +6508,7 @@ test("v2.0.3 Zero-Flicker Session Switch Lock, WAL Mtime Immunity & Flowing Ultr
     assert.equal(svp._currentOpenSessionKey, "claude:cld-new");
 
     // 3. Semantic 4-Colorway 3D Embossed Pixel-Prism active highlight & README showcase visual contracts
-    const wvJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+    const wvJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
     const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
     assert.ok(wvJs.includes("PIXEL_PRISM_PALETTES"), "agentSessionsSidebar.js must define 4-colorway embossed pixel-prism palettes");
     assert.ok(wvJs.includes("pixel-prism-canvas"), "agentSessionsSidebar.js must mount canvas.pixel-prism-canvas on active session & collab project rows");
@@ -6754,7 +6754,7 @@ test("v2.0.11 Regression: Antigravity multi-app_data_dir (antigravity-cli) sessi
 
 test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML merge & multi-root security guards", async () => {
   const rootDir = path.resolve(__dirname, "..");
-  const wvJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.js"), "utf8");
+  const wvJs = fs.readFileSync(path.join(rootDir, "media", "agentSessionsWebview.js"), "utf8");
   const wvCss = fs.readFileSync(path.join(rootDir, "media", "agentSessionsSidebar.css"), "utf8");
   const welJs = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.js"), "utf8");
   const welCss = fs.readFileSync(path.join(rootDir, "media", "nexusDashboard.css"), "utf8");

@@ -1,6 +1,6 @@
 # Multi-Harness Hub for Orca (`Orca Prism` + `orca-plugin`)
 
-Lossless deep workbench coupling (`orca-prism/`, identical CDP optical architecture to `Antigravity Prism.app` — **0 bytes modified inside `/Applications/Orca.app`**) paired with a native `trusted-worker` Orca plugin (`orca-plugin/`, `manifestVersion: 2`, `pluginApi: 1`).
+Lossless deep workbench coupling (`orca/prism/`, identical CDP optical architecture to `Antigravity Prism.app` — **0 bytes modified inside `/Applications/Orca.app`**) paired with a native `trusted-worker` Orca plugin (`orca/host/`, `manifestVersion: 2`, `pluginApi: 1`).
 
 Shares the exact same `~/.multi-harness-hub` curated project hierarchy, aliases, merged session groups, task DAGs, `SHARED_MEMORY.md`, and 42-tool MCP server as VS Code while coupling directly into Orca's native workbench positions:
 
@@ -23,13 +23,13 @@ Shares the exact same `~/.multi-harness-hub` curated project hierarchy, aliases,
 npm run deploy:orca
 ```
 
-This builds `orca-plugin`, starts the persistent local `orca-prism/orcaPrismDaemon.js` watcher (`127.0.0.1` token-authenticated loopback), and installs **`~/Documents/Orca/Orca Prism.app`** alongside `Antigravity Prism.app`.
+This builds the Orca plugin bundle into `~/.multi-harness-hub/orca-plugin-bundle`, starts the persistent local `orca/prism/orcaPrismDaemon.js` watcher (`127.0.0.1` token-authenticated loopback), and installs **`~/Documents/Orca/Orca Prism.app`** alongside `Antigravity Prism.app`.
 
 - Double-click **`Orca Prism.app`** to launch (or gracefully relaunch) `/Applications/Orca.app` with `--remote-debugging-port=0` so Left Sidebar & Center Stage coupling attach automatically.
 - Diagnostics & teardown:
   ```sh
-  node orca-prism/installOrcaPrism.js --status
-  node orca-prism/installOrcaPrism.js --remove
+  node orca/prism/installOrcaPrism.js --status
+  node orca/prism/installOrcaPrism.js --remove
   ```
 
 ## Build & verify
