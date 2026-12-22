@@ -2182,7 +2182,7 @@ async function startEmbeddedOrcaPrism({
         const body = JSON.parse(rawBody || "{}");
         const query = String(body.query || "").trim();
         const domain = String(body.domain || "all").toLowerCase();
-        const limit = Math.max(8, Math.min(80, Number(body.limit) || 40));
+        const limit = Math.max(8, Math.min(120, Number(body.limit) || 64));
 
         let projectsPayload = Array.isArray(body.projects) ? body.projects : null;
         let sessionsPayload = Array.isArray(body.sessions) ? body.sessions : null;
@@ -2192,7 +2192,7 @@ async function startEmbeddedOrcaPrism({
           projectsPayload = (sb.projects || [])
             .filter((p) => p && p.path)
             .map((p) => ({ id: p.id, name: p.name, path: p.path }));
-          sessionsPayload = (hubData.sessions || []).slice(0, 120).map((s) => ({
+          sessionsPayload = (hubData.sessions || []).map((s) => ({
             id: s.id,
             harness: s.harness,
             title: s.title || s.id,

@@ -5302,14 +5302,36 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
       colorScheme: "dark",
       skinMode: "adaptive",
       hostTokens: { bg: "#282c34", sidebar: "#21252b", fg: "#abb2bf", border: "#3e4452" },
+      hostFonts: { sans: '"Kaiti TC", sans-serif', mono: '"JetBrains Mono", monospace', smoothing: "antialiased" },
       lang: "zh",
       tab: "nexus",
       unifiedEmbed: true,
     });
     assert.equal(syncRes.hostUiContext?.skinMode, "adaptive");
     assert.equal(syncRes.hostUiContext?.hostTokens?.bg, "#282c34");
+    assert.equal(syncRes.hostUiContext?.hostFonts?.sans, '"Kaiti TC", sans-serif');
     assert.equal(syncRes.hostUiContext?.tab, "briefing", "Unified right-sidebar embed must clamp tab to briefing");
   } finally {
     mockCtrl.dispose();
   }
+
+  // 8) v2.8.9 Contracts: retire redundant Orca vault, remove "You" user turn label, rock-solid seam-crossing Briefing hold + collapse button, full Orca font sync, and clean empty-query Omni-Search
+  assert.match(prismClientSrc, /\[data-activity-item-id="vault"\]/);
+  assert.match(prismClientSrc, /curTab === "vault"/);
+  assert.doesNotMatch(prismClientSrc, /\?\s*"You"/, 'User turns must never render a redundant "You" label');
+  assert.doesNotMatch(
+    prismClientSrc,
+    /vaultDeck\.addEventListener\("pointerleave"/,
+    "OOPIF vaultDeck must never auto-close on synthetic pointerleave"
+  );
+  assert.doesNotMatch(prismClientSrc, /query:\s*q\s*\|\|\s*"SHARED_MEMORY"/);
+  assert.match(prismClientSrc, /mhh:briefingPointerActive/);
+  assert.match(prismClientSrc, /mhh:collapseFloatingBriefing/);
+  assert.match(prismClientSrc, /function resolveHostFontProfile\(/);
+  assert.match(prismClientSrc, /--mhh-font-sans/);
+  assert.match(prismClientSrc, /--mhh-font-terminal/);
+  assert.match(nexusHtmlSrc, /id="collapseBriefingBtn"/);
+  assert.match(bridgeJsSrc, /mhh:collapseFloatingBriefing/);
+  assert.match(bridgeJsSrc, /mhh:briefingPointerActive/);
+  assert.match(bridgeJsSrc, /--mhh-host-font-sans/);
 });

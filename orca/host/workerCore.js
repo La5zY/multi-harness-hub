@@ -2198,10 +2198,30 @@ function createOrcaHubController(orca, options = {}) {
             }
           }
         }
+        const cleanFonts = {};
+        if (msg.hostFonts && typeof msg.hostFonts === "object") {
+          for (const k of [
+            "sans",
+            "mono",
+            "terminal",
+            "smoothing",
+            "ligatures",
+            "fontSans",
+            "fontMono",
+            "fontTerminal",
+            "codeSmoothing",
+            "codeLigatures",
+          ]) {
+            if (typeof msg.hostFonts[k] === "string" && msg.hostFonts[k].trim()) {
+              cleanFonts[k] = msg.hostFonts[k].trim().slice(0, 300);
+            }
+          }
+        }
         const uiCtx = {
           colorScheme: msg.colorScheme === "light" ? "light" : msg.colorScheme === "dark" ? "dark" : "",
           skinMode: msg.skinMode === "adaptive" ? "adaptive" : msg.skinMode === "liquid-glass" ? "liquid-glass" : "",
           ...(Object.keys(cleanTokens).length > 0 ? { hostTokens: cleanTokens } : {}),
+          ...(Object.keys(cleanFonts).length > 0 ? { hostFonts: cleanFonts } : {}),
           lang: typeof msg.lang === "string" ? (msg.lang.toLowerCase().startsWith("zh") ? "zh" : "en") : "",
           tab: msg.unifiedEmbed ? "briefing" : msg.tab === "briefing" ? "briefing" : msg.tab === "nexus" ? "nexus" : "",
           unifiedEmbed: Boolean(msg.unifiedEmbed),
@@ -3854,6 +3874,7 @@ function createOrcaHubController(orca, options = {}) {
                 id: rawSid,
                 harness: targetHarness,
                 title: String(msg.title || rawSid),
+                filePath: String(msg.filePath || ""),
                 projectPath: targetProjectPath,
                 _preloadedOrcaTurns: preloadedOrcaTurns,
               },

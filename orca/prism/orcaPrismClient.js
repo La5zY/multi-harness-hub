@@ -110,14 +110,122 @@
     "#f3f6fd",
   ]);
 
+  function quoteCssFontNameIfNeeded(rawName) {
+    const clean = String(rawName || "").trim();
+    if (!clean || /^(?:default|system|system-ui|inherit|auto|sans-serif|monospace|serif)$/i.test(clean)) {
+      return "";
+    }
+    if (clean.includes(",") || /^['"].*['"]$/.test(clean)) return clean;
+    return `"${clean.replace(/"/g, '\\"')}"`;
+  }
+
+  function resolveHostFontProfile(root, cs, settings) {
+    const defaultSans =
+      '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", system-ui, sans-serif';
+    const defaultMono =
+      '"SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace';
+
+    const rawCssAppFont = cs
+      ? String(
+          cs.getPropertyValue("--app-font-family") ||
+            cs.getPropertyValue("--default-font-family") ||
+            cs.getPropertyValue("--font-sans") ||
+            ""
+        ).trim()
+      : "";
+    const rawCssMonoFont = cs
+      ? String(
+          cs.getPropertyValue("--default-mono-font-family") ||
+            cs.getPropertyValue("--editor-font-family") ||
+            cs.getPropertyValue("--font-mono") ||
+            ""
+        ).trim()
+      : "";
+
+    const cfgAppFont = quoteCssFontNameIfNeeded(settings?.appFontFamily);
+    const cfgEditorFont = quoteCssFontNameIfNeeded(settings?.editorFontFamily);
+    const cfgTermFont = quoteCssFontNameIfNeeded(settings?.terminalFontFamily);
+
+    const sansStack = cfgAppFont
+      ? rawCssAppFont && rawCssAppFont.toLowerCase().includes(String(settings.appFontFamily).trim().toLowerCase())
+        ? rawCssAppFont
+        : `${cfgAppFont}, ${rawCssAppFont || defaultSans}`
+      : rawCssAppFont || defaultSans;
+
+    const monoStack = cfgEditorFont
+      ? `${cfgEditorFont}, ${rawCssMonoFont || defaultMono}`
+      : rawCssMonoFont || defaultMono;
+
+    const terminalStack = cfgTermFont ? `${cfgTermFont}, ${monoStack}` : monoStack;
+    const termSizeNum = Number(settings?.terminalFontSize);
+    const terminalSizePx = `${Number.isFinite(termSizeNum) && termSizeNum >= 9 && termSizeNum <= 26 ? termSizeNum : 11.2}px`;
+    const termWeightNum = Number(settings?.terminalFontWeight);
+    const terminalWeight = String(
+      Number.isFinite(termWeightNum) && termWeightNum >= 200 && termWeightNum <= 900 ? termWeightNum : 500
+    );
+
+    const rawSmooth = String(settings?.codeFontSmoothing || "").trim().toLowerCase();
+    const smoothing =
+      rawSmooth === "subpixel"
+        ? "subpixel-antialiased"
+        : rawSmooth === "none"
+          ? "none"
+          : rawSmooth === "auto"
+            ? "auto"
+            : "antialiased";
+
+    const rawLig = settings?.editorLigatures;
+    const ligatures =
+      rawLig === false || rawLig === "none" || rawLig === "off" || rawLig === 0 ? "none" : "normal";
+
+    if (root) {
+      for (const [prop, val] of [
+        ["--mhh-font-sans", sansStack],
+        ["--mhh-font-mono", monoStack],
+        ["--mhh-font-terminal", terminalStack],
+        ["--mhh-terminal-font-size", terminalSizePx],
+        ["--mhh-terminal-font-weight", terminalWeight],
+        ["--mhh-code-smoothing", smoothing],
+        ["--mhh-code-ligatures", ligatures],
+      ]) {
+        if (root.style.getPropertyValue(prop) !== val) {
+          root.style.setProperty(prop, val);
+        }
+      }
+    }
+
+    return {
+      sans: sansStack,
+      mono: monoStack,
+      terminal: terminalStack,
+      terminalSizePx,
+      terminalWeight,
+      smoothing,
+      ligatures,
+    };
+  }
+
+  function resolveCurrentSvgSansFont() {
+    const raw =
+      document.documentElement?.style?.getPropertyValue("--mhh-font-sans") ||
+      (document.documentElement ? getComputedStyle(document.documentElement).getPropertyValue("--app-font-family") : "") ||
+      "-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif";
+    return String(raw)
+      .replace(/var\([^)]+\)/g, "")
+      .replace(/"/g, "'")
+      .replace(/^[,\s]+|[,\s]+$/g, "") || "-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif";
+  }
+
   function resolveHostThemeProfile() {
     const root = document.documentElement;
     let scheme = "dark";
     let rawBg = "";
+    let rootCs = null;
     const hostTokens = {};
     if (root) {
       try {
         const cs = getComputedStyle(root);
+        rootCs = cs;
         rawBg = String(cs.getPropertyValue("--background") || "").trim();
         for (const [k, cssProp] of [
           ["bg", "--background"],
@@ -191,11 +299,14 @@
       }
     }
 
+    const hostFonts = resolveHostFontProfile(root, rootCs, settings);
+
     return {
       colorScheme: scheme,
       skinMode: isPrismOptics ? "liquid-glass" : "adaptive",
       isPrismOptics,
       hostTokens,
+      hostFonts,
     };
   }
 
@@ -279,6 +390,13 @@
     :root,
     html[data-mhh-theme="light"],
     html.light {
+      --mhh-font-sans: var(--app-font-family, var(--default-font-family, var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif)));
+      --mhh-font-mono: var(--default-mono-font-family, var(--editor-font-family, var(--font-mono, "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace)));
+      --mhh-font-terminal: var(--terminal-font-family, var(--mhh-font-mono));
+      --mhh-terminal-font-size: 11.2px;
+      --mhh-terminal-font-weight: 500;
+      --mhh-code-smoothing: antialiased;
+      --mhh-code-ligatures: normal;
       --mhh-dot-bg: #12161f;
       --mhh-dot-glow-strong: 0 0 0 1px rgba(255, 255, 255, 0.94), 0 0 6px rgba(15, 23, 42, 0.48), 0 0 12px rgba(15, 23, 42, 0.2);
       --mhh-dot-glow-soft: 0 0 0 1px rgba(255, 255, 255, 0.6), 0 0 2px rgba(15, 23, 42, 0.16);
@@ -451,8 +569,12 @@
       font-weight: 660 !important;
     }
 
-    /* ---- 3. Clean Right Activity Rail (Zero Extension Icon) & Native Right-Sidebar Symbiosis ---- */
-    [data-activity-item-id*="multi-harness-hub"] {
+    /* ---- 3. Clean Right Activity Rail (Zero Extension Icon & Hidden Redundant AI-Vault — Unified into Global Omni-Search) ---- */
+    [data-activity-item-id*="multi-harness-hub"],
+    [data-activity-item-id="vault"] {
+      display: none !important;
+    }
+    [data-right-sidebar-panel] [class*="@container/ai-vault"] {
       display: none !important;
     }
     /* Retire redundant Left-Sidebar [Search] box — unified into Global Omni-Search (⌘K / ⌥⌘P) */
@@ -554,12 +676,12 @@
       background: #4568e6;
     }
     .mhh-fc-title {
-      font: 620 11.4px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 620 11.4px/1.25 var(--mhh-font-sans);
       color: var(--mhh-fg);
       flex-shrink: 0;
     }
     .mhh-fc-branch {
-      font: 500 10.2px/1.2 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 500 10.2px/1.2 var(--mhh-font-mono);
       color: rgba(146, 174, 226, 0.86);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -576,7 +698,7 @@
       align-items: center;
       gap: 5px;
       flex-shrink: 0;
-      font: 580 10.2px/1.2 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 580 10.2px/1.2 var(--mhh-font-mono);
       font-variant-numeric: tabular-nums;
     }
     .mhh-fc-add { color: #88a6f0; }
@@ -622,7 +744,7 @@
       align-items: center;
       gap: 7px;
       flex-wrap: wrap;
-      font: 500 9.6px/1.2 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 500 9.6px/1.2 var(--mhh-font-mono);
       color: var(--mhh-muted);
       opacity: 0.78;
     }
@@ -639,7 +761,7 @@
       border: 1px solid rgba(148, 163, 184, 0.2);
       background: transparent;
       color: var(--mhh-muted);
-      font: 530 9.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 530 9.6px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: all 100ms ease;
     }
@@ -685,7 +807,7 @@
     }
     .mhh-fc-code {
       width: 12px;
-      font: 660 9.8px/1 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 660 9.8px/1 var(--mhh-font-mono);
       color: #88a6f0;
       flex-shrink: 0;
       text-align: center;
@@ -696,7 +818,7 @@
     html[data-mhh-theme="light"] .mhh-fc-code { color: #3d60d4; }
     html[data-mhh-theme="light"] .mhh-fc-code.is-D { color: #be5468; }
     .mhh-fc-fmt {
-      font: 640 8.6px/1 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 640 8.6px/1 var(--mhh-font-mono);
       padding: 2px 4px;
       border-radius: 3.5px;
       letter-spacing: 0.02em;
@@ -725,7 +847,7 @@
       color: inherit;
     }
     .mhh-fc-name {
-      font: 520 11px/1.25 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 520 11px/1.25 var(--mhh-font-mono);
       color: var(--mhh-fg);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -733,7 +855,7 @@
       flex-shrink: 1;
     }
     .mhh-fc-dir {
-      font: 450 9.4px/1.2 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 450 9.4px/1.2 var(--mhh-font-mono);
       color: var(--mhh-muted);
       opacity: 0.72;
       overflow: hidden;
@@ -746,7 +868,7 @@
       align-items: center;
       gap: 5px;
       flex-shrink: 0;
-      font: 530 9.6px/1 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 530 9.6px/1 var(--mhh-font-mono);
       font-variant-numeric: tabular-nums;
     }
     .mhh-fc-bar {
@@ -775,7 +897,7 @@
       border: 1px solid rgba(148, 163, 184, 0.24);
       background: rgba(15, 19, 27, 0.45);
       color: var(--mhh-fg);
-      font: 530 9.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 530 9.6px/1 var(--mhh-font-sans);
       cursor: pointer;
     }
     html[data-mhh-theme="light"] .mhh-fc-act,
@@ -791,13 +913,13 @@
       border: 0;
       background: transparent;
       padding: 1px 2px;
-      font: 520 9.8px/1.2 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 520 9.8px/1.2 var(--mhh-font-mono);
       color: var(--mhh-muted);
       cursor: pointer;
     }
     .mhh-fc-more-btn:hover { color: var(--mhh-fg); }
     .mhh-fc-empty {
-      font: 460 10.6px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 460 10.6px/1.35 var(--mhh-font-sans);
       color: var(--mhh-muted);
       opacity: 0.78;
     }
@@ -822,7 +944,7 @@
       align-items: center;
       flex-wrap: wrap;
       gap: 6px;
-      font: 520 10.6px/1.2 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 520 10.6px/1.2 var(--mhh-font-mono);
     }
     .mhh-ud-seg {
       display: inline-flex;
@@ -836,7 +958,7 @@
       border: 0;
       background: transparent;
       color: var(--mhh-muted);
-      font: 540 10.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 540 10.5px/1 var(--mhh-font-sans);
       padding: 4px 8px;
       border-radius: 4.5px;
       cursor: pointer;
@@ -902,7 +1024,7 @@
       align-items: center;
       gap: 6px;
       flex-shrink: 0;
-      font: 580 10px/1 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 580 10px/1 var(--mhh-font-mono);
     }
     .mhh-ud-sec-status {
       padding: 2px 6px;
@@ -935,7 +1057,7 @@
       border-bottom: 1px solid rgba(148, 163, 184, 0.06);
     }
     .mhh-ud-row.is-code {
-      font-family: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font-family: var(--mhh-font-mono);
       font-size: 11.2px;
       line-height: 1.5;
       padding: 2px 10px;
@@ -950,7 +1072,7 @@
     html[data-mhh-theme="light"] .mhh-ud-row.is-mod,
     html.light .mhh-ud-row.is-mod { background: rgba(59, 130, 246, 0.06); }
     .mhh-ud-sign {
-      font: 700 11px/1.62 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 700 11px/1.62 var(--mhh-font-mono);
       opacity: 0.72;
       user-select: none;
       text-align: center;
@@ -1005,7 +1127,7 @@
       border: 0;
       background: rgba(148, 163, 184, 0.06);
       color: var(--mhh-muted);
-      font: 500 10.6px/1.4 "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+      font: 500 10.6px/1.4 var(--mhh-font-mono);
       padding: 4px 11px;
       text-align: left;
       cursor: pointer;
@@ -1057,7 +1179,7 @@
       flex-shrink: 0;
     }
     .mhh-fwf-goal {
-      font: 570 11.6px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 570 11.6px/1.3 var(--mhh-font-sans);
       color: var(--mhh-fg);
       white-space: nowrap;
       overflow: hidden;
@@ -1075,7 +1197,7 @@
       flex-shrink: 0;
     }
     .mhh-fwf-prog {
-      font: 620 10.2px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 620 10.2px/1 var(--mhh-font-mono);
       color: var(--mhh-muted);
       padding: 2px 5.5px;
       border-radius: 999px;
@@ -1091,7 +1213,7 @@
       border-radius: 6px;
       background: transparent;
       color: var(--mhh-muted);
-      font: 560 10.4px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 10.4px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       transition: color 110ms ease, border-color 110ms ease, background 110ms ease;
@@ -1178,7 +1300,7 @@
       border-radius: 5px;
       background: rgba(148, 163, 184, 0.09);
       color: var(--mhh-fg);
-      font: 600 9.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 9.6px/1 var(--mhh-font-sans);
       cursor: pointer;
       flex-shrink: 0;
     }
@@ -1215,7 +1337,7 @@
       background: var(--mhh-hover);
     }
     .mhh-fwf-status-dot {
-      font: 660 9.8px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 660 9.8px/1 var(--mhh-font-sans);
       color: #34d399;
       flex-shrink: 0;
       width: 11px;
@@ -1231,7 +1353,7 @@
     .mhh-fwf-node-title {
       flex: 1 1 auto;
       min-width: 0;
-      font: 540 11.2px/1.28 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 540 11.2px/1.28 var(--mhh-font-sans);
       color: var(--mhh-fg);
       white-space: nowrap;
       overflow: hidden;
@@ -1252,7 +1374,7 @@
       border: 1px solid var(--mhh-border);
       background: rgba(15, 19, 27, 0.55);
       color: var(--mhh-fg);
-      font: 500 11px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 500 11px/1 var(--mhh-font-sans);
       outline: none;
     }
     html[data-mhh-theme="light"] .mhh-fwf-inline-input,
@@ -1275,7 +1397,7 @@
       border: 1px solid rgba(148, 163, 184, 0.16);
       background: rgba(148, 163, 184, 0.055);
       color: var(--mhh-muted);
-      font: 520 10.2px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 520 10.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       flex-shrink: 0;
@@ -1414,7 +1536,7 @@
       gap: 6px;
       padding: 6px 9px;
       border-bottom: 1px solid var(--mhh-border);
-      font: 620 11.1px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 620 11.1px/1.25 var(--mhh-font-sans);
       color: var(--mhh-fg);
     }
     .mhh-esd-title {
@@ -1450,7 +1572,7 @@
       border-radius: 6px;
       background: transparent;
       color: var(--mhh-fg);
-      font: 600 11.2px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 11.2px/1 var(--mhh-font-sans);
       text-align: left;
       cursor: pointer;
     }
@@ -1491,7 +1613,9 @@
       border-top: 1px solid var(--mhh-border);
       background: var(--mhh-card-bg);
       color: var(--mhh-fg);
-      font-family: "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace;
+      font-family: var(--mhh-font-terminal);
+      -webkit-font-smoothing: var(--mhh-code-smoothing, antialiased);
+      font-variant-ligatures: var(--mhh-code-ligatures, normal);
       pointer-events: auto;
       transition: height 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -1521,7 +1645,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font: 600 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 11px/1 var(--mhh-font-sans);
       color: var(--mhh-muted);
       user-select: none;
       flex-shrink: 0;
@@ -1547,7 +1671,7 @@
       border-radius: 4.5px;
       background: rgba(148, 163, 184, 0.1);
       color: var(--mhh-muted);
-      font: 520 10px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 520 10px/1 var(--mhh-font-mono);
     }
     .mhh-rtd-title {
       display: inline-flex;
@@ -1559,7 +1683,7 @@
       white-space: nowrap;
     }
     .mhh-rtd-cwd {
-      font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font-family: var(--mhh-font-mono);
       font-size: 10px;
       font-weight: 500;
       opacity: 0.75;
@@ -1580,7 +1704,7 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--mhh-muted);
-      font: 560 10px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 10px/1 var(--mhh-font-sans);
       cursor: pointer;
     }
     .mhh-rtd-btn:hover {
@@ -1600,7 +1724,9 @@
       overflow-y: auto;
       padding: 7px 10px;
       margin: 0;
-      font-size: 11px;
+      font-family: var(--mhh-font-terminal);
+      font-size: var(--mhh-terminal-font-size, 11.2px);
+      font-weight: var(--mhh-terminal-font-weight, 500);
       line-height: 1.44;
       white-space: pre-wrap;
       word-break: break-word;
@@ -1616,7 +1742,7 @@
     }
     .mhh-rtd-prompt {
       color: #60a5fa;
-      font-size: 11px;
+      font-size: var(--mhh-terminal-font-size, 11.2px);
       font-weight: 700;
       flex-shrink: 0;
     }
@@ -1627,7 +1753,10 @@
       outline: none;
       background: transparent;
       color: var(--mhh-fg);
-      font: 500 11.2px/1.3 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font-family: var(--mhh-font-terminal);
+      font-size: var(--mhh-terminal-font-size, 11.2px);
+      font-weight: var(--mhh-terminal-font-weight, 500);
+      line-height: 1.3;
     }
 
     /* Auto-hiding macOS overlay scrollbars across the entire Orca workbench: zero gutter track, completely hidden at rest, subtle 5px glass thumb only while scrolling */
@@ -1729,7 +1858,7 @@
       padding: 4px 8px 16px 8px;
       background: transparent !important;
       color: var(--mhh-fg);
-      font-family: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+      font-family: var(--mhh-font-sans);
       user-select: none;
     }
     #mhh-orca-unified-tree[data-native-passthrough="1"] {
@@ -2082,7 +2211,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font: 620 11.4px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 620 11.4px/1.3 var(--mhh-font-sans);
       color: var(--mhh-fg);
     }
     .mhh-fv-score {
@@ -2091,7 +2220,7 @@
       gap: 4px;
       padding: 2px 7px;
       border-radius: 999px;
-      font: 660 10.4px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 660 10.4px/1.2 var(--mhh-font-mono);
       color: #34d399;
       background: rgba(16, 185, 129, 0.13);
       border: 1px solid rgba(16, 185, 129, 0.28);
@@ -2101,7 +2230,7 @@
       background: rgba(16, 185, 129, 0.11);
     }
     .mhh-fv-meta {
-      font: 450 11px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 450 11px/1.45 var(--mhh-font-sans);
       color: var(--mhh-muted);
     }
     .mhh-fv-tags {
@@ -2115,7 +2244,7 @@
       gap: 4px;
       padding: 2px 6.5px;
       border-radius: 6px;
-      font: 540 10.2px/1.25 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 540 10.2px/1.25 var(--mhh-font-mono);
       color: var(--mhh-fg);
       background: rgba(148, 163, 184, 0.11);
       border: 1px solid rgba(148, 163, 184, 0.16);
@@ -2140,7 +2269,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font: 600 10.8px/1.3 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 600 10.8px/1.3 var(--mhh-font-mono);
       color: var(--mhh-fg);
     }
     .mhh-fv-hotspot-arrow {
@@ -2163,7 +2292,7 @@
       border: 1px solid var(--mhh-border);
       background: rgba(255, 255, 255, 0.045);
       color: var(--mhh-fg);
-      font: 560 10.7px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 10.7px/1 var(--mhh-font-sans);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -2197,7 +2326,7 @@
       box-shadow: 0 12px 32px rgba(2, 6, 23, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.14);
       backdrop-filter: blur(18px) saturate(175%);
       -webkit-backdrop-filter: blur(18px) saturate(175%);
-      font: 540 11.6px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 540 11.6px/1.25 var(--mhh-font-sans);
     }
     html.light #mhh-orca-voice-hud-pill,
     html[data-mhh-theme="light"] #mhh-orca-voice-hud-pill {
@@ -2244,7 +2373,7 @@
       border: 1px solid rgba(148, 163, 184, 0.28);
       background: rgba(239, 68, 68, 0.14);
       color: #fca5a5;
-      font: 600 10.4px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 600 10.4px/1 var(--mhh-font-sans);
       cursor: pointer;
       flex-shrink: 0;
     }
@@ -2285,6 +2414,7 @@
       -webkit-backdrop-filter: blur(22px) saturate(165%);
       overflow: hidden;
       color: var(--mhh-fg);
+      font-family: var(--mhh-font-sans);
       will-change: transform;
       user-select: none;
     }
@@ -2338,7 +2468,7 @@
       border: 0;
       background: transparent;
       color: var(--mhh-muted);
-      font: 560 10px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      font: 560 10px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, color 110ms ease;
     }
@@ -2375,7 +2505,7 @@
       padding: 5px 6px;
       border-radius: 7px;
       cursor: pointer;
-      font: 510 11.4px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 510 11.4px/1.3 var(--mhh-font-sans);
       transition: background 90ms ease;
     }
     .mhh-wbf-step:hover {
@@ -2399,7 +2529,7 @@
       outline: none;
       background: transparent;
       color: var(--mhh-fg);
-      font: 480 14.5px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+      font: 480 14.5px/1.35 var(--mhh-font-sans);
     }
     .mhh-omni-input::placeholder {
       color: var(--mhh-muted);
@@ -2409,7 +2539,7 @@
       flex: 0 0 auto;
       padding: 2.5px 7.5px;
       border-radius: 999px;
-      font: 600 10px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 600 10px/1.2 var(--mhh-font-mono);
       color: #60a5fa;
       background: rgba(59, 130, 246, 0.12);
       border: 1px solid rgba(96, 165, 250, 0.24);
@@ -2433,7 +2563,7 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--mhh-muted);
-      font: 560 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 11px/1 var(--mhh-font-sans);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -2493,7 +2623,7 @@
       gap: 1.5px;
     }
     .mhh-omni-item-title {
-      font: 590 12.2px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 590 12.2px/1.3 var(--mhh-font-sans);
       color: var(--mhh-fg);
       white-space: nowrap;
       overflow: hidden;
@@ -2507,7 +2637,7 @@
       padding: 0 1.5px;
     }
     .mhh-omni-item-sub {
-      font: 450 10.6px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 450 10.6px/1.25 var(--mhh-font-sans);
       color: var(--mhh-muted);
       white-space: nowrap;
       overflow: hidden;
@@ -2517,7 +2647,7 @@
       flex: 0 0 auto;
       padding: 1.5px 5.5px;
       border-radius: 5px;
-      font: 640 9.4px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 640 9.4px/1.2 var(--mhh-font-mono);
       color: var(--mhh-muted);
       background: rgba(148, 163, 184, 0.12);
     }
@@ -2537,11 +2667,11 @@
       border-bottom: 1px solid rgba(148, 163, 184, 0.12);
     }
     .mhh-omni-prev-title {
-      font: 640 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 640 13px/1.35 var(--mhh-font-sans);
       color: var(--mhh-fg);
     }
     .mhh-omni-prev-path {
-      font: 450 10.6px/1.35 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 450 10.6px/1.35 var(--mhh-font-mono);
       color: var(--mhh-muted);
       word-break: break-all;
     }
@@ -2552,7 +2682,7 @@
       border: 1px solid rgba(148, 163, 184, 0.15);
       background: rgba(2, 6, 23, 0.34);
       padding: 6px 0;
-      font: 450 11.4px/1.55 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 450 11.4px/1.55 var(--mhh-font-mono);
       overflow-x: auto;
     }
     html.light .mhh-omni-code-box {
@@ -2586,7 +2716,7 @@
       padding: 7px 14px;
       border-top: 1px solid rgba(148, 163, 184, 0.12);
       background: rgba(148, 163, 184, 0.04);
-      font: 480 10.6px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 480 10.6px/1.2 var(--mhh-font-sans);
       color: var(--mhh-muted);
     }
     .mhh-omni-foot-keys {
@@ -2602,7 +2732,7 @@
       border-radius: 4px;
       border: 1px solid rgba(148, 163, 184, 0.25);
       background: rgba(148, 163, 184, 0.1);
-      font: 600 9.8px/1.1 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 600 9.8px/1.1 var(--mhh-font-mono);
       color: var(--mhh-fg);
       margin-right: 3px;
     }
@@ -2617,7 +2747,7 @@
       padding: 12px 14px;
       background: transparent;
       color: var(--mhh-fg);
-      font: 450 12px/1.58 ui-monospace, "SF Mono", Menlo, monospace;
+      font: 450 12px/1.58 var(--mhh-font-mono);
       tab-size: 2;
     }
     .mhh-vsb-omni-btn {
@@ -2674,7 +2804,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font: 700 9.2px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+      font: 700 9.2px/1 var(--mhh-font-sans);
       letter-spacing: -0.02em;
       flex-shrink: 0;
       overflow: hidden;
@@ -2808,7 +2938,7 @@
       border: 1px solid var(--mhh-border);
       background: rgba(128, 146, 180, 0.07);
       color: var(--mhh-fg);
-      font: 560 10.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 10.6px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       transition: background 110ms ease, border-color 110ms ease;
@@ -2863,7 +2993,7 @@
       border: 0;
       background: transparent;
       color: var(--mhh-muted);
-      font: 520 10.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 520 10.8px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, color 110ms ease;
     }
@@ -2924,7 +3054,7 @@
       border-radius: 999px;
       background: rgba(29, 78, 216, 0.94);
       color: #ffffff;
-      font: 640 9.6px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 640 9.6px/1.25 var(--mhh-font-sans);
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
       pointer-events: none;
     }
@@ -2955,7 +3085,7 @@
     .mhh-mna-badge {
       padding: 1.5px 6.5px;
       border-radius: 999px;
-      font: 700 9.5px/1.3 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 700 9.5px/1.3 var(--mhh-font-mono);
       text-transform: uppercase;
       background: rgba(59, 130, 246, 0.16);
       color: #7ab2ff;
@@ -3076,7 +3206,7 @@
       gap: 5px;
       padding: 2px 5px;
       border-radius: 5px;
-      font: 550 10.2px/1.28 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 550 10.2px/1.28 var(--mhh-font-mono);
       color: var(--mhh-muted);
       cursor: pointer;
       flex-shrink: 0;
@@ -3098,7 +3228,7 @@
       border-radius: 4.5px;
       background: transparent;
       color: var(--mhh-muted);
-      font: 700 11px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 700 11px/1 var(--mhh-font-sans);
       display: none;
       align-items: center;
       justify-content: center;
@@ -3225,7 +3355,7 @@
       border-radius: 4px;
       background: transparent;
       color: inherit;
-      font: 550 10.1px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 550 10.1px/1.3 var(--mhh-font-sans);
       cursor: pointer;
       min-width: 0;
       transition: color 100ms ease, background 100ms ease;
@@ -3262,7 +3392,7 @@
       border-radius: 5.5px;
     }
     .mhh-ut-file-name {
-      font: 460 11.1px/1.28 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 460 11.1px/1.28 var(--mhh-font-sans);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -3305,7 +3435,7 @@
       border: 1px solid var(--mhh-border);
       background: var(--mhh-hover);
       color: inherit;
-      font: 600 9.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 9.6px/1 var(--mhh-font-sans);
       cursor: pointer;
       flex-shrink: 0;
     }
@@ -3323,7 +3453,7 @@
       border-color: currentColor;
     }
     .mhh-ut-git-badge {
-      font: 700 9.6px/15px "SF Mono", "JetBrains Mono", monospace;
+      font: 700 9.6px/15px var(--mhh-font-mono);
       min-width: 15px;
       text-align: center;
       padding: 0 3px;
@@ -3362,7 +3492,7 @@
       height: 14px;
       padding: 0 2px;
       border-radius: 3.5px;
-      font: 760 9.4px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 760 9.4px/1 var(--mhh-font-mono);
       letter-spacing: -0.02em;
       flex-shrink: 0;
       color: #93a8cc;
@@ -3404,7 +3534,7 @@
       backdrop-filter: blur(20px) saturate(165%);
       -webkit-backdrop-filter: blur(20px) saturate(165%);
       color: var(--mhh-fg);
-      font-family: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+      font-family: var(--mhh-font-sans);
       box-sizing: border-box;
     }
     #mhh-orca-context-menu[hidden] {
@@ -3426,7 +3556,7 @@
       border-radius: 6px;
       background: transparent;
       color: inherit;
-      font: 430 13px/16px var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+      font: 430 13px/16px var(--mhh-font-sans);
       text-align: left;
       cursor: default;
       box-sizing: border-box;
@@ -3640,7 +3770,7 @@
       flex-direction: column;
       background: var(--mhh-surface-bg);
       color: var(--mhh-fg);
-      font-family: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
+      font-family: var(--mhh-font-sans);
       overflow: hidden;
     }
     #mhh-orca-thread-inspector[hidden] {
@@ -3791,7 +3921,7 @@
       align-items: center;
       gap: 6px;
       min-width: 0;
-      font: 600 11.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 11.8px/1 var(--mhh-font-sans);
     }
     .mhh-ti-split-name {
       overflow: hidden;
@@ -3803,7 +3933,7 @@
       border-radius: 5px;
       background: rgba(59, 130, 246, 0.16);
       color: #93c5fd;
-      font: 620 9.8px/1.2 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 620 9.8px/1.2 var(--mhh-font-mono);
       flex-shrink: 0;
     }
     html[data-mhh-theme="light"] .mhh-ti-split-line-pill,
@@ -3830,7 +3960,7 @@
       display: flex;
       align-items: flex-start;
       padding: 0 12px 0 0;
-      font: 11.6px/1.56 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 11.6px/1.56 var(--mhh-font-mono);
       white-space: pre;
     }
     .mhh-ti-split-code-line.is-target-line {
@@ -3935,7 +4065,7 @@
       border: 1px solid rgba(69, 104, 230, 0.24);
       background: rgba(69, 104, 230, 0.08);
       color: inherit;
-      font: 500 11.5px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 500 11.5px/1 var(--mhh-font-mono);
       cursor: pointer;
       flex-shrink: 0;
       transition: background 0.14s ease, border-color 0.14s ease;
@@ -3964,6 +4094,9 @@
     }
     .mhh-ti-turn.is-user {
       align-items: flex-end;
+    }
+    .mhh-ti-turn.is-user > .mhh-ti-role {
+      display: none !important;
     }
     .mhh-ti-role {
       display: inline-flex;
@@ -4055,7 +4188,7 @@
       padding: 1.5px 6px;
       margin: 0 1px;
       border-radius: 5px;
-      font: 540 12.1px/1.38 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 540 12.1px/1.38 var(--mhh-font-mono);
       color: #9a5b13;
       background: rgba(217, 138, 43, 0.12);
       border: 1px solid rgba(196, 118, 28, 0.22);
@@ -4085,7 +4218,7 @@
       border-radius: 5px;
       background: transparent;
       color: #2563eb;
-      font: 550 13.1px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font: 550 13.1px/1.4 var(--mhh-font-sans);
       text-decoration: none;
       vertical-align: baseline;
       cursor: pointer;
@@ -4122,7 +4255,7 @@
       gap: 8px;
       padding: 6px 12px;
       border-bottom: 1px solid rgba(128, 146, 180, 0.14);
-      font: 600 10.8px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 600 10.8px/1 var(--mhh-font-mono);
       color: var(--mhh-muted);
       background: rgba(128, 146, 180, 0.065);
     }
@@ -4140,7 +4273,7 @@
       color: inherit;
       border-radius: 5.5px;
       padding: 3px 8px;
-      font: 560 10.5px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 560 10.5px/1.2 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, color 110ms ease, border-color 110ms ease, transform 80ms ease;
     }
@@ -4155,7 +4288,7 @@
     .mhh-ti-code {
       margin: 0;
       padding: 12px 15px;
-      font: 12.2px/1.62 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 12.2px/1.62 var(--mhh-font-mono);
       overflow-x: auto;
       white-space: pre;
       tab-size: 2;
@@ -4209,7 +4342,7 @@
       border: 1px solid var(--mhh-border);
       background: rgba(20, 24, 34, 0.86);
       color: var(--mhh-muted);
-      font: 550 9.8px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 550 9.8px/1.25 var(--mhh-font-sans);
       cursor: pointer;
       transition: opacity 120ms ease, color 110ms ease;
     }
@@ -4239,7 +4372,7 @@
     .mhh-md-callout.kind-warning { border-left-color: #fbbf24; background: rgba(245, 158, 11, 0.08); border-color: rgba(251, 191, 36, 0.24); }
     .mhh-md-callout.kind-caution { border-left-color: #f87171; background: rgba(239, 68, 68, 0.08); border-color: rgba(248, 113, 113, 0.24); }
     .mhh-md-callout-title {
-      font: 660 11.6px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 660 11.6px/1.3 var(--mhh-font-sans);
       letter-spacing: 0.01em;
       display: inline-flex;
       align-items: center;
@@ -4294,7 +4427,7 @@
       border: 1px solid rgba(255, 255, 255, 0.18);
       background: rgba(15, 19, 28, 0.84);
       color: #f4f7ff;
-      font: 570 10.8px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 570 10.8px/1 var(--mhh-font-sans);
       backdrop-filter: blur(8px);
       cursor: pointer;
     }
@@ -4366,7 +4499,7 @@
       border: 1px solid rgba(255, 255, 255, 0.13);
       background: rgba(20, 24, 33, 0.78);
       color: inherit;
-      font: 520 11.4px/1.28 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 520 11.4px/1.28 var(--mhh-font-sans);
       cursor: pointer;
       max-width: 220px;
       overflow: hidden;
@@ -4432,7 +4565,7 @@
       border: 1px solid rgba(136, 166, 240, 0.34);
       background: rgba(22, 27, 38, 0.92);
       color: #e6efff;
-      font: 590 11.4px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 590 11.4px/1 var(--mhh-font-sans);
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
       backdrop-filter: blur(12px);
       cursor: pointer;
@@ -4547,7 +4680,7 @@
       border-radius: 6px;
       background: transparent;
       color: var(--mhh-muted);
-      font: 440 12px/1.38 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+      font: 440 12px/1.38 var(--mhh-font-sans);
       cursor: pointer;
       transition: color 120ms ease, background 120ms ease;
     }
@@ -4627,7 +4760,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font: 560 10.6px/1.3 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      font: 560 10.6px/1.3 var(--mhh-font-sans);
       color: color-mix(in srgb, var(--mhh-fg) 72%, var(--mhh-muted));
       letter-spacing: 0.01em;
       padding-bottom: 3px;
@@ -4660,7 +4793,7 @@
       border: 0;
       background: transparent;
       color: var(--mhh-fg);
-      font: 480 11.2px/1.3 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 480 11.2px/1.3 var(--mhh-font-mono);
       cursor: pointer;
       text-align: left;
       transition: background 110ms ease;
@@ -4699,7 +4832,7 @@
       list-style: none;
       cursor: pointer;
       user-select: none;
-      font: 470 10.8px/1.4 var(--orca-font-sans, system-ui, sans-serif);
+      font: 470 10.8px/1.4 var(--mhh-font-sans);
       color: var(--mhh-muted);
       padding: 2px 2px;
       display: inline-flex;
@@ -4737,7 +4870,7 @@
       border: 1px solid rgba(148, 163, 184, 0.22);
       background: rgba(148, 163, 184, 0.06);
       color: color-mix(in srgb, var(--mhh-fg) 84%, var(--mhh-muted));
-      font: 500 11px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      font: 500 11px/1 var(--mhh-font-sans);
       font-variant-numeric: tabular-nums;
       cursor: pointer;
       transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
@@ -4772,7 +4905,7 @@
       border: 1px solid rgba(148, 163, 184, 0.24);
       background: rgba(255, 255, 255, 0.055);
       color: var(--mhh-fg);
-      font: 520 10.2px/1 var(--orca-font-sans, system-ui, sans-serif);
+      font: 520 10.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, border-color 110ms ease;
     }
@@ -4824,7 +4957,7 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--mhh-muted);
-      font: 480 11px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      font: 480 11px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: color 110ms ease, background 110ms ease, border-color 110ms ease;
     }
@@ -4890,7 +5023,7 @@
       border: 0;
       background: transparent;
       color: var(--mhh-muted);
-      font: 460 10.6px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 460 10.6px/1 var(--mhh-font-mono);
       max-width: 280px;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -4955,7 +5088,7 @@
       white-space: nowrap;
     }
     .mhh-ti-live-meta {
-      font: 430 10.8px/1.25 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 430 10.8px/1.25 var(--mhh-font-mono);
       color: var(--mhh-muted);
       opacity: 0.84;
       min-width: 0;
@@ -5026,7 +5159,7 @@
       gap: 8px;
       padding: 1px 3px 5px;
       border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-      font: 540 11px/1.25 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      font: 540 11px/1.25 var(--mhh-font-sans);
       color: color-mix(in srgb, var(--mhh-fg) 80%, var(--mhh-muted));
     }
     .mhh-tdh-hdr-left {
@@ -5066,7 +5199,7 @@
       border: 1px solid rgba(130, 160, 234, 0.36);
       background: rgba(130, 160, 234, 0.16);
       color: var(--mhh-fg);
-      font: 500 11.2px/1 var(--orca-font-sans, system-ui, sans-serif);
+      font: 500 11.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
     }
@@ -5152,7 +5285,7 @@
       background: rgba(18, 24, 36, 0.92);
       border: 1px solid rgba(136, 166, 240, 0.42);
       color: #e6efff;
-      font: 600 12px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 12px/1.3 var(--mhh-font-sans);
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
     }
     html.light .mhh-stage-drop-pill {
@@ -5208,7 +5341,7 @@
       background: transparent;
       box-shadow: none;
       color: var(--mhh-muted);
-      font: 510 11.2px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+      font: 510 11.2px/1 var(--mhh-font-sans);
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -5274,7 +5407,7 @@
       border-radius: 11px;
       border: 1px solid var(--mhh-border);
       background: rgba(128, 146, 180, 0.105);
-      font: 560 11.8px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 11.8px/1.25 var(--mhh-font-sans);
       max-width: 280px;
       cursor: pointer;
       transition: border-color 120ms ease, background 120ms ease, transform 100ms ease, box-shadow 120ms ease;
@@ -5435,7 +5568,7 @@
       border-radius: 6px;
       background: transparent;
       color: var(--mhh-fg);
-      font: 540 11.6px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 540 11.6px/1.2 var(--mhh-font-sans);
       cursor: pointer;
       text-align: left;
     }
@@ -5454,7 +5587,7 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--mhh-fg);
-      font: 550 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 550 12px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       transition: background 110ms ease, border-color 110ms ease;
@@ -5540,7 +5673,7 @@
       backdrop-filter: blur(22px) saturate(165%);
       -webkit-backdrop-filter: blur(22px) saturate(165%);
       color: var(--mhh-fg);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font-family: var(--mhh-font-sans);
       display: flex;
       flex-direction: column;
       gap: 7px;
@@ -5610,7 +5743,7 @@
       margin-bottom: 2px;
     }
     .mhh-mep-vendor-title {
-      font: 640 10.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 640 10.6px/1 var(--mhh-font-sans);
       letter-spacing: 0.02em;
       color: var(--mhh-muted);
       white-space: nowrap;
@@ -5625,7 +5758,7 @@
       border: 1px solid rgba(148, 163, 184, 0.2);
       background: rgba(148, 163, 184, 0.06);
       color: var(--mhh-muted);
-      font: 600 10px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 10px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
@@ -5654,7 +5787,7 @@
       flex-shrink: 0;
     }
     .mhh-mep-model-tag {
-      font: 520 9.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 520 9.8px/1 var(--mhh-font-sans);
       color: var(--mhh-muted);
       opacity: 0.72;
       white-space: nowrap;
@@ -5666,7 +5799,7 @@
     .mhh-mep-effort-lbl {
       min-width: 24px;
       text-align: center;
-      font: 620 10px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 620 10px/1 var(--mhh-font-sans);
       color: var(--mhh-muted);
       white-space: nowrap;
       flex-shrink: 0;
@@ -5736,7 +5869,7 @@
       border-radius: 7px;
       background: transparent;
       color: var(--mhh-fg);
-      font: 530 11.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 530 11.8px/1 var(--mhh-font-sans);
       cursor: pointer;
       text-align: left;
       transition: background 110ms ease, color 110ms ease;
@@ -5890,7 +6023,7 @@
       gap: 2px;
       padding: 1px 5px;
       border-radius: 999px;
-      font: 600 10px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 10px/1.3 var(--mhh-font-sans);
       color: #93c5fd;
       background: rgba(59, 130, 246, 0.16);
       border: 1px solid rgba(96, 165, 250, 0.3);
@@ -5932,7 +6065,7 @@
       align-items: center;
       gap: 7px;
       min-width: 0;
-      font: 550 11.3px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 550 11.3px/1.35 var(--mhh-font-sans);
       color: var(--mhh-fg);
     }
     .mhh-tdo-subagent-list,
@@ -5960,7 +6093,7 @@
       border-color: rgba(84, 108, 162, 0.13);
     }
     .mhh-tdo-idx {
-      font: 650 10.2px/1.2 "SF Mono", ui-monospace, monospace;
+      font: 650 10.2px/1.2 var(--mhh-font-mono);
       color: #60a5fa;
       flex-shrink: 0;
     }
@@ -5974,13 +6107,13 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font: 500 11.4px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 500 11.4px/1.35 var(--mhh-font-sans);
       color: var(--mhh-fg);
     }
     .mhh-tdo-pill {
       padding: 1px 5px;
       border-radius: 5px;
-      font: 580 10px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 580 10px/1.3 var(--mhh-font-sans);
       color: var(--mhh-muted);
       background: rgba(148, 163, 184, 0.12);
       flex-shrink: 0;
@@ -6001,7 +6134,7 @@
       border: 1px solid rgba(148, 163, 184, 0.22);
       background: rgba(255, 255, 255, 0.04);
       color: var(--mhh-fg);
-      font: 560 10.3px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 10.3px/1.3 var(--mhh-font-sans);
       cursor: pointer;
       transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
     }
@@ -6027,7 +6160,7 @@
       border: 1px solid rgba(248, 113, 113, 0.36);
       background: rgba(239, 68, 68, 0.11);
       color: #fca5a5;
-      font: 520 12px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 520 12px/1.45 var(--mhh-font-sans);
     }
     html[data-mhh-theme="light"] .mhh-ti-turn-error,
     html.light .mhh-ti-turn-error {
@@ -6095,7 +6228,7 @@
       border: 1px solid rgba(99, 164, 255, 0.45);
       background: rgba(59, 130, 246, 0.2);
       color: var(--mhh-fg);
-      font: 600 10.2px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 600 10.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       flex-shrink: 0;
@@ -6111,7 +6244,7 @@
       border: 0;
       background: transparent;
       color: inherit;
-      font: 440 13.8px/1.56 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font: 440 13.8px/1.56 var(--mhh-font-sans);
       resize: none;
       outline: none;
       box-sizing: border-box;
@@ -6179,7 +6312,7 @@
       border: 1px solid transparent;
       background: transparent;
       color: var(--mhh-muted);
-      font: 560 11.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 560 11.5px/1 var(--mhh-font-sans);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -6214,7 +6347,7 @@
       background: transparent;
       color: var(--mhh-muted);
       opacity: 0.82;
-      font: 480 11.5px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+      font: 480 11.5px/1 var(--mhh-font-sans);
       font-variant-numeric: tabular-nums;
       letter-spacing: 0.01em;
       display: inline-flex;
@@ -6372,7 +6505,7 @@
       border-right: 1px solid var(--mhh-border);
       background: transparent;
       color: var(--mhh-muted);
-      font: 550 10.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 550 10.8px/1 var(--mhh-font-sans);
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
@@ -6440,7 +6573,7 @@
       border-radius: 7px;
       background: transparent;
       color: var(--mhh-fg);
-      font: 520 11.8px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 520 11.8px/1.3 var(--mhh-font-sans);
       text-align: left;
       cursor: pointer;
     }
@@ -6450,7 +6583,7 @@
     }
     .mhh-ti-mention-path {
       margin-left: auto;
-      font: 460 10px/1.2 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 460 10px/1.2 var(--mhh-font-mono);
       color: var(--mhh-muted);
       opacity: 0.72;
       max-width: 170px;
@@ -6493,7 +6626,7 @@
       color: #1b263b;
       border: 1px solid rgba(69, 104, 230, 0.24);
       box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font-family: var(--mhh-font-sans);
       animation: mhhCrispPopIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .mhh-top-sheet.is-att-lightbox {
@@ -6529,7 +6662,7 @@
       border: 1px solid var(--mhh-border);
       background: rgba(148, 163, 184, 0.08);
       color: inherit;
-      font: 540 11.2px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 540 11.2px/1 var(--mhh-font-sans);
       cursor: pointer;
       white-space: nowrap;
       flex-shrink: 0;
@@ -6627,13 +6760,13 @@
       border: 1px solid rgba(128, 146, 180, 0.32);
       background: rgba(128, 146, 180, 0.08);
       color: inherit;
-      font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font: 12.5px/1.45 var(--mhh-font-sans);
       padding: 7px 10px;
       outline: none;
     }
     .mhh-top-textarea {
       min-height: 170px;
-      font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font-family: var(--mhh-font-mono);
       font-size: 11.5px;
       resize: vertical;
     }
@@ -6643,7 +6776,7 @@
       border-radius: 9px;
       background: rgba(128, 146, 180, 0.09);
       border: 1px solid rgba(128, 146, 180, 0.18);
-      font: 11.5px/1.5 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font: 11.5px/1.5 var(--mhh-font-mono);
       white-space: pre-wrap;
       word-break: break-word;
       max-height: 300px;
@@ -6784,7 +6917,7 @@
       border: 1px solid rgba(148, 163, 184, 0.2);
       background: rgba(255, 255, 255, 0.035);
       color: var(--mhh-fg);
-      font: 550 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 550 11px/1 var(--mhh-font-sans);
       cursor: pointer;
       transition: border-color 110ms ease, background 110ms ease;
     }
@@ -6815,12 +6948,28 @@
     .mhh-top-toast {
       padding: 8px 13px;
       border-radius: 10px;
-      font: 550 12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 550 12px/1.35 var(--mhh-font-sans);
       background: rgba(25, 32, 48, 0.9);
       color: #f4f7ff;
       border: 1px solid rgba(136, 166, 240, 0.3);
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
       backdrop-filter: blur(12px);
+    }
+    #mhh-orca-unified-tree,
+    #mhh-orca-thread-inspector,
+    #mhh-orca-omni-spotlight,
+    #mhh-orca-context-menu,
+    #mhh-orca-model-effort-popover,
+    .mhh-top-sheet {
+      font-family: var(--mhh-font-sans);
+    }
+    .mhh-ti-code,
+    .mhh-ti-split-code-line,
+    .mhh-md-code-inline,
+    .mhh-omni-code-box,
+    .mhh-ud-row.is-code {
+      -webkit-font-smoothing: var(--mhh-code-smoothing, antialiased);
+      font-variant-ligatures: var(--mhh-code-ligatures, normal);
     }
   `;
   document.head.appendChild(styleEl);
@@ -7718,6 +7867,10 @@
   let lastBriefingSeamX = 0;
   let lastBriefingDrawerLeft = 0;
   let lastBriefingDrawerRight = 0;
+  let lastMainPointerX = -1;
+  let wasPointerLeftOfSeam = true;
+  let briefingManuallyCollapsedLatch = false;
+  let lastBriefingFramePointerAt = 0;
 
   function clearBriefingTimers() {
     if (briefingHoverOpenTimer) {
@@ -7816,6 +7969,7 @@
       document.documentElement.dataset.mhhBriefingOpen = "1";
     } else {
       briefingInputFocused = false;
+      wasPointerLeftOfSeam = false;
       delete document.documentElement.dataset.mhhBriefingOpen;
     }
     floatingBriefingOpen = wantOpen;
@@ -7829,11 +7983,15 @@
     }
   }
 
-  function scheduleFloatingBriefingAutoClose(delayMs = 240) {
+  function scheduleFloatingBriefingAutoClose(delayMs = 320) {
     if (briefingAutoCloseTimer) window.clearTimeout(briefingAutoCloseTimer);
     briefingAutoCloseTimer = window.setTimeout(() => {
       briefingAutoCloseTimer = 0;
-      if (!isPointerInsideBriefingDrawer && !briefingInputFocused) {
+      const frameActiveRecently = Date.now() - lastBriefingFramePointerAt < 380;
+      const holdBoundaryX = Math.min(lastBriefingSeamX || 0, lastBriefingDrawerLeft || 0) - 36;
+      const stillInRightZone = lastMainPointerX >= holdBoundaryX && holdBoundaryX > 0;
+      if (!frameActiveRecently && !stillInRightZone && !briefingInputFocused) {
+        isPointerInsideBriefingDrawer = false;
         setFloatingBriefingOpen(false);
       }
     }, delayMs);
@@ -7841,17 +7999,13 @@
 
   vaultDeck.addEventListener("pointerenter", () => {
     isPointerInsideBriefingDrawer = true;
+    lastBriefingFramePointerAt = Date.now();
     if (briefingAutoCloseTimer) {
       window.clearTimeout(briefingAutoCloseTimer);
       briefingAutoCloseTimer = 0;
     }
   });
-  vaultDeck.addEventListener("pointerleave", () => {
-    isPointerInsideBriefingDrawer = false;
-    if (floatingBriefingOpen && !briefingInputFocused) {
-      scheduleFloatingBriefingAutoClose(240);
-    }
-  });
+  // 注意：Chromium 对跨源 iframe (`vaultFrame`) 会合成父容器 `pointerleave`，绝不可在此处触发自动收起！
 
   const rightTerminalDock = document.createElement("div");
   rightTerminalDock.id = "mhh-orca-right-terminal-dock";
@@ -12261,11 +12415,12 @@
   function pushHostUiSyncToPluginPanel({ openProjectPicker = false } = {}) {
     if (cfg.enableSse === false) return;
     const profile = resolveHostThemeProfile();
-    const { colorScheme, skinMode, hostTokens } = profile;
+    const { colorScheme, skinMode, hostTokens, hostFonts } = profile;
     const lang = isOrcaZh() ? "zh" : "en";
     const tab = "briefing";
     const tokSig = `${hostTokens.bg || ""}|${hostTokens.sidebar || ""}|${hostTokens.fg || ""}|${hostTokens.border || ""}`;
-    const sig = `${colorScheme}::${skinMode}::${tokSig}::${lang}::${tab}::${openProjectPicker ? Date.now() : 0}`;
+    const fontSig = `${hostFonts.sans || ""}|${hostFonts.mono || ""}|${hostFonts.smoothing || ""}`;
+    const sig = `${colorScheme}::${skinMode}::${tokSig}::${fontSig}::${lang}::${tab}::${openProjectPicker ? Date.now() : 0}`;
     if (!openProjectPicker && sig === lastPushedHostUiSig) return;
     lastPushedHostUiSig = sig;
     void fetch(`${ORIGIN}/rpc`, {
@@ -12278,6 +12433,7 @@
           colorScheme,
           skinMode,
           hostTokens,
+          hostFonts,
           lang,
           tab,
           unifiedEmbed: true,
@@ -12524,12 +12680,15 @@
       cachedOrcaRightSidebarWidth = Math.round(Number(st.rightSidebarWidth));
     }
     syncFloatingBriefingGeometry();
-    if (st && curTab.includes("multi-harness-hub")) {
+    if (st && (curTab === "vault" || curTab.includes("multi-harness-hub"))) {
       try {
         st.setRightSidebarOpen?.(false);
         st.setRightSidebarTab?.("explorer");
         curTab = "explorer";
         isOpen = false;
+        window.requestAnimationFrame(() => {
+          if (!disposed) syncFloatingBriefingGeometry();
+        });
       } catch {}
     }
     syncHeaderRightSidebarToggleUi(isOpen);
@@ -12914,7 +13073,7 @@
     const wfTasks = Array.isArray(proj?.workflowTasks) ? proj.workflowTasks : [];
     wbFlowPopoverEl.replaceChildren();
     const hdr = document.createElement("div");
-    hdr.style.font = '600 11.5px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
+    hdr.style.font = "600 11.5px/1.35 var(--mhh-font-sans)";
     hdr.style.paddingBottom = "4px";
     hdr.style.borderBottom = "1px solid rgba(148, 163, 184, 0.14)";
     hdr.textContent = proj.workflowGoal || `${proj.name} \u00b7 ${L("\u5de5\u4f5c\u6d41", "Workflow")}`;
@@ -13416,6 +13575,8 @@
           type: "openSession",
           harness: s.harness,
           sessionId: s.id,
+          title: s.title || "",
+          filePath: s.filePath || "",
           projectPath: projPath,
         },
         "sidebar"
@@ -13980,8 +14141,14 @@
   async function syncOrcaRightSidebar(target = "briefing", { toggle = false } = {}) {
     if (target !== "explorer" && target !== "source-control") {
       const nextOpen = toggle ? !floatingBriefingOpen : true;
+      if (!nextOpen) briefingManuallyCollapsedLatch = true;
+      else briefingManuallyCollapsedLatch = false;
       setFloatingBriefingOpen(nextOpen);
       return nextOpen;
+    }
+    if (floatingBriefingOpen) {
+      briefingManuallyCollapsedLatch = true;
+      setFloatingBriefingOpen(false);
     }
     const bridge = await resolveOrcaRendererBridge();
     const st = bridge.mainStore?.getState?.();
@@ -15574,6 +15741,10 @@
     const boxBorder = isLight ? "#9bb2e8" : "#4b6296";
     const textClr = isLight ? "#121c2e" : "#eef3fb";
     const mutedClr = isLight ? "#4b5b78" : "#a8b8d2";
+    const svgFont =
+      typeof resolveCurrentSvgSansFont === "function"
+        ? resolveCurrentSvgSansFont()
+        : "-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif";
 
     // 1) Sequence Diagram (`sequenceDiagram`)
     if (/^sequenceDiagram\b/i.test(header)) {
@@ -15614,7 +15785,7 @@
       const xOf = (id) => padX + actors.findIndex((a) => a.id === id) * colW + colW / 2;
 
       const parts = [
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif">`,
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="${svgFont}">`,
         `<defs><marker id="mhhSeqArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="${strokeClr}"/></marker></defs>`,
       ];
       for (const a of actors) {
@@ -15776,7 +15947,7 @@
     });
 
     const svgParts = [
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif">`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}" font-family="${svgFont}">`,
       `<defs><marker id="mhhFlowArr" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="${strokeClr}"/></marker></defs>`,
     ];
 
@@ -17323,23 +17494,20 @@
     wrap.dataset.turnKey = turnKey;
     wrap.dataset.turnLiveFrontier = isLiveFrontier ? "1" : "0";
     const turnHarness = t.harness || act.harness || "antigravity";
-    const roleLbl = document.createElement("div");
-    roleLbl.className = "mhh-ti-role";
     if (t.role !== "user") {
+      const roleLbl = document.createElement("div");
+      roleLbl.className = "mhh-ti-role";
       const brandIc = document.createElement("span");
       brandIc.style.display = "inline-flex";
       brandIc.innerHTML = buildOemBrandSvg(turnHarness);
       roleLbl.appendChild(brandIc);
+      const roleTxt = document.createElement("span");
+      roleTxt.textContent = t.modelLabel
+        ? `${formatHarnessDisplayName(turnHarness)} \u00b7 ${t.modelLabel}`
+        : formatHarnessDisplayName(turnHarness);
+      roleLbl.appendChild(roleTxt);
+      wrap.appendChild(roleLbl);
     }
-    const roleTxt = document.createElement("span");
-    roleTxt.textContent =
-      t.role === "user"
-        ? "You"
-        : t.modelLabel
-          ? `${formatHarnessDisplayName(turnHarness)} \u00b7 ${t.modelLabel}`
-          : formatHarnessDisplayName(turnHarness);
-    roleLbl.appendChild(roleTxt);
-    wrap.appendChild(roleLbl);
 
     // [ZH] 会话内思维链与双栏实时工作台（左栏：文字思维链 + 执行计划清单 ⇄ 右栏：实时编辑文件 + 折叠工具轨迹）
     // [EN] In-session Chain-of-Thought & Dual-Column Live Workbench (Left: Streaming Text Reasoning & Plan <-> Right: Edited Files + Compact Tool Trace)
@@ -18805,6 +18973,9 @@
         const bridge = await resolveOrcaRendererBridge();
         const st = bridge.mainStore?.getState?.();
         if (st) {
+          if (st.rightSidebarTab === "vault" || String(st.rightSidebarTab || "").includes("multi-harness-hub")) {
+            st.setRightSidebarTab?.("explorer");
+          }
           if (typeof st.toggleRightSidebar === "function") st.toggleRightSidebar();
           else st.setRightSidebarOpen?.(true);
         }
@@ -23880,7 +24051,10 @@
         await returnToOrcaWorkspacesSurface({ closeBoardIfOpen: true });
       }
 
-      if (hit.domain === "session") {
+      if (
+        hit.domain === "session" ||
+        (hit.domain === "memory" && hit.sessionId && (!hit.filePath || String(hit.filePath).endsWith("session-groups.json")))
+      ) {
         const bareSid = String(hit.sessionId || "").replace(/^orca-/, "");
         const foundLive =
           findLiveSessionRecordByKey(`${hit.harness}:${hit.sessionId}`) ||
@@ -24250,9 +24424,9 @@
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
             body: JSON.stringify({
-              query: q || "SHARED_MEMORY",
+              query: q,
               domain: omniActiveDomain,
-              limit: 42,
+              limit: 64,
               projects: projectsPayload,
               sessions: sessionsPayload,
             }),
@@ -24374,23 +24548,47 @@
     if (!omniBackdropEl.hidden || !topModalRoot.hidden || !contextMenuEl.hidden) return;
 
     const geom = syncFloatingBriefingGeometry();
-    if (ev.clientY < geom.drawerTop + 4 || ev.clientY > geom.drawerBottom - 4) {
-      if (!floatingBriefingOpen) {
-        briefingEdgeCue.classList.remove("is-armed");
-        if (briefingHoverOpenTimer) {
-          window.clearTimeout(briefingHoverOpenTimer);
-          briefingHoverOpenTimer = 0;
+    const prevX = lastMainPointerX;
+    lastMainPointerX = ev.clientX;
+    const holdLeftBoundary = Math.min(geom.seamX, geom.drawerLeft);
+
+    if (ev.clientX <= geom.seamX - 6) {
+      wasPointerLeftOfSeam = true;
+    }
+    if (ev.clientX < holdLeftBoundary - 36) {
+      briefingManuallyCollapsedLatch = false;
+    }
+
+    if (floatingBriefingOpen) {
+      // [ZH] 只要鼠标处于分界缝右侧或简报覆盖区（含最右侧轨道区），100% 稳固保持绝不自动收起；仅当明显移回中央主工作区 320ms 后自动收起
+      // [EN] Keep Briefing 100% rock-solid whenever cursor is anywhere right of `holdLeftBoundary - 28`; retract only when cursor returns to center stage
+      if (ev.clientX >= holdLeftBoundary - 28 || briefingInputFocused) {
+        isPointerInsideBriefingDrawer = true;
+        if (briefingAutoCloseTimer) {
+          window.clearTimeout(briefingAutoCloseTimer);
+          briefingAutoCloseTimer = 0;
         }
+        return;
+      }
+      isPointerInsideBriefingDrawer = false;
+      const outsideGrace = Date.now() - floatingBriefingOpenedAt > 420;
+      const frameQuiet = Date.now() - lastBriefingFramePointerAt > 360;
+      if (outsideGrace && frameQuiet && ev.clientX < holdLeftBoundary - 44 && !briefingInputFocused) {
+        if (!briefingAutoCloseTimer) scheduleFloatingBriefingAutoClose(320);
       }
       return;
     }
 
-    if (floatingBriefingOpen) {
-      const outsideGrace = Date.now() - floatingBriefingOpenedAt > 480;
-      const outsideHoriz =
-        ev.clientX < geom.drawerLeft - 28 || ev.clientX > geom.drawerRight + 6;
-      if (outsideGrace && outsideHoriz && !isPointerInsideBriefingDrawer && !briefingInputFocused) {
-        if (!briefingAutoCloseTimer) scheduleFloatingBriefingAutoClose(220);
+    if (briefingManuallyCollapsedLatch) {
+      briefingEdgeCue.classList.remove("is-armed");
+      return;
+    }
+
+    if (ev.clientY < geom.drawerTop + 4 || ev.clientY > geom.drawerBottom - 4) {
+      briefingEdgeCue.classList.remove("is-armed");
+      if (briefingHoverOpenTimer) {
+        window.clearTimeout(briefingHoverOpenTimer);
+        briefingHoverOpenTimer = 0;
       }
       return;
     }
@@ -24405,18 +24603,22 @@
       return;
     }
 
-    const inSeamTriggerZone =
-      ev.clientX >= geom.seamX - 11 && ev.clientX <= geom.seamX + 9;
+    const justCrossedLeftToRight =
+      (wasPointerLeftOfSeam || (prevX >= 0 && prevX < geom.seamX - 2)) &&
+      ev.clientX >= geom.seamX - 6;
+    const hoveringSeamOrRightZone =
+      (ev.clientX >= geom.seamX - 10 && ev.clientX <= geom.seamX + 12) ||
+      justCrossedLeftToRight;
 
-    if (inSeamTriggerZone) {
+    if (hoveringSeamOrRightZone) {
       briefingEdgeCue.classList.add("is-armed");
       if (!briefingHoverOpenTimer) {
         briefingHoverOpenTimer = window.setTimeout(() => {
           briefingHoverOpenTimer = 0;
-          if (!disposed && !floatingBriefingOpen) {
+          if (!disposed && !floatingBriefingOpen && !briefingManuallyCollapsedLatch && lastMainPointerX >= geom.seamX - 12) {
             setFloatingBriefingOpen(true);
           }
-        }, 135);
+        }, 95);
       }
     } else {
       briefingEdgeCue.classList.remove("is-armed");
@@ -24428,7 +24630,7 @@
   }
   window.addEventListener("pointermove", onWindowPointerMoveForBriefing, { passive: true });
 
-  // 监听面板消息（全窗口模态框、0ms 直通 DOM 动作、悬浮简报输入焦点、外部链接、全局快捷键）
+  // 监听面板消息（全窗口模态框、0ms 直通 DOM 动作、悬浮简报指针保活与显式收起、外部链接、全局快捷键）
   function onWindowMessage(ev) {
     const d = ev.data;
     if (!d || typeof d !== "object" || d.token !== TOKEN) return;
@@ -24436,12 +24638,26 @@
       renderTopModal(d.spec, d.surface || "sidebar", d.channel || "hub.sidebarMessage");
     } else if (d.type === "mhh:domAction" && d.action) {
       executeHostDomAction(d.action);
+    } else if (d.type === "mhh:briefingPointerActive") {
+      lastBriefingFramePointerAt = Date.now();
+      isPointerInsideBriefingDrawer = true;
+      if (briefingAutoCloseTimer) {
+        window.clearTimeout(briefingAutoCloseTimer);
+        briefingAutoCloseTimer = 0;
+      }
+    } else if (d.type === "mhh:collapseFloatingBriefing") {
+      briefingManuallyCollapsedLatch = true;
+      isPointerInsideBriefingDrawer = false;
+      setFloatingBriefingOpen(false);
     } else if (d.type === "mhh:briefingInputFocus") {
       briefingInputFocused = Boolean(d.focused);
     } else if (d.type === "mhh:openCenterDeck") {
+      briefingManuallyCollapsedLatch = false;
       setFloatingBriefingOpen(true);
     } else if (d.type === "mhh:toggleCenterDeck") {
-      setFloatingBriefingOpen(!floatingBriefingOpen);
+      const next = !floatingBriefingOpen;
+      briefingManuallyCollapsedLatch = !next;
+      setFloatingBriefingOpen(next);
     } else if (d.type === "mhh:toggleSidebarPeek") {
       executeUiHotkeyAction("toggleSidebarPeek");
     } else if (d.type === "mhh:openExternal" && typeof d.url === "string" && /^https?:\/\//i.test(d.url)) {
@@ -24464,6 +24680,7 @@
       if (floatingBriefingOpen) {
         ev.preventDefault();
         ev.stopPropagation();
+        briefingManuallyCollapsedLatch = true;
         setFloatingBriefingOpen(false);
         return;
       }
@@ -24904,13 +25121,13 @@
   let lastBroadcastLang = isOrcaZh() ? "zh" : "en";
   function broadcastHostTheme() {
     const profile = resolveHostThemeProfile();
-    const { colorScheme, skinMode, hostTokens } = profile;
+    const { colorScheme, skinMode, hostTokens, hostFonts } = profile;
     const lang = isOrcaZh() ? "zh" : "en";
     const frames = new Set([vaultFrame, ...document.querySelectorAll("[data-right-sidebar-panel] iframe")]);
     for (const fr of frames) {
       try {
         fr?.contentWindow?.postMessage(
-          { type: "mhh:hostTheme", token: TOKEN, colorScheme, skinMode, hostTokens, lang },
+          { type: "mhh:hostTheme", token: TOKEN, colorScheme, skinMode, hostTokens, hostFonts, lang },
           "*"
         );
         fr?.contentWindow?.postMessage({ type: "mhh:hostLocale", token: TOKEN, lang }, "*");
@@ -24919,7 +25136,7 @@
     const webviews = document.querySelectorAll(
       "[data-right-sidebar-panel] webview, webview[src*='orca-plugin-frame://']"
     );
-    const wvMsgJson = JSON.stringify({ type: "mhh:hostTheme", colorScheme, skinMode, hostTokens, lang });
+    const wvMsgJson = JSON.stringify({ type: "mhh:hostTheme", colorScheme, skinMode, hostTokens, hostFonts, lang });
     for (const wv of webviews) {
       try {
         if (typeof wv?.executeJavaScript === "function") {
@@ -25306,8 +25523,19 @@
     delete document.documentElement.dataset.mhhTheme;
     delete document.documentElement.dataset.mhhPrismOptics;
     delete document.documentElement.dataset.mhhSidebarPassthrough;
-    document.documentElement.style.removeProperty("--mhh-rtd-height");
-    document.documentElement.style.removeProperty("--mhh-ctd-height");
+    for (const prop of [
+      "--mhh-rtd-height",
+      "--mhh-ctd-height",
+      "--mhh-font-sans",
+      "--mhh-font-mono",
+      "--mhh-font-terminal",
+      "--mhh-terminal-font-size",
+      "--mhh-terminal-font-weight",
+      "--mhh-code-smoothing",
+      "--mhh-code-ligatures",
+    ]) {
+      document.documentElement.style.removeProperty(prop);
+    }
     for (const hiddenEl of document.querySelectorAll('[data-mhh-subagent-hidden="1"], [data-mhh-filtered-subagent="1"], #unknown-group')) {
       if (hiddenEl instanceof HTMLElement) {
         hiddenEl.style.display = "";

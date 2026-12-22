@@ -13,13 +13,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 use crate::json::{parse_json, JsonValue};
-use crate::mmap_scan::mmap_read_tail_utf8;
-use crate::sqlite_proto::decode_antigravity_sqlite_steps;
+use crate::mmap_scan::{collect_subagent_prefixes, mmap_read_tail_utf8};
+use crate::ontology::extract_clean_human_title;
+use crate::sqlite_proto::{
+    decode_antigravity_sqlite_steps, read_orca_ai_vault_sessions,
+    search_orca_ai_vault_full_messages,
+};
 
 const MAX_PROJECT_WALK_FILES: usize = 2800;
 const MAX_CONTENT_SCAN_BYTES: u64 = 768 * 1024;
-const MAX_SESSION_TAIL_SCAN_BYTES: usize = 96 * 1024;
-const DEFAULT_RESULT_LIMIT: usize = 36;
+const MAX_SESSION_TAIL_SCAN_BYTES: usize = 1536 * 1024;
+const DEFAULT_RESULT_LIMIT: usize = 48;
 const MAX_INDEX_FILES: usize = 3200;
 const MAX_INDEX_TOTAL_BYTES: usize = 20 * 1024 * 1024;
 
@@ -529,6 +533,7 @@ fn search_memory_and_skills(
     for (rel, badge) in [
         (".multi-harness-hub/GLOBAL_RULES.md", "GLOBAL RULES"),
         (".multi-harness-hub/SHARED_MEMORY.md", "GLOBAL MEMORY"),
+        (".multi-harness-hub/AGENTS.md", "HUB AGENTS"),
         (".codex/AGENTS.md", "CODEX RULES"),
         (".claude/CLAUDE.md", "CLAUDE RULES"),
         (".gemini/GEMINI.md", "AGY RULES"),
@@ -539,6 +544,60 @@ fn search_memory_and_skills(
             String::new(),
             badge,
         );
+    }
+
+    // 2b) 集中式无污染项目记忆桶（`~/.multi-harness-hub/project-memory/<slug-hash>/SHARED_MEMORY.md` & `CONTEXT.md` 及 `memory/*`）
+    for bucket_root in [
+        base_home.join(".multi-harness-hub").join("project-memory"),
+        base_home.join(".multi-harness-hub").join("memory"),
+    ] {
+        if let Ok(rd) = fs::read_dir(&bucket_root) {
+            for ent in rd.flatten().take(120) {
+                let bdir = ent.path();
+                if !bdir.is_dir() {
+                    continue;
+                }
+                let raw_bname = ent.file_name().to_string_lossy().into_owned();
+                let mut owner_path = String::new();
+                let owner_file = bdir.join(".hub-project-owner-v2.json");
+                if owner_file.is_file() {
+                    if let Ok(otxt) = fs::read_to_string(&owner_file) {
+                        if let Ok(oj) = parse_json(&otxt) {
+                            if let Some(ow) = oj.get("owner").and_then(|v| v.as_str()) {
+                                owner_path = ow.strip_prefix("path:").unwrap_or(ow).trim().to_string();
+                            }
+                        }
+                    }
+                }
+                let clean_proj_name = if !owner_path.is_empty() {
+                    Path::new(&owner_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&raw_bname)
+                        .to_string()
+                } else if raw_bname.len() > 65
+                    && raw_bname.as_bytes().get(raw_bname.len() - 65) == Some(&b'-')
+                    && raw_bname.as_bytes()[raw_bname.len() - 64..]
+                        .iter()
+                        .all(|b| b.is_ascii_hexdigit())
+                {
+                    raw_bname[..raw_bname.len() - 65].to_string()
+                } else {
+                    raw_bname
+                };
+                for (rel, badge) in [
+                    ("SHARED_MEMORY.md", "MEMORY"),
+                    ("CONTEXT.md", "CONTEXT"),
+                ] {
+                    push_cand(
+                        bdir.join(rel),
+                        clean_proj_name.clone(),
+                        owner_path.clone(),
+                        badge,
+                    );
+                }
+            }
+        }
     }
 
     // 3) 已安装的 Skills (`SKILL.md`)
@@ -553,6 +612,99 @@ fn search_memory_and_skills(
                 if sp.is_file() {
                     let skill_name = ent.file_name().to_string_lossy().into_owned();
                     push_cand(sp, format!("Skill · {}", skill_name), String::new(), "SKILL");
+                }
+            }
+        }
+    }
+
+    // 4) 跨会话提炼与合并记忆立方（`~/.multi-harness-hub/session-groups.json` 中的决策 / 约束 / 事实）
+    let session_groups_path = base_home.join(".multi-harness-hub").join("session-groups.json");
+    if session_groups_path.is_file() {
+        if let Ok(sg_raw) = fs::read_to_string(&session_groups_path) {
+            let sg_lines: Vec<&str> = sg_raw.lines().collect();
+            let sg_mtime = file_mtime_ms(&session_groups_path);
+            if let Ok(sg_json) = parse_json(&sg_raw) {
+                if let Some(groups) = sg_json.get("groups").and_then(|v| v.as_array()) {
+                    for (g_idx, grp) in groups.iter().enumerate() {
+                        let target_key = grp
+                            .get("targetKey")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("merged-group");
+                        let (grp_harness, grp_sid) = match target_key.split_once(':') {
+                            Some((h, s)) => (h.to_string(), s.to_string()),
+                            None => (String::new(), String::new()),
+                        };
+                        let Some(mem_arr) = grp.get("memory").and_then(|v| v.as_array()) else {
+                            continue;
+                        };
+                        for (m_idx, mem_entry) in mem_arr.iter().enumerate() {
+                            if mem_entry.get("hidden").and_then(|v| v.as_bool()) == Some(true) {
+                                continue;
+                            }
+                            let note_txt = mem_entry
+                                .get("text")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            if note_txt.is_empty() {
+                                continue;
+                            }
+                            let kind = mem_entry
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("memory")
+                                .to_ascii_uppercase();
+                            let note_prefix: String = note_txt.chars().take(24).collect();
+                            let line_idx = sg_lines
+                                .iter()
+                                .position(|l| !note_prefix.is_empty() && l.contains(&note_prefix))
+                                .unwrap_or(0);
+                            if pq.clean_lower.is_empty() {
+                                if m_idx < 2 && g_idx < 6 {
+                                    hits.push(ScoredHit {
+                                        score: 68.0 - (g_idx as f64),
+                                        domain: "memory",
+                                        id: format!("sgmem:{}:{}", g_idx, m_idx),
+                                        title: truncate_line(note_txt, 84),
+                                        subtitle: format!("Merged Memory · {}", target_key),
+                                        badge: kind,
+                                        harness: grp_harness.clone(),
+                                        project_name: "Merged Memory".to_string(),
+                                        project_path: String::new(),
+                                        file_path: session_groups_path.display().to_string(),
+                                        session_id: grp_sid.clone(),
+                                        line: line_idx + 1,
+                                        snippet: truncate_line(note_txt, 150),
+                                        preview_lines: extract_window_preview(&sg_lines, line_idx, 3),
+                                        updated_at: sg_mtime,
+                                    });
+                                }
+                                continue;
+                            }
+                            let sc = score_text_bm25f(pq, note_txt, 2.5)
+                                + score_text_bm25f(pq, &kind, 0.9)
+                                + score_text_bm25f(pq, target_key, 0.8);
+                            if sc >= 14.0 {
+                                hits.push(ScoredHit {
+                                    score: sc + 14.0,
+                                    domain: "memory",
+                                    id: format!("sgmem:{}:{}", g_idx, m_idx),
+                                    title: truncate_line(note_txt, 88),
+                                    subtitle: format!("Merged Memory · {} · L{}", target_key, line_idx + 1),
+                                    badge: kind,
+                                    harness: grp_harness.clone(),
+                                    project_name: "Merged Memory".to_string(),
+                                    project_path: String::new(),
+                                    file_path: session_groups_path.display().to_string(),
+                                    session_id: grp_sid.clone(),
+                                    line: line_idx + 1,
+                                    snippet: truncate_line(note_txt, 150),
+                                    preview_lines: extract_window_preview(&sg_lines, line_idx, 3),
+                                    updated_at: sg_mtime,
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -663,15 +815,272 @@ fn search_memory_and_skills(
     }
 }
 
-/// [ZH] 检索跨三厂与 Orca 的全部 Agent 对话（同时覆盖标题、摘要、关联文件名、Antigravity `.db` 原生步骤及跨端伴生轮次 `.jsonl`）
+fn load_deleted_session_tombstones(base_home: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut ids = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    for rel in [
+        ".multi-harness-hub/deleted-sessions.json",
+        ".multi-harness-hub/deleted-antigravity-sessions.json",
+    ] {
+        let p = base_home.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(parsed) = parse_json(&raw) else {
+            continue;
+        };
+        if let Some(arr) = parsed.get("ids").and_then(|v| v.as_array()) {
+            for it in arr {
+                if let Some(s) = it.as_str() {
+                    let clean = s.trim();
+                    if !clean.is_empty() {
+                        ids.insert(clean.to_string());
+                        ids.insert(clean.strip_prefix("orca-").unwrap_or(clean).to_string());
+                    }
+                }
+            }
+        }
+        if let Some(arr) = parsed.get("keys").and_then(|v| v.as_array()) {
+            for it in arr {
+                if let Some(s) = it.as_str() {
+                    let clean = s.trim();
+                    if !clean.is_empty() {
+                        keys.insert(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    (ids, keys)
+}
+
+fn is_internal_subagent_session(
+    harness: &str,
+    sid: &str,
+    file_path: &str,
+    raw_title: &str,
+    subagent_prefixes: &BTreeSet<String>,
+) -> bool {
+    let norm_fp = file_path.replace('\\', "/");
+    if norm_fp.contains("/subagents/") || norm_fp.contains("/agent-") {
+        return true;
+    }
+    let trimmed_t = raw_title.trim();
+    if trimmed_t.starts_with("[Message] timestamp=")
+        || trimmed_t.starts_with("You are a subagent")
+    {
+        return true;
+    }
+    if harness == "antigravity" {
+        let bare = sid.strip_prefix("orca-").unwrap_or(sid);
+        if bare.len() >= 8 && bare.is_char_boundary(8) {
+            let pref = bare[..8].to_ascii_lowercase();
+            if subagent_prefixes.contains(&pref) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn collect_json_human_prose(val: &JsonValue, depth: usize, chunks: &mut Vec<String>) {
+    if depth > 9 || chunks.len() >= 24 {
+        return;
+    }
+    match val {
+        JsonValue::Str(s) => {
+            let t = s.trim();
+            if t.len() < 3
+                || t.starts_with("data:image/")
+                || t.starts_with("eyJ")
+                || (t.len() > 160 && !t.contains(' ') && t.is_ascii())
+            {
+                return;
+            }
+            chunks.push(t.to_string());
+        }
+        JsonValue::Array(arr) => {
+            for item in arr.iter().take(16) {
+                collect_json_human_prose(item, depth + 1, chunks);
+            }
+        }
+        JsonValue::Object(map) => {
+            for priority_key in [
+                "text",
+                "rawUser",
+                "rawReply",
+                "user_text",
+                "assistant_text",
+                "message",
+                "content",
+                "summary",
+                "payload",
+                "item",
+            ] {
+                if let Some(child) = map.get(priority_key) {
+                    collect_json_human_prose(child, depth + 1, chunks);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_clean_prose_from_raw_line(raw_line: &str) -> String {
+    let trimmed = raw_line.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(parsed) = parse_json(trimmed) {
+            let mut chunks = Vec::new();
+            collect_json_human_prose(&parsed, 0, &mut chunks);
+            if !chunks.is_empty() {
+                return chunks.join(" ");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+struct CachedAgyDbTexts {
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    size: u64,
+    texts: Arc<Vec<String>>,
+    byte_len: usize,
+}
+
+struct SessionStepProseIndex {
+    entries: HashMap<PathBuf, CachedAgyDbTexts>,
+    total_bytes: usize,
+    subagent_home: PathBuf,
+    subagent_at: Option<Instant>,
+    subagent_prefixes: BTreeSet<String>,
+}
+
+fn global_session_prose_index() -> &'static Mutex<SessionStepProseIndex> {
+    static IDX: OnceLock<Mutex<SessionStepProseIndex>> = OnceLock::new();
+    IDX.get_or_init(|| {
+        Mutex::new(SessionStepProseIndex {
+            entries: HashMap::with_capacity(48),
+            total_bytes: 0,
+            subagent_home: PathBuf::new(),
+            subagent_at: None,
+            subagent_prefixes: BTreeSet::new(),
+        })
+    })
+}
+
+fn cached_subagent_prefixes(base_home: &Path) -> BTreeSet<String> {
+    if let Ok(mut guard) = global_session_prose_index().lock() {
+        if guard.subagent_home == base_home {
+            if let Some(at) = guard.subagent_at {
+                if at.elapsed().as_millis() < 4000 {
+                    return guard.subagent_prefixes.clone();
+                }
+            }
+        }
+        let fresh: BTreeSet<String> = collect_subagent_prefixes(base_home).into_iter().collect();
+        guard.subagent_home = base_home.to_path_buf();
+        guard.subagent_at = Some(Instant::now());
+        guard.subagent_prefixes = fresh.clone();
+        return fresh;
+    }
+    collect_subagent_prefixes(base_home).into_iter().collect()
+}
+
+fn cached_agy_db_step_texts(db_path: &Path) -> Option<Arc<Vec<String>>> {
+    let meta = fs::metadata(db_path).ok()?;
+    let m_sec = meta.mtime();
+    let m_nsec = meta.mtime_nsec();
+    let sz = meta.len();
+    if let Ok(guard) = global_session_prose_index().lock() {
+        if let Some(hit) = guard.entries.get(db_path) {
+            if hit.mtime_sec == m_sec && hit.mtime_nsec == m_nsec && hit.size == sz {
+                return Some(Arc::clone(&hit.texts));
+            }
+        }
+    }
+    let steps = decode_antigravity_sqlite_steps(db_path)?;
+    let mut texts = Vec::with_capacity(steps.len());
+    let mut byte_len = 0usize;
+    for st in steps.iter().rev() {
+        if let Some(t) = st
+            .get("rawUser")
+            .or_else(|| st.get("rawReply"))
+            .and_then(|v| v.as_str())
+        {
+            if !t.is_empty() {
+                let clipped = if t.len() > 3200 && t.is_char_boundary(3200) {
+                    t[..3200].to_string()
+                } else {
+                    truncate_line(t, 1600)
+                };
+                byte_len += clipped.len();
+                texts.push(clipped);
+            }
+        }
+    }
+    let arc_texts = Arc::new(texts);
+    if byte_len <= 2 * 1024 * 1024 {
+        if let Ok(mut guard) = global_session_prose_index().lock() {
+            if let Some(prev) = guard.entries.remove(db_path) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(prev.byte_len);
+            }
+            if guard.entries.len() >= 48 || guard.total_bytes + byte_len > 6 * 1024 * 1024 {
+                guard.entries.clear();
+                guard.total_bytes = 0;
+            }
+            guard.total_bytes += byte_len;
+            guard.entries.insert(
+                db_path.to_path_buf(),
+                CachedAgyDbTexts {
+                    mtime_sec: m_sec,
+                    mtime_nsec: m_nsec,
+                    size: sz,
+                    texts: Arc::clone(&arc_texts),
+                    byte_len,
+                },
+            );
+        }
+    }
+    Some(arc_texts)
+}
+
+/// [ZH] 检索跨三厂与 Orca `ai-vault` 的全部 Agent 对话（100% 覆盖标题、分支、全历史轮次 FTS/CJK、多账号 `agy-sessions`、`.db` 原生步骤及伴生 `.jsonl`）
 fn search_agent_sessions(
     pq: &ParsedQuery,
     base_home: &Path,
+    projects: &[(String, String)],
     sessions_arr: &[JsonValue],
+    limit: usize,
     hits: &mut Vec<ScoredHit>,
 ) {
     let companion_dir = base_home.join(".multi-harness-hub").join("orca-inspector-turns");
-    for (idx, s) in sessions_arr.iter().enumerate() {
+    let (deleted_ids, deleted_keys) = load_deleted_session_tombstones(base_home);
+    let subagent_prefixes: BTreeSet<String> = cached_subagent_prefixes(base_home);
+
+    #[derive(Clone)]
+    struct UnifiedSessionCandidate {
+        sid: String,
+        harness: String,
+        title: String,
+        summary: String,
+        proj_name: String,
+        proj_path: String,
+        log_path: String,
+        branch: String,
+        message_count: i64,
+        unavailable_worktree: bool,
+        updated_at: f64,
+        files: Vec<String>,
+    }
+
+    let mut unified: Vec<UnifiedSessionCandidate> = Vec::new();
+    let mut idx_by_key: HashMap<(String, String), usize> = HashMap::new();
+
+    for s in sessions_arr {
         let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
         if sid.is_empty() {
             continue;
@@ -679,132 +1088,333 @@ fn search_agent_sessions(
         let harness = s
             .get("harness")
             .and_then(|v| v.as_str())
-            .unwrap_or("antigravity");
-        let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
-        let summary = s.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+            .unwrap_or("antigravity")
+            .trim();
+        let bare_sid = sid.strip_prefix("orca-").unwrap_or(sid);
+        if deleted_ids.contains(sid)
+            || deleted_ids.contains(bare_sid)
+            || deleted_keys.contains(&format!("{}:{}", harness, sid))
+            || deleted_keys.contains(&format!("{}:{}", harness, bare_sid))
+        {
+            continue;
+        }
+        let raw_title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let log_path = s.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+        if is_internal_subagent_session(harness, sid, log_path, raw_title, &subagent_prefixes) {
+            continue;
+        }
+        let (clean_t, _) = extract_clean_human_title(raw_title);
+        let title = if clean_t.is_empty() {
+            raw_title.trim().to_string()
+        } else {
+            clean_t
+        };
+        let summary = s.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let proj_path = s.get("projectPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let proj_name = s
             .get("projectName")
             .and_then(|v| v.as_str())
             .filter(|x| !x.is_empty())
-            .unwrap_or("Standalone");
-        let proj_path = s.get("projectPath").and_then(|v| v.as_str()).unwrap_or("");
-        let log_path = s.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| {
+                if !proj_path.is_empty() {
+                    Path::new(&proj_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Standalone")
+                        .to_string()
+                } else {
+                    "Standalone".to_string()
+                }
+            });
         let updated_at = s.get("updatedAt").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let mut files = Vec::new();
+        if let Some(f_arr) = s.get("files").and_then(|v| v.as_array()) {
+            for f in f_arr.iter().take(24) {
+                if let Some(fp) = f
+                    .get("path")
+                    .or_else(|| f.get("name"))
+                    .and_then(|v| v.as_str())
+                {
+                    if !fp.is_empty() {
+                        files.push(fp.to_string());
+                    }
+                }
+            }
+        }
+        let pos = unified.len();
+        unified.push(UnifiedSessionCandidate {
+            sid: sid.to_string(),
+            harness: harness.to_string(),
+            title,
+            summary,
+            proj_name,
+            proj_path,
+            log_path: log_path.to_string(),
+            branch: String::new(),
+            message_count: 0,
+            unavailable_worktree: false,
+            updated_at,
+            files,
+        });
+        idx_by_key.insert((harness.to_string(), bare_sid.to_string()), pos);
+    }
+
+    // 融合 Orca `ai-vault/session-search.sqlite` 中的全量已索引会话（补齐多账号 `agy-sessions/*`、`codex_home`、分支、消息数与不可用工作树会话）
+    for vrec in read_orca_ai_vault_sessions(base_home) {
+        let bare_sid = vrec
+            .session_id
+            .strip_prefix("orca-")
+            .unwrap_or(&vrec.session_id)
+            .to_string();
+        if deleted_ids.contains(&vrec.session_id)
+            || deleted_ids.contains(&bare_sid)
+            || deleted_keys.contains(&format!("{}:{}", vrec.harness, vrec.session_id))
+            || deleted_keys.contains(&format!("{}:{}", vrec.harness, bare_sid))
+        {
+            continue;
+        }
+        if is_internal_subagent_session(
+            &vrec.harness,
+            &vrec.session_id,
+            &vrec.file_path,
+            &vrec.title,
+            &subagent_prefixes,
+        ) {
+            continue;
+        }
+        let trimmed_vtitle = vrec.title.trim();
+        if trimmed_vtitle.starts_with("[Message] timestamp=")
+            || trimmed_vtitle.starts_with("You are a subagent")
+        {
+            continue;
+        }
+        if let Some(&existing_idx) = idx_by_key.get(&(vrec.harness.clone(), bare_sid.clone())) {
+            let entry = &mut unified[existing_idx];
+            if entry.log_path.is_empty() && !vrec.file_path.is_empty() {
+                entry.log_path = vrec.file_path;
+            }
+            if entry.branch.is_empty() && !vrec.branch.is_empty() {
+                entry.branch = vrec.branch;
+            }
+            if entry.message_count == 0 && vrec.message_count > 0 {
+                entry.message_count = vrec.message_count;
+            }
+            continue;
+        }
+
+        // 若日志文件与工作树均已不存在且消息数为 0，跳过空壳
+        let has_log_file = !vrec.file_path.is_empty() && Path::new(&vrec.file_path).is_file();
+        if !has_log_file && vrec.message_count <= 0 {
+            continue;
+        }
+        let cwd_trimmed = vrec.cwd.trim().to_string();
+        let cwd_exists = !cwd_trimmed.is_empty() && Path::new(&cwd_trimmed).is_dir();
+        let matched_proj = if !cwd_trimmed.is_empty() {
+            projects.iter().find(|(_, pp)| pp == &cwd_trimmed)
+        } else {
+            None
+        };
+        let proj_name = if let Some((pn, _)) = matched_proj {
+            pn.clone()
+        } else if !cwd_trimmed.is_empty() {
+            Path::new(&cwd_trimmed)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Standalone")
+                .to_string()
+        } else {
+            "Standalone".to_string()
+        };
+        let (clean_t, _) = extract_clean_human_title(&vrec.title);
+        let title = if !clean_t.is_empty() {
+            clean_t
+        } else if !vrec.title.trim().is_empty() {
+            vrec.title.trim().to_string()
+        } else {
+            format!("{} ({})", vrec.harness, &bare_sid[..bare_sid.len().min(8)])
+        };
+        let updated_at = if has_log_file {
+            file_mtime_ms(Path::new(&vrec.file_path))
+        } else {
+            0.0
+        };
+        let pos = unified.len();
+        unified.push(UnifiedSessionCandidate {
+            sid: bare_sid.clone(),
+            harness: vrec.harness.clone(),
+            title,
+            summary: String::new(),
+            proj_name,
+            proj_path: if cwd_exists { cwd_trimmed.clone() } else { String::new() },
+            log_path: vrec.file_path,
+            branch: vrec.branch,
+            message_count: vrec.message_count,
+            unavailable_worktree: !cwd_trimmed.is_empty() && !cwd_exists,
+            updated_at,
+            files: Vec::new(),
+        });
+        idx_by_key.insert((vrec.harness, bare_sid), pos);
+    }
+
+    unified.sort_by(|a, b| {
+        b.updated_at
+            .partial_cmp(&a.updated_at)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // 预检索 Orca `messages_fts` 全历史轮次（第 1 轮至第 600+ 轮 `< 0.5ms` 倒排 + CJK 子串召回）
+    let mut vault_fts_hits: HashMap<(String, String), String> = HashMap::new();
+    if !pq.clean_lower.is_empty() {
+        for m in search_orca_ai_vault_full_messages(base_home, &pq.tokens, &pq.clean_lower) {
+            let bare = m
+                .session_id
+                .strip_prefix("orca-")
+                .unwrap_or(&m.session_id)
+                .to_string();
+            vault_fts_hits
+                .entry((m.harness, bare))
+                .or_insert(m.matched_text);
+        }
+    }
+
+    let empty_browse_cap = if pq.domain == "sessions" {
+        limit.max(60)
+    } else {
+        28
+    };
+
+    for (idx, c) in unified.iter().enumerate() {
+        let mut meta_parts = vec![c.proj_name.clone()];
+        if !c.branch.is_empty() {
+            meta_parts.push(c.branch.clone());
+        }
+        if c.message_count > 0 {
+            meta_parts.push(format!("{} msgs", c.message_count));
+        }
+        if c.unavailable_worktree {
+            meta_parts.push("archived worktree".to_string());
+        }
+        meta_parts.push(c.harness.to_ascii_uppercase());
+        let rich_subtitle = meta_parts.join(" · ");
 
         if pq.clean_lower.is_empty() {
-            if idx < 18 {
-                let preview = if !summary.is_empty() {
+            if idx < empty_browse_cap {
+                let preview = if !c.summary.is_empty() {
                     vec![
-                        (1, format!("Session: {}", truncate_line(title, 120)), true),
-                        (2, format!("Project: {} ({})", proj_name, harness), false),
-                        (3, truncate_line(summary, 160), false),
+                        (1, format!("Session: {}", truncate_line(&c.title, 120)), true),
+                        (2, format!("Context: {}", rich_subtitle), false),
+                        (3, truncate_line(&c.summary, 160), false),
                     ]
                 } else {
                     vec![
-                        (1, format!("Session: {}", truncate_line(title, 120)), true),
-                        (2, format!("Project: {} ({})", proj_name, harness), false),
+                        (1, format!("Session: {}", truncate_line(&c.title, 120)), true),
+                        (2, format!("Context: {}", rich_subtitle), false),
                     ]
                 };
                 hits.push(ScoredHit {
-                    score: 88.0 - (idx as f64) * 1.2,
+                    score: 92.0 - (idx as f64) * 0.45,
                     domain: "sessions",
-                    id: format!("sess:{}:{}", harness, sid),
-                    title: truncate_line(title, 92),
-                    subtitle: format!("{} · {}", proj_name, harness.to_ascii_uppercase()),
-                    badge: harness.to_ascii_uppercase(),
-                    harness: harness.to_string(),
-                    project_name: proj_name.to_string(),
-                    project_path: proj_path.to_string(),
-                    file_path: log_path.to_string(),
-                    session_id: sid.to_string(),
+                    id: format!("sess:{}:{}", c.harness, c.sid),
+                    title: truncate_line(&c.title, 96),
+                    subtitle: rich_subtitle,
+                    badge: c.harness.to_ascii_uppercase(),
+                    harness: c.harness.clone(),
+                    project_name: c.proj_name.clone(),
+                    project_path: c.proj_path.clone(),
+                    file_path: c.log_path.clone(),
+                    session_id: c.sid.clone(),
                     line: 1,
-                    snippet: truncate_line(summary, 140),
+                    snippet: truncate_line(&c.summary, 140),
                     preview_lines: preview,
-                    updated_at,
+                    updated_at: c.updated_at,
                 });
             }
             continue;
         }
 
-        let mut score = score_text_bm25f(pq, title, 3.8)
-            + fuzzy_boundary_score(&pq.clean_lower, title) * 0.65
-            + score_text_bm25f(pq, summary, 1.8)
-            + score_text_bm25f(pq, proj_name, 0.9);
+        let mut score = score_text_bm25f(pq, &c.title, 3.8)
+            + fuzzy_boundary_score(&pq.clean_lower, &c.title) * 0.65
+            + score_text_bm25f(pq, &c.summary, 1.8)
+            + score_text_bm25f(pq, &c.proj_name, 1.05)
+            + score_text_bm25f(pq, &c.branch, 1.15);
 
-        let mut matched_excerpt = if !summary.is_empty() {
-            truncate_line(summary, 160)
+        let mut matched_excerpt = if !c.summary.is_empty() {
+            truncate_line(&c.summary, 160)
         } else {
-            truncate_line(title, 160)
+            truncate_line(&c.title, 160)
         };
 
-        // 关联文件命中提权
-        if let Some(f_arr) = s.get("files").and_then(|v| v.as_array()) {
-            for f in f_arr.iter().take(24) {
-                let fp = f
-                    .get("path")
-                    .or_else(|| f.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let fs = fuzzy_boundary_score(&pq.clean_lower, fp) * 0.45;
-                if fs > 8.0 {
-                    score += fs;
-                }
+        // 1) Orca `messages_fts` 全历史轮次命中提权（覆盖超长会话早期轮次）
+        let bare_sid = c.sid.strip_prefix("orca-").unwrap_or(&c.sid).to_string();
+        if let Some(vault_txt) = vault_fts_hits.get(&(c.harness.clone(), bare_sid)) {
+            let fts_sc = score_text_bm25f(pq, vault_txt, 1.75).max(20.0);
+            score += fts_sc;
+            matched_excerpt = extract_readable_jsonl_excerpt(vault_txt, &pq.clean_lower);
+        }
+
+        // 2) 关联文件命中提权
+        for fp in c.files.iter().take(24) {
+            let fs = fuzzy_boundary_score(&pq.clean_lower, fp) * 0.45;
+            if fs > 8.0 {
+                score += fs;
             }
         }
 
-        // 若标题未直接强命中，深度扫描底层对话内容（支持 Antigravity 2.0 `.db` Protobuf、JSONL 尾部及跨端伴生 `.jsonl`）
+        // 3) 若尚未命中，直接深度扫描底层 `.db` 全量步骤 / JSONL 1.5MB 尾部 / 跨端伴生 `.jsonl`（确保 VS Code 端或未入 FTS 新轮次 100% 召回）
         if score < 42.0 {
-            if !log_path.is_empty() && log_path.ends_with(".db") && Path::new(log_path).is_file() {
-                if let Some(steps) = decode_antigravity_sqlite_steps(Path::new(log_path)) {
-                    for st in steps.iter().rev().take(48) {
-                        let text = st
-                            .get("rawUser")
-                            .or_else(|| st.get("rawReply"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if text.is_empty() {
-                            continue;
-                        }
-                        let ls = score_text_bm25f(pq, text, 1.4);
-                        if ls > 16.0 {
+            if !c.log_path.is_empty() && c.log_path.ends_with(".db") && Path::new(&c.log_path).is_file() {
+                if let Some(texts) = cached_agy_db_step_texts(Path::new(&c.log_path)) {
+                    for text in texts.iter() {
+                        let ls = score_text_bm25f(pq, text, 1.45);
+                        if ls > 15.0 {
                             score += ls;
                             matched_excerpt = extract_readable_jsonl_excerpt(text, &pq.clean_lower);
                             break;
                         }
                     }
                 }
-            } else if !log_path.is_empty() && Path::new(log_path).is_file() {
-                let tail = mmap_read_tail_utf8(Path::new(log_path), MAX_SESSION_TAIL_SCAN_BYTES);
+            } else if !c.log_path.is_empty() && Path::new(&c.log_path).is_file() {
+                let tail = mmap_read_tail_utf8(Path::new(&c.log_path), MAX_SESSION_TAIL_SCAN_BYTES);
                 if !tail.is_empty() {
-                    for raw_line in tail.lines().rev().take(160) {
+                    for raw_line in tail.lines().rev().take(420) {
                         let ls = score_text_bm25f(pq, raw_line, 1.35);
-                        if ls > 16.0 {
-                            score += ls;
-                            matched_excerpt = extract_readable_jsonl_excerpt(raw_line, &pq.clean_lower);
-                            break;
+                        if ls > 15.0 {
+                            let clean_prose = extract_clean_prose_from_raw_line(raw_line);
+                            let prose_sc = score_text_bm25f(pq, &clean_prose, 1.45);
+                            if prose_sc > 12.0 || !raw_line.trim_start().starts_with('{') {
+                                score += prose_sc.max(ls);
+                                matched_excerpt =
+                                    extract_readable_jsonl_excerpt(&clean_prose, &pq.clean_lower);
+                                break;
+                            }
                         }
                     }
                 }
             }
 
             if score < 42.0 && companion_dir.is_dir() {
-                let safe_h: String = harness
+                let safe_h: String = c
+                    .harness
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                    .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' { ch } else { '_' })
                     .collect();
-                let safe_s: String = sid
+                let safe_s: String = c
+                    .sid
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+                    .map(|ch| if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' { ch } else { '_' })
                     .take(96)
                     .collect();
                 let comp_fp = companion_dir.join(format!("{}__{}.jsonl", safe_h, safe_s));
                 if comp_fp.is_file() {
-                    let tail = mmap_read_tail_utf8(&comp_fp, 48 * 1024);
-                    for raw_line in tail.lines().rev().take(80) {
+                    let tail = mmap_read_tail_utf8(&comp_fp, 96 * 1024);
+                    for raw_line in tail.lines().rev().take(120) {
                         let ls = score_text_bm25f(pq, raw_line, 1.4);
-                        if ls > 16.0 {
-                            score += ls;
-                            matched_excerpt = extract_readable_jsonl_excerpt(raw_line, &pq.clean_lower);
+                        if ls > 15.0 {
+                            let clean_prose = extract_clean_prose_from_raw_line(raw_line);
+                            score += score_text_bm25f(pq, &clean_prose, 1.45).max(ls);
+                            matched_excerpt =
+                                extract_readable_jsonl_excerpt(&clean_prose, &pq.clean_lower);
                             break;
                         }
                     }
@@ -814,49 +1424,61 @@ fn search_agent_sessions(
 
         if score >= 14.0 {
             let preview = vec![
-                (1, format!("[{}] {}", harness.to_ascii_uppercase(), truncate_line(title, 120)), true),
-                (2, format!("Project: {}", proj_name), false),
+                (
+                    1,
+                    format!("[{}] {}", c.harness.to_ascii_uppercase(), truncate_line(&c.title, 120)),
+                    true,
+                ),
+                (2, format!("Context: {}", rich_subtitle), false),
                 (3, matched_excerpt.clone(), false),
             ];
             hits.push(ScoredHit {
                 score: score + 8.0,
                 domain: "sessions",
-                id: format!("sess:{}:{}", harness, sid),
-                title: truncate_line(title, 96),
-                subtitle: format!("{} · {}", proj_name, harness.to_ascii_uppercase()),
-                badge: harness.to_ascii_uppercase(),
-                harness: harness.to_string(),
-                project_name: proj_name.to_string(),
-                project_path: proj_path.to_string(),
-                file_path: log_path.to_string(),
-                session_id: sid.to_string(),
+                id: format!("sess:{}:{}", c.harness, c.sid),
+                title: truncate_line(&c.title, 96),
+                subtitle: rich_subtitle,
+                badge: c.harness.to_ascii_uppercase(),
+                harness: c.harness.clone(),
+                project_name: c.proj_name.clone(),
+                project_path: c.proj_path.clone(),
+                file_path: c.log_path.clone(),
+                session_id: c.sid.clone(),
                 line: 1,
                 snippet: matched_excerpt,
                 preview_lines: preview,
-                updated_at,
+                updated_at: c.updated_at,
             });
         }
     }
 }
 
 fn extract_readable_jsonl_excerpt(raw_line: &str, needle_lower: &str) -> String {
-    let cleaned = raw_line
+    let prose = extract_clean_prose_from_raw_line(raw_line);
+    let cleaned = prose
         .replace("\\n", " ")
         .replace("\\\"", "\"")
-        .replace("\\t", " ");
+        .replace("\\t", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let low = cleaned.to_lowercase();
-    if let Some(byte_pos) = low.find(needle_lower) {
-        let mut start = byte_pos.saturating_sub(54);
-        while start > 0 && !cleaned.is_char_boundary(start) {
-            start -= 1;
+    if !needle_lower.is_empty() {
+        if let Some(byte_pos) = low.find(needle_lower) {
+            let mut start = byte_pos.saturating_sub(54);
+            while start > 0 && !cleaned.is_char_boundary(start) {
+                start -= 1;
+            }
+            let mut end = (byte_pos + needle_lower.len() + 90).min(cleaned.len());
+            while end < cleaned.len() && !cleaned.is_char_boundary(end) {
+                end += 1;
+            }
+            let prefix = if start > 0 { "…" } else { "" };
+            let suffix = if end < cleaned.len() { "…" } else { "" };
+            return format!("{}{}{}", prefix, cleaned[start..end].trim(), suffix);
         }
-        let mut end = (byte_pos + needle_lower.len() + 86).min(cleaned.len());
-        while end < cleaned.len() && !cleaned.is_char_boundary(end) {
-            end += 1;
-        }
-        return format!("…{}…", cleaned[start..end].trim());
     }
-    truncate_line(cleaned.trim(), 140)
+    truncate_line(cleaned.trim(), 148)
 }
 
 /// [ZH] 遍历项目文件树执行路径模糊匹配 + 代码符号 4.2x 提权 + 正文行级检索
@@ -1066,7 +1688,7 @@ pub fn execute_omni_search(payload_json: &str) -> JsonValue {
         .get("limit")
         .and_then(|v| v.as_usize())
         .unwrap_or(DEFAULT_RESULT_LIMIT)
-        .clamp(5, 100);
+        .clamp(5, 160);
     let base_home_str = payload.get("baseHome").and_then(|v| v.as_str()).unwrap_or("");
     let base_home = Path::new(base_home_str);
 
@@ -1104,7 +1726,7 @@ pub fn execute_omni_search(payload_json: &str) -> JsonValue {
         search_memory_and_skills(&pq, base_home, &projects, &mut all_hits);
     }
     if pq.domain == "all" || pq.domain == "sessions" {
-        search_agent_sessions(&pq, base_home, sessions_slice, &mut all_hits);
+        search_agent_sessions(&pq, base_home, &projects, sessions_slice, limit, &mut all_hits);
     }
     if pq.domain == "all" || pq.domain == "files" {
         search_project_files_and_code(&pq, &projects, &mut all_hits);

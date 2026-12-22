@@ -202,6 +202,66 @@ mod tests {
         assert_eq!(cjk_items.len(), 1);
         assert_eq!(cjk_items[0].get("domain").and_then(|v| v.as_str()), Some("memory"));
 
+        // Verify centralized project-memory bucket + session-groups.json memory notes + clean JSONL prose excerpt
+        let bucket = tmp
+            .join(".multi-harness-hub")
+            .join("project-memory")
+            .join("demo-hub-28efd6c0f59ab9b0631282a2fb78383f341df20c8b697ff37d54d45eba69fee8");
+        fs::create_dir_all(&bucket).unwrap();
+        fs::write(
+            bucket.join(".hub-project-owner-v2.json"),
+            format!(r#"{{"owner":"path:{}"}}"#, proj.display()),
+        )
+        .unwrap();
+        fs::write(
+            bucket.join("SHARED_MEMORY.md"),
+            "# 核心准则\n跨模型共享记忆零污染落盘于集中式存储桶。\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join(".multi-harness-hub").join("session-groups.json"),
+            r#"{"version":1,"groups":[{"targetKey":"codex:s1","sourceKeys":[],"memory":[{"id":"m1","kind":"decision","text":"统一使用分界缝向右延展的悬浮简报抽屉"}]}]}"#,
+        )
+        .unwrap();
+
+        let bucket_q = format!(
+            r#"{{"query":"集中式存储桶","domain":"memory","baseHome":"{}","projects":[],"sessions":[]}}"#,
+            tmp.display()
+        );
+        let bucket_res = search::execute_omni_search(&bucket_q);
+        assert_eq!(
+            bucket_res.get("items").and_then(|v| v.as_array()).unwrap().len(),
+            1
+        );
+
+        let sg_q = format!(
+            r#"{{"query":"分界缝向右延展","domain":"memory","baseHome":"{}","projects":[],"sessions":[]}}"#,
+            tmp.display()
+        );
+        let sg_res = search::execute_omni_search(&sg_q);
+        assert_eq!(
+            sg_res.get("items").and_then(|v| v.as_array()).unwrap().len(),
+            1
+        );
+
+        let chat_log = tmp.join("chat.jsonl");
+        fs::write(
+            &chat_log,
+            r#"{"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"收到你的神秘电波，立刻开始多账号索引验证。"}]}}"#,
+        )
+        .unwrap();
+        let sess_q = format!(
+            r#"{{"query":"神秘电波","domain":"sessions","baseHome":"{}","projects":[],"sessions":[{{"id":"s-wave","harness":"antigravity","title":"Friendly Greeting","filePath":"{}"}}]}}"#,
+            tmp.display(),
+            chat_log.display()
+        );
+        let sess_res = search::execute_omni_search(&sess_q);
+        let sess_items = sess_res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(sess_items.len(), 1);
+        let snip = sess_items[0].get("snippet").and_then(|v| v.as_str()).unwrap();
+        assert!(snip.contains("神秘电波"));
+        assert!(!snip.contains("response_item"));
+
         // Ensure evolution audit scores >2.5KB candidate file
         let padded = format!("{}\n{}", fs::read_to_string(proj.join("src").join("omniEngine.js")).unwrap(), "// pad\n".repeat(420));
         fs::write(proj.join("src").join("omniEngine.js"), padded).unwrap();
@@ -209,6 +269,29 @@ mod tests {
         let evo = evolution::analyze_project_evolution(&evo_payload);
         assert_eq!(evo.get("ok").and_then(|v| v.as_bool()), Some(true));
         assert!(evo.get("sevenTierCascade").and_then(|v| v.as_array()).unwrap().len() == 7);
+
+        // Verify centralized Hub memory buckets & 3D Tesseract session-groups.json memory notes recall
+        let mem_bucket = tmp.join(".multi-harness-hub").join("memory").join("global-bucket");
+        fs::create_dir_all(&mem_bucket).unwrap();
+        fs::write(
+            mem_bucket.join("CONTEXT.md"),
+            "Cross-vendor Substack digest routing invariant.\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join(".multi-harness-hub").join("session-groups.json"),
+            r#"{"version":1,"groups":[{"targetKey":"codex:019b-sess-1","sourceKeys":["codex:019b-sess-1"],"memory":[{"id":"note-11111111-2222-3333-4444-555555555555","custom":true,"kind":"decision","pinned":true,"text":"始终保持与 Orca 字体渲染设置 100% 同步"}]}]}"#,
+        )
+        .unwrap();
+
+        let sg_payload = format!(
+            r#"{{"query":"字体渲染设置","domain":"memory","baseHome":"{}","projects":[],"sessions":[]}}"#,
+            tmp.display()
+        );
+        let sg_res = search::execute_omni_search(&sg_payload);
+        let sg_items = sg_res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert!(!sg_items.is_empty());
+        assert_eq!(sg_items[0].get("sessionId").and_then(|v| v.as_str()), Some("019b-sess-1"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

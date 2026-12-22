@@ -57,6 +57,12 @@
     if (memBtn) memBtn.textContent = zh ? "\u5171\u4eab\u8bb0\u5fc6 \u2197" : "Memory \u2197";
     const refLbl = document.querySelector("#refreshBtn span");
     if (refLbl) refLbl.textContent = zh ? "\u5237\u65b0" : "Refresh";
+    const colBtn = document.getElementById("collapseBriefingBtn");
+    if (colBtn) {
+      const colTip = zh ? "\u6536\u8d77\u7b80\u62a5 (Esc)" : "Collapse Briefing (Esc)";
+      colBtn.title = colTip;
+      colBtn.setAttribute("aria-label", colTip);
+    }
     const catMap = {
       all: zh ? "\u7cbe\u9009" : "Top",
       research: zh ? "\u8bba\u6587" : "Papers",
@@ -1067,12 +1073,92 @@
   }
 
   backdrop?.addEventListener("click", closeModal);
+  function resolveParentBridgeToken() {
+    return (
+      window.__MHH_PARENT_TOKEN__ ||
+      window.__MHH_TOP_MODAL_TOKEN__ ||
+      (() => {
+        try {
+          return new URLSearchParams(window.location.search || "").get("token") || "";
+        } catch {
+          return "";
+        }
+      })()
+    );
+  }
+
+  if (SURFACE === "nexus") {
+    const collapseBtn = document.getElementById("collapseBriefingBtn");
+    if (collapseBtn) {
+      collapseBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const tok = resolveParentBridgeToken();
+        if (tok && window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: "mhh:collapseFloatingBriefing", token: tok }, "*");
+        }
+      });
+    }
+
+    if (window.parent && window.parent !== window) {
+      let lastActivityPostAt = 0;
+      const notifyParentPointerActive = () => {
+        const now = Date.now();
+        if (now - lastActivityPostAt < 55) return;
+        lastActivityPostAt = now;
+        const tok = resolveParentBridgeToken();
+        if (tok) {
+          window.parent.postMessage({ type: "mhh:briefingPointerActive", token: tok }, "*");
+        }
+      };
+      window.addEventListener("pointerenter", notifyParentPointerActive, { passive: true });
+      window.addEventListener("pointermove", notifyParentPointerActive, { passive: true });
+      window.addEventListener("pointerdown", notifyParentPointerActive, { capture: true, passive: true });
+      window.addEventListener("wheel", notifyParentPointerActive, { capture: true, passive: true });
+
+      const isTextControl = (el) =>
+        el instanceof Element &&
+        Boolean(el.closest('input, textarea, select, [contenteditable="true"]'));
+      window.addEventListener(
+        "focusin",
+        (ev) => {
+          const tok = resolveParentBridgeToken();
+          if (tok && isTextControl(ev.target)) {
+            window.parent.postMessage({ type: "mhh:briefingInputFocus", token: tok, focused: true }, "*");
+          }
+        },
+        true
+      );
+      window.addEventListener(
+        "focusout",
+        () => {
+          window.setTimeout(() => {
+            const tok = resolveParentBridgeToken();
+            if (tok && !isTextControl(document.activeElement)) {
+              window.parent.postMessage({ type: "mhh:briefingInputFocus", token: tok, focused: false }, "*");
+            }
+          }, 30);
+        },
+        true
+      );
+    }
+  }
+
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && backdrop && !backdrop.hidden) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeModal();
-      return;
+    if (ev.key === "Escape") {
+      if (backdrop && !backdrop.hidden) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeModal();
+        return;
+      }
+      const tok = resolveParentBridgeToken();
+      if (SURFACE === "nexus" && tok && window.parent && window.parent !== window) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.parent.postMessage({ type: "mhh:collapseFloatingBriefing", token: tok }, "*");
+        return;
+      }
     }
     if (window.__MHH_PARENT_TOKEN__ && window.parent && window.parent !== window && ev.altKey && (ev.metaKey || ev.ctrlKey)) {
       const code = String(ev.code || "").toLowerCase();
@@ -1200,6 +1286,17 @@
         if (val) rootEl.style.setProperty(cssVar, val);
       }
     }
+    if (ctx.hostFonts && typeof ctx.hostFonts === "object") {
+      const rootEl = document.documentElement;
+      const fSans = String(ctx.hostFonts.fontSans || ctx.hostFonts.sans || "").trim();
+      const fMono = String(ctx.hostFonts.fontMono || ctx.hostFonts.mono || "").trim();
+      const fSmooth = String(ctx.hostFonts.codeSmoothing || ctx.hostFonts.smoothing || "").trim();
+      const fLig = String(ctx.hostFonts.codeLigatures || ctx.hostFonts.ligatures || "").trim();
+      if (fSans) rootEl.style.setProperty("--mhh-host-font-sans", fSans);
+      if (fMono) rootEl.style.setProperty("--mhh-host-font-mono", fMono);
+      if (fSmooth) rootEl.style.setProperty("--mhh-host-code-smoothing", fSmooth);
+      if (fLig) rootEl.style.setProperty("--mhh-host-code-ligatures", fLig);
+    }
     if (typeof ctx.lang === "string" && ctx.lang) {
       const norm = ctx.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
       if (document.documentElement.lang !== norm) document.documentElement.lang = norm;
@@ -1304,6 +1401,10 @@
 
   applyThemeScheme(latchedHostScheme || undefined);
   applyStaticSurfaceLocale();
+  if (SURFACE !== "nexus" || !window.parent || window.parent === window) {
+    const collapseBtn = document.getElementById("collapseBriefingBtn");
+    if (collapseBtn) collapseBtn.hidden = true;
+  }
   try {
     if (new URLSearchParams(window.location.search || "").get("embed") === "unified") {
       document.body.classList.add("is-unified-vault-embed");

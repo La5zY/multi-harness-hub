@@ -1,10 +1,14 @@
 /* Orca 宿主面板 Liquid Glass 光学变量桥接层：把 Orca 主题令牌无缝映射至 VS Code Liquid Glass Dark / Light 变量体系 */
 :root {
-  --vscode-font-family: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
-  --vscode-editor-font-family: var(--orca-font-mono, "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace);
+  --vscode-font-family: var(--mhh-host-font-sans, var(--app-font-family, var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif)));
+  --vscode-editor-font-family: var(--mhh-host-font-mono, var(--default-mono-font-family, var(--orca-font-mono, "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace)));
 }
 
 body.orca-host-body {
+  --font-sans: var(--vscode-font-family);
+  --font-serif: var(--mhh-host-font-sans, Georgia, "New York", "Iowan Old Style", "Songti SC", "Noto Serif SC", serif);
+  --font-mono: var(--vscode-editor-font-family);
+  -webkit-font-smoothing: var(--mhh-host-code-smoothing, antialiased);
   --vscode-foreground: #e6ebf3;
   --vscode-descriptionForeground: rgba(164, 177, 198, 0.86);
   --vscode-sideBar-background: #14171d;

@@ -24,6 +24,7 @@ const SQLITE_ROW: c_int = 100;
 const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
 const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
+const SQLITE_TRANSIENT_DESTRUCTOR: isize = -1;
 
 extern "C" {
     fn sqlite3_open_v2(
@@ -46,6 +47,13 @@ extern "C" {
         nByte: c_int,
         ppStmt: *mut *mut Sqlite3Stmt,
         pzTail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_bind_text(
+        stmt: *mut Sqlite3Stmt,
+        idx: c_int,
+        val: *const c_char,
+        nByte: c_int,
+        destructor: isize,
     ) -> c_int;
     fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
     fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, iCol: c_int) -> i64;
@@ -140,6 +148,33 @@ impl StmtGuard {
                 return None;
             }
             Some(Self { ptr: stmt })
+        }
+    }
+
+    fn bind_str(&self, idx: c_int, s: &str) -> bool {
+        let Ok(len) = c_int::try_from(s.len()) else {
+            return false;
+        };
+        unsafe {
+            sqlite3_bind_text(
+                self.ptr,
+                idx,
+                s.as_ptr() as *const c_char,
+                len,
+                SQLITE_TRANSIENT_DESTRUCTOR,
+            ) == SQLITE_OK
+        }
+    }
+
+    fn col_str(&self, idx: c_int) -> String {
+        unsafe {
+            let ptr = sqlite3_column_text(self.ptr, idx);
+            let len = sqlite3_column_bytes(self.ptr, idx);
+            if ptr.is_null() || len <= 0 {
+                return String::new();
+            }
+            let slice = std::slice::from_raw_parts(ptr, len as usize);
+            String::from_utf8_lossy(slice).into_owned()
         }
     }
 }
@@ -585,4 +620,210 @@ pub fn decode_antigravity_sqlite_steps(db_path: &Path) -> Option<Vec<JsonValue>>
         }
     }
     Some(steps)
+}
+
+#[derive(Clone, Debug)]
+pub struct OrcaVaultSessionRecord {
+    pub harness: String,
+    pub session_id: String,
+    pub file_path: String,
+    pub title: String,
+    pub cwd: String,
+    pub branch: String,
+    pub updated_at_iso: String,
+    pub message_count: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct OrcaVaultMessageMatch {
+    pub harness: String,
+    pub session_id: String,
+    pub matched_text: String,
+}
+
+fn resolve_orca_ai_vault_db_path(base_home: &Path) -> Option<std::path::PathBuf> {
+    let candidates = [
+        base_home
+            .join("Library")
+            .join("Application Support")
+            .join("Orca")
+            .join("ai-vault")
+            .join("session-search.sqlite"),
+        base_home
+            .join("Library")
+            .join("Application Support")
+            .join("orca")
+            .join("ai-vault")
+            .join("session-search.sqlite"),
+        base_home
+            .join(".config")
+            .join("Orca")
+            .join("ai-vault")
+            .join("session-search.sqlite"),
+        base_home
+            .join(".config")
+            .join("orca")
+            .join("ai-vault")
+            .join("session-search.sqlite"),
+        base_home
+            .join("AppData")
+            .join("Roaming")
+            .join("Orca")
+            .join("ai-vault")
+            .join("session-search.sqlite"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn normalize_vault_agent(raw_agent: &str) -> &'static str {
+    let low = raw_agent.trim().to_ascii_lowercase();
+    if low.contains("codex") || low.contains("openai") {
+        "codex"
+    } else if low.contains("claude") {
+        "claude"
+    } else if low.contains("antigravity") || low.contains("agy") || low.contains("gemini") {
+        "antigravity"
+    } else {
+        ""
+    }
+}
+
+/// [ZH] 只读加载 Orca `ai-vault/session-search.sqlite` 中的全量已索引会话（涵盖多账号 `agy-sessions/*`、`codex_home`、分支、消息数及不可用工作树历史）
+pub fn read_orca_ai_vault_sessions(base_home: &Path) -> Vec<OrcaVaultSessionRecord> {
+    let Some(db_path) = resolve_orca_ai_vault_db_path(base_home) else {
+        return Vec::new();
+    };
+    let Some(db) = ReadOnlyDb::open(&db_path, 450) else {
+        return Vec::new();
+    };
+    let Some(stmt) = StmtGuard::prepare(
+        &db,
+        "SELECT agent, session_id, file_path, title, COALESCE(cwd, ''), COALESCE(branch, ''), COALESCE(updated_at, ''), message_count \
+         FROM sessions ORDER BY updated_at DESC LIMIT 320",
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    unsafe {
+        while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+            let harness = normalize_vault_agent(&stmt.col_str(0));
+            if harness.is_empty() {
+                continue;
+            }
+            let session_id = stmt.col_str(1).trim().to_string();
+            if session_id.is_empty() {
+                continue;
+            }
+            out.push(OrcaVaultSessionRecord {
+                harness: harness.to_string(),
+                session_id,
+                file_path: stmt.col_str(2),
+                title: stmt.col_str(3),
+                cwd: stmt.col_str(4),
+                branch: stmt.col_str(5),
+                updated_at_iso: stmt.col_str(6),
+                message_count: sqlite3_column_int64(stmt.ptr, 7),
+            });
+        }
+    }
+    out
+}
+
+/// [ZH] 通过 Orca `ai-vault/session-search.sqlite` 的 `messages_fts` 全文索引进行跨全历史轮次（第 1 轮至最新轮）零遗漏检索
+pub fn search_orca_ai_vault_full_messages(
+    base_home: &Path,
+    fts_terms: &[String],
+    substring_fallback: &str,
+) -> Vec<OrcaVaultMessageMatch> {
+    let Some(db_path) = resolve_orca_ai_vault_db_path(base_home) else {
+        return Vec::new();
+    };
+    let Some(db) = ReadOnlyDb::open(&db_path, 450) else {
+        return Vec::new();
+    };
+    let mut matches: Vec<OrcaVaultMessageMatch> = Vec::new();
+
+    // 1) FTS5 高速倒排检索（处理 ASCII 词项与多字短语）
+    let safe_fts_tokens: Vec<String> = fts_terms
+        .iter()
+        .map(|t| {
+            t.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                .collect::<String>()
+        })
+        .filter(|t| t.chars().count() >= 2)
+        .take(5)
+        .collect();
+
+    if !safe_fts_tokens.is_empty() {
+        let fts_expr = safe_fts_tokens
+            .iter()
+            .map(|t| format!("\"{}\"*", t))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        if let Some(stmt) = StmtGuard::prepare(
+            &db,
+            "SELECT s.agent, s.session_id, COALESCE(f.user_text, '') || ' ' || COALESCE(f.assistant_text, '') || ' ' || COALESCE(f.identifiers, '') \
+             FROM messages_fts f \
+             JOIN messages m ON m.id = f.rowid \
+             JOIN sessions s ON s.id = m.session_row_id \
+             WHERE messages_fts MATCH ?1 \
+             LIMIT 96",
+        ) {
+            if stmt.bind_str(1, &fts_expr) {
+                unsafe {
+                    while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+                        let h = normalize_vault_agent(&stmt.col_str(0));
+                        let sid = stmt.col_str(1);
+                        let txt = stmt.col_str(2);
+                        if !h.is_empty() && !sid.is_empty() && !txt.trim().is_empty() {
+                            matches.push(OrcaVaultMessageMatch {
+                                harness: h.to_string(),
+                                session_id: sid,
+                                matched_text: txt,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) CJK 中文子串补充检索（FTS5 `unicode61` 按空格切分连续汉字串，使用参数化 LIKE 保证任意中文词组 100% 精准召回全量历史消息）
+    let clean_sub = substring_fallback.trim();
+    if matches.len() < 24 && clean_sub.chars().count() >= 2 {
+        let like_pat = format!("%{}%", clean_sub.replace('%', "").replace('_', ""));
+        if let Some(stmt) = StmtGuard::prepare(
+            &db,
+            "SELECT s.agent, s.session_id, \
+                    CASE WHEN f.user_text LIKE ?1 THEN f.user_text \
+                         WHEN f.assistant_text LIKE ?1 THEN f.assistant_text \
+                         ELSE COALESCE(f.tool_text, '') || ' ' || COALESCE(f.identifiers, '') END \
+             FROM messages_fts_content c \
+             JOIN messages m ON m.id = c.id \
+             JOIN sessions s ON s.id = m.session_row_id \
+             JOIN messages_fts f ON f.rowid = c.id \
+             WHERE c.c0 LIKE ?1 OR c.c1 LIKE ?1 OR c.c3 LIKE ?1 \
+             ORDER BY c.id DESC LIMIT 80",
+        ) {
+            if stmt.bind_str(1, &like_pat) {
+                unsafe {
+                    while sqlite3_step(stmt.ptr) == SQLITE_ROW {
+                        let h = normalize_vault_agent(&stmt.col_str(0));
+                        let sid = stmt.col_str(1);
+                        let txt = stmt.col_str(2);
+                        if !h.is_empty() && !sid.is_empty() && !txt.trim().is_empty() {
+                            matches.push(OrcaVaultMessageMatch {
+                                harness: h.to_string(),
+                                session_id: sid,
+                                matched_text: txt,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    matches
 }

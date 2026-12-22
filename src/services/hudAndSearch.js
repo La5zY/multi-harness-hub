@@ -507,7 +507,7 @@ async function showOmniSearchPalette({
             h.lineNumber > 0 && !String(h.title || "").endsWith(`:${h.lineNumber}`)
               ? `:${h.lineNumber}`
               : "";
-          if (h.domain === "stemcell") {
+          if (h.domain === "stem-cell" || h.domain === "stemcell") {
             stemItems.push({
               label: `$(beaker) ${h.title}`,
               description: `${h.badge || "STEM-CELL"} · ${h.subtitle || h.projectName || "Polyglot Router"}`,
@@ -517,16 +517,36 @@ async function showOmniSearchPalette({
               projectPath: h.projectPath || activeProjPath,
             });
           } else if (h.domain === "memory") {
-            memItems.push({
-              label: `$(sparkle) ${h.title}${lnTag}`,
-              description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
-              detail: h.snippet || h.filePath || undefined,
-              alwaysShow: true,
-              buttons: [btnCollaborate],
-              entryType: "omniFileLine",
-              fsPath: h.filePath,
-              lineNumber: h.lineNumber || 1,
-            });
+            if (h.sessionId && (!h.filePath || String(h.filePath).endsWith("session-groups.json"))) {
+              const memSess =
+                sessionLookupByKey.get(`${h.harness}:${h.sessionId}`) || {
+                  id: h.sessionId,
+                  harness: h.harness || "antigravity",
+                  title: h.title,
+                  projectPath: h.projectPath || "",
+                  projectName: h.projectName || "",
+                };
+              memItems.push({
+                label: `$(sparkle) ${h.title}`,
+                description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
+                detail: h.snippet || undefined,
+                alwaysShow: true,
+                buttons: [btnCollaborate, btnTerminal],
+                entryType: "session",
+                session: memSess,
+              });
+            } else {
+              memItems.push({
+                label: `$(sparkle) ${h.title}${lnTag}`,
+                description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
+                detail: h.snippet || h.filePath || undefined,
+                alwaysShow: true,
+                buttons: [btnCollaborate],
+                entryType: "omniFileLine",
+                fsPath: h.filePath,
+                lineNumber: h.lineNumber || 1,
+              });
+            }
           } else if (h.domain === "session") {
             const fullSess =
               sessionLookupByKey.get(`${h.harness}:${h.sessionId}`) || {
