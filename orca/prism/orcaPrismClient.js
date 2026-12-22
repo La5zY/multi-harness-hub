@@ -10,7 +10,7 @@
 
   const cfg = window.__MHH_ORCA_PRISM_CONFIG__;
   if (!cfg || !cfg.gatewayOrigin || !cfg.token) return;
-  const ACTIVE_INSTANCE_KEY = cfg.buildHash ? `${cfg.token}:${cfg.buildHash}` : String(cfg.token);
+  let ACTIVE_INSTANCE_KEY = cfg.buildHash ? `${cfg.token}:${cfg.buildHash}` : String(cfg.token);
 
   if (
     window.__MHH_ORCA_PRISM_ACTIVE__ === ACTIVE_INSTANCE_KEY &&
@@ -53,8 +53,8 @@
 
   let instanceBootCommitted = false;
 
-  const ORIGIN = String(cfg.gatewayOrigin).replace(/\/+$/, "");
-  const TOKEN = String(cfg.token);
+  let ORIGIN = String(cfg.gatewayOrigin).replace(/\/+$/, "");
+  let TOKEN = String(cfg.token);
   const subagentPrefixes = new Set(
     (Array.isArray(cfg.subagentPrefixes) ? cfg.subagentPrefixes : []).map((s) => String(s).toLowerCase())
   );
@@ -1945,38 +1945,80 @@
       --mhh-dot-glow-strong: 0 0 0 1.4px rgba(255, 255, 255, 0.95), 0 0 6px 1px rgba(37, 99, 235, 0.38);
     }
 
-    /* 3D Rotating Crystalline Memory Prism Icon (Screenshot 5) */
+    /* Dynamic Shattered Cosmic Cube / Tesseract Memory Icon (fractured 3D cube shards breathing around a radiant Cherenkov core) */
     .mhh-memory-prism-3d {
       width: 14px;
       height: 14px;
       flex-shrink: 0;
       overflow: visible;
       transform-style: preserve-3d;
-      filter: drop-shadow(0 0 3.5px rgba(125, 175, 255, 0.34));
+      filter: drop-shadow(0 0 3.4px rgba(56, 189, 248, 0.68)) drop-shadow(0 0 6.8px rgba(99, 102, 241, 0.36));
     }
-    .mhh-memory-prism-core {
-      transform-origin: 8px 8px;
-      animation: mhhMemoryPrismSpin 5.6s ease-in-out infinite;
+    .mhh-tess-rig {
+      transform-origin: 10px 10px;
+      animation: mhhTessTumble 6.2s ease-in-out infinite;
     }
-    .mhh-memory-prism-shards {
-      transform-origin: 8px 8px;
-      animation: mhhMemoryShardOrbit 7.2s linear infinite;
+    .mhh-tess-energy {
+      transform-origin: 10px 10px;
+      animation: mhhTessCorePulse 2.7s ease-in-out infinite;
+    }
+    .mhh-tess-s1 { transform-origin: 7px 5px; animation: mhhTessShardTL 3.8s ease-in-out infinite; }
+    .mhh-tess-s2 { transform-origin: 13px 5px; animation: mhhTessShardTR 4.1s ease-in-out infinite; }
+    .mhh-tess-s3 { transform-origin: 4.5px 10px; animation: mhhTessShardML 4.4s ease-in-out infinite; }
+    .mhh-tess-s4 { transform-origin: 15.5px 10px; animation: mhhTessShardMR 3.9s ease-in-out infinite; }
+    .mhh-tess-s5 { transform-origin: 6.8px 15px; animation: mhhTessShardBL 4.3s ease-in-out infinite; }
+    .mhh-tess-s6 { transform-origin: 13px 15px; animation: mhhTessShardBR 3.7s ease-in-out infinite; }
+    .mhh-tess-splinters {
+      transform-origin: 10px 10px;
+      animation: mhhTessSplinterDrift 5.4s ease-in-out infinite;
     }
     .mhh-ti-quiet-btn[data-open-session-memory] {
       color: var(--mhh-muted);
     }
+    .mhh-ti-quiet-btn[data-open-session-memory] svg.mhh-memory-prism-3d {
+      width: 13.5px;
+      height: 13.5px;
+      opacity: 0.96;
+    }
     .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-memory-prism-3d {
-      filter: drop-shadow(0 0 5.5px rgba(96, 165, 250, 0.62));
+      filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.92)) drop-shadow(0 0 9px rgba(129, 140, 248, 0.58));
     }
-    @keyframes mhhMemoryPrismSpin {
-      0%, 100% { transform: rotateY(0deg) rotateZ(0deg) scale(1); }
-      25% { transform: rotateY(24deg) rotateZ(-5deg) scale(1.04); }
-      50% { transform: rotateY(0deg) rotateZ(0deg) scale(0.98); }
-      75% { transform: rotateY(-24deg) rotateZ(5deg) scale(1.04); }
+    @keyframes mhhTessTumble {
+      0%, 100% { transform: rotateZ(0deg) scale(1); }
+      33% { transform: rotateZ(-4.5deg) scale(1.03); }
+      66% { transform: rotateZ(4deg) scale(0.99); }
     }
-    @keyframes mhhMemoryShardOrbit {
-      0% { transform: rotate(0deg); }
-      100% { transform: rotate(360deg); }
+    @keyframes mhhTessCorePulse {
+      0%, 100% { transform: scale(0.88); opacity: 0.78; }
+      50% { transform: scale(1.24); opacity: 1; }
+    }
+    @keyframes mhhTessShardTL {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      50% { transform: translate(-0.75px, -0.8px) rotate(-4deg); }
+    }
+    @keyframes mhhTessShardTR {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      50% { transform: translate(0.8px, -0.7px) rotate(4.5deg); }
+    }
+    @keyframes mhhTessShardML {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      50% { transform: translate(-0.85px, 0.25px) rotate(-3.5deg); }
+    }
+    @keyframes mhhTessShardMR {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      50% { transform: translate(0.85px, 0.3px) rotate(3.8deg); }
+    }
+    @keyframes mhhTessShardBL {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      50% { transform: translate(-0.55px, 0.8px) rotate(3.2deg); }
+    }
+    @keyframes mhhTessShardBR {
+      0%, 100% { transform: translate(0, 0) rotate(0deg); }
+      50% { transform: translate(0.65px, 0.85px) rotate(-4deg); }
+    }
+    @keyframes mhhTessSplinterDrift {
+      0%, 100% { transform: translate(0, 0) scale(0.94); opacity: 0.75; }
+      50% { transform: translate(0.45px, -0.5px) scale(1.12); opacity: 1; }
     }
 
     /* Zone 3 Right-Sidebar Memory Prism & Stem-Cell Vitality Radar (#mhh-orca-fused-vitality) */
@@ -5179,7 +5221,17 @@
       min-height: 64px;
       padding: 0;
       border-radius: 12px;
+      overflow: visible;
+      justify-content: center;
+      background: rgba(14, 17, 24, 0.88);
+    }
+    .mhh-ti-att-img-frame {
+      width: 100%;
+      height: 100%;
+      border-radius: 11px;
       overflow: hidden;
+      display: flex;
+      align-items: center;
       justify-content: center;
       background: rgba(14, 17, 24, 0.88);
     }
@@ -5188,20 +5240,29 @@
       height: 100%;
       border-radius: 0;
       border: 0;
+      display: block;
     }
     .mhh-ti-att-chip.is-img .mhh-ti-att-meta {
       display: none;
     }
     .mhh-ti-att-chip.is-img .mhh-ti-att-acts {
       position: absolute;
-      top: 3px;
-      right: 3px;
+      top: -6px;
+      right: -6px;
+      z-index: 3;
       gap: 2px;
-      background: rgba(15, 19, 28, 0.8);
-      border-radius: 7px;
+      background: rgba(15, 19, 28, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      border-radius: 8px;
       padding: 1px 2px;
       opacity: 0;
       transition: opacity 110ms ease;
+    }
+    html.light .mhh-ti-att-chip.is-img .mhh-ti-att-acts {
+      background: rgba(255, 255, 255, 0.96);
+      border-color: rgba(15, 23, 42, 0.14);
+      box-shadow: 0 4px 10px rgba(15, 23, 42, 0.14);
     }
     .mhh-ti-att-chip.is-img:hover .mhh-ti-att-acts {
       opacity: 1;
@@ -6004,16 +6065,37 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      flex-wrap: wrap;
+      gap: 6px 10px;
       padding: 5px 12px 10px;
     }
     .mhh-ti-tools-left {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      flex-wrap: wrap;
+      gap: 3px 4px;
       min-width: 0;
       flex: 1 1 auto;
-      overflow: hidden;
+      overflow: visible;
+    }
+    .mhh-ti-quiet-caret {
+      font-size: 9.5px;
+      opacity: 0.62;
+      margin-left: -1px;
+    }
+    .mhh-ti-quiet-btn.is-plan-mode {
+      color: #fbbf24;
+      opacity: 0.94;
+    }
+    html.light .mhh-ti-quiet-btn.is-plan-mode {
+      color: #b45309;
+    }
+    .mhh-ti-quiet-btn.is-cloud-mode {
+      color: #60a5fa;
+      opacity: 0.94;
+    }
+    html.light .mhh-ti-quiet-btn.is-cloud-mode {
+      color: #2563eb;
     }
     .mhh-ti-tools-right {
       display: inline-flex;
@@ -9478,6 +9560,80 @@
     );
   }
 
+  function buildLocalImageEndpointSrc(absPath) {
+    return `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(absPath)}`;
+  }
+
+  function buildSafeLocalFileUri(absPath) {
+    const norm = normalizePosix(absPath || "");
+    if (!norm.startsWith("/")) return "";
+    const encoded = norm
+      .split("/")
+      .map((seg, i) => (i === 0 ? "" : encodeURIComponent(seg)))
+      .join("/");
+    return `file://${encoded}`;
+  }
+
+  function readImageBlobAsDataUrl(file) {
+    if (!file || typeof FileReader === "undefined") return Promise.resolve("");
+    const mime = String(file.type || "").toLowerCase();
+    const nm = String(file.name || "").toLowerCase();
+    const looksImg =
+      mime.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i.test(nm);
+    if (!looksImg || (Number(file.size) || 0) > 18 * 1024 * 1024) return Promise.resolve("");
+    return new Promise((resolve) => {
+      try {
+        const fr = new FileReader();
+        fr.onload = () => resolve(typeof fr.result === "string" ? fr.result : "");
+        fr.onerror = () => resolve("");
+        fr.readAsDataURL(file);
+      } catch {
+        resolve("");
+      }
+    });
+  }
+
+  function bindResilientLocalImage(imgEl, absPath, dataUrl = "") {
+    if (!(imgEl instanceof HTMLImageElement)) return;
+    const cleanPath = String(absPath || "").trim();
+    if (cleanPath) {
+      imgEl.dataset.mhhLocalImgPath = cleanPath;
+    }
+    if (dataUrl) {
+      imgEl.dataset.mhhHasInlineData = "1";
+      imgEl.src = dataUrl;
+    } else if (cleanPath) {
+      imgEl.src = buildLocalImageEndpointSrc(cleanPath);
+    }
+    imgEl.addEventListener("error", () => {
+      if (cleanPath && imgEl.dataset.mhhTriedHttpRetry !== "1" && imgEl.dataset.mhhHasInlineData === "1") {
+        imgEl.dataset.mhhTriedHttpRetry = "1";
+        delete imgEl.dataset.mhhHasInlineData;
+        imgEl.src = buildLocalImageEndpointSrc(cleanPath);
+        return;
+      }
+      if (cleanPath && imgEl.dataset.mhhTriedFileUri !== "1") {
+        imgEl.dataset.mhhTriedFileUri = "1";
+        const fileUri = buildSafeLocalFileUri(cleanPath);
+        if (fileUri && imgEl.src !== fileUri) {
+          imgEl.src = fileUri;
+          return;
+        }
+      }
+      if (imgEl.dataset.mhhFallbackRendered !== "1") {
+        imgEl.dataset.mhhFallbackRendered = "1";
+        const fallbackSvg =
+          `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">` +
+          `<rect width="64" height="64" rx="11" fill="#131823"/>` +
+          `<rect x="16" y="18" width="32" height="28" rx="4" stroke="#64748b" stroke-width="2"/>` +
+          `<circle cx="25" cy="27" r="3" fill="#60a5fa"/>` +
+          `<path d="M18 42l9-9 7 6 6-5 6 8" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` +
+          `</svg>`;
+        imgEl.src = `data:image/svg+xml;utf8,${encodeURIComponent(fallbackSvg)}`;
+      }
+    });
+  }
+
   async function normalizeAttachmentPaths(rawEntries) {
     const seen = new Set();
     const out = [];
@@ -9489,6 +9645,8 @@
       if (!normKey || seen.has(normKey)) continue;
       seen.add(normKey);
       const hintDir = Boolean(typeof entry === "object" && entry?.isDirectory);
+      const inlineDataUrl = typeof entry === "object" && typeof entry?.dataUrl === "string" ? entry.dataUrl : "";
+      const inlineSize = typeof entry === "object" && Number(entry?.size) > 0 ? Number(entry.size) : 0;
       const meta = await queryLocalFileMeta(decoded);
       if (typeof entry === "string" && meta && meta.exists === false) continue;
       const finalPath = meta?.realPath || decoded;
@@ -9502,7 +9660,9 @@
         name: baseName,
         isDirectory: isDir,
         isFile: !isDir,
+        size: Number(meta?.size) || inlineSize || 0,
         ext: isDir ? "" : String(baseName.split(".").pop() || "").toLowerCase(),
+        ...(inlineDataUrl ? { dataUrl: inlineDataUrl, isImage: true } : {}),
       });
     }
     return out;
@@ -9523,7 +9683,37 @@
           fp = window.api?.fs?.getPathForFile?.(f) || "";
         } catch {}
         if (!fp && typeof f?.path === "string") fp = f.path;
-        if (fp) candidates.push({ path: fp, name: f.name || "", isDirectory: f.type === "" && f.size === 0 });
+        if (fp) {
+          const dataUrl = await readImageBlobAsDataUrl(f);
+          candidates.push({
+            path: fp,
+            name: f.name || "",
+            size: Number(f.size) || 0,
+            isDirectory: f.type === "" && f.size === 0,
+            ...(dataUrl ? { dataUrl } : {}),
+          });
+        } else if (String(f?.type || "").startsWith("image/")) {
+          const dataUrl = await readImageBlobAsDataUrl(f);
+          if (dataUrl) {
+            try {
+              const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+                body: JSON.stringify({
+                  dataUrl,
+                  fileName: f.name || "dropped-image",
+                  mimeType: f.type || "image/png",
+                }),
+              });
+              if (resp.ok) {
+                const info = await resp.json();
+                if (info?.ok && info.path) {
+                  candidates.push({ ...info, dataUrl });
+                }
+              }
+            } catch {}
+          }
+        }
       }
       const tryGet = (mime) => {
         try {
@@ -9742,33 +9932,41 @@
     return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1l1.45 4.05L13.5 7.6l-4.05 1.45L8 13.1 6.55 9.05 2.5 7.6l4.05-1.45z"/></svg>`;
   }
 
-  // [ZH] 立体旋转记忆棱镜与环绕记忆碎片矢量图标（Screenshot 5）
-  // [EN] 3D Rotating Crystalline Memory Prism with orbiting memory shards SVG (Screenshot 5)
+  // Dynamic Shattered Cosmic Cube / Tesseract Memory Icon (fractured 3D cube shards breathing around a radiant quantum core)
   let memoryPrismUidSeq = 0;
   function build3dRotatingMemoryPrismSvg() {
     const uid = ++memoryPrismUidSeq;
     return (
-      `<svg class="mhh-memory-prism-3d" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+      `<svg class="mhh-memory-prism-3d" viewBox="0 0 20 20" fill="none" aria-hidden="true">` +
       `<defs>` +
-      `<linearGradient id="mhhMemTopR_${uid}" x1="8" y1="1.2" x2="13.5" y2="9.6" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="currentColor" stop-opacity="0.46"/>` +
-      `<stop offset="100%" stop-color="#60a5fa" stop-opacity="0.34"/>` +
+      `<radialGradient id="mhhTessCore_${uid}" cx="10" cy="10" r="5.2" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#ffffff" stop-opacity="0.98"/>` +
+      `<stop offset="42%" stop-color="#38bdf8" stop-opacity="0.88"/>` +
+      `<stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>` +
+      `</radialGradient>` +
+      `<linearGradient id="mhhTessA_${uid}" x1="2.5" y1="2" x2="10" y2="10" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#a5f3fc"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.86"/>` +
       `</linearGradient>` +
-      `<linearGradient id="mhhMemTopL_${uid}" x1="2.5" y1="7.5" x2="8" y2="1.2" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="currentColor" stop-opacity="0.14"/>` +
-      `<stop offset="100%" stop-color="currentColor" stop-opacity="0.28"/>` +
+      `<linearGradient id="mhhTessB_${uid}" x1="10" y1="2" x2="17.5" y2="10" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#e0f2fe"/><stop offset="55%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#818cf8" stop-opacity="0.9"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="mhhTessC_${uid}" x1="3" y1="10.5" x2="16.8" y2="18.4" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#5eead4"/><stop offset="52%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#a78bfa" stop-opacity="0.9"/>` +
       `</linearGradient>` +
       `</defs>` +
-      `<g class="mhh-memory-prism-core">` +
-      `<polygon points="8,1.2 13.4,7.5 8,9.8" fill="url(#mhhMemTopR_${uid})" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
-      `<polygon points="8,1.2 2.6,7.5 8,9.8" fill="url(#mhhMemTopL_${uid})" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
-      `<polygon points="8,14.8 13.4,7.5 8,9.8" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
-      `<polygon points="8,14.8 2.6,7.5 8,9.8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
+      `<g class="mhh-tess-rig">` +
+      `<circle class="mhh-tess-energy" cx="10" cy="10" r="4.8" fill="url(#mhhTessCore_${uid})"/>` +
+      `<polygon class="mhh-tess-energy" points="10,7.7 12.1,10 10,12.3 7.9,10" fill="#e0f2fe" stroke="#ffffff" stroke-width="0.45"/>` +
+      `<polygon class="mhh-tess-s1" points="9.3,1.7 3.2,5.3 6.7,8.0 9.4,6.1" fill="url(#mhhTessA_${uid})" stroke="#e0f2fe" stroke-width="0.58" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s2" points="10.8,1.8 16.9,5.4 13.4,8.0 10.6,6.1" fill="url(#mhhTessB_${uid})" stroke="#e0f2fe" stroke-width="0.58" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s3" points="2.3,6.9 6.2,9.2 5.9,13.4 2.5,11.3" fill="url(#mhhTessA_${uid})" fill-opacity="0.88" stroke="#bae6fd" stroke-width="0.55" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s4" points="17.7,6.9 17.3,11.8 13.8,13.4 13.8,9.2" fill="url(#mhhTessB_${uid})" fill-opacity="0.9" stroke="#c7d2fe" stroke-width="0.55" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s5" points="3.7,12.9 8.9,11.9 9.2,18.2 4.8,15.6" fill="url(#mhhTessC_${uid})" fill-opacity="0.88" stroke="#a5f3fc" stroke-width="0.56" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s6" points="11.0,11.9 16.1,13.8 11.1,18.3" fill="url(#mhhTessC_${uid})" stroke="#ddd6fe" stroke-width="0.56" stroke-linejoin="round"/>` +
+      `<g class="mhh-tess-splinters">` +
+      `<polygon points="1.2,3.3 2.6,2.5 2.2,4.1" fill="#67e8f9"/>` +
+      `<polygon points="17.4,15.2 18.9,15.9 17.7,17.1" fill="#a78bfa"/>` +
       `</g>` +
-      `<g class="mhh-memory-prism-shards">` +
-      `<polygon points="13.8,2.1 14.9,3.2 13.8,4.3 12.7,3.2" fill="#60a5fa" fill-opacity="0.88"/>` +
-      `<circle cx="2.1" cy="12.6" r="0.85" fill="#a78bfa" fill-opacity="0.82"/>` +
-      `<rect x="1.6" y="2.4" width="1.35" height="1.35" rx="0.3" transform="rotate(26 1.6 2.4)" fill="currentColor" fill-opacity="0.72"/>` +
       `</g>` +
       `</svg>`
     );
@@ -9849,12 +10047,23 @@
       ev.currentTarget instanceof Element && ev.type === "click"
         ? ev.currentTarget.getBoundingClientRect()
         : null;
-    const rawX = anchorRect ? anchorRect.right - 6 : Number(ev.clientX) || 24;
-    const rawY = anchorRect ? anchorRect.bottom + 4 : Number(ev.clientY) || 24;
     const mw = contextMenuEl.offsetWidth || 208;
     const mh = contextMenuEl.offsetHeight || 220;
-    const maxX = Math.max(12, (window.innerWidth || 1200) - mw - 12);
-    const maxY = Math.max(12, (window.innerHeight || 800) - mh - 12);
+    const vpW = window.innerWidth || 1200;
+    const vpH = window.innerHeight || 800;
+    const openUpward = Boolean(anchorRect && anchorRect.bottom + mh + 16 > vpH && anchorRect.top > mh + 16);
+    const rawX = anchorRect
+      ? openUpward
+        ? anchorRect.left
+        : anchorRect.right - 6
+      : Number(ev.clientX) || 24;
+    const rawY = anchorRect
+      ? openUpward
+        ? anchorRect.top - mh - 6
+        : anchorRect.bottom + 4
+      : Number(ev.clientY) || 24;
+    const maxX = Math.max(12, vpW - mw - 12);
+    const maxY = Math.max(12, vpH - mh - 12);
     contextMenuEl.style.left = `${Math.min(Math.max(8, rawX), maxX)}px`;
     contextMenuEl.style.top = `${Math.min(Math.max(8, rawY), maxY)}px`;
   }
@@ -15273,7 +15482,7 @@
           kind: "image",
           title: baseTitle,
           subtitle: [sizeLabel, realPath].filter(Boolean).join(" · "),
-          imageUrl: `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(realPath)}`,
+          imageUrl: entry.dataUrl || entry.imageUrl || buildLocalImageEndpointSrc(realPath),
           realPath,
           sizeLabel,
         };
@@ -18792,10 +19001,8 @@
             const th = document.createElement("img");
             th.className = "mhh-turn-att-thumb";
             th.loading = "lazy";
-            th.src =
-              att.dataUrl ||
-              `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(att.path)}`;
             th.alt = att.name || "attachment";
+            bindResilientLocalImage(th, att.path || "", att.dataUrl || "");
             cardEl.appendChild(th);
           } else {
             const icBox = document.createElement("span");
@@ -19160,6 +19367,7 @@
           modelId: modelObj.id,
           thinkingEffort: effortObj.id,
           fastMode: Boolean(item.fastMode),
+          permissionMode: item.permissionMode || composerPermissionMode,
         },
         "sidebar"
       );
@@ -19182,6 +19390,103 @@
     } finally {
       drainingSessionQueueKeys.delete(sessKey);
     }
+  }
+
+  // Global Composer Permission Mode ("full-access" | "workspace-auto" | "read-only") & Execution Target ("local" | "cloud" | remoteHostId)
+  const PERMISSION_STORAGE_KEY = "mhh.orca.permissionMode.v1";
+  const RUNTIME_TARGET_STORAGE_KEY = "mhh.orca.executionTarget.v1";
+  let composerPermissionMode = (() => {
+    try {
+      const saved = String(window.localStorage?.getItem(PERMISSION_STORAGE_KEY) || "").trim();
+      if (saved === "workspace-auto" || saved === "read-only" || saved === "full-access") return saved;
+    } catch {}
+    return "full-access";
+  })();
+  let composerExecutionTarget = (() => {
+    try {
+      const saved = String(window.localStorage?.getItem(RUNTIME_TARGET_STORAGE_KEY) || "").trim();
+      if (saved) return saved;
+    } catch {}
+    return "local";
+  })();
+  let cachedOrcaRuntimeHosts = [];
+  let cachedOrcaCloudEmail = "";
+
+  async function refreshOrcaRuntimeAndPermissionState() {
+    try {
+      if (typeof window.api?.runtimeEnvironments?.list === "function") {
+        const list = await window.api.runtimeEnvironments.list().catch(() => []);
+        if (Array.isArray(list)) cachedOrcaRuntimeHosts = list.filter((h) => h && h.id);
+      }
+      if (typeof window.api?.orcaProfiles?.list === "function") {
+        const prof = await window.api.orcaProfiles.list().catch(() => null);
+        const active = Array.isArray(prof?.profiles)
+          ? prof.profiles.find((p) => p && p.id === prof.activeProfileId) || prof.profiles[0]
+          : null;
+        cachedOrcaCloudEmail = String(active?.cloud?.email || "").trim();
+      }
+      const bridge = await resolveOrcaRendererBridge();
+      const st = bridge.mainStore?.getState?.();
+      const natPerm = String(st?.settings?.nativeChatPermissionMode || st?.settings?.agentPermissionDefault || "").trim();
+      if (!window.localStorage?.getItem(PERMISSION_STORAGE_KEY) && natPerm) {
+        if (natPerm === "accept-edits" || natPerm === "auto") composerPermissionMode = "workspace-auto";
+        else if (natPerm === "ask" || natPerm === "plan") composerPermissionMode = "read-only";
+        else composerPermissionMode = "full-access";
+      }
+      const activeEnvId = String(st?.settings?.activeRuntimeEnvironmentId || st?.activeWorkspaceExecutionHostId || "").trim();
+      if (!window.localStorage?.getItem(RUNTIME_TARGET_STORAGE_KEY) && activeEnvId && activeEnvId !== "local") {
+        composerExecutionTarget = activeEnvId;
+      }
+    } catch {}
+  }
+  void refreshOrcaRuntimeAndPermissionState();
+
+  function syncPermissionModeToOrcaStore(mode) {
+    composerPermissionMode = mode;
+    try {
+      window.localStorage?.setItem(PERMISSION_STORAGE_KEY, mode);
+    } catch {}
+    const orcaVal = mode === "workspace-auto" ? "accept-edits" : mode === "read-only" ? "ask" : "full-access";
+    void resolveOrcaRendererBridge().then((b) => {
+      const st = b.mainStore?.getState?.();
+      try {
+        st?.updateSettings?.({
+          nativeChatPermissionMode: orcaVal,
+          agentPermissionDefault: orcaVal,
+        });
+      } catch {}
+    });
+  }
+
+  function syncExecutionTargetToOrcaStore(targetId) {
+    composerExecutionTarget = targetId || "local";
+    try {
+      window.localStorage?.setItem(RUNTIME_TARGET_STORAGE_KEY, composerExecutionTarget);
+    } catch {}
+    void resolveOrcaRendererBridge().then((b) => {
+      const st = b.mainStore?.getState?.();
+      const remoteEnvId =
+        composerExecutionTarget === "local" || composerExecutionTarget === "cloud"
+          ? null
+          : composerExecutionTarget;
+      try {
+        st?.setActiveRuntimeEnvironmentPreference?.(remoteEnvId || "local");
+      } catch {}
+      try {
+        st?.updateSettings?.({ activeRuntimeEnvironmentId: remoteEnvId });
+      } catch {}
+    });
+  }
+
+  function buildQuietRuntimeTargetSvg(isCloud) {
+    if (isCloud) {
+      return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 12.4h7.1a2.7 2.7 0 0 0 .3-5.38A3.8 3.8 0 0 0 4.7 5.8a2.9 2.9 0 0 0-.1 6.6z"/></svg>`;
+    }
+    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.3" y="3" width="11.4" height="7.8" rx="1.4"/><path d="M1.4 12.8h13.2"/></svg>`;
+  }
+
+  function buildQuietPermissionShieldSvg() {
+    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.9l5.1 2v3.8c0 3.2-2.1 5.6-5.1 6.5-3-0.9-5.1-3.3-5.1-6.5V3.9z"/></svg>`;
   }
 
   async function dispatchInPlaceInspectorTurn({
@@ -19448,6 +19753,7 @@
           modelId: curModel.id,
           thinkingEffort: curEffort.id,
           fastMode: curFast,
+          permissionMode: composerPermissionMode,
         },
         "sidebar"
       );
@@ -19570,134 +19876,6 @@
       syncHeaderRightSidebarToggleUi(st ? Boolean(st.rightSidebarOpen) : Boolean(fallbackRightSidebarTab));
     });
 
-    const isUuidSegment = (seg) =>
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(seg || ""));
-    const isGeneratedSessionStorePath = (p) =>
-      /\/(?:\.gemini\/antigravity\/brain|\.claude\/projects|\.codex\/sessions|\.multi-harness-hub)\//i.test(
-        normalizePosix(p)
-      );
-    const deriveSessionFilesDisplayLabel = (filesArr, projPath) => {
-      const paths = (Array.isArray(filesArr) ? filesArr : [])
-        .map((f) => normalizePosix(typeof f === "string" ? f : f?.path || ""))
-        .filter(Boolean);
-      if (paths.length === 0) return "";
-      const diskFiles = paths.filter((p) => !isGeneratedSessionStorePath(p));
-      if (diskFiles.length > 0) {
-        const dirSegLists = diskFiles
-          .map((p) => p.split("/").slice(0, -1).filter(Boolean))
-          .filter((segs) => segs.length > 0);
-        if (dirSegLists.length > 0) {
-          let common = [...dirSegLists[0]];
-          for (let i = 1; i < dirSegLists.length; i++) {
-            const cur = dirSegLists[i];
-            let k = 0;
-            while (k < common.length && k < cur.length && common[k].toLowerCase() === cur[k].toLowerCase()) {
-              k++;
-            }
-            common = common.slice(0, k);
-          }
-          while (common.length > 0 && (isUuidSegment(common[common.length - 1]) || common[common.length - 1].startsWith("."))) {
-            common.pop();
-          }
-          const commonFolder = common[common.length - 1] || "";
-          if (commonFolder && commonFolder.toLowerCase() !== "users" && commonFolder.toLowerCase() !== "home") {
-            return commonFolder;
-          }
-        }
-        const projFolder = normalizePosix(projPath || "").split("/").filter(Boolean).pop() || "";
-        if (projFolder && !isUuidSegment(projFolder)) return projFolder;
-      }
-      if (paths.length === 1) {
-        const singleBase = paths[0].split("/").pop() || "";
-        if (singleBase && !isUuidSegment(singleBase) && singleBase.length <= 22) {
-          return singleBase;
-        }
-      }
-      const exts = paths.map((p) => (p.split(".").pop() || "").toLowerCase());
-      if (exts.every((e) => ["md", "mdx", "pdf", "txt", "doc", "docx"].includes(e))) {
-        return L("\u751f\u6210\u6587\u6863", "Generated Docs");
-      }
-      if (exts.every((e) => ["html", "htm", "png", "jpg", "jpeg", "webp", "svg"].includes(e))) {
-        return L("\u751f\u6210\u89c6\u56fe", "Generated Views");
-      }
-      return L("\u4f1a\u8bdd\u4ea7\u51fa", "Session Outputs");
-    };
-
-    const quietFilesBtn = document.createElement("button");
-    quietFilesBtn.type = "button";
-    quietFilesBtn.className = "mhh-ti-quiet-btn";
-    quietFilesBtn.dataset.openSessionExplorer = sessKey;
-    const syncQuietFilesBtn = (filesArr) => {
-      const list = Array.isArray(filesArr) ? filesArr : [];
-      quietFilesBtn.hidden = list.length === 0;
-      const folderOrSemanticName = deriveSessionFilesDisplayLabel(
-        list,
-        (activeInspectedConversation || act)?.projectPath || ""
-      );
-      quietFilesBtn.replaceChildren();
-      quietFilesBtn.insertAdjacentHTML("beforeend", buildQuietMonoFolderSvg());
-      const folderLblSpan = document.createElement("span");
-      folderLblSpan.textContent = folderOrSemanticName;
-      quietFilesBtn.appendChild(folderLblSpan);
-      quietFilesBtn.title = L(
-        `${folderOrSemanticName} \u00b7 \u5728\u53f3\u4fa7\u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u67e5\u770b\u672c\u5bf9\u8bdd\u5173\u8054\u7684 ${list.length} \u4e2a\u6587\u4ef6`,
-        `${folderOrSemanticName} \u00b7 Inspect ${list.length} session file(s) in Right-Sidebar Explorer`
-      );
-    };
-    syncQuietFilesBtn(act.files);
-    quietFilesBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const curAct = activeInspectedConversation || act;
-      void openSessionFilesInRightExplorer(
-        {
-          id: curAct.sessionId,
-          harness: curAct.harness,
-          title: curAct.title,
-          projectPath: curAct.projectPath,
-          files: Array.isArray(curAct.files) ? curAct.files : [],
-        },
-        curAct.projectPath || ""
-      );
-    });
-
-    const quietMemBtn = document.createElement("button");
-    quietMemBtn.type = "button";
-    quietMemBtn.className = "mhh-ti-quiet-btn is-icon-only";
-    quietMemBtn.dataset.openSessionMemory = sessKey;
-    quietMemBtn.setAttribute("aria-label", L("\u4f1a\u8bdd\u8bb0\u5fc6", "Conversation Memory"));
-    quietMemBtn.innerHTML = build3dRotatingMemoryPrismSvg();
-    quietMemBtn.title = L(
-      "\u4f1a\u8bdd\u8bb0\u5fc6 \u00b7 \u67e5\u770b\u6216\u7528\u81ea\u7136\u8bed\u8a00\u66f4\u65b0",
-      "Conversation Memory \u00b7 View or update in plain language"
-    );
-    quietMemBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const curAct = activeInspectedConversation || act;
-      void invokeGatewayRpc(
-        "hub.sidebarMessage",
-        { type: "viewMergedMemory", harness: curAct.harness, sessionId: curAct.sessionId },
-        "sidebar"
-      );
-    });
-
-    const quietTermBtn = document.createElement("button");
-    quietTermBtn.type = "button";
-    quietTermBtn.className = `mhh-ti-quiet-btn is-icon-only${rightTermExpanded ? " is-active" : ""}`;
-    quietTermBtn.dataset.toggleCenterTerminal = "1";
-    quietTermBtn.setAttribute("aria-label", L("\u7cfb\u7edf\u7ec8\u7aef", "System Terminal"));
-    quietTermBtn.setAttribute("aria-pressed", String(Boolean(rightTermExpanded)));
-    quietTermBtn.innerHTML = buildQuietMonoTerminalSvg();
-    quietTermBtn.title = L(
-      "\u7cfb\u7edf\u7ea7 CLI \u7ec8\u7aef (Ctrl+`)",
-      "Toggle System-Level CLI Terminal (Ctrl+`)"
-    );
-    quietTermBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      setRightDockedTerminalOpen(!rightTermExpanded);
-    });
-    activeComposerTermBtn = quietTermBtn;
-    composerTerminalToggleBtns.add(quietTermBtn);
-
     const nativeWorkspaceBtn = document.createElement("button");
     nativeWorkspaceBtn.type = "button";
     nativeWorkspaceBtn.className = "mhh-rtd-btn";
@@ -19718,7 +19896,7 @@
     closeBtn.textContent = "✕";
     closeBtn.title = L("\u5173\u95ed\u5bf9\u8bdd\u89c6\u56fe (Esc)", "Close conversation view (Esc)");
     closeBtn.addEventListener("click", () => closeThreadInspector({ reason: "user-explicit" }));
-    hdrActions.append(quietFilesBtn, quietMemBtn, quietTermBtn, nativeWorkspaceBtn, rightSbBtn, closeBtn);
+    hdrActions.append(nativeWorkspaceBtn, rightSbBtn, closeBtn);
     hdr.append(titleWrap, hdrActions);
     threadInspector.appendChild(hdr);
 
@@ -19894,8 +20072,8 @@
         const stage = document.createElement("div");
         stage.className = "mhh-top-img-stage";
         const img = document.createElement("img");
-        img.src = `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(targetFp)}`;
         img.alt = baseName;
+        bindResilientLocalImage(img, targetFp, "");
         stage.appendChild(img);
         sbody.appendChild(stage);
         return true;
@@ -20227,7 +20405,26 @@
             fp = window.api?.fs?.getPathForFile?.(f) || "";
           } catch {}
           if (!fp && typeof f.path === "string") fp = f.path;
-          if (fp) raw.push({ path: fp, name: f.name });
+          const dataUrl = await readImageBlobAsDataUrl(f);
+          if (fp) {
+            raw.push({ path: fp, name: f.name, size: Number(f.size) || 0, ...(dataUrl ? { dataUrl } : {}) });
+          } else if (dataUrl) {
+            try {
+              const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+                body: JSON.stringify({
+                  dataUrl,
+                  fileName: f.name || "uploaded-image",
+                  mimeType: f.type || "image/png",
+                }),
+              });
+              if (resp.ok) {
+                const info = await resp.json();
+                if (info?.ok && info.path) raw.push({ ...info, dataUrl });
+              }
+            } catch {}
+          }
         }
         hiddenFileInput.value = "";
         if (!raw.length) return;
@@ -20343,8 +20540,300 @@
       });
     });
 
-    // Keep composer left toolbar pure for input-time controls only (+ attachment & vendor/model/effort switcher)
-    toolsLeft.append(hiddenFileInput, addPlusBtn, modelEffortBtn);
+    // Muted-gray contextual session & runtime controls placed cleanly at the bottom of the composer card
+    const isUuidSegment = (seg) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(seg || ""));
+    const isGeneratedSessionStorePath = (p) =>
+      /\/(?:\.gemini\/antigravity\/brain|\.claude\/projects|\.codex\/sessions|\.multi-harness-hub)\//i.test(
+        normalizePosix(p)
+      );
+    const deriveSessionFilesDisplayLabel = (filesArr, projPath) => {
+      const paths = (Array.isArray(filesArr) ? filesArr : [])
+        .map((f) => normalizePosix(typeof f === "string" ? f : f?.path || ""))
+        .filter(Boolean);
+      if (paths.length === 0) {
+        const fallbackProj = normalizePosix(projPath || "").split("/").filter(Boolean).pop() || "";
+        return fallbackProj && !isUuidSegment(fallbackProj) ? fallbackProj : "";
+      }
+      const diskFiles = paths.filter((p) => !isGeneratedSessionStorePath(p));
+      if (diskFiles.length > 0) {
+        const dirSegLists = diskFiles
+          .map((p) => p.split("/").slice(0, -1).filter(Boolean))
+          .filter((segs) => segs.length > 0);
+        if (dirSegLists.length > 0) {
+          let common = [...dirSegLists[0]];
+          for (let i = 1; i < dirSegLists.length; i++) {
+            const cur = dirSegLists[i];
+            let k = 0;
+            while (k < common.length && k < cur.length && common[k].toLowerCase() === cur[k].toLowerCase()) {
+              k++;
+            }
+            common = common.slice(0, k);
+          }
+          while (common.length > 0 && (isUuidSegment(common[common.length - 1]) || common[common.length - 1].startsWith("."))) {
+            common.pop();
+          }
+          const commonFolder = common[common.length - 1] || "";
+          if (commonFolder && commonFolder.toLowerCase() !== "users" && commonFolder.toLowerCase() !== "home") {
+            return commonFolder;
+          }
+        }
+        const projFolder = normalizePosix(projPath || "").split("/").filter(Boolean).pop() || "";
+        if (projFolder && !isUuidSegment(projFolder)) return projFolder;
+      }
+      if (paths.length === 1) {
+        const singleBase = paths[0].split("/").pop() || "";
+        if (singleBase && !isUuidSegment(singleBase) && singleBase.length <= 22) {
+          return singleBase;
+        }
+      }
+      const exts = paths.map((p) => (p.split(".").pop() || "").toLowerCase());
+      if (exts.every((e) => ["md", "mdx", "pdf", "txt", "doc", "docx"].includes(e))) {
+        return L("\u751f\u6210\u6587\u6863", "Generated Docs");
+      }
+      if (exts.every((e) => ["html", "htm", "png", "jpg", "jpeg", "webp", "svg"].includes(e))) {
+        return L("\u751f\u6210\u89c6\u56fe", "Generated Views");
+      }
+      return L("\u4f1a\u8bdd\u4ea7\u51fa", "Session Outputs");
+    };
+
+    const quietSep = document.createElement("span");
+    quietSep.className = "mhh-ti-quiet-sep";
+    quietSep.setAttribute("aria-hidden", "true");
+
+    const quietRuntimeBtn = document.createElement("button");
+    quietRuntimeBtn.type = "button";
+    quietRuntimeBtn.className = "mhh-ti-quiet-btn";
+    quietRuntimeBtn.dataset.composerAction = "runtime-target";
+    const syncQuietRuntimeBtn = () => {
+      const matchedHost = cachedOrcaRuntimeHosts.find((h) => h.id === composerExecutionTarget);
+      const isCloudOrRemote = composerExecutionTarget === "cloud" || Boolean(matchedHost);
+      quietRuntimeBtn.classList.toggle("is-cloud-mode", isCloudOrRemote);
+      const runtimeLbl = matchedHost
+        ? matchedHost.name || matchedHost.displayName || matchedHost.hostname || "Cloud"
+        : composerExecutionTarget === "cloud"
+          ? L("\u4e91\u7aef", "Cloud")
+          : L("\u672c\u5730", "Local");
+      quietRuntimeBtn.replaceChildren();
+      quietRuntimeBtn.insertAdjacentHTML("beforeend", buildQuietRuntimeTargetSvg(isCloudOrRemote));
+      const rtSpan = document.createElement("span");
+      rtSpan.textContent = runtimeLbl;
+      const rtCaret = document.createElement("span");
+      rtCaret.className = "mhh-ti-quiet-caret";
+      rtCaret.textContent = "\u25be";
+      quietRuntimeBtn.append(rtSpan, rtCaret);
+      quietRuntimeBtn.title = isCloudOrRemote
+        ? L(
+            `\u6267\u884c\u73af\u5883: ${runtimeLbl}${cachedOrcaCloudEmail ? ` (${cachedOrcaCloudEmail})` : ""} \u00b7 \u70b9\u51fb\u5207\u6362\u672c\u5730 / \u4e91\u7aef\u4e3b\u673a`,
+            `Runtime: ${runtimeLbl}${cachedOrcaCloudEmail ? ` (${cachedOrcaCloudEmail})` : ""} \u00b7 Switch Local / Cloud runtime`
+          )
+        : L(
+            "\u6267\u884c\u73af\u5883: \u672c\u5730\u7ec8\u7aef (Local) \u00b7 \u70b9\u51fb\u5207\u6362\u672c\u5730 / \u4e91\u7aef\u73af\u5883",
+            "Runtime: Local Machine \u00b7 Click to switch Local / Cloud environment"
+          );
+    };
+    syncQuietRuntimeBtn();
+    quietRuntimeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const anchorEvent = {
+        type: "click",
+        currentTarget: quietRuntimeBtn,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        preventDefault() {},
+        stopPropagation() {},
+      };
+      void (async () => {
+        await refreshOrcaRuntimeAndPermissionState();
+        const menuItems = [
+          {
+            glyph: composerExecutionTarget === "local" ? "\u2713" : " ",
+            label: L("\u672c\u5730\u8fd0\u884c", "Local Machine"),
+            hint: "Rust Core",
+            onClick: () => {
+              syncExecutionTargetToOrcaStore("local");
+              syncQuietRuntimeBtn();
+            },
+          },
+        ];
+        for (const host of cachedOrcaRuntimeHosts) {
+          const hName = host.name || host.displayName || host.hostname || host.id;
+          menuItems.push({
+            glyph: composerExecutionTarget === host.id ? "\u2713" : "\u2601",
+            label: `${hName}`,
+            hint: L("\u8fdc\u7a0b", "Remote"),
+            onClick: () => {
+              syncExecutionTargetToOrcaStore(host.id);
+              syncQuietRuntimeBtn();
+            },
+          });
+        }
+        menuItems.push({
+          glyph: composerExecutionTarget === "cloud" ? "\u2713" : "\u2601",
+          label: L("\u4e91\u7aef\u73af\u5883", "Orca Cloud"),
+          hint: cachedOrcaCloudEmail ? L("\u5df2\u8fde\u63a5", "Linked") : "Cloud",
+          onClick: () => {
+            if (cachedOrcaRuntimeHosts.length > 0) {
+              syncExecutionTargetToOrcaStore(cachedOrcaRuntimeHosts[0].id);
+            } else {
+              syncExecutionTargetToOrcaStore("cloud");
+            }
+            syncQuietRuntimeBtn();
+          },
+        });
+        menuItems.push({ separator: true });
+        menuItems.push({
+          svgHtml: buildQuietRuntimeTargetSvg(true),
+          label: L("\u4e91\u7aef\u63a7\u5236\u53f0 \u2197", "Cloud Console \u2197"),
+          onClick: () => {
+            void window.api?.orcaProfiles?.openCloudConsole?.({}).catch(() => {});
+          },
+        });
+        openFloatingContextMenu(anchorEvent, "", menuItems);
+      })();
+    });
+
+    const quietPermBtn = document.createElement("button");
+    quietPermBtn.type = "button";
+    quietPermBtn.className = "mhh-ti-quiet-btn";
+    quietPermBtn.dataset.composerAction = "permission-mode";
+    const syncQuietPermBtn = () => {
+      quietPermBtn.classList.toggle("is-plan-mode", composerPermissionMode === "read-only");
+      const permLabel =
+        composerPermissionMode === "read-only"
+          ? L("\u53ea\u8bfb\u89c4\u5212", "Plan Only")
+          : composerPermissionMode === "workspace-auto"
+            ? L("\u5de5\u4f5c\u533a\u81ea\u52a8", "Auto Edit")
+            : L("\u5b8c\u5168\u6743\u9650", "Full Access");
+      quietPermBtn.replaceChildren();
+      quietPermBtn.insertAdjacentHTML("beforeend", buildQuietPermissionShieldSvg());
+      const pmSpan = document.createElement("span");
+      pmSpan.textContent = permLabel;
+      const pmCaret = document.createElement("span");
+      pmCaret.className = "mhh-ti-quiet-caret";
+      pmCaret.textContent = "\u25be";
+      quietPermBtn.append(pmSpan, pmCaret);
+      quietPermBtn.title = L(
+        `\u6267\u884c\u6743\u9650: ${permLabel} \u00b7 \u540c\u6b65\u63a7\u5236 Antigravity / Codex / Claude CLI \u6c99\u7bb1\u4e0e Orca \u6743\u9650`,
+        `Permissions: ${permLabel} \u00b7 Controls Antigravity, Codex & Claude CLI sandbox + Orca permissions`
+      );
+    };
+    syncQuietPermBtn();
+    quietPermBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const applyPerm = (nextMode) => {
+        syncPermissionModeToOrcaStore(nextMode);
+        syncQuietPermBtn();
+        window.setTimeout(() => triggerSessionWarmPipePrewarm(), 40);
+      };
+      openFloatingContextMenu(ev, "", [
+        {
+          glyph: composerPermissionMode === "full-access" ? "\u2713" : " ",
+          label: L("\u5b8c\u5168\u6743\u9650", "Full Access"),
+          hint: L("\u514d\u5ba1\u6279", "Bypass"),
+          onClick: () => applyPerm("full-access"),
+        },
+        {
+          glyph: composerPermissionMode === "workspace-auto" ? "\u2713" : " ",
+          label: L("\u5de5\u4f5c\u533a\u81ea\u52a8", "Auto Edit"),
+          hint: L("\u6c99\u7bb1", "Sandbox"),
+          onClick: () => applyPerm("workspace-auto"),
+        },
+        {
+          glyph: composerPermissionMode === "read-only" ? "\u2713" : " ",
+          label: L("\u53ea\u8bfb\u89c4\u5212", "Plan Only"),
+          hint: L("\u53ea\u8bfb", "Read-only"),
+          onClick: () => applyPerm("read-only"),
+        },
+      ]);
+    });
+
+    const quietFilesBtn = document.createElement("button");
+    quietFilesBtn.type = "button";
+    quietFilesBtn.className = "mhh-ti-quiet-btn";
+    quietFilesBtn.dataset.openSessionExplorer = sessKey;
+    const syncQuietFilesBtn = (filesArr) => {
+      const list = Array.isArray(filesArr) ? filesArr : [];
+      const curProjPath = (activeInspectedConversation || act)?.projectPath || "";
+      const folderOrSemanticName = deriveSessionFilesDisplayLabel(list, curProjPath);
+      quietFilesBtn.hidden = !folderOrSemanticName;
+      quietFilesBtn.replaceChildren();
+      quietFilesBtn.insertAdjacentHTML("beforeend", buildQuietMonoFolderSvg());
+      const folderLblSpan = document.createElement("span");
+      folderLblSpan.textContent = folderOrSemanticName;
+      quietFilesBtn.appendChild(folderLblSpan);
+      quietFilesBtn.title = L(
+        `${folderOrSemanticName} \u00b7 \u5728\u53f3\u4fa7\u8d44\u6e90\u7ba1\u7406\u5668\u4e2d\u67e5\u770b\u9879\u76ee\u4e0e\u4f1a\u8bdd\u6587\u4ef6`,
+        `${folderOrSemanticName} \u00b7 Open project & session files in Right-Sidebar Explorer`
+      );
+    };
+    syncQuietFilesBtn(act.files);
+    quietFilesBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const curAct = activeInspectedConversation || act;
+      if (Array.isArray(curAct.files) && curAct.files.length > 0) {
+        void openSessionFilesInRightExplorer(
+          {
+            id: curAct.sessionId,
+            harness: curAct.harness,
+            title: curAct.title,
+            projectPath: curAct.projectPath,
+            files: curAct.files,
+          },
+          curAct.projectPath || ""
+        );
+      } else if (curAct.projectPath) {
+        void openProjectInOrcaRightPanel(curAct.projectPath, "explorer");
+      }
+    });
+
+    const quietMemBtn = document.createElement("button");
+    quietMemBtn.type = "button";
+    quietMemBtn.className = "mhh-ti-quiet-btn";
+    quietMemBtn.dataset.openSessionMemory = sessKey;
+    quietMemBtn.innerHTML = `${build3dRotatingMemoryPrismSvg()}<span>${L("\u8bb0\u5fc6", "Memory")}</span>`;
+    quietMemBtn.title = L(
+      "\u4f1a\u8bdd\u8bb0\u5fc6 \u00b7 \u67e5\u770b\u6216\u7528\u81ea\u7136\u8bed\u8a00\u66f4\u65b0",
+      "Conversation Memory \u00b7 View or update in plain language"
+    );
+    quietMemBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const curAct = activeInspectedConversation || act;
+      void invokeGatewayRpc(
+        "hub.sidebarMessage",
+        { type: "viewMergedMemory", harness: curAct.harness, sessionId: curAct.sessionId },
+        "sidebar"
+      );
+    });
+
+    const quietTermBtn = document.createElement("button");
+    quietTermBtn.type = "button";
+    quietTermBtn.className = `mhh-ti-quiet-btn${rightTermExpanded ? " is-active" : ""}`;
+    quietTermBtn.dataset.toggleCenterTerminal = "1";
+    quietTermBtn.setAttribute("aria-pressed", String(Boolean(rightTermExpanded)));
+    quietTermBtn.innerHTML = `${buildQuietMonoTerminalSvg()}<span>${L("\u7ec8\u7aef", "Terminal")}</span>`;
+    quietTermBtn.title = L(
+      "\u5c55\u5f00/\u6536\u8d77\u5bf9\u8bdd\u6846\u5e95\u90e8\u7cfb\u7edf\u7ea7 CLI \u7ec8\u7aef (Ctrl+`)",
+      "Toggle Bottom System-Level CLI Terminal (Ctrl+`)"
+    );
+    quietTermBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      setRightDockedTerminalOpen(!rightTermExpanded);
+    });
+    activeComposerTermBtn = quietTermBtn;
+    composerTerminalToggleBtns.add(quietTermBtn);
+
+    toolsLeft.append(
+      hiddenFileInput,
+      addPlusBtn,
+      modelEffortBtn,
+      quietSep,
+      quietRuntimeBtn,
+      quietPermBtn,
+      quietFilesBtn,
+      quietMemBtn,
+      quietTermBtn
+    );
 
     const toolsRight = document.createElement("div");
     toolsRight.className = "mhh-ti-tools-right";
@@ -20445,17 +20934,21 @@
       attWrap.hidden = list.length === 0;
       for (const item of list) {
         const typeMeta = inferClientFileTypeMeta(item.path, item);
+        const isImgAtt = Boolean((typeMeta.isImage || item.isImage || item.dataUrl) && !item.isDirectory);
         const chip = document.createElement("span");
-        chip.className = `mhh-ti-att-chip${item.isDirectory ? " is-dir" : ""}${typeMeta.isImage ? " is-img" : ""}`;
+        chip.className = `mhh-ti-att-chip${item.isDirectory ? " is-dir" : ""}${isImgAtt ? " is-img" : ""}`;
         chip.dataset.attachedPath = item.path;
         chip.title = `${item.path}\n${L("\u5355\u51fb\u5728\u5f53\u524d\u9875\u9884\u89c8 · \u53f3\u952e\u66f4\u591a\u64cd\u4f5c", "Click for in-page preview · Right-click for more")}`;
 
-        if (typeMeta.isImage && !item.isDirectory) {
+        if (isImgAtt) {
+          const frame = document.createElement("span");
+          frame.className = "mhh-ti-att-img-frame";
           const thumb = document.createElement("img");
           thumb.className = "mhh-ti-att-thumb";
           thumb.alt = item.name;
-          thumb.src = `${ORIGIN}/local-file?kind=image&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(item.path)}`;
-          chip.appendChild(thumb);
+          bindResilientLocalImage(thumb, item.path, item.dataUrl || "");
+          frame.appendChild(thumb);
+          chip.appendChild(frame);
         } else {
           const icSpan = document.createElement("span");
           icSpan.className = "mhh-ti-att-icon-box";
@@ -21035,6 +21528,51 @@
       const existingQueue = hubPromptQueuesBySessionKey[sessKey] || [];
       const shouldEnqueue = isSessionCurrentlyBusy(sessKey, act) || existingQueue.some((x) => x.status === "queued");
 
+      if (composerExecutionTarget !== "local") {
+        const matchedRemote = cachedOrcaRuntimeHosts.find((h) => h.id === composerExecutionTarget);
+        if (matchedRemote) {
+          ta.value = "";
+          draftTextBySessionKey.delete(sessKey);
+          pendingAttachmentsBySessionKey.delete(sessKey);
+          renderAttachmentsUi();
+          autoResizeTextarea();
+          void (async () => {
+            try {
+              const bridge = await resolveOrcaRendererBridge();
+              const st = bridge.mainStore?.getState?.();
+              const wsTarget = resolveOrcaWorkspaceTarget(st, act.projectPath, resolvedWorkspaceId || act.workspaceId);
+              if (wsTarget?.id && typeof bridge.launchStructuredNativeChat === "function") {
+                const builtLaunch = buildClientOrcaLaunchChoice(chosenHarness, curModel.id, curEffort.id, curFast);
+                const fullPrompt = [formatAttachmentsPromptSection(attached), text].filter(Boolean).join("\n\n");
+                bridge.launchStructuredNativeChat(wsTarget.id, chosenHarness, {
+                  requestId: crypto.randomUUID(),
+                  executionHostId: matchedRemote.id,
+                  prompt: fullPrompt,
+                  promptDelivery: "send",
+                  launchOptions: builtLaunch.choice,
+                });
+                closeThreadInspector({ reason: "user-explicit" });
+                showTopToast(
+                  L(
+                    `\u2601 \u5df2\u6d3e\u53d1\u81f3\u4e91\u7aef/\u8fdc\u7a0b\u73af\u5883 ${matchedRemote.name || matchedRemote.id}`,
+                    `\u2601 Dispatched to Cloud/Remote runtime ${matchedRemote.name || matchedRemote.id}`
+                  )
+                );
+                return;
+              }
+            } catch {}
+          })();
+          if (matchedRemote) return;
+        } else if (composerExecutionTarget === "cloud") {
+          showTopToast(
+            L(
+              "\u2601 \u5c1a\u672a\u914d\u5bf9\u8fdc\u7a0b Orca \u4e91\u4e3b\u673a\uff0c\u5df2\u81ea\u52a8\u4f7f\u7528\u672c\u5730\u5f15\u64ce\u6267\u884c\uff08\u53ef\u5728\u300c\u4e91\u7aef \u25be\u300d\u6253\u5f00\u4e91\u63a7\u5236\u53f0\uff09",
+              "\u2601 No remote Orca Cloud host paired yet; executing locally (open Cloud Console from Cloud \u25be)"
+            )
+          );
+        }
+      }
+
       if (shouldEnqueue) {
         void (async () => {
           const enqRes = await invokeGatewayRpc(
@@ -21053,6 +21591,7 @@
               modelId: curModel.id,
               thinkingEffort: curEffort.id,
               fastMode: curFast,
+              permissionMode: composerPermissionMode,
             },
             "sidebar"
           );
@@ -21149,7 +21688,14 @@
       if (localPaths.length > 0) {
         ev.preventDefault();
         void (async () => {
-          const items = await normalizeAttachmentPaths(localPaths);
+          const enriched = [];
+          for (let i = 0; i < localPaths.length; i++) {
+            const lp = localPaths[i];
+            const srcFile = dtFiles.find((df) => df && df.name === lp.name) || dtFiles[i];
+            const dataUrl = srcFile ? await readImageBlobAsDataUrl(srcFile) : "";
+            enriched.push(dataUrl ? { ...lp, dataUrl } : lp);
+          }
+          const items = await normalizeAttachmentPaths(enriched);
           if (items.length) {
             addAttachmentsForSession(sessKey, items);
             renderAttachmentsUi();
@@ -21164,12 +21710,8 @@
           const saved = [];
           for (const blob of imageBlobs) {
             try {
-              const dataUrl = await new Promise((resolve, reject) => {
-                const fr = new FileReader();
-                fr.onload = () => resolve(String(fr.result || ""));
-                fr.onerror = reject;
-                fr.readAsDataURL(blob);
-              });
+              const dataUrl = await readImageBlobAsDataUrl(blob);
+              if (!dataUrl) continue;
               const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
@@ -21181,12 +21723,13 @@
               });
               if (resp.ok) {
                 const info = await resp.json();
-                if (info?.ok && info.path) saved.push(info);
+                if (info?.ok && info.path) saved.push({ ...info, dataUrl, isImage: true });
               }
             } catch {}
           }
           if (saved.length > 0) {
-            addAttachmentsForSession(sessKey, saved);
+            const normSaved = await normalizeAttachmentPaths(saved);
+            addAttachmentsForSession(sessKey, normSaved.length ? normSaved : saved);
             renderAttachmentsUi();
             showTopToast(
               L(
@@ -21317,6 +21860,7 @@
           modelId: curModel.id,
           thinkingEffort: curEffort.id,
           fastMode: curFast,
+          permissionMode: composerPermissionMode,
         },
         "sidebar"
       ).catch(() => {});
@@ -24793,7 +25337,11 @@
   // [EN] Subscribe to daemon SSE stream with 110ms burst coalescing to prevent redundant layout thrashing
   let es = null;
   let sseRefreshTimer = 0;
-  if (cfg.enableSse !== false) {
+  function connectDaemonEventSource() {
+    if (cfg.enableSse === false || disposed) return;
+    try {
+      es?.close();
+    } catch {}
     try {
       es = new EventSource(`${ORIGIN}/events?token=${encodeURIComponent(TOKEN)}`);
       es.onmessage = (ev) => {
@@ -24824,6 +25372,32 @@
       };
     } catch {}
   }
+  connectDaemonEventSource();
+
+  window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__ = function (nextEndpoint) {
+    if (disposed || !nextEndpoint?.gatewayOrigin || !nextEndpoint?.token) return false;
+    ORIGIN = String(nextEndpoint.gatewayOrigin).replace(/\/+$/, "");
+    TOKEN = String(nextEndpoint.token);
+    if (nextEndpoint.buildHash) {
+      ACTIVE_INSTANCE_KEY = `${TOKEN}:${nextEndpoint.buildHash}`;
+    } else {
+      ACTIVE_INSTANCE_KEY = TOKEN;
+    }
+    window.__MHH_ORCA_PRISM_ACTIVE__ = ACTIVE_INSTANCE_KEY;
+    fileMetaCache.clear();
+    connectDaemonEventSource();
+    for (const img of document.querySelectorAll("img[data-mhh-local-img-path]")) {
+      if (img instanceof HTMLImageElement && img.dataset.mhhHasInlineData !== "1") {
+        const p = img.dataset.mhhLocalImgPath || "";
+        if (p) {
+          delete img.dataset.mhhTriedFileUri;
+          delete img.dataset.mhhFallbackRendered;
+          img.src = buildLocalImageEndpointSrc(p);
+        }
+      }
+    }
+    return true;
+  };
 
   // [ZH] 监听 Orca 插件启用/禁用事件：当用户关闭或卸载本插件时，无需重启 Orca，0ms 一步到位无损恢复 100% 原生界面（与切换主题完全一致）
   // [EN] Subscribe to Orca plugin enable/disable events for 0ms zero-restart restoration to stock Orca UI
@@ -25032,6 +25606,7 @@
     if (window.__MHH_ORCA_PRISM_ACTIVE__ === ACTIVE_INSTANCE_KEY) {
       delete window.__MHH_ORCA_PRISM_ACTIVE__;
     }
+    delete window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__;
     delete window.__MHH_ORCA_PRISM_API__;
   };
 

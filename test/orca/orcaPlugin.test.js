@@ -4715,10 +4715,16 @@ test("v2.8.1 real POSIX flock direct resume, live mid-stream text CoT + plan che
   assert.match(clientSrc, /\.mhh-ti-cot\.is-expanded\s+\.mhh-ti-cot-diff-pill\s*\{\s*display:\s*none\s*!important;\s*\}/);
   assert.match(clientSrc, /const historicalChecklist = !isLiveFrontier \? turnChecklist : \[\];/);
   assert.match(clientSrc, /const runningSubagents = subagents\.filter\(\(x\)\s*=>\s*x\s*&&\s*x\.status\s*===\s*"running"\);/);
-  assert.match(clientSrc, /toolsLeft\.append\(hiddenFileInput,\s*addPlusBtn,\s*modelEffortBtn\);/);
+  assert.match(clientSrc, /quietRuntimeBtn\.dataset\.composerAction\s*=\s*"runtime-target"/);
+  assert.match(clientSrc, /quietPermBtn\.dataset\.composerAction\s*=\s*"permission-mode"/);
+  assert.match(clientSrc, /toolsLeft\.append\([\s\S]*?quietRuntimeBtn,[\s\S]*?quietPermBtn,[\s\S]*?quietFilesBtn,[\s\S]*?quietMemBtn,[\s\S]*?quietTermBtn[\s\S]*?\);/);
+  assert.match(clientSrc, /function bindResilientLocalImage\(/);
+  assert.match(clientSrc, /window\.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__\s*=\s*function/);
+  assert.match(clientSrc, /mhh-tess-s6/);
   assert.doesNotMatch(clientSrc, /mhh-ti-changes-bar|mhh-orca-overview-popover/);
   assert.match(clientSrc, /mhh-ti-turn-actions/);
   assert.match(clientSrc, /copyBtn\.dataset\.turnAction\s*=\s*"copy"/);
   assert.match(clientSrc, /type:\s*"prewarmInspectorTurn"/);
   assert.match(clientSrc, /type:\s*"releaseWarmInspectorTurn"/);
+  assert.match(workerSrc, /function normalizeInspectorPermissionMode\(/);
 });

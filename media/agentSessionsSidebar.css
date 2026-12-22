@@ -1271,15 +1271,32 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
 .memory-prism-3d {
   overflow: visible;
   transform-style: preserve-3d;
-  filter: drop-shadow(0 0 3.5px rgba(34, 211, 238, 0.58)) drop-shadow(0 0 7px rgba(129, 140, 248, 0.36));
+  filter: drop-shadow(0 0 3.5px rgba(56, 189, 248, 0.68)) drop-shadow(0 0 7px rgba(99, 102, 241, 0.38));
 }
-.memory-prism-core { transform-origin: 10px 10px; animation: hub-prism-spin 5.4s ease-in-out infinite; }
-.memory-prism-shards { transform-origin: 10px 10px; animation: hub-shard-orbit 8.4s ease-in-out infinite; }
+.memory-prism-core { transform-origin: 10px 10px; animation: hub-prism-spin 6.2s ease-in-out infinite; }
+.memory-prism-shards { transform-origin: 10px 10px; animation: hub-shard-orbit 5.4s ease-in-out infinite; }
+.hub-tess-energy { transform-origin: 10px 10px; animation: hub-tess-pulse 2.7s ease-in-out infinite; }
+.hub-tess-s1 { transform-origin: 7px 5px; animation: hub-tess-tl 3.8s ease-in-out infinite; }
+.hub-tess-s2 { transform-origin: 13px 5px; animation: hub-tess-tr 4.1s ease-in-out infinite; }
+.hub-tess-s3 { transform-origin: 4.5px 10px; animation: hub-tess-ml 4.4s ease-in-out infinite; }
+.hub-tess-s4 { transform-origin: 15.5px 10px; animation: hub-tess-mr 3.9s ease-in-out infinite; }
+.hub-tess-s5 { transform-origin: 6.8px 15px; animation: hub-tess-bl 4.3s ease-in-out infinite; }
+.hub-tess-s6 { transform-origin: 13px 15px; animation: hub-tess-br 3.7s ease-in-out infinite; }
 @keyframes hub-prism-spin {
   0%, 100% { transform: translateY(0) rotateZ(0deg) scale(1); }
-  33% { transform: translateY(-0.4px) rotateZ(-3.5deg) scale(1.04); }
-  66% { transform: translateY(0.35px) rotateZ(3deg) scale(0.99); }
+  33% { transform: translateY(-0.4px) rotateZ(-4deg) scale(1.03); }
+  66% { transform: translateY(0.35px) rotateZ(3.5deg) scale(0.99); }
 }
+@keyframes hub-tess-pulse {
+  0%, 100% { transform: scale(0.88); opacity: 0.78; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+@keyframes hub-tess-tl { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(-0.7px, -0.75px) rotate(-4deg); } }
+@keyframes hub-tess-tr { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(0.75px, -0.68px) rotate(4deg); } }
+@keyframes hub-tess-ml { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(-0.8px, 0.25px) rotate(-3deg); } }
+@keyframes hub-tess-mr { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(0.8px, 0.3px) rotate(3.5deg); } }
+@keyframes hub-tess-bl { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(-0.5px, 0.75px) rotate(3deg); } }
+@keyframes hub-tess-br { 0%, 100% { transform: translate(0, 0) rotate(0deg); } 50% { transform: translate(0.6px, 0.8px) rotate(-4deg); } }
 @keyframes hub-shard-orbit {
   0%, 100% { transform: translate(0, 0) scale(1); opacity: 0.91; }
   50% { transform: translate(0.35px, -0.55px) scale(1.08); opacity: 1; }

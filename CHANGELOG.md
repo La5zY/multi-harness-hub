@@ -2,6 +2,12 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.8.3] - 2026-12-22
+
+- **Zero-Failure Image Attachment Thumbnails & Live Endpoint Hotswap**: Hydrates in-memory `dataUrl` previews immediately on drag-and-drop, `<input type="file">`, and `Cmd+V` paste so uploaded screenshots render in `0ms` without depending on loopback HTTP round-trips; adds live `window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__` `ORIGIN`/`TOKEN` recovery, multi-tier `file://` + vector fallback (`bindResilientLocalImage`), top-right corner action badge placement (`.mhh-ti-att-acts` at `-6px`), Unicode NFC/NFD path normalization, and on-the-fly macOS `sips` transcoding for `.heic`/`.heif`/`.tiff` images.
+- **Composer Bottom Muted-Gray Controls with Full-Stack `Permissions` & `Local / Cloud` Selectors**: Restores muted-gray session utilities (`Folder`, `Memory`, `Terminal`) to the bottom toolbar of the composer card and adds full-stack **`Local / Cloud`** runtime switching (synced with Orca `runtimeEnvironments`, `orcaProfiles`, and remote `executionHostId` dispatch) alongside **`Permissions`** (`Full Access`, `Workspace Auto`, and `Read-Only · Plan`), propagating real sandbox and permission flags (`--dangerously-skip-permissions` / `--sandbox` / `--mode` / `--permission-mode`) across Antigravity, Codex, Claude Code, warm `stream-json` pipes, and Orca native store settings.
+- **Dynamic Shattered Cosmic Cube (Tesseract) Memory Icon**: Redesigns the `Memory` icon across both Orca and VS Code into an open, fractured 6-shard isometric 3D Tesseract whose polyhedral crystal fragments independently breathe and drift around a pulsing Cherenkov cyan-indigo quantum core.
+
 ## [2.8.2] - 2026-12-22
 
 - **Zero-Duplication Progressive Turn Diffs & Floating Liquid-Glass Hover Preview**: Eliminates the redundant full-width `.mhh-ti-changes-bar` box below assistant messages and replaces it with a single progressive inline diff capsule (`.mhh-ti-cot-diff-pill`, e.g. `3 files +910 -73`) beside the Chain-of-Thought summary row. When the Dual-Column CoT workbench is expanded, the inline capsule auto-hides while the right column (`File Changes & Trace +910 -73 [Review ↗]`) displays live file edits and compact tool traces; when collapsed, hovering the capsule opens a floating translucent Liquid-Glass file preview card (`#mhh-orca-turn-diff-hover-card`) with 1-click jump to Semantic Split Diff.

@@ -1118,10 +1118,14 @@ async function startEmbeddedOrcaPrism({
       }
       let realPath = rawPath;
       let st = null;
-      try {
-        realPath = fs.realpathSync.native(rawPath);
-        st = fs.statSync(realPath);
-      } catch {
+      for (const candPath of [rawPath, rawPath.normalize("NFC"), rawPath.normalize("NFD")]) {
+        try {
+          realPath = fs.realpathSync.native(candPath);
+          st = fs.statSync(realPath);
+          if (st) break;
+        } catch {}
+      }
+      if (!st) {
         res.writeHead(wantMeta ? 200 : 404, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ ok: true, exists: false, isFile: false, isDirectory: false, realPath }));
         return;
@@ -1158,21 +1162,64 @@ async function startEmbeddedOrcaPrism({
         svg: "image/svg+xml",
         ico: "image/x-icon",
         bmp: "image/bmp",
+        avif: "image/avif",
+        heic: "image/heic",
+        heif: "image/heif",
+        tif: "image/tiff",
+        tiff: "image/tiff",
       };
-      if (kind === "image" && imageMimeMap[ext] && (Number(st.size) || 0) <= 25 * 1024 * 1024) {
+      if (kind === "image" && (Number(st.size) || 0) <= 25 * 1024 * 1024) {
         try {
-          const bytes = fs.readFileSync(realPath);
-          res.writeHead(200, {
-            "Content-Type": imageMimeMap[ext],
-            "Content-Length": bytes.length,
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
-          });
-          res.end(bytes);
+          let bytes = null;
+          let resolvedMime = imageMimeMap[ext] || "";
+          if (process.platform === "darwin" && /^(?:heic|heif|tif|tiff)$/i.test(ext) && fs.existsSync("/usr/bin/sips")) {
+            const cacheHash = crypto
+              .createHash("sha1")
+              .update(`${realPath}:${st.mtimeMs}:${st.size}`)
+              .digest("hex")
+              .slice(0, 16);
+            const tmpPng = path.join(os.tmpdir(), `mhh-img-preview-${cacheHash}.png`);
+            if (!fs.existsSync(tmpPng)) {
+              try {
+                execFileSync("/usr/bin/sips", ["-s", "format", "png", realPath, "--out", tmpPng], {
+                  stdio: "ignore",
+                  timeout: 6000,
+                });
+              } catch {}
+            }
+            if (fs.existsSync(tmpPng)) {
+              bytes = fs.readFileSync(tmpPng);
+              resolvedMime = "image/png";
+            }
+          }
+          if (!bytes) {
+            bytes = fs.readFileSync(realPath);
+          }
+          if (!resolvedMime && bytes.length >= 12) {
+            if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) resolvedMime = "image/png";
+            else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) resolvedMime = "image/jpeg";
+            else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) resolvedMime = "image/gif";
+            else if (
+              bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+              bytes.subarray(8, 12).toString("ascii") === "WEBP"
+            ) {
+              resolvedMime = "image/webp";
+            }
+          }
+          if (resolvedMime) {
+            res.writeHead(200, {
+              "Content-Type": resolvedMime,
+              "Content-Length": bytes.length,
+              "Cache-Control": "no-store",
+              "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+            });
+            res.end(bytes);
+            return;
+          }
         } catch {
           res.writeHead(500).end("Read failed");
+          return;
         }
-        return;
       }
       if (kind === "text") {
         try {

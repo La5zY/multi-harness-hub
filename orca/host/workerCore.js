@@ -3646,6 +3646,7 @@ function createOrcaHubController(orca, options = {}) {
           modelId: String(msg.modelId || ""),
           thinkingEffort: String(msg.thinkingEffort || ""),
           fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
+          permissionMode: String(msg.permissionMode || "full-access"),
         });
         outgoing.push({
           type: "inspectorTurnStarted",
@@ -3666,6 +3667,7 @@ function createOrcaHubController(orca, options = {}) {
           modelId: String(msg.modelId || ""),
           thinkingEffort: String(msg.thinkingEffort || ""),
           fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
+          permissionMode: String(msg.permissionMode || "full-access"),
         });
         outgoing.push({ type: "inspectorTurnPrewarmed", ...prewarmed });
         break;
@@ -4699,6 +4701,13 @@ function createOrcaHubController(orca, options = {}) {
     return { imagePaths, extraDirs };
   }
 
+  function normalizeInspectorPermissionMode(rawMode) {
+    const m = String(rawMode || "").trim().toLowerCase();
+    if (m === "read-only" || m === "plan" || m === "ask") return "read-only";
+    if (m === "workspace-auto" || m === "accept-edits" || m === "auto") return "workspace-auto";
+    return "full-access";
+  }
+
   function buildNonInteractiveCliArgs({
     targetHarness,
     spec,
@@ -4710,15 +4719,23 @@ function createOrcaHubController(orca, options = {}) {
     extraDirs = [],
     omitModelFlag = false,
     omitServiceTierFlag = false,
+    permissionMode = "full-access",
   }) {
+    const perm = normalizeInspectorPermissionMode(permissionMode);
     const validDir = projectPath && fs.existsSync(projectPath) ? projectPath : "";
     const rawPrompt = String(prompt || "");
     const safePositionalPrompt = rawPrompt.trimStart().startsWith("-") ? ` ${rawPrompt}` : rawPrompt;
     if (targetHarness === "codex") {
       const imgFlags = imagePaths.flatMap((img) => ["-i", img]);
       const addDirFlags = extraDirs.flatMap((d) => ["--add-dir", d]);
+      const codexPermFlags =
+        perm === "read-only"
+          ? ["--sandbox", "read-only"]
+          : perm === "workspace-auto"
+            ? ["--sandbox", "workspace-write", "--approve-for-me"]
+            : ["--dangerously-bypass-approvals-and-sandbox"];
       const commonFlags = [
-        "--dangerously-bypass-approvals-and-sandbox",
+        ...codexPermFlags,
         "--skip-git-repo-check",
         ...(!omitModelFlag && spec.cliModelId ? ["-m", spec.cliModelId] : []),
         "-c",
@@ -4751,12 +4768,16 @@ function createOrcaHubController(orca, options = {}) {
       if (!omitModelFlag && spec.cliModelId) {
         args.push("--model", spec.cliModelId);
       }
+      const claudePermFlags =
+        perm === "read-only"
+          ? ["--permission-mode", "plan"]
+          : perm === "workspace-auto"
+            ? ["--permission-mode", "acceptEdits"]
+            : ["--permission-mode", "bypassPermissions", "--dangerously-skip-permissions"];
       args.push(
         "--effort",
         spec.thinkingEffort,
-        "--permission-mode",
-        "bypassPermissions",
-        "--dangerously-skip-permissions",
+        ...claudePermFlags,
         "--output-format",
         "stream-json",
         "--include-partial-messages",
@@ -4769,7 +4790,9 @@ function createOrcaHubController(orca, options = {}) {
       }
       return args;
     }
-    const args = ["--app_data_dir=antigravity", "--print-timeout", "0", "--dangerously-skip-permissions"];
+    const agyTopPermFlags = perm === "full-access" ? ["--dangerously-skip-permissions"] : ["--sandbox"];
+    const agyExecMode = perm === "read-only" ? "plan" : perm === "workspace-auto" ? "accept-edits" : "auto";
+    const args = ["--app_data_dir=antigravity", "--print-timeout", "0", ...agyTopPermFlags];
     if (allowDirectResume && isSafeSessionId(sessionId)) {
       args.push("--resume", sessionId);
     } else if (validDir) {
@@ -4782,7 +4805,7 @@ function createOrcaHubController(orca, options = {}) {
     if (!String(spec.cliModelId || "").startsWith("gemini-pro-orchestrator")) {
       args.push("--effort", spec.thinkingEffort);
     }
-    args.push("--mode", "auto", "--output-format", "stream-json", "-p", safePositionalPrompt);
+    args.push("--mode", agyExecMode, "--output-format", "stream-json", "-p", safePositionalPrompt);
     return args;
   }
 
@@ -5240,16 +5263,21 @@ function createOrcaHubController(orca, options = {}) {
       }
     }
 
-    function buildWarmStreamPipeArgs({ targetHarness, spec, sessionId }) {
+    function buildWarmStreamPipeArgs({ targetHarness, spec, sessionId, permissionMode = "full-access" }) {
+      const perm = normalizeInspectorPermissionMode(permissionMode);
       if (targetHarness === "claude") {
         const args = ["--resume", sessionId];
         if (spec.cliModelId) args.push("--model", spec.cliModelId);
+        const claudePermFlags =
+          perm === "read-only"
+            ? ["--permission-mode", "plan"]
+            : perm === "workspace-auto"
+              ? ["--permission-mode", "acceptEdits"]
+              : ["--permission-mode", "bypassPermissions", "--dangerously-skip-permissions"];
         args.push(
           "--effort",
           spec.thinkingEffort,
-          "--permission-mode",
-          "bypassPermissions",
-          "--dangerously-skip-permissions",
+          ...claudePermFlags,
           "--input-format",
           "stream-json",
           "--output-format",
@@ -5262,11 +5290,13 @@ function createOrcaHubController(orca, options = {}) {
         }
         return args;
       }
+      const agyTopPermFlags = perm === "full-access" ? ["--dangerously-skip-permissions"] : ["--sandbox"];
+      const agyExecMode = perm === "read-only" ? "plan" : perm === "workspace-auto" ? "accept-edits" : "auto";
       const args = [
         "--app_data_dir=antigravity",
         "--print-timeout",
         "0",
-        "--dangerously-skip-permissions",
+        ...agyTopPermFlags,
         "--resume",
         sessionId,
       ];
@@ -5274,15 +5304,16 @@ function createOrcaHubController(orca, options = {}) {
       if (!String(spec.cliModelId || "").startsWith("gemini-pro-orchestrator")) {
         args.push("--effort", spec.thinkingEffort);
       }
-      args.push("--mode", "auto", "--input-format", "stream-json", "--output-format", "stream-json");
+      args.push("--mode", agyExecMode, "--input-format", "stream-json", "--output-format", "stream-json");
       return args;
     }
 
-    function acquireOrPrewarmStreamPipe({ sessionKey, targetHarness, sessionId, spec, projectPath }) {
+    function acquireOrPrewarmStreamPipe({ sessionKey, targetHarness, sessionId, spec, projectPath, permissionMode = "full-access" }) {
       if (state.disposed || typeof options.spawnInspectorProcess === "function") return null;
       if (targetHarness !== "antigravity" && targetHarness !== "claude") return null;
       if (!isSafeSessionId(sessionId)) return null;
       if (targetHarness === "antigravity" && isAntigravitySessionHeldByIde(sessionId)) return null;
+      const perm = normalizeInspectorPermissionMode(permissionMode);
 
       // 任何时刻仅保留当前焦点会话最多 1 条空闲热通道，杜绝后台内存与 flock 占用
       for (const [k, p] of Array.from(warmInspectorPipes.entries())) {
@@ -5291,7 +5322,7 @@ function createOrcaHubController(orca, options = {}) {
         }
       }
 
-      const configSig = `${targetHarness}::${sessionId}::${spec.cliModelId || ""}::${spec.thinkingEffort || ""}::${Boolean(spec.fastMode)}`;
+      const configSig = `${targetHarness}::${sessionId}::${spec.cliModelId || ""}::${spec.thinkingEffort || ""}::${Boolean(spec.fastMode)}::${perm}`;
       const existing = warmInspectorPipes.get(sessionKey);
       if (existing && !existing.closed && existing.child?.exitCode === null) {
         if (existing.configSig === configSig && !existing.activeTurnHandler) {
@@ -5309,7 +5340,7 @@ function createOrcaHubController(orca, options = {}) {
       if (!cliBin) return null;
       const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : baseHome || HOME;
       const env = buildInspectorSpawnEnv();
-      const args = buildWarmStreamPipeArgs({ targetHarness, spec, sessionId });
+      const args = buildWarmStreamPipeArgs({ targetHarness, spec, sessionId, permissionMode: perm });
       const usePosixGroup = process.platform !== "win32";
       let child;
       try {
@@ -5389,6 +5420,7 @@ function createOrcaHubController(orca, options = {}) {
       modelId = "",
       thinkingEffort = "",
       fastMode,
+      permissionMode = "full-access",
     }) {
       if (targetHarness !== sourceHarness || !isSafeSessionId(sessionId)) {
         return { ok: false, reason: "cross-vendor-or-invalid-id" };
@@ -5407,6 +5439,7 @@ function createOrcaHubController(orca, options = {}) {
         sessionId,
         spec,
         projectPath,
+        permissionMode,
       });
       return { ok: Boolean(pipe), warmReady: Boolean(pipe?.initReady) };
     }
@@ -5463,7 +5496,9 @@ function createOrcaHubController(orca, options = {}) {
     modelId,
     thinkingEffort,
     fastMode,
+    permissionMode = "full-access",
   }) {
+    const resolvedPermMode = normalizeInspectorPermissionMode(permissionMode);
     const runtimeState = readRuntimeModelEffortState(baseHome);
     const spec = resolveVendorRuntimeExecutionSpec({
       vendor: targetHarness,
@@ -5872,6 +5907,7 @@ function createOrcaHubController(orca, options = {}) {
           sessionId,
           spec,
           projectPath,
+          permissionMode: resolvedPermMode,
         });
         if (warmPipe && warmPipe.child?.stdin?.writable) {
           let settled = false;
@@ -6032,6 +6068,7 @@ function createOrcaHubController(orca, options = {}) {
         extraDirs: attachmentHints.extraDirs,
         omitModelFlag,
         omitServiceTierFlag,
+        permissionMode: resolvedPermMode,
       });
       const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : baseHome || HOME;
       const env = buildInspectorSpawnEnv();

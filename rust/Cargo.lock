@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "mhh-daemon"
-version = "2.8.2"
+version = "2.8.3"
 dependencies = [
  "mhh-engine",
 ]
 
 [[package]]
 name = "mhh-engine"
-version = "2.8.2"
+version = "2.8.3"
 
 [[package]]
 name = "mhh-napi"
-version = "2.8.2"
+version = "2.8.3"
 dependencies = [
  "mhh-engine",
 ]
