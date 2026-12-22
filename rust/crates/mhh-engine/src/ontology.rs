@@ -201,12 +201,15 @@ impl Stmt {
     }
 
     fn bind_str(&self, idx: c_int, s: &str) -> bool {
+        let Ok(len) = c_int::try_from(s.len()) else {
+            return false;
+        };
         unsafe {
             sqlite3_bind_text(
                 self.ptr,
                 idx,
                 s.as_ptr() as *const c_char,
-                s.len() as c_int,
+                len,
                 SQLITE_TRANSIENT_DESTRUCTOR,
             ) == SQLITE_OK
         }
@@ -1178,8 +1181,8 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
     if let Some(arr) = payload.get("subagentPrefixes").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(s) = item.as_str() {
-                if s.len() >= 8 {
-                    subagent_prefixes.insert(s[..8].to_ascii_lowercase());
+                if let Some(p8) = safe_ascii_hex_prefix8(s.trim()) {
+                    subagent_prefixes.insert(p8);
                 }
             }
         }
@@ -1231,9 +1234,11 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                 continue;
             }
             let harness = s.get("harness").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(pref8) = safe_ascii_hex_prefix8(sid) {
-                if subagent_prefixes.contains(&pref8) {
-                    continue;
+            if harness == "antigravity" {
+                if let Some(pref8) = safe_ascii_hex_prefix8(sid) {
+                    if subagent_prefixes.contains(&pref8) {
+                        continue;
+                    }
                 }
             }
             let exact_low = sid.strip_prefix("orca-").unwrap_or(sid).to_ascii_lowercase();
@@ -1280,9 +1285,11 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                 continue;
             }
             let harness = s.get("harness").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(pref8) = safe_ascii_hex_prefix8(sid) {
-                if subagent_prefixes.contains(&pref8) {
-                    continue;
+            if harness == "antigravity" {
+                if let Some(pref8) = safe_ascii_hex_prefix8(sid) {
+                    if subagent_prefixes.contains(&pref8) {
+                        continue;
+                    }
                 }
             }
             let exact_low = sid.strip_prefix("orca-").unwrap_or(sid).to_ascii_lowercase();
@@ -1331,7 +1338,24 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
     let mut parse_cache_updated = 0usize;
     let mut agy_healed = 0usize;
 
-    let (purged_exact_ids, adopted_orca_sids) = load_deleted_and_adopted_session_sets(base_home);
+    let (mut purged_exact_ids, adopted_orca_sids) = load_deleted_and_adopted_session_sets(base_home);
+    let mut user_renamed_exact_ids = BTreeSet::new();
+    for (ov_key, (ov_title, _, ov_archived)) in load_session_meta_overrides(base_home) {
+        let after_colon = ov_key
+            .find(':')
+            .map(|idx| &ov_key[idx + 1..])
+            .unwrap_or(&ov_key);
+        let bare_low = after_colon
+            .strip_prefix("orca-")
+            .unwrap_or(after_colon)
+            .to_ascii_lowercase();
+        if ov_archived && !bare_low.is_empty() {
+            purged_exact_ids.insert(bare_low.clone());
+            purged_exact_ids.insert(format!("orca-{}", bare_low));
+        } else if ov_title.is_some() && !bare_low.is_empty() {
+            user_renamed_exact_ids.insert(bare_low);
+        }
+    }
     let mut ephemeral_p8 = BTreeSet::new();
     if let Some(eph_arr) = payload.get("ephemeralPrefixes").and_then(|v| v.as_array()) {
         for item in eph_arr {
@@ -1389,10 +1413,11 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
 
                     let dedup_key = (agent.clone(), sid.clone());
                     let is_purged_or_sub = purged_exact_ids.contains(&exact_low)
-                        || hex_p8
-                            .as_ref()
-                            .map(|p8| subagent_prefixes.contains(p8) || ephemeral_p8.contains(p8))
-                            .unwrap_or(false)
+                        || (is_agy
+                            && hex_p8
+                                .as_ref()
+                                .map(|p8| subagent_prefixes.contains(p8) || ephemeral_p8.contains(p8))
+                                .unwrap_or(false))
                         || missing_disk_file
                         || is_ephemeral_envelope
                         || (cur_cwd.is_empty()
@@ -1444,12 +1469,14 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     }
 
                     let mut next_title: Option<String> = None;
+                    let has_explicit_rename = user_renamed_exact_ids.contains(&exact_low);
                     let looks_polluted = cur_title.trim().is_empty()
                         || cur_title.starts_with("# Conversation Context")
                         || cur_title.starts_with("# Parallel Demand Context")
                         || cur_title.starts_with("# [4D Session Continuation]")
+                        || cur_title.starts_with("## Attached Files & Folders")
                         || cur_title.starts_with("<USER_REQUEST>");
-                    if looks_polluted {
+                    if has_explicit_rename || looks_polluted {
                         if let Some((_, auth_title)) = auth {
                             if !auth_title.is_empty() && auth_title != &cur_title {
                                 next_title = Some(auth_title.clone());
@@ -1459,7 +1486,7 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                                 next_title = Some(st_ttl.clone());
                             }
                         }
-                        if next_title.is_none() {
+                        if next_title.is_none() && looks_polluted {
                             let (cleaned, _) = extract_clean_human_title(&cur_title);
                             if !cleaned.is_empty() && cleaned != cur_title {
                                 next_title = Some(cleaned);
@@ -1475,13 +1502,6 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
         }
 
         if (!to_delete_ids.is_empty() || !to_update.is_empty()) && conn.exec("BEGIN IMMEDIATE;") {
-            if let Some(del_stmt) = Stmt::prepare(&conn, "DELETE FROM sessions WHERE id = ?1") {
-                for rid in &to_delete_ids {
-                    if del_stmt.bind_i64(1, *rid) && del_stmt.step_done() {
-                        vault_deleted += conn.changes();
-                    }
-                }
-            }
             if let Some(del_mfts) = Stmt::prepare(
                 &conn,
                 "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_row_id = ?1)",
@@ -1493,6 +1513,18 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
             if let Some(del_msg) = Stmt::prepare(&conn, "DELETE FROM messages WHERE session_row_id = ?1") {
                 for rid in &to_delete_ids {
                     let _ = del_msg.bind_i64(1, *rid) && del_msg.step_done();
+                }
+            }
+            if let Some(del_files) = Stmt::prepare(&conn, "DELETE FROM files WHERE session_row_id = ?1") {
+                for rid in &to_delete_ids {
+                    let _ = del_files.bind_i64(1, *rid) && del_files.step_done();
+                }
+            }
+            if let Some(del_stmt) = Stmt::prepare(&conn, "DELETE FROM sessions WHERE id = ?1") {
+                for rid in &to_delete_ids {
+                    if del_stmt.bind_i64(1, *rid) && del_stmt.step_done() {
+                        vault_deleted += conn.changes();
+                    }
                 }
             }
             if let Some(upd_cwd_stmt) =

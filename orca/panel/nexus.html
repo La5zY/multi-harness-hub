@@ -7,16 +7,16 @@
   <link rel="stylesheet" href="../media/nexusDashboard.css" />
   <link rel="stylesheet" href="./orcaNexusBridge.css" />
 </head>
-<body data-mode="nexus" class="vscode-dark orca-host-body">
+<body data-mode="briefing" class="vscode-dark orca-host-body">
   <div class="deck-shell">
     <nav class="deck-topbar">
       <div class="deck-topbar-left">
         <div class="mode-switch" role="tablist" aria-label="Center View Mode">
-          <button class="mode-btn active" id="modeNexusBtn" data-mode="nexus" role="tab" aria-selected="true">
+          <button class="mode-btn" id="modeNexusBtn" data-mode="nexus" role="tab" aria-selected="false" hidden>
             <span class="mode-dot"></span>
             <span>Nexus</span>
           </button>
-          <button class="mode-btn" id="modeBriefingBtn" data-mode="briefing" role="tab" aria-selected="false">
+          <button class="mode-btn active" id="modeBriefingBtn" data-mode="briefing" role="tab" aria-selected="true">
             <span>Briefing</span>
           </button>
         </div>
@@ -30,7 +30,7 @@
       </div>
     </nav>
 
-    <section class="bento-deck" id="nexusView">
+    <section class="bento-deck" id="nexusView" hidden>
       <div class="needs-action-strip" id="needsActionStrip" hidden></div>
       <div class="sidechat-ribbon" id="sideChatRibbon" hidden></div>
 
@@ -44,7 +44,7 @@
       </main>
     </section>
 
-    <div class="journal" id="briefingView" hidden>
+    <div class="journal" id="briefingView">
       <header class="masthead">
         <div class="masthead-bar" aria-hidden="true"></div>
         <div class="masthead-top">
@@ -63,6 +63,7 @@
 
         <nav class="section-nav" id="sectionNav" aria-label="Sections">
           <button class="nav-tab active" data-cat="all">Top</button>
+          <button class="nav-tab" data-cat="pwc">Papers &amp; Code</button>
           <button class="nav-tab" data-cat="industry">Labs</button>
           <button class="nav-tab" data-cat="research">Research</button>
           <button class="nav-tab" data-cat="trend:agents">Agents</button>

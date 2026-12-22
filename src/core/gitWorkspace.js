@@ -70,6 +70,23 @@ function invalidateGitCache() {
   projectRadarCache.clear();
 }
 
+// 按单个保存/变更路径精准失效所属 Git 仓库缓存，避免每次 Cmd+S 全量重跑本机 20+ 个无关项目的 git status
+function invalidateGitCacheForPath(targetPath) {
+  const norm = normalizePath(targetPath);
+  if (!norm) {
+    invalidateGitCache();
+    return;
+  }
+  const repoRoot = findGitRoot(norm);
+  if (!repoRoot) return;
+  repoSnapshotCache.delete(repoRoot);
+  for (const key of projectRadarCache.keys()) {
+    if (key === repoRoot || key.startsWith(`${repoRoot}|`) || key.startsWith(`${repoRoot}/`) || norm.startsWith(`${key.split("|")[0]}/`)) {
+      projectRadarCache.delete(key);
+    }
+  }
+}
+
 /* ---- 持久化 Worktree 归属记录：即使临时分支目录已被清理删除，原会话仍能找回所属主项目而不误报为孤儿记录 ---- */
 
 // 返回隔离 Worktree 与主仓库归属关系台账 `worktree-placements.json` 的存储路径
@@ -1393,5 +1410,6 @@ module.exports = {
   parseOrcaSharedPaths,
   createIsolatedWorktree,
   invalidateGitCache,
+  invalidateGitCacheForPath,
   findOrphanedRecords,
 };

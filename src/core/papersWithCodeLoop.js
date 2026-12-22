@@ -15,6 +15,65 @@ const path = require("node:path");
 const { atomicWriteTextSync } = require("./fileStore");
 
 const PAPERS_WITH_CODE_ORIGIN = "https://paperswithcode.co";
+const PAPERS_WITH_CODE_GITHUB_ORG_URL = "https://github.com/orgs/paperswithcode/repositories?type=all";
+
+// Papers with Code 官方 GitHub 开源仓库生态目录（离线可用，且支持与在线 GitHub Org API 实时合并）
+const PWC_OFFICIAL_REPOSITORIES = Object.freeze([
+  {
+    name: "paperswithcode-data",
+    fullName: "paperswithcode/paperswithcode-data",
+    url: "https://github.com/paperswithcode/paperswithcode-data",
+    language: "Dataset · JSON",
+    stars: 3900,
+    summary:
+      "Official CC-BY-SA machine-readable dump of Papers with Code: paper-to-code repository links, evaluation tables, SOTA leaderboards, methods, and datasets.",
+  },
+  {
+    name: "galai",
+    fullName: "paperswithcode/galai",
+    url: "https://github.com/paperswithcode/galai",
+    language: "Python · PyTorch",
+    stars: 2100,
+    summary:
+      "GALACTICA scientific large language model inference & tokenization toolkit trained on scientific papers, LaTeX equations, code repositories, and knowledge bases.",
+  },
+  {
+    name: "axcell",
+    fullName: "paperswithcode/axcell",
+    url: "https://github.com/paperswithcode/axcell",
+    language: "Python · ML",
+    stars: 820,
+    summary:
+      "Automatic machine-learning leaderboard and experimental result extraction pipeline from arXiv LaTeX and PDF scientific papers.",
+  },
+  {
+    name: "sota-extractor",
+    fullName: "paperswithcode/sota-extractor",
+    url: "https://github.com/paperswithcode/sota-extractor",
+    language: "Python · NLP",
+    stars: 460,
+    summary:
+      "Automated state-of-the-art (SOTA) benchmark table, Task-Dataset-Metric tuple, and evaluation score extraction engine.",
+  },
+  {
+    name: "paperswithcode-client",
+    fullName: "paperswithcode/paperswithcode-client",
+    url: "https://github.com/paperswithcode/paperswithcode-client",
+    language: "Python · SDK",
+    stars: 530,
+    summary:
+      "Official programmatic Python API client for querying Papers with Code papers, repositories, tasks, datasets, methods, and SOTA evaluations.",
+  },
+  {
+    name: "sota-table-annotations",
+    fullName: "paperswithcode/sota-table-annotations",
+    url: "https://github.com/paperswithcode/sota-table-annotations",
+    language: "Benchmark · JSON",
+    stars: 210,
+    summary:
+      "Annotated Task-Dataset-Metric ground-truth evaluation tables across computer vision, NLP, reasoning, and systems ML.",
+  },
+]);
 
 // 提取文本或路径中的 arXiv 论文编号（如 `2510.03215` 或 `2510.03215v2`）
 // Extract arXiv paper ID (e.g. `2510.03215` or `2510.03215v2`) from text, URL, or filename
@@ -139,6 +198,7 @@ function buildPaperGuidedStudyPrompt({
   query = "",
   userPrompt = "",
   sourceUrl = "",
+  githubRepo = "",
   sourceName = "",
   summary = "",
   excerpt = "",
@@ -147,6 +207,9 @@ function buildPaperGuidedStudyPrompt({
   preferZh = false,
 } = {}) {
   const pwcUrl = papersWithCodeUrl || buildPapersWithCodeUrl({ query, title, sourceUrl });
+  const effectiveRepo =
+    String(githubRepo || "").trim() ||
+    (/^https?:\/\/github\.com\//i.test(String(sourceUrl || "").trim()) ? String(sourceUrl).trim() : "");
   const effectiveTitle = String(title || query || (attachmentPaths[0] ? path.basename(attachmentPaths[0]) : "Paper")).trim();
   const hasCjk =
     preferZh ||
@@ -158,19 +221,21 @@ function buildPaperGuidedStudyPrompt({
   if (hasCjk) {
     return [
       ...(attLines.length > 0 ? ["## Attached Files & Folders", ...attLines, ""] : []),
-      `# Papers with Code 闭环论文带读：${effectiveTitle}`,
+      `# Papers with Code 闭环论文与代码带读：${effectiveTitle}`,
       userPrompt ? `用户学习诉求：${userPrompt}` : "",
       `Papers with Code 工作台联动页：${pwcUrl}`,
+      `Papers with Code 官方开源仓库生态：${PAPERS_WITH_CODE_GITHUB_ORG_URL}`,
+      effectiveRepo ? `关联 GitHub 代码仓库：${effectiveRepo}` : "",
       sourceName ? `来源：${sourceName}` : "",
-      sourceUrl ? `原文链接：${sourceUrl}` : "",
+      sourceUrl && sourceUrl !== effectiveRepo ? `原文链接：${sourceUrl}` : "",
       summary ? `\n摘要 / 线索：\n${summary}` : "",
       excerpt ? `\n原文摘录：\n${String(excerpt).slice(0, 8000)}` : "",
       "",
       "请作为我的「论文 + 代码闭环导读导师」，按以下 4 步结构带我精读（拒绝空洞套话，直击机制与代码落地）：",
-      "1. **核心问题与第一性原理突破**：这篇论文真正解决了什么瓶颈？与前代方案的本质差异是什么？",
+      "1. **核心问题与第一性原理突破**：这篇论文/开源项目真正解决了什么瓶颈？与前代方案的本质差异是什么？",
       "2. **关键架构、算法机制与核心公式**：用清晰的模块流向与直观解释拆解核心方法与关键超参/约束；",
-      "3. **Papers with Code 代码复现与实验基准对齐**：结合 `https://paperswithcode.co` 检索它的开源实现、关键算子/模块落点、SOTA 指标得失与工程复现坑点；",
-      "4. **交互式苏格拉底带读下一步**：在结尾给出 3 个最值得继续深挖的源码/公式/实验切入点，带我进入下一轮互动精读。",
+      "3. **Papers with Code 代码复现与实验基准对齐**：结合 `https://paperswithcode.co` 与 GitHub 开源实现，定位核心源码目录/关键算子、SOTA 指标得失与本地工程复现步骤；",
+      "4. **交互式苏格拉底带读下一步**：在结尾给出 3 个最值得继续深挖的源码文件、公式推导或复现实验切入点。",
     ]
       .filter(Boolean)
       .join("\n");
@@ -178,18 +243,20 @@ function buildPaperGuidedStudyPrompt({
 
   return [
     ...(attLines.length > 0 ? ["## Attached Files & Folders", ...attLines, ""] : []),
-    `# Papers with Code Guided Deep Read: ${effectiveTitle}`,
+    `# Papers with Code Guided Paper & Repo Deep Read: ${effectiveTitle}`,
     userPrompt ? `Learner Request: ${userPrompt}` : "",
     `Papers with Code Workspace URL: ${pwcUrl}`,
+    `Papers with Code GitHub Ecosystem: ${PAPERS_WITH_CODE_GITHUB_ORG_URL}`,
+    effectiveRepo ? `Reference GitHub Repository: ${effectiveRepo}` : "",
     sourceName ? `Source: ${sourceName}` : "",
-    sourceUrl ? `Original URL: ${sourceUrl}` : "",
+    sourceUrl && sourceUrl !== effectiveRepo ? `Original URL: ${sourceUrl}` : "",
     summary ? `\nSummary:\n${summary}` : "",
     excerpt ? `\nPaper Excerpt:\n${String(excerpt).slice(0, 8000)}` : "",
     "",
     "Act as my interactive Paper + Code Guided Study Mentor and lead a rigorous, no-fluff deep read in 4 stages:",
-    "1. **Problem Bottleneck & First-Principles Thesis**: What exact limitation does this paper solve, and how does it depart from prior work?",
+    "1. **Problem Bottleneck & First-Principles Thesis**: What exact limitation does this paper/repo solve, and how does it depart from prior work?",
     "2. **Core Architecture, Mechanism & Key Equations**: Break down the method, tensor/data flow, and critical mathematical or systems invariants;",
-    "3. **Papers with Code Implementation & Benchmark Alignment**: Cross-reference `https://paperswithcode.co` for reference repositories, key code modules, SOTA trade-offs, and reproduction pitfalls;",
+    "3. **Papers with Code Implementation & Benchmark Alignment**: Cross-reference `https://paperswithcode.co` and GitHub repositories for key source modules, SOTA trade-offs, and reproduction steps;",
     "4. **Interactive Guided Study Checkpoints**: Conclude with 3 concrete deep-dive options (specific equation, ablation, or code module) to continue our study loop.",
   ]
     .filter(Boolean)
@@ -241,6 +308,8 @@ function readPaperDeepReadSignal(baseHome = os.homedir()) {
 
 module.exports = {
   PAPERS_WITH_CODE_ORIGIN,
+  PAPERS_WITH_CODE_GITHUB_ORG_URL,
+  PWC_OFFICIAL_REPOSITORIES,
   extractArxivId,
   cleanPaperStemFromPath,
   detectPaperDeepReadIntent,

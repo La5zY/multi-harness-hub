@@ -28,7 +28,7 @@ const { matchesProjectDirectory, readProjectTopology } = require("./projectFolde
 const { redactHistoryText } = require("./nativePublicHistory");
 
 const PROTECTED_CREDENTIAL_FS_RE =
-  /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library\/Application Support\/[Oo]rca|\.config\/[Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|$)/i;
+  /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library\/Application Support\/[Oo]rca|AppData\/Roaming\/[Oo]rca|\.config\/[Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|$)/i;
 const RESERVED_INSTRUCTION_FILE_RE = /^(?:agents|claude|gemini|skill|copilot-instructions)\.(?:md|markdown)$/i;
 
 function resolveRealNearestAncestor(targetPath) {

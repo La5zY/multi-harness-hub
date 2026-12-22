@@ -5,18 +5,97 @@
 //!      Combines BM25F field boosting, Smith-Waterman camelCase/acronym fuzzy matching, ASCII trigrams + CJK bigrams,
 //!      4.2x code-symbol declaration boosting, and instant 7-line live previews across Sessions, Memory/Skills, Code/Files, and Workflows.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 use crate::json::{parse_json, JsonValue};
 use crate::mmap_scan::mmap_read_tail_utf8;
+use crate::sqlite_proto::decode_antigravity_sqlite_steps;
 
 const MAX_PROJECT_WALK_FILES: usize = 2800;
 const MAX_CONTENT_SCAN_BYTES: u64 = 768 * 1024;
 const MAX_SESSION_TAIL_SCAN_BYTES: usize = 96 * 1024;
 const DEFAULT_RESULT_LIMIT: usize = 36;
+const MAX_INDEX_FILES: usize = 3200;
+const MAX_INDEX_TOTAL_BYTES: usize = 20 * 1024 * 1024;
+
+struct CachedIndexedFile {
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    size: u64,
+    mtime_ms: f64,
+    lines: Vec<String>,
+    symbol_flags: Vec<bool>,
+}
+
+struct IncrementalFileIndex {
+    files: HashMap<PathBuf, Arc<CachedIndexedFile>>,
+    total_bytes: usize,
+}
+
+impl IncrementalFileIndex {
+    fn new() -> Self {
+        Self {
+            files: HashMap::with_capacity(1024),
+            total_bytes: 0,
+        }
+    }
+
+    fn get_or_load(&mut self, path: &Path, meta: &fs::Metadata) -> Option<Arc<CachedIndexedFile>> {
+        let sz = meta.len();
+        if sz > MAX_CONTENT_SCAN_BYTES {
+            return None;
+        }
+        let m_sec = meta.mtime();
+        let m_nsec = meta.mtime_nsec();
+        if let Some(existing) = self.files.get(path) {
+            if existing.mtime_sec == m_sec && existing.mtime_nsec == m_nsec && existing.size == sz {
+                return Some(Arc::clone(existing));
+            }
+            self.total_bytes = self.total_bytes.saturating_sub(existing.size as usize);
+            self.files.remove(path);
+        }
+
+        let txt = fs::read_to_string(path).ok()?;
+        let byte_len = txt.len();
+        if self.files.len() >= MAX_INDEX_FILES || self.total_bytes + byte_len > MAX_INDEX_TOTAL_BYTES {
+            self.files.clear();
+            self.total_bytes = 0;
+        }
+
+        let lines: Vec<String> = txt.lines().map(|s| s.to_string()).collect();
+        let symbol_flags: Vec<bool> = lines
+            .iter()
+            .map(|ln| is_code_symbol_declaration(ln.trim()))
+            .collect();
+        let mtime_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        let entry = Arc::new(CachedIndexedFile {
+            mtime_sec: m_sec,
+            mtime_nsec: m_nsec,
+            size: sz,
+            mtime_ms,
+            lines,
+            symbol_flags,
+        });
+        self.total_bytes += byte_len;
+        self.files.insert(path.to_path_buf(), Arc::clone(&entry));
+        Some(entry)
+    }
+}
+
+fn global_file_index() -> &'static Mutex<IncrementalFileIndex> {
+    static INDEX: OnceLock<Mutex<IncrementalFileIndex>> = OnceLock::new();
+    INDEX.get_or_init(|| Mutex::new(IncrementalFileIndex::new()))
+}
 
 #[derive(Clone)]
 struct ParsedQuery {
@@ -584,8 +663,14 @@ fn search_memory_and_skills(
     }
 }
 
-/// [ZH] 检索跨三厂与 Orca 的全部 Agent 对话（同时覆盖标题、摘要、关联文件名以及底层会话 JSONL 深度内容切片）
-fn search_agent_sessions(pq: &ParsedQuery, sessions_arr: &[JsonValue], hits: &mut Vec<ScoredHit>) {
+/// [ZH] 检索跨三厂与 Orca 的全部 Agent 对话（同时覆盖标题、摘要、关联文件名、Antigravity `.db` 原生步骤及跨端伴生轮次 `.jsonl`）
+fn search_agent_sessions(
+    pq: &ParsedQuery,
+    base_home: &Path,
+    sessions_arr: &[JsonValue],
+    hits: &mut Vec<ScoredHit>,
+) {
+    let companion_dir = base_home.join(".multi-harness-hub").join("orca-inspector-turns");
     for (idx, s) in sessions_arr.iter().enumerate() {
         let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
         if sid.is_empty() {
@@ -667,16 +752,61 @@ fn search_agent_sessions(pq: &ParsedQuery, sessions_arr: &[JsonValue], hits: &mu
             }
         }
 
-        // 若标题未直接强命中，利用零拷贝 `mmap_read_tail_utf8` 深度扫描底层对话内容（如历史讨论过的具体函数、报错或架构词）
-        if score < 42.0 && !log_path.is_empty() && Path::new(log_path).is_file() {
-            let tail = mmap_read_tail_utf8(Path::new(log_path), MAX_SESSION_TAIL_SCAN_BYTES);
-            if !tail.is_empty() {
-                for raw_line in tail.lines().rev().take(160) {
-                    let ls = score_text_bm25f(pq, raw_line, 1.35);
-                    if ls > 16.0 {
-                        score += ls;
-                        matched_excerpt = extract_readable_jsonl_excerpt(raw_line, &pq.clean_lower);
-                        break;
+        // 若标题未直接强命中，深度扫描底层对话内容（支持 Antigravity 2.0 `.db` Protobuf、JSONL 尾部及跨端伴生 `.jsonl`）
+        if score < 42.0 {
+            if !log_path.is_empty() && log_path.ends_with(".db") && Path::new(log_path).is_file() {
+                if let Some(steps) = decode_antigravity_sqlite_steps(Path::new(log_path)) {
+                    for st in steps.iter().rev().take(48) {
+                        let text = st
+                            .get("rawUser")
+                            .or_else(|| st.get("rawReply"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let ls = score_text_bm25f(pq, text, 1.4);
+                        if ls > 16.0 {
+                            score += ls;
+                            matched_excerpt = extract_readable_jsonl_excerpt(text, &pq.clean_lower);
+                            break;
+                        }
+                    }
+                }
+            } else if !log_path.is_empty() && Path::new(log_path).is_file() {
+                let tail = mmap_read_tail_utf8(Path::new(log_path), MAX_SESSION_TAIL_SCAN_BYTES);
+                if !tail.is_empty() {
+                    for raw_line in tail.lines().rev().take(160) {
+                        let ls = score_text_bm25f(pq, raw_line, 1.35);
+                        if ls > 16.0 {
+                            score += ls;
+                            matched_excerpt = extract_readable_jsonl_excerpt(raw_line, &pq.clean_lower);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if score < 42.0 && companion_dir.is_dir() {
+                let safe_h: String = harness
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                    .collect();
+                let safe_s: String = sid
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+                    .take(96)
+                    .collect();
+                let comp_fp = companion_dir.join(format!("{}__{}.jsonl", safe_h, safe_s));
+                if comp_fp.is_file() {
+                    let tail = mmap_read_tail_utf8(&comp_fp, 48 * 1024);
+                    for raw_line in tail.lines().rev().take(80) {
+                        let ls = score_text_bm25f(pq, raw_line, 1.4);
+                        if ls > 16.0 {
+                            score += ls;
+                            matched_excerpt = extract_readable_jsonl_excerpt(raw_line, &pq.clean_lower);
+                            break;
+                        }
                     }
                 }
             }
@@ -745,8 +875,11 @@ fn search_project_files_and_code(
         }
         let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
         while let Some((dir, depth)) = stack.pop() {
-            if walked_total >= MAX_PROJECT_WALK_FILES || depth > 7 {
+            if walked_total >= MAX_PROJECT_WALK_FILES {
                 break;
+            }
+            if depth > 7 {
+                continue;
             }
             if !visited_dirs.insert(dir.clone()) {
                 continue;
@@ -767,7 +900,7 @@ fn search_project_files_and_code(
                     continue;
                 };
                 if ft.is_dir() {
-                    if !is_ignored_dir_name(&name) {
+                    if depth < 7 && !is_ignored_dir_name(&name) {
                         stack.push((p, depth + 1));
                     }
                     continue;
@@ -783,11 +916,24 @@ fn search_project_files_and_code(
                     .to_string_lossy()
                     .replace('\\', "/");
 
+                let Ok(meta) = fs::metadata(&p) else {
+                    continue;
+                };
+                if meta.len() > MAX_CONTENT_SCAN_BYTES {
+                    continue;
+                }
+
                 if pq.clean_lower.is_empty() {
                     if depth <= 1 && hits.iter().filter(|h| h.domain == "files").count() < 12 {
-                        let mtime = file_mtime_ms(&p);
-                        let content = fs::read_to_string(&p).unwrap_or_default();
-                        let lines: Vec<&str> = content.lines().take(12).collect();
+                        let cached = global_file_index()
+                            .lock()
+                            .ok()
+                            .and_then(|mut idx| idx.get_or_load(&p, &meta));
+                        let mtime = cached.as_ref().map(|c| c.mtime_ms).unwrap_or_else(|| file_mtime_ms(&p));
+                        let lines_ref: Vec<&str> = cached
+                            .as_ref()
+                            .map(|c| c.lines.iter().take(12).map(|s| s.as_str()).collect())
+                            .unwrap_or_default();
                         hits.push(ScoredHit {
                             score: 60.0,
                             domain: "files",
@@ -805,8 +951,8 @@ fn search_project_files_and_code(
                             file_path: p.display().to_string(),
                             session_id: String::new(),
                             line: 1,
-                            snippet: lines.first().map(|s| truncate_line(s.trim(), 120)).unwrap_or_default(),
-                            preview_lines: extract_window_preview(&lines, 0, 4),
+                            snippet: lines_ref.first().map(|s| truncate_line(s.trim(), 120)).unwrap_or_default(),
+                            preview_lines: extract_window_preview(&lines_ref, 0, 4),
                             updated_at: mtime,
                         });
                     }
@@ -818,43 +964,46 @@ fn search_project_files_and_code(
 
                 let mut best_line_idx = 0usize;
                 let mut best_line_score = 0.0f64;
-                let mut content_cached: Option<String> = None;
+                let mut indexed_doc: Option<Arc<CachedIndexedFile>> = None;
 
-                // 路径强命中或查询词 >= 2 字符时进行正文与符号级极速扫描
-                if pq.clean_lower.chars().count() >= 2 {
-                    if let Ok(meta) = fs::metadata(&p) {
-                        if meta.len() <= MAX_CONTENT_SCAN_BYTES {
-                            if let Ok(txt) = fs::read_to_string(&p) {
-                                for (idx, raw_line) in txt.lines().enumerate() {
-                                    let trimmed = raw_line.trim();
-                                    if trimmed.is_empty() || trimmed.len() > 600 {
-                                        continue;
-                                    }
-                                    let sym_boost = if is_code_symbol_declaration(trimmed) {
-                                        4.2
-                                    } else {
-                                        1.15
-                                    };
-                                    let ls = score_text_bm25f(pq, trimmed, sym_boost);
-                                    if ls > best_line_score {
-                                        best_line_score = ls;
-                                        best_line_idx = idx;
-                                    }
+                // 利用 mtime+size 实时增量内存索引执行零磁盘重读符号/正文检索（任何 1ms 内的新改动自动触发热更新）
+                if pq.clean_lower.chars().count() >= 2 || path_score >= 16.0 {
+                    if let Some(doc) = global_file_index()
+                        .lock()
+                        .ok()
+                        .and_then(|mut idx| idx.get_or_load(&p, &meta))
+                    {
+                        if pq.clean_lower.chars().count() >= 2 {
+                            for (idx, raw_line) in doc.lines.iter().enumerate() {
+                                let trimmed = raw_line.trim();
+                                if trimmed.is_empty() || trimmed.len() > 600 {
+                                    continue;
                                 }
-                                if path_score >= 16.0 || best_line_score >= 15.0 {
-                                    content_cached = Some(txt);
+                                let sym_boost = if *doc.symbol_flags.get(idx).unwrap_or(&false) {
+                                    4.2
+                                } else {
+                                    1.15
+                                };
+                                let ls = score_text_bm25f(pq, trimmed, sym_boost);
+                                if ls > best_line_score {
+                                    best_line_score = ls;
+                                    best_line_idx = idx;
                                 }
                             }
                         }
+                        indexed_doc = Some(doc);
                     }
                 }
 
                 let total = path_score + best_line_score;
                 if total >= 16.0 {
-                    let txt = content_cached
-                        .or_else(|| fs::read_to_string(&p).ok())
-                        .unwrap_or_default();
-                    let lines: Vec<&str> = txt.lines().collect();
+                    let fallback_txt;
+                    let lines: Vec<&str> = if let Some(ref doc) = indexed_doc {
+                        doc.lines.iter().map(|s| s.as_str()).collect()
+                    } else {
+                        fallback_txt = fs::read_to_string(&p).unwrap_or_default();
+                        fallback_txt.lines().collect()
+                    };
                     let target_idx = pq
                         .explicit_line
                         .map(|l| l.saturating_sub(1).min(lines.len().saturating_sub(1)))
@@ -868,6 +1017,10 @@ fn search_project_files_and_code(
                         .and_then(|e| e.to_str())
                         .unwrap_or("CODE")
                         .to_ascii_uppercase();
+                    let mtime = indexed_doc
+                        .as_ref()
+                        .map(|d| d.mtime_ms)
+                        .unwrap_or_else(|| file_mtime_ms(&p));
                     hits.push(ScoredHit {
                         score: total,
                         domain: "files",
@@ -887,7 +1040,7 @@ fn search_project_files_and_code(
                         line: target_idx + 1,
                         snippet,
                         preview_lines: extract_window_preview(&lines, target_idx, 3),
-                        updated_at: file_mtime_ms(&p),
+                        updated_at: mtime,
                     });
                 }
             }
@@ -951,7 +1104,7 @@ pub fn execute_omni_search(payload_json: &str) -> JsonValue {
         search_memory_and_skills(&pq, base_home, &projects, &mut all_hits);
     }
     if pq.domain == "all" || pq.domain == "sessions" {
-        search_agent_sessions(&pq, sessions_slice, &mut all_hits);
+        search_agent_sessions(&pq, base_home, sessions_slice, &mut all_hits);
     }
     if pq.domain == "all" || pq.domain == "files" {
         search_project_files_and_code(&pq, &projects, &mut all_hits);

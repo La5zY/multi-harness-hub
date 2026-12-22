@@ -308,9 +308,9 @@ test("newsFeed parses RSS/Atom & HF Papers, strips sponsored noise, and synthesi
   assert.ok(trends.some((t) => t.id === "efficiency" || t.id === "agents"));
 
   const svc = new NewsBriefingService();
-  assert.equal(svc.isFresh({ schemaVersion: 3, updatedAt: Date.now(), feedsKey: "[]" }, []), true);
-  assert.equal(svc.isFresh({ schemaVersion: 2, updatedAt: Date.now(), feedsKey: "[]" }, []), false);
-  assert.equal(svc.isFresh({ schemaVersion: 3, updatedAt: Date.now(), feedsKey: "[]" }, ["https://new.feed/rss"]), false);
+  assert.equal(svc.isFresh({ schemaVersion: 4, updatedAt: Date.now(), feedsKey: "[]" }, []), true);
+  assert.equal(svc.isFresh({ schemaVersion: 3, updatedAt: Date.now(), feedsKey: "[]" }, []), false);
+  assert.equal(svc.isFresh({ schemaVersion: 4, updatedAt: Date.now(), feedsKey: "[]" }, ["https://new.feed/rss"]), false);
 });
 
 test("parseAuxiliaryPanelHarness maps right Side Chat panel IDs to all 3 harnesses", () => {

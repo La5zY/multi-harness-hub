@@ -23,7 +23,8 @@ const {
   invalidateGitCache,
 } = require("../../src/core/gitWorkspace");
 const { buildUniversalFileDiff } = require("../../src/core/universalDocumentDiff");
-const { listDirectoryEntries, statToken } = require("../../src/core/fileChangeCache");
+const { listDirectoryEntries, readFileTailUtf8, statToken } = require("../../src/core/fileChangeCache");
+const { materializeNaturalWorkflow } = require("../../src/core/naturalWorkflowOrchestrator");
 const {
   ensureRustCoreDaemon,
   readOrcaDomainSessionTurnsAsync,
@@ -2871,8 +2872,10 @@ function createOrcaHubController(orca, options = {}) {
         });
         if (allowOrcaCli !== false) {
           try {
+            const orcaBin =
+              findBinary("orca", ["/Applications/Orca.app/Contents/Resources/bin/orca"]) || "orca";
             const tabArgs = ["tab", "create", "--url", pwcUrl, "--focus", "--json"];
-            execFile("orca", tabArgs, { timeout: 4500 }, () => {});
+            execFile(orcaBin, tabArgs, { timeout: 4500 }, () => {});
           } catch {}
         }
         writePaperDeepReadSignal(baseHome, {
@@ -2932,8 +2935,10 @@ function createOrcaHubController(orca, options = {}) {
         });
         if (allowOrcaCli !== false) {
           try {
+            const orcaBin =
+              findBinary("orca", ["/Applications/Orca.app/Contents/Resources/bin/orca"]) || "orca";
             const tabArgs = ["tab", "create", "--url", pwcUrl, "--focus", "--json"];
-            execFile("orca", tabArgs, { timeout: 4500 }, () => {});
+            execFile(orcaBin, tabArgs, { timeout: 4500 }, () => {});
           } catch {}
         }
         const sig = writePaperDeepReadSignal(baseHome, {
@@ -3773,13 +3778,64 @@ function createOrcaHubController(orca, options = {}) {
           });
           break;
         }
+        const effectiveProjPath = String(msg.projectPath || state.focusedProjectPath || "");
+        const effectiveProjName = String(msg.projectName || "");
+        let naturalWorkflow = null;
+        if (!msg.skipNaturalWorkflow && effectiveProjPath) {
+          try {
+            const nlRes = materializeNaturalWorkflow({
+              prompt: String(msg.displayPrompt || prompt),
+              currentHarness: targetHarness,
+              currentSessionId: sessionId,
+              projectPath: effectiveProjPath,
+              projectName: effectiveProjName,
+              baseHome,
+            });
+            if (nlRes?.matched) {
+              let spawnedCount = 0;
+              for (const sp of nlRes.immediateSpawns || []) {
+                const forkRes = startParallelForkedSession({
+                  requestId: `nlwf-${crypto.randomUUID()}`,
+                  sourceHarness,
+                  parentSessionId: sessionId,
+                  parentTitle: String(msg.title || ""),
+                  targetHarness: sp.targetHarness,
+                  projectPath: effectiveProjPath,
+                  projectName: effectiveProjName,
+                  prompt: sp.prompt,
+                });
+                if (forkRes?.ok) {
+                  spawnedCount += 1;
+                  if (sp.taskId) {
+                    try {
+                      updateProjectTaskStatus({
+                        humanDecision: true,
+                        source: "natural-workflow",
+                        projectPath: effectiveProjPath,
+                        projectName: effectiveProjName,
+                        taskId: sp.taskId,
+                        status: "in_progress",
+                        baseHome,
+                      });
+                    } catch {}
+                  }
+                }
+              }
+              naturalWorkflow = {
+                goal: nlRes.goal,
+                stepCount: (nlRes.tasks || []).length,
+                spawnedCount,
+              };
+            }
+          } catch {}
+        }
         const started = startInPlaceInspectorTurn({
           requestId,
           sourceHarness,
           sessionId,
           targetHarness,
-          projectPath: String(msg.projectPath || state.focusedProjectPath || ""),
-          projectName: String(msg.projectName || ""),
+          projectPath: effectiveProjPath,
+          projectName: effectiveProjName,
           title: String(msg.title || ""),
           filePath: String(msg.filePath || ""),
           prompt,
@@ -3788,11 +3844,16 @@ function createOrcaHubController(orca, options = {}) {
           thinkingEffort: String(msg.thinkingEffort || ""),
           fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
           permissionMode: String(msg.permissionMode || "full-access"),
+          queueItemId: String(msg.queueItemId || ""),
         });
         outgoing.push({
           type: "inspectorTurnStarted",
           ...started,
+          ...(naturalWorkflow ? { naturalWorkflow } : {}),
         });
+        if (naturalWorkflow) {
+          bumpState({ source: "naturalWorkflowMaterialized" });
+        }
         break;
       }
 
@@ -4675,8 +4736,13 @@ function createOrcaHubController(orca, options = {}) {
       case "importDroppedPathsIntoProject":
       case "openSetup":
       case "saveOrcaHubSettings":
+      case "launchPaperDeepRead":
+      case "openProjectMemory":
+      case "openProjectSharedMemory":
       case "openOmniSearch": {
-        const delegated = await handleNexusMessage(msg);
+        const normalizedMsg =
+          msg.type === "openProjectSharedMemory" ? { ...msg, type: "openProjectMemory" } : msg;
+        const delegated = await handleNexusMessage(normalizedMsg);
         outgoing.push(...(delegated.messages || []).filter((m) => m.type !== "nexusState"));
         if (delegated.modal) modal = delegated.modal;
         if (delegated.toast) toast = delegated.toast;
@@ -4880,12 +4946,22 @@ function createOrcaHubController(orca, options = {}) {
     const seenImgs = new Set();
     const seenDirs = new Set();
     const normProj = projectPath ? normalizePath(projectPath) : "";
-    const m = /<attached_files>\s*([\s\S]*?)\s*<\/attached_files>/i.exec(String(rawPrompt || ""));
-    if (!m || !m[1]) return { imagePaths, extraDirs };
-    for (const line of m[1].split(/\r?\n/)) {
-      const pm = /^-\s+(.+)$/.exec(line.trim());
+    const text = String(rawPrompt || "");
+    const rawLines = [];
+    const xmlMatch = /<attached_files>\s*([\s\S]*?)\s*<\/attached_files>/i.exec(text);
+    if (xmlMatch && xmlMatch[1]) {
+      rawLines.push(...xmlMatch[1].split(/\r?\n/));
+    }
+    const mdIdx = text.indexOf("## Attached Files & Folders");
+    if (mdIdx >= 0) {
+      rawLines.push(...text.slice(mdIdx + "## Attached Files & Folders".length).split(/\r?\n/));
+    }
+    for (const line of rawLines) {
+      const pm = /^-\s+@?(.+)$/.exec(line.trim());
       if (!pm) continue;
-      const cand = pm[1].replace(/\s+\(directory\)\s*$/i, "").trim();
+      const cand = pm[1]
+        .replace(/\s+\((?:directory|file|folder)\)\s*$/i, "")
+        .trim();
       if (!cand || !path.isAbsolute(cand) || !fs.existsSync(cand)) continue;
       try {
         const st = fs.statSync(cand);
@@ -5716,7 +5792,88 @@ function createOrcaHubController(orca, options = {}) {
     thinkingEffort,
     fastMode,
     permissionMode = "full-access",
+    queueItemId = "",
   }) {
+    let workflowAdvanced = false;
+    const advanceProjectWorkflowStepOnDone = (replySnippet = "") => {
+      if (workflowAdvanced || !projectPath) return;
+      workflowAdvanced = true;
+      try {
+        const tb = getProjectTaskBoard({ projectPath, projectName, baseHome });
+        const tasks = Array.isArray(tb?.tasks) ? tb.tasks : [];
+        if (!tasks.length) return;
+        const activeTask = tasks.find(
+          (t) =>
+            t.status === "in_progress" &&
+            ((t.targetSessionId && t.targetSessionId === sessionId) ||
+              (!t.targetSessionId && t.assignee === targetHarness))
+        );
+        if (!activeTask) return;
+        const upd = updateProjectTaskStatus({
+          humanDecision: true,
+          source: "natural-workflow",
+          projectPath,
+          projectName,
+          taskId: activeTask.id,
+          status: "done",
+          resultSummary: String(replySnippet || "").replace(/\s+/g, " ").trim().slice(0, 220),
+          baseHome,
+        });
+        const nextTasks = Array.isArray(upd?.board?.tasks) ? upd.board.tasks : [];
+        const doneIds = new Set(nextTasks.filter((t) => t.status === "done").map((t) => t.id));
+        for (const cand of nextTasks) {
+          if (!["proposed", "approved"].includes(cand.status)) continue;
+          const deps = Array.isArray(cand.dependsOn) ? cand.dependsOn : [];
+          if (deps.length > 0 && deps.every((depId) => doneIds.has(depId))) {
+            const forkRes = startParallelForkedSession({
+              requestId: `nlwf-next-${crypto.randomUUID()}`,
+              sourceHarness,
+              parentSessionId: sessionId,
+              parentTitle: title || "",
+              targetHarness: cand.assignee || "codex",
+              projectPath,
+              projectName,
+              prompt: [
+                `# Multi-Agent Workflow Step: ${cand.title}`,
+                `Overall Goal: ${upd?.board?.goal || tb.goal || ""}`,
+                `Upstream Completed by ${targetHarness.toUpperCase()}: ${String(replySnippet || "").slice(0, 360)}`,
+                "",
+                `Instruction: ${cand.description || cand.title}`,
+              ].join("\n"),
+            });
+            if (forkRes?.ok) {
+              updateProjectTaskStatus({
+                humanDecision: true,
+                source: "natural-workflow",
+                projectPath,
+                projectName,
+                taskId: cand.id,
+                status: "in_progress",
+                baseHome,
+              });
+            }
+          }
+        }
+        syncProjectSharedMemory({ projectPath, projectName, baseHome });
+      } catch {}
+    };
+    const cleanQueueItemId = String(queueItemId || "").trim();
+    let queueCompleted = false;
+    const settleBoundQueueItem = (ok, errText = "", replySnippet = "") => {
+      if (ok) advanceProjectWorkflowStepOnDone(replySnippet);
+      if (!cleanQueueItemId || queueCompleted) return;
+      queueCompleted = true;
+      try {
+        completeQueuedPrompt({
+          sessionKey: `${sourceHarness}:${sessionId}`,
+          itemId: cleanQueueItemId,
+          requestId,
+          ok: Boolean(ok),
+          error: String(errText || ""),
+          baseHome,
+        });
+      } catch {}
+    };
     const resolvedPermMode = normalizeInspectorPermissionMode(permissionMode);
     const runtimeState = readRuntimeModelEffortState(baseHome);
     const spec = resolveVendorRuntimeExecutionSpec({
@@ -5744,6 +5901,7 @@ function createOrcaHubController(orca, options = {}) {
 
     if (!cliBin) {
       const errText = `${HARNESS_NAMES[targetHarness] || targetHarness} CLI executable was not found in PATH.`;
+      settleBoundQueueItem(false, errText);
       const errSnap = {
         requestId,
         sessionKey,
@@ -5765,6 +5923,7 @@ function createOrcaHubController(orca, options = {}) {
     }
 
     const resolvedSpawnCwd = resolveExistingSpawnCwd(projectPath);
+    const expectedWarmSig = `${targetHarness}::${sessionId}::${spec.cliModelId || ""}::${spec.thinkingEffort || ""}::${Boolean(spec.fastMode)}::${resolvedPermMode}::${normalizePath(resolvedSpawnCwd)}`;
     const warmCandidate = warmInspectorPipes.get(sessionKey);
     const hasCompatibleWarmPipe = Boolean(
       warmCandidate &&
@@ -5772,7 +5931,7 @@ function createOrcaHubController(orca, options = {}) {
         warmCandidate.child?.exitCode === null &&
         !warmCandidate.activeTurnHandler &&
         targetHarness === sourceHarness &&
-        normalizePath(warmCandidate.cwd || "") === normalizePath(resolvedSpawnCwd)
+        warmCandidate.configSig === expectedWarmSig
     );
 
     const isResumableVendorSessionId =
@@ -5990,16 +6149,12 @@ function createOrcaHubController(orca, options = {}) {
           }
         } catch {}
 
-        // 同步从 transcript.jsonl 尾部提取实时 update_steps 计划清单与 update_focus 焦点
+        // 同步从 transcript.jsonl 尾部 64KB 切片提取实时 update_steps 计划清单与 update_focus 焦点（避免整份读取 35MB+ 大文件）
         if (tLogCandidate && fs.existsSync(tLogCandidate)) {
           try {
             const st = fs.statSync(tLogCandidate);
             if (st.mtimeMs >= turnStartedAtMs - 2500) {
-              const rawTail = fs.readFileSync(
-                tLogCandidate,
-                "utf8"
-              );
-              const slice = rawTail.length > 65536 ? rawTail.slice(-65536) : rawTail;
+              const slice = readFileTailUtf8(tLogCandidate, 65536) || "";
               for (const ln of slice.split(/\r?\n/)) {
                 if (!ln.includes("update_steps") && !ln.includes("update_focus")) continue;
                 const trimmed = ln.trim();
@@ -6170,6 +6325,7 @@ function createOrcaHubController(orca, options = {}) {
               if (partial || acc.thoughts.length > 0 || acc.tools.length > 0) {
                 persistUserAndAssistantPair(partial);
               }
+              settleBoundQueueItem(false, "Turn aborted");
               emitDelta("aborted");
               return;
             }
@@ -6184,6 +6340,7 @@ function createOrcaHubController(orca, options = {}) {
               if (!acc.finalText && !structuredBody) acc.finalText = effectiveWarmReply;
               refreshWarmPipeIdleLease(warmPipe);
               persistUserAndAssistantPair(effectiveWarmReply);
+              settleBoundQueueItem(true, "", effectiveWarmReply);
               invalidateAllCaches();
               emitDelta("done");
               bumpState({ source: "inspectorTurnDone", sessionKey });
@@ -6210,6 +6367,7 @@ function createOrcaHubController(orca, options = {}) {
               acc.errorMessages[acc.errorMessages.length - 1] ||
               acc.stderrText.trim().split(/\r?\n/).slice(-3).join(" ").trim() ||
               "Agent execution interrupted";
+            settleBoundQueueItem(false, errDetail);
             emitDelta("error", { error: errDetail });
           };
 
@@ -6268,6 +6426,7 @@ function createOrcaHubController(orca, options = {}) {
             if (typeof cotPollTimer.unref === "function") cotPollTimer.unref();
           }
 
+          warmPipe.lineBuf = "";
           updateCrossIdeLiveRun(true, warmPipe.child?.pid || 0);
           emitDelta("started");
 
@@ -6283,6 +6442,7 @@ function createOrcaHubController(orca, options = {}) {
             clearWarmTurnTimers();
             warmPipe.activeTurnHandler = null;
             activeInspectorRuns.delete(requestId);
+            updateCrossIdeLiveRun(false);
             destroyWarmPipeEntry(warmPipe);
           }
         }
@@ -6322,7 +6482,9 @@ function createOrcaHubController(orca, options = {}) {
         });
       } catch (spawnErr) {
         updateCrossIdeLiveRun(false);
-        emitDelta("error", { error: spawnErr?.message || String(spawnErr) });
+        const errMsg = spawnErr?.message || String(spawnErr);
+        settleBoundQueueItem(false, errMsg);
+        emitDelta("error", { error: errMsg });
         return;
       }
 
@@ -6437,7 +6599,9 @@ function createOrcaHubController(orca, options = {}) {
         }
         updateCrossIdeLiveRun(false);
         cleanupEphemeralAgyConversationIfNeeded();
-        emitDelta("error", { error: err?.message || String(err) });
+        const errMsg = err?.message || String(err);
+        settleBoundQueueItem(false, errMsg);
+        emitDelta("error", { error: errMsg });
       });
 
       child.on("close", (code) => {
@@ -6459,7 +6623,9 @@ function createOrcaHubController(orca, options = {}) {
             persistUserAndAssistantPair(currentStructuredBody());
           }
           cleanupEphemeralAgyConversationIfNeeded();
-          emitDelta("error", { error: `${HARNESS_NAMES[targetHarness] || targetHarness} turn exceeded 2h wall-clock limit.` });
+          const wallErr = `${HARNESS_NAMES[targetHarness] || targetHarness} turn exceeded 2h wall-clock limit.`;
+          settleBoundQueueItem(false, wallErr);
+          emitDelta("error", { error: wallErr });
           return;
         }
         if (aborted || state.disposed) {
@@ -6468,6 +6634,7 @@ function createOrcaHubController(orca, options = {}) {
             persistUserAndAssistantPair(partial);
           }
           cleanupEphemeralAgyConversationIfNeeded();
+          settleBoundQueueItem(false, "Turn aborted");
           emitDelta("aborted");
           return;
         }
@@ -6519,6 +6686,7 @@ function createOrcaHubController(orca, options = {}) {
         if (validReply) {
           if (!acc.finalText && !structuredBody && !currentBody()) acc.finalText = validReply;
           persistUserAndAssistantPair(validReply);
+          settleBoundQueueItem(true, "", validReply);
           invalidateAllCaches();
           emitDelta("done");
           bumpState({ source: "inspectorTurnDone", sessionKey });
@@ -6531,6 +6699,7 @@ function createOrcaHubController(orca, options = {}) {
             acc.stderrText.trim().split(/\r?\n/).slice(-3).join(" ").trim() ||
             acc.plainLines.slice(-2).join(" ").trim() ||
             `Process exited with code ${code}`;
+          settleBoundQueueItem(false, errDetail);
           emitDelta("error", { error: errDetail });
         }
       });
@@ -6628,7 +6797,7 @@ function createOrcaHubController(orca, options = {}) {
       thoughts: [],
       thoughtSet: new Set(),
       tools: [],
-      toolSet: new Set(),
+      toolKeys: new Set(),
       finalText: "",
       streamedText: "",
       errorMessages: [],
@@ -6648,7 +6817,7 @@ function createOrcaHubController(orca, options = {}) {
           child.kill("SIGTERM");
         }
       } catch {}
-    }, 240000);
+    }, MAX_INSPECTOR_TURN_WALL_MS);
     if (typeof watchdog.unref === "function") watchdog.unref();
 
     const forkEntry = {
@@ -6725,6 +6894,8 @@ function createOrcaHubController(orca, options = {}) {
     emitBroadcast,
     getSidebarCatalog,
     getRuntimeModelEffortState: () => readRuntimeModelEffortState(baseHome),
+    getActiveInspectorSessionKeys: () =>
+      [...new Set([...activeInspectorRuns.values()].map((r) => r?.sessionKey).filter(Boolean))],
     refreshOrcaPanes,
     refreshStatusBar,
     invalidateAllCaches,

@@ -174,7 +174,10 @@ pub fn collect_subagent_prefixes_from_summaries_db(db_path: &Path) -> Vec<String
                 let slice = std::slice::from_raw_parts(txt_ptr, len as usize);
                 if let Ok(s) = std::str::from_utf8(slice) {
                     let trimmed = s.trim();
-                    if trimmed.len() >= 8 {
+                    if trimmed.len() >= 8
+                        && trimmed.is_char_boundary(8)
+                        && trimmed.as_bytes()[..8].iter().all(|b| b.is_ascii_hexdigit())
+                    {
                         out.push(trimmed[..8].to_ascii_lowercase());
                     }
                 }
@@ -311,7 +314,36 @@ pub fn decode_proto_timestamp_iso(meta_bytes: &[u8]) -> String {
     String::new()
 }
 
-/// [ZH] 原生零子进程解码单帧 Antigravity Protobuf Step BLOB（精确匹配 `step_type` 14 用户帧与 15 助手思维链/工具/回复帧）
+fn encode_base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut i = 0usize;
+    while i + 3 <= bytes.len() {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+        i += 3;
+    }
+    let rem = bytes.len() - i;
+    if rem == 1 {
+        let n = (bytes[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+/// [ZH] 原生零子进程解码单帧 Antigravity Protobuf Step BLOB（精确匹配 `step_type` 14 用户帧+媒体附件与 15 助手思维链/工具/回复帧）
 pub fn decode_single_agy_step_blob(step_type: i64, blob: &[u8]) -> Option<JsonValue> {
     if blob.is_empty() {
         return None;
@@ -328,6 +360,7 @@ pub fn decode_single_agy_step_blob(step_type: i64, blob: &[u8]) -> Option<JsonVa
 
     if step_type == 14 {
         let mut raw_user = String::new();
+        let mut media_items: Vec<JsonValue> = Vec::new();
         for f in &top_fields {
             if let ProtoField::Bytes { field_no: 19, data } = f {
                 let mut fallback_chunk = String::new();
@@ -336,9 +369,8 @@ pub fn decode_single_agy_step_blob(step_type: i64, blob: &[u8]) -> Option<JsonVa
                         ProtoField::Bytes {
                             field_no: 2,
                             data: ubytes,
-                        } if !ubytes.is_empty() => {
+                        } if raw_user.is_empty() && !ubytes.is_empty() => {
                             raw_user = String::from_utf8_lossy(ubytes).into_owned();
-                            break;
                         }
                         ProtoField::Bytes {
                             field_no: 1,
@@ -357,6 +389,72 @@ pub fn decode_single_agy_step_blob(step_type: i64, blob: &[u8]) -> Option<JsonVa
                                 }
                             }
                         }
+                        ProtoField::Bytes {
+                            field_no: 9,
+                            data: mbytes,
+                        } if !mbytes.is_empty() && media_items.len() < 24 => {
+                            let mut mime_type = String::new();
+                            let mut file_name = String::new();
+                            let mut uri = String::new();
+                            let mut inline_thumb: Option<&[u8]> = None;
+                            for mf in parse_proto_fields(mbytes) {
+                                match mf {
+                                    ProtoField::Bytes { field_no: 1, data: b } if !b.is_empty() => {
+                                        mime_type = String::from_utf8_lossy(b).trim().to_string();
+                                    }
+                                    ProtoField::Bytes { field_no: 4, data: b } if !b.is_empty() => {
+                                        file_name = String::from_utf8_lossy(b).trim().to_string();
+                                    }
+                                    ProtoField::Bytes { field_no: 5, data: b } if !b.is_empty() => {
+                                        uri = String::from_utf8_lossy(b).trim().to_string();
+                                    }
+                                    ProtoField::Bytes { field_no: 6, data: b }
+                                        if !b.is_empty() && b.len() <= 512 * 1024 =>
+                                    {
+                                        inline_thumb = Some(b);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let clean_path = uri
+                                .strip_prefix("file://")
+                                .unwrap_or(&uri)
+                                .trim()
+                                .to_string();
+                            if !clean_path.is_empty() || inline_thumb.is_some() {
+                                let mut m_obj = BTreeMap::new();
+                                let eff_mime = if mime_type.is_empty() {
+                                    "image/png".to_string()
+                                } else {
+                                    mime_type
+                                };
+                                let eff_name = if !file_name.is_empty() {
+                                    file_name
+                                } else if !clean_path.is_empty() {
+                                    Path::new(&clean_path)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("attachment")
+                                        .to_string()
+                                } else {
+                                    "image.png".to_string()
+                                };
+                                m_obj.insert("name".to_string(), JsonValue::Str(eff_name));
+                                m_obj.insert("mimeType".to_string(), JsonValue::Str(eff_mime.clone()));
+                                if !clean_path.is_empty() {
+                                    m_obj.insert("path".to_string(), JsonValue::Str(clean_path));
+                                }
+                                if let Some(tb) = inline_thumb {
+                                    let data_url = format!(
+                                        "data:{};base64,{}",
+                                        eff_mime,
+                                        encode_base64_standard(tb)
+                                    );
+                                    m_obj.insert("dataUrl".to_string(), JsonValue::Str(data_url));
+                                }
+                                media_items.push(JsonValue::Object(m_obj));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -365,13 +463,16 @@ pub fn decode_single_agy_step_blob(step_type: i64, blob: &[u8]) -> Option<JsonVa
                 }
             }
         }
-        if raw_user.is_empty() {
+        if raw_user.is_empty() && media_items.is_empty() {
             return None;
         }
         let mut obj = BTreeMap::new();
         obj.insert("stepType".to_string(), JsonValue::Number(14.0));
         obj.insert("timestamp".to_string(), JsonValue::Str(step_ts));
         obj.insert("rawUser".to_string(), JsonValue::Str(raw_user));
+        if !media_items.is_empty() {
+            obj.insert("media".to_string(), JsonValue::Array(media_items));
+        }
         return Some(JsonValue::Object(obj));
     }
 

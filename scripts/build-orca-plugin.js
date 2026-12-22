@@ -594,7 +594,7 @@ function writeOrcaPluginToDisk({ outDir = PLUGIN_DIR } = {}) {
     if (fs.existsSync(rootDs)) fs.rmSync(rootDs, { force: true });
     if (fs.existsSync(outDir)) {
       for (const name of fs.readdirSync(outDir)) {
-        if (name === ".DS_Store" || /^Screenshot\s+.*\.(?:png|jpg|jpeg)$/i.test(name)) {
+        if (name === ".DS_Store" || name.includes(".mhh-tmp.") || /^Screenshot\s+.*\.(?:png|jpg|jpeg)$/i.test(name)) {
           fs.rmSync(path.join(outDir, name), { force: true });
         }
       }

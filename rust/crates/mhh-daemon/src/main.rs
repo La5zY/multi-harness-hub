@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -46,6 +46,8 @@ struct DaemonState {
     total_requests: AtomicU64,
     // 严格限制在 48 条 / 768 KiB 以内的极薄共享元数据缓存，彻底杜绝缓存膨胀
     ring_cache: Mutex<BoundedByteCache<String, String>>,
+    // 串行化跨 IDE SQLite 对齐写事务，彻底消除 VS Code 与 Orca 并发调用导致的 SQLITE_BUSY 争用
+    reconcile_mutex: Mutex<()>,
 }
 
 impl DaemonState {
@@ -56,6 +58,7 @@ impl DaemonState {
             active_clients: AtomicUsize::new(0),
             total_requests: AtomicU64::new(0),
             ring_cache: Mutex::new(BoundedByteCache::new(48, 768 * 1024)),
+            reconcile_mutex: Mutex::new(()),
         }
     }
 }
@@ -351,6 +354,7 @@ fn handle_rpc_request(state: &DaemonState, req: &JsonValue) -> Result<JsonValue,
             )))
         }
         "reconcile_ecosystem_dbs" => {
+            let _guard = state.reconcile_mutex.lock().ok();
             let payload_str = params
                 .map(|p| p.to_json_string())
                 .unwrap_or_else(|| "{}".to_string());
@@ -389,11 +393,21 @@ fn serve_client(stream: UnixStream, state: Arc<DaemonState>) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
     if let Ok(mut writer) = stream.try_clone() {
-        let reader = BufReader::with_capacity(16 * 1024, stream);
-        for line_res in reader.lines() {
-            let Ok(line) = line_res else {
+        const MAX_RPC_FRAME_BYTES: usize = 16 * 1024 * 1024;
+        let mut reader = BufReader::with_capacity(16 * 1024, stream);
+        let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
+        loop {
+            raw_buf.clear();
+            let read_res = (&mut reader)
+                .take((MAX_RPC_FRAME_BYTES + 1) as u64)
+                .read_until(b'\n', &mut raw_buf);
+            let Ok(n) = read_res else {
                 break;
             };
+            if n == 0 || raw_buf.len() > MAX_RPC_FRAME_BYTES {
+                break;
+            }
+            let line = String::from_utf8_lossy(&raw_buf);
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;

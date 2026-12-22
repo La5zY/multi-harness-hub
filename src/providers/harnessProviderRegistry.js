@@ -20,8 +20,16 @@ const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../
 const rustBridge = require("../core/rustBridge");
 const {
   resolveInspectorCompanionDir,
+  resolveInspectorLiveRunPath,
+  resolveCompanionPulsePath,
+  removeCompanionSessionArtifacts,
   listCompanionSessionOverlays,
 } = require("../core/companionTurnsStore");
+const {
+  resolvePromptQueueStorePath,
+  clearSessionPromptQueue,
+} = require("../core/promptQueueStore");
+const { materializeNaturalWorkflow } = require("../core/naturalWorkflowOrchestrator");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
@@ -385,12 +393,17 @@ class ProviderRegistry {
     const wtTok = statToken(resolveWorktreePlacementsPath(this._baseHome));
     const delTok = statToken(resolveDeletedSessionsStorePath(this._baseHome));
     const metaOvTok = statToken(resolveSessionMetaOverridesPath(this._baseHome));
+    const compDirTok = statToken(resolveInspectorCompanionDir(this._baseHome));
+    const liveRunTok = statToken(resolveInspectorLiveRunPath(this._baseHome));
+    const compPulseTok = statToken(resolveCompanionPulsePath(this._baseHome));
+    const queueTok = statToken(resolvePromptQueueStorePath(this._baseHome));
+    const liveTick = liveRunTok !== "0" ? `:${Math.floor(Date.now() / 2500)}` : "";
     const foldersTok = (this._folderFingerprintPaths || []).map(statToken).join(",");
     return (
       this.list(enabledIds)
         .map((p) => `${p.id}:${p.computeFingerprint()}`)
         .join("||") +
-      `||groups:${groupsTok}||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||del:${delTok}||meta:${metaOvTok}||folders:${foldersTok}`
+      `||groups:${groupsTok}||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||del:${delTok}||meta:${metaOvTok}||comp:${compDirTok}:${liveRunTok}${liveTick}:${compPulseTok}||queue:${queueTok}||folders:${foldersTok}`
     );
   }
 
@@ -669,7 +682,9 @@ class ProviderRegistry {
       }
       const ov = getSessionMetaOverride({ harness: s.harness, sessionId: s.id, baseHome: this._baseHome });
       if (!ov) return s;
-      if (ov.archived === true) return null;
+      if (ov.archived === true && (Number(s.updatedAt) || 0) <= (Number(ov.updatedAt) || 0) + 1000) {
+        return null;
+      }
       return {
         ...s,
         ...(typeof ov.title === "string" && ov.title.trim() ? { title: ov.title.trim() } : {}),
@@ -1039,10 +1054,22 @@ class ProviderRegistry {
     return this._routeSession(p, "launch", vscodeApi, bridge, options);
   }
 
-  // 向指定模型发送提示词（支持复用持久会话 ID 或自动创建新对话）
+  // 向指定模型发送提示词（支持复用持久会话 ID 或自动创建新对话；若包含自然语言多智能体分工意图则自动物化 Workflow DAG）
   async sendPrompt(harnessId, vscodeApi, bridge, options = {}) {
     const p = this.get(harnessId);
     if (!p) return { ok: false, error: `Unknown harness: ${harnessId}` };
+    if (!options.skipNaturalWorkflow && options.projectPath && options.prompt) {
+      try {
+        materializeNaturalWorkflow({
+          prompt: String(options.prompt || ""),
+          currentHarness: harnessId,
+          currentSessionId: String(options.sessionId || ""),
+          projectPath: String(options.projectPath || ""),
+          projectName: String(options.projectName || ""),
+          baseHome: this._baseHome,
+        });
+      } catch {}
+    }
     return this._routeSession(p, "sendPrompt", vscodeApi, bridge, options);
   }
 
@@ -1244,10 +1271,20 @@ class ProviderRegistry {
       sessionId: sid,
       baseHome: this._baseHome,
     });
+    removeCompanionSessionArtifacts(params.harness, sid, this._baseHome);
+    clearSessionPromptQueue({
+      sessionKey: `${params.harness}:${sid}`,
+      baseHome: this._baseHome,
+    });
     for (const extraId of extraIds) {
       clearSessionOverride({
         harness: params.harness,
         sessionId: extraId,
+        baseHome: this._baseHome,
+      });
+      removeCompanionSessionArtifacts(params.harness, extraId, this._baseHome);
+      clearSessionPromptQueue({
+        sessionKey: `${params.harness}:${extraId}`,
         baseHome: this._baseHome,
       });
     }

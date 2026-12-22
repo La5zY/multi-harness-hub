@@ -55,6 +55,43 @@ const { listCompanionSessionOverlays } = require("../../src/core/companionTurnsS
 
 const SHORT_HARNESS = { antigravity: "AGY", codex: "Codex", claude: "Claude" };
 
+const BLOCKED_LOCAL_READ_RE =
+  /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.npmrc|\.netrc|id_rsa|id_ed25519|Library\/Keychains)(?:\/|$)/i;
+
+function isAllowedGatewayFileRead(realPath, baseHome = HOME) {
+  if (!realPath || !path.isAbsolute(realPath)) return false;
+  const norm = String(realPath).replace(/\\/g, "/");
+  if (BLOCKED_LOCAL_READ_RE.test(norm) || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(norm)) {
+    return false;
+  }
+  if (norm.startsWith("/etc/") || norm.startsWith("/private/etc/") || norm.startsWith("/var/root/")) {
+    return false;
+  }
+  const normHome = String(baseHome || HOME).replace(/\\/g, "/").replace(/\/+$/, "");
+  const normTmp = String(os.tmpdir()).replace(/\\/g, "/").replace(/\/+$/, "");
+  return (
+    (normHome && (norm === normHome || norm.startsWith(`${normHome}/`) || norm.startsWith(`/private${normHome}/`))) ||
+    (normTmp && (norm === normTmp || norm.startsWith(`${normTmp}/`) || norm.startsWith(`/private${normTmp}/`))) ||
+    norm.startsWith("/tmp/") ||
+    norm.startsWith("/private/tmp/") ||
+    norm.startsWith("/Volumes/")
+  );
+}
+
+function sniffImageMimeFromMagicBytes(bytes) {
+  if (!bytes || bytes.length < 12) return "";
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
+  if (
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return "";
+}
+
 // 将项目微观多智能体 Workflow DAG 状态精准映射为 Orca 原生宏观「工作区板」四列生命周期（todo / in-progress / in-review / completed）
 function projectWorkflowToOrcaWorkspaceStage(tb, projActivityState = "") {
   const tasks = Array.isArray(tb?.tasks) ? tb.tasks : [];
@@ -1138,6 +1175,11 @@ async function startEmbeddedOrcaPrism({
         res.end(JSON.stringify({ ok: true, exists: false, isFile: false, isDirectory: false, realPath }));
         return;
       }
+      if (!isAllowedGatewayFileRead(realPath, baseHome)) {
+        res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Protected credential or system path blocked" }));
+        return;
+      }
       const isFile = Boolean(st?.isFile() && !st?.isDirectory());
       const isDirectory = Boolean(st?.isDirectory());
       const ext = path.extname(realPath).replace(/^\./, "").toLowerCase();
@@ -1179,7 +1221,7 @@ async function startEmbeddedOrcaPrism({
       if (kind === "image" && (Number(st.size) || 0) <= 25 * 1024 * 1024) {
         try {
           let bytes = null;
-          let resolvedMime = imageMimeMap[ext] || "";
+          let resolvedMime = "";
           if (process.platform === "darwin" && /^(?:heic|heif|tif|tiff)$/i.test(ext) && fs.existsSync("/usr/bin/sips")) {
             const cacheHash = crypto
               .createHash("sha1")
@@ -1188,12 +1230,14 @@ async function startEmbeddedOrcaPrism({
               .slice(0, 16);
             const tmpPng = path.join(os.tmpdir(), `mhh-img-preview-${cacheHash}.png`);
             if (!fs.existsSync(tmpPng)) {
-              try {
-                execFileSync("/usr/bin/sips", ["-s", "format", "png", realPath, "--out", tmpPng], {
-                  stdio: "ignore",
-                  timeout: 6000,
-                });
-              } catch {}
+              await new Promise((resolve) => {
+                execFile(
+                  "/usr/bin/sips",
+                  ["-s", "format", "png", realPath, "--out", tmpPng],
+                  { timeout: 6000 },
+                  () => resolve()
+                );
+              });
             }
             if (fs.existsSync(tmpPng)) {
               bytes = fs.readFileSync(tmpPng);
@@ -1203,17 +1247,8 @@ async function startEmbeddedOrcaPrism({
           if (!bytes) {
             bytes = fs.readFileSync(realPath);
           }
-          if (!resolvedMime && bytes.length >= 12) {
-            if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) resolvedMime = "image/png";
-            else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) resolvedMime = "image/jpeg";
-            else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) resolvedMime = "image/gif";
-            else if (
-              bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
-              bytes.subarray(8, 12).toString("ascii") === "WEBP"
-            ) {
-              resolvedMime = "image/webp";
-            }
-          }
+          // 优先以真实文件魔数（PNG / JPEG / GIF / WEBP）判定 MIME，彻底消除扩展名与编码不一致导致的图片裂开
+          resolvedMime = resolvedMime || sniffImageMimeFromMagicBytes(bytes) || imageMimeMap[ext] || "";
           if (resolvedMime) {
             res.writeHead(200, {
               "Content-Type": resolvedMime,
@@ -1374,9 +1409,14 @@ async function startEmbeddedOrcaPrism({
           return;
         }
         const realPath = fs.realpathSync.native ? fs.realpathSync.native(targetPath) : fs.realpathSync(targetPath);
+        if (!isAllowedGatewayFileRead(realPath, baseHome)) {
+          res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Protected credential or system path blocked" }));
+          return;
+        }
         const st = fs.statSync(realPath);
         const ext = path.extname(realPath).replace(/^\./, "").toLowerCase();
-        const isImg = ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp"].includes(ext);
+        const isImg = ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp", "heic", "heif"].includes(ext);
 
         if (payload.dryRun === true) {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
@@ -1664,9 +1704,19 @@ async function startEmbeddedOrcaPrism({
           else if (sessions.some((s) => s.activityState === "unread")) projAct = "unread";
 
           let wfProjection = { stage: "", summary: "", revision: "", total: 0, done: 0 };
+          let wfGoal = "";
+          let wfTasks = [];
           try {
             const tb = getProjectTaskBoard({ projectPath: p.path, projectName: p.name, baseHome });
             wfProjection = projectWorkflowToOrcaWorkspaceStage(tb, projAct);
+            wfGoal = String(tb?.goal || "");
+            wfTasks = (Array.isArray(tb?.tasks) ? tb.tasks : []).slice(0, 6).map((t) => ({
+              id: t.id,
+              title: t.title,
+              assignee: t.assignee || "antigravity",
+              status: t.status || "todo",
+              linkedSessionId: t.linkedSessionId || "",
+            }));
           } catch {}
 
           let hasSharedMemory = false;
@@ -1713,6 +1763,8 @@ async function startEmbeddedOrcaPrism({
             workflowStage: wfProjection.stage,
             workflowSummary: wfProjection.summary,
             workflowRevision: wfProjection.revision,
+            workflowGoal: wfGoal,
+            workflowTasks: wfTasks,
             sessionCount: (p.sessions || []).length,
             updatedAt: Math.max(0, ...sessions.map((s) => Number(s.updatedAt) || 0)),
             sessions,
@@ -2087,6 +2139,10 @@ async function startEmbeddedOrcaPrism({
               ? controller.getRuntimeModelEffortState()
               : null,
           promptQueues: promptQueuesBySessionKey,
+          activeInspectorSessionKeys:
+            typeof controller.getActiveInspectorSessionKeys === "function"
+              ? controller.getActiveInspectorSessionKeys()
+              : [],
           composerDrafts: readPersistedComposerDrafts(),
           paperSignal: readPaperDeepReadSignal(baseHome),
           projects: realProjects,
@@ -2869,8 +2925,9 @@ async function startEmbeddedOrcaPrism({
     }
 
     if (browserClient && activeDevToolsSig === sig) {
+      const liveClient = browserClient;
       try {
-        const { targetInfos } = await browserClient.send("Target.getTargets", {});
+        const { targetInfos } = await liveClient.send("Target.getTargets", {});
         const liveMainIds = new Set(
           (targetInfos || []).filter(isOrcaMainWorkbenchTarget).map((t) => t.targetId)
         );
@@ -2879,7 +2936,7 @@ async function startEmbeddedOrcaPrism({
             attachedTargets.delete(tid);
             scriptIdsByTarget.delete(tid);
             if (sid) {
-              await browserClient.send("Target.detachFromTarget", { sessionId: sid }).catch(() => {});
+              await liveClient.send("Target.detachFromTarget", { sessionId: sid }).catch(() => {});
             }
           }
         }
@@ -2887,7 +2944,7 @@ async function startEmbeddedOrcaPrism({
           if (!isOrcaMainWorkbenchTarget(t)) continue;
           if (attachedTargets.has(t.targetId)) {
             const sid = attachedTargets.get(t.targetId);
-            const probe = await browserClient
+            const probe = await liveClient
               .send(
                 "Runtime.evaluate",
                 {
@@ -2900,7 +2957,7 @@ async function startEmbeddedOrcaPrism({
               .catch(() => null);
             const val = probe?.result?.value;
             if (val && val.enabled === false) {
-              await detachAndTeardownTarget(browserClient, sid, t.targetId);
+              await detachAndTeardownTarget(liveClient, sid, t.targetId);
               continue;
             }
             if (ownerKind === "standalone-daemon" && val?.active && val.activeOwner === "embedded-plugin") {
@@ -2912,12 +2969,12 @@ async function startEmbeddedOrcaPrism({
               const prevScriptId = scriptIdsByTarget.get(t.targetId);
               if (prevScriptId) {
                 scriptIdsByTarget.delete(t.targetId);
-                await browserClient
+                await liveClient
                   .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: prevScriptId }, sid)
                   .catch(() => {});
               }
               const expr = buildClientBootstrapExpression();
-              const added = await browserClient
+              const added = await liveClient
                 .send("Page.addScriptToEvaluateOnNewDocument", { source: expr }, sid)
                 .catch(() => null);
               if (added?.identifier) scriptIdsByTarget.set(t.targetId, added.identifier);
@@ -2927,14 +2984,14 @@ async function startEmbeddedOrcaPrism({
                 ownerKind,
                 buildHash: expectedBuildHash,
               })});`;
-              await browserClient.send("Runtime.evaluate", { expression: hotswapExpr, awaitPromise: false }, sid).catch(() => {});
+              await liveClient.send("Runtime.evaluate", { expression: hotswapExpr, awaitPromise: false }, sid).catch(() => {});
               continue;
             }
             if (!val || val.active !== expectedActiveKey) {
               const prevScriptId = scriptIdsByTarget.get(t.targetId);
               if (prevScriptId) {
                 scriptIdsByTarget.delete(t.targetId);
-                await browserClient
+                await liveClient
                   .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: prevScriptId }, sid)
                   .catch(() => {});
               }
@@ -2943,18 +3000,18 @@ async function startEmbeddedOrcaPrism({
               continue;
             }
           }
-          const attached = await browserClient
+          const attached = await liveClient
             .send("Target.attachToTarget", { targetId: t.targetId, flatten: true })
             .catch(() => null);
           if (attached?.sessionId) {
-            await injectIntoPageSession(browserClient, attached.sessionId, t.targetId);
+            await injectIntoPageSession(liveClient, attached.sessionId, t.targetId);
           }
         }
         if (attachedTargets.size > 0) bareOrcaChecked = false;
         return { attachedCount: attachedTargets.size, port: info.port };
       } catch {
-        const deadClient = browserClient;
-        browserClient = null;
+        const deadClient = browserClient === liveClient ? browserClient : liveClient;
+        if (browserClient === liveClient) browserClient = null;
         if (deadClient) {
           try {
             deadClient.close();
@@ -3005,15 +3062,26 @@ async function startEmbeddedOrcaPrism({
   let watchTimer = null;
   let fsWatcherDisposable = null;
   let lastDiskPulseSig = computeCrossHarnessDiskPulse();
+  let lastDiskPulsePollAt = 0;
   let lastOrcaPanesSig = "";
   let lastOrcaPanesPollAt = 0;
   let lastCdpReconcileAt = 0;
   async function checkExternalSyncPulse() {
     if (stopped || sseClients.size === 0) return;
     try {
-      const nextPulse = computeCrossHarnessDiskPulse();
       const now = Date.now();
-      if (now - lastOrcaPanesPollAt >= 2200) {
+      const hasActiveTurn =
+        (typeof controller.getActiveInspectorSessionKeys === "function" &&
+          controller.getActiveInspectorSessionKeys().length > 0) ||
+        (controller.state.orcaPanes || []).some((p) => p.state === "working");
+      // 当内核 FSEvents 已挂载且当前无运行中任务时，将兜底 stat 轮询与 `orca worktree ps` 节流至 3.2s / 8s，将空闲 CPU 压降至 < 0.5%
+      const pulseInterval = fsWatcherDisposable && !hasActiveTurn ? 3200 : 950;
+      if (now - lastDiskPulsePollAt < pulseInterval) return;
+      lastDiskPulsePollAt = now;
+
+      const nextPulse = computeCrossHarnessDiskPulse();
+      const panesInterval = hasActiveTurn ? 2200 : 8000;
+      if (now - lastOrcaPanesPollAt >= panesInterval) {
         lastOrcaPanesPollAt = now;
         await controller.refreshOrcaPanes();
       }

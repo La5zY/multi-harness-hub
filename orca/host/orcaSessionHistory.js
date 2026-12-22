@@ -42,7 +42,7 @@ const VERIFIED_FILES_TTL_MS = 5000;
 const payloadMemoByStatKey = new Map();
 const verifiedFilesMemo = new Map();
 
-const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif|heic|heif|tiff?)$/i;
 
 // 归一化单条历史用户消息携带的本地/内联附件记录（兼容 Antigravity `media` + `<ADDITIONAL_METADATA>`、Codex `images`/`local_images`/`input_image`、Claude `image`/`document`）
 function normalizeTurnAttachmentEntry(rawItem) {
@@ -567,7 +567,7 @@ function hydrateTruncatedAntigravitySteps(compactFilePath, turns) {
 
 function classifyFileBadgeAndKind(ext = "") {
   const e = String(ext || "").toLowerCase();
-  if (["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "ico"].includes(e)) {
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff"].includes(e)) {
     return { fileKind: "image", badge: "IMG" };
   }
   if (["md", "mdx", "markdown"].includes(e)) return { fileKind: "doc", badge: "MD" };
@@ -758,13 +758,27 @@ function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = ""
     });
   };
 
-  const commitDecodedUserStep = (rawUser, stepTs) => {
+  const attachmentListSig = (atts) =>
+    Array.isArray(atts) && atts.length > 0
+      ? atts.map((a) => a?.path || (a?.dataUrl ? a.dataUrl.slice(0, 64) : a?.name || "")).join("|")
+      : "";
+
+  const commitDecodedUserStep = (rawUser, stepTs, extraMedia = null) => {
     const cleaned = cleanConversationUserTurn(rawUser);
-    const dbAtts = extractTurnAttachmentsFromRecord("antigravity", null, rawUser);
+    const fakeRec = Array.isArray(extraMedia) && extraMedia.length > 0 ? { media: extraMedia } : null;
+    const dbAtts = extractTurnAttachmentsFromRecord("antigravity", fakeRec, rawUser);
     if (cleaned || dbAtts.length > 0) {
       flushThinkingOnly();
       const prev = turns.at(-1);
-      if (!prev || prev.role !== "user" || prev.body !== cleaned) {
+      const sameEmptyWithDiffAtts =
+        !cleaned &&
+        prev?.role === "user" &&
+        !prev.body &&
+        dbAtts.length > 0 &&
+        Array.isArray(prev.attachments) &&
+        prev.attachments.length > 0 &&
+        attachmentListSig(prev.attachments) !== attachmentListSig(dbAtts);
+      if (!prev || prev.role !== "user" || prev.body !== cleaned || sameEmptyWithDiffAtts) {
         turns.push({
           role: "user",
           body: cleaned,
@@ -806,7 +820,7 @@ function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = ""
       const stepType = Number(st?.stepType);
       const stepTs = String(st?.timestamp || "");
       if (stepType === 14) {
-        commitDecodedUserStep(String(st?.rawUser || ""), stepTs);
+        commitDecodedUserStep(String(st?.rawUser || ""), stepTs, Array.isArray(st?.media) ? st.media : null);
       } else if (stepType === 15) {
         if (stepTs) pendingTimestamp = stepTs;
         if (Array.isArray(st?.thoughts)) {
@@ -833,27 +847,47 @@ function extractTurnsFromAntigravitySqliteDb(dbPath, maxTurns = 80, baseDir = ""
       const stepType = Number(row.step_type);
       if (stepType === 14) {
         let rawUser = "";
+        const jsMedia = [];
         for (const f of topFields) {
           if (f.fieldNo === 19 && f.wireType === 2 && f.bytes) {
             let fallbackChunk = "";
             for (const uf of parseProtoWireFields(f.bytes)) {
-              if (uf.fieldNo === 2 && uf.wireType === 2 && uf.bytes) {
+              if (uf.fieldNo === 2 && uf.wireType === 2 && uf.bytes && !rawUser) {
                 rawUser = uf.bytes.toString("utf8");
-                break;
-              }
-              if (uf.fieldNo === 1 && uf.wireType === 2 && uf.bytes && !fallbackChunk) {
+              } else if (uf.fieldNo === 1 && uf.wireType === 2 && uf.bytes && !fallbackChunk) {
                 for (const cf of parseProtoWireFields(uf.bytes)) {
                   if (cf.fieldNo === 1 && cf.wireType === 2 && cf.bytes) {
                     fallbackChunk = cf.bytes.toString("utf8");
                     break;
                   }
                 }
+              } else if (uf.fieldNo === 9 && uf.wireType === 2 && uf.bytes && jsMedia.length < 24) {
+                let mimeType = "";
+                let fileName = "";
+                let uri = "";
+                let thumbBuf = null;
+                for (const mf of parseProtoWireFields(uf.bytes)) {
+                  if (mf.fieldNo === 1 && mf.wireType === 2 && mf.bytes) mimeType = mf.bytes.toString("utf8").trim();
+                  else if (mf.fieldNo === 4 && mf.wireType === 2 && mf.bytes) fileName = mf.bytes.toString("utf8").trim();
+                  else if (mf.fieldNo === 5 && mf.wireType === 2 && mf.bytes) uri = mf.bytes.toString("utf8").trim();
+                  else if (mf.fieldNo === 6 && mf.wireType === 2 && mf.bytes && mf.bytes.length <= 512 * 1024) thumbBuf = mf.bytes;
+                }
+                const cleanUri = uri.replace(/^file:\/\//i, "").trim();
+                if (cleanUri || thumbBuf) {
+                  const effMime = mimeType || "image/png";
+                  jsMedia.push({
+                    name: fileName || (cleanUri ? path.basename(cleanUri) : "image.png"),
+                    mimeType: effMime,
+                    ...(cleanUri ? { path: cleanUri } : {}),
+                    ...(thumbBuf ? { dataUrl: `data:${effMime};base64,${thumbBuf.toString("base64")}` } : {}),
+                  });
+                }
               }
             }
             if (!rawUser && fallbackChunk) rawUser = fallbackChunk;
           }
         }
-        commitDecodedUserStep(rawUser, stepTs);
+        commitDecodedUserStep(rawUser, stepTs, jsMedia);
       } else if (stepType === 15) {
         if (stepTs) pendingTimestamp = stepTs;
         let rawReply = "";
@@ -1175,6 +1209,26 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
           body = stripVendorInternalMarkup(norm.body).trim();
         }
         timestamp = norm.timestamp || "";
+      } else {
+        // 保留纯图片/纯附件（无文字正文）的用户轮次，防止 normalizeHistoryEntry({ messagesOnly: true }) 将其静默丢弃
+        const isRawUserRecord =
+          (session.harness === "antigravity" && record?.type === "USER_INPUT") ||
+          (session.harness === "codex" &&
+            ((record?.type === "response_item" && record?.payload?.role === "user") ||
+              (record?.type === "event_msg" && record?.payload?.type === "user_message"))) ||
+          (session.harness === "claude" && (record?.type === "user" || record?.message?.role === "user"));
+        if (isRawUserRecord) {
+          turnAttachments = extractTurnAttachmentsFromRecord(
+            session.harness,
+            record,
+            typeof record?.content === "string" ? record.content : ""
+          );
+          if (turnAttachments.length > 0) {
+            role = "user";
+            body = "";
+            timestamp = String(record?.timestamp || record?.created_at || "");
+          }
+        }
       }
     }
 
@@ -1183,7 +1237,19 @@ function extractRecentConversationTurns(session, resolvedFilePath = "", maxTurns
     if (role === "user") {
       flushThinkingOnlyTurnIfNeeded();
       const prev = turns.at(-1);
-      if (prev && prev.role === "user" && prev.body === body) {
+      const attKey = (arr) =>
+        Array.isArray(arr) && arr.length > 0
+          ? arr.map((a) => a?.path || (a?.dataUrl ? a.dataUrl.slice(0, 64) : a?.name || "")).join("|")
+          : "";
+      const diffImageOnly =
+        !body &&
+        prev?.role === "user" &&
+        !prev.body &&
+        turnAttachments.length > 0 &&
+        Array.isArray(prev.attachments) &&
+        prev.attachments.length > 0 &&
+        attKey(prev.attachments) !== attKey(turnAttachments);
+      if (prev && prev.role === "user" && prev.body === body && !diffImageOnly) {
         if (turnAttachments.length > 0 && (!prev.attachments || prev.attachments.length === 0)) {
           prev.attachments = turnAttachments;
         }

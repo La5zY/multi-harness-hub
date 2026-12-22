@@ -14,6 +14,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { readFileTailUtf8 } = require("./fileChangeCache");
+const { atomicWriteTextSync, withFileLockSync } = require("./fileStore");
 const { HOME } = require("./workspacePaths");
 
 const MAX_COMPANION_TAIL_BYTES = 4 * 1024 * 1024;
@@ -33,6 +34,7 @@ function isLiveProcessPid(pid) {
 
 let _overlayCacheKey = "";
 let _overlayCacheMap = new Map();
+let _overlayHasLiveRuns = false;
 
 function resolveInspectorCompanionDir(baseHome = HOME) {
   return path.join(baseHome || HOME, ".multi-harness-hub", "orca-inspector-turns");
@@ -55,9 +57,10 @@ function resolveCompanionPulsePath(baseHome = HOME) {
 function writeJsonAtomic(filePath, value) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(value) + "\n", { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+  atomicWriteTextSync(filePath, JSON.stringify(value) + "\n", {
+    defaultMode: 0o600,
+    preserveExistingMode: false,
+  });
 }
 
 function touchCompanionPulse(sessionKey, baseHome = HOME) {
@@ -110,40 +113,53 @@ function readInspectorCompanionTurns(harness, sessionId, baseHome = HOME) {
   }
 }
 
+function filterActiveLiveRunsObject(runs, now = Date.now()) {
+  const src = runs && typeof runs === "object" ? runs : {};
+  const active = {};
+  let prunedZombie = false;
+  for (const [k, rec] of Object.entries(src)) {
+    if (!rec || typeof rec !== "object") {
+      prunedZombie = true;
+      continue;
+    }
+    const updated = Number(rec.updatedAtMs || rec.startedAtMs) || 0;
+    const ownerPid = Number(rec.ownerPid) || 0;
+    const childPid = Number(rec.childPid) || 0;
+    const maxAge = ownerPid > 1 ? LIVE_RUN_MAX_AGE_MS : LEGACY_PIDLESS_MAX_AGE_MS;
+    const ageOk = updated > 0 && now - updated <= maxAge;
+    const ownerOk = ownerPid <= 1 || isLiveProcessPid(ownerPid);
+    const childOk = childPid <= 1 || isLiveProcessPid(childPid);
+    if (ageOk && ownerOk && childOk) {
+      active[k] = rec;
+    } else {
+      prunedZombie = true;
+    }
+  }
+  return { active, prunedZombie };
+}
+
 function readInspectorLiveRuns(baseHome = HOME) {
   const fp = resolveInspectorLiveRunPath(baseHome);
   if (!fs.existsSync(fp)) return {};
   try {
     const raw = fs.readFileSync(fp, "utf8");
     const parsed = raw ? JSON.parse(raw) : null;
-    const runs = parsed && typeof parsed.runs === "object" && parsed.runs ? parsed.runs : {};
     const now = Date.now();
-    const active = {};
-    let prunedZombie = false;
-    for (const [k, rec] of Object.entries(runs)) {
-      if (!rec || typeof rec !== "object") {
-        prunedZombie = true;
-        continue;
-      }
-      const updated = Number(rec.updatedAtMs || rec.startedAtMs) || 0;
-      const ownerPid = Number(rec.ownerPid) || 0;
-      const childPid = Number(rec.childPid) || 0;
-      const maxAge = ownerPid > 1 ? LIVE_RUN_MAX_AGE_MS : LEGACY_PIDLESS_MAX_AGE_MS;
-      const ageOk = updated > 0 && now - updated <= maxAge;
-      const ownerOk = ownerPid <= 1 || isLiveProcessPid(ownerPid);
-      const childOk = childPid <= 1 || isLiveProcessPid(childPid);
-      if (ageOk && ownerOk && childOk) {
-        active[k] = rec;
-      } else {
-        prunedZombie = true;
-      }
-    }
+    const { active, prunedZombie } = filterActiveLiveRunsObject(parsed?.runs, now);
     if (prunedZombie) {
       try {
-        writeJsonAtomic(fp, {
-          version: 1,
-          updatedAt: now,
-          runs: active,
+        withFileLockSync(fp, () => {
+          if (!fs.existsSync(fp)) return;
+          const latestRaw = fs.readFileSync(fp, "utf8");
+          const latestParsed = latestRaw ? JSON.parse(latestRaw) : null;
+          const rechecked = filterActiveLiveRunsObject(latestParsed?.runs, Date.now());
+          if (rechecked.prunedZombie) {
+            writeJsonAtomic(fp, {
+              version: 1,
+              updatedAt: Date.now(),
+              runs: rechecked.active,
+            });
+          }
         });
       } catch {}
     }
@@ -156,34 +172,68 @@ function readInspectorLiveRuns(baseHome = HOME) {
 function setInspectorLiveRunState(harness, sessionId, liveStateOrNull, baseHome = HOME) {
   if (!harness || !sessionId) return false;
   const sessionKey = `${harness}:${sessionId}`;
+  const fp = resolveInspectorLiveRunPath(baseHome);
   try {
-    const current = readInspectorLiveRuns(baseHome);
-    if (!liveStateOrNull) {
-      if (!Object.prototype.hasOwnProperty.call(current, sessionKey)) return true;
-      delete current[sessionKey];
-    } else {
-      const prev = current[sessionKey] || {};
+    fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
+    return withFileLockSync(fp, () => {
+      let rawRuns = {};
+      if (fs.existsSync(fp)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+          if (parsed && typeof parsed.runs === "object" && parsed.runs) {
+            rawRuns = parsed.runs;
+          }
+        } catch {}
+      }
       const now = Date.now();
-      current[sessionKey] = {
-        ...prev,
-        ...liveStateOrNull,
-        ownerPid: Number(liveStateOrNull.ownerPid || prev.ownerPid) || process.pid,
-        harness,
-        sessionId,
-        sessionKey,
-        startedAtMs: Number(liveStateOrNull.startedAtMs || prev.startedAtMs) || now,
-        updatedAtMs: now,
-      };
-    }
-    writeJsonAtomic(resolveInspectorLiveRunPath(baseHome), {
-      version: 1,
-      updatedAt: Date.now(),
-      runs: current,
+      const { active: current } = filterActiveLiveRunsObject(rawRuns, now);
+      if (!liveStateOrNull) {
+        if (!Object.prototype.hasOwnProperty.call(rawRuns, sessionKey)) return true;
+        delete current[sessionKey];
+      } else {
+        const prev = current[sessionKey] || {};
+        current[sessionKey] = {
+          ...prev,
+          ...liveStateOrNull,
+          ownerPid: Number(liveStateOrNull.ownerPid || prev.ownerPid) || process.pid,
+          harness,
+          sessionId,
+          sessionKey,
+          startedAtMs: Number(liveStateOrNull.startedAtMs || prev.startedAtMs) || now,
+          updatedAtMs: now,
+        };
+      }
+      writeJsonAtomic(fp, {
+        version: 1,
+        updatedAt: now,
+        runs: current,
+      });
+      return true;
     });
-    return true;
   } catch {
     return false;
   }
+}
+
+function removeCompanionSessionArtifacts(harness, sessionId, baseHome = HOME) {
+  if (!harness || !sessionId) return false;
+  let removed = false;
+  for (const candId of [String(sessionId), String(sessionId).replace(/^orca-/, ""), `orca-${String(sessionId).replace(/^orca-/, "")}`]) {
+    if (!candId) continue;
+    setInspectorLiveRunState(harness, candId, null, baseHome);
+    const fp = resolveInspectorCompanionTurnsPath(harness, candId, baseHome);
+    try {
+      if (fs.existsSync(fp)) {
+        fs.unlinkSync(fp);
+        removed = true;
+      }
+    } catch {}
+  }
+  if (removed) {
+    _overlayCacheKey = "";
+    touchCompanionPulse(`${harness}:${sessionId}`, baseHome);
+  }
+  return removed;
 }
 
 function statKey(p) {
@@ -199,13 +249,17 @@ function listCompanionSessionOverlays(baseHome = HOME) {
   const dir = resolveInspectorCompanionDir(baseHome);
   const liveFile = resolveInspectorLiveRunPath(baseHome);
   const pulseFile = resolveCompanionPulsePath(baseHome);
-  const cacheSig = `${baseHome}::${statKey(dir)}::${statKey(liveFile)}::${statKey(pulseFile)}`;
+  const liveStat = statKey(liveFile);
+  const livePidTick = _overlayHasLiveRuns || liveStat !== "0:0" ? `::t${Math.floor(Date.now() / 2500)}` : "";
+  const cacheSig = `${baseHome}::${statKey(dir)}::${liveStat}::${statKey(pulseFile)}${livePidTick}`;
   if (cacheSig === _overlayCacheKey) {
     return _overlayCacheMap;
   }
 
   const map = new Map();
   const liveRuns = readInspectorLiveRuns(baseHome);
+  const liveKeys = Object.keys(liveRuns);
+  _overlayHasLiveRuns = liveKeys.length > 0;
   for (const [sessionKey, run] of Object.entries(liveRuns)) {
     const ts = Number(run.updatedAtMs || run.startedAtMs) || Date.now();
     map.set(sessionKey, {
@@ -277,5 +331,6 @@ module.exports = {
   readInspectorCompanionTurns,
   readInspectorLiveRuns,
   setInspectorLiveRunState,
+  removeCompanionSessionArtifacts,
   listCompanionSessionOverlays,
 };

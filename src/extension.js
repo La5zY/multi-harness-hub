@@ -31,7 +31,7 @@ const {
   SideChatTelemetryHud,
   showOmniSearchPalette,
 } = require("./services/hudAndSearch");
-const { invalidateGitCache } = require("./core/gitWorkspace");
+const { invalidateGitCache, invalidateGitCacheForPath } = require("./core/gitWorkspace");
 const { ensureRustCoreDaemon } = require("./core/rustBridge");
 const { onLegacyProjectBucket } = require("./core/projectFolderStore");
 const { recordPathRemap } = require("./core/fileTreeSync");
@@ -1190,7 +1190,11 @@ function activate(context) {
       }
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
-      invalidateGitCache();
+      if (doc?.uri?.scheme === "file" && doc.uri.fsPath) {
+        invalidateGitCacheForPath(doc.uri.fsPath);
+      } else {
+        invalidateGitCache();
+      }
       viewProvider.scheduleRefresh(120);
       if (isTrustedLocalWorkspace(vscode) && doc?.uri?.scheme === "file" && normalizePath(doc.uri.fsPath) === sharedRulesPath) {
         const res = syncGlobalRulesToHarnesses({ sourceFile: sharedRulesPath });
@@ -1269,9 +1273,6 @@ function activate(context) {
           bridge.promptReloadWindow(reason, { force: true }).catch(() => {});
         }
       },
-    }),
-    vscode.window.onDidChangeActiveColorTheme((theme) => {
-      syncVibrancyWithActiveTheme(theme);
     }),
     vscode.commands.registerCommand("harnessHub.enableLiquidGlass", () =>
       ensureOutOfBoxWorkbenchParity({ interactiveInstall: true })

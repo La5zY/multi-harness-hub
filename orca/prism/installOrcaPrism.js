@@ -459,6 +459,9 @@ function installLaunchAgent({ baseHome = HOME, nodeBin = "", bootstrapNow = true
         execFileSync("/bin/launchctl", ["load", "-w", plistPath], { stdio: "ignore" });
       } catch {}
     }
+    try {
+      execFileSync("/bin/launchctl", ["kickstart", "-k", `${domain}/${LAUNCH_AGENT_LABEL}`], { stdio: "ignore" });
+    } catch {}
   }
   return plistPath;
 }
@@ -495,7 +498,7 @@ async function deployOrcaPrism({
         ? "/Applications/Orca.app/Contents/Resources/bin/orca"
         : "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/bin/orca");
     if (orcaBin && fs.existsSync(orcaBin)) {
-      for (const pluginKey of ["local.multi-harness-hub", "open-harness.multi-harness-hub"]) {
+      for (const pluginKey of ["local.multi-harness-hub", "la5zy.multi-harness-hub", "open-harness.multi-harness-hub"]) {
         try {
           execFileSync(orcaBin, ["plugin", "restart", pluginKey], {
             stdio: "ignore",

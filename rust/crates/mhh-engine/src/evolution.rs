@@ -136,11 +136,15 @@ pub fn analyze_project_evolution(payload_json: &str) -> JsonValue {
     let mut lang_files: BTreeMap<String, usize> = BTreeMap::new();
     let mut candidates: Vec<ModuleCandidate> = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    let mut visited_dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
     let mut scanned_files = 0usize;
 
     while let Some((dir, depth)) = stack.pop() {
-        if scanned_files >= 1600 || depth > 7 {
+        if scanned_files >= 1600 {
             break;
+        }
+        if depth > 7 || !visited_dirs.insert(dir.clone()) {
+            continue;
         }
         let Ok(rd) = fs::read_dir(&dir) else {
             continue;
@@ -155,7 +159,7 @@ pub fn analyze_project_evolution(payload_json: &str) -> JsonValue {
                 continue;
             };
             if ft.is_dir() {
-                if !is_skip_dir(&fname) {
+                if depth < 7 && !is_skip_dir(&fname) {
                     stack.push((p, depth + 1));
                 }
                 continue;

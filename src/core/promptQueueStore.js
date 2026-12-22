@@ -90,11 +90,30 @@ function mutatePromptQueueDoc(baseHome = HOME, mutator) {
   });
 }
 
-function listSessionPromptQueue(sessionKey, { baseHome = HOME } = {}) {
+function listSessionPromptQueue(sessionKey, optsOrBaseHome = {}) {
   const key = String(sessionKey || "").trim();
   if (!key) return [];
+  const baseHome =
+    typeof optsOrBaseHome === "string"
+      ? optsOrBaseHome || HOME
+      : optsOrBaseHome?.baseHome || HOME;
   const doc = readPromptQueueDoc(baseHome);
   return Array.isArray(doc.queues[key]) ? doc.queues[key] : [];
+}
+
+function clearSessionPromptQueue({ sessionKey, baseHome = HOME } = {}) {
+  const key = String(sessionKey || "").trim();
+  if (!key) return { ok: false, cleared: 0 };
+  const storePath = resolvePromptQueueStorePath(baseHome);
+  const existing = readPromptQueueDoc(baseHome);
+  if (!Array.isArray(existing.queues[key]) || existing.queues[key].length === 0) {
+    return { ok: true, cleared: 0 };
+  }
+  return mutatePromptQueueDoc(baseHome, (doc) => {
+    const prevLen = Array.isArray(doc.queues[key]) ? doc.queues[key].length : 0;
+    delete doc.queues[key];
+    return { ok: true, cleared: prevLen };
+  });
 }
 
 function listAllPromptQueues({ baseHome = HOME } = {}) {
@@ -353,6 +372,7 @@ function reconcileInFlightPromptQueues({ activeRequestIds = new Set(), baseHome 
 module.exports = {
   resolvePromptQueueStorePath,
   listSessionPromptQueue,
+  clearSessionPromptQueue,
   listAllPromptQueues,
   enqueueSessionPrompt,
   updateQueuedPrompt,

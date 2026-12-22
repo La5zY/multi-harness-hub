@@ -86,6 +86,7 @@ function buildNexusDashboardHtml(webview, extensionUri) {
 
         <nav class="section-nav" id="sectionNav" aria-label="Sections">
           <button class="nav-tab active" data-cat="all">Top</button>
+          <button class="nav-tab" data-cat="pwc">Papers &amp; Code</button>
           <button class="nav-tab" data-cat="industry">Labs</button>
           <button class="nav-tab" data-cat="research">Research</button>
           <button class="nav-tab" data-cat="trend:agents">Agents</button>

@@ -3364,6 +3364,31 @@
       actions.appendChild(arx);
     }
 
+    if (item.githubRepo) {
+      const repoBtn = document.createElement("button");
+      repoBtn.className = "inline-link pwc-repo-pill";
+      const stars = Number(item.githubStars) || 0;
+      repoBtn.textContent = stars > 0 ? `Code ★${stars >= 1000 ? `${(stars / 1000).toFixed(1)}k` : stars} ↗` : "Code ↗";
+      repoBtn.title = item.githubRepo;
+      repoBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openExternal(item.githubRepo);
+      });
+      actions.appendChild(repoBtn);
+    }
+
+    if (item.pwcUrl) {
+      const pwcBtn = document.createElement("button");
+      pwcBtn.className = "inline-link";
+      pwcBtn.textContent = "PwC ↗";
+      pwcBtn.title = item.pwcUrl;
+      pwcBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openExternal(item.pwcUrl);
+      });
+      actions.appendChild(pwcBtn);
+    }
+
     const aiBtn = document.createElement("button");
     aiBtn.className = "inline-link ai-read";
     aiBtn.dataset.itemId = item.id;
@@ -3503,6 +3528,111 @@
     return art;
   }
 
+  // 构建 Papers with Code 交互式论文+代码研究台（直连 paperswithcode.co 与 github.com/orgs/paperswithcode/repositories?type=all）
+  const PWC_GITHUB_ORG_REPOS_URL = "https://github.com/orgs/paperswithcode/repositories?type=all";
+  const PWC_QUICK_REPOS = [
+    ["paperswithcode-data", "https://github.com/paperswithcode/paperswithcode-data", "SOTA & Code Links Dataset"],
+    ["galai", "https://github.com/paperswithcode/galai", "GALACTICA Scientific LLM"],
+    ["axcell", "https://github.com/paperswithcode/axcell", "arXiv Leaderboard Extractor"],
+    ["sota-extractor", "https://github.com/paperswithcode/sota-extractor", "Task-Dataset-Metric SOTA"],
+    ["paperswithcode-client", "https://github.com/paperswithcode/paperswithcode-client", "Official Python API Client"],
+  ];
+
+  function createPapersWithCodeWorkbench(compact = false) {
+    const zh = document.documentElement?.lang?.startsWith("zh") || document.documentElement?.dataset?.mhhLang === "zh";
+    const box = document.createElement("section");
+    box.className = `pwc-workbench${compact ? " is-compact" : ""}`;
+
+    const hdr = document.createElement("div");
+    hdr.className = "pwc-wb-hdr";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "pwc-wb-title-wrap";
+    const badge = document.createElement("span");
+    badge.className = "pwc-wb-kicker";
+    badge.textContent = "PAPERS WITH CODE";
+    const title = document.createElement("span");
+    title.className = "pwc-wb-title";
+    title.textContent = zh
+      ? "\u8bba\u6587 \u21c4 \u5f00\u6e90\u4ed3\u5e93 \u21c4 AI \u95ed\u73af\u5bfc\u8bfb\u5de5\u4f5c\u53f0"
+      : "Paper \u21c4 GitHub Code \u21c4 Guided Study Loop";
+    titleWrap.append(badge, title);
+
+    const links = document.createElement("div");
+    links.className = "pwc-wb-links";
+    const orgBtn = document.createElement("button");
+    orgBtn.type = "button";
+    orgBtn.className = "inline-link";
+    orgBtn.textContent = zh ? "GitHub \u5f00\u6e90\u5e93 \u2197" : "GitHub Org \u2197";
+    orgBtn.title = PWC_GITHUB_ORG_REPOS_URL;
+    orgBtn.addEventListener("click", () => openExternal(PWC_GITHUB_ORG_REPOS_URL));
+
+    const siteBtn = document.createElement("button");
+    siteBtn.type = "button";
+    siteBtn.className = "inline-link";
+    siteBtn.textContent = "paperswithcode.co ↗";
+    siteBtn.addEventListener("click", () => openExternal("https://paperswithcode.co"));
+    links.append(orgBtn, siteBtn);
+    hdr.append(titleWrap, links);
+    box.appendChild(hdr);
+
+    const form = document.createElement("form");
+    form.className = "pwc-wb-form";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "pwc-wb-input";
+    inp.placeholder = zh
+      ? "\u8f93\u5165\u8bba\u6587\u6807\u9898\u3001arXiv \u7f16\u53f7 (\u5982 2501.12948)\u3001SOTA \u4efb\u52a1\u6216\u5f00\u6e90\u4ed3\u5e93\uff0c\u4e00\u952e\u62c9\u8d77 AI \u5bfc\u8bfb\u2026"
+      : "Enter paper title, arXiv ID (e.g. 2501.12948), benchmark, or repo for AI Guided Read\u2026";
+    const goBtn = document.createElement("button");
+    goBtn.type = "submit";
+    goBtn.className = "pwc-wb-submit";
+    goBtn.textContent = zh ? "\u2726 \u8bba\u6587+\u4ee3\u7801\u5bfc\u8bfb" : "\u2726 Guided Read";
+    form.append(inp, goBtn);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const q = inp.value.trim();
+      if (!q) {
+        openExternal(PWC_GITHUB_ORG_REPOS_URL);
+        return;
+      }
+      vscode.postMessage({
+        type: "launchPaperDeepRead",
+        query: q,
+        title: q,
+      });
+      inp.value = "";
+    });
+    box.appendChild(form);
+
+    if (!compact) {
+      const shelf = document.createElement("div");
+      shelf.className = "pwc-wb-repos";
+      for (const [repoName, repoUrl, repoDesc] of PWC_QUICK_REPOS) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "pwc-wb-repo-chip";
+        chip.title = `${repoDesc}\nClick: AI Guided Read · Alt/⌘+Click: Open ${repoUrl}`;
+        chip.innerHTML = `<span class="pwc-chip-name">${repoName}</span><span class="pwc-chip-sub">${repoDesc}</span>`;
+        chip.addEventListener("click", (ev) => {
+          if (ev.metaKey || ev.ctrlKey || ev.altKey) {
+            openExternal(repoUrl);
+            return;
+          }
+          vscode.postMessage({
+            type: "launchPaperDeepRead",
+            query: repoName,
+            title: `paperswithcode/${repoName} (${repoDesc})`,
+            sourceUrl: repoUrl,
+          });
+        });
+        shelf.appendChild(chip);
+      }
+      box.appendChild(shelf);
+    }
+
+    return box;
+  }
+
   // 构建简报各个专题分栏（如 Labs / Research / Voices）的标题分隔头
   function createDeskHeader(title, sub) {
     const head = document.createElement("div");
@@ -3542,7 +3672,17 @@
     colophonMeta.textContent = `${ed.sourceCount} curated AI sources · ${ed.items.length} stories · refreshes every 30m`;
 
     let items = ed.items.slice();
-    if (state.activeCategory.startsWith("trend:")) {
+    if (state.activeCategory === "pwc") {
+      items = items.filter(
+        (it) => it.category === "pwc" || Boolean(it.githubRepo) || it.sourceId === "hf-papers"
+      );
+      items.sort((a, b) => {
+        const aHasRepo = a.category === "pwc" || a.githubRepo ? 1 : 0;
+        const bHasRepo = b.category === "pwc" || b.githubRepo ? 1 : 0;
+        if (aHasRepo !== bHasRepo) return bHasRepo - aHasRepo;
+        return (b.upvotes || 0) - (a.upvotes || 0);
+      });
+    } else if (state.activeCategory.startsWith("trend:")) {
       const trendId = state.activeCategory.slice(6);
       items = items.filter(
         (it) => Array.isArray(it.trends) && it.trends.some((t) => t.id === trendId)
@@ -3552,6 +3692,12 @@
     }
 
     const frag = document.createDocumentFragment();
+    if (state.activeCategory === "pwc" || state.activeCategory === "research") {
+      frag.appendChild(createPapersWithCodeWorkbench(false));
+    } else if (state.activeCategory === "all") {
+      frag.appendChild(createPapersWithCodeWorkbench(true));
+    }
+
     if (items.length === 0) {
       const emp = document.createElement("div");
       emp.className = "loading-state";

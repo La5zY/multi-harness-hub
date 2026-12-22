@@ -1352,7 +1352,7 @@ test(
               !document.querySelector("#mhh-orca-unified-tree [data-dir-path]") &&
               !document.querySelector("#mhh-orca-unified-tree [data-session-file-path]");
 
-            // 4b) 校验右栏工作流 + 原生会话索引同屏融合（2 分段 [ 协同 | 简报 ] + 无框 #mhh-orca-fused-workflow）、关闭右栏时右上角展开按钮显隐，以及浅色 0ms 同步
+            // 4b) 校验右栏退役冗余 Hub 方框堆叠后直达「简报 · Papers with Code」（带工作区板快捷入口与 ⌘K 全局搜索触发器）、关闭右栏时右上角展开按钮显隐，以及浅色 0ms 同步
             await window.__MHH_ORCA_PRISM_API__?.syncOrcaRightSidebar("nexus");
             const segBar = document.getElementById("mhh-orca-vault-segbar");
             const fusedWf = document.getElementById("mhh-orca-fused-workflow");
@@ -1365,11 +1365,11 @@ test(
               segBar &&
                 !segBar.hidden &&
                 !segBar.textContent.includes("✦") &&
-                segBar.querySelectorAll(".mhh-vsb-tab").length === 2 &&
+                segBar.querySelectorAll(".mhh-vsb-tab").length === 1 &&
+                segBar.textContent.includes("Papers with Code") &&
+                segBar.querySelector("[data-open-omni-spotlight]") &&
                 fusedWf &&
-                !fusedWf.hidden &&
-                fusedWf.textContent.includes("2/2") &&
-                fusedWf.querySelectorAll(".mhh-fwf-node.is-mini-pill").length === 2 &&
+                fusedWf.hidden &&
                 !document.querySelector("#mhh-orca-unified-tree .mhh-eco-consent-bar") &&
                 hiddenWhenRightOpen &&
                 visibleWhenRightClosed &&
@@ -4942,4 +4942,186 @@ test("v2.8.4 single morphing action button, top worktree+runtime strip, orphan s
   assert.match(clientSrc, /sendBtn\.dataset\.actionMode\s*=\s*"queue"/);
   assert.match(clientSrc, /streamRecord\.settleOrphaned\(\)/);
   assert.match(clientSrc, /BACKGROUND_SILENT_RPC_TYPES/);
+});
+
+test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling search, queue/companion cleanup, and MCP relative traversal guard", async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-v286-"));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+
+  const { buildOrcaConversationOpenPayload } = require("../../orca/host/orcaSessionHistory");
+  const {
+    enqueueSessionPrompt,
+    listSessionPromptQueue,
+    clearSessionPromptQueue,
+  } = require("../../src/core/promptQueueStore");
+  const {
+    appendInspectorCompanionTurn,
+    setInspectorLiveRunState,
+    readInspectorCompanionTurns,
+    readInspectorLiveRuns,
+    removeCompanionSessionArtifacts,
+  } = require("../../src/core/companionTurnsStore");
+  const rustBridge = require("../../src/core/rustBridge");
+
+  // 1) Pure image-only user turns (0 text body) across consecutive screenshots must never be dropped or collapsed
+  const shotA = path.join(tmpHome, "shot-a.png");
+  const shotB = path.join(tmpHome, "shot-b.png");
+  fs.writeFileSync(shotA, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+  fs.writeFileSync(shotB, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 1, 1, 1]));
+  const agyLog = path.join(tmpHome, "transcript.jsonl");
+  fs.writeFileSync(
+    agyLog,
+    [
+      JSON.stringify({
+        type: "USER_INPUT",
+        timestamp: "2026-12-23T00:01:00.000Z",
+        content: "",
+        media: [{ mime_type: "image/png", uri: shotA }],
+      }),
+      JSON.stringify({
+        type: "USER_INPUT",
+        timestamp: "2026-12-23T00:01:04.000Z",
+        content: "",
+        media: [{ mime_type: "image/png", uri: shotB }],
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        timestamp: "2026-12-23T00:01:10.000Z",
+        content: "Inspected both screenshots.",
+      }),
+    ].join("\n") + "\n"
+  );
+  const openRes = buildOrcaConversationOpenPayload(
+    { id: "img-only-1", harness: "antigravity", title: "Image Only", filePath: agyLog, projectPath: tmpHome },
+    { baseHome: tmpHome }
+  );
+  assert.equal(openRes.turns.length, 3, "Both image-only user turns and assistant reply must be preserved");
+  assert.equal(openRes.turns[0].attachments?.[0]?.path, shotA);
+  assert.equal(openRes.turns[1].attachments?.[0]?.path, shotB);
+
+  // 2) Rust omniSearch must continue scanning sibling folders even when one subfolder exceeds depth 7
+  const projRoot = path.join(tmpHome, "repo");
+  const deepDir = path.join(projRoot, "a", "b", "c", "d", "e", "f", "g", "h", "i");
+  const siblingDir = path.join(projRoot, "z-sibling");
+  fs.mkdirSync(deepDir, { recursive: true });
+  fs.mkdirSync(siblingDir, { recursive: true });
+  fs.writeFileSync(path.join(deepDir, "deep.js"), "export const DEEP_LEAF = 1;\n");
+  fs.writeFileSync(path.join(siblingDir, "vitalTarget.js"), "export function uniqueStemCellMarkerSymbol() { return 42; }\n");
+
+  const searchRes = rustBridge.omniSearch({
+    query: "uniqueStemCellMarkerSymbol",
+    domain: "files",
+    baseHome: tmpHome,
+    projects: [{ name: "repo", path: projRoot }],
+    sessions: [],
+  });
+  assert.equal(searchRes?.ok, true);
+  assert.ok(
+    (searchRes?.hits || []).some((h) => String(h.filePath || "").endsWith("vitalTarget.js")),
+    "Rust omniSearch must find sibling files after traversing past a depth>7 branch"
+  );
+
+  // 3) Prompt queue string baseHome overload + cascade cleanup of companion turns & live runs
+  enqueueSessionPrompt({
+    sessionKey: "codex:clean-me",
+    harness: "codex",
+    sessionId: "clean-me",
+    prompt: "Queued task",
+    baseHome: tmpHome,
+  });
+  assert.equal(listSessionPromptQueue("codex:clean-me", tmpHome).length, 1);
+  clearSessionPromptQueue({ sessionKey: "codex:clean-me", baseHome: tmpHome });
+  assert.equal(listSessionPromptQueue("codex:clean-me", { baseHome: tmpHome }).length, 0);
+
+  appendInspectorCompanionTurn("codex", "clean-me", { role: "user", body: "hi" }, tmpHome);
+  setInspectorLiveRunState("codex", "clean-me", { focus: "Working" }, tmpHome);
+  assert.equal(readInspectorCompanionTurns("codex", "clean-me", tmpHome).length, 1);
+  assert.ok(readInspectorLiveRuns(tmpHome)["codex:clean-me"]);
+  removeCompanionSessionArtifacts("codex", "clean-me", tmpHome);
+  assert.equal(readInspectorCompanionTurns("codex", "clean-me", tmpHome).length, 0);
+  assert.equal(Boolean(readInspectorLiveRuns(tmpHome)["codex:clean-me"]), false);
+
+  // 4) Natural-language multi-agent workflow orchestration from chat ("谁干什么、谁干什么、发起一个新对话")
+  const {
+    parseNaturalWorkflowIntent,
+    materializeNaturalWorkflow,
+  } = require("../../src/core/naturalWorkflowOrchestrator");
+  const wfProjDir = path.join(tmpHome, "wf-project");
+  fs.mkdirSync(wfProjDir, { recursive: true });
+  const nlPrompt =
+    "请把这套搜索与简报重构落地：你先负责实现 Rust 增量索引核心，然后让 Codex 审查边界与性能测试，最后发起一个 Claude 新对话撰写架构说明文档。";
+  const parsedIntent = parseNaturalWorkflowIntent(nlPrompt, { currentHarness: "antigravity" });
+  assert.ok(parsedIntent, "Natural-language multi-agent workflow assignment must be recognized");
+  assert.equal(parsedIntent.steps.length, 3);
+  assert.equal(parsedIntent.steps[0].assignee, "antigravity");
+  assert.equal(parsedIntent.steps[1].assignee, "codex");
+  assert.equal(parsedIntent.steps[2].assignee, "claude");
+  assert.equal(parsedIntent.steps[2].spawnNewSession, true);
+
+  const matWf = materializeNaturalWorkflow({
+    prompt: nlPrompt,
+    currentHarness: "antigravity",
+    currentSessionId: "agy-session-1",
+    projectPath: wfProjDir,
+    projectName: "wf-project",
+    baseHome: tmpHome,
+  });
+  assert.equal(matWf?.matched, true);
+  assert.equal(matWf.tasks.length, 3);
+  assert.equal(matWf.tasks[0].status, "in_progress");
+  assert.equal(matWf.tasks[0].targetSessionId, "agy-session-1");
+  assert.equal(matWf.immediateSpawns.length, 1, "Parallel/new-session step must emit immediate background spawn");
+  assert.equal(matWf.immediateSpawns[0].targetHarness, "claude");
+  assert.ok(matWf.sharedMemoryPath && fs.existsSync(matWf.sharedMemoryPath));
+
+  // 5) Papers with Code GitHub Organization ecosystem integration
+  const {
+    PAPERS_WITH_CODE_GITHUB_ORG_URL,
+    PWC_OFFICIAL_REPOSITORIES,
+    buildPaperGuidedStudyPrompt,
+  } = require("../../src/core/papersWithCodeLoop");
+  const { parsePwcGithubOrgJson } = require("../../src/core/newsFeed");
+  assert.equal(PAPERS_WITH_CODE_GITHUB_ORG_URL, "https://github.com/orgs/paperswithcode/repositories?type=all");
+  assert.ok(PWC_OFFICIAL_REPOSITORIES.length >= 6);
+  const pwcItems = parsePwcGithubOrgJson("[]");
+  assert.ok(pwcItems.length >= 6 && pwcItems.every((it) => it.sourceId === "pwc-github-org" && it.githubRepo));
+  const pwcGuided = buildPaperGuidedStudyPrompt({
+    title: "SOTA Benchmark Extraction",
+    githubRepo: "https://github.com/paperswithcode/sota-extractor",
+  });
+  assert.match(pwcGuided, /paperswithcode\/sota-extractor/);
+  assert.match(pwcGuided, /github\.com\/orgs\/paperswithcode\/repositories/);
+
+  // 6) Real-time Rust IncrementalFileIndex update on file edit + screen-centered draggable Omni-Search modal
+  const liveFile = path.join(siblingDir, "vitalTarget.js");
+  fs.writeFileSync(liveFile, "export function newlyMintedOmniLiveToken() { return 99; }\n");
+  const searchAfterEdit = rustBridge.omniSearch({
+    query: "newlyMintedOmniLiveToken",
+    domain: "files",
+    baseHome: tmpHome,
+    projects: [{ name: "repo", path: projRoot }],
+    sessions: [],
+  });
+  assert.equal(searchAfterEdit?.ok, true);
+  assert.ok(
+    (searchAfterEdit?.hits || []).some((h) => String(h.filePath || "").endsWith("vitalTarget.js")),
+    "IncrementalFileIndex must immediately re-index modified files on disk without stale cache misses"
+  );
+  const staleCheck = rustBridge.omniSearch({
+    query: "uniqueStemCellMarkerSymbol",
+    domain: "files",
+    baseHome: tmpHome,
+    projects: [{ name: "repo", path: projRoot }],
+    sessions: [],
+  });
+  assert.equal(
+    (staleCheck?.hits || []).some((h) => String(h.filePath || "").endsWith("vitalTarget.js")),
+    false,
+    "Replaced symbol must be evicted immediately from IncrementalFileIndex"
+  );
+
+  const prismClientSrc = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
+  assert.match(prismClientSrc, /#mhh-orca-omni-backdrop\s*\{[\s\S]*?align-items:\s*center;/);
+  assert.match(prismClientSrc, /className\s*=\s*"mhh-omni-grip"/);
+  assert.match(prismClientSrc, /mhh-orca-wb-flow-popover/);
 });

@@ -445,15 +445,21 @@ async function showOmniSearchPalette({
       ``,
       `## 4-Phase Strangler-Fig & Differential Shadow Refactoring Plan`,
       ``,
-      ...(audit?.stranglerPlan || []).map(
-        (st) => `- **Phase ${st.phase} — ${st.title}**: ${st.detail}`
-      ),
+      ...(audit?.stranglerPlan || []).map((st) => {
+        const pNum = String(st.phase || "").replace(/^Phase\s+/i, "").trim();
+        const heading = st.title && st.title !== st.phase ? `Phase ${pNum} — ${st.title}` : `Phase ${pNum}`;
+        return `- **${heading}**: ${st.detail}`;
+      }),
       ``,
       `## 7-Tier Stem-Cell Cascade (Skill → Organization)`,
       ``,
-      ...(audit?.sevenTierCascade || []).map(
-        (t) => `- **${t.tier} · ${t.name}**: ${t.role}`
-      ),
+      ...(audit?.sevenTierCascade || []).map((t) => {
+        const tierHead =
+          t.tier && t.name && String(t.name).includes(String(t.tier))
+            ? t.name
+            : [t.tier, t.name].filter(Boolean).join(" · ");
+        return `- **${tierHead}**: ${t.role}`;
+      }),
     ];
     const doc = await vscode.workspace.openTextDocument({
       language: "markdown",

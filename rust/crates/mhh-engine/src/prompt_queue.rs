@@ -27,7 +27,8 @@ pub fn is_file_flock_held(lock_path: &Path) -> bool {
         return false;
     };
     let fd = file.as_raw_fd();
-    let rc = unsafe { flock(fd, LOCK_EX | LOCK_NB) };
+    // 使用共享非阻塞锁 `LOCK_SH | LOCK_NB` 探测排他写锁持有者，避免抢占外部智能体即将获取的共享/写锁窗口
+    let rc = unsafe { flock(fd, LOCK_SH | LOCK_NB) };
     if rc == 0 {
         unsafe {
             let _ = flock(fd, LOCK_UN);
@@ -83,7 +84,7 @@ pub fn resolve_prompt_queue_paths(base_home: &Path) -> (PathBuf, PathBuf) {
 pub fn read_prompt_queue_snapshot(base_home: &Path) -> Result<JsonValue, String> {
     let (ledger_path, lock_path) = resolve_prompt_queue_paths(base_home);
     if !ledger_path.is_file() {
-        return parse_json("{\"version\":1,\"sessions\":{}}");
+        return parse_json("{\"version\":1,\"queues\":{}}");
     }
     let _guard = FlockGuard::acquire(&lock_path, false)?;
     let mut raw = String::new();
@@ -92,7 +93,7 @@ pub fn read_prompt_queue_snapshot(base_home: &Path) -> Result<JsonValue, String>
     f.read_to_string(&mut raw)
         .map_err(|e| format!("Failed to read prompt queue ledger: {}", e))?;
     if raw.trim().is_empty() {
-        return parse_json("{\"version\":1,\"sessions\":{}}");
+        return parse_json("{\"version\":1,\"queues\":{}}");
     }
     parse_json(&raw)
 }

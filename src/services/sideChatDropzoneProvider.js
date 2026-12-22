@@ -310,13 +310,17 @@ class SideChatDropzoneProvider {
     return harnessSessions.find((s) => this._harness + ":" + s.id === key) || null;
   }
 
-  // 可见期间轻量采样焦点会话变化以保持左栏高亮同步，不读取任何对话正文或轮次历史
+  // 可见期间按提供器指纹门控采样焦点会话变化以保持左栏高亮同步，指纹未变时复用缓存会话避免每 1.4s 全量重扫
   refresh() {
     if (!this._view?.visible) return;
     try {
-      const cfg = readHubConfig();
-      const sessions = this._registry?.loadAll?.(cfg)?.sessions || [];
-      this._resolveTargetSession(sessions);
+      const fp = this._registry?.computeFingerprint?.([this._harness]) || "";
+      if (!this._cachedHarnessSessions || !fp || fp !== this._lastFocusFp) {
+        const cfg = readHubConfig();
+        this._cachedHarnessSessions = this._registry?.loadAll?.(cfg)?.sessions || [];
+        this._lastFocusFp = fp;
+      }
+      this._resolveTargetSession(this._cachedHarnessSessions);
       this._applyViewTitle();
     } catch {
       this._applyViewTitle();

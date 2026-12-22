@@ -638,9 +638,9 @@ class NexusDashboardController {
 
   // 将每日 AI 情报文章发送至当前激活模型的专属固定精读会话
   async _handleAskAiReadMessage(msg, cfg) {
-    const title = String(msg.title || "").trim();
-    const url = String(msg.url || "").trim();
-    const source = String(msg.sourceName || "").trim();
+    const title = String(msg.title || msg.query || "").trim();
+    const url = String(msg.url || msg.sourceUrl || msg.githubRepo || "").trim();
+    const source = String(msg.sourceName || (msg.githubRepo ? "Papers with Code · GitHub" : "")).trim();
     const summary = String(msg.summary || "").trim();
     const itemId = String(msg.itemId || "");
 
@@ -648,7 +648,7 @@ class NexusDashboardController {
     const harnessName = this._registry.getLabel(targetHarness);
     const isQueued = this._deepReadCoord.isBusy(targetHarness);
 
-    const pwcUrl = buildPapersWithCodeUrl({ query: title, title, sourceUrl: url });
+    const pwcUrl = buildPapersWithCodeUrl({ query: String(msg.query || title), title, sourceUrl: url });
     void Promise.resolve(this._bridge?.openPapersWithCodeInCenter?.(pwcUrl, { preserveFocus: true })).catch(() => {});
 
     this._panel?.webview.postMessage({
@@ -1200,6 +1200,7 @@ class NexusDashboardController {
       }
 
       case "askAiRead":
+      case "launchPaperDeepRead":
         await this._handleAskAiReadMessage(msg, cfg);
         break;
 

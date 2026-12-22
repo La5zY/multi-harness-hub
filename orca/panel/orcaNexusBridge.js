@@ -10,6 +10,17 @@
   const SURFACE = document.body?.dataset?.orcaSurface === "sidebar" ? "sidebar" : "nexus";
   const REQUEST_CHANNEL = SURFACE === "sidebar" ? "hub.sidebarMessage" : "hub.nexusMessage";
   const STORAGE_KEY = SURFACE === "sidebar" ? "mhh:orca:sidebarState" : "mhh:orca:nexusState";
+  if (SURFACE === "nexus") {
+    try {
+      const prev = JSON.parse(window.localStorage?.getItem("mhh:welcomeUiState") || "null");
+      if (!prev || prev.mode !== "briefing") {
+        window.localStorage?.setItem(
+          "mhh:welcomeUiState",
+          JSON.stringify({ ...(prev || {}), mode: "briefing" })
+        );
+      }
+    } catch {}
+  }
 
   const orcaApi = window.orca || null;
   const backdrop = document.getElementById("orcaModalBackdrop");
@@ -46,6 +57,7 @@
     if (refLbl) refLbl.textContent = zh ? "\u5237\u65b0" : "Refresh";
     const catMap = {
       all: zh ? "\u7cbe\u9009" : "Top",
+      pwc: zh ? "\u8bba\u6587\u00b7\u4ee3\u7801" : "Papers & Code",
       industry: zh ? "\u5b9e\u9a8c\u5ba4" : "Labs",
       research: zh ? "\u8bba\u6587" : "Research",
       "trend:agents": zh ? "\u667a\u80fd\u4f53" : "Agents",

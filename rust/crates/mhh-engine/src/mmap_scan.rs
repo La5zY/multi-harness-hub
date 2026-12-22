@@ -127,7 +127,7 @@ fn file_revision(meta: &fs::Metadata) -> String {
     )
 }
 
-/// [ZH] 零拷贝读取文件末尾 UTF-8 切片（与 `fileChangeCache.readFileTailUtf8` 100% 语义等价）
+/// [ZH] 安全读取文件末尾 UTF-8 切片（`<= 2 MiB` 直接采用免疫并发截断 `SIGBUS` 的 `Seek + Read`，大块只读文件才启用 `mmap`）
 pub fn mmap_read_tail_utf8(path: &Path, max_bytes: usize) -> String {
     let Some((mut file, meta)) = open_regular_nonblocking(path) else {
         return String::new();
@@ -137,12 +137,21 @@ pub fn mmap_read_tail_utf8(path: &Path, max_bytes: usize) -> String {
         return String::new();
     }
     let take = size.min(max_bytes);
+    if take <= 2 * 1024 * 1024 {
+        use std::io::{Seek, SeekFrom};
+        let mut buf = vec![0u8; take];
+        if file.seek(SeekFrom::Start((size - take) as u64)).is_ok() {
+            if let Ok(n) = file.read(&mut buf) {
+                return String::from_utf8_lossy(&buf[..n]).into_owned();
+            }
+        }
+        return String::new();
+    }
     if let Some(guard) = MmapGuard::map_file(&file, size) {
         let bytes = guard.as_slice();
         let start = size.saturating_sub(take);
         return String::from_utf8_lossy(&bytes[start..size]).into_owned();
     }
-    // 极端句柄受限场景回退到定位读取
     use std::io::{Seek, SeekFrom};
     let mut buf = vec![0u8; take];
     if file.seek(SeekFrom::Start((size - take) as u64)).is_ok() {
@@ -153,7 +162,7 @@ pub fn mmap_read_tail_utf8(path: &Path, max_bytes: usize) -> String {
     String::new()
 }
 
-/// [ZH] 零拷贝读取文件首尾 UTF-8 切片（与 `fileChangeCache.readFileHeadTailUtf8` 100% 语义等价）
+/// [ZH] 安全读取文件首尾 UTF-8 切片（`<= 2 MiB` 采用零 `SIGBUS` 风险的 `Seek + Read`，与 `fileChangeCache.readFileHeadTailUtf8` 100% 语义等价）
 pub fn mmap_read_head_tail_utf8(
     path: &Path,
     head_bytes: usize,
@@ -173,7 +182,20 @@ pub fn mmap_read_head_tail_utf8(
         tail_bytes.min(size.saturating_sub(head_len))
     };
 
-    let (head, tail) = if let Some(guard) = MmapGuard::map_file(&file, size) {
+    let (head, tail) = if head_len.saturating_add(tail_len) <= 2 * 1024 * 1024 {
+        use std::io::{Seek, SeekFrom};
+        let mut hbuf = vec![0u8; head_len];
+        let hn = file.read(&mut hbuf).unwrap_or(0);
+        let h = String::from_utf8_lossy(&hbuf[..hn]).into_owned();
+        let t = if tail_len > 0 && file.seek(SeekFrom::Start((size - tail_len) as u64)).is_ok() {
+            let mut tbuf = vec![0u8; tail_len];
+            let tn = file.read(&mut tbuf).unwrap_or(0);
+            String::from_utf8_lossy(&tbuf[..tn]).into_owned()
+        } else {
+            String::new()
+        };
+        (h, t)
+    } else if let Some(guard) = MmapGuard::map_file(&file, size) {
         let bytes = guard.as_slice();
         let h = String::from_utf8_lossy(&bytes[..head_len]).into_owned();
         let t = if tail_len > 0 {
@@ -326,21 +348,74 @@ pub fn collect_subagent_prefixes(base_home: &Path) -> Vec<String> {
     prefixes.into_iter().collect()
 }
 
-/// [ZH] 超低开销文件系统脉冲指纹：供 VS Code 与 Orca 共享轮询/对比三家智能体会话与任务队列变更
+fn latest_lexicographic_subdir(dir: &Path) -> Option<std::path::PathBuf> {
+    let rd = fs::read_dir(dir).ok()?;
+    let mut best_name = String::new();
+    let mut best_path = None;
+    for ent in rd.flatten() {
+        if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let nm = ent.file_name().to_string_lossy().into_owned();
+        if nm.starts_with('.') {
+            continue;
+        }
+        if nm > best_name {
+            best_name = nm;
+            best_path = Some(ent.path());
+        }
+    }
+    best_path
+}
+
+/// [ZH] 超低开销文件系统脉冲指纹：供 VS Code 与 Orca 共享轮询/对比三家智能体会话、伴生流与任务队列变更
 pub fn compute_ecosystem_fs_pulse(base_home: &Path) -> String {
-    let watched = [
-        base_home.join(".multi-harness-hub").join("prompt-queues.json"),
-        base_home.join(".multi-harness-hub").join("orca-companion-turns.json"),
-        base_home.join(".multi-harness-hub").join("orca-inspector-turns"),
-        base_home.join(".multi-harness-hub").join("deleted-sessions.json"),
-        base_home.join(".multi-harness-hub").join("deleted-antigravity-sessions.json"),
-        base_home.join(".multi-harness-hub").join("session-meta-overrides.json"),
-        base_home.join(".multi-harness-hub").join("project-topology.json"),
-        base_home.join(".gemini").join("antigravity").join("conversations"),
-        base_home.join(".gemini").join("antigravity").join("brain"),
-        base_home.join(".codex").join("sessions"),
-        base_home.join(".claude").join("projects"),
+    let orca_dir = crate::ontology::resolve_orca_app_data_dir(base_home);
+    let hub_dir = base_home.join(".multi-harness-hub");
+    let agy_dir = base_home.join(".gemini").join("antigravity");
+    let codex_sessions = base_home.join(".codex").join("sessions");
+    let claude_projects = base_home.join(".claude").join("projects");
+
+    let mut watched = vec![
+        hub_dir.join("prompt-queues.json"),
+        hub_dir.join("orca-live-runs.json"),
+        hub_dir.join("orca-companion-sync.json"),
+        hub_dir.join("orca-companion-turns.json"),
+        hub_dir.join("orca-inspector-turns"),
+        hub_dir.join("deleted-sessions.json"),
+        hub_dir.join("deleted-antigravity-sessions.json"),
+        hub_dir.join("session-meta-overrides.json"),
+        hub_dir.join("project-topology.json"),
+        agy_dir.join("conversations"),
+        agy_dir.join("brain"),
+        agy_dir.join("conversation_summaries.db"),
+        agy_dir.join("conversation_summaries.db-wal"),
+        orca_dir.join("agent-session-domain.db"),
+        orca_dir.join("agent-session-domain.db-wal"),
+        codex_sessions.clone(),
+        claude_projects.clone(),
     ];
+
+    // 追踪 Codex 最新 `YYYY/MM/DD` 叶目录（新建或追加会话仅更新叶目录与末尾文件 mtime，不更新顶层 `.codex/sessions`）
+    if let Some(y_dir) = latest_lexicographic_subdir(&codex_sessions) {
+        watched.push(y_dir.clone());
+        if let Some(m_dir) = latest_lexicographic_subdir(&y_dir) {
+            watched.push(m_dir.clone());
+            if let Some(d_dir) = latest_lexicographic_subdir(&m_dir) {
+                watched.push(d_dir);
+            }
+        }
+    }
+
+    // 追踪 Claude 近期项目子目录（上限 20 个，耗时 < 0.08ms）
+    if let Ok(rd) = fs::read_dir(&claude_projects) {
+        for ent in rd.flatten().take(20) {
+            if ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                watched.push(ent.path());
+            }
+        }
+    }
+
     let mut acc: u64 = 0xcbf29ce484222325;
     for p in &watched {
         if let Ok(meta) = fs::metadata(p) {

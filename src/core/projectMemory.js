@@ -1895,7 +1895,6 @@ function purgeOrcaDomainSession({ sessionId = "", baseHome = HOME } = {}) {
               if (!triggers.has("session_titles_delete") && tables.has("session_titles_fts")) {
                 db.prepare("DELETE FROM session_titles_fts WHERE rowid = ?").run(sRow.id);
               }
-              db.prepare("DELETE FROM sessions WHERE id = ?").run(sRow.id);
               if (tables.has("messages") && tables.has("messages_fts") && !triggers.has("messages_ad")) {
                 db.prepare("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_row_id = ?)").run(
                   sRow.id
@@ -1911,6 +1910,7 @@ function purgeOrcaDomainSession({ sessionId = "", baseHome = HOME } = {}) {
                   db.prepare("DELETE FROM files WHERE path = ?").run(sRow.file_path);
                 }
               }
+              db.prepare("DELETE FROM sessions WHERE id = ?").run(sRow.id);
               removed += 1;
             }
           }
@@ -1920,6 +1920,33 @@ function purgeOrcaDomainSession({ sessionId = "", baseHome = HOME } = {}) {
             ).run();
           }
           return removed;
+        },
+        { foreignKeys: false }
+      );
+    }
+
+    const parseCacheDbPath = path.join(appDir, "ai-vault", "session-parse-cache.v10.sqlite");
+    if (fs.existsSync(parseCacheDbPath)) {
+      const lookupIds = [...new Set([clean, bare, ...orcaSessionIds, ...adoptedNativeIds])].filter(Boolean);
+      mutateSqlite(
+        parseCacheDbPath,
+        (db) => {
+          const tables = new Set(
+            db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r?.name || ""))
+          );
+          let purgedRows = 0;
+          for (const lid of lookupIds) {
+            if (tables.has("rows")) {
+              const r = db
+                .prepare("DELETE FROM rows WHERE path LIKE ? OR path LIKE ?")
+                .run(`%/${lid}%`, `%#orca-journal:${lid}%`);
+              purgedRows += Number(r?.changes || 0);
+            }
+            if (tables.has("scopes")) {
+              db.prepare("DELETE FROM scopes WHERE session_id = ?").run(lid);
+            }
+          }
+          return purgedRows;
         },
         { foreignKeys: false }
       );
@@ -2005,6 +2032,34 @@ function updateOrcaDomainSessionTitle({ sessionId = "", newTitle = "", baseHome 
           ).run();
         }
         return touched;
+      });
+    }
+
+    const parseCacheDbPath = path.join(appDir, "ai-vault", "session-parse-cache.v10.sqlite");
+    if (fs.existsSync(parseCacheDbPath)) {
+      mutateSqlite(parseCacheDbPath, (db) => {
+        const tables = new Set(
+          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r?.name || ""))
+        );
+        if (!tables.has("rows")) return 0;
+        let patched = 0;
+        for (const lid of linkedIds) {
+          if (!lid) continue;
+          const rows = db
+            .prepare("SELECT path, session FROM rows WHERE (path LIKE ? OR path LIKE ?) AND session != 'null'")
+            .all(`%/${lid}%`, `%#orca-journal:${lid}%`);
+          for (const r of rows) {
+            try {
+              const sessObj = JSON.parse(r.session);
+              if (sessObj && typeof sessObj === "object" && sessObj.title !== title) {
+                sessObj.title = title;
+                db.prepare("UPDATE rows SET session = ? WHERE path = ?").run(JSON.stringify(sessObj), r.path);
+                patched += 1;
+              }
+            } catch {}
+          }
+        }
+        return patched;
       });
     }
   }

@@ -286,6 +286,7 @@ const MCP_TOOLS = [
   ),
   _tool("hub_list_sessions", "List active and recent AI sessions across Antigravity, Codex, and Claude Code.", {
     projectPath: S("Optional project root path filter"),
+    projectName: S("Optional project display name filter"),
     harness: S("Optional filter: antigravity | codex | claude"),
     activityState: S("Optional filter: running | needs_you"),
     limit: N("Max sessions to return (default 25)"),
@@ -766,7 +767,7 @@ async function _executeHandoffTool(name, args, projectPath, projectName) {
     targetTitle: args.targetTitle,
   });
 
-  if (name === "hub_handoff_to_session" && receipt?.accepted === true && receipt?.sessionId) {
+  if ((name === "hub_handoff_to_session" || name === "hub_handoff_to_codex") && receipt?.accepted === true && receipt?.sessionId) {
     try {
       const liveCharterAfter = targetRole
         ? getProjectCollaborationCharter({ projectPath: handoffProjectPath, projectName, baseHome: BASE_HOME })
@@ -1636,16 +1637,42 @@ function _executeManageFilesTool(args, projectPath) {
       const realProbe = fs.realpathSync(probe);
       resolved = probe === resolved ? realProbe : path.join(realProbe, path.relative(probe, resolved));
     } catch {}
-    return /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library[\\/]Application Support[\\/][Oo]rca|\.config[\\/][Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:[\\/]|$)/i.test(
-      resolved
+    const normPosix = resolved.replace(/\\/g, "/");
+    return (
+      /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.claude(?:\.json)?|\.codex|\.gemini|\.agents|\.multi-harness-hub|Library\/Application Support\/[Oo]rca|AppData\/Roaming\/[Oo]rca|\.config\/[Oo]rca|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|$)/i.test(
+        normPosix
+      ) || /(?:^|\/)\.env(?:\.[^/]+)?$/i.test(normPosix)
     );
   };
+  const baseParentDir = String(args.dirPath || projectPath || "");
+  const resolvedCreateTarget =
+    (args.operation === "create_file" || args.operation === "create_folder") && baseParentDir && args.newName
+      ? path.resolve(baseParentDir, String(args.newName))
+      : "";
+  const resolvedRenameTarget =
+    args.operation === "rename" && args.oldPath && args.newName
+      ? path.resolve(path.dirname(String(args.oldPath)), String(args.newName))
+      : "";
+  const moveSrcs =
+    args.operation === "move" || args.operation === "copy"
+      ? Array.isArray(args.sourcePaths) && args.sourcePaths.length > 0
+        ? args.sourcePaths
+        : args.oldPath
+          ? [args.oldPath]
+          : []
+      : [];
+  const resolvedMoveTargets = baseParentDir
+    ? moveSrcs.filter(Boolean).map((s) => path.resolve(baseParentDir, path.basename(String(s))))
+    : [];
   const checkPaths = [
     args.dirPath,
     args.oldPath,
     args.targetPath,
     ...(Array.isArray(args.sourcePaths) ? args.sourcePaths : []),
     args.newName && path.isAbsolute(String(args.newName)) ? args.newName : "",
+    resolvedCreateTarget,
+    resolvedRenameTarget,
+    ...resolvedMoveTargets,
   ].filter(Boolean);
   for (const cp of checkPaths) {
     if (isProtectedManageTarget(cp)) {
@@ -1830,8 +1857,12 @@ async function executeMcpTool(name, rawArgs = {}) {
 
     case "hub_read_peer_session": {
       const data = registry.loadAll({ maxSessionsPerHarness: 120 });
+      const reqSid = String(args.sessionId || "").trim();
+      const reqBare = reqSid.replace(/^orca-/, "");
       const hit = (data.sessions || []).find(
-        (s) => s.id === args.sessionId && (!args.harness || s.harness === args.harness)
+        (s) =>
+          (s.id === reqSid || (reqBare && (s.id === reqBare || s.id === `orca-${reqBare}`))) &&
+          (!args.harness || s.harness === args.harness)
       );
       if (!hit) return { ok: false, error: `Session not found: ${args.sessionId}` };
       const mon = buildLiveSessionOrchestration({

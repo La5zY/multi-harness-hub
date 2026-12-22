@@ -9,12 +9,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { HOME } = require("./workspacePaths");
 const { atomicWriteTextSync } = require("./fileStore");
+const {
+  PAPERS_WITH_CODE_ORIGIN,
+  PAPERS_WITH_CODE_GITHUB_ORG_URL,
+  PWC_OFFICIAL_REPOSITORIES,
+} = require("./papersWithCodeLoop");
 
 const CACHE_DIR = path.join(HOME, ".multi-harness-hub");
 const CACHE_FILE = path.join(CACHE_DIR, "ai-briefing-cache.json");
 // 后台静默刷新的缓存保鲜窗口（30 分钟）
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const BRIEFING_SCHEMA_VERSION = 3;
+const BRIEFING_SCHEMA_VERSION = 4;
 
 // 严格精选的高信噪比全球 AI 信源（前沿实验室 / 产业深度 / 学术突破 / 独立专栏）
 // Curated high-signal global AI sources spanning frontier labs, industry, papers, and independent writers
@@ -86,11 +91,21 @@ const DEFAULT_SOURCES = [
     id: "hf-papers",
     name: "Hugging Face Papers",
     category: "research",
-    rubric: "Daily Paper",
+    rubric: "Paper + Code",
     type: "hf-papers",
-    weight: 1.2,
-    maxItems: 8,
-    url: "https://huggingface.co/api/daily_papers?limit=16",
+    weight: 1.24,
+    maxItems: 10,
+    url: "https://huggingface.co/api/daily_papers?limit=18",
+  },
+  {
+    id: "pwc-github-org",
+    name: "Papers with Code · GitHub",
+    category: "pwc",
+    rubric: "PwC Open-Source",
+    type: "pwc-github-org",
+    weight: 1.22,
+    maxItems: 6,
+    url: "https://api.github.com/orgs/paperswithcode/repos?per_page=14&sort=updated",
   },
   {
     id: "hf-blog",
@@ -487,27 +502,86 @@ function parseHfPapersJson(json, source) {
     const image = isUsableImageUrl(row.thumbnail) ? row.thumbnail : "";
     const org = row.organization?.fullname || row.organization?.name || "";
     const firstAuthor = Array.isArray(paper.authors) && paper.authors[0]?.name ? paper.authors[0].name : "";
+    const rawRepo =
+      (typeof paper.githubRepo === "string" && paper.githubRepo.trim()) ||
+      (typeof row.githubRepo === "string" && row.githubRepo.trim()) ||
+      (String(paper.summary || row.summary || "").match(/https?:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/)?.[0] ?? "");
+    const githubRepo = /^https?:\/\/github\.com\//i.test(rawRepo) ? rawRepo.replace(/\.git$/i, "") : "";
+    const githubStars = Number(paper.githubStars || row.githubStars || 0);
+    const pwcUrl = `${PAPERS_WITH_CODE_ORIGIN}/search?q_meta=&q_type=&q=${encodeURIComponent(paperId)}`;
 
     items.push({
       id: `hf-paper:${paperId}`,
       title,
       url,
+      arxivId: paperId,
       arxivUrl: `https://arxiv.org/abs/${encodeURIComponent(paperId)}`,
+      pwcUrl,
+      githubRepo,
+      githubStars,
       summary,
       image,
       author: org || firstAuthor || "arXiv",
       sourceId: source.id,
       sourceName: source.name,
       category: "research",
-      rubric: org ? `Paper · ${org}` : "Daily Paper",
-      weight: (source.weight || 1.15) + Math.min(0.25, upvotes / 160),
+      rubric: githubRepo ? `Paper + Code${org ? ` · ${org}` : ""}` : org ? `Paper · ${org}` : "Daily Paper",
+      weight: (source.weight || 1.15) + Math.min(0.25, upvotes / 160) + (githubRepo ? 0.08 : 0),
       publishedAt,
       upvotes,
     });
   }
   return items
     .sort((a, b) => b.upvotes - a.upvotes || b.publishedAt - a.publishedAt)
-    .slice(0, source.maxItems || 8);
+    .slice(0, source.maxItems || 10);
+}
+
+// 解析 Papers with Code 官方 GitHub 组织仓库（若网络受限或触发 API 限流，无缝回退至内置权威仓库目录）
+function parsePwcGithubOrgJson(json, source) {
+  const byName = new Map();
+  for (const preset of PWC_OFFICIAL_REPOSITORIES) {
+    byName.set(preset.name.toLowerCase(), { ...preset, updatedAt: 0 });
+  }
+  if (Array.isArray(json)) {
+    for (const r of json) {
+      const nm = String(r?.name || "").trim();
+      const htmlUrl = String(r?.html_url || "").trim();
+      if (!nm || !htmlUrl || r?.archived) continue;
+      const key = nm.toLowerCase();
+      const prev = byName.get(key);
+      byName.set(key, {
+        name: nm,
+        fullName: String(r.full_name || `paperswithcode/${nm}`),
+        url: htmlUrl,
+        language: String(r.language || prev?.language || "Python"),
+        stars: Math.max(Number(r.stargazers_count) || 0, Number(prev?.stars) || 0),
+        summary: stripHtmlToText(r.description || prev?.summary || "Papers with Code open-source repository.", 220),
+        updatedAt: Date.parse(r.pushed_at || r.updated_at || "") || 0,
+      });
+    }
+  }
+  return [...byName.values()]
+    .sort((a, b) => (b.stars || 0) - (a.stars || 0))
+    .slice(0, source?.maxItems || 6)
+    .map((repo) => ({
+      id: `pwc-repo:${repo.name}`,
+      title: `${repo.fullName} — ${repo.language}`,
+      url: repo.url,
+      githubRepo: repo.url,
+      githubStars: repo.stars || 0,
+      pwcUrl: `${PAPERS_WITH_CODE_ORIGIN}/search?q_meta=&q_type=&q=${encodeURIComponent(repo.name)}`,
+      pwcOrgUrl: PAPERS_WITH_CODE_GITHUB_ORG_URL,
+      summary: repo.summary,
+      image: "",
+      author: "paperswithcode",
+      sourceId: source?.id || "pwc-github-org",
+      sourceName: "Papers with Code · GitHub",
+      category: "pwc",
+      rubric: `PwC Repo · ★ ${(repo.stars || 0).toLocaleString()}`,
+      weight: source?.weight || 1.2,
+      publishedAt: repo.updatedAt || Date.now() - 36 * 3600 * 1000,
+      upvotes: repo.stars || 0,
+    }));
 }
 
 // 为每条新闻打上趋势标签，并汇总当下最活跃的迭代主线
@@ -571,7 +645,7 @@ function rankAndCurateItems(rawItems, nowMs = Date.now()) {
   const perSource = new Map();
   const curated = [];
   for (const { item } of deduped) {
-    const cap = item.sourceId === "hf-papers" ? 6 : 2;
+    const cap = item.sourceId === "hf-papers" ? 8 : item.sourceId === "pwc-github-org" ? 6 : 2;
     const cur = perSource.get(item.sourceId) || 0;
     if (cur >= cap) continue;
     perSource.set(item.sourceId, cur + 1);
@@ -894,6 +968,15 @@ async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } =
 
   const settled = await Promise.allSettled(
     sources.map(async (src) => {
+      if (src.type === "pwc-github-org") {
+        const body = await fetchTextWithTimeout(src.url, 4500);
+        if (!body) return { id: src.id, ok: false, items: [] };
+        try {
+          return { id: src.id, ok: true, items: parsePwcGithubOrgJson(JSON.parse(body), src) };
+        } catch {
+          return { id: src.id, ok: true, items: parsePwcGithubOrgJson(null, src) };
+        }
+      }
       const body = await fetchTextWithTimeout(src.url, 6500);
       if (!body) return { id: src.id, ok: false, items: [] };
       if (src.type === "hf-papers") {
@@ -1018,6 +1101,7 @@ module.exports = {
   isLowSignalNoise,
   parseFeedXml,
   parseHfPapersJson,
+  parsePwcGithubOrgJson,
   classifyTrends,
   rankAndCurateItems,
   fetchArticleExcerpt,

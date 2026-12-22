@@ -111,7 +111,8 @@ pub fn extract_zip_xml_entries(archive: &[u8]) -> Vec<(String, String)> {
     let Some(eocd) = eocd_pos else {
         return results;
     };
-    let entry_count = u16::from_le_bytes([archive[eocd + 10], archive[eocd + 11]]) as usize;
+    let entry_count = (u16::from_le_bytes([archive[eocd + 10], archive[eocd + 11]]) as usize).min(600);
+    let mut total_extracted_bytes = 0usize;
     let mut cd_off = u32::from_le_bytes([
         archive[eocd + 16],
         archive[eocd + 17],
@@ -166,12 +167,19 @@ pub fn extract_zip_xml_entries(archive: &[u8]) -> Vec<(String, String)> {
             continue;
         }
         let slice = &archive[data_start..data_end];
+        let remaining_budget = MAX_ARCHIVE_BYTES
+            .saturating_sub(total_extracted_bytes)
+            .min(MAX_XML_ENTRY_BYTES);
+        if remaining_budget == 0 {
+            break;
+        }
         let raw_bytes = match method {
-            0 => Some(slice.to_vec()),
-            8 => inflate_raw_deflate(slice, MAX_XML_ENTRY_BYTES),
+            0 if slice.len() <= remaining_budget => Some(slice.to_vec()),
+            8 => inflate_raw_deflate(slice, remaining_budget),
             _ => None,
         };
         if let Some(bytes) = raw_bytes {
+            total_extracted_bytes = total_extracted_bytes.saturating_add(bytes.len());
             results.push((name, String::from_utf8_lossy(&bytes).into_owned()));
         }
     }

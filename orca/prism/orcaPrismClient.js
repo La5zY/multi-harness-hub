@@ -2330,15 +2330,15 @@
       border-color: rgba(220, 38, 38, 0.25);
     }
 
-    /* Global Local Intelligence Omni-Search 2-Column Spotlight (#mhh-orca-omni-spotlight) */
+    /* Global Local Intelligence Omni-Search 2-Column Spotlight (#mhh-orca-omni-spotlight · Screen-Centered & Draggable) */
     #mhh-orca-omni-backdrop {
       position: fixed;
       inset: 0;
       z-index: 99990;
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: center;
-      padding-top: min(10vh, 78px);
+      padding: 18px;
       background: rgba(4, 8, 18, 0.42);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
@@ -2350,8 +2350,8 @@
       display: none !important;
     }
     #mhh-orca-omni-spotlight {
-      width: min(840px, calc(100vw - 36px));
-      height: min(548px, calc(100vh - 112px));
+      width: min(850px, calc(100vw - 36px));
+      height: min(556px, calc(100vh - 64px));
       display: flex;
       flex-direction: column;
       border-radius: 17px;
@@ -2362,6 +2362,12 @@
       -webkit-backdrop-filter: blur(26px) saturate(180%);
       overflow: hidden;
       color: var(--mhh-fg);
+      will-change: transform;
+      user-select: none;
+    }
+    #mhh-orca-omni-spotlight.is-dragging {
+      cursor: grabbing !important;
+      box-shadow: 0 36px 88px rgba(2, 6, 23, 0.76), inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }
     html.light #mhh-orca-omni-spotlight,
     html[data-mhh-theme="light"] #mhh-orca-omni-spotlight {
@@ -2375,6 +2381,122 @@
       gap: 10px;
       padding: 12px 15px 10px;
       border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      cursor: grab;
+    }
+    .mhh-omni-top:active {
+      cursor: grabbing;
+    }
+    .mhh-omni-grip {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      color: var(--mhh-muted);
+      opacity: 0.55;
+      pointer-events: none;
+    }
+
+    /* De-Boxed Liquid-Glass Orca Workspace Board (Screenshot 3 Integration · Zero Virtualizer Height Delta) */
+    [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *) {
+      position: relative;
+      border-radius: 13px !important;
+      border-color: rgba(148, 163, 184, 0.12) !important;
+      background: linear-gradient(180deg, rgba(23, 28, 39, 0.72) 0%, rgba(16, 20, 29, 0.78) 100%) !important;
+      box-shadow: 0 8px 24px rgba(2, 6, 23, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.065) !important;
+      transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+    }
+    [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *):hover {
+      border-color: rgba(136, 166, 240, 0.34) !important;
+      box-shadow: 0 12px 30px rgba(2, 6, 23, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.11) !important;
+    }
+    html.light [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *),
+    html[data-mhh-theme="light"] [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *) {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(245, 248, 255, 0.9) 100%) !important;
+      border-color: rgba(84, 108, 162, 0.16) !important;
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.07), inset 0 1px 0 #ffffff !important;
+    }
+    /* Remove nested rectangular boxes inside Workspace Board cards (folder slug pill & inner session strips) */
+    [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *) [class*="border"] {
+      border-color: transparent !important;
+    }
+    .mhh-wb-inline-wf {
+      position: absolute;
+      top: 9px;
+      right: 36px;
+      z-index: 4;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 19px;
+      padding: 0 7px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.13);
+      color: #bfdbfe;
+      font: 580 10px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      cursor: pointer;
+      transition: background 110ms ease, transform 110ms ease;
+    }
+    .mhh-wb-inline-wf:hover {
+      background: rgba(59, 130, 246, 0.24);
+      color: #ffffff;
+    }
+    html.light .mhh-wb-inline-wf,
+    html[data-mhh-theme="light"] .mhh-wb-inline-wf {
+      background: rgba(37, 99, 235, 0.1);
+      color: #1d4ed8;
+    }
+    .mhh-wb-inline-wf svg {
+      width: 11px;
+      height: 11px;
+      flex-shrink: 0;
+    }
+    #mhh-orca-wb-flow-popover {
+      position: fixed;
+      z-index: 99985;
+      width: 286px;
+      padding: 10px 12px;
+      border-radius: 13px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: rgba(16, 20, 30, 0.95);
+      box-shadow: 0 22px 54px rgba(2, 6, 23, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(22px) saturate(175%);
+      -webkit-backdrop-filter: blur(22px) saturate(175%);
+      color: var(--mhh-fg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    html.light #mhh-orca-wb-flow-popover,
+    html[data-mhh-theme="light"] #mhh-orca-wb-flow-popover {
+      background: rgba(255, 255, 255, 0.97);
+      border-color: rgba(84, 108, 162, 0.2);
+      box-shadow: 0 20px 48px rgba(15, 23, 42, 0.18);
+    }
+    #mhh-orca-wb-flow-popover[hidden] {
+      display: none !important;
+    }
+    .mhh-wbf-step {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 6px;
+      border-radius: 7px;
+      cursor: pointer;
+      font: 510 11.4px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      transition: background 90ms ease;
+    }
+    .mhh-wbf-step:hover {
+      background: rgba(148, 163, 184, 0.1);
+    }
+    .mhh-wbf-step svg {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+    }
+    .mhh-ti-turn.is-omni-jump-highlight {
+      outline: 1px solid rgba(96, 165, 250, 0.55);
+      background: rgba(59, 130, 246, 0.08);
+      border-radius: 12px;
+      transition: outline-color 600ms ease, background 600ms ease;
     }
     .mhh-omni-input {
       flex: 1 1 auto;
@@ -7603,6 +7725,7 @@
   let hubStandaloneSessions = [];
   let hubOrcaWorkspaces = [];
   let hubPromptQueuesBySessionKey = {};
+  let hubActiveInspectorSessionKeys = new Set();
   let vaultNativeSearchOpen = false;
   let activeDemandOrchestratorRefresh = null;
   const drainingSessionQueueKeys = new Set();
@@ -9767,6 +9890,7 @@
   function bindResilientLocalImage(imgEl, absPath, dataUrl = "") {
     if (!(imgEl instanceof HTMLImageElement)) return;
     const cleanPath = String(absPath || "").trim();
+    imgEl.decoding = "async";
     if (cleanPath) {
       imgEl.dataset.mhhLocalImgPath = cleanPath;
     }
@@ -9777,10 +9901,13 @@
       imgEl.src = buildLocalImageEndpointSrc(cleanPath);
     }
     imgEl.addEventListener("error", () => {
-      if (cleanPath && imgEl.dataset.mhhTriedHttpRetry !== "1" && imgEl.dataset.mhhHasInlineData === "1") {
+      if (cleanPath && imgEl.dataset.mhhTriedHttpRetry !== "1") {
         imgEl.dataset.mhhTriedHttpRetry = "1";
         delete imgEl.dataset.mhhHasInlineData;
-        imgEl.src = buildLocalImageEndpointSrc(cleanPath);
+        const freshUrl = `${buildLocalImageEndpointSrc(cleanPath)}&_r=${Date.now()}`;
+        window.setTimeout(() => {
+          if (imgEl.isConnected) imgEl.src = freshUrl;
+        }, 120);
         return;
       }
       if (cleanPath && imgEl.dataset.mhhTriedFileUri !== "1") {
@@ -10094,7 +10221,7 @@
     const base = clean.split("/").pop() || "";
     const hasDot = base.includes(".") && !base.startsWith(".");
     const ext = (explicit?.ext || (hasDot ? base.split(".").pop() : "") || "").toLowerCase();
-    if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "ico", "avif"].includes(ext)) {
+    if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "ico", "avif", "heic", "heif", "tif", "tiff"].includes(ext)) {
       return { kind: "image", badge: "IMG", isImage: true };
     }
     if (["js", "mjs", "cjs", "jsx"].includes(ext)) return { kind: "js", badge: "JS", isImage: false };
@@ -11450,84 +11577,6 @@
     }
 
     return wrap;
-  }
-
-  // 项目磁盘文件夹轻量入口（仅呈现文件夹图标与目录名，绝不在左栏塞入重复文件管理器；点击一键在 Orca 右侧原生「资源管理器」打开）
-  function renderProjectExplorerEntryRow(proj, harnessTheme) {
-    const navKey = `dir:${proj.path}`;
-    const active = isNavActive("file", navKey);
-    const row = document.createElement("div");
-    row.className = `mhh-ut-item mhh-ut-file-row mhh-ut-folder-link-row${active ? " is-prism-active" : ""}`;
-    row.dataset.projectExplorerPath = proj.path;
-    row.dataset.harness = harnessTheme || "antigravity";
-    row.title = `${proj.path}\nClick to open in Orca Right-Sidebar Native Explorer`;
-
-    const folderIc = document.createElement("span");
-    folderIc.style.display = "inline-flex";
-    folderIc.innerHTML = buildFolderSvg();
-
-    const nameEl = document.createElement("span");
-    nameEl.className = "mhh-ut-file-name mhh-ut-primary";
-    nameEl.textContent = proj.folderBase || proj.path.split("/").pop() || proj.name;
-
-    row.append(folderIc, nameEl);
-    if (active) {
-      attachPrismWaveToElement(row, harnessTheme || "antigravity", "project");
-    }
-
-    row.draggable = true;
-    row.addEventListener("dragstart", (ev) => {
-      activeDragPayload = { kind: "fs", paths: [proj.path], isDirectory: true };
-      row.classList.add("is-dragging");
-      try {
-        if (ev.dataTransfer) {
-          ev.dataTransfer.effectAllowed = "copyLink";
-          ev.dataTransfer.setData("text/plain", proj.path);
-          ev.dataTransfer.setData("text/uri-list", `file://${encodeURI(proj.path)}`);
-          ev.dataTransfer.setData(
-            "application/x-harness-hub-entry",
-            JSON.stringify({ filePath: proj.path, isDirectory: true })
-          );
-        }
-      } catch {}
-    });
-    row.addEventListener("dragend", () => {
-      row.classList.remove("is-dragging");
-      activeDragPayload = null;
-    });
-    row.addEventListener("dragover", (ev) => {
-      if (!isFilesystemDragEvent(ev)) return;
-      if (activeDragPayload?.kind === "fs" && activeDragPayload.paths?.[0] === proj.path) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
-      row.classList.add("is-drop-target");
-      row.dataset.dropHint = "📥 Import into Folder";
-    });
-    row.addEventListener("dragleave", () => {
-      row.classList.remove("is-drop-target");
-      delete row.dataset.dropHint;
-    });
-    row.addEventListener("drop", (ev) => {
-      row.classList.remove("is-drop-target");
-      delete row.dataset.dropHint;
-      if (!isFilesystemDragEvent(ev)) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      void (async () => {
-        const items = await extractDroppedFilesystemItems(ev);
-        activeDragPayload = null;
-        if (items.length) promptSafeProjectImportModal(proj.path, proj.name, items);
-      })();
-    });
-
-    row.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      setSingleActiveNav("file", navKey);
-      void openProjectInOrcaRightPanel(proj.path, "explorer", proj.id);
-    });
-    row.addEventListener("contextmenu", (ev) => openProjectContextMenu(ev, proj));
-    return row;
   }
 
   // [ZH] 渲染单个 Worktree / 项目卡片（单一前置语义图标 + 静息态仅显示相对时间，悬停按需披露操作，彻底消除 🏠 / ☆ / :4 等不明图标堆砌）
@@ -13801,64 +13850,48 @@
   }
 
   function renderUnifiedVaultSegBar() {
-    if (unifiedVaultSubMode === "history") unifiedVaultSubMode = "workflow";
-    const focusProj =
-      hubProjectsMeta.find((p) => p.id === hubFocusedProjectId) ||
-      hubProjectsMeta.find((p) => p.path && hubFocusedProjectPath && normalizePosix(p.path) === normalizePosix(hubFocusedProjectPath)) ||
-      hubProjectsMeta[0] ||
-      null;
-    const isRunning = focusProj?.activityState === "running";
-    const sig = `${isOrcaZh() ? "zh" : "en"}::${unifiedVaultSubMode}::${vaultNativeSearchOpen ? 1 : 0}::${isRunning ? 1 : 0}`;
+    unifiedVaultSubMode = "briefing";
+    const sig = `${isOrcaZh() ? "zh" : "en"}::briefing-pwc-v2`;
     if (vaultSegBar.dataset.sig === sig) return;
     vaultSegBar.dataset.sig = sig;
     vaultSegBar.replaceChildren();
 
-    const tabs = document.createElement("div");
-    tabs.className = "mhh-vsb-tabs";
-    for (const [modeId, labelTxt] of [
-      ["workflow", L("\u534f\u540c", "Hub")],
-      ["briefing", L("\u7b80\u62a5", "Briefing")],
-    ]) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const isTabActive = unifiedVaultSubMode === modeId && !(modeId === "workflow" && vaultNativeSearchOpen);
-      btn.className = `mhh-vsb-tab${isTabActive ? " is-active" : ""}`;
-      btn.dataset.vaultSubmode = modeId;
-      if (modeId === "workflow") {
-        const dot = document.createElement("span");
-        if (isRunning) {
-          dot.className = "mhh-breath-dot";
-          dot.style.width = "5.5px";
-          dot.style.height = "5.5px";
-        } else {
-          dot.style.width = "5.5px";
-          dot.style.height = "5.5px";
-          dot.style.borderRadius = "50%";
-          dot.style.background = "#60a5fa";
-        }
-        btn.appendChild(dot);
-      }
-      const sp = document.createElement("span");
-      sp.textContent = labelTxt;
-      btn.appendChild(sp);
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        unifiedVaultSubMode = modeId;
-        vaultNativeSearchOpen = false;
-        vaultSubModeHydrated = true;
-        try {
-          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, modeId);
-        } catch {}
-        vaultSegBar.dataset.sig = "";
-        void syncOrcaRightSidebar(modeId === "briefing" ? "briefing" : "nexus");
-      });
-      tabs.appendChild(btn);
-    }
-
-    vaultSegBar.append(tabs);
+    const titlePill = document.createElement("div");
+    titlePill.className = "mhh-vsb-tabs";
+    const badgeBtn = document.createElement("button");
+    badgeBtn.type = "button";
+    badgeBtn.className = "mhh-vsb-tab is-active";
+    badgeBtn.textContent = L("\u7b80\u62a5 \u00b7 Papers with Code", "Briefing \u00b7 Papers with Code");
+    badgeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      void syncOrcaRightSidebar("briefing");
+    });
+    titlePill.appendChild(badgeBtn);
+    vaultSegBar.appendChild(titlePill);
 
     const rightTools = document.createElement("div");
     rightTools.className = "mhh-vsb-right";
+
+    const boardJumpBtn = document.createElement("button");
+    boardJumpBtn.type = "button";
+    boardJumpBtn.className = "mhh-vsb-omni-btn";
+    boardJumpBtn.style.width = "auto";
+    boardJumpBtn.style.padding = "0 7px";
+    boardJumpBtn.style.fontSize = "10.8px";
+    boardJumpBtn.textContent = L("\u5de5\u4f5c\u533a\u677f", "Board");
+    boardJumpBtn.title = L(
+      "\u6253\u5f00 Orca \u5de5\u4f5c\u533a\u677f\u67e5\u770b\u591a\u667a\u80fd\u4f53\u5de5\u4f5c\u6d41\u62d3\u6251",
+      "Open Orca Workspace Board to view multi-agent workflows"
+    );
+    boardJumpBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const nativeBoardBtn = document.querySelector('[data-app-rail-item="workspaceBoard"]:not([data-mhh-rail-proxy])');
+      if (nativeBoardBtn instanceof HTMLElement) {
+        nativeBoardBtn.click();
+      }
+    });
+    rightTools.appendChild(boardJumpBtn);
+
     const omniTriggerBtn = document.createElement("button");
     omniTriggerBtn.type = "button";
     omniTriggerBtn.className = "mhh-vsb-omni-btn";
@@ -14137,48 +14170,40 @@
     }
 
     if (isUnifiedAgentTab) {
-      if (!vaultSubModeHydrated && curTab) {
-        vaultSubModeHydrated = true;
-        unifiedVaultSubMode = curTab.includes("multi-harness-hub") ? "briefing" : "workflow";
-        try {
-          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, unifiedVaultSubMode);
-        } catch {}
+      unifiedVaultSubMode = "briefing";
+      if (
+        curTab === "vault" &&
+        st &&
+        typeof st.setRightSidebarTab === "function" &&
+        document.querySelector('[data-activity-item-id*="multi-harness-hub"]')
+      ) {
+        const promotedTabId = resolveHubRightSidebarTabId();
+        if (promotedTabId && promotedTabId !== "vault") {
+          try {
+            st.setRightSidebarTab(promotedTabId);
+          } catch {}
+        }
       }
       if (vaultSegBar.parentElement !== rightPanel || rightPanel.firstElementChild !== vaultSegBar) {
         rightPanel.insertBefore(vaultSegBar, rightPanel.firstChild);
       }
-      if (unifiedVaultSubMode !== "briefing") {
-        // 协同模式下：文件变更已融合进会话内「思维链与计划 ⇄ 文件变更」实时双栏工作台与轮次底部 Review 条，右栏仅保留清爽的「工作流拓扑」+「记忆棱镜与干细胞架构进化雷达」不再重复堆叠
-        rightPanel.dataset.mhhHideNativeVault = "1";
-        if (fusedWorkflowStrip.parentElement !== rightPanel || vaultSegBar.nextElementSibling !== fusedWorkflowStrip) {
-          vaultSegBar.insertAdjacentElement("afterend", fusedWorkflowStrip);
-        }
-        fusedWorkflowStrip.hidden = false;
-        renderFusedWorkflowStrip();
-        fusedChangesPanel.hidden = true;
-        if (fusedVitalityPanel.parentElement !== rightPanel || fusedWorkflowStrip.nextElementSibling !== fusedVitalityPanel) {
-          fusedWorkflowStrip.insertAdjacentElement("afterend", fusedVitalityPanel);
-        }
-        fusedVitalityPanel.hidden = false;
-        renderFusedVitalityPanel();
-      } else {
-        delete rightPanel.dataset.mhhHideNativeVault;
-        fusedWorkflowStrip.hidden = true;
-        fusedChangesPanel.hidden = true;
-        fusedVitalityPanel.hidden = true;
-      }
+      // 退役冗余的右栏 Hub 方框堆叠面板（工作流拓扑已融合进工作区板与会话内自然编排，记忆与干细胞诊断已由会话底栏与 ⌘K 全局搜索统一接管）
+      rightPanel.dataset.mhhHideNativeVault = "1";
+      fusedWorkflowStrip.hidden = true;
+      fusedChangesPanel.hidden = true;
+      fusedVitalityPanel.hidden = true;
       rightPanel.dataset.mhhVaultActive = "1";
       const cardHdr = rightPanel.parentElement?.firstElementChild;
       if (cardHdr && cardHdr !== rightPanel) {
         for (const el of cardHdr.querySelectorAll("*")) {
           if (el.childElementCount === 0 && /nexus\s*&\s*workflow/i.test((el.textContent || "").trim())) {
-            el.textContent = L("\u667a\u80fd\u4f53", "Agent Hub");
+            el.textContent = L("\u7b80\u62a5 \u00b7 Papers with Code", "Briefing \u00b7 Papers with Code");
             el.style.textTransform = "none";
           }
         }
       }
       vaultSegBar.hidden = false;
-      vaultDeck.hidden = false;
+      vaultDeck.hidden = curTab === "vault";
       renderUnifiedVaultSegBar();
       pushHostUiSyncToPluginPanel();
     } else {
@@ -14347,7 +14372,99 @@
 
       card.querySelector(".mhh-wb-workflow-pill")?.remove();
       card.querySelector(".mhh-wb-hub-sessions")?.remove();
+
+      // 在工作区板卡片右上角零高度增量嵌入无框多智能体 Workflow 链路胶囊（悬停/点击展开浮动拓扑详情并支持一键直达对应会话）
+      const wfTasks = Array.isArray(proj?.workflowTasks) ? proj.workflowTasks : [];
+      const existingBadge = card.querySelector(".mhh-wb-inline-wf");
+      if (wfTasks.length > 0) {
+        const doneCnt = wfTasks.filter((t) => t.status === "done").length;
+        const wfSig = `${wfTasks.map((t) => `${t.id}:${t.assignee}:${t.status}`).join("|")}`;
+        if (!existingBadge || existingBadge.dataset.wfSig !== wfSig) {
+          existingBadge?.remove();
+          const pill = document.createElement("span");
+          pill.className = "mhh-wb-inline-wf";
+          pill.dataset.wfSig = wfSig;
+          const uniqueHarnesses = [...new Set(wfTasks.map((t) => t.assignee || "antigravity"))].slice(0, 3);
+          const iconsHtml = uniqueHarnesses.map((h) => buildOemBrandSvg(h)).join("");
+          pill.innerHTML = `${iconsHtml}<span>${doneCnt}/${wfTasks.length}</span>`;
+          pill.title = proj.workflowGoal || L("\u591a\u667a\u80fd\u4f53\u5de5\u4f5c\u6d41", "Multi-Agent Workflow");
+          pill.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            showWorkspaceBoardWorkflowPopover(pill, proj);
+          });
+          card.appendChild(pill);
+        }
+      } else if (existingBadge) {
+        existingBadge.remove();
+      }
     }
+  }
+
+  let wbFlowPopoverEl = null;
+  function closeWorkspaceBoardWorkflowPopover() {
+    if (wbFlowPopoverEl) wbFlowPopoverEl.hidden = true;
+  }
+  function showWorkspaceBoardWorkflowPopover(anchorEl, proj) {
+    if (!wbFlowPopoverEl) {
+      wbFlowPopoverEl = document.createElement("div");
+      wbFlowPopoverEl.id = "mhh-orca-wb-flow-popover";
+      wbFlowPopoverEl.hidden = true;
+      document.body.appendChild(wbFlowPopoverEl);
+      document.addEventListener("mousedown", (ev) => {
+        if (wbFlowPopoverEl && !wbFlowPopoverEl.hidden && !wbFlowPopoverEl.contains(ev.target) && !anchorEl.contains(ev.target)) {
+          wbFlowPopoverEl.hidden = true;
+        }
+      });
+    }
+    const wfTasks = Array.isArray(proj?.workflowTasks) ? proj.workflowTasks : [];
+    wbFlowPopoverEl.replaceChildren();
+    const hdr = document.createElement("div");
+    hdr.style.font = '600 11.5px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
+    hdr.style.paddingBottom = "4px";
+    hdr.style.borderBottom = "1px solid rgba(148, 163, 184, 0.14)";
+    hdr.textContent = proj.workflowGoal || `${proj.name} \u00b7 ${L("\u5de5\u4f5c\u6d41", "Workflow")}`;
+    wbFlowPopoverEl.appendChild(hdr);
+
+    for (const step of wfTasks) {
+      const row = document.createElement("div");
+      row.className = "mhh-wbf-step";
+      const stMark = document.createElement("span");
+      stMark.style.fontSize = "11px";
+      stMark.style.color = step.status === "done" ? "#34d399" : step.status === "in_progress" ? "#60a5fa" : "var(--mhh-muted)";
+      stMark.textContent = step.status === "done" ? "\u2713" : step.status === "in_progress" ? "\u25cf" : "\u25cb";
+      const ic = document.createElement("span");
+      ic.style.display = "inline-flex";
+      ic.innerHTML = buildOemBrandSvg(step.assignee || "antigravity");
+      const ttl = document.createElement("span");
+      ttl.style.flex = "1 1 auto";
+      ttl.style.overflow = "hidden";
+      ttl.style.textOverflow = "ellipsis";
+      ttl.style.whiteSpace = "nowrap";
+      ttl.textContent = step.title || step.id;
+      row.append(stMark, ic, ttl);
+      row.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeWorkspaceBoardWorkflowPopover();
+        const sessions = proj.sessions || [];
+        const matched =
+          (step.linkedSessionId && sessions.find((s) => s.id === step.linkedSessionId)) ||
+          sessions.find((s) => s.harness === step.assignee) ||
+          sessions[0] ||
+          null;
+        if (matched) {
+          openSessionInStageByRecord(matched, proj.path || "");
+        }
+      });
+      wbFlowPopoverEl.appendChild(row);
+    }
+
+    wbFlowPopoverEl.hidden = false;
+    const rect = anchorEl.getBoundingClientRect();
+    const left = Math.max(12, Math.min(window.innerWidth - 300, rect.right - 260));
+    const top = Math.min(window.innerHeight - 220, rect.bottom + 6);
+    wbFlowPopoverEl.style.left = `${Math.round(left)}px`;
+    wbFlowPopoverEl.style.top = `${Math.round(top)}px`;
   }
 
   // 将统一左栏树、右侧原生智能体融合看板与中栏历史会话阅读器挂载到 Orca 原生锚点
@@ -15389,25 +15506,14 @@
         await syncVaultCommandDeckVisibility();
         return true;
       }
-      if (target === "briefing") {
-        unifiedVaultSubMode = "briefing";
-        vaultSubModeHydrated = true;
-        try {
-          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "briefing");
-        } catch {}
-        vaultSegBar.dataset.sig = "";
-      } else {
-        unifiedVaultSubMode = "workflow";
-        vaultSubModeHydrated = true;
-        try {
-          window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "workflow");
-        } catch {}
-        vaultSegBar.dataset.sig = "";
-      }
+      unifiedVaultSubMode = "briefing";
+      vaultSubModeHydrated = true;
+      try {
+        window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "briefing");
+      } catch {}
+      vaultSegBar.dataset.sig = "";
       const hubTabId = resolveHubRightSidebarTabId();
-      // [ZH] 「协同」模式统一停留在原生 `vault`，让无框工作流流水线与下方原生「会话索引」同屏呈现；仅「简报」切至专属阅读帧
-      // [EN] Keep "workflow" (Hub) on native `vault` so Frameless Workflow + Native Session Index live on ONE screen; switch to `hubTabId` only for Briefing
-      const desiredTab = unifiedVaultSubMode === "briefing" ? hubTabId : "vault";
+      const desiredTab = hubTabId || "vault";
       const alreadyOnUnified =
         st.rightSidebarOpen &&
         (st.rightSidebarTab === "vault" || String(st.rightSidebarTab || "").includes("multi-harness-hub"));
@@ -17275,9 +17381,13 @@
     fig.className = "mhh-md-figure";
 
     const img = document.createElement("img");
-    img.src = displayUrl;
     img.alt = altText || "Figure";
-    img.loading = "lazy";
+    img.decoding = "async";
+    if (localPath) {
+      bindResilientLocalImage(img, localPath, "");
+    } else {
+      img.src = displayUrl;
+    }
     const previewItem = localPath
       ? { path: localPath, name: altText || localPath.split("/").pop() || "Image", isFile: true, isDirectory: false }
       : { imageUrl: displayUrl, name: altText || "Figure" };
@@ -18407,7 +18517,11 @@
   function computeTurnIdentityKey(t, fallbackIdx = 0) {
     if (!t) return `empty:${fallbackIdx}`;
     const bodyHead = String(t.body || "").trim().slice(0, 96);
-    return `${t.role}::${t.timestamp || ""}::${bodyHead || (t.isThinkingOnly ? "thinking-frontier" : fallbackIdx)}`;
+    const attHead =
+      !bodyHead && Array.isArray(t.attachments) && t.attachments.length > 0
+        ? t.attachments.map((a) => a?.path || a?.name || "img").join("|").slice(0, 96)
+        : "";
+    return `${t.role}::${t.timestamp || ""}::${bodyHead || attHead || (t.isThinkingOnly ? "thinking-frontier" : fallbackIdx)}`;
   }
 
   function computeTurnRenderSignature(t) {
@@ -19212,7 +19326,7 @@
           if (isImg) {
             const th = document.createElement("img");
             th.className = "mhh-turn-att-thumb";
-            th.loading = "lazy";
+            th.decoding = "async";
             th.alt = att.name || "attachment";
             bindResilientLocalImage(th, att.path || "", att.dataUrl || "");
             cardEl.appendChild(th);
@@ -19371,7 +19485,9 @@
     if (inPlace && !inPlace.finished) return true;
     const abortGraceUntil = locallyAbortedSessionUntilByKey.get(sessKey) || 0;
     if (abortGraceUntil > Date.now()) return false;
+    if (hubActiveInspectorSessionKeys.has(sessKey)) return true;
     const hit = findLiveSessionRecordByKey(sessKey);
+    if (hit?.session?.activityState === "running") return true;
     if (hit?.session?.livePaneState === "working") {
       const hitUpd = Number(hit.session.updatedAt) || 0;
       if (hitUpd > 0 && Date.now() - hitUpd < 120000) return true;
@@ -19617,12 +19733,14 @@
         }
       }
 
-      // 后台非当前打开会话的自动排空：直接触发后台原地轮次并在完成后回写队列状态
+      // 后台非当前打开会话的自动排空：传入 queueItemId 由宿主在 CLI 真正完成时结算队列，彻底杜绝提前结清引发第二条指令并发抢杀第一条
+      hubActiveInspectorSessionKeys.add(sessKey);
       const bgRes = await invokeGatewayRpc(
         "hub.sidebarMessage",
         {
           type: "sendInspectorTurn",
           requestId: claimReqId,
+          queueItemId: item.id,
           sourceHarness: item.harness,
           sessionId: item.sessionId,
           targetHarness,
@@ -19645,18 +19763,21 @@
       const started = Array.isArray(bgRes?.messages)
         ? bgRes.messages.find((m) => m && m.type === "inspectorTurnStarted")
         : null;
-      await invokeGatewayRpc(
-        "hub.sidebarMessage",
-        {
-          type: "completeQueuedPrompt",
-          sessionKey: sessKey,
-          itemId: item.id,
-          requestId: claimReqId,
-          ok: Boolean(started?.ok !== false),
-          error: started?.error || "",
-        },
-        "sidebar"
-      );
+      if (!started || started.ok === false) {
+        hubActiveInspectorSessionKeys.delete(sessKey);
+        await invokeGatewayRpc(
+          "hub.sidebarMessage",
+          {
+            type: "completeQueuedPrompt",
+            sessionKey: sessKey,
+            itemId: item.id,
+            requestId: claimReqId,
+            ok: false,
+            error: started?.error || "Failed to start background queued turn",
+          },
+          "sidebar"
+        );
+      }
       return true;
     } finally {
       drainingSessionQueueKeys.delete(sessKey);
@@ -20053,6 +20174,16 @@
       const startedMsg = Array.isArray(res?.messages)
         ? res.messages.find((m) => m && m.type === "inspectorTurnStarted")
         : null;
+      if (startedMsg?.naturalWorkflow?.stepCount > 0) {
+        const nw = startedMsg.naturalWorkflow;
+        showTopToast(
+          L(
+            `\u2726 \u5df2\u4ece\u5bf9\u8bdd\u81ea\u52a8\u7f16\u6392 ${nw.stepCount} \u6b65\u5de5\u4f5c\u6d41${nw.spawnedCount > 0 ? ` (\u5df2\u62c9\u8d77 ${nw.spawnedCount} \u4e2a\u5e76\u884c\u65b0\u4f1a\u8bdd)` : ""} \u00b7 \u5df2\u540c\u6b65\u81f3\u5de5\u4f5c\u533a\u677f`,
+            `\u2726 Auto-orchestrated ${nw.stepCount}-step workflow${nw.spawnedCount > 0 ? ` (${nw.spawnedCount} parallel session spawned)` : ""} \u00b7 synced to Workspace Board`
+          )
+        );
+        void refreshTopbarMeta(true);
+      }
       if ((!res || !startedMsg || startedMsg.ok === false) && !streamRecord.finished) {
         streamRecord.applyPacket({
           requestId,
@@ -22464,15 +22595,22 @@
       const existingEls = [...stream.querySelectorAll(":scope > .mhh-ti-turn")];
       const userToggleMap = new Map();
       const prevSeenKeys = new Set();
+      const keyedPool = new Map();
       for (const el of existingEls) {
+        if (el.dataset.turnTransientError === "1") continue;
         const key = el.dataset.turnKey || "";
-        if (key) prevSeenKeys.add(key);
+        if (key) {
+          prevSeenKeys.add(key);
+          if (!keyedPool.has(key)) keyedPool.set(key, []);
+          keyedPool.get(key).push(el);
+        }
         const oldCot = el.querySelector(".mhh-ti-cot");
         if (key && oldCot?.dataset.userToggled === "1") {
           userToggleMap.set(key, Boolean(!oldCot.querySelector(".mhh-ti-cot-body")?.hidden));
         }
       }
 
+      const desiredEls = [];
       for (let i = 0; i < freshTurns.length; i += 1) {
         const turnData = freshTurns[i];
         const isLatest = i === freshTurns.length - 1;
@@ -22481,27 +22619,20 @@
         );
         const wantSig = computeTurnRenderSignature(turnData);
         const turnKey = computeTurnIdentityKey(turnData, i);
-        const curEl = stream.querySelectorAll(":scope > .mhh-ti-turn")[i] || null;
+        const bucket = keyedPool.get(turnKey);
+        const matchedEl = bucket && bucket.length > 0 ? bucket.shift() : null;
 
         if (
-          curEl &&
-          curEl.dataset.turnSig === wantSig &&
-          curEl.dataset.turnLiveFrontier === (wantLiveFrontier ? "1" : "0")
+          matchedEl &&
+          matchedEl.dataset.turnSig === wantSig &&
+          matchedEl.dataset.turnLiveFrontier === (wantLiveFrontier ? "1" : "0")
         ) {
+          desiredEls.push(matchedEl);
           continue;
         }
 
-        // Preserve user manual CoT toggle either by identity key or same-slot fallback
-        let hasUserToggle = userToggleMap.has(turnKey);
-        let forcedOpenState = hasUserToggle ? userToggleMap.get(turnKey) : undefined;
-        if (!hasUserToggle && curEl) {
-          const slotCot = curEl.querySelector(".mhh-ti-cot");
-          if (slotCot?.dataset.userToggled === "1" && curEl.dataset.turnKey === turnKey) {
-            hasUserToggle = true;
-            forcedOpenState = Boolean(!slotCot.querySelector(".mhh-ti-cot-body")?.hidden);
-          }
-        }
-
+        const hasUserToggle = userToggleMap.has(turnKey);
+        const forcedOpenState = hasUserToggle ? userToggleMap.get(turnKey) : undefined;
         const nextEl = createTurnDomElement(turnData, fresh, resolvedWorkspaceId, {
           isLatestTurn: isLatest,
           isLiveRunning: freshLiveRunning,
@@ -22512,17 +22643,13 @@
           const repCot = nextEl.querySelector(".mhh-ti-cot");
           if (repCot) repCot.dataset.userToggled = "1";
         }
-
-        if (curEl) {
-          replaceTurnElementPreservingScroll(stream, nextEl, curEl, {
+        if (matchedEl && matchedEl.parentNode === stream) {
+          replaceTurnElementPreservingScroll(stream, nextEl, matchedEl, {
             autoFollowStreamBottom: wasNearBottom,
             isLiveFrontier: wantLiveFrontier,
           });
-        } else {
-          const curSt = stream.scrollTop;
-          stream.insertBefore(nextEl, liveHud);
-          if (!wasNearBottom) stream.scrollTop = curSt;
         }
+        desiredEls.push(nextEl);
 
         if (
           isLatest &&
@@ -22536,10 +22663,24 @@
         }
       }
 
-      const afterEls = [...stream.querySelectorAll(":scope > .mhh-ti-turn")];
-      for (let k = afterEls.length - 1; k >= freshTurns.length; k -= 1) {
-        if (afterEls[k].dataset.turnTransientError === "1") continue;
-        afterEls[k].remove();
+      for (const leftoverList of keyedPool.values()) {
+        for (const staleEl of leftoverList) {
+          staleEl.remove();
+        }
+      }
+      for (const el of existingEls) {
+        if (!el.dataset.turnKey && el.dataset.turnTransientError !== "1" && !desiredEls.includes(el)) {
+          el.remove();
+        }
+      }
+
+      let cursorNode = liveHud;
+      for (let idx = desiredEls.length - 1; idx >= 0; idx -= 1) {
+        const node = desiredEls[idx];
+        if (node.parentNode !== stream || node.nextElementSibling !== cursorNode) {
+          stream.insertBefore(node, cursorNode);
+        }
+        cursorNode = node;
       }
       renderedTurnCount = freshTurns.length;
       if (wasNearBottom) {
@@ -24569,6 +24710,9 @@
       if (meta.promptQueues && typeof meta.promptQueues === "object") {
         hubPromptQueuesBySessionKey = meta.promptQueues;
       }
+      if (Array.isArray(meta.activeInspectorSessionKeys)) {
+        hubActiveInspectorSessionKeys = new Set(meta.activeInspectorSessionKeys.map(String));
+      }
       if (meta.paperSignal && meta.paperSignal.id) {
         if (!initialMetaHydrated) {
           lastHandledPaperSignalId = meta.paperSignal.id;
@@ -24942,6 +25086,8 @@
   let omniCurrentItems = [];
   let omniDebounceTimer = 0;
   let omniReqSeq = 0;
+  let omniDragOffsetX = 0;
+  let omniDragOffsetY = 0;
 
   function closeLocalIntelligenceOmniSpotlight() {
     if (omniDebounceTimer) {
@@ -25045,11 +25191,19 @@
     modal.id = "mhh-orca-omni-spotlight";
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
+    const applyModalDragTransform = () => {
+      modal.style.transform = `translate3d(${Math.round(omniDragOffsetX)}px, ${Math.round(omniDragOffsetY)}px, 0)`;
+    };
+    applyModalDragTransform();
     modal.addEventListener("click", (ev) => ev.stopPropagation());
     omniBackdropEl.onclick = () => closeLocalIntelligenceOmniSpotlight();
 
     const topRow = document.createElement("div");
     topRow.className = "mhh-omni-top";
+    topRow.title = L("\u6309\u4f4f\u62d6\u52a8\u60ac\u6d6e\u7a97 \u00b7 \u53cc\u51fb\u56de\u5230\u5c4f\u5e55\u4e2d\u592e", "Drag anywhere on top bar \u00b7 Double-click to re-center");
+    const gripSpan = document.createElement("span");
+    gripSpan.className = "mhh-omni-grip";
+    gripSpan.innerHTML = `<svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1.1"/><circle cx="7" cy="3" r="1.1"/><circle cx="3" cy="7" r="1.1"/><circle cx="7" cy="7" r="1.1"/><circle cx="3" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/></svg>`;
     const lensSpan = document.createElement("span");
     lensSpan.style.display = "inline-flex";
     lensSpan.style.color = "#60a5fa";
@@ -25065,7 +25219,54 @@
     const perfPill = document.createElement("span");
     perfPill.className = "mhh-omni-perf";
     perfPill.textContent = "Rust \u00b7 <1ms";
-    topRow.append(lensSpan, input, perfPill);
+    topRow.append(gripSpan, lensSpan, input, perfPill);
+
+    // 丝滑指针拖拽 + 视口边界夹紧（点击输入框本身仍保持原生文本选择，拖拽顶栏任意非输入区域自由移动，双击一键居中）
+    let dragPointerId = -1;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let dragBaseX = 0;
+    let dragBaseY = 0;
+    topRow.addEventListener("dblclick", (ev) => {
+      if (ev.target === input) return;
+      omniDragOffsetX = 0;
+      omniDragOffsetY = 0;
+      applyModalDragTransform();
+    });
+    topRow.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || ev.target === input || (ev.target instanceof Element && ev.target.closest("input, button"))) {
+        return;
+      }
+      ev.preventDefault();
+      dragPointerId = ev.pointerId;
+      dragStartX = ev.clientX;
+      dragStartY = ev.clientY;
+      dragBaseX = omniDragOffsetX;
+      dragBaseY = omniDragOffsetY;
+      modal.classList.add("is-dragging");
+      try {
+        topRow.setPointerCapture(ev.pointerId);
+      } catch {}
+    });
+    topRow.addEventListener("pointermove", (ev) => {
+      if (ev.pointerId !== dragPointerId) return;
+      const maxX = Math.max(40, (window.innerWidth - modal.offsetWidth) / 2 + modal.offsetWidth * 0.35);
+      const maxY = Math.max(40, (window.innerHeight - modal.offsetHeight) / 2 + modal.offsetHeight * 0.35);
+      omniDragOffsetX = Math.max(-maxX, Math.min(maxX, dragBaseX + (ev.clientX - dragStartX)));
+      omniDragOffsetY = Math.max(-maxY, Math.min(maxY, dragBaseY + (ev.clientY - dragStartY)));
+      applyModalDragTransform();
+    });
+    const endModalDrag = (ev) => {
+      if (ev.pointerId !== dragPointerId) return;
+      dragPointerId = -1;
+      modal.classList.remove("is-dragging");
+      try {
+        topRow.releasePointerCapture(ev.pointerId);
+      } catch {}
+      input.focus();
+    };
+    topRow.addEventListener("pointerup", endModalDrag);
+    topRow.addEventListener("pointercancel", endModalDrag);
 
     const domRow = document.createElement("div");
     domRow.className = "mhh-omni-domains";
@@ -25112,6 +25313,7 @@
 
     const executePickedHit = async (hit, { forceFullEditor = false, citeInChat = false } = {}) => {
       if (!hit) return;
+      const activeQueryText = String(input.value || "").trim().replace(/:(\d+)(?::\d+)?$/, "").trim();
       closeLocalIntelligenceOmniSpotlight();
 
       if (citeInChat && hit.filePath) {
@@ -25130,62 +25332,111 @@
         }
       }
 
+      if (isOrcaWorkspaceBoardOpen()) {
+        await returnToOrcaWorkspacesSurface({ closeBoardIfOpen: true });
+      }
+
       if (hit.domain === "session") {
+        const bareSid = String(hit.sessionId || "").replace(/^orca-/, "");
+        const foundLive =
+          findLiveSessionRecordByKey(`${hit.harness}:${hit.sessionId}`) ||
+          findLiveSessionRecordByKey(`${hit.harness}:${bareSid}`) ||
+          findLiveSessionRecordByKey(`${hit.harness}:orca-${bareSid}`);
         const rec =
           hit._sessionRec ||
-          findLiveSessionRecordByKey(`${hit.harness}:${hit.sessionId}`)?.session || {
+          foundLive?.session || {
             id: hit.sessionId,
             harness: hit.harness || "antigravity",
             title: hit.title,
+            filePath: hit.filePath || "",
             projectPath: hit.projectPath || "",
           };
-        openSessionInStageByRecord(rec, hit.projectPath || "");
+        openSessionInStageByRecord(rec, hit.projectPath || foundLive?.project?.path || "");
+        if (activeQueryText.length >= 2) {
+          const qLow = activeQueryText.toLowerCase();
+          window.setTimeout(() => {
+            const turnsEls = [...threadInspector.querySelectorAll(".mhh-ti-turn")];
+            const matchedTurn = turnsEls.reverse().find((el) => String(el.textContent || "").toLowerCase().includes(qLow));
+            if (matchedTurn instanceof HTMLElement) {
+              matchedTurn.scrollIntoView({ behavior: "smooth", block: "center" });
+              matchedTurn.classList.add("is-omni-jump-highlight");
+              window.setTimeout(() => matchedTurn.classList.remove("is-omni-jump-highlight"), 2200);
+            }
+          }, 260);
+        }
         return;
       }
 
       if (hit.domain === "stem-cell" && !hit.isHotspotFile) {
-        await syncOrcaRightSidebar("nexus");
+        const audit = hit._stemAudit || (hit.projectPath ? evolutionAuditCacheByPath.get(hit.projectPath) : null);
+        if (audit) {
+          const md = [
+            `# Stem-Cell Polyglot Architecture Blueprint \u00b7 ${audit.projectName || "Project"} (${audit.vitalityScore}/100)`,
+            "",
+            `## Host ABI & Runtime Constraints`,
+            ...(audit.hostAbiConstraints || []).map((c) => `- ${c}`),
+            "",
+            `## Top Module Refactoring Hotspots`,
+            ...(audit.moduleHotspots || []).slice(0, 8).map(
+              (h, i) => `${i + 1}. **${h.relPath}** (${h.lines} LOC, \`${h.currentLanguage} -> ${h.recommendedTarget}\`) \u2014 ${h.rationale}`
+            ),
+            "",
+            `## 4-Phase Strangler-Fig & Shadow Verification Plan`,
+            ...(audit.stranglerPlan || []).map((p) => `- **Phase ${String(p.phase).replace(/^Phase\\s+/i, "")} \u00b7 ${p.title}**: ${p.detail}`),
+          ].join("\n");
+          renderTopModal(
+            {
+              kind: "readOnlyDoc",
+              title: `${audit.projectName || "Project"} \u00b7 Stem-Cell Blueprint (${audit.vitalityScore}/100)`,
+              subtitle: hit.projectPath || "",
+              body: md,
+            },
+            "nexus",
+            "hub.nexusMessage"
+          );
+        } else if (hit.projectPath) {
+          openLocalIntelligenceOmniSpotlight({ initialDomain: "stem-cell" });
+        }
         return;
       }
 
       if (hit.filePath) {
-        if (forceFullEditor || threadInspector.hidden) {
-          const bridge = await resolveOrcaRendererBridge();
-          const st = bridge.mainStore?.getState?.();
-          const wsTarget = resolveOrcaWorkspaceTarget(st, hit.filePath, "");
-          if (wsTarget?.id && forceFullEditor) {
-            await openRealFileInOrca({
-              filePath: hit.filePath,
-              repoRoot: hit.projectPath || "",
-              syncExplorer: true,
-            });
-            return;
-          }
-          if (threadInspector.hidden && !wsTarget?.id) {
-            const fallbackSess =
-              (hubProjectsMeta[0]?.sessions || [])[0] || hubStandaloneSessions[0] || null;
-            if (fallbackSess) {
-              openSessionInStageByRecord(fallbackSess, hubProjectsMeta[0]?.path || "", {
-                restoreSplitSpec: { filePath: hit.filePath, lineHint: hit.lineNumber || 1 },
-              });
-              return;
-            }
-          }
-          if (threadInspector.hidden && wsTarget?.id) {
-            await openRealFileInOrca({
-              filePath: hit.filePath,
-              repoRoot: hit.projectPath || "",
-              syncExplorer: true,
-            });
-            return;
-          }
+        if (!forceFullEditor && !threadInspector.hidden) {
+          await openFileInSessionSplitPane({
+            filePath: hit.filePath,
+            lineHint: hit.lineNumber || 1,
+            label: hit.title,
+            repoRoot: hit.projectPath || hubFocusedProjectPath || "",
+            autoEdit: true,
+          });
+          return;
         }
-        await openFileInSessionSplitPane({
+        const bridge = await resolveOrcaRendererBridge();
+        const st = bridge.mainStore?.getState?.();
+        const wsTarget = resolveOrcaWorkspaceTarget(st, hit.filePath, hit.projectPath || "");
+        if (forceFullEditor && wsTarget?.id) {
+          await openRealFileInOrca({
+            filePath: hit.filePath,
+            repoRoot: hit.projectPath || "",
+            syncExplorer: true,
+          });
+          return;
+        }
+        const projMatch =
+          hubProjectsMeta.find((p) => p.path && hit.projectPath && normalizePosix(p.path) === normalizePosix(hit.projectPath)) ||
+          hubProjectsMeta[0] ||
+          null;
+        const fallbackSess = (projMatch?.sessions || [])[0] || hubStandaloneSessions[0] || null;
+        if (fallbackSess) {
+          openSessionInStageByRecord(fallbackSess, projMatch?.path || hit.projectPath || "", {
+            restoreSplitSpec: { filePath: hit.filePath, lineHint: hit.lineNumber || 1 },
+          });
+          return;
+        }
+        await openRealFileInOrca({
           filePath: hit.filePath,
-          lineHint: hit.lineNumber || 1,
-          label: hit.title,
-          repoRoot: hit.projectPath || hubFocusedProjectPath || "",
-          autoEdit: true,
+          repoRoot: hit.projectPath || "",
+          syncExplorer: true,
         });
       }
     };
@@ -25572,6 +25823,8 @@
   // 监听顶层键盘快捷键（⌥⌘H 切换右栏 Nexus 看板，⌥⌘P 全局速切，⌥⌘B 左栏原生透视，Esc 退出浮层/对话检视器）
   function onWindowKeydown(ev) {
     if (ev.key === "Escape") {
+      // 中文/日韩输入法组词期间按 Esc 仅用于取消拼音候选串，严禁误杀运行中任务或关闭对话舞台
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (!omniBackdropEl.hidden) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -25631,17 +25884,22 @@
           ? `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`
           : "";
         const activeStream = curStageKey ? activeInspectorStreamsBySessionKey.get(curStageKey) : null;
-        if (activeStream && !activeStream.finished) {
+        if ((activeStream && !activeStream.finished) || (curStageKey && hubActiveInspectorSessionKeys.has(curStageKey))) {
           ev.preventDefault();
           ev.stopPropagation();
           locallyAbortedSessionUntilByKey.set(curStageKey, Date.now() + 8000);
+          hubActiveInspectorSessionKeys.delete(curStageKey);
           void invokeGatewayRpc(
             "hub.sidebarMessage",
-            { type: "abortInspectorTurn", requestId: activeStream.requestId, sessionKey: curStageKey },
+            {
+              type: "abortInspectorTurn",
+              requestId: activeStream?.requestId || "",
+              sessionKey: curStageKey,
+            },
             "sidebar",
             { silent: true }
           );
-          activeStream.applyPacket({
+          activeStream?.applyPacket({
             requestId: activeStream.requestId,
             sessionKey: curStageKey,
             phase: "aborted",
@@ -26375,7 +26633,7 @@
         st.setRightSidebarTab?.("vault");
       }
     });
-    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip, #mhh-orca-header-omni-btn")) {
+    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-wb-inline-wf, #mhh-orca-wb-flow-popover, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip, #mhh-orca-header-omni-btn")) {
       p.remove();
     }
     closeLocalIntelligenceOmniSpotlight();
@@ -26407,16 +26665,21 @@
     contextMenuEl.remove();
     document.getElementById("mhh-orca-katex-css")?.remove();
     styleEl.remove();
+    if (Array.isArray(window.__MHH_ORCA_PRISM_TEARDOWNS__)) {
+      const idx = window.__MHH_ORCA_PRISM_TEARDOWNS__.indexOf(teardownSelfRef);
+      if (idx >= 0) window.__MHH_ORCA_PRISM_TEARDOWNS__.splice(idx, 1);
+    }
     if (window.__MHH_ORCA_PRISM_ACTIVE__ === ACTIVE_INSTANCE_KEY) {
       delete window.__MHH_ORCA_PRISM_ACTIVE__;
     }
     delete window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__;
     delete window.__MHH_ORCA_PRISM_API__;
   };
+  const teardownSelfRef = window.__MHH_ORCA_PRISM_TEARDOWN__;
 
   if (!Array.isArray(window.__MHH_ORCA_PRISM_TEARDOWNS__)) {
     window.__MHH_ORCA_PRISM_TEARDOWNS__ = [];
   }
-  window.__MHH_ORCA_PRISM_TEARDOWNS__.push(window.__MHH_ORCA_PRISM_TEARDOWN__);
+  window.__MHH_ORCA_PRISM_TEARDOWNS__.push(teardownSelfRef);
   instanceBootCommitted = true;
 })();

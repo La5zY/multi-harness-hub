@@ -19,3 +19,5 @@ Install-Workbench.command
 scripts/**
 orca/**
 rust/**
+src/core/ecosystemDiskAligner.js
+src/core/modelEffortCatalog.js
