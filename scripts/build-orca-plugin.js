@@ -433,6 +433,11 @@ function buildOrcaManifests(pkg) {
             when: "global",
           },
           {
+            id: "hub.toggleThemeSkin",
+            title: "Multi-Harness Hub: Switch Theme Skin Mode (Auto Adapt / Frosted Glass / Native Theme)",
+            when: "global",
+          },
+          {
             id: "hub.refresh",
             title: "Multi-Harness Hub: Refresh Projects & Workflow",
             when: "global",

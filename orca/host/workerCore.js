@@ -22,7 +22,12 @@ const {
 } = require("../../src/core/gitWorkspace");
 const { buildUniversalFileDiff } = require("../../src/core/universalDocumentDiff");
 const { listDirectoryEntries, statToken } = require("../../src/core/fileChangeCache");
-const { ensureRustCoreDaemon, readOrcaDomainSessionTurnsAsync } = require("../../src/core/rustBridge");
+const {
+  ensureRustCoreDaemon,
+  readOrcaDomainSessionTurnsAsync,
+  isFileFlockHeld,
+} = require("../../src/core/rustBridge");
+const { setInspectorLiveRunState } = require("../../src/core/companionTurnsStore");
 const {
   buildCrossHarnessBoard,
   buildVisualDashboardSnapshot,
@@ -385,6 +390,88 @@ function syncCuratedProjectsToOrca({ projects = [], baseHome = HOME, allowCli = 
   const payload = { workspaces: mapped, activePath };
   writeOrcaWorkspacesMap(payload, baseHome);
   return payload;
+}
+
+// 通过异步子进程将精选项目同步至 Orca，彻底避免启动或快照轮询时 `execFileSync` 阻塞插件事件循环导致界面卡顿
+function syncCuratedProjectsToOrcaAsync({ projects = [], baseHome = HOME, allowCli = true } = {}) {
+  const orcaCli = allowCli ? resolveLocalOrcaCli(baseHome) : "";
+  if (!orcaCli) return Promise.resolve(readOrcaWorkspacesMap(baseHome));
+
+  const runJsonAsync = (args) =>
+    new Promise((resolve) => {
+      execFile(orcaCli, [...args, "--json"], { encoding: "utf8", timeout: 6000 }, (err, stdout) => {
+        if (err || !stdout) return resolve(null);
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+
+  return (async () => {
+    let wtList = await runJsonAsync(["worktree", "list", "--limit", "500"]);
+    let worktrees = Array.isArray(wtList?.result?.worktrees) ? wtList.result.worktrees : [];
+    const byNormPath = new Map();
+    for (const w of worktrees) {
+      if (w?.path && w?.id) byNormPath.set(normalizePath(w.path).toLowerCase(), w);
+    }
+
+    let addedAny = false;
+    for (const proj of projects) {
+      if (!proj || proj.isVirtual || !proj.path || !isOpenableFolder(proj.path)) continue;
+      const key = normalizePath(proj.path).toLowerCase();
+      if (!byNormPath.has(key)) {
+        const gitRoot = findGitRoot(proj.path);
+        const isExactGitRepo = Boolean(gitRoot && normalizePath(gitRoot).toLowerCase() === key);
+        const addRes = await runJsonAsync([
+          "repo",
+          "add",
+          "--path",
+          proj.path,
+          "--kind",
+          isExactGitRepo ? "git" : "folder",
+        ]);
+        if (addRes?.ok) addedAny = true;
+      }
+    }
+
+    if (addedAny) {
+      wtList = (await runJsonAsync(["worktree", "list", "--limit", "500"])) || wtList;
+      worktrees = Array.isArray(wtList?.result?.worktrees) ? wtList.result.worktrees : worktrees;
+      byNormPath.clear();
+      for (const w of worktrees) {
+        if (w?.path && w?.id) byNormPath.set(normalizePath(w.path).toLowerCase(), w);
+      }
+    }
+
+    for (const proj of projects) {
+      if (!proj || proj.isVirtual || !proj.path || !proj.name) continue;
+      const key = normalizePath(proj.path).toLowerCase();
+      const matched = byNormPath.get(key);
+      if (matched && matched.displayName !== proj.name) {
+        const selector = matched.id.includes("::") ? `id:${matched.id}` : `path:${proj.path}`;
+        const setRes = await runJsonAsync(["worktree", "set", "--worktree", selector, "--display-name", proj.name]);
+        if (setRes?.ok) matched.displayName = proj.name;
+      }
+    }
+
+    const currentRes = await runJsonAsync(["worktree", "current"]);
+    const activePath = currentRes?.result?.worktree?.path || currentRes?.result?.path || "";
+    const mapped = worktrees
+      .filter((w) => w?.id && w?.path)
+      .map((w) => ({
+        workspaceId: w.id,
+        repoId: w.repoId || "",
+        path: w.path,
+        displayName: w.displayName || path.basename(w.path),
+        branch: w.branch || "",
+        isFolder: !w.branch && !w.head,
+      }));
+    const payload = { workspaces: mapped, activePath };
+    writeOrcaWorkspacesMap(payload, baseHome);
+    return payload;
+  })();
 }
 
 // 定位可用于在 Orca 与三端注册的独立 hubMcpServer 脚本路径（优先持久化至 ~/.multi-harness-hub/bin/hubMcpServer.cjs）
@@ -761,7 +848,7 @@ function createOrcaHubController(orca, options = {}) {
     }
     const realProjects = (hubData.projects || []).filter((p) => !p.isVirtual);
 
-    if (allowOrcaCli && (syncOrcaTopology || Date.now() - state.lastSyncedTopologyAt > 45000)) {
+    if (allowOrcaCli && syncOrcaTopology) {
       state.lastSyncedTopologyAt = Date.now();
       const cliMap = syncCuratedProjectsToOrca({
         projects: realProjects,
@@ -776,6 +863,29 @@ function createOrcaHubController(orca, options = {}) {
         workspaces: [...existingById.values()],
         activePath: cliMap.activePath || state.orcaWorkspaceMap?.activePath || "",
       };
+    } else if (allowOrcaCli && !state.topologySyncInFlight && Date.now() - state.lastSyncedTopologyAt > 45000) {
+      state.lastSyncedTopologyAt = Date.now();
+      state.topologySyncInFlight = true;
+      void syncCuratedProjectsToOrcaAsync({
+        projects: realProjects,
+        baseHome,
+        allowCli: allowOrcaCli,
+      })
+        .then((cliMap) => {
+          if (state.disposed || !cliMap) return;
+          const existingById = new Map((state.orcaWorkspaceMap?.workspaces || []).map((w) => [w.workspaceId, w]));
+          for (const w of cliMap.workspaces || []) {
+            if (w?.workspaceId) existingById.set(w.workspaceId, w);
+          }
+          state.orcaWorkspaceMap = {
+            workspaces: [...existingById.values()],
+            activePath: cliMap.activePath || state.orcaWorkspaceMap?.activePath || "",
+          };
+        })
+        .catch(() => {})
+        .finally(() => {
+          state.topologySyncInFlight = false;
+        });
     }
 
     let activeProj = null;
@@ -1616,7 +1726,7 @@ function createOrcaHubController(orca, options = {}) {
         });
       }
     }
-    if (allowOrcaCli) {
+    if (allowOrcaCli && explicitUserAction) {
       const snap = registry.loadAll({
         enabledHarnesses: state.enabledHarnesses,
         maxSessionsPerHarness: 50,
@@ -1627,6 +1737,32 @@ function createOrcaHubController(orca, options = {}) {
         baseHome,
         allowCli: allowOrcaCli,
       });
+    } else if (allowOrcaCli) {
+      // 启动阶段绝不用同步 execFileSync 阻塞插件主事件循环，先秒读本地缓存再后台异步对齐
+      if (!state.orcaWorkspaceMap?.workspaces?.length) {
+        state.orcaWorkspaceMap = readOrcaWorkspacesMap(baseHome);
+      }
+      const bgTimer = setTimeout(() => {
+        if (state.disposed) return;
+        try {
+          const snap = registry.loadAll({
+            enabledHarnesses: state.enabledHarnesses,
+            maxSessionsPerHarness: 50,
+            hideAutomatedReviews: true,
+          });
+          void syncCuratedProjectsToOrcaAsync({
+            projects: (snap.projects || []).filter((p) => !p.isVirtual),
+            baseHome,
+            allowCli: allowOrcaCli,
+          }).then((mapped) => {
+            if (!state.disposed && mapped) {
+              state.orcaWorkspaceMap = mapped;
+              state.lastSyncedTopologyAt = Date.now();
+            }
+          });
+        } catch {}
+      }, 380);
+      if (typeof bgTimer.unref === "function") bgTimer.unref();
     }
     return {
       ok: Boolean(scriptPath),
@@ -3518,6 +3654,46 @@ function createOrcaHubController(orca, options = {}) {
         break;
       }
 
+      case "prewarmInspectorTurn": {
+        const sourceHarness = String(msg.sourceHarness || state.activeHarness || "antigravity");
+        const sessionId = String(msg.sessionId || "");
+        const targetHarness = String(msg.targetHarness || sourceHarness || "antigravity");
+        const prewarmed = prewarmInspectorSession({
+          sourceHarness,
+          sessionId,
+          targetHarness,
+          projectPath: String(msg.projectPath || state.focusedProjectPath || ""),
+          modelId: String(msg.modelId || ""),
+          thinkingEffort: String(msg.thinkingEffort || ""),
+          fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
+        });
+        outgoing.push({ type: "inspectorTurnPrewarmed", ...prewarmed });
+        break;
+      }
+
+      case "releaseWarmInspectorTurn": {
+        const sessKey = String(msg.sessionKey || "");
+        releaseWarmInspectorPipes(sessKey);
+        outgoing.push({ type: "warmInspectorReleased", ok: true, sessionKey: sessKey });
+        break;
+      }
+
+      case "syncOrcaAccountEnv": {
+        if (!state.orcaAccountEnv || typeof state.orcaAccountEnv !== "object") {
+          state.orcaAccountEnv = {};
+        }
+        if (typeof msg.codexHome === "string") {
+          const ch = msg.codexHome.trim();
+          state.orcaAccountEnv.codexHome = ch && path.isAbsolute(ch) && fs.existsSync(ch) ? ch : "";
+        }
+        if (typeof msg.claudeConfigDir === "string") {
+          const cd = msg.claudeConfigDir.trim();
+          state.orcaAccountEnv.claudeConfigDir = cd && path.isAbsolute(cd) && fs.existsSync(cd) ? cd : "";
+        }
+        outgoing.push({ type: "orcaAccountEnvSynced", ok: true });
+        break;
+      }
+
       case "pollInspectorTurn": {
         const reqId = String(msg.requestId || "");
         const snap = reqId ? recentInspectorSnapshots.get(reqId) || null : null;
@@ -4475,7 +4651,7 @@ function createOrcaHubController(orca, options = {}) {
     if (!isSafeSessionId(sessionId)) return false;
     for (const rootName of ["antigravity", "antigravity-cli"]) {
       const lockFile = path.join(baseHome, ".gemini", rootName, "presence", `${sessionId}.lock`);
-      if (fs.existsSync(lockFile)) return true;
+      if (fs.existsSync(lockFile) && isFileFlockHeld(lockFile, { baseHome })) return true;
     }
     return false;
   }
@@ -4483,7 +4659,7 @@ function createOrcaHubController(orca, options = {}) {
   function isCodexSessionHeldByLock(sessionId) {
     if (!isSafeSessionId(sessionId)) return false;
     const lockFile = path.join(baseHome, ".codex", "thread-writer-locks", `${sessionId}.lock`);
-    return fs.existsSync(lockFile);
+    return fs.existsSync(lockFile) && isFileFlockHeld(lockFile, { baseHome });
   }
 
   function extractPromptAttachmentHints(rawPrompt, projectPath = "") {
@@ -4593,7 +4769,7 @@ function createOrcaHubController(orca, options = {}) {
       }
       return args;
     }
-    const args = ["--app_data_dir=antigravity", "--dangerously-skip-permissions"];
+    const args = ["--app_data_dir=antigravity", "--print-timeout", "0", "--dangerously-skip-permissions"];
     if (allowDirectResume && isSafeSessionId(sessionId)) {
       args.push("--resume", sessionId);
     } else if (validDir) {
@@ -4608,6 +4784,42 @@ function createOrcaHubController(orca, options = {}) {
     }
     args.push("--mode", "auto", "--output-format", "stream-json", "-p", safePositionalPrompt);
     return args;
+  }
+
+  const STREAM_EDIT_TOOL_RE =
+    /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|create_file|delete_file|notebook_edit|str_replace_editor|file_change|apply_patch|edit|write)$/i;
+
+  function estimateStreamToolDiffDelta(toolName, params) {
+    if (!params || typeof params !== "object") return { added: 0, deleted: 0 };
+    let added = 0;
+    let deleted = 0;
+    const countPair = (oldText, newText) => {
+      const oldL = typeof oldText === "string" && oldText.length > 0 ? oldText.split(/\r?\n/) : [];
+      const newL = typeof newText === "string" && newText.length > 0 ? newText.split(/\r?\n/) : [];
+      let pre = 0;
+      const minLen = Math.min(oldL.length, newL.length);
+      while (pre < minLen && oldL[pre] === newL[pre]) pre += 1;
+      let suf = 0;
+      while (suf < minLen - pre && oldL[oldL.length - 1 - suf] === newL[newL.length - 1 - suf]) suf += 1;
+      deleted += Math.max(0, oldL.length - pre - suf);
+      added += Math.max(0, newL.length - pre - suf);
+    };
+    if (/^(?:write_file|create_file|write)$/i.test(toolName)) {
+      const c = params.Content ?? params.content ?? "";
+      if (typeof c === "string" && c.length > 0) added += c.split(/\r?\n/).length;
+      return { added, deleted };
+    }
+    if (Array.isArray(params.Edits)) {
+      for (const ed of params.Edits) {
+        if (ed && typeof ed === "object") countPair(ed.Target ?? ed.old_string, ed.Replacement ?? ed.new_string);
+      }
+    } else if (
+      typeof (params.Target ?? params.old_string) === "string" ||
+      typeof (params.Replacement ?? params.new_string) === "string"
+    ) {
+      countPair(params.Target ?? params.old_string ?? "", params.Replacement ?? params.new_string ?? "");
+    }
+    return { added, deleted };
   }
 
   function parseCliStreamNdjsonLine(line, acc) {
@@ -4645,9 +4857,21 @@ function createOrcaHubController(orca, options = {}) {
       if (acc.thoughts.length === 0) acc.thoughts.push(s);
       else acc.thoughts[acc.thoughts.length - 1] += s;
     };
-    const addTool = (name, detail = "", filePath = "") => {
+    const addTool = (name, detail = "", filePath = "", rawParams = null) => {
       const nm = String(name || "").trim();
       if (!nm) return;
+      if (nm === "update_steps" && rawParams && Array.isArray(rawParams.steps)) {
+        acc.checklist = rawParams.steps
+          .filter((s) => s && typeof s.title === "string" && s.title.trim())
+          .map((s) => ({
+            title: s.title.trim(),
+            status: String(s.status || "pending").trim(),
+          }));
+        return;
+      }
+      if (nm === "update_focus" && rawParams && typeof rawParams.focus === "string" && rawParams.focus.trim()) {
+        acc.focus = rawParams.focus.trim().slice(0, 140);
+      }
       const cleanFp = typeof filePath === "string" && filePath.trim().startsWith("/") ? filePath.trim() : "";
       const cleanDetail = detail
         ? String(detail).trim().slice(0, 80)
@@ -4660,6 +4884,12 @@ function createOrcaHubController(orca, options = {}) {
         const rec = { name: nm };
         if (cleanDetail) rec.detail = cleanDetail;
         if (cleanFp) rec.filePath = cleanFp;
+        if (STREAM_EDIT_TOOL_RE.test(nm)) {
+          rec.isEdit = true;
+          const delta = estimateStreamToolDiffDelta(nm, rawParams);
+          if (delta.added > 0) rec.added = delta.added;
+          if (delta.deleted > 0) rec.deleted = delta.deleted;
+        }
         acc.tools.push(rec);
       }
     };
@@ -4691,6 +4921,28 @@ function createOrcaHubController(orca, options = {}) {
         } else if (typeof su.thought === "string" && su.thought.trim()) {
           addThought(su.thought);
           touched = true;
+        } else if (typeof su.planner_response?.thinking === "string" && su.planner_response.thinking.trim()) {
+          addThought(su.planner_response.thinking);
+          touched = true;
+        } else if (typeof su.thought_summary === "string" && su.thought_summary.trim()) {
+          addThought(su.thought_summary);
+          touched = true;
+        } else if (typeof su.reasoning === "string" && su.reasoning.trim()) {
+          addThought(su.reasoning);
+          touched = true;
+        }
+        const stType = String(su.step_type || "").toLowerCase();
+        if (
+          (stType === "thinking" || stType === "planner_response") &&
+          typeof su.content === "string" &&
+          su.content.trim() &&
+          !su.text_delta &&
+          stType !== "agent_response"
+        ) {
+          if (stType === "thinking") {
+            addThought(su.content);
+            touched = true;
+          }
         }
         const toolName = su.tool_name || su.tool_info?.name || su.name || "";
         if (toolName) {
@@ -4701,7 +4953,7 @@ function createOrcaHubController(orca, options = {}) {
           const detailStr = fpStr
             ? path.basename(fpStr)
             : params.toolSummary || params.CommandLine || params.query || su.summary || "";
-          addTool(toolName, detailStr, fpStr);
+          addTool(toolName, detailStr, fpStr, params);
           touched = true;
         }
         if (Array.isArray(su.tool_calls)) {
@@ -4710,12 +4962,12 @@ function createOrcaHubController(orca, options = {}) {
             addTool(
               tc?.name,
               tcFp && String(tcFp).startsWith("/") ? path.basename(String(tcFp)) : tc?.args?.toolSummary || "",
-              tcFp
+              tcFp,
+              tc?.args || null
             );
             touched = true;
           }
         }
-        const stType = String(su.step_type || "").toLowerCase();
         if (
           stType &&
           !["user_input", "agent_response", "thinking", "planner_response", "checkpoint", "system_message"].includes(stType) &&
@@ -4783,7 +5035,7 @@ function createOrcaHubController(orca, options = {}) {
       const tb = obj.content_block || obj;
       const rawFp = tb.input?.Path || tb.input?.file_path || tb.input?.path || "";
       const fpStr = typeof rawFp === "string" && rawFp.startsWith("/") ? rawFp : "";
-      addTool(tb.name, fpStr ? path.basename(fpStr) : tb.input?.command || "", fpStr);
+      addTool(tb.name, fpStr ? path.basename(fpStr) : tb.input?.command || "", fpStr, tb.input || null);
       return true;
     }
 
@@ -4794,7 +5046,7 @@ function createOrcaHubController(orca, options = {}) {
         for (const tc of obj.tool_calls) {
           const rawFp = tc?.args?.Path || tc?.args?.file_path || "";
           const fpStr = typeof rawFp === "string" && rawFp.startsWith("/") ? rawFp : "";
-          addTool(tc?.name, fpStr ? path.basename(fpStr) : tc?.args?.toolSummary || "", fpStr);
+          addTool(tc?.name, fpStr ? path.basename(fpStr) : tc?.args?.toolSummary || "", fpStr, tc?.args || null);
         }
       }
       if (typeof obj.content === "string" && obj.content.trim()) {
@@ -4909,6 +5161,294 @@ function createOrcaHubController(orca, options = {}) {
     return true;
   }
 
+    // 预热当前打开会话的持久 stream-json 通道（用户阅读历史与打字期间后台静默完成语言服务与 MCP 握手，按下回车即享 ~38ms 极速响应）
+    const warmInspectorPipes = new Map();
+    const WARM_PIPE_IDLE_LEASE_MS = 75_000;
+    const MAX_INSPECTOR_TURN_WALL_MS = 2 * 60 * 60 * 1000;
+
+    function buildInspectorSpawnEnv() {
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      if (process.platform !== "win32") {
+        const extraBins = [
+          path.join(baseHome || HOME, ".local", "bin"),
+          path.join(baseHome || HOME, ".bun", "bin"),
+          path.join(baseHome || HOME, ".cargo", "bin"),
+          path.join(baseHome || HOME, ".npm-global", "bin"),
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/Applications/Orca.app/Contents/Resources/bin",
+        ];
+        env.PATH = [...new Set([...extraBins, ...String(env.PATH || "").split(path.delimiter).filter(Boolean)])].join(
+          path.delimiter
+        );
+      }
+      if (state.orcaAccountEnv?.codexHome && fs.existsSync(state.orcaAccountEnv.codexHome)) {
+        env.CODEX_HOME = state.orcaAccountEnv.codexHome;
+      }
+      if (state.orcaAccountEnv?.claudeConfigDir && fs.existsSync(state.orcaAccountEnv.claudeConfigDir)) {
+        env.CLAUDE_CONFIG_DIR = state.orcaAccountEnv.claudeConfigDir;
+      }
+      return env;
+    }
+
+    function destroyWarmPipeEntry(pipe) {
+      if (!pipe || pipe.closed) return;
+      pipe.closed = true;
+      if (pipe.idleTimer) {
+        clearTimeout(pipe.idleTimer);
+        pipe.idleTimer = null;
+      }
+      if (warmInspectorPipes.get(pipe.sessionKey) === pipe) {
+        warmInspectorPipes.delete(pipe.sessionKey);
+      }
+      try {
+        pipe.child?.stdin?.end();
+      } catch {}
+      try {
+        if (pipe.usePosixGroup && Number.isInteger(pipe.child?.pid) && pipe.child.pid > 1) {
+          process.kill(-pipe.child.pid, "SIGTERM");
+        } else {
+          pipe.child?.kill("SIGTERM");
+        }
+      } catch {
+        try {
+          pipe.child?.kill("SIGTERM");
+        } catch {}
+      }
+    }
+
+    function refreshWarmPipeIdleLease(pipe) {
+      if (!pipe || pipe.closed) return;
+      if (pipe.idleTimer) clearTimeout(pipe.idleTimer);
+      pipe.idleTimer = setTimeout(() => {
+        pipe.idleTimer = null;
+        if (!pipe.activeTurnHandler) {
+          destroyWarmPipeEntry(pipe);
+        }
+      }, WARM_PIPE_IDLE_LEASE_MS);
+      if (typeof pipe.idleTimer.unref === "function") pipe.idleTimer.unref();
+    }
+
+    function releaseWarmInspectorPipes(onlySessionKey = "") {
+      for (const [k, pipe] of Array.from(warmInspectorPipes.entries())) {
+        if (onlySessionKey && k !== onlySessionKey) continue;
+        if (!pipe.activeTurnHandler) {
+          destroyWarmPipeEntry(pipe);
+        }
+      }
+    }
+
+    function buildWarmStreamPipeArgs({ targetHarness, spec, sessionId }) {
+      if (targetHarness === "claude") {
+        const args = ["--resume", sessionId];
+        if (spec.cliModelId) args.push("--model", spec.cliModelId);
+        args.push(
+          "--effort",
+          spec.thinkingEffort,
+          "--permission-mode",
+          "bypassPermissions",
+          "--dangerously-skip-permissions",
+          "--input-format",
+          "stream-json",
+          "--output-format",
+          "stream-json",
+          "--include-partial-messages",
+          "--verbose"
+        );
+        if (spec.supportsDedicatedFast && spec.fastMode) {
+          args.push("--settings", '{"fastMode":true}');
+        }
+        return args;
+      }
+      const args = [
+        "--app_data_dir=antigravity",
+        "--print-timeout",
+        "0",
+        "--dangerously-skip-permissions",
+        "--resume",
+        sessionId,
+      ];
+      if (spec.cliModelId) args.push("--model", spec.cliModelId);
+      if (!String(spec.cliModelId || "").startsWith("gemini-pro-orchestrator")) {
+        args.push("--effort", spec.thinkingEffort);
+      }
+      args.push("--mode", "auto", "--input-format", "stream-json", "--output-format", "stream-json");
+      return args;
+    }
+
+    function acquireOrPrewarmStreamPipe({ sessionKey, targetHarness, sessionId, spec, projectPath }) {
+      if (state.disposed || typeof options.spawnInspectorProcess === "function") return null;
+      if (targetHarness !== "antigravity" && targetHarness !== "claude") return null;
+      if (!isSafeSessionId(sessionId)) return null;
+      if (targetHarness === "antigravity" && isAntigravitySessionHeldByIde(sessionId)) return null;
+
+      // 任何时刻仅保留当前焦点会话最多 1 条空闲热通道，杜绝后台内存与 flock 占用
+      for (const [k, p] of Array.from(warmInspectorPipes.entries())) {
+        if (k !== sessionKey && !p.activeTurnHandler) {
+          destroyWarmPipeEntry(p);
+        }
+      }
+
+      const configSig = `${targetHarness}::${sessionId}::${spec.cliModelId || ""}::${spec.thinkingEffort || ""}::${Boolean(spec.fastMode)}`;
+      const existing = warmInspectorPipes.get(sessionKey);
+      if (existing && !existing.closed && existing.child?.exitCode === null) {
+        if (existing.configSig === configSig && !existing.activeTurnHandler) {
+          refreshWarmPipeIdleLease(existing);
+          return existing;
+        }
+        if (!existing.activeTurnHandler) {
+          destroyWarmPipeEntry(existing);
+        } else {
+          return null;
+        }
+      }
+
+      const cliBin = resolveHarnessCliBinary(targetHarness);
+      if (!cliBin) return null;
+      const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : baseHome || HOME;
+      const env = buildInspectorSpawnEnv();
+      const args = buildWarmStreamPipeArgs({ targetHarness, spec, sessionId });
+      const usePosixGroup = process.platform !== "win32";
+      let child;
+      try {
+        child = spawn(cliBin, args, {
+          cwd,
+          env,
+          ...(usePosixGroup ? { detached: true } : {}),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } catch {
+        return null;
+      }
+
+      const pipe = {
+        sessionKey,
+        targetHarness,
+        sessionId,
+        configSig,
+        child,
+        usePosixGroup,
+        lineBuf: "",
+        closed: false,
+        initReady: false,
+        activeTurnHandler: null,
+        idleTimer: null,
+      };
+      warmInspectorPipes.set(sessionKey, pipe);
+      refreshWarmPipeIdleLease(pipe);
+
+      child.stdout?.on("data", (chunk) => {
+        if (pipe.closed) return;
+        pipe.lineBuf += chunk.toString("utf8");
+        const parts = pipe.lineBuf.split(/\r?\n/);
+        pipe.lineBuf = parts.pop() || "";
+        for (const ln of parts) {
+          const trimmed = ln.trim();
+          if (!trimmed) continue;
+          if (trimmed.includes('"event":"init"') || trimmed.includes('"type":"system"')) {
+            pipe.initReady = true;
+          }
+          if (pipe.activeTurnHandler) {
+            pipe.activeTurnHandler.onLine(trimmed);
+          }
+        }
+      });
+      child.stderr?.on("data", (chunk) => {
+        if (pipe.closed) return;
+        if (pipe.activeTurnHandler) {
+          pipe.activeTurnHandler.onStderr(chunk.toString("utf8"));
+        }
+      });
+      child.on("error", (err) => {
+        const handler = pipe.activeTurnHandler;
+        pipe.activeTurnHandler = null;
+        destroyWarmPipeEntry(pipe);
+        handler?.onPipeError(err);
+      });
+      child.on("close", (code) => {
+        const rem = pipe.lineBuf.trim();
+        pipe.lineBuf = "";
+        const handler = pipe.activeTurnHandler;
+        pipe.activeTurnHandler = null;
+        destroyWarmPipeEntry(pipe);
+        if (handler) {
+          if (rem) handler.onLine(rem);
+          handler.onPipeClose(code);
+        }
+      });
+      return pipe;
+    }
+
+    function prewarmInspectorSession({
+      sourceHarness,
+      sessionId,
+      targetHarness,
+      projectPath = "",
+      modelId = "",
+      thinkingEffort = "",
+      fastMode,
+    }) {
+      if (targetHarness !== sourceHarness || !isSafeSessionId(sessionId)) {
+        return { ok: false, reason: "cross-vendor-or-invalid-id" };
+      }
+      const runtimeState = readRuntimeModelEffortState(baseHome);
+      const spec = resolveVendorRuntimeExecutionSpec({
+        vendor: targetHarness,
+        modelId: modelId || runtimeState.modelByVendor[targetHarness],
+        thinkingEffort: thinkingEffort || runtimeState.effortByVendor[targetHarness],
+        fastMode: typeof fastMode === "boolean" ? fastMode : runtimeState.fastByVendor[targetHarness],
+        baseHome,
+      });
+      const pipe = acquireOrPrewarmStreamPipe({
+        sessionKey: `${sourceHarness}:${sessionId}`,
+        targetHarness,
+        sessionId,
+        spec,
+        projectPath,
+      });
+      return { ok: Boolean(pipe), warmReady: Boolean(pipe?.initReady) };
+    }
+
+    function countCurrentNativeTurnsForBaseline(harness, sid, projPath) {
+      if (!isSafeSessionId(sid)) return 0;
+      if (harness === "antigravity") {
+        let bestMtime = 0;
+        let bestFn = null;
+        for (const sub of ["antigravity", "antigravity-cli"]) {
+          const tLog = path.join(baseHome, ".gemini", sub, "brain", sid, ".system_generated", "logs", "transcript.jsonl");
+          const dbLog = path.join(baseHome, ".gemini", sub, "conversations", `${sid}.db`);
+          try {
+            if (fs.existsSync(tLog)) {
+              const mt = fs.statSync(tLog).mtimeMs || 0;
+              if (mt >= bestMtime) {
+                bestMtime = mt;
+                bestFn = () => extractRecentConversationTurns({ id: sid, harness: "antigravity" }, tLog, 12);
+              }
+            }
+            if (fs.existsSync(dbLog)) {
+              const wal = `${dbLog}-wal`;
+              const mt = Math.max(
+                fs.statSync(dbLog).mtimeMs || 0,
+                fs.existsSync(wal) ? fs.statSync(wal).mtimeMs || 0 : 0
+              );
+              if (mt >= bestMtime) {
+                bestMtime = mt;
+                bestFn = () => extractTurnsFromAntigravitySqliteDb(dbLog, 12, projPath || "");
+              }
+            }
+          } catch {}
+        }
+        if (bestFn) {
+          try {
+            return (bestFn()?.turns || []).length;
+          } catch {}
+        }
+      }
+      return 0;
+    }
+
   function startInPlaceInspectorTurn({
     requestId,
     sourceHarness,
@@ -4946,6 +5486,7 @@ function createOrcaHubController(orca, options = {}) {
 
     const userBody = String(displayPrompt || prompt || "").trim();
     const userSubmittedIso = new Date().toISOString();
+    const turnStartedAtMs = Date.now();
 
     if (!cliBin) {
       const errText = `${HARNESS_NAMES[targetHarness] || targetHarness} CLI executable was not found in PATH.`;
@@ -4959,6 +5500,8 @@ function createOrcaHubController(orca, options = {}) {
         fastMode: spec.fastMode,
         thoughts: [],
         tools: [],
+        checklist: [],
+        focus: "",
         body: "",
         error: errText,
       };
@@ -4967,26 +5510,36 @@ function createOrcaHubController(orca, options = {}) {
       return { ok: false, error: errText, spec };
     }
 
+    const warmCandidate = warmInspectorPipes.get(sessionKey);
+    const hasCompatibleWarmPipe = Boolean(
+      warmCandidate &&
+        !warmCandidate.closed &&
+        warmCandidate.child?.exitCode === null &&
+        !warmCandidate.activeTurnHandler &&
+        targetHarness === sourceHarness
+    );
+
     const sameVendorUnlocked =
       targetHarness === sourceHarness &&
       isSafeSessionId(sessionId) &&
-      !(targetHarness === "antigravity" && isAntigravitySessionHeldByIde(sessionId)) &&
-      !(targetHarness === "codex" && isCodexSessionHeldByLock(sessionId));
+      (hasCompatibleWarmPipe ||
+        (!(targetHarness === "antigravity" && isAntigravitySessionHeldByIde(sessionId)) &&
+          !(targetHarness === "codex" && isCodexSessionHeldByLock(sessionId))));
 
+    // 零阻塞构造跨会话续接上下文：直接按当前会话描述符读取最近 8 轮，绝不在点击发送时同步执行全盘 buildFullSnapshot()
     const buildContextualPrompt = () => {
-      const { hubData } = buildFullSnapshot();
-      const found =
-        (hubData.sessions || []).find((s) => s.harness === sourceHarness && s.id === sessionId) || {
+      const payload = buildOrcaConversationOpenPayload(
+        {
           id: sessionId,
           harness: sourceHarness,
           title: title || sessionId,
           projectPath,
           projectName,
           filePath,
-        };
-      const payload = buildOrcaConversationOpenPayload(found, { projectPath, baseHome });
+        },
+        { projectPath, baseHome }
+      );
       const recentTurns = Array.isArray(payload?.turns) ? payload.turns.slice(-8) : [];
-      // 首行直接放置用户真实请求，使所有模型 CLI、VS Code 原生会话库与 Orca ai-vault 天然以真实人类指令作为会话标题，永不产生 `# Conversation Context (...)` 污染
       const safeOrigin = String(title || sessionId || "").replace(/"/g, "'");
       const historyLines = recentTurns
         .filter((t) => t && t.body && t.body !== userBody)
@@ -5004,44 +5557,24 @@ function createOrcaHubController(orca, options = {}) {
     const attachmentHints = extractPromptAttachmentHints(prompt, projectPath);
 
     const runAttempt = (allowDirectResume, attemptOpts = {}) => {
-      const { isFallbackAttempt = false, omitModelFlag = false, omitServiceTierFlag = false } = attemptOpts;
+      const {
+        isFallbackAttempt = false,
+        omitModelFlag = false,
+        omitServiceTierFlag = false,
+        disableWarmPipe = false,
+      } = attemptOpts;
       const effectivePrompt = allowDirectResume ? prompt : buildContextualPrompt();
-      const cliArgs = buildNonInteractiveCliArgs({
-        targetHarness,
-        spec,
-        sessionId,
-        allowDirectResume,
-        projectPath,
-        prompt: effectivePrompt,
-        imagePaths: attachmentHints.imagePaths,
-        extraDirs: attachmentHints.extraDirs,
-        omitModelFlag,
-        omitServiceTierFlag,
-      });
-      const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : baseHome || HOME;
-      const env = { ...process.env };
-      delete env.ELECTRON_RUN_AS_NODE;
-      if (process.platform !== "win32") {
-        const extraBins = [
-          path.join(baseHome || HOME, ".local", "bin"),
-          path.join(baseHome || HOME, ".bun", "bin"),
-          path.join(baseHome || HOME, ".cargo", "bin"),
-          path.join(baseHome || HOME, ".npm-global", "bin"),
-          "/opt/homebrew/bin",
-          "/opt/homebrew/sbin",
-          "/usr/local/bin",
-          "/Applications/Orca.app/Contents/Resources/bin",
-        ];
-        env.PATH = [...new Set([...extraBins, ...String(env.PATH || "").split(path.delimiter).filter(Boolean)])].join(
-          path.delimiter
-        );
-      }
+      const baselineNativeTurns = allowDirectResume
+        ? countCurrentNativeTurnsForBaseline(targetHarness, sessionId, projectPath)
+        : 0;
 
       const acc = {
-        spawnedConversationId: "",
+        spawnedConversationId: allowDirectResume ? sessionId : "",
         thoughts: [],
         tools: [],
         toolKeys: new Set(),
+        checklist: [],
+        focus: "",
         streamedText: "",
         finalText: "",
         plainLines: [],
@@ -5050,37 +5583,199 @@ function createOrcaHubController(orca, options = {}) {
         turnFailed: false,
       };
 
-      const harvestEphemeralAgyCotIfNeeded = () => {
-        if (targetHarness !== "antigravity") return;
-        const targetId = String(acc.spawnedConversationId || sessionId || "").trim();
-        if (!targetId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
+      const currentStructuredBody = () => acc.finalText || acc.streamedText.trim();
+      const currentBody = () => currentStructuredBody() || acc.plainLines.join("\n").trim();
+
+      const updateCrossIdeLiveRun = (isActive) => {
+        if (!isActive) {
+          setInspectorLiveRunState(sourceHarness, sessionId, null, baseHome);
           return;
         }
-        if (acc.thoughts.length > 0 && acc.tools.length > 0) return;
+        setInspectorLiveRunState(
+          sourceHarness,
+          sessionId,
+          {
+            requestId,
+            targetHarness,
+            modelLabel: spec.modelLabel,
+            userBody: userBody.slice(0, 360),
+            focus: acc.focus,
+            checklist: acc.checklist,
+            thoughtsCount: acc.thoughts.length,
+            toolsCount: acc.tools.length,
+            startedAtMs: turnStartedAtMs,
+          },
+          baseHome
+        );
+      };
+
+      const emitDelta = (phase = "delta", extra = {}) => {
+        const snap = {
+          requestId,
+          sessionKey,
+          phase,
+          targetHarness,
+          modelLabel: spec.modelLabel,
+          cliModelId: spec.cliModelId,
+          thinkingEffort: spec.thinkingEffort,
+          fastMode: spec.fastMode,
+          thoughts: [...acc.thoughts],
+          tools: [...acc.tools],
+          checklist: [...acc.checklist],
+          focus: acc.focus || "",
+          body: phase === "error" ? currentStructuredBody() : currentBody(),
+          ...extra,
+        };
+        recordInspectorSnapshot(requestId, snap);
+        emitBroadcast("orca.inspectorStream", snap);
+      };
+
+      let lastTrajectorySig = "";
+      const syncLiveTrajectoryCot = (isFinalHarvest = false) => {
+        if (targetHarness !== "antigravity") return false;
+        const targetId = String(acc.spawnedConversationId || (allowDirectResume ? sessionId : "") || "").trim();
+        if (!targetId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
+          return false;
+        }
+
+        let chosenKind = "";
+        let chosenPath = "";
+        let tLogCandidate = "";
+        let bestMtime = 0;
+        let statParts = [];
+
         for (const sub of ["antigravity", "antigravity-cli"]) {
           const tLog = path.join(baseHome, ".gemini", sub, "brain", targetId, ".system_generated", "logs", "transcript.jsonl");
           const dbLog = path.join(baseHome, ".gemini", sub, "conversations", `${targetId}.db`);
-          let parsed = null;
+          const dbWal = `${dbLog}-wal`;
           try {
             if (fs.existsSync(tLog)) {
-              parsed = extractRecentConversationTurns({ id: targetId, harness: "antigravity" }, tLog, 6);
-            } else if (fs.existsSync(dbLog)) {
-              parsed = extractTurnsFromAntigravitySqliteDb(dbLog, 6, projectPath || "");
+              const st = fs.statSync(tLog);
+              statParts.push(`t:${Math.round(st.mtimeMs)}:${st.size}`);
+              tLogCandidate = tLog;
+              if (st.mtimeMs >= bestMtime) {
+                bestMtime = st.mtimeMs;
+                chosenKind = "tlog";
+                chosenPath = tLog;
+              }
+            }
+            if (fs.existsSync(dbLog)) {
+              const stDb = fs.statSync(dbLog);
+              const stWal = fs.existsSync(dbWal) ? fs.statSync(dbWal) : null;
+              const effMtime = Math.max(stDb.mtimeMs || 0, stWal?.mtimeMs || 0);
+              statParts.push(`d:${Math.round(effMtime)}:${stDb.size}:${stWal?.size || 0}`);
+              if (effMtime > bestMtime + 25 || !chosenPath) {
+                bestMtime = effMtime;
+                chosenKind = "db";
+                chosenPath = dbLog;
+              }
             }
           } catch {}
-          if (parsed && Array.isArray(parsed.turns)) {
-            const lastAssistant = [...parsed.turns].reverse().find((t) => t && t.role === "assistant");
-            if (lastAssistant) {
-              if (acc.thoughts.length === 0 && Array.isArray(lastAssistant.thoughts) && lastAssistant.thoughts.length > 0) {
-                acc.thoughts.push(...lastAssistant.thoughts);
+        }
+
+        if (!chosenPath || bestMtime < turnStartedAtMs - 3000) return false;
+        const sig = statParts.join("|");
+        if (!isFinalHarvest && sig === lastTrajectorySig) return false;
+        lastTrajectorySig = sig;
+
+        let changed = false;
+        try {
+          const parsed =
+            chosenKind === "db"
+              ? extractTurnsFromAntigravitySqliteDb(chosenPath, 10, projectPath || "")
+              : extractRecentConversationTurns({ id: targetId, harness: "antigravity" }, chosenPath, 10);
+          const turnsList = Array.isArray(parsed?.turns) ? parsed.turns : [];
+          if (turnsList.length > 0) {
+            const tailTurn = turnsList[turnsList.length - 1];
+            const belongsToCurrentTurn =
+              !allowDirectResume ||
+              turnsList.length > baselineNativeTurns ||
+              Boolean(tailTurn?.isThinkingOnly) ||
+              (tailTurn?.timestamp && Date.parse(tailTurn.timestamp) >= turnStartedAtMs - 2500);
+            if (belongsToCurrentTurn && tailTurn && tailTurn.role === "assistant") {
+              if (Array.isArray(tailTurn.thoughts) && tailTurn.thoughts.length > 0) {
+                const prevJoin = acc.thoughts.join("\n---\n");
+                const mergedThoughts = [...acc.thoughts];
+                for (const th of tailTurn.thoughts) {
+                  const clean = String(th || "").trim();
+                  if (!clean) continue;
+                  const existingIdx = mergedThoughts.findIndex(
+                    (x) => x === clean || clean.startsWith(x.slice(0, Math.min(48, x.length)))
+                  );
+                  if (existingIdx >= 0) {
+                    if (clean.length > mergedThoughts[existingIdx].length) {
+                      mergedThoughts[existingIdx] = clean;
+                    }
+                  } else {
+                    mergedThoughts.push(clean);
+                  }
+                }
+                if (mergedThoughts.join("\n---\n") !== prevJoin) {
+                  acc.thoughts = mergedThoughts.slice(-24);
+                  changed = true;
+                }
               }
-              if (acc.tools.length === 0 && Array.isArray(lastAssistant.tools) && lastAssistant.tools.length > 0) {
-                acc.tools.push(...lastAssistant.tools);
+              if (Array.isArray(tailTurn.tools) && tailTurn.tools.length > 0) {
+                for (const tl of tailTurn.tools) {
+                  if (!tl?.name) continue;
+                  const key = `${tl.name}::${tl.detail || ""}::${tl.filePath || ""}`;
+                  if (!acc.toolKeys.has(key)) {
+                    acc.toolKeys.add(key);
+                    acc.tools.push({ ...tl });
+                    changed = true;
+                  }
+                }
               }
-              break;
             }
           }
+        } catch {}
+
+        // 同步从 transcript.jsonl 尾部提取实时 update_steps 计划清单与 update_focus 焦点
+        if (tLogCandidate && fs.existsSync(tLogCandidate)) {
+          try {
+            const st = fs.statSync(tLogCandidate);
+            if (st.mtimeMs >= turnStartedAtMs - 2500) {
+              const rawTail = fs.readFileSync(
+                tLogCandidate,
+                "utf8"
+              );
+              const slice = rawTail.length > 65536 ? rawTail.slice(-65536) : rawTail;
+              for (const ln of slice.split(/\r?\n/)) {
+                if (!ln.includes("update_steps") && !ln.includes("update_focus")) continue;
+                const trimmed = ln.trim();
+                if (!trimmed.startsWith("{")) continue;
+                try {
+                  const rec = JSON.parse(trimmed);
+                  const createdMs = rec?.created_at ? Date.parse(rec.created_at) : turnStartedAtMs;
+                  if (Number.isFinite(createdMs) && createdMs < turnStartedAtMs - 2500) continue;
+                  for (const tc of Array.isArray(rec?.tool_calls) ? rec.tool_calls : []) {
+                    if (tc?.name === "update_steps" && Array.isArray(tc?.args?.steps)) {
+                      const nextSteps = tc.args.steps
+                        .filter((s) => s && typeof s.title === "string" && s.title.trim())
+                        .map((s) => ({ title: s.title.trim(), status: String(s.status || "pending").trim() }));
+                      if (JSON.stringify(nextSteps) !== JSON.stringify(acc.checklist)) {
+                        acc.checklist = nextSteps;
+                        changed = true;
+                      }
+                    } else if (tc?.name === "update_focus" && typeof tc?.args?.focus === "string") {
+                      const nf = tc.args.focus.trim().slice(0, 140);
+                      if (nf && nf !== acc.focus) {
+                        acc.focus = nf;
+                        changed = true;
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            }
+          } catch {}
         }
+
+        if (changed && !isFinalHarvest) {
+          updateCrossIdeLiveRun(true);
+          emitDelta("delta");
+        }
+        return changed;
       };
 
       const cleanupEphemeralAgyConversationIfNeeded = () => {
@@ -5093,6 +5788,7 @@ function createOrcaHubController(orca, options = {}) {
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(spawnedId)
         ) {
           ephemeralInspectorSessionIds.add(spawnedId);
+          const env = buildInspectorSpawnEnv();
           const purgeBrainAndTracker = () => {
             for (const sub of ["antigravity", "antigravity-cli"]) {
               for (const rel of [
@@ -5125,11 +5821,227 @@ function createOrcaHubController(orca, options = {}) {
         }
       };
 
+      let persistedPair = false;
+      const persistUserAndAssistantPair = (replyBody) => {
+        if (persistedPair) return;
+        persistedPair = true;
+        appendInspectorCompanionTurn(
+          sourceHarness,
+          sessionId,
+          {
+            role: "user",
+            body: userBody,
+            directResumed: Boolean(allowDirectResume),
+            timestamp: userSubmittedIso,
+          },
+          baseHome
+        );
+        if (replyBody || acc.thoughts.length > 0 || acc.tools.length > 0) {
+          appendInspectorCompanionTurn(
+            sourceHarness,
+            sessionId,
+            {
+              role: "assistant",
+              harness: targetHarness,
+              modelLabel: spec.modelLabel,
+              thoughts: [...acc.thoughts],
+              tools: [...acc.tools],
+              body: replyBody,
+              directResumed: Boolean(allowDirectResume),
+              timestamp: new Date().toISOString(),
+            },
+            baseHome
+          );
+        }
+      };
+
+      // 优先尝试持久预热 stream-json 热通道（~38ms 输入接收延迟，零冷启动、零重复 MCP 握手）
+      const canUseWarmStreamPipe =
+        !disableWarmPipe &&
+        !omitModelFlag &&
+        allowDirectResume &&
+        typeof options.spawnInspectorProcess !== "function" &&
+        (targetHarness === "antigravity" || targetHarness === "claude") &&
+        attachmentHints.imagePaths.length === 0 &&
+        attachmentHints.extraDirs.length === 0;
+
+      if (canUseWarmStreamPipe) {
+        const warmPipe = acquireOrPrewarmStreamPipe({
+          sessionKey,
+          targetHarness,
+          sessionId,
+          spec,
+          projectPath,
+        });
+        if (warmPipe && warmPipe.child?.stdin?.writable) {
+          let settled = false;
+          let aborted = false;
+          let wallTimer = null;
+          let cotPollTimer = null;
+
+          const clearWarmTurnTimers = () => {
+            if (wallTimer) {
+              clearTimeout(wallTimer);
+              wallTimer = null;
+            }
+            if (cotPollTimer) {
+              clearInterval(cotPollTimer);
+              cotPollTimer = null;
+            }
+          };
+
+          const finishWarmTurn = (outcome, extraErr = "") => {
+            if (settled) return;
+            settled = true;
+            clearWarmTurnTimers();
+            if (warmPipe.activeTurnHandler) {
+              warmPipe.activeTurnHandler = null;
+            }
+            if (activeInspectorRuns.get(requestId) === warmRunEntry) {
+              activeInspectorRuns.delete(requestId);
+            }
+            syncLiveTrajectoryCot(true);
+            updateCrossIdeLiveRun(false);
+
+            if (outcome === "aborted" || aborted || state.disposed) {
+              destroyWarmPipeEntry(warmPipe);
+              const partial = currentStructuredBody();
+              if (partial || acc.thoughts.length > 0 || acc.tools.length > 0) {
+                persistUserAndAssistantPair(partial);
+              }
+              emitDelta("aborted");
+              return;
+            }
+
+            const structuredBody = currentStructuredBody();
+            if (outcome === "done" && !acc.turnFailed && structuredBody) {
+              refreshWarmPipeIdleLease(warmPipe);
+              persistUserAndAssistantPair(structuredBody);
+              invalidateAllCaches();
+              emitDelta("done");
+              bumpState({ source: "inspectorTurnDone", sessionKey });
+              return;
+            }
+
+            destroyWarmPipeEntry(warmPipe);
+            if (!structuredBody && acc.thoughts.length === 0 && acc.tools.length === 0) {
+              // 热通道在产出任何动作前断开或参数不兼容：无缝自动降级至单次 CLI 调用
+              runAttempt(allowDirectResume, {
+                isFallbackAttempt,
+                omitModelFlag,
+                omitServiceTierFlag,
+                disableWarmPipe: true,
+              });
+              return;
+            }
+
+            if (acc.thoughts.length > 0 || acc.tools.length > 0) {
+              persistUserAndAssistantPair(structuredBody);
+            }
+            const errDetail =
+              extraErr ||
+              acc.errorMessages[acc.errorMessages.length - 1] ||
+              acc.stderrText.trim().split(/\r?\n/).slice(-3).join(" ").trim() ||
+              "Agent execution interrupted";
+            emitDelta("error", { error: errDetail });
+          };
+
+          const warmRunEntry = {
+            requestId,
+            sessionKey,
+            child: warmPipe.child,
+            abort() {
+              aborted = true;
+              finishWarmTurn("aborted");
+            },
+          };
+          activeInspectorRuns.set(requestId, warmRunEntry);
+
+          warmPipe.activeTurnHandler = {
+            onLine(line) {
+              if (settled) return;
+              const touched = parseCliStreamNdjsonLine(line, acc);
+              let isTurnResult = false;
+              if (line.startsWith("{")) {
+                try {
+                  const obj = JSON.parse(line);
+                  if (obj?.event === "result" || obj?.type === "result") {
+                    isTurnResult = true;
+                  }
+                } catch {}
+              }
+              if (isTurnResult) {
+                finishWarmTurn(acc.turnFailed || acc.errorMessages.length > 0 ? "error" : "done");
+              } else if (touched) {
+                updateCrossIdeLiveRun(true);
+                emitDelta("delta");
+              }
+            },
+            onStderr(txt) {
+              if (settled) return;
+              acc.stderrText = (acc.stderrText + txt).slice(-2400);
+            },
+            onPipeError(err) {
+              finishWarmTurn("error", err?.message || String(err));
+            },
+            onPipeClose(code) {
+              finishWarmTurn(currentStructuredBody() && !acc.turnFailed ? "done" : "error", `Process exited with code ${code}`);
+            },
+          };
+
+          wallTimer = setTimeout(() => {
+            finishWarmTurn("error", `${HARNESS_NAMES[targetHarness] || targetHarness} turn exceeded 2h wall-clock limit.`);
+          }, MAX_INSPECTOR_TURN_WALL_MS);
+          if (typeof wallTimer.unref === "function") wallTimer.unref();
+
+          if (targetHarness === "antigravity") {
+            cotPollTimer = setInterval(() => {
+              if (!settled) syncLiveTrajectoryCot(false);
+            }, 650);
+            if (typeof cotPollTimer.unref === "function") cotPollTimer.unref();
+          }
+
+          updateCrossIdeLiveRun(true);
+          emitDelta("started");
+
+          const stdinFrame =
+            targetHarness === "claude"
+              ? JSON.stringify({ type: "user", message: { role: "user", content: effectivePrompt } }) + "\n"
+              : JSON.stringify({ event: "user", message: { content: effectivePrompt } }) + "\n";
+
+          try {
+            warmPipe.child.stdin.write(stdinFrame);
+            return;
+          } catch {
+            clearWarmTurnTimers();
+            warmPipe.activeTurnHandler = null;
+            activeInspectorRuns.delete(requestId);
+            destroyWarmPipeEntry(warmPipe);
+          }
+        }
+      }
+
+      const cliArgs = buildNonInteractiveCliArgs({
+        targetHarness,
+        spec,
+        sessionId,
+        allowDirectResume,
+        projectPath,
+        prompt: effectivePrompt,
+        imagePaths: attachmentHints.imagePaths,
+        extraDirs: attachmentHints.extraDirs,
+        omitModelFlag,
+        omitServiceTierFlag,
+      });
+      const cwd = projectPath && fs.existsSync(projectPath) ? projectPath : baseHome || HOME;
+      const env = buildInspectorSpawnEnv();
+
       let lineBuf = "";
       let aborted = false;
       let timedOut = false;
       let settled = false;
-      let idleWatchdog = null;
+      let wallWatchdog = null;
+      let cotPollTimer = null;
       let killEscalationTimer = null;
       const usePosixProcessGroup = spawnFn === spawn && process.platform !== "win32";
       const child = spawnFn(cliBin, cliArgs, {
@@ -5167,20 +6079,28 @@ function createOrcaHubController(orca, options = {}) {
         }
       };
 
-      const resetIdleWatchdog = () => {
-        if (idleWatchdog) clearTimeout(idleWatchdog);
-        idleWatchdog = setTimeout(() => {
-          timedOut = true;
-          killChildProcessTree();
-        }, 180000);
-        if (typeof idleWatchdog.unref === "function") idleWatchdog.unref();
-      };
-      resetIdleWatchdog();
+      // 移除此前 180s 无 stdout 误杀定时器（深度推理、cargo build、全量测试与子代理编排期间 stdout 静默属正常行为），仅设 2 小时失控保护上限
+      wallWatchdog = setTimeout(() => {
+        timedOut = true;
+        killChildProcessTree();
+      }, MAX_INSPECTOR_TURN_WALL_MS);
+      if (typeof wallWatchdog.unref === "function") wallWatchdog.unref();
+
+      if (targetHarness === "antigravity") {
+        cotPollTimer = setInterval(() => {
+          if (!settled) syncLiveTrajectoryCot(false);
+        }, 650);
+        if (typeof cotPollTimer.unref === "function") cotPollTimer.unref();
+      }
 
       const clearTimers = () => {
-        if (idleWatchdog) {
-          clearTimeout(idleWatchdog);
-          idleWatchdog = null;
+        if (wallWatchdog) {
+          clearTimeout(wallWatchdog);
+          wallWatchdog = null;
+        }
+        if (cotPollTimer) {
+          clearInterval(cotPollTimer);
+          cotPollTimer = null;
         }
         if (killEscalationTimer) {
           clearTimeout(killEscalationTimer);
@@ -5194,71 +6114,24 @@ function createOrcaHubController(orca, options = {}) {
         child,
         abort() {
           aborted = true;
-          if (idleWatchdog) {
-            clearTimeout(idleWatchdog);
-            idleWatchdog = null;
+          if (wallWatchdog) {
+            clearTimeout(wallWatchdog);
+            wallWatchdog = null;
+          }
+          if (cotPollTimer) {
+            clearInterval(cotPollTimer);
+            cotPollTimer = null;
           }
           killChildProcessTree();
         },
       };
       activeInspectorRuns.set(requestId, runEntry);
 
-      const currentStructuredBody = () => acc.finalText || acc.streamedText.trim();
-      const currentBody = () => currentStructuredBody() || acc.plainLines.join("\n").trim();
-
-      const persistUserAndAssistantPair = (replyBody) => {
-        appendInspectorCompanionTurn(
-          sourceHarness,
-          sessionId,
-          {
-            role: "user",
-            body: userBody,
-            directResumed: Boolean(allowDirectResume),
-            timestamp: userSubmittedIso,
-          },
-          baseHome
-        );
-        appendInspectorCompanionTurn(
-          sourceHarness,
-          sessionId,
-          {
-            role: "assistant",
-            harness: targetHarness,
-            modelLabel: spec.modelLabel,
-            thoughts: [...acc.thoughts],
-            tools: [...acc.tools],
-            body: replyBody,
-            directResumed: Boolean(allowDirectResume),
-            timestamp: new Date().toISOString(),
-          },
-          baseHome
-        );
-      };
-
-      const emitDelta = (phase = "delta", extra = {}) => {
-        const snap = {
-          requestId,
-          sessionKey,
-          phase,
-          targetHarness,
-          modelLabel: spec.modelLabel,
-          cliModelId: spec.cliModelId,
-          thinkingEffort: spec.thinkingEffort,
-          fastMode: spec.fastMode,
-          thoughts: [...acc.thoughts],
-          tools: [...acc.tools],
-          body: phase === "error" ? currentStructuredBody() : currentBody(),
-          ...extra,
-        };
-        recordInspectorSnapshot(requestId, snap);
-        emitBroadcast("orca.inspectorStream", snap);
-      };
-
+      updateCrossIdeLiveRun(true);
       emitDelta("started");
 
       child.stdout?.on("data", (chunk) => {
         if (settled) return;
-        resetIdleWatchdog();
         lineBuf += chunk.toString("utf8");
         const parts = lineBuf.split(/\r?\n/);
         lineBuf = parts.pop() || "";
@@ -5269,12 +6142,14 @@ function createOrcaHubController(orca, options = {}) {
             ephemeralInspectorSessionIds.add(acc.spawnedConversationId);
           }
         }
-        if (changed) emitDelta("delta");
+        if (changed) {
+          updateCrossIdeLiveRun(true);
+          emitDelta("delta");
+        }
       });
 
       child.stderr?.on("data", (chunk) => {
         if (settled) return;
-        resetIdleWatchdog();
         acc.stderrText = (acc.stderrText + chunk.toString("utf8")).slice(-2400);
       });
 
@@ -5285,6 +6160,7 @@ function createOrcaHubController(orca, options = {}) {
         if (activeInspectorRuns.get(requestId) === runEntry) {
           activeInspectorRuns.delete(requestId);
         }
+        updateCrossIdeLiveRun(false);
         cleanupEphemeralAgyConversationIfNeeded();
         emitDelta("error", { error: err?.message || String(err) });
       });
@@ -5300,15 +6176,20 @@ function createOrcaHubController(orca, options = {}) {
         if (activeInspectorRuns.get(requestId) === runEntry) {
           activeInspectorRuns.delete(requestId);
         }
-        harvestEphemeralAgyCotIfNeeded();
+        syncLiveTrajectoryCot(true);
+        updateCrossIdeLiveRun(false);
+
         if (timedOut) {
+          if (!allowDirectResume && (acc.thoughts.length > 0 || acc.tools.length > 0)) {
+            persistUserAndAssistantPair(currentStructuredBody());
+          }
           cleanupEphemeralAgyConversationIfNeeded();
-          emitDelta("error", { error: `${HARNESS_NAMES[targetHarness] || targetHarness} CLI timed out after 180s without output.` });
+          emitDelta("error", { error: `${HARNESS_NAMES[targetHarness] || targetHarness} turn exceeded 2h wall-clock limit.` });
           return;
         }
         if (aborted || state.disposed) {
           const partial = currentStructuredBody();
-          if (partial) {
+          if (partial || (!allowDirectResume && (acc.thoughts.length > 0 || acc.tools.length > 0))) {
             persistUserAndAssistantPair(partial);
           }
           cleanupEphemeralAgyConversationIfNeeded();
@@ -5352,6 +6233,9 @@ function createOrcaHubController(orca, options = {}) {
           emitDelta("done");
           bumpState({ source: "inspectorTurnDone", sessionKey });
         } else {
+          if (!allowDirectResume && (acc.thoughts.length > 0 || acc.tools.length > 0)) {
+            persistUserAndAssistantPair("");
+          }
           const errDetail =
             acc.errorMessages[acc.errorMessages.length - 1] ||
             acc.stderrText.trim().split(/\r?\n/).slice(-3).join(" ").trim() ||
@@ -5579,6 +6463,7 @@ function createOrcaHubController(orca, options = {}) {
     bumpState,
     dispose() {
       state.disposed = true;
+      releaseWarmInspectorPipes("");
       for (const entry of activeInspectorRuns.values()) {
         try {
           entry.abort();
@@ -5800,6 +6685,10 @@ async function activate(orca, options = {}) {
 
   orca?.commands?.register?.("hub.toggleSidebarPeek", async () => {
     return (await forwardPrismUiCommand("toggleSidebarPeek")).slice(0, 200);
+  });
+
+  orca?.commands?.register?.("hub.toggleThemeSkin", async () => {
+    return (await forwardPrismUiCommand("cycleThemeSkinMode")).slice(0, 200);
   });
 
   orca?.commands?.register?.("hub.refresh", async () => {

@@ -1969,21 +1969,30 @@ test("Zero-Bleed Floating Popovers: opaque theme tokens & solid Webview popover/
     }
   }
 
+  const isOpaqueFloatingTokenValue = (rawVal) => {
+    const v = String(rawVal || "").trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) return true;
+    // Adaptive host-theme skin tokens may reference opaque `--vscode-*-background` variables with a solid 6-digit hex fallback (never transparent/rgba)
+    return (
+      v.includes("var(--vscode-") &&
+      /#[0-9a-fA-F]{6}\b/.test(v) &&
+      !/\btransparent\b|rgba\s*\(/i.test(v)
+    );
+  };
+
   const webviewCss = fs.readFileSync(path.join(root, "media", "agentSessionsSidebar.css"), "utf8");
   for (const m of webviewCss.matchAll(/--hub-(?:menu|action)-bg\s*:\s*([^;]+);/g)) {
-    assert.match(
-      m[1].trim(),
-      /^#[0-9a-fA-F]{6}$/,
-      `agentSessionsSidebar.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
+    assert.ok(
+      isOpaqueFloatingTokenValue(m[1]),
+      `agentSessionsSidebar.css floating token must be solid opaque hex or opaque host token (got "${m[1].trim()}")`
     );
   }
 
   const welcomeCss = fs.readFileSync(path.join(root, "media", "nexusDashboard.css"), "utf8");
   for (const m of welcomeCss.matchAll(/--ed-(?:popover|action|topbar)-bg\s*:\s*([^;]+);/g)) {
-    assert.match(
-      m[1].trim(),
-      /^#[0-9a-fA-F]{6}$/,
-      `nexusDashboard.css floating token must be solid 6-digit hex (got "${m[1].trim()}")`
+    assert.ok(
+      isOpaqueFloatingTokenValue(m[1]),
+      `nexusDashboard.css floating token must be solid opaque hex or opaque host token (got "${m[1].trim()}")`
     );
   }
 
@@ -5038,7 +5047,8 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.ok(fs.existsSync(path.join(rootDir, "CHANGELOG.md")), "CHANGELOG.md must exist");
     const declaredCmds = new Set((pkg.contributes?.commands || []).map((c) => c.command));
     assert.ok(declaredCmds.has("harnessHub.enableLiquidGlass"));
-    assert.equal(declaredCmds.size, 26);
+    assert.ok(declaredCmds.has("harnessHub.toggleFrostedGlassTheme"));
+    assert.equal(declaredCmds.size, 27);
 
     // 6) Strict Module Architecture Guard: 0 circular dependencies & 0 upward layer violations across all JS modules
     const allJsModules = [];

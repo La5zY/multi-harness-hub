@@ -13,6 +13,11 @@ const {
   antigravityReplyText, normalizeAntigravityPublicRecord, isClaudeServiceRecord, belongsToHistory,
   isPublicHistoryPart, extractTextFromContentBlocks, publicPromptText, claudePromptText, resolvePublicHistoryPath,
 } = require("./nativePublicHistory");
+const {
+  resolveInspectorCompanionTurnsPath,
+  readInspectorCompanionTurns,
+  readInspectorLiveRuns,
+} = require("./companionTurnsStore");
 const path = require("node:path");
 const { HOME, normalizePath, unwrapQuotedPath, projectNameFromPath } = require("./workspacePaths");
 const { isNoiseFilePath } = require("./sessionFiles");
@@ -647,8 +652,13 @@ function buildLiveSessionOrchestration({
   const isRealProj = _isRealProjectSession(session);
   const subagents = _loadRealSubagentsForSession(session, baseHome);
   // 重新分配会话不会更新原生日志。同名项目也要按归属和根目录重新解析相对文件路径。
+  const companionPath = resolveInspectorCompanionTurnsPath(session.harness, session.id, baseHome);
+  const liveRun = readInspectorLiveRuns(baseHome)[`${session.harness}:${session.id}`] || null;
   const sig = JSON.stringify([
-    logPath, logPath ? statToken(logPath) : "0", session.nativeId, session.activityState, session.updatedAt,
+    logPath, logPath ? statToken(logPath) : "0",
+    companionPath ? statToken(companionPath) : "0",
+    liveRun ? `${liveRun.requestId}:${liveRun.updatedAtMs}:${(liveRun.checklist || []).length}` : "0",
+    session.nativeId, session.activityState, session.updatedAt,
     isRealProj, session.projectId, session.projectPath, session.projectName,
     session.title, session.summary, session.gitRepoRoot, session.gitBranch, session.isWorktree,
     (session.files || []).map(f => [f.path, f.kind, f.gitStatus, f.gitRepoRoot]),
@@ -737,6 +747,44 @@ function buildLiveSessionOrchestration({
   }
 
   // 将真实派生子代理的启动与完成回报按时间戳织入主时间流（与右侧子代理卡片一一对应）
+  // 织入跨端伴随轮次与 Orca 侧实时执行态（确保 VS Code 的 Session Monitor、底部状态栏与 Nexus 工作流看板实时呈现 Orca 同会话进展）
+  const companionTurns = readInspectorCompanionTurns(session.harness, session.id, baseHome);
+  for (const ct of companionTurns.slice(-12)) {
+    const ctTs = ct.timestamp ? Date.parse(ct.timestamp) || session.updatedAt : session.updatedAt;
+    const text = String(ct.body || "").trim();
+    if (ct.role === "user" && text) {
+      const dup = timeline.some((x) => x.kind === "user_prompt" && String(x.text || "").trim().slice(0, 80) === text.slice(0, 80));
+      if (!dup) timeline.push({ id: `cu-${timeline.length}`, kind: "user_prompt", text: text.slice(0, 260), ts: ctTs });
+    } else if (ct.role === "assistant") {
+      for (const tl of Array.isArray(ct.tools) ? ct.tools : []) {
+        if (!tl?.name) continue;
+        const stepKind = tl.isEdit ? "edit" : /^(?:run_command|shell|bash|exec)$/i.test(tl.name) ? "cmd" : "read";
+        const fp = tl.filePath || "";
+        if (fp) {
+          if (stepKind === "edit") editMap.set(fp, path.basename(fp));
+          else readMap.set(fp, path.basename(fp));
+        }
+        pushToolStep(stepKind, tl.detail || tl.name, fp, ctTs, tl.name);
+      }
+      if (text) {
+        const dup = timeline.some((x) => x.kind === "agent_reply" && String(x.text || "").trim().slice(0, 80) === text.slice(0, 80));
+        if (!dup) timeline.push({ id: `cr-${timeline.length}`, kind: "agent_reply", text: text.slice(0, 260), ts: ctTs });
+      }
+    }
+  }
+  if (liveRun) {
+    if (liveRun.userBody) {
+      const ub = String(liveRun.userBody).trim();
+      if (ub && !timeline.some((x) => x.kind === "user_prompt" && String(x.text || "").trim().slice(0, 80) === ub.slice(0, 80))) {
+        timeline.push({ id: `lu-${timeline.length}`, kind: "user_prompt", text: ub.slice(0, 260), ts: liveRun.startedAtMs || Date.now() });
+      }
+    }
+    if (liveRun.focus) focusGoal = String(liveRun.focus).slice(0, 140);
+    if (Array.isArray(liveRun.checklist) && liveRun.checklist.length > 0) {
+      checklist = liveRun.checklist;
+    }
+  }
+
   // Weave real spawned subagent dispatch & callback cards chronologically into the lead timeline
   for (const sub of subagents) {
     if (!timeline.some((x) => x.kind === "subagent_started" && x.subagentId === sub.id)) {

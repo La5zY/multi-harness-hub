@@ -22,14 +22,19 @@ const { cleanUserPrompt } = require("../../src/core/sessionMonitor");
 const { readFileTailUtf8 } = require("../../src/core/fileChangeCache");
 const { querySqliteRows } = require("../../src/core/sqlite");
 const rustBridge = require("../../src/core/rustBridge");
+const {
+  resolveInspectorCompanionTurnsPath,
+  appendInspectorCompanionTurn,
+  readInspectorCompanionTurns,
+} = require("../../src/core/companionTurnsStore");
 const { isNoiseFilePath, disambiguateSessionFileEntries } = require("../../src/core/sessionFiles");
 const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
 
 const MAX_TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_FULL_HYDRATE_BYTES = 24 * 1024 * 1024;
-const MAX_THOUGHT_CHARS = 3600;
-const MAX_THOUGHTS_PER_TURN = 12;
-const MAX_TOOLS_PER_TURN = 16;
+const MAX_THOUGHT_CHARS = 4200;
+const MAX_THOUGHTS_PER_TURN = 24;
+const MAX_TOOLS_PER_TURN = 64;
 const MAX_HISTORY_TURNS = 80;
 const PAYLOAD_MEMO_LIMIT = 8;
 const VERIFIED_FILES_MEMO_LIMIT = 128;
@@ -324,6 +329,53 @@ function clipThoughtText(raw = "") {
   return txt.length > MAX_THOUGHT_CHARS ? `${txt.slice(0, MAX_THOUGHT_CHARS)}…` : txt;
 }
 
+function estimateEditCallLineDelta(rawName, obj) {
+  let added = 0;
+  let deleted = 0;
+  const countPair = (oldText, newText) => {
+    const oldLines = typeof oldText === "string" && oldText.length > 0 ? oldText.split(/\r?\n/) : [];
+    const newLines = typeof newText === "string" && newText.length > 0 ? newText.split(/\r?\n/) : [];
+    let pre = 0;
+    const minLen = Math.min(oldLines.length, newLines.length);
+    while (pre < minLen && oldLines[pre] === newLines[pre]) pre += 1;
+    let suf = 0;
+    while (
+      suf < minLen - pre &&
+      oldLines[oldLines.length - 1 - suf] === newLines[newLines.length - 1 - suf]
+    ) {
+      suf += 1;
+    }
+    deleted += Math.max(0, oldLines.length - pre - suf);
+    added += Math.max(0, newLines.length - pre - suf);
+  };
+  if (/^(?:write_file|create_file|write)$/i.test(rawName)) {
+    const c = obj.Content ?? obj.content ?? obj.CodeContent ?? "";
+    if (typeof c === "string" && c.length > 0) added += c.split(/\r?\n/).length;
+    return { added, deleted };
+  }
+  if (Array.isArray(obj.Edits)) {
+    for (const ed of obj.Edits) {
+      if (ed && typeof ed === "object") countPair(ed.Target ?? ed.old_string, ed.Replacement ?? ed.new_string);
+    }
+  } else if (Array.isArray(obj.ReplacementChunks)) {
+    for (const ch of obj.ReplacementChunks) {
+      if (ch && typeof ch === "object") countPair(ch.TargetContent, ch.ReplacementContent);
+    }
+  } else if (
+    typeof (obj.Target ?? obj.TargetContent ?? obj.old_string ?? obj.old_str) === "string" ||
+    typeof (obj.Replacement ?? obj.ReplacementContent ?? obj.new_string ?? obj.new_str) === "string"
+  ) {
+    countPair(
+      obj.Target ?? obj.TargetContent ?? obj.old_string ?? obj.old_str ?? "",
+      obj.Replacement ?? obj.ReplacementContent ?? obj.new_string ?? obj.new_str ?? ""
+    );
+  }
+  return { added, deleted };
+}
+
+const EDIT_TOOL_NAME_RE =
+  /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|create_file|delete_file|notebook_edit|str_replace_editor|file_change|apply_patch|edit|write)$/i;
+
 function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   if (!rawCall || typeof rawCall !== "object") return null;
   const rawName = String(
@@ -350,7 +402,9 @@ function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   }
   const candidatePath = String(
     obj.Path || obj.file_path || obj.filePath || obj.path || obj.TargetFile || ""
-  ).trim();
+  )
+    .trim()
+    .replace(/^["'`\s]+|["'`,;\s]+$/g, "");
   let absFilePath = "";
   if (candidatePath) {
     if (path.isAbsolute(candidatePath)) {
@@ -366,9 +420,9 @@ function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   }
   let detail = "";
   if (candidatePath) {
-    detail = path.basename(candidatePath);
+    detail = path.basename(candidatePath).replace(/^["'`]+|["'`]+$/g, "");
   } else if (typeof obj.toolSummary === "string" && obj.toolSummary.trim()) {
-    detail = obj.toolSummary.trim();
+    detail = obj.toolSummary.trim().replace(/^["'`]+|["'`]+$/g, "");
   } else if (typeof obj.description === "string" && obj.description.trim()) {
     detail = obj.description.trim();
   } else if (typeof obj.CommandLine === "string" || typeof obj.command === "string" || typeof obj.cmd === "string") {
@@ -384,6 +438,12 @@ function summarizeTranscriptToolCall(rawCall, baseDir = "") {
   const entry = { name: rawName };
   if (detail) entry.detail = detail.length > 64 ? `${detail.slice(0, 64)}…` : detail;
   if (absFilePath) entry.filePath = absFilePath;
+  if (EDIT_TOOL_NAME_RE.test(rawName)) {
+    entry.isEdit = true;
+    const delta = estimateEditCallLineDelta(rawName, obj);
+    if (delta.added > 0) entry.added = delta.added;
+    if (delta.deleted > 0) entry.deleted = delta.deleted;
+  }
   return entry;
 }
 
@@ -1295,51 +1355,8 @@ function collectVerifiedSessionFiles(session, projectPath = "") {
   return out;
 }
 
-// 持久化与读取在 Orca 对话舞台内原地发送/跨厂商接续产生的伴随对话轮次（与原生日志自动去重合并）
-function resolveInspectorCompanionTurnsPath(harness, sessionId, baseHome = HOME) {
-  const safeH = String(harness || "antigravity").replace(/[^a-z0-9_-]/gi, "_");
-  const safeS = String(sessionId || "session").replace(/[^a-z0-9._-]/gi, "_").slice(0, 96);
-  return path.join(baseHome || HOME, ".multi-harness-hub", "orca-inspector-turns", `${safeH}__${safeS}.jsonl`);
-}
-
-function appendInspectorCompanionTurn(harness, sessionId, turnObj, baseHome = HOME) {
-  if (!harness || !sessionId || !turnObj || typeof turnObj !== "object") return false;
-  try {
-    const fp = resolveInspectorCompanionTurnsPath(harness, sessionId, baseHome);
-    fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(fp, JSON.stringify(turnObj) + "\n", { encoding: "utf8", mode: 0o600 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readInspectorCompanionTurns(harness, sessionId, baseHome = HOME) {
-  const fp = resolveInspectorCompanionTurnsPath(harness, sessionId, baseHome);
-  if (!fs.existsSync(fp)) return [];
-  try {
-    const st = fs.statSync(fp);
-    if (!st.isFile() || st.size <= 0) return [];
-    const clipped = st.size > MAX_TAIL_BYTES;
-    const raw = readFileTailUtf8(fp, MAX_TAIL_BYTES) || "";
-    const lines = raw.split(/\r?\n/);
-    if (clipped && lines.length > 1) lines.shift();
-    const out = [];
-    for (const line of lines) {
-      const t = line.trim();
-      if (!t.startsWith("{")) continue;
-      try {
-        const parsed = JSON.parse(t);
-        if (parsed && (parsed.role === "user" || parsed.role === "assistant")) {
-          out.push(parsed);
-        }
-      } catch {}
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
+// 伴随对话轮次读写统一委托给共享双端同步存储 `src/core/companionTurnsStore.js`
+// Companion turn persistence & live cross-IDE sync are centralized in `src/core/companionTurnsStore.js`
 
 // 生成交由 Orca 主窗口渲染器执行的完整会话打开载荷
 function buildOrcaConversationOpenPayload(session, { projectPath = "", workspaceId = "", baseHome = HOME } = {}) {

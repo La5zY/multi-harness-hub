@@ -12,6 +12,32 @@
 
   const vscode = acquireVsCodeApi();
 
+  function syncAdaptiveDashboardSkin() {
+    try {
+      if (document.body?.classList.contains("orca-host-body")) return;
+      const cs = getComputedStyle(document.documentElement);
+      const rawBg = String(
+        cs.getPropertyValue("--vscode-editor-background") || cs.getPropertyValue("--vscode-sideBar-background") || ""
+      )
+        .trim()
+        .toLowerCase();
+      const isLiquidGlass =
+        !rawBg ||
+        ["#15181e", "#181b21", "#14171d", "#14171e", "#f2f5fc", "#f6f8fd", "#f5f8fe", "#f4f7fd"].includes(rawBg);
+      const nextSkin = isLiquidGlass ? "liquid-glass" : "adaptive";
+      if (document.body && document.body.dataset.hubSkin !== nextSkin) {
+        document.body.dataset.hubSkin = nextSkin;
+      }
+    } catch {}
+  }
+  syncAdaptiveDashboardSkin();
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    new MutationObserver(syncAdaptiveDashboardSkin).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
+  }
+
   // [ZH] 动态界面语言适配：默认保持英文（兼容 VS Code 与既有英文回归测试），当宿主为中文（如 Orca `<html lang="zh">`）时实时切换全中文界面
   // [EN] Dynamic UI localization: defaults to English in VS Code/tests; switches seamlessly to Chinese when host `<html lang="zh">`
   function isZhUi() {

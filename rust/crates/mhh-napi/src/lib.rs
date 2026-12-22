@@ -18,6 +18,7 @@ use mhh_engine::ontology::{
     inspect_agy_db_first_user_turn, read_orca_domain_session_turns, read_orca_domain_sessions,
     reconcile_ecosystem_databases,
 };
+use mhh_engine::prompt_queue::is_file_flock_held;
 use mhh_engine::search::execute_omni_search;
 use mhh_engine::sqlite_proto::decode_antigravity_sqlite_steps;
 use mhh_engine::ENGINE_VERSION;
@@ -381,6 +382,18 @@ unsafe extern "C" fn cb_analyze_project_evolution(
     js_str(env, &res.to_json_string())
 }
 
+unsafe extern "C" fn cb_is_file_flock_held(env: napi_env, info: napi_callback_info) -> napi_value {
+    let args = extract_args::<1>(env, info);
+    let Some(path_str) = arg_string(env, args[0]) else {
+        return js_str(env, "0");
+    };
+    if is_file_flock_held(Path::new(&path_str)) {
+        js_str(env, "1")
+    } else {
+        js_str(env, "0")
+    }
+}
+
 unsafe fn export_fn(env: napi_env, exports: napi_value, name: &str, cb: napi_callback) {
     let Ok(cname) = CString::new(name) else {
         return;
@@ -454,6 +467,12 @@ unsafe extern "C" fn init_module(env: napi_env, exports: napi_value) -> napi_val
         exports,
         "analyzeProjectEvolutionJson",
         Some(cb_analyze_project_evolution),
+    );
+    export_fn(
+        env,
+        exports,
+        "isFileFlockHeld",
+        Some(cb_is_file_flock_held),
     );
     exports
 }

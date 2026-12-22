@@ -9,6 +9,67 @@
   const vscode = acquireVsCodeApi();
   const CATALOG = Array.isArray(window.__HUB_CATALOG__) ? window.__HUB_CATALOG__ : [];
 
+  let memShardUidSeq = 0;
+  function buildShatteredFluorescentPrismSvg() {
+    const uid = ++memShardUidSeq;
+    return (
+      `<svg class="memory-prism-3d" viewBox="0 0 20 20" fill="none" aria-hidden="true">` +
+      `<defs>` +
+      `<linearGradient id="hubShUL_${uid}" x1="3" y1="1.5" x2="9" y2="8.8" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#67e8f9"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.82"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="hubShUR_${uid}" x1="10.8" y1="2.2" x2="16.8" y2="8.8" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#a5f3fc"/><stop offset="55%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#818cf8" stop-opacity="0.9"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="hubShLL_${uid}" x1="3.4" y1="10.2" x2="8.8" y2="17.8" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#c4b5fd"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.85"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="hubShLR_${uid}" x1="10.8" y1="9.8" x2="16.4" y2="18.6" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#5eead4"/><stop offset="52%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#6366f1"/>` +
+      `</linearGradient>` +
+      `</defs>` +
+      `<g class="memory-prism-core">` +
+      `<polygon points="8.9,1.2 3.1,7.3 8.5,8.5" fill="url(#hubShUL_${uid})" stroke="#cffafe" stroke-width="0.55" stroke-linejoin="round"/>` +
+      `<polygon points="10.8,2.1 16.7,6.8 11.1,8.7" fill="url(#hubShUR_${uid})" stroke="#e0f2fe" stroke-width="0.55" stroke-linejoin="round"/>` +
+      `<polygon points="9.8,7.9 11.3,9.7 9.7,11.4 8.3,9.6" fill="#a5f3fc" stroke="#ffffff" stroke-width="0.45"/>` +
+      `<polygon points="3.6,9.8 8.6,10.9 7.8,17.7" fill="url(#hubShLL_${uid})" stroke="#ddd6fe" stroke-width="0.55" stroke-linejoin="round"/>` +
+      `<polygon points="10.7,10.6 16.2,9.2 10.9,18.7" fill="url(#hubShLR_${uid})" stroke="#99f6e4" stroke-width="0.55" stroke-linejoin="round"/>` +
+      `</g>` +
+      `<g class="memory-prism-shards">` +
+      `<polygon points="17.2,2.0 19.0,3.2 17.4,4.5" fill="#67e8f9"/>` +
+      `<polygon points="1.2,12.5 3.0,13.4 1.8,15.1" fill="#c084fc"/>` +
+      `<polygon points="1.6,3.1 3.3,2.5 2.7,4.4" fill="#5eead4"/>` +
+      `<polygon points="16.9,14.8 18.6,15.6 17.1,17.0" fill="#818cf8"/>` +
+      `</g>` +
+      `</svg>`
+    );
+  }
+
+  function syncAdaptiveVsCodeSkin() {
+    try {
+      const cs = getComputedStyle(document.documentElement);
+      const rawBg = String(
+        cs.getPropertyValue("--vscode-sideBar-background") || cs.getPropertyValue("--vscode-editor-background") || ""
+      )
+        .trim()
+        .toLowerCase();
+      const isLiquidGlass =
+        !rawBg ||
+        ["#15181e", "#181b21", "#14171d", "#14171e", "#f2f5fc", "#f6f8fd", "#f5f8fe", "#f4f7fd"].includes(rawBg);
+      const nextSkin = isLiquidGlass ? "liquid-glass" : "adaptive";
+      if (document.body && document.body.dataset.hubSkin !== nextSkin) {
+        document.body.dataset.hubSkin = nextSkin;
+      }
+    } catch {}
+  }
+  syncAdaptiveVsCodeSkin();
+  if (typeof MutationObserver === "function" && document.documentElement) {
+    new MutationObserver(syncAdaptiveVsCodeSkin).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
+  }
+
   let oemIconUidSeq = 0;
 
   // 生成 Google Antigravity 原厂四色光谱渐变矢量图标（每次调用分配独立渐变 ID，避免多实例或折叠隐藏容器导致 SVG url(#id) 失效，深浅主题与选中态永不变色）
@@ -65,7 +126,9 @@
     worktree: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.4" width="5.2" height="5.2" rx="1"/><rect x="8.8" y="8.4" width="5.2" height="5.2" rx="1"/><path d="M7.2 5h2.2a1.6 1.6 0 0 1 1.6 1.6v1.8"/></svg>`,
     sparkle: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2l1.35 3.65L13 7l-3.65 1.35L8 12l-1.35-3.65L3 7l3.65-1.35z"/><path d="M12.6 10.8l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55z"/></svg>`,
     chatPlus: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 3.2h11.2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.2l-3.2 2.4v-2.4H2.4a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z"/><path d="M8 5.2v4.2M5.9 7.3h4.2"/></svg>`,
-    memory: `<svg class="memory-prism-3d" viewBox="0 0 16 16" fill="none" aria-hidden="true"><g class="memory-prism-core"><polygon points="8,1.3 13.3,7.6 8,9.7" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/><polygon points="8,1.3 2.7,7.6 8,9.7" fill="currentColor" fill-opacity="0.1" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/><polygon points="8,14.7 13.3,7.6 8,9.7" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/><polygon points="8,14.7 2.7,7.6 8,9.7" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/></g><g class="memory-prism-shards"><circle cx="13.8" cy="3.2" r="0.95" fill="currentColor" fill-opacity="0.82"/><circle cx="2.2" cy="12.5" r="0.82" fill="currentColor" fill-opacity="0.68"/><rect x="1.8" y="2.6" width="1.35" height="1.35" rx="0.3" transform="rotate(24 1.8 2.6)" fill="currentColor" fill-opacity="0.64"/></g></svg>`,
+    get memory() {
+      return buildShatteredFluorescentPrismSvg();
+    },
     book: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 3.4c1.8-.6 3.8-.4 5.8.6 2-1 4-1.2 5.8-.6v9.2c-1.8-.6-3.8-.4-5.8.6-2-1-4-1.2-5.8-.6z"/><path d="M8 4v9.2"/></svg>`,
     filePlus: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2l3.3 3.3v9.1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9.2 1.8v3.3h3.3"/><path d="M7.8 7.6v3.6M6 9.4h3.6"/></svg>`,
     upload: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10.4V3.2"/><path d="M5.2 5.8L8 3l2.8 2.8"/><path d="M2.6 10.8v2a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-2"/></svg>`,

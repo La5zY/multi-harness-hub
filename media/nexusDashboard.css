@@ -136,6 +136,45 @@ body[data-mode="nexus"] .deck-shell {
   overflow: hidden;
 }
 
+/* 主题解耦自适应层：当用户切换到任意非 Liquid Glass 配色主题时，0ms 自动承接宿主主题全部语义变量并保留完整 UI/UX */
+body[data-hub-skin="adaptive"] {
+  --ed-ink: var(--vscode-foreground, #edf1f7);
+  --ed-ink-2: color-mix(in srgb, var(--ed-ink) 90%, transparent);
+  --ed-muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--ed-ink) 68%, transparent));
+  --ed-faint: color-mix(in srgb, var(--ed-ink) 52%, transparent);
+  --ed-rule: var(--vscode-panel-border, color-mix(in srgb, var(--ed-ink) 11%, transparent));
+  --ed-rule-strong: var(--vscode-widget-border, color-mix(in srgb, var(--ed-ink) 20%, transparent));
+  --ed-popover-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--vscode-editor-background, #1e222a)));
+  --ed-action-bg: color-mix(in srgb, var(--vscode-editor-background, #232831) 88%, var(--ed-ink) 12%);
+  --ed-accent: var(--vscode-focusBorder, var(--vscode-button-background, #82a0ea));
+  --ed-accent-soft: color-mix(in srgb, var(--ed-accent) 15%, transparent);
+  --ed-hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--ed-ink) 6%, transparent));
+  --ed-sel: var(--vscode-list-activeSelectionBackground, color-mix(in srgb, var(--ed-accent) 15%, transparent));
+  --ed-img-bg: color-mix(in srgb, var(--ed-ink) 5%, transparent);
+}
+body[data-hub-skin="adaptive"] .deck-shell,
+body[data-hub-skin="adaptive"][data-mode="briefing"] .deck-shell {
+  background-color: var(--vscode-editor-background, transparent) !important;
+  background-image: radial-gradient(
+    72% 48% at 20% 0%,
+    color-mix(in srgb, var(--ed-accent) 10%, transparent),
+    transparent 74%
+  ) !important;
+  background-size: 100% 100% !important;
+}
+body[data-hub-skin="adaptive"] .deck-topbar {
+  background: color-mix(in srgb, var(--vscode-editor-background, #20252e) 76%, transparent);
+  border-bottom-color: var(--ed-rule);
+}
+body[data-hub-skin="adaptive"] .mode-switch {
+  background: color-mix(in srgb, var(--ed-ink) 6%, transparent);
+  border-color: var(--ed-rule);
+}
+body[data-hub-skin="adaptive"] .mode-btn.active {
+  color: var(--ed-ink);
+  background: color-mix(in srgb, var(--vscode-editor-background, #ffffff) 82%, var(--ed-ink) 10%);
+}
+
 .deck-topbar {
   position: sticky;
   top: 0;

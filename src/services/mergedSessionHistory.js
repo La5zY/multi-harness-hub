@@ -8,6 +8,7 @@ const crypto = require("node:crypto");
 const {
   normalizeHistoryEntry, isHistoryFile, redactHistoryText, historyAttachmentLabel,
 } = require("../core/nativePublicHistory");
+const { readInspectorCompanionTurns } = require("../core/companionTurnsStore");
 const { querySqliteRows } = require("../core/sqlite");
 
 const { imageCandidates, inspectImage } = require("./mergedHistoryImages");
@@ -83,6 +84,25 @@ async function* visible(source, cursor) {
         after: more ? { offset: row.offset, char: next, last: before } : { offset: row.next, last } };
       char = next;
     } while (char < body.length);
+  }
+  if (cursor.offset >= source.end || !cursor.companionDone) {
+    const rawId = source.nativeId || (typeof source.id === "string" && source.id.includes(":") ? source.id.split(":").slice(1).join(":") : source.id);
+    const compTurns = source.harness && rawId ? readInspectorCompanionTurns(source.harness, rawId, source.baseHome) : [];
+    const startIdx = Number(cursor.companionIdx) || 0;
+    for (let ci = startIdx; ci < compTurns.length; ci += 1) {
+      const ct = compTurns[ci];
+      if (!ct || ct.directResumed) continue;
+      const body = redactHistoryText(String(ct.body || "").trim());
+      if (!body) continue;
+      const label = ct.role === "user" ? "User" : "Assistant";
+      yield {
+        label,
+        body: body.slice(0, TEXT_CHUNK),
+        timestamp: ct.timestamp || "",
+        continued: false,
+        after: { offset: source.end, last, companionIdx: ci + 1, companionDone: ci + 1 >= compTurns.length },
+      };
+    }
   }
 }
 

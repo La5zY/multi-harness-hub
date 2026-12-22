@@ -64,7 +64,7 @@ Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留
 
 当前仓库在面向 `main` 的 PR 上运行 CodeQL。本分支将托管审查更新到 Astra 6.3，合入默认分支后对后续 PR 生效。托管密钥尚未配置时，模型作业显示跳过，本地审查注明具体提交和范围。设置与重试说明见[仓库 PR 审查维护指南](../.github/PR-REVIEW.md)。
 
-## 命令面板的 26 项公开操作
+## 命令面板的 27 项公开操作
 
 以下 ID 前缀均为 `harnessHub.`。契逐项验证每个 ID 都有注册；表中另列操作本身的测试层级。
 
@@ -96,6 +96,7 @@ Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留
 | `previewAttachments` | Explorer 多选预览，或按住 Alt / Option 拖入 Hub 接收区，确认后附加。正常投递后点击状态栏回看，也可从命令面板打开 | 本机按需读取一项，确认时复核会话和文件身份。原生输入框独立接收的图片由原生预览 |
 | `useAsProject` | 选择目录可独立建项。文件优先定位最深层已登记项目，无匹配时确认登记仓库或所在目录 | 项检查边界、取消、嵌套和重启。安装包用例检查宿主命令 |
 | `enableLiquidGlass` | 部署透明主题、CSS 与原生面板装饰，涉及系统权限 | 总、屏，配置与最终绘制分开验证；本轮未改系统权限 |
+| `toggleFrostedGlassTheme` | 解耦毛玻璃主题配色与工作台 UI/UX 功能（支持自动跟随、纯宿主主题语义色、强制毛玻璃三种模式切换） | 契、总，配置写入与三面板自适应配色变量验证通过 |
 | `reloadWorkbench` | 调用 VS Code 的重载窗口命令 | 契，入口通过；未中断正在工作的 IDE |
 
 兼容命令 `harnessHub.mergeCodexSessions` 仍接收旧调用，走同一个合并控制器。VS Code 自行产生 `harnessHub.sessionsView.focus`。菜单中的 Agent Sessions 刷新、文件附件、资源协作和编辑区选择反馈均引用上述命令；快捷键共 6 条，命令/绑定一致性由契检查。
@@ -145,6 +146,7 @@ Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留
 | `takeOverPrimarySidebar` | true | 控制平台主侧栏快捷键和会话视图；契核对 when 与宿主命令，屏测 Explorer 布局 |
 | `autoMountStandaloneWorkspace` | true | 独立会话在目标窗口准备好后恢复；导验证原窗口与挂载顺序 |
 | `autoFollowSystemTheme` | true | 根据系统外观使用透明亮/暗主题；总验证主题与配置，未经历完整日出日落周期 |
+| `frostedGlassTheme` | auto | 解耦毛玻璃调色板与功能交互（`auto` / `adaptive` / `frosted`）；切至任意第三方主题时自动无感适配宿主配色并保留 100% 功能 |
 | `finderFileDrops` | all | macOS 文件拖放。可见侧聊共用一个观察器，文件仅由收到放置事件的面板读取。纯 PNG、JPEG、WebP 拖入 Codex 由原生输入框接收，混合批次由 Hub 处理。可选 codex 或 off。 |
 
 四个视图分别是 Explorer 的 `harnessHub.sessionsView`，以及三个侧聊容器中的 `harnessHub.sideDropzone.antigravity`、`.codex`、`.claude`。侧聊投递视图依赖该宿主已安装且 Vibrancy 已启用。自定义编辑器 `harnessHub.htmlBrowserPreview` 用回环 HTTP 服务预览 HTML/HTM；总用真实 HTTP 请求测试文件、相对资源和路径边界。亮、暗主题均在清单注册，图标资产已在发布打包门禁中检查。

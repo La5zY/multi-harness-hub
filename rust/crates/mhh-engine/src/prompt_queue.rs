@@ -10,10 +10,33 @@ use crate::json::{parse_json, JsonValue};
 
 const LOCK_EX: i32 = 0x02;
 const LOCK_SH: i32 = 0x01;
+const LOCK_NB: i32 = 0x04;
 const LOCK_UN: i32 = 0x08;
 
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
+}
+
+/// [ZH] 无损非阻塞探测目标 `.lock` 文件当前是否真的被活跃进程持有内核级 `flock`（彻底淘汰 `fs.existsSync` 对残留 0 字节锁文件的误判）
+/// [EN] Non-blocking POSIX `flock` probe: returns `true` ONLY if another open file description currently holds an active kernel `flock` on `lock_path`.
+pub fn is_file_flock_held(lock_path: &Path) -> bool {
+    if !lock_path.is_file() {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().read(true).open(lock_path) else {
+        return false;
+    };
+    let fd = file.as_raw_fd();
+    let rc = unsafe { flock(fd, LOCK_EX | LOCK_NB) };
+    if rc == 0 {
+        unsafe {
+            let _ = flock(fd, LOCK_UN);
+        }
+        return false;
+    }
+    let err = std::io::Error::last_os_error();
+    matches!(err.raw_os_error(), Some(35) | Some(11))
+        || err.kind() == std::io::ErrorKind::WouldBlock
 }
 
 pub struct FlockGuard {

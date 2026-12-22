@@ -850,6 +850,8 @@ function activate(context) {
     try {
       const hubCfg = vscode.workspace.getConfiguration("harnessHub");
       if (hubCfg.get("autoFollowSystemTheme", true) === false) return;
+      const skinPref = String(hubCfg.get("frostedGlassTheme", "auto") || "auto").toLowerCase();
+      if (skinPref === "adaptive") return;
 
       const now = Date.now();
       if (now - lastAutoThemeCheckAt < 8000) return;
@@ -858,8 +860,13 @@ function activate(context) {
       const wbCfg = vscode.workspace.getConfiguration("workbench");
       const currentTheme = String(wbCfg.get("colorTheme") || "");
       const vibExt = vscode.extensions.getExtension("illixion.vscode-vibrancy-continued");
+      const activeIsLiquidGlass = !currentTheme || currentTheme.startsWith("Liquid Glass");
+      // 若用户已主动切换到任何非 Liquid Glass 主题（包括 VS Code 默认主题或第三方主题），尊重用户选择并自动由自适应主题引擎无缝承接，绝不强行改回 Liquid Glass
+      if (!activeIsLiquidGlass && skinPref !== "frosted") {
+        return;
+      }
       const usesLiquidGlass =
-        currentTheme.startsWith("Liquid Glass") ||
+        activeIsLiquidGlass ||
         String(wbCfg.get("preferredLightColorTheme") || "").startsWith("Liquid Glass") ||
         String(wbCfg.get("preferredDarkColorTheme") || "").startsWith("Liquid Glass");
       if (!usesLiquidGlass && !(vibExt && hasHubGlassImport())) {
@@ -930,12 +937,11 @@ function activate(context) {
         }
       }
 
-      // 仅当用户当前使用的是 Liquid Glass 或默认主题（未主动切换成 One Dark Pro 等第三方主题）时才自动跟随日出日落切换
+      // 仅当用户当前使用的是 Liquid Glass（或显式设为 frosted 模式）时才自动跟随日出日落切换，其他任何主题一律原样保留并无感自动适配
       const canAutoManageActiveTheme = (themeName) =>
         !themeName ||
         themeName.startsWith("Liquid Glass") ||
-        (Boolean(vibExt) &&
-          (themeName.startsWith("Default ") || themeName === "Light+" || themeName === "Dark+"));
+        skinPref === "frosted";
 
       if (process.platform === "darwin") {
         execFile(
@@ -1264,9 +1270,45 @@ function activate(context) {
         }
       },
     }),
+    vscode.window.onDidChangeActiveColorTheme((theme) => {
+      syncVibrancyWithActiveTheme(theme);
+    }),
     vscode.commands.registerCommand("harnessHub.enableLiquidGlass", () =>
       ensureOutOfBoxWorkbenchParity({ interactiveInstall: true })
     ),
+    vscode.commands.registerCommand("harnessHub.toggleFrostedGlassTheme", async () => {
+      const hubCfg = vscode.workspace.getConfiguration("harnessHub");
+      const curMode = String(hubCfg.get("frostedGlassTheme", "auto") || "auto");
+      const picked = await vscode.window.showQuickPick(
+        [
+          {
+            label: `${curMode === "auto" ? "$(check) " : ""}Auto Adapt (Recommended)`,
+            description: "Liquid Glass mist on Liquid Glass themes; seamless native adaptation on any other theme",
+            mode: "auto",
+          },
+          {
+            label: `${curMode === "adaptive" ? "$(check) " : ""}Pure Host Theme Palette`,
+            description: "Keep 100% of Multi-Harness Hub UI/UX & features while inheriting your active theme colors",
+            mode: "adaptive",
+          },
+          {
+            label: `${curMode === "frosted" ? "$(check) " : ""}Signature Frosted Glass Palette`,
+            description: "Always use Liquid Glass Light / Dark frosted translucency",
+            mode: "frosted",
+          },
+        ],
+        { placeHolder: "Decouple Frosted Glass palette from Multi-Harness Hub UI/UX features" }
+      );
+      if (!picked) return;
+      await hubCfg.update("frostedGlassTheme", picked.mode, vscode.ConfigurationTarget.Global);
+      if (picked.mode === "frosted") {
+        lastAutoThemeCheckAt = 0;
+        ensureSunriseSunsetAutoTheme();
+      }
+      viewProvider.pushState(false, true);
+      welcomePanel.pushNexusState(true);
+      refreshSideDropzones(true);
+    }),
     vscode.commands.registerCommand("harnessHub.reloadWorkbench", () =>
       bridge.promptReloadWindow("Reload window to apply the latest Multi-Harness Hub updates.", {
         force: true,

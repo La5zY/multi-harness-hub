@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.",
-  "version": "2.8.0",
+  "version": "2.8.1",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -265,6 +265,11 @@
         "icon": "$(color-mode)"
       },
       {
+        "command": "harnessHub.toggleFrostedGlassTheme",
+        "title": "Harness Hub: Switch Theme Skin Mode (Auto Adapt / Frosted Glass / Native Theme)",
+        "icon": "$(symbol-color)"
+      },
+      {
         "command": "harnessHub.reloadWorkbench",
         "title": "Harness Hub: Reload Window to Apply Updates",
         "icon": "$(debug-restart)"
@@ -455,6 +460,21 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically follow OS sunrise/sunset appearance (Liquid Glass Light by day, Liquid Glass Dark by night) without IDE restarts."
+        },
+        "harnessHub.frostedGlassTheme": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "frosted",
+            "adaptive"
+          ],
+          "enumDescriptions": [
+            "Auto: render Liquid Glass mist when using Liquid Glass themes, and automatically adapt to any other selected theme's palette while preserving all Hub UI/UX features.",
+            "Frosted Glass: keep signature Liquid Glass mist & translucent accents active.",
+            "Adaptive Host Theme: purely inherit the active color theme's palette tokens with zero frosted-glass color tint overrides."
+          ],
+          "description": "Decouple Multi-Harness Hub's Frosted Glass palette from core workbench & UI/UX features."
         },
         "harnessHub.finderFileDrops": {
           "type": "string",

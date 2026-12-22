@@ -65,6 +65,37 @@ body.vscode-light.orca-host-body[data-mode="briefing"] .deck-shell {
   background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
+/* [EN] Adaptive Host Theme Mode: when user selects any non-Liquid-Glass theme in Orca, seamlessly inherit host tokens in 0ms */
+body.orca-host-body[data-hub-skin="adaptive"] {
+  --vscode-foreground: var(--mhh-host-fg, #e6ebf3);
+  --vscode-descriptionForeground: var(--mhh-host-muted, rgba(164, 177, 198, 0.86));
+  --vscode-sideBar-background: var(--mhh-host-sidebar, var(--mhh-host-bg, #14171d));
+  --vscode-editor-background: var(--mhh-host-bg, #14171d);
+  --vscode-panel-border: var(--mhh-host-border, rgba(255, 255, 255, 0.085));
+  --vscode-editorWidget-background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
+  --vscode-menu-background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
+  --vscode-focusBorder: var(--mhh-host-primary, #88a6f0);
+  --vscode-button-background: var(--mhh-host-primary, #88a6f0);
+  background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, transparent)) !important;
+  color: var(--vscode-foreground);
+}
+body.orca-host-body[data-hub-skin="adaptive"] .deck-shell,
+body.orca-host-body[data-hub-skin="adaptive"][data-mode="briefing"] .deck-shell {
+  background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, transparent)) !important;
+  background-image: radial-gradient(
+    78% 48% at 22% 0%,
+    color-mix(in srgb, var(--mhh-host-primary, #88a6f0) 11%, transparent),
+    transparent 74%
+  ) !important;
+  background-size: 100% 100% !important;
+  box-shadow: none !important;
+}
+body.orca-host-body[data-hub-skin="adaptive"] .orca-modal-sheet {
+  background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
+  color: var(--mhh-host-fg, inherit);
+  border-color: var(--mhh-host-border, rgba(148, 163, 184, 0.22));
+}
+
 /* [EN] Unified Right-Sidebar Agent Hub embed: eliminate duplicate inner topbar in Nexus mode (keep Briefing category tabs in Briefing mode) */
 body.is-unified-vault-embed:not([data-mode="briefing"]) .deck-topbar {
   display: none !important;

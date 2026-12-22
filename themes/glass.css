@@ -35,13 +35,14 @@ body .monaco-workbench.vs {
 body .monaco-workbench.vs .part.editor,
 body .monaco-workbench.vs .part.panel {
   outline: none !important;
-  border-color: rgba(84, 108, 162, 0.12) !important;
+  border-color: var(--vscode-panel-border, rgba(84, 108, 162, 0.12)) !important;
   background-color: rgba(247, 250, 255, 0.74) !important;
+  background-color: color-mix(in srgb, var(--vscode-editor-background, #f7faff) 78%, transparent) !important;
   background-image:
-    radial-gradient(54% 56% at 86% 20%, rgba(144, 168, 218, 0.3), transparent 72%),
-    radial-gradient(52% 58% at 12% 82%, rgba(142, 165, 214, 0.26), transparent 72%),
-    linear-gradient(180deg, rgba(252, 253, 255, 0.36) 0%, rgba(235, 241, 252, 0.32) 100%) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88) !important;
+    radial-gradient(54% 56% at 86% 20%, color-mix(in srgb, var(--vscode-focusBorder, rgb(144, 168, 218)) 22%, rgba(144, 168, 218, 0.3) 18%), transparent 72%),
+    radial-gradient(52% 58% at 12% 82%, color-mix(in srgb, var(--vscode-focusBorder, rgb(142, 165, 214)) 18%, rgba(142, 165, 214, 0.26) 16%), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--vscode-editor-background, #fcfdff) 36%, transparent) 0%, color-mix(in srgb, var(--vscode-editor-background, #ebf1fc) 32%, transparent) 100%) !important;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--vscode-editor-background, #ffffff) 88%, #ffffff) !important;
   -webkit-backdrop-filter: saturate(175%) !important;
   backdrop-filter: saturate(175%) !important;
 }
@@ -49,12 +50,13 @@ body .monaco-workbench.vs .part.panel {
 body .monaco-workbench.vs .part.sidebar,
 body .monaco-workbench.vs .part.auxiliarybar {
   outline: none !important;
-  border-color: rgba(84, 108, 162, 0.12) !important;
+  border-color: var(--vscode-sideBar-border, rgba(84, 108, 162, 0.12)) !important;
   background-color: rgba(241, 245, 253, 0.78) !important;
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background, #f1f5fd) 82%, transparent) !important;
   background-image:
-    radial-gradient(78% 52% at 88% 18%, rgba(146, 170, 218, 0.24), transparent 72%),
-    linear-gradient(180deg, rgba(250, 252, 255, 0.38) 0%, rgba(232, 239, 251, 0.34) 100%) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+    radial-gradient(78% 52% at 88% 18%, color-mix(in srgb, var(--vscode-focusBorder, rgb(146, 170, 218)) 18%, rgba(146, 170, 218, 0.24) 16%), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--vscode-sideBar-background, #fafcff) 38%, transparent) 0%, color-mix(in srgb, var(--vscode-sideBar-background, #e8effb) 34%, transparent) 100%) !important;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--vscode-sideBar-background, #ffffff) 90%, #ffffff) !important;
   -webkit-backdrop-filter: saturate(180%) !important;
   backdrop-filter: saturate(180%) !important;
 }
@@ -63,11 +65,12 @@ body .monaco-workbench.vs .part.titlebar,
 body .monaco-workbench.vs .part.statusbar,
 body .monaco-workbench.vs .part.activitybar {
   background-color: rgba(242, 246, 253, 0.82) !important;
-  border-color: rgba(84, 108, 162, 0.11) !important;
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background, #f2f6fd) 86%, transparent) !important;
+  border-color: var(--vscode-panel-border, rgba(84, 108, 162, 0.11)) !important;
 }
 
-/* 深色模式（截图三风格）：顶部暮色风暴石板灰蓝与暖锡灰柔雾，向下丝滑沉入哑光深炭黑曜石基底 */
-/* Dark Mode (Screenshot 3 style): Smoked Storm-Slate & pewter upper mist sinking smoothly into matte graphite-obsidian */
+/* 深色模式（截图三风格）：顶部暮色风暴石板灰蓝与暖锡灰柔雾，向下丝滑沉入哑光深炭黑曜石基底；切换任意其他深色主题时经由 color-mix 自动无感适配 */
+/* Dark Mode (Screenshot 3 style): Smoked Storm-Slate & pewter upper mist sinking smoothly into matte graphite-obsidian; auto-adapts to any custom dark theme */
 body .monaco-workbench.vs-dark {
   -webkit-font-smoothing: antialiased !important;
   text-rendering: optimizeLegibility;
@@ -75,30 +78,33 @@ body .monaco-workbench.vs-dark {
 
 body .monaco-workbench.vs-dark .part.editor {
   outline: none !important;
-  border-color: rgba(255, 255, 255, 0.085) !important;
+  border-color: var(--vscode-panel-border, rgba(255, 255, 255, 0.085)) !important;
   background-color: rgba(22, 25, 31, 0.8) !important;
+  background-color: color-mix(in srgb, var(--vscode-editor-background, #16191f) 84%, transparent) !important;
   background-image:
-    radial-gradient(64% 50% at 20% 4%, rgba(84, 100, 128, 0.36), transparent 72%),
-    radial-gradient(56% 46% at 72% 8%, rgba(102, 106, 118, 0.24), transparent 70%),
-    linear-gradient(180deg, rgba(44, 51, 63, 0.44) 0%, rgba(24, 27, 33, 0.48) 54%, rgba(16, 18, 22, 0.56) 100%) !important;
+    radial-gradient(64% 50% at 20% 4%, color-mix(in srgb, var(--vscode-focusBorder, rgb(84, 100, 128)) 18%, rgba(84, 100, 128, 0.36) 22%), transparent 72%),
+    radial-gradient(56% 46% at 72% 8%, color-mix(in srgb, var(--vscode-editor-background, rgb(102, 106, 118)) 26%, rgba(102, 106, 118, 0.24) 18%), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--vscode-editor-background, #2c333f) 44%, transparent) 0%, color-mix(in srgb, var(--vscode-editor-background, #181b21) 48%, transparent) 54%, color-mix(in srgb, var(--vscode-editor-background, #101216) 56%, transparent) 100%) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055) !important;
 }
 
 body .monaco-workbench.vs-dark .part.panel {
   outline: none !important;
-  border-color: rgba(255, 255, 255, 0.085) !important;
+  border-color: var(--vscode-panel-border, rgba(255, 255, 255, 0.085)) !important;
   background-color: rgba(19, 21, 26, 0.85) !important;
+  background-color: color-mix(in srgb, var(--vscode-panel-background, var(--vscode-editor-background, #13151a)) 88%, transparent) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
 }
 
 body .monaco-workbench.vs-dark .part.sidebar,
 body .monaco-workbench.vs-dark .part.auxiliarybar {
   outline: none !important;
-  border-color: rgba(255, 255, 255, 0.085) !important;
+  border-color: var(--vscode-sideBar-border, rgba(255, 255, 255, 0.085)) !important;
   background-color: rgba(20, 23, 29, 0.84) !important;
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background, #14171d) 86%, transparent) !important;
   background-image:
-    radial-gradient(84% 46% at 18% 0%, rgba(80, 96, 122, 0.28), transparent 72%),
-    linear-gradient(180deg, rgba(38, 44, 54, 0.36) 0%, rgba(17, 19, 24, 0.46) 100%) !important;
+    radial-gradient(84% 46% at 18% 0%, color-mix(in srgb, var(--vscode-focusBorder, rgb(80, 96, 122)) 16%, rgba(80, 96, 122, 0.28) 20%), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--vscode-sideBar-background, #262c36) 36%, transparent) 0%, color-mix(in srgb, var(--vscode-sideBar-background, #111318) 46%, transparent) 100%) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
 }
 
@@ -106,7 +112,8 @@ body .monaco-workbench.vs-dark .part.titlebar,
 body .monaco-workbench.vs-dark .part.statusbar,
 body .monaco-workbench.vs-dark .part.activitybar {
   background-color: rgba(18, 20, 25, 0.88) !important;
-  border-color: rgba(255, 255, 255, 0.075) !important;
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background, #121419) 90%, transparent) !important;
+  border-color: var(--vscode-panel-border, rgba(255, 255, 255, 0.075)) !important;
 }
 
 /* 仅让主代码编辑器画布、Webview 宿主壳层与侧栏外层容器透出毛玻璃，保留 `--vscode-editor-background` 为不透明实色供各扩展弹层安全使用 */
@@ -179,12 +186,14 @@ body .monaco-workbench.vs .rename-box,
 body .monaco-workbench.vs .notifications-toasts .notification-toast,
 body .monaco-workbench.vs .notifications-center {
   background-color: rgba(249, 251, 255, 0.985) !important;
+  background-color: color-mix(in srgb, var(--vscode-editorWidget-background, #f9fbff) 98.5%, transparent) !important;
   box-shadow: 0 12px 30px rgba(28, 42, 72, 0.15) !important;
 }
 
 body .monaco-workbench.vs .sticky-widget,
 body .monaco-workbench.vs .monaco-tree-sticky-container {
   background-color: rgba(243, 246, 252, 0.98) !important;
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background, #f3f6fc) 98%, transparent) !important;
 }
 
 body .monaco-workbench.vs-dark .monaco-menu-container,
@@ -199,12 +208,14 @@ body .monaco-workbench.vs-dark .rename-box,
 body .monaco-workbench.vs-dark .notifications-toasts .notification-toast,
 body .monaco-workbench.vs-dark .notifications-center {
   background-color: rgba(31, 35, 43, 0.985) !important;
+  background-color: color-mix(in srgb, var(--vscode-editorWidget-background, #1f232b) 98.5%, transparent) !important;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.54) !important;
 }
 
 body .monaco-workbench.vs-dark .sticky-widget,
 body .monaco-workbench.vs-dark .monaco-tree-sticky-container {
   background-color: rgba(24, 27, 34, 0.98) !important;
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background, #181b22) 98%, transparent) !important;
 }
 
 /* 只恢复侧栏视图的拖放。按扩展名匹配也会命中同一插件的中央编辑器。 */

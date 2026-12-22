@@ -120,6 +120,17 @@ mod tests {
         prompt_queue::atomic_write_prompt_queue_snapshot(&tmp, &next).unwrap();
         let loaded = prompt_queue::read_prompt_queue_snapshot(&tmp).unwrap();
         assert_eq!(loaded, next);
+
+        // Stale 0-byte lock file without active kernel flock must report `false`, while live FlockGuard reports `true`
+        let stale_lock = tmp.join("presence-stale.lock");
+        fs::write(&stale_lock, b"").unwrap();
+        assert!(!prompt_queue::is_file_flock_held(&stale_lock));
+        {
+            let _held = prompt_queue::FlockGuard::acquire(&stale_lock, true).unwrap();
+            assert!(prompt_queue::is_file_flock_held(&stale_lock));
+        }
+        assert!(!prompt_queue::is_file_flock_held(&stale_lock));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 

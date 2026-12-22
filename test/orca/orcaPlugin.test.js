@@ -4436,3 +4436,284 @@ test("v2.8.0 Rust Local Intelligence Omni-Search, Stem-Cell Evolution Engine, St
   assert.match(clientCode, /if\s*\(proj\.activityState\s*===\s*"running"\s*\|\|\s*hasStreamingChild\)/);
   assert.doesNotMatch(clientCode, /if\s*\(isCollapsed\s*&&\s*proj\.activityState\s*===\s*"running"\)/);
 });
+
+test("v2.8.1 real POSIX flock direct resume, live mid-stream text CoT + plan checklist, cross-IDE companion sync, and Dual-Column CoT/Changes + Copy/Scroll invariants", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { spawn: nodeSpawn } = require("node:child_process");
+  const rustBridge = require("../../src/core/rustBridge");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const { ProviderRegistry } = require("../../src/providers/harnessProviderRegistry");
+  const { buildLiveSessionOrchestration } = require("../../src/core/sessionMonitor");
+  const { readInspectorLiveRuns } = require("../../src/core/companionTurnsStore");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-orca-v281-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(tmpDir, "workspace-sync");
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, "app.js"), "const x = 1;\nconst y = 2;\n", "utf8");
+
+  const agySid = "11111111-2222-4333-8444-555555555555";
+  const presenceDir = path.join(baseHome, ".gemini", "antigravity", "presence");
+  const tLogDir = path.join(baseHome, ".gemini", "antigravity", "brain", agySid, ".system_generated", "logs");
+  fs.mkdirSync(presenceDir, { recursive: true });
+  fs.mkdirSync(tLogDir, { recursive: true });
+
+  const tLogPath = path.join(tLogDir, "transcript.jsonl");
+  fs.writeFileSync(
+    tLogPath,
+    JSON.stringify({
+      type: "USER_INPUT",
+      step_index: 0,
+      content: `Initial workspace check in ${projDir}/app.js`,
+      created_at: new Date(Date.now() - 60000).toISOString(),
+    }) +
+      "\n" +
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        thinking: "Initial historical thought.",
+        content: "Workspace looks ready.",
+        created_at: new Date(Date.now() - 55000).toISOString(),
+      }) +
+      "\n",
+    "utf8"
+  );
+
+  // 1) Create a stale 0-byte `.lock` file (just like Antigravity leaves on disk after closing a window)
+  const staleLockFile = path.join(presenceDir, `${agySid}.lock`);
+  fs.writeFileSync(staleLockFile, "", "utf8");
+  assert.equal(
+    rustBridge.isFileFlockHeld(staleLockFile, { baseHome }),
+    false,
+    "0-byte unlocked presence lock file must NOT report flock held"
+  );
+
+  // Hold an active POSIX flock via Python fcntl in a helper process and confirm `isFileFlockHeld === true`
+  const holder = nodeSpawn(
+    "python3",
+    [
+      "-c",
+      `import fcntl, sys, time\nf = open(sys.argv[1], "r+")\nfcntl.flock(f.fileno(), fcntl.LOCK_EX)\nsys.stdout.write("LOCKED\\n")\nsys.stdout.flush()\ntime.sleep(10)\n`,
+      staleLockFile,
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] }
+  );
+  await new Promise((resolve) => {
+    holder.stdout.on("data", (d) => {
+      if (String(d).includes("LOCKED")) resolve();
+    });
+  });
+  assert.equal(
+    rustBridge.isFileFlockHeld(staleLockFile, { baseHome }),
+    true,
+    "Actively flock-held presence file MUST report flock held"
+  );
+  holder.kill("SIGKILL");
+  await new Promise((resolve) => holder.on("close", resolve));
+  assert.equal(
+    rustBridge.isFileFlockHeld(staleLockFile, { baseHome }),
+    false,
+    "Once holder exits, POSIX flock probe must immediately return false even though .lock file still exists"
+  );
+
+  // 2) Verify unlocked stale `.lock` triggers real `--resume <agySid>` + `--print-timeout 0` AND streams live text thoughts + checklist mid-turn BEFORE process exit
+  const capturedSpawns = [];
+  const streamPackets = [];
+  let pendingProc = null;
+
+  const fakeSession = {
+    id: agySid,
+    harness: "antigravity",
+    title: "Cross-IDE Sync Test",
+    projectId: "proj-sync",
+    projectName: "workspace-sync",
+    projectPath: projDir,
+    filePath: tLogPath,
+    belongsToRealProject: true,
+    updatedAt: Date.now() - 55000,
+    files: [{ path: path.join(projDir, "app.js"), kind: "edited" }],
+  };
+
+  const controller = createOrcaHubController(
+    {
+      api: { major: 1, minor: 10 },
+      log: () => {},
+      panels: { handle() {}, post() {} },
+      commands: { register: () => ({ dispose() {} }) },
+      events: { on: () => ({ dispose() {} }) },
+      host: { has: () => true, call: async () => null },
+    },
+    {
+      baseHome,
+      allowOrcaCli: false,
+      enableEmbeddedPrism: false,
+      registry: {
+        loadAll: () => ({
+          projects: [
+            {
+              id: "proj-sync",
+              name: "workspace-sync",
+              path: projDir,
+              harnesses: ["antigravity"],
+              sessions: [fakeSession],
+            },
+          ],
+          standaloneSessions: [],
+          sessions: [fakeSession],
+          counts: { all: 1, antigravity: 1, codex: 0, claude: 0 },
+          projectCounts: { all: 1 },
+          activityCounts: { running: 0, needsYou: 0 },
+        }),
+        invalidateAll() {},
+        get: () => ({ resolveCliBinary: () => "" }),
+      },
+      spawnInspectorProcess: (bin, args) => {
+        capturedSpawns.push({ bin, args });
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {};
+        pendingProc = proc;
+        return proc;
+      },
+    }
+  );
+  const unsub = controller.subscribeBroadcast((ev, payload) => {
+    if (ev === "orca.inspectorStream") streamPackets.push(payload);
+  });
+
+  t.after(() => {
+    unsub();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await controller.handleSidebarMessage({
+    type: "sendInspectorTurn",
+    requestId: "req-v281-live",
+    sourceHarness: "antigravity",
+    sessionId: agySid,
+    targetHarness: "antigravity",
+    projectPath: projDir,
+    filePath: tLogPath,
+    prompt: "Stream thoughts and edit app.js",
+    displayPrompt: "Stream thoughts and edit app.js",
+  });
+
+  assert.equal(capturedSpawns.length, 1);
+  assert.ok(
+    capturedSpawns[0].args.includes("--resume") && capturedSpawns[0].args.includes(agySid),
+    "Stale 0-byte presence lock must NOT block native --resume"
+  );
+  const ptIdx = capturedSpawns[0].args.indexOf("--print-timeout");
+  assert.ok(ptIdx >= 0 && capturedSpawns[0].args[ptIdx + 1] === "0", "agy must receive --print-timeout 0");
+
+  // While process is still running (ZERO close event, ZERO stdout thoughts), write live thoughts + edit_file + update_steps to transcript.jsonl
+  const nowIso = new Date().toISOString();
+  fs.appendFileSync(
+    tLogPath,
+    [
+      JSON.stringify({
+        type: "USER_INPUT",
+        step_index: 2,
+        content: "Stream thoughts and edit app.js",
+        created_at: nowIso,
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        step_index: 3,
+        thinking: "First live reasoning paragraph streamed while model is still thinking.",
+        tool_calls: [
+          {
+            name: "update_steps",
+            args: {
+              steps: [
+                { title: "Inspect sync flow", status: "done" },
+                { title: "Patch app.js live", status: "in_progress" },
+              ],
+            },
+          },
+          {
+            name: "edit_file",
+            args: {
+              Path: path.join(projDir, "app.js"),
+              Target: "const y = 2;",
+              Replacement: "const y = 42;\nconst z = 99;",
+            },
+          },
+        ],
+        created_at: nowIso,
+      }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        step_index: 4,
+        thinking: "Second live reasoning paragraph verifying edit delta.",
+        created_at: nowIso,
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // Wait ~850ms for the 650ms live trajectory harvester to fire while process is still open
+  await new Promise((r) => setTimeout(r, 900));
+
+  const midStreamDeltas = streamPackets.filter((p) => p.requestId === "req-v281-live" && p.phase === "delta");
+  assert.ok(midStreamDeltas.length >= 1, "Must emit live mid-stream CoT delta BEFORE child process exits");
+  const latestMid = midStreamDeltas[midStreamDeltas.length - 1];
+  assert.equal(latestMid.thoughts.length, 2, "Both live prose thoughts must stream before process close");
+  assert.match(latestMid.thoughts[0], /First live reasoning paragraph/);
+  assert.match(latestMid.thoughts[1], /Second live reasoning paragraph/);
+  assert.equal(latestMid.checklist.length, 2, "Live update_steps plan checklist must stream mid-turn");
+  const editTool = latestMid.tools.find((tl) => tl.name === "edit_file");
+  assert.ok(editTool && editTool.isEdit === true && editTool.added === 2 && editTool.deleted === 1);
+
+  // 3) Verify cross-IDE live-run & ProviderRegistry / SessionMonitor sync while turn is still in flight
+  const liveRunsNow = readInspectorLiveRuns(baseHome);
+  assert.ok(liveRunsNow[`antigravity:${agySid}`], "Active Orca turn must publish live run state for VS Code");
+  const vsRegistry = new ProviderRegistry(undefined, { baseHome });
+  const vsSnapRunning = vsRegistry.loadAll();
+  const syncedAgyRunning = vsSnapRunning.sessions.find((s) => s.id === agySid);
+  assert.ok(syncedAgyRunning);
+  assert.equal(syncedAgyRunning.activityState, "running", "VS Code ProviderRegistry must immediately see Orca turn as running");
+  const liveOrch = buildLiveSessionOrchestration({
+    session: syncedAgyRunning,
+    allSessions: vsSnapRunning.sessions,
+    workspacePath: projDir,
+    baseHome,
+  });
+  assert.equal(liveOrch.checklist.length, 2, "VS Code SessionMonitor must receive live Orca checklist");
+
+  // Complete the turn cleanly
+  pendingProc.stdout.emit(
+    "data",
+    Buffer.from(
+      JSON.stringify({
+        event: "result",
+        result: { conversation_id: agySid, status: "SUCCESS", response: "Completed live dual-column update." },
+      }) + "\n"
+    )
+  );
+  pendingProc.emit("close", 0);
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(
+    readInspectorLiveRuns(baseHome)[`antigravity:${agySid}`],
+    undefined,
+    "Live run record must clear cleanly on turn completion"
+  );
+
+  // 4) Verify workerCore & orcaPrismClient v2.8.1 source invariants
+  const workerSrc = fs.readFileSync(path.join(__dirname, "../../orca/host/workerCore.js"), "utf8");
+  assert.doesNotMatch(workerSrc, /timed out after 180s without output/);
+  assert.match(workerSrc, /"--print-timeout",\s*"0"/);
+  assert.match(workerSrc, /isFileFlockHeld\(lockFile/);
+
+  const clientSrc = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
+  assert.match(clientSrc, /function replaceTurnElementPreservingScroll\(/);
+  assert.match(clientSrc, /mhh-ti-cot-dual/);
+  assert.match(clientSrc, /mhh-ti-changes-bar/);
+  assert.match(clientSrc, /mhh-ti-turn-actions/);
+  assert.match(clientSrc, /copyBtn\.dataset\.turnAction\s*=\s*"copy"/);
+  assert.match(clientSrc, /type:\s*"prewarmInspectorTurn"/);
+  assert.match(clientSrc, /type:\s*"releaseWarmInspectorTurn"/);
+});

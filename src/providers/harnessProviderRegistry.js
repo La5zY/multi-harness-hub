@@ -18,6 +18,10 @@ const { sortSessionsPinnedFirst, createProject } = require("../core/sessionRecor
 const { isExplicitSessionLink } = require("../core/sessionFiles");
 const { createBoundedCoalescer, noteNativeFileChange, statToken } = require("../core/fileChangeCache");
 const rustBridge = require("../core/rustBridge");
+const {
+  resolveInspectorCompanionDir,
+  listCompanionSessionOverlays,
+} = require("../core/companionTurnsStore");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
@@ -722,6 +726,36 @@ class ProviderRegistry {
       return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
 
+    // 叠加 Orca 端实时伴随轮次与活跃运行态（确保即使会话在 VS Code 被 flock 锁定时，Orca 侧发出的新消息也能在 <150ms 内实时更新 VS Code 左栏时间戳、呼吸灯与摘要）
+    const companionOverlays = listCompanionSessionOverlays(this._baseHome);
+    const applyCompanionOverlay = (s) => {
+      if (!s || !s.harness || !s.id || companionOverlays.size === 0) return s;
+      const ov = companionOverlays.get(`${s.harness}:${s.id}`);
+      if (!ov) return s;
+      const newerComp = ov.updatedAtMs > (s.updatedAt || 0);
+      return {
+        ...s,
+        updatedAt: Math.max(s.updatedAt || 0, ov.updatedAtMs || 0),
+        ...(ov.isRunning ? { activityState: "running" } : {}),
+        ...(newerComp && ov.summary ? { summary: ov.summary } : {}),
+        ...(ov.hasCompanionTurns ? { hasCompanionTurns: true } : {}),
+      };
+    };
+
+    for (const p of allProjects) {
+      if (Array.isArray(p.sessions) && companionOverlays.size > 0) {
+        let maxProjTs = p.updatedAt || 0;
+        p.sessions = sortSessionsPinnedFirst(
+          p.sessions.map((s) => {
+            const nextS = applyCompanionOverlay(s);
+            if ((nextS.updatedAt || 0) > maxProjTs) maxProjTs = nextS.updatedAt || 0;
+            return nextS;
+          })
+        );
+        p.updatedAt = maxProjTs;
+      }
+    }
+
     // 同步会话上的统一 projectId 与 projectName
     // Align top-level session list with unified project IDs & names
     const projMetaBySession = new Map();
@@ -732,7 +766,8 @@ class ProviderRegistry {
       }
     }
     const allSessions = sortSessionsPinnedFirst(
-      rehomed.sessions.map((s) => {
+      rehomed.sessions.map((rawS) => {
+        const s = applyCompanionOverlay(rawS);
         const hit = projMetaBySession.get(`${s.harness}:${s.id}`);
         return hit
           ? { ...s, ...hit, belongsToRealProject: true }
@@ -927,7 +962,18 @@ class ProviderRegistry {
       try {
         registerWatcher(
           fs.watch(hubConfigDir, { persistent: false }, (_ev, fn) => {
-            if (!fn || fn.endsWith(".json") || fn.endsWith(".md")) hubCoalescer.trigger("hub");
+            if (!fn || fn.endsWith(".json") || fn.endsWith(".md") || fn === "orca-inspector-turns") {
+              hubCoalescer.trigger("hub");
+            }
+          })
+        );
+      } catch {}
+      const companionDir = resolveInspectorCompanionDir(this._baseHome);
+      try {
+        fs.mkdirSync(companionDir, { recursive: true, mode: 0o700 });
+        registerWatcher(
+          fs.watch(companionDir, { persistent: false }, (_ev, fn) => {
+            if (!fn || fn.endsWith(".jsonl")) hubCoalescer.trigger("hub");
           })
         );
       } catch {}

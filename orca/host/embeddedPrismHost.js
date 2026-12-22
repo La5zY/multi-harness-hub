@@ -506,20 +506,20 @@ is_singleton_lock_held() {
 /usr/bin/osascript -e 'tell application "Orca" to quit' >/dev/null 2>&1 || true
 
 i=0
-while [ "$i" -lt 80 ]; do
+while [ "$i" -lt 120 ]; do
   ALIVE="$(list_family_pids || true)"
   if [ -z "$ALIVE" ] && ! is_singleton_lock_held; then
     break
   fi
-  if [ "$i" -eq 6 ] && [ "$TARGET_PID" -gt 0 ] 2>/dev/null; then
+  if [ "$i" -eq 8 ] && [ "$TARGET_PID" -gt 0 ] 2>/dev/null; then
     /bin/kill -TERM "$TARGET_PID" 2>/dev/null || true
   fi
-  if [ "$i" -eq 28 ] && [ -n "$ALIVE" ]; then
+  if [ "$i" -eq 36 ] && [ -n "$ALIVE" ]; then
     for P in $ALIVE; do
       /bin/kill -TERM "$P" 2>/dev/null || true
     done
   fi
-  /bin/sleep 0.12
+  /bin/sleep 0.06
   i=$((i + 1))
 done
 
@@ -529,7 +529,7 @@ if [ -n "$STILL_ALIVE" ] || is_singleton_lock_held; then
 fi
 
 /bin/rm -f "$HOME/Library/Application Support/orca/DevToolsActivePort" "$HOME/Library/Application Support/Orca/DevToolsActivePort" 2>/dev/null || true
-/bin/sleep 0.25
+/bin/sleep 0.05
 exec /usr/bin/open -a "$TARGET_APP" --args --remote-debugging-port=0
 `;
   const binPath = path.join(macosDir, "relaunch");
@@ -767,9 +767,88 @@ async function startEmbeddedOrcaPrism({
   ownerKind = "embedded-plugin",
 } = {}) {
   const effectiveUserDataDir = userDataDir || resolveOrcaUserDataDir(baseHome);
-  const sessionToken = token || crypto.randomBytes(24).toString("hex");
-  const cmdToken = uiCommandToken || crypto.randomBytes(24).toString("hex");
+  const prismStateDir = path.join(baseHome, ".multi-harness-hub", "orca-prism");
+  let sharedAuth = null;
+  if (writePidRecord && !token && !uiCommandToken) {
+    const authFile = path.join(prismStateDir, "loopback-auth.json");
+    try {
+      if (fs.existsSync(authFile)) {
+        const parsed = JSON.parse(fs.readFileSync(authFile, "utf8"));
+        if (
+          typeof parsed?.sessionToken === "string" &&
+          parsed.sessionToken.length >= 32 &&
+          typeof parsed?.uiCommandToken === "string" &&
+          parsed.uiCommandToken.length >= 32
+        ) {
+          sharedAuth = parsed;
+        }
+      }
+    } catch {}
+    if (!sharedAuth) {
+      sharedAuth = {
+        sessionToken: crypto.randomBytes(24).toString("hex"),
+        uiCommandToken: crypto.randomBytes(24).toString("hex"),
+        createdAt: Date.now(),
+      };
+      try {
+        fs.mkdirSync(prismStateDir, { recursive: true, mode: 0o700 });
+        atomicWriteTextSync(authFile, JSON.stringify(sharedAuth, null, 2) + "\n", { defaultMode: 0o600 });
+      } catch {}
+    }
+  }
+  const sessionToken = token || sharedAuth?.sessionToken || crypto.randomBytes(24).toString("hex");
+  const cmdToken = uiCommandToken || sharedAuth?.uiCommandToken || crypto.randomBytes(24).toString("hex");
   const sseClients = new Set();
+
+  const draftsDiskFile = path.join(prismStateDir, "composer-drafts.json");
+  let cachedComposerDrafts = null;
+  function readPersistedComposerDrafts() {
+    if (cachedComposerDrafts) return cachedComposerDrafts;
+    try {
+      if (fs.existsSync(draftsDiskFile)) {
+        const raw = JSON.parse(fs.readFileSync(draftsDiskFile, "utf8"));
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          cachedComposerDrafts = raw;
+          return cachedComposerDrafts;
+        }
+      }
+    } catch {}
+    cachedComposerDrafts = {};
+    return cachedComposerDrafts;
+  }
+  function writePersistedComposerDrafts(nextMap) {
+    const entries = Object.entries(nextMap || {})
+      .filter(([k, v]) => {
+        if (!k || !v || typeof v !== "object") return false;
+        const hasText = typeof v.text === "string" && v.text.length > 0;
+        const hasAtt = Array.isArray(v.attachments) && v.attachments.length > 0;
+        return hasText || hasAtt;
+      })
+      .sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0))
+      .slice(0, 64);
+    const cleanObj = Object.fromEntries(entries);
+    cachedComposerDrafts = cleanObj;
+    try {
+      fs.mkdirSync(prismStateDir, { recursive: true, mode: 0o700 });
+      atomicWriteTextSync(draftsDiskFile, JSON.stringify(cleanObj, null, 2) + "\n", { defaultMode: 0o600 });
+    } catch {}
+    return cleanObj;
+  }
+
+  const verifiedFilesMemo = new Map();
+  function collectVerifiedSessionFilesCached(rawSess, effectiveProjPath) {
+    const rawFilesLen = Array.isArray(rawSess?.files) ? rawSess.files.length : 0;
+    const cacheKey = `${rawSess?.harness || ""}:${rawSess?.id || ""}:${Number(rawSess?.updatedAt) || 0}:${rawFilesLen}:${effectiveProjPath || ""}`;
+    const hit = verifiedFilesMemo.get(cacheKey);
+    if (hit && Date.now() - hit.at < 12000) return hit.files;
+    const files = collectVerifiedSessionFiles(rawSess, effectiveProjPath);
+    if (verifiedFilesMemo.size >= 420) {
+      const oldest = verifiedFilesMemo.keys().next().value;
+      if (oldest) verifiedFilesMemo.delete(oldest);
+    }
+    verifiedFilesMemo.set(cacheKey, { files, at: Date.now() });
+    return files;
+  }
 
   const broadcastSse = (event, payload) => {
     const packet = `data: ${JSON.stringify({ event, payload })}\n\n`;
@@ -806,8 +885,26 @@ async function startEmbeddedOrcaPrism({
           if (d.type === "mhh:hostTheme" && (d.colorScheme === "light" || d.colorScheme === "dark")) {
             document.documentElement.classList.toggle("light", d.colorScheme === "light");
             document.documentElement.classList.toggle("dark", d.colorScheme === "dark");
+            if ((d.skinMode === "adaptive" || d.skinMode === "liquid-glass") && document.body) {
+              document.body.dataset.hubSkin = d.skinMode;
+            }
+            if (d.hostTokens && typeof d.hostTokens === "object") {
+              for (const [k, cssVar] of [
+                ["bg", "--mhh-host-bg"],
+                ["sidebar", "--mhh-host-sidebar"],
+                ["card", "--mhh-host-card"],
+                ["popover", "--mhh-host-popover"],
+                ["fg", "--mhh-host-fg"],
+                ["muted", "--mhh-host-muted"],
+                ["primary", "--mhh-host-primary"],
+                ["border", "--mhh-host-border"],
+              ]) {
+                const v = String(d.hostTokens[k] || "").trim();
+                if (v) document.documentElement.style.setProperty(cssVar, v);
+              }
+            }
             for (const fn of themeListeners) {
-              try { fn({ colorScheme: d.colorScheme }); } catch {}
+              try { fn({ colorScheme: d.colorScheme, skinMode: d.skinMode, hostTokens: d.hostTokens }); } catch {}
             }
           } else if (d.type === "mhh:forwardedMessages" && Array.isArray(d.messages)) {
             for (const m of d.messages) {
@@ -1326,6 +1423,67 @@ async function startEmbeddedOrcaPrism({
       return;
     }
 
+    if (pathname === "/composer-drafts" && (req.method === "GET" || req.method === "POST")) {
+      if (parsedUrl.searchParams.get("token") !== sessionToken && req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      if (req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: true, drafts: readPersistedComposerDrafts() }));
+        return;
+      }
+      const rawBody = await readUtf8BodyWithLimit(req, res, 512 * 1024);
+      if (rawBody === null) return;
+      try {
+        const body = JSON.parse(rawBody || "{}");
+        const cur = { ...readPersistedComposerDrafts() };
+        if (body.drafts && typeof body.drafts === "object" && !Array.isArray(body.drafts)) {
+          for (const [sKey, entry] of Object.entries(body.drafts)) {
+            if (!sKey) continue;
+            if (!entry || (!entry.text && (!Array.isArray(entry.attachments) || entry.attachments.length === 0))) {
+              delete cur[sKey];
+            } else {
+              const prevTs = Number(cur[sKey]?.updatedAt) || 0;
+              const nextTs = Number(entry.updatedAt) || Date.now();
+              if (nextTs >= prevTs || body.force === true) {
+                cur[sKey] = {
+                  text: typeof entry.text === "string" ? entry.text.slice(0, 120000) : "",
+                  selectionStart: Number.isInteger(entry.selectionStart) ? entry.selectionStart : 0,
+                  selectionEnd: Number.isInteger(entry.selectionEnd) ? entry.selectionEnd : 0,
+                  attachments: Array.isArray(entry.attachments) ? entry.attachments.slice(0, 32) : [],
+                  chosenHarness: typeof entry.chosenHarness === "string" ? entry.chosenHarness : "",
+                  updatedAt: nextTs,
+                };
+              }
+            }
+          }
+        } else if (typeof body.sessionKey === "string" && body.sessionKey) {
+          const entry = body.draft;
+          if (!entry || (!entry.text && (!Array.isArray(entry.attachments) || entry.attachments.length === 0))) {
+            delete cur[body.sessionKey];
+          } else {
+            cur[body.sessionKey] = {
+              text: typeof entry.text === "string" ? entry.text.slice(0, 120000) : "",
+              selectionStart: Number.isInteger(entry.selectionStart) ? entry.selectionStart : 0,
+              selectionEnd: Number.isInteger(entry.selectionEnd) ? entry.selectionEnd : 0,
+              attachments: Array.isArray(entry.attachments) ? entry.attachments.slice(0, 32) : [],
+              chosenHarness: typeof entry.chosenHarness === "string" ? entry.chosenHarness : "",
+              updatedAt: Number(entry.updatedAt) || Date.now(),
+            };
+          }
+        }
+        const saved = writePersistedComposerDrafts(cur);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: true, count: Object.keys(saved).length }));
+      } catch (err) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
     if (pathname === "/meta" && req.method === "GET") {
       if (parsedUrl.searchParams.get("token") !== sessionToken && req.headers["x-mhh-token"] !== sessionToken) {
         res.writeHead(403).end("Forbidden");
@@ -1368,7 +1526,7 @@ async function startEmbeddedOrcaPrism({
         const rawSess = rawSessionByKey.get(key) || s;
         const liveCard = liveCardByKey.get(key) || null;
         const effectiveProjPath = s.projectPath || fallbackProjPath || "";
-        const allVerifiedFiles = collectVerifiedSessionFiles(rawSess, effectiveProjPath);
+        const allVerifiedFiles = collectVerifiedSessionFilesCached(rawSess, effectiveProjPath);
         const verifiedFiles = allVerifiedFiles.slice(0, 48);
         const isMergedGroup = Array.isArray(s.mergedSourceKeys) && s.mergedSourceKeys.length > 0;
         const matchedPane = orcaPanes.find(
@@ -1804,6 +1962,7 @@ async function startEmbeddedOrcaPrism({
               ? controller.getRuntimeModelEffortState()
               : null,
           promptQueues: promptQueuesBySessionKey,
+          composerDrafts: readPersistedComposerDrafts(),
           paperSignal: readPaperDeepReadSignal(baseHome),
           projects: realProjects,
           standaloneSessions,
@@ -2298,21 +2457,29 @@ async function startEmbeddedOrcaPrism({
   const CHECK_PLUGIN_ENABLED_EXPR = `(async () => {
     try {
       const activeOwner = window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "";
+      const activeBuildHash = window.__MHH_ORCA_PRISM_CONFIG__?.buildHash || "";
+      const hasHotswap = typeof window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__ === "function";
       const domHealthy = Boolean(document.getElementById("mhh-orca-prism-style") && typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function");
       const activeVal = domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "";
-      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: activeVal, activeOwner };
+      if (typeof window.api?.plugins?.list !== "function") return { enabled: true, active: activeVal, activeOwner, activeBuildHash, hasHotswap };
       const list = await window.api.plugins.list();
-      if (!Array.isArray(list)) return { enabled: true, active: activeVal, activeOwner };
+      if (!Array.isArray(list)) return { enabled: true, active: activeVal, activeOwner, activeBuildHash, hasHotswap };
       const hit = list.find((p) => p && (String(p.pluginKey || "").endsWith(".multi-harness-hub") || p.name === "Multi-Harness Hub"));
-      if (!hit) return { enabled: false, reason: "uninstalled", active: activeVal, activeOwner };
+      if (!hit) return { enabled: false, reason: "uninstalled", active: activeVal, activeOwner, activeBuildHash, hasHotswap };
       const st = String(hit.status || "").toLowerCase();
       // 仅当用户在 Orca 插件面板显式禁用（enabled === false 或 status === "disabled"）或卸载时才触发卸载还原；
       // 绝不将 worker 空闲/重启过渡态（"stopped" / "idle" / "starting" / "inactive"）误判为用户关闭插件！
       const disabled = hit.enabled === false || st === "disabled";
-      return { enabled: !disabled, status: st, active: activeVal, activeOwner };
+      return { enabled: !disabled, status: st, active: activeVal, activeOwner, activeBuildHash, hasHotswap };
     } catch {
       const domHealthy = Boolean(document.getElementById("mhh-orca-prism-style") && typeof window.__MHH_ORCA_PRISM_TEARDOWN__ === "function");
-      return { enabled: true, active: domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "", activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "" };
+      return {
+        enabled: true,
+        active: domHealthy ? (window.__MHH_ORCA_PRISM_ACTIVE__ || "") : "",
+        activeOwner: window.__MHH_ORCA_PRISM_CONFIG__?.ownerKind || "",
+        activeBuildHash: window.__MHH_ORCA_PRISM_CONFIG__?.buildHash || "",
+        hasHotswap: typeof window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__ === "function",
+      };
     }
   })()`;
 
@@ -2358,12 +2525,24 @@ async function startEmbeddedOrcaPrism({
         return;
       }
       attachedTargets.set(targetId, sessionId);
+      const { buildHash } = readClientSourceAndHash();
       const expr = buildClientBootstrapExpression();
       const added = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: expr }, sessionId).catch(() => null);
       if (added?.identifier) {
         scriptIdsByTarget.set(targetId, added.identifier);
       }
-      await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: false }, sessionId);
+      const curProbe = statusProbe?.result?.value;
+      if (curProbe?.active && curProbe.activeBuildHash === buildHash && curProbe.hasHotswap) {
+        const hotswapExpr = `window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__?.(${JSON.stringify({
+          gatewayOrigin,
+          token: sessionToken,
+          ownerKind,
+          buildHash,
+        })});`;
+        await cdp.send("Runtime.evaluate", { expression: hotswapExpr, awaitPromise: false }, sessionId);
+      } else {
+        await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: false }, sessionId);
+      }
     } catch {
       attachedTargets.delete(targetId);
     }
@@ -2443,11 +2622,12 @@ async function startEmbeddedOrcaPrism({
     if (stopped) return { attachedCount: 0 };
     // 若独立守护进程发现内嵌插件已正式接管 daemon.pid，则立即静默让出 CDP 控制权（不触发页面 teardown，也不触发 launchd 重启风暴）
     if (writePidRecord && ownerKind === "standalone-daemon" && isLiveEmbeddedOwnerInPidFile()) {
-      if (browserClient) {
+      const prevClient = browserClient;
+      browserClient = null;
+      if (prevClient) {
         try {
-          browserClient.close();
+          prevClient.close();
         } catch {}
-        browserClient = null;
       }
       attachedTargets.clear();
       scriptIdsByTarget.clear();
@@ -2533,7 +2713,29 @@ async function startEmbeddedOrcaPrism({
               attachedTargets.delete(t.targetId);
               continue;
             }
-            const { activeKey: expectedActiveKey } = readClientSourceAndHash();
+            const { activeKey: expectedActiveKey, buildHash: expectedBuildHash } = readClientSourceAndHash();
+            if (val?.active && val.active !== expectedActiveKey && val.activeBuildHash === expectedBuildHash && val.hasHotswap) {
+              const prevScriptId = scriptIdsByTarget.get(t.targetId);
+              if (prevScriptId) {
+                scriptIdsByTarget.delete(t.targetId);
+                await browserClient
+                  .send("Page.removeScriptToEvaluateOnNewDocument", { identifier: prevScriptId }, sid)
+                  .catch(() => {});
+              }
+              const expr = buildClientBootstrapExpression();
+              const added = await browserClient
+                .send("Page.addScriptToEvaluateOnNewDocument", { source: expr }, sid)
+                .catch(() => null);
+              if (added?.identifier) scriptIdsByTarget.set(t.targetId, added.identifier);
+              const hotswapExpr = `window.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__?.(${JSON.stringify({
+                gatewayOrigin,
+                token: sessionToken,
+                ownerKind,
+                buildHash: expectedBuildHash,
+              })});`;
+              await browserClient.send("Runtime.evaluate", { expression: hotswapExpr, awaitPromise: false }, sid).catch(() => {});
+              continue;
+            }
             if (!val || val.active !== expectedActiveKey) {
               const prevScriptId = scriptIdsByTarget.get(t.targetId);
               if (prevScriptId) {
@@ -2557,11 +2759,12 @@ async function startEmbeddedOrcaPrism({
         if (attachedTargets.size > 0) bareOrcaChecked = false;
         return { attachedCount: attachedTargets.size, port: info.port };
       } catch {
-        if (browserClient) {
+        const deadClient = browserClient;
+        browserClient = null;
+        if (deadClient) {
           try {
-            browserClient.close();
+            deadClient.close();
           } catch {}
-          browserClient = null;
         }
         attachedTargets.clear();
       }
@@ -2648,17 +2851,62 @@ async function startEmbeddedOrcaPrism({
     } catch {}
   }
 
+  const devToolsDirWatchers = [];
+  const cdpBurstTimers = new Set();
+  function scheduleRapidCdpBurst() {
+    if (stopped) return;
+    for (const delayMs of [0, 35, 110, 280, 620]) {
+      const tm = setTimeout(() => {
+        cdpBurstTimers.delete(tm);
+        if (stopped) return;
+        lastCdpReconcileAt = Date.now();
+        void reconcileCdpConnection();
+      }, delayMs);
+      if (typeof tm.unref === "function") tm.unref();
+      cdpBurstTimers.add(tm);
+    }
+  }
+
   if (autoAttach) {
+    const candidateWatchDirs = new Set([effectiveUserDataDir]);
+    if (effectiveUserDataDir) {
+      const parent = path.dirname(effectiveUserDataDir);
+      const base = path.basename(effectiveUserDataDir);
+      if (base === "Orca") candidateWatchDirs.add(path.join(parent, "orca"));
+      else if (base === "orca") candidateWatchDirs.add(path.join(parent, "Orca"));
+    }
+    for (const dir of candidateWatchDirs) {
+      try {
+        if (!dir || !fs.existsSync(dir)) continue;
+        const w = fs.watch(dir, (_evt, filename) => {
+          if (stopped) return;
+          const nm = String(filename || "").toLowerCase();
+          if (!nm || nm.includes("devtoolsactiveport") || nm.includes("singleton") || nm.includes("orca-runtime")) {
+            bareOrcaChecked = false;
+            scheduleRapidCdpBurst();
+          }
+        });
+        w.on("error", () => {
+          try {
+            w.close();
+          } catch {}
+        });
+        if (typeof w.unref === "function") w.unref();
+        devToolsDirWatchers.push(w);
+      } catch {}
+    }
+
     await reconcileCdpConnection();
     lastCdpReconcileAt = Date.now();
     watchTimer = setInterval(() => {
       const now = Date.now();
-      if (now - lastCdpReconcileAt >= 1800) {
+      const targetInterval = attachedTargets.size === 0 ? 680 : 1800;
+      if (now - lastCdpReconcileAt >= targetInterval) {
         lastCdpReconcileAt = now;
         void reconcileCdpConnection();
       }
       void checkExternalSyncPulse();
-    }, 1400);
+    }, 680);
     if (typeof watchTimer.unref === "function") watchTimer.unref();
   }
 
@@ -2676,6 +2924,14 @@ async function startEmbeddedOrcaPrism({
     async close() {
       stopped = true;
       if (watchTimer) clearInterval(watchTimer);
+      for (const tm of cdpBurstTimers) clearTimeout(tm);
+      cdpBurstTimers.clear();
+      for (const w of devToolsDirWatchers) {
+        try {
+          w.close();
+        } catch {}
+      }
+      devToolsDirWatchers.length = 0;
       if (fsWatcherDisposable && typeof fsWatcherDisposable.dispose === "function") {
         try {
           fsWatcherDisposable.dispose();
@@ -2683,12 +2939,16 @@ async function startEmbeddedOrcaPrism({
       }
       fsWatcherDisposable = null;
       if (typeof unsubscribeController === "function") unsubscribeController();
-      if (browserClient && !browserClient.closed) {
+      const closingBrowserClient = browserClient;
+      browserClient = null;
+      if (closingBrowserClient && !closingBrowserClient.closed) {
         const onlyIfOwned = ownerKind !== "embedded-plugin";
         for (const [tid, sid] of Array.from(attachedTargets.entries())) {
-          await detachAndTeardownTarget(browserClient, sid, tid, { onlyIfOwned });
+          await detachAndTeardownTarget(closingBrowserClient, sid, tid, { onlyIfOwned });
         }
-        browserClient.close();
+        try {
+          closingBrowserClient.close();
+        } catch {}
       }
       for (const [tid, pageClient] of Array.from(pageClientsByTarget.entries())) {
         if (!pageClient.closed) {

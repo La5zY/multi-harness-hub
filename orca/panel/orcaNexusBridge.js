@@ -1112,6 +1112,27 @@
       }
       applyThemeScheme(ctx.colorScheme);
     }
+    if (ctx.skinMode === "adaptive" || ctx.skinMode === "liquid-glass") {
+      if (document.body.dataset.hubSkin !== ctx.skinMode) {
+        document.body.dataset.hubSkin = ctx.skinMode;
+      }
+    }
+    if (ctx.hostTokens && typeof ctx.hostTokens === "object") {
+      const rootEl = document.documentElement;
+      for (const [k, cssVar] of [
+        ["bg", "--mhh-host-bg"],
+        ["sidebar", "--mhh-host-sidebar"],
+        ["card", "--mhh-host-card"],
+        ["popover", "--mhh-host-popover"],
+        ["fg", "--mhh-host-fg"],
+        ["muted", "--mhh-host-muted"],
+        ["primary", "--mhh-host-primary"],
+        ["border", "--mhh-host-border"],
+      ]) {
+        const val = String(ctx.hostTokens[k] || "").trim();
+        if (val) rootEl.style.setProperty(cssVar, val);
+      }
+    }
     if (typeof ctx.lang === "string" && ctx.lang) {
       const norm = ctx.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
       if (document.documentElement.lang !== norm) document.documentElement.lang = norm;

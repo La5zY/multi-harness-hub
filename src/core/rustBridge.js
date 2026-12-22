@@ -9,13 +9,14 @@
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const { HOME } = require("./workspacePaths");
 
 let _addonAttempted = false;
 let _nativeAddon = null;
 let _nativeAddonPath = "";
 let _daemonEnsurePromise = null;
+const _flockProbeMemo = new Map();
 
 function isRustDisabledByEnv() {
   return process.env.MHH_DISABLE_RUST === "1";
@@ -473,6 +474,47 @@ function analyzeProjectEvolution(payload = {}) {
   return null;
 }
 
+/**
+ * [ZH] 非阻塞内核级 POSIX `flock` 锁探测（优先进程内 N-API `<5µs`；在 Apple 签名 Electron 宿主内无缝回退至独立 Rust `mhh-core check-flock` 二进制）
+ * [EN] Non-blocking POSIX `flock` probe: returns `true` ONLY when an active open file descriptor holds a kernel `flock` on `lockPath`.
+ */
+function isFileFlockHeld(lockPath, options = {}) {
+  const target = String(lockPath || "").trim();
+  if (!target || process.platform === "win32" || !fs.existsSync(target)) return false;
+  const baseHome = options.baseHome || HOME;
+  const addon = loadNativeAddon({ ...options, baseHome });
+  if (addon && typeof addon.isFileFlockHeld === "function") {
+    try {
+      return addon.isFileFlockHeld(target) === "1";
+    } catch {}
+  }
+  const now = Date.now();
+  const cached = _flockProbeMemo.get(target);
+  if (cached && now - cached.at < 750) {
+    return cached.held;
+  }
+  const daemonBin =
+    materializeStandaloneRustBinaries({ searchRoot: options.searchRoot || "", baseHome }) ||
+    resolvePackagedBinary("mhh-core.bin", { searchRoot: options.searchRoot || "", baseHome });
+  if (daemonBin && fs.existsSync(daemonBin)) {
+    try {
+      const out = execFileSync(daemonBin, ["check-flock", target], {
+        encoding: "utf8",
+        timeout: 600,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const held = String(out || "").trim() === "1";
+      if (_flockProbeMemo.size >= 64) {
+        const oldest = _flockProbeMemo.keys().next().value;
+        if (oldest) _flockProbeMemo.delete(oldest);
+      }
+      _flockProbeMemo.set(target, { at: now, held });
+      return held;
+    } catch {}
+  }
+  return false;
+}
+
 // ============================================================================
 // Phase 1: Single Shared Unix Domain Socket `mhh-core` Rust Daemon
 // ============================================================================
@@ -603,11 +645,17 @@ async function ensureRustCoreDaemon(options = {}) {
   const matState = { searchRoot: options.searchRoot || "", baseHome, _replacedDaemon: false };
   const daemonBinPre = materializeStandaloneRustBinaries(matState);
 
+  const expectedVer = getNativeEngineInfo()?.version || "";
   if (!matState._replacedDaemon && !options.forceRestart) {
     try {
       const alive = await queryRustDaemon("ping", {}, { baseHome, socketPath, timeoutMs: 400 });
-      if (alive && alive.ok) {
+      if (alive && alive.ok && (!expectedVer || !alive.version || alive.version === expectedVer)) {
         return { ok: true, reused: true, socketPath, stats: alive };
+      }
+      if (alive?.pid && Number(alive.pid) > 1) {
+        try { process.kill(Number(alive.pid), "SIGTERM"); } catch {}
+        try { fs.unlinkSync(socketPath); } catch {}
+        await new Promise((r) => setTimeout(r, 45));
       }
     } catch {}
   } else {
@@ -752,6 +800,16 @@ async function analyzeProjectEvolutionAsync(payload = {}) {
   return { ok: false, error: "Rust evolution engine unavailable" };
 }
 
+async function isFileFlockHeldAsync(lockPath, options = {}) {
+  const target = String(lockPath || "").trim();
+  if (!target || process.platform === "win32" || !fs.existsSync(target)) return false;
+  if (isNativeRustLoaded()) return isFileFlockHeld(target, options);
+  const baseHome = options.baseHome || HOME;
+  const rpcHit = await callRustDaemonWithAutoBoot("is_file_flock_held", { path: target }, { ...options, baseHome });
+  if (rpcHit && typeof rpcHit.held === "boolean") return rpcHit.held;
+  return isFileFlockHeld(target, options);
+}
+
 async function getRustEngineTelemetry(baseHome = HOME) {
   const napi = getNativeEngineInfo();
   const socketPath = resolveRustDaemonSocketPath(baseHome);
@@ -790,6 +848,7 @@ module.exports = {
   reconcileEcosystemDatabases,
   omniSearch,
   analyzeProjectEvolution,
+  isFileFlockHeld,
   collectSubagentPrefixesAsync,
   ecosystemFsPulseAsync,
   readOrcaDomainSessionsAsync,
@@ -797,6 +856,7 @@ module.exports = {
   reconcileEcosystemDatabasesAsync,
   omniSearchAsync,
   analyzeProjectEvolutionAsync,
+  isFileFlockHeldAsync,
   resolveRustDaemonSocketPath,
   materializeStandaloneRustBinaries,
   queryRustDaemon,

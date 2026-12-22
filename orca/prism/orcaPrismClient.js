@@ -4501,12 +4501,12 @@
     }
     .mhh-ti-cot-body {
       margin-left: 5px;
-      padding: 2px 6px 3px 12px;
-      border-left: 1px solid rgba(148, 163, 184, 0.22);
+      padding: 4px 6px 5px 12px;
+      border-left: 1.5px solid rgba(148, 163, 184, 0.24);
       display: flex;
       flex-direction: column;
-      gap: 5px;
-      max-height: 260px;
+      gap: 6px;
+      max-height: 320px;
       overflow-y: auto;
       scrollbar-width: thin;
       color: var(--mhh-muted);
@@ -4516,10 +4516,257 @@
     }
     html[data-mhh-theme="light"] .mhh-ti-cot-body,
     html.light .mhh-ti-cot-body {
-      border-left-color: rgba(100, 116, 139, 0.22);
+      border-left-color: rgba(100, 116, 139, 0.24);
+    }
+    .mhh-ti-cot-body.is-dual-layout {
+      max-height: none;
+      overflow: visible;
+      padding-right: 2px;
     }
     .mhh-ti-cot-body[hidden] {
       display: none !important;
+    }
+    .mhh-ti-cot-dual {
+      display: grid;
+      grid-template-columns: minmax(0, 1.42fr) minmax(220px, 0.92fr);
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 680px) {
+      .mhh-ti-cot-dual {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+    .mhh-ti-cot-col {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 290px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      padding: 6px 9px;
+      border-radius: 9px;
+      border: 1px solid rgba(148, 163, 184, 0.13);
+      background: rgba(148, 163, 184, 0.038);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-cot-col,
+    html.light .mhh-ti-cot-col {
+      border-color: rgba(100, 116, 139, 0.15);
+      background: rgba(248, 250, 252, 0.72);
+    }
+    .mhh-ti-cot-col-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font: 560 10.6px/1.3 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      color: color-mix(in srgb, var(--mhh-fg) 72%, var(--mhh-muted));
+      letter-spacing: 0.01em;
+      padding-bottom: 3px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      flex-shrink: 0;
+    }
+    .mhh-ti-cot-plan-box {
+      display: flex;
+      flex-direction: column;
+      gap: 3.5px;
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: rgba(96, 165, 250, 0.06);
+      border: 1px solid rgba(96, 165, 250, 0.14);
+    }
+    .mhh-ti-cot-edit-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3.5px;
+    }
+    .mhh-ti-cot-edit-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 7px;
+      padding: 4px 7px;
+      border-radius: 6.5px;
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      background: rgba(148, 163, 184, 0.055);
+      color: var(--mhh-fg);
+      font: 480 11.2px/1.3 "SF Mono", "JetBrains Mono", Menlo, monospace;
+      cursor: pointer;
+      text-align: left;
+      transition: background 110ms ease, border-color 110ms ease;
+    }
+    .mhh-ti-cot-edit-row:hover {
+      background: rgba(96, 165, 250, 0.12);
+      border-color: rgba(96, 165, 250, 0.36);
+    }
+    .mhh-ti-cot-edit-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .mhh-ti-cot-edit-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mhh-ti-cot-edit-stat {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .mhh-ti-cot-add { color: #22c55e; font-weight: 560; }
+    .mhh-ti-cot-del { color: #ef4444; font-weight: 560; }
+    html.light .mhh-ti-cot-add { color: #15803d; }
+    html.light .mhh-ti-cot-del { color: #dc2626; }
+    .mhh-ti-cot-trace-details {
+      margin-top: 2px;
+    }
+    .mhh-ti-cot-trace-details > summary {
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+      font: 470 10.8px/1.4 var(--orca-font-sans, system-ui, sans-serif);
+      color: var(--mhh-muted);
+      padding: 2px 2px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mhh-ti-cot-trace-details > summary::-webkit-details-marker {
+      display: none;
+    }
+    .mhh-ti-cot-trace-details > summary:hover {
+      color: var(--mhh-fg);
+    }
+    .mhh-ti-cot-shimmer {
+      font-size: 11.6px;
+      color: var(--mhh-muted);
+      opacity: 0.82;
+      font-style: italic;
+    }
+
+    /* VS Code-Parity Turn File-Changes Summary Bar (Screenshot 3: 7 files changed +204 -37 > [Review]) */
+    .mhh-ti-changes-bar {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 12px;
+      margin-top: 3px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: rgba(148, 163, 184, 0.055);
+      color: var(--mhh-fg);
+      font: 490 12px/1.3 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      box-sizing: border-box;
+      transition: border-color 120ms ease, background 120ms ease;
+    }
+    html[data-mhh-theme="light"] .mhh-ti-changes-bar,
+    html.light .mhh-ti-changes-bar {
+      background: rgba(248, 250, 253, 0.92);
+      border-color: rgba(15, 23, 42, 0.11);
+    }
+    .mhh-ti-changes-bar:hover {
+      border-color: rgba(96, 165, 250, 0.38);
+    }
+    .mhh-ti-changes-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      min-width: 0;
+    }
+    .mhh-ti-changes-review-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 9.5px;
+      border-radius: 6.5px;
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--mhh-fg);
+      font: 530 11.3px/1 var(--orca-font-sans, system-ui, sans-serif);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 110ms ease, border-color 110ms ease;
+    }
+    html[data-mhh-theme="light"] .mhh-ti-changes-review-btn,
+    html.light .mhh-ti-changes-review-btn {
+      background: #ffffff;
+      border-color: rgba(15, 23, 42, 0.14);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .mhh-ti-changes-review-btn:hover {
+      border-color: rgba(96, 165, 250, 0.48);
+      background: rgba(96, 165, 250, 0.12);
+    }
+
+    /* Hover Copy & Reuse Message Action Bar Under User & Assistant Turns (Screenshot 2) */
+    .mhh-ti-turn-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 22px;
+      margin-top: -1px;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-1px);
+      transition: opacity 130ms ease, transform 130ms ease;
+    }
+    .mhh-ti-turn.is-user .mhh-ti-turn-actions {
+      justify-content: flex-end;
+      padding-right: 3px;
+    }
+    .mhh-ti-turn.is-assistant .mhh-ti-turn-actions {
+      justify-content: flex-start;
+      padding-left: 2px;
+    }
+    .mhh-ti-turn:hover .mhh-ti-turn-actions,
+    .mhh-ti-turn:focus-within .mhh-ti-turn-actions,
+    .mhh-ti-turn-actions.is-copied {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    .mhh-ti-msg-act-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 22px;
+      padding: 0 6.5px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mhh-muted);
+      font: 480 11px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+      cursor: pointer;
+      transition: color 110ms ease, background 110ms ease, border-color 110ms ease;
+    }
+    .mhh-ti-msg-act-btn:hover {
+      color: var(--mhh-fg);
+      background: rgba(148, 163, 184, 0.12);
+      border-color: rgba(148, 163, 184, 0.18);
+    }
+    .mhh-ti-msg-act-btn.is-copied {
+      color: #22c55e;
+    }
+    html.light .mhh-ti-msg-act-btn.is-copied {
+      color: #15803d;
     }
     .mhh-ti-cot-step {
       margin: 0;
@@ -13567,20 +13814,16 @@
         rightPanel.insertBefore(vaultSegBar, rightPanel.firstChild);
       }
       if (unifiedVaultSubMode !== "briefing") {
-        // 协同模式下：彻底收拢冗余 Screenshot 4 会话搜索列表至全局搜索（⌘K），呈现呼吸感 3 空间：「工作流拓扑」+「全格式文件变更」+「记忆棱镜与干细胞架构进化雷达」
+        // 协同模式下：文件变更已融合进会话内「思维链与计划 ⇄ 文件变更」实时双栏工作台与轮次底部 Review 条，右栏仅保留清爽的「工作流拓扑」+「记忆棱镜与干细胞架构进化雷达」不再重复堆叠
         rightPanel.dataset.mhhHideNativeVault = "1";
         if (fusedWorkflowStrip.parentElement !== rightPanel || vaultSegBar.nextElementSibling !== fusedWorkflowStrip) {
           vaultSegBar.insertAdjacentElement("afterend", fusedWorkflowStrip);
         }
         fusedWorkflowStrip.hidden = false;
         renderFusedWorkflowStrip();
-        if (fusedChangesPanel.parentElement !== rightPanel || fusedWorkflowStrip.nextElementSibling !== fusedChangesPanel) {
-          fusedWorkflowStrip.insertAdjacentElement("afterend", fusedChangesPanel);
-        }
-        fusedChangesPanel.hidden = false;
-        renderFusedChangesPanel();
-        if (fusedVitalityPanel.parentElement !== rightPanel || fusedChangesPanel.nextElementSibling !== fusedVitalityPanel) {
-          fusedChangesPanel.insertAdjacentElement("afterend", fusedVitalityPanel);
+        fusedChangesPanel.hidden = true;
+        if (fusedVitalityPanel.parentElement !== rightPanel || fusedWorkflowStrip.nextElementSibling !== fusedVitalityPanel) {
+          fusedWorkflowStrip.insertAdjacentElement("afterend", fusedVitalityPanel);
         }
         fusedVitalityPanel.hidden = false;
         renderFusedVitalityPanel();
@@ -17818,12 +18061,180 @@
     if (!t) return "";
     const thoughts = Array.isArray(t.thoughts) ? t.thoughts : [];
     const tools = Array.isArray(t.tools) ? t.tools : [];
+    const checklist = Array.isArray(t.checklist) ? t.checklist : [];
     const atts = Array.isArray(t.attachments) ? t.attachments : [];
     const lastThought = thoughts.length ? String(thoughts[thoughts.length - 1] || "") : "";
     const bodyStr = String(t.body || "");
-    const toolSig = tools.map((tl) => `${tl?.name || ""}:${tl?.detail || ""}`).join("|");
+    const toolSig = tools.map((tl) => `${tl?.name || ""}:${tl?.detail || ""}:${tl?.added || 0}:${tl?.deleted || 0}`).join("|");
+    const chkSig = checklist.map((c) => `${c?.status || ""}:${c?.title || ""}`).join("|");
     const attSig = atts.map((a) => a?.path || a?.name || "img").join("|");
-    return `${t.role}::${t.timestamp || ""}::${t.harness || ""}::${t.modelLabel || ""}::${bodyStr.slice(0, 80)}:${bodyStr.length}::${thoughts.length}:${lastThought.length}:${lastThought.slice(-48)}::${tools.length}:${toolSig}::${atts.length}:${attSig}::${t.isThinkingOnly ? 1 : 0}::${t.errorText || ""}`;
+    return `${t.role}::${t.timestamp || ""}::${t.harness || ""}::${t.modelLabel || ""}::${bodyStr.slice(0, 80)}:${bodyStr.length}::${thoughts.length}:${lastThought.length}:${lastThought.slice(-48)}::${tools.length}:${toolSig}::${chkSig}::${atts.length}:${attSig}::${t.isThinkingOnly ? 1 : 0}::${t.errorText || ""}`;
+  }
+
+  const CLIENT_EDIT_TOOL_RE =
+    /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|create_file|delete_file|notebook_edit|str_replace_editor|file_change|apply_patch|edit|write)$/i;
+  const cotScrollStateByTurnKey = new Map();
+
+  function classifyTurnToolsForDualWorkbench(tools = []) {
+    const editedMap = new Map();
+    const traceTools = [];
+    const radarFiles = Array.isArray(hubFocusedGitRadar?.files) ? hubFocusedGitRadar.files : [];
+
+    for (const tl of Array.isArray(tools) ? tools : []) {
+      if (!tl || !tl.name) continue;
+      const isEdit = Boolean(tl.isEdit || CLIENT_EDIT_TOOL_RE.test(String(tl.name)));
+      if (isEdit && (tl.filePath || tl.detail)) {
+        const fp = String(tl.filePath || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+        const cleanDet = String(tl.detail || tl.name || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+        const key = fp ? normalizePosix(fp).toLowerCase() : `d:${cleanDet.toLowerCase()}`;
+        const name = fp ? (fp.split("/").pop() || fp).replace(/^["'`]+|["'`]+$/g, "") : cleanDet;
+        const prev = editedMap.get(key) || {
+          filePath: fp,
+          name,
+          added: 0,
+          deleted: 0,
+          editCount: 0,
+          gitStatus: "M",
+        };
+        prev.editCount += 1;
+        prev.added += Number(tl.added) || 0;
+        prev.deleted += Number(tl.deleted) || 0;
+        if (!prev.filePath && fp) prev.filePath = fp;
+        editedMap.set(key, prev);
+      } else {
+        traceTools.push(tl);
+      }
+    }
+
+    for (const item of editedMap.values()) {
+      if (item.added === 0 && item.deleted === 0 && radarFiles.length > 0) {
+        const hit = radarFiles.find(
+          (rf) =>
+            (item.filePath && rf.path && normalizePosix(rf.path).toLowerCase() === normalizePosix(item.filePath).toLowerCase()) ||
+            (rf.name && rf.name.toLowerCase() === item.name.toLowerCase())
+        );
+        if (hit) {
+          item.added = Number(hit.added) || 0;
+          item.deleted = Number(hit.deleted) || 0;
+          if (hit.code) item.gitStatus = hit.code;
+          if (!item.filePath && hit.path) item.filePath = hit.path;
+        }
+      }
+    }
+
+    const editedFiles = Array.from(editedMap.values());
+    let totalAdded = 0;
+    let totalDeleted = 0;
+    for (const f of editedFiles) {
+      totalAdded += f.added;
+      totalDeleted += f.deleted;
+    }
+    return { editedFiles, traceTools, totalAdded, totalDeleted };
+  }
+
+  function bindCotPaneScrollMemory(paneEl, stateKey) {
+    if (!paneEl || !stateKey) return;
+    paneEl.addEventListener(
+      "scroll",
+      () => {
+        const dist = paneEl.scrollHeight - paneEl.scrollTop - paneEl.clientHeight;
+        if (cotScrollStateByTurnKey.size > 160 && !cotScrollStateByTurnKey.has(stateKey)) {
+          const oldest = cotScrollStateByTurnKey.keys().next().value;
+          if (oldest) cotScrollStateByTurnKey.delete(oldest);
+        }
+        cotScrollStateByTurnKey.set(stateKey, {
+          scrollTop: paneEl.scrollTop,
+          pinnedUp: dist >= 34,
+        });
+      },
+      { passive: true }
+    );
+  }
+
+  function replaceTurnElementPreservingScroll(streamEl, nextEl, curEl, { autoFollowStreamBottom = false, isLiveFrontier = false } = {}) {
+    if (!streamEl) return;
+    const prevStreamScrollTop = streamEl.scrollTop;
+    const turnKey = nextEl?.dataset?.turnKey || curEl?.dataset?.turnKey || "";
+
+    const capturePane = (root, sel, subKey) => {
+      const el = root?.querySelector(sel);
+      if (!el) return cotScrollStateByTurnKey.get(`${turnKey}::${subKey}`) || null;
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const mem = cotScrollStateByTurnKey.get(`${turnKey}::${subKey}`);
+      return {
+        scrollTop: el.scrollTop,
+        pinnedUp: el.scrollHeight > el.clientHeight + 4 ? dist >= 34 : Boolean(mem?.pinnedUp),
+      };
+    };
+
+    const prevLeft = capturePane(curEl, ".mhh-ti-cot-left-scroll, .mhh-ti-cot-body:not(.is-dual-layout)", "left");
+    const prevRight = capturePane(curEl, ".mhh-ti-cot-right-scroll", "right");
+    const oldTraceDetails = curEl?.querySelector(".mhh-ti-cot-trace-details");
+    const prevTraceToggled = oldTraceDetails?.dataset?.userToggled === "1";
+    const prevTraceOpen = Boolean(oldTraceDetails?.open);
+
+    if (curEl && curEl.parentElement === streamEl) {
+      streamEl.replaceChild(nextEl, curEl);
+    }
+
+    if (prevTraceToggled) {
+      const nextTrace = nextEl?.querySelector(".mhh-ti-cot-trace-details");
+      if (nextTrace) {
+        nextTrace.open = prevTraceOpen;
+        nextTrace.dataset.userToggled = "1";
+      }
+    }
+
+    const restorePane = (sel, prev, subKey) => {
+      const el = nextEl?.querySelector(sel);
+      if (!el) return;
+      if (isLiveFrontier && (!prev || !prev.pinnedUp)) {
+        el.scrollTop = el.scrollHeight;
+      } else if (prev && prev.scrollTop > 0) {
+        el.scrollTop = prev.scrollTop;
+      }
+      if (turnKey) {
+        cotScrollStateByTurnKey.set(`${turnKey}::${subKey}`, {
+          scrollTop: el.scrollTop,
+          pinnedUp: Boolean(prev?.pinnedUp),
+        });
+      }
+    };
+
+    restorePane(".mhh-ti-cot-left-scroll, .mhh-ti-cot-body:not(.is-dual-layout)", prevLeft, "left");
+    restorePane(".mhh-ti-cot-right-scroll", prevRight, "right");
+
+    if (autoFollowStreamBottom) {
+      streamEl.scrollTop = streamEl.scrollHeight;
+    } else {
+      streamEl.scrollTop = prevStreamScrollTop;
+    }
+  }
+
+  async function writeTextToSystemClipboard(rawText) {
+    const text = String(rawText || "");
+    if (!text) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const tmp = document.createElement("textarea");
+      tmp.value = text;
+      tmp.setAttribute("readonly", "readonly");
+      tmp.style.position = "fixed";
+      tmp.style.opacity = "0";
+      tmp.style.left = "-9999px";
+      document.body.appendChild(tmp);
+      tmp.select();
+      const ok = document.execCommand("copy");
+      tmp.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
   }
 
   function createTurnDomElement(t, act, resolvedWorkspaceId, opts = {}) {
@@ -17832,8 +18243,9 @@
     const isLiveFrontier = Boolean(
       t.role !== "user" && opts.isLatestTurn && (opts.isLiveRunning || t.isThinkingOnly)
     );
+    const turnKey = computeTurnIdentityKey(t, opts.turnIndex || 0);
     wrap.dataset.turnSig = computeTurnRenderSignature(t);
-    wrap.dataset.turnKey = computeTurnIdentityKey(t, opts.turnIndex || 0);
+    wrap.dataset.turnKey = turnKey;
     wrap.dataset.turnLiveFrontier = isLiveFrontier ? "1" : "0";
     const turnHarness = t.harness || act.harness || "antigravity";
     const roleLbl = document.createElement("div");
@@ -17854,12 +18266,44 @@
     roleLbl.appendChild(roleTxt);
     wrap.appendChild(roleLbl);
 
-    // [ZH] 会话内思维链渲染（与 Orca 原生 group/reasoning 折叠体验对齐：历史轮次默认收起，尾随实时推理轮次自动展开并流式更新）
-    // [EN] In-session Chain-of-Thought (.mhh-ti-cot) matching Orca's native `group/reasoning` UX: collapsed on historical turns, auto-expanded on live trailing frontier
+    // [ZH] 会话内思维链与双栏实时工作台（左栏：文字思维链 + 执行计划清单 ⇄ 右栏：实时编辑文件 + 折叠工具轨迹）
+    // [EN] In-session Chain-of-Thought & Dual-Column Live Workbench (Left: Streaming Text Reasoning & Plan <-> Right: Edited Files + Compact Tool Trace)
     const thoughts = t.role !== "user" && Array.isArray(t.thoughts) ? t.thoughts.filter(Boolean) : [];
     const tools = t.role !== "user" && Array.isArray(t.tools) ? t.tools.filter(Boolean) : [];
-    if (thoughts.length > 0 || tools.length > 0) {
-      const isLiveFrontier = Boolean(opts.isLatestTurn && (opts.isLiveRunning || t.isThinkingOnly));
+    const turnChecklist =
+      t.role !== "user"
+        ? Array.isArray(t.checklist) && t.checklist.length > 0
+          ? t.checklist
+          : isLiveFrontier && Array.isArray(act?.liveTelemetry?.checklist)
+            ? act.liveTelemetry.checklist
+            : []
+        : [];
+    const { editedFiles, traceTools, totalAdded, totalDeleted } =
+      t.role !== "user"
+        ? classifyTurnToolsForDualWorkbench(tools)
+        : { editedFiles: [], traceTools: [], totalAdded: 0, totalDeleted: 0 };
+
+    const openTurnEditedFileDiff = (fileItem) => {
+      const targetPath = fileItem?.filePath || "";
+      if (!targetPath) return;
+      if (typeof activeOpenSplitFileFn === "function") {
+        void activeOpenSplitFileFn({
+          filePath: targetPath,
+          repoRoot: act.projectPath || hubFocusedProjectPath || "",
+          mode: "diff",
+          gitStatus: fileItem.gitStatus || "M",
+        });
+      } else {
+        void openSmartFileOrArtifactInOrca({
+          filePath: targetPath,
+          repoRoot: act.projectPath || "",
+          workspaceId: resolvedWorkspaceId || act.workspaceId || "",
+          syncExplorer: true,
+        });
+      }
+    };
+
+    if (t.role !== "user" && (isLiveFrontier || thoughts.length > 0 || tools.length > 0 || turnChecklist.length > 0)) {
       const initialExpanded =
         typeof opts.forceExpanded === "boolean" ? opts.forceExpanded : isLiveFrontier;
 
@@ -17886,20 +18330,26 @@
 
       const countBits = [
         thoughts.length ? `${thoughts.length} ${L("\u6bb5\u63a8\u7406", "thoughts")}` : "",
-        tools.length ? `${tools.length} ${L("\u6b21\u5de5\u5177", "tools")}` : "",
+        editedFiles.length ? `${editedFiles.length} ${L("\u5904\u53d8\u66f4", "edits")}` : "",
+        traceTools.length ? `${traceTools.length} ${L("\u6b21\u5de5\u5177", "tools")}` : "",
       ].filter(Boolean);
       const sumLbl = document.createElement("span");
       const baseTitle = isLiveFrontier
-        ? L("\u6b63\u5728\u601d\u8003\u2026", "Thinking…")
+        ? L("\u6b63\u5728\u601d\u8003\u2026", "Thinking\u2026")
         : L("\u601d\u8003\u8fc7\u7a0b", "Thought process");
-      sumLbl.textContent = countBits.length ? `${baseTitle} · ${countBits.join(" · ")}` : baseTitle;
+      sumLbl.textContent = countBits.length ? `${baseTitle} \u00b7 ${countBits.join(" \u00b7 ")}` : baseTitle;
       const chev = document.createElement("span");
       chev.className = "mhh-ti-cot-chev";
-      chev.textContent = "▸";
+      chev.textContent = "\u25b8";
       sumBtn.append(sumLbl, chev);
 
+      const useDualWorkbench = Boolean(
+        (thoughts.length > 0 || turnChecklist.length > 0 || isLiveFrontier) &&
+          (editedFiles.length > 0 || (traceTools.length > 0 && (thoughts.length > 0 || turnChecklist.length > 0)))
+      );
+
       const cotBody = document.createElement("div");
-      cotBody.className = "mhh-ti-cot-body";
+      cotBody.className = `mhh-ti-cot-body${useDualWorkbench ? " is-dual-layout" : ""}`;
       cotBody.hidden = !initialExpanded;
 
       const sanitizeThoughtMarkdown = (rawTh) =>
@@ -17907,45 +18357,223 @@
           .replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, "")
           .replace(/<\/?[a-z]+-citation[^>]*>/gi, "")
           .trim();
-      for (const th of thoughts) {
-        const cleanedTh = sanitizeThoughtMarkdown(th);
-        if (!cleanedTh) continue;
-        const stepDiv = document.createElement("div");
-        stepDiv.className = "mhh-ti-cot-step";
-        stepDiv.appendChild(
-          buildFormattedTurnFragment(
-            cleanedTh,
-            act.projectPath || "",
-            resolvedWorkspaceId || act.workspaceId || "",
-            act.files || []
-          )
-        );
-        cotBody.appendChild(stepDiv);
-      }
-      if (tools.length > 0) {
-        const toolWrap = document.createElement("div");
-        toolWrap.className = "mhh-ti-cot-tools";
-        for (const tl of tools) {
-          const badgeText = tl.detail ? `${tl.name} · ${tl.detail}` : tl.name;
-          const el = document.createElement(tl.filePath ? "button" : "span");
-          if (tl.filePath) {
-            el.type = "button";
-            el.title = tl.filePath;
-            el.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              void openSmartFileOrArtifactInOrca({
-                filePath: tl.filePath,
-                repoRoot: act.projectPath || "",
-                workspaceId: resolvedWorkspaceId || act.workspaceId || "",
-                syncExplorer: true,
-              });
-            });
-          }
-          el.className = "mhh-ti-cot-tool";
-          el.textContent = badgeText;
-          toolWrap.appendChild(el);
+
+      const appendReasoningNodes = (container) => {
+        for (const th of thoughts) {
+          const cleanedTh = sanitizeThoughtMarkdown(th);
+          if (!cleanedTh) continue;
+          const stepDiv = document.createElement("div");
+          stepDiv.className = "mhh-ti-cot-step";
+          stepDiv.appendChild(
+            buildFormattedTurnFragment(
+              cleanedTh,
+              act.projectPath || "",
+              resolvedWorkspaceId || act.workspaceId || "",
+              act.files || []
+            )
+          );
+          container.appendChild(stepDiv);
         }
-        cotBody.appendChild(toolWrap);
+        if (thoughts.length === 0 && isLiveFrontier) {
+          const shim = document.createElement("div");
+          shim.className = "mhh-ti-cot-shimmer";
+          shim.textContent = L(
+            "\u6b63\u5728\u6d41\u5f0f\u540c\u6b65\u6a21\u578b\u63a8\u7406\u4e0e\u4e0a\u4e0b\u6587\u2026",
+            "Streaming reasoning thoughts\u2026"
+          );
+          container.appendChild(shim);
+        }
+        if (turnChecklist.length > 0) {
+          const planBox = document.createElement("div");
+          planBox.className = "mhh-ti-cot-plan-box";
+          for (const item of turnChecklist) {
+            const row = document.createElement("div");
+            const st =
+              item.status === "done"
+                ? "is-done"
+                : item.status === "in_progress"
+                  ? "is-running"
+                  : "is-pending";
+            row.className = `mhh-ti-live-step ${st}`.trim();
+            const mark = document.createElement("span");
+            mark.style.display = "inline-flex";
+            mark.style.flexShrink = "0";
+            mark.innerHTML = buildClientChecklistGlyphSvg(item.status);
+            const lbl = document.createElement("span");
+            lbl.style.overflow = "hidden";
+            lbl.style.textOverflow = "ellipsis";
+            lbl.style.whiteSpace = "nowrap";
+            lbl.textContent = item.title || item.label || item.text || "";
+            row.append(mark, lbl);
+            planBox.appendChild(row);
+          }
+          container.appendChild(planBox);
+        }
+      };
+
+      const buildToolPillNode = (tl) => {
+        const cleanDetail = tl.detail ? String(tl.detail).replace(/^["'`]+|["'`]+$/g, "") : "";
+        const cleanFp = tl.filePath ? String(tl.filePath).replace(/^["'`]+|["'`]+$/g, "") : "";
+        const badgeText = cleanDetail ? `${tl.name} \u00b7 ${cleanDetail}` : tl.name;
+        const el = document.createElement(cleanFp ? "button" : "span");
+        if (cleanFp) {
+          el.type = "button";
+          el.title = cleanFp;
+          el.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            void openSmartFileOrArtifactInOrca({
+              filePath: cleanFp,
+              repoRoot: act.projectPath || "",
+              workspaceId: resolvedWorkspaceId || act.workspaceId || "",
+              syncExplorer: true,
+            });
+          });
+        }
+        el.className = "mhh-ti-cot-tool";
+        el.textContent = badgeText;
+        return el;
+      };
+
+      const appendChangesAndTraceNodes = (container) => {
+        if (editedFiles.length > 0) {
+          const editList = document.createElement("div");
+          editList.className = "mhh-ti-cot-edit-list";
+          for (const ef of editedFiles) {
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "mhh-ti-cot-edit-row";
+            row.title = ef.filePath
+              ? `${ef.filePath}\n${L("\u70b9\u51fb\u5728\u5bf9\u8bdd\u53f3\u4fa7\u5206\u5c4f\u67e5\u770b Diff \u53d8\u66f4", "Click to inspect semantic diff in side split")}`
+              : ef.name;
+            const left = document.createElement("span");
+            left.className = "mhh-ti-cot-edit-left";
+            left.appendChild(buildFileTypeBadgeNode(ef.filePath || ef.name));
+            const nm = document.createElement("span");
+            nm.className = "mhh-ti-cot-edit-name";
+            nm.textContent = ef.name;
+            left.appendChild(nm);
+
+            const stat = document.createElement("span");
+            stat.className = "mhh-ti-cot-edit-stat";
+            if (ef.added > 0 || ef.deleted > 0) {
+              if (ef.added > 0) {
+                const a = document.createElement("span");
+                a.className = "mhh-ti-cot-add";
+                a.textContent = `+${ef.added}`;
+                stat.appendChild(a);
+              }
+              if (ef.deleted > 0) {
+                const d = document.createElement("span");
+                d.className = "mhh-ti-cot-del";
+                d.textContent = `-${ef.deleted}`;
+                stat.appendChild(d);
+              }
+            } else {
+              stat.textContent = L("\u5df2\u7f16\u8f91", "Edited");
+            }
+            row.append(left, stat);
+            row.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              openTurnEditedFileDiff(ef);
+            });
+            editList.appendChild(row);
+          }
+          container.appendChild(editList);
+        }
+
+        if (traceTools.length > 0) {
+          if (traceTools.length <= 4 && editedFiles.length === 0) {
+            const toolWrap = document.createElement("div");
+            toolWrap.className = "mhh-ti-cot-tools";
+            for (const tl of traceTools) toolWrap.appendChild(buildToolPillNode(tl));
+            container.appendChild(toolWrap);
+          } else {
+            // 始终置顶展示最新 2 条活跃工具，其余折叠入轻量抽屉，彻底消灭 57 个灰色工具胶囊淹没文字思维链的乱象
+            const latestActive = traceTools.slice(-2);
+            const olderRest = traceTools.slice(0, -2);
+            const recentWrap = document.createElement("div");
+            recentWrap.className = "mhh-ti-cot-tools";
+            for (const tl of latestActive) recentWrap.appendChild(buildToolPillNode(tl));
+            container.appendChild(recentWrap);
+
+            if (olderRest.length > 0) {
+              const det = document.createElement("details");
+              det.className = "mhh-ti-cot-trace-details";
+              const sum = document.createElement("summary");
+              sum.textContent = L(
+                `\u67e5\u770b\u5176\u4f59 ${olderRest.length} \u6b21\u8bfb\u53d6\u4e0e\u547d\u4ee4 \u25be`,
+                `Show ${olderRest.length} earlier reads & commands \u25be`
+              );
+              det.addEventListener("toggle", () => {
+                det.dataset.userToggled = "1";
+              });
+              const restWrap = document.createElement("div");
+              restWrap.className = "mhh-ti-cot-tools";
+              restWrap.style.marginTop = "4px";
+              for (const tl of olderRest) restWrap.appendChild(buildToolPillNode(tl));
+              det.append(sum, restWrap);
+              container.appendChild(det);
+            }
+          }
+        }
+      };
+
+      if (useDualWorkbench) {
+        const dual = document.createElement("div");
+        dual.className = "mhh-ti-cot-dual";
+
+        const leftCol = document.createElement("div");
+        leftCol.className = "mhh-ti-cot-col is-reasoning mhh-ti-cot-left-scroll";
+        const leftHdr = document.createElement("div");
+        leftHdr.className = "mhh-ti-cot-col-hdr";
+        const leftTitle = document.createElement("span");
+        leftTitle.textContent = turnChecklist.length > 0
+          ? L("\u601d\u7ef4\u94fe\u4e0e\u6267\u884c\u8ba1\u5212", "Reasoning & Plan")
+          : L("\u6587\u5b57\u601d\u7ef4\u94fe", "Reasoning");
+        const leftCnt = document.createElement("span");
+        leftCnt.textContent = thoughts.length > 0 ? `${thoughts.length}` : "";
+        leftHdr.append(leftTitle, leftCnt);
+        leftCol.appendChild(leftHdr);
+        appendReasoningNodes(leftCol);
+        bindCotPaneScrollMemory(leftCol, `${turnKey}::left`);
+
+        const rightCol = document.createElement("div");
+        rightCol.className = "mhh-ti-cot-col is-changes mhh-ti-cot-right-scroll";
+        const rightHdr = document.createElement("div");
+        rightHdr.className = "mhh-ti-cot-col-hdr";
+        const rightTitle = document.createElement("span");
+        rightTitle.textContent = editedFiles.length > 0
+          ? L("\u5b9e\u65f6\u6587\u4ef6\u53d8\u66f4\u4e0e\u8f68\u8ff9", "File Changes & Trace")
+          : L("\u6267\u884c\u8f68\u8ff9", "Tool Trace");
+        const rightStat = document.createElement("span");
+        rightStat.className = "mhh-ti-cot-edit-stat";
+        if (totalAdded > 0 || totalDeleted > 0) {
+          if (totalAdded > 0) {
+            const a = document.createElement("span");
+            a.className = "mhh-ti-cot-add";
+            a.textContent = `+${totalAdded}`;
+            rightStat.appendChild(a);
+          }
+          if (totalDeleted > 0) {
+            const d = document.createElement("span");
+            d.className = "mhh-ti-cot-del";
+            d.textContent = `-${totalDeleted}`;
+            rightStat.appendChild(d);
+          }
+        } else if (editedFiles.length > 0) {
+          rightStat.textContent = `${editedFiles.length}`;
+        }
+        rightHdr.append(rightTitle, rightStat);
+        rightCol.appendChild(rightHdr);
+        appendChangesAndTraceNodes(rightCol);
+        bindCotPaneScrollMemory(rightCol, `${turnKey}::right`);
+
+        dual.append(leftCol, rightCol);
+        cotBody.appendChild(dual);
+      } else {
+        appendReasoningNodes(cotBody);
+        appendChangesAndTraceNodes(cotBody);
+        bindCotPaneScrollMemory(cotBody, `${turnKey}::left`);
       }
 
       sumBtn.addEventListener("click", (ev) => {
@@ -18083,6 +18711,111 @@
           )
         );
         wrap.appendChild(bubble);
+      }
+
+      // Screenshot 3 Parity: VS Code-style `N files changed +add -del › [Review]` bar on assistant turns that modified files
+      if (t.role !== "user" && editedFiles.length > 0 && (cleanBody || !isLiveFrontier)) {
+        const chgBar = document.createElement("div");
+        chgBar.className = "mhh-ti-changes-bar";
+        const leftTrigger = document.createElement("button");
+        leftTrigger.type = "button";
+        leftTrigger.className = "mhh-ti-changes-left";
+        const filesTxt = document.createElement("span");
+        filesTxt.textContent =
+          editedFiles.length === 1
+            ? L(`1 \u4e2a\u6587\u4ef6\u5df2\u53d8\u66f4 (${editedFiles[0].name})`, `1 file changed (${editedFiles[0].name})`)
+            : L(`${editedFiles.length} \u4e2a\u6587\u4ef6\u5df2\u53d8\u66f4`, `${editedFiles.length} files changed`);
+        leftTrigger.appendChild(filesTxt);
+        if (totalAdded > 0) {
+          const a = document.createElement("span");
+          a.className = "mhh-ti-cot-add";
+          a.textContent = `+${totalAdded}`;
+          leftTrigger.appendChild(a);
+        }
+        if (totalDeleted > 0) {
+          const d = document.createElement("span");
+          d.className = "mhh-ti-cot-del";
+          d.textContent = `-${totalDeleted}`;
+          leftTrigger.appendChild(d);
+        }
+        const chevSp = document.createElement("span");
+        chevSp.style.opacity = "0.62";
+        chevSp.textContent = "\u203a";
+        leftTrigger.appendChild(chevSp);
+
+        const revBtn = document.createElement("button");
+        revBtn.type = "button";
+        revBtn.className = "mhh-ti-changes-review-btn";
+        revBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.5" y="2" width="11" height="12" rx="2"/><path d="M6 6h4M8 4v4M6 11h4"/></svg><span>${L("\u5ba1\u9605", "Review")}</span>`;
+
+        const triggerReview = (ev) => {
+          ev.stopPropagation();
+          const firstWithPath = editedFiles.find((f) => f.filePath) || editedFiles[0];
+          if (firstWithPath) openTurnEditedFileDiff(firstWithPath);
+        };
+        leftTrigger.addEventListener("click", triggerReview);
+        revBtn.addEventListener("click", triggerReview);
+        chgBar.append(leftTrigger, revBtn);
+        wrap.appendChild(chgBar);
+      }
+
+      // Screenshot 2 Fix: Sleek hover message action bar with Copy (`复制` -> `✓`) & Reuse-in-Composer under user & assistant messages
+      const copyableText = String(displayBody || cleanBody || "").trim();
+      if (copyableText) {
+        const actionsBar = document.createElement("div");
+        actionsBar.className = "mhh-ti-turn-actions";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "mhh-ti-msg-act-btn";
+        copyBtn.dataset.turnAction = "copy";
+        copyBtn.title = L("\u590d\u5236\u6d88\u606f", "Copy message");
+        copyBtn.setAttribute("aria-label", L("\u590d\u5236\u6d88\u606f", "Copy message"));
+        const copySvg = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+        const checkSvg = `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+        copyBtn.innerHTML = `${copySvg}<span>${L("\u590d\u5236", "Copy")}</span>`;
+        copyBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void writeTextToSystemClipboard(copyableText).then((ok) => {
+            if (!ok) return;
+            copyBtn.classList.add("is-copied");
+            actionsBar.classList.add("is-copied");
+            copyBtn.innerHTML = `${checkSvg}<span>${L("\u5df2\u590d\u5236", "Copied")}</span>`;
+            window.setTimeout(() => {
+              copyBtn.classList.remove("is-copied");
+              actionsBar.classList.remove("is-copied");
+              copyBtn.innerHTML = `${copySvg}<span>${L("\u590d\u5236", "Copy")}</span>`;
+            }, 1450);
+          });
+        });
+        actionsBar.appendChild(copyBtn);
+
+        if (t.role === "user") {
+          const reuseBtn = document.createElement("button");
+          reuseBtn.type = "button";
+          reuseBtn.className = "mhh-ti-msg-act-btn";
+          reuseBtn.dataset.turnAction = "reuse";
+          reuseBtn.title = L("\u586b\u5165\u8f93\u5165\u6846\u91cd\u65b0\u7f16\u8f91", "Edit & reuse in composer");
+          reuseBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+          reuseBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const taEl = threadInspector.querySelector(".mhh-ti-textarea");
+            if (taEl instanceof HTMLTextAreaElement) {
+              taEl.value = copyableText;
+              if (activeInspectedConversation) {
+                draftTextBySessionKey.set(
+                  `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`,
+                  copyableText
+                );
+              }
+              taEl.dispatchEvent(new Event("input", { bubbles: true }));
+              taEl.focus();
+            }
+          });
+          actionsBar.appendChild(reuseBtn);
+        }
+
+        wrap.appendChild(actionsBar);
       }
     }
     if (t.errorText) {
@@ -18651,8 +19384,10 @@
       role: "assistant",
       harness: targetHarness,
       modelLabel: curModel.label,
-      thoughts: [L("\u6b63\u5728\u601d\u8003\u4e0e\u6267\u884c\u2026", "Thinking & executing\u2026")],
+      thoughts: [],
       tools: [],
+      checklist: [],
+      focus: "",
       body: "",
       errorText: "",
       isThinkingOnly: true,
@@ -18689,10 +19424,24 @@
       const curStream = liveRefs.stream;
       const isDoneNow = Boolean(latestDonePhase);
       if (curStream && curStream.isConnected) {
+        if (liveRefs.liveHud && liveRefs.liveHud.isConnected) {
+          populateLiveExecutionHud(
+            liveRefs.liveHud,
+            isDoneNow
+              ? null
+              : {
+                  activityState: "running",
+                  modelLabel: assistantTurnObj.modelLabel || curModel.label,
+                  checklist: assistantTurnObj.checklist,
+                  focus: assistantTurnObj.focus,
+                  gitBranch: hubFocusedGitRadar?.branch || "",
+                }
+          );
+        }
         const curEl =
           curStream.querySelector(`.mhh-ti-turn[data-stream-req-id="${requestId}"]`) ||
           (liveRefs.assistantEl?.parentElement === curStream ? liveRefs.assistantEl : null);
-        const wasNearBottom = curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight < 160;
+        const wasNearBottom = curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight < 140;
         const oldCot = curEl?.querySelector(".mhh-ti-cot");
         const userToggled = oldCot?.dataset.userToggled === "1";
         const prevOpen = Boolean(oldCot && !oldCot.querySelector(".mhh-ti-cot-body")?.hidden);
@@ -18703,6 +19452,7 @@
           {
             isLatestTurn: true,
             isLiveRunning: !isDoneNow,
+            turnIndex: Math.max(0, ((liveRefs.act || act)?.turns?.length || 1) - 1),
             ...(userToggled
               ? { forceExpanded: prevOpen }
               : { forceExpanded: !isDoneNow || (!assistantTurnObj.body && assistantTurnObj.thoughts.length > 0) }),
@@ -18720,12 +19470,16 @@
           if (repCot) repCot.dataset.userToggled = "1";
         }
         if (curEl && curEl.parentElement === curStream) {
-          curStream.replaceChild(nextEl, curEl);
+          replaceTurnElementPreservingScroll(curStream, nextEl, curEl, {
+            autoFollowStreamBottom: wasNearBottom,
+            isLiveFrontier: !isDoneNow,
+          });
         } else if (liveRefs.liveHud && liveRefs.liveHud.parentElement === curStream) {
+          const prevSt = curStream.scrollTop;
           curStream.insertBefore(nextEl, liveRefs.liveHud);
+          curStream.scrollTop = wasNearBottom ? curStream.scrollHeight : prevSt;
         }
         liveRefs.assistantEl = nextEl;
-        if (wasNearBottom) curStream.scrollTop = curStream.scrollHeight;
       }
     };
 
@@ -18746,14 +19500,23 @@
         if (pkt.modelLabel) assistantTurnObj.modelLabel = pkt.modelLabel;
         const incomingThoughts = Array.isArray(pkt.thoughts) ? pkt.thoughts.filter(Boolean) : [];
         const incomingTools = Array.isArray(pkt.tools) ? pkt.tools.filter(Boolean) : [];
+        const incomingChecklist = Array.isArray(pkt.checklist) ? pkt.checklist : [];
         const incomingBody = String(pkt.body || "");
 
         if (incomingThoughts.length > 0) {
           assistantTurnObj.thoughts = incomingThoughts;
-        } else if (isDone || incomingBody) {
+        } else if (isDone && assistantTurnObj.thoughts.length === 0) {
           assistantTurnObj.thoughts = [];
         }
-        assistantTurnObj.tools = incomingTools;
+        if (incomingTools.length > 0 || !isDone) {
+          assistantTurnObj.tools = incomingTools;
+        }
+        if (incomingChecklist.length > 0) {
+          assistantTurnObj.checklist = incomingChecklist;
+        }
+        if (typeof pkt.focus === "string" && pkt.focus) {
+          assistantTurnObj.focus = pkt.focus;
+        }
         if (incomingBody) {
           assistantTurnObj.body = incomingBody;
         }
@@ -20712,16 +21475,44 @@
       void activeOpenSplitFileFn(lastOpenSplitSpec);
     }
 
+    const triggerSessionWarmPipePrewarm = () => {
+      if (disposed || chosenHarness !== act.harness) return;
+      if (chosenHarness !== "antigravity" && chosenHarness !== "claude") return;
+      if (isSessionCurrentlyBusy(sessKey, act)) return;
+      const curModel = resolveCurrentVendorModel(chosenHarness);
+      const curEffort = resolveCurrentVendorEffort(chosenHarness);
+      const curFast = isCurrentVendorFast(chosenHarness);
+      void invokeGatewayRpc(
+        "hub.sidebarMessage",
+        {
+          type: "prewarmInspectorTurn",
+          sourceHarness: act.harness,
+          sessionId: act.sessionId,
+          targetHarness: chosenHarness,
+          projectPath: act.projectPath || "",
+          modelId: curModel.id,
+          thinkingEffort: curEffort.id,
+          fastMode: curFast,
+        },
+        "sidebar"
+      ).catch(() => {});
+    };
+    ta.addEventListener("focus", triggerSessionWarmPipePrewarm);
+    if (document.hasFocus()) {
+      window.setTimeout(triggerSessionWarmPipePrewarm, 180);
+    }
+
     requestAnimationFrame(() => {
       autoResizeTextarea();
       stream.scrollTop = stream.scrollHeight;
     });
 
-    // [ZH] 跨端全自动实时会话与思维链同步：SSE `hub.changed` 毫秒级触发 + 自适应活跃尾随（运行/推理中 1s、空闲可见 2.8s），全量签名对账不丢轮次、不重复气泡、不打断输入草稿与已展开思维链
-    // [EN] Always-alive cross-window conversation & Chain-of-Thought sync: instant SSE trigger + adaptive tailing (1s when running/thinking, 2.8s when idle) with full signature-reconciled DOM patching
+    // [ZH] 跨端全自动实时会话与思维链同步：SSE `hub.changed` 毫秒级触发 + 自适应活跃尾随（运行/推理中 1s、空闲可见 2.8s），全量签名对账不丢轮次、不重复气泡、不跳回顶部、不打断输入草稿与已展开思维链
+    // [EN] Always-alive cross-window conversation & Chain-of-Thought sync: instant SSE trigger + adaptive tailing (1s when running/thinking, 2.8s when idle) with zero-jump scroll preservation
     let pullInFlight = false;
     const reconcileInspectorTurnsDom = (freshTurns, fresh, freshLiveRunning) => {
-      const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 160;
+      const prevStreamScrollTop = stream.scrollTop;
+      const wasNearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 140;
       if (freshTurns.length === 0) return;
 
       const placeholder = stream.querySelector('[data-empty-placeholder="1"]');
@@ -20780,9 +21571,14 @@
         }
 
         if (curEl) {
-          stream.replaceChild(nextEl, curEl);
+          replaceTurnElementPreservingScroll(stream, nextEl, curEl, {
+            autoFollowStreamBottom: wasNearBottom,
+            isLiveFrontier: wantLiveFrontier,
+          });
         } else {
+          const curSt = stream.scrollTop;
           stream.insertBefore(nextEl, liveHud);
+          if (!wasNearBottom) stream.scrollTop = curSt;
         }
 
         if (
@@ -20805,6 +21601,8 @@
       renderedTurnCount = freshTurns.length;
       if (wasNearBottom) {
         stream.scrollTop = stream.scrollHeight;
+      } else {
+        stream.scrollTop = prevStreamScrollTop;
       }
     };
 
@@ -23876,12 +24674,51 @@
       }
     }
   }
-  function onWindowDragEndOrBlur() {
+  async function syncOrcaNativeAccountEnvToHost() {
+    try {
+      let codexHome = "";
+      let claudeConfigDir = "";
+      if (typeof window.api?.codexAccounts?.list === "function") {
+        const cx = await window.api.codexAccounts.list().catch(() => null);
+        const activeId = cx?.activeAccountId || cx?.activeAccountIdsByRuntime?.host || "";
+        if (activeId && Array.isArray(cx?.accounts)) {
+          const hit = cx.accounts.find((a) => a && (a.id === activeId || a.accountId === activeId));
+          codexHome = String(hit?.codexHome || hit?.homePath || hit?.configDir || "").trim();
+        }
+      }
+      if (typeof window.api?.claudeAccounts?.list === "function") {
+        const cl = await window.api.claudeAccounts.list().catch(() => null);
+        const activeId = cl?.activeAccountId || cl?.activeAccountIdsByRuntime?.host || "";
+        if (activeId && Array.isArray(cl?.accounts)) {
+          const hit = cl.accounts.find((a) => a && (a.id === activeId || a.accountId === activeId));
+          claudeConfigDir = String(hit?.claudeConfigDir || hit?.homePath || hit?.configDir || "").trim();
+        }
+      }
+      if (codexHome || claudeConfigDir) {
+        await invokeGatewayRpc(
+          "hub.sidebarMessage",
+          { type: "syncOrcaAccountEnv", codexHome, claudeConfigDir },
+          "sidebar"
+        );
+      }
+    } catch {}
+  }
+  void syncOrcaNativeAccountEnvToHost();
+
+  function onWindowDragEndOrBlur(ev) {
     activeDragPayload = null;
     stageDropHalo.hidden = true;
     threadInspector.querySelector(".mhh-ti-card")?.classList.remove("is-file-drop-over");
     for (const el of document.querySelectorAll(".is-drop-target")) {
       el.classList.remove("is-drop-target");
+    }
+    // 窗口失焦（例如用户 Cmd+Tab 切回 VS Code）时立即释放空闲热通道锁，确保 VS Code 0ms 原生直连无锁竞争
+    if (ev?.type === "blur" && !disposed) {
+      void invokeGatewayRpc(
+        "hub.sidebarMessage",
+        { type: "releaseWarmInspectorTurn", sessionKey: "" },
+        "sidebar"
+      ).catch(() => {});
     }
   }
   window.addEventListener("dragover", onNativeStageDragOver, true);

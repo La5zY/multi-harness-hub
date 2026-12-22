@@ -25,7 +25,9 @@ use mhh_engine::ontology::{
     inspect_agy_db_first_user_turn, read_orca_domain_session_turns, read_orca_domain_sessions,
     reconcile_ecosystem_databases,
 };
-use mhh_engine::prompt_queue::{atomic_write_prompt_queue_snapshot, read_prompt_queue_snapshot};
+use mhh_engine::prompt_queue::{
+    atomic_write_prompt_queue_snapshot, is_file_flock_held, read_prompt_queue_snapshot,
+};
 use mhh_engine::search::execute_omni_search;
 use mhh_engine::sqlite_proto::decode_antigravity_sqlite_steps;
 use mhh_engine::ENGINE_VERSION;
@@ -366,6 +368,17 @@ fn handle_rpc_request(state: &DaemonState, req: &JsonValue) -> Result<JsonValue,
                 .unwrap_or_else(|| "{}".to_string());
             Ok(analyze_project_evolution(&payload_str))
         }
+        "is_file_flock_held" => {
+            let lock_path = params
+                .and_then(|p| p.get("path"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing params.path".to_string())?;
+            let held = is_file_flock_held(Path::new(lock_path));
+            let mut m = BTreeMap::new();
+            m.insert("ok".to_string(), JsonValue::Bool(true));
+            m.insert("held".to_string(), JsonValue::Bool(held));
+            Ok(JsonValue::Object(m))
+        }
         _ => Err(format!("Unknown RPC method: {}", method)),
     }
 }
@@ -543,6 +556,13 @@ fn main() {
 
     if subcmd == "--version" || subcmd == "-V" || subcmd == "version" {
         println!("mhh-core {}", ENGINE_VERSION);
+        return;
+    }
+
+    if subcmd == "check-flock" {
+        let target = args.get(1).map(|s| s.as_str()).unwrap_or("");
+        let held = !target.is_empty() && is_file_flock_held(Path::new(target));
+        println!("{}", if held { "1" } else { "0" });
         return;
     }
 
