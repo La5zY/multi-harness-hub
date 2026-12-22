@@ -1203,22 +1203,6 @@ class NexusDashboardController {
         await this._handleAskAiReadMessage(msg, cfg);
         break;
 
-      case "openPapersWithCode": {
-        const targetUrl = buildPapersWithCodeUrl({
-          query: String(msg.query || "").trim(),
-          title: String(msg.title || "").trim(),
-          sourceUrl: String(msg.url || "").trim(),
-        });
-        await this._bridge?.openPapersWithCodeInCenter?.(targetUrl, { preserveFocus: false });
-        break;
-      }
-
-      case "revealExplorer":
-        try {
-          await vscode.commands.executeCommand("workbench.view.explorer");
-        } catch {}
-        break;
-
       case "openFeedSettings":
         await vscode.commands.executeCommand("workbench.action.openSettings", "harnessHub.customFeeds");
         break;

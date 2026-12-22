@@ -3799,7 +3799,8 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
   assert.match(clientCode, /mhh-ti-demand-orchestrator/);
   assert.match(clientCode, /forkParallelSessionFromPrompt/);
   assert.match(clientCode, /returnToOrcaWorkspacesSurface\(\{\s*closeBoardIfOpen:\s*true\s*\}\)/);
-  assert.match(clientCode, /mhh-orca-overview-popover/);
+  assert.match(clientCode, /mhh-orca-turn-diff-hover-card/);
+  assert.doesNotMatch(clientCode, /mhh-orca-overview-popover/);
   assert.match(clientCode, /restoreTextareaFocusNonDisruptive/);
   assert.match(clientCode, /activeInspectorPatchSameSessionFn/);
   assert.match(clientCode, /PRISM_ALPHA_LEVELS\s*=\s*28/);
@@ -3950,9 +3951,9 @@ test("v2.7.0 multi-vendor synced attachments gallery, Center-Workspace Overview 
   const stripAppendIdx = clientCode.indexOf("wrap.appendChild(strip);");
   const bubbleAppendIdx = clientCode.indexOf("wrap.appendChild(bubble);", stripAppendIdx > 0 ? stripAppendIdx - 20 : 0);
   assert.ok(stripAppendIdx > 0 && bubbleAppendIdx > stripAppendIdx, "Attachment thumbnail strip must render directly ABOVE the user message bubble");
-  // Screenshot 3: #mhh-orca-overview-popover mounted strictly inside threadInspector (Center Workspace) with position: absolute
-  assert.match(clientCode, /#mhh-orca-overview-popover\s*\{[\s\S]*?position:\s*absolute;/);
-  assert.match(clientCode, /threadInspector\.appendChild\(overviewPopoverEl\)/);
+  // Screenshot 3 -> v2.8.2 Just-in-Time Floating Turn Diff Hover Card mounted strictly inside threadInspector (Center Workspace) with position: absolute
+  assert.match(clientCode, /#mhh-orca-turn-diff-hover-card\s*\{[\s\S]*?position:\s*absolute;/);
+  assert.match(clientCode, /threadInspector\.appendChild\(turnDiffHoverCardEl\)/);
 
   // 3) Phase 2 (Rust Universal Binary N-API) + Phase 1 (Shared Single-Instance mhh-core Unix Socket Daemon)
   if (process.platform === "darwin") {
@@ -4711,7 +4712,11 @@ test("v2.8.1 real POSIX flock direct resume, live mid-stream text CoT + plan che
   const clientSrc = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
   assert.match(clientSrc, /function replaceTurnElementPreservingScroll\(/);
   assert.match(clientSrc, /mhh-ti-cot-dual/);
-  assert.match(clientSrc, /mhh-ti-changes-bar/);
+  assert.match(clientSrc, /\.mhh-ti-cot\.is-expanded\s+\.mhh-ti-cot-diff-pill\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(clientSrc, /const historicalChecklist = !isLiveFrontier \? turnChecklist : \[\];/);
+  assert.match(clientSrc, /const runningSubagents = subagents\.filter\(\(x\)\s*=>\s*x\s*&&\s*x\.status\s*===\s*"running"\);/);
+  assert.match(clientSrc, /toolsLeft\.append\(hiddenFileInput,\s*addPlusBtn,\s*modelEffortBtn\);/);
+  assert.doesNotMatch(clientSrc, /mhh-ti-changes-bar|mhh-orca-overview-popover/);
   assert.match(clientSrc, /mhh-ti-turn-actions/);
   assert.match(clientSrc, /copyBtn\.dataset\.turnAction\s*=\s*"copy"/);
   assert.match(clientSrc, /type:\s*"prewarmInspectorTurn"/);

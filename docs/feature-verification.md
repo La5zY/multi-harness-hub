@@ -119,7 +119,7 @@ Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留
 | 原生/分组 | `mergeSessionHistories`；`viewMergedMemory`；`viewMergedHistory`；`dissolveHistoryGroup` | 并、屏，显式阅读与普通点击互斥 |
 | 资源 | `openFile`；`openInExternalBrowser`；`openFileDiff`；`openFileHistory`；`openWorktree`；`reviewGitDiff` | 总验证文件类型、临时 Git 差异与工作树；默认浏览器/外部编辑器启动为入口检查 |
 | 协作 | `collaborate`；`openProjectMemory`、`beginSideChatDrop`、`attachToSideChat`；`internalFileDragState`、`previewFileDrag` | 接、契、项、总，IPC、共享文件、松手时记录目标，投递前逐件复核会话及回执 |
-| Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openMergerCenter`；`openSetup`；`revealExplorer`；`openPapersWithCode` | 导、总验证项目过滤、跨入口导航、四维接续、七维并购尽调状态、悬浮 `Overview` 概览跳转与 `Papers with Code` 中央工作区闭环导读；真实终端单列未验 |
+| Nexus 项目 | `ready`；`focusDashboardProject`；`openProjectTerminal`；`openSession`；`openOmniSearch`；`openProjectMemory`；`openMergerCenter`；`openSetup` | 导、总验证项目过滤、跨入口导航、四维接续、七维并购尽调状态与简报 `Deep Read` 中央工作区 `Papers with Code` 闭环导读；真实终端单列未验 |
 | Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
 | Nexus 任务 | `cycleDagTaskStatus`；`setDagTaskStatus`；`dispatchDagTask`；`resolveTaskDispatch` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
 | Nexus 自动工作流与可视化看板 | `workflowAction`；`editWorkflowTaskInline` | 日常在任意对话直接自然语言分配多模型分工时由后台 MCP 自动编排建档并交接；有任务时主画布在单个矩形 `Workflow` 看板内用带箭头的拓扑阶段流直观展示「谁在干嘛、谁先谁后、从谁到谁」，并支持点击任意步骤一键临时改派给 Claude / Codex / Antigravity、修改任务内容、调整先后顺序或临时追加步骤。`projectWorkflow.test.js` 覆盖三端真实路由、授权、目录节点校验、原子提交回滚、人工检查点与并发窗口 |
