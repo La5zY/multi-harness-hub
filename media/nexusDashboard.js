@@ -349,7 +349,7 @@
       const deck = document.createElement("p");
       deck.className = "feat-deck";
       deck.textContent = item.summary;
-      copy.appendChild(deck);
+      art.appendChild(deck);
     }
 
     art.appendChild(buildMetaRow(item, Boolean(item.arxivUrl)));

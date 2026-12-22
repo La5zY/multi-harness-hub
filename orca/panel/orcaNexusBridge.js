@@ -59,9 +59,9 @@
     if (refLbl) refLbl.textContent = zh ? "\u5237\u65b0" : "Refresh";
     const catMap = {
       all: zh ? "\u7cbe\u9009" : "Top",
-      pwc: zh ? "\u8bba\u6587\u00b7\u4ee3\u7801" : "Papers & Code",
+      research: zh ? "\u8bba\u6587" : "Papers",
+      substack: "Substack",
       industry: zh ? "\u5b9e\u9a8c\u5ba4" : "Labs",
-      research: zh ? "\u8bba\u6587" : "Research",
       "trend:agents": zh ? "\u667a\u80fd\u4f53" : "Agents",
       voices: zh ? "\u89c2\u70b9" : "Voices",
     };

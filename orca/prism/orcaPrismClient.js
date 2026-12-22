@@ -1289,70 +1289,94 @@
       border-color: rgba(136, 166, 240, 0.38);
       background: rgba(136, 166, 240, 0.12);
     }
-    /* ---- Silky Right-Edge Hover Auto-Sliding Floating Briefing Drawer (60/120fps GPU Spring Glide) ---- */
+    /* ---- Seam-Originating, Exact-Right-Sidebar-Width Smoothly Unfurling Briefing Drawer (60/120fps GPU Clip+Glide) ---- */
+    html[data-mhh-briefing-open="1"] [data-right-sidebar-panel-column] > div:first-child > span:first-child {
+      opacity: 0 !important;
+      transition: opacity 160ms ease;
+    }
     #mhh-orca-briefing-edge-cue {
       position: fixed;
-      right: 3px;
+      left: calc(100vw - 44px);
       top: 50%;
-      transform: translateY(-50%);
-      width: 2.5px;
-      height: 52px;
+      transform: translate(-50%, -50%);
+      width: 2px;
+      height: 54px;
       border-radius: 999px;
-      background: rgba(148, 163, 184, 0.24);
-      z-index: 9984;
+      background: rgba(148, 163, 184, 0.28);
+      z-index: 9985;
       pointer-events: none;
-      opacity: 0.72;
-      transition: opacity 220ms ease, height 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms ease;
+      opacity: 0.76;
+      transition: opacity 200ms ease, height 230ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
     }
     #mhh-orca-briefing-edge-cue.is-armed {
-      height: 84px;
+      width: 2.5px;
+      height: 88px;
       opacity: 1;
-      background: rgba(136, 166, 240, 0.68);
+      background: rgba(136, 166, 240, 0.78);
     }
     #mhh-orca-briefing-edge-cue.is-hidden {
       opacity: 0 !important;
     }
     html[data-mhh-theme="light"] #mhh-orca-briefing-edge-cue,
     html.light #mhh-orca-briefing-edge-cue {
-      background: rgba(100, 116, 139, 0.26);
+      background: rgba(100, 116, 139, 0.28);
     }
     html[data-mhh-theme="light"] #mhh-orca-briefing-edge-cue.is-armed,
     html.light #mhh-orca-briefing-edge-cue.is-armed {
-      background: rgba(37, 99, 235, 0.56);
+      background: rgba(37, 99, 235, 0.64);
     }
     #mhh-orca-vault-deck {
       position: fixed;
-      top: 42px;
-      right: 10px;
-      bottom: 30px;
-      width: min(424px, calc(100vw - 28px));
+      top: 36px;
+      left: calc(100vw - 480px);
+      width: 440px;
+      height: calc(100vh - 60px);
       z-index: 9986;
       display: flex !important;
       flex-direction: column;
       overflow: hidden;
-      border-radius: 14px;
-      border: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.1));
-      background: var(--mhh-popover-bg, var(--popover, #13161d));
-      box-shadow: -18px 22px 56px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-      transform: translate3d(calc(100% + 22px), 0, 0);
+      border-radius: 0;
+      border-left: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.1));
+      border-right: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.08));
+      border-top: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.08));
+      background: var(--mhh-surface-bg, var(--sidebar, var(--background, #14171d)));
+      box-shadow: 16px 0 42px rgba(0, 0, 0, 0.34);
+      clip-path: inset(0 100% 0 0);
+      transform: translate3d(0, 0, 0);
       opacity: 0;
       visibility: hidden;
       pointer-events: none;
-      will-change: transform, opacity;
-      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 210ms ease, visibility 0s linear 340ms;
+      will-change: clip-path, opacity;
+      transition:
+        clip-path 320ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 180ms ease,
+        visibility 0s linear 320ms;
     }
-    #mhh-orca-vault-deck.is-open {
+    #mhh-orca-vault-deck[data-expand-dir="left"] {
+      box-shadow: -16px 0 42px rgba(0, 0, 0, 0.36);
+      clip-path: inset(0 0 0 100%);
+    }
+    #mhh-orca-vault-deck.is-open,
+    #mhh-orca-vault-deck[data-expand-dir="left"].is-open {
+      clip-path: inset(0 0% 0 0%);
       transform: translate3d(0, 0, 0);
       opacity: 1;
       visibility: visible;
       pointer-events: auto;
-      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 185ms ease, visibility 0s linear 0s;
+      transition:
+        clip-path 320ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 165ms ease,
+        visibility 0s linear 0s;
     }
     html[data-mhh-theme="light"] #mhh-orca-vault-deck,
     html.light #mhh-orca-vault-deck {
-      background: var(--mhh-popover-bg, var(--popover, #ffffff));
-      border-color: var(--mhh-border, rgba(15, 23, 42, 0.12));
-      box-shadow: -14px 18px 46px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.72) inset;
+      background: var(--mhh-surface-bg, var(--sidebar, var(--background, #f6f8fd)));
+      border-color: var(--mhh-border, rgba(15, 23, 42, 0.11));
+      box-shadow: 12px 0 36px rgba(15, 23, 42, 0.12);
+    }
+    html[data-mhh-theme="light"] #mhh-orca-vault-deck[data-expand-dir="left"],
+    html.light #mhh-orca-vault-deck[data-expand-dir="left"] {
+      box-shadow: -12px 0 36px rgba(15, 23, 42, 0.12);
     }
     #mhh-orca-vault-frame {
       display: block !important;
@@ -7685,10 +7709,15 @@
   });
 
   let floatingBriefingOpen = false;
+  let floatingBriefingOpenedAt = 0;
   let isPointerInsideBriefingDrawer = false;
   let briefingInputFocused = false;
   let briefingHoverOpenTimer = 0;
   let briefingAutoCloseTimer = 0;
+  let cachedOrcaRightSidebarWidth = 456;
+  let lastBriefingSeamX = 0;
+  let lastBriefingDrawerLeft = 0;
+  let lastBriefingDrawerRight = 0;
 
   function clearBriefingTimers() {
     if (briefingHoverOpenTimer) {
@@ -7699,6 +7728,71 @@
       window.clearTimeout(briefingAutoCloseTimer);
       briefingAutoCloseTimer = 0;
     }
+  }
+
+  // [ZH] 实时对齐主工作区与右侧边栏之间的分界缝（seamX）及整个右侧边栏的精确像素宽度（100% 等宽、从分界缝向右丝滑延展）
+  // [EN] Align exact seam coordinate (`seamX`) between Main Stage and Right Sidebar and match 100% of Right Sidebar's exact width
+  function syncFloatingBriefingGeometry() {
+    const winW = window.innerWidth || 1280;
+    const winH = window.innerHeight || 820;
+    const stageCol = document.querySelector("[data-app-page-column]") || document.querySelector("[data-workspace-shell-content]");
+    const rightPanelCol = document.querySelector("[data-right-sidebar-panel-column]");
+    const rightPanel = document.querySelector("[data-right-sidebar-panel]");
+    const rColRect = rightPanelCol ? rightPanelCol.getBoundingClientRect() : null;
+    const rightPanelOpen = Boolean(rColRect && rColRect.width > 40);
+
+    let seamX = 0;
+    let drawerLeft = 0;
+    let drawerWidth = 0;
+    let drawerTop = 36;
+    let drawerHeight = Math.max(240, winH - 60);
+    let expandDir = "right";
+
+    if (rightPanelOpen && rColRect) {
+      const rPanelRect = rightPanel ? rightPanel.getBoundingClientRect() : rColRect;
+      seamX = Math.round(rColRect.left);
+      drawerWidth = Math.round(rColRect.width);
+      cachedOrcaRightSidebarWidth = drawerWidth;
+      drawerLeft = seamX;
+      drawerTop = Math.max(34, Math.round(rPanelRect.top || 36));
+      drawerHeight = Math.max(200, Math.round(rColRect.bottom - drawerTop));
+      expandDir = "right";
+    } else {
+      const stRect = stageCol ? stageCol.getBoundingClientRect() : null;
+      seamX = stRect && stRect.width > 120 ? Math.round(stRect.right) : Math.max(320, winW - 40);
+      const targetW = Math.max(280, Math.round(cachedOrcaRightSidebarWidth || 456));
+      drawerWidth = Math.min(targetW, Math.max(280, seamX - 64));
+      drawerLeft = Math.round(seamX - drawerWidth);
+      const bottomY = stRect && stRect.bottom > 200 ? Math.round(stRect.bottom) : winH - 24;
+      drawerTop = 36;
+      drawerHeight = Math.max(200, bottomY - drawerTop);
+      expandDir = "left";
+    }
+
+    lastBriefingSeamX = seamX;
+    lastBriefingDrawerLeft = drawerLeft;
+    lastBriefingDrawerRight = drawerLeft + drawerWidth;
+
+    briefingEdgeCue.style.left = `${seamX}px`;
+    briefingEdgeCue.style.top = `${Math.round(drawerTop + drawerHeight * 0.5)}px`;
+    if (vaultDeck.dataset.expandDir !== expandDir) {
+      vaultDeck.dataset.expandDir = expandDir;
+    }
+    vaultDeck.style.left = `${drawerLeft}px`;
+    vaultDeck.style.top = `${drawerTop}px`;
+    vaultDeck.style.width = `${drawerWidth}px`;
+    vaultDeck.style.height = `${drawerHeight}px`;
+
+    return {
+      seamX,
+      drawerLeft,
+      drawerRight: drawerLeft + drawerWidth,
+      drawerWidth,
+      drawerTop,
+      drawerBottom: drawerTop + drawerHeight,
+      rightPanelOpen,
+      expandDir,
+    };
   }
 
   function ensureFloatingBriefingFrameLoaded({ forceReload = false } = {}) {
@@ -7715,10 +7809,14 @@
   function setFloatingBriefingOpen(nextOpen, { immediate = false } = {}) {
     clearBriefingTimers();
     const wantOpen = Boolean(nextOpen);
+    syncFloatingBriefingGeometry();
     if (wantOpen) {
+      floatingBriefingOpenedAt = Date.now();
       ensureFloatingBriefingFrameLoaded();
+      document.documentElement.dataset.mhhBriefingOpen = "1";
     } else {
       briefingInputFocused = false;
+      delete document.documentElement.dataset.mhhBriefingOpen;
     }
     floatingBriefingOpen = wantOpen;
     vaultDeck.classList.toggle("is-open", wantOpen);
@@ -12422,6 +12520,10 @@
     const st = bridge.mainStore?.getState?.();
     let curTab = st ? String(st.rightSidebarTab || "") : fallbackRightSidebarTab;
     let isOpen = st ? Boolean(st.rightSidebarOpen) : Boolean(fallbackRightSidebarTab);
+    if (st && Number(st.rightSidebarWidth) >= 220) {
+      cachedOrcaRightSidebarWidth = Math.round(Number(st.rightSidebarWidth));
+    }
+    syncFloatingBriefingGeometry();
     if (st && curTab.includes("multi-harness-hub")) {
       try {
         st.setRightSidebarOpen?.(false);
@@ -12915,6 +13017,7 @@
       if (vaultDeck.parentElement !== document.body) {
         document.body.appendChild(vaultDeck);
       }
+      syncFloatingBriefingGeometry();
     }
 
     syncNativeChatComposerModelBridge();
@@ -24241,14 +24344,37 @@
     }
   }
 
-  // [ZH] 鼠标滑至主界面右边缘自动丝滑弹出悬浮简报抽屉（避让右上原生按钮、顶栏与底栏，离开抽屉自动柔滑收起）
-  // [EN] Right-edge hover sensor for silky floating Briefing drawer auto-open & auto-retract
+  // [ZH] 鼠标滑至主工作区与右侧边栏之间的分界缝（Screenshot 1 seam）自动向右丝滑延展弹出与整个右侧边栏等宽的简报（Screenshot 2）
+  // [EN] Seam-anchored hover sensor: hovering the divider seam between Main Stage and Right Sidebar unfurls Briefing rightward across the exact Right Sidebar width
+  function onWindowPointerDownForBriefing() {
+    if (briefingHoverOpenTimer) {
+      window.clearTimeout(briefingHoverOpenTimer);
+      briefingHoverOpenTimer = 0;
+    }
+    briefingEdgeCue.classList.remove("is-armed");
+  }
+  window.addEventListener("pointerdown", onWindowPointerDownForBriefing, { capture: true, passive: true });
+
+  function onWindowResizeForBriefingGeometry() {
+    syncFloatingBriefingGeometry();
+  }
+  window.addEventListener("resize", onWindowResizeForBriefingGeometry, { passive: true });
+
   function onWindowPointerMoveForBriefing(ev) {
-    if (disposed || ev.buttons !== 0) return;
+    if (disposed) return;
+    if (ev.buttons !== 0) {
+      if (briefingHoverOpenTimer) {
+        window.clearTimeout(briefingHoverOpenTimer);
+        briefingHoverOpenTimer = 0;
+      }
+      briefingEdgeCue.classList.remove("is-armed");
+      if (!floatingBriefingOpen) syncFloatingBriefingGeometry();
+      return;
+    }
     if (!omniBackdropEl.hidden || !topModalRoot.hidden || !contextMenuEl.hidden) return;
-    const winW = window.innerWidth || 0;
-    const winH = window.innerHeight || 0;
-    if (winW < 420 || ev.clientY < 40 || ev.clientY > winH - 28) {
+
+    const geom = syncFloatingBriefingGeometry();
+    if (ev.clientY < geom.drawerTop + 4 || ev.clientY > geom.drawerBottom - 4) {
       if (!floatingBriefingOpen) {
         briefingEdgeCue.classList.remove("is-armed");
         if (briefingHoverOpenTimer) {
@@ -24260,8 +24386,10 @@
     }
 
     if (floatingBriefingOpen) {
-      const drawerLeft = Math.max(16, winW - 434);
-      if (ev.clientX < drawerLeft - 32 && !isPointerInsideBriefingDrawer && !briefingInputFocused) {
+      const outsideGrace = Date.now() - floatingBriefingOpenedAt > 480;
+      const outsideHoriz =
+        ev.clientX < geom.drawerLeft - 28 || ev.clientX > geom.drawerRight + 6;
+      if (outsideGrace && outsideHoriz && !isPointerInsideBriefingDrawer && !briefingInputFocused) {
         if (!briefingAutoCloseTimer) scheduleFloatingBriefingAutoClose(220);
       }
       return;
@@ -24277,24 +24405,10 @@
       return;
     }
 
-    let inRightTriggerZone = ev.clientX >= winW - 14;
-    if (!inRightTriggerZone) {
-      const rightPanelCol = document.querySelector("[data-right-sidebar-panel-column]");
-      const rightPanelOpen = Boolean(
-        rightPanelCol && rightPanelCol.getBoundingClientRect().width > 40
-      );
-      if (!rightPanelOpen) {
-        const stageCol = document.querySelector("[data-app-page-column]");
-        if (stageCol) {
-          const sr = stageCol.getBoundingClientRect();
-          if (sr.width > 180 && ev.clientX >= sr.right - 12 && ev.clientX <= sr.right + 16) {
-            inRightTriggerZone = true;
-          }
-        }
-      }
-    }
+    const inSeamTriggerZone =
+      ev.clientX >= geom.seamX - 11 && ev.clientX <= geom.seamX + 9;
 
-    if (inRightTriggerZone) {
+    if (inSeamTriggerZone) {
       briefingEdgeCue.classList.add("is-armed");
       if (!briefingHoverOpenTimer) {
         briefingHoverOpenTimer = window.setTimeout(() => {
@@ -24302,7 +24416,7 @@
           if (!disposed && !floatingBriefingOpen) {
             setFloatingBriefingOpen(true);
           }
-        }, 95);
+        }, 135);
       }
     } else {
       briefingEdgeCue.classList.remove("is-armed");
@@ -25066,6 +25180,7 @@
     restoreStageOnInitialHydration,
     restoreSuspendedInspectorIfEligible,
     setFloatingBriefingOpen,
+    syncFloatingBriefingGeometry,
     deliverDeepReadPromptToMainStage,
     setRightDockedTerminalOpen,
     populateLiveExecutionHud,
@@ -25170,6 +25285,8 @@
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("pointermove", onWindowPointerMoveForBriefing);
+    window.removeEventListener("pointerdown", onWindowPointerDownForBriefing, true);
+    window.removeEventListener("resize", onWindowResizeForBriefingGeometry);
     window.removeEventListener("keydown", onWindowKeydown, true);
     window.removeEventListener("click", onWindowClickCapture, true);
     window.removeEventListener("scroll", onWindowScrollCapture, { capture: true });
@@ -25185,6 +25302,7 @@
       delete rp.dataset.mhhVaultActive;
       delete rp.dataset.mhhHideNativeVault;
     }
+    delete document.documentElement.dataset.mhhBriefingOpen;
     delete document.documentElement.dataset.mhhTheme;
     delete document.documentElement.dataset.mhhPrismOptics;
     delete document.documentElement.dataset.mhhSidebarPassthrough;
