@@ -7186,19 +7186,25 @@ async function activate(orca, options = {}) {
     controller.syncAllMcpAndRules({ explicitUserAction: false });
   } catch {}
 
-  orca?.panels?.handle?.("hub.nexusMessage", async (msg) =>
+  const safeHandlePanel = (channel, fn) => {
+    try {
+      orca?.panels?.handle?.(channel, fn);
+    } catch {}
+  };
+
+  safeHandlePanel("hub.nexusMessage", async (msg) =>
     toStrictJsonValue(await controller.handleNexusMessage(msg || {}))
   );
-  orca?.panels?.handle?.("hub.sidebarMessage", async (msg) =>
+  safeHandlePanel("hub.sidebarMessage", async (msg) =>
     toStrictJsonValue(await controller.handleSidebarMessage(msg || {}))
   );
-  orca?.panels?.handle?.("hub.sidebarCatalog", () =>
+  safeHandlePanel("hub.sidebarCatalog", () =>
     toStrictJsonValue({
       catalog: controller.getSidebarCatalog(),
       seq: controller.state.seq,
     })
   );
-  orca?.panels?.handle?.("hub.pollState", async (input) => {
+  safeHandlePanel("hub.pollState", async (input) => {
     const sinceSeq = Number(input?.sinceSeq) || 0;
     const surface = String(input?.surface || "nexus");
     await controller.refreshOrcaPanes();
@@ -7250,20 +7256,20 @@ async function activate(orca, options = {}) {
         : null,
     });
   });
-  orca?.panels?.handle?.("hub.activateDeepCoupling", async () => {
+  safeHandlePanel("hub.activateDeepCoupling", async () => {
     const res = await maybePromptAndRelaunchBareOrca({
       baseHome: effectiveHome,
       immediateRelaunch: true,
     });
     return toStrictJsonValue({ ok: true, ...res });
   });
-  orca?.panels?.handle?.("hub.sessionsRequest", async (req) =>
+  safeHandlePanel("hub.sessionsRequest", async (req) =>
     toStrictJsonValue(await controller.handleSessionsRequest(req || {}))
   );
-  orca?.panels?.handle?.("hub.fetchBriefingImage", async (req) =>
+  safeHandlePanel("hub.fetchBriefingImage", async (req) =>
     toStrictJsonValue(await controller.fetchBriefingImage(req?.url || "", req?.offset || 0))
   );
-  orca?.panels?.handle?.("hub.hostBridge", async (req) => {
+  safeHandlePanel("hub.hostBridge", async (req) => {
     const method = String(req?.method || "");
     const allowed = new Set([
       "agents.list",
@@ -7342,10 +7348,6 @@ async function activate(orca, options = {}) {
 
   orca?.commands?.register?.("hub.toggleSidebarPeek", async () => {
     return (await forwardPrismUiCommand("toggleSidebarPeek")).slice(0, 200);
-  });
-
-  orca?.commands?.register?.("hub.toggleThemeSkin", async () => {
-    return (await forwardPrismUiCommand("cycleThemeSkinMode")).slice(0, 200);
   });
 
   orca?.commands?.register?.("hub.refresh", async () => {

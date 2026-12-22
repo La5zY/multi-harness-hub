@@ -234,6 +234,19 @@ test("Bundled orca-plugin/main.mjs activates in ESM, tracks Orca panes, edits wo
     get: () => ({ resolveCliBinary: () => "" }),
   };
 
+  const manifestForContract = JSON.parse(
+    fs.readFileSync(path.join(PLUGIN_DIR, "orca-plugin.json"), "utf8")
+  );
+  const declaredCommandIds = new Set(
+    (manifestForContract.contributes?.commands || []).map((c) => c.id)
+  );
+  const declaredEventNames = new Set(
+    (manifestForContract.contributes?.events || []).map((e) => e.on)
+  );
+  const declaredStatusBarIds = new Set(
+    (manifestForContract.contributes?.statusBarItems || []).map((s) => s.id)
+  );
+
   const mockOrca = {
     api: { major: 1, minor: 3 },
     log: () => {},
@@ -241,6 +254,9 @@ test("Bundled orca-plugin/main.mjs activates in ESM, tracks Orca panes, edits wo
       call: async (method, params) => {
         if (method === "agents.list") return { agents: liveAgents };
         if (method === "statusBar.update") {
+          if (!declaredStatusBarIds.has(params?.id)) {
+            throw new Error(`plugin local.multi-harness-hub updated undeclared statusBarItem ${params?.id}`);
+          }
           statusUpdates.push(params);
           return { ok: true };
         }
@@ -272,10 +288,20 @@ test("Bundled orca-plugin/main.mjs activates in ESM, tracks Orca panes, edits wo
       post: (event, payload) => pushedEvents.push({ event, payload }),
     },
     commands: {
-      register: (id, fn) => commands.set(id, fn),
+      register: (id, fn) => {
+        if (!declaredCommandIds.has(id)) {
+          throw new Error(`plugin local.multi-harness-hub registered undeclared command ${id}`);
+        }
+        commands.set(id, fn);
+      },
     },
     events: {
-      on: (name, fn) => events.set(name, fn),
+      on: (name, fn) => {
+        if (!declaredEventNames.has(name)) {
+          throw new Error(`plugin local.multi-harness-hub subscribed to undeclared event ${name}`);
+        }
+        events.set(name, fn);
+      },
     },
   };
 
@@ -306,6 +332,8 @@ test("Bundled orca-plugin/main.mjs activates in ESM, tracks Orca panes, edits wo
   assert.equal(panelHandlers.has("hub.sessionsRequest"), true);
   assert.equal(commands.has("hub.refresh"), true);
   assert.equal(commands.has("hub.syncMcp"), true);
+  assert.equal(commands.has("hub.toggleThemeSkin"), false);
+  assert.deepEqual([...commands.keys()].sort(), [...declaredCommandIds].sort());
   assert.equal(statusUpdates.at(-1)?.text, "Hub · 1 live");
 
   // 1) Nexus 初始化返回包含 3 个工作流步骤与 2 个实时 Orca 终端面板的快照（且满足严格 JsonValue）

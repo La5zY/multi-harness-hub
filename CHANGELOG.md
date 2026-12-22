@@ -2,6 +2,10 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.8.10] - 2026-12-23
+
+- **Fixed Orca `trusted-worker` Crash Loop (`registered undeclared command hub.toggleThemeSkin`)**: Removed the leftover `orca.commands.register("hub.toggleThemeSkin")` call in `orca/host/workerCore.js` after `Liquid Glass` theme separation in `v2.8.8` retired `hub.toggleThemeSkin` from `orca-plugin.json` `contributes.commands`, eliminating Orca's fatal undeclared-command worker termination (`Stopped after an error — It kept crashing`). Hardened `test/orca/orcaPlugin.test.js` `mockOrca` to strictly enforce `orca-plugin.json` declaration parity across `commands.register`, `events.on`, and `statusBar.update`.
+
 ## [2.8.9] - 2026-12-23
 
 - **Retired Redundant Orca `AI Agent Vault` (`vault`) & Unified 100% Full-History Global Omni-Search (`⌘K` / `⌥⌘P`)**: Hides Orca's redundant right-activity-bar `vault` icon and `ai-vault` panel while `Multi-Harness Hub` is active (auto-closing the right sidebar onto native `Explorer` whenever `rightSidebarTab === "vault"` and restoring `vault` in `0ms` on plugin disable). Upgrades the native Rust `mhh-engine` search core (`sqlite_proto.rs` + `search.rs`) to ingest Orca's `ai-vault/session-search.sqlite` (`sessions` union including secondary `agy-sessions/*` accounts, custom `codex_home`, branch, message counts, and archived worktrees, filtered by `deleted-sessions.json` tombstones and subagent prefixes), query `messages_fts` + parameterized CJK `LIKE` across Turn #1..#600+ in `< 0.5ms`, extract clean human prose from JSONL logs, and index centralized Hub memory buckets (`~/.multi-harness-hub/project-memory/*`) alongside distilled 3D Tesseract session memories (`~/.multi-harness-hub/session-groups.json`).
