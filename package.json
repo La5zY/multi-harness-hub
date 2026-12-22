@@ -2,7 +2,7 @@
   "name": "multi-harness-hub",
   "displayName": "Multi-Harness Hub (Antigravity · Codex · Claude)",
   "description": "Organize Codex, Claude Code and Antigravity chats by project in VS Code. Browse shared files, review changes and carry decisions between assistants.",
-  "version": "2.8.6",
+  "version": "2.8.7",
   "publisher": "open-harness",
   "license": "MIT",
   "repository": {
@@ -163,12 +163,12 @@
       },
       {
         "command": "harnessHub.openWelcome",
-        "title": "Harness Hub: Open Nexus Flight Deck & AI Briefing",
-        "icon": "$(pulse)"
+        "title": "Harness Hub: Open AI Briefing & Papers with Code",
+        "icon": "$(globe)"
       },
       {
         "command": "harnessHub.orchestrateAgents",
-        "title": "Harness Hub: Focus Nexus Multi-Agent Flight Deck",
+        "title": "Harness Hub: Quick Orchestrate & Omni-Search",
         "icon": "$(sparkle)"
       },
       {
@@ -367,7 +367,7 @@
         "harnessHub.showWelcomeOnStartup": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically show the Nexus Multi-Agent Flight Deck & Global AI Briefing in the center pane when VS Code has zero open code editors."
+          "description": "Automatically show the Global AI Briefing & Papers with Code desk in the center pane when VS Code has zero open code editors."
         },
         "harnessHub.customFeeds": {
           "type": "array",

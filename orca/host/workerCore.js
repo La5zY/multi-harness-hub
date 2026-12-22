@@ -2177,10 +2177,20 @@ function createOrcaHubController(orca, options = {}) {
       }
 
       case "syncHostUiContext": {
+        const cleanTokens = {};
+        if (msg.hostTokens && typeof msg.hostTokens === "object") {
+          for (const k of ["bg", "sidebar", "card", "popover", "fg", "muted", "primary", "border"]) {
+            if (typeof msg.hostTokens[k] === "string" && msg.hostTokens[k].trim()) {
+              cleanTokens[k] = msg.hostTokens[k].trim().slice(0, 80);
+            }
+          }
+        }
         const uiCtx = {
           colorScheme: msg.colorScheme === "light" ? "light" : msg.colorScheme === "dark" ? "dark" : "",
+          skinMode: msg.skinMode === "adaptive" ? "adaptive" : msg.skinMode === "liquid-glass" ? "liquid-glass" : "",
+          ...(Object.keys(cleanTokens).length > 0 ? { hostTokens: cleanTokens } : {}),
           lang: typeof msg.lang === "string" ? (msg.lang.toLowerCase().startsWith("zh") ? "zh" : "en") : "",
-          tab: msg.tab === "briefing" ? "briefing" : msg.tab === "nexus" ? "nexus" : "",
+          tab: msg.unifiedEmbed ? "briefing" : msg.tab === "briefing" ? "briefing" : msg.tab === "nexus" ? "nexus" : "",
           unifiedEmbed: Boolean(msg.unifiedEmbed),
           openProjectPicker: Boolean(msg.openProjectPicker),
           at: Date.now(),

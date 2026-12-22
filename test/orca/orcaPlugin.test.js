@@ -5124,4 +5124,52 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   assert.match(prismClientSrc, /#mhh-orca-omni-backdrop\s*\{[\s\S]*?align-items:\s*center;/);
   assert.match(prismClientSrc, /className\s*=\s*"mhh-omni-grip"/);
   assert.match(prismClientSrc, /mhh-orca-wb-flow-popover/);
+
+  // 7) v2.8.7 Theme decoupling, Pure Right-Sidebar Briefing, Native In-Card Workspace Board Workflow Projection, and De-Boxing contracts
+  assert.match(prismClientSrc, /function resolveHostThemeProfile\(/);
+  assert.match(prismClientSrc, /html\[data-mhh-prism-optics="1"\]\[data-mhh-theme="dark"\]\s+\[data-app-left-column\]/);
+  assert.doesNotMatch(
+    prismClientSrc,
+    /html\.dark\s+\[data-app-left-column\]\s*\{/,
+    "Outer Orca columns must NEVER override non-Prism dark themes via html.dark"
+  );
+  assert.match(prismClientSrc, /--mhh-surface-bg:\s*var\(--editor-surface,\s*var\(--background/);
+  assert.match(prismClientSrc, /window\.api\?\.settings\?\.onChanged/);
+  assert.match(prismClientSrc, /projectedBoardPaneKeys/);
+  assert.match(prismClientSrc, /st\.setAgentStatus\(/);
+  assert.doesNotMatch(prismClientSrc, /function renderUnifiedVaultSegBar\(/);
+  assert.doesNotMatch(prismClientSrc, /function renderWorkspaceBoardWorkflowRibbon\(/);
+
+  const nexusHtmlSrc = fs.readFileSync(path.join(__dirname, "../../orca/panel/nexus.html"), "utf8");
+  assert.match(nexusHtmlSrc, /data-orca-briefing-only="1"/);
+  assert.doesNotMatch(nexusHtmlSrc, /id="nexusView"/);
+
+  const bridgeJsSrc = fs.readFileSync(path.join(__dirname, "../../orca/panel/orcaNexusBridge.js"), "utf8");
+  assert.match(bridgeJsSrc, /PRISM_OPTIC_BG_HEXES/);
+
+  const dashJsSrc = fs.readFileSync(path.join(__dirname, "../../media/nexusDashboard.js"), "utf8");
+  assert.doesNotMatch(dashJsSrc, /renderBentoDeck/);
+
+  // Verify workerCore syncHostUiContext preserves skinMode and hostTokens
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const mockCtrl = createOrcaHubController(
+    { invoke: async () => ({}), events: { on: () => () => {} } },
+    { baseHome: tmpHome, allowOrcaCli: false }
+  );
+  try {
+    const syncRes = await mockCtrl.handleNexusMessage({
+      type: "syncHostUiContext",
+      colorScheme: "dark",
+      skinMode: "adaptive",
+      hostTokens: { bg: "#282c34", sidebar: "#21252b", fg: "#abb2bf", border: "#3e4452" },
+      lang: "zh",
+      tab: "nexus",
+      unifiedEmbed: true,
+    });
+    assert.equal(syncRes.hostUiContext?.skinMode, "adaptive");
+    assert.equal(syncRes.hostUiContext?.hostTokens?.bg, "#282c34");
+    assert.equal(syncRes.hostUiContext?.tab, "briefing", "Unified right-sidebar embed must clamp tab to briefing");
+  } finally {
+    mockCtrl.dispose();
+  }
 });

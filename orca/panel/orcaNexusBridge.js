@@ -12,12 +12,14 @@
   const STORAGE_KEY = SURFACE === "sidebar" ? "mhh:orca:sidebarState" : "mhh:orca:nexusState";
   if (SURFACE === "nexus") {
     try {
-      const prev = JSON.parse(window.localStorage?.getItem("mhh:welcomeUiState") || "null");
-      if (!prev || prev.mode !== "briefing") {
-        window.localStorage?.setItem(
-          "mhh:welcomeUiState",
-          JSON.stringify({ ...(prev || {}), mode: "briefing" })
-        );
+      for (const storageKey of [STORAGE_KEY, "mhh:welcomeUiState"]) {
+        const prev = JSON.parse(window.localStorage?.getItem(storageKey) || "null");
+        if (!prev || prev.mode !== "briefing") {
+          window.localStorage?.setItem(
+            storageKey,
+            JSON.stringify({ ...(prev || {}), mode: "briefing" })
+          );
+        }
       }
     } catch {}
   }
@@ -241,14 +243,23 @@
     return null;
   }
 
+  const PRISM_OPTIC_BG_HEXES = new Set([
+    "#14171d",
+    "#14171e",
+    "#0c0e13",
+    "#f5f8fe",
+    "#f4f7fd",
+    "#f3f6fd",
+  ]);
+
   let latchedHostScheme = "";
   try {
     const qTheme = new URLSearchParams(window.location.search || "").get("theme");
     if (qTheme === "light" || qTheme === "dark") latchedHostScheme = qTheme;
   } catch {}
 
-  // [ZH] 准确解析 Orca 当前深浅色主题（覆盖手动切浅色时移除 `.dark` 且 `--background` 变亮、但系统仍为深色的场景）
-  // [EN] Accurately resolve active Orca Light/Dark theme across explicit events, HTML attributes, and `--background` luminance
+  // [ZH] 0ms 准确解析 Orca 当前主题与原生语义令牌（仅在 Liquid Glass 主题下开启雾光网格，其余任意主题 0ms 原生承接宿主色板）
+  // [EN] 0ms resolution of Orca's active theme & semantic tokens (Liquid Glass optics only on Liquid Glass themes; 0ms native adaptation on all others)
   function applyThemeScheme(explicitScheme) {
     if (explicitScheme === "light" || explicitScheme === "dark") {
       latchedHostScheme = explicitScheme;
@@ -257,12 +268,34 @@
     if (explicitScheme === "light") isLight = true;
     else if (explicitScheme === "dark") isLight = false;
 
-    if (isLight === null) {
-      try {
-        const rootStyle = getComputedStyle(document.documentElement);
-        const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+    try {
+      const rootEl = document.documentElement;
+      const rootStyle = getComputedStyle(rootEl);
+      const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+      const rawBg = String(rootStyle.getPropertyValue("--background") || "").trim();
+      for (const [cssProp, hostVar] of [
+        ["--background", "--mhh-host-bg"],
+        ["--sidebar", "--mhh-host-sidebar"],
+        ["--card", "--mhh-host-card"],
+        ["--popover", "--mhh-host-popover"],
+        ["--foreground", "--mhh-host-fg"],
+        ["--muted-foreground", "--mhh-host-muted"],
+        ["--primary", "--mhh-host-primary"],
+        ["--border", "--mhh-host-border"],
+      ]) {
+        const val = String(rootStyle.getPropertyValue(cssProp) || "").trim();
+        if (val) rootEl.style.setProperty(hostVar, val);
+      }
+      if (rawBg && document.body) {
+        const normBg = rawBg.toLowerCase();
+        const nextSkin = PRISM_OPTIC_BG_HEXES.has(normBg) ? "liquid-glass" : "adaptive";
+        if (document.body.dataset.hubSkin !== nextSkin) {
+          document.body.dataset.hubSkin = nextSkin;
+        }
+      }
+      if (isLight === null) {
         const candidates = [
-          rootStyle.getPropertyValue("--background"),
+          rawBg,
           rootStyle.getPropertyValue("--sidebar"),
           rootStyle.getPropertyValue("--orca-background"),
           rootStyle.getPropertyValue("--orca-sidebar"),
@@ -276,8 +309,8 @@
             break;
           }
         }
-      } catch {}
-    }
+      }
+    } catch {}
 
     if (isLight === null) {
       const rootCl = document.documentElement?.classList;
@@ -1176,7 +1209,14 @@
     if (typeof ctx.unifiedEmbed === "boolean") {
       document.body.classList.toggle("is-unified-vault-embed", ctx.unifiedEmbed);
     }
-    if ((ctx.tab === "nexus" || ctx.tab === "briefing") && ctx.tab !== lastSyncedTab) {
+    if (SURFACE === "nexus") {
+      lastSyncedTab = "briefing";
+      if (typeof window.__MHH_FORCE_BRIEFING_MODE__ === "function") {
+        window.__MHH_FORCE_BRIEFING_MODE__();
+      } else {
+        document.getElementById("modeBriefingBtn")?.click();
+      }
+    } else if ((ctx.tab === "nexus" || ctx.tab === "briefing") && ctx.tab !== lastSyncedTab) {
       lastSyncedTab = ctx.tab;
       const btnId = ctx.tab === "briefing" ? "modeBriefingBtn" : "modeNexusBtn";
       document.getElementById(btnId)?.click();
@@ -1272,15 +1312,11 @@
   window.addEventListener("message", (ev) => {
     const d = ev?.data;
     if (!d || typeof d !== "object") return;
-    if (d.type === "mhh:hostTheme" && (d.colorScheme === "light" || d.colorScheme === "dark")) {
-      const wantLight = d.colorScheme === "light";
-      if (document.documentElement.classList.contains("light") !== wantLight) {
-        document.documentElement.classList.toggle("light", wantLight);
+    if (d.type === "mhh:hostTheme") {
+      applyHostUiContext(d);
+      if (d.colorScheme === "light" || d.colorScheme === "dark") {
+        applyThemeScheme(d.colorScheme);
       }
-      if (document.documentElement.classList.contains("dark") === wantLight) {
-        document.documentElement.classList.toggle("dark", !wantLight);
-      }
-      applyThemeScheme(d.colorScheme);
     } else if (d.type === "mhh:hostLocale" && typeof d.lang === "string") {
       const norm = d.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
       if (document.documentElement.lang !== norm) document.documentElement.lang = norm;
@@ -1318,8 +1354,15 @@
     });
     obs.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "data-theme", "data-mhh-theme", "lang", "data-mhh-lang"],
+      attributeFilter: ["class", "data-theme", "data-mhh-theme", "lang", "data-mhh-lang", "style"],
     });
+    if (document.head) {
+      new MutationObserver(() => applyThemeScheme()).observe(document.head, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
   }
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void pollChanges(false);

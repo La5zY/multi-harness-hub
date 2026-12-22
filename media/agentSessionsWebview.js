@@ -1617,8 +1617,8 @@
     const toolEntries = [
       {
         icon: ICONS.home,
-        label: "Nexus Dashboard & AI Briefing",
-        sub: "Open center command deck · ⌥⌘H",
+        label: "AI Briefing & Papers with Code",
+        sub: "Open editorial AI briefing · ⌥⌘H",
         onClick: () => vscode.postMessage({ type: "openWelcome" }),
       },
     ];

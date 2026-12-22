@@ -85,49 +85,124 @@
     return null;
   }
 
-  function detectColorScheme() {
+  let cachedOrcaThemeSettings = null;
+  try {
+    if (typeof window.api?.settings?.getSync === "function") {
+      cachedOrcaThemeSettings = window.api.settings.getSync();
+    } else if (typeof window.api?.settings?.get === "function") {
+      void Promise.resolve(window.api.settings.get())
+        .then((s) => {
+          if (s && typeof s === "object") {
+            cachedOrcaThemeSettings = s;
+            if (typeof broadcastHostTheme === "function") broadcastHostTheme();
+          }
+        })
+        .catch(() => {});
+    }
+  } catch {}
+
+  const PRISM_OPTIC_BG_HEXES = new Set([
+    "#14171d",
+    "#14171e",
+    "#0c0e13",
+    "#f5f8fe",
+    "#f4f7fd",
+    "#f3f6fd",
+  ]);
+
+  function resolveHostThemeProfile() {
     const root = document.documentElement;
+    let scheme = "dark";
+    let rawBg = "";
+    const hostTokens = {};
     if (root) {
       try {
         const cs = getComputedStyle(root);
+        rawBg = String(cs.getPropertyValue("--background") || "").trim();
+        for (const [k, cssProp] of [
+          ["bg", "--background"],
+          ["sidebar", "--sidebar"],
+          ["card", "--card"],
+          ["popover", "--popover"],
+          ["fg", "--foreground"],
+          ["muted", "--muted-foreground"],
+          ["primary", "--primary"],
+          ["border", "--border"],
+        ]) {
+          const val = String(cs.getPropertyValue(cssProp) || "").trim();
+          if (val) hostTokens[k] = val;
+        }
+        let detected = null;
         for (const prop of ["--background", "--sidebar", "--orca-background", "--orca-sidebar"]) {
           const lum = computeHostColorLuminance(cs.getPropertyValue(prop));
           if (lum !== null) {
-            const scheme = lum > 0.52 ? "light" : "dark";
-            if (root.dataset.mhhTheme !== scheme) root.dataset.mhhTheme = scheme;
-            return scheme;
+            detected = lum > 0.52 ? "light" : "dark";
+            break;
           }
         }
-        const bgLum = computeHostColorLuminance(cs.backgroundColor);
-        if (bgLum !== null) {
-          const scheme = bgLum > 0.52 ? "light" : "dark";
-          if (root.dataset.mhhTheme !== scheme) root.dataset.mhhTheme = scheme;
-          return scheme;
+        if (!detected) {
+          const bgLum = computeHostColorLuminance(cs.backgroundColor);
+          if (bgLum !== null) detected = bgLum > 0.52 ? "light" : "dark";
         }
-        if (document.body) {
+        if (!detected && document.body) {
           const bodyLum = computeHostColorLuminance(getComputedStyle(document.body).backgroundColor);
-          if (bodyLum !== null) {
-            const scheme = bodyLum > 0.52 ? "light" : "dark";
-            if (root.dataset.mhhTheme !== scheme) root.dataset.mhhTheme = scheme;
-            return scheme;
-          }
+          if (bodyLum !== null) detected = bodyLum > 0.52 ? "light" : "dark";
         }
+        if (!detected) {
+          const cl = root.classList;
+          if (cl?.contains("light") || root.dataset?.theme === "light") detected = "light";
+          else if (cl?.contains("dark") || root.dataset?.theme === "dark") detected = "dark";
+        }
+        scheme =
+          detected ||
+          (window.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "light" : "dark");
       } catch {}
-      const cl = root.classList;
-      if (cl?.contains("light") || root.dataset?.theme === "light") {
-        if (root.dataset.mhhTheme !== "light") root.dataset.mhhTheme = "light";
-        return "light";
+    }
+
+    let settings = cachedOrcaThemeSettings;
+    try {
+      if (typeof window.api?.settings?.getSync === "function") {
+        settings = window.api.settings.getSync() || settings;
+        cachedOrcaThemeSettings = settings;
       }
-      if (cl?.contains("dark") || root.dataset?.theme === "dark") {
-        if (root.dataset.mhhTheme !== "dark") root.dataset.mhhTheme = "dark";
-        return "dark";
+    } catch {}
+
+    let isPrismOptics = false;
+    const normBg = rawBg.toLowerCase();
+    if (settings && typeof settings === "object") {
+      const selectedThemeId = String(
+        (scheme === "light"
+          ? settings.pluginAppThemeLight ?? settings.pluginAppTheme
+          : settings.pluginAppThemeDark ?? settings.pluginAppTheme) || ""
+      );
+      const wantsLiquidGlass = /liquid-glass-(?:dark|light)/i.test(selectedThemeId);
+      const bgMatchesPrismOrUnset = !normBg || PRISM_OPTIC_BG_HEXES.has(normBg);
+      isPrismOptics = Boolean(wantsLiquidGlass && bgMatchesPrismOrUnset);
+    } else if (normBg && PRISM_OPTIC_BG_HEXES.has(normBg)) {
+      isPrismOptics = true;
+    }
+
+    if (root) {
+      if (root.dataset.mhhTheme !== scheme) root.dataset.mhhTheme = scheme;
+      if (isPrismOptics) {
+        if (root.dataset.mhhPrismOptics !== "1") root.dataset.mhhPrismOptics = "1";
+      } else if (root.dataset.mhhPrismOptics) {
+        delete root.dataset.mhhPrismOptics;
       }
     }
-    const fallback = window.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "light" : "dark";
-    if (root && root.dataset.mhhTheme !== fallback) root.dataset.mhhTheme = fallback;
-    return fallback;
+
+    return {
+      colorScheme: scheme,
+      skinMode: isPrismOptics ? "liquid-glass" : "adaptive",
+      isPrismOptics,
+      hostTokens,
+    };
   }
-  detectColorScheme();
+
+  function detectColorScheme() {
+    return resolveHostThemeProfile().colorScheme;
+  }
+  resolveHostThemeProfile();
 
   // [ZH] 动态检测 Orca 后台与当前界面语言（优先读取 `<html lang="...">`，兜底识别原生侧栏中文文案与系统语言）
   // [EN] Detect Orca's active backend/UI locale (`<html lang="...">` primary, native sidebar DOM & navigator fallback)
@@ -207,166 +282,95 @@
       --mhh-dot-bg: #12161f;
       --mhh-dot-glow-strong: 0 0 0 1px rgba(255, 255, 255, 0.94), 0 0 6px rgba(15, 23, 42, 0.48), 0 0 12px rgba(15, 23, 42, 0.2);
       --mhh-dot-glow-soft: 0 0 0 1px rgba(255, 255, 255, 0.6), 0 0 2px rgba(15, 23, 42, 0.16);
-      --mhh-border: rgba(76, 98, 148, 0.14);
-      --mhh-hover: rgba(69, 94, 148, 0.072);
-      --mhh-fg: #121c2e;
-      --mhh-muted: #465672;
-      --mhh-surface-bg: #f5f8fe;
+      --mhh-border: var(--border, rgba(76, 98, 148, 0.14));
+      --mhh-hover: color-mix(in srgb, var(--foreground, #121c2e) 6%, transparent);
+      --mhh-fg: var(--foreground, #121c2e);
+      --mhh-muted: var(--muted-foreground, #465672);
+      --mhh-surface-bg: var(--editor-surface, var(--background, #ffffff));
+      --mhh-sidebar-bg: var(--worktree-sidebar, var(--sidebar, var(--background, #f5f8fe)));
+      --mhh-card-bg: var(--card, var(--sidebar, #ffffff));
+      --mhh-popover-bg: var(--popover, var(--card, #ffffff));
+      --mhh-accent: var(--primary, #2563eb);
     }
     html[data-mhh-theme="dark"],
     html.dark {
       --mhh-dot-bg: #ffffff;
       --mhh-dot-glow-strong: 0 0 5px rgba(255, 255, 255, 0.92), 0 0 11px rgba(255, 255, 255, 0.4);
       --mhh-dot-glow-soft: 0 0 2px rgba(255, 255, 255, 0.26), 0 0 4px rgba(255, 255, 255, 0.1);
-      --mhh-border: rgba(255, 255, 255, 0.095);
-      --mhh-hover: rgba(255, 255, 255, 0.056);
-      --mhh-fg: #eef3fb;
-      --mhh-muted: #b1c0d6;
-      --mhh-surface-bg: #14171d;
+      --mhh-border: var(--border, rgba(255, 255, 255, 0.095));
+      --mhh-hover: color-mix(in srgb, var(--foreground, #eef3fb) 6.5%, transparent);
+      --mhh-fg: var(--foreground, #eef3fb);
+      --mhh-muted: var(--muted-foreground, #b1c0d6);
+      --mhh-surface-bg: var(--editor-surface, var(--background, #14171d));
+      --mhh-sidebar-bg: var(--worktree-sidebar, var(--sidebar, var(--background, #171717)));
+      --mhh-card-bg: var(--card, var(--sidebar, #171717));
+      --mhh-popover-bg: var(--popover, var(--card, #1c1f26));
+      --mhh-accent: var(--primary, #60a5fa);
     }
 
-    /* ---- 1. Obsidian Prism 1:1 Optical Layer Across All Native Orca Surfaces (Smoked Storm-Slate & Pewter Upper Mist + 180deg Twilight Depth + 44px Micro-Grid in Dark; Glacier Periwinkle Mist in Light) ---- */
-    html[data-mhh-theme="dark"] [data-app-left-column],
-    html.dark [data-app-left-column] {
+    /* ---- 1. Decoupled Obsidian/Glacier Prism Optical Layer: ONLY active when Liquid Glass Dark/Light is selected (html[data-mhh-prism-optics="1"]); all other themes render 100% native Orca colors! ---- */
+    html[data-mhh-prism-optics="1"][data-mhh-theme="dark"] [data-app-left-column] {
       background-color: #14171e !important;
       background-image:
-        radial-gradient(96% 52% at 18% 0%, rgba(92, 112, 146, 0.42) 0%, transparent 74%),
-        radial-gradient(76% 44% at 88% 10%, rgba(108, 114, 132, 0.25) 0%, transparent 70%),
-        linear-gradient(180deg, rgba(44, 52, 66, 0.54) 0%, rgba(24, 28, 36, 0.64) 52%, rgba(15, 17, 22, 0.82) 100%),
-        linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px) !important;
-      background-size: 100% 100%, 100% 100%, 100% 100%, 42px 42px, 42px 42px !important;
-      border-right: 1px solid rgba(255, 255, 255, 0.082) !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085) !important;
+        radial-gradient(96% 52% at 18% 0%, rgba(92, 112, 146, 0.38) 0%, transparent 74%),
+        linear-gradient(180deg, rgba(44, 52, 66, 0.48) 0%, rgba(24, 28, 36, 0.62) 52%, rgba(15, 17, 22, 0.8) 100%),
+        linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px) !important;
+      background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px !important;
+      border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
     }
-    html[data-mhh-theme="dark"] [data-workspace-shell-content],
-    html.dark [data-workspace-shell-content],
-    html[data-mhh-theme="dark"] #mhh-orca-thread-inspector,
-    html.dark #mhh-orca-thread-inspector,
-    html[data-mhh-theme="dark"] [data-right-sidebar-open],
-    html.dark [data-right-sidebar-open] {
+    html[data-mhh-prism-optics="1"][data-mhh-theme="dark"] [data-workspace-shell-content],
+    html[data-mhh-prism-optics="1"][data-mhh-theme="dark"] #mhh-orca-thread-inspector,
+    html[data-mhh-prism-optics="1"][data-mhh-theme="dark"] [data-right-sidebar-open] {
       background-color: #14171e !important;
       background-image:
-        radial-gradient(74% 52% at 20% 0%, rgba(92, 112, 146, 0.40) 0%, transparent 74%),
-        radial-gradient(62% 48% at 78% 7%, rgba(108, 114, 132, 0.26) 0%, transparent 70%),
-        linear-gradient(180deg, rgba(46, 54, 68, 0.50) 0%, rgba(24, 28, 36, 0.56) 52%, rgba(15, 17, 22, 0.78) 100%),
-        linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px) !important;
-      background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085) !important;
+        radial-gradient(74% 52% at 20% 0%, rgba(92, 112, 146, 0.36) 0%, transparent 74%),
+        linear-gradient(180deg, rgba(46, 54, 68, 0.46) 0%, rgba(24, 28, 36, 0.56) 52%, rgba(15, 17, 22, 0.78) 100%),
+        linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px) !important;
+      background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
     }
-    html[data-mhh-theme="dark"] [data-right-sidebar-open],
-    html.dark [data-right-sidebar-open] {
-      border-left: 1px solid rgba(255, 255, 255, 0.082) !important;
-    }
-    html[data-mhh-theme="light"] [data-app-left-column],
-    html.light [data-app-left-column] {
+    html[data-mhh-prism-optics="1"][data-mhh-theme="light"] [data-app-left-column] {
       background-color: #f3f6fd !important;
       background-image:
-        radial-gradient(92% 54% at 88% 14%, rgba(140, 166, 220, 0.34) 0%, transparent 72%),
-        radial-gradient(84% 52% at 12% 78%, rgba(142, 165, 214, 0.28) 0%, transparent 72%),
+        radial-gradient(92% 54% at 88% 14%, rgba(140, 166, 220, 0.3) 0%, transparent 72%),
         linear-gradient(180deg, rgba(255, 255, 255, 0.76) 0%, rgba(235, 241, 252, 0.64) 100%),
-        linear-gradient(to right, rgba(78, 106, 166, 0.042) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(78, 106, 166, 0.042) 1px, transparent 1px) !important;
-      background-size: 100% 100%, 100% 100%, 100% 100%, 42px 42px, 42px 42px !important;
+        linear-gradient(to right, rgba(78, 106, 166, 0.036) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(78, 106, 166, 0.036) 1px, transparent 1px) !important;
+      background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px !important;
       border-right: 1px solid rgba(84, 108, 162, 0.13) !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
     }
-    html[data-mhh-theme="light"] [data-workspace-shell-content],
-    html.light [data-workspace-shell-content],
-    html[data-mhh-theme="light"] #mhh-orca-thread-inspector,
-    html.light #mhh-orca-thread-inspector,
-    html[data-mhh-theme="light"] [data-right-sidebar-open],
-    html.light [data-right-sidebar-open] {
+    html[data-mhh-prism-optics="1"][data-mhh-theme="light"] [data-workspace-shell-content],
+    html[data-mhh-prism-optics="1"][data-mhh-theme="light"] #mhh-orca-thread-inspector,
+    html[data-mhh-prism-optics="1"][data-mhh-theme="light"] [data-right-sidebar-open] {
       background-color: #f4f7fd !important;
       background-image:
-        radial-gradient(68% 54% at 86% 14%, rgba(140, 166, 220, 0.34) 0%, transparent 72%),
-        radial-gradient(60% 54% at 14% 80%, rgba(142, 165, 214, 0.28) 0%, transparent 72%),
+        radial-gradient(68% 54% at 86% 14%, rgba(140, 166, 220, 0.3) 0%, transparent 72%),
         linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(236, 242, 253, 0.64) 100%),
-        linear-gradient(to right, rgba(78, 106, 166, 0.04) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(78, 106, 166, 0.04) 1px, transparent 1px) !important;
-      background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
+        linear-gradient(to right, rgba(78, 106, 166, 0.036) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(78, 106, 166, 0.036) 1px, transparent 1px) !important;
+      background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
     }
-    html[data-mhh-theme="light"] [data-right-sidebar-open],
-    html.light [data-right-sidebar-open] {
-      border-left: 1px solid rgba(84, 108, 162, 0.13) !important;
-    }
-    /* Keep inner column wrappers, empty-stage welcome canvas & titlebars transparent so upper y=0 twilight mist shines unbroken */
-    .titlebar-left,
-    .titlebar-right,
-    [data-workspace-shell-content] .titlebar,
-    [data-workspace-shell-content] .tab-group-canvas,
-    [data-workspace-shell-content] .bg-app-canvas,
-    [data-workspace-shell-content] [data-native-chat-root],
-    [data-workspace-shell-content] .bg-chat-canvas,
-    [data-workspace-shell-content] > .bg-background,
-    [data-app-page-column] > :not(.terminal-pane-root):not(#mhh-orca-thread-inspector):not(#mhh-orca-stage-drop-halo),
-    [data-left-column-list],
-    [data-sidebar-content-shell],
-    [data-sidebar-content-shell] .bg-worktree-sidebar,
-    [data-sidebar-content-shell] [data-repo-header-actions],
-    [data-sidebar-tinted],
-    [data-worktree-sidebar],
-    [data-app-page-column],
-    [data-right-sidebar-panel-column],
-    [data-right-sidebar-panel-card],
-    [data-right-sidebar-panel],
-    [data-right-sidebar-panel] .bg-sidebar,
-    [data-right-sidebar-panel] .bg-background {
+    html[data-mhh-prism-optics="1"] .titlebar-left,
+    html[data-mhh-prism-optics="1"] .titlebar-right,
+    html[data-mhh-prism-optics="1"] [data-workspace-shell-content] .titlebar,
+    html[data-mhh-prism-optics="1"] [data-workspace-shell-content] .tab-group-canvas,
+    html[data-mhh-prism-optics="1"] [data-workspace-shell-content] .bg-app-canvas,
+    html[data-mhh-prism-optics="1"] [data-workspace-shell-content] [data-native-chat-root],
+    html[data-mhh-prism-optics="1"] [data-workspace-shell-content] .bg-chat-canvas,
+    html[data-mhh-prism-optics="1"] [data-workspace-shell-content] > .bg-background,
+    html[data-mhh-prism-optics="1"] [data-left-column-list],
+    html[data-mhh-prism-optics="1"] [data-sidebar-content-shell],
+    html[data-mhh-prism-optics="1"] [data-sidebar-content-shell] .bg-worktree-sidebar,
+    html[data-mhh-prism-optics="1"] [data-sidebar-tinted],
+    html[data-mhh-prism-optics="1"] [data-worktree-sidebar],
+    html[data-mhh-prism-optics="1"] [data-app-page-column],
+    html[data-mhh-prism-optics="1"] [data-right-sidebar-panel-column],
+    html[data-mhh-prism-optics="1"] [data-right-sidebar-panel-card],
+    html[data-mhh-prism-optics="1"] [data-right-sidebar-panel] {
       background-color: transparent !important;
       background-image: none !important;
       box-shadow: none !important;
-    }
-    html[data-mhh-theme="dark"] [data-app-left-column] nav[class*="group/rail"],
-    html.dark [data-app-left-column] nav[class*="group/rail"] {
-      background: rgba(10, 13, 19, 0.16) !important;
-      border-right: 1px solid rgba(255, 255, 255, 0.068) !important;
-      box-shadow: none !important;
-    }
-    html[data-mhh-theme="light"] [data-app-left-column] nav[class*="group/rail"],
-    html.light [data-app-left-column] nav[class*="group/rail"] {
-      background: rgba(255, 255, 255, 0.34) !important;
-      border-right: 1px solid rgba(84, 108, 162, 0.11) !important;
-      box-shadow: none !important;
-    }
-    /* Liquid Glass specular search field in Left Sidebar */
-    html[data-mhh-theme="dark"] [data-sidebar-content-shell] button[class*="bg-worktree-sidebar-foreground"],
-    html.dark [data-sidebar-content-shell] button[class*="bg-worktree-sidebar-foreground"] {
-      background: linear-gradient(180deg, rgba(46, 55, 70, 0.56) 0%, rgba(25, 30, 40, 0.68) 100%) !important;
-      border: 1px solid rgba(255, 255, 255, 0.115) !important;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.095) !important;
-    }
-    html[data-mhh-theme="light"] [data-sidebar-content-shell] button[class*="bg-worktree-sidebar-foreground"],
-    html.light [data-sidebar-content-shell] button[class*="bg-worktree-sidebar-foreground"] {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(244, 248, 255, 0.86) 100%) !important;
-      border: 1px solid rgba(84, 108, 162, 0.17) !important;
-      box-shadow: 0 2px 6px rgba(28, 42, 72, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.98) !important;
-    }
-    html[data-mhh-theme="dark"] [data-worktree-sticky-header],
-    html.dark [data-worktree-sticky-header] {
-      background: rgba(24, 28, 37, 0.72) !important;
-      backdrop-filter: blur(12px);
-    }
-    html[data-mhh-theme="light"] [data-worktree-sticky-header],
-    html.light [data-worktree-sticky-header] {
-      background: rgba(244, 247, 253, 0.82) !important;
-      backdrop-filter: blur(12px);
-    }
-
-    /* Symbiotic Liquid Glass & Native Orca Cards + Replace ALL jarring green status dots with Pure Crystal-White / Obsidian-Core 2.1s Breathing Dots */
-    html[data-mhh-theme="dark"] [data-worktree-card-surface="true"],
-    html.dark [data-worktree-card-surface="true"] {
-      background: linear-gradient(180deg, rgba(36, 42, 54, 0.72), rgba(24, 28, 37, 0.8)) !important;
-      border: 1px solid rgba(255, 255, 255, 0.095) !important;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
-      backdrop-filter: blur(14px) saturate(155%);
-    }
-    html[data-mhh-theme="light"] [data-worktree-card-surface="true"],
-    html.light [data-worktree-card-surface="true"] {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(244, 248, 255, 0.88)) !important;
-      border: 1px solid rgba(84, 108, 162, 0.16) !important;
-      box-shadow: 0 4px 12px rgba(28, 42, 72, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
     }
     [data-worktree-card-status-slot] .rounded-full,
     [data-worktree-sidebar] .rounded-full[class*="bg-emerald"],
@@ -461,127 +465,11 @@
     [data-right-sidebar-panel] {
       position: relative !important;
     }
-    #mhh-orca-vault-segbar {
-      position: relative;
-      flex: 0 0 34px;
-      width: 100%;
-      height: 34px;
-      z-index: 34;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 0 12px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.082);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.038) 0%, rgba(255, 255, 255, 0.01) 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075);
-      backdrop-filter: blur(12px) saturate(155%);
-      -webkit-backdrop-filter: blur(12px) saturate(155%);
-      box-sizing: border-box;
-    }
-    html[data-mhh-theme="light"] #mhh-orca-vault-segbar,
-    html.light #mhh-orca-vault-segbar {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(245, 248, 254, 0.38) 100%);
-      border-bottom-color: rgba(84, 108, 162, 0.13);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
-    }
-    #mhh-orca-vault-segbar[hidden] {
-      display: none !important;
-    }
-    .mhh-vsb-tabs {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      padding: 2px;
-      border-radius: 8px;
-      border: 1px solid var(--mhh-border);
-      background: rgba(128, 146, 180, 0.08);
-      flex-shrink: 0;
-    }
-    .mhh-vsb-tab {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      height: 22px;
-      padding: 0 8px;
-      border-radius: 6px;
-      border: 0;
-      background: transparent;
-      color: var(--mhh-muted);
-      font: 560 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
-    }
-    .mhh-vsb-tab:hover {
-      color: var(--mhh-fg);
-    }
-    .mhh-vsb-tab.is-active {
-      color: var(--mhh-fg);
-      font-weight: 640;
-      background: rgba(255, 255, 255, 0.11);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-    }
-    html[data-mhh-theme="light"] .mhh-vsb-tab.is-active,
-    html.light .mhh-vsb-tab.is-active {
-      background: #ffffff;
-      box-shadow: 0 1px 3px rgba(28, 42, 72, 0.1);
-    }
-    .mhh-vsb-right {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      min-width: 0;
-    }
-    .mhh-vsb-proj {
-      max-width: 112px;
-      height: 22px;
-      padding: 0 6px;
-      border-radius: 6px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--mhh-fg);
-      font: 580 10.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .mhh-vsb-proj:hover {
-      background: var(--mhh-hover);
-      border-color: var(--mhh-border);
-    }
-    .mhh-nvs-btn {
-      height: 22px;
-      padding: 0 7px;
-      border-radius: 6px;
-      border: 1px solid var(--mhh-border);
-      background: rgba(255, 255, 255, 0.04);
-      color: var(--mhh-fg);
-      font: 580 10.6px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 110ms ease, border-color 110ms ease;
-    }
-    html[data-mhh-theme="light"] .mhh-nvs-btn,
-    html.light .mhh-nvs-btn {
-      background: rgba(255, 255, 255, 0.88);
-    }
-    .mhh-nvs-btn:hover {
-      background: var(--mhh-hover);
-      border-color: rgba(136, 166, 240, 0.38);
-    }
-    .mhh-nvs-btn.is-active {
-      color: #8ab8ff;
-      background: rgba(59, 130, 246, 0.16);
-      border-color: rgba(96, 165, 250, 0.45);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    }
-    html[data-mhh-theme="light"] .mhh-nvs-btn.is-active,
-    html.light .mhh-nvs-btn.is-active {
-      color: #1d4ed8;
-      background: rgba(37, 99, 235, 0.11);
-      border-color: rgba(37, 99, 235, 0.34);
+    /* Hide Orca's uppercase plugin header label ("NEXUS & WORKFLOW" / "BRIEFING") when pure Briefing view is active while keeping the native right-sidebar collapse button */
+    [data-right-sidebar-panel-column]:has([data-right-sidebar-panel][data-mhh-vault-active="1"]) > div:first-child > span:first-child {
+      visibility: hidden !important;
+      width: 0 !important;
+      overflow: hidden !important;
     }
     /* Preserve @tanstack/react-virtual fixed row heights & fix Orca Tailwind v4 flow-root line-clamp overflow inside ai-vault! */
     [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child {
@@ -615,7 +503,7 @@
     html[data-mhh-theme="light"] [data-right-sidebar-panel] [class*="ai-vault"] .sticky.top-0 {
       background-color: #eef3fc !important;
     }
-    [data-right-sidebar-panel][data-mhh-vault-active="1"] > :not(#mhh-orca-vault-segbar):not(#mhh-orca-fused-workflow):not(#mhh-orca-fused-changes):not(#mhh-orca-vault-deck):not(#mhh-orca-explorer-session-drawer) {
+    [data-right-sidebar-panel][data-mhh-vault-active="1"] > :not(#mhh-orca-fused-workflow):not(#mhh-orca-fused-changes):not(#mhh-orca-vault-deck):not(#mhh-orca-explorer-session-drawer) {
       margin-top: 0 !important;
       margin-bottom: 0 !important;
       min-height: 0 !important;
@@ -1543,21 +1431,12 @@
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
-      border-top: 1px solid rgba(148, 172, 214, 0.2);
-      background: linear-gradient(180deg, rgba(16, 20, 28, 0.94) 0%, rgba(12, 15, 22, 0.98) 100%);
-      backdrop-filter: blur(18px) saturate(155%);
-      -webkit-backdrop-filter: blur(18px) saturate(155%);
-      box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.075);
+      border-top: 1px solid var(--mhh-border);
+      background: var(--mhh-card-bg);
       color: var(--mhh-fg);
       font-family: "SF Mono", "JetBrains Mono", Menlo, ui-monospace, monospace;
       pointer-events: auto;
       transition: height 140ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    html[data-mhh-theme="light"] #mhh-orca-right-terminal-dock,
-    html.light #mhh-orca-right-terminal-dock {
-      background: linear-gradient(180deg, rgba(249, 251, 255, 0.96) 0%, rgba(241, 246, 254, 0.98) 100%);
-      border-top-color: rgba(84, 108, 162, 0.18);
-      box-shadow: 0 -6px 18px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
     }
     .mhh-rtd-resizer {
       height: 4px;
@@ -1813,22 +1692,17 @@
       align-items: center;
       justify-content: center;
       gap: 4px;
-      height: 23px;
-      padding: 0 7.5px;
-      border-radius: 6.5px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.058) 0%, rgba(255, 255, 255, 0.024) 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      height: 22px;
+      padding: 0 6.5px;
+      border-radius: 5px;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
       color: var(--mhh-muted);
       font-size: 11px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 110ms ease, border-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
-    }
-    html.light .mhh-nc-chip {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(244, 248, 255, 0.68) 100%);
-      border-color: rgba(84, 108, 162, 0.15);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+      transition: background 110ms ease, color 110ms ease;
     }
     .mhh-nc-chip:hover {
       color: var(--mhh-fg);
@@ -1836,26 +1710,18 @@
     }
     .mhh-nc-chip.is-active {
       color: var(--mhh-fg);
-      font-weight: 590;
-      border-color: rgba(148, 178, 246, 0.38);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.155) 0%, rgba(255, 255, 255, 0.08) 100%);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-    }
-    html.light .mhh-nc-chip.is-active {
-      border-color: rgba(69, 104, 230, 0.28);
-      background: rgba(255, 255, 255, 0.94);
-      box-shadow: 0 1px 3px rgba(36, 56, 98, 0.07);
+      font-weight: 600;
+      background: var(--mhh-hover);
+      box-shadow: none;
     }
     .mhh-nc-chip.is-zero:not(.is-active) {
       opacity: 0.46;
     }
     .mhh-nc-chip[data-filter-harness="codex"].is-active {
-      border-color: rgba(103, 168, 160, 0.42);
-      background: rgba(103, 168, 160, 0.13);
+      background: rgba(16, 163, 127, 0.13);
     }
     .mhh-nc-chip[data-filter-harness="claude"].is-active {
-      border-color: rgba(207, 135, 108, 0.44);
-      background: rgba(207, 135, 108, 0.14);
+      background: rgba(217, 119, 87, 0.14);
     }
     .mhh-oem-svg {
       width: 13px;
@@ -2354,12 +2220,12 @@
       height: min(556px, calc(100vh - 64px));
       display: flex;
       flex-direction: column;
-      border-radius: 17px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: linear-gradient(180deg, rgba(19, 24, 35, 0.96) 0%, rgba(13, 17, 26, 0.97) 100%);
-      box-shadow: 0 28px 72px rgba(2, 6, 23, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-      backdrop-filter: blur(26px) saturate(180%);
-      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      border-radius: 14px;
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-popover-bg);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(22px) saturate(165%);
+      -webkit-backdrop-filter: blur(22px) saturate(165%);
       overflow: hidden;
       color: var(--mhh-fg);
       will-change: transform;
@@ -2367,20 +2233,14 @@
     }
     #mhh-orca-omni-spotlight.is-dragging {
       cursor: grabbing !important;
-      box-shadow: 0 36px 88px rgba(2, 6, 23, 0.76), inset 0 1px 0 rgba(255, 255, 255, 0.18);
-    }
-    html.light #mhh-orca-omni-spotlight,
-    html[data-mhh-theme="light"] #mhh-orca-omni-spotlight {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 250, 255, 0.97) 100%);
-      border-color: rgba(84, 108, 162, 0.22);
-      box-shadow: 0 28px 64px rgba(15, 23, 42, 0.2), inset 0 1px 0 #ffffff;
+      box-shadow: 0 32px 80px rgba(0, 0, 0, 0.56);
     }
     .mhh-omni-top {
       display: flex;
       align-items: center;
       gap: 10px;
       padding: 12px 15px 10px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      border-bottom: 1px solid var(--mhh-border);
       cursor: grab;
     }
     .mhh-omni-top:active {
@@ -2395,54 +2255,39 @@
       pointer-events: none;
     }
 
-    /* De-Boxed Liquid-Glass Orca Workspace Board (Screenshot 3 Integration · Zero Virtualizer Height Delta) */
+    /* Symbiotic De-Boxed Orca Workspace Board (Flush Native-Themed Cards with Live In-Card Workflow & Process Rows) */
     [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *) {
       position: relative;
-      border-radius: 13px !important;
-      border-color: rgba(148, 163, 184, 0.12) !important;
-      background: linear-gradient(180deg, rgba(23, 28, 39, 0.72) 0%, rgba(16, 20, 29, 0.78) 100%) !important;
-      box-shadow: 0 8px 24px rgba(2, 6, 23, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.065) !important;
-      transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+      box-shadow: none !important;
     }
-    [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *):hover {
-      border-color: rgba(136, 166, 240, 0.34) !important;
-      box-shadow: 0 12px 30px rgba(2, 6, 23, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.11) !important;
-    }
-    html.light [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *),
-    html[data-mhh-theme="light"] [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *) {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(245, 248, 255, 0.9) 100%) !important;
-      border-color: rgba(84, 108, 162, 0.16) !important;
-      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.07), inset 0 1px 0 #ffffff !important;
-    }
-    /* Remove nested rectangular boxes inside Workspace Board cards (folder slug pill & inner session strips) */
     [data-worktree-card-surface="true"]:not([data-sidebar-projects-list] *) [class*="border"] {
       border-color: transparent !important;
     }
+    .mhh-wbr-input::placeholder {
+      color: var(--mhh-muted);
+      opacity: 0.72;
+    }
     .mhh-wb-inline-wf {
       position: absolute;
-      top: 9px;
-      right: 36px;
+      top: 8px;
+      right: 34px;
       z-index: 4;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
-      height: 19px;
-      padding: 0 7px;
-      border-radius: 999px;
-      background: rgba(59, 130, 246, 0.13);
-      color: #bfdbfe;
-      font: 580 10px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      gap: 3.5px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 4px;
+      border: 0;
+      background: transparent;
+      color: var(--mhh-muted);
+      font: 560 10px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
       cursor: pointer;
-      transition: background 110ms ease, transform 110ms ease;
+      transition: background 110ms ease, color 110ms ease;
     }
     .mhh-wb-inline-wf:hover {
-      background: rgba(59, 130, 246, 0.24);
-      color: #ffffff;
-    }
-    html.light .mhh-wb-inline-wf,
-    html[data-mhh-theme="light"] .mhh-wb-inline-wf {
-      background: rgba(37, 99, 235, 0.1);
-      color: #1d4ed8;
+      background: var(--mhh-hover);
+      color: var(--mhh-fg);
     }
     .mhh-wb-inline-wf svg {
       width: 11px;
@@ -2454,22 +2299,14 @@
       z-index: 99985;
       width: 286px;
       padding: 10px 12px;
-      border-radius: 13px;
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      background: rgba(16, 20, 30, 0.95);
-      box-shadow: 0 22px 54px rgba(2, 6, 23, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-      backdrop-filter: blur(22px) saturate(175%);
-      -webkit-backdrop-filter: blur(22px) saturate(175%);
+      border-radius: 11px;
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-popover-bg);
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.36);
       color: var(--mhh-fg);
       display: flex;
       flex-direction: column;
-      gap: 6px;
-    }
-    html.light #mhh-orca-wb-flow-popover,
-    html[data-mhh-theme="light"] #mhh-orca-wb-flow-popover {
-      background: rgba(255, 255, 255, 0.97);
-      border-color: rgba(84, 108, 162, 0.2);
-      box-shadow: 0 20px 48px rgba(15, 23, 42, 0.18);
+      gap: 4px;
     }
     #mhh-orca-wb-flow-popover[hidden] {
       display: none !important;
@@ -2812,72 +2649,31 @@
       display: flex;
       flex-direction: column;
       gap: 1.5px;
-      padding: 3.5px 5.5px 4.5px;
+      padding: 3px 4px 4px 6px;
       min-width: 0;
       max-width: 100%;
       box-sizing: border-box;
-      border-radius: 10.5px;
-      border: 1px solid transparent;
+      border-radius: 6px;
+      border: 0;
       background: transparent;
-      transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+      transition: background 140ms ease, box-shadow 140ms ease;
     }
-    /* Screenshot 1 + Screenshot 3 Fusion: Orca compact card proportions wrapped in our signature glowing vendor crescent + 1px crystal highlight */
+    /* De-boxed active project indicator: subtle 2px left vendor accent line + soft 3% surface tint (zero protruding 4-sided card border or drop shadow) */
     .mhh-ut-wt-card.is-active-wt-card {
-      border-color: rgba(96, 165, 250, 0.42);
-      background: linear-gradient(180deg, rgba(30, 41, 64, 0.42) 0%, rgba(20, 26, 38, 0.36) 100%);
-      box-shadow:
-        inset 2.2px 0 0 rgba(96, 165, 250, 0.92),
-        inset 0 1px 0 rgba(255, 255, 255, 0.085),
-        0 3px 12px rgba(8, 15, 32, 0.24);
+      background: color-mix(in srgb, var(--mhh-fg) 3.2%, transparent);
+      box-shadow: inset 2px 0 0 rgba(96, 165, 250, 0.88);
     }
     .mhh-ut-wt-card.is-active-wt-card[data-harness="codex"] {
-      border-color: rgba(52, 211, 153, 0.44);
-      background: linear-gradient(180deg, rgba(16, 52, 44, 0.38) 0%, rgba(16, 28, 28, 0.34) 100%);
-      box-shadow:
-        inset 2.2px 0 0 rgba(52, 211, 153, 0.92),
-        inset 0 1px 0 rgba(255, 255, 255, 0.085),
-        0 3px 12px rgba(6, 24, 18, 0.24);
+      background: color-mix(in srgb, var(--mhh-fg) 3.2%, transparent);
+      box-shadow: inset 2px 0 0 rgba(52, 211, 153, 0.88);
     }
     .mhh-ut-wt-card.is-active-wt-card[data-harness="claude"] {
-      border-color: rgba(217, 119, 87, 0.46);
-      background: linear-gradient(180deg, rgba(54, 34, 36, 0.38) 0%, rgba(26, 21, 28, 0.34) 100%);
-      box-shadow:
-        inset 2.2px 0 0 rgba(217, 119, 87, 0.92),
-        inset 0 1px 0 rgba(255, 255, 255, 0.085),
-        0 3px 12px rgba(24, 12, 10, 0.24);
+      background: color-mix(in srgb, var(--mhh-fg) 3.2%, transparent);
+      box-shadow: inset 2px 0 0 rgba(217, 119, 87, 0.88);
     }
     .mhh-ut-wt-card.is-active-wt-card[data-collab="1"] {
-      border-color: rgba(96, 165, 250, 0.44);
-      box-shadow:
-        inset 2.2px 0 0 #60a5fa,
-        inset 0 1px 0 rgba(255, 255, 255, 0.1),
-        0 0 0 0.5px rgba(52, 211, 153, 0.24),
-        0 3px 12px rgba(8, 15, 32, 0.24);
-    }
-    html[data-mhh-theme="light"] .mhh-ut-wt-card.is-active-wt-card,
-    html.light .mhh-ut-wt-card.is-active-wt-card {
-      border-color: rgba(69, 104, 230, 0.36);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(241, 246, 255, 0.9) 100%);
-      box-shadow:
-        inset 2.4px 0 0 #4568e6,
-        inset 0 1px 0 rgba(255, 255, 255, 0.98),
-        0 3px 10px rgba(36, 56, 98, 0.08);
-    }
-    html[data-mhh-theme="light"] .mhh-ut-wt-card.is-active-wt-card[data-harness="codex"],
-    html.light .mhh-ut-wt-card.is-active-wt-card[data-harness="codex"] {
-      border-color: rgba(16, 163, 127, 0.38);
-      box-shadow:
-        inset 2.4px 0 0 #10a37f,
-        inset 0 1px 0 rgba(255, 255, 255, 0.98),
-        0 3px 10px rgba(16, 98, 72, 0.08);
-    }
-    html[data-mhh-theme="light"] .mhh-ut-wt-card.is-active-wt-card[data-harness="claude"],
-    html.light .mhh-ut-wt-card.is-active-wt-card[data-harness="claude"] {
-      border-color: rgba(217, 119, 87, 0.4);
-      box-shadow:
-        inset 2.4px 0 0 #d97757,
-        inset 0 1px 0 rgba(255, 255, 255, 0.98),
-        0 3px 10px rgba(120, 56, 36, 0.08);
+      background: color-mix(in srgb, var(--mhh-fg) 3.2%, transparent);
+      box-shadow: inset 2px 0 0 #60a5fa;
     }
     .mhh-ut-proj-row {
       height: 28px;
@@ -3003,35 +2799,20 @@
       align-items: center;
       justify-content: flex-start;
       gap: 6px;
-      height: 22px;
-      margin: 2px 0 2px 20px;
-      padding: 0 8.5px;
-      border-radius: 7px;
-      border: 1px solid rgba(154, 180, 236, 0.14);
-      background: rgba(128, 154, 214, 0.068);
-      backdrop-filter: blur(10px) saturate(135%);
-      -webkit-backdrop-filter: blur(10px) saturate(135%);
+      height: 21px;
+      margin: 1px 0 1px 20px;
+      padding: 0 6px;
+      border-radius: 5px;
+      border: 0;
+      background: transparent;
       color: var(--mhh-muted);
-      font: 540 10.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font: 520 10.8px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
       cursor: pointer;
-      transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
-    }
-    html[data-mhh-theme="light"] .mhh-ut-fold-pill,
-    html.light .mhh-ut-fold-pill {
-      border-color: rgba(74, 102, 162, 0.17);
-      background: rgba(92, 120, 182, 0.075);
-      color: rgba(51, 65, 85, 0.84);
+      transition: background 110ms ease, color 110ms ease;
     }
     .mhh-ut-fold-pill:hover {
-      background: rgba(128, 154, 214, 0.14);
+      background: var(--mhh-hover);
       color: var(--mhh-fg);
-      border-color: rgba(136, 166, 240, 0.3);
-    }
-    html[data-mhh-theme="light"] .mhh-ut-fold-pill:hover,
-    html.light .mhh-ut-fold-pill:hover {
-      background: rgba(92, 120, 182, 0.135);
-      border-color: rgba(64, 94, 164, 0.28);
-      color: #0f172a;
     }
     .mhh-ut-fold-left {
       display: inline-flex;
@@ -3559,21 +3340,15 @@
       min-width: 198px;
       max-width: 222px;
       padding: 6px;
-      border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.105);
-      background: rgba(24, 27, 34, 0.96);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      border-radius: 10px;
+      border: 1px solid var(--mhh-border);
+      background: var(--mhh-popover-bg);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
       backdrop-filter: blur(20px) saturate(165%);
       -webkit-backdrop-filter: blur(20px) saturate(165%);
       color: var(--mhh-fg);
       font-family: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
       box-sizing: border-box;
-    }
-    html[data-mhh-theme="light"] #mhh-orca-context-menu,
-    html.light #mhh-orca-context-menu {
-      background: rgba(252, 253, 255, 0.97);
-      border-color: rgba(74, 96, 148, 0.18);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(15, 23, 42, 0.12);
     }
     #mhh-orca-context-menu[hidden] {
       display: none !important;
@@ -3643,17 +3418,8 @@
     [data-radix-popper-content-wrapper]:has([role="menu"]) {
       z-index: 10010 !important;
     }
-    html[data-mhh-theme="dark"] [data-radix-popper-content-wrapper] [role="menu"],
-    html.dark [data-radix-popper-content-wrapper] [role="menu"] {
-      background-color: rgba(24, 27, 34, 0.98) !important;
-      backdrop-filter: blur(20px) saturate(160%);
-      -webkit-backdrop-filter: blur(20px) saturate(160%);
-    }
-    html[data-mhh-theme="light"] [data-radix-popper-content-wrapper] [role="menu"],
-    html.light [data-radix-popper-content-wrapper] [role="menu"] {
-      background-color: rgba(252, 253, 255, 0.98) !important;
-      backdrop-filter: blur(20px) saturate(160%);
-      -webkit-backdrop-filter: blur(20px) saturate(160%);
+    [data-radix-popper-content-wrapper] [role="menu"] {
+      background-color: var(--mhh-popover-bg) !important;
     }
     .mhh-radix-symbiotic-sep {
       height: 1px;
@@ -3686,15 +3452,11 @@
     .mhh-proj-capsule {
       display: inline-flex;
       align-items: center;
-      gap: 4.5px;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: rgba(13, 18, 30, 0.72);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.26), inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
-    }
-    html.light .mhh-proj-capsule {
-      background: rgba(255, 255, 255, 0.88);
-      box-shadow: 0 1px 2.5px rgba(15, 23, 42, 0.12);
+      gap: 4px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: transparent;
+      box-shadow: none;
     }
     .mhh-repo-hub-badges .mhh-oem-svg {
       width: 10.5px;
@@ -3808,7 +3570,7 @@
       flex-shrink: 0;
     }
 
-    /* Native-fused Center Conversation Stage (inset: 0 single top bar eliminates duplicate headers, pure native Orca background) */
+    /* Native-fused Center Conversation Stage (100% inherits active Orca theme background & foreground) */
     #mhh-orca-thread-inspector {
       position: absolute;
       top: 0;
@@ -3819,14 +3581,10 @@
       isolation: isolate;
       display: flex;
       flex-direction: column;
-      background: var(--orca-background, #14171d);
+      background: var(--mhh-surface-bg);
       color: var(--mhh-fg);
       font-family: var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif);
       overflow: hidden;
-    }
-    html.light #mhh-orca-thread-inspector {
-      background: var(--orca-background, #ffffff);
-      color: var(--mhh-fg);
     }
     #mhh-orca-thread-inspector[hidden] {
       display: none !important;
@@ -3839,24 +3597,15 @@
       height: 36px;
       min-height: 36px;
       padding: 0 14px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.084);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.044) 0%, rgba(255, 255, 255, 0.01) 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.085);
-      backdrop-filter: blur(12px) saturate(150%);
-      -webkit-backdrop-filter: blur(12px) saturate(150%);
+      border-bottom: 1px solid var(--mhh-border);
+      background: transparent;
+      box-shadow: none;
       flex-shrink: 0;
       -webkit-app-region: drag;
     }
     .mhh-ti-hdr-actions,
     .mhh-ti-hdr-actions button {
       -webkit-app-region: no-drag;
-    }
-    html[data-mhh-theme="light"] .mhh-ti-header,
-    html.light .mhh-ti-header {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(246, 249, 255, 0.36) 100%) !important;
-      border-bottom-color: rgba(84, 108, 162, 0.13);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
-      color: #121c2e !important;
     }
     .mhh-ti-title-wrap {
       display: flex;
@@ -4791,7 +4540,7 @@
     .mhh-ti-cot-dual {
       display: grid;
       grid-template-columns: minmax(0, 1.42fr) minmax(220px, 0.92fr);
-      gap: 12px;
+      gap: 14px;
       align-items: start;
     }
     @media (max-width: 680px) {
@@ -4803,19 +4552,18 @@
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
       max-height: 290px;
       overflow-y: auto;
       scrollbar-width: thin;
-      padding: 6px 9px;
-      border-radius: 9px;
-      border: 1px solid rgba(148, 163, 184, 0.13);
-      background: rgba(148, 163, 184, 0.038);
+      padding: 2px 2px;
+      border-radius: 0;
+      border: 0;
+      background: transparent;
     }
-    html[data-mhh-theme="light"] .mhh-ti-cot-col,
-    html.light .mhh-ti-cot-col {
-      border-color: rgba(100, 116, 139, 0.15);
-      background: rgba(248, 250, 252, 0.72);
+    .mhh-ti-cot-dual > .mhh-ti-cot-col + .mhh-ti-cot-col {
+      padding-left: 12px;
+      border-left: 1px solid var(--mhh-border);
     }
     .mhh-ti-cot-col-hdr {
       display: flex;
@@ -4826,22 +4574,23 @@
       color: color-mix(in srgb, var(--mhh-fg) 72%, var(--mhh-muted));
       letter-spacing: 0.01em;
       padding-bottom: 3px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      border-bottom: 1px solid var(--mhh-border);
       flex-shrink: 0;
     }
     .mhh-ti-cot-plan-box {
       display: flex;
       flex-direction: column;
-      gap: 3.5px;
-      padding: 5px 7px;
-      border-radius: 7px;
-      background: rgba(96, 165, 250, 0.06);
-      border: 1px solid rgba(96, 165, 250, 0.14);
+      gap: 3px;
+      padding: 3px 0 5px;
+      border-radius: 0;
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid var(--mhh-border);
     }
     .mhh-ti-cot-edit-list {
       display: flex;
       flex-direction: column;
-      gap: 3.5px;
+      gap: 1.5px;
     }
     .mhh-ti-cot-edit-row {
       width: 100%;
@@ -4849,19 +4598,18 @@
       align-items: center;
       justify-content: space-between;
       gap: 7px;
-      padding: 4px 7px;
-      border-radius: 6.5px;
-      border: 1px solid rgba(148, 163, 184, 0.15);
-      background: rgba(148, 163, 184, 0.055);
+      padding: 3px 6px;
+      border-radius: 5px;
+      border: 0;
+      background: transparent;
       color: var(--mhh-fg);
       font: 480 11.2px/1.3 "SF Mono", "JetBrains Mono", Menlo, monospace;
       cursor: pointer;
       text-align: left;
-      transition: background 110ms ease, border-color 110ms ease;
+      transition: background 110ms ease;
     }
     .mhh-ti-cot-edit-row:hover {
-      background: rgba(96, 165, 250, 0.12);
-      border-color: rgba(96, 165, 250, 0.36);
+      background: var(--mhh-hover);
     }
     .mhh-ti-cot-edit-left {
       display: inline-flex;
@@ -5079,11 +4827,11 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      height: 19px;
-      padding: 0 6.5px;
-      border-radius: 5px;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(148, 163, 184, 0.055);
+      height: 18px;
+      padding: 0 4px;
+      border-radius: 4px;
+      border: 0;
+      background: transparent;
       color: var(--mhh-muted);
       font: 460 10.6px/1 "SF Mono", "JetBrains Mono", Menlo, monospace;
       max-width: 280px;
@@ -5093,12 +4841,11 @@
     }
     button.mhh-ti-cot-tool {
       cursor: pointer;
-      transition: color 110ms ease, border-color 110ms ease, background 110ms ease;
+      transition: color 110ms ease, background 110ms ease;
     }
     button.mhh-ti-cot-tool:hover {
       color: var(--mhh-fg);
-      border-color: rgba(136, 166, 240, 0.34);
-      background: rgba(136, 166, 240, 0.1);
+      background: var(--mhh-hover);
     }
 
     /* Whisper-quiet minimal native frontier status line (replaces bulky boxed SaaS card in Screenshot B1) */
@@ -5372,54 +5119,37 @@
       max-width: 860px;
       width: 100%;
       margin: 0 auto;
-      border-radius: 16px;
+      border-radius: 14px;
       border: 1px solid var(--mhh-border);
-      background: rgba(255, 255, 255, 0.92);
-      box-shadow: 0 6px 22px rgba(15, 23, 42, 0.06);
+      background: var(--mhh-card-bg);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
       display: flex;
       flex-direction: column;
       transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), background 130ms ease;
     }
-    html[data-mhh-theme="dark"] .mhh-ti-card,
-    html.dark .mhh-ti-card {
-      background: rgba(23, 27, 36, 0.94);
-      border-color: rgba(255, 255, 255, 0.115);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.065);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-card,
-    html.light .mhh-ti-card {
-      background: rgba(255, 255, 255, 0.97);
-      border-color: rgba(74, 96, 148, 0.18);
-      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.98);
-    }
     .mhh-ti-card:focus-within {
-      border-color: rgba(96, 152, 250, 0.56);
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.26), 0 0 0 3px rgba(88, 144, 248, 0.13);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-card:focus-within,
-    html.light .mhh-ti-card:focus-within {
-      border-color: rgba(59, 130, 246, 0.52);
-      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08), 0 0 0 3px rgba(59, 130, 246, 0.12);
+      border-color: rgba(96, 152, 250, 0.52);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18), 0 0 0 2px rgba(88, 144, 248, 0.12);
     }
     .mhh-ti-card.is-file-drop-over {
       border-color: rgba(99, 164, 255, 0.94) !important;
       background: rgba(59, 130, 246, 0.11) !important;
     }
-    /* Floating Top-of-Composer Context Strip: Worktree Selector + Local/Cloud Runtime Target */
+    /* Floating Top-of-Composer Context Strip: Worktree Selector + Local/Cloud Runtime Target (flat, borderless at rest) */
     .mhh-ti-card-top-strip {
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 8px 12px 0;
+      padding: 7px 12px 0;
       flex-wrap: nowrap;
     }
     .mhh-ti-top-pill {
-      height: 22px;
-      padding: 0 8px;
-      border-radius: 7px;
-      border: 1px solid rgba(148, 163, 184, 0.17);
-      background: rgba(148, 163, 184, 0.068);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      height: 21px;
+      padding: 0 6.5px;
+      border-radius: 5px;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
       color: var(--mhh-muted);
       font: 510 11.2px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
       display: inline-flex;
@@ -5429,23 +5159,11 @@
       min-width: 0;
       white-space: nowrap;
       cursor: pointer;
-      transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+      transition: background 120ms ease, color 120ms ease;
     }
     .mhh-ti-top-pill:hover {
       color: var(--mhh-fg);
-      background: rgba(148, 163, 184, 0.13);
-      border-color: rgba(148, 178, 246, 0.34);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-top-pill,
-    html.light .mhh-ti-top-pill {
-      background: rgba(241, 245, 252, 0.86);
-      border-color: rgba(74, 96, 148, 0.16);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-    }
-    html[data-mhh-theme="light"] .mhh-ti-top-pill:hover,
-    html.light .mhh-ti-top-pill:hover {
-      background: rgba(230, 238, 252, 0.96);
-      border-color: rgba(59, 130, 246, 0.34);
+      background: var(--mhh-hover);
     }
     .mhh-ti-top-pill svg {
       width: 11.5px;
@@ -7912,10 +7630,6 @@
   let fallbackRightSidebarTab = "";
   let explorerSessionTarget = null;
   const collapsedExplorerDirs = new Set();
-
-  const vaultSegBar = document.createElement("div");
-  vaultSegBar.id = "mhh-orca-vault-segbar";
-  vaultSegBar.hidden = true;
 
   const fusedWorkflowStrip = document.createElement("div");
   fusedWorkflowStrip.id = "mhh-orca-fused-workflow";
@@ -12386,10 +12100,12 @@
   let lastPushedHostUiSig = "";
   function pushHostUiSyncToPluginPanel({ openProjectPicker = false } = {}) {
     if (cfg.enableSse === false) return;
-    const colorScheme = detectColorScheme();
+    const profile = resolveHostThemeProfile();
+    const { colorScheme, skinMode, hostTokens } = profile;
     const lang = isOrcaZh() ? "zh" : "en";
-    const tab = unifiedVaultSubMode === "briefing" ? "briefing" : "nexus";
-    const sig = `${colorScheme}::${lang}::${tab}::${openProjectPicker ? Date.now() : 0}`;
+    const tab = "briefing";
+    const tokSig = `${hostTokens.bg || ""}|${hostTokens.sidebar || ""}|${hostTokens.fg || ""}|${hostTokens.border || ""}`;
+    const sig = `${colorScheme}::${skinMode}::${tokSig}::${lang}::${tab}::${openProjectPicker ? Date.now() : 0}`;
     if (!openProjectPicker && sig === lastPushedHostUiSig) return;
     lastPushedHostUiSig = sig;
     void fetch(`${ORIGIN}/rpc`, {
@@ -12400,6 +12116,8 @@
         input: {
           type: "syncHostUiContext",
           colorScheme,
+          skinMode,
+          hostTokens,
           lang,
           tab,
           unifiedEmbed: true,
@@ -13849,66 +13567,6 @@
     }
   }
 
-  function renderUnifiedVaultSegBar() {
-    unifiedVaultSubMode = "briefing";
-    const sig = `${isOrcaZh() ? "zh" : "en"}::briefing-pwc-v2`;
-    if (vaultSegBar.dataset.sig === sig) return;
-    vaultSegBar.dataset.sig = sig;
-    vaultSegBar.replaceChildren();
-
-    const titlePill = document.createElement("div");
-    titlePill.className = "mhh-vsb-tabs";
-    const badgeBtn = document.createElement("button");
-    badgeBtn.type = "button";
-    badgeBtn.className = "mhh-vsb-tab is-active";
-    badgeBtn.textContent = L("\u7b80\u62a5 \u00b7 Papers with Code", "Briefing \u00b7 Papers with Code");
-    badgeBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      void syncOrcaRightSidebar("briefing");
-    });
-    titlePill.appendChild(badgeBtn);
-    vaultSegBar.appendChild(titlePill);
-
-    const rightTools = document.createElement("div");
-    rightTools.className = "mhh-vsb-right";
-
-    const boardJumpBtn = document.createElement("button");
-    boardJumpBtn.type = "button";
-    boardJumpBtn.className = "mhh-vsb-omni-btn";
-    boardJumpBtn.style.width = "auto";
-    boardJumpBtn.style.padding = "0 7px";
-    boardJumpBtn.style.fontSize = "10.8px";
-    boardJumpBtn.textContent = L("\u5de5\u4f5c\u533a\u677f", "Board");
-    boardJumpBtn.title = L(
-      "\u6253\u5f00 Orca \u5de5\u4f5c\u533a\u677f\u67e5\u770b\u591a\u667a\u80fd\u4f53\u5de5\u4f5c\u6d41\u62d3\u6251",
-      "Open Orca Workspace Board to view multi-agent workflows"
-    );
-    boardJumpBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const nativeBoardBtn = document.querySelector('[data-app-rail-item="workspaceBoard"]:not([data-mhh-rail-proxy])');
-      if (nativeBoardBtn instanceof HTMLElement) {
-        nativeBoardBtn.click();
-      }
-    });
-    rightTools.appendChild(boardJumpBtn);
-
-    const omniTriggerBtn = document.createElement("button");
-    omniTriggerBtn.type = "button";
-    omniTriggerBtn.className = "mhh-vsb-omni-btn";
-    omniTriggerBtn.dataset.openOmniSpotlight = "1";
-    omniTriggerBtn.innerHTML = buildOmniLensSvg(13);
-    omniTriggerBtn.title = L(
-      "\u672c\u5730\u667a\u80fd\u5168\u5c40\u641c\u7d22\uff08\u8bb0\u5fc6 \u00b7 \u4ee3\u7801 \u00b7 \u4f1a\u8bdd \u00b7 \u5e72\u7ec6\u80de\u8fdb\u5316 \u2014 \u2318K / \u2325\u2318P\uff09",
-      "Local Intelligence Global Omni-Search (Memory \u00b7 Code \u00b7 Sessions \u00b7 Stem-Cell \u2014 \u2318K / \u2325\u2318P)"
-    );
-    omniTriggerBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      openLocalIntelligenceOmniSpotlight();
-    });
-    rightTools.appendChild(omniTriggerBtn);
-    vaultSegBar.append(rightTools);
-  }
-
   // [ZH] 右侧协同区第三空间：记忆棱镜与 Rust 干细胞架构活力雷达（替代原冗余 Screenshot 4 会话搜索列表）
   // [EN] Right-Sidebar Zone 3: 3D Memory Prism & Rust Stem-Cell Architecture Vitality Radar (replaces redundant Screenshot 4 session search list)
   function renderFusedVitalityPanel() {
@@ -14146,7 +13804,6 @@
       "#mhh-orca-vault-segbar, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-fused-vitality, #mhh-orca-vault-deck"
     )) {
       if (
-        dup !== vaultSegBar &&
         dup !== fusedWorkflowStrip &&
         dup !== fusedChangesPanel &&
         dup !== fusedVitalityPanel &&
@@ -14184,32 +13841,16 @@
           } catch {}
         }
       }
-      if (vaultSegBar.parentElement !== rightPanel || rightPanel.firstElementChild !== vaultSegBar) {
-        rightPanel.insertBefore(vaultSegBar, rightPanel.firstChild);
-      }
-      // 退役冗余的右栏 Hub 方框堆叠面板（工作流拓扑已融合进工作区板与会话内自然编排，记忆与干细胞诊断已由会话底栏与 ⌘K 全局搜索统一接管）
       rightPanel.dataset.mhhHideNativeVault = "1";
       fusedWorkflowStrip.hidden = true;
       fusedChangesPanel.hidden = true;
       fusedVitalityPanel.hidden = true;
       rightPanel.dataset.mhhVaultActive = "1";
-      const cardHdr = rightPanel.parentElement?.firstElementChild;
-      if (cardHdr && cardHdr !== rightPanel) {
-        for (const el of cardHdr.querySelectorAll("*")) {
-          if (el.childElementCount === 0 && /nexus\s*&\s*workflow/i.test((el.textContent || "").trim())) {
-            el.textContent = L("\u7b80\u62a5 \u00b7 Papers with Code", "Briefing \u00b7 Papers with Code");
-            el.style.textTransform = "none";
-          }
-        }
-      }
-      vaultSegBar.hidden = false;
       vaultDeck.hidden = curTab === "vault";
-      renderUnifiedVaultSegBar();
       pushHostUiSyncToPluginPanel();
     } else {
       delete rightPanel.dataset.mhhVaultActive;
       delete rightPanel.dataset.mhhHideNativeVault;
-      vaultSegBar.hidden = true;
       fusedWorkflowStrip.hidden = true;
       fusedChangesPanel.hidden = true;
       fusedVitalityPanel.hidden = true;
@@ -14217,32 +13858,165 @@
     }
   }
 
-  // 将项目微观 Workflow DAG 阶段双向同步至 Orca「工作区板」(待办 / 进行中 / 评审中 / 完成)，并在工作区卡片上注入精简流向胶囊
+  // [ZH] 将用户在任意会话内通过自然语言/语音描述形成的任务流与实时进程，原生投射进 Orca「工作区板」四列与卡片内部（零外置横条、零 SaaS 按钮、100% 虚拟列表行高自测量）
+  // [EN] Project natural-language/voice session workflows & live processes natively into Orca Workspace Board lanes & cards (zero outer bars, zero SaaS buttons, 100% virtualizer-safe)
+  const projectedBoardPaneKeys = new Map();
+
   async function syncWorkspaceBoardWithWorkflow() {
+    document.getElementById("mhh-orca-wb-workflow-ribbon")?.remove();
     if (!hubProjectsMeta.length) return;
     const bridge = await resolveOrcaRendererBridge();
     const st = bridge.mainStore?.getState?.();
 
-    if (st && typeof st.updateWorktreeMeta === "function") {
+    const desiredPaneMap = new Map();
+
+    if (st) {
+      const nativeRowsMap = st.agentStatusByPaneKey?.rows instanceof Map ? st.agentStatusByPaneKey.rows : new Map();
+
       for (const proj of hubProjectsMeta) {
-        if (!proj.workflowStage || !proj.workflowRevision || !proj.path) continue;
+        if (!proj.path) continue;
         const wsTarget = resolveOrcaWorkspaceTarget(st, proj.path, "");
         if (!wsTarget.id || wsTarget.id.startsWith("folder:")) continue;
-        const prevRev = lastSyncedWorkflowRevByWorktree.get(wsTarget.id);
-        if (prevRev === proj.workflowRevision) continue;
-        lastSyncedWorkflowRevByWorktree.set(wsTarget.id, proj.workflowRevision);
 
-        let curWt = null;
-        for (const list of Object.values(st.worktreesByRepo || {})) {
-          const hit = (Array.isArray(list) ? list : []).find((w) => w?.id === wsTarget.id);
-          if (hit) {
-            curWt = hit;
-            break;
+        if (proj.workflowStage && proj.workflowRevision && typeof st.updateWorktreeMeta === "function") {
+          const prevRev = lastSyncedWorkflowRevByWorktree.get(wsTarget.id);
+          if (prevRev !== proj.workflowRevision) {
+            lastSyncedWorkflowRevByWorktree.set(wsTarget.id, proj.workflowRevision);
+            let curWt = null;
+            for (const list of Object.values(st.worktreesByRepo || {})) {
+              const hit = (Array.isArray(list) ? list : []).find((w) => w?.id === wsTarget.id);
+              if (hit) {
+                curWt = hit;
+                break;
+              }
+            }
+            if (curWt && curWt.workspaceStatus !== proj.workflowStage) {
+              try {
+                await st.updateWorktreeMeta(wsTarget.id, { workspaceStatus: proj.workflowStage });
+              } catch {}
+            }
           }
         }
-        if (curWt && curWt.workspaceStatus !== proj.workflowStage) {
+
+        if (typeof st.setAgentStatus === "function") {
+          const wfTasks = Array.isArray(proj.workflowTasks) ? proj.workflowTasks : [];
+          const sessions = Array.isArray(proj.sessions) ? proj.sessions : [];
+          const coveredSessionIds = new Set();
+          for (const [npk, nrow] of nativeRowsMap.entries()) {
+            if (String(npk).includes(":mhh-")) continue;
+            if (nrow?.worktreeId === wsTarget.id) {
+              const m = String(npk).match(/^structured-agent-session-([^:]+):/);
+              if (m?.[1]) coveredSessionIds.add(m[1]);
+            }
+          }
+
+          wfTasks.forEach((step, idx) => {
+            const agentType = ["antigravity", "codex", "claude"].includes(step.assignee)
+              ? step.assignee
+              : "antigravity";
+            const linkedSess =
+              (step.linkedSessionId && sessions.find((s) => s.id === step.linkedSessionId)) ||
+              sessions.find((s) => s.harness === agentType) ||
+              sessions[0] ||
+              null;
+            if (linkedSess?.id) coveredSessionIds.add(linkedSess.id);
+
+            const stepState =
+              step.status === "done"
+                ? "done"
+                : step.status === "in_progress" || linkedSess?.activityState === "running"
+                  ? "working"
+                  : "waiting";
+            const titleLabel = `${idx + 1}/${wfTasks.length} \u00b7 ${step.title || step.id}`;
+            const summaryText = String(step.resultSummary || linkedSess?.summary || "").slice(0, 180);
+            const safeStepKey = String(step.id || idx).replace(/[^a-zA-Z0-9_-]/g, "_");
+            const safeProjKey = String(proj.id || "proj").replace(/[^a-zA-Z0-9_-]/g, "_");
+            const paneKey = `structured-agent-session-mhh-wf-${safeProjKey}-${safeStepKey}:mhh-wf-${safeStepKey}`;
+            const sig = `${wsTarget.id}::${agentType}::${stepState}::${titleLabel}::${summaryText}`;
+            const updatedAt = Number(step.updatedAt || linkedSess?.updatedAt) || Date.now();
+            desiredPaneMap.set(paneKey, {
+              sig,
+              worktreeId: wsTarget.id,
+              agentType,
+              state: stepState,
+              title: titleLabel,
+              summary: summaryText,
+              updatedAt,
+              session: linkedSess,
+              projectPath: proj.path,
+            });
+          });
+
+          // 同步跨端（VS Code / 终端 CLI）实时运行中或待确认的会话进入同一工作区板卡片
+          const liveExtraSessions = sessions
+            .filter(
+              (s) =>
+                s?.id &&
+                !coveredSessionIds.has(s.id) &&
+                (s.activityState === "running" || s.activityState === "needs_you")
+            )
+            .slice(0, 3);
+          for (const s of liveExtraSessions) {
+            const agentType = ["antigravity", "codex", "claude"].includes(s.harness)
+              ? s.harness
+              : "antigravity";
+            const liveState = s.activityState === "running" ? "working" : "waiting";
+            const safeSid = String(s.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+            const paneKey = `structured-agent-session-mhh-live-${agentType}-${safeSid}:mhh-live-${safeSid}`;
+            const titleLabel = s.title || `${agentType} session`;
+            const summaryText = String(s.summary || "").slice(0, 160);
+            const sig = `${wsTarget.id}::${agentType}::${liveState}::${titleLabel}::${summaryText}`;
+            desiredPaneMap.set(paneKey, {
+              sig,
+              worktreeId: wsTarget.id,
+              agentType,
+              state: liveState,
+              title: titleLabel,
+              summary: summaryText,
+              updatedAt: Number(s.updatedAt) || Date.now(),
+              session: s,
+              projectPath: proj.path,
+            });
+          }
+        }
+      }
+
+      if (typeof st.dropAgentStatus === "function") {
+        for (const oldPk of [...projectedBoardPaneKeys.keys()]) {
+          if (!desiredPaneMap.has(oldPk)) {
+            projectedBoardPaneKeys.delete(oldPk);
+            try {
+              st.dropAgentStatus(oldPk);
+            } catch {}
+          }
+        }
+      }
+
+      if (typeof st.setAgentStatus === "function") {
+        for (const [pk, spec] of desiredPaneMap.entries()) {
+          const prev = projectedBoardPaneKeys.get(pk);
+          if (prev && prev.sig === spec.sig && st.agentStatusByPaneKey?.rows?.has?.(pk)) {
+            prev.session = spec.session;
+            prev.projectPath = spec.projectPath;
+            continue;
+          }
+          projectedBoardPaneKeys.set(pk, spec);
           try {
-            await st.updateWorktreeMeta(wsTarget.id, { workspaceStatus: proj.workflowStage });
+            st.setAgentStatus(
+              pk,
+              {
+                agentType: spec.agentType,
+                state: spec.state,
+                prompt: spec.title,
+                ...(spec.summary ? { lastAssistantMessage: spec.summary } : {}),
+              },
+              spec.title,
+              {
+                updatedAt: spec.updatedAt,
+                stateStartedAt: spec.updatedAt,
+              },
+              { worktreeId: spec.worktreeId }
+            );
           } catch {}
         }
       }
@@ -14318,9 +14092,26 @@
         opt.style.display = "";
       }
 
-      const proj = wtPath
-        ? hubProjectsMeta.find((p) => canonicalOrcaPathKey(p.path) === wtPath)
-        : null;
+      const optRepoPrefix = (() => {
+        const rawWt =
+          opt?.getAttribute("data-workspace-board-worktree-id") ||
+          opt?.getAttribute("data-worktree-id") ||
+          "";
+        const idx = rawWt.indexOf("::");
+        return idx > 0 ? rawWt.slice(0, idx) : "";
+      })();
+      const proj =
+        (wtPath
+          ? hubProjectsMeta.find((p) => canonicalOrcaPathKey(p.path) === wtPath)
+          : null) ||
+        (optRepoPrefix
+          ? hubProjectsMeta.find(
+              (p) =>
+                p.orcaRepoId === optRepoPrefix &&
+                Array.isArray(p.workflowTasks) &&
+                p.workflowTasks.length > 0
+            )
+          : null);
 
       // 捕获阶段绑定工作区板卡片与会话行一键跳回（防止 Orca 内部子按钮 stopPropagation 吞掉点击事件导致无法跳回对话）
       if (!card.__mhhBoundBoardJumpCapture) {
@@ -14353,9 +14144,17 @@
             if (!chosen && tgt) {
               const rowTxt = (tgt.closest("button, [role='button'], div")?.textContent || "").trim();
               if (rowTxt) {
-                chosen = (curProj.sessions || []).find(
-                  (s) => s.title && (rowTxt.includes(s.title.slice(0, 18)) || s.title.includes(rowTxt.slice(0, 18)))
-                );
+                for (const spec of projectedBoardPaneKeys.values()) {
+                  if (spec.session && spec.title && rowTxt.includes(spec.title.slice(0, Math.min(20, spec.title.length)))) {
+                    chosen = spec.session;
+                    break;
+                  }
+                }
+                if (!chosen) {
+                  chosen = (curProj.sessions || []).find(
+                    (s) => s.title && (rowTxt.includes(s.title.slice(0, 18)) || s.title.includes(rowTxt.slice(0, 18)))
+                  );
+                }
               }
             }
             if (!chosen) chosen = (curProj.sessions || [])[0] || null;
@@ -15483,7 +15282,6 @@
         if (target === "briefing") unifiedVaultSubMode = "briefing";
         else if (target === "history") unifiedVaultSubMode = "history";
         else if (unifiedVaultSubMode === "history") unifiedVaultSubMode = "workflow";
-        vaultSegBar.dataset.sig = "";
         fallbackRightSidebarTab = toggle && fallbackRightSidebarTab === "vault" ? "" : "vault";
       }
       await syncVaultCommandDeckVisibility();
@@ -15511,7 +15309,6 @@
       try {
         window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "briefing");
       } catch {}
-      vaultSegBar.dataset.sig = "";
       const hubTabId = resolveHubRightSidebarTabId();
       const desiredTab = hubTabId || "vault";
       const alreadyOnUnified =
@@ -26189,7 +25986,7 @@
     }
     if (
       t.closest(
-        "#mhh-orca-unified-tree, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-right-terminal-dock, .mhh-native-term-toggle, #mhh-orca-vault-deck, #mhh-orca-vault-segbar, #mhh-orca-explorer-session-drawer, #mhh-orca-model-effort-popover, #mhh-orca-turn-diff-hover-card, .mhh-native-composer-hub-pill, .mhh-voice-cluster, #mhh-orca-thread-inspector, #mhh-orca-top-modal-root, #mhh-orca-context-menu"
+        "#mhh-orca-unified-tree, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-right-terminal-dock, .mhh-native-term-toggle, #mhh-orca-vault-deck, #mhh-orca-explorer-session-drawer, #mhh-orca-model-effort-popover, #mhh-orca-turn-diff-hover-card, .mhh-native-composer-hub-pill, .mhh-voice-cluster, #mhh-orca-thread-inspector, #mhh-orca-top-modal-root, #mhh-orca-context-menu"
       )
     ) {
       return;
@@ -26267,22 +26064,36 @@
   }
   window.addEventListener("click", onWindowClickCapture, true);
 
-  // [ZH] 0ms 同步 Orca 深浅色主题与语言变更到右侧所有内嵌/插件帧（涵盖 `#mhh-orca-vault-frame` 与 `orca-plugin-frame://`）与 3D 像素棱镜调色板
-  // [EN] 0ms sync of Orca Light/Dark theme & locale across all right-sidebar frames and 3D Pixel Prism LUTs
+  // [ZH] 0ms 同步 Orca 任意主题切换（含同深色系切换如 Liquid Glass ⇄ One Dark Pro ⇄ Orca Default）与语言变更到全局与右栏面板
+  // [EN] 0ms sync of any Orca theme change (including same-polarity theme switches) & locale across all surfaces
   let lastBroadcastLang = isOrcaZh() ? "zh" : "en";
   function broadcastHostTheme() {
-    const colorScheme = detectColorScheme();
+    const profile = resolveHostThemeProfile();
+    const { colorScheme, skinMode, hostTokens } = profile;
     const lang = isOrcaZh() ? "zh" : "en";
     const frames = new Set([vaultFrame, ...document.querySelectorAll("[data-right-sidebar-panel] iframe")]);
     for (const fr of frames) {
       try {
-        fr?.contentWindow?.postMessage({ type: "mhh:hostTheme", token: TOKEN, colorScheme }, "*");
+        fr?.contentWindow?.postMessage(
+          { type: "mhh:hostTheme", token: TOKEN, colorScheme, skinMode, hostTokens, lang },
+          "*"
+        );
         fr?.contentWindow?.postMessage({ type: "mhh:hostLocale", token: TOKEN, lang }, "*");
+      } catch {}
+    }
+    const webviews = document.querySelectorAll(
+      "[data-right-sidebar-panel] webview, webview[src*='orca-plugin-frame://']"
+    );
+    const wvMsgJson = JSON.stringify({ type: "mhh:hostTheme", colorScheme, skinMode, hostTokens, lang });
+    for (const wv of webviews) {
+      try {
+        if (typeof wv?.executeJavaScript === "function") {
+          void Promise.resolve(wv.executeJavaScript(`window.postMessage(${wvMsgJson}, "*");`, false)).catch(() => {});
+        }
       } catch {}
     }
     if (lang !== lastBroadcastLang) {
       lastBroadcastLang = lang;
-      vaultSegBar.dataset.sig = "";
       stageDropPill.textContent = L(
         "\u62d6\u5165\u804a\u5929\u7a97\u53e3\u4efb\u610f\u4f4d\u7f6e\u5373\u53ef\u6302\u8f7d\u5e76\u9884\u89c8\u6587\u4ef6\u6216\u6587\u4ef6\u5939",
         "Drop anywhere in chat to attach & preview files or folders"
@@ -26303,12 +26114,43 @@
     ensurePixelPrismLoop();
   }
 
-  const themeObserver = new MutationObserver(broadcastHostTheme);
+  let themeSyncRaf = 0;
+  function scheduleHostThemeBroadcast() {
+    if (themeSyncRaf || disposed) return;
+    themeSyncRaf = window.requestAnimationFrame(() => {
+      themeSyncRaf = 0;
+      broadcastHostTheme();
+    });
+  }
+
+  const themeObserver = new MutationObserver(scheduleHostThemeBroadcast);
   if (document.documentElement) {
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "data-theme", "lang"],
+      attributeFilter: ["class", "data-theme", "lang", "style", "data-terminal-pane-scheme"],
     });
+  }
+  const headThemeObserver = new MutationObserver(scheduleHostThemeBroadcast);
+  if (document.head) {
+    headThemeObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
+  }
+  let orcaSettingsUnsub = null;
+  if (typeof window.api?.settings?.onChanged === "function") {
+    try {
+      orcaSettingsUnsub = window.api.settings.onChanged((nextSettings) => {
+        if (nextSettings && typeof nextSettings === "object") {
+          cachedOrcaThemeSettings = nextSettings;
+        } else if (typeof window.api?.settings?.get === "function") {
+          void Promise.resolve(window.api.settings.get())
+            .then((s) => {
+              if (s && typeof s === "object") cachedOrcaThemeSettings = s;
+              scheduleHostThemeBroadcast();
+            })
+            .catch(() => {});
+        }
+        scheduleHostThemeBroadcast();
+      });
+    } catch {}
   }
 
   let domRaf = 0;
@@ -26582,13 +26424,22 @@
     } catch {}
     reposChangedUnsub = null;
     try {
+      orcaSettingsUnsub?.();
+    } catch {}
+    orcaSettingsUnsub = null;
+    try {
       orcaStoreUnsub?.();
     } catch {}
     orcaStoreUnsub = null;
     try {
       es?.close();
     } catch {}
+    if (themeSyncRaf) {
+      window.cancelAnimationFrame(themeSyncRaf);
+      themeSyncRaf = 0;
+    }
     themeObserver.disconnect();
+    headThemeObserver.disconnect();
     domObserver.disconnect();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("message", onWindowMessage);
@@ -26608,6 +26459,7 @@
       delete rp.dataset.mhhHideNativeVault;
     }
     delete document.documentElement.dataset.mhhTheme;
+    delete document.documentElement.dataset.mhhPrismOptics;
     delete document.documentElement.dataset.mhhSidebarPassthrough;
     document.documentElement.style.removeProperty("--mhh-rtd-height");
     document.documentElement.style.removeProperty("--mhh-ctd-height");
@@ -26629,18 +26481,27 @@
     }
     void resolveOrcaRendererBridge().then((b) => {
       const st = b.mainStore?.getState?.();
-      if (st && String(st.rightSidebarTab || "").includes("multi-harness-hub")) {
-        st.setRightSidebarTab?.("vault");
+      if (st) {
+        if (typeof st.dropAgentStatus === "function") {
+          for (const pk of projectedBoardPaneKeys.keys()) {
+            try {
+              st.dropAgentStatus(pk);
+            } catch {}
+          }
+          projectedBoardPaneKeys.clear();
+        }
+        if (String(st.rightSidebarTab || "").includes("multi-harness-hub")) {
+          st.setRightSidebarTab?.("vault");
+        }
       }
     });
-    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-wb-inline-wf, #mhh-orca-wb-flow-popover, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip, #mhh-orca-header-omni-btn")) {
+    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-wb-inline-wf, #mhh-orca-wb-workflow-ribbon, #mhh-orca-wb-flow-popover, #mhh-orca-vault-segbar, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip, #mhh-orca-header-omni-btn")) {
       p.remove();
     }
     closeLocalIntelligenceOmniSpotlight();
     omniBackdropEl.remove();
     voiceHudPill.remove();
     unifiedTree.remove();
-    vaultSegBar.remove();
     fusedWorkflowStrip.remove();
     fusedChangesPanel.remove();
     fusedVitalityPanel.remove();

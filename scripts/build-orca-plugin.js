@@ -419,7 +419,7 @@ function buildOrcaManifests(pkg) {
         commands: [
           {
             id: "hub.toggleNexusDeck",
-            title: "Multi-Harness Hub: Toggle Right-Sidebar Nexus & Workflow",
+            title: "Multi-Harness Hub: Toggle Right-Sidebar AI Briefing & Papers with Code",
             when: "global",
           },
           {
@@ -461,7 +461,7 @@ function buildOrcaManifests(pkg) {
         panels: [
           {
             id: "nexus",
-            title: "Nexus & Workflow",
+            title: "Briefing",
             icon: "layers",
             entry: p("panel/nexus.html"),
           },

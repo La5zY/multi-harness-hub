@@ -3,47 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus &amp; Workflow</title>
+  <title>Briefing</title>
   <link rel="stylesheet" href="../media/nexusDashboard.css" />
   <link rel="stylesheet" href="./orcaNexusBridge.css" />
 </head>
-<body data-mode="briefing" class="vscode-dark orca-host-body">
+<body data-mode="briefing" data-orca-briefing-only="1" class="vscode-dark orca-host-body is-unified-vault-embed">
   <div class="deck-shell">
-    <nav class="deck-topbar">
-      <div class="deck-topbar-left">
-        <div class="mode-switch" role="tablist" aria-label="Center View Mode">
-          <button class="mode-btn" id="modeNexusBtn" data-mode="nexus" role="tab" aria-selected="false" hidden>
-            <span class="mode-dot"></span>
-            <span>Nexus</span>
-          </button>
-          <button class="mode-btn active" id="modeBriefingBtn" data-mode="briefing" role="tab" aria-selected="true">
-            <span>Briefing</span>
-          </button>
-        </div>
-
-        <div class="mission-picker-wrap" id="missionPickerWrap">
-          <span class="topbar-divider" aria-hidden="true">/</span>
-          <span class="mission-trigger-label orca-proj-trigger" id="missionTriggerLabel" role="button" tabindex="0" title="Click to switch focused project">Workspace</span>
-          <button class="project-action" id="openFocusedTerminalBtn" aria-label="Open project terminal" data-tip-always="1" hidden></button>
-          <button class="project-action" id="openFocusedMemoryBtn" data-tip-always="1" disabled>Memory ↗</button>
-        </div>
-      </div>
-    </nav>
-
-    <section class="bento-deck" id="nexusView" hidden>
-      <div class="needs-action-strip" id="needsActionStrip" hidden></div>
-      <div class="sidechat-ribbon" id="sideChatRibbon" hidden></div>
-
-      <main class="mission-canvas" id="missionCanvas">
-        <section class="squad-section studio-dag-strip" id="studioDagStrip" hidden aria-label="Current Multi-Agent Workflow"></section>
-        <section class="parallel-flow-band" id="parallelFlowBand" hidden aria-label="Parallel Multi-Agent Flow"></section>
-        <section class="stage-section" id="liveStageSection" aria-label="Live Agent Stage"></section>
-        <section class="resume-section" id="resumeSection" aria-label="Continue and Key Files"></section>
-        <section class="radar-panel" id="gitRadarPanel" aria-label="Project Git Change Radar"></section>
-        <footer class="compute-footer" id="computePulsePanel" aria-label="Token usage across all projects"></footer>
-      </main>
-    </section>
-
     <div class="journal" id="briefingView">
       <header class="masthead">
         <div class="masthead-bar" aria-hidden="true"></div>
@@ -74,12 +39,12 @@
       <main class="editorial-body" id="editorialBody">
         <div class="loading-state">
           <div class="loading-title">Curating today’s global AI intelligence…</div>
-          <div class="loading-sub">Anthropic · OpenAI · DeepMind · SemiAnalysis · Hugging Face Papers · Substack</div>
+          <div class="loading-sub">Anthropic · OpenAI · DeepMind · Papers with Code · Hugging Face Papers · Substack</div>
         </div>
       </main>
 
       <footer class="colophon">
-        <span id="colophonMeta">Global high-signal AI labs, research papers &amp; independent voices</span>
+        <span id="colophonMeta">Global high-signal AI labs, Papers with Code &amp; independent voices</span>
         <div class="colophon-links">
           <button class="colophon-link" id="customFeedsBtn" title="Configure custom RSS/Atom feeds">Feeds</button>
           <span class="sep">·</span>

@@ -3681,23 +3681,12 @@ test("Visual Mission Control Dashboard: liveCards <=36h pruning, auto parallelFl
     assert.equal(snapBeta.focusedProject.id, "p-beta");
     assert.ok(snapBeta.resumeCards.some((c) => c.name === "unrelated_other_project.py"));
 
-    // 4) Template structural check: `#missionCanvas` & its 4 visual zones exist while Topbar/Ribbon/DAG/Briefing stay intact
+    // 4) Template structural check: pure Briefing & Papers with Code view (legacy #nexusView & SaaS topbar completely retired)
     const tplSrc = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "nexusDashboardTemplate.js"), "utf8");
-    for (const id of [
-      "needsActionStrip",
-      "sideChatRibbon",
-      "studioDagStrip",
-      "missionCanvas",
-      "parallelFlowBand",
-      "liveStageSection",
-      "resumeSection",
-      "gitRadarPanel",
-      "openFocusedMemoryBtn",
-      "computePulsePanel",
-      "briefingView",
-    ]) {
+    for (const id of ["briefingView", "sectionNav", "editorialBody", "refreshBtn"]) {
       assert.ok(tplSrc.includes(`id="${id}"`), `nexusDashboardTemplate.js must contain #${id}`);
     }
+    assert.ok(!tplSrc.includes('id="nexusView"') && !tplSrc.includes('id="modeNexusBtn"'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -3798,7 +3787,7 @@ test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid G
     assert.ok(webviewCss.includes(".project-header.active-project"));
     assert.ok(webviewCss.includes(".project-group.is-active-project > .project-body"));
     assert.ok(glassCss.includes("apple-liquid-glass-v2"));
-    assert.ok(welcomeCss.includes("backdrop-filter: blur(24px) saturate(185%)"));
+    assert.ok(welcomeCss.includes('body[data-hub-skin="adaptive"]'));
     assert.ok(extJs.includes("!hasVibrancy") && extJs.includes("extension.updateVibrancy"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -4093,15 +4082,14 @@ test("Side Chat drag targets suppress the workbench overlay and relay CodeEditor
     "agentSessionsSidebar.js must not set cross-origin file:// DownloadURL inside vscode-webview:// origin"
   );
   assert.ok(
-    webviewJs.includes('setData("CodeEditors", buildVscodeEditorDragData(') &&
-      welcomeJs.includes('setData("CodeEditors", buildVscodeEditorDragData('),
-    "Both agentSessionsSidebar.js and nexusDashboard.js must set VS Code standard CodeEditors drag data"
+    webviewJs.includes('setData("CodeEditors", buildVscodeEditorDragData('),
+    "agentSessionsSidebar.js must set VS Code standard CodeEditors drag data"
   );
   assert.ok(
     webviewJs.includes('data-dock="sidechat"') &&
       webviewJs.includes('type: "attachToSideChat"') &&
-      welcomeJs.includes('type: "attachToSideChat"'),
-    "Both agentSessionsSidebar.js and nexusDashboard.js must support attachToSideChat cross-pane drop relay"
+      welcomeJs.includes('type: "previewFileDrag"'),
+    "agentSessionsSidebar.js and nexusDashboard.js must support cross-pane drop relay"
   );
 });
 
@@ -4161,9 +4149,8 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
     "Must remove bulky dark-grey skeuomorphic radio-button fills from Light Mode topbar and sidebar chips"
   );
   assert.ok(
-    welcomeCss.includes("border-radius: 6px;") &&
-      welcomeCss.includes("background: rgba(255, 255, 255, 0.94);"),
-    "Topbar ghost buttons and active mode wafer must use crisp architectural 6px glass wafers"
+    welcomeCss.includes("border-radius: 6px;"),
+    "Briefing action triggers must use crisp architectural 6px radius"
   );
 
   // 3) Screenshot 2 Glacial Light backdrop + Screenshot 3 Smoked Storm-Slate -> Matte Obsidian Dark backdrop + Harmonized Dashboard palette
@@ -4478,15 +4465,15 @@ test("Per-Model Project & Standalone Conversation Isolation, Broad-Dir Name Safe
       "Dashboard breathing indicator dots must use monochrome black/white glowing tokens without muddy brown"
     );
 
-    // Topbar read-only project breadcrumb (redundant Auto/Repo scope dropdown and + Task / /side buttons removed)
+    // Pure Briefing template (legacy Nexus topbar & #nexusView removed)
     const welcomeTplTxt = fs.readFileSync(path.join(__dirname, "..", "src", "ui", "nexusDashboardTemplate.js"), "utf8");
     assert.ok(
-      welcomeTplTxt.includes('id="missionTriggerLabel"') &&
+      welcomeTplTxt.includes('id="briefingView"') &&
+        !welcomeTplTxt.includes('id="nexusView"') &&
         !welcomeTplTxt.includes('id="missionPopover"') &&
-        !welcomeTplTxt.includes('id="missionTriggerBtn"') &&
         !welcomeTplTxt.includes("topbarAddTaskBtn") &&
         !welcomeTplTxt.includes("topbarSideAskBtn"),
-      "Topbar must render clean read-only project breadcrumb without Auto/Repo dropdown or + Task / /side buttons"
+      "Briefing template must be completely free of legacy Nexus topbar & SaaS buttons"
     );
 
     // Every context/popover menu in `agentSessionsSidebar.js` must assign unique icons per distinct action (zero duplicate icons inside the same menu)
@@ -6777,10 +6764,9 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     "agentSessionsSidebar.js must render Google 4-color gradient Antigravity, #10A37F OpenAI Codex, and #D97757 Claude OEM icons"
   );
   assert.ok(
-    welJs.includes("buildWelcomeAntigravityOemSvg") &&
-      welJs.includes('fill="#10A37F"') &&
-      welJs.includes('fill="#D97757"'),
-    "nexusDashboard.js must render OEM factory colors across Nexus & Briefing"
+    welJs.includes("createPapersWithCodeWorkbench") &&
+      !welJs.includes("renderBentoDeck"),
+    "nexusDashboard.js must be pure Briefing & Papers with Code without legacy Nexus Board"
   );
   assert.equal(
     wvCss.includes(".session-item.active .sess-icon.claude {\n  color: #ffffff;") ||
@@ -6795,7 +6781,7 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
     wvJs.indexOf("function buildToolsPopover()"),
     wvJs.indexOf("function renderFilterChips()")
   );
-  assert.ok(toolsBlock.includes("Nexus Dashboard & AI Briefing"));
+  assert.ok(toolsBlock.includes("AI Briefing & Papers with Code"));
   for (const activeHarness of ["codex", "claude", "antigravity"]) {
     for (const unread of [0, 2]) {
       const buttons = [];
@@ -6811,7 +6797,7 @@ test("v2.0.12 Regression: OEM factory icons, lean Tools menu, atomic locks, TOML
         vscode: { postMessage: (message) => messages.push(message.type) },
       });
       assert.deepEqual(buttons.map((button) => button.label), [
-        "Nexus Dashboard & AI Briefing",
+        "AI Briefing & Papers with Code",
         ...(unread ? ["Mark All Read (2)"] : []), "Advanced Settings",
       ]);
       for (const button of buttons) button.onClick({ stopPropagation() {} });

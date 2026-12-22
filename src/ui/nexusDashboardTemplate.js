@@ -1,15 +1,12 @@
 /**
- * 中央主看板 HTML 模板：
- * - 顶部模式切换栏（Nexus 任务看板 / Briefing 每日 AI 简报）
- * - Nexus 看板：待确认提醒条、右侧 Side Chat 联动条、多模型任务条，以及活跃卡片、常用文件、Git 改动和模型用量
- * - Briefing 简报：按栏目聚合展示全球主流 AI 实验室博客、论文与技术文章
+ * [ZH] 全球 AI 情报简报与 Papers with Code 闭环导读面板 HTML 模板（已彻底移除旧 Nexus SaaS 看板）
+ * [EN] Pure Global AI Intelligence Briefing & Papers with Code Guided Study Webview HTML Template
  */
 "use strict";
 
 const crypto = require("node:crypto");
 const vscode = require("vscode");
 
-// 生成中央 Nexus 任务看板与每日 AI 情报简报双模式面板的 Webview HTML
 function buildNexusDashboardHtml(webview, extensionUri) {
   const nonce = crypto.randomBytes(16).toString("hex");
   const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "nexusDashboard.css"));
@@ -22,52 +19,12 @@ function buildNexusDashboardHtml(webview, extensionUri) {
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nexus Command</title>
+  <title>AI Briefing &amp; Papers with Code</title>
   <link rel="stylesheet" href="${cssUri}" />
 </head>
-<body data-mode="nexus">
+<body data-mode="briefing">
   <div class="deck-shell">
-    <nav class="deck-topbar">
-      <div class="deck-topbar-left">
-        <div class="mode-switch" role="tablist" aria-label="Center View Mode">
-          <button class="mode-btn active" id="modeNexusBtn" data-mode="nexus" role="tab" aria-selected="true">
-            <span class="mode-dot"></span>
-            <span>Nexus</span>
-          </button>
-          <button class="mode-btn" id="modeBriefingBtn" data-mode="briefing" role="tab" aria-selected="false">
-            <span>Briefing</span>
-          </button>
-        </div>
-
-        <div class="mission-picker-wrap" id="missionPickerWrap">
-          <span class="topbar-divider" aria-hidden="true">/</span>
-          <span class="mission-trigger-label" id="missionTriggerLabel">Workspace</span>
-          <button class="project-action" id="openFocusedTerminalBtn" aria-label="Open project terminal" data-tip-always="1" hidden></button>
-          <button class="project-action" id="openFocusedMemoryBtn" data-tip-always="1" disabled>Memory ↗</button>
-        </div>
-      </div>
-    </nav>
-
-    <!-- ======== MODE 1 (PRIMARY): LINEAR × LANGSMITH COMPACT BENTO FLIGHT DECK ======== -->
-    <section class="bento-deck" id="nexusView">
-      <!-- Approval Inbox Banner: auto-appears whenever any session across Antigravity/Codex/Claude needs user input -->
-      <div class="needs-action-strip" id="needsActionStrip" hidden></div>
-
-      <!-- Compact Right Side-Chat Live Ribbon (only appears when focused Project differs from live Side Chat) -->
-      <div class="sidechat-ribbon" id="sideChatRibbon" hidden></div>
-
-      <main class="mission-canvas" id="missionCanvas">
-        <section class="squad-section studio-dag-strip" id="studioDagStrip" hidden aria-label="Current Multi-Agent Workflow"></section>
-        <section class="parallel-flow-band" id="parallelFlowBand" hidden aria-label="Parallel Multi-Agent Flow"></section>
-        <section class="stage-section" id="liveStageSection" aria-label="Live Agent Stage"></section>
-        <section class="resume-section" id="resumeSection" aria-label="Continue and Key Files"></section>
-        <section class="radar-panel" id="gitRadarPanel" aria-label="Project Git Change Radar"></section>
-        <footer class="compute-footer" id="computePulsePanel" aria-label="Token usage across all projects"></footer>
-      </main>
-    </section>
-
-    <!-- ======== MODE 2: GLOBAL AI INTELLIGENCE BRIEFING ======== -->
-    <div class="journal" id="briefingView" hidden>
+    <div class="journal" id="briefingView">
       <header class="masthead">
         <div class="masthead-bar" aria-hidden="true"></div>
         <div class="masthead-top">
@@ -97,16 +54,16 @@ function buildNexusDashboardHtml(webview, extensionUri) {
       <main class="editorial-body" id="editorialBody">
         <div class="loading-state">
           <div class="loading-title">Curating today’s global AI intelligence…</div>
-          <div class="loading-sub">Anthropic · OpenAI · DeepMind · SemiAnalysis · Hugging Face Papers · Substack</div>
+          <div class="loading-sub">Anthropic · OpenAI · DeepMind · Papers with Code · Hugging Face Papers · Substack</div>
         </div>
       </main>
 
       <footer class="colophon">
-        <span id="colophonMeta">Global high-signal AI labs, research papers &amp; independent voices</span>
+        <span id="colophonMeta">Global high-signal AI labs, Papers with Code &amp; independent voices</span>
         <div class="colophon-links">
           <button class="colophon-link" id="customFeedsBtn" title="Configure custom RSS/Atom feeds">Feeds</button>
           <span class="sep">·</span>
-          <button class="colophon-link" id="setupBtn" title="Environment & harness setup">Setup</button>
+          <button class="colophon-link" id="setupBtn" title="Environment &amp; harness setup">Setup</button>
         </div>
       </footer>
     </div>

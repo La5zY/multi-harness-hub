@@ -4,36 +4,36 @@
  */
 
 :root {
-  --hub-border: rgba(255, 255, 255, 0.1);
-  --hub-menu-border: rgba(255, 255, 255, 0.14);
+  --hub-border: var(--vscode-panel-border, rgba(255, 255, 255, 0.1));
+  --hub-menu-border: var(--vscode-widget-border, rgba(255, 255, 255, 0.14));
   --hub-hover: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.055));
   --hub-active: var(--vscode-list-activeSelectionBackground, rgba(132, 162, 238, 0.17));
-  --hub-menu-bg: #1e222a;
+  --hub-menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, #1e222a));
   --hub-menu-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
   --hub-dot-bg: #ffffff;
   --hub-dot-glow-strong: 0 0 5px rgba(255, 255, 255, 0.9), 0 0 11px rgba(255, 255, 255, 0.38);
   --hub-dot-glow-soft: 0 0 2px rgba(255, 255, 255, 0.24), 0 0 4px rgba(255, 255, 255, 0.08);
-  --hub-fg: var(--vscode-foreground, #e8edf6);
+  --hub-fg: var(--vscode-sideBar-foreground, var(--vscode-foreground, #e8edf6));
   --hub-muted: var(--vscode-descriptionForeground, rgba(174, 185, 204, 0.84));
   --hub-agy: #84a4f2;
   --hub-codex: #67a8a0;
   --hub-claude: #cf876c;
   --hub-folder: #98b4f4;
   --hub-danger: #e57373;
-  --hub-scroll: rgba(164, 176, 196, 0.2);
-  --hub-scroll-hover: rgba(164, 176, 196, 0.35);
+  --hub-scroll: var(--vscode-scrollbarSlider-background, rgba(164, 176, 196, 0.2));
+  --hub-scroll-hover: var(--vscode-scrollbarSlider-hoverBackground, rgba(164, 176, 196, 0.35));
 }
 
 body.vscode-light,
 body.vscode-high-contrast-light {
   -webkit-font-smoothing: auto;
-  --hub-fg: var(--vscode-foreground, #1b263b);
+  --hub-fg: var(--vscode-sideBar-foreground, var(--vscode-foreground, #1b263b));
   --hub-muted: var(--vscode-descriptionForeground, #566582);
-  --hub-hover: rgba(69, 94, 148, 0.065);
-  --hub-active: rgba(69, 104, 230, 0.12);
-  --hub-border: rgba(76, 98, 148, 0.12);
-  --hub-menu-border: rgba(76, 98, 148, 0.16);
-  --hub-menu-bg: #fafcff;
+  --hub-hover: var(--vscode-list-hoverBackground, rgba(69, 94, 148, 0.065));
+  --hub-active: var(--vscode-list-activeSelectionBackground, rgba(69, 104, 230, 0.12));
+  --hub-border: var(--vscode-panel-border, rgba(76, 98, 148, 0.12));
+  --hub-menu-border: var(--vscode-widget-border, rgba(76, 98, 148, 0.16));
+  --hub-menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, #fafcff));
   --hub-menu-shadow: 0 12px 28px rgba(34, 52, 92, 0.13);
   --hub-dot-bg: #12161f;
   --hub-dot-glow-strong: 0 0 0 1px rgba(255, 255, 255, 0.92), 0 0 6px rgba(15, 23, 42, 0.48), 0 0 12px rgba(15, 23, 42, 0.2);

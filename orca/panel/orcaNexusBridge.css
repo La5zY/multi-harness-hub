@@ -40,60 +40,90 @@ body.vscode-light.orca-host-body {
   color: var(--vscode-foreground);
 }
 
-/* [EN] Obsidian Prism 1:1 Optical Layer: Smoked Storm-Slate & Pewter upper mist + 180deg twilight depth + 44px architectural micro-grid (Dark) & Glacier Periwinkle mist (Light) */
-body.orca-host-body .deck-shell,
-body.orca-host-body[data-mode="briefing"] .deck-shell {
-  background-color: #14171e !important;
-  background-image:
-    radial-gradient(84% 52% at 22% -6%, rgba(92, 112, 146, 0.38) 0%, transparent 74%),
-    radial-gradient(66% 48% at 82% 6%, rgba(108, 114, 132, 0.24) 0%, transparent 70%),
-    linear-gradient(180deg, rgba(44, 52, 66, 0.46) 0%, rgba(24, 28, 36, 0.56) 52%, rgba(15, 17, 22, 0.78) 100%),
-    linear-gradient(to right, rgba(255, 255, 255, 0.024) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.024) 1px, transparent 1px) !important;
-  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+/* [EN] Right-Sidebar in Orca is 100% exclusively Briefing & Papers with Code (Nexus Workflow lives in Orca's native Workspace Board) */
+body.orca-host-body #nexusView,
+body.orca-host-body .deck-topbar {
+  display: none !important;
 }
-body.vscode-light.orca-host-body .deck-shell,
-body.vscode-light.orca-host-body[data-mode="briefing"] .deck-shell {
-  background-color: #f4f7fd !important;
-  background-image:
-    radial-gradient(76% 54% at 86% 12%, rgba(140, 166, 220, 0.34) 0%, transparent 72%),
-    radial-gradient(64% 54% at 14% 80%, rgba(142, 165, 214, 0.28) 0%, transparent 72%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(236, 242, 253, 0.64) 100%),
-    linear-gradient(to right, rgba(78, 106, 166, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(78, 106, 166, 0.04) 1px, transparent 1px) !important;
-  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96);
-}
-/* [EN] Adaptive Host Theme Mode: when user selects any non-Liquid-Glass theme in Orca, seamlessly inherit host tokens in 0ms */
+
+/* [EN] Default Adaptive Host Theme Mode: inherit Orca's active theme tokens cleanly with zero forced grid/fog */
+body.orca-host-body,
 body.orca-host-body[data-hub-skin="adaptive"] {
   --vscode-foreground: var(--mhh-host-fg, #e6ebf3);
   --vscode-descriptionForeground: var(--mhh-host-muted, rgba(164, 177, 198, 0.86));
-  --vscode-sideBar-background: var(--mhh-host-sidebar, var(--mhh-host-bg, #14171d));
-  --vscode-editor-background: var(--mhh-host-bg, #14171d);
-  --vscode-panel-border: var(--mhh-host-border, rgba(255, 255, 255, 0.085));
+  --vscode-sideBar-background: var(--mhh-host-sidebar, var(--mhh-host-bg, transparent));
+  --vscode-editor-background: var(--mhh-host-bg, transparent);
+  --vscode-panel-border: var(--mhh-host-border, rgba(148, 163, 184, 0.16));
   --vscode-editorWidget-background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
   --vscode-menu-background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
+  --vscode-input-background: color-mix(in srgb, var(--mhh-host-fg, #ffffff) 4.5%, transparent);
+  --vscode-list-hoverBackground: color-mix(in srgb, var(--mhh-host-fg, #ffffff) 6%, transparent);
   --vscode-focusBorder: var(--mhh-host-primary, #88a6f0);
   --vscode-button-background: var(--mhh-host-primary, #88a6f0);
   background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, transparent)) !important;
   color: var(--vscode-foreground);
 }
+body.vscode-light.orca-host-body:not([data-hub-skin="liquid-glass"]) {
+  --vscode-foreground: var(--mhh-host-fg, #141e30);
+  --vscode-descriptionForeground: var(--mhh-host-muted, #4a5974);
+  --vscode-sideBar-background: var(--mhh-host-sidebar, var(--mhh-host-bg, #ffffff));
+  --vscode-editor-background: var(--mhh-host-bg, #ffffff);
+  --vscode-panel-border: var(--mhh-host-border, rgba(15, 23, 42, 0.11));
+  --vscode-editorWidget-background: var(--mhh-host-popover, var(--mhh-host-card, #ffffff));
+  --vscode-input-background: color-mix(in srgb, var(--mhh-host-fg, #0f172a) 4%, transparent);
+  --vscode-list-hoverBackground: color-mix(in srgb, var(--mhh-host-fg, #0f172a) 5.5%, transparent);
+  --vscode-focusBorder: var(--mhh-host-primary, #2563eb);
+  background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, #ffffff)) !important;
+}
+body.orca-host-body .deck-shell,
+body.orca-host-body[data-mode="briefing"] .deck-shell,
 body.orca-host-body[data-hub-skin="adaptive"] .deck-shell,
 body.orca-host-body[data-hub-skin="adaptive"][data-mode="briefing"] .deck-shell {
   background-color: var(--mhh-host-sidebar, var(--mhh-host-bg, transparent)) !important;
-  background-image: radial-gradient(
-    78% 48% at 22% 0%,
-    color-mix(in srgb, var(--mhh-host-primary, #88a6f0) 11%, transparent),
-    transparent 74%
-  ) !important;
-  background-size: 100% 100% !important;
+  background-image: none !important;
   box-shadow: none !important;
 }
-body.orca-host-body[data-hub-skin="adaptive"] .orca-modal-sheet {
+/* [EN] Obsidian / Glacier Prism Optical Layer ONLY when the user explicitly selects Liquid Glass Dark/Light in Orca Themes */
+body.orca-host-body[data-hub-skin="liquid-glass"]:not(.vscode-light) .deck-shell {
+  background-color: #14171e !important;
+  background-image:
+    radial-gradient(84% 52% at 22% -6%, rgba(92, 112, 146, 0.34) 0%, transparent 74%),
+    linear-gradient(180deg, rgba(44, 52, 66, 0.4) 0%, rgba(24, 28, 36, 0.54) 52%, rgba(15, 17, 22, 0.76) 100%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px) !important;
+  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
+}
+body.vscode-light.orca-host-body[data-hub-skin="liquid-glass"] .deck-shell {
+  background-color: #f4f7fd !important;
+  background-image:
+    radial-gradient(76% 54% at 86% 12%, rgba(140, 166, 220, 0.28) 0%, transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(236, 242, 253, 0.64) 100%),
+    linear-gradient(to right, rgba(78, 106, 166, 0.036) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(78, 106, 166, 0.036) 1px, transparent 1px) !important;
+  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px !important;
+}
+body.orca-host-body .orca-modal-sheet {
   background: var(--mhh-host-popover, var(--mhh-host-card, #1f242e));
   color: var(--mhh-host-fg, inherit);
   border-color: var(--mhh-host-border, rgba(148, 163, 184, 0.22));
+}
+/* [EN] Compact, frameless Right-Sidebar Briefing & Papers with Code typography */
+body.orca-host-body .journal {
+  padding: 10px 14px 26px !important;
+}
+body.orca-host-body .masthead-bar {
+  display: none !important;
+}
+body.orca-host-body .masthead-title {
+  font-size: 17px !important;
+  margin: 1px 0 0 !important;
+}
+body.orca-host-body .masthead {
+  margin-bottom: 12px !important;
+}
+body.orca-host-body .section-nav {
+  margin-top: 8px !important;
+  gap: 2px !important;
 }
 
 /* [EN] Unified Right-Sidebar Agent Hub embed: eliminate duplicate inner topbar in Nexus mode (keep Briefing category tabs in Briefing mode) */

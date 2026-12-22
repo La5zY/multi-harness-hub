@@ -58,23 +58,23 @@ test("Nexus obeys the auto-open setting, waits for ready and ignores stale panel
   t.after(() => { dashboard.dispose(); delete vscode.window; delete vscode.ViewColumn; });
   await dashboard.onTabsChanged();
   assert.equal(panels.length, 0);
-  dashboard.show(false, "briefing");
-  dashboard.show(false, "nexus");
+  dashboard.show(false);
+  dashboard.show(false);
   const [old] = panels;
   assert.deepEqual(old.sent, []);
   await old.receive({ type: "ready" });
-  assert.deepEqual(old.sent.filter(m => m.type === "switchMode"), [{ type: "switchMode", mode: "nexus" }]);
+  assert.equal(old.sent.filter(m => m.type === "briefingState").length, 1);
   old.dispose();
   enabled = true;
   await dashboard.onTabsChanged();
   assert.equal(panels.length, 1, "manual dismissal is respected");
-  dashboard.show(false, "briefing");
+  dashboard.show(false);
   const fresh = panels[1];
   await old.receive({ type: "ready" });
   old.dispose();
   assert.deepEqual(fresh.sent, []);
   await fresh.receive({ type: "ready" });
-  assert.deepEqual(fresh.sent.filter(m => m.type === "switchMode"), [{ type: "switchMode", mode: "briefing" }]);
+  assert.equal(fresh.sent.filter(m => m.type === "briefingState").length, 1);
   dashboard.refresh(true);
   assert.equal(releases.length, 3);
   for (const index of [2, 1, 0]) releases[index]({ index });
@@ -141,103 +141,10 @@ test("dashboard and sidebar render literal labels, preserve controls, limit proj
     await build(buildNexusDashboardHtml(webview, base), function (label) {
       const send = data => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data }));
       const at = s => document.querySelector(s);
-      const branch = "feature/" + "session-merge-memory-".repeat(8);
-      send({ type: "nexusState", board: {
-        isProjectPinned: true, focusedProjectCards: [{ title: label, harness: "codex", gitBranch: branch, subagents: [
-          { name: label, report: label, status: "running", startedAt: 10, workedMs: 2000 }
-        ] }], sideChat: { title: label, harness: "claude", projectId: "two", projectPath: "/work", totalPhases: 3, donePhases: 2 },
-        parallelFlow: { active: true, agents: [{ title: label, harness: "antigravity", runningSubagents: 2 }] },
-        focusedProject: { name: label, path: "/work" }, effectiveProjectPath: "/work", effectiveProjectName: label,
-        gitRadar: { branch, dirtyCount: 1, totalAdded: 12345678, totalDeleted: 9876543,
-          files: [{ name: label, relPath: label, added: 12345678, deleted: 9876543 }],
-          worktrees: [{ branch, path: "/work" }, { branch, path: "/work2" }] },
-        computePulse: { todayLabel: label, shares: { codex: 75, claude: 25 } },
-      } });
-      const labels = [".scr-title", ".pf-agent-title", ".sc-w-name", ".rr-name", "#missionTriggerLabel", ".cf-stats strong"];
-      window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "nexusState", board: {} } }));
-      const valid = labels.every(s => at(s)?.textContent === label && at(s)?.children.length === 0) &&
-        at(".sc-w-name").dataset.tip === label && at(".rr-main").dataset.tip === label &&
-        at("#openFocusedTerminalBtn").dataset.tip.includes(label) && at(".cf-seg.cdx").style.width === "75%";
-      at(".scr-main-btn").click();
-      if (window.lastMessage.type !== "focusDashboardProject" || window.lastMessage.projectId !== "two" ||
-          window.lastMessage.projectPath !== "/work") return;
-      // 验证窄面板与常规宽度。键盘聚焦会额外展开 Diff、审查操作。
-      at(".rr-main").focus();
-      const canvas = at("#missionCanvas");
-      for (const width of [280, 340, 525, 750]) {
-        canvas.style.width = width + "px";
-        const ref = at(".sch-branch").getBoundingClientRect();
-        const totals = at(".changes-totals").getBoundingClientRect();
-        if (!ref.width || !totals.width || (ref.right > totals.left && ref.top < totals.bottom && totals.top < ref.bottom) ||
-            at(".sch-branch").textContent !== "⎇ " + branch || at(".vp-delta-add").textContent !== "+12345678" ||
-            at(".vp-delta-del").textContent !== "-9876543" || !at(".rr-acts").offsetWidth ||
-            [canvas, at(".stage-card"), at(".radar-panel")].some(el => el.scrollWidth > el.clientWidth + 1)) return;
-      }
-      canvas.style.width = "";
-      at("#openFocusedTerminalBtn").click();
-      if (window.lastMessage.type !== "openProjectTerminal" || window.lastMessage.projectPath !== "/work") return;
-      if (!at("#studioDagStrip").hidden || at("#openWorkflowBtn")) return;
-      const tasks = Array.from({length:8},(_,i) => ({
-        id:"task"+i,
-        title:"Step "+i,
-        assignee: i === 0 ? "antigravity" : i === 4 ? "claude" : "codex",
-        dependsOn: i === 0 ? [] : ["task" + (i - 1)],
-        status: i === 4 ? "approved" : i < 4 ? "done" : "proposed",
-        cardVersion:"v"+i,
-      }));
-      send({type:"nexusState",board:{focusedProject:{id:"a",name:"A"},effectiveProjectPath:"/work",
-        collaborationCharter:{revision:2,presetId:"arch-build-review",presetName:"Triad",chainLabel:"Agy -> Claude -> Codex",
-          harnesses:["antigravity","claude","codex"],pendingCount:0,roles:[]},
-        taskBoard:{tasks,version:"board"}}});
-      if (at("#studioDagStrip").hidden || !at(".wf-board-box") || !at(".wf-flow-track") || !at(".wf-flow-connector")) return;
-      // 验证 320 / 380 / 381 / 420 / 480px 窄顶栏长项目名不挤没标题且右侧不溢出
-      const shell = at(".deck-shell");
-      const origTitle = at("#missionTriggerLabel").textContent;
-      at("#missionTriggerLabel").textContent = "Very-Long-Enterprise-Multi-Harness-Project-Workspace-Name";
-      for (const w of [320, 380, 381, 420, 480]) {
-        shell.style.width = w + "px";
-        const topbar = at(".deck-topbar");
-        const lblRect = at("#missionTriggerLabel").getBoundingClientRect();
-        const memRect = at("#openFocusedMemoryBtn").getBoundingClientRect();
-        if (lblRect.width < 40 || memRect.right > topbar.getBoundingClientRect().right + 1) return;
-      }
-      shell.style.width = "";
-      at("#missionTriggerLabel").textContent = origTitle;
-      const strip = at("#studioDagStrip");
-      strip.style.width = "250px";
-      if (!strip.textContent.includes("Step 4") || strip.scrollWidth > strip.clientWidth + 1) return;
-      strip.style.width = "";
-      const task4Card = strip.querySelector('.dag-task-pill[data-task-id="task4"]');
-      if (!task4Card) return;
-      task4Card.querySelector("button.dag-go").click();
-      if (window.lastMessage.taskId !== "task4" || window.lastMessage.expectedTaskVersion !== "v4") return;
-      at("#studioDagStrip .squad-hdr-actions button[aria-expanded=false]").click();
-      if (strip.querySelectorAll(".dag-task-pill").length !== 8) return;
-      at("#studioDagStrip .squad-hdr-actions button[aria-expanded=true]").click();
-      if (strip.querySelectorAll(".dag-task-pill").length !== 4) return;
-      [...strip.querySelectorAll("button")].find(b => b.textContent === "Run plan").click();
-      if (window.lastMessage.type !== "workflowAction" || window.lastMessage.version !== "board") return;
-      // 模拟拖拽被取消且无 dragend 时收到新项目 B 快照：微任务恢复渲染后画面与点击范围必须严格一致
-      const fileChip = at(".sc-file-chip");
-      if (fileChip) {
-        const dragEv = new Event("dragstart", { bubbles: true, cancelable: true });
-        dragEv.preventDefault();
-        fileChip.dispatchEvent(dragEv);
-      }
-      send({ type: "nexusState", board: { focusedProject: { id: "b", name: "B" },
-        effectiveProjectPath: "", effectiveProjectName: "B", gitRadar: { hasGit: false } } });
-      if (!at("#openFocusedTerminalBtn").hidden || at("#openWorkflowBtn") || !at("#studioDagStrip").hidden || at("#missionTriggerLabel").textContent !== "B" ||
-          !at(".rcs-quiet").textContent.includes("no folder") || at("#projectDockPanel, .dock-list")) return;
-      at("#openFocusedMemoryBtn").click();
-      if (window.lastMessage.type !== "openProjectMemory" || window.lastMessage.projectPath !== "" ||
-          window.lastMessage.projectName !== "B") return;
-      send({ type: "nexusState", board: { focusedProject: { name: "Workspace" },
-        effectiveProjectPath: "", effectiveProjectName: "", gitRadar: { hasGit: false } } });
-      at("#openFocusedMemoryBtn").click();
-      if (window.lastMessage.projectName !== "" || !at(".rcs-quiet").textContent.includes("Select a project")) return;
-      send({ type: "switchMode", mode: "briefing" });
-      send({ type: "briefingState", edition: { items: [{ id: "one", title: label, sourceName: "Example", image: "about:blank" }] } });
-      if (!valid || !at(".img-fallback") || at(".lead-spread img")) return;
+      if (at("#nexusView") || at("#modeNexusBtn")) return;
+      window.dispatchEvent(new MessageEvent("message", { origin: "https://other.invalid", source: window, data: { type: "briefingState", edition: { items: [{ id: "bad", title: "forged", sourceName: "Bad" }] } } }));
+      send({ type: "briefingState", edition: { items: [{ id: "one", title: label, sourceName: "Example", rubric: "Research", image: "about:blank" }] } });
+      if (at(".lead-headline")?.textContent !== label || !at(".img-fallback") || at(".lead-spread img")) return;
       send({ type: "briefingState", edition: null, loading: true });
       if (!at("#editorialBody").textContent.includes(label) && at(".loading-state")) {
         document.body.appendChild(document.createElement("output")).textContent = "verified";
@@ -478,231 +385,14 @@ test("Nexus visual Workflow box renders stage topology, supports temporary in-pl
   assert.equal(addedStep.ok, true);
   assert.equal(addedStep.created, true);
   assert.deepEqual(addedStep.task.dependsOn, ["step-review"]);
-
-  const base = "http://127.0.0.1:" + server.address().port + "/";
-  const html = buildNexusDashboardHtml({ cspSource: "'self'", asWebviewUri: (u) => u }, base);
-  const nonce = html.match(/<script nonce="([^"]+)"/)[1];
-  const verify = function () {
-    const msgs = [];
-    const send = (data) => window.dispatchEvent(new MessageEvent("message", { origin: window.origin, source: window, data }));
-    window.__pushMsg = (m) => msgs.push(m);
-    const fail = (reason) => {
-      const out = document.createElement("output");
-      out.textContent = "FAIL:" + reason;
-      document.body.appendChild(out);
-    };
-
-    // 1) 空闲零工程配置打扰：即使项目已存在角色契约，只要当前没有活跃工作流任务，主界面不显示任何预设配置抽屉或顶栏 Squad 按钮
-    if (document.querySelector("#openWorkflowBtn")) return fail("unexpected-topbar-squad-btn");
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "idle-p", name: "Idle Repo" },
-        effectiveProjectPath: "/tmp/idle-repo",
-        effectiveProjectName: "Idle Repo",
-        collaborationCharter: {
-          revision: 1,
-          presetId: "feature-build-ship",
-          roles: [{ id: "builder", title: "Builder", harness: "antigravity" }],
-        },
-        taskBoard: { version: "v0", tasks: [] },
-      },
-    });
-    if (!document.querySelector("#studioDagStrip").hidden) return fail("idle-strip-should-be-hidden");
-
-    // 2) 单个矩形可视化工作流看板：展示拓扑阶段列（含同阶段并行叠放）、流向箭头与 From -> To 关系
-    const mkAlphaBoard = (rev = "b1") => ({
-      focusedProject: { id: "proj-alpha", name: "Proj Alpha" },
-      effectiveProjectPath: "/tmp/proj-alpha",
-      effectiveProjectName: "Proj Alpha",
-      enabledHarnesses: ["antigravity", "claude", "codex"],
-      projectSessions: [
-        { harness: "antigravity", id: "agy-1", title: "Agy Main" },
-        { harness: "claude", id: "cld-1", title: "Claude Review Chat" },
-        { harness: "codex", id: "cdx-1", title: "Codex Gate" },
-      ],
-      taskBoard: {
-        version: rev,
-        goal: "Ship multi-agent workflow box",
-        tasks: [
-          { id: "t1", title: "Write core module", assignee: "antigravity", status: "done", dependsOn: [], cardVersion: "cv1" },
-          { id: "t2a", title: "Audit security", assignee: "codex", status: "proposed", dependsOn: ["t1"], cardVersion: "cv2a" },
-          { id: "t2b", title: "Check UX copy", assignee: "claude", status: "proposed", dependsOn: ["t1"], cardVersion: "cv2b" },
-          { id: "t3", title: "Final regression check", assignee: "codex", status: "proposed", dependsOn: ["t2a", "t2b"], cardVersion: "cv3" },
-        ],
-      },
-    });
-    send({ type: "nexusState", board: mkAlphaBoard("b1") });
-    const strip = document.querySelector("#studioDagStrip");
-    if (strip.hidden || !strip.querySelector(".wf-board-box")) return fail("missing-wf-board-box");
-    const stageCols = strip.querySelectorAll(".wf-stage-col");
-    const connectors = strip.querySelectorAll(".wf-flow-connector");
-    if (stageCols.length !== 3 || connectors.length !== 2) {
-      return fail(`wrong-stage-topology:${stageCols.length}:${connectors.length}`);
-    }
-    if (!stageCols[1].classList.contains("is-parallel") || !stageCols[1].querySelector(".wf-parallel-tag")?.textContent.includes("Parallel · 2")) {
-      return fail("missing-parallel-stage-indicator");
-    }
-    const t2aCard = strip.querySelector('.dag-task-pill[data-task-id="t2a"]');
-    if (!t2aCard?.querySelector(".wf-flow-rel")?.textContent.includes("From #1 AGY")) {
-      return fail("missing-from-provenance:" + t2aCard?.textContent);
-    }
-
-    // 3) 原地临时改派与编辑 + R13 中文输入法选词回车保护 + Escape 取消回焦
-    t2aCard.querySelector(".wf-agent-trigger").click();
-    let editor = strip.querySelector(".wf-inline-editor");
-    if (!editor) return fail("inline-editor-did-not-open");
-    // 检查防环：t1 的依赖下拉框绝不能包含自身或其下游 t2a/t2b/t3
-    editor.querySelector(".wf-edit-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    if (strip.querySelector(".wf-inline-editor")) return fail("escape-did-not-close-editor");
-
-    // 重新点开 t2a，将原本分配给 Codex 的审查临时改派给 Claude，并测试 IME 选词回车不误提交
-    strip.querySelector('.dag-task-pill[data-task-id="t2a"] .wf-agent-trigger').click();
-    editor = strip.querySelector(".wf-inline-editor");
-    const claudeOpt = editor.querySelector('.wf-agent-option[data-harness="claude"]');
-    if (!claudeOpt) return fail("missing-claude-agent-pill");
-    claudeOpt.click();
-    editor = strip.querySelector(".wf-inline-editor");
-    const editInput = editor.querySelector(".wf-edit-input");
-    editInput.value = "Claude deep security review";
-    editInput.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
-    const beforeIme = msgs.length;
-    editInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, cancelable: true, bubbles: true }));
-    if (msgs.length !== beforeIme) return fail("ime-enter-submitted");
-
-    // 普通回车保存编辑（R13 对照）
-    editInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, isComposing: false, cancelable: true, bubbles: true }));
-    const editMsg = msgs.at(-1);
-    if (
-      !editMsg ||
-      editMsg.type !== "editWorkflowTaskInline" ||
-      editMsg.mode !== "edit" ||
-      editMsg.taskId !== "t2a" ||
-      editMsg.assignee !== "claude" ||
-      editMsg.title !== "Claude deep security review" ||
-      editMsg.targetSessionId !== "cld-1" ||
-      editMsg.expectedTaskVersion !== "cv2a"
-    ) {
-      return fail("unexpected-edit-payload:" + JSON.stringify(editMsg));
-    }
-
-    // 4) R2 草稿保护：提交后在同项目继续输入新内容，再切到项目 Beta 编辑，Alpha 迟到成功回执既不覆盖 Beta 也不抹掉 Alpha 的后续新输入
-    const liveInputAfterSubmit = strip.querySelector(".wf-edit-input");
-    liveInputAfterSubmit.value = "Claude review + edge cases";
-    liveInputAfterSubmit.dispatchEvent(new Event("input", { bubbles: true }));
-
-    send({
-      type: "nexusState",
-      board: {
-        focusedProject: { id: "proj-beta", name: "Proj Beta" },
-        effectiveProjectPath: "/tmp/proj-beta",
-        effectiveProjectName: "Proj Beta",
-        enabledHarnesses: ["antigravity", "claude", "codex"],
-        projectSessions: [{ harness: "claude", id: "cld-b", title: "Beta Claude" }],
-        taskBoard: {
-          version: "vb1",
-          tasks: [{ id: "tb1", title: "Beta step", assignee: "antigravity", status: "proposed", dependsOn: [], cardVersion: "cvb1" }],
-        },
-      },
-    });
-    strip.querySelector('.dag-task-pill[data-task-id="tb1"] .wf-edit-btn').click();
-    const betaInput = strip.querySelector(".wf-edit-input");
-    betaInput.value = "Beta unsaved draft";
-    betaInput.dispatchEvent(new Event("input", { bubbles: true }));
-
-    // Alpha 的迟到回执在用户位于 Beta 时到达
-    send({
-      type: "workflowEditResult",
-      ok: true,
-      clientActionId: editMsg.clientActionId,
-      projectId: "proj-alpha",
-      projectPath: "/tmp/proj-alpha",
-      projectName: "Proj Alpha",
-    });
-    if (strip.querySelector(".wf-edit-input")?.value !== "Beta unsaved draft") {
-      return fail("late-alpha-receipt-clobbered-beta");
-    }
-
-    // 切回 Alpha：因为提交后又输入了更新的 "Claude review + edge cases"，草稿依然原样保留
-    send({ type: "nexusState", board: mkAlphaBoard("b2") });
-    if (strip.querySelector(".wf-edit-input")?.value !== "Claude review + edge cases") {
-      return fail("alpha-newer-draft-lost:" + strip.querySelector(".wf-edit-input")?.value);
-    }
-
-    // 服务端报错时显示内联错误且不丢草稿；正常提交无后续输入时回执自动收起编辑器
-    strip.querySelector(".wf-save-send-btn").click();
-    const sendNowMsg = msgs.at(-1);
-    if (!sendNowMsg || sendNowMsg.dispatchNow !== true) return fail("missing-dispatchNow");
-    send({
-      type: "workflowEditResult",
-      ok: false,
-      clientActionId: sendNowMsg.clientActionId,
-      error: "Version conflict, please retry.",
-    });
-    if (!strip.querySelector(".wf-edit-error")?.textContent.includes("Version conflict")) {
-      return fail("missing-inline-edit-error");
-    }
-    strip.querySelector(".wf-save-btn").click();
-    const cleanSaveMsg = msgs.at(-1);
-    send({
-      type: "workflowEditResult",
-      ok: true,
-      clientActionId: cleanSaveMsg.clientActionId,
-    });
-    if (strip.querySelector(".wf-inline-editor")) return fail("clean-receipt-did-not-close-editor");
-
-    // 5) 顶栏 `+ Step` 临时插入新步骤
-    strip.querySelector('button[data-focus-id="hdr:addStep"]').click();
-    const addEditor = strip.querySelector(".wf-inline-editor");
-    if (!addEditor) return fail("add-step-editor-did-not-open");
-    addEditor.querySelector('.wf-agent-option[data-harness="claude"]').click();
-    const addInput = strip.querySelector(".wf-inline-editor .wf-edit-input");
-    addInput.value = "Claude writes follow-up tests";
-    addInput.dispatchEvent(new Event("input", { bubbles: true }));
-    strip.querySelector(".wf-inline-editor .wf-save-btn").click();
-    const addMsg = msgs.at(-1);
-    if (
-      !addMsg ||
-      addMsg.type !== "editWorkflowTaskInline" ||
-      addMsg.mode !== "add" ||
-      addMsg.assignee !== "claude" ||
-      addMsg.title !== "Claude writes follow-up tests" ||
-      JSON.stringify(addMsg.dependsOn) !== JSON.stringify(["t3"])
-    ) {
-      return fail("unexpected-add-step-payload:" + JSON.stringify(addMsg));
-    }
-
-    const out = document.createElement("output");
-    out.textContent = "verified-wf-box";
-    document.body.appendChild(out);
-  };
-  const start = `<script nonce="${nonce}">window.acquireVsCodeApi=()=>({getState(){},setState(){},postMessage(m){window.__pushMsg?.(m)}})</script>`;
-  const end = `<script nonce="${nonce}">(${verify.toString()})()</script>`;
-  content = html.replace("</head>", start + "</head>").replace("</body>", end + "</body>");
-  const { stdout: dom } = await exec(
-    process.env.HUB_TEST_CHROMIUM,
-    [
-      "--headless",
-      "--disable-gpu",
-      "--disable-background-networking",
-      "--no-first-run",
-      "--use-mock-keychain",
-      "--password-store=basic",
-      "--user-data-dir=" + path.join(dir, "profile"),
-      "--dump-dom",
-      base,
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20000 }
-  );
-  assert.match(dom, /<output>verified-wf-box<\/output>/);
 });
 
 // 验证 B3 U1 宿主投影：保留真实返工意见与首个阻断状态，同时绝不向前端泄漏隐藏提示词或未审批草稿
-test("NexusDashboardController.pushNexusState projects real rework feedback and primary blockers without leaking prompts", async t => {
+test("projectTaskBoardForNexus projects real rework feedback and primary blockers without leaking prompts", async t => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hub-b3-u1-proj-"));
   const projPath = path.join(tmpRoot, "atlas-app");
   fs.mkdirSync(projPath, { recursive: true });
-  const { _writeTaskState } = require("../../src/core/taskBoard");
+  const { _writeTaskState, getProjectTaskBoard } = require("../../src/core/taskBoard");
   const { resolveProjectBucketDir } = require("../../src/core/gitWorkspace");
   const bucketDir = resolveProjectBucketDir(projPath, "Atlas").dir;
   t.after(() => {
@@ -748,35 +438,8 @@ test("NexusDashboardController.pushNexusState projects real rework feedback and 
       ...mutatedBoard,
       ...(workflowRun ? { workflow: workflowRun } : { workflow: null }),
     });
-    const posted = [];
-    const fakeRegistry = {
-      computeFingerprint: () => "b3-test-fp",
-      loadAll: () => ({
-        projects: [{ id: "atlas", name: "Atlas", path: projPath, harnesses: ["codex", "antigravity"], sessions: [] }],
-        sessions: [],
-        standaloneSessions: [],
-      }),
-      getLabel: (h) => h,
-      list: () => [],
-    };
-    const controller = new NexusDashboardController(
-      "https://local.test/",
-      fakeRegistry,
-      null,
-      () => "codex",
-      null,
-      null,
-      () => ({
-        getManualSelection: () => ({ sessionKey: "", projectId: "atlas", projectPath: projPath }),
-      })
-    );
-    controller._ready = true;
-    controller._panel = {
-      visible: true,
-      webview: { postMessage: (msg) => posted.push(msg) },
-    };
-    controller.pushNexusState(true);
-    return posted.find((m) => m.type === "nexusState")?.board;
+    const raw = getProjectTaskBoard({ projectPath: projPath, projectName: "Atlas", includeCardVersion: true });
+    return { taskBoard: projectTaskBoardForNexus(raw) };
   };
 
   // 1) Rework + write approval gate

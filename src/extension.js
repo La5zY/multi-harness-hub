@@ -501,9 +501,7 @@ function activate(context) {
   viewProvider.setOnSessionFocusChanged(() => {
     refreshSideDropzones(false);
   });
-  viewProvider.setOnHubSelectionChanged(() => welcomePanel.pushNexusState(true));
   viewProvider.setOnDataMutated(() => {
-    welcomePanel.pushNexusState(true);
     refreshSideDropzones(true);
   });
   viewProvider.setOnInternalFileDragState(syncSideDropzonesExternalDrag);
@@ -532,7 +530,6 @@ function activate(context) {
     }
     viewProvider.setActiveHarness(harnessId);
     const res = await registry.launch(harnessId, vscode, bridge, { mode: launchMode, ...options });
-    welcomePanel.pushNexusState(true);
     refreshSideDropzones(false);
     if (!res.ok) {
       vscode.window.showWarningMessage(res.error || `Unable to launch ${registry.getLabel(harnessId)}`);
@@ -544,7 +541,6 @@ function activate(context) {
     invalidateGitCache();
     registry.invalidateAll();
     viewProvider.pushState(false, true, retryFolders);
-    welcomePanel.pushNexusState(true);
     refreshSideDropzones(true);
   };
 
@@ -1168,10 +1164,9 @@ function activate(context) {
       }, 240);
     }),
     registry.createWatchers(() => {
-      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏、右侧投递层和中央看板刷新
+      // 文件变化已在 Registry 内做过 60ms~180ms 合并防抖，这里直接通知左侧栏与右侧投递层刷新
       checkPaperDeepReadSignal();
       viewProvider.scheduleRefresh(20);
-      welcomePanel.pushNexusState(false);
       refreshSideDropzones(false);
     }),
     vscode.window.onDidChangeWindowState((winState) => {
@@ -1185,7 +1180,6 @@ function activate(context) {
         reloadWatcher.scheduleCheck(250);
         invalidateGitCache();
         viewProvider.pushState(false, false);
-        welcomePanel.pushNexusState(false);
         refreshSideDropzones(false);
       }
     }),
@@ -1219,15 +1213,12 @@ function activate(context) {
         }
       }
       viewProvider.onExternalFsMutated();
-      welcomePanel.pushNexusState(true);
     }),
     vscode.workspace.onDidCreateFiles(() => {
       viewProvider.onExternalFsMutated();
-      welcomePanel.pushNexusState(false);
     }),
     vscode.workspace.onDidDeleteFiles(() => {
       viewProvider.onExternalFsMutated();
-      welcomePanel.pushNexusState(false);
     }),
     vscode.window.onDidChangeActiveColorTheme((ct) => {
       syncVibrancyWithActiveTheme(ct);
@@ -1307,7 +1298,6 @@ function activate(context) {
         ensureSunriseSunsetAutoTheme();
       }
       viewProvider.pushState(false, true);
-      welcomePanel.pushNexusState(true);
       refreshSideDropzones(true);
     }),
     vscode.commands.registerCommand("harnessHub.reloadWorkbench", () =>
@@ -1317,7 +1307,7 @@ function activate(context) {
     ),
     vscode.commands.registerCommand("harnessHub.openWelcome", () => welcomePanel.show(false)),
     vscode.commands.registerCommand("harnessHub.orchestrateAgents", () =>
-      welcomePanel.show(false, "nexus")
+      showOmniSearchPalette({ registry, bridge, viewProvider })
     ),
     vscode.commands.registerCommand("harnessHub.omniSearch", () =>
       showOmniSearchPalette({ registry, bridge, viewProvider })

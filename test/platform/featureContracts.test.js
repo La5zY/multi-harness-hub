@@ -596,100 +596,49 @@ test("两个独立扩展进程同时认领同一节点，只产生一次派发�
   }
 });
 
-test("Nexus distinguishes native acceptance, a draft, clipboard and terminal delivery before permitting retry", async t => {
-  const Module = require("node:module");
+test("Task dispatch receipt classifier distinguishes native acceptance, draft, clipboard and terminal delivery before permitting retry", async t => {
   const store = require("../../src/core/studioArtifacts");
+  const { classifyTaskDeliveryReceipt } = require("../../src/core/taskBoard");
   const baseHome = fs.mkdtempSync(path.join(os.tmpdir(), "hub-dag-receipts-"));
   t.after(() => fs.rmSync(baseHome, {recursive: true, force: true}));
   const scope = {baseHome, projectPath: path.join(baseHome, "project")};
   fs.mkdirSync(scope.projectPath);
-  const file = require.resolve("../../src/services/nexusDashboardPanel");
-  const loader = Module._load;
-  let choice;
-  const registered = Object.fromEntries(["claimProjectTaskDispatch", "finishProjectTaskDispatch", "updateProjectTaskStatus"].map(name =>
-    [name, args => store[name]({...args, baseHome})]));
-  let NexusDashboardController;
-  try {
-    Module._load = function(request, parent, ...args) {
-      if (parent?.filename === file) {
-        if (request === "vscode") return {
-          workspace:{isTrusted:true,workspaceFolders:[{uri:{scheme:"file",fsPath:scope.projectPath}}]},
-          window:{showWarningMessage: async (_message,_options,button)=> button==="Send to native chat" ? button : choice}};
-        if (request === "../ui/nexusDashboardTemplate") return {};
-        if (request === "./workspaceBridge") return {
-          readHubConfig: () => ({launchMode: "auto",enabledHarnesses:["codex","claude"]}), resolveActiveProjectWorkspaceFolder: () => scope.projectPath,
-        };
-        if (request === "../core/projectMemory") return {syncProjectSharedMemory: () => ({memoryFile: "fixture"})};
-        if (request === "../core/studioArtifacts") return {...store, ...registered};
-      }
-      return loader.call(this, request, parent, ...args);
-    };
-    ({NexusDashboardController} = require(file));
-  } finally {Module._load = loader; delete require.cache[file];}
   for (const [id, response, expected] of [
     ["draft", {ok: true, via: "prefill"}, "prefill"],
     ["copy", {ok: true, via: "clipboard-fallback"}, "clipboard-fallback"],
     ["terminal", {ok: true, via: "terminal"}, "terminal"],
     ["command", {ok: true, via: "extension"}, "unknown"],
-    ["failed", {ok: false, dispatched: false}, null],
+    ["failed", {ok: false, dispatched: false}, "not_sent"],
     ["received", {ok: true, accepted: true, via: "extension"}, "sent"],
   ]) {
     store.proposeGoalTaskDag({...scope, tasks: [{id, title: id}]});
-    let calls = 0;
-    const controller = Object.create(NexusDashboardController.prototype);
-    controller.pushNexusState = () => {};
-    controller._taskScope = {
-      projectPath: scope.projectPath, projectName: "project", selection: {}, workspacePath: scope.projectPath,
-    };
-    controller._registry = {
-      loadAll: () => ({sessions: []}),
-      sendPrompt: async (_h, _vs, _b, options) => { assert.equal(options.taskDispatch, true); calls++; return response; },
-    };
     const task = () => store.getProjectTaskBoard(scope).tasks.find(row => row.id === id);
-    const click = () => controller._handleMessage({type: "dispatchDagTask", projectPath: scope.projectPath,
-      ...taskCard({...scope, taskId: id})});
-    choice = undefined;
-    if (id === "draft") {
-      // 两次都没有待核对的预留。旧卡片不得派发相同 ID 下的新任务，或在目标变更后直接投递。
-      const scopeWithTask = { ...scope, taskId: id };
-      const oldCard = taskCard(scopeWithTask);
-      store.proposeGoalTaskDag({...scope, replaceExisting: true, tasks: [{id, title: "B", assignee: "claude"}]});
-      await controller._handleMessage({...oldCard, type: "dispatchDagTask"});
-      await controller._handleMessage({...oldCard, type: "cycleDagTaskStatus", currentStatus: "proposed"});
-      const newCard = taskCard(scopeWithTask);
-      store.proposeGoalTaskDag({...scope, goal: "new goal", tasks: []});
-      await controller._handleMessage({...newCard, type: "dispatchDagTask"});
-      await controller._handleMessage({...scopeWithTask, type: "dispatchDagTask"});
-      assert.equal(calls, 0);
-      assert.equal(task().status, "proposed");
-      assert.equal(task().dispatch, undefined);
-      assert.equal(task().cardVersion, undefined);
-    }
-    const before = taskCard({...scope, taskId: id});
-    await click();
+    const card = taskCard({...scope, taskId: id});
+    const claim = store.claimProjectTaskDispatch({...scope, taskId: id, expectedTaskVersion: card.expectedTaskVersion});
+    assert.equal(claim.ok, true);
+    const { outcome } = classifyTaskDeliveryReceipt(response);
+    assert.equal(outcome, expected);
+    assert.equal(store.finishProjectTaskDispatch({...scope, taskId: id, token: claim.token, outcome}), true);
     assert.equal(task().status, expected === "sent" ? "in_progress" : "proposed");
-    if (expected && expected !== "sent") {
+    if (expected !== "sent" && expected !== "not_sent") {
       assert.equal(task().dispatch.phase, expected);
-      // 第二个窗口派单前就拿到了 proposed 快照。点击旧状态不能解除第一窗口的预留。
-      const originalToken = task().dispatch.token;
-      const checking = taskCard({...scope, taskId: id});
-      const secondWindow = Object.assign(Object.create(NexusDashboardController.prototype), controller);
-      await secondWindow._handleMessage({type: "cycleDagTaskStatus", projectPath: scope.projectPath,
-        ...before, currentStatus: "proposed"});
-      assert.equal(task().status, "proposed");
-      assert.equal(task().dispatch.token, originalToken);
-      const stale = {type: "dispatchDagTask", projectPath: scope.projectPath, taskId: id};
-      await secondWindow._handleMessage({...stale, ...before});
-      await click();
-      assert.equal(calls, 1);
-      choice = id === "copy" ? "Allow retry" : "Mark as sent";
-      await click();
-      assert.equal(calls, 1);
+      const pending = store.claimProjectTaskDispatch({...scope, taskId: id, expectedTaskVersion: taskCard({...scope, taskId: id}).expectedTaskVersion});
+      assert.equal(pending.ok, false);
+      assert.equal(pending.unresolved.token, claim.token);
+      assert.equal(
+        store.finishProjectTaskDispatch({
+          ...scope,
+          taskId: id,
+          token: claim.token,
+          outcome: id === "copy" ? "not_sent" : "sent",
+        }),
+        true
+      );
       assert.equal(task().dispatch, undefined);
       assert.equal(task().status, id === "copy" ? "proposed" : "in_progress");
-      await secondWindow._handleMessage({...stale, ...checking});
-      assert.equal(calls, 1, "stale delivery confirmation cannot submit the task again");
-    } else assert.equal(task().dispatch, undefined);
+    } else {
+      assert.equal(task().dispatch, undefined);
+    }
   }
 });
 

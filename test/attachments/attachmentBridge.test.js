@@ -417,7 +417,7 @@ test("picker, Explorer, sidebar drops and Nexus retry pin the live native chat b
 
   const retry = { type: "attachToSideChat", filePaths: f.filePaths, dragId: "f".repeat(32), offerRetry: true };
   f.vscode.window.showInformationMessage = async (_, action) => { focus = { sessionId: "D" }; return action; };
-  await nexus._handleMessage(retry);
+  await sidebar._handleMessage(retry);
   assert.equal(f.commands.length, 0);
   assert.equal(f.messages.filter(msg => msg.includes("chat changed")).length, 4);
 
