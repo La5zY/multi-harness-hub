@@ -1248,6 +1248,19 @@ body.vscode-high-contrast-light .session-item.active .sess-icon.claude {
   flex-shrink: 0;
 }
 .pin-dot svg { width: 10px; height: 10px; display: block; }
+.memory-prism-3d { overflow: visible; transform-style: preserve-3d; }
+.memory-prism-core { transform-origin: 8px 8px; animation: hub-prism-spin 5.6s ease-in-out infinite; }
+.memory-prism-shards { transform-origin: 8px 8px; animation: hub-shard-orbit 7.2s linear infinite; }
+@keyframes hub-prism-spin {
+  0%, 100% { transform: rotateY(0deg) rotateZ(0deg) scale(1); }
+  25% { transform: rotateY(24deg) rotateZ(-5deg) scale(1.04); }
+  50% { transform: rotateY(0deg) rotateZ(0deg) scale(0.98); }
+  75% { transform: rotateY(-24deg) rotateZ(5deg) scale(1.04); }
+}
+@keyframes hub-shard-orbit {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
 
 /* 只在任务运行时显示呼吸灯。 */
 .status-dot {

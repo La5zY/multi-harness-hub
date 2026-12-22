@@ -8,6 +8,7 @@ use std::path::Path;
 
 use mhh_engine::cache::query_process_rss_bytes;
 use mhh_engine::diff::{diff_line_arrays_to_json, extract_zip_xml_entries};
+use mhh_engine::evolution::analyze_project_evolution;
 use mhh_engine::json::{parse_json, JsonValue};
 use mhh_engine::mmap_scan::{
     collect_subagent_prefixes, compute_ecosystem_fs_pulse, mmap_read_head_tail_utf8,
@@ -17,6 +18,7 @@ use mhh_engine::ontology::{
     inspect_agy_db_first_user_turn, read_orca_domain_session_turns, read_orca_domain_sessions,
     reconcile_ecosystem_databases,
 };
+use mhh_engine::search::execute_omni_search;
 use mhh_engine::sqlite_proto::decode_antigravity_sqlite_steps;
 use mhh_engine::ENGINE_VERSION;
 
@@ -355,6 +357,30 @@ unsafe extern "C" fn cb_reconcile_ecosystem_dbs(
     js_str(env, &res.to_json_string())
 }
 
+unsafe extern "C" fn cb_omni_search(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<1>(env, info);
+    let Some(payload_str) = arg_string(env, args[0]) else {
+        return js_str(env, "{\"ok\":false}");
+    };
+    let res = execute_omni_search(&payload_str);
+    js_str(env, &res.to_json_string())
+}
+
+unsafe extern "C" fn cb_analyze_project_evolution(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let args = extract_args::<1>(env, info);
+    let Some(payload_str) = arg_string(env, args[0]) else {
+        return js_str(env, "{\"ok\":false}");
+    };
+    let res = analyze_project_evolution(&payload_str);
+    js_str(env, &res.to_json_string())
+}
+
 unsafe fn export_fn(env: napi_env, exports: napi_value, name: &str, cb: napi_callback) {
     let Ok(cname) = CString::new(name) else {
         return;
@@ -421,6 +447,13 @@ unsafe extern "C" fn init_module(env: napi_env, exports: napi_value) -> napi_val
         exports,
         "reconcileEcosystemDbsJson",
         Some(cb_reconcile_ecosystem_dbs),
+    );
+    export_fn(env, exports, "omniSearchJson", Some(cb_omni_search));
+    export_fn(
+        env,
+        exports,
+        "analyzeProjectEvolutionJson",
+        Some(cb_analyze_project_evolution),
     );
     exports
 }

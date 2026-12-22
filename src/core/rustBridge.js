@@ -229,6 +229,250 @@ function reconcileEcosystemDatabases(payload = {}) {
   }
 }
 
+function jsFallbackOmniSearch(payload = {}) {
+  const started = Date.now();
+  const qRaw = String(payload.query || "").trim();
+  const qLow = qRaw.toLowerCase();
+  const reqDomain = String(payload.domain || "all").toLowerCase();
+  const limit = Math.min(100, Math.max(5, Number(payload.limit) || 36));
+  const items = [];
+  const projects = Array.isArray(payload.projects) ? payload.projects : [];
+  const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+
+  if (reqDomain === "all" || reqDomain === "memory") {
+    for (const p of projects) {
+      if (!p?.path) continue;
+      for (const rel of ["SHARED_MEMORY.md", "CONTEXT.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
+        const fp = path.join(p.path, rel);
+        if (!fs.existsSync(fp)) continue;
+        try {
+          const txt = fs.readFileSync(fp, "utf8");
+          const lines = txt.split(/\r?\n/);
+          let bestIdx = 0;
+          let matched = !qLow;
+          if (qLow) {
+            for (let i = 0; i < lines.length; i++) {
+              if (lines[i].toLowerCase().includes(qLow)) {
+                bestIdx = i;
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (matched) {
+            items.push({
+              id: `mem:${fp}:${bestIdx + 1}`,
+              domain: "memory",
+              score: qLow ? 82 : 70,
+              title: `${p.name || path.basename(p.path)} · ${rel}`,
+              subtitle: `${p.name || path.basename(p.path)} · L${bestIdx + 1}`,
+              badge: "MEMORY",
+              projectName: p.name || path.basename(p.path),
+              projectPath: p.path,
+              filePath: fp,
+              line: bestIdx + 1,
+              snippet: String(lines[bestIdx] || "").slice(0, 150),
+              previewLines: lines.slice(Math.max(0, bestIdx - 2), bestIdx + 3).map((t, k) => ({
+                line: Math.max(0, bestIdx - 2) + k + 1,
+                text: String(t || "").slice(0, 160),
+                isMatch: Math.max(0, bestIdx - 2) + k === bestIdx,
+              })),
+            });
+          }
+        } catch {}
+      }
+    }
+  }
+
+  if (reqDomain === "all" || reqDomain === "sessions") {
+    for (const s of sessions) {
+      if (!s?.id) continue;
+      const hay = `${s.title || ""} ${s.summary || ""} ${s.projectName || ""}`.toLowerCase();
+      if (!qLow || hay.includes(qLow)) {
+        items.push({
+          id: `sess:${s.harness || "antigravity"}:${s.id}`,
+          domain: "sessions",
+          score: qLow && String(s.title || "").toLowerCase().includes(qLow) ? 95 : 75,
+          title: String(s.title || s.id).slice(0, 96),
+          subtitle: `${s.projectName || "Standalone"} · ${String(s.harness || "antigravity").toUpperCase()}`,
+          badge: String(s.harness || "antigravity").toUpperCase(),
+          harness: s.harness || "antigravity",
+          projectName: s.projectName || "Standalone",
+          projectPath: s.projectPath || "",
+          filePath: s.filePath || "",
+          sessionId: s.id,
+          line: 1,
+          snippet: String(s.summary || s.title || "").slice(0, 150),
+          previewLines: [
+            { line: 1, text: String(s.title || ""), isMatch: true },
+            { line: 2, text: String(s.summary || ""), isMatch: false },
+          ],
+        });
+      }
+    }
+  }
+
+  items.sort((a, b) => b.score - a.score);
+  return {
+    ok: true,
+    engine: "js-fallback",
+    query: qRaw,
+    domain: reqDomain,
+    elapsedMs: Date.now() - started,
+    totalMatched: items.length,
+    counts: {
+      all: items.length,
+      sessions: items.filter((x) => x.domain === "sessions").length,
+      memory: items.filter((x) => x.domain === "memory").length,
+      files: items.filter((x) => x.domain === "files").length,
+      evolution: items.filter((x) => x.domain === "evolution").length,
+    },
+    items: items.slice(0, limit),
+  };
+}
+
+function normalizeRequestedOmniDomain(dom) {
+  const d = String(dom || "all").trim().toLowerCase();
+  if (d === "code" || d === "file" || d === "files") return "files";
+  if (d === "session" || d === "sessions" || d === "chat") return "sessions";
+  if (d === "stem-cell" || d === "evolution" || d === "stem") return "evolution";
+  if (d === "memory" || d === "skills") return "memory";
+  return "all";
+}
+
+function normalizeOmniSearchResult(rawRes) {
+  if (!rawRes || typeof rawRes !== "object" || !rawRes.ok) return rawRes;
+  const rawList = Array.isArray(rawRes.items)
+    ? rawRes.items
+    : Array.isArray(rawRes.hits)
+      ? rawRes.hits
+      : [];
+  const hits = rawList.map((it) => {
+    const rawDom = String(it.domain || "");
+    const uiDom =
+      rawDom === "files"
+        ? "code"
+        : rawDom === "sessions"
+          ? "session"
+          : rawDom === "evolution"
+            ? "stem-cell"
+            : rawDom || "code";
+    const lineNum = Number(it.lineNumber ?? it.line) || 1;
+    return {
+      ...it,
+      domain: uiDom,
+      rawDomain: rawDom,
+      line: lineNum,
+      lineNumber: lineNum,
+    };
+  });
+  const elapsedMs = Number(rawRes.elapsedMs) || 0.25;
+  const isRust = String(rawRes.engine || "").startsWith("rust");
+  return {
+    ...rawRes,
+    engine: isRust ? "rust" : rawRes.engine || "js-fallback",
+    rawEngine: rawRes.engine || "",
+    elapsedMs,
+    elapsedUs: Number(rawRes.elapsedUs) || Math.max(10, Math.round(elapsedMs * 1000)),
+    items: hits,
+    hits,
+  };
+}
+
+function normalizeEvolutionAuditResult(rawAudit, fallbackProjPath = "") {
+  if (!rawAudit || typeof rawAudit !== "object" || !rawAudit.ok) return rawAudit;
+  const pPath = String(rawAudit.projectPath || fallbackProjPath || "");
+  const rawLangs = Array.isArray(rawAudit.languageBreakdown)
+    ? rawAudit.languageBreakdown
+    : Array.isArray(rawAudit.detectedLanguages)
+      ? rawAudit.detectedLanguages
+      : [];
+  const detectedLanguages = rawLangs.map((l) => ({
+    ...l,
+    lines: Number(l.lines) || Math.max(1, Math.round((Number(l.bytes) || 0) / 38)),
+  }));
+  const rawHotspots = Array.isArray(rawAudit.hotspots)
+    ? rawAudit.hotspots
+    : Array.isArray(rawAudit.moduleHotspots)
+      ? rawAudit.moduleHotspots
+      : [];
+  const moduleHotspots = rawHotspots.map((h) => {
+    const relPath = String(h.relPath || h.module || "");
+    const axes = [
+      ["I/O", Number(h.ioPressure) || 0],
+      ["Memory/GC", Number(h.memoryGcPressure) || 0],
+      ["Compute", Number(h.computePressure) || 0],
+      ["Concurrency", Number(h.concurrencyPressure) || 0],
+      ["UI-ABI", Number(h.hostUiCoupling) || 0],
+    ].sort((a, b) => b[1] - a[1]);
+    return {
+      ...h,
+      relPath,
+      filePath: h.filePath || (pPath && relPath ? path.join(pPath, relPath) : relPath),
+      recommendedTarget: h.recommendedTarget || h.recommendedRuntime || "Rust",
+      strategy: h.strategy || h.abiBoundary || "Strangler-Fig",
+      dominantAxis: h.dominantAxis || `${axes[0][0]} (${axes[0][1]})`,
+    };
+  });
+  const stranglerPlan = (Array.isArray(rawAudit.stranglerPlan) ? rawAudit.stranglerPlan : []).map((p, idx) => ({
+    ...p,
+    phase: p.phase || String(idx + 1),
+    title: p.title || p.phase || `Phase ${idx + 1}`,
+    detail: p.detail || p.action || "",
+  }));
+  const sevenTierCascade = (Array.isArray(rawAudit.sevenTierCascade) ? rawAudit.sevenTierCascade : []).map((c) => ({
+    ...c,
+    name: c.name || c.tier || "",
+    role: c.role || c.capability || "",
+  }));
+  const elapsedMs = Number(rawAudit.elapsedMs) || 0.25;
+  return {
+    ...rawAudit,
+    engine: "rust",
+    elapsedMs,
+    elapsedUs: Number(rawAudit.elapsedUs) || Math.max(10, Math.round(elapsedMs * 1000)),
+    detectedLanguages,
+    hostAbiConstraints: Array.isArray(rawAudit.hostConstraints)
+      ? rawAudit.hostConstraints
+      : rawAudit.hostAbiConstraints || [],
+    moduleHotspots,
+    stranglerPlan,
+    sevenTierCascade,
+  };
+}
+
+function omniSearch(payload = {}) {
+  const normPayload = {
+    ...payload,
+    domain: normalizeRequestedOmniDomain(payload.domain),
+  };
+  const addon = loadNativeAddon({ baseHome: normPayload.baseHome || HOME });
+  if (addon && typeof addon.omniSearchJson === "function") {
+    try {
+      const raw = addon.omniSearchJson(JSON.stringify(normPayload));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.ok) return normalizeOmniSearchResult(parsed);
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function analyzeProjectEvolution(payload = {}) {
+  const addon = loadNativeAddon({ baseHome: payload.baseHome || HOME });
+  if (addon && typeof addon.analyzeProjectEvolutionJson === "function") {
+    try {
+      const raw = addon.analyzeProjectEvolutionJson(JSON.stringify(payload || {}));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.ok) return normalizeEvolutionAuditResult(parsed, payload.projectPath);
+      }
+    } catch {}
+  }
+  return null;
+}
+
 // ============================================================================
 // Phase 1: Single Shared Unix Domain Socket `mhh-core` Rust Daemon
 // ============================================================================
@@ -238,7 +482,8 @@ function resolveRustDaemonSocketPath(baseHome = HOME) {
 }
 
 // 将通用二进制同步物化到 `~/.multi-harness-hub/bin/`，确保卸载或关闭任一 IDE 后另一端与独立 MCP 仍零依赖常驻工作
-function materializeStandaloneRustBinaries({ searchRoot = "", baseHome = HOME } = {}) {
+function materializeStandaloneRustBinaries(options = {}) {
+  const { searchRoot = "", baseHome = HOME } = options || {};
   const binDir = path.join(baseHome || HOME, ".multi-harness-hub", "bin");
   const exeSuffix = process.platform === "win32" ? ".exe" : "";
   const srcDaemon = resolvePackagedBinary(`mhh-core.bin${exeSuffix}`, { searchRoot, baseHome });
@@ -246,6 +491,7 @@ function materializeStandaloneRustBinaries({ searchRoot = "", baseHome = HOME } 
   const dstDaemon = path.join(binDir, `mhh-core${exeSuffix}`);
   const dstNapi = path.join(binDir, "mhh_napi.node");
 
+  let replacedAny = false;
   const copyAtomicIfChanged = (src, dst, mode) => {
     if (!src || !fs.existsSync(src)) return "";
     if (path.resolve(src) === path.resolve(dst)) return dst;
@@ -265,6 +511,7 @@ function materializeStandaloneRustBinaries({ searchRoot = "", baseHome = HOME } 
         fs.copyFileSync(src, tmp);
         fs.chmodSync(tmp, mode);
         fs.renameSync(tmp, dst);
+        replacedAny = true;
       } else {
         try {
           fs.chmodSync(dst, mode);
@@ -278,6 +525,9 @@ function materializeStandaloneRustBinaries({ searchRoot = "", baseHome = HOME } 
 
   const installedDaemon = copyAtomicIfChanged(srcDaemon, dstDaemon, 0o755);
   copyAtomicIfChanged(srcNapi, dstNapi, 0o644);
+  if (options && typeof options === "object") {
+    options._replacedDaemon = replacedAny;
+  }
   return installedDaemon;
 }
 
@@ -350,20 +600,33 @@ async function ensureRustCoreDaemon(options = {}) {
   }
   const baseHome = options.baseHome || process.env.MHH_HOME || HOME;
   const socketPath = options.socketPath || resolveRustDaemonSocketPath(baseHome);
+  const matState = { searchRoot: options.searchRoot || "", baseHome, _replacedDaemon: false };
+  const daemonBinPre = materializeStandaloneRustBinaries(matState);
 
-  try {
-    const alive = await queryRustDaemon("ping", {}, { baseHome, socketPath, timeoutMs: 400 });
-    if (alive && alive.ok) {
-      return { ok: true, reused: true, socketPath, stats: alive };
-    }
-  } catch {}
+  if (!matState._replacedDaemon && !options.forceRestart) {
+    try {
+      const alive = await queryRustDaemon("ping", {}, { baseHome, socketPath, timeoutMs: 400 });
+      if (alive && alive.ok) {
+        return { ok: true, reused: true, socketPath, stats: alive };
+      }
+    } catch {}
+  } else {
+    try {
+      const oldStats = await queryRustDaemon("stats", {}, { baseHome, socketPath, timeoutMs: 260 });
+      if (oldStats?.pid && Number(oldStats.pid) > 1) {
+        try { process.kill(Number(oldStats.pid), "SIGTERM"); } catch {}
+      }
+    } catch {}
+    try { fs.unlinkSync(socketPath); } catch {}
+    await new Promise((r) => setTimeout(r, 45));
+  }
 
   if (_daemonEnsurePromise && !options.socketPath) {
     return _daemonEnsurePromise;
   }
 
   const launchTask = (async () => {
-    const daemonBin = materializeStandaloneRustBinaries({
+    const daemonBin = daemonBinPre || materializeStandaloneRustBinaries({
       searchRoot: options.searchRoot || "",
       baseHome,
     });
@@ -416,8 +679,9 @@ async function callRustDaemonWithAutoBoot(method, params = {}, options = {}) {
   const baseHome = options.baseHome || process.env.MHH_HOME || HOME;
   try {
     return await queryRustDaemon(method, params, { ...options, baseHome, timeoutMs: 800 });
-  } catch {
-    const boot = await ensureRustCoreDaemon({ ...options, baseHome });
+  } catch (err) {
+    const isUnknownMethod = /unknown method/i.test(String(err?.message || err));
+    const boot = await ensureRustCoreDaemon({ ...options, baseHome, forceRestart: isUnknownMethod });
     if (!boot?.ok) return null;
     try {
       return await queryRustDaemon(method, params, { ...options, baseHome, timeoutMs: 1200 });
@@ -464,6 +728,30 @@ async function reconcileEcosystemDatabasesAsync(payload = {}) {
   return rpcHit && typeof rpcHit === "object" ? rpcHit : { ok: false };
 }
 
+async function omniSearchAsync(payload = {}) {
+  const baseHome = payload.baseHome || HOME;
+  const normPayload = {
+    ...payload,
+    domain: normalizeRequestedOmniDomain(payload.domain),
+  };
+  const syncHit = omniSearch(normPayload);
+  if (syncHit?.ok) return syncHit;
+  const rpcHit = await callRustDaemonWithAutoBoot("omni_search", normPayload, { baseHome });
+  if (rpcHit && typeof rpcHit === "object" && rpcHit.ok) return normalizeOmniSearchResult(rpcHit);
+  return normalizeOmniSearchResult(jsFallbackOmniSearch(normPayload));
+}
+
+async function analyzeProjectEvolutionAsync(payload = {}) {
+  const baseHome = payload.baseHome || HOME;
+  const syncHit = analyzeProjectEvolution(payload);
+  if (syncHit?.ok) return syncHit;
+  const rpcHit = await callRustDaemonWithAutoBoot("analyze_project_evolution", payload, { baseHome });
+  if (rpcHit && typeof rpcHit === "object" && rpcHit.ok) {
+    return normalizeEvolutionAuditResult(rpcHit, payload.projectPath);
+  }
+  return { ok: false, error: "Rust evolution engine unavailable" };
+}
+
 async function getRustEngineTelemetry(baseHome = HOME) {
   const napi = getNativeEngineInfo();
   const socketPath = resolveRustDaemonSocketPath(baseHome);
@@ -500,11 +788,15 @@ module.exports = {
   readOrcaDomainSessions,
   readOrcaDomainSessionTurns,
   reconcileEcosystemDatabases,
+  omniSearch,
+  analyzeProjectEvolution,
   collectSubagentPrefixesAsync,
   ecosystemFsPulseAsync,
   readOrcaDomainSessionsAsync,
   readOrcaDomainSessionTurnsAsync,
   reconcileEcosystemDatabasesAsync,
+  omniSearchAsync,
+  analyzeProjectEvolutionAsync,
   resolveRustDaemonSocketPath,
   materializeStandaloneRustBinaries,
   queryRustDaemon,

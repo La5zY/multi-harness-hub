@@ -764,6 +764,11 @@ class ProviderRegistry {
             projectPath: p.path || s.projectPath || "",
           }))
         ),
+        standaloneSessions: standaloneSessions.map((s) => ({
+          id: s.id,
+          harness: s.harness,
+          title: s.title,
+        })),
       });
       if (rustBridge.isNativeRustLoaded()) {
         try {

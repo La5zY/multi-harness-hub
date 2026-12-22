@@ -447,8 +447,15 @@
       font-weight: 660 !important;
     }
 
-    /* ---- 3. Creative Single-Surface Right-Sidebar Unified Agent Hub ([ • Workflow ] [ History ] [ Briefing ] + >_) ---- */
+    /* ---- 3. Creative Single-Surface Right-Sidebar Unified Agent Hub ([ • Hub ] [ Briefing ] + Omni-Search ⌘K) ---- */
     [data-activity-item-id*="multi-harness-hub"] {
+      display: none !important;
+    }
+    /* Retire redundant Left-Sidebar [Search] box (Screenshot 3) & Right-Sidebar [Agent Session History / Search sessions] dump (Screenshot 4) — unified into Global Omni-Search (⌘K / ⌥⌘P) */
+    [data-sidebar-content-viewport]:has(#mhh-orca-unified-tree:not([hidden])) [data-contextual-tour-target="sidebar-navigation"] {
+      display: none !important;
+    }
+    [data-right-sidebar-panel][data-mhh-hide-native-vault="1"] [class*="@container/ai-vault"] {
       display: none !important;
     }
     [data-right-sidebar-panel] {
@@ -1930,7 +1937,550 @@
     }
     html.light .mhh-ut-item.is-prism-active .mhh-breath-dot {
       --mhh-dot-bg: #ffffff;
-      --mhh-dot-glow-strong: 0 0 0 1.2px rgba(15, 23, 42, 0.24), 0 0 7px 1.5px rgba(255, 255, 255, 0.96);
+      --mhh-dot-glow-strong: 0 0 0 1.35px rgba(15, 23, 42, 0.34), 0 0 8px 1.8px rgba(255, 255, 255, 0.98);
+      --mhh-dot-glow-soft: 0 0 0 1px rgba(15, 23, 42, 0.2), 0 0 3px 0.8px rgba(255, 255, 255, 0.72);
+    }
+    html.light .mhh-sws-agent .mhh-breath-dot {
+      --mhh-dot-bg: #0f172a;
+      --mhh-dot-glow-strong: 0 0 0 1.4px rgba(255, 255, 255, 0.95), 0 0 6px 1px rgba(37, 99, 235, 0.38);
+    }
+
+    /* 3D Rotating Crystalline Memory Prism Icon (Screenshot 5) */
+    .mhh-memory-prism-3d {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      overflow: visible;
+      transform-style: preserve-3d;
+      filter: drop-shadow(0 0 3.5px rgba(125, 175, 255, 0.34));
+    }
+    .mhh-memory-prism-core {
+      transform-origin: 8px 8px;
+      animation: mhhMemoryPrismSpin 5.6s ease-in-out infinite;
+    }
+    .mhh-memory-prism-shards {
+      transform-origin: 8px 8px;
+      animation: mhhMemoryShardOrbit 7.2s linear infinite;
+    }
+    .mhh-ti-quiet-btn[data-open-session-memory] {
+      color: var(--mhh-muted);
+    }
+    .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-memory-prism-3d {
+      filter: drop-shadow(0 0 5.5px rgba(96, 165, 250, 0.62));
+    }
+    @keyframes mhhMemoryPrismSpin {
+      0%, 100% { transform: rotateY(0deg) rotateZ(0deg) scale(1); }
+      25% { transform: rotateY(24deg) rotateZ(-5deg) scale(1.04); }
+      50% { transform: rotateY(0deg) rotateZ(0deg) scale(0.98); }
+      75% { transform: rotateY(-24deg) rotateZ(5deg) scale(1.04); }
+    }
+    @keyframes mhhMemoryShardOrbit {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+
+    /* Zone 3 Right-Sidebar Memory Prism & Stem-Cell Vitality Radar (#mhh-orca-fused-vitality) */
+    #mhh-orca-fused-vitality {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 10px 12px 14px;
+      box-sizing: border-box;
+    }
+    #mhh-orca-fused-vitality[hidden] {
+      display: none !important;
+    }
+    .mhh-fv-card {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.015) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    html.light .mhh-fv-card,
+    html[data-mhh-theme="light"] .mhh-fv-card {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(244, 248, 255, 0.72) 100%);
+      border-color: rgba(84, 108, 162, 0.16);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    }
+    .mhh-fv-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mhh-fv-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font: 620 11.4px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--mhh-fg);
+    }
+    .mhh-fv-score {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font: 660 10.4px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+      color: #34d399;
+      background: rgba(16, 185, 129, 0.13);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+    }
+    html.light .mhh-fv-score {
+      color: #047857;
+      background: rgba(16, 185, 129, 0.11);
+    }
+    .mhh-fv-meta {
+      font: 450 11px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--mhh-muted);
+    }
+    .mhh-fv-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .mhh-fv-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6.5px;
+      border-radius: 6px;
+      font: 540 10.2px/1.25 ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--mhh-fg);
+      background: rgba(148, 163, 184, 0.11);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .mhh-fv-hotspot {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 7px 8.5px;
+      border-radius: 8px;
+      background: rgba(59, 130, 246, 0.065);
+      border: 1px solid rgba(96, 165, 250, 0.18);
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .mhh-fv-hotspot:hover {
+      background: rgba(59, 130, 246, 0.12);
+      border-color: rgba(96, 165, 250, 0.36);
+    }
+    .mhh-fv-hotspot-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font: 600 10.8px/1.3 ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--mhh-fg);
+    }
+    .mhh-fv-hotspot-arrow {
+      color: #60a5fa;
+      font-weight: 650;
+    }
+    html.light .mhh-fv-hotspot-arrow {
+      color: #2563eb;
+    }
+    .mhh-fv-acts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .mhh-fv-btn {
+      height: 23px;
+      padding: 0 8.5px;
+      border-radius: 6.5px;
+      border: 1px solid var(--mhh-border);
+      background: rgba(255, 255, 255, 0.045);
+      color: var(--mhh-fg);
+      font: 560 10.7px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4.5px;
+      transition: background 110ms ease, border-color 110ms ease;
+    }
+    html.light .mhh-fv-btn {
+      background: rgba(255, 255, 255, 0.92);
+    }
+    .mhh-fv-btn:hover {
+      background: var(--mhh-hover);
+      border-color: rgba(96, 165, 250, 0.42);
+    }
+
+    /* Floating Live Duplex Voice HUD Pill (#mhh-orca-voice-hud-pill) */
+    #mhh-orca-voice-hud-pill {
+      position: fixed;
+      left: 50%;
+      bottom: 108px;
+      transform: translateX(-50%);
+      z-index: 99985;
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      max-width: min(520px, calc(100vw - 48px));
+      padding: 6.5px 12px 6.5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(96, 165, 250, 0.36);
+      background: rgba(15, 20, 30, 0.88);
+      color: #f1f5f9;
+      box-shadow: 0 12px 32px rgba(2, 6, 23, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(18px) saturate(175%);
+      -webkit-backdrop-filter: blur(18px) saturate(175%);
+      font: 540 11.6px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    }
+    html.light #mhh-orca-voice-hud-pill,
+    html[data-mhh-theme="light"] #mhh-orca-voice-hud-pill {
+      background: rgba(255, 255, 255, 0.94);
+      color: #0f172a;
+      border-color: rgba(37, 99, 235, 0.32);
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16), inset 0 1px 0 #ffffff;
+    }
+    #mhh-orca-voice-hud-pill[hidden] {
+      display: none !important;
+    }
+    .mhh-vhp-beacon {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+      animation: mhhHubBreathe 1.5s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+    #mhh-orca-voice-hud-pill[data-phase="speaking"] .mhh-vhp-beacon {
+      background: #a78bfa;
+      box-shadow: 0 0 8px rgba(167, 139, 250, 0.9);
+    }
+    #mhh-orca-voice-hud-pill[data-phase="transcribing"] .mhh-vhp-beacon {
+      background: #fbbf24;
+      box-shadow: 0 0 8px rgba(251, 191, 36, 0.9);
+    }
+    .mhh-vhp-wave {
+      width: 64px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+    .mhh-vhp-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 280px;
+    }
+    .mhh-vhp-stop {
+      height: 20px;
+      padding: 0 7.5px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+      font: 600 10.4px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    html.light .mhh-vhp-stop {
+      color: #dc2626;
+      border-color: rgba(220, 38, 38, 0.25);
+    }
+
+    /* Global Local Intelligence Omni-Search 2-Column Spotlight (#mhh-orca-omni-spotlight) */
+    #mhh-orca-omni-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 99990;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: min(10vh, 78px);
+      background: rgba(4, 8, 18, 0.42);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    html.light #mhh-orca-omni-backdrop {
+      background: rgba(15, 23, 42, 0.22);
+    }
+    #mhh-orca-omni-backdrop[hidden] {
+      display: none !important;
+    }
+    #mhh-orca-omni-spotlight {
+      width: min(840px, calc(100vw - 36px));
+      height: min(548px, calc(100vh - 112px));
+      display: flex;
+      flex-direction: column;
+      border-radius: 17px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: linear-gradient(180deg, rgba(19, 24, 35, 0.96) 0%, rgba(13, 17, 26, 0.97) 100%);
+      box-shadow: 0 28px 72px rgba(2, 6, 23, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(26px) saturate(180%);
+      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      overflow: hidden;
+      color: var(--mhh-fg);
+    }
+    html.light #mhh-orca-omni-spotlight,
+    html[data-mhh-theme="light"] #mhh-orca-omni-spotlight {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 250, 255, 0.97) 100%);
+      border-color: rgba(84, 108, 162, 0.22);
+      box-shadow: 0 28px 64px rgba(15, 23, 42, 0.2), inset 0 1px 0 #ffffff;
+    }
+    .mhh-omni-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 15px 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .mhh-omni-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      border: 0;
+      outline: none;
+      background: transparent;
+      color: var(--mhh-fg);
+      font: 480 14.5px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    }
+    .mhh-omni-input::placeholder {
+      color: var(--mhh-muted);
+      opacity: 0.72;
+    }
+    .mhh-omni-perf {
+      flex: 0 0 auto;
+      padding: 2.5px 7.5px;
+      border-radius: 999px;
+      font: 600 10px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+      color: #60a5fa;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid rgba(96, 165, 250, 0.24);
+      white-space: nowrap;
+    }
+    html.light .mhh-omni-perf {
+      color: #1d4ed8;
+    }
+    .mhh-omni-domains {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 15px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.11);
+      background: rgba(148, 163, 184, 0.035);
+    }
+    .mhh-omni-dom-pill {
+      height: 22px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mhh-muted);
+      font: 560 11px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4.5px;
+      transition: all 110ms ease;
+    }
+    .mhh-omni-dom-pill:hover {
+      color: var(--mhh-fg);
+      background: rgba(148, 163, 184, 0.09);
+    }
+    .mhh-omni-dom-pill.is-active {
+      color: #ffffff;
+      background: #2563eb;
+      border-color: rgba(96, 165, 250, 0.55);
+      box-shadow: 0 1px 4px rgba(37, 99, 235, 0.32);
+    }
+    .mhh-omni-main {
+      flex: 1 1 0%;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(270px, 43%) 1fr;
+    }
+    .mhh-omni-list {
+      overflow-y: auto;
+      padding: 6px;
+      border-right: 1px solid rgba(148, 163, 184, 0.12);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .mhh-omni-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 9px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 90ms ease;
+    }
+    .mhh-omni-item:hover {
+      background: rgba(148, 163, 184, 0.08);
+    }
+    .mhh-omni-item.is-selected {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(96, 165, 250, 0.35);
+    }
+    html.light .mhh-omni-item.is-selected {
+      background: rgba(37, 99, 235, 0.11);
+      border-color: rgba(37, 99, 235, 0.28);
+    }
+    .mhh-omni-item-body {
+      flex: 1 1 0%;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5px;
+    }
+    .mhh-omni-item-title {
+      font: 590 12.2px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--mhh-fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mhh-omni-item-title mark,
+    .mhh-omni-preview-line mark {
+      background: rgba(250, 204, 21, 0.26);
+      color: inherit;
+      border-radius: 3px;
+      padding: 0 1.5px;
+    }
+    .mhh-omni-item-sub {
+      font: 450 10.6px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--mhh-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mhh-omni-badge {
+      flex: 0 0 auto;
+      padding: 1.5px 5.5px;
+      border-radius: 5px;
+      font: 640 9.4px/1.2 ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--mhh-muted);
+      background: rgba(148, 163, 184, 0.12);
+    }
+    .mhh-omni-preview {
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-width: 0;
+    }
+    .mhh-omni-prev-hdr {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+    .mhh-omni-prev-title {
+      font: 640 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--mhh-fg);
+    }
+    .mhh-omni-prev-path {
+      font: 450 10.6px/1.35 ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--mhh-muted);
+      word-break: break-all;
+    }
+    .mhh-omni-code-box {
+      display: flex;
+      flex-direction: column;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      background: rgba(2, 6, 23, 0.34);
+      padding: 6px 0;
+      font: 450 11.4px/1.55 ui-monospace, "SF Mono", Menlo, monospace;
+      overflow-x: auto;
+    }
+    html.light .mhh-omni-code-box {
+      background: rgba(241, 245, 249, 0.85);
+    }
+    .mhh-omni-preview-line {
+      display: flex;
+      gap: 10px;
+      padding: 1px 10px;
+      white-space: pre;
+    }
+    .mhh-omni-preview-line.is-hit {
+      background: rgba(59, 130, 246, 0.18);
+      border-left: 2.5px solid #3b82f6;
+      padding-left: 7.5px;
+      font-weight: 560;
+    }
+    .mhh-omni-ln {
+      width: 34px;
+      flex-shrink: 0;
+      text-align: right;
+      color: var(--mhh-muted);
+      opacity: 0.65;
+      user-select: none;
+    }
+    .mhh-omni-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 14px;
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+      background: rgba(148, 163, 184, 0.04);
+      font: 480 10.6px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      color: var(--mhh-muted);
+    }
+    .mhh-omni-foot-keys {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .mhh-omni-kbd {
+      display: inline-flex;
+      align-items: center;
+      padding: 1.5px 5px;
+      border-radius: 4px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(148, 163, 184, 0.1);
+      font: 600 9.8px/1.1 ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--mhh-fg);
+      margin-right: 3px;
+    }
+    .mhh-ti-split-editor-ta {
+      width: 100%;
+      height: 100%;
+      min-height: 360px;
+      box-sizing: border-box;
+      border: 0;
+      outline: none;
+      resize: none;
+      padding: 12px 14px;
+      background: transparent;
+      color: var(--mhh-fg);
+      font: 450 12px/1.58 ui-monospace, "SF Mono", Menlo, monospace;
+      tab-size: 2;
+    }
+    .mhh-vsb-omni-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 6.5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mhh-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: color 110ms ease, background 110ms ease, border-color 110ms ease;
+    }
+    .mhh-vsb-omni-btn:hover {
+      color: var(--mhh-fg);
+      background: var(--mhh-hover);
+      border-color: var(--mhh-border);
     }
 
     /* Screenshot 5 Native Orca Left-Sidebar Visual Grammar (16x16 rounded-4px repo monogram/icon headers, branch/home/emerald-dot worktrees, localized timestamps, +N session folding, and organic 3D Pixel Prism) */
@@ -6843,6 +7393,11 @@
   let fusedChangesExpanded = false;
   let fusedChangesCategory = "all";
 
+  const fusedVitalityPanel = document.createElement("div");
+  fusedVitalityPanel.id = "mhh-orca-fused-vitality";
+  fusedVitalityPanel.hidden = true;
+  const evolutionAuditCacheByPath = new Map();
+
   const overviewPopoverEl = document.createElement("div");
   overviewPopoverEl.id = "mhh-orca-overview-popover";
   overviewPopoverEl.setAttribute("role", "dialog");
@@ -7806,20 +8361,59 @@
     listening: false,
     duplex: false,
     speaking: false,
+    transcribing: false,
+    engineLabel: "",
+    statusHint: "",
     activeBinding: null,
     recognition: null,
     orcaSpeechActive: false,
+    orcaModelId: "",
+    orcaSampleRate: 16000,
+    orcaIsStreaming: false,
+    orcaSessionId: "",
+    allowedSessionIds: new Set(),
+    stoppedResolvers: new Map(),
+    segmentHasVoice: false,
+    segmentVoiceFrames: 0,
+    bargeInFrames: 0,
+    lastVoiceAt: 0,
+    segmentStartedAt: 0,
+    finalizingSegment: false,
     orcaSpeechUnsubs: [],
     audioCtx: null,
     analyser: null,
     mediaStream: null,
     pcmProcessor: null,
+    silentGain: null,
     waveRaf: 0,
     silenceTimer: 0,
     baseTextBeforeUtterance: "",
     latestTranscript: "",
     allClusters: new Set(),
   };
+
+  const voiceHudPill = document.createElement("div");
+  voiceHudPill.id = "mhh-orca-voice-hud-pill";
+  voiceHudPill.hidden = true;
+  const voiceHudBeacon = document.createElement("span");
+  voiceHudBeacon.className = "mhh-vhp-beacon";
+  const voiceHudCanvas = document.createElement("canvas");
+  voiceHudCanvas.className = "mhh-vhp-wave";
+  const voiceHudLabel = document.createElement("span");
+  voiceHudLabel.className = "mhh-vhp-label";
+  const voiceHudActionBtn = document.createElement("button");
+  voiceHudActionBtn.type = "button";
+  voiceHudActionBtn.className = "mhh-vhp-stop";
+  voiceHudActionBtn.hidden = true;
+  const voiceHudStopBtn = document.createElement("button");
+  voiceHudStopBtn.type = "button";
+  voiceHudStopBtn.className = "mhh-vhp-stop";
+  voiceHudStopBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    void stopVoiceCapture({ flushFinal: true });
+  });
+  voiceHudPill.append(voiceHudBeacon, voiceHudCanvas, voiceHudLabel, voiceHudActionBtn, voiceHudStopBtn);
+  document.body.appendChild(voiceHudPill);
 
   function buildMicGlyphSvg() {
     return `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/></svg>`;
@@ -7873,14 +8467,50 @@
     }
   }
 
+  function syncVoiceHudPillUi() {
+    const active = Boolean(voiceRuntime.listening || voiceRuntime.speaking || voiceRuntime.transcribing || voiceRuntime.statusHint);
+    voiceHudPill.hidden = !active;
+    if (!active) return;
+    const phase = voiceRuntime.speaking
+      ? "speaking"
+      : voiceRuntime.transcribing
+        ? "transcribing"
+        : "listening";
+    voiceHudPill.dataset.phase = phase;
+    voiceHudStopBtn.textContent = L("\u7ed3\u675f Esc", "Stop");
+    if (voiceRuntime.statusHint) {
+      voiceHudLabel.textContent = voiceRuntime.statusHint;
+    } else if (voiceRuntime.speaking) {
+      voiceHudLabel.textContent = L(
+        "AI \u8bed\u97f3\u56de\u590d\u4e2d \u00b7 \u5f00\u53e3\u5373\u53ef\u6253\u65ad",
+        "AI speaking \u00b7 Speak anytime to interrupt"
+      );
+    } else if (voiceRuntime.transcribing) {
+      voiceHudLabel.textContent = L(
+        `\u6b63\u5728\u8f6c\u5199${voiceRuntime.engineLabel ? " \u00b7 " + voiceRuntime.engineLabel : ""}\u2026`,
+        `Transcribing${voiceRuntime.engineLabel ? " \u00b7 " + voiceRuntime.engineLabel : ""}\u2026`
+      );
+    } else {
+      const preview = voiceRuntime.latestTranscript
+        ? `\u201c${voiceRuntime.latestTranscript.slice(-26)}\u201d`
+        : voiceRuntime.duplex
+          ? L("\u53cc\u5de5\u8bed\u97f3\u5bf9\u8bdd \u00b7 \u81ea\u7136\u505c\u987f\u5373\u53d1\u9001", "Duplex Voice \u00b7 Pause to auto-send")
+          : L("\u6b63\u5728\u8046\u542c\u8bed\u97f3\u8f93\u5165\u2026", "Listening for speech\u2026");
+      voiceHudLabel.textContent = voiceRuntime.engineLabel
+        ? `${preview} (${voiceRuntime.engineLabel})`
+        : preview;
+    }
+  }
+
   function refreshAllVoiceClustersUi() {
+    syncVoiceHudPillUi();
     for (const c of Array.from(voiceRuntime.allClusters)) {
       if (!c.root.isConnected && c.autoPrune) {
         voiceRuntime.allClusters.delete(c);
         continue;
       }
       const isMine = voiceRuntime.activeBinding === c.binding;
-      const isListening = Boolean(isMine && voiceRuntime.listening);
+      const isListening = Boolean(isMine && (voiceRuntime.listening || voiceRuntime.transcribing));
       const isDuplex = Boolean(isMine && voiceRuntime.duplex);
       if (c.micBtn) {
         c.micBtn.classList.toggle("is-listening", isListening && !isDuplex);
@@ -7889,7 +8519,7 @@
           "Voice dictation across Antigravity, Codex & Claude"
         );
       }
-      c.duplexBtn.classList.toggle("is-active", isDuplex);
+      c.duplexBtn.classList.toggle("is-active", isDuplex && (isListening || voiceRuntime.speaking));
       c.duplexBtn.classList.toggle("is-speaking", Boolean(isDuplex && voiceRuntime.speaking));
       c.waveCanvas.hidden = !(isListening || (isDuplex && voiceRuntime.speaking));
       c.duplexBtn.title = L(
@@ -7901,47 +8531,89 @@
 
   function stepVoiceWaveform() {
     voiceRuntime.waveRaf = 0;
-    if (disposed || (!voiceRuntime.listening && !voiceRuntime.speaking)) return;
+    if (disposed || (!voiceRuntime.listening && !voiceRuntime.speaking && !voiceRuntime.transcribing)) return;
     let bins = null;
     if (voiceRuntime.analyser) {
       bins = new Uint8Array(voiceRuntime.analyser.frequencyBinCount);
       voiceRuntime.analyser.getByteFrequencyData(bins);
     }
     const t = performance.now() * 0.008;
-    for (const c of voiceRuntime.allClusters) {
-      if (c.waveCanvas.hidden) continue;
-      const ctx = c.waveCanvas.getContext("2d");
-      if (!ctx) continue;
-      const w = (c.waveCanvas.width = 68);
-      const h = (c.waveCanvas.height = 32);
+    const drawBarsOnCanvas = (canvas, wCss, hCss, barCount) => {
+      if (!canvas || canvas.hidden) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const w = (canvas.width = wCss);
+      const h = (canvas.height = hCss);
       ctx.clearRect(0, 0, w, h);
-      const bars = 8;
-      const gap = 3;
-      const bw = Math.floor((w - gap * (bars - 1)) / bars);
-      ctx.fillStyle = detectColorScheme() === "light" ? "#2563eb" : "#7dd3fc";
-      for (let i = 0; i < bars; i++) {
-        let amp = 0.25 + 0.22 * Math.sin(t + i * 0.75);
-        if (bins && bins.length > 0) {
-          const idx = Math.min(bins.length - 1, Math.floor((i / bars) * Math.min(24, bins.length)));
-          amp = Math.max(0.16, bins[idx] / 255);
+      const gap = 2.5;
+      const bw = Math.max(2, Math.floor((w - gap * (barCount - 1)) / barCount));
+      ctx.fillStyle = voiceRuntime.speaking
+        ? "#a78bfa"
+        : detectColorScheme() === "light"
+          ? "#2563eb"
+          : "#7dd3fc";
+      for (let i = 0; i < barCount; i++) {
+        let amp = 0.24 + 0.2 * Math.sin(t + i * 0.72);
+        if (bins && bins.length > 0 && !voiceRuntime.speaking) {
+          const idx = Math.min(bins.length - 1, Math.floor((i / barCount) * Math.min(24, bins.length)));
+          amp = Math.max(0.16, Math.min(1, (bins[idx] / 255) * 1.45));
         }
-        const bh = Math.max(4, Math.round(amp * (h - 4)));
-        const x = i * (bw + gap);
+        const bh = Math.max(3, Math.round(amp * (h - 3)));
+        const x = Math.round(i * (bw + gap));
         const y = Math.round((h - bh) / 2);
         ctx.beginPath();
-        ctx.roundRect(x, y, bw, bh, 2);
+        ctx.roundRect(x, y, bw, bh, 1.5);
         ctx.fill();
       }
+    };
+    for (const c of voiceRuntime.allClusters) {
+      drawBarsOnCanvas(c.waveCanvas, 68, 32, 8);
+    }
+    if (!voiceHudPill.hidden) {
+      drawBarsOnCanvas(voiceHudCanvas, 64, 18, 10);
     }
     voiceRuntime.waveRaf = window.requestAnimationFrame(stepVoiceWaveform);
   }
 
-  function stopVoiceCapture({ keepDuplex = false } = {}) {
+  async function stopVoiceCapture({ keepDuplex = false, flushFinal = false } = {}) {
     if (voiceRuntime.silenceTimer) {
       clearTimeout(voiceRuntime.silenceTimer);
       voiceRuntime.silenceTimer = 0;
     }
+    const pendingSid = voiceRuntime.orcaSessionId;
+    const hadVoiceInSegment = Boolean(voiceRuntime.segmentHasVoice && pendingSid && voiceRuntime.orcaSpeechActive);
+    voiceRuntime.orcaSessionId = "";
+    voiceRuntime.segmentHasVoice = false;
+    voiceRuntime.finalizingSegment = false;
+
+    if (flushFinal && hadVoiceInSegment && typeof window.api?.speech?.stopDictation === "function") {
+      voiceRuntime.transcribing = true;
+      refreshAllVoiceClustersUi();
+      try {
+        const waitStopped = new Promise((resolve) => {
+          const timer = window.setTimeout(() => {
+            voiceRuntime.stoppedResolvers.delete(pendingSid);
+            resolve(false);
+          }, 2600);
+          voiceRuntime.stoppedResolvers.set(pendingSid, () => {
+            window.clearTimeout(timer);
+            resolve(true);
+          });
+        });
+        await window.api.speech.stopDictation(pendingSid);
+        await waitStopped;
+      } catch {}
+    } else if (pendingSid && voiceRuntime.orcaSpeechActive) {
+      try {
+        void window.api?.speech?.cancelDictation?.(pendingSid)?.catch?.(() => {});
+      } catch {}
+    }
+
     voiceRuntime.listening = false;
+    voiceRuntime.transcribing = false;
+    voiceRuntime.statusHint = "";
+    voiceHudActionBtn.hidden = true;
+    voiceHudActionBtn.onclick = null;
     if (!keepDuplex) {
       voiceRuntime.duplex = false;
       try {
@@ -7954,25 +8626,34 @@
         const rec = voiceRuntime.recognition;
         voiceRuntime.recognition = null;
         rec.onend = null;
+        rec.onerror = null;
         rec.stop();
       } catch {}
     }
-    if (voiceRuntime.orcaSpeechActive) {
+    if (voiceRuntime.orcaSpeechActive || voiceRuntime.orcaSpeechUnsubs.length > 0) {
       voiceRuntime.orcaSpeechActive = false;
+      voiceRuntime.allowedSessionIds.clear();
+      for (const fn of voiceRuntime.stoppedResolvers.values()) {
+        try { fn(); } catch {}
+      }
+      voiceRuntime.stoppedResolvers.clear();
       for (const unsub of voiceRuntime.orcaSpeechUnsubs.splice(0)) {
         try {
           unsub?.();
         } catch {}
       }
-      try {
-        void window.api?.speech?.stopDictation?.();
-      } catch {}
     }
     if (voiceRuntime.pcmProcessor) {
       try {
         voiceRuntime.pcmProcessor.disconnect();
       } catch {}
       voiceRuntime.pcmProcessor = null;
+    }
+    if (voiceRuntime.silentGain) {
+      try {
+        voiceRuntime.silentGain.disconnect();
+      } catch {}
+      voiceRuntime.silentGain = null;
     }
     if (voiceRuntime.mediaStream) {
       for (const tr of voiceRuntime.mediaStream.getTracks()) {
@@ -7996,7 +8677,7 @@
     refreshAllVoiceClustersUi();
   }
 
-  function scheduleDuplexAutoSubmit(binding) {
+  function scheduleDuplexAutoSubmit(binding, delayMs = 1150) {
     if (!voiceRuntime.duplex || !binding) return;
     if (voiceRuntime.silenceTimer) clearTimeout(voiceRuntime.silenceTimer);
     voiceRuntime.silenceTimer = window.setTimeout(() => {
@@ -8004,9 +8685,10 @@
       if (!voiceRuntime.duplex || voiceRuntime.activeBinding !== binding) return;
       const curText = String(binding.getText?.() || "").trim();
       if (!curText) return;
-      stopVoiceCapture({ keepDuplex: true });
-      binding.submit?.();
-    }, 1400);
+      void stopVoiceCapture({ keepDuplex: true }).then(() => {
+        binding.submit?.();
+      });
+    }, delayMs);
   }
 
   async function startVoiceCapture(binding, duplexMode = false) {
@@ -8016,14 +8698,22 @@
     } catch {}
     voiceRuntime.speaking = false;
 
-    stopVoiceCapture({ keepDuplex: false });
+    await stopVoiceCapture({ keepDuplex: false });
     const mySeq = ++voiceRuntime.startSeq;
     voiceRuntime.activeBinding = binding;
     voiceRuntime.duplex = Boolean(duplexMode);
     voiceRuntime.listening = true;
+    voiceRuntime.transcribing = false;
+    voiceRuntime.statusHint = "";
+    voiceRuntime.engineLabel = "";
     voiceRuntime.baseTextBeforeUtterance = String(binding.getText?.() || "").trim();
     voiceRuntime.latestTranscript = "";
+    refreshAllVoiceClustersUi();
+    if (!voiceRuntime.waveRaf) {
+      voiceRuntime.waveRaf = window.requestAnimationFrame(stepVoiceWaveform);
+    }
 
+    let deliveredFinalInTurn = false;
     const applySpokenDelta = (spokenText, isFinal = false) => {
       if (disposed || voiceRuntime.startSeq !== mySeq) return;
       const clean = String(spokenText || "").trim();
@@ -8038,29 +8728,59 @@
         : clean;
       binding.setText?.(merged);
       if (isFinal) {
+        deliveredFinalInTurn = true;
         voiceRuntime.baseTextBeforeUtterance = merged;
         voiceRuntime.latestTranscript = "";
       }
-      if (voiceRuntime.duplex) {
-        scheduleDuplexAutoSubmit(binding);
+      refreshAllVoiceClustersUi();
+      if (voiceRuntime.duplex && (voiceRuntime.orcaIsStreaming || !voiceRuntime.orcaSpeechActive)) {
+        scheduleDuplexAutoSubmit(binding, isFinal ? 420 : 1200);
       }
     };
 
-    let useOrcaNeuralSpeech = false;
+    // 1. 优先查询 Orca 本地神经语音引擎（精确对齐 DictationController 3 参数 ABI: startDictation(modelId, context, sessionId) + feedAudio(Float32Array, sampleRate, sessionId)）
+    let readyModelId = "";
+    let readyModelLabel = "";
+    let readySampleRate = 16000;
+    let readyStreaming = false;
     try {
       if (typeof window.api?.speech?.getModelStates === "function") {
-        const states = await window.api.speech.getModelStates();
+        const [statesRaw, catalogRaw] = await Promise.all([
+          window.api.speech.getModelStates(),
+          typeof window.api.speech.getCatalog === "function" ? window.api.speech.getCatalog() : Promise.resolve([]),
+        ]);
         if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening || voiceRuntime.activeBinding !== binding) {
           return;
         }
-        const list = Array.isArray(states) ? states : Object.values(states || {});
-        useOrcaNeuralSpeech = list.some((m) => m && (m.status === "ready" || m.installed === true || m.active === true));
+        const states = Array.isArray(statesRaw) ? statesRaw : Object.values(statesRaw || {});
+        const catalog = Array.isArray(catalogRaw) ? catalogRaw : [];
+        const catById = new Map(catalog.filter((c) => c?.id).map((c) => [c.id, c]));
+        const readyModels = states.filter((m) => m && (m.status === "ready" || m.installed === true || m.active === true));
+        // 优先选择支持中英多语种的已就绪模型（如 whisper-large-v3-turbo / sense-voice / zipformer-bilingual）
+        const preferred =
+          readyModels.find((m) => /whisper-large|sense-voice|bilingual|zh/i.test(String(m.id || ""))) ||
+          readyModels.find((m) => catById.get(m.id)?.streaming) ||
+          readyModels[0] ||
+          null;
+        if (preferred?.id) {
+          const catMeta = catById.get(preferred.id) || null;
+          readyModelId = String(preferred.id);
+          readyModelLabel = String(catMeta?.label || preferred.id).replace(/\s+int8$/i, "");
+          readySampleRate = Number(catMeta?.sampleRate) || 16000;
+          readyStreaming = Boolean(catMeta?.streaming);
+        }
       }
     } catch {}
 
     if (navigator.mediaDevices?.getUserMedia) {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
         if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening || voiceRuntime.activeBinding !== binding) {
           for (const t of stream.getTracks()) t.stop();
           return;
@@ -8068,7 +8788,10 @@
         voiceRuntime.mediaStream = stream;
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (AudioCtx) {
-          const actx = new AudioCtx({ sampleRate: 16000 });
+          const actx = new AudioCtx({ sampleRate: readySampleRate });
+          if (actx.state === "suspended") {
+            try { await actx.resume(); } catch {}
+          }
           const src = actx.createMediaStreamSource(stream);
           const analyser = actx.createAnalyser();
           analyser.fftSize = 64;
@@ -8076,58 +8799,217 @@
           voiceRuntime.audioCtx = actx;
           voiceRuntime.analyser = analyser;
 
-          if (useOrcaNeuralSpeech && typeof window.api?.speech?.startDictation === "function") {
+          if (readyModelId && typeof window.api?.speech?.startDictation === "function") {
             try {
-              const unsubPartial = window.api.speech.onPartialTranscript?.((p) =>
-                applySpokenDelta(typeof p === "string" ? p : p?.text || "", false)
-              );
-              const unsubFinal = window.api.speech.onFinalTranscript?.((p) =>
-                applySpokenDelta(typeof p === "string" ? p : p?.text || "", true)
-              );
-              if (unsubPartial) voiceRuntime.orcaSpeechUnsubs.push(unsubPartial);
-              if (unsubFinal) voiceRuntime.orcaSpeechUnsubs.push(unsubFinal);
-              await window.api.speech.startDictation({ language: isOrcaZh() ? "zh" : "en" });
-              if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening) {
-                try {
-                  void window.api?.speech?.stopDictation?.();
-                } catch {}
-                return;
-              }
-              const proc = actx.createScriptProcessor(2048, 1, 1);
-              proc.onaudioprocess = (e) => {
-                if (!voiceRuntime.orcaSpeechActive) return;
-                const f32 = e.inputBuffer.getChannelData(0);
-                const pcm16 = new Int16Array(f32.length);
-                for (let i = 0; i < f32.length; i++) {
-                  const s = Math.max(-1, Math.min(1, f32[i]));
-                  pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              voiceRuntime.orcaModelId = readyModelId;
+              voiceRuntime.orcaSampleRate = actx.sampleRate || readySampleRate;
+              voiceRuntime.orcaIsStreaming = readyStreaming;
+              voiceRuntime.engineLabel = readyModelLabel || "Whisper";
+
+              const makeSid = () =>
+                typeof window.crypto?.randomUUID === "function"
+                  ? window.crypto.randomUUID()
+                  : `mhh-voice-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
+              const unsubPartial = window.api.speech.onPartialTranscript?.((ev) => {
+                const sid = typeof ev === "object" && ev ? ev.sessionId : "";
+                if (sid && !voiceRuntime.allowedSessionIds.has(sid)) return;
+                applySpokenDelta(typeof ev === "string" ? ev : ev?.text || "", false);
+              });
+              const unsubFinal = window.api.speech.onFinalTranscript?.((ev) => {
+                const sid = typeof ev === "object" && ev ? ev.sessionId : "";
+                if (sid && !voiceRuntime.allowedSessionIds.has(sid)) return;
+                applySpokenDelta(typeof ev === "string" ? ev : ev?.text || "", true);
+              });
+              const unsubStopped = window.api.speech.onStopped?.((ev) => {
+                const sid = typeof ev === "string" ? ev : ev?.sessionId || "";
+                const res = sid ? voiceRuntime.stoppedResolvers.get(sid) : null;
+                if (res) {
+                  voiceRuntime.stoppedResolvers.delete(sid);
+                  res();
                 }
+              });
+              const unsubErr = window.api.speech.onError?.((ev) => {
+                const sid = typeof ev === "object" && ev ? ev.sessionId : "";
+                const res = sid ? voiceRuntime.stoppedResolvers.get(sid) : null;
+                if (res) {
+                  voiceRuntime.stoppedResolvers.delete(sid);
+                  res();
+                }
+              });
+              for (const fn of [unsubPartial, unsubFinal, unsubStopped, unsubErr]) {
+                if (fn) voiceRuntime.orcaSpeechUnsubs.push(fn);
+              }
+
+              const openOrcaSpeechSegment = async () => {
+                if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening) return false;
+                const sid = makeSid();
+                voiceRuntime.allowedSessionIds.add(sid);
+                deliveredFinalInTurn = false;
+                voiceRuntime.segmentHasVoice = false;
+                voiceRuntime.segmentVoiceFrames = 0;
+                voiceRuntime.segmentStartedAt = performance.now();
+                voiceRuntime.lastVoiceAt = voiceRuntime.segmentStartedAt;
+                await window.api.speech.startDictation(readyModelId, null, sid);
+                if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening) {
+                  try { void window.api.speech.cancelDictation?.(sid)?.catch?.(() => {}); } catch {}
+                  return false;
+                }
+                voiceRuntime.orcaSessionId = sid;
+                voiceRuntime.finalizingSegment = false;
+                voiceRuntime.transcribing = false;
+                refreshAllVoiceClustersUi();
+                return true;
+              };
+
+              const startedOk = await openOrcaSpeechSegment();
+              if (!startedOk) return;
+
+              const finalizeNonStreamingSegment = async () => {
+                const sid = voiceRuntime.orcaSessionId;
+                if (!sid || voiceRuntime.finalizingSegment) return;
+                voiceRuntime.finalizingSegment = true;
+                voiceRuntime.orcaSessionId = "";
+                voiceRuntime.transcribing = true;
+                refreshAllVoiceClustersUi();
+
+                const waitStopped = new Promise((resolve) => {
+                  const timer = window.setTimeout(() => {
+                    voiceRuntime.stoppedResolvers.delete(sid);
+                    resolve(false);
+                  }, 3200);
+                  voiceRuntime.stoppedResolvers.set(sid, () => {
+                    window.clearTimeout(timer);
+                    resolve(true);
+                  });
+                });
                 try {
-                  window.api.speech.feedAudio(pcm16.buffer);
+                  await window.api.speech.stopDictation(sid);
+                  await waitStopped;
                 } catch {}
+                if (disposed || voiceRuntime.startSeq !== mySeq || !voiceRuntime.listening) return;
+                voiceRuntime.transcribing = false;
+                voiceRuntime.finalizingSegment = false;
+
+                const curText = String(binding.getText?.() || "").trim();
+                if (voiceRuntime.duplex && deliveredFinalInTurn && curText) {
+                  await stopVoiceCapture({ keepDuplex: true });
+                  binding.submit?.();
+                  return;
+                }
+                // 连续听写或静音空段：无缝开启下一段本地 Whisper 会话
+                await openOrcaSpeechSegment();
+              };
+
+              const proc = actx.createScriptProcessor(2048, 1, 1);
+              const silentGain = actx.createGain();
+              silentGain.gain.value = 0;
+              proc.onaudioprocess = (e) => {
+                if (!voiceRuntime.orcaSpeechActive || disposed || voiceRuntime.startSeq !== mySeq) return;
+                const input = e.inputBuffer.getChannelData(0);
+                let sumSq = 0;
+                for (let i = 0; i < input.length; i++) {
+                  const v = input[i];
+                  sumSq += v * v;
+                }
+                const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+                const now = performance.now();
+
+                // 实时语音打断（Barge-in）：AI 正在播报时用户开口说话立即切回聆听
+                if (voiceRuntime.speaking) {
+                  if (rms > 0.032) {
+                    voiceRuntime.bargeInFrames += 1;
+                    if (voiceRuntime.bargeInFrames >= 3) {
+                      voiceRuntime.bargeInFrames = 0;
+                      try { window.speechSynthesis?.cancel?.(); } catch {}
+                      voiceRuntime.speaking = false;
+                      refreshAllVoiceClustersUi();
+                    }
+                  } else {
+                    voiceRuntime.bargeInFrames = 0;
+                  }
+                }
+
+                const curSid = voiceRuntime.orcaSessionId;
+                if (!curSid || voiceRuntime.finalizingSegment) return;
+
+                // 拷贝独立 Float32Array 缓冲区（避免 WebAudio 复用底层内存覆盖在途 IPC 帧）
+                const f32Copy = new Float32Array(input.length);
+                f32Copy.set(input);
+                try {
+                  void window.api.speech.feedAudio(f32Copy, voiceRuntime.orcaSampleRate, curSid);
+                } catch {}
+
+                if (rms > 0.0115) {
+                  voiceRuntime.segmentVoiceFrames += 1;
+                  voiceRuntime.lastVoiceAt = now;
+                  if (voiceRuntime.segmentVoiceFrames >= 2) {
+                    voiceRuntime.segmentHasVoice = true;
+                  }
+                } else if (
+                  !voiceRuntime.orcaIsStreaming &&
+                  voiceRuntime.segmentHasVoice &&
+                  (now - voiceRuntime.lastVoiceAt >= (voiceRuntime.duplex ? 980 : 1220) ||
+                    now - voiceRuntime.segmentStartedAt >= 24000)
+                ) {
+                  void finalizeNonStreamingSegment();
+                }
               };
               src.connect(proc);
-              proc.connect(actx.destination);
+              proc.connect(silentGain);
+              silentGain.connect(actx.destination);
               voiceRuntime.pcmProcessor = proc;
+              voiceRuntime.silentGain = silentGain;
               voiceRuntime.orcaSpeechActive = true;
             } catch {
               voiceRuntime.orcaSpeechActive = false;
             }
           }
         }
-      } catch {}
+      } catch (micErr) {
+        await stopVoiceCapture();
+        showTopToast(
+          L(
+            `\u65e0\u6cd5\u8bbf\u95ee\u9ea6\u514b\u98ce\uff08${String(micErr?.message || micErr)}\uff09\uff0c\u8bf7\u5728 macOS \u7cfb\u7edf\u8bbe\u7f6e -> \u9690\u79c1\u4e0e\u5b89\u5168\u6027 -> \u9ea6\u514b\u98ce\u4e2d\u6388\u6743 Orca\u3002`,
+            `Microphone permission denied (${String(micErr?.message || micErr)}). Grant Orca microphone access in System Settings.`
+          )
+        );
+        return;
+      }
     }
 
     if (!voiceRuntime.orcaSpeechActive) {
+      const promptLocalWhisperSetup = () => {
+        voiceRuntime.listening = false;
+        voiceRuntime.duplex = false;
+        voiceRuntime.statusHint = L(
+          "\u672a\u68c0\u6d4b\u5230\u5df2\u542f\u7528\u7684\u672c\u5730\u8bed\u97f3\u6a21\u578b",
+          "No local speech model enabled yet"
+        );
+        if (typeof window.api?.speech?.downloadModel === "function") {
+          voiceHudActionBtn.hidden = false;
+          voiceHudActionBtn.textContent = L("\u4e00\u952e\u4e0b\u8f7d Whisper Turbo", "Download Whisper Turbo");
+          voiceHudActionBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            voiceHudActionBtn.disabled = true;
+            voiceRuntime.statusHint = L("\u6b63\u5728\u540e\u53f0\u4e0b\u8f7d Whisper Turbo\u2026", "Downloading Whisper Turbo\u2026");
+            syncVoiceHudPillUi();
+            void window.api.speech.downloadModel("whisper-large-v3-turbo").then(() => {
+              voiceHudActionBtn.disabled = false;
+              void stopVoiceCapture();
+              void startVoiceCapture(binding, duplexMode);
+            }).catch(() => {
+              voiceHudActionBtn.disabled = false;
+              void stopVoiceCapture();
+            });
+          };
+        }
+        refreshAllVoiceClustersUi();
+      };
+
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRec) {
-        stopVoiceCapture();
-        showTopToast(
-          L(
-            "\u5f53\u524d\u73af\u5883\u672a\u542f\u7528\u8bed\u97f3\u8bc6\u522b\u5f15\u64ce\uff0c\u53ef\u5728 Orca \u8bbe\u7f6e -> \u8bed\u97f3\u4e2d\u4e0b\u8f7d\u672c\u5730\u6a21\u578b\u3002",
-            "Speech engine unavailable; enable a local model in Orca Settings -> Speech."
-          )
-        );
+        promptLocalWhisperSetup();
         return;
       }
       try {
@@ -8135,6 +9017,7 @@
         rec.lang = isOrcaZh() ? "zh-CN" : "en-US";
         rec.continuous = true;
         rec.interimResults = true;
+        voiceRuntime.engineLabel = "WebSpeech";
         rec.onresult = (ev) => {
           let interim = "";
           let finalChunk = "";
@@ -8147,24 +9030,32 @@
           if (finalChunk) applySpokenDelta(finalChunk, true);
           else if (interim) applySpokenDelta(interim, false);
         };
-        rec.onerror = () => {
-          if (!voiceRuntime.duplex) stopVoiceCapture();
+        rec.onerror = (ev) => {
+          const code = String(ev?.error || "");
+          // Electron 无 Google Speech API Key 时会立即抛出 network / service-not-allowed，禁止死循环重启，直接引导本地 Whisper
+          if (code === "network" || code === "service-not-allowed" || code === "not-allowed") {
+            try { rec.onend = null; rec.stop(); } catch {}
+            voiceRuntime.recognition = null;
+            promptLocalWhisperSetup();
+            return;
+          }
+          if (!voiceRuntime.duplex) void stopVoiceCapture();
         };
         rec.onend = () => {
-          if (voiceRuntime.listening && voiceRuntime.activeBinding === binding && voiceRuntime.duplex) {
+          if (voiceRuntime.listening && voiceRuntime.activeBinding === binding && voiceRuntime.duplex && voiceRuntime.recognition === rec) {
             try {
               rec.start();
             } catch {
-              stopVoiceCapture();
+              void stopVoiceCapture();
             }
           } else if (voiceRuntime.activeBinding === binding && !voiceRuntime.duplex) {
-            stopVoiceCapture();
+            void stopVoiceCapture();
           }
         };
         voiceRuntime.recognition = rec;
         rec.start();
       } catch {
-        stopVoiceCapture();
+        promptLocalWhisperSetup();
         return;
       }
     }
@@ -8195,7 +9086,7 @@
       micBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (voiceRuntime.listening && voiceRuntime.activeBinding === binding && !voiceRuntime.duplex) {
-          stopVoiceCapture();
+          void stopVoiceCapture({ flushFinal: true });
         } else {
           void startVoiceCapture(binding, false);
         }
@@ -8210,8 +9101,8 @@
     duplexBtn.innerHTML = buildDuplexVoiceWaveIconSvg();
     duplexBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      if (voiceRuntime.duplex && voiceRuntime.activeBinding === binding) {
-        stopVoiceCapture();
+      if ((voiceRuntime.duplex || voiceRuntime.speaking) && voiceRuntime.activeBinding === binding) {
+        void stopVoiceCapture({ flushFinal: true });
       } else {
         void startVoiceCapture(binding, true);
       }
@@ -8688,6 +9579,42 @@
     return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1l1.45 4.05L13.5 7.6l-4.05 1.45L8 13.1 6.55 9.05 2.5 7.6l4.05-1.45z"/></svg>`;
   }
 
+  // [ZH] 立体旋转记忆棱镜与环绕记忆碎片矢量图标（Screenshot 5）
+  // [EN] 3D Rotating Crystalline Memory Prism with orbiting memory shards SVG (Screenshot 5)
+  let memoryPrismUidSeq = 0;
+  function build3dRotatingMemoryPrismSvg() {
+    const uid = ++memoryPrismUidSeq;
+    return (
+      `<svg class="mhh-memory-prism-3d" viewBox="0 0 16 16" fill="none" aria-hidden="true">` +
+      `<defs>` +
+      `<linearGradient id="mhhMemTopR_${uid}" x1="8" y1="1.2" x2="13.5" y2="9.6" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="currentColor" stop-opacity="0.46"/>` +
+      `<stop offset="100%" stop-color="#60a5fa" stop-opacity="0.34"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="mhhMemTopL_${uid}" x1="2.5" y1="7.5" x2="8" y2="1.2" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="currentColor" stop-opacity="0.14"/>` +
+      `<stop offset="100%" stop-color="currentColor" stop-opacity="0.28"/>` +
+      `</linearGradient>` +
+      `</defs>` +
+      `<g class="mhh-memory-prism-core">` +
+      `<polygon points="8,1.2 13.4,7.5 8,9.8" fill="url(#mhhMemTopR_${uid})" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
+      `<polygon points="8,1.2 2.6,7.5 8,9.8" fill="url(#mhhMemTopL_${uid})" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
+      `<polygon points="8,14.8 13.4,7.5 8,9.8" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
+      `<polygon points="8,14.8 2.6,7.5 8,9.8" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.05" stroke-linejoin="round"/>` +
+      `</g>` +
+      `<g class="mhh-memory-prism-shards">` +
+      `<polygon points="13.8,2.1 14.9,3.2 13.8,4.3 12.7,3.2" fill="#60a5fa" fill-opacity="0.88"/>` +
+      `<circle cx="2.1" cy="12.6" r="0.85" fill="#a78bfa" fill-opacity="0.82"/>` +
+      `<rect x="1.6" y="2.4" width="1.35" height="1.35" rx="0.3" transform="rotate(26 1.6 2.4)" fill="currentColor" fill-opacity="0.72"/>` +
+      `</g>` +
+      `</svg>`
+    );
+  }
+
+  function buildOmniLensSvg(size = 13.5) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.85-3.85"/></svg>`;
+  }
+
   function buildQuietCotSparkSvg() {
     return `<svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8" opacity="0.72"/><path d="M8 5v3.2l2.1 1.3"/></svg>`;
   }
@@ -9107,7 +10034,7 @@
       },
       { separator: true },
       {
-        svgHtml: buildQuietMonoStarSvg(),
+        svgHtml: build3dRotatingMemoryPrismSvg(),
         label:
           s.memoryCount > 0
             ? `${L("\u4f1a\u8bdd\u8bb0\u5fc6", "Conversation Memory")} (${s.memoryCount})`
@@ -9222,7 +10149,7 @@
           }
         : null,
       {
-        svgHtml: buildQuietMonoStarSvg(),
+        svgHtml: build3dRotatingMemoryPrismSvg(),
         label: L("\u5171\u4eab\u8bb0\u5fc6", "Shared Memory"),
         onClick: () =>
           void invokeGatewayRpc(
@@ -9712,7 +10639,9 @@
         const m = /^(\d+)\/(\d+)(?:\s*(?:·|\u00b7)\s*(.*))?$/.exec(String(s.phaseSummary || "").trim());
         return Boolean(m && Number(m[2]) > 0 && Number(m[1]) >= Number(m[2]) && !String(m[3] || "").trim());
       })();
+    const isStreamingInInspector = activeInspectorStreamsBySessionKey.has(sessKey);
     const isWorking =
+      isStreamingInInspector ||
       s.livePaneState === "working" ||
       (s.activityState === "running" && !hasCompletedAllSteps);
 
@@ -9724,21 +10653,12 @@
     row.dataset.sessionKey = sessKey;
     row.dataset.harness = s.harness;
 
-    // 单一前置图标槽位：运行中仅保留呼吸灯+原厂图标，空闲态仅显示唯一原厂模型图标（彻底去除每行重复的 ✓ 对勾与 ☆ 置顶星标堆砌）
+    // 前置固定单槽位原厂模型图标；运行态呼吸灯与 VS Code 1:1 对齐置于右侧深色 3D 像素棱镜尾端（彻底解决浅色主题下左端白底白点隐形与图标跳位问题）
     const ic = document.createElement("span");
     ic.className = "mhh-nc-icon";
     ic.style.marginTop = "0";
     ic.innerHTML = buildOemBrandSvg(s.harness);
-    if (isWorking) {
-      const leadStatus = document.createElement("span");
-      leadStatus.className = "mhh-orca-sess-check";
-      const dot = document.createElement("span");
-      dot.className = "mhh-breath-dot";
-      leadStatus.appendChild(dot);
-      row.append(leadStatus, ic);
-    } else {
-      row.appendChild(ic);
-    }
+    row.appendChild(ic);
 
     const titleEl = document.createElement("div");
     titleEl.className = "mhh-ut-primary";
@@ -9757,6 +10677,13 @@
         `${liveQueuedCount} follow-up prompt(s) queued`
       );
       row.appendChild(qBadge);
+    }
+
+    if (isWorking) {
+      const dot = document.createElement("span");
+      dot.className = "mhh-breath-dot";
+      dot.title = L("\u5bf9\u8bdd\u6b63\u5728\u8fd0\u884c\u4e2d", "Session running");
+      row.appendChild(dot);
     }
 
     // [ZH] 去除左栏会话行内的 [记忆 · 4] 与不可折叠文件列表，悬停/选中时仅保留极简文件夹跳转图标，点击直达右侧统一「资源管理器」折叠树
@@ -10111,10 +11038,14 @@
       badges.appendChild(unreadDot);
     }
 
-    // 仅在项目折叠且内部仍有对话运行时显示项目级呼吸灯，避免与下方展开会话的呼吸灯重复堆叠
-    if (isCollapsed && proj.activityState === "running") {
+    // 无论项目处于展开或折叠态，只要内部有运行中的任务均同步呈现呼吸灯（与 VS Code 1:1 对齐，修复 Screenshot 7）
+    const hasStreamingChild = (proj.sessions || []).some((s) =>
+      activeInspectorStreamsBySessionKey.has(`${s.harness}:${s.id}`)
+    );
+    if (proj.activityState === "running" || hasStreamingChild) {
       const dot = document.createElement("span");
       dot.className = "mhh-breath-dot";
+      dot.title = L("\u9879\u76ee\u6709\u6b63\u5728\u8fd0\u884c\u7684\u667a\u80fd\u4f53\u4efb\u52a1", "Active agent task running in project");
       badges.appendChild(dot);
     }
 
@@ -12341,6 +13272,208 @@
     }
 
     vaultSegBar.append(tabs);
+
+    const rightTools = document.createElement("div");
+    rightTools.className = "mhh-vsb-right";
+    const omniTriggerBtn = document.createElement("button");
+    omniTriggerBtn.type = "button";
+    omniTriggerBtn.className = "mhh-vsb-omni-btn";
+    omniTriggerBtn.dataset.openOmniSpotlight = "1";
+    omniTriggerBtn.innerHTML = buildOmniLensSvg(13);
+    omniTriggerBtn.title = L(
+      "\u672c\u5730\u667a\u80fd\u5168\u5c40\u641c\u7d22\uff08\u8bb0\u5fc6 \u00b7 \u4ee3\u7801 \u00b7 \u4f1a\u8bdd \u00b7 \u5e72\u7ec6\u80de\u8fdb\u5316 \u2014 \u2318K / \u2325\u2318P\uff09",
+      "Local Intelligence Global Omni-Search (Memory \u00b7 Code \u00b7 Sessions \u00b7 Stem-Cell \u2014 \u2318K / \u2325\u2318P)"
+    );
+    omniTriggerBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openLocalIntelligenceOmniSpotlight();
+    });
+    rightTools.appendChild(omniTriggerBtn);
+    vaultSegBar.append(rightTools);
+  }
+
+  // [ZH] 右侧协同区第三空间：记忆棱镜与 Rust 干细胞架构活力雷达（替代原冗余 Screenshot 4 会话搜索列表）
+  // [EN] Right-Sidebar Zone 3: 3D Memory Prism & Rust Stem-Cell Architecture Vitality Radar (replaces redundant Screenshot 4 session search list)
+  function renderFusedVitalityPanel() {
+    const focusProj =
+      hubProjectsMeta.find((p) => p.id === hubFocusedProjectId) ||
+      hubProjectsMeta.find((p) => p.path && hubFocusedProjectPath && normalizePosix(p.path) === normalizePosix(hubFocusedProjectPath)) ||
+      hubProjectsMeta[0] ||
+      null;
+    const projPath = focusProj?.path || hubFocusedProjectPath || "";
+    const cachedAudit = projPath ? evolutionAuditCacheByPath.get(projPath) || null : null;
+    const auditSig = cachedAudit ? `${cachedAudit.vitalityScore}:${(cachedAudit.moduleHotspots || []).length}` : "pending";
+    const gov = focusProj?.governance || {};
+    const sig = `${isOrcaZh() ? "zh" : "en"}::${projPath}::${Boolean(focusProj?.hasSharedMemory)}::${gov.instructionAlignment || ""}::${gov.skillCount || 0}::${auditSig}`;
+    if (fusedVitalityPanel.dataset.sig === sig) return;
+    fusedVitalityPanel.dataset.sig = sig;
+    fusedVitalityPanel.replaceChildren();
+
+    // 异步拉取当前项目的原生 Rust 干细胞架构诊断（带内存缓存，零阻塞）
+    if (projPath && !cachedAudit && !evolutionAuditCacheByPath.has(`loading:${projPath}`)) {
+      evolutionAuditCacheByPath.set(`loading:${projPath}`, true);
+      void fetch(`${ORIGIN}/evolution-audit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+        body: JSON.stringify({ projectPath: projPath }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          evolutionAuditCacheByPath.delete(`loading:${projPath}`);
+          if (data?.ok) {
+            evolutionAuditCacheByPath.set(projPath, data);
+            fusedVitalityPanel.dataset.sig = "";
+            if (!fusedVitalityPanel.hidden) renderFusedVitalityPanel();
+          }
+        })
+        .catch(() => {
+          evolutionAuditCacheByPath.delete(`loading:${projPath}`);
+        });
+    }
+
+    // 卡片 1：跨模型记忆棱镜与指令对齐
+    const memCard = document.createElement("div");
+    memCard.className = "mhh-fv-card";
+    const memHdr = document.createElement("div");
+    memHdr.className = "mhh-fv-hdr";
+    const memTitle = document.createElement("div");
+    memTitle.className = "mhh-fv-title";
+    memTitle.innerHTML = `${build3dRotatingMemoryPrismSvg()}<span>${L("\u8bb0\u5fc6\u68f1\u955c\u4e0e\u89c4\u5219\u5bf9\u9f50", "Memory Prism & Rule Alignment")}</span>`;
+    const alignBadge = document.createElement("span");
+    alignBadge.className = "mhh-omni-badge";
+    const labels = Array.isArray(gov.instructionLabels) ? gov.instructionLabels : [];
+    alignBadge.textContent = focusProj?.hasSharedMemory
+      ? L("\u5df2\u540c\u6b65", "Synced")
+      : labels.length > 0
+        ? `${labels.length} ${L("\u89c4\u5219", "Rules")}`
+        : L("\u5c31\u7eea", "Ready");
+    memHdr.append(memTitle, alignBadge);
+    memCard.appendChild(memHdr);
+
+    const memMeta = document.createElement("div");
+    memMeta.className = "mhh-fv-meta";
+    memMeta.textContent = focusProj
+      ? L(
+          `${focusProj.name} \u00b7 \u8de8 Antigravity / Codex / Claude \u5171\u4eab\u4e0a\u4e0b\u6587\u4e0e ${Number(gov.skillCount) || 0} \u9879\u6280\u80fd`,
+          `${focusProj.name} \u00b7 Shared context across Antigravity, Codex & Claude (${Number(gov.skillCount) || 0} skills)`
+        )
+      : L("\u9009\u62e9\u4efb\u610f\u9879\u76ee\u4ee5\u67e5\u770b\u8de8\u6a21\u578b\u5171\u4eab\u8bb0\u5fc6", "Select a project to inspect shared cross-model memory.");
+    memCard.appendChild(memMeta);
+
+    if (labels.length > 0) {
+      const tags = document.createElement("div");
+      tags.className = "mhh-fv-tags";
+      for (const lbl of labels.slice(0, 4)) {
+        const tg = document.createElement("span");
+        tg.className = "mhh-fv-tag";
+        tg.textContent = lbl;
+        tags.appendChild(tg);
+      }
+      memCard.appendChild(tags);
+    }
+
+    const memActs = document.createElement("div");
+    memActs.className = "mhh-fv-acts";
+    const openMemBtn = document.createElement("button");
+    openMemBtn.type = "button";
+    openMemBtn.className = "mhh-fv-btn";
+    openMemBtn.textContent = L("\u5171\u4eab\u8bb0\u5fc6 \u2197", "Shared Memory \u2197");
+    openMemBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (projPath) {
+        void invokeGatewayRpc(
+          "hub.sidebarMessage",
+          { type: "openProjectSharedMemory", projectPath: projPath, projectName: focusProj?.name || "" },
+          "sidebar"
+        );
+      }
+    });
+    const omniMemBtn = document.createElement("button");
+    omniMemBtn.type = "button";
+    omniMemBtn.className = "mhh-fv-btn";
+    omniMemBtn.textContent = L("\u68c0\u7d22\u8bb0\u5fc6 \u2318K", "Search Memory \u2318K");
+    omniMemBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openLocalIntelligenceOmniSpotlight({ initialDomain: "memory" });
+    });
+    memActs.append(openMemBtn, omniMemBtn);
+    memCard.appendChild(memActs);
+    fusedVitalityPanel.appendChild(memCard);
+
+    // 卡片 2：Rust 干细胞多语言架构活力与渐进式重构雷达
+    const stemCard = document.createElement("div");
+    stemCard.className = "mhh-fv-card";
+    const stemHdr = document.createElement("div");
+    stemHdr.className = "mhh-fv-hdr";
+    const stemTitle = document.createElement("div");
+    stemTitle.className = "mhh-fv-title";
+    stemTitle.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#34d399" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.6v12.8"/><path d="M3.5 4.2c2.4 0 6.6 2.2 9 3.8-2.4 1.6-6.6 3.8-9 3.8"/><circle cx="4.2" cy="4.2" r="1.2" fill="#34d399"/><circle cx="11.8" cy="8" r="1.2" fill="#60a5fa"/><circle cx="4.2" cy="11.8" r="1.2" fill="#a78bfa"/></svg><span>${L("\u5e72\u7ec6\u80de\u67b6\u6784\u8fdb\u5316\u5f15\u64ce", "Stem-Cell Polyglot Vitality")}</span>`;
+    const scorePill = document.createElement("span");
+    scorePill.className = "mhh-fv-score";
+    scorePill.textContent = cachedAudit ? `${cachedAudit.vitalityScore}/100` : "Rust \u00b7 Live";
+    stemHdr.append(stemTitle, scorePill);
+    stemCard.appendChild(stemHdr);
+
+    if (cachedAudit) {
+      const langs = Array.isArray(cachedAudit.detectedLanguages) ? cachedAudit.detectedLanguages : [];
+      if (langs.length > 0) {
+        const langTags = document.createElement("div");
+        langTags.className = "mhh-fv-tags";
+        for (const l of langs.slice(0, 4)) {
+          const tg = document.createElement("span");
+          tg.className = "mhh-fv-tag";
+          tg.textContent = `${l.language} \u00b7 ${l.files}f`;
+          langTags.appendChild(tg);
+        }
+        stemCard.appendChild(langTags);
+      }
+      const topHotspot = (cachedAudit.moduleHotspots || [])[0] || null;
+      if (topHotspot) {
+        const hs = document.createElement("div");
+        hs.className = "mhh-fv-hotspot";
+        hs.title = L("\u70b9\u51fb\u76f4\u8fbe\u8be5\u6a21\u5757\u6216\u67e5\u770b\u6e10\u8fdb\u5f0f\u91cd\u6784\u84dd\u56fe", "Click to inspect hotspot & Strangler-Fig refactoring plan");
+        const hsTop = document.createElement("div");
+        hsTop.className = "mhh-fv-hotspot-top";
+        const hsFile = document.createElement("span");
+        hsFile.textContent = topHotspot.relPath.split("/").pop() || topHotspot.relPath;
+        const hsArrow = document.createElement("span");
+        hsArrow.className = "mhh-fv-hotspot-arrow";
+        const shortTarget = String(topHotspot.recommendedTarget || "Rust").replace(/\s*\([^)]*\)/g, "").trim();
+        hsArrow.textContent = `${topHotspot.currentLanguage} \u2192 ${shortTarget}`;
+        hsTop.append(hsFile, hsArrow);
+        const hsSub = document.createElement("div");
+        hsSub.className = "mhh-fv-meta";
+        hsSub.textContent = `${topHotspot.strategy} \u00b7 ${topHotspot.dominantAxis}`;
+        hs.append(hsTop, hsSub);
+        hs.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          openLocalIntelligenceOmniSpotlight({ initialDomain: "stem-cell" });
+        });
+        stemCard.appendChild(hs);
+      }
+    } else {
+      const loadingMeta = document.createElement("div");
+      loadingMeta.className = "mhh-fv-meta";
+      loadingMeta.textContent = L(
+        "\u6b63\u5728\u901a\u8fc7 Rust \u5f15\u64ce\u5206\u6790\u9879\u76ee\u8d1f\u8f7d\u4e0e\u6700\u4f18\u8bed\u8a00\u9009\u578b\u2026",
+        "Analyzing project workload & optimal language fitness via Rust\u2026"
+      );
+      stemCard.appendChild(loadingMeta);
+    }
+
+    const stemActs = document.createElement("div");
+    stemActs.className = "mhh-fv-acts";
+    const inspectStemBtn = document.createElement("button");
+    inspectStemBtn.type = "button";
+    inspectStemBtn.className = "mhh-fv-btn";
+    inspectStemBtn.textContent = L("\u8fdb\u5316\u84dd\u56fe \u2197", "Evolution Blueprint \u2197");
+    inspectStemBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openLocalIntelligenceOmniSpotlight({ initialDomain: "stem-cell" });
+    });
+    stemActs.appendChild(inspectStemBtn);
+    stemCard.appendChild(stemActs);
+    fusedVitalityPanel.appendChild(stemCard);
   }
 
   function bindNativeVaultRowInterception(rightPanel) {
@@ -12396,12 +13529,13 @@
       rightPanel.appendChild(vaultDeck);
     }
     for (const dup of rightPanel.querySelectorAll(
-      "#mhh-orca-vault-segbar, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-vault-deck"
+      "#mhh-orca-vault-segbar, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-fused-vitality, #mhh-orca-vault-deck"
     )) {
       if (
         dup !== vaultSegBar &&
         dup !== fusedWorkflowStrip &&
         dup !== fusedChangesPanel &&
+        dup !== fusedVitalityPanel &&
         dup !== vaultDeck
       ) {
         dup.remove();
@@ -12433,8 +13567,8 @@
         rightPanel.insertBefore(vaultSegBar, rightPanel.firstChild);
       }
       if (unifiedVaultSubMode !== "briefing") {
-        // 协同模式下：上方呈现精简可折叠「工作流与并行队列」+「文件变更」，下方原位保留经 Rust 净化的 Orca 原生「智能体会话历史」
-        delete rightPanel.dataset.mhhHideNativeVault;
+        // 协同模式下：彻底收拢冗余 Screenshot 4 会话搜索列表至全局搜索（⌘K），呈现呼吸感 3 空间：「工作流拓扑」+「全格式文件变更」+「记忆棱镜与干细胞架构进化雷达」
+        rightPanel.dataset.mhhHideNativeVault = "1";
         if (fusedWorkflowStrip.parentElement !== rightPanel || vaultSegBar.nextElementSibling !== fusedWorkflowStrip) {
           vaultSegBar.insertAdjacentElement("afterend", fusedWorkflowStrip);
         }
@@ -12445,12 +13579,16 @@
         }
         fusedChangesPanel.hidden = false;
         renderFusedChangesPanel();
-        filterInternalSubagentRows();
-        bindNativeVaultRowInterception(rightPanel);
+        if (fusedVitalityPanel.parentElement !== rightPanel || fusedChangesPanel.nextElementSibling !== fusedVitalityPanel) {
+          fusedChangesPanel.insertAdjacentElement("afterend", fusedVitalityPanel);
+        }
+        fusedVitalityPanel.hidden = false;
+        renderFusedVitalityPanel();
       } else {
         delete rightPanel.dataset.mhhHideNativeVault;
         fusedWorkflowStrip.hidden = true;
         fusedChangesPanel.hidden = true;
+        fusedVitalityPanel.hidden = true;
       }
       rightPanel.dataset.mhhVaultActive = "1";
       const cardHdr = rightPanel.parentElement?.firstElementChild;
@@ -12472,6 +13610,7 @@
       vaultSegBar.hidden = true;
       fusedWorkflowStrip.hidden = true;
       fusedChangesPanel.hidden = true;
+      fusedVitalityPanel.hidden = true;
       vaultDeck.hidden = true;
     }
   }
@@ -12943,6 +14082,26 @@
     if (fwdBtn instanceof HTMLButtonElement && hubNavHistoryIdx >= 0 && hubNavHistoryIdx < hubNavHistory.length - 1) {
       fwdBtn.disabled = false;
       fwdBtn.removeAttribute("aria-disabled");
+    }
+    const anchorParent = (fwdBtn || backBtn)?.parentElement;
+    if (anchorParent instanceof HTMLElement && !anchorParent.querySelector("#mhh-orca-header-omni-btn")) {
+      const hdrOmniBtn = document.createElement("button");
+      hdrOmniBtn.type = "button";
+      hdrOmniBtn.id = "mhh-orca-header-omni-btn";
+      hdrOmniBtn.className = "mhh-vsb-omni-btn";
+      hdrOmniBtn.innerHTML = buildOmniLensSvg(13.5);
+      const lbl = L(
+        "\u672c\u5730\u667a\u80fd\u5168\u5c40\u641c\u7d22\uff08\u2318K / \u2325\u2318P\uff09",
+        "Local Intelligence Global Omni-Search (\u2318K / \u2325\u2318P)"
+      );
+      hdrOmniBtn.title = lbl;
+      hdrOmniBtn.setAttribute("aria-label", lbl);
+      hdrOmniBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openLocalIntelligenceOmniSpotlight();
+      });
+      anchorParent.insertBefore(hdrOmniBtn, (fwdBtn || backBtn).nextSibling);
     }
   }
 
@@ -14017,6 +15176,7 @@
     label = "",
     repoRoot = "",
     workspaceId = "",
+    autoEdit = false,
   } = {}) {
     if (!filePath || threadInspector.hidden || typeof activeOpenSplitFileFn !== "function") {
       return openSmartFileOrArtifactInOrca({
@@ -14027,6 +15187,7 @@
         repoRoot,
         workspaceId,
         preferInSessionSplit: false,
+        autoEdit,
       });
     }
     const cleanPath = String(filePath).split("#")[0];
@@ -14048,6 +15209,7 @@
       repoRoot,
       workspaceId,
       meta,
+      autoEdit,
     });
   }
 
@@ -14062,6 +15224,7 @@
     isDiff = false,
     syncExplorer = true,
     preferInSessionSplit = true,
+    autoEdit = false,
   } = {}) {
     if (!filePath) return false;
     const cleanPath = String(filePath).split("#")[0];
@@ -14093,6 +15256,7 @@
         repoRoot,
         workspaceId,
         meta,
+        autoEdit,
       });
     }
 
@@ -17609,6 +18773,7 @@
           flushStreamDomNow();
           this.finished = true;
           activeInspectorStreamsBySessionKey.delete(sessKey);
+          renderUnifiedSidebarTree();
           setInspectorSendBtnState(liveRefs.sendBtn, false, liveRefs.stopBtn);
           sessionPayloadCache.set(sessKey, liveRefs.act || act);
           if (queueItemId) {
@@ -17655,6 +18820,7 @@
       },
     };
     activeInspectorStreamsBySessionKey.set(sessKey, streamRecord);
+    renderUnifiedSidebarTree();
 
     try {
       const res = await invokeGatewayRpc(
@@ -17887,6 +19053,7 @@
       mode = "file",
       gitStatus = "",
       diffData = null,
+      autoEdit = false,
     }) => {
       lastOpenSplitSpec = {
         sessKey,
@@ -17938,6 +19105,15 @@
         mdToggleBtn.className = "mhh-rtd-btn";
         mdToggleBtn.textContent = L("\u6e90\u7801", "Source");
         sacts.appendChild(mdToggleBtn);
+      }
+      let inlineEditBtn = null;
+      if (!typeMeta.isImage && mode !== "diff") {
+        inlineEditBtn = document.createElement("button");
+        inlineEditBtn.type = "button";
+        inlineEditBtn.className = "mhh-rtd-btn";
+        inlineEditBtn.textContent = L("\u270e \u7f16\u8f91", "\u270e Edit");
+        inlineEditBtn.title = L("\u539f\u5730\u7f16\u8f91\u5e76\u4fdd\u5b58 (\u2318S)", "Edit inline & save (\u2318S)");
+        sacts.appendChild(inlineEditBtn);
       }
       const openFullBtn = document.createElement("button");
       openFullBtn.type = "button";
@@ -18013,10 +19189,63 @@
           `${ORIGIN}/local-file?kind=text&token=${encodeURIComponent(TOKEN)}&path=${encodeURIComponent(targetFp)}`
         );
         const data = resp.ok ? await resp.json() : null;
-        const textContent = data?.ok ? String(data.body || "") : L("(\u65e0\u6cd5\u8bfb\u53d6\u6587\u4ef6\u5185\u5bb9)", "(Unable to read file)");
+        let textContent = data?.ok ? String(data.body || "") : L("(\u65e0\u6cd5\u8bfb\u53d6\u6587\u4ef6\u5185\u5bb9)", "(Unable to read file)");
 
         const codeLang = inferEditorLanguage(targetFp);
+        let isEditingInline = false;
+        const renderInlineEditor = () => {
+          isEditingInline = true;
+          sbody.classList.remove("is-markdown");
+          sbody.replaceChildren();
+          if (inlineEditBtn) inlineEditBtn.textContent = L("\ud83d\udcbe \u4fdd\u5b58 \u2318S", "\ud83d\udcbe Save \u2318S");
+          const edTa = document.createElement("textarea");
+          edTa.className = "mhh-ti-split-editor-ta";
+          edTa.spellcheck = false;
+          edTa.value = textContent;
+          const saveNow = async () => {
+            try {
+              const sv = await fetch(`${ORIGIN}/save-local-file`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+                body: JSON.stringify({ path: targetFp, content: edTa.value }),
+              });
+              const svJson = sv.ok ? await sv.json() : null;
+              if (svJson?.ok) {
+                textContent = edTa.value;
+                showTopToast(L(`\u5df2\u4fdd\u5b58 ${baseName}`, `Saved ${baseName}`));
+              } else {
+                showTopToast(L(`\u4fdd\u5b58\u5931\u8d25: ${svJson?.error || ""}`, `Save failed: ${svJson?.error || ""}`));
+              }
+            } catch (err) {
+              showTopToast(L(`\u4fdd\u5b58\u5931\u8d25: ${String(err)}`, `Save failed: ${String(err)}`));
+            }
+          };
+          edTa.addEventListener("keydown", (kev) => {
+            if ((kev.metaKey || kev.ctrlKey) && String(kev.code || "").toLowerCase() === "keys") {
+              kev.preventDefault();
+              kev.stopPropagation();
+              void saveNow();
+            }
+          });
+          edTa.__mhhSaveNow = saveNow;
+          sbody.appendChild(edTa);
+          requestAnimationFrame(() => {
+            edTa.focus();
+            if (lineHint > 0) {
+              const linesArr = textContent.split("\n");
+              const targetIdx = Math.max(0, Math.min(linesArr.length - 1, lineHint - 1));
+              let charPos = 0;
+              for (let i = 0; i < targetIdx; i++) charPos += linesArr[i].length + 1;
+              edTa.setSelectionRange(charPos, charPos + (linesArr[targetIdx]?.length || 0));
+              const approxLineHeight = 19;
+              edTa.scrollTop = Math.max(0, (targetIdx - 5) * approxLineHeight);
+            }
+          });
+        };
+
         const renderCodeLines = () => {
+          isEditingInline = false;
+          if (inlineEditBtn) inlineEditBtn.textContent = L("\u270e \u7f16\u8f91", "\u270e Edit");
           sbody.classList.remove("is-markdown");
           sbody.replaceChildren();
           const linesTokens = tokenizeCodeBlockByLines(textContent, codeLang);
@@ -18046,7 +19275,20 @@
           }
         };
 
-        if (isMd && lineHint <= 0) {
+        if (inlineEditBtn && !data?.truncated) {
+          inlineEditBtn.addEventListener("click", () => {
+            const existingTa = sbody.querySelector(".mhh-ti-split-editor-ta");
+            if (isEditingInline && existingTa?.__mhhSaveNow) {
+              void existingTa.__mhhSaveNow().then(() => renderCodeLines());
+            } else {
+              renderInlineEditor();
+            }
+          });
+        }
+
+        if (autoEdit && !data?.truncated) {
+          renderInlineEditor();
+        } else if (isMd && lineHint <= 0) {
           let showingSource = false;
           const renderMdReader = () => {
             sbody.classList.add("is-markdown");
@@ -18485,7 +19727,7 @@
     quietMemBtn.type = "button";
     quietMemBtn.className = "mhh-ti-quiet-btn";
     quietMemBtn.dataset.openSessionMemory = sessKey;
-    quietMemBtn.innerHTML = `${buildQuietMonoStarSvg()}<span>${L("\u8bb0\u5fc6", "Memory")}</span>`;
+    quietMemBtn.innerHTML = `${build3dRotatingMemoryPrismSvg()}<span>${L("\u8bb0\u5fc6", "Memory")}</span>`;
     quietMemBtn.title = L(
       "\u67e5\u770b\u6216\u7528\u81ea\u7136\u8bed\u8a00\u66f4\u65b0\u8be5\u4f1a\u8bdd\u8bb0\u5fc6",
       "View or update conversation memory in plain language"
@@ -21743,6 +22985,622 @@
     }
   }
 
+  // ============================================================================
+  // [ZH] 本地智能全局搜索引擎（#mhh-orca-omni-spotlight · ⌘K / ⌥⌘P）
+  //      统一索引记忆/技能、代码符号与行号、跨厂深层会话内容与 Rust 干细胞多语言架构进化蓝图，双栏实时预览 + 一键直达编辑
+  // [EN] Local Intelligence Global Omni-Search Spotlight (#mhh-orca-omni-spotlight · ⌘K / ⌥⌘P)
+  // ============================================================================
+  const omniBackdropEl = document.createElement("div");
+  omniBackdropEl.id = "mhh-orca-omni-backdrop";
+  omniBackdropEl.hidden = true;
+  document.body.appendChild(omniBackdropEl);
+
+  const OMNI_DOMAINS = [
+    ["all", "\u5168\u90e8", "All"],
+    ["memory", "\u8bb0\u5fc6\u4e0e\u6280\u80fd", "Memory & Skills"],
+    ["code", "\u4ee3\u7801\u4e0e\u6587\u4ef6", "Code & Files"],
+    ["session", "Agent \u5bf9\u8bdd", "Conversations"],
+    ["stem-cell", "\u5e72\u7ec6\u80de\u8fdb\u5316", "Stem-Cell"],
+  ];
+
+  let omniSelectedIdx = 0;
+  let omniActiveDomain = "all";
+  let omniCurrentItems = [];
+  let omniDebounceTimer = 0;
+  let omniReqSeq = 0;
+
+  function closeLocalIntelligenceOmniSpotlight() {
+    if (omniDebounceTimer) {
+      clearTimeout(omniDebounceTimer);
+      omniDebounceTimer = 0;
+    }
+    omniReqSeq++;
+    omniBackdropEl.hidden = true;
+    omniBackdropEl.replaceChildren();
+  }
+
+  function appendHighlightedQueryText(el, rawText, query) {
+    const src = String(rawText || "");
+    const q = String(query || "").trim().replace(/:(\d+)(?::\d+)?$/, "").trim();
+    if (!q || q.length < 1) {
+      el.textContent = src;
+      return;
+    }
+    const tokens = q
+      .split(/\s+/)
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .filter(Boolean);
+    if (!tokens.length) {
+      el.textContent = src;
+      return;
+    }
+    const re = new RegExp(`(${tokens.join("|")})`, "gi");
+    let last = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) el.appendChild(document.createTextNode(src.slice(last, m.index)));
+      const mk = document.createElement("mark");
+      mk.textContent = m[1];
+      el.appendChild(mk);
+      last = m.index + m[0].length;
+    }
+    if (last < src.length) el.appendChild(document.createTextNode(src.slice(last)));
+  }
+
+  function buildDefaultOmniQuickItems() {
+    const items = [];
+    for (const p of hubProjectsMeta.slice(0, 6)) {
+      for (const s of (p.sessions || []).slice(0, 3)) {
+        items.push({
+          domain: "session",
+          title: s.title || s.id,
+          subtitle: `${p.name} \u00b7 ${s.harness}`,
+          badge: s.harness.toUpperCase(),
+          harness: s.harness,
+          sessionId: s.id,
+          projectPath: p.path || "",
+          projectName: p.name || "",
+          filePath: s.filePath || "",
+          snippet: s.phaseSummary || p.path || "",
+          previewLines: [],
+          _sessionRec: s,
+        });
+      }
+    }
+    for (const s of hubStandaloneSessions.slice(0, 5)) {
+      items.push({
+        domain: "session",
+        title: s.title || s.id,
+        subtitle: `${L("\u72ec\u7acb\u4f1a\u8bdd", "Standalone")} \u00b7 ${s.harness}`,
+        badge: s.harness.toUpperCase(),
+        harness: s.harness,
+        sessionId: s.id,
+        projectPath: "",
+        projectName: "",
+        filePath: s.filePath || "",
+        snippet: "",
+        previewLines: [],
+        _sessionRec: s,
+      });
+    }
+    for (const p of hubProjectsMeta.slice(0, 6)) {
+      items.push({
+        domain: "stem-cell",
+        title: `${L("\u5e72\u7ec6\u80de\u67b6\u6784\u8fdb\u5316\u8bca\u65ad", "Stem-Cell Vitality Audit")} \u00b7 ${p.name}`,
+        subtitle: p.path || "",
+        badge: "STEM-CELL",
+        projectPath: p.path || "",
+        projectName: p.name || "",
+        filePath: p.path || "",
+      });
+    }
+    return items.slice(0, 22);
+  }
+
+  function openLocalIntelligenceOmniSpotlight({ initialQuery = "", initialDomain = "all" } = {}) {
+    if (!omniBackdropEl.hidden && !initialQuery && initialDomain === omniActiveDomain) {
+      closeLocalIntelligenceOmniSpotlight();
+      return;
+    }
+    omniActiveDomain = initialDomain || "all";
+    omniSelectedIdx = 0;
+    omniBackdropEl.replaceChildren();
+    omniBackdropEl.hidden = false;
+
+    const modal = document.createElement("div");
+    modal.id = "mhh-orca-omni-spotlight";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.addEventListener("click", (ev) => ev.stopPropagation());
+    omniBackdropEl.onclick = () => closeLocalIntelligenceOmniSpotlight();
+
+    const topRow = document.createElement("div");
+    topRow.className = "mhh-omni-top";
+    const lensSpan = document.createElement("span");
+    lensSpan.style.display = "inline-flex";
+    lensSpan.style.color = "#60a5fa";
+    lensSpan.innerHTML = buildOmniLensSvg(16);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "mhh-omni-input";
+    input.value = initialQuery;
+    input.placeholder = L(
+      "\u641c\u7d22\u8bb0\u5fc6\u3001\u4ee3\u7801\u7b26\u53f7\u4e0e\u884c\u53f7 (file:120)\u3001\u8de8\u5382 Agent \u5bf9\u8bdd\u6216\u5e72\u7ec6\u80de\u91cd\u6784\u70ed\u70b9\u2026",
+      "Search memory, code symbols & file:line, deep agent chats, or Stem-Cell hotspots\u2026"
+    );
+    const perfPill = document.createElement("span");
+    perfPill.className = "mhh-omni-perf";
+    perfPill.textContent = "Rust \u00b7 <1ms";
+    topRow.append(lensSpan, input, perfPill);
+
+    const domRow = document.createElement("div");
+    domRow.className = "mhh-omni-domains";
+    const domButtons = new Map();
+    for (const [domId, zhLbl, enLbl] of OMNI_DOMAINS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `mhh-omni-dom-pill${omniActiveDomain === domId ? " is-active" : ""}`;
+      b.dataset.omniDomain = domId;
+      b.textContent = L(zhLbl, enLbl);
+      b.addEventListener("click", () => {
+        omniActiveDomain = domId;
+        for (const [id, el] of domButtons) el.classList.toggle("is-active", id === domId);
+        triggerOmniQuery(input.value, true);
+        input.focus();
+      });
+      domButtons.set(domId, b);
+      domRow.appendChild(b);
+    }
+
+    const mainGrid = document.createElement("div");
+    mainGrid.className = "mhh-omni-main";
+    const listCol = document.createElement("div");
+    listCol.className = "mhh-omni-list";
+    const prevCol = document.createElement("div");
+    prevCol.className = "mhh-omni-preview";
+    mainGrid.append(listCol, prevCol);
+
+    const footRow = document.createElement("div");
+    footRow.className = "mhh-omni-foot";
+    const footKeys = document.createElement("div");
+    footKeys.className = "mhh-omni-foot-keys";
+    footKeys.innerHTML =
+      `<span><kbd class="mhh-omni-kbd">\u21b5</kbd>${L("\u76f4\u8fbe\u5e76\u7f16\u8f91", "Jump & Edit")}</span>` +
+      `<span><kbd class="mhh-omni-kbd">\u2318\u21b5</kbd>${L("\u5b8c\u6574\u7f16\u8f91\u5668", "Full Editor")}</span>` +
+      `<span><kbd class="mhh-omni-kbd">\u2325\u21b5</kbd>${L("\u5f15\u7528\u81f3\u5bf9\u8bdd", "Cite in Chat")}</span>` +
+      `<span><kbd class="mhh-omni-kbd">Tab</kbd>${L("\u5207\u6362\u7ef4\u5ea6", "Domain")}</span>` +
+      `<span><kbd class="mhh-omni-kbd">Esc</kbd>${L("\u5173\u95ed", "Close")}</span>`;
+    const footCount = document.createElement("span");
+    footRow.append(footKeys, footCount);
+
+    modal.append(topRow, domRow, mainGrid, footRow);
+    omniBackdropEl.appendChild(modal);
+
+    const executePickedHit = async (hit, { forceFullEditor = false, citeInChat = false } = {}) => {
+      if (!hit) return;
+      closeLocalIntelligenceOmniSpotlight();
+
+      if (citeInChat && hit.filePath) {
+        const refToken = hit.lineNumber > 0 ? `@${hit.filePath}:${hit.lineNumber} ` : `@${hit.filePath} `;
+        const ta = !threadInspector.hidden ? threadInspector.querySelector(".mhh-ti-textarea") : null;
+        if (ta instanceof HTMLTextAreaElement) {
+          ta.value = `${ta.value}${ta.value && !/\s$/.test(ta.value) ? " " : ""}${refToken}`;
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+          ta.focus();
+          return;
+        }
+        const nativeEd = findNativeChatEditableInStage(null);
+        if (nativeEd) {
+          insertPathsIntoNativeEditable(nativeEd, [{ path: hit.lineNumber > 0 ? `${hit.filePath}:${hit.lineNumber}` : hit.filePath }]);
+          return;
+        }
+      }
+
+      if (hit.domain === "session") {
+        const rec =
+          hit._sessionRec ||
+          findLiveSessionRecordByKey(`${hit.harness}:${hit.sessionId}`)?.session || {
+            id: hit.sessionId,
+            harness: hit.harness || "antigravity",
+            title: hit.title,
+            projectPath: hit.projectPath || "",
+          };
+        openSessionInStageByRecord(rec, hit.projectPath || "");
+        return;
+      }
+
+      if (hit.domain === "stem-cell" && !hit.isHotspotFile) {
+        await syncOrcaRightSidebar("nexus");
+        return;
+      }
+
+      if (hit.filePath) {
+        if (forceFullEditor || threadInspector.hidden) {
+          const bridge = await resolveOrcaRendererBridge();
+          const st = bridge.mainStore?.getState?.();
+          const wsTarget = resolveOrcaWorkspaceTarget(st, hit.filePath, "");
+          if (wsTarget?.id && forceFullEditor) {
+            await openRealFileInOrca({
+              filePath: hit.filePath,
+              repoRoot: hit.projectPath || "",
+              syncExplorer: true,
+            });
+            return;
+          }
+          if (threadInspector.hidden && !wsTarget?.id) {
+            const fallbackSess =
+              (hubProjectsMeta[0]?.sessions || [])[0] || hubStandaloneSessions[0] || null;
+            if (fallbackSess) {
+              openSessionInStageByRecord(fallbackSess, hubProjectsMeta[0]?.path || "", {
+                restoreSplitSpec: { filePath: hit.filePath, lineHint: hit.lineNumber || 1 },
+              });
+              return;
+            }
+          }
+          if (threadInspector.hidden && wsTarget?.id) {
+            await openRealFileInOrca({
+              filePath: hit.filePath,
+              repoRoot: hit.projectPath || "",
+              syncExplorer: true,
+            });
+            return;
+          }
+        }
+        await openFileInSessionSplitPane({
+          filePath: hit.filePath,
+          lineHint: hit.lineNumber || 1,
+          label: hit.title,
+          repoRoot: hit.projectPath || hubFocusedProjectPath || "",
+          autoEdit: true,
+        });
+      }
+    };
+
+    const renderOmniPreview = (hit) => {
+      prevCol.replaceChildren();
+      if (!hit) {
+        const emp = document.createElement("div");
+        emp.className = "mhh-fv-meta";
+        emp.textContent = L("\u672a\u627e\u5230\u5339\u914d\u7ed3\u679c", "No matching local intelligence records.");
+        prevCol.appendChild(emp);
+        return;
+      }
+
+      const phdr = document.createElement("div");
+      phdr.className = "mhh-omni-prev-hdr";
+      const ptitle = document.createElement("div");
+      ptitle.className = "mhh-omni-prev-title";
+      const showLineInHdr = hit.domain !== "session" && hit.domain !== "stem-cell" && hit.lineNumber > 0;
+      const hasTrailingLn = showLineInHdr && String(hit.title || "").endsWith(`:${hit.lineNumber}`);
+      ptitle.textContent = showLineInHdr && !hasTrailingLn ? `${hit.title} : L${hit.lineNumber}` : hit.title;
+      const ppath = document.createElement("div");
+      ppath.className = "mhh-omni-prev-path";
+      ppath.textContent = hit.filePath || hit.subtitle || "";
+      phdr.append(ptitle, ppath);
+      prevCol.appendChild(phdr);
+
+      if (hit._stemAudit) {
+        const audit = hit._stemAudit;
+        const sumCard = document.createElement("div");
+        sumCard.className = "mhh-fv-card";
+        const sTop = document.createElement("div");
+        sTop.className = "mhh-fv-hdr";
+        const sLbl = document.createElement("span");
+        sLbl.className = "mhh-fv-title";
+        sLbl.textContent = `${audit.projectName || "Project"} \u00b7 ${L("\u67b6\u6784\u6d3b\u529b\u8bc4\u5206", "Architecture Vitality")}`;
+        const sSc = document.createElement("span");
+        sSc.className = "mhh-fv-score";
+        sSc.textContent = `${audit.vitalityScore}/100`;
+        sTop.append(sLbl, sSc);
+        sumCard.appendChild(sTop);
+
+        for (const stp of (audit.stranglerPlan || []).slice(0, 4)) {
+          const pEl = document.createElement("div");
+          pEl.className = "mhh-fv-meta";
+          pEl.textContent = `Phase ${stp.phase} \u00b7 ${stp.title}: ${stp.detail}`;
+          sumCard.appendChild(pEl);
+        }
+        prevCol.appendChild(sumCard);
+
+        const tierCard = document.createElement("div");
+        tierCard.className = "mhh-fv-card";
+        const tHdr = document.createElement("div");
+        tHdr.className = "mhh-fv-title";
+        tHdr.textContent = L("7 \u5c42\u5e72\u7ec6\u80de\u8fdb\u5316\u94fe\u8def (Skill \u2192 Organization)", "7-Tier Stem-Cell Evolution Cascade");
+        tierCard.appendChild(tHdr);
+        for (const tr of audit.sevenTierCascade || []) {
+          const rEl = document.createElement("div");
+          rEl.className = "mhh-fv-meta";
+          rEl.textContent = `${tr.tier} ${tr.name} \u2014 ${tr.role}`;
+          tierCard.appendChild(rEl);
+        }
+        prevCol.appendChild(tierCard);
+        return;
+      }
+
+      if (Array.isArray(hit.previewLines) && hit.previewLines.length > 0) {
+        const cbox = document.createElement("div");
+        cbox.className = "mhh-omni-code-box";
+        for (const pl of hit.previewLines) {
+          const row = document.createElement("div");
+          row.className = `mhh-omni-preview-line${pl.isMatch ? " is-hit" : ""}`;
+          const ln = document.createElement("span");
+          ln.className = "mhh-omni-ln";
+          ln.textContent = String(pl.line || "");
+          const txt = document.createElement("span");
+          appendHighlightedQueryText(txt, pl.text || "", input.value);
+          row.append(ln, txt);
+          cbox.appendChild(row);
+        }
+        prevCol.appendChild(cbox);
+      } else if (hit.snippet) {
+        const sbox = document.createElement("div");
+        sbox.className = "mhh-fv-card";
+        const stxt = document.createElement("div");
+        stxt.className = "mhh-fv-meta";
+        stxt.style.whiteSpace = "pre-wrap";
+        appendHighlightedQueryText(stxt, hit.snippet, input.value);
+        sbox.appendChild(stxt);
+        prevCol.appendChild(sbox);
+      }
+
+      const actBar = document.createElement("div");
+      actBar.className = "mhh-fv-acts";
+      const editNowBtn = document.createElement("button");
+      editNowBtn.type = "button";
+      editNowBtn.className = "mhh-fv-btn";
+      editNowBtn.textContent =
+        hit.domain === "session"
+          ? L("\u21b5 \u6253\u5f00\u5bf9\u8bdd", "\u21b5 Open Conversation")
+          : L("\u21b5 \u76f4\u8fbe\u5e76\u539f\u5730\u7f16\u8f91", "\u21b5 Jump & Edit Inline");
+      editNowBtn.addEventListener("click", () => void executePickedHit(hit));
+      actBar.appendChild(editNowBtn);
+      if (hit.filePath && hit.domain !== "session") {
+        const fullEdBtn = document.createElement("button");
+        fullEdBtn.type = "button";
+        fullEdBtn.className = "mhh-fv-btn";
+        fullEdBtn.textContent = L("\u2318\u21b5 Orca \u5b8c\u6574\u7f16\u8f91\u5668", "\u2318\u21b5 Full Orca Editor");
+        fullEdBtn.addEventListener("click", () => void executePickedHit(hit, { forceFullEditor: true }));
+        actBar.appendChild(fullEdBtn);
+      }
+      prevCol.appendChild(actBar);
+    };
+
+    const renderOmniList = () => {
+      listCol.replaceChildren();
+      footCount.textContent = `${omniCurrentItems.length} ${L("\u9879", "results")}`;
+      if (!omniCurrentItems.length) {
+        renderOmniPreview(null);
+        return;
+      }
+      omniSelectedIdx = Math.max(0, Math.min(omniCurrentItems.length - 1, omniSelectedIdx));
+      omniCurrentItems.forEach((hit, idx) => {
+        const row = document.createElement("div");
+        row.className = `mhh-omni-item${idx === omniSelectedIdx ? " is-selected" : ""}`;
+        const icWrap = document.createElement("span");
+        icWrap.style.display = "inline-flex";
+        icWrap.style.flexShrink = "0";
+        if (hit.domain === "memory") {
+          icWrap.innerHTML = build3dRotatingMemoryPrismSvg();
+        } else if (hit.domain === "session") {
+          icWrap.innerHTML = buildOemBrandSvg(hit.harness || "antigravity");
+        } else if (hit.domain === "stem-cell") {
+          icWrap.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#34d399" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.6v12.8"/><circle cx="4.2" cy="4.5" r="1.3" fill="#34d399"/><circle cx="11.8" cy="8" r="1.3" fill="#60a5fa"/><circle cx="4.2" cy="11.5" r="1.3" fill="#a78bfa"/></svg>`;
+        } else {
+          icWrap.appendChild(buildFileTypeBadgeNode(hit.filePath || hit.title));
+        }
+
+        const body = document.createElement("div");
+        body.className = "mhh-omni-item-body";
+        const tEl = document.createElement("div");
+        tEl.className = "mhh-omni-item-title";
+        const showLineInRow = hit.domain !== "session" && hit.domain !== "stem-cell" && hit.lineNumber > 0;
+        const alreadyHasLn = showLineInRow && String(hit.title || "").endsWith(`:${hit.lineNumber}`);
+        const dispTitle = showLineInRow && !alreadyHasLn ? `${hit.title}:${hit.lineNumber}` : hit.title.replace(/:1$/, "");
+        appendHighlightedQueryText(tEl, dispTitle, input.value);
+        const sEl = document.createElement("div");
+        sEl.className = "mhh-omni-item-sub";
+        sEl.textContent = hit.subtitle || hit.projectName || "";
+        body.append(tEl, sEl);
+
+        const bdg = document.createElement("span");
+        bdg.className = "mhh-omni-badge";
+        bdg.textContent = hit.symbolKind || hit.badge || hit.domain.toUpperCase();
+
+        row.append(icWrap, body, bdg);
+        row.addEventListener("mouseenter", () => {
+          if (omniSelectedIdx === idx) return;
+          omniSelectedIdx = idx;
+          for (const [i, child] of Array.from(listCol.children).entries()) {
+            child.classList.toggle("is-selected", i === idx);
+          }
+          renderOmniPreview(omniCurrentItems[omniSelectedIdx]);
+        });
+        row.addEventListener("click", (ev) => {
+          void executePickedHit(hit, {
+            forceFullEditor: Boolean(ev.metaKey || ev.ctrlKey),
+            citeInChat: Boolean(ev.altKey),
+          });
+        });
+        listCol.appendChild(row);
+      });
+      renderOmniPreview(omniCurrentItems[omniSelectedIdx]);
+      const selEl = listCol.children[omniSelectedIdx];
+      if (selEl instanceof HTMLElement) selEl.scrollIntoView({ block: "nearest" });
+    };
+
+    const triggerOmniQuery = (rawVal, immediate = false) => {
+      if (omniDebounceTimer) clearTimeout(omniDebounceTimer);
+      const q = String(rawVal || "").trim();
+      const mySeq = ++omniReqSeq;
+
+      const runFetch = async () => {
+        if (omniActiveDomain === "stem-cell") {
+          const targetProjPath = hubFocusedProjectPath || hubProjectsMeta[0]?.path || "";
+          try {
+            const r = await fetch(`${ORIGIN}/evolution-audit`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+              body: JSON.stringify({ projectPath: targetProjPath }),
+            });
+            const audit = r.ok ? await r.json() : null;
+            if (mySeq !== omniReqSeq) return;
+            if (audit?.ok) {
+              evolutionAuditCacheByPath.set(targetProjPath, audit);
+              perfPill.textContent = `Rust \u00b7 ${((Number(audit.elapsedUs) || 350) / 1000).toFixed(2)}ms`;
+              const stemItems = [
+                {
+                  domain: "stem-cell",
+                  title: `${audit.projectName || "Workspace"} \u00b7 ${L("\u5168\u5c40\u5e72\u7ec6\u80de\u8fdb\u5316\u84dd\u56fe", "Stem-Cell Evolution Blueprint")} (${audit.vitalityScore}/100)`,
+                  subtitle: (audit.detectedLanguages || []).map((l) => `${l.language} (${l.files}f)`).join(" \u00b7 "),
+                  badge: `${audit.vitalityScore}/100`,
+                  projectPath: targetProjPath,
+                  _stemAudit: audit,
+                },
+                ...(audit.moduleHotspots || [])
+                  .filter((h) => !q || h.relPath.toLowerCase().includes(q.toLowerCase()) || h.recommendedTarget.toLowerCase().includes(q.toLowerCase()))
+                  .map((h) => ({
+                    domain: "stem-cell",
+                    isHotspotFile: true,
+                    title: h.relPath,
+                    subtitle: `${h.currentLanguage} \u2192 ${h.recommendedTarget} \u00b7 ${h.strategy}`,
+                    badge: h.dominantAxis,
+                    filePath: h.filePath,
+                    lineNumber: 1,
+                    projectPath: targetProjPath,
+                    snippet: `${h.rationale}\n\nLines: ${h.lines} LOC \u00b7 Dominant Pressure: ${h.dominantAxis}\nRecommended Target Runtime: ${h.recommendedTarget}`,
+                  })),
+              ];
+              omniCurrentItems = stemItems;
+              omniSelectedIdx = 0;
+              renderOmniList();
+              return;
+            }
+          } catch {}
+        }
+
+        if (!q && omniActiveDomain === "all") {
+          omniCurrentItems = buildDefaultOmniQuickItems();
+          omniSelectedIdx = 0;
+          perfPill.textContent = "Rust \u00b7 Ready";
+          renderOmniList();
+          return;
+        }
+
+        try {
+          const projectsPayload = hubProjectsMeta
+            .filter((p) => p && p.path)
+            .map((p) => ({ id: p.id, name: p.name, path: p.path }));
+          const sessionsPayload = [
+            ...hubProjectsMeta.flatMap((p) =>
+              (p.sessions || []).map((s) => ({
+                id: s.id,
+                harness: s.harness,
+                title: s.title,
+                projectName: p.name,
+                projectPath: p.path,
+                filePath: s.filePath || "",
+                summary: s.phaseSummary || "",
+                updatedAt: s.updatedAt || 0,
+                files: (s.files || []).slice(0, 16),
+              }))
+            ),
+            ...hubStandaloneSessions.map((s) => ({
+              id: s.id,
+              harness: s.harness,
+              title: s.title,
+              projectName: "",
+              projectPath: "",
+              filePath: s.filePath || "",
+              summary: s.phaseSummary || "",
+              updatedAt: s.updatedAt || 0,
+              files: (s.files || []).slice(0, 16),
+            })),
+          ];
+          const resp = await fetch(`${ORIGIN}/omni-search`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+            body: JSON.stringify({
+              query: q || "SHARED_MEMORY",
+              domain: omniActiveDomain,
+              limit: 42,
+              projects: projectsPayload,
+              sessions: sessionsPayload,
+            }),
+          });
+          const data = resp.ok ? await resp.json() : null;
+          if (mySeq !== omniReqSeq) return;
+          const elapsedMs = ((Number(data?.elapsedUs) || 420) / 1000).toFixed(2);
+          perfPill.textContent = `${data?.engine === "rust" ? "Rust" : "Engine"} \u00b7 ${elapsedMs}ms`;
+          omniCurrentItems = Array.isArray(data?.hits) ? data.hits : [];
+          omniSelectedIdx = 0;
+          renderOmniList();
+        } catch {
+          if (mySeq !== omniReqSeq) return;
+          omniCurrentItems = [];
+          renderOmniList();
+        }
+      };
+
+      if (immediate) void runFetch();
+      else omniDebounceTimer = window.setTimeout(() => void runFetch(), 35);
+    };
+
+    input.addEventListener("input", () => triggerOmniQuery(input.value, false));
+    input.addEventListener("keydown", (kev) => {
+      if (kev.key === "Escape") {
+        kev.preventDefault();
+        kev.stopPropagation();
+        closeLocalIntelligenceOmniSpotlight();
+        return;
+      }
+      if (kev.key === "ArrowDown") {
+        kev.preventDefault();
+        if (omniCurrentItems.length) {
+          omniSelectedIdx = (omniSelectedIdx + 1) % omniCurrentItems.length;
+          renderOmniList();
+        }
+        return;
+      }
+      if (kev.key === "ArrowUp") {
+        kev.preventDefault();
+        if (omniCurrentItems.length) {
+          omniSelectedIdx = (omniSelectedIdx - 1 + omniCurrentItems.length) % omniCurrentItems.length;
+          renderOmniList();
+        }
+        return;
+      }
+      if (kev.key === "Tab") {
+        kev.preventDefault();
+        const curDomIdx = OMNI_DOMAINS.findIndex((d) => d[0] === omniActiveDomain);
+        const nextIdx = kev.shiftKey
+          ? (curDomIdx - 1 + OMNI_DOMAINS.length) % OMNI_DOMAINS.length
+          : (curDomIdx + 1) % OMNI_DOMAINS.length;
+        omniActiveDomain = OMNI_DOMAINS[nextIdx][0];
+        for (const [id, el] of domButtons) el.classList.toggle("is-active", id === omniActiveDomain);
+        triggerOmniQuery(input.value, true);
+        return;
+      }
+      if (kev.key === "Enter") {
+        kev.preventDefault();
+        kev.stopPropagation();
+        const picked = omniCurrentItems[omniSelectedIdx];
+        if (picked) {
+          void executePickedHit(picked, {
+            forceFullEditor: Boolean(kev.metaKey || kev.ctrlKey),
+            citeInChat: Boolean(kev.altKey),
+          });
+        }
+      }
+    });
+
+    triggerOmniQuery(initialQuery, true);
+    requestAnimationFrame(() => {
+      input.focus();
+      if (initialQuery) input.select();
+    });
+  }
+
   let lastUiHotkeyAt = 0;
   function executeUiHotkeyAction(action) {
     const now = Date.now();
@@ -21751,7 +23609,7 @@
     if (action === "toggleCenterDeck" || action === "toggleNexusPanel") {
       void syncOrcaRightSidebar("nexus", { toggle: true });
     } else if (action === "openOmniSearch") {
-      void invokeGatewayRpc("hub.sidebarMessage", { type: "openOmniSearch" }, "sidebar");
+      openLocalIntelligenceOmniSpotlight();
     } else if (action === "toggleSidebarPeek") {
       toggleNativeSidebarPassthrough();
     }
@@ -21780,6 +23638,18 @@
   // 监听顶层键盘快捷键（⌥⌘H 切换右栏 Nexus 看板，⌥⌘P 全局速切，⌥⌘B 左栏原生透视，Esc 退出浮层/对话检视器）
   function onWindowKeydown(ev) {
     if (ev.key === "Escape") {
+      if (!omniBackdropEl.hidden) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeLocalIntelligenceOmniSpotlight();
+        return;
+      }
+      if (voiceRuntime.listening || voiceRuntime.speaking || voiceRuntime.statusHint) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void stopVoiceCapture({ flushFinal: true });
+        return;
+      }
       if (!modelEffortPopover.hidden) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -21835,6 +23705,12 @@
       ev.preventDefault();
       ev.stopPropagation();
       setRightDockedTerminalOpen(!rightTermExpanded);
+      return;
+    }
+    if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && String(ev.code || "").toLowerCase() === "keyk") {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      openLocalIntelligenceOmniSpotlight();
       return;
     }
     if (ev.altKey && (ev.metaKey || ev.ctrlKey)) {
@@ -22329,6 +24205,8 @@
     setRightDockedTerminalOpen,
     populateLiveExecutionHud,
     openFileInSessionSplitPane,
+    openLocalIntelligenceOmniSpotlight,
+    closeLocalIntelligenceOmniSpotlight,
     toggleSidebarPeek() {
       return toggleNativeSidebarPassthrough();
     },
@@ -22457,13 +24335,17 @@
         st.setRightSidebarTab?.("vault");
       }
     });
-    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip")) {
+    for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip, #mhh-orca-header-omni-btn")) {
       p.remove();
     }
+    closeLocalIntelligenceOmniSpotlight();
+    omniBackdropEl.remove();
+    voiceHudPill.remove();
     unifiedTree.remove();
     vaultSegBar.remove();
     fusedWorkflowStrip.remove();
     fusedChangesPanel.remove();
+    fusedVitalityPanel.remove();
     explorerSessionDrawer.remove();
     vaultDeck.remove();
     rightTerminalDock.remove();

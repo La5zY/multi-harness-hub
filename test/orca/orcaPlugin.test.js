@@ -3793,7 +3793,7 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
 
   const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
   assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.truncate[\s\S]*?line-height:\s*1\.48\s*!important/);
-  assert.doesNotMatch(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
+  assert.match(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
   assert.match(clientCode, /bindNativeVaultRowInterception/);
   assert.match(clientCode, /__mhhBoundBoardJumpCapture/);
   assert.match(clientCode, /mhh-ti-demand-orchestrator/);
@@ -4170,4 +4170,269 @@ test("v2.7.1 3-column spatial alignment, SVG bounds, line-clamp containment, orc
       seenNonCargoBasenames.set(ent.name, rel);
     }
   }
+});
+
+test("v2.8.0 Rust Local Intelligence Omni-Search, Stem-Cell Evolution Engine, Standalone/Container attribution, 3D Memory Prism, Neural Duplex Voice ABI, and Full-State Breathing Light", async (t) => {
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const { startEmbeddedOrcaPrism } = require("../../orca/host/embeddedPrismHost");
+  const { isTooBroadDir } = require("../../src/core/workspacePaths");
+  const rustBridge = require("../../src/core/rustBridge");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-v280-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projDir = path.join(baseHome, "Documents", "Orca", "Projects", "demo-app");
+  fs.mkdirSync(path.join(projDir, "src"), { recursive: true });
+
+  // 1) Broad container paths (`~/Documents/Orca`, `~/Documents/Orca/Projects`, `~/Developer`) must never become project buckets
+  assert.equal(isTooBroadDir(path.join(baseHome, "Documents", "Orca"), baseHome), true);
+  assert.equal(isTooBroadDir(path.join(baseHome, "Documents", "Orca", "Projects"), baseHome), true);
+  assert.equal(isTooBroadDir(projDir, baseHome), false);
+
+  // Seed project memory + source code + conversation transcript for Rust Omni-Search & Stem-Cell Evolution
+  fs.writeFileSync(
+    path.join(projDir, "SHARED_MEMORY.md"),
+    "# Shared Memory\n\n- Decision: Use Rust regenerative stem-cell kernels for sub-millisecond indexing.\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(projDir, "package.json"),
+    JSON.stringify({ name: "demo-app", engines: { vscode: "^1.96.0" } }, null, 2),
+    "utf8"
+  );
+  const hotJsFile = path.join(projDir, "src", "heavyIndexer.js");
+  fs.writeFileSync(
+    hotJsFile,
+    [
+      '"use strict";',
+      "const fs = require('node:fs');",
+      "export function computeQuantumPrismRank(records) {",
+      "  const raw = fs.readFileSync('/tmp/data.jsonl', 'utf8');",
+      "  return JSON.parse(raw).length + records.length;",
+      "}",
+    ].join("\n"),
+    "utf8"
+  );
+
+  // Seed a standalone Codex chat in `state_5.sqlite` whose ambient cwd was `projDir` (like `润色PPT与文档表述`) with 0 repo edits,
+  // AND even simulate Orca `agent-session-domain.db` recording a view under `projDir` -> must still stay Standalone!
+  const { DatabaseSync } = require("node:sqlite");
+  const codexSessDir = path.join(baseHome, ".codex", "sessions", "2026", "12", "22");
+  fs.mkdirSync(codexSessDir, { recursive: true });
+  const standaloneCodexId = "01a25df1-1111-4222-8333-444455556666";
+  const codexRollout = path.join(codexSessDir, `rollout-2026-12-22T10-00-00-${standaloneCodexId}.jsonl`);
+  fs.writeFileSync(
+    codexRollout,
+    [
+      JSON.stringify({
+        timestamp: "2026-12-22T10:00:00Z",
+        type: "session_meta",
+        payload: { id: standaloneCodexId, cwd: projDir },
+      }),
+      JSON.stringify({
+        timestamp: "2026-12-22T10:00:01Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "润色PPT与文档表述，优化高管汇报语气" }],
+        },
+      }),
+      JSON.stringify({
+        timestamp: "2026-12-22T10:00:05Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "已为您整理三版精炼高管汇报措辞方案。" }],
+        },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const codexDb = new DatabaseSync(path.join(baseHome, ".codex", "state_5.sqlite"));
+  codexDb.exec(`
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT, position INTEGER, updated_at_ms INTEGER);
+    CREATE TABLE project_roots (project_id TEXT, path TEXT, position INTEGER);
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      title TEXT,
+      first_user_message TEXT,
+      preview TEXT,
+      cwd TEXT,
+      model TEXT,
+      project_id TEXT,
+      is_pinned INTEGER DEFAULT 0,
+      rollout_path TEXT,
+      tokens_used INTEGER DEFAULT 0,
+      recency_at_ms INTEGER,
+      updated_at_ms INTEGER,
+      created_at INTEGER,
+      updated_at INTEGER,
+      source TEXT,
+      archived INTEGER DEFAULT 0
+    );
+  `);
+  codexDb
+    .prepare("INSERT INTO threads (id, rollout_path, created_at, updated_at, updated_at_ms, recency_at_ms, source, cwd, title, model, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)")
+    .run(standaloneCodexId, codexRollout, 1797924000, 1797924005, 1797924005000, 1797924005000, "cli", projDir, "润色PPT与文档表述", "gpt-6.3-astra");
+  codexDb.close();
+
+  const orcaAppDir = path.join(baseHome, "Library", "Application Support", "orca");
+  fs.mkdirSync(orcaAppDir, { recursive: true });
+  const domainDb = new DatabaseSync(path.join(orcaAppDir, "agent-session-domain.db"));
+  domainDb.exec(`
+    CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT NOT NULL);
+    CREATE TABLE agent_session_tabs (tab_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, position INTEGER NOT NULL);
+    CREATE TABLE journal_ended_turn_counts (session_id TEXT, epoch TEXT, count INTEGER);
+  `);
+  domainDb
+    .prepare("INSERT INTO agent_session_records VALUES (?, ?, ?)")
+    .run(
+      "orca-tab-sess-1",
+      standaloneCodexId,
+      JSON.stringify({
+        provider: "codex",
+        conversationName: "润色PPT与文档表述",
+        location: { workspaceId: `repo-1::${projDir}` },
+        updatedAt: 1797924005000,
+      })
+    );
+  domainDb.close();
+
+  const mockOrca = {
+    invoke: async (method) => {
+      if (method === "workspace.list") {
+        return { workspaces: [{ workspaceId: "ws-demo", path: projDir, label: "demo-app" }] };
+      }
+      if (method === "terminal.list") return { terminals: [] };
+      return {};
+    },
+    events: { on: () => () => {} },
+  };
+  const controller = createOrcaHubController(mockOrca, { baseHome, allowOrcaCli: false });
+  const prism = await startEmbeddedOrcaPrism({
+    controller,
+    pluginDir: PLUGIN_DIR,
+    baseHome,
+    autoAttach: false,
+    autoPromptBareOrca: false,
+    writePidRecord: false,
+  });
+
+  t.after(async () => {
+    await prism.close();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Verify standalone Codex chat is classified in standaloneSessions, NOT adopted into demo-app
+  const metaRes = await fetch(`${prism.gatewayOrigin}/meta?token=${encodeURIComponent(prism.token)}`);
+  assert.equal(metaRes.status, 200);
+  const meta = await metaRes.json();
+  const inStandalone = (meta.standaloneSessions || []).some((s) => s.id === standaloneCodexId);
+  const inProj = (meta.projects || []).some((p) => (p.sessions || []).some((s) => s.id === standaloneCodexId));
+  assert.equal(inStandalone, true, "Ambient-cwd standalone Codex session must appear in standaloneSessions");
+  assert.equal(inProj, false, "Ambient-cwd standalone Codex session must never be adopted into project");
+
+  // 2) Verify POST /omni-search (Rust Hybrid Omni-Search across Memory, Code Symbols/Lines & Deep Conversation Turns)
+  const omniCodeRes = await fetch(`${prism.gatewayOrigin}/omni-search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mhh-Token": prism.token },
+    body: JSON.stringify({
+      query: "computeQuantumPrismRank",
+      domain: "all",
+      projects: [{ id: "p1", name: "demo-app", path: projDir }],
+      sessions: [
+        {
+          id: standaloneCodexId,
+          harness: "codex",
+          title: "润色PPT与文档表述",
+          filePath: codexRollout,
+        },
+      ],
+    }),
+  });
+  assert.equal(omniCodeRes.status, 200);
+  const omniCodeJson = await omniCodeRes.json();
+  assert.equal(omniCodeJson.ok, true);
+  assert.ok(omniCodeJson.hits.length >= 1);
+  assert.equal(omniCodeJson.hits[0].domain, "code");
+  assert.equal(omniCodeJson.hits[0].lineNumber, 3);
+  assert.ok(Array.isArray(omniCodeJson.hits[0].previewLines) && omniCodeJson.hits[0].previewLines.length >= 3);
+
+  const omniMemRes = await fetch(`${prism.gatewayOrigin}/omni-search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mhh-Token": prism.token },
+    body: JSON.stringify({
+      query: "regenerative stem-cell",
+      domain: "memory",
+      projects: [{ id: "p1", name: "demo-app", path: projDir }],
+      sessions: [],
+    }),
+  });
+  const omniMemJson = await omniMemRes.json();
+  assert.equal(omniMemJson.ok, true);
+  assert.ok(omniMemJson.hits.some((h) => h.domain === "memory" && h.filePath.endsWith("SHARED_MEMORY.md")));
+
+  const omniTurnRes = await fetch(`${prism.gatewayOrigin}/omni-search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mhh-Token": prism.token },
+    body: JSON.stringify({
+      query: "高管汇报措辞",
+      domain: "session",
+      projects: [],
+      sessions: [
+        {
+          id: standaloneCodexId,
+          harness: "codex",
+          title: "润色PPT与文档表述",
+          filePath: codexRollout,
+        },
+      ],
+    }),
+  });
+  const omniTurnJson = await omniTurnRes.json();
+  assert.equal(omniTurnJson.ok, true);
+  assert.ok(omniTurnJson.hits.some((h) => h.domain === "session" && h.sessionId === standaloneCodexId));
+
+  // 3) Verify POST /save-local-file atomic jump-to-edit persistence & /Applications boundary protection
+  const saveRes = await fetch(`${prism.gatewayOrigin}/save-local-file`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mhh-Token": prism.token },
+    body: JSON.stringify({ path: hotJsFile, content: '"use strict";\n// edited via omni-search\n' }),
+  });
+  assert.equal(saveRes.status, 200);
+  assert.match(fs.readFileSync(hotJsFile, "utf8"), /edited via omni-search/);
+
+  const forbiddenSave = await fetch(`${prism.gatewayOrigin}/save-local-file`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mhh-Token": prism.token },
+    body: JSON.stringify({ path: "/Applications/Orca.app/Contents/Info.plist", content: "nope" }),
+  });
+  assert.equal(forbiddenSave.status, 403);
+
+  // 4) Verify POST /evolution-audit (Rust Stem-Cell Polyglot Architecture Vitality Engine)
+  const evoRes = await fetch(`${prism.gatewayOrigin}/evolution-audit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mhh-Token": prism.token },
+    body: JSON.stringify({ projectPath: projDir }),
+  });
+  assert.equal(evoRes.status, 200);
+  const evoJson = await evoRes.json();
+  assert.equal(evoJson.ok, true);
+  assert.equal(typeof evoJson.vitalityScore, "number");
+  assert.equal(Array.isArray(evoJson.stranglerPlan) && evoJson.stranglerPlan.length, 4);
+  assert.equal(Array.isArray(evoJson.sevenTierCascade) && evoJson.sevenTierCascade.length, 7);
+  assert.equal(rustBridge.isNativeRustLoaded(), true);
+
+  // 5) Verify Frontend DOM/ABI invariants in orcaPrismClient.js
+  const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
+  assert.match(clientCode, /data-contextual-tour-target="sidebar-navigation"\]\s*\{\s*display:\s*none\s*!important/);
+  assert.match(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
+  assert.match(clientCode, /function build3dRotatingMemoryPrismSvg\(/);
+  assert.match(clientCode, /window\.api\.speech\.startDictation\(readyModelId,\s*null,\s*sid\)/);
+  assert.match(clientCode, /window\.api\.speech\.feedAudio\(f32Copy,\s*voiceRuntime\.orcaSampleRate,\s*curSid\)/);
+  assert.match(clientCode, /if\s*\(proj\.activityState\s*===\s*"running"\s*\|\|\s*hasStreamingChild\)/);
+  assert.doesNotMatch(clientCode, /if\s*\(isCollapsed\s*&&\s*proj\.activityState\s*===\s*"running"\)/);
 });

@@ -3,10 +3,12 @@
 
 pub mod cache;
 pub mod diff;
+pub mod evolution;
 pub mod json;
 pub mod mmap_scan;
 pub mod ontology;
 pub mod prompt_queue;
+pub mod search;
 pub mod sqlite_proto;
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -147,5 +149,56 @@ mod tests {
         );
         assert_eq!(t2, "再次整理静水流深目录");
         assert_eq!(o2, "Organize");
+    }
+
+    #[test]
+    fn omni_search_and_stem_cell_evolution_work_across_cjk_memory_sessions_and_code() {
+        let tmp = std::env::temp_dir().join(format!("mhh-rust-omni-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let proj = tmp.join("demo-hub");
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(
+            proj.join("SHARED_MEMORY.md"),
+            "# 架构约定\n全局搜索统一收敛到单一入口，由 Rust 混合索引驱动。\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("src").join("omniEngine.js"),
+            "const fs = require('node:fs');\nexport function launchOmniSpotlight(query) {\n  const m = new Map();\n  return fs.readFileSync(query, 'utf8').split('\\n');\n}\n",
+        )
+        .unwrap();
+
+        let payload = format!(
+            r#"{{"query":"launchOmniSpotlight","domain":"all","baseHome":"{}","projects":[{{"name":"demo-hub","path":"{}"}}],"sessions":[{{"id":"s1","harness":"codex","title":"重构全局搜索 Spotlight","summary":"接入 launchOmniSpotlight 实时预览","projectName":"demo-hub","projectPath":"{}"}}]}}"#,
+            tmp.display(),
+            proj.display(),
+            proj.display()
+        );
+        let res = search::execute_omni_search(&payload);
+        assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(true));
+        let items = res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert!(items.len() >= 2);
+        assert_eq!(items[0].get("domain").and_then(|v| v.as_str()), Some("files"));
+        assert_eq!(items[0].get("line").and_then(|v| v.as_usize()), Some(2));
+
+        let cjk_payload = format!(
+            r#"{{"query":"全局搜索统一收敛","domain":"memory","baseHome":"{}","projects":[{{"name":"demo-hub","path":"{}"}}],"sessions":[]}}"#,
+            tmp.display(),
+            proj.display()
+        );
+        let cjk_res = search::execute_omni_search(&cjk_payload);
+        let cjk_items = cjk_res.get("items").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(cjk_items.len(), 1);
+        assert_eq!(cjk_items[0].get("domain").and_then(|v| v.as_str()), Some("memory"));
+
+        // Ensure evolution audit scores >2.5KB candidate file
+        let padded = format!("{}\n{}", fs::read_to_string(proj.join("src").join("omniEngine.js")).unwrap(), "// pad\n".repeat(420));
+        fs::write(proj.join("src").join("omniEngine.js"), padded).unwrap();
+        let evo_payload = format!(r#"{{"projectPath":"{}"}}"#, proj.display());
+        let evo = evolution::analyze_project_evolution(&evo_payload);
+        assert_eq!(evo.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert!(evo.get("sevenTierCascade").and_then(|v| v.as_array()).unwrap().len() == 7);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

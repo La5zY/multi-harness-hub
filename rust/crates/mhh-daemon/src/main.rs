@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use mhh_engine::cache::{query_process_rss_bytes, BoundedByteCache};
 use mhh_engine::diff::{diff_line_arrays_to_json, extract_zip_xml_entries};
+use mhh_engine::evolution::analyze_project_evolution;
 use mhh_engine::json::{parse_json, JsonValue};
 use mhh_engine::mmap_scan::{
     collect_subagent_prefixes, compute_ecosystem_fs_pulse, mmap_read_head_tail_utf8,
@@ -25,6 +26,7 @@ use mhh_engine::ontology::{
     reconcile_ecosystem_databases,
 };
 use mhh_engine::prompt_queue::{atomic_write_prompt_queue_snapshot, read_prompt_queue_snapshot};
+use mhh_engine::search::execute_omni_search;
 use mhh_engine::sqlite_proto::decode_antigravity_sqlite_steps;
 use mhh_engine::ENGINE_VERSION;
 
@@ -351,6 +353,18 @@ fn handle_rpc_request(state: &DaemonState, req: &JsonValue) -> Result<JsonValue,
                 .map(|p| p.to_json_string())
                 .unwrap_or_else(|| "{}".to_string());
             Ok(reconcile_ecosystem_databases(&payload_str))
+        }
+        "omni_search" => {
+            let payload_str = params
+                .map(|p| p.to_json_string())
+                .unwrap_or_else(|| "{}".to_string());
+            Ok(execute_omni_search(&payload_str))
+        }
+        "analyze_project_evolution" => {
+            let payload_str = params
+                .map(|p| p.to_json_string())
+                .unwrap_or_else(|| "{}".to_string());
+            Ok(analyze_project_evolution(&payload_str))
         }
         _ => Err(format!("Unknown RPC method: {}", method)),
     }

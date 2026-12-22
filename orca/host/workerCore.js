@@ -718,7 +718,10 @@ function createOrcaHubController(orca, options = {}) {
       const remainingStandalone = [];
       const adoptedById = new Map();
       for (const s of (rawData.standaloneSessions || []).filter((x) => !isHiddenEphemeralInspectorSession(x))) {
-        const sPathKey = s.projectPath ? normProjKey(s.projectPath) : "";
+        // 严格尊重 ProviderRegistry 的权威独立会话判定：
+        // 仅当会话显式携带 `_isCliWorkspaceScoped === true`（在具体项目目录内启动的 CLI 会话）时才允许吸附；
+        // 普通无 project_id 的 Codex/Claude/AGY 独立对话（如 `润色PPT与文档表述`、`设计赛博陪玩平台`）绝不按默认 cwd 强行塞进项目！
+        const sPathKey = s._isCliWorkspaceScoped && s.projectPath ? normProjKey(s.projectPath) : "";
         const ownerProj =
           sPathKey &&
           !/\/(?:\.multi-harness-hub|\.codex|\.claude|\.gemini)(?:\/|$)/i.test(s.projectPath.replace(/\\/g, "/"))

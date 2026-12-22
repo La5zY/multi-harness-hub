@@ -810,7 +810,7 @@ class AntigravityProvider extends BaseProvider {
         tokensUsed: 0,
         telemetry: null,
       };
-      const tail = readFileTailUtf8(tLog, 24 * 1024);
+      const tail = readFileTailUtf8(tLog, 96 * 1024);
       if (tail) {
         let prevStepMs = 0;
         let model = "";

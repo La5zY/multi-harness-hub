@@ -14,11 +14,18 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const os = require("node:os");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { querySqliteRows } = require("../../src/core/sqlite");
 const rustBridge = require("../../src/core/rustBridge");
-const { HOME, normalizePath, isStrictSubpath } = require("../../src/core/workspacePaths");
+const {
+  HOME,
+  normalizePath,
+  isStrictSubpath,
+  isTooBroadDir,
+  isStandaloneScratchDir,
+} = require("../../src/core/workspacePaths");
 const { atomicWriteTextSync } = require("../../src/core/fileStore");
 const { getProjectTaskBoard } = require("../../src/core/taskBoard");
 const { resolveProjectMemoryPaths } = require("../../src/core/projectMemory");
@@ -1524,6 +1531,29 @@ async function startEmbeddedOrcaPrism({
         rustBridge.collectSubagentPrefixesAsync(baseHome),
         rustBridge.ecosystemFsPulseAsync(baseHome),
       ]);
+      const baseStandaloneRaw = (sb.standaloneSessions || []).filter(
+        (s) => s && !projectSessionKeys.has(`${s.harness}:${s.id}`) && !s.belongsToRealProject
+      );
+      const authoritativeStandaloneKeys = new Set(
+        baseStandaloneRaw.map((s) => `${s.harness}:${s.id}`)
+      );
+      const authoritativeStandaloneId8 = new Set(
+        baseStandaloneRaw.map((s) => `${s.harness}:${String(s.id).slice(0, 8).toLowerCase()}`)
+      );
+      const orcaMetaForStandaloneById8 = new Map();
+      const extraOrcaStandaloneSessions = [];
+      const isTopologicalSuperContainer = (candDir, knownProjPaths) => {
+        if (!candDir) return true;
+        if (isTooBroadDir(candDir, baseHome) || isStandaloneScratchDir(candDir, baseHome)) return true;
+        try {
+          if (fs.existsSync(path.join(candDir, ".git"))) return false;
+        } catch {}
+        for (const kp of knownProjPaths) {
+          if (kp && isStrictSubpath(candDir, kp)) return true;
+        }
+        return false;
+      };
+
       if (orcaDomainSessions.length > 0) {
         const seenId8 = new Set(
           [...projectSessionKeys].map((k) => {
@@ -1536,18 +1566,59 @@ async function startEmbeddedOrcaPrism({
             .filter((p) => p.path)
             .map((p) => [normalizePath(p.path).toLowerCase(), p])
         );
+        const canonicalProjPaths = realProjects.map((p) => p.path).filter(Boolean);
         for (const ds of orcaDomainSessions) {
           if (!ds?.id || !ds?.harness) continue;
+          if (/^Review the chat transcript at /i.test(String(ds.title || "").trim())) continue;
           const exactKey = `${ds.harness}:${ds.id}`;
           const id8Key = `${ds.harness}:${String(ds.id).slice(0, 8).toLowerCase()}`;
           if (projectSessionKeys.has(exactKey) || seenId8.has(id8Key)) continue;
 
+          // 权威独立会话保护（修复截图 1）：已在三厂原生存储中判定为独立对话的会话（如无 project_id 的 Codex 对话），
+          // 即使在 Orca 当前打开某项目工作区时被点击查看过，也绝不被劫持塞入该项目！
+          if (authoritativeStandaloneKeys.has(exactKey) || authoritativeStandaloneId8.has(id8Key)) {
+            orcaMetaForStandaloneById8.set(id8Key, {
+              orcaSessionId: ds.orcaSessionId || "",
+              orcaTabId: ds.orcaTabId || "",
+            });
+            continue;
+          }
+
           // 优先通过精确 `orcaWorkspaceId`（如 `repoId::/path::workspace:uuid` -> `基本问题`）映射真实子工作区目录与 repoId
           const exactWsHit = ds.orcaWorkspaceId ? orcaWsById.get(String(ds.orcaWorkspaceId)) || null : null;
-          const effectiveDsPath = exactWsHit?.path || ds.projectPath || "";
-          const normDsPath = effectiveDsPath ? normalizePath(effectiveDsPath).toLowerCase() : "";
-          if (!normDsPath || !fs.existsSync(effectiveDsPath)) continue;
+          const rawCandidatePath = ds.projectPath || exactWsHit?.path || "";
+          const normDsPath = rawCandidatePath ? normalizePath(rawCandidatePath).toLowerCase() : "";
+          const isExistingRegisteredProj = Boolean(normDsPath && projByNormPath.has(normDsPath));
+          const isContainerOrInvalid =
+            !normDsPath ||
+            !fs.existsSync(rawCandidatePath) ||
+            (!isExistingRegisteredProj &&
+              isTopologicalSuperContainer(rawCandidatePath, canonicalProjPaths));
 
+          // 宽泛容器目录保护（修复截图 2 `Documents/Orca`）：落在非项目的父级容器目录或无项目目录的纯 Orca 会话直接归入 Standalone
+          if (isContainerOrInvalid) {
+            seenId8.add(id8Key);
+            const stSlim = mapSlimSession({
+              id: ds.id,
+              orcaSessionId: ds.orcaSessionId || "",
+              orcaTabId: ds.orcaTabId || "",
+              harness: ds.harness,
+              title: ds.title,
+              projectPath: "",
+              projectName: "",
+              summary: ds.summary || "",
+              updatedAt: Number(ds.updatedAt) || 0,
+              activityState: ds.activityState || "idle",
+              meta: ds.turnCount > 0 ? `${ds.turnCount} turns` : "",
+              belongsToRealProject: false,
+            });
+            if (ds.orcaSessionId) stSlim.orcaSessionId = ds.orcaSessionId;
+            if (ds.orcaTabId) stSlim.orcaTabId = ds.orcaTabId;
+            extraOrcaStandaloneSessions.push(stSlim);
+            continue;
+          }
+
+          const effectiveDsPath = rawCandidatePath;
           let targetProj = projByNormPath.get(normDsPath) || null;
           if (!targetProj) {
             const wsHit =
@@ -1642,11 +1713,22 @@ async function startEmbeddedOrcaPrism({
         if (bestParent) child.parentProjectId = bestParent.id;
       }
 
-      // 独立会话严格排除已归属任意项目的会话，杜绝与上方项目树重复
-      const standaloneSessions = (sb.standaloneSessions || [])
-        .filter((s) => s && !projectSessionKeys.has(`${s.harness}:${s.id}`) && !s.belongsToRealProject)
-        .slice(0, 24)
-        .map((s) => mapSlimSession(s));
+      // 独立会话严格排除已归属任意项目的会话，同时合并被宽泛容器目录隔离出的纯独立 Orca 会话（如原 `Documents/Orca` 下的纯问答）
+      const standaloneSessions = [
+        ...baseStandaloneRaw
+          .filter((s) => !projectSessionKeys.has(`${s.harness}:${s.id}`))
+          .map((s) => {
+            const slim = mapSlimSession(s);
+            const id8Key = `${s.harness}:${String(s.id).slice(0, 8).toLowerCase()}`;
+            const orcaExtra = orcaMetaForStandaloneById8.get(id8Key);
+            if (orcaExtra?.orcaSessionId && !slim.orcaSessionId) slim.orcaSessionId = orcaExtra.orcaSessionId;
+            if (orcaExtra?.orcaTabId && !slim.orcaTabId) slim.orcaTabId = orcaExtra.orcaTabId;
+            return slim;
+          }),
+        ...extraOrcaStandaloneSessions,
+      ]
+        .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || ((Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)))
+        .slice(0, 32);
 
       const subagentPrefixes = Array.isArray(asyncSubPrefixes)
         ? asyncSubPrefixes
@@ -1672,6 +1754,11 @@ async function startEmbeddedOrcaPrism({
                 projectPath: p.path || s.projectPath || "",
               }))
             ),
+            standaloneSessions: standaloneSessions.map((s) => ({
+              id: s.id,
+              harness: s.harness,
+              title: s.title,
+            })),
           })
           .then((recRes) => {
             if (
@@ -1732,6 +1819,130 @@ async function startEmbeddedOrcaPrism({
           },
         })
       );
+      return;
+    }
+
+    // [ZH] 原生 Rust 本地智能全局混合检索端点（统一检索记忆/技能、代码符号与行号、跨厂深层会话内容，支持 <1.5ms 实时预览与直达编辑）
+    // [EN] Native Rust Local Intelligence Hybrid Omni-Search endpoint (Memory/Skills + Code Symbols/Lines + Deep Conversation Turns)
+    if (pathname === "/omni-search" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 512 * 1024);
+      if (rawBody === null) return;
+      try {
+        const body = JSON.parse(rawBody || "{}");
+        const query = String(body.query || "").trim();
+        const domain = String(body.domain || "all").toLowerCase();
+        const limit = Math.max(8, Math.min(80, Number(body.limit) || 40));
+
+        let projectsPayload = Array.isArray(body.projects) ? body.projects : null;
+        let sessionsPayload = Array.isArray(body.sessions) ? body.sessions : null;
+        if (!projectsPayload || !sessionsPayload) {
+          const { hubData } = controller.buildFullSnapshot();
+          const sb = controller.buildSidebarStateMessage({ hubData, initialLoad: false });
+          projectsPayload = (sb.projects || [])
+            .filter((p) => p && p.path)
+            .map((p) => ({ id: p.id, name: p.name, path: p.path }));
+          sessionsPayload = (hubData.sessions || []).slice(0, 120).map((s) => ({
+            id: s.id,
+            harness: s.harness,
+            title: s.title || s.id,
+            projectName: s.projectName || "",
+            projectPath: s.projectPath || "",
+            filePath: s.filePath || "",
+            summary: s.summary || s.latestFocus || "",
+            updatedAt: Number(s.updatedAt) || 0,
+            files: (s.files || []).slice(0, 20).map((f) => ({ name: f.name, path: f.path })),
+          }));
+        }
+
+        const result = await rustBridge.omniSearchAsync({
+          query,
+          domain,
+          limit,
+          baseHome,
+          projects: projectsPayload,
+          sessions: sessionsPayload,
+        });
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: true, ...(result || { hits: [] }) }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err), hits: [] }));
+      }
+      return;
+    }
+
+    // [ZH] 原生 Rust 干细胞多语言架构诊断与渐进式重构蓝图端点（Strangler-Fig + Differential Shadow Verification）
+    // [EN] Native Rust Stem-Cell Polyglot Architecture Vitality & Incremental Refactoring Blueprint endpoint
+    if (pathname === "/evolution-audit" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 64 * 1024);
+      if (rawBody === null) return;
+      try {
+        const body = JSON.parse(rawBody || "{}");
+        const targetPath = String(body.projectPath || controller.buildFullSnapshot()?.board?.effectiveProjectPath || "").trim();
+        const audit = await rustBridge.analyzeProjectEvolutionAsync({
+          projectPath: targetPath,
+          baseHome,
+        });
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: true, ...(audit || {}) }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+
+    // [ZH] 全局搜索直达分屏即时编辑落盘端点（支持在分屏代码/记忆编辑器内按 Cmd+S 直接原子保存）
+    // [EN] Atomic local text file save endpoint for Omni-Search jump-to-edit split editor (Cmd+S)
+    if (pathname === "/save-local-file" && req.method === "POST") {
+      if (req.headers["x-mhh-token"] !== sessionToken) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      applySafeCorsOrigin(req, res);
+      const rawBody = await readUtf8BodyWithLimit(req, res, 4 * 1024 * 1024);
+      if (rawBody === null) return;
+      try {
+        const payload = JSON.parse(rawBody || "{}");
+        const targetPath = String(payload.path || "").trim();
+        const content = typeof payload.content === "string" ? payload.content : null;
+        if (!targetPath || !path.isAbsolute(targetPath) || content === null) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Invalid path or content" }));
+          return;
+        }
+        // 安全边界：严禁修改 /Applications/Orca.app 或系统目录，仅允许用户家目录或临时目录下的常规文件
+        const normTarget = normalizePath(targetPath);
+        const normHome = normalizePath(baseHome);
+        const normTmp = normalizePath(os.tmpdir());
+        if (
+          normTarget.startsWith("/Applications/") ||
+          (!normTarget.startsWith(normHome) && !normTarget.startsWith(normTmp))
+        ) {
+          res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Write outside user workspace denied" }));
+          return;
+        }
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        const tmpPath = `${targetPath}.mhh-save-${process.pid}-${Date.now()}`;
+        fs.writeFileSync(tmpPath, content, "utf8");
+        fs.renameSync(tmpPath, targetPath);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, savedBytes: Buffer.byteLength(content, "utf8"), path: targetPath }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
       return;
     }
 

@@ -7,8 +7,10 @@ const { readGroupsForNavigation } = require("../core/sessionGroups");
 const { projectSessionGroups } = require("../core/sessionGroupProjection");
 
 const path = require("node:path");
+const os = require("node:os");
 const vscode = require("vscode");
 const { enrichHubDataWithGit, gitReviewForSession } = require("../core/gitWorkspace");
+const rustBridge = require("../core/rustBridge");
 const { summarizeTokenTelemetry } = require("../core/tokenTelemetry");
 const {
   readHubConfig,
@@ -314,9 +316,18 @@ async function showOmniSearchPalette({
     }
   }
 
-  // 4. Quick Workbench Actions
+  // 4. Quick Workbench Actions & Stem-Cell Architecture Audit
+  const activeWsFolder = resolveActiveProjectWorkspaceFolder(vscode);
+  const activeProjPath = activeWsFolder?.uri?.fsPath || realProjects[0]?.path || "";
   staticItems.push(
-    { label: "Workbench Commands", kind: vscode.QuickPickItemKind.Separator },
+    { label: "Workbench & Stem-Cell Intelligence", kind: vscode.QuickPickItemKind.Separator },
+    {
+      label: "$(beaker) Inspect Stem-Cell Polyglot Architecture Vitality",
+      description: "Rust workload-to-language router · Strangler-Fig refactoring blueprint",
+      detail: activeProjPath || undefined,
+      entryType: "evolutionAudit",
+      projectPath: activeProjPath,
+    },
     {
       label: "$(add) New Flagship AI Chat",
       description: "Antigravity · Codex · Claude Code",
@@ -357,70 +368,209 @@ async function showOmniSearchPalette({
 
   qp.items = staticItems;
 
-  // 5. Live Workspace File Search (`vscode.workspace.findFiles`) as user types
-  let searchTimer = null;
-  let cancelSource = null;
+  // 5. Native Rust Local Intelligence Hybrid Omni-Search (Memory/Skills + Deep Conversation Turns + Code Symbols/Lines)
+  const baseHome = registry?._baseHome || os.homedir();
+  const omniProjectsPayload = realProjects
+    .filter((p) => p && p.path)
+    .map((p) => ({ id: p.id, name: p.name, path: p.path }));
+  if (
+    activeProjPath &&
+    !omniProjectsPayload.some((p) => p.path === activeProjPath)
+  ) {
+    omniProjectsPayload.unshift({
+      id: `ws:${activeProjPath}`,
+      name: path.basename(activeProjPath),
+      path: activeProjPath,
+    });
+  }
+  const sessionLookupByKey = new Map(
+    data.sessions.map((s) => [`${s.harness}:${s.id}`, s])
+  );
+  const omniSessionsPayload = conversations.map((s) => ({
+    id: s.id,
+    harness: s.harness,
+    title: s.title || s.id,
+    projectName: s.projectName || "",
+    projectPath: s.projectPath || "",
+    filePath: s.filePath || "",
+    summary: s.summary || s.latestFocus || "",
+    updatedAt: Number(s.updatedAt) || 0,
+    files: (s.files || []).slice(0, 24).map((f) => ({ name: f.name, path: f.path })),
+  }));
 
-  // 根据用户输入的关键词防抖异步检索工作区文件并动态拼接到速搜结果列表
+  let searchTimer = null;
+  let searchSeq = 0;
+
+  // 打开代码或记忆文件并精准定位高亮到目标行，直接进入即时编辑态
+  const openFileAtExactLine = async (targetFsPath, lineNumber = 0) => {
+    if (!targetFsPath) return;
+    const ln = Math.max(0, (Number(lineNumber) || 1) - 1);
+    try {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetFsPath));
+      const safeLine = Math.min(ln, Math.max(0, doc.lineCount - 1));
+      const lineRange = doc.lineAt(safeLine).range;
+      await vscode.window.showTextDocument(doc, {
+        preview: false,
+        preserveFocus: false,
+        selection: new vscode.Range(lineRange.start, lineRange.start),
+      });
+    } catch {
+      await bridge.openCodeFile(targetFsPath);
+    }
+  };
+
+  // 运行 Rust 干细胞多语言架构诊断并在 Markdown 预览/编辑器中打开完整重构蓝图
+  const openStemCellEvolutionReport = async (targetProjPath) => {
+    const pPath = targetProjPath || activeProjPath;
+    if (!pPath) return;
+    const audit = await rustBridge.analyzeProjectEvolutionAsync({
+      projectPath: pPath,
+      baseHome,
+    });
+    const mdLines = [
+      `# Stem-Cell Polyglot Architecture Vitality · \`${audit?.projectName || path.basename(pPath)}\``,
+      ``,
+      `- **Vitality Score**: **${audit?.vitalityScore ?? "--"}/100**  ·  **Engine**: \`${audit?.engine || "rust"}\` (\`${audit?.elapsedUs ?? 0} µs\`)`,
+      `- **Detected Runtimes**: ${(audit?.detectedLanguages || []).map((l) => `\`${l.language}\` (${l.files} files, ${l.lines} LOC)`).join(" · ") || "n/a"}`,
+      `- **Host ABI Constraints**: ${(audit?.hostAbiConstraints || []).map((c) => `\`${c}\``).join(", ") || "None ( standalone freedom )"}`,
+      ``,
+      `## Top Workload Hotspots & Optimal Target Language Routing`,
+      ``,
+      ...(audit?.moduleHotspots || []).slice(0, 10).map(
+        (h, idx) =>
+          `${idx + 1}. **\`${h.relPath}\`** (${h.lines} LOC, \`${h.currentLanguage}\` → **\`${h.recommendedTarget}\`**)\n` +
+          `   - *Dominant Axis*: \`${h.dominantAxis}\` · *Migration Strategy*: \`${h.strategy}\`\n` +
+          `   - *Rationale*: ${h.rationale}`
+      ),
+      ``,
+      `## 4-Phase Strangler-Fig & Differential Shadow Refactoring Plan`,
+      ``,
+      ...(audit?.stranglerPlan || []).map(
+        (st) => `- **Phase ${st.phase} — ${st.title}**: ${st.detail}`
+      ),
+      ``,
+      `## 7-Tier Stem-Cell Cascade (Skill → Organization)`,
+      ``,
+      ...(audit?.sevenTierCascade || []).map(
+        (t) => `- **${t.tier} · ${t.name}**: ${t.role}`
+      ),
+    ];
+    const doc = await vscode.workspace.openTextDocument({
+      language: "markdown",
+      content: mdLines.join("\n"),
+    });
+    await vscode.window.showTextDocument(doc, { preview: false });
+  };
+
+  // 根据用户输入的关键词防抖调用原生 Rust 混合检索引擎（BM25F + Smith-Waterman + 符号权重 + file:line 跳转）
   const updateWorkspaceMatches = (rawVal) => {
     if (searchTimer) clearTimeout(searchTimer);
-    if (cancelSource) {
-      cancelSource.cancel();
-      cancelSource.dispose();
-      cancelSource = null;
-    }
     const q = String(rawVal || "").trim();
-    if (q.length < 2 || !resolveActiveProjectWorkspaceFolder(vscode)) {
+    if (!q) {
       qp.busy = false;
       qp.items = staticItems;
       return;
     }
 
+    const mySeq = ++searchSeq;
     searchTimer = setTimeout(async () => {
-      const cts = new vscode.CancellationTokenSource();
-      cancelSource = cts;
       qp.busy = true;
       try {
-        const safeGlob = q.replace(/[*?[\]{}\\]/g, "");
-        if (!safeGlob) {
-          qp.busy = false;
+        const res = await rustBridge.omniSearchAsync({
+          query: q,
+          domain: "all",
+          limit: 42,
+          baseHome,
+          projects: omniProjectsPayload,
+          sessions: omniSessionsPayload,
+        });
+        if (mySeq !== searchSeq) return;
+
+        const hits = Array.isArray(res?.hits) ? res.hits : [];
+        if (!hits.length) {
+          qp.items = staticItems;
           return;
         }
-        const uris = await vscode.workspace.findFiles(
-          `**/*${safeGlob}*`,
-          "**/{node_modules,.git,dist,build,.next,.venv,venv,__pycache__}/**",
-          30,
-          cts.token
-        );
-        if (cts.token.isCancellationRequested) return;
 
-        const extraFiles = [];
-        for (const u of uris) {
-          if (seenFiles.has(u.fsPath)) continue;
-          const rel = vscode.workspace.asRelativePath(u, false);
-          extraFiles.push({
-            label: `$(file) ${path.basename(u.fsPath)}`,
-            description: path.dirname(rel) === "." ? "Workspace" : path.dirname(rel),
-            detail: u.fsPath,
-            buttons: [btnCollaborate],
-            entryType: "wsFile",
-            fsPath: u.fsPath,
-          });
+        const memItems = [];
+        const codeItems = [];
+        const sessItems = [];
+        for (const h of hits) {
+          const lnTag =
+            h.lineNumber > 0 && !String(h.title || "").endsWith(`:${h.lineNumber}`)
+              ? `:${h.lineNumber}`
+              : "";
+          if (h.domain === "memory") {
+            memItems.push({
+              label: `$(sparkle) ${h.title}${lnTag}`,
+              description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
+              detail: h.snippet || h.filePath || undefined,
+              alwaysShow: true,
+              buttons: [btnCollaborate],
+              entryType: "omniFileLine",
+              fsPath: h.filePath,
+              lineNumber: h.lineNumber || 1,
+            });
+          } else if (h.domain === "session") {
+            const fullSess =
+              sessionLookupByKey.get(`${h.harness}:${h.sessionId}`) || {
+                id: h.sessionId,
+                harness: h.harness || "antigravity",
+                title: h.title,
+                projectPath: h.projectPath || "",
+                projectName: h.projectName || "",
+              };
+            sessItems.push({
+              label: `${harnessIcon(fullSess.harness)} ${h.title}`,
+              description: `${registry.getLabel(fullSess.harness)}${h.projectName ? " · " + h.projectName : ""}`,
+              detail: h.snippet || undefined,
+              alwaysShow: true,
+              buttons: [btnCollaborate, btnTerminal],
+              entryType: "session",
+              session: fullSess,
+            });
+          } else {
+            const symTag = h.symbolKind ? `[${h.symbolKind}] ` : "";
+            codeItems.push({
+              label: `$(file-code) ${symTag}${h.title}${lnTag}`,
+              description: h.subtitle || h.projectName || "Workspace",
+              detail: h.snippet || h.filePath || undefined,
+              alwaysShow: true,
+              buttons: [btnCollaborate],
+              entryType: "omniFileLine",
+              fsPath: h.filePath,
+              lineNumber: h.lineNumber || 1,
+            });
+          }
         }
 
-        if (extraFiles.length > 0) {
-          qp.items = [
-            ...staticItems,
-            { label: "Workspace Files", kind: vscode.QuickPickItemKind.Separator },
-            ...extraFiles,
-          ];
-        } else {
-          qp.items = staticItems;
+        const dynamicGroups = [];
+        const engineHeader = `Rust Local Intelligence (${res?.elapsedUs ? (res.elapsedUs / 1000).toFixed(2) + "ms" : "<1ms"})`;
+        if (memItems.length) {
+          dynamicGroups.push(
+            { label: `Memory & Skills · ${engineHeader}`, kind: vscode.QuickPickItemKind.Separator },
+            ...memItems
+          );
         }
-      } catch {} finally {
-        if (cancelSource === cts) qp.busy = false;
+        if (codeItems.length) {
+          dynamicGroups.push(
+            { label: `Code & Files (Enter to Jump & Edit) · ${engineHeader}`, kind: vscode.QuickPickItemKind.Separator },
+            ...codeItems
+          );
+        }
+        if (sessItems.length) {
+          dynamicGroups.push(
+            { label: `Agent Conversations (Deep Turn Match)`, kind: vscode.QuickPickItemKind.Separator },
+            ...sessItems
+          );
+        }
+        qp.items = [...dynamicGroups, ...staticItems];
+      } catch {
+        if (mySeq === searchSeq) qp.items = staticItems;
+      } finally {
+        if (mySeq === searchSeq) qp.busy = false;
       }
-    }, 120);
+    }, 45);
   };
 
   if (initialQuery) updateWorkspaceMatches(initialQuery);
@@ -432,10 +582,7 @@ async function showOmniSearchPalette({
       if (settled) return;
       settled = true;
       if (searchTimer) clearTimeout(searchTimer);
-      if (cancelSource) {
-        cancelSource.cancel();
-        cancelSource.dispose();
-      }
+      searchSeq++;
       qp.dispose();
       resolve(val);
     };
@@ -462,7 +609,7 @@ async function showOmniSearchPalette({
                   targetKind: "file",
                   filePath: item.file.path,
                 }
-              : item.entryType === "wsFile"
+              : item.entryType === "wsFile" || item.entryType === "omniFileLine"
                 ? { targetKind: "file", filePath: item.fsPath }
                 : {
                     targetKind: "project",
@@ -512,6 +659,10 @@ async function showOmniSearchPalette({
         else await registry.launch(s.harness, vscode, bridge, {
           mode: readHubConfig().launchMode, sessionId: s.id, projectPath: s.projectPath || "",
         });
+      } else if (picked.entryType === "omniFileLine") {
+        await openFileAtExactLine(picked.fsPath, picked.lineNumber);
+      } else if (picked.entryType === "evolutionAudit") {
+        await openStemCellEvolutionReport(picked.projectPath);
       } else if (picked.entryType === "file") {
         await bridge.openCodeFile(picked.file.path);
       } else if (picked.entryType === "wsFile") {

@@ -483,6 +483,17 @@ async function deployOrcaPrism({
 } = {}) {
   stopRunningDaemon(baseHome);
   const pluginRes = installOrcaPluginLocally({ baseHome });
+  if (baseHome === HOME && !process.env.NODE_TEST_CONTEXT) {
+    const orcaBin = findBinary("orca") || "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/bin/orca";
+    if (orcaBin && fs.existsSync(orcaBin)) {
+      try {
+        execFileSync(orcaBin, ["plugin", "restart", "local.multi-harness-hub"], {
+          stdio: "ignore",
+          timeout: 4000,
+        });
+      } catch {}
+    }
+  }
   const rustCoreRes =
     baseHome === HOME ? await ensureRustCoreDaemon({ baseHome }).catch(() => ({ ok: false })) : { ok: false };
   const launcherPath = buildMacLauncherAppBundle({ baseHome, customDir: customLauncherDir });
