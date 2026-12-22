@@ -989,6 +989,7 @@ class AntigravityProvider extends BaseProvider {
         !ann.title &&
         ((!rawCandidateTitle ||
           /^#\s*(?:Conversation Context|Parallel Demand Context|\[4D Session Continuation\])/i.test(rawCandidateTitle) ||
+          /^##\s+Attached Files & Folders\b/i.test(rawCandidateTitle) ||
           rawCandidateTitle.includes("<prior_conversation_context")) &&
           transcriptMeta.recoveredPrompt)
           ? transcriptMeta.recoveredPrompt

@@ -1740,6 +1740,37 @@
     [data-sidebar-projects-list] {
       position: relative !important;
     }
+    /* Hover-reveal the Projects / Workspaces section header + (New workspace) button to match sibling action buttons */
+    [data-sidebar-section-header="projects"] button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="projects"] button[aria-label="New workspace"],
+    [data-sidebar-section-header="workspaces"] button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="workspaces"] button[aria-label="New workspace"] {
+      opacity: 0;
+      transition: opacity 200ms ease-out, color 150ms ease-out, background-color 150ms ease-out;
+    }
+    [data-sidebar-section-header="projects"]:hover button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="projects"]:focus-within button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="projects"]:has([data-sidebar-actions-open]) button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="projects"] button[data-contextual-tour-target="workspace-create-control"][data-state="open"],
+    [data-sidebar-section-header="projects"] button[data-contextual-tour-target="workspace-create-control"][aria-expanded="true"],
+    [data-sidebar-section-header="projects"]:hover button[aria-label="New workspace"],
+    [data-sidebar-section-header="projects"]:focus-within button[aria-label="New workspace"],
+    [data-sidebar-section-header="projects"]:has([data-sidebar-actions-open]) button[aria-label="New workspace"],
+    [data-sidebar-section-header="projects"] button[aria-label="New workspace"][data-state="open"],
+    [data-sidebar-section-header="projects"] button[aria-label="New workspace"][aria-expanded="true"],
+    [data-sidebar-section-header="workspaces"]:hover button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="workspaces"]:focus-within button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="workspaces"]:has([data-sidebar-actions-open]) button[data-contextual-tour-target="workspace-create-control"],
+    [data-sidebar-section-header="workspaces"] button[data-contextual-tour-target="workspace-create-control"][data-state="open"],
+    [data-sidebar-section-header="workspaces"] button[data-contextual-tour-target="workspace-create-control"][aria-expanded="true"],
+    [data-sidebar-section-header="workspaces"]:hover button[aria-label="New workspace"],
+    [data-sidebar-section-header="workspaces"]:focus-within button[aria-label="New workspace"],
+    [data-sidebar-section-header="workspaces"]:has([data-sidebar-actions-open]) button[aria-label="New workspace"],
+    [data-sidebar-section-header="workspaces"] button[aria-label="New workspace"][data-state="open"],
+    [data-sidebar-section-header="workspaces"] button[aria-label="New workspace"][aria-expanded="true"] {
+      opacity: 1;
+      transition-duration: 300ms;
+    }
     html:not([data-mhh-sidebar-passthrough="1"]) [data-sidebar-projects-list],
     [data-sidebar-projects-list]:has(> #mhh-orca-unified-tree:not([data-native-passthrough="1"])) {
       overflow: hidden !important;
@@ -1945,80 +1976,147 @@
       --mhh-dot-glow-strong: 0 0 0 1.4px rgba(255, 255, 255, 0.95), 0 0 6px 1px rgba(37, 99, 235, 0.38);
     }
 
-    /* Dynamic Shattered Cosmic Cube / Tesseract Memory Icon (fractured 3D cube shards breathing around a radiant Cherenkov core) */
+    /* Dynamic Shattered Liquid-Crystal Stream Memory Icon (16 fine razor crystal slivers & micro-flakes flowing in a Cherenkov vortex) */
     .mhh-memory-prism-3d {
-      width: 14px;
-      height: 14px;
+      width: 15px;
+      height: 15px;
       flex-shrink: 0;
       overflow: visible;
       transform-style: preserve-3d;
-      filter: drop-shadow(0 0 3.4px rgba(56, 189, 248, 0.68)) drop-shadow(0 0 6.8px rgba(99, 102, 241, 0.36));
+      filter: drop-shadow(0 0 1.25px rgba(56, 189, 248, 0.62)) drop-shadow(0 0 2.6px rgba(99, 102, 241, 0.28));
     }
-    .mhh-tess-rig {
-      transform-origin: 10px 10px;
-      animation: mhhTessTumble 6.2s ease-in-out infinite;
+    html.light .mhh-memory-prism-3d,
+    html[data-mhh-theme="light"] .mhh-memory-prism-3d {
+      filter: drop-shadow(0 0 1.1px rgba(2, 132, 199, 0.48)) drop-shadow(0 0 2.2px rgba(79, 70, 229, 0.26));
     }
-    .mhh-tess-energy {
-      transform-origin: 10px 10px;
-      animation: mhhTessCorePulse 2.7s ease-in-out infinite;
+    .mhh-tess-flow-line {
+      stroke-dasharray: 5.5 9.5;
+      opacity: 0.64;
+      animation: mhhTessFlowStream 2.1s linear infinite;
     }
-    .mhh-tess-s1 { transform-origin: 7px 5px; animation: mhhTessShardTL 3.8s ease-in-out infinite; }
-    .mhh-tess-s2 { transform-origin: 13px 5px; animation: mhhTessShardTR 4.1s ease-in-out infinite; }
-    .mhh-tess-s3 { transform-origin: 4.5px 10px; animation: mhhTessShardML 4.4s ease-in-out infinite; }
-    .mhh-tess-s4 { transform-origin: 15.5px 10px; animation: mhhTessShardMR 3.9s ease-in-out infinite; }
-    .mhh-tess-s5 { transform-origin: 6.8px 15px; animation: mhhTessShardBL 4.3s ease-in-out infinite; }
-    .mhh-tess-s6 { transform-origin: 13px 15px; animation: mhhTessShardBR 3.7s ease-in-out infinite; }
+    .mhh-tess-flow-line-alt {
+      stroke-dasharray: 4 10;
+      opacity: 0.46;
+      animation: mhhTessFlowStreamAlt 2.8s linear infinite;
+    }
+    .mhh-tess-vortex {
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: mhhTessVortexSpin 7.2s linear infinite;
+    }
+    .mhh-tess-plume {
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: mhhTessPlumeGlide 3.1s linear infinite;
+    }
     .mhh-tess-splinters {
-      transform-origin: 10px 10px;
-      animation: mhhTessSplinterDrift 5.4s ease-in-out infinite;
+      transform-box: view-box;
+      transform-origin: 12px 12px;
+      animation: mhhTessDustCounterGlide 3.8s linear infinite;
     }
+    .mhh-tess-s1,
+    .mhh-tess-s3 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: mhhTessBladeWaveA 2.4s ease-in-out infinite;
+    }
+    .mhh-tess-s3 { animation-delay: -1.15s; }
+    .mhh-tess-s2,
+    .mhh-tess-s4 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: mhhTessBladeWaveB 2.85s ease-in-out -0.7s infinite;
+    }
+    .mhh-tess-s4 { animation-delay: -1.9s; }
+    .mhh-tess-s5 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: mhhTessSparkGlint 1.85s ease-in-out -0.3s infinite;
+    }
+    .mhh-tess-s6,
+    .mhh-tess-s7,
+    .mhh-tess-s8,
+    .mhh-tess-s9,
+    .mhh-tess-s10 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: mhhTessFacetRipple 2.5s ease-in-out infinite;
+    }
+    .mhh-tess-s7 { animation-delay: -0.5s; }
+    .mhh-tess-s8 { animation-delay: -1.05s; }
+    .mhh-tess-s9 { animation-delay: -1.6s; }
+    .mhh-tess-s10 { animation-delay: -2.1s; }
+    .mhh-tess-m1,
+    .mhh-tess-m2,
+    .mhh-tess-m3,
+    .mhh-tess-m4,
+    .mhh-tess-m5,
+    .mhh-tess-m6 {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: mhhTessSparkGlint 2.2s ease-in-out infinite;
+    }
+    .mhh-tess-m2 { animation-delay: -0.38s; }
+    .mhh-tess-m3 { animation-delay: -0.76s; }
+    .mhh-tess-m4 { animation-delay: -1.14s; }
+    .mhh-tess-m5 { animation-delay: -1.52s; }
+    .mhh-tess-m6 { animation-delay: -1.9s; }
     .mhh-ti-quiet-btn[data-open-session-memory] {
       color: var(--mhh-muted);
+      overflow: visible;
     }
     .mhh-ti-quiet-btn[data-open-session-memory] svg.mhh-memory-prism-3d {
-      width: 13.5px;
-      height: 13.5px;
-      opacity: 0.96;
+      width: 15px;
+      height: 15px;
+      opacity: 0.98;
     }
     .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-memory-prism-3d {
-      filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.92)) drop-shadow(0 0 9px rgba(129, 140, 248, 0.58));
+      filter: drop-shadow(0 0 2.2px rgba(56, 189, 248, 0.92)) drop-shadow(0 0 5px rgba(129, 140, 248, 0.52));
     }
-    @keyframes mhhTessTumble {
-      0%, 100% { transform: rotateZ(0deg) scale(1); }
-      33% { transform: rotateZ(-4.5deg) scale(1.03); }
-      66% { transform: rotateZ(4deg) scale(0.99); }
+    .mhh-ti-quiet-btn[data-open-session-memory]:hover .mhh-tess-vortex {
+      animation-duration: 4.4s;
     }
-    @keyframes mhhTessCorePulse {
-      0%, 100% { transform: scale(0.88); opacity: 0.78; }
-      50% { transform: scale(1.24); opacity: 1; }
+    @keyframes mhhTessFlowStream {
+      from { stroke-dashoffset: 30; }
+      to { stroke-dashoffset: 0; }
     }
-    @keyframes mhhTessShardTL {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      50% { transform: translate(-0.75px, -0.8px) rotate(-4deg); }
+    @keyframes mhhTessFlowStreamAlt {
+      from { stroke-dashoffset: 0; }
+      to { stroke-dashoffset: -28; }
     }
-    @keyframes mhhTessShardTR {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      50% { transform: translate(0.8px, -0.7px) rotate(4.5deg); }
+    @keyframes mhhTessVortexSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
     }
-    @keyframes mhhTessShardML {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      50% { transform: translate(-0.85px, 0.25px) rotate(-3.5deg); }
+    @keyframes mhhTessPlumeGlide {
+      0% { transform: translate(0px, 0px) rotate(0deg); }
+      25% { transform: translate(1.25px, -1.05px) rotate(7deg); }
+      50% { transform: translate(0.35px, -1.85px) rotate(13deg); }
+      75% { transform: translate(-1.05px, -0.75px) rotate(5deg); }
+      100% { transform: translate(0px, 0px) rotate(0deg); }
     }
-    @keyframes mhhTessShardMR {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      50% { transform: translate(0.85px, 0.3px) rotate(3.8deg); }
+    @keyframes mhhTessDustCounterGlide {
+      0% { transform: translate(0px, 0px) rotate(0deg); }
+      25% { transform: translate(-1.2px, 1px) rotate(-9deg); }
+      50% { transform: translate(-0.25px, 1.8px) rotate(-16deg); }
+      75% { transform: translate(1.1px, 0.7px) rotate(-6deg); }
+      100% { transform: translate(0px, 0px) rotate(0deg); }
     }
-    @keyframes mhhTessShardBL {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      50% { transform: translate(-0.55px, 0.8px) rotate(3.2deg); }
+    @keyframes mhhTessBladeWaveA {
+      0%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(0.94); opacity: 0.84; }
+      50% { transform: translate(-1.05px, -0.85px) rotate(-18deg) scale(1.08); opacity: 1; }
     }
-    @keyframes mhhTessShardBR {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      50% { transform: translate(0.65px, 0.85px) rotate(-4deg); }
+    @keyframes mhhTessBladeWaveB {
+      0%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(1.06); opacity: 1; }
+      50% { transform: translate(1.05px, 0.85px) rotate(20deg) scale(0.92); opacity: 0.82; }
     }
-    @keyframes mhhTessSplinterDrift {
-      0%, 100% { transform: translate(0, 0) scale(0.94); opacity: 0.75; }
-      50% { transform: translate(0.45px, -0.5px) scale(1.12); opacity: 1; }
+    @keyframes mhhTessFacetRipple {
+      0%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(0.94); opacity: 0.76; }
+      50% { transform: translate(0.65px, -0.7px) rotate(-12deg) scale(1.1); opacity: 1; }
+    }
+    @keyframes mhhTessSparkGlint {
+      0%, 100% { transform: scale(0.76); opacity: 0.36; }
+      50% { transform: scale(1.26); opacity: 1; }
     }
 
     /* Zone 3 Right-Sidebar Memory Prism & Stem-Cell Vitality Radar (#mhh-orca-fused-vitality) */
@@ -5185,12 +5283,86 @@
       border-color: rgba(99, 164, 255, 0.94) !important;
       background: rgba(59, 130, 246, 0.11) !important;
     }
+    /* Floating Top-of-Composer Context Strip: Worktree Selector + Local/Cloud Runtime Target */
+    .mhh-ti-card-top-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px 0;
+      flex-wrap: nowrap;
+    }
+    .mhh-ti-top-pill {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.17);
+      background: rgba(148, 163, 184, 0.068);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      color: var(--mhh-muted);
+      font: 510 11.2px/1 var(--orca-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 250px;
+      min-width: 0;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+    }
+    .mhh-ti-top-pill:hover {
+      color: var(--mhh-fg);
+      background: rgba(148, 163, 184, 0.13);
+      border-color: rgba(148, 178, 246, 0.34);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-top-pill,
+    html.light .mhh-ti-top-pill {
+      background: rgba(241, 245, 252, 0.86);
+      border-color: rgba(74, 96, 148, 0.16);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-top-pill:hover,
+    html.light .mhh-ti-top-pill:hover {
+      background: rgba(230, 238, 252, 0.96);
+      border-color: rgba(59, 130, 246, 0.34);
+    }
+    .mhh-ti-top-pill svg {
+      width: 11.5px;
+      height: 11.5px;
+      display: block;
+      flex-shrink: 0;
+      opacity: 0.88;
+    }
+    .mhh-ti-top-pill > span:not(.mhh-ti-quiet-caret) {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mhh-ti-top-pill.is-worktree-linked {
+      color: #93c5fd;
+      border-color: rgba(96, 165, 250, 0.32);
+      background: rgba(59, 130, 246, 0.095);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-top-pill.is-worktree-linked,
+    html.light .mhh-ti-top-pill.is-worktree-linked {
+      color: #1d4ed8;
+      border-color: rgba(37, 99, 235, 0.28);
+      background: rgba(37, 99, 235, 0.07);
+    }
+    .mhh-ti-top-pill.is-cloud-mode {
+      color: #60a5fa;
+      border-color: rgba(96, 165, 250, 0.34);
+      background: rgba(59, 130, 246, 0.11);
+    }
+    html[data-mhh-theme="light"] .mhh-ti-top-pill.is-cloud-mode,
+    html.light .mhh-ti-top-pill.is-cloud-mode {
+      color: #2563eb;
+    }
     .mhh-ti-attachments {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 8px;
-      padding: 11px 14px 3px;
+      padding: 8px 14px 2px;
     }
     .mhh-ti-attachments[hidden] {
       display: none !important;
@@ -5766,29 +5938,19 @@
       background: linear-gradient(90deg, #2563eb 0%, #1d4ed8 100%);
       box-shadow: 0 1px 7px rgba(29, 78, 216, 0.4);
     }
-    .mhh-ti-send-btn.is-streaming-stop,
-    .mhh-ti-stop-btn {
-      width: 27px;
-      height: 27px;
-      padding: 0;
-      border-radius: 999px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
-      border: 1px solid rgba(248, 113, 113, 0.55) !important;
-      background: rgba(239, 68, 68, 0.9) !important;
+    .mhh-ti-send-btn.is-streaming-stop {
+      border: 1px solid rgba(248, 113, 113, 0.58) !important;
+      background: rgba(239, 68, 68, 0.92) !important;
       color: #ffffff !important;
       box-shadow: 0 2px 10px rgba(239, 68, 68, 0.34);
-      transition: transform 120ms ease, filter 120ms ease;
     }
-    .mhh-ti-stop-btn[hidden] {
-      display: none !important;
-    }
-    .mhh-ti-stop-btn:hover {
+    .mhh-ti-send-btn.is-streaming-stop:hover {
       transform: scale(1.04);
       filter: brightness(1.07);
+    }
+    /* Single primary action button invariant: separate stopBtn is permanently hidden */
+    .mhh-ti-stop-btn {
+      display: none !important;
     }
     .mhh-ti-send-btn.is-queue-mode {
       background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%) !important;
@@ -6048,7 +6210,7 @@
       width: 100%;
       min-height: 68px;
       max-height: 240px;
-      padding: 13px 16px 7px;
+      padding: 9px 16px 7px;
       border: 0;
       background: transparent;
       color: inherit;
@@ -6065,18 +6227,27 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 6px 10px;
-      padding: 5px 12px 10px;
+      flex-wrap: nowrap;
+      gap: 8px;
+      padding: 4px 12px 10px;
     }
     .mhh-ti-tools-left {
       display: inline-flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 3px 4px;
+      flex-wrap: nowrap;
+      gap: 3px;
       min-width: 0;
       flex: 1 1 auto;
-      overflow: visible;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+    .mhh-ti-tools-left::-webkit-scrollbar {
+      display: none;
+    }
+    .mhh-ti-quiet-btn[data-open-session-explorer] {
+      flex: 0 1 auto;
+      max-width: 156px;
     }
     .mhh-ti-quiet-caret {
       font-size: 9.5px;
@@ -6153,7 +6324,7 @@
       align-items: center;
       gap: 4.5px;
       white-space: nowrap;
-      flex: 0 1 auto;
+      flex: 0 0 auto;
       min-width: 0;
       overflow: hidden;
       cursor: pointer;
@@ -9668,6 +9839,24 @@
     return out;
   }
 
+  async function postClipboardAttachmentWithRetry(payload) {
+    const attempt = async () => {
+      const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp.json();
+    };
+    try {
+      return await attempt();
+    } catch {
+      await new Promise((r) => window.setTimeout(r, 240));
+      return attempt();
+    }
+  }
+
   async function extractDroppedFilesystemItems(ev) {
     const candidates = [];
     if (activeDragPayload?.kind === "fs" && Array.isArray(activeDragPayload.paths)) {
@@ -9696,20 +9885,13 @@
           const dataUrl = await readImageBlobAsDataUrl(f);
           if (dataUrl) {
             try {
-              const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
-                body: JSON.stringify({
-                  dataUrl,
-                  fileName: f.name || "dropped-image",
-                  mimeType: f.type || "image/png",
-                }),
+              const info = await postClipboardAttachmentWithRetry({
+                dataUrl,
+                fileName: f.name || "dropped-image",
+                mimeType: f.type || "image/png",
               });
-              if (resp.ok) {
-                const info = await resp.json();
-                if (info?.ok && info.path) {
-                  candidates.push({ ...info, dataUrl });
-                }
+              if (info?.ok && info.path) {
+                candidates.push({ ...info, dataUrl });
               }
             } catch {}
           }
@@ -9832,14 +10014,34 @@
   toastHost.id = "mhh-orca-toast-host";
   document.body.appendChild(toastHost);
 
+  const activeToastTimersByEl = new WeakMap();
   function showTopToast(text) {
     const clean = String(text || "").trim();
     if (!clean) return;
+    // Deduplicate identical active toasts so background events never stack 20 identical pills
+    for (const existing of toastHost.querySelectorAll(".mhh-top-toast")) {
+      if (existing.dataset.toastMsg === clean) {
+        const prevT = activeToastTimersByEl.get(existing);
+        if (prevT) clearTimeout(prevT);
+        activeToastTimersByEl.set(
+          existing,
+          setTimeout(() => existing.remove(), 3200)
+        );
+        return;
+      }
+    }
+    while (toastHost.children.length >= 3) {
+      toastHost.firstElementChild?.remove();
+    }
     const el = document.createElement("div");
     el.className = "mhh-top-toast";
+    el.dataset.toastMsg = clean;
     el.textContent = clean;
     toastHost.appendChild(el);
-    setTimeout(() => el.remove(), 3400);
+    activeToastTimersByEl.set(
+      el,
+      setTimeout(() => el.remove(), 3400)
+    );
   }
 
   function buildAllGridSvg() {
@@ -9932,41 +10134,51 @@
     return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1l1.45 4.05L13.5 7.6l-4.05 1.45L8 13.1 6.55 9.05 2.5 7.6l4.05-1.45z"/></svg>`;
   }
 
-  // Dynamic Shattered Cosmic Cube / Tesseract Memory Icon (fractured 3D cube shards breathing around a radiant quantum core)
+  // Dynamic Shattered Liquid-Crystal Stream Memory Icon (16 fine razor crystal slivers & micro-flakes flowing in a Cherenkov current)
   let memoryPrismUidSeq = 0;
   function build3dRotatingMemoryPrismSvg() {
     const uid = ++memoryPrismUidSeq;
     return (
-      `<svg class="mhh-memory-prism-3d" viewBox="0 0 20 20" fill="none" aria-hidden="true">` +
+      `<svg class="mhh-memory-prism-3d" viewBox="0 0 24 24" fill="none" aria-hidden="true">` +
       `<defs>` +
-      `<radialGradient id="mhhTessCore_${uid}" cx="10" cy="10" r="5.2" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#ffffff" stop-opacity="0.98"/>` +
-      `<stop offset="42%" stop-color="#38bdf8" stop-opacity="0.88"/>` +
-      `<stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>` +
-      `</radialGradient>` +
-      `<linearGradient id="mhhTessA_${uid}" x1="2.5" y1="2" x2="10" y2="10" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#a5f3fc"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.86"/>` +
+      `<linearGradient id="mhhTessFlow_${uid}" x1="2" y1="20" x2="22" y2="3" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.72"/>` +
+      `<stop offset="50%" stop-color="#38bdf8" stop-opacity="0.92"/>` +
+      `<stop offset="100%" stop-color="#a78bfa" stop-opacity="0.76"/>` +
       `</linearGradient>` +
-      `<linearGradient id="mhhTessB_${uid}" x1="10" y1="2" x2="17.5" y2="10" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#e0f2fe"/><stop offset="55%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#818cf8" stop-opacity="0.9"/>` +
+      `<linearGradient id="mhhTessA_${uid}" x1="5" y1="4" x2="12" y2="12" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#f0f9ff"/><stop offset="48%" stop-color="#67e8f9"/><stop offset="100%" stop-color="#0284c7"/>` +
       `</linearGradient>` +
-      `<linearGradient id="mhhTessC_${uid}" x1="3" y1="10.5" x2="16.8" y2="18.4" gradientUnits="userSpaceOnUse">` +
-      `<stop offset="0%" stop-color="#5eead4"/><stop offset="52%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#a78bfa" stop-opacity="0.9"/>` +
+      `<linearGradient id="mhhTessB_${uid}" x1="12" y1="2" x2="21" y2="11" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#ffffff"/><stop offset="45%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#6366f1"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="mhhTessC_${uid}" x1="3" y1="13" x2="18" y2="21" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0%" stop-color="#99f6e4"/><stop offset="50%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#8b5cf6"/>` +
       `</linearGradient>` +
       `</defs>` +
-      `<g class="mhh-tess-rig">` +
-      `<circle class="mhh-tess-energy" cx="10" cy="10" r="4.8" fill="url(#mhhTessCore_${uid})"/>` +
-      `<polygon class="mhh-tess-energy" points="10,7.7 12.1,10 10,12.3 7.9,10" fill="#e0f2fe" stroke="#ffffff" stroke-width="0.45"/>` +
-      `<polygon class="mhh-tess-s1" points="9.3,1.7 3.2,5.3 6.7,8.0 9.4,6.1" fill="url(#mhhTessA_${uid})" stroke="#e0f2fe" stroke-width="0.58" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s2" points="10.8,1.8 16.9,5.4 13.4,8.0 10.6,6.1" fill="url(#mhhTessB_${uid})" stroke="#e0f2fe" stroke-width="0.58" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s3" points="2.3,6.9 6.2,9.2 5.9,13.4 2.5,11.3" fill="url(#mhhTessA_${uid})" fill-opacity="0.88" stroke="#bae6fd" stroke-width="0.55" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s4" points="17.7,6.9 17.3,11.8 13.8,13.4 13.8,9.2" fill="url(#mhhTessB_${uid})" fill-opacity="0.9" stroke="#c7d2fe" stroke-width="0.55" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s5" points="3.7,12.9 8.9,11.9 9.2,18.2 4.8,15.6" fill="url(#mhhTessC_${uid})" fill-opacity="0.88" stroke="#a5f3fc" stroke-width="0.56" stroke-linejoin="round"/>` +
-      `<polygon class="mhh-tess-s6" points="11.0,11.9 16.1,13.8 11.1,18.3" fill="url(#mhhTessC_${uid})" stroke="#ddd6fe" stroke-width="0.56" stroke-linejoin="round"/>` +
-      `<g class="mhh-tess-splinters">` +
-      `<polygon points="1.2,3.3 2.6,2.5 2.2,4.1" fill="#67e8f9"/>` +
-      `<polygon points="17.4,15.2 18.9,15.9 17.7,17.1" fill="#a78bfa"/>` +
+      `<path class="mhh-tess-flow-line" d="M2.2 19.4C7.2 18.2 8.4 7.2 12.8 11.6C16.4 15.2 17.8 6.2 21.8 3.4" stroke="url(#mhhTessFlow_${uid})" stroke-width="0.68" stroke-linecap="round"/>` +
+      `<path class="mhh-tess-flow-line-alt" d="M3.6 8.4C8.8 5.8 14.6 18.2 20.4 14.6" stroke="url(#mhhTessFlow_${uid})" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<g class="mhh-tess-vortex">` +
+      `<polygon class="mhh-tess-s1" points="6.4,8.2 10.7,6.2 8.7,8.9" fill="url(#mhhTessA_${uid})" stroke="#e0f2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s2" points="13.8,6.5 17.6,9.4 14.5,9.3" fill="url(#mhhTessB_${uid})" stroke="#e0f2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s3" points="15.3,12.7 17.3,16.7 14.1,14.5" fill="url(#mhhTessC_${uid})" stroke="#c7d2fe" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s4" points="6.5,13.8 10.0,15.6 7.3,17.2" fill="url(#mhhTessA_${uid})" stroke="#a5f3fc" stroke-width="0.22" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s5" points="10.6,11.1 13.5,10.1 12.0,12.4" fill="#f0f9ff"/>` +
       `</g>` +
+      `<g class="mhh-tess-plume">` +
+      `<polygon class="mhh-tess-s6" points="16.8,2.8 21.3,1.5 18.4,5.1" fill="url(#mhhTessB_${uid})" stroke="#ffffff" stroke-width="0.2" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s7" points="19.2,6.8 22.7,5.8 20.6,8.7" fill="url(#mhhTessA_${uid})"/>` +
+      `<polygon class="mhh-tess-s8" points="10.1,1.5 13.5,2.8 11.0,4.1" fill="#bae6fd"/>` +
+      `<polygon class="mhh-tess-s9" points="2.7,18.9 7.0,17.2 4.8,20.7" fill="url(#mhhTessC_${uid})" stroke="#a5f3fc" stroke-width="0.2" stroke-linejoin="round"/>` +
+      `<polygon class="mhh-tess-s10" points="1.5,14.2 5.0,13.2 3.3,15.9" fill="url(#mhhTessC_${uid})"/>` +
+      `</g>` +
+      `<g class="mhh-tess-splinters">` +
+      `<polygon class="mhh-tess-m1" points="21.3,3.7 23.3,4.3 21.9,5.7" fill="#ffffff"/>` +
+      `<polygon class="mhh-tess-m2" points="3.1,4.8 5.4,4.0 4.3,6.1" fill="#67e8f9"/>` +
+      `<polygon class="mhh-tess-m3" points="1.3,9.6 3.6,8.8 2.5,10.9" fill="#a5f3fc"/>` +
+      `<polygon class="mhh-tess-m4" points="16.2,18.6 18.6,19.4 16.9,21.0" fill="#c4b5fd"/>` +
+      `<polygon class="mhh-tess-m5" points="10.3,20.2 12.7,21.1 11.1,22.5" fill="#5eead4"/>` +
+      `<polygon class="mhh-tess-m6" points="20.1,11.8 22.3,12.6 20.7,14.0" fill="#a78bfa"/>` +
       `</g>` +
       `</svg>`
     );
@@ -17179,7 +17391,7 @@
         const afterOpen = s[i + 1] || "";
         if (afterOpen >= "0" && afterOpen <= "9") {
           const currencyMatch =
-            /^\$[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?(?:[kKmMbB]\b)?(?=\s+(?![+\-*/=<>^_\\$])|[，。、；：！？,.;:!?)}\]\u4e00-\u9fa5]|$)/.exec(
+            /^\$[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?(?:[kKmMbB]\b)?(?=\s+(?![+\-*/=<>^_\\$])|[\uff0c\u3002\u3001\uff1b\uff1a\uff01\uff1f,.;:!?)}\]\u4e00-\u9fa5]|$)/.exec(
               s.slice(i, Math.min(n, i + 40))
             );
           if (currencyMatch) {
@@ -17892,7 +18104,7 @@
     const effectiveFast =
       modelOpts.fastMode !== undefined ? Boolean(modelOpts.fastMode) : isCurrentVendorFast(targetHarness);
     const attBlock = formatAttachmentsPromptSection(attachedItems);
-    const combinedFollowUp = [attBlock, String(followUpText || "").trim()].filter(Boolean).join("\n\n");
+    const combinedFollowUp = [String(followUpText || "").trim(), attBlock].filter(Boolean).join("\n\n");
     const delivery =
       explicitDelivery === "draft" || explicitDelivery === "send"
         ? explicitDelivery
@@ -19126,19 +19338,49 @@
   // [ZH] 原地会话流式执行注册表：在当前历史对话舞台内原地发送、实时渲染思维链与回复流，绝不关闭检视器或跳往空白原生聊天页
   // [EN] In-place inspector turn streaming registry: stream CoT, tool pills & Markdown replies right inside `.mhh-ti-stream` without ever closing `#mhh-orca-thread-inspector`
   const activeInspectorStreamsBySessionKey = new Map();
+  const sessionWorktreeOverrideByKey = new Map();
+  const locallyAbortedSessionUntilByKey = new Map();
+  let activeComposerWorktreeSyncFn = null;
   const SEND_UP_ARROW_SVG = `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`;
   const STOP_SQUARE_SVG = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>`;
+
+  function buildWorktreeBranchSvg() {
+    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.8" r="1.7"/><circle cx="4.5" cy="12.2" r="1.7"/><circle cx="11.5" cy="5.8" r="1.7"/><path d="M4.5 5.5v5"/><path d="M11.5 7.5c0 2.2-1.6 3-7 3"/></svg>`;
+  }
+
+  function resolveEffectiveSessionProjectPath(sessKey, actObj = null) {
+    const ov = sessKey ? sessionWorktreeOverrideByKey.get(sessKey) : "";
+    return normalizePosix(ov || actObj?.projectPath || "");
+  }
+
+  function applySessionWorktreeOverrideToAct(sessKey, actObj) {
+    if (!sessKey || !actObj || typeof actObj !== "object") return actObj;
+    const ov = sessionWorktreeOverrideByKey.get(sessKey);
+    if (ov) {
+      actObj.projectPath = ov;
+      const hitProj = hubProjectsMeta.find(
+        (p) => p?.path && normalizePosix(p.path).toLowerCase() === normalizePosix(ov).toLowerCase()
+      );
+      if (hitProj?.name) actObj.projectName = hitProj.name;
+    }
+    return actObj;
+  }
 
   function isSessionCurrentlyBusy(sessKey, actObj = null) {
     const inPlace = activeInspectorStreamsBySessionKey.get(sessKey);
     if (inPlace && !inPlace.finished) return true;
+    const abortGraceUntil = locallyAbortedSessionUntilByKey.get(sessKey) || 0;
+    if (abortGraceUntil > Date.now()) return false;
     const hit = findLiveSessionRecordByKey(sessKey);
-    if (hit?.session?.livePaneState === "working") return true;
+    if (hit?.session?.livePaneState === "working") {
+      const hitUpd = Number(hit.session.updatedAt) || 0;
+      if (hitUpd > 0 && Date.now() - hitUpd < 120000) return true;
+    }
     const turns = Array.isArray(actObj?.turns) ? actObj.turns : [];
     const tailTurn = turns.length > 0 ? turns[turns.length - 1] : null;
     if (tailTurn && tailTurn.role !== "user" && tailTurn.isThinkingOnly) {
       const ts = tailTurn.timestamp ? Date.parse(tailTurn.timestamp) : 0;
-      if (!ts || Date.now() - ts < 30000) return true;
+      if (ts > 0 && Date.now() - ts < 20000) return true;
     }
     return false;
   }
@@ -19265,22 +19507,47 @@
     return true;
   }
 
-  function setInspectorSendBtnState(sendBtn, isStreaming, stopBtn = null) {
+  // Single Smart Morphing Primary Action Button:
+  // - Idle: Send (up-arrow)
+  // - Running + empty composer: Stop (red square)
+  // - Running + typed text or pending attachments: Queue/Send follow-up (up-arrow)
+  function setInspectorSendBtnState(sendBtn, isStreaming, stopBtn = null, explicitHasDraft = undefined) {
     if (stopBtn instanceof HTMLElement) {
-      stopBtn.hidden = !isStreaming;
+      stopBtn.hidden = true;
     }
     if (!sendBtn) return;
-    sendBtn.classList.remove("is-streaming-stop");
-    if (isStreaming) {
+    let hasDraft = false;
+    if (typeof explicitHasDraft === "boolean") {
+      hasDraft = explicitHasDraft;
+    } else {
+      const hostCard = sendBtn.closest(".mhh-ti-card");
+      const taEl = hostCard?.querySelector(".mhh-ti-textarea");
+      const attEl = hostCard?.querySelector(".mhh-ti-attachments");
+      hasDraft = Boolean(
+        (taEl && String(taEl.value || "").trim().length > 0) ||
+          (attEl && !attEl.hidden && attEl.children.length > 0)
+      );
+    }
+    if (isStreaming && !hasDraft) {
+      sendBtn.dataset.actionMode = "stop";
+      sendBtn.classList.add("is-streaming-stop");
+      sendBtn.classList.remove("is-queue-mode");
+      sendBtn.title = L("\u505c\u6b62\u5f53\u524d\u751f\u6210 (Esc)", "Stop current generation (Esc)");
+      sendBtn.setAttribute("aria-label", L("\u505c\u6b62", "Stop"));
+      sendBtn.innerHTML = STOP_SQUARE_SVG;
+    } else if (isStreaming && hasDraft) {
+      sendBtn.dataset.actionMode = "queue";
+      sendBtn.classList.remove("is-streaming-stop");
       sendBtn.classList.add("is-queue-mode");
       sendBtn.title = L(
-        "\u52a0\u5165\u5f85\u529e\u961f\u5217\uff08Enter · \u672c\u8f6e\u7ed3\u675f\u81ea\u52a8\u63a5\u7eed\uff09",
-        "Queue follow-up demand (Enter · auto-runs next)"
+        "\u53d1\u9001\u540e\u7eed\u6307\u4ee4\u81f3\u5f53\u524d\u8fd0\u884c\u4f1a\u8bdd (Enter) \u00b7 \u6e05\u7a7a\u8f93\u5165\u6216\u6309 Esc \u505c\u6b62\u5f53\u524d\u751f\u6210",
+        "Send follow-up into running session (Enter) \u00b7 Clear input or press Esc to Stop"
       );
       sendBtn.setAttribute("aria-label", L("\u52a0\u5165\u961f\u5217", "Queue"));
       sendBtn.innerHTML = SEND_UP_ARROW_SVG;
     } else {
-      sendBtn.classList.remove("is-queue-mode");
+      sendBtn.dataset.actionMode = "send";
+      sendBtn.classList.remove("is-streaming-stop", "is-queue-mode");
       sendBtn.title = L("\u53d1\u9001\u6d88\u606f\uff08Enter\uff09", "Send message (Enter)");
       sendBtn.setAttribute("aria-label", L("\u53d1\u9001", "Send"));
       sendBtn.innerHTML = SEND_UP_ARROW_SVG;
@@ -19359,10 +19626,14 @@
           sourceHarness: item.harness,
           sessionId: item.sessionId,
           targetHarness,
-          projectPath: item.projectPath || "",
+          projectPath:
+            sessionWorktreeOverrideByKey.get(sessKey) ||
+            item.projectPath ||
+            resolveEffectiveSessionProjectPath(sessKey, activeInspectedConversation) ||
+            "",
           projectName: item.projectName || "",
           title: findLiveSessionRecordByKey(sessKey)?.session?.title || "",
-          prompt: [formatAttachmentsPromptSection(item.attachments || []), item.prompt].filter(Boolean).join("\n\n"),
+          prompt: [String(item.prompt || "").trim(), formatAttachmentsPromptSection(item.attachments || [])].filter(Boolean).join("\n\n"),
           displayPrompt: item.displayPrompt || item.prompt,
           modelId: modelObj.id,
           thinkingEffort: effortObj.id,
@@ -19509,7 +19780,7 @@
   }) {
     const cleanText = String(text || "").trim();
     const attBlock = formatAttachmentsPromptSection(attachedItems);
-    const fullPrompt = [attBlock, cleanText].filter(Boolean).join("\n\n");
+    const fullPrompt = [cleanText, attBlock].filter(Boolean).join("\n\n");
     if (!fullPrompt) {
       ta?.focus();
       return false;
@@ -19633,14 +19904,35 @@
       }
     };
 
+    const streamStartedAt = Date.now();
     const streamRecord = {
       requestId,
       sessKey,
       assistantTurnObj,
+      startedAt: streamStartedAt,
       finished: false,
       rebindDom(nextRefs) {
         liveRefs = { ...liveRefs, ...nextRefs };
         setInspectorSendBtnState(liveRefs.sendBtn, !this.finished, liveRefs.stopBtn);
+      },
+      settleOrphaned() {
+        if (this.finished) return;
+        assistantTurnObj.isThinkingOnly = false;
+        latestDonePhase = "done";
+        if (streamFlushRaf) {
+          window.cancelAnimationFrame(streamFlushRaf);
+          streamFlushRaf = 0;
+        }
+        flushStreamDomNow();
+        this.finished = true;
+        activeInspectorStreamsBySessionKey.delete(sessKey);
+        renderUnifiedSidebarTree();
+        setInspectorSendBtnState(liveRefs.sendBtn, false, liveRefs.stopBtn);
+        activeDemandOrchestratorRefresh?.();
+        window.setTimeout(() => {
+          requestActiveInspectorLiveSync({ immediate: true });
+          void maybeAutoDrainSessionQueue(sessKey);
+        }, 80);
       },
       applyPacket(pkt) {
         if (!pkt || this.finished) return;
@@ -19732,6 +20024,7 @@
         }
       },
     };
+    locallyAbortedSessionUntilByKey.delete(sessKey);
     activeInspectorStreamsBySessionKey.set(sessKey, streamRecord);
     renderUnifiedSidebarTree();
 
@@ -19744,7 +20037,7 @@
           sourceHarness: act.harness,
           sessionId: act.sessionId,
           targetHarness,
-          projectPath: act.projectPath || "",
+          projectPath: resolveEffectiveSessionProjectPath(sessKey, act),
           projectName: act.projectName || "",
           title: act.title || "",
           filePath: act.filePath || "",
@@ -19760,16 +20053,22 @@
       const startedMsg = Array.isArray(res?.messages)
         ? res.messages.find((m) => m && m.type === "inspectorTurnStarted")
         : null;
-      if (startedMsg && startedMsg.ok === false && !streamRecord.finished) {
+      if ((!res || !startedMsg || startedMsg.ok === false) && !streamRecord.finished) {
         streamRecord.applyPacket({
           requestId,
           sessionKey: sessKey,
           phase: "error",
-          error: startedMsg.error || L("\u65e0\u6cd5\u542f\u52a8\u6a21\u578b\u8fdb\u7a0b", "Failed to start agent CLI"),
+          error:
+            startedMsg?.error ||
+            L(
+              "\u672c\u5730\u5f15\u64ce\u8fde\u63a5\u6682\u672a\u5c31\u7eea\uff0c\u5df2\u4e3a\u60a8\u6062\u590d\u8f93\u5165\u8349\u7a3f",
+              "Local Hub engine unavailable; your draft has been restored."
+            ),
         });
       } else if (!streamRecord.finished) {
-        // [ZH] 当 SSE 未启用或休眠重连瞬断时自动启用轻量轮询兜底，确保流式思维链与最终回复 100% 落入当前气泡
-        // [EN] Lightweight fallback status poll when SSE is disabled or momentarily reconnecting so streaming replies never stall
+        // [ZH] 轻量状态轮询兜底：若网关热重启后旧 requestId 已结束或不存在（`!running && !snapshot`），自动释放孤儿锁并同步落盘历史，彻底杜绝会话永久卡在运行态
+        // [EN] Fallback status poll with orphan-lock auto-healing when host restarts or turn expires (`!running && !snapshot`)
+        let pollErrStreak = 0;
         const pollIfNeeded = async () => {
           if (disposed || streamRecord.finished) return;
           const sseHealthy = Boolean(es && es.readyState === 1);
@@ -19777,20 +20076,40 @@
             const pRes = await invokeGatewayRpc(
               "hub.sidebarMessage",
               { type: "pollInspectorTurn", requestId },
-              "sidebar"
+              "sidebar",
+              { silent: true }
             );
-            const stMsg = Array.isArray(pRes?.messages)
-              ? pRes.messages.find((m) => m && m.type === "inspectorTurnStatus")
-              : null;
-            if (stMsg?.snapshot && !streamRecord.finished) {
-              streamRecord.applyPacket(stMsg.snapshot);
+            if (!pRes) {
+              pollErrStreak += 1;
+              if (pollErrStreak >= 12 && Date.now() - streamStartedAt > 12000) {
+                streamRecord.settleOrphaned();
+                return;
+              }
+            } else {
+              pollErrStreak = 0;
+              const stMsg = Array.isArray(pRes?.messages)
+                ? pRes.messages.find((m) => m && m.type === "inspectorTurnStatus")
+                : null;
+              if (stMsg?.snapshot && !streamRecord.finished) {
+                streamRecord.applyPacket(stMsg.snapshot);
+                if (stMsg.running === false && !streamRecord.finished) {
+                  streamRecord.settleOrphaned();
+                  return;
+                }
+              } else if (stMsg && stMsg.running === false && !stMsg.snapshot && Date.now() - streamStartedAt > 2400) {
+                streamRecord.settleOrphaned();
+                return;
+              }
             }
-          } catch {}
+          } catch {
+            pollErrStreak += 1;
+          }
           if (!streamRecord.finished) {
-            window.setTimeout(pollIfNeeded, sseHealthy ? 750 : 90);
+            const nextDelay = pollErrStreak > 0 ? Math.min(2500, 350 * pollErrStreak) : sseHealthy ? 750 : 140;
+            window.setTimeout(pollIfNeeded, nextDelay);
           }
         };
-        window.setTimeout(pollIfNeeded, es && es.readyState === 1 ? 650 : 50);
+        window.setTimeout(pollIfNeeded, es && es.readyState === 1 ? 650 : 90);
       }
     } catch (err) {
       if (!streamRecord.finished) {
@@ -20601,9 +20920,214 @@
     quietSep.className = "mhh-ti-quiet-sep";
     quietSep.setAttribute("aria-hidden", "true");
 
+    // Top-of-Composer Floating Context Strip: Worktree Selector + Local/Cloud Execution Target
+    const cardTopStrip = document.createElement("div");
+    cardTopStrip.className = "mhh-ti-card-top-strip";
+
+    const worktreeTopBtn = document.createElement("button");
+    worktreeTopBtn.type = "button";
+    worktreeTopBtn.className = "mhh-ti-top-pill";
+    worktreeTopBtn.dataset.composerAction = "worktree-picker";
+
+    const cleanBranchLabel = (rawBr = "") =>
+      String(rawBr || "")
+        .trim()
+        .replace(/^refs\/heads\//i, "")
+        .replace(/^refs\/remotes\//i, "");
+
+    const collectAvailableWorktreesForComposer = async () => {
+      const activePath = normalizePosix(sessionWorktreeOverrideByKey.get(sessKey) || act.projectPath || "");
+      const normActive = activePath.toLowerCase();
+      const matchedProj =
+        hubProjectsMeta.find((p) => p?.path && normalizePosix(p.path).toLowerCase() === normActive) ||
+        hubProjectsMeta.find(
+          (p) =>
+            p?.repoFamilyRoot &&
+            activePath &&
+            normActive.startsWith(normalizePosix(p.repoFamilyRoot).toLowerCase())
+        ) ||
+        null;
+      const familyRoot = normalizePosix(matchedProj?.repoFamilyRoot || activePath).toLowerCase();
+      const repoId = String(matchedProj?.orcaRepoId || "");
+      const seenPaths = new Set();
+      const entries = [];
+      const pushWt = (wtPath, branch = "", displayName = "", orcaWtId = "", isWorktree = false) => {
+        const cleanP = normalizePosix(wtPath);
+        if (!cleanP) return;
+        const lowP = cleanP.toLowerCase();
+        if (seenPaths.has(lowP)) return;
+        seenPaths.add(lowP);
+        entries.push({
+          path: cleanP,
+          branch: cleanBranchLabel(branch),
+          name: displayName || cleanP.split("/").pop() || cleanP,
+          orcaWtId: orcaWtId || "",
+          isWorktree: Boolean(isWorktree),
+        });
+      };
+
+      try {
+        const bridge = await resolveOrcaRendererBridge();
+        const st = bridge.mainStore?.getState?.();
+        if (st?.worktreesByRepo) {
+          for (const [rid, list] of Object.entries(st.worktreesByRepo)) {
+            for (const w of Array.isArray(list) ? list : []) {
+              if (!w?.path) continue;
+              const lowW = normalizePosix(w.path).toLowerCase();
+              const belongs =
+                (repoId && rid === repoId) ||
+                (familyRoot && (lowW === familyRoot || lowW.startsWith(familyRoot + "-") || lowW.startsWith(familyRoot + "/"))) ||
+                !activePath;
+              if (belongs) {
+                pushWt(w.path, w.branch || "", w.displayName || w.name || "", w.id || "", lowW !== familyRoot);
+              }
+            }
+          }
+        }
+      } catch {}
+
+      for (const p of hubProjectsMeta) {
+        if (!p?.path) continue;
+        const lowP = normalizePosix(p.path).toLowerCase();
+        const lowFam = normalizePosix(p.repoFamilyRoot || "").toLowerCase();
+        const belongs =
+          (repoId && p.orcaRepoId === repoId) ||
+          (familyRoot && (lowP === familyRoot || lowFam === familyRoot)) ||
+          !activePath;
+        if (belongs) {
+          pushWt(p.path, p.branch || "", p.name || "", "", Boolean(p.isGitWorktree));
+          for (const gw of Array.isArray(p.worktrees) ? p.worktrees : []) {
+            if (gw?.path) pushWt(gw.path, gw.branch || "", gw.branch || gw.path.split("/").pop(), "", !gw.isMain);
+          }
+        }
+      }
+
+      if (activePath && entries.length === 0) {
+        pushWt(
+          activePath,
+          matchedProj?.branch || hubFocusedGitRadar?.branch || "",
+          act.projectName || activePath.split("/").pop(),
+          "",
+          Boolean(matchedProj?.isGitWorktree)
+        );
+      }
+      return { activePath, familyRoot, repoId, entries };
+    };
+
+    const syncWorktreeTopBtn = () => {
+      const curPath = normalizePosix(sessionWorktreeOverrideByKey.get(sessKey) || act.projectPath || "");
+      if (curPath && act.projectPath !== curPath) {
+        act.projectPath = curPath;
+      }
+      const lowCur = curPath.toLowerCase();
+      const hitProj = curPath
+        ? hubProjectsMeta.find((p) => p?.path && normalizePosix(p.path).toLowerCase() === lowCur)
+        : null;
+      const br = cleanBranchLabel(hitProj?.branch || (lowCur === normalizePosix(hubFocusedProjectPath).toLowerCase() ? hubFocusedGitRadar?.branch : "") || "");
+      const folderName = hitProj?.name || (curPath ? curPath.split("/").pop() : "");
+      const isLinkedWt = Boolean(
+        hitProj?.isGitWorktree ||
+          (hitProj?.repoFamilyRoot && normalizePosix(hitProj.repoFamilyRoot).toLowerCase() !== lowCur)
+      );
+      worktreeTopBtn.classList.toggle("is-worktree-linked", isLinkedWt);
+      const pillText = !curPath
+        ? L("\u9009\u62e9 Worktree", "Select Worktree")
+        : br && folderName && br.toLowerCase() !== folderName.toLowerCase()
+          ? `${folderName} \u00b7 ${br}`
+          : br || folderName;
+      worktreeTopBtn.replaceChildren();
+      worktreeTopBtn.insertAdjacentHTML("beforeend", buildWorktreeBranchSvg());
+      const wtSpan = document.createElement("span");
+      wtSpan.textContent = pillText;
+      const wtCaret = document.createElement("span");
+      wtCaret.className = "mhh-ti-quiet-caret";
+      wtCaret.textContent = "\u25be";
+      worktreeTopBtn.append(wtSpan, wtCaret);
+      worktreeTopBtn.title = curPath
+        ? L(
+            `\u5f53\u524d\u5de5\u4f5c\u6811: ${pillText}\n${curPath}\n\u70b9\u51fb\u5207\u6362\u6216\u65b0\u5efa Git Worktree`,
+            `Worktree: ${pillText}\n${curPath}\nClick to switch or create Git Worktree`
+          )
+        : L("\u7ed1\u5b9a\u6216\u65b0\u5efa Git Worktree", "Bind or create a Git Worktree");
+    };
+    syncWorktreeTopBtn();
+    activeComposerWorktreeSyncFn = () => {
+      syncWorktreeTopBtn();
+      syncQuietFilesBtn((activeInspectedConversation || act)?.files || []);
+    };
+
+    worktreeTopBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const anchorEvent = {
+        type: "click",
+        currentTarget: worktreeTopBtn,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        preventDefault() {},
+        stopPropagation() {},
+      };
+      void (async () => {
+        const { activePath, entries } = await collectAvailableWorktreesForComposer();
+        const lowActive = activePath.toLowerCase();
+        const menuItems = entries.slice(0, 14).map((wt) => {
+          const isCur = wt.path.toLowerCase() === lowActive;
+          const lbl =
+            wt.branch && wt.name && wt.branch.toLowerCase() !== wt.name.toLowerCase()
+              ? `${wt.name} \u00b7 ${wt.branch}`
+              : wt.branch || wt.name;
+          return {
+            glyph: isCur ? "\u2713" : "\u2442",
+            label: lbl,
+            hint: wt.isWorktree ? "Worktree" : wt.branch || "Main",
+            onClick: () => {
+              sessionWorktreeOverrideByKey.set(sessKey, wt.path);
+              act.projectPath = wt.path;
+              act.projectName = wt.name;
+              syncWorktreeTopBtn();
+              syncQuietFilesBtn(act.files || []);
+              if (wt.orcaWtId) {
+                void resolveOrcaRendererBridge().then((b) => {
+                  try {
+                    b.mainStore?.getState?.()?.setActiveWorktree?.(wt.orcaWtId);
+                  } catch {}
+                });
+              }
+              window.setTimeout(() => triggerSessionWarmPipePrewarm(), 40);
+              showTopToast(
+                L(`\u2442 \u5df2\u5207\u6362\u5de5\u4f5c\u6811\u81f3 ${lbl}`, `\u2442 Switched worktree to ${lbl}`)
+              );
+            },
+          };
+        });
+        const baseRepoPath = activePath || hubFocusedProjectPath || entries[0]?.path || "";
+        if (baseRepoPath) {
+          if (menuItems.length > 0) menuItems.push({ separator: true });
+          menuItems.push({
+            glyph: "+",
+            label: L("\u65b0\u5efa Worktree\u2026", "New Worktree\u2026"),
+            hint: "git worktree",
+            onClick: () => {
+              void invokeGatewayRpc(
+                "hub.sidebarMessage",
+                {
+                  type: "createComposerWorktree",
+                  repoRoot: baseRepoPath,
+                  harness: chosenHarness,
+                  sessionKey: sessKey,
+                  lang: isOrcaZh() ? "zh" : "en",
+                },
+                "sidebar"
+              );
+            },
+          });
+        }
+        openFloatingContextMenu(anchorEvent, "", menuItems);
+      })();
+    });
+
     const quietRuntimeBtn = document.createElement("button");
     quietRuntimeBtn.type = "button";
-    quietRuntimeBtn.className = "mhh-ti-quiet-btn";
+    quietRuntimeBtn.className = "mhh-ti-top-pill";
     quietRuntimeBtn.dataset.composerAction = "runtime-target";
     const syncQuietRuntimeBtn = () => {
       const matchedHost = cachedOrcaRuntimeHosts.find((h) => h.id === composerExecutionTarget);
@@ -20754,7 +21278,7 @@
     quietFilesBtn.dataset.openSessionExplorer = sessKey;
     const syncQuietFilesBtn = (filesArr) => {
       const list = Array.isArray(filesArr) ? filesArr : [];
-      const curProjPath = (activeInspectedConversation || act)?.projectPath || "";
+      const curProjPath = resolveEffectiveSessionProjectPath(sessKey, activeInspectedConversation || act);
       const folderOrSemanticName = deriveSessionFilesDisplayLabel(list, curProjPath);
       quietFilesBtn.hidden = !folderOrSemanticName;
       quietFilesBtn.replaceChildren();
@@ -20771,19 +21295,20 @@
     quietFilesBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const curAct = activeInspectedConversation || act;
-      if (Array.isArray(curAct.files) && curAct.files.length > 0) {
+      const effProjPath = resolveEffectiveSessionProjectPath(sessKey, curAct);
+      if (Array.isArray(curAct.files) && curAct.files.length > 0 && !sessionWorktreeOverrideByKey.has(sessKey)) {
         void openSessionFilesInRightExplorer(
           {
             id: curAct.sessionId,
             harness: curAct.harness,
             title: curAct.title,
-            projectPath: curAct.projectPath,
+            projectPath: effProjPath,
             files: curAct.files,
           },
-          curAct.projectPath || ""
+          effProjPath
         );
-      } else if (curAct.projectPath) {
-        void openProjectInOrcaRightPanel(curAct.projectPath, "explorer");
+      } else if (effProjPath) {
+        void openProjectInOrcaRightPanel(effProjPath, "explorer");
       }
     });
 
@@ -20823,12 +21348,13 @@
     activeComposerTermBtn = quietTermBtn;
     composerTerminalToggleBtns.add(quietTermBtn);
 
+    cardTopStrip.append(worktreeTopBtn, quietRuntimeBtn);
+
     toolsLeft.append(
       hiddenFileInput,
       addPlusBtn,
       modelEffortBtn,
       quietSep,
-      quietRuntimeBtn,
       quietPermBtn,
       quietFilesBtn,
       quietMemBtn,
@@ -20862,6 +21388,8 @@
           ta.value = val;
           draftTextBySessionKey.set(sessKey, val);
           autoResizeTextarea();
+          syncPwcSuggestBar();
+          setInspectorSendBtnState(sendBtn, isSessionCurrentlyBusy(sessKey, act), stopBtn);
         },
         submit: () => {
           submitComposer(ta.value.trim() || (pendingAttachmentsBySessionKey.get(sessKey) || []).length ? "send" : "draft");
@@ -21444,7 +21972,7 @@
           );
           forkBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            const fullForkPrompt = [formatAttachmentsPromptSection(item.attachments || []), item.prompt]
+            const fullForkPrompt = [String(item.prompt || "").trim(), formatAttachmentsPromptSection(item.attachments || [])]
               .filter(Boolean)
               .join("\n\n");
             void invokeGatewayRpc(
@@ -21457,7 +21985,7 @@
                 parentSessionId: act.sessionId,
                 parentTitle: act.title || "",
                 targetHarness: item.targetHarness || chosenHarness,
-                projectPath: act.projectPath || hubFocusedProjectPath || "",
+                projectPath: resolveEffectiveSessionProjectPath(sessKey, act) || hubFocusedProjectPath || "",
                 projectName: act.projectName || hubFocusedProjectName || "",
                 prompt: fullForkPrompt,
                 modelId: item.modelId || resolveCurrentVendorModel(item.targetHarness || chosenHarness).id,
@@ -21543,7 +22071,7 @@
               const wsTarget = resolveOrcaWorkspaceTarget(st, act.projectPath, resolvedWorkspaceId || act.workspaceId);
               if (wsTarget?.id && typeof bridge.launchStructuredNativeChat === "function") {
                 const builtLaunch = buildClientOrcaLaunchChoice(chosenHarness, curModel.id, curEffort.id, curFast);
-                const fullPrompt = [formatAttachmentsPromptSection(attached), text].filter(Boolean).join("\n\n");
+                const fullPrompt = [text, formatAttachmentsPromptSection(attached)].filter(Boolean).join("\n\n");
                 bridge.launchStructuredNativeChat(wsTarget.id, chosenHarness, {
                   requestId: crypto.randomUUID(),
                   executionHostId: matchedRemote.id,
@@ -21582,7 +22110,7 @@
               sessionKey: sessKey,
               harness: act.harness,
               sessionId: act.sessionId,
-              projectPath: act.projectPath || hubFocusedProjectPath || "",
+              projectPath: resolveEffectiveSessionProjectPath(sessKey, act) || hubFocusedProjectPath || "",
               projectName: act.projectName || hubFocusedProjectName || "",
               prompt: text,
               displayPrompt: text,
@@ -21611,7 +22139,18 @@
           autoResizeTextarea();
           renderDemandOrchestratorUi();
           renderUnifiedSidebarTree();
-          if (!isSessionCurrentlyBusy(sessKey, act)) {
+          // 若后端核实该会话实际上已无活跃运行进程且未被外部 IDE 锁占用，立即自动解锁并排空执行本次消息
+          if (enqMsg.actuallyBusy === false && !enqMsg.externallyLocked) {
+            const staleStream = activeInspectorStreamsBySessionKey.get(sessKey);
+            if (staleStream && !staleStream.finished && typeof staleStream.settleOrphaned === "function") {
+              staleStream.settleOrphaned();
+            }
+            const turnsArr = Array.isArray(act?.turns) ? act.turns : [];
+            if (turnsArr.length > 0 && turnsArr[turnsArr.length - 1]?.isThinkingOnly) {
+              turnsArr[turnsArr.length - 1].isThinkingOnly = false;
+            }
+          }
+          if (!isSessionCurrentlyBusy(sessKey, act) || (enqMsg.actuallyBusy === false && !enqMsg.externallyLocked)) {
             void maybeAutoDrainSessionQueue(sessKey);
           }
         })();
@@ -21650,6 +22189,7 @@
       draftTextBySessionKey.set(sessKey, ta.value);
       autoResizeTextarea();
       syncPwcSuggestBar();
+      setInspectorSendBtnState(sendBtn, isSessionCurrentlyBusy(sessKey, act), stopBtn);
       const atMatch = ta.value.slice(0, ta.selectionStart || ta.value.length).match(/(?:^|\s)@([^\s]*)$/);
       if (atMatch) {
         mentionSelectedIndex = 0;
@@ -21712,19 +22252,12 @@
             try {
               const dataUrl = await readImageBlobAsDataUrl(blob);
               if (!dataUrl) continue;
-              const resp = await fetch(`${ORIGIN}/clipboard-attachment`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
-                body: JSON.stringify({
-                  dataUrl,
-                  fileName: blob.name || "screenshot",
-                  mimeType: blob.type || "image/png",
-                }),
+              const info = await postClipboardAttachmentWithRetry({
+                dataUrl,
+                fileName: blob.name || "screenshot",
+                mimeType: blob.type || "image/png",
               });
-              if (resp.ok) {
-                const info = await resp.json();
-                if (info?.ok && info.path) saved.push({ ...info, dataUrl, isImage: true });
-              }
+              if (info?.ok && info.path) saved.push({ ...info, dataUrl, isImage: true });
             } catch {}
           }
           if (saved.length > 0) {
@@ -21767,13 +22300,27 @@
         plusMenu.hidden = true;
         return;
       }
+      if (ev.key === "Escape" && !ta.value.trim()) {
+        const runningStream = activeInspectorStreamsBySessionKey.get(sessKey);
+        if (runningStream && !runningStream.finished) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void invokeGatewayRpc(
+            "hub.sidebarMessage",
+            { type: "abortInspectorTurn", requestId: runningStream.requestId, sessionKey: sessKey },
+            "sidebar"
+          );
+          runningStream.applyPacket({ requestId: runningStream.requestId, sessionKey: sessKey, phase: "aborted" });
+          return;
+        }
+      }
       if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
         submitComposer();
       }
     });
-    stopBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
+    const abortActiveSessionTurnNow = () => {
+      locallyAbortedSessionUntilByKey.set(sessKey, Date.now() + 8000);
       const runningStream = activeInspectorStreamsBySessionKey.get(sessKey);
       if (runningStream && !runningStream.finished) {
         void invokeGatewayRpc(
@@ -21783,17 +22330,50 @@
             requestId: runningStream.requestId,
             sessionKey: sessKey,
           },
-          "sidebar"
+          "sidebar",
+          { silent: true }
         );
+        runningStream.applyPacket({ requestId: runningStream.requestId, sessionKey: sessKey, phase: "aborted" });
+        return true;
       }
+      return false;
+    };
+    stopBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      abortActiveSessionTurnNow();
     });
-    sendBtn.addEventListener("click", () => {
+    sendBtn.addEventListener("click", (ev) => {
+      if (sendBtn.dataset.actionMode === "stop") {
+        ev.stopPropagation();
+        if (!abortActiveSessionTurnNow()) {
+          // 若是外部/残留 busy 态但无本地 streamRecord，直接解锁并刷新状态
+          const turnsArr = Array.isArray(act?.turns) ? act.turns : [];
+          if (turnsArr.length > 0 && turnsArr[turnsArr.length - 1]?.isThinkingOnly) {
+            turnsArr[turnsArr.length - 1].isThinkingOnly = false;
+          }
+          populateLiveExecutionHud(liveHud, null);
+          void invokeGatewayRpc(
+            "hub.sidebarMessage",
+            { type: "abortInspectorTurn", sessionKey: sessKey },
+            "sidebar",
+            { silent: true }
+          );
+          refreshComposerTargetUi();
+        }
+        return;
+      }
       submitComposer();
     });
 
+    card.append(cardTopStrip, attWrap, mentionPop, plusMenu, ta, cardBar);
+    composer.append(jumpLatestBtn, pwcSuggestBar, demandDeck, card);
+    chatCol.appendChild(composer);
+    workbench.append(chatCol, splitResizer, splitPane);
+    threadInspector.appendChild(workbench);
+
     const existingRunningStream = activeInspectorStreamsBySessionKey.get(sessKey);
     if (existingRunningStream && !existingRunningStream.finished) {
-      existingRunningStream.rebindDom({ stream, liveHud, sendBtn, stopBtn, act, resolvedWorkspaceId });
+      existingRunningStream.rebindDom({ stream, liveHud, sendBtn, stopBtn, ta, act, resolvedWorkspaceId });
     }
 
     activeComposerRefreshAttachments = () => {
@@ -21812,11 +22392,6 @@
     renderAttachmentsUi();
     syncPwcSuggestBar();
     renderDemandOrchestratorUi();
-    card.append(attWrap, mentionPop, plusMenu, ta, cardBar);
-    composer.append(jumpLatestBtn, pwcSuggestBar, demandDeck, card);
-    chatCol.appendChild(composer);
-    workbench.append(chatCol, splitResizer, splitPane);
-    threadInspector.appendChild(workbench);
 
     threadInspector.appendChild(turnDiffHoverCardEl);
     // 若重绘会话舞台时模型弹出框正处于打开状态，无缝迁移锚点与回调至新胶囊，杜绝旧锚点悬空跳向左上角
@@ -21856,7 +22431,7 @@
           sourceHarness: act.harness,
           sessionId: act.sessionId,
           targetHarness: chosenHarness,
-          projectPath: act.projectPath || "",
+          projectPath: resolveEffectiveSessionProjectPath(sessKey, act),
           modelId: curModel.id,
           thinkingEffort: curEffort.id,
           fastMode: curFast,
@@ -22026,7 +22601,7 @@
               type: "openSession",
               harness: act.harness,
               sessionId: act.sessionId,
-              projectPath: act.projectPath || "",
+              projectPath: resolveEffectiveSessionProjectPath(sessKey, act),
               silentTail: true,
             },
           }),
@@ -22043,6 +22618,7 @@
           ) {
             const stillStreaming = activeInspectorStreamsBySessionKey.get(sessKey);
             if (!stillStreaming || stillStreaming.finished) {
+              applySessionWorktreeOverrideToAct(sessKey, fresh);
               activeInspectedConversation = fresh;
               sessionPayloadCache.set(sessKey, fresh);
               const freshLiveRunning = fresh.liveTelemetry?.activityState === "running";
@@ -22064,6 +22640,7 @@
 
     activeInspectorPullFn = pullActiveInspectorLiveTail;
     activeInspectorPatchSameSessionFn = (nextAct) => {
+      applySessionWorktreeOverrideToAct(sessKey, nextAct);
       activeInspectedConversation = nextAct;
       sessionPayloadCache.set(sessKey, nextAct);
       titleEl.textContent = nextAct.title || nextAct.sessionId;
@@ -22071,6 +22648,7 @@
       const freshLiveRunning = nextAct.liveTelemetry?.activityState === "running";
       populateLiveExecutionHud(liveHud, resolveEffectiveLiveTelemetry(nextAct));
       syncQuietFilesBtn(nextAct.files);
+      syncWorktreeTopBtn();
       nativeWorkspaceBtn.hidden = !launchedTabBySessionKey.has(sessKey);
       const freshTurns = Array.isArray(nextAct.turns) ? nextAct.turns : [];
       reconcileInspectorTurnsDom(freshTurns, nextAct, freshLiveRunning);
@@ -22457,9 +23035,22 @@
     return false;
   }
 
-  // 通过回环网关调用后端 RPC 并把增量消息回推给对应内嵌视图
-  async function invokeGatewayRpc(name, input, targetSurface = "sidebar") {
-    try {
+  const BACKGROUND_SILENT_RPC_TYPES = new Set([
+    "pollInspectorTurn",
+    "prewarmInspectorTurn",
+    "releaseWarmInspectorTurn",
+    "syncOrcaAccountEnv",
+    "ready",
+    "syncHostUiContext",
+  ]);
+
+  // 通过回环网关调用后端 RPC（对瞬态热重载网络重连自动重试 1 次，且后台轮询绝不弹出 `Failed to fetch` 提示框风暴）
+  async function invokeGatewayRpc(name, input, targetSurface = "sidebar", opts = {}) {
+    const msgType = String(input?.type || "");
+    const isSilentBg = Boolean(
+      opts?.silent || name === "hub.pollState" || BACKGROUND_SILENT_RPC_TYPES.has(msgType)
+    );
+    const sendFetchOnce = async () => {
       const resp = await fetch(`${ORIGIN}/rpc`, {
         method: "POST",
         headers: {
@@ -22469,7 +23060,21 @@
         body: JSON.stringify({ name, input: input || {} }),
       });
       if (!resp.ok) throw new Error(`Gateway RPC ${resp.status}`);
-      const res = await resp.json();
+      return resp.json();
+    };
+    try {
+      let res;
+      try {
+        res = await sendFetchOnce();
+      } catch (firstErr) {
+        const errTxt = String(firstErr?.message || firstErr || "");
+        if (/failed to fetch|networkerror|load failed/i.test(errTxt)) {
+          await new Promise((r) => window.setTimeout(r, 240));
+          res = await sendFetchOnce();
+        } else {
+          throw firstErr;
+        }
+      }
       if (res && typeof res === "object") {
         if (Array.isArray(res.messages) && res.messages.length > 0 && targetSurface === "nexus") {
           try {
@@ -22501,7 +23106,8 @@
             "executeContinuityMerger",
             "importDroppedPathsIntoProject",
             "setEcosystemConsentAndAlign",
-          ].includes(String(input.type || ""))
+            "createComposerWorktree",
+          ].includes(msgType)
         ) {
           lastMetaRenderSig = "";
           void refreshTopbarMeta(true);
@@ -22509,7 +23115,16 @@
       }
       return res;
     } catch (err) {
-      showTopToast(err?.message || "Hub request failed.");
+      if (!isSilentBg) {
+        const rawErr = String(err?.message || "");
+        const friendly = /failed to fetch|networkerror|load failed/i.test(rawErr)
+          ? L(
+              "\u672c\u5730\u5f15\u64ce\u6b63\u5728\u91cd\u8fde\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5",
+              "Reconnecting to local Hub engine, please try again shortly."
+            )
+          : rawErr || "Hub request failed.";
+        showTopToast(friendly);
+      }
       return null;
     }
   }
@@ -24129,22 +24744,174 @@
       }
     } else if (act.kind === "sessionDeletedInOrca") {
       const removedKey = act.sessionKey || (act.harness && act.sessionId ? `${act.harness}:${act.sessionId}` : "");
-      if (removedKey) {
-        sessionPayloadCache.delete(removedKey);
-        launchedTabBySessionKey.delete(removedKey);
-        if (
-          !threadInspector.hidden &&
-          activeInspectedConversation &&
-          `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}` === removedKey
-        ) {
-          closeThreadInspector();
+      const bareSid = String(act.bareSessionId || act.sessionId || "").replace(/^orca-/, "");
+      const targetTabIds = new Set(
+        Array.isArray(act.orcaTabIds) && act.orcaTabIds.length > 0
+          ? act.orcaTabIds
+          : bareSid
+            ? [`structured-agent-session-${bareSid}`]
+            : []
+      );
+      const targetSids = new Set(
+        [act.sessionId, bareSid, bareSid ? `orca-${bareSid}` : "", ...(Array.isArray(act.orcaSessionIds) ? act.orcaSessionIds : [])]
+          .map((x) => String(x || "").trim())
+          .filter(Boolean)
+      );
+      const relatedKeys = new Set(
+        [
+          removedKey,
+          act.harness && bareSid ? `${act.harness}:${bareSid}` : "",
+          act.harness && bareSid ? `${act.harness}:orca-${bareSid}` : "",
+        ].filter(Boolean)
+      );
+      for (const rk of relatedKeys) {
+        const runningStream = activeInspectorStreamsBySessionKey.get(rk);
+        if (runningStream) {
+          runningStream.finished = true;
+          activeInspectorStreamsBySessionKey.delete(rk);
         }
-        if (isNavActive("session", removedKey)) {
+        sessionPayloadCache.delete(rk);
+        launchedTabBySessionKey.delete(rk);
+        sessionWorktreeOverrideByKey.delete(rk);
+        locallyAbortedSessionUntilByKey.delete(rk);
+        draftTextBySessionKey.delete(rk);
+        pendingAttachmentsBySessionKey.delete(rk);
+        delete hubPromptQueuesBySessionKey[rk];
+        if (isNavActive("session", rk)) {
           setSingleActiveNav("", "");
         }
       }
+      if (
+        !threadInspector.hidden &&
+        activeInspectedConversation &&
+        (relatedKeys.has(`${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`) ||
+          targetSids.has(String(activeInspectedConversation.sessionId || "")))
+      ) {
+        closeThreadInspector();
+      }
+      // 乐观移除前端项目与独立会话缓存，并同步关闭 Orca mainStore 中打开的对应原生 agent-session 标签页（彻底阻断渲染层回写复活）
+      for (const proj of hubProjectsMeta) {
+        if (Array.isArray(proj.sessions)) {
+          proj.sessions = proj.sessions.filter(
+            (s) => s && !targetSids.has(String(s.id || "")) && !(s.orcaSessionId && targetSids.has(String(s.orcaSessionId)))
+          );
+          proj.sessionCount = proj.sessions.length;
+        }
+      }
+      hubStandaloneSessions = hubStandaloneSessions.filter(
+        (s) => s && !targetSids.has(String(s.id || "")) && !(s.orcaSessionId && targetSids.has(String(s.orcaSessionId)))
+      );
+      renderUnifiedSidebarTree();
+      void resolveOrcaRendererBridge().then((b) => {
+        const st = b?.mainStore?.getState?.();
+        if (!st) return;
+        const closeFn =
+          typeof st.closeUnifiedTab === "function"
+            ? (tid) => st.closeUnifiedTab(tid, { preserveWorktreeSelection: true, recordInteraction: false })
+            : typeof st.closeTab === "function"
+              ? (tid) => st.closeTab(tid)
+              : null;
+        if (!closeFn) return;
+        for (const tabs of Object.values(st.unifiedTabsByWorktree || {})) {
+          for (const t of Array.isArray(tabs) ? [...tabs] : []) {
+            if (!t?.id) continue;
+            if (
+              targetTabIds.has(t.id) ||
+              (t.entityId && targetSids.has(String(t.entityId))) ||
+              (t.sessionId && targetSids.has(String(t.sessionId))) ||
+              (t.orcaSessionId && targetSids.has(String(t.orcaSessionId)))
+            ) {
+              try {
+                closeFn(t.id);
+              } catch {}
+            }
+          }
+        }
+      });
       lastMetaRenderSig = "";
       void refreshTopbarMeta(true);
+    } else if (act.kind === "sessionRenamedInOrca") {
+      const targetKey = act.sessionKey || (act.harness && act.sessionId ? `${act.harness}:${act.sessionId}` : "");
+      const bareSid = String(act.bareSessionId || act.sessionId || "").replace(/^orca-/, "");
+      const newTitle = String(act.newTitle || "").trim();
+      if (newTitle) {
+        for (const proj of hubProjectsMeta) {
+          for (const s of proj.sessions || []) {
+            if (`${s.harness}:${s.id}` === targetKey || (Boolean(bareSid) && s.orcaSessionId === bareSid)) {
+              s.title = newTitle;
+            }
+          }
+        }
+        for (const s of hubStandaloneSessions) {
+          if (`${s.harness}:${s.id}` === targetKey || (Boolean(bareSid) && s.orcaSessionId === bareSid)) {
+            s.title = newTitle;
+          }
+        }
+        for (const ck of [
+          targetKey,
+          act.harness && bareSid ? `${act.harness}:${bareSid}` : "",
+          act.harness && bareSid ? `${act.harness}:orca-${bareSid}` : "",
+        ]) {
+          if (ck && sessionPayloadCache.has(ck)) {
+            const cached = sessionPayloadCache.get(ck);
+            if (cached && typeof cached === "object") cached.title = newTitle;
+          }
+        }
+        if (
+          activeInspectedConversation &&
+          (`${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}` === targetKey ||
+            (Boolean(bareSid) && String(activeInspectedConversation.sessionId || "").replace(/^orca-/, "") === bareSid))
+        ) {
+          activeInspectedConversation.title = newTitle;
+          const hdrTitle = threadInspector.querySelector(".mhh-ti-title");
+          if (hdrTitle) hdrTitle.textContent = newTitle;
+        }
+        renderUnifiedSidebarTree();
+        void resolveOrcaRendererBridge().then((b) => {
+          const st = b?.mainStore?.getState?.();
+          if (!st || !bareSid) return;
+          for (const tabs of Object.values(st.unifiedTabsByWorktree || {})) {
+            for (const t of Array.isArray(tabs) ? tabs : []) {
+              if (
+                t?.entityId === bareSid ||
+                t?.orcaSessionId === bareSid ||
+                t?.id === `structured-agent-session-${bareSid}`
+              ) {
+                try {
+                  st.setTabCustomLabel?.(t.id, newTitle);
+                } catch {}
+              }
+            }
+          }
+        });
+      }
+      lastMetaRenderSig = "";
+      void refreshTopbarMeta(true);
+    } else if (act.kind === "composerWorktreeCreated") {
+      const wtPath = normalizePosix(act.worktreePath || "");
+      if (wtPath) {
+        const curStageKey = activeInspectedConversation
+          ? `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`
+          : "";
+        const targetKey = act.sessionKey || curStageKey;
+        if (targetKey) {
+          sessionWorktreeOverrideByKey.set(targetKey, wtPath);
+        }
+        if (activeInspectedConversation && (!act.sessionKey || curStageKey === targetKey)) {
+          activeInspectedConversation.projectPath = wtPath;
+          if (act.branch) activeInspectedConversation.projectName = act.branch;
+        }
+        void resolveOrcaRendererBridge().then((b) => {
+          const st = b?.mainStore?.getState?.();
+          try {
+            st?.fetchAllWorktrees?.();
+          } catch {}
+        });
+        lastMetaRenderSig = "";
+        void refreshTopbarMeta(true).then(() => {
+          activeComposerWorktreeSyncFn?.();
+        });
+      }
     } else if (act.kind === "openRightDockedTerminal") {
       setRightDockedTerminalOpen(true, act.projectPath || "", act.projectName || "", act.scope || "");
     } else if (act.kind === "activateWorkspace" || act.kind === "focusTerminal" || act.kind === "revealLiveStage") {
@@ -24844,11 +25611,44 @@
         return;
       }
       if (!threadInspector.hidden) {
-        ev.preventDefault();
+        const openComposerMenu = threadInspector.querySelector(
+          ".mhh-ti-mention-pop:not([hidden]), .mhh-ti-plus-menu:not([hidden])"
+        );
+        if (openComposerMenu instanceof HTMLElement) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          for (const mEl of threadInspector.querySelectorAll(".mhh-ti-mention-pop, .mhh-ti-plus-menu")) {
+            if (mEl instanceof HTMLElement) mEl.hidden = true;
+          }
+          return;
+        }
         if (!turnDiffHoverCardEl.hidden) {
+          ev.preventDefault();
           hideTurnDiffHoverCard();
           return;
         }
+        const curStageKey = activeInspectedConversation
+          ? `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}`
+          : "";
+        const activeStream = curStageKey ? activeInspectorStreamsBySessionKey.get(curStageKey) : null;
+        if (activeStream && !activeStream.finished) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          locallyAbortedSessionUntilByKey.set(curStageKey, Date.now() + 8000);
+          void invokeGatewayRpc(
+            "hub.sidebarMessage",
+            { type: "abortInspectorTurn", requestId: activeStream.requestId, sessionKey: curStageKey },
+            "sidebar",
+            { silent: true }
+          );
+          activeStream.applyPacket({
+            requestId: activeStream.requestId,
+            sessionKey: curStageKey,
+            phase: "aborted",
+          });
+          return;
+        }
+        ev.preventDefault();
         if (typeof activeIsSplitOpenFn === "function" && activeIsSplitOpenFn()) {
           activeCloseSplitFileFn?.();
           return;
@@ -25396,6 +26196,9 @@
         }
       }
     }
+    lastMetaRenderSig = "";
+    void refreshTopbarMeta(true);
+    requestActiveInspectorLiveSync({ immediate: true });
     return true;
   };
 
@@ -25487,6 +26290,7 @@
     activeCloseSplitFileFn = null;
     activeIsSplitOpenFn = null;
     activeDemandOrchestratorRefresh = null;
+    activeComposerWorktreeSyncFn = null;
     if (scheduledTreeRaf) {
       window.cancelAnimationFrame(scheduledTreeRaf);
       scheduledTreeRaf = 0;

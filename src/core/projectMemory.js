@@ -34,7 +34,8 @@ const {
   readProjectTopology, resolveProjectTopologyStorePath, _mutateProjectTopology, remapCustomProjectOnDisk,
   projectBucketLocation,
 } = require("./projectFolderStore");
-const { readFileHeadTailUtf8 } = require("./fileChangeCache");
+const { readFileHeadTailUtf8, statToken } = require("./fileChangeCache");
+const { querySqliteRows, mutateSqlite } = require("./sqlite");
 const { buildLiveSessionOrchestration, discoverMemoryNodes } = require("./sessionMonitor");
 const { collectGitDiff, findGitRoot, resolveMainGitRepoRoot } = require("./gitWorkspace");
 const {
@@ -1497,16 +1498,517 @@ function clearSessionOverride({ harness, sessionId, baseHome = HOME } = {}) {
   const hid = String(harness || "").trim();
   const sid = String(sessionId || "").trim();
   if (!hid || !sid) return false;
-  const sKey = `${hid}:${sid}`;
+  const rawSid = sid.replace(/^orca-/, "");
   return Boolean(
     _mutateProjectTopology(baseHome, (topo) => {
-      if (topo.sessionOverrides && Object.prototype.hasOwnProperty.call(topo.sessionOverrides, sKey)) {
-        delete topo.sessionOverrides[sKey];
-        return true;
+      let changed = false;
+      for (const cand of [sid, rawSid, `orca-${rawSid}`]) {
+        const k = `${hid}:${cand}`;
+        if (topo.sessionOverrides && Object.prototype.hasOwnProperty.call(topo.sessionOverrides, k)) {
+          delete topo.sessionOverrides[k];
+          changed = true;
+        }
       }
-      return false;
+      return changed;
     })
   );
+}
+
+// ============================================================================
+// [ZH] 跨厂商 + Orca 统一会话墓碑与元数据覆盖库（彻底解决 `orca-*` 与双端索引会话增删改查不同步/复活）
+// [EN] Unified Cross-Harness + Orca Session Tombstone & Metadata Override Store
+// ============================================================================
+
+const _deletedTombstoneCache = new Map();
+const _sessionMetaOverrideCache = new Map();
+
+function resolveDeletedSessionsStorePath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "deleted-sessions.json");
+}
+
+function resolveSessionMetaOverridesPath(baseHome = HOME) {
+  return path.join(baseHome || HOME, ".multi-harness-hub", "session-meta-overrides.json");
+}
+
+function resolveOrcaAppDataDirsForCrud(baseHome = HOME, env = process.env) {
+  const effectiveHome = baseHome || HOME;
+  const isRealUserHome = normalizePath(effectiveHome) === normalizePath(HOME);
+  const dirs = [];
+  if (isRealUserHome && env?.ORCA_PRISM_USER_DATA_DIR) dirs.push(env.ORCA_PRISM_USER_DATA_DIR);
+  if (process.platform === "darwin") {
+    const appSup = path.join(effectiveHome, "Library", "Application Support");
+    dirs.push(path.join(appSup, "orca"), path.join(appSup, "Orca"));
+  } else if (process.platform === "win32") {
+    const roam = (isRealUserHome && env?.APPDATA) || path.join(effectiveHome, "AppData", "Roaming");
+    dirs.push(path.join(roam, "orca"), path.join(roam, "Orca"));
+  } else {
+    const xdg = (isRealUserHome && env?.XDG_CONFIG_HOME) || path.join(effectiveHome, ".config");
+    dirs.push(path.join(xdg, "orca"), path.join(xdg, "Orca"));
+  }
+  return [...new Set(dirs.filter((d) => d && fs.existsSync(d)))];
+}
+
+// 读取已永久删除的统一会话墓碑集合（严格按精确完整 ID 与 `harness:id` 匹配，杜绝 Codex UUIDv7 前 8 位时间戳碰撞）
+// Read unified deleted-session tombstones using exact IDs & `harness:id` keys (zero 8-char UUIDv7 window collisions)
+function readDeletedSessionTombstones(baseHome = HOME) {
+  const unifiedFp = resolveDeletedSessionsStorePath(baseHome);
+  const agyFp = path.join(baseHome || HOME, ".multi-harness-hub", "deleted-antigravity-sessions.json");
+  const sig = `${statToken(unifiedFp)}|${statToken(agyFp)}`;
+  const cacheKey = normalizePath(baseHome || HOME);
+  const cached = _deletedTombstoneCache.get(cacheKey);
+  if (cached && cached.sig === sig) return cached.value;
+
+  const ids = new Set();
+  const keys = new Set();
+
+  const ingestId = (raw, harness = "") => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    const bare = clean.replace(/^orca-/, "");
+    for (const v of [clean, bare, bare ? `orca-${bare}` : ""]) {
+      if (!v) continue;
+      ids.add(v);
+      ids.add(v.toLowerCase());
+      if (harness) {
+        keys.add(`${harness}:${v}`);
+        keys.add(`${harness}:${v.toLowerCase()}`);
+      }
+    }
+  };
+
+  for (const fp of [unifiedFp, agyFp]) {
+    if (!fs.existsSync(fp)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+      const rawIds = Array.isArray(parsed?.ids) ? parsed.ids : Array.isArray(parsed) ? parsed : [];
+      for (const item of rawIds) ingestId(item);
+      if (Array.isArray(parsed?.keys)) {
+        for (const k of parsed.keys) {
+          const str = String(k || "").trim();
+          if (!str) continue;
+          keys.add(str);
+          keys.add(str.toLowerCase());
+          const sep = str.indexOf(":");
+          if (sep > 0) ingestId(str.slice(sep + 1), str.slice(0, sep));
+        }
+      }
+    } catch {}
+  }
+
+  const value = { ids, keys };
+  _deletedTombstoneCache.set(cacheKey, { sig, value });
+  return value;
+}
+
+function isSessionTombstoned({ harness = "", sessionId = "", orcaSessionId = "", baseHome = HOME } = {}) {
+  const tomb = readDeletedSessionTombstones(baseHome);
+  const hid = String(harness || "").trim();
+  for (const cand of [sessionId, orcaSessionId]) {
+    const clean = String(cand || "").trim();
+    if (!clean) continue;
+    const bare = clean.replace(/^orca-/, "");
+    const lowClean = clean.toLowerCase();
+    const lowBare = bare.toLowerCase();
+    if (tomb.ids.has(clean) || tomb.ids.has(lowClean) || tomb.ids.has(bare) || tomb.ids.has(lowBare)) {
+      return true;
+    }
+    if (
+      hid &&
+      (tomb.keys.has(`${hid}:${clean}`) ||
+        tomb.keys.has(`${hid}:${lowClean}`) ||
+        tomb.keys.has(`${hid}:${bare}`) ||
+        tomb.keys.has(`${hid}:${lowBare}`))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// 原子持久化已删除会话墓碑（同时覆盖原生 ID 与 `orca-<uuid>`，上限保留 800 条）
+// Atomically persist deleted session tombstones across vendors and Orca domain IDs
+function recordDeletedSessionTombstone({ harness = "", sessionId = "", extraIds = [], baseHome = HOME } = {}) {
+  const hid = String(harness || "").trim();
+  const candidates = [sessionId, ...(Array.isArray(extraIds) ? extraIds : [])]
+    .map((x) => String(x || "").trim())
+    .filter(Boolean);
+  if (candidates.length === 0) return false;
+
+  const fp = resolveDeletedSessionsStorePath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  withFileLockSync(fp, () => {
+    let prevIds = [];
+    let prevKeys = [];
+    if (fs.existsSync(fp)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+        if (Array.isArray(parsed?.ids)) prevIds = parsed.ids;
+        if (Array.isArray(parsed?.keys)) prevKeys = parsed.keys;
+      } catch {}
+    }
+    const nextIds = [];
+    const seenIds = new Set();
+    const pushId = (idStr) => {
+      const c = String(idStr || "").trim();
+      if (!c || seenIds.has(c)) return;
+      seenIds.add(c);
+      nextIds.push(c);
+    };
+    for (const old of prevIds) pushId(old);
+    for (const raw of candidates) {
+      const bare = raw.replace(/^orca-/, "");
+      pushId(bare);
+      pushId(raw);
+    }
+
+    const nextKeys = [];
+    const seenKeys = new Set();
+    const pushKey = (kStr) => {
+      const c = String(kStr || "").trim();
+      if (!c || seenKeys.has(c)) return;
+      seenKeys.add(c);
+      nextKeys.push(c);
+    };
+    for (const oldK of prevKeys) pushKey(oldK);
+    if (hid) {
+      for (const raw of candidates) {
+        const bare = raw.replace(/^orca-/, "");
+        pushKey(`${hid}:${bare}`);
+        pushKey(`${hid}:orca-${bare}`);
+      }
+    }
+
+    atomicWriteTextSync(
+      fp,
+      JSON.stringify(
+        {
+          updatedAt: Date.now(),
+          ids: nextIds.slice(-800),
+          keys: nextKeys.slice(-800),
+        },
+        null,
+        2
+      ) + "\n"
+    );
+  });
+  _deletedTombstoneCache.delete(normalizePath(baseHome || HOME));
+  return true;
+}
+
+// 读取统一会话标题与置顶元数据覆盖表（支持 `orca-*` 会话与离线跨端会话无损改名和置顶）
+// Read unified session title & pin metadata overrides
+function readSessionMetaOverrides(baseHome = HOME) {
+  const fp = resolveSessionMetaOverridesPath(baseHome);
+  const sig = statToken(fp);
+  const cacheKey = normalizePath(baseHome || HOME);
+  if (sig === "0") return {};
+  const cached = _sessionMetaOverrideCache.get(cacheKey);
+  if (cached && cached.sig === sig) return cached.value;
+  let entries = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    if (parsed?.entries && typeof parsed.entries === "object") entries = parsed.entries;
+  } catch {}
+  _sessionMetaOverrideCache.set(cacheKey, { sig, value: entries });
+  return entries;
+}
+
+function getSessionMetaOverride({ harness = "", sessionId = "", orcaSessionId = "", baseHome = HOME } = {}) {
+  const entries = readSessionMetaOverrides(baseHome);
+  const hid = String(harness || "").trim();
+  for (const raw of [sessionId, orcaSessionId]) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    const bare = clean.replace(/^orca-/, "");
+    for (const cand of [clean, bare, `orca-${bare}`]) {
+      const hit = (hid && entries[`${hid}:${cand}`]) || entries[cand];
+      if (hit && typeof hit === "object") return hit;
+    }
+  }
+  return null;
+}
+
+function writeSessionMetaOverride({ harness = "", sessionId = "", patch = {}, baseHome = HOME } = {}) {
+  const hid = String(harness || "").trim();
+  const sid = String(sessionId || "").trim();
+  if (!hid || !sid || !patch || typeof patch !== "object") return false;
+  const bare = sid.replace(/^orca-/, "");
+  const fp = resolveSessionMetaOverridesPath(baseHome);
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  withFileLockSync(fp, () => {
+    let entries = {};
+    if (fs.existsSync(fp)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+        if (parsed?.entries && typeof parsed.entries === "object") entries = { ...parsed.entries };
+      } catch {}
+    }
+    const canonicalKey = `${hid}:${sid}`;
+    const prev = entries[canonicalKey] || entries[`${hid}:${bare}`] || entries[`${hid}:orca-${bare}`] || {};
+    const next = {
+      ...prev,
+      ...(typeof patch.title === "string" && patch.title.trim() ? { title: patch.title.trim() } : {}),
+      ...(typeof patch.pinned === "boolean" ? { pinned: patch.pinned } : {}),
+      ...(typeof patch.archived === "boolean" ? { archived: patch.archived } : {}),
+      updatedAt: Date.now(),
+    };
+    if (patch.title === null) delete next.title;
+    if (patch.pinned === null) delete next.pinned;
+    if (patch.archived === null) delete next.archived;
+    if (Object.keys(next).filter((k) => k !== "updatedAt").length === 0) {
+      delete entries[`${hid}:${bare}`];
+      delete entries[`${hid}:orca-${bare}`];
+    } else {
+      entries[`${hid}:${bare}`] = next;
+      entries[`${hid}:orca-${bare}`] = next;
+    }
+    atomicWriteTextSync(fp, JSON.stringify({ updatedAt: Date.now(), entries }, null, 2) + "\n");
+  });
+  _sessionMetaOverrideCache.delete(normalizePath(baseHome || HOME));
+  return true;
+}
+
+function clearSessionMetaOverride({ harness = "", sessionId = "", extraIds = [], baseHome = HOME } = {}) {
+  const hid = String(harness || "").trim();
+  const fp = resolveSessionMetaOverridesPath(baseHome);
+  if (!fs.existsSync(fp)) return false;
+  let mutated = false;
+  withFileLockSync(fp, () => {
+    let entries = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+      if (parsed?.entries && typeof parsed.entries === "object") entries = { ...parsed.entries };
+    } catch {}
+    for (const raw of [sessionId, ...(Array.isArray(extraIds) ? extraIds : [])]) {
+      const clean = String(raw || "").trim();
+      if (!clean) continue;
+      const bare = clean.replace(/^orca-/, "");
+      for (const k of [`${hid}:${clean}`, `${hid}:${bare}`, `${hid}:orca-${bare}`, clean, bare]) {
+        if (Object.prototype.hasOwnProperty.call(entries, k)) {
+          delete entries[k];
+          mutated = true;
+        }
+      }
+    }
+    if (mutated) {
+      atomicWriteTextSync(fp, JSON.stringify({ updatedAt: Date.now(), entries }, null, 2) + "\n");
+    }
+  });
+  if (mutated) _sessionMetaOverrideCache.delete(normalizePath(baseHome || HOME));
+  return mutated;
+}
+
+// 从 Orca `agent-session-domain.db` 与 `ai-vault/session-search.sqlite` 中彻底清理目标会话及其关联 Tab / Journal / FTS5 索引
+// Purge target session (by native ID or `orca-<uuid>`) across Orca's `agent-session-domain.db` and `ai-vault/session-search.sqlite`
+function purgeOrcaDomainSession({ sessionId = "", baseHome = HOME } = {}) {
+  const clean = String(sessionId || "").trim();
+  const bare = clean.replace(/^orca-/, "");
+  if (!bare) return { ok: false, orcaSessionIds: [], adoptedNativeIds: [], tabIds: [] };
+
+  const orcaSessionIds = new Set();
+  const adoptedNativeIds = new Set();
+  const tabIds = new Set([`structured-agent-session-${bare}`]);
+  if (clean.startsWith("orca-")) orcaSessionIds.add(bare);
+
+  let dbMutated = false;
+  for (const appDir of resolveOrcaAppDataDirsForCrud(baseHome)) {
+    const domainDbPath = path.join(appDir, "agent-session-domain.db");
+    if (fs.existsSync(domainDbPath)) {
+      const matchedRows = querySqliteRows(
+        domainDbPath,
+        "SELECT r.session_id, COALESCE(r.adopted_native_id, '') AS adopted_native_id, COALESCE(t.tab_id, '') AS tab_id FROM agent_session_records r LEFT JOIN agent_session_tabs t ON t.session_id = r.session_id WHERE r.session_id = ? OR r.adopted_native_id = ?",
+        [bare, bare]
+      );
+      for (const row of matchedRows) {
+        if (row?.session_id) {
+          orcaSessionIds.add(String(row.session_id));
+          tabIds.add(`structured-agent-session-${row.session_id}`);
+        }
+        if (row?.adopted_native_id) adoptedNativeIds.add(String(row.adopted_native_id));
+        if (row?.tab_id) tabIds.add(String(row.tab_id));
+      }
+
+      const targetSids = [...new Set([bare, ...orcaSessionIds])].filter(Boolean);
+      if (targetSids.length > 0) {
+        const mutRes = mutateSqlite(
+          domainDbPath,
+          (db) => {
+            const tables = db
+              .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+              .all();
+            let deletedRows = 0;
+            for (const tRow of tables) {
+              const tName = String(tRow?.name || "");
+              if (!/^[A-Za-z0-9_]+$/.test(tName) || tName === "agent_session_records") continue;
+              const cols = db.prepare(`PRAGMA table_info("${tName}")`).all();
+              const colNames = new Set(cols.map((c) => String(c?.name || "")));
+              if (colNames.has("session_id")) {
+                const delStmt = db.prepare(`DELETE FROM "${tName}" WHERE session_id = ?`);
+                for (const sid of targetSids) {
+                  const r = delStmt.run(sid);
+                  deletedRows += Number(r?.changes || 0);
+                }
+              } else if (colNames.has("chat_id")) {
+                const delChat = db.prepare(`DELETE FROM "${tName}" WHERE chat_id = ?`);
+                for (const sid of targetSids) {
+                  const r = delChat.run(sid);
+                  deletedRows += Number(r?.changes || 0);
+                }
+              }
+            }
+            if (tables.some((t) => t?.name === "agent_session_records")) {
+              const delRec = db.prepare("DELETE FROM agent_session_records WHERE session_id = ? OR adopted_native_id = ?");
+              for (const sid of targetSids) {
+                const r = delRec.run(sid, sid);
+                deletedRows += Number(r?.changes || 0);
+              }
+            }
+            return deletedRows;
+          },
+          { foreignKeys: false }
+        );
+        if (mutRes.ok && Number(mutRes.result) > 0) dbMutated = true;
+      }
+    }
+
+    const vaultDbPath = path.join(appDir, "ai-vault", "session-search.sqlite");
+    if (fs.existsSync(vaultDbPath)) {
+      const lookupIds = [...new Set([clean, bare, ...orcaSessionIds, ...adoptedNativeIds])].filter(Boolean);
+      mutateSqlite(
+        vaultDbPath,
+        (db) => {
+          const masterRows = db
+            .prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')")
+            .all();
+          const tables = new Set(masterRows.filter((r) => r.type !== "trigger").map((r) => String(r?.name || "")));
+          const triggers = new Set(masterRows.filter((r) => r.type === "trigger").map((r) => String(r?.name || "")));
+          if (!tables.has("sessions")) return 0;
+          const fileCols = tables.has("files")
+            ? new Set(db.prepare('PRAGMA table_info("files")').all().map((c) => String(c?.name || "")))
+            : new Set();
+          let removed = 0;
+          for (const lid of lookupIds) {
+            const rows = db
+              .prepare("SELECT id, file_path FROM sessions WHERE session_id = ? OR file_path LIKE ?")
+              .all(lid, `%#orca-journal:${lid}%`);
+            for (const sRow of rows) {
+              if (!triggers.has("session_titles_delete") && tables.has("session_titles_fts")) {
+                db.prepare("DELETE FROM session_titles_fts WHERE rowid = ?").run(sRow.id);
+              }
+              db.prepare("DELETE FROM sessions WHERE id = ?").run(sRow.id);
+              if (tables.has("messages") && tables.has("messages_fts") && !triggers.has("messages_ad")) {
+                db.prepare("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_row_id = ?)").run(
+                  sRow.id
+                );
+              }
+              if (tables.has("messages")) {
+                db.prepare("DELETE FROM messages WHERE session_row_id = ?").run(sRow.id);
+              }
+              if (tables.has("files")) {
+                if (fileCols.has("session_row_id")) {
+                  db.prepare("DELETE FROM files WHERE session_row_id = ? OR path = ?").run(sRow.id, sRow.file_path || "");
+                } else if (sRow.file_path) {
+                  db.prepare("DELETE FROM files WHERE path = ?").run(sRow.file_path);
+                }
+              }
+              removed += 1;
+            }
+          }
+          if (removed > 0 && tables.has("meta")) {
+            db.prepare(
+              "INSERT INTO meta(key, value) VALUES ('index_generation', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+            ).run();
+          }
+          return removed;
+        },
+        { foreignKeys: false }
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    dbMutated,
+    orcaSessionIds: [...orcaSessionIds],
+    adoptedNativeIds: [...adoptedNativeIds],
+    tabIds: [...tabIds],
+  };
+}
+
+// 同步更新 Orca `agent-session-domain.db` 与 `ai-vault/session-search.sqlite` 中的会话标题
+// Synchronize renamed conversation title into Orca's domain SQLite & AI Vault FTS index
+function updateOrcaDomainSessionTitle({ sessionId = "", newTitle = "", baseHome = HOME } = {}) {
+  const clean = String(sessionId || "").trim();
+  const bare = clean.replace(/^orca-/, "");
+  const title = String(newTitle || "").trim();
+  if (!bare || !title) return false;
+  let updated = false;
+
+  for (const appDir of resolveOrcaAppDataDirsForCrud(baseHome)) {
+    const linkedIds = new Set([clean, bare]);
+    const domainDbPath = path.join(appDir, "agent-session-domain.db");
+    if (fs.existsSync(domainDbPath)) {
+      const res = mutateSqlite(domainDbPath, (db) => {
+        const rows = db
+          .prepare(
+            "SELECT session_id, COALESCE(adopted_native_id, '') AS adopted_native_id, record_json FROM agent_session_records WHERE session_id = ? OR adopted_native_id = ?"
+          )
+          .all(bare, bare);
+        let cnt = 0;
+        const upd = db.prepare("UPDATE agent_session_records SET record_json = ? WHERE session_id = ?");
+        for (const r of rows) {
+          if (r?.session_id) linkedIds.add(String(r.session_id));
+          if (r?.adopted_native_id) linkedIds.add(String(r.adopted_native_id));
+          try {
+            const parsed = JSON.parse(r.record_json);
+            parsed.conversationName = title;
+            parsed.updatedAt = Math.max(Number(parsed.updatedAt) || 0, Date.now());
+            if (parsed.providerConversationTitle && typeof parsed.providerConversationTitle === "object") {
+              parsed.providerConversationTitle.title = title;
+            }
+            upd.run(JSON.stringify(parsed), r.session_id);
+            cnt += 1;
+          } catch {}
+        }
+        return cnt;
+      });
+      if (res.ok && Number(res.result) > 0) updated = true;
+    }
+
+    const vaultDbPath = path.join(appDir, "ai-vault", "session-search.sqlite");
+    if (fs.existsSync(vaultDbPath)) {
+      mutateSqlite(vaultDbPath, (db) => {
+        const masterRows = db
+          .prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')")
+          .all();
+        const tables = new Set(masterRows.filter((r) => r.type !== "trigger").map((r) => String(r?.name || "")));
+        const triggers = new Set(masterRows.filter((r) => r.type === "trigger").map((r) => String(r?.name || "")));
+        if (!tables.has("sessions")) return 0;
+        let touched = 0;
+        for (const lid of linkedIds) {
+          if (!lid) continue;
+          const rows = db
+            .prepare("SELECT id FROM sessions WHERE session_id = ? OR file_path LIKE ?")
+            .all(lid, `%#orca-journal:${lid}%`);
+          for (const sRow of rows) {
+            db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, sRow.id);
+            if (tables.has("session_titles_fts") && !triggers.has("session_titles_update")) {
+              db.prepare("DELETE FROM session_titles_fts WHERE rowid = ?").run(sRow.id);
+              db.prepare("INSERT INTO session_titles_fts(rowid, title) VALUES (?, ?)").run(sRow.id, title);
+            }
+            touched += 1;
+          }
+        }
+        if (touched > 0 && tables.has("meta")) {
+          db.prepare(
+            "INSERT INTO meta(key, value) VALUES ('index_generation', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+          ).run();
+        }
+        return touched;
+      });
+    }
+  }
+  return updated;
 }
 
 module.exports = {
@@ -1536,4 +2038,15 @@ module.exports = {
   hideProjectInTopology,
   assignSessionToProject,
   clearSessionOverride,
+  resolveDeletedSessionsStorePath,
+  readDeletedSessionTombstones,
+  isSessionTombstoned,
+  recordDeletedSessionTombstone,
+  resolveSessionMetaOverridesPath,
+  readSessionMetaOverrides,
+  getSessionMetaOverride,
+  writeSessionMetaOverride,
+  clearSessionMetaOverride,
+  purgeOrcaDomainSession,
+  updateOrcaDomainSessionTitle,
 };

@@ -835,14 +835,17 @@ async function collectGitDiff({ repoRoot = "", filePaths = [], maxChars = 12000 
 // 规范化任务名为合法简洁的 Git 分支与目录 slug
 // Sanitize user task description into a clean, safe Git branch/folder slug
 function sanitizeBranchSlug(raw) {
-  const cleaned = String(raw || "")
+  const rawSegments = String(raw || "")
     .trim()
     .toLowerCase()
+    .replace(/\.lock(?=\/|$)/g, "")
+    .replace(/\.\.+/g, "-")
     .replace(/[^a-z0-9._/-]+/g, "-")
-    .replace(/\/+/g, "/")
-    .replace(/^-+|-+$/g, "")
-    .replace(/^\/+|\/+$/g, "");
-  return cleaned.slice(0, 48).replace(/-+$/g, "") || `task-${Date.now().toString(36).slice(-5)}`;
+    .split("/")
+    .map((seg) => seg.replace(/^[._-]+|[._-]+$/g, ""))
+    .filter(Boolean);
+  const joined = rawSegments.join("/").slice(0, 48).replace(/[./_-]+$/g, "").replace(/^[./_-]+/g, "");
+  return joined || `task-${Date.now().toString(36).slice(-5)}`;
 }
 
 // 兼容读取项目根目录的 orca.yaml / .orca.yaml shared 列表，免重复配置
@@ -927,9 +930,29 @@ function createIsolatedWorktree({
   const mainRoot = snap?.mainRepoRoot || startRoot;
   const repoName = path.basename(mainRoot) || "repo";
 
+  const trimmedTask = String(taskSlug || "").trim();
+  const hasExactExistingRef = (cand) => {
+    if (!cand || /[\s~^:?*\[\\]|\.\.|\/$|^\/|\.lock$/.test(cand) || cand.startsWith("-")) return "";
+    for (const ref of [`refs/heads/${cand}`, `refs/remotes/origin/${cand}`]) {
+      try {
+        execFileSync(gitBin, ["-C", mainRoot, "show-ref", "--verify", "--quiet", ref], {
+          timeout: 1500,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        return ref;
+      } catch {}
+    }
+    return "";
+  };
+
+  const matchedExistingRef = hasExactExistingRef(trimmedTask);
   const rawSlug = sanitizeBranchSlug(taskSlug);
-  const branch = rawSlug.includes("/") ? rawSlug : `${sanitizeBranchSlug(harnessId)}/${rawSlug}`;
-  const dirLeaf = branch.replace(/\//g, "-");
+  const branch = matchedExistingRef
+    ? trimmedTask
+    : rawSlug.includes("/")
+      ? rawSlug
+      : `${sanitizeBranchSlug(harnessId)}/${rawSlug}`;
+  const dirLeaf = `${repoName}-${branch.replace(/[^A-Za-z0-9._-]+/g, "-")}`.replace(/-+/g, "-");
 
   const wtContainer =
     normalizePath(baseWorktreesDir) ||
@@ -945,21 +968,32 @@ function createIsolatedWorktree({
     return { ok: false, error: err?.message || String(err) };
   }
 
-  // 若同名分支已存在则直接检出该分支，否则基于当前 HEAD 新建分支
-  // Check whether target branch already exists; create with -b if new, else checkout existing branch
-  let branchExists = false;
+  // 若同名本地分支或远程 origin 分支已存在则直接检出跟踪，否则基于当前 HEAD 新建分支
+  // Check whether target local or remote branch already exists; checkout existing or create with -b
+  let localBranchExists = false;
+  let remoteBranchExists = false;
   try {
     execFileSync(gitBin, ["-C", mainRoot, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
       timeout: 1500,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    branchExists = true;
-  } catch {}
+    localBranchExists = true;
+  } catch {
+    try {
+      execFileSync(gitBin, ["-C", mainRoot, "show-ref", "--verify", "--quiet", `refs/remotes/origin/${branch}`], {
+        timeout: 1500,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      remoteBranchExists = true;
+    } catch {}
+  }
 
   try {
-    const args = branchExists
+    const args = localBranchExists
       ? ["-C", mainRoot, "worktree", "add", wtPath, branch]
-      : ["-C", mainRoot, "worktree", "add", "-b", branch, wtPath];
+      : remoteBranchExists
+        ? ["-C", mainRoot, "worktree", "add", "--track", "-b", branch, wtPath, `origin/${branch}`]
+        : ["-C", mainRoot, "worktree", "add", "-b", branch, wtPath];
     execFileSync(gitBin, args, { encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
     return {

@@ -1369,6 +1369,11 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
     (session.harness === "codex" || session.harness === "claude" || !isIdeAntigravity);
 
   const companionPath = resolveInspectorCompanionTurnsPath(session.harness, session.id, baseHome);
+  const altOrcaCompanionPath =
+    session.orcaSessionId && session.id !== `orca-${session.orcaSessionId}`
+      ? resolveInspectorCompanionTurnsPath(session.harness, `orca-${session.orcaSessionId}`, baseHome)
+      : "";
+  const preloadedLen = Array.isArray(session?._preloadedOrcaTurns) ? session._preloadedOrcaTurns.length : -1;
   const rawFilesLen = Array.isArray(session?.files) ? session.files.length : 0;
   const memoKey = [
     session.harness,
@@ -1376,6 +1381,8 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
     resolvedFilePath,
     statFingerprint(resolvedFilePath),
     statFingerprint(companionPath),
+    altOrcaCompanionPath ? statFingerprint(altOrcaCompanionPath) : "0",
+    preloadedLen,
     effectiveProjectPath,
     rawFilesLen,
   ].join("::");
@@ -1389,7 +1396,13 @@ function buildOrcaConversationOpenPayload(session, { projectPath = "", workspace
     } else if (baseTurns.length === 0 && (session.orcaSessionId || String(session.id || "").startsWith("orca-"))) {
       baseTurns = rustBridge.readOrcaDomainSessionTurns(baseHome, session.orcaSessionId || session.id);
     }
-    const companionTurns = readInspectorCompanionTurns(session.harness, session.id, baseHome);
+    const primaryCompanionTurns = readInspectorCompanionTurns(session.harness, session.id, baseHome);
+    const altCompanionTurns = altOrcaCompanionPath
+      ? readInspectorCompanionTurns(session.harness, `orca-${session.orcaSessionId}`, baseHome)
+      : [];
+    const companionTurns = altCompanionTurns.length > 0
+      ? mergeNativeAndCompanionTurns(altCompanionTurns, primaryCompanionTurns, MAX_HISTORY_TURNS)
+      : primaryCompanionTurns;
     const mergedTurns = mergeNativeAndCompanionTurns(baseTurns, companionTurns, MAX_HISTORY_TURNS);
     const files = collectVerifiedSessionFiles(session, effectiveProjectPath);
     cachedCore = {

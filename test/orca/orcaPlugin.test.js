@@ -4716,15 +4716,230 @@ test("v2.8.1 real POSIX flock direct resume, live mid-stream text CoT + plan che
   assert.match(clientSrc, /const historicalChecklist = !isLiveFrontier \? turnChecklist : \[\];/);
   assert.match(clientSrc, /const runningSubagents = subagents\.filter\(\(x\)\s*=>\s*x\s*&&\s*x\.status\s*===\s*"running"\);/);
   assert.match(clientSrc, /quietRuntimeBtn\.dataset\.composerAction\s*=\s*"runtime-target"/);
+  assert.match(clientSrc, /worktreeTopBtn\.dataset\.composerAction\s*=\s*"worktree-picker"/);
+  assert.match(clientSrc, /cardTopStrip\.append\(worktreeTopBtn,\s*quietRuntimeBtn\)/);
   assert.match(clientSrc, /quietPermBtn\.dataset\.composerAction\s*=\s*"permission-mode"/);
-  assert.match(clientSrc, /toolsLeft\.append\([\s\S]*?quietRuntimeBtn,[\s\S]*?quietPermBtn,[\s\S]*?quietFilesBtn,[\s\S]*?quietMemBtn,[\s\S]*?quietTermBtn[\s\S]*?\);/);
+  assert.match(clientSrc, /toolsLeft\.append\([\s\S]*?quietPermBtn,[\s\S]*?quietFilesBtn,[\s\S]*?quietMemBtn,[\s\S]*?quietTermBtn[\s\S]*?\);/);
   assert.match(clientSrc, /function bindResilientLocalImage\(/);
   assert.match(clientSrc, /window\.__MHH_ORCA_PRISM_HOTSWAP_ENDPOINT__\s*=\s*function/);
-  assert.match(clientSrc, /mhh-tess-s6/);
+  assert.match(clientSrc, /mhh-tess-vortex/);
+  assert.match(clientSrc, /mhh-tess-flow-line/);
+  assert.match(clientSrc, /mhh-tess-s10/);
+  assert.match(clientSrc, /mhh-tess-m6/);
   assert.doesNotMatch(clientSrc, /mhh-ti-changes-bar|mhh-orca-overview-popover/);
   assert.match(clientSrc, /mhh-ti-turn-actions/);
   assert.match(clientSrc, /copyBtn\.dataset\.turnAction\s*=\s*"copy"/);
   assert.match(clientSrc, /type:\s*"prewarmInspectorTurn"/);
   assert.match(clientSrc, /type:\s*"releaseWarmInspectorTurn"/);
   assert.match(workerSrc, /function normalizeInspectorPermissionMode\(/);
+});
+
+test("v2.8.4 single morphing action button, top worktree+runtime strip, orphan stream recovery, toast deduplication, Projects + hover-reveal, and full-stack Orca session CRUD", async (t) => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { execFileSync } = require("node:child_process");
+  const { createOrcaHubController } = require("../../orca/host/workerCore");
+  const { startEmbeddedOrcaPrism } = require("../../orca/host/embeddedPrismHost");
+  const rustBridge = require("../../src/core/rustBridge");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-orca-v284-"));
+  const baseHome = path.join(tmpDir, "home");
+  const projA = path.join(baseHome, "Documents", "Orca", "Projects", "alpha-repo");
+  const projB = path.join(baseHome, "Documents", "Orca", "Projects", "beta-repo");
+  fs.mkdirSync(projA, { recursive: true });
+  fs.mkdirSync(projB, { recursive: true });
+
+  // Initialize real git repo in projA to test createComposerWorktree end-to-end
+  execFileSync("git", ["init", "-b", "main"], { cwd: projA, stdio: "ignore" });
+  fs.writeFileSync(path.join(projA, "README.md"), "# Alpha\n", "utf8");
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "add", "."], { cwd: projA, stdio: "ignore" });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init"], { cwd: projA, stdio: "ignore" });
+
+  const orcaAppDir = path.join(baseHome, "Library", "Application Support", "orca");
+  const vaultDir = path.join(orcaAppDir, "ai-vault");
+  fs.mkdirSync(vaultDir, { recursive: true });
+
+  const domainDbPath = path.join(orcaAppDir, "agent-session-domain.db");
+  const domainDb = new DatabaseSync(domainDbPath);
+  domainDb.exec(`
+    CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT NOT NULL);
+    CREATE TABLE agent_session_tabs (tab_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, position INTEGER NOT NULL);
+    CREATE TABLE journal_ended_turn_counts (session_id TEXT, epoch TEXT, count INTEGER);
+    CREATE TABLE journal_items (session_id TEXT, ordinal INTEGER, hidden INTEGER, subagent_row INTEGER, message_role TEXT, prompt TEXT, assistant_prose TEXT);
+  `);
+
+  // 1) Stale 2-day-old empty 0-turn blank tab shells ("Codex Chat" / "Antigravity Chat") must be filtered automatically
+  const staleBlankUuid = "75a3e44b-1edf-42f3-bd47-b03baf99f56b";
+  domainDb
+    .prepare("INSERT INTO agent_session_records VALUES (?, ?, ?)")
+    .run(
+      staleBlankUuid,
+      "",
+      JSON.stringify({
+        provider: "antigravity",
+        conversationName: "",
+        location: { workspaceId: `repo-a::${projA}` },
+        updatedAt: Date.now() - 2 * 86400 * 1000,
+      })
+    );
+  domainDb
+    .prepare("INSERT INTO agent_session_tabs VALUES (?, ?, ?)")
+    .run(`structured-agent-session-${staleBlankUuid}`, staleBlankUuid, 1);
+
+  // 2) Real Orca-only Codex conversation (`orca-599dfa2f-...`) with turns — must support Rename, Pin, Move, and permanent Delete!
+  const realOrcaCodexUuid = "599dfa2f-0662-4420-a574-0f60f31c954c";
+  domainDb
+    .prepare("INSERT INTO agent_session_records VALUES (?, ?, ?)")
+    .run(
+      realOrcaCodexUuid,
+      "",
+      JSON.stringify({
+        provider: "codex",
+        conversationName: "Codex Chat",
+        location: { workspaceId: `repo-a::${projA}` },
+        updatedAt: Date.now() - 3600 * 1000,
+        lastTurn: { state: "running", prompt: "Audit Orca CRUD coupling", reply: "Audited." },
+      })
+    );
+  domainDb
+    .prepare("INSERT INTO agent_session_tabs VALUES (?, ?, ?)")
+    .run(`structured-agent-session-${realOrcaCodexUuid}`, realOrcaCodexUuid, 2);
+  domainDb.prepare("INSERT INTO journal_ended_turn_counts VALUES (?, ?, ?)").run(realOrcaCodexUuid, "e1", 1);
+  domainDb.close();
+
+  const searchDb = new DatabaseSync(path.join(vaultDir, "session-search.sqlite"));
+  searchDb.exec(`
+    CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, session_id TEXT NOT NULL, file_path TEXT NOT NULL, title TEXT NOT NULL, cwd TEXT, cwd_key TEXT, updated_at TEXT, message_count INTEGER NOT NULL DEFAULT 0, resume_command TEXT NOT NULL);
+  `);
+  searchDb
+    .prepare("INSERT INTO sessions (agent, session_id, file_path, title, cwd, cwd_key, updated_at, message_count, resume_command) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run("codex", realOrcaCodexUuid, `#orca-journal:${realOrcaCodexUuid}`, "Codex Chat", projA, projA, "2026-12-22", 2, "codex");
+  searchDb.close();
+
+  const domainList0 = rustBridge.readOrcaDomainSessions(baseHome);
+  assert.equal(domainList0.some((s) => s.orcaSessionId === staleBlankUuid), false, "Stale 0-turn blank tab shells must not clutter tree");
+  const codexHit0 = domainList0.find((s) => s.orcaSessionId === realOrcaCodexUuid);
+  assert.ok(codexHit0, "Messaged Orca domain session must be ingested");
+  assert.equal(codexHit0.activityState, "idle", "1-hour-old lastTurn.state=running must not falsely stay running forever");
+
+  const mockOrca = {
+    invoke: async (method) => {
+      if (method === "workspace.list") {
+        return {
+          workspaces: [
+            { workspaceId: `repo-a::${projA}`, repoId: "repo-a", path: projA, label: "alpha-repo" },
+            { workspaceId: `repo-b::${projB}`, repoId: "repo-b", path: projB, label: "beta-repo" },
+          ],
+        };
+      }
+      if (method === "terminal.list") return { terminals: [] };
+      return {};
+    },
+    events: { on: () => () => {} },
+  };
+  const controller = createOrcaHubController(mockOrca, { baseHome, allowOrcaCli: false });
+  const prism = await startEmbeddedOrcaPrism({
+    controller,
+    pluginDir: PLUGIN_DIR,
+    baseHome,
+    autoAttach: false,
+    autoPromptBareOrca: false,
+    writePidRecord: false,
+  });
+
+  t.after(async () => {
+    await prism.close();
+    controller.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const orcaSid = `orca-${realOrcaCodexUuid}`;
+
+  // CRUD Step A: Rename `orca-*` session
+  const renRes = await controller.handleSidebarMessage({
+    type: "renameSession",
+    harness: "codex",
+    sessionId: orcaSid,
+    newTitle: "Refactored CRUD Pipeline",
+  });
+  assert.equal(renRes.domAction?.kind, "sessionRenamedInOrca");
+  assert.equal(renRes.domAction?.newTitle, "Refactored CRUD Pipeline");
+
+  // CRUD Step B: Pin `orca-*` session
+  await controller.handleSidebarMessage({
+    type: "togglePinSession",
+    harness: "codex",
+    sessionId: orcaSid,
+    pinned: true,
+  });
+
+  // CRUD Step C: Move `orca-*` session to projB
+  await controller.handleSidebarMessage({
+    type: "moveSessionToProject",
+    harness: "codex",
+    sessionId: orcaSid,
+    targetProjectPath: projB,
+    targetProjectName: "beta-repo",
+  });
+
+  const metaAfterMove = await (
+    await fetch(`${prism.gatewayOrigin}/meta?token=${encodeURIComponent(prism.token)}`)
+  ).json();
+  const betaProj = (metaAfterMove.projects || []).find((p) => p.path === projB);
+  assert.ok(betaProj, "Target project beta-repo must exist in /meta");
+  const movedSess = (betaProj.sessions || []).find((s) => s.id === orcaSid);
+  assert.ok(movedSess, "Moved orca-* session must appear under beta-repo");
+  assert.equal(movedSess.title, "Refactored CRUD Pipeline");
+  assert.equal(movedSess.pinned, true);
+
+  // CRUD Step D: Delete `orca-*` session permanently — must purge agent-session-domain.db, ai-vault, and tombstone so it NEVER resurrects
+  const delRes = await controller.handleSidebarMessage({
+    type: "confirmDeleteSession",
+    harness: "codex",
+    sessionId: orcaSid,
+    title: "Refactored CRUD Pipeline",
+  });
+  assert.equal(delRes.domAction?.kind, "sessionDeletedInOrca");
+  assert.ok(delRes.domAction?.orcaTabIds?.includes(`structured-agent-session-${realOrcaCodexUuid}`));
+
+  const metaAfterDel = await (
+    await fetch(`${prism.gatewayOrigin}/meta?token=${encodeURIComponent(prism.token)}`)
+  ).json();
+  const allRemainingIds = [
+    ...(metaAfterDel.projects || []).flatMap((p) => (p.sessions || []).map((s) => s.id)),
+    ...(metaAfterDel.standaloneSessions || []).map((s) => s.id),
+  ];
+  assert.equal(allRemainingIds.includes(orcaSid), false, "Deleted orca-* session must never resurrect in /meta");
+
+  // Running-session follow-up check: enqueueSessionPrompt reports actuallyBusy=false when no backend run is alive
+  const enqRes = await controller.handleSidebarMessage({
+    type: "enqueueSessionPrompt",
+    sessionKey: "antigravity:test-sess-1",
+    harness: "antigravity",
+    sessionId: "test-sess-1",
+    projectPath: projA,
+    prompt: "Follow-up prompt",
+  });
+  const enqMsg = (enqRes.messages || []).find((m) => m.type === "promptQueueUpdated");
+  assert.equal(enqMsg?.actuallyBusy, false);
+
+  // Composer Git Worktree creation check
+  const wtRes = await controller.handleSidebarMessage({
+    type: "createComposerWorktree",
+    repoRoot: projA,
+    branchName: "feat/composer-wt",
+    harness: "codex",
+    sessionKey: "codex:test-wt",
+  });
+  assert.equal(wtRes.domAction?.kind, "composerWorktreeCreated");
+  assert.ok(fs.existsSync(wtRes.domAction.worktreePath), "Created Git worktree directory must exist on disk");
+
+  // Client source contract checks for Screenshots 1, 3, 4, 5, 6
+  const clientSrc = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
+  assert.match(clientSrc, /\[data-sidebar-section-header="projects"\]\s+button\[aria-label="New workspace"\]/);
+  assert.match(clientSrc, /\.mhh-ti-stop-btn\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  assert.match(clientSrc, /sendBtn\.dataset\.actionMode\s*=\s*"stop"/);
+  assert.match(clientSrc, /sendBtn\.dataset\.actionMode\s*=\s*"queue"/);
+  assert.match(clientSrc, /streamRecord\.settleOrphaned\(\)/);
+  assert.match(clientSrc, /BACKGROUND_SILENT_RPC_TYPES/);
 });

@@ -216,12 +216,32 @@ async function startOrcaPrismServer(options = {}) {
   };
 }
 
+function isOwnedStandaloneDaemonPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  if (process.platform === "win32") return true;
+  try {
+    const { execFileSync } = require("node:child_process");
+    const out = execFileSync("/bin/ps", ["-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+      timeout: 1500,
+    }).trim();
+    return /orcaPrismDaemon|orca-prism/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
 async function runStandaloneDaemon() {
   const pidFile = path.join(HOME, ".multi-harness-hub", "orca-prism", "daemon.pid");
   if (fs.existsSync(pidFile)) {
     try {
       const prev = JSON.parse(fs.readFileSync(pidFile, "utf8"));
-      if (prev?.pid && prev.pid !== process.pid && prev.owner !== "embedded-plugin") {
+      if (
+        prev?.pid &&
+        prev.pid !== process.pid &&
+        prev.owner !== "embedded-plugin" &&
+        isOwnedStandaloneDaemonPid(Number(prev.pid))
+      ) {
         try {
           process.kill(prev.pid, "SIGTERM");
         } catch {}

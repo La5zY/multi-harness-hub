@@ -266,7 +266,20 @@ pub fn resolve_orca_app_data_dir(base_home: &Path) -> PathBuf {
         }
         lower
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let roam = base_home.join("AppData").join("Roaming");
+        let lower = roam.join("orca");
+        let upper = roam.join("Orca");
+        if lower.join("ai-vault").is_dir() || lower.join("agent-session-domain.db").is_file() {
+            return lower;
+        }
+        if upper.is_dir() {
+            return upper;
+        }
+        lower
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let lower = base_home.join(".config").join("orca");
         let upper = base_home.join(".config").join("Orca");
@@ -557,20 +570,53 @@ pub fn is_non_project_container_or_scratch_dir(
     false
 }
 
-/// [ZH] 读取用户已显式删除的会话前缀集合（`deleted-antigravity-sessions.json` + 关联 `agent_session_records`）以及已绑定原生轨迹的 `#orca-journal:` 会话集合（消除双行重复计数）
+/// [ZH] UTF-8 边界安全的 8 字符 ASCII 前缀提取（仅用于 Antigravity `brain/<uuid8>` 子代理匹配，彻底杜绝多字节 UTF-8 切片崩溃）
+fn safe_ascii_hex_prefix8(s: &str) -> Option<String> {
+    if s.len() >= 8 && s.is_char_boundary(8) && s.as_bytes()[..8].iter().all(|b| b.is_ascii_hexdigit()) {
+        Some(s[..8].to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// [ZH] 读取用户已显式删除的精确会话 ID 集合（杜绝 Codex UUIDv7 65.5 秒时间窗前 8 位碰撞）与已绑定原生轨迹的 `#orca-journal:` 会话集合
+/// [EN] Load exact deleted session IDs (zero 8-char UUIDv7 prefix collisions) and adopted native session IDs
 fn load_deleted_and_adopted_session_sets(base_home: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut deleted_p8 = BTreeSet::new();
-    let del_json_path = base_home
-        .join(".multi-harness-hub")
-        .join("deleted-antigravity-sessions.json");
-    if let Ok(raw) = std::fs::read_to_string(&del_json_path) {
-        if let Ok(parsed) = parse_json(&raw) {
-            if let Some(arr) = parsed.get("ids").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        let clean = s.trim();
-                        if clean.len() >= 8 {
-                            deleted_p8.insert(clean[..8].to_ascii_lowercase());
+    let mut deleted_ids = BTreeSet::new();
+    let hub_dir = base_home.join(".multi-harness-hub");
+    let ingest_deleted = |raw: &str, out: &mut BTreeSet<String>| {
+        let clean = raw.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let after_colon = clean
+            .find(':')
+            .map(|idx| &clean[idx + 1..])
+            .unwrap_or(clean);
+        let bare = after_colon.strip_prefix("orca-").unwrap_or(after_colon);
+        out.insert(clean.to_ascii_lowercase());
+        out.insert(after_colon.to_ascii_lowercase());
+        if !bare.is_empty() {
+            out.insert(bare.to_ascii_lowercase());
+            out.insert(format!("orca-{}", bare.to_ascii_lowercase()));
+        }
+    };
+
+    for file_name in ["deleted-antigravity-sessions.json", "deleted-sessions.json"] {
+        let del_json_path = hub_dir.join(file_name);
+        if let Ok(raw) = std::fs::read_to_string(&del_json_path) {
+            if let Ok(parsed) = parse_json(&raw) {
+                if let Some(arr) = parsed.as_array().or_else(|| parsed.get("ids").and_then(|v| v.as_array())) {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            ingest_deleted(s, &mut deleted_ids);
+                        }
+                    }
+                }
+                if let Some(k_arr) = parsed.get("keys").and_then(|v| v.as_array()) {
+                    for item in k_arr {
+                        if let Some(s) = item.as_str() {
+                            ingest_deleted(s, &mut deleted_ids);
                         }
                     }
                 }
@@ -590,10 +636,11 @@ fn load_deleted_and_adopted_session_sets(base_home: &Path) -> (BTreeSet<String>,
                 while sqlite3_step(stmt.ptr) == SQLITE_ROW {
                     let orca_sid = stmt.col_str(0);
                     let native_sid = stmt.col_str(1);
-                    if native_sid.len() >= 8 {
-                        let nat_p8 = native_sid[..8].to_ascii_lowercase();
-                        if deleted_p8.contains(&nat_p8) && orca_sid.len() >= 8 {
-                            deleted_p8.insert(orca_sid[..8].to_ascii_lowercase());
+                    if !native_sid.is_empty() {
+                        let nat_low = native_sid.to_ascii_lowercase();
+                        if deleted_ids.contains(&nat_low) && !orca_sid.is_empty() {
+                            deleted_ids.insert(orca_sid.to_ascii_lowercase());
+                            deleted_ids.insert(format!("orca-{}", orca_sid.to_ascii_lowercase()));
                         } else if !orca_sid.is_empty() {
                             adopted_orca_sids.insert(orca_sid);
                         }
@@ -603,18 +650,51 @@ fn load_deleted_and_adopted_session_sets(base_home: &Path) -> (BTreeSet<String>,
         }
     }
 
-    (deleted_p8, adopted_orca_sids)
+    (deleted_ids, adopted_orca_sids)
+}
+
+/// [ZH] 读取统一会话标题、置顶与归档元数据覆盖表（`~/.multi-harness-hub/session-meta-overrides.json`）
+/// [EN] Load unified session title, pin & archive metadata overrides (`session-meta-overrides.json`)
+fn load_session_meta_overrides(base_home: &Path) -> BTreeMap<String, (Option<String>, Option<bool>, bool)> {
+    let mut map = BTreeMap::new();
+    let fp = base_home
+        .join(".multi-harness-hub")
+        .join("session-meta-overrides.json");
+    if let Ok(raw) = std::fs::read_to_string(&fp) {
+        if let Ok(parsed) = parse_json(&raw) {
+            if let Some(JsonValue::Object(entries)) = parsed.get("entries") {
+                for (k, v) in entries {
+                    let title = v
+                        .get("title")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let pinned = match v.get("pinned") {
+                        Some(JsonValue::Bool(b)) => Some(*b),
+                        _ => None,
+                    };
+                    let archived = matches!(v.get("archived"), Some(JsonValue::Bool(true)));
+                    if title.is_some() || pinned.is_some() || archived {
+                        map.insert(k.clone(), (title, pinned, archived));
+                    }
+                }
+            }
+        }
+    }
+    map
 }
 
 /// [ZH] 直接从 Orca `agent-session-domain.db` 读取全部原生结构化会话（含 `Orca` / `feat/per-workspace-env` / `静水流深` 等仅存在于 Orca 内部的会话）
 pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
-    let (deleted_prefixes8, _) = load_deleted_and_adopted_session_sets(base_home);
+    let (deleted_ids, _) = load_deleted_and_adopted_session_sets(base_home);
+    let meta_overrides = load_session_meta_overrides(base_home);
+    let companion_dir = base_home.join(".multi-harness-hub").join("orca-inspector-turns");
     let db_path = resolve_orca_app_data_dir(base_home).join("agent-session-domain.db");
     let Some(conn) = SqliteConn::open_query_only(&db_path, 600) else {
         return Vec::new();
     };
 
-    // 直接读取轻量级 `journal_ended_turn_counts` 汇总表（零 BLOB 扫描，< 0.3ms）
+    // 直接读取轻量级 `journal_ended_turn_counts` 与 `journal_items` 计数汇总表（零 BLOB 扫描，< 0.3ms）
     let mut turn_counts: BTreeMap<String, i64> = BTreeMap::new();
     if let Some(c_stmt) = Stmt::prepare(
         &conn,
@@ -630,10 +710,25 @@ pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
             }
         }
     }
+    let mut journal_item_counts: BTreeMap<String, i64> = BTreeMap::new();
+    if let Some(j_stmt) = Stmt::prepare(
+        &conn,
+        "SELECT session_id, COUNT(*) FROM journal_items WHERE COALESCE(hidden, 0) = 0 GROUP BY session_id",
+    ) {
+        unsafe {
+            while sqlite3_step(j_stmt.ptr) == SQLITE_ROW {
+                let sid = j_stmt.col_str(0);
+                let cnt = j_stmt.col_i64(1);
+                if !sid.is_empty() {
+                    journal_item_counts.insert(sid, cnt);
+                }
+            }
+        }
+    }
 
     let Some(stmt) = Stmt::prepare(
         &conn,
-        "SELECT r.session_id, COALESCE(r.adopted_native_id, ''), r.record_json, COALESCE(t.tab_id, '') FROM agent_session_records r LEFT JOIN agent_session_tabs t ON t.session_id = r.session_id",
+        "SELECT r.session_id, COALESCE(r.adopted_native_id, ''), r.record_json, COALESCE((SELECT MIN(t.tab_id) FROM agent_session_tabs t WHERE t.session_id = r.session_id), '') FROM agent_session_records r",
     ) else {
         return Vec::new();
     };
@@ -646,8 +741,12 @@ pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
             let native_sid = stmt.col_str(1);
             let rec_raw = stmt.col_str(2);
             let tab_id = stmt.col_str(3);
-            if (orca_sid.len() >= 8 && deleted_prefixes8.contains(&orca_sid[..8].to_ascii_lowercase()))
-                || (native_sid.len() >= 8 && deleted_prefixes8.contains(&native_sid[..8].to_ascii_lowercase()))
+            let orca_low = orca_sid.to_ascii_lowercase();
+            let nat_low = native_sid.to_ascii_lowercase();
+            if (!orca_low.is_empty()
+                && (deleted_ids.contains(&orca_low)
+                    || deleted_ids.contains(&format!("orca-{}", orca_low))))
+                || (!nat_low.is_empty() && deleted_ids.contains(&nat_low))
             {
                 continue;
             }
@@ -716,28 +815,86 @@ pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
                 .to_ascii_lowercase();
 
             let j_count = turn_counts.get(&orca_sid).copied().unwrap_or(0);
+            let j_items = journal_item_counts.get(&orca_sid).copied().unwrap_or(0);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as f64)
+                .unwrap_or(0.0);
 
-            let raw_title_src = if !conv_name.is_empty() {
-                conv_name
-            } else if !prov_title.is_empty() {
-                prov_title
+            let effective_id = if !native_sid.is_empty() {
+                native_sid.clone()
             } else {
-                last_prompt
+                format!("orca-{}", orca_sid)
             };
-
-            let (clean_t, continued_from) = extract_clean_human_title(raw_title_src);
-            if clean_t.starts_with("Review the chat transcript at ") && j_count <= 1 {
+            let meta_ov = meta_overrides
+                .get(&format!("{}:{}", harness, effective_id))
+                .or_else(|| meta_overrides.get(&format!("{}:orca-{}", harness, orca_sid)))
+                .or_else(|| meta_overrides.get(&format!("{}:{}", harness, orca_sid)));
+            if meta_ov.map(|(_, _, arch)| *arch).unwrap_or(false) {
                 continue;
             }
+            let custom_title = meta_ov
+                .and_then(|(t, _, _)| t.as_deref())
+                .unwrap_or("")
+                .trim();
+            let custom_pinned = meta_ov.and_then(|(_, p, _)| *p);
+
+            let (clean_t, continued_from) = if !custom_title.is_empty() {
+                (custom_title.to_string(), String::new())
+            } else {
+                let raw_title_src = if !conv_name.is_empty() {
+                    conv_name
+                } else if !prov_title.is_empty() {
+                    prov_title
+                } else {
+                    last_prompt
+                };
+                let (ct, cf) = extract_clean_human_title(raw_title_src);
+                if ct.starts_with("Review the chat transcript at ") && j_count <= 1 {
+                    continue;
+                }
+                (ct, cf)
+            };
+
+            let updated_at = rec
+                .get("updatedAt")
+                .and_then(|v| v.as_f64())
+                .or_else(|| {
+                    last_turn
+                        .and_then(|lt| lt.get("at"))
+                        .and_then(|v| v.as_f64())
+                })
+                .unwrap_or(0.0);
+            let created_at = rec
+                .get("createdAt")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let has_companion_turns = companion_dir
+                .join(format!("{}__{}.jsonl", harness, effective_id))
+                .is_file()
+                || companion_dir
+                    .join(format!("{}__orca-{}.jsonl", harness, orca_sid))
+                    .is_file();
             let is_real_project_tab = !tab_id.is_empty()
                 && !project_path.is_empty()
                 && project_path.trim_end_matches('/') != home_norm;
-            // 过滤尚未发送任何消息且未挂载在具体真实项目 Tab 上的空白记录（包括在 `~/Documents/Orca` 等容器目录打开的空白记录）
+            let age_anchor = if created_at > 0.0 { created_at } else { updated_at };
+            let age_delta = now_ms - age_anchor;
+            let is_fresh_open_tab = is_real_project_tab
+                && created_at > 0.0
+                && now_ms > 0.0
+                && age_delta >= -5_000.0
+                && age_delta <= 600_000.0;
+            // [ZH] 过滤从未发送任何消息（且无 Inspector 伴随轮次）的空白陈旧 Tab 占位壳（使用 `createdAt` 防止 Orca 启动刷新租约 `updatedAt` 导致 9 天前空壳复活）
+            // [EN] Skip un-messaged empty placeholder tab shells (`0` turns, `0` journal items, no companion `.jsonl`)
             if clean_t.is_empty()
                 && native_sid.is_empty()
                 && j_count == 0
+                && j_items == 0
+                && !has_companion_turns
                 && last_prompt.is_empty()
-                && !is_real_project_tab
+                && last_reply.is_empty()
+                && !is_fresh_open_tab
             {
                 continue;
             }
@@ -745,15 +902,11 @@ pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
                 || (!raw_project_path.is_empty()
                     && raw_project_path.trim_end_matches('/') == home_norm))
                 && clean_t.is_empty()
+                && !has_companion_turns
             {
                 continue;
             }
 
-            let effective_id = if !native_sid.is_empty() {
-                native_sid.clone()
-            } else {
-                format!("orca-{}", orca_sid)
-            };
             let title = if !clean_t.is_empty() {
                 clean_t
             } else {
@@ -766,20 +919,17 @@ pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
                     }
                 )
             };
-            let updated_at = rec
-                .get("updatedAt")
-                .and_then(|v| v.as_f64())
-                .or_else(|| {
-                    last_turn
-                        .and_then(|lt| lt.get("at"))
-                        .and_then(|v| v.as_f64())
-                })
-                .unwrap_or(0.0);
-            let activity = if last_state.contains("run") || last_state.contains("work") {
-                "running"
-            } else {
-                "idle"
-            };
+            let run_delta = now_ms - updated_at;
+            let is_recent_run = updated_at > 0.0
+                && now_ms > 0.0
+                && run_delta >= -5_000.0
+                && run_delta < 120_000.0;
+            let activity =
+                if is_recent_run && (last_state.contains("run") || last_state.contains("work")) {
+                    "running"
+                } else {
+                    "idle"
+                };
             let summary = if !last_reply.is_empty() {
                 truncate_chars(last_reply, 180)
             } else {
@@ -801,7 +951,10 @@ pub fn read_orca_domain_sessions(base_home: &Path) -> Vec<JsonValue> {
                 "activityState".to_string(),
                 JsonValue::Str(activity.to_string()),
             );
-            m.insert("turnCount".to_string(), JsonValue::Number(j_count as f64));
+            m.insert("turnCount".to_string(), JsonValue::Number(j_count.max(j_items) as f64));
+            if let Some(pin_val) = custom_pinned {
+                m.insert("pinned".to_string(), JsonValue::Bool(pin_val));
+            }
             if !continued_from.is_empty() {
                 m.insert("continuedFrom".to_string(), JsonValue::Str(continued_from));
             }
@@ -864,29 +1017,87 @@ pub fn read_orca_domain_session_turns(base_home: &Path, session_lookup_id: &str)
     }
 
     let mut turns = Vec::new();
-    if let Some(j_stmt) = Stmt::prepare(
-        &conn,
-        "SELECT COALESCE(message_role, ''), COALESCE(prompt, ''), COALESCE(assistant_prose, '') FROM journal_items WHERE session_id = ?1 AND COALESCE(hidden, 0) = 0 AND COALESCE(subagent_row, 0) = 0 ORDER BY ordinal ASC",
-    ) {
+    let mut has_payload_json = false;
+    let mut has_kind_col = false;
+    if let Some(ti_stmt) = Stmt::prepare(&conn, "PRAGMA table_info(\"journal_items\")") {
+        unsafe {
+            while sqlite3_step(ti_stmt.ptr) == SQLITE_ROW {
+                let col_nm = ti_stmt.col_str(1);
+                if col_nm == "payload_json" {
+                    has_payload_json = true;
+                } else if col_nm == "kind" {
+                    has_kind_col = true;
+                }
+            }
+        }
+    }
+    let j_sql = if has_payload_json && has_kind_col {
+        "SELECT COALESCE(message_role, ''), COALESCE(CAST(prompt AS TEXT), ''), COALESCE(CAST(assistant_prose AS TEXT), ''), COALESCE(payload_json, ''), COALESCE(kind, '') FROM journal_items WHERE session_id = ?1 AND COALESCE(hidden, 0) = 0 AND COALESCE(subagent_row, 0) = 0 ORDER BY ordinal ASC"
+    } else if has_payload_json {
+        "SELECT COALESCE(message_role, ''), COALESCE(CAST(prompt AS TEXT), ''), COALESCE(CAST(assistant_prose AS TEXT), ''), COALESCE(payload_json, ''), 'message' FROM journal_items WHERE session_id = ?1 AND COALESCE(hidden, 0) = 0 AND COALESCE(subagent_row, 0) = 0 ORDER BY ordinal ASC"
+    } else {
+        "SELECT COALESCE(message_role, ''), COALESCE(prompt, ''), COALESCE(assistant_prose, ''), '', 'message' FROM journal_items WHERE session_id = ?1 AND COALESCE(hidden, 0) = 0 AND COALESCE(subagent_row, 0) = 0 ORDER BY ordinal ASC"
+    };
+    if let Some(j_stmt) = Stmt::prepare(&conn, j_sql) {
         if j_stmt.bind_str(1, &resolved_orca_sid) {
             unsafe {
                 while sqlite3_step(j_stmt.ptr) == SQLITE_ROW {
                     let role = j_stmt.col_str(0);
-                    let prompt = j_stmt.col_str(1);
-                    let prose = j_stmt.col_str(2);
-                    if !prompt.trim().is_empty() {
+                    let prompt_col = j_stmt.col_str(1);
+                    let prose_col = j_stmt.col_str(2);
+                    let payload_raw = j_stmt.col_str(3);
+                    let kind = j_stmt.col_str(4);
+                    if !kind.is_empty() && kind != "message" {
+                        continue;
+                    }
+                    if !payload_raw.trim().is_empty() {
+                        if let Ok(pj) = parse_json(&payload_raw) {
+                            let mut blocks_txt = Vec::new();
+                            if let Some(blocks) = pj
+                                .get("body")
+                                .and_then(|b| b.get("blocks"))
+                                .and_then(|v| v.as_array())
+                            {
+                                for blk in blocks {
+                                    if let Some(t) = blk.get("text").and_then(|v| v.as_str()) {
+                                        let ct = t.trim();
+                                        if !ct.is_empty() {
+                                            blocks_txt.push(ct.to_string());
+                                        }
+                                    }
+                                }
+                            } else if let Some(t) = pj.get("text").and_then(|v| v.as_str()) {
+                                if !t.trim().is_empty() {
+                                    blocks_txt.push(t.trim().to_string());
+                                }
+                            }
+                            let joined = blocks_txt.join("\n\n");
+                            if !joined.is_empty() {
+                                let eff_role = if role == "user" || prompt_col.trim() == "1" {
+                                    "user"
+                                } else {
+                                    "assistant"
+                                };
+                                let mut obj = BTreeMap::new();
+                                obj.insert("role".to_string(), JsonValue::Str(eff_role.to_string()));
+                                obj.insert("body".to_string(), JsonValue::Str(joined));
+                                turns.push(JsonValue::Object(obj));
+                            }
+                        }
+                        continue;
+                    }
+                    let pt = prompt_col.trim();
+                    if !pt.is_empty() && pt != "0" && pt != "1" {
                         let mut u = BTreeMap::new();
                         u.insert("role".to_string(), JsonValue::Str("user".to_string()));
-                        u.insert(
-                            "body".to_string(),
-                            JsonValue::Str(prompt.trim().to_string()),
-                        );
+                        u.insert("body".to_string(), JsonValue::Str(pt.to_string()));
                         turns.push(JsonValue::Object(u));
                     }
-                    if !prose.trim().is_empty() && role != "user" {
+                    let at = prose_col.trim();
+                    if !at.is_empty() && at != "0" && at != "1" && role != "user" {
                         let mut a = BTreeMap::new();
                         a.insert("role".to_string(), JsonValue::Str("assistant".to_string()));
-                        a.insert("body".to_string(), JsonValue::Str(prose.trim().to_string()));
+                        a.insert("body".to_string(), JsonValue::Str(at.to_string()));
                         turns.push(JsonValue::Object(a));
                     }
                 }
@@ -1008,19 +1219,24 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
         }
     }
 
-    // 构建权威主会话映射：`id8 -> (canonicalProjectPath, cleanTitle)` 以及权威独立会话表 `standalone_map_by_id8`
-    let mut session_map_by_id8: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut standalone_map_by_id8: BTreeMap<String, String> = BTreeMap::new();
+    // 构建权威主会话映射：`exactKey / agy_p8 -> (canonicalProjectPath, cleanTitle)` 以及权威独立会话表
+    let mut session_map_by_exact: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut standalone_map_by_exact: BTreeMap<String, String> = BTreeMap::new();
+    let mut session_map_by_agy_p8: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut standalone_map_by_agy_p8: BTreeMap<String, String> = BTreeMap::new();
     if let Some(sess_arr) = payload.get("sessions").and_then(|v| v.as_array()) {
         for s in sess_arr {
             let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if sid.len() < 8 {
+            if sid.is_empty() {
                 continue;
             }
-            let pref8 = sid[..8].to_ascii_lowercase();
-            if subagent_prefixes.contains(&pref8) {
-                continue;
+            let harness = s.get("harness").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(pref8) = safe_ascii_hex_prefix8(sid) {
+                if subagent_prefixes.contains(&pref8) {
+                    continue;
+                }
             }
+            let exact_low = sid.strip_prefix("orca-").unwrap_or(sid).to_ascii_lowercase();
             let is_standalone = s
                 .get("standalone")
                 .and_then(|v| v.as_bool())
@@ -1041,20 +1257,36 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                 || p_path.is_empty()
                 || is_non_project_container_or_scratch_dir(&p_path, base_home, &canonical_paths)
             {
-                standalone_map_by_id8.insert(pref8, s_title);
+                standalone_map_by_exact.insert(exact_low, s_title.clone());
+                if harness == "antigravity" {
+                    if let Some(p8) = safe_ascii_hex_prefix8(sid) {
+                        standalone_map_by_agy_p8.insert(p8, s_title);
+                    }
+                }
             } else {
-                session_map_by_id8.insert(pref8, (p_path, s_title));
+                session_map_by_exact.insert(exact_low, (p_path.clone(), s_title.clone()));
+                if harness == "antigravity" {
+                    if let Some(p8) = safe_ascii_hex_prefix8(sid) {
+                        session_map_by_agy_p8.insert(p8, (p_path, s_title));
+                    }
+                }
             }
         }
     }
     if let Some(st_arr) = payload.get("standaloneSessions").and_then(|v| v.as_array()) {
         for s in st_arr {
             let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if sid.len() < 8 {
+            if sid.is_empty() {
                 continue;
             }
-            let pref8 = sid[..8].to_ascii_lowercase();
-            if subagent_prefixes.contains(&pref8) || session_map_by_id8.contains_key(&pref8) {
+            let harness = s.get("harness").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(pref8) = safe_ascii_hex_prefix8(sid) {
+                if subagent_prefixes.contains(&pref8) {
+                    continue;
+                }
+            }
+            let exact_low = sid.strip_prefix("orca-").unwrap_or(sid).to_ascii_lowercase();
+            if session_map_by_exact.contains_key(&exact_low) {
                 continue;
             }
             let s_title = s
@@ -1063,7 +1295,14 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            standalone_map_by_id8.insert(pref8, s_title);
+            standalone_map_by_exact.insert(exact_low, s_title.clone());
+            if harness == "antigravity" {
+                if let Some(p8) = safe_ascii_hex_prefix8(sid) {
+                    if !session_map_by_agy_p8.contains_key(&p8) {
+                        standalone_map_by_agy_p8.insert(p8, s_title);
+                    }
+                }
+            }
         }
     }
 
@@ -1072,7 +1311,6 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
         if trimmed.is_empty() {
             return None;
         }
-        // 宽泛容器或独立草稿暂存夹（如 `Documents/Orca`、`.multi-harness-hub/Conversations`、`Documents/Codex/*`）绝不伪装成项目文件夹，统一收敛为 `""` 独立会话
         if is_non_project_container_or_scratch_dir(trimmed, base_home, &canonical_paths) {
             return Some(String::new());
         }
@@ -1093,13 +1331,13 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
     let mut parse_cache_updated = 0usize;
     let mut agy_healed = 0usize;
 
-    let (mut purged_prefixes8, adopted_orca_sids) = load_deleted_and_adopted_session_sets(base_home);
+    let (purged_exact_ids, adopted_orca_sids) = load_deleted_and_adopted_session_sets(base_home);
+    let mut ephemeral_p8 = BTreeSet::new();
     if let Some(eph_arr) = payload.get("ephemeralPrefixes").and_then(|v| v.as_array()) {
         for item in eph_arr {
             if let Some(s) = item.as_str() {
-                let clean = s.trim();
-                if clean.len() >= 8 {
-                    purged_prefixes8.insert(clean[..8].to_ascii_lowercase());
+                if let Some(p8) = safe_ascii_hex_prefix8(s.trim()) {
+                    ephemeral_p8.insert(p8);
                 }
             }
         }
@@ -1127,14 +1365,20 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     let msg_cnt = sel.col_i64(5);
                     let file_path = sel.col_str(6);
 
-                    let pref8 = if sid.len() >= 8 {
-                        sid[..8].to_ascii_lowercase()
-                    } else {
-                        sid.to_ascii_lowercase()
-                    };
+                    let exact_low = sid.strip_prefix("orca-").unwrap_or(&sid).to_ascii_lowercase();
+                    let hex_p8 = safe_ascii_hex_prefix8(&sid);
+                    let is_agy = agent.to_ascii_lowercase().contains("antigravity");
 
-                    let is_authoritative_known = session_map_by_id8.contains_key(&pref8)
-                        || standalone_map_by_id8.contains_key(&pref8);
+                    let is_authoritative_known = session_map_by_exact.contains_key(&exact_low)
+                        || standalone_map_by_exact.contains_key(&exact_low)
+                        || (is_agy
+                            && hex_p8
+                                .as_ref()
+                                .map(|p8| {
+                                    session_map_by_agy_p8.contains_key(p8)
+                                        || standalone_map_by_agy_p8.contains_key(p8)
+                                })
+                                .unwrap_or(false));
                     let missing_disk_file = !is_authoritative_known
                         && !file_path.is_empty()
                         && !file_path.contains('#')
@@ -1143,24 +1387,36 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         || cur_title.starts_with("## Attached Files & Folders")
                         || (cur_title.starts_with("Review the chat transcript at ") && msg_cnt <= 2);
 
-                    // (a) 删除重复索引行、已删除/磁盘已清理行、检视器临时衍生行、内部子代理行、以及空白占位行
                     let dedup_key = (agent.clone(), sid.clone());
-                    let is_subagent = subagent_prefixes.contains(&pref8)
-                        || purged_prefixes8.contains(&pref8)
+                    let is_purged_or_sub = purged_exact_ids.contains(&exact_low)
+                        || hex_p8
+                            .as_ref()
+                            .map(|p8| subagent_prefixes.contains(p8) || ephemeral_p8.contains(p8))
+                            .unwrap_or(false)
                         || missing_disk_file
                         || is_ephemeral_envelope
                         || (cur_cwd.is_empty()
                             && msg_cnt <= 2
-                            && is_raw_subagent_placeholder_title(&cur_title))
-                        || (msg_cnt == 0 && cur_title.trim().is_empty());
-                    if !seen_agent_sid.insert(dedup_key) || is_subagent {
+                            && is_raw_subagent_placeholder_title(&cur_title));
+                    if !seen_agent_sid.insert(dedup_key) || is_purged_or_sub {
                         to_delete_ids.push(row_id);
                         continue;
                     }
 
-                    // (b) 修正缺失、被误劫持至某项目、或落在宽泛容器目录（如 `Documents/Orca`）的 cwd 以及 `# Conversation Context` 污染标题
-                    let auth = session_map_by_id8.get(&pref8);
-                    let standalone_title = standalone_map_by_id8.get(&pref8);
+                    let auth = session_map_by_exact.get(&exact_low).or_else(|| {
+                        if is_agy {
+                            hex_p8.as_ref().and_then(|p8| session_map_by_agy_p8.get(p8))
+                        } else {
+                            None
+                        }
+                    });
+                    let standalone_title = standalone_map_by_exact.get(&exact_low).or_else(|| {
+                        if is_agy {
+                            hex_p8.as_ref().and_then(|p8| standalone_map_by_agy_p8.get(p8))
+                        } else {
+                            None
+                        }
+                    });
                     let mut next_cwd: Option<String> = None;
                     if let Some((auth_path, _)) = auth {
                         if !auth_path.is_empty()
@@ -1226,6 +1482,19 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     }
                 }
             }
+            if let Some(del_mfts) = Stmt::prepare(
+                &conn,
+                "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_row_id = ?1)",
+            ) {
+                for rid in &to_delete_ids {
+                    let _ = del_mfts.bind_i64(1, *rid) && del_mfts.step_done();
+                }
+            }
+            if let Some(del_msg) = Stmt::prepare(&conn, "DELETE FROM messages WHERE session_row_id = ?1") {
+                for rid in &to_delete_ids {
+                    let _ = del_msg.bind_i64(1, *rid) && del_msg.step_done();
+                }
+            }
             if let Some(upd_cwd_stmt) =
                 Stmt::prepare(&conn, "UPDATE sessions SET cwd = ?1, cwd_key = ?1 WHERE id = ?2")
             {
@@ -1264,17 +1533,14 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
     }
 
     // 2) 同步修正 `ai-vault/session-parse-cache.v10.sqlite`：
-    //    关键架构约束：对磁盘仍存在的内部子代理行绝不能 `DELETE FROM rows`（删除会导致 Orca 下次轮询发生缓存未命中而重新解析回 `Unknown location`），
-    //    必须保留文件 `(path, mtime_ms, size_bytes)` 并将 `session` 设为 `'null'` 墓碑值；对磁盘已删除的幽灵缓存行则直接彻底清除！
     let parse_cache_path = vault_dir.join("session-parse-cache.v10.sqlite");
     if let Some(pconn) = SqliteConn::open_read_write(&parse_cache_path, 500) {
-        let mut row_patches: Vec<(String, String)> = Vec::new();
+        let mut row_patches: Vec<(String, i64, String)> = Vec::new();
         let mut scope_patches: Vec<(String, String)> = Vec::new();
         let mut scope_deletes: Vec<String> = Vec::new();
         let mut cache_null_tombstones: Vec<String> = Vec::new();
         let mut dead_row_deletes: Vec<String> = Vec::new();
 
-        // 预扫描磁盘上仍存活的主目录 `~/.gemini/antigravity/brain/<uuid8>`，用于消除旧 `~/.gemini/antigravity-ide/brain/<uuid8>` 双副本重复计数
         let mut live_primary_agy_p8: BTreeSet<String> = BTreeSet::new();
         let mut live_native_agy_p8: BTreeSet<String> = BTreeSet::new();
         if let Some(pscan) = Stmt::prepare(&pconn, "SELECT path FROM rows WHERE session != 'null'") {
@@ -1293,11 +1559,12 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
             }
         }
 
-        if let Some(rsel) = Stmt::prepare(&pconn, "SELECT path, session FROM rows") {
+        if let Some(rsel) = Stmt::prepare(&pconn, "SELECT path, mtime_ms, session FROM rows") {
             unsafe {
                 while sqlite3_step(rsel.ptr) == SQLITE_ROW {
                     let r_path = rsel.col_str(0);
-                    let r_json = rsel.col_str(1);
+                    let r_mtime = rsel.col_i64(1);
+                    let r_json = rsel.col_str(2);
                     if !r_path.contains('#') && !Path::new(&r_path).exists() {
                         dead_row_deletes.push(r_path.clone());
                         scope_deletes.push(r_path);
@@ -1308,14 +1575,8 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     }
                     if let Some(idx) = r_path.find("#orca-journal:") {
                         let j_sid = &r_path[idx + "#orca-journal:".len()..];
-                        let j_p8 = if j_sid.len() >= 8 {
-                            j_sid[..8].to_ascii_lowercase()
-                        } else {
-                            String::new()
-                        };
-                        if (!j_p8.is_empty() && purged_prefixes8.contains(&j_p8))
-                            || adopted_orca_sids.contains(j_sid)
-                        {
+                        let j_low = j_sid.to_ascii_lowercase();
+                        if purged_exact_ids.contains(&j_low) || adopted_orca_sids.contains(j_sid) {
                             cache_null_tombstones.push(r_path.clone());
                             scope_deletes.push(r_path);
                             continue;
@@ -1324,7 +1585,7 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     let path_pref8 = extract_brain_uuid_prefix8_from_path(&r_path).unwrap_or_default();
                     if !path_pref8.is_empty()
                         && (subagent_prefixes.contains(&path_pref8)
-                            || purged_prefixes8.contains(&path_pref8)
+                            || ephemeral_p8.contains(&path_pref8)
                             || (r_path.contains("/.gemini/antigravity-ide/brain/")
                                 && live_primary_agy_p8.contains(&path_pref8)))
                     {
@@ -1344,11 +1605,14 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let pref8 = if sid.len() >= 8 {
-                        sid[..8].to_ascii_lowercase()
-                    } else {
-                        path_pref8
-                    };
+                    let exact_low = sid.strip_prefix("orca-").unwrap_or(&sid).to_ascii_lowercase();
+                    let hex_p8 = safe_ascii_hex_prefix8(&sid).or_else(|| {
+                        if !path_pref8.is_empty() {
+                            Some(path_pref8.clone())
+                        } else {
+                            None
+                        }
+                    });
                     let cur_cwd = parsed
                         .get("cwd")
                         .and_then(|v| v.as_str())
@@ -1359,8 +1623,11 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    if (!pref8.is_empty()
-                        && (subagent_prefixes.contains(&pref8) || purged_prefixes8.contains(&pref8)))
+                    if (!exact_low.is_empty() && purged_exact_ids.contains(&exact_low))
+                        || hex_p8
+                            .as_ref()
+                            .map(|p8| subagent_prefixes.contains(p8) || ephemeral_p8.contains(p8))
+                            .unwrap_or(false)
                         || is_raw_subagent_placeholder_title(&cur_title)
                         || cur_title.contains("<prior_conversation_context")
                         || cur_title.starts_with("## Attached Files & Folders")
@@ -1371,16 +1638,30 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         continue;
                     }
                     let _ = &live_native_agy_p8;
-                    let auth = if !pref8.is_empty() {
-                        session_map_by_id8.get(&pref8)
+                    let auth = if !exact_low.is_empty() {
+                        session_map_by_exact.get(&exact_low)
                     } else {
                         None
-                    };
-                    let standalone_title = if !pref8.is_empty() {
-                        standalone_map_by_id8.get(&pref8)
+                    }
+                    .or_else(|| {
+                        if !path_pref8.is_empty() {
+                            session_map_by_agy_p8.get(&path_pref8)
+                        } else {
+                            None
+                        }
+                    });
+                    let standalone_title = if !exact_low.is_empty() {
+                        standalone_map_by_exact.get(&exact_low)
                     } else {
                         None
-                    };
+                    }
+                    .or_else(|| {
+                        if !path_pref8.is_empty() {
+                            standalone_map_by_agy_p8.get(&path_pref8)
+                        } else {
+                            None
+                        }
+                    });
 
                     let mut mutated = false;
                     if let JsonValue::Object(ref mut obj) = parsed {
@@ -1448,7 +1729,7 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         }
                     }
                     if mutated {
-                        row_patches.push((r_path, parsed.to_json_string()));
+                        row_patches.push((r_path, r_mtime, parsed.to_json_string()));
                     }
                 }
             }
@@ -1463,14 +1744,14 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     let p8_opt = extract_brain_uuid_prefix8_from_path(&s_path);
                     let is_standalone_scope = p8_opt
                         .as_ref()
-                        .map(|p8| standalone_map_by_id8.contains_key(p8))
+                        .map(|p8| standalone_map_by_agy_p8.contains_key(p8))
                         .unwrap_or(false);
                     if is_standalone_scope {
                         scope_deletes.push(s_path);
                         continue;
                     }
                     let auth_cwd = p8_opt
-                        .and_then(|p8| session_map_by_id8.get(&p8))
+                        .and_then(|p8| session_map_by_agy_p8.get(&p8))
                         .and_then(|(ap, _)| {
                             if !ap.is_empty()
                                 && !is_non_project_container_or_scratch_dir(
@@ -1520,10 +1801,15 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                     }
                 }
             }
-            if let Some(rupd) = Stmt::prepare(&pconn, "UPDATE rows SET session = ?1 WHERE path = ?2")
+            if let Some(rupd) =
+                Stmt::prepare(&pconn, "UPDATE rows SET session = ?1 WHERE path = ?2 AND mtime_ms = ?3")
             {
-                for (p, j) in &row_patches {
-                    if rupd.bind_str(1, j) && rupd.bind_str(2, p) && rupd.step_done() {
+                for (p, mt, j) in &row_patches {
+                    if rupd.bind_str(1, j)
+                        && rupd.bind_str(2, p)
+                        && rupd.bind_i64(3, *mt)
+                        && rupd.step_done()
+                    {
                         parse_cache_updated += pconn.changes();
                     }
                 }
@@ -1591,11 +1877,11 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                         let ws_raw = psel.col_str(1);
                         if let Ok(JsonValue::Array(uris)) = parse_json(&ws_raw) {
                             if let Some(first_u) = uris.first().and_then(|v| v.as_str()) {
-                                let fs_p = first_u
-                                    .strip_prefix("file://")
-                                    .unwrap_or(first_u)
-                                    .trim_end_matches('/')
-                                    .to_ascii_lowercase();
+                                let fs_p = decode_percent_uri_path(
+                                    first_u.strip_prefix("file://").unwrap_or(first_u),
+                                )
+                                .trim_end_matches('/')
+                                .to_ascii_lowercase();
                                 if !fs_p.is_empty() && !fs_p.contains("/.multi-harness-hub/") {
                                     agy_project_id_by_path.entry(fs_p).or_insert(pid);
                                 }
@@ -1630,12 +1916,11 @@ pub fn reconcile_ecosystem_databases(payload_json: &str) -> JsonValue {
                             continue;
                         }
 
-                        let pref8 = if cid.len() >= 8 {
-                            cid[..8].to_ascii_lowercase()
-                        } else {
-                            continue;
-                        };
-                        let auth = session_map_by_id8.get(&pref8);
+                        let exact_low = cid.to_ascii_lowercase();
+                        let auth = session_map_by_exact.get(&exact_low).or_else(|| {
+                            safe_ascii_hex_prefix8(&cid)
+                                .and_then(|p8| session_map_by_agy_p8.get(&p8))
+                        });
 
                         let mut next_title: Option<String> = None;
                         let candidate = if !title.trim().is_empty() {

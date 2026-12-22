@@ -105,7 +105,7 @@ function querySqliteRows(dbPath, sql, params = [], options = {}) {
 
 // 在 WAL 模式下执行并发安全的事务写操作（设置 5s busy_timeout 避开后台 daemon 短暂锁表，绝不卡死）
 // Execute a WAL-safe transactional write on SQLite (`busy_timeout = 5000`) when vendor CLI/RPC locks rollout files
-function mutateSqlite(dbPath, fn) {
+function mutateSqlite(dbPath, fn, options = {}) {
   if (!dbPath || !fs.existsSync(dbPath) || typeof fn !== "function") {
     return { ok: false, error: "SQLite database not found" };
   }
@@ -113,10 +113,11 @@ function mutateSqlite(dbPath, fn) {
     return { ok: false, error: "Built-in node:sqlite is unavailable in this runtime" };
   }
 
+  const fkPragma = options?.foreignKeys === false ? "OFF" : "ON";
   let db = null;
   try {
     db = new DatabaseSync(dbPath);
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+    db.exec(`PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ${fkPragma};`);
     db.exec("BEGIN IMMEDIATE;");
     const result = fn(db);
     db.exec("COMMIT;");

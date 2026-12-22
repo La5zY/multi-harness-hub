@@ -296,16 +296,35 @@
     }
   }
 
+  const toastTimersByEl = new WeakMap();
   function showToast(text) {
     const clean = String(text || "").trim();
     if (!clean || !toastHost) return;
+    for (const existing of toastHost.querySelectorAll(".orca-toast")) {
+      if (existing.dataset.toastMsg === clean) {
+        const prev = toastTimersByEl.get(existing);
+        if (prev) clearTimeout(prev);
+        toastTimersByEl.set(
+          existing,
+          setTimeout(() => existing.remove(), 3400)
+        );
+        return;
+      }
+    }
+    while (toastHost.children.length >= 3) {
+      toastHost.firstElementChild?.remove();
+    }
     const item = document.createElement("div");
     item.className = "orca-toast";
+    item.dataset.toastMsg = clean;
     item.textContent = clean;
     toastHost.appendChild(item);
-    setTimeout(() => {
-      item.remove();
-    }, 3600);
+    toastTimersByEl.set(
+      item,
+      setTimeout(() => {
+        item.remove();
+      }, 3600)
+    );
   }
 
   function closeModal() {
@@ -382,7 +401,10 @@
       }
       return res;
     } catch (err) {
-      showToast(err?.message || "Orca worker request failed.");
+      const pType = String(payload?.type || "");
+      if (pType !== "ready" && pType !== "syncHostUiContext") {
+        showToast(err?.message || "Orca worker request failed.");
+      }
       return null;
     }
   }
@@ -509,8 +531,8 @@
       noteIn.type = "text";
       noteIn.className = "orca-modal-input orca-mm-nl-input";
       noteIn.placeholder = isHostChinese()
-        ? "\u7528\u81ea\u7136\u8bed\u8a00\u8865\u5145\u6216\u66f4\u65b0\u8bb0\u5fc6（\u4f8b\uff1a\u7edf\u4e00\u4f7f\u7528 Astra 6.3 \u590d\u5ba1，\u56de\u8f66\u5373\u540c\u6b65）\u2026"
-        : "Tell AI in plain language what to remember or update (Enter to sync)…";
+        ? "\u7528\u81ea\u7136\u8bed\u8a00\u8865\u5145\u6216\u66f4\u65b0\u8bb0\u5fc6\uff08\u4f8b\uff1a\u7edf\u4e00\u4f7f\u7528 Astra 6.3 \u590d\u5ba1\uff0c\u56de\u8f66\u5373\u540c\u6b65\uff09\u2026"
+        : "Tell AI in plain language what to remember or update (Enter to sync)\u2026";
       const saveBtn = document.createElement("button");
       saveBtn.type = "submit";
       saveBtn.className = "orca-mbtn";

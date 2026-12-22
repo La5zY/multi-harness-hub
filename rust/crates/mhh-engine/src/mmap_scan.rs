@@ -331,6 +331,11 @@ pub fn compute_ecosystem_fs_pulse(base_home: &Path) -> String {
     let watched = [
         base_home.join(".multi-harness-hub").join("prompt-queues.json"),
         base_home.join(".multi-harness-hub").join("orca-companion-turns.json"),
+        base_home.join(".multi-harness-hub").join("orca-inspector-turns"),
+        base_home.join(".multi-harness-hub").join("deleted-sessions.json"),
+        base_home.join(".multi-harness-hub").join("deleted-antigravity-sessions.json"),
+        base_home.join(".multi-harness-hub").join("session-meta-overrides.json"),
+        base_home.join(".multi-harness-hub").join("project-topology.json"),
         base_home.join(".gemini").join("antigravity").join("conversations"),
         base_home.join(".gemini").join("antigravity").join("brain"),
         base_home.join(".codex").join("sessions"),

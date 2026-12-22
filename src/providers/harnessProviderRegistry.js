@@ -42,6 +42,16 @@ const {
   unregisterCustomProject,
   hideProjectInTopology,
   assignSessionToProject,
+  clearSessionOverride,
+  resolveDeletedSessionsStorePath,
+  isSessionTombstoned,
+  recordDeletedSessionTombstone,
+  resolveSessionMetaOverridesPath,
+  getSessionMetaOverride,
+  writeSessionMetaOverride,
+  clearSessionMetaOverride,
+  purgeOrcaDomainSession,
+  updateOrcaDomainSessionTitle,
 } = require("../core/projectMemory");
 const { hasProjectPrefix } = require("../core/projectFolderStore");
 const { resolveSessionGroupsPath, readSessionGroups, sameGroupMembers } = require("../core/sessionGroups");
@@ -373,11 +383,14 @@ class ProviderRegistry {
     const topoTok = statToken(resolveProjectTopologyStorePath(this._baseHome));
     const remapTok = sessionFilesRemapSig(this._baseHome);
     const wtTok = statToken(resolveWorktreePlacementsPath(this._baseHome));
+    const delTok = statToken(resolveDeletedSessionsStorePath(this._baseHome));
+    const metaOvTok = statToken(resolveSessionMetaOverridesPath(this._baseHome));
     const foldersTok = (this._folderFingerprintPaths || []).map(statToken).join(",");
     return (
       this.list(enabledIds)
         .map((p) => `${p.id}:${p.computeFingerprint()}`)
-        .join("||") + `||groups:${groupsTok}||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||folders:${foldersTok}`
+        .join("||") +
+      `||groups:${groupsTok}||aliases:${aliasTok}||topo:${topoTok}||remaps:${remapTok}||wt:${wtTok}||del:${delTok}||meta:${metaOvTok}||folders:${foldersTok}`
     );
   }
 
@@ -649,15 +662,38 @@ class ProviderRegistry {
     const counts = { all: 0 };
     const projectCounts = { all: 0 };
 
+    const enrichAndFilterSession = (s) => {
+      if (!s || !s.id || !s.harness) return null;
+      if (isSessionTombstoned({ harness: s.harness, sessionId: s.id, baseHome: this._baseHome })) {
+        return null;
+      }
+      const ov = getSessionMetaOverride({ harness: s.harness, sessionId: s.id, baseHome: this._baseHome });
+      if (!ov) return s;
+      if (ov.archived === true) return null;
+      return {
+        ...s,
+        ...(typeof ov.title === "string" && ov.title.trim() ? { title: ov.title.trim() } : {}),
+        ...(typeof ov.pinned === "boolean" ? { pinned: ov.pinned } : {}),
+      };
+    };
+
     for (const p of activeProviders) {
       const snap = p.getSnapshot(opts);
-      counts[p.id] = snap.sessions.length;
-      rawSessions.push(...snap.sessions);
+      const filteredSessions = (snap.sessions || []).map(enrichAndFilterSession).filter(Boolean);
+      counts[p.id] = filteredSessions.length;
+      rawSessions.push(...filteredSessions);
       for (const proj of snap.projects) {
+        const projSessions = Array.isArray(proj.sessions)
+          ? proj.sessions.map(enrichAndFilterSession).filter(Boolean)
+          : [];
         // 旧适配器用 ws: 表示工作目录。有对话时保留它们，仍要等用户登记才成为项目。
         const workspaceOnly = proj.isWorkspaceOnly || String(proj.rawId).startsWith("ws:");
-        if (workspaceOnly && !proj.sessions?.length) continue;
-        rawProjects.push(workspaceOnly ? { ...proj, isWorkspaceOnly: true } : proj);
+        if (workspaceOnly && !projSessions.length) continue;
+        rawProjects.push({
+          ...proj,
+          sessions: projSessions,
+          ...(workspaceOnly ? { isWorkspaceOnly: true } : {}),
+        });
       }
     }
 
@@ -806,14 +842,16 @@ class ProviderRegistry {
         })),
       });
       if (rustBridge.isNativeRustLoaded()) {
-        try {
-          const pulse = rustBridge.ecosystemFsPulse(this._baseHome);
-          if (pulse && this._lastReconciledPulse !== pulse) {
-            this._lastReconciledPulse = pulse;
-            const subPrefixes = rustBridge.collectSubagentPrefixes(this._baseHome) || [];
-            rustBridge.reconcileEcosystemDatabases(buildReconPayload(subPrefixes));
-          }
-        } catch {}
+        setImmediate(() => {
+          try {
+            const pulse = rustBridge.ecosystemFsPulse(this._baseHome);
+            if (pulse && this._lastReconciledPulse !== pulse) {
+              this._lastReconciledPulse = pulse;
+              const subPrefixes = rustBridge.collectSubagentPrefixes(this._baseHome) || [];
+              rustBridge.reconcileEcosystemDatabases(buildReconPayload(subPrefixes));
+            }
+          } catch {}
+        });
       } else {
         void (async () => {
           try {
@@ -1022,33 +1060,205 @@ class ProviderRegistry {
     return provider[action](vscodeApi, bridge, options);
   }
 
-  // 清洗新标题并转发给对应模型提供器执行会话重命名
+  // 清洗新标题并转发给对应模型提供器执行会话重命名（原生会话优先写原生存储并清理陈旧覆盖，避免遮蔽后续 CLI `/rename`）
+  // Sanitize new title, persist to native provider first for native sessions, and sync Orca domain DB
   async renameSession(vscodeApi, params) {
     const p = this.get(params.harness);
+    const sid = String(params.sessionId || "").trim();
     const clean = typeof params.newTitle === "string" ? params.newTitle.replace(/\s+/g, " ").trim() : "";
-    if (!p || !params.sessionId || !clean) return { ok: false, error: "Invalid session or empty title" };
-    return p.renameSession(vscodeApi, { ...params, newTitle: clean });
+    if (!p || !sid || !clean) return { ok: false, error: "Invalid session or empty title" };
+    if (sid.startsWith("orca-")) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { title: clean },
+        baseHome: this._baseHome,
+      });
+      updateOrcaDomainSessionTitle({
+        sessionId: sid,
+        newTitle: clean,
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return { ok: true, via: "orca-domain-override", newTitle: clean };
+    }
+    const res = await p.renameSession(vscodeApi, { ...params, sessionId: sid, newTitle: clean });
+    if (res?.ok) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { title: null },
+        baseHome: this._baseHome,
+      });
+      updateOrcaDomainSessionTitle({
+        sessionId: sid,
+        newTitle: clean,
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return res;
+    }
+    if (vscodeApi?.isStandaloneOsTrashAdapter && /not found/i.test(String(res?.error || ""))) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { title: clean },
+        baseHome: this._baseHome,
+      });
+      updateOrcaDomainSessionTitle({
+        sessionId: sid,
+        newTitle: clean,
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return { ok: true, via: "session-meta-override", newTitle: clean };
+    }
+    return res;
   }
 
-  // 转发会话置顶/取消置顶请求给对应模型提供器
+  // 转发会话置顶/取消置顶请求给对应模型提供器（`orca-*` 走统一覆盖，原生会话优先写原生库）
   async togglePinSession(vscodeApi, params) {
     const p = this.get(params.harness);
-    if (!p || !params.sessionId) return { ok: false, error: "Invalid session ID" };
-    return p.togglePinSession(vscodeApi, params);
+    const sid = String(params.sessionId || "").trim();
+    if (!p || !sid) return { ok: false, error: "Invalid session ID" };
+    const pinned = Boolean(params.pinned);
+    if (sid.startsWith("orca-")) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { pinned },
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return { ok: true, via: "orca-domain-override", pinned };
+    }
+    const res = await p.togglePinSession(vscodeApi, { ...params, sessionId: sid, pinned });
+    if (res?.ok) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { pinned: null },
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return res;
+    }
+    if (vscodeApi?.isStandaloneOsTrashAdapter) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { pinned },
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return { ok: true, via: "session-meta-override", pinned };
+    }
+    return res;
   }
 
-  // 转发会话归档请求给对应模型提供器
+  // 转发会话无损归档请求（绝不误删 `orca-*` 历史日志；同步标记归档防止从 `agent-session-domain.db` 复活）
   async archiveSession(vscodeApi, params) {
     const p = this.get(params.harness);
-    if (!p || !params.sessionId) return { ok: false, error: "Invalid session ID" };
-    return p.archiveSession(vscodeApi, params);
+    const sid = String(params.sessionId || "").trim();
+    if (!p || !sid) return { ok: false, error: "Invalid session ID" };
+    if (sid.startsWith("orca-")) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { archived: true },
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+      return { ok: true, via: "orca-domain-archive" };
+    }
+    const res = await p.archiveSession(vscodeApi, { ...params, sessionId: sid });
+    if (res?.ok) {
+      writeSessionMetaOverride({
+        harness: params.harness,
+        sessionId: sid,
+        patch: { archived: true },
+        baseHome: this._baseHome,
+      });
+      this.invalidateAll();
+    }
+    return res;
   }
 
-  // 转发会话永久删除请求给对应模型提供器
+  // 转发会话永久删除请求：先执行原生存储删除（完整保留 retryable 错误语义），成功后级联清理 Orca 库、拓扑覆盖与统一墓碑库
+  // Delete native storage first (preserving retryable errors), then cascade across Orca DBs, session overrides, and tombstones
   async deleteSession(vscodeApi, params) {
     const p = this.get(params.harness);
-    if (!p || !params.sessionId) return { ok: false, error: "Invalid session ID" };
-    return p.deleteSession(vscodeApi, params);
+    const sid = String(params.sessionId || "").trim();
+    if (!p || !sid) return { ok: false, error: "Invalid session ID" };
+    const isOrcaPrefixed = sid.startsWith("orca-");
+
+    let vendorRes = null;
+    if (!isOrcaPrefixed) {
+      vendorRes = await p.deleteSession(vscodeApi, { ...params, sessionId: sid });
+      const canFallbackToStandalonePurge = Boolean(
+        vscodeApi?.isStandaloneOsTrashAdapter &&
+          !vendorRes?.retryable &&
+          /not found|does not exist|no rollout|no active or archived/i.test(String(vendorRes?.error || ""))
+      );
+      if (!vendorRes?.ok && !canFallbackToStandalonePurge) {
+        return vendorRes || { ok: false, error: "Could not delete conversation" };
+      }
+    }
+
+    const orcaPurge = purgeOrcaDomainSession({ sessionId: sid, baseHome: this._baseHome });
+    for (const nativeId of orcaPurge.adoptedNativeIds || []) {
+      if (nativeId && nativeId !== sid) {
+        const subRes = await p.deleteSession(vscodeApi, { ...params, sessionId: nativeId, filePath: "" });
+        if (!subRes?.ok && subRes?.retryable) {
+          return subRes;
+        }
+        if (!vendorRes) vendorRes = subRes;
+      }
+    }
+
+    const extraIds = [...(orcaPurge.orcaSessionIds || []), ...(orcaPurge.adoptedNativeIds || [])];
+    const ok = Boolean(
+      vendorRes?.ok ||
+        isOrcaPrefixed ||
+        orcaPurge.dbMutated ||
+        (vscodeApi?.isStandaloneOsTrashAdapter && !vendorRes?.retryable)
+    );
+    if (!ok) {
+      return vendorRes || { ok: false, error: "Could not delete conversation" };
+    }
+
+    recordDeletedSessionTombstone({
+      harness: params.harness,
+      sessionId: sid,
+      extraIds,
+      baseHome: this._baseHome,
+    });
+    clearSessionMetaOverride({
+      harness: params.harness,
+      sessionId: sid,
+      extraIds,
+      baseHome: this._baseHome,
+    });
+    clearSessionOverride({
+      harness: params.harness,
+      sessionId: sid,
+      baseHome: this._baseHome,
+    });
+    for (const extraId of extraIds) {
+      clearSessionOverride({
+        harness: params.harness,
+        sessionId: extraId,
+        baseHome: this._baseHome,
+      });
+    }
+    this.invalidateAll();
+    return {
+      ...(vendorRes?.ok
+        ? vendorRes
+        : { ok: true, via: isOrcaPrefixed || orcaPurge.dbMutated ? "orca-domain-purge" : "tombstone" }),
+      orcaTabIds: orcaPurge.tabIds || [],
+      orcaSessionIds: orcaPurge.orcaSessionIds || [],
+    };
   }
 
   // 项目级联改名：1) 写入 Hub 统一项目别名库（100% 覆盖 Claude Code 与 `ws:*` 目录项目）；

@@ -399,8 +399,8 @@ exec /usr/bin/open -a "$TARGET_APP" --args --remote-debugging-port=0
   return appPath;
 }
 
-// 注册并立即通过 launchctl bootstrap 激活 macOS 用户级 LaunchAgent，确保关闭 VS Code 或重启系统后 100% 独立守护
-function installLaunchAgent({ baseHome = HOME, nodeBin = "" } = {}) {
+// 注册 macOS 用户级 LaunchAgent（当 Orca 内置插件已活跃托管时仅落盘 plist，不立即启动竞争守护进程）
+function installLaunchAgent({ baseHome = HOME, nodeBin = "", bootstrapNow = true } = {}) {
   if (process.platform !== "darwin") return "";
   const effectiveNodeBin = resolveStableSystemNodeBin(nodeBin);
   const effectiveDaemonScript = resolvePermanentDaemonScript(baseHome);
@@ -447,7 +447,7 @@ function installLaunchAgent({ baseHome = HOME, nodeBin = "" } = {}) {
 </plist>
 `;
   atomicWriteTextSync(plistPath, xml, { defaultMode: 0o644 });
-  if (baseHome === HOME && typeof process.getuid === "function") {
+  if (bootstrapNow && baseHome === HOME && typeof process.getuid === "function") {
     const domain = `gui/${process.getuid()}`;
     try {
       execFileSync("/bin/launchctl", ["bootout", `${domain}/${LAUNCH_AGENT_LABEL}`], { stdio: "ignore" });
@@ -481,24 +481,36 @@ async function deployOrcaPrism({
   installAgent = true,
   relaunchBareOrca = true,
 } = {}) {
+  const preDeployRec = readDaemonPidRecord(baseHome);
+  const preEmbeddedPid = preDeployRec?.owner === "embedded-plugin" ? Number(preDeployRec.pid) || 0 : 0;
+  const preDeployStartedAt = Number(preDeployRec?.startedAt) || 0;
   stopRunningDaemon(baseHome);
   const pluginRes = installOrcaPluginLocally({ baseHome });
-  if (baseHome === HOME && !process.env.NODE_TEST_CONTEXT) {
-    const orcaBin = findBinary("orca") || "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/bin/orca";
+  let requestedPluginRestart = false;
+  const initialPortInfo = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(baseHome), baseHome);
+  if (baseHome === HOME && !process.env.NODE_TEST_CONTEXT && (preEmbeddedPid > 0 || initialPortInfo?.port)) {
+    const orcaBin =
+      (process.platform === "linux" ? findBinary("orca-ide") : findBinary("orca")) ||
+      (fs.existsSync("/Applications/Orca.app/Contents/Resources/bin/orca")
+        ? "/Applications/Orca.app/Contents/Resources/bin/orca"
+        : "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/bin/orca");
     if (orcaBin && fs.existsSync(orcaBin)) {
-      try {
-        execFileSync(orcaBin, ["plugin", "restart", "local.multi-harness-hub"], {
-          stdio: "ignore",
-          timeout: 4000,
-        });
-      } catch {}
+      for (const pluginKey of ["local.multi-harness-hub", "open-harness.multi-harness-hub"]) {
+        try {
+          execFileSync(orcaBin, ["plugin", "restart", pluginKey], {
+            stdio: "ignore",
+            timeout: 4000,
+          });
+          requestedPluginRestart = true;
+          break;
+        } catch {}
+      }
     }
   }
   const rustCoreRes =
     baseHome === HOME ? await ensureRustCoreDaemon({ baseHome }).catch(() => ({ ok: false })) : { ok: false };
   const launcherPath = buildMacLauncherAppBundle({ baseHome, customDir: customLauncherDir });
   const relauncherAppPath = process.platform === "darwin" ? ensureDetachedOrcaRelauncherApp(baseHome) : "";
-  const plistPath = installAgent && baseHome === HOME ? installLaunchAgent({ baseHome }) : "";
 
   // 预写入自动挂载授权，使得用户从 Dock / Spotlight 或 Orca 自动升级裸启动后均可自动无损挂载三栏工作台
   const promptStateFile = path.join(resolvePrismStateDir(baseHome), "relaunch-prompt.json");
@@ -534,26 +546,50 @@ async function deployOrcaPrism({
     }
   }
 
-  // 若 Orca 正在运行且已正式启用扩展，等待扩展内置嵌入式 Prism 接管；否则启动独立后台守护进程待命
+  // 若 Orca 正在运行且已启用扩展，优先等待嵌入式 Prism 接管（避免独立守护进程在插件热重启瞬间抢占临时端口导致 Failed to fetch）
   let daemonRes = null;
   let existingRec = null;
-  const embedDeadline = Date.now() + 2400;
+  const shouldWaitForEmbedded = requestedPluginRestart || preEmbeddedPid > 0 || relaunchedBare;
+  const embedDeadline = Date.now() + (shouldWaitForEmbedded ? 4600 : 1200);
   while (Date.now() < embedDeadline) {
-    existingRec = readDaemonPidRecord(baseHome);
-    if (existingRec && existingRec.owner === "embedded-plugin") {
-      try {
-        process.kill(existingRec.pid, 0);
+    const candRec = readDaemonPidRecord(baseHome);
+    if (candRec && candRec.owner === "embedded-plugin") {
+      if (
+        !requestedPluginRestart ||
+        !preEmbeddedPid ||
+        Number(candRec.pid) !== preEmbeddedPid ||
+        Number(candRec.startedAt) > preDeployStartedAt
+      ) {
+        existingRec = candRec;
         break;
-      } catch {
-        existingRec = null;
       }
+      existingRec = candRec;
     }
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 110));
   }
-  if (existingRec && existingRec.owner === "embedded-plugin") {
+  const hasActiveEmbedded = Boolean(existingRec && existingRec.owner === "embedded-plugin");
+  const bootstrappedLaunchAgent = Boolean(installAgent && baseHome === HOME && process.platform === "darwin" && !hasActiveEmbedded);
+  const plistPath =
+    installAgent && baseHome === HOME
+      ? installLaunchAgent({ baseHome, bootstrapNow: !hasActiveEmbedded })
+      : "";
+  if (hasActiveEmbedded) {
     daemonRes = { ok: true, ...existingRec, logFile: path.join(resolvePrismStateDir(baseHome), "daemon.log") };
   } else {
-    daemonRes = await startBackgroundDaemon({ baseHome });
+    if (bootstrappedLaunchAgent) {
+      const agentWaitDeadline = Date.now() + 2400;
+      while (Date.now() < agentWaitDeadline) {
+        const agentRec = readDaemonPidRecord(baseHome);
+        if (agentRec?.pid) {
+          daemonRes = { ok: true, ...agentRec, logFile: path.join(resolvePrismStateDir(baseHome), "daemon.log") };
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 90));
+      }
+    }
+    if (!daemonRes) {
+      daemonRes = await startBackgroundDaemon({ baseHome });
+    }
   }
   const portInfo = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(baseHome), baseHome);
   const cdpAlive = portInfo?.port ? await isCdpPortAlive(portInfo.port) : false;
