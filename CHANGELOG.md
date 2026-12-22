@@ -2,6 +2,10 @@
 
 All notable changes to **Multi-Harness Hub** are documented in this file.
 
+## [2.8.5] - 2026-12-22
+
+- **Eliminated Zombie `Working` Spinner & Stale Plan Checklist After Turn Completion**: Adds real OS PID liveness verification (`ownerPid` + `childPid`) and automatic disk self-pruning to `~/.multi-harness-hub/orca-live-runs.json` (`src/core/companionTurnsStore.js`) plus worker disposal cleanup (`orca/host/workerCore.js`), guards `src/core/sessionMonitor.js` against stale companion runs overwriting newer native IDE `update_steps` checklists, uses final `transcript.jsonl` flush `mtimeMs` (`transcriptDoneMs`) when settling multi-second streamed `PLANNER_RESPONSE` turns in `src/providers/antigravityProvider.js`, and requires active `running` session/subagent state before displaying `.mhh-ti-live-hud` in `orca/prism/orcaPrismClient.js`.
+
 ## [2.8.4] - 2026-12-22
 
 - **Single Morphing Composer Primary Button (`↑ Send` ⇄ `■ Stop` ⇄ `↑ Queue`) & Floating Top `Worktree + Local/Cloud` Strip**: Retires the dual side-by-side `■` + `↑` circular buttons and guarantees a single-line composer bottom toolbar across narrow widths (`flex: 0 0 auto` on non-folder action controls). Uses one morphing circular primary button (`↑` Send when idle; red `■` Stop when streaming with an empty composer; morphs back into `↑` Queue/Send follow-up as soon as text or attachments are entered while `Esc` stops active generation in-place without closing the conversation stage). Adds a top-of-composer floating context strip (`.mhh-ti-card-top-strip`) combining an interactive **Git Worktree** selector (`⑂ <worktree / branch> ▾` with 1-click sibling worktree creation) and the **`Local / Cloud`** runtime selector.

@@ -18,6 +18,18 @@ const { HOME } = require("./workspacePaths");
 
 const MAX_COMPANION_TAIL_BYTES = 4 * 1024 * 1024;
 const LIVE_RUN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+const LEGACY_PIDLESS_MAX_AGE_MS = 45 * 1000;
+
+function isLiveProcessPid(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
 
 let _overlayCacheKey = "";
 let _overlayCacheMap = new Map();
@@ -107,12 +119,33 @@ function readInspectorLiveRuns(baseHome = HOME) {
     const runs = parsed && typeof parsed.runs === "object" && parsed.runs ? parsed.runs : {};
     const now = Date.now();
     const active = {};
+    let prunedZombie = false;
     for (const [k, rec] of Object.entries(runs)) {
-      if (!rec || typeof rec !== "object") continue;
-      const updated = Number(rec.updatedAtMs || rec.startedAtMs) || 0;
-      if (updated > 0 && now - updated <= LIVE_RUN_MAX_AGE_MS) {
-        active[k] = rec;
+      if (!rec || typeof rec !== "object") {
+        prunedZombie = true;
+        continue;
       }
+      const updated = Number(rec.updatedAtMs || rec.startedAtMs) || 0;
+      const ownerPid = Number(rec.ownerPid) || 0;
+      const childPid = Number(rec.childPid) || 0;
+      const maxAge = ownerPid > 1 ? LIVE_RUN_MAX_AGE_MS : LEGACY_PIDLESS_MAX_AGE_MS;
+      const ageOk = updated > 0 && now - updated <= maxAge;
+      const ownerOk = ownerPid <= 1 || isLiveProcessPid(ownerPid);
+      const childOk = childPid <= 1 || isLiveProcessPid(childPid);
+      if (ageOk && ownerOk && childOk) {
+        active[k] = rec;
+      } else {
+        prunedZombie = true;
+      }
+    }
+    if (prunedZombie) {
+      try {
+        writeJsonAtomic(fp, {
+          version: 1,
+          updatedAt: now,
+          runs: active,
+        });
+      } catch {}
     }
     return active;
   } catch {
@@ -134,6 +167,7 @@ function setInspectorLiveRunState(harness, sessionId, liveStateOrNull, baseHome 
       current[sessionKey] = {
         ...prev,
         ...liveStateOrNull,
+        ownerPid: Number(liveStateOrNull.ownerPid || prev.ownerPid) || process.pid,
         harness,
         sessionId,
         sessionKey,

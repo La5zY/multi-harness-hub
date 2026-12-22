@@ -5844,7 +5844,7 @@ function createOrcaHubController(orca, options = {}) {
       const currentStructuredBody = () => acc.finalText || acc.streamedText.trim();
       const currentBody = () => currentStructuredBody() || acc.plainLines.join("\n").trim();
 
-      const updateCrossIdeLiveRun = (isActive) => {
+      const updateCrossIdeLiveRun = (isActive, childPid = 0) => {
         if (!isActive) {
           setInspectorLiveRunState(sourceHarness, sessionId, null, baseHome);
           return;
@@ -5854,6 +5854,8 @@ function createOrcaHubController(orca, options = {}) {
           sessionId,
           {
             requestId,
+            ownerPid: process.pid,
+            ...(Number(childPid) > 1 ? { childPid: Number(childPid) } : {}),
             targetHarness,
             modelLabel: spec.modelLabel,
             userBody: userBody.slice(0, 360),
@@ -6266,7 +6268,7 @@ function createOrcaHubController(orca, options = {}) {
             if (typeof cotPollTimer.unref === "function") cotPollTimer.unref();
           }
 
-          updateCrossIdeLiveRun(true);
+          updateCrossIdeLiveRun(true, warmPipe.child?.pid || 0);
           emitDelta("started");
 
           const stdinFrame =
@@ -6400,7 +6402,7 @@ function createOrcaHubController(orca, options = {}) {
       };
       activeInspectorRuns.set(requestId, runEntry);
 
-      updateCrossIdeLiveRun(true);
+      updateCrossIdeLiveRun(true, child?.pid || 0);
       emitDelta("started");
 
       child.stdout?.on("data", (chunk) => {
@@ -6741,6 +6743,10 @@ function createOrcaHubController(orca, options = {}) {
       releaseWarmInspectorPipes("");
       for (const entry of activeInspectorRuns.values()) {
         try {
+          if (entry?.sessionKey && entry.sessionKey.includes(":")) {
+            const cIdx = entry.sessionKey.indexOf(":");
+            setInspectorLiveRunState(entry.sessionKey.slice(0, cIdx), entry.sessionKey.slice(cIdx + 1), null, baseHome);
+          }
           entry.abort();
         } catch {}
       }

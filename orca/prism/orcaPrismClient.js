@@ -18337,7 +18337,7 @@
     const isLive =
       live &&
       !allChecklistDone &&
-      (live.activityState === "running" || hasInProgressStep || hasRunningSub);
+      (live.activityState === "running" || hasRunningSub);
     if (!isLive) {
       hudEl.hidden = true;
       return;

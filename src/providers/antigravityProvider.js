@@ -804,6 +804,7 @@ class AntigravityProvider extends BaseProvider {
     if (!tailInfo) {
       tailInfo = {
         lastType: "",
+        lastStatus: "",
         lastEventMs: 0,
         hasToolCalls: false,
         waitingUser: false,
@@ -828,6 +829,7 @@ class AntigravityProvider extends BaseProvider {
             const curStepMs = parseTimestampMs(obj.created_at);
             const tcs = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
             tailInfo.lastType = String(obj.type);
+            tailInfo.lastStatus = String(obj.status || "").toUpperCase();
             tailInfo.lastEventMs = curStepMs;
             tailInfo.hasToolCalls = tcs.length > 0;
             tailInfo.waitingUser = tcs.some(
@@ -865,10 +867,15 @@ class AntigravityProvider extends BaseProvider {
     }
 
     const transcriptMs = Math.min(mtimeMs, tailInfo.lastEventMs || mtimeMs);
+    const transcriptDoneMs = Math.max(mtimeMs, tailInfo.lastEventMs || 0);
     const ageMs = Date.now() - transcriptMs;
-    // 完整的最终回复覆盖尚未刷新的运行摘要，跨过新鲜度阈值也不会复活。
-    if (tailInfo.lastType === "PLANNER_RESPONSE" && !tailInfo.hasToolCalls) {
-      if (transcriptMs >= dbUpdatedAt - 1000) state = "";
+    // 完整的最终回复覆盖尚未刷新的运行摘要（长文本流式回复的 created_at 是起始时刻，落盘 mtimeMs 与 dbUpdatedAt 对齐，用 transcriptDoneMs 避免多秒回复完结后仍残留 running 态）
+    if (
+      tailInfo.lastType === "PLANNER_RESPONSE" &&
+      !tailInfo.hasToolCalls &&
+      tailInfo.lastStatus !== "RUNNING"
+    ) {
+      if (transcriptDoneMs >= dbUpdatedAt - 1000) state = "";
     } else if (ageMs < Math.min(5 * 60 * 1000, bootAgeMs)) {
       if (tailInfo.waitingUser) {
         state = "needs_you";

@@ -698,9 +698,13 @@ function buildLiveSessionOrchestration({
     });
   };
 
+  let latestNativeTs = 0;
   const tail = logPath && fs.existsSync(logPath) ? readFileTailUtf8(logPath, 128 * 1024) : "";
   if (tail) {
     _scanSessionJsonlLines(session.harness, tail.split(/\r?\n/), session.projectPath, {
+      onTime(ts) {
+        if (ts > latestNativeTs) latestNativeTs = ts;
+      },
       // 记录用户在当前会话中发出的一条真实提问事件（若上一轮步骤清单已全部完成，则在新提问到来时清空旧轮步骤残留）
       onUser(prompt, ts) {
         if (
@@ -773,15 +777,19 @@ function buildLiveSessionOrchestration({
     }
   }
   if (liveRun) {
-    if (liveRun.userBody) {
-      const ub = String(liveRun.userBody).trim();
-      if (ub && !timeline.some((x) => x.kind === "user_prompt" && String(x.text || "").trim().slice(0, 80) === ub.slice(0, 80))) {
-        timeline.push({ id: `lu-${timeline.length}`, kind: "user_prompt", text: ub.slice(0, 260), ts: liveRun.startedAtMs || Date.now() });
+    const liveRunTs = Number(liveRun.updatedAtMs || liveRun.startedAtMs) || 0;
+    const isFreshOverNative = !latestNativeTs || liveRunTs >= latestNativeTs - 1500;
+    if (isFreshOverNative) {
+      if (liveRun.userBody) {
+        const ub = String(liveRun.userBody).trim();
+        if (ub && !timeline.some((x) => x.kind === "user_prompt" && String(x.text || "").trim().slice(0, 80) === ub.slice(0, 80))) {
+          timeline.push({ id: `lu-${timeline.length}`, kind: "user_prompt", text: ub.slice(0, 260), ts: liveRun.startedAtMs || Date.now() });
+        }
       }
-    }
-    if (liveRun.focus) focusGoal = String(liveRun.focus).slice(0, 140);
-    if (Array.isArray(liveRun.checklist) && liveRun.checklist.length > 0) {
-      checklist = liveRun.checklist;
+      if (liveRun.focus) focusGoal = String(liveRun.focus).slice(0, 140);
+      if (Array.isArray(liveRun.checklist) && liveRun.checklist.length > 0) {
+        checklist = liveRun.checklist;
+      }
     }
   }
 
