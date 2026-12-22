@@ -1067,10 +1067,11 @@ test("WorkspaceBridge.showSetupWizard separates Configuration and Maintenance gr
   const configIdx = seps[1].idx;
   const maintIdx = seps[2].idx;
   const actionIndex = (action) => capturedItems.findIndex((item) => item.action === action);
-  for (const cfgAction of ["mcpSync", "launchMode", "enableGlass", "openSettings"]) {
+  for (const cfgAction of ["mcpSync", "launchMode", "openSettings"]) {
     const idx = actionIndex(cfgAction);
     assert.ok(idx > configIdx && idx < maintIdx, `${cfgAction} must live inside Configuration group`);
   }
+  assert.equal(actionIndex("enableGlass"), -1, "Liquid Glass theme is packaged independently and removed from Hub settings");
   for (const maintAction of ["refreshAll", "cleanOrphans"]) {
     const idx = actionIndex(maintAction);
     assert.ok(idx > maintIdx, `${maintAction} must live inside Maintenance group`);

@@ -29,7 +29,15 @@ const {
   resolvePromptQueueStorePath,
   clearSessionPromptQueue,
 } = require("../core/promptQueueStore");
-const { materializeNaturalWorkflow } = require("../core/naturalWorkflowOrchestrator");
+const {
+  materializeNaturalWorkflow,
+  materializeNaturalMemoryMerge,
+} = require("../core/naturalWorkflowOrchestrator");
+const {
+  detectPaperDeepReadIntent,
+  queryPapersWithCodeDossier,
+  buildPaperGuidedStudyPrompt,
+} = require("../core/papersWithCodeLoop");
 const { findGitRoot, resolveMainGitRepoRoot, resolveWorktreePlacementsPath } = require("../core/gitWorkspace");
 const {
   applyPathRemaps,
@@ -1054,23 +1062,68 @@ class ProviderRegistry {
     return this._routeSession(p, "launch", vscodeApi, bridge, options);
   }
 
-  // 向指定模型发送提示词（支持复用持久会话 ID 或自动创建新对话；若包含自然语言多智能体分工意图则自动物化 Workflow DAG）
+  // 向指定模型发送提示词（支持复用持久会话 ID 或自动创建新对话；自动在单会话内识别自然语言多智能体分工、跨模型记忆合并与 Papers with Code 论文精读）
   async sendPrompt(harnessId, vscodeApi, bridge, options = {}) {
     const p = this.get(harnessId);
     if (!p) return { ok: false, error: `Unknown harness: ${harnessId}` };
-    if (!options.skipNaturalWorkflow && options.projectPath && options.prompt) {
+    let effectiveOptions = options;
+    const rawPrompt = String(options.prompt || "");
+    if (!options.skipNaturalWorkflow && rawPrompt) {
+      if (options.projectPath) {
+        try {
+          materializeNaturalWorkflow({
+            prompt: rawPrompt,
+            currentHarness: harnessId,
+            currentSessionId: String(options.sessionId || ""),
+            projectPath: String(options.projectPath || ""),
+            projectName: String(options.projectName || ""),
+            baseHome: this._baseHome,
+          });
+        } catch {}
+      }
       try {
-        materializeNaturalWorkflow({
-          prompt: String(options.prompt || ""),
+        const snap = this.loadAll({ maxSessionsPerHarness: 36 });
+        const memMerge = materializeNaturalMemoryMerge({
+          prompt: rawPrompt,
           currentHarness: harnessId,
           currentSessionId: String(options.sessionId || ""),
           projectPath: String(options.projectPath || ""),
           projectName: String(options.projectName || ""),
+          sessions: snap?.sessions || [],
           baseHome: this._baseHome,
         });
+        if (memMerge?.matched && memMerge.injectedContextBlock) {
+          effectiveOptions = {
+            ...effectiveOptions,
+            prompt: `${memMerge.injectedContextBlock}\n\n${effectiveOptions.prompt}`,
+          };
+        }
       } catch {}
+      if (!/Papers with Code/i.test(rawPrompt)) {
+        try {
+          const paperIntent = detectPaperDeepReadIntent({ text: rawPrompt });
+          if (paperIntent.strongIntent && paperIntent.query) {
+            const dossier = await queryPapersWithCodeDossier({
+              query: paperIntent.query,
+              title: paperIntent.query,
+            }).catch(() => null);
+            if (dossier && (dossier.abstract || dossier.arxivId || dossier.githubRepo)) {
+              effectiveOptions = {
+                ...effectiveOptions,
+                prompt: buildPaperGuidedStudyPrompt({
+                  title: dossier.officialTitle || paperIntent.query,
+                  query: paperIntent.query,
+                  userPrompt: rawPrompt,
+                  dossier,
+                  preferZh: /[\u4e00-\u9fff]/.test(rawPrompt),
+                }),
+              };
+            }
+          }
+        } catch {}
+      }
     }
-    return this._routeSession(p, "sendPrompt", vscodeApi, bridge, options);
+    return this._routeSession(p, "sendPrompt", vscodeApi, bridge, effectiveOptions);
   }
 
   // 先检查既有会话的原生目录，再决定通过侧聊或终端恢复。失败不能回退到其他目录发送。

@@ -3788,48 +3788,66 @@ test("Side Chat Session Switch -> Left Project Sync & Highlight + Apple Liquid G
     assert.ok(webviewCss.includes(".project-group.is-active-project > .project-body"));
     assert.ok(glassCss.includes("apple-liquid-glass-v2"));
     assert.ok(welcomeCss.includes('body[data-hub-skin="adaptive"]'));
-    assert.ok(extJs.includes("!hasVibrancy") && extJs.includes("extension.updateVibrancy"));
+    assert.ok(!extJs.includes("enableLiquidGlass"), "Multi-Harness Hub functional extension must be cleanly decoupled from Liquid Glass theme");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-// 48. 校验原生 `Preferences: Color Theme` 双毛玻璃主题注册（Liquid Glass Dark & Liquid Glass Light）、实底防透字 Token 与 VSIX 打包包含 `themes/`
-// 48. Verify first-class `Preferences: Color Theme` registration (`Liquid Glass Dark` & `Liquid Glass Light`), solid popover tokens & VSIX `themes/` packaging
-test("Native Preferences Color Themes: Liquid Glass Dark & Liquid Glass Light registration, solid tokens & VSIX packaging", () => {
+// 48. 校验独立主题插件分离契约：`Multi-Harness Hub` 零捆绑主题，`Liquid Glass Theme` 独立打包为 VS Code VSIX 与 Orca 插件
+// 48. Verify standalone theme separation: `Multi-Harness Hub` bundles zero themes while `scripts/build-theme-plugins.js` builds standalone `Liquid Glass Theme` for VS Code & Orca
+test("Standalone Liquid Glass Theme Separation: zero bundled themes in Hub + standalone VS Code & Orca theme packages", () => {
   const rootDir = path.join(__dirname, "..");
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
-  const themes = pkg.contributes?.themes || [];
-  const darkEntry = themes.find((t) => t.label === "Liquid Glass Dark");
-  const lightEntry = themes.find((t) => t.label === "Liquid Glass Light");
-  assert.ok(darkEntry && darkEntry.uiTheme === "vs-dark", "Must register Liquid Glass Dark in contributes.themes");
-  assert.ok(lightEntry && lightEntry.uiTheme === "vs", "Must register Liquid Glass Light in contributes.themes");
+  assert.equal(pkg.contributes?.themes, undefined, "Multi-Harness Hub must not bundle contributes.themes");
 
-  for (const entry of [darkEntry, lightEntry]) {
-    const themeFile = path.join(rootDir, entry.path);
-    assert.ok(fs.existsSync(themeFile), `Missing theme file: ${themeFile}`);
-    const parsed = JSON.parse(fs.readFileSync(themeFile, "utf8"));
-    assert.ok(parsed.colors && Array.isArray(parsed.tokenColors) && parsed.tokenColors.length >= 10);
-    for (const solidKey of [
-      "dropdown.background",
-      "menu.background",
-      "quickInput.background",
-      "editorWidget.background",
-      "editorHoverWidget.background",
-      "notifications.background",
-    ]) {
-      assert.match(
-        String(parsed.colors[solidKey] || ""),
-        /^#[0-9a-fA-F]{6}$/,
-        `${entry.label} -> ${solidKey} must remain 100% solid 6-digit hex`
-      );
+  const { buildVscodeThemeExtension, buildOrcaThemePlugin } = require("../scripts/build-theme-plugins");
+  const tmpThemeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-theme-sep-"));
+  try {
+    const vsOut = path.join(tmpThemeRoot, "vscode-theme");
+    const vsVsix = path.join(tmpThemeRoot, "liquid-glass-theme.vsix");
+    const vsRes = buildVscodeThemeExtension(vsOut, vsVsix);
+    assert.equal(vsRes.pkg.name, "liquid-glass-theme");
+    assert.ok(fs.existsSync(vsVsix) && fs.statSync(vsVsix).size > 2048);
+    const themes = vsRes.pkg.contributes?.themes || [];
+    const darkEntry = themes.find((t) => t.label === "Liquid Glass Dark");
+    const lightEntry = themes.find((t) => t.label === "Liquid Glass Light");
+    assert.ok(darkEntry && darkEntry.uiTheme === "vs-dark");
+    assert.ok(lightEntry && lightEntry.uiTheme === "vs");
+
+    for (const entry of [darkEntry, lightEntry]) {
+      const themeFile = path.join(vsOut, entry.path);
+      assert.ok(fs.existsSync(themeFile), `Missing theme file: ${themeFile}`);
+      const parsed = JSON.parse(fs.readFileSync(themeFile, "utf8"));
+      assert.ok(parsed.colors && Array.isArray(parsed.tokenColors) && parsed.tokenColors.length >= 10);
+      for (const solidKey of [
+        "dropdown.background",
+        "menu.background",
+        "quickInput.background",
+        "editorWidget.background",
+        "editorHoverWidget.background",
+        "notifications.background",
+      ]) {
+        assert.match(
+          String(parsed.colors[solidKey] || ""),
+          /^#[0-9a-fA-F]{6}$/,
+          `${entry.label} -> ${solidKey} must remain 100% solid 6-digit hex`
+        );
+      }
     }
+
+    const orcaOut = path.join(tmpThemeRoot, "orca-theme");
+    const orcaRes = buildOrcaThemePlugin(orcaOut);
+    assert.equal(orcaRes.manifest.id, "liquid-glass-theme");
+    assert.equal(orcaRes.manifest.contributes.themes.length, 2);
+  } finally {
+    fs.rmSync(tmpThemeRoot, { recursive: true, force: true });
   }
 
   const packagerSrc = fs.readFileSync(path.join(rootDir, "scripts", "package-vsix.js"), "utf8");
   assert.ok(
-    packagerSrc.includes('path.join(ROOT, "themes")'),
-    "scripts/package-vsix.js must bundle themes/ directory into the VSIX"
+    packagerSrc.includes('(n) => n === "glass.css"'),
+    "scripts/package-vsix.js must exclude standalone Liquid Glass theme JSON files from Multi-Harness Hub VSIX"
   );
 });
 
@@ -4175,20 +4193,19 @@ test("Compact Hover Triggers, Sleek Glass Wafers, Glacial Light / Smoked Storm-O
   assert.equal(darkTheme.colors["editor.background"], "#181b21");
   assert.equal(darkTheme.colors["sideBar.background"], "#15181e");
 
-  // 4) Zero-restart Sunrise/Sunset automatic OS theme switching contracts
-  const autoProp = pkg.contributes?.configuration?.properties?.["harnessHub.autoFollowSystemTheme"];
-  assert.ok(autoProp && autoProp.type === "boolean" && autoProp.default === true);
+  // 4) Standalone theme separation & adaptive skin contracts
+  assert.equal(pkg.contributes?.configuration?.properties?.["harnessHub.autoFollowSystemTheme"], undefined);
+  assert.ok(
+    pkg.contributes?.configuration?.properties?.["harnessHub.substackFeeds"],
+    "package.json must expose harnessHub.substackFeeds for personal Substack seed subscriptions"
+  );
   assert.equal(glassSettings["window.autoDetectColorScheme"], true);
   assert.equal(glassSettings["workbench.preferredLightColorTheme"], "Liquid Glass Light");
   assert.equal(glassSettings["workbench.preferredDarkColorTheme"], "Liquid Glass Dark");
-  assert.equal(glassSettings["vscode_vibrancy.theme"], "Custom theme (use imports)");
-  assert.equal(glassSettings["vscode_vibrancy.preferredLightTheme"], "Custom theme (use imports)");
-  assert.equal(glassSettings["vscode_vibrancy.preferredDarkTheme"], "Custom theme (use imports)");
   assert.ok(
-    extJs.includes("ensureSunriseSunsetAutoTheme") &&
-      extJs.includes("AppleInterfaceStyle") &&
-      deployJs.includes('cur["workbench.preferredDarkColorTheme"] = "Liquid Glass Dark"'),
-    "extension.js and deploy.js must enforce and self-heal Sunrise/Sunset OS theme auto-switching"
+    deployJs.includes("withGlass: false") &&
+      !extJs.includes("ensureSunriseSunsetAutoTheme"),
+    "deploy.js and extension.js must never force Liquid Glass theme when installing Multi-Harness Hub"
   );
 });
 
@@ -5010,7 +5027,8 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.equal(new Set(cmdIcons).size, cmdIcons.length, "All command icons in package.json must be distinct");
 
     // 5) 1-Click Deployment Parity, OS Permissions Preflight & Official VS Code Marketplace Manifest/Icon
-    assert.equal(parseCliArgs([]).withGlass, true, "withGlass must default to true for 1-click parity");
+    assert.equal(parseCliArgs([]).withGlass, false, "withGlass must default to false when theme is cleanly separated");
+    assert.equal(parseCliArgs(["--with-glass"]).withGlass, true, "--with-glass remains explicit opt-in");
     assert.equal(parseCliArgs(["--no-glass"]).withGlass, false, "--no-glass must cleanly opt out");
     const permReport = inspectPermissionsAndPrerequisites(
       { name: "VS Code", appDir: "", settingsPath: path.join(tmp, "User", "settings.json") },
@@ -5033,9 +5051,9 @@ test("Explorer sibling panes preserved, Side Chat bidirectional delete/archive/r
     assert.ok(fs.existsSync(path.join(rootDir, ".vscodeignore")), ".vscodeignore must exist");
     assert.ok(fs.existsSync(path.join(rootDir, "CHANGELOG.md")), "CHANGELOG.md must exist");
     const declaredCmds = new Set((pkg.contributes?.commands || []).map((c) => c.command));
-    assert.ok(declaredCmds.has("harnessHub.enableLiquidGlass"));
-    assert.ok(declaredCmds.has("harnessHub.toggleFrostedGlassTheme"));
-    assert.equal(declaredCmds.size, 27);
+    assert.equal(declaredCmds.has("harnessHub.enableLiquidGlass"), false);
+    assert.equal(declaredCmds.has("harnessHub.toggleFrostedGlassTheme"), false);
+    assert.equal(declaredCmds.size, 25);
 
     // 6) Strict Module Architecture Guard: 0 circular dependencies & 0 upward layer violations across all JS modules
     const allJsModules = [];

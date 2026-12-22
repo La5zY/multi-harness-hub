@@ -6,13 +6,20 @@
 
 const vscode = require("vscode");
 const { buildNexusDashboardHtml } = require("../ui/nexusDashboardTemplate");
-const { NewsBriefingService, fetchArticleExcerpt } = require("../core/newsFeed");
+const {
+  NewsBriefingService,
+  fetchArticleExcerpt,
+  addSubstackSeed,
+  removeSubstackSeed,
+} = require("../core/newsFeed");
 const { projectTaskBoardForNexus } = require("../core/taskBoardProjection");
 const { readHubConfig } = require("./workspaceBridge");
 const { DEEP_READ_SESSION_TITLE, createPersistentSessionCoordinator } = require("../core/dedicatedChatSessions");
 const {
-  buildPapersWithCodeUrl,
+  isAcademicPaperItem,
+  queryPapersWithCodeDossier,
   buildPaperGuidedStudyPrompt,
+  buildArticleGuidedSummaryPrompt,
 } = require("../core/papersWithCodeLoop");
 
 class NexusDashboardController {
@@ -97,8 +104,9 @@ class NexusDashboardController {
 
   show(preserveFocus = false) {
     this._hadRealCodeTabSinceManualClose = true;
+    const targetColumn = vscode.ViewColumn.Beside || vscode.ViewColumn.One;
     if (this._panel) {
-      this._panel.reveal(vscode.ViewColumn.One, preserveFocus);
+      this._panel.reveal(targetColumn, preserveFocus);
       if (!this._pendingReady) {
         this.refresh(false);
       }
@@ -107,8 +115,8 @@ class NexusDashboardController {
 
     const panel = vscode.window.createWebviewPanel(
       "harnessHub.welcomeHome",
-      "AI Briefing",
-      { viewColumn: vscode.ViewColumn.One, preserveFocus },
+      "Still waters run deep.",
+      { viewColumn: targetColumn, preserveFocus },
       {
         enableScripts: true,
         retainContextWhenHidden: true,
@@ -161,17 +169,26 @@ class NexusDashboardController {
 
   async _handleAskAiReadMessage(msg, cfg) {
     const title = String(msg.title || msg.query || "").trim();
-    const url = String(msg.url || msg.sourceUrl || msg.githubRepo || "").trim();
-    const source = String(msg.sourceName || (msg.githubRepo ? "Papers with Code · GitHub" : "")).trim();
+    const url = String(msg.url || msg.sourceUrl || "").trim();
+    const arxivUrl = String(msg.arxivUrl || "").trim();
+    const githubRepo = String(msg.githubRepo || "").trim();
+    const source = String(msg.sourceName || "").trim();
     const summary = String(msg.summary || "").trim();
     const itemId = String(msg.itemId || "");
+    const isPaper =
+      msg.type === "launchPaperDeepRead" ||
+      isAcademicPaperItem({
+        url,
+        arxivUrl,
+        title,
+        category: msg.category,
+        sourceId: msg.sourceId,
+        sourceName: source,
+      });
 
     const targetHarness = (this._getActiveHarness && this._getActiveHarness()) || "antigravity";
     const harnessName = this._registry.getLabel(targetHarness);
     const isQueued = this._deepReadCoord.isBusy(targetHarness);
-
-    const pwcUrl = buildPapersWithCodeUrl({ query: String(msg.query || title), title, sourceUrl: url });
-    void Promise.resolve(this._bridge?.openPapersWithCodeInCenter?.(pwcUrl, { preserveFocus: true })).catch(() => {});
 
     this._panel?.webview.postMessage({
       type: "aiReadStarted",
@@ -194,7 +211,7 @@ class NexusDashboardController {
         return vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `${harnessName} reading "${title.slice(0, 34)}${title.length > 34 ? "…" : ""}"`,
+            title: `${harnessName} ${isPaper ? "querying Papers with Code & reading" : "summarizing"} "${title.slice(0, 34)}${title.length > 34 ? "…" : ""}"`,
             cancellable: false,
           },
           async () => {
@@ -208,16 +225,38 @@ class NexusDashboardController {
               ? existingDeepRead.projectPath || ""
               : "";
 
-            const excerpt = await fetchArticleExcerpt(url, 3800);
-            const prompt = buildPaperGuidedStudyPrompt({
-              title,
-              query: title,
-              sourceUrl: url,
-              sourceName: source,
-              summary,
-              excerpt: excerpt && excerpt.length > Math.max(120, summary.length) ? excerpt : "",
-              papersWithCodeUrl: pwcUrl,
-            });
+            const [excerpt, dossier] = await Promise.all([
+              fetchArticleExcerpt(url, 6500),
+              isPaper
+                ? queryPapersWithCodeDossier({
+                    title,
+                    query: String(msg.query || title),
+                    sourceUrl: url,
+                    arxivUrl,
+                    githubRepo,
+                  })
+                : Promise.resolve(null),
+            ]);
+            const prompt = isPaper
+              ? buildPaperGuidedStudyPrompt({
+                  title,
+                  query: String(msg.query || title),
+                  sourceUrl: url,
+                  githubRepo,
+                  sourceName: source,
+                  summary,
+                  excerpt: excerpt && excerpt.length > Math.max(120, summary.length) ? excerpt : "",
+                  dossier,
+                  preferZh: Boolean(msg.preferZh),
+                })
+              : buildArticleGuidedSummaryPrompt({
+                  title,
+                  sourceUrl: url,
+                  sourceName: source,
+                  summary,
+                  excerpt: excerpt && excerpt.length > Math.max(120, summary.length) ? excerpt : "",
+                  preferZh: Boolean(msg.preferZh),
+                });
 
             return this._registry.sendPrompt(targetHarness, vscode, this._bridge, {
               prompt,
@@ -315,6 +354,20 @@ class NexusDashboardController {
         await this._handleAskAiReadMessage(msg, cfg);
         break;
 
+      case "addSubstackSeed":
+        if (msg.seed) {
+          addSubstackSeed(msg.seed);
+          this.refresh(true);
+        }
+        break;
+
+      case "removeSubstackSeed":
+        if (msg.seed) {
+          removeSubstackSeed(msg.seed);
+          this.refresh(true);
+        }
+        break;
+
       case "openFeedSettings":
         await vscode.commands.executeCommand("workbench.action.openSettings", "harnessHub.customFeeds");
         break;
@@ -332,13 +385,13 @@ class NexusDashboardController {
     const panel = this._panel;
     if (!panel || this._pendingReady) return;
     const request = ++this._refreshSequence;
-    const { customFeeds } = readHubConfig();
-    const cached = this._news.getCachedEdition(customFeeds);
-    const loading = force || !this._news.isFresh(cached, customFeeds);
+    const { customFeeds, substackFeeds } = readHubConfig();
+    const cached = this._news.getCachedEdition(customFeeds, substackFeeds);
+    const loading = force || !this._news.isFresh(cached, customFeeds, substackFeeds);
     panel.webview.postMessage({ type: "briefingState", edition: cached, loading });
     if (!loading) return;
     this._news
-      .getEdition({ force, customFeeds })
+      .getEdition({ force, customFeeds, substackFeeds })
       .catch(() => cached)
       .then((edition) => {
         if (this._panel === panel && request === this._refreshSequence) {

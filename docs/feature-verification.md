@@ -123,7 +123,7 @@ Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留
 | Nexus 文件与协作 | `openFile`；`reviewFileDiff`；`openFileDiff`；`collaborate`；`internalFileDragState`、`previewFileDrag`；`attachToSideChat` | 契检查消息；总与接验证共用的 Git、附件、协作后端 |
 | Nexus 任务 | `cycleDagTaskStatus`；`setDagTaskStatus`；`dispatchDagTask`；`resolveTaskDispatch` | 契，盘上认领与依赖实测。模拟 Nexus 接收已受理、预填、仅复制、终端已投递、未知和明确未发送六种回执；核对或解锁均不自动重发 |
 | Nexus 自动工作流与可视化看板 | `workflowAction`；`editWorkflowTaskInline` | 日常在任意对话直接自然语言分配多模型分工时由后台 MCP 自动编排建档并交接；有任务时主画布在单个矩形 `Workflow` 看板内用带箭头的拓扑阶段流直观展示「谁在干嘛、谁先谁后、从谁到谁」，并支持点击任意步骤一键临时改派给 Claude / Codex / Antigravity、修改任务内容、调整先后顺序或临时追加步骤。`projectWorkflow.test.js` 覆盖三端真实路由、授权、目录节点校验、原子提交回滚、人工检查点与并发窗口 |
-| Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`launchPaperDeepRead`；`openFeedSettings` | 总用固定 RSS、Atom、论文与 `Papers with Code` 开源库输入测解析、去重、摘要；导模拟延迟精读回执；在线第三方源可用性未逐源检查 |
+| Nexus 简报 | `refreshBriefing`；`openExternal`；`askAiRead`；`launchPaperDeepRead`；`addSubstackSeed`；`removeSubstackSeed`；`openFeedSettings` | 总用固定 RSS、Atom、Substack 种子与论文输入测解析、去重、摘要；导模拟延迟精读回执与论文/文章双路路由 |
 | 侧聊投递层 | `ready`、`setDropzoneState`、`attachDroppedFiles` | 平时以透明窄边静默待命，拖入文件或跨面板拖拽时展开全尺寸毛玻璃投递区，并按批次顺序核验目标会话与附件。 |
 
 **其他可见功能**　Agent Sessions 支持项目和会话折叠、运行呼吸灯、用户手动高亮、未读与置顶、Git 变更提示及文件摘要。Nexus 跟随左树选择，显示并行活动、待处理事项、恢复卡片、Git 雷达、按模型拆分的用量、简报、共享制品与房间入口。总、导、项验证快照及过滤；屏验证部分 DOM 状态。单机统计不等于厂商账单，所有卡片也未在每个主题和分辨率逐像素验证。
@@ -134,8 +134,9 @@ Claude Code 新版工具栏的历史入口由 Liquid Glass 样式隐藏。保留
 
 | 配置名 | 默认 | 功能及证据 |
 | --- | --- | --- |
-| `showWelcomeOnStartup` | true | 启动时显示 Nexus；注册与控制流核对，未在每个平台轮流重启 |
+| `showWelcomeOnStartup` | false | 启动时是否自动显示 Briefing；注册与控制流核对，默认按需开启避免侵占主编辑区 |
 | `customFeeds` | [] | 增补情报源；总验证固定输入的 RSS/Atom 解析及筛选 |
+| `substackFeeds` | [] | 个人 Substack 专栏种子订阅源（支持 `@handle` 或 Substack URL，与 `~/.multi-harness-hub/substack-feeds.json` 跨端同步并归入一级 `Substack` 栏目） |
 | `launchMode` | auto | auto / extension / terminal / desktop；总验证能力判断与 CLI 构造 |
 | `enabledHarnesses` | 三个宿主 | 设置可见宿主；总验证原生聚合；切换不改变原生数据 |
 | `hideAutomatedReviews` | true | 过滤自动审查线程；总以临时 Codex 记录验证 |

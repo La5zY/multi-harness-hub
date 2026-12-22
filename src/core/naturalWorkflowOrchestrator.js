@@ -9,9 +9,15 @@
  */
 "use strict";
 
+const fs = require("node:fs");
 const { getProjectTaskBoard, proposeGoalTaskDag, updateProjectTaskStatus } = require("./taskBoard");
-const { syncProjectSharedMemory, recordProjectCoordinationEvent } = require("./projectMemory");
-const { HOME } = require("./workspacePaths");
+const {
+  resolveProjectMemoryPaths,
+  syncProjectSharedMemory,
+  recordProjectCoordinationEvent,
+} = require("./projectMemory");
+const { readGroupsForNavigation, mergeSessionGroups } = require("./sessionGroups");
+const { HOME, isSafeSessionId } = require("./workspacePaths");
 
 const HARNESS_PATTERNS = [
   { id: "codex", label: "Codex", re: /\b(?:codex|openai|gpt(?:-[0-9a-z.]+)?|astra)\b/i },
@@ -268,7 +274,185 @@ function materializeNaturalWorkflow({
   };
 }
 
+const MEMORY_MERGE_TRIGGER_RE =
+  /(?:(?:合并|融合|汇总|同步|整合|拉取|继承|串联|对齐)[^。；;\n]{0,28}(?:记忆|上下文|历史对话|对话记忆|memory|context)|(?:记忆|上下文|memory|context)[^。；;\n]{0,20}(?:合并|融合|同步|整合|对齐)|\b(?:merge|fuse|combine|consolidate|unify|sync)\b[^.;\n]{0,36}\b(?:memory|memories|context|history)\b)/i;
+
+const CROSS_VENDOR_SCOPE_RE =
+  /(?:跨厂|跨模型|多模型|各厂|所有模型|其他模型|刚才|之前|\bcross[- ]?(?:model|vendor|agent|harness)\b|\ball\s+(?:models|agents|vendors)\b|\b(?:codex|openai|gpt|astra|claude|anthropic|sonnet|opus|antigravity|agy|gemini)\b)/i;
+
+/**
+ * 识别单会话内通过自然语言发起的「跨厂商/跨模型记忆合并与上下文融合」指令
+ * Detect in-session natural-language requests to merge cross-vendor memory & conversation context
+ */
+function parseNaturalMemoryMergeIntent(rawPrompt, { currentHarness = "antigravity" } = {}) {
+  const text = String(rawPrompt || "").trim();
+  if (!text || text.length < 4 || text.length > 6000) return null;
+  const userParagraph = text
+    .split(/\n(?:## Attached Files|<prior_conversation_context|<cross_vendor_merged_memory|```)/)[0]
+    .trim();
+  if (!userParagraph) return null;
+  if (!MEMORY_MERGE_TRIGGER_RE.test(userParagraph) || !CROSS_VENDOR_SCOPE_RE.test(userParagraph)) {
+    return null;
+  }
+
+  const mentionedHarnesses = [];
+  for (const h of HARNESS_PATTERNS) {
+    if (h.re.test(userParagraph)) mentionedHarnesses.push(h.id);
+  }
+  const peerHarnesses =
+    mentionedHarnesses.length > 0
+      ? [...new Set(mentionedHarnesses)]
+      : ["antigravity", "codex", "claude"].filter((id) => id !== currentHarness);
+
+  return {
+    matched: true,
+    targetHarnesses: peerHarnesses,
+    includeAllVendors: mentionedHarnesses.length === 0,
+    clause: userParagraph.slice(0, 160),
+  };
+}
+
+/**
+ * 在单一会话内自动执行跨厂商记忆合并（持久化合组 + 同步 `SHARED_MEMORY.md` + 生成注入当前对话的跨模型记忆胶囊）
+ * Materialize natural-language cross-vendor memory merge into `sessionGroups` + `SHARED_MEMORY.md` and return an injectable context block
+ */
+function materializeNaturalMemoryMerge({
+  prompt = "",
+  currentHarness = "antigravity",
+  currentSessionId = "",
+  projectPath = "",
+  projectName = "",
+  sessions = [],
+  baseHome = HOME,
+} = {}) {
+  const parsed = parseNaturalMemoryMergeIntent(prompt, { currentHarness });
+  if (!parsed) return { matched: false, mergedCount: 0, vendors: [], injectedContextBlock: "" };
+
+  const normProj = String(projectPath || "").replace(/\/+$/, "").toLowerCase();
+  const targetSet = new Set(parsed.targetHarnesses);
+  const allSessions = Array.isArray(sessions) ? sessions : [];
+
+  const candidateSessions = allSessions
+    .filter((s) => {
+      if (!s || !s.id || !s.harness) return false;
+      if (s.harness === currentHarness && s.id === currentSessionId) return false;
+      if (!parsed.includeAllVendors && !targetSet.has(s.harness)) return false;
+      if (normProj) {
+        const sp = String(s.projectPath || "").replace(/\/+$/, "").toLowerCase();
+        if (sp && sp !== normProj) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+    .slice(0, 6);
+
+  const validTargetKey =
+    /^(?:antigravity|codex|claude)$/.test(currentHarness) &&
+    currentSessionId &&
+    !String(currentSessionId).startsWith("orca-") &&
+    isSafeSessionId(currentSessionId)
+      ? `${currentHarness}:${currentSessionId}`
+      : "";
+
+  const validSourceKeys = candidateSessions
+    .filter(
+      (s) =>
+        /^(?:antigravity|codex|claude)$/.test(s.harness) &&
+        !String(s.id).startsWith("orca-") &&
+        isSafeSessionId(s.id)
+    )
+    .map((s) => `${s.harness}:${s.id}`)
+    .filter((k) => k !== validTargetKey);
+
+  if (validTargetKey && validSourceKeys.length > 0) {
+    try {
+      mergeSessionGroups(validTargetKey, validSourceKeys, baseHome, { mergedAt: Date.now() });
+    } catch {}
+  }
+
+  let sharedMemExcerpt = "";
+  let sharedMemoryPath = "";
+  if (projectPath) {
+    try {
+      recordProjectCoordinationEvent(
+        projectPath,
+        {
+          intent: "merge",
+          targetKind: "memory",
+          targetLabel: projectName || "Cross-Vendor Memory",
+          fromHarness: [...new Set(candidateSessions.map((s) => s.harness))].join("+") || parsed.targetHarnesses.join("+"),
+          toHarness: currentHarness,
+          note: `In-session natural-language cross-vendor memory merge (${candidateSessions.length} peer session(s))`,
+        },
+        { projectName, baseHome }
+      );
+      const memSync = syncProjectSharedMemory({ projectPath, projectName, baseHome });
+      sharedMemoryPath = String(memSync?.memoryFile || "");
+    } catch {}
+    try {
+      const paths = resolveProjectMemoryPaths(projectPath, { projectName, baseHome });
+      const mf = sharedMemoryPath || paths?.memoryFile || "";
+      if (mf && fs.existsSync(mf)) {
+        sharedMemExcerpt = fs.readFileSync(mf, "utf8").trim().slice(0, 2600);
+      }
+    } catch {}
+  }
+
+  const groupNotes = [];
+  try {
+    const groups = readGroupsForNavigation(baseHome);
+    for (const g of groups) {
+      const keys = [g.targetKey, ...(g.sourceKeys || [])];
+      if (
+        (validTargetKey && keys.includes(validTargetKey)) ||
+        validSourceKeys.some((k) => keys.includes(k))
+      ) {
+        for (const entry of g.memory || []) {
+          if (entry?.text) {
+            groupNotes.push(`- [${String(entry.kind || "note").toUpperCase()}] ${entry.text}`);
+          }
+        }
+      }
+    }
+  } catch {}
+
+  const sessionDigestLines = candidateSessions.map((s) => {
+    const summaryBit = String(s.summary || s.latestFocus || "").replace(/\s+/g, " ").trim().slice(0, 220);
+    const filesBit = Array.isArray(s.files) && s.files.length > 0
+      ? ` · Files: ${s.files.slice(0, 5).map((f) => f.name || f.path).join(", ")}`
+      : "";
+    return `- [${String(s.harness || "").toUpperCase()}] "${s.title || s.id}"${summaryBit ? ` — ${summaryBit}` : ""}${filesBit}`;
+  });
+
+  const blockParts = [
+    "<cross_vendor_merged_memory>",
+    `Merged Cross-Model Context (${[...new Set([currentHarness, ...candidateSessions.map((s) => s.harness), ...parsed.targetHarnesses])].join(" ⇄ ")}):`,
+  ];
+  if (sessionDigestLines.length > 0) {
+    blockParts.push("## Peer Vendor Sessions", ...sessionDigestLines);
+  }
+  if (groupNotes.length > 0) {
+    blockParts.push("## Distilled Decisions & Constraints", ...groupNotes.slice(0, 14));
+  }
+  if (sharedMemExcerpt) {
+    blockParts.push("## Project SHARED_MEMORY.md Snapshot", sharedMemExcerpt);
+  }
+  blockParts.push("</cross_vendor_merged_memory>");
+
+  const hasPayload = sessionDigestLines.length > 0 || groupNotes.length > 0 || Boolean(sharedMemExcerpt);
+  return {
+    matched: true,
+    mergedCount: candidateSessions.length,
+    mergedKeys: validSourceKeys,
+    vendors: [...new Set(candidateSessions.map((s) => s.harness))],
+    sharedMemoryPath,
+    injectedContextBlock: hasPayload ? blockParts.join("\n") : "",
+  };
+}
+
 module.exports = {
   parseNaturalWorkflowIntent,
   materializeNaturalWorkflow,
+  parseNaturalMemoryMergeIntent,
+  materializeNaturalMemoryMerge,
 };

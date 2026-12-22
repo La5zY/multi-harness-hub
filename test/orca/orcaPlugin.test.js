@@ -37,9 +37,9 @@ test("Orca plugin manifests, bundles, themes, and assets are fresh and structura
   assert.equal(localManifest.manifestVersion, 2);
   assert.equal(localManifest.pluginApi, 1);
   assert.equal(localManifest.execution, "trusted-worker");
-  assert.equal(localManifest.contributes.panels.length, 1);
-  assert.equal(localManifest.contributes.panels[0].id, "nexus");
-  assert.equal(localManifest.contributes.panels[0].icon, "layers");
+  assert.equal(localManifest.contributes.panels, undefined, "Floating Briefing drawer must NOT register any right-rail panel icon");
+  assert.equal(localManifest.contributes.themes, undefined, "Liquid Glass themes must be separated into standalone liquid-glass-theme plugin");
+  assert.equal(localManifest.contributes.terminalThemes, undefined);
 
   const commandMap = new Map(localManifest.contributes.commands.map((c) => [c.id, c]));
   for (const kb of localManifest.contributes.keybindings) {
@@ -53,22 +53,32 @@ test("Orca plugin manifests, bundles, themes, and assets are fresh and structura
   for (const [baseDir, mf] of [[PLUGIN_DIR, localManifest]]) {
     assert.equal(fs.existsSync(path.join(baseDir, mf.main)), true, mf.main);
     assert.equal(fs.existsSync(path.join(baseDir, mf.icon)), true, mf.icon);
-    for (const p of mf.contributes.panels) {
-      assert.equal(fs.existsSync(path.join(baseDir, p.entry)), true, p.entry);
-    }
-    for (const th of mf.contributes.themes) {
-      const parsed = JSON.parse(fs.readFileSync(path.join(baseDir, th.path), "utf8"));
+  }
+
+  // Verify standalone Orca `liquid-glass-theme` plugin package
+  const { buildOrcaThemePlugin } = require("../../scripts/build-theme-plugins");
+  const tmpThemeOut = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-orca-theme-pkg-"));
+  try {
+    const themePkgRes = buildOrcaThemePlugin(tmpThemeOut);
+    const themeMf = themePkgRes.manifest;
+    assert.equal(themeMf.id, "liquid-glass-theme");
+    assert.equal(themeMf.contributes.themes.length, 2);
+    assert.equal(themeMf.contributes.terminalThemes.length, 2);
+    for (const th of themeMf.contributes.themes) {
+      const parsed = JSON.parse(fs.readFileSync(path.join(tmpThemeOut, th.path), "utf8"));
       assert.equal(parsed.schemaVersion, 1);
       assert.ok(["dark", "light"].includes(parsed.base));
       assert.ok(parsed.tokens["--background"]);
       assert.ok(Array.isArray(parsed.tokenColors) && parsed.tokenColors.length > 0);
     }
-    for (const tt of mf.contributes.terminalThemes) {
-      const parsed = JSON.parse(fs.readFileSync(path.join(baseDir, tt.path), "utf8"));
+    for (const tt of themeMf.contributes.terminalThemes) {
+      const parsed = JSON.parse(fs.readFileSync(path.join(tmpThemeOut, tt.path), "utf8"));
       assert.equal(parsed.schemaVersion, 1);
       assert.ok(["dark", "light"].includes(parsed.mode));
       assert.ok(parsed.terminal.background && parsed.terminal.foreground);
     }
+  } finally {
+    fs.rmSync(tmpThemeOut, { recursive: true, force: true });
   }
 });
 
@@ -3793,7 +3803,10 @@ test("v2.6.0 Ontology, Durable Prompt Queue, Parallel Sibling Orchestrator, Work
 
   const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
   assert.match(clientCode, /\[data-right-sidebar-panel\]\s+\.truncate[\s\S]*?line-height:\s*1\.48\s*!important/);
-  assert.match(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
+  assert.match(clientCode, /delete rightPanel\.dataset\.mhhHideNativeVault/);
+  assert.match(clientCode, /#mhh-orca-briefing-edge-cue/);
+  assert.match(clientCode, /#mhh-orca-vault-deck\.is-open/);
+  assert.match(clientCode, /function deliverDeepReadPromptToMainStage\(/);
   assert.match(clientCode, /bindNativeVaultRowInterception/);
   assert.match(clientCode, /__mhhBoundBoardJumpCapture/);
   assert.match(clientCode, /mhh-ti-demand-orchestrator/);
@@ -4430,7 +4443,7 @@ test("v2.8.0 Rust Local Intelligence Omni-Search, Stem-Cell Evolution Engine, St
   // 5) Verify Frontend DOM/ABI invariants in orcaPrismClient.js
   const clientCode = fs.readFileSync(path.join(__dirname, "../../orca/prism/orcaPrismClient.js"), "utf8");
   assert.match(clientCode, /data-contextual-tour-target="sidebar-navigation"\]\s*\{\s*display:\s*none\s*!important/);
-  assert.match(clientCode, /rightPanel\.dataset\.mhhHideNativeVault\s*=\s*"1"/);
+  assert.match(clientCode, /function onWindowPointerMoveForBriefing\(/);
   assert.match(clientCode, /function build3dRotatingMemoryPrismSvg\(/);
   assert.match(clientCode, /window\.api\.speech\.startDictation\(readyModelId,\s*null,\s*sid\)/);
   assert.match(clientCode, /window\.api\.speech\.feedAudio\(f32Copy,\s*voiceRuntime\.orcaSampleRate,\s*curSid\)/);
@@ -5074,23 +5087,150 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   assert.equal(matWf.immediateSpawns[0].targetHarness, "claude");
   assert.ok(matWf.sharedMemoryPath && fs.existsSync(matWf.sharedMemoryPath));
 
-  // 5) Papers with Code GitHub Organization ecosystem integration
+  // 5) Smart Dual-Route Deep Read (`Papers with Code` Paper Dossier vs Article/Substack In-Session Summary) + Substack Seeds + NL Cross-Vendor Memory Merge
   const {
-    PAPERS_WITH_CODE_GITHUB_ORG_URL,
-    PWC_OFFICIAL_REPOSITORIES,
+    isAcademicPaperItem,
+    queryPapersWithCodeDossier,
     buildPaperGuidedStudyPrompt,
+    buildArticleGuidedSummaryPrompt,
   } = require("../../src/core/papersWithCodeLoop");
-  const { parsePwcGithubOrgJson } = require("../../src/core/newsFeed");
-  assert.equal(PAPERS_WITH_CODE_GITHUB_ORG_URL, "https://github.com/orgs/paperswithcode/repositories?type=all");
-  assert.ok(PWC_OFFICIAL_REPOSITORIES.length >= 6);
-  const pwcItems = parsePwcGithubOrgJson("[]");
-  assert.ok(pwcItems.length >= 6 && pwcItems.every((it) => it.sourceId === "pwc-github-org" && it.githubRepo));
-  const pwcGuided = buildPaperGuidedStudyPrompt({
-    title: "SOTA Benchmark Extraction",
-    githubRepo: "https://github.com/paperswithcode/sota-extractor",
+  const {
+    normalizeSubstackFeedSpec,
+    addSubstackSeed,
+    removeSubstackSeed,
+    readSubstackSeeds,
+  } = require("../../src/core/newsFeed");
+  const {
+    parseNaturalMemoryMergeIntent,
+    materializeNaturalMemoryMerge,
+  } = require("../../src/core/naturalWorkflowOrchestrator");
+
+  assert.equal(
+    isAcademicPaperItem({ url: "https://arxiv.org/abs/2501.12948", title: "DeepSeek-R1" }),
+    true
+  );
+  assert.equal(
+    isAcademicPaperItem({
+      url: "https://deepmind.google/blog/bringing-real-time-security-oversight-to-ai-agents/",
+      title: "Bringing real-time security oversight to AI agents",
+      category: "labs",
+      sourceName: "Google DeepMind",
+    }),
+    false
+  );
+  assert.equal(
+    isAcademicPaperItem({
+      url: "https://www.interconnects.ai/p/rlhf-progress",
+      title: "RLHF Progress",
+      category: "substack",
+    }),
+    false
+  );
+
+  const mockDossier = await queryPapersWithCodeDossier({
+    title: "DeepSeek-R1",
+    arxivUrl: "https://arxiv.org/abs/2501.12948",
+    fetchTextFn: async (u) => {
+      if (u.includes("paperswithcode.com/api/v1/papers/?arxiv_id=")) {
+        return JSON.stringify({
+          results: [
+            {
+              id: "deepseek-r1-incentivizing-reasoning",
+              title: "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via RL",
+              abstract: "We introduce DeepSeek-R1Zero and DeepSeek-R1 trained via large-scale reinforcement learning.",
+              authors: ["DeepSeek-AI"],
+            },
+            {
+              id: "related-grpo",
+              title: "DeepSeekMath: Pushing the Limits of Mathematical Reasoning",
+              url_abs: "https://arxiv.org/abs/2402.03300",
+            },
+          ],
+        });
+      }
+      if (u.includes("/repositories/")) {
+        return JSON.stringify({
+          results: [{ is_official: true, url: "https://github.com/deepseek-ai/DeepSeek-R1", stars: 68000 }],
+        });
+      }
+      if (u.includes("raw.githubusercontent.com")) {
+        return "# DeepSeek-R1 Official Repository\nGRPO training & evaluation pipeline.";
+      }
+      return "";
+    },
   });
-  assert.match(pwcGuided, /paperswithcode\/sota-extractor/);
-  assert.match(pwcGuided, /github\.com\/orgs\/paperswithcode\/repositories/);
+  assert.equal(mockDossier.arxivId, "2501.12948");
+  assert.equal(mockDossier.githubRepo, "https://github.com/deepseek-ai/DeepSeek-R1");
+  assert.ok(mockDossier.relatedPapers.length >= 1);
+  assert.match(mockDossier.repoReadmeExcerpt, /GRPO training/);
+
+  const pwcGuidedZh = buildPaperGuidedStudyPrompt({
+    title: mockDossier.officialTitle,
+    userPrompt: "带我精读这篇论文",
+    dossier: mockDossier,
+    preferZh: true,
+  });
+  assert.match(pwcGuidedZh, /deepseek-ai\/DeepSeek-R1/);
+  assert.match(pwcGuidedZh, /DeepSeekMath/);
+  assert.match(pwcGuidedZh, /若我用中文提问请用中文回答，若我用英文提问请切换为英文回答/);
+  assert.doesNotMatch(pwcGuidedZh, /github\.com\/orgs\/paperswithcode\/repositories/);
+
+  const articleSummaryPrompt = buildArticleGuidedSummaryPrompt({
+    title: "Bringing real-time security oversight to AI agents",
+    sourceName: "Google DeepMind",
+    sourceUrl: "https://deepmind.google/blog/security-oversight",
+    summary: "An early assessment of built-in security oversight.",
+    preferZh: true,
+  });
+  assert.match(articleSummaryPrompt, /文章精读与核心脉络解读/);
+  assert.doesNotMatch(articleSummaryPrompt, /Papers with Code/);
+
+  // Substack seed normalization & persistence
+  const normSub = normalizeSubstackFeedSpec("@nathanlambert");
+  assert.equal(normSub?.url, "https://nathanlambert.substack.com/feed");
+  const addSubRes = addSubstackSeed("https://www.interconnects.ai", tmpHome);
+  assert.equal(addSubRes.ok, true);
+  assert.equal(readSubstackSeeds(tmpHome).length, 1);
+  removeSubstackSeed("https://www.interconnects.ai/feed", tmpHome);
+  assert.equal(readSubstackSeeds(tmpHome).length, 0);
+
+  // Natural-language Cross-Vendor Memory Merge in single session
+  const parsedMem = parseNaturalMemoryMergeIntent("把刚才 Codex 和 Claude 对话的记忆合并同步到当前会话", {
+    currentHarness: "antigravity",
+  });
+  assert.equal(parsedMem?.matched, true);
+  assert.deepEqual(parsedMem?.targetHarnesses, ["codex", "claude"]);
+  const mergedMem = materializeNaturalMemoryMerge({
+    prompt: "把刚才 Codex 和 Claude 对话的记忆合并同步到当前会话",
+    currentHarness: "antigravity",
+    currentSessionId: "11111111-2222-4333-8444-555555555555",
+    projectPath: projRoot,
+    projectName: "repo",
+    sessions: [
+      {
+        id: "22222222-3333-4444-8555-666666666666",
+        harness: "codex",
+        title: "Codex Rust Audit",
+        summary: "Verified zero-copy mmap boundaries.",
+        projectPath: projRoot,
+        updatedAt: Date.now() - 1000,
+      },
+      {
+        id: "33333333-4444-4555-8666-777777777777",
+        harness: "claude",
+        title: "Claude UI Architecture",
+        summary: "Designed right-edge hover Briefing drawer.",
+        projectPath: projRoot,
+        updatedAt: Date.now() - 500,
+      },
+    ],
+    baseHome: tmpHome,
+  });
+  assert.equal(mergedMem.matched, true);
+  assert.equal(mergedMem.mergedCount, 2);
+  assert.match(mergedMem.injectedContextBlock, /<cross_vendor_merged_memory>/);
+  assert.match(mergedMem.injectedContextBlock, /Codex Rust Audit/);
+  assert.match(mergedMem.injectedContextBlock, /Claude UI Architecture/);
 
   // 6) Real-time Rust IncrementalFileIndex update on file edit + screen-centered draggable Omni-Search modal
   const liveFile = path.join(siblingDir, "vitalTarget.js");

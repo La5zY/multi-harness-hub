@@ -14,6 +14,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const http = require("node:http");
 const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
 const { installOrcaPluginLocally } = require("../../scripts/build-orca-plugin");
@@ -549,14 +550,32 @@ async function deployOrcaPrism({
     }
   }
 
-  // 若 Orca 正在运行且已启用扩展，优先等待嵌入式 Prism 接管（避免独立守护进程在插件热重启瞬间抢占临时端口导致 Failed to fetch）
+  // 若 Orca 正在运行且已启用扩展，仅当嵌入式 Prism 的 HTTP `/healthz` 端点真实在线时才让出给嵌入式宿主；若插件因无右栏常驻面板处于 idle，则立即清掉失效 pid 并拉起独立常驻守护进程
+  const isGatewayHealthy = (rec) =>
+    new Promise((resolve) => {
+      const origin = String(rec?.gatewayOrigin || "").trim();
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
+        resolve(false);
+        return;
+      }
+      const req = http.get(`${origin}/healthz`, { timeout: 320 }, (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      });
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.on("error", () => resolve(false));
+    });
+
   let daemonRes = null;
   let existingRec = null;
   const shouldWaitForEmbedded = requestedPluginRestart || preEmbeddedPid > 0 || relaunchedBare;
-  const embedDeadline = Date.now() + (shouldWaitForEmbedded ? 4600 : 1200);
+  const embedDeadline = Date.now() + (shouldWaitForEmbedded ? 1800 : 650);
   while (Date.now() < embedDeadline) {
     const candRec = readDaemonPidRecord(baseHome);
-    if (candRec && candRec.owner === "embedded-plugin") {
+    if (candRec && candRec.owner === "embedded-plugin" && (await isGatewayHealthy(candRec))) {
       if (
         !requestedPluginRestart ||
         !preEmbeddedPid ||
@@ -569,6 +588,17 @@ async function deployOrcaPrism({
       existingRec = candRec;
     }
     await new Promise((r) => setTimeout(r, 110));
+  }
+  if (!existingRec) {
+    const stalePidFile = path.join(resolvePrismStateDir(baseHome), "daemon.pid");
+    try {
+      if (fs.existsSync(stalePidFile)) {
+        const raw = JSON.parse(fs.readFileSync(stalePidFile, "utf8"));
+        if (!(await isGatewayHealthy(raw))) {
+          fs.unlinkSync(stalePidFile);
+        }
+      }
+    } catch {}
   }
   const hasActiveEmbedded = Boolean(existingRec && existingRec.owner === "embedded-plugin");
   const bootstrappedLaunchAgent = Boolean(installAgent && baseHome === HOME && process.platform === "darwin" && !hasActiveEmbedded);

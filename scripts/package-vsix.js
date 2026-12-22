@@ -560,7 +560,7 @@ function packageVsix(options = {}) {
 
     copyTree(path.join(ROOT, "src"), path.join(extDir, "src"), (n) => n.endsWith(".js"));
     copyTree(path.join(ROOT, "media"), path.join(extDir, "media"));
-    copyTree(path.join(ROOT, "themes"), path.join(extDir, "themes"));
+    copyTree(path.join(ROOT, "themes"), path.join(extDir, "themes"), (n) => n === "glass.css");
     if (fs.existsSync(path.join(ROOT, "native"))) {
       copyTree(path.join(ROOT, "native"), path.join(extDir, "native"));
     }

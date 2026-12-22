@@ -1038,7 +1038,7 @@ async function startEmbeddedOrcaPrism({
       .replace(/\.\/orcaNexusBridge\./g, "/panel/orcaNexusBridge.")
       .replace(
         "</head>",
-        buildLoopbackWindowOrcaShim({ delegateModalToParent: kind === "sidebar" }) + "\n</head>"
+        buildLoopbackWindowOrcaShim({ delegateModalToParent: true }) + "\n</head>"
       );
     return raw;
   }
@@ -1096,6 +1096,12 @@ async function startEmbeddedOrcaPrism({
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       }
       res.writeHead(204).end();
+      return;
+    }
+
+    if (pathname === "/healthz") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: true, owner: ownerKind, pid: process.pid }));
       return;
     }
 
@@ -2620,23 +2626,38 @@ async function startEmbeddedOrcaPrism({
     } catch {}
   }
 
-  function isLiveEmbeddedOwnerInPidFile() {
+  async function isLiveEmbeddedOwnerInPidFileAsync() {
     if (!fs.existsSync(pidFile)) return false;
     try {
       const cur = JSON.parse(fs.readFileSync(pidFile, "utf8"));
-      if (cur?.owner === "embedded-plugin" && Number.isInteger(cur.pid) && cur.pid > 1 && cur.pid !== process.pid) {
+      if (
+        cur?.owner === "embedded-plugin" &&
+        Number.isInteger(cur.pid) &&
+        cur.pid > 1 &&
+        cur.pid !== process.pid &&
+        typeof cur.gatewayOrigin === "string" &&
+        /^http:\/\/127\.0\.0\.1:\d+$/.test(cur.gatewayOrigin)
+      ) {
         process.kill(cur.pid, 0);
-        return true;
+        const healthy = await new Promise((resolve) => {
+          const req = http.get(`${cur.gatewayOrigin}/healthz`, { timeout: 260 }, (res) => {
+            res.resume();
+            resolve(res.statusCode === 200);
+          });
+          req.on("timeout", () => {
+            req.destroy();
+            resolve(false);
+          });
+          req.on("error", () => resolve(false));
+        });
+        if (healthy) return true;
       }
     } catch {}
     return false;
   }
 
-  function ensurePidRecordClaimed() {
+  function writeOwnPidRecordNow() {
     if (!writePidRecord) return;
-    if (ownerKind === "standalone-daemon" && isLiveEmbeddedOwnerInPidFile()) {
-      return;
-    }
     try {
       if (fs.existsSync(pidFile)) {
         const cur = JSON.parse(fs.readFileSync(pidFile, "utf8"));
@@ -2663,7 +2684,19 @@ async function startEmbeddedOrcaPrism({
     } catch {}
   }
 
-  ensurePidRecordClaimed();
+  async function ensurePidRecordClaimedAsync() {
+    if (!writePidRecord) return;
+    if (ownerKind === "standalone-daemon" && (await isLiveEmbeddedOwnerInPidFileAsync())) {
+      return;
+    }
+    writeOwnPidRecordNow();
+  }
+
+  if (ownerKind === "embedded-plugin") {
+    writeOwnPidRecordNow();
+  } else {
+    void ensurePidRecordClaimedAsync();
+  }
 
   function readClientSourceAndHash() {
     const clientPath = resolveClientScriptPath(pluginDir);
@@ -2870,8 +2903,8 @@ async function startEmbeddedOrcaPrism({
 
   async function reconcileCdpConnectionImpl() {
     if (stopped) return { attachedCount: 0 };
-    // 若独立守护进程发现内嵌插件已正式接管 daemon.pid，则立即静默让出 CDP 控制权（不触发页面 teardown，也不触发 launchd 重启风暴）
-    if (writePidRecord && ownerKind === "standalone-daemon" && isLiveEmbeddedOwnerInPidFile()) {
+    // 若独立守护进程发现内嵌插件已正式接管 daemon.pid 且网关真实存活，则立即静默让出 CDP 控制权（不触发页面 teardown，也不触发 launchd 重启风暴）
+    if (writePidRecord && ownerKind === "standalone-daemon" && (await isLiveEmbeddedOwnerInPidFileAsync())) {
       const prevClient = browserClient;
       browserClient = null;
       if (prevClient) {
@@ -2883,7 +2916,7 @@ async function startEmbeddedOrcaPrism({
       scriptIdsByTarget.clear();
       return { attachedCount: 0, reason: "yielded_to_embedded_plugin" };
     }
-    ensurePidRecordClaimed();
+    await ensurePidRecordClaimedAsync();
     const info = readOrcaDevToolsPortInfo(effectiveUserDataDir, baseHome);
     if (!info) {
       if (autoPromptBareOrca && !bareOrcaChecked) {

@@ -347,8 +347,8 @@ async function showOmniSearchPalette({
       commandId: "harnessHub.syncMcpAndRules",
     },
     {
-      label: "$(globe) Open Global AI Intelligence Briefing",
-      description: "Economist × Substack daily stream (⌥⌘H)",
+      label: "$(globe) Open AI Briefing & Papers with Code",
+      description: "Still waters run deep · Papers, Substack & Frontier Labs (⌥⌘H)",
       entryType: "command",
       commandId: "harnessHub.openWelcome",
     },
@@ -501,12 +501,22 @@ async function showOmniSearchPalette({
         const memItems = [];
         const codeItems = [];
         const sessItems = [];
+        const stemItems = [];
         for (const h of hits) {
           const lnTag =
             h.lineNumber > 0 && !String(h.title || "").endsWith(`:${h.lineNumber}`)
               ? `:${h.lineNumber}`
               : "";
-          if (h.domain === "memory") {
+          if (h.domain === "stemcell") {
+            stemItems.push({
+              label: `$(beaker) ${h.title}`,
+              description: `${h.badge || "STEM-CELL"} · ${h.subtitle || h.projectName || "Polyglot Router"}`,
+              detail: h.snippet || h.projectPath || undefined,
+              alwaysShow: true,
+              entryType: "evolutionAudit",
+              projectPath: h.projectPath || activeProjPath,
+            });
+          } else if (h.domain === "memory") {
             memItems.push({
               label: `$(sparkle) ${h.title}${lnTag}`,
               description: `${h.badge || "MEMORY"} · ${h.subtitle || ""}`,
@@ -568,6 +578,12 @@ async function showOmniSearchPalette({
           dynamicGroups.push(
             { label: `Agent Conversations (Deep Turn Match)`, kind: vscode.QuickPickItemKind.Separator },
             ...sessItems
+          );
+        }
+        if (stemItems.length) {
+          dynamicGroups.push(
+            { label: `Stem-Cell Architecture Vitality · ${engineHeader}`, kind: vscode.QuickPickItemKind.Separator },
+            ...stemItems
           );
         }
         qp.items = [...dynamicGroups, ...staticItems];

@@ -24,7 +24,10 @@ const {
 } = require("../../src/core/gitWorkspace");
 const { buildUniversalFileDiff } = require("../../src/core/universalDocumentDiff");
 const { listDirectoryEntries, readFileTailUtf8, statToken } = require("../../src/core/fileChangeCache");
-const { materializeNaturalWorkflow } = require("../../src/core/naturalWorkflowOrchestrator");
+const {
+  materializeNaturalWorkflow,
+  materializeNaturalMemoryMerge,
+} = require("../../src/core/naturalWorkflowOrchestrator");
 const {
   ensureRustCoreDaemon,
   readOrcaDomainSessionTurnsAsync,
@@ -42,7 +45,12 @@ const {
 } = require("../../src/core/sessionMonitor");
 const { materializeMemory } = require("../../src/core/mergedMemory");
 const { projectTaskBoardForNexus } = require("../../src/core/taskBoardProjection");
-const { NewsBriefingService, fetchArticleExcerpt } = require("../../src/core/newsFeed");
+const {
+  NewsBriefingService,
+  fetchArticleExcerpt,
+  addSubstackSeed,
+  removeSubstackSeed,
+} = require("../../src/core/newsFeed");
 const {
   listStudioArtifacts,
   getProjectTaskBoard,
@@ -52,8 +60,13 @@ const {
   finishProjectTaskDispatch,
 } = require("../../src/core/studioArtifacts");
 const {
+  extractArxivId,
+  isAcademicPaperItem,
+  detectPaperDeepReadIntent,
   buildPapersWithCodeUrl,
+  queryPapersWithCodeDossier,
   buildPaperGuidedStudyPrompt,
+  buildArticleGuidedSummaryPrompt,
   writePaperDeepReadSignal,
   readPaperDeepReadSignal,
 } = require("../../src/core/papersWithCodeLoop");
@@ -563,7 +576,7 @@ function createOrcaHubController(orca, options = {}) {
   const pluginRoot = options.pluginRoot || path.resolve(__dirname, "..");
   const allowOrcaCli = options.allowOrcaCli !== false && baseHome === HOME;
   const registry = options.registry || new ProviderRegistry(null, { baseHome });
-  const news = options.news || new NewsBriefingService();
+  const news = options.news || new NewsBriefingService({ baseHome });
 
   const state = {
     seq: 1,
@@ -2852,71 +2865,140 @@ function createOrcaHubController(orca, options = {}) {
         break;
       }
 
+      case "addSubstackSeed": {
+        const res = addSubstackSeed(String(msg.seed || ""), baseHome);
+        outgoing.push({
+          type: "substackSeedsUpdated",
+          ok: res.ok,
+          added: res.added || null,
+          seeds: res.seeds || [],
+          error: res.error || "",
+        });
+        if (res.ok) {
+          outgoing.push(readBriefingState(true));
+          bumpState({ source: "substackSeedAdded" });
+        }
+        break;
+      }
+
+      case "removeSubstackSeed": {
+        const res = removeSubstackSeed(String(msg.seed || ""), baseHome);
+        outgoing.push({
+          type: "substackSeedsUpdated",
+          ok: true,
+          seeds: res.seeds || [],
+        });
+        outgoing.push(readBriefingState(true));
+        bumpState({ source: "substackSeedRemoved" });
+        break;
+      }
+
       case "askAiRead": {
         const item = msg.item && typeof msg.item === "object" ? msg.item : {};
         const itemId = String(msg.itemId || item.id || "");
-        const itemTitle = String(msg.title || item.title || "AI Dispatch");
-        const itemLink = String(msg.url || item.link || "");
-        const itemSummary = String(msg.summary || item.summary || "");
-        const itemSource = String(msg.sourceName || item.sourceName || "");
-        outgoing.push({ type: "aiReadStarted", itemId, harnessName: "Orca Pane" });
-        let excerpt = "";
-        if (itemLink && /^https?:\/\//i.test(itemLink)) {
-          try {
-            excerpt = await fetchArticleExcerpt(itemLink);
-          } catch {}
-        }
-        const pwcUrl = buildPapersWithCodeUrl({
-          query: itemTitle,
+        const itemTitle = String(msg.title || item.title || "AI Dispatch").trim();
+        const itemLink = String(msg.url || item.link || "").trim();
+        const itemSummary = String(msg.summary || item.summary || "").trim();
+        const itemSource = String(msg.sourceName || item.sourceName || "").trim();
+        const itemArxivUrl = String(msg.arxivUrl || item.arxivUrl || "").trim();
+        const itemPwcUrl = String(msg.pwcUrl || item.pwcUrl || "").trim();
+        const itemGithubRepo = String(msg.githubRepo || item.githubRepo || "").trim();
+        const itemCategory = String(msg.category || item.category || "").trim();
+        const itemSourceId = String(msg.sourceId || item.sourceId || "").trim();
+        const preferZh =
+          typeof msg.preferZh === "boolean"
+            ? msg.preferZh
+            : Boolean(state.hostUiContext?.lang === "zh" || /[\u4e00-\u9fff]/.test(itemTitle));
+
+        const isPaper = isAcademicPaperItem({
+          url: itemLink,
+          arxivUrl: itemArxivUrl,
+          pwcUrl: itemPwcUrl,
           title: itemTitle,
-          sourceUrl: itemLink,
-        });
-        const deepReadPrompt = buildPaperGuidedStudyPrompt({
-          title: itemTitle,
-          query: itemTitle,
-          sourceUrl: itemLink,
+          category: itemCategory,
+          sourceId: itemSourceId,
           sourceName: itemSource,
-          summary: itemSummary,
-          excerpt: excerpt ? excerpt.slice(0, 8000) : "",
-          papersWithCodeUrl: pwcUrl,
         });
-        if (allowOrcaCli !== false) {
-          try {
-            const orcaBin =
-              findBinary("orca", ["/Applications/Orca.app/Contents/Resources/bin/orca"]) || "orca";
-            const tabArgs = ["tab", "create", "--url", pwcUrl, "--focus", "--json"];
-            execFile(orcaBin, tabArgs, { timeout: 4500 }, () => {});
-          } catch {}
-        }
+
+        outgoing.push({
+          type: "aiReadStarted",
+          itemId,
+          isPaper,
+          harnessName: HARNESS_NAMES[state.activeHarness] || "Active Session",
+        });
+
+        const [excerpt, dossier] = await Promise.all([
+          itemLink && /^https?:\/\//i.test(itemLink)
+            ? fetchArticleExcerpt(itemLink).catch(() => "")
+            : Promise.resolve(""),
+          isPaper
+            ? queryPapersWithCodeDossier({
+                title: itemTitle,
+                query: itemTitle,
+                sourceUrl: itemLink,
+                arxivUrl: itemArxivUrl,
+                githubRepo: itemGithubRepo,
+              }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const effectiveTitle = String(dossier?.officialTitle || itemTitle).trim();
+        const finalPrompt = isPaper
+          ? buildPaperGuidedStudyPrompt({
+              title: effectiveTitle,
+              query: itemTitle,
+              sourceUrl: itemLink,
+              githubRepo: dossier?.githubRepo || itemGithubRepo,
+              sourceName: itemSource,
+              summary: itemSummary,
+              excerpt: excerpt ? excerpt.slice(0, 7500) : "",
+              papersWithCodeUrl: dossier?.pwcUrl || itemPwcUrl,
+              dossier,
+              preferZh,
+            })
+          : buildArticleGuidedSummaryPrompt({
+              title: effectiveTitle,
+              sourceUrl: itemLink,
+              sourceName: itemSource,
+              summary: itemSummary,
+              excerpt: excerpt ? excerpt.slice(0, 8000) : "",
+              preferZh,
+            });
+
+        const displayPrompt = isPaper
+          ? preferZh
+            ? `✦ 论文精讲（Papers with Code 实时检索）· 《${effectiveTitle}》${itemLink ? `\n${itemLink}` : ""}`
+            : `✦ Paper Guided Lecture (Papers with Code) · "${effectiveTitle}"${itemLink ? `\n${itemLink}` : ""}`
+          : preferZh
+            ? `✦ 文章精读与核心总结 · 《${effectiveTitle}》${itemSource ? ` (${itemSource})` : ""}${itemLink ? `\n${itemLink}` : ""}`
+            : `✦ Article Deep Summary · "${effectiveTitle}"${itemSource ? ` (${itemSource})` : ""}${itemLink ? `\n${itemLink}` : ""}`;
+
         writePaperDeepReadSignal(baseHome, {
-          title: itemTitle,
+          isPaper,
+          title: effectiveTitle,
           query: itemTitle,
           sourceUrl: itemLink,
-          papersWithCodeUrl: pwcUrl,
-          prompt: deepReadPrompt,
+          papersWithCodeUrl: dossier?.pwcUrl || itemPwcUrl,
+          prompt: finalPrompt,
           autoSend: true,
         });
-        const sent = await deliverPromptToOrcaPane({ prompt: deepReadPrompt });
-        if (sent.ok) {
-          outgoing.push({ type: "aiReadResult", itemId, ok: true, harnessName: sent.title, papersWithCodeUrl: pwcUrl });
-          toast = `Opened Papers with Code & sent Deep Read to ${sent.title}`;
-        } else {
-          outgoing.push({ type: "aiReadResult", itemId, ok: true, copied: true, papersWithCodeUrl: pwcUrl });
-          modal = {
-            kind: "sendPromptToPane",
-            title: `Deep Read · ${itemTitle}`,
-            subtitle: pwcUrl,
-            panes: state.orcaPanes,
-            prompt: deepReadPrompt,
-          };
-        }
+
+        outgoing.push({
+          type: "aiReadResult",
+          itemId,
+          ok: true,
+          isPaper,
+          harnessName: HARNESS_NAMES[state.activeHarness] || "Active Session",
+          papersWithCodeUrl: dossier?.pwcUrl || "",
+        });
         domAction = {
-          kind: "openPapersWithCodeInOrca",
-          url: pwcUrl,
-          title: itemTitle,
-          query: itemTitle,
-          prompt: deepReadPrompt,
-          autoSend: !sent.ok,
+          kind: "deliverDeepReadToStage",
+          isPaper,
+          title: effectiveTitle,
+          sourceUrl: itemLink,
+          prompt: finalPrompt,
+          displayPrompt,
+          autoSend: true,
         };
         break;
       }
@@ -2929,30 +3011,70 @@ function createOrcaHubController(orca, options = {}) {
         const attachmentPaths = Array.isArray(msg.attachmentPaths)
           ? msg.attachmentPaths.map((p) => String(p || "").trim()).filter(Boolean)
           : [];
-        const pwcUrl = buildPapersWithCodeUrl({
-          query: paperQuery,
-          title: paperTitle,
-          sourceUrl: paperUrl,
-        });
-        const guidedPrompt = buildPaperGuidedStudyPrompt({
-          title: paperTitle,
-          query: paperQuery,
-          userPrompt,
-          sourceUrl: paperUrl,
-          attachmentPaths,
-          papersWithCodeUrl: pwcUrl,
-          preferZh: Boolean(msg.preferZh),
-        });
-        if (allowOrcaCli !== false) {
-          try {
-            const orcaBin =
-              findBinary("orca", ["/Applications/Orca.app/Contents/Resources/bin/orca"]) || "orca";
-            const tabArgs = ["tab", "create", "--url", pwcUrl, "--focus", "--json"];
-            execFile(orcaBin, tabArgs, { timeout: 4500 }, () => {});
-          } catch {}
-        }
+        const preferZh =
+          typeof msg.preferZh === "boolean"
+            ? msg.preferZh
+            : Boolean(state.hostUiContext?.lang === "zh" || /[\u4e00-\u9fff]/.test(`${userPrompt} ${paperQuery}`));
+
+        const isExplicitNonPaperUrl =
+          Boolean(paperUrl && /^https?:\/\//i.test(paperUrl)) &&
+          !extractArxivId(paperUrl) &&
+          !extractArxivId(paperQuery) &&
+          !isAcademicPaperItem({ url: paperUrl, title: paperTitle });
+        const isPaper = !isExplicitNonPaperUrl;
+
+        const [excerpt, dossier] = await Promise.all([
+          paperUrl && /^https?:\/\//i.test(paperUrl)
+            ? fetchArticleExcerpt(paperUrl).catch(() => "")
+            : Promise.resolve(""),
+          isPaper
+            ? queryPapersWithCodeDossier({
+                title: paperTitle,
+                query: paperQuery,
+                sourceUrl: paperUrl,
+              }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const effectiveTitle = String(dossier?.officialTitle || paperTitle).trim();
+        const pwcUrl =
+          dossier?.pwcUrl ||
+          buildPapersWithCodeUrl({
+            query: paperQuery,
+            title: effectiveTitle,
+            sourceUrl: paperUrl,
+          });
+        const guidedPrompt = isPaper
+          ? buildPaperGuidedStudyPrompt({
+              title: effectiveTitle,
+              query: paperQuery,
+              userPrompt,
+              sourceUrl: paperUrl,
+              excerpt: excerpt ? excerpt.slice(0, 7500) : "",
+              attachmentPaths,
+              papersWithCodeUrl: pwcUrl,
+              dossier,
+              preferZh,
+            })
+          : buildArticleGuidedSummaryPrompt({
+              title: effectiveTitle,
+              sourceUrl: paperUrl,
+              excerpt: excerpt ? excerpt.slice(0, 8000) : "",
+              userPrompt,
+              preferZh,
+            });
+
+        const displayPrompt = isPaper
+          ? preferZh
+            ? `✦ 论文精讲（Papers with Code 实时检索）· 《${effectiveTitle}》`
+            : `✦ Paper Guided Lecture (Papers with Code) · "${effectiveTitle}"`
+          : preferZh
+            ? `✦ 文章精读与核心总结 · 《${effectiveTitle}》`
+            : `✦ Article Deep Summary · "${effectiveTitle}"`;
+
         const sig = writePaperDeepReadSignal(baseHome, {
-          title: paperTitle,
+          isPaper,
+          title: effectiveTitle,
           query: paperQuery,
           sourceUrl: paperUrl,
           attachmentPaths,
@@ -2965,17 +3087,19 @@ function createOrcaHubController(orca, options = {}) {
         outgoing.push({
           type: "paperDeepReadLaunched",
           ok: true,
+          isPaper,
           signalId: sig.id,
           papersWithCodeUrl: pwcUrl,
           prompt: guidedPrompt,
         });
         domAction = {
-          kind: "openPapersWithCodeInOrca",
-          url: pwcUrl,
-          title: paperTitle,
-          query: paperQuery,
+          kind: "deliverDeepReadToStage",
+          isPaper,
+          title: effectiveTitle,
+          sourceUrl: paperUrl,
           attachmentPaths,
           prompt: guidedPrompt,
+          displayPrompt,
           autoSend: msg.autoSend !== false,
         };
         break;
@@ -3790,54 +3914,100 @@ function createOrcaHubController(orca, options = {}) {
         }
         const effectiveProjPath = String(msg.projectPath || state.focusedProjectPath || "");
         const effectiveProjName = String(msg.projectName || "");
+        const cleanUserDisplayPrompt = String(msg.displayPrompt || prompt);
+        let effectivePromptForModel = prompt;
         let naturalWorkflow = null;
-        if (!msg.skipNaturalWorkflow && effectiveProjPath) {
+        let naturalMemoryMerge = null;
+        if (!msg.skipNaturalWorkflow) {
+          if (effectiveProjPath) {
+            try {
+              const nlRes = materializeNaturalWorkflow({
+                prompt: cleanUserDisplayPrompt,
+                currentHarness: targetHarness,
+                currentSessionId: sessionId,
+                projectPath: effectiveProjPath,
+                projectName: effectiveProjName,
+                baseHome,
+              });
+              if (nlRes?.matched) {
+                let spawnedCount = 0;
+                for (const sp of nlRes.immediateSpawns || []) {
+                  const forkRes = startParallelForkedSession({
+                    requestId: `nlwf-${crypto.randomUUID()}`,
+                    sourceHarness,
+                    parentSessionId: sessionId,
+                    parentTitle: String(msg.title || ""),
+                    targetHarness: sp.targetHarness,
+                    projectPath: effectiveProjPath,
+                    projectName: effectiveProjName,
+                    prompt: sp.prompt,
+                  });
+                  if (forkRes?.ok) {
+                    spawnedCount += 1;
+                    if (sp.taskId) {
+                      try {
+                        updateProjectTaskStatus({
+                          humanDecision: true,
+                          source: "natural-workflow",
+                          projectPath: effectiveProjPath,
+                          projectName: effectiveProjName,
+                          taskId: sp.taskId,
+                          status: "in_progress",
+                          baseHome,
+                        });
+                      } catch {}
+                    }
+                  }
+                }
+                naturalWorkflow = {
+                  goal: nlRes.goal,
+                  stepCount: (nlRes.tasks || []).length,
+                  spawnedCount,
+                };
+              }
+            } catch {}
+          }
           try {
-            const nlRes = materializeNaturalWorkflow({
-              prompt: String(msg.displayPrompt || prompt),
+            const snap = buildFullSnapshot();
+            const memRes = materializeNaturalMemoryMerge({
+              prompt: cleanUserDisplayPrompt,
               currentHarness: targetHarness,
               currentSessionId: sessionId,
               projectPath: effectiveProjPath,
               projectName: effectiveProjName,
+              sessions: snap?.hubData?.sessions || [],
               baseHome,
             });
-            if (nlRes?.matched) {
-              let spawnedCount = 0;
-              for (const sp of nlRes.immediateSpawns || []) {
-                const forkRes = startParallelForkedSession({
-                  requestId: `nlwf-${crypto.randomUUID()}`,
-                  sourceHarness,
-                  parentSessionId: sessionId,
-                  parentTitle: String(msg.title || ""),
-                  targetHarness: sp.targetHarness,
-                  projectPath: effectiveProjPath,
-                  projectName: effectiveProjName,
-                  prompt: sp.prompt,
-                });
-                if (forkRes?.ok) {
-                  spawnedCount += 1;
-                  if (sp.taskId) {
-                    try {
-                      updateProjectTaskStatus({
-                        humanDecision: true,
-                        source: "natural-workflow",
-                        projectPath: effectiveProjPath,
-                        projectName: effectiveProjName,
-                        taskId: sp.taskId,
-                        status: "in_progress",
-                        baseHome,
-                      });
-                    } catch {}
-                  }
-                }
+            if (memRes?.matched) {
+              if (memRes.injectedContextBlock) {
+                effectivePromptForModel = `${memRes.injectedContextBlock}\n\n${effectivePromptForModel}`;
               }
-              naturalWorkflow = {
-                goal: nlRes.goal,
-                stepCount: (nlRes.tasks || []).length,
-                spawnedCount,
+              naturalMemoryMerge = {
+                mergedCount: memRes.mergedCount || 0,
+                vendors: memRes.vendors || [],
               };
             }
           } catch {}
+          if (!/Papers with Code/i.test(effectivePromptForModel)) {
+            try {
+              const paperIntent = detectPaperDeepReadIntent({ text: cleanUserDisplayPrompt });
+              if (paperIntent.strongIntent && paperIntent.query) {
+                const dossier = await queryPapersWithCodeDossier({
+                  query: paperIntent.query,
+                  title: paperIntent.query,
+                }).catch(() => null);
+                if (dossier && (dossier.abstract || dossier.arxivId || dossier.githubRepo)) {
+                  effectivePromptForModel = buildPaperGuidedStudyPrompt({
+                    title: dossier.officialTitle || paperIntent.query,
+                    query: paperIntent.query,
+                    userPrompt: effectivePromptForModel,
+                    dossier,
+                    preferZh: /[\u4e00-\u9fff]/.test(cleanUserDisplayPrompt),
+                  });
+                }
+              }
+            } catch {}
+          }
         }
         const started = startInPlaceInspectorTurn({
           requestId,
@@ -3848,8 +4018,8 @@ function createOrcaHubController(orca, options = {}) {
           projectName: effectiveProjName,
           title: String(msg.title || ""),
           filePath: String(msg.filePath || ""),
-          prompt,
-          displayPrompt: String(msg.displayPrompt || prompt),
+          prompt: effectivePromptForModel,
+          displayPrompt: cleanUserDisplayPrompt,
           modelId: String(msg.modelId || ""),
           thinkingEffort: String(msg.thinkingEffort || ""),
           fastMode: typeof msg.fastMode === "boolean" ? msg.fastMode : undefined,
@@ -3860,9 +4030,10 @@ function createOrcaHubController(orca, options = {}) {
           type: "inspectorTurnStarted",
           ...started,
           ...(naturalWorkflow ? { naturalWorkflow } : {}),
+          ...(naturalMemoryMerge ? { naturalMemoryMerge } : {}),
         });
-        if (naturalWorkflow) {
-          bumpState({ source: "naturalWorkflowMaterialized" });
+        if (naturalWorkflow || naturalMemoryMerge) {
+          bumpState({ source: naturalWorkflow ? "naturalWorkflowMaterialized" : "naturalMemoryMerged" });
         }
         break;
       }
@@ -4746,6 +4917,9 @@ function createOrcaHubController(orca, options = {}) {
       case "importDroppedPathsIntoProject":
       case "openSetup":
       case "saveOrcaHubSettings":
+      case "addSubstackSeed":
+      case "removeSubstackSeed":
+      case "askAiRead":
       case "launchPaperDeepRead":
       case "openProjectMemory":
       case "openProjectSharedMemory":

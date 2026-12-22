@@ -17,12 +17,129 @@ const {
 
 const CACHE_DIR = path.join(HOME, ".multi-harness-hub");
 const CACHE_FILE = path.join(CACHE_DIR, "ai-briefing-cache.json");
+const SUBSTACK_SEEDS_FILE = path.join(CACHE_DIR, "substack-feeds.json");
 // 后台静默刷新的缓存保鲜窗口（30 分钟）
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const BRIEFING_SCHEMA_VERSION = 4;
 
-// 严格精选的高信噪比全球 AI 信源（前沿实验室 / 产业深度 / 学术突破 / 独立专栏）
-// Curated high-signal global AI sources spanning frontier labs, industry, papers, and independent writers
+// 将用户输入的 Substack 账号（如 `@handle`、`handle`、`https://substack.com/@handle`、`https://handle.substack.com` 或自定义域名）统一归一化为合法的 RSS 订阅源对象
+function normalizeSubstackFeedSpec(rawInput = "") {
+  const raw = String(rawInput || "").trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.toLowerCase();
+      if (host === "substack.com" || host === "www.substack.com") {
+        const handleMatch = u.pathname.match(/^\/@([a-z0-9_-]+)/i);
+        if (handleMatch?.[1]) {
+          const h = handleMatch[1].toLowerCase();
+          return {
+            handle: `@${h}`,
+            name: `@${h} · Substack`,
+            url: `https://${h}.substack.com/feed`,
+          };
+        }
+      }
+      if (host.endsWith(".substack.com")) {
+        const sub = host.slice(0, -".substack.com".length);
+        return {
+          handle: `@${sub}`,
+          name: `${sub} · Substack`,
+          url: `https://${host}/feed`,
+        };
+      }
+      const cleanPath = u.pathname.replace(/\/+$/, "");
+      const feedUrl = /\/(?:feed|rss|atom)(?:\.xml)?$/i.test(cleanPath) ? u.href : `${u.origin}/feed`;
+      return {
+        handle: host.replace(/^www\./, ""),
+        name: host.replace(/^www\./, ""),
+        url: feedUrl,
+      };
+    } catch {
+      return null;
+    }
+  }
+  const cleanHandle = raw
+    .replace(/^@+/, "")
+    .replace(/\.substack\.com.*$/i, "")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .toLowerCase();
+  if (!cleanHandle) return null;
+  return {
+    handle: `@${cleanHandle}`,
+    name: `@${cleanHandle} · Substack`,
+    url: `https://${cleanHandle}.substack.com/feed`,
+  };
+}
+
+function readSubstackSeeds(baseHome = HOME) {
+  const fp = baseHome === HOME ? SUBSTACK_SEEDS_FILE : path.join(baseHome, ".multi-harness-hub", "substack-feeds.json");
+  try {
+    if (!fs.existsSync(fp)) return [];
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.feeds) ? parsed.feeds : [];
+    const seen = new Set();
+    const out = [];
+    for (const entry of list) {
+      const spec = normalizeSubstackFeedSpec(typeof entry === "string" ? entry : entry?.url || entry?.handle || "");
+      if (spec && !seen.has(spec.url)) {
+        seen.add(spec.url);
+        out.push({
+          ...spec,
+          ...(typeof entry === "object" && entry?.name ? { name: String(entry.name) } : {}),
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function saveSubstackSeeds(seeds = [], baseHome = HOME) {
+  const fp = baseHome === HOME ? SUBSTACK_SEEDS_FILE : path.join(baseHome, ".multi-harness-hub", "substack-feeds.json");
+  const seen = new Set();
+  const normalized = [];
+  for (const entry of Array.isArray(seeds) ? seeds : []) {
+    const spec = normalizeSubstackFeedSpec(typeof entry === "string" ? entry : entry?.url || entry?.handle || "");
+    if (spec && !seen.has(spec.url)) {
+      seen.add(spec.url);
+      normalized.push({
+        ...spec,
+        ...(typeof entry === "object" && entry?.name ? { name: String(entry.name) } : {}),
+      });
+    }
+  }
+  fs.mkdirSync(path.dirname(fp), { recursive: true, mode: 0o700 });
+  atomicWriteTextSync(fp, JSON.stringify({ feeds: normalized }, null, 2) + "\n", { defaultMode: 0o600 });
+  return normalized;
+}
+
+function addSubstackSeed(rawInput, baseHome = HOME) {
+  const spec = normalizeSubstackFeedSpec(rawInput);
+  if (!spec) return { ok: false, seeds: readSubstackSeeds(baseHome) };
+  const cur = readSubstackSeeds(baseHome);
+  if (!cur.some((s) => s.url === spec.url)) {
+    cur.unshift(spec);
+  }
+  return { ok: true, added: spec, seeds: saveSubstackSeeds(cur, baseHome) };
+}
+
+function removeSubstackSeed(rawInput, baseHome = HOME) {
+  const target = String(rawInput || "").trim().toLowerCase();
+  const spec = normalizeSubstackFeedSpec(rawInput);
+  const cur = readSubstackSeeds(baseHome);
+  const next = cur.filter(
+    (s) =>
+      s.url.toLowerCase() !== target &&
+      s.handle.toLowerCase() !== target &&
+      (!spec || s.url !== spec.url)
+  );
+  return { ok: true, seeds: saveSubstackSeeds(next, baseHome) };
+}
+
+// 严格精选的高信噪比全球 AI 信源（前沿实验室 / 学术论文 / Substack 独立专栏 / 工程声音）
 const DEFAULT_SOURCES = [
   // ---- 产业与前沿实验室 / Industry & Frontier Labs ----
   {
@@ -66,16 +183,6 @@ const DEFAULT_SOURCES = [
     url: "https://openai.com/news/rss.xml",
   },
   {
-    id: "semianalysis",
-    name: "SemiAnalysis",
-    category: "industry",
-    rubric: "Compute & Infra",
-    type: "rss",
-    weight: 1.26,
-    maxItems: 4,
-    url: "https://www.semianalysis.com/feed",
-  },
-  {
     id: "mit-tr",
     name: "MIT Tech Review",
     category: "industry",
@@ -93,19 +200,9 @@ const DEFAULT_SOURCES = [
     category: "research",
     rubric: "Paper + Code",
     type: "hf-papers",
-    weight: 1.24,
-    maxItems: 10,
+    weight: 1.26,
+    maxItems: 12,
     url: "https://huggingface.co/api/daily_papers?limit=18",
-  },
-  {
-    id: "pwc-github-org",
-    name: "Papers with Code · GitHub",
-    category: "pwc",
-    rubric: "PwC Open-Source",
-    type: "pwc-github-org",
-    weight: 1.22,
-    maxItems: 6,
-    url: "https://api.github.com/orgs/paperswithcode/repos?per_page=14&sort=updated",
   },
   {
     id: "hf-blog",
@@ -128,67 +225,109 @@ const DEFAULT_SOURCES = [
     url: "https://lilianweng.github.io/index.xml",
   },
 
-  // ---- 独立深度观察与 Substack / Independent Voices & Substack ----
+  // ---- Substack 深度专栏（独立一级栏目）/ Substack Publications ----
+  {
+    id: "semianalysis",
+    name: "SemiAnalysis",
+    category: "substack",
+    rubric: "Substack · Infra",
+    type: "rss",
+    weight: 1.26,
+    maxItems: 5,
+    url: "https://www.semianalysis.com/feed",
+  },
   {
     id: "ahead-of-ai",
     name: "Ahead of AI · Sebastian Raschka",
-    category: "voices",
-    rubric: "Architecture",
+    category: "substack",
+    rubric: "Substack · Architecture",
     type: "rss",
     weight: 1.22,
-    maxItems: 4,
+    maxItems: 5,
     url: "https://magazine.sebastianraschka.com/feed",
   },
   {
     id: "interconnects",
     name: "Interconnects · Nathan Lambert",
-    category: "voices",
-    rubric: "Models & RL",
+    category: "substack",
+    rubric: "Substack · Post-Training",
     type: "rss",
-    weight: 1.2,
-    maxItems: 4,
+    weight: 1.22,
+    maxItems: 5,
     url: "https://www.interconnects.ai/feed",
-  },
-  {
-    id: "one-useful-thing",
-    name: "One Useful Thing · Ethan Mollick",
-    category: "voices",
-    rubric: "Adoption",
-    type: "rss",
-    weight: 1.15,
-    maxItems: 3,
-    url: "https://www.oneusefulthing.org/feed",
   },
   {
     id: "import-ai",
     name: "Import AI · Jack Clark",
-    category: "voices",
-    rubric: "Dispatch",
+    category: "substack",
+    rubric: "Substack · Dispatch",
     type: "rss",
-    weight: 1.16,
-    maxItems: 3,
+    weight: 1.18,
+    maxItems: 4,
     url: "https://importai.substack.com/feed",
   },
   {
     id: "latent-space",
     name: "Latent Space",
-    category: "voices",
-    rubric: "AI Engineering",
+    category: "substack",
+    rubric: "Substack · AI Eng",
     type: "rss",
-    weight: 1.12,
-    maxItems: 4,
+    weight: 1.16,
+    maxItems: 5,
     url: "https://www.latent.space/feed",
   },
+  {
+    id: "one-useful-thing",
+    name: "One Useful Thing · Ethan Mollick",
+    category: "substack",
+    rubric: "Substack · Frontier",
+    type: "rss",
+    weight: 1.15,
+    maxItems: 4,
+    url: "https://www.oneusefulthing.org/feed",
+  },
+  {
+    id: "dwarkesh",
+    name: "Dwarkesh Patel",
+    category: "substack",
+    rubric: "Substack · Dialogues",
+    type: "rss",
+    weight: 1.18,
+    maxItems: 4,
+    url: "https://www.dwarkesh.com/feed",
+  },
+
+  // ---- 独立工程与研究声音 / Independent Engineering Voices ----
   {
     id: "simon-willison",
     name: "Simon Willison",
     category: "voices",
     rubric: "Engineering",
     type: "rss",
-    weight: 1.06,
-    maxItems: 3,
+    weight: 1.1,
+    maxItems: 4,
     aiKeywordFilter: true,
     url: "https://simonwillison.net/atom/everything/",
+  },
+  {
+    id: "chip-huyen",
+    name: "Chip Huyen",
+    category: "voices",
+    rubric: "AI Systems",
+    type: "rss",
+    weight: 1.16,
+    maxItems: 3,
+    url: "https://huyenchip.com/feed.xml",
+  },
+  {
+    id: "eugene-yan",
+    name: "Eugene Yan",
+    category: "voices",
+    rubric: "Applied AI",
+    type: "rss",
+    weight: 1.14,
+    maxItems: 3,
+    url: "https://eugeneyan.com/rss/",
   },
 ];
 
@@ -934,26 +1073,66 @@ function writeDiskCache(edition) {
   } catch {}
 }
 
-// 合并内置高信噪比全球 AI 信源与用户在设置中自定义的 RSS/Atom 订阅源
-function buildSourceList(customFeeds = []) {
+// 合并内置高信噪比全球 AI 信源、用户 Substack 种子订阅与自定义 RSS/Atom 订阅源
+function buildEffectiveFeedsPayload(customFeeds = [], substackFeeds = [], baseHome = HOME) {
+  const diskSubstack = readSubstackSeeds(baseHome);
+  const mergedSubstackMap = new Map();
+  for (const s of diskSubstack) mergedSubstackMap.set(s.url, s);
+  if (Array.isArray(substackFeeds)) {
+    for (const raw of substackFeeds) {
+      const spec = normalizeSubstackFeedSpec(raw);
+      if (spec && !mergedSubstackMap.has(spec.url)) mergedSubstackMap.set(spec.url, spec);
+    }
+  }
+  const substackSeeds = [...mergedSubstackMap.values()];
+  const feedsKey =
+    substackSeeds.length === 0
+      ? JSON.stringify(customFeeds || [])
+      : JSON.stringify({ custom: customFeeds || [], substack: substackSeeds.map((s) => s.url) });
+  return { substackSeeds, feedsKey };
+}
+
+function buildSourceList(customFeeds = [], substackSeeds = []) {
   const list = [...DEFAULT_SOURCES];
+  const seenUrls = new Set(list.map((s) => s.url.toLowerCase()));
+
+  if (Array.isArray(substackSeeds)) {
+    for (let i = 0; i < substackSeeds.length; i++) {
+      const seed = substackSeeds[i];
+      if (!seed?.url || seenUrls.has(seed.url.toLowerCase())) continue;
+      seenUrls.add(seed.url.toLowerCase());
+      list.unshift({
+        id: `substack-seed-${i}`,
+        name: seed.name || seed.handle || "Substack",
+        category: "substack",
+        rubric: "My Substack",
+        type: "rss",
+        weight: 1.34,
+        maxItems: 8,
+        url: seed.url,
+      });
+    }
+  }
+
   if (Array.isArray(customFeeds)) {
     for (let i = 0; i < customFeeds.length; i++) {
       const raw = customFeeds[i];
       const url = typeof raw === "string" ? raw.trim() : String(raw?.url || "").trim();
-      if (!url.startsWith("http")) continue;
+      if (!url.startsWith("http") || seenUrls.has(url.toLowerCase())) continue;
+      seenUrls.add(url.toLowerCase());
       let host = "Custom Feed";
       try {
         host = new URL(url).hostname.replace(/^www\./, "");
       } catch {}
+      const isSubstackUrl = /substack\.com/i.test(url);
       list.push({
         id: `custom-${i}`,
         name: (typeof raw === "object" && raw.name) || host,
-        category: (typeof raw === "object" && raw.category) || "voices",
-        rubric: (typeof raw === "object" && raw.rubric) || "Custom Feed",
+        category: (typeof raw === "object" && raw.category) || (isSubstackUrl ? "substack" : "voices"),
+        rubric: (typeof raw === "object" && raw.rubric) || (isSubstackUrl ? "Substack" : "Custom Feed"),
         type: "rss",
-        weight: 1.15,
-        maxItems: 4,
+        weight: isSubstackUrl ? 1.24 : 1.15,
+        maxItems: isSubstackUrl ? 6 : 4,
         url,
       });
     }
@@ -962,8 +1141,9 @@ function buildSourceList(customFeeds = []) {
 }
 
 // 抓取信源、补全头图并提炼趋势，交给当前订阅对应的请求决定是否保存。
-async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } = {}) {
-  const sources = buildSourceList(customFeeds);
+async function fetchLiveBriefing({ customFeeds = [], substackFeeds = [], previousImageCache = {}, baseHome = HOME } = {}) {
+  const { substackSeeds, feedsKey } = buildEffectiveFeedsPayload(customFeeds, substackFeeds, baseHome);
+  const sources = buildSourceList(customFeeds, substackSeeds);
   const ogCache = { ...previousImageCache };
 
   const settled = await Promise.allSettled(
@@ -1038,7 +1218,8 @@ async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } =
   return {
     schemaVersion: BRIEFING_SCHEMA_VERSION,
     updatedAt: Date.now(),
-    feedsKey: JSON.stringify(customFeeds || []),
+    feedsKey,
+    substackSeeds,
     sourceCount: okSources,
     totalSources: sources.length,
     trends,
@@ -1049,41 +1230,53 @@ async function fetchLiveBriefing({ customFeeds = [], previousImageCache = {} } =
 
 class NewsBriefingService {
   // 初始化每日 AI 情报服务（维护内存快照与并发请求去重锁）
-  constructor() {
+  constructor(options = {}) {
+    this._baseHome = options.baseHome || HOME;
     this._memoryEdition = null;
     this._inFlight = null;
   }
 
   // 切换订阅后只复用同一组来源的缓存。无来源标记的历史缓存限默认订阅使用。
-  getCachedEdition(customFeeds = []) {
-    const key = JSON.stringify(customFeeds || []);
+  getCachedEdition(customFeeds = [], substackFeeds = []) {
+    const { substackSeeds, feedsKey: key } = buildEffectiveFeedsPayload(customFeeds, substackFeeds, this._baseHome);
     if (this._inFlight?.key !== key) this._inFlight = null;
-    this._memoryEdition ||= readDiskCache();
-    return (this._memoryEdition?.feedsKey ?? "[]") === key ? this._memoryEdition : null;
+    this._memoryEdition ||= this._baseHome === HOME ? readDiskCache() : null;
+    if ((this._memoryEdition?.feedsKey ?? "[]") === key && this._memoryEdition) {
+      this._memoryEdition.substackSeeds = substackSeeds;
+      return this._memoryEdition;
+    }
+    return null;
   }
 
   // 检查缓存简报是否仍在有效期内且自定义订阅源配置未发生变化
-  isFresh(edition, customFeeds = []) {
+  isFresh(edition, customFeeds = [], substackFeeds = []) {
     if (!edition || !edition.updatedAt) return false;
     if (edition.schemaVersion !== BRIEFING_SCHEMA_VERSION) return false;
-    if ((edition.feedsKey ?? "[]") !== JSON.stringify(customFeeds || [])) return false;
+    const { feedsKey } = buildEffectiveFeedsPayload(customFeeds, substackFeeds, this._baseHome);
+    if ((edition.feedsKey ?? "[]") !== feedsKey) return false;
     return Date.now() - edition.updatedAt < CACHE_TTL_MS;
   }
 
   // 获取最新一期 AI 简报（未过期直接复用缓存，过期或强制刷新时合并并发请求抓取全网信源）
-  async getEdition({ force = false, customFeeds = [] } = {}) {
-    const cached = this.getCachedEdition(customFeeds);
-    if (!force && this.isFresh(cached, customFeeds)) return cached;
+  async getEdition({ force = false, customFeeds = [], substackFeeds = [] } = {}) {
+    const cached = this.getCachedEdition(customFeeds, substackFeeds);
+    if (!force && this.isFresh(cached, customFeeds, substackFeeds)) return cached;
 
-    if (this._inFlight) return this._inFlight.promise;
-    const request = { key: JSON.stringify(customFeeds || []) };
+    const { feedsKey } = buildEffectiveFeedsPayload(customFeeds, substackFeeds, this._baseHome);
+    if (this._inFlight && this._inFlight.key === feedsKey) return this._inFlight.promise;
+    const request = { key: feedsKey };
     this._inFlight = request;
-    request.promise = fetchLiveBriefing({ customFeeds, previousImageCache: cached?.ogCache || {} })
-      .then(edition => {
+    request.promise = fetchLiveBriefing({
+      customFeeds,
+      substackFeeds,
+      previousImageCache: cached?.ogCache || {},
+      baseHome: this._baseHome,
+    })
+      .then((edition) => {
         if (!edition.items.length) return cached || edition;
         if (this._inFlight === request) {
           this._memoryEdition = edition;
-          writeDiskCache(edition);
+          if (this._baseHome === HOME) writeDiskCache(edition);
         }
         return edition;
       })
@@ -1096,6 +1289,11 @@ class NewsBriefingService {
 
 module.exports = {
   NewsBriefingService,
+  normalizeSubstackFeedSpec,
+  readSubstackSeeds,
+  saveSubstackSeeds,
+  addSubstackSeed,
+  removeSubstackSeed,
   decodeEntities,
   stripHtmlToText,
   isLowSignalNoise,

@@ -89,9 +89,10 @@ const SIDE_ANSWER_SCHEME = "harness-hub-side-answer";
 function readHubConfig() {
   const cfg = vscode.workspace.getConfiguration("harnessHub");
   return {
-    showWelcomeOnStartup: cfg.get("showWelcomeOnStartup", true),
+    showWelcomeOnStartup: cfg.get("showWelcomeOnStartup", false),
     launchMode: cfg.get("launchMode", "auto"),
     customFeeds: cfg.get("customFeeds", []),
+    substackFeeds: cfg.get("substackFeeds", []),
     maxSessionsPerHarness: cfg.get("maxSessionsPerHarness", 50),
     hideAutomatedReviews: cfg.get("hideAutomatedReviews", true),
     enabledHarnesses: cfg.get("enabledHarnesses", ["antigravity", "codex", "claude"]),
@@ -1585,17 +1586,10 @@ class WorkspaceBridge {
         detail: modeLabels[currentMode] || currentMode,
         action: "launchMode",
       },
-      {
-        label: "$(sparkle) Enable / Repair Liquid Glass Frosted Theme",
-        description: this.sideChatSetup.glassActive ? "Liquid Glass loaded" :
-          hasVib ? "Vibrancy installed · check setup or restart VS Code" : "Install Vibrancy + Liquid Glass CSS",
-        detail: "Auto-configures Glacial Light / Smoked Obsidian Dark themes, glass.css & checks macOS App Management permission",
-        action: "enableGlass",
-      },
       ...this.sideChatSetup.inspectEnvironment(),
       {
         label: "$(sliders) Open Multi-Harness Hub Settings",
-        description: "Configure custom feeds, shared worktree paths, and limits",
+        description: "Configure Substack & custom feeds, shared worktree paths, and limits",
         action: "openSettings",
       },
       { label: "Maintenance", kind: vscode.QuickPickItemKind.Separator },
@@ -1618,10 +1612,6 @@ class WorkspaceBridge {
     if (!picked) return;
 
     if (picked.action === "claudeLook") return this.sideChatSetup.offerClaudeLook(true);
-    if (picked.action === "enableGlass") {
-      await vscode.commands.executeCommand("harnessHub.enableLiquidGlass");
-      return;
-    }
 
     if (picked.action === "mcpSync") {
       await this.showMcpAndRulesSyncMenu();

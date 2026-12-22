@@ -1,14 +1,12 @@
 /**
- * [ZH] 全球 AI 情报简报与 Papers with Code 闭环论文导读前端（已彻底移除旧 Nexus SaaS 看板）
- * [EN] Pure Global AI Intelligence Briefing & Papers with Code Guided Study Frontend
+ * [ZH] 全球 AI 情报简报、Substack 专栏与 Papers with Code 智能精读前端（无日期冗余、清爽分栏、论文/文章双路智能直投会话）
+ * [EN] Editorial Global AI Briefing, Substack & Papers with Code Frontend
  */
 (function () {
   "use strict";
 
   const vscode = acquireVsCodeApi();
 
-  // [ZH] 主题与布局 100% 解耦：仅在 Liquid Glass 主题下启用微网格与雾光底板，其余任意第三方/原生主题 0ms 承接宿主原色
-  // [EN] 100% Theme/UI Decoupling: enable Liquid Glass mist only on Liquid Glass themes; adapt in 0ms to any other host theme
   function syncAdaptiveDashboardSkin() {
     try {
       if (document.body?.classList.contains("orca-host-body")) return;
@@ -65,7 +63,7 @@
     const saved = typeof vscode.getState === "function" ? vscode.getState() : null;
     if (saved && typeof saved === "object") {
       if (typeof saved.activeCategory === "string" && saved.activeCategory) {
-        state.activeCategory = saved.activeCategory;
+        state.activeCategory = saved.activeCategory === "pwc" ? "research" : saved.activeCategory;
       }
       const restored = Number(saved.scrollByMode?.briefing ?? saved.scrollY) || 0;
       pendingRestoredScrollY = Math.max(0, restored);
@@ -92,7 +90,6 @@
     );
   }
 
-  const editionLine = document.getElementById("editionLine");
   const freshnessText = document.getElementById("freshnessText");
   const refreshBtn = document.getElementById("refreshBtn");
   const sectionNav = document.getElementById("sectionNav");
@@ -105,29 +102,16 @@
     btnEl.querySelector("span").textContent = text;
   }
 
-  function renderEditionDate() {
-    const now = new Date();
-    const formatted = now.toLocaleDateString("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
-    editionLine.textContent = `GLOBAL AI BRIEFING · ${formatted.toUpperCase()}`;
-  }
-
-  function formatDateLabel(ts) {
+  function formatCompactAge(ts) {
     if (!ts) return "";
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-    if (diffSec < 3600) {
-      const m = Math.max(1, Math.floor(diffSec / 60));
-      return m < 5 ? "now" : `${m}m ago`;
-    }
-    const h = Math.floor(diffSec / 3600);
-    if (h < 24) return `${h}h ago`;
+    if (diffSec < 120) return "now";
+    const m = Math.floor(diffSec / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h`;
     const d = Math.floor(h / 24);
-    if (d === 1) return "Yesterday";
-    if (d < 7) return `${d}d ago`;
+    if (d < 7) return `${d}d`;
     const dt = new Date(ts);
     return dt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   }
@@ -207,18 +191,23 @@
 
   function askAiToRead(item, btnEl) {
     if (state.pendingReads.has(item.id)) return;
-    state.pendingReads.set(item.id, "Sending…");
+    state.pendingReads.set(item.id, "Reading…");
     if (btnEl) {
       btnEl.dataset.pending = "1";
-      setAiBtnLabel(btnEl, "Sending…");
+      setAiBtnLabel(btnEl, "Reading…");
     }
     vscode.postMessage({
       type: "askAiRead",
       itemId: item.id,
       title: item.title,
       url: item.url,
-      sourceName: item.sourceName,
+      arxivUrl: item.arxivUrl || "",
+      githubRepo: item.githubRepo || "",
+      category: item.category || "",
+      sourceId: item.sourceId || "",
+      sourceName: item.sourceName || "",
       summary: item.summary || "",
+      preferZh: isZhUi(),
     });
   }
 
@@ -235,10 +224,10 @@
 
     const byline = document.createElement("span");
     const byParts = [];
-    if (item.author && !item.sourceName.toLowerCase().includes(item.author.toLowerCase())) {
+    if (item.author && !String(item.sourceName || "").toLowerCase().includes(item.author.toLowerCase())) {
       byParts.push(item.author);
     }
-    if (item.publishedAt) byParts.push(formatDateLabel(item.publishedAt));
+    if (item.publishedAt) byParts.push(formatCompactAge(item.publishedAt));
     byline.textContent = byParts.join(" · ");
     if (byline.textContent) meta.appendChild(byline);
 
@@ -276,22 +265,12 @@
       actions.appendChild(repoBtn);
     }
 
-    if (item.pwcUrl) {
-      const pwcBtn = document.createElement("button");
-      pwcBtn.className = "inline-link";
-      pwcBtn.textContent = "PwC ↗";
-      pwcBtn.title = item.pwcUrl;
-      pwcBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openExternal(item.pwcUrl);
-      });
-      actions.appendChild(pwcBtn);
-    }
-
     const aiBtn = document.createElement("button");
     aiBtn.className = "inline-link ai-read";
     aiBtn.dataset.itemId = item.id;
-    aiBtn.title = "Send to active AI session for Guided Paper & Code Deep Read";
+    aiBtn.title = isZhUi()
+      ? "\u8bba\u6587\u81ea\u52a8\u68c0\u7d22 Papers with Code \u7ed3\u6784\u5316\u7cbe\u8bb2\uff1b\u6587\u7ae0\u76f4\u63a5\u53d1\u5165\u4e3b\u754c\u9762\u5bf9\u8bdd\u603b\u7ed3"
+      : "Papers: query Papers with Code & explain in chat · Articles: summarize directly in active chat";
     const pendingLabel = state.pendingReads.get(item.id);
     if (pendingLabel) {
       aiBtn.dataset.pending = "1";
@@ -370,7 +349,7 @@
       const deck = document.createElement("p");
       deck.className = "feat-deck";
       deck.textContent = item.summary;
-      art.appendChild(deck);
+      copy.appendChild(deck);
     }
 
     art.appendChild(buildMetaRow(item, Boolean(item.arxivUrl)));
@@ -424,53 +403,27 @@
     return art;
   }
 
-  // [ZH] 无框杂志级 Papers with Code 专题台（零突出方框、零外置 SaaS 提交按钮：回车直达导读，或在任意对话语音/文字直接唤醒）
-  // [EN] Frameless editorial Papers with Code study line (zero protruding boxes, zero SaaS buttons: press Enter or speak naturally in any chat)
-  const PWC_GITHUB_ORG_REPOS_URL = "https://github.com/orgs/paperswithcode/repositories?type=all";
-  const PWC_QUICK_REPOS = [
-    ["paperswithcode-data", "https://github.com/paperswithcode/paperswithcode-data", "SOTA & Code Links"],
-    ["galai", "https://github.com/paperswithcode/galai", "GALACTICA"],
-    ["axcell", "https://github.com/paperswithcode/axcell", "Leaderboard Extractor"],
-    ["sota-extractor", "https://github.com/paperswithcode/sota-extractor", "Task-Dataset-Metric"],
-    ["paperswithcode-client", "https://github.com/paperswithcode/paperswithcode-client", "Python API"],
-  ];
+  function bindFloatingInputFocusRelay(inp) {
+    if (!inp) return;
+    const notify = (focused) => {
+      try {
+        if (window.parent && window.parent !== window && window.__MHH_PARENT_TOKEN__) {
+          window.parent.postMessage(
+            { type: "mhh:briefingInputFocus", token: window.__MHH_PARENT_TOKEN__, focused: Boolean(focused) },
+            "*"
+          );
+        }
+      } catch {}
+    };
+    inp.addEventListener("focus", () => notify(true));
+    inp.addEventListener("blur", () => notify(false));
+  }
 
+  // [ZH] Papers 栏目顶部无框检索线：输入 arXiv 编号或论文名回车，后台查询 Papers with Code 并直接发入当前对话精讲（绝不跳无意义的 GitHub 页）
   function createPapersWithCodeWorkbench() {
     const zh = isZhUi();
     const box = document.createElement("section");
     box.className = "pwc-workbench";
-
-    const hdr = document.createElement("div");
-    hdr.className = "pwc-wb-hdr";
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "pwc-wb-title-wrap";
-    const badge = document.createElement("span");
-    badge.className = "pwc-wb-kicker";
-    badge.textContent = "PAPERS WITH CODE";
-    const title = document.createElement("span");
-    title.className = "pwc-wb-title";
-    title.textContent = zh
-      ? "\u8bba\u6587 \u21c4 \u5f00\u6e90\u4ed3\u5e93\u95ed\u73af\u5bfc\u8bfb"
-      : "Paper \u21c4 Open-Source Code Loop";
-    titleWrap.append(badge, title);
-
-    const links = document.createElement("div");
-    links.className = "pwc-wb-links";
-    const orgBtn = document.createElement("button");
-    orgBtn.type = "button";
-    orgBtn.className = "inline-link";
-    orgBtn.textContent = zh ? "GitHub \u5f00\u6e90\u5e93 \u2197" : "GitHub Org \u2197";
-    orgBtn.title = PWC_GITHUB_ORG_REPOS_URL;
-    orgBtn.addEventListener("click", () => openExternal(PWC_GITHUB_ORG_REPOS_URL));
-
-    const siteBtn = document.createElement("button");
-    siteBtn.type = "button";
-    siteBtn.className = "inline-link";
-    siteBtn.textContent = "paperswithcode.co \u2197";
-    siteBtn.addEventListener("click", () => openExternal("https://paperswithcode.co"));
-    links.append(orgBtn, siteBtn);
-    hdr.append(titleWrap, links);
-    box.appendChild(hdr);
 
     const form = document.createElement("form");
     form.className = "pwc-wb-form";
@@ -478,8 +431,9 @@
     inp.type = "text";
     inp.className = "pwc-wb-input";
     inp.placeholder = zh
-      ? "\u8f93\u5165 arXiv \u7f16\u53f7\u3001\u8bba\u6587\u6807\u9898\u6216\u4ed3\u5e93\u56de\u8f66\u5bfc\u8bfb\uff08\u6216\u76f4\u63a5\u5728\u5bf9\u8bdd\u4e2d\u8bed\u97f3/\u81ea\u7136\u8bed\u8a00\u63d0\u95ee\uff09\u2026"
-      : "Type arXiv ID, paper title, or repo and press Enter (or ask naturally by voice/text in chat)\u2026";
+      ? "\u8f93\u5165 arXiv \u7f16\u53f7\u6216\u8bba\u6587\u6807\u9898\u56de\u8f66\uff0c\u81ea\u52a8\u68c0\u7d22 Papers with Code \u5e76\u5728\u5f53\u524d\u5bf9\u8bdd\u7ed3\u6784\u5316\u7cbe\u8bb2\u2026"
+      : "Enter arXiv ID or paper title and press Enter for Papers with Code guided lecture in chat\u2026";
+    bindFloatingInputFocusRelay(inp);
     form.appendChild(inp);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
@@ -489,37 +443,59 @@
         type: "launchPaperDeepRead",
         query: q,
         title: q,
+        preferZh: zh,
       });
       inp.value = "";
     });
     box.appendChild(form);
+    return box;
+  }
 
-    const shelf = document.createElement("div");
-    shelf.className = "pwc-wb-repos";
-    for (const [repoName, repoUrl, repoDesc] of PWC_QUICK_REPOS) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "pwc-wb-repo-chip";
-      chip.title = `${repoDesc}\nClick: Guided Study · Alt/⌘+Click: ${repoUrl}`;
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "pwc-chip-name";
-      nameSpan.textContent = repoName;
-      chip.appendChild(nameSpan);
-      chip.addEventListener("click", (ev) => {
-        if (ev.metaKey || ev.ctrlKey || ev.altKey) {
-          openExternal(repoUrl);
-          return;
-        }
-        vscode.postMessage({
-          type: "launchPaperDeepRead",
-          query: repoName,
-          title: `paperswithcode/${repoName} (${repoDesc})`,
-          sourceUrl: repoUrl,
+  // [ZH] Substack 一级栏目顶部极简种子订阅栏：输入 `@handle` 或 Substack 链接回车即可持久化加入个人订阅源
+  function createSubstackSeedsBar() {
+    const zh = isZhUi();
+    const box = document.createElement("section");
+    box.className = "pwc-workbench substack-seed-bar";
+
+    const form = document.createElement("form");
+    form.className = "pwc-wb-form";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "pwc-wb-input";
+    inp.placeholder = zh
+      ? "\u6dfb\u52a0\u4f60\u7684 Substack \u8d26\u53f7\u6216\u4e13\u680f\uff08\u5982 @handle \u6216 name.substack.com\uff0c\u56de\u8f66\u5373\u523b\u8ba2\u9605\uff09\u2026"
+      : "Add Substack handle or URL (e.g. @handle or name.substack.com \u2014 press Enter to subscribe)\u2026";
+    bindFloatingInputFocusRelay(inp);
+    form.appendChild(inp);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const val = inp.value.trim();
+      if (!val) return;
+      vscode.postMessage({ type: "addSubstackSeed", seed: val });
+      inp.value = "";
+    });
+    box.appendChild(form);
+
+    const seeds = Array.isArray(state.edition?.substackSeeds) ? state.edition.substackSeeds : [];
+    if (seeds.length > 0) {
+      const shelf = document.createElement("div");
+      shelf.className = "pwc-wb-repos";
+      for (const s of seeds) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "pwc-wb-repo-chip";
+        chip.title = `${s.url} — Click × to remove`;
+        const lbl = document.createElement("span");
+        lbl.className = "pwc-chip-name";
+        lbl.textContent = `${s.handle || s.name} ×`;
+        chip.appendChild(lbl);
+        chip.addEventListener("click", () => {
+          vscode.postMessage({ type: "removeSubstackSeed", seed: s.url });
         });
-      });
-      shelf.appendChild(chip);
+        shelf.appendChild(chip);
+      }
+      box.appendChild(shelf);
     }
-    box.appendChild(shelf);
     return box;
   }
 
@@ -538,39 +514,27 @@
   }
 
   function renderBriefing() {
-    renderEditionDate();
-
     for (const tab of sectionNav.querySelectorAll(".nav-tab")) {
       tab.classList.toggle("active", tab.dataset.cat === state.activeCategory);
     }
 
     const ed = state.edition;
     if (!ed || !Array.isArray(ed.items) || ed.items.length === 0) {
-      freshnessText.textContent = state.loading ? "Syncing sources…" : "No stories available";
+      freshnessText.textContent = state.loading ? "Syncing…" : "Offline";
       colophonMeta.textContent = "";
       editorialBody.innerHTML = state.loading
-        ? '<div class="loading-state"><div class="loading-title">Fetching the selected feeds…</div></div>'
+        ? '<div class="loading-state"><div class="loading-title">Fetching feeds…</div></div>'
         : '<div class="loading-state"><div class="loading-title">Unable to reach global AI feeds</div><div class="loading-sub">Check your network connection and click Refresh to retry</div></div>';
       return;
     }
 
     freshnessText.textContent = state.loading
-      ? "Syncing latest edition…"
-      : `Updated ${formatDateLabel(ed.updatedAt)} · ${ed.sourceCount}/${ed.totalSources} sources`;
-    colophonMeta.textContent = `${ed.sourceCount} curated AI sources · ${ed.items.length} stories · refreshes every 30m`;
+      ? "Syncing…"
+      : `${ed.sourceCount}/${ed.totalSources} · ${formatCompactAge(ed.updatedAt)}`;
+    colophonMeta.textContent = `${ed.sourceCount} sources · ${ed.items.length} dispatches`;
 
     let items = ed.items.slice();
-    if (state.activeCategory === "pwc") {
-      items = items.filter(
-        (it) => it.category === "pwc" || Boolean(it.githubRepo) || it.sourceId === "hf-papers"
-      );
-      items.sort((a, b) => {
-        const aHasRepo = a.category === "pwc" || a.githubRepo ? 1 : 0;
-        const bHasRepo = b.category === "pwc" || b.githubRepo ? 1 : 0;
-        if (aHasRepo !== bHasRepo) return bHasRepo - aHasRepo;
-        return (b.upvotes || 0) - (a.upvotes || 0);
-      });
-    } else if (state.activeCategory.startsWith("trend:")) {
+    if (state.activeCategory.startsWith("trend:")) {
       const trendId = state.activeCategory.slice(6);
       items = items.filter(
         (it) => Array.isArray(it.trends) && it.trends.some((t) => t.id === trendId)
@@ -580,15 +544,17 @@
     }
 
     const frag = document.createDocumentFragment();
-    if (state.activeCategory === "pwc" || state.activeCategory === "research") {
+    if (state.activeCategory === "research") {
       frag.appendChild(createPapersWithCodeWorkbench());
+    } else if (state.activeCategory === "substack") {
+      frag.appendChild(createSubstackSeedsBar());
     }
 
     if (items.length === 0) {
       const emp = document.createElement("div");
       emp.className = "loading-state";
       emp.innerHTML =
-        '<div class="loading-title">No matching stories</div><div class="loading-sub">Switch section to browse other dispatches</div>';
+        '<div class="loading-title">No matching dispatches</div><div class="loading-sub">Switch section or add a Substack handle above</div>';
       frag.appendChild(emp);
       editorialBody.innerHTML = "";
       editorialBody.appendChild(frag);
@@ -613,9 +579,9 @@
         frag.appendChild(grid);
       }
 
-      const papers = items.filter((it) => !used.has(it.id) && (it.category === "research" || it.category === "pwc")).slice(0, 7);
+      const papers = items.filter((it) => !used.has(it.id) && it.category === "research").slice(0, 6);
       if (papers.length > 0) {
-        frag.appendChild(createDeskHeader("Papers & Code", `${papers.length} PAPERS`));
+        frag.appendChild(createDeskHeader("Papers", `${papers.length}`));
         const list = document.createElement("section");
         list.className = "stream-list";
         for (const it of papers) {
@@ -625,9 +591,21 @@
         frag.appendChild(list);
       }
 
+      const substacks = items.filter((it) => !used.has(it.id) && it.category === "substack").slice(0, 6);
+      if (substacks.length > 0) {
+        frag.appendChild(createDeskHeader("Substack", `${substacks.length}`));
+        const list = document.createElement("section");
+        list.className = "stream-list";
+        for (const it of substacks) {
+          used.add(it.id);
+          list.appendChild(createStreamItem(it));
+        }
+        frag.appendChild(list);
+      }
+
       const rest = items.filter((it) => !used.has(it.id));
       if (rest.length > 0) {
-        frag.appendChild(createDeskHeader("Dispatches", `${rest.length} STORIES`));
+        frag.appendChild(createDeskHeader("Dispatches", `${rest.length}`));
         const list = document.createElement("section");
         list.className = "stream-list";
         for (const it of rest) {
@@ -638,7 +616,7 @@
     } else {
       frag.appendChild(createLeadSpread(items[0]));
       if (items.length > 1) {
-        frag.appendChild(createDeskHeader("More Stories", `${items.length - 1} STORIES`));
+        frag.appendChild(createDeskHeader("Dispatches", `${items.length - 1}`));
         const list = document.createElement("section");
         list.className = "stream-list";
         for (const it of items.slice(1)) {
@@ -680,7 +658,7 @@
   refreshBtn.addEventListener("click", () => {
     state.loading = true;
     refreshBtn.classList.add("spinning");
-    freshnessText.textContent = "Fetching global feeds…";
+    freshnessText.textContent = "Syncing…";
     vscode.postMessage({ type: "refreshBriefing" });
   });
 
@@ -714,9 +692,7 @@
         pendingRestoredScrollY = 0;
       }
     } else if (msg.type === "aiReadStarted") {
-      const label = msg.queued
-        ? `Queued (${msg.harnessName || "AI"})…`
-        : `${msg.harnessName || "AI"} Reading…`;
+      const label = msg.queued ? "Queued…" : "Reading…";
       if (msg.itemId) state.pendingReads.set(String(msg.itemId), label);
       for (const b of document.querySelectorAll(".inline-link.ai-read")) {
         if (b.dataset.itemId === msg.itemId) {
@@ -730,13 +706,13 @@
         const isMatch = msg.itemId ? b.dataset.itemId === msg.itemId : b.dataset.pending === "1";
         if (isMatch) {
           delete b.dataset.pending;
-          const resultLabel = msg.ok ? `Sent · ${msg.harnessName || "AI"}` : "Failed";
-          setAiBtnLabel(b, msg.copied ? "Prompt copied" : resultLabel);
+          const resultLabel = msg.ok ? "Opened in Chat" : "Failed";
+          setAiBtnLabel(b, resultLabel);
           setTimeout(() => {
             if (b.isConnected && !state.pendingReads.has(b.dataset.itemId)) {
               setAiBtnLabel(b, "Deep Read");
             }
-          }, 3000);
+          }, 2600);
         }
       }
     }
@@ -759,6 +735,5 @@
     }
   };
 
-  renderEditionDate();
   vscode.postMessage({ type: "ready" });
 })();

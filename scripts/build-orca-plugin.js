@@ -377,7 +377,7 @@ function buildOrcaManifests(pkg) {
       name: "Multi-Harness Hub",
       version: pkg.version,
       description:
-        "Unify Antigravity, OpenAI Codex & Claude Code in one spatial workbench: 3D Pixel Prism project/session tree, real-time Chain-of-Thought, in-session cross-vendor relay, visual Workflow DAG, 7D memory mergers, semantic Office/PDF/Code diff, duplex voice, 42-tool MCP & Liquid Glass themes. | 在同一工作台无缝统御三家旗舰 AI 智能体：统一项目与会话树、实时思维链、同会话跨厂续接、可视化工作流、七维记忆并购、全格式语义对比、双工语音与 42 工具 MCP。",
+        "Unify Antigravity, OpenAI Codex & Claude Code in one spatial workbench: 3D Pixel Prism project/session tree, real-time Chain-of-Thought, right-edge hover AI Briefing & Papers with Code, natural-language multi-agent orchestration, 7D memory mergers, semantic Office/PDF/Code diff, duplex voice & 42-tool MCP. | 在同一工作台统御三家旗舰 AI 智能体：统一项目与会话树、实时思维链、右缘丝滑悬浮简报与论文导读、会话内自然语言编排、跨模型记忆合并、全格式对比、双工语音与 42 工具 MCP。",
       author: {
         name: "La5zY",
         url: "https://github.com/La5zY",
@@ -419,22 +419,17 @@ function buildOrcaManifests(pkg) {
         commands: [
           {
             id: "hub.toggleNexusDeck",
-            title: "Multi-Harness Hub: Toggle Right-Sidebar AI Briefing & Papers with Code",
+            title: "Multi-Harness Hub: Toggle Right-Edge Floating AI Briefing Drawer",
             when: "global",
           },
           {
             id: "hub.omniSearch",
-            title: "Multi-Harness Hub: Quick Switch Projects & Conversations",
+            title: "Multi-Harness Hub: Local Intelligence Omni-Search (Sessions, Memory, Code & Stem-Cell)",
             when: "global",
           },
           {
             id: "hub.toggleSidebarPeek",
             title: "Multi-Harness Hub: Toggle Left Sidebar Hub / Orca Bots",
-            when: "global",
-          },
-          {
-            id: "hub.toggleThemeSkin",
-            title: "Multi-Harness Hub: Switch Theme Skin Mode (Auto Adapt / Frosted Glass / Native Theme)",
             when: "global",
           },
           {
@@ -458,20 +453,12 @@ function buildOrcaManifests(pkg) {
             when: "global",
           },
         ],
-        panels: [
-          {
-            id: "nexus",
-            title: "Briefing",
-            icon: "layers",
-            entry: p("panel/nexus.html"),
-          },
-        ],
         statusBarItems: [
           {
             id: "hub-status",
             icon: "agent",
             text: "Harness Hub",
-            tooltip: "Multi-Harness Hub: Visual workflow board, cross-model sessions & shared memory",
+            tooltip: "Multi-Harness Hub: Cross-model sessions, shared memory & natural-language workflows",
             command: "hub.status",
           },
         ],
@@ -492,31 +479,7 @@ function buildOrcaManifests(pkg) {
             when: "global",
           },
         ],
-        events: [{ on: "agent.status.changed" }],
-        themes: [
-          {
-            id: "liquid-glass-dark",
-            title: "Liquid Glass Dark",
-            path: p("themes/liquid-glass-dark.json"),
-          },
-          {
-            id: "liquid-glass-light",
-            title: "Liquid Glass Light",
-            path: p("themes/liquid-glass-light.json"),
-          },
-        ],
-        terminalThemes: [
-          {
-            id: "liquid-glass-dark",
-            title: "Liquid Glass Dark",
-            path: p("terminal/liquid-glass-dark.json"),
-          },
-          {
-            id: "liquid-glass-light",
-            title: "Liquid Glass Light",
-            path: p("terminal/liquid-glass-light.json"),
-          },
-        ],
+        events: [{ on: "workspace.changed" }, { on: "agent.status.changed" }],
       },
     };
   };
@@ -532,7 +495,6 @@ function generateOrcaArtifacts(outDir = PLUGIN_DIR) {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const workerBundle = buildOrcaWorkerEsmBundle();
   const mcpBundle = buildStandaloneMcpCjsBundle();
-  const { uiDark, uiLight, termDark, termLight } = buildOrcaThemes();
   const { localManifest } = buildOrcaManifests(pkg);
   const catalogJson = JSON.stringify(new ProviderRegistry().getCatalog(), null, 2);
   const catalogJs =
@@ -544,10 +506,6 @@ function generateOrcaArtifacts(outDir = PLUGIN_DIR) {
     [path.join(outDir, "mcp", "hubMcpServer.cjs"), mcpBundle],
     [path.join(outDir, "panel", "orcaCatalog.js"), catalogJs],
     [path.join(outDir, "orca-plugin.json"), JSON.stringify(localManifest, null, 2) + "\n"],
-    [path.join(outDir, "themes", "liquid-glass-dark.json"), JSON.stringify(uiDark, null, 2) + "\n"],
-    [path.join(outDir, "themes", "liquid-glass-light.json"), JSON.stringify(uiLight, null, 2) + "\n"],
-    [path.join(outDir, "terminal", "liquid-glass-dark.json"), JSON.stringify(termDark, null, 2) + "\n"],
-    [path.join(outDir, "terminal", "liquid-glass-light.json"), JSON.stringify(termLight, null, 2) + "\n"],
   ]);
 
   const binaryCopies = [
@@ -594,8 +552,14 @@ function writeOrcaPluginToDisk({ outDir = PLUGIN_DIR } = {}) {
     if (fs.existsSync(rootDs)) fs.rmSync(rootDs, { force: true });
     if (fs.existsSync(outDir)) {
       for (const name of fs.readdirSync(outDir)) {
-        if (name === ".DS_Store" || name.includes(".mhh-tmp.") || /^Screenshot\s+.*\.(?:png|jpg|jpeg)$/i.test(name)) {
-          fs.rmSync(path.join(outDir, name), { force: true });
+        if (
+          name === ".DS_Store" ||
+          name === "themes" ||
+          name === "terminal" ||
+          name.includes(".mhh-tmp.") ||
+          /^Screenshot\s+.*\.(?:png|jpg|jpeg)$/i.test(name)
+        ) {
+          fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
         }
       }
     }

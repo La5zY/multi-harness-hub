@@ -451,25 +451,16 @@
       font-weight: 660 !important;
     }
 
-    /* ---- 3. Creative Single-Surface Right-Sidebar Unified Agent Hub ([ • Hub ] [ Briefing ] + Omni-Search ⌘K) ---- */
+    /* ---- 3. Clean Right Activity Rail (Zero Extension Icon) & Native Right-Sidebar Symbiosis ---- */
     [data-activity-item-id*="multi-harness-hub"] {
       display: none !important;
     }
-    /* Retire redundant Left-Sidebar [Search] box (Screenshot 3) & Right-Sidebar [Agent Session History / Search sessions] dump (Screenshot 4) — unified into Global Omni-Search (⌘K / ⌥⌘P) */
+    /* Retire redundant Left-Sidebar [Search] box — unified into Global Omni-Search (⌘K / ⌥⌘P) */
     [data-sidebar-content-viewport]:has(#mhh-orca-unified-tree:not([hidden])) [data-contextual-tour-target="sidebar-navigation"] {
-      display: none !important;
-    }
-    [data-right-sidebar-panel][data-mhh-hide-native-vault="1"] [class*="@container/ai-vault"] {
       display: none !important;
     }
     [data-right-sidebar-panel] {
       position: relative !important;
-    }
-    /* Hide Orca's uppercase plugin header label ("NEXUS & WORKFLOW" / "BRIEFING") when pure Briefing view is active while keeping the native right-sidebar collapse button */
-    [data-right-sidebar-panel-column]:has([data-right-sidebar-panel][data-mhh-vault-active="1"]) > div:first-child > span:first-child {
-      visibility: hidden !important;
-      width: 0 !important;
-      overflow: hidden !important;
     }
     /* Preserve @tanstack/react-virtual fixed row heights & fix Orca Tailwind v4 flow-root line-clamp overflow inside ai-vault! */
     [data-right-sidebar-panel] [class*="@container/ai-vault"] > :first-child {
@@ -502,18 +493,6 @@
     html.light [data-right-sidebar-panel] [class*="ai-vault"] .sticky.top-0,
     html[data-mhh-theme="light"] [data-right-sidebar-panel] [class*="ai-vault"] .sticky.top-0 {
       background-color: #eef3fc !important;
-    }
-    [data-right-sidebar-panel][data-mhh-vault-active="1"] > :not(#mhh-orca-fused-workflow):not(#mhh-orca-fused-changes):not(#mhh-orca-vault-deck):not(#mhh-orca-explorer-session-drawer) {
-      margin-top: 0 !important;
-      margin-bottom: 0 !important;
-      min-height: 0 !important;
-      flex: 1 1 0% !important;
-    }
-    [data-right-sidebar-panel][data-mhh-vault-active="1"] > webview {
-      margin-top: 0 !important;
-      margin-bottom: 0 !important;
-      height: auto !important;
-      flex: 1 1 0% !important;
     }
     /* Frameless High-Tech Fused Workflow Topology Strip (12px horizontal grid aligned 1:1 with native Agent Session History) */
     #mhh-orca-fused-workflow {
@@ -1310,24 +1289,78 @@
       border-color: rgba(136, 166, 240, 0.38);
       background: rgba(136, 166, 240, 0.12);
     }
+    /* ---- Silky Right-Edge Hover Auto-Sliding Floating Briefing Drawer (60/120fps GPU Spring Glide) ---- */
+    #mhh-orca-briefing-edge-cue {
+      position: fixed;
+      right: 3px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 2.5px;
+      height: 52px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.24);
+      z-index: 9984;
+      pointer-events: none;
+      opacity: 0.72;
+      transition: opacity 220ms ease, height 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 220ms ease;
+    }
+    #mhh-orca-briefing-edge-cue.is-armed {
+      height: 84px;
+      opacity: 1;
+      background: rgba(136, 166, 240, 0.68);
+    }
+    #mhh-orca-briefing-edge-cue.is-hidden {
+      opacity: 0 !important;
+    }
+    html[data-mhh-theme="light"] #mhh-orca-briefing-edge-cue,
+    html.light #mhh-orca-briefing-edge-cue {
+      background: rgba(100, 116, 139, 0.26);
+    }
+    html[data-mhh-theme="light"] #mhh-orca-briefing-edge-cue.is-armed,
+    html.light #mhh-orca-briefing-edge-cue.is-armed {
+      background: rgba(37, 99, 235, 0.56);
+    }
     #mhh-orca-vault-deck {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      top: auto;
-      z-index: 33;
-      display: flex;
+      position: fixed;
+      top: 42px;
+      right: 10px;
+      bottom: 30px;
+      width: min(424px, calc(100vw - 28px));
+      z-index: 9986;
+      display: flex !important;
       flex-direction: column;
       overflow: hidden;
-      background: transparent;
+      border-radius: 14px;
+      border: 1px solid var(--mhh-border, rgba(255, 255, 255, 0.1));
+      background: var(--mhh-popover-bg, var(--popover, #13161d));
+      box-shadow: -18px 22px 56px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+      transform: translate3d(calc(100% + 22px), 0, 0);
+      opacity: 0;
+      visibility: hidden;
       pointer-events: none;
+      will-change: transform, opacity;
+      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 210ms ease, visibility 0s linear 340ms;
     }
-    #mhh-orca-vault-deck[hidden] {
-      display: none !important;
+    #mhh-orca-vault-deck.is-open {
+      transform: translate3d(0, 0, 0);
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 185ms ease, visibility 0s linear 0s;
+    }
+    html[data-mhh-theme="light"] #mhh-orca-vault-deck,
+    html.light #mhh-orca-vault-deck {
+      background: var(--mhh-popover-bg, var(--popover, #ffffff));
+      border-color: var(--mhh-border, rgba(15, 23, 42, 0.12));
+      box-shadow: -14px 18px 46px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(255, 255, 255, 0.72) inset;
     }
     #mhh-orca-vault-frame {
-      display: none !important;
+      display: block !important;
+      width: 100%;
+      height: 100%;
+      flex: 1 1 auto;
+      border: 0;
+      background: transparent;
     }
     #mhh-orca-right-terminal-dock {
       pointer-events: auto;
@@ -7616,39 +7649,11 @@
   window.addEventListener("pointerup", onSidebarPointerRelease, true);
   window.addEventListener("pointercancel", onSidebarPointerRelease, true);
 
-  // [ZH] 右侧单一「智能体」融合工作台：34px 灵动分段顶栏（工作流 | 会话索引 | 简报）+ 右上看板 + 右下内嵌终端 + 资源管理器关联文件折叠抽屉
-  // [EN] Single-Surface Right-Sidebar Agent Hub: 34px Segmented Bar (Workflow | History | Briefing) + Dashboard + Docked Terminal + Explorer Session Files Drawer
-  const VAULT_SUBMODE_STORAGE_KEY = "mhh.orca.vaultSubMode.v1";
-  let unifiedVaultSubMode = (() => {
-    try {
-      return window.localStorage?.getItem(VAULT_SUBMODE_STORAGE_KEY) === "briefing" ? "briefing" : "workflow";
-    } catch {
-      return "workflow";
-    }
-  })();
-  let vaultSubModeHydrated = false;
+  // [ZH] 右侧悬浮简报抽屉（鼠标滑至主界面右边缘丝滑延展弹出）+ 资源管理器关联文件折叠抽屉（零右栏扩展按钮）
+  // [EN] Right-Edge Hover Floating Briefing Drawer (`Still waters run deep.`) + Native Explorer Session Files Drawer (Zero Right-Rail Extension Icon)
   let fallbackRightSidebarTab = "";
   let explorerSessionTarget = null;
   const collapsedExplorerDirs = new Set();
-
-  const fusedWorkflowStrip = document.createElement("div");
-  fusedWorkflowStrip.id = "mhh-orca-fused-workflow";
-  fusedWorkflowStrip.hidden = true;
-  let fusedWorkflowCollapsed = false;
-  let fusedWorkflowUserToggled = false;
-  let fusedWorkflowLastProjKey = "";
-  let fusedWorkflowInlineFormMode = null;
-
-  const fusedChangesPanel = document.createElement("div");
-  fusedChangesPanel.id = "mhh-orca-fused-changes";
-  fusedChangesPanel.hidden = true;
-  let fusedChangesCollapsed = true;
-  let fusedChangesExpanded = false;
-  let fusedChangesCategory = "all";
-
-  const fusedVitalityPanel = document.createElement("div");
-  fusedVitalityPanel.id = "mhh-orca-fused-vitality";
-  fusedVitalityPanel.hidden = true;
   const evolutionAuditCacheByPath = new Map();
 
   const turnDiffHoverCardEl = document.createElement("div");
@@ -7664,15 +7669,90 @@
   explorerSessionDrawer.id = "mhh-orca-explorer-session-drawer";
   explorerSessionDrawer.hidden = true;
 
+  const briefingEdgeCue = document.createElement("div");
+  briefingEdgeCue.id = "mhh-orca-briefing-edge-cue";
+  briefingEdgeCue.setAttribute("aria-hidden", "true");
+
   const vaultDeck = document.createElement("div");
   vaultDeck.id = "mhh-orca-vault-deck";
-  vaultDeck.hidden = true;
+  vaultDeck.setAttribute("aria-hidden", "true");
   const vaultFrame = document.createElement("iframe");
   vaultFrame.id = "mhh-orca-vault-frame";
-  vaultFrame.title = "Multi-Harness Hub · Intelligent Workflow & Briefing";
+  vaultFrame.title = "Multi-Harness Hub \u00b7 AI Briefing & Papers with Code";
   vaultFrame.addEventListener("load", () => {
     broadcastHostTheme();
     pushHostUiSyncToPluginPanel();
+  });
+
+  let floatingBriefingOpen = false;
+  let isPointerInsideBriefingDrawer = false;
+  let briefingInputFocused = false;
+  let briefingHoverOpenTimer = 0;
+  let briefingAutoCloseTimer = 0;
+
+  function clearBriefingTimers() {
+    if (briefingHoverOpenTimer) {
+      window.clearTimeout(briefingHoverOpenTimer);
+      briefingHoverOpenTimer = 0;
+    }
+    if (briefingAutoCloseTimer) {
+      window.clearTimeout(briefingAutoCloseTimer);
+      briefingAutoCloseTimer = 0;
+    }
+  }
+
+  function ensureFloatingBriefingFrameLoaded({ forceReload = false } = {}) {
+    const endpointKey = `${ORIGIN}:${TOKEN}`;
+    if (!forceReload && vaultFrame.dataset.loadedEndpoint === endpointKey && vaultFrame.getAttribute("src")) {
+      return;
+    }
+    vaultFrame.dataset.loadedEndpoint = endpointKey;
+    const scheme = detectColorScheme();
+    const lang = isOrcaZh() ? "zh" : "en";
+    vaultFrame.src = `${ORIGIN}/surface/nexus?token=${encodeURIComponent(TOKEN)}&theme=${encodeURIComponent(scheme)}&lang=${lang}`;
+  }
+
+  function setFloatingBriefingOpen(nextOpen, { immediate = false } = {}) {
+    clearBriefingTimers();
+    const wantOpen = Boolean(nextOpen);
+    if (wantOpen) {
+      ensureFloatingBriefingFrameLoaded();
+    } else {
+      briefingInputFocused = false;
+    }
+    floatingBriefingOpen = wantOpen;
+    vaultDeck.classList.toggle("is-open", wantOpen);
+    vaultDeck.setAttribute("aria-hidden", wantOpen ? "false" : "true");
+    briefingEdgeCue.classList.remove("is-armed");
+    briefingEdgeCue.classList.toggle("is-hidden", wantOpen);
+    if (wantOpen && !immediate) {
+      broadcastHostTheme();
+      pushHostUiSyncToPluginPanel();
+    }
+  }
+
+  function scheduleFloatingBriefingAutoClose(delayMs = 240) {
+    if (briefingAutoCloseTimer) window.clearTimeout(briefingAutoCloseTimer);
+    briefingAutoCloseTimer = window.setTimeout(() => {
+      briefingAutoCloseTimer = 0;
+      if (!isPointerInsideBriefingDrawer && !briefingInputFocused) {
+        setFloatingBriefingOpen(false);
+      }
+    }, delayMs);
+  }
+
+  vaultDeck.addEventListener("pointerenter", () => {
+    isPointerInsideBriefingDrawer = true;
+    if (briefingAutoCloseTimer) {
+      window.clearTimeout(briefingAutoCloseTimer);
+      briefingAutoCloseTimer = 0;
+    }
+  });
+  vaultDeck.addEventListener("pointerleave", () => {
+    isPointerInsideBriefingDrawer = false;
+    if (floatingBriefingOpen && !briefingInputFocused) {
+      scheduleFloatingBriefingAutoClose(240);
+    }
   });
 
   const rightTerminalDock = document.createElement("div");
@@ -11271,20 +11351,7 @@
       );
       agentBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        setSingleActiveNav("session", sessKey);
-        void (async () => {
-          await invokeGatewayRpc(
-            "hub.sidebarMessage",
-            {
-              type: "openSession",
-              harness: s.harness,
-              sessionId: s.id,
-              projectPath: s.projectPath || fallbackProjPath || "",
-            },
-            "sidebar"
-          );
-          void syncOrcaRightSidebar("nexus");
-        })();
+        openSessionInStageByRecord(s, fallbackProjPath);
       });
       strip.appendChild(agentBtn);
       wrap.appendChild(strip);
@@ -12092,11 +12159,6 @@
     ensurePixelPrismLoop();
   }
 
-  function resolveHubRightSidebarTabId() {
-    const item = document.querySelector('[data-activity-item-id*="multi-harness-hub"]');
-    return item?.getAttribute("data-activity-item-id") || "plugin:local.multi-harness-hub/nexus";
-  }
-
   let lastPushedHostUiSig = "";
   function pushHostUiSyncToPluginPanel({ openProjectPicker = false } = {}) {
     if (cfg.enableSse === false) return;
@@ -12316,1441 +12378,6 @@
     renderExplorerSessionDrawer();
   }
 
-  function formatCompactLineDelta(prefix, count) {
-    const n = Math.abs(Number(count) || 0);
-    if (n >= 100000) return `${prefix}${Math.round(n / 1000)}k`;
-    if (n >= 1000) return `${prefix}${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-    return `${prefix}${n}`;
-  }
-
-  // [ZH] 无框极简科技风：将「工作流拓扑流」与「Orca 原生会话索引」在单一界面上下共生呈现（全部完成时自动折叠为单行摘要，展开为呼吸感单行时间线）
-  // [EN] Frameless Sci-Fi Fused Agent Surface: auto-collapses completed workflows into a sleek 1-line summary and expands into a breathable vertical timeline
-  function renderFusedWorkflowStrip() {
-    const focusProj =
-      hubProjectsMeta.find((p) => p.id === hubFocusedProjectId) ||
-      hubProjectsMeta.find((p) => p.path && hubFocusedProjectPath && normalizePosix(p.path) === normalizePosix(hubFocusedProjectPath)) ||
-      hubProjectsMeta[0] ||
-      null;
-    const projPath = focusProj?.path || hubFocusedProjectPath || "";
-    const projName = focusProj?.name || hubFocusedProjectName || "Workspace";
-    if (projPath !== fusedWorkflowLastProjKey) {
-      fusedWorkflowLastProjKey = projPath;
-      fusedWorkflowUserToggled = false;
-      fusedWorkflowCollapsed = false;
-    }
-    const tb = hubFocusedTaskBoard || { goal: "", version: "", tasks: [] };
-    const tasks = Array.isArray(tb.tasks) ? tb.tasks : [];
-    const deliverables = Array.isArray(hubFocusedDeliverables) ? hubFocusedDeliverables : [];
-    const doneCount = tasks.filter((t) => t.status === "done").length;
-    const allCompleted = tasks.length > 0 && doneCount === tasks.length;
-    const effectiveCollapsed = fusedWorkflowInlineFormMode
-      ? false
-      : fusedWorkflowUserToggled
-        ? fusedWorkflowCollapsed
-        : allCompleted;
-    const formKey = fusedWorkflowInlineFormMode ? `${fusedWorkflowInlineFormMode.kind}:${fusedWorkflowInlineFormMode.taskId || ""}` : "";
-    const sig = [
-      isOrcaZh() ? "zh" : "en",
-      projPath,
-      tb.version || "",
-      tb.goal || "",
-      effectiveCollapsed ? "1" : "0",
-      formKey,
-      tasks.map((t) => `${t.id}:${t.assignee}:${t.status}:${t.title}:${t.cardVersion || ""}`).join(","),
-      deliverables.map((d) => `${d.id}:${d.title}`).join(","),
-    ].join("::");
-    if (fusedWorkflowStrip.dataset.sig === sig) return;
-    fusedWorkflowStrip.dataset.sig = sig;
-    fusedWorkflowStrip.replaceChildren();
-
-    const top = document.createElement("div");
-    top.className = "mhh-fwf-top";
-
-    const goalWrap = document.createElement("div");
-    goalWrap.className = "mhh-fwf-goal-wrap";
-    const chev = document.createElement("span");
-    chev.className = "mhh-fwf-chev";
-    chev.textContent = effectiveCollapsed ? "▸" : "▾";
-    const goalTxt = document.createElement("span");
-    const hasGoalOrTasks = Boolean((tb.goal && String(tb.goal).trim()) || tasks.length > 0);
-    goalTxt.className = `mhh-fwf-goal${hasGoalOrTasks ? "" : " is-empty"}`;
-    goalTxt.textContent = hasGoalOrTasks
-      ? String(tb.goal || L("\u5f53\u524d\u9879\u76ee\u534f\u540c\u6d41\u6c34\u7ebf", "Active Project Workflow")).trim()
-      : L("\u5bf9\u8bdd\u81ea\u7136\u6307\u6d3e\u5373\u53ef\u7f16\u6392\u591a\u6a21\u578b\u6d41\u6c34\u7ebf", "Assign in chat to orchestrate agents");
-    goalWrap.title = goalTxt.textContent;
-    goalWrap.append(chev, goalTxt);
-    const toggleWfCollapse = () => {
-      fusedWorkflowUserToggled = true;
-      fusedWorkflowCollapsed = !effectiveCollapsed;
-      fusedWorkflowStrip.dataset.sig = "";
-      renderFusedWorkflowStrip();
-    };
-    goalWrap.addEventListener("click", toggleWfCollapse);
-
-    const acts = document.createElement("div");
-    acts.className = "mhh-fwf-actions";
-
-    if (effectiveCollapsed && tasks.length > 0) {
-      const miniChain = document.createElement("span");
-      miniChain.className = "mhh-fwf-mini-chain";
-      tasks.forEach((t, idx) => {
-        if (idx > 0) {
-          const arr = document.createElement("span");
-          arr.className = "mhh-fwf-arrow";
-          arr.textContent = "›";
-          miniChain.appendChild(arr);
-        }
-        const assignee = String(t.assignee || "antigravity").toLowerCase();
-        const miniNode = document.createElement("span");
-        miniNode.className = "mhh-fwf-node is-mini-pill";
-        miniNode.dataset.assignee = assignee;
-        miniNode.title = `${String(idx + 1).padStart(2, "0")} · ${t.title || t.id}`;
-        miniNode.innerHTML = buildOemBrandSvg(assignee);
-        miniNode.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          toggleWfCollapse();
-        });
-        miniChain.appendChild(miniNode);
-      });
-      acts.appendChild(miniChain);
-    }
-
-    if (tasks.length > 0) {
-      const prog = document.createElement("span");
-      prog.className = "mhh-fwf-prog";
-      prog.textContent = `${doneCount}/${tasks.length}`;
-      acts.appendChild(prog);
-    }
-
-    const addStepBtn = document.createElement("button");
-    addStepBtn.type = "button";
-    addStepBtn.className = "mhh-fwf-ghost-btn";
-    addStepBtn.textContent = "+";
-    addStepBtn.title = L("\u65b0\u589e\u5de5\u4f5c\u6d41\u6b65\u9aa4", "Add workflow step");
-    addStepBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      fusedWorkflowUserToggled = true;
-      fusedWorkflowCollapsed = false;
-      fusedWorkflowInlineFormMode =
-        fusedWorkflowInlineFormMode?.kind === "add" ? null : { kind: "add", assignee: "codex", title: "" };
-      fusedWorkflowStrip.dataset.sig = "";
-      renderFusedWorkflowStrip();
-    });
-
-    const alignBtn = document.createElement("button");
-    alignBtn.type = "button";
-    alignBtn.className = "mhh-fwf-ghost-btn";
-    alignBtn.textContent = "⇄";
-    alignBtn.title = L("7D \u5408\u5e76\u4e0e\u8fde\u7eed\u6027\u5bf9\u9f50", "7D Merger & Continuity Alignment");
-    alignBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      void invokeGatewayRpc(
-        "hub.sidebarMessage",
-        { type: "openMergerCenter", projectPath: projPath, projectName: projName },
-        "sidebar"
-      );
-    });
-
-    acts.append(addStepBtn, alignBtn);
-    top.append(goalWrap, acts);
-    fusedWorkflowStrip.appendChild(top);
-
-    if (!effectiveCollapsed && tasks.length > 0) {
-      const track = document.createElement("div");
-      track.className = "mhh-fwf-track";
-      const shortVendor = (v) => (v === "codex" ? "Codex" : v === "claude" ? "Claude" : "Antigravity");
-
-      tasks.forEach((t) => {
-        const assignee = String(t.assignee || "antigravity").toLowerCase();
-        const node = document.createElement("div");
-        node.className = "mhh-fwf-node";
-        node.dataset.assignee = assignee;
-
-        const stDot = document.createElement("span");
-        const isDone = t.status === "done";
-        const isRun = t.status === "in_progress";
-        stDot.className = `mhh-fwf-status-dot${isDone ? "" : isRun ? " is-running" : " is-pending"}`;
-        stDot.textContent = isDone ? "✓" : isRun ? "●" : "○";
-
-        const vBtn = document.createElement("button");
-        vBtn.type = "button";
-        vBtn.className = "mhh-fwf-vendor-btn";
-        vBtn.title = `${shortVendor(assignee)} · ${L("\u70b9\u51fb\u4e34\u65f6\u653e\u6d3e\u6267\u884c\u6a21\u578b".replace("\u653e", "\u6539"), "Click to reassign agent")}`;
-        vBtn.innerHTML = buildOemBrandSvg(assignee);
-        vBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          openFloatingContextMenu(
-            ev,
-            "",
-            ["antigravity", "codex", "claude"].map((candV) => ({
-              harnessIcon: candV,
-              label: `${shortVendor(candV)}${candV === assignee ? " ✓" : ""}`,
-              onClick: () => {
-                void invokeGatewayRpc(
-                  "hub.nexusMessage",
-                  {
-                    type: "editWorkflowTaskInline",
-                    mode: "edit",
-                    projectPath: projPath,
-                    projectName: projName,
-                    taskId: t.id,
-                    expectedTaskVersion: t.cardVersion || "",
-                    assignee: candV,
-                  },
-                  "nexus"
-                ).then(() => {
-                  lastMetaRenderSig = "";
-                  void refreshTopbarMeta(true);
-                });
-              },
-            }))
-          );
-        });
-
-        const ntitle = document.createElement("div");
-        ntitle.className = "mhh-fwf-node-title";
-        ntitle.textContent = t.title || t.id;
-        const boundSid = t.targetSessionId || t.completedSessionId || "";
-        const boundLbl = t.targetSessionTitle || (focusProj?.sessions || []).find((s) => s.id === boundSid)?.title || "";
-        ntitle.title = [t.title, boundLbl ? `↗ ${boundLbl}` : "", t.resultSummary || t.description || ""]
-          .filter(Boolean)
-          .join("\n");
-
-        const nacts = document.createElement("div");
-        nacts.className = "mhh-fwf-node-acts";
-
-        if (boundSid) {
-          const slink = document.createElement("button");
-          slink.type = "button";
-          slink.className = "mhh-fwf-mini-act";
-          slink.textContent = "↗";
-          slink.title = `${L("\u6253\u5f00\u5173\u8054\u5bf9\u8bdd", "Open session")}: ${boundLbl || boundSid.slice(0, 12)}`;
-          slink.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            setSingleActiveNav("session", `${assignee}:${boundSid}`);
-            void invokeGatewayRpc(
-              "hub.sidebarMessage",
-              { type: "openSession", harness: assignee, sessionId: boundSid, projectPath: projPath },
-              "sidebar"
-            );
-          });
-          nacts.appendChild(slink);
-        }
-
-        if (t.status !== "done") {
-          const runBtn = document.createElement("button");
-          runBtn.type = "button";
-          runBtn.className = "mhh-fwf-mini-act";
-          runBtn.textContent = "▶";
-          runBtn.title = L("\u6d3e\u53d1\u6267\u884c\u8be5\u6b65\u9aa4", "Dispatch step");
-          runBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            void invokeGatewayRpc(
-              "hub.nexusMessage",
-              {
-                type: "dispatchDagTask",
-                projectPath: projPath,
-                projectName: projName,
-                taskId: t.id,
-                expectedTaskVersion: t.cardVersion || "",
-              },
-              "nexus"
-            ).then(() => {
-              lastMetaRenderSig = "";
-              void refreshTopbarMeta(true);
-            });
-          });
-          nacts.appendChild(runBtn);
-        }
-
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "mhh-fwf-mini-act";
-        editBtn.textContent = "✎";
-        editBtn.title = L("\u7f16\u8f91\u6b65\u9aa4\u6807\u9898", "Edit step title");
-        editBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          fusedWorkflowInlineFormMode = {
-            kind: "edit",
-            taskId: t.id,
-            expectedTaskVersion: t.cardVersion || "",
-            assignee,
-            title: t.title || "",
-          };
-          fusedWorkflowStrip.dataset.sig = "";
-          renderFusedWorkflowStrip();
-        });
-        nacts.appendChild(editBtn);
-
-        node.append(stDot, vBtn, ntitle, nacts);
-        track.appendChild(node);
-      });
-      fusedWorkflowStrip.appendChild(track);
-    }
-
-    if (!effectiveCollapsed && fusedWorkflowInlineFormMode) {
-      const fm = fusedWorkflowInlineFormMode;
-      const formRow = document.createElement("form");
-      formRow.className = "mhh-fwf-inline-form";
-      let pickedVendor = fm.assignee || "codex";
-      const vToggle = document.createElement("button");
-      vToggle.type = "button";
-      vToggle.className = "mhh-fwf-vendor-btn";
-      const syncVToggle = () => {
-        vToggle.innerHTML = buildOemBrandSvg(pickedVendor);
-        vToggle.title = pickedVendor;
-      };
-      syncVToggle();
-      vToggle.addEventListener("click", () => {
-        const order = ["antigravity", "codex", "claude"];
-        pickedVendor = order[(order.indexOf(pickedVendor) + 1) % order.length];
-        syncVToggle();
-      });
-
-      const inp = document.createElement("input");
-      inp.type = "text";
-      inp.className = "mhh-fwf-inline-input";
-      inp.value = fm.title || "";
-      inp.placeholder = L("\u8f93\u5165\u6b65\u9aa4\u804c\u8d23\uff08Enter \u4fdd\u5b58\uff09\u2026", "Step responsibility (Enter to save)…");
-
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "submit";
-      saveBtn.className = "mhh-fwf-ghost-btn";
-      saveBtn.textContent = L("\u4fdd\u5b58", "Save");
-
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "mhh-fwf-ghost-btn";
-      cancelBtn.textContent = "✕";
-      cancelBtn.addEventListener("click", () => {
-        fusedWorkflowInlineFormMode = null;
-        fusedWorkflowStrip.dataset.sig = "";
-        renderFusedWorkflowStrip();
-      });
-
-      formRow.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        const cleanTitle = inp.value.trim();
-        if (!cleanTitle) return inp.focus();
-        const payload =
-          fm.kind === "add"
-            ? {
-                type: "editWorkflowTaskInline",
-                mode: "add",
-                projectPath: projPath,
-                projectName: projName,
-                assignee: pickedVendor,
-                title: cleanTitle,
-                dependsOn: tasks.length ? [tasks[tasks.length - 1].id] : [],
-              }
-            : {
-                type: "editWorkflowTaskInline",
-                mode: "edit",
-                projectPath: projPath,
-                projectName: projName,
-                taskId: fm.taskId,
-                expectedTaskVersion: fm.expectedTaskVersion || "",
-                assignee: pickedVendor,
-                title: cleanTitle,
-              };
-        fusedWorkflowInlineFormMode = null;
-        void invokeGatewayRpc("hub.nexusMessage", payload, "nexus").then(() => {
-          lastMetaRenderSig = "";
-          void refreshTopbarMeta(true);
-        });
-      });
-
-      formRow.append(vToggle, inp, saveBtn, cancelBtn);
-      fusedWorkflowStrip.appendChild(formRow);
-      setTimeout(() => inp.focus(), 15);
-    }
-
-    if (!effectiveCollapsed && deliverables.length > 0) {
-      const chips = document.createElement("div");
-      chips.className = "mhh-fwf-chips";
-      for (const d of deliverables.slice(0, 3)) {
-        const c = document.createElement("button");
-        c.type = "button";
-        c.className = "mhh-fwf-chip";
-        c.textContent = d.title || "Artifact";
-        c.title = d.openPath || d.title || "";
-        c.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          if (d.openPath) {
-            void openSmartFileOrArtifactInOrca({
-              filePath: d.openPath,
-              label: d.title || "",
-              repoRoot: projPath,
-            });
-          }
-        });
-        chips.appendChild(c);
-      }
-      fusedWorkflowStrip.appendChild(chips);
-    }
-  }
-
-  // [ZH] 通用内容差异渲染器：支持 PPT 逐页、Word 逐段、Excel 逐表、PDF 逐页、Markdown/HTML 文案字词级高亮、图片双栏与代码对比
-  // [EN] Universal Semantic Diff Renderer for PPTX/DOCX/XLSX/PDF/Markdown/HTML copywriting, images, and code
-  function appendInlineDiffTokens(parent, tokens, mode = "combined") {
-    for (const tk of Array.isArray(tokens) ? tokens : []) {
-      if (!tk?.v) continue;
-      if (tk.t === "del") {
-        if (mode === "newOnly") continue;
-        const del = document.createElement("del");
-        del.className = "mhh-ud-del";
-        del.textContent = tk.v;
-        parent.appendChild(del);
-      } else if (tk.t === "ins") {
-        if (mode === "oldOnly") continue;
-        const ins = document.createElement("ins");
-        ins.className = "mhh-ud-ins";
-        ins.textContent = tk.v;
-        parent.appendChild(ins);
-      } else {
-        parent.appendChild(document.createTextNode(tk.v));
-      }
-    }
-  }
-
-  function renderUniversalDiffMount(hostEl, initialDiff, {
-    filePath = "",
-    repoRoot = "",
-    gitStatus = "",
-    workspaceId = "",
-    isSplit = false,
-  } = {}) {
-    let diffData = initialDiff;
-    let layoutMode = "semantic"; // "semantic" | "sbs"
-    let rawSourceMode = Boolean(initialDiff?.preferRawSource);
-    let showAllSections = false;
-
-    const formatBytesShort = (b) => {
-      const n = Number(b) || 0;
-      if (n <= 0) return "0 B";
-      if (n < 1024) return `${n} B`;
-      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-    };
-
-    const reloadWithRawSource = async (wantRaw) => {
-      rawSourceMode = Boolean(wantRaw);
-      try {
-        const q = new URLSearchParams({
-          token: TOKEN,
-          path: filePath || diffData?.filePath || "",
-          repoRoot: repoRoot || diffData?.repoRoot || "",
-          gitStatus: gitStatus || diffData?.status || "",
-          rawSource: rawSourceMode ? "1" : "0",
-        });
-        const resp = await fetch(`${ORIGIN}/universal-diff?${q.toString()}`);
-        if (resp.ok) {
-          const next = await resp.json();
-          if (next?.ok) diffData = next;
-        }
-      } catch {}
-      paint();
-    };
-
-    const paint = () => {
-      hostEl.replaceChildren();
-      if (!diffData || !diffData.ok) {
-        const errBox = document.createElement("div");
-        errBox.className = "mhh-ud-notice";
-        errBox.textContent = diffData?.error || L("\u6682\u65e0\u53ef\u5c55\u793a\u7684\u5dee\u5f02\u5185\u5bb9\u3002", "No diff content available.");
-        hostEl.appendChild(errBox);
-        return;
-      }
-
-      const toolbar = document.createElement("div");
-      toolbar.className = "mhh-ud-toolbar";
-
-      const metaLeft = document.createElement("div");
-      metaLeft.className = "mhh-ud-meta";
-      if (diffData.formatBadge) {
-        const fb = document.createElement("span");
-        fb.className = `mhh-fc-fmt cat-${diffData.category || "code"}`;
-        fb.textContent = diffData.formatBadge;
-        metaLeft.appendChild(fb);
-      }
-      const stBadge = document.createElement("span");
-      stBadge.className = `mhh-fc-code is-${diffData.status || "M"}`;
-      stBadge.textContent = diffData.status || "M";
-      metaLeft.appendChild(stBadge);
-
-      const addN = Number(diffData.stats?.added) || 0;
-      const delN = Number(diffData.stats?.deleted) || 0;
-      if (diffData.hasBaseline && diffData.kind !== "image") {
-        if (addN > 0) {
-          const s = document.createElement("span");
-          s.className = "mhh-fc-add";
-          s.textContent = `+${addN}`;
-          metaLeft.appendChild(s);
-        }
-        if (delN > 0) {
-          const s = document.createElement("span");
-          s.className = "mhh-fc-del";
-          s.textContent = `-${delN}`;
-          metaLeft.appendChild(s);
-        }
-        const chSec = Number(diffData.stats?.changedSections) || 0;
-        const totSec = Number(diffData.stats?.totalSections) || 0;
-        if (totSec > 1) {
-          const s = document.createElement("span");
-          s.className = "mhh-fc-cnt";
-          s.textContent = L(
-            `${chSec}/${totSec} \u4e2a\u5206\u533a\u6709\u6539\u52a8`,
-            `${chSec}/${totSec} sections changed`
-          );
-          metaLeft.appendChild(s);
-        }
-      } else if (!diffData.hasBaseline) {
-        const s = document.createElement("span");
-        s.className = "mhh-fc-cnt";
-        s.textContent = L("\u975e Git \u76ee\u5f55 · \u7ed3\u6784\u5316\u9605\u8bfb", "Non-Git folder · Structured preview");
-        metaLeft.appendChild(s);
-      }
-
-      const controls = document.createElement("div");
-      controls.style.display = "inline-flex";
-      controls.style.alignItems = "center";
-      controls.style.flexWrap = "wrap";
-      controls.style.gap = "5px";
-
-      if (diffData.kind !== "image" && diffData.hasBaseline) {
-        const seg = document.createElement("div");
-        seg.className = "mhh-ud-seg";
-        for (const [mId, mLbl] of [
-          ["semantic", L("\u8bed\u4e49\u9ad8\u4eae", "Semantic")],
-          ["sbs", L("\u53cc\u680f\u5bf9\u6bd4", "Side-by-Side")],
-        ]) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = `mhh-ud-seg-btn${layoutMode === mId ? " is-active" : ""}`;
-          b.textContent = mLbl;
-          b.addEventListener("click", () => {
-            layoutMode = mId;
-            paint();
-          });
-          seg.appendChild(b);
-        }
-        controls.appendChild(seg);
-      }
-
-      if (diffData.supportsSourceToggle) {
-        const srcBtn = document.createElement("button");
-        srcBtn.type = "button";
-        srcBtn.className = "mhh-fc-act";
-        srcBtn.textContent = rawSourceMode ? L("\u6587\u6848\u89c6\u56fe", "Copy View") : L("\u6e90\u7801\u89c6\u56fe", "Source");
-        srcBtn.addEventListener("click", () => void reloadWithRawSource(!rawSourceMode));
-        controls.appendChild(srcBtn);
-      }
-
-      const sections = Array.isArray(diffData.sections) ? diffData.sections : [];
-      const unchangedCount = sections.filter((s) => s.status === "unchanged").length;
-      if (diffData.hasBaseline && unchangedCount > 0 && sections.length > unchangedCount) {
-        const allBtn = document.createElement("button");
-        allBtn.type = "button";
-        allBtn.className = "mhh-fc-act";
-        allBtn.textContent = showAllSections
-          ? L("\u4ec5\u770b\u6539\u52a8", "Changed Only")
-          : L(`\u5168\u90e8 ${sections.length} \u8282`, `All ${sections.length}`);
-        allBtn.addEventListener("click", () => {
-          showAllSections = !showAllSections;
-          paint();
-        });
-        controls.appendChild(allBtn);
-      }
-
-      if (isSplit) {
-        const popBtn = document.createElement("button");
-        popBtn.type = "button";
-        popBtn.className = "mhh-fc-act";
-        popBtn.textContent = L("⤢ \u5bbd\u5c4f", "⤢ Wide");
-        popBtn.addEventListener("click", () => {
-          renderTopModal(
-            {
-              kind: "universalDiff",
-              title: `${L("\u5185\u5bb9\u53d8\u66f4", "Changes")} · ${diffData.fileName || "File"}`,
-              subtitle: diffData.relPath || diffData.filePath || "",
-              filePath: diffData.filePath || filePath,
-              repoRoot: diffData.repoRoot || repoRoot,
-              gitStatus: diffData.status || gitStatus,
-              workspaceId,
-              diffData,
-            },
-            "nexus",
-            "hub.nexusMessage"
-          );
-        });
-        controls.appendChild(popBtn);
-      }
-
-      if (!diffData.isRichBinary && !diffData.isImage && diffData.inGitRepo) {
-        const natBtn = document.createElement("button");
-        natBtn.type = "button";
-        natBtn.className = "mhh-fc-act";
-        natBtn.textContent = L("\u539f\u751f Diff ↗", "Native Diff ↗");
-        natBtn.addEventListener("click", () => {
-          closeTopModal();
-          void openRealFileInOrca({
-            filePath: diffData.filePath || filePath,
-            repoRoot: diffData.repoRoot || repoRoot,
-            workspaceId,
-            isDiff: true,
-          });
-        });
-        controls.appendChild(natBtn);
-      }
-
-      const aiBtn = document.createElement("button");
-      aiBtn.type = "button";
-      aiBtn.className = "mhh-fc-act";
-      aiBtn.textContent = L("✦ AI \u5ba1\u9605", "✦ AI Review");
-      aiBtn.addEventListener("click", () => {
-        void invokeGatewayRpc(
-          "hub.nexusMessage",
-          { type: "reviewFileDiff", filePath: diffData.filePath || filePath, gitStatus: diffData.status || gitStatus },
-          "nexus"
-        );
-      });
-      controls.appendChild(aiBtn);
-
-      toolbar.append(metaLeft, controls);
-      hostEl.appendChild(toolbar);
-
-      const scroll = document.createElement("div");
-      scroll.className = "mhh-ud-scroll";
-
-      if (diffData.kind === "image") {
-        let imgCompareMode = "sbs";
-        let onionOpacity = 0.5;
-        const imgModeBar = document.createElement("div");
-        imgModeBar.style.display = "flex";
-        imgModeBar.style.alignItems = "center";
-        imgModeBar.style.gap = "8px";
-        imgModeBar.style.marginBottom = "8px";
-
-        const imgStageHost = document.createElement("div");
-        const paintImgComparison = () => {
-          imgStageHost.replaceChildren();
-          imgModeBar.replaceChildren();
-          if (diffData.beforeDataUrl && diffData.afterDataUrl) {
-            for (const [mKey, mLbl] of [
-              ["sbs", L("\u5e76\u6392\u5bf9\u6bd4", "Side-by-Side")],
-              ["onion", L("\u53e0\u5f71\u6ed1\u5757", "Onion-Skin")],
-            ]) {
-              const mb = document.createElement("button");
-              mb.type = "button";
-              mb.className = `mhh-fc-cat-btn${imgCompareMode === mKey ? " is-active" : ""}`;
-              mb.textContent = mLbl;
-              mb.addEventListener("click", () => {
-                imgCompareMode = mKey;
-                paintImgComparison();
-              });
-              imgModeBar.appendChild(mb);
-            }
-          }
-          if (imgCompareMode === "onion" && diffData.beforeDataUrl && diffData.afterDataUrl) {
-            const slider = document.createElement("input");
-            slider.type = "range";
-            slider.min = "0";
-            slider.max = "100";
-            slider.value = String(Math.round(onionOpacity * 100));
-            slider.style.width = "120px";
-            const pctLbl = document.createElement("span");
-            pctLbl.className = "mhh-ud-meta";
-            pctLbl.textContent = `${Math.round(onionOpacity * 100)}%`;
-            imgModeBar.append(slider, pctLbl);
-
-            const stage = document.createElement("div");
-            stage.className = "mhh-ud-onion-stage";
-            const beforeImg = document.createElement("img");
-            beforeImg.src = diffData.beforeDataUrl;
-            const afterImg = document.createElement("img");
-            afterImg.className = "mhh-ud-onion-after";
-            afterImg.src = diffData.afterDataUrl;
-            afterImg.style.opacity = String(onionOpacity);
-            slider.addEventListener("input", () => {
-              onionOpacity = Number(slider.value) / 100;
-              afterImg.style.opacity = String(onionOpacity);
-              pctLbl.textContent = `${Math.round(onionOpacity * 100)}%`;
-            });
-            stage.append(beforeImg, afterImg);
-            imgStageHost.appendChild(stage);
-            return;
-          }
-
-          const grid = document.createElement("div");
-          grid.className = "mhh-ud-img-grid";
-          for (const [lbl, url, bytes] of [
-            [L("\u4fee\u6539\u524d (HEAD)", "Before (HEAD)"), diffData.beforeDataUrl, diffData.beforeBytes],
-            [L("\u5f53\u524d\u7248\u672c", "Current"), diffData.afterDataUrl, diffData.afterBytes],
-          ]) {
-            const card = document.createElement("div");
-            card.className = "mhh-ud-img-card";
-            const cap = document.createElement("div");
-            cap.className = "mhh-ud-meta";
-            cap.textContent = `${lbl} · ${formatBytesShort(bytes)}`;
-            card.appendChild(cap);
-            if (url) {
-              const img = document.createElement("img");
-              img.src = url;
-              img.alt = lbl;
-              img.addEventListener("load", () => {
-                if (img.naturalWidth && img.naturalHeight) {
-                  cap.textContent = `${lbl} · ${img.naturalWidth}×${img.naturalHeight} · ${formatBytesShort(bytes)}`;
-                }
-              });
-              card.appendChild(img);
-            } else {
-              const none = document.createElement("div");
-              none.className = "mhh-fc-empty";
-              none.textContent = L("(\u6b64\u7248\u672c\u65e0\u56fe\u50cf)", "(No image in this revision)");
-              card.appendChild(none);
-            }
-            grid.appendChild(card);
-          }
-          imgStageHost.appendChild(grid);
-        };
-        paintImgComparison();
-        if (diffData.beforeDataUrl && diffData.afterDataUrl) scroll.appendChild(imgModeBar);
-        scroll.appendChild(imgStageHost);
-        hostEl.appendChild(scroll);
-        return;
-      }
-
-      const visibleSections =
-        !diffData.hasBaseline || showAllSections
-          ? sections
-          : sections.filter((s) => s.status !== "unchanged");
-
-      if (visibleSections.length === 0) {
-        const empty = document.createElement("div");
-        empty.className = "mhh-ud-notice";
-        empty.textContent = diffData.hasBaseline
-          ? L(
-              "\u6587\u672c\u5185\u5bb9\u4e0e\u57fa\u7ebf\u7248\u672c\u4e00\u81f4\uff08\u53ef\u80fd\u4ec5\u53d8\u66f4\u4e86\u6837\u5f0f/\u6392\u7248/\u5143\u6570\u636e\uff09\u3002",
-              "Extracted text matches the baseline revision (changes may be formatting, layout, or metadata only)."
-            )
-          : L("\u8be5\u6587\u4ef6\u6682\u65e0\u53ef\u63d0\u53d6\u7684\u6587\u672c\u5185\u5bb9\u3002", "No extractable text content found in this file.");
-        scroll.appendChild(empty);
-        hostEl.appendChild(scroll);
-        return;
-      }
-
-      const isCodeStyle = diffData.kind === "code" || rawSourceMode;
-      const statusTextMap = {
-        modified: L("\u5df2\u4fee\u6539", "Modified"),
-        added: L("\u65b0\u589e", "Added"),
-        deleted: L("\u5df2\u5220\u9664", "Deleted"),
-        unchanged: L("\u672a\u6539\u52a8", "Unchanged"),
-      };
-
-      const renderItemsList = (secBody, items, collapseUnchanged) => {
-        const changedIdx = new Set();
-        items.forEach((it, idx) => {
-          if (it.type !== "eq") {
-            for (let k = Math.max(0, idx - 2); k <= Math.min(items.length - 1, idx + 2); k++) {
-              changedIdx.add(k);
-            }
-          }
-        });
-
-        let i = 0;
-        while (i < items.length) {
-          if (collapseUnchanged && diffData.hasBaseline && !changedIdx.has(i)) {
-            const start = i;
-            while (i < items.length && !changedIdx.has(i)) i++;
-            const hiddenSlice = items.slice(start, i);
-            const ctxBtn = document.createElement("button");
-            ctxBtn.type = "button";
-            ctxBtn.className = "mhh-ud-ctx-btn";
-            ctxBtn.textContent = L(
-              `\u22ef \u5c55\u5f00 ${hiddenSlice.length} \u6761\u672a\u6539\u52a8\u4e0a\u4e0b\u6587`,
-              `\u22ef Expand ${hiddenSlice.length} unchanged line(s)`
-            );
-            ctxBtn.addEventListener("click", () => {
-              const frag = document.createDocumentFragment();
-              for (const hIt of hiddenSlice) {
-                frag.appendChild(buildItemNode(hIt));
-              }
-              ctxBtn.replaceWith(frag);
-            });
-            secBody.appendChild(ctxBtn);
-            continue;
-          }
-          secBody.appendChild(buildItemNode(items[i]));
-          i++;
-        }
-      };
-
-      const buildItemNode = (it) => {
-        if (layoutMode === "sbs" && diffData.hasBaseline) {
-          const row = document.createElement("div");
-          row.className = "mhh-ud-sbs-row";
-          const left = document.createElement("div");
-          left.className = `mhh-ud-sbs-cell${it.type === "del" || it.type === "mod" ? " is-del" : ""}`;
-          const right = document.createElement("div");
-          right.className = `mhh-ud-sbs-cell${it.type === "add" || it.type === "mod" ? " is-add" : ""}`;
-          if (it.type === "eq") {
-            left.textContent = it.text || " ";
-            right.textContent = it.text || " ";
-          } else if (it.type === "del") {
-            left.textContent = it.oldText || " ";
-            right.textContent = " ";
-          } else if (it.type === "add") {
-            left.textContent = " ";
-            right.textContent = it.newText || " ";
-          } else if (it.type === "mod") {
-            appendInlineDiffTokens(left, it.inlineOld || [{ t: "del", v: it.oldText }], "oldOnly");
-            appendInlineDiffTokens(right, it.inlineNew || [{ t: "ins", v: it.newText }], "newOnly");
-          }
-          row.append(left, right);
-          return row;
-        }
-
-        const row = document.createElement("div");
-        row.className = `mhh-ud-row is-${it.type}${isCodeStyle ? " is-code" : ""}`;
-        const sign = document.createElement("span");
-        sign.className = "mhh-ud-sign";
-        sign.textContent = it.type === "add" ? "+" : it.type === "del" ? "-" : it.type === "mod" ? "~" : " ";
-        const txt = document.createElement("div");
-        const diffLang = inferEditorLanguage(diffData.filePath || filePath);
-        if (it.type === "eq") {
-          if (isCodeStyle) {
-            appendSyntaxHighlightedLine(txt, it.text || " ", diffLang);
-          } else {
-            txt.textContent = it.text || " ";
-          }
-        } else if (it.type === "del") {
-          const del = document.createElement("del");
-          del.className = "mhh-ud-del";
-          del.textContent = it.oldText || "";
-          txt.appendChild(del);
-        } else if (it.type === "add") {
-          const ins = document.createElement("ins");
-          ins.className = "mhh-ud-ins";
-          ins.textContent = it.newText || "";
-          txt.appendChild(ins);
-        } else if (it.type === "mod") {
-          // 语义合并模式：单行直接呈现「删掉的字（红划线）+ 新写的字（绿高亮）」，文档与文案一目了然
-          const oldTks = Array.isArray(it.inlineOld) ? it.inlineOld : [{ t: "del", v: it.oldText }];
-          const newTks = Array.isArray(it.inlineNew) ? it.inlineNew : [{ t: "ins", v: it.newText }];
-          if (!isCodeStyle) {
-            // 按顺序交错拼接 eq / del / ins 片段
-            let oi = 0;
-            let ni = 0;
-            while (oi < oldTks.length || ni < newTks.length) {
-              if (oi < oldTks.length && oldTks[oi].t === "del") {
-                appendInlineDiffTokens(txt, [oldTks[oi++]], "combined");
-              } else if (ni < newTks.length && newTks[ni].t === "ins") {
-                appendInlineDiffTokens(txt, [newTks[ni++]], "combined");
-              } else if (oi < oldTks.length && ni < newTks.length && oldTks[oi].t === "eq" && newTks[ni].t === "eq") {
-                txt.appendChild(document.createTextNode(oldTks[oi].v));
-                oi++;
-                ni++;
-              } else if (oi < oldTks.length) {
-                appendInlineDiffTokens(txt, [oldTks[oi++]], "combined");
-              } else {
-                appendInlineDiffTokens(txt, [newTks[ni++]], "combined");
-              }
-            }
-          } else {
-            const l1 = document.createElement("div");
-            appendInlineDiffTokens(l1, oldTks, "oldOnly");
-            const l2 = document.createElement("div");
-            appendInlineDiffTokens(l2, newTks, "newOnly");
-            txt.append(l1, l2);
-          }
-        }
-        row.append(sign, txt);
-        return row;
-      };
-
-      for (const sec of visibleSections) {
-        const card = document.createElement("section");
-        card.className = "mhh-ud-sec";
-        const shdr = document.createElement("div");
-        shdr.className = "mhh-ud-sec-hdr";
-        const stitle = document.createElement("span");
-        stitle.className = "mhh-ud-sec-title";
-        stitle.textContent = sec.oldTitle && sec.oldTitle !== sec.title ? `${sec.oldTitle} → ${sec.title}` : sec.title;
-        stitle.title = stitle.textContent;
-        const pills = document.createElement("div");
-        pills.className = "mhh-ud-sec-pills";
-        if (sec.added > 0) {
-          const a = document.createElement("span");
-          a.className = "mhh-fc-add";
-          a.textContent = `+${sec.added}`;
-          pills.appendChild(a);
-        }
-        if (sec.deleted > 0) {
-          const d = document.createElement("span");
-          d.className = "mhh-fc-del";
-          d.textContent = `-${sec.deleted}`;
-          pills.appendChild(d);
-        }
-        if (diffData.hasBaseline) {
-          const st = document.createElement("span");
-          st.className = `mhh-ud-sec-status is-${sec.status || "unchanged"}`;
-          st.textContent = statusTextMap[sec.status] || sec.status;
-          pills.appendChild(st);
-        }
-        shdr.append(stitle, pills);
-
-        const sbody = document.createElement("div");
-        sbody.className = "mhh-ud-sec-body";
-        renderItemsList(sbody, Array.isArray(sec.items) ? sec.items : [], sec.items?.length > 10);
-        card.append(shdr, sbody);
-        scroll.appendChild(card);
-      }
-
-      hostEl.appendChild(scroll);
-    };
-
-    paint();
-  }
-
-  async function openUniversalDiffInOrca({
-    filePath = "",
-    repoRoot = "",
-    gitStatus = "",
-    workspaceId = "",
-    preferModal = false,
-  } = {}) {
-    if (!filePath) return false;
-    try {
-      const q = new URLSearchParams({
-        token: TOKEN,
-        path: filePath,
-        repoRoot: repoRoot || hubFocusedProjectPath || "",
-        gitStatus: gitStatus || "",
-      });
-      const resp = await fetch(`${ORIGIN}/universal-diff?${q.toString()}`);
-      const diffData = resp.ok ? await resp.json() : null;
-      if (!diffData?.ok) {
-        return openRealFileInOrca({ filePath, repoRoot, workspaceId, isDiff: true });
-      }
-      if (!preferModal && !threadInspector.hidden && typeof activeOpenSplitFileFn === "function") {
-        return activeOpenSplitFileFn({
-          filePath,
-          label: diffData.fileName || filePath.split("/").pop() || "File",
-          repoRoot: diffData.repoRoot || repoRoot,
-          workspaceId,
-          mode: "diff",
-          gitStatus: diffData.status || gitStatus,
-          diffData,
-        });
-      }
-      renderTopModal(
-        {
-          kind: "universalDiff",
-          title: `${L("\u5185\u5bb9\u53d8\u66f4", "Changes")} · ${diffData.fileName || filePath.split("/").pop()}`,
-          subtitle: diffData.relPath || filePath,
-          filePath,
-          repoRoot: diffData.repoRoot || repoRoot,
-          gitStatus: diffData.status || gitStatus,
-          workspaceId,
-          diffData,
-        },
-        "nexus",
-        "hub.nexusMessage"
-      );
-      return true;
-    } catch {
-      return openRealFileInOrca({ filePath, repoRoot, workspaceId, isDiff: true });
-    }
-  }
-
-  // [ZH] 保留并升级右侧「文件变更」面板：完整覆盖代码、Markdown、Word、PPT、Excel、PDF、文案与图片，点击任意行直接查看改了哪儿
-  // [EN] Restored & Upgraded Right-Sidebar Workspace Changes panel supporting Code, Docs, PPT, Sheets, PDF, Copywriting, and Images
-  function renderFusedChangesPanel() {
-    const radar = hubFocusedGitRadar || {};
-    const isGit = radar.hasGit !== false;
-    const rawFiles = isGit
-      ? (Array.isArray(radar.files) ? radar.files : [])
-      : (Array.isArray(radar.localFiles) ? radar.localFiles : []);
-    const recentClean = isGit && rawFiles.length === 0 && Array.isArray(radar.recentCleanFiles)
-      ? radar.recentCleanFiles
-      : [];
-    const worktrees = Array.isArray(radar.worktrees) ? radar.worktrees : [];
-    const totalAdd = Number(radar.totalAdded) || 0;
-    const totalDel = Number(radar.totalDeleted) || 0;
-    const dirtyCount = isGit ? (Number(radar.dirtyCount) || rawFiles.length) : rawFiles.length;
-
-    const sig = [
-      isOrcaZh() ? "zh" : "en",
-      hubFocusedProjectPath,
-      isGit ? "1" : "0",
-      radar.branch || "",
-      totalAdd,
-      totalDel,
-      dirtyCount,
-      fusedChangesCollapsed ? "1" : "0",
-      fusedChangesExpanded ? "1" : "0",
-      fusedChangesCategory,
-      worktrees.map((w) => w.branch).join(","),
-      rawFiles.map((f) => `${f.relPath || f.name}:${f.code}:${f.added}:${f.deleted}:${f.formatBadge || ""}`).join("|"),
-      recentClean.map((f) => f.name).join(","),
-    ].join("::");
-    if (fusedChangesPanel.dataset.sig === sig) return;
-    fusedChangesPanel.dataset.sig = sig;
-    fusedChangesPanel.replaceChildren();
-
-    const hdr = document.createElement("div");
-    hdr.className = "mhh-fc-hdr";
-    const chev = document.createElement("span");
-    chev.className = "mhh-fwf-chev";
-    chev.textContent = fusedChangesCollapsed ? "▸" : "▾";
-    const title = document.createElement("span");
-    title.className = "mhh-fc-title";
-    title.textContent = isGit
-      ? L("\u6587\u4ef6\u53d8\u66f4", "Changes")
-      : L("\u8fd1\u671f\u7f16\u8f91", "Recent Edits");
-    const branch = document.createElement("span");
-    branch.className = "mhh-fc-branch";
-    branch.textContent = radar.branch ? `⎇ ${radar.branch}` : (!isGit && rawFiles.length > 0 ? L("\u672c\u5730\u76ee\u5f55", "Local Folder") : "");
-    branch.title = branch.textContent;
-
-    const totals = document.createElement("div");
-    totals.className = "mhh-fc-totals";
-    totals.title = `+${totalAdd.toLocaleString()} / -${totalDel.toLocaleString()}`;
-    if (totalAdd > 0) {
-      const a = document.createElement("span");
-      a.className = "mhh-fc-add";
-      a.textContent = formatCompactLineDelta("+", totalAdd);
-      totals.appendChild(a);
-    }
-    if (totalDel > 0) {
-      const d = document.createElement("span");
-      d.className = "mhh-fc-del";
-      d.textContent = formatCompactLineDelta("-", totalDel);
-      totals.appendChild(d);
-    }
-    const cnt = document.createElement("span");
-    cnt.className = "mhh-fc-cnt";
-    cnt.textContent = dirtyCount > 0 ? String(dirtyCount) : L("\u5e72\u51c0", "Clean");
-    totals.append(cnt);
-
-    hdr.append(chev, title, branch, totals);
-    hdr.addEventListener("click", () => {
-      fusedChangesCollapsed = !fusedChangesCollapsed;
-      fusedChangesPanel.dataset.sig = "";
-      renderFusedChangesPanel();
-    });
-    fusedChangesPanel.appendChild(hdr);
-
-    // 比例增删横条
-    const rule = document.createElement("div");
-    rule.className = "mhh-fc-rule";
-    if (dirtyCount > 0 && totalAdd + totalDel > 0) {
-      const addPct = Math.round((totalAdd / (totalAdd + totalDel)) * 100);
-      rule.classList.add("is-delta");
-      const rAdd = document.createElement("span");
-      rAdd.className = "mhh-fc-rule-add";
-      rAdd.style.width = `${addPct}%`;
-      const rDel = document.createElement("span");
-      rDel.className = "mhh-fc-rule-del";
-      rDel.style.width = `${100 - addPct}%`;
-      rule.append(rAdd, rDel);
-    }
-    fusedChangesPanel.appendChild(rule);
-
-    if (fusedChangesCollapsed) return;
-
-    // 渐进披露分类筛选：仅在用户展开全部列表且存在多类文件时显示极简分类胶囊，收起态彻底消除重复分支行与密集筛选条
-    const catCounts = { all: rawFiles.length, doc: 0, deck: 0, code: 0, media: 0 };
-    for (const f of rawFiles) {
-      const c = f.category || "code";
-      if (catCounts[c] !== undefined) catCounts[c]++;
-    }
-    const activeCats = ["doc", "deck", "code", "media"].filter((k) => catCounts[k] > 0);
-    if (fusedChangesCategory !== "all" && !catCounts[fusedChangesCategory]) {
-      fusedChangesCategory = "all";
-    }
-
-    if (fusedChangesExpanded && activeCats.length > 1) {
-      const subbar = document.createElement("div");
-      subbar.className = "mhh-fc-subbar";
-      const catWrap = document.createElement("div");
-      catWrap.className = "mhh-fc-cats";
-      const catLabels = {
-        all: L("\u5168\u90e8", "All"),
-        doc: L("\u6587\u6863", "Docs"),
-        deck: L("PPT\u00b7\u8868\u683c", "Decks"),
-        code: L("\u4ee3\u7801", "Code"),
-        media: L("\u5a92\u4f53", "Media"),
-      };
-      for (const k of ["all", ...activeCats]) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `mhh-fc-cat-btn${fusedChangesCategory === k ? " is-active" : ""}`;
-        btn.textContent = `${catLabels[k]} ${catCounts[k]}`;
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          fusedChangesCategory = k;
-          fusedChangesPanel.dataset.sig = "";
-          renderFusedChangesPanel();
-        });
-        catWrap.appendChild(btn);
-      }
-      subbar.appendChild(catWrap);
-      fusedChangesPanel.appendChild(subbar);
-    }
-
-    const filtered = fusedChangesCategory === "all"
-      ? rawFiles
-      : rawFiles.filter((f) => (f.category || "code") === fusedChangesCategory);
-
-    if (filtered.length > 0) {
-      const list = document.createElement("div");
-      list.className = "mhh-fc-list";
-      const limit = fusedChangesExpanded ? filtered.length : 5;
-      const nameOccurrences = new Map();
-      for (const f of filtered) {
-        const nm = String(f.name || "").toLowerCase();
-        nameOccurrences.set(nm, (nameOccurrences.get(nm) || 0) + 1);
-      }
-
-      for (const f of filtered.slice(0, limit)) {
-        const fAdd = Number(f.added) || 0;
-        const fDel = Number(f.deleted) || 0;
-        const code = String(f.code || (isGit ? "M" : "E")).toUpperCase();
-        const isDupName = (nameOccurrences.get(String(f.name || "").toLowerCase()) || 0) > 1;
-
-        const row = document.createElement("div");
-        row.className = "mhh-fc-row";
-
-        const codeEl = document.createElement("span");
-        codeEl.className = `mhh-fc-code is-${code.replace(/[^A-Z]/g, "U")}`;
-        codeEl.textContent = code;
-        row.appendChild(codeEl);
-
-        if (f.formatBadge && (f.category && f.category !== "code")) {
-          const fmtEl = document.createElement("span");
-          fmtEl.className = `mhh-fc-fmt cat-${f.category}`;
-          fmtEl.textContent = f.formatBadge;
-          row.appendChild(fmtEl);
-        }
-
-        const mainBtn = document.createElement("button");
-        mainBtn.type = "button";
-        mainBtn.className = "mhh-fc-main";
-        mainBtn.title = [f.relPath || f.name, L("\u70b9\u51fb\u67e5\u770b\u5177\u4f53\u6539\u4e86\u54ea\u513f", "Click to inspect exact changes")]
-          .filter(Boolean)
-          .join(" · ");
-        const nameEl = document.createElement("span");
-        nameEl.className = "mhh-fc-name";
-        nameEl.textContent = f.name;
-        mainBtn.appendChild(nameEl);
-        if (isDupName && f.relDir) {
-          const dirEl = document.createElement("span");
-          dirEl.className = "mhh-fc-dir";
-          dirEl.textContent = f.relDir.split("/").slice(-2).join("/");
-          mainBtn.appendChild(dirEl);
-        }
-        mainBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void openUniversalDiffInOrca({
-            filePath: f.path,
-            repoRoot: f.repoRoot || radar.repoRoot || hubFocusedProjectPath || "",
-            gitStatus: code,
-          });
-        });
-        row.appendChild(mainBtn);
-
-        const meter = document.createElement("div");
-        meter.className = "mhh-fc-meter";
-        meter.title = `+${fAdd.toLocaleString()} / -${fDel.toLocaleString()}`;
-        if (fAdd > 0) {
-          const a = document.createElement("span");
-          a.className = "mhh-fc-add";
-          a.textContent = formatCompactLineDelta("+", fAdd);
-          meter.appendChild(a);
-        }
-        if (fDel > 0) {
-          const d = document.createElement("span");
-          d.className = "mhh-fc-del";
-          d.textContent = formatCompactLineDelta("-", fDel);
-          meter.appendChild(d);
-        }
-        if (fAdd === 0 && fDel === 0 && f.updatedAt && !isGit) {
-          const age = document.createElement("span");
-          age.className = "mhh-fc-cnt";
-          age.textContent = formatOrcaRelativeAge(f.updatedAt);
-          meter.appendChild(age);
-        }
-        row.appendChild(meter);
-
-        const acts = document.createElement("div");
-        acts.className = "mhh-fc-row-acts";
-        const diffBtn = document.createElement("button");
-        diffBtn.type = "button";
-        diffBtn.className = "mhh-fc-act";
-        diffBtn.textContent = L("\u5bf9\u6bd4", "Diff");
-        diffBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void openUniversalDiffInOrca({
-            filePath: f.path,
-            repoRoot: f.repoRoot || radar.repoRoot || hubFocusedProjectPath || "",
-            gitStatus: code,
-          });
-        });
-        const openBtn = document.createElement("button");
-        openBtn.type = "button";
-        openBtn.className = "mhh-fc-act";
-        openBtn.textContent = "↗";
-        openBtn.title = L("\u6253\u5f00\u539f\u6587\u4ef6", "Open file");
-        openBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void openSmartFileOrArtifactInOrca({
-            filePath: f.path,
-            repoRoot: f.repoRoot || radar.repoRoot || hubFocusedProjectPath || "",
-          });
-        });
-        acts.append(diffBtn, openBtn);
-        row.appendChild(acts);
-
-        list.appendChild(row);
-      }
-      fusedChangesPanel.appendChild(list);
-
-      const hiddenRemain = filtered.length - limit;
-      const totalMore = isGit && fusedChangesCategory === "all" && !fusedChangesExpanded
-        ? Math.max(hiddenRemain, dirtyCount - limit)
-        : hiddenRemain;
-      if (totalMore > 0 || (fusedChangesExpanded && filtered.length > 5)) {
-        const moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.className = "mhh-fc-more-btn";
-        moreBtn.textContent = fusedChangesExpanded
-          ? L("\u6536\u8d77 ▴", "Show less ▴")
-          : L(`\u67e5\u770b\u5168\u90e8 ${dirtyCount || filtered.length} \u9879 ▾`, `View all ${dirtyCount || filtered.length} ▾`);
-        moreBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          fusedChangesExpanded = !fusedChangesExpanded;
-          if (!fusedChangesExpanded) fusedChangesCategory = "all";
-          fusedChangesPanel.dataset.sig = "";
-          renderFusedChangesPanel();
-        });
-        fusedChangesPanel.appendChild(moreBtn);
-      }
-    } else {
-      const empty = document.createElement("div");
-      empty.className = "mhh-fc-empty";
-      empty.textContent = isGit
-        ? L("\u6682\u65e0\u672a\u63d0\u4ea4\u7684\u6587\u4ef6\u53d8\u66f4\uff08\u4ee3\u7801 / \u6587\u6863 / PPT / \u6587\u6848\u5747\u4f1a\u81ea\u52a8\u8ffd\u8e2a\uff09\u3002", "No uncommitted file changes (tracks code, docs, PPT, sheets, and copy).")
-        : L("\u8be5\u76ee\u5f55\u6682\u65e0\u8fd1\u671f\u7f16\u8f91\u6587\u4ef6\u3002", "No recently edited files in this folder.");
-      fusedChangesPanel.appendChild(empty);
-      if (recentClean.length > 0) {
-        const chips = document.createElement("div");
-        chips.className = "mhh-fwf-chips";
-        for (const rf of recentClean.slice(0, 5)) {
-          const c = document.createElement("button");
-          c.type = "button";
-          c.className = "mhh-fwf-chip";
-          c.textContent = rf.formatBadge ? `[${rf.formatBadge}] ${rf.name}` : rf.name;
-          c.title = rf.path;
-          c.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            void openUniversalDiffInOrca({
-              filePath: rf.path,
-              repoRoot: radar.repoRoot || hubFocusedProjectPath || "",
-              gitStatus: "",
-            });
-          });
-          chips.appendChild(c);
-        }
-        fusedChangesPanel.appendChild(chips);
-      }
-    }
-  }
-
-  // [ZH] 右侧协同区第三空间：记忆棱镜与 Rust 干细胞架构活力雷达（替代原冗余 Screenshot 4 会话搜索列表）
-  // [EN] Right-Sidebar Zone 3: 3D Memory Prism & Rust Stem-Cell Architecture Vitality Radar (replaces redundant Screenshot 4 session search list)
-  function renderFusedVitalityPanel() {
-    const focusProj =
-      hubProjectsMeta.find((p) => p.id === hubFocusedProjectId) ||
-      hubProjectsMeta.find((p) => p.path && hubFocusedProjectPath && normalizePosix(p.path) === normalizePosix(hubFocusedProjectPath)) ||
-      hubProjectsMeta[0] ||
-      null;
-    const projPath = focusProj?.path || hubFocusedProjectPath || "";
-    const cachedAudit = projPath ? evolutionAuditCacheByPath.get(projPath) || null : null;
-    const auditSig = cachedAudit ? `${cachedAudit.vitalityScore}:${(cachedAudit.moduleHotspots || []).length}` : "pending";
-    const gov = focusProj?.governance || {};
-    const sig = `${isOrcaZh() ? "zh" : "en"}::${projPath}::${Boolean(focusProj?.hasSharedMemory)}::${gov.instructionAlignment || ""}::${gov.skillCount || 0}::${auditSig}`;
-    if (fusedVitalityPanel.dataset.sig === sig) return;
-    fusedVitalityPanel.dataset.sig = sig;
-    fusedVitalityPanel.replaceChildren();
-
-    // 异步拉取当前项目的原生 Rust 干细胞架构诊断（带内存缓存，零阻塞）
-    if (projPath && !cachedAudit && !evolutionAuditCacheByPath.has(`loading:${projPath}`)) {
-      evolutionAuditCacheByPath.set(`loading:${projPath}`, true);
-      void fetch(`${ORIGIN}/evolution-audit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Mhh-Token": TOKEN },
-        body: JSON.stringify({ projectPath: projPath }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          evolutionAuditCacheByPath.delete(`loading:${projPath}`);
-          if (data?.ok) {
-            evolutionAuditCacheByPath.set(projPath, data);
-            fusedVitalityPanel.dataset.sig = "";
-            if (!fusedVitalityPanel.hidden) renderFusedVitalityPanel();
-          }
-        })
-        .catch(() => {
-          evolutionAuditCacheByPath.delete(`loading:${projPath}`);
-        });
-    }
-
-    // 卡片 1：跨模型记忆棱镜与指令对齐
-    const memCard = document.createElement("div");
-    memCard.className = "mhh-fv-card";
-    const memHdr = document.createElement("div");
-    memHdr.className = "mhh-fv-hdr";
-    const memTitle = document.createElement("div");
-    memTitle.className = "mhh-fv-title";
-    memTitle.innerHTML = `${build3dRotatingMemoryPrismSvg()}<span>${L("\u8bb0\u5fc6\u68f1\u955c\u4e0e\u89c4\u5219\u5bf9\u9f50", "Memory Prism & Rule Alignment")}</span>`;
-    const alignBadge = document.createElement("span");
-    alignBadge.className = "mhh-omni-badge";
-    const labels = Array.isArray(gov.instructionLabels) ? gov.instructionLabels : [];
-    alignBadge.textContent = focusProj?.hasSharedMemory
-      ? L("\u5df2\u540c\u6b65", "Synced")
-      : labels.length > 0
-        ? `${labels.length} ${L("\u89c4\u5219", "Rules")}`
-        : L("\u5c31\u7eea", "Ready");
-    memHdr.append(memTitle, alignBadge);
-    memCard.appendChild(memHdr);
-
-    const memMeta = document.createElement("div");
-    memMeta.className = "mhh-fv-meta";
-    memMeta.textContent = focusProj
-      ? L(
-          `${focusProj.name} \u00b7 \u8de8 Antigravity / Codex / Claude \u5171\u4eab\u4e0a\u4e0b\u6587\u4e0e ${Number(gov.skillCount) || 0} \u9879\u6280\u80fd`,
-          `${focusProj.name} \u00b7 Shared context across Antigravity, Codex & Claude (${Number(gov.skillCount) || 0} skills)`
-        )
-      : L("\u9009\u62e9\u4efb\u610f\u9879\u76ee\u4ee5\u67e5\u770b\u8de8\u6a21\u578b\u5171\u4eab\u8bb0\u5fc6", "Select a project to inspect shared cross-model memory.");
-    memCard.appendChild(memMeta);
-
-    if (labels.length > 0) {
-      const tags = document.createElement("div");
-      tags.className = "mhh-fv-tags";
-      for (const lbl of labels.slice(0, 4)) {
-        const tg = document.createElement("span");
-        tg.className = "mhh-fv-tag";
-        tg.textContent = lbl;
-        tags.appendChild(tg);
-      }
-      memCard.appendChild(tags);
-    }
-
-    const memActs = document.createElement("div");
-    memActs.className = "mhh-fv-acts";
-    const openMemBtn = document.createElement("button");
-    openMemBtn.type = "button";
-    openMemBtn.className = "mhh-fv-btn";
-    openMemBtn.textContent = L("\u5171\u4eab\u8bb0\u5fc6 \u2197", "Shared Memory \u2197");
-    openMemBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      if (projPath) {
-        void invokeGatewayRpc(
-          "hub.sidebarMessage",
-          { type: "openProjectSharedMemory", projectPath: projPath, projectName: focusProj?.name || "" },
-          "sidebar"
-        );
-      }
-    });
-    const omniMemBtn = document.createElement("button");
-    omniMemBtn.type = "button";
-    omniMemBtn.className = "mhh-fv-btn";
-    omniMemBtn.textContent = L("\u68c0\u7d22\u8bb0\u5fc6 \u2318K", "Search Memory \u2318K");
-    omniMemBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      openLocalIntelligenceOmniSpotlight({ initialDomain: "memory" });
-    });
-    memActs.append(openMemBtn, omniMemBtn);
-    memCard.appendChild(memActs);
-    fusedVitalityPanel.appendChild(memCard);
-
-    // 卡片 2：Rust 干细胞多语言架构活力与渐进式重构雷达
-    const stemCard = document.createElement("div");
-    stemCard.className = "mhh-fv-card";
-    const stemHdr = document.createElement("div");
-    stemHdr.className = "mhh-fv-hdr";
-    const stemTitle = document.createElement("div");
-    stemTitle.className = "mhh-fv-title";
-    stemTitle.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#34d399" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.6v12.8"/><path d="M3.5 4.2c2.4 0 6.6 2.2 9 3.8-2.4 1.6-6.6 3.8-9 3.8"/><circle cx="4.2" cy="4.2" r="1.2" fill="#34d399"/><circle cx="11.8" cy="8" r="1.2" fill="#60a5fa"/><circle cx="4.2" cy="11.8" r="1.2" fill="#a78bfa"/></svg><span>${L("\u5e72\u7ec6\u80de\u67b6\u6784\u8fdb\u5316\u5f15\u64ce", "Stem-Cell Polyglot Vitality")}</span>`;
-    const scorePill = document.createElement("span");
-    scorePill.className = "mhh-fv-score";
-    scorePill.textContent = cachedAudit ? `${cachedAudit.vitalityScore}/100` : "Rust \u00b7 Live";
-    stemHdr.append(stemTitle, scorePill);
-    stemCard.appendChild(stemHdr);
-
-    if (cachedAudit) {
-      const langs = Array.isArray(cachedAudit.detectedLanguages) ? cachedAudit.detectedLanguages : [];
-      if (langs.length > 0) {
-        const langTags = document.createElement("div");
-        langTags.className = "mhh-fv-tags";
-        for (const l of langs.slice(0, 4)) {
-          const tg = document.createElement("span");
-          tg.className = "mhh-fv-tag";
-          tg.textContent = `${l.language} \u00b7 ${l.files}f`;
-          langTags.appendChild(tg);
-        }
-        stemCard.appendChild(langTags);
-      }
-      const topHotspot = (cachedAudit.moduleHotspots || [])[0] || null;
-      if (topHotspot) {
-        const hs = document.createElement("div");
-        hs.className = "mhh-fv-hotspot";
-        hs.title = L("\u70b9\u51fb\u76f4\u8fbe\u8be5\u6a21\u5757\u6216\u67e5\u770b\u6e10\u8fdb\u5f0f\u91cd\u6784\u84dd\u56fe", "Click to inspect hotspot & Strangler-Fig refactoring plan");
-        const hsTop = document.createElement("div");
-        hsTop.className = "mhh-fv-hotspot-top";
-        const hsFile = document.createElement("span");
-        hsFile.textContent = topHotspot.relPath.split("/").pop() || topHotspot.relPath;
-        const hsArrow = document.createElement("span");
-        hsArrow.className = "mhh-fv-hotspot-arrow";
-        const shortTarget = String(topHotspot.recommendedTarget || "Rust").replace(/\s*\([^)]*\)/g, "").trim();
-        hsArrow.textContent = `${topHotspot.currentLanguage} \u2192 ${shortTarget}`;
-        hsTop.append(hsFile, hsArrow);
-        const hsSub = document.createElement("div");
-        hsSub.className = "mhh-fv-meta";
-        hsSub.textContent = `${topHotspot.strategy} \u00b7 ${topHotspot.dominantAxis}`;
-        hs.append(hsTop, hsSub);
-        hs.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          openLocalIntelligenceOmniSpotlight({ initialDomain: "stem-cell" });
-        });
-        stemCard.appendChild(hs);
-      }
-    } else {
-      const loadingMeta = document.createElement("div");
-      loadingMeta.className = "mhh-fv-meta";
-      loadingMeta.textContent = L(
-        "\u6b63\u5728\u901a\u8fc7 Rust \u5f15\u64ce\u5206\u6790\u9879\u76ee\u8d1f\u8f7d\u4e0e\u6700\u4f18\u8bed\u8a00\u9009\u578b\u2026",
-        "Analyzing project workload & optimal language fitness via Rust\u2026"
-      );
-      stemCard.appendChild(loadingMeta);
-    }
-
-    const stemActs = document.createElement("div");
-    stemActs.className = "mhh-fv-acts";
-    const inspectStemBtn = document.createElement("button");
-    inspectStemBtn.type = "button";
-    inspectStemBtn.className = "mhh-fv-btn";
-    inspectStemBtn.textContent = L("\u8fdb\u5316\u84dd\u56fe \u2197", "Evolution Blueprint \u2197");
-    inspectStemBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      openLocalIntelligenceOmniSpotlight({ initialDomain: "stem-cell" });
-    });
-    stemActs.appendChild(inspectStemBtn);
-    stemCard.appendChild(stemActs);
-    fusedVitalityPanel.appendChild(stemCard);
-  }
-
   function bindNativeVaultRowInterception(rightPanel) {
     if (!rightPanel || rightPanel.__mhhBoundVaultRowSync) return;
     rightPanel.__mhhBoundVaultRowSync = true;
@@ -13793,30 +12420,27 @@
     const rightPanel = document.querySelector("[data-right-sidebar-panel]");
     const bridge = await resolveOrcaRendererBridge();
     const st = bridge.mainStore?.getState?.();
-    const curTab = st ? String(st.rightSidebarTab || "") : fallbackRightSidebarTab;
-    const isOpen = st ? Boolean(st.rightSidebarOpen) : Boolean(fallbackRightSidebarTab);
+    let curTab = st ? String(st.rightSidebarTab || "") : fallbackRightSidebarTab;
+    let isOpen = st ? Boolean(st.rightSidebarOpen) : Boolean(fallbackRightSidebarTab);
+    if (st && curTab.includes("multi-harness-hub")) {
+      try {
+        st.setRightSidebarOpen?.(false);
+        st.setRightSidebarTab?.("explorer");
+        curTab = "explorer";
+        isOpen = false;
+      } catch {}
+    }
     syncHeaderRightSidebarToggleUi(isOpen);
     if (!rightPanel) return;
-    if (vaultDeck.parentElement !== rightPanel) {
-      rightPanel.appendChild(vaultDeck);
-    }
-    for (const dup of rightPanel.querySelectorAll(
+    delete rightPanel.dataset.mhhVaultActive;
+    delete rightPanel.dataset.mhhHideNativeVault;
+    bindNativeVaultRowInterception(rightPanel);
+    for (const stale of rightPanel.querySelectorAll(
       "#mhh-orca-vault-segbar, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-fused-vitality, #mhh-orca-vault-deck"
     )) {
-      if (
-        dup !== fusedWorkflowStrip &&
-        dup !== fusedChangesPanel &&
-        dup !== fusedVitalityPanel &&
-        dup !== vaultDeck
-      ) {
-        dup.remove();
-      }
+      if (stale !== vaultDeck) stale.remove();
     }
-    const isUnifiedAgentTab = Boolean(
-      isOpen && (curTab === "vault" || curTab.includes("multi-harness-hub"))
-    );
     const isExplorerTab = Boolean(isOpen && curTab === "explorer");
-
     if (isExplorerTab && explorerSessionTarget) {
       if (explorerSessionDrawer.parentElement !== rightPanel || rightPanel.firstElementChild !== explorerSessionDrawer) {
         rightPanel.insertBefore(explorerSessionDrawer, rightPanel.firstChild);
@@ -13824,37 +12448,6 @@
       renderExplorerSessionDrawer();
     } else {
       explorerSessionDrawer.hidden = true;
-    }
-
-    if (isUnifiedAgentTab) {
-      unifiedVaultSubMode = "briefing";
-      if (
-        curTab === "vault" &&
-        st &&
-        typeof st.setRightSidebarTab === "function" &&
-        document.querySelector('[data-activity-item-id*="multi-harness-hub"]')
-      ) {
-        const promotedTabId = resolveHubRightSidebarTabId();
-        if (promotedTabId && promotedTabId !== "vault") {
-          try {
-            st.setRightSidebarTab(promotedTabId);
-          } catch {}
-        }
-      }
-      rightPanel.dataset.mhhHideNativeVault = "1";
-      fusedWorkflowStrip.hidden = true;
-      fusedChangesPanel.hidden = true;
-      fusedVitalityPanel.hidden = true;
-      rightPanel.dataset.mhhVaultActive = "1";
-      vaultDeck.hidden = curTab === "vault";
-      pushHostUiSyncToPluginPanel();
-    } else {
-      delete rightPanel.dataset.mhhVaultActive;
-      delete rightPanel.dataset.mhhHideNativeVault;
-      fusedWorkflowStrip.hidden = true;
-      fusedChangesPanel.hidden = true;
-      fusedVitalityPanel.hidden = true;
-      vaultDeck.hidden = true;
     }
   }
 
@@ -14312,6 +12905,15 @@
       }
       if (rightTerminalDock.parentElement !== centerStage) {
         centerStage.appendChild(rightTerminalDock);
+      }
+    }
+
+    if (document.body) {
+      if (briefingEdgeCue.parentElement !== document.body) {
+        document.body.appendChild(briefingEdgeCue);
+      }
+      if (vaultDeck.parentElement !== document.body) {
+        document.body.appendChild(vaultDeck);
       }
     }
 
@@ -15270,22 +13872,20 @@
     activeComposerSetHarness = null;
   }
 
-  // [ZH] 联动切换或展开 Orca 右侧原生功能面板（`nexus` 激活本插件专属右栏 Tab，绝不覆盖原生 `智能体 vault`）
-  // [EN] Switch Orca Right-Sidebar panel (`nexus` activates our dedicated plugin tab without covering native `vault`)
-  async function syncOrcaRightSidebar(target = "nexus", { toggle = false } = {}) {
+  // [ZH] 联动切换 Orca 右侧原生功能面板（`explorer` / `source-control`）或丝滑展开/收起右侧悬浮简报抽屉（`nexus` / `briefing`，零右栏图标）
+  // [EN] Switch native Orca Right-Sidebar (`explorer` / `source-control`) or toggle the right-edge floating Briefing drawer (`nexus` / `briefing`)
+  async function syncOrcaRightSidebar(target = "briefing", { toggle = false } = {}) {
+    if (target !== "explorer" && target !== "source-control") {
+      const nextOpen = toggle ? !floatingBriefingOpen : true;
+      setFloatingBriefingOpen(nextOpen);
+      return nextOpen;
+    }
     const bridge = await resolveOrcaRendererBridge();
     const st = bridge.mainStore?.getState?.();
     if (!st) {
-      if (target === "explorer") fallbackRightSidebarTab = "explorer";
-      else if (target === "source-control") fallbackRightSidebarTab = "source-control";
-      else {
-        if (target === "briefing") unifiedVaultSubMode = "briefing";
-        else if (target === "history") unifiedVaultSubMode = "history";
-        else if (unifiedVaultSubMode === "history") unifiedVaultSubMode = "workflow";
-        fallbackRightSidebarTab = toggle && fallbackRightSidebarTab === "vault" ? "" : "vault";
-      }
+      fallbackRightSidebarTab = target;
       await syncVaultCommandDeckVisibility();
-      return Boolean(fallbackRightSidebarTab);
+      return true;
     }
     try {
       if (target === "explorer") {
@@ -15295,32 +13895,10 @@
           st.setRightSidebarOpen?.(true);
           st.setRightSidebarTab?.("explorer");
         }
-        await syncVaultCommandDeckVisibility();
-        return true;
-      }
-      if (target === "source-control") {
+      } else {
         st.setRightSidebarOpen?.(true);
         st.setRightSidebarTab?.("source-control");
-        await syncVaultCommandDeckVisibility();
-        return true;
       }
-      unifiedVaultSubMode = "briefing";
-      vaultSubModeHydrated = true;
-      try {
-        window.localStorage?.setItem(VAULT_SUBMODE_STORAGE_KEY, "briefing");
-      } catch {}
-      const hubTabId = resolveHubRightSidebarTabId();
-      const desiredTab = hubTabId || "vault";
-      const alreadyOnUnified =
-        st.rightSidebarOpen &&
-        (st.rightSidebarTab === "vault" || String(st.rightSidebarTab || "").includes("multi-harness-hub"));
-      if (toggle && alreadyOnUnified) {
-        st.setRightSidebarOpen?.(false);
-        await syncVaultCommandDeckVisibility();
-        return false;
-      }
-      st.setRightSidebarOpen?.(true);
-      st.setRightSidebarTab?.(desiredTab);
       await syncVaultCommandDeckVisibility();
       return true;
     } catch {
@@ -19682,6 +18260,7 @@
     act,
     sessKey,
     text = "",
+    displayText = "",
     attachedItems = [],
     targetHarness,
     modelObj,
@@ -19697,8 +18276,10 @@
     queueItemId = "",
   }) {
     const cleanText = String(text || "").trim();
+    const cleanDisplayText = String(displayText || "").trim();
     const attBlock = formatAttachmentsPromptSection(attachedItems);
     const fullPrompt = [cleanText, attBlock].filter(Boolean).join("\n\n");
+    const visibleUserBody = cleanDisplayText ? [cleanDisplayText, attBlock].filter(Boolean).join("\n\n") : fullPrompt;
     if (!fullPrompt) {
       ta?.focus();
       return false;
@@ -19715,7 +18296,7 @@
     if (!Array.isArray(act.turns)) act.turns = [];
     const userTurnObj = {
       role: "user",
-      body: fullPrompt,
+      body: visibleUserBody,
       ...(Array.isArray(attachedItems) && attachedItems.length > 0 ? { attachments: attachedItems } : {}),
       timestamp: new Date().toISOString(),
     };
@@ -19960,7 +18541,7 @@
           title: act.title || "",
           filePath: act.filePath || "",
           prompt: fullPrompt,
-          displayPrompt: fullPrompt,
+          displayPrompt: visibleUserBody,
           modelId: curModel.id,
           thinkingEffort: curEffort.id,
           fastMode: curFast,
@@ -19971,6 +18552,16 @@
       const startedMsg = Array.isArray(res?.messages)
         ? res.messages.find((m) => m && m.type === "inspectorTurnStarted")
         : null;
+      if (startedMsg?.naturalMemoryMerge?.mergedCount > 0) {
+        const nm = startedMsg.naturalMemoryMerge;
+        const vList = Array.isArray(nm.vendors) && nm.vendors.length > 0 ? nm.vendors.join(" / ") : "cross-vendor";
+        showTopToast(
+          L(
+            `\u2726 \u5df2\u5728\u5f53\u524d\u4f1a\u8bdd\u81ea\u52a8\u878d\u5408 ${nm.mergedCount} \u6761\u8de8\u6a21\u578b\u8bb0\u5fc6 (${vList})`,
+            `\u2726 Auto-merged ${nm.mergedCount} cross-vendor memory context(s) (${vList})`
+          )
+        );
+      }
       if (startedMsg?.naturalWorkflow?.stepCount > 0) {
         const nw = startedMsg.naturalWorkflow;
         showTopToast(
@@ -22691,10 +21282,7 @@
   function filterInternalSubagentRows() {
     for (const grpHdr of document.querySelectorAll('[data-right-sidebar-panel] [data-state], [data-right-sidebar-panel] button')) {
       const hdrTxt = String(grpHdr.textContent || "").trim();
-      if (
-        /\.multi-harness-hub\/Conversations|\.orca-preparing/i.test(hdrTxt) &&
-        !grpHdr.closest("#mhh-orca-fused-changes, #mhh-orca-fused-workflow")
-      ) {
+      if (/\.multi-harness-hub\/Conversations|\.orca-preparing/i.test(hdrTxt)) {
         const container = grpHdr.closest("[data-state]") || grpHdr;
         if (container instanceof HTMLElement) {
           container.dataset.mhhSubagentHidden = "1";
@@ -24511,19 +23099,7 @@
         hubActiveInspectorSessionKeys = new Set(meta.activeInspectorSessionKeys.map(String));
       }
       if (meta.paperSignal && meta.paperSignal.id) {
-        if (!initialMetaHydrated) {
-          lastHandledPaperSignalId = meta.paperSignal.id;
-        } else if (meta.paperSignal.id !== lastHandledPaperSignalId) {
-          lastHandledPaperSignalId = meta.paperSignal.id;
-          executeHostDomAction({
-            kind: "openPapersWithCodeInOrca",
-            url: meta.paperSignal.papersWithCodeUrl,
-            title: meta.paperSignal.title,
-            query: meta.paperSignal.query,
-            prompt: meta.paperSignal.prompt,
-            autoSend: false,
-          });
-        }
+        lastHandledPaperSignalId = meta.paperSignal.id;
       }
 
       // [ZH] 跨端删除会话同步：若某条会话已在 VS Code、终端或本窗口删除，自动回收缓存并优雅关闭已失效的对话舞台
@@ -24584,19 +23160,126 @@
     } catch {}
   }
 
+  // [ZH] 智能精读直达当前主工作区对话：论文携带 Papers with Code 检索档案结构化带读，非论文/Substack 直接发入现成对话总结精读（零剪贴板复制、零外跳 GitHub 页）
+  // [EN] Deliver Deep Read directly into the active center-stage conversation (Papers with Code dossier lecture for papers; in-session summary for articles/Substack)
+  async function deliverDeepReadPromptToMainStage(act) {
+    if (!act || !act.prompt) return false;
+    setFloatingBriefingOpen(false);
+    if (isOrcaWorkspaceBoardOpen()) {
+      await returnToOrcaWorkspacesSurface({ closeBoardIfOpen: true });
+      mountSurfacesIntoOrcaDom();
+    }
+
+    const attItems = Array.isArray(act.attachmentPaths)
+      ? act.attachmentPaths
+          .filter(Boolean)
+          .map((fp) => ({
+            path: String(fp),
+            name: String(fp).split("/").pop() || "Paper",
+            isDirectory: false,
+          }))
+      : [];
+
+    const dispatchToOpenInspector = () => {
+      if (threadInspector.hidden || !activeInspectedConversation) return false;
+      const curAct = activeInspectedConversation;
+      const sessKey = `${curAct.harness}:${curAct.sessionId}`;
+      const stream = threadInspector.querySelector(".mhh-ti-stream");
+      const liveHud = threadInspector.querySelector(".mhh-ti-live-hud");
+      const sendBtn = threadInspector.querySelector(".mhh-ti-send-btn");
+      const stopBtn = threadInspector.querySelector(".mhh-ti-stop-btn");
+      const ta = threadInspector.querySelector(".mhh-ti-textarea");
+      const tH = globalChosenHarness || curAct.harness || "antigravity";
+      if (!stream || !liveHud) return false;
+      if (act.autoSend === false) {
+        if (ta) {
+          ta.value = act.prompt;
+          ta.focus();
+          ta.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return true;
+      }
+      void dispatchInPlaceInspectorTurn({
+        act: curAct,
+        sessKey,
+        text: act.prompt,
+        displayText: act.displayPrompt || "",
+        attachedItems: attItems,
+        targetHarness: tH,
+        modelObj: resolveCurrentVendorModel(tH),
+        effortObj: resolveCurrentVendorEffort(tH),
+        fastMode: isCurrentVendorFast(tH),
+        stream,
+        liveHud,
+        sendBtn,
+        stopBtn,
+        ta,
+      });
+      return true;
+    };
+
+    if (dispatchToOpenInspector()) return true;
+
+    // 若当前尚未打开某个具体会话，自动在主工作区打开当前焦点项目（或最近活跃项目）的现成对话并立即发送精读
+    const focusProj =
+      hubProjectsMeta.find((p) => p.id === hubFocusedProjectId && Array.isArray(p.sessions) && p.sessions.length > 0) ||
+      hubProjectsMeta.find(
+        (p) =>
+          p.path &&
+          hubFocusedProjectPath &&
+          normalizePosix(p.path) === normalizePosix(hubFocusedProjectPath) &&
+          Array.isArray(p.sessions) &&
+          p.sessions.length > 0
+      ) ||
+      hubProjectsMeta.find((p) => Array.isArray(p.sessions) && p.sessions.length > 0) ||
+      null;
+    const candidateSession = focusProj?.sessions?.[0] || hubStandaloneSessions?.[0] || null;
+    if (candidateSession) {
+      openSessionInStageByRecord(candidateSession, focusProj?.path || candidateSession.projectPath || "");
+      await new Promise((r) => window.setTimeout(r, 90));
+      if (dispatchToOpenInspector()) return true;
+    }
+
+    // 兜底：若本机尚无任何历史对话，直接填入并发送至 Orca 主界面原生对话输入框
+    const stage = document.querySelector("[data-app-page-column]");
+    const ed = stage ? findNativeChatEditableInStage(stage) : null;
+    if (ed) {
+      ed.focus();
+      if ("value" in ed) {
+        const proto = ed instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(ed, act.prompt);
+        else ed.value = act.prompt;
+        ed.dispatchEvent(new Event("input", { bubbles: true }));
+      } else {
+        ed.textContent = act.prompt;
+        ed.dispatchEvent(new InputEvent("input", { bubbles: true, data: act.prompt }));
+      }
+      if (act.autoSend !== false) {
+        window.setTimeout(() => {
+          ed.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })
+          );
+        }, 45);
+      }
+      return true;
+    }
+    return false;
+  }
+
   let lastActionDedupSig = "";
   let lastActionDedupAt = 0;
 
   function executeHostDomAction(act) {
     if (!act || typeof act !== "object") return;
-    const sig = `${act.kind}:${act.projectId || ""}:${act.sessionId || ""}:${act.filePath || ""}:${act.workspaceId || ""}`;
+    const sig = `${act.kind}:${act.projectId || ""}:${act.sessionId || ""}:${act.filePath || ""}:${act.workspaceId || ""}:${act.title || ""}`;
     const now = Date.now();
     if (sig === lastActionDedupSig && now - lastActionDedupAt < 180) return;
     lastActionDedupSig = sig;
     lastActionDedupAt = now;
 
-    if (act.kind === "openCenterDeck") {
-      void syncOrcaRightSidebar("nexus");
+    if (act.kind === "openCenterDeck" || act.kind === "toggleFloatingBriefing") {
+      setFloatingBriefingOpen(act.kind === "toggleFloatingBriefing" ? !floatingBriefingOpen : true);
     } else if (act.kind === "selectProjectInOrca") {
       if (act.leadConversation?.harness && act.leadConversation?.sessionId) {
         setSingleActiveNav("session", `${act.leadConversation.harness}:${act.leadConversation.sessionId}`, {
@@ -24642,47 +23325,8 @@
         gitStatus: act.gitStatus || "",
         workspaceId: act.workspaceId || "",
       });
-    } else if (act.kind === "openPapersWithCodeInOrca") {
-      const targetUrl = String(act.url || "https://paperswithcode.co").trim();
-      void resolveOrcaRendererBridge().then((b) => {
-        try {
-          const st = b.mainStore?.getState?.();
-          if (st) {
-            if (typeof st.createBrowserTab === "function") {
-              st.createBrowserTab(st.activeWorktreeId || undefined, targetUrl);
-            } else if (typeof st.openBrowserTab === "function") {
-              st.openBrowserTab(targetUrl);
-            }
-          }
-        } catch {}
-      });
-      if (act.autoSend && act.prompt && !threadInspector.hidden && activeInspectedConversation) {
-        const curAct = activeInspectedConversation;
-        const sessKey = `${curAct.harness}:${curAct.sessionId}`;
-        const stream = threadInspector.querySelector(".mhh-ti-stream");
-        const liveHud = threadInspector.querySelector(".mhh-ti-live-hud");
-        const sendBtn = threadInspector.querySelector(".mhh-ti-send-btn");
-        const stopBtn = threadInspector.querySelector(".mhh-ti-stop-btn");
-        const ta = threadInspector.querySelector(".mhh-ti-textarea");
-        const tH = globalChosenHarness || curAct.harness || "antigravity";
-        if (stream && liveHud) {
-          void dispatchInPlaceInspectorTurn({
-            act: curAct,
-            sessKey,
-            text: act.prompt,
-            attachedItems: [],
-            targetHarness: tH,
-            modelObj: resolveCurrentVendorModel(tH),
-            effortObj: resolveCurrentVendorEffort(tH),
-            fastMode: isCurrentVendorFast(tH),
-            stream,
-            liveHud,
-            sendBtn,
-            stopBtn,
-            ta,
-          });
-        }
-      }
+    } else if (act.kind === "deliverDeepReadToStage" || act.kind === "openPapersWithCodeInOrca") {
+      void deliverDeepReadPromptToMainStage(act);
     } else if (act.kind === "sessionDeletedInOrca") {
       const removedKey = act.sessionKey || (act.harness && act.sessionId ? `${act.harness}:${act.sessionId}` : "");
       const bareSid = String(act.bareSessionId || act.sessionId || "").replace(/^orca-/, "");
@@ -25597,7 +24241,80 @@
     }
   }
 
-  // 监听面板消息（全窗口模态框、0ms 直通 DOM 动作、右栏看板联动、外部链接、全局快捷键）
+  // [ZH] 鼠标滑至主界面右边缘自动丝滑弹出悬浮简报抽屉（避让右上原生按钮、顶栏与底栏，离开抽屉自动柔滑收起）
+  // [EN] Right-edge hover sensor for silky floating Briefing drawer auto-open & auto-retract
+  function onWindowPointerMoveForBriefing(ev) {
+    if (disposed || ev.buttons !== 0) return;
+    if (!omniBackdropEl.hidden || !topModalRoot.hidden || !contextMenuEl.hidden) return;
+    const winW = window.innerWidth || 0;
+    const winH = window.innerHeight || 0;
+    if (winW < 420 || ev.clientY < 40 || ev.clientY > winH - 28) {
+      if (!floatingBriefingOpen) {
+        briefingEdgeCue.classList.remove("is-armed");
+        if (briefingHoverOpenTimer) {
+          window.clearTimeout(briefingHoverOpenTimer);
+          briefingHoverOpenTimer = 0;
+        }
+      }
+      return;
+    }
+
+    if (floatingBriefingOpen) {
+      const drawerLeft = Math.max(16, winW - 434);
+      if (ev.clientX < drawerLeft - 32 && !isPointerInsideBriefingDrawer && !briefingInputFocused) {
+        if (!briefingAutoCloseTimer) scheduleFloatingBriefingAutoClose(220);
+      }
+      return;
+    }
+
+    const tgt = ev.target instanceof Element ? ev.target : null;
+    if (tgt && tgt.closest("[data-activity-item-id]")) {
+      briefingEdgeCue.classList.remove("is-armed");
+      if (briefingHoverOpenTimer) {
+        window.clearTimeout(briefingHoverOpenTimer);
+        briefingHoverOpenTimer = 0;
+      }
+      return;
+    }
+
+    let inRightTriggerZone = ev.clientX >= winW - 14;
+    if (!inRightTriggerZone) {
+      const rightPanelCol = document.querySelector("[data-right-sidebar-panel-column]");
+      const rightPanelOpen = Boolean(
+        rightPanelCol && rightPanelCol.getBoundingClientRect().width > 40
+      );
+      if (!rightPanelOpen) {
+        const stageCol = document.querySelector("[data-app-page-column]");
+        if (stageCol) {
+          const sr = stageCol.getBoundingClientRect();
+          if (sr.width > 180 && ev.clientX >= sr.right - 12 && ev.clientX <= sr.right + 16) {
+            inRightTriggerZone = true;
+          }
+        }
+      }
+    }
+
+    if (inRightTriggerZone) {
+      briefingEdgeCue.classList.add("is-armed");
+      if (!briefingHoverOpenTimer) {
+        briefingHoverOpenTimer = window.setTimeout(() => {
+          briefingHoverOpenTimer = 0;
+          if (!disposed && !floatingBriefingOpen) {
+            setFloatingBriefingOpen(true);
+          }
+        }, 95);
+      }
+    } else {
+      briefingEdgeCue.classList.remove("is-armed");
+      if (briefingHoverOpenTimer) {
+        window.clearTimeout(briefingHoverOpenTimer);
+        briefingHoverOpenTimer = 0;
+      }
+    }
+  }
+  window.addEventListener("pointermove", onWindowPointerMoveForBriefing, { passive: true });
+
+  // 监听面板消息（全窗口模态框、0ms 直通 DOM 动作、悬浮简报输入焦点、外部链接、全局快捷键）
   function onWindowMessage(ev) {
     const d = ev.data;
     if (!d || typeof d !== "object" || d.token !== TOKEN) return;
@@ -25605,10 +24322,12 @@
       renderTopModal(d.spec, d.surface || "sidebar", d.channel || "hub.sidebarMessage");
     } else if (d.type === "mhh:domAction" && d.action) {
       executeHostDomAction(d.action);
+    } else if (d.type === "mhh:briefingInputFocus") {
+      briefingInputFocused = Boolean(d.focused);
     } else if (d.type === "mhh:openCenterDeck") {
-      void syncOrcaRightSidebar("nexus");
+      setFloatingBriefingOpen(true);
     } else if (d.type === "mhh:toggleCenterDeck") {
-      executeUiHotkeyAction("toggleNexusPanel");
+      setFloatingBriefingOpen(!floatingBriefingOpen);
     } else if (d.type === "mhh:toggleSidebarPeek") {
       executeUiHotkeyAction("toggleSidebarPeek");
     } else if (d.type === "mhh:openExternal" && typeof d.url === "string" && /^https?:\/\//i.test(d.url)) {
@@ -25617,7 +24336,7 @@
   }
   window.addEventListener("message", onWindowMessage);
 
-  // 监听顶层键盘快捷键（⌥⌘H 切换右栏 Nexus 看板，⌥⌘P 全局速切，⌥⌘B 左栏原生透视，Esc 退出浮层/对话检视器）
+  // 监听顶层键盘快捷键（⌥⌘H 切换右侧悬浮简报，⌥⌘P 全局速搜，⌥⌘B 左栏原生透视，Esc 退出浮层/对话检视器）
   function onWindowKeydown(ev) {
     if (ev.key === "Escape") {
       // 中文/日韩输入法组词期间按 Esc 仅用于取消拼音候选串，严禁误杀运行中任务或关闭对话舞台
@@ -25626,6 +24345,12 @@
         ev.preventDefault();
         ev.stopPropagation();
         closeLocalIntelligenceOmniSpotlight();
+        return;
+      }
+      if (floatingBriefingOpen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setFloatingBriefingOpen(false);
         return;
       }
       if (voiceRuntime.listening || voiceRuntime.speaking || voiceRuntime.statusHint) {
@@ -25972,12 +24697,8 @@
     for (const pm of document.querySelectorAll(".mhh-ti-plus-menu:not([hidden])")) {
       if (!t.closest(".mhh-ti-plus-menu, .mhh-ti-attach-plus")) pm.hidden = true;
     }
-    const vaultActBtn = t.closest('[data-activity-item-id="vault"]');
-    if (vaultActBtn && unifiedVaultSubMode !== "history") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      void syncOrcaRightSidebar(unifiedVaultSubMode === "briefing" ? "briefing" : "nexus", { toggle: true });
-      return;
+    if (floatingBriefingOpen && !t.closest("#mhh-orca-vault-deck")) {
+      setFloatingBriefingOpen(false);
     }
     if (t.closest("[data-activity-item-id]")) {
       setTimeout(() => {
@@ -25986,7 +24707,7 @@
     }
     if (
       t.closest(
-        "#mhh-orca-unified-tree, #mhh-orca-fused-workflow, #mhh-orca-fused-changes, #mhh-orca-right-terminal-dock, .mhh-native-term-toggle, #mhh-orca-vault-deck, #mhh-orca-explorer-session-drawer, #mhh-orca-model-effort-popover, #mhh-orca-turn-diff-hover-card, .mhh-native-composer-hub-pill, .mhh-voice-cluster, #mhh-orca-thread-inspector, #mhh-orca-top-modal-root, #mhh-orca-context-menu"
+        "#mhh-orca-unified-tree, #mhh-orca-right-terminal-dock, .mhh-native-term-toggle, #mhh-orca-vault-deck, #mhh-orca-explorer-session-drawer, #mhh-orca-model-effort-popover, #mhh-orca-turn-diff-hover-card, .mhh-native-composer-hub-pill, .mhh-voice-cluster, #mhh-orca-thread-inspector, #mhh-orca-top-modal-root, #mhh-orca-context-menu"
       )
     ) {
       return;
@@ -26286,6 +25007,9 @@
     window.__MHH_ORCA_PRISM_ACTIVE__ = ACTIVE_INSTANCE_KEY;
     fileMetaCache.clear();
     connectDaemonEventSource();
+    if (vaultFrame.dataset.loadedEndpoint) {
+      ensureFloatingBriefingFrameLoaded({ forceReload: true });
+    }
     for (const img of document.querySelectorAll("img[data-mhh-local-img-path]")) {
       if (img instanceof HTMLImageElement && img.dataset.mhhHasInlineData !== "1") {
         const p = img.dataset.mhhLocalImgPath || "";
@@ -26341,6 +25065,8 @@
     revealActiveItemInUnifiedSidebar,
     restoreStageOnInitialHydration,
     restoreSuspendedInspectorIfEligible,
+    setFloatingBriefingOpen,
+    deliverDeepReadPromptToMainStage,
     setRightDockedTerminalOpen,
     populateLiveExecutionHud,
     openFileInSessionSplitPane,
@@ -26443,6 +25169,7 @@
     domObserver.disconnect();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("message", onWindowMessage);
+    window.removeEventListener("pointermove", onWindowPointerMoveForBriefing);
     window.removeEventListener("keydown", onWindowKeydown, true);
     window.removeEventListener("click", onWindowClickCapture, true);
     window.removeEventListener("scroll", onWindowScrollCapture, { capture: true });
@@ -26498,14 +25225,13 @@
     for (const p of document.querySelectorAll(".mhh-wb-workflow-pill, .mhh-wb-inline-wf, #mhh-orca-wb-workflow-ribbon, #mhh-orca-wb-flow-popover, #mhh-orca-vault-segbar, .mhh-native-composer-hub-pill, .mhh-native-term-toggle, .mhh-native-pop-relay-btn, .mhh-radix-symbiotic-sep, .mhh-radix-symbiotic-item, .mhh-voice-cluster, [data-mhh-rail-proxy], #mhh-orca-native-vault-strip, #mhh-orca-header-omni-btn")) {
       p.remove();
     }
+    clearBriefingTimers();
     closeLocalIntelligenceOmniSpotlight();
     omniBackdropEl.remove();
     voiceHudPill.remove();
     unifiedTree.remove();
-    fusedWorkflowStrip.remove();
-    fusedChangesPanel.remove();
-    fusedVitalityPanel.remove();
     explorerSessionDrawer.remove();
+    briefingEdgeCue.remove();
     vaultDeck.remove();
     rightTerminalDock.remove();
     for (const rwEl of document.querySelectorAll("[data-mhh-rewritten-unknown]")) {

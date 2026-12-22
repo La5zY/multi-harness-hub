@@ -57,8 +57,8 @@ function warnMissingCss(fp) {
 function parseCliArgs(argv) {
   const opts = {
     yes: false,
-    // 默认开启全套自动明暗毛玻璃主题，确保所有用户开箱视觉效果 100% 一致（可用 --no-glass 关闭）
-    withGlass: true,
+    // 默认绝不强改用户的编辑器配色主题（Liquid Glass 现已拆分为独立主题插件）
+    withGlass: false,
     syncMcp: false,
     doctor: false,
     dryRun: false,
