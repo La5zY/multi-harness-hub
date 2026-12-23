@@ -17,7 +17,10 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
-const { installOrcaPluginLocally } = require("../../scripts/build-orca-plugin");
+const {
+  installOrcaPluginLocally,
+  detectActiveAgentTurnOnHost,
+} = require("../../scripts/build-orca-plugin");
 const {
   resolveOrcaUserDataDir,
   readOrcaDevToolsPortInfo,
@@ -95,7 +98,26 @@ function isOwnedPrismDaemonProcess(pid) {
   }
 }
 
-function stopRunningDaemon(baseHome = HOME) {
+function isPidInCurrentAncestorChain(targetPid) {
+  const want = Number(targetPid);
+  if (!Number.isInteger(want) || want <= 1 || process.platform === "win32") return false;
+  let cur = process.pid;
+  for (let hops = 0; hops < 12 && cur > 1; hops += 1) {
+    if (cur === want) return true;
+    try {
+      const out = execFileSync("/bin/ps", ["-p", String(cur), "-o", "ppid="], {
+        encoding: "utf8",
+        timeout: 1200,
+      }).trim();
+      cur = Number(out) || 0;
+    } catch {
+      break;
+    }
+  }
+  return false;
+}
+
+function stopRunningDaemon(baseHome = HOME, { forceKillEvenIfBusy = false } = {}) {
   const stateDir = resolvePrismStateDir(baseHome);
   const pidFile = path.join(stateDir, "daemon.pid");
   if (!fs.existsSync(pidFile)) return false;
@@ -105,9 +127,14 @@ function stopRunningDaemon(baseHome = HOME) {
       // 由 Orca 扩展宿主自身托管的嵌入式 Prism，不在此强杀插件宿主进程
       return false;
     }
-    if (rec?.pid && isOwnedPrismDaemonProcess(Number(rec.pid))) {
+    const targetPid = Number(rec?.pid) || 0;
+    if (!forceKillEvenIfBusy && targetPid > 1 && isPidInCurrentAncestorChain(targetPid)) {
+      // 当前部署命令本身由守护进程子链发起：严禁自杀中断运行中对话
+      return false;
+    }
+    if (targetPid > 1 && isOwnedPrismDaemonProcess(targetPid)) {
       try {
-        process.kill(rec.pid, "SIGTERM");
+        process.kill(targetPid, "SIGTERM");
       } catch {}
     }
   } catch {}
@@ -488,29 +515,12 @@ async function deployOrcaPrism({
   const preDeployRec = readDaemonPidRecord(baseHome);
   const preEmbeddedPid = preDeployRec?.owner === "embedded-plugin" ? Number(preDeployRec.pid) || 0 : 0;
   const preDeployStartedAt = Number(preDeployRec?.startedAt) || 0;
-  stopRunningDaemon(baseHome);
-  const pluginRes = installOrcaPluginLocally({ baseHome });
-  let requestedPluginRestart = false;
-  const initialPortInfo = readOrcaDevToolsPortInfo(resolveOrcaUserDataDir(baseHome), baseHome);
-  if (baseHome === HOME && !process.env.NODE_TEST_CONTEXT && (preEmbeddedPid > 0 || initialPortInfo?.port)) {
-    const orcaBin =
-      (process.platform === "linux" ? findBinary("orca-ide") : findBinary("orca")) ||
-      (fs.existsSync("/Applications/Orca.app/Contents/Resources/bin/orca")
-        ? "/Applications/Orca.app/Contents/Resources/bin/orca"
-        : "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/bin/orca");
-    if (orcaBin && fs.existsSync(orcaBin)) {
-      for (const pluginKey of ["local.multi-harness-hub", "la5zy.multi-harness-hub", "open-harness.multi-harness-hub"]) {
-        try {
-          execFileSync(orcaBin, ["plugin", "restart", pluginKey], {
-            stdio: "ignore",
-            timeout: 4000,
-          });
-          requestedPluginRestart = true;
-          break;
-        } catch {}
-      }
-    }
+  const hasLiveTurn = !process.env.NODE_TEST_CONTEXT && detectActiveAgentTurnOnHost(baseHome);
+  if (!hasLiveTurn) {
+    stopRunningDaemon(baseHome);
   }
+  const pluginRes = installOrcaPluginLocally({ baseHome });
+  const requestedPluginRestart = Boolean(pluginRes.installedInExtensions && !pluginRes.deferredUntilIdle);
   const rustCoreRes =
     baseHome === HOME ? await ensureRustCoreDaemon({ baseHome }).catch(() => ({ ok: false })) : { ok: false };
   const launcherPath = buildMacLauncherAppBundle({ baseHome, customDir: customLauncherDir });
@@ -528,9 +538,9 @@ async function deployOrcaPrism({
     { defaultMode: 0o600 }
   );
 
-  // 若检测到当前正在运行未开启 CDP 的裸 Orca，直接通过独立 launchd 重开器在 1 秒内无损重开并挂载
+  // 若检测到当前正在运行未开启 CDP 的裸 Orca，仅在无活跃运行中对话时通过独立 launchd 重开器无损重开（严禁在对话运行中重开 Orca！）
   let relaunchedBare = false;
-  if (process.platform === "darwin" && baseHome === HOME && relaunchBareOrca) {
+  if (process.platform === "darwin" && baseHome === HOME && relaunchBareOrca && !hasLiveTurn) {
     const bare = await detectBareOrcaMainProcessAsync();
     if (bare?.pid) {
       const rel = await triggerDetachedOrcaRelaunch({

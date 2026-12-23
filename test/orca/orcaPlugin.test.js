@@ -5547,4 +5547,193 @@ test("v2.8.6 global code review: image-only user turns, Rust depth>7 sibling sea
   assert.match(prismClientSrc, /\.mhh-vault-slide-track\s*\{[\s\S]*?border-right:\s*0;/);
   assert.match(nexusDashSrc, /hub-floating-scroll-pill/);
   assert.match(vsSidebarJs, /hub-floating-scroll-pill/);
+
+  // 13) v2.8.14 Zero-Interruption Detached Turn Supervisor: survives controller dispose / Orca restart / UI refresh & re-attaches by sessionKey
+  assert.match(prismClientSrc, /function mountReattachedDetachedStream\(/);
+  assert.match(prismClientSrc, /function startInspectorStreamFallbackPoller\(/);
+  if (process.platform !== "win32") {
+    const { readInspectorLiveRuns, readInspectorCompanionTurns } = require("../../src/core/companionTurnsStore");
+    const surviveHome = fs.mkdtempSync(path.join(os.tmpdir(), "mhh-survive-restart-"));
+    const fakeBinDir = path.join(surviveHome, "fake-bin");
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const fakeCodexPath = path.join(fakeBinDir, "codex");
+    fs.writeFileSync(
+      fakeCodexPath,
+      `#!/usr/bin/env node
+"use strict";
+const promptArg = process.argv[process.argv.length - 1] || "";
+const isLongAbortTest = promptArg.includes("LONG_ABORT_PROBE");
+console.log(JSON.stringify({ type: "thread.started", thread_id: "019c0000-1111-7222-8333-444455556666" }));
+setTimeout(() => {
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "reasoning", text: "Analyzing across Orca restart boundary..." } }));
+}, 40);
+setTimeout(() => {
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "cargo check" } }));
+}, 110);
+if (isLongAbortTest) {
+  setTimeout(() => process.exit(0), 15000);
+} else {
+  setTimeout(() => {
+    console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "SURVIVED_ORCA_RESTART_AND_HARNESS_REFRESH" } }));
+    process.exit(0);
+  }, 460);
+}
+`,
+      { mode: 0o755 }
+    );
+
+    try {
+      const codexSessDir = path.join(surviveHome, ".codex", "sessions", "2026", "12", "23");
+      fs.mkdirSync(codexSessDir, { recursive: true });
+      const sessUuid = "019c0000-1111-7222-8333-444455556666";
+      fs.writeFileSync(
+        path.join(codexSessDir, `rollout-2026-12-23T12-00-00-${sessUuid}.jsonl`),
+        JSON.stringify({
+          timestamp: "2026-12-23T04:00:00.000Z",
+          type: "session_meta",
+          payload: { id: sessUuid, cwd: surviveHome },
+        }) +
+          "\n" +
+          JSON.stringify({
+            timestamp: "2026-12-23T04:00:01.000Z",
+            type: "response_item",
+            payload: { role: "user", content: [{ type: "input_text", text: "Initial seed turn" }] },
+          }) +
+          "\n"
+      );
+
+      const mockHost = {
+        commands: { register() {} },
+        events: { on() {} },
+        statusBar: { update() {} },
+      };
+      const ctrlOpts = {
+        baseHome: surviveHome,
+        allowOrcaCli: false,
+        cliBinaryOverrides: { codex: fakeCodexPath },
+      };
+      const ctrl1 = createOrcaHubController(mockHost, ctrlOpts);
+      const startRes = await ctrl1.handleSidebarMessage({
+        type: "sendInspectorTurn",
+        requestId: "req-survive-restart-1",
+        sourceHarness: "codex",
+        sessionId: sessUuid,
+        targetHarness: "codex",
+        projectPath: surviveHome,
+        prompt: "Verify zero-drop survival across Orca restart",
+        displayPrompt: "Verify zero-drop survival across Orca restart",
+      });
+      const startedMsg = startRes.messages.find((m) => m.type === "inspectorTurnStarted");
+      assert.equal(startedMsg?.ok, true);
+
+      // Wait until the detached supervisor has streamed initial reasoning
+      let midPoll = null;
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((r) => setTimeout(r, 40));
+        const p = await ctrl1.handleSidebarMessage({
+          type: "pollInspectorTurn",
+          requestId: "req-survive-restart-1",
+        });
+        midPoll = p.messages.find((m) => m.type === "inspectorTurnStatus");
+        if (midPoll?.running && (midPoll?.snapshot?.thoughts?.length || 0) >= 1) break;
+      }
+      assert.equal(midPoll?.running, true, "Detached turn must be actively running mid-stream");
+
+      // Simulate Orca quitting / plugin worker tearing down RIGHT IN THE MIDDLE of the active conversation!
+      ctrl1.dispose();
+
+      const liveAfterDispose = readInspectorLiveRuns(surviveHome);
+      assert.ok(
+        liveAfterDispose[`codex:${sessUuid}`],
+        "Disposing Orca controller must NOT kill the detached turn or erase its live-run state"
+      );
+
+      // Boot a brand-new controller (simulating Orca reopening or plugin reloading while the turn is still in flight)
+      const ctrl2 = createOrcaHubController(mockHost, ctrlOpts);
+      const streamedOnCtrl2 = [];
+      ctrl2.subscribeBroadcast((ev, payload) => {
+        if (ev === "orca.inspectorStream") streamedOnCtrl2.push(payload);
+      });
+
+      assert.ok(
+        ctrl2.getActiveInspectorSessionKeys().includes(`codex:${sessUuid}`),
+        "Newly booted controller must immediately recognize the running detached conversation"
+      );
+
+      // Simulate UI refresh (`⌘R`) polling by `sessionKey` alone (without knowing `requestId`) & opening session
+      const reattachPoll = await ctrl2.handleSidebarMessage({
+        type: "pollInspectorTurn",
+        sessionKey: `codex:${sessUuid}`,
+      });
+      const reattachStatus = reattachPoll.messages.find((m) => m.type === "inspectorTurnStatus");
+      assert.equal(reattachStatus?.requestId, "req-survive-restart-1");
+      assert.ok(reattachStatus?.snapshot, "UI refresh must recover the live snapshot by sessionKey alone");
+
+      const openDuringRun = await ctrl2.handleSidebarMessage({
+        type: "openSession",
+        harness: "codex",
+        sessionId: sessUuid,
+        projectPath: surviveHome,
+      });
+      if (reattachStatus.running) {
+        assert.equal(openDuringRun.domAction?.inFlightTurn?.requestId, "req-survive-restart-1");
+      }
+
+      // Wait for the detached turn to complete cleanly under Controller #2
+      let finalStatus = null;
+      for (let i = 0; i < 35; i += 1) {
+        await new Promise((r) => setTimeout(r, 45));
+        const p = await ctrl2.handleSidebarMessage({
+          type: "pollInspectorTurn",
+          sessionKey: `codex:${sessUuid}`,
+        });
+        finalStatus = p.messages.find((m) => m.type === "inspectorTurnStatus");
+        if (finalStatus && !finalStatus.running && finalStatus.snapshot?.phase === "done") break;
+      }
+      assert.equal(finalStatus?.running, false);
+      assert.equal(finalStatus?.snapshot?.phase, "done");
+      assert.equal(finalStatus?.snapshot?.body, "SURVIVED_ORCA_RESTART_AND_HARNESS_REFRESH");
+      assert.ok(
+        streamedOnCtrl2.some((pkt) => pkt.phase === "done" && pkt.body === "SURVIVED_ORCA_RESTART_AND_HARNESS_REFRESH"),
+        "Re-adopted controller must broadcast completion SSE to the reconnected UI"
+      );
+
+      const persistedCompanions = readInspectorCompanionTurns("codex", sessUuid, surviveHome);
+      assert.ok(
+        persistedCompanions.some((t) => t.role === "assistant" && t.body === "SURVIVED_ORCA_RESTART_AND_HARNESS_REFRESH"),
+        "Detached turn supervisor must persist completed assistant turn on disk across host restarts"
+      );
+
+      // Verify explicit user Stop (`abortInspectorTurn`) still terminates a running detached turn immediately
+      await ctrl2.handleSidebarMessage({
+        type: "sendInspectorTurn",
+        requestId: "req-explicit-abort-1",
+        sourceHarness: "codex",
+        sessionId: sessUuid,
+        targetHarness: "codex",
+        projectPath: surviveHome,
+        prompt: "LONG_ABORT_PROBE",
+        displayPrompt: "LONG_ABORT_PROBE",
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      await ctrl2.handleSidebarMessage({
+        type: "abortInspectorTurn",
+        sessionKey: `codex:${sessUuid}`,
+      });
+      let afterAbort = null;
+      for (let i = 0; i < 25; i += 1) {
+        await new Promise((r) => setTimeout(r, 45));
+        const p = await ctrl2.handleSidebarMessage({
+          type: "pollInspectorTurn",
+          requestId: "req-explicit-abort-1",
+        });
+        afterAbort = p.messages.find((m) => m.type === "inspectorTurnStatus");
+        if (afterAbort && !afterAbort.running) break;
+      }
+      assert.equal(afterAbort?.running, false, "Explicit user Stop must terminate detached turn cleanly");
+      ctrl2.dispose();
+    } finally {
+      fs.rmSync(surviveHome, { recursive: true, force: true });
+    }
+  }
 });

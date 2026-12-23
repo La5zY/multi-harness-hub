@@ -39,6 +39,14 @@ const {
   setInspectorLiveRunState,
 } = require("../../src/core/companionTurnsStore");
 const {
+  parseCliStreamNdjsonLine,
+  readLiveTurnState,
+  listLiveTurnStates,
+  findLiveTurnState,
+  abortDetachedTurn,
+  spawnDetachedTurnSupervisor,
+} = require("./detachedTurnSupervisor");
+const {
   buildCrossHarnessBoard,
   buildVisualDashboardSnapshot,
   discoverMemoryNodes,
@@ -509,6 +517,32 @@ function ensureStandaloneMcpServerScript({ pluginRoot = "", baseHome = HOME } = 
     try {
       const destDir = path.join(baseHome, ".multi-harness-hub", "bin");
       const destPath = path.join(destDir, "hubMcpServer.cjs");
+      fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+      const srcText = fs.readFileSync(source, "utf8");
+      const curText = fs.existsSync(destPath) ? fs.readFileSync(destPath, "utf8") : "";
+      if (curText !== srcText) {
+        atomicWriteTextSync(destPath, srcText, { defaultMode: 0o700 });
+      }
+      return destPath;
+    } catch {
+      return source;
+    }
+  }
+  return source;
+}
+
+function ensureStandaloneTurnWorkerScript({ pluginRoot = "", baseHome = HOME } = {}) {
+  const candidates = [
+    pluginRoot ? path.join(pluginRoot, "runtime", "detachedTurnWorker.cjs") : "",
+    path.resolve(__dirname, "../runtime/detachedTurnWorker.cjs"),
+    path.resolve(__dirname, "./detachedTurnSupervisor.js"),
+  ].filter(Boolean);
+  const source = candidates.find((p) => fs.existsSync(p)) || "";
+  if (!source) return "";
+  if (source.endsWith(".cjs")) {
+    try {
+      const destDir = path.join(baseHome, ".multi-harness-hub", "bin");
+      const destPath = path.join(destDir, "detachedTurnWorker.cjs");
       fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
       const srcText = fs.readFileSync(source, "utf8");
       const curText = fs.existsSync(destPath) ? fs.readFileSync(destPath, "utf8") : "";
@@ -3298,6 +3332,13 @@ function createOrcaHubController(orca, options = {}) {
             workspaceId: matchedWs?.workspaceId || "",
             baseHome,
           });
+          const liveDetached = findLiveTurnState({
+            sessionKey: `${targetHarness}:${rawSid}`,
+            baseHome,
+          });
+          if (convAction && liveDetached?.running && liveDetached.snapshot) {
+            convAction.inFlightTurn = liveDetached.snapshot;
+          }
           const liveCard =
             [
               ...(snapBoard?.focusedProjectCards || []),
@@ -3936,6 +3977,10 @@ function createOrcaHubController(orca, options = {}) {
             sessionId: rawSid,
           };
         } else if (rawSid) {
+          const liveDetached = findLiveTurnState({
+            sessionKey: `${targetHarness}:${rawSid}`,
+            baseHome,
+          });
           // [ZH] 关键修复（Screenshot 2）：在 Prism 深度融合模式下点击会话只做零进程阅读/聚焦已打开聊天页，绝不调用 `terminal.focus` 创建或唤起终端进程
           // [EN] Critical fix (Screenshot 2): In embedded Prism mode, clicking a session never calls `terminal.focus` or spawns a terminal tab
           const liveMatch = !state.embeddedPrismActive
@@ -3980,7 +4025,7 @@ function createOrcaHubController(orca, options = {}) {
                 latestSummary: liveCard.latestSummary || liveCard.focusGoal || "",
               };
             }
-          } else if (state.embeddedPrismActive && !rawSid.startsWith("orca:")) {
+          } else if ((state.embeddedPrismActive || liveDetached?.running) && !rawSid.startsWith("orca:")) {
             const preloadedOrcaTurns = await readOrcaDomainSessionTurnsAsync(baseHome, rawSid);
             const fallbackPayload = buildOrcaConversationOpenPayload(
               {
@@ -4001,6 +4046,7 @@ function createOrcaHubController(orca, options = {}) {
               fallbackPayload &&
               (fallbackPayload.filePath ||
                 (fallbackPayload.turns && fallbackPayload.turns.length > 0) ||
+                liveDetached?.running ||
                 rawSid.startsWith("orca-"))
             ) {
               domAction = fallbackPayload;
@@ -4013,6 +4059,11 @@ function createOrcaHubController(orca, options = {}) {
               harness: targetHarness,
               sessionId: rawSid,
             };
+          }
+
+          // 若该会话当前有后台独立守护轮次正在运行（如刚经历 Orca 重启、插件热更新或界面刷新），直接在 Frame 1 附带实时流快照以实现 0ms 无缝重挂
+          if (domAction && domAction.kind === "openConversationInOrca" && liveDetached?.running && liveDetached.snapshot) {
+            domAction.inFlightTurn = liveDetached.snapshot;
           }
         }
 
@@ -4308,12 +4359,23 @@ function createOrcaHubController(orca, options = {}) {
 
       case "pollInspectorTurn": {
         const reqId = String(msg.requestId || "");
-        const snap = reqId ? recentInspectorSnapshots.get(reqId) || null : null;
+        const sessKey = String(msg.sessionKey || "");
+        syncDetachedTurnJournals();
+        const memSnap = reqId ? recentInspectorSnapshots.get(reqId) || null : null;
+        const memRunning = Boolean(reqId && activeInspectorRuns.has(reqId));
+        const diskState = findLiveTurnState({ requestId: reqId, sessionKey: sessKey, baseHome });
+        if (diskState?.requestId && diskState?.snapshot) {
+          recordInspectorSnapshot(diskState.requestId, diskState.snapshot);
+        }
+        const effectiveReqId = reqId || diskState?.requestId || "";
+        const effectiveRunning = Boolean(memRunning || diskState?.running);
+        const effectiveSnap = diskState?.snapshot || memSnap || null;
         outgoing.push({
           type: "inspectorTurnStatus",
-          requestId: reqId,
-          running: Boolean(reqId && activeInspectorRuns.has(reqId)),
-          snapshot: snap,
+          requestId: effectiveReqId,
+          sessionKey: sessKey || diskState?.sessionKey || "",
+          running: effectiveRunning,
+          snapshot: effectiveSnap,
         });
         break;
       }
@@ -4337,6 +4399,11 @@ function createOrcaHubController(orca, options = {}) {
             }
           }
         }
+        abortDetachedTurn({
+          requestId: reqId,
+          sessionKey: msg.sessionKey ? String(msg.sessionKey) : "",
+          baseHome,
+        });
         for (const sk of abortedSessionKeys) {
           const colon = sk.indexOf(":");
           if (colon > 0) {
@@ -4358,6 +4425,10 @@ function createOrcaHubController(orca, options = {}) {
             hasLiveBackendRun = true;
             break;
           }
+        }
+        if (!hasLiveBackendRun && targetSessKey) {
+          const diskLive = findLiveTurnState({ sessionKey: targetSessKey, baseHome });
+          if (diskLive?.running) hasLiveBackendRun = true;
         }
         const isResumableId = isSafeSessionId(srcSessionId) && !srcSessionId.startsWith("orca-");
         const externallyLocked = Boolean(
@@ -5278,6 +5349,63 @@ function createOrcaHubController(orca, options = {}) {
   const activeInspectorRuns = new Map();
   const recentInspectorSnapshots = new Map();
   const ephemeralInspectorSessionIds = new Set();
+  const watchedDetachedTurnSeqByReqId = new Map();
+  let detachedTurnsPollTimer = null;
+
+  function syncDetachedTurnJournals() {
+    if (state.disposed) return false;
+    const states = listLiveTurnStates(baseHome, { includeRecentDoneMs: 20_000 });
+    let anyRunning = false;
+    for (const st of states) {
+      if (!st || !st.requestId) continue;
+      if (st.running) anyRunning = true;
+      const prevSeq = watchedDetachedTurnSeqByReqId.get(st.requestId) || 0;
+      const curSeq = Number(st.seq) || 1;
+      if (curSeq <= prevSeq) continue;
+      watchedDetachedTurnSeqByReqId.set(st.requestId, curSeq);
+      if (st.mode === "parallelFork") {
+        if (!st.running || st.spawnedConversationId) {
+          invalidateAllCaches();
+          bumpState({
+            source: st.running ? "parallelForkSpawnedId" : "parallelForkCompleted",
+          });
+        }
+        continue;
+      }
+      if (st.snapshot) {
+        recordInspectorSnapshot(st.requestId, st.snapshot);
+        emitBroadcast("orca.inspectorStream", st.snapshot);
+      }
+      if (!st.running) {
+        invalidateAllCaches();
+        bumpState({ source: "inspectorTurnDone", sessionKey: st.sessionKey || "" });
+      }
+    }
+    if (watchedDetachedTurnSeqByReqId.size > 128) {
+      const liveIds = new Set(states.map((s) => s.requestId));
+      for (const k of Array.from(watchedDetachedTurnSeqByReqId.keys())) {
+        if (!liveIds.has(k)) watchedDetachedTurnSeqByReqId.delete(k);
+      }
+    }
+    return anyRunning;
+  }
+
+  function ensureDetachedTurnWatcherRunning() {
+    if (state.disposed || detachedTurnsPollTimer) return;
+    detachedTurnsPollTimer = setInterval(() => {
+      if (state.disposed) {
+        clearInterval(detachedTurnsPollTimer);
+        detachedTurnsPollTimer = null;
+        return;
+      }
+      const stillActive = syncDetachedTurnJournals();
+      if (!stillActive && detachedTurnsPollTimer) {
+        clearInterval(detachedTurnsPollTimer);
+        detachedTurnsPollTimer = null;
+      }
+    }, 90);
+    if (typeof detachedTurnsPollTimer.unref === "function") detachedTurnsPollTimer.unref();
+  }
 
   function recordInspectorSnapshot(requestId, snap) {
     if (!requestId || !snap) return;
@@ -5307,6 +5435,8 @@ function createOrcaHubController(orca, options = {}) {
   }
 
   function resolveHarnessCliBinary(targetHarness) {
+    const overrideBin = options?.cliBinaryOverrides?.[targetHarness];
+    if (overrideBin && fs.existsSync(overrideBin)) return overrideBin;
     try {
       const fromProvider = registry.get(targetHarness)?.resolveCliBinary?.(null);
       if (fromProvider && fs.existsSync(fromProvider)) return fromProvider;
@@ -5504,381 +5634,6 @@ function createOrcaHubController(orca, options = {}) {
     }
     args.push("--mode", agyExecMode, "--output-format", "stream-json", "-p", safePositionalPrompt);
     return args;
-  }
-
-  const STREAM_EDIT_TOOL_RE =
-    /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|create_file|delete_file|notebook_edit|str_replace_editor|file_change|apply_patch|edit|write)$/i;
-
-  function estimateStreamToolDiffDelta(toolName, params) {
-    if (!params || typeof params !== "object") return { added: 0, deleted: 0 };
-    let added = 0;
-    let deleted = 0;
-    const countPair = (oldText, newText) => {
-      const oldL = typeof oldText === "string" && oldText.length > 0 ? oldText.split(/\r?\n/) : [];
-      const newL = typeof newText === "string" && newText.length > 0 ? newText.split(/\r?\n/) : [];
-      let pre = 0;
-      const minLen = Math.min(oldL.length, newL.length);
-      while (pre < minLen && oldL[pre] === newL[pre]) pre += 1;
-      let suf = 0;
-      while (suf < minLen - pre && oldL[oldL.length - 1 - suf] === newL[newL.length - 1 - suf]) suf += 1;
-      deleted += Math.max(0, oldL.length - pre - suf);
-      added += Math.max(0, newL.length - pre - suf);
-    };
-    if (/^(?:write_file|create_file|write)$/i.test(toolName)) {
-      const c = params.Content ?? params.content ?? "";
-      if (typeof c === "string" && c.length > 0) added += c.split(/\r?\n/).length;
-      return { added, deleted };
-    }
-    if (Array.isArray(params.Edits)) {
-      for (const ed of params.Edits) {
-        if (ed && typeof ed === "object") countPair(ed.Target ?? ed.old_string, ed.Replacement ?? ed.new_string);
-      }
-    } else if (
-      typeof (params.Target ?? params.old_string) === "string" ||
-      typeof (params.Replacement ?? params.new_string) === "string"
-    ) {
-      countPair(params.Target ?? params.old_string ?? "", params.Replacement ?? params.new_string ?? "");
-    }
-    return { added, deleted };
-  }
-
-  function parseCliStreamNdjsonLine(line, acc) {
-    const trimmed = String(line || "").trim();
-    if (!trimmed) return false;
-    if (!trimmed.startsWith("{")) {
-      // Plain text line fallback when a CLI prints human output instead of NDJSON
-      if (!/^(?:⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|\s*$)/.test(trimmed)) {
-        acc.plainLines.push(trimmed);
-      }
-      return true;
-    }
-    let obj;
-    try {
-      obj = JSON.parse(trimmed);
-    } catch {
-      return false;
-    }
-    if (!obj || typeof obj !== "object") return false;
-    if (obj.type === "stream_event" && obj.event && typeof obj.event === "object") {
-      if (typeof obj.session_id === "string" && obj.session_id && !acc.spawnedConversationId) {
-        acc.spawnedConversationId = obj.session_id;
-      }
-      obj = obj.event;
-    }
-
-    const addThought = (txt) => {
-      const clean = String(txt || "").trim();
-      if (!clean) return;
-      if (acc.thoughts[acc.thoughts.length - 1] !== clean) acc.thoughts.push(clean);
-    };
-    const appendThoughtDelta = (delta) => {
-      const s = String(delta || "");
-      if (!s) return;
-      if (acc.thoughts.length === 0) acc.thoughts.push(s);
-      else acc.thoughts[acc.thoughts.length - 1] += s;
-    };
-    const addTool = (name, detail = "", filePath = "", rawParams = null) => {
-      const nm = String(name || "").trim();
-      if (!nm) return;
-      if (nm === "update_steps" && rawParams && Array.isArray(rawParams.steps)) {
-        acc.checklist = rawParams.steps
-          .filter((s) => s && typeof s.title === "string" && s.title.trim())
-          .map((s) => ({
-            title: s.title.trim(),
-            status: String(s.status || "pending").trim(),
-          }));
-        return;
-      }
-      if (nm === "update_focus" && rawParams && typeof rawParams.focus === "string" && rawParams.focus.trim()) {
-        acc.focus = rawParams.focus.trim().slice(0, 140);
-      }
-      const cleanFp = typeof filePath === "string" && filePath.trim().startsWith("/") ? filePath.trim() : "";
-      const cleanDetail = detail
-        ? String(detail).trim().slice(0, 80)
-        : cleanFp
-          ? path.basename(cleanFp).slice(0, 80)
-          : "";
-      const key = `${nm}::${cleanDetail}::${cleanFp}`;
-      if (!acc.toolKeys.has(key)) {
-        acc.toolKeys.add(key);
-        const rec = { name: nm };
-        if (cleanDetail) rec.detail = cleanDetail;
-        if (cleanFp) rec.filePath = cleanFp;
-        if (STREAM_EDIT_TOOL_RE.test(nm)) {
-          rec.isEdit = true;
-          const delta = estimateStreamToolDiffDelta(nm, rawParams);
-          if (delta.added > 0) rec.added = delta.added;
-          if (delta.deleted > 0) rec.deleted = delta.deleted;
-        }
-        acc.tools.push(rec);
-      }
-    };
-
-    if (typeof obj.conversation_id === "string" && obj.conversation_id) {
-      acc.spawnedConversationId = obj.conversation_id;
-    } else if (typeof obj.thread_id === "string" && obj.thread_id) {
-      acc.spawnedConversationId = obj.thread_id;
-    } else if (typeof obj.session_id === "string" && obj.session_id) {
-      acc.spawnedConversationId = obj.session_id;
-    }
-
-    // 0) Antigravity CLI (`agy --output-format stream-json`) `{"event":"init"|"step_update"|"result"}` protocol
-    if (typeof obj.event === "string") {
-      if (obj.event === "init") {
-        if (obj.conversation_id) acc.spawnedConversationId = obj.conversation_id;
-        return false;
-      }
-      if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
-        const su = obj.step_update;
-        if (su.conversation_id) acc.spawnedConversationId = su.conversation_id;
-        let touched = false;
-        if (typeof su.thinking_delta === "string" && su.thinking_delta) {
-          appendThoughtDelta(su.thinking_delta);
-          touched = true;
-        } else if (typeof su.thinking === "string" && su.thinking.trim()) {
-          addThought(su.thinking);
-          touched = true;
-        } else if (typeof su.thought === "string" && su.thought.trim()) {
-          addThought(su.thought);
-          touched = true;
-        } else if (typeof su.planner_response?.thinking === "string" && su.planner_response.thinking.trim()) {
-          addThought(su.planner_response.thinking);
-          touched = true;
-        } else if (typeof su.thought_summary === "string" && su.thought_summary.trim()) {
-          addThought(su.thought_summary);
-          touched = true;
-        } else if (typeof su.reasoning === "string" && su.reasoning.trim()) {
-          addThought(su.reasoning);
-          touched = true;
-        }
-        const stType = String(su.step_type || "").toLowerCase();
-        if (
-          (stType === "thinking" || stType === "planner_response") &&
-          typeof su.content === "string" &&
-          su.content.trim() &&
-          !su.text_delta &&
-          stType !== "agent_response"
-        ) {
-          if (stType === "thinking") {
-            addThought(su.content);
-            touched = true;
-          }
-        }
-        const toolName = su.tool_name || su.tool_info?.name || su.name || "";
-        if (toolName) {
-          const params = su.tool_info?.parameters || su.tool_args || {};
-          const rawFp =
-            params.Path || params.file_path || params.TargetFile || params.DirectoryPath || params.path || "";
-          const fpStr = typeof rawFp === "string" && rawFp.startsWith("/") ? rawFp : "";
-          const detailStr = fpStr
-            ? path.basename(fpStr)
-            : params.toolSummary || params.CommandLine || params.query || su.summary || "";
-          addTool(toolName, detailStr, fpStr, params);
-          touched = true;
-        }
-        if (Array.isArray(su.tool_calls)) {
-          for (const tc of su.tool_calls) {
-            const tcFp = tc?.args?.Path || tc?.args?.file_path || "";
-            addTool(
-              tc?.name,
-              tcFp && String(tcFp).startsWith("/") ? path.basename(String(tcFp)) : tc?.args?.toolSummary || "",
-              tcFp,
-              tc?.args || null
-            );
-            touched = true;
-          }
-        }
-        if (
-          stType &&
-          !["user_input", "agent_response", "thinking", "planner_response", "checkpoint", "system_message"].includes(stType) &&
-          !toolName
-        ) {
-          addTool(stType, su.summary || "");
-          touched = true;
-        }
-        if (typeof su.text_delta === "string" && su.text_delta) {
-          acc.streamedText += su.text_delta;
-          touched = true;
-        } else if (stType === "agent_response" && typeof su.content === "string" && su.content.trim()) {
-          acc.finalText = su.content.trim();
-          touched = true;
-        }
-        return touched;
-      }
-      if (obj.event === "result" && obj.result && typeof obj.result === "object") {
-        const res = obj.result;
-        if (res.conversation_id) acc.spawnedConversationId = res.conversation_id;
-        if (typeof res.response === "string" && res.response.trim()) {
-          acc.finalText = res.response.trim();
-        }
-        if ((res.status === "ERROR" || res.error) && res.error) {
-          acc.errorMessages.push(String(res.error));
-        }
-        return true;
-      }
-    }
-
-    // 1) Streaming delta & tool_use block events (Claude / Antigravity stream-json)
-    if (obj.type === "content_block_start" && obj.content_block?.type === "thinking") {
-      acc._newThinkingBlockPending = true;
-      if (typeof obj.content_block.thinking === "string" && obj.content_block.thinking.trim()) {
-        addThought(obj.content_block.thinking);
-        acc._newThinkingBlockPending = false;
-      }
-      return true;
-    }
-    if (
-      obj.type === "content_block_delta" ||
-      obj.type === "thinking_delta" ||
-      obj.type === "text_delta" ||
-      (obj.delta &&
-        typeof obj.delta === "object" &&
-        (typeof obj.delta.text === "string" || typeof obj.delta.thinking === "string"))
-    ) {
-      const d = obj.delta || obj;
-      const appendOrStartThought = (chunk) => {
-        if (acc._newThinkingBlockPending) {
-          acc._newThinkingBlockPending = false;
-          const s = String(chunk || "");
-          if (s) acc.thoughts.push(s);
-          return;
-        }
-        appendThoughtDelta(chunk);
-      };
-      if (d.type === "thinking_delta" && d.thinking) appendOrStartThought(d.thinking);
-      else if (d.type === "text_delta" && d.text) acc.streamedText += String(d.text);
-      else if (typeof d.text === "string") acc.streamedText += d.text;
-      else if (typeof d.thinking === "string") appendOrStartThought(d.thinking);
-      return true;
-    }
-    if (obj.type === "tool_use" || (obj.type === "content_block_start" && obj.content_block?.type === "tool_use")) {
-      const tb = obj.content_block || obj;
-      const rawFp = tb.input?.Path || tb.input?.file_path || tb.input?.path || "";
-      const fpStr = typeof rawFp === "string" && rawFp.startsWith("/") ? rawFp : "";
-      addTool(tb.name, fpStr ? path.basename(fpStr) : tb.input?.command || "", fpStr, tb.input || null);
-      return true;
-    }
-
-    // 2) Antigravity PLANNER_RESPONSE / assistant message blocks
-    if (obj.type === "PLANNER_RESPONSE") {
-      if (obj.thinking || obj.thought) addThought(obj.thinking || obj.thought);
-      if (Array.isArray(obj.tool_calls)) {
-        for (const tc of obj.tool_calls) {
-          const rawFp = tc?.args?.Path || tc?.args?.file_path || "";
-          const fpStr = typeof rawFp === "string" && rawFp.startsWith("/") ? rawFp : "";
-          addTool(tc?.name, fpStr ? path.basename(fpStr) : tc?.args?.toolSummary || "", fpStr, tc?.args || null);
-        }
-      }
-      if (typeof obj.content === "string" && obj.content.trim()) {
-        acc.finalText = obj.content.trim();
-      }
-      return true;
-    }
-
-    // 3) Claude stream-json assistant / result records
-    if ((obj.type === "assistant" || obj.message?.role === "assistant") && Array.isArray(obj.message?.content)) {
-      if (obj.is_api_error_message || obj.error) {
-        const errTxt = obj.message.content.map((b) => b?.text || "").join(" ").trim() || String(obj.error || "API error");
-        acc.errorMessages.push(errTxt);
-        acc.turnFailed = true;
-        return true;
-      }
-      const textParts = [];
-      for (const blk of obj.message.content) {
-        if (!blk) continue;
-        if (blk.type === "thinking" && blk.thinking) addThought(blk.thinking);
-        else if (blk.type === "tool_use" && blk.name) {
-          const rawFp = blk.input?.file_path || blk.input?.path || "";
-          const fpStr = typeof rawFp === "string" && rawFp.startsWith("/") ? rawFp : "";
-          addTool(blk.name, fpStr ? path.basename(fpStr) : blk.input?.command || "", fpStr);
-        } else if (blk.type === "text" && blk.text) {
-          textParts.push(String(blk.text));
-        }
-      }
-      if (textParts.length > 0) acc.finalText = textParts.join("\n\n").trim();
-      return true;
-    }
-    if (obj.type === "result") {
-      if (obj.is_error || (typeof obj.subtype === "string" && obj.subtype.startsWith("error"))) {
-        const errTxt = typeof obj.result === "string" && obj.result.trim() ? obj.result.trim() : String(obj.error || "Agent execution error");
-        acc.errorMessages.push(errTxt);
-        acc.turnFailed = true;
-        return true;
-      }
-      if (typeof obj.result === "string" && obj.result.trim()) {
-        acc.finalText = obj.result.trim();
-        return true;
-      }
-    }
-
-    // 4) Codex exec --json events
-    if ((obj.type === "item.completed" || obj.type === "item.updated" || obj.type === "item.started") && obj.item) {
-      const it = obj.item;
-      const itType = String(it.type || "").toLowerCase();
-      if (itType === "error") {
-        if (it.severity !== "warning" && (it.message || it.error)) {
-          acc.errorMessages.push(String(it.message || it.error?.message || it.error));
-        }
-        return false;
-      }
-      if (itType === "reasoning") {
-        const sumArr = Array.isArray(it.summary)
-          ? it.summary
-          : Array.isArray(it.summary_text)
-            ? it.summary_text
-            : Array.isArray(it.raw_content)
-              ? it.raw_content
-              : null;
-        if (sumArr) {
-          for (const s of sumArr) {
-            const st = typeof s === "string" ? s : typeof s?.text === "string" ? s.text : "";
-            if (st) addThought(st);
-          }
-        } else if (it.text) {
-          addThought(it.text);
-        }
-      } else if (itType === "agent_message" || itType === "agentmessage") {
-        if (typeof it.text === "string" && it.text.trim()) {
-          acc.finalText = it.text.trim();
-        } else if (Array.isArray(it.content)) {
-          const joined = it.content
-            .map((c) => (typeof c === "string" ? c : c?.text || ""))
-            .filter(Boolean)
-            .join("\n")
-            .trim();
-          if (joined) acc.finalText = joined;
-        }
-      } else if (itType === "command_execution" || itType === "commandexecution") {
-        const cmdStr = Array.isArray(it.command) ? it.command[2] || it.command.join(" ") : it.command;
-        if (cmdStr) addTool("shell", String(cmdStr));
-      } else if (itType === "file_change" || itType === "filechange") {
-        const fp = Array.isArray(it.changes) ? it.changes[0]?.path || "" : it.path || "";
-        addTool("file_change", fp ? path.basename(fp) : "", fp && String(fp).startsWith("/") ? fp : "");
-      } else if (itType === "mcp_tool_call" && it.tool) {
-        addTool(it.tool, it.server || "");
-      }
-      return true;
-    }
-    if (obj.type === "turn.failed") {
-      acc.turnFailed = true;
-      const errMsg = typeof obj.error === "string" ? obj.error : obj.error?.message || obj.message || "";
-      if (errMsg) acc.errorMessages.push(String(errMsg));
-      return true;
-    }
-    if (obj.msg && typeof obj.msg === "object") {
-      if (obj.msg.type === "agent_reasoning" && obj.msg.text) addThought(obj.msg.text);
-      else if (obj.msg.type === "agent_message" && obj.msg.message) acc.finalText = String(obj.msg.message).trim();
-      return true;
-    }
-    if (typeof obj.content === "string" && (obj.role === "assistant" || obj.type === "message")) {
-      acc.finalText = obj.content.trim();
-      return true;
-    }
-    if (obj.type === "error" || obj.error) {
-      const errMsg = typeof obj.error === "string" ? obj.error : obj.error?.message || obj.message || "";
-      if (errMsg) acc.errorMessages.push(String(errMsg));
-    }
-    return true;
   }
 
     // 预热当前打开会话的持久 stream-json 通道（用户阅读历史与打字期间后台静默完成语言服务与 MCP 握手，按下回车即享 ~38ms 极速响应）
@@ -6379,6 +6134,122 @@ function createOrcaHubController(orca, options = {}) {
     };
 
     const attachmentHints = extractPromptAttachmentHints(prompt, projectPath);
+
+    // [ZH] 真实生产环境（非单元测试注入的 `spawnInspectorProcess` 模拟句柄）：
+    //      统一通过完全脱离 Orca / VS Code 生命周期的独立守护子进程（`detachedTurnSupervisor`）执行，
+    //      确保重启 Orca、热更新插件或刷新界面均 100% 不中断正在运行的对话，并在重连后自动恢复实时流。
+    // [EN] Production path: delegate to IDE-independent detached turn supervisor (`setsid` + disk journal)
+    if (typeof options.spawnInspectorProcess !== "function") {
+      abortDetachedTurn({ sessionKey, baseHome });
+      const primaryPrompt = sameVendorUnlocked ? prompt : buildContextualPrompt();
+      const primaryBaseline = sameVendorUnlocked
+        ? countCurrentNativeTurnsForBaseline(targetHarness, sessionId, projectPath)
+        : 0;
+      const buildArgsFor = (directResume, pText, omitModel = false) =>
+        buildNonInteractiveCliArgs({
+          targetHarness,
+          spec,
+          sessionId,
+          allowDirectResume: directResume,
+          projectPath,
+          prompt: pText,
+          imagePaths: attachmentHints.imagePaths,
+          extraDirs: attachmentHints.extraDirs,
+          omitModelFlag: omitModel,
+          omitServiceTierFlag: omitModel,
+          permissionMode: resolvedPermMode,
+        });
+      const attempts = {
+        primary: {
+          allowDirectResume: sameVendorUnlocked,
+          baselineNativeTurns: primaryBaseline,
+          isFallbackAttempt: false,
+          omitModelFlag: false,
+          cliArgs: buildArgsFor(sameVendorUnlocked, primaryPrompt, false),
+        },
+        primaryNoModel: {
+          allowDirectResume: sameVendorUnlocked,
+          baselineNativeTurns: primaryBaseline,
+          isFallbackAttempt: false,
+          omitModelFlag: true,
+          cliArgs: buildArgsFor(sameVendorUnlocked, primaryPrompt, true),
+        },
+      };
+      if (sameVendorUnlocked) {
+        const ctxPrompt = buildContextualPrompt();
+        attempts.fallback = {
+          allowDirectResume: false,
+          baselineNativeTurns: 0,
+          isFallbackAttempt: true,
+          omitModelFlag: false,
+          cliArgs: buildArgsFor(false, ctxPrompt, false),
+        };
+        attempts.fallbackNoModel = {
+          allowDirectResume: false,
+          baselineNativeTurns: 0,
+          isFallbackAttempt: true,
+          omitModelFlag: true,
+          cliArgs: buildArgsFor(false, ctxPrompt, true),
+        };
+      }
+
+      const workerScriptPath = ensureStandaloneTurnWorkerScript({
+        pluginRoot: options.pluginRoot || "",
+        baseHome,
+      });
+      const spawned = spawnDetachedTurnSupervisor({
+        workerScriptPath,
+        baseHome,
+        jobSpec: {
+          mode: "inspectorTurn",
+          requestId,
+          sessionKey,
+          sourceHarness,
+          sessionId,
+          targetHarness,
+          harnessDisplayName: HARNESS_NAMES[targetHarness] || targetHarness,
+          projectPath,
+          cwd: resolvedSpawnCwd,
+          env: buildInspectorSpawnEnv(),
+          cliBin,
+          spec,
+          userBody,
+          userSubmittedIso,
+          turnStartedAtMs,
+          boundQueueItemId: cleanQueueItemId,
+          maxWallMs: MAX_INSPECTOR_TURN_WALL_MS,
+          attempts,
+        },
+      });
+      if (!spawned.ok) {
+        settleBoundQueueItem(false, spawned.error);
+        const errSnap = {
+          requestId,
+          sessionKey,
+          phase: "error",
+          targetHarness,
+          modelLabel: spec.modelLabel,
+          thinkingEffort: spec.thinkingEffort,
+          fastMode: spec.fastMode,
+          thoughts: [],
+          tools: [],
+          checklist: [],
+          focus: "",
+          body: "",
+          error: spawned.error,
+        };
+        recordInspectorSnapshot(requestId, errSnap);
+        emitBroadcast("orca.inspectorStream", errSnap);
+        return { ok: false, error: spawned.error, spec };
+      }
+      if (spawned.state?.snapshot) {
+        watchedDetachedTurnSeqByReqId.set(requestId, Number(spawned.state.seq) || 1);
+        recordInspectorSnapshot(requestId, spawned.state.snapshot);
+        emitBroadcast("orca.inspectorStream", spawned.state.snapshot);
+      }
+      ensureDetachedTurnWatcherRunning();
+      return { ok: true, requestId, spec, supervisorPid: spawned.supervisorPid };
+    }
 
     const runAttempt = (allowDirectResume, attemptOpts = {}) => {
       const {
@@ -6956,6 +6827,7 @@ function createOrcaHubController(orca, options = {}) {
         requestId,
         sessionKey,
         child,
+        isInProcessMock: typeof options.spawnInspectorProcess === "function",
         abort() {
           aborted = true;
           if (wallWatchdog) {
@@ -7187,6 +7059,45 @@ function createOrcaHubController(orca, options = {}) {
     const cwd = resolveExistingSpawnCwd(projectPath);
     const env = buildInspectorSpawnEnv();
 
+    if (typeof options.spawnInspectorProcess !== "function") {
+      const workerScriptPath = ensureStandaloneTurnWorkerScript({
+        pluginRoot: options.pluginRoot || "",
+        baseHome,
+      });
+      const spawned = spawnDetachedTurnSupervisor({
+        workerScriptPath,
+        baseHome,
+        jobSpec: {
+          mode: "parallelFork",
+          requestId,
+          sessionKey: `fork:${requestId}`,
+          targetHarness,
+          harnessDisplayName: HARNESS_NAMES[targetHarness] || targetHarness,
+          projectPath,
+          cwd,
+          env,
+          cliBin: bin,
+          cliArgs,
+          spec,
+          turnStartedAtMs: Date.now(),
+          maxWallMs: MAX_INSPECTOR_TURN_WALL_MS,
+        },
+      });
+      if (!spawned.ok) {
+        return { ok: false, requestId, error: spawned.error };
+      }
+      watchedDetachedTurnSeqByReqId.set(requestId, Number(spawned.state?.seq) || 1);
+      ensureDetachedTurnWatcherRunning();
+      return {
+        ok: true,
+        requestId,
+        targetHarness,
+        projectPath,
+        modelLabel: spec.modelLabel,
+        supervisorPid: spawned.supervisorPid,
+      };
+    }
+
     let child = null;
     const usePosixProcessGroup = process.platform !== "win32";
     try {
@@ -7290,8 +7201,29 @@ function createOrcaHubController(orca, options = {}) {
     };
   }
 
+  // 启动时自动认领本机仍在后台独立运行的对话轮次，确保其绑定的队列项绝不被重置为重复执行，并立即恢复实时流广播
+  let initialActiveDetachedIds = new Set();
   try {
-    reconcileInFlightPromptQueues({ baseHome });
+    const bootLiveStates = listLiveTurnStates(baseHome, { includeRecentDoneMs: 18_000 });
+    let anyBootRunning = false;
+    for (const st of bootLiveStates) {
+      if (!st || !st.requestId) continue;
+      if (st.snapshot && st.mode !== "parallelFork") {
+        recordInspectorSnapshot(st.requestId, st.snapshot);
+      }
+      watchedDetachedTurnSeqByReqId.set(st.requestId, Number(st.seq) || 1);
+      if (st.running) {
+        anyBootRunning = true;
+        initialActiveDetachedIds.add(st.requestId);
+      }
+    }
+    if (anyBootRunning) {
+      ensureDetachedTurnWatcherRunning();
+    }
+  } catch {}
+
+  try {
+    reconcileInFlightPromptQueues({ activeRequestIds: initialActiveDetachedIds, baseHome });
   } catch {}
 
   return {
@@ -7301,8 +7233,17 @@ function createOrcaHubController(orca, options = {}) {
     emitBroadcast,
     getSidebarCatalog,
     getRuntimeModelEffortState: () => readRuntimeModelEffortState(baseHome),
-    getActiveInspectorSessionKeys: () =>
-      [...new Set([...activeInspectorRuns.values()].map((r) => r?.sessionKey).filter(Boolean))],
+    getActiveInspectorSessionKeys: () => {
+      const keys = new Set([...activeInspectorRuns.values()].map((r) => r?.sessionKey).filter(Boolean));
+      try {
+        for (const st of listLiveTurnStates(baseHome, { includeRecentDoneMs: 0 })) {
+          if (st?.running && st.mode !== "parallelFork" && st.sessionKey) {
+            keys.add(st.sessionKey);
+          }
+        }
+      } catch {}
+      return [...keys];
+    },
     refreshOrcaPanes,
     refreshStatusBar,
     invalidateAllCaches,
@@ -7318,8 +7259,14 @@ function createOrcaHubController(orca, options = {}) {
     bumpState,
     dispose() {
       state.disposed = true;
+      if (detachedTurnsPollTimer) {
+        clearInterval(detachedTurnsPollTimer);
+        detachedTurnsPollTimer = null;
+      }
       releaseWarmInspectorPipes("");
+      // 仅回收单元测试内存模拟句柄；绝不在 Orca 退出/重启或插件热更新时强杀后台独立守护对话或清除其运行态账本！
       for (const entry of activeInspectorRuns.values()) {
+        if (!entry?.isInProcessMock) continue;
         try {
           if (entry?.sessionKey && entry.sessionKey.includes(":")) {
             const cIdx = entry.sessionKey.indexOf(":");

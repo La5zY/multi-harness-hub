@@ -19103,6 +19103,311 @@
     return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.9l5.1 2v3.8c0 3.2-2.1 5.6-5.1 6.5-3-0.9-5.1-3.3-5.1-6.5V3.9z"/></svg>`;
   }
 
+  function startInspectorStreamFallbackPoller(streamRecord, { initialOrigin = ORIGIN, initialToken = TOKEN } = {}) {
+    let curOrigin = initialOrigin || ORIGIN;
+    let curToken = initialToken || TOKEN;
+    let pollErrStreak = 0;
+    const pollIfNeeded = async () => {
+      if (disposed || streamRecord.finished) return;
+      const sseHealthy = Boolean(es && es.readyState === 1 && curOrigin === ORIGIN);
+      try {
+        let pRes = await invokeGatewayRpc(
+          "hub.sidebarMessage",
+          {
+            type: "pollInspectorTurn",
+            requestId: streamRecord.requestId,
+            sessionKey: streamRecord.sessKey,
+          },
+          "sidebar",
+          { silent: true, pinnedOrigin: curOrigin, pinnedToken: curToken }
+        );
+        // 若网关热重启切换了端口（ORIGIN 已更新），0ms 自动切换至新网关继续读取磁盘实时流，绝不中断正在进行的对话
+        if (!pRes && ORIGIN && ORIGIN !== curOrigin) {
+          curOrigin = ORIGIN;
+          curToken = TOKEN;
+          pRes = await invokeGatewayRpc(
+            "hub.sidebarMessage",
+            {
+              type: "pollInspectorTurn",
+              requestId: streamRecord.requestId,
+              sessionKey: streamRecord.sessKey,
+            },
+            "sidebar",
+            { silent: true, pinnedOrigin: curOrigin, pinnedToken: curToken }
+          );
+        }
+        if (!pRes) {
+          pollErrStreak += 1;
+          // 即使网关正在重启期间短暂不可达，放宽容忍窗口至 ~35s，确保插件/守护重启完成前绝不提前结算
+          if (pollErrStreak >= 24 && Date.now() - streamRecord.startedAt > 35000) {
+            streamRecord.settleOrphaned();
+            return;
+          }
+        } else {
+          pollErrStreak = 0;
+          const stMsg = Array.isArray(pRes?.messages)
+            ? pRes.messages.find((m) => m && m.type === "inspectorTurnStatus")
+            : null;
+          if (stMsg?.requestId && !streamRecord.requestId) {
+            streamRecord.requestId = stMsg.requestId;
+          }
+          if (stMsg?.snapshot && !streamRecord.finished) {
+            streamRecord.applyPacket(stMsg.snapshot);
+            if (stMsg.running === false && !streamRecord.finished) {
+              streamRecord.settleOrphaned();
+              return;
+            }
+          } else if (
+            stMsg &&
+            stMsg.running === false &&
+            !stMsg.snapshot &&
+            Date.now() - streamRecord.startedAt > 3200
+          ) {
+            streamRecord.settleOrphaned();
+            return;
+          }
+        }
+      } catch {
+        pollErrStreak += 1;
+      }
+      if (!streamRecord.finished) {
+        const nextDelay = pollErrStreak > 0 ? Math.min(2000, 320 * pollErrStreak) : sseHealthy ? 650 : 130;
+        window.setTimeout(pollIfNeeded, nextDelay);
+      }
+    };
+    window.setTimeout(pollIfNeeded, es && es.readyState === 1 ? 450 : 80);
+  }
+
+  // [ZH] 跨重启 / 界面刷新 / 热更新后的后台运行轮次无缝重挂器：从磁盘流快照在原地恢复用户消息与实时思维链/回复流及停止按钮绑定
+  // [EN] Re-attach an in-flight detached turn onto `#mhh-orca-thread-inspector` after Orca restart, window reload, or UI hot-swap
+  function mountReattachedDetachedStream({
+    snap,
+    act,
+    sessKey,
+    resolvedWorkspaceId = "",
+    stream,
+    liveHud,
+    sendBtn,
+    stopBtn,
+    ta,
+  }) {
+    if (!snap || !snap.requestId || !stream || !liveHud) return null;
+    const existing = activeInspectorStreamsBySessionKey.get(sessKey);
+    if (existing && !existing.finished) {
+      existing.rebindDom({ stream, liveHud, sendBtn, stopBtn, ta, act, resolvedWorkspaceId });
+      existing.applyPacket(snap);
+      return existing;
+    }
+
+    const requestId = String(snap.requestId);
+    const turnsArr = Array.isArray(act.turns) ? act.turns : (act.turns = []);
+    const cleanSnapUser = String(snap.userBody || "").trim();
+    const recentHasUser = cleanSnapUser
+      ? turnsArr
+          .slice(-3)
+          .some((t) => t && t.role === "user" && String(t.body || "").trim() === cleanSnapUser)
+      : true;
+
+    let userEl = null;
+    if (!recentHasUser && cleanSnapUser) {
+      const userTurnObj = {
+        role: "user",
+        body: cleanSnapUser,
+        timestamp: snap.userTimestamp || new Date().toISOString(),
+        _streamUserReqId: requestId,
+      };
+      turnsArr.push(userTurnObj);
+      userEl = createTurnDomElement(userTurnObj, act, resolvedWorkspaceId, {
+        isLatestTurn: false,
+        isLiveRunning: false,
+        turnIndex: turnsArr.length - 1,
+      });
+      userEl.dataset.streamUserReqId = requestId;
+      stream.insertBefore(userEl, liveHud);
+    }
+
+    // 若尾部已有一条原生未完结的 assistant 占位气泡，直接将其替换为实时流气泡，杜绝双气泡重复
+    const tailTurn = turnsArr[turnsArr.length - 1];
+    if (tailTurn && tailTurn.role === "assistant" && (tailTurn.isThinkingOnly || !String(tailTurn.body || "").trim())) {
+      turnsArr.pop();
+      const domTurns = stream.querySelectorAll(".mhh-ti-turn.is-assistant");
+      const lastDom = domTurns.length > 0 ? domTurns[domTurns.length - 1] : null;
+      if (lastDom && lastDom.parentElement === stream) lastDom.remove();
+    }
+
+    const assistantTurnObj = {
+      role: "assistant",
+      harness: snap.targetHarness || act.harness || "antigravity",
+      modelLabel: snap.modelLabel || "",
+      thoughts: Array.isArray(snap.thoughts) ? [...snap.thoughts] : [],
+      tools: Array.isArray(snap.tools) ? [...snap.tools] : [],
+      checklist: Array.isArray(snap.checklist) ? [...snap.checklist] : [],
+      focus: String(snap.focus || ""),
+      body: String(snap.body || ""),
+      errorText: "",
+      isThinkingOnly: !snap.body,
+      timestamp: new Date().toISOString(),
+      _streamReqId: requestId,
+    };
+    turnsArr.push(assistantTurnObj);
+    sessionPayloadCache.set(sessKey, act);
+
+    let assistantEl = createTurnDomElement(assistantTurnObj, act, resolvedWorkspaceId, {
+      isLatestTurn: true,
+      isLiveRunning: true,
+      forceExpanded: true,
+      turnIndex: turnsArr.length - 1,
+    });
+    assistantEl.dataset.streamReqId = requestId;
+    stream.insertBefore(assistantEl, liveHud);
+    stream.scrollTop = stream.scrollHeight;
+
+    let liveRefs = { stream, liveHud, sendBtn, stopBtn, ta, act, resolvedWorkspaceId, userEl, assistantEl };
+    setInspectorSendBtnState(sendBtn, true, stopBtn);
+
+    let streamFlushRaf = 0;
+    let latestDonePhase = "";
+    const flushStreamDomNow = () => {
+      streamFlushRaf = 0;
+      const curStream = liveRefs.stream;
+      const isDoneNow = Boolean(latestDonePhase);
+      if (curStream && curStream.isConnected) {
+        if (liveRefs.liveHud && liveRefs.liveHud.isConnected) {
+          populateLiveExecutionHud(
+            liveRefs.liveHud,
+            isDoneNow
+              ? null
+              : {
+                  activityState: "running",
+                  modelLabel: assistantTurnObj.modelLabel,
+                  checklist: assistantTurnObj.checklist,
+                  focus: assistantTurnObj.focus,
+                  gitBranch: hubFocusedGitRadar?.branch || "",
+                }
+          );
+        }
+        const curEl =
+          curStream.querySelector(`.mhh-ti-turn[data-stream-req-id="${requestId}"]`) ||
+          (liveRefs.assistantEl?.parentElement === curStream ? liveRefs.assistantEl : null);
+        const wasNearBottom = curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight < 140;
+        const oldCot = curEl?.querySelector(".mhh-ti-cot");
+        const userToggled = oldCot?.dataset.userToggled === "1";
+        const prevOpen = Boolean(oldCot && !oldCot.querySelector(".mhh-ti-cot-body")?.hidden);
+        const nextEl = createTurnDomElement(
+          assistantTurnObj,
+          liveRefs.act || act,
+          liveRefs.resolvedWorkspaceId || resolvedWorkspaceId,
+          {
+            isLatestTurn: true,
+            isLiveRunning: !isDoneNow,
+            turnIndex: Math.max(0, ((liveRefs.act || act)?.turns?.length || 1) - 1),
+            ...(userToggled
+              ? { forceExpanded: prevOpen }
+              : { forceExpanded: !isDoneNow || (!assistantTurnObj.body && assistantTurnObj.thoughts.length > 0) }),
+          }
+        );
+        nextEl.dataset.streamReqId = requestId;
+        if (userToggled) {
+          const repCot = nextEl.querySelector(".mhh-ti-cot");
+          if (repCot) repCot.dataset.userToggled = "1";
+        }
+        if (curEl && curEl.parentElement === curStream) {
+          replaceTurnElementPreservingScroll(curStream, nextEl, curEl, {
+            autoFollowStreamBottom: wasNearBottom,
+            isLiveFrontier: !isDoneNow,
+          });
+        } else if (liveRefs.liveHud && liveRefs.liveHud.parentElement === curStream) {
+          const prevSt = curStream.scrollTop;
+          curStream.insertBefore(nextEl, liveRefs.liveHud);
+          curStream.scrollTop = wasNearBottom ? curStream.scrollHeight : prevSt;
+        }
+        liveRefs.assistantEl = nextEl;
+      }
+    };
+
+    const streamRecord = {
+      requestId,
+      sessKey,
+      assistantTurnObj,
+      startedAt: Date.now(),
+      finished: false,
+      rebindDom(nextRefs) {
+        liveRefs = { ...liveRefs, ...nextRefs };
+        setInspectorSendBtnState(liveRefs.sendBtn, !this.finished, liveRefs.stopBtn);
+      },
+      settleOrphaned() {
+        if (this.finished) return;
+        assistantTurnObj.isThinkingOnly = false;
+        latestDonePhase = "done";
+        if (streamFlushRaf) {
+          window.cancelAnimationFrame(streamFlushRaf);
+          streamFlushRaf = 0;
+        }
+        flushStreamDomNow();
+        this.finished = true;
+        activeInspectorStreamsBySessionKey.delete(sessKey);
+        renderUnifiedSidebarTree();
+        setInspectorSendBtnState(liveRefs.sendBtn, false, liveRefs.stopBtn);
+        activeDemandOrchestratorRefresh?.();
+        window.setTimeout(() => {
+          requestActiveInspectorLiveSync({ immediate: true });
+          void maybeAutoDrainSessionQueue(sessKey);
+        }, 80);
+      },
+      applyPacket(pkt) {
+        if (!pkt || this.finished) return;
+        const phase = String(pkt.phase || "delta");
+        const isDone = phase === "done" || phase === "error" || phase === "aborted";
+        if (pkt.targetHarness) assistantTurnObj.harness = pkt.targetHarness;
+        if (pkt.modelLabel) assistantTurnObj.modelLabel = pkt.modelLabel;
+        const incomingThoughts = Array.isArray(pkt.thoughts) ? pkt.thoughts.filter(Boolean) : [];
+        const incomingTools = Array.isArray(pkt.tools) ? pkt.tools.filter(Boolean) : [];
+        const incomingChecklist = Array.isArray(pkt.checklist) ? pkt.checklist : [];
+        const incomingBody = String(pkt.body || "");
+        if (incomingThoughts.length > 0) assistantTurnObj.thoughts = incomingThoughts;
+        if (incomingTools.length > 0 || !isDone) assistantTurnObj.tools = incomingTools;
+        if (incomingChecklist.length > 0) assistantTurnObj.checklist = incomingChecklist;
+        if (typeof pkt.focus === "string" && pkt.focus) assistantTurnObj.focus = pkt.focus;
+        if (incomingBody) assistantTurnObj.body = incomingBody;
+        if (phase === "error") {
+          assistantTurnObj.errorText = String(pkt.error || L("\u6a21\u578b\u8c03\u7528\u5931\u8d25", "Agent execution failed"));
+        } else if (phase === "aborted" && !assistantTurnObj.body) {
+          assistantTurnObj.body = L("_(\u5df2\u505c\u6b62\u751f\u6210)_", "_(Generation stopped)_");
+        }
+        assistantTurnObj.isThinkingOnly = !isDone && !assistantTurnObj.body;
+        if (isDone) {
+          latestDonePhase = phase;
+          if (streamFlushRaf) {
+            window.cancelAnimationFrame(streamFlushRaf);
+            streamFlushRaf = 0;
+          }
+          flushStreamDomNow();
+          this.finished = true;
+          activeInspectorStreamsBySessionKey.delete(sessKey);
+          renderUnifiedSidebarTree();
+          setInspectorSendBtnState(liveRefs.sendBtn, false, liveRefs.stopBtn);
+          sessionPayloadCache.set(sessKey, liveRefs.act || act);
+          if (phase === "done") {
+            window.setTimeout(() => void maybeAutoDrainSessionQueue(sessKey), 60);
+          }
+          activeDemandOrchestratorRefresh?.();
+          if (phase !== "error") {
+            window.setTimeout(() => requestActiveInspectorLiveSync({ immediate: true }), 160);
+          }
+        } else if (!streamFlushRaf) {
+          streamFlushRaf = window.requestAnimationFrame(flushStreamDomNow);
+        }
+      },
+    };
+
+    activeInspectorStreamsBySessionKey.set(sessKey, streamRecord);
+    flushStreamDomNow();
+    renderUnifiedSidebarTree();
+    activeDemandOrchestratorRefresh?.();
+    startInspectorStreamFallbackPoller(streamRecord, { initialOrigin: ORIGIN, initialToken: TOKEN });
+    return streamRecord;
+  }
+
   async function dispatchInPlaceInspectorTurn({
     act,
     sessKey,
@@ -19438,50 +19743,10 @@
             ),
         });
       } else if (!streamRecord.finished) {
-        // [ZH] 轻量状态轮询兜底：若网关热重启后旧 requestId 已结束或不存在（`!running && !snapshot`），自动释放孤儿锁并同步落盘历史，彻底杜绝会话永久卡在运行态
-        // [EN] Fallback status poll with orphan-lock auto-healing when host restarts or turn expires (`!running && !snapshot`)
-        let pollErrStreak = 0;
-        const pollIfNeeded = async () => {
-          if (disposed || streamRecord.finished) return;
-          const sseHealthy = Boolean(es && es.readyState === 1);
-          try {
-            const pRes = await invokeGatewayRpc(
-              "hub.sidebarMessage",
-              { type: "pollInspectorTurn", requestId },
-              "sidebar",
-              { silent: true, pinnedOrigin: pinnedGatewayOrigin, pinnedToken: pinnedGatewayToken }
-            );
-            if (!pRes) {
-              pollErrStreak += 1;
-              if (pollErrStreak >= 12 && Date.now() - streamStartedAt > 12000) {
-                streamRecord.settleOrphaned();
-                return;
-              }
-            } else {
-              pollErrStreak = 0;
-              const stMsg = Array.isArray(pRes?.messages)
-                ? pRes.messages.find((m) => m && m.type === "inspectorTurnStatus")
-                : null;
-              if (stMsg?.snapshot && !streamRecord.finished) {
-                streamRecord.applyPacket(stMsg.snapshot);
-                if (stMsg.running === false && !streamRecord.finished) {
-                  streamRecord.settleOrphaned();
-                  return;
-                }
-              } else if (stMsg && stMsg.running === false && !stMsg.snapshot && Date.now() - streamStartedAt > 2400) {
-                streamRecord.settleOrphaned();
-                return;
-              }
-            }
-          } catch {
-            pollErrStreak += 1;
-          }
-          if (!streamRecord.finished) {
-            const nextDelay = pollErrStreak > 0 ? Math.min(2500, 350 * pollErrStreak) : sseHealthy ? 750 : 140;
-            window.setTimeout(pollIfNeeded, nextDelay);
-          }
-        };
-        window.setTimeout(pollIfNeeded, es && es.readyState === 1 ? 650 : 90);
+        startInspectorStreamFallbackPoller(streamRecord, {
+          initialOrigin: pinnedGatewayOrigin,
+          initialToken: pinnedGatewayToken,
+        });
       }
     } catch (err) {
       if (!streamRecord.finished) {
@@ -21932,6 +22197,56 @@
     const existingRunningStream = activeInspectorStreamsBySessionKey.get(sessKey);
     if (existingRunningStream && !existingRunningStream.finished) {
       existingRunningStream.rebindDom({ stream, liveHud, sendBtn, stopBtn, ta, act, resolvedWorkspaceId });
+    } else if (
+      act.inFlightTurn &&
+      typeof act.inFlightTurn === "object" &&
+      act.inFlightTurn.requestId &&
+      !(locallyAbortedSessionUntilByKey.get(sessKey) > Date.now())
+    ) {
+      mountReattachedDetachedStream({
+        snap: act.inFlightTurn,
+        act,
+        sessKey,
+        resolvedWorkspaceId,
+        stream,
+        liveHud,
+        sendBtn,
+        stopBtn,
+        ta,
+      });
+    } else if (!(locallyAbortedSessionUntilByKey.get(sessKey) > Date.now())) {
+      // 兜底探活：若从本地缓存秒开会话时后台独立守护进程正在执行本会话轮次，立即异步拉取磁盘流快照并无缝重挂
+      void invokeGatewayRpc(
+        "hub.sidebarMessage",
+        { type: "pollInspectorTurn", sessionKey: sessKey },
+        "sidebar",
+        { silent: true }
+      ).then((pRes) => {
+        if (
+          disposed ||
+          threadInspector.hidden ||
+          !activeInspectedConversation ||
+          `${activeInspectedConversation.harness}:${activeInspectedConversation.sessionId}` !== sessKey
+        ) {
+          return;
+        }
+        const stMsg = Array.isArray(pRes?.messages)
+          ? pRes.messages.find((m) => m && m.type === "inspectorTurnStatus")
+          : null;
+        if (stMsg?.running && stMsg?.snapshot?.requestId && !activeInspectorStreamsBySessionKey.has(sessKey)) {
+          mountReattachedDetachedStream({
+            snap: stMsg.snapshot,
+            act,
+            sessKey,
+            resolvedWorkspaceId,
+            stream,
+            liveHud,
+            sendBtn,
+            stopBtn,
+            ta,
+          });
+        }
+      });
     }
 
     activeComposerRefreshAttachments = () => {
